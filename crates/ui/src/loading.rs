@@ -34,7 +34,7 @@ const HEAD_ALPHA: f32 = 0.60;
 const STEP_ALPHA: f32 = 0.0745;
 const LEAST_ALPHA: f32 = 0.09;
 /// Steps a second of Modern's indicator and of Classic's.
-const MODERN_STEPS_S: f32 = 8.0;
+const MODERN_STEPS_S: f32 = manga_core::ui::glass_parts::INDICATOR_STEPS_S;
 const CLASSIC_STEPS_S: f32 = 4.0;
 /// The bar's grey: the kit's secondary fill (120, 120, 128) at this strength.
 const TRACK: u32 = 0x787880;

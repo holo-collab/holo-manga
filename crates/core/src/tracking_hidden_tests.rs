@@ -107,11 +107,10 @@ fn title_words(st: &mut AppState, db: &MangaDb, m: &MangaItem) -> Vec<String> {
 }
 
 /// Every Settings page's title, note and rows, the library tray and the cover menu.
-fn page_words(st: &mut AppState, db: &MangaDb, titles: &[MangaItem], look: Look) -> Vec<String> {
+fn page_words(st: &mut AppState, db: &MangaDb, titles: &[MangaItem], _look: Look) -> Vec<String> {
     let mut out = Vec::new();
     for sec in SettingsSection::HUB.into_iter().chain([SettingsSection::AiService, SettingsSection::Torrentio, SettingsSection::About]) {
         out.push(sec.title().into());
-        out.push(sec.subtitle_in(look, st.desktop).into());
         for (t, d, _) in st.settings_rows(sec) {
             out.push(t);
             out.push(d);
@@ -130,8 +129,8 @@ fn page_words(st: &mut AppState, db: &MangaDb, titles: &[MangaItem], look: Look)
 }
 
 /// The words of Settings' Tracking row and its page's own rows: all the person may see.
-fn allowed(st: &AppState, look: Look) -> Vec<String> {
-    let mut v = vec![SettingsSection::Tracking.title().to_string(), SettingsSection::Tracking.subtitle_in(look, st.desktop).to_string()];
+fn allowed(st: &AppState, _look: Look) -> Vec<String> {
+    let mut v = vec![SettingsSection::Tracking.title().to_string()];
     for (t, d, _) in st.settings_rows(SettingsSection::Tracking) {
         v.push(t);
         v.push(d);
@@ -160,9 +159,8 @@ fn signed_out_no_tracking_word_shows_outside_its_settings_page() {
 fn signed_out_the_settings_row_is_the_only_trace_and_it_says_only_its_name() {
     for dev in devices() {
         let (_, st, _) = world(dev, true);
-        let rows: Vec<String> = SettingsSection::HUB.iter().filter(|s| has_tracking_word(s.title()) || has_tracking_word(s.subtitle_in(dev.look, dev.desktop))).map(|s| s.title().to_string()).collect();
+        let rows: Vec<String> = SettingsSection::HUB.iter().filter(|s| has_tracking_word(s.title())).map(|s| s.title().to_string()).collect();
         assert_eq!(rows, vec!["Tracking".to_string()], "{dev:?}");
-        assert_eq!(SettingsSection::Tracking.subtitle_in(dev.look, dev.desktop), "");
         // Its page lists only what this build can sign in to: nothing here.
         assert!(st.settings_rows(SettingsSection::Tracking).is_empty());
     }

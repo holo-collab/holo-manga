@@ -170,7 +170,7 @@ impl AppState {
     /// measurement if it has made one, else a guess.
     pub fn settings_note_lines(&self, note: &str, room_px: f32) -> usize {
         if note.is_empty() {
-            return 1;
+            return 0;
         }
         if let Some(n) = self.note_measured(note, room_px) {
             return n.clamp(1, NOTE_MAX_LINES);
@@ -183,7 +183,11 @@ impl AppState {
     /// A settings row's height (pixels) with `lines` lines of note: 60 dp with one in Modern,
     /// 68 in Classic, each further line adding its own height.
     pub fn settings_row_h_px(&self, lines: usize) -> f32 {
-        let dp = if self.modern() { gp::row_min_dp(lines) } else { ui_parts::row_height_dp(CLASSIC_ROW_DP, lines, ui_more::DESC_LINE_DP) };
+        let dp = if self.modern() {
+            gp::row_min_dp(lines)
+        } else {
+            ui_parts::row_height_dp(CLASSIC_ROW_DP, lines, ui_more::DESC_LINE_DP)
+        };
         dp * self.density
     }
 
@@ -193,7 +197,8 @@ impl AppState {
         let extra = name_lines.max(1) - 1;
         let dp = if self.modern() {
             let base = gp::row_min_dp(lines);
-            if extra == 0 { base } else { base.max(2.0 * gp::ROW_PAD_Y_DP + name_lines as f32 * gp::ROW_NAME_LINE_DP + 1.0 + lines as f32 * gp::ROW_DESC_LINE_DP) }
+            let note = if lines == 0 { 0.0 } else { 1.0 + lines as f32 * gp::ROW_DESC_LINE_DP };
+            if extra == 0 { base } else { base.max(2.0 * gp::ROW_PAD_Y_DP + name_lines as f32 * gp::ROW_NAME_LINE_DP + note) }
         } else {
             ui_parts::row_height_dp(CLASSIC_ROW_DP, lines, ui_more::DESC_LINE_DP) + extra as f32 * CLASSIC_NAME_LINE_DP
         };
@@ -275,22 +280,16 @@ impl AppState {
                 .collect(),
             SettingsSection::Appearance => {
                 let mut rows = vec![
-                    ("Library display mode", self.settings.library_display.label().into(), SetRowKind::Value(self.settings.library_display.label().into())),
-                    ("Grid columns", format!("{} columns on a phone; more when unfolded", self.settings.library_columns), SetRowKind::Value(format!("{}x", self.settings.library_columns))),
+                    ("Library display mode", String::new(), SetRowKind::Value(self.settings.library_display.label().into())),
+                    ("Grid columns", String::new(), SetRowKind::Value(format!("{}x", self.settings.library_columns))),
                     if self.settings.media_kind == MediaKind::Anime {
-                        ("Show unwatched count badges", "Unwatched episodes on each cover".into(), SetRowKind::Toggle(self.settings.show_unread_badges))
+                        ("Show unwatched count badges", String::new(), SetRowKind::Toggle(self.settings.show_unread_badges))
                     } else {
-                        ("Show unread count badges", "Unread chapters on each cover".into(), SetRowKind::Toggle(self.settings.show_unread_badges))
+                        ("Show unread count badges", String::new(), SetRowKind::Toggle(self.settings.show_unread_badges))
                     },
                     (
                         "Interface size",
-                        if self.settings.ui_scale > 0.0 {
-                            "Text, buttons and covers all grow or shrink together".into()
-                        } else if self.desktop {
-                            "Normal size; pick a size to make everything bigger or smaller".into()
-                        } else {
-                            "Follows your phone's text size".into()
-                        },
+                        String::new(),
                         SetRowKind::Value(ui_scale_label(self.settings.ui_scale).into()),
                     ),
                 ];
@@ -302,35 +301,25 @@ impl AppState {
             SettingsSection::Library => {
                 let mut rows = vec![
                 ("Categories", format!("{} custom categories", self.categories.len()), SetRowKind::Action("")),
-                ("Default sort", "How the library is ordered".into(), SetRowKind::Value(self.settings.library_sort.label().into())),
-                ("Sort direction", "Which way it is sorted".into(), SetRowKind::Value(if self.settings.library_sort_asc { "Ascending" } else { "Descending" }.into())),
-                ("Show category tabs", "Tab bar at top of Library".into(), SetRowKind::Toggle(self.settings.show_category_tabs)),
-                ("Update: skip completed manga", "Skip titles marked Completed".into(), SetRowKind::Toggle(self.settings.update_skip_completed)),
-                ("Update: skip manga not started", "Skip titles not yet started".into(), SetRowKind::Toggle(self.settings.update_skip_not_started)),
-                ("Update: skip manga with unread", "Skip titles you're behind on".into(), SetRowKind::Toggle(self.settings.update_skip_unread)),
+                ("Default sort", String::new(), SetRowKind::Value(self.settings.library_sort.label().into())),
+                ("Sort direction", String::new(), SetRowKind::Value(if self.settings.library_sort_asc { "Ascending" } else { "Descending" }.into())),
+                ("Show category tabs", String::new(), SetRowKind::Toggle(self.settings.show_category_tabs)),
+                ("Update: skip completed manga", String::new(), SetRowKind::Toggle(self.settings.update_skip_completed)),
+                ("Update: skip manga not started", String::new(), SetRowKind::Toggle(self.settings.update_skip_not_started)),
+                ("Update: skip manga with unread", String::new(), SetRowKind::Toggle(self.settings.update_skip_unread)),
                 (
                     "Check for updates automatically",
-                    if self.settings.auto_update_hours == 0 {
-                        "Checks manga and anime on its own".into()
-                    } else if self.desktop {
-                        "While the app is open".into()
-                    } else {
-                        "Runs even with the app closed".into()
-                    },
+                    String::new(),
                     SetRowKind::Value(auto_update_label(self.settings.auto_update_hours).into()),
                 ),
-                ("Automatic updates: Wi-Fi only", "Never uses mobile data".into(), SetRowKind::Toggle(self.settings.auto_update_wifi_only)),
-                ("Automatic updates: charging only", "Waits for the charger".into(), SetRowKind::Toggle(self.settings.auto_update_charging)),
+                ("Automatic updates: Wi-Fi only", String::new(), SetRowKind::Toggle(self.settings.auto_update_wifi_only)),
+                ("Automatic updates: charging only", String::new(), SetRowKind::Toggle(self.settings.auto_update_charging)),
                 (
                     "Secure address lookup",
-                    match self.settings.secure_dns_mode {
-                        0 => "Never asks a secure lookup service".into(),
-                        2 => "Always asks a secure lookup service".into(),
-                        _ => "Asks one only when the normal lookup fails".into(),
-                    },
+                    String::new(),
                     SetRowKind::Value(secure_dns_mode_label(self.settings.secure_dns_mode).into()),
                 ),
-                ("Secure lookup service", "Who answers the secure lookup".into(), SetRowKind::Value(secure_dns_provider_label(self.settings.secure_dns_provider).into())),
+                ("Secure lookup service", String::new(), SetRowKind::Value(secure_dns_provider_label(self.settings.secure_dns_provider).into())),
                 ];
                 if self.desktop {
                     rows.truncate(8);
@@ -338,25 +327,17 @@ impl AppState {
                 rows
             }
             SettingsSection::Reader => vec![
-                ("Default reading mode", self.settings.default_reader_mode.label().into(), SetRowKind::Value(self.settings.default_reader_mode.label().into())),
+                ("Default reading mode", String::new(), SetRowKind::Value(self.settings.default_reader_mode.label().into())),
                 if self.desktop {
-                    ("Two pages side by side", "Side by side in a wide window".into(), SetRowKind::Toggle(self.settings.auto_dual_page))
+                    ("Two pages side by side", String::new(), SetRowKind::Toggle(self.settings.auto_dual_page))
                 } else {
-                    ("Two pages when unfolded", "Side by side on a wide screen".into(), SetRowKind::Toggle(self.settings.auto_dual_page))
+                    ("Two pages when unfolded", String::new(), SetRowKind::Toggle(self.settings.auto_dual_page))
                 },
-                ("Keep screen on", "Prevent sleep while reading".into(), SetRowKind::Toggle(self.settings.keep_screen_on)),
-                ("Sharpen pages", "Clearer pages, a little slower".into(), SetRowKind::Toggle(self.settings.npu_upscale)),
+                ("Keep screen on", String::new(), SetRowKind::Toggle(self.settings.keep_screen_on)),
+                ("Sharpen pages", String::new(), SetRowKind::Toggle(self.settings.npu_upscale)),
                 (
                     "Sharpening model",
-                    if let Some(note) = self.feature_note(Feature::RtxPages).filter(|_| self.sharpen_with_rtx()) {
-                        note
-                    } else if self.sharpen_with_rtx() {
-                        "Fastest, on the graphics card".into()
-                    } else if self.settings.npu_model_realesrgan {
-                        "Sharper ink and text".into()
-                    } else {
-                        "Light and fast".into()
-                    },
+                    self.feature_note(Feature::RtxPages).filter(|_| self.sharpen_with_rtx()).unwrap_or_default(),
                     SetRowKind::Value(self.page_upscaler_name().into()),
                 ),
                 if self.desktop {
@@ -372,12 +353,12 @@ impl AppState {
                 },
                 (
                     "Detect webtoons automatically",
-                    "Long strips open as webtoons".into(),
+                    String::new(),
                     SetRowKind::Toggle(self.settings.auto_webtoon),
                 ),
                 (
                     "Sharpen downloaded chapters",
-                    "Saved at 2x, uses more space".into(),
+                    String::new(),
                     SetRowKind::Toggle(self.settings.download_sharpen),
                 ),
             ],
@@ -385,36 +366,24 @@ impl AppState {
                 let mut rows = vec![
                 (
                     "Preferred quality",
-                    "Used when a server has it".into(),
+                    String::new(),
                     SetRowKind::Value(if self.settings.player_quality.is_empty() { "Best".into() } else { self.settings.player_quality.clone() }),
                 ),
                 if self.desktop {
-                    ("Arrow-key skip", "How far the arrow keys jump".into(), SetRowKind::Value(format!("{} s", self.settings.player_skip_s)))
+                    ("Arrow-key skip", String::new(), SetRowKind::Value(format!("{} s", self.settings.player_skip_s)))
                 } else {
-                    ("Double-tap skip", "How far a double tap jumps".into(), SetRowKind::Value(format!("{} s", self.settings.player_skip_s)))
+                    ("Double-tap skip", String::new(), SetRowKind::Value(format!("{} s", self.settings.player_skip_s)))
                 },
-                ("Mark watched at", "Watched once you pass this".into(), SetRowKind::Value(format!("{} %", self.settings.player_watched_pct))),
-                ("Subtitles by default", "On when a video has them".into(), SetRowKind::Toggle(self.settings.player_subs_on)),
+                ("Mark watched at", String::new(), SetRowKind::Value(format!("{} %", self.settings.player_watched_pct))),
+                ("Subtitles by default", String::new(), SetRowKind::Toggle(self.settings.player_subs_on)),
                 (
                     "Video upscaler",
-                    if let Some(note) = self.feature_note(Feature::RtxUpscaler).filter(|_| self.desktop && self.settings.player_upscaler == "rtx") {
-                        note
-                    } else if self.desktop && self.rtx_video {
-                        "Sharpens and enlarges low-resolution video. NVIDIA RTX uses the card's AI upscaler".into()
-                    } else if self.desktop {
-                        "Sharpens and enlarges low-resolution video on the graphics card".into()
-                    } else {
-                        "Sharper video, uses battery".into()
-                    },
+                    self.feature_note(Feature::RtxUpscaler).filter(|_| self.desktop && self.settings.player_upscaler == "rtx").unwrap_or_default(),
                     SetRowKind::Value(crate::model::player_upscaler_name(&self.settings.player_upscaler).into()),
                 ),
                 (
                     "Smooth motion",
-                    if self.rtx_frames && self.settings.player_upscaler == "rtx" && self.feature_blocked(Feature::RtxUpscaler).is_none() {
-                        "NVIDIA RTX makes the frames between: 24 a second become 48 at 2x, 120 at 5x".into()
-                    } else {
-                        "Makes motion smoother".into()
-                    },
+                    String::new(),
                     SetRowKind::Value(match self.settings.player_smooth {
                         0 => "Off".into(),
                         n => format!("{n}x"),
@@ -425,10 +394,7 @@ impl AppState {
                     let (names, at) = self.choice_options(Choice::PlayerSmoothMethod);
                     rows.push((
                         "Smooth motion method",
-                        match self.feature_note(Feature::RtxFrames).filter(|_| self.settings.player_smooth_method == crate::model::SmoothMethod::Rtx) {
-                            Some(note) => note,
-                            None => "Automatic uses NVIDIA RTX frames when RTX upscaling or RTX HDR is on".into(),
-                        },
+                        self.feature_note(Feature::RtxFrames).filter(|_| self.settings.player_smooth_method == crate::model::SmoothMethod::Rtx).unwrap_or_default(),
                         SetRowKind::Value(names.get(at).cloned().unwrap_or_default()),
                     ));
                 }
@@ -436,7 +402,7 @@ impl AppState {
                     let (names, at) = self.choice_options(Choice::PlayerGivesWay);
                     rows.push((
                         "When the card can't keep up",
-                        "What gives way when the graphics card runs out of time".into(),
+                        String::new(),
                         SetRowKind::Value(names.get(at).cloned().unwrap_or_default()),
                     ));
                 }
@@ -447,35 +413,35 @@ impl AppState {
             }
             SettingsSection::Browse => vec![
                 ("Extension repositories", format!("{} repos", self.repos.len()), SetRowKind::Action("")),
-                ("Show 18+ / NSFW sources", "Include 18+ sources".into(), SetRowKind::Toggle(self.settings.show_nsfw_sources)),
-                ("Languages", "Which languages to show".into(), SetRowKind::Value(self.lang_label())),
+                ("Show 18+ / NSFW sources", String::new(), SetRowKind::Toggle(self.settings.show_nsfw_sources)),
+                ("Languages", String::new(), SetRowKind::Value(self.lang_label())),
                 ("Reload extensions", format!("{} sources loaded", self.sources.len()), SetRowKind::Action("Reload")),
             ],
             // One row per DataRow, in its order: the taps read the same liself.
             SettingsSection::DataStorage => DataRow::ALL
                 .iter()
                 .map(|row| match row {
-                    DataRow::CreateBackup => ("Create backup", "Save your library to a file".into(), SetRowKind::Action("Save")),
-                    DataRow::PrivateBackup => ("Create private backup", "Save the private library on its own".into(), SetRowKind::Action("Save")),
-                    DataRow::RestoreBackup => ("Restore backup", "Bring titles back from a backup".into(), SetRowKind::Action("Restore")),
-                    DataRow::AutoBackup => ("Automatic backups", "Saves a backup on its own".into(), SetRowKind::Value(auto_backup_label(self.settings.auto_backup_hours).into())),
+                    DataRow::CreateBackup => ("Create backup", String::new(), SetRowKind::Action("Save")),
+                    DataRow::PrivateBackup => ("Create private backup", String::new(), SetRowKind::Action("Save")),
+                    DataRow::RestoreBackup => ("Restore backup", String::new(), SetRowKind::Action("Restore")),
+                    DataRow::AutoBackup => ("Automatic backups", String::new(), SetRowKind::Value(auto_backup_label(self.settings.auto_backup_hours).into())),
                     DataRow::BackupFolder => ("Backup folder", backup_folder_label(&self.settings.auto_backup_folder), SetRowKind::Action("Choose")),
-                    DataRow::BackupKeep => ("Backups to keep", "Older automatic ones are deleted".into(), SetRowKind::Value(self.settings.auto_backup_keep.to_string())),
+                    DataRow::BackupKeep => ("Backups to keep", String::new(), SetRowKind::Value(self.settings.auto_backup_keep.to_string())),
                     DataRow::LocalFolder => (
                         "Local manga folder",
-                        if self.settings.local_dir.is_empty() { "Folder with your own manga".to_string() } else { self.settings.local_dir.clone() },
+                        self.settings.local_dir.clone(),
                         SetRowKind::Action("Choose"),
                     ),
                     DataRow::MoveLibrary => {
                         let (t, s) = self.data_storage_row_text(row.index());
                         (t, s.to_string(), SetRowKind::Action(""))
                     }
-                    DataRow::ClearCovers => ("Clear cover cache", "Free the space covers use".into(), SetRowKind::Action("Clear")),
-                    DataRow::ClearHistory => ("Clear all history", "All your reading history".into(), SetRowKind::Action("Clear")),
+                    DataRow::ClearCovers => ("Clear cover cache", String::new(), SetRowKind::Action("Clear")),
+                    DataRow::ClearHistory => ("Clear all history", String::new(), SetRowKind::Action("Clear")),
                     DataRow::ClearDownloads => ("Clear downloaded chapters", format!("{} manga downloaded", self.downloaded_manga_ids.len()), SetRowKind::Action("Clear")),
                     DataRow::ClearPrivate => (
                         "Clear private library",
-                        format!("{} in private. Your library stays", titles_label(self.private_count)),
+                        titles_label(self.private_count),
                         SetRowKind::Action("Clear"),
                     ),
                 })
@@ -486,8 +452,8 @@ impl AppState {
                 ("Holo Manga", "Version 0.6.1".into(), SetRowKind::Action("")),
                 ("Renderer", self.renderer_words(), SetRowKind::Action("")),
                 ("Library stats", format!("{} · {}", titles_label(self.library.len()), if self.sources.len() == 1 { "1 source".to_string() } else { format!("{} sources", self.sources.len()) }), SetRowKind::Action("")),
-                ("Open-source licenses", "Software this app uses".into(), SetRowKind::Action("View")),
-                ("Run setup again", "The first-start guide again".into(), SetRowKind::Action("Start")),
+                ("Open-source licenses", String::new(), SetRowKind::Action("View")),
+                ("Run setup again", String::new(), SetRowKind::Action("Start")),
             ],
         };
 
@@ -550,9 +516,9 @@ impl AppState {
             return rows;
         }
         if self.frosted_row_shown() {
-            rows.push(("Frosted glass".to_string(), self.glass_text().to_string(), SetRowKind::Toggle(self.settings.frosted_glass)));
+            rows.push(("Frosted glass".to_string(), String::new(), SetRowKind::Toggle(self.settings.frosted_glass)));
         }
-        rows.push(("Reduce motion".to_string(), self.reduce_motion_text().to_string(), SetRowKind::Toggle(self.reduced_motion())));
+        rows.push(("Reduce motion".to_string(), String::new(), SetRowKind::Toggle(self.reduced_motion())));
         rows
     }
 

@@ -121,22 +121,22 @@ fn the_last_page_spins_only_while_a_list_is_loading() {
         // Nothing added: honest, and nothing animates.
         let (_db, mut none) = guide(dark, look, SetupPage::Done);
         frame(&gl, &mut r, &mut pages, &mut none);
-        assert!(!none.spinner_drawn, "{name}: idle, nothing animates");
+        assert!(!none.indicator_drawn, "{name}: idle, nothing animates");
         save(&format!("done-none-{name}"), &shot(&gl, &mut r, &mut pages, &mut none));
 
-        // One loaded, one loading: the spinner turns and the screen keeps asking for frames.
+        // One loaded, one loading: the spinner turns and the screen keeps asking to be drawn.
         let (db, mut busy) = guide(dark, look, SetupPage::Done);
         add_list(&mut busy, &db, MediaKind::Manga, "https://m.example/index.min.json", true);
         add_list(&mut busy, &db, MediaKind::Anime, "https://a.example/index.min.json", false);
         frame(&gl, &mut r, &mut pages, &mut busy);
-        assert!(busy.spinner_drawn, "{name}: loading draws the spinner");
+        assert!(busy.indicator_drawn, "{name}: loading draws the spinner");
         let px = frame(&gl, &mut r, &mut pages, &mut busy);
         save(&format!("done-{name}"), &px);
 
         // The list finishes: the next frame has no spinner.
         busy.on_setup_repo_loaded("https://a.example/index.min.json", None);
         frame(&gl, &mut r, &mut pages, &mut busy);
-        assert!(!busy.spinner_drawn, "{name}: finished, the spinner is gone");
+        assert!(!busy.indicator_drawn, "{name}: finished, the spinner is gone");
         save(&format!("done-all-{name}"), &shot(&gl, &mut r, &mut pages, &mut busy));
     }
 }

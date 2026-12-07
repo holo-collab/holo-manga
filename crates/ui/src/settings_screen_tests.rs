@@ -238,8 +238,8 @@ fn no_settings_note_is_cut_on_a_phone() {
                     bad.push(format!("{name}: the row was made for {} name lines, {} drawn", st.settings_name_lines(title, name_room), nlines.len()));
                 }
                 // The row is as tall as the lines drawn.
-                let want = st.settings_row_h2_px(nlines.len().max(1), lines.len().max(1));
-                if layout[i].2 != lines.len().max(1) || (layout[i].1 - want).abs() > 0.5 {
+                let want = st.settings_row_h2_px(nlines.len().max(1), lines.len());
+                if layout[i].2 != lines.len() || (layout[i].1 - want).abs() > 0.5 {
                     bad.push(format!("{name}: row is {:.0} dp for {} note lines; {} name + {} note lines drawn want {:.0} dp", layout[i].1 / d, layout[i].2, nlines.len(), lines.len(), want / d));
                 }
                 // The room stops before the real end part.
@@ -264,7 +264,6 @@ fn no_settings_note_is_cut_on_a_phone() {
             }
         }
     }
-    assert!(wrapped > 0, "some notes do wrap at this width");
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
@@ -317,7 +316,7 @@ fn the_wide_page_toggle_notes_are_never_cut() {
                     if crate::parts::note_is_cut(&mut r, note, &lines, em, room, wt) {
                         bad.push(format!("{name}: still cut after {} lines", lines.len()));
                     }
-                    let want = st.settings_row_h2_px(1, lines.len().max(1));
+                    let want = st.settings_row_h2_px(1, lines.len());
                     if (rect.h - want).abs() > 0.5 {
                         bad.push(format!("{name}: row is {:.0} dp, {} lines want {:.0} dp", rect.h / dens, lines.len(), want / dens));
                     }
@@ -333,6 +332,5 @@ fn the_wide_page_toggle_notes_are_never_cut() {
             }
         }
     }
-    assert!(wrapped > 0, "some note wraps in these windows");
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

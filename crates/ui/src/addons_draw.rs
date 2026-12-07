@@ -31,13 +31,8 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
         }
         batch.rect(card, Rgba::hex(pal.card), pal.r_card * d);
         let a = row.addon;
-        // The name, then what it is for on up to two lines.
+        // The name; the state and the buttons are on the line below.
         r.text(gl, batch, a.name(), row.text_x, label_baseline(card.y + 12.0 * d, 22.0 * d, em_t), em_t, row.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-        let desc = wrap_lines(r, a.what(), em_d, row.text_w, 2, pal.weight(Role::RowDesc));
-        for (i, line) in desc.iter().enumerate() {
-            let top = card.y + (36.0 + i as f32 * gp::ROW_DESC_LINE_DP) * d;
-            r.text(gl, batch, line, row.text_x, label_baseline(top, gp::ROW_DESC_LINE_DP * d, em_d), em_d, row.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-        }
         // A download's bar, from the bytes that have arrived.
         if let Some(share) = st.addon_share(a) {
             batch.rect(row.bar, Rgba::hex(pal.track).with_alpha(pal.track_alpha), row.bar.h * 0.5);
@@ -55,6 +50,7 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
             let (kind, danger) = match b {
                 AddonButton::Download | AddonButton::TryAgain => (ButtonKind::Primary, false),
                 AddonButton::Cancel | AddonButton::Settings => (ButtonKind::Tinted, false),
+                AddonButton::Update => (ButtonKind::Primary, false),
                 AddonButton::Delete => (ButtonKind::Quiet, true),
             };
             draw_button(gl, r, batch, pal, d, *rect, b.label(), kind, danger);
@@ -73,17 +69,30 @@ fn draw_source_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let (em_t, em_d) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
     batch.rect(row.card, Rgba::hex(pal.card), pal.r_card * d);
     r.text(gl, batch, manga_core::ui::SOURCE_TITLE, row.text_x, label_baseline(row.card.y + 12.0 * d, 22.0 * d, em_t), em_t, row.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-    let desc = wrap_lines(r, manga_core::ui::SOURCE_WHAT, em_d, row.text_w, 3, pal.weight(Role::RowDesc));
-    for (i, line) in desc.iter().enumerate() {
-        let top = row.card.y + (36.0 + i as f32 * gp::ROW_DESC_LINE_DP) * d;
-        r.text(gl, batch, line, row.text_x, label_baseline(top, gp::ROW_DESC_LINE_DP * d, em_d), em_d, row.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-    }
     let words = st.addon_source_words();
-    r.text(gl, batch, &words, row.text_x, label_baseline(row.status.y, row.status.h, em_d), em_d, row.status.w, Rgba::hex(pal.text), pal.weight(Role::RowDesc));
+    let words = middle_cut(r, &words, em_d, row.status.w, pal.weight(Role::RowDesc));
+    r.text(gl, batch, &words, row.text_x, label_baseline(row.status.y, row.status.h, em_d), em_d, row.status.w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
     for (rect, b) in &row.buttons {
         let kind = ButtonKind::Tinted;
         draw_button(gl, r, batch, pal, d, *rect, b.label(), kind, false);
     }
+}
+
+/// `text` cut in its middle with an ellipsis until it fits `max_w` (a long name keeps its start and its end).
+pub(crate) fn middle_cut(r: &mut Renderer, text: &str, em_px: f32, max_w: f32, weight: manga_platform::fonts::Weight) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if r.measure(text, em_px, max_w * 4.0, weight) <= max_w {
+        return text.to_string();
+    }
+    for drop in 1..chars.len() {
+        let keep = chars.len() - drop;
+        let (head, tail) = (keep - keep / 2, keep / 2);
+        let cut: String = chars[..head].iter().chain(['…'].iter()).chain(chars[chars.len() - tail..].iter()).collect();
+        if r.measure(&cut, em_px, max_w * 4.0, weight) <= max_w {
+            return cut;
+        }
+    }
+    "…".to_string()
 }
 
 /// The words of a row's bottom line cut into the lines drawn, and the room they have: the row's

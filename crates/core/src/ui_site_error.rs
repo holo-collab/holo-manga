@@ -19,7 +19,9 @@ impl AppState {
         let e = raw.to_ascii_lowercase();
         let has = |words: &[&str]| words.iter().any(|w| e.contains(w));
         let (head, tip) = if raw.contains("isn't installed") {
-            (raw.to_string(), String::new())
+            (raw.to_string(), "Go to Browse, Extensions, and Install it again.".to_string())
+        } else if raw == "gave no titles" {
+            (format!("{site} gave no titles"), "Its extension may be missing or broken, for example removed outside the app. Try again, or go to Browse, Extensions, Remove it and Install it again.".to_string())
         } else if has(&["rate limit", "too many requests", "http 429"]) {
             (format!("{site} asked the app to slow down"), "Wait a few seconds, then try again.".to_string())
         } else if has(&["http 403", "http 503", "cloudflare", "captcha", "(403)", "(503)"]) {

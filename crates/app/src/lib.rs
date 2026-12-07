@@ -165,6 +165,14 @@ enum Msg {
         ok: bool,
         msg: String,
     },
+    InstalledVersions {
+        json: String,
+    },
+    ExtensionRemoved {
+        pkg: String,
+        ok: bool,
+        msg: String,
+    },
     GlobalSearchLoaded {
         source_id: i64,
         query: String,
@@ -504,11 +512,18 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     q = cvar.wait_timeout(q, left).unwrap().0;
                 }
             } else {
-                while q.is_empty() && !dirty && !animating && !moving && state.active_toast().is_none() {
+                // A shown indicator wakes the loop once a step (eight times a second), not at
+                // every refresh: drawing the whole page 120 times a second for it while a library
+                // check ran is what made lists judder then.
+                let spin_wake = state.indicator_wake_ms();
+                while q.is_empty() && !dirty && !animating && !moving && spin_wake.is_none() && state.active_toast().is_none() {
                     q = cvar.wait(q).unwrap();
                 }
                 if q.is_empty() && !dirty && !moving {
-                    let wait = if animating { 33 } else { 120 };
+                    let mut wait = if animating { 33 } else { 120 };
+                    if let Some(at) = spin_wake {
+                        wait = wait.min(at.saturating_sub(now_ms().max(0) as u64));
+                    }
                     let (q2, _) = cvar.wait_timeout(q, Duration::from_millis(wait)).unwrap();
                     q = q2;
                 }
@@ -520,6 +535,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         };
         state.clock_ms = now_ms().max(0) as u64;
         state.tz_offset_ms = local_utc_offset_ms();
+        if state.tick_indicator(state.clock_ms) {
+            dirty = true;
+        }
         if state.pending_center_tap.is_some() || state.long_press_pending() {
             state.tick_taps(state.clock_ms);
         }
@@ -932,6 +950,15 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     state.on_extension_installed(&pkg, ok, &msg);
                     dirty = true;
                 }
+                Msg::InstalledVersions { json } => {
+                    let map: std::collections::HashMap<String, i64> = serde_json::from_str(&json).unwrap_or_default();
+                    state.on_installed_versions(map);
+                    dirty = true;
+                }
+                Msg::ExtensionRemoved { pkg, ok, msg } => {
+                    state.on_extension_removed(&pkg, ok, &msg);
+                    dirty = true;
+                }
                 Msg::GlobalSearchLoaded { source_id, query, items_json, error } => {
                     let items: Vec<MangaItem> = serde_json::from_str(&items_json).unwrap_or_default();
                     state.on_global_search_loaded(source_id, &query, items, error);
@@ -1022,6 +1049,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                                     state.on_addon_source_key(src, key, d);
                                 }
                             }
+                            // The source's list was read: is there a later add-on? (JSON), no check made, or updated ("restart" or "").
+                            9 => state.on_torrentio_update_checked(&text),
+                            10 => state.on_torrentio_update_skipped(),
+                            11 => state.on_torrentio_updated(&text),
                             // Found on the phone at start: its sources join Browse, no "ready" message.
                             6 if addon == Addon::Torrentio => state.on_torrentio_present(true),
                             _ => {}
@@ -1817,6 +1848,13 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::OpenSourceSettings { source_id } => {
                 env.call_method(obj, jni_str!("onOpenSourceSettings"), jni_sig!("(J)V"), &[JValue::Long(source_id)])?;
             }
+            AppCmd::CheckExtensions => {
+                env.call_method(obj, jni_str!("onCheckExtensions"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::RemoveExtension { pkg_name } => {
+                let jp = env.new_string(&pkg_name)?;
+                env.call_method(obj, jni_str!("onRemoveExtension"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&jp)])?;
+            }
             AppCmd::InstallExtension { apk_url, pkg_name } => {
                 let ju = env.new_string(&apk_url)?;
                 let jp = env.new_string(&pkg_name)?;
@@ -1912,6 +1950,14 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::GetTorrentio { source, keys } => {
                 let (js, jk) = (env.new_string(&source)?, env.new_string(&keys)?);
                 env.call_method(obj, jni_str!("onDownloadTorrentio"), jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"), &[JValue::Object(&js), JValue::Object(&jk)])?;
+            }
+            AppCmd::CheckTorrentioUpdate { source, keys, mobile_data } => {
+                let (js, jk) = (env.new_string(&source)?, env.new_string(&keys)?);
+                env.call_method(obj, jni_str!("onCheckTorrentioUpdate"), jni_sig!("(Ljava/lang/String;Ljava/lang/String;Z)V"), &[JValue::Object(&js), JValue::Object(&jk), JValue::Bool(mobile_data)])?;
+            }
+            AppCmd::UpdateTorrentio { source, keys } => {
+                let (js, jk) = (env.new_string(&source)?, env.new_string(&keys)?);
+                env.call_method(obj, jni_str!("onUpdateTorrentio"), jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"), &[JValue::Object(&js), JValue::Object(&jk)])?;
             }
             // The add-on's settings, with the same four names the add-on takes; the phone sends them
             // to a running add-on and again after each start.
@@ -2669,6 +2715,32 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeExtensionInst
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInstalledVersions(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    json: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::InstalledVersions { json: jstr(env, &json) });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeExtensionRemoved(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    pkg: JString<'_>,
+    ok: jboolean,
+    msg: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::ExtensionRemoved { pkg: jstr(env, &pkg), ok, msg: jstr(env, &msg) });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeGlobalSearchLoaded(
     mut env: EnvUnowned<'_>,
     _cls: JClass<'_>,
@@ -2924,6 +2996,43 @@ pub extern "system" fn Java_dev_mangareader_app_TorrentioAddon_nativeAddonPlan<'
         let (l, s, p) = (one(list_code, &list)?, one(sig_code, &sig)?, one(pub_code, &pubkey)?);
         let (src, k) = (jstr(env, &source), jstr(env, &keys));
         Ok(env.new_string(plan_json(&src, &k, platform(), l, s, p))?.into())
+    });
+    outcome.resolve::<jni::errors::LogErrorAndDefault>()
+}
+
+/// Is there a later add-on on the page? The same reading of the list as `nativeAddonPlan`, then the shared
+/// comparison with what is installed. One line of JSON, see `addon_source::check_json`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_dev_mangareader_app_TorrentioAddon_nativeAddonCheck<'local>(
+    mut env: EnvUnowned<'local>,
+    _cls: JClass<'local>,
+    source: JString<'local>,
+    keys: JString<'local>,
+    list_code: jint,
+    list: JByteArray<'local>,
+    sig_code: jint,
+    sig: JByteArray<'local>,
+    pub_code: jint,
+    pubkey: JByteArray<'local>,
+    version: JString<'local>,
+    size: jlong,
+    sha256: JString<'local>,
+) -> JObject<'local> {
+    use manga_core::addon_source::{check_json, platform, Fetched, Installed};
+    let outcome = env.with_env(|env| -> jni::errors::Result<JObject<'local>> {
+        let mut one = |code: jint, bytes: &JByteArray<'_>| -> jni::errors::Result<Fetched> {
+            let b = if bytes.is_null() { Vec::new() } else { env.convert_byte_array(bytes)? };
+            Ok(match code {
+                0 => Fetched::Got(b),
+                1 => Fetched::Missing,
+                _ => Fetched::Failed(String::from_utf8_lossy(&b).into_owned()),
+            })
+        };
+        let (l, s, p) = (one(list_code, &list)?, one(sig_code, &sig)?, one(pub_code, &pubkey)?);
+        let (src, k) = (jstr(env, &source), jstr(env, &keys));
+        let installed = Installed { version: jstr(env, &version), size: size.max(0) as u64, sha256: jstr(env, &sha256) };
+        Ok(env.new_string(check_json(&src, &k, platform(), l, s, p, &installed))?.into())
     });
     outcome.resolve::<jni::errors::LogErrorAndDefault>()
 }

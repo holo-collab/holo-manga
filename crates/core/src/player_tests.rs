@@ -1388,7 +1388,7 @@ fn the_gives_way_row_sits_after_the_method_row_and_shows_where_it_can_matter() {
     let rows = st.settings_rows(SettingsSection::Player);
     let r = rows.iter().find(|r| r.0 == "When the card can't keep up").expect("the row is on the page");
     assert_eq!(r.2, SetRowKind::Value("Keep sharpness".into()));
-    assert!(r.1.contains("graphics card"), "{}", r.1);
+    assert!(r.1.is_empty(), "{}", r.1);
     st.settings.player_smooth = 0;
     assert_eq!(st.player_gives_way_row(), None, "same condition as the method row");
     let (_db, st) = desktop_with_rtx(false);

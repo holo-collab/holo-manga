@@ -100,7 +100,6 @@ fn one_settings_button_opens_a_list_of_every_reading_mode() {
     let rows: Vec<SheetRow> = st.reader_sheet_rows().into_iter().map(|(_, r)| r).collect();
     assert!(rows.contains(&SheetRow::Sharpen) && rows.contains(&SheetRow::KeepAwake));
     assert!(!rows.contains(&SheetRow::MakeDefault), "already the default");
-    assert_eq!(SheetRow::Mode(ReaderMode::Rtl).hint(), "Japanese manga");
 }
 
 #[test]

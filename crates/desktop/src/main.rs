@@ -1605,6 +1605,8 @@ impl App {
             }
             Msg::RepoMeta(url, text) => st.on_repo_meta(&url, &text, db),
             Msg::Installed { pkg, ok, msg } => st.on_extension_installed(&pkg, ok, &msg),
+            Msg::Versions(v) => st.on_installed_versions(v),
+            Msg::Removed { pkg, ok, msg } => st.on_extension_removed(&pkg, ok, &msg),
             Msg::Filters { source_id, json } => st.on_source_filters_loaded(source_id, &json),
             Msg::Videos { json, err } => st.on_videos_loaded(&json, &err),
             Msg::Toast(t) => st.toast(t),
@@ -1645,6 +1647,8 @@ impl App {
                     Deleted(a) => st.on_addon_deleted(a),
                     Disk(a, bytes) => st.on_addon_disk(a, bytes),
                     SourceKey(src, key) => st.on_addon_source_key(&src, &key, db),
+                    UpdateChecked(answer) => st.on_torrentio_update_checked(&answer),
+                    Updated(note) => st.on_torrentio_updated(&note),
                     Here(a) => {
                         if a == Addon::Torrentio {
                             st.on_torrentio_present(true);
@@ -2365,6 +2369,10 @@ impl ApplicationHandler<Msg> for App {
             self.stepped = true;
             self.dirty = true;
         }
+        // A shown indicator turns a step at a time when nothing else moves.
+        if self.state.tick_indicator(now) {
+            self.dirty = true;
+        }
         // The automatic library check, when its interval has passed.
         let checking = self.state.lib_sync.is_some();
         self.state.tick_auto_update((now / 1000) as i64, &self.db);
@@ -2418,7 +2426,7 @@ impl ApplicationHandler<Msg> for App {
         let waiting_on_time = animating || player_ticking || self.wheel.active() || self.state.needs_scroll_frame() || !self.script.is_empty();
         el.set_control_flow(if waiting_on_time {
             ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16))
-        } else if let Some(at) = hud_wake {
+        } else if let Some(at) = [hud_wake, self.state.indicator_wake_ms()].into_iter().flatten().min() {
             ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(at.saturating_sub(now).max(1)))
         } else if self.state.settings.auto_update_hours > 0 || self.state.settings.auto_backup_hours > 0 {
             // Idle, but the automatic check and backup need the clock looked at now and then.

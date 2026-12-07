@@ -162,36 +162,6 @@ impl SettingsSection {
             SettingsSection::About => "About",
         }
     }
-
-    /// The subtitle as a computer shows it: no phone-only settings mentioned.
-    pub fn subtitle_for(self, _desktop: bool) -> &'static str {
-        self.subtitle()
-    }
-
-    /// The subtitle in `look`: names only what that look's page really has (Classic's
-    /// Appearance page has no glass).
-    pub fn subtitle_in(self, look: Look, desktop: bool) -> &'static str {
-        if self == SettingsSection::Appearance && look == Look::Classic {
-            return "Look, library layout, interface size";
-        }
-        self.subtitle_for(desktop)
-    }
-
-    pub fn subtitle(self) -> &'static str {
-        match self {
-            SettingsSection::Appearance => "Look, theme, glass, library layout",
-            SettingsSection::Library => "Sorting, update checks, categories",
-            SettingsSection::Reader => "Reading mode, keep screen on",
-            SettingsSection::Player => "Video quality, skipping, subtitles",
-            SettingsSection::Browse => "Extension lists, 18+ sites, language",
-            SettingsSection::DataStorage => "Back up, restore, free up space",
-            SettingsSection::Translation => "Your own translation service",
-            SettingsSection::Tracking => "",
-            SettingsSection::AiService => "Service, address, key and model, set up together",
-            SettingsSection::Torrentio => "Storage, sharing and your Torrentio link",
-            SettingsSection::About => "Version and the software it's built with",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -295,6 +265,13 @@ pub enum AppCmd {
     /// Download the Torrentio add-on (its row's Download button).
     /// Download the add-on from `source` ("owner/repo"); `keys` is what the app remembers of each page's key.
     GetTorrentio { source: String, keys: String },
+    /// The Add-ons page asks the host to read the source's list and say whether it names a later
+    /// version than the installed one (answer: `on_torrentio_update_checked`, or
+    /// `on_torrentio_update_skipped` when the host did not make the check). `mobile_data` is
+    /// the add-on's "Use mobile data" rule: on a metered connection the host makes no check without it.
+    CheckTorrentioUpdate { source: String, keys: String, mobile_data: bool },
+    /// Replaces the add-on's program file with the source's later one, keeping its data and settings.
+    UpdateTorrentio { source: String, keys: String },
     /// Ask the Torrentio add-on how the version being loaded is doing (`GET /stats?hash=`) and
     /// answer with `on_torrent_stats`. The core asks about once a second while a version loads
     /// or buffers and stops when it plays smoothly.
@@ -467,6 +444,12 @@ pub enum AppCmd {
     SearchBoxInk { text: u32, hint: u32 },
     /// Media volume, 0..1.
     SetVolume { frac: f32 },
+    /// Take an installed extension off the phone (or the computer).
+    /// Look again at which extensions are really installed (cheap when nothing changed).
+    CheckExtensions,
+    RemoveExtension {
+        pkg_name: String,
+    },
     InstallExtension {
         apk_url: String,
         pkg_name: String,
@@ -626,6 +609,8 @@ pub enum PendingPrivateAction {
 /// A tall unfolded phone (580 to 900 dp wide) in Modern: true gives the restyled glass side rail
 /// beside the tab pages (B), false the phone's layout with the floating bar (A). One constant.
 pub const UNFOLDED_RAIL: bool = true;
+/// One step of an activity indicator, in seconds of its own clock.
+const INDICATOR_STEP_S: f32 = 1.0 / glass_parts::INDICATOR_STEPS_S;
 /// A screen lower than this many dp always keeps the side rail. A phone on its side is about 400
 /// dp tall and the floating bar plus the header would take a third of it; the tall Fold shape
 /// is over 690, so 500 sits well between the two.
@@ -1182,10 +1167,16 @@ pub struct AppState {
     pub ue_all: bool,
     /// The finished run could not start for lack of a network: the host should retry later.
     pub auto_update_retry: bool,
-    /// Set while drawing when something animated (a spinner) is on screen.
+    /// Set while drawing when the page wants to be drawn again at once (a layout just measured,
+    /// a note that times out). Activity indicators set `indicator_drawn` instead.
     pub spinner_drawn: bool,
     /// The activity indicators' clock (seconds, wrapping), moved by the frame clock's steps.
     pub spin_t: f32,
+    /// Set while drawing when an activity indicator is on screen. It changes a whole step at a
+    /// time (eight a second at most), so on its own it is drawn once a step, not every refresh.
+    pub indicator_drawn: bool,
+    /// When a shown indicator next moves a step while nothing else moves (the host's clock, ms).
+    pub spin_next_ms: Option<u64>,
     /// A lone tap in the reader's middle, waiting to see if a second tap makes
     /// it a double tap (zoom). `(x, y, time ms)`.
     pub pending_center_tap: Option<(f32, f32, u64)>,
@@ -1532,6 +1523,10 @@ pub struct AppState {
     pub toast_msg: String,
     /// Extensions being downloaded right now, by package name.
     pub ext_installing: HashSet<String>,
+    /// Extensions being removed right now.
+    pub ext_removing: HashSet<String>,
+    /// The extension versions really loaded right now, as the phone or computer last reported them; None until then.
+    pub installed_versions: Option<HashMap<String, i64>>,
     /// The screen's own scale; `density` is this times the interface size.
     pub base_density: f32,
     /// The phone's text size setting, 1.0 when it is the default.
@@ -1718,6 +1713,8 @@ impl AppState {
             auto_update_retry: false,
             spinner_drawn: false,
             spin_t: 0.0,
+            indicator_drawn: false,
+            spin_next_ms: None,
             pending_center_tap: None,
             pull_dist: 0.0,
             lib_pull: 0.0,
@@ -1899,6 +1896,8 @@ impl AppState {
             last_secure_screen: false,
             toast_msg: String::new(),
             ext_installing: HashSet::new(),
+            ext_removing: HashSet::new(),
+            installed_versions: None,
             base_density: density,
             system_text_scale: 1.0,
             settings_unsaved: false,
@@ -2665,16 +2664,30 @@ impl AppState {
         self.sync_installed_flags();
     }
 
+    /// The versions of the extensions really loaded: the page's Installed marks follow them.
+    pub fn on_installed_versions(&mut self, versions: HashMap<String, i64>) {
+        self.installed_versions = Some(versions);
+        self.sync_installed_flags();
+    }
+
     pub fn sync_installed_flags(&mut self) {
         let installed_pkgs: HashSet<&str> = self.sources.iter().map(|s| s.pkg_name.as_str()).collect();
         let installed_sids: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
+        let real = self.installed_versions.as_ref();
         for ext in &mut self.repo_extensions {
             let pkg_match = installed_pkgs.contains(ext.pkg.as_str());
             let sid_match = !ext.source_ids.is_empty() && ext.source_ids.iter().any(|id| installed_sids.contains(id));
-            if pkg_match || sid_match {
-                if ext.installed_code == 0 {
-                    ext.installed_code = ext.code.max(1);
+            if let Some(v) = real {
+                // Reality wins: an extension removed or changed outside the app is noticed here.
+                if let Some(&c) = v.get(&ext.pkg) {
+                    ext.installed_code = c;
+                } else if sid_match {
+                    ext.installed_code = ext.installed_code.max(ext.code.max(1));
+                } else {
+                    ext.installed_code = 0;
                 }
+            } else if (pkg_match || sid_match) && ext.installed_code == 0 {
+                ext.installed_code = ext.code.max(1);
             }
         }
         self.remember_list_ratings();
@@ -2791,7 +2804,7 @@ impl AppState {
         list
     }
 
-    fn filtered_repo_extensions_counted(&self) -> Vec<(RepoExtension, usize)> {
+    pub fn filtered_repo_extensions_counted(&self) -> Vec<(RepoExtension, usize)> {
         let q = self.ext_query.trim().to_ascii_lowercase();
         // The glass page has no chips: it shows what the language choice and the library call for.
         let lang = if self.glass_page() { "LANG" } else { self.ext_lang_filter.as_str() };
@@ -3869,15 +3882,15 @@ impl AppState {
         self.desktop && self.rtx_hdr && self.settings.player_rtx_hdr
     }
 
-    /// The HDR setting's sentence: what it does and what it still needs.
+    /// What the HDR row says when it cannot work as it stands: what it still needs.
     pub fn rtx_hdr_note(&self) -> String {
         let place = if cfg!(windows) { "Windows' display settings" } else { "the display settings" };
         if let Some(note) = self.feature_note(Feature::RtxHdr) {
             note
         } else if self.hdr_screen == Some(false) {
-            format!("Turns ordinary video into HDR. This screen isn't showing HDR now: turn on HDR in {place}")
+            format!("This screen isn't showing HDR now: turn on HDR in {place}")
         } else {
-            "Turns ordinary video into HDR on an HDR screen, brightening highlights past normal white".into()
+            String::new()
         }
     }
 
@@ -4754,7 +4767,10 @@ impl AppState {
             self.browse_page = page - 1;
             self.browse_has_next = true;
         }
-        self.browse_error = error;
+        // A first page with nothing and no reason is never shown as a blank page: an extension
+        // that was removed or can no longer load looks exactly like that.
+        let blank = source_id != LOCAL_SOURCE_ID && !is_torrentio_source(source_id) && error.is_none() && page <= 1 && items.is_empty() && self.browse_query.trim().is_empty() && self.browse_feed != BrowseFeed::Search;
+        self.browse_error = if blank { Some("gave no titles".to_string()) } else { error };
         if page <= 1 {
             self.browse_items.clear();
         }
@@ -6492,8 +6508,47 @@ impl AppState {
         self.spin_t
     }
 
+    /// When the host should next wake to turn a shown indicator (its clock, ms), while nothing
+    /// else moves; `None` when no indicator is shown or frames step it anyway.
+    pub fn indicator_wake_ms(&self) -> Option<u64> {
+        if !self.indicator_drawn || self.needs_scroll_frame() {
+            return None;
+        }
+        // Not yet timed: wake at once, and `tick_indicator` times it.
+        Some(self.spin_next_ms.unwrap_or(0))
+    }
+
+    /// Turns a shown indicator by one whole step when its time has come and nothing else moves;
+    /// true when it moved (draw the page again). Its own clock moves by exactly one step, so it
+    /// turns at the same speed as when frames step it, and the whole page is drawn eight times a
+    /// second (two under Reduce motion) instead of at every refresh.
+    pub fn tick_indicator(&mut self, now_ms: u64) -> bool {
+        if !self.indicator_drawn || self.needs_scroll_frame() {
+            // Nothing shown, or a glide steps it with every frame.
+            self.spin_next_ms = None;
+            return false;
+        }
+        let speed = if self.reduced_motion() { 0.25 } else { 1.0 };
+        let every_ms = (INDICATOR_STEP_S / speed * 1000.0).round() as u64;
+        match self.spin_next_ms {
+            Some(at) if now_ms >= at => {
+                self.spin_t = (self.spin_t + INDICATOR_STEP_S) % 600.0;
+                self.spin_next_ms = Some(now_ms + every_ms);
+                true
+            }
+            Some(_) => false,
+            None => {
+                self.spin_next_ms = Some(now_ms + every_ms);
+                false
+            }
+        }
+    }
+
     pub fn needs_scroll_frame(&self) -> bool {
-        // A shown indicator is stepped by the frame clock, never by the wall clock.
+        // A page that asked to be drawn again at once (a measured layout, a timed note) and the
+        // version pick easing to its height. A shown indicator alone does not count: it turns by
+        // whole steps (`tick_indicator`), and a frame every refresh only for it kept a phone
+        // drawing the whole page 120 times a second for as long as a library check ran.
         if self.spinner_drawn || self.pick_h.is_some() {
             return true;
         }
@@ -8134,6 +8189,24 @@ impl AppState {
         let counts = if self.glass_page() { Self::ext_group_counts(&self.filtered_repo_extensions_counted()) } else { (0, 0) };
         let Some(idx) = self.ext_item_at_xy(x, rel_y - list_start, filtered.len(), counts) else { return };
         if let Some(ext) = filtered.get(idx).cloned() {
+            if ext.installed_code > 0 {
+                let (fx, fw) = self.ext_item_frame(idx, counts);
+                let row_top = list_start + self.ext_item_y(idx, counts);
+                let (_, more) = self.ext_row_buttons(fx, fw, row_top, true);
+                // A thumb's room round the small button (44 dp at least).
+                let hit = more.map(|m| {
+                    let (px, py) = (((44.0 * self.density - m.w) * 0.5).max(0.0), ((44.0 * self.density - m.h) * 0.5).max(0.0));
+                    Rect::new(m.x - px, m.y - py, m.w + 2.0 * px, m.h + 2.0 * py)
+                });
+                if let (Some(m), Some(h)) = (more, hit) {
+                    if h.contains(x, rel_y) {
+                        // The menu hangs from the button in page positions.
+                        let from = Rect::new(m.x, m.y + top - self.scroll_y, m.w, m.h);
+                        self.open_extension_menu(ext, from);
+                        return;
+                    }
+                }
+            }
             self.tap_repo_extension(ext);
         }
     }
@@ -8376,17 +8449,107 @@ impl AppState {
         self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
     }
 
-    /// The phone finished (or gave up on) installing `pkg`.
+    /// The phone finished (or gave up on) installing `pkg`. On success `why` may carry the version
+    /// code now in use (the phone reads it back from the file it loaded); the row then reads as
+    /// installed at that version. A success note only appears when that version is the one asked for.
     pub fn on_extension_installed(&mut self, pkg: &str, ok: bool, why: &str) {
         self.ext_installing.remove(pkg);
-        let ext = self.repo_extensions.iter().find(|e| e.pkg == pkg);
-        let name = ext.map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |e| e.name.clone());
-        let msg = match (ok, ext) {
-            (true, Some(e)) if e.installed_code > 0 => format!("{name} updated to v{}", e.version),
-            (true, _) => format!("{name} installed"),
-            (false, _) => format!("Couldn't install {name}: {why}"),
-        };
-        self.toast(msg);
+        let was_installed = self.repo_extensions.iter().any(|e| e.pkg == pkg && e.installed_code > 0);
+        let name = self.repo_extensions.iter().find(|e| e.pkg == pkg).map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |e| e.name.clone());
+        if !ok {
+            let verb = if was_installed { "update" } else { "install" };
+            // The reason only when it tells a person what to do; never a path or a code.
+            self.toast(match Self::ext_short_reason(why) {
+                Some(r) => format!("Couldn't {verb} {name}: {r}. Nothing changed."),
+                None => format!("Couldn't {verb} {name}. Nothing changed."),
+            });
+            return;
+        }
+        let in_use: Option<i64> = why.trim().parse().ok();
+        let mut stale = false;
+        for e in self.repo_extensions.iter_mut().filter(|e| e.pkg == pkg) {
+            let now = in_use.unwrap_or(e.code);
+            stale |= now < e.code;
+            e.installed_code = now;
+        }
+        let version = self.repo_extensions.iter().find(|e| e.pkg == pkg).map(|e| e.version.clone()).unwrap_or_default();
+        self.toast(match (stale, was_installed) {
+            (true, _) => format!("{name} is still the older version. Nothing changed."),
+            (false, true) => format!("{name} updated to v{version}"),
+            (false, false) => format!("{name} installed"),
+        });
+    }
+
+    /// The few reasons worth saying: what a person can act on.
+    fn ext_short_reason(why: &str) -> Option<&'static str> {
+        let w = why.to_ascii_lowercase();
+        let has = |ws: &[&str]| ws.iter().any(|x| w.contains(x));
+        if has(&["no room", "enospc", "no space"]) {
+            Some("no storage space")
+        } else if has(&["unable to resolve", "unknownhost", "timeout", "timed out", "failed to connect", "connection", "network", "couldn't download", "broke off"]) {
+            Some("no connection")
+        } else {
+            None
+        }
+    }
+
+    /// The row's more button asks first: "Remove X?" with Cancel and a red Remove. Nothing is
+    /// removed by this call.
+    pub fn ask_remove_extension(&mut self, ext: &RepoExtension) {
+        self.history_dialog = Some(ui_history::HistoryDialog {
+            count: 0,
+            title: format!("Remove {}?", ext.name),
+            text: "Your library stays.".into(),
+            go: "Remove".into(),
+            ext_pkg: Some(ext.pkg.clone()),
+        });
+    }
+
+    /// The red Remove of that question: takes the extension off.
+    pub fn confirm_remove_extension(&mut self, pkg: &str) {
+        let name = self.repo_extensions.iter().find(|e| e.pkg == pkg).map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |e| e.name.clone());
+        if self.ext_removing.contains(pkg) || self.ext_installing.contains(pkg) {
+            self.toast(format!("{name} is busy, try again in a moment"));
+            return;
+        }
+        self.ext_removing.insert(pkg.to_string());
+        self.toast(format!("Removing {name}..."));
+        self.cmds.push(AppCmd::RemoveExtension { pkg_name: pkg.to_string() });
+    }
+
+    /// The row's more button: opens the menu (Open when an update waits, and Remove) from it.
+    pub fn open_extension_menu(&mut self, ext: RepoExtension, from: Rect) {
+        let mut menu = CoverMenu { target: MenuFor::Extension(ext), from, categories: false, on_page: true, entries: Vec::new(), layout: CoverMenuLayout::default() };
+        self.fill_menu(&mut menu);
+        self.cover_menu = Some(menu);
+    }
+
+    /// Opens an installed extension's site (the row's Open).
+    pub fn tap_open_extension(&mut self, ext: RepoExtension) {
+        let mine: Vec<SourceInfo> = self.sources.iter().filter(|s| s.pkg_name == ext.pkg).cloned().collect();
+        match mine.iter().find(|s| self.lang_ok(&s.lang)).or(mine.first()) {
+            Some(src) => self.open_source(src.clone()),
+            None => self.toast(format!("{} has no site to open", ext.name)),
+        }
+    }
+
+    /// The phone finished (or gave up on) removing `pkg`.
+    pub fn on_extension_removed(&mut self, pkg: &str, ok: bool, why: &str) {
+        self.ext_removing.remove(pkg);
+        let name = self.repo_extensions.iter().find(|e| e.pkg == pkg).map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |e| e.name.clone());
+        if !ok {
+            self.toast(if why.contains("through Android") {
+                format!("{name} came from Android. Remove it in Android's app settings.")
+            } else {
+                format!("Couldn't remove {name}. Nothing changed.")
+            });
+            return;
+        }
+        for e in self.repo_extensions.iter_mut().filter(|e| e.pkg == pkg) {
+            e.installed_code = 0;
+        }
+        self.sources.retain(|s| s.pkg_name != pkg);
+        self.toast(format!("{name} removed"));
     }
 
     pub fn repo_extension_count(&self, repo: &ExtensionRepo) -> usize {
@@ -9345,6 +9508,9 @@ pub fn deduplicate_chapters(chapters: &[ChapterItem]) -> Vec<ChapterItem> {
 #[cfg(test)]
 #[path = "ui_fix_tests.rs"]
 mod fix_tests;
+#[cfg(test)]
+#[path = "basic_actions_tests.rs"]
+mod basic_actions_tests;
 
 #[cfg(test)]
 #[path = "anime_tests.rs"]
@@ -9515,7 +9681,7 @@ pub use ui_tracking_sheet::{Edit, TrackingAct, TrackingLayout, TrackingPanel, Tr
 #[path = "ui_torrentio.rs"]
 mod ui_torrentio;
 pub use ui_torrentio::{TORRENTIO_NOTICE_OK, TORRENTIO_NOTICE_TEXT, TORRENTIO_NOTICE_TITLE};
-pub use ui_addons::{AddonRowAt, AddonSourceRowAt, AddonSourceButton, ADDON_ROW_DP, QUALCOMM_DOWNLOAD_BYTES, SOURCE_ROW_DP, SOURCE_TITLE, SOURCE_WHAT};
+pub use ui_addons::{AddonRowAt, AddonSourceRowAt, AddonSourceButton, ADDON_ROW_DP, QUALCOMM_DOWNLOAD_BYTES, SOURCE_ROW_DP, SOURCE_TITLE};
 #[cfg(test)]
 #[path = "addons_tests.rs"]
 mod addons_tests;

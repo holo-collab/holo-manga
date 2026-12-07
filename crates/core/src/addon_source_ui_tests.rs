@@ -50,7 +50,7 @@ fn the_row_shows_the_built_in_source_with_one_button() {
         assert!(!st.addon_source_custom());
         let row = st.addon_source_row().unwrap();
         assert_eq!(row.buttons.iter().map(|b| b.1).collect::<Vec<_>>(), [AddonSourceButton::Change], "{look:?}");
-        assert!(st.addon_source_words().contains(ADDON_SOURCE));
+        assert_eq!(st.addon_source_words(), "Built-in");
         // It sits below the add-on rows and never over them.
         let last = st.addon_rows().last().unwrap().card;
         assert!(row.card.y >= last.y + last.h, "{look:?}");
@@ -62,7 +62,6 @@ fn the_row_shows_the_built_in_source_with_one_button() {
 fn the_row_says_it_is_the_torrentio_source_and_nothing_wider() {
     let (db, mut st) = page(Look::Modern);
     assert_eq!(SOURCE_TITLE, "Torrentio source");
-    assert_eq!(SOURCE_WHAT, "Where the Torrentio add-on is downloaded from. One already downloaded stays when you change it.");
     press(&mut st, &db, AddonSourceButton::Change);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ShowTextPrompt { title, .. } if title == "Torrentio source")), "{:?}", st.cmds);
     // Only the Torrentio download uses it: the other two add-ons never get a source.
@@ -93,7 +92,7 @@ fn the_question_names_the_page_being_added() {
 }
 
 #[test]
-fn on_a_narrow_phone_the_two_buttons_stack_and_never_overlap() {
+fn on_a_narrow_phone_the_two_buttons_stand_side_by_side_and_never_overlap() {
     for width in [640.0f32, 780.0, 1200.0] {
         let (_, mut st) = page(Look::Modern);
         st.width = width;
@@ -106,10 +105,8 @@ fn on_a_narrow_phone_the_two_buttons_stack_and_never_overlap() {
         }
         let apart = a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
         assert!(apart, "{width}: {a:?} {b:?}");
-        if dp < 300.0 {
-            assert!(a.y + a.h <= b.y || b.y + b.h <= a.y, "{width}: narrow means two rows");
-            assert!(a.w >= 150.0 * st.density, "{width}: room for the words");
-        }
+        assert!(a.x + a.w <= b.x && a.y == b.y, "{width} ({dp} dp): one line, never stacked");
+        assert!(row.status.y + row.status.h <= a.y, "{width}: the words are above the buttons");
     }
 }
 
@@ -178,8 +175,8 @@ fn use_the_built_in_source_goes_back_and_the_button_shows_only_for_a_custom_one(
     st.settings.addon_source = "someone/else".into();
     let row = st.addon_source_row().unwrap();
     assert_eq!(row.buttons.iter().map(|b| b.1).collect::<Vec<_>>(), [AddonSourceButton::UseBuiltin, AddonSourceButton::Change]);
-    assert_eq!(AddonSourceButton::UseBuiltin.label(), "Use the built-in source");
-    assert!(st.addon_source_words().contains("someone/else"));
+    assert_eq!(AddonSourceButton::UseBuiltin.label(), "Use built-in");
+    assert_eq!(st.addon_source_words(), "someone/else");
     press(&mut st, &db, AddonSourceButton::UseBuiltin);
     assert_eq!(st.addon_source(), ADDON_SOURCE);
     assert_eq!(db.load_settings().addon_source, "");

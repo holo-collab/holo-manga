@@ -481,6 +481,30 @@ pub fn recorded_source(data: &Path) -> Option<String> {
     v.get("source")?.as_str().map(String::from)
 }
 
+/// The version its list gave for the installed file; empty when none was kept (an install made before
+/// versions were kept, or the old way).
+pub fn recorded_version(data: &Path) -> String {
+    let Some(v) = std::fs::read(record_path(data)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return String::new() };
+    v.get("version").and_then(Value::as_str).unwrap_or("").to_string()
+}
+
+/// Whether the source's list names a later add-on than the installed one: `{"update":"<version>"}`,
+/// `{}`, or `{"error":..}` (the page stays quiet about that). Reads the list, and the key and
+/// signature where they apply, exactly as a download does. `base` stands in for the size and sum of an
+/// install that has no record.
+pub fn check_update(data: &Path, source: &str, keys: &str, get: &dyn Fn(&str, u64) -> manga_core::addon_source::Fetched, base: Pin) -> String {
+    use manga_core::addon_source as a;
+    use manga_core::addon_source::Fetched;
+    let pin = pinned_in(data, base);
+    let installed = a::Installed { version: recorded_version(data), size: pin.size, sha256: pin.sha256.to_string() };
+    let known = a::key_for(keys, source);
+    let list = get(&a::list_url(source), a::LIST_LIMIT);
+    let got = matches!(list, Fetched::Got(_));
+    let sig = if got && known.as_deref() != Some("") { get(&a::sig_url(source), 4096) } else { Fetched::Missing };
+    let pubkey = if got && known.is_none() { get(&a::pub_url(source), 4096) } else { Fetched::Missing };
+    a::check_json(source, keys, a::platform(), list, sig, pubkey, &installed)
+}
+
 /// The old pins apply again (an install made with them has no list record).
 pub fn clear_record(data: &Path) {
     let _ = std::fs::remove_file(record_path(data));
@@ -1021,6 +1045,101 @@ mod tests {
             clear_record(&d);
             assert_eq!(pinned_in(&d, base).sha256, base.sha256);
             let _ = std::fs::remove_dir_all(&d);
+        }
+
+        // ---- an update ----
+
+        /// A list for this computer naming `version` and `body`.
+        fn list_v(version: &str, body: &[u8]) -> String {
+            format!(r#"{{"version":"{version}","files":{{"{p}":{{"name":"the-file","size":{},"sha256":"{}"}}}}}}"#, body.len(), sum(body), p = a::platform())
+        }
+
+        fn page(source: &str, list: String) -> impl Fn(&str, u64) -> Fetched {
+            let url = a::list_url(source);
+            move |u: &str, _| if u == url { Fetched::Got(list.clone().into_bytes()) } else { Fetched::Missing }
+        }
+
+        /// Installs `body` from a list that named `version`, the way a download does.
+        fn installed_from_list(d: &Path, version: &str, body: &[u8]) {
+            let pages = vec![(a::list_url("someone/else"), list_v(version, body).into_bytes()), (a::file_url("someone/else", "the-file"), body.to_vec())];
+            let (_, _, r, _) = run("someone/else", &pages, "", d);
+            assert_eq!(r, Ok(()));
+        }
+
+        #[test]
+        fn a_download_remembers_the_version_and_a_later_list_is_an_update() {
+            let d = data("upd-version");
+            installed_from_list(&d, "0.1.0", b"old program");
+            assert_eq!(recorded_version(&d), "0.1.0");
+            let got = check_update(&d, "someone/else", "", &page("someone/else", list_v("0.2.0", b"new program")), release_pin());
+            assert_eq!(got, r#"{"update":"0.2.0"}"#);
+            let same = check_update(&d, "someone/else", "", &page("someone/else", list_v("0.1.0", b"old program")), release_pin());
+            assert_eq!(same, "{}");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn an_add_on_installed_before_versions_were_kept_is_compared_by_size_and_sum() {
+            let d = data("upd-unknown");
+            installed_from_list(&d, "0.1.0", b"old program");
+            // A record with no version, as an install made before versions were kept has.
+            let rec = serde_json::json!({"size": 11, "sha256": sum(b"old program"), "source": "someone/else"});
+            std::fs::write(record_path(&d), rec.to_string()).unwrap();
+            assert_eq!(recorded_version(&d), "");
+            assert_eq!(check_update(&d, "someone/else", "", &page("someone/else", list_v("0.2.0", b"new program")), release_pin()), r#"{"update":"0.2.0"}"#);
+            assert_eq!(check_update(&d, "someone/else", "", &page("someone/else", list_v("0.2.0", b"old program")), release_pin()), "{}", "the very same file: no update");
+            // No record at all (the old pins): the pinned size and sum stand in.
+            clear_record(&d);
+            assert_eq!(check_update(&d, "someone/else", "", &page("someone/else", list_v("0.2.0", b"new program")), release_pin()), r#"{"update":"0.2.0"}"#);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn a_list_that_cannot_be_read_gives_no_offer() {
+            let d = data("upd-quiet");
+            installed_from_list(&d, "0.1.0", b"old program");
+            let got = check_update(&d, "someone/else", "", &|_: &str, _| Fetched::Failed("Couldn't reach the page".into()), release_pin());
+            assert!(got.contains("error") && !got.contains("update"), "{got}");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn an_update_replaces_the_program_keeps_the_data_and_checks_before_swapping() {
+            let d = data("upd-swap");
+            installed_from_list(&d, "0.1.0", b"old program");
+            // What the add-on keeps: its data folder and a settings file.
+            std::fs::create_dir_all(dir(&d).join("data")).unwrap();
+            std::fs::write(dir(&d).join("data").join("settings.json"), "mine").unwrap();
+            // A damaged download changes nothing: the old program is still there and recorded.
+            let bad = vec![(a::list_url("someone/else"), list_v("0.2.0", b"new program").into_bytes()), (a::file_url("someone/else", "the-file"), b"new prograM".to_vec())];
+            let (_, _, r, _) = run("someone/else", &bad, "", &d);
+            assert!(r.is_err());
+            assert_eq!(std::fs::read(dir(&d).join(EXE)).unwrap(), b"old program");
+            assert_eq!(recorded_version(&d), "0.1.0");
+            // A good one swaps it, records the new version, and leaves the data alone.
+            let good = vec![(a::list_url("someone/else"), list_v("0.2.0", b"new program").into_bytes()), (a::file_url("someone/else", "the-file"), b"new program".to_vec())];
+            let (_, _, r, _) = run("someone/else", &good, "", &d);
+            assert_eq!(r, Ok(()));
+            assert_eq!(std::fs::read(dir(&d).join(EXE)).unwrap(), b"new program");
+            assert_eq!(recorded_version(&d), "0.2.0");
+            assert_eq!(std::fs::read_to_string(dir(&d).join("data").join("settings.json")).unwrap(), "mine");
+            assert!(!dir(&d).join(format!("{EXE}.part")).exists());
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn the_testers_folder_gives_the_list_for_the_check_too() {
+            let d = data("upd-folder");
+            let folder = data("upd-folder-src");
+            std::fs::create_dir_all(&folder).unwrap();
+            installed_from_list(&d, "0.1.0", b"old program");
+            std::fs::write(folder.join("addon.json"), list_v("0.3.0", b"newer")).unwrap();
+            let base = folder.to_str().unwrap().to_string();
+            let got = check_update(&d, ADDON_SOURCE, "", &|url, limit| base_get(&base, url.rsplit('/').next().unwrap(), limit), release_pin());
+            assert_eq!(got, r#"{"update":"0.3.0"}"#);
+            for p in [&d, &folder] {
+                let _ = std::fs::remove_dir_all(p);
+            }
         }
     }
 }

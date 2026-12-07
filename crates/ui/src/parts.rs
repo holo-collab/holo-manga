@@ -169,7 +169,9 @@ pub(crate) fn draw_row_text(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
         // No grey line: the name stands alone, in the middle of the row.
         (top + 34.0 * d, top + 44.0 * d, de * 1.3)
     } else {
-        (top + 25.0 * d, top + 44.0 * d, de * 1.3)
+        // Classic with no grey line: the name in the middle of its row (Classic uses Modern's 56 dp).
+        let t = if desc.is_empty() { top + 28.0 * d + 0.36 * te } else { top + 25.0 * d };
+        (t, top + 44.0 * d, de * 1.3)
     };
     r.text(gl, batch, title, x, title_base, te, w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
     let col = Rgba::hex(pal.sub);
@@ -260,9 +262,6 @@ mod measured_tests {
         for info in st.more_infos().iter() {
             measure_desc(r, st, pal, &info.desc, st.more_desc_width_in(info.row, info.fx, info.fw));
         }
-        for sec in SettingsSection::HUB.iter() {
-            measure_desc(r, st, pal, sec.subtitle_in(st.settings.look, st.desktop), st.hub_desc_width_px());
-        }
     }
 
     #[test]
@@ -308,11 +307,9 @@ mod measured_tests {
             }
             // The Settings hub, the same way.
             let hub = st.hub_info();
-            for (i, sec) in SettingsSection::HUB.iter().enumerate() {
-                let w = st.hub_desc_width_px();
-                let full = r.measure(sec.subtitle_in(st.settings.look, false), st.desc_em_px(), w * 4.0, pal.weight(Role::RowDesc));
-                assert_eq!(hub.lines[i].0 == 1, one_line || full <= w, "{look:?} hub {}", sec.title());
-                let want = if one_line { manga_core::ui::glass_parts::row_min_dp(hub.lines[i].0) * d } else { 68.0 * d + (hub.lines[i].0 as f32 - 1.0) * 17.0 * d };
+            for i in 0..SettingsSection::HUB.len() {
+                assert_eq!(hub.lines[i].0, 0, "hub rows carry no grey line");
+                let want = manga_core::ui::glass_parts::row_min_dp(0) * d;
                 assert_eq!(hub.tops[i + 1] - hub.tops[i], want);
             }
             // A tap in the last pixel row of the tallest More row still lands in it.

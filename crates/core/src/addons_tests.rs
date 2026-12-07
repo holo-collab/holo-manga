@@ -288,7 +288,7 @@ fn the_translation_row_follows_the_languages_ticked() {
     assert_eq!(st.addon_state_line(Addon::TranslationPack).0, "Ready · reads Japanese");
     st.settings.translate_sources = "ja,ko".into();
     assert_eq!(st.addon_state(Addon::TranslationPack), AddonState::Missing, "Korean is ticked and not here");
-    assert!(st.addon_state_line(Addon::TranslationPack).0.starts_with("Reads Japanese."));
+    assert!(st.addon_state_line(Addon::TranslationPack).0.starts_with("Reads Japanese"));
     assert!(st.addon_here(Addon::TranslationPack), "translating Japanese still works");
 }
 
@@ -694,4 +694,188 @@ fn the_torrentio_row_says_its_size_before_the_download() {
     st.on_torrentio_present(true);
     st.on_addon_disk(Addon::Torrentio, 11_590_280);
     assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Ready · 12 MB");
+}
+
+// ---- an update for the Torrentio add-on ----
+
+fn tio_phone() -> (MangaDb, AppState) {
+    let (db, mut st) = device(false);
+    st.on_torrentio_present(true);
+    st.on_addon_disk(Addon::Torrentio, 11_698_568);
+    st.cmds.clear();
+    (db, st)
+}
+
+fn checks(st: &AppState) -> usize {
+    cmds(st, |c| matches!(c, AppCmd::CheckTorrentioUpdate { .. }))
+}
+
+#[test]
+fn opening_the_page_with_the_add_on_here_asks_the_host_once_per_run() {
+    let (db, mut st) = tio_phone();
+    st.open_addons();
+    assert_eq!(checks(&st), 1);
+    st.handle_back(&db);
+    st.open_addons();
+    assert_eq!(checks(&st), 1, "the second visit does not ask again");
+}
+
+#[test]
+fn nothing_is_asked_when_the_add_on_is_not_here() {
+    let (_, mut st) = device(false);
+    st.open_addons();
+    assert_eq!(checks(&st), 0);
+    // Not on other screens either, with the add-on here.
+    let (_, mut st) = tio_phone();
+    st.on_torrentio_present(true);
+    assert_eq!(checks(&st), 0, "only the page asks");
+}
+
+#[test]
+fn the_question_carries_the_source_the_keys_and_the_mobile_data_rule() {
+    let (_, mut st) = tio_phone();
+    st.settings.torrentio_mobile_data = true;
+    st.settings.addon_keys = "a/b|KEY".into();
+    st.open_addons();
+    let Some(AppCmd::CheckTorrentioUpdate { source, keys, mobile_data }) = st.cmds.iter().find(|c| matches!(c, AppCmd::CheckTorrentioUpdate { .. })) else { panic!("no check") };
+    assert_eq!((source.as_str(), keys.as_str(), *mobile_data), (crate::addon_source::ADDON_SOURCE, "a/b|KEY", true));
+    let (_, mut st) = tio_phone();
+    st.open_addons();
+    let Some(AppCmd::CheckTorrentioUpdate { mobile_data, .. }) = st.cmds.iter().find(|c| matches!(c, AppCmd::CheckTorrentioUpdate { .. })) else { panic!("no check") };
+    assert!(!*mobile_data, "mobile data is off by default");
+}
+
+#[test]
+fn a_check_the_host_did_not_make_is_asked_again_on_the_next_visit() {
+    // On mobile data with the rule off the host stays out of it; the next visit may be on Wi-Fi.
+    let (db, mut st) = tio_phone();
+    st.open_addons();
+    st.on_torrentio_update_skipped();
+    st.handle_back(&db);
+    st.cmds.clear();
+    st.open_addons();
+    assert_eq!(checks(&st), 1);
+}
+
+#[test]
+fn a_newer_version_makes_the_row_say_so_and_offer_update() {
+    let (_, mut st) = tio_phone();
+    st.open_addons();
+    assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Ready · 12 MB");
+    st.on_torrentio_update_checked(r#"{"update":"0.2.0"}"#);
+    assert_eq!(st.addon_state_line(Addon::Torrentio), ("Update available · 0.2.0 · 12 MB".to_string(), false));
+    let row = st.addon_rows().into_iter().find(|r| r.addon == Addon::Torrentio).unwrap();
+    assert_eq!(row.buttons.iter().map(|(_, b)| *b).collect::<Vec<_>>(), [AddonButton::Settings, AddonButton::Update, AddonButton::Delete]);
+    assert!(matches!(st.addon_state(Addon::Torrentio), AddonState::Ready { .. }), "it is still downloaded and counted so");
+}
+
+#[test]
+fn nothing_changes_when_there_is_no_update_or_the_list_could_not_be_read() {
+    for answer in ["{}", r#"{"error":"Couldn't reach the page"}"#, "not json", ""] {
+        let (_, mut st) = tio_phone();
+        st.open_addons();
+        st.on_torrentio_update_checked(answer);
+        assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Ready · 12 MB", "{answer}");
+        assert!(st.active_toast().is_none(), "{answer}: silent");
+        let row = st.addon_rows().into_iter().find(|r| r.addon == Addon::Torrentio).unwrap();
+        assert_eq!(row.buttons.len(), 2, "{answer}");
+    }
+}
+
+#[test]
+fn an_answer_that_comes_after_the_add_on_was_deleted_is_ignored() {
+    let (_, mut st) = tio_phone();
+    st.open_addons();
+    st.on_addon_deleted(Addon::Torrentio);
+    st.on_torrentio_update_checked(r#"{"update":"0.2.0"}"#);
+    assert_eq!(st.addon_state(Addon::Torrentio), AddonState::Missing);
+    assert!(st.addon_state_line(Addon::Torrentio).0.starts_with("Not downloaded"));
+}
+
+#[test]
+fn update_sends_the_host_off_and_the_row_shows_the_bar_while_the_add_on_stays_here() {
+    let (db, mut st) = tio_phone();
+    st.open_addons();
+    st.on_torrentio_update_checked(r#"{"update":"0.2.0"}"#);
+    st.cmds.clear();
+    let b = button(&st, Addon::Torrentio, AddonButton::Update);
+    tap(&mut st, &db, b, 1_000);
+    assert_eq!(cmds(&st, |c| matches!(c, AppCmd::UpdateTorrentio { .. })), 1);
+    assert_eq!(cmds(&st, |c| matches!(c, AppCmd::DeleteAddon(_))), 0, "an update deletes nothing");
+    st.on_addon_progress(Addon::Torrentio, 4_000_000, 11_698_568);
+    assert!(matches!(st.addon_state(Addon::Torrentio), AddonState::Downloading { .. }));
+    assert!(st.torrentio_ready, "its sources stay in Browse while it updates");
+    // Done: the row is Ready again, with no offer.
+    st.on_torrentio_updated("");
+    assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Ready · 12 MB");
+    assert_eq!(st.active_toast(), Some("Torrentio updated"));
+}
+
+#[test]
+fn an_update_that_needs_the_app_restarted_says_so() {
+    let (db, mut st) = tio_phone();
+    st.open_addons();
+    st.on_torrentio_update_checked(r#"{"update":"0.2.0"}"#);
+    let b = button(&st, Addon::Torrentio, AddonButton::Update);
+    tap(&mut st, &db, b, 1_000);
+    st.on_torrentio_updated("restart");
+    assert!(st.active_toast().is_some_and(|t| t.starts_with("Torrentio updated.") && t.contains("open it again")), "{:?}", st.active_toast());
+}
+
+#[test]
+fn a_failed_update_says_why_keeps_the_row_ready_and_the_offer() {
+    let (db, mut st) = tio_phone();
+    st.open_addons();
+    st.on_torrentio_update_checked(r#"{"update":"0.2.0"}"#);
+    let b = button(&st, Addon::Torrentio, AddonButton::Update);
+    tap(&mut st, &db, b, 1_000);
+    st.on_addon_failed(Addon::Torrentio, "The download arrived damaged. Try again".into());
+    assert_eq!(st.active_toast(), Some("Couldn't update Torrentio: The download arrived damaged. Try again"));
+    assert!(matches!(st.addon_state(Addon::Torrentio), AddonState::Ready { .. }), "the old program is still there and ready");
+    assert!(st.addon_state_line(Addon::Torrentio).0.starts_with("Update available"), "and can be tried again");
+}
+
+#[test]
+fn cancelling_an_update_keeps_the_add_on_as_it_was() {
+    let (db, mut st) = tio_phone();
+    st.open_addons();
+    st.on_torrentio_update_checked(r#"{"update":"0.2.0"}"#);
+    let b = button(&st, Addon::Torrentio, AddonButton::Update);
+    tap(&mut st, &db, b, 1_000);
+    st.on_addon_cancelled(Addon::Torrentio);
+    assert_eq!(st.active_toast(), Some("Stopped. Torrentio was not changed"));
+    assert!(st.addon_state_line(Addon::Torrentio).0.starts_with("Update available"));
+}
+
+#[test]
+fn an_update_is_refused_with_a_sentence_while_a_video_from_the_add_on_plays() {
+    let (db, mut st) = tio_phone();
+    st.open_addons();
+    st.on_torrentio_update_checked(r#"{"update":"0.2.0"}"#);
+    st.cmds.clear();
+    let (_d, play) = super::player_tests::playing_state();
+    st.player = play.player;
+    st.player.as_mut().unwrap().torrent_hash = Some("abc".into());
+    st.addon_update(Addon::Torrentio);
+    assert_eq!(cmds(&st, |c| matches!(c, AppCmd::UpdateTorrentio { .. })), 0);
+    assert_eq!(st.active_toast(), Some("Close the video first: Torrentio can't update while it is playing one."));
+    let _ = db;
+}
+
+#[test]
+fn deleting_the_add_on_forgets_the_offer_and_a_new_download_is_not_offered_the_same_update() {
+    let (_, mut st) = tio_phone();
+    st.open_addons();
+    st.on_torrentio_update_checked(r#"{"update":"0.2.0"}"#);
+    st.on_addon_deleted(Addon::Torrentio);
+    st.on_addon_done(Addon::Torrentio);
+    assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Ready", "a fresh download is the newest: no offer");
+}
+
+#[test]
+fn only_torrentio_has_an_update_button() {
+    let (_, st) = qualcomm_phone();
+    assert!(AddonState::Ready { bytes: 1 }.buttons().iter().all(|b| *b != AddonButton::Update));
+    assert_eq!(AddonButton::Update.label(), "Update");
+    let _ = st;
 }

@@ -256,6 +256,64 @@ pub fn plan_json(source: &str, keys: &str, platform: &str, list: Fetched, sig: F
     v.to_string()
 }
 
+/// What the app knows of the add-on that is installed: the version its list gave (empty when it
+/// was installed before versions were kept, or the old way), and its size and sum.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installed {
+    pub version: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+/// The numbers of a version ("v0.10.1" gives 0, 10, 1), or None when it is not made of numbers.
+fn version_numbers(v: &str) -> Option<Vec<u64>> {
+    let v = v.trim();
+    let v = v.strip_prefix(['v', 'V']).unwrap_or(v);
+    v.split('.').map(|p| p.parse::<u64>().ok()).collect()
+}
+
+/// True when `new` is a later version than `old`. Versions made of numbers compare number by
+/// number (1.0 and 1.0.0 are the same); any others count as later when they differ.
+pub fn version_newer(new: &str, old: &str) -> bool {
+    match (version_numbers(new), version_numbers(old)) {
+        (Some(mut a), Some(mut b)) => {
+            let n = a.len().max(b.len());
+            a.resize(n, 0);
+            b.resize(n, 0);
+            a > b
+        }
+        _ => new.trim() != old.trim(),
+    }
+}
+
+/// The version to offer as an update, or None. With the installed version known, only a later one is
+/// offered. Without it (an add-on installed before versions were kept) a different size or sum
+/// for this device is the sign.
+pub fn update_offer(list_version: &str, file: &AddonFile, installed: &Installed) -> Option<String> {
+    let newer = if installed.version.trim().is_empty() {
+        file.size != installed.size || !file.sha256.eq_ignore_ascii_case(&installed.sha256)
+    } else {
+        version_newer(list_version, &installed.version)
+    };
+    newer.then(|| list_version.to_string())
+}
+
+/// The check for an update, from what the host fetched: one line of JSON, `{"update":"<version>"}`,
+/// `{}` when there is none, or `{"error":"..."}` when the list could not be used (the host and the
+/// page stay quiet about that). Reads the list exactly as a download does.
+pub fn check_json(source: &str, keys: &str, platform: &str, list: Fetched, sig: Fetched, pubkey: Fetched, installed: &Installed) -> String {
+    let known = key_for(keys, source);
+    let v = match plan(source, known.as_deref(), platform, list, sig, pubkey) {
+        Ok(Plan::List { file, version, .. }) => match update_offer(&version, &file, installed) {
+            Some(v) => serde_json::json!({"update": v}),
+            None => serde_json::json!({}),
+        },
+        Ok(Plan::OldPins) => serde_json::json!({"error": "The page has no list yet."}),
+        Err(e) => serde_json::json!({"error": e}),
+    };
+    v.to_string()
+}
+
 #[cfg(test)]
 #[path = "addon_source_tests.rs"]
 mod tests;

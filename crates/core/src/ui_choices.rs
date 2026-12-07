@@ -138,22 +138,6 @@ impl AppState {
 
     const THEME_ROW_H: f32 = 100.0;
 
-    /// Frosted glass says what it does in one line on a computer, and on a phone two: the
-    /// older phones that can turn it off if it feels slow.
-    pub fn glass_text(&self) -> &'static str {
-        if self.desktop {
-            "Blurs the page behind the top bar; the side panel stays tinted"
-        } else {
-            "Bars blur what scrolls under them. Turn off if an older phone is slow."
-        }
-    }
-
-    /// The Frosted glass row has a second line to read in full, so it is marked two-line.
-    pub fn frosted_row_two(&self) -> bool {
-        // (A computer's two-column page has a narrower column than its one wide page.)
-        !self.desktop || self.more_two_col()
-    }
-
     /// Frosted glass is Modern's setting: in Classic on a computer nothing is drawn differently
     /// with it on or off, so Appearance does not offer it there (the rows below move up).
     pub fn frosted_row_shown(&self) -> bool {
@@ -168,7 +152,7 @@ impl AppState {
     }
 
     fn frosted_row_h(&self) -> f32 {
-        glass_parts::row_min_dp(if self.frosted_row_two() { 2 } else { 1 })
+        glass_parts::row_min_dp(0)
     }
 
     /// Where the Reduce motion row starts (dp from the top of the page): a card of its own
@@ -184,17 +168,6 @@ impl AppState {
             return LOOK_CARDS_Y + glass_parts::LOOK_CARD_H_DP + glass_parts::LABEL_TOP_DP;
         }
         self.reduce_row_y() + self.frosted_row_h() + glass_parts::LABEL_TOP_DP
-    }
-
-    /// What Reduce motion says it does, and that the device decides until the switch is used.
-    pub fn reduce_motion_text(&self) -> &'static str {
-        // Once the person has used the switch the device no longer decides: say only what it does.
-        match (self.desktop, self.settings.reduce_chosen) {
-            (true, false) => "No bouncing or sliding. Follows this computer until you change it",
-            (true, true) => "No bouncing or sliding, only short fades",
-            (false, false) => "No bouncing or sliding, only short fades. Follows your phone until you change it.",
-            (false, true) => "No bouncing or sliding, only short fades.",
-        }
     }
 
     /// What the empty Categories page says, naming the header's button as it is labelled.
@@ -722,7 +695,7 @@ impl AppState {
     /// the page's state.
     pub fn data_storage_row_text(&self, idx: usize) -> (&'static str, &'static str) {
         if idx == self.data_move_row() {
-            ("Move library to another source", "Switch titles to another site")
+            ("Move library to another source", "")
         } else {
             ("", "")
         }

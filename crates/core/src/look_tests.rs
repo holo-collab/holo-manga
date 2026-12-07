@@ -531,11 +531,10 @@ fn long_descriptions_on_more_and_settings_rows_take_two_lines_and_taps_follow() 
         assert!(st.settings.downloaded_only, "{look:?}: the lower part of the two-line row toggles it");
         assert!(!st.settings.incognito_mode);
 
-        // Settings hub: a description that does not fit takes a second line in Classic.
+        // Settings hub: a name and no grey line, so every row is the one-line height.
         st.screen = Screen::Settings;
-        st.set_desc_measured(SettingsSection::DataStorage.subtitle_for(false), st.hub_desc_width_px(), 2, 10);
         let i = SettingsSection::HUB.iter().position(|s| *s == SettingsSection::DataStorage).unwrap();
-        assert_eq!(st.hub_row_lines(i), 1);
+        assert_eq!(st.hub_row_lines(i), 0);
         assert!(st.hub_row_h(i) <= hub_min * d);
         let short = SettingsSection::HUB.iter().position(|s| *s == SettingsSection::Reader).unwrap();
         assert_eq!(st.hub_row_h(short), hub_min * d);

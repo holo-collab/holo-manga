@@ -73,6 +73,9 @@ pub enum Msg {
     /// A list's repo.json: (list address, its text).
     RepoMeta(String, String),
     Installed { pkg: String, ok: bool, msg: String },
+    Removed { pkg: String, ok: bool, msg: String },
+    /// The extension versions really loaded: {package: version code}.
+    Versions(std::collections::HashMap<String, i64>),
     Filters { source_id: i64, json: String },
     Videos { json: String, err: String },
     Toast(String),
@@ -99,6 +102,10 @@ pub enum AddonNews {
     Here(manga_core::addons::Addon),
     /// A page's key, the first time the add-on was fetched from it (empty: it offers none).
     SourceKey(String, String),
+    /// The answer to "is there a later add-on?": one line of JSON from `addon_source::check_json`.
+    UpdateChecked(String),
+    /// The add-on's program was replaced (the text is "restart" when it was running in this run of the app).
+    Updated(String),
 }
 
 pub type Sender = Arc<dyn Fn(Msg) + Send + Sync>;
@@ -367,7 +374,9 @@ impl Shared {
             changed
         };
         if changed || always {
+            let versions = loaded.iter().map(|l| (l.pkg.clone(), l.code)).collect();
             self.send(Msg::Sources(list));
+            self.send(Msg::Versions(versions));
         }
     }
 
@@ -421,9 +430,28 @@ impl Shared {
         }
     }
 
+    /// Stops the helper so the next use starts a fresh one that reads what is installed now:
+    /// an updated extension runs its new code, a removed one is not there at all.
+    fn stop_engine(&self) {
+        let mut engine = self.engine.lock().unwrap();
+        if matches!(*engine, Engine::On(_)) {
+            log::info!("restarting the extension helper so it reads what is installed now");
+            *engine = Engine::Off;
+        }
+        self.changed.notify_all();
+    }
+
     fn install(&self, apk_url: &str, pkg: &str) {
-        let done = self.ext().and_then(|ext| {
-            let info = ext.store().install_from(apk_url, pkg)?;
+        // The new file goes in first; a failed or damaged download leaves the old one working.
+        let store = Store::new(self.data.join("extensions"));
+        let was_installed = self.installed.lock().unwrap().contains_key(pkg);
+        let put = store.install_from(apk_url, pkg);
+        if put.is_ok() && was_installed {
+            // The running helper may still hold the old code: a fresh one reads the new file.
+            self.stop_engine();
+        }
+        let done = put.and_then(|info| {
+            let ext = self.ext()?;
             let apk = ext.store().installed().into_iter().find(|(i, _)| i.pkg == info.pkg).map(|(_, p)| p).ok_or("the installed copy went missing")?;
             let sources = ext.load(&info, &apk)?;
             Ok((info, sources))
@@ -440,10 +468,29 @@ impl Shared {
                 kept.retain(|l| l.pkg != info.pkg);
                 kept.push(Loaded { pkg: info.pkg.clone(), code: info.code, nsfw: info.nsfw, sources });
                 self.list.save(&kept);
-                self.send(Msg::Installed { pkg: pkg.to_string(), ok: true, msg: String::new() });
+                self.send(Msg::Installed { pkg: pkg.to_string(), ok: true, msg: info.code.to_string() });
                 self.use_list(&kept, true);
             }
             Err(e) => self.send(Msg::Installed { pkg: pkg.to_string(), ok: false, msg: e }),
+        }
+    }
+
+    /// Takes an extension off the computer: its file and converted code, and its sources from the list.
+    fn remove(&self, pkg: &str) {
+        let store = Store::new(self.data.join("extensions"));
+        match store.remove(pkg) {
+            Ok(()) => {
+                let installed: Vec<(String, i64)> = store.installed().into_iter().map(|(i, _)| (i.pkg, i.code)).collect();
+                let mut kept = self.list.matching(&installed).unwrap_or_default();
+                kept.retain(|l| l.pkg != pkg);
+                self.list.save(&kept);
+                // The helper still holds its code: stop it, so a removed extension cannot be opened
+                // by a title that was saved from it. The next use starts one without it.
+                self.stop_engine();
+                self.send(Msg::Removed { pkg: pkg.to_string(), ok: true, msg: String::new() });
+                self.use_list(&kept, true);
+            }
+            Err(e) => self.send(Msg::Removed { pkg: pkg.to_string(), ok: false, msg: e }),
         }
     }
 
@@ -755,6 +802,62 @@ impl Host {
         });
     }
 
+    /// Reads the source's list (once per run, the page asks) and says whether it names a later add-on.
+    fn check_torrentio_update(&self, source: String, keys: String) {
+        let s = self.shared.clone();
+        let _ = std::thread::Builder::new().name("torrentio-check".into()).spawn(move || {
+            let base_pin = *s.tio_pin.lock().unwrap();
+            let over = s.tio_base.lock().unwrap().clone();
+            let answer = match over {
+                Some(base) => torrentio::check_update(&s.data, &source, &keys, &|url, limit| torrentio::base_get(&base, url.rsplit('/').next().unwrap_or(""), limit), base_pin),
+                None => torrentio::check_update(&s.data, &source, &keys, &torrentio::http_get, base_pin),
+            };
+            s.send(Msg::Addon(AddonNews::UpdateChecked(answer)));
+        });
+    }
+
+    /// Replaces the add-on's program with the source's later one. The running add-on is stopped first (a
+    /// program in use cannot be replaced on Windows); its data and settings are not touched, and the
+    /// old program stays until the new one has arrived whole with the list's size and sum.
+    fn update_torrentio(&self, source: String, keys: String) {
+        let s = self.shared.clone();
+        if s.tio_getting.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        s.tio_stop.clear();
+        let _ = std::thread::Builder::new().name("torrentio-update".into()).spawn(move || {
+            let say = |done: u64, total: u64| s.send(Msg::Addon(AddonNews::Progress { addon: Addon::Torrentio, done, total }));
+            let no_list = || Err("The page has no add-on list.".to_string());
+            let learn = |src: &str, key: &str| s.send(Msg::Addon(AddonNews::SourceKey(src.to_string(), key.to_string())));
+            if let Some(running) = s.torrentio.lock().unwrap().take() {
+                running.stop();
+            }
+            let over = s.tio_base.lock().unwrap().clone();
+            let r = match over {
+                Some(base) => torrentio::get_from_source(
+                    &s.data,
+                    &source,
+                    &keys,
+                    &|url, limit| torrentio::base_get(&base, url.rsplit('/').next().unwrap_or(""), limit),
+                    &|name| torrentio::base_file(&base, name),
+                    &say,
+                    &s.tio_stop,
+                    &learn,
+                    &no_list,
+                ),
+                None => torrentio::get_from_source(&s.data, &source, &keys, &torrentio::http_get, &|name| torrentio::source_fetcher(&source, name)(name), &say, &s.tio_stop, &learn, &no_list),
+            };
+            s.tio_getting.store(false, Ordering::SeqCst);
+            s.send(Msg::Addon(match r {
+                // The add-on is a separate program here: the next start runs the new one.
+                Ok(()) => AddonNews::Updated(String::new()),
+                Err(e) if e == crate::addons::CANCELLED => AddonNews::Cancelled(Addon::Torrentio),
+                Err(e) => AddonNews::Failed(Addon::Torrentio, e),
+            }));
+            s.send(Msg::Addon(AddonNews::Disk(Addon::Torrentio, crate::addons::dir_bytes(&torrentio::dir(&s.data)))));
+        });
+    }
+
     /// Stops the add-on and takes its folder, and the videos it kept, off the disk.
     fn delete_torrentio(&self) {
         let s = self.shared.clone();
@@ -852,6 +955,8 @@ impl Host {
         match cmd {
             AppCmd::ReloadExtensions => self.lists.run(move || s.reload()),
             AppCmd::FetchRepoIndex { repo_url } => self.lists.run(move || s.repo(&repo_url)),
+            AppCmd::CheckExtensions => self.lists.run(move || s.reload()),
+            AppCmd::RemoveExtension { pkg_name } => self.lists.run(move || s.remove(&pkg_name)),
             AppCmd::InstallExtension { apk_url, pkg_name } => self.lists.run(move || s.install(&apk_url, &pkg_name)),
             AppCmd::FetchSourceFeed { source_id, feed, query, page, filters } => self.lists.run(move || {
                 let feed = match feed {
@@ -1000,6 +1105,8 @@ impl Host {
                 s.send(Msg::Videos { json, err });
             }),
             AppCmd::GetTorrentio { source, keys } => self.get_torrentio(source, keys),
+            AppCmd::CheckTorrentioUpdate { source, keys, .. } => self.check_torrentio_update(source, keys),
+            AppCmd::UpdateTorrentio { source, keys } => self.update_torrentio(source, keys),
             AppCmd::CancelAddon(Addon::Torrentio) => s.tio_stop.press(),
             // Kept for its next start; sent now only if it is running (settings never start it).
             AppCmd::TorrentioSettings { store_limit_bytes, up_limit_bps, mobile_data, torrentio_base } => {
@@ -1105,7 +1212,7 @@ mod tests {
     fn next_not_sources(rx: &mpsc::Receiver<Msg>) -> Msg {
         loop {
             match next(rx) {
-                Msg::Sources(_) => continue,
+                Msg::Sources(_) | Msg::Versions(_) => continue,
                 m => return m,
             }
         }
@@ -1145,6 +1252,55 @@ mod tests {
 
     fn feed(host: &Host) {
         host.handle(AppCmd::FetchSourceFeed { source_id: 9, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() });
+    }
+
+    /// Removing an extension stops the helper that still holds its code, so a title saved from
+    /// it cannot be opened through it; the next use starts a helper without it.
+    #[test]
+    fn removing_an_extension_stops_the_helper_that_still_holds_its_code() {
+        let dir = data("remove");
+        let (host, rx) = fake(&dir);
+        host.handle(AppCmd::ReloadExtensions);
+        let _ = next(&rx);
+        feed(&host);
+        let _ = next_not_sources(&rx);
+        assert!(host.engine_running(), "browsing started the helper");
+        host.handle(AppCmd::RemoveExtension { pkg_name: "p.gone".into() });
+        let Msg::Removed { pkg, ok, .. } = next_not_sources(&rx) else { panic!("not the answer to Remove") };
+        assert_eq!((pkg.as_str(), ok), ("p.gone", true));
+        assert!(!host.engine_running(), "the helper that held the old code is gone");
+    }
+
+    /// A damaged download of an update says so and changes nothing: the old file stays, the
+    /// helper keeps running with the old code.
+    #[test]
+    fn a_damaged_update_download_leaves_the_old_copy_and_the_helper_alone() {
+        use std::io::{Read, Write};
+        let dir = data("damaged");
+        let (host, rx) = fake(&dir);
+        host.handle(AppCmd::ReloadExtensions);
+        let _ = next(&rx);
+        feed(&host);
+        let _ = next_not_sources(&rx);
+        host.shared.installed.lock().unwrap().insert("p.old".into(), 3);
+        let old = dir.join("extensions").join("p.old.apk");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, b"old copy").unwrap();
+        let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/p.apk", srv.local_addr().unwrap());
+        std::thread::spawn(move || {
+            if let Ok((mut c, _)) = srv.accept() {
+                let mut buf = [0u8; 512];
+                let _ = c.read(&mut buf);
+                let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nJUNK");
+            }
+        });
+        host.handle(AppCmd::InstallExtension { apk_url: url, pkg_name: "p.old".into() });
+        let Msg::Installed { ok, msg, .. } = next_not_sources(&rx) else { panic!("not the answer to Install") };
+        assert!(!ok, "a damaged file is not an update");
+        assert!(msg.contains("not an extension"), "{msg}");
+        assert_eq!(std::fs::read(&old).unwrap(), b"old copy", "the old copy is untouched");
+        assert!(host.engine_running(), "the helper was not restarted for nothing");
     }
 
     #[test]

@@ -142,7 +142,7 @@ fn an_alert_has_a_left_aligned_title_and_message_and_two_capsules_side_by_side()
         let (_db, mut st) = history_state(dark, Look::Modern);
         // One plain frame first, so the question opens over a page the screen has already seen.
         shot(&gl, &mut r, &mut pages, &mut st);
-        st.history_dialog = Some(manga_core::ui::HistoryDialog { count: 6, title: "Clear manga history?".into(), text: "This removes 6 entries. Your library and downloads stay as they are.".into() });
+        st.history_dialog = Some(manga_core::ui::HistoryDialog { count: 6, title: "Clear manga history?".into(), text: "This removes 6 entries. Your library and downloads stay as they are.".into(), go: "Clear".into(), ext_pkg: None });
         let px = settled(&gl, &mut r, &mut pages, &mut st);
         save(&format!("alert-{}", if dark { "dark" } else { "light" }), &px);
         let pal = palette(&st);

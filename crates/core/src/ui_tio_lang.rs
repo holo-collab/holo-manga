@@ -188,9 +188,9 @@ impl AppState {
             }
         };
         vec![
-            (ROW_SHOW, "Versions with no language marked always show.".to_string(), SetRowKind::Value(show)),
-            (ROW_SOUND, "Only when the video has a sound track in it.".to_string(), SetRowKind::Value(one(&s.torrentio_sound_lang, false))),
-            (ROW_SUBS, "Only when the video has subtitles in it.".to_string(), SetRowKind::Value(one(&s.torrentio_sub_lang, true))),
+            (ROW_SHOW, String::new(), SetRowKind::Value(show)),
+            (ROW_SOUND, String::new(), SetRowKind::Value(one(&s.torrentio_sound_lang, false))),
+            (ROW_SUBS, String::new(), SetRowKind::Value(one(&s.torrentio_sub_lang, true))),
         ]
     }
 

@@ -406,7 +406,7 @@ pub(crate) fn draw_alert_with(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
 pub(crate) fn draw_history_dialog(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let Some((b, buttons)) = st.history_dialog_rects() else { return };
     let Some(dlg) = st.history_dialog.as_ref() else { return };
-    draw_alert(gl, r, batch, st, b, buttons, &dlg.title, &dlg.text, "Clear");
+    draw_alert(gl, r, batch, st, b, buttons, &dlg.title, &dlg.text, &dlg.go);
 }
 
 // ---- the message pill ----
