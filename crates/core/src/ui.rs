@@ -4813,6 +4813,11 @@ impl AppState {
             }
             self.browse_items.push(m);
         }
+        // A big-screen page that lands with the highlight already in its last rows asks for the
+        // next one by itself (not after a page that failed: that waits for a press).
+        if self.big_page() == Some(BigPage::Site) && self.browse_error.is_none() {
+            self.bs_site_more();
+        }
     }
 
     pub fn open_manga_detail(&mut self, manga: MangaItem, db: &MangaDb) {

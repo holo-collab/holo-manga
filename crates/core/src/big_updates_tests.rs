@@ -252,3 +252,23 @@ fn coming_back_from_a_reader_shows_the_read_marks_at_once() {
     assert_eq!(st.big_page(), Some(BigPage::Updates));
     assert!(!st.big.updates.rows[0].new, "the NEW mark is gone as soon as the page is back, before any button");
 }
+
+#[test]
+fn a_page_that_arrives_with_the_highlight_already_near_the_end_asks_for_the_next_once() {
+    let (db, mut st) = sample(BigKind::Site);
+    let src = st.active_source.clone().unwrap().id;
+    let items = |n: usize| super::big_browse::sample_items(src, n);
+    // A short first page: the highlight is on its last row from the start, with no press.
+    st.on_source_feed_loaded(src, 1, items(6), true, None, &db);
+    assert_eq!(feed_pages(&st.take_cmds()), [2], "the highlight is on the last row: the next page is asked for by itself");
+    assert!(st.browse_loading);
+    // Not again while it loads.
+    press(&mut st, &db, PadButton::Pad(Dir::Down));
+    assert!(feed_pages(&st.take_cmds()).is_empty());
+    // A page that fails does not start an endless loop of asking.
+    st.on_source_feed_loaded(src, 2, Vec::new(), true, Some("HTTP 503".into()), &db);
+    assert!(feed_pages(&st.take_cmds()).is_empty());
+    // The last page ends it.
+    st.on_source_feed_loaded(src, 2, items(6), false, None, &db);
+    assert!(feed_pages(&st.take_cmds()).is_empty());
+}

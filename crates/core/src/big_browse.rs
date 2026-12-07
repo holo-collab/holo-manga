@@ -136,7 +136,7 @@ impl AppState {
     }
 
     /// With the highlight in the last two rows of the site's list, asks for the next page.
-    fn bs_site_more(&mut self) {
+    pub(crate) fn bs_site_more(&mut self) {
         let n = self.browse_items.len();
         if n == 0 || !self.browse_has_next || self.browse_loading {
             return;
