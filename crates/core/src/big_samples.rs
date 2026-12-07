@@ -14,6 +14,8 @@ pub enum BigKind {
     GridManga,
     GridAnime,
     GridEmpty,
+    /// A library of one title.
+    GridOne,
     /// A grid whose first titles are long, one of them in Japanese.
     GridLongTitle,
     Updates,
@@ -55,10 +57,11 @@ pub enum BigKind {
 }
 
 impl BigKind {
-    pub const ALL: [BigKind; 35] = [
+    pub const ALL: [BigKind; 36] = [
         BigKind::GridManga,
         BigKind::GridAnime,
         BigKind::GridEmpty,
+        BigKind::GridOne,
         BigKind::GridLongTitle,
         BigKind::Updates,
         BigKind::UpdatesEmpty,
@@ -115,7 +118,7 @@ pub fn big_setup(w: f32, h: f32) -> SampleSetup {
 pub fn big_sample(kind: BigKind, s: SampleSetup) -> Option<(MangaDb, AppState)> {
     use BigKind::*;
     let built = match kind {
-        GridManga | GridAnime | GridEmpty | GridLongTitle => big_grid::grid_sample(kind, s),
+        GridManga | GridAnime | GridEmpty | GridOne | GridLongTitle => big_grid::grid_sample(kind, s),
         Updates | UpdatesEmpty => big_updates::updates_sample(kind, s),
         Browse | BrowseNoSites | Site | SiteLoading | SiteFailed | SiteEmpty => big_browse::browse_sample(kind, s),
         Title | TitleAnime | TitleLoading | TitleFailed | VersionsLoading | VersionsList | VersionsFailed => big_title::title_sample(kind, s),

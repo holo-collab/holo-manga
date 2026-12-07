@@ -273,6 +273,28 @@ pub fn grid_geom(w: f32, h: f32) -> GridGeom {
     }
 }
 
+/// Where the parts of an empty, loading or failed block sit in `area` (one line, the words
+/// under it and, when asked, one button), for a window `h` high.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StateGeom {
+    /// The top of the line of words.
+    pub top: f32,
+    pub line_h: f32,
+    pub sub_h: f32,
+    pub gap: f32,
+    pub button: Rect,
+}
+
+pub fn state_geom(area: Rect, h: f32, with_button: bool) -> StateGeom {
+    let s = scale(h);
+    let (lp, sp) = (BsText::StateLine.px(s), BsText::RowSub.px(s));
+    let (lh, sh, gap, bh, bw) = (lp * 1.4, sp * 1.4, 8.0 * s, 64.0 * s, 320.0 * s);
+    let total = lh + gap + sh + if with_button { 32.0 * s + bh } else { 0.0 };
+    let top = area.y + (area.h - total) / 2.0;
+    let cx = area.x + area.w / 2.0;
+    StateGeom { top, line_h: lh, sub_h: sh, gap, button: Rect::new(cx - bw / 2.0, top + lh + gap + sh + 32.0 * s, bw, bh) }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ListGeom {
     pub left: f32,
@@ -449,29 +471,6 @@ pub fn keyboard_geom(w: f32, h: f32) -> KeyboardGeom {
     let panel = Rect::new(field.x, h - 64.0 * s - panel_h, field.w, panel_h);
     let key_w = ((field.w - 2.0 * pad - 9.0 * gap) / 10.0).max(0.0);
     KeyboardGeom { field, panel, key_w, key_h, gap, rows }
-}
-
-/// Where the parts of an empty, loading or failed block sit when the block is centred in `area`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct StateGeom {
-    /// Top of the first line.
-    pub top: f32,
-    pub line_h: f32,
-    pub sub_h: f32,
-    pub gap: f32,
-    /// The one button under the words (only drawn when the block has one).
-    pub button: Rect,
-}
-
-pub fn state_geom(area: Rect, h: f32, has_button: bool) -> StateGeom {
-    let s = scale(h);
-    let (lp, sp) = (BsText::StateLine.px(s), BsText::RowSub.px(s));
-    let (line_h, sub_h, gap, button_h) = (lp * 1.4, sp * 1.4, 8.0 * s, 64.0 * s);
-    let total = line_h + gap + sub_h + if has_button { 32.0 * s + button_h } else { 0.0 };
-    let top = area.y + (area.h - total) / 2.0;
-    let bw = 320.0 * s;
-    let button = Rect::new(area.x + area.w / 2.0 - bw / 2.0, top + line_h + gap + sub_h + 32.0 * s, bw, button_h);
-    StateGeom { top, line_h, sub_h, gap, button }
 }
 
 /// What one list row shows.

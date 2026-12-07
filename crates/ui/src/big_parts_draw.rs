@@ -255,7 +255,7 @@ pub(crate) fn cover_tile(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &mut 
     let inner = Rect::new(rect.x + hl, rect.y + hl, rect.w - 2.0 * hl, rect.h - 2.0 * hl);
     let cover = Rect::new(inner.x, inner.y, inner.w, inner.h - bar_h);
     cover_picture(r, batch, st, cover, &item.cover_key(), item.source_id, &item.thumbnail_url);
-    if item.total_chapters > 0 {
+    if item.total_chapters > 0 && item.has_started {
         let done = ((item.total_chapters - item.unread_count).max(0) as f32 / item.total_chapters as f32).clamp(0.0, 1.0);
         let track = Rect::new(cover.x, cover.y + cover.h - g.progress_h, cover.w, g.progress_h);
         batch.rect(track, col(BG), 0.0);
