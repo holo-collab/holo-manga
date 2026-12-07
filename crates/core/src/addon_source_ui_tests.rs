@@ -62,7 +62,6 @@ fn the_row_shows_the_built_in_source_with_one_button() {
 fn the_row_says_it_is_the_torrentio_source_and_nothing_wider() {
     let (db, mut st) = page(Look::Modern);
     assert_eq!(SOURCE_TITLE, "Torrentio source");
-    assert_eq!(SOURCE_WHAT, "Where the Torrentio add-on is downloaded from. One already downloaded stays when you change it.");
     press(&mut st, &db, AddonSourceButton::Change);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ShowTextPrompt { title, .. } if title == "Torrentio source")), "{:?}", st.cmds);
     // Only the Torrentio download uses it: the other two add-ons never get a source.

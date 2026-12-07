@@ -6,8 +6,9 @@ use super::glass_parts as gp;
 use super::*;
 use crate::addons::*;
 
-/// A row (a card) is this high, dp; rows are 12 apart.
-pub const ADDON_ROW_DP: f32 = 136.0;
+/// A row (a card) is this high, dp: the name, then the state words and the buttons on one line;
+/// rows are 12 apart.
+pub const ADDON_ROW_DP: f32 = 94.0;
 const ADDON_GAP_DP: f32 = 12.0;
 const ADDON_SIDE_DP: f32 = 16.0;
 const BUTTON_H_DP: f32 = 36.0;
@@ -460,7 +461,7 @@ impl AppState {
                     let h = if buttons.is_empty() { block } else { gp::ROW_DESC_LINE_DP * d };
                     Rect::new(text_x, by + (BUTTON_H_DP * d - h) * 0.5, (right - text_x).max(20.0 * d), h)
                 };
-                AddonRowAt { addon, card, buttons, bar: Rect::new(text_x, card.y + 82.0 * d, text_w, 4.0 * d), text_x, text_w, status, stacked }
+                AddonRowAt { addon, card, buttons, bar: Rect::new(text_x, card.y + (ADDON_BAND_TOP_DP - 10.0) * d, text_w, 4.0 * d), text_x, text_w, status, stacked }
             })
             .collect()
     }
@@ -491,7 +492,7 @@ impl AppState {
             AddonState::Missing => {
                 let bytes = self.addon_download_bytes(a);
                 if a == Addon::TranslationPack && !self.translate_pack.is_empty() {
-                    (format!("Reads {}. Download adds the languages ticked in Settings", self.translate_pack_names()), false)
+                    (format!("Reads {}", self.translate_pack_names()), false)
                 } else {
                     (if bytes > 0 { format!("Not downloaded · {}", size_words(bytes)) } else { "Not downloaded".to_string() }, false)
                 }
@@ -609,10 +610,10 @@ impl AppState {
 
 // ---- the "Torrentio source" row ----
 
-/// The source row is this high, dp: the title, three lines of words, the source's own line, then the buttons.
-pub const SOURCE_ROW_DP: f32 = ADDON_BAND_TOP_DP + 2.0 * gp::ROW_DESC_LINE_DP + ADDON_BTN_GAP_DP + BUTTON_H_DP + CORNER_G_BUTTON_DP;
-/// The words under the row's name.
-pub const SOURCE_WHAT: &str = "Where the Torrentio add-on is downloaded from. One already downloaded stays when you change it.";
+/// Where the source's own line starts inside the row, dp from the card's top (under the name).
+const SOURCE_STATUS_TOP_DP: f32 = 36.0;
+/// The source row is this high, dp: the title, the source's own line, then the buttons.
+pub const SOURCE_ROW_DP: f32 = SOURCE_STATUS_TOP_DP + gp::ROW_DESC_LINE_DP + 10.0 + BUTTON_H_DP + CORNER_G_BUTTON_DP;
 /// The row's name. Only the Torrentio add-on is downloaded from it (the AI chip files and the translation pack come from elsewhere).
 pub const SOURCE_TITLE: &str = "Torrentio source";
 /// Side by side, the two buttons need this much room for the long one, dp; less and they stand in two rows.
@@ -696,7 +697,7 @@ impl AppState {
         }
         let text_x = card.x + 16.0 * d;
         let text_w = (card.w - 32.0 * d).max(1.0);
-        Some(AddonSourceRowAt { card, buttons, text_x, text_w, status: Rect::new(text_x, card.y + (ADDON_BAND_TOP_DP + gp::ROW_DESC_LINE_DP) * d, text_w, gp::ROW_DESC_LINE_DP * d) })
+        Some(AddonSourceRowAt { card, buttons, text_x, text_w, status: Rect::new(text_x, card.y + SOURCE_STATUS_TOP_DP * d, text_w, gp::ROW_DESC_LINE_DP * d) })
     }
 
     /// The typed address of a page.

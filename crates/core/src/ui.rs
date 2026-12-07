@@ -158,35 +158,6 @@ impl SettingsSection {
             SettingsSection::About => "About",
         }
     }
-
-    /// The subtitle as a computer shows it: no phone-only settings mentioned.
-    pub fn subtitle_for(self, _desktop: bool) -> &'static str {
-        self.subtitle()
-    }
-
-    /// The subtitle in `look`: names only what that look's page really has (Classic's
-    /// Appearance page has no glass).
-    pub fn subtitle_in(self, look: Look, desktop: bool) -> &'static str {
-        if self == SettingsSection::Appearance && look == Look::Classic {
-            return "Look, library layout, interface size";
-        }
-        self.subtitle_for(desktop)
-    }
-
-    pub fn subtitle(self) -> &'static str {
-        match self {
-            SettingsSection::Appearance => "Look, theme, glass, library layout",
-            SettingsSection::Library => "Sorting, update checks, categories",
-            SettingsSection::Reader => "Reading mode, keep screen on",
-            SettingsSection::Player => "Video quality, skipping, subtitles",
-            SettingsSection::Browse => "Extension lists, 18+ sites, language",
-            SettingsSection::DataStorage => "Back up, restore, free up space",
-            SettingsSection::Translation => "Your own translation service",
-            SettingsSection::AiService => "Service, address, key and model, set up together",
-            SettingsSection::Torrentio => "Storage, sharing and your Torrentio link",
-            SettingsSection::About => "Version and the software it's built with",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3862,15 +3833,15 @@ impl AppState {
         self.desktop && self.rtx_hdr && self.settings.player_rtx_hdr
     }
 
-    /// The HDR setting's sentence: what it does and what it still needs.
+    /// What the HDR row says when it cannot work as it stands: what it still needs.
     pub fn rtx_hdr_note(&self) -> String {
         let place = if cfg!(windows) { "Windows' display settings" } else { "the display settings" };
         if let Some(note) = self.feature_note(Feature::RtxHdr) {
             note
         } else if self.hdr_screen == Some(false) {
-            format!("Turns ordinary video into HDR. This screen isn't showing HDR now: turn on HDR in {place}")
+            format!("This screen isn't showing HDR now: turn on HDR in {place}")
         } else {
-            "Turns ordinary video into HDR on an HDR screen, brightening highlights past normal white".into()
+            String::new()
         }
     }
 
@@ -9490,7 +9461,7 @@ mod ui_addons;
 #[path = "ui_torrentio.rs"]
 mod ui_torrentio;
 pub use ui_torrentio::{TORRENTIO_NOTICE_OK, TORRENTIO_NOTICE_TEXT, TORRENTIO_NOTICE_TITLE};
-pub use ui_addons::{AddonRowAt, AddonSourceRowAt, AddonSourceButton, ADDON_ROW_DP, QUALCOMM_DOWNLOAD_BYTES, SOURCE_ROW_DP, SOURCE_TITLE, SOURCE_WHAT};
+pub use ui_addons::{AddonRowAt, AddonSourceRowAt, AddonSourceButton, ADDON_ROW_DP, QUALCOMM_DOWNLOAD_BYTES, SOURCE_ROW_DP, SOURCE_TITLE};
 #[cfg(test)]
 #[path = "addons_tests.rs"]
 mod addons_tests;

@@ -80,16 +80,6 @@ impl Addon {
         }
     }
 
-    /// One plain line on what it is for.
-    pub fn what(self) -> &'static str {
-        match self {
-            Addon::NvidiaRtx => "For RTX upscaling of video and pages, RTX HDR and smooth motion.",
-            Addon::QualcommAi => "Runs sharpening and translation on the AI chip, which is faster.",
-            Addon::TranslationPack => "Finds and reads the text on manga pages so a chapter can be translated.",
-            Addon::Torrentio => "Watch anime, films and series from torrents: pick a version and it plays while it downloads.",
-        }
-    }
-
     /// The line under a feature that cannot be used yet.
     pub fn needs_line(self) -> String {
         match self {

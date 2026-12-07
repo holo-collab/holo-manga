@@ -288,7 +288,7 @@ fn the_translation_row_follows_the_languages_ticked() {
     assert_eq!(st.addon_state_line(Addon::TranslationPack).0, "Ready · reads Japanese");
     st.settings.translate_sources = "ja,ko".into();
     assert_eq!(st.addon_state(Addon::TranslationPack), AddonState::Missing, "Korean is ticked and not here");
-    assert!(st.addon_state_line(Addon::TranslationPack).0.starts_with("Reads Japanese."));
+    assert!(st.addon_state_line(Addon::TranslationPack).0.starts_with("Reads Japanese"));
     assert!(st.addon_here(Addon::TranslationPack), "translating Japanese still works");
 }
 
