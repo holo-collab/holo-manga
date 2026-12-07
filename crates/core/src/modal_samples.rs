@@ -242,11 +242,27 @@ pub fn file_tracks_player(s: SampleSetup) -> (MangaDb, AppState) {
 
 /// A state with `kind` open. Reader and player samples are the chapter list over a reader
 /// (or the episode list over a player) for `Jump`; the player's own panel is its Speed list.
+/// The Extensions page's rows for the samples: one installed and current, one installed with an
+/// update waiting, one not installed, and a long name.
+pub fn sample_extensions() -> Vec<RepoExtension> {
+    let e = |name: &str, pkg: &str, installed: i64, code: i64| RepoExtension {
+        name: name.into(),
+        pkg: pkg.into(),
+        lang: "all".into(),
+        code,
+        version: format!("1.6.{code}"),
+        installed_code: installed,
+        repo_base_url: "https://repo.example".into(),
+        ..Default::default()
+    };
+    vec![e("Current Site", "p.current", 5, 5), e("Update Waiting Site", "p.update", 4, 6), e("Not Installed Site", "p.fresh", 0, 3), e("A Rather Long Extension Name Here", "p.long", 2, 2)]
+}
+
 pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
     let (db, mut st) = match kind {
         ModalKind::History => {
             let (db, mut st) = library(s, 3);
-            st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into() });
+            st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into(), go: "Clear".into(), ext_pkg: None });
             (db, st)
         }
         ModalKind::AddonQuestion => {
@@ -308,6 +324,31 @@ pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
             let r = st.grid_card_rect(1, st.library_grid_top(), false);
             let m = st.visible_library()[1].clone();
             st.open_cover_menu(m, r);
+            (db, st)
+        }
+        ModalKind::ExtMenu | ModalKind::ExtRemove => {
+            let (db, mut st) = base(s);
+            st.screen = Screen::Main(MainTab::Browse);
+            st.browse_subtab = BrowseSubTab::Extensions;
+            st.repos = vec![ExtensionRepo { url: "https://repo.example/index.min.json".into(), ..Default::default() }];
+            st.ext_lang_filter = "ALL".into();
+            st.repo_extensions = sample_extensions();
+            st.scroll_y = 0.0;
+            let list = st.filtered_repo_extensions();
+            // The first installed row that has an update waiting: its menu has both lines.
+            let ext = list.iter().find(|e| e.installed_code > 0 && e.code > e.installed_code).cloned().expect("a row with an update");
+            let counts = if st.glass_page() { AppState::ext_group_counts(&st.filtered_repo_extensions_counted()) } else { (0, 0) };
+            let i = list.iter().position(|e| e.pkg == ext.pkg).unwrap();
+            let (fx, fw) = st.ext_item_frame(i, counts);
+            let row_top = st.ext_list_start() + st.ext_item_y(i, counts);
+            let (_, more) = st.ext_row_buttons(fx, fw, row_top, true);
+            let m = more.unwrap();
+            let from = Rect::new(m.x, m.y + st.ext_body_top() - st.scroll_y, m.w, m.h);
+            if kind == ModalKind::ExtMenu {
+                st.open_extension_menu(ext, from);
+            } else {
+                st.ask_remove_extension(&ext);
+            }
             (db, st)
         }
         ModalKind::LibraryPanel => {

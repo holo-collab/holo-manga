@@ -304,23 +304,28 @@ impl AppState {
         })
     }
 
-    /// The buttons at the right of an extension row, measured from the top of the row at
-    /// `row_top`: the main one (Install, Update or Open) and, for an installed row, the
-    /// Remove button under it. Drawing and taps both use this.
+    /// The row's one text button (Install, Update or Open), at the row's right as it always was,
+    /// and for an installed row the small round more button left of it. Measured from the top
+    /// of the row at `row_top`. Drawing and taps both use this.
     pub fn ext_row_buttons(&self, cx: f32, cw: f32, row_top: f32, installed: bool) -> (Rect, Option<Rect>) {
         let d = self.density;
         let row_h = self.ext_row_dp() * d;
         let sh = if self.modern_look() { ui_parts::OLD_ROW_SHIFT_DP * d } else { 0.0 };
         let w = if self.glass_page() { 68.0 } else { 80.0 } * d;
         let x = cx + cw - 14.0 * d - sh - w;
+        let h = if self.modern_look() { 36.0 } else { 30.0 } * d;
+        let main = Rect::new(x, row_top + (row_h - h) * 0.5, w, h);
+        let more = installed.then(|| Rect::new(x - EXT_MORE_GAP_DP * d - h, main.y, h, h));
+        (main, more)
+    }
+
+    /// How much narrower an installed row's words are than another row's: the more button and its gap.
+    pub fn ext_more_cut(&self, installed: bool) -> f32 {
         if !installed {
-            let h = if self.modern_look() { 36.0 } else { 30.0 } * d;
-            return (Rect::new(x, row_top + (row_h - h) * 0.5, w, h), None);
+            return 0.0;
         }
-        let h = (row_h * 0.5 - 6.0 * d).min(30.0 * d);
-        let gap = 4.0 * d;
-        let top = row_top + (row_h - 2.0 * h - gap) * 0.5;
-        (Rect::new(x, top, w, h), Some(Rect::new(x, top + h + gap, w, h)))
+        let h = if self.modern_look() { 36.0 } else { 30.0 };
+        (h + EXT_MORE_GAP_DP) * self.density
     }
 
     /// The button at the right of the updates strip and the needed banner.
@@ -359,6 +364,9 @@ impl AppState {
         }
     }
 }
+
+/// The gap between an installed row's more button and its text button.
+pub const EXT_MORE_GAP_DP: f32 = 8.0;
 
 /// Height of one extension row.
 pub const EXT_ROW_H: f32 = 64.0;

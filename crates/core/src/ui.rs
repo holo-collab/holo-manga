@@ -1510,11 +1510,10 @@ pub struct AppState {
     pub toast_msg: String,
     /// Extensions being downloaded right now, by package name.
     pub ext_installing: HashSet<String>,
-    /// Extensions being removed, and the one whose Remove button was tapped once (it needs a second tap within a few seconds).
+    /// Extensions being removed right now.
     pub ext_removing: HashSet<String>,
     /// The extension versions really loaded right now, as the phone or computer last reported them; None until then.
     pub installed_versions: Option<HashMap<String, i64>>,
-    pub ext_remove_armed: Option<(String, u64)>,
     /// The screen's own scale; `density` is this times the interface size.
     pub base_density: f32,
     /// The phone's text size setting, 1.0 when it is the default.
@@ -1880,7 +1879,6 @@ impl AppState {
             ext_installing: HashSet::new(),
             ext_removing: HashSet::new(),
             installed_versions: None,
-            ext_remove_armed: None,
             base_density: density,
             system_text_scale: 1.0,
             settings_unsaved: false,
@@ -2787,7 +2785,7 @@ impl AppState {
         list
     }
 
-    fn filtered_repo_extensions_counted(&self) -> Vec<(RepoExtension, usize)> {
+    pub fn filtered_repo_extensions_counted(&self) -> Vec<(RepoExtension, usize)> {
         let q = self.ext_query.trim().to_ascii_lowercase();
         // The glass page has no chips: it shows what the language choice and the library call for.
         let lang = if self.glass_page() { "LANG" } else { self.ext_lang_filter.as_str() };
@@ -8099,10 +8097,19 @@ impl AppState {
             if ext.installed_code > 0 {
                 let (fx, fw) = self.ext_item_frame(idx, counts);
                 let row_top = list_start + self.ext_item_y(idx, counts);
-                let (_, remove) = self.ext_row_buttons(fx, fw, row_top, true);
-                if remove.is_some_and(|r| r.contains(x, rel_y)) {
-                    self.tap_remove_extension(&ext);
-                    return;
+                let (_, more) = self.ext_row_buttons(fx, fw, row_top, true);
+                // A thumb's room round the small button (44 dp at least).
+                let hit = more.map(|m| {
+                    let pad = ((44.0 * self.density - m.w) * 0.5).max(0.0);
+                    Rect::new(m.x - pad, m.y - pad, m.w + 2.0 * pad, m.h + 2.0 * pad)
+                });
+                if let (Some(m), Some(h)) = (more, hit) {
+                    if h.contains(x, rel_y) {
+                        // The menu hangs from the button in page positions.
+                        let from = Rect::new(m.x, m.y + top - self.scroll_y, m.w, m.h);
+                        self.open_extension_menu(ext, from);
+                        return;
+                    }
                 }
             }
             self.tap_repo_extension(ext);
@@ -8373,30 +8380,43 @@ impl AppState {
         });
     }
 
-    /// Whether `pkg`'s Remove button has been tapped once and waits for its second tap.
-    pub fn ext_remove_pending(&self, pkg: &str) -> bool {
-        self.ext_remove_armed.as_ref().is_some_and(|(p, until)| p == pkg && self.clock_ms <= *until)
+    /// The row's more button asks first: "Remove X?" with Cancel and a red Remove. Nothing is
+    /// removed by this call.
+    pub fn ask_remove_extension(&mut self, ext: &RepoExtension) {
+        self.history_dialog = Some(ui_history::HistoryDialog {
+            count: 0,
+            title: format!("Remove {}?", ext.name),
+            text: "It leaves your sites. Your library and reading progress stay, and Install brings it back.".into(),
+            go: "Remove".into(),
+            ext_pkg: Some(ext.pkg.clone()),
+        });
     }
 
-    /// The words on an installed row's Remove button.
-    pub fn ext_remove_label(&self, pkg: &str) -> &'static str {
-        if self.ext_remove_pending(pkg) { "Confirm" } else { "Remove" }
-    }
-
-    /// The Remove button of an installed row: first tap asks, second tap removes.
-    pub fn tap_remove_extension(&mut self, ext: &RepoExtension) {
-        if self.ext_removing.contains(&ext.pkg) || self.ext_installing.contains(&ext.pkg) {
-            self.toast(format!("{} is busy, try again in a moment", ext.name));
+    /// The red Remove of that question: takes the extension off.
+    pub fn confirm_remove_extension(&mut self, pkg: &str) {
+        let name = self.repo_extensions.iter().find(|e| e.pkg == pkg).map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |e| e.name.clone());
+        if self.ext_removing.contains(pkg) || self.ext_installing.contains(pkg) {
+            self.toast(format!("{name} is busy, try again in a moment"));
             return;
         }
-        if self.ext_remove_pending(&ext.pkg) {
-            self.ext_remove_armed = None;
-            self.ext_removing.insert(ext.pkg.clone());
-            self.toast(format!("Removing {}...", ext.name));
-            self.cmds.push(AppCmd::RemoveExtension { pkg_name: ext.pkg.clone() });
-        } else {
-            self.ext_remove_armed = Some((ext.pkg.clone(), self.clock_ms + 10_000));
-            self.toast(format!("{} again to remove {}. Your library and reading progress stay.", self.click_word(), ext.name));
+        self.ext_removing.insert(pkg.to_string());
+        self.toast(format!("Removing {name}..."));
+        self.cmds.push(AppCmd::RemoveExtension { pkg_name: pkg.to_string() });
+    }
+
+    /// The row's more button: opens the menu (Open when an update waits, and Remove) from it.
+    pub fn open_extension_menu(&mut self, ext: RepoExtension, from: Rect) {
+        let mut menu = CoverMenu { target: MenuFor::Extension(ext), from, categories: false, on_page: true, entries: Vec::new(), layout: CoverMenuLayout::default() };
+        self.fill_menu(&mut menu);
+        self.cover_menu = Some(menu);
+    }
+
+    /// Opens an installed extension's site (the row's Open).
+    pub fn tap_open_extension(&mut self, ext: RepoExtension) {
+        let mine: Vec<SourceInfo> = self.sources.iter().filter(|s| s.pkg_name == ext.pkg).cloned().collect();
+        match mine.iter().find(|s| self.lang_ok(&s.lang)).or(mine.first()) {
+            Some(src) => self.open_source(src.clone()),
+            None => self.toast(format!("{} has no site to open", ext.name)),
         }
     }
 

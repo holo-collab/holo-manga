@@ -422,9 +422,28 @@ impl Shared {
         }
     }
 
+    /// Stops the helper so the next use starts a fresh one that reads what is installed now:
+    /// an updated extension runs its new code, a removed one is not there at all.
+    fn stop_engine(&self) {
+        let mut engine = self.engine.lock().unwrap();
+        if matches!(*engine, Engine::On(_)) {
+            log::info!("restarting the extension helper so it reads what is installed now");
+            *engine = Engine::Off;
+        }
+        self.changed.notify_all();
+    }
+
     fn install(&self, apk_url: &str, pkg: &str) {
-        let done = self.ext().and_then(|ext| {
-            let info = ext.store().install_from(apk_url, pkg)?;
+        // The new file goes in first; a failed or damaged download leaves the old one working.
+        let store = Store::new(self.data.join("extensions"));
+        let was_installed = self.installed.lock().unwrap().contains_key(pkg);
+        let put = store.install_from(apk_url, pkg);
+        if put.is_ok() && was_installed {
+            // The running helper may still hold the old code: a fresh one reads the new file.
+            self.stop_engine();
+        }
+        let done = put.and_then(|info| {
+            let ext = self.ext()?;
             let apk = ext.store().installed().into_iter().find(|(i, _)| i.pkg == info.pkg).map(|(_, p)| p).ok_or("the installed copy went missing")?;
             let sources = ext.load(&info, &apk)?;
             Ok((info, sources))
@@ -441,7 +460,7 @@ impl Shared {
                 kept.retain(|l| l.pkg != info.pkg);
                 kept.push(Loaded { pkg: info.pkg.clone(), code: info.code, nsfw: info.nsfw, sources });
                 self.list.save(&kept);
-                self.send(Msg::Installed { pkg: pkg.to_string(), ok: true, msg: String::new() });
+                self.send(Msg::Installed { pkg: pkg.to_string(), ok: true, msg: info.code.to_string() });
                 self.use_list(&kept, true);
             }
             Err(e) => self.send(Msg::Installed { pkg: pkg.to_string(), ok: false, msg: e }),
@@ -457,6 +476,9 @@ impl Shared {
                 let mut kept = self.list.matching(&installed).unwrap_or_default();
                 kept.retain(|l| l.pkg != pkg);
                 self.list.save(&kept);
+                // The helper still holds its code: stop it, so a removed extension cannot be opened
+                // by a title that was saved from it. The next use starts one without it.
+                self.stop_engine();
                 self.send(Msg::Removed { pkg: pkg.to_string(), ok: true, msg: String::new() });
                 self.use_list(&kept, true);
             }
@@ -1130,6 +1152,55 @@ mod tests {
 
     fn feed(host: &Host) {
         host.handle(AppCmd::FetchSourceFeed { source_id: 9, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() });
+    }
+
+    /// Removing an extension stops the helper that still holds its code, so a title saved from
+    /// it cannot be opened through it; the next use starts a helper without it.
+    #[test]
+    fn removing_an_extension_stops_the_helper_that_still_holds_its_code() {
+        let dir = data("remove");
+        let (host, rx) = fake(&dir);
+        host.handle(AppCmd::ReloadExtensions);
+        let _ = next(&rx);
+        feed(&host);
+        let _ = next_not_sources(&rx);
+        assert!(host.engine_running(), "browsing started the helper");
+        host.handle(AppCmd::RemoveExtension { pkg_name: "p.gone".into() });
+        let Msg::Removed { pkg, ok, .. } = next_not_sources(&rx) else { panic!("not the answer to Remove") };
+        assert_eq!((pkg.as_str(), ok), ("p.gone", true));
+        assert!(!host.engine_running(), "the helper that held the old code is gone");
+    }
+
+    /// A damaged download of an update says so and changes nothing: the old file stays, the
+    /// helper keeps running with the old code.
+    #[test]
+    fn a_damaged_update_download_leaves_the_old_copy_and_the_helper_alone() {
+        use std::io::{Read, Write};
+        let dir = data("damaged");
+        let (host, rx) = fake(&dir);
+        host.handle(AppCmd::ReloadExtensions);
+        let _ = next(&rx);
+        feed(&host);
+        let _ = next_not_sources(&rx);
+        host.shared.installed.lock().unwrap().insert("p.old".into(), 3);
+        let old = dir.join("extensions").join("p.old.apk");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, b"old copy").unwrap();
+        let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/p.apk", srv.local_addr().unwrap());
+        std::thread::spawn(move || {
+            if let Ok((mut c, _)) = srv.accept() {
+                let mut buf = [0u8; 512];
+                let _ = c.read(&mut buf);
+                let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nJUNK");
+            }
+        });
+        host.handle(AppCmd::InstallExtension { apk_url: url, pkg_name: "p.old".into() });
+        let Msg::Installed { ok, msg, .. } = next_not_sources(&rx) else { panic!("not the answer to Install") };
+        assert!(!ok, "a damaged file is not an update");
+        assert!(msg.contains("not an extension"), "{msg}");
+        assert_eq!(std::fs::read(&old).unwrap(), b"old copy", "the old copy is untouched");
+        assert!(host.engine_running(), "the helper was not restarted for nothing");
     }
 
     #[test]

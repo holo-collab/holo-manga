@@ -39,10 +39,14 @@ pub enum ModalKind {
     PickList,
     /// The version pick over a title's page when nothing came: a sentence and a Retry row.
     PickFailed,
+    /// An installed extension's more menu on the Extensions page.
+    ExtMenu,
+    /// The question before an extension is removed.
+    ExtRemove,
 }
 
 impl ModalKind {
-    pub const ALL: [ModalKind; 17] = [
+    pub const ALL: [ModalKind; 19] = [
         ModalKind::History,
         ModalKind::AddonQuestion,
         ModalKind::Jump,
@@ -60,6 +64,8 @@ impl ModalKind {
         ModalKind::PickLoading,
         ModalKind::PickList,
         ModalKind::PickFailed,
+        ModalKind::ExtMenu,
+        ModalKind::ExtRemove,
     ];
 }
 
@@ -75,7 +81,8 @@ impl AppState {
     /// here and is measured with the others.
     pub fn modal_shape(&self) -> Option<(ModalKind, Rect)> {
         if let Some((b, _)) = self.history_dialog_rects() {
-            return Some((ModalKind::History, b));
+            let ext = self.history_dialog.as_ref().is_some_and(|d| d.ext_pkg.is_some());
+            return Some((if ext { ModalKind::ExtRemove } else { ModalKind::History }, b));
         }
         if let Some((b, _)) = self.torrentio_notice_rects() {
             return Some((ModalKind::Notice, b));
@@ -108,7 +115,8 @@ impl AppState {
             return self.choice_rect().map(|r| (ModalKind::Choice, r));
         }
         if let Some(m) = self.cover_menu.as_ref() {
-            return Some((ModalKind::CoverMenu, m.layout.menu));
+            let ext = matches!(m.target, MenuFor::Extension(_));
+            return Some((if ext { ModalKind::ExtMenu } else { ModalKind::CoverMenu }, m.layout.menu));
         }
         if self.lib_sheet_open {
             if let Some(p) = self.lib_panel() {

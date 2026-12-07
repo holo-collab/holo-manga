@@ -5097,7 +5097,7 @@ fn draw_extensions_body(
                 r.text(gl, batch, &lang, cx + 19.0 * d + sh, y + 36.0 * d, pal.px(Role::Badge, d), 34.0 * d, Rgba::hex(lcol), pal.weight(Role::Badge));
             }
 
-            let name_max = cw - if modern { 180.0 } else { 168.0 } * d - 2.0 * sh - if ext.nsfw != 0 { 36.0 * d } else { 0.0 };
+            let name_max = cw - if modern { 180.0 } else { 168.0 } * d - 2.0 * sh - if ext.nsfw != 0 { 36.0 * d } else { 0.0 } - st.ext_more_cut(ext.installed_code > 0);
             r.text(gl, batch, &ext.name, cx + (if modern { 74.0 } else { 66.0 }) * d + sh, y + row_h * 0.5 - 5.0 * d, pal.px(Role::RowTitle, d), name_max, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
             if ext.nsfw != 0 {
                 // A quiet grey tag: it says what the site is without shouting.
@@ -5108,7 +5108,7 @@ fn draw_extensions_body(
             }
             let sub = AppState::ext_row_subtitle(ext, need_cnt);
             let sub_col = if need_cnt > 0 && !modern { Rgba::hex(pal.orange) } else { Rgba::hex(pal.sub) };
-            r.text(gl, batch, &sub, cx + (if modern { 74.0 } else { 66.0 }) * d + sh, y + row_h * 0.5 + 16.0 * d, pal.px(Role::Meta, d), cw - if modern { 180.0 } else { 168.0 } * d - 2.0 * sh, sub_col, pal.weight(if need_cnt > 0 { Role::Chip } else { Role::Meta }));
+            r.text(gl, batch, &sub, cx + (if modern { 74.0 } else { 66.0 }) * d + sh, y + row_h * 0.5 + 16.0 * d, pal.px(Role::Meta, d), cw - if modern { 180.0 } else { 168.0 } * d - 2.0 * sh - st.ext_more_cut(ext.installed_code > 0), sub_col, pal.weight(if need_cnt > 0 { Role::Chip } else { Role::Meta }));
 
             let installed = ext.installed_code > 0;
             let (lbl, col) = if st.ext_removing.contains(&ext.pkg) {
@@ -5122,12 +5122,12 @@ fn draw_extensions_body(
             } else {
                 ("Install", pal.accent)
             };
-            let (main_b, remove_b) = st.ext_row_buttons(cx, cw, y, installed);
+            let (main_b, more_b) = st.ext_row_buttons(cx, cw, y, installed);
             if modern {
                 // Grey buttons: Update, Install and Open all read the same, as on the board.
                 draw_button(gl, r, batch, pal, d, main_b, lbl, ButtonKind::Quiet, false);
-                if let Some(rb) = remove_b {
-                    draw_button(gl, r, batch, pal, d, rb, st.ext_remove_label(&ext.pkg), ButtonKind::Quiet, st.ext_remove_pending(&ext.pkg));
+                if let Some(mb) = more_b {
+                    draw_ext_more(batch, pal, d, mb);
                 }
             } else {
                 let mut one = |b: Rect, lbl: &str, col: u32| {
@@ -5136,8 +5136,8 @@ fn draw_extensions_body(
                     r.text(gl, batch, lbl, b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, pal.px(Role::Chip, d), b.w - 4.0 * d, Rgba::hex(col), pal.weight(Role::Chip));
                 };
                 one(main_b, lbl, col);
-                if let Some(rb) = remove_b {
-                    one(rb, st.ext_remove_label(&ext.pkg), if st.ext_remove_pending(&ext.pkg) { pal.orange } else { pal.sub });
+                if let Some(mb) = more_b {
+                    draw_ext_more(batch, pal, d, mb);
                 }
             }
         }
@@ -5198,7 +5198,7 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             let lw = r.measure(&letter, pal.px(Role::Heading, d), tile.w, pal.weight(Role::Heading));
             r.text(gl, batch, &letter, tile.x + (tile.w - lw) * 0.5, tile.y + tile.h * 0.5 + 7.0 * d, pal.px(Role::Heading, d), tile.w, Rgba::hex(pal.accent), pal.weight(Role::Heading));
             let tx = cx + 74.0 * d + sh;
-            let tw = cw - 164.0 * d - 2.0 * sh;
+            let tw = cw - 164.0 * d - 2.0 * sh - st.ext_more_cut(ext.installed_code > 0);
             r.text(gl, batch, &ext.name, tx, y + row_h * 0.5 - 5.0 * d, pal.px(Role::RowTitle, d), tw - if ext.nsfw != 0 { 36.0 * d } else { 0.0 }, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
             if ext.nsfw != 0 {
                 let nw = r.measure(&ext.name, pal.px(Role::RowTitle, d), tw - 36.0 * d, pal.weight(Role::RowTitle));
@@ -5219,13 +5219,23 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             } else {
                 "Install"
             };
-            let (main_b, remove_b) = st.ext_row_buttons(cx, cw, y, ext.installed_code > 0);
+            let (main_b, more_b) = st.ext_row_buttons(cx, cw, y, ext.installed_code > 0);
             draw_button(gl, r, batch, pal, d, main_b, lbl, ButtonKind::Quiet, false);
-            if let Some(rb) = remove_b {
-                draw_button(gl, r, batch, pal, d, rb, st.ext_remove_label(&ext.pkg), ButtonKind::Quiet, st.ext_remove_pending(&ext.pkg));
+            if let Some(mb) = more_b {
+                draw_ext_more(batch, pal, d, mb);
             }
         }
     }
+}
+
+/// An installed extension row's round more button: a grey disc with three dots, as the top bars have.
+fn draw_ext_more(batch: &mut Batch, pal: &Palette, d: f32, b: Rect) {
+    if pal.round {
+        glass::draw_button_body(batch, pal, d, b, None);
+    } else {
+        batch.rect(b, Rgba::hex(pal.sub).with_alpha(0.20), pill(pal, b.h));
+    }
+    glass::draw_dots(batch, b.x + b.w * 0.5, b.y + b.h * 0.5, 20.0 * d, Rgba::hex(pal.text));
 }
 
 /// Why titles failed in the last library update: a reason, then its titles.

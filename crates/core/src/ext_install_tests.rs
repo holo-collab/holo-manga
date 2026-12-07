@@ -125,54 +125,85 @@ fn remove_cmds(st: &AppState) -> Vec<String> {
     st.cmds.iter().filter_map(|c| if let AppCmd::RemoveExtension { pkg_name } = c { Some(pkg_name.clone()) } else { None }).collect()
 }
 
+/// Taps the more button of `pkg`'s row; returns the row, its text button and its more button.
+fn tap_more(st: &mut AppState, pkg: &str, db: &MangaDb) -> (Rect, Rect, Rect) {
+    let filtered = st.filtered_repo_extensions();
+    let counts = if st.glass_page() { AppState::ext_group_counts(&st.filtered_repo_extensions_counted()) } else { (0, 0) };
+    let i = filtered.iter().position(|e| e.pkg == pkg).unwrap();
+    let (fx, fw) = st.ext_item_frame(i, counts);
+    let row_top = st.ext_list_start() + st.ext_item_y(i, counts);
+    let (main, more) = st.ext_row_buttons(fx, fw, row_top, true);
+    let more = more.expect("an installed row has the more button");
+    let row = Rect::new(fx, row_top, fw, st.ext_row_dp() * st.density);
+    st.cmds.clear();
+    st.handle_tap(more.x + more.w * 0.5, st.ext_body_top() + more.y + more.h * 0.5, 0, db);
+    (row, main, more)
+}
+
 #[test]
-fn every_installed_extension_has_a_reachable_remove_in_both_looks() {
+fn every_installed_extension_has_a_reachable_remove_behind_its_more_button_in_both_looks() {
     for (modern, desktop) in [(true, false), (false, false), (true, true), (false, true)] {
+        let tag = format!("modern={modern} desktop={desktop}");
         let mut st = page_on(modern, desktop, &[5, 3, 0]);
         let db = MangaDb::open_in_memory().unwrap();
         let installed_pkgs: Vec<String> = st.repo_extensions.iter().filter(|e| e.installed_code > 0).map(|e| e.pkg.clone()).collect();
         let mut seen = 0;
         for pkg in installed_pkgs {
-            // Rows move when one is removed: find this one again each time.
-            let filtered = st.filtered_repo_extensions();
-            let counts = if st.glass_page() { AppState::ext_group_counts(&st.filtered_repo_extensions_counted()) } else { (0, 0) };
-            let i = filtered.iter().position(|e| e.pkg == pkg).unwrap();
-            let ext = filtered[i].clone();
-            let (fx, fw) = st.ext_item_frame(i, counts);
-            let row_top = st.ext_list_start() + st.ext_item_y(i, counts);
-            let (main, remove) = st.ext_row_buttons(fx, fw, row_top, true);
-            let rb = remove.expect("every installed row has Remove");
+            let (row, main, more) = tap_more(&mut st, &pkg, &db);
             seen += 1;
-            assert!(rb.y >= row_top && rb.y + rb.h <= row_top + st.ext_row_dp() * st.density, "inside its row, modern={modern} desktop={desktop}");
-            assert!(rb.y >= main.y + main.h, "under the main button, not on it");
-            assert!(st.ext_row_buttons(fx, fw, row_top, false).1.is_none(), "a row that is not installed has none");
-            let (tx, ty) = (rb.x + rb.w * 0.5, st.ext_body_top() + rb.y + rb.h * 0.5);
-            st.cmds.clear();
-            st.handle_tap(tx, ty, 0, &db);
-            assert!(remove_cmds(&st).is_empty(), "the first tap only asks");
-            assert!(st.ext_remove_pending(&ext.pkg));
-            assert_eq!(st.ext_remove_label(&ext.pkg), "Confirm");
-            st.handle_tap(tx, ty, 0, &db);
-            assert_eq!(remove_cmds(&st), vec![ext.pkg.clone()], "modern={modern} desktop={desktop}");
-            st.on_extension_removed(&ext.pkg, true, "");
-            assert_eq!(st.repo_extensions.iter().find(|e| e.pkg == ext.pkg).unwrap().installed_code, 0);
-            assert_eq!(st.toast_msg, format!("{} removed", ext.name));
+            let d = st.density;
+            assert!((main.x - (more.x + more.w) - 8.0 * d).abs() < 0.5, "{tag}: gap between the buttons");
+            assert!(more.y - row.y >= 8.0 * d && row.y + row.h - (more.y + more.h) >= 8.0 * d, "{tag}: room above and below");
+            assert!(st.ext_row_buttons(row.x, row.w, row.y, false).0 == main, "{tag}: the text button is where an uninstalled row's is");
+            let m = st.cover_menu.clone().unwrap_or_else(|| panic!("{tag}: the more button opens a menu"));
+            assert!(matches!(m.target, MenuFor::Extension(_)));
+            let labels: Vec<&str> = m.entries.iter().map(|e| e.label.as_str()).collect();
+            let update = st.repo_extensions.iter().find(|e| e.pkg == pkg).map(|e| e.code > e.installed_code).unwrap();
+            assert_eq!(labels, if update { vec!["Open", "Remove"] } else { vec!["Remove"] }, "{tag}");
+            assert!(m.entries.last().unwrap().danger, "Remove is red");
+            assert!(st.modal_shape().is_some_and(|(k, _)| k == ModalKind::ExtMenu));
+            let (r, _) = *m.layout.items.last().unwrap();
+            st.handle_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, 0, &db);
+            assert!(st.cover_menu.is_none());
+            assert!(remove_cmds(&st).is_empty(), "{tag}: asking removes nothing");
+            let dlg = st.history_dialog.clone().expect("the question");
+            assert_eq!(dlg.go, "Remove");
+            assert!(dlg.title.starts_with("Remove "));
+            let (_, [cancel, go]) = st.history_dialog_rects().unwrap();
+            st.handle_tap(cancel.x + cancel.w * 0.5, cancel.y + cancel.h * 0.5, 0, &db);
+            assert!(st.history_dialog.is_none() && remove_cmds(&st).is_empty(), "{tag}: Cancel leaves everything");
+            tap_more(&mut st, &pkg, &db);
+            let (r, _) = *st.cover_menu.clone().unwrap().layout.items.last().unwrap();
+            st.handle_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, 0, &db);
+            st.handle_tap(go.x + go.w * 0.5, go.y + go.h * 0.5, 0, &db);
+            assert_eq!(remove_cmds(&st), vec![pkg.clone()], "{tag}");
+            st.on_extension_removed(&pkg, true, "");
+            assert_eq!(st.repo_extensions.iter().find(|e| e.pkg == pkg).unwrap().installed_code, 0);
         }
-        assert_eq!(seen, 2, "modern={modern} desktop={desktop}");
+        assert_eq!(seen, 2, "{tag}");
+        assert!(st.ext_row_buttons(0.0, 400.0, 0.0, false).1.is_none(), "a row that is not installed has no more button");
     }
 }
 
 #[test]
-fn a_remove_tap_left_alone_expires_and_a_failure_is_said() {
+fn the_menu_of_a_row_with_an_update_waiting_has_open_then_remove_and_open_works() {
+    let mut st = page(true, &[3]);
+    st.sources = vec![SourceInfo { id: 1, name: "Site 0".into(), pkg_name: "p.site0".into(), lang: "en".into(), ..Default::default() }];
+    let db = MangaDb::open_in_memory().unwrap();
+    tap_more(&mut st, "p.site0", &db);
+    let m = st.cover_menu.clone().unwrap();
+    assert_eq!(m.entries.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(), vec!["Open", "Remove"]);
+    let (r, _) = m.layout.items[0];
+    st.handle_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, 0, &db);
+    assert_eq!(st.active_source.as_ref().map(|s| s.id), Some(1));
+}
+
+#[test]
+fn a_failed_remove_says_what_failed_and_that_nothing_changed() {
     let mut st = page(true, &[5]);
-    let ext = st.repo_extensions[0].clone();
-    st.tap_remove_extension(&ext);
-    st.clock_ms += 11_000;
-    assert!(!st.ext_remove_pending(&ext.pkg));
-    st.tap_remove_extension(&ext);
-    st.tap_remove_extension(&ext);
+    st.confirm_remove_extension("p.site0");
     assert_eq!(remove_cmds(&st).len(), 1);
-    st.on_extension_removed(&ext.pkg, false, "the file is in use and could not be deleted");
+    st.on_extension_removed("p.site0", false, "the file is in use and could not be deleted");
     assert_eq!(st.toast_msg, "Couldn't remove Site 0: the file is in use and could not be deleted. Nothing changed.");
     assert_eq!(st.repo_extensions[0].installed_code, 5);
 }

@@ -24,6 +24,8 @@ mod versions_screen_tests;
 mod pick_page_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod file_tracks_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod ext_row_screen_tests;
 mod overlay_motion;
 pub(crate) mod grow;
 pub(crate) mod lib_panel_draw;

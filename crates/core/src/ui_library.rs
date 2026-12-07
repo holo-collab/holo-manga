@@ -183,6 +183,8 @@ pub enum MenuFor {
     Title(MangaItem),
     /// Every title picked (the tray's Category).
     Picked,
+    /// An installed extension's more button on the Extensions page.
+    Extension(RepoExtension),
 }
 
 /// Where the menu's parts are: the lifted cover and its name, the menu, and its lines.
@@ -1031,19 +1033,28 @@ impl AppState {
     }
 
     /// Builds a menu's lines and where they go.
-    fn fill_menu(&self, menu: &mut CoverMenu) {
+    pub(crate) fn fill_menu(&self, menu: &mut CoverMenu) {
         let d = self.density;
         let anime = self.kind() == 1;
         let item = |label: &str, act: CoverAct| CoverMenuItem { label: label.to_string(), act, danger: false, rule_before: false, tick: false };
         menu.entries = if menu.categories {
             let now = match &menu.target {
                 MenuFor::Title(m) => Some(m.category_id),
-                MenuFor::Picked => None,
+                MenuFor::Picked | MenuFor::Extension(_) => None,
             };
             let mut v = vec![CoverMenuItem { tick: now == Some(0), ..item("Default", CoverAct::Category(0)) }];
             for c in &self.categories {
                 v.push(CoverMenuItem { tick: now == Some(c.id), ..item(&c.name, CoverAct::Category(c.id)) });
             }
+            v
+        } else if let MenuFor::Extension(ext) = &menu.target {
+            // Open is the row's own button, except while that button says Update.
+            let update = ext.installed_code > 0 && ext.code > ext.installed_code;
+            let mut v = Vec::new();
+            if update {
+                v.push(item("Open", CoverAct::Open));
+            }
+            v.push(CoverMenuItem { danger: true, rule_before: update, ..item("Remove", CoverAct::Remove) });
             v
         } else {
             vec![
@@ -1062,7 +1073,7 @@ impl AppState {
         let (top_min, bottom_max) = (self.top_ins + 16.0 * d, self.height - self.bot_ins - 16.0 * d);
         let mut layout = CoverMenuLayout::default();
         match &menu.target {
-            MenuFor::Title(_) if menu.on_page => {
+            MenuFor::Title(_) | MenuFor::Extension(_) if menu.on_page => {
                 // From a title's page: the list hangs from the control that offered it.
                 let side = gp::SIDE_DP * d;
                 let x_lo = (self.content_left() + 8.0 * d).max(side);
@@ -1134,6 +1145,7 @@ impl AppState {
                 let mx = x.clamp(16.0 * d, (self.width - 16.0 * d - w).max(16.0 * d));
                 layout.menu = gp::menu(mx, top + lh + name_gap + name_h + gap, w, n, rules, d);
             }
+            MenuFor::Extension(_) => {}
             MenuFor::Picked => {
                 let bar = self.full_bar_rect();
                 layout.menu = gp::menu((self.width - w) * 0.5, (bar.y - 12.0 * d - h).max(top_min), w, n, rules, d);
@@ -1172,7 +1184,17 @@ impl AppState {
         let titles = match &menu.target {
             MenuFor::Title(m) => vec![m.clone()],
             MenuFor::Picked => self.picked_titles(),
+            MenuFor::Extension(_) => Vec::new(),
         };
+        if let MenuFor::Extension(ext) = &menu.target {
+            self.close_cover_menu();
+            match act {
+                CoverAct::Open => self.tap_open_extension(ext.clone()),
+                CoverAct::Remove => self.ask_remove_extension(ext),
+                _ => {}
+            }
+            return;
+        }
         match act {
             CoverAct::Open => {
                 self.close_cover_menu();

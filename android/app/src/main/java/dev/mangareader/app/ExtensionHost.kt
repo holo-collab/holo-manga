@@ -1182,6 +1182,8 @@ class ExtensionHost(private val context: Context) {
         val msg = t.message?.trim().orEmpty()
         val kind = t.javaClass.simpleName
         return when {
+            msg.contains("EACCES") || msg.contains("EPERM") -> "the app is not allowed to save the file"
+            msg.contains("ENOSPC") -> "the phone has no room left for the file"
             msg.isEmpty() -> kind
             msg.none { it.isLetter() } -> "$kind $msg"
             else -> friendlyError(t)
