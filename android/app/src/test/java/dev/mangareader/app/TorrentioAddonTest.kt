@@ -4,6 +4,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -109,5 +110,91 @@ class TorrentioAddonTest {
     @Test
     fun the_add_on_folder_sits_under_the_apps_files() {
         assertEquals(File("/data/files/addons/torrentio"), TorrentioAddon.dirIn(File("/data/files")))
+    }
+
+    // ---- the source ----
+
+    private fun planFor(bytes: ByteArray, sum: String = sha(bytes), learn: String? = "") =
+        JSONObject().put("mode", "list").put("name", "the-file").put("size", bytes.size).put("sha256", sum).put("version", "0.2.0").put("learn", learn ?: JSONObject.NULL).toString()
+
+    private fun run(
+        dir: File,
+        source: String,
+        asked: MutableList<String>,
+        plan: String,
+        served: ByteArray,
+        learnt: MutableList<Pair<String, String>> = mutableListOf(),
+        old: () -> Pair<Boolean, String> = { error("the old way must not run") },
+    ) = TorrentioAddon.downloadFrom(
+        dir, source, "", java.util.concurrent.atomic.AtomicBoolean(false), { _, _ -> }, { s, k -> learnt.add(s to k) },
+        small = { url, _ -> asked.add(url); TorrentioAddon.Small(0, "x".toByteArray()) },
+        plan = { _, _, _, _, _, _, _, _ -> plan },
+        open = { url -> asked.add(url); ByteArrayInputStream(served) },
+        old = old,
+    )
+
+    @Test
+    fun the_addresses_come_from_the_source_the_core_gave() {
+        assertEquals("https://github.com/someone/else/releases/latest/download/addon.json", TorrentioAddon.releaseUrl("someone/else", "addon.json"))
+        for (source in listOf("holo-collab/holo-torrentio", "someone/else")) {
+            val dir = Files.createTempDirectory("tio").toFile()
+            val asked = mutableListOf<String>()
+            val body = "the add-on".toByteArray()
+            val (ok, _) = run(dir, source, asked, planFor(body), body)
+            assertTrue(ok)
+            assertTrue(asked.toString(), asked.all { it.startsWith("https://github.com/$source/releases/latest/download/") })
+            assertTrue(asked.contains("https://github.com/$source/releases/latest/download/addon.json"))
+            assertTrue(asked.contains("https://github.com/$source/releases/latest/download/the-file"))
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun a_file_that_matches_its_list_is_kept_and_remembered() {
+        val dir = Files.createTempDirectory("tio").toFile()
+        val body = "the add-on".toByteArray()
+        val learnt = mutableListOf<Pair<String, String>>()
+        assertTrue(run(dir, "a/b", mutableListOf(), planFor(body), body, learnt).first)
+        val pin = TorrentioAddon.installedPin(dir, TorrentioAddon.FILE)
+        assertEquals(body.size.toLong(), pin.size)
+        assertEquals(sha(body), pin.sha256)
+        assertTrue(TorrentioAddon.present(dir, pin))
+        assertEquals(listOf("a/b" to ""), learnt)
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun a_file_that_does_not_match_its_list_is_refused_and_nothing_is_kept() {
+        val dir = Files.createTempDirectory("tio").toFile()
+        val body = "the add-on".toByteArray()
+        for ((plan, served) in listOf(planFor(body, sha("other".toByteArray())) to body, planFor(body) to "the add-oN".toByteArray(), planFor(body) to "short".toByteArray())) {
+            val (ok, _) = run(dir, "a/b", mutableListOf(), plan, served)
+            assertFalse(ok)
+            assertFalse(File(dir, TorrentioAddon.FILE.name).exists())
+            assertFalse(File(dir, "installed.json").exists())
+        }
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun a_refusal_from_the_shared_decision_is_passed_on_and_the_old_way_runs_only_when_it_says_so() {
+        val dir = Files.createTempDirectory("tio").toFile()
+        val (ok, msg) = run(dir, "a/b", mutableListOf(), """{"error":"That page has no add-on list. Check the address."}""", ByteArray(0))
+        assertFalse(ok)
+        assertEquals("That page has no add-on list. Check the address.", msg)
+        var ran = 0
+        val r = run(dir, "holo-collab/holo-torrentio", mutableListOf(), """{"mode":"old"}""", ByteArray(0), old = { ran++; true to "The add-on is ready" })
+        assertTrue(r.first)
+        assertEquals(1, ran)
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun without_a_record_the_old_pins_apply() {
+        val dir = Files.createTempDirectory("tio").toFile()
+        assertEquals(TorrentioAddon.FILE, TorrentioAddon.installedPin(dir, TorrentioAddon.FILE))
+        File(dir, "installed.json").writeText("junk")
+        assertEquals(TorrentioAddon.FILE, TorrentioAddon.installedPin(dir, TorrentioAddon.FILE))
+        dir.deleteRecursively()
     }
 }

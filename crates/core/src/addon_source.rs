@@ -231,6 +231,19 @@ pub fn plan(source: &str, known: Option<&str>, platform: &str, list: Fetched, si
     Ok(Plan::List { file, version: list.version, learn: known.is_none().then_some(key) })
 }
 
+/// The same decision for the phone, whose Kotlin side fetches the files: one line of JSON, either
+/// `{"mode":"list","name","size","sha256","version","learn"}` (`learn` is the key to remember, ""
+/// for none, null when the page is known), `{"mode":"old"}`, or `{"error":"..."}`.
+pub fn plan_json(source: &str, keys: &str, platform: &str, list: Fetched, sig: Fetched, pubkey: Fetched) -> String {
+    let known = key_for(keys, source);
+    let v = match plan(source, known.as_deref(), platform, list, sig, pubkey) {
+        Ok(Plan::OldPins) => serde_json::json!({"mode": "old"}),
+        Ok(Plan::List { file, version, learn }) => serde_json::json!({"mode": "list", "name": file.name, "size": file.size, "sha256": file.sha256, "version": version, "learn": learn}),
+        Err(e) => serde_json::json!({"error": e}),
+    };
+    v.to_string()
+}
+
 #[cfg(test)]
 #[path = "addon_source_tests.rs"]
 mod tests;

@@ -287,3 +287,24 @@ fn a_list_without_this_device_is_refused() {
 fn this_device_has_a_name_in_the_list() {
     assert!(["android-arm64", "linux-x64", "windows-x64", "macos-arm64"].contains(&platform()));
 }
+
+// ---- the same decision for the phone, as one line of JSON ----
+
+fn json(source: &str, keys: &str, list: Fetched, sig: Fetched, pubkey: Fetched) -> serde_json::Value {
+    serde_json::from_str(&plan_json(source, keys, "android-arm64", list, sig, pubkey)).unwrap()
+}
+
+#[test]
+fn the_phones_answer_says_what_to_download_or_why_not() {
+    let v = json("someone/else", "", ok_list(), Fetched::Missing, Fetched::Missing);
+    assert_eq!(v["mode"], "list");
+    assert_eq!((v["name"].as_str(), v["size"].as_u64(), v["sha256"].as_str(), v["version"].as_str()), (Some("libholo_torrentio-android-arm64.so"), Some(123), Some(SHA), Some("0.2.0")));
+    assert_eq!(v["learn"], "", "a page that offers no key is remembered as keyless");
+    let v = json("someone/else", "someone/else|", ok_list(), Fetched::Missing, Fetched::Missing);
+    assert!(v["learn"].is_null());
+    assert_eq!(json(ADDON_SOURCE, "", Fetched::Missing, Fetched::Missing, Fetched::Missing)["mode"], "old");
+    assert!(json("someone/else", "", Fetched::Missing, Fetched::Missing, Fetched::Missing)["error"].as_str().unwrap().contains("no add-on list"));
+    let (_, key) = test_key();
+    let v = json("someone/else", &format!("someone/else|{key}"), ok_list(), Fetched::Missing, Fetched::Missing);
+    assert_eq!(v["error"], KEY_CHANGED);
+}

@@ -1658,7 +1658,6 @@ class MainActivity : Activity() {
             addonNews(5, "translate", TranslatePack.diskBytes(this))
             addonNews(5, "qualcomm", NpuRuntime.diskBytes(this))
             addonNews(5, "torrentio", TorrentioAddon.diskBytes(this))
-            addonNews(7, "torrentio", TorrentioAddon.FILE.size)
             // Already on the phone: its sources join Browse, with no "ready" message.
             if (TorrentioAddon.isIntact(this)) addonNews(6, "torrentio")
         }
@@ -1680,10 +1679,11 @@ class MainActivity : Activity() {
         }
     }
 
-    fun onDownloadTorrentio() {
+    /** [source] and [keys] come from the app's core (its one source line and what it remembers of each page's key). */
+    fun onDownloadTorrentio(source: String, keys: String) {
         tioCancel.set(false)
         addonPool.execute {
-            val (ok, msg) = TorrentioAddon.download(this, tioCancel) { done, total -> addonNews(0, "torrentio", done, total) }
+            val (ok, msg) = TorrentioAddon.download(this, source, keys, tioCancel, { done, total -> addonNews(0, "torrentio", done, total) }) { src, key -> addonNews(8, "torrentio", text = "$src|$key") }
             when {
                 ok -> {
                     addonNews(3, "torrentio")

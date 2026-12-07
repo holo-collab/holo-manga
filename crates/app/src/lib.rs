@@ -980,6 +980,12 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             5 => state.on_addon_disk(addon, a.max(0) as u64),
                             // The size of the file a download would fetch (the pinned release value).
                             7 => state.on_addon_size(addon, a.max(0) as u64),
+                            // A page's key, the first time the add-on was fetched from it: "page|key".
+                            8 => {
+                                if let (Some(d), Some((src, key))) = (db.as_ref(), text.split_once('|')) {
+                                    state.on_addon_source_key(src, key, d);
+                                }
+                            }
                             // Found on the phone at start: its sources join Browse, no "ready" message.
                             6 if addon == Addon::Torrentio => state.on_torrentio_present(true),
                             _ => {}
@@ -1860,8 +1866,9 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::DeleteTranslatePack => {
                 env.call_method(obj, jni_str!("onDeleteTranslatePack"), jni_sig!("()V"), &[])?;
             }
-            AppCmd::GetTorrentio => {
-                env.call_method(obj, jni_str!("onDownloadTorrentio"), jni_sig!("()V"), &[])?;
+            AppCmd::GetTorrentio { source, keys } => {
+                let (js, jk) = (env.new_string(&source)?, env.new_string(&keys)?);
+                env.call_method(obj, jni_str!("onDownloadTorrentio"), jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"), &[JValue::Object(&js), JValue::Object(&jk)])?;
             }
             // The add-on's settings, with the same four names the add-on takes; the phone sends them
             // to a running add-on and again after each start.
@@ -2816,6 +2823,39 @@ pub extern "system" fn Java_dev_mangareader_app_TorrentioAddon_nativeStart<'loca
         let line = std::panic::catch_unwind(|| torrentio::start(&path, &cfg, vm, ctx))
             .unwrap_or_else(|_| torrentio::error_line("The add-on failed while starting"));
         Ok(env.new_string(line)?.into())
+    });
+    outcome.resolve::<jni::errors::LogErrorAndDefault>()
+}
+
+/// What to download for the add-on, from what the Kotlin side fetched (a code for each file: 0 got it,
+/// 1 not found, 2 failed with the bytes as the sentence). One line of JSON, see `addon_source::plan_json`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_dev_mangareader_app_TorrentioAddon_nativeAddonPlan<'local>(
+    mut env: EnvUnowned<'local>,
+    _cls: JClass<'local>,
+    source: JString<'local>,
+    keys: JString<'local>,
+    list_code: jint,
+    list: JByteArray<'local>,
+    sig_code: jint,
+    sig: JByteArray<'local>,
+    pub_code: jint,
+    pubkey: JByteArray<'local>,
+) -> JObject<'local> {
+    use manga_core::addon_source::{plan_json, platform, Fetched};
+    let outcome = env.with_env(|env| -> jni::errors::Result<JObject<'local>> {
+        let mut one = |code: jint, bytes: &JByteArray<'_>| -> jni::errors::Result<Fetched> {
+            let b = if bytes.is_null() { Vec::new() } else { env.convert_byte_array(bytes)? };
+            Ok(match code {
+                0 => Fetched::Got(b),
+                1 => Fetched::Missing,
+                _ => Fetched::Failed(String::from_utf8_lossy(&b).into_owned()),
+            })
+        };
+        let (l, s, p) = (one(list_code, &list)?, one(sig_code, &sig)?, one(pub_code, &pubkey)?);
+        let (src, k) = (jstr(env, &source), jstr(env, &keys));
+        Ok(env.new_string(plan_json(&src, &k, platform(), l, s, p))?.into())
     });
     outcome.resolve::<jni::errors::LogErrorAndDefault>()
 }
