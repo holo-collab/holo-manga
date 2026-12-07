@@ -363,9 +363,10 @@ fn the_checking_pill_does_not_ask_for_a_frame_every_refresh() {
     let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
     r.load_fonts();
     let mut pages = PagePass::new(&gl);
-    for look in [Look::Modern, Look::Classic] {
+    for (look, tab) in [(Look::Modern, MainTab::Library), (Look::Classic, MainTab::Library), (Look::Modern, MainTab::Updates), (Look::Modern, MainTab::History)] {
         let (_db, mut st) = state(21, true, look);
         paint_covers(&gl, &mut r, &st);
+        st.screen = Screen::Main(tab);
         st.lib_sync = Some(LibrarySync { total: 386, done: 120, ..Default::default() });
         let mut batch = Batch::new();
         // The pill forms (frames are wanted while it does), then rests with its indicator turning.
@@ -376,9 +377,11 @@ fn the_checking_pill_does_not_ask_for_a_frame_every_refresh() {
             draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
             frames += 1;
         }
-        assert!(st.library_pill_active(), "{look:?}: the pill is shown");
-        assert!(st.indicator_drawn, "{look:?}: its indicator is drawn");
-        assert!(!st.needs_scroll_frame(), "{look:?}: after {frames} frames an indicator alone still asks for every refresh");
-        assert!(st.indicator_wake_ms().is_some(), "{look:?}: the indicator asks for its next step instead");
+        assert!(!st.needs_scroll_frame(), "{look:?} {tab:?}: after {frames} frames the page still asks for every refresh");
+        if tab != MainTab::History {
+            assert!(st.library_pill_active(), "{look:?} {tab:?}: the pill is shown");
+            assert!(st.indicator_drawn, "{look:?} {tab:?}: its indicator is drawn");
+            assert!(st.indicator_wake_ms().is_some(), "{look:?} {tab:?}: the indicator asks for its next step instead");
+        }
     }
 }
