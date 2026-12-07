@@ -437,6 +437,8 @@ impl AppState {
                 return true;
             }
         }
+        let full = self.jump_layout().map(|l| l.panel.h);
+        let Some(pp) = self.pre_pick.as_mut() else { return false };
         pp.phase = if !err.is_empty() {
             PickPhase::Failed(err.to_string())
         } else if servers.iter().all(|s| s.videos.is_empty()) {
@@ -445,7 +447,32 @@ impl AppState {
             PickPhase::List(servers)
         };
         self.show_pre_pick();
+        // A list shorter than the box it opens in: the box eases down to it (at once in Classic
+        // and under Reduce motion).
+        if let (Some(full), Some(to)) = (full, self.jump_layout().map(|l| l.panel.h)) {
+            if to < full - 0.5 && self.settings.look != Look::Classic && !self.reduced_motion() {
+                self.pick_h = Some(full);
+                self.pick_to = to;
+            }
+        }
         true
+    }
+
+    /// The pick's wait or failure: the panel takes the height of a long list.
+    pub(crate) fn pick_waits(&self) -> bool {
+        self.pre_pick.as_ref().is_some_and(|p| !matches!(p.phase, PickPhase::List(_)))
+    }
+
+    /// One step of the box easing down to a short list's height.
+    pub(crate) fn step_pick_height(&mut self, dt: f32) {
+        let Some(h) = self.pick_h else { return };
+        let next = self.pick_to + (h - self.pick_to) * (-14.0 * dt).exp();
+        if self.reduced_motion() || (next - self.pick_to).abs() < 0.5 {
+            self.pick_h = None;
+        } else {
+            self.pick_h = Some(next);
+        }
+        self.needs_redraw = true;
     }
 
     /// A row of the pick was tapped: a version opens the player on it, Retry asks again.

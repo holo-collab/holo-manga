@@ -65,7 +65,7 @@ fn draw_jump_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         count: &list.count,
         frame: gp::ListFrame { panel: l.panel, bar: l.bar, head: l.head, list: l.list },
         row_h: l.row_h,
-        scroll: st.jump_scroll,
+        scroll: st.jump_scroll - st.jump_pad(),
         rows: rows.len(),
         line: &line,
         bar_fill,
@@ -73,8 +73,8 @@ fn draw_jump_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     };
     draw_list(gl, r, batch, st, pal, ink, soft, &spec);
     if let Some(words) = list.waiting {
-        // The kit's "spinner with a label", centred in the one row the wait has.
-        let (cx, cy) = (l.list.x + l.list.w * 0.5, l.list.y + l.row_h * 0.5);
+        // The kit's "spinner with a label", centred in the body of the panel (as tall as a long list).
+        let (cx, cy) = (l.list.x + l.list.w * 0.5, l.list.y + l.list.h * 0.5);
         draw_wait_label(gl, r, batch, pal, animating, st.spin_phase(), st.density, cx, cy, words, l.list.w - 2.0 * gp::SIDE_DP * st.density);
     }
 }

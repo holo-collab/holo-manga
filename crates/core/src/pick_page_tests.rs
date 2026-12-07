@@ -372,6 +372,9 @@ fn the_panel_asks_for_no_frames_once_the_list_or_the_sentence_shows() {
     let rest = st.needs_scroll_frame();
     open_list(&mut st, &db);
     st.advance_motion_ms(3_000.0);
+    for _ in 0..240 {
+        st.step_scroll_by(1.0 / 60.0);
+    }
     assert_eq!(st.needs_scroll_frame(), rest, "the list asks for no frames");
     st.close_jump_list();
     tap_episode(&mut st, &db, 1);
@@ -381,3 +384,66 @@ fn the_panel_asks_for_no_frames_once_the_list_or_the_sentence_shows() {
 }
 
 
+
+fn many(n: usize) -> String {
+    let videos: Vec<String> = (0..n)
+        .map(|i| format!(r#"{{"token":"tio|{:040x}|{i}","title":"1080p · {i} GB · {} sharers","detail":"Film.{i}.mkv","sharers":{}}}"#, i + 1, 50 - i, 50 - i))
+        .collect();
+    format!(r#"[{{"name":"Torrentio","lazy":false,"token":"tio|series/kitsu:46474:1","videos":[{}]}}]"#, videos.join(","))
+}
+
+/// The panel's box in each state, a long list.
+fn boxes(desktop: bool) -> (Rect, Rect, Rect) {
+    let (db, mut st) = page(TORRENTIO_ANIME, true, desktop);
+    tap_episode(&mut st, &db, 1);
+    let loading = st.jump_layout().unwrap().panel;
+    st.on_videos_loaded(&many(14), "");
+    let list = st.jump_layout().unwrap().panel;
+    let (db, mut st) = page(TORRENTIO_ANIME, true, desktop);
+    tap_episode(&mut st, &db, 1);
+    st.on_videos_loaded("[]", "Nobody answered.");
+    let _ = db;
+    (loading, list, st.jump_layout().unwrap().panel)
+}
+
+#[test]
+fn the_loading_and_failed_panels_open_at_the_height_a_long_list_takes() {
+    for desktop in [false, true] {
+        let (loading, list, failed) = boxes(desktop);
+        assert_eq!(loading, list, "desktop {desktop}: the rows arrive in place");
+        assert_eq!(failed, list, "desktop {desktop}: the sentence stands in the same box");
+    }
+}
+
+#[test]
+fn a_short_list_shrinks_the_panel_eased_in_modern_and_at_once_in_classic_or_reduced_motion() {
+    for (look, reduced) in [(Look::Modern, false), (Look::Classic, false), (Look::Modern, true)] {
+        let (db, mut st) = page(TORRENTIO_ANIME, true, false);
+        st.settings.look = look;
+        st.settings.reduce_motion = reduced;
+        st.settings.reduce_chosen = true;
+        tap_episode(&mut st, &db, 1);
+        let full = st.jump_layout().unwrap().panel;
+        st.on_videos_loaded(&answer("series/kitsu:46474:1"), "");
+        let first = st.jump_layout().unwrap().panel;
+        let rows_h = 2.0 * 56.0 * st.density;
+        if look == Look::Modern && !reduced {
+            assert!(first.h > rows_h + 80.0 * st.density, "starts from the full box, not the end");
+            assert_eq!(first.h, full.h);
+            assert!(st.needs_scroll_frame(), "frames are asked for while it eases");
+            let mut last = first.h;
+            for _ in 0..120 {
+                st.step_scroll_by(1.0 / 60.0);
+                let h = st.jump_layout().unwrap().panel.h;
+                assert!(h <= last + 0.01, "never grows again");
+                last = h;
+            }
+            assert!(last < full.h - 100.0, "it got smaller");
+        } else {
+            assert!(first.h < full.h - 100.0, "{look:?} reduced {reduced}: smaller at once");
+        }
+        // The bottom edge of the sheet stays where it is.
+        let end = st.jump_layout().unwrap().panel;
+        assert_eq!(end.y + end.h, full.y + full.h);
+    }
+}

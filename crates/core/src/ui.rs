@@ -1370,6 +1370,9 @@ pub struct AppState {
     pub(crate) jump_list: Option<std::sync::Arc<JumpList>>,
     /// The version pick of an add-on title over the page that asked for it (no player yet).
     pub(crate) pre_pick: Option<ui_versions::PrePick>,
+    /// The pick's panel height while it eases down to a short list's, and where it is going.
+    pub(crate) pick_h: Option<f32>,
+    pub(crate) pick_to: f32,
     pub jump_scroll: f32,
     pub(crate) jump_vel: f32,
     pub(crate) jump_touch: Option<ui_jump::JumpTouch>,
@@ -1795,6 +1798,8 @@ impl AppState {
             jump_open: false,
             jump_list: None,
             pre_pick: None,
+            pick_h: None,
+            pick_to: 0.0,
             jump_scroll: 0.0,
             jump_vel: 0.0,
             jump_touch: None,
@@ -6416,7 +6421,7 @@ impl AppState {
 
     pub fn needs_scroll_frame(&self) -> bool {
         // A shown indicator is stepped by the frame clock, never by the wall clock.
-        if self.spinner_drawn {
+        if self.spinner_drawn || self.pick_h.is_some() {
             return true;
         }
         if let Some(r) = self.reader.as_ref() {
