@@ -9634,6 +9634,9 @@ pub mod big_keyboard;
 pub mod big_title;
 #[path = "big_menu.rs"]
 pub mod big_menu;
+#[cfg(test)]
+#[path = "big_menu_tests.rs"]
+mod big_menu_tests;
 #[path = "big_kept.rs"]
 pub mod big_kept;
 #[cfg(any(test, feature = "samples"))]

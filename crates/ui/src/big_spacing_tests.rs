@@ -132,8 +132,10 @@ fn rule_failures(f: &Frame, w: f32, h: f32, o: &Opts) -> Vec<String> {
             if !inside(*rect, *part, 1.0) {
                 bad.push(format!("{role:?} words {rect:?} are not inside their part {part:?}"));
             }
-            if rect.x < margin - 1.0 || rect.x + rect.w > w - margin + 1.0 {
-                bad.push(format!("{role:?} words {rect:?} are closer than {margin:.0} to a side"));
+            // A panel's head keeps the panel's own side space (36), not the page margin.
+            let side = if matches!(role, BsText::MenuHead) { menu_geom(w, h).pad_x } else { margin };
+            if rect.x < side - 1.0 || rect.x + rect.w > w - side + 1.0 {
+                bad.push(format!("{role:?} words {rect:?} are closer than {side:.0} to a side"));
             }
         }
     }
@@ -834,6 +836,50 @@ fn the_frame_on_kept_pages_and_panels_is_whole_and_exactly_on_the_control() {
             off((x0 - 2, y0 + t), (x0 - 2, y1 - t), "left");
             off((x1 + 1, y0 + t), (x1 + 1, y1 - t), "right");
             let _ = (cx, cy);
+        }
+    }
+}
+
+/// The side menu and the options lists keep the mock's sizes: a 460 wide panel (menu at the
+/// left edge, lists at the right), rows 72 high 10 apart under a head line, the lit row a blue
+/// fill, and the page behind dimmed by plain black at 60% down to the hints strip.
+#[test]
+fn the_menu_and_the_option_lists_keep_the_mocks_sizes() {
+    let Some((gl, mut r, mut pages)) = renderer() else { return eprintln!("no graphics card: skipped") };
+    for (w, h) in SIZES {
+        let s = h / 800.0;
+        for kind in [BigKind::Menu, BigKind::MenuNoAddon, BigKind::Options, BigKind::OptionsChapter, BigKind::OptionsSite] {
+            let (_db, mut st) = big_sample(kind, big_setup(w, h)).unwrap();
+            let f = draw_rest(&gl, &mut r, &mut pages, &mut st, None);
+            let label = format!("{kind:?} {w}x{h}");
+            // The dim: one plain black 60% box over everything above the hints strip.
+            let dims = parts_named(&f, "dim");
+            assert_eq!(dims.len(), 1, "{label}: one dim");
+            assert!(rect_near(dims[0], Rect::new(0.0, 0.0, w, h - 64.0 * s)), "{label}: dim {:?}", dims[0]);
+            assert!(f.instances.iter().any(|i| i.params[3] == KIND_SHAPE && rect_near(Rect::new(i.rect[0], i.rect[1], i.rect[2], i.rect[3]), dims[0]) && i.color[..3] == [0.0, 0.0, 0.0] && (i.color[3] - 0.6).abs() < 0.01), "{label}: the dim is black at 60%");
+            // The panel: 460 wide, down to the strip, at the side the layer opens from.
+            let panel = parts_named(&f, "panel");
+            assert_eq!(panel.len(), 1, "{label}: one panel");
+            let right = !matches!(kind, BigKind::Menu | BigKind::MenuNoAddon);
+            let want = Rect::new(if right { w - 460.0 * s } else { 0.0 }, 0.0, 460.0 * s, h - 64.0 * s);
+            assert!(rect_near(panel[0], want), "{label}: panel {:?} not {want:?}", panel[0]);
+            // Rows: 72 high, 10 apart, in the panel with 36 at the sides (the edge line is 2).
+            let rows = parts_named(&f, "menu_row");
+            assert!(rows.len() >= 3, "{label}: rows");
+            for (i, row) in rows.iter().enumerate() {
+                assert!(near(row.h, 72.0 * s) && near(row.w, 386.0 * s), "{label}: row {i} is {row:?}");
+                assert!(near(row.x, if right { want.x + 38.0 * s } else { 36.0 * s }), "{label}: row {i} at {}", row.x);
+                if i > 0 {
+                    assert!(near(row.y - rows[i - 1].y, 82.0 * s), "{label}: rows are {} apart", row.y - rows[i - 1].y);
+                }
+            }
+            // The first row starts where the mock's does (100 at 800 high).
+            assert!((rows[0].y - 100.0 * s).abs() <= 1.0 * s + 0.5, "{label}: first row at {}", rows[0].y);
+            // The lit row is a blue fill, and only one is.
+            let lit = f.instances.iter().filter(|i| i.params[3] == KIND_SHAPE && i.params[1] == 0.0 && is_colour(i, ACCENT) && (i.rect[2] - rows[0].w).abs() <= 1.0 && (i.rect[3] - rows[0].h).abs() <= 1.0).count();
+            assert_eq!(lit, 1, "{label}: one lit row");
+            // Black ground inside the panel.
+            assert!(f.instances.iter().any(|i| i.params[3] == KIND_SHAPE && rect_near(Rect::new(i.rect[0], i.rect[1], i.rect[2], i.rect[3]), want) && is_colour(i, BG)), "{label}: black panel");
         }
     }
 }

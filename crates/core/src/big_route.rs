@@ -3,6 +3,13 @@
 use super::*;
 
 impl AppState {
+    /// A panel from the normal interface (the library's sort and filter, a question, a choice)
+    /// is open over one of the pages that have their own big-screen drawing: it is a kept panel,
+    /// so the highlight and the buttons follow the kept rules until it closes.
+    fn big_kept_panel_over_page(&self) -> bool {
+        self.big_layer().is_none() && self.modal_open() && matches!(self.big_page(), Some(BigPage::Grid | BigPage::Updates | BigPage::Browse | BigPage::Site | BigPage::Search | BigPage::Title))
+    }
+
     /// What the highlight can sit on now: the open layer's, else the page's.
     pub fn big_targets(&self) -> Vec<Target> {
         #[cfg(any(test, feature = "samples"))]
@@ -16,6 +23,9 @@ impl AppState {
                 BigLayer::Menu => self.bs_menu_targets(),
                 BigLayer::Versions => self.bs_versions_targets(),
             };
+        }
+        if self.big_kept_panel_over_page() {
+            return self.bs_kept_targets();
         }
         match self.big_page() {
             Some(BigPage::Grid) => self.bs_grid_targets(),
@@ -48,7 +58,9 @@ impl AppState {
             return true;
         }
         let page = self.big_page();
-        let taken = match page {
+        let taken = if self.big_kept_panel_over_page() {
+            self.bs_kept_press(b, now_ms, db)
+        } else { match page {
             Some(BigPage::Grid) => self.bs_grid_press(b, now_ms, db),
             Some(BigPage::Updates) => self.bs_updates_press(b, now_ms, db),
             Some(BigPage::Browse) => self.bs_browse_press(b, now_ms, db),
@@ -59,7 +71,7 @@ impl AppState {
             Some(BigPage::Reader) => self.bs_reader_press(b, now_ms, db),
             Some(BigPage::Player) => self.bs_player_press(b, now_ms, db),
             None => false,
-        };
+        } };
         if taken {
             return true;
         }
@@ -94,6 +106,9 @@ impl AppState {
                 BigLayer::Versions => self.bs_versions_hints(),
             };
         }
+        if self.big_kept_panel_over_page() {
+            return self.bs_kept_hints();
+        }
         match self.big_page() {
             Some(BigPage::Grid) => self.bs_grid_hints(),
             Some(BigPage::Updates) => self.bs_updates_hints(),
@@ -109,6 +124,9 @@ impl AppState {
     }
 
     pub fn big_scroll_room(&self) -> ScrollRoom {
+        if self.big_kept_panel_over_page() {
+            return self.bs_kept_scroll_room();
+        }
         match self.big_page() {
             Some(BigPage::Grid) => self.bs_grid_scroll_room(),
             Some(BigPage::Updates) => self.bs_updates_scroll_room(),

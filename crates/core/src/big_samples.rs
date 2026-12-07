@@ -31,8 +31,21 @@ pub enum BigKind {
     VersionsLoading,
     VersionsList,
     VersionsFailed,
+    /// The side menu over the manga home, the anime home, Updates and Browse; and over the
+    /// manga home with the Torrentio add-on not downloaded.
     Menu,
+    MenuAnime,
+    MenuUpdates,
+    MenuBrowse,
+    MenuNoAddon,
+    /// A manga title's options on the home, an anime title's, a title from the add-on, a
+    /// chapter's, a site's and a description's.
     Options,
+    OptionsAnime,
+    OptionsAddon,
+    OptionsChapter,
+    OptionsSite,
+    OptionsDescription,
     Search,
     SearchResults,
     SearchLoading,
@@ -42,7 +55,7 @@ pub enum BigKind {
 }
 
 impl BigKind {
-    pub const ALL: [BigKind; 26] = [
+    pub const ALL: [BigKind; 35] = [
         BigKind::GridManga,
         BigKind::GridAnime,
         BigKind::GridEmpty,
@@ -63,7 +76,16 @@ impl BigKind {
         BigKind::VersionsList,
         BigKind::VersionsFailed,
         BigKind::Menu,
+        BigKind::MenuAnime,
+        BigKind::MenuUpdates,
+        BigKind::MenuBrowse,
+        BigKind::MenuNoAddon,
         BigKind::Options,
+        BigKind::OptionsAnime,
+        BigKind::OptionsAddon,
+        BigKind::OptionsChapter,
+        BigKind::OptionsSite,
+        BigKind::OptionsDescription,
         BigKind::Search,
         BigKind::SearchResults,
         BigKind::SearchLoading,
@@ -97,7 +119,7 @@ pub fn big_sample(kind: BigKind, s: SampleSetup) -> Option<(MangaDb, AppState)> 
         Updates | UpdatesEmpty => big_updates::updates_sample(kind, s),
         Browse | BrowseNoSites | Site | SiteLoading | SiteFailed | SiteEmpty => big_browse::browse_sample(kind, s),
         Title | TitleAnime | TitleLoading | TitleFailed | VersionsLoading | VersionsList | VersionsFailed => big_title::title_sample(kind, s),
-        Menu | Options => big_menu::menu_sample(kind, s),
+        Menu | MenuAnime | MenuUpdates | MenuBrowse | MenuNoAddon | Options | OptionsAnime | OptionsAddon | OptionsChapter | OptionsSite | OptionsDescription => big_menu::menu_sample(kind, s),
         Search | SearchResults | SearchLoading | SearchEmpty => big_search::search_sample(kind, s),
         Message => Some(message_sample(s)),
     };

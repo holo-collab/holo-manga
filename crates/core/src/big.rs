@@ -331,8 +331,10 @@ impl AppState {
         self.push_screen(Screen::GlobalSearch);
     }
 
-    /// Body: options task.
-    pub fn big_open_options(&mut self, _of: OptionsFor) {}
+    /// Opens the options list for a title, chapter, site or description (see `big_menu.rs`).
+    pub fn big_open_options(&mut self, of: OptionsFor) {
+        self.bs_open_options(of);
+    }
 
     /// Body: keyboard task.
     pub fn big_open_keyboard(&mut self, _for: KeyboardFor) {}

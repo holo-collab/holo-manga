@@ -923,7 +923,7 @@ impl AppState {
 
     // ---- what the actions do to titles ----
 
-    fn mark_titles_read(&mut self, titles: &[MangaItem], db: &MangaDb) {
+    pub(crate) fn mark_titles_read(&mut self, titles: &[MangaItem], db: &MangaDb) {
         for m in titles {
             let ids: Vec<i64> = db.list_chapters(m.id).unwrap_or_default().iter().map(|c| c.id).collect();
             let _ = db.set_chapters_read(&ids, true);
@@ -958,7 +958,7 @@ impl AppState {
         n
     }
 
-    fn download_titles_unread(&mut self, titles: &[MangaItem], db: &MangaDb) {
+    pub(crate) fn download_titles_unread(&mut self, titles: &[MangaItem], db: &MangaDb) {
         let n: usize = titles.iter().map(|m| self.queue_unread_downloads_of(m, db)).sum();
         let unit = if self.kind() == 1 { "episode" } else { "chapter" };
         self.toast(match n {
@@ -968,7 +968,7 @@ impl AppState {
         });
     }
 
-    fn remove_titles(&mut self, titles: &[MangaItem], db: &MangaDb) {
+    pub(crate) fn remove_titles(&mut self, titles: &[MangaItem], db: &MangaDb) {
         for m in titles {
             let _ = db.set_in_library(m.id, false, 0);
         }
