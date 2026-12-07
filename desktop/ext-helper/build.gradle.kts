@@ -19,6 +19,8 @@ val sharedSources = tasks.register<Sync>("sharedSources") {
         include("eu/**", "tachiyomi/**", "mihon/**", "androidx/**")
         // The phone's stream relay and read-ahead are plain Java and OkHttp: the desktop player uses them too.
         include("dev/mangareader/app/StreamProxy.kt", "dev/mangareader/app/ReadAhead.kt", "dev/mangareader/app/ByteLru.kt")
+        // What the relay needs to name a stream kind and keep addresses out of logs.
+        include("dev/mangareader/app/StreamKind.kt", "dev/mangareader/app/LogSafe.kt")
         // Saving an episode for offline viewing, as the phone does it.
         include("dev/mangareader/app/EpisodeDownloader.kt", "dev/mangareader/app/DownloadCancels.kt")
         // How a source's search filters become the list the app draws, and back.
