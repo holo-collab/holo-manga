@@ -158,7 +158,9 @@ impl AppState {
         if sounds > 0 {
             count.push_str(&format!(" · {sounds} languages"));
         }
-        self.open_jump_with(JumpList { rows, title: "Subtitles", count, current, versions: false, subs: true });
+        // With two sections the panel's title says both; its first heading is then not a twin of it.
+        let title = if two { "Subtitles and sound" } else { "Subtitles" };
+        self.open_jump_with(JumpList { rows, title, count, current, versions: false, subs: true });
     }
 
     /// The subtitle list is what is open.

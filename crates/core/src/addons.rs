@@ -23,6 +23,9 @@ pub const TORRENTIO_FILMS: i64 = 7_340_000_002;
 pub const TORRENTIO_SERIES: i64 = 7_340_000_003;
 const TORRENTIO_RANGE: std::ops::RangeInclusive<i64> = 7_340_000_000..=7_340_000_099;
 
+/// The add-on's file on a phone (Android loads it from the app's folder `addons/torrentio`).
+pub const ANDROID_FILE: &str = "libholo_torrentio-android-arm64.so";
+
 /// What starts an add-on's own link token (as opposed to an extension's).
 pub const TORRENTIO_TOKEN: &str = "tio|";
 

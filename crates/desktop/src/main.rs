@@ -1630,7 +1630,7 @@ impl App {
             },
             Msg::Hoster { token, json, err } => st.on_hoster_loaded(&token, &json, &err),
             Msg::Resolved { token, json, err } => st.on_video_resolved_for(&token, &json, &err),
-            Msg::TorrentStats(text) => st.on_torrent_stats_json(&text),
+            Msg::TorrentStats { hash, json } => st.on_torrent_stats_for(&hash, &json),
             #[cfg(video)]
             Msg::PlayAt { url, title, resume_ms, hold } => self.play(url, title, resume_ms, hold),
             #[cfg(not(video))]

@@ -271,6 +271,13 @@ impl AppState {
         self.toast(format!("Deleted {}", a.short()));
     }
 
+    /// An engine that starts with no window (a library update on a phone) reads the add-on's
+    /// presence from the disk itself.
+    pub fn on_headless_start(&mut self, data_dir: &std::path::Path) {
+        let here = data_dir.join("addons").join("torrentio").join(crate::addons::ANDROID_FILE).is_file();
+        self.on_torrentio_present(here);
+    }
+
     /// The host says whether the add-on is on this device. Its sources join the Browse list
     /// when it is and leave it when it is not.
     pub fn on_torrentio_present(&mut self, present: bool) {

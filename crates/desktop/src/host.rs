@@ -46,7 +46,8 @@ pub enum Msg {
     Resolved { token: String, json: String, err: String },
     /// The add-on's numbers for the version that loads (the loading line).
     /// The add-on's `GET /stats` answer as text; the hosts give it to `on_torrent_stats_json`.
-    TorrentStats(String),
+    /// The add-on's stats answer for the version `hash` (asked for), whole.
+    TorrentStats { hash: String, json: String },
     /// A video's address ready to play, and the hold that keeps its relay up.
     PlayAt { url: String, title: String, resume_ms: i64, hold: Option<Hold> },
     PlayFailed(String),
@@ -211,6 +212,8 @@ pub struct Host {
     downloads: Pool,
     /// The add-on's quick calls (numbers, close), apart from the busy lists.
     tio_calls: Pool,
+    /// The player's close has a place of its own, so a stats call that hangs never holds it back.
+    tio_close: Pool,
 }
 
 /// The extension helper stops after this long unused, giving its memory back.
@@ -684,7 +687,7 @@ impl Host {
                 let _ = s.idle_changed.wait_timeout(limit, every);
             }
         });
-        Host { shared, lists: Pool::new(4, "lists"), images: Pool::new(6, "images"), downloads: Pool::new(2, "downloads"), tio_calls: Pool::new(1, "tio-calls") }
+        Host { shared, lists: Pool::new(4, "lists"), images: Pool::new(6, "images"), downloads: Pool::new(2, "downloads"), tio_calls: Pool::new(1, "tio-calls"), tio_close: Pool::new(1, "tio-close") }
     }
 
     /// Downloads the Torrentio add-on from its release (or the test override), checked against
@@ -999,11 +1002,11 @@ impl Host {
                 // The add-on's answer goes on whole: the core reads every field (state "error",
                 // `since_last_byte_ms`, ...), so none can be lost on the way.
                 if let Ok(v) = t.stats(&hash) {
-                    s.send(Msg::TorrentStats(v.to_string()));
+                    s.send(Msg::TorrentStats { hash: hash.clone(), json: v.to_string() });
                 }
             }),
             // The player closed: a running add-on pauses what it was fetching and stops sharing.
-            AppCmd::CloseTorrent => self.tio_calls.run(move || {
+            AppCmd::CloseTorrent => self.tio_close.run(move || {
                 if let Some(t) = s.tio_running() {
                     let _ = t.close();
                 }
@@ -1461,13 +1464,14 @@ mod tests {
         host.handle(AppCmd::ResolveVideo { token: format!("tio|{}|3", "a".repeat(40)) });
         assert!(matches!(next_not_sources(&rx), Msg::Resolved { .. }));
         host.handle(AppCmd::PollTorrentStats { hash: "a".repeat(40) });
-        let Msg::TorrentStats(got) = next_not_sources(&rx) else { panic!("not stats") };
+        let Msg::TorrentStats { hash: for_hash, json: got } = next_not_sources(&rx) else { panic!("not stats") };
+        assert_eq!(for_hash, "a".repeat(40), "the answer says which version it is about");
         // Whole, as the add-on said it: the dry-spell number and the state are in it.
         let v: Value = serde_json::from_str(&got).unwrap();
         assert_eq!((v["down_bps"].as_u64(), v["sharers"].as_u64(), v["have_bytes"].as_u64(), v["waited_ms"].as_u64()), (Some(2048), Some(3), Some(4096), Some(1500)));
         assert_eq!((v["since_last_byte_ms"].as_u64(), v["state"].as_str()), (Some(40), Some("loading")));
         host.handle(AppCmd::PollTorrentStats { hash: "b".repeat(40) });
-        let Msg::TorrentStats(got) = next_not_sources(&rx) else { panic!("not stats") };
+        let Msg::TorrentStats { json: got, .. } = next_not_sources(&rx) else { panic!("not stats") };
         assert!(got.contains(r#""state":"blocked""#), "a metered connection with mobile data off says blocked: {got}");
         assert!(asked(&dir).contains(&format!("stats?hash={}", "a".repeat(40))));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1489,6 +1493,23 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(asked(&dir).lines().any(|l| l.starts_with("POST /") && l.contains("/close ")), "{}", asked(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closing_does_not_wait_behind_a_stats_call_that_hangs() {
+        let (host, rx, dir) = with_addon("tio-close-fast");
+        host.handle(AppCmd::ResolveVideo { token: format!("tio|{}|3", "a".repeat(40)) });
+        assert!(matches!(next_not_sources(&rx), Msg::Resolved { .. }));
+        // The add-on holds this answer back for six seconds.
+        host.handle(AppCmd::PollTorrentStats { hash: "c".repeat(40) });
+        std::thread::sleep(Duration::from_millis(400));
+        host.handle(AppCmd::CloseTorrent);
+        let give_up = std::time::Instant::now() + Duration::from_millis(2500);
+        while std::time::Instant::now() < give_up && !asked(&dir).contains("/close ") {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(asked(&dir).contains("/close "), "the close waited behind the stats call");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

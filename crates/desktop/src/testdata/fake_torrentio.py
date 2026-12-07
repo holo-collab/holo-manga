@@ -57,11 +57,16 @@ class H(BaseHTTPRequestHandler):
             token = json.loads(body or b"{}").get("token", "")
             if "bad" in token:
                 return self.reply(504, {"error": "Nobody is sharing this version right now. Pick another one."})
+            if "foreign" in token:
+                return self.reply(200, {"token": token, "title": "x.mkv", "url": "http://evil.example/x.mkv", "headers": {}})
             return self.reply(200, {"token": token, "title": "x.mkv", "url": "http://127.0.0.1:%d%sstream/%s/3/x.mkv" % (port, prefix, "a" * 40), "headers": {}})
         if path == "cover.png":
             return self.reply(200, png(), "image/png")
         if path == "stats":
             hash = query.split("hash=")[-1]
+            if hash.startswith("c" * 8):
+                import time
+                time.sleep(6)
             if hash.startswith("b" * 8):
                 return self.reply(200, {"state": "blocked", "down_bps": 0, "sharers": 0, "have_bytes": 0, "waited_ms": 0, "error": "You are on mobile data."})
             return self.reply(200, {"state": "loading", "down_bps": 2048, "up_bps": 10, "sharers": 3, "have_bytes": 4096, "file_bytes": 99999, "waited_ms": 1500, "since_last_byte_ms": 40, "error": ""})

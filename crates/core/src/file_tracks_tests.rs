@@ -346,6 +346,8 @@ fn subtitles_and_spoken_languages_are_two_sections_with_their_own_headings() {
     let rows = open_rows(&st);
     let heads: Vec<(usize, &str)> = rows.iter().enumerate().filter(|(_, r)| r.1).map(|(i, r)| (i, r.0.as_str())).collect();
     assert_eq!(heads, vec![(0, "Subtitles"), (4, "Spoken language")], "{rows:?}");
+    // With two sections the panel's own title says both, so the first heading is not its twin.
+    assert_eq!(st.jump_rows().unwrap().title, "Subtitles and sound");
     // The ticks: one subtitle row and one spoken-language row, each under its own heading.
     let ticked: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| r.2).map(|(i, _)| i).collect();
     assert_eq!(ticked, vec![3, 5], "{rows:?}");
@@ -380,6 +382,7 @@ fn a_list_with_no_spoken_languages_has_no_headings_and_names_where_a_subtitle_co
     st.open_subtitles_list();
     let rows = open_rows(&st);
     assert!(rows.iter().all(|r| !r.1), "{rows:?}");
+    assert_eq!(st.jump_rows().unwrap().title, "Subtitles");
     // The source's file and the file's own track are both English: the grey line tells them apart.
     assert_eq!(rows.iter().map(|r| r.3.as_str()).collect::<Vec<_>>(), vec!["", "Subtitle file", "In the video · Signs"]);
     // Only the file's own track: its title alone, nothing to tell apart.

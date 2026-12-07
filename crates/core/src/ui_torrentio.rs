@@ -24,6 +24,14 @@ const NOTICE_LETTER_DP: f32 = 9.0;
 const ROW_STORE: usize = 0;
 const ROW_UPLOAD: usize = 1;
 
+/// The host a pasted link names, and nothing of its path or options.
+pub(crate) fn link_host(link: &str) -> String {
+    let rest = link.trim().split_once("://").map_or(link.trim(), |(_, r)| r);
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = auth.rsplit('@').next().unwrap_or("").split(':').next().unwrap_or("");
+    if host.is_empty() { "Torrentio".to_string() } else { host.to_string() }
+}
+
 /// A link from Torrentio's own configure page (the add-on keeps only these).
 fn is_torrentio_link(s: &str) -> bool {
     ["stremio://torrentio.strem.fun/", "https://torrentio.strem.fun/"].iter().any(|p| s.starts_with(p))
@@ -86,7 +94,8 @@ impl AppState {
         let (note, end) = if s.torrentio_link.is_empty() {
             ("Paste a link from Torrentio's configure page to use its options.".to_string(), "Not set")
         } else {
-            (s.torrentio_link.clone(), "Set")
+            // The link can carry a key of the person's: only where it comes from is shown.
+            (format!("From {}", link_host(&s.torrentio_link)), "Set")
         };
         rows.push(("Torrentio link", note, SetRowKind::Value(end.into())));
         rows

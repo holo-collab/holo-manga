@@ -40,6 +40,9 @@ fn speed_words(bps: u64) -> String {
     }
 }
 
+/// How the phone's "off on mobile data" sentence begins (TorrentioRoute.kt says the whole of it).
+pub const OFF_ON_MOBILE_START: &str = "Playing from torrents is off on mobile data";
+
 /// The hash in a `tio|{hash}|{file}` token.
 fn token_hash(token: &str) -> Option<&str> {
     token.strip_prefix(TORRENTIO_TOKEN)?.split('|').next().filter(|h| h.len() == 40 && h.chars().all(|c| c.is_ascii_hexdigit()))
@@ -152,6 +155,16 @@ impl AppState {
     /// The add-on's `GET /stats` answer as it comes: the numbers go the way `on_torrent_stats`
     /// takes them (both hosts pass the text on whole, so none of its fields is lost on the way),
     /// and its state "error" ends the loading with the add-on's own sentence.
+    /// An answer of `GET /stats?hash=`: it counts only while that is the version that loads, so
+    /// a late answer about the version left behind can neither show its numbers nor end the new
+    /// one's loading with its error.
+    pub fn on_torrent_stats_for(&mut self, hash: &str, json: &str) {
+        if self.player.as_ref().is_none_or(|p| p.torrent_hash.as_deref() != Some(hash)) {
+            return;
+        }
+        self.on_torrent_stats_json(json);
+    }
+
     pub fn on_torrent_stats_json(&mut self, json: &str) {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return };
         let n = |k: &str| v.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
@@ -179,13 +192,26 @@ impl AppState {
     /// of the add-on gives "Pick another version" (trying the same one again helps nobody).
     pub fn player_error_words(&self) -> (String, String) {
         let said = self.player.as_ref().and_then(|p| p.error.clone()).unwrap_or_default();
-        let act = if self.player_error_picks_version() { "Pick another version" } else { "Tap to try again" };
+        let act = if self.player_error_opens_settings() {
+            "Torrentio settings"
+        } else if self.player_error_picks_version() {
+            "Pick another version"
+        } else {
+            "Tap to try again"
+        };
         (said, act.to_string())
     }
 
     /// The error belongs to a version of the add-on: the card offers the list instead of a retry.
     pub fn player_error_picks_version(&self) -> bool {
-        self.player.as_ref().is_some_and(|p| p.error.is_some() && (p.torrent_hash.is_some() || p.current_video().is_some_and(|v| Self::is_addon_token(&v.token))))
+        !self.player_error_opens_settings()
+            && self.player.as_ref().is_some_and(|p| p.error.is_some() && (p.torrent_hash.is_some() || p.current_video().is_some_and(|v| Self::is_addon_token(&v.token))))
+    }
+
+    /// The add-on would not start because the phone is on mobile data and the setting is off: no
+    /// other version helps, the card leads to the add-on's settings instead.
+    pub fn player_error_opens_settings(&self) -> bool {
+        self.torrentio_ready && self.player.as_ref().and_then(|p| p.error.as_deref()).is_some_and(|e| e.starts_with(OFF_ON_MOBILE_START))
     }
 
     fn line_words(s: &TorrentStats) -> String {

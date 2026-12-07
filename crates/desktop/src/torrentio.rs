@@ -81,14 +81,31 @@ pub fn is_placeholder(pin: &Pin) -> bool {
     same(pin.sha256, TO_FILL)
 }
 
-/// What to check files against: the release values, or the test override's.
+/// The test overrides above are read in a debug build only: a shipped build runs the pinned file
+/// from the pinned address and nothing in its environment changes that.
+pub const OVERRIDES_ALLOWED: bool = cfg!(debug_assertions);
+
+/// The override's size and sum, when overrides are honoured and both are given.
+pub(crate) fn pin_override(honour: bool, base: Option<&str>, pin: Option<&str>) -> Option<Pin> {
+    if !honour {
+        return None;
+    }
+    base?;
+    let (size, sum) = pin?.split_once(':')?;
+    Some(Pin { asset: FILE.asset, size: size.trim().parse().ok()?, sha256: Box::leak(sum.trim().to_lowercase().into_boxed_str()) })
+}
+
+/// The address the files come from: the release's, or (debug builds) the override.
+pub(crate) fn base_with(honour: bool, env: Option<String>) -> String {
+    let env = if honour { env } else { None };
+    env.filter(|b| !b.is_empty()).unwrap_or_else(|| BASE.to_string())
+}
+
+/// What to check files against: the release values, or (debug builds) the test override's.
 pub fn pinned() -> Pin {
     static OVERRIDE: std::sync::OnceLock<Option<Pin>> = std::sync::OnceLock::new();
     let over = OVERRIDE.get_or_init(|| {
-        std::env::var_os(BASE_ENV)?;
-        let text = std::env::var(PIN_ENV).ok()?;
-        let (size, sum) = text.split_once(':')?;
-        Some(Pin { asset: FILE.asset, size: size.trim().parse().ok()?, sha256: Box::leak(sum.trim().to_lowercase().into_boxed_str()) })
+        pin_override(OVERRIDES_ALLOWED, std::env::var(BASE_ENV).ok().as_deref(), std::env::var(PIN_ENV).ok().as_deref())
     });
     over.unwrap_or(FILE)
 }
@@ -101,6 +118,8 @@ const START_LIMIT: Duration = Duration::from_secs(10);
 /// How long a catalogue call may take, and a play request (which waits for sharers).
 const CALL_LIMIT: Duration = Duration::from_secs(20);
 const RESOLVE_LIMIT: Duration = Duration::from_secs(100);
+/// The player's close is short: it never keeps anyone waiting.
+const CLOSE_LIMIT: Duration = Duration::from_secs(3);
 
 /// The add-on's own folder: its file, and its data in `data`.
 pub fn dir(data: &Path) -> PathBuf {
@@ -129,6 +148,21 @@ fn make_runnable(path: &Path) {
 #[cfg(not(unix))]
 fn make_runnable(_: &Path) {}
 
+/// Creates the folder (and the ones above it that are missing) for this user alone: the settings
+/// it keeps can hold a link with the person's key in it.
+fn make_private_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(path)
+    }
+}
+
 /// A reader of a release file: from the release address, or from a folder when `base` is one.
 pub fn fetcher(base: &str, asset: &'static str) -> impl Fn(&str) -> Result<Box<dyn Read>, String> + use<> {
     let base = base.to_string();
@@ -147,7 +181,7 @@ pub fn fetcher(base: &str, asset: &'static str) -> impl Fn(&str) -> Result<Box<d
 
 /// The address the files come from today.
 pub fn base() -> String {
-    std::env::var(BASE_ENV).ok().filter(|b| !b.is_empty()).unwrap_or_else(|| BASE.to_string())
+    base_with(OVERRIDES_ALLOWED, if OVERRIDES_ALLOWED { std::env::var(BASE_ENV).ok() } else { None })
 }
 
 /// Downloads the add-on's file into its folder, keeping it only when its size and sum match.
@@ -163,6 +197,7 @@ pub fn download(
         return Err("The add-on is not published yet, so it can't be downloaded.".into());
     }
     let dir = dir(data);
+    make_private_dir(&dir).map_err(|e| format!("Couldn't make the add-on's folder: {e}"))?;
     crate::tl_pack::download_files(&dir, &[file_of(pin)], fetch, progress, stop)?;
     make_runnable(&dir.join(EXE));
     Ok(())
@@ -213,7 +248,8 @@ impl Torrentio {
         }
         make_runnable(&program);
         let own = dir(data).join("data");
-        let _ = std::fs::create_dir_all(&own);
+        let _ = make_private_dir(&dir(data));
+        let _ = make_private_dir(&own);
         let mut cmd = Command::new(&program);
         cmd.arg("serve").arg("--data").arg(&own).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(windows)]
@@ -287,6 +323,11 @@ impl Torrentio {
         url.starts_with(&self.base())
     }
 
+    /// An error's words with the secret taken out (a failed call can quote its own address).
+    fn scrub(&self, text: String) -> String {
+        if self.secret.is_empty() { text } else { text.replace(&self.secret, "…") }
+    }
+
     fn answer(&self, mut resp: ureq::http::Response<ureq::Body>) -> Result<Value, String> {
         let status = resp.status().as_u16();
         let text = resp.body_mut().read_to_string().map_err(|e| format!("The add-on's answer couldn't be read: {e}"))?;
@@ -302,12 +343,12 @@ impl Torrentio {
         for (k, v) in query {
             req = req.query(*k, *v);
         }
-        self.answer(req.call().map_err(|e| format!("The add-on didn't answer: {e}"))?)
+        self.answer(req.call().map_err(|e| self.scrub(format!("The add-on didn't answer: {e}")))?).map_err(|e| self.scrub(e))
     }
 
     fn post(&self, path: &str, body: &Value, limit: Duration) -> Result<Value, String> {
         let req = self.agent.post(format!("{}{path}", self.base())).config().timeout_global(Some(limit)).build().header("Content-Type", "application/json");
-        self.answer(req.send(body.to_string()).map_err(|e| format!("The add-on didn't answer: {e}"))?)
+        self.answer(req.send(body.to_string()).map_err(|e| self.scrub(format!("The add-on didn't answer: {e}")))?).map_err(|e| self.scrub(e))
     }
 
     /// `kind` is popular, latest or search.
@@ -333,8 +374,13 @@ impl Torrentio {
     }
 
     /// Starts a version downloading and gives back its address (waits for sharers, up to 100 s).
+    /// The address it answers with must be one of its own: anything else is not played.
     pub fn resolve(&self, token: &str) -> Result<Value, String> {
-        self.post("resolve", &serde_json::json!({"token": token}), RESOLVE_LIMIT)
+        let v = self.post("resolve", &serde_json::json!({"token": token}), RESOLVE_LIMIT)?;
+        if !v["url"].as_str().is_some_and(|u| self.owns_url(u)) {
+            return Err("The add-on gave an address that is not its own, so it was not opened.".into());
+        }
+        Ok(v)
     }
 
     pub fn stats(&self, hash: &str) -> Result<Value, String> {
@@ -351,7 +397,7 @@ impl Torrentio {
 
     /// The player closed: the add-on pauses what it is downloading.
     pub fn close(&self) -> Result<Value, String> {
-        self.post("close", &serde_json::json!({}), CALL_LIMIT)
+        self.post("close", &serde_json::json!({}), CLOSE_LIMIT)
     }
 
     /// Asks it to end, closes its input, and waits a few seconds, then ends it for certain.
@@ -570,5 +616,85 @@ mod tests {
 
     fn data_of(data: &Path) -> PathBuf {
         dir(data).join("data")
+    }
+
+    #[test]
+    fn a_release_build_ignores_the_test_overrides() {
+        // What a shipped build does: the environment says another file and address, and is not heard.
+        assert!(pin_override(false, Some("/tmp/elsewhere"), Some("5:abcdef")).is_none());
+        assert_eq!(base_with(false, Some("http://evil.example/".into())), BASE);
+        assert_eq!(base_with(true, Some("http://test.example/".into())), "http://test.example/");
+        assert!(pin_override(true, Some("/tmp/elsewhere"), Some("5:abcdef")).is_some());
+        // The app itself reads them only when debug assertions are on.
+        assert_eq!(OVERRIDES_ALLOWED, cfg!(debug_assertions));
+    }
+
+    #[test]
+    fn nothing_the_addon_keeps_is_open_to_other_users() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = data("private");
+        let src = data("private-src");
+        let pin = install_fake(&src);
+        std::fs::rename(dir(&src).join(EXE), src.join("fake")).unwrap();
+        let fetch = fetcher(src.to_str().unwrap(), pin.asset);
+        download(&d, &pin, &fetch, &|_, _| {}, &crate::addons::Stop::default()).unwrap();
+        let t = Torrentio::start_with(&d, &pin).unwrap();
+        for folder in [dir(&d), data_of(&d)] {
+            let mode = std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{}", folder.display());
+        }
+        t.stop();
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&src);
+    }
+
+    #[test]
+    fn an_address_that_is_not_the_addons_own_is_not_played() {
+        let d = data("foreign");
+        let pin = install_fake(&d);
+        let t = Torrentio::start_with(&d, &pin).unwrap();
+        let err = t.resolve("tio|foreign|1").err().expect("a foreign address is an error");
+        assert!(err.contains("not its own"), "{err}");
+        assert!(t.resolve("tio|abc|1").is_ok());
+        t.stop();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_error_never_carries_the_secret() {
+        let d = data("scrub");
+        let pin = install_fake(&d);
+        let t = Torrentio::start_with(&d, &pin).unwrap();
+        let secret = t.secret().to_string();
+        let pid = t.pid();
+        // Kill it from outside: the next call fails, and its words are free of the secret.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        for _ in 0..100 {
+            if !t.alive() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!t.alive());
+        for err in [t.stats(&"a".repeat(40)).err().unwrap(), t.settings().err().unwrap(), t.close().err().unwrap(), t.resolve("tio|abc|1").err().unwrap()] {
+            assert!(!err.contains(&secret), "{err}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// What the app writes to its log never holds the add-on's secret address or the pasted link.
+    #[test]
+    fn the_log_never_names_the_secret_or_the_link() {
+        for (name, src) in [("torrentio.rs", include_str!("torrentio.rs")), ("host.rs", include_str!("host.rs")), ("main.rs", include_str!("main.rs"))] {
+            let code = src.split("#[cfg(test)]").next().unwrap();
+            for (n, line) in code.lines().enumerate() {
+                let logs = ["log::", "println!", "eprintln!", "dbg!"].iter().any(|m| line.contains(m));
+                if logs {
+                    for bad in ["secret", "link", "base()", ".url"] {
+                        assert!(!line.contains(bad), "{name}:{}: {line}", n + 1);
+                    }
+                }
+            }
+        }
     }
 }

@@ -402,3 +402,66 @@ fn an_update_row_of_an_addon_title_has_no_download_arrow_or_download_all() {
     assert!(st.downloading_chapters.is_empty() && st.download_jobs.is_empty());
     assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DownloadChapter { .. } | AppCmd::DownloadEpisode { .. })), "{:?}", st.cmds);
 }
+
+// ---- Hardening wave: nothing secret on the screen, and a window-less update reads the disk ----
+
+#[test]
+fn the_pasted_link_shows_as_set_with_its_host_never_its_path() {
+    let (db, mut st) = with_addon(true, Look::Modern);
+    st.on_prompt_result(PROMPT_TORRENTIO_LINK, "https://torrentio.strem.fun/realdebrid=KEY123SECRET/qualityfilter=4k/manifest.json".into(), &db);
+    let rows = st.torrentio_rows();
+    let link = rows.iter().find(|r| r.0 == "Torrentio link").unwrap();
+    assert!(!link.1.contains("KEY123SECRET") && !link.1.contains("realdebrid") && !link.1.contains("manifest"), "{:?}", link.1);
+    assert!(link.1.contains("torrentio.strem.fun"), "{:?}", link.1);
+    assert!(matches!(&link.2, SetRowKind::Value(v) if v == "Set"));
+    // Every word of every row, in both looks of the page, is free of the secret.
+    for row in st.settings_rows(SettingsSection::Torrentio) {
+        assert!(!format!("{row:?}").contains("KEY123SECRET"), "{row:?}");
+    }
+    // The stremio form gives the same.
+    st.on_prompt_result(PROMPT_TORRENTIO_LINK, "stremio://torrentio.strem.fun/realdebrid=KEY123SECRET/manifest.json".into(), &db);
+    let rows = st.torrentio_rows();
+    assert!(!rows.iter().any(|r| r.1.contains("KEY123SECRET")), "{rows:?}");
+}
+
+fn bg_dir(name: &str, with_file: bool) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("holo-bg-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    if with_file {
+        let t = d.join("addons").join("torrentio");
+        std::fs::create_dir_all(&t).unwrap();
+        std::fs::write(t.join(ANDROID_FILE), b"x").unwrap();
+    }
+    d
+}
+
+#[test]
+fn a_library_update_with_no_window_decides_from_the_disk_whether_the_addon_is_there() {
+    // The file is on the disk: an add-on title is asked for its episodes like any other.
+    let (db, mut st) = device(false, Look::Modern);
+    saved_title(&db, &mut st);
+    let d = bg_dir("here", true);
+    st.on_headless_start(&d);
+    st.on_sources_loaded(vec![]);
+    st.cmds.clear();
+    let n = st.queue_library_sync();
+    assert_eq!(n, 1);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchChapters { source_id, .. } if *source_id == TORRENTIO_ANIME)), "{:?}", st.cmds);
+    // Nothing on the disk: skipped quietly, as when it was removed.
+    let (db, mut st) = device(false, Look::Modern);
+    saved_title(&db, &mut st);
+    st.on_headless_start(&bg_dir("gone", false));
+    st.on_sources_loaded(vec![]);
+    st.cmds.clear();
+    assert_eq!(st.queue_library_sync(), 0);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::FetchChapters { .. })));
+    assert!(st.update_errors.is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The name the phone's file has is one name in two places; they must not drift apart.
+#[test]
+fn the_phones_file_name_is_the_one_the_kotlin_side_downloads() {
+    let kt = include_str!("../../../android/app/src/main/java/dev/mangareader/app/TorrentioAddon.kt");
+    assert!(kt.contains(&format!("\"{ANDROID_FILE}\"")), "TorrentioAddon.kt names another file than {ANDROID_FILE}");
+}

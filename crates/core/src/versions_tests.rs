@@ -733,3 +733,34 @@ fn the_addons_error_for_a_version_it_has_not_heard_of_yet_is_not_shown() {
     st.on_torrent_stats_json(r#"{"state":"error","error":"The add-on lost this version."}"#);
     assert_eq!(st.player.as_ref().unwrap().error.as_deref(), Some("The add-on lost this version."));
 }
+
+// ---- Hardening wave: another version's numbers are not this one's, and the mobile-data sentence ----
+
+const OFF_MOBILE: &str = "Playing from torrents is off on mobile data. You can change it in Add-ons, Torrentio.";
+
+#[test]
+fn the_mobile_data_sentence_offers_the_addons_settings_not_another_version() {
+    let (db, mut st) = loading();
+    st.on_video_resolved_for(&format!("tio|{H1}|15"), "", OFF_MOBILE);
+    assert!(!st.player_error_picks_version(), "another version cannot help: the setting is what stops it");
+    assert_eq!(st.player_error_words(), (OFF_MOBILE.to_string(), "Torrentio settings".to_string()));
+    let card = st.player_error_rect();
+    tap(&mut st, &db, card);
+    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Torrentio));
+    assert!(!st.versions_open());
+    assert!(st.player.is_none(), "the player is left for the page");
+}
+
+#[test]
+fn numbers_for_another_version_are_dropped() {
+    let (_db, mut st) = loading();
+    let said = |state: &str| format!(r#"{{"state":"{state}","down_bps":900000,"sharers":3,"have_bytes":1,"waited_ms":0,"since_last_byte_ms":0,"error":"Nope"}}"#);
+    // An answer about version two while version one loads: nothing shows, no error card.
+    st.on_torrent_stats_for(H2, &said("ready"));
+    assert!(st.player_torrent_line().is_none());
+    st.on_torrent_stats_for(H2, &said("error"));
+    assert!(st.player.as_ref().unwrap().error.is_none());
+    // The picked one's answer is taken.
+    st.on_torrent_stats_for(H1, &said("ready"));
+    assert_eq!(st.player_torrent_line().as_deref(), Some("900 KB/s · 3 sharers"));
+}

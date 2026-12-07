@@ -34,7 +34,7 @@ enum Msg {
     VideosLoaded { json: String, error: String },
     VideoResolved { token: String, json: String, error: String },
     /// The add-on's `GET /stats` answer, whole, as text.
-    TorrentStats(String),
+    TorrentStats { hash: String, json: String },
     PlaybackState { playing: bool, buffering: bool, pos_ms: i64, dur_ms: i64, w: i32, h: i32 },
     PlaybackError(String),
     PlaybackCompleted,
@@ -529,6 +529,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     let opened = MangaDb::open(&data_dir.join("manga.db"))
                         .unwrap_or_else(|_| MangaDb::open_in_memory().expect("in-memory db"));
                     state.load_from_db(&opened);
+                    // A run with no window has no one to report the add-on: it reads the disk itself.
+                    if background {
+                        state.on_headless_start(&data_dir);
+                    }
                     state.show_setup_if_needed();
                     // Pre-fetch configured repo indexes in background if Library exists so missing extensions highlight immediately
                     if !background && !state.library.is_empty() {
@@ -606,8 +610,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     state.on_video_resolved_for(&token, &json, &error);
                     dirty = true;
                 }
-                Msg::TorrentStats(text) => {
-                    state.on_torrent_stats_json(&text);
+                Msg::TorrentStats { hash, json } => {
+                    state.on_torrent_stats_for(&hash, &json);
                     dirty = true;
                 }
                 Msg::PlaybackState { playing, buffering, pos_ms, dur_ms, w, h } => {
@@ -2912,9 +2916,9 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeVideoResolved
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeTorrentStats(mut env: EnvUnowned<'_>, _cls: JClass<'_>, json: JString<'_>) {
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeTorrentStats(mut env: EnvUnowned<'_>, _cls: JClass<'_>, hash: JString<'_>, json: JString<'_>) {
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
-        send(Msg::TorrentStats(jstr(env, &json)));
+        send(Msg::TorrentStats { hash: jstr(env, &hash), json: jstr(env, &json) });
         Ok(())
     });
 }
