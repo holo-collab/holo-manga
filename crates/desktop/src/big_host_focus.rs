@@ -270,6 +270,49 @@ mod tests {
         assert_eq!(p.scroll, 0.0);
     }
 
+    fn many_rows() -> SettingsPanel {
+        long_panel()
+    }
+
+    /// Whole lines from the top (what the panel can show at rest) fill its list exactly: no half
+    /// line is left out, so no empty band above and no strip below (past the foot padding).
+    #[test]
+    fn a_panel_too_tall_for_its_room_is_cut_to_whole_lines() {
+        for d in [1.0f32, 1.65, 2.2, 2.46] {
+            let p = many_rows();
+            let (w, h) = (1280.0 * d / 1.65, 700.0 * d / 1.65);
+            let f = p.frame(w, h, d);
+            let list = f.h - 56.0 * d - 8.0 * d;
+            let mut sum = 0.0;
+            let lines = p.shown().len();
+            let mut fits = lines == 0;
+            for i in 0..lines {
+                sum += if p.is_heading(i) { 40.0 * d } else { 60.0 * d };
+                if (sum - list).abs() < 0.5 {
+                    fits = true;
+                }
+            }
+            assert!(fits, "d {d}: the list height {list} is not a whole number of lines");
+        }
+    }
+
+    #[test]
+    fn scrolling_to_a_row_lands_on_a_line_start() {
+        for d in [1.0f32, 1.65, 2.46] {
+            let mut p = many_rows();
+            let (w, h) = (1280.0 * d / 1.65, 700.0 * d / 1.65);
+            let last = p.target_lines().len() - 1;
+            p.reveal(last, w, h, d);
+            assert!(p.scroll > 0.0);
+            let starts: Vec<f32> = (0..p.shown().len()).scan(0.0, |a, i| { let s = *a; *a += if p.is_heading(i) { 40.0 * d } else { 60.0 * d }; Some(s) }).collect();
+            let max = starts.last().copied().unwrap_or(0.0);
+            assert!(starts.iter().any(|s| (s - p.scroll).abs() < 0.5) || p.scroll >= max - 0.5, "d {d}: scroll {} is between lines", p.scroll);
+            let t = p.targets(w, h, d)[last];
+            let f = p.frame(w, h, d);
+            assert!(t.y + t.h <= f.y + f.h - 8.0 * d + 0.5, "d {d}: the last row is not whole");
+        }
+    }
+
     #[test]
     fn b_cancels_a_dialog_and_backs_out_of_a_panel() {
         let st = big(1280.0, 800.0);
@@ -334,10 +377,10 @@ mod tests {
         let mut pages = PagePass::new(&gl);
         for (w, h) in [(1280.0f32, 800.0f32), (1920.0, 1080.0), (1920.0, 1200.0), (2560.0, 1080.0)] {
             let size = (w as u32, h as u32);
-            for what in ["dialog_field", "dialog_ok", "password", "panel_row"] {
+            for what in ["dialog_field", "dialog_ok", "password", "panel_row", "panel_top"] {
                 let kind = match what {
                     "password" => BigKind::SearchPassword,
-                    "panel_row" => BigKind::Site,
+                    "panel_row" | "panel_top" => BigKind::Site,
                     _ => BigKind::GridManga,
                 };
                 let (_db, mut st) = big_sample(kind, big_setup(w, h)).unwrap();
@@ -351,6 +394,7 @@ mod tests {
                         }
                         (Some(p), Some(long_panel()), HostFocus::default())
                     }
+                    "panel_top" => (None, Some(long_panel()), HostFocus { index: 1 }),
                     _ => (None, Some(long_panel()), HostFocus { index: 3 }),
                 };
                 if let Some(p) = panel.as_mut() {
@@ -396,6 +440,30 @@ mod tests {
                         .filter(|&(x, y)| !host.contains(x as f32, y as f32) && coloured(&px, size.0, x, y))
                         .count();
                     assert_eq!(blue, 0, "{what} {w}x{h}: {blue} coloured pixels of the page show round the {o:?}");
+                }
+                if what == "panel_top" || what == "panel_row" {
+                    let pn = panel.as_ref().unwrap();
+                    let (f, d) = (pn.frame(w, crate::settings_panel::room_h(&st), st.density), st.density);
+                    // At rest the section heading is drawn inside the panel (blue words), right
+                    // under the title line; and the list ends on a whole row, not a strip.
+                    if what == "panel_top" {
+                    let (y0, y1) = ((f.y + 56.0 * d) as u32, (f.y + 56.0 * d + 40.0 * d) as u32);
+                    let heading = (y0..y1).flat_map(|y| ((f.x as u32)..(f.x + f.w) as u32).map(move |x| (x, y))).filter(|&(x, y)| lit(&px, size.0, x as f32, y as f32)).count();
+                    assert!(heading > 40, "{w}x{h}: no section heading under the panel's title ({heading} blue pixels)");
+                    }
+                    // Foot: the last row's divider (grey 1C) is within the foot padding of the edge.
+                    let x = (f.x + 20.0 * d + 5.0) as u32;
+                    let mut last = None;
+                    for y in (f.y + 56.0 * d) as u32..(f.y + f.h) as u32 {
+                        let i = ((y * size.0 + x) * 4) as usize;
+                        if (px[i] as i32 - 0x1C).abs() <= 1 && (px[i + 1] as i32 - 0x1C).abs() <= 1 {
+                            last = Some(y);
+                        }
+                    }
+                    let gap = (f.y + f.h) - last.expect("no row divider in the panel") as f32;
+                    let foot = pn.empty_foot(w, crate::settings_panel::room_h(&st), d);
+                    assert!(foot < 0.5, "{what} {w}x{h}: {foot} of the list is left empty under the last line");
+                    assert!(gap <= 8.0 * d + 40.0 * d + 3.0, "{w}x{h}: a strip of {gap} is left under the last row");
                 }
                 if what == "password" {
                     // The panel is not drawn over the keyboard's page: it has no light of its own.

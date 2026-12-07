@@ -184,7 +184,22 @@ impl SettingsPanel {
         let content: f32 = (0..self.shown().len().max(1)).map(|i| self.line_h(i, d)).sum();
         let pw = (640.0 * d).min(w - 32.0 * d);
         let room = (h - self.top).max(1.0);
-        let ph = (TOP_H * d + content + 16.0 * d).min(room - 64.0 * d);
+        let cap = room - 64.0 * d;
+        let ph = if TOP_H * d + content + 16.0 * d <= cap {
+            TOP_H * d + content + 16.0 * d
+        } else {
+            // Too long for the room: the list shows whole lines only, so the box is cut to the
+            // lines that fit from the top (nothing half shown, no empty strip under them).
+            let (mut fitted, avail) = (0.0, cap - TOP_H * d - 8.0 * d);
+            for i in 0..self.shown().len() {
+                let lh = self.line_h(i, d);
+                if fitted + lh > avail {
+                    break;
+                }
+                fitted += lh;
+            }
+            TOP_H * d + fitted + 8.0 * d
+        };
         Rect::new((w - pw) / 2.0, self.top + (room - ph) / 2.0, pw, ph)
     }
 
@@ -192,7 +207,7 @@ impl SettingsPanel {
     pub fn scroll_by(&mut self, dy: f32, w: f32, h: f32, d: f32) {
         let f = self.frame(w, h, d);
         let content: f32 = (0..self.shown().len()).map(|i| self.line_h(i, d)).sum();
-        let room = f.h - TOP_H * d - 16.0 * d;
+        let room = f.h - TOP_H * d - 8.0 * d;
         self.scroll = (self.scroll + dy).clamp(0.0, (content - room).max(0.0));
     }
 
@@ -220,13 +235,46 @@ impl SettingsPanel {
     /// Scrolls so the line at `target` (an index into `target_lines`) shows whole.
     pub fn reveal(&mut self, target: usize, w: f32, h: f32, d: f32) {
         let Some(&line) = self.target_lines().get(target) else { return };
-        let (f, r) = (self.frame(w, h, d), self.line_rect(line, w, h, d));
-        let (top, bottom) = (f.y + TOP_H * d, f.y + f.h - 8.0 * d);
-        if r.y < top {
-            self.scroll_by(r.y - top, w, h, d);
-        } else if r.y + r.h > bottom {
-            self.scroll_by(r.y + r.h - bottom, w, h, d);
+        let f = self.frame(w, h, d);
+        let visible = f.h - TOP_H * d - 8.0 * d;
+        let start = |i: usize| -> f32 { (0..i).map(|k| self.line_h(k, d)).sum() };
+        let (a, b) = (start(line), start(line) + self.line_h(line, d));
+        if a >= self.scroll - 0.5 && b <= self.scroll + visible + 0.5 {
+            return;
         }
+        // Scrolls by whole lines, so the list always starts on a line and no half line shows. Of
+        // the starts that keep the row inside, the one that leaves the least empty room under the
+        // last whole line wins (headings are shorter than rows); then the smallest move.
+        let n = self.shown().len();
+        let gap = |s: usize| -> f32 {
+            let mut end = s;
+            while end < n && start(end + 1) - start(s) <= visible + 0.5 {
+                end += 1;
+            }
+            visible - (start(end) - start(s))
+        };
+        let first = (0..=line)
+            .filter(|&s| b - start(s) <= visible + 0.5)
+            .min_by(|&x, &y| gap(x).total_cmp(&gap(y)).then((start(x) - self.scroll).abs().total_cmp(&(start(y) - self.scroll).abs())))
+            .unwrap_or(line);
+        let content: f32 = (0..self.shown().len()).map(|i| self.line_h(i, d)).sum();
+        self.scroll = start(first).clamp(0.0, (content - visible).max(0.0));
+    }
+
+    /// The empty room left under the last whole line shown now (0 when the lines fill the list).
+    #[cfg(test)]
+    pub fn empty_foot(&self, w: f32, h: f32, d: f32) -> f32 {
+        let f = self.frame(w, h, d);
+        let visible = f.h - TOP_H * d - 8.0 * d;
+        let (mut y, mut used) = (0.0, 0.0);
+        for i in 0..self.shown().len() {
+            let lh = self.line_h(i, d);
+            if y >= self.scroll - 0.5 && y + lh <= self.scroll + visible + 0.5 {
+                used += lh;
+            }
+            y += lh;
+        }
+        visible - used
     }
 
     pub fn hit(&self, x: f32, y: f32, w: f32, h: f32, d: f32) -> Hit {
