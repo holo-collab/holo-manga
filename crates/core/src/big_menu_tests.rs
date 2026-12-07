@@ -234,7 +234,7 @@ fn y_on_a_sites_cover_gives_the_covers_options_and_a_row_for_the_site() {
     press(&mut st, &db, PadButton::Y);
     assert_eq!(st.big_layer(), Some(BigLayer::Options));
     let l = labels(&st);
-    assert_eq!(&l[..2], ["Open", "Mark all read"], "{l:?}");
+    assert_eq!(&l[..2], ["Open", "Add to library"], "a site cover has no row in the library yet: {l:?}");
     assert_eq!(l.last().map(String::as_str), Some("This site"));
     // The last row leads to the site's own list.
     for _ in 0..l.len() - 1 {
