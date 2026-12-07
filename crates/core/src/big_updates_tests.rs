@@ -1,0 +1,239 @@
+//! Big-screen Updates and Browse: the merged list, what each button does, the site grid.
+
+use super::big_samples::{big_sample, big_setup, BigKind};
+use super::big_updates::{seed_updates, SeedTitle};
+use super::*;
+
+fn sample(kind: BigKind) -> (MangaDb, AppState) {
+    big_sample(kind, big_setup(1280.0, 800.0)).expect("the sample is built")
+}
+
+fn press(st: &mut AppState, db: &MangaDb, b: PadButton) {
+    assert!(st.big_press(b, 0, db), "{b:?} was not used");
+}
+
+/// An Updates page holding just these titles.
+fn page(titles: &[SeedTitle]) -> (MangaDb, AppState) {
+    let (db, mut st) = sample(BigKind::UpdatesEmpty);
+    seed_updates(&db, st.clock_ms as i64, titles);
+    st.bs_updates_reload(&db);
+    (db, st)
+}
+
+fn titles(st: &AppState) -> Vec<(&str, i32)> {
+    st.big.updates.rows.iter().map(|r| (r.title.as_str(), r.kind)).collect()
+}
+
+#[test]
+fn updates_mix_both_sides_newest_first_grouped_by_day() {
+    let (_db, st) = sample(BigKind::Updates);
+    let got: Vec<i32> = st.big.updates.rows.iter().map(|r| r.kind).collect();
+    assert_eq!(got, [0, 1, 0, 1, 0, 0, 1, 0, 1, 0], "{:?}", titles(&st));
+    let names: Vec<&str> = st.big.updates.rows.iter().take(7).map(|r| r.title.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Title one", "A longer placeholder title", "Title three", "Placeholder eight", "Title six", "Another long placeholder name", "Title nine"]
+    );
+    assert_eq!(st.big.updates.groups, [("Today".to_string(), 4), ("Yesterday".to_string(), 3), ("3 days ago".to_string(), 3)]);
+    let r = &st.big.updates.rows[1];
+    assert_eq!((r.sub.as_str(), r.new), ("Episode 8 · 3 hours ago", true));
+    let r = &st.big.updates.rows[3];
+    assert!(!r.new, "all read: no NEW mark");
+    // A title with three new chapters in one day says how many.
+    assert_eq!(st.big.updates.rows[9].sub, "3 new chapters · 3 days ago");
+}
+
+#[test]
+fn two_chapters_of_a_title_on_a_day_make_one_row() {
+    let (_db, st) = sample(BigKind::Updates);
+    let rows: Vec<_> = st.big.updates.rows.iter().filter(|r| r.title == "Another long placeholder name").collect();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].sub.starts_with("Chapters 33 and 34"), "{}", rows[0].sub);
+    assert!(rows[0].new);
+}
+
+#[test]
+fn a_on_an_update_opens_its_earliest_unread_chapter() {
+    // Chapter 5 read, 6 and 7 not: 6 is the one to open.
+    let (db, mut st) = page(&[(0, "Reader test", &[("Chapter 7", 1, false), ("Chapter 6", 2, false), ("Chapter 5", 3, true)])]);
+    assert_eq!(st.big.updates.rows.len(), 1);
+    press(&mut st, &db, PadButton::A);
+    assert_eq!(st.screen, Screen::Reader);
+    assert_eq!(st.reader.as_ref().unwrap().chapter().unwrap().name, "Chapter 6");
+    // An anime row opens the player.
+    let (db, mut st) = page(&[(1, "Show test", &[("Episode 2", 1, false), ("Episode 1", 2, true)])]);
+    press(&mut st, &db, PadButton::A);
+    assert_eq!(st.screen, Screen::Player);
+    assert_eq!(st.player.as_ref().unwrap().episodes[st.player.as_ref().unwrap().episode_idx].name, "Episode 2");
+    // Everything read: the title's page.
+    let (db, mut st) = page(&[(0, "Done test", &[("Chapter 2", 1, true), ("Chapter 1", 2, true)])]);
+    press(&mut st, &db, PadButton::A);
+    assert_eq!(st.screen, Screen::MangaDetail);
+    assert_eq!(st.detail_manga.as_ref().unwrap().title, "Done test");
+}
+
+#[test]
+fn x_on_updates_starts_the_check() {
+    let (db, mut st) = page(&[(0, "Check test", &[("Chapter 7", 1, false)])]);
+    st.on_sources_loaded(vec![SourceInfo { id: 5, name: "Sample Reader".into(), lang: "en".into(), ..Default::default() }]);
+    st.reload_library(&db);
+    st.take_cmds();
+    press(&mut st, &db, PadButton::X);
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::FetchChapters { source_id: 5, .. })));
+    assert!(st.lib_sync.is_some());
+    assert_eq!(st.toast_msg, "Checking 1 manga for new chapters");
+}
+
+#[test]
+fn an_empty_updates_page_has_a_check_button() {
+    let (db, mut st) = sample(BigKind::UpdatesEmpty);
+    let t = st.big_targets();
+    assert_eq!(t.len(), 1);
+    assert_eq!(t[0].rect, st.bs_state_button());
+    press(&mut st, &db, PadButton::A);
+    assert!(!st.toast_msg.is_empty(), "the press says something");
+    assert_eq!(st.bs_updates_hints().iter().map(|h| h.1).collect::<Vec<_>>(), ["Check", "Back", "Check for updates", "Menu"]);
+}
+
+#[test]
+fn updates_hints_follow_the_brief() {
+    let (_db, st) = sample(BigKind::Updates);
+    assert_eq!(
+        st.big_hints(),
+        [(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, "Check for updates"), (PadButton::Y, "Options"), (PadButton::Menu, "Menu")]
+    );
+    let (_db, st) = sample(BigKind::Browse);
+    assert_eq!(st.big_hints(), [(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, "Search"), (PadButton::Menu, "Menu")]);
+    let (_db, st) = sample(BigKind::Site);
+    assert_eq!(
+        st.big_hints(),
+        [(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, "Search"), (PadButton::Y, "Options"), (PadButton::Menu, "Menu")]
+    );
+}
+
+#[test]
+fn browse_lists_manga_sites_then_anime_sites() {
+    let (_db, st) = sample(BigKind::Browse);
+    let lay = st.bs_browse_layout();
+    let ids: Vec<i64> = lay.tiles.iter().map(|t| t.source.id).collect();
+    let mut want: Vec<i64> = st.filtered_sources_of(0).iter().map(|s| s.id).collect();
+    assert_eq!(want.len(), 7);
+    let anime: Vec<i64> = st.filtered_sources_of(1).iter().map(|s| s.id).collect();
+    assert_eq!(anime.len(), 3);
+    want.extend(anime);
+    assert_eq!(ids, want);
+    assert!(lay.tiles[..7].iter().all(|t| t.source.kind == 0) && lay.tiles[7..].iter().all(|t| t.source.kind == 1));
+    assert_eq!(lay.labels.iter().map(|l| l.0).collect::<Vec<_>>(), ["MANGA SITES", "ANIME SITES"]);
+    assert!(lay.tiles[7].rect.y > lay.tiles[6].rect.y + lay.tiles[6].rect.h, "anime tiles come under the manga ones");
+    assert!(lay.labels[1].1.y > lay.tiles[6].rect.y + lay.tiles[6].rect.h);
+    // The first screen's tiles are targets.
+    let t = st.big_targets();
+    assert_eq!(t.first().map(|t| t.id as i64), Some(lay.tiles[0].source.id));
+}
+
+/// Scrolls the page down so the anime tiles show, then taps the one for `id`.
+fn tap_site(st: &mut AppState, db: &MangaDb, id: i64) {
+    st.big.scroll = 400.0;
+    st.big.scroll_to = 400.0;
+    let r = st.bs_browse_layout().tiles.into_iter().find(|t| t.source.id == id).unwrap().rect;
+    assert!(st.big_tap(r.x + r.w / 2.0, r.y + r.h / 2.0, 0, db), "the tile was not under the point");
+}
+
+#[test]
+fn opening_an_anime_site_from_the_manga_side_switches_the_side() {
+    let (db, mut st) = sample(BigKind::Browse);
+    assert_eq!(st.settings.media_kind, MediaKind::Manga);
+    tap_site(&mut st, &db, 202);
+    assert_eq!(st.settings.media_kind, MediaKind::Anime);
+    assert_eq!(st.screen, Screen::SourceBrowse);
+    assert_eq!(st.active_source.as_ref().unwrap().id, 202);
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::FetchSourceFeed { source_id: 202, page: 1, .. })));
+    // And the other way round.
+    let (db, mut st) = sample(BigKind::Browse);
+    st.set_media_kind(MediaKind::Anime, &db);
+    st.big.scroll = 0.0;
+    st.big.scroll_to = 0.0;
+    let (r, first) = {
+        let lay = st.bs_browse_layout();
+        (lay.tiles[0].rect, lay.tiles[0].source.id)
+    };
+    assert!(st.big_tap(r.x + 5.0, r.y + 5.0, 0, &db));
+    assert_eq!(st.settings.media_kind, MediaKind::Manga);
+    assert_eq!(st.active_source.as_ref().unwrap().id, first);
+}
+
+#[test]
+fn torrentio_tile_only_with_the_addon() {
+    use crate::addons::{is_torrentio_source, torrentio_sources};
+    let (_db, mut st) = sample(BigKind::Browse);
+    assert!(!st.torrentio_ready);
+    let mut list = super::big_browse::sample_sites();
+    list.extend(torrentio_sources());
+    st.on_sources_loaded(list.clone());
+    assert!(st.bs_browse_layout().tiles.iter().all(|t| !is_torrentio_source(t.source.id)));
+    st.torrentio_ready = true;
+    st.on_sources_loaded(list);
+    assert!(st.bs_browse_layout().tiles.iter().any(|t| is_torrentio_source(t.source.id)));
+}
+
+#[test]
+fn no_sites_shows_a_button_that_opens_the_add_ons() {
+    let (db, mut st) = sample(BigKind::BrowseNoSites);
+    assert_eq!(st.big_targets().len(), 1);
+    press(&mut st, &db, PadButton::A);
+    assert_eq!(st.screen, Screen::Extensions);
+    assert_eq!(st.big_page(), Some(BigPage::Kept));
+}
+
+fn feed_pages(cmds: &[AppCmd]) -> Vec<i32> {
+    cmds.iter().filter_map(|c| if let AppCmd::FetchSourceFeed { page, .. } = c { Some(*page) } else { None }).collect()
+}
+
+#[test]
+fn the_site_grid_loads_more_near_its_end() {
+    let (db, mut st) = sample(BigKind::Site);
+    st.browse_items = super::big_browse::sample_items(101, 60);
+    st.browse_has_next = true;
+    st.take_cmds();
+    // Ten rows of six. Going down one row at a time asks for the next page only once the
+    // highlight is in the last two rows.
+    let mut asked_at = None;
+    for _ in 0..12 {
+        press(&mut st, &db, PadButton::Pad(Dir::Down));
+        st.big.scroll = st.big.scroll_to; // the page has finished easing
+        let row = st.big_focus_target().unwrap().id as usize / 6;
+        let pages = feed_pages(&st.take_cmds());
+        if !pages.is_empty() {
+            assert_eq!(pages, [2]);
+            asked_at = Some(row);
+            break;
+        }
+    }
+    assert_eq!(asked_at, Some(8), "asked on the ninth of ten rows");
+    assert!(st.browse_loading);
+    assert_eq!(st.browse_page, 2);
+    // Not twice while it loads.
+    press(&mut st, &db, PadButton::Pad(Dir::Down));
+    assert!(feed_pages(&st.take_cmds()).is_empty());
+}
+
+#[test]
+fn the_site_failed_state_retries() {
+    let (db, mut st) = sample(BigKind::SiteFailed);
+    assert_eq!(st.big_targets().len(), 1);
+    press(&mut st, &db, PadButton::A);
+    assert_eq!(feed_pages(&st.take_cmds()), [1]);
+    assert!(st.browse_error.is_none() && st.browse_loading);
+}
+
+#[test]
+fn site_tiles_open_the_title_and_x_searches_the_site() {
+    let (db, mut st) = sample(BigKind::Site);
+    press(&mut st, &db, PadButton::A);
+    assert_eq!(st.screen, Screen::MangaDetail);
+    assert_eq!(st.detail_manga.as_ref().unwrap().title, "Sample title 1");
+    let (db, mut st) = sample(BigKind::SiteEmpty);
+    assert_eq!(st.big_targets().len(), 1);
+    press(&mut st, &db, PadButton::A);
+    assert_eq!(st.screen, Screen::GlobalSearch);
+}
