@@ -14,6 +14,7 @@ mod icon;
 mod mac_icon;
 mod tl_pack;
 mod torrentio;
+mod tracking;
 mod translator;
 #[cfg(target_os = "linux")]
 mod menu_entry;
@@ -437,17 +438,53 @@ fn desktop_page(url: &str, data: &Path) -> String {
     out.display().to_string()
 }
 
-fn open_in_browser(url: &str) {
-    let r = if cfg!(windows) {
-        std::process::Command::new("cmd").args(["/c", "start", "", url]).spawn()
+/// What opens an address in the browser: the program and its arguments. On Windows the one
+/// argument is the whole text after `cmd`, passed as it is (see `windows_start_args`).
+fn browser_command(url: &str) -> (String, Vec<String>) {
+    if cfg!(windows) {
+        ("cmd".to_string(), vec![windows_start_args(url)])
     } else if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg(url).spawn()
+        ("open".to_string(), vec![url.to_string()])
     } else {
-        std::process::Command::new("xdg-open").arg(url).spawn()
-    };
-    if let Err(e) = r {
-        log::warn!("couldn't open {url}: {e}");
+        ("xdg-open".to_string(), vec![url.to_string()])
     }
+}
+
+/// Windows' `cmd /c start "" "<address>"`: the address stays inside quotes, so `cmd` does not
+/// read its `&` as the start of another command (a sign-in address has several).
+fn windows_start_args(url: &str) -> String {
+    // A quote would end the quoted address early and let the rest run as a command.
+    format!("/c start \"\" \"{}\"", url.replace('"', "%22"))
+}
+
+/// The one line the log gets when the browser cannot be opened: the site's name and nothing
+/// of the address (a sign-in address carries the sign-in's secrets).
+fn open_failure_line(url: &str, _err: &std::io::Error) -> String {
+    let host = url.split_once("://").map_or(url, |(_, rest)| rest).split(['/', '?', '#']).next().unwrap_or("").rsplit('@').next().unwrap_or("");
+    format!("could not open the browser for {host}")
+}
+
+/// Opens `url` with `spawn` (the program and its arguments); a failure is logged by name only.
+fn open_with(url: &str, spawn: impl FnOnce(&str, &[String]) -> std::io::Result<()>) {
+    let (program, args) = browser_command(url);
+    if let Err(e) = spawn(&program, &args) {
+        log::warn!("{}", open_failure_line(url, &e));
+    }
+}
+
+fn open_in_browser(url: &str) {
+    open_with(url, |program, args| {
+        let mut cmd = std::process::Command::new(program);
+        #[cfg(windows)]
+        {
+            // The whole text after `cmd`, as it is: `&` stays inside the quotes.
+            use std::os::windows::process::CommandExt;
+            cmd.raw_arg(&args[0]);
+        }
+        #[cfg(not(windows))]
+        cmd.args(args);
+        cmd.spawn().map(|_| ())
+    });
 }
 
 /// The window and its drawing. Fields go in this order on purpose: the drawing is let go
@@ -724,6 +761,8 @@ impl Gfx {
 struct App {
     host: Host,
     translator: translator::Translator,
+    /// The list-site worker; made on the first tracking command, never before.
+    tracking: tracking::Tracking,
     sharpen: sharpen::Worker,
     awake: awake::Awake,
     /// The player's volume, kept from one episode to the next.
@@ -1359,11 +1398,16 @@ impl App {
                 self.dirty = true;
                 continue;
             }
+            if self.tracking.handle(&cmd) {
+                continue;
+            }
             match cmd {
                 AppCmd::ShowTextPrompt { kind, title, hint, initial } => self.prompt = Some(Prompt::dialog(kind, title, hint, initial)),
                 AppCmd::ShowInlineSearch { show, focus, initial, hint, top_px, height_px, left_px, right_px } => {
                     self.prompt = show.then(|| Prompt::inline(initial, hint, focus, (left_px, top_px, right_px, height_px)));
                 }
+                // A sign-in address or an entry on a list site: the real browser, never logged.
+                AppCmd::OpenInBrowser { url } => open_in_browser(&url.0),
                 AppCmd::OpenWebView { url, .. } => {
                     open_in_browser(&desktop_page(&url, &data_dir()));
                     self.state.on_webview_closed();
@@ -1493,6 +1537,7 @@ impl App {
         let db = &self.db;
         let st = &mut self.state;
         match msg {
+            Msg::Tracking(ev) => st.on_tracking_event(ev, db),
             Msg::Sources(list) => {
                 st.on_sources_loaded(list);
                 st.save_settings_if_changed(db);
@@ -2391,9 +2436,20 @@ struct Logger {
     file: Option<Mutex<std::fs::File>>,
 }
 
+/// The level a log source may speak at, given the level asked for.
+fn level_for(asked: log::LevelFilter, target: &str) -> log::LevelFilter {
+    // The HTTP library prints the bytes of every request at Trace, and with them the sign-in
+    // token in its header: it never speaks above Info, whatever level was asked for.
+    if target.starts_with("ureq") {
+        asked.min(log::LevelFilter::Info)
+    } else {
+        asked
+    }
+}
+
 impl log::Log for Logger {
     fn enabled(&self, m: &log::Metadata) -> bool {
-        m.level() <= self.level
+        m.level() <= level_for(self.level, m.target())
     }
     fn log(&self, r: &log::Record) {
         if self.enabled(r.metadata()) {
@@ -2523,6 +2579,7 @@ fn main() {
     reduce_motion::ask(&window_send);
     state.addons.pack_parts = addons::pack_parts();
     state.load_from_db(&db);
+    tracking::start_up(&mut state, &data, &db);
     state.show_setup_if_needed();
     // Test aid, only when asked for: the update errors page with sample causes (nothing saved).
     if std::env::var_os("HOLO_DEBUG_ERRORS").is_some() {
@@ -2556,6 +2613,7 @@ fn main() {
     let mut app = App {
         host,
         translator,
+        tracking: tracking::Tracking::new(&data, window_send.clone()),
         sharpen,
         awake: awake::Awake::new(),
         video_volume: 1.0,
@@ -2685,5 +2743,65 @@ mod tests {
         assert_eq!(super::offset_from_windows_bias(300, 0, -60, 1), -5 * HOUR);
         // Unknown answer from Windows: the standard offset.
         assert_eq!(super::offset_from_windows_bias(-420, 0, -60, 0xFFFF_FFFF), 7 * HOUR);
+    }
+}
+
+#[cfg(test)]
+mod browser_tests {
+    #[test]
+    fn windows_browser_command_keeps_every_part_of_the_address() {
+        let url = "https://anilist.co/api/v2/oauth/authorize?client_id=1&response_type=token&state=s";
+        assert_eq!(super::windows_start_args(url), format!("/c start \"\" \"{url}\""));
+        // A quote cannot end the quoted address early.
+        assert!(!super::windows_start_args("https://x/a\"&calc").trim_start_matches("/c start \"\" \"").trim_end_matches('"').contains('"'));
+    }
+
+    #[test]
+    fn other_systems_pass_the_address_as_one_argument() {
+        let url = "https://x/a?b=1&c=2&state=s";
+        if cfg!(windows) {
+            assert_eq!(super::browser_command(url), ("cmd".to_string(), vec![super::windows_start_args(url)]));
+        } else if cfg!(target_os = "macos") {
+            assert_eq!(super::browser_command(url), ("open".to_string(), vec![url.to_string()]));
+        } else {
+            assert_eq!(super::browser_command(url), ("xdg-open".to_string(), vec![url.to_string()]));
+        }
+    }
+
+    #[test]
+    fn the_opener_never_logs_the_address() {
+        let url = "https://myanimelist.net/v1/oauth2/authorize?response_type=code&client_id=c&code_challenge=VERIFIER&state=STATE";
+        let line = super::open_failure_line(url, &std::io::Error::other("no such program"));
+        for secret in ["state=", "STATE", "code_challenge", "VERIFIER", "client_id", "?"] {
+            assert!(!line.contains(secret), "{secret} in {line}");
+        }
+        assert_eq!(line, "could not open the browser for myanimelist.net");
+        // Failing for real logs only that line.
+        let mut asked = Vec::new();
+        super::open_with(url, |program, args| {
+            asked.push((program.to_string(), args.to_vec()));
+            Err(std::io::Error::other("no such program"))
+        });
+        assert_eq!(asked.len(), 1);
+    }
+
+    #[test]
+    fn the_logger_caps_the_http_library_so_a_trace_log_never_prints_a_token() {
+        use log::{Level, LevelFilter, Log, Metadata};
+        fn at(level: Level, target: &str) -> Metadata<'_> {
+            Metadata::builder().level(level).target(target).build()
+        }
+        let logger = super::Logger { level: LevelFilter::Trace, file: None };
+        // The HTTP library prints the bytes of every request at Trace, headers and all.
+        for target in ["ureq", "ureq_proto::client::flow", "ureq::unversioned::transport"] {
+            assert!(!logger.enabled(&at(Level::Trace, target)), "{target} at Trace");
+            assert!(!logger.enabled(&at(Level::Debug, target)), "{target} at Debug");
+            assert!(logger.enabled(&at(Level::Info, target)), "{target} at Info still shows");
+        }
+        // Everything else still follows the level asked for.
+        assert!(logger.enabled(&at(Level::Trace, "manga_core")));
+        assert!(logger.enabled(&at(Level::Trace, "holo_track::worker")));
+        assert_eq!(super::level_for(LevelFilter::Debug, "ureq_proto"), LevelFilter::Info);
+        assert_eq!(super::level_for(LevelFilter::Warn, "ureq_proto"), LevelFilter::Warn, "never raised");
     }
 }

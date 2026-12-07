@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 
 /// An answer for the window to hand to the app.
 pub enum Msg {
+    /// A report from the list-site worker (tracking).
+    Tracking(holo_track::Event),
     /// A report from the translation worker.
     Translate(holo_translate::worker::Event),
     /// The translation pack was downloaded: look at it again.

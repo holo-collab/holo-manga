@@ -1838,6 +1838,7 @@ dependencies = [
  "arboard",
  "holo-infer",
  "holo-rtx-player",
+ "holo-track",
  "holo-translate",
  "image",
  "libc",

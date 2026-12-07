@@ -11,6 +11,7 @@ pub mod error;
 #[cfg(any(test, feature = "fakes"))]
 pub mod fake_site;
 pub mod http;
+pub mod lazy;
 pub mod link;
 pub mod loopback;
 pub mod queue;
@@ -25,6 +26,7 @@ pub mod worker;
 pub use clients::{Client, client, usable};
 pub use entry::{Found, ListEntry, Write};
 pub use link::TrackLink;
+pub use lazy::Lazy;
 pub use worker::{Event, Job, Worker, WorkerConfig};
 pub use error::{TrackError, sort_reply};
 pub use http::{HttpReply, HttpRequest, Net, UreqNet};
