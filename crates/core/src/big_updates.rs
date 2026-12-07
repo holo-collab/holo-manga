@@ -203,6 +203,13 @@ impl AppState {
 
     /// Opens a row: its earliest unread chapter, or the title when everything is read.
     fn bs_updates_open(&mut self, i: usize, db: &MangaDb) {
+        let opener = self.big_focus_target().map(|t| (t.id, t.rect));
+        self.bs_updates_open_row(i, db);
+        // An add-on episode opens the big version list over this page.
+        self.bs_pick_opened(opener);
+    }
+
+    fn bs_updates_open_row(&mut self, i: usize, db: &MangaDb) {
         let Some(row) = self.big.updates.rows.get(i).cloned() else { return };
         let Ok(Some(m)) = db.get_manga_by_id(row.manga_id) else { return };
         self.big.updates.dirty = true;

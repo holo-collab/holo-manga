@@ -130,6 +130,9 @@ impl AppState {
     }
 
     pub fn big_scroll_room(&self) -> ScrollRoom {
+        if self.big_layer() == Some(BigLayer::Versions) {
+            return self.bs_versions_room();
+        }
         if self.big_kept_panel_over_page() {
             return self.bs_kept_scroll_room();
         }

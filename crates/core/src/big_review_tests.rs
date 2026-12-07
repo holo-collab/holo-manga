@@ -313,19 +313,24 @@ fn the_sort_and_filter_panel_over_the_grid_is_walkable_and_closes_with_b() {
 }
 
 #[test]
-fn the_version_list_opened_over_updates_is_walkable_and_closes_with_b() {
+fn the_version_list_opened_over_updates_is_the_big_versions_list_and_gives_back_the_row() {
     let (db, mut st) = big_sample(BigKind::VersionsList, big_setup(1280.0, 800.0)).unwrap();
     st.screen = Screen::Main(MainTab::Updates);
     st.back_stack.clear();
     st.fit_frame();
     assert_eq!(st.big_page(), Some(BigPage::Updates));
-    assert!(st.pick_open() && st.big_kept_panel_over_page());
-    assert!(st.big_targets().len() > 1, "the list's rows can be lit");
+    assert!(st.pick_open());
+    assert_eq!(st.big_layer(), Some(BigLayer::Versions), "the big list the title page uses, not the normal panel");
+    assert!(!st.big_kept_panel_over_page());
+    let view = st.bs_versions_view().expect("the big list is laid out");
+    assert!(st.big_targets().len() > 1 && st.big_targets().len() <= view.rows.len(), "its rows are the targets");
     let a = st.big_focus_target().unwrap();
     st.big_press(PadButton::Pad(Dir::Down), 0, &db);
     assert_ne!(st.big_focus_target().unwrap().id, a.id);
+    assert_eq!(st.big_hints().last().map(|h| h.1), Some("Close"), "B closes it, as on the title page");
     st.big_press(PadButton::B, 0, &db);
     assert!(!st.pick_open(), "B closes the list");
+    assert_eq!(st.big_layer(), None);
     assert_eq!(st.big_page(), Some(BigPage::Updates));
 }
 

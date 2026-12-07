@@ -236,7 +236,10 @@ impl AppState {
             Some(BigLayer::Options)
         } else if self.big.menu.is_some() {
             Some(BigLayer::Menu)
-        } else if self.pick_open() && self.big_page() == Some(BigPage::Title) {
+        } else if self.pick_open()
+            && matches!(self.big_page(), Some(BigPage::Title | BigPage::Updates | BigPage::Grid | BigPage::Browse | BigPage::Site | BigPage::Search))
+        {
+            // The big version list, on the title page and over any other big page that starts a pick.
             Some(BigLayer::Versions)
         } else {
             None

@@ -342,8 +342,13 @@ impl AppState {
     fn bs_title_start(&mut self, m: MangaItem, chapters: Vec<ChapterItem>, idx: usize) {
         let opener = self.big_focus_target().map(|t| (t.id, t.rect));
         self.open_reader(m, chapters, idx);
+        self.bs_pick_opened(opener);
+    }
+
+    /// A version list may have opened over the page: it has its own scroll, and the page's
+    /// scroll and highlight come back when it closes.
+    pub(crate) fn bs_pick_opened(&mut self, opener: Option<(u64, Rect)>) {
         if self.pick_open() {
-            // The list over the page has its own scroll; the page's comes back when it closes.
             self.big.title.saved = Some(Saved { scroll: self.big.scroll, scroll_to: self.big.scroll_to, opener });
             self.big.scroll = 0.0;
             self.big.scroll_to = 0.0;
@@ -358,7 +363,7 @@ impl AppState {
         let Some(saved) = self.big.title.saved.take() else { return };
         self.big.scroll = saved.scroll;
         self.big.scroll_to = saved.scroll_to;
-        if self.big_page() == Some(BigPage::Title) && self.big_layer().is_none() {
+        if self.big_layer().is_none() {
             if let Some((id, rect)) = saved.opener {
                 self.big.focus = Some(id);
                 self.big.focus_rect = rect;
@@ -538,7 +543,7 @@ impl AppState {
         Some(VersionsView { panel: g.panel, list: g.list, note_h: g.note_h, waiting: l.waiting, head: l.title.to_string(), count: l.count.clone(), rows })
     }
 
-    fn bs_versions_room(&self) -> ScrollRoom {
+    pub(crate) fn bs_versions_room(&self) -> ScrollRoom {
         let g = versions_geom(self.window_w(), self.height);
         let end = self.bs_versions_view().and_then(|v| v.rows.last().map(|r| r.rect.y + r.rect.h + self.big.scroll - g.list.y)).unwrap_or(0.0);
         ScrollRoom { max: (end - g.list.h).max(0.0), area: g.list }
