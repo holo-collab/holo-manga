@@ -56,6 +56,9 @@ pub struct SettingsPanel {
     pub choosing: Option<usize>,
     pub scroll: f32,
     pub error: String,
+    /// Where the room the panel is centred in starts (0 for the whole window; in big-screen mode
+    /// the top bar's lower line).
+    pub top: f32,
 }
 
 fn strings(v: &Value) -> Vec<String> {
@@ -69,6 +72,11 @@ pub fn room_h(st: &AppState) -> f32 {
 }
 
 impl SettingsPanel {
+    /// Puts the panel in the room it has now (see `top`).
+    pub fn place(&mut self, st: &AppState) {
+        self.top = if st.big_on() { let b = manga_core::ui::big_parts::top_bar_geom(st.window_w(), st.height).bar; b.y + b.h } else { 0.0 };
+    }
+
     pub fn new(source: i64, title: String, json: &str, error: String) -> SettingsPanel {
         let rows = serde_json::from_str::<Value>(json)
             .ok()
@@ -86,7 +94,7 @@ impl SettingsPanel {
                 values: strings(&o["values"]),
             })
             .collect();
-        SettingsPanel { source, title, rows, choosing: None, scroll: 0.0, error }
+        SettingsPanel { source, title, rows, choosing: None, scroll: 0.0, error, top: 0.0 }
     }
 
     /// Takes fresh entries after a change, keeping the place and an open choice list.
@@ -175,8 +183,9 @@ impl SettingsPanel {
     pub fn frame(&self, w: f32, h: f32, d: f32) -> Rect {
         let content: f32 = (0..self.shown().len().max(1)).map(|i| self.line_h(i, d)).sum();
         let pw = (640.0 * d).min(w - 32.0 * d);
-        let ph = (TOP_H * d + content + 16.0 * d).min(h - 64.0 * d);
-        Rect::new((w - pw) / 2.0, (h - ph) / 2.0, pw, ph)
+        let room = (h - self.top).max(1.0);
+        let ph = (TOP_H * d + content + 16.0 * d).min(room - 64.0 * d);
+        Rect::new((w - pw) / 2.0, self.top + (room - ph) / 2.0, pw, ph)
     }
 
     /// Scrolls the list by `dy` pixels, within its length.

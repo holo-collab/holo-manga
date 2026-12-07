@@ -62,7 +62,12 @@ pub fn draw_text_dialog_at(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     if !pal.square {
         glass::draw_search_field(batch, pal, d, t.field, t.field.h * 0.5, 1.0);
         glass::draw_secondary_button(gl, r, batch, pal, d, t.cancel, "Cancel");
-        crate::grow::flat_lenses(|| glass::draw_button(gl, r, batch, pal, d, t.ok, "OK", manga_core::ui::ui_parts::ButtonKind::Primary, false));
+        // In big-screen mode a button is plain until the highlight is on it (the window draws that).
+        if st.big_on() {
+            glass::draw_secondary_button(gl, r, batch, pal, d, t.ok, "OK");
+        } else {
+            crate::grow::flat_lenses(|| glass::draw_button(gl, r, batch, pal, d, t.ok, "OK", manga_core::ui::ui_parts::ButtonKind::Primary, false));
+        }
     } else {
         // A dark well with the accent line under it; Cancel a flat lighter square.
         batch.rect(t.field, Rgba::hex(pal.bg), 0.0);
@@ -71,6 +76,12 @@ pub fn draw_text_dialog_at(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
         let em = pal.px(Role::Button, d);
         let lw = r.measure("Cancel", em, t.cancel.w, pal.weight(Role::Button));
         r.text(gl, batch, "Cancel", t.cancel.x + (t.cancel.w - lw) * 0.5, label_baseline(t.cancel.y, t.cancel.h, em), em, t.cancel.w, Rgba::hex(pal.text), pal.weight(Role::Button));
-        crate::parts::draw_button(gl, r, batch, pal, d, t.ok, "OK", manga_core::ui::ui_parts::ButtonKind::Primary, false);
+        if st.big_on() {
+            batch.rect(t.ok, Rgba::hex(pal.div), 0.0);
+            let ow = r.measure("OK", em, t.ok.w, pal.weight(Role::Button));
+            r.text(gl, batch, "OK", t.ok.x + (t.ok.w - ow) * 0.5, label_baseline(t.ok.y, t.ok.h, em), em, t.ok.w, Rgba::hex(pal.text), pal.weight(Role::Button));
+        } else {
+            crate::parts::draw_button(gl, r, batch, pal, d, t.ok, "OK", manga_core::ui::ui_parts::ButtonKind::Primary, false);
+        }
     }
 }

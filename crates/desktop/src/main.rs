@@ -2151,6 +2151,9 @@ impl App {
     /// Tells the core whether the window's own dialog or panel has the buttons, and starts the
     /// highlight at the first target when that screen is new.
     fn sync_host(&mut self) {
+        if let Some(p) = self.settings.as_mut() {
+            p.place(&self.state);
+        }
         let owner = big_host_focus::owner(&self.state, self.prompt.as_ref(), self.settings.as_ref());
         self.state.big.host_owns = owner.is_some();
         if owner.is_none() {

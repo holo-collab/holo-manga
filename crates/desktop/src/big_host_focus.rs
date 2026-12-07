@@ -110,6 +110,17 @@ pub fn targets(owner: Owner, st: &AppState, prompt: Option<&Prompt>, settings: O
 /// keyboard's page covers the window, so the panel stays away then; when a dialog or panel has
 /// the controller its lit target gets the frame and the hints strip the page would have had.
 pub fn draw_over(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, settings: Option<&SettingsPanel>, prompt: Option<&Prompt>, focus: HostFocus) {
+    let owner = owner(st, prompt, settings);
+    if owner.is_some() {
+        // One flat black layer over the page, from the top bar to the hints strip: no cover, no
+        // highlight of the page shows round the dialog or panel.
+        let (w, h) = (st.window_w(), st.height);
+        let bar = manga_core::ui::big_parts::top_bar_geom(w, h).bar;
+        let strip = manga_core::ui::big_parts::hints_geom(w, h).strip;
+        batch.clear();
+        batch.rect(Rect::new(0.0, bar.y + bar.h, w, strip.y - (bar.y + bar.h)), manga_draw::Rgba::hex(manga_core::ui::big_parts::BG), 0.0);
+        r.draw_layer(gl, batch, (w as i32, h as i32), false);
+    }
     if !(st.big_on() && st.big.keyboard.is_some())
         && let Some(p) = settings
     {
@@ -118,7 +129,7 @@ pub fn draw_over(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, s
     if let Some(p) = prompt {
         p.draw(gl, r, batch, st);
     }
-    let Some(o) = owner(st, prompt, settings) else { return };
+    let Some(o) = owner else { return };
     let ts = targets(o, st, prompt, settings);
     batch.clear();
     if let Some(&t) = ts.get(focus.index.min(ts.len().saturating_sub(1))) {
@@ -287,6 +298,13 @@ mod tests {
         (c.0 - 0x33).abs() < 24 && (c.1 - 0xB5).abs() < 24 && (c.2 - 0xE5).abs() < 24
     }
 
+    /// Any colour at all (the page's blue highlight, its covers): the flat layer is plain black.
+    fn coloured(px: &[u8], w: u32, x: u32, y: u32) -> bool {
+        let i = ((y * w + x) * 4) as usize;
+        let (a, b) = (px[i..i + 3].iter().max().unwrap(), px[i..i + 3].iter().min().unwrap());
+        a - b > 12
+    }
+
     fn save(name: &str, px: &[u8]) {
         if let Ok(dir) = std::env::var("BIG_SHOTS") {
             std::fs::create_dir_all(&dir).unwrap();
@@ -314,7 +332,7 @@ mod tests {
         let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
         r.load_fonts();
         let mut pages = PagePass::new(&gl);
-        for (w, h) in [(1280.0f32, 800.0f32), (1920.0, 1080.0)] {
+        for (w, h) in [(1280.0f32, 800.0f32), (1920.0, 1080.0), (1920.0, 1200.0), (2560.0, 1080.0)] {
             let size = (w as u32, h as u32);
             for what in ["dialog_field", "dialog_ok", "password", "panel_row"] {
                 let kind = match what {
@@ -323,7 +341,7 @@ mod tests {
                     _ => BigKind::GridManga,
                 };
                 let (_db, mut st) = big_sample(kind, big_setup(w, h)).unwrap();
-                let (prompt, panel, focus) = match what {
+                let (prompt, mut panel, focus) = match what {
                     "dialog_field" => (Some(dialog()), None, HostFocus { index: 0 }),
                     "dialog_ok" => (Some(dialog()), None, HostFocus { index: 2 }),
                     "password" => {
@@ -335,6 +353,10 @@ mod tests {
                     }
                     _ => (None, Some(long_panel()), HostFocus { index: 3 }),
                 };
+                if let Some(p) = panel.as_mut() {
+                    p.place(&st);
+                    p.reveal(focus.index, w, crate::settings_panel::room_h(&st), st.density);
+                }
                 st.big.host_owns = owner(&st, prompt.as_ref(), panel.as_ref()).is_some();
                 let mut batch = Batch::new();
                 let mut px = Vec::new();
@@ -346,8 +368,10 @@ mod tests {
                 }
                 save(&format!("host_{what}_{}x{}", w as u32, h as u32), &px);
                 let strip = hints_geom(w, h).strip;
+                let bar = manga_core::ui::big_parts::top_bar_geom(w, h).bar;
                 if let (Some(pn), None) = (panel.as_ref(), st.big.keyboard.as_ref()) {
                     let f = pn.frame(w, crate::settings_panel::room_h(&st), st.density);
+                    assert!(f.y >= bar.y + bar.h, "{what} {w}x{h}: the panel {f:?} rides over the top bar");
                     assert!(f.y + f.h <= strip.y, "{what} {w}x{h}: the panel {f:?} reaches the hints strip");
                 }
                 if let Some(o) = owner(&st, prompt.as_ref(), panel.as_ref()) {
@@ -360,6 +384,19 @@ mod tests {
                     assert!(lit(&px, size.0, t.x + t.w / 2.0, t.y + 1.0), "{what} {w}x{h}: no frame on the top");
                     assert!(lit(&px, size.0, t.x + t.w / 2.0, t.y + t.h - 2.0), "{what} {w}x{h}: no frame on the bottom");
                 }
+                if let Some(o) = owner(&st, prompt.as_ref(), panel.as_ref()) {
+                    // One flat layer covers the page: no colour from the page (its highlight, its covers) outside the dialog or panel.
+                    let host = match o {
+                        Owner::Dialog => manga_core::ui::glass_parts::text_dialog(w, h - st.keyboard_h, false, st.density).panel,
+                        Owner::Panel => panel.as_ref().unwrap().frame(w, crate::settings_panel::room_h(&st), st.density),
+                    };
+                    let host = Rect::new(host.x - 4.0, host.y - 4.0, host.w + 8.0, host.h + 8.0);
+                    let blue = (((bar.y + bar.h) as u32 + 1)..strip.y as u32 - 1)
+                        .flat_map(|y| (0..size.0).map(move |x| (x, y)))
+                        .filter(|&(x, y)| !host.contains(x as f32, y as f32) && coloured(&px, size.0, x, y))
+                        .count();
+                    assert_eq!(blue, 0, "{what} {w}x{h}: {blue} coloured pixels of the page show round the {o:?}");
+                }
                 if what == "password" {
                     // The panel is not drawn over the keyboard's page: it has no light of its own.
                     let g = manga_core::ui::big_parts::keyboard_geom(w, h);
@@ -368,6 +405,40 @@ mod tests {
                     assert_eq!(stray, 0, "{w}x{h}: page content shows between the field and the keyboard");
                 }
             }
+        }
+    }
+
+    /// The lit button differs from the unlit one, and moving the highlight swaps them; a button
+    /// that is not lit is plain (OK is not blue by itself).
+    #[test]
+    fn the_lit_dialog_button_is_told_from_the_plain_one() {
+        let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+        let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+        r.load_fonts();
+        let mut pages = PagePass::new(&gl);
+        for (w, h) in [(1280.0f32, 800.0f32), (1920.0, 1080.0), (1920.0, 1200.0), (2560.0, 1080.0)] {
+            let size = (w as u32, h as u32);
+            let mut seen = Vec::new();
+            for index in [0usize, 1, 2] {
+                let (_db, mut st) = big_sample(BigKind::GridManga, big_setup(w, h)).unwrap();
+                let p = dialog();
+                st.big.host_owns = true;
+                let mut batch = Batch::new();
+                let mut px = Vec::new();
+                for _ in 0..30 {
+                    st.advance_motion_ms(100.0);
+                    manga_ui::draw_ui::draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+                    draw_over(&gl, &mut r, &mut batch, &st, None, Some(&p), HostFocus { index });
+                    px = gl.capture(size);
+                }
+                let (ok, cancel) = p.buttons(&st).unwrap();
+                // Just inside the left edge (the frame's place) and in the body, clear of the label.
+                let edge = |b: Rect| lit(&px, size.0, b.x + 1.0, b.y + b.h / 2.0);
+                let body = |b: Rect| lit(&px, size.0, b.x + 14.0, b.y + b.h / 2.0);
+                assert!(!body(ok) && !body(cancel), "{w}x{h} focus {index}: a button is filled blue instead of plain");
+                seen.push((edge(cancel), edge(ok)));
+            }
+            assert_eq!(seen, vec![(false, false), (true, false), (false, true)], "{w}x{h}: the lit button is not told from the plain one");
         }
     }
 }
