@@ -172,6 +172,15 @@ pub(crate) fn focus_frame(batch: &mut Batch, st: &AppState, rect: Rect) {
     batch.outline(outer, col(ACCENT), 0.0, f);
 }
 
+/// The same frame drawn inside `rect`, for the pages kept from the normal interface: some of
+/// their rows touch the window's edge, so a frame outside the box would be cut off there.
+pub(crate) fn focus_frame_inside(batch: &mut Batch, st: &AppState, rect: Rect) {
+    let f = grid_geom(st.window_w(), st.height).frame;
+    let base = snap(rect);
+    log_part("focus_frame", base);
+    batch.outline(base, col(ACCENT), 0.0, f);
+}
+
 /// Plain black at 60% over `rect`: what the side menu and the option lists dim behind them.
 pub(crate) fn dim(batch: &mut Batch, _st: &AppState, rect: Rect) {
     log_part("dim", rect);
@@ -420,6 +429,48 @@ pub(crate) fn menu_row(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &AppSta
     let px = BsText::MenuRow.px(s);
     let pad = 20.0 * s + hairline(s);
     put(gl, r, batch, s, Line::new(BsText::MenuRow, label, rect.x + pad, centred(rect.y + rect.h / 2.0, px), rect.w - 2.0 * pad, if focused { BG } else { TEXT_SOFT }).in_part(rect));
+}
+
+/// The side menu's or an options list's panel: plain black with the blue line down the edge
+/// that faces the page (`right`: the panel sits at the right edge, so the line is on its left).
+pub(crate) fn panel(batch: &mut Batch, st: &AppState, rect: Rect, right: bool) {
+    let b = menu_geom(st.window_w(), st.height).border;
+    log_part("panel", rect);
+    let rect = snap(rect);
+    batch.rect(rect, col(BG), 0.0);
+    let x = if right { rect.x } else { rect.x + rect.w - b };
+    batch.rect(Rect::new(x, rect.y, b, rect.h), col(ACCENT), 0.0);
+}
+
+/// The head of a panel with its thin line under it. The side menu's is in capitals with the
+/// letters spaced; an options list shows the title as it is.
+pub(crate) fn panel_head(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, rect: Rect, label: &str, capitals: bool) {
+    let s = st.bs_scale();
+    let g = menu_geom(st.window_w(), st.height);
+    let hl = hairline(s);
+    let part = Rect::new(rect.x, g.head_y, rect.w, g.head_line_y + hl - g.head_y);
+    log_part("panel_head", part);
+    let px = BsText::MenuHead.px(s);
+    let shown = if capitals { label.to_uppercase() } else { label.to_string() };
+    let mut line = Line::new(BsText::MenuHead, &shown, rect.x, g.head_y + px * 0.93, rect.w, TEXT).in_part(part);
+    if capitals {
+        line = line.spaced(2.0 * s);
+    }
+    put(gl, r, batch, s, line);
+    batch.rect(Rect::new(rect.x, g.head_line_y, rect.w, hl), col(TILE_LINE), 0.0);
+}
+
+/// A description's words wrapped inside `rect`; what does not fit is cut with "…".
+pub(crate) fn wrapped_words(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, rect: Rect, words: &str) {
+    let s = st.bs_scale();
+    let px = BsText::Desc.px(s);
+    let lh = px * 1.4;
+    let n = ((rect.h / lh).floor() as usize).max(1);
+    log_part("wrapped_words", rect);
+    let lines = wrap(r, words, px, Weight::Regular, rect.w, n);
+    for (i, l) in lines.iter().enumerate() {
+        put(gl, r, batch, s, Line::new(BsText::Desc, l, rect.x, rect.y + i as f32 * lh + px * 1.0, rect.w, TEXT_SOFT).in_part(rect));
+    }
 }
 
 /// A key of the on-screen keyboard.

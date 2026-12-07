@@ -36,7 +36,11 @@ fn draw_layer(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
 fn draw_focus(batch: &mut Batch, st: &mut AppState) {
     let _ = st.big_focus_target();
     if let Some(rect) = st.big_focus_rect() {
-        parts::focus_frame(batch, st, rect);
+        if st.big_frame_inside() {
+            parts::focus_frame_inside(batch, st, rect);
+        } else {
+            parts::focus_frame(batch, st, rect);
+        }
     }
 }
 

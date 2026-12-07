@@ -389,17 +389,46 @@ pub fn menu_geom(w: f32, h: f32) -> MenuGeom {
     let _ = w;
     let s = scale(h);
     let head_y = 32.0 * s;
-    let head_line_y = head_y + BsText::MenuHead.px(s) + 14.0 * s;
+    // The head's line box is a little taller than its letters (as in the mock): 1.165 times.
+    let head_line_y = head_y + BsText::MenuHead.px(s) * 1.165 + 14.0 * s;
     MenuGeom {
         panel: Rect::new(0.0, 0.0, 460.0 * s, h - 64.0 * s),
         head_y,
         head_line_y,
-        first_row: head_line_y + 20.0 * s,
+        first_row: head_line_y + 21.0 * s,
         row_h: 72.0 * s,
         row_gap: 10.0 * s,
         pad_x: 36.0 * s,
         border: 2.0 * s,
     }
+}
+
+/// An options list: the same panel as the side menu but opening from the right edge. One that
+/// shows a description is wider; its words fill the panel and its one row sits at the foot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OptionsGeom {
+    pub panel: Rect,
+    /// Where rows start across, and how wide they are.
+    pub row_x: f32,
+    pub row_w: f32,
+    /// The row of a description's list (the rows of a plain list run down from `menu_geom`'s first).
+    pub foot_row: Rect,
+    /// The room for a description's words.
+    pub words: Rect,
+}
+
+pub fn options_geom(w: f32, h: f32, wide: bool) -> OptionsGeom {
+    let s = scale(h);
+    let m = menu_geom(w, h);
+    let pw = if wide { (820.0 * s).min(w * 0.8) } else { m.panel.w };
+    let panel = Rect::new(w - pw, 0.0, pw, m.panel.h);
+    let row_x = panel.x + m.border + m.pad_x;
+    let row_w = pw - m.border - 2.0 * m.pad_x;
+    let foot_row = Rect::new(row_x, panel.y + panel.h - 32.0 * s - m.row_h, row_w, m.row_h);
+    // Words keep the page's 48 from the window's edge.
+    let words_w = (panel.x + panel.w - 48.0 * s - row_x).min(row_w);
+    let words = Rect::new(row_x, m.first_row, words_w, foot_row.y - 20.0 * s - m.first_row);
+    OptionsGeom { panel, row_x, row_w, foot_row, words }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

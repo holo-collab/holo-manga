@@ -535,3 +535,31 @@ fn closing_a_panel_puts_the_highlight_back_on_the_row_that_opened_it() {
     assert!(!st.modal_open(), "an entry was chosen");
     assert_eq!(st.big_focus_target().map(|t| t.id), Some(opener.id), "choosing put it back on the row");
 }
+
+#[test]
+fn back_that_only_closes_a_panel_counts_as_used() {
+    // A question over History, a sheet over the library, a chosen-titles bar: Back closes the
+    // thing and says so, so the host does not pass the same Back on and go back a page too.
+    let cases: Vec<(&str, KeptPage, fn(&mut AppState))> = vec![
+        ("history question", KeptPage::History, |st| st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into() })),
+        ("add-on question", KeptPage::Addons, |st| st.addons.asking_delete = Some(Addon::NvidiaRtx)),
+        ("choice list", KeptPage::Settings, |st| st.choice_menu = Some((Choice::LibraryDisplay, Rect::new(40.0, 300.0, 600.0, 60.0)))),
+        ("library sheet", KeptPage::History, |st| st.lib_sheet_open = true),
+    ];
+    for (name, page, open) in cases {
+        let (db, mut st) = kept_sample(page, kept_setup(1280.0, 800.0));
+        open(&mut st);
+        let (screen, depth) = (st.screen.clone(), st.back_stack.len());
+        assert!(st.big_back(&db), "{name}: Back closed something but said nothing happened");
+        assert_eq!((st.screen.clone(), st.back_stack.len()), (screen, depth), "{name}: Back left the page as well");
+    }
+}
+
+#[test]
+fn back_through_the_press_routing_closes_a_panel_once() {
+    // The common routing alone (no kept-page special case) must take the press.
+    let (db, mut st) = kept_sample(KeptPage::History, kept_setup(1280.0, 800.0));
+    st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into() });
+    assert!(st.big_press(PadButton::B, NOW, &db));
+    assert!(st.history_dialog.is_none());
+}

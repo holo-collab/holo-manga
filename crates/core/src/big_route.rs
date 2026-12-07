@@ -3,6 +3,13 @@
 use super::*;
 
 impl AppState {
+    /// A panel from the normal interface (the library's sort and filter, a question, a choice)
+    /// is open over one of the pages that have their own big-screen drawing: it is a kept panel,
+    /// so the highlight and the buttons follow the kept rules until it closes.
+    fn big_kept_panel_over_page(&self) -> bool {
+        self.big_layer().is_none() && self.modal_open() && matches!(self.big_page(), Some(BigPage::Grid | BigPage::Updates | BigPage::Browse | BigPage::Site | BigPage::Search | BigPage::Title))
+    }
+
     /// What the highlight can sit on now: the open layer's, else the page's.
     pub fn big_targets(&self) -> Vec<Target> {
         #[cfg(any(test, feature = "samples"))]
@@ -16,6 +23,9 @@ impl AppState {
                 BigLayer::Menu => self.bs_menu_targets(),
                 BigLayer::Versions => self.bs_versions_targets(),
             };
+        }
+        if self.big_kept_panel_over_page() {
+            return self.bs_kept_targets();
         }
         match self.big_page() {
             Some(BigPage::Grid) => self.bs_grid_targets(),
@@ -48,7 +58,9 @@ impl AppState {
             return true;
         }
         let page = self.big_page();
-        let taken = match page {
+        let taken = if self.big_kept_panel_over_page() {
+            self.bs_kept_press(b, now_ms, db)
+        } else { match page {
             Some(BigPage::Grid) => self.bs_grid_press(b, now_ms, db),
             Some(BigPage::Updates) => self.bs_updates_press(b, now_ms, db),
             Some(BigPage::Browse) => self.bs_browse_press(b, now_ms, db),
@@ -59,7 +71,7 @@ impl AppState {
             Some(BigPage::Reader) => self.bs_reader_press(b, now_ms, db),
             Some(BigPage::Player) => self.bs_player_press(b, now_ms, db),
             None => false,
-        };
+        } };
         if taken {
             return true;
         }
@@ -94,6 +106,9 @@ impl AppState {
                 BigLayer::Versions => self.bs_versions_hints(),
             };
         }
+        if self.big_kept_panel_over_page() {
+            return self.bs_kept_hints();
+        }
         match self.big_page() {
             Some(BigPage::Grid) => self.bs_grid_hints(),
             Some(BigPage::Updates) => self.bs_updates_hints(),
@@ -109,6 +124,9 @@ impl AppState {
     }
 
     pub fn big_scroll_room(&self) -> ScrollRoom {
+        if self.big_kept_panel_over_page() {
+            return self.bs_kept_scroll_room();
+        }
         match self.big_page() {
             Some(BigPage::Grid) => self.bs_grid_scroll_room(),
             Some(BigPage::Updates) => self.bs_updates_scroll_room(),
@@ -128,11 +146,34 @@ impl AppState {
         self.big.focus.map(|_| self.big.focus_rect)
     }
 
+    /// What B can close without leaving the page: a question, a list, a sheet, chosen titles.
+    fn big_back_marks(&self) -> [bool; 12] {
+        [
+            self.modal_open(),
+            self.phone_prompt.is_some(),
+            self.history_dialog.is_some(),
+            self.torrentio_notice,
+            self.addons.asking_delete.is_some(),
+            self.title_menu.is_some(),
+            self.choice_menu.is_some(),
+            self.cover_menu.is_some(),
+            self.lib_selection.is_some(),
+            self.chapter_selection.is_some(),
+            self.lib_sheet_open || self.reader_sheet_open || self.jump_open || self.search_active,
+            self.ext_page_open() || self.migrate_confirm.is_some() || self.player.as_ref().is_some_and(|p| p.drawer_open),
+        ]
+    }
+
     /// B: goes back one step. Coming back from a page the side menu opened reopens the menu;
-    /// on a home page with nowhere to go, opens the menu. True when something changed.
+    /// on a home page with nowhere to go, opens the menu. True when something changed,
+    /// including when it only closed a panel, a question or a list.
     pub(crate) fn big_back(&mut self, db: &MangaDb) -> bool {
         let before = (self.screen.clone(), self.back_stack.len());
+        let marks = self.big_back_marks();
         self.handle_back(db);
+        if marks[0] && !self.modal_open() {
+            self.kept_after_panel(true, Target { id: 0, rect: Rect::new(0.0, 0.0, 0.0, 0.0) });
+        }
         let depth = self.back_stack.len();
         if let Some((d, entry)) = self.big.menu_origin {
             if depth <= d {
@@ -141,7 +182,7 @@ impl AppState {
                 return true;
             }
         }
-        if before != (self.screen.clone(), depth) {
+        if before != (self.screen.clone(), depth) || marks != self.big_back_marks() {
             return true;
         }
         if matches!(self.big_page(), Some(BigPage::Grid | BigPage::Updates | BigPage::Browse)) {
