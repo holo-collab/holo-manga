@@ -115,6 +115,20 @@ impl AppState {
         if self.big_kept_panel_over_page() {
             return self.bs_kept_hints();
         }
+        let mut hints = self.big_page_hints();
+        if self.big_b_does_nothing() {
+            hints.retain(|h| h.0 != PadButton::B);
+        }
+        hints
+    }
+
+    /// On a home tab with nothing open over it B does nothing, so the strip must not offer it.
+    fn big_b_does_nothing(&self) -> bool {
+        let home = matches!(self.big_page(), Some(BigPage::Grid | BigPage::Updates | BigPage::Browse));
+        home && !self.big_back_marks().iter().any(|m| *m)
+    }
+
+    fn big_page_hints(&self) -> Vec<(PadButton, &'static str)> {
         match self.big_page() {
             Some(BigPage::Grid) => self.bs_grid_hints(),
             Some(BigPage::Updates) => self.bs_updates_hints(),
@@ -181,8 +195,7 @@ impl AppState {
         let marks = self.big_back_marks();
         // On a home tab B never changes the tab (the normal back would step through the tabs
         // visited): it only closes what is open over the page, else it does nothing.
-        let home = matches!(self.big_page(), Some(BigPage::Grid | BigPage::Updates | BigPage::Browse));
-        if home && !marks.iter().any(|m| *m) {
+        if self.big_b_does_nothing() {
             return false;
         }
         self.handle_back(db);

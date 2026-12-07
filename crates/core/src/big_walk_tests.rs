@@ -180,3 +180,34 @@ fn the_walk_notices_two_targets_with_one_id() {
     let bad = problems(&mut st, &db);
     assert!(bad.iter().any(|p| p.contains("share id")), "{bad:?}");
 }
+
+/// The hints strip names B only where B does something: on a home tab with nothing open B does
+/// nothing (that is the rule), so the strip must not offer it there. Checked on every sample
+/// by pressing B on a fresh copy and comparing with what the strip says.
+#[test]
+fn the_hints_strip_names_b_only_where_b_does_something() {
+    let mut bad = Vec::new();
+    for kind in BigKind::ALL {
+        let Some((_db, st)) = big_sample(kind, big_setup(1280.0, 800.0)) else { continue };
+        let says_b = st.big_hints().iter().any(|h| h.0 == PadButton::B);
+        let (db, mut fresh) = big_sample(kind, big_setup(1280.0, 800.0)).unwrap();
+        fresh.big_focus_target();
+        let before = (fresh.screen.clone(), fresh.back_stack.len(), fresh.big.menu.is_some(), fresh.big.options.is_some(), fresh.big.keyboard.is_some(), fresh.big_layer());
+        fresh.big_press(PadButton::B, 5_000, &db);
+        let after = (fresh.screen.clone(), fresh.back_stack.len(), fresh.big.menu.is_some(), fresh.big.options.is_some(), fresh.big.keyboard.is_some(), fresh.big_layer());
+        let does = before != after;
+        if says_b != does {
+            bad.push(format!("{kind:?}: the strip {} B but B {}", if says_b { "names" } else { "does not name" }, if does { "does something" } else { "does nothing" }));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The same on the home tabs in the states the samples do not cover.
+#[test]
+fn home_tabs_do_not_offer_b_in_any_state() {
+    for kind in [BigKind::GridManga, BigKind::GridEmpty, BigKind::Updates, BigKind::UpdatesEmpty, BigKind::Browse, BigKind::BrowseNoSites] {
+        let (_db, st) = big_sample(kind, big_setup(1280.0, 800.0)).unwrap();
+        assert!(!st.big_hints().iter().any(|h| h.0 == PadButton::B), "{kind:?} offers B on a home tab");
+    }
+}

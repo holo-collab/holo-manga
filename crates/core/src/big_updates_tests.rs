@@ -92,7 +92,7 @@ fn an_empty_updates_page_has_a_check_button() {
     assert_eq!(t[0].rect, st.bs_state_button());
     press(&mut st, &db, PadButton::A);
     assert!(!st.toast_msg.is_empty(), "the press says something");
-    assert_eq!(st.bs_updates_hints().iter().map(|h| h.1).collect::<Vec<_>>(), ["Check", "Back", "Check for updates", "Menu"]);
+    assert_eq!(st.big_hints().iter().map(|h| h.1).collect::<Vec<_>>(), ["Check", "Check for updates", "Menu"]);
 }
 
 #[test]
@@ -100,10 +100,10 @@ fn updates_hints_follow_the_brief() {
     let (_db, st) = sample(BigKind::Updates);
     assert_eq!(
         st.big_hints(),
-        [(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, "Check for updates"), (PadButton::Y, "Options"), (PadButton::Menu, "Menu")]
+        [(PadButton::A, "Open"), (PadButton::X, "Check for updates"), (PadButton::Y, "Options"), (PadButton::Menu, "Menu")]
     );
     let (_db, st) = sample(BigKind::Browse);
-    assert_eq!(st.big_hints(), [(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, "Search"), (PadButton::Y, "Extensions"), (PadButton::Menu, "Menu")]);
+    assert_eq!(st.big_hints(), [(PadButton::A, "Open"), (PadButton::X, "Search"), (PadButton::Y, "Extensions"), (PadButton::Menu, "Menu")]);
     let (_db, st) = sample(BigKind::Site);
     assert_eq!(
         st.big_hints(),

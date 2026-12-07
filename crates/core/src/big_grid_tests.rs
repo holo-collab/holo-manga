@@ -255,7 +255,7 @@ fn a_library_of_one_title() {
 #[test]
 fn x_searches_and_y_is_used() {
     let (db, mut st) = sample(BigKind::GridManga);
-    assert_eq!(st.big_hints(), vec![(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, "Search"), (PadButton::Y, "Options"), (PadButton::Menu, "Menu")]);
+    assert_eq!(st.big_hints(), vec![(PadButton::A, "Open"), (PadButton::X, "Search"), (PadButton::Y, "Options"), (PadButton::Menu, "Menu")]);
     let at = st.big_focus_target().unwrap().id;
     // Y opens the title's options list (the highlight goes into it); B closes it and the
     // highlight is back on the same cover.
