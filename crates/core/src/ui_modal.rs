@@ -32,10 +32,17 @@ pub enum ModalKind {
     Subtitles,
     /// The first-use notice of the Torrentio add-on's sources.
     Notice,
+    /// The version pick over a title's page while the versions are fetched (the list part with
+    /// an indicator and a line of words).
+    PickLoading,
+    /// The version pick over a title's page: the versions to choose from.
+    PickList,
+    /// The version pick over a title's page when nothing came: a sentence and a Retry row.
+    PickFailed,
 }
 
 impl ModalKind {
-    pub const ALL: [ModalKind; 14] = [
+    pub const ALL: [ModalKind; 17] = [
         ModalKind::History,
         ModalKind::AddonQuestion,
         ModalKind::Jump,
@@ -50,6 +57,9 @@ impl ModalKind {
         ModalKind::Versions,
         ModalKind::Subtitles,
         ModalKind::Notice,
+        ModalKind::PickLoading,
+        ModalKind::PickList,
+        ModalKind::PickFailed,
     ];
 }
 
@@ -76,7 +86,7 @@ impl AppState {
         // The chapter and episode list over the reader or the player.
         if self.jump_open {
             if let Some(l) = self.jump_layout() {
-                return Some((if self.versions_open() { ModalKind::Versions } else if self.subtitles_open() { ModalKind::Subtitles } else { ModalKind::Jump }, l.panel));
+                return Some((if let Some(k) = self.pick_kind() { k } else if self.versions_open() { ModalKind::Versions } else if self.subtitles_open() { ModalKind::Subtitles } else { ModalKind::Jump }, l.panel));
             }
         }
         match self.screen {

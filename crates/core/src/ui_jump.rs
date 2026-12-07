@@ -46,6 +46,10 @@ pub struct JumpList {
     pub versions: bool,
     /// The player's subtitles and spoken languages.
     pub subs: bool,
+    /// Something is being fetched: the words beside the standard indicator, in place of rows.
+    pub waiting: Option<&'static str>,
+    /// The first row is a sentence (not a choice): it wraps and is not tappable.
+    pub note: bool,
 }
 
 /// Where the parts of the open panel are.
@@ -146,7 +150,7 @@ impl AppState {
         let unit = if anime { "episode" } else { "chapter" };
         let count = format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
         let current = rows.iter().position(|r| r.current);
-        Some(JumpList { rows, title: if anime { "Episodes" } else { "Chapters" }, count, current, versions: false, subs: false })
+        Some(JumpList { rows, title: if anime { "Episodes" } else { "Chapters" }, count, current, versions: false, subs: false, waiting: None, note: false })
     }
 
     /// The list now open, if one is.
@@ -156,6 +160,9 @@ impl AppState {
 
     /// The button the panel opens from.
     pub fn jump_anchor(&self) -> Rect {
+        if self.pre_pick.is_some() {
+            return self.pick_anchor();
+        }
         // The version list grows out of the settings button, where "Quality" lives.
         if self.versions_open() {
             return self.player_settings_rect();
@@ -196,6 +203,8 @@ impl AppState {
     }
 
     pub fn close_jump_list(&mut self) {
+        // The pick over a page lives only as long as its panel.
+        self.pre_pick = None;
         if !self.jump_open {
             return;
         }
@@ -208,6 +217,7 @@ impl AppState {
     /// hangs under its button).
     fn jump_capsule(&self) -> Rect {
         match self.screen {
+            _ if self.pre_pick.is_some() => self.pick_capsule(),
             Screen::Player => self.player_top_capsule(),
             _ => self.reader_top_capsule(),
         }
@@ -219,7 +229,8 @@ impl AppState {
         let list = self.jump_rows()?;
         let d = self.density;
         let row_h = gp::LIST_ROW_DP * d;
-        let body = list.rows.len() as f32 * row_h;
+        // A wait is one row high: the indicator and its words stand in it.
+        let body = list.rows.len().max(list.waiting.is_some() as usize) as f32 * row_h;
         let anchor = self.jump_anchor();
         let hung = self.desktop || self.is_unfolded_wide();
         let (panel, sheet) = if hung {
@@ -392,6 +403,10 @@ impl AppState {
     pub fn jump_pick(&mut self, pos: usize, now_ms: u64, db: &MangaDb) {
         let Some(row) = self.jump_rows().and_then(|l| l.rows.get(pos)).cloned() else { return };
         if row.heading {
+            return;
+        }
+        if self.pre_pick.is_some() {
+            self.pre_pick_row(row.idx, pos);
             return;
         }
         let (versions, subs) = (self.versions_open(), self.subtitles_open());

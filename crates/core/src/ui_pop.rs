@@ -154,7 +154,7 @@ impl AppState {
         if self.migrate_confirm.is_some() {
             return Some(PanelKind::Migrate);
         }
-        if self.jump_open && matches!(self.screen, Screen::Reader | Screen::Player) {
+        if self.jump_open && (matches!(self.screen, Screen::Reader | Screen::Player) || self.pre_pick.is_some()) {
             return Some(PanelKind::Jump);
         }
         if self.reader_sheet_open && self.screen == Screen::Reader {

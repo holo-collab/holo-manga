@@ -1368,6 +1368,8 @@ pub struct AppState {
     /// it is scrolled, the glide after a flick, and the finger on it.
     pub jump_open: bool,
     pub(crate) jump_list: Option<std::sync::Arc<JumpList>>,
+    /// The version pick of an add-on title over the page that asked for it (no player yet).
+    pub(crate) pre_pick: Option<ui_versions::PrePick>,
     pub jump_scroll: f32,
     pub(crate) jump_vel: f32,
     pub(crate) jump_touch: Option<ui_jump::JumpTouch>,
@@ -1792,6 +1794,7 @@ impl AppState {
             reader_sheet_open: false,
             jump_open: false,
             jump_list: None,
+            pre_pick: None,
             jump_scroll: 0.0,
             jump_vel: 0.0,
             jump_touch: None,
@@ -5226,8 +5229,24 @@ impl AppState {
         }
     }
 
-    /// Opens the player on an anime episode and asks the extension for its servers.
+    /// Opens the player on an anime episode and asks the extension for its servers. An add-on
+    /// episode started from a page lists its versions over that page first.
     pub fn open_player(&mut self, manga: MangaItem, episodes: Vec<ChapterItem>, idx: usize) {
+        if episodes.get(idx).is_some_and(|ep| self.pick_on_page(&manga, ep)) {
+            self.open_pre_pick(manga, episodes, idx);
+            return;
+        }
+        self.open_player_with(manga, episodes, idx, None);
+    }
+
+    /// The player opens at once, whatever the title is (the version list, if any, is in it).
+    pub(crate) fn open_player_now(&mut self, manga: MangaItem, episodes: Vec<ChapterItem>, idx: usize) {
+        self.open_player_with(manga, episodes, idx, None);
+    }
+
+    /// Opens the player; with `servers` (the versions the page's pick fetched) nothing is
+    /// fetched again.
+    pub(crate) fn open_player_with(&mut self, manga: MangaItem, episodes: Vec<ChapterItem>, idx: usize, servers: Option<Vec<crate::player::Server>>) {
         let Some(ep) = episodes.get(idx) else { return };
         self.close_jump_list();
         let url = ep.url.clone();
@@ -5258,6 +5277,11 @@ impl AppState {
         }
         self.screen = Screen::Player;
         self.refresh_secure_screen();
+        if let (Some(servers), Some(p)) = (servers, self.player.as_mut()) {
+            p.servers = servers;
+            p.loading = false;
+            return;
+        }
         let saved = self
             .video_links
             .get(&(source_id, url.clone()))
@@ -5286,6 +5310,9 @@ impl AppState {
 
     /// Kotlin's answer to `FetchVideos`: pick a video and resolve it.
     pub fn on_videos_loaded(&mut self, json: &str, err: &str) {
+        if self.on_pre_pick_answer(json, err) {
+            return;
+        }
         let Some(p) = self.player.as_mut() else { return };
         p.servers = crate::player::parse_servers(json);
         p.loading = false;
@@ -6640,6 +6667,14 @@ impl AppState {
         if side > 0.0 {
             if kind == 0 {
                 self.side_press = x < side;
+            }
+            if self.side_press && self.pick_open() {
+                // The pick over the page owns every press: one on the sidebar only closes it.
+                if kind == 2 {
+                    self.side_press = false;
+                    self.dismiss_jump_list(db);
+                }
+                return;
             }
             if self.side_press {
                 if kind == 2 {
@@ -9364,6 +9399,9 @@ mod torrentio_hidden_tests;
 #[cfg(test)]
 #[path = "versions_tests.rs"]
 mod versions_tests;
+#[cfg(test)]
+#[path = "pick_page_tests.rs"]
+mod pick_page_tests;
 #[path = "ui_versions.rs"]
 mod ui_versions;
 #[path = "ui_file_tracks.rs"]

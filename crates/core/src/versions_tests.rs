@@ -42,7 +42,7 @@ fn state(source: i64, ready: bool) -> (MangaDb, AppState) {
     )
     .unwrap();
     let chs = db.list_chapters(m.id).unwrap();
-    st.open_reader(m, chs, 1);
+    st.open_player_now(m, chs, 1);
     st.cmds.clear();
     (db, st)
 }
@@ -402,7 +402,7 @@ fn film() -> (MangaDb, AppState) {
     db.sync_chapters(m.id, &[ChapterItem { url: "movie/tt1254207".into(), name: "Big Buck Bunny".into(), chapter_number: 1.0, ..Default::default() }], 1).unwrap();
     let chs = db.list_chapters(m.id).unwrap();
     assert_eq!(chs.len(), 1, "a film is a title with one episode");
-    st.open_reader(m, chs, 0);
+    st.open_player_now(m, chs, 0);
     (db, st)
 }
 

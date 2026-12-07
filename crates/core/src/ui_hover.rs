@@ -256,6 +256,10 @@ impl AppState {
             out.push(HoverSpot { rect: delete, tip: "" });
             return true;
         }
+        if self.jump_open && self.pre_pick.is_some() {
+            self.jump_spots(out);
+            return true;
+        }
         if self.screen == Screen::MangaDetail && self.selecting_chapters() {
             return false;
         }

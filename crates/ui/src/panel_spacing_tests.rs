@@ -36,7 +36,7 @@ const KNOWN: &[(ModalKind, &str)] = &[];
 
 /// The chapter and episode list, and the version list: one panel with other rows.
 fn is_list(kind: ModalKind) -> bool {
-    matches!(kind, ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles)
+    matches!(kind, ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles | ModalKind::PickLoading | ModalKind::PickList | ModalKind::PickFailed)
 }
 
 fn setup(look: Look, size: (&str, f32, f32, f32, bool)) -> SampleSetup {
@@ -283,7 +283,7 @@ fn every_panel_sheet_and_menu_keeps_the_shared_spacing_rules() {
 /// The same state with the panel closed (the page as it is behind).
 fn close_it(st: &mut AppState, kind: ModalKind) {
     match kind {
-        ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles => st.close_jump_list(),
+        ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles | ModalKind::PickLoading | ModalKind::PickList | ModalKind::PickFailed => st.close_jump_list(),
         ModalKind::PlayerPanel => {
             if let Some(p) = st.player.as_mut() {
                 p.drawer_open = false;

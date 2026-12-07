@@ -937,7 +937,7 @@ impl App {
             }
             _ => {
                 if let Some(k) = input::reader_key_for(key)
-                    && (self.state.player_key(k, now_ms()) || self.state.reader_key(k, now_ms() as i64, &self.db))
+                    && (self.state.pick_key(k) || self.state.player_key(k, now_ms()) || self.state.reader_key(k, now_ms() as i64, &self.db))
                 {
                     self.dirty = true;
                 } else if let Some(dy) = input::reader_key_for(key).and_then(|k| input::scroll_for(k, self.state.height, self.state.density))
