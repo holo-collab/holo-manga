@@ -9,6 +9,7 @@ pub mod date;
 pub mod entry;
 pub mod error;
 pub mod http;
+pub mod loopback;
 pub mod myanimelist;
 pub mod score;
 pub mod secret;
