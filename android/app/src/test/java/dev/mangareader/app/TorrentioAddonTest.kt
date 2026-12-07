@@ -197,4 +197,107 @@ class TorrentioAddonTest {
         assertEquals(TorrentioAddon.FILE, TorrentioAddon.installedPin(dir, TorrentioAddon.FILE))
         dir.deleteRecursively()
     }
+
+    // ---- the tester's address serves the list and the file too ----
+
+    private fun runWith(
+        dir: File,
+        source: String,
+        asked: MutableList<String>,
+        plan: String,
+        served: ByteArray,
+        base: String?,
+        keep: (() -> Unit)? = null,
+    ) = TorrentioAddon.downloadFrom(
+        dir, source, "", java.util.concurrent.atomic.AtomicBoolean(false), { _, _ -> }, { _, _ -> },
+        small = { url, _ -> asked.add(url); TorrentioAddon.Small(0, "x".toByteArray()) },
+        plan = { _, _, _, _, _, _, _, _ -> plan },
+        open = { url -> asked.add(url); ByteArrayInputStream(served) },
+        old = { error("the old way must not run") },
+        urlOf = { src, name -> TorrentioAddon.urlFor(src, name, base) },
+        beforeSwap = keep,
+    )
+
+    @Test
+    fun the_testers_address_gives_the_list_the_key_the_signature_and_the_file() {
+        val dir = Files.createTempDirectory("tio").toFile()
+        val asked = mutableListOf<String>()
+        val body = "the add-on".toByteArray()
+        assertTrue(runWith(dir, "holo-collab/holo-torrentio", asked, planFor(body), body, "http://127.0.0.1:8765/").first)
+        assertEquals(listOf("addon.json", "addon.json.sig", "addon.pub", "the-file").map { "http://127.0.0.1:8765/$it" }, asked)
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun without_the_testers_address_everything_comes_from_the_sources_release() {
+        assertEquals("https://github.com/a/b/releases/latest/download/addon.json", TorrentioAddon.urlFor("a/b", "addon.json", null))
+        assertEquals("https://github.com/a/b/releases/latest/download/addon.json", TorrentioAddon.urlFor("a/b", "addon.json", ""))
+        assertEquals("http://h:1/x/addon.json", TorrentioAddon.urlFor("a/b", "addon.json", "http://h:1/x"))
+    }
+
+    @Test
+    fun a_release_build_never_hears_the_testers_address() {
+        val read = { _: String -> "http://evil.example/" }
+        assertNull(TorrentioAddon.testBase(false, read))
+        assertEquals("http://evil.example/", TorrentioAddon.testBase(true, read))
+        assertNull(TorrentioAddon.testBase(true) { "" })
+    }
+
+    // ---- an update ----
+
+    @Test
+    fun the_installed_version_is_what_the_record_says_and_empty_when_none_was_kept() {
+        val dir = Files.createTempDirectory("tio").toFile()
+        assertEquals("", TorrentioAddon.installedVersion(dir))
+        TorrentioAddon.writeRecord(dir, TorrentioAddon.FILE, "0.1.0", "a/b")
+        assertEquals("0.1.0", TorrentioAddon.installedVersion(dir))
+        File(dir, "installed.json").writeText("""{"size":5,"sha256":"${"a".repeat(64)}"}""")
+        assertEquals("", TorrentioAddon.installedVersion(dir))
+        File(dir, "installed.json").writeText("junk")
+        assertEquals("", TorrentioAddon.installedVersion(dir))
+        dir.deleteRecursively()
+    }
+
+    private fun installed(dir: File, version: String, body: ByteArray) {
+        assertTrue(run(dir, "a/b", mutableListOf(), planFor(body).replace("0.2.0", version), body).first)
+        File(dir, "data").mkdirs()
+        File(dir, "data/settings.json").writeText("mine")
+    }
+
+    @Test
+    fun an_update_swaps_the_file_records_the_version_and_leaves_the_data() {
+        val dir = Files.createTempDirectory("tio").toFile()
+        installed(dir, "0.1.0", "old program".toByteArray())
+        val newBody = "new program!".toByteArray()
+        var stopped = 0
+        val (ok, _) = runWith(dir, "a/b", mutableListOf(), planFor(newBody), newBody, null) { stopped++ }
+        assertTrue(ok)
+        assertEquals(1, stopped)
+        assertEquals("new program!", File(dir, TorrentioAddon.FILE.name).readText())
+        assertEquals("0.2.0", TorrentioAddon.installedVersion(dir))
+        assertEquals("mine", File(dir, "data/settings.json").readText())
+        assertFalse(File(dir, TorrentioAddon.FILE.name + ".part").exists())
+        assertTrue(TorrentioAddon.present(dir, TorrentioAddon.installedPin(dir, TorrentioAddon.FILE)))
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun a_damaged_update_changes_nothing_and_never_stops_the_running_add_on() {
+        val dir = Files.createTempDirectory("tio").toFile()
+        val old = "old program".toByteArray()
+        installed(dir, "0.1.0", old)
+        val newBody = "new program!".toByteArray()
+        for ((plan, served) in listOf(planFor(newBody, sha("other".toByteArray())) to newBody, planFor(newBody) to "new program?".toByteArray(), planFor(newBody) to "short".toByteArray())) {
+            var stopped = 0
+            val (ok, _) = runWith(dir, "a/b", mutableListOf(), plan, served, null) { stopped++ }
+            assertFalse(ok)
+            assertEquals(0, stopped)
+            assertEquals("old program", File(dir, TorrentioAddon.FILE.name).readText())
+            assertEquals("0.1.0", TorrentioAddon.installedVersion(dir))
+            assertEquals("mine", File(dir, "data/settings.json").readText())
+            assertFalse(File(dir, TorrentioAddon.FILE.name + ".part").exists())
+            assertTrue(TorrentioAddon.present(dir, TorrentioAddon.installedPin(dir, TorrentioAddon.FILE)))
+        }
+        dir.deleteRecursively()
+    }
 }

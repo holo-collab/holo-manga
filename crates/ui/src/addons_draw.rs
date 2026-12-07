@@ -55,6 +55,7 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
             let (kind, danger) = match b {
                 AddonButton::Download | AddonButton::TryAgain => (ButtonKind::Primary, false),
                 AddonButton::Cancel | AddonButton::Settings => (ButtonKind::Tinted, false),
+                AddonButton::Update => (ButtonKind::Primary, false),
                 AddonButton::Delete => (ButtonKind::Quiet, true),
             };
             draw_button(gl, r, batch, pal, d, *rect, b.label(), kind, danger);

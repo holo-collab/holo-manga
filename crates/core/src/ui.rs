@@ -284,6 +284,13 @@ pub enum AppCmd {
     /// Download the Torrentio add-on (its row's Download button).
     /// Download the add-on from `source` ("owner/repo"); `keys` is what the app remembers of each page's key.
     GetTorrentio { source: String, keys: String },
+    /// The Add-ons page asks the host to read the source's list and say whether it names a later
+    /// version than the installed one (answer: `on_torrentio_update_checked`, or
+    /// `on_torrentio_update_skipped` when the host did not make the check). `mobile_data` is
+    /// the add-on's "Use mobile data" rule: on a metered connection the host makes no check without it.
+    CheckTorrentioUpdate { source: String, keys: String, mobile_data: bool },
+    /// Replaces the add-on's program file with the source's later one, keeping its data and settings.
+    UpdateTorrentio { source: String, keys: String },
     /// Ask the Torrentio add-on how the version being loaded is doing (`GET /stats?hash=`) and
     /// answer with `on_torrent_stats`. The core asks about once a second while a version loads
     /// or buffers and stops when it plays smoothly.

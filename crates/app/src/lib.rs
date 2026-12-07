@@ -989,6 +989,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                                     state.on_addon_source_key(src, key, d);
                                 }
                             }
+                            // The source's list was read: is there a later add-on? (JSON), no check made, or updated ("restart" or "").
+                            9 => state.on_torrentio_update_checked(&text),
+                            10 => state.on_torrentio_update_skipped(),
+                            11 => state.on_torrentio_updated(&text),
                             // Found on the phone at start: its sources join Browse, no "ready" message.
                             6 if addon == Addon::Torrentio => state.on_torrentio_present(true),
                             _ => {}
@@ -1876,6 +1880,14 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::GetTorrentio { source, keys } => {
                 let (js, jk) = (env.new_string(&source)?, env.new_string(&keys)?);
                 env.call_method(obj, jni_str!("onDownloadTorrentio"), jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"), &[JValue::Object(&js), JValue::Object(&jk)])?;
+            }
+            AppCmd::CheckTorrentioUpdate { source, keys, mobile_data } => {
+                let (js, jk) = (env.new_string(&source)?, env.new_string(&keys)?);
+                env.call_method(obj, jni_str!("onCheckTorrentioUpdate"), jni_sig!("(Ljava/lang/String;Ljava/lang/String;Z)V"), &[JValue::Object(&js), JValue::Object(&jk), JValue::Bool(mobile_data)])?;
+            }
+            AppCmd::UpdateTorrentio { source, keys } => {
+                let (js, jk) = (env.new_string(&source)?, env.new_string(&keys)?);
+                env.call_method(obj, jni_str!("onUpdateTorrentio"), jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"), &[JValue::Object(&js), JValue::Object(&jk)])?;
             }
             // The add-on's settings, with the same four names the add-on takes; the phone sends them
             // to a running add-on and again after each start.
@@ -2863,6 +2875,43 @@ pub extern "system" fn Java_dev_mangareader_app_TorrentioAddon_nativeAddonPlan<'
         let (l, s, p) = (one(list_code, &list)?, one(sig_code, &sig)?, one(pub_code, &pubkey)?);
         let (src, k) = (jstr(env, &source), jstr(env, &keys));
         Ok(env.new_string(plan_json(&src, &k, platform(), l, s, p))?.into())
+    });
+    outcome.resolve::<jni::errors::LogErrorAndDefault>()
+}
+
+/// Is there a later add-on on the page? The same reading of the list as `nativeAddonPlan`, then the shared
+/// comparison with what is installed. One line of JSON, see `addon_source::check_json`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_dev_mangareader_app_TorrentioAddon_nativeAddonCheck<'local>(
+    mut env: EnvUnowned<'local>,
+    _cls: JClass<'local>,
+    source: JString<'local>,
+    keys: JString<'local>,
+    list_code: jint,
+    list: JByteArray<'local>,
+    sig_code: jint,
+    sig: JByteArray<'local>,
+    pub_code: jint,
+    pubkey: JByteArray<'local>,
+    version: JString<'local>,
+    size: jlong,
+    sha256: JString<'local>,
+) -> JObject<'local> {
+    use manga_core::addon_source::{check_json, platform, Fetched, Installed};
+    let outcome = env.with_env(|env| -> jni::errors::Result<JObject<'local>> {
+        let mut one = |code: jint, bytes: &JByteArray<'_>| -> jni::errors::Result<Fetched> {
+            let b = if bytes.is_null() { Vec::new() } else { env.convert_byte_array(bytes)? };
+            Ok(match code {
+                0 => Fetched::Got(b),
+                1 => Fetched::Missing,
+                _ => Fetched::Failed(String::from_utf8_lossy(&b).into_owned()),
+            })
+        };
+        let (l, s, p) = (one(list_code, &list)?, one(sig_code, &sig)?, one(pub_code, &pubkey)?);
+        let (src, k) = (jstr(env, &source), jstr(env, &keys));
+        let installed = Installed { version: jstr(env, &version), size: size.max(0) as u64, sha256: jstr(env, &sha256) };
+        Ok(env.new_string(check_json(&src, &k, platform(), l, s, p, &installed))?.into())
     });
     outcome.resolve::<jni::errors::LogErrorAndDefault>()
 }

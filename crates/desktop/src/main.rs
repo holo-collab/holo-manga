@@ -1600,6 +1600,8 @@ impl App {
                     Deleted(a) => st.on_addon_deleted(a),
                     Disk(a, bytes) => st.on_addon_disk(a, bytes),
                     SourceKey(src, key) => st.on_addon_source_key(&src, &key, db),
+                    UpdateChecked(answer) => st.on_torrentio_update_checked(&answer),
+                    Updated(note) => st.on_torrentio_updated(&note),
                     Here(a) => {
                         if a == Addon::Torrentio {
                             st.on_torrentio_present(true);

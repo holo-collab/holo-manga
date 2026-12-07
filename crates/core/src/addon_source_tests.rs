@@ -308,3 +308,56 @@ fn the_phones_answer_says_what_to_download_or_why_not() {
     let v = json("someone/else", &format!("someone/else|{key}"), ok_list(), Fetched::Missing, Fetched::Missing);
     assert_eq!(v["error"], KEY_CHANGED);
 }
+
+// ---- is there an update? ----
+
+fn listed(size: u64, sha: &str) -> AddonFile {
+    AddonFile { name: "x".into(), size, sha256: sha.into() }
+}
+
+fn have(version: &str, size: u64, sha: &str) -> Installed {
+    Installed { version: version.into(), size, sha256: sha.into() }
+}
+
+#[test]
+fn a_newer_version_is_offered_and_an_equal_or_older_one_is_not() {
+    let f = listed(2, "b");
+    assert_eq!(update_offer("0.2.0", &f, &have("0.1.0", 1, "a")), Some("0.2.0".to_string()));
+    assert_eq!(update_offer("0.2.0", &f, &have("0.2.0", 1, "a")), None, "the same version: nothing, whatever the sums");
+    assert_eq!(update_offer("0.1.0", &f, &have("0.2.0", 1, "a")), None, "an older list is not an update");
+    assert_eq!(update_offer("0.10.0", &f, &have("0.9.0", 1, "a")), Some("0.10.0".to_string()), "numbers, not letters");
+    assert_eq!(update_offer("v1.0", &f, &have("0.9.9", 1, "a")), Some("v1.0".to_string()), "a leading v is not a difference");
+    assert_eq!(update_offer("1.0.1", &f, &have("1.0", 1, "a")), Some("1.0.1".to_string()), "a longer number is newer");
+    assert_eq!(update_offer("1.0.0", &f, &have("1.0", 1, "a")), None, "1.0.0 is 1.0");
+}
+
+#[test]
+fn where_the_installed_version_is_not_known_a_different_file_is_offered() {
+    let f = listed(2, "b");
+    assert_eq!(update_offer("0.2.0", &f, &have("", 1, "a")), Some("0.2.0".to_string()), "another size and sum");
+    assert_eq!(update_offer("0.2.0", &f, &have("", 2, "a")), Some("0.2.0".to_string()), "same size, other sum");
+    assert_eq!(update_offer("0.2.0", &f, &have("", 2, "B")), None, "the same file, whatever the capitals");
+}
+
+#[test]
+fn the_check_answers_in_one_line_for_the_phone() {
+    let list = list_text();
+    let got = |installed: Installed| check_json("a/b", "", "android-arm64", Fetched::Got(list.clone().into_bytes()), Fetched::Missing, Fetched::Missing, &installed);
+    assert_eq!(got(have("0.1.0", 1, "a")), r#"{"update":"0.2.0"}"#);
+    assert_eq!(got(have("0.2.0", 123, SHA)), "{}");
+    assert!(check_json("a/b", "", "android-arm64", Fetched::Missing, Fetched::Missing, Fetched::Missing, &have("0.1.0", 1, "a")).contains("error"), "no list: said, and the host stays quiet about it");
+    assert!(check_json("a/b", "", "plan9", Fetched::Got(list.into_bytes()), Fetched::Missing, Fetched::Missing, &have("0.1.0", 1, "a")).contains("error"), "no file for this device");
+}
+
+#[test]
+fn a_signed_page_is_checked_the_same_way_for_an_update() {
+    let (sk, key) = test_key();
+    let list = list_text();
+    let installed = have("0.1.0", 1, "a");
+    // The page's key is remembered: the list must verify against it.
+    let keys = format!("a/b|{key}");
+    let ok = check_json("a/b", &keys, "linux-x64", Fetched::Got(list.clone().into_bytes()), signed(&sk, list.as_bytes()), Fetched::Missing, &installed);
+    assert_eq!(ok, r#"{"update":"0.2.0"}"#);
+    let bad = check_json("a/b", &keys, "linux-x64", Fetched::Got(list.clone().into_bytes()), Fetched::Missing, Fetched::Missing, &installed);
+    assert!(bad.contains("error"), "{bad}");
+}

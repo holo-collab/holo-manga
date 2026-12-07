@@ -155,6 +155,22 @@ fn the_torrentio_row_in_each_state_in_both_looks_and_themes() {
             let ready = shot(&gl, &mut r, &mut pages, &mut st);
             save(&format!("torrentio-ready-{l}-{t}"), &ready);
             assert!(diff(&missing, &ready) > 2000, "{l} {t}: Ready and Delete show");
+            // A later version on the source: the words and the Update button.
+            st.on_torrentio_update_checked(r#"{"update":"0.2.0"}"#);
+            let offer = shot(&gl, &mut r, &mut pages, &mut st);
+            save(&format!("torrentio-update-{l}-{t}"), &offer);
+            assert!(diff(&ready, &offer) > 1500, "{l} {t}: Update available and its button show");
+            st.addon_update(Addon::Torrentio);
+            st.on_addon_progress(Addon::Torrentio, 4_000_000, 11_698_568);
+            let updating = shot(&gl, &mut r, &mut pages, &mut st);
+            save(&format!("torrentio-updating-{l}-{t}"), &updating);
+            assert!(diff(&offer, &updating) > 1500, "{l} {t}: the bar shows while it updates");
+            st.on_torrentio_updated("");
+            let after = shot(&gl, &mut r, &mut pages, &mut st);
+            save(&format!("torrentio-updated-{l}-{t}"), &after);
+            assert!(diff(&updating, &after) > 1500, "{l} {t}: the bar is gone once it is updated");
+            assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Ready · 8 MB", "{l} {t}: the plain Ready row again");
+            assert_eq!(st.addon_rows().iter().find(|r| r.addon == Addon::Torrentio).unwrap().buttons.len(), 2);
             st.addon_ask_delete(Addon::Torrentio);
             save(&format!("torrentio-delete-{l}-{t}"), &shot(&gl, &mut r, &mut pages, &mut st));
         }
@@ -175,7 +191,8 @@ fn a_status_line_is_one_whole_line_and_the_buttons_make_room_for_it() {
     for dark in [true, false] {
         for look in [Look::Modern, Look::Classic] {
             for kind in ["phone360", "unfolded", "desktop"] {
-                for ready in [true, false] {
+                for state in ["ready", "missing", "update"] {
+                    let (ready, update) = (state != "missing", state == "update");
                     let (_db, mut st) = base(dark, look);
                     match kind {
                         "phone360" => {
@@ -202,16 +219,19 @@ fn a_status_line_is_one_whole_line_and_the_buttons_make_room_for_it() {
                         st.on_torrentio_present(true);
                         st.on_addon_disk(Addon::Torrentio, 11_863_552);
                     }
+                    if update {
+                        st.on_torrentio_update_checked(r#"{"update":"0.2.0"}"#);
+                    }
                     st.screen = Screen::Main(MainTab::More);
                     st.open_addons();
                     let px = shot(&gl, &mut r, &mut pages, &mut st);
                     let size = (st.window_w().max(st.width) as u32, st.height as u32);
                     let d = st.density;
-                    let tag = format!("{look:?} dark={dark} {kind} ready={ready}");
+                    let tag = format!("{look:?} dark={dark} {kind} {state}");
                     let row = st.addon_rows().into_iter().find(|r| r.addon == Addon::Torrentio).unwrap();
                     assert!(row.card.y + row.card.h <= st.height, "{tag}: the row is on the page");
                     let words = st.addon_state_line(Addon::Torrentio).0;
-                    assert_eq!(words, if ready { "Ready · 12 MB" } else { "Not downloaded · 12 MB" });
+                    assert_eq!(words, match state { "ready" => "Ready · 12 MB", "update" => "Update available · 0.2.0 · 12 MB", _ => "Not downloaded · 12 MB" });
                     // Ink of the words: pixels unlike the card beside them, outside the buttons.
                     let at = |x: usize, y: usize| {
                         let i = (y * size.0 as usize + x) * 4;
@@ -250,11 +270,16 @@ fn a_status_line_is_one_whole_line_and_the_buttons_make_room_for_it() {
                         }
                     }
                     // Where the buttons stand: under the words only when they do not fit beside them.
-                    if kind == "phone360" && ready {
+                    if (kind == "phone360" && ready) || (update && kind != "desktop") {
                         assert!(row.stacked && row.buttons.iter().all(|(b, _)| b.y >= row.status.y + row.status.h), "{tag}: the buttons moved under the words");
-                        let (s, dl) = (row.buttons[0].0, row.buttons[1].0);
-                        assert_eq!(s.y, dl.y, "{tag}: both buttons on one line");
+                        let (s, dl) = (row.buttons[0].0, row.buttons.last().unwrap().0);
+                        assert!(row.buttons.iter().all(|(b, _)| b.y == s.y), "{tag}: all the buttons on one line");
                         assert!((dl.x + dl.w) - (row.card.x + row.card.w) <= 0.0 && (row.card.x + row.card.w) - (dl.x + dl.w) <= 12.0 * d, "{tag}: right-aligned");
+                        assert_eq!(row.buttons.len(), if update { 3 } else { 2 }, "{tag}");
+                        for pair in row.buttons.windows(2) {
+                            assert!(pair[1].0.x - (pair[0].0.x + pair[0].0.w) >= 4.0 * d, "{tag}: buttons do not touch");
+                        }
+                        assert!(row.buttons[0].0.x >= row.card.x + 8.0 * d - 1.0, "{tag}: the first button stays inside the card");
                     } else {
                         assert!(!row.stacked, "{tag}: wide enough, nothing moves");
                     }

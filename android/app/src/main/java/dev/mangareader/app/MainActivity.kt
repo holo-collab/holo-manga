@@ -1648,7 +1648,7 @@ class MainActivity : Activity() {
         main.post { finish() }
     }
 
-    /** Tells the Add-ons page: kind 0 bytes (a of b), 1 failed (text), 2 cancelled, 3 done, 4 deleted, 5 size on disk, 6 found on the phone (quietly), 7 size of the file a download fetches. */
+    /** Tells the Add-ons page: kind 0 bytes (a of b), 1 failed (text), 2 cancelled, 3 done, 4 deleted, 5 size on disk, 6 found on the phone (quietly), 7 size of the file a download fetches, 8 a page's key, 9 the answer to is-there-a-later-add-on (text is JSON), 10 that check was not made, 11 the add-on was updated. */
     private fun addonNews(kind: Int, addon: String, a: Long = 0, b: Long = 0, text: String = "") =
         nativeAddonNews(kind, addon, a, b, text)
 
@@ -1687,6 +1687,30 @@ class MainActivity : Activity() {
             when {
                 ok -> {
                     addonNews(3, "torrentio")
+                    reportAddonDisk()
+                }
+                msg == TorrentioAddon.CANCELLED -> addonNews(2, "torrentio")
+                else -> addonNews(1, "torrentio", text = msg)
+            }
+        }
+    }
+
+    /** The Add-ons page asks whether the source has a later add-on: answered with news kind 9 (the line of JSON) or 10 (no check made). */
+    fun onCheckTorrentioUpdate(source: String, keys: String, mobileData: Boolean) {
+        addonPool.execute {
+            val answer = try { TorrentioAddon.checkUpdate(this, source, keys, mobileData) } catch (_: Exception) { "{}" }
+            if (answer == null) addonNews(10, "torrentio") else addonNews(9, "torrentio", text = answer)
+        }
+    }
+
+    /** Update on the Add-ons page: replaces the add-on's program, keeping its data. Kind 11 says it is in place (text "restart" when it ran in this run of the app). */
+    fun onUpdateTorrentio(source: String, keys: String) {
+        tioCancel.set(false)
+        addonPool.execute {
+            val (ok, msg) = TorrentioAddon.download(this, source, keys, tioCancel, { done, total -> addonNews(0, "torrentio", done, total) }, update = true) { src, key -> addonNews(8, "torrentio", text = "$src|$key") }
+            when {
+                ok -> {
+                    addonNews(11, "torrentio", text = if (TorrentioAddon.loadedThisRun) "restart" else "")
                     reportAddonDisk()
                 }
                 msg == TorrentioAddon.CANCELLED -> addonNews(2, "torrentio")

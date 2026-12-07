@@ -97,6 +97,10 @@ pub enum AddonNews {
     Here(manga_core::addons::Addon),
     /// A page's key, the first time the add-on was fetched from it (empty: it offers none).
     SourceKey(String, String),
+    /// The answer to "is there a later add-on?": one line of JSON from `addon_source::check_json`.
+    UpdateChecked(String),
+    /// The add-on's program was replaced (the text is "restart" when it was running in this run of the app).
+    Updated(String),
 }
 
 pub type Sender = Arc<dyn Fn(Msg) + Send + Sync>;
@@ -752,6 +756,62 @@ impl Host {
         });
     }
 
+    /// Reads the source's list (once per run, the page asks) and says whether it names a later add-on.
+    fn check_torrentio_update(&self, source: String, keys: String) {
+        let s = self.shared.clone();
+        let _ = std::thread::Builder::new().name("torrentio-check".into()).spawn(move || {
+            let base_pin = *s.tio_pin.lock().unwrap();
+            let over = s.tio_base.lock().unwrap().clone();
+            let answer = match over {
+                Some(base) => torrentio::check_update(&s.data, &source, &keys, &|url, limit| torrentio::base_get(&base, url.rsplit('/').next().unwrap_or(""), limit), base_pin),
+                None => torrentio::check_update(&s.data, &source, &keys, &torrentio::http_get, base_pin),
+            };
+            s.send(Msg::Addon(AddonNews::UpdateChecked(answer)));
+        });
+    }
+
+    /// Replaces the add-on's program with the source's later one. The running add-on is stopped first (a
+    /// program in use cannot be replaced on Windows); its data and settings are not touched, and the
+    /// old program stays until the new one has arrived whole with the list's size and sum.
+    fn update_torrentio(&self, source: String, keys: String) {
+        let s = self.shared.clone();
+        if s.tio_getting.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        s.tio_stop.clear();
+        let _ = std::thread::Builder::new().name("torrentio-update".into()).spawn(move || {
+            let say = |done: u64, total: u64| s.send(Msg::Addon(AddonNews::Progress { addon: Addon::Torrentio, done, total }));
+            let no_list = || Err("The page has no add-on list.".to_string());
+            let learn = |src: &str, key: &str| s.send(Msg::Addon(AddonNews::SourceKey(src.to_string(), key.to_string())));
+            if let Some(running) = s.torrentio.lock().unwrap().take() {
+                running.stop();
+            }
+            let over = s.tio_base.lock().unwrap().clone();
+            let r = match over {
+                Some(base) => torrentio::get_from_source(
+                    &s.data,
+                    &source,
+                    &keys,
+                    &|url, limit| torrentio::base_get(&base, url.rsplit('/').next().unwrap_or(""), limit),
+                    &|name| torrentio::base_file(&base, name),
+                    &say,
+                    &s.tio_stop,
+                    &learn,
+                    &no_list,
+                ),
+                None => torrentio::get_from_source(&s.data, &source, &keys, &torrentio::http_get, &|name| torrentio::source_fetcher(&source, name)(name), &say, &s.tio_stop, &learn, &no_list),
+            };
+            s.tio_getting.store(false, Ordering::SeqCst);
+            s.send(Msg::Addon(match r {
+                // The add-on is a separate program here: the next start runs the new one.
+                Ok(()) => AddonNews::Updated(String::new()),
+                Err(e) if e == crate::addons::CANCELLED => AddonNews::Cancelled(Addon::Torrentio),
+                Err(e) => AddonNews::Failed(Addon::Torrentio, e),
+            }));
+            s.send(Msg::Addon(AddonNews::Disk(Addon::Torrentio, crate::addons::dir_bytes(&torrentio::dir(&s.data)))));
+        });
+    }
+
     /// Stops the add-on and takes its folder, and the videos it kept, off the disk.
     fn delete_torrentio(&self) {
         let s = self.shared.clone();
@@ -997,6 +1057,8 @@ impl Host {
                 s.send(Msg::Videos { json, err });
             }),
             AppCmd::GetTorrentio { source, keys } => self.get_torrentio(source, keys),
+            AppCmd::CheckTorrentioUpdate { source, keys, .. } => self.check_torrentio_update(source, keys),
+            AppCmd::UpdateTorrentio { source, keys } => self.update_torrentio(source, keys),
             AppCmd::CancelAddon(Addon::Torrentio) => s.tio_stop.press(),
             // Kept for its next start; sent now only if it is running (settings never start it).
             AppCmd::TorrentioSettings { store_limit_bytes, up_limit_bps, mobile_data, torrentio_base } => {

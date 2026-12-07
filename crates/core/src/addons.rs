@@ -174,6 +174,17 @@ pub enum AddonState {
     Ready { bytes: u64 },
 }
 
+/// What the Torrentio row knows about an update.
+#[derive(Debug, Default)]
+pub struct TorrentioUpdate {
+    /// The host was asked this run (once per run, unless it did not make the check).
+    pub asked: bool,
+    /// The version the source offers, when it is later than the installed one.
+    pub offer: Option<String>,
+    /// An update is being downloaded: the row shows its bar, and the words say "update".
+    pub updating: bool,
+}
+
 /// A button on an add-on's row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddonButton {
@@ -183,6 +194,8 @@ pub enum AddonButton {
     Delete,
     /// The add-on's own settings page (only a ready Torrentio row has it).
     Settings,
+    /// Replaces the add-on's program with the source's newer one (only a Torrentio row that has an offer).
+    Update,
 }
 
 impl AddonButton {
@@ -193,6 +206,7 @@ impl AddonButton {
             AddonButton::TryAgain => "Try again",
             AddonButton::Delete => "Delete",
             AddonButton::Settings => "Settings",
+            AddonButton::Update => "Update",
         }
     }
 }
@@ -292,6 +306,8 @@ pub struct AddonsState {
     pub qualcomm_bytes: u64,
     /// The Torrentio file's size in bytes, from the host's pinned release values (0 until known).
     pub torrentio_bytes: u64,
+    /// The Torrentio row's update offer.
+    pub tio_update: TorrentioUpdate,
     /// Each row's status words as the drawing side measured them: (key, one-line width, lines).
     pub status_fit: std::cell::RefCell<std::collections::HashMap<Addon, (u64, f32, usize)>>,
 }
