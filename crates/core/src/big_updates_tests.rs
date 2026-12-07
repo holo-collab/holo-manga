@@ -335,3 +335,16 @@ fn a_page_that_arrives_with_the_highlight_already_near_the_end_asks_for_the_next
     st.on_source_feed_loaded(src, 2, items(6), false, None, &db);
     assert!(feed_pages(&st.take_cmds()).is_empty());
 }
+#[test]
+fn the_extensions_page_lists_both_sides_in_big_screen_mode() {
+    use crate::model::RepoExtension;
+    let (db, mut st) = sample(BigKind::BrowseNoSites);
+    // Walking to Browse over the Anime tab leaves the app on the anime side.
+    st.set_media_kind(MediaKind::Anime, &db);
+    press(&mut st, &db, PadButton::A);
+    let ext = |pkg: &str, kind: i32| RepoExtension { name: pkg.into(), pkg: pkg.into(), apk: "p.apk".into(), lang: "all".into(), code: 1, version: "1".into(), repo_base_url: "http://x".into(), kind, ..Default::default() };
+    st.merge_repo_extensions(vec![ext("p.manga", 0), ext("p.anime", 1)]);
+    assert_eq!(st.filtered_repo_extensions().len(), 2, "a manga extension is not hidden because the anime side was last");
+    st.big.on = false;
+    assert_eq!(st.filtered_repo_extensions().len(), 1, "the normal interface keeps one side at a time");
+}

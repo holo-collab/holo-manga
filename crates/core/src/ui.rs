@@ -2766,7 +2766,7 @@ impl AppState {
     pub fn extensions_view(&mut self) -> std::sync::Arc<Vec<(RepoExtension, usize)>> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (&self.ext_query, &self.ext_lang_filter, &self.settings.source_langs, self.settings.show_nsfw_sources, self.kind(), self.glass_page()).hash(&mut h);
+        (&self.ext_query, &self.ext_lang_filter, &self.settings.source_langs, self.settings.show_nsfw_sources, self.kind(), self.glass_page(), self.big_on()).hash(&mut h);
         for e in &self.repo_extensions {
             (&e.pkg, e.code, e.installed_code).hash(&mut h);
         }
@@ -2795,7 +2795,8 @@ impl AppState {
         let mut out: Vec<(RepoExtension, usize)> = self
             .repo_extensions
             .iter()
-            .filter(|e| e.kind == self.kind())
+            // Big-screen mode has no Manga/Anime switch on this page: it lists both sides.
+            .filter(|e| self.big_on() || e.kind == self.kind())
             .filter(|e| self.settings.show_nsfw_sources || e.nsfw == 0 || idx.count(e) > 0)
             // A search looks through everything; the chips only narrow the plain list.
             .filter(|e| !q.is_empty() || match lang {
