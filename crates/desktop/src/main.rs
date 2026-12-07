@@ -852,6 +852,13 @@ pub fn apply_keyboard_edit(p: &mut Prompt, e: manga_core::ui::KeyboardEdit) -> O
     None
 }
 
+/// A real keyboard's Enter in a text field submits it, unless a dialog's Cancel or OK is the lit
+/// thing (then Enter presses that button, as the twin does everywhere else). `lit` is the lit
+/// target's index in the dialog (the text line is 0); `dialog` is false for a search box.
+fn enter_submits(dialog: bool, lit: usize) -> bool {
+    !dialog || lit == 0
+}
+
 /// While the on-screen keyboard is open the text field still takes a real keyboard's letters,
 /// digits, space and Backspace; the keys that would move or press on the keyboard (arrows,
 /// Enter, Escape, Tab, Page Up and Down) are left for the big-screen twin instead.
@@ -949,8 +956,11 @@ impl App {
             }
             input::BigKey::Press(b) => {
                 use manga_core::ui::PadEvent;
+                // The press is a key's, so a field it opens takes the real keyboard.
+                self.state.big.from_key = true;
                 self.pad_event(PadEvent::Down(b));
                 self.pad_event(PadEvent::Up(b));
+                self.state.big.from_key = false;
                 self.state.big.last_input = manga_core::ui::BigInput::Key;
                 self.pad_hides_pointer = true;
                 self.log_pad();
@@ -2086,8 +2096,26 @@ impl App {
         let ctrl = self.ctrl();
         // With the big-screen keyboard open, or its own dialog up, the arrows, Enter and Escape
         // drive the big-screen screen (the twin), not the text.
-        let keyboard_open = self.state.big.keyboard.is_some() || big_host_focus::owner(&self.state, self.prompt.as_ref(), self.settings.as_ref()) == Some(big_host_focus::Owner::Dialog);
-        let Some(p) = self.prompt.as_mut().filter(|p| p.focused) else { return false };
+        self.sync_host();
+        let dialog = big_host_focus::owner(&self.state, self.prompt.as_ref(), self.settings.as_ref()) == Some(big_host_focus::Owner::Dialog);
+        let on_screen_keyboard = self.state.big.keyboard.is_some();
+        let keyboard_open = on_screen_keyboard || dialog;
+        if !self.prompt.as_ref().is_some_and(|p| p.focused) {
+            return false;
+        }
+        // A real Enter submits the field, even with the on-screen keyboard open (it does not
+        // press the lit on-screen key; the pad's A does that).
+        if keyboard_open && matches!(key, Key::Named(NamedKey::Enter)) && self.state.big_on() && enter_submits(dialog, self.host_focus.index) {
+            if on_screen_keyboard {
+                self.state.big_close_keyboard();
+                self.keyboard_edit(manga_core::ui::KeyboardEdit::Submit);
+            } else {
+                self.prompt_confirm();
+            }
+            self.dirty = true;
+            return true;
+        }
+        let Some(p) = self.prompt.as_mut() else { return false };
         if field_leaves_to_keyboard(keyboard_open, key) {
             return false;
         }
@@ -2958,6 +2986,18 @@ mod tests {
         for c in ["x", "m"] {
             assert!(!super::field_leaves_to_keyboard(false, &Key::Character(c.into())));
         }
+    }
+
+    #[test]
+    fn a_real_enter_submits_the_field_but_still_presses_a_lit_dialog_button() {
+        // A search box (no dialog), or the on-screen keyboard open: Enter submits.
+        assert!(super::enter_submits(false, 0));
+        assert!(super::enter_submits(false, 2));
+        // A dialog with its text line lit: Enter submits (it does not open the on-screen keyboard).
+        assert!(super::enter_submits(true, 0));
+        // A dialog with Cancel or OK lit: Enter is A on that button.
+        assert!(!super::enter_submits(true, 1));
+        assert!(!super::enter_submits(true, 2));
     }
 
     #[test]
