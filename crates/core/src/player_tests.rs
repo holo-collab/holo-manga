@@ -359,6 +359,86 @@ fn episode_buttons_sit_clear_of_the_time_labels() {
     assert!(st.player_prev_rect().x + st.player_prev_rect().w < st.player_next_rect().x);
 }
 
+// ---- The note and the subtitle with the controls showing ----
+
+/// The phone held across (what the pictures are made on) in both looks, controls up or not.
+fn phone_player(look: crate::model::Look) -> (MangaDb, AppState) {
+    let (db, mut st) = playing_state();
+    st.settings.look = look;
+    st.density = 2.6;
+    st.width = 2520.0;
+    st.height = 1080.0;
+    st.top_ins = 0.0;
+    st.bot_ins = 0.0;
+    (db, st)
+}
+
+fn settle_motion(st: &mut AppState) {
+    st.advance_motion_ms(16.0);
+    let mut n = 0;
+    while st.needs_scroll_frame() {
+        st.advance_motion_ms(16.0);
+        n += 1;
+        assert!(n < 600, "never settles");
+    }
+}
+
+fn overlaps(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+#[test]
+fn the_note_never_sits_on_the_centre_buttons_or_the_bars() {
+    use crate::model::Look;
+    for look in [Look::Modern, Look::Classic] {
+        for (w, h) in [(2520.0, 1080.0), (1080.0, 2520.0), (2160.0, 900.0)] {
+            let (_db, mut st) = phone_player(look);
+            st.width = w;
+            st.height = h;
+            let nr = st.player_note_rect(900.0_f32.min(w * 0.9));
+            let bars: Vec<(&str, Rect)> = vec![
+                ("play", st.player_play_rect()),
+                ("skip back", st.player_skip_rect(-1)),
+                ("skip forward", st.player_skip_rect(1)),
+                ("top bar", Rect::new(0.0, 0.0, w, if look == Look::Modern { st.player_top_bar().y + st.player_top_bar().h } else { st.top_ins + 64.0 * st.density })),
+                ("bottom bar", Rect::new(0.0, st.player_controls_top(), w, h)),
+            ];
+            for (name, r) in bars {
+                assert!(!overlaps(nr, r), "{look:?} {w}x{h}: the note {nr:?} sits on the {name} {r:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_subtitle_lifts_clear_of_the_bottom_bar_while_the_controls_show_and_drops_back() {
+    use crate::model::Look;
+    for look in [Look::Modern, Look::Classic] {
+        {
+            let (_db, mut st) = phone_player(look);
+            let video_bottom = st.height;
+            st.player.as_mut().unwrap().osd_visible = false;
+            settle_motion(&mut st);
+            assert_eq!(st.player_subtitle_lift(video_bottom), 0.0, "{look:?}: controls hidden, the words stay put");
+            st.player.as_mut().unwrap().osd_visible = true;
+            settle_motion(&mut st);
+            let lift = st.player_subtitle_lift(video_bottom);
+            let top = st.player_controls_top();
+            assert!(video_bottom - lift <= top - 8.0 * st.density, "{look:?}: the picture's bottom {} must be above the controls at {top}", video_bottom - lift);
+            st.player.as_mut().unwrap().osd_visible = false;
+            settle_motion(&mut st);
+            assert_eq!(st.player_subtitle_lift(video_bottom), 0.0, "{look:?}: and back again when they hide");
+        }
+    }
+}
+
+#[test]
+fn a_picture_that_already_ends_above_the_bar_is_not_lifted() {
+    let (_db, mut st) = phone_player(crate::model::Look::Classic);
+    st.player.as_mut().unwrap().osd_visible = true;
+    assert_eq!(st.player_subtitle_lift(100.0), 0.0);
+}
+
 // ---- Task 4: resume, watched, history, next episode ----
 
 fn saved(db: &MangaDb, m_id: i64, name: &str) -> ChapterItem {

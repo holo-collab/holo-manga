@@ -8,6 +8,12 @@ const DOUBLE_TAP_MS: u64 = 300;
 const LONG_PRESS_MS: u64 = 380;
 const BOOST_SPEED: f32 = 2.0;
 
+/// How far above the bottom controls the subtitle's bottom edge stands, in dp.
+pub const PLAYER_SUB_GAP_DP: f32 = 12.0;
+/// The player's note pill: its height and the room kept around it, in dp.
+pub const PLAYER_NOTE_H_DP: f32 = 40.0;
+pub const PLAYER_NOTE_GAP_DP: f32 = 8.0;
+
 impl AppState {
     pub fn player_osd_visible(&self) -> bool {
         self.player.as_ref().is_some_and(|p| p.osd_visible)
@@ -243,6 +249,79 @@ impl AppState {
     pub fn player_next_rect(&self) -> Rect {
         let d = self.density;
         Rect::new(self.width - 24.0 * d - 128.0 * d, self.height - self.bot_ins - 140.0 * d, 128.0 * d, 40.0 * d)
+    }
+
+    /// How far the subtitle picture is lifted while the controls show, so its bottom stands
+    /// clear above the bottom controls. `video_bottom` is the bottom edge of the picture the
+    /// subtitle is drawn over, in pixels. Follows the bars' own form: Classic cuts, Modern
+    /// glides, and Reduce motion cuts there too.
+    /// The top edge of the lowest controls on the player (the bottom bar, and in Classic the
+    /// episode buttons above it when they show).
+    pub fn player_controls_top(&self) -> f32 {
+        let d = self.density;
+        if self.modern() {
+            let mut top = self.player_bottom_bar().y;
+            if let Some(skip) = self.player_skip_intro_rect() {
+                top = top.min(skip.y);
+            }
+            return top;
+        }
+        let mut top = self.player_seekbar_rect().y - 36.0 * d;
+        if self.player.as_ref().is_some_and(|p| p.has_next_episode() || p.has_prev_episode()) {
+            top = top.min(self.player_prev_rect().y);
+        }
+        top
+    }
+
+    /// The bottom edge of the top bar (where the shaded strip ends in Classic).
+    fn player_top_bottom(&self) -> f32 {
+        if self.modern() {
+            let bar = self.player_top_bar();
+            bar.y + bar.h
+        } else {
+            self.top_ins + 64.0 * self.density
+        }
+    }
+
+    /// How far the subtitle picture is lifted while the controls show, so its bottom stands
+    /// clear above the bottom controls. `video_bottom` is the bottom edge of the picture the
+    /// subtitle is drawn over, in pixels. Follows the bars' own form: Classic cuts, Modern
+    /// glides, and Reduce motion cuts there too.
+    pub fn player_subtitle_lift(&self, video_bottom: f32) -> f32 {
+        let form = self.bars_form();
+        if form <= 0.0 || self.screen != Screen::Player {
+            return 0.0;
+        }
+        let clear = self.player_controls_top() - PLAYER_SUB_GAP_DP * self.density;
+        (video_bottom - clear).max(0.0) * form
+    }
+
+    /// Where the player's note sits: in the free band between the top bar and the centre
+    /// buttons, or when the screen is too short (or the gesture label holds the band) the free
+    /// band under the centre buttons. `text_w` is the pill's width.
+    pub fn player_note_rect(&self, text_w: f32) -> Rect {
+        let d = self.density;
+        let (h, gap) = (PLAYER_NOTE_H_DP * d, PLAYER_NOTE_GAP_DP * d);
+        let x = (self.width - text_w) * 0.5;
+        let play = self.player_play_rect();
+        let bands = [(self.player_top_bottom(), play.y), (play.y + play.h, self.player_controls_top())];
+        // The gesture label is a pill in the upper part of the screen while a gesture is on.
+        let label = self.player.as_ref().is_some_and(|p| p.hud.is_some()).then(|| (self.height * 0.22, self.height * 0.22 + 44.0 * d));
+        for (lo, hi) in bands {
+            let mut tops = vec![lo + gap];
+            if let Some((_, label_bottom)) = label {
+                tops.push(label_bottom + gap);
+            }
+            for top in tops {
+                let clear_of_label = label.is_none_or(|(a, b)| top + h <= a || top >= b);
+                if clear_of_label && top + h + gap <= hi {
+                    return Rect::new(x, top, text_w, h);
+                }
+            }
+        }
+        // Nothing fits: the taller band, as high as it goes.
+        let best = bands.iter().max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0))).copied().unwrap_or((0.0, 0.0));
+        Rect::new(x, (best.0 + gap).min((best.1 - h).max(best.0)), text_w, h)
     }
 
     pub fn player_prev_rect(&self) -> Rect {

@@ -1345,7 +1345,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                                 }
                             }
                             new_sub_doc = false;
-                            vp.draw_subtitle(g.gl(), rect, screen);
+                            // Lifted above the bottom bar while the controls show, so the seek bar never covers it.
+                            let lift = state.player_subtitle_lift(rect.1 + rect.3);
+                            vp.draw_subtitle(g.gl(), (rect.0, rect.1 - lift, rect.2, rect.3), screen);
                         }
                     }
                 }

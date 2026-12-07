@@ -6957,7 +6957,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         // The player's own sentence about what it lowered, under the gesture label's place.
         let room = w * 0.9;
         let tw = (r.measure(&text, 15.0 * d, room, Weight::Bold) + 32.0 * d).min(room);
-        let nr = Rect::new((w - tw) * 0.5, h * 0.22 + 56.0 * d, tw, 40.0 * d);
+        let nr = st.player_note_rect(tw);
         batch.rect(nr, Rgba::hex(0x000000).with_alpha(0.65), if modern { 20.0 * d } else { 0.0 });
         r.text(gl, batch, &text, nr.x + 16.0 * d, nr.y + 26.0 * d, 15.0 * d, tw - 24.0 * d, Rgba::hex(0xF5F5F5), Weight::Bold);
     }
