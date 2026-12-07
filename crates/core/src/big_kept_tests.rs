@@ -502,3 +502,36 @@ fn a_short_scroll_is_never_a_tap() {
         assert!(!st.touch.active);
     }
 }
+
+#[test]
+fn closing_a_panel_puts_the_highlight_back_on_the_row_that_opened_it() {
+    let (w, h) = (1280.0, 800.0);
+    let (db, mut st) = kept_sample(KeptPage::Section(SettingsSection::Reader), kept_setup(w, h));
+    // The row that opens a list: press A down the page until one does.
+    let mut opener = None;
+    for _ in 0..12 {
+        let on = st.big_focus_target().unwrap();
+        st.big_press(PadButton::A, NOW, &db);
+        if st.choice_menu.is_some() {
+            opener = Some(on);
+            break;
+        }
+        // A switch row changed, not a list: go on to the next row.
+        st.big_press(PadButton::Pad(Dir::Down), NOW, &db);
+    }
+    let opener = opener.expect("some row opens a list");
+    assert!(st.modal_open());
+    // Move inside the list, then B closes it: the highlight is back on the opening row.
+    st.big_press(PadButton::Pad(Dir::Down), NOW, &db);
+    assert_ne!(st.big.focus, Some(opener.id), "the highlight moved inside the list");
+    st.big_press(PadButton::B, NOW, &db);
+    assert!(!st.modal_open());
+    assert_eq!(st.big_focus_target().map(|t| t.id), Some(opener.id), "B put it back on the row");
+    // Choosing an entry closes the list too, and again the row has it.
+    st.big_press(PadButton::A, NOW, &db);
+    assert!(st.modal_open());
+    st.big_press(PadButton::Pad(Dir::Down), NOW, &db);
+    st.big_press(PadButton::A, NOW, &db);
+    assert!(!st.modal_open(), "an entry was chosen");
+    assert_eq!(st.big_focus_target().map(|t| t.id), Some(opener.id), "choosing put it back on the row");
+}

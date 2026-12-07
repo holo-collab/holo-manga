@@ -13,7 +13,11 @@ use super::*;
 use std::hash::{Hash, Hasher};
 
 #[derive(Clone, Debug, Default)]
-pub struct KeptState {}
+pub struct KeptState {
+    /// The control that opened the panel now open: the highlight goes back to it when the panel
+    /// closes.
+    pub(crate) opener: Option<(u64, Rect)>,
+}
 
 /// How much of the band an Up or Down press with nothing further scrolls (the engine's share).
 const SCROLL_SHARE: f32 = 0.6;
@@ -624,7 +628,9 @@ impl AppState {
         match b {
             PadButton::A => match self.big_focus_target() {
                 Some(t) => {
+                    let was_open = self.modal_open();
                     self.kept_tap(t.rect, now_ms, db);
+                    self.kept_after_panel(was_open, t);
                     true
                 }
                 None => false,
@@ -640,6 +646,7 @@ impl AppState {
             // of page, so it would call that unused and let the host go back a page as well.
             PadButton::B if self.modal_open() => {
                 self.handle_back(db);
+                self.kept_after_panel(true, Target { id: 0, rect: Rect::new(0.0, 0.0, 0.0, 0.0) });
                 true
             }
             PadButton::Pad(d) => {
@@ -655,6 +662,20 @@ impl AppState {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// A press may have opened or closed a panel: remember what opened it, and when it has
+    /// closed put the highlight back on that control (not on whatever lies nearest the list).
+    fn kept_after_panel(&mut self, was_open: bool, pressed: Target) {
+        let open = self.modal_open();
+        if open && !was_open {
+            self.big.kept.opener = Some((pressed.id, pressed.rect));
+        } else if was_open && !open {
+            if let Some((id, rect)) = self.big.kept.opener.take() {
+                self.big.focus = Some(id);
+                self.big.focus_rect = rect;
+            }
         }
     }
 
