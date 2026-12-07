@@ -493,12 +493,12 @@ pub fn over(fg: u32, alpha: f32, bg: u32) -> u32 {
 /// card between chapters): the look's own. Modern's is the reader's dark palette (no glass: this
 /// is content).
 pub fn reader_content_palette(st: &AppState) -> &'static Palette {
-    if st.settings.look == Look::Classic { &CLASSIC } else { &READER }
+    if st.shown_look() == Look::Classic { &CLASSIC } else { &READER }
 }
 
 /// The palette the screens draw with right now.
 pub fn palette(st: &AppState) -> &'static Palette {
-    if st.settings.look == Look::Classic {
+    if st.shown_look() == Look::Classic {
         if st.classic_flat() { &CLASSIC_DESK } else { &CLASSIC }
     } else if st.dark() {
         &MODERN_DARK

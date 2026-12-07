@@ -28,7 +28,8 @@ impl AppState {
     }
 
     pub fn apply_ui_scale(&mut self) {
-        self.density = self.base_density * self.ui_scale_factor();
+        // Big-screen mode: the size comes from the window's height alone.
+        self.density = if self.big_on() { self.kept_density() } else { self.base_density * self.ui_scale_factor() };
     }
 
     /// The screen's own scale, before the interface size is applied.

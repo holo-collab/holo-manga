@@ -27,7 +27,7 @@ pub(crate) fn bg(st: &AppState) -> u32 {
 /// Frosted glass is drawn on the main screens (the ones with the bars), in Modern with the
 /// switch on. Anywhere else, and in Classic, nothing about it runs.
 pub(crate) fn glass_on(st: &AppState) -> bool {
-    st.settings.frosted_glass && st.settings.look == Look::Modern
+    st.settings.frosted_glass && st.shown_look() == Look::Modern
 }
 
 /// How a bar the page scrolls under (the tab bar, the desktop's sidebar) is filled: frosted
@@ -44,7 +44,7 @@ pub(crate) fn control_glass(st: &AppState) -> Fill {
     if st.classic_flat() {
         return Fill::Solid;
     }
-    match (st.settings.frosted_glass, st.settings.look) {
+    match (st.settings.frosted_glass, st.shown_look()) {
         (true, Look::Modern) => Fill::Frost,
         (true, _) => Fill::Tint,
         (false, _) => Fill::Solid,
@@ -477,7 +477,7 @@ fn fill_gutters(batch: &mut Batch, st: &AppState, side: f32, inset: f32) {
             continue;
         }
         batch.rect(Rect::new(x, 0.0, w, st.height), Rgba::hex(bg(st)), 0.0);
-        if st.settings.look == Look::Classic && !pal.round {
+        if st.shown_look() == Look::Classic && !pal.round {
             batch.rect(Rect::new(x, 0.0, w, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
             if st.framed_main() {
                 batch.rect(Rect::new(x, hb - d, w, d), Rgba::hex(pal.div), 0.0);
@@ -1535,7 +1535,7 @@ pub(crate) fn draw_media_switch(gl: &manga_platform::Gl, r: &mut Renderer, batch
 fn draw_continue_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, top: f32, bottom: f32) {
     let pal = palette(st);
     let d = st.density;
-    let classic = st.settings.look == Look::Classic;
+    let classic = st.shown_look() == Look::Classic;
     let Some(card) = st.continue_card() else { return };
     let Some(item) = st.continue_items.first() else { return };
     let hovered = st.hover.is_some_and(|(h, _)| h.rect == Rect::new(card.x + st.frame_shift(), card.y, card.w, card.h));
@@ -2507,7 +2507,7 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let cat_h = st.cat_strip_h();
     // Classic's underline tabs (capitals, a line under the chosen one), on the phone's old strip
     // or, in a computer's window, in the row where Modern's chips sit.
-    let underline = st.settings.look == Look::Classic;
+    let underline = st.shown_look() == Look::Classic;
     let classic = underline && !pal.round;
     if classic {
         batch.rect(Rect::new(cx, hb, full_w, cat_h), Rgba::hex(bar_fill(st, pal)), 0.0);
@@ -5871,7 +5871,7 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let hb = st.header_bottom();
     if !st.hub_measured() {
         for sec in SettingsSection::HUB.iter() {
-            crate::parts::measure_desc(r, st, pal, sec.subtitle_in(st.settings.look, st.desktop), st.hub_desc_width_px());
+            crate::parts::measure_desc(r, st, pal, sec.subtitle_in(st.shown_look(), st.desktop), st.hub_desc_width_px());
         }
     }
     let hub = st.hub_info();
@@ -5924,11 +5924,11 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             let dy = hb - st.scroll_y;
             let g = gp::RowGrid { lead: g.lead.map(|l| shifted(l, dy)), end: g.end.map(|e| shifted(e, dy)), ..g };
             draw_grid_ends(batch, pal, d, &g, Some(line), None);
-            crate::parts::draw_row_text(gl, r, batch, pal, d, g.text_x, y, g.text_w, sec.title(), sec.subtitle_in(st.settings.look, st.desktop), hub.lines[i].0, hub.lines[i].1);
+            crate::parts::draw_row_text(gl, r, batch, pal, d, g.text_x, y, g.text_w, sec.title(), sec.subtitle_in(st.shown_look(), st.desktop), hub.lines[i].0, hub.lines[i].1);
             continue;
         }
         draw_menu_icon(batch, pal, 30.0 * d + sh, y + row_h * 0.5, d, icon, Rgba::hex(pal.accent));
-        crate::parts::draw_row_text(gl, r, batch, pal, d, 58.0 * d + sh, y + 4.0 * d, st.width - 82.0 * d - 2.0 * sh, sec.title(), sec.subtitle_in(st.settings.look, st.desktop), hub.lines[i].0, hub.lines[i].1);
+        crate::parts::draw_row_text(gl, r, batch, pal, d, 58.0 * d + sh, y + 4.0 * d, st.width - 82.0 * d - 2.0 * sh, sec.title(), sec.subtitle_in(st.shown_look(), st.desktop), hub.lines[i].0, hub.lines[i].1);
     }
 }
 

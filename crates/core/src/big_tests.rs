@@ -207,3 +207,112 @@ fn big_screen_owns_input_on_its_pages_only() {
     assert!(st2.big_owns_input());
     let _ = &mut st;
 }
+
+mod kept_look {
+    use super::*;
+
+    fn desk(w: f32, h: f32) -> (MangaDb, AppState) {
+        let (db, mut st) = fresh();
+        st.height = h;
+        st.set_window_width(w);
+        (db, st)
+    }
+
+    #[test]
+    fn big_screen_draws_in_classic_without_changing_the_choice() {
+        let (db, mut st) = desk(1280.0, 800.0);
+        st.settings.look = Look::Modern;
+        st.settings.theme_mode = ThemeMode::Light;
+        assert!(st.modern_look() && !st.classic_flat() && !st.dark());
+        st.set_big_screen(true, true, &db);
+        assert!(!st.modern_look() && st.classic_flat() && st.dark());
+        assert_eq!(st.shown_look(), Look::Classic);
+        assert_eq!(st.settings.look, Look::Modern);
+        assert_eq!(st.settings.theme_mode, ThemeMode::Light);
+        assert_eq!(db.load_settings().look, Look::Modern);
+        st.set_big_screen(false, true, &db);
+        assert!(st.modern_look() && !st.dark());
+        assert_eq!(st.shown_look(), Look::Modern);
+    }
+
+    #[test]
+    fn kept_pages_are_big_screen_size() {
+        let (db, mut st) = desk(1280.0, 800.0);
+        st.settings.ui_scale = 1.3;
+        st.apply_ui_scale();
+        let off = st.density;
+        st.set_big_screen(true, true, &db);
+        st.screen = Screen::Settings;
+        st.fit_frame();
+        assert!((st.density - 1.65).abs() < 0.01, "{}", st.density);
+        st.height = 1080.0;
+        st.set_window_width(1920.0);
+        assert!((st.density - 2.2275).abs() < 0.01, "{}", st.density);
+        st.set_big_screen(false, true, &db);
+        st.height = 800.0;
+        st.set_window_width(1280.0);
+        assert!((st.density - off).abs() < 0.001, "{} vs {off}", st.density);
+    }
+
+    #[test]
+    fn kept_pages_have_no_side_panel_or_tab_bar() {
+        let (db, mut st) = desk(1920.0, 1080.0);
+        st.screen = Screen::Settings;
+        assert!(st.side_frame() > 0.0);
+        st.set_big_screen(true, true, &db);
+        st.screen = Screen::Settings;
+        st.fit_frame();
+        assert_eq!(st.side_frame(), 0.0);
+        assert_eq!(st.bar_tab(), None);
+        assert!(!st.floating_bar());
+    }
+
+    #[test]
+    fn kept_pages_leave_room_for_the_hints_strip() {
+        let (db, mut st) = desk(1280.0, 800.0);
+        st.bot_ins = 7.0;
+        st.set_big_screen(true, true, &db);
+        st.screen = Screen::Settings;
+        st.fit_frame();
+        assert_eq!(st.bot_ins, 64.0);
+        st.screen = Screen::Reader;
+        st.fit_frame();
+        assert_eq!(st.bot_ins, 7.0);
+        st.screen = Screen::Settings;
+        st.fit_frame();
+        st.set_big_screen(false, true, &db);
+        st.fit_frame();
+        assert_eq!(st.bot_ins, 7.0);
+    }
+
+    #[derive(PartialEq, Debug)]
+    struct Snap(f32, f32, f32, f32, bool, bool, f32);
+
+    fn snap(st: &AppState) -> Snap {
+        Snap(st.density, st.side_frame(), st.bot_ins, st.top_ins, st.modern_look(), st.dark(), st.width)
+    }
+
+    #[test]
+    fn the_normal_interface_is_untouched() {
+        for look in [Look::Modern, Look::Classic] {
+            for (w, h) in [(1280.0, 733.0), (1920.0, 1080.0)] {
+                for screen in [Screen::Main(MainTab::Library), Screen::Settings, Screen::MangaDetail] {
+                    let (db, mut st) = desk(w, h);
+                    st.settings.look = look;
+                    st.top_ins = 9.0;
+                    st.bot_ins = 5.0;
+                    st.screen = screen.clone();
+                    st.fit_frame();
+                    let before = snap(&st);
+                    st.set_big_screen(true, true, &db);
+                    st.fit_frame();
+                    st.set_big_screen(false, true, &db);
+                    // Turning the mode on lands on the home page; the person goes back to theirs.
+                    st.screen = screen.clone();
+                    st.fit_frame();
+                    assert_eq!(snap(&st), before, "{look:?} {w}x{h} {screen:?}");
+                }
+            }
+        }
+    }
+}
