@@ -312,7 +312,7 @@ pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
             (db, st)
         }
         ModalKind::PickLoading | ModalKind::PickList | ModalKind::PickFailed => pick_page(s, kind),
-        ModalKind::TrackSignIn | ModalKind::TrackQuestion | ModalKind::TrackSheet => tracking_sample(s, kind),
+        ModalKind::TrackSignIn | ModalKind::TrackQuestion | ModalKind::TrackSheet | ModalKind::TrackSearch => tracking_sample(s, kind),
         ModalKind::LanguageList => {
             let (db, mut st) = language_settings(s);
             st.on_language_row(crate::ui::ui_tio_lang::ROW_SHOW);
@@ -405,6 +405,17 @@ pub fn tracking_sample(s: SampleSetup, kind: ModalKind) -> (MangaDb, AppState) {
             st.detail_loading = false;
             st.open_tracking_sheet(&db);
         }
+        ModalKind::TrackSearch => {
+            let mal = holo_track::trackers::MYANIMELIST;
+            st.tracking.accounts.push(TrackerAccount { tracker: mal, name: "Holo Tester".into(), expired: false });
+            let m = db.upsert_manga(&MangaItem { source_id: 5, url: "/m".into(), title: "Sousou no Frieren".into(), in_library: true, ..Default::default() }).unwrap();
+            db.sync_chapters(m.id, &chapters(6, false), 100).unwrap();
+            st.open_manga_detail(m, &db);
+            st.detail_loading = false;
+            st.open_tracking_sheet(&db);
+            st.open_tracking_search(mal, &db);
+            st.sample_search_answer(0);
+        }
         _ => st.tracking.signing_in = Some(holo_track::trackers::ANILIST),
     }
     (db, st)
@@ -426,6 +437,32 @@ impl AppState {
 }
 
 impl AppState {
+    /// The site's answer to the open search, made up: 0 six results (long titles, one already on
+    /// the list), 1 nothing found, 2 a failure.
+    pub fn sample_search_answer(&mut self, which: u8) {
+        let Some((tracker, ticket)) = self.tracking.search.as_ref().map(|s| (s.tracker, s.ticket)) else { return };
+        let titles = ["Sousou no Frieren", "Sousou no Frieren: Anime Official Guide Book", "Frieren at the Funeral", "Sousou no Frieren Gaiden: Beyond Journey's End Special", "Frieren", "Sousou no Frieren: Short Stories"];
+        let results = match which {
+            0 => Ok(titles
+                .iter()
+                .enumerate()
+                .map(|(i, t)| holo_track::Found {
+                    remote_id: 100 + i as i64,
+                    title: (*t).into(),
+                    cover_url: format!("https://img.example/{i}.jpg"),
+                    kind_word: "Manga".into(),
+                    year: Some(2020 + i as i32),
+                    total: if i == 4 { 0 } else { 120 },
+                    url: format!("https://myanimelist.net/manga/{}", 100 + i),
+                    on_list: i == 0,
+                })
+                .collect()),
+            1 => Ok(Vec::new()),
+            _ => Err("the site did not answer".to_string()),
+        };
+        self.on_tracking_found(ticket, tracker, results);
+    }
+
     /// Puts away whatever the samples open (the page as it is behind a panel).
     pub fn close_modals_for_sample(&mut self) {
         self.close_jump_list();
@@ -443,5 +480,6 @@ impl AppState {
         self.tracking.sign_in_failed = None;
         self.tracking.question = None;
         self.tracking.sheet = None;
+        self.tracking.search = None;
     }
 }

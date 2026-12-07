@@ -595,8 +595,9 @@ impl Shared {
         let fresh = cached.is_err();
         let bytes = cached.or_else(|_| {
             let tmp = self.scratch();
-            // The add-on's pictures are plain addresses: no extension (and no Java) for them.
-            let got = if is_torrentio_source(source) {
+            // The add-on's pictures and a list site's search results are plain addresses: no extension
+            // (and no Java) for them.
+            let got = if is_torrentio_source(source) || source == manga_core::model::TRACKER_COVERS_SOURCE_ID {
                 plain_get(url)
             } else {
                 self.ext()

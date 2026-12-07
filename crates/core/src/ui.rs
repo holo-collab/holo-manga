@@ -656,6 +656,7 @@ pub const PROMPT_TRACK_PASTE: i32 = 12;
 pub const PROMPT_TRACK_PROGRESS: i32 = 13;
 pub const PROMPT_TRACK_SCORE: i32 = 14;
 pub const PROMPT_TRACK_DATE: i32 = 15;
+pub const PROMPT_TRACK_SEARCH: i32 = 16;
 
 /// A list gliding faster than this (dp a second) is only stopped by a tap.
 const STOP_NOT_TAP: f32 = 150.0;
@@ -8792,6 +8793,10 @@ impl AppState {
             self.on_tracking_pasted(text);
             return;
         }
+        if kind == PROMPT_TRACK_SEARCH {
+            self.on_tracking_search_typed(&text, db);
+            return;
+        }
         if matches!(kind, PROMPT_TRACK_PROGRESS | PROMPT_TRACK_SCORE | PROMPT_TRACK_DATE) {
             self.on_tracking_typed(kind, &text, db);
             return;
@@ -9490,7 +9495,7 @@ mod ui_tracking_settings;
 pub use ui_tracking_settings::TrackingQuestion;
 #[path = "ui_tracking_sheet.rs"]
 mod ui_tracking_sheet;
-pub use ui_tracking_sheet::{Edit, TrackingAct, TrackingLayout, TrackingPanel, TrackingRow, TrackingSheet};
+pub use ui_tracking_sheet::{Edit, TrackingAct, TrackingLayout, TrackingPanel, TrackingRow, TrackingSearch, TrackingSheet};
 #[path = "ui_torrentio.rs"]
 mod ui_torrentio;
 pub use ui_torrentio::{TORRENTIO_NOTICE_OK, TORRENTIO_NOTICE_TEXT, TORRENTIO_NOTICE_TITLE};
@@ -9770,6 +9775,9 @@ mod tracking_settings_tests;
 #[cfg(test)]
 #[path = "tracking_sheet_tests.rs"]
 mod tracking_sheet_tests;
+#[cfg(test)]
+#[path = "tracking_search_tests.rs"]
+mod tracking_search_tests;
 
 /// The speed a list glides at after a finger lifts. `vel` is the finger's speed at the lift and
 /// `prev` the glide it put its finger down on. Below Android's usual minimum fling speed (50 dp/s)

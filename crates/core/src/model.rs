@@ -521,6 +521,10 @@ pub struct MigrateSourceSummary {
 /// One tracking link of a title (the type lives in the tracker crate).
 pub use holo_track::TrackLink;
 
+/// The id covers of list-site search results travel under: a source that is not a source (just
+/// outside the Torrentio range), so they are fetched as plain pictures.
+pub const TRACKER_COVERS_SOURCE_ID: i64 = 7_340_000_100;
+
 #[derive(Clone, Debug, Default)]
 pub struct BackupStats {
     pub manga_count: usize,

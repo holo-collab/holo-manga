@@ -38,6 +38,10 @@ pub struct TrackingState {
     pub sheet: Option<crate::ui::TrackingSheet>,
     /// The number on the title's Tracking row, counted when its More list opens.
     pub more_count: usize,
+    /// The search that links the open title, while it is open.
+    pub search: Option<crate::ui::TrackingSearch>,
+    /// Counts the searches, so an answer to an old one is told from the new one's.
+    pub ticket: u64,
     /// The row whose typed answer the open question waits for.
     pub editing: Option<crate::ui::Edit>,
     /// What the open picker needs to word itself: the link, the score format, the first read.
@@ -123,7 +127,11 @@ impl AppState {
             Event::OpenAddress { address, .. } => {
                 self.cmds.push(AppCmd::OpenInBrowser { url: Secret(address.expose().to_string()) });
             }
-            // The sheet, the search and the log (later tasks) read the rest.
+            Event::Found { ticket, tracker, results } => self.on_tracking_found(ticket, tracker, results),
+            Event::Looked { manga_id, tracker, found, entry } => self.on_tracking_looked(manga_id, tracker, found, entry, db),
+            Event::LookFailed { manga_id, tracker, why } => self.on_tracking_look_failed(manga_id, tracker, why),
+            Event::Changed { .. } => self.rebuild_tracking_sheet(db),
+            // The log (a later task) reads the rest.
             _ => {}
         }
     }

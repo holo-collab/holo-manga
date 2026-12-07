@@ -9,7 +9,8 @@ use holo_track::store;
 use crate::model::TrackLink;
 use holo_track::score::{score_choice_of, score_choices, score_from_choice};
 use holo_track::store::{Field, Wish};
-use holo_track::{Job, Media, ScoreFormat};
+use crate::model::TRACKER_COVERS_SOURCE_ID;
+use holo_track::{Event, Found, Job, ListEntry, Media, ScoreFormat};
 
 /// What a row of the panel does when it is tapped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +23,12 @@ pub enum TrackingAct {
     Answer(usize),
     /// A row of the tracking sheet.
     Edit(Edit),
+    /// Types a new search (the search line).
+    NewSearch,
+    /// Asks the list site again.
+    Retry,
+    /// A result of the search, by place in the results.
+    Result(usize),
 }
 
 /// What a row of the tracking sheet changes or opens, for the tracker whose block it is in.
@@ -39,6 +46,24 @@ pub enum Edit {
     MarkHere(i32),
     /// Counts the lowest episode here as the site's first.
     Offset(i32),
+}
+
+/// The search that links the open title to a list site.
+pub struct TrackingSearch {
+    pub manga_id: i64,
+    pub tracker: i32,
+    pub query: String,
+    pub ticket: u64,
+    /// None while the answer is awaited.
+    pub results: Option<Result<Vec<Found>, String>>,
+    /// A result was picked and the site is being asked about the entry.
+    pub looking: bool,
+    /// Why the last link did not work.
+    pub failed: Option<String>,
+    pub scroll: f32,
+    pub(crate) panel: std::rc::Rc<TrackingPanel>,
+    /// (cover key, address) of each result with a picture.
+    pub(crate) covers: Vec<(String, String)>,
 }
 
 /// The open tracking sheet: its rows are built once, when it opens and when something in it
@@ -114,6 +139,10 @@ const PANEL_W_DP: f32 = 440.0;
 /// The words of the address prompt a computer opens from the Paste row.
 pub const PASTE_TITLE: &str = "Paste the address";
 pub const PASTE_ROW: &str = "Paste the address your browser ended on";
+
+fn tracker_name(id: i32) -> String {
+    holo_track::tracker(id).map_or_else(String::new, |t| t.name.to_string())
+}
 
 fn tracker_title(id: i32) -> String {
     holo_track::tracker(id).map_or_else(|| "Sign in".to_string(), |t| t.name.to_string())
@@ -224,6 +253,12 @@ impl AppState {
         }
     }
 
+    /// The search that is open on this page.
+    fn tracking_search_open(&self) -> Option<&TrackingSearch> {
+        let s = self.tracking.search.as_ref()?;
+        (self.screen == Screen::MangaDetail && self.detail_manga.as_ref().is_some_and(|m| m.id == s.manga_id) && self.tracking_on()).then_some(s)
+    }
+
     /// The sheet that is open on this page.
     fn tracking_sheet_open(&self) -> Option<&TrackingSheet> {
         let s = self.tracking.sheet.as_ref()?;
@@ -250,7 +285,8 @@ impl AppState {
 
     /// The scroll of the open panel's rows.
     pub fn tracking_scroll(&self) -> f32 {
-        self.tracking_sheet_open().map_or(0.0, |s| s.scroll).min(self.tracking_max_scroll())
+        let at = if let Some(s) = self.tracking_search_open() { s.scroll } else { self.tracking_sheet_open().map_or(0.0, |s| s.scroll) };
+        at.min(self.tracking_max_scroll())
     }
 
     /// A drag over the open panel moves its rows. True when it did.
@@ -259,7 +295,11 @@ impl AppState {
         if max <= 0.0 {
             return false;
         }
-        if let Some(s) = self.tracking.sheet.as_mut() {
+        if self.tracking_search_open().is_some() {
+            if let Some(s) = self.tracking.search.as_mut() {
+                s.scroll = (s.scroll + dy).clamp(0.0, max);
+            }
+        } else if let Some(s) = self.tracking.sheet.as_mut() {
             s.scroll = (s.scroll + dy).clamp(0.0, max);
         }
         true
@@ -276,6 +316,9 @@ impl AppState {
             let mut rows = vec![TrackingRow::sentence(sentence)];
             rows.extend(answers.iter().enumerate().map(|(i, a)| TrackingRow::button(a, TrackingAct::Answer(i))));
             return Some(std::rc::Rc::new(TrackingPanel { kind: ModalKind::TrackQuestion, title: tracker_title(id), rows }));
+        }
+        if let Some(s) = self.tracking_search_open() {
+            return Some(std::rc::Rc::clone(&s.panel));
         }
         if let Some(s) = self.tracking_sheet_open() {
             return Some(std::rc::Rc::clone(&s.panel));
@@ -343,6 +386,10 @@ impl AppState {
         if self.tracking.question.take().is_some() {
             return true;
         }
+        if self.tracking_search_open().is_some() {
+            self.tracking.search = None;
+            return true;
+        }
         if self.tracking_sheet_open().is_some() {
             self.tracking.sheet = None;
             return true;
@@ -383,6 +430,16 @@ impl AppState {
             }),
             Some(TrackingAct::Answer(a)) => self.tracking_answer(a, db),
             Some(TrackingAct::Edit(e)) => self.tracking_edit(e, i, db),
+            Some(TrackingAct::NewSearch) => {
+                let (name, q) = self.tracking.search.as_ref().map(|s| (tracker_name(s.tracker), s.query.clone())).unwrap_or_default();
+                self.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_TRACK_SEARCH, title: format!("Search {name}"), hint: "Name, or id:123".into(), initial: q });
+            }
+            Some(TrackingAct::Retry) => {
+                if let Some(q) = self.tracking.search.as_ref().map(|s| s.query.clone()) {
+                    self.tracking_search_for(q, db);
+                }
+            }
+            Some(TrackingAct::Result(k)) => self.tracking_pick_result(k),
             None => {}
         }
         true
@@ -456,7 +513,7 @@ impl AppState {
         }
         let anime = m.kind == 1;
         match e {
-            Edit::Link(_) => {}
+            Edit::Link(t) => self.open_tracking_search(t, db),
             Edit::Status(t) => self.choice_menu = Some((Choice::TrackingStatus(t), anchor)),
             Edit::Progress(t) => {
                 let Some((_, l)) = self.tracking_link_of(t, db) else { return };
@@ -639,6 +696,226 @@ impl AppState {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Opens the search for `tracker`, filled with the title's name.
+    pub(crate) fn open_tracking_search(&mut self, tracker: i32, db: &MangaDb) {
+        let Some(m) = self.detail_manga.clone() else { return };
+        if !self.tracking_on() {
+            return;
+        }
+        self.tracking.search = Some(TrackingSearch {
+            manga_id: m.id,
+            tracker,
+            query: m.title.clone(),
+            ticket: 0,
+            results: None,
+            looking: false,
+            failed: None,
+            scroll: 0.0,
+            panel: std::rc::Rc::new(TrackingPanel { kind: ModalKind::TrackSearch, title: String::new(), rows: Vec::new() }),
+            covers: Vec::new(),
+        });
+        self.tracking_search_for(m.title, db);
+    }
+
+    /// Asks the site for `query` (a new ticket, so an older answer is let go).
+    fn tracking_search_for(&mut self, query: String, _db: &MangaDb) {
+        self.tracking.ticket += 1;
+        let ticket = self.tracking.ticket;
+        let Some(s) = self.tracking.search.as_mut() else { return };
+        s.query = query.clone();
+        s.ticket = ticket;
+        s.results = None;
+        s.looking = false;
+        s.failed = None;
+        s.scroll = 0.0;
+        let (tracker, kind) = (s.tracker, self.detail_manga.as_ref().map_or(0, |m| m.kind));
+        let media = if kind == 1 { Media::Anime } else { Media::Manga };
+        self.cmds.push(AppCmd::Tracking(Job::Search { tracker, media, query, ticket }));
+        self.rebuild_tracking_search();
+    }
+
+    /// What the person typed in the search line.
+    pub(crate) fn on_tracking_search_typed(&mut self, text: &str, db: &MangaDb) {
+        let q = text.trim();
+        if !q.is_empty() && self.tracking.search.is_some() {
+            self.tracking_search_for(q.to_string(), db);
+        }
+    }
+
+    /// The site's answer to a search.
+    pub(crate) fn on_tracking_found(&mut self, ticket: u64, tracker: i32, results: Result<Vec<Found>, String>) {
+        let Some(s) = self.tracking.search.as_mut() else { return };
+        if s.ticket != ticket || s.tracker != tracker {
+            return;
+        }
+        s.results = Some(results);
+        self.rebuild_tracking_search();
+    }
+
+    /// A result was tapped: the site is asked about the entry on the person's list.
+    fn tracking_pick_result(&mut self, k: usize) {
+        let kind = self.detail_manga.as_ref().map_or(0, |m| m.kind);
+        let Some(s) = self.tracking.search.as_mut() else { return };
+        let Some(Ok(list)) = s.results.as_ref() else { return };
+        let Some(found) = list.get(k).cloned() else { return };
+        s.looking = true;
+        s.failed = None;
+        let job = Job::Look { manga_id: s.manga_id, tracker: s.tracker, media: if kind == 1 { Media::Anime } else { Media::Manga }, found };
+        self.cmds.push(AppCmd::Tracking(job));
+        self.rebuild_tracking_search();
+    }
+
+    /// The entry could not be read: the search says why and stays open.
+    pub(crate) fn on_tracking_look_failed(&mut self, manga_id: i64, tracker: i32, why: String) {
+        let Some(s) = self.tracking.search.as_mut() else { return };
+        if s.manga_id != manga_id || s.tracker != tracker {
+            return;
+        }
+        s.looking = false;
+        s.failed = Some(format!("Could not link: {why}"));
+        self.rebuild_tracking_search();
+    }
+
+    /// The site's reply about the picked entry: the link is made from it.
+    pub(crate) fn on_tracking_looked(&mut self, manga_id: i64, tracker: i32, found: Found, entry: Option<ListEntry>, db: &MangaDb) {
+        let Ok(Some(m)) = db.get_manga_by_id(manga_id) else { return };
+        let media = if m.kind == 1 { Media::Anime } else { Media::Manga };
+        let chapters = db.list_chapters(m.id).unwrap_or_default();
+        let local = chapters.iter().filter(|c| c.read && c.chapter_number > 0.0).map(|c| c.chapter_number.floor() as i32).max().unwrap_or(0);
+        let first_read = db.history_of_manga(m.id).unwrap_or_default().into_iter().map(|(_, t)| t).filter(|t| *t > 0).min().unwrap_or(0);
+        let code = |s: holo_track::Status| holo_track::status_code(tracker, s).unwrap_or(0);
+        let mut l = TrackLink {
+            tracker_id: tracker,
+            remote_id: found.remote_id,
+            title: found.title.clone(),
+            total_chapters: found.total,
+            tracking_url: found.url.clone(),
+            ..Default::default()
+        };
+        let mut wish: Option<(Field, f64)> = None;
+        let mut ahead: Option<i32> = None;
+        match entry {
+            None => {
+                l.status = code(if local > 0 { holo_track::Status::Reading } else { holo_track::Status::Planned });
+                l.last_chapter_read = local as f32;
+                wish = Some((Field::Add, local as f64));
+            }
+            Some(e) => {
+                l.library_id = e.entry_id;
+                l.last_chapter_read = e.progress as f32;
+                if e.total > 0 {
+                    l.total_chapters = e.total;
+                }
+                l.status = e.status.map_or(0, code);
+                l.score = e.score;
+                l.start_date = e.start_ms;
+                l.finish_date = e.finish_ms;
+                l.private = e.private;
+                if e.progress < local {
+                    wish = Some((Field::Progress, local as f64));
+                } else if e.progress > local {
+                    ahead = Some(e.progress);
+                }
+            }
+        }
+        let _ = store::save_link(db.conn(), m.id, &l);
+        if let Some((field, value)) = wish {
+            let w = Wish { manga_id: m.id, tracker, media, field, value, by_hand: false, title: m.title.clone(), not_before_ms: 0, first_read_ms: first_read, tz_offset_ms: self.tz_offset_ms };
+            self.tracking_wish(w, db);
+        }
+        if self.tracking.search.as_ref().is_some_and(|s| s.manga_id == m.id && s.tracker == tracker) {
+            self.tracking.search = None;
+        }
+        if let Some(s) = self.tracking.sheet.as_mut().filter(|s| s.manga_id == m.id) {
+            s.list_ahead.retain(|(t, _)| *t != tracker);
+            if let Some(p) = ahead {
+                s.list_ahead.push((tracker, p));
+            }
+        }
+        self.tracking.more_count = self.tracking_link_count(db);
+        self.rebuild_tracking_sheet(db);
+    }
+
+    /// The covers the open search wants, as (key, address): asked for through the cover path
+    /// (drawn once they are in). Nothing while no tracker is signed in.
+    pub fn tracking_cover_wants(&self) -> Vec<(String, String)> {
+        if !self.tracking_on() {
+            return Vec::new();
+        }
+        self.tracking_search_open().map(|s| s.covers.clone()).unwrap_or_default()
+    }
+
+    /// How many covers the open search wants (nothing is built to ask).
+    pub fn tracking_cover_count(&self) -> usize {
+        if self.tracking_on() { self.tracking_search_open().map_or(0, |s| s.covers.len()) } else { 0 }
+    }
+
+    /// Cover `i` of the open search: (key, address).
+    pub fn tracking_cover_at(&self, i: usize) -> Option<(&str, &str)> {
+        self.tracking_search_open()?.covers.get(i).map(|(k, u)| (k.as_str(), u.as_str()))
+    }
+
+    /// Builds the open search's rows again after its state changed.
+    fn rebuild_tracking_search(&mut self) {
+        let Some(s) = self.tracking.search.as_ref() else { return };
+        let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
+        let name = tracker_name(s.tracker);
+        let mut rows = vec![TrackingRow { name: s.query.clone(), act: Some(TrackingAct::NewSearch), tracker: s.tracker, ..Default::default() }];
+        let mut covers = Vec::new();
+        if let Some(f) = s.failed.as_ref() {
+            let mut r = TrackingRow::sentence(f.clone());
+            r.error = true;
+            rows.push(r);
+        }
+        if s.looking {
+            let mut r = TrackingRow::sentence("Linking\u{2026}");
+            r.waiting = true;
+            rows.push(r);
+        } else {
+            match s.results.as_ref() {
+                None => {
+                    let mut r = TrackingRow::sentence("Searching\u{2026}");
+                    r.waiting = true;
+                    rows.push(r);
+                }
+                Some(Err(why)) => {
+                    let mut r = TrackingRow::sentence(format!("Could not search: {why}"));
+                    r.error = true;
+                    rows.push(r);
+                    rows.push(TrackingRow::button("Try again", TrackingAct::Retry));
+                }
+                Some(Ok(list)) if list.is_empty() => rows.push(TrackingRow::sentence("Nothing found")),
+                Some(Ok(list)) => {
+                    for (k, f) in list.iter().enumerate() {
+                        let mut parts: Vec<String> = Vec::new();
+                        if !f.kind_word.is_empty() {
+                            parts.push(f.kind_word.clone());
+                        }
+                        if let Some(y) = f.year {
+                            parts.push(y.to_string());
+                        }
+                        if f.total > 0 {
+                            parts.push(format!("{} {}", f.total, if anime { "episodes" } else { "chapters" }));
+                        }
+                        if f.on_list {
+                            parts.push("On your list".into());
+                        }
+                        let key = format!("trk:{}:{}", s.tracker, f.remote_id);
+                        if !f.cover_url.is_empty() {
+                            covers.push((key.clone(), f.cover_url.clone()));
+                        }
+                        rows.push(TrackingRow { name: f.title.clone(), sub: parts.join(" \u{b7} "), cover: Some(key), act: Some(TrackingAct::Result(k)), tracker: s.tracker, ..Default::default() });
+                    }
+                }
+            }
+        }
+        let panel = std::rc::Rc::new(TrackingPanel { kind: ModalKind::TrackSearch, title: format!("Find on {name}"), rows });
+        if let Some(s) = self.tracking.search.as_mut() {
+            s.panel = panel;
+            s.covers = covers;
         }
     }
 

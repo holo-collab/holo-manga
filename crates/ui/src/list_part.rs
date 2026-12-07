@@ -14,6 +14,10 @@ use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};
 use manga_platform::render::Renderer;
 
+/// A row's cover: its side and the gap before the words.
+const COVER_DP: f32 = 44.0;
+const COVER_GAP_DP: f32 = 12.0;
+
 /// What one row says.
 pub(crate) struct ListLine<'a> {
     pub name: &'a str,
@@ -34,6 +38,9 @@ pub(crate) struct ListLine<'a> {
     pub big: bool,
     /// Room kept free at the row's right end (px), for an indicator standing there.
     pub reserve: f32,
+    /// A small cover at the row's start (the key it is kept under): a placeholder until the
+    /// picture is in. The words start after it.
+    pub cover: Option<&'a str>,
 }
 
 /// What the list draws, and where it is scrolled to.
@@ -128,17 +135,44 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         if item.downloaded {
             glass::draw_downloaded_mark(batch, pal, d, g.mark.x + g.mark.w * 0.5, g.mark.y + g.mark.h * 0.5);
         }
+        // A cover at the start of the row: the words begin after it.
+        let (mut text_x, mut text_w) = (g.text_x, g.text_w);
+        if let Some(key) = item.cover {
+            let side = COVER_DP * d;
+            let c = Rect::new(g.text_x, row.y + (row.h - side) * 0.5, side, side);
+            let rad = if pal.round { gp::INNER_R_DP * d } else { 0.0 };
+            batch.rect(c, Rgba::hex(pal.placeholder), rad);
+            if let Some(uv) = r.icon_uv(key) {
+                batch.image(c, uv, rad, 1.0);
+            } else {
+                crate::parts::draw_book_mark(batch, pal, c);
+            }
+            let shift = side + COVER_GAP_DP * d;
+            text_x += shift;
+            text_w = (text_w - shift).max(8.0);
+        }
         let name_ink = if item.current { Rgba::hex(pal.accent) } else if item.read { soft } else { ink };
         let (first, second) = if item.lang.is_empty() {
             (item.name.to_string(), item.sub.to_string())
         } else {
             let rr = std::cell::RefCell::new(&mut *r);
-            gp_place(&item, |s| rr.borrow_mut().measure(s, tem, 1.0e6, tw) <= g.text_w)
+            gp_place(&item, |s| rr.borrow_mut().measure(s, tem, 1.0e6, tw) <= text_w)
+        };
+        // A result's grey line that is too long for the row loses its first parts (the kind of
+        // work, then the year) rather than have its last words cut: those are the state and the length.
+        let second = if item.cover.is_some() && second.contains(" \u{b7} ") {
+            let mut parts: Vec<&str> = second.split(" \u{b7} ").collect();
+            while parts.len() > 1 && r.measure(&parts.join(" \u{b7} "), dem, 1.0e6, dw) > text_w {
+                parts.remove(0);
+            }
+            parts.join(" \u{b7} ")
+        } else {
+            second
         };
         let name_y = if second.is_empty() { label_baseline(row.y, row.h, tem) } else { row.y + t_off * d };
-        r.text(gl, batch, &first, g.text_x, name_y, tem, g.text_w, name_ink, tw);
+        r.text(gl, batch, &first, text_x, name_y, tem, text_w, name_ink, tw);
         if !second.is_empty() {
-            r.text(gl, batch, &second, g.text_x, row.y + d_off * d, dem, g.text_w, soft, dw);
+            r.text(gl, batch, &second, text_x, row.y + d_off * d, dem, text_w, soft, dw);
         }
         batch.clip_y(from, top, foot);
     }

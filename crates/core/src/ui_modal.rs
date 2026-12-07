@@ -50,10 +50,12 @@ pub enum ModalKind {
     TrackQuestion,
     /// A title's tracking sheet: each signed-in list site's block of status, progress, score.
     TrackSheet,
+    /// Searching a list site to link a title.
+    TrackSearch,
 }
 
 impl ModalKind {
-    pub const ALL: [ModalKind; 22] = [
+    pub const ALL: [ModalKind; 23] = [
         ModalKind::History,
         ModalKind::AddonQuestion,
         ModalKind::AddonSource,
@@ -76,6 +78,7 @@ impl ModalKind {
         ModalKind::TrackSignIn,
         ModalKind::TrackQuestion,
         ModalKind::TrackSheet,
+        ModalKind::TrackSearch,
     ];
 }
 

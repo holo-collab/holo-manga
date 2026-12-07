@@ -27,9 +27,12 @@ pub(crate) enum Scene {
     ScoreList,
     DateChoices,
     RemoveAlert,
+    SearchResults,
+    SearchNone,
+    SearchFailed,
 }
 
-pub(crate) const SCENES: [(Scene, &str); 11] = [
+pub(crate) const SCENES: [(Scene, &str); 14] = [
     (Scene::TitleOut, "title-signed-out"),
     (Scene::TitleIn, "title-signed-in"),
     (Scene::SheetManga, "sheet-manga"),
@@ -41,6 +44,9 @@ pub(crate) const SCENES: [(Scene, &str); 11] = [
     (Scene::ScoreList, "score-list"),
     (Scene::DateChoices, "date-choices"),
     (Scene::RemoveAlert, "remove-alert"),
+    (Scene::SearchResults, "search-results"),
+    (Scene::SearchNone, "search-none"),
+    (Scene::SearchFailed, "search-failed"),
 ];
 
 /// (name, width px, height px, density, computer)
@@ -173,6 +179,15 @@ fn state(look: Look, dark: bool, size: (&str, f32, f32, f32, bool), scene: Scene
             open_sheet(&mut st, &db);
             tap_named(&mut st, &db, "Started");
         }
+        Scene::SearchResults | Scene::SearchNone | Scene::SearchFailed => {
+            open_sheet(&mut st, &db);
+            tap_named(&mut st, &db, "Link");
+            st.sample_search_answer(match scene {
+                Scene::SearchResults => 0,
+                Scene::SearchNone => 1,
+                _ => 2,
+            });
+        }
         Scene::RemoveAlert => {
             open_sheet(&mut st, &db);
             let dots = st.tracking_dots_rect(0).unwrap();
@@ -254,5 +269,45 @@ fn a_settled_sheet_asks_for_no_frames_and_keeps_its_rows() {
         }
         assert!(std::rc::Rc::ptr_eq(&before, &st.tracking_panel().unwrap()), "{look:?}: the rows are the same ones");
         assert!(!st.needs_scroll_frame(), "{look:?}: at rest");
+    }
+}
+
+/// Search results carry their covers: each cover sits inside its row and the words stand to its
+/// right; each cover is asked for once, through the cover path, and nothing is asked at rest.
+#[test]
+fn search_rows_with_covers_keep_the_list_rules() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for look in [Look::Modern, Look::Classic] {
+        for size in [SIZES[0], SIZES[2]] {
+            let (db, mut st) = title_state(look, true, size, false, true);
+            open_sheet(&mut st, &db);
+            tap_named(&mut st, &db, "Link");
+            st.sample_search_answer(0);
+            let (_, _, inst) = shot(&gl, &mut r, &mut pages, &mut st);
+            let d = st.density;
+            let l = st.tracking_sheet_layout().unwrap().1;
+            let side = 44.0 * d;
+            let squares: Vec<(usize, &Instance)> = inst.iter().enumerate().filter(|(_, i)| i.color[3] > 0.0 && (i.rect[2] - side).abs() < 0.6 && (i.rect[3] - side).abs() < 0.6 && i.rect[1] + i.rect[3] * 0.5 > l.list.y).collect();
+            assert!(squares.len() >= 3, "{look:?} {}: covers are drawn ({})", size.0, squares.len());
+            for (at, c) in &squares {
+                let (x, y, w, h) = (c.rect[0], c.rect[1], c.rect[2], c.rect[3]);
+                assert!(x >= l.panel.x && x + w <= l.panel.x + l.panel.w && y >= l.list.y - 0.5 && y + h <= l.list.y + l.list.h + 0.5, "{look:?} {}: cover inside the list", size.0);
+                let row_top = y - (l.row_h - h) * 0.5;
+                for g in inst.iter().skip(*at).filter(|i| i.params[3] == KIND_GLYPH && i.color[3] > 0.0 && i.rect[1] >= row_top && i.rect[1] + i.rect[3] <= row_top + l.row_h) {
+                    assert!(g.rect[0] < l.panel.x || g.rect[0] >= x + w - 0.5, "{look:?} {}: words stand right of the cover", size.0);
+                }
+            }
+            let asks: Vec<String> = st.take_cmds().into_iter().filter_map(|c| if let manga_core::ui::AppCmd::FetchCoverImage { source_id, cover_key, .. } = c { assert_eq!(source_id, manga_core::model::TRACKER_COVERS_SOURCE_ID); Some(cover_key) } else { None }).collect();
+            let mut once = asks.clone();
+            once.sort();
+            once.dedup();
+            assert_eq!(asks.len(), once.len(), "{look:?} {}: each cover asked for once", size.0);
+            assert_eq!(asks.len(), 6, "{look:?} {}", size.0);
+            let _ = shot(&gl, &mut r, &mut pages, &mut st);
+            assert!(!st.take_cmds().iter().any(|c| matches!(c, manga_core::ui::AppCmd::FetchCoverImage { .. })), "nothing is asked again");
+        }
     }
 }

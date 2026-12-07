@@ -37,7 +37,7 @@ pub(crate) fn draw_tracking_panel(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let line = |i: usize| {
         let c = &p.rows[i];
         let resv = if c.waiting { reserve } else if c.dots { dots_reserve } else { 0.0 };
-        ListLine { name: &c.name, sub: &c.sub, current: false, read: false, downloaded: false, heading: c.sentence || c.heading, wrap: c.sentence, lang: "", error: c.error, big: c.sentence, reserve: resv }
+        ListLine { name: &c.name, sub: &c.sub, current: false, read: false, downloaded: false, heading: c.sentence || c.heading, wrap: c.sentence, lang: "", error: c.error, big: c.sentence, reserve: resv, cover: c.cover.as_deref() }
     };
     let spec = ListSpec {
         title: &p.title,
@@ -61,6 +61,18 @@ pub(crate) fn draw_tracking_panel(gl: &manga_platform::Gl, r: &mut Renderer, bat
         }
     }
     st.spinner_drawn |= waiting;
+    // The covers of the search's results come through the cover path, once each.
+    let mut asks: Vec<(String, String)> = Vec::new();
+    for i in 0..st.tracking_cover_count() {
+        if let Some((k, u)) = st.tracking_cover_at(i) {
+            if r.icon_uv(k).is_none() {
+                asks.push((k.to_string(), u.to_string()));
+            }
+        }
+    }
+    for (k, u) in asks {
+        st.request_cover_if_needed(manga_core::model::TRACKER_COVERS_SOURCE_ID, &k, &u);
+    }
     // The three dots at the end of a block's heading: no outline, a 44 dp touch area.
     let from = batch.len();
     for (i, row) in p.rows.iter().enumerate() {
