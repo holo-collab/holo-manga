@@ -87,7 +87,7 @@ impl Prompt {
     /// Classic, which keep their own). A line of message is made room for while there is an
     /// error to show.
     fn modern_box(&self, st: &AppState) -> Option<manga_core::ui::glass_parts::TextDialog> {
-        (self.inline.is_none() && st.modern()).then(|| manga_core::ui::glass_parts::text_dialog(st.window_w(), st.height, !self.error.is_empty(), st.density))
+        (self.inline.is_none() && st.modern()).then(|| manga_core::ui::glass_parts::text_dialog(st.window_w(), Self::room_h(st), !self.error.is_empty(), st.density))
     }
 
     /// The text around the caret, with the word being composed between: (before, word, after).
@@ -309,11 +309,36 @@ impl Prompt {
         Some((ok, cancel))
     }
 
+    /// The height the dialog is centred in: the window above the on-screen keyboard (all of it
+    /// when there is none).
+    fn room_h(st: &AppState) -> f32 {
+        (st.height - st.keyboard_h).max(1.0)
+    }
+
+    /// Big-screen mode's keyboard is open for this dialog: the keyboard's own page shows the
+    /// question and the box, and only the typed line is laid over that box.
+    fn on_keyboard_page(&self, st: &AppState) -> bool {
+        self.inline.is_none() && st.big_on() && st.big.keyboard.is_some()
+    }
+
+    /// What the controller can light in the dialog: the text line, Cancel and OK, in that order.
+    pub fn targets(&self, st: &AppState) -> Vec<Rect> {
+        let Some((ok, cancel)) = self.buttons(st) else { return Vec::new() };
+        let field = match self.modern_box(st) {
+            Some(t) => t.field,
+            None => {
+                let f = self.field_rect(st);
+                Rect::new(f.x, f.y, f.w, f.h + 2.0 * st.density)
+            }
+        };
+        vec![field, cancel, ok]
+    }
+
     fn dialog_box(st: &AppState) -> Rect {
         let d = st.density;
         let w = (480.0 * d).min(st.window_w() - 32.0 * d);
         let h = 184.0 * d;
-        Rect::new((st.window_w() - w) / 2.0, (st.height - h) / 2.0, w, h)
+        Rect::new((st.window_w() - w) / 2.0, (Self::room_h(st) - h) / 2.0, w, h)
     }
 
     /// Where the text line is drawn: the search bar, or the line inside the dialog. The
@@ -321,6 +346,11 @@ impl Prompt {
     pub fn field_rect(&self, st: &AppState) -> Rect {
         if let Some(r) = self.inline_rect(st.window_w(), st.frame_shift()) {
             return r;
+        }
+        if self.on_keyboard_page(st) {
+            let f = manga_core::ui::big_parts::keyboard_geom(st.window_w(), st.height).field;
+            let inset = manga_core::ui::big_parts::grid_geom(st.window_w(), st.height).gap_x;
+            return Rect::new(f.x + inset, f.y, f.w - 2.0 * inset, f.h);
         }
         if let Some(t) = self.modern_box(st) {
             // The typing sits inside the rounded field, a little in from its ends.
@@ -342,6 +372,21 @@ impl Prompt {
     fn draw_shapes(&self, gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
         let d = st.density;
         batch.clear();
+        if self.on_keyboard_page(st) {
+            // The keyboard's page is already drawn (black, the question, the box): only the
+            // typed line goes on it, in the big field size.
+            let field = self.field_rect(st);
+            let em = manga_core::ui::big_parts::BsText::Field.px(st.bs_scale());
+            let ink = Ink { text: manga_core::ui::big_parts::TEXT, hint: manga_core::ui::big_parts::GREY, caret: manga_core::ui::big_parts::ACCENT, select: Rgba::hex(manga_core::ui::big_parts::ACCENT).with_alpha(0.35) };
+            self.field(gl, r, batch, field, em, st.bs_scale(), ink);
+            if !self.error.is_empty() {
+                let g = manga_core::ui::big_parts::keyboard_geom(st.window_w(), st.height).field;
+                let px = manga_core::ui::big_parts::BsText::Hint.px(st.bs_scale());
+                r.text(gl, batch, &self.error, g.x, g.y + g.h + px * 1.4, px, g.w, Rgba::hex(0xFF6B6B), Weight::Regular);
+            }
+            r.draw_layer(gl, batch, (st.window_w() as i32, st.height as i32), false);
+            return;
+        }
         match self.inline_rect(st.window_w(), st.frame_shift()) {
             Some(rect) => self.field(gl, r, batch, rect, 16.0 * d, d, self.ink(st)),
             None if st.modern() => {

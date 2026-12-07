@@ -62,6 +62,12 @@ fn strings(v: &Value) -> Vec<String> {
     v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
 }
 
+/// The height the panel is centred in: the window, or in big-screen mode the part above the
+/// hints strip (the strip is never covered).
+pub fn room_h(st: &AppState) -> f32 {
+    if st.big_on() { manga_core::ui::big_parts::hints_geom(st.window_w(), st.height).strip.y } else { st.height }
+}
+
 impl SettingsPanel {
     pub fn new(source: i64, title: String, json: &str, error: String) -> SettingsPanel {
         let rows = serde_json::from_str::<Value>(json)
@@ -181,6 +187,39 @@ impl SettingsPanel {
         self.scroll = (self.scroll + dy).clamp(0.0, (content - room).max(0.0));
     }
 
+    /// Which of the shown lines the controller can light: the ones a click does something to
+    /// (headings, plain information and locked entries are skipped). While a choice list is
+    /// open, every choice.
+    pub fn target_lines(&self) -> Vec<usize> {
+        (0..self.shown().len())
+            .filter(|&i| self.choosing.is_some() || self.rows.get(i).is_some_and(|r| r.enabled && !r.key.is_empty() && matches!(r.kind.as_str(), "switch" | "list" | "multi" | "text")))
+            .collect()
+    }
+
+    /// Where line `i` is on screen (its whole width, its own height), scrolled as now.
+    fn line_rect(&self, i: usize, w: f32, h: f32, d: f32) -> Rect {
+        let f = self.frame(w, h, d);
+        let before: f32 = (0..i).map(|k| self.line_h(k, d)).sum();
+        Rect::new(f.x, f.y + TOP_H * d - self.scroll + before, f.w, self.line_h(i, d))
+    }
+
+    /// The controller's targets: one rectangle per `target_lines` entry.
+    pub fn targets(&self, w: f32, h: f32, d: f32) -> Vec<Rect> {
+        self.target_lines().into_iter().map(|i| self.line_rect(i, w, h, d)).collect()
+    }
+
+    /// Scrolls so the line at `target` (an index into `target_lines`) shows whole.
+    pub fn reveal(&mut self, target: usize, w: f32, h: f32, d: f32) {
+        let Some(&line) = self.target_lines().get(target) else { return };
+        let (f, r) = (self.frame(w, h, d), self.line_rect(line, w, h, d));
+        let (top, bottom) = (f.y + TOP_H * d, f.y + f.h - 8.0 * d);
+        if r.y < top {
+            self.scroll_by(r.y - top, w, h, d);
+        } else if r.y + r.h > bottom {
+            self.scroll_by(r.y + r.h - bottom, w, h, d);
+        }
+    }
+
     pub fn hit(&self, x: f32, y: f32, w: f32, h: f32, d: f32) -> Hit {
         let f = self.frame(w, h, d);
         if !f.contains(x, y) {
@@ -204,7 +243,7 @@ impl SettingsPanel {
         let d = st.density;
         batch.clear();
         batch.rect(Rect::new(0.0, 0.0, st.window_w(), st.height), Rgba::hex(0x000000).with_alpha(0.6), 0.0);
-        let f = self.frame(st.window_w(), st.height, d);
+        let f = self.frame(st.window_w(), room_h(st), d);
         batch.rect(f, Rgba::hex(0x141414), 0.0);
         batch.outline(f, Rgba::hex(0x262626), 0.0, 1.0 * d);
         let pad = 20.0 * d;

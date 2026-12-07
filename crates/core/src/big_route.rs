@@ -47,6 +47,11 @@ impl AppState {
         if !self.big_on() {
             return false;
         }
+        // The host's own dialog or panel is open: it takes every button.
+        if self.big.host_owns {
+            self.big.host_presses.push(b);
+            return true;
+        }
         // A layer is modal: it takes every button.
         if let Some(l) = self.big_layer() {
             match l {
