@@ -181,6 +181,59 @@ pub(crate) fn focus_frame_inside(batch: &mut Batch, st: &AppState, rect: Rect) {
     batch.outline(base, col(ACCENT), 0.0, f);
 }
 
+thread_local! {
+    /// The filled blue buttons drawn lit in this frame, so the frame round the highlight can
+    /// tell a lit filled button (a black gap, then the frame) from a lit row or cover.
+    static LIT_FILLED: std::cell::RefCell<Vec<Rect>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn forget_lit_filled() {
+    LIT_FILLED.with(|l| l.borrow_mut().clear());
+}
+
+/// True when the highlighted `rect` is a filled blue control: on a big page one of the lit
+/// buttons drawn above; on a kept page (drawn by the normal interface) any fill of the
+/// accent colour that covers the box.
+fn lit_filled(batch: &Batch, rect: Rect, inside: bool) -> bool {
+    let base = snap(rect);
+    let close = |a: Rect| (a.x - base.x).abs() <= 4.0 && (a.y - base.y).abs() <= 4.0 && (a.w - base.w).abs() <= 8.0 && (a.h - base.h).abs() <= 8.0;
+    if !inside {
+        return LIT_FILLED.with(|l| l.borrow().iter().any(|r| close(snap(*r))));
+    }
+    let c = col(ACCENT).0;
+    batch.instances().iter().any(|i| {
+        i.params[3] == manga_draw::batch::KIND_SHAPE
+            && i.params[1] == 0.0
+            && i.color[3] > 0.99
+            && (0..3).all(|k| (i.color[k] - c[k]).abs() < 0.04)
+            && close(Rect::new(i.rect[0], i.rect[1], i.rect[2], i.rect[3]))
+    })
+}
+
+/// The frame round the highlight, drawn by every big page: a lit filled blue control gets a
+/// black gap ring and then the frame (so the fill does not swallow it); anything else gets
+/// the plain frame. `inside` draws it inside the box (kept pages).
+pub(crate) fn focus_frame_for(batch: &mut Batch, st: &AppState, rect: Rect, inside: bool) {
+    if !lit_filled(batch, rect, inside) {
+        return if inside { focus_frame_inside(batch, st, rect) } else { focus_frame(batch, st, rect) };
+    }
+    let f = grid_geom(st.window_w(), st.height).frame;
+    let g = filled_gap(st.height);
+    let base = snap(rect);
+    if inside {
+        log_part("focus_frame", base);
+        let ring = Rect::new(base.x + f, base.y + f, base.w - 2.0 * f, base.h - 2.0 * f);
+        batch.outline(ring, col(BG), 0.0, g);
+        batch.outline(base, col(ACCENT), 0.0, f);
+    } else {
+        let gap = Rect::new(base.x - g, base.y - g, base.w + 2.0 * g, base.h + 2.0 * g);
+        let outer = Rect::new(gap.x - f, gap.y - f, gap.w + 2.0 * f, gap.h + 2.0 * f);
+        log_part("focus_frame", outer);
+        batch.outline(gap, col(BG), 0.0, g);
+        batch.outline(outer, col(ACCENT), 0.0, f);
+    }
+}
+
 /// Plain black at 60% over `rect`: what the side menu and the option lists dim behind them.
 pub(crate) fn dim(batch: &mut Batch, _st: &AppState, rect: Rect) {
     log_part("dim", rect);
@@ -503,6 +556,9 @@ fn big_button_with(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, 
     let s = st.bs_scale();
     log_part("big_button", rect);
     let rect = snap(rect);
+    if focused {
+        LIT_FILLED.with(|l| l.borrow_mut().push(rect));
+    }
     batch.rect(rect, col(if focused { ACCENT } else { BG }), 0.0);
     batch.outline(rect, col(if focused { ACCENT } else { BUTTON_LINE }), 0.0, 2.0 * s);
     let px = BsText::Primary.px(s);

@@ -40,17 +40,15 @@ fn draw_focus(batch: &mut Batch, st: &mut AppState) {
     }
     let _ = st.big_focus_target();
     if let Some(rect) = st.big_focus_rect() {
-        if st.big_frame_inside() {
-            parts::focus_frame_inside(batch, st, rect);
-        } else {
-            parts::focus_frame(batch, st, rect);
-        }
+        let inside = st.big_frame_inside();
+        parts::focus_frame_for(batch, st, rect, inside);
     }
 }
 
 pub(crate) fn draw_big(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, screen: (i32, i32)) {
     let Some(page) = st.big_page() else { return };
     batch.rect(Rect::new(0.0, 0.0, st.window_w(), st.height), Rgba::hex(BG), 0.0);
+    parts::forget_lit_filled();
     match page {
         BigPage::Grid => crate::big_grid_draw::draw(gl, r, batch, st),
         BigPage::Updates => crate::big_updates_draw::draw(gl, r, batch, st),

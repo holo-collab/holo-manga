@@ -190,7 +190,10 @@ fn rule_failures(f: &Frame, w: f32, h: f32, o: &Opts) -> Vec<String> {
         (None, many) => bad.push(format!("{} frames with nothing highlighted", many.len())),
         (Some(_), []) => bad.push("something is highlighted but no frame is drawn".into()),
         (Some(r), [one]) => {
-            let want = Rect::new(r.x - 6.0 * s, r.y - 6.0 * s, r.w + 12.0 * s, r.h + 12.0 * s);
+            // A lit filled button keeps a black gap (5) between its fill and the frame.
+            let gap = if parts_named(f, "big_button").into_iter().any(|b| rect_near(b, r)) { 5.0 * s } else { 0.0 };
+            let out = 6.0 * s + gap;
+            let want = Rect::new(r.x - out, r.y - out, r.w + 2.0 * out, r.h + 2.0 * out);
             let got = Rect::new(one.rect[0], one.rect[1], one.rect[2], one.rect[3]);
             // The part lays itself on whole pixels, so each edge may be half a pixel off.
             let close = |a: f32, b: f32| (a - b).abs() <= 1.0;
@@ -949,5 +952,105 @@ fn the_continue_button_has_a_play_triangle_before_its_words() {
         let first_word = f.instances.iter().filter(|i| i.params[3] == KIND_GLYPH && inside(Rect::new(i.rect[0], i.rect[1], i.rect[2], i.rect[3]), g.primary, 0.0)).map(|i| i.rect[0]).fold(f32::MAX, f32::min);
         let tri_right = slices.iter().map(|i| i.rect[0] + i.rect[2]).fold(f32::MIN, f32::max);
         assert!(tri_right <= first_word, "{kind:?}: the triangle ends at {tri_right}, the words start at {first_word}");
+    }
+}
+
+fn pixel(px: &[u8], w: usize, x: f32, y: f32) -> [u8; 3] {
+    let i = (y.round() as usize * w + x.round() as usize) * 4;
+    [px[i], px[i + 1], px[i + 2]]
+}
+
+fn is_px(c: [u8; 3], rgb: u32) -> bool {
+    let want = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
+    (0..3).all(|k| (c[k] as i32 - want[k] as i32).abs() <= 8)
+}
+
+/// Draws the state at rest and returns the last frame's pixels with what the parts logged.
+fn rest_pixels(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> (Vec<u8>, Frame) {
+    let mut batch = Batch::new();
+    let size = (st.window_w() as u32, st.height as u32);
+    let mut px = Vec::new();
+    for _ in 0..30 {
+        st.advance_motion_ms(100.0);
+        BIG_LOG.with(|l| l.borrow_mut().clear());
+        draw_app(gl, r, pages, &mut batch, st);
+        px = gl.capture(size);
+    }
+    (px, Frame { instances: batch.instances().to_vec(), log: BIG_LOG.with(|l| l.borrow().clone()) })
+}
+
+/// A lit filled blue control has the mock's look: the fill, a black gap ring, then the blue frame,
+/// on all four sides.
+#[test]
+fn a_lit_filled_button_has_a_black_gap_ring_and_then_the_blue_frame() {
+    let Some((gl, mut r, mut pages)) = renderer() else { return eprintln!("no graphics card: skipped") };
+    let mut seen = Vec::new();
+    for kind in BigKind::ALL {
+        for (w, h) in [(1280.0f32, 800.0f32), (1920.0, 1080.0)] {
+            let Some((_db, mut st)) = big_sample(kind, big_setup(w, h)) else { continue };
+            let (px, f) = rest_pixels(&gl, &mut r, &mut pages, &mut st);
+            let Some(focus) = st.big_focus_rect() else { continue };
+            let lit_button = parts_named(&f, "big_button").into_iter().any(|b| rect_near(b, focus));
+            if !lit_button {
+                continue;
+            }
+            seen.push(kind);
+            let s = h / 800.0;
+            let (gap, fr) = (5.0 * s, 6.0 * s);
+            let (x0, y0, x1, y1) = (focus.x.round(), focus.y.round(), (focus.x + focus.w).round(), (focus.y + focus.h).round());
+            let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            let wi = w as usize;
+            // Each side: a point in the gap (black) and a point in the frame (blue).
+            for (side, g, b) in [
+                ("left", (x0 - gap / 2.0, cy), (x0 - gap - fr / 2.0, cy)),
+                ("right", (x1 + gap / 2.0, cy), (x1 + gap + fr / 2.0, cy)),
+                ("top", (cx, y0 - gap / 2.0), (cx, y0 - gap - fr / 2.0)),
+                ("bottom", (cx, y1 + gap / 2.0), (cx, y1 + gap + fr / 2.0)),
+            ] {
+                assert!(is_px(pixel(&px, wi, g.0, g.1), BG), "{kind:?} {w}x{h}: the gap on the {side} is not black: {:?}", pixel(&px, wi, g.0, g.1));
+                assert!(is_px(pixel(&px, wi, b.0, b.1), ACCENT), "{kind:?} {w}x{h}: the frame on the {side} is not blue: {:?}", pixel(&px, wi, b.0, b.1));
+            }
+            // The fill itself is still blue inside the box.
+            assert!(is_px(pixel(&px, wi, x0 + 4.0 * s, y0 + 4.0 * s), ACCENT), "{kind:?} {w}x{h}: the button is not filled");
+        }
+    }
+    assert!(seen.len() >= 4, "only {seen:?} had a lit filled button to measure");
+}
+
+/// On a kept page the same ring sits inside the control's box: frame at the edge, black gap, fill.
+#[test]
+fn a_lit_download_button_on_the_addons_page_has_the_ring_inside_its_box() {
+    use manga_core::ui::big_kept_samples::{kept_sample, kept_setup, KeptPage};
+    let Some((gl, mut r, mut pages)) = renderer() else { return eprintln!("no graphics card: skipped") };
+    for (w, h) in [(1280.0f32, 800.0f32), (1920.0, 1080.0)] {
+        let (db, mut st) = kept_sample(KeptPage::Addons, kept_setup(w, h));
+        st.fit_frame();
+        let s = h / 800.0;
+        let (gap, fr) = (5.0 * s, 6.0 * s);
+        let wi = w as usize;
+        // The first button (Download, filled blue) is lit: frame at the edge, black gap, then the fill.
+        let (px, _f) = rest_pixels(&gl, &mut r, &mut pages, &mut st);
+        save_rgba(&format!("addons_lit_0_{w}x{h}"), &px);
+        let first = st.big_focus_rect().expect("a highlight on the Add-ons page");
+        let (x0, y0, x1, y1) = (first.x.round(), first.y.round(), (first.x + first.w).round(), (first.y + first.h).round());
+        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        for (side, b, g) in [
+            ("left", (x0 + fr / 2.0, cy), (x0 + fr + gap / 2.0, cy)),
+            ("right", (x1 - fr / 2.0, cy), (x1 - fr - gap / 2.0, cy)),
+            ("top", (cx, y0 + fr / 2.0), (cx, y0 + fr + gap / 2.0)),
+            ("bottom", (cx, y1 - fr / 2.0), (cx, y1 - fr - gap / 2.0)),
+        ] {
+            assert!(is_px(pixel(&px, wi, b.0, b.1), ACCENT), "{w}x{h}: the frame on the {side} is not blue");
+            assert!(is_px(pixel(&px, wi, g.0, g.1), BG), "{w}x{h}: the gap on the {side} is not black: {:?}", pixel(&px, wi, g.0, g.1));
+        }
+        // The highlight moves on (to the Delete button, which is not filled): the Download button
+        // is plain again, with no ring, and the new one has the plain frame.
+        st.big_press(PadButton::Pad(manga_core::ui::Dir::Down), 0, &db);
+        let (px, _f) = rest_pixels(&gl, &mut r, &mut pages, &mut st);
+        save_rgba(&format!("addons_lit_1_{w}x{h}"), &px);
+        let second = st.big_focus_rect().unwrap();
+        assert_ne!(first, second, "the highlight moved");
+        assert!(is_px(pixel(&px, wi, x0 + fr + gap / 2.0, cy), ACCENT), "{w}x{h}: the unlit Download button still has a ring");
+        assert!(is_px(pixel(&px, wi, second.x + fr / 2.0, second.y + second.h / 2.0), ACCENT), "{w}x{h}: the lit button has no frame");
     }
 }

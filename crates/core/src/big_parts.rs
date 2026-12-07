@@ -273,6 +273,12 @@ pub fn grid_geom(w: f32, h: f32) -> GridGeom {
     }
 }
 
+/// The black gap between a lit filled blue control and the blue frame round it (the mock's
+/// Continue button): scaled with the screen's height.
+pub fn filled_gap(h: f32) -> f32 {
+    5.0 * scale(h)
+}
+
 /// Where the parts of an empty, loading or failed block sit in `area` (one line, the words
 /// under it and, when asked, one button), for a window `h` high.
 #[derive(Clone, Copy, Debug, PartialEq)]
