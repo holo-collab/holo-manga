@@ -125,27 +125,31 @@ fn words(inst: &[Instance], top: f32, foot: f32) -> Vec<(f32, f32, f32, f32)> {
         .collect()
 }
 
-/// The list rules both pages keep: words start 16 dp in on ONE left edge and end 16 dp short of
-/// the right side, every row in view has words (no band emptier than a row), at three scroll
-/// positions, in both looks, on phone and computer.
+/// The page rules both pages keep, in both looks, on phone and computer, at three scroll
+/// positions: words start on ONE left edge (the card's, 16 dp in) and stay 16 dp from the
+/// sides, every row in view has words, a card's rows are one height, nothing is drawn under
+/// the fixed foot button but the button, and a review row's percent opens its second line.
 #[test]
-fn the_log_and_library_pages_keep_the_list_rules_in_both_looks() {
+fn the_log_and_library_pages_keep_the_page_rules_in_both_looks() {
     let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
     let (mut r, mut pages) = renderer(&gl);
-    for size in SIZES {
-        for (look, dark, l) in [(Look::Modern, true, "modern"), (Look::Classic, true, "classic")] {
-            for scene in [Scene::LogMixed, Scene::LibReview, Scene::LibChecking] {
+    let short = ("short", 720.0, 1000.0, 2.0, false);
+    for size in [SIZES[0], SIZES[1], SIZES[2], short] {
+        for (look, dark, l) in [(Look::Modern, true, "modern"), (Look::Modern, false, "modern-light"), (Look::Classic, true, "classic")] {
+            for scene in [Scene::LogMixed, Scene::LibReview, Scene::LibChecking, Scene::LibChoosing] {
                 let (_db, mut st) = state(look, dark, size, scene);
                 let d = st.density;
-                let rows = st.tracking_page_rows().len();
-                for at in [0.0f32, 0.5, 1.0] {
+                let v = st.tracking_page_view();
+                for row in v.card().iter().filter(|r| matches!(r.end, manga_core::ui::PageEnd::Tick(_))) {
+                    assert!(row.sub.split("% \u{b7} ").count() == 2 || row.sub == "No match found", "the percent opens the line: {}", row.sub);
+                }
+                for at in [0.0f32, 0.2, 0.4, 0.6, 0.8, 1.0] {
                     let tag = format!("{scene:?} {l} {} at {at}", size.0);
-                    let (hb, row_h) = (st.header_bottom(), 56.0 * d);
                     let max = st.tracking_page_max_scroll();
                     st.scroll_y = max * at;
-                    let (_, dims, inst) = shot(&gl, &mut r, &mut pages, &mut st);
-                    let _ = dims;
-                    let foot = st.height - st.bot_ins;
+                    let (_, _, inst) = shot(&gl, &mut r, &mut pages, &mut st);
+                    let (hb, foot) = (st.header_bottom(), st.page_bottom());
+                    let geo = st.tracking_page_geo();
                     let shift = st.frame_shift();
                     let ws: Vec<_> = words(&inst, hb, foot).into_iter().filter(|w| w.0 >= shift - 0.5).map(|w| (w.0 - shift, w.1 - shift, w.2, w.3)).collect();
                     assert!(!ws.is_empty(), "{tag}: words are drawn");
@@ -153,19 +157,38 @@ fn the_log_and_library_pages_keep_the_list_rules_in_both_looks() {
                     let right = ws.iter().map(|w| w.1).fold(0.0, f32::max);
                     assert!(left >= 16.0 * d - 1.5, "{tag}: words start 16 dp in ({left})");
                     assert!(right <= st.width - 16.0 * d + 1.5, "{tag}: words end 16 dp short of the side ({right} of {})", st.width);
-                    // One left edge: the first word of every row starts at the same place.
+                    // Nothing but the button is drawn under the foot line.
+                    if let (Some(top), Some(b)) = (geo.foot_top, geo.button) {
+                        for w in &ws {
+                            let inside = w.2 >= b.y - 1.0 && w.3 <= b.y + b.h + 1.0;
+                            assert!(w.3 <= top + 1.5 || inside, "{tag}: words run under the fixed button ({} > {top})", w.3);
+                        }
+                    }
+                    // One left edge among the card's rows, and every row in view has words.
                     let mut lefts: Vec<f32> = Vec::new();
-                    for k in 0..rows {
-                        let top = hb + k as f32 * row_h - st.scroll_y;
-                        if top < hb || top + row_h > foot {
+                    for i in 0..v.len() {
+                        let row = &v[i];
+                        if v.has_button && i == v.len() - 1 {
                             continue;
                         }
-                        let in_row: Vec<f32> = ws.iter().filter(|w| w.2 >= top && w.3 <= top + row_h).map(|w| w.0).collect();
-                        assert!(!in_row.is_empty(), "{tag}: row {k} has words");
+                        let rect = st.tracking_page_row_rect(i).unwrap();
+                        let limit = geo.foot_top.unwrap_or(foot);
+                        if rect.y < hb || rect.y + rect.h > limit {
+                            continue;
+                        }
+                        let in_row: Vec<f32> = ws.iter().filter(|w| w.2 >= rect.y && w.3 <= rect.y + rect.h).map(|w| w.0).collect();
+                        assert!(!in_row.is_empty(), "{tag}: row {i} ({}) has words", row.name);
                         lefts.push(in_row.into_iter().fold(f32::MAX, f32::min));
                     }
                     let base = lefts.iter().cloned().fold(f32::MAX, f32::min);
                     assert!(lefts.iter().all(|x| (x - base).abs() < 3.5), "{tag}: one left edge {lefts:?}");
+                    // A card's rows are one height.
+                    for (a, b) in [(v.n_states, v.n_states + v.n_top), (v.n_states + v.n_top, v.n_states + v.n_top + v.n_card)] {
+                        if b > a + 1 {
+                            let h0 = st.tracking_page_row_rect(a).unwrap().h;
+                            assert!((a..b).all(|i| (st.tracking_page_row_rect(i).unwrap().h - h0).abs() < 0.01), "{tag}: one row height");
+                        }
+                    }
                 }
             }
         }
@@ -183,10 +206,12 @@ fn a_long_title_is_cut_but_the_result_word_and_number_are_not() {
             let d = st.density;
             let pal = crate::palette::palette(&st);
             let (em, w) = (pal.px(crate::palette::Role::RowTitle, d), pal.weight(crate::palette::Role::RowTitle));
-            let room = manga_core::ui::glass_parts::list_row_grid(manga_draw::Rect::new(0.0, 0.0, st.width, 56.0 * d), false, false, d).text_w;
-            for row in st.tracking_page_rows().iter().filter(|r| !r.keep.is_empty()) {
-                let shown = r.shorten_keeping_end(&row.name, &row.keep, em, room, w);
-                assert!(shown.ends_with(&row.keep), "{}: the end stays: {shown}", size.0);
+            let side = manga_core::ui::ui_parts::MARGIN_DP * d;
+            let room = manga_core::ui::glass_parts::row_grid(manga_draw::Rect::new(side, 0.0, st.width - 2.0 * side, 56.0 * d), manga_core::ui::glass_parts::RowLead::None, manga_core::ui::glass_parts::RowEnd::Glyph, d).text_w;
+            for row in st.tracking_page_view().iter().filter(|r| !r.keep.is_empty()) {
+                let tail = format!("{}{}", row.keep, row.keep_bad);
+                let shown = r.shorten_keeping_end(&row.name, &tail, em, room, w);
+                assert!(shown.ends_with(&tail), "{}: the end stays: {shown}", size.0);
                 assert!(r.measure(&shown, em, 1.0e6, w) <= room + 1.0, "{}: it fits: {shown}", size.0);
             }
         }
@@ -211,6 +236,26 @@ fn a_page_at_rest_builds_nothing_and_asks_for_no_frame() {
             assert_eq!(st.tracking.rows_built.get(), built, "{look:?} {scene:?}");
             assert!(!st.needs_scroll_frame(), "{look:?} {scene:?}: the page rests");
             assert!(st.indicator_wake_ms().is_none(), "{look:?} {scene:?}: no indicator wants a step");
+        }
+    }
+}
+
+/// Every row of the Tracking page is one height, at 360 dp too (a long account name never
+/// wraps and makes its row taller).
+#[test]
+fn the_tracking_page_rows_are_one_height_at_every_size() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let (mut r, mut pages) = renderer(&gl);
+    for size in SIZES {
+        for (look, dark, l) in LOOKS {
+            let (_db, mut st) = state(look, dark, size, Scene::TrackingIn);
+            st.tracking.accounts[0].name = "A Rather Long Account Name Indeed".into();
+            let _ = shot(&gl, &mut r, &mut pages, &mut st);
+            let rows = st.settings_rows(SettingsSection::Tracking);
+            let layout = st.settings_row_layout(&rows, 0.0, st.width);
+            // The sign-in rows and the toggles share a height; only a row with a note differs.
+            let hs: Vec<f32> = layout.iter().map(|x| x.1).collect();
+            assert!(hs.iter().all(|h| (h - hs[0]).abs() < 0.01), "{l} {}: {hs:?}", size.0);
         }
     }
 }

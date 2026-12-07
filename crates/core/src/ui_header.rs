@@ -60,6 +60,7 @@ impl AppState {
             // Modern's repositories page adds a list from its field row, not from the header.
             Screen::Extensions if self.repos_glass() => (HeaderKind::Opened, Trailing::None),
             Screen::Extensions | Screen::Categories => (HeaderKind::Opened, Trailing::Text(text())),
+            Screen::TrackingLinkLibrary if !self.library_header_word().is_empty() => (HeaderKind::Opened, Trailing::Text(text())),
             Screen::Reader | Screen::Player | Screen::Setup(_) => return None,
             // The two-pane Settings: the section's name over its page. Back is above the list.
             Screen::SettingsSub(_) if self.settings_two_pane() => (HeaderKind::Tab, Trailing::None),
@@ -79,6 +80,7 @@ impl AppState {
             Screen::MangaDetail => "Select all",
             Screen::Extensions => "Add repo",
             Screen::Categories => "Add",
+            Screen::TrackingLinkLibrary => self.library_header_word(),
             _ => "",
         }
     }

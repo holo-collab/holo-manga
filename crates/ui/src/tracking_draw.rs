@@ -9,6 +9,7 @@ use crate::glass::{self, Fill};
 use crate::list_part::{draw_list, ListLine, ListSpec};
 use crate::palette::palette;
 use manga_core::ui::glass_parts as gp;
+use manga_core::ui::ui_parts::ButtonKind;
 use manga_core::ui::AppState;
 use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};
@@ -37,7 +38,7 @@ pub(crate) fn draw_tracking_panel(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let line = |i: usize| {
         let c = &p.rows[i];
         let resv = if c.waiting { reserve } else if c.dots { dots_reserve } else { 0.0 };
-        ListLine { name: &c.name, sub: &c.sub, current: false, read: false, downloaded: false, heading: c.sentence || c.heading, wrap: c.sentence, lang: "", error: c.error, big: c.sentence, reserve: resv, cover: c.cover.as_deref(), keep: "", sub_keep: "", accent: false, dim: false, tick: None }
+        ListLine { name: &c.name, sub: &c.sub, current: false, read: false, downloaded: false, heading: c.sentence || c.heading, wrap: c.sentence, lang: "", error: c.error, big: c.sentence, reserve: resv, cover: c.cover.as_deref() }
     };
     let spec = ListSpec {
         title: &p.title,
@@ -94,32 +95,138 @@ pub(crate) fn draw_tracking_alert(gl: &manga_platform::Gl, r: &mut Renderer, bat
     crate::pages_draw::draw_alert_with(gl, r, batch, st, b, Some(cancel), go, &a.title, &a.text, a.go, 2, true);
 }
 
-/// The Sync log and the Link library: one list of rows under the page's header, through the
-/// shared list part. The rows come built from core and are kept; a page at rest draws nothing
-/// new, and the list part draws only the rows in view.
+
+/// The Sync log and the Link library, on the app's page-with-cards style: rows on a rounded
+/// card (Modern) or flat rows (Classic) with the same grid, dividers and row height as the
+/// Settings pages, a primary button where the page has one, a tick circle at a review row's end.
+/// Every place comes from core (`tracking_page_geo`); the rows are built once and kept.
 pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    use crate::draw_ui::{draw_row_chevron, row_value_right, settings_row_grid, settings_value_w};
+    use crate::palette::Role;
+    use manga_core::ui::{PageEnd, SetRowKind};
     let pal = palette(st);
     let d = st.density;
-    let rows = st.tracking_page_rows();
+    let v = st.tracking_page_view();
+    let g = st.tracking_page_geo();
     let hb = st.header_bottom();
-    let view_h = (st.height - st.bot_ins - hb).max(1.0);
     st.max_scroll = st.tracking_page_max_scroll();
-    let area = Rect::new(0.0, hb, st.width, view_h);
-    let line = |i: usize| {
-        let c = &rows[i];
-        ListLine { name: &c.name, sub: &c.sub, current: false, read: false, downloaded: false, heading: false, wrap: false, lang: "", error: c.error, big: false, reserve: 0.0, cover: None, keep: &c.keep, sub_keep: &c.sub_keep, accent: c.accent, dim: c.dim, tick: c.tick }
+    let (ink, soft, err) = (Rgba::hex(pal.text), Rgba::hex(pal.sub), Rgba::hex(pal.error_text));
+    let (tem, dem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
+    let (tw, dw) = (pal.weight(Role::RowTitle), pal.weight(Role::RowDesc));
+    let from = batch.len();
+    // The state lines: words on the page, from the card's words.
+    for (i, row) in v.states().iter().enumerate() {
+        let y = g.states_y + i as f32 * g.state_h;
+        let c = if row.error { err } else if row.dim { soft } else { ink };
+        r.text(gl, batch, &row.name, g.x + if pal.round { gp::ROW_PAD_X_DP } else { 18.0 } * d, y + g.state_h * 0.5 + 0.36 * tem, tem, g.w - 2.0 * gp::ROW_PAD_X_DP * d, c, tw);
+    }
+    let mut draw_card = |gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, rows: &[manga_core::ui::PageRow], y0: f32, h: f32| {
+        if rows.is_empty() {
+            return;
+        }
+        if pal.round {
+            batch.rect(Rect::new(g.x, y0, g.w, h * rows.len() as f32), Rgba::hex(pal.card), pal.r_card * d);
+        }
+        // Only the rows in view are drawn.
+        let first = (((hb - y0) / h).floor().max(0.0) as usize).min(rows.len());
+        let last = ((((g.foot_top.unwrap_or(st.height) + h) - y0) / h).ceil().max(0.0) as usize).min(rows.len());
+        for i in first..last {
+            let row = &rows[i];
+            let y = y0 + i as f32 * h;
+            let kind = match &row.end {
+                PageEnd::None => SetRowKind::Info,
+                PageEnd::Chevron | PageEnd::Tick(_) => SetRowKind::Action(""),
+                PageEnd::Value(s) => SetRowKind::Value(s.clone()),
+                PageEnd::Button(w) => SetRowKind::Action(w),
+            };
+            let has_sub = !row.sub.is_empty();
+            let (text_x, text_w, name_base, sub_base);
+            if pal.round {
+                if i > 0 {
+                    crate::settings_draw::rule(batch, pal, d, Rect::new(g.x, y, g.w, h), y);
+                }
+                let grid = settings_row_grid(r, pal, d, Rect::new(g.x, y, g.w, h), &kind);
+                let (tb, db) = gp::row_baselines_dp(h / d, usize::from(has_sub));
+                (text_x, text_w, name_base, sub_base) = (grid.text_x, grid.text_w, y + tb * d, y + db * d);
+                if let Some(e) = grid.end {
+                    match &row.end {
+                        PageEnd::Tick(on) => crate::glass::draw_tick(batch, pal, d, e.x + e.w * 0.5, e.y + e.h * 0.5, *on),
+                        PageEnd::Chevron => draw_row_chevron(batch, pal, d, e),
+                        PageEnd::Value(val) => {
+                            draw_row_chevron(batch, pal, d, e);
+                            let vw = settings_value_w(r, pal, d, &kind);
+                            r.text(gl, batch, val, row_value_right(e, d, false) - vw, y + h * 0.5 + 0.36 * pal.px(Role::RowValue, d), pal.px(Role::RowValue, d), 132.0 * d, soft, pal.weight(Role::RowValue));
+                        }
+                        PageEnd::Button(w) => crate::parts::draw_button(gl, r, batch, pal, d, e, w, ButtonKind::Tinted, false),
+                        PageEnd::None => {}
+                    }
+                }
+            } else {
+                batch.rect(Rect::new(g.x, y, g.w, h - d), Rgba::hex(bg(st)), 0.0);
+                batch.rect(Rect::new(g.x + 16.0 * d, y + h - d, g.w - 32.0 * d, d), Rgba::hex(pal.row_div), 0.0);
+                let mut right = g.x + g.w - 18.0 * d;
+                match &row.end {
+                    PageEnd::Tick(on) => {
+                        crate::glass::draw_tick(batch, pal, d, g.x + g.w - tick_zone(d) * 0.5, y + h * 0.5, *on);
+                        right = g.x + g.w - tick_zone(d);
+                    }
+                    _ => {}
+                }
+                let word = match &row.end {
+                    PageEnd::Value(s) => Some(s.as_str()),
+                    PageEnd::Button(w) => Some(*w),
+                    _ => None,
+                };
+                if let Some(w) = word {
+                    let wd = r.measure(w, pal.px(Role::RowValue, d), 132.0 * d, pal.weight(Role::RowValue));
+                    r.text(gl, batch, w, g.x + g.w - wd - 18.0 * d, y + h * 0.5 + 4.0 * d, pal.px(Role::RowValue, d), 132.0 * d, Rgba::hex(pal.accent), pal.weight(Role::RowValue));
+                    right = g.x + g.w - wd - 30.0 * d;
+                }
+                let mid = y + (h - manga_core::ui::CLASSIC_NAME_LINE_DP * d) * 0.5 + manga_core::ui::CLASSIC_NAME_LINE_DP * d * 0.5 + 0.36 * tem;
+                (text_x, text_w, name_base, sub_base) = (g.x + 18.0 * d, (right - g.x - 18.0 * d).max(8.0), if has_sub { y + 28.0 * d } else { mid }, y + 49.0 * d);
+            }
+            // The first line: the name gives way; the result word and numbers stay whole.
+            let name_ink = if row.dim { soft } else { ink };
+            let tail = format!("{}{}", row.keep, row.keep_bad);
+            let shown = if tail.is_empty() { row.name.clone() } else { r.shorten_keeping_end(&row.name, &tail, tem, text_w, tw) };
+            if !row.keep_bad.is_empty() && shown.ends_with(&row.keep_bad) {
+                let head = &shown[..shown.len() - row.keep_bad.len()];
+                let hw = r.text(gl, batch, head, text_x, name_base, tem, text_w, name_ink, tw);
+                r.text(gl, batch, &row.keep_bad, text_x + hw, name_base, tem, text_w, err, tw);
+            } else {
+                r.text(gl, batch, &shown, text_x, name_base, tem, text_w, name_ink, tw);
+            }
+            if has_sub {
+                if row.sub_bad.is_empty() {
+                    r.text(gl, batch, &row.sub, text_x, sub_base, dem, text_w, soft, dw);
+                } else {
+                    let head = format!("{} \u{b7} ", row.sub);
+                    let hw = r.text(gl, batch, &head, text_x, sub_base, dem, text_w, soft, dw);
+                    r.text(gl, batch, &row.sub_bad, text_x + hw, sub_base, dem, (text_w - hw).max(8.0), err, dw);
+                }
+            }
+        }
     };
-    let spec = ListSpec {
-        title: "",
-        count: "",
-        frame: gp::ListFrame { panel: area, bar: None, head: Rect::new(0.0, hb, st.width, 0.0), list: area },
-        row_h: gp::LIST_ROW_DP * d,
-        scroll: st.scroll_y.clamp(0.0, st.max_scroll),
-        rows: rows.len(),
-        line: &line,
-        bar_fill: Fill::Solid,
-        bar_under: bg(st),
-    };
-    let (ink, soft) = (Rgba::hex(pal.text), Rgba::hex(pal.sub));
-    crate::grow::flat_lenses(|| draw_list(gl, r, batch, st, pal, ink, soft, &spec));
+    draw_card(gl, r, batch, v.top(), g.top_y, g.top_row_h);
+    draw_card(gl, r, batch, v.card(), g.card_y, g.card_row_h);
+    // The quiet line under the card.
+    if !v.note.is_empty() {
+        r.text(gl, batch, &v.note, g.x + gp::ROW_PAD_X_DP * d, g.note_y + NOTE_H * d * 0.5 + 0.36 * dem, dem, g.w - 2.0 * gp::ROW_PAD_X_DP * d, soft, dw);
+    }
+    let bottom = g.foot_top.unwrap_or(st.page_bottom());
+    batch.clip_y(from, hb, bottom);
+    // The one primary button: under the cards, or fixed at the foot (greyed when it does nothing).
+    if let (Some(b), Some(row)) = (g.button, v.button()) {
+        let hidden_by_scroll = g.foot_top.is_none() && (b.y + b.h < hb || b.y > st.page_bottom());
+        if !hidden_by_scroll {
+            let kind = if row.dim { ButtonKind::Quiet } else { ButtonKind::Primary };
+            crate::parts::draw_button(gl, r, batch, pal, d, b, &row.name, kind, false);
+        }
+    }
+}
+
+const NOTE_H: f32 = 28.0;
+
+fn tick_zone(d: f32) -> f32 {
+    64.0 * d
 }

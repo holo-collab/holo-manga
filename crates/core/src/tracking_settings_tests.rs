@@ -64,10 +64,10 @@ fn signed_in_the_switches_appear() {
     signed_in(&mut st, false);
     let rows = st.tracking_rows();
     let n: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
-    assert_eq!(n, vec!["AniList · signed in as Holo Tester", "MyAnimeList", "Update after reading", "After Mark read", "Link library", "Sync log"]);
+    assert_eq!(n, vec!["AniList", "MyAnimeList", "Update after reading", "After Mark read", "Link library", "Sync log"]);
     // A sub-line is state or a value, never an explanation.
     assert_eq!(rows[0].1, "");
-    assert_eq!(rows[0].2, SetRowKind::Action(""));
+    assert_eq!(rows[0].2, SetRowKind::Value("Holo Tester".into()), "one short name, the account as its value: the row never wraps");
     assert_eq!((rows[2].1.as_str(), rows[2].2.clone()), ("", SetRowKind::Toggle(true)));
     assert_eq!((rows[3].1.as_str(), rows[3].2.clone()), ("", SetRowKind::Value("Always".into())));
     st.tracking.waiting = 3;

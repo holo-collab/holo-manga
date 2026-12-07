@@ -287,7 +287,9 @@ fn draw_app_frame(
         Screen::TrackingLog | Screen::TrackingLinkLibrary => {
             crate::tracking_draw::draw_tracking_page(gl, r, batch, st);
             let title = st.tracking_page_title();
-            draw_sub_header(gl, r, batch, st, title, &[]);
+            let word = if st.screen == Screen::TrackingLinkLibrary { st.library_header_word() } else { "" };
+            draw_sub_header(gl, r, batch, st, title, &[word]);
+            draw_subpage_bar(gl, r, batch, st, screen);
         }
         Screen::TranslationLog => {
             draw_translation_log(gl, r, batch, st);

@@ -32,24 +32,37 @@ pub enum PageAct {
     Review(usize),
 }
 
-/// One row of a page. `name` then `keep` make the first line; `keep` is never cut, the name is
-/// what gives way when the line is too long.
+/// What stands at the end of a row.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum PageEnd {
+    #[default]
+    None,
+    Chevron,
+    /// A value in grey and a chevron.
+    Value(String),
+    /// The row's one text button.
+    Button(&'static str),
+    /// A tick circle (ticked or not).
+    Tick(bool),
+}
+
+/// One row of a page. `name` then `keep` then `keep_bad` make the first line; `keep` and
+/// `keep_bad` are never cut, the name is what gives way when the line is too long. `keep_bad`
+/// and `sub_bad` are the only words in the error colour; `error` colours a whole state line.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct PageRow {
     pub name: String,
     pub keep: String,
+    pub keep_bad: String,
     /// The list site, for the line read whole (the screen shows it on the second line).
     pub lead: String,
     pub sub: String,
-    /// The end of `sub` that is never cut (a match's percent).
-    pub sub_keep: String,
-    pub error: bool,
-    /// The row's one action, in the accent colour.
-    pub accent: bool,
-    /// An action that is not available now, or a line of nothing.
+    /// The reason, after `sub` and a dot, in the error colour.
+    pub sub_bad: String,
+    pub end: PageEnd,
+    /// Words that are not an action now (a greyed button, an empty page's line).
     pub dim: bool,
-    /// A tick at the row's end: Some(ticked).
-    pub tick: Option<bool>,
+    pub error: bool,
     pub act: PageAct,
 }
 
@@ -57,18 +70,84 @@ impl PageRow {
     fn line(name: impl Into<String>, sub: impl Into<String>, act: PageAct) -> PageRow {
         PageRow { name: name.into(), sub: sub.into(), act, ..Default::default() }
     }
-    fn button(name: impl Into<String>, sub: impl Into<String>, act: PageAct) -> PageRow {
-        PageRow { accent: true, ..PageRow::line(name, sub, act) }
-    }
     fn state(name: impl Into<String>, error: bool) -> PageRow {
         PageRow { error, ..PageRow::line(name, "", PageAct::None) }
     }
 
     /// The first line as one piece of words.
     pub fn text(&self) -> String {
-        if self.lead.is_empty() { format!("{}{}", self.name, self.keep) } else { format!("{} \u{b7} {}{}", self.lead, self.name, self.keep) }
+        let line = format!("{}{}{}", self.name, self.keep, self.keep_bad);
+        if self.lead.is_empty() { line } else { format!("{} \u{b7} {line}", self.lead) }
     }
 }
+
+/// A page as built: state lines, an optional first card, the list's card, a quiet line, and one
+/// primary button (fixed at the foot of the page or under the cards). Read as a slice, it is
+/// every row in that order.
+#[derive(Default)]
+pub struct PageView {
+    pub flat: Vec<PageRow>,
+    pub n_states: usize,
+    pub n_top: usize,
+    pub n_card: usize,
+    pub note: String,
+    pub has_button: bool,
+    pub foot: bool,
+}
+
+impl std::ops::Deref for PageView {
+    type Target = [PageRow];
+    fn deref(&self) -> &[PageRow] {
+        &self.flat
+    }
+}
+
+impl PageView {
+    pub fn states(&self) -> &[PageRow] {
+        &self.flat[..self.n_states]
+    }
+    pub fn top(&self) -> &[PageRow] {
+        &self.flat[self.n_states..self.n_states + self.n_top]
+    }
+    pub fn card(&self) -> &[PageRow] {
+        &self.flat[self.n_states + self.n_top..self.n_states + self.n_top + self.n_card]
+    }
+    pub fn button(&self) -> Option<&PageRow> {
+        if self.has_button { self.flat.last() } else { None }
+    }
+    fn make(states: Vec<PageRow>, top: Vec<PageRow>, card: Vec<PageRow>, note: String, button: Option<PageRow>, foot: bool) -> PageView {
+        let (n_states, n_top, n_card, has_button) = (states.len(), top.len(), card.len(), button.is_some());
+        let mut flat = states;
+        flat.extend(top);
+        flat.extend(card);
+        flat.extend(button);
+        PageView { flat, n_states, n_top, n_card, note, has_button, foot }
+    }
+}
+
+/// Where the parts of the open page stand (pixels, scrolled).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageGeo {
+    pub x: f32,
+    pub w: f32,
+    pub states_y: f32,
+    pub state_h: f32,
+    pub top_y: f32,
+    pub top_row_h: f32,
+    pub card_y: f32,
+    pub card_row_h: f32,
+    pub note_y: f32,
+    pub button: Option<Rect>,
+    /// The button is fixed at the foot: rows must stay above this line.
+    pub foot_top: Option<f32>,
+    /// Everything's height from the header's bottom, with room for a fixed button.
+    pub content_h: f32,
+}
+
+const STATE_H_DP: f32 = 44.0;
+const GAP_DP: f32 = 16.0;
+const NOTE_H_DP: f32 = 28.0;
+const FOOT_GAP_DP: f32 = 12.0;
 
 /// What the Sync log reads: the waiting list and the log, as the database last held them.
 #[derive(Default)]
@@ -200,29 +279,31 @@ impl AppState {
     }
 
     /// The open page's rows, built when something they say changed and kept.
-    pub fn tracking_page_rows(&self) -> Rc<Vec<PageRow>> {
+    pub fn tracking_page_rows(&self) -> Rc<PageView> {
         if let Some(rows) = self.tracking.page.borrow().as_ref() {
             return rows.clone();
         }
         self.tracking.rows_built.set(self.tracking.rows_built.get() + 1);
         let rows = Rc::new(match self.screen {
-            Screen::TrackingLog => self.build_log_rows(),
-            Screen::TrackingLinkLibrary => self.build_library_rows(),
-            _ => Vec::new(),
+            Screen::TrackingLog => self.build_log_view(),
+            Screen::TrackingLinkLibrary => self.build_library_view(),
+            _ => PageView::default(),
         });
         *self.tracking.page.borrow_mut() = Some(rows.clone());
         rows
     }
 
-    /// The log rows as the plan names them.
-    pub fn tracking_log_rows(&self) -> Rc<Vec<PageRow>> {
+    /// The page as built (the same value, named for what it holds).
+    pub fn tracking_page_view(&self) -> Rc<PageView> {
         self.tracking_page_rows()
     }
 
     fn stamp(&self, ms: i64) -> String {
         let now = self.tracking_now();
         let clock = clock_hms(ms, self.tz_offset_ms);
-        format!("{} {}", day_label(ms, now, self.tz_offset_ms), &clock[..5])
+        let day = day_label(ms, now, self.tz_offset_ms);
+        // Today's lines say only the time.
+        if day == "Today" { clock[..5].to_string() } else { format!("{day} {}", &clock[..5]) }
     }
 
     /// Reads the waiting list and the log again, and the page shows them.
@@ -231,94 +312,91 @@ impl AppState {
         self.tracking_page_dirty();
     }
 
-    fn build_log_rows(&self) -> Vec<PageRow> {
+    fn build_log_view(&self) -> PageView {
         let src = &self.tracking.log_src;
         let now = self.tracking_now();
-        let mut rows = Vec::new();
+        let mut top = Vec::new();
         if !src.items.is_empty() {
-            rows.push(PageRow::button("Retry now", format!("{} waiting", src.items.len()), PageAct::RetryNow));
+            top.push(PageRow { end: PageEnd::Button("Retry now"), ..PageRow::line(format!("{} waiting", src.items.len()), "", PageAct::RetryNow) });
         }
+        let mut card = Vec::new();
         let mut items: Vec<&QueueItem> = src.items.iter().collect();
         items.sort_by_key(|i| (i.stuck, i.next_ms));
         for it in items {
             let w = &it.wish;
             let what = holo_track::worker::describe(w);
-            let word = if it.stuck { "stuck" } else { "waiting" };
             let lead = name_of(w.tracker);
-            let sub = if it.stuck { format!("{lead} \u{b7} stuck for 14 days") } else { format!("{lead} \u{b7} next try {}", in_words(it.next_ms - now)) };
-            rows.push(PageRow {
+            let (keep, keep_bad, sub) = if it.stuck {
+                (format!(" \u{b7} {what} \u{b7} "), "stuck".to_string(), format!("{lead} \u{b7} stuck for 14 days"))
+            } else {
+                (format!(" \u{b7} {what} \u{b7} waiting"), String::new(), format!("{lead} \u{b7} next try {}", in_words(it.next_ms - now)))
+            };
+            card.push(PageRow {
                 lead: lead.to_string(),
                 name: w.title.clone(),
-                keep: format!(" \u{b7} {what} \u{b7} {word}"),
+                keep,
+                keep_bad,
                 sub,
-                error: it.stuck,
                 act: if it.stuck { PageAct::Drop(it.id) } else { PageAct::None },
                 ..Default::default()
             });
         }
         for r in &src.rows {
-            let mut sub = format!("{} \u{b7} {}", name_of(r.tracker), self.stamp(r.at_ms));
-            if r.result != LogResult::Sent && !r.why.is_empty() {
-                sub.push_str(" \u{b7} ");
-                sub.push_str(short_reason(&r.why));
-            }
-            rows.push(PageRow {
+            let bad = matches!(r.result, LogResult::Failed | LogResult::Stuck);
+            let (keep, keep_bad) = if bad { (format!(" \u{b7} {} \u{b7} ", r.what), result_word(r.result).to_string()) } else { (format!(" \u{b7} {} \u{b7} {}", r.what, result_word(r.result)), String::new()) };
+            let reason = if r.result != LogResult::Sent && !r.why.is_empty() { short_reason(&r.why).to_string() } else { String::new() };
+            // Only a failure's reason is in the error colour; a skipped line's is plain.
+            let (reason_plain, reason_bad) = if bad { (String::new(), reason) } else { (reason, String::new()) };
+            card.push(PageRow {
                 lead: name_of(r.tracker).to_string(),
                 name: r.title.clone(),
-                keep: format!(" \u{b7} {} \u{b7} {}", r.what, result_word(r.result)),
-                sub,
-                error: matches!(r.result, LogResult::Failed | LogResult::Stuck),
+                keep,
+                keep_bad,
+                sub: if reason_plain.is_empty() { format!("{} \u{b7} {}", name_of(r.tracker), self.stamp(r.at_ms)) } else { format!("{} \u{b7} {} \u{b7} {reason_plain}", name_of(r.tracker), self.stamp(r.at_ms)) },
+                sub_bad: reason_bad,
                 ..Default::default()
             });
         }
-        if rows.is_empty() {
-            rows.push(PageRow { dim: true, ..PageRow::line("Nothing sent yet", "", PageAct::None) });
-        }
-        rows
+        let states = if card.is_empty() { vec![PageRow { dim: true, ..PageRow::state("Nothing sent yet", false) }] } else { Vec::new() };
+        PageView::make(states, top, card, String::new(), None, false)
     }
 
-    fn build_library_rows(&self) -> Vec<PageRow> {
-        let Some(l) = self.tracking.library.as_ref() else { return Vec::new() };
-        let mut rows = Vec::new();
+    fn build_library_view(&self) -> PageView {
+        let Some(l) = self.tracking.library.as_ref() else { return PageView::default() };
         if !l.started {
-            rows.push(PageRow::line("Site", name_of(l.tracker), PageAct::Site));
-            rows.push(PageRow::line("Titles", if l.media == Media::Anime { "Anime" } else { "Manga" }, PageAct::Titles));
+            let top = vec![
+                PageRow { end: PageEnd::Value(name_of(l.tracker).to_string()), ..PageRow::line("Site", "", PageAct::Site) },
+                PageRow { end: PageEnd::Value(if l.media == Media::Anime { "Anime" } else { "Manga" }.to_string()), ..PageRow::line("Titles", "", PageAct::Titles) },
+            ];
             let n = l.candidates.len();
-            rows.push(if n == 0 {
-                PageRow { dim: true, ..PageRow::line("Find matches", "No titles", PageAct::None) }
-            } else {
-                PageRow::button("Find matches", format!("{n} title{}", if n == 1 { "" } else { "s" }), PageAct::Find)
-            });
-            if l.linked > 0 || l.link_failed > 0 {
-                rows.insert(0, self.link_state_row(l));
-            }
-            return rows;
+            let note = if n == 0 { "No titles".to_string() } else { format!("{n} title{}", if n == 1 { "" } else { "s" }) };
+            let button = PageRow { dim: n == 0, ..PageRow::line("Find matches", "", if n == 0 { PageAct::None } else { PageAct::Find }) };
+            let states = if l.linked > 0 || l.link_failed > 0 { vec![self.link_state_row(l)] } else { Vec::new() };
+            return PageView::make(states, top, Vec::new(), note, Some(button), false);
         }
+        let mut states = Vec::new();
         if l.link_total > 0 {
-            rows.push(self.link_state_row(l));
+            states.push(self.link_state_row(l));
         }
-        rows.push(match &l.stopped {
+        states.push(match &l.stopped {
             Some(why) => PageRow::state(format!("Stopped: {why}"), true),
             None => PageRow::state(format!("Checked {} of {}", l.checked, l.total), false),
         });
-        if l.searching {
-            rows.push(PageRow::button("Cancel", "", PageAct::Cancel));
-        } else {
-            rows.push(PageRow::button("Start over", "", PageAct::Cancel));
-        }
         let n = l.rows.iter().filter(|r| r.ticked).count();
-        rows.push(if n == 0 { PageRow { dim: true, ..PageRow::line("Link 0", "", PageAct::None) } } else { PageRow::button(format!("Link {n}"), "", PageAct::Link) });
-        for (i, r) in l.rows.iter().enumerate() {
-            let (sub, sub_keep) = match r.pick.and_then(|k| r.results.get(k)) {
-                Some(f) => {
-                    let pct = format!(" ({}%)", (r.score * 100.0).round() as i32);
-                    (format!("Match: {}{pct}", f.title), pct)
-                }
-                None => ("No match found".to_string(), String::new()),
-            };
-            rows.push(PageRow { name: r.title.clone(), sub, sub_keep, tick: Some(r.ticked), act: PageAct::Review(i), ..Default::default() });
-        }
-        rows
+        let button = if n == 0 { PageRow { dim: true, ..PageRow::line("Link", "", PageAct::None) } } else { PageRow::line(format!("Link {n}"), "", PageAct::Link) };
+        let card = l
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let sub = match r.pick.and_then(|k| r.results.get(k)) {
+                    Some(f) => format!("{}% \u{b7} {}", (r.score * 100.0).round() as i32, f.title),
+                    None => "No match found".to_string(),
+                };
+                PageRow { name: r.title.clone(), sub, end: PageEnd::Tick(r.ticked), act: PageAct::Review(i), ..Default::default() }
+            })
+            .collect();
+        PageView::make(states, Vec::new(), card, String::new(), Some(button), true)
     }
 
     fn link_state_row(&self, l: &LinkLibrary) -> PageRow {
@@ -331,25 +409,92 @@ impl AppState {
         PageRow::state(format!("Linking {} of {}", l.linked + l.link_failed, l.link_total), false)
     }
 
-    // ---- where they stand ----
-
-    fn tracking_page_row_h(&self) -> f32 {
-        gp::LIST_ROW_DP * self.density
+    /// The word of the header's button on the Link library: Cancel while the check runs, Start
+    /// over once it has run, none while choosing.
+    pub fn library_header_word(&self) -> &'static str {
+        match self.tracking.library.as_ref() {
+            Some(l) if l.started && l.searching => "Cancel",
+            Some(l) if l.started => "Start over",
+            _ => "",
+        }
     }
 
-    /// Row `i` of the open page, in screen pixels.
+    // ---- where they stand ----
+
+    /// Where the parts of the open page stand.
+    pub fn tracking_page_geo(&self) -> PageGeo {
+        let v = self.tracking_page_view();
+        let d = self.density;
+        let side = ui_parts::MARGIN_DP * d;
+        let (x, w) = if self.modern() { (side, (self.width - 2.0 * side).max(1.0)) } else { (0.0, self.width) };
+        let row_h = |rows: &[PageRow]| self.settings_row_h_px(usize::from(rows.iter().any(|r| !r.sub.is_empty())));
+        let (top_row_h, card_row_h) = (row_h(v.top()), row_h(v.card()));
+        let hb = self.header_bottom();
+        let mut y = hb - self.scroll_y + if self.modern() { gp::PAGE_TOP_DP * d } else { 0.0 };
+        let mut used = if self.modern() { gp::PAGE_TOP_DP * d } else { 0.0 };
+        let mut step = |h: f32, y: &mut f32, used: &mut f32| {
+            *y += h;
+            *used += h;
+        };
+        let states_y = y;
+        let state_h = STATE_H_DP * d;
+        step(state_h * v.n_states as f32, &mut y, &mut used);
+        let top_y = y;
+        step(top_row_h * v.n_top as f32, &mut y, &mut used);
+        if v.n_top > 0 {
+            step(GAP_DP * d, &mut y, &mut used);
+        }
+        let card_y = y;
+        step(card_row_h * v.n_card as f32, &mut y, &mut used);
+        if v.n_card > 0 {
+            step(GAP_DP * d * 0.5, &mut y, &mut used);
+        }
+        let note_y = y;
+        if !v.note.is_empty() {
+            step(NOTE_H_DP * d, &mut y, &mut used);
+        }
+        let (bh, fg) = (ui_parts::button_h_dp(ui_parts::ButtonSize::Main, self.modern()) * d, FOOT_GAP_DP * d);
+        let mut button = None;
+        let mut foot_top = None;
+        if v.has_button {
+            if v.foot {
+                let top = self.page_bottom() - fg - bh;
+                button = Some(Rect::new(side, top, (self.width - 2.0 * side).max(1.0), bh));
+                foot_top = Some(top - fg);
+                used += bh + 2.0 * fg;
+            } else {
+                button = Some(Rect::new(side, y + GAP_DP * d * 0.5, (self.width - 2.0 * side).max(1.0), bh));
+                used += bh + GAP_DP * d;
+            }
+        }
+        PageGeo { x, w, states_y, state_h, top_y, top_row_h, card_y, card_row_h, note_y, button, foot_top, content_h: used + 16.0 * d }
+    }
+
+    /// Row `i` of the open page (in the order of the slice), in screen pixels.
     pub fn tracking_page_row_rect(&self, i: usize) -> Option<Rect> {
-        if i >= self.tracking_page_rows().len() {
+        let v = self.tracking_page_view();
+        if i >= v.len() {
             return None;
         }
-        let h = self.tracking_page_row_h();
-        Some(Rect::new(0.0, self.header_bottom() - self.scroll_y + i as f32 * h, self.width, h))
+        let g = self.tracking_page_geo();
+        if i < v.n_states {
+            return Some(Rect::new(g.x, g.states_y + i as f32 * g.state_h, g.w, g.state_h));
+        }
+        let k = i - v.n_states;
+        if k < v.n_top {
+            return Some(Rect::new(g.x, g.top_y + k as f32 * g.top_row_h, g.w, g.top_row_h));
+        }
+        let k = k - v.n_top;
+        if k < v.n_card {
+            return Some(Rect::new(g.x, g.card_y + k as f32 * g.card_row_h, g.w, g.card_row_h));
+        }
+        g.button
     }
 
     /// How far the open page scrolls.
     pub fn tracking_page_max_scroll(&self) -> f32 {
-        let view = (self.height - self.bot_ins - self.header_bottom()).max(1.0);
-        (self.tracking_page_rows().len() as f32 * self.tracking_page_row_h() + 16.0 * self.density - view).max(0.0)
+        let view = (self.page_bottom() - self.header_bottom()).max(1.0);
+        (self.tracking_page_geo().content_h - view).max(0.0)
     }
 
     /// The width, at the end of a review row, where a touch ticks it instead of opening it.
@@ -368,19 +513,34 @@ impl AppState {
         self.tracking_page_tap(x, y, db);
     }
 
-    /// A tap on the open page's rows.
+    /// The header's button (Cancel, Start over) was tapped.
+    pub(crate) fn tracking_header_tap(&mut self, db: &MangaDb) {
+        if !self.library_header_word().is_empty() {
+            self.library_reset(db);
+        }
+    }
+
+    /// A tap on the open page's rows and button.
     pub fn tracking_page_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
         if y < self.header_bottom() {
             return;
         }
-        let h = self.tracking_page_row_h();
-        let i = ((y - self.header_bottom() + self.scroll_y) / h).floor();
-        if i < 0.0 {
-            return;
-        }
-        let i = i as usize;
-        let rows = self.tracking_page_rows();
-        let Some(row) = rows.get(i) else { return };
+        let v = self.tracking_page_view();
+        let g = self.tracking_page_geo();
+        // The fixed button covers the rows behind it.
+        let hit = if g.button.is_some_and(|b| b.contains(x, y)) {
+            Some(v.len() - 1)
+        } else if g.foot_top.is_some_and(|t| y > t) {
+            None
+        } else {
+            let rows: [(usize, usize, f32, f32); 3] = [(0, v.n_states, g.states_y, g.state_h), (v.n_states, v.n_top, g.top_y, g.top_row_h), (v.n_states + v.n_top, v.n_card, g.card_y, g.card_row_h)];
+            rows.iter().find_map(|&(first, n, top, h)| {
+                let k = ((y - top) / h).floor();
+                (y >= top && k >= 0.0 && (k as usize) < n && x >= g.x && x <= g.x + g.w).then(|| first + k as usize)
+            })
+        };
+        let Some(i) = hit else { return };
+        let Some(row) = v.get(i) else { return };
         match row.act {
             PageAct::None => {}
             PageAct::RetryNow => self.cmds.push(AppCmd::Tracking(Job::RetryNow)),
@@ -391,7 +551,7 @@ impl AppState {
             PageAct::Cancel => self.library_reset(db),
             PageAct::Link => self.library_link(),
             PageAct::Review(k) => {
-                if x >= self.width - self.tracking_tick_zone() {
+                if x >= g.x + g.w - self.tracking_tick_zone() {
                     self.library_toggle(k);
                 } else {
                     self.library_choose(k, db);

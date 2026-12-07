@@ -54,7 +54,7 @@ pub struct TrackingState {
     /// rows of the open page as last built.
     pub log_src: crate::ui::LogSource,
     pub library: Option<crate::ui::LinkLibrary>,
-    pub(crate) page: std::cell::RefCell<Option<std::rc::Rc<Vec<crate::ui::PageRow>>>>,
+    pub(crate) page: std::cell::RefCell<Option<std::rc::Rc<crate::ui::PageView>>>,
     pub(crate) rows_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<crate::ui::ui_tracking_settings::TrackRows>)>>,
 }
 

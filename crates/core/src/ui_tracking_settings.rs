@@ -71,8 +71,9 @@ impl AppState {
             match t.accounts.iter().find(|a| a.tracker == id) {
                 Some(a) if a.expired => rows.push((TrackRowAct::Tracker(id), name.to_string(), "Sign in again".to_string(), SetRowKind::Action("Sign in"))),
                 Some(a) => {
-                    let who = if a.name.is_empty() { format!("{name} · signed in") } else { format!("{name} · signed in as {}", a.name) };
-                    rows.push((TrackRowAct::Tracker(id), who, String::new(), SetRowKind::Action("")));
+                    // One short name and the account as its value: the row never wraps.
+                    let who = if a.name.is_empty() { "Signed in".to_string() } else { a.name.clone() };
+                    rows.push((TrackRowAct::Tracker(id), name.to_string(), String::new(), SetRowKind::Value(who)));
                 }
                 None if t.usable.contains(&id) => rows.push((TrackRowAct::Tracker(id), name.to_string(), String::new(), SetRowKind::Action("Sign in"))),
                 None => {}

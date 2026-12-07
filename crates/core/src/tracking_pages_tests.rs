@@ -66,7 +66,7 @@ fn the_log_lists_newest_first_in_plain_words() {
     assert_eq!(t[0], "AniList \u{b7} Frieren \u{b7} chapter 43 \u{b7} sent");
     assert_eq!(t[1], "AniList \u{b7} Frieren \u{b7} status Completed \u{b7} sent");
     assert_eq!(t[2], "AniList \u{b7} Frieren \u{b7} chapter 42 \u{b7} sent");
-    assert_eq!(st.tracking_page_rows()[0].sub, "AniList \u{b7} Today 09:45");
+    assert_eq!(st.tracking_page_rows()[0].sub, "AniList \u{b7} 09:45");
 }
 
 #[test]
@@ -76,9 +76,10 @@ fn failures_say_why_and_show_in_the_error_colour() {
     log_row(&db, NOW - 120_000, ANILIST, "Frieren", "chapter 42", LogResult::Sent, "");
     st.open_tracking_log(&db);
     let rows = st.tracking_page_rows();
-    assert!(rows[0].error && rows[0].sub.ends_with("site not reachable"), "{:?}", rows[0]);
+    assert_eq!(rows[0].keep_bad, "failed", "only the result word is in the error colour: {:?}", rows[0]);
+    assert_eq!(rows[0].sub_bad, "site not reachable");
     assert!(rows[0].text().ends_with("failed"), "the result word ends the line: {}", rows[0].text());
-    assert!(!rows[1].error);
+    assert!(rows[1].keep_bad.is_empty() && rows[1].sub_bad.is_empty() && !rows[1].error);
 }
 
 #[test]
@@ -97,12 +98,11 @@ fn retry_now_is_there_only_while_something_waits() {
     let m = title(&db, "Frieren", 0, false);
     log_row(&db, NOW - 60_000, ANILIST, "Frieren", "chapter 42", LogResult::Sent, "");
     st.open_tracking_log(&db);
-    assert!(!texts(&st).iter().any(|t| t.contains("Retry now")), "{:?}", texts(&st));
+    assert!(!st.tracking_page_rows().iter().any(|r| r.end == PageEnd::Button("Retry now")), "{:?}", texts(&st));
     wish(&db, m, ANILIST, 43.0, NOW);
     st.on_tracking_event(Event::Changed { manga_id: m }, &db);
     let rows = st.tracking_page_rows();
-    assert_eq!(rows[0].name, "Retry now", "{:?}", texts(&st));
-    assert!(rows[0].accent);
+    assert_eq!((rows[0].name.as_str(), &rows[0].end), ("1 waiting", &PageEnd::Button("Retry now")), "{:?}", texts(&st));
     st.cmds.clear();
     tap(&mut st, &db, 0);
     assert!(matches!(jobs(&mut st).as_slice(), [Job::RetryNow]));
@@ -118,7 +118,7 @@ fn waiting_items_are_listed_above_the_history_with_their_next_try() {
     log_row(&db, NOW - 3_600_000, ANILIST, "Frieren", "chapter 42", LogResult::Sent, "");
     st.open_tracking_log(&db);
     let rows = st.tracking_page_rows();
-    assert_eq!(rows[0].name, "Retry now");
+    assert_eq!(rows[0].end, PageEnd::Button("Retry now"));
     assert_eq!(rows[1].text(), "AniList \u{b7} Frieren \u{b7} chapter 43 \u{b7} waiting");
     assert_eq!(rows[1].sub, "AniList \u{b7} next try in 1 min");
     assert_eq!(rows[2].text(), "AniList \u{b7} Frieren \u{b7} chapter 42 \u{b7} sent");
@@ -261,11 +261,11 @@ fn the_choosing_rows_flip_the_site_and_the_kind() {
     let (db, mut st, ids) = library_world();
     st.tracking.accounts.push(TrackerAccount { tracker: MYANIMELIST, name: "x".into(), expired: false });
     st.open_tracking_link_library(&db);
-    assert_eq!(st.tracking_page_rows()[0].sub, "AniList");
+    assert_eq!(st.tracking_page_rows()[0].end, PageEnd::Value("AniList".into()));
     tap_named(&mut st, &db, "Site");
-    assert_eq!(st.tracking_page_rows()[0].sub, "MyAnimeList");
+    assert_eq!(st.tracking_page_rows()[0].end, PageEnd::Value("MyAnimeList".into()));
     tap_named(&mut st, &db, "Titles");
-    assert_eq!(st.tracking_page_rows()[1].sub, "Anime");
+    assert_eq!(st.tracking_page_rows()[1].end, PageEnd::Value("Anime".into()));
     st.cmds.clear();
     tap_named(&mut st, &db, "Find matches");
     assert!(matches!(jobs(&mut st).as_slice(), [Job::MatchLibrary { tracker: 1, media: Media::Anime, titles }] if titles == &vec![(ids[3], "Some Anime".to_string())]));
@@ -282,10 +282,10 @@ fn a_same_title_starts_ticked_and_a_near_one_does_not() {
     let rows = st.tracking_page_rows();
     let a = rows.iter().find(|r| r.name == "Sousou no Frieren").unwrap();
     let b = rows.iter().find(|r| r.name == "Frieren").unwrap();
-    assert_eq!(a.tick, Some(true));
-    assert_eq!(a.sub, "Match: Sousou No Frieren! (100%)");
-    assert_eq!(b.tick, Some(false));
-    assert!(b.sub.starts_with("Match: Sousou no Frieren (") && b.sub.ends_with("%)") && !b.sub.contains("(100%)"), "{}", b.sub);
+    assert_eq!(a.end, PageEnd::Tick(true));
+    assert_eq!(a.sub, "100% \u{b7} Sousou No Frieren!");
+    assert_eq!(b.end, PageEnd::Tick(false));
+    assert!(b.sub.ends_with(" \u{b7} Sousou no Frieren") && !b.sub.starts_with("100%"), "{}", b.sub);
 }
 
 #[test]
@@ -295,10 +295,10 @@ fn no_match_says_so_and_cannot_be_ticked() {
     st.on_tracking_event(Event::Matched { manga_id: ids[0], results: vec![] }, &db);
     let i = st.tracking_page_rows().iter().position(|r| r.name == "Sousou no Frieren").unwrap();
     assert_eq!(st.tracking_page_rows()[i].sub, "No match found");
-    assert_eq!(st.tracking_page_rows()[i].tick, Some(false));
+    assert_eq!(st.tracking_page_rows()[i].end, PageEnd::Tick(false));
     let r = st.tracking_page_row_rect(i).unwrap();
     st.tracking_page_tap(r.x + r.w - 20.0, r.y + r.h * 0.5, &db);
-    assert_eq!(st.tracking_page_rows()[i].tick, Some(false));
+    assert_eq!(st.tracking_page_rows()[i].end, PageEnd::Tick(false));
 }
 
 #[test]
@@ -328,12 +328,12 @@ fn the_link_button_counts_the_ticks() {
     for (m, n) in [(ids[0], "Sousou no Frieren"), (a, "A Title"), (b, "Other")] {
         st.on_tracking_event(Event::Matched { manga_id: m, results: vec![found(m, n)] }, &db);
     }
-    assert!(texts(&st).contains(&"Link 2".to_string()), "{:?}", texts(&st));
+    assert_eq!(st.tracking_page_view().button().map(|b| b.name.clone()), Some("Link 2".to_string()));
     // Tick the near one: three.
     let i = st.tracking_page_rows().iter().position(|r| r.name == "B Title").unwrap();
     let r = st.tracking_page_row_rect(i).unwrap();
     st.tracking_page_tap(r.x + r.w - 20.0, r.y + r.h * 0.5, &db);
-    assert!(texts(&st).contains(&"Link 3".to_string()), "{:?}", texts(&st));
+    assert_eq!(st.tracking_page_view().button().map(|b| b.name.clone()), Some("Link 3".to_string()));
 }
 
 #[test]
@@ -392,7 +392,7 @@ fn choosing_another_result_ticks_it() {
     start(&mut st, &db);
     st.on_tracking_event(Event::Matched { manga_id: ids[0], results: vec![found(1, "Frieren Side Story")] }, &db);
     st.on_tracking_event(Event::MatchDone, &db);
-    assert_eq!(st.tracking_page_rows().iter().find(|r| r.name == "Sousou no Frieren").unwrap().tick, Some(false));
+    assert_eq!(st.tracking_page_rows().iter().find(|r| r.name == "Sousou no Frieren").unwrap().end, PageEnd::Tick(false));
     st.cmds.clear();
     tap_named(&mut st, &db, "Sousou no Frieren");
     assert_eq!(st.modal_shape().map(|s| s.0), Some(ModalKind::TrackSearch));
@@ -405,8 +405,8 @@ fn choosing_another_result_ticks_it() {
     assert!(st.tracking_panel().is_none(), "the search closes");
     assert!(jobs(&mut st).iter().all(|j| !matches!(j, Job::Look { .. })), "choosing links nothing");
     let row = st.tracking_page_rows().iter().find(|r| r.name == "Sousou no Frieren").cloned().unwrap();
-    assert_eq!(row.tick, Some(true));
-    assert!(row.sub.starts_with("Match: Another ("), "{}", row.sub);
+    assert_eq!(row.end, PageEnd::Tick(true));
+    assert!(row.sub.ends_with(" \u{b7} Another"), "{}", row.sub);
     assert!(store::get_link(db.conn(), ids[0], ANILIST).unwrap().is_none());
 }
 
@@ -416,7 +416,8 @@ fn cancelling_midway_leaves_nothing_half_linked() {
     start(&mut st, &db);
     st.on_tracking_event(Event::Matched { manga_id: ids[0], results: vec![found(1, "Sousou no Frieren")] }, &db);
     st.cmds.clear();
-    tap_named(&mut st, &db, "Cancel");
+    assert_eq!(st.library_header_word(), "Cancel");
+    st.tracking_header_tap(&db);
     assert!(matches!(jobs(&mut st).as_slice(), [Job::MatchLibrary { titles, .. }] if titles.is_empty()), "the rest is stopped");
     assert_eq!(texts(&st)[..3], ["Site".to_string(), "Titles".to_string(), "Find matches".to_string()]);
     assert!(store::get_link(db.conn(), ids[0], ANILIST).unwrap().is_none());
@@ -467,4 +468,89 @@ fn several_hundred_rows_scroll() {
     let built = st.tracking.rows_built.get();
     let _ = st.tracking_page_rows();
     assert_eq!(st.tracking.rows_built.get(), built);
+}
+
+#[test]
+fn the_foot_button_reads_link_and_is_greyed_when_nothing_is_ticked_and_never_says_link_0() {
+    let (db, mut st, ids) = library_world();
+    start(&mut st, &db);
+    st.on_tracking_event(Event::Matched { manga_id: ids[0], results: vec![found(1, "Other")] }, &db);
+    let v = st.tracking_page_view();
+    let b = v.button().unwrap();
+    assert_eq!((b.name.as_str(), b.dim, b.act), ("Link", true, PageAct::None));
+    assert!(v.foot, "fixed at the foot of the page");
+    let all: Vec<String> = st.tracking_page_rows().iter().map(|r| r.name.clone()).collect();
+    assert!(!all.iter().any(|n| n == "Link 0"));
+    st.cmds.clear();
+    let r = st.tracking_page_row_rect(st.tracking_page_rows().len() - 1).unwrap();
+    st.tracking_page_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, &db);
+    assert!(jobs(&mut st).is_empty(), "a greyed button does nothing");
+}
+
+#[test]
+fn the_header_button_is_cancel_while_checking_and_start_over_after() {
+    let (db, mut st, _) = library_world();
+    st.open_tracking_link_library(&db);
+    assert_eq!(st.library_header_word(), "");
+    assert_eq!(st.header_words(), "");
+    tap_named(&mut st, &db, "Find matches");
+    assert_eq!((st.library_header_word(), st.header_words()), ("Cancel", "Cancel"));
+    st.on_tracking_event(Event::MatchDone, &db);
+    assert_eq!(st.library_header_word(), "Start over");
+    st.cmds.clear();
+    st.tracking_header_tap(&db);
+    assert_eq!(texts(&st)[0], "Site");
+}
+
+#[test]
+fn choosing_has_one_card_a_quiet_line_and_one_button_under_it() {
+    let (db, mut st, _) = library_world();
+    st.open_tracking_link_library(&db);
+    let v = st.tracking_page_view();
+    assert_eq!((v.n_states, v.n_top, v.n_card, v.note.as_str(), v.foot), (0, 2, 0, "1 title", false));
+    assert!(matches!(v.top()[0].end, PageEnd::Value(ref s) if s == "AniList"));
+    assert_eq!(v.button().unwrap().name, "Find matches");
+}
+
+#[test]
+fn rows_of_a_card_are_one_height_and_the_foot_button_never_covers_a_row() {
+    let (db, mut st, _) = library_world();
+    let extra: Vec<i64> = (0..60).map(|i| title(&db, &format!("Extra {i}"), 0, false)).collect();
+    st.load_from_db(&db);
+    st.height = 1688.0;
+    start(&mut st, &db);
+    for id in &extra {
+        st.on_tracking_event(Event::Matched { manga_id: *id, results: vec![found(*id, "Whatever")] }, &db);
+    }
+    let max = st.tracking_page_max_scroll();
+    assert!(max > 0.0);
+    for at in [0.0, 0.5, 1.0] {
+        st.scroll_y = max * at;
+        let g = st.tracking_page_geo();
+        let b = g.button.unwrap();
+        assert!(g.foot_top.unwrap() < b.y, "the line rows stay above is over the button");
+        assert!(b.y + b.h <= st.page_bottom() + 0.5, "the button stands above the bottom");
+        let v = st.tracking_page_view();
+        let n = v.len();
+        let first = v.n_states;
+        let h = st.tracking_page_row_rect(first).unwrap().h;
+        for i in first..n - 1 {
+            let r = st.tracking_page_row_rect(i).unwrap();
+            assert!((r.h - h).abs() < 0.01, "one height");
+        }
+    }
+    // At the end of the page the last row is wholly above the foot line.
+    st.scroll_y = max;
+    let g = st.tracking_page_geo();
+    let last = st.tracking_page_row_rect(st.tracking_page_view().len() - 2).unwrap();
+    assert!(last.y + last.h <= g.foot_top.unwrap() + 0.5, "{} against {}", last.y + last.h, g.foot_top.unwrap());
+}
+
+#[test]
+fn a_skipped_lines_reason_is_plain_and_only_a_failures_is_in_the_error_colour() {
+    let (db, mut st) = world();
+    log_row(&db, NOW - 60_000, ANILIST, "Frieren", "episode 14", LogResult::Skipped, "the list is already further");
+    st.open_tracking_log(&db);
+    let r = &st.tracking_page_rows()[0];
+    assert!(r.sub_bad.is_empty() && r.keep_bad.is_empty() && r.sub.ends_with("the list is already further"), "{r:?}");
 }

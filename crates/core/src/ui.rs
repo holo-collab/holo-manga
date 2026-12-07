@@ -4306,7 +4306,7 @@ impl AppState {
             Screen::SourceBrowse | Screen::GlobalSearch if self.glass_page() && self.phone_layout() => Some(MainTab::Browse),
             Screen::PrivateLibrary if self.glass_page() && self.phone_layout() => Some(MainTab::More),
             // Settings (and every page in it) and Downloads: More stays lit.
-            Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads | Screen::Addons if self.glass_page() && self.phone_layout() => Some(MainTab::More),
+            Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads | Screen::Addons | Screen::TrackingLog | Screen::TrackingLinkLibrary if self.glass_page() && self.phone_layout() => Some(MainTab::More),
             // The tab the title was opened from stays lit.
             Screen::MangaDetail if self.glass_page() && self.phone_layout() => Some(self.home_tab()),
             _ => None,
@@ -7490,6 +7490,11 @@ impl AppState {
                         });
                     }
                 }
+                Screen::TrackingLinkLibrary => {
+                    if self.header_box_hit(0, x, y, x > self.width - 100.0 * d) {
+                        self.tracking_header_tap(db);
+                    }
+                }
                 Screen::Categories => {
                     if self.header_box_hit(0, x, y, x > self.width - 80.0 * d) {
                         self.cmds.push(AppCmd::ShowTextPrompt {
@@ -9687,7 +9692,7 @@ mod ui_tracking_settings;
 pub use ui_tracking_settings::{TrackAlert, TrackingQuestion};
 #[path = "ui_tracking_pages.rs"]
 mod ui_tracking_pages;
-pub use ui_tracking_pages::{LibraryMatch, LinkLibrary, LogSource, PageAct, PageRow};
+pub use ui_tracking_pages::{LibraryMatch, LinkLibrary, LogSource, PageAct, PageEnd, PageGeo, PageRow, PageView};
 #[path = "ui_tracking_sheet.rs"]
 mod ui_tracking_sheet;
 pub use ui_tracking_sheet::{Edit, TrackingAct, TrackingLayout, TrackingPanel, TrackingRow, TrackingSearch, TrackingSheet};
