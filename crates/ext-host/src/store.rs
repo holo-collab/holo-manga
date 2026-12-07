@@ -10,6 +10,8 @@ use std::time::Duration;
 
 pub struct Store {
     dir: PathBuf,
+    /// How a file is deleted (a test swaps in one that refuses, as Windows does for a file in use).
+    delete: fn(&Path) -> std::io::Result<()>,
 }
 
 fn host_of(url: &str) -> String {
@@ -22,7 +24,42 @@ fn safe(pkg: &str) -> String {
 
 impl Store {
     pub fn new(dir: impl Into<PathBuf>) -> Store {
-        Store { dir: dir.into() }
+        Store { dir: dir.into(), delete: |p| std::fs::remove_file(p) }
+    }
+
+    /// A store that deletes files the given way.
+    pub fn with_delete(mut self, delete: fn(&Path) -> std::io::Result<()>) -> Store {
+        self.delete = delete;
+        self
+    }
+
+    /// A note that this extension was removed but a file of it could not be deleted yet.
+    fn gone_note(&self, pkg: &str) -> PathBuf {
+        self.dir.join(format!("{}.gone", safe(pkg)))
+    }
+
+    /// Deletes the converted code and the APK of [pkg]; true when nothing is left.
+    fn delete_files(&self, pkg: &str) -> bool {
+        let mut clean = self.remove_code(pkg, None);
+        let apk = self.apk_path(pkg);
+        if apk.exists() {
+            clean &= (self.delete)(&apk).is_ok();
+        }
+        clean
+    }
+
+    /// Finishes removals that were refused earlier (a file in use). Runs before anything is
+    /// read, so a leftover file never brings an extension back.
+    pub fn finish_removals(&self) {
+        for e in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            let path = e.path();
+            if path.extension().is_some_and(|x| x == "gone") {
+                let pkg = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                if self.delete_files(&pkg) {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -67,6 +104,8 @@ impl Store {
             return Err(format!("the download is {}, not {pkg}", info.pkg));
         }
         std::fs::rename(path, self.apk_path(pkg)).map_err(|e| format!("couldn't replace the old copy: {e}"))?;
+        // Installed again: an earlier removal note no longer applies.
+        let _ = std::fs::remove_file(self.gone_note(pkg));
         Ok(info)
     }
 
@@ -77,18 +116,22 @@ impl Store {
     }
 
     /// Package names can't contain '-', so "<pkg>-*.jar" belongs to that package alone.
-    fn remove_code(&self, pkg: &str, keep: Option<PathBuf>) {
+    fn remove_code(&self, pkg: &str, keep: Option<PathBuf>) -> bool {
+        let mut clean = true;
         let prefix = format!("{}-", safe(pkg));
         for e in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             if name.starts_with(&prefix) && name.ends_with(".jar") && Some(e.path()) != keep {
-                let _ = std::fs::remove_file(e.path());
+                clean &= (self.delete)(&e.path()).is_ok();
             }
         }
+        clean
     }
 
-    /// The installed extensions and their APKs. Files that aren't readable extensions are skipped.
+    /// The installed extensions and their APKs. Files that aren't readable extensions are
+    /// skipped, and so is one that was removed but whose file could not be deleted yet.
     pub fn installed(&self) -> Vec<(ExtInfo, PathBuf)> {
+        self.finish_removals();
         let mut out: Vec<(ExtInfo, PathBuf)> = std::fs::read_dir(&self.dir)
             .into_iter()
             .flatten()
@@ -96,16 +139,20 @@ impl Store {
             .map(|e| e.path())
             .filter(|p| p.extension().is_some_and(|x| x == "apk"))
             .filter_map(|p| apk::read(&p).ok().map(|i| (i, p)))
+            .filter(|(i, _)| !self.gone_note(&i.pkg).exists())
             .collect();
         out.sort_by(|a, b| a.0.pkg.cmp(&b.0.pkg));
         out
     }
 
-    /// Uninstalls [pkg] and its converted code.
+    /// Uninstalls [pkg] and its converted code. If a file is in use and cannot be deleted now,
+    /// the extension still counts as removed and the file goes at the next look.
     pub fn remove(&self, pkg: &str) -> Result<(), String> {
-        self.remove_code(pkg, None);
-        if let Some((_, apk)) = self.installed().into_iter().find(|(i, _)| i.pkg == pkg) {
-            std::fs::remove_file(apk).map_err(|e| e.to_string())?;
+        let note = self.gone_note(pkg);
+        let _ = std::fs::create_dir_all(&self.dir);
+        std::fs::write(&note, b"removed").map_err(|e| e.to_string())?;
+        if self.delete_files(pkg) {
+            let _ = std::fs::remove_file(&note);
         }
         Ok(())
     }
