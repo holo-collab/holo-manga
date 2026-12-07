@@ -132,6 +132,10 @@ fn draw_app_frame(
 
     r.begin_frame();
     batch.clear();
+    if crate::big_draw::owns_frame(st) {
+        crate::big_draw::draw_big(gl, r, batch, st, screen);
+        return;
+    }
     st.spinner_drawn = false;
 
     if st.screen == Screen::Reader {
@@ -146,6 +150,7 @@ fn draw_app_frame(
         }
         draw_player_overlay(gl, r, batch, st);
         draw_hover(gl, r, batch, st);
+        crate::big_draw::draw_over(gl, r, batch, st);
         r.draw_layer(gl, batch, screen, false);
         return;
     }
@@ -153,6 +158,7 @@ fn draw_app_frame(
         // The video itself was drawn by lib.rs; this adds the controls on top.
         draw_player_overlay(gl, r, batch, st);
         draw_hover(gl, r, batch, st);
+        crate::big_draw::draw_over(gl, r, batch, st);
         r.draw_layer(gl, batch, screen, false);
         return;
     }
@@ -443,6 +449,7 @@ fn draw_app_frame(
     if st.phone_prompt.is_some() && !st.desktop {
         crate::text_dialog::draw_phone_prompt(gl, r, batch, st);
     }
+    crate::big_draw::draw_over(gl, r, batch, st);
     r.draw(gl, batch, screen);
 }
 
@@ -6588,6 +6595,7 @@ fn draw_reader_screen(
     draw_toast(gl, r, batch, st);
     let pill_to = batch.len();
     crate::overlay_motion::finish(batch, st, (pill_from, pill_from), (pill_from, pill_to));
+    crate::big_draw::draw_over(gl, r, batch, st);
     r.draw_layer(gl, batch, screen, false);
 }
 

@@ -16,3 +16,9 @@ impl AppState {
     pub(crate) fn bs_site_hints(&self) -> Vec<(PadButton, &'static str)> { Vec::new() }
     pub(crate) fn bs_site_scroll_room(&self) -> ScrollRoom { ScrollRoom { max: 0.0, area: self.big_content_rect() } }
 }
+
+/// The state for one of this page's samples; none built yet.
+#[cfg(any(test, feature = "samples"))]
+pub(crate) fn browse_sample(_kind: super::big_samples::BigKind, _s: super::modal_samples::SampleSetup) -> Option<(MangaDb, AppState)> {
+    None
+}
