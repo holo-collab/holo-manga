@@ -15,7 +15,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// Where the release files are (a folder on this computer is read too, see [fetcher]).
-pub const BASE: &str = "https://github.com/holo-collab/holo-manga-torrentio/releases/download/v0.1.0/";
+pub const BASE: &str = "https://github.com/holo-collab/holo-torrentio/releases/download/v0.1.0/";
 
 /// Test aid: another address or a local folder for the files, in place of [BASE]. The sum is still
 /// checked. With `HOLO_TORRENTIO_PIN=<size>:<sha256>` the size and sum come from there too (for a
@@ -38,16 +38,14 @@ pub struct Pin {
 // ====================================================================================
 // THE ONE PLACE FOR THE RELEASE VALUES. When the add-on's release is published, put each
 // platform's file name, size in bytes and sha256 here (`sha256sum`), and nothing else changes.
-// A release build (without debug assertions) does not compile while they are still
-// `TO_FILL`, unless it is built with HOLO_TORRENTIO_UNPUBLISHED=1 (then the app refuses the
-// download instead, with "not published yet").
+// A release build (without debug assertions) does not compile while they are still `TO_FILL`.
 // ====================================================================================
 #[cfg(target_os = "linux")]
-const FILE: Pin = Pin { asset: "holo-torrentio-linux-x64", size: 0, sha256: TO_FILL };
+const FILE: Pin = Pin { asset: "holo-torrentio-linux-x64", size: 11459168, sha256: "7d0ed354cdf20d75262644dbd8ce04f9c0239feb26afb2b3aede526bda7bc322" };
 #[cfg(windows)]
-const FILE: Pin = Pin { asset: "holo-torrentio-windows-x64.exe", size: 0, sha256: TO_FILL };
+const FILE: Pin = Pin { asset: "holo-torrentio-windows-x64.exe", size: 11863552, sha256: "fab4308356653ca8755bfcb89bd834ad296a3463f63a922d0735a6c40b76b93b" };
 #[cfg(target_os = "macos")]
-const FILE: Pin = Pin { asset: "holo-torrentio-macos-arm64", size: 0, sha256: TO_FILL };
+const FILE: Pin = Pin { asset: "holo-torrentio-macos-arm64", size: 9231360, sha256: "9067ba6edb10a886c1ab4533008410f79378807b7c1f9068bc4c933fd6da6fe8" };
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 const FILE: Pin = Pin { asset: "none", size: 0, sha256: TO_FILL };
 
@@ -67,13 +65,13 @@ const fn same(a: &str, b: &str) -> bool {
 }
 
 const _: () = assert!(
-    cfg!(debug_assertions) || option_env!("HOLO_TORRENTIO_UNPUBLISHED").is_some() || !same(FILE.sha256, TO_FILL),
-    "torrentio.rs: the release size and sha256 of the add-on are not filled in (see FILE). Fill them in, or build with HOLO_TORRENTIO_UNPUBLISHED=1 for a build that cannot download it."
+    cfg!(debug_assertions) || !same(FILE.sha256, TO_FILL),
+    "torrentio.rs: the release size and sha256 of the add-on are not filled in (see FILE)."
 );
 
-/// The pin the release values stand for, still empty.
+/// The pin the release values stand for.
 #[cfg(test)]
-pub fn unpublished() -> Pin {
+pub fn release_pin() -> Pin {
     FILE
 }
 
@@ -446,8 +444,8 @@ pub fn install_fake(data: &Path) -> Pin {
 
 #[cfg(test)]
 mod tests {
-    /// The files the add-on's release carries are named like this (the sizes and sums are filled
-    /// in by the lead after publishing; the build refuses the placeholders).
+    /// The files the add-on's release carries are named like this, with the published sizes and sums
+    /// (the build refuses the placeholders).
     #[test]
     fn the_release_file_is_named_as_the_release_names_it() {
         let want = if cfg!(target_os = "linux") {
@@ -457,9 +455,13 @@ mod tests {
         } else {
             "holo-torrentio-macos-arm64"
         };
-        assert_eq!(unpublished().asset, want);
-        assert!(is_placeholder(&unpublished()), "the sum is still the marked placeholder");
-        assert_eq!(unpublished().size, 0);
+        assert_eq!(release_pin().asset, want);
+        assert!(!is_placeholder(&release_pin()), "the published sum is filled in");
+        assert!(release_pin().size > 1_000_000);
+        assert_eq!(release_pin().sha256.len(), 64);
+        assert!(release_pin().sha256.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        // The public page's name, and no other.
+        assert_eq!(BASE, "https://github.com/holo-collab/holo-torrentio/releases/download/v0.1.0/");
     }
 
     use super::*;
@@ -605,9 +607,9 @@ mod tests {
     }
 
     #[test]
-    fn the_release_values_are_not_filled_in_yet_and_nothing_downloads_unchecked() {
+    fn a_placeholder_pin_downloads_nothing_unchecked() {
         let d = data("placeholder");
-        let pin = unpublished();
+        let pin = Pin { asset: "x", size: 0, sha256: TO_FILL };
         assert!(is_placeholder(&pin));
         let fetch = |_: &str| -> Result<Box<dyn Read>, String> { panic!("must not fetch") };
         let err = download(&d, &pin, &fetch, &|_, _| {}, &crate::addons::Stop::default()).err().unwrap();

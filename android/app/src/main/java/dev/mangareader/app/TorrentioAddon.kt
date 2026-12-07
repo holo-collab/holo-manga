@@ -28,12 +28,11 @@ object TorrentioAddon {
     /** The text that stands where the release's sum goes until the file is published. */
     const val PLACEHOLDER = "FILL-IN-AT-RELEASE"
 
-    const val BASE = "https://github.com/holo-collab/holo-manga-torrentio/releases/download/v0.1.0/"
+    const val BASE = "https://github.com/holo-collab/holo-torrentio/releases/download/v0.1.0/"
 
     // RELEASE VALUES BEGIN: the only place; a release build refuses to be made while the sum is the placeholder
-    // (see checkTorrentioRelease in app/build.gradle.kts; HOLO_TORRENTIO_UNPUBLISHED=1 skips that check, and the
-    // app then refuses to download rather than load an unchecked file).
-    val FILE = TranslatePack.PackFile("libholo_torrentio-android-arm64.so", 0L, "FILL-IN-AT-RELEASE")
+    // (see checkTorrentioRelease in app/build.gradle.kts).
+    val FILE = TranslatePack.PackFile("libholo_torrentio-android-arm64.so", 11590280L, "550d81891d9da330bab541b81b151a971de052687d5bfe24a39c7e6ae7129730")
     // RELEASE VALUES END
 
     /** The add-on's folder: its file and, under `data`, everything it keeps. */

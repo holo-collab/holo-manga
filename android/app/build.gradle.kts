@@ -87,18 +87,16 @@ val checkFfmpegDecoder = tasks.register("checkFfmpegDecoder") {
 tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(checkFfmpegDecoder) }
 
 // A release build must not be made while the Torrentio add-on's size and sum are still the placeholder
-// (the app would have nothing it could check a download against). HOLO_TORRENTIO_UNPUBLISHED=1 lets a
-// test or preview build through: that app then refuses the download ("not published yet").
+// (the app would have nothing it could check a download against).
 val checkTorrentioRelease = tasks.register("checkTorrentioRelease") {
     val source = file("src/main/java/dev/mangareader/app/TorrentioAddon.kt")
-    val skip = System.getenv("HOLO_TORRENTIO_UNPUBLISHED") == "1"
     doLast {
         val text = source.readText()
         val block = text.substringAfter("// RELEASE VALUES BEGIN").substringBefore("// RELEASE VALUES END")
-        if (!skip && block.contains("FILL-IN-AT-RELEASE")) {
+        if (block.contains("FILL-IN-AT-RELEASE")) {
             throw GradleException(
                 "The Torrentio add-on's size and sha256 are not filled in (TorrentioAddon.kt, RELEASE VALUES). " +
-                    "Fill them in at release, or set HOLO_TORRENTIO_UNPUBLISHED=1 for a build that cannot download it.",
+                    "Fill them in from the published release.",
             )
         }
     }

@@ -61,9 +61,13 @@ class TorrentioAddonTest {
     }
 
     @Test
-    fun the_release_values_are_not_filled_in_yet_and_nothing_downloads_unchecked() {
-        assertFalse(TorrentioAddon.published(TorrentioAddon.FILE))
+    fun the_release_values_are_filled_in_and_a_placeholder_is_never_loaded() {
+        assertTrue(TorrentioAddon.published(TorrentioAddon.FILE))
         assertEquals("libholo_torrentio-android-arm64.so", TorrentioAddon.FILE.name)
+        assertTrue(TorrentioAddon.FILE.size > 1_000_000)
+        assertTrue(Regex("[0-9a-f]{64}").matches(TorrentioAddon.FILE.sha256))
+        assertFalse(TorrentioAddon.published(TorrentioAddon.FILE.copy(sha256 = TorrentioAddon.PLACEHOLDER)))
+        assertEquals("https://github.com/holo-collab/holo-torrentio/releases/download/v0.1.0/", TorrentioAddon.BASE)
     }
 
     @Test
