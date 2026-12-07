@@ -64,13 +64,17 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
     let top = hb - st.scroll_y;
     let (left, width) = (0.0, st.width);
     let label_w = width - 2.0 * gp::LABEL_X_DP * d;
-    glass::draw_label(gl, r, batch, pal, d, left, top + g.look_label_y, label_w, "Look");
+    // Big-screen mode fixes the look: no Look label and no cards then.
+    if !st.big_on() {
+        glass::draw_label(gl, r, batch, pal, d, left, top + g.look_label_y, label_w, "Look");
+    }
     // The two look cards: a preview of the page in that look, the name and what it is.
     let modern_pal = if st.dark() { &MODERN_DARK } else { &MODERN_LIGHT };
     let cards = st.look_card_rects();
+    let shown_cards = if st.big_on() { 0 } else { cards.len() };
     let looks = [("Classic", "Square, the original", Look::Classic), ("Modern", "Rounded, with glass", Look::Modern)];
     let _ = modern_pal;
-    for (c, (name, what, look)) in cards.iter().zip(looks) {
+    for (c, (name, what, look)) in cards.iter().take(shown_cards).zip(looks) {
         let on = st.settings.look == look;
         card(batch, pal, d, *c);
         let round = look == Look::Modern;
@@ -136,22 +140,27 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
         }
     }
     glass::draw_label(gl, r, batch, pal, d, left, top + g.library_label_y, label_w, "Library");
-    let (first, last) = (st.settings_row_rect(manga_core::ui::SettingsSection::Appearance, 0), st.settings_row_rect(manga_core::ui::SettingsSection::Appearance, g.n_rows - 2));
-    let lib = st.card_row_rect(Rect::new(0.0, first.y, width, last.y + last.h - first.y));
-    card(batch, pal, d, lib);
-    glass::draw_label(gl, r, batch, pal, d, left, top + g.size_label_y, label_w, "Size");
-    let size = st.card_row_rect(st.settings_row_rect(manga_core::ui::SettingsSection::Appearance, g.n_rows - 1));
-    card(batch, pal, d, size);
-    for i in 0..g.n_rows {
-        let row = st.card_row_rect(st.settings_row_rect(manga_core::ui::SettingsSection::Appearance, i));
+    use manga_core::ui::{AppearanceRow, SettingsSection::Appearance};
+    let list = st.appearance_rows();
+    let row_at = |i: usize| st.card_row_rect(st.settings_row_rect(Appearance, i));
+    // The Library card holds the rows before Size and Big-screen mode, which have cards of their own.
+    let in_library = list.iter().take_while(|r| !matches!(r, AppearanceRow::Size | AppearanceRow::BigScreen)).count();
+    let (first, last) = (st.settings_row_rect(Appearance, 0), st.settings_row_rect(Appearance, in_library - 1));
+    card(batch, pal, d, st.card_row_rect(Rect::new(0.0, first.y, width, last.y + last.h - first.y)));
+    for (i, kind) in list.iter().enumerate().skip(in_library) {
+        let (label, y) = if *kind == AppearanceRow::Size { ("Size", g.size_label_y) } else { ("Big screen", g.big_label_y) };
+        glass::draw_label(gl, r, batch, pal, d, left, top + y, label_w, label);
+        card(batch, pal, d, row_at(i));
+    }
+    for (i, kind) in list.iter().enumerate() {
+        let row = row_at(i);
         if row.y + row.h < hb || row.y > st.height {
             continue;
         }
         let (title, value) = st.appearance_row_words(i);
-        let logical = if st.desktop && i >= 1 { i + 1 } else { i };
-        let end = if logical == 2 { gp::RowEnd::Switch } else { gp::RowEnd::Glyph };
-        let rg = gp::row_grid(row, gp::RowLead::None, end, d);
-        if i > 0 && i != g.n_rows - 1 {
+        let switch = matches!(kind, AppearanceRow::Badges | AppearanceRow::BigScreen);
+        let rg = gp::row_grid(row, gp::RowLead::None, if switch { gp::RowEnd::Switch } else { gp::RowEnd::Glyph }, d);
+        if i > 0 && i < in_library {
             rule(batch, pal, d, row, row.y);
         }
         if value.is_empty() {
@@ -161,14 +170,11 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
             crate::parts::draw_row_text(gl, r, batch, pal, d, rg.text_x, row.y, rg.text_w, title, &value, 1, 0);
         }
         if let Some(e) = rg.end {
-            if logical == 2 {
-                glass::draw_switch(batch, pal, d, e, st.settings.show_unread_badges);
-            } else {
-                if st.setting_choice_at(manga_core::ui::SettingsSection::Appearance, i).is_some() {
-                    crate::draw_ui::draw_row_updown(batch, pal, d, e);
-                } else {
-                    crate::draw_ui::draw_row_chevron(batch, pal, d, e);
-                }
+            match kind {
+                AppearanceRow::Badges => glass::draw_switch(batch, pal, d, e, st.settings.show_unread_badges),
+                AppearanceRow::BigScreen => glass::draw_switch(batch, pal, d, e, st.settings.big_screen),
+                _ if st.setting_choice_at(Appearance, i).is_some() => crate::draw_ui::draw_row_updown(batch, pal, d, e),
+                _ => crate::draw_ui::draw_row_chevron(batch, pal, d, e),
             }
         }
     }

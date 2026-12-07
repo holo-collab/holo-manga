@@ -295,6 +295,11 @@ impl AppState {
                 ];
                 if self.desktop {
                     rows.remove(1);
+                    rows.push((BIG_ROW_NAME, BIG_ROW_NOTE.into(), SetRowKind::Toggle(self.settings.big_screen)));
+                }
+                // Big-screen mode has its own sizes: the size choice is not offered in it.
+                if self.big_on() {
+                    rows.retain(|r| r.0 != "Interface size");
                 }
                 rows
             }
@@ -526,7 +531,7 @@ impl AppState {
     /// How many rows a section has on its card, without building them.
     fn settings_row_total(&self, sec: SettingsSection) -> usize {
         match sec {
-            SettingsSection::Appearance => if self.desktop { 3 } else { 4 },
+            SettingsSection::Appearance => self.appearance_rows().len(),
             SettingsSection::Library => if self.desktop { 8 } else { 10 },
             SettingsSection::Reader => 8,
             SettingsSection::Player => 6 + usize::from(self.player_method_row().is_some()) + usize::from(self.player_gives_way_row().is_some()) + usize::from(self.desktop && self.rtx_hdr),
@@ -557,7 +562,7 @@ impl AppState {
     pub fn settings_wide_layout(&self) -> std::rc::Rc<SettingsWide> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (self.width.to_bits(), self.density.to_bits(), self.modern(), self.desktop, self.content_left().to_bits()).hash(&mut h);
+        (self.width.to_bits(), self.density.to_bits(), self.modern(), self.desktop, self.big_on(), self.content_left().to_bits()).hash(&mut h);
         for sec in WIDE_SECTIONS {
             self.settings_row_total(sec).hash(&mut h);
         }
@@ -593,7 +598,7 @@ impl AppState {
         let toggles_h = toggles.last().map_or(0.0, |&(t, h, _)| t + h);
         // The head of Appearance: the look cards and, in Modern, Theme and Frosted glass.
         let head_h = |sec: SettingsSection| -> f32 {
-            if sec != SettingsSection::Appearance {
+            if sec != SettingsSection::Appearance || self.big_on() {
                 0.0
             } else if modern && !self.look_rows_shown() {
                 (16.0 + gp::LOOK_CARD_H_DP + 16.0) * d
@@ -621,7 +626,7 @@ impl AppState {
             let head = head_h(*sec);
             let rows: Vec<Rect> = layouts[i].iter().map(|&(t, h, _)| Rect::new(card.x, card.y + head + t, col_w, h)).collect();
             let (mut look, mut theme, mut frosted, mut reduce) = (None, None, None, None);
-            if *sec == SettingsSection::Appearance {
+            if *sec == SettingsSection::Appearance && !self.big_on() {
                 if modern {
                     let w = (col_w - 32.0 * d - 12.0 * d) * 0.5;
                     let ly = card.y + 16.0 * d;

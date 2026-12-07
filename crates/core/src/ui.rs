@@ -8135,8 +8135,8 @@ impl AppState {
     }
     match sec {
         // A computer sizes its cards to the window, so the phone's column count isn't offered.
-        SettingsSection::Appearance => match if self.desktop && idx >= 1 { idx + 1 } else { idx } {
-            0 => {
+        SettingsSection::Appearance => match self.appearance_rows().get(idx) {
+            Some(AppearanceRow::Display) => {
                 self.settings.library_display = match self.settings.library_display {
                     LibraryDisplay::CompactGrid => LibraryDisplay::ComfortableGrid,
                     LibraryDisplay::ComfortableGrid => LibraryDisplay::List,
@@ -8144,7 +8144,7 @@ impl AppState {
                 };
                 let _ = db.save_settings(&self.settings);
             }
-            1 => {
+            Some(AppearanceRow::Columns) => {
                 self.settings.library_columns = match self.settings.library_columns {
                     2 => 3,
                     3 => 4,
@@ -8152,12 +8152,13 @@ impl AppState {
                 };
                 let _ = db.save_settings(&self.settings);
             }
-            2 => {
+            Some(AppearanceRow::Badges) => {
                 self.settings.show_unread_badges = !self.settings.show_unread_badges;
                 let _ = db.save_settings(&self.settings);
             }
-            3 => self.cycle_ui_scale(db),
-            _ => {}
+            Some(AppearanceRow::Size) => self.cycle_ui_scale(db),
+            Some(AppearanceRow::BigScreen) => self.set_big_screen(!self.settings.big_screen, true, db),
+            None => {}
         },
         SettingsSection::Library => match idx {
             0 => {
@@ -9516,7 +9517,7 @@ mod list_insets_tests;
 pub use ui_downloads::{DlButton, DlJobParts, DlRow, DlRowAt, DlState, DlView, DownloadJob};
 #[path = "ui_choices.rs"]
 mod ui_choices;
-pub use ui_choices::{Choice, DataRow, CATEGORIES_ADD_WORD};
+pub use ui_choices::{AppearanceRow, Choice, DataRow, BIG_ROW_NAME, BIG_ROW_NOTE, CATEGORIES_ADD_WORD};
 #[path = "ui_site_error.rs"]
 mod ui_site_error;
 pub use ui_site_error::ErrButton;
