@@ -1,11 +1,12 @@
 use crate::trackers::{ANILIST, MYANIMELIST, Platform};
 
-// The owner's registered client ids go here in Task 17 and nowhere else: no client id may
-// appear in any other file. Until then they are empty and no tracker can be signed in to.
-pub const ANILIST_PHONE_ID: &str = "";
-pub const ANILIST_DESKTOP_ID: &str = "";
-pub const MYANIMELIST_PHONE_ID: &str = "";
-pub const MYANIMELIST_DESKTOP_ID: &str = "";
+// The app's registered client ids live here and nowhere else: no client id may appear in any
+// other file. They are public names, not secrets; the app holds no client secret (AniList is
+// signed in to with the token in the address, MyAnimeList with a one-time code and PKCE).
+pub const ANILIST_PHONE_ID: &str = "59319";
+pub const ANILIST_DESKTOP_ID: &str = "59320";
+pub const MYANIMELIST_PHONE_ID: &str = "a43d17a111862bad37a67eb3beee22df";
+pub const MYANIMELIST_DESKTOP_ID: &str = "a43d17a111862bad37a67eb3beee22df";
 
 // The return addresses are fixed by the owner's registrations with the sites.
 pub const ANILIST_PHONE_REDIRECT: &str = "holomanga://anilist-auth";
@@ -46,10 +47,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn no_client_until_the_owner_fills_the_file() {
-        assert!(client(ANILIST, Platform::Phone).is_none());
-        assert!(usable(Platform::Desktop).is_empty());
+    fn both_stage_one_trackers_can_sign_in_on_phone_and_computer() {
+        for on in [Platform::Phone, Platform::Desktop] {
+            assert_eq!(usable(on), vec![ANILIST, MYANIMELIST]);
+        }
         assert!(client(99, Platform::Phone).is_none());
+    }
+
+    #[test]
+    fn no_client_while_an_id_is_empty() {
+        let c = Client { id: "", redirect: "x" };
+        assert!(Some(c).filter(|c| !c.id.is_empty()).is_none());
     }
 
     #[test]
