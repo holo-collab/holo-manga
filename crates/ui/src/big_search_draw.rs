@@ -58,7 +58,7 @@ pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
                     continue;
                 }
                 let item = lay.items[*i].clone();
-                let focused = focus == Some(1000 + *i as u64);
+                let focused = focus == Some(lay.ids[*i]);
                 parts::cover_tile(gl, r, batch, st, *rect, &item, focused, 0.0, false);
             }
             cut_to(batch, from, room.y, room.y + room.h);

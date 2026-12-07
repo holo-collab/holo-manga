@@ -224,3 +224,27 @@ fn with_every_title_filtered_out_the_grid_still_offers_the_filters() {
     assert!(st.big_press(PadButton::Y, 0, &db));
     assert!(st.lib_sheet_open, "Y opens it too");
 }
+
+// I4
+
+#[test]
+fn a_slower_site_answering_does_not_move_the_search_highlight_to_another_title() {
+    let (db, mut st) = big_sample(BigKind::SearchResults, big_setup(1280.0, 800.0)).unwrap();
+    // The first site is still searching; the second has answered.
+    let first = st.global_results[0].clone();
+    st.global_results[0].items.clear();
+    st.global_results[0].loading = true;
+    // Move onto the second site's first cover.
+    press(&mut st, &db, PadButton::Pad(Dir::Down));
+    press(&mut st, &db, PadButton::Pad(Dir::Down));
+    let lit_before = st.big_focus_target().unwrap();
+    let title_before = st.big_search_layout(st.big.scroll).items.iter().zip(st.big_search_layout(st.big.scroll).ids.iter()).find(|(_, id)| **id == lit_before.id).map(|(m, _)| m.url.clone());
+    assert!(title_before.is_some(), "a result cover is lit");
+    // The first site answers: its covers come in above.
+    st.global_results[0] = first;
+    st.global_results[0].loading = false;
+    let _ = st.big_focus_target();
+    st.big_press(PadButton::A, 0, &db);
+    let opened = st.detail_manga.as_ref().map(|m| m.url.clone());
+    assert_eq!(opened, title_before, "A opens the title that was lit");
+}

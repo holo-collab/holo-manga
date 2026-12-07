@@ -34,6 +34,9 @@ pub enum SearchView {
 #[derive(Clone, Debug, Default)]
 pub struct SearchLayout {
     pub items: Vec<MangaItem>,
+    /// Each cover's id, in the order of `items`: from the title's site and address, so it stays
+    /// the same when another site's answer comes in above it.
+    pub ids: Vec<u64>,
     pub labels: Vec<(Rect, String)>,
     /// Each cover's rect and its place in `items`.
     pub tiles: Vec<(Rect, usize)>,
@@ -52,7 +55,15 @@ pub fn site_count_words(n: usize) -> String {
 
 const FIELD_ID: u64 = 1;
 const BUTTON_ID: u64 = 2;
-const TILE_ID: u64 = 1000;
+const TILE_ID: u64 = 1 << 62;
+
+/// A result cover's id: named by what it is (library or site, source, address), never by its place.
+fn tile_id(in_library: bool, item: &MangaItem) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (in_library, item.source_id, &item.url).hash(&mut h);
+    TILE_ID | (h.finish() & (TILE_ID - 1))
+}
 
 /// The page's text box, and the line of text inside it that the host's text field is laid over.
 pub fn big_search_field_rects(w: f32, h: f32) -> (Rect, Rect) {
@@ -154,7 +165,7 @@ impl AppState {
     }
 
     /// The covers for the words asked: the library's titles that hold them, then each site's.
-    fn bs_search_sections(&self) -> Vec<(String, Vec<MangaItem>)> {
+    fn bs_search_sections(&self) -> Vec<(String, bool, Vec<MangaItem>)> {
         let mut out = Vec::new();
         if let Some(q) = self.big.search.asked.as_deref().map(str::to_lowercase).filter(|q| !q.is_empty()) {
             let kind = self.kind();
@@ -165,12 +176,12 @@ impl AppState {
                 .cloned()
                 .collect();
             if !mine.is_empty() {
-                out.push((SEARCH_LIBRARY.to_string(), mine));
+                out.push((SEARCH_LIBRARY.to_string(), true, mine));
             }
         }
         for g in &self.global_results {
             if !g.items.is_empty() {
-                out.push((g.name.clone(), g.items.clone()));
+                out.push((g.name.clone(), false, g.items.clone()));
             }
         }
         out
@@ -220,7 +231,7 @@ impl AppState {
         if loading > 0 && !sections.is_empty() {
             label(&mut lay, &mut y, format!("Still searching {}...", site_count_words(loading)));
         }
-        for (n, (name, items)) in sections.into_iter().enumerate() {
+        for (n, (name, in_library, items)) in sections.into_iter().enumerate() {
             if n > 0 || !lay.labels.is_empty() {
                 y += g.gap_y;
             }
@@ -232,6 +243,7 @@ impl AppState {
             }
             let rows = items.len().div_ceil(g.cols) as f32;
             y += rows * g.tile_h + (rows - 1.0) * g.gap_y;
+            lay.ids.extend(items.iter().map(|m| tile_id(in_library, m)));
             lay.items.extend(items);
         }
         lay.content_h = if lay.items.is_empty() { 0.0 } else { y + g.gap_x };
@@ -254,7 +266,10 @@ impl AppState {
         let (field, _) = big_search_field_rects(self.window_w(), self.height);
         let mut out = vec![Target { id: FIELD_ID, rect: field }];
         match self.big_search_view() {
-            SearchView::Results => out.extend(self.big_search_layout(self.big.scroll).tiles.into_iter().map(|(r, i)| Target { id: TILE_ID + i as u64, rect: r })),
+            SearchView::Results => {
+                let lay = self.big_search_layout(self.big.scroll);
+                out.extend(lay.tiles.iter().map(|(r, i)| Target { id: lay.ids[*i], rect: *r }));
+            }
             SearchView::Nothing(_) => out.push(Target { id: BUTTON_ID, rect: state_geom(self.big_search_state_area(), self.height, true).button }),
             _ => {}
         }
@@ -267,9 +282,9 @@ impl AppState {
                 let Some(id) = self.big_focus_target().map(|t| t.id) else { return true };
                 if id == FIELD_ID || id == BUTTON_ID {
                     self.big_open_keyboard(KeyboardFor::Search);
-                } else if let Some(i) = id.checked_sub(TILE_ID) {
+                } else if id & TILE_ID != 0 {
                     let lay = self.big_search_layout(self.big.scroll);
-                    if let Some(item) = lay.items.get(i as usize).cloned() {
+                    if let Some(item) = lay.ids.iter().position(|i| *i == id).and_then(|i| lay.items.get(i)).cloned() {
                         self.big.search.opened = Some((id, self.big.scroll_to));
                         self.open_manga_detail(item, db);
                     }
