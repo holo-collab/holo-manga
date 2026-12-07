@@ -3689,6 +3689,10 @@ impl AppState {
 
     /// Mihon-style adaptive navigation rail on unfolded Fold / tablet top-level screens.
     pub fn use_nav_rail(&self) -> bool {
+        // Big-screen mode has no side panel or tab rail on its kept pages.
+        if self.big_on() {
+            return false;
+        }
         if !self.desktop && self.modern() {
             // Modern on a phone or tablet: the rail is the computer's frame (`side_frame`), on
             // every page that shows the tab bar on a folded phone.
@@ -4339,7 +4343,10 @@ impl AppState {
 
     /// Where the page's scroll range ends: the bar's top.
     pub fn bottom_bar_top(&self) -> f32 {
-        if self.floating_bar() {
+        if self.big_on() {
+            // Big-screen mode has no tab bar: a page runs to the hints strip.
+            self.height - self.bot_ins
+        } else if self.floating_bar() {
             self.full_bar_rect().y
         } else if self.use_nav_rail() {
             // Picking covers beside the glass rail: the tray takes the bar's place at the foot of the page.
@@ -9629,6 +9636,12 @@ pub mod big_title;
 pub mod big_menu;
 #[path = "big_kept.rs"]
 pub mod big_kept;
+#[cfg(any(test, feature = "samples"))]
+#[path = "big_kept_samples.rs"]
+pub mod big_kept_samples;
+#[cfg(test)]
+#[path = "big_kept_tests.rs"]
+mod big_kept_tests;
 #[path = "big_media.rs"]
 pub mod big_media;
 #[cfg(any(test, feature = "samples"))]

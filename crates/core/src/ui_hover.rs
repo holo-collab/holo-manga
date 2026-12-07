@@ -436,7 +436,8 @@ impl AppState {
     /// The tabs of the bottom bar on a phone-sized window (the side panel has gone).
     fn nav_spots(&self, out: &mut Vec<HoverSpot>) {
         let d = self.density;
-        if self.use_nav_rail() || self.library_tray_drawn() || !(matches!(self.screen, Screen::Main(_)) || self.subpage_bar()) {
+        // Big-screen mode has no tab bar: the highlight, not the pointer, picks a page.
+        if self.big_on() || self.use_nav_rail() || self.library_tray_drawn() || !(matches!(self.screen, Screen::Main(_)) || self.subpage_bar()) {
             return;
         }
         let bar = self.nav_bar_rect();
@@ -743,7 +744,7 @@ impl AppState {
 
     /// The page's visible band: from under the header to above the bottom bar.
     fn hover_band(&self) -> (f32, f32) {
-        let bottom = if (matches!(self.screen, Screen::Main(_)) || self.subpage_bar()) && !self.use_nav_rail() { self.nav_bar_rect().y } else { self.height - self.bot_ins };
+        let bottom = if (matches!(self.screen, Screen::Main(_)) || self.subpage_bar()) && !self.use_nav_rail() && !self.big_on() { self.nav_bar_rect().y } else { self.height - self.bot_ins };
         (self.header_bottom(), bottom)
     }
 
