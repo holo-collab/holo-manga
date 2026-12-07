@@ -182,7 +182,7 @@ pub const SEG_MAX: usize = 3;
 /// below the header row, whose controls end 5 above its bottom.
 pub const PAGE_TOP_DP: f32 = 11.0;
 /// The two look cards on Appearance.
-pub const LOOK_CARD_H_DP: f32 = 172.0;
+pub const LOOK_CARD_H_DP: f32 = 154.0;
 /// How far above and below a picture in a list row (a cover, a source's tile): the picture
 /// stays clear of the card's 26 dp curve and the rows do not feel packed.
 pub const THUMB_PAD_Y_DP: f32 = 16.0;

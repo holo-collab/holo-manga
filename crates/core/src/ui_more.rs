@@ -39,8 +39,6 @@ const HEADER_H: f32 = 92.0;
 const ROW_H: f32 = 58.0;
 /// What each further line of a description adds to a row.
 pub const DESC_LINE_DP: f32 = 17.0;
-/// The Settings hub's rows are a little taller than More's.
-const HUB_ROW_H: f32 = 68.0;
 
 const GAP: f32 = ui_flow::GAP_DP;
 /// The new-look note: its card, and the space it takes above the first row.
@@ -322,7 +320,7 @@ impl AppState {
                 let (title, desc) = self.more_row_text(*row);
                 // Modern: one line cut with an ellipsis, unless the row is marked two (then
                 // measured). A one-line row needs no measuring at all.
-                let ((lines, split), done) = if self.modern() && !self.more_row_two(*row) {
+                let ((lines, split), done) = if desc.is_empty() || (self.modern() && !self.more_row_two(*row)) {
                     ((usize::from(!desc.is_empty()), 0), true)
                 } else {
                     self.desc_result(&desc, self.more_desc_width_in(*row, fx, fw))
@@ -375,18 +373,13 @@ impl AppState {
             }
         }
         let mut info = HubInfo::default();
-        let mut complete = true;
+        let complete = true;
         let mut y = if self.modern() { super::glass_parts::PAGE_TOP_DP * self.density } else { 0.0 };
         for (i, sec) in SettingsSection::HUB.iter().enumerate() {
-            let ((lines, split), done) = if self.modern() {
-                ((1, 0), true)
-            } else {
-                self.desc_result(sec.subtitle_in(self.settings.look, self.desktop), self.hub_desc_width_px())
-            };
-            complete &= done;
+            let _ = sec;
             info.tops[i] = y;
-            info.lines[i] = (lines, split);
-            y += if self.modern() { super::glass_parts::row_min_dp(lines) } else { row_height_dp(HUB_ROW_H, lines, DESC_LINE_DP) } * self.density;
+            info.lines[i] = (0, 0);
+            y += if self.modern() { super::glass_parts::row_min_dp(0) } else { ROW_H } * self.density;
         }
         info.tops[SettingsSection::HUB.len()] = y;
         let rc = std::rc::Rc::new(info);
@@ -408,8 +401,8 @@ impl AppState {
         use MoreRow::*;
         let modern = self.modern();
         match row {
-            DownloadedOnly => ("Downloaded only", "Hide titles with no downloads".into()),
-            Incognito => ("Incognito mode", "Reading isn't added to history".into()),
+            DownloadedOnly => ("Downloaded only", "".into()),
+            Incognito => ("Incognito mode", "".into()),
             PrivateLibrary => (
                 "Private library",
                 if !self.private_vault_exists {
@@ -435,7 +428,7 @@ impl AppState {
                 let running = self.translating.len();
                 (TRANSLATIONS_TITLE, if running > 0 { format!("{running} running").into() } else { "Nothing waiting".into() })
             }
-            Settings => ("Settings", if modern { "" } else { "Appearance, Library, Reader, Player, Browse" }.into()),
+            Settings => ("Settings", "".into()),
             About => ("About", if modern { "" } else { "Version 0.6.1" }.into()),
         }
     }

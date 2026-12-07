@@ -387,7 +387,7 @@ fn the_settings_page_has_every_action_and_no_titles() {
     let rows = st.private_settings_rows();
     let names: Vec<_> = rows.iter().map(|r| r.0.as_str()).collect();
     assert_eq!(names, ["Status", "Password", "Fingerprint", "Back up", "Restore", "Lock now"]);
-    assert_eq!(rows[0].1, "Unlocked until you leave the app");
+    assert_eq!(rows[0].1, "Unlocked");
     assert!(matches!(rows[2].2, SetRowKind::Toggle(false)));
     // Restore.
     st.cmds.clear();

@@ -70,8 +70,8 @@ fn more_has_the_boards_rows_in_the_boards_order_in_both_looks() {
 fn more_says_the_state_of_each_row_in_plain_words() {
     use MoreRow::*;
     let (_db, mut st) = phone(Look::Modern);
-    assert_eq!(desc(&st, DownloadedOnly), "Hide titles with no downloads");
-    assert_eq!(desc(&st, Incognito), "Reading isn't added to history");
+    assert_eq!(desc(&st, DownloadedOnly), "", "a switch row has a name and no grey line");
+    assert_eq!(desc(&st, Incognito), "");
     // Private library: Not set up, Locked, or Unlocked.
     assert_eq!(desc(&st, PrivateLibrary), "Not set up");
     st.private_vault_exists = true;
@@ -179,7 +179,7 @@ fn data_and_storage_is_a_settings_page_and_move_library_is_in_it() {
 #[test]
 fn the_move_library_row_has_its_words() {
     let (_db, st) = phone(Look::Modern);
-    assert_eq!(st.data_storage_row_text(st.data_move_row()), ("Move library to another source", "Switch titles to another site"));
+    assert_eq!(st.data_storage_row_text(st.data_move_row()), ("Move library to another source", ""));
 }
 
 // ---- the Settings hub ----
@@ -191,18 +191,9 @@ fn the_settings_hub_has_the_boards_rows_with_data_and_storage_sixty_high() {
     let d = st.density;
     assert_eq!(SettingsSection::HUB[5], SettingsSection::DataStorage);
     assert_eq!(SettingsSection::HUB.len(), 7);
-    let want = [
-        (SettingsSection::Appearance, "Look, theme, glass, library layout"),
-        (SettingsSection::Library, "Sorting, update checks, categories"),
-        (SettingsSection::Reader, "Reading mode, keep screen on"),
-        (SettingsSection::Player, "Video quality, skipping, subtitles"),
-        (SettingsSection::Browse, "Extension lists, 18+ sites, language"),
-        (SettingsSection::DataStorage, "Back up, restore, free up space"),
-        (SettingsSection::Translation, "Your own translation service"),
-    ];
-    for (i, (sec, words)) in want.iter().enumerate() {
+    for (i, sec) in [SettingsSection::Appearance, SettingsSection::Library, SettingsSection::Reader, SettingsSection::Player, SettingsSection::Browse, SettingsSection::DataStorage, SettingsSection::Translation].iter().enumerate() {
         assert_eq!(SettingsSection::HUB[i], *sec);
-        assert_eq!(sec.subtitle_for(false), *words);
+        assert_eq!(st.hub_row_lines(i), 0, "a hub row has a name and no grey line");
         assert_eq!(st.hub_row_h(i), 56.0 * d, "rows are 56 high");
     }
     assert_eq!(st.hub_row_top(0), 11.0 * d, "16 under the header's controls");
@@ -267,14 +258,14 @@ fn appearance_stands_where_the_board_has_it() {
     let (d, hb) = (st.density, st.header_bottom());
     let [classic, modern] = st.look_card_rects();
     assert_eq!(classic.y, hb + 43.0 * d, "label Look, then the cards");
-    assert_eq!(classic.h, 172.0 * d);
+    assert_eq!(classic.h, 154.0 * d);
     assert_eq!((classic.x, modern.x - classic.x - classic.w), (16.0 * d, 12.0 * d));
     assert_eq!(modern.x + modern.w, W - 16.0 * d);
     let seg = st.theme_option_rects();
-    assert_eq!(seg[0].y, hb + (43.0 + 172.0 + 28.0 + 26.0 + 6.0) * d, "label Theme 28 under the cards, then the track");
+    assert_eq!(seg[0].y, hb + (43.0 + 154.0 + 28.0 + 26.0 + 6.0) * d, "label Theme 28 under the cards, then the track");
     assert_eq!(seg[0].h, 36.0 * d);
     let f = st.frosted_row_rect();
-    assert_eq!(f.y, hb + (43.0 + 172.0 + 28.0 + 26.0 + 6.0 + 36.0 + 12.0) * d);
+    assert_eq!(f.y, hb + (43.0 + 154.0 + 28.0 + 26.0 + 6.0 + 36.0 + 12.0) * d);
 }
 
 #[test]
@@ -306,21 +297,6 @@ fn the_look_cards_pick_the_look_and_the_frosted_row_flips_the_glass() {
     tap_rect(&mut st, &db, f);
     assert_eq!(st.settings.frosted_glass, !before);
     assert!(st.settings.glass_chosen);
-}
-
-#[test]
-fn the_glass_words_are_honest_for_each_platform() {
-    let (_db, phone_st) = appearance(Look::Modern, false);
-    let words = phone_st.glass_text();
-    assert!(words.starts_with("Bars blur what scrolls under them"), "{words}");
-    assert!(words.contains("older phone") && words.contains("slow"), "older phones can turn it off if it feels slow: {words}");
-    assert!(phone_st.frosted_row_two(), "that is two lines, so the row is marked two-line");
-    assert_eq!(phone_st.frosted_row_rect().h, gp::row_min_dp(2) * phone_st.density);
-    let (_db, desk) = appearance(Look::Modern, true);
-    let words = desk.glass_text();
-    assert!(words.ends_with("the side panel stays tinted"), "{words}");
-    assert!(!words.to_lowercase().contains("phone"));
-    assert!(!desk.frosted_row_two());
 }
 
 #[test]
@@ -707,14 +683,6 @@ fn reduce_motion_is_a_card_under_frosted_glass_and_a_tap_flips_it_and_keeps_it()
     assert!(db.load_settings().reduce_motion, "kept");
     tap_rect(&mut st, &db, r);
     assert!(!st.reduced_motion());
-    // Once the switch has been used by hand the note says only what it does.
-    let words = st.reduce_motion_text();
-    assert!(!words.contains("Follows"), "{words}");
-    let (_db, fresh) = appearance(Look::Modern, false);
-    let words = fresh.reduce_motion_text();
-    assert!(words.contains("Follows your phone") && !words.to_lowercase().contains("computer"), "{words}");
-    let (_db, desk) = appearance(Look::Modern, true);
-    assert!(desk.reduce_motion_text().contains("this computer"));
 }
 
 #[test]
@@ -725,14 +693,3 @@ fn the_reduce_motion_switch_shows_what_is_in_force_even_when_the_device_decides(
     assert!(!st.settings.reduce_chosen);
 }
 
-#[test]
-fn classics_appearance_subtitle_names_only_what_its_page_has() {
-    let classic = SettingsSection::Appearance.subtitle_in(Look::Classic, false);
-    assert!(!classic.to_lowercase().contains("glass"), "{classic}");
-    assert_eq!(SettingsSection::Appearance.subtitle_in(Look::Modern, false), "Look, theme, glass, library layout");
-    for sec in SettingsSection::HUB {
-        if sec != SettingsSection::Appearance {
-            assert_eq!(sec.subtitle_in(Look::Classic, false), sec.subtitle_in(Look::Modern, false));
-        }
-    }
-}

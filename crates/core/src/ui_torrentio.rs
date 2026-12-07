@@ -81,18 +81,18 @@ impl AppState {
         }
         let s = &self.settings;
         let mut rows = vec![
-            ("Video storage", "How much the videos it keeps may take. The ones watched longest ago go first.".to_string(), SetRowKind::Value(format!("{} GB", self.torrentio_store_gb()))),
+            ("Video storage", String::new(), SetRowKind::Value(format!("{} GB", self.torrentio_store_gb()))),
             (
                 "Upload speed",
-                "How fast others may take parts from you, only while a video is open.".to_string(),
+                String::new(),
                 SetRowKind::Value(if s.torrentio_up_kbps == 0 { "No limit".to_string() } else { format!("{} KB/s", s.torrentio_up_kbps) }),
             ),
         ];
         if !self.desktop {
-            rows.push(("Use mobile data", "Off: it waits for Wi-Fi.".to_string(), SetRowKind::Toggle(s.torrentio_mobile_data)));
+            rows.push(("Use mobile data", String::new(), SetRowKind::Toggle(s.torrentio_mobile_data)));
         }
         let (note, end) = if s.torrentio_link.is_empty() {
-            ("Paste a link from Torrentio's configure page to use its options.".to_string(), "Not set")
+            (String::new(), "Not set")
         } else {
             // The link can carry a key of the person's: only where it comes from is shown.
             (format!("From {}", link_host(&s.torrentio_link)), "Set")

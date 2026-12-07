@@ -361,7 +361,7 @@ fn turning_rtx_hdr_on_without_nvidias_files_opens_add_ons_and_downloads_nothing(
 fn the_hdr_setting_says_what_it_needs() {
     let mut st = library(true, 1280.0);
     st.rtx_hdr = true;
-    assert!(st.rtx_hdr_note().contains("HDR screen"), "{}", st.rtx_hdr_note());
+    assert_eq!(st.rtx_hdr_note(), "", "nothing to say while it can work");
     st.hdr_screen = Some(false);
     assert!(st.rtx_hdr_note().contains("turn on HDR"), "{}", st.rtx_hdr_note());
     st.rtx_frames = true;

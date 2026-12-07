@@ -37,9 +37,9 @@ impl AppState {
                 PrivateRow::State => (
                     "Status".to_string(),
                     if !self.private_vault_exists {
-                        "Not set up. Set a password to start".to_string()
+                        "Not set up".to_string()
                     } else if self.private_unlocked {
-                        "Unlocked until you leave the app".to_string()
+                        "Unlocked".to_string()
                     } else {
                         "Locked".to_string()
                     },
@@ -47,21 +47,21 @@ impl AppState {
                 ),
                 PrivateRow::Password => {
                     if self.private_vault_exists {
-                        ("Password".to_string(), "Change the password".to_string(), SetRowKind::Action("Change"))
+                        ("Password".to_string(), String::new(), SetRowKind::Action("Change"))
                     } else {
-                        ("Password".to_string(), "Choose one to keep private titles behind".to_string(), SetRowKind::Action("Set up"))
+                        ("Password".to_string(), String::new(), SetRowKind::Action("Set up"))
                     }
                 }
                 PrivateRow::Fingerprint => {
                     if self.private_has_bio || self.private_can_bio {
-                        ("Fingerprint".to_string(), "Unlock with your fingerprint".to_string(), SetRowKind::Toggle(self.private_has_bio))
+                        ("Fingerprint".to_string(), String::new(), SetRowKind::Toggle(self.private_has_bio))
                     } else {
                         ("Fingerprint".to_string(), "Not available on this device".to_string(), SetRowKind::Info)
                     }
                 }
-                PrivateRow::Backup => ("Back up".to_string(), "Save the private library on its own".to_string(), SetRowKind::Action("Save")),
-                PrivateRow::Restore => ("Restore".to_string(), "Bring private titles back from a backup".to_string(), SetRowKind::Action("Restore")),
-                PrivateRow::Lock => ("Lock now".to_string(), "Locks the private library at once".to_string(), SetRowKind::Action("Lock")),
+                PrivateRow::Backup => ("Back up".to_string(), String::new(), SetRowKind::Action("Save")),
+                PrivateRow::Restore => ("Restore".to_string(), String::new(), SetRowKind::Action("Restore")),
+                PrivateRow::Lock => ("Lock now".to_string(), String::new(), SetRowKind::Action("Lock")),
             })
             .collect()
     }
