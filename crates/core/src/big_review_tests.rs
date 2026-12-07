@@ -375,3 +375,69 @@ fn a_site_cover_not_in_the_library_has_no_mark_or_download_rows() {
     assert!(!rows.iter().any(|r| r.starts_with("Mark all") || r.starts_with("Download")), "{rows:?}");
     assert!(rows.iter().any(|r| r == "Add to library"), "{rows:?}");
 }
+
+// I7 and I6 (core half)
+
+fn kept_state_for(page: super::big_kept_samples::KeptPage, browse_extensions: bool) -> (MangaDb, AppState) {
+    use super::big_kept_samples::{kept_sample, kept_setup};
+    let (db, mut st) = kept_sample(page, kept_setup(1280.0, 800.0));
+    if browse_extensions {
+        st.back_stack.clear();
+        st.screen = Screen::Main(MainTab::Browse);
+        st.browse_subtab = BrowseSubTab::Extensions;
+        st.fit_frame();
+    }
+    (db, st)
+}
+
+fn kept_search_box_opens(page: super::big_kept_samples::KeptPage, by_key: bool) -> Option<AppState> {
+    let ext = page == super::big_kept_samples::KeptPage::Extensions;
+    let n = kept_state_for(page, ext).1.big_targets().len();
+    for i in 0..n {
+        let (db, mut st) = kept_state_for(page, ext);
+        let t = st.big_targets()[i];
+        st.big_focus_on(t);
+        st.take_cmds();
+        st.big.from_key = by_key;
+        st.big_input(PadEvent::Down(PadButton::A), 0, &db);
+        st.big_input(PadEvent::Up(PadButton::A), 10, &db);
+        st.big.from_key = false;
+        if st.search_active {
+            return Some(st);
+        }
+    }
+    None
+}
+
+#[test]
+fn a_search_box_opened_by_the_pad_on_a_kept_page_gets_the_on_screen_keyboard() {
+    use super::big_kept_samples::KeptPage;
+    for page in [KeptPage::Languages, KeptPage::TranslateModels, KeptPage::Extensions] {
+        let st = kept_search_box_opens(page, false).unwrap_or_else(|| panic!("{page:?}: no control opens the search box"));
+        assert_eq!(st.big_layer(), Some(BigLayer::Keyboard), "{page:?}");
+    }
+}
+
+#[test]
+fn a_search_box_opened_by_enter_on_a_kept_page_takes_the_real_keyboard() {
+    use super::big_kept_samples::KeptPage;
+    let st = kept_search_box_opens(KeptPage::Languages, true).expect("the box opens");
+    assert_eq!(st.big_layer(), None, "no on-screen keyboard");
+}
+
+#[test]
+fn enter_on_the_big_search_box_shows_the_real_keyboards_field_not_the_on_screen_one() {
+    let (db, mut st) = big_sample(BigKind::Search, big_setup(1280.0, 800.0)).unwrap();
+    st.big_close_keyboard();
+    st.take_cmds();
+    st.big.focus = None;
+    let _ = st.big_focus_target();
+    st.big.from_key = true;
+    st.big_press(PadButton::A, 0, &db);
+    st.big.from_key = false;
+    assert_eq!(st.big_layer(), None);
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::ShowInlineSearch { show: true, focus: true, .. })), "the box takes the typing");
+    // The pad's A still opens the on-screen keyboard.
+    st.big_press(PadButton::A, 0, &db);
+    assert_eq!(st.big_layer(), Some(BigLayer::Keyboard));
+}

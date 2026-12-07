@@ -125,7 +125,7 @@ impl AppState {
     }
 
     /// Takes the keyboard away and gives its room back.
-    pub(crate) fn big_close_keyboard(&mut self) {
+    pub fn big_close_keyboard(&mut self) {
         self.big.keyboard = None;
         self.keyboard_h = 0.0;
     }

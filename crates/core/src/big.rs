@@ -178,6 +178,9 @@ pub struct BigState {
     /// `host_presses` for it instead of going to the page or layer.
     pub host_owns: bool,
     pub host_presses: Vec<PadButton>,
+    /// The press being handled came from a real keyboard's twin key, not a controller: a field
+    /// opened by it takes the real keyboard's typing and Enter, and no on-screen keyboard opens.
+    pub from_key: bool,
     /// The highlight engine's own memory (touch in progress, hook motion).
     pub nav: super::big_focus::NavState,
     #[cfg(any(test, feature = "samples"))]

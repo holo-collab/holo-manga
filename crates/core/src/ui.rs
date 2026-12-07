@@ -2899,6 +2899,11 @@ impl AppState {
             self.search_wait = None;
             self.cmds.push(cmd);
         }
+        // Big-screen mode: a box a controller opened on a kept page (Extensions, Find a
+        // language, Find a model) gets the on-screen keyboard, as the big Search does.
+        if self.big_on() && focus && self.screen != Screen::GlobalSearch && self.big.last_input == BigInput::Pad && !self.big.from_key && self.big.keyboard.is_none() {
+            self.big_open_keyboard(KeyboardFor::Search);
+        }
     }
 
     /// The search applied to the screen showing now, and the box's hint
@@ -3020,6 +3025,11 @@ impl AppState {
     }
 
     pub fn close_inline_search(&mut self) {
+        // The on-screen keyboard that was typing into the box goes with it (the big Search page
+        // manages its own).
+        if self.big_on() && self.screen != Screen::GlobalSearch && self.big.keyboard.as_ref().is_some_and(|k| k.for_ == KeyboardFor::Search) {
+            self.big_close_keyboard();
+        }
         if !std::mem::take(&mut self.search_shrink) {
             // Left with the page, not by Back: no field shrinking over another page's header.
             let m = &mut self.motion.search;

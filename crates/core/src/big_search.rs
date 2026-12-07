@@ -281,7 +281,12 @@ impl AppState {
             PadButton::A => {
                 let Some(id) = self.big_focus_target().map(|t| t.id) else { return true };
                 if id == FIELD_ID || id == BUTTON_ID {
-                    self.big_open_keyboard(KeyboardFor::Search);
+                    if self.big.from_key {
+                        // Enter on the box: the real keyboard types in it and Enter searches.
+                        self.bs_search_show_field(true);
+                    } else {
+                        self.big_open_keyboard(KeyboardFor::Search);
+                    }
                 } else if id & TILE_ID != 0 {
                     let lay = self.big_search_layout(self.big.scroll);
                     if let Some(item) = lay.ids.iter().position(|i| *i == id).and_then(|i| lay.items.get(i)).cloned() {
