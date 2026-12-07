@@ -76,6 +76,8 @@ pub enum Msg {
     Toast(String),
     /// What the system's Reduce motion switch says (asked on a worker, never the window's thread).
     ReduceMotion(bool),
+    /// A controller event, for big-screen mode (see pad.rs).
+    Pad(manga_core::ui::PadEvent),
 }
 
 /// What an add-on's host work reports to the Add-ons page.
