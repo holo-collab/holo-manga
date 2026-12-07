@@ -49,6 +49,9 @@ pub enum Edit {
 pub struct TrackingSearch {
     pub manga_id: i64,
     pub tracker: i32,
+    pub media: Media,
+    /// Picking a result chooses it for a row of the Link library instead of linking at once.
+    pub choose: bool,
     pub query: String,
     pub ticket: u64,
     /// None while the answer is awaited.
@@ -253,7 +256,8 @@ impl AppState {
     /// The search that is open on this page.
     fn tracking_search_open(&self) -> Option<&TrackingSearch> {
         let s = self.tracking.search.as_ref()?;
-        (self.screen == Screen::MangaDetail && self.detail_manga.as_ref().is_some_and(|m| m.id == s.manga_id) && self.tracking_on()).then_some(s)
+        let here = if s.choose { self.screen == Screen::TrackingLinkLibrary } else { self.screen == Screen::MangaDetail && self.detail_manga.as_ref().is_some_and(|m| m.id == s.manga_id) };
+        (here && self.tracking_on()).then_some(s)
     }
 
     /// The sheet that is open on this page.
@@ -424,7 +428,7 @@ impl AppState {
             }
             Some(TrackingAct::Retry) => {
                 if let Some(q) = self.tracking.search.as_ref().map(|s| s.query.clone()) {
-                    self.tracking_search_for(q, db);
+                    self.tracking_search_for(q);
                 }
             }
             Some(TrackingAct::Result(k)) => self.tracking_pick_result(k),
@@ -688,15 +692,24 @@ impl AppState {
     }
 
     /// Opens the search for `tracker`, filled with the title's name.
-    pub(crate) fn open_tracking_search(&mut self, tracker: i32, db: &MangaDb) {
+    pub(crate) fn open_tracking_search(&mut self, tracker: i32, _db: &MangaDb) {
         let Some(m) = self.detail_manga.clone() else { return };
+        let media = if m.kind == 1 { Media::Anime } else { Media::Manga };
+        self.open_tracking_search_for(tracker, media, m.id, m.title, false);
+    }
+
+    /// Opens the search for a title of this kind, filled with its name. `choose` is for the Link
+    /// library, where a result is picked for a row and nothing is linked yet.
+    pub(crate) fn open_tracking_search_for(&mut self, tracker: i32, media: Media, manga_id: i64, title: String, choose: bool) {
         if !self.tracking_on() {
             return;
         }
         self.tracking.search = Some(TrackingSearch {
-            manga_id: m.id,
+            manga_id,
             tracker,
-            query: m.title.clone(),
+            media,
+            choose,
+            query: title.clone(),
             ticket: 0,
             results: None,
             looking: false,
@@ -705,11 +718,11 @@ impl AppState {
             panel: std::rc::Rc::new(TrackingPanel { kind: ModalKind::TrackSearch, title: String::new(), rows: Vec::new() }),
             covers: Vec::new(),
         });
-        self.tracking_search_for(m.title, db);
+        self.tracking_search_for(title);
     }
 
     /// Asks the site for `query` (a new ticket, so an older answer is let go).
-    fn tracking_search_for(&mut self, query: String, _db: &MangaDb) {
+    fn tracking_search_for(&mut self, query: String) {
         self.tracking.ticket += 1;
         let ticket = self.tracking.ticket;
         let Some(s) = self.tracking.search.as_mut() else { return };
@@ -719,17 +732,16 @@ impl AppState {
         s.looking = false;
         s.failed = None;
         s.scroll = 0.0;
-        let (tracker, kind) = (s.tracker, self.detail_manga.as_ref().map_or(0, |m| m.kind));
-        let media = if kind == 1 { Media::Anime } else { Media::Manga };
+        let (tracker, media) = (s.tracker, s.media);
         self.cmds.push(AppCmd::Tracking(Job::Search { tracker, media, query, ticket }));
         self.rebuild_tracking_search();
     }
 
     /// What the person typed in the search line.
-    pub(crate) fn on_tracking_search_typed(&mut self, text: &str, db: &MangaDb) {
+    pub(crate) fn on_tracking_search_typed(&mut self, text: &str, _db: &MangaDb) {
         let q = text.trim();
         if !q.is_empty() && self.tracking.search.is_some() {
-            self.tracking_search_for(q.to_string(), db);
+            self.tracking_search_for(q.to_string());
         }
     }
 
@@ -745,13 +757,17 @@ impl AppState {
 
     /// A result was tapped: the site is asked about the entry on the person's list.
     fn tracking_pick_result(&mut self, k: usize) {
-        let kind = self.detail_manga.as_ref().map_or(0, |m| m.kind);
         let Some(s) = self.tracking.search.as_mut() else { return };
         let Some(Ok(list)) = s.results.as_ref() else { return };
         let Some(found) = list.get(k).cloned() else { return };
+        if s.choose {
+            let id = s.manga_id;
+            self.library_take_pick(id, found);
+            return;
+        }
         s.looking = true;
         s.failed = None;
-        let job = Job::Look { manga_id: s.manga_id, tracker: s.tracker, media: if kind == 1 { Media::Anime } else { Media::Manga }, found };
+        let job = Job::Look { manga_id: s.manga_id, tracker: s.tracker, media: s.media, found };
         self.cmds.push(AppCmd::Tracking(job));
         self.rebuild_tracking_search();
     }
@@ -849,7 +865,7 @@ impl AppState {
     /// Builds the open search's rows again after its state changed.
     fn rebuild_tracking_search(&mut self) {
         let Some(s) = self.tracking.search.as_ref() else { return };
-        let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
+        let anime = s.media == Media::Anime;
         let name = tracker_name(s.tracker);
         let mut rows = vec![TrackingRow { name: s.query.clone(), act: Some(TrackingAct::NewSearch), tracker: s.tracker, ..Default::default() }];
         let mut covers = Vec::new();

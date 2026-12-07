@@ -865,3 +865,28 @@ fn library_matching_not_signed_in_stops_and_says_why() {
     assert!(matches!(e, Event::MatchFailed { ref why } if !why.is_empty()), "{e:?}");
     assert_eq!(h.site.count(), 0);
 }
+
+#[test]
+fn many_looks_keep_to_the_trackers_rate_and_all_get_answered() {
+    let clk = clk!();
+    let mut h = H::new(clk, vec![FakeAnswer::Json(200, ENTRY_5), FakeAnswer::Same]);
+    h.account(ANILIST, "tok-a");
+    while h.rx.try_recv().is_ok() {}
+    for i in 1..=30 {
+        h.w.as_ref().unwrap().send(Job::Look { manga_id: i, tracker: ANILIST, media: Media::Manga, found: Found { remote_id: 1001, title: "Frieren".into(), ..Default::default() } });
+    }
+    let count = |h: &H| {
+        let mut n = 0;
+        while let Ok(e) = h.rx.recv_timeout(Duration::from_millis(600)) {
+            if matches!(e, Event::Looked { .. }) {
+                n += 1;
+            }
+        }
+        n
+    };
+    assert_eq!(count(&h), 25, "no more than the site's pace before the clock moves");
+    assert_eq!(h.site.count(), 25);
+    (h.clk.set)(T0 + 61_000);
+    h.w.as_ref().unwrap().send(Job::Poke);
+    assert_eq!(count(&h), 5, "the rest follow once the pace frees up");
+}

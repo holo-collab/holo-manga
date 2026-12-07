@@ -1,0 +1,470 @@
+//! The Sync log and the Link library pages: what they list, what a tap on them asks of the
+//! worker, and that nothing of them is reachable while nobody is signed in.
+
+use super::*;
+use crate::model::TrackLink;
+use holo_track::store::{self, Field, LogResult, LogRow, Wish};
+use holo_track::trackers::{ANILIST, MYANIMELIST};
+use holo_track::{Event, Found, Job, Media};
+
+const NOW: i64 = 1_720_000_000_000;
+
+fn world() -> (MangaDb, AppState) {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(2.0);
+    st.width = 780.0;
+    st.height = 1688.0;
+    st.clock_ms = NOW as u64;
+    st.tracking.usable = vec![ANILIST, MYANIMELIST];
+    st.tracking.accounts.push(TrackerAccount { tracker: ANILIST, name: "Holo Tester".into(), expired: false });
+    st.settings.setup_done = true;
+    (db, st)
+}
+
+fn title(db: &MangaDb, name: &str, kind: i32, private: bool) -> i64 {
+    db.upsert_manga(&MangaItem { source_id: 5, url: format!("/{name}"), title: name.into(), kind, in_library: true, is_private: private, ..Default::default() }).unwrap().id
+}
+
+fn log_row(db: &MangaDb, at: i64, tracker: i32, t: &str, what: &str, result: LogResult, why: &str) {
+    store::log(db.conn(), &LogRow { at_ms: at, tracker, title: t.into(), what: what.into(), result, why: why.into() }).unwrap();
+}
+
+fn wish(db: &MangaDb, manga: i64, tracker: i32, value: f64, now: i64) {
+    let w = Wish { manga_id: manga, tracker, media: Media::Manga, field: Field::Progress, value, by_hand: false, title: "Frieren".into(), not_before_ms: 0, first_read_ms: 0, tz_offset_ms: 0 };
+    store::put_wish(db.conn(), &w, now).unwrap();
+}
+
+fn texts(st: &AppState) -> Vec<String> {
+    st.tracking_page_rows().iter().map(|r| r.text()).collect()
+}
+
+fn jobs(st: &mut AppState) -> Vec<Job> {
+    st.take_cmds().into_iter().filter_map(|c| if let AppCmd::Tracking(j) = c { Some(j) } else { None }).collect()
+}
+
+fn tap(st: &mut AppState, db: &MangaDb, i: usize) {
+    let r = st.tracking_page_row_rect(i).unwrap_or_else(|| panic!("row {i}"));
+    st.tracking_page_tap(r.x + r.w * 0.3, r.y + r.h * 0.5, db);
+}
+
+fn tap_named(st: &mut AppState, db: &MangaDb, name: &str) {
+    let i = st.tracking_page_rows().iter().position(|r| r.name == name).unwrap_or_else(|| panic!("no row {name}: {:?}", texts(st)));
+    tap(st, db, i);
+}
+
+// ---- the Sync log ----
+
+#[test]
+fn the_log_lists_newest_first_in_plain_words() {
+    let (db, mut st) = world();
+    log_row(&db, NOW - 3_600_000, ANILIST, "Frieren", "chapter 42", LogResult::Sent, "");
+    log_row(&db, NOW - 60_000, ANILIST, "Frieren", "chapter 43", LogResult::Sent, "");
+    log_row(&db, NOW - 120_000, ANILIST, "Frieren", "status Completed", LogResult::Sent, "");
+    st.open_tracking_log(&db);
+    assert_eq!(st.screen, Screen::TrackingLog);
+    let t = texts(&st);
+    assert_eq!(t[0], "AniList \u{b7} Frieren \u{b7} chapter 43 \u{b7} sent");
+    assert_eq!(t[1], "AniList \u{b7} Frieren \u{b7} status Completed \u{b7} sent");
+    assert_eq!(t[2], "AniList \u{b7} Frieren \u{b7} chapter 42 \u{b7} sent");
+    assert_eq!(st.tracking_page_rows()[0].sub, "Today 09:45");
+}
+
+#[test]
+fn failures_say_why_and_show_in_the_error_colour() {
+    let (db, mut st) = world();
+    log_row(&db, NOW - 60_000, ANILIST, "Frieren", "chapter 43", LogResult::Failed, "no connection or the site had a problem");
+    log_row(&db, NOW - 120_000, ANILIST, "Frieren", "chapter 42", LogResult::Sent, "");
+    st.open_tracking_log(&db);
+    let rows = st.tracking_page_rows();
+    assert!(rows[0].error && rows[0].sub.contains("no connection or the site had a problem"), "{:?}", rows[0]);
+    assert!(rows[0].text().ends_with("failed"), "the result word ends the line: {}", rows[0].text());
+    assert!(!rows[1].error);
+}
+
+#[test]
+fn a_line_keeps_its_result_word_apart_so_a_long_title_is_what_gets_cut() {
+    let (db, mut st) = world();
+    log_row(&db, NOW, ANILIST, "Sousou no Frieren: Beyond Journey's End Special Edition Volume", "chapter 1200", LogResult::Sent, "");
+    st.open_tracking_log(&db);
+    let r = &st.tracking_page_rows()[0];
+    assert_eq!(r.keep, " \u{b7} chapter 1200 \u{b7} sent");
+    assert!(r.name.starts_with("AniList \u{b7} Sousou"));
+}
+
+#[test]
+fn retry_now_is_there_only_while_something_waits() {
+    let (db, mut st) = world();
+    let m = title(&db, "Frieren", 0, false);
+    log_row(&db, NOW - 60_000, ANILIST, "Frieren", "chapter 42", LogResult::Sent, "");
+    st.open_tracking_log(&db);
+    assert!(!texts(&st).iter().any(|t| t.contains("Retry now")), "{:?}", texts(&st));
+    wish(&db, m, ANILIST, 43.0, NOW);
+    st.on_tracking_event(Event::Changed { manga_id: m }, &db);
+    let rows = st.tracking_page_rows();
+    assert_eq!(rows[0].name, "Retry now", "{:?}", texts(&st));
+    assert!(rows[0].accent);
+    st.cmds.clear();
+    tap(&mut st, &db, 0);
+    assert!(matches!(jobs(&mut st).as_slice(), [Job::RetryNow]));
+}
+
+#[test]
+fn waiting_items_are_listed_above_the_history_with_their_next_try() {
+    let (db, mut st) = world();
+    let m = title(&db, "Frieren", 0, false);
+    wish(&db, m, ANILIST, 43.0, NOW);
+    let item = store::queue_items(db.conn()).unwrap().remove(0);
+    store::failed(db.conn(), item.id, &holo_track::TrackError::Temporary("x".into()), NOW).unwrap();
+    log_row(&db, NOW - 3_600_000, ANILIST, "Frieren", "chapter 42", LogResult::Sent, "");
+    st.open_tracking_log(&db);
+    let rows = st.tracking_page_rows();
+    assert_eq!(rows[0].name, "Retry now");
+    assert_eq!(rows[1].text(), "AniList \u{b7} Frieren \u{b7} chapter 43 \u{b7} waiting");
+    assert!(rows[1].sub.starts_with("Next try in 1 min"), "{}", rows[1].sub);
+    assert_eq!(rows[2].text(), "AniList \u{b7} Frieren \u{b7} chapter 42 \u{b7} sent");
+}
+
+#[test]
+fn a_stuck_item_can_be_dropped_by_hand() {
+    let (db, mut st) = world();
+    let m = title(&db, "Frieren", 0, false);
+    wish(&db, m, ANILIST, 43.0, NOW - holo_track::queue::STUCK_AFTER_MS - 1000);
+    let item = store::queue_items(db.conn()).unwrap().remove(0);
+    store::failed(db.conn(), item.id, &holo_track::TrackError::Temporary("x".into()), NOW).unwrap();
+    st.open_tracking_log(&db);
+    let i = st.tracking_page_rows().iter().position(|r| r.text().ends_with("stuck")).unwrap_or_else(|| panic!("{:?}", texts(&st)));
+    assert!(st.tracking_page_rows()[i].sub.starts_with("Stuck for 14 days"), "{}", st.tracking_page_rows()[i].sub);
+    st.cmds.clear();
+    tap(&mut st, &db, i);
+    let a = st.tracking_alert().expect("a question first");
+    assert_eq!((a.title.as_str(), a.go), ("Drop this update?", "Drop"));
+    assert!(jobs(&mut st).is_empty(), "nothing yet");
+    let (_, [_, go]) = st.tracking_alert_rects().unwrap();
+    st.tracking_alert_tap(go.x + go.w * 0.5, go.y + go.h * 0.5, &db);
+    assert!(matches!(jobs(&mut st).as_slice(), [Job::DropItem { id }] if *id == item.id));
+}
+
+#[test]
+fn an_empty_log_says_so_in_one_line() {
+    let (db, mut st) = world();
+    st.open_tracking_log(&db);
+    assert_eq!(texts(&st), vec!["Nothing sent yet".to_string()]);
+}
+
+#[test]
+fn the_sync_log_row_in_settings_shows_the_waiting_count_and_opens_the_log() {
+    let (db, mut st) = world();
+    st.screen = Screen::SettingsSub(SettingsSection::Tracking);
+    st.tracking.waiting = 3;
+    let rows = st.tracking_rows();
+    let i = rows.iter().position(|r| r.0 == "Sync log").unwrap_or_else(|| panic!("{rows:?}"));
+    assert_eq!(rows[i].2, SetRowKind::Value("3 waiting".into()));
+    assert!(!rows.iter().any(|r| r.0.starts_with("Waiting updates")), "no second row for the same thing");
+    st.on_tracking_row(i, &db);
+    assert_eq!(st.screen, Screen::TrackingLog);
+    st.tracking.waiting = 0;
+    assert_eq!(st.tracking_rows()[i].2, SetRowKind::Action(""));
+}
+
+#[test]
+fn a_new_event_rebuilds_the_open_log_and_nothing_else_does() {
+    let (db, mut st) = world();
+    st.open_tracking_log(&db);
+    let _ = st.tracking_page_rows();
+    let built = st.tracking.rows_built.get();
+    let _ = st.tracking_page_rows();
+    let _ = st.tracking_page_rows();
+    assert_eq!(st.tracking.rows_built.get(), built, "asking twice builds nothing");
+    log_row(&db, NOW, ANILIST, "Frieren", "chapter 43", LogResult::Sent, "");
+    st.on_tracking_event(Event::Changed { manga_id: 1 }, &db);
+    assert_eq!(texts(&st).len(), 1);
+    assert_eq!(st.tracking.rows_built.get(), built + 1);
+}
+
+#[test]
+fn a_thousand_lines_are_all_there() {
+    let (db, mut st) = world();
+    for i in 0..1000 {
+        log_row(&db, NOW - i * 1000, ANILIST, "Frieren", &format!("chapter {i}"), LogResult::Sent, "");
+    }
+    st.open_tracking_log(&db);
+    assert_eq!(st.tracking_page_rows().len(), 1000);
+    assert!(st.tracking_page_max_scroll() > 0.0);
+}
+
+// ---- both pages are signed-in only ----
+
+#[test]
+fn the_pages_are_not_reachable_signed_out() {
+    let (db, mut st) = world();
+    st.tracking.accounts.clear();
+    st.screen = Screen::SettingsSub(SettingsSection::Tracking);
+    st.open_tracking_log(&db);
+    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Tracking));
+    st.open_tracking_link_library(&db);
+    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Tracking));
+    assert!(!st.tracking_rows().iter().any(|r| r.0 == "Sync log" || r.0 == "Link library"), "{:?}", st.tracking_rows());
+}
+
+#[test]
+fn signing_out_while_a_page_is_open_leaves_it() {
+    let (db, mut st) = world();
+    st.screen = Screen::SettingsSub(SettingsSection::Tracking);
+    st.open_tracking_log(&db);
+    st.on_tracking_event(Event::SignedOut { tracker: ANILIST, dropped: 0 }, &db);
+    assert!(!matches!(st.screen, Screen::TrackingLog), "{:?}", st.screen);
+}
+
+// ---- the Link library ----
+
+fn library_world() -> (MangaDb, AppState, [i64; 4]) {
+    let (db, mut st) = world();
+    let open = title(&db, "Sousou no Frieren", 0, false);
+    let private = title(&db, "Hidden", 0, true);
+    let linked = title(&db, "Already", 0, false);
+    store::save_link(db.conn(), linked, &TrackLink { tracker_id: ANILIST, remote_id: 5, title: "Already".into(), ..Default::default() }).unwrap();
+    let anime = title(&db, "Some Anime", 1, false);
+    st.load_from_db(&db);
+    st.screen = Screen::SettingsSub(SettingsSection::Tracking);
+    (db, st, [open, private, linked, anime])
+}
+
+fn found(i: i64, name: &str) -> Found {
+    Found { remote_id: 1000 + i, title: name.into(), cover_url: String::new(), kind_word: "Manga".into(), year: Some(2020), total: 120, url: String::new(), on_list: false }
+}
+
+fn start(st: &mut AppState, db: &MangaDb) {
+    st.open_tracking_link_library(db);
+    tap_named(st, db, "Find matches");
+}
+
+#[test]
+fn only_unlinked_open_titles_of_that_kind_are_searched() {
+    let (db, mut st, ids) = library_world();
+    st.open_tracking_link_library(&db);
+    assert_eq!(st.screen, Screen::TrackingLinkLibrary);
+    assert_eq!(texts(&st)[..2], ["Site".to_string(), "Titles".to_string()]);
+    st.cmds.clear();
+    tap_named(&mut st, &db, "Find matches");
+    let j = jobs(&mut st);
+    match j.as_slice() {
+        [Job::MatchLibrary { tracker, media, titles }] => {
+            assert_eq!((*tracker, *media), (ANILIST, Media::Manga));
+            assert_eq!(titles, &vec![(ids[0], "Sousou no Frieren".to_string())], "one open, unlinked manga: not the private, linked or anime one");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_choosing_rows_flip_the_site_and_the_kind() {
+    let (db, mut st, ids) = library_world();
+    st.tracking.accounts.push(TrackerAccount { tracker: MYANIMELIST, name: "x".into(), expired: false });
+    st.open_tracking_link_library(&db);
+    assert_eq!(st.tracking_page_rows()[0].sub, "AniList");
+    tap_named(&mut st, &db, "Site");
+    assert_eq!(st.tracking_page_rows()[0].sub, "MyAnimeList");
+    tap_named(&mut st, &db, "Titles");
+    assert_eq!(st.tracking_page_rows()[1].sub, "Anime");
+    st.cmds.clear();
+    tap_named(&mut st, &db, "Find matches");
+    assert!(matches!(jobs(&mut st).as_slice(), [Job::MatchLibrary { tracker: 1, media: Media::Anime, titles }] if titles == &vec![(ids[3], "Some Anime".to_string())]));
+}
+
+#[test]
+fn a_same_title_starts_ticked_and_a_near_one_does_not() {
+    let (db, mut st, ids) = library_world();
+    let second = title(&db, "Frieren", 0, false);
+    st.load_from_db(&db);
+    start(&mut st, &db);
+    st.on_tracking_event(Event::Matched { manga_id: ids[0], results: vec![found(1, "Sousou No Frieren!")] }, &db);
+    st.on_tracking_event(Event::Matched { manga_id: second, results: vec![found(2, "Sousou no Frieren")] }, &db);
+    let rows = st.tracking_page_rows();
+    let a = rows.iter().find(|r| r.name == "Sousou no Frieren").unwrap();
+    let b = rows.iter().find(|r| r.name == "Frieren").unwrap();
+    assert_eq!(a.tick, Some(true));
+    assert_eq!(a.sub, "Match: Sousou No Frieren! (100%)");
+    assert_eq!(b.tick, Some(false));
+    assert!(b.sub.starts_with("Match: Sousou no Frieren (") && b.sub.ends_with("%)") && !b.sub.contains("(100%)"), "{}", b.sub);
+}
+
+#[test]
+fn no_match_says_so_and_cannot_be_ticked() {
+    let (db, mut st, ids) = library_world();
+    start(&mut st, &db);
+    st.on_tracking_event(Event::Matched { manga_id: ids[0], results: vec![] }, &db);
+    let i = st.tracking_page_rows().iter().position(|r| r.name == "Sousou no Frieren").unwrap();
+    assert_eq!(st.tracking_page_rows()[i].sub, "No match found");
+    assert_eq!(st.tracking_page_rows()[i].tick, Some(false));
+    let r = st.tracking_page_row_rect(i).unwrap();
+    st.tracking_page_tap(r.x + r.w - 20.0, r.y + r.h * 0.5, &db);
+    assert_eq!(st.tracking_page_rows()[i].tick, Some(false));
+}
+
+#[test]
+fn progress_is_a_line_of_state() {
+    let (db, mut st, _) = library_world();
+    let extra: Vec<i64> = (0..388).map(|i| title(&db, &format!("Extra {i}"), 0, false)).collect();
+    st.load_from_db(&db);
+    start(&mut st, &db);
+    assert_eq!(st.tracking_page_rows()[0].name, "Checked 0 of 389");
+    for id in &extra[..120] {
+        st.on_tracking_event(Event::Matched { manga_id: *id, results: vec![] }, &db);
+    }
+    assert_eq!(st.tracking_page_rows()[0].name, "Checked 120 of 389");
+    assert!(st.tracking.library.as_ref().unwrap().searching);
+    assert!(!st.needs_scroll_frame(), "no spinner asks for frames");
+    st.on_tracking_event(Event::MatchDone, &db);
+    assert!(!st.tracking.library.as_ref().unwrap().searching);
+}
+
+#[test]
+fn the_link_button_counts_the_ticks() {
+    let (db, mut st, ids) = library_world();
+    let a = title(&db, "A Title", 0, false);
+    let b = title(&db, "B Title", 0, false);
+    st.load_from_db(&db);
+    start(&mut st, &db);
+    for (m, n) in [(ids[0], "Sousou no Frieren"), (a, "A Title"), (b, "Other")] {
+        st.on_tracking_event(Event::Matched { manga_id: m, results: vec![found(m, n)] }, &db);
+    }
+    assert!(texts(&st).contains(&"Link 2".to_string()), "{:?}", texts(&st));
+    // Tick the near one: three.
+    let i = st.tracking_page_rows().iter().position(|r| r.name == "B Title").unwrap();
+    let r = st.tracking_page_row_rect(i).unwrap();
+    st.tracking_page_tap(r.x + r.w - 20.0, r.y + r.h * 0.5, &db);
+    assert!(texts(&st).contains(&"Link 3".to_string()), "{:?}", texts(&st));
+}
+
+#[test]
+fn nothing_is_sent_until_link_is_pressed() {
+    let (db, mut st, ids) = library_world();
+    start(&mut st, &db);
+    st.on_tracking_event(Event::Matched { manga_id: ids[0], results: vec![found(1, "Sousou no Frieren")] }, &db);
+    st.on_tracking_event(Event::MatchDone, &db);
+    let sent: Vec<Job> = jobs(&mut st).into_iter().filter(|j| matches!(j, Job::Look { .. })).collect();
+    assert!(sent.is_empty());
+    assert!(store::get_link(db.conn(), ids[0], ANILIST).unwrap().is_none());
+    assert!(store::queue_items(db.conn()).unwrap().is_empty());
+}
+
+#[test]
+fn linking_goes_through_the_same_path_as_one_title() {
+    let (db, mut st, ids) = library_world();
+    let b = title(&db, "B Title", 0, false);
+    st.load_from_db(&db);
+    start(&mut st, &db);
+    st.on_tracking_event(Event::Matched { manga_id: ids[0], results: vec![found(1, "Sousou no Frieren")] }, &db);
+    st.on_tracking_event(Event::Matched { manga_id: b, results: vec![found(2, "Other")] }, &db);
+    st.on_tracking_event(Event::MatchDone, &db);
+    st.cmds.clear();
+    tap_named(&mut st, &db, "Link 1");
+    let looks: Vec<(i64, i64)> = jobs(&mut st).into_iter().filter_map(|j| if let Job::Look { manga_id, found, .. } = j { Some((manga_id, found.remote_id)) } else { None }).collect();
+    assert_eq!(looks, vec![(ids[0], 1001)], "one Look per ticked row");
+    assert_eq!(texts(&st)[0], "Linking 0 of 1");
+    st.on_tracking_event(Event::Looked { manga_id: ids[0], tracker: ANILIST, found: found(1, "Sousou no Frieren"), entry: None }, &db);
+    assert_eq!(store::get_link(db.conn(), ids[0], ANILIST).unwrap().map(|l| l.remote_id), Some(1001));
+    assert_eq!(wishes(&db).len(), 1, "the add waits in the queue like a single link");
+    assert_eq!(texts(&st)[0], "Linked 1");
+    assert!(!texts(&st).iter().any(|t| t == "Sousou no Frieren"), "the linked row is gone");
+    assert!(texts(&st).iter().any(|t| t == "B Title"), "the unticked row is still there");
+}
+
+fn wishes(db: &MangaDb) -> Vec<Wish> {
+    store::queue_items(db.conn()).unwrap().into_iter().map(|i| i.wish).collect()
+}
+
+#[test]
+fn a_link_that_could_not_be_made_is_counted_in_the_error_colour() {
+    let (db, mut st, ids) = library_world();
+    start(&mut st, &db);
+    st.on_tracking_event(Event::Matched { manga_id: ids[0], results: vec![found(1, "Sousou no Frieren")] }, &db);
+    st.on_tracking_event(Event::MatchDone, &db);
+    tap_named(&mut st, &db, "Link 1");
+    st.on_tracking_event(Event::LookFailed { manga_id: ids[0], tracker: ANILIST, why: "no connection".into() }, &db);
+    let r = &st.tracking_page_rows()[0];
+    assert!(r.error && r.name == "1 could not be linked", "{r:?}");
+}
+
+#[test]
+fn choosing_another_result_ticks_it() {
+    let (db, mut st, ids) = library_world();
+    start(&mut st, &db);
+    st.on_tracking_event(Event::Matched { manga_id: ids[0], results: vec![found(1, "Frieren Side Story")] }, &db);
+    st.on_tracking_event(Event::MatchDone, &db);
+    assert_eq!(st.tracking_page_rows().iter().find(|r| r.name == "Sousou no Frieren").unwrap().tick, Some(false));
+    st.cmds.clear();
+    tap_named(&mut st, &db, "Sousou no Frieren");
+    assert_eq!(st.modal_shape().map(|s| s.0), Some(ModalKind::TrackSearch));
+    let ticket = jobs(&mut st).into_iter().find_map(|j| if let Job::Search { ticket, query, .. } = j { assert_eq!(query, "Sousou no Frieren"); Some(ticket) } else { None }).expect("a search");
+    st.on_tracking_event(Event::Found { ticket, tracker: ANILIST, results: Ok(vec![found(7, "Sousou no Frieren"), found(8, "Another")]) }, &db);
+    let p = st.tracking_panel().unwrap();
+    let k = p.rows.iter().position(|r| r.name == "Another").unwrap();
+    let r = st.tracking_row_rect(k).unwrap();
+    assert!(st.tracking_panel_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, &db));
+    assert!(st.tracking_panel().is_none(), "the search closes");
+    assert!(jobs(&mut st).iter().all(|j| !matches!(j, Job::Look { .. })), "choosing links nothing");
+    let row = st.tracking_page_rows().iter().find(|r| r.name == "Sousou no Frieren").cloned().unwrap();
+    assert_eq!(row.tick, Some(true));
+    assert!(row.sub.starts_with("Match: Another ("), "{}", row.sub);
+    assert!(store::get_link(db.conn(), ids[0], ANILIST).unwrap().is_none());
+}
+
+#[test]
+fn cancelling_midway_leaves_nothing_half_linked() {
+    let (db, mut st, ids) = library_world();
+    start(&mut st, &db);
+    st.on_tracking_event(Event::Matched { manga_id: ids[0], results: vec![found(1, "Sousou no Frieren")] }, &db);
+    st.cmds.clear();
+    tap_named(&mut st, &db, "Cancel");
+    assert!(matches!(jobs(&mut st).as_slice(), [Job::MatchLibrary { titles, .. }] if titles.is_empty()), "the rest is stopped");
+    assert_eq!(texts(&st)[..3], ["Site".to_string(), "Titles".to_string(), "Find matches".to_string()]);
+    assert!(store::get_link(db.conn(), ids[0], ANILIST).unwrap().is_none());
+    assert!(wishes(&db).is_empty());
+    // A late answer from before the cancel changes nothing.
+    st.on_tracking_event(Event::Matched { manga_id: ids[0], results: vec![found(1, "x")] }, &db);
+    assert_eq!(texts(&st)[0], "Site");
+}
+
+#[test]
+fn leaving_the_page_while_searching_stops_the_rest() {
+    let (db, mut st, _) = library_world();
+    start(&mut st, &db);
+    st.cmds.clear();
+    st.handle_back(&db);
+    assert!(matches!(jobs(&mut st).as_slice(), [Job::MatchLibrary { titles, .. }] if titles.is_empty()));
+    assert!(st.tracking.library.is_none());
+}
+
+#[test]
+fn a_check_that_stops_says_why() {
+    let (db, mut st, _) = library_world();
+    start(&mut st, &db);
+    st.on_tracking_event(Event::MatchFailed { why: "Sign in again.".into() }, &db);
+    let r = &st.tracking_page_rows()[0];
+    assert!(r.error && r.name == "Stopped: Sign in again", "{:?}", texts(&st));
+    assert!(!st.tracking.library.as_ref().unwrap().searching);
+}
+
+#[test]
+fn private_titles_never_appear_even_when_the_site_answers_for_them() {
+    let (db, mut st, ids) = library_world();
+    start(&mut st, &db);
+    st.on_tracking_event(Event::Matched { manga_id: ids[1], results: vec![found(1, "Hidden")] }, &db);
+    assert!(!texts(&st).iter().any(|t| t.contains("Hidden")), "{:?}", texts(&st));
+}
+
+#[test]
+fn several_hundred_rows_scroll() {
+    let (db, mut st, _) = library_world();
+    let extra: Vec<i64> = (0..400).map(|i| title(&db, &format!("Extra {i}"), 0, false)).collect();
+    st.load_from_db(&db);
+    start(&mut st, &db);
+    for id in &extra {
+        st.on_tracking_event(Event::Matched { manga_id: *id, results: vec![] }, &db);
+    }
+    assert!(st.tracking_page_max_scroll() > 1000.0);
+    let built = st.tracking.rows_built.get();
+    let _ = st.tracking_page_rows();
+    assert_eq!(st.tracking.rows_built.get(), built);
+}

@@ -4,7 +4,7 @@
 
 use super::glass_parts as gp;
 use super::*;
-use holo_track::{trackers, Job};
+use holo_track::{store, trackers, Job};
 
 /// What a row of the page does when it is tapped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,7 +12,8 @@ pub(crate) enum TrackRowAct {
     Tracker(i32),
     AfterReading,
     AfterMarkRead,
-    Waiting,
+    LinkLibrary,
+    SyncLog,
 }
 
 /// A question asked over the page. Sign out waits for an answer.
@@ -22,6 +23,8 @@ pub enum TrackingQuestion {
     SignOut { tracker: i32, dropped: usize },
     /// Remove the title's link to this tracker (the entry on the site stays).
     Remove { tracker: i32 },
+    /// Drop an update that is stuck.
+    Drop { id: i64 },
 }
 
 /// What the tracking alert says: the question, at most one short line, the action's word.
@@ -88,9 +91,13 @@ impl AppState {
                 String::new(),
                 SetRowKind::Value(if self.settings.tracking_after_mark_read { "Always" } else { "Never" }.to_string()),
             ));
-            if t.waiting > 0 {
-                rows.push((TrackRowAct::Waiting, format!("Waiting updates: {}", t.waiting), String::new(), SetRowKind::Action("Retry")));
-            }
+            rows.push((TrackRowAct::LinkLibrary, "Link library".to_string(), String::new(), SetRowKind::Action("")));
+            rows.push((
+                TrackRowAct::SyncLog,
+                "Sync log".to_string(),
+                String::new(),
+                if t.waiting > 0 { SetRowKind::Value(format!("{} waiting", t.waiting)) } else { SetRowKind::Action("") },
+            ));
         }
         rows
     }
@@ -119,7 +126,8 @@ impl AppState {
                 self.settings.tracking_after_mark_read = !self.settings.tracking_after_mark_read;
                 let _ = db.save_settings(&self.settings);
             }
-            TrackRowAct::Waiting => self.cmds.push(AppCmd::Tracking(Job::RetryNow)),
+            TrackRowAct::LinkLibrary => self.open_tracking_link_library(db),
+            TrackRowAct::SyncLog => self.open_tracking_log(db),
         }
     }
 
@@ -141,6 +149,7 @@ impl AppState {
                 },
                 go: "Sign out",
             },
+            TrackingQuestion::Drop { .. } => TrackAlert { title: "Drop this update?".into(), text: String::new(), go: "Drop" },
             TrackingQuestion::Remove { tracker } => TrackAlert { title: format!("Remove the {} link?", name_of(*tracker)), text: format!("The entry stays on {}.", name_of(*tracker)), go: "Remove" },
         })
     }
@@ -172,6 +181,11 @@ impl AppState {
         match self.tracking.question.take() {
             Some(TrackingQuestion::SignOut { tracker, .. }) if answer == 0 => self.cmds.push(AppCmd::Tracking(Job::SignOut { tracker })),
             Some(TrackingQuestion::Remove { tracker }) if answer == 0 => self.tracking_remove_link(tracker, db),
+            Some(TrackingQuestion::Drop { id }) if answer == 0 => {
+                let _ = store::drop_item(db.conn(), id);
+                self.cmds.push(AppCmd::Tracking(Job::DropItem { id }));
+                self.refresh_tracking_log(db);
+            }
             _ => {}
         }
     }

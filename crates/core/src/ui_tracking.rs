@@ -50,6 +50,11 @@ pub struct TrackingState {
     pub picker_first_read: Option<i64>,
     /// How many times the Tracking page's rows were built, and the rows as last built.
     pub rows_built: std::cell::Cell<u32>,
+    /// The Sync log's source and the Link library's state, while their pages are open, and the
+    /// rows of the open page as last built.
+    pub log_src: crate::ui::LogSource,
+    pub library: Option<crate::ui::LinkLibrary>,
+    pub(crate) page: std::cell::RefCell<Option<std::rc::Rc<Vec<crate::ui::PageRow>>>>,
     pub(crate) rows_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<crate::ui::ui_tracking_settings::TrackRows>)>>,
 }
 
@@ -90,6 +95,8 @@ impl AppState {
     /// What the worker says. Only comes while a worker runs, which is only while signed in or
     /// signing in.
     pub fn on_tracking_event(&mut self, ev: Event, db: &MangaDb) {
+        // The pages read the news that is about them (a copy only for those).
+        let for_pages = matches!(ev, Event::Matched { .. } | Event::MatchDone | Event::MatchFailed { .. } | Event::Changed { .. } | Event::Waiting { .. }).then(|| ev.clone());
         match ev {
             Event::SignedIn { tracker, name, score } => {
                 let _ = db.set_setting(&format!("tracking_name_{tracker}"), &name);
@@ -128,11 +135,22 @@ impl AppState {
                 self.cmds.push(AppCmd::OpenInBrowser { url: Secret(address.expose().to_string()) });
             }
             Event::Found { ticket, tracker, results } => self.on_tracking_found(ticket, tracker, results),
-            Event::Looked { manga_id, tracker, found, entry } => self.on_tracking_looked(manga_id, tracker, found, entry, db),
-            Event::LookFailed { manga_id, tracker, why } => self.on_tracking_look_failed(manga_id, tracker, why),
+            Event::Looked { manga_id, tracker, found, entry } => {
+                self.on_tracking_looked(manga_id, tracker, found, entry, db);
+                self.on_tracking_library_linked(manga_id, true);
+            }
+            Event::LookFailed { manga_id, tracker, why } => {
+                self.on_tracking_look_failed(manga_id, tracker, why);
+                self.on_tracking_library_linked(manga_id, false);
+            }
             Event::Changed { .. } => self.rebuild_tracking_sheet(db),
-            // The log (a later task) reads the rest.
             _ => {}
+        }
+        if let Some(e) = for_pages {
+            self.tracking_page_event(&e, db);
+        }
+        if !self.tracking_on() && matches!(self.screen, Screen::TrackingLog | Screen::TrackingLinkLibrary) {
+            self.handle_back(db);
         }
     }
 
@@ -228,7 +246,7 @@ impl AppState {
                         title: m.title.clone(),
                         what: "chapter has no number".into(),
                         result: LogResult::Skipped,
-                        why: "there is nothing to tell the site".into(),
+                        why: String::new(),
                     };
                     let _ = store::log(db.conn(), &row);
                 }

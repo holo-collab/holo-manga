@@ -64,7 +64,7 @@ fn signed_in_the_switches_appear() {
     signed_in(&mut st, false);
     let rows = st.tracking_rows();
     let n: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
-    assert_eq!(n, vec!["AniList · signed in as Holo Tester", "MyAnimeList", "Update after reading", "After Mark read"]);
+    assert_eq!(n, vec!["AniList · signed in as Holo Tester", "MyAnimeList", "Update after reading", "After Mark read", "Link library", "Sync log"]);
     // A sub-line is state or a value, never an explanation.
     assert_eq!(rows[0].1, "");
     assert_eq!(rows[0].2, SetRowKind::Action(""));
@@ -72,8 +72,8 @@ fn signed_in_the_switches_appear() {
     assert_eq!((rows[3].1.as_str(), rows[3].2.clone()), ("", SetRowKind::Value("Always".into())));
     st.tracking.waiting = 3;
     let rows = st.tracking_rows();
-    assert_eq!(rows.last().unwrap().0, "Waiting updates: 3");
-    assert_eq!(rows.last().unwrap().2, SetRowKind::Action("Retry"));
+    assert_eq!(rows.last().unwrap().0, "Sync log");
+    assert_eq!(rows.last().unwrap().2, SetRowKind::Value("3 waiting".into()));
 }
 
 #[test]
@@ -176,13 +176,16 @@ fn after_mark_read_flips_between_always_and_never() {
 }
 
 #[test]
-fn the_waiting_row_tries_again_now() {
+fn the_sync_log_row_carries_the_waiting_count_and_there_is_no_retry_button_here() {
     let (db, mut st) = page();
     signed_in(&mut st, false);
     st.tracking.waiting = 4;
     let at = names(&st).len() - 1;
+    assert_eq!(st.tracking_rows()[at].0, "Sync log");
+    assert_eq!(st.tracking_rows()[at].2, SetRowKind::Value("4 waiting".into()));
     st.on_tracking_row(at, &db);
-    assert!(matches!(tracking_cmds(&mut st).as_slice(), [AppCmd::Tracking(Job::RetryNow)]));
+    assert!(tracking_cmds(&mut st).is_empty(), "the page only opens: Retry now is on the log");
+    assert_eq!(st.screen, Screen::TrackingLog);
 }
 
 #[test]

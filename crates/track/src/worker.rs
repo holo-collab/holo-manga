@@ -131,6 +131,8 @@ struct Core {
     cool_until: i64,
     /// The library check in progress: the titles still to search, one at a time at the site's pace.
     matching: Option<Matching>,
+    /// Looks the site's pace had no place for yet, in the order they were asked.
+    looks: VecDeque<(i64, i32, Media, Found)>,
 }
 
 struct Matching {
@@ -152,7 +154,8 @@ fn plain(e: &TrackError) -> String {
     }
 }
 
-fn describe(w: &Wish) -> String {
+/// What a wish says in the log: "chapter 43", "status Completed", "added to the list".
+pub fn describe(w: &Wish) -> String {
     match w.field {
         Field::Progress => format!("{} {}", if w.media == Media::Anime { "episode" } else { "chapter" }, w.value as i64),
         Field::Status => match status_of(w.tracker, w.value as i32) {
@@ -170,7 +173,7 @@ fn describe(w: &Wish) -> String {
 
 impl Core {
     fn new(cfg: WorkerConfig, events: Box<dyn Fn(Event) + Send>, own: Sender<Job>) -> Core {
-        let mut c = Core { cfg, conn: None, events, own, loopback: None, listener_port: LOOPBACK_PORT, signing_in: None, window: HashMap::new(), cool_until: 0, matching: None };
+        let mut c = Core { cfg, conn: None, events, own, loopback: None, listener_port: LOOPBACK_PORT, signing_in: None, window: HashMap::new(), cool_until: 0, matching: None, looks: VecDeque::new() };
         c.open();
         c
     }
@@ -238,7 +241,14 @@ impl Core {
             }
             Job::SignOut { tracker } => self.sign_out(tracker),
             Job::Search { tracker, media, query, ticket } => self.search(tracker, media, &query, ticket),
-            Job::Look { manga_id, tracker, media, found } => self.look(manga_id, tracker, media, found),
+            Job::Look { manga_id, tracker, media, found } => {
+                // One title answers at once; a crowd (a library being linked) waits its turn.
+                if self.looks.is_empty() && self.pace_has_room(tracker, self.now()) {
+                    self.look(manga_id, tracker, media, found);
+                } else {
+                    self.looks.push_back((manga_id, tracker, media, found));
+                }
+            }
             Job::RetryNow => {
                 if let Some(c) = &self.conn {
                     let _ = store::retry_now(c, (self.cfg.clock)());
@@ -401,6 +411,9 @@ impl Core {
     /// When the worker should next wake by itself, or None for no hurry. Sites with no usable
     /// sign-in and items that are stuck or paused never wake it.
     fn next_wake(&self, now: i64) -> Option<i64> {
+        if let Some(tracker) = self.looks.front().map(|l| l.1) {
+            return Some(if self.pace_has_room(tracker, now) { now } else { self.release(tracker).unwrap_or(now) });
+        }
         if let Some(m) = &self.matching {
             // A title waits for a place in the site's pace.
             let at = if self.pace_has_room(m.tracker, now) { now } else { self.release(m.tracker).unwrap_or(now) };
@@ -777,6 +790,15 @@ impl Core {
     /// Searches the next title of the library check when the site's pace has a place. One title
     /// per call, so a new job is heard between two searches.
     fn match_step(&mut self) {
+        // Looks waiting for a place come first: a person is waiting for each.
+        if let Some(tracker) = self.looks.front().map(|l| l.1) {
+            if self.pace_has_room(tracker, self.now()) {
+                if let Some((manga_id, tracker, media, found)) = self.looks.pop_front() {
+                    self.look(manga_id, tracker, media, found);
+                }
+            }
+            return;
+        }
         let Some((tracker, media)) = self.matching.as_ref().map(|m| (m.tracker, m.media)) else { return };
         let now = self.now();
         if !self.pace_has_room(tracker, now) {

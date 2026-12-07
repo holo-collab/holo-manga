@@ -201,6 +201,10 @@ pub enum Screen {
     Downloads,
     /// More > Add-ons: the extra downloads (NVIDIA's video files, Qualcomm's AI chip files, the translation pack).
     Addons,
+    /// Settings > Tracking > Sync log: what was sent to each list site and what waits.
+    TrackingLog,
+    /// Settings > Tracking > Link library: find library titles on a list site and link them.
+    TrackingLinkLibrary,
     Translations,
     /// One translation's step-by-step log.
     TranslationLog,
@@ -4069,6 +4073,8 @@ impl AppState {
                 | Screen::Addons
                 | Screen::Translations
                 | Screen::TranslationLog
+                | Screen::TrackingLog
+                | Screen::TrackingLinkLibrary
                 | Screen::TranslateModels
                 | Screen::TranslateLanguages
                 | Screen::Languages
@@ -6445,6 +6451,9 @@ impl AppState {
             self.clear_chapter_selection();
             return;
         }
+        if self.screen == Screen::TrackingLinkLibrary {
+            self.tracking_library_left();
+        }
         if self.screen == Screen::Reader {
             self.cmds.push(AppCmd::SetKeepScreenOn(false));
             // A scrolled strip moves the page shown without saving; keep the place now.
@@ -7955,6 +7964,7 @@ impl AppState {
             Screen::Downloads => self.downloads_tap(x, y, db),
             Screen::Addons => self.addons_tap(x, y, db),
             Screen::TranslationLog => self.handle_translate_log_tap(x, y, db),
+            Screen::TrackingLog | Screen::TrackingLinkLibrary => self.handle_tracking_page_tap(x, y, db),
             Screen::TranslateModels => self.handle_model_picker_tap(y, db),
             Screen::TranslateLanguages => self.handle_language_picker_tap(y, db),
             Screen::Setup(_) => {}
@@ -9675,6 +9685,9 @@ pub use ui_tracking::{TrackerAccount, TrackingState};
 #[path = "ui_tracking_settings.rs"]
 mod ui_tracking_settings;
 pub use ui_tracking_settings::{TrackAlert, TrackingQuestion};
+#[path = "ui_tracking_pages.rs"]
+mod ui_tracking_pages;
+pub use ui_tracking_pages::{LibraryMatch, LinkLibrary, LogSource, PageAct, PageRow};
 #[path = "ui_tracking_sheet.rs"]
 mod ui_tracking_sheet;
 pub use ui_tracking_sheet::{Edit, TrackingAct, TrackingLayout, TrackingPanel, TrackingRow, TrackingSearch, TrackingSheet};
@@ -9963,6 +9976,9 @@ mod tracking_sheet_tests;
 #[cfg(test)]
 #[path = "tracking_search_tests.rs"]
 mod tracking_search_tests;
+#[cfg(test)]
+#[path = "tracking_pages_tests.rs"]
+mod tracking_pages_tests;
 
 /// The speed a list glides at after a finger lifts. `vel` is the finger's speed at the lift and
 /// `prev` the glide it put its finger down on. Below Android's usual minimum fling speed (50 dp/s)
