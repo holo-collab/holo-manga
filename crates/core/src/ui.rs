@@ -3689,6 +3689,10 @@ impl AppState {
 
     /// Mihon-style adaptive navigation rail on unfolded Fold / tablet top-level screens.
     pub fn use_nav_rail(&self) -> bool {
+        // Big-screen mode has no side panel or tab rail on its kept pages.
+        if self.big_on() {
+            return false;
+        }
         if !self.desktop && self.modern() {
             // Modern on a phone or tablet: the rail is the computer's frame (`side_frame`), on
             // every page that shows the tab bar on a folded phone.
@@ -9628,6 +9632,12 @@ pub mod big_title;
 pub mod big_menu;
 #[path = "big_kept.rs"]
 pub mod big_kept;
+#[cfg(any(test, feature = "samples"))]
+#[path = "big_kept_samples.rs"]
+pub mod big_kept_samples;
+#[cfg(test)]
+#[path = "big_kept_tests.rs"]
+mod big_kept_tests;
 #[path = "big_media.rs"]
 pub mod big_media;
 #[cfg(test)]

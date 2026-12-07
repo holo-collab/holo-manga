@@ -1,0 +1,504 @@
+//! Big-screen mode's highlight on the kept pages and on every panel that opens over a page.
+//! The walks below are the rules every page keeps: exactly one thing highlighted, every
+//! direction either moves or is a real edge, every control can be reached from the first, the
+//! frame is never cut by the page's edge, and B always leads somewhere.
+
+use super::big_kept_samples::{kept_sample, kept_setup, KeptPage};
+use super::modal_samples::modal_sample;
+use super::*;
+use std::collections::HashSet;
+
+const SIZES: [(f32, f32); 2] = [(1280.0, 800.0), (1920.0, 1080.0)];
+const DIRS: [Dir; 4] = [Dir::Up, Dir::Down, Dir::Left, Dir::Right];
+const NOW: u64 = 5_000;
+/// Scroll positions closer than this count as one place in the walk.
+const BUCKET: f32 = 60.0;
+
+fn centre(r: Rect) -> (f32, f32) {
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+/// Whether some other target's centre lies beyond `from` in `d` (the rule's own wording).
+fn something_beyond(from: Rect, d: Dir, all: &[Target]) -> bool {
+    let (fx, fy) = centre(from);
+    all.iter().filter(|t| t.rect != from).any(|t| {
+        let (cx, cy) = centre(t.rect);
+        match d {
+            Dir::Up => fy - cy > 1.0,
+            Dir::Down => cy - fy > 1.0,
+            Dir::Left => fx - cx > 1.0,
+            Dir::Right => cx - fx > 1.0,
+        }
+    })
+}
+
+/// Pages that have nothing to press in their sample (a state with no controls at all).
+const NO_TARGETS: [KeptPage; 0] = [];
+
+#[derive(Clone, Copy)]
+struct Snap {
+    scroll: f32,
+    focus: Option<u64>,
+    rect: Rect,
+    page: u64,
+}
+
+fn snap(st: &AppState) -> Snap {
+    Snap { scroll: st.scroll_y, focus: st.big.focus, rect: st.big.focus_rect, page: st.big.focus_page }
+}
+
+fn restore(st: &mut AppState, s: Snap) {
+    st.scroll_y = s.scroll;
+    st.big.focus = s.focus;
+    st.big.focus_rect = s.rect;
+    st.big.focus_page = s.page;
+}
+
+fn unique(ts: &[Target], label: &str) {
+    let ids: HashSet<u64> = ts.iter().map(|t| t.id).collect();
+    assert_eq!(ids.len(), ts.len(), "{label}: two targets share an id");
+}
+
+/// Where the frame must stay: the page's band (when it can scroll) and the window's width.
+fn frame_inside(st: &AppState, r: Rect, label: &str) {
+    let (top, bottom) = st.kept_band();
+    assert!(r.x >= -0.5 && r.x + r.w <= st.window_w() + 0.5, "{label}: frame cut by the side edge {r:?}");
+    if st.kept_is_pinned(Rect::new(r.x - st.frame_shift(), r.y, r.w, r.h)) && st.modal_shape().is_none() {
+        // A control in the header, a pinned column or a bar: it never scrolls.
+        return;
+    }
+    assert!(r.y + r.h > top && r.y < bottom, "{label}: frame off the page {r:?}");
+    if st.scroll_y > 0.5 {
+        assert!(r.y > top + 0.5, "{label}: frame clipped by the header, page could scroll up {r:?} scroll {}", st.scroll_y);
+    }
+    if st.scroll_y < st.bs_kept_scroll_room().max - 0.5 {
+        assert!(r.y + r.h < bottom - 0.5, "{label}: frame clipped by the bottom edge, page could scroll down {r:?} scroll {}", st.scroll_y);
+    }
+}
+
+/// The whole rule set for a page the engine drives (a kept page, with or without a panel):
+/// real button presses through `big_press`.
+fn walk(st: &mut AppState, db: &MangaDb, label: &str, inside: Option<Rect>) {
+    walk_with(st, db, label, inside, false)
+}
+
+fn walk_with(st: &mut AppState, db: &MangaDb, label: &str, inside: Option<Rect>, may_be_empty: bool) {
+    assert_eq!(st.big_page(), Some(BigPage::Kept), "{label}");
+    let targets = st.big_targets();
+    unique(&targets, label);
+    if inside.is_none() {
+        // Nothing sits under the hints strip (the normal interface's tab bar is not here).
+        let (_, bottom) = st.kept_band();
+        for t in &targets {
+            assert!(t.rect.y + t.rect.h <= bottom + 0.5, "{label}: a target under the hints strip {:?}", t.rect);
+        }
+    }
+    if let Some(shape) = inside {
+        for t in &targets {
+            let (cx, cy) = centre(t.rect);
+            assert!(shape.contains(cx, cy), "{label}: a target outside the open panel {:?} vs {shape:?}", t.rect);
+        }
+    }
+    let before_b = (st.screen.clone(), st.back_stack.len(), st.modal_shape().map(|m| m.0), st.big.menu.is_some());
+    if targets.is_empty() {
+        assert!(may_be_empty, "{label}: a page with nothing to press");
+        assert!(st.big_focus_target().is_none(), "{label}: highlight with nothing to sit on");
+        b_leads_somewhere(st, db, label, before_b);
+        return;
+    }
+    // Rule 1: exactly one thing is highlighted.
+    let first = st.big_focus_target().expect("a page with targets highlights one");
+    assert_eq!(targets.iter().filter(|t| t.id == first.id).count(), 1, "{label}: highlight is not on exactly one target");
+    let start = snap(st);
+
+    // Rules 2 and 3: every direction from every state moves or is a real edge; all reachable.
+    let mut seen: HashSet<(i32, u64)> = HashSet::new();
+    let mut reached: HashSet<u64> = HashSet::new();
+    let mut todo = vec![start];
+    seen.insert(((start.scroll / BUCKET).round() as i32, start.focus.unwrap()));
+    reached.insert(start.focus.unwrap());
+    while let Some(node) = todo.pop() {
+        assert!(seen.len() < 4000, "{label}: the walk does not end");
+        for d in DIRS {
+            restore(st, node);
+            let all = st.big_targets();
+            let cur = all.iter().find(|t| Some(t.id) == st.big.focus).unwrap_or_else(|| panic!("{label}: focus lost its target before {d:?}")).rect;
+            let was = snap(st);
+            assert!(st.big_press(PadButton::Pad(d), NOW, db), "{label}: {d:?} was not used");
+            let now = snap(st);
+            let moved = now.focus != was.focus || (now.scroll - was.scroll).abs() > 0.5;
+            if !moved {
+                // A deliberate edge: nothing beyond and the page cannot scroll further.
+                assert!(!something_beyond(cur, d, &all), "{label}: {d:?} from {cur:?} went nowhere but something lies beyond");
+                match d {
+                    Dir::Down => assert!(was.scroll >= st.bs_kept_scroll_room().max - 0.5, "{label}: Down stopped with room left to scroll"),
+                    Dir::Up => assert!(was.scroll <= 0.5, "{label}: Up stopped with room left to scroll"),
+                    _ => {}
+                }
+                continue;
+            }
+            let after = st.big_targets();
+            let on = after.iter().find(|t| Some(t.id) == now.focus);
+            let on = on.unwrap_or_else(|| panic!("{label}: after {d:?} the highlight is on nothing: was {:?} at scroll {} now {:?} at scroll {}, targets {:?}", was.rect, was.scroll, now.rect, now.scroll, after.iter().map(|t| t.rect).collect::<Vec<_>>())).rect;
+            frame_inside(st, on, label);
+            if let Some(shape) = inside {
+                let (cx, cy) = centre(on);
+                assert!(shape.contains(cx, cy), "{label}: the highlight left the open panel");
+            }
+            reached.insert(now.focus.unwrap());
+            if seen.insert(((now.scroll / BUCKET).round() as i32, now.focus.unwrap())) {
+                todo.push(now);
+            }
+        }
+    }
+    // Every control that shows fully, at any scroll position, was reached.
+    restore(st, start);
+    let (top, bottom) = st.kept_band();
+    let steps = 8;
+    for k in 0..=steps {
+        st.scroll_y = st.max_scroll * k as f32 / steps as f32;
+        for t in st.big_targets() {
+            if t.rect.y > top + 0.5 && t.rect.y + t.rect.h < bottom - 0.5 {
+                assert!(reached.contains(&t.id), "{label}: a control cannot be reached from the first one: {:?} at scroll {}", t.rect, st.scroll_y);
+            }
+        }
+    }
+    restore(st, start);
+    b_leads_somewhere(st, db, label, before_b);
+}
+
+fn b_leads_somewhere(st: &mut AppState, db: &MangaDb, label: &str, before: (Screen, usize, Option<ModalKind>, bool)) {
+    assert!(st.big_press(PadButton::B, NOW, db), "{label}: B was not used");
+    let after = (st.screen.clone(), st.back_stack.len(), st.modal_shape().map(|m| m.0), st.big.menu.is_some());
+    assert_ne!(before, after, "{label}: B led nowhere");
+}
+
+#[test]
+fn every_kept_page_keeps_the_highlight_rules() {
+    for (w, h) in SIZES {
+        for p in KeptPage::ALL {
+            let (db, mut st) = kept_sample(p, kept_setup(w, h));
+            walk_with(&mut st, &db, &format!("{p:?} {w}x{h}"), None, NO_TARGETS.contains(&p));
+        }
+    }
+}
+
+#[test]
+fn the_kept_page_list_covers_every_screen() {
+    for p in KeptPage::ALL {
+        assert_eq!(KeptPage::of(&p.screen()), Some(p), "{p:?}");
+    }
+    let mut seen = HashSet::new();
+    for p in KeptPage::ALL {
+        assert!(seen.insert(format!("{:?}", p.screen())), "{p:?} twice");
+    }
+    let (_, st) = kept_sample(KeptPage::Settings, kept_setup(1280.0, 800.0));
+    assert_eq!(st.big_page(), Some(BigPage::Kept));
+    for s in [Screen::Main(MainTab::Library), Screen::SourceBrowse, Screen::GlobalSearch, Screen::MangaDetail, Screen::Reader, Screen::Player] {
+        assert_eq!(KeptPage::of(&s), None);
+    }
+}
+
+fn open_sample_modal(kind: ModalKind, w: f32, h: f32) -> (MangaDb, AppState) {
+    let (db, mut st) = modal_sample(kind, kept_setup(w, h));
+    st.big.on = true;
+    st.apply_ui_scale();
+    st.fit_frame();
+    (db, st)
+}
+
+#[test]
+fn every_panel_keeps_the_highlight_inside_until_it_closes() {
+    for (w, h) in SIZES {
+        for kind in ModalKind::ALL {
+            let label = format!("{kind:?} {w}x{h}");
+            let (db, mut st) = open_sample_modal(kind, w, h);
+            let (k, shape) = st.modal_shape().unwrap_or_else(|| panic!("{label}: no panel is open"));
+            // The download sheet is the phone's; a computer's window opens the title menu.
+            assert!(k == kind || (kind == ModalKind::DownloadSheet && k == ModalKind::TitleMenu), "{label}: {k:?}");
+            let targets = st.kept_spot_targets();
+            unique(&targets, &label);
+            if kind != ModalKind::PickLoading {
+                assert!(!targets.is_empty(), "{label}: a panel with nothing to press");
+            }
+            for t in &targets {
+                let (cx, cy) = centre(t.rect);
+                assert!(shape.contains(cx, cy), "{label}: a target outside the panel {:?} vs {shape:?}", t.rect);
+            }
+            if st.big_page() == Some(BigPage::Kept) {
+                walk(&mut st, &db, &label, Some(shape));
+            } else if !targets.is_empty() {
+                // The page behind is another task's: the panel's own targets still follow the rules.
+                let rects: Vec<Rect> = targets.iter().map(|t| t.rect).collect();
+                let reach = big_nav::reachable(0, &rects);
+                assert!(reach.iter().all(|r| *r), "{label}: a control cannot be reached from the first one: {:?}", rects.iter().zip(&reach).filter(|(_, r)| !**r).map(|(r, _)| *r).collect::<Vec<_>>());
+                for (i, r) in rects.iter().enumerate() {
+                    for d in DIRS {
+                        let go = big_nav::step(*r, d, &rects);
+                        assert_eq!(go.is_none(), !something_beyond(*r, d, &targets), "{label}: {d:?} from target {i}");
+                    }
+                }
+            }
+            // B closes the panel (or leaves the page behind it).
+            if !(st.big_page() == Some(BigPage::Kept)) {
+                let before = (st.screen.clone(), st.back_stack.len(), st.modal_shape().map(|m| m.0));
+                // (The page behind may have a layer of its own that takes B first; the plain
+                // step back is what the panel must answer.)
+                st.big_back(&db);
+                let after = (st.screen.clone(), st.back_stack.len(), st.modal_shape().map(|m| m.0));
+                assert_ne!(before, after, "{label}: B led nowhere");
+            } else {
+                assert!(st.modal_shape().is_none_or(|(k2, _)| k2 != kind) || st.screen != Screen::Settings, "{label}: B did not close the panel");
+            }
+        }
+    }
+}
+
+#[test]
+fn panels_over_kept_pages_hold_the_highlight_inside() {
+    for (w, h) in SIZES {
+        // A question over History, over Add-ons, a choice list over Settings.
+        let cases: Vec<(&str, KeptPage, fn(&mut AppState))> = vec![
+            ("history question", KeptPage::History, |st| st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into() })),
+            ("add-on question", KeptPage::Addons, |st| st.addons.asking_delete = Some(Addon::NvidiaRtx)),
+            ("choice list", KeptPage::Settings, |st| st.choice_menu = Some((Choice::LibraryDisplay, Rect::new(40.0, 300.0, 600.0, 60.0)))),
+        ];
+        for (name, page, open) in cases {
+            let label = format!("{name} {w}x{h}");
+            let (db, mut st) = kept_sample(page, kept_setup(w, h));
+            open(&mut st);
+            let (_, shape) = st.modal_shape().unwrap_or_else(|| panic!("{label}: nothing opened"));
+            walk(&mut st, &db, &label, Some(shape));
+            assert!(st.modal_shape().is_none(), "{label}: B left the panel open");
+        }
+    }
+}
+
+#[test]
+fn scrolling_down_reaches_the_end_of_a_long_page() {
+    let (db, mut st) = kept_sample(KeptPage::Section(SettingsSection::Library), kept_setup(1280.0, 800.0));
+    assert!(st.max_scroll > 100.0, "the page is long enough to scroll: {}", st.max_scroll);
+    for _ in 0..200 {
+        st.big_press(PadButton::Pad(Dir::Down), NOW, &db);
+    }
+    assert!((st.scroll_y - st.max_scroll).abs() < 1.0, "scroll {} of {}", st.scroll_y, st.max_scroll);
+    let all = st.big_targets();
+    let last = all.iter().filter(|t| t.rect.y > st.kept_band().0).max_by(|a, b| (a.rect.y + a.rect.h).total_cmp(&(b.rect.y + b.rect.h))).unwrap();
+    assert_eq!(st.big.focus, Some(last.id), "the lowest control is highlighted at the end");
+    // And back up to the top.
+    for _ in 0..200 {
+        st.big_press(PadButton::Pad(Dir::Up), NOW, &db);
+    }
+    assert!(st.scroll_y < 1.0, "back at the top: {}", st.scroll_y);
+}
+
+#[test]
+fn a_presses_what_the_frame_is_on() {
+    let (db, mut st) = kept_sample(KeptPage::Settings, kept_setup(1280.0, 800.0));
+    let first = st.big_focus_target().unwrap();
+    // The first row of the Settings list is Appearance.
+    assert!(st.big_press(PadButton::A, NOW, &db));
+    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Appearance), "first row {:?}", first.rect);
+    // B goes back to the list, then Down and A open the next section.
+    assert!(st.big_press(PadButton::B, NOW, &db));
+    assert_eq!(st.screen, Screen::Settings);
+    st.big_press(PadButton::Pad(Dir::Down), NOW, &db);
+    st.big_press(PadButton::A, NOW, &db);
+    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Library));
+}
+
+#[test]
+fn y_does_a_long_press_where_the_page_has_one() {
+    // A title page's chapter row picks the chapter on a hold; the same hold is what Y does.
+    let (db, mut st) = kept_sample(KeptPage::History, kept_setup(1280.0, 800.0));
+    let m = db.upsert_manga(&MangaItem { source_id: 5, url: "/hold".into(), title: "Held".into(), in_library: true, ..Default::default() }).unwrap();
+    let chs: Vec<ChapterItem> = (1..=8).map(|i| ChapterItem { url: format!("/h{i}"), name: format!("Chapter {i}"), chapter_number: i as f32, ..Default::default() }).collect();
+    db.sync_chapters(m.id, &chs, 1).unwrap();
+    st.open_manga_detail(m, &db);
+    st.detail_loading = false;
+    st.fit_frame();
+    let row = st.detail_row_rect(1).expect("a chapter row");
+    let t = Rect::new(row.x + st.frame_shift(), row.y, row.w, row.h);
+    assert!(!st.selecting_chapters());
+    st.kept_hold(t, NOW, &db);
+    assert!(st.selecting_chapters(), "the hold picked the row");
+    // On a kept page with no hold, Y does nothing and says so.
+    let (db, mut st) = kept_sample(KeptPage::Downloads, kept_setup(1280.0, 800.0));
+    st.big_focus_target();
+    let (screen, depth) = (st.screen.clone(), st.back_stack.len());
+    st.big_press(PadButton::Y, NOW, &db);
+    assert_eq!((st.screen.clone(), st.back_stack.len()), (screen, depth));
+    assert!(!st.modal_open());
+}
+
+#[test]
+fn a_tap_point_is_on_its_own_control() {
+    for (w, h) in SIZES {
+        for p in KeptPage::ALL {
+            let (_db, st) = kept_sample(p, kept_setup(w, h));
+            let all = st.kept_spot_targets();
+            assert!(!all.is_empty() || NO_TARGETS.contains(&p), "{p:?} {w}x{h}: no targets");
+            for t in all {
+                let (x, y) = st.kept_tap_point(t.rect);
+                assert!(t.rect.contains(x, y), "{p:?} {w}x{h}: tap point outside {:?}", t.rect);
+                let hit = st.hover_spot_at(x, y).map(|s| s.rect);
+                // A control the page's hover list knows is hit exactly; one it leaves out is
+                // hit where no other hover spot is.
+                let known = st.hover_spots_at_probe(None).iter().any(|s| Rect::new(s.rect.x + st.frame_shift(), s.rect.y, s.rect.w, s.rect.h) == t.rect);
+                if known {
+                    assert_eq!(hit, Some(t.rect), "{p:?} {w}x{h}: a tap at ({x},{y}) lands on {hit:?}, not {:?}", t.rect);
+                } else {
+                    assert!(hit.is_none(), "{p:?} {w}x{h}: a tap at ({x},{y}) lands on {hit:?}, not {:?}", t.rect);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_switch_row_toggles_with_a_and_a_choice_row_opens_a_list() {
+    let (db, mut st) = kept_sample(KeptPage::Section(SettingsSection::Library), kept_setup(1280.0, 800.0));
+    let before = st.settings.clone();
+    let mut opened = false;
+    let mut changed = false;
+    // Press A on each row in turn; a switch changes the saved settings, a choice opens its list.
+    let n = st.big_targets().len();
+    for i in 0..n {
+        let (db2, mut st2) = kept_sample(KeptPage::Section(SettingsSection::Library), kept_setup(1280.0, 800.0));
+        for _ in 0..i {
+            st2.big_press(PadButton::Pad(Dir::Down), NOW, &db2);
+        }
+        st2.big_press(PadButton::A, NOW, &db2);
+        opened |= st2.choice_menu.is_some();
+        changed |= format!("{:?}", st2.settings) != format!("{:?}", before);
+    }
+    let _ = db;
+    assert!(opened, "some row opens a list");
+    assert!(changed, "some row is a switch");
+}
+
+#[test]
+fn with_the_mode_off_nothing_here_runs() {
+    let (db, mut st) = kept_sample(KeptPage::Settings, kept_setup(1280.0, 800.0));
+    st.big.on = false;
+    assert!(st.big_targets().is_empty());
+    assert!(!st.big_press(PadButton::A, NOW, &db));
+    assert_eq!(st.screen, Screen::Settings);
+    assert_eq!(st.big_focus_rect(), None);
+}
+
+#[test]
+fn the_page_room_is_what_the_page_can_scroll() {
+    let (_db, st) = kept_sample(KeptPage::Section(SettingsSection::Library), kept_setup(1280.0, 800.0));
+    let room = st.bs_kept_scroll_room();
+    assert_eq!(room.max, st.max_scroll);
+    let (top, bottom) = st.kept_band();
+    assert_eq!((room.area.y, room.area.y + room.area.h), (top, bottom));
+    assert_eq!(st.bs_kept_hints(), vec![(PadButton::A, "Select"), (PadButton::B, "Back")]);
+}
+
+#[test]
+fn scrolling_moves_the_page_like_the_wheel() {
+    let (db, mut st) = kept_sample(KeptPage::Section(SettingsSection::Library), kept_setup(1280.0, 800.0));
+    let s0 = st.scroll_y;
+    st.kept_scroll(-120.0, NOW, &db);
+    assert!(st.scroll_y > s0 + 100.0 && st.scroll_y <= s0 + 120.5, "{} -> {}", s0, st.scroll_y);
+    let s1 = st.scroll_y;
+    st.kept_scroll(60.0, NOW, &db);
+    assert!(st.scroll_y < s1 - 40.0, "{} -> {}", s1, st.scroll_y);
+    assert!(!st.touch.active, "the drag was let go");
+}
+
+#[test]
+fn pages_the_hover_list_leaves_out_still_have_their_controls() {
+    // These pages' clicks are not in the hover list; the highlight must still reach their rows
+    // and buttons, not only Back.
+    let pages = [
+        KeptPage::Extensions,
+        KeptPage::Categories,
+        KeptPage::MigrateSource,
+        KeptPage::MigrateList,
+        KeptPage::UpdateErrors,
+        KeptPage::SourceFilters,
+        KeptPage::Languages,
+        KeptPage::BulkMigrate,
+        KeptPage::Translations,
+        KeptPage::TranslationLog,
+        KeptPage::TranslateModels,
+        KeptPage::TranslateLanguages,
+        KeptPage::Downloads,
+    ];
+    for (w, h) in SIZES {
+        for p in pages {
+            let (_db, st) = kept_sample(p, kept_setup(w, h));
+            let (top, _) = st.kept_band();
+            let in_body = st.kept_spot_targets().iter().filter(|t| t.rect.y >= top - 0.5).count();
+            assert!(in_body >= 1, "{p:?} {w}x{h}: nothing to press below the header");
+        }
+    }
+}
+
+#[test]
+fn those_controls_do_what_their_page_does() {
+    let (w, h) = (1280.0, 800.0);
+    let press_first_body = |p: KeptPage, down: usize| {
+        let (db, mut st) = kept_sample(p, kept_setup(w, h));
+        let (top, _) = st.kept_band();
+        // Start on the first control below the header.
+        let first = st.kept_spot_targets().into_iter().find(|t| t.rect.y >= top - 0.5).unwrap();
+        st.big_focus_target();
+        st.big.focus = Some(first.id);
+        st.big.focus_rect = first.rect;
+        for _ in 0..down {
+            st.big_press(PadButton::Pad(Dir::Down), NOW, &db);
+        }
+        (db, st)
+    };
+    // The language to translate into: a row chooses it and the page closes.
+    let (db, mut st) = press_first_body(KeptPage::TranslateLanguages, 1);
+    st.big_press(PadButton::A, NOW, &db);
+    assert_ne!(st.screen, Screen::TranslateLanguages, "the choice closed the page");
+    // A run on the Translations page opens its log.
+    let (db, mut st) = press_first_body(KeptPage::Translations, 0);
+    st.big_press(PadButton::A, NOW, &db);
+    assert_eq!(st.screen, Screen::TranslationLog);
+    // A filter row toggles.
+    let (db, mut st) = press_first_body(KeptPage::SourceFilters, 1);
+    let before = format!("{:?}", st.browse_filters);
+    st.big_press(PadButton::A, NOW, &db);
+    assert_ne!(before, format!("{:?}", st.browse_filters), "a tick box changed");
+    // A bulk row's tick box.
+    let (db, mut st) = press_first_body(KeptPage::BulkMigrate, 0);
+    let was: Vec<bool> = st.bulk.as_ref().unwrap().items.iter().map(|i| i.include).collect();
+    st.big_press(PadButton::A, NOW, &db);
+    let now: Vec<bool> = st.bulk.as_ref().unwrap().items.iter().map(|i| i.include).collect();
+    assert_ne!(was, now, "the first row's tick box changed");
+    // A language row on the languages page toggles its language.
+    let (db, mut st) = press_first_body(KeptPage::Languages, 0);
+    let was = st.settings.clone();
+    st.big_press(PadButton::A, NOW, &db);
+    assert_ne!(format!("{was:?}"), format!("{:?}", st.settings), "a language was switched");
+}
+
+#[test]
+fn a_panels_list_scrolls_like_the_wheel() {
+    let (_db, mut st) = open_sample_modal(ModalKind::Jump, 1280.0, 800.0);
+    let db = MangaDb::open_in_memory().unwrap();
+    assert!(st.bs_kept_scroll_room().max > 100.0, "the episode list is long: {}", st.bs_kept_scroll_room().max);
+    let before = st.jump_scroll;
+    let moved = st.kept_scroll_by(-150.0, NOW, &db);
+    assert!(moved > 100.0 && st.jump_scroll > before, "the list scrolled {moved}");
+    assert!(st.jump_open, "the panel stayed open: the drag was no tap");
+}
+
+#[test]
+fn a_short_scroll_is_never_a_tap() {
+    // A wish of a few pixels still goes past the touch slop: it must not press the page.
+    let (db, mut st) = kept_sample(KeptPage::History, kept_setup(1280.0, 800.0));
+    let screen = st.screen.clone();
+    for dy in [-3.0, 3.0, -0.5] {
+        st.kept_scroll_by(dy, NOW, &db);
+        assert_eq!(st.screen, screen, "dy {dy}");
+        assert!(!st.touch.active);
+    }
+}
