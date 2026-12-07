@@ -923,11 +923,13 @@ impl AppState {
 
     // ---- what the actions do to titles ----
 
-    fn mark_titles_read(&mut self, titles: &[MangaItem], db: &MangaDb) {
+    pub(crate) fn mark_titles_read(&mut self, titles: &[MangaItem], db: &MangaDb) {
         for m in titles {
             let ids: Vec<i64> = db.list_chapters(m.id).unwrap_or_default().iter().map(|c| c.id).collect();
             let _ = db.set_chapters_read(&ids, true);
         }
+        let marks: Vec<(i64, Vec<f32>)> = if self.tracking_on() { titles.iter().map(|m| (m.id, Self::tracking_numbers_of(db, m.id, None))).collect() } else { Vec::new() };
+        self.tracking_marked(&marks, 0, db);
         self.reload_library(db);
         let anime = self.kind() == 1;
         self.toast(format!("Marked {} as {}", titles_label(titles.len()), if anime { "watched" } else { "read" }));

@@ -1,0 +1,285 @@
+//! Tracking inside the app: which titles send updates to a list site, when, and what the
+//! worker's answers do here. Everything in this file is dead while no tracker is signed in:
+//! no command is made, nothing is written to the waiting list, nothing is shown.
+
+use super::*;
+use crate::model::TrackLink;
+use holo_track::queue::progress_for;
+use holo_track::store::{self, Field, LogResult, LogRow, Wish};
+use holo_track::{Event, Job, Media, Token};
+use std::path::{Path, PathBuf};
+
+pub const TRACKING_INTRO: &str = "Sign in to a list site and Holo Manga keeps your list up to date as you read and watch.";
+
+/// One signed-in list site.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrackerAccount {
+    pub tracker: i32,
+    /// The name the site knows the person by.
+    pub name: String,
+    /// The sign-in ran out and the person has to sign in again.
+    pub expired: bool,
+}
+
+/// What the app knows about tracking. Empty (and costing nothing) until a tracker is signed in.
+#[derive(Default)]
+pub struct TrackingState {
+    pub data_dir: Option<PathBuf>,
+    pub accounts: Vec<TrackerAccount>,
+    /// The trackers this build can sign in to.
+    pub usable: Vec<i32>,
+    /// Updates waiting to be sent, as the worker last said.
+    pub waiting: usize,
+    /// The tracker a sign-in is going on for.
+    pub signing_in: Option<i32>,
+}
+
+fn media_of(m: &MangaItem) -> Media {
+    if m.kind == 1 { Media::Anime } else { Media::Manga }
+}
+
+fn tracker_name(id: i32) -> &'static str {
+    holo_track::tracker(id).map_or("the list site", |t| t.name)
+}
+
+impl AppState {
+    /// True only when a tracker is signed in.
+    pub fn tracking_on(&self) -> bool {
+        !self.tracking.accounts.is_empty()
+    }
+
+    /// Reads which trackers are signed in from the account files (no thread, no network) and
+    /// how many updates wait. Starts the worker only when there is something to do for one.
+    pub fn on_tracking_start(&mut self, data_dir: &Path, usable: Vec<i32>, db: &MangaDb) {
+        self.tracking.data_dir = Some(data_dir.to_path_buf());
+        self.tracking.usable = usable;
+        self.tracking.accounts = holo_track::accounts::load_accounts(data_dir)
+            .into_iter()
+            .map(|a| TrackerAccount {
+                tracker: a.tracker,
+                name: db.get_setting(&format!("tracking_name_{}", a.tracker)).unwrap_or_default(),
+                expired: a.expired,
+            })
+            .collect();
+        self.tracking.waiting = store::waiting(db.conn()).unwrap_or(0);
+        if self.tracking_on() && self.tracking.waiting > 0 {
+            self.cmds.push(AppCmd::Tracking(Job::Poke));
+            self.cmds.push(AppCmd::ScheduleTrackingJob { on: true });
+        }
+    }
+
+    /// What the worker says. Only comes while a worker runs, which is only while signed in or
+    /// signing in.
+    pub fn on_tracking_event(&mut self, ev: Event, db: &MangaDb) {
+        match ev {
+            Event::SignedIn { tracker, name, score } => {
+                let _ = db.set_setting(&format!("tracking_name_{tracker}"), &name);
+                let _ = db.set_setting(&format!("tracking_score_{tracker}"), &format!("{score:?}"));
+                self.tracking.accounts.retain(|a| a.tracker != tracker);
+                self.tracking.accounts.push(TrackerAccount { tracker, name: name.clone(), expired: false });
+                self.tracking.signing_in = None;
+                self.toast(format!("Signed in to {} as {name}", tracker_name(tracker)));
+            }
+            Event::SignInFailed { why, .. } => {
+                self.tracking.signing_in = None;
+                self.toast(why);
+            }
+            Event::NeedsSignIn { tracker } => {
+                if let Some(a) = self.tracking.accounts.iter_mut().find(|a| a.tracker == tracker) {
+                    a.expired = true;
+                }
+            }
+            Event::SignedOut { tracker, dropped } => {
+                self.tracking.accounts.retain(|a| a.tracker != tracker);
+                let mut msg = format!("Signed out of {}", tracker_name(tracker));
+                if dropped > 0 {
+                    msg.push_str(&format!(". {dropped} waiting update{} dropped", if dropped == 1 { "" } else { "s" }));
+                }
+                self.toast(msg);
+            }
+            Event::Waiting { count } => {
+                if count != self.tracking.waiting {
+                    self.tracking.waiting = count;
+                    self.cmds.push(AppCmd::ScheduleTrackingJob { on: count > 0 });
+                }
+            }
+            Event::OpenAddress { address, .. } => {
+                self.cmds.push(AppCmd::OpenInBrowser { url: Secret(address.expose().to_string()) });
+            }
+            // The sheet, the search and the log (later tasks) read the rest.
+            _ => {}
+        }
+    }
+
+    /// A sign-in address came back (the phone's link, a pasted address). Taken only while a
+    /// sign-in is going on; otherwise dropped without a word, and its text goes nowhere.
+    pub fn on_tracking_return(&mut self, address: String) {
+        if self.tracking.signing_in.is_some() {
+            self.cmds.push(AppCmd::Tracking(Job::Returned { address: Token::new(address) }));
+        }
+    }
+
+    /// The links of a title that updates may go to: signed in, not expired, and a site that
+    /// keeps this kind of title. Empty for a private title and while nothing is signed in.
+    pub(crate) fn tracking_links_for(&self, m: &MangaItem, db: &MangaDb) -> Vec<TrackLink> {
+        if !self.tracking_on() || m.is_private {
+            return Vec::new();
+        }
+        let media = media_of(m);
+        store::list_links(db.conn(), m.id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|l| {
+                self.tracking.accounts.iter().any(|a| a.tracker == l.tracker_id && !a.expired)
+                    && holo_track::tracker(l.tracker_id).is_some_and(|t| t.media.contains(&media))
+            })
+            .collect()
+    }
+
+    /// True when at least one update could go out for this title.
+    #[allow(dead_code)] // the title button (a later task) asks this too
+    pub(crate) fn tracking_sends_for(&self, m: &MangaItem, db: &MangaDb) -> bool {
+        !self.tracking_links_for(m, db).is_empty()
+    }
+
+    fn tracking_now(&self) -> i64 {
+        if self.clock_ms > 0 {
+            self.clock_ms as i64
+        } else {
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+        }
+    }
+
+    /// A chapter or episode was finished (unread to read, once).
+    pub(crate) fn tracking_read(&mut self, m: &MangaItem, number: f32, db: &MangaDb) {
+        if self.settings.tracking_after_reading {
+            self.tracking_progress(m, &[number], 0, db);
+        }
+    }
+
+    /// Mark read on some titles: each is `(title id, the numbers just marked)`. The highest
+    /// goes. `hold_ms` keeps it back that long, so Undo can still take it away.
+    pub(crate) fn tracking_marked(&mut self, marks: &[(i64, Vec<f32>)], hold_ms: i64, db: &MangaDb) {
+        if !self.tracking_on() || !self.settings.tracking_after_mark_read {
+            return;
+        }
+        for (id, numbers) in marks {
+            if let Ok(Some(m)) = db.get_manga_by_id(*id) {
+                self.tracking_progress(&m, numbers, hold_ms, db);
+            }
+        }
+    }
+
+    /// Undo of a held Mark read: what it was holding is taken back (an earlier read that was
+    /// waiting stays and goes out).
+    pub(crate) fn tracking_undo_marked(&mut self, manga_ids: &[i64], db: &MangaDb) {
+        if !self.tracking_on() {
+            return;
+        }
+        if store::drop_held(db.conn(), manga_ids).unwrap_or(0) > 0 {
+            self.cmds.push(AppCmd::Tracking(Job::Poke));
+        }
+    }
+
+    /// Queues progress for every eligible link of a title: the highest of these numbers on each
+    /// site, when it is further than the link already is. Never in incognito.
+    fn tracking_progress(&mut self, m: &MangaItem, numbers: &[f32], hold_ms: i64, db: &MangaDb) {
+        if self.settings.incognito_mode {
+            return;
+        }
+        let links = self.tracking_links_for(m, db);
+        if links.is_empty() {
+            return;
+        }
+        let now = self.tracking_now();
+        let first_read = db.history_of_manga(m.id).unwrap_or_default().into_iter().map(|(_, t)| t).filter(|t| *t > 0).min().unwrap_or(0);
+        for l in links {
+            let best = numbers.iter().filter_map(|n| progress_for(*n, l.episode_offset)).max();
+            let Some(p) = best else {
+                if numbers.iter().all(|n| *n < 0.0) {
+                    let row = LogRow {
+                        at_ms: now,
+                        tracker: l.tracker_id,
+                        title: m.title.clone(),
+                        what: "chapter has no number".into(),
+                        result: LogResult::Skipped,
+                        why: "there is nothing to tell the site".into(),
+                    };
+                    let _ = store::log(db.conn(), &row);
+                }
+                continue;
+            };
+            if (p as f32) <= l.last_chapter_read {
+                continue;
+            }
+            let w = Wish {
+                manga_id: m.id,
+                tracker: l.tracker_id,
+                media: media_of(m),
+                field: Field::Progress,
+                value: p as f64,
+                by_hand: false,
+                title: m.title.clone(),
+                not_before_ms: if hold_ms > 0 { now + hold_ms } else { 0 },
+                first_read_ms: first_read,
+                tz_offset_ms: self.tz_offset_ms,
+            };
+            self.tracking_wish(w, db);
+        }
+    }
+
+    /// Puts a wish on the waiting list and wakes the worker.
+    pub(crate) fn tracking_wish(&mut self, w: Wish, db: &MangaDb) {
+        let now = self.tracking_now();
+        if store::put_wish(db.conn(), &w, now).is_ok() {
+            self.cmds.push(AppCmd::Tracking(Job::Poke));
+        }
+    }
+
+    /// The numbers of the chapters of a title with these ids (all of its chapters for None).
+    pub(crate) fn tracking_numbers_of(db: &MangaDb, manga_id: i64, ids: Option<&[i64]>) -> Vec<f32> {
+        db.list_chapters(manga_id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| ids.is_none_or(|ids| ids.contains(&c.id)))
+            .map(|c| c.chapter_number)
+            .collect()
+    }
+
+    /// Mark all read on Updates: what each title's marked chapters add up to, held back for as
+    /// long as the message with Undo shows.
+    pub(crate) fn tracking_marked_updates(&mut self, chapter_ids: &[i64], hold_ms: i64, db: &MangaDb) {
+        if !self.tracking_on() {
+            return;
+        }
+        let mut marks: Vec<(i64, Vec<f32>)> = Vec::new();
+        for u in self.updates.iter().filter(|u| chapter_ids.contains(&u.chapter_id)) {
+            if !marks.iter().any(|(id, _)| *id == u.manga_id) {
+                let ids: Vec<i64> = self.updates.iter().filter(|x| x.manga_id == u.manga_id && chapter_ids.contains(&x.chapter_id)).map(|x| x.chapter_id).collect();
+                marks.push((u.manga_id, Self::tracking_numbers_of(db, u.manga_id, Some(&ids))));
+            }
+        }
+        self.tracking_marked(&marks, hold_ms, db);
+    }
+
+    /// The titles an Undo covers, found from the chapters it puts back.
+    pub(crate) fn tracking_titles_of_updates(&self, chapter_ids: &[i64]) -> Vec<i64> {
+        let mut out: Vec<i64> = Vec::new();
+        for u in self.updates.iter().filter(|u| chapter_ids.contains(&u.chapter_id)) {
+            if !out.contains(&u.manga_id) {
+                out.push(u.manga_id);
+            }
+        }
+        out
+    }
+
+    /// Mark read on the chapters picked on the open title page: sent at once.
+    pub(crate) fn tracking_marked_here(&mut self, numbers: Vec<f32>, db: &MangaDb) {
+        if !self.tracking_on() {
+            return;
+        }
+        if let Some(id) = self.detail_manga.as_ref().map(|m| m.id) {
+            self.tracking_marked(&[(id, numbers)], 0, db);
+        }
+    }
+}

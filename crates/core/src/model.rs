@@ -627,6 +627,12 @@ pub struct AppSettings {
     pub ui_scale: f32,
     pub show_category_tabs: bool,
     pub incognito_mode: bool,
+    /// Tracking: send progress after reading or watching a chapter or an episode.
+    pub tracking_after_reading: bool,
+    /// Tracking: send progress after Mark read (true = always, false = never).
+    pub tracking_after_mark_read: bool,
+    /// Tracking: carry the sign-ins in a backup the person makes.
+    pub tracking_backup_sign_ins: bool,
     pub downloaded_only: bool,
     pub keep_screen_on: bool,
     pub auto_dual_page: bool,
@@ -788,6 +794,9 @@ impl Default for AppSettings {
             ui_scale: 0.0,
             show_category_tabs: true,
             incognito_mode: false,
+            tracking_after_reading: true,
+            tracking_after_mark_read: true,
+            tracking_backup_sign_ins: false,
             downloaded_only: false,
             keep_screen_on: true,
             auto_dual_page: true,

@@ -276,6 +276,12 @@ pub enum ClearWhat {
 
 #[derive(Clone, Debug)]
 pub enum AppCmd {
+    /// Something for the tracking worker. Only made while a tracker is signed in or signing in.
+    Tracking(holo_track::Job),
+    /// Open an address in the browser (a sign-in page). Printed as `***`.
+    OpenInBrowser { url: Secret },
+    /// Phone: ask for a background job that sends waiting updates (or cancel it).
+    ScheduleTrackingJob { on: bool },
     /// Phone: a short buzz (a hold picked a chapter).
     Haptic,
     /// Desktop: the window in or out of full screen (a double click on a video).
@@ -1151,6 +1157,8 @@ pub struct AppState {
     lib_reload_ms: u64,
     /// The phone's offset from UTC in ms, for grouping updates by local day.
     pub tz_offset_ms: i64,
+    /// Tracking: which list sites are signed in. Empty for people who never sign in.
+    pub tracking: TrackingState,
     /// The running library update, if any.
     pub lib_sync: Option<LibrarySync>,
     /// Titles the last finished library update could not check, and why.
@@ -1686,6 +1694,7 @@ impl AppState {
             repo_remove_armed: None,
             lib_reload_ms: 0,
             tz_offset_ms: 0,
+            tracking: TrackingState::default(),
             lib_sync: None,
             update_errors: Vec::new(),
             update_run_total: 0,
@@ -6154,6 +6163,7 @@ impl AppState {
     }
 
     pub fn save_reader_progress(&mut self, now_ms: i64, db: &MangaDb) {
+        let tracking = self.tracking_on();
         let Some(r) = self.reader.as_mut() else { return };
         if self.settings.incognito_mode && !r.manga.is_private {
             return;
@@ -6162,15 +6172,23 @@ impl AppState {
         let total = r.pages.len() as i32;
         let cur = r.current_page as i32;
         let mark_read = total > 0 && cur >= total - 1;
+        let mut finished: Option<(MangaItem, f32)> = None;
         if let Some(ch) = r.chapters.get_mut(r.chapter_idx) {
             ch.last_page_read = cur;
             if total > 0 {
                 ch.total_pages = total;
             }
             if mark_read {
+                // Tracking hears of a chapter only when it turns from unread to read.
+                if !ch.read && tracking {
+                    finished = Some((r.manga.clone(), ch.chapter_number));
+                }
                 ch.read = true;
             }
             let _ = db.update_chapter_progress(ch.id, r.manga.id, cur, total, mark_read, now_ms, record_history);
+        }
+        if let Some((m, number)) = finished {
+            self.tracking_read(&m, number, db);
         }
     }
 
@@ -9431,6 +9449,9 @@ pub use ui_history::{HistCell, HistoryDialog, HistoryRow};
 mod ui_downloads;
 #[path = "ui_addons.rs"]
 mod ui_addons;
+#[path = "ui_tracking.rs"]
+mod ui_tracking;
+pub use ui_tracking::{TrackerAccount, TrackingState, TRACKING_INTRO};
 #[path = "ui_torrentio.rs"]
 mod ui_torrentio;
 pub use ui_torrentio::{TORRENTIO_NOTICE_OK, TORRENTIO_NOTICE_TEXT, TORRENTIO_NOTICE_TITLE};
@@ -9701,6 +9722,9 @@ mod player_fullscreen_tests;
 #[cfg(test)]
 #[path = "file_tracks_tests.rs"]
 mod file_tracks_tests;
+#[cfg(test)]
+#[path = "tracking_tests.rs"]
+mod tracking_tests;
 
 /// The speed a list glides at after a finger lifts. `vel` is the finger's speed at the lift and
 /// `prev` the glide it put its finger down on. Below Android's usual minimum fling speed (50 dp/s)

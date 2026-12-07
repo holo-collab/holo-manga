@@ -368,6 +368,10 @@ impl AppState {
                 let read = action == SelAction::MarkRead;
                 let ids: Vec<i64> = picked.iter().map(|c| c.id).collect();
                 let _ = db.set_chapters_read(&ids, read);
+                if read {
+                    let numbers: Vec<f32> = picked.iter().map(|c| c.chapter_number).collect();
+                    self.tracking_marked_here(numbers, db);
+                }
                 let what = if read { "read" } else { "unread" };
                 self.toast(format!("Marked {} {what}", self.units(ids.len())));
             }
@@ -378,6 +382,8 @@ impl AppState {
                     self.toast(format!("Nothing comes before {}", picked[0].name));
                 } else {
                     let _ = db.set_chapters_read(&ids, true);
+                    let numbers: Vec<f32> = self.detail_chapters[pos + 1..].iter().map(|c| c.chapter_number).collect();
+                    self.tracking_marked_here(numbers, db);
                     self.toast(format!("Marked {} before {} read", self.units(ids.len()), picked[0].name));
                 }
             }

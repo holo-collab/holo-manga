@@ -874,6 +874,7 @@ impl AppState {
     pub(crate) fn player_progress(&mut self, db: &MangaDb, force: bool) {
         let pct = self.settings.player_watched_pct.clamp(1, 100) as i64;
         let incognito = self.settings.incognito_mode;
+        let tracking = self.tracking_on();
         let Some(p) = self.player.as_mut() else { return };
         if !p.started || (incognito && !p.manga.is_private) {
             return;
@@ -900,6 +901,10 @@ impl AppState {
         let _ = db.set_episode_position(ep.id, pos, dur);
         let _ = db.update_chapter_progress(ep.id, p.manga.id, ep.last_page_read, 0, crossed, wall_ms(), record_history);
         p.saved_pos = pos;
+        if crossed && tracking {
+            let (m, number) = (p.manga.clone(), ep.chapter_number);
+            self.tracking_read(&m, number, db);
+        }
     }
 
     /// The engine reached the end: the episode counts as watched and the next one starts.
