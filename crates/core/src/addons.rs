@@ -286,6 +286,8 @@ pub struct AddonsState {
     pub qualcomm_chip: bool,
     /// Delete was pressed on this add-on: the question is up.
     pub asking_delete: Option<Addon>,
+    /// A page ("owner/repo") was typed as the add-on source and the question is up.
+    pub asking_source: Option<String>,
     /// Qualcomm's download size in bytes, from the host (0 until known).
     pub qualcomm_bytes: u64,
     /// The Torrentio file's size in bytes, from the host's pinned release values (0 until known).

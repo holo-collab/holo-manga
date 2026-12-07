@@ -17,6 +17,8 @@ const GESTURE_STRIP_DP: f32 = 24.0;
 pub enum ModalKind {
     History,
     AddonQuestion,
+    /// Asked once when a page is typed as the add-on source.
+    AddonSource,
     Jump,
     PlayerPanel,
     ReaderSheet,
@@ -45,9 +47,10 @@ pub enum ModalKind {
 }
 
 impl ModalKind {
-    pub const ALL: [ModalKind; 18] = [
+    pub const ALL: [ModalKind; 19] = [
         ModalKind::History,
         ModalKind::AddonQuestion,
+        ModalKind::AddonSource,
         ModalKind::Jump,
         ModalKind::PlayerPanel,
         ModalKind::ReaderSheet,
@@ -85,7 +88,8 @@ impl AppState {
             return Some((ModalKind::Notice, b));
         }
         if let Some((b, _)) = self.addon_dialog_rects() {
-            return Some((ModalKind::AddonQuestion, b));
+            let kind = if self.addons.asking_source.is_some() { ModalKind::AddonSource } else { ModalKind::AddonQuestion };
+            return Some((kind, b));
         }
         // The chapter and episode list over the reader or the player.
         if self.jump_open {

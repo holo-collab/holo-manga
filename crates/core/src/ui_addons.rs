@@ -173,7 +173,7 @@ impl AppState {
                 self.translate_pack_busy = true;
                 self.cmds.push(AppCmd::DownloadTranslatePack { langs });
             }
-            Addon::Torrentio => self.cmds.push(AppCmd::GetTorrentio),
+            Addon::Torrentio => self.cmds.push(AppCmd::GetTorrentio { source: self.addon_source(), keys: self.settings.addon_keys.clone() }),
         }
         let total = self.addon_download_bytes(a);
         self.addons.set_run(a, AddonRun::Downloading { done: 0, total });
@@ -387,7 +387,7 @@ impl AppState {
     /// How far the page scrolls.
     pub fn addons_max_scroll(&self) -> f32 {
         let d = self.density;
-        let rows: f32 = self.addons_listed().into_iter().map(|a| self.addon_row_shape(a).0 + ADDON_GAP_DP).sum();
+        let rows: f32 = self.addons_listed().into_iter().map(|a| self.addon_row_shape(a).0 + ADDON_GAP_DP).sum::<f32>() + SOURCE_ROW_DP + ADDON_GAP_DP;
         let h = (if self.modern() { gp::PAGE_TOP_DP } else { 12.0 } + rows + 16.0) * d;
         (h - (self.page_bottom() - self.header_bottom())).max(0.0)
     }
@@ -447,10 +447,9 @@ impl AppState {
 
     /// Where the delete question's box and its two buttons are: Cancel, then Delete.
     pub fn addon_dialog_rects(&self) -> Option<(Rect, [Rect; 2])> {
-        self.addons.asking_delete?;
+        let (_, text, _) = self.addon_dialog_words()?;
         let d = self.density;
         let w = self.width.min(460.0 * d);
-        let (_, text) = self.addons.asking_delete?.delete_question();
         let room = (w - 2.0 * gp::DIALOG_SIDE_DP * d) / d - 2.0 * gp::DIALOG_PAD_DP;
         let (b, [c, x]) = gp::dialog(w, self.height, gp::alert_lines(text, room), d);
         let dx = (self.width - w) * 0.5;
@@ -458,21 +457,51 @@ impl AppState {
         Some((shift(b), [shift(c), shift(x)]))
     }
 
-    /// A tap while the question is up: Delete deletes, anything else closes it.
-    pub(crate) fn addon_dialog_tap(&mut self, x: f32, y: f32) {
-        let Some((boxr, [cancel, del])) = self.addon_dialog_rects() else { return };
-        let Some(a) = self.addons.asking_delete else { return };
-        if boxr.contains(x, y) && !del.contains(x, y) && !cancel.contains(x, y) {
+    /// The open question's title, words and the name of its second button.
+    pub fn addon_dialog_words(&self) -> Option<(String, &'static str, &'static str)> {
+        if self.addons.asking_source.is_some() {
+            return Some(("Add-on source".to_string(), crate::addon_source::ADD_QUESTION, "Add"));
+        }
+        let (title, text) = self.addons.asking_delete?.delete_question();
+        Some((title, text, "Delete"))
+    }
+
+    /// A tap while the question is up: the second button does it, anything else closes it.
+    pub(crate) fn addon_dialog_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        let Some((boxr, [cancel, go])) = self.addon_dialog_rects() else { return };
+        if boxr.contains(x, y) && !go.contains(x, y) && !cancel.contains(x, y) {
             return;
         }
-        if del.contains(x, y) {
+        if let Some(src) = self.addons.asking_source.take() {
+            if go.contains(x, y) {
+                self.addon_source_set(&src, db);
+            }
+            return;
+        }
+        let Some(a) = self.addons.asking_delete else { return };
+        if go.contains(x, y) {
             self.addon_delete(a);
         } else {
             self.addons.asking_delete = None;
         }
     }
 
-    pub(crate) fn addons_tap(&mut self, x: f32, y: f32) {
+    pub(crate) fn addons_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        if let Some(row) = self.addon_source_row() {
+            if row.card.contains(x, y) {
+                match row.buttons.iter().find(|(r, _)| r.contains(x, y)).map(|(_, b)| *b) {
+                    Some(AddonSourceButton::Change) => self.cmds.push(AppCmd::ShowTextPrompt {
+                        kind: PROMPT_ADDON_SOURCE,
+                        title: "Add-on source".into(),
+                        hint: "owner/repo".into(),
+                        initial: if self.addon_source_custom() { self.addon_source() } else { String::new() },
+                    }),
+                    Some(AddonSourceButton::UseBuiltin) => self.addon_source_set(crate::addon_source::ADDON_SOURCE, db),
+                    None => {}
+                }
+                return;
+            }
+        }
         let rows = self.addon_rows();
         for row in rows {
             if !row.card.contains(x, y) {
@@ -489,6 +518,103 @@ impl AppState {
             }
             return;
         }
+    }
+}
+
+// ---- the "Add-on source" row ----
+
+/// The source row is this high, dp: the title, two lines of words, the source's own line, then the buttons.
+pub const SOURCE_ROW_DP: f32 = ADDON_BAND_TOP_DP + gp::ROW_DESC_LINE_DP + ADDON_BTN_GAP_DP + BUTTON_H_DP + CORNER_G_BUTTON_DP;
+/// The words under the row's name.
+pub const SOURCE_WHAT: &str = "Where add-ons are downloaded from. A page you add runs its add-on on this device. One already downloaded stays; the next download or update uses this page.";
+/// The widest the "built-in" button gets, dp.
+const SOURCE_BUILTIN_W_DP: f32 = 200.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddonSourceButton {
+    Change,
+    UseBuiltin,
+}
+
+impl AddonSourceButton {
+    pub fn label(self) -> &'static str {
+        match self {
+            AddonSourceButton::Change => "Change",
+            AddonSourceButton::UseBuiltin => "Use the built-in source",
+        }
+    }
+}
+
+/// The source row, where it is on screen now.
+#[derive(Clone, Debug)]
+pub struct AddonSourceRowAt {
+    pub card: Rect,
+    pub buttons: Vec<(Rect, AddonSourceButton)>,
+    pub text_x: f32,
+    pub text_w: f32,
+    /// The source's own line.
+    pub status: Rect,
+}
+
+impl AppState {
+    /// The page add-ons come from now, as "owner/repo".
+    pub fn addon_source(&self) -> String {
+        if self.settings.addon_source.is_empty() { crate::addon_source::ADDON_SOURCE.to_string() } else { self.settings.addon_source.clone() }
+    }
+
+    pub fn addon_source_custom(&self) -> bool {
+        !self.settings.addon_source.is_empty()
+    }
+
+    /// The source's own line on the row.
+    pub fn addon_source_words(&self) -> String {
+        if self.addon_source_custom() { format!("Added by you: {}", self.settings.addon_source) } else { format!("Built-in: {}", self.addon_source()) }
+    }
+
+    /// The row, below the add-ons.
+    pub fn addon_source_row(&self) -> Option<AddonSourceRowAt> {
+        let d = self.density;
+        let (x, w) = (self.content_left() + ADDON_SIDE_DP * d, (self.content_width() - 2.0 * ADDON_SIDE_DP * d).max(1.0));
+        let above: f32 = self.addons_listed().into_iter().map(|a| self.addon_row_shape(a).0 + ADDON_GAP_DP).sum();
+        let top = self.header_bottom() - self.scroll_y + (if self.modern() { gp::PAGE_TOP_DP } else { 12.0 } + above) * d;
+        let card = Rect::new(x, top, w, SOURCE_ROW_DP * d);
+        let by = card.y + card.h - (CORNER_G_BUTTON_DP + BUTTON_H_DP) * d;
+        let right = card.x + card.w - CORNER_G_BUTTON_DP * d;
+        let change = Rect::new(right - BUTTON_W_DP * d, by, BUTTON_W_DP * d, BUTTON_H_DP * d);
+        let mut buttons = vec![(change, AddonSourceButton::Change)];
+        if self.addon_source_custom() {
+            let room = (change.x - ADDON_BTN_GAP_DP * d) - (card.x + 16.0 * d);
+            let bw = room.min(SOURCE_BUILTIN_W_DP * d).max(BUTTON_W_DP * d);
+            buttons.insert(0, (Rect::new(change.x - ADDON_BTN_GAP_DP * d - bw, by, bw, BUTTON_H_DP * d), AddonSourceButton::UseBuiltin));
+        }
+        let text_x = card.x + 16.0 * d;
+        let text_w = (card.w - 32.0 * d).max(1.0);
+        Some(AddonSourceRowAt { card, buttons, text_x, text_w, status: Rect::new(text_x, card.y + ADDON_BAND_TOP_DP * d, text_w, gp::ROW_DESC_LINE_DP * d) })
+    }
+
+    /// The typed address of a page.
+    pub(crate) fn on_addon_source_typed(&mut self, text: &str, db: &MangaDb) {
+        match crate::addon_source::read_source(text) {
+            Err(why) => self.toast(why),
+            Ok(src) if crate::addon_source::is_builtin(&src) => self.addon_source_set(crate::addon_source::ADDON_SOURCE, db),
+            Ok(src) if src.eq_ignore_ascii_case(&self.addon_source()) => {}
+            // Asked once, when the page is added.
+            Ok(src) => self.addons.asking_source = Some(src),
+        }
+    }
+
+    /// Makes `src` the source. A page set (or set again) is new to the app: what it said about its key is forgotten.
+    pub(crate) fn addon_source_set(&mut self, src: &str, db: &MangaDb) {
+        let builtin = crate::addon_source::is_builtin(src);
+        self.settings.addon_keys = crate::addon_source::without_key(&self.settings.addon_keys, src);
+        self.settings.addon_source = if builtin { String::new() } else { src.to_string() };
+        let _ = db.save_settings(&self.settings);
+    }
+
+    /// The host met a page for the first time: the key it offered (empty: none) is kept.
+    pub fn on_addon_source_key(&mut self, source: &str, key: &str, db: &MangaDb) {
+        self.settings.addon_keys = crate::addon_source::with_key(&self.settings.addon_keys, source, key);
+        let _ = db.save_settings(&self.settings);
     }
 }
 

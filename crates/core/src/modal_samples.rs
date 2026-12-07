@@ -290,6 +290,11 @@ pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
             st.addons.asking_delete = Some(Addon::NvidiaRtx);
             (db, st)
         }
+        ModalKind::AddonSource => {
+            let (db, mut st) = library(s, 3);
+            st.addons.asking_source = Some("someone/else".into());
+            (db, st)
+        }
         ModalKind::Notice => {
             let (db, mut st) = library(s, 3);
             st.torrentio_ready = true;
@@ -387,6 +392,7 @@ impl AppState {
         self.close_jump_list();
         self.history_dialog = None;
         self.addons.asking_delete = None;
+        self.addons.asking_source = None;
         self.torrentio_notice = false;
         self.reader_sheet_open = false;
         self.title_menu = None;

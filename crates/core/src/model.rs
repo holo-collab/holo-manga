@@ -701,6 +701,10 @@ pub struct AppSettings {
     pub torrentio_mobile_data: bool,
     /// Torrentio add-on: the link pasted from Torrentio's configure page ("" = its defaults).
     pub torrentio_link: String,
+    /// Add-ons: the GitHub page ("owner/repo") they come from; "" = the built-in one.
+    pub addon_source: String,
+    /// Add-ons: the key each page offered when it was first used (see `addon_source::key_for`).
+    pub addon_keys: String,
     /// Torrentio add-on: the first-use notice has been shown.
     pub torrentio_notice_seen: bool,
     /// Torrentio add-on: the languages whose versions show, two-letter codes in a comma list
@@ -821,6 +825,8 @@ impl Default for AppSettings {
             torrentio_up_kbps: 500,
             torrentio_mobile_data: false,
             torrentio_link: String::new(),
+            addon_source: String::new(),
+            addon_keys: String::new(),
             torrentio_notice_seen: false,
             torrentio_show_langs: String::new(),
             torrentio_sound_lang: String::new(),

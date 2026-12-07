@@ -100,7 +100,7 @@ fn without_the_addon_the_only_trace_is_its_row() {
     assert_eq!(Addon::Torrentio.code(), "torrentio");
     assert_eq!(Addon::from_code("torrentio"), Some(Addon::Torrentio));
     // Nothing else on the page's host side: no torrent command was asked for by looking.
-    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::GetTorrentio)));
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::GetTorrentio { .. })));
 }
 
 fn heading_then_sites(st: &AppState) -> Option<Vec<i64>> {
@@ -142,7 +142,7 @@ fn the_addon_sources_pass_any_language_filter() {
 fn downloading_adds_and_deleting_removes_the_sources() {
     let (_, mut st) = device(Look::Modern);
     st.addon_get(Addon::Torrentio);
-    assert_eq!(st.cmds.iter().filter(|c| matches!(c, AppCmd::GetTorrentio)).count(), 1);
+    assert_eq!(st.cmds.iter().filter(|c| matches!(c, AppCmd::GetTorrentio { .. })).count(), 1);
     assert!(matches!(st.addon_state(Addon::Torrentio), AddonState::Downloading { .. }));
     assert!(!st.sources.iter().any(|s| is_torrentio_source(s.id)), "not before it is here");
     st.on_addon_done(Addon::Torrentio);

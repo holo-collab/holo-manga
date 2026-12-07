@@ -159,7 +159,7 @@ fn every_panel_sheet_and_menu_keeps_the_shared_spacing_rules() {
                 if size.0 == "phone" || is_list(kind) && size.0 == "landscape" {
                     visited.push(kind);
                 }
-                let radius = if look == Look::Classic { 0.0 } else if matches!(kind, ModalKind::History | ModalKind::AddonQuestion | ModalKind::Migrate) { 38.0 * d } else { 32.0 * d };
+                let radius = if look == Look::Classic { 0.0 } else if matches!(kind, ModalKind::History | ModalKind::AddonQuestion | ModalKind::AddonSource | ModalKind::Migrate) { 38.0 * d } else { 32.0 * d };
                 let positions: &[Option<f32>] = &[None, Some(0.0), Some(0.5), Some(1.0)];
                 for (pi, &frac) in positions.iter().enumerate() {
                     if let Some(f) = frac {

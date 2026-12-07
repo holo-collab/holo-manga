@@ -282,7 +282,8 @@ pub enum AppCmd {
     ToggleFullscreen,
     ReloadExtensions,
     /// Download the Torrentio add-on (its row's Download button).
-    GetTorrentio,
+    /// Download the add-on from `source` ("owner/repo"); `keys` is what the app remembers of each page's key.
+    GetTorrentio { source: String, keys: String },
     /// Ask the Torrentio add-on how the version being loaded is doing (`GET /stats?hash=`) and
     /// answer with `on_torrent_stats`. The core asks about once a second while a version loads
     /// or buffers and stops when it plays smoothly.
@@ -638,6 +639,7 @@ pub const PROMPT_SETUP_MANGA_LIST: i32 = 7;
 pub const PROMPT_SETUP_ANIME_LIST: i32 = 8;
 pub const PROMPT_SETUP_LANG_SEARCH: i32 = 9;
 pub const PROMPT_TORRENTIO_LINK: i32 = 10;
+pub const PROMPT_ADDON_SOURCE: i32 = 11;
 
 /// A list gliding faster than this (dp a second) is only stopped by a tap.
 const STOP_NOT_TAP: f32 = 150.0;
@@ -6330,7 +6332,7 @@ impl AppState {
             self.close_torrentio_notice(db);
             return;
         }
-        if self.addons.asking_delete.take().is_some() {
+        if self.addons.asking_delete.take().is_some() || self.addons.asking_source.take().is_some() {
             return;
         }
         if self.title_menu.is_some() {
@@ -7055,8 +7057,8 @@ impl AppState {
             self.torrentio_notice_tap(x, y, db);
             return;
         }
-        if self.addons.asking_delete.is_some() {
-            self.addon_dialog_tap(x, y);
+        if self.addons.asking_delete.is_some() || self.addons.asking_source.is_some() {
+            self.addon_dialog_tap(x, y, db);
             return;
         }
         if self.screen == Screen::MangaDetail && self.selecting_chapters() {
@@ -7837,7 +7839,7 @@ impl AppState {
             Screen::BulkMigrate => self.handle_bulk_tap(x, y, db),
             Screen::Translations => self.handle_translations_tap(x, y, db),
             Screen::Downloads => self.downloads_tap(x, y, db),
-            Screen::Addons => self.addons_tap(x, y),
+            Screen::Addons => self.addons_tap(x, y, db),
             Screen::TranslationLog => self.handle_translate_log_tap(x, y, db),
             Screen::TranslateModels => self.handle_model_picker_tap(y, db),
             Screen::TranslateLanguages => self.handle_language_picker_tap(y, db),
@@ -8743,6 +8745,10 @@ impl AppState {
             self.scroll_y = 0.0;
             return;
         }
+        if kind == PROMPT_ADDON_SOURCE {
+            self.on_addon_source_typed(&text, db);
+            return;
+        }
         if kind == PROMPT_TORRENTIO_LINK {
             // An empty answer is a real one here: it puts Torrentio's own defaults back.
             self.on_torrentio_link(&text, db);
@@ -9428,7 +9434,7 @@ mod ui_addons;
 #[path = "ui_torrentio.rs"]
 mod ui_torrentio;
 pub use ui_torrentio::{TORRENTIO_NOTICE_OK, TORRENTIO_NOTICE_TEXT, TORRENTIO_NOTICE_TITLE};
-pub use ui_addons::{AddonRowAt, ADDON_ROW_DP, QUALCOMM_DOWNLOAD_BYTES};
+pub use ui_addons::{AddonRowAt, AddonSourceRowAt, AddonSourceButton, ADDON_ROW_DP, QUALCOMM_DOWNLOAD_BYTES, SOURCE_ROW_DP, SOURCE_WHAT};
 #[cfg(test)]
 #[path = "addons_tests.rs"]
 mod addons_tests;
@@ -9454,6 +9460,9 @@ pub use ui_tio_lang::{ROW_SHOW, place_language, row_language_text, start_track, 
 mod tio_lang_tests;
 pub use ui_file_tracks::SubtitleRow;
 pub use ui_versions::VersionRow;
+#[cfg(test)]
+#[path = "addon_source_ui_tests.rs"]
+mod addon_source_ui_tests;
 #[cfg(test)]
 #[path = "torrentio_settings_tests.rs"]
 mod torrentio_settings_tests;
