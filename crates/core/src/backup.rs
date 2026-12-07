@@ -2329,7 +2329,7 @@ mod tests {
         let mut db1 = MangaDb::open_in_memory().unwrap();
         restore_tachibk_bytes(&mut db1, &anime_backup_bytes(HOLO_ANIME_LINKS, &[])).unwrap();
         let id = the_anime_title(&db1);
-        let l = crate::model::TrackLink { tracker_id: 2, remote_id: 1234, library_id: 5001234, tracking_url: "https://tracker.example/1234".into(), title: "Frieren on a tracker".into(), last_chapter_read: 3.0, episode_offset: 12, ..Default::default() };
+        let l = crate::model::TrackLink { tracker_id: 2, remote_id: 1234, library_id: 6234, tracking_url: "https://tracker.example/1234".into(), title: "Frieren on a tracker".into(), last_chapter_read: 3.0, episode_offset: 12, ..Default::default() };
         holo_track::store::save_link(db1.conn(), id, &l).unwrap();
         let p = temp_backup("anime-links-aniyomi.tachibk");
         create_tachibk_file(&db1, &p).unwrap();
