@@ -39,6 +39,20 @@ const TRIGGER_ON: f32 = 0.5;
 #[cfg(any(target_os = "linux", windows))]
 const TRIGGER_OFF: f32 = 0.35;
 
+/// The next event the library gives. Its blocking wait can come back with nothing even with no
+/// time limit (a device that appeared and could not be opened yet, a wake-up with nothing to
+/// report); that must not end the thread, or a controller plugged in later is never seen. Each
+/// empty answer waits a moment (so a library that fails over and over cannot spin) and asks again.
+#[cfg(any(target_os = "linux", windows))]
+fn next_real_event<E>(mut next: impl FnMut() -> Option<E>, mut pause: impl FnMut()) -> E {
+    loop {
+        if let Some(e) = next() {
+            return e;
+        }
+        pause();
+    }
+}
+
 /// Starts the reading thread. No controller, or a system that gives none: it just waits.
 #[cfg(any(target_os = "linux", windows))]
 pub fn start(send: Sender) {
@@ -64,7 +78,8 @@ fn run(send: Sender) {
     let mut sticks: HashMap<usize, [f32; 4]> = HashMap::new();
     let mut triggers: HashMap<(usize, bool), bool> = HashMap::new();
     // The library's own wait: sleeps until something happens, no timer.
-    while let Some(ev) = gilrs.next_event_blocking(None) {
+    loop {
+        let ev = next_real_event(|| gilrs.next_event_blocking(None), || std::thread::sleep(std::time::Duration::from_millis(20)));
         let pad = usize::from(ev.id);
         match ev.event {
             E::Connected => {
@@ -122,6 +137,14 @@ fn run(send: Sender) {
 mod tests {
     use super::*;
     use gilrs::Button as G;
+
+    #[test]
+    fn an_empty_wake_up_does_not_end_the_reading() {
+        let mut answers = vec![None, None, Some(7)].into_iter();
+        let mut pauses = 0;
+        let got = next_real_event(|| answers.next().unwrap(), || pauses += 1);
+        assert_eq!((got, pauses), (7, 2), "two empty answers were waited out, then the event came");
+    }
 
     #[test]
     fn controller_buttons_map_to_pad_buttons() {
