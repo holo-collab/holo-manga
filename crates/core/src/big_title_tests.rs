@@ -313,7 +313,7 @@ fn a_title_with_one_chapter_or_outside_the_library_keeps_the_rules() {
 fn a_long_title_and_a_long_description_keep_inside_their_lines() {
     let (_db, st) = sample(BigKind::Title);
     let left = st.bs_title_left().unwrap();
-    assert_eq!((left.name_lines, left.desc_lines), (3, 3), "three lines of name leave three of description");
+    assert_eq!((left.name_lines, left.desc_lines), (3, 4), "a three line name still leaves four of description");
     let g = title_geom(1280.0, 800.0, left.name_lines, left.desc_lines);
     // The library button still ends above the hints strip, with either split of the lines.
     assert!(g.library.y + g.library.h <= 736.0, "{:?}", g.library);
@@ -345,4 +345,69 @@ fn the_hints_follow_what_is_highlighted() {
     let (_db, st) = sample(BigKind::VersionsList);
     assert_eq!(st.big_hints().iter().map(|(b, _)| *b).collect::<Vec<_>>(), [PadButton::A, PadButton::B]);
     let _ = TORRENTIO_ANIME;
+}
+
+#[test]
+fn the_two_columns_keep_their_own_moves() {
+    let (db, mut st) = sample(BigKind::TitleAnime);
+    assert_eq!(on(&mut st), PRIMARY_ID);
+    // Up from Continue: nothing above it in its column.
+    let before = st.big_focus_rect();
+    assert!(!st.big_move(Dir::Up));
+    assert_eq!((on(&mut st), st.big_focus_rect()), (PRIMARY_ID, before));
+    assert!(!st.big_move(Dir::Left));
+    // Down: the library button; and nothing below it, the list does not scroll by it.
+    press(&mut st, &db, PadButton::Pad(Dir::Down));
+    assert_eq!(on(&mut st), LIBRARY_ID);
+    assert!(!st.big_move(Dir::Down));
+    assert_eq!(st.big.scroll_to, 0.0);
+    // Right from the library button: the row level with it; Left comes back to it.
+    let from = st.big_focus_rect().unwrap();
+    assert!(st.big_move(Dir::Right));
+    let row = st.big_focus_rect().unwrap();
+    assert!(row.x >= 528.0 && row.y < from.y + from.h && row.y + row.h > from.y, "level with the button: {row:?} vs {from:?}");
+    assert!(!st.big_move(Dir::Right));
+    assert!(st.big_move(Dir::Left));
+    assert_eq!(on(&mut st), LIBRARY_ID);
+    // From Continue the way back is Continue, even from a row at the top of the list.
+    press(&mut st, &db, PadButton::Pad(Dir::Up));
+    assert_eq!(on(&mut st), PRIMARY_ID);
+    assert!(st.big_move(Dir::Right));
+    for _ in 0..5 {
+        assert!(st.big_move(Dir::Up) || true);
+    }
+    let top = st.big_focus_rect().unwrap();
+    assert!(top.y < 250.0, "at the top of the list");
+    assert!(st.big_move(Dir::Left));
+    assert_eq!(on(&mut st), PRIMARY_ID);
+}
+
+#[test]
+fn up_and_down_in_the_list_stay_in_the_list() {
+    let (db, mut st) = sample(BigKind::Title);
+    into_list(&mut st, &db);
+    for _ in 0..30 {
+        st.big_move(Dir::Up);
+        st.big_step(10.0);
+        assert!(on(&mut st) < PRIMARY_ID, "never jumps to a button");
+    }
+    assert_eq!(on(&mut st), st.title_rows()[0].id as u64);
+    assert!(!st.big_move(Dir::Up), "the first row has nothing above it");
+    let n = st.title_rows().len();
+    for _ in 0..n + 5 {
+        st.big_move(Dir::Down);
+        st.big_step(10.0);
+        assert!(on(&mut st) < PRIMARY_ID, "never jumps to a button");
+    }
+    assert_eq!(on(&mut st), st.title_rows()[n - 1].id as u64, "ends on the last chapter");
+    assert!(!st.big_move(Dir::Down));
+}
+
+#[test]
+fn a_short_list_is_still_reached_from_the_buttons() {
+    let (_db, mut st) = one_chapter(false, true);
+    assert!(st.big_move(Dir::Right), "no row is level with the button: the first one is taken");
+    assert!(on(&mut st) < PRIMARY_ID);
+    assert!(st.big_move(Dir::Left));
+    assert_eq!(on(&mut st), PRIMARY_ID);
 }

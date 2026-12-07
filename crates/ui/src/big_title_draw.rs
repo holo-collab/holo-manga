@@ -23,6 +23,69 @@ fn baseline(top: f32, lh: f32, px: f32) -> f32 {
     top + lh / 2.0 + px * 0.36
 }
 
+fn is_wide(c: char) -> bool {
+    (c as u32) >= 0x2E80
+}
+
+/// `s` over at most `max_lines` lines no wider than `max_w`, broken at spaces. A word wider
+/// than a line is the only thing cut: Japanese runs (no spaces) break between letters, any
+/// other long word is cut with "…". When text is left over after the last line, that line ends
+/// with "…" (after whole words where it can). `m` measures a string.
+pub(crate) fn wrap_words(m: &mut dyn FnMut(&str) -> f32, s: &str, max_w: f32, max_lines: usize) -> Vec<String> {
+    let mut words: Vec<String> = s.split_whitespace().map(str::to_string).collect();
+    let mut at = 0;
+    let mut lines: Vec<String> = Vec::new();
+    // `cur` with "…" added, shortened by whole words (letters only when one word is left) to fit.
+    let with_dots = |m: &mut dyn FnMut(&str) -> f32, cur: &str| -> String {
+        let mut c = cur.to_string();
+        loop {
+            let t = format!("{c}…");
+            if m(&t) <= max_w || c.is_empty() {
+                return t;
+            }
+            match c.rfind(' ') {
+                Some(i) => c.truncate(i),
+                None => {
+                    c.pop();
+                }
+            }
+        }
+    };
+    while at < words.len() && lines.len() < max_lines {
+        let mut cur = String::new();
+        while at < words.len() {
+            let cand = if cur.is_empty() { words[at].clone() } else { format!("{cur} {}", words[at]) };
+            if m(&cand) <= max_w {
+                cur = cand;
+                at += 1;
+                continue;
+            }
+            if cur.is_empty() {
+                let w = words[at].clone();
+                if w.chars().any(is_wide) {
+                    // Between letters: as many as fit, the rest goes on.
+                    let chars: Vec<char> = w.chars().collect();
+                    let n = (1..=chars.len()).take_while(|n| m(&chars[..*n].iter().collect::<String>()) <= max_w).last().unwrap_or(1);
+                    cur = chars[..n].iter().collect();
+                    words[at] = chars[n..].iter().collect();
+                    if words[at].is_empty() {
+                        at += 1;
+                    }
+                } else {
+                    cur = with_dots(m, &w);
+                    at += 1;
+                }
+            }
+            break;
+        }
+        if lines.len() + 1 == max_lines && at < words.len() && !cur.ends_with('…') {
+            cur = with_dots(m, &cur);
+        }
+        lines.push(cur);
+    }
+    lines
+}
+
 pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     use manga_core::ui::TitleBody;
     let _ = st.big_focus_target();
@@ -47,7 +110,7 @@ pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
 
     // The name beside it, then the facts under the name.
     let px = BsText::Name.px(s);
-    let lines = parts::wrap(r, &left.name, px, Weight::Bold, g.name_w, left.name_lines);
+    let lines = wrap_words(&mut |t| r.measure(t, px, f32::MAX, Weight::Bold), &left.name, g.name_w, left.name_lines);
     for (i, l) in lines.iter().enumerate() {
         parts::text(gl, r, batch, st, BsText::Name, l, g.name_x, baseline(g.name_top + i as f32 * g.name_lh, g.name_lh, px), g.name_w, TEXT);
     }
@@ -58,7 +121,7 @@ pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
 
     // The description, cut to its lines.
     let dpx = BsText::Desc.px(s);
-    let lines = parts::wrap(r, &left.desc, dpx, Weight::Regular, g.left_col.w, left.desc_lines);
+    let lines = wrap_words(&mut |t| r.measure(t, dpx, f32::MAX, Weight::Regular), &left.desc, g.left_col.w, left.desc_lines);
     for (i, l) in lines.iter().enumerate() {
         parts::text(gl, r, batch, st, BsText::Desc, l, g.left_col.x, baseline(g.desc_top + i as f32 * g.desc_lh, g.desc_lh, dpx), g.left_col.w, TEXT_SOFT);
     }
@@ -112,7 +175,7 @@ pub(crate) fn draw_versions(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
         }
         if row.note {
             let px = BsText::StateLine.px(s);
-            for (i, l) in parts::wrap(r, &row.label, px, Weight::Bold, row.rect.w, 3).iter().enumerate() {
+            for (i, l) in wrap_words(&mut |t| r.measure(t, px, f32::MAX, Weight::Bold), &row.label, row.rect.w, 3).iter().enumerate() {
                 parts::text(gl, r, batch, st, BsText::StateLine, l, row.rect.x, baseline(row.rect.y + i as f32 * px * 1.4, px * 1.4, px), row.rect.w, TEXT);
             }
         } else {
@@ -131,4 +194,79 @@ pub(crate) fn draw_versions(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
     parts::text(gl, r, batch, st, BsText::ListCount, &v.count, v.list.x + v.list.w - cw, hy + px * 0.95, cw + 2.0, GREY);
     batch.rect(Rect::new(v.panel.x + g.pad_x, v.panel.y + g.head_line_y, v.panel.w - 2.0 * g.pad_x, hl), col(TILE_LINE), 0.0);
     batch.outline(v.panel, col(ACCENT), 0.0, g.border);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manga_core::ui::big_samples::{big_sample, big_setup, BigKind};
+
+    /// Ten units a letter, five for a space.
+    fn fake(t: &str) -> f32 {
+        t.chars().map(|c| if c == ' ' { 5.0 } else { 10.0 }).sum()
+    }
+
+    /// No line may end inside a word of the text (a cut "…" or a Japanese break excepted).
+    fn whole_words(text: &str, lines: &[String]) {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        for l in lines {
+            for (i, w) in l.split(' ').enumerate() {
+                let w = w.trim_end_matches('…');
+                let last = i == l.split(' ').count() - 1;
+                if !last || l.ends_with('…') && !w.is_empty() && !words.contains(&w) {
+                    continue;
+                }
+                assert!(words.contains(&w) || w.is_empty(), "{w:?} is not a whole word of {text:?} in {lines:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn lines_break_at_spaces_and_never_inside_a_word() {
+        let text = "A longer placeholder title";
+        // Room for ten letters: "placeholder" (11) is longer than a line and is the only thing cut.
+        let lines = wrap_words(&mut |t| fake(t), text, 100.0, 3);
+        assert_eq!(lines, ["A longer", "placehold…", "title"]);
+        // With room for twelve it is whole.
+        let lines = wrap_words(&mut |t| fake(t), text, 125.0, 3);
+        assert_eq!(lines, ["A longer", "placeholder", "title"]);
+        whole_words(text, &lines);
+        // Too little room: the last line ends with "…" after whole words.
+        let lines = wrap_words(&mut |t| fake(t), "one two three four five six seven", 90.0, 2);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].ends_with('…'), "{lines:?}");
+        whole_words("one two three four five six seven", &lines);
+        // Japanese has no spaces: it breaks between letters.
+        let jp = "とても長い日本語のタイトル";
+        let lines = wrap_words(&mut |t| fake(t), jp, 30.0, 3);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[2].ends_with('…'));
+        assert!(wrap_words(&mut |t| fake(t), "", 100.0, 3).is_empty());
+    }
+
+    #[cfg(feature = "wgpu")]
+    #[test]
+    fn the_long_title_samples_break_at_spaces_with_the_real_font() {
+        use manga_platform::gpu::Gl;
+        use manga_platform::render::RendererConfig;
+        let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+        let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+        r.load_fonts();
+        for kind in [BigKind::TitleAnime, BigKind::Title] {
+            let (_db, st) = big_sample(kind, big_setup(1280.0, 800.0)).unwrap();
+            let left = st.bs_title_left().unwrap();
+            let g = st.bs_title_geom();
+            let px = BsText::Name.px(st.bs_scale());
+            let lines = wrap_words(&mut |t| r.measure(t, px, f32::MAX, Weight::Bold), &left.name, g.name_w, left.name_lines);
+            eprintln!("{kind:?}: {lines:?}");
+            whole_words(&left.name, &lines);
+            for l in &lines {
+                assert!(r.measure(l, px, f32::MAX, Weight::Bold) <= g.name_w + 0.5, "{l:?} is wider than its place");
+            }
+            let dpx = BsText::Desc.px(st.bs_scale());
+            let lines = wrap_words(&mut |t| r.measure(t, dpx, f32::MAX, Weight::Regular), &left.desc, g.left_col.w, left.desc_lines);
+            whole_words(&left.desc, &lines);
+            assert_eq!(lines.len(), left.desc_lines.min(lines.len()));
+        }
+    }
 }

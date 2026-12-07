@@ -51,7 +51,10 @@ fn problems(st: &mut AppState, db: &MangaDb) -> Vec<String> {
                 }
                 put(st, t, to0);
                 let room = st.big_scroll_room();
-                let can_scroll = match d {
+                // On a title page the buttons and the list are two columns with their own moves:
+                // the list's scroll is not the buttons' room, and nothing in the other column is "that way".
+                let button = st.big_page() == Some(BigPage::Title) && st.big_layer().is_none() && t.id >= big_title::PRIMARY_ID;
+                let can_scroll = !button && match d {
                     Dir::Down => to0 < room.max - 0.5,
                     Dir::Up => to0 > 0.5,
                     _ => false,
@@ -59,7 +62,8 @@ fn problems(st: &mut AppState, db: &MangaDb) -> Vec<String> {
                 if can_scroll {
                     bad.push(format!("target {} stops {d:?} although the page can scroll that way", t.id));
                 }
-                if let Some(o) = targets.iter().find(|o| o.id != t.id && qualifies(t.rect, d, o.rect)) {
+                let columns = st.big_page() == Some(BigPage::Title) && st.big_layer().is_none();
+                if let Some(o) = targets.iter().find(|o| o.id != t.id && qualifies(t.rect, d, o.rect) && !(columns && (o.id >= big_title::PRIMARY_ID) != (t.id >= big_title::PRIMARY_ID))) {
                     bad.push(format!("target {} stops {d:?} although target {} lies that way", t.id, o.id));
                 }
             }

@@ -21,6 +21,10 @@ pub const VERSION_BASE: u64 = 1 << 41;
 #[derive(Clone, Debug, Default)]
 pub struct TitleState {
     saved: Option<Saved>,
+    /// The button the person went right from: Left comes back to it.
+    came_from: Option<u64>,
+    /// Set while a move runs inside the list: only the rows are in reach.
+    rows_only: bool,
 }
 
 /// The page as it was when the list opened: the list's scroll (the list over it has its own)
@@ -159,8 +163,7 @@ impl AppState {
         let s = self.bs_scale();
         let g = title_geom(self.window_w(), self.height, 1, 0);
         let name = guess_lines(&m.title, BsText::Name.px(s), true, g.name_w, 3).max(1);
-        // Name and description share what the column has: three lines of name leave three of description.
-        (name, guess_lines(&m.description, BsText::Desc.px(s), false, g.left_col.w, if name == 3 { 3 } else { 4 }))
+        (name, guess_lines(&m.description, BsText::Desc.px(s), false, g.left_col.w, 4))
     }
 
     /// The page's sizes, for the name and description it has.
@@ -299,6 +302,9 @@ impl AppState {
                 if self.detail_manga.is_none() {
                     return Vec::new();
                 }
+                if self.big.title.rows_only {
+                    return self.bs_title_layout().rows.into_iter().map(|(_, id, rect)| Target { id, rect }).collect();
+                }
                 let g = self.bs_title_geom();
                 let mut out = Vec::new();
                 if self.detail_fab_target().is_some() {
@@ -364,6 +370,67 @@ impl AppState {
         self.chapter_selection = Some(ChapterSelection { ids: std::iter::once(c.id).collect(), anchor: Some(c.id), keep: false });
         self.run_selection_action(if c.read { SelAction::MarkUnread } else { SelAction::MarkRead }, db);
         self.clear_chapter_selection();
+    }
+
+    fn bs_title_focus(&mut self, id: u64, rect: Rect) {
+        self.big.focus = Some(id);
+        self.big.focus_rect = rect;
+        self.big.focus_page = self.big_focus_key();
+    }
+
+    /// A direction on the title page: the two columns keep their own moves. Up from Continue
+    /// does nothing, Down goes to the library button, Right to the row level with the button
+    /// (or the first visible row), and Left from the list goes back to the button it came
+    /// from. Up and Down in the list stay on the rows. None when the page has no columns now.
+    pub(crate) fn bs_title_move(&mut self, d: Dir) -> Option<bool> {
+        if self.big.title.rows_only || self.big_layer().is_some() || self.title_body() != TitleBody::Content {
+            return None;
+        }
+        let cur = self.big_focus_target()?;
+        let g = self.bs_title_geom();
+        let has_primary = self.detail_fab_target().is_some();
+        if cur.id >= PRIMARY_ID {
+            return Some(match d {
+                Dir::Up if cur.id == LIBRARY_ID && has_primary => {
+                    self.bs_title_focus(PRIMARY_ID, g.primary);
+                    true
+                }
+                Dir::Down if cur.id == PRIMARY_ID => {
+                    self.bs_title_focus(LIBRARY_ID, g.library);
+                    true
+                }
+                Dir::Right => {
+                    let lay = self.bs_title_layout();
+                    let whole = |r: &Rect| r.y >= lay.area.y && r.y + r.h <= lay.area.y + lay.area.h;
+                    let level = lay.rows.iter().find(|(_, _, r)| whole(r) && r.y < cur.rect.y + cur.rect.h && r.y + r.h > cur.rect.y);
+                    let Some(&(_, id, rect)) = level.or_else(|| lay.rows.iter().find(|(_, _, r)| whole(r))).or(lay.rows.first()) else { return Some(false) };
+                    self.big.title.came_from = Some(cur.id);
+                    self.bs_title_focus(id, rect);
+                    let room = self.bs_title_scroll_room();
+                    self.big_reveal(rect, room);
+                    true
+                }
+                _ => false,
+            });
+        }
+        Some(match d {
+            Dir::Left => {
+                let back = match self.big.title.came_from {
+                    Some(LIBRARY_ID) => (LIBRARY_ID, g.library),
+                    _ if has_primary => (PRIMARY_ID, g.primary),
+                    _ => (LIBRARY_ID, g.library),
+                };
+                self.bs_title_focus(back.0, back.1);
+                true
+            }
+            Dir::Right => false,
+            Dir::Up | Dir::Down => {
+                self.big.title.rows_only = true;
+                let moved = self.big_move(d);
+                self.big.title.rows_only = false;
+                moved
+            }
+        })
     }
 
     pub(crate) fn bs_title_press(&mut self, b: PadButton, _now_ms: u64, db: &MangaDb) -> bool {

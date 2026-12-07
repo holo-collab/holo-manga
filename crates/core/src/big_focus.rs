@@ -83,6 +83,11 @@ impl AppState {
 
     /// False means a deliberate edge: nothing lies that way and the page cannot scroll further.
     pub fn big_move(&mut self, d: Dir) -> bool {
+        if self.big_page() == Some(BigPage::Title) {
+            if let Some(moved) = self.bs_title_move(d) {
+                return moved;
+            }
+        }
         let room = self.big_room();
         self.big_move_in(d, room)
     }

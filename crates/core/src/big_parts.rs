@@ -354,7 +354,7 @@ pub fn title_geom(w: f32, h: f32, name_lines: usize, desc_lines: usize) -> Title
     let desc_h = desc_lines.min(4) as f32 * desc_lh;
     let primary = Rect::new(left, desc_top + desc_h + 30.0 * s, col_w, 76.0 * s);
     let primary_sub_y = primary.y + primary.h + 20.0 * s;
-    let library = Rect::new(left, primary_sub_y + BsText::PrimarySub.px(s) + 16.0 * s, col_w, 56.0 * s);
+    let library = Rect::new(left, primary_sub_y + BsText::PrimarySub.px(s) + 14.0 * s, col_w, 56.0 * s);
     let list_x = left + col_w + 40.0 * s;
     let strip_top = h - 64.0 * s;
     TitleGeom {
@@ -376,7 +376,7 @@ pub fn title_geom(w: f32, h: f32, name_lines: usize, desc_lines: usize) -> Title
         ep_pad_right: 20.0 * s,
         ep_inner_gap: 18.0 * s,
         ep_bar_h: 6.0 * s,
-        name_w: col_w - cover.w - 24.0 * s,
+        name_w: col_w - cover.w - 4.0 * s,
         name_lh,
         fact_lh,
         desc_lh,
