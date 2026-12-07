@@ -81,7 +81,7 @@ fn x_on_updates_starts_the_check() {
     press(&mut st, &db, PadButton::X);
     assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::FetchChapters { source_id: 5, .. })));
     assert!(st.lib_sync.is_some());
-    assert_eq!(st.toast_msg, "Checking 1 manga for new chapters");
+    assert_eq!(st.toast_msg, "Checking 1 manga for new chapters. Anime is checked from the Anime tab");
 }
 
 #[test]

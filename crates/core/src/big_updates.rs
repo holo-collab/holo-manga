@@ -192,7 +192,12 @@ impl AppState {
     /// X: asks every title of this side for new chapters.
     fn bs_updates_check(&mut self) {
         let n = self.queue_library_sync();
-        let msg = self.library_sync_message(n);
+        let mut msg = self.library_sync_message(n);
+        // The list shows both sides, but a check runs for one: say where the other is checked.
+        if n > 0 {
+            let other = if self.kind() == 1 { "Manga" } else { "Anime" };
+            msg.push_str(&format!(". {other} is checked from the {other} tab"));
+        }
         self.toast(msg);
     }
 

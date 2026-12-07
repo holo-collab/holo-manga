@@ -348,3 +348,16 @@ fn b_walks_back_through_menu_pages_and_the_menu_reopens_over_the_home() {
     assert_eq!(st.big_page(), Some(BigPage::Grid), "back at the home");
     assert_eq!(st.big.menu, Some(MenuEntry::Settings), "the menu reopens over the home");
 }
+
+// Minor 9
+
+#[test]
+fn x_on_updates_says_which_side_it_checks() {
+    let (db, mut st) = big_sample(BigKind::Updates, big_setup(1280.0, 800.0)).unwrap();
+    st.sources = vec![SourceInfo { id: 5, name: "Sample manga".into(), lang: "en".into(), ..Default::default() }];
+    st.load_from_db(&db);
+    st.bs_updates_reload(&db);
+    st.big_press(PadButton::X, 0, &db);
+    let msg = st.active_toast().unwrap_or("").to_string();
+    assert!(msg.contains("manga") && msg.contains("Anime tab"), "the toast names the side and where the other one is checked: {msg}");
+}
