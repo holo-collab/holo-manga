@@ -273,6 +273,28 @@ pub fn grid_geom(w: f32, h: f32) -> GridGeom {
     }
 }
 
+/// Where the parts of an empty, loading or failed block sit in `area` (one line, the words
+/// under it and, when asked, one button), for a window `h` high.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StateGeom {
+    /// The top of the line of words.
+    pub top: f32,
+    pub line_h: f32,
+    pub sub_h: f32,
+    pub gap: f32,
+    pub button: Rect,
+}
+
+pub fn state_geom(area: Rect, h: f32, with_button: bool) -> StateGeom {
+    let s = scale(h);
+    let (lp, sp) = (BsText::StateLine.px(s), BsText::RowSub.px(s));
+    let (lh, sh, gap, bh, bw) = (lp * 1.4, sp * 1.4, 8.0 * s, 64.0 * s, 320.0 * s);
+    let total = lh + gap + sh + if with_button { 32.0 * s + bh } else { 0.0 };
+    let top = area.y + (area.h - total) / 2.0;
+    let cx = area.x + area.w / 2.0;
+    StateGeom { top, line_h: lh, sub_h: sh, gap, button: Rect::new(cx - bw / 2.0, top + lh + gap + sh + 32.0 * s, bw, bh) }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ListGeom {
     pub left: f32,

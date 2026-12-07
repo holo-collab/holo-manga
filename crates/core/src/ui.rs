@@ -9614,6 +9614,9 @@ mod big_nav_tests;
 pub mod big_input;
 #[path = "big_grid.rs"]
 pub mod big_grid;
+#[cfg(test)]
+#[path = "big_grid_tests.rs"]
+mod big_grid_tests;
 #[path = "big_updates.rs"]
 pub mod big_updates;
 #[path = "big_browse.rs"]

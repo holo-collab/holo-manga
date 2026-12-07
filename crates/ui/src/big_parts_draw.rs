@@ -218,7 +218,7 @@ pub(crate) fn cover_tile(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &mut 
     let inner = Rect::new(rect.x + hl, rect.y + hl, rect.w - 2.0 * hl, rect.h - 2.0 * hl);
     let cover = Rect::new(inner.x, inner.y, inner.w, inner.h - bar_h);
     cover_picture(r, batch, st, cover, &item.cover_key(), item.source_id, &item.thumbnail_url);
-    if item.total_chapters > 0 {
+    if item.total_chapters > 0 && item.has_started {
         let done = ((item.total_chapters - item.unread_count).max(0) as f32 / item.total_chapters as f32).clamp(0.0, 1.0);
         let track = Rect::new(cover.x, cover.y + cover.h - g.progress_h, cover.w, g.progress_h);
         batch.rect(track, col(BG), 0.0);
@@ -433,9 +433,8 @@ pub(crate) fn state_block(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &App
     let s = st.bs_scale();
     log_part("state_block", area);
     let (lp, sp) = (BsText::StateLine.px(s), BsText::RowSub.px(s));
-    let (lh, sh, gap, bh) = (lp * 1.4, sp * 1.4, 8.0 * s, 64.0 * s);
-    let total = lh + gap + sh + if button.is_some() { 32.0 * s + bh } else { 0.0 };
-    let top = area.y + (area.h - total) / 2.0;
+    let g = state_geom(area, st.height, button.is_some());
+    let (lh, gap, top) = (g.line_h, g.gap, g.top);
     let room = (area.w - 96.0 * s).max(0.0);
     let cx = area.x + area.w / 2.0;
     let lw = r.measure(line, lp, room, Weight::Bold).min(room);
@@ -443,8 +442,7 @@ pub(crate) fn state_block(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &App
     let sw = r.measure(sub, sp, room, Weight::Regular).min(room);
     put(gl, r, batch, s, Line::new(BsText::RowSub, sub, cx - sw / 2.0, top + lh + gap + sp * 1.05, room, GREY).in_part(area));
     if let Some((label, focused)) = button {
-        let bw = 320.0 * s;
-        big_button(gl, r, batch, st, Rect::new(cx - bw / 2.0, top + lh + gap + sh + 32.0 * s, bw, bh), label, focused);
+        big_button(gl, r, batch, st, g.button, label, focused);
     }
 }
 
