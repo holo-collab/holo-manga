@@ -98,6 +98,10 @@ pub struct VersionRowView {
 /// width of a letter (a full width one for Japanese), so the layout can be fixed without a
 /// font. The drawing wraps for real into the lines given and cuts the last with "…".
 fn guess_lines(text: &str, px: f32, bold: bool, width: f32, max: usize) -> usize {
+    // A window with no room for a letter: every line it may have.
+    if width <= 1.0 {
+        return if text.split_whitespace().next().is_some() { max } else { 0 };
+    }
     let em = |c: char| match c {
         ' ' => 0.3,
         c if (c as u32) >= 0x2E80 => 1.0,
@@ -749,4 +753,16 @@ pub(crate) fn title_sample(kind: super::big_samples::BigKind, s: super::modal_sa
     };
     st.cmds.clear();
     Some((db, st))
+}
+
+#[cfg(test)]
+mod narrow_tests {
+    use super::guess_lines;
+
+    #[test]
+    fn a_zero_or_tiny_width_gives_the_most_lines_and_does_not_panic() {
+        for w in [0.0, -5.0, 0.5, 1.0] {
+            assert_eq!(guess_lines("Averyveryverylongsingleword", 20.0, true, w, 3), 3, "width {w}");
+        }
+    }
 }

@@ -328,3 +328,23 @@ fn the_version_list_opened_over_updates_is_walkable_and_closes_with_b() {
     assert!(!st.pick_open(), "B closes the list");
     assert_eq!(st.big_page(), Some(BigPage::Updates));
 }
+
+// Minor 3
+
+#[test]
+fn b_walks_back_through_menu_pages_and_the_menu_reopens_over_the_home() {
+    let (db, mut st) = big_sample(BigKind::GridManga, big_setup(1280.0, 800.0)).unwrap();
+    // Menu -> Settings.
+    st.big.menu = Some(MenuEntry::Settings);
+    st.menu_run(MenuEntry::Settings, &db);
+    assert_eq!(st.screen, Screen::Settings);
+    // Menu -> Downloads from there.
+    st.menu_run(MenuEntry::Downloads, &db);
+    assert_eq!(st.screen, Screen::Downloads);
+    st.big_press(PadButton::B, 0, &db);
+    assert_eq!(st.screen, Screen::Settings, "B goes back to the page the menu was opened over");
+    assert!(st.big.menu.is_none());
+    st.big_press(PadButton::B, 0, &db);
+    assert_eq!(st.big_page(), Some(BigPage::Grid), "back at the home");
+    assert_eq!(st.big.menu, Some(MenuEntry::Settings), "the menu reopens over the home");
+}

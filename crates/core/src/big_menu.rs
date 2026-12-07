@@ -114,14 +114,25 @@ impl AppState {
         vec![(PadButton::A, "Select"), (PadButton::B, "Close menu")]
     }
 
+    /// Remembers where B must bring the person back to the menu. A page the menu opened from a
+    /// page it had already opened keeps the first place, so B walks back page by page and the
+    /// menu reopens over the home, not over the middle page.
+    fn note_menu_origin(&mut self, e: MenuEntry) {
+        let depth = self.back_stack.len();
+        match self.big.menu_origin {
+            Some((d, _)) if depth > d => {}
+            _ => self.big.menu_origin = Some((depth, e)),
+        }
+    }
+
     /// Does what a menu entry says. The menu closes first; a page it opens remembers the menu,
     /// so B comes back to the menu on that entry.
-    fn menu_run(&mut self, e: MenuEntry, db: &MangaDb) {
+    pub(crate) fn menu_run(&mut self, e: MenuEntry, db: &MangaDb) {
         self.big.menu = None;
         let page = match e {
             MenuEntry::Search => {
                 // B from Search comes back to the menu, as from the other pages it opens.
-                self.big.menu_origin = Some((self.back_stack.len(), e));
+                self.note_menu_origin(e);
                 return self.big_open_search(None, db);
             }
             MenuEntry::Leave => return self.set_big_screen(false, true, db),
@@ -131,7 +142,7 @@ impl AppState {
             MenuEntry::Settings => Screen::Settings,
             MenuEntry::Addons => Screen::Addons,
         };
-        self.big.menu_origin = Some((self.back_stack.len(), e));
+        self.note_menu_origin(e);
         self.push_screen(page);
         if e == MenuEntry::History {
             let kind = self.kind();
