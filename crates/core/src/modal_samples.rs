@@ -130,10 +130,10 @@ pub fn versions_player(s: SampleSetup) -> (MangaDb, AppState) {
     let idx = all.iter().position(|c| c.name == "Episode 1").unwrap();
     st.open_player_now(m, all, idx);
     let quality = [("4K", 2160u32), ("1080p", 1080), ("1080p", 1080), ("720p", 720), ("720p", 720), ("480p", 480)];
-    let videos: Vec<crate::player::VideoOption> = (0..12)
+    let videos: Vec<crate::player::VideoOption> = (0..16)
         .map(|i| {
             let (q, _) = quality[i % quality.len()];
-            let sharers = 150 - i as u32 * 11;
+            let sharers = 150 - i as u32 * 8;
             crate::player::VideoOption {
                 token: format!("tio|{:040x}|{i}", i + 1),
                 title: format!("{q} · {}.{} GB · {sharers} sharers", 1 + (i % 3), i % 10),
@@ -189,9 +189,9 @@ pub fn pick_page(s: SampleSetup, phase: ModalKind) -> (MangaDb, AppState) {
     match phase {
         ModalKind::PickList => {
             let quality = ["4K", "1080p", "1080p", "720p", "720p", "480p"];
-            let videos: Vec<crate::player::VideoOption> = (0..12)
+            let videos: Vec<crate::player::VideoOption> = (0..16)
                 .map(|i| {
-                    let (q, sharers) = (quality[i % quality.len()], 150 - i as u32 * 11);
+                    let (q, sharers) = (quality[i % quality.len()], 150 - i as u32 * 8);
                     crate::player::VideoOption {
                         token: format!("tio|{:040x}|{i}", i + 1),
                         title: format!("{q} · {}.{} GB · {sharers} sharers", 1 + (i % 3), i % 10),
