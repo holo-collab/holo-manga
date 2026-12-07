@@ -20,6 +20,13 @@ const SCROLL_SHARE: f32 = 0.6;
 /// How far the frame keeps from the band's edge, at 800 high.
 const MARGIN: f32 = 20.0;
 
+/// The part of `a` that is also in `b` (a sliver when they only touch).
+fn overlap(a: Rect, b: Rect) -> Rect {
+    let (x0, x1) = (a.x.max(b.x), (a.x + a.w).min(b.x + b.w));
+    let (y0, y1) = (a.y.max(b.y), (a.y + a.h).min(b.y + b.h));
+    Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+}
+
 fn centre(r: Rect) -> (f32, f32) {
     (r.x + r.w / 2.0, r.y + r.h / 2.0)
 }
@@ -138,23 +145,26 @@ impl AppState {
                 let rh = LANG_ROW_H * d;
                 for i in 0..self.language_rows().len() {
                     let (x, cw, y) = self.deep_cell(i, rh);
-                    add(Rect::new(x, top + y, cw, rh), &mut out);
+                    add(self.card_row_rect(Rect::new(x, top + y, cw, rh)), &mut out);
                 }
             }
             Screen::Categories => {
                 let rh = 58.0 * d;
                 for i in 0..self.categories.len() {
                     let (x, cw, y) = self.deep_cell(i, rh);
-                    add(Rect::new(x + cw - 56.0 * d, top + y, 56.0 * d, rh), &mut out);
+                    // The bin: the row's last 56 dp, as far as the drawn card goes.
+                    let card = self.card_row_rect(Rect::new(x, top + y, cw, rh));
+                    add(overlap(Rect::new(x + cw - 56.0 * d, top + y, 56.0 * d, rh), card), &mut out);
                 }
             }
             Screen::MigrateSource => {
                 let (all_h, rh, tick) = (MIGRATE_ALL_ROW_H * d, 68.0 * d, 82.0 * d);
-                add(Rect::new(0.0, top, w, all_h), &mut out);
+                add(self.card_row_rect(Rect::new(0.0, top, w, all_h)), &mut out);
                 for i in 0..self.migrate_source_mangas().len() {
                     let y = top + all_h + i as f32 * rh;
-                    add(Rect::new(0.0, y, w - tick, rh), &mut out);
-                    add(Rect::new(w - tick, y, tick, rh), &mut out);
+                    let card = self.card_row_rect(Rect::new(0.0, y, w, rh));
+                    add(overlap(Rect::new(0.0, y, w - tick, rh), card), &mut out);
+                    add(overlap(Rect::new(w - tick, y, tick, rh), card), &mut out);
                 }
                 if !self.migrate_selected.is_empty() {
                     add(Rect::new(0.0, self.bulk_bar_top(), w, 64.0 * d), &mut bars);
@@ -164,8 +174,9 @@ impl AppState {
                 let (sec, rh, tick) = (34.0 * d, 64.0 * d, 82.0 * d);
                 for i in 0..self.migrate_sources().len() {
                     let y = top + sec + i as f32 * rh;
-                    add(Rect::new(0.0, y, w - tick, rh), &mut out);
-                    add(Rect::new(w - tick, y, tick, rh), &mut out);
+                    let card = self.card_row_rect(Rect::new(0.0, y, w, rh));
+                    add(overlap(Rect::new(0.0, y, w - tick, rh), card), &mut out);
+                    add(overlap(Rect::new(w - tick, y, tick, rh), card), &mut out);
                 }
                 if !self.migrate_sources_selected.is_empty() {
                     add(Rect::new(0.0, self.migrate_sources_bar_top(), w, 64.0 * d), &mut bars);
@@ -207,8 +218,9 @@ impl AppState {
                             continue;
                         }
                         let y = top + i as f32 * rh;
-                        add(Rect::new(0.0, y, 56.0 * d, rh), &mut out);
-                        add(Rect::new(56.0 * d, y, w - 56.0 * d, rh), &mut out);
+                        let card = self.card_row_rect(Rect::new(0.0, y, w, rh));
+                        add(overlap(Rect::new(0.0, y, 56.0 * d, rh), card), &mut out);
+                        add(overlap(Rect::new(56.0 * d, y, w - 56.0 * d, rh), card), &mut out);
                     }
                 }
                 let bar = self.bulk_bar_top();
@@ -226,7 +238,7 @@ impl AppState {
             }
             Screen::Translations => {
                 for i in 0..self.translate_runs.len() {
-                    add(self.tl_run_rect(i), &mut out);
+                    add(self.card_row_rect(self.tl_run_rect(i)), &mut out);
                 }
             }
             Screen::TranslationLog => {
@@ -238,14 +250,14 @@ impl AppState {
                 let rh = TL_MODEL_ROW_H * d;
                 for (i, row) in self.translate_model_rows().iter().enumerate() {
                     if matches!(row, ModelRow::Typed | ModelRow::Model { .. }) {
-                        add(Rect::new(0.0, top + i as f32 * rh, w, rh), &mut out);
+                        add(self.card_row_rect(Rect::new(0.0, top + i as f32 * rh, w, rh)), &mut out);
                     }
                 }
             }
             Screen::TranslateLanguages => {
                 let rh = TL_MODEL_ROW_H * d;
                 for i in 0..self.translate_language_rows().len() {
-                    add(Rect::new(0.0, top + i as f32 * rh, w, rh), &mut out);
+                    add(self.card_row_rect(Rect::new(0.0, top + i as f32 * rh, w, rh)), &mut out);
                 }
             }
             Screen::Downloads => {
