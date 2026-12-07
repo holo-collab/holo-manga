@@ -395,3 +395,85 @@ fn with_the_mode_off_nothing_here_runs() {
     assert!(!st.big_press(PadButton::Menu, NOW, &db));
     assert!(st.big.menu.is_none());
 }
+
+// ---- A direction press never reaches the page under an open options list ----
+
+fn pad_down() -> PadButton {
+    PadButton::Pad(Dir::Down)
+}
+
+/// What the page under a layer must keep: its scroll and where it is going, and its own
+/// highlight (remembered under the layer).
+fn page_state(st: &AppState) -> (f32, f32, Option<u64>) {
+    (st.big.scroll, st.big.scroll_to, st.big.nav.under.map(|u| u.1).unwrap_or(st.big.focus))
+}
+
+/// A home grid with room to scroll, its highlight on the first cover.
+fn scrolling_grid() -> (MangaDb, AppState) {
+    let (db, mut st) = sample(BigKind::GridManga);
+    st.big_focus_target();
+    assert!(st.big_scroll_room().max > 0.0, "the sample's grid has room to scroll");
+    (db, st)
+}
+
+#[test]
+fn a_held_down_does_not_move_the_grid_under_an_options_list() {
+    let (db, mut st) = scrolling_grid();
+    let mut t = 0u64;
+    st.big_input(PadEvent::Down(pad_down()), t, &db);
+    // Y while Down is still held, then the repeats keep coming.
+    t += 100;
+    st.big_input(PadEvent::Down(PadButton::Y), t, &db);
+    st.big_input(PadEvent::Up(PadButton::Y), t + 20, &db);
+    assert_eq!(st.big_layer(), Some(BigLayer::Options));
+    st.big_focus_target();
+    let before = page_state(&st);
+    for _ in 0..40 {
+        t += 100;
+        st.big_input_tick(t, &db);
+        st.big_step(0.1);
+        st.big_focus_target();
+    }
+    assert_eq!(st.big_layer(), Some(BigLayer::Options));
+    assert_eq!((st.big.scroll, st.big.scroll_to), (before.0, before.1), "the grid behind did not scroll");
+    assert_eq!(page_state(&st), before, "the lit cover under the list did not change");
+}
+
+#[test]
+fn a_down_queued_with_y_does_not_move_the_grid_under_the_list() {
+    for y_first in [true, false] {
+        let (db, mut st) = scrolling_grid();
+        let before = page_state(&st);
+        if y_first {
+            st.big_press(PadButton::Y, NOW, &db);
+            st.big_press(pad_down(), NOW, &db);
+        } else {
+            // Down arrives in the very frame Y opened the list, before anything was drawn.
+            st.big_press(PadButton::Y, NOW, &db);
+            for _ in 0..12 {
+                st.big_press(pad_down(), NOW, &db);
+            }
+        }
+        for _ in 0..30 {
+            st.big_press(pad_down(), NOW, &db);
+            st.big_step(0.1);
+        }
+        assert_eq!(st.big_layer(), Some(BigLayer::Options));
+        assert_eq!((st.big.scroll, st.big.scroll_to), (before.0, before.1), "the grid behind did not scroll");
+        assert_eq!(page_state(&st).2, before.2, "the lit cover under the list did not change");
+        assert!(st.big_focus_target().is_some(), "the list keeps a highlight");
+    }
+}
+
+#[test]
+fn the_page_jump_and_the_wheel_leave_the_grid_alone_under_a_layer() {
+    let (db, mut st) = scrolling_grid();
+    st.big_press(PadButton::Y, NOW, &db);
+    st.big_focus_target();
+    let before = (st.big.scroll, st.big.scroll_to);
+    st.big_press(PadButton::RT, NOW, &db);
+    st.big_wheel(-300.0);
+    st.big_touch(0, 10.0, 100.0, NOW, &db);
+    st.big_touch(1, 10.0, 10.0, NOW, &db);
+    assert_eq!((st.big.scroll, st.big.scroll_to), before);
+}

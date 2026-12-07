@@ -147,6 +147,11 @@ impl AppState {
         if self.big_layer() == Some(BigLayer::Versions) {
             return self.bs_versions_room();
         }
+        // The keyboard, the options list and the side menu sit over the page and have no scroll
+        // of their own: a press that finds nothing further in them must not move the page behind.
+        if matches!(self.big_layer(), Some(BigLayer::Keyboard | BigLayer::Options | BigLayer::Menu)) {
+            return ScrollRoom { max: 0.0, area: self.big_content_rect() };
+        }
         if self.big_kept_panel_over_page() {
             return self.bs_kept_scroll_room();
         }
