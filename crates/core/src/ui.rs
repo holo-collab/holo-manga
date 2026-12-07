@@ -186,7 +186,7 @@ impl SettingsSection {
             SettingsSection::Browse => "Extension lists, 18+ sites, language",
             SettingsSection::DataStorage => "Back up, restore, free up space",
             SettingsSection::Translation => "Your own translation service",
-            SettingsSection::Tracking => "AniList and MyAnimeList",
+            SettingsSection::Tracking => "",
             SettingsSection::AiService => "Service, address, key and model, set up together",
             SettingsSection::Torrentio => "Storage, sharing and your Torrentio link",
             SettingsSection::About => "Version and the software it's built with",

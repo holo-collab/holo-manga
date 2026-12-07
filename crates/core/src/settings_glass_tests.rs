@@ -199,7 +199,7 @@ fn the_settings_hub_has_the_boards_rows_with_data_and_storage_sixty_high() {
         (SettingsSection::Browse, "Extension lists, 18+ sites, language"),
         (SettingsSection::DataStorage, "Back up, restore, free up space"),
         (SettingsSection::Translation, "Your own translation service"),
-        (SettingsSection::Tracking, "AniList and MyAnimeList"),
+        (SettingsSection::Tracking, ""),
     ];
     for (i, (sec, words)) in want.iter().enumerate() {
         assert_eq!(SettingsSection::HUB[i], *sec);

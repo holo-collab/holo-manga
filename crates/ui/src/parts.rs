@@ -165,6 +165,9 @@ pub(crate) fn draw_row_text(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
         let n = if desc.is_empty() { 0 } else { lines.max(1) };
         let (t, ds) = manga_core::ui::glass_parts::row_baselines_dp(manga_core::ui::glass_parts::row_min_dp(n), n);
         (top + t * d, top + ds * d, manga_core::ui::glass_parts::ROW_DESC_LINE_DP * d)
+    } else if desc.is_empty() {
+        // No grey line: the name stands alone, in the middle of the row.
+        (top + 34.0 * d, top + 44.0 * d, de * 1.3)
     } else {
         (top + 25.0 * d, top + 44.0 * d, de * 1.3)
     };
