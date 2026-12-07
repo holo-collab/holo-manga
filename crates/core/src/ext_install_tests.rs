@@ -51,7 +51,7 @@ fn a_failed_install_names_the_extension_and_the_reason() {
     st.tap_repo_extension(ext(0, 27));
     st.on_extension_installed("eu.kanade.tachiyomi.extension.en.weebcentral", false, "HTTP 404 from repo.example");
     assert!(st.ext_installing.is_empty());
-    assert_eq!(st.toast_msg, "Couldn't install Weeb Central: HTTP 404 from repo.example. Nothing changed.");
+    assert_eq!(st.toast_msg, "Couldn't install Weeb Central. Nothing changed.");
 }
 
 #[test]
@@ -94,7 +94,7 @@ fn a_failed_update_says_what_failed_and_that_nothing_changed() {
     let mut st = AppState::new(3.0);
     st.repo_extensions = vec![ext(26, 27)];
     st.on_extension_installed(PKG, false, "HTTP 404 from repo.example");
-    assert_eq!(st.toast_msg, "Couldn't update Weeb Central: HTTP 404 from repo.example. Nothing changed.");
+    assert_eq!(st.toast_msg, "Couldn't update Weeb Central. Nothing changed.");
     assert_eq!(st.repo_extensions[0].installed_code, 26);
 }
 
@@ -153,6 +153,9 @@ fn every_installed_extension_has_a_reachable_remove_behind_its_more_button_in_bo
             seen += 1;
             let d = st.density;
             assert!((main.x - (more.x + more.w) - 8.0 * d).abs() < 0.5, "{tag}: gap between the buttons");
+            let card = st.ext_row_card(row.x, row.w, row.y);
+            assert!(main.x + main.w <= card.x + card.w - 8.0 * d, "{tag}: the text button sits inside its card");
+            assert!(main.x + main.w <= card.x + card.w, "{tag}");
             assert!(more.y - row.y >= 8.0 * d && row.y + row.h - (more.y + more.h) >= 8.0 * d, "{tag}: room above and below");
             assert!(st.ext_row_buttons(row.x, row.w, row.y, false).0 == main, "{tag}: the text button is where an uninstalled row's is");
             let m = st.cover_menu.clone().unwrap_or_else(|| panic!("{tag}: the more button opens a menu"));
@@ -199,12 +202,48 @@ fn the_menu_of_a_row_with_an_update_waiting_has_open_then_remove_and_open_works(
 }
 
 #[test]
+fn a_note_gives_a_reason_only_when_a_person_can_act_on_it() {
+    let mut st = AppState::new(3.0);
+    st.repo_extensions = vec![ext(26, 27)];
+    st.on_extension_installed(PKG, false, "the phone has no room left for the file");
+    assert_eq!(st.toast_msg, "Couldn't update Weeb Central: no storage space. Nothing changed.");
+    st.on_extension_installed(PKG, false, "Unable to resolve host \"x\": No address associated with hostname");
+    assert_eq!(st.toast_msg, "Couldn't update Weeb Central: no connection. Nothing changed.");
+    st.on_extension_installed(PKG, false, "/data/user/0/app/files/exts/x.part: open failed: EACCES");
+    assert!(!st.toast_msg.contains('/') && !st.toast_msg.contains("EACCES"), "{}", st.toast_msg);
+}
+
+#[test]
+fn an_extension_from_android_says_where_to_remove_it() {
+    let mut st = page(true, &[5]);
+    st.on_extension_removed("p.site0", false, "it was installed through Android, so remove it in Android's app settings");
+    assert_eq!(st.toast_msg, "Site 0 came from Android. Remove it in Android's app settings.");
+}
+
+#[test]
+fn a_row_puts_its_version_first_and_shows_both_when_an_update_waits() {
+    let e = |installed: i64| RepoExtension { name: "X".into(), pkg: "p.x".into(), lang: "all".into(), code: 6, version: "1.6.6".into(), installed_code: installed, ..Default::default() };
+    assert_eq!(AppState::ext_row_subtitle(&e(6), 0), "v1.6.6 · Multiple languages");
+    assert_eq!(AppState::ext_row_subtitle(&e(4), 0), "v1.6.4 → v1.6.6 · Multiple languages");
+    assert_eq!(AppState::ext_row_subtitle(&e(0), 0), "v1.6.6 · Multiple languages");
+}
+
+#[test]
+fn the_alert_before_a_removal_is_a_title_and_one_short_line() {
+    let mut st = page(true, &[5]);
+    let e = st.repo_extensions[0].clone();
+    st.ask_remove_extension(&e);
+    let d = st.history_dialog.clone().unwrap();
+    assert_eq!((d.title.as_str(), d.text.as_str(), d.go.as_str()), ("Remove Site 0?", "Your library stays.", "Remove"));
+}
+
+#[test]
 fn a_failed_remove_says_what_failed_and_that_nothing_changed() {
     let mut st = page(true, &[5]);
     st.confirm_remove_extension("p.site0");
     assert_eq!(remove_cmds(&st).len(), 1);
     st.on_extension_removed("p.site0", false, "the file is in use and could not be deleted");
-    assert_eq!(st.toast_msg, "Couldn't remove Site 0: the file is in use and could not be deleted. Nothing changed.");
+    assert_eq!(st.toast_msg, "Couldn't remove Site 0. Nothing changed.");
     assert_eq!(st.repo_extensions[0].installed_code, 5);
 }
 

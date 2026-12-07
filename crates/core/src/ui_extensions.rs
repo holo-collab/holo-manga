@@ -73,13 +73,25 @@ impl AppState {
         }
     }
 
+    /// The name of the installed version, when it can be told: lists name a version "prefix.code"
+    /// (1.4.206 is code 206), so the installed code gives the installed name the same way.
+    pub fn installed_version_name(ext: &RepoExtension) -> Option<String> {
+        let (prefix, last) = ext.version.rsplit_once('.')?;
+        (last.parse::<i64>().ok()? == ext.code && ext.installed_code > 0).then(|| format!("{prefix}.{}", ext.installed_code))
+    }
+
     /// A row's second line: what it is needed for, its language in words, its version.
     pub fn ext_row_subtitle(ext: &RepoExtension, need: usize) -> String {
         // Short enough to read whole on a phone: what it is needed for replaces the language and version.
         if need > 0 {
             format!("Needed for {need} title{}", if need == 1 { "" } else { "s" })
         } else {
-            format!("{} · v{}", language_name(&ext.lang), ext.version)
+            // The version comes first, so a cut never falls on it; an update waiting shows both.
+            let lang = language_name(&ext.lang);
+            match Self::installed_version_name(ext) {
+                Some(old) if ext.installed_code > 0 && ext.code > ext.installed_code => format!("v{old} → v{} · {lang}", ext.version),
+                _ => format!("v{} · {lang}", ext.version),
+            }
         }
     }
 
@@ -310,22 +322,34 @@ impl AppState {
     pub fn ext_row_buttons(&self, cx: f32, cw: f32, row_top: f32, installed: bool) -> (Rect, Option<Rect>) {
         let d = self.density;
         let row_h = self.ext_row_dp() * d;
-        let sh = if self.modern_look() { ui_parts::OLD_ROW_SHIFT_DP * d } else { 0.0 };
+        // The glass groups (both looks) and Modern's rows sit inside their card by the same shift.
+        let sh = if self.modern_look() || self.glass_page() { ui_parts::OLD_ROW_SHIFT_DP * d } else { 0.0 };
         let w = if self.glass_page() { 68.0 } else { 80.0 } * d;
         let x = cx + cw - 14.0 * d - sh - w;
         let h = if self.modern_look() { 36.0 } else { 30.0 } * d;
         let main = Rect::new(x, row_top + (row_h - h) * 0.5, w, h);
-        let more = installed.then(|| Rect::new(x - EXT_MORE_GAP_DP * d - h, main.y, h, h));
+        // The more button is only its three dots (a plain glyph); its touch area is larger.
+        let more = installed.then(|| Rect::new(x - EXT_MORE_GAP_DP * d - EXT_MORE_W_DP * d, main.y, EXT_MORE_W_DP * d, h));
         (main, more)
     }
 
-    /// How much narrower an installed row's words are than another row's: the more button and its gap.
+    /// The card an extension row sits in, as the drawing puts it.
+    pub fn ext_row_card(&self, cx: f32, cw: f32, row_top: f32) -> Rect {
+        let d = self.density;
+        if self.glass_page() {
+            let inset = ui_parts::card_inset_dp(self.modern()) * d;
+            Rect::new(cx + inset, row_top, cw - 2.0 * inset, self.ext_row_dp() * d)
+        } else {
+            Rect::new(cx, row_top, cw, self.ext_row_dp() * d)
+        }
+    }
+
+    /// How much narrower an installed row's words are than another row's: the dots and their gap.
     pub fn ext_more_cut(&self, installed: bool) -> f32 {
         if !installed {
             return 0.0;
         }
-        let h = if self.modern_look() { 36.0 } else { 30.0 };
-        (h + EXT_MORE_GAP_DP) * self.density
+        (EXT_MORE_W_DP + EXT_MORE_GAP_DP) * self.density
     }
 
     /// The button at the right of the updates strip and the needed banner.
@@ -367,6 +391,8 @@ impl AppState {
 
 /// The gap between an installed row's more button and its text button.
 pub const EXT_MORE_GAP_DP: f32 = 8.0;
+/// The width of the three dots themselves (the touch area round them is 44 dp).
+pub const EXT_MORE_W_DP: f32 = 20.0;
 
 /// Height of one extension row.
 pub const EXT_ROW_H: f32 = 64.0;

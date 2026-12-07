@@ -92,8 +92,8 @@ fn the_three_chips_read_as_words_and_count_what_is_installed() {
 
 #[test]
 fn a_row_says_the_language_in_words_with_its_version() {
-    assert_eq!(AppState::ext_row_subtitle(&ext("Asura", "en", 0, 206), 0), "English · v1.4.206");
-    assert_eq!(AppState::ext_row_subtitle(&ext("Bato", "all", 0, 3), 0), "Multiple languages · v1.4.3");
+    assert_eq!(AppState::ext_row_subtitle(&ext("Asura", "en", 0, 206), 0), "v1.4.206 · English");
+    assert_eq!(AppState::ext_row_subtitle(&ext("Bato", "all", 0, 3), 0), "v1.4.3 · Multiple languages");
     assert_eq!(
         AppState::ext_row_subtitle(&ext("Asura", "en", 0, 206), 3),
         "Needed for 3 titles"

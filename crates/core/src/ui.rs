@@ -8100,8 +8100,8 @@ impl AppState {
                 let (_, more) = self.ext_row_buttons(fx, fw, row_top, true);
                 // A thumb's room round the small button (44 dp at least).
                 let hit = more.map(|m| {
-                    let pad = ((44.0 * self.density - m.w) * 0.5).max(0.0);
-                    Rect::new(m.x - pad, m.y - pad, m.w + 2.0 * pad, m.h + 2.0 * pad)
+                    let (px, py) = (((44.0 * self.density - m.w) * 0.5).max(0.0), ((44.0 * self.density - m.h) * 0.5).max(0.0));
+                    Rect::new(m.x - px, m.y - py, m.w + 2.0 * px, m.h + 2.0 * py)
                 });
                 if let (Some(m), Some(h)) = (more, hit) {
                     if h.contains(x, rel_y) {
@@ -8362,7 +8362,11 @@ impl AppState {
         let name = self.repo_extensions.iter().find(|e| e.pkg == pkg).map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |e| e.name.clone());
         if !ok {
             let verb = if was_installed { "update" } else { "install" };
-            self.toast(format!("Couldn't {verb} {name}: {why}. Nothing changed."));
+            // The reason only when it tells a person what to do; never a path or a code.
+            self.toast(match Self::ext_short_reason(why) {
+                Some(r) => format!("Couldn't {verb} {name}: {r}. Nothing changed."),
+                None => format!("Couldn't {verb} {name}. Nothing changed."),
+            });
             return;
         }
         let in_use: Option<i64> = why.trim().parse().ok();
@@ -8374,10 +8378,23 @@ impl AppState {
         }
         let version = self.repo_extensions.iter().find(|e| e.pkg == pkg).map(|e| e.version.clone()).unwrap_or_default();
         self.toast(match (stale, was_installed) {
-            (true, _) => format!("{name} is still shown as older than the list: the file carries an older version than the list says. Nothing else changed."),
+            (true, _) => format!("{name} is still the older version. Nothing changed."),
             (false, true) => format!("{name} updated to v{version}"),
             (false, false) => format!("{name} installed"),
         });
+    }
+
+    /// The few reasons worth saying: what a person can act on.
+    fn ext_short_reason(why: &str) -> Option<&'static str> {
+        let w = why.to_ascii_lowercase();
+        let has = |ws: &[&str]| ws.iter().any(|x| w.contains(x));
+        if has(&["no room", "enospc", "no space"]) {
+            Some("no storage space")
+        } else if has(&["unable to resolve", "unknownhost", "timeout", "timed out", "failed to connect", "connection", "network", "couldn't download", "broke off"]) {
+            Some("no connection")
+        } else {
+            None
+        }
     }
 
     /// The row's more button asks first: "Remove X?" with Cancel and a red Remove. Nothing is
@@ -8386,7 +8403,7 @@ impl AppState {
         self.history_dialog = Some(ui_history::HistoryDialog {
             count: 0,
             title: format!("Remove {}?", ext.name),
-            text: "It leaves your sites. Your library and reading progress stay, and Install brings it back.".into(),
+            text: "Your library stays.".into(),
             go: "Remove".into(),
             ext_pkg: Some(ext.pkg.clone()),
         });
@@ -8425,7 +8442,11 @@ impl AppState {
         self.ext_removing.remove(pkg);
         let name = self.repo_extensions.iter().find(|e| e.pkg == pkg).map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |e| e.name.clone());
         if !ok {
-            self.toast(format!("Couldn't remove {name}: {why}. Nothing changed."));
+            self.toast(if why.contains("through Android") {
+                format!("{name} came from Android. Remove it in Android's app settings.")
+            } else {
+                format!("Couldn't remove {name}. Nothing changed.")
+            });
             return;
         }
         for e in self.repo_extensions.iter_mut().filter(|e| e.pkg == pkg) {

@@ -255,7 +255,7 @@ pub fn sample_extensions() -> Vec<RepoExtension> {
         repo_base_url: "https://repo.example".into(),
         ..Default::default()
     };
-    vec![e("Current Site", "p.current", 5, 5), e("Update Waiting Site", "p.update", 4, 6), e("Not Installed Site", "p.fresh", 0, 3), e("A Rather Long Extension Name Here", "p.long", 2, 2)]
+    vec![e("Current Site", "p.current", 5, 5), e("Update Site", "p.update", 4, 6), e("Not Installed Site", "p.fresh", 0, 3), e("A Rather Long Extension Name Here", "p.long", 2, 2)]
 }
 
 pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {

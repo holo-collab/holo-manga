@@ -14,7 +14,7 @@ use manga_platform::render::{Renderer, RendererConfig};
 
 use crate::jump_screen_tests::rest;
 
-const SIZES: [(&str, f32, f32, f32, bool); 2] = [("phone", 780.0, 1688.0, 2.0, false), ("desktop", 1280.0, 733.0, 1.0, true)];
+const SIZES: [(&str, f32, f32, f32, bool); 3] = [("phone360", 720.0, 1560.0, 2.0, false), ("phone390", 780.0, 1688.0, 2.0, false), ("desktop", 1280.0, 733.0, 1.0, true)];
 const LOOKS: [(&str, Look); 2] = [("modern", Look::Modern), ("classic", Look::Classic)];
 
 #[test]
@@ -29,7 +29,7 @@ fn installed_update_menu_and_question_states_keep_the_rows_gaps_in_both_looks() 
             // The page itself: the sample's page with nothing open.
             let (_db, mut st) = modal_sample(ModalKind::ExtMenu, s);
             st.close_modals_for_sample();
-            check_rows(&st, &format!("{}-{tag}", size.0));
+            check_rows(&mut r, &st, &format!("{}-{tag}", size.0));
             let (px, _) = rest(&gl, &mut r, &mut pages, &mut st, false);
             save(&format!("rows-{}-{tag}", size.0), &px);
             for (state, kind) in [("menu", ModalKind::ExtMenu), ("question", ModalKind::ExtRemove)] {
@@ -51,7 +51,7 @@ fn save(name: &str, px: &[u8]) {
 
 /// Measures every sample row: same height whatever its state, the more button 8 dp from the text
 /// button, inside the row with room above and below, and the page's right margin kept.
-fn check_rows(st: &AppState, name: &str) {
+fn check_rows(r: &mut Renderer, st: &AppState, name: &str) {
     let d = st.density;
     let list = st.filtered_repo_extensions();
     assert_eq!(list.len(), sample_extensions().len(), "{name}");
@@ -62,6 +62,12 @@ fn check_rows(st: &AppState, name: &str) {
         let row = Rect::new(fx, top, fw, st.ext_row_dp() * d);
         let (main, more) = st.ext_row_buttons(fx, fw, top, e.installed_code > 0);
         let avail = st.ext_row_buttons(fx, fw, top, false).0;
+        // The text button sits inside its card with the same inset as the row's left side.
+        let card = st.ext_row_card(fx, fw, top);
+        let shift = fx + fw - 14.0 * d - (main.x + main.w);
+        let (left, right) = (fx + 14.0 * d + shift - card.x, card.x + card.w - (main.x + main.w));
+        assert!(main.x + main.w <= card.x + card.w - 8.0 * d, "{name} {}: the text button is inside its card", e.name);
+        assert!((left - right).abs() < 0.5, "{name} {}: right inset {right} equals left inset {left}", e.name);
         assert_eq!(main, avail, "{name} {}: the text button is where an available row's is", e.name);
         assert!(main.x + main.w <= row.x + row.w - 8.0 * d, "{name} {}: right margin", e.name);
         assert!(main.y >= row.y + 8.0 * d && main.y + main.h <= row.y + row.h - 8.0 * d, "{name} {}: room above and below", e.name);
@@ -75,6 +81,18 @@ fn check_rows(st: &AppState, name: &str) {
                 assert!(words_right - st.ext_more_cut(true) <= m.x, "{name} {}: words stop before the more button", e.name);
             }
             None => assert!(e.installed_code == 0),
+        }
+        // The words fit: an update row's name and its version line are never cut on a phone.
+        if st.glass_page() && e.name == "Update Site" {
+            let pal = crate::palette::palette(st);
+            let sh = shift;
+            let tw = fw - 164.0 * d - 2.0 * sh - st.ext_more_cut(true);
+            let nw = r.measure(&e.name, pal.px(crate::palette::Role::RowTitle, d), 1000.0, pal.weight(crate::palette::Role::RowTitle));
+            assert!(nw <= tw, "{name}: the name {nw} fits in {tw}");
+            let sub = AppState::ext_row_subtitle(e, 0);
+            let version = sub.split(" · ").next().unwrap().to_string();
+            let vw = r.measure(&version, pal.px(crate::palette::Role::Meta, d), 1000.0, pal.weight(crate::palette::Role::Meta));
+            assert!(vw <= tw, "{name}: the versions '{version}' {vw} fit in {tw}");
         }
     }
 }

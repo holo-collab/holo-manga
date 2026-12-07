@@ -5228,13 +5228,9 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     }
 }
 
-/// An installed extension row's round more button: a grey disc with three dots, as the top bars have.
+/// An installed extension row's more button: just three dots, centred in their box (the touch
+/// area round them is larger).
 fn draw_ext_more(batch: &mut Batch, pal: &Palette, d: f32, b: Rect) {
-    if pal.round {
-        glass::draw_button_body(batch, pal, d, b, None);
-    } else {
-        batch.rect(b, Rgba::hex(pal.sub).with_alpha(0.20), pill(pal, b.h));
-    }
     glass::draw_dots(batch, b.x + b.w * 0.5, b.y + b.h * 0.5, 20.0 * d, Rgba::hex(pal.text));
 }
 
