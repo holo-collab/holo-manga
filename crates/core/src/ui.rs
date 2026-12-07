@@ -2909,6 +2909,9 @@ impl AppState {
 
     /// Shows the box over the top bar; `focus` raises the keyboard into it.
     fn show_inline_search(&mut self, initial: String, hint: &str, focus: bool) {
+        if self.big_on() && self.screen == Screen::SourceBrowse {
+            return;
+        }
         let d = self.density;
         let growing = self.begin_search_motion(focus);
         self.search_active = true;
@@ -2973,6 +2976,10 @@ impl AppState {
         if self.big_on() && self.screen == Screen::GlobalSearch {
             // Big-screen Search lays its own box and keeps it (see `big_search.rs`).
             return self.big_search_sync_inline();
+        }
+        if self.big_on() && self.screen == Screen::SourceBrowse {
+            // A site's page in big-screen mode shows the searched words on a line of its own.
+            return self.close_inline_search();
         }
         let always = matches!(self.screen, Screen::GlobalSearch | Screen::MigrateSearch);
         match self.screen_search() {

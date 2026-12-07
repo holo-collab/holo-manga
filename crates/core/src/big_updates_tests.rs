@@ -348,3 +348,34 @@ fn the_extensions_page_lists_both_sides_in_big_screen_mode() {
     st.big.on = false;
     assert_eq!(st.filtered_repo_extensions().len(), 1, "the normal interface keeps one side at a time");
 }
+
+#[test]
+fn a_site_search_shows_its_words_on_a_line_of_its_own_and_no_host_box() {
+    let (_db, mut st) = sample(BigKind::SiteSearched);
+    assert_eq!(st.bs_site_query(), Some("jan"));
+    assert!(st.bs_site_query_room() > 0.0);
+    st.take_cmds();
+    st.sync_inline_search();
+    assert!(!st.search_active, "the host's text box is not laid over a site page in this mode");
+    assert!(st.take_cmds().iter().all(|c| !matches!(c, AppCmd::ShowInlineSearch { show: true, .. })));
+    let (_db, plain) = sample(BigKind::Site);
+    assert_eq!(plain.bs_site_query_room(), 0.0);
+    assert!(st.bs_site_tile_rect(0).y > plain.bs_site_tile_rect(0).y);
+}
+
+#[test]
+fn on_a_searched_site_x_edits_the_words_and_b_still_leaves_the_page() {
+    let (db, mut st) = sample(BigKind::SiteSearched);
+    assert!(st.bs_site_query_words().unwrap().contains("Sample Reader"), "the heading names the site");
+    assert!(st.big_hints().iter().any(|h| *h == (PadButton::X, "Edit search")));
+    assert!(st.big_hints().iter().any(|h| h.0 == PadButton::B));
+    press(&mut st, &db, PadButton::X);
+    assert_eq!(st.screen, Screen::GlobalSearch);
+    assert_eq!(st.global_query, "jan");
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::ShowInlineSearch { show: true, initial, .. } if initial == "jan")));
+    // B from the results leaves the page, as before.
+    let (db, mut st) = sample(BigKind::SiteSearched);
+    let before = st.back_stack.len();
+    press(&mut st, &db, PadButton::B);
+    assert!(st.back_stack.len() < before && st.screen != Screen::SourceBrowse);
+}

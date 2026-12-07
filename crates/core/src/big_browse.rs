@@ -120,9 +120,35 @@ impl AppState {
         }
     }
 
+    /// The words searched on this site, when the page shows a search's results. They get a
+    /// line of their own above the covers, so the host's search box is not used here.
+    pub fn bs_site_query(&self) -> Option<&str> {
+        let q = self.browse_query.trim();
+        (self.browse_feed == BrowseFeed::Search && !q.is_empty()).then_some(q)
+    }
+
+    /// How far the covers sit lower for the query line: the line has the same room under the top
+    /// bar as a section heading on Browse, and the same gap under it.
+    pub fn bs_site_query_room(&self) -> f32 {
+        if self.bs_site_query().is_none() {
+            return 0.0;
+        }
+        let (g, l) = (grid_geom(self.window_w(), self.height), list_geom(self.window_w(), self.height));
+        l.top + l.section_h + g.gap_y - g.top
+    }
+
+    /// Where the query line sits now (scrolled with the covers).
+    pub fn bs_site_query_rect(&self) -> Rect {
+        let (g, l) = (grid_geom(self.window_w(), self.height), list_geom(self.window_w(), self.height));
+        let used = g.cols as f32 * g.tile_w + (g.cols as f32 - 1.0) * g.gap_x;
+        Rect::new(g.left, l.top - self.big.scroll, used, l.section_h)
+    }
+
     /// Where site tile `i` sits now.
     pub fn bs_site_tile_rect(&self, i: usize) -> Rect {
-        grid_geom(self.window_w(), self.height).tile_rect(i, self.big.scroll)
+        let mut r = grid_geom(self.window_w(), self.height).tile_rect(i, self.big.scroll);
+        r.y += self.bs_site_query_room();
+        r
     }
 
     pub(crate) fn bs_site_targets(&self) -> Vec<Target> {
@@ -192,8 +218,13 @@ impl AppState {
                 true
             }
             PadButton::X => {
-                let site = self.active_source.clone();
+                let (site, words) = (self.active_source.clone(), self.bs_site_query().map(str::to_string));
                 self.big_open_search(site, db);
+                // With words already searched, the box opens holding them, to change.
+                if let Some(q) = words.filter(|_| self.screen == Screen::GlobalSearch) {
+                    self.global_query = q;
+                    self.bs_search_show_field(true);
+                }
                 true
             }
             // On a cover, the same list a home cover gives (with a row for the site's own
@@ -214,13 +245,23 @@ impl AppState {
     }
 
     pub(crate) fn bs_site_hints(&self) -> Vec<(PadButton, &'static str)> {
-        vec![(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, "Search"), (PadButton::Y, "Options"), (PadButton::Menu, "Menu")]
+        let x = if self.bs_site_query().is_some() { "Edit search" } else { "Search" };
+        vec![(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, x), (PadButton::Y, "Options"), (PadButton::Menu, "Menu")]
+    }
+
+    /// The heading over a search's results: the words, and the site they were asked of.
+    pub fn bs_site_query_words(&self) -> Option<String> {
+        let q = self.bs_site_query()?;
+        Some(match self.active_source.as_ref().map(|s| s.name.as_str()).filter(|n| !n.is_empty()) {
+            Some(n) => format!("Results for \u{201c}{q}\u{201d} on {n}"),
+            None => format!("Results for \u{201c}{q}\u{201d}"),
+        })
     }
 
     pub(crate) fn bs_site_scroll_room(&self) -> ScrollRoom {
         let area = self.big_content_rect();
         let g = grid_geom(self.window_w(), self.height);
-        ScrollRoom { max: (g.content_h(self.browse_items.len()) - area.h).max(0.0), area }
+        ScrollRoom { max: (g.content_h(self.browse_items.len()) + self.bs_site_query_room() - area.h).max(0.0), area }
     }
 }
 
@@ -268,7 +309,7 @@ pub(crate) fn sample_items(source_id: i64, n: usize) -> Vec<MangaItem> {
 #[cfg(any(test, feature = "samples"))]
 pub(crate) fn browse_sample(kind: super::big_samples::BigKind, s: super::modal_samples::SampleSetup) -> Option<(MangaDb, AppState)> {
     use super::big_samples::BigKind;
-    if !matches!(kind, BigKind::Browse | BigKind::BrowseNoSites | BigKind::Site | BigKind::SiteLoading | BigKind::SiteFailed | BigKind::SiteEmpty) {
+    if !matches!(kind, BigKind::Browse | BigKind::BrowseNoSites | BigKind::Site | BigKind::SiteLoading | BigKind::SiteFailed | BigKind::SiteEmpty | BigKind::SiteSearched) {
         return None;
     }
     let (db, mut st) = super::modal_samples::base(s);
@@ -276,13 +317,17 @@ pub(crate) fn browse_sample(kind: super::big_samples::BigKind, s: super::modal_s
     if kind != BigKind::BrowseNoSites {
         st.on_sources_loaded(sample_sites());
     }
-    if matches!(kind, BigKind::Site | BigKind::SiteLoading | BigKind::SiteFailed | BigKind::SiteEmpty) {
+    if matches!(kind, BigKind::Site | BigKind::SiteLoading | BigKind::SiteFailed | BigKind::SiteEmpty | BigKind::SiteSearched) {
         let site = st.sources[0].clone();
         st.open_source(site);
         st.take_cmds();
         st.browse_loading = kind == BigKind::SiteLoading;
         match kind {
-            BigKind::Site => {
+            BigKind::Site | BigKind::SiteSearched => {
+                if kind == BigKind::SiteSearched {
+                    st.browse_feed = BrowseFeed::Search;
+                    st.browse_query = "jan".into();
+                }
                 st.browse_items = sample_items(101, 14);
                 st.browse_has_next = false;
             }

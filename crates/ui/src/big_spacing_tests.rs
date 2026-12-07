@@ -274,6 +274,33 @@ fn every_big_screen_state_keeps_the_shared_rules() {
     assert!(!ALL_BUILT || unbuilt.is_empty(), "ALL_BUILT is true but these have no sample: {unbuilt:?}");
 }
 
+/// A site's page after a search: the searched words are a line of their own, the same room under
+/// the top bar's line as a heading on Browse and the same gap above the covers, at every shape
+/// from the deck to a 4K screen.
+#[test]
+fn the_searched_words_on_a_site_page_keep_the_standard_gaps() {
+    let Some((gl, mut r, mut pages)) = renderer() else { return eprintln!("no graphics card: skipped") };
+    let sizes: [(f32, f32); 5] = [(1280.0, 800.0), (1920.0, 1080.0), (1920.0, 1200.0), (2560.0, 1080.0), (3840.0, 2160.0)];
+    for (w, h) in sizes {
+        let s = (h / 800.0).max(0.5);
+        let (_db, mut st) = big_sample(BigKind::SiteSearched, big_setup(w, h)).unwrap();
+        let shot = format!("SiteSearched_{w}x{h}");
+        let f = draw_rest(&gl, &mut r, &mut pages, &mut st, Some(&shot));
+        let bad = rule_failures(&f, w, h, &opts_for(&st));
+        assert!(bad.is_empty(), "{w}x{h}: {bad:?}");
+        let labels = parts_named(&f, "section_label");
+        let [label] = labels.as_slice() else { panic!("{w}x{h}: want one query line, got {labels:?}") };
+        let bar_line = 88.0 * s;
+        assert!(near(label.y - bar_line, 14.0 * s), "{w}x{h}: the query line is {:.1} under the bar line, not {:.1}", label.y - bar_line, 14.0 * s);
+        let g = grid_geom(w, h);
+        let first = parts_named(&f, "cover_tile").into_iter().map(|t| t.y).fold(f32::MAX, f32::min);
+        assert!(near(first - (label.y + label.h), g.gap_y), "{w}x{h}: the covers start {:.1} under the query line, not {:.1}", first - (label.y + label.h), g.gap_y);
+        assert!(near(label.x, g.left), "{w}x{h}: the query line starts at the covers' left edge");
+        let words: Vec<&str> = f.log.iter().filter_map(|i| if let BigLogItem::Text { role: BsText::Section, .. } = i { Some("x") } else { None }).collect();
+        assert_eq!(words.len(), 1, "{w}x{h}: the query is drawn as one line of words");
+    }
+}
+
 fn mock_hints() -> Vec<(PadButton, &'static str)> {
     vec![(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, "Search"), (PadButton::Y, "Options"), (PadButton::Menu, "Menu")]
 }

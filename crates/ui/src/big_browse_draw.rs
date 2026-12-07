@@ -55,6 +55,12 @@ fn draw_site(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &
         }
         SitePhase::Empty => parts::state_block(gl, r, batch, st, area, "Nothing here", &name, button("Search this site")),
         SitePhase::Tiles => {
+            if let Some(words) = st.bs_site_query_words() {
+                let rect = st.bs_site_query_rect();
+                if rect.y + rect.h > content.y {
+                    parts::section_label(gl, r, batch, st, rect, &words);
+                }
+            }
             for i in 0..st.browse_items.len() {
                 let rect = st.bs_site_tile_rect(i);
                 if rect.y + rect.h > content.y && rect.y >= 0.0 && rect.y + rect.h <= st.height {

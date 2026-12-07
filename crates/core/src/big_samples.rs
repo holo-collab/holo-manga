@@ -26,6 +26,8 @@ pub enum BigKind {
     SiteLoading,
     SiteFailed,
     SiteEmpty,
+    /// A site's page after a search: the words on their own line above the covers.
+    SiteSearched,
     Title,
     TitleAnime,
     TitleLoading,
@@ -65,7 +67,7 @@ pub enum BigKind {
 }
 
 impl BigKind {
-    pub const ALL: [BigKind; 40] = [
+    pub const ALL: [BigKind; 41] = [
         BigKind::GridManga,
         BigKind::GridAnime,
         BigKind::GridEmpty,
@@ -79,6 +81,7 @@ impl BigKind {
         BigKind::SiteLoading,
         BigKind::SiteFailed,
         BigKind::SiteEmpty,
+        BigKind::SiteSearched,
         BigKind::Title,
         BigKind::TitleAnime,
         BigKind::TitleLoading,
@@ -132,7 +135,7 @@ pub fn big_sample(kind: BigKind, s: SampleSetup) -> Option<(MangaDb, AppState)> 
     let built = match kind {
         GridManga | GridAnime | GridEmpty | GridOne | GridLongTitle => big_grid::grid_sample(kind, s),
         Updates | UpdatesEmpty => big_updates::updates_sample(kind, s),
-        Browse | BrowseNoSites | Site | SiteLoading | SiteFailed | SiteEmpty => big_browse::browse_sample(kind, s),
+        Browse | BrowseNoSites | Site | SiteLoading | SiteFailed | SiteEmpty | SiteSearched => big_browse::browse_sample(kind, s),
         Title | TitleAnime | TitleLoading | TitleFailed | TitleNoChapters | VersionsLoading | VersionsList | VersionsFailed => big_title::title_sample(kind, s),
         Menu | MenuAnime | MenuUpdates | MenuBrowse | MenuNoAddon | Options | OptionsAnime | OptionsAddon | OptionsChapter | OptionsSite | OptionsDescription => big_menu::menu_sample(kind, s),
         Search | SearchTyped | SearchSymbols | SearchPassword | SearchResults | SearchLoading | SearchEmpty => big_search::search_sample(kind, s),
