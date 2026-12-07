@@ -72,6 +72,9 @@ pub struct FileTrack {
     pub lang: String,
     /// The title the file gives it ("Signs and songs"); empty when it has none.
     pub label: String,
+    /// The player can draw it. A subtitle that is a picture (PGS, VobSub, DVB) or in a format the
+    /// phone cannot read is listed but cannot be shown.
+    pub can_show: bool,
 }
 
 /// Where a loading version is, as the add-on says it (`stage` of its `/stats`).

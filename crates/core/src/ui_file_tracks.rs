@@ -11,6 +11,9 @@
 use super::*;
 use crate::player::{FileTrack, TrackKind};
 
+/// The grey line of a subtitle the player cannot draw.
+const CANT_SHOW: &str = "Can't be shown";
+
 /// A cue lasts as long as the video: the player says when it ends (an empty cue).
 const CUE_FOREVER: &str = "1\n00:00:00,000 --> 99:59:59,000\n";
 
@@ -22,6 +25,8 @@ enum SubAct {
     Fetched(usize),
     /// A subtitle track inside the file (index into `file_tracks`).
     FileSub(usize),
+    /// A subtitle track inside the file that cannot be drawn (a picture): listed, never chosen.
+    FileSubNoShow(usize),
     /// A sound track inside the file (index into `file_tracks`).
     FileSound(usize),
 }
@@ -101,6 +106,11 @@ impl AppState {
         for (i, t) in p.file_tracks.iter().enumerate().filter(|(_, t)| t.kind == TrackKind::Sub) {
             nth += 1;
             let name = language_name(&t.lang).unwrap_or_else(|| format!("Track {nth}"));
+            if !t.can_show {
+                let detail = if t.label.is_empty() { CANT_SHOW.to_string() } else { format!("{CANT_SHOW} · {}", t.label) };
+                out.push((SubAct::FileSubNoShow(i), SubtitleRow { name, detail, current: false }));
+                continue;
+            }
             let detail = match (both, t.label.is_empty()) {
                 (true, true) => "In the video".to_string(),
                 (true, false) => format!("In the video · {}", t.label),
@@ -129,10 +139,16 @@ impl AppState {
     /// Opens the subtitle list (the playing choice in view).
     pub fn open_subtitles_list(&mut self) {
         let acts = self.subtitle_acts();
-        let (subs, sounds) = (
+        let (subs, hidden, sounds) = (
             acts.iter().filter(|(a, _)| matches!(a, SubAct::Fetched(_) | SubAct::FileSub(_))).count(),
+            acts.iter().filter(|(a, _)| matches!(a, SubAct::FileSubNoShow(_))).count(),
             acts.iter().filter(|(a, _)| matches!(a, SubAct::FileSound(_))).count(),
         );
+        // Nothing to choose from: say so on the video (the player draws no toast), rather than open a list that holds only "Off".
+        if subs + hidden + sounds == 0 {
+            self.on_player_note("This video has no subtitles");
+            return;
+        }
         // Two sections (subtitles, spoken languages) get a heading each; a list of subtitles
         // alone is already titled by the panel. A heading is a row that is not a choice.
         let two = sounds > 0;
@@ -150,10 +166,11 @@ impl AppState {
             rows.push(JumpRow { idx: i, name: r.name, sub: r.detail, read: false, current: r.current, downloaded: false, heading: false, lang: String::new() });
         }
         let current = rows.iter().position(|r| r.current);
-        let mut count = match subs {
-            0 => "No subtitles".to_string(),
-            1 => "1 subtitle".to_string(),
-            n => format!("{n} subtitles"),
+        let mut count = match (subs, hidden) {
+            (0, 0) => "No subtitles".to_string(),
+            (0, _) => "None can be shown".to_string(),
+            (1, _) => "1 subtitle".to_string(),
+            (n, _) => format!("{n} subtitles"),
         };
         if sounds > 0 {
             count.push_str(&format!(" · {sounds} languages"));
@@ -180,6 +197,9 @@ impl AppState {
             SubAct::Fetched(t) => {
                 self.file_sub_choice(None);
                 self.player_set_subs(Some(t), now);
+            }
+            SubAct::FileSubNoShow(_) => {
+                self.on_player_note(&format!("The {} subtitle can't be shown: it is a picture or a kind this phone cannot read", row.name));
             }
             SubAct::FileSub(ix) => {
                 let Some(id) = self.player.as_ref().and_then(|p| p.file_tracks.get(ix)).map(|t| t.id) else { return };
@@ -235,7 +255,8 @@ impl AppState {
         let had = p.file_tracks.clone();
         let (had_sub, had_audio) = (p.file_sub, p.file_audio);
         p.file_tracks = tracks;
-        let has = |p: &crate::player::PlayerState, kind, id: Option<i64>| id.is_some_and(|id| p.file_tracks.iter().any(|t| t.kind == kind && t.id == id));
+        // A subtitle that cannot be drawn is never the one on, even when the player picked it.
+        let has = |p: &crate::player::PlayerState, kind, id: Option<i64>| id.is_some_and(|id| p.file_tracks.iter().any(|t| t.kind == kind && t.id == id && t.can_show));
         // Until the person chooses, what the player picked by itself stands.
         if !p.file_sub_decided {
             p.file_sub = sub.filter(|&id| has(p, TrackKind::Sub, Some(id)));
@@ -266,7 +287,8 @@ impl AppState {
             }
         }
         if !p.file_sub_decided && p.sub_track.is_none() && !p.file_tracks.is_empty() && !want_subs.is_empty() {
-            let pick = if want_subs == "off" { Some(None) } else { crate::ui::start_track(&p.file_tracks, TrackKind::Sub, &want_subs).map(Some) };
+            let shown: Vec<FileTrack> = p.file_tracks.iter().filter(|t| t.can_show).cloned().collect();
+            let pick = if want_subs == "off" { Some(None) } else { crate::ui::start_track(&shown, TrackKind::Sub, &want_subs).map(Some) };
             if let Some(id) = pick {
                 p.file_sub_decided = true;
                 if p.file_sub != id || sub != id {
@@ -280,7 +302,7 @@ impl AppState {
             && !p.file_sub_decided
             && p.sub_track.is_none()
             && p.file_sub.is_none()
-            && let Some(first) = p.file_tracks.iter().find(|t| t.kind == TrackKind::Sub)
+            && let Some(first) = p.file_tracks.iter().find(|t| t.kind == TrackKind::Sub && t.can_show)
         {
             p.file_sub = Some(first.id);
             p.file_sub_decided = true;
@@ -318,7 +340,13 @@ impl AppState {
                             "audio" => TrackKind::Audio,
                             _ => return None,
                         };
-                        Some(FileTrack { id: t["id"].as_i64()?, kind, lang: t["lang"].as_str().unwrap_or("").to_string(), label: t["label"].as_str().unwrap_or("").to_string() })
+                        Some(FileTrack {
+                            id: t["id"].as_i64()?,
+                            kind,
+                            lang: t["lang"].as_str().unwrap_or("").to_string(),
+                            label: t["label"].as_str().unwrap_or("").to_string(),
+                            can_show: t["show"].as_bool().unwrap_or(true),
+                        })
                     })
                     .collect()
             })

@@ -1652,7 +1652,7 @@ impl App {
                         let kind = |k| if k == Kind::Sub { manga_core::player::TrackKind::Sub } else { manga_core::player::TrackKind::Audio };
                         let selected = |want| list.iter().find(|t| t.kind == want && t.selected).map(|t| t.id);
                         let (sub, audio) = (selected(Kind::Sub), selected(Kind::Audio));
-                        let tracks = list.iter().map(|t| manga_core::player::FileTrack { id: t.id, kind: kind(t.kind), lang: t.lang.clone(), label: t.title.clone() }).collect();
+                        let tracks = list.iter().map(|t| manga_core::player::FileTrack { id: t.id, kind: kind(t.kind), lang: t.lang.clone(), label: t.title.clone(), can_show: true }).collect();
                         st.on_file_tracks(tracks, sub, audio);
                     }
                     Note::Lowered(t) => {

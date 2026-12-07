@@ -19,13 +19,23 @@ object FileTracks {
         val mime: String,
         /** The phone can play or decode it. */
         val supported: Boolean,
+        /**
+         * What the file says the track is, when [mime] is the player's own "cues" format (the player
+         * turns each subtitle it can read into that and keeps the file's kind here).
+         */
+        val codecs: String = "",
     )
 
-    /** Subtitles that are pictures (the app draws text only) and tracks the phone cannot play are left out. */
-    fun listable(t: Raw): Boolean {
-        if (!t.supported) return false
-        if (t.kind == SUB && t.mime in PICTURE_SUBTITLES) return false
-        return true
+    /**
+     * A sound track the phone cannot play is left out. A subtitle track is always listed, so the
+     * person sees it is there; [canShow] says whether it can be drawn.
+     */
+    fun listable(t: Raw): Boolean = t.kind == SUB || t.supported
+
+    /** The app draws text only: a picture subtitle (PGS, VobSub, DVB) or a track the phone cannot read is not shown. */
+    fun canShow(t: Raw): Boolean = when (t.kind) {
+        SUB -> t.supported && t.mime !in PICTURE_SUBTITLES && t.codecs !in PICTURE_SUBTITLES
+        else -> t.supported
     }
 
     private val PICTURE_SUBTITLES = setOf("application/pgs", "application/dvbsubs", "application/vobsub")
@@ -42,13 +52,13 @@ object FileTracks {
     /** The app sends -1 for "none". */
     fun idOrNull(fromApp: Long): Long? = fromApp.takeIf { it >= 0 }
 
-    /** `{"sub":id|null,"audio":id|null,"tracks":[{"id":..,"kind":"sub"|"audio","lang":"..","label":".."}]}` */
+    /** `{"sub":id|null,"audio":id|null,"tracks":[{"id":..,"kind":"sub"|"audio","lang":"..","label":"..","show":true|false}]}` */
     fun json(all: List<Raw>): String {
         val tracks = all.filter(::listable)
-        val sub = tracks.firstOrNull { it.kind == SUB && it.selected }?.id
+        val sub = tracks.firstOrNull { it.kind == SUB && it.selected && canShow(it) }?.id
         val audio = tracks.firstOrNull { it.kind == AUDIO && it.selected }?.id
         val list = tracks.joinToString(",") {
-            """{"id":${it.id},"kind":"${if (it.kind == SUB) "sub" else "audio"}","lang":${quote(it.lang)},"label":${quote(it.label)}}"""
+            """{"id":${it.id},"kind":"${if (it.kind == SUB) "sub" else "audio"}","lang":${quote(it.lang)},"label":${quote(it.label)},"show":${canShow(it)}}"""
         }
         return """{"sub":${sub ?: "null"},"audio":${audio ?: "null"},"tracks":[$list]}"""
     }

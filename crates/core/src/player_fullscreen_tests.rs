@@ -94,7 +94,7 @@ fn the_button_has_a_light_and_a_tip_on_the_same_rectangle() {
 fn fingerprint(st: &AppState) -> String {
     let Some(p) = st.player.as_ref() else { return format!("closed {:?}", st.screen) };
     format!(
-        "{:?}|{}|{}|{:?}|{}|{}|{}|{:?}|{:?}|{}|{}|{}",
+        "{:?}|{}|{}|{:?}|{}|{}|{}|{:?}|{:?}|{}|{}|{}|{}",
         st.screen,
         st.cmds.len(),
         p.drawer_open,
@@ -107,6 +107,8 @@ fn fingerprint(st: &AppState) -> String {
         p.episode_idx,
         st.settings.player_upscaler.len() + st.settings.player_smooth as usize,
         st.jump_open,
+        // A sentence on the video is something a click did (the subtitle button of a video with none).
+        p.note.is_some(),
     )
 }
 

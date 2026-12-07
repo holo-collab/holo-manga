@@ -446,7 +446,7 @@ fn removing_the_addon_puts_the_language_settings_back() {
 // ---- starting on the chosen language ----
 
 fn track(id: i64, kind: TrackKind, lang: &str, label: &str) -> FileTrack {
-    FileTrack { id, kind, lang: lang.into(), label: label.into() }
+    FileTrack { id, kind, lang: lang.into(), label: label.into(), can_show: true }
 }
 
 #[test]
@@ -601,4 +601,15 @@ fn the_stage_word_is_read_from_the_stats_answer() {
     // Paused on mobile data still says so.
     st.on_torrent_stats_json(r#"{"state":"blocked","stage":"connecting"}"#);
     assert_eq!(st.player_torrent_line().as_deref(), Some("Paused on mobile data"));
+}
+
+#[test]
+fn the_chosen_subtitle_language_skips_a_picture_in_that_language() {
+    let (_db, mut st) = playing(TORRENTIO_ANIME, false);
+    st.settings.player_subs_on = false;
+    st.settings.torrentio_sub_lang = "en".into();
+    let picture = FileTrack { can_show: false, ..track(1, TrackKind::Sub, "eng", "") };
+    st.on_file_tracks(vec![picture, track(2, TrackKind::Sub, "eng", "")], Some(1), None);
+    assert!(set_tracks(&st).contains(&(TrackKind::Sub, Some(2))), "{:?}", set_tracks(&st));
+    assert_eq!(st.player.as_ref().unwrap().file_sub, Some(2));
 }

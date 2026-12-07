@@ -251,7 +251,7 @@ pub fn file_tracks_player(s: SampleSetup) -> (MangaDb, AppState) {
     p.servers = vec![crate::player::Server { name: "S".into(), token: "9|0".into(), lazy: false, videos: vec![video] }];
     p.current = Some((0, 0));
     p.started = true;
-    let t = |id, kind, lang: &str, label: &str| FileTrack { id, kind, lang: lang.into(), label: label.into() };
+    let t = |id, kind, lang: &str, label: &str| FileTrack { id, kind, lang: lang.into(), label: label.into(), can_show: true };
     p.file_tracks = vec![
         t(1, TrackKind::Sub, "eng", ""),
         t(2, TrackKind::Sub, "jpn", "Signs and songs"),
