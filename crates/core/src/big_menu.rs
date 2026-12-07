@@ -115,7 +115,11 @@ impl AppState {
     fn menu_run(&mut self, e: MenuEntry, db: &MangaDb) {
         self.big.menu = None;
         let page = match e {
-            MenuEntry::Search => return self.big_open_search(None, db),
+            MenuEntry::Search => {
+                // B from Search comes back to the menu, as from the other pages it opens.
+                self.big.menu_origin = Some((self.back_stack.len(), e));
+                return self.big_open_search(None, db);
+            }
             MenuEntry::Leave => return self.set_big_screen(false, true, db),
             MenuEntry::Close => return self.cmds.push(AppCmd::ExitApp),
             MenuEntry::History => Screen::Main(MainTab::History),

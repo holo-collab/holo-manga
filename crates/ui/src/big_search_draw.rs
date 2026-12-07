@@ -4,7 +4,7 @@
 //! draw a stand-in for it so the pictures show a box with words in it.
 
 use manga_core::ui::big_parts::*;
-use manga_core::ui::big_search::{big_search_field_rects, SearchView, SEARCH_EDIT, SEARCH_EMPTY};
+use manga_core::ui::big_search::{big_search_field_rects, site_count_words, SearchView, SEARCH_EDIT, SEARCH_EMPTY};
 use manga_core::ui::AppState;
 use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};
@@ -35,7 +35,7 @@ pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             parts::state_block(gl, r, batch, st, area, &line, sub, None);
         }
         SearchView::Searching(n) => {
-            let line = format!("Searching {n} {}...", if n == 1 { "site" } else { "sites" });
+            let line = format!("Searching {}...", site_count_words(n));
             parts::state_block(gl, r, batch, st, area, &line, "The library answers first, the sites as they reply", None);
         }
         SearchView::Nothing(q) => {
@@ -74,10 +74,7 @@ pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     parts::text(gl, r, batch, st, BsText::ListHead, "Search", margin, base, w / 2.0 - margin, TEXT);
     let scope = match &site {
         Some(src) => src.name.clone(),
-        None => {
-            let n = st.global_search_sources().len();
-            format!("Library and {n} {}", if n == 1 { "site" } else { "sites" })
-        }
+        None => format!("Library and {}", site_count_words(st.big_search_site_count())),
     };
     let sp = BsText::RowSub.px(s);
     let sw = r.measure(&scope, sp, w / 2.0, manga_platform::fonts::Weight::Regular).min(w / 2.0 - margin);

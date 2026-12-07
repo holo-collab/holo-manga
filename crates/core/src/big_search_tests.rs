@@ -498,3 +498,57 @@ fn every_search_sample_has_the_layer_it_says() {
     let (_db, st) = sample(BigKind::SearchPassword);
     assert!(st.big.keyboard.as_ref().unwrap().secret && st.big.keyboard.as_ref().unwrap().for_ == KeyboardFor::Dialog);
 }
+
+#[test]
+fn site_counts_read_as_words() {
+    use super::big_search::site_count_words;
+    assert_eq!(site_count_words(0), "0 sites");
+    assert_eq!(site_count_words(1), "1 site");
+    assert_eq!(site_count_words(5), "5 sites");
+}
+
+#[test]
+fn the_header_and_the_body_count_the_same_sites() {
+    let (_db, st) = sample(BigKind::SearchLoading);
+    let n = match st.big_search_view() {
+        SearchView::Searching(n) => n,
+        v => panic!("{v:?}"),
+    };
+    assert_eq!(st.big_search_site_count(), n);
+    // Before anything is asked the header counts the sites that would be asked.
+    let (_db, st) = sample(BigKind::Search);
+    assert_eq!(st.big_search_site_count(), st.global_search_sources().len());
+}
+
+#[test]
+fn results_start_at_the_text_boxs_left_edge_and_stay_inside_its_right() {
+    for (w, h) in [(1280.0, 800.0), (1920.0, 1080.0), (1920.0, 1200.0), (2560.0, 1080.0)] {
+        let (_db, st) = big_sample(BigKind::SearchResults, big_setup(w, h)).unwrap();
+        let f = big_parts::keyboard_geom(w, h).field;
+        let lay = st.big_search_layout(0.0);
+        let min = lay.labels.iter().map(|l| l.0.x).chain(lay.tiles.iter().map(|t| t.0.x)).fold(f32::MAX, f32::min);
+        assert!((min - f.x).abs() <= 1.0, "{w}x{h}: results start at {min}, the box at {}", f.x);
+        for (r, _) in &lay.tiles {
+            assert!(r.x + r.w <= f.x + f.w + 0.5, "{w}x{h}: a cover runs past the box");
+        }
+    }
+}
+
+#[test]
+fn search_from_the_side_menu_goes_back_to_the_menu() {
+    let (db, mut st) = sample(BigKind::Menu);
+    st.big_focus_target();
+    press(&mut st, &db, PadButton::A); // Search is the first entry
+    assert_eq!(st.screen, Screen::GlobalSearch);
+    press(&mut st, &db, PadButton::B); // closes the keyboard
+    assert_eq!(st.big_layer(), None);
+    press(&mut st, &db, PadButton::B); // leaves the page
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+    assert_eq!(st.big.menu, Some(MenuEntry::Search), "the menu is open on Search again");
+    // From the home grid's own Search (X) there is no menu to return to.
+    let (db, mut st) = sample(BigKind::GridManga);
+    press(&mut st, &db, PadButton::X);
+    press(&mut st, &db, PadButton::B);
+    press(&mut st, &db, PadButton::B);
+    assert_eq!(st.big.menu, None);
+}

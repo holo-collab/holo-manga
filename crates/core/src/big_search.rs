@@ -45,6 +45,11 @@ pub const SEARCH_EMPTY: (&str, &str) = ("Search your library and the sites", "Ch
 pub const SEARCH_EDIT: &str = "Edit search";
 pub const SEARCH_LIBRARY: &str = "In your library";
 
+/// "0 sites", "1 site", "5 sites".
+pub fn site_count_words(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "site" } else { "sites" })
+}
+
 const FIELD_ID: u64 = 1;
 const BUTTON_ID: u64 = 2;
 const TILE_ID: u64 = 1000;
@@ -188,22 +193,32 @@ impl AppState {
         Rect::new(room.x + m, room.y, room.w - 2.0 * m, room.h)
     }
 
+    /// How many sites this search asks: the ones answering once it is asked, else the ones it
+    /// would ask. The header and the page's own line read this one number.
+    pub fn big_search_site_count(&self) -> usize {
+        if self.big.search.asked.is_some() { self.global_results.len() } else { self.global_search_sources().len() }
+    }
+
     /// The results as sections of covers, with the page scrolled `scroll` pixels.
     pub fn big_search_layout(&self, scroll: f32) -> SearchLayout {
         let (w, h) = (self.window_w(), self.height);
         let (g, lg) = (grid_geom(w, h), list_geom(w, h));
         let top = self.bs_search_room().y;
-        let used = g.cols as f32 * g.tile_w + (g.cols as f32 - 1.0) * g.gap_x;
+        // The results line up with the text box above them (not centred like the home grid).
+        let (left, used) = {
+            let f = keyboard_geom(w, h).field;
+            (f.x, f.w)
+        };
         let mut lay = SearchLayout::default();
         let mut y = g.gap_x;
         let loading = self.global_results.iter().filter(|r| r.loading).count();
         let sections = self.bs_search_sections();
         let label = |lay: &mut SearchLayout, y: &mut f32, text: String| {
-            lay.labels.push((Rect::new(g.left, top + *y - scroll, used, lg.section_h), text));
+            lay.labels.push((Rect::new(left, top + *y - scroll, used, lg.section_h), text));
             *y += lg.section_h + lg.row_gap;
         };
         if loading > 0 && !sections.is_empty() {
-            label(&mut lay, &mut y, format!("Still searching {loading} {}...", if loading == 1 { "site" } else { "sites" }));
+            label(&mut lay, &mut y, format!("Still searching {}...", site_count_words(loading)));
         }
         for (n, (name, items)) in sections.into_iter().enumerate() {
             if n > 0 || !lay.labels.is_empty() {
@@ -212,7 +227,7 @@ impl AppState {
             label(&mut lay, &mut y, name);
             for i in 0..items.len() {
                 let (col, row) = (i % g.cols, i / g.cols);
-                let r = Rect::new(g.left + col as f32 * (g.tile_w + g.gap_x), top + y + row as f32 * (g.tile_h + g.gap_y) - scroll, g.tile_w, g.tile_h);
+                let r = Rect::new(left + col as f32 * (g.tile_w + g.gap_x), top + y + row as f32 * (g.tile_h + g.gap_y) - scroll, g.tile_w, g.tile_h);
                 lay.tiles.push((r, lay.items.len() + i));
             }
             let rows = items.len().div_ceil(g.cols) as f32;
@@ -341,6 +356,7 @@ pub(crate) fn search_sample(kind: super::big_samples::BigKind, s: super::modal_s
         st.big_open_keyboard(KeyboardFor::Dialog);
         if let Some(k) = st.big.keyboard.as_mut() {
             k.secret = true;
+            k.title = "Password".into();
         }
     } else {
         st.big_open_search(None, &db);

@@ -15,6 +15,8 @@ pub struct Keyboard {
     pub shift: bool,
     pub symbols: bool,
     pub secret: bool,
+    /// For a dialog: what the field asks for, shown above it ("Password").
+    pub title: String,
 }
 
 use super::big_nav;

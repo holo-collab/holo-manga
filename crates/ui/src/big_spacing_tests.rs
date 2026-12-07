@@ -44,6 +44,8 @@ struct Opts {
     top_bar: bool,
     /// The highlighted thing's rect, when something is highlighted.
     focus: Option<Rect>,
+    /// Search results: where their left edge must be (the text box's left edge).
+    search_edge: Option<f32>,
 }
 
 fn near(a: f32, b: f32) -> bool {
@@ -113,7 +115,7 @@ fn rule_failures(f: &Frame, w: f32, h: f32, o: &Opts) -> Vec<String> {
     let margin = 48.0 * s;
     let tile_left = grid_geom(w, h).left;
     for name in ["cover_tile", "list_row", "section_label", "big_button", "key_cap", "state_block", "message"] {
-        let left = if name == "cover_tile" { tile_left } else { margin };
+        let left = if name == "cover_tile" && o.search_edge.is_none() { tile_left } else { margin };
         for r in parts_named(f, name) {
             if r.x < left - 0.5 || r.x + r.w > w - left + 0.5 {
                 bad.push(format!("{name} {r:?} is closer than {left:.0} to a side"));
@@ -144,6 +146,15 @@ fn rule_failures(f: &Frame, w: f32, h: f32, o: &Opts) -> Vec<String> {
         for r in parts_named(f, name) {
             if r.h < 72.0 * s - 0.01 {
                 bad.push(format!("a {name} is {:.1} high, under {:.1}", r.h, 72.0 * s));
+            }
+        }
+    }
+    // Search results line up with the text box above them, not with the home grid's centring.
+    if let Some(edge) = o.search_edge {
+        let xs: Vec<f32> = ["section_label", "cover_tile"].iter().flat_map(|n| parts_named(f, n)).map(|r| r.x).collect();
+        if let Some(min) = xs.iter().copied().reduce(f32::min) {
+            if (min - edge).abs() > 1.0 {
+                bad.push(format!("results start at {min:.1}, the text box at {edge:.1}"));
             }
         }
     }
@@ -225,7 +236,9 @@ fn draw_rest(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState,
 }
 
 fn opts_for(st: &AppState) -> Opts {
-    Opts { top_bar: st.big_page() != Some(manga_core::ui::BigPage::Search), focus: st.big_focus_rect() }
+    let search = st.big_page() == Some(manga_core::ui::BigPage::Search);
+    let edge = search.then(|| keyboard_geom(st.window_w(), st.height).field.x);
+    Opts { top_bar: !search, focus: st.big_focus_rect(), search_edge: edge }
 }
 
 #[test]
@@ -391,7 +404,7 @@ fn the_shared_parts_keep_the_rules_at_every_window_shape() {
         for (name, pass) in [("parts_grid", grid_pass as Pass), ("parts_lists", lists_pass as Pass)] {
             let shot = format!("{name}_{w}x{h}");
             let (frame, focus) = settled(&gl, &mut r, &mut st, Some(&shot), pass);
-            let bad = rule_failures(&frame, w, h, &Opts { top_bar: true, focus: Some(focus) });
+            let bad = rule_failures(&frame, w, h, &Opts { top_bar: true, focus: Some(focus), search_edge: None });
             assert!(bad.is_empty(), "{name} at {w}x{h}: {bad:?}");
         }
     }
@@ -402,7 +415,7 @@ fn good_frame() -> (Frame, Opts, (f32, f32)) {
     let (gl, mut r, _p) = renderer().expect("graphics");
     let mut st = base_state(1280.0, 800.0);
     let (frame, focus) = settled(&gl, &mut r, &mut st, None, grid_pass);
-    let o = Opts { top_bar: true, focus: Some(focus) };
+    let o = Opts { top_bar: true, focus: Some(focus), search_edge: None };
     assert!(rule_failures(&frame, 1280.0, 800.0, &o).is_empty());
     (frame, o, (1280.0, 800.0))
 }
@@ -884,5 +897,37 @@ fn the_menu_and_the_option_lists_keep_the_mocks_sizes() {
             // Black ground inside the panel.
             assert!(f.instances.iter().any(|i| i.params[3] == KIND_SHAPE && rect_near(Rect::new(i.rect[0], i.rect[1], i.rect[2], i.rect[3]), want) && is_colour(i, BG)), "{label}: black panel");
         }
+    }
+}
+
+#[test]
+fn a_dialogs_keyboard_has_a_plain_black_page_with_the_question_above_the_field() {
+    let Some((gl, mut r, mut pages)) = renderer() else { return eprintln!("no graphics card: skipped") };
+    for (w, h) in [(1280.0, 800.0), (1920.0, 1080.0)] {
+        let (_db, mut st) = big_sample(BigKind::SearchPassword, big_setup(w, h)).unwrap();
+        let mut batch = Batch::new();
+        let mut px = Vec::new();
+        for _ in 0..30 {
+            st.advance_motion_ms(100.0);
+            draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+            px = gl.capture((w as u32, h as u32));
+        }
+        let g = keyboard_geom(w, h);
+        // Between the field and the keyboard, and under the top band, nothing but black.
+        let (y0, y1) = ((g.field.y + g.field.h + 6.0) as u32, (g.panel.y - 6.0) as u32);
+        let mut lit = 0;
+        for y in y0..y1 {
+            for x in 0..w as u32 {
+                let i = ((y * w as u32 + x) * 4) as usize;
+                if px[i] > 8 || px[i + 1] > 8 || px[i + 2] > 8 {
+                    lit += 1;
+                }
+            }
+        }
+        assert_eq!(lit, 0, "{w}x{h}: {lit} lit pixels between the field and the keyboard (the page shows through)");
+        // And the question is there: some light pixels in the band above the field.
+        let band = (g.field.y * 0.1) as u32..(g.field.y * 0.75) as u32;
+        let words = band.flat_map(|y| (0..w as u32 / 2).map(move |x| (x, y))).filter(|&(x, y)| px[((y * w as u32 + x) * 4) as usize] > 200).count();
+        assert!(words > 20, "{w}x{h}: no heading above the field");
     }
 }
