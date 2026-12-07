@@ -425,6 +425,7 @@ fn draw_app_frame(
             draw_choice_list(gl, r, batch, st);
         }
     }
+    crate::tracking_draw::draw_tracking_alert(gl, r, batch, st);
     let pill_from = batch.len();
     draw_toast(gl, r, batch, st);
     let pill_to = batch.len();
@@ -1671,6 +1672,7 @@ fn draw_choice_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     let d = st.density;
     batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.35), 0.0);
     draw_popup_panel(batch, pal, d, b);
+    let lines_from = batch.len();
     let kind = st.choice_menu.map(|(c, _)| c);
     for (i, (row, label, on)) in st.choice_rows().into_iter().enumerate() {
         // A line that needs an add-on that is not here: grey, its note under it.
@@ -1692,6 +1694,10 @@ fn draw_choice_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
         if on {
             draw_check_circle_icon(batch, row.x + row.w - 26.0 * d, row.y + row.h * 0.5, d, Rgba::hex(pal.accent));
         }
+    }
+    // A list that scrolls inside its box shows only what is inside it.
+    if st.choice_scroll_max() > 0.0 {
+        batch.clip_y(lines_from, b.y + 4.0 * d, b.y + b.h - 4.0 * d);
     }
 }
 

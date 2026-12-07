@@ -708,6 +708,7 @@ pub(crate) fn draw_lines_only(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     // The lines keep their places in the finished menu, carried along with its top left corner.
     let (dx, dy) = (shape.x - from.x, shape.y - from.y);
     let (em, mem) = (pal.px(Role::RowTitle, d), pal.px(Role::Meta, d));
+    let lines_from = batch.len();
     for line in lines {
         let rect = Rect::new(line.rect.x + dx, line.rect.y + dy, line.rect.w, line.rect.h);
         let a = shape.words * fade * line_covered(m, rect);
@@ -745,6 +746,10 @@ pub(crate) fn draw_lines_only(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
         if line.tick == Some(true) {
             glass::draw_check(batch, rect.x + rect.w - 16.0 * d - 9.0 * d, rect.y + rect.h * 0.5, 18.0 * d, 2.0 * d, Rgba::hex(pal.accent).with_alpha(a));
         }
+    }
+    // A list that scrolls inside its box shows only what is inside it.
+    if st.choice_menu.is_some() && st.choice_scroll_max() > 0.0 {
+        batch.clip_y(lines_from, m.y + 4.0 * d, m.y + m.h - 4.0 * d);
     }
 }
 

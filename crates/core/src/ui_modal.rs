@@ -99,6 +99,9 @@ impl AppState {
         if let Some((b, _)) = self.torrentio_notice_rects() {
             return Some((ModalKind::Notice, b));
         }
+        if let Some((b, _)) = self.tracking_alert_rects() {
+            return Some((ModalKind::TrackQuestion, b));
+        }
         if let Some((b, _)) = self.addon_dialog_rects() {
             let kind = if self.addons.asking_source.is_some() { ModalKind::AddonSource } else { ModalKind::AddonQuestion };
             return Some((kind, b));

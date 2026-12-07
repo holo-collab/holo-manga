@@ -1,6 +1,7 @@
 //! Settings rows with more than two values open a short list of every value, the current one
 //! ticked. (Rows with two values still flip on a tap.)
 
+use super::glass_parts as gp;
 use super::*;
 use super::glass_parts;
 use crate::addons::Feature;
@@ -92,6 +93,15 @@ const MODES: [ReaderMode; 4] = [ReaderMode::Rtl, ReaderMode::Ltr, ReaderMode::We
 const LIST_ROW: f32 = 48.0;
 /// The extra height of a greyed line, for its note.
 const LIST_NOTE: f32 = 30.0;
+
+/// Classic's open list as laid out: its box, the lines' words and heights, and the scroll.
+struct ChoiceBox {
+    boxr: Rect,
+    labels: Vec<String>,
+    cur: usize,
+    heights: Vec<f32>,
+    scroll: f32,
+}
 
 /// Appearance on the glass look, from the top of the page, in dp: the label, the look
 /// cards, the Theme label and its track, the Frosted glass card, then the Library and Size
@@ -512,31 +522,115 @@ impl AppState {
 
     /// The open list's lines: where each is, its words, and whether it is the one set now.
     pub fn choice_rows(&self) -> Vec<(Rect, String, bool)> {
-        let Some((c, row)) = self.choice_menu else { return Vec::new() };
+        let Some((c, _)) = self.choice_menu else { return Vec::new() };
         if self.pop_glass() {
             return self.choice_glass().map(|v| v.lines.into_iter().map(|l| (l.rect, l.label, l.on)).collect()).unwrap_or_default();
         }
+        let Some(g) = self.choice_classic(c) else { return Vec::new() };
+        let mut top = g.boxr.y + 6.0 * self.density - g.scroll;
+        g.labels
+            .into_iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let r = Rect::new(g.boxr.x, top, g.boxr.w, g.heights[i]);
+                top += g.heights[i];
+                (r, l, i == g.cur)
+            })
+            .collect()
+    }
+
+    /// Where Classic's list stands: its box (as high as the place allows, inside a sheet it was
+    /// opened from), its lines' heights and how far they are scrolled.
+    fn choice_classic(&self, c: Choice) -> Option<ChoiceBox> {
+        let (_, row) = self.choice_menu?;
         let d = self.density;
         let (labels, cur) = self.choice_options(c);
         let w = (Self::choice_width_dp(c) * d).min(self.content_width() - 16.0 * d);
         // A greyed line has its note under it, so it is taller.
         let heights: Vec<f32> = (0..labels.len()).map(|i| (LIST_ROW + if self.choice_blocked(c, i).is_some() { LIST_NOTE } else { 0.0 }) * d).collect();
-        let h = heights.iter().sum::<f32>() + 12.0 * d;
+        let full = heights.iter().sum::<f32>() + 12.0 * d;
+        let (lo, hi) = self.choice_limits(false);
+        let h = full.min((hi - lo).max(0.0));
         let x = (row.x + row.w - w - 16.0 * d).max(self.content_left() + 8.0 * d);
         let mut y = row.y + row.h - 8.0 * d;
-        if y + h > self.height - self.bot_ins - 8.0 * d {
-            y = (row.y + 8.0 * d - h).max(self.top_ins + 8.0 * d);
+        if y + h > hi {
+            y = row.y + 8.0 * d - h;
         }
-        let mut top = y + 6.0 * d;
-        labels
-            .into_iter()
-            .enumerate()
-            .map(|(i, l)| {
-                let r = Rect::new(x, top, w, heights[i]);
-                top += heights[i];
-                (r, l, i == cur)
-            })
-            .collect()
+        let y = y.min(hi - h).max(lo);
+        let scroll = self.choice_scroll_at(full - h, &heights, cur, 6.0 * d, h);
+        Some(ChoiceBox { boxr: Rect::new(x, y, w, h), labels, cur, heights, scroll })
+    }
+
+    /// The highest and lowest the open list's box may stand: inside the screen's margins, and
+    /// when it was opened from the tracking sheet, below that sheet's title bar and above its
+    /// end. `glass` is the glass look's list (it keeps clear of the floating tab bar).
+    pub(crate) fn choice_limits(&self, glass: bool) -> (f32, f32) {
+        let d = self.density;
+        let mut lo = self.top_ins + 8.0 * d;
+        let mut hi = if glass && self.floating_bar() { self.bottom_bar_top() } else { self.height - self.bot_ins } - 8.0 * d;
+        if self.tracking.sheet.is_some() || self.tracking.search.is_some() {
+            if let Some((_, l)) = self.tracking_sheet_layout() {
+                lo = lo.max(l.list.y + 4.0 * d);
+                hi = hi.min(l.panel.y + l.panel.h - 4.0 * d);
+            }
+        }
+        (lo, hi.max(lo))
+    }
+
+    /// Which list is open, told apart so a new one starts at its own place.
+    fn choice_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        if let Some((c, row)) = self.choice_menu {
+            (c, row.y.to_bits(), self.width.to_bits(), self.height.to_bits()).hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// How far the lines are scrolled: what was dragged to for this list, else the set line
+    /// brought to the middle of the box. `max` is how far they may go.
+    pub(crate) fn choice_scroll_at(&self, max: f32, heights: &[f32], cur: usize, pad: f32, box_h: f32) -> f32 {
+        if max <= 0.0 {
+            return 0.0;
+        }
+        if self.choice_scroll.0 == self.choice_key() {
+            return self.choice_scroll.1.clamp(0.0, max);
+        }
+        let Some(h) = heights.get(cur) else { return 0.0 };
+        let above: f32 = heights[..cur].iter().sum::<f32>() + pad;
+        (above + h * 0.5 - box_h * 0.5).clamp(0.0, max)
+    }
+
+    /// How far the open list's lines may scroll inside its box.
+    pub fn choice_scroll_max(&self) -> f32 {
+        let Some((c, _)) = self.choice_menu else { return 0.0 };
+        let d = self.density;
+        let (labels, _) = self.choice_options(c);
+        let (lo, hi) = self.choice_limits(self.pop_glass());
+        let full = if self.pop_glass() {
+            (0..labels.len()).map(|i| (gp::MENU_ITEM_H_DP + if self.choice_blocked(c, i).is_some() { 30.0 } else { 0.0 }) * d).sum::<f32>() + 2.0 * gp::MENU_PAD_Y_DP * d
+        } else {
+            (0..labels.len()).map(|i| (LIST_ROW + if self.choice_blocked(c, i).is_some() { LIST_NOTE } else { 0.0 }) * d).sum::<f32>() + 12.0 * d
+        };
+        (full - (hi - lo)).max(0.0)
+    }
+
+    /// A drag or the wheel over the open list moves its lines. True when they moved.
+    pub fn choice_scroll_by(&mut self, dy: f32) -> bool {
+        let max = self.choice_scroll_max();
+        let Some((c, _)) = self.choice_menu else { return false };
+        if max <= 0.0 {
+            return false;
+        }
+        let at = if self.pop_glass() {
+            self.choice_glass().and_then(|v| v.lines.first().map(|l| v.rect.y + gp::MENU_PAD_Y_DP * self.density - l.rect.y))
+        } else {
+            self.choice_classic(c).map(|g| g.scroll)
+        }
+        .unwrap_or(0.0);
+        let to = (at + dy).clamp(0.0, max);
+        self.choice_scroll = (self.choice_key(), to);
+        (to - at).abs() > 0.001
     }
 
     /// How wide a list is: the usual 240 dp, wider where a line carries a date.
@@ -568,15 +662,14 @@ impl AppState {
         if self.pop_glass() {
             return self.choice_glass().map(|v| v.rect);
         }
-        let rows = self.choice_rows();
-        let (first, last) = (rows.first()?.0, rows.last()?.0);
-        let d = self.density;
-        Some(Rect::new(first.x, first.y - 6.0 * d, first.w, last.y + last.h - first.y + 12.0 * d))
+        self.choice_classic(self.choice_menu?.0).map(|g| g.boxr)
     }
 
     /// A tap while the list is open: a line sets that value; anywhere else just closes it.
     pub(crate) fn choice_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
-        let hit = self.choice_rows().into_iter().position(|(r, _, _)| r.contains(x, y));
+        // A line scrolled partly out of the box is not under the finger there.
+        let boxr = self.choice_rect();
+        let hit = self.choice_rows().into_iter().position(|(r, _, _)| r.contains(x, y) && boxr.is_some_and(|b| b.contains(x, y)));
         // An empty part of the box does nothing; outside it closes the list.
         if hit.is_none() && self.on_modal(x, y) {
             return;

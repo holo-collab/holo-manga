@@ -2,6 +2,7 @@
 //! signed in the switches and the waiting count appear below. This page and its row in
 //! Settings are the only trace of tracking while nothing is signed in.
 
+use super::glass_parts as gp;
 use super::*;
 use holo_track::{trackers, Job};
 
@@ -21,6 +22,14 @@ pub enum TrackingQuestion {
     SignOut { tracker: i32, dropped: usize },
     /// Remove the title's link to this tracker (the entry on the site stays).
     Remove { tracker: i32 },
+}
+
+/// What the tracking alert says: the question, at most one short line, the action's word.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrackAlert {
+    pub title: String,
+    pub text: String,
+    pub go: &'static str,
 }
 
 pub(crate) type TrackRows = Vec<(TrackRowAct, String, String, SetRowKind)>;
@@ -120,18 +129,42 @@ impl AppState {
         self.cmds.push(AppCmd::Tracking(Job::SignIn { tracker }));
     }
 
-    /// The sign-out question's words and answers, while it is open.
-    pub fn tracking_question(&self) -> Option<(String, [&'static str; 2])> {
-        match self.tracking.question.as_ref()? {
-            TrackingQuestion::SignOut { tracker, dropped } => {
-                let mut s = format!("Sign out of {}?", name_of(*tracker));
-                if *dropped > 0 {
-                    s.push_str(&format!(" {dropped} waiting update{} will be dropped.", if *dropped == 1 { "" } else { "s" }));
-                }
-                Some((s, ["Sign out", "Cancel"]))
-            }
-            TrackingQuestion::Remove { tracker } => Some((format!("Remove the {} link? The entry stays on {}.", name_of(*tracker), name_of(*tracker)), ["Remove", "Cancel"])),
+    /// The question as an alert: title, at most one short line, and the red action's word.
+    pub fn tracking_alert(&self) -> Option<TrackAlert> {
+        Some(match self.tracking.question.as_ref()? {
+            TrackingQuestion::SignOut { tracker, dropped } => TrackAlert {
+                title: format!("Sign out of {}?", name_of(*tracker)),
+                text: match *dropped {
+                    0 => String::new(),
+                    1 => "1 waiting update will be dropped.".into(),
+                    n => format!("{n} waiting updates will be dropped."),
+                },
+                go: "Sign out",
+            },
+            TrackingQuestion::Remove { tracker } => TrackAlert { title: format!("Remove the {} link?", name_of(*tracker)), text: format!("The entry stays on {}.", name_of(*tracker)), go: "Remove" },
+        })
+    }
+
+    /// Where the alert's box and its two buttons stand, Cancel then the action.
+    pub fn tracking_alert_rects(&self) -> Option<(Rect, [Rect; 2])> {
+        let a = self.tracking_alert()?;
+        let d = self.density;
+        let w = self.width.min(460.0 * d);
+        let room = (w - 2.0 * gp::DIALOG_SIDE_DP * d) / d - 2.0 * gp::DIALOG_PAD_DP;
+        let lines = if a.text.is_empty() { 0 } else { gp::alert_lines_max(&a.text, room, 2) };
+        let (b, [c, x]) = gp::dialog(w, self.height, lines, d);
+        let dx = (self.width - w) * 0.5;
+        let shift = |r: Rect| Rect::new(r.x + dx, r.y, r.w, r.h);
+        Some((shift(b), [shift(c), shift(x)]))
+    }
+
+    /// A tap while the alert is up: the action does it, Cancel or a touch outside closes it.
+    pub(crate) fn tracking_alert_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        let Some((b, [cancel, go])) = self.tracking_alert_rects() else { return };
+        if b.contains(x, y) && !cancel.contains(x, y) && !go.contains(x, y) {
+            return;
         }
+        self.tracking_answer(if go.contains(x, y) { 0 } else { 1 }, db);
     }
 
     /// An answer to the question: 0 signs out, anything else leaves it be.

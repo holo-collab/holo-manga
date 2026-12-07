@@ -1469,6 +1469,9 @@ pub struct AppState {
     pub download_jobs: Vec<DownloadJob>,
     /// A settings row's open list of values, and the row it hangs from.
     pub choice_menu: Option<(Choice, Rect)>,
+    /// How far the open list's lines are scrolled, and which list that was told for (a list
+    /// that does not fit its place scrolls; a new list starts with its set line in view).
+    pub(crate) choice_scroll: (u64, f32),
     /// Phone: what is lit up under the finger right now.
     pub pressed: Option<Rect>,
     /// Wheel travel not yet turned into a page, so small touchpad steps add up.
@@ -1866,6 +1869,7 @@ impl AppState {
             history_query: String::new(),
             download_jobs: Vec::new(),
             choice_menu: None,
+            choice_scroll: (0, 0.0),
             pressed: None,
             reader_wheel_acc: 0.0,
             cat_first: 0,
@@ -6860,6 +6864,14 @@ impl AppState {
                     self.touch.moved = true;
                     self.pressed = None;
                 }
+                // A list too long for its place follows the finger inside its box.
+                if self.touch.active && self.choice_menu.is_some() {
+                    let dy = y - self.touch.last_y;
+                    if self.touch.moved {
+                        self.choice_scroll_by(-dy);
+                    }
+                    self.touch.last_y = y;
+                }
                 // A long tracking sheet follows the finger.
                 if self.touch.active && self.choice_menu.is_none() && self.tracking_panel().is_some() {
                     let dy = y - self.touch.last_y;
@@ -7095,6 +7107,10 @@ impl AppState {
         }
         if self.torrentio_notice {
             self.torrentio_notice_tap(x, y, db);
+            return;
+        }
+        if self.tracking.question.is_some() {
+            self.tracking_alert_tap(x, y, db);
             return;
         }
         if self.addons.asking_delete.is_some() || self.addons.asking_source.is_some() {
@@ -9492,7 +9508,7 @@ mod ui_tracking;
 pub use ui_tracking::{TrackerAccount, TrackingState};
 #[path = "ui_tracking_settings.rs"]
 mod ui_tracking_settings;
-pub use ui_tracking_settings::TrackingQuestion;
+pub use ui_tracking_settings::{TrackAlert, TrackingQuestion};
 #[path = "ui_tracking_sheet.rs"]
 mod ui_tracking_sheet;
 pub use ui_tracking_sheet::{Edit, TrackingAct, TrackingLayout, TrackingPanel, TrackingRow, TrackingSearch, TrackingSheet};

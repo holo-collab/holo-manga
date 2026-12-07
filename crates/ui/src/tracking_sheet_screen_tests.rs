@@ -26,13 +26,14 @@ pub(crate) enum Scene {
     ScorePrompt,
     ScoreList,
     DateChoices,
+    DateChoicesAnime,
     RemoveAlert,
     SearchResults,
     SearchNone,
     SearchFailed,
 }
 
-pub(crate) const SCENES: [(Scene, &str); 14] = [
+pub(crate) const SCENES: [(Scene, &str); 15] = [
     (Scene::TitleOut, "title-signed-out"),
     (Scene::TitleIn, "title-signed-in"),
     (Scene::SheetManga, "sheet-manga"),
@@ -43,6 +44,7 @@ pub(crate) const SCENES: [(Scene, &str); 14] = [
     (Scene::ScorePrompt, "score-entry-100"),
     (Scene::ScoreList, "score-list"),
     (Scene::DateChoices, "date-choices"),
+    (Scene::DateChoicesAnime, "date-choices-anime"),
     (Scene::RemoveAlert, "remove-alert"),
     (Scene::SearchResults, "search-results"),
     (Scene::SearchNone, "search-none"),
@@ -134,13 +136,21 @@ pub(crate) fn tap_named(st: &mut AppState, db: &MangaDb, name: &str) {
 pub(crate) fn tap_line(st: &mut AppState, db: &MangaDb, word: &str) {
     let (labels, _) = st.choice_options(st.choice_menu.expect("a list is open").0);
     let i = labels.iter().position(|l| l == word).unwrap_or_else(|| panic!("{word}"));
+    // A long list scrolls: bring the line into its box first.
+    for _ in 0..30 {
+        let (b, r) = (st.choice_rect().unwrap(), st.choice_rows()[i].0);
+        if r.y >= b.y - 0.5 && r.y + r.h <= b.y + b.h + 0.5 {
+            break;
+        }
+        st.choice_scroll_by(if r.y < b.y { r.y - b.y } else { r.y + r.h - b.y - b.h });
+    }
     let r = st.choice_rows()[i].0;
     tap(st, db, r);
 }
 
 fn state(look: Look, dark: bool, size: (&str, f32, f32, f32, bool), scene: Scene) -> (MangaDb, AppState) {
-    let (db, mut st) = title_state(look, dark, size, scene == Scene::SheetAnime, scene != Scene::TitleOut);
-    if scene == Scene::DateChoices {
+    let (db, mut st) = title_state(look, dark, size, matches!(scene, Scene::SheetAnime | Scene::DateChoicesAnime), scene != Scene::TitleOut);
+    if matches!(scene, Scene::DateChoices | Scene::DateChoicesAnime) {
         let m = st.detail_manga.clone().unwrap();
         let ch = db.list_chapters(m.id).unwrap()[0].id;
         let _ = db.restore_history(ch, m.id, 1_741_737_600_000);
@@ -175,7 +185,7 @@ fn state(look: Look, dark: bool, size: (&str, f32, f32, f32, bool), scene: Scene
             open_sheet(&mut st, &db);
             tap_named(&mut st, &db, "Score");
         }
-        Scene::DateChoices => {
+        Scene::DateChoices | Scene::DateChoicesAnime => {
             open_sheet(&mut st, &db);
             tap_named(&mut st, &db, "Started");
         }
@@ -308,6 +318,43 @@ fn search_rows_with_covers_keep_the_list_rules() {
             assert_eq!(asks.len(), 6, "{look:?} {}", size.0);
             let _ = shot(&gl, &mut r, &mut pages, &mut st);
             assert!(!st.take_cmds().iter().any(|c| matches!(c, manga_core::ui::AppCmd::FetchCoverImage { .. })), "nothing is asked again");
+        }
+    }
+}
+
+/// A list opened from the sheet stands under the sheet's title bar and above the end of the
+/// screen, on every phone and on a computer, in both looks; and no line in it cuts a number or
+/// a date. The short phone is 360 dp by 640.
+#[test]
+fn lists_from_the_sheet_stay_under_its_title_bar_and_cut_no_number_or_date() {
+    use crate::palette::{palette, Role};
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    let sizes = [SIZES[0], SIZES[1], SIZES[2], ("short", 720.0, 1280.0, 2.0, false)];
+    for size in sizes {
+        for look in [Look::Modern, Look::Classic] {
+            for scene in [Scene::StatusList, Scene::ScoreList, Scene::DateChoices, Scene::DateChoicesAnime] {
+                let tag = format!("{scene:?} {} {look:?}", size.0);
+                let (_db, mut st) = state(look, true, size, scene);
+                let _ = shot(&gl, &mut r, &mut pages, &mut st);
+                let (b, l) = (st.choice_rect().expect("a list is open"), st.tracking_sheet_layout().unwrap().1);
+                let d = st.density;
+                assert!(b.y >= l.list.y - 0.5, "{tag}: the list runs up over the sheet's title bar ({} < {})", b.y, l.list.y);
+                assert!(b.y + b.h <= st.height - st.bot_ins + 0.5, "{tag}: the list runs past the end of the screen");
+                assert!(b.x >= 0.0 && b.x + b.w <= st.window_w().max(st.width), "{tag}: the list is inside the width");
+                let pal = palette(&st);
+                let (labels, _) = st.choice_options(st.choice_menu.unwrap().0);
+                let room = b.w - 60.0 * d;
+                for label in &labels {
+                    let w = r.measure(label, pal.px(Role::RowTitle, d), 4000.0 * d, pal.weight(Role::RowTitle));
+                    assert!(w <= room, "{tag}: \"{label}\" is cut ({w} wide in {room})");
+                }
+                if scene == Scene::ScoreList {
+                    assert!(st.choice_rect().unwrap().h <= l.panel.h, "{tag}: not taller than the sheet");
+                }
+            }
         }
     }
 }

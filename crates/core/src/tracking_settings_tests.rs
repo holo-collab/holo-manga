@@ -138,15 +138,17 @@ fn sign_out_asks_first_and_says_how_many_go() {
     }
     st.on_tracking_row(0, &db);
     assert!(tracking_cmds(&mut st).is_empty(), "nothing is sent before the answer");
-    assert_eq!(st.tracking_question().unwrap().0, "Sign out of AniList? 3 waiting updates will be dropped.");
-    st.tracking_answer(0, &db);
+    let a = st.tracking_alert().expect("the question is an alert");
+    assert_eq!((a.title.as_str(), a.text.as_str(), a.go), ("Sign out of AniList?", "3 waiting updates will be dropped.", "Sign out"));
+    let (_, [cancel, go]) = st.tracking_alert_rects().unwrap();
+    st.tracking_alert_tap(go.x + go.w * 0.5, go.y + go.h * 0.5, &db);
     assert!(matches!(tracking_cmds(&mut st).as_slice(), [AppCmd::Tracking(Job::SignOut { tracker: 2 })]));
-    assert!(st.tracking_question().is_none());
+    assert!(st.tracking_alert().is_none());
     // Cancel does nothing.
     st.on_tracking_row(0, &db);
-    st.tracking_answer(1, &db);
+    st.tracking_alert_tap(cancel.x + cancel.w * 0.5, cancel.y + cancel.h * 0.5, &db);
     assert!(tracking_cmds(&mut st).is_empty());
-    assert!(st.tracking_question().is_none());
+    assert!(st.tracking_alert().is_none());
 }
 
 #[test]
@@ -154,7 +156,8 @@ fn sign_out_with_nothing_waiting_is_a_plain_question() {
     let (db, mut st) = page();
     signed_in(&mut st, false);
     st.on_tracking_row(0, &db);
-    assert_eq!(st.tracking_question().unwrap().0, "Sign out of AniList?");
+    let a = st.tracking_alert().unwrap();
+    assert_eq!((a.title.as_str(), a.text.as_str()), ("Sign out of AniList?", ""), "no line when nothing waits");
 }
 
 #[test]

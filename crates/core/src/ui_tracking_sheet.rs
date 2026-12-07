@@ -9,8 +9,7 @@ use holo_track::store;
 use crate::model::TrackLink;
 use holo_track::score::{score_choice_of, score_choices, score_from_choice};
 use holo_track::store::{Field, Wish};
-use crate::model::TRACKER_COVERS_SOURCE_ID;
-use holo_track::{Event, Found, Job, ListEntry, Media, ScoreFormat};
+use holo_track::{Found, Job, ListEntry, Media, ScoreFormat};
 
 /// What a row of the panel does when it is tapped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,8 +18,6 @@ pub enum TrackingAct {
     Paste,
     /// Ends the attempt and closes the panel.
     Cancel,
-    /// One of a question's answers, by place.
-    Answer(usize),
     /// A row of the tracking sheet.
     Edit(Edit),
     /// Types a new search (the search line).
@@ -309,14 +306,6 @@ impl AppState {
     /// one that failed.
     pub fn tracking_panel(&self) -> Option<std::rc::Rc<TrackingPanel>> {
         let t = &self.tracking;
-        if let Some((sentence, answers)) = self.tracking_question() {
-            let id = match t.question.as_ref()? {
-                TrackingQuestion::SignOut { tracker, .. } | TrackingQuestion::Remove { tracker } => *tracker,
-            };
-            let mut rows = vec![TrackingRow::sentence(sentence)];
-            rows.extend(answers.iter().enumerate().map(|(i, a)| TrackingRow::button(a, TrackingAct::Answer(i))));
-            return Some(std::rc::Rc::new(TrackingPanel { kind: ModalKind::TrackQuestion, title: tracker_title(id), rows }));
-        }
         if let Some(s) = self.tracking_search_open() {
             return Some(std::rc::Rc::clone(&s.panel));
         }
@@ -380,11 +369,11 @@ impl AppState {
     /// Back, or a touch outside: the question is dropped, a sign-in is given up. False when
     /// nothing of tracking was open.
     pub(crate) fn tracking_panel_dismiss(&mut self) -> bool {
-        if self.tracking_panel().is_none() {
-            return false;
-        }
         if self.tracking.question.take().is_some() {
             return true;
+        }
+        if self.tracking_panel().is_none() {
+            return false;
         }
         if self.tracking_search_open().is_some() {
             self.tracking.search = None;
@@ -428,7 +417,6 @@ impl AppState {
                 hint: "http://127.0.0.1…".into(),
                 initial: String::new(),
             }),
-            Some(TrackingAct::Answer(a)) => self.tracking_answer(a, db),
             Some(TrackingAct::Edit(e)) => self.tracking_edit(e, i, db),
             Some(TrackingAct::NewSearch) => {
                 let (name, q) = self.tracking.search.as_ref().map(|s| (tracker_name(s.tracker), s.query.clone())).unwrap_or_default();
@@ -600,7 +588,7 @@ impl AppState {
                 let anime = media == Media::Anime;
                 let mut v = vec!["Today".to_string()];
                 if let Some(first) = self.tracking.picker_first_read.filter(|ms| *ms > 0) {
-                    v.push(format!("First {} here ({})", if anime { "watched" } else { "read" }, holo_track::date::shown(first, self.tz_offset_ms)));
+                    v.push(format!("First {} \u{b7} {}", if anime { "watched" } else { "read" }, holo_track::date::shown(first, self.tz_offset_ms)));
                 }
                 v.push("Type a date...".into());
                 v.push("Clear".into());

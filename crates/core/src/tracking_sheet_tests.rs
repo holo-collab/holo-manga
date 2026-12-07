@@ -143,16 +143,37 @@ fn every_tracking_kind_has_a_sample() {
 }
 
 #[test]
-fn the_question_answers_by_place() {
+fn the_question_is_the_shared_alert_with_a_cancel_and_the_action_side_by_side() {
+    for dev in [PHONE, DESK] {
+        let (db, mut st) = settings(dev);
+        st.tracking.accounts.push(TrackerAccount { tracker: ANILIST, name: "Holo Tester".into(), expired: false });
+        st.on_tracking_row(0, &db);
+        assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackQuestion);
+        assert!(st.tracking_panel().is_none(), "no list sheet with plain rows");
+        let a = st.tracking_alert().unwrap();
+        assert_eq!((a.title.as_str(), a.go), ("Sign out of AniList?", "Sign out"));
+        let (b, [cancel, go]) = st.tracking_alert_rects().unwrap();
+        assert!(cancel.x + cancel.w <= go.x && (cancel.y - go.y).abs() < 0.5, "side by side");
+        assert!(b.x >= 0.0 && b.x + b.w <= dev.width && b.y >= 0.0 && b.y + b.h <= dev.height);
+        assert_eq!(st.modal_shape().unwrap().1, b);
+        st.cmds.clear();
+        st.tracking_alert_tap(go.x + go.w * 0.5, go.y + go.h * 0.5, &db);
+        assert!(matches!(cmds(&mut st).as_slice(), [AppCmd::Tracking(Job::SignOut { tracker: 2 })]));
+        assert!(st.modal_shape().is_none());
+    }
+}
+
+#[test]
+fn a_touch_outside_the_alert_and_back_close_it_without_doing_it() {
     let (db, mut st) = settings(PHONE);
     st.tracking.accounts.push(TrackerAccount { tracker: ANILIST, name: "Holo Tester".into(), expired: false });
     st.on_tracking_row(0, &db);
-    assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackQuestion);
-    assert_eq!(names(&st), vec!["Sign out of AniList?", "Sign out", "Cancel"]);
     st.cmds.clear();
-    tap_row(&mut st, &db, 1);
-    assert!(matches!(cmds(&mut st).as_slice(), [AppCmd::Tracking(Job::SignOut { tracker: 2 })]));
-    assert!(st.modal_shape().is_none());
+    st.tracking_alert_tap(2.0, 2.0, &db);
+    assert!(st.modal_shape().is_none() && cmds(&mut st).is_empty());
+    st.on_tracking_row(0, &db);
+    assert!(st.tracking_panel_dismiss());
+    assert!(st.modal_shape().is_none() && cmds(&mut st).is_empty());
 }
 
 #[cfg(feature = "samples")]
@@ -404,9 +425,24 @@ mod edit {
     fn pick(st: &mut AppState, db: &MangaDb, label: &str) {
         let (labels, _) = st.choice_options(st.choice_menu.expect("a list is open").0);
         let i = labels.iter().position(|l| l == label).unwrap_or_else(|| panic!("{label} in {labels:?}"));
+        bring(st, i);
         let r = st.choice_rows()[i].0;
         st.on_touch(0, r.x + 5.0, r.y + r.h * 0.5, 300, db);
         st.on_touch(2, r.x + 5.0, r.y + r.h * 0.5, 330, db);
+    }
+
+    /// Scrolls the open list until line `i` stands inside its box.
+    fn bring(st: &mut AppState, i: usize) {
+        for _ in 0..30 {
+            let (b, r) = (st.choice_rect().unwrap(), st.choice_rows()[i].0);
+            if r.y >= b.y - 0.5 && r.y + r.h <= b.y + b.h + 0.5 {
+                return;
+            }
+            let dy = if r.y < b.y { r.y - b.y } else { r.y + r.h - b.y - b.h };
+            if !st.choice_scroll_by(dy) {
+                break;
+            }
+        }
     }
 
     fn wishes(db: &MangaDb) -> Vec<Wish> {
@@ -505,7 +541,7 @@ mod edit {
         db.restore_history(ch, m.id, from_ymd(2025, 3, 12, 0) + 3_600_000).unwrap();
         tap_text(&mut st, &db, "Started");
         let (labels, _) = st.choice_options(st.choice_menu.unwrap().0);
-        assert_eq!(labels, vec!["Today", "First read here (12 Mar 2025)", "Type a date...", "Clear"]);
+        assert_eq!(labels, vec!["Today", "First read \u{b7} 12 Mar 2025", "Type a date...", "Clear"]);
         pick(&mut st, &db, "Clear");
         let w = wishes(&db);
         assert_eq!((w[0].field, w[0].value), (Field::Start, 0.0));
@@ -513,6 +549,17 @@ mod edit {
         tap_text(&mut st, &db, "Finished");
         let (labels, _) = st.choice_options(st.choice_menu.unwrap().0);
         assert_eq!(labels.len(), 4);
+    }
+
+    #[test]
+    fn an_anime_says_first_watched_and_the_date_comes_last() {
+        let (db, mut st, m) = linked(1);
+        let ch = db.list_chapters(m.id).unwrap()[0].id;
+        db.restore_history(ch, m.id, from_ymd(2025, 3, 12, 0) + 3_600_000).unwrap();
+        tap_text(&mut st, &db, "Started");
+        let (labels, _) = st.choice_options(st.choice_menu.unwrap().0);
+        assert_eq!(labels[1], "First watched \u{b7} 12 Mar 2025");
+        assert!(labels.iter().all(|l| !l.contains('(')), "no brackets around the date: {labels:?}");
     }
 
     #[test]
@@ -577,18 +624,17 @@ mod edit {
         st.tracking_panel_tap(dots.x + dots.w * 0.5, dots.y + dots.h * 0.5, &db);
         pick(&mut st, &db, "Remove");
         assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackQuestion);
-        let n = names(&st);
-        assert_eq!(n, vec!["Remove the AniList link? The entry stays on AniList.", "Remove", "Cancel"]);
+        let a = st.tracking_alert().unwrap();
+        assert_eq!((a.title.as_str(), a.text.as_str(), a.go), ("Remove the AniList link?", "The entry stays on AniList.", "Remove"));
         // Cancel keeps the link.
-        let r = st.tracking_row_rect(2).unwrap();
-        st.tracking_panel_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, &db);
+        let (_, [cancel, go]) = st.tracking_alert_rects().unwrap();
+        st.tracking_alert_tap(cancel.x + cancel.w * 0.5, cancel.y + cancel.h * 0.5, &db);
         assert!(store::get_link(db.conn(), m.id, ANILIST).unwrap().is_some());
         assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackSheet);
         // Remove drops it, sends nothing.
         st.tracking_panel_tap(dots.x + dots.w * 0.5, dots.y + dots.h * 0.5, &db);
         pick(&mut st, &db, "Remove");
-        let r = st.tracking_row_rect(1).unwrap();
-        st.tracking_panel_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, &db);
+        st.tracking_alert_tap(go.x + go.w * 0.5, go.y + go.h * 0.5, &db);
         assert!(store::get_link(db.conn(), m.id, ANILIST).unwrap().is_none());
         assert!(wishes(&db).is_empty());
         assert_eq!(rows(&st)[1], ("Link".to_string(), "Not linked".to_string()));
@@ -641,5 +687,112 @@ mod edit {
         tap_text(&mut st, &db, "Started");
         let w = st.choice_rect().unwrap().w;
         assert!(w >= 300.0 * st.density - 1.0, "{w}");
+    }
+
+    /// A phone 360 dp wide and `h` dp high, in one look, with the sheet open on a linked title
+    /// whose site scores 0 to 10.
+    fn small_phone(look: Look, h: f32) -> (MangaDb, AppState) {
+        let (db, mut st, _) = linked(0);
+        db.set_setting("tracking_score_2", "Point10").unwrap();
+        st.settings.look = look;
+        st.width = 1080.0;
+        st.height = h * 3.0;
+        st.top_ins = 72.0;
+        st.bot_ins = 48.0;
+        st.tracking.sheet = None;
+        open(&mut st, &db);
+        (db, st)
+    }
+
+    /// Where the open list may stand: under the sheet's title bar and above the screen's end.
+    fn inside_the_sheet(st: &AppState, what: &str) {
+        let (b, l) = (st.choice_rect().unwrap(), st.tracking_sheet_layout().unwrap().1);
+        assert!(b.y >= l.list.y - 0.5, "{what}: the list starts at {} above the sheet's rows at {}", b.y, l.list.y);
+        assert!(b.y + b.h <= st.height - st.bot_ins + 0.5, "{what}: the list runs past the screen's end");
+        assert!(b.x >= 0.0 && b.x + b.w <= st.width, "{what}: the list is inside the width");
+        for (r, _, _) in st.choice_rows() {
+            assert!(r.y >= l.list.y - 0.5 - b.h * 4.0, "{what}: sanity");
+        }
+    }
+
+    #[test]
+    fn a_long_list_from_the_sheet_stays_below_its_title_bar_and_scrolls() {
+        for look in [Look::Modern, Look::Classic] {
+            for h in [640.0, 780.0] {
+                let (db, mut st) = small_phone(look, h);
+                tap_text(&mut st, &db, "Score");
+                let what = format!("{look:?} {h}");
+                inside_the_sheet(&st, &what);
+                assert!(st.choice_scroll_max() > 0.0 || h > 700.0, "{what}: eleven lines do not fit and scroll");
+                let (labels, _) = st.choice_options(st.choice_menu.unwrap().0);
+                assert_eq!(labels.len(), 11);
+                // Every line can be brought inside the box and picked by touch.
+                for i in 0..labels.len() {
+                    bring(&mut st, i);
+                    let (b, r) = (st.choice_rect().unwrap(), st.choice_rows()[i].0);
+                    assert!(r.y >= b.y - 0.5 && r.y + r.h <= b.y + b.h + 0.5, "{what}: line {i} reachable");
+                    inside_the_sheet(&st, &what);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_touch_on_a_scrolled_off_line_does_not_pick_it() {
+        let (db, mut st) = small_phone(Look::Classic, 640.0);
+        tap_text(&mut st, &db, "Score");
+        assert!(st.choice_scroll_max() > 0.0);
+        let first = st.choice_rows()[0].0;
+        st.choice_scroll_by(st.choice_scroll_max());
+        let b = st.choice_rect().unwrap();
+        let (hidden, _) = (st.choice_rows()[0].0, first);
+        assert!(hidden.y + hidden.h <= b.y + 0.5, "the first line is scrolled off the top");
+        st.on_touch(0, hidden.x + 5.0, hidden.y + hidden.h * 0.5, 300, &db);
+        st.on_touch(2, hidden.x + 5.0, hidden.y + hidden.h * 0.5, 330, &db);
+        assert!(wishes(&db).is_empty(), "nothing picked from outside the box");
+    }
+
+    #[test]
+    fn a_drag_inside_the_list_moves_the_list_and_not_the_sheet_behind_it() {
+        let (db, mut st) = small_phone(Look::Modern, 640.0);
+        tap_text(&mut st, &db, "Score");
+        let (before, sheet_before) = (st.choice_rows()[0].0.y, st.tracking_scroll());
+        let b = st.choice_rect().unwrap();
+        let x = b.x + b.w * 0.5;
+        st.on_touch(0, x, b.y + 100.0, 300, &db);
+        st.on_touch(1, x, b.y + 160.0, 316, &db);
+        st.on_touch(1, x, b.y + 260.0, 332, &db);
+        st.on_touch(2, x, b.y + 260.0, 348, &db);
+        assert!(st.choice_rows()[0].0.y > before, "a drag down brings the lines above into view");
+        assert_eq!(st.tracking_scroll(), sheet_before);
+        assert!(st.choice_menu.is_some(), "a drag is no tap: the list stays open");
+        assert!(wishes(&db).is_empty());
+    }
+
+    #[test]
+    fn the_status_and_date_lists_stay_inside_the_sheet_too() {
+        let (db, mut st, m) = linked(0);
+        let ch = db.list_chapters(m.id).unwrap()[0].id;
+        db.restore_history(ch, m.id, from_ymd(2025, 3, 12, 0) + 3_600_000).unwrap();
+        for look in [Look::Modern, Look::Classic] {
+            for row in ["Status", "Started", "Finished"] {
+                st.settings.look = look;
+                st.width = 1080.0;
+                st.height = 640.0 * 3.0;
+                st.top_ins = 72.0;
+                st.bot_ins = 48.0;
+                st.tracking.sheet = None;
+                st.choice_menu = None;
+                open(&mut st, &db);
+                tap_text(&mut st, &db, row);
+                inside_the_sheet(&st, &format!("{look:?} {row}"));
+                let (labels, _) = st.choice_options(st.choice_menu.unwrap().0);
+                for i in 0..labels.len() {
+                    bring(&mut st, i);
+                    let (b, r) = (st.choice_rect().unwrap(), st.choice_rows()[i].0);
+                    assert!(r.y >= b.y - 0.5 && r.y + r.h <= b.y + b.h + 0.5, "{look:?} {row}: line {i} reachable");
+                }
+            }
+        }
     }
 }
