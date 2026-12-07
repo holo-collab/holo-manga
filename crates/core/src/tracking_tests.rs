@@ -15,12 +15,12 @@ fn signed_in(st: &mut AppState) {
     st.tracking.accounts.push(TrackerAccount { tracker: ANILIST, name: "Holo Tester".into(), expired: false });
 }
 
-fn link(tracker: i32, last: f32, offset: i32) -> TrackLink {
+pub(super) fn link(tracker: i32, last: f32, offset: i32) -> TrackLink {
     TrackLink { tracker_id: tracker, remote_id: 1001, title: "Frieren".into(), last_chapter_read: last, episode_offset: offset, ..Default::default() }
 }
 
 /// A manga with chapters 1 to 10 (newest first) and an open reader on the chapter numbered `at`.
-fn reading(db: &MangaDb, private: bool, at: f32) -> (AppState, MangaItem) {
+pub(super) fn reading(db: &MangaDb, private: bool, at: f32) -> (AppState, MangaItem) {
     let mut st = AppState::new(3.0);
     st.width = 1080.0;
     st.height = 2400.0;
@@ -43,12 +43,12 @@ fn reading(db: &MangaDb, private: bool, at: f32) -> (AppState, MangaItem) {
     (st, m)
 }
 
-fn finish_chapter(st: &mut AppState, db: &MangaDb) {
+pub(super) fn finish_chapter(st: &mut AppState, db: &MangaDb) {
     st.reader.as_mut().unwrap().current_page = 2;
     st.save_reader_progress(5_000, db);
 }
 
-fn tracking_cmds(st: &mut AppState) -> Vec<AppCmd> {
+pub(super) fn tracking_cmds(st: &mut AppState) -> Vec<AppCmd> {
     st.take_cmds().into_iter().filter(|c| matches!(c, AppCmd::Tracking(_) | AppCmd::OpenInBrowser { .. } | AppCmd::ScheduleTrackingJob { .. })).collect()
 }
 

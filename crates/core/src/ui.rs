@@ -9789,6 +9789,9 @@ mod tracking_tests;
 #[path = "tracking_settings_tests.rs"]
 mod tracking_settings_tests;
 #[cfg(test)]
+#[path = "tracking_hidden_tests.rs"]
+mod tracking_hidden_tests;
+#[cfg(test)]
 #[path = "tracking_sheet_tests.rs"]
 mod tracking_sheet_tests;
 #[cfg(test)]

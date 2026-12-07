@@ -30,7 +30,7 @@ fn has_trace(s: &str) -> bool {
 }
 
 /// Every word on Browse (both sides), the global search sources and every settings page.
-fn every_label(st: &mut AppState) -> Vec<String> {
+pub(super) fn every_label(st: &mut AppState) -> Vec<String> {
     let mut out = Vec::new();
     for kind in [MediaKind::Manga, MediaKind::Anime] {
         st.settings.media_kind = kind;
