@@ -1766,7 +1766,9 @@ impl App {
                 Some(p) if p.source == source => p.refresh(&json, err),
                 _ => {
                     let name = st.sources.iter().find(|s| s.id == source).map(|s| s.name.clone()).unwrap_or_else(|| "Source".into());
-                    self.settings = Some(SettingsPanel::new(source, name, &json, err));
+                    let mut panel = SettingsPanel::new(source, name, &json, err);
+                    panel.place(&self.state);
+                    self.settings = Some(panel);
                 }
             },
             Msg::Hoster { token, json, err } => st.on_hoster_loaded(&token, &json, &err),
@@ -2566,6 +2568,9 @@ impl ApplicationHandler<Msg> for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.sync_pad_reader();
+        if let Some(p) = self.settings.as_mut() {
+            p.place(&self.state);
+        }
         self.sync_ime();
         let now = now_ms();
         self.state.clock_ms = now;

@@ -59,6 +59,9 @@ pub struct SettingsPanel {
     /// Where the room the panel is centred in starts (0 for the whole window; in big-screen mode
     /// the top bar's lower line).
     pub top: f32,
+    /// Big-screen mode is on: the whole-line cut of a tall panel applies (the normal interface
+    /// keeps its old shape).
+    pub big: bool,
 }
 
 fn strings(v: &Value) -> Vec<String> {
@@ -74,6 +77,7 @@ pub fn room_h(st: &AppState) -> f32 {
 impl SettingsPanel {
     /// Puts the panel in the room it has now (see `top`).
     pub fn place(&mut self, st: &AppState) {
+        self.big = st.big_on();
         self.top = if st.big_on() { let b = manga_core::ui::big_parts::top_bar_geom(st.window_w(), st.height).bar; b.y + b.h } else { 0.0 };
     }
 
@@ -94,7 +98,7 @@ impl SettingsPanel {
                 values: strings(&o["values"]),
             })
             .collect();
-        SettingsPanel { source, title, rows, choosing: None, scroll: 0.0, error, top: 0.0 }
+        SettingsPanel { source, title, rows, choosing: None, scroll: 0.0, error, top: 0.0, big: false }
     }
 
     /// Takes fresh entries after a change, keeping the place and an open choice list.
@@ -185,7 +189,10 @@ impl SettingsPanel {
         let pw = (640.0 * d).min(w - 32.0 * d);
         let room = (h - self.top).max(1.0);
         let cap = room - 64.0 * d;
-        let ph = if TOP_H * d + content + 16.0 * d <= cap {
+        let ph = if !self.big {
+            // The normal interface: as long as its lines, never taller than the window less 64.
+            (TOP_H * d + content + 16.0 * d).min(h - 64.0 * d)
+        } else if TOP_H * d + content + 16.0 * d <= cap {
             TOP_H * d + content + 16.0 * d
         } else {
             // Too long for the room: the list shows whole lines only, so the box is cut to the
@@ -207,7 +214,7 @@ impl SettingsPanel {
     pub fn scroll_by(&mut self, dy: f32, w: f32, h: f32, d: f32) {
         let f = self.frame(w, h, d);
         let content: f32 = (0..self.shown().len()).map(|i| self.line_h(i, d)).sum();
-        let room = f.h - TOP_H * d - 8.0 * d;
+        let room = f.h - TOP_H * d - if self.big { 8.0 } else { 16.0 } * d;
         self.scroll = (self.scroll + dy).clamp(0.0, (content - room).max(0.0));
     }
 
@@ -444,5 +451,41 @@ mod tests {
         p.click(2);
         assert!(!p.back());
         assert!(p.back());
+    }
+}
+
+#[cfg(test)]
+mod shape_tests {
+    use super::*;
+
+    fn long() -> SettingsPanel {
+        let rows: Vec<_> = (0..30).map(|i| json!({"kind": "switch", "key": format!("k{i}"), "title": format!("Setting {i}"), "summary": "", "enabled": true, "value": false})).collect();
+        SettingsPanel::new(7, "Sample site".into(), &json!(rows).to_string(), String::new())
+    }
+
+    /// The normal interface keeps the panel exactly as it was: as tall as its lines or the window
+    /// less 64, centred, and a scroll that runs to the end of the content less 16.
+    #[test]
+    fn the_normal_interface_keeps_its_old_panel_shape_and_scroll() {
+        let (w, h, d) = (1280.0, 700.0, 1.0);
+        let mut p = long();
+        assert!(!p.big, "the mode is off by default");
+        let f = p.frame(w, h, d);
+        assert_eq!(f.h, h - 64.0 * d, "as tall as the window less 64");
+        assert_eq!(f.y, 32.0 * d, "centred");
+        let content: f32 = (0..p.shown().len()).map(|i| p.line_h(i, d)).sum();
+        p.scroll_by(100000.0, w, h, d);
+        assert_eq!(p.scroll, content - (f.h - TOP_H * d - 16.0 * d), "scrolls to the old end");
+    }
+
+    #[test]
+    fn big_screen_mode_cuts_the_panel_to_whole_lines() {
+        let (w, h, d) = (1280.0, 700.0, 1.0);
+        let mut p = long();
+        p.big = true;
+        let f = p.frame(w, h, d);
+        assert!(f.h < h - 64.0 * d, "cut to the lines that fit");
+        p.big = false;
+        assert_eq!(p.frame(w, h, d).h, h - 64.0 * d);
     }
 }

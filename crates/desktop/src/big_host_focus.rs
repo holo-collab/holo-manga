@@ -260,6 +260,7 @@ mod tests {
     fn a_long_panel_scrolls_to_show_the_lit_row() {
         let rows: Vec<_> = (0..30).map(|i| json!({"kind": "switch", "key": format!("k{i}"), "title": format!("Setting {i}"), "summary": "", "enabled": true, "value": false})).collect();
         let mut p = SettingsPanel::new(7, "Sample site".into(), &json!(rows).to_string(), String::new());
+        p.big = true;
         let (w, h, d) = (1280.0, 800.0, 1.0);
         let f = p.frame(w, h, d);
         let last = p.target_lines().len() - 1;
@@ -271,7 +272,9 @@ mod tests {
     }
 
     fn many_rows() -> SettingsPanel {
-        long_panel()
+        let mut p = long_panel();
+        p.big = true;
+        p
     }
 
     /// Whole lines from the top (what the panel can show at rest) fill its list exactly: no half
