@@ -592,3 +592,14 @@ fn the_first_run_reader_hint_says_what_to_press_and_a_puts_it_away() {
     st.big.on = false;
     assert_eq!(st.reader_start_phrase(), "Click anywhere to start");
 }
+
+#[test]
+fn a_controller_button_redraws_the_reader_guide_that_names_the_key() {
+    let (db, mut st) = reader(1280.0, 800.0);
+    st.reader.as_mut().unwrap().hint = true;
+    st.big.last_input = BigInput::Key;
+    assert!(st.big_input(PadEvent::Down(PadButton::View), NOW, &db), "the words change, so the screen is drawn again");
+    assert_eq!(st.reader_start_phrase(), "Press A to start");
+    st.big_input(PadEvent::Up(PadButton::View), NOW, &db);
+    assert!(!st.big_input(PadEvent::Down(PadButton::View), NOW + 100, &db), "and not again for the next press");
+}
