@@ -7632,7 +7632,9 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     // "Step N of 5" over the dots: the active dot is the long one. On Welcome and the last
     // page they sit under the words and scroll with them.
     if let Some(step) = page.step() {
-        let (counter, dots) = if band { (l.counter, l.dots) } else { (up(l.counter), up(l.dots)) };
+        // Big-screen mode keeps the step line in the band on every page that has one.
+        let head = band || st.big_on();
+        let (counter, dots) = if head { (l.counter, l.dots) } else { (up(l.counter), up(l.dots)) };
         let label = format!("Step {step} of {}", manga_core::ui::SETUP_STEPS);
         setup_centered(gl, r, batch, &label, counter, pal.px(Role::RowDesc, d), sub_c, pal.weight(Role::RowDesc));
         let mut dx = dots.x;
@@ -7645,7 +7647,9 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     }
     if let Some(sk) = l.skip {
         let tw = r.measure("Skip", pal.px(Role::Button, d), sk.w, pal.weight(Role::Button));
-        setup_line(gl, r, batch, "Skip", sk.x + sk.w - 4.0 * d - tw, sk.y, sk.h, pal.px(Role::Button, d), sk.w, sub_c, pal.weight(Role::Button));
+        // The lit frame sits inside the box, so in big-screen mode the word is centred in it.
+        let x = if st.big_on() { sk.x + (sk.w - tw) * 0.5 } else { sk.x + sk.w - 4.0 * d - tw };
+        setup_line(gl, r, batch, "Skip", x, sk.y, sk.h, pal.px(Role::Button, d), sk.w, sub_c, pal.weight(Role::Button));
     }
     crate::parts::draw_button(gl, r, batch, pal, d, l.primary, &st.setup_primary_label(page), ButtonKind::Primary, false);
     if let (Some(b), Some(label)) = (l.secondary, st.setup_secondary_label(page)) {

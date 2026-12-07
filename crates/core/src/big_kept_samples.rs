@@ -301,5 +301,11 @@ impl AppState {
         }
         self.scroll_y = 0.0;
         self.max_scroll = (content_bottom + 16.0 * self.density - bottom).max(0.0);
+        // The first-start guide's drawing sets its own room: what is under its band and above
+        // its buttons.
+        if matches!(self.screen, Screen::Setup(_)) {
+            let l = self.setup_layout();
+            self.max_scroll = (l.content_bottom - l.view_bottom).max(0.0);
+        }
     }
 }

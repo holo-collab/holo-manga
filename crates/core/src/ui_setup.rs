@@ -490,6 +490,10 @@ const SETUP_SIDE_DP: f32 = 24.0;
 /// One row of the last page's card, and the gap between the two buttons.
 const DONE_ROW_DP: f32 = 60.0;
 const FOOT_GAP_DP: f32 = 12.0;
+/// Skip's box in big-screen mode, in dp: wide and tall enough that the lit frame leaves the
+/// same gap round the word as a button has.
+const SKIP_BIG_W_DP: f32 = 96.0;
+const SKIP_BIG_H_DP: f32 = 42.0;
 /// A look card on Welcome.
 pub const LOOK_CARD_DP: f32 = 92.0;
 
@@ -841,10 +845,25 @@ impl AppState {
         let (dots_w, centre) = (66.0 * d, x + w * 0.5);
         let top = self.top_ins;
         l.view_top = top;
-        if band {
+        // Big-screen mode keeps the step line and the dots in the band on Welcome and the last
+        // page too: under the words they would scroll away or sit behind the buttons.
+        let head = band || (self.big_on() && page.step().is_some());
+        if head {
             let ty = top + 12.0 * d;
             l.counter = Rect::new(x, ty + 9.0 * d, w, 16.0 * d);
-            l.skip = Some(Rect::new(x + w - 64.0 * d, ty, 64.0 * d, 34.0 * d));
+            if self.big_on() {
+                // Only as wide as the words need, so Skip's box never overlaps it.
+                l.counter = Rect::new(centre - 80.0 * d, ty + 9.0 * d, 160.0 * d, 16.0 * d);
+            }
+            if band {
+                // Skip is lit with a frame inside its box, so in big-screen mode the box is wider
+                // and taller than the word, which sits in the middle with room all round.
+                l.skip = Some(if self.big_on() {
+                    Rect::new(x + w - SKIP_BIG_W_DP * d, ty - 2.0 * d, SKIP_BIG_W_DP * d, SKIP_BIG_H_DP * d)
+                } else {
+                    Rect::new(x + w - 64.0 * d, ty, 64.0 * d, 34.0 * d)
+                });
+            }
             l.dots = Rect::new(centre - dots_w * 0.5, ty + 36.0 * d, dots_w, 6.0 * d);
             l.view_top = l.dots.y + l.dots.h + 16.0 * d;
         }
@@ -855,7 +874,7 @@ impl AppState {
         let body_h = lines(1) * LINE_BODY * d;
         match page {
             SetupPage::Welcome => {
-                y += g(100.0) * d;
+                y += g(if head { 24.0 } else { 100.0 }) * d;
                 l.logo = Rect::new(centre - 44.0 * d, y, 88.0 * d, 88.0 * d);
                 y += l.logo.h + g(28.0) * d;
                 l.title = Rect::new(x, y, w, title_h);
@@ -865,13 +884,16 @@ impl AppState {
                 // Two small look cards side by side; tapping one switches the look at once.
                 let cw = (w - 12.0 * d) * 0.5;
                 l.looks = [Rect::new(x, y, cw, LOOK_CARD_DP * d), Rect::new(x + cw + 12.0 * d, y, cw, LOOK_CARD_DP * d)];
-                y += LOOK_CARD_DP * d + g(20.0) * d;
-                l.counter = Rect::new(x, y, w, 16.0 * d);
-                l.dots = Rect::new(centre - dots_w * 0.5, y + 22.0 * d, dots_w, 6.0 * d);
-                y = l.dots.y + l.dots.h;
+                y += LOOK_CARD_DP * d;
+                if !head {
+                    y += g(20.0) * d;
+                    l.counter = Rect::new(x, y, w, 16.0 * d);
+                    l.dots = Rect::new(centre - dots_w * 0.5, y + 22.0 * d, dots_w, 6.0 * d);
+                    y = l.dots.y + l.dots.h;
+                }
             }
             SetupPage::Done => {
-                y += g(40.0) * d;
+                y += g(if head { 16.0 } else { 40.0 }) * d;
                 l.title = Rect::new(x, y, w, title_h);
                 y += title_h + 8.0 * d;
                 l.body = Rect::new(x, y, w, body_h);
@@ -886,10 +908,12 @@ impl AppState {
                     l.done_note = Rect::new(x + 16.0 * d, y, w - 32.0 * d, lines(2) * 16.0 * d);
                     y += l.done_note.h;
                 }
-                y += g(24.0) * d;
-                l.counter = Rect::new(x, y, w, 16.0 * d);
-                l.dots = Rect::new(centre - dots_w * 0.5, y + 22.0 * d, dots_w, 6.0 * d);
-                y = l.dots.y + l.dots.h;
+                if !head {
+                    y += g(24.0) * d;
+                    l.counter = Rect::new(x, y, w, 16.0 * d);
+                    l.dots = Rect::new(centre - dots_w * 0.5, y + 22.0 * d, dots_w, 6.0 * d);
+                    y = l.dots.y + l.dots.h;
+                }
             }
             SetupPage::Restored => {
                 y += g(40.0) * d;

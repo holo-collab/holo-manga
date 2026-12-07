@@ -93,6 +93,11 @@ impl Track {
 impl AppState {
     /// The page's visible band: from under the header to above the hints strip.
     pub(crate) fn kept_band(&self) -> (f32, f32) {
+        // The first-start guide scrolls its content between its band and its buttons.
+        if matches!(self.screen, Screen::Setup(_)) {
+            let l = self.setup_layout();
+            return (l.view_top, l.view_bottom);
+        }
         (self.header_bottom(), self.height - self.bot_ins)
     }
 
@@ -283,7 +288,11 @@ impl AppState {
     /// A control that does not scroll with the page: one that starts above the band (the
     /// header and the History side column) and the bars along the bottom.
     pub(crate) fn kept_is_pinned(&self, r: Rect) -> bool {
-        let (top, _) = self.kept_band();
+        let (top, bottom) = self.kept_band();
+        // The guide's Skip is above its content and its buttons are under it: neither scrolls.
+        if matches!(self.screen, Screen::Setup(_)) && r.y + r.h > bottom + 0.5 {
+            return true;
+        }
         r.y < top - 0.5 || (self.modal_shape().is_none() && self.kept_extra_spots().1.iter().any(|b| [*b, self.kept_inset(*b)].iter().any(|b| b.x == r.x && b.y == r.y && b.w == r.w && b.h == r.h)))
     }
 
@@ -367,7 +376,7 @@ impl AppState {
     pub(crate) fn kept_tap_point(&self, rect: Rect) -> (f32, f32) {
         let (cx, cy) = centre(rect);
         // A point is the control's own when a click there reaches no other hover spot.
-        let own = |x: f32, y: f32| self.hover_spot_at(x, y).is_none_or(|s| s.rect == rect || self.kept_inset(Rect::new(s.rect.x + self.frame_shift(), s.rect.y, s.rect.w, s.rect.h)) == rect);
+        let own = |x: f32, y: f32| self.hover_spot_at(x, y).is_none_or(|s| s.rect == rect || self.kept_inset(s.rect) == rect);
         if own(cx, cy) {
             return (cx, cy);
         }
@@ -600,7 +609,12 @@ impl AppState {
         }
         // Nothing came into view that way: stay on the control, showing it whole.
         let fresh = self.kept_spot_targets();
-        let on = same.or_else(|| track.find(&fresh, self.kept_scroll_pos(), band));
+        // The control we were on may have scrolled out of the band altogether (a page whose
+        // buttons are fixed under its content): the highlight goes to the nearest control
+        // that shows rather than stay on one nobody can see.
+        let on = same
+            .or_else(|| track.find(&fresh, self.kept_scroll_pos(), band))
+            .or_else(|| Self::kept_same_control(cur.rect, self.kept_scroll_pos() - start, &fresh));
         if let Some(t) = on {
             self.kept_focus_on(t);
             self.kept_settle(t, now_ms, db);

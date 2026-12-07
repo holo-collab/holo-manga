@@ -88,7 +88,7 @@ fn walk_with(st: &mut AppState, db: &MangaDb, label: &str, inside: Option<Rect>,
     unique(&targets, label);
     if inside.is_none() {
         // Nothing sits under the hints strip (the normal interface's tab bar is not here).
-        let (_, bottom) = st.kept_band();
+        let bottom = st.height - st.bot_ins;
         for t in &targets {
             assert!(t.rect.y + t.rect.h <= bottom + 0.5, "{label}: a target under the hints strip {:?}", t.rect);
         }
@@ -99,7 +99,7 @@ fn walk_with(st: &mut AppState, db: &MangaDb, label: &str, inside: Option<Rect>,
             assert!(shape.contains(cx, cy), "{label}: a target outside the open panel {:?} vs {shape:?}", t.rect);
         }
     }
-    let before_b = (st.screen.clone(), st.back_stack.len(), st.modal_shape().map(|m| m.0), st.big.menu.is_some(), st.search_active);
+    let before_b = (st.screen.clone(), st.back_stack.len(), st.modal_shape().map(|m| m.0), st.big.menu.is_some(), st.search_active, format!("{:?}", st.browse_subtab));
     if targets.is_empty() {
         assert!(may_be_empty, "{label}: a page with nothing to press");
         assert!(st.big_focus_target().is_none(), "{label}: highlight with nothing to sit on");
@@ -167,9 +167,9 @@ fn walk_with(st: &mut AppState, db: &MangaDb, label: &str, inside: Option<Rect>,
     b_leads_somewhere(st, db, label, before_b);
 }
 
-fn b_leads_somewhere(st: &mut AppState, db: &MangaDb, label: &str, before: (Screen, usize, Option<ModalKind>, bool, bool)) {
+fn b_leads_somewhere(st: &mut AppState, db: &MangaDb, label: &str, before: (Screen, usize, Option<ModalKind>, bool, bool, String)) {
     assert!(st.big_press(PadButton::B, NOW, db), "{label}: B was not used");
-    let after = (st.screen.clone(), st.back_stack.len(), st.modal_shape().map(|m| m.0), st.big.menu.is_some(), st.search_active);
+    let after = (st.screen.clone(), st.back_stack.len(), st.modal_shape().map(|m| m.0), st.big.menu.is_some(), st.search_active, format!("{:?}", st.browse_subtab));
     assert_ne!(before, after, "{label}: B led nowhere");
 }
 
@@ -344,9 +344,10 @@ fn a_tap_point_is_on_its_own_control() {
                 let hit = st.hover_spot_at(x, y).map(|s| s.rect);
                 // A control the page's hover list knows is hit exactly; one it leaves out is
                 // hit where no other hover spot is.
-                let known = st.hover_spots_at_probe(None).iter().any(|s| Rect::new(s.rect.x + st.frame_shift(), s.rect.y, s.rect.w, s.rect.h) == t.rect);
-                if known {
-                    assert_eq!(hit, Some(t.rect), "{p:?} {w}x{h}: a tap at ({x},{y}) lands on {hit:?}, not {:?}", t.rect);
+                // (The lit box may be the spot kept off the window's edge by the page margin.)
+                let known = st.hover_spots_at_probe(None).iter().map(|s| Rect::new(s.rect.x + st.frame_shift(), s.rect.y, s.rect.w, s.rect.h)).find(|r| st.kept_inset(*r) == t.rect);
+                if let Some(spot) = known {
+                    assert_eq!(hit, Some(spot), "{p:?} {w}x{h}: a tap at ({x},{y}) lands on {hit:?}, not {:?}", t.rect);
                 } else {
                     assert!(hit.is_none(), "{p:?} {w}x{h}: a tap at ({x},{y}) lands on {hit:?}, not {:?}", t.rect);
                 }
@@ -658,4 +659,105 @@ fn the_paste_field_asks_for_a_button_press_in_big_mode_and_a_click_otherwise() {
     assert_eq!(st.paste_field_words(false), "Click here and paste the address of a list");
     st.desktop = false;
     assert_eq!(st.paste_field_words(true), "Tap here and paste the address of a Mihon or Aniyomi extension list");
+}
+
+/// The five window shapes the walk-through is held at.
+const ALL_SIZES: [(f32, f32); 5] = [(1280.0, 800.0), (1920.0, 1080.0), (1920.0, 1200.0), (2560.0, 1080.0), (3840.0, 2160.0)];
+const SETUP_PAGES: [SetupPage; 6] = [SetupPage::Welcome, SetupPage::Storage, SetupPage::Lists, SetupPage::Languages, SetupPage::Done, SetupPage::Restored];
+
+fn touches(a: Rect, b: Rect) -> bool {
+    a.w > 0.0 && a.h > 0.0 && b.w > 0.0 && b.h > 0.0 && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+#[test]
+fn the_setup_step_line_and_skip_are_always_in_view_and_clear_of_each_other() {
+    for (w, h) in ALL_SIZES {
+        for p in SETUP_PAGES {
+            let label = format!("setup {p:?} {w}x{h}");
+            let (_db, st) = kept_sample(KeptPage::Setup(p), kept_setup(w, h));
+            let l = st.setup_layout();
+            let mut fixed: Vec<(&str, Rect)> = vec![("primary", l.primary)];
+            fixed.extend(l.secondary.map(|r| ("secondary", r)));
+            fixed.extend(l.tertiary.map(|r| ("tertiary", r)));
+            if p.step().is_some() {
+                // The step line and the dots are in the band above the page's content, never
+                // among the content that scrolls under the buttons.
+                for (name, r) in [("counter", l.counter), ("dots", l.dots)] {
+                    assert!(r.y >= 0.0 && r.y + r.h <= l.view_top + 0.5, "{label}: the {name} {r:?} is not above the content (view starts {})", l.view_top);
+                    for (fname, f) in &fixed {
+                        assert!(!touches(r, *f), "{label}: the {name} is under the {fname} button");
+                    }
+                }
+                assert!(!touches(l.counter, l.dots), "{label}: counter and dots overlap");
+            }
+            if let Some(skip) = l.skip {
+                assert!(p.step().is_some(), "{label}: Skip on a page that has no step");
+                assert!(!touches(skip, l.counter) && !touches(skip, l.dots), "{label}: Skip overlaps the step line");
+                assert!(skip.x >= 0.0 && skip.x + skip.w <= st.window_w() - 0.5 && skip.y >= 0.0 && skip.y + skip.h <= l.view_top + 0.5, "{label}: Skip {skip:?} is not whole in the band");
+            }
+            // The content shows between the band and the buttons.
+            assert!(l.view_bottom <= l.primary.y, "{label}: the content runs under the buttons");
+            for r in [l.title, l.body] {
+                assert!(r.y >= l.view_top - 0.5, "{label}: words start above the content's top");
+            }
+        }
+    }
+}
+
+/// The setup page's content rects, whole (page positions moved by the scroll), for matching a
+/// lit control that the page cut to its room.
+fn setup_content_rects(st: &AppState) -> Vec<Rect> {
+    let l = st.setup_layout();
+    let dy = -st.scroll_y;
+    let mut all: Vec<Rect> = vec![l.folder_row, l.toggle, l.keep_less, l.keep_more, l.search];
+    all.extend(l.looks);
+    all.extend(l.chips);
+    all.extend(l.fields);
+    all.extend(l.lang_rows.iter().copied());
+    all.into_iter().filter(|r| r.w > 0.0 && r.h > 0.0).map(|r| Rect::new(r.x, r.y + dy, r.w, r.h)).collect()
+}
+
+#[test]
+fn on_the_setup_pages_the_lit_control_is_always_whole_and_clear_of_the_buttons() {
+    for (w, h) in ALL_SIZES {
+        for p in SETUP_PAGES {
+            let label = format!("setup {p:?} {w}x{h}");
+            let (db, mut st) = kept_sample(KeptPage::Setup(p), kept_setup(w, h));
+            st.big_focus_target();
+            let mut seen = HashSet::new();
+            for step in 0..60 {
+                let l = st.setup_layout();
+                if let Some(f) = st.big_focus_rect() {
+                    // A control of the page's content: the lit box must show whole between the
+                    // band and the buttons (not cut by either, not under them).
+                    let whole = setup_content_rects(&st).into_iter().find(|r| (r.x - f.x).abs() < 1.0 && (r.w - f.w).abs() < 1.0 && r.y <= f.y + 1.0 && r.y + r.h >= f.y + f.h - 1.0);
+                    if let Some(r) = whole {
+                        assert!(r.y >= l.view_top - 0.5 && r.y + r.h <= l.view_bottom + 0.5, "{label} step {step}: the lit control {r:?} is cut (content shows {}..{}, scroll {})", l.view_top, l.view_bottom, st.scroll_y);
+                    }
+                    assert!(f.y >= -0.5 && f.y + f.h <= h + 0.5, "{label}: lit box off the window {f:?}");
+                    seen.insert(st.big.focus);
+                }
+                st.big_press(PadButton::Pad(Dir::Down), NOW, &db);
+            }
+            assert!(!seen.is_empty(), "{label}: nothing was lit");
+        }
+    }
+}
+
+/// The pages this round touched keep the whole set of highlight rules at every window shape
+/// the walk-through is held at (the older walk above keeps to two).
+#[test]
+fn the_setup_pages_and_the_extensions_pages_keep_the_highlight_rules_at_every_size() {
+    for (w, h) in ALL_SIZES {
+        for p in SETUP_PAGES {
+            let (db, mut st) = kept_sample(KeptPage::Setup(p), kept_setup(w, h));
+            walk(&mut st, &db, &format!("setup {p:?} {w}x{h}"), None);
+        }
+        let (db, mut st) = extensions_tab_sample(kept_setup(w, h));
+        walk(&mut st, &db, &format!("extensions {w}x{h}"), None);
+        for q in ["", "mangadex"] {
+            let (db, mut st) = extensions_with_search_open(w, h, q);
+            walk(&mut st, &db, &format!("extensions search {q:?} {w}x{h}"), None);
+        }
+    }
 }
