@@ -103,8 +103,11 @@ pub struct AppearanceGeom {
     pub library_card_y: f32,
     pub size_label_y: f32,
     pub size_card_y: f32,
+    /// The Big-screen mode card under Size (a computer only; 0 on a phone).
+    pub big_label_y: f32,
+    pub big_card_y: f32,
     /// The rows of the two cards, tops and heights, in the order of the page's list rows.
-    pub rows: [(f32, f32); 4],
+    pub rows: [(f32, f32); 5],
     pub n_rows: usize,
     pub total_h: f32,
 }
@@ -112,10 +115,44 @@ pub struct AppearanceGeom {
 /// The label of the Categories page's header button.
 pub const CATEGORIES_ADD_WORD: &str = "Add";
 
+/// The name and grey line of Appearance's last row on a computer: the switch for big-screen mode.
+pub const BIG_ROW_NAME: &str = "Big-screen mode";
+pub const BIG_ROW_NOTE: &str = "For controllers and handhelds. F10 leaves it";
+
+/// The rows Appearance can have, whichever of them this device and mode shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppearanceRow {
+    Display,
+    Columns,
+    Badges,
+    Size,
+    BigScreen,
+}
+
 impl AppState {
-    /// Height of the two look cards at the top of Classic's Appearance.
+    /// Height of the two look cards at the top of Classic's Appearance. In big-screen mode the
+    /// look is fixed, so the cards are not there.
     pub fn look_cards_h(&self) -> f32 {
+        if self.big_on() {
+            return 0.0;
+        }
         176.0 * self.density
+    }
+
+    /// The rows Appearance shows on this device, in order: a computer has no grid columns and
+    /// has the Big-screen mode switch last; big-screen mode itself hides the size.
+    pub fn appearance_rows(&self) -> Vec<AppearanceRow> {
+        use AppearanceRow::*;
+        let mut rows = vec![Display, Columns, Badges, Size, BigScreen];
+        if self.desktop {
+            rows.retain(|r| *r != Columns);
+        } else {
+            rows.retain(|r| *r != BigScreen);
+        }
+        if self.big_on() {
+            rows.retain(|r| *r != Size);
+        }
+        rows
     }
 
     const THEME_ROW_H: f32 = 100.0;
@@ -161,6 +198,10 @@ impl AppState {
 
     /// Where Appearance's Library label sits (dp from the top of the page).
     fn appearance_library_label_y(&self) -> f32 {
+        if self.big_on() {
+            // The look is fixed in big-screen mode: no cards, the page starts with Library.
+            return LOOK_LABEL_Y;
+        }
         if !self.look_rows_shown() {
             // Straight under the look cards.
             return LOOK_CARDS_Y + glass_parts::LOOK_CARD_H_DP + glass_parts::LABEL_TOP_DP;
@@ -200,22 +241,30 @@ impl AppState {
         let d = self.density;
         let library_label = self.appearance_library_label_y();
         let library_card = library_label + glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP;
-        // Display and Columns have a second line (the value); Unread badges has none.
-        let mut heights: Vec<f32> = vec![glass_parts::row_min_dp(1)];
-        if !self.desktop {
-            heights.push(glass_parts::row_min_dp(1));
-        }
-        heights.push(glass_parts::row_min_dp(0));
-        let mut rows = [(0.0, 0.0); 4];
-        let mut y = library_card;
-        for (i, h) in heights.iter().enumerate() {
+        // Display and Columns have a second line (the value); Unread badges has none. Size and
+        // Big-screen mode each have a label and a card of their own.
+        let (mut rows, mut y) = ([(0.0, 0.0); 5], library_card);
+        let (mut size_label, mut size_card, mut big_label, mut big_card) = (0.0, 0.0, 0.0, 0.0);
+        let list = self.appearance_rows();
+        for (i, row) in list.iter().enumerate() {
+            let (h, own_card) = match row {
+                AppearanceRow::Display | AppearanceRow::Columns => (glass_parts::row_min_dp(1), false),
+                AppearanceRow::Badges => (glass_parts::row_min_dp(0), false),
+                AppearanceRow::Size | AppearanceRow::BigScreen => (glass_parts::row_min_dp(1), true),
+            };
+            if own_card {
+                let label = y + glass_parts::LABEL_TOP_DP;
+                let card = label + glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP;
+                if *row == AppearanceRow::Size {
+                    (size_label, size_card) = (label, card);
+                } else {
+                    (big_label, big_card) = (label, card);
+                }
+                y = card;
+            }
             rows[i] = (y * d, h * d);
             y += h;
         }
-        let size_label = y + glass_parts::LABEL_TOP_DP;
-        let size_card = size_label + glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP;
-        let n = heights.len();
-        rows[n] = (size_card * d, glass_parts::row_min_dp(1) * d);
         AppearanceGeom {
             look_label_y: LOOK_LABEL_Y * d,
             theme_label_y: THEME_LABEL_Y * d,
@@ -223,21 +272,22 @@ impl AppState {
             library_card_y: library_card * d,
             size_label_y: size_label * d,
             size_card_y: size_card * d,
+            big_label_y: big_label * d,
+            big_card_y: big_card * d,
             rows,
-            n_rows: n + 1,
-            total_h: (size_card + glass_parts::row_min_dp(1)) * d,
+            n_rows: list.len(),
+            total_h: y * d,
         }
     }
 
     /// The name and the value line of the glass Appearance page's list row `idx` (the value
     /// line is empty for a row with none).
     pub fn appearance_row_words(&self, idx: usize) -> (&'static str, String) {
-        // Logical rows: display, columns, badges, size; a computer skips columns.
-        let logical = if self.desktop && idx >= 1 { idx + 1 } else { idx };
-        match logical {
-            0 => ("Display", self.settings.library_display.label().to_string()),
-            1 => ("Columns", self.settings.library_columns.to_string()),
-            2 => (if self.settings.media_kind == MediaKind::Anime { "Unwatched badges" } else { "Unread badges" }, String::new()),
+        match self.appearance_rows().get(idx) {
+            Some(AppearanceRow::Display) => ("Display", self.settings.library_display.label().to_string()),
+            Some(AppearanceRow::Columns) => ("Columns", self.settings.library_columns.to_string()),
+            Some(AppearanceRow::Badges) => (if self.settings.media_kind == MediaKind::Anime { "Unwatched badges" } else { "Unread badges" }, String::new()),
+            Some(AppearanceRow::BigScreen) => (BIG_ROW_NAME, BIG_ROW_NOTE.to_string()),
             _ => ("Interface size", ui_scale_label(self.settings.ui_scale).to_string()),
         }
     }
@@ -258,6 +308,9 @@ impl AppState {
 
     /// The Classic and Modern cards, in that order.
     pub fn look_card_rects(&self) -> [Rect; 2] {
+        if self.big_on() {
+            return [Rect::new(0.0, 0.0, 0.0, 0.0); 2];
+        }
         let d = self.density;
         if self.modern() {
             let m = glass_parts::SIDE_DP * d;
@@ -366,9 +419,9 @@ impl AppState {
     pub fn setting_choice_at(&self, sec: SettingsSection, idx: usize) -> Option<Choice> {
         match sec {
             // A computer has no grid-columns row, so its rows after the first move up one.
-            SettingsSection::Appearance => match if self.desktop && idx >= 1 { idx + 1 } else { idx } {
-                0 => Some(Choice::LibraryDisplay),
-                1 => Some(Choice::GridColumns),
+            SettingsSection::Appearance => match self.appearance_rows().get(idx) {
+                Some(AppearanceRow::Display) => Some(Choice::LibraryDisplay),
+                Some(AppearanceRow::Columns) => Some(Choice::GridColumns),
                 _ => None,
             },
             SettingsSection::Library if idx == 1 => Some(Choice::LibrarySort),
@@ -586,7 +639,7 @@ impl AppState {
         if self.modern() {
             let hb = self.header_bottom() - self.scroll_y;
             let (y, h) = if sec == SettingsSection::Appearance {
-                let (y, h) = self.appearance_geom().rows[idx.min(3)];
+                let (y, h) = self.appearance_geom().rows[idx.min(4)];
                 (hb + y, h)
             } else {
                 let (t, h) = at(&self.settings_sub_layout(sec));

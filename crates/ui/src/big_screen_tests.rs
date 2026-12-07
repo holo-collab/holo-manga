@@ -101,3 +101,45 @@ fn a_kept_page_in_big_screen_uses_the_classic_palette_and_no_glass() {
         assert!(!st.needs_scroll_frame(), "{page}: at rest");
     }
 }
+
+/// The preview tiles inside the two look cards (their colours are used nowhere else).
+fn look_card_tiles(shapes: &[Instance]) -> usize {
+    let tile = manga_draw::Rgba::hex(0x2F5F6F).0;
+    shapes.iter().filter(|i| (0..3).all(|k| (i.color[k] - tile[k]).abs() < 0.01) && i.color[3] > 0.5).count()
+}
+
+/// Appearance on a computer, at 1280 by 800, with the mode off (the saved look as given) or on.
+fn appearance_state(on: bool, look: Look) -> (MangaDb, AppState) {
+    let (db, mut st) = kept_state("appearance");
+    if !on {
+        st.set_big_screen(false, true, &db);
+        st.settings.look = look;
+        st.screen = Screen::SettingsSub(SettingsSection::Appearance);
+        st.fit_frame();
+        st.cmds.clear();
+    }
+    (db, st)
+}
+
+#[test]
+fn big_screen_appearance_draws_no_look_cards() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for look in [Look::Modern, Look::Classic] {
+        let (_db, mut st) = appearance_state(false, look);
+        let (px, shapes) = shot(&gl, &mut r, &mut pages, &mut st);
+        save_rgba(&format!("appearance_{look:?}"), &px, st.window_w() as u32, st.height as u32);
+        assert!(look_card_tiles(&shapes) >= 2, "{look:?}: with the mode off both look cards show their previews");
+        // The end of the page: the new row, last, after Size.
+        st.scroll_y = st.max_scroll;
+        let (px, _) = shot(&gl, &mut r, &mut pages, &mut st);
+        save_rgba(&format!("appearance_{look:?}_end"), &px, st.window_w() as u32, st.height as u32);
+    }
+    let (_db, mut st) = appearance_state(true, Look::Modern);
+    let (px, shapes) = shot(&gl, &mut r, &mut pages, &mut st);
+    save_rgba("appearance_big", &px, st.window_w() as u32, st.height as u32);
+    assert_eq!(look_card_tiles(&shapes), 0, "no look card is drawn in big-screen mode");
+    assert_eq!(st.settings.look, Look::Modern);
+}

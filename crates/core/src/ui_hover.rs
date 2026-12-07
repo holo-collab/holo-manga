@@ -635,7 +635,7 @@ impl AppState {
     fn settings_row_count(&self, sec: SettingsSection) -> usize {
         match sec {
             SettingsSection::Appearance if self.modern() => self.appearance_geom().n_rows,
-            SettingsSection::Appearance => if self.desktop { 3 } else { 4 },
+            SettingsSection::Appearance => self.appearance_rows().len(),
             SettingsSection::Library => if self.desktop { 8 } else { 10 },
             SettingsSection::Reader => 8,
             SettingsSection::Player => 6 + usize::from(self.desktop && self.rtx_hdr),

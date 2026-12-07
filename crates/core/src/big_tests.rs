@@ -316,3 +316,133 @@ mod kept_look {
         }
     }
 }
+
+mod appearance_row {
+    use super::*;
+    use crate::ui::{SetRowKind, SettingsSection::Appearance, BIG_ROW_NAME, BIG_ROW_NOTE};
+
+    fn page(desktop: bool, look: Look) -> (MangaDb, AppState) {
+        let (db, mut st) = fresh();
+        st.desktop = desktop;
+        st.settings.look = look;
+        st.set_window_width(if desktop { 1280.0 } else { 400.0 });
+        (db, st)
+    }
+
+    fn overlaps(a: Rect, b: Rect) -> bool {
+        a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+    }
+
+    fn names(st: &AppState) -> Vec<String> {
+        st.settings_rows(Appearance).into_iter().map(|r| r.0).collect()
+    }
+
+    #[test]
+    fn appearance_has_the_big_screen_row_on_a_computer_only() {
+        for look in [Look::Modern, Look::Classic] {
+            let (_db, st) = page(true, look);
+            let rows = st.settings_rows(Appearance);
+            assert_eq!(rows.last().unwrap(), &(BIG_ROW_NAME.to_string(), BIG_ROW_NOTE.to_string(), SetRowKind::Toggle(false)), "{look:?}");
+            assert_eq!((BIG_ROW_NAME, BIG_ROW_NOTE), ("Big-screen mode", "For controllers and handhelds. F10 leaves it"));
+            let (_db, st) = page(false, look);
+            assert!(!names(&st).iter().any(|n| n == BIG_ROW_NAME), "the phone has no such row");
+            assert!(!(0..6).any(|i| st.appearance_row_words(i).0 == BIG_ROW_NAME));
+            assert_eq!(st.appearance_geom().n_rows, 4);
+        }
+    }
+
+    #[test]
+    fn the_row_turns_the_mode_on_by_hand() {
+        for look in [Look::Classic, Look::Modern] {
+            let (db, mut st) = page(true, look);
+            st.screen = Screen::SettingsSub(Appearance);
+            st.fit_frame();
+            let last = names(&st).len() - 1;
+            let r = st.settings_row_rect(Appearance, last);
+            let (x, y) = (st.frame_shift() + r.x + r.w * 0.5, r.y + r.h * 0.5);
+            st.on_touch(0, x, y, 1000, &db);
+            st.on_touch(2, x, y, 1030, &db);
+            assert!(st.big_on() && st.settings.big_screen && st.settings.big_screen_chosen, "{look:?}");
+            assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::BigScreen { on: true })));
+        }
+    }
+
+    #[test]
+    fn big_screen_hides_the_look_and_size_choices() {
+        let (db, mut st) = page(true, Look::Modern);
+        st.settings.theme_mode = ThemeMode::Light;
+        st.screen = Screen::SettingsSub(Appearance);
+        st.fit_frame();
+        let look_rect = st.look_card_rects();
+        assert!(look_rect[0].w > 0.0);
+        st.set_big_screen(true, true, &db);
+        st.screen = Screen::SettingsSub(Appearance);
+        st.fit_frame();
+        assert_eq!(names(&st), ["Library display mode", "Show unread count badges", BIG_ROW_NAME]);
+        assert_eq!(st.settings_rows(Appearance).last().unwrap().2, SetRowKind::Toggle(true));
+        assert_eq!(st.look_cards_h(), 0.0);
+        assert_eq!(st.appearance_head_h(), st.appearance_geom().library_card_y);
+        assert!(st.appearance_head_h() < 100.0 * st.density, "only the Library label is above the rows");
+        assert!(st.look_card_rects().iter().all(|r| r.w == 0.0 || r.h == 0.0));
+        assert!(st.theme_option_rects().iter().all(|r| r.w == 0.0));
+        // Nothing can be hovered where the look cards were, and the rows start right under the
+        // Library label instead.
+        // (A row now there starts at the top of the page, so only the cards' own rectangles are checked.)
+        assert!(st.hover_spots().iter().all(|s| s.rect != look_rect[0] && s.rect != look_rect[1]), "a spot is over the old look cards");
+        let first = st.settings_row_rect(Appearance, 0);
+        assert!(first.y < look_rect[0].y + look_rect[0].h, "the rows moved up into the cards' place: {first:?} {look_rect:?}");
+        // A tap where a card was does not change the look.
+        let (x, y) = (st.frame_shift() + look_rect[1].x + 5.0, look_rect[1].y + 5.0);
+        st.on_touch(0, x, y, 1000, &db);
+        st.on_touch(2, x, y, 1030, &db);
+        assert_eq!(db.load_settings().look, Look::Modern);
+        // Off again: the choices are back, and nothing was touched.
+        st.set_big_screen(false, true, &db);
+        st.screen = Screen::SettingsSub(Appearance);
+        st.fit_frame();
+        assert_eq!(st.look_card_rects(), look_rect);
+        assert_eq!(st.settings.look, Look::Modern);
+        assert_eq!(st.settings.theme_mode, ThemeMode::Light);
+        assert_eq!(names(&st), ["Library display mode", "Show unread count badges", "Interface size", BIG_ROW_NAME]);
+    }
+
+    #[test]
+    fn the_size_row_is_not_reachable_by_a_tap_in_big_screen() {
+        let (db, mut st) = page(true, Look::Classic);
+        st.settings.ui_scale = 0.0;
+        st.set_big_screen(true, true, &db);
+        st.screen = Screen::SettingsSub(Appearance);
+        st.fit_frame();
+        for i in 0..3 {
+            st.settings_row_tap(Appearance, i, &db);
+        }
+        assert_eq!(st.settings.ui_scale, 0.0, "no row cycles the size");
+    }
+
+    #[test]
+    fn the_normal_appearance_only_gains_the_row() {
+        for look in [Look::Modern, Look::Classic] {
+            let (_db, st) = page(true, look);
+            assert_eq!(names(&st), ["Library display mode", "Show unread count badges", "Interface size", BIG_ROW_NAME]);
+            assert_eq!(st.appearance_row_words(0).0, "Display");
+            assert_eq!(st.appearance_row_words(1).0, "Unread badges");
+            assert_eq!(st.appearance_row_words(2).0, "Interface size");
+            let (_db, st) = page(false, look);
+            assert_eq!(names(&st), ["Library display mode", "Grid columns", "Show unread count badges", "Interface size"]);
+            assert_eq!(st.appearance_row_words(3).0, "Interface size");
+        }
+        // The glass page's old places are exactly where they were.
+        let (_db, st) = page(true, Look::Modern);
+        let g = st.appearance_geom();
+        assert_eq!(&g.rows[..2], &[(507.0, 56.0), (563.0, 56.0)]);
+        assert_eq!((g.look_label_y, g.theme_label_y, g.library_label_y, g.size_label_y, g.size_card_y), (11.0, 243.0, 475.0, 647.0, 679.0));
+        assert_eq!(g.rows[2], (679.0, 56.0), "Interface size keeps its card");
+        let (_db, st) = page(false, Look::Modern);
+        let g = st.appearance_geom();
+        assert_eq!((&g.rows[..4], g.rows[4], g.n_rows, g.total_h), (&[(541.0, 56.0), (597.0, 56.0), (653.0, 56.0), (769.0, 56.0)][..], (0.0, 0.0), 4, 825.0));
+        // Classic's head is unchanged.
+        let (_db, st) = page(true, Look::Classic);
+        assert_eq!(st.appearance_head_h(), st.appearance_geom().library_card_y);
+        assert_eq!(st.appearance_head_h(), 275.0);
+    }
+}
