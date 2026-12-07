@@ -450,7 +450,7 @@ impl AppState {
         // A list shorter than the box it opens in: the box eases down to it (at once in Classic
         // and under Reduce motion).
         if let (Some(full), Some(to)) = (full, self.jump_layout().map(|l| l.panel.h)) {
-            if to < full - 0.5 && self.settings.look != Look::Classic && !self.reduced_motion() {
+            if to < full - 0.5 && self.shown_look() != Look::Classic && !self.reduced_motion() {
                 self.pick_h = Some(full);
                 self.pick_to = to;
             }

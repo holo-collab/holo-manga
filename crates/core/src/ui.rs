@@ -995,6 +995,10 @@ pub struct AppState {
     /// The top inset the host set, kept apart from what `fit_frame` wrote over it, and the
     /// value `fit_frame` last wrote, so a changed `top_ins` is known to come from the host.
     host_top_ins: f32,
+    host_bot_ins: f32,
+    fit_bot_ins: f32,
+    fit_big_height: f32,
+    fit_big_active: bool,
     fit_top_ins: f32,
     pub bot_ins: f32,
 
@@ -1591,6 +1595,10 @@ impl AppState {
             density: density.max(1.0),
             top_ins: 0.0,
             host_top_ins: 0.0,
+            host_bot_ins: 0.0,
+            fit_bot_ins: 0.0,
+            fit_big_height: 0.0,
+            fit_big_active: false,
             fit_top_ins: 0.0,
             bot_ins: 0.0,
             screen: Screen::Main(MainTab::Library),
@@ -1899,9 +1907,16 @@ impl AppState {
         }
     }
 
+    /// The look the screens are drawn in: Classic while big-screen mode is on (the saved
+    /// choice is not touched), else the person's choice. Everything that draws or sizes by
+    /// look reads this; only the Appearance choice and saving read `settings.look`.
+    pub fn shown_look(&self) -> Look {
+        if self.big_on() { Look::Classic } else { self.settings.look }
+    }
+
     /// Whether the interface is dark: Classic always is; Modern follows its theme choice.
     pub fn dark(&self) -> bool {
-        match (self.settings.look, self.settings.theme_mode) {
+        match (self.shown_look(), self.settings.theme_mode) {
             (Look::Classic, _) | (_, ThemeMode::Dark) => true,
             (_, ThemeMode::Light) => false,
             (_, ThemeMode::System) => self.system_dark,
@@ -1937,7 +1952,7 @@ impl AppState {
     /// and Modern dark), dark on the Modern light page. The same values as the palettes' text
     /// and dimmed text (a test in manga-ui keeps them equal).
     pub fn search_ink(&self) -> (u32, u32) {
-        match (self.settings.look, self.dark()) {
+        match (self.shown_look(), self.dark()) {
             (Look::Classic, _) => (0xF5F5F5, 0x7A7A7A),
             (_, true) => (0xFFFFFF, 0x98989F),
             (_, false) => (0x000000, 0x8A8A8E),
@@ -3960,6 +3975,10 @@ impl AppState {
     /// Updates, History, Browse and More tabs are laid out the same way (the sidebar beside
     /// a page of their own); the Library keeps the sidebar inside its own layout.
     pub fn side_frame(&self) -> f32 {
+        // Big-screen mode: pages kept from the normal interface have no side panel.
+        if self.big_on() {
+            return 0.0;
+        }
         if !self.desktop {
             // A phone or tablet with the glass rail: the same frame, the rail's strip.
             return if self.rail_on() { RAIL_GLASS_W_DP * self.density } else { 0.0 };
@@ -4125,6 +4144,31 @@ impl AppState {
                 self.fit_top_ins = self.top_ins;
             }
         }
+        self.fit_big_screen();
+    }
+
+    /// Big-screen mode: the size follows the window's height, and the pages kept from the
+    /// normal interface leave room at the bottom for the hints strip. The host's own bottom
+    /// value is remembered the way its top one is and comes back when the mode is off.
+    fn fit_big_screen(&mut self) {
+        if !self.big_on() && !self.fit_big_active {
+            return;
+        }
+        if self.bot_ins != self.fit_bot_ins {
+            self.host_bot_ins = self.bot_ins;
+        }
+        if self.big_on() {
+            if self.height != self.fit_big_height {
+                self.fit_big_height = self.height;
+                self.apply_ui_scale();
+            }
+            self.bot_ins = if self.big_page() == Some(BigPage::Kept) { self.host_bot_ins.max(64.0 * self.bs_scale()) } else { self.host_bot_ins };
+        } else {
+            self.bot_ins = self.host_bot_ins;
+            self.fit_big_height = 0.0;
+        }
+        self.fit_bot_ins = self.bot_ins;
+        self.fit_big_active = self.big_on();
     }
 
     /// The tab a page was opened from, which the sidebar beside it shows as current.
@@ -4163,7 +4207,7 @@ impl AppState {
 
     /// The Modern look is chosen (round shapes, glass), whatever the window.
     pub fn modern_look(&self) -> bool {
-        self.settings.look == Look::Modern
+        self.shown_look() == Look::Modern
     }
 
     /// The Classic look. It takes Modern's layout at every size and on every page (phone, folded
@@ -4171,7 +4215,7 @@ impl AppState {
     /// square, flat style: no rounding, no glass, no shadows. All layout questions are answered
     /// by `modern()`; material (round or square, glass or flat) by `modern_look()`.
     pub fn classic_flat(&self) -> bool {
-        self.settings.look == Look::Classic
+        self.shown_look() == Look::Classic
     }
 
     /// The glass pages: Modern on a phone, where Updates, History, Browse, Extensions and the
@@ -4257,6 +4301,9 @@ impl AppState {
     /// The tab the bar lights on this page: a main tab's own, Browse on a source's page and the
     /// search page, More on the private library (the glass phone shows the bar there too).
     pub fn bar_tab(&self) -> Option<MainTab> {
+        if self.big_on() {
+            return None;
+        }
         match &self.screen {
             Screen::Main(t) => Some(*t),
             Screen::SourceBrowse | Screen::GlobalSearch if self.glass_page() && self.phone_layout() => Some(MainTab::Browse),
