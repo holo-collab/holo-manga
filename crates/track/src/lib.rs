@@ -1,6 +1,7 @@
 //! Tracker sites (AniList, MyAnimeList) as plain request-building and reply-reading functions.
 //! Nothing here touches the network except `http::UreqNet`.
 
+pub mod accounts;
 pub mod anilist;
 pub mod api;
 pub mod clients;
@@ -11,6 +12,7 @@ pub mod http;
 pub mod myanimelist;
 pub mod score;
 pub mod secret;
+pub mod signin;
 pub mod trackers;
 
 pub use clients::{Client, client, usable};

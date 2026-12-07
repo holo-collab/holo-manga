@@ -1,0 +1,455 @@
+use crate::accounts::{Account, accounts_dir, write_private};
+use crate::api::pct;
+use crate::clients::Client;
+use crate::error::TrackError;
+use crate::http::HttpRequest;
+use crate::secret::Token;
+use crate::trackers::{ANILIST, MYANIMELIST, Platform};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use std::path::{Path, PathBuf};
+
+/// How long a sign-in may wait for the person to come back from the browser.
+pub const PENDING_MS: i64 = 600_000;
+
+const OAUTH: &str = "https://myanimelist.net/v1/oauth2";
+
+/// What a sign-in return carried.
+#[derive(Debug)]
+pub enum Returned {
+    /// The site handed over a token straight away (AniList). `expires_ms` is 0 when not said.
+    Token { tracker: i32, token: Token, expires_ms: i64 },
+    /// The site handed over a code to swap for a token (MyAnimeList), with the check value that goes with it.
+    Code { tracker: i32, code: Token, verifier: Token, on: Platform },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReturnError {
+    NotAReturn,
+    NoPending,
+    Expired,
+    WrongState,
+    /// The site's own error word, for example "access_denied".
+    Refused(String),
+}
+
+struct Pending {
+    tracker: i32,
+    state: String,
+    verifier: String,
+    made_ms: i64,
+    on: Platform,
+}
+
+fn pending_path(data_dir: &Path) -> PathBuf {
+    accounts_dir(data_dir).join("pending.json")
+}
+
+fn random_text(bytes: usize) -> std::io::Result<String> {
+    let mut b = vec![0u8; bytes];
+    getrandom::getrandom(&mut b).map_err(|_| std::io::Error::other("no random numbers"))?;
+    Ok(URL_SAFE_NO_PAD.encode(b))
+}
+
+fn save_pending(data_dir: &Path, p: &Pending) -> std::io::Result<()> {
+    let v = serde_json::json!({
+        "tracker": p.tracker,
+        "state": p.state,
+        "verifier": p.verifier,
+        "made_ms": p.made_ms,
+        "on": if p.on == Platform::Phone { "phone" } else { "desktop" },
+    });
+    write_private(data_dir, &pending_path(data_dir), v.to_string().as_bytes())
+}
+
+fn load_pending(data_dir: &Path) -> Option<Pending> {
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(pending_path(data_dir)).ok()?).ok()?;
+    Some(Pending {
+        tracker: v["tracker"].as_i64()? as i32,
+        state: v["state"].as_str()?.to_string(),
+        verifier: v["verifier"].as_str()?.to_string(),
+        made_ms: v["made_ms"].as_i64()?,
+        on: if v["on"].as_str()? == "phone" { Platform::Phone } else { Platform::Desktop },
+    })
+}
+
+/// Starts a sign-in: makes a fresh check value for this attempt, keeps it on disk for ten
+/// minutes (replacing any older attempt) and gives back the address to open in the browser.
+pub fn begin(data_dir: &Path, tracker: i32, on: Platform, c: &Client, now_ms: i64) -> std::io::Result<Token> {
+    let address = |p: &Pending| match tracker {
+        ANILIST => Some(format!(
+            "https://anilist.co/api/v2/oauth/authorize?client_id={}&response_type=token&state={}",
+            pct(c.id),
+            p.state
+        )),
+        MYANIMELIST => Some(format!(
+            "{OAUTH}/authorize?response_type=code&client_id={}&code_challenge={}&code_challenge_method=plain&state={}&redirect_uri={}",
+            pct(c.id),
+            p.verifier,
+            p.state,
+            pct(c.redirect)
+        )),
+        _ => None,
+    };
+    let p = Pending { tracker, state: random_text(32)?, verifier: random_text(64)?, made_ms: now_ms, on };
+    let Some(a) = address(&p) else {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "no sign-in for this tracker"));
+    };
+    save_pending(data_dir, &p)?;
+    Ok(Token::new(a))
+}
+
+/// The four registered return shapes, and the tracker each belongs to.
+const RETURNS: [(&str, i32); 4] = [
+    ("holomanga://anilist-auth", ANILIST),
+    ("holomanga://myanimelist-auth", MYANIMELIST),
+    ("http://127.0.0.1:47821/anilist", ANILIST),
+    ("http://127.0.0.1:47821/myanimelist", MYANIMELIST),
+];
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() {
+            let hex = |c: u8| (c as char).to_digit(16).unwrap_or(0) as u8;
+            out.push(hex(b[i + 1]) * 16 + hex(b[i + 2]));
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The `key=value` pairs after `?` and after `#`.
+fn params(rest: &str) -> Vec<(String, String)> {
+    let rest = rest.trim_start_matches('/');
+    let (before, frag) = rest.split_once('#').unwrap_or((rest, ""));
+    let query = before.split_once('?').map_or("", |(_, q)| q);
+    query
+        .split('&')
+        .chain(frag.split('&'))
+        .filter_map(|kv| kv.split_once('='))
+        .map(|(k, v)| (percent_decode(k), percent_decode(v)))
+        .collect()
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Reads the address the browser ended on (the phone hands it over; on the desktop the listener
+/// or a paste does). Anything that is not one of our four return shapes is not a return and
+/// leaves the attempt alone. The attempt ends on success, on a wrong check value and when too
+/// old. Nothing from the address is put in an error.
+pub fn take_return(data_dir: &Path, address: &str, now_ms: i64) -> Result<Returned, ReturnError> {
+    let address = address.trim();
+    let (tracker, rest) = RETURNS
+        .iter()
+        .find_map(|&(prefix, t)| {
+            let rest = address.strip_prefix(prefix)?;
+            matches!(rest.chars().next(), None | Some('?' | '#' | '/')).then_some((t, rest))
+        })
+        .ok_or(ReturnError::NotAReturn)?;
+    let p = load_pending(data_dir).ok_or(ReturnError::NoPending)?;
+    let end = || {
+        let _ = std::fs::remove_file(pending_path(data_dir));
+    };
+    if now_ms - p.made_ms > PENDING_MS {
+        end();
+        return Err(ReturnError::Expired);
+    }
+    let params = params(rest);
+    let get = |k: &str| params.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
+    let error = get("error").filter(|e| !e.is_empty());
+    let state_ok = match get("state") {
+        Some(s) => same(s, &p.state),
+        // A refusal may come back without it.
+        None => error.is_some(),
+    };
+    if p.tracker != tracker || !state_ok {
+        end();
+        return Err(ReturnError::WrongState);
+    }
+    end();
+    if let Some(e) = error {
+        return Err(ReturnError::Refused(e.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(40).collect()));
+    }
+    match tracker {
+        ANILIST => {
+            let token = get("access_token").filter(|t| !t.is_empty()).ok_or_else(|| ReturnError::Refused("missing_token".into()))?;
+            let expires_ms = get("expires_in").and_then(|s| s.parse::<i64>().ok()).map_or(0, |s| now_ms + s * 1000);
+            Ok(Returned::Token { tracker, token: Token::new(token.to_string()), expires_ms })
+        }
+        _ => {
+            let code = get("code").filter(|t| !t.is_empty()).ok_or_else(|| ReturnError::Refused("missing_code".into()))?;
+            Ok(Returned::Code { tracker, code: Token::new(code.to_string()), verifier: Token::new(p.verifier), on: p.on })
+        }
+    }
+}
+
+/// Drops a waiting sign-in.
+pub fn cancel(data_dir: &Path) {
+    let _ = std::fs::remove_file(pending_path(data_dir));
+}
+
+fn form(url: String, fields: &[(&str, &str)]) -> HttpRequest {
+    let body: Vec<String> = fields.iter().map(|(k, v)| format!("{k}={}", pct(v))).collect();
+    HttpRequest {
+        method: "POST",
+        url,
+        headers: vec![
+            ("Content-Type".into(), "application/x-www-form-urlencoded".into()),
+            ("Accept".into(), "application/json".into()),
+        ],
+        body: Some(body.join("&")),
+    }
+}
+
+/// Swaps a code for a token. Only MyAnimeList has this step.
+pub fn exchange(tracker: i32, c: &Client, code: &Token, verifier: &Token) -> Option<HttpRequest> {
+    (tracker == MYANIMELIST).then(|| {
+        form(
+            format!("{OAUTH}/token"),
+            &[
+                ("client_id", c.id),
+                ("code", code.expose()),
+                ("code_verifier", verifier.expose()),
+                ("grant_type", "authorization_code"),
+                ("redirect_uri", c.redirect),
+            ],
+        )
+    })
+}
+
+/// Asks for a new token with the renewal one. Only MyAnimeList has this step.
+pub fn renew(tracker: i32, c: &Client, renew: &Token) -> Option<HttpRequest> {
+    (tracker == MYANIMELIST)
+        .then(|| form(format!("{OAUTH}/token"), &[("client_id", c.id), ("refresh_token", renew.expose()), ("grant_type", "refresh_token")]))
+}
+
+/// Reads the reply to `exchange` or `renew`.
+pub fn read_tokens(tracker: i32, body: &str, now_ms: i64) -> Result<Account, TrackError> {
+    if tracker != MYANIMELIST {
+        return Err(TrackError::Permanent("this site gives no tokens in a reply".into()));
+    }
+    let v: serde_json::Value = serde_json::from_str(body).map_err(|_| TrackError::Permanent("the reply could not be read".into()))?;
+    if let Some(e) = v["error"].as_str() {
+        return Err(match e {
+            "invalid_grant" | "invalid_token" => TrackError::SignedOut,
+            _ => TrackError::Permanent("the site refused the sign-in".into()),
+        });
+    }
+    let token = v["access_token"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| TrackError::Permanent("the reply held no token".into()))?;
+    Ok(Account {
+        tracker,
+        token: Token::new(token.to_string()),
+        renew: v["refresh_token"].as_str().filter(|t| !t.is_empty()).map(|t| Token::new(t.to_string())),
+        expires_ms: v["expires_in"].as_i64().map_or(0, |s| now_ms + s * 1000),
+        expired: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accounts::test_dir;
+
+    const T0: i64 = 1_700_000_000_000;
+
+    fn ani() -> Client {
+        Client { id: "test-client", redirect: "holomanga://anilist-auth" }
+    }
+    fn mal() -> Client {
+        Client { id: "test-client", redirect: "holomanga://myanimelist-auth" }
+    }
+    fn state_of(address: &str) -> String {
+        address.split("state=").nth(1).unwrap().split('&').next().unwrap().to_string()
+    }
+
+    #[test]
+    fn anilist_sign_in_comes_back_with_its_token() {
+        let d = test_dir("ani");
+        let a = begin(&d, ANILIST, Platform::Phone, &ani(), T0).unwrap();
+        assert!(a.expose().starts_with("https://anilist.co/api/v2/oauth/authorize?client_id=test-client&response_type=token&state="));
+        let st = state_of(a.expose());
+        let back = format!("holomanga://anilist-auth#access_token=tok-9&token_type=Bearer&expires_in=31536000&state={st}");
+        match take_return(&d, &back, T0 + 1000).unwrap() {
+            Returned::Token { tracker, token, expires_ms } => {
+                assert_eq!(tracker, ANILIST);
+                assert_eq!(token.expose(), "tok-9");
+                assert_eq!(expires_ms, T0 + 1000 + 31_536_000_000);
+            }
+            _ => panic!("expected a token"),
+        }
+        assert!(!pending_path(&d).exists(), "the attempt ends on success");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn mal_sign_in_asks_with_its_verifier_and_comes_back_with_a_code() {
+        let d = test_dir("mal");
+        let a = begin(&d, MYANIMELIST, Platform::Phone, &mal(), T0).unwrap();
+        let s = a.expose().to_string();
+        assert!(s.starts_with("https://myanimelist.net/v1/oauth2/authorize?response_type=code&client_id=test-client&code_challenge="));
+        assert!(s.contains("code_challenge_method=plain") && s.contains("redirect_uri=holomanga%3A%2F%2Fmyanimelist-auth"));
+        let verifier = s.split("code_challenge=").nth(1).unwrap().split('&').next().unwrap().to_string();
+        assert!(verifier.len() >= 43 && verifier.len() <= 128, "PKCE wants 43 to 128 characters");
+        let st = state_of(&s);
+        assert_ne!(st, verifier);
+        match take_return(&d, &format!("holomanga://myanimelist-auth?code=c-1&state={st}"), T0 + 5).unwrap() {
+            Returned::Code { tracker, code, verifier: v, on } => {
+                assert_eq!((tracker, code.expose(), v.expose(), on), (MYANIMELIST, "c-1", verifier.as_str(), Platform::Phone));
+            }
+            _ => panic!("expected a code"),
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn every_attempt_gets_its_own_check_values_and_a_new_one_replaces_the_old() {
+        let d = test_dir("fresh");
+        let a = begin(&d, MYANIMELIST, Platform::Phone, &mal(), T0).unwrap();
+        let b = begin(&d, MYANIMELIST, Platform::Phone, &mal(), T0 + 1).unwrap();
+        assert_ne!(state_of(a.expose()), state_of(b.expose()));
+        let old = format!("holomanga://myanimelist-auth?code=c&state={}", state_of(a.expose()));
+        assert_eq!(take_return(&d, &old, T0 + 2).unwrap_err(), ReturnError::WrongState);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_wrong_state_is_refused_and_ends_the_attempt() {
+        let d = test_dir("wrong");
+        let a = begin(&d, MYANIMELIST, Platform::Phone, &mal(), T0).unwrap();
+        let st = state_of(a.expose());
+        let bad = "holomanga://myanimelist-auth?code=c-1&state=other";
+        assert_eq!(take_return(&d, bad, T0 + 1).unwrap_err(), ReturnError::WrongState);
+        let good = format!("holomanga://myanimelist-auth?code=c-1&state={st}");
+        assert_eq!(take_return(&d, &good, T0 + 2).unwrap_err(), ReturnError::NoPending);
+        // A return for the other site does not match either.
+        let a = begin(&d, MYANIMELIST, Platform::Phone, &mal(), T0).unwrap();
+        let st = state_of(a.expose());
+        let cross = format!("holomanga://anilist-auth#access_token=t&state={st}");
+        assert_eq!(take_return(&d, &cross, T0 + 1).unwrap_err(), ReturnError::WrongState);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_return_after_ten_minutes_is_refused() {
+        let d = test_dir("late");
+        let a = begin(&d, MYANIMELIST, Platform::Phone, &mal(), T0).unwrap();
+        let back = format!("holomanga://myanimelist-auth?code=c&state={}", state_of(a.expose()));
+        assert_eq!(take_return(&d, &back, T0 + PENDING_MS + 1).unwrap_err(), ReturnError::Expired);
+        assert!(!pending_path(&d).exists());
+        let b = begin(&d, MYANIMELIST, Platform::Phone, &mal(), T0).unwrap();
+        let back = format!("holomanga://myanimelist-auth?code=c&state={}", state_of(b.expose()));
+        assert!(take_return(&d, &back, T0 + PENDING_MS).is_ok(), "exactly ten minutes is still fine");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_sign_in_survives_a_restart_within_ten_minutes() {
+        let d = test_dir("restart");
+        let st = state_of(begin(&d, ANILIST, Platform::Phone, &ani(), T0).unwrap().expose());
+        // Nothing is kept in memory: a later call with only the folder finds the attempt.
+        let back = format!("holomanga://anilist-auth#access_token=tok-9&expires_in=60&state={st}");
+        assert!(take_return(&d, &back, T0 + 9 * 60_000).is_ok());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_pasted_desktop_address_is_read() {
+        let d = test_dir("paste");
+        let c = Client { id: "test-client", redirect: "http://127.0.0.1:47821/myanimelist" };
+        let st = state_of(begin(&d, MYANIMELIST, Platform::Desktop, &c, T0).unwrap().expose());
+        let pasted = format!("  http://127.0.0.1:47821/myanimelist?code=c-2&state={st}\n");
+        match take_return(&d, &pasted, T0 + 1).unwrap() {
+            Returned::Code { code, on, .. } => assert_eq!((code.expose(), on), ("c-2", Platform::Desktop)),
+            _ => panic!("expected a code"),
+        }
+        let c = Client { id: "test-client", redirect: "http://127.0.0.1:47821/anilist" };
+        let st = state_of(begin(&d, ANILIST, Platform::Desktop, &c, T0).unwrap().expose());
+        let pasted = format!("http://127.0.0.1:47821/anilist#access_token=tok%2B2&expires_in=10&state={st}");
+        match take_return(&d, &pasted, T0).unwrap() {
+            Returned::Token { token, .. } => assert_eq!(token.expose(), "tok+2", "addresses are percent-decoded"),
+            _ => panic!("expected a token"),
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn something_else_pasted_is_not_a_return() {
+        let d = test_dir("other");
+        let a = begin(&d, MYANIMELIST, Platform::Phone, &mal(), T0).unwrap();
+        let st = state_of(a.expose());
+        for bad in [
+            "https://example.com/?code=x",
+            "",
+            "holomanga://anilist-authx?state=1",
+            "http://127.0.0.1:47821/anilistfoo?state=1",
+            "http://127.0.0.1:47822/anilist?state=1",
+            "http://localhost:47821/anilist?state=1",
+        ] {
+            assert_eq!(take_return(&d, bad, T0 + 1).unwrap_err(), ReturnError::NotAReturn, "{bad}");
+        }
+        let good = format!("holomanga://myanimelist-auth?code=c-1&state={st}");
+        assert!(take_return(&d, &good, T0 + 2).is_ok(), "the attempt was kept");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_refusal_says_the_sites_word() {
+        let d = test_dir("refused");
+        let st = state_of(begin(&d, MYANIMELIST, Platform::Phone, &mal(), T0).unwrap().expose());
+        let back = format!("holomanga://myanimelist-auth?error=access_denied&state={st}");
+        assert_eq!(take_return(&d, &back, T0 + 1).unwrap_err(), ReturnError::Refused("access_denied".into()));
+        assert!(!pending_path(&d).exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_pending_file_is_kept_where_only_this_app_reads_it() {
+        let d = test_dir("rights");
+        begin(&d, ANILIST, Platform::Phone, &ani(), T0).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(pending_path(&d)).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        cancel(&d);
+        assert!(!pending_path(&d).exists());
+        cancel(&d);
+        assert!(begin(&d, 99, Platform::Phone, &ani(), T0).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn mal_exchange_and_renew_are_forms() {
+        let c = mal();
+        let e = exchange(MYANIMELIST, &c, &Token::new("c-1".into()), &Token::new("v-1".into())).unwrap();
+        assert_eq!((e.method, e.url.as_str()), ("POST", "https://myanimelist.net/v1/oauth2/token"));
+        let b = e.body.clone().unwrap();
+        assert!(b.contains("grant_type=authorization_code") && b.contains("code_verifier=v-1") && b.contains("code=c-1"), "{b}");
+        assert!(b.contains("client_id=test-client") && b.contains("redirect_uri=holomanga%3A%2F%2Fmyanimelist-auth"), "{b}");
+        assert!(!format!("{e:?}").contains("v-1"), "the request prints no secret");
+        let r = renew(MYANIMELIST, &c, &Token::new("r-1".into())).unwrap();
+        let b = r.body.unwrap();
+        assert!(b.contains("grant_type=refresh_token") && b.contains("refresh_token=r-1"), "{b}");
+        assert!(exchange(ANILIST, &ani(), &Token::new("c".into()), &Token::new("v".into())).is_none());
+        assert!(renew(ANILIST, &ani(), &Token::new("r".into())).is_none());
+    }
+
+    #[test]
+    fn mal_tokens_are_read_with_their_expiry() {
+        let a = read_tokens(MYANIMELIST, include_str!("../testdata/mal_tokens.json"), T0).unwrap();
+        assert_eq!((a.tracker, a.token.expose(), a.expired), (MYANIMELIST, "tok-mal-1", false));
+        assert_eq!(a.renew.as_ref().unwrap().expose(), "ref-mal-1");
+        assert_eq!(a.expires_ms, T0 + 2_678_400_000);
+        assert_eq!(read_tokens(MYANIMELIST, r#"{"error":"invalid_grant"}"#, T0).unwrap_err(), TrackError::SignedOut);
+        assert!(matches!(read_tokens(MYANIMELIST, r#"{"error":"x","hint":"tok-leak"}"#, T0), Err(TrackError::Permanent(m)) if !m.contains("tok-leak")));
+        assert!(read_tokens(ANILIST, "{}", T0).is_err());
+    }
+}
