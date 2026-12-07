@@ -1560,6 +1560,8 @@ impl App {
             }
             Msg::RepoMeta(url, text) => st.on_repo_meta(&url, &text, db),
             Msg::Installed { pkg, ok, msg } => st.on_extension_installed(&pkg, ok, &msg),
+            Msg::Versions(v) => st.on_installed_versions(v),
+            Msg::Removed { pkg, ok, msg } => st.on_extension_removed(&pkg, ok, &msg),
             Msg::Filters { source_id, json } => st.on_source_filters_loaded(source_id, &json),
             Msg::Videos { json, err } => st.on_videos_loaded(&json, &err),
             Msg::Toast(t) => st.toast(t),

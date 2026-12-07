@@ -5110,7 +5110,10 @@ fn draw_extensions_body(
             let sub_col = if need_cnt > 0 && !modern { Rgba::hex(pal.orange) } else { Rgba::hex(pal.sub) };
             r.text(gl, batch, &sub, cx + (if modern { 74.0 } else { 66.0 }) * d + sh, y + row_h * 0.5 + 16.0 * d, pal.px(Role::Meta, d), cw - if modern { 180.0 } else { 168.0 } * d - 2.0 * sh, sub_col, pal.weight(if need_cnt > 0 { Role::Chip } else { Role::Meta }));
 
-            let (lbl, col) = if st.ext_installing.contains(&ext.pkg) {
+            let installed = ext.installed_code > 0;
+            let (lbl, col) = if st.ext_removing.contains(&ext.pkg) {
+                ("Removing", pal.sub)
+            } else if st.ext_installing.contains(&ext.pkg) {
                 ("Installing", pal.sub)
             } else if ext.installed_code >= ext.code && ext.installed_code > 0 {
                 ("Open", pal.green)
@@ -5119,15 +5122,23 @@ fn draw_extensions_body(
             } else {
                 ("Install", pal.accent)
             };
+            let (main_b, remove_b) = st.ext_row_buttons(cx, cw, y, installed);
             if modern {
                 // Grey buttons: Update, Install and Open all read the same, as on the board.
-                let b = Rect::new(cx + cw - 94.0 * d - sh, y + (row_h - 36.0 * d) * 0.5, 80.0 * d, 36.0 * d);
-                draw_button(gl, r, batch, pal, d, b, lbl, ButtonKind::Quiet, false);
+                draw_button(gl, r, batch, pal, d, main_b, lbl, ButtonKind::Quiet, false);
+                if let Some(rb) = remove_b {
+                    draw_button(gl, r, batch, pal, d, rb, st.ext_remove_label(&ext.pkg), ButtonKind::Quiet, st.ext_remove_pending(&ext.pkg));
+                }
             } else {
-                let fill = Rgba::hex(col).with_alpha(0.20);
-                batch.rect(Rect::new(cx + cw - 94.0 * d - sh, y + 17.0 * d, 80.0 * d, 30.0 * d), fill, pill(pal, 30.0 * d));
-                let lw = r.measure(lbl, pal.px(Role::Chip, d), 76.0 * d, pal.weight(Role::Chip));
-                r.text(gl, batch, lbl, cx + cw - 94.0 * d - sh + (80.0 * d - lw) * 0.5, y + 36.0 * d, pal.px(Role::Chip, d), 76.0 * d, Rgba::hex(col), pal.weight(Role::Chip));
+                let mut one = |b: Rect, lbl: &str, col: u32| {
+                    batch.rect(b, Rgba::hex(col).with_alpha(0.20), pill(pal, b.h));
+                    let lw = r.measure(lbl, pal.px(Role::Chip, d), b.w - 4.0 * d, pal.weight(Role::Chip));
+                    r.text(gl, batch, lbl, b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, pal.px(Role::Chip, d), b.w - 4.0 * d, Rgba::hex(col), pal.weight(Role::Chip));
+                };
+                one(main_b, lbl, col);
+                if let Some(rb) = remove_b {
+                    one(rb, st.ext_remove_label(&ext.pkg), if st.ext_remove_pending(&ext.pkg) { pal.orange } else { pal.sub });
+                }
             }
         }
     }
@@ -5197,7 +5208,9 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             }
             let sub = AppState::ext_row_subtitle(ext, *need);
             r.text(gl, batch, &sub, tx, y + row_h * 0.5 + 16.0 * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
-            let lbl = if st.ext_installing.contains(&ext.pkg) {
+            let lbl = if st.ext_removing.contains(&ext.pkg) {
+                "Removing"
+            } else if st.ext_installing.contains(&ext.pkg) {
                 "Installing"
             } else if ext.installed_code >= ext.code && ext.installed_code > 0 {
                 "Open"
@@ -5206,8 +5219,11 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             } else {
                 "Install"
             };
-            let b = Rect::new(cx + cw - 82.0 * d - sh, y + (row_h - 36.0 * d) * 0.5, 68.0 * d, 36.0 * d);
-            draw_button(gl, r, batch, pal, d, b, lbl, ButtonKind::Quiet, false);
+            let (main_b, remove_b) = st.ext_row_buttons(cx, cw, y, ext.installed_code > 0);
+            draw_button(gl, r, batch, pal, d, main_b, lbl, ButtonKind::Quiet, false);
+            if let Some(rb) = remove_b {
+                draw_button(gl, r, batch, pal, d, rb, st.ext_remove_label(&ext.pkg), ButtonKind::Quiet, st.ext_remove_pending(&ext.pkg));
+            }
         }
     }
 }

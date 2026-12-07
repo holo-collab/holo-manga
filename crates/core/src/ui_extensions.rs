@@ -304,6 +304,25 @@ impl AppState {
         })
     }
 
+    /// The buttons at the right of an extension row, measured from the top of the row at
+    /// `row_top`: the main one (Install, Update or Open) and, for an installed row, the
+    /// Remove button under it. Drawing and taps both use this.
+    pub fn ext_row_buttons(&self, cx: f32, cw: f32, row_top: f32, installed: bool) -> (Rect, Option<Rect>) {
+        let d = self.density;
+        let row_h = self.ext_row_dp() * d;
+        let sh = if self.modern_look() { ui_parts::OLD_ROW_SHIFT_DP * d } else { 0.0 };
+        let w = if self.glass_page() { 68.0 } else { 80.0 } * d;
+        let x = cx + cw - 14.0 * d - sh - w;
+        if !installed {
+            let h = if self.modern_look() { 36.0 } else { 30.0 } * d;
+            return (Rect::new(x, row_top + (row_h - h) * 0.5, w, h), None);
+        }
+        let h = (row_h * 0.5 - 6.0 * d).min(30.0 * d);
+        let gap = 4.0 * d;
+        let top = row_top + (row_h - 2.0 * h - gap) * 0.5;
+        (Rect::new(x, top, w, h), Some(Rect::new(x, top + h + gap, w, h)))
+    }
+
     /// The button at the right of the updates strip and the needed banner.
     pub fn ext_banner_button(&self, y: f32) -> Rect {
         let d = self.density;

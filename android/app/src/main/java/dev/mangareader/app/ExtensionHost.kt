@@ -106,12 +106,10 @@ class ExtensionHost(private val context: Context) {
         }
     }
 
-    fun reloadExtensions(): String {
-        sources.clear()
-        animeSources.clear()
-        sourceAliases.clear()
-        installedVersions.clear()
+    @Volatile private var loadedOnce = false
 
+    /** The extensions installed right now (Android's own packages, and our private copies), newest version of each. */
+    private fun collectCandidates(): LinkedHashMap<String, Pair<PackageInfo, String>> {
         val pm = context.packageManager
         val flags = PackageManager.GET_CONFIGURATIONS or PackageManager.GET_META_DATA
 
@@ -158,6 +156,18 @@ class ExtensionHost(private val context: Context) {
                 Log.w(TAG, "Skipping private ext ${f.name}: ${t.message}")
             }
         }
+
+        return candidates
+    }
+
+    fun reloadExtensions(): String {
+        sources.clear()
+        animeSources.clear()
+        sourceAliases.clear()
+        installedVersions.clear()
+        loadedOnce = true
+
+        val candidates = collectCandidates()
 
         for ((pkg, pair) in candidates) {
             val (pi, apkPath) = pair
@@ -290,7 +300,7 @@ class ExtensionHost(private val context: Context) {
     fun fetchSourceFeed(sourceId: Long, feedKind: Int, query: String, page: Int, filtersJson: String = ""): Triple<String, Boolean, String> {
         if (tio.owns(sourceId)) return tio.feed(sourceId, feedKind, query, page)
         animeSources[sourceId]?.let { return fetchAnimeFeed(sourceId, it, feedKind, query, page, filtersJson) }
-        val loaded = resolveSource(sourceId) ?: return Triple("[]", false, "Source not found")
+        val loaded = resolveSource(sourceId) ?: return Triple("[]", false, "This extension isn't installed any more")
         val cat = loaded.source as? CatalogueSource ?: return Triple("[]", false, "Source cannot be browsed")
         return try {
             val mp = kotlinx.coroutines.runBlocking {
@@ -1122,10 +1132,47 @@ class ExtensionHost(private val context: Context) {
                 part.delete()
                 return Pair(false, "could not replace the old copy")
             }
-            Pair(true, "")
+            // On success the message is the version code of the file now in place.
+            Pair(true, versionCodeOf(pi).toString())
         } catch (t: Throwable) {
             Log.e(TAG, "installPrivateExtension($pkgName) failed", t)
             part.delete()
+            Pair(false, installError(t))
+        }
+    }
+
+    /** True when what is installed now differs from what was loaded (a package removed or updated outside the app). */
+    fun installedChanged(): Boolean {
+        if (!loadedOnce) return false
+        val now = collectCandidates().mapValues { versionCodeOf(it.value.first) }
+        return now != installedVersions.toMap()
+    }
+
+    /** The loaded extensions' versions as {"package": code}. */
+    fun installedVersionsJson(): String = JSONObject(installedVersions.toMap()).toString()
+
+    /** The version code of the loaded copy of [pkg], or null when it is not loaded. */
+    fun installedVersionOf(pkg: String): Long? = installedVersions[pkg]
+
+    /**
+     * Removes the private copy of an extension. An extension installed through Android itself
+     * cannot be removed here: that is said plainly. Returns (ok, why it failed).
+     */
+    fun removePrivateExtension(pkgName: String): Pair<Boolean, String> {
+        val safePkg = pkgName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val target = File(privateExtDir(), "$safePkg$PRIVATE_EXT_SUFFIX")
+        return try {
+            if (!target.exists()) {
+                val system = runCatching { context.packageManager.getPackageInfo(pkgName, 0) }.isSuccess
+                return if (system) Pair(false, "it was installed through Android, so remove it in Android's app settings")
+                else Pair(false, "its file was not found")
+            }
+            target.setWritable(true, false)
+            if (!target.delete()) return Pair(false, "the file is in use and could not be deleted")
+            File(privateExtDir(), "$safePkg.part").delete()
+            Pair(true, "")
+        } catch (t: Throwable) {
+            Log.e(TAG, "removePrivateExtension($pkgName) failed", t)
             Pair(false, installError(t))
         }
     }

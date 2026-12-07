@@ -417,6 +417,8 @@ class MainActivity : Activity() {
         pipClosedByUser = false
         // "Remove animations" (or the animation scale set to off) can change while the app is away.
         sendReduceMotion()
+        // A package removed or updated in Android's settings while the app was away.
+        onCheckExtensions()
         askForTopRefreshRate()
         (getSystemService(DISPLAY_SERVICE) as? DisplayManager)?.registerDisplayListener(displayListener, main)
     }
@@ -722,9 +724,25 @@ class MainActivity : Activity() {
     // --- Callbacks invoked from Rust GL thread via JNI ---
 
     fun onReloadExtensions() {
+        ioPool.execute { reloadAndReport() }
+    }
+
+    /** Reloads every extension and tells the app which versions are really loaded. */
+    private fun reloadAndReport() {
+        val json = extHost.reloadExtensions()
+        nativeInstalledVersions(extHost.installedVersionsJson())
+        nativeSourcesLoaded(json)
+    }
+
+    /** Re-reads what is installed; reloads only when it differs from what is loaded. */
+    fun onCheckExtensions() {
         ioPool.execute {
-            val json = extHost.reloadExtensions()
-            nativeSourcesLoaded(json)
+            if (extHost.installedChanged()) {
+                android.util.Log.i("HoloMangaExt", "installed extensions changed outside the app, reloading")
+                reloadAndReport()
+            } else {
+                nativeInstalledVersions(extHost.installedVersionsJson())
+            }
         }
     }
 
@@ -871,11 +889,30 @@ class MainActivity : Activity() {
     fun onInstallExtension(apkUrl: String, pkgName: String) {
         ioPool.execute {
             val (ok, msg) = extHost.installPrivateExtension(apkUrl, pkgName)
-            nativeExtensionInstalled(pkgName, ok, msg)
-            if (ok) {
-                val json = extHost.reloadExtensions()
-                nativeSourcesLoaded(json)
+            if (!ok) {
+                android.util.Log.w("HoloMangaExt", "install $pkgName failed: $msg")
+                nativeExtensionInstalled(pkgName, false, msg)
+                return@execute
             }
+            // Say "installed" only once the reloaded list really carries the file's version.
+            val want = msg.toLongOrNull()
+            reloadAndReport()
+            val now = extHost.installedVersionOf(pkgName)
+            android.util.Log.i("HoloMangaExt", "install $pkgName: file carries $want, now in use $now")
+            if (now != null && want != null && now == want) {
+                nativeExtensionInstalled(pkgName, true, now.toString())
+            } else {
+                nativeExtensionInstalled(pkgName, false, "the new copy was saved but ${if (now == null) "the extension did not load" else "version code $now is still the one in use"}")
+            }
+        }
+    }
+
+    fun onRemoveExtension(pkgName: String) {
+        ioPool.execute {
+            val (ok, msg) = extHost.removePrivateExtension(pkgName)
+            android.util.Log.i("HoloMangaExt", "remove $pkgName: ok=$ok $msg")
+            if (ok) reloadAndReport()
+            nativeExtensionRemoved(pkgName, ok, msg)
         }
     }
 
@@ -2091,6 +2128,8 @@ class MainActivity : Activity() {
     private external fun nativeSourceFeedLoaded(sourceId: Long, page: Int, itemsJson: String, hasNext: Boolean, error: String)
     private external fun nativeSourceFiltersLoaded(sourceId: Long, json: String)
     private external fun nativeExtensionInstalled(pkg: String, ok: Boolean, msg: String)
+    private external fun nativeInstalledVersions(json: String)
+    private external fun nativeExtensionRemoved(pkg: String, ok: Boolean, msg: String)
     private external fun nativeGlobalSearchLoaded(sourceId: Long, query: String, itemsJson: String, error: String)
     private external fun nativeMangaDetailsLoaded(mangaJson: String, error: String)
     private external fun nativeChaptersLoaded(sourceId: Long, mangaUrl: String, chaptersJson: String, error: String)

@@ -71,6 +71,9 @@ pub enum Msg {
     /// A list's repo.json: (list address, its text).
     RepoMeta(String, String),
     Installed { pkg: String, ok: bool, msg: String },
+    Removed { pkg: String, ok: bool, msg: String },
+    /// The extension versions really loaded: {package: version code}.
+    Versions(std::collections::HashMap<String, i64>),
     Filters { source_id: i64, json: String },
     Videos { json: String, err: String },
     Toast(String),
@@ -363,7 +366,9 @@ impl Shared {
             changed
         };
         if changed || always {
+            let versions = loaded.iter().map(|l| (l.pkg.clone(), l.code)).collect();
             self.send(Msg::Sources(list));
+            self.send(Msg::Versions(versions));
         }
     }
 
@@ -440,6 +445,22 @@ impl Shared {
                 self.use_list(&kept, true);
             }
             Err(e) => self.send(Msg::Installed { pkg: pkg.to_string(), ok: false, msg: e }),
+        }
+    }
+
+    /// Takes an extension off the computer: its file and converted code, and its sources from the list.
+    fn remove(&self, pkg: &str) {
+        let store = Store::new(self.data.join("extensions"));
+        match store.remove(pkg) {
+            Ok(()) => {
+                let installed: Vec<(String, i64)> = store.installed().into_iter().map(|(i, _)| (i.pkg, i.code)).collect();
+                let mut kept = self.list.matching(&installed).unwrap_or_default();
+                kept.retain(|l| l.pkg != pkg);
+                self.list.save(&kept);
+                self.send(Msg::Removed { pkg: pkg.to_string(), ok: true, msg: String::new() });
+                self.use_list(&kept, true);
+            }
+            Err(e) => self.send(Msg::Removed { pkg: pkg.to_string(), ok: false, msg: e }),
         }
     }
 
@@ -814,6 +835,8 @@ impl Host {
         match cmd {
             AppCmd::ReloadExtensions => self.lists.run(move || s.reload()),
             AppCmd::FetchRepoIndex { repo_url } => self.lists.run(move || s.repo(&repo_url)),
+            AppCmd::CheckExtensions => self.lists.run(move || s.reload()),
+            AppCmd::RemoveExtension { pkg_name } => self.lists.run(move || s.remove(&pkg_name)),
             AppCmd::InstallExtension { apk_url, pkg_name } => self.lists.run(move || s.install(&apk_url, &pkg_name)),
             AppCmd::FetchSourceFeed { source_id, feed, query, page, filters } => self.lists.run(move || {
                 let feed = match feed {
@@ -1067,7 +1090,7 @@ mod tests {
     fn next_not_sources(rx: &mpsc::Receiver<Msg>) -> Msg {
         loop {
             match next(rx) {
-                Msg::Sources(_) => continue,
+                Msg::Sources(_) | Msg::Versions(_) => continue,
                 m => return m,
             }
         }
