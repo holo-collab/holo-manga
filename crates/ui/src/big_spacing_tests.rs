@@ -1178,3 +1178,152 @@ fn a_title_with_no_chapters_shows_its_message_in_the_list_room() {
         assert!(parts_named(&f, "state_block").is_empty(), "{w}x{h}: a title with chapters shows no message block");
     }
 }
+
+const WALK_SIZES: [(f32, f32); 5] = [(1280.0, 800.0), (1920.0, 1080.0), (1920.0, 1200.0), (2560.0, 1080.0), (3840.0, 2160.0)];
+
+/// Draws a few frames (a state that never moved needs no more) and returns the last one's shapes,
+/// logged parts and, when asked for, its picture.
+fn draw_few(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> (Frame, Vec<u8>) {
+    let mut batch = Batch::new();
+    let size = (st.window_w() as u32, st.height as u32);
+    for _ in 0..4 {
+        st.advance_motion_ms(100.0);
+        BIG_LOG.with(|l| l.borrow_mut().clear());
+        draw_app(gl, r, pages, &mut batch, st);
+    }
+    let px = gl.capture(size);
+    (Frame { instances: batch.instances().to_vec(), log: BIG_LOG.with(|l| l.borrow().clone()) }, px)
+}
+
+/// The lit frames of a frame: shapes in the accent blue as thick as the frame is at this height.
+fn lit_frames(f: &Frame, h: f32) -> Vec<Rect> {
+    let t = 6.0 * h / 800.0;
+    f.instances.iter().filter(|i| i.params[3] == KIND_SHAPE && (i.params[1] - t).abs() < 0.6 && is_colour(i, ACCENT)).map(|i| Rect::new(i.rect[0], i.rect[1], i.rect[2], i.rect[3])).collect()
+}
+
+/// No lit frame touches or crosses the window's edge: every kept page, lit on each of its
+/// controls in turn (up to a dozen), at every window shape; the frame is drawn inside the
+/// control's box, so the box must keep the frame's own thickness clear of the edge.
+#[test]
+fn no_lit_frame_on_a_kept_page_touches_the_window_edge() {
+    use manga_core::ui::big_kept_samples::{extensions_tab_sample, kept_sample, kept_setup, KeptPage};
+    let Some((gl, mut r, mut pages)) = renderer() else { return eprintln!("no graphics card: skipped") };
+    let mut bad = Vec::new();
+    for (w, h) in WALK_SIZES {
+        let t = 6.0 * h / 800.0;
+        let mut states: Vec<(String, MangaDb, AppState)> = Vec::new();
+        for p in KeptPage::ALL {
+            let (db, st) = kept_sample(p, kept_setup(w, h));
+            states.push((format!("{p:?}"), db, st));
+        }
+        let (db, st) = extensions_tab_sample(kept_setup(w, h));
+        states.push(("Extensions tab".into(), db, st));
+        for (name, db, mut st) in states {
+            st.big_focus_target();
+            for step in 0..12 {
+                let (f, _) = draw_few(&gl, &mut r, &mut pages, &mut st);
+                for fr in lit_frames(&f, h) {
+                    if fr.x < t - 0.5 || fr.x + fr.w > w - t + 0.5 {
+                        bad.push(format!("{name} {w}x{h} lit control {step}: frame {fr:?} touches the window edge"));
+                    }
+                }
+                st.big_press(PadButton::Pad(manga_core::ui::Dir::Down), 5_000, &db);
+            }
+        }
+    }
+    bad.dedup();
+    assert!(bad.is_empty(), "{} frames:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// The Extensions page's paste field: its lit frame is exactly the drawn field, and the
+/// field says to press A (not "click here") with big-screen mode on.
+#[test]
+fn the_extensions_paste_field_is_lit_on_the_drawn_card_with_no_click_words() {
+    use manga_core::ui::big_kept_samples::{extensions_tab_sample, kept_setup};
+    let Some((gl, mut r, mut pages)) = renderer() else { return eprintln!("no graphics card: skipped") };
+    for (w, h) in WALK_SIZES {
+        let (_db, mut st) = extensions_tab_sample(kept_setup(w, h));
+        let Some((ry, rh, _)) = st.ext_top_rows().into_iter().find(|r| r.2 == manga_core::ui::ExtRow::RepoCard) else { continue };
+        assert!(st.paste_field_words(true).starts_with("Press A to type"), "{w}x{h}");
+        // Light the paste field.
+        let want_y = st.header_bottom() - st.scroll_y + ry;
+        st.big_focus_target();
+        let mut lit = false;
+        for _ in 0..12 {
+            if st.big_focus_rect().is_some_and(|f| (f.y - want_y).abs() < 1.0) {
+                lit = true;
+                break;
+            }
+            st.big_press(PadButton::Pad(manga_core::ui::Dir::Down), 5_000, &_db);
+        }
+        assert!(lit, "{w}x{h}: the paste field cannot be lit");
+        let (f, _) = draw_few(&gl, &mut r, &mut pages, &mut st);
+        let frames = lit_frames(&f, h);
+        assert_eq!(frames.len(), 1, "{w}x{h}: one frame");
+        let card = f.instances.iter().filter(|i| i.params[3] == KIND_SHAPE && !is_colour(i, ACCENT)).map(|i| Rect::new(i.rect[0], i.rect[1], i.rect[2], i.rect[3])).find(|c| (c.x - frames[0].x).abs() <= 1.0 && (c.y - frames[0].y).abs() <= 1.0 && (c.w - frames[0].w).abs() <= 1.0 && (c.h - frames[0].h).abs() <= 1.0 && *c != frames[0]);
+        assert!(card.is_some(), "{w}x{h}: the frame {:?} is not on a drawn card; shapes near: {:?}", frames[0], f.instances.iter().filter(|i| i.params[3] == KIND_SHAPE && (i.rect[1] - frames[0].y).abs() < 30.0).map(|i| i.rect).collect::<Vec<_>>());
+    }
+}
+
+/// The first-start guide in big-screen mode: the step line is in view above the content on every
+/// page, Skip's word has the same room all round as a lit button's label, and between the content
+/// and the buttons there is a clean black gap (nothing of the content shows through or under).
+#[test]
+fn the_first_start_guide_has_its_step_line_in_view_skip_room_and_a_clean_gap() {
+    use manga_core::ui::big_kept_samples::{kept_sample, kept_setup, KeptPage};
+    use manga_core::ui::SetupPage;
+    let Some((gl, mut r, mut pages)) = renderer() else { return eprintln!("no graphics card: skipped") };
+    let ink = |c: &[u8]| c[0] as i32 + c[1] as i32 + c[2] as i32 > 150;
+    for (w, h) in WALK_SIZES {
+        let t = 6.0 * h / 800.0;
+        let gap = filled_gap(h);
+        for p in [SetupPage::Welcome, SetupPage::Storage, SetupPage::Lists, SetupPage::Languages, SetupPage::Done, SetupPage::Restored] {
+            let label = format!("{p:?} {w}x{h}");
+            let (_db, mut st) = kept_sample(KeptPage::Setup(p), kept_setup(w, h));
+            st.big_focus_target();
+            let (f, px) = draw_few(&gl, &mut r, &mut pages, &mut st);
+            let l = st.setup_layout();
+            let (wi, hi) = (w as usize, h as usize);
+            let at = |x: usize, y: usize| &px[(y * wi + x) * 4..(y * wi + x) * 4 + 4];
+            save_rgba(&format!("Setup_{p:?}_{w}x{h}"), &px);
+            // The step line is drawn, in view above the content.
+            if p.step().is_some() {
+                let c = l.counter;
+                let mut n = 0;
+                for y in (c.y as usize)..((c.y + c.h) as usize).min(hi) {
+                    for x in (c.x as usize)..((c.x + c.w) as usize).min(wi) {
+                        n += ink(at(x, y)) as usize;
+                    }
+                }
+                assert!(n > 40, "{label}: the step line is not drawn above the content ({n} light pixels)");
+            }
+            // The gap between the content and the buttons is clean black.
+            let (y0, y1) = (l.view_bottom.ceil() as usize, (l.primary.y.floor() as usize).min(hi));
+            for y in y0..y1 {
+                for x in (l.x as usize)..((l.x + l.w) as usize).min(wi) {
+                    assert!(!ink(at(x, y)), "{label}: content shows in the gap above the buttons at ({x},{y})");
+                }
+            }
+            // Skip, lit: the word keeps the frame's thickness and the same black gap from every side.
+            if let Some(skip) = l.skip {
+                let frames = lit_frames(&f, h);
+                assert!(frames.iter().any(|fr| rect_near(*fr, skip)), "{label}: Skip is not the lit control, frames {frames:?}");
+                let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0usize, usize::MAX, 0usize);
+                let inner = (t + 1.0).ceil() as usize;
+                for y in (skip.y as usize + inner)..((skip.y + skip.h) as usize - inner) {
+                    for x in (skip.x as usize + inner)..((skip.x + skip.w) as usize - inner) {
+                        if ink(at(x, y)) {
+                            x0 = x0.min(x);
+                            x1 = x1.max(x);
+                            y0 = y0.min(y);
+                            y1 = y1.max(y);
+                        }
+                    }
+                }
+                assert!(x0 != usize::MAX, "{label}: Skip's word is not drawn");
+                let room = [x0 as f32 - skip.x - t, skip.x + skip.w - 1.0 - x1 as f32 - t, y0 as f32 - skip.y - t, skip.y + skip.h - 1.0 - y1 as f32 - t];
+                assert!(room.iter().all(|m| *m >= gap - 1.0), "{label}: Skip's word has only {room:?} of room inside its frame (a lit button keeps {gap})");
+            }
+        }
+    }
+}
