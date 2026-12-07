@@ -157,6 +157,8 @@ impl MangaDb {
             );
             CREATE INDEX IF NOT EXISTS idx_manga_tracks ON manga_tracks(manga_id);",
         )?;
+        // The two added link columns, the updates waiting to go to a list site, and the sync log.
+        holo_track::store::create_tables(&self.conn)?;
         // Every translation pressed: its state, why it failed, and its log.
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS translate_runs (
@@ -986,27 +988,7 @@ impl MangaDb {
 
     /// A title's tracking links, in the order they were saved.
     pub fn list_tracks(&self, manga_id: i64) -> rusqlite::Result<Vec<crate::model::TrackLink>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT tracker_id, remote_id, library_id, title, last_chapter_read, total_chapters, score, status, start_date, finish_date, tracking_url, private
-             FROM manga_tracks WHERE manga_id = ?1 ORDER BY id",
-        )?;
-        let rows = stmt.query_map(params![manga_id], |r| {
-            Ok(crate::model::TrackLink {
-                tracker_id: r.get(0)?,
-                remote_id: r.get(1)?,
-                library_id: r.get(2)?,
-                title: r.get(3)?,
-                last_chapter_read: r.get::<_, f64>(4)? as f32,
-                total_chapters: r.get(5)?,
-                score: r.get::<_, f64>(6)? as f32,
-                status: r.get(7)?,
-                start_date: r.get(8)?,
-                finish_date: r.get(9)?,
-                tracking_url: r.get(10)?,
-                private: r.get(11)?,
-            })
-        })?;
-        rows.collect()
+        holo_track::store::list_links(&self.conn, manga_id)
     }
 
     /// One title's history: (chapter url, when last read), every entry it has.
@@ -1598,32 +1580,18 @@ mod tests {
         assert_eq!(names.len(), 2, "{names:?}");
         assert!(names.contains(&"Episode 3".to_string()) && names.contains(&"Episode 2".to_string()), "the download stays: {names:?}");
     }
+
+    #[test]
+    fn the_tracking_tables_are_made_with_the_database() {
+        let db = MangaDb::open_in_memory().unwrap();
+        assert_eq!(holo_track::store::waiting(db.conn()).unwrap(), 0);
+        assert!(holo_track::store::log_rows(db.conn(), 10).unwrap().is_empty());
+        assert!(db.list_tracks(1).unwrap().is_empty());
+    }
 }
 
 /// Replaces a title's tracking links with these (also used inside a restore's transaction).
 pub(crate) fn set_tracks_on(conn: &Connection, manga_id: i64, links: &[crate::model::TrackLink]) -> rusqlite::Result<()> {
-    conn.execute("DELETE FROM manga_tracks WHERE manga_id = ?1", params![manga_id])?;
-    let mut stmt = conn.prepare_cached(
-        "INSERT INTO manga_tracks (manga_id, tracker_id, remote_id, library_id, title, last_chapter_read, total_chapters, score, status, start_date, finish_date, tracking_url, private)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-    )?;
-    for l in links {
-        stmt.execute(params![
-            manga_id,
-            l.tracker_id,
-            l.remote_id,
-            l.library_id,
-            l.title,
-            l.last_chapter_read as f64,
-            l.total_chapters,
-            l.score as f64,
-            l.status,
-            l.start_date,
-            l.finish_date,
-            l.tracking_url,
-            l.private
-        ])?;
-    }
-    Ok(())
+    holo_track::store::replace_links(conn, manga_id, links)
 }
 

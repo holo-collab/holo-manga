@@ -2114,6 +2114,7 @@ mod tests {
                 finish_date: 1_650_000_000_000,
                 tracking_url: "https://tracker.example/1234".into(),
                 private: false,
+                ..Default::default()
             }
         );
         assert_eq!((links[1].tracker_id, links[1].remote_id, links[1].private), (1, 99, true));

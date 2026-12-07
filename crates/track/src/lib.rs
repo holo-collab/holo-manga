@@ -9,7 +9,10 @@ pub mod date;
 pub mod entry;
 pub mod error;
 pub mod http;
+pub mod link;
 pub mod loopback;
+pub mod queue;
+pub mod store;
 pub mod myanimelist;
 pub mod score;
 pub mod secret;
@@ -18,6 +21,7 @@ pub mod trackers;
 
 pub use clients::{Client, client, usable};
 pub use entry::{Found, ListEntry, Write};
+pub use link::TrackLink;
 pub use error::{TrackError, sort_reply};
 pub use http::{HttpReply, HttpRequest, Net, UreqNet};
 pub use secret::Token;
