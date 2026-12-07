@@ -85,13 +85,14 @@ pub enum OptionsFor {
     Description,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KeyboardFor {
+    #[default]
     Search,
     Dialog,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum KeyboardEdit {
     Insert(String),
     Backspace,
@@ -99,6 +100,21 @@ pub enum KeyboardEdit {
     Right,
     Submit,
     Close,
+}
+
+/// What was typed is never written out: a password goes through here too, so a log line or a
+/// failed test shows `Insert(..)` and never the letters.
+impl std::fmt::Debug for KeyboardEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            KeyboardEdit::Insert(_) => f.write_str("Insert(..)"),
+            KeyboardEdit::Backspace => f.write_str("Backspace"),
+            KeyboardEdit::Left => f.write_str("Left"),
+            KeyboardEdit::Right => f.write_str("Right"),
+            KeyboardEdit::Submit => f.write_str("Submit"),
+            KeyboardEdit::Close => f.write_str("Close"),
+        }
+    }
 }
 
 /// One thing the highlight can sit on; the rect is in window positions.
@@ -253,6 +269,14 @@ impl AppState {
         self.big.menu_origin = None;
         self.big.options = None;
         self.big.keyboard = None;
+        if was_on && !on {
+            // The keyboard's room and the search box laid for the big page go with the mode.
+            self.keyboard_h = 0.0;
+            if self.search_active {
+                self.close_inline_search();
+                self.sync_inline_search();
+            }
+        }
         if on && !was_on && !matches!(self.screen, Screen::Reader | Screen::Player) {
             self.back_stack.clear();
             self.screen = Screen::Main(MainTab::Library);
@@ -326,9 +350,9 @@ impl AppState {
         true
     }
 
-    /// Opens search (on one site when given). Body: search task.
-    pub fn big_open_search(&mut self, _site: Option<SourceInfo>, _db: &MangaDb) {
-        self.push_screen(Screen::GlobalSearch);
+    /// Opens search (on one site when given): the page, its text box and the keyboard.
+    pub fn big_open_search(&mut self, site: Option<SourceInfo>, db: &MangaDb) {
+        self.bs_open_search(site, db);
     }
 
     /// Opens the options list for a title, chapter, site or description (see `big_menu.rs`).
@@ -336,8 +360,10 @@ impl AppState {
         self.bs_open_options(of);
     }
 
-    /// Body: keyboard task.
-    pub fn big_open_keyboard(&mut self, _for: KeyboardFor) {}
+    /// Opens the on-screen keyboard (see `big_keyboard.rs`).
+    pub fn big_open_keyboard(&mut self, for_: KeyboardFor) {
+        self.bs_open_keyboard(for_);
+    }
 
     /// A big page or layer takes touches and the mouse.
     pub fn big_owns_input(&self) -> bool {

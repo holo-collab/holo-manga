@@ -162,8 +162,8 @@ fn the_walk_notices_a_target_nothing_leads_to() {
 #[test]
 fn the_walk_notices_a_back_press_that_leads_nowhere() {
     let (db, mut st) = big_sample(BigKind::Message, big_setup(1280.0, 800.0)).unwrap();
-    // An open layer that takes every button and does nothing with B (the keyboard's stub).
-    st.big.keyboard = Some(big_keyboard::Keyboard::default());
+    // A window whose mode is off takes no button, so B changes nothing at all.
+    st.big.on = false;
     let bad = problems(&mut st, &db);
     assert!(bad.iter().any(|p| p.contains("B leads nowhere")), "{bad:?}");
 }

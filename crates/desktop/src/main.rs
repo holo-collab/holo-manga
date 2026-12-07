@@ -825,6 +825,49 @@ struct App {
 }
 
 /// Whether the page under a resting mouse may light up.
+/// Applies one edit from the big-screen on-screen keyboard to the open text field (see
+/// `big_keyboard.rs`): a letter at the cursor, Backspace, the cursor a letter left or right.
+/// Submit gives the field's answer (a dialog's text or password); Close lets an open search
+/// box go without searching.
+pub fn apply_keyboard_edit(p: &mut Prompt, e: manga_core::ui::KeyboardEdit) -> Option<Answer> {
+    use manga_core::ui::KeyboardEdit as E;
+    match e {
+        E::Insert(s) => p.insert(&s),
+        E::Backspace => p.backspace(),
+        E::Left => p.edit(prompt::Edit::Left),
+        E::Right => p.edit(prompt::Edit::Right),
+        E::Submit => return p.submit(),
+        // A search box lets typing go back to the page; a dialog is left as it is.
+        E::Close => {
+            if p.inline.is_some() {
+                p.focused = false;
+            }
+        }
+    }
+    None
+}
+
+/// While the on-screen keyboard is open the text field still takes a real keyboard's letters,
+/// digits, space and Backspace; the keys that would move or press on the keyboard (arrows,
+/// Enter, Escape, Tab, Page Up and Down) are left for the big-screen twin instead.
+fn field_leaves_to_keyboard(keyboard_open: bool, key: &Key) -> bool {
+    keyboard_open
+        && matches!(
+            key,
+            Key::Named(
+                NamedKey::ArrowUp
+                    | NamedKey::ArrowDown
+                    | NamedKey::ArrowLeft
+                    | NamedKey::ArrowRight
+                    | NamedKey::Enter
+                    | NamedKey::Escape
+                    | NamedKey::Tab
+                    | NamedKey::PageUp
+                    | NamedKey::PageDown
+            )
+        )
+}
+
 fn hover_free(prompt: Option<&prompt::Prompt>, settings_open: bool) -> bool {
     prompt.is_none_or(|p| p.inline.is_some()) && !settings_open
 }
@@ -1430,6 +1473,7 @@ impl App {
             }
             match cmd {
                 AppCmd::ShowTextPrompt { kind, title, hint, initial } => self.prompt = Some(Prompt::dialog(kind, title, hint, initial)),
+                AppCmd::KeyboardEdit(e) => self.keyboard_edit(e),
                 AppCmd::ShowInlineSearch { show, focus, initial, hint, top_px, height_px, left_px, right_px } => {
                     self.prompt = show.then(|| Prompt::inline(initial, hint, focus, (left_px, top_px, right_px, height_px)));
                 }
@@ -2044,7 +2088,12 @@ impl App {
     /// Keys while a text box is open; false when the box doesn't want them.
     fn prompt_key(&mut self, key: &Key, text: Option<&str>) -> bool {
         let ctrl = self.ctrl();
+        let keyboard_open = self.state.big.keyboard.is_some();
         let Some(p) = self.prompt.as_mut().filter(|p| p.focused) else { return false };
+        // With the big-screen keyboard open, the arrows, Enter and Escape drive it (the twin).
+        if field_leaves_to_keyboard(keyboard_open, key) {
+            return false;
+        }
         match key {
             Key::Named(NamedKey::Enter) => self.prompt_confirm(),
             Key::Named(NamedKey::Escape) => self.prompt_cancel(),
@@ -2093,6 +2142,21 @@ impl App {
         }
         self.dirty = true;
         true
+    }
+
+    /// An edit from the big-screen on-screen keyboard goes to the open text field, as if typed.
+    /// Submit is Enter: the search runs or the dialog answers.
+    fn keyboard_edit(&mut self, e: manga_core::ui::KeyboardEdit) {
+        if self.prompt.is_none() {
+            return;
+        }
+        if e == manga_core::ui::KeyboardEdit::Submit {
+            self.prompt_confirm();
+        } else if let Some(p) = self.prompt.as_mut() {
+            apply_keyboard_edit(p, e);
+            self.prompt_changed();
+        }
+        self.dirty = true;
     }
 
     /// The search bar searches again whenever its text changes.
@@ -2748,6 +2812,71 @@ fn main() {
 mod tests {
     #[cfg(target_os = "linux")]
     use std::path::PathBuf;
+
+    #[test]
+    fn keyboard_edits_change_the_prompt() {
+        use crate::prompt::{Answer, Prompt};
+        use manga_core::ui::KeyboardEdit as E;
+        let mut p = Prompt::dialog(7, "Name".into(), String::new(), String::new());
+        for e in [E::Insert("h".into()), E::Insert("i".into()), E::Insert("!".into())] {
+            assert_eq!(super::apply_keyboard_edit(&mut p, e), None);
+        }
+        assert_eq!(p.text, "hi!");
+        super::apply_keyboard_edit(&mut p, E::Backspace);
+        assert_eq!(p.text, "hi");
+        // The cursor goes one letter left, so the next letter lands before the last one.
+        super::apply_keyboard_edit(&mut p, E::Left);
+        super::apply_keyboard_edit(&mut p, E::Insert("o".into()));
+        assert_eq!(p.text, "hoi");
+        super::apply_keyboard_edit(&mut p, E::Right);
+        super::apply_keyboard_edit(&mut p, E::Insert("?".into()));
+        assert_eq!(p.text, "hoi?");
+        assert_eq!(super::apply_keyboard_edit(&mut p, E::Submit), Some(Answer::Text { kind: 7, text: "hoi?".into() }));
+    }
+
+    #[test]
+    fn a_password_is_typed_and_answered_without_showing_it() {
+        use crate::prompt::{Answer, Prompt};
+        use manga_core::ui::KeyboardEdit as E;
+        let mut p = Prompt::password(2, "");
+        for c in ["s", "e", "c"] {
+            super::apply_keyboard_edit(&mut p, E::Insert(c.into()));
+        }
+        assert!(p.secret, "it keeps drawing dots");
+        assert_eq!(super::apply_keyboard_edit(&mut p, E::Submit), Some(Answer::Password { kind: 2, p1: "sec".into(), p2: String::new() }));
+    }
+
+    #[test]
+    fn closing_lets_a_search_box_go_and_keeps_its_words() {
+        use crate::prompt::Prompt;
+        use manga_core::ui::KeyboardEdit as E;
+        let mut bar = Prompt::inline("moon".into(), "Search".into(), true, (10, 10, 10, 44));
+        assert_eq!(super::apply_keyboard_edit(&mut bar, E::Close), None);
+        assert!(!bar.focused, "typing goes back to the page's own keys");
+        assert_eq!(bar.text, "moon");
+        let mut dialog = Prompt::dialog(1, "Name".into(), String::new(), "abc".into());
+        assert_eq!(super::apply_keyboard_edit(&mut dialog, E::Close), None);
+        assert!(dialog.focused, "a dialog stays as it is");
+    }
+
+    #[test]
+    fn a_real_keyboard_types_into_the_field_while_the_on_screen_one_is_open() {
+        use winit::keyboard::{Key, NamedKey as N};
+        // The letters the twin uses for X, Y and the Menu button are letters in the field.
+        for c in ["x", "y", "m", "q", "7", " ", "X"] {
+            assert!(!super::field_leaves_to_keyboard(true, &Key::Character(c.into())), "{c:?} is typed");
+        }
+        assert!(!super::field_leaves_to_keyboard(true, &Key::Named(N::Backspace)), "Backspace deletes in the field");
+        assert!(!super::field_leaves_to_keyboard(true, &Key::Named(N::Space)));
+        // The keys that drive the on-screen keyboard go to the twin.
+        for k in [N::ArrowUp, N::ArrowDown, N::ArrowLeft, N::ArrowRight, N::Enter, N::Escape, N::Tab, N::PageUp, N::PageDown] {
+            assert!(super::field_leaves_to_keyboard(true, &Key::Named(k)), "{k:?} drives the keyboard");
+            assert!(!super::field_leaves_to_keyboard(false, &Key::Named(k)), "{k:?} keeps its old work with no keyboard open");
+        }
+        for c in ["x", "m"] {
+            assert!(!super::field_leaves_to_keyboard(false, &Key::Character(c.into())));
+        }
+    }
 
     #[test]
     fn the_search_bar_does_not_stop_the_mouse_lighting_the_page_but_a_dialog_does() {
