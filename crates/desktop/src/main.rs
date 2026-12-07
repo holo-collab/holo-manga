@@ -1632,6 +1632,12 @@ impl App {
         let db = &self.db;
         let st = &mut self.state;
         match msg {
+            Msg::BigStatus(s) => {
+                if st.big.status != s {
+                    st.big.status = s;
+                    self.dirty = true;
+                }
+            }
             Msg::Sources(list) => {
                 st.on_sources_loaded(list);
                 st.save_settings_if_changed(db);
@@ -2587,10 +2593,15 @@ impl ApplicationHandler<Msg> for App {
         self.log_pad();
         // The top bar's battery and Wi-Fi are read when the clock's minute turns.
         let minute = now / 60_000;
-        if self.state.big_on() {
+        // Only a page that draws the top bar needs the clock and the status; they are read on a
+        // worker (the Windows Wi-Fi question is not quick).
+        if self.state.big_top_bar_shown() {
             if minute != self.big_status_minute {
                 self.big_status_minute = minute;
-                self.state.big.status = manga_core::ui::BigStatus { battery: big_start::battery(), wifi: big_start::wifi() };
+                let send = self.send.clone();
+                let _ = std::thread::Builder::new().name("big-status".into()).spawn(move || {
+                    send(Msg::BigStatus(manga_core::ui::BigStatus { battery: big_start::battery(), wifi: big_start::wifi() }));
+                });
                 self.dirty = true;
             }
         } else {
@@ -2623,7 +2634,7 @@ impl ApplicationHandler<Msg> for App {
         self.dirty |= checking != self.state.lib_sync.is_some();
         // The reader's bars hide when their time is up: one wake-up, not a steady tick.
         self.dirty |= self.state.reader_hud_tick(now);
-        let minute_wake = self.state.big_on().then(|| (minute + 1) * 60_000);
+        let minute_wake = self.state.big_top_bar_shown().then(|| (minute + 1) * 60_000);
         let hud_wake = [self.state.reader_hud_wake(), self.state.big_input_wake(), minute_wake].into_iter().flatten().min();
         let player_ticking = self.state.player_wants_tick();
         if player_ticking {

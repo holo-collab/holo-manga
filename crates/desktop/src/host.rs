@@ -32,6 +32,8 @@ pub enum Msg {
     Addon(AddonNews),
     /// A sharpened page or chapter.
     Sharpened(crate::sharpen::Done),
+    /// The top bar's battery and Wi-Fi, read away from the window's thread.
+    BigStatus(manga_core::ui::BigStatus),
     Sources(Vec<SourceInfo>),
     Feed { source_id: i64, page: i32, items: Vec<MangaItem>, more: bool, err: Option<String> },
     GlobalSearch { source_id: i64, query: String, items: Vec<MangaItem>, err: Option<String> },

@@ -441,3 +441,20 @@ fn enter_on_the_big_search_box_shows_the_real_keyboards_field_not_the_on_screen_
     st.big_press(PadButton::A, 0, &db);
     assert_eq!(st.big_layer(), Some(BigLayer::Keyboard));
 }
+
+// Minor 6
+
+#[test]
+fn only_pages_with_a_top_bar_ask_for_the_clock_and_status() {
+    use super::big_kept_samples::{kept_sample, kept_setup, KeptPage};
+    for kind in [BigKind::GridManga, BigKind::Updates, BigKind::Browse, BigKind::Site, BigKind::Title] {
+        let (_db, st) = big_sample(kind, big_setup(1280.0, 800.0)).unwrap();
+        assert!(st.big_top_bar_shown(), "{kind:?}");
+    }
+    let (_db, st) = big_sample(BigKind::Search, big_setup(1280.0, 800.0)).unwrap();
+    assert!(!st.big_top_bar_shown(), "Search has no top bar");
+    let (_db, st) = kept_sample(KeptPage::Settings, kept_setup(1280.0, 800.0));
+    assert!(!st.big_top_bar_shown(), "a kept page has none");
+    let off = AppState::new(1.0);
+    assert!(!off.big_top_bar_shown(), "the mode off");
+}

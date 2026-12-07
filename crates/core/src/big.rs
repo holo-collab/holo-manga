@@ -220,6 +220,12 @@ impl AppState {
         })
     }
 
+    /// The page draws the top bar (clock, battery, Wi-Fi): the home pages, a site's page and a
+    /// title's page. Search, the kept pages, the reader and the player show none.
+    pub fn big_top_bar_shown(&self) -> bool {
+        matches!(self.big_page(), Some(BigPage::Grid | BigPage::Updates | BigPage::Browse | BigPage::Site | BigPage::Title))
+    }
+
     pub fn big_layer(&self) -> Option<BigLayer> {
         if !self.big.on {
             return None;

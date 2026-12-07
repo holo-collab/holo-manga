@@ -42,6 +42,10 @@ pub fn battery_linux(root: &Path) -> Option<u8> {
         if kind.trim() != "Battery" {
             return None;
         }
+        // A pad's or a wireless mouse's battery is listed here too, marked as a device's.
+        if std::fs::read_to_string(d.join("scope")).is_ok_and(|s| s.trim() == "Device") {
+            return None;
+        }
         let n: u32 = std::fs::read_to_string(d.join("capacity")).ok()?.trim().parse().ok()?;
         Some(n.min(100) as u8)
     })
@@ -94,6 +98,12 @@ pub fn battery() -> Option<u8> {
     (ok && s.battery_flag != 128 && s.battery_percent <= 100).then_some(s.battery_percent)
 }
 
+/// What the Windows adapter question leaves out: the address lists (unicast 1, anycast 2,
+/// multicast 4, DNS servers 8). Only the adapter's type and state are read, which come with
+/// every record. (0x10, 0x40 and 0x80 would ask for more: prefixes, WINS and gateways.)
+#[cfg_attr(not(windows), allow(dead_code))]
+const ADAPTER_QUERY_FLAGS: u32 = 0x1 | 0x2 | 0x4 | 0x8;
+
 #[cfg(windows)]
 pub fn wifi() -> Option<bool> {
     #[link(name = "iphlpapi")]
@@ -109,7 +119,7 @@ pub fn wifi() -> Option<bool> {
     let mut buf: Vec<u64> = Vec::new();
     for _ in 0..3 {
         buf = vec![0u64; (size as usize).div_ceil(8)];
-        let r = unsafe { GetAdaptersAddresses(0, 0x0010 | 0x0020 | 0x0040 | 0x0080, std::ptr::null_mut(), buf.as_mut_ptr() as *mut u8, &mut size) };
+        let r = unsafe { GetAdaptersAddresses(0, ADAPTER_QUERY_FLAGS, std::ptr::null_mut(), buf.as_mut_ptr() as *mut u8, &mut size) };
         match r {
             0 => break,
             111 => continue,
@@ -233,6 +243,39 @@ mod tests {
         put(&n, "wlan0/operstate", "up\n");
         assert_eq!(wifi_linux(&n), Some(true));
         let _ = std::fs::remove_dir_all(&n);
+    }
+
+    #[test]
+    fn a_controllers_or_mouses_battery_is_not_the_computers() {
+        let p = pretend("power_device");
+        // A pad's battery sorts first and says it belongs to a device; the computer's own follows.
+        put(&p, "hidpp_battery_0/type", "Battery\n");
+        put(&p, "hidpp_battery_0/scope", "Device\n");
+        put(&p, "hidpp_battery_0/capacity", "15\n");
+        put(&p, "ps-controller-battery-aa/type", "Battery\n");
+        put(&p, "ps-controller-battery-aa/scope", "Device\n");
+        put(&p, "ps-controller-battery-aa/capacity", "40\n");
+        assert_eq!(battery_linux(&p), None, "only device batteries: the computer has none");
+        put(&p, "macbook/type", "Battery\n");
+        put(&p, "macbook/scope", "System\n");
+        put(&p, "macbook/capacity", "82\n");
+        assert_eq!(battery_linux(&p), Some(82));
+        // A battery with no scope file counts as the computer's (as before).
+        put(&p, "BAT1/type", "Battery\n");
+        put(&p, "BAT1/capacity", "70\n");
+        let only = pretend("power_noscope");
+        put(&only, "BAT0/type", "Battery\n");
+        put(&only, "BAT0/capacity", "55\n");
+        assert_eq!(battery_linux(&only), Some(55));
+        let _ = std::fs::remove_dir_all(&p);
+        let _ = std::fs::remove_dir_all(&only);
+    }
+
+    #[test]
+    fn the_windows_wifi_question_asks_for_less_not_more() {
+        // Only the "skip" bits (1 to 8): none of the "include" bits (prefixes, WINS, gateways).
+        assert_eq!(ADAPTER_QUERY_FLAGS & 0xF0, 0);
+        assert_eq!(ADAPTER_QUERY_FLAGS, 0xF);
     }
 
     #[test]
