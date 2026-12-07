@@ -610,16 +610,10 @@ impl AppState {
 
 // ---- the "Torrentio source" row ----
 
-/// Where the source's own line starts inside the row, dp from the card's top (under the name).
-const SOURCE_STATUS_TOP_DP: f32 = 36.0;
-/// The source row is this high, dp: the title, the source's own line, then the buttons.
-pub const SOURCE_ROW_DP: f32 = SOURCE_STATUS_TOP_DP + gp::ROW_DESC_LINE_DP + 10.0 + BUTTON_H_DP + CORNER_G_BUTTON_DP;
+/// The source row is as high as an add-on card: the title, then one line with the state words on the left and the button on the right.
+pub const SOURCE_ROW_DP: f32 = ADDON_ROW_DP;
 /// The row's name. Only the Torrentio add-on is downloaded from it (the AI chip files and the translation pack come from elsewhere).
 pub const SOURCE_TITLE: &str = "Torrentio source";
-/// Side by side, the two buttons need this much room for the long one, dp; less and they stand in two rows.
-const SOURCE_BUILTIN_MIN_DP: f32 = 190.0;
-/// The widest the "built-in" button gets, dp.
-const SOURCE_BUILTIN_W_DP: f32 = 200.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddonSourceButton {
@@ -631,7 +625,7 @@ impl AddonSourceButton {
     pub fn label(self) -> &'static str {
         match self {
             AddonSourceButton::Change => "Change",
-            AddonSourceButton::UseBuiltin => "Use the built-in source",
+            AddonSourceButton::UseBuiltin => "Use built-in",
         }
     }
 }
@@ -648,15 +642,14 @@ pub struct AddonSourceRowAt {
 }
 
 impl AppState {
-    /// The buttons stand in two rows (a page was added and the card is too narrow for both side by side).
-    fn source_stacked(&self) -> bool {
-        let card_dp = (self.content_width() / self.density) - 2.0 * ADDON_SIDE_DP;
-        self.addon_source_custom() && card_dp - (CORNER_G_BUTTON_DP + 16.0 + ADDON_BTN_GAP_DP + BUTTON_W_DP) < SOURCE_BUILTIN_MIN_DP
+    /// A page was added: both buttons need the room, so the words stand on a line above them (as on an add-on card whose words do not fit).
+    fn source_words_above(&self) -> bool {
+        self.addon_source_custom()
     }
 
     /// The source row's height, dp.
     pub fn source_row_dp(&self) -> f32 {
-        SOURCE_ROW_DP + if self.source_stacked() { BUTTON_H_DP + ADDON_BTN_GAP_DP } else { 0.0 }
+        if self.source_words_above() { ADDON_BAND_TOP_DP + gp::ROW_DESC_LINE_DP + ADDON_BTN_GAP_DP + BUTTON_H_DP + CORNER_G_BUTTON_DP } else { SOURCE_ROW_DP }
     }
 
     /// The page the Torrentio add-on comes from now, as "owner/repo".
@@ -670,7 +663,7 @@ impl AppState {
 
     /// The source's own line on the row.
     pub fn addon_source_words(&self) -> String {
-        if self.addon_source_custom() { format!("Added by you: {}", self.settings.addon_source) } else { format!("Built-in: {}", self.addon_source()) }
+        if self.addon_source_custom() { self.settings.addon_source.clone() } else { format!("Built-in: {}", self.addon_source()) }
     }
 
     /// The row, below the add-ons.
@@ -685,19 +678,17 @@ impl AppState {
         let change = Rect::new(right - BUTTON_W_DP * d, by, BUTTON_W_DP * d, BUTTON_H_DP * d);
         let mut buttons = vec![(change, AddonSourceButton::Change)];
         if self.addon_source_custom() {
-            if self.source_stacked() {
-                // Two rows: the long button on its own line above, Change in the corner.
-                let y = by - (BUTTON_H_DP + ADDON_BTN_GAP_DP) * d;
-                buttons.insert(0, (Rect::new(card.x + CORNER_G_BUTTON_DP * d, y, card.w - 2.0 * CORNER_G_BUTTON_DP * d, BUTTON_H_DP * d), AddonSourceButton::UseBuiltin));
-            } else {
-                let room = (change.x - ADDON_BTN_GAP_DP * d) - (card.x + 16.0 * d);
-                let bw = room.min(SOURCE_BUILTIN_W_DP * d).max(BUTTON_W_DP * d);
-                buttons.insert(0, (Rect::new(change.x - ADDON_BTN_GAP_DP * d - bw, by, bw, BUTTON_H_DP * d), AddonSourceButton::UseBuiltin));
-            }
+            buttons.insert(0, (Rect::new(change.x - ADDON_BTN_GAP_DP * d - BUTTON_W_DP * d, by, BUTTON_W_DP * d, BUTTON_H_DP * d), AddonSourceButton::UseBuiltin));
         }
         let text_x = card.x + 16.0 * d;
         let text_w = (card.w - 32.0 * d).max(1.0);
-        Some(AddonSourceRowAt { card, buttons, text_x, text_w, status: Rect::new(text_x, card.y + SOURCE_STATUS_TOP_DP * d, text_w, gp::ROW_DESC_LINE_DP * d) })
+        let status = if self.source_words_above() {
+            Rect::new(text_x, card.y + ADDON_BAND_TOP_DP * d, text_w, gp::ROW_DESC_LINE_DP * d)
+        } else {
+            let h = gp::ROW_DESC_LINE_DP * d;
+            Rect::new(text_x, by + (BUTTON_H_DP * d - h) * 0.5, (change.x - ADDON_STATUS_GAP_DP * d - text_x).max(20.0 * d), h)
+        };
+        Some(AddonSourceRowAt { card, buttons, text_x, text_w, status })
     }
 
     /// The typed address of a page.

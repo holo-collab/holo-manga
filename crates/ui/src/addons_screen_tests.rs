@@ -331,7 +331,7 @@ fn the_add_on_source_row_and_its_question_in_both_looks_and_themes() {
     }
 }
 
-/// A phone 320 dp wide: the two buttons of a custom source stand in two rows and fit, and the
+/// A phone 320 dp wide: the two buttons of a custom source stand side by side and fit, and the
 /// question with a very long page name stays inside its box.
 #[test]
 fn the_source_row_at_320_dp_and_a_very_long_name_in_both_looks_and_themes() {
@@ -351,7 +351,8 @@ fn the_source_row_at_320_dp_and_a_very_long_name_in_both_looks_and_themes() {
             save(&format!("n320-custom-{l}-{t}"), &shot(&gl, &mut r, &mut pages, &mut st));
             let row = st.addon_source_row().unwrap();
             let [(a, _), (b, _)] = row.buttons[..] else { panic!() };
-            assert!(a.y + a.h <= b.y, "{l} {t}: two rows");
+            assert!(a.x + a.w <= b.x && a.y == b.y, "{l} {t}: the two buttons stand side by side, never stacked");
+            assert!(row.status.y + row.status.h <= a.y, "{l} {t}: the words are above the buttons");
             assert!(row.card.y + row.card.h <= st.height, "{l} {t}: the row is on the page");
             st.addons.asking_source = Some(format!("{}/{}", "o".repeat(39), "r".repeat(100)));
             for _ in 0..10 {
@@ -360,6 +361,44 @@ fn the_source_row_at_320_dp_and_a_very_long_name_in_both_looks_and_themes() {
             save(&format!("n320-long-ask-{l}-{t}"), &shot(&gl, &mut r, &mut pages, &mut st));
             let (boxr, _) = st.addon_dialog_rects().unwrap();
             assert!(boxr.x >= 0.0 && boxr.x + boxr.w <= st.width, "{l} {t}: the box is on the screen");
+        }
+    }
+}
+
+/// The source card at 360 dp and 390 dp in both looks: the state words and Change share one line, a long name is cut in its middle and stays inside, and a page added by the owner puts both buttons on one line.
+#[test]
+fn the_source_card_has_the_state_line_and_its_button_on_one_row_at_360_and_390_dp() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for width in [720.0f32, 780.0] {
+        for (look, l) in [(Look::Modern, "modern"), (Look::Classic, "classic")] {
+            let (_db, mut st) = base(true, look);
+            st.width = width;
+            st.addons.qualcomm_chip = true;
+            st.screen = Screen::Main(MainTab::More);
+            st.open_addons();
+            let dp = (width / 2.0) as u32;
+            let tag = format!("{l} {dp}");
+            save(&format!("source-row-builtin-{l}-{dp}"), &shot(&gl, &mut r, &mut pages, &mut st));
+            let row = st.addon_source_row().unwrap();
+            let [(change, _)] = row.buttons[..] else { panic!("{tag}") };
+            assert!(row.status.x + row.status.w <= change.x && row.status.y >= row.card.y + 40.0 * st.density, "{tag}: the words are left of Change on the button's row");
+            assert!(row.status.y + row.status.h <= change.y + change.h && row.status.y >= change.y, "{tag}: one row");
+            let pal = crate::palette::palette(&st);
+            let em = pal.px(crate::palette::Role::RowDesc, st.density);
+            let words = crate::addons_draw::middle_cut(&mut r, &st.addon_source_words(), em, row.status.w, pal.weight(crate::palette::Role::RowDesc));
+            assert!(r.measure(&words, em, row.status.w * 4.0, pal.weight(crate::palette::Role::RowDesc)) <= row.status.w, "{tag}: the words fit");
+            assert!(words.starts_with("Built-in: ") && words.ends_with("torrentio") || words.contains('…'), "{tag}: {words}");
+            st.settings.addon_source = format!("{}/{}", "someone-with-a-long-name", "and-a-very-long-repository-name-too");
+            save(&format!("source-row-custom-{l}-{dp}"), &shot(&gl, &mut r, &mut pages, &mut st));
+            let row = st.addon_source_row().unwrap();
+            let [(a, _), (b, _)] = row.buttons[..] else { panic!("{tag}") };
+            assert!(a.x + a.w <= b.x && a.y == b.y, "{tag}: both buttons on one line");
+            assert!(row.card.y + row.card.h <= st.height, "{tag}: on the page");
+            let words = crate::addons_draw::middle_cut(&mut r, &st.addon_source_words(), em, row.status.w, pal.weight(crate::palette::Role::RowDesc));
+            assert!(words.contains('…') && words.starts_with("someone") && words.ends_with("name-too"), "{tag}: {words}");
         }
     }
 }

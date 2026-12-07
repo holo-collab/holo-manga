@@ -70,11 +70,29 @@ fn draw_source_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     batch.rect(row.card, Rgba::hex(pal.card), pal.r_card * d);
     r.text(gl, batch, manga_core::ui::SOURCE_TITLE, row.text_x, label_baseline(row.card.y + 12.0 * d, 22.0 * d, em_t), em_t, row.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
     let words = st.addon_source_words();
-    r.text(gl, batch, &words, row.text_x, label_baseline(row.status.y, row.status.h, em_d), em_d, row.status.w, Rgba::hex(pal.text), pal.weight(Role::RowDesc));
+    let words = middle_cut(r, &words, em_d, row.status.w, pal.weight(Role::RowDesc));
+    r.text(gl, batch, &words, row.text_x, label_baseline(row.status.y, row.status.h, em_d), em_d, row.status.w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
     for (rect, b) in &row.buttons {
         let kind = ButtonKind::Tinted;
         draw_button(gl, r, batch, pal, d, *rect, b.label(), kind, false);
     }
+}
+
+/// `text` cut in its middle with an ellipsis until it fits `max_w` (a long name keeps its start and its end).
+pub(crate) fn middle_cut(r: &mut Renderer, text: &str, em_px: f32, max_w: f32, weight: manga_platform::fonts::Weight) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if r.measure(text, em_px, max_w * 4.0, weight) <= max_w {
+        return text.to_string();
+    }
+    for drop in 1..chars.len() {
+        let keep = chars.len() - drop;
+        let (head, tail) = (keep - keep / 2, keep / 2);
+        let cut: String = chars[..head].iter().chain(['…'].iter()).chain(chars[chars.len() - tail..].iter()).collect();
+        if r.measure(&cut, em_px, max_w * 4.0, weight) <= max_w {
+            return cut;
+        }
+    }
+    "…".to_string()
 }
 
 /// The words of a row's bottom line cut into the lines drawn, and the room they have: the row's
