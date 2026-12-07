@@ -737,7 +737,7 @@ fn a_kept_page_gets_the_frame_and_the_hints_strip() {
     let f = draw_rest(&gl, &mut r, &mut pages, &mut st, Some("Kept_1280x800"));
     let frames: Vec<&Instance> = f.instances.iter().filter(|i| i.params[3] == KIND_SHAPE && (i.params[1] - 6.0).abs() < 0.01 && is_colour(i, ACCENT)).collect();
     assert_eq!(frames.len(), 1, "one frame");
-    assert!(rect_near(Rect::new(frames[0].rect[0], frames[0].rect[1], frames[0].rect[2], frames[0].rect[3]), Rect::new(294.0, 294.0, 412.0, 82.0)));
+    assert!(rect_near(Rect::new(frames[0].rect[0], frames[0].rect[1], frames[0].rect[2], frames[0].rect[3]), Rect::new(300.0, 300.0, 400.0, 70.0)), "a kept page's frame lies inside the control's box");
     assert_eq!(parts_named(&f, "hints_strip").len(), 1, "the hints strip is at the foot");
     assert!(rect_near(parts_named(&f, "hints_strip")[0], Rect::new(0.0, 736.0, 1280.0, 64.0)));
     assert!(parts_named(&f, "top_bar").is_empty(), "a kept page keeps its own header");
@@ -759,5 +759,81 @@ fn nothing_is_drawn_at_rest() {
         let Some((_db, mut st)) = big_sample(kind, big_setup(1280.0, 800.0)) else { continue };
         draw_rest(&gl, &mut r, &mut pages, &mut st, None);
         assert!(!st.needs_scroll_frame(), "{kind:?} still asks for frames at rest");
+    }
+}
+
+/// How much of the pixel run `from..to` (along one line of the picture) is the frame's blue.
+fn blue_share(px: &[u8], w: usize, h: usize, a: (i32, i32), b: (i32, i32)) -> f32 {
+    let (mut hit, mut n) = (0, 0);
+    let (dx, dy) = ((b.0 - a.0).signum(), (b.1 - a.1).signum());
+    let (mut x, mut y) = a;
+    loop {
+        n += 1;
+        if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+            let i = (y as usize * w + x as usize) * 4;
+            let near_c = |c: u8, want: u32| (c as i32 - want as i32).abs() <= 6;
+            if near_c(px[i], (ACCENT >> 16) & 0xFF) && near_c(px[i + 1], (ACCENT >> 8) & 0xFF) && near_c(px[i + 2], ACCENT & 0xFF) {
+                hit += 1;
+            }
+        }
+        if (x, y) == b {
+            break;
+        }
+        x += dx;
+        y += dy;
+    }
+    hit as f32 / n as f32
+}
+
+/// The blue frame on a kept page or panel lies inside the control's box, whole, on every side.
+#[test]
+fn the_frame_on_kept_pages_and_panels_is_whole_and_exactly_on_the_control() {
+    use manga_core::ui::big_kept_samples::{kept_sample, kept_setup, KeptPage};
+    let Some((gl, mut r, mut pages)) = renderer() else { return eprintln!("no graphics card: skipped") };
+    let cases: Vec<(&str, KeptPage, fn(&mut AppState), bool)> = vec![
+        ("settings", KeptPage::Settings, |_| {}, false),
+        ("history", KeptPage::History, |_| {}, false),
+        ("history_question", KeptPage::History, |st| st.history_dialog = Some(manga_core::ui::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into() }), true),
+    ];
+    for (w, h) in [(1280.0f32, 800.0f32), (1920.0, 1080.0)] {
+        for (name, page, open, _panel) in &cases {
+            let (_db, mut st) = kept_sample(*page, kept_setup(w, h));
+            open(&mut st);
+            st.fit_frame();
+            let size = (w as u32, h as u32);
+            let mut batch = Batch::new();
+            for _ in 0..30 {
+                st.advance_motion_ms(100.0);
+                draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+            }
+            let px = gl.capture(size);
+            save_rgba(&format!("frame_{name}_{w}x{h}"), &px);
+            let rect = st.big_focus_rect().unwrap_or_else(|| panic!("{name}: nothing is highlighted"));
+            let t = (6.0 * h / 800.0).round() as i32;
+            let (x0, y0, x1, y1) = (rect.x.round() as i32, rect.y.round() as i32, (rect.x + rect.w).round() as i32, (rect.y + rect.h).round() as i32);
+            let (wi, hi) = (w as usize, h as usize);
+            assert!(x0 >= 0 && y0 >= 0 && x1 <= w as i32 && y1 <= h as i32, "{name} {w}x{h}: the control {rect:?} is not inside the window");
+            let (cx, cy) = ((x0 + x1) / 2, (y0 + y1) / 2);
+            // The middle of each side of the ring is blue along its whole length...
+            let on = |a: (i32, i32), b: (i32, i32), side: &str| {
+                let s = blue_share(&px, wi, hi, a, b);
+                assert!(s > 0.97, "{name} {w}x{h}: the {side} of the frame is only {:.0}% blue", s * 100.0);
+            };
+            let m = t / 2;
+            on((x0 + t, y0 + m), (x1 - t, y0 + m), "top");
+            on((x0 + t, y1 - 1 - m), (x1 - t, y1 - 1 - m), "bottom");
+            on((x0 + m, y0 + t), (x0 + m, y1 - t), "left");
+            on((x1 - 1 - m, y0 + t), (x1 - 1 - m, y1 - t), "right");
+            // ...and the line just outside it is not (the frame does not spill out of the box).
+            let off = |a: (i32, i32), b: (i32, i32), side: &str| {
+                let s = blue_share(&px, wi, hi, a, b);
+                assert!(s < 0.3, "{name} {w}x{h}: blue lies outside the {side} of the control ({:.0}%)", s * 100.0);
+            };
+            off((x0 + t, y0 - 2), (x1 - t, y0 - 2), "top");
+            off((x0 + t, y1 + 1), (x1 - t, y1 + 1), "bottom");
+            off((x0 - 2, y0 + t), (x0 - 2, y1 - t), "left");
+            off((x1 + 1, y0 + t), (x1 + 1, y1 - t), "right");
+            let _ = (cx, cy);
+        }
     }
 }

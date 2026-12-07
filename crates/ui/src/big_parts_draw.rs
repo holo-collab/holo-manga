@@ -172,6 +172,15 @@ pub(crate) fn focus_frame(batch: &mut Batch, st: &AppState, rect: Rect) {
     batch.outline(outer, col(ACCENT), 0.0, f);
 }
 
+/// The same frame drawn inside `rect`, for the pages kept from the normal interface: some of
+/// their rows touch the window's edge, so a frame outside the box would be cut off there.
+pub(crate) fn focus_frame_inside(batch: &mut Batch, st: &AppState, rect: Rect) {
+    let f = grid_geom(st.window_w(), st.height).frame;
+    let base = snap(rect);
+    log_part("focus_frame", base);
+    batch.outline(base, col(ACCENT), 0.0, f);
+}
+
 /// Plain black at 60% over `rect`: what the side menu and the option lists dim behind them.
 pub(crate) fn dim(batch: &mut Batch, _st: &AppState, rect: Rect) {
     log_part("dim", rect);

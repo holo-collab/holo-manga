@@ -660,6 +660,16 @@ impl AppState {
 
     /// A press may have opened or closed a panel: remember what opened it, and when it has
     /// closed put the highlight back on that control (not on whatever lies nearest the list).
+    /// The frame is drawn inside the control's box: on a kept page and on a panel from the
+    /// normal interface (their rows can touch the window's edge). Big pages and the
+    /// side menu and option lists have their own parts and keep the frame outside.
+    pub fn big_frame_inside(&self) -> bool {
+        match self.big_layer() {
+            Some(_) => false,
+            None => self.big_page() == Some(BigPage::Kept) || (self.big_on() && self.modal_open()),
+        }
+    }
+
     pub(crate) fn kept_after_panel(&mut self, was_open: bool, pressed: Target) {
         let open = self.modal_open();
         if open && !was_open {
