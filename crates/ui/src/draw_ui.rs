@@ -2123,6 +2123,10 @@ pub(crate) fn draw_subpage_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch:
 }
 
 fn draw_navigation(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
+    // Big-screen mode has no side panel, rail or tab bar on its kept pages.
+    if st.big_on() {
+        return;
+    }
     if st.framed_main() {
         // The sidebar is drawn beside the page, after it is moved into place. Picking covers
         // still gets its glass tray, in the middle of the page and clear of the panel.

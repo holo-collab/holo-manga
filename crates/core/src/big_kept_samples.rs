@@ -149,6 +149,7 @@ pub fn kept_sample(p: KeptPage, s: SampleSetup) -> (MangaDb, AppState) {
     st.torrentio_ready = true;
     st.screen = Screen::Main(MainTab::Library);
     st.set_big_screen(true, true, &db);
+    st.set_window_width(s.width);
     st.take_cmds();
     st.history = (0..14)
         .map(|i| HistoryEntry {

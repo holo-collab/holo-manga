@@ -24,6 +24,61 @@ fn centre(r: Rect) -> (f32, f32) {
     (r.x + r.w / 2.0, r.y + r.h / 2.0)
 }
 
+/// One control followed through scrolls. The band cuts a control's rect, so only an edge the
+/// band does not cut says where the control is in the page; a cut edge only says the control
+/// goes at least that far.
+#[derive(Clone, Copy, Debug)]
+struct Track {
+    x: f32,
+    w: f32,
+    top: Option<f32>,
+    bottom: Option<f32>,
+}
+
+impl Track {
+    fn of(r: Rect, pos: f32, band: (f32, f32)) -> Track {
+        Track {
+            x: r.x,
+            w: r.w,
+            top: (r.y > band.0 + 0.5).then_some(r.y + pos),
+            bottom: (r.y + r.h < band.1 - 0.5).then_some(r.y + r.h + pos),
+        }
+    }
+
+    /// How far a candidate (a rect on the screen, the page scrolled to `pos`) is from being this
+    /// control: 0 for a match.
+    fn mismatch(&self, c: Rect, pos: f32, band: (f32, f32)) -> f32 {
+        if (c.x - self.x).abs() > 2.0 || (c.w - self.w).abs() > 2.0 {
+            return f32::MAX;
+        }
+        let (ctop, cbot) = (c.y + pos, c.y + c.h + pos);
+        let top_cut = c.y <= band.0 + 0.5;
+        let bottom_cut = c.y + c.h >= band.1 - 0.5;
+        let mut m = 0.0;
+        if let Some(t) = self.top {
+            m += if top_cut { (t - ctop).max(0.0) } else { (t - ctop).abs() };
+        }
+        if let Some(b) = self.bottom {
+            m += if bottom_cut { (cbot - b).max(0.0) } else { (cbot - b).abs() };
+        }
+        if self.top.is_none() && self.bottom.is_none() {
+            return f32::MAX;
+        }
+        m
+    }
+
+    fn find(&mut self, fresh: &[Target], pos: f32, band: (f32, f32)) -> Option<Target> {
+        let best = fresh.iter().min_by(|a, b| self.mismatch(a.rect, pos, band).total_cmp(&self.mismatch(b.rect, pos, band)))?;
+        if self.mismatch(best.rect, pos, band) >= 2.0 {
+            return None;
+        }
+        let now = Track::of(best.rect, pos, band);
+        self.top = now.top.or(self.top);
+        self.bottom = now.bottom.or(self.bottom);
+        Some(*best)
+    }
+}
+
 impl AppState {
     /// The page's visible band: from under the header to above the hints strip.
     pub(crate) fn kept_band(&self) -> (f32, f32) {
@@ -199,9 +254,8 @@ impl AppState {
                     add(retry_all, &mut out);
                 }
                 for at in self.downloads_view().rows.iter() {
-                    if let DlRow::Job(_) = at.row {
-                        let (x, cw) = at.cell.unwrap_or((self.content_left(), if self.modern() { self.content_width() } else { self.history_row_w().min(self.content_width()) }));
-                        add(Rect::new(x, top + at.y, cw, at.h), &mut out);
+                    if let (DlRow::Job(_), Some(p)) = (&at.row, self.download_job_parts_at(at)) {
+                        add(p.row, &mut out);
                     }
                 }
             }
@@ -223,7 +277,6 @@ impl AppState {
     pub(crate) fn kept_spot_targets(&self) -> Vec<Target> {
         let shift = self.frame_shift();
         let modal = self.modal_shape();
-        let (top, _) = self.kept_band();
         let inner = self.kept_scroll_pos();
         let key = {
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -262,9 +315,11 @@ impl AppState {
             let pinned = modal.is_none() && self.kept_is_pinned(Rect::new(r.x, r.y, r.w, r.h));
             let y = if pinned { window.y } else { window.y + inner };
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            // The height only to the nearest eight pixels from below: a control measured twice
-            // gives the same id even when its size differs by a rounding.
-            (key, whole[0], whole[2], y.round() as i32, (window.h / 8.0).floor() as i32).hash(&mut h);
+            // A control measured twice can differ by a rounding, and layout values often sit
+            // exactly on a whole or half pixel: positions go on a grid of two pixels whose
+            // edges fall between the usual values.
+            let q = |v: f32| ((v + 0.4142) / 2.0).floor() as i32;
+            (key, q(window.x), q(window.w), q(y), q(window.h)).hash(&mut h);
             let t = Target { id: h.finish(), rect: window };
             if s.tip.starts_with("Back") {
                 back.push(t);
@@ -334,8 +389,14 @@ impl AppState {
         };
         // The page only follows a finger once it has gone past the touch slop, and a finger
         // that never does is a tap: so the one move is always longer than the slop (the
-        // desktop's wheel does the same), and a short wish scrolls a little more.
+        // desktop's wheel does the same). A wish shorter than that, on the page itself, is
+        // set straight (the page's own range holds it).
         let min = 10.0 * self.density * 1.2 + 1.0;
+        if dy.abs() < min && !self.modal_open() {
+            self.scroll_y = (self.scroll_y - dy).clamp(0.0, self.max_scroll.max(0.0));
+            self.fling_vel = 0.0;
+            return self.kept_scroll_pos() - before;
+        }
         let travel = if dy.abs() < min { min * if dy < 0.0 { -1.0 } else { 1.0 } } else { dy };
         self.on_touch(0, x, y, now_ms, db);
         self.on_touch(1, x, y + travel, now_ms, db);
@@ -379,35 +440,61 @@ impl AppState {
 
     /// Scrolls until the highlighted control shows whole with a margin round it (a control the
     /// band cut is still found by its edge), as far as the page can scroll.
-    fn kept_settle(&mut self, mut t: Target, now_ms: u64, db: &MangaDb) {
-        let (top, bottom) = self.kept_band();
+    fn kept_settle(&mut self, t0: Target, now_ms: u64, db: &MangaDb) {
+        let band = self.kept_band();
+        let (top, bottom) = band;
         let pad = MARGIN * self.bs_scale();
+        let mut t = t0;
+        let mut track = Track::of(t.rect, self.kept_scroll_pos(), band);
+        // How much of the control the band hides is not known, so while it is cut each go
+        // is twice the one before.
+        let mut grow = 1.0f32;
         for _ in 0..24 {
-            let r = t.rect;
-            if self.modal_shape().is_none() && self.kept_is_pinned(Rect::new(r.x - self.frame_shift(), r.y, r.w, r.h)) {
+            let pos = self.kept_scroll_pos();
+            // With both edges known the control's real place is known, cut or not.
+            let known = matches!((track.top, track.bottom), (Some(_), Some(_)));
+            let r = match (track.top, track.bottom) {
+                (Some(a), Some(b)) => Rect::new(t.rect.x, a - pos, t.rect.w, b - a),
+                _ => t.rect,
+            };
+            if self.modal_shape().is_none() && self.kept_is_pinned(Rect::new(t.rect.x - self.frame_shift(), t.rect.y, t.rect.w, t.rect.h)) {
                 break;
             }
+            let cut_top = !known && r.y <= top + 0.5;
+            let cut_bottom = !known && r.y + r.h >= bottom - 0.5;
             let over_bottom = r.y + r.h + pad - bottom;
             let over_top = top + pad - r.y;
             let max = self.kept_scroll_max();
-            let pos = self.kept_scroll_pos();
-            let want = if over_top > 0.0 && (over_bottom <= 0.0 || r.h + 2.0 * pad > bottom - top) {
+            // Which way to scroll, and how much is wanted at least.
+            let (show_top, amount) = if cut_top || (over_top > 0.0 && (over_bottom <= 0.0 || r.h + 2.0 * pad > bottom - top)) {
                 // Above the band, or taller than it: show its top.
-                if pos <= 0.5 { break }
-                over_top
-            } else if over_bottom > 0.0 {
-                if pos >= max - 0.5 { break }
-                -over_bottom
+                if pos <= 0.5 {
+                    break;
+                }
+                (true, over_top.max(0.0))
+            } else if cut_bottom || over_bottom > 0.0 {
+                if pos >= max - 0.5 {
+                    break;
+                }
+                (false, over_bottom.max(0.0))
             } else {
                 break;
             };
+            let amount = if cut_top || cut_bottom {
+                let g = grow;
+                grow *= 2.0;
+                (amount.max(pad) * g).min(bottom - top)
+            } else {
+                amount
+            };
+            let want = if show_top { amount } else { -amount };
             // Scrolling up asks for a downward finger.
             let moved = self.kept_scroll_by(want, now_ms, db);
             if moved.abs() < 0.5 {
                 break;
             }
             let fresh = self.kept_spot_targets();
-            match Self::kept_same_control(r, moved, &fresh) {
+            match track.find(&fresh, self.kept_scroll_pos(), band) {
                 Some(n) => t = n,
                 None => break,
             }
@@ -436,17 +523,54 @@ impl AppState {
             Dir::Up => -1.0,
             _ => return,
         };
-        let (top, bottom) = self.kept_band();
-        let moved = self.kept_scroll_by(-sign * SCROLL_SHARE * (bottom - top), now_ms, db);
-        if moved.abs() < 0.5 {
+        let Some(cur) = cur else {
+            let (top, bottom) = self.kept_band();
+            self.kept_scroll_by(-sign * SCROLL_SHARE * (bottom - top), now_ms, db);
             return;
+        };
+        // Nothing that way on the screen: scroll until a control lies that way (a very tall
+        // control can take more than one go) or the page ends.
+        let (top, bottom) = self.kept_band();
+        let (shift, modal) = (self.frame_shift(), self.modal_shape().is_some());
+        let start = self.kept_scroll_pos();
+        let band = (top, bottom);
+        let in_page = |r: Rect, at: f32| Rect::new(r.x, r.y + at, r.w, r.h);
+        let from = in_page(cur.rect, start);
+        let mut track = Track::of(cur.rect, start, band);
+        let mut same: Option<Target> = None;
+        for _ in 0..12 {
+            let moved = self.kept_scroll_by(-sign * SCROLL_SHARE * (bottom - top), now_ms, db);
+            if moved.abs() < 0.5 {
+                break;
+            }
+            let after = self.kept_scroll_pos();
+            let fresh = self.kept_spot_targets();
+            // The control we were on may still show (a tall one, cut by the band): it is not
+            // "the next one".
+            same = track.find(&fresh, after, band);
+            // Compare where things are in the page, not on the screen: a control cut by the
+            // band is not what the scroll brought, and controls that never scroll are not either.
+            let others: Vec<Target> = fresh
+                .iter()
+                .filter(|t| {
+                    let r = t.rect;
+                    let cut = if d == Dir::Down { r.y <= top + 0.5 } else { r.y + r.h >= bottom - 0.5 };
+                    Some(t.id) != same.map(|s| s.id) && (modal || (!cut && !self.kept_is_pinned(Rect::new(r.x - shift, r.y, r.w, r.h))))
+                })
+                .copied()
+                .collect();
+            let rects: Vec<Rect> = others.iter().map(|t| in_page(t.rect, after)).collect();
+            if let Some(i) = big_nav::step(from, d, &rects) {
+                let t = others[i];
+                self.kept_focus_on(t);
+                self.kept_settle(t, now_ms, db);
+                return;
+            }
         }
+        // Nothing came into view that way: stay on the control, showing it whole.
         let fresh = self.kept_spot_targets();
-        let Some(cur) = cur else { return };
-        let from = Rect::new(cur.rect.x, cur.rect.y - moved, cur.rect.w, cur.rect.h);
-        let rects: Vec<Rect> = fresh.iter().map(|t| t.rect).collect();
-        let pick = big_nav::step(from, d, &rects).map(|i| fresh[i]).or_else(|| Self::kept_same_control(cur.rect, moved, &fresh));
-        if let Some(t) = pick {
+        let on = same.or_else(|| track.find(&fresh, self.kept_scroll_pos(), band));
+        if let Some(t) = on {
             self.kept_focus_on(t);
             self.kept_settle(t, now_ms, db);
         }
