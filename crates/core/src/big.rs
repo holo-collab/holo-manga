@@ -434,9 +434,12 @@ impl AppState {
 
     /// A big page or layer takes touches and the mouse.
     pub fn big_owns_input(&self) -> bool {
-        matches!(
+        // A panel of the normal interface over a big page takes its own touches (as on a kept
+        // page); the big page behind it does not.
+        (matches!(
             self.big_page(),
             Some(BigPage::Grid | BigPage::Updates | BigPage::Browse | BigPage::Site | BigPage::Search | BigPage::Title)
-        ) || self.big_layer().is_some()
+        ) && !self.big_kept_panel_over_page())
+            || self.big_layer().is_some()
     }
 }

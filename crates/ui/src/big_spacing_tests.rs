@@ -1054,3 +1054,67 @@ fn a_lit_download_button_on_the_addons_page_has_the_ring_inside_its_box() {
         assert!(is_px(pixel(&px, wi, second.x + fr / 2.0, second.y + second.h / 2.0), ACCENT), "{w}x{h}: the lit button has no frame");
     }
 }
+
+/// A panel of the normal interface opened over a big page (Sort and filter over the grid, the
+/// Torrentio notice over a site, the version list over Updates) is drawn, has the hints strip,
+/// and the blue frame sits whole on a control inside it.
+#[test]
+fn a_normal_panel_over_a_big_page_is_drawn_and_lit() {
+    let Some((gl, mut r, mut pages)) = renderer() else { return eprintln!("no graphics card: skipped") };
+    type Open = fn(&mut AppState);
+    let cases: Vec<(&str, BigKind, Open)> = vec![
+        ("sort_and_filter_over_grid", BigKind::GridManga, |st| st.lib_sheet_open = true),
+        ("notice_over_site", BigKind::Site, |st| st.torrentio_notice = true),
+        ("versions_over_updates", BigKind::VersionsList, |st| {
+            st.screen = Screen::Main(MainTab::Updates);
+            st.back_stack.clear();
+        }),
+    ];
+    for (w, h) in [(1280.0f32, 800.0f32), (1920.0, 1080.0)] {
+        for (name, kind, open) in &cases {
+            let (_db, mut st) = big_sample(*kind, big_setup(w, h)).unwrap();
+            open(&mut st);
+            st.fit_frame();
+            assert!(st.modal_open(), "{name}: the panel is open");
+            assert!(st.big_kept_panel_over_page(), "{name}: it is a panel over a big page");
+            let mut batch = Batch::new();
+            BIG_LOG.with(|l| l.borrow_mut().clear());
+            for _ in 0..30 {
+                st.advance_motion_ms(100.0);
+                BIG_LOG.with(|l| l.borrow_mut().clear());
+                draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+            }
+            let f = Frame { instances: batch.instances().to_vec(), log: BIG_LOG.with(|l| l.borrow().clone()) };
+            let px = gl.capture((w as u32, h as u32));
+            save_rgba(&format!("panel_{name}_{w}x{h}"), &px);
+            // Drawn: the panel's own area is not black.
+            let panel = st.modal_shape().unwrap().1;
+            let (wi, hi) = (w as usize, h as usize);
+            let lit_px = (0..40)
+                .map(|k| {
+                    let (x, y) = (panel.x + panel.w * (k % 8) as f32 / 8.0 + 3.0, panel.y + panel.h * (k / 8) as f32 / 5.0 + 3.0);
+                    let i = (y.clamp(0.0, h - 1.0) as usize * wi + x.clamp(0.0, w - 1.0) as usize) * 4;
+                    px[i] as u32 + px[i + 1] as u32 + px[i + 2] as u32
+                })
+                .filter(|s| *s > 30)
+                .count();
+            assert!(lit_px > 5, "{name} {w}x{h}: the panel is not drawn");
+            // The panel's own body is among the shapes, and the big page's top bar is not (the
+            // page behind is the ordinary one).
+            let near = |i: &Instance| (i.rect[0] - panel.x).abs() < 3.0 && (i.rect[1] - panel.y).abs() < 3.0 && (i.rect[2] - panel.w).abs() < 3.0 && (i.rect[3] - panel.h).abs() < 3.0;
+            assert!(f.instances.iter().any(near), "{name} {w}x{h}: no shape is the panel's body {panel:?}");
+            assert!(parts_named(&f, "top_bar").is_empty(), "{name}: the big page is drawn instead of the panel");
+            assert_eq!(parts_named(&f, "hints_strip").len(), 1, "{name}: the hints strip is at the foot");
+            // Lit: the frame lies on a control that is inside the panel.
+            let rect = st.big_focus_rect().unwrap_or_else(|| panic!("{name}: nothing is highlighted"));
+            assert!(rect.x >= panel.x - 2.0 && rect.y >= panel.y - 2.0 && rect.x + rect.w <= panel.x + panel.w + 2.0 && rect.y + rect.h <= panel.y + panel.h + 2.0, "{name}: the lit control {rect:?} is not in the panel {panel:?}");
+            let t = (6.0 * h / 800.0).round() as i32;
+            let (x0, y0, x1, y1) = (rect.x.round() as i32, rect.y.round() as i32, (rect.x + rect.w).round() as i32, (rect.y + rect.h).round() as i32);
+            let m = t / 2;
+            for (a, b, side) in [((x0 + t, y0 + m), (x1 - t, y0 + m), "top"), ((x0 + t, y1 - 1 - m), (x1 - t, y1 - 1 - m), "bottom"), ((x0 + m, y0 + t), (x0 + m, y1 - t), "left"), ((x1 - 1 - m, y0 + t), (x1 - 1 - m, y1 - t), "right")] {
+                let s = blue_share(&px, wi, hi, a, b);
+                assert!(s > 0.97, "{name} {w}x{h}: the {side} of the frame is only {:.0}% blue", s * 100.0);
+            }
+        }
+    }
+}

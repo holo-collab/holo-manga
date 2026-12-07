@@ -280,3 +280,51 @@ fn a_new_day_heading_does_not_move_the_updates_highlight_to_another_row() {
     let now_manga = st.bs_updates_layout().rows.iter().find(|(_, id, _)| *id == at.id).map(|(i, _, _)| st.big.updates.rows[*i].manga_id);
     assert_eq!(now_manga, Some(lit_manga), "the same row is lit after the list is rebuilt");
 }
+
+// C2 (the pictures are in the ui crate's `a_normal_panel_over_a_big_page_is_drawn_and_lit`)
+
+#[test]
+fn the_torrentio_notice_over_a_site_has_its_button_lit_and_a_closes_it() {
+    let (db, mut st) = big_sample(BigKind::Site, big_setup(1280.0, 800.0)).unwrap();
+    st.torrentio_notice = true;
+    st.fit_frame();
+    let t = st.big_targets();
+    assert_eq!(t.len(), 1, "the notice's one button: {t:?}");
+    assert_eq!(t[0].rect, st.torrentio_notice_rects().unwrap().1);
+    let _ = st.big_focus_target();
+    assert!(st.big_press(PadButton::A, 0, &db));
+    assert!(!st.torrentio_notice, "A on the button closes the notice");
+    assert_eq!(st.big_page(), Some(BigPage::Site));
+}
+
+#[test]
+fn the_sort_and_filter_panel_over_the_grid_is_walkable_and_closes_with_b() {
+    let (db, mut st) = big_sample(BigKind::GridManga, big_setup(1280.0, 800.0)).unwrap();
+    st.lib_sheet_open = true;
+    st.fit_frame();
+    assert!(st.big_targets().len() > 2);
+    let a = st.big_focus_target().unwrap();
+    assert!(st.big_press(PadButton::Pad(Dir::Down), 0, &db));
+    let b = st.big_focus_target().unwrap();
+    assert_ne!(a.id, b.id, "the highlight moves inside the panel");
+    st.big_press(PadButton::B, 0, &db);
+    assert!(!st.lib_sheet_open);
+    assert_eq!(st.big_page(), Some(BigPage::Grid));
+}
+
+#[test]
+fn the_version_list_opened_over_updates_is_walkable_and_closes_with_b() {
+    let (db, mut st) = big_sample(BigKind::VersionsList, big_setup(1280.0, 800.0)).unwrap();
+    st.screen = Screen::Main(MainTab::Updates);
+    st.back_stack.clear();
+    st.fit_frame();
+    assert_eq!(st.big_page(), Some(BigPage::Updates));
+    assert!(st.pick_open() && st.big_kept_panel_over_page());
+    assert!(st.big_targets().len() > 1, "the list's rows can be lit");
+    let a = st.big_focus_target().unwrap();
+    st.big_press(PadButton::Pad(Dir::Down), 0, &db);
+    assert_ne!(st.big_focus_target().unwrap().id, a.id);
+    st.big_press(PadButton::B, 0, &db);
+    assert!(!st.pick_open(), "B closes the list");
+    assert_eq!(st.big_page(), Some(BigPage::Updates));
+}

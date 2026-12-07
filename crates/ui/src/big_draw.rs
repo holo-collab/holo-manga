@@ -14,7 +14,9 @@ use crate::big_parts_draw as parts;
 /// True when big-screen mode draws the whole frame: every big page except the kept pages and
 /// the reader and player, which are drawn by the normal interface.
 pub(crate) fn owns_frame(st: &AppState) -> bool {
-    matches!(st.big_page(), Some(p) if !matches!(p, BigPage::Kept | BigPage::Reader | BigPage::Player))
+    // A panel of the normal interface (Sort and filter, a notice, the version list) over a big
+    // page is drawn by the normal interface's own code, so the page behind it is its ordinary one.
+    matches!(st.big_page(), Some(p) if !matches!(p, BigPage::Kept | BigPage::Reader | BigPage::Player)) && !st.big_kept_panel_over_page()
 }
 
 /// The open layer's drawing. The panel layers dim the page behind them (plain black at 60%,
@@ -73,12 +75,13 @@ pub(crate) fn draw_big(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
 /// reader and player: the open layer and the frame when there is one (no hints strip).
 pub(crate) fn draw_over(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let Some(page) = st.big_page() else { return };
-    if !matches!(page, BigPage::Kept | BigPage::Reader | BigPage::Player) {
+    let panel = st.big_kept_panel_over_page();
+    if !panel && !matches!(page, BigPage::Kept | BigPage::Reader | BigPage::Player) {
         return;
     }
     draw_layer(gl, r, batch, st);
     draw_focus(batch, st);
-    if page == BigPage::Kept {
+    if page == BigPage::Kept || panel {
         parts::hints(gl, r, batch, st);
     }
 }

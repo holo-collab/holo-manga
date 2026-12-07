@@ -6,7 +6,7 @@ impl AppState {
     /// A panel from the normal interface (the library's sort and filter, a question, a choice)
     /// is open over one of the pages that have their own big-screen drawing: it is a kept panel,
     /// so the highlight and the buttons follow the kept rules until it closes.
-    fn big_kept_panel_over_page(&self) -> bool {
+    pub fn big_kept_panel_over_page(&self) -> bool {
         self.big_layer().is_none() && self.modal_open() && matches!(self.big_page(), Some(BigPage::Grid | BigPage::Updates | BigPage::Browse | BigPage::Site | BigPage::Search | BigPage::Title))
     }
 

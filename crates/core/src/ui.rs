@@ -4181,7 +4181,7 @@ impl AppState {
                 self.fit_big_height = self.height;
                 self.apply_ui_scale();
             }
-            self.bot_ins = if self.big_page() == Some(BigPage::Kept) { self.host_bot_ins.max(64.0 * self.bs_scale()) } else { self.host_bot_ins };
+            self.bot_ins = if self.big_page() == Some(BigPage::Kept) || self.big_kept_panel_over_page() { self.host_bot_ins.max(64.0 * self.bs_scale()) } else { self.host_bot_ins };
         } else {
             self.bot_ins = self.host_bot_ins;
             self.fit_big_height = 0.0;

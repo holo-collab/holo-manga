@@ -260,6 +260,13 @@ impl AppState {
             out.push(HoverSpot { rect: delete, tip: "" });
             return true;
         }
+        // Big-screen mode lights the notice's one button (the normal interface never did).
+        if self.big_on() {
+            if let Some((_, ok)) = self.torrentio_notice_rects() {
+                out.push(HoverSpot { rect: ok, tip: "" });
+                return true;
+            }
+        }
         if self.jump_open && self.pre_pick.is_some() {
             self.jump_spots(out);
             return true;
