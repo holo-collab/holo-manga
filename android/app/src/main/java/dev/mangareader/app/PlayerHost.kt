@@ -1,6 +1,8 @@
 package dev.mangareader.app
 
 import android.content.Context
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.graphics.SurfaceTexture
 import android.os.Handler
 import android.os.HandlerThread
@@ -70,6 +72,7 @@ class PlayerHost(
         override fun run() {
             val p = player ?: return
             report(p)
+            retakeFocusAfterCall(p)
             main.postDelayed(this, 500)
         }
     }
@@ -133,9 +136,11 @@ class PlayerHost(
         }
         val p = builder.build()
         player = p
+        // The player does not manage the sound focus itself: [CallFocusRule] decides, so a video call
+        // in another app (which takes the focus) does not stop the video.
         p.setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
-            true,
+            false,
         )
         p.setHandleAudioBecomingNoisy(true)
         synchronized(texLock) { p.setVideoSurface(surface) }
@@ -146,6 +151,11 @@ class PlayerHost(
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) = report(p)
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (player !== p || stoppedForFocus) return
+                if (playWhenReady) takeFocus(p) else giveUpFocus()
+            }
 
             override fun onVideoSizeChanged(size: VideoSize) {
                 if (size.width > 0 && size.height > 0) {
@@ -206,6 +216,7 @@ class PlayerHost(
         val url = currentUrl
         val posMs = p.currentPosition
         main.removeCallbacks(ticker)
+        giveUpFocus()
         p.release()
         player = null
         playingNow = false
@@ -299,6 +310,84 @@ class PlayerHost(
         onState(p.isPlaying, p.playbackState == Player.STATE_BUFFERING, p.currentPosition, dur, videoW, videoH)
     }
 
+    // --- sound focus ---
+    private val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private var focusRequest: AudioFocusRequest? = null
+    /** We stopped because of an interruption and carry on when the focus is back. */
+    private var pausedUntilBack = false
+    /** Set while our own focus-driven stop runs, so that stop is not taken for the viewer's. */
+    private var stoppedForFocus = false
+
+    private fun takeFocus(p: ExoPlayer) {
+        val req = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE).build(),
+            )
+            .setOnAudioFocusChangeListener({ change -> onFocusChange(change) }, main)
+            .build().also { focusRequest = it }
+        val granted = audio.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        val mode = audio.mode
+        Log.i(TAG, "sound focus asked: granted=$granted soundMode=$mode")
+        pausedUntilBack = false
+        p.volume = 1f
+        if (!CallFocusRule.mayPlay(granted, mode)) {
+            stoppedForFocus = true
+            p.playWhenReady = false
+            stoppedForFocus = false
+            report(p)
+        }
+    }
+
+    /**
+     * A video call took the focus for good and the video played on. The phone forgot us then, so once the call is
+     * over we ask again, quietly: otherwise another app starting later would not stop the video.
+     */
+    private var lostToCall = false
+
+    private fun retakeFocusAfterCall(p: ExoPlayer) {
+        if (!lostToCall || audio.mode == AudioManager.MODE_IN_COMMUNICATION) return
+        lostToCall = false
+        if (p.playWhenReady) takeFocus(p)
+    }
+
+    private fun giveUpFocus() {
+        lostToCall = false
+        pausedUntilBack = false
+        focusRequest?.let { audio.abandonAudioFocusRequest(it) }
+        focusRequest = null
+    }
+
+    private fun onFocusChange(change: Int) {
+        val p = player ?: return
+        val mode = audio.mode
+        val action = CallFocusRule.onFocusChange(change, mode)
+        Log.i(TAG, "sound focus change=$change soundMode=$mode -> $action")
+        when (action) {
+            CallFocusRule.Action.KEEP_PLAYING -> if (change == AudioManager.AUDIOFOCUS_LOSS) lostToCall = true
+            CallFocusRule.Action.DUCK -> p.volume = 0.2f
+            CallFocusRule.Action.RESTORE -> {
+                p.volume = 1f
+                if (pausedUntilBack) {
+                    pausedUntilBack = false
+                    p.playWhenReady = true
+                    report(p)
+                }
+            }
+            CallFocusRule.Action.PAUSE, CallFocusRule.Action.PAUSE_UNTIL_BACK -> {
+                val back = action == CallFocusRule.Action.PAUSE_UNTIL_BACK
+                if (p.playWhenReady) {
+                    stoppedForFocus = true
+                    p.playWhenReady = false
+                    stoppedForFocus = false
+                }
+                if (back) pausedUntilBack = true else giveUpFocus()
+                report(p)
+            }
+        }
+    }
+
     fun pause() {
         main.post {
             av1?.setPaused(true)
@@ -353,6 +442,7 @@ class PlayerHost(
             frameRate = 0f
             onFrameRate(0f)
         }
+        giveUpFocus()
         p?.release()
     }
 
