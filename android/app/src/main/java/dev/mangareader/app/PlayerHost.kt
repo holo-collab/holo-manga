@@ -186,13 +186,13 @@ class PlayerHost(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                Log.e(TAG, "Playback failed for ${LogSafe.address(url)}: ${error.errorCodeName}")
+                Log.e(TAG, "Playback failed for ${LogSafe.address(url)} (ends in ${LogSafe.ending(url)}): ${error.errorCodeName}, ${error.cause?.javaClass?.simpleName}")
                 playingNow = false
                 if (player === p && !av1Tried && error.errorCode in DECODER_ERRORS) {
                     switchToAv1(p, error)
                     return
                 }
-                onError("${error.errorCodeName.removePrefix("ERROR_CODE_").lowercase().replace('_', ' ')} — try another server")
+                onError(PlayWords.forError(error.errorCodeName))
             }
         })
         val item = MediaItem.Builder().setUri(url).apply {
@@ -244,8 +244,7 @@ class PlayerHost(
             main.post {
                 if (currentUrl != url) return@post
                 if (w <= 0) {
-                    val why = error?.errorCodeName?.removePrefix("ERROR_CODE_")?.lowercase()?.replace('_', ' ') ?: "video not supported"
-                    onError("$why — try another server")
+                    onError(if (error != null) PlayWords.forError(error.errorCodeName) else PlayWords.AV1_FAILED)
                     return@post
                 }
                 videoW = w
@@ -255,7 +254,7 @@ class PlayerHost(
                     av1 = a
                     Log.i(TAG, "AV1 software decoding ${w}x$h")
                 } else {
-                    onError("AV1 decoder failed to start — try another server")
+                    onError(PlayWords.AV1_FAILED)
                 }
             }
         }

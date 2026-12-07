@@ -4,6 +4,7 @@ import okhttp3.Dns
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertEquals as eq
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -176,5 +177,14 @@ class SecureDnsTest {
                 eq(200, it.code)
             }
         } finally { server.close() }
+    }
+
+    @Test fun aBlockPage_isRecognisedByARefusedConnectionOrACertificateOrHandshakeError() {
+        assertTrue(DnsDistrustInterceptor.shouldDistrust(java.net.ConnectException("refused")))
+        assertTrue(DnsDistrustInterceptor.shouldDistrust(javax.net.ssl.SSLPeerUnverifiedException("Hostname site.example not verified")))
+        assertTrue(DnsDistrustInterceptor.shouldDistrust(javax.net.ssl.SSLHandshakeException("Chain validation failed")))
+        assertFalse(DnsDistrustInterceptor.shouldDistrust(java.net.SocketTimeoutException("timeout")))
+        assertFalse(DnsDistrustInterceptor.shouldDistrust(java.net.UnknownHostException("x")))
+        assertFalse(DnsDistrustInterceptor.shouldDistrust(java.io.IOException("reset")))
     }
 }

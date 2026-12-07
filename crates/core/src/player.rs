@@ -206,6 +206,8 @@ pub struct PlayerState {
     pub refetched: bool,
     /// On-demand servers already loaded while looking for something to play.
     pub tried_hosters: Vec<String>,
+    /// Videos of this episode that could not play, by token: the next one is tried by itself.
+    pub tried_videos: Vec<String>,
     /// Playing a link saved from an earlier viewing; if it fails, fresh ones are fetched.
     pub from_saved_links: bool,
     /// Where the opening starts and ends (ms), when the episode's source says. Nothing fills
@@ -281,6 +283,7 @@ impl PlayerState {
             pip: false,
             refetched: false,
             tried_hosters: Vec::new(),
+            tried_videos: Vec::new(),
             from_saved_links: false,
             intro_ms: None,
             upright_lock: None,
@@ -374,6 +377,19 @@ pub fn pick_video(servers: &[Server], quality: &str) -> Option<(usize, usize)> {
         return Some((s, v));
     }
     all().next().map(|(s, v, _)| (s, v))
+}
+
+/// The video to try after others failed: the usual pick order (preferred, the quality setting,
+/// listing order) with the failed ones (by token) left out.
+pub fn next_video(servers: &[Server], tried: &[String], quality: &str) -> Option<(usize, usize)> {
+    let left: Vec<Server> = servers
+        .iter()
+        .map(|s| Server { videos: s.videos.iter().filter(|v| !tried.contains(&v.token)).cloned().collect(), ..s.clone() })
+        .collect();
+    // pick_video answers in the filtered lists; map the answer back to the real places.
+    let (si, vi) = pick_video(&left, quality)?;
+    let token = &left[si].videos[vi].token;
+    servers.iter().enumerate().find_map(|(a, s)| s.videos.iter().position(|v| &v.token == token).map(|b| (a, b)))
 }
 
 fn json_headers(v: &serde_json::Value) -> Vec<(String, String)> {

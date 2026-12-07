@@ -12,6 +12,13 @@ object LogSafe {
         return if (scheme.isEmpty()) "(an address)" else "$scheme://$host/..."
     }
 
+    /** How an address ends (".mp4", ".m3u8"), or "no ending": never a path that could hold a token. */
+    fun ending(url: String): String {
+        val last = url.substringBefore('?').substringBefore('#').substringAfterLast('/')
+        val dot = last.lastIndexOf('.')
+        return if (dot >= 0 && last.length - dot <= 6) last.substring(dot) else "no ending"
+    }
+
     /** The names of the settings that were sent, with none of their values. */
     fun settingsKeys(json: String): String = try {
         JSONObject(json).keys().asSequence().sorted().joinToString(", ")

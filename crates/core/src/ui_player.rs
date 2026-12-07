@@ -584,6 +584,7 @@ impl AppState {
                 p.loading = true;
                 p.refetched = true; // a tap is one more try, not two
                 p.tried_hosters.clear();
+                p.tried_videos.clear();
                 p.servers.clear();
                 p.current = None;
             }
