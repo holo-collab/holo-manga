@@ -296,6 +296,13 @@ impl AppState {
                 self.sync_inline_search();
             }
         }
+        if on && !was_on {
+            // The normal search box and its words belong to the normal interface.
+            if self.search_active {
+                self.close_inline_search();
+            }
+            self.library_query.clear();
+        }
         if on && !was_on && !matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_)) {
             self.back_stack.clear();
             self.screen = Screen::Main(MainTab::Library);
@@ -319,7 +326,8 @@ impl AppState {
                 v
             }
         };
-        self.big.first_start = fresh && !self.settings.big_screen_chosen;
+        // `--no-big-screen` never starts it, not even by a first controller press.
+        self.big.first_start = fresh && arg.is_none() && !self.settings.big_screen_chosen;
         self.big.input_seen = false;
         if on != self.big.on {
             self.big_switch_to(on);

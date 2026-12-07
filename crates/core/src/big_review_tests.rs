@@ -177,3 +177,33 @@ fn closing_a_chapters_options_keeps_the_chapter_lit() {
     press(&mut st, &db, PadButton::B);
     assert_eq!(lit(&mut st).id, before.id, "the chapter is still lit");
 }
+
+// I2
+
+#[test]
+fn no_big_screen_on_the_command_line_stops_a_first_pad_press_turning_it_on() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.desktop = true;
+    st.width = 1280.0;
+    st.height = 800.0;
+    st.big_start_choice(Some(false), false, true, &db);
+    st.big_input(PadEvent::Down(PadButton::A), 0, &db);
+    assert!(!st.big_on());
+    assert!(!db.load_settings().big_screen, "nothing was saved");
+}
+
+// Minor 2
+
+#[test]
+fn turning_the_mode_on_closes_the_normal_search_and_clears_its_words() {
+    let (db, mut st) = big_sample(BigKind::GridManga, big_setup(1280.0, 800.0)).unwrap();
+    st.set_big_screen(false, true, &db);
+    st.screen = Screen::Main(MainTab::Library);
+    st.open_inline_search("moon".into(), "Search library...");
+    st.library_query = "moon".into();
+    assert!(st.search_active);
+    st.set_big_screen(true, true, &db);
+    assert!(!st.search_active, "the normal search box is closed");
+    assert!(st.library_query.is_empty(), "the grid is not filtered by the old words");
+}
