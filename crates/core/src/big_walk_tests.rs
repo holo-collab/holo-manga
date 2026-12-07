@@ -211,3 +211,30 @@ fn home_tabs_do_not_offer_b_in_any_state() {
         assert!(!st.big_hints().iter().any(|h| h.0 == PadButton::B), "{kind:?} offers B on a home tab");
     }
 }
+
+/// The window losing and getting back its focus (the Start menu, Alt+Tab, Steam's overlay) lets
+/// go of held buttons and nothing else: the lit cover stays where it was, with the page's
+/// scroll, on every page that has one.
+#[test]
+fn focus_lost_and_regained_keeps_the_lit_cover() {
+    for kind in [BigKind::GridManga, BigKind::Site, BigKind::Updates, BigKind::Browse, BigKind::Title] {
+        let (db, mut st) = big_sample(kind, big_setup(1280.0, 800.0)).unwrap();
+        st.big_focus_target();
+        // Walk the highlight off the first target: down and right as far as the page lets it.
+        for d in [Dir::Down, Dir::Right, Dir::Down, Dir::Right, Dir::Down] {
+            st.big_press(PadButton::Pad(d), 1_000, &db);
+        }
+        // A direction is held when the focus goes: its press has moved the highlight once. The
+        // host then sends ReleaseAll, and the window gets its focus back and draws again.
+        st.big_input(PadEvent::Down(PadButton::Pad(Dir::Down)), 2_000, &db);
+        st.big_focus_target();
+        let held = (st.big.focus, st.big_focus_rect(), st.big.scroll_to);
+        assert!(held.0.is_some(), "{kind:?}: no highlight");
+        st.big_input(PadEvent::ReleaseAll, 2_100, &db);
+        for t in [2_200, 3_000, 9_000, 20_000] {
+            st.big_input_tick(t, &db);
+            st.big_focus_target();
+        }
+        assert_eq!((st.big.focus, st.big_focus_rect(), st.big.scroll_to), held, "{kind:?}: losing the focus moved the highlight");
+    }
+}
