@@ -1599,6 +1599,7 @@ impl App {
                     }
                     Deleted(a) => st.on_addon_deleted(a),
                     Disk(a, bytes) => st.on_addon_disk(a, bytes),
+                    SourceKey(src, key) => st.on_addon_source_key(&src, &key, db),
                     Here(a) => {
                         if a == Addon::Torrentio {
                             st.on_torrentio_present(true);
@@ -2521,7 +2522,6 @@ fn main() {
     state.metalfx = cfg!(target_os = "macos");
     reduce_motion::ask(&window_send);
     state.addons.pack_parts = addons::pack_parts();
-    state.on_addon_size(manga_core::addons::Addon::Torrentio, torrentio::pinned().size as u64);
     state.load_from_db(&db);
     state.show_setup_if_needed();
     // Test aid, only when asked for: the update errors page with sample causes (nothing saved).

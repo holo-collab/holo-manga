@@ -393,7 +393,7 @@ fn draw_app_frame(
     if st.history_dialog.is_some() {
         crate::pages_draw::draw_history_dialog(gl, r, batch, st);
     }
-    if st.addons.asking_delete.is_some() {
+    if st.addons.asking_delete.is_some() || st.addons.asking_source.is_some() {
         crate::addons_draw::draw_addon_dialog(gl, r, batch, st);
     }
     if st.torrentio_notice {

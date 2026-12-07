@@ -23,6 +23,7 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
     let (em_t, em_d) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
     let bar_on = if pal.round { pal.main } else { pal.accent };
     measure_statuses(r, st);
+    draw_source_row(gl, r, batch, st);
     for row in st.addon_rows() {
         let card = row.card;
         if card.y + card.h < hb || card.y > st.height {
@@ -58,6 +59,31 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
             };
             draw_button(gl, r, batch, pal, d, *rect, b.label(), kind, danger);
         }
+    }
+}
+
+/// The "Add-on source" row: the same card, words and buttons as the add-on rows.
+fn draw_source_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    use manga_core::ui::AddonSourceButton;
+    let Some(row) = st.addon_source_row() else { return };
+    let pal = palette(st);
+    let d = st.density;
+    if row.card.y + row.card.h < st.header_bottom() || row.card.y > st.height {
+        return;
+    }
+    let (em_t, em_d) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
+    batch.rect(row.card, Rgba::hex(pal.card), pal.r_card * d);
+    r.text(gl, batch, "Add-on source", row.text_x, label_baseline(row.card.y + 12.0 * d, 22.0 * d, em_t), em_t, row.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+    let desc = wrap_lines(r, manga_core::ui::SOURCE_WHAT, em_d, row.text_w, 2, pal.weight(Role::RowDesc));
+    for (i, line) in desc.iter().enumerate() {
+        let top = row.card.y + (36.0 + i as f32 * gp::ROW_DESC_LINE_DP) * d;
+        r.text(gl, batch, line, row.text_x, label_baseline(top, gp::ROW_DESC_LINE_DP * d, em_d), em_d, row.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+    }
+    let words = st.addon_source_words();
+    r.text(gl, batch, &words, row.text_x, label_baseline(row.status.y, row.status.h, em_d), em_d, row.status.w, Rgba::hex(pal.text), pal.weight(Role::RowDesc));
+    for (rect, b) in &row.buttons {
+        let kind = if *b == AddonSourceButton::Change { ButtonKind::Tinted } else { ButtonKind::Quiet };
+        draw_button(gl, r, batch, pal, d, *rect, b.label(), kind, false);
     }
 }
 
@@ -98,9 +124,13 @@ fn measure_statuses(r: &mut Renderer, st: &AppState) {
 /// Cancel and Delete (the red one), drawn as every alert is.
 pub(crate) fn draw_addon_dialog(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let Some((b, buttons)) = st.addon_dialog_rects() else { return };
-    let Some(a) = st.addons.asking_delete else { return };
-    let (title, text) = a.delete_question();
-    crate::pages_draw::draw_alert(gl, r, batch, st, b, buttons, &title, text, "Delete");
+    let Some((title, text, go)) = st.addon_dialog_words() else { return };
+    // Delete is the red one; Add is an ordinary choice.
+    if st.addons.asking_source.is_some() {
+        crate::pages_draw::draw_alert_with(gl, r, batch, st, b, Some(buttons[0]), buttons[1], &title, text, go, 4, false);
+    } else {
+        crate::pages_draw::draw_alert(gl, r, batch, st, b, buttons, &title, text, go);
+    }
 }
 
 /// The notice shown once the first time one of the add-on's sources is opened: one box, one

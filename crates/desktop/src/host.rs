@@ -95,6 +95,8 @@ pub enum AddonNews {
     Disk(manga_core::addons::Addon, u64),
     /// Found already on the disk when the app started (no "ready" notice for this).
     Here(manga_core::addons::Addon),
+    /// A page's key, the first time the add-on was fetched from it (empty: it offers none).
+    SourceKey(String, String),
 }
 
 pub type Sender = Arc<dyn Fn(Msg) + Send + Sync>;
@@ -197,8 +199,8 @@ struct Shared {
     tio_pin: Mutex<torrentio::Pin>,
     /// Its download is running, and the Cancel button for it.
     tio_getting: std::sync::atomic::AtomicBool,
-    /// Where its file comes from (the release, or the test override).
-    tio_base: Mutex<String>,
+    /// A test's folder or address for the old-way files, in place of the old release (None: the source).
+    tio_base: Mutex<Option<String>>,
     tio_stop: crate::addons::Stop,
     /// The add-on's settings as the app last said them: posted when it starts and on change.
     tio_settings: Mutex<Option<Value>>,
@@ -297,7 +299,7 @@ impl Shared {
             }
             *slot = None;
         }
-        let pin = *self.tio_pin.lock().unwrap();
+        let pin = torrentio::pinned_in(&self.data, *self.tio_pin.lock().unwrap());
         if !torrentio::present(&self.data, &pin) {
             return Err(Addon::Torrentio.needs_line());
         }
@@ -674,7 +676,7 @@ impl Host {
             torrentio: Mutex::new(None),
             tio_pin: Mutex::new(torrentio::pinned()),
             tio_getting: std::sync::atomic::AtomicBool::new(false),
-            tio_base: Mutex::new(torrentio::base()),
+            tio_base: Mutex::new(torrentio::base_override()),
             tio_stop: crate::addons::Stop::default(),
             tio_settings: Mutex::new(None),
         });
@@ -692,20 +694,42 @@ impl Host {
 
     /// Downloads the Torrentio add-on from its release (or the test override), checked against
     /// the pinned size and sum. Only the Add-ons page asks for it.
-    fn get_torrentio(&self) {
+    fn get_torrentio(&self, source: String, keys: String) {
         let s = self.shared.clone();
         if s.tio_getting.swap(true, Ordering::SeqCst) {
             return;
         }
         s.tio_stop.clear();
         let _ = std::thread::Builder::new().name("torrentio-get".into()).spawn(move || {
-            let pin = *s.tio_pin.lock().unwrap();
-            let r = if torrentio::present(&s.data, &pin) {
+            let base_pin = *s.tio_pin.lock().unwrap();
+            let say = |done: u64, total: u64| s.send(Msg::Addon(AddonNews::Progress { addon: Addon::Torrentio, done, total }));
+            // The old way: the pinned file of the old release (or a test's folder). TEMPORARY, see torrentio.rs.
+            let old = || {
+                torrentio::clear_record(&s.data);
+                if torrentio::present(&s.data, &base_pin) {
+                    return Ok(());
+                }
+                let base = s.tio_base.lock().unwrap().clone().unwrap_or_else(|| torrentio::BASE.to_string());
+                let fetch = torrentio::fetcher(&base, base_pin.asset);
+                torrentio::download(&s.data, &base_pin, &fetch, &say, &s.tio_stop)
+            };
+            let over = s.tio_base.lock().unwrap().is_some();
+            let r = if over {
+                old()
+            } else if torrentio::present(&s.data, &torrentio::pinned_in(&s.data, base_pin)) && torrentio::recorded_source(&s.data).as_deref() == Some(source.as_str()) {
                 Ok(())
             } else {
-                let fetch = torrentio::fetcher(&s.tio_base.lock().unwrap().clone(), pin.asset);
-                let say = |done: u64, total: u64| s.send(Msg::Addon(AddonNews::Progress { addon: Addon::Torrentio, done, total }));
-                torrentio::download(&s.data, &pin, &fetch, &say, &s.tio_stop)
+                torrentio::get_from_source(
+                    &s.data,
+                    &source,
+                    &keys,
+                    &torrentio::http_get,
+                    &|name| torrentio::source_fetcher(&source, name)(name),
+                    &say,
+                    &s.tio_stop,
+                    &|src, key| s.send(Msg::Addon(AddonNews::SourceKey(src.to_string(), key.to_string()))),
+                    &old,
+                )
             };
             s.tio_getting.store(false, Ordering::SeqCst);
             s.send(Msg::Addon(match r {
@@ -764,7 +788,7 @@ impl Host {
     #[cfg(test)]
     pub fn use_torrentio(&self, pin: torrentio::Pin, base: &str) {
         *self.shared.tio_pin.lock().unwrap() = pin;
-        *self.shared.tio_base.lock().unwrap() = base.to_string();
+        *self.shared.tio_base.lock().unwrap() = Some(base.to_string());
     }
 
     /// Whether the extension helper is running now.
@@ -961,7 +985,7 @@ impl Host {
                 };
                 s.send(Msg::Videos { json, err });
             }),
-            AppCmd::GetTorrentio => self.get_torrentio(),
+            AppCmd::GetTorrentio { source, keys } => self.get_torrentio(source, keys),
             AppCmd::CancelAddon(Addon::Torrentio) => s.tio_stop.press(),
             // Kept for its next start; sent now only if it is running (settings never start it).
             AppCmd::TorrentioSettings { store_limit_bytes, up_limit_bps, mobile_data, torrentio_base } => {
@@ -1585,7 +1609,7 @@ mod tests {
         std::fs::rename(torrentio::dir(&src).join(torrentio::EXE), src.join(pin.asset)).unwrap();
         let (host, rx) = fake(&dir);
         host.use_torrentio(pin, src.to_str().unwrap());
-        host.handle(AppCmd::GetTorrentio);
+        host.handle(AppCmd::GetTorrentio { source: manga_core::addon_source::ADDON_SOURCE.into(), keys: String::new() });
         let mut last = (0, 0);
         loop {
             match next_not_sources(&rx) {

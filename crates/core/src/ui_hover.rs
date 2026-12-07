@@ -725,6 +725,11 @@ impl AppState {
                         self.push_clipped(out, rect, "");
                     }
                 }
+                if let Some(row) = self.addon_source_row() {
+                    for (rect, _) in row.buttons {
+                        self.push_clipped(out, rect, "");
+                    }
+                }
             }
             Screen::PrivateLibrary => {
                 for (i, row) in self.private_row_kinds().into_iter().enumerate() {
