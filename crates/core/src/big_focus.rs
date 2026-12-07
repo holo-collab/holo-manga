@@ -12,6 +12,8 @@ pub struct NavState {
     pub(crate) touch: Option<(f32, f32, f32, bool)>,
     /// The step hooks said something is still moving.
     pub(crate) hooks_moving: bool,
+    /// The page's key, and where the highlight was on it, while a layer is open over it.
+    pub(crate) under: Option<(u64, Option<u64>, Rect)>,
     #[cfg(any(test, feature = "samples"))]
     pub(crate) test_room: Option<ScrollRoom>,
 }
@@ -26,8 +28,12 @@ const DRAG_SLOP: f32 = 10.0;
 impl AppState {
     /// Names the page and layer the highlight is on, so a new page can start at its first target.
     pub(crate) fn big_focus_key(&self) -> u64 {
+        self.big_focus_key_for(self.big_layer())
+    }
+
+    fn big_focus_key_for(&self, layer: Option<BigLayer>) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        format!("{:?}|{:?}", self.screen, self.big_layer()).hash(&mut h);
+        format!("{:?}|{:?}", self.screen, layer).hash(&mut h);
         h.finish()
     }
 
@@ -62,9 +68,31 @@ impl AppState {
         let targets = self.big_targets();
         let key = self.big_focus_key();
         if targets.is_empty() {
+            if self.big_layer().is_none() {
+                self.big.nav.under = None;
+            }
             self.big.focus = None;
             self.big.focus_page = key;
             return None;
+        }
+        // A layer (options, the side menu, the keyboard) opened over the page: remember where
+        // the highlight was, and put it back there when the layer closes.
+        if self.big.focus_page != key {
+            let base = self.big_focus_key_for(None);
+            if self.big_layer().is_some() {
+                if self.big.focus_page == base && self.big.focus.is_some() && self.big.nav.under.is_none() {
+                    self.big.nav.under = Some((base, self.big.focus, self.big.focus_rect));
+                }
+            } else {
+                match self.big.nav.under.take() {
+                    Some((k, focus, rect)) if k == key => {
+                        self.big.focus = focus;
+                        self.big.focus_rect = rect;
+                        self.big.focus_page = key;
+                    }
+                    _ => {}
+                }
+            }
         }
         let mut fell = false;
         let pick = if self.big.focus_page != key || self.big.focus.is_none() {

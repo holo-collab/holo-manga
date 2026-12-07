@@ -122,3 +122,58 @@ fn walking_every_page_always_leaves_a_lit_target_on_screen() {
     assert_eq!(st.big_page(), Some(BigPage::Updates));
     assert_lit_visible(&mut st, "updates");
 }
+
+// I1: closing a layer puts the highlight back where it was.
+
+fn lit(st: &mut AppState) -> Target {
+    st.big_focus_target().unwrap()
+}
+
+#[test]
+fn closing_options_puts_the_highlight_back_on_the_cover_that_opened_it() {
+    let (db, mut st) = big_sample(BigKind::GridManga, big_setup(1280.0, 800.0)).unwrap();
+    for _ in 0..3 {
+        press(&mut st, &db, PadButton::Pad(Dir::Down));
+    }
+    press(&mut st, &db, PadButton::Pad(Dir::Right));
+    let before = lit(&mut st);
+    press(&mut st, &db, PadButton::Y);
+    assert_eq!(st.big_layer(), Some(BigLayer::Options));
+    let _ = lit(&mut st);
+    press(&mut st, &db, PadButton::B);
+    assert_eq!(st.big_layer(), None);
+    let after = lit(&mut st);
+    assert_eq!(after.id, before.id, "the same cover is lit");
+    assert_lit_visible(&mut st, "after options");
+}
+
+#[test]
+fn closing_the_side_menu_puts_the_highlight_back() {
+    let (db, mut st) = big_sample(BigKind::GridManga, big_setup(1280.0, 800.0)).unwrap();
+    for _ in 0..3 {
+        press(&mut st, &db, PadButton::Pad(Dir::Down));
+    }
+    press(&mut st, &db, PadButton::Pad(Dir::Right));
+    let before = lit(&mut st);
+    press(&mut st, &db, PadButton::Menu);
+    assert_eq!(st.big_layer(), Some(BigLayer::Menu));
+    let _ = lit(&mut st);
+    press(&mut st, &db, PadButton::B);
+    assert_eq!(st.big_layer(), None);
+    assert_eq!(lit(&mut st).id, before.id);
+    assert_lit_visible(&mut st, "after the menu");
+}
+
+#[test]
+fn closing_a_chapters_options_keeps_the_chapter_lit() {
+    let (db, mut st) = big_sample(BigKind::Title, big_setup(1280.0, 800.0)).unwrap();
+    press(&mut st, &db, PadButton::Pad(Dir::Right));
+    press(&mut st, &db, PadButton::Pad(Dir::Down));
+    let before = lit(&mut st);
+    assert_ne!(before.id, 0);
+    press(&mut st, &db, PadButton::Y);
+    assert_eq!(st.big_layer(), Some(BigLayer::Options));
+    let _ = lit(&mut st);
+    press(&mut st, &db, PadButton::B);
+    assert_eq!(lit(&mut st).id, before.id, "the chapter is still lit");
+}
