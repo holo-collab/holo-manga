@@ -44,10 +44,14 @@ pub enum ModalKind {
     /// One of the add-on's language lists over its settings page (the list part, ticks or one
     /// choice).
     LanguageList,
+    /// Signing in to a list site: waiting for the browser, or why it failed.
+    TrackSignIn,
+    /// The question before signing out of a list site.
+    TrackQuestion,
 }
 
 impl ModalKind {
-    pub const ALL: [ModalKind; 19] = [
+    pub const ALL: [ModalKind; 21] = [
         ModalKind::History,
         ModalKind::AddonQuestion,
         ModalKind::AddonSource,
@@ -67,6 +71,8 @@ impl ModalKind {
         ModalKind::PickList,
         ModalKind::PickFailed,
         ModalKind::LanguageList,
+        ModalKind::TrackSignIn,
+        ModalKind::TrackQuestion,
     ];
 }
 
@@ -117,6 +123,9 @@ impl AppState {
         }
         if let Some(m) = self.cover_menu.as_ref() {
             return Some((ModalKind::CoverMenu, m.layout.menu));
+        }
+        if let Some((kind, l)) = self.tracking_sheet_layout() {
+            return Some((kind, l.panel));
         }
         if self.lib_sheet_open {
             if let Some(p) = self.lib_panel() {

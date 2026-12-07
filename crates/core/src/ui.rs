@@ -651,6 +651,8 @@ pub const PROMPT_SETUP_ANIME_LIST: i32 = 8;
 pub const PROMPT_SETUP_LANG_SEARCH: i32 = 9;
 pub const PROMPT_TORRENTIO_LINK: i32 = 10;
 pub const PROMPT_ADDON_SOURCE: i32 = 11;
+/// The address a computer pastes to finish a sign-in (a secret: it holds the sign-in code).
+pub const PROMPT_TRACK_PASTE: i32 = 12;
 
 /// A list gliding faster than this (dp a second) is only stopped by a tap.
 const STOP_NOT_TAP: f32 = 150.0;
@@ -6365,6 +6367,9 @@ impl AppState {
         if self.choice_menu.take().is_some() {
             return;
         }
+        if self.tracking_panel_dismiss() {
+            return;
+        }
         if self.cover_menu.is_some() {
             self.close_cover_menu();
             return;
@@ -7098,6 +7103,9 @@ impl AppState {
         }
         if self.cover_menu.is_some() {
             self.cover_menu_tap(x, y, db);
+            return;
+        }
+        if self.tracking_panel_tap(x, y, db) {
             return;
         }
         // The wide touch layout's list of sections, left of the section's page: its Back
@@ -8769,6 +8777,10 @@ impl AppState {
             self.scroll_y = 0.0;
             return;
         }
+        if kind == PROMPT_TRACK_PASTE {
+            self.on_tracking_pasted(text);
+            return;
+        }
         if kind == PROMPT_ADDON_SOURCE {
             self.on_addon_source_typed(&text, db);
             return;
@@ -9461,6 +9473,9 @@ pub use ui_tracking::{TrackerAccount, TrackingState};
 #[path = "ui_tracking_settings.rs"]
 mod ui_tracking_settings;
 pub use ui_tracking_settings::TrackingQuestion;
+#[path = "ui_tracking_sheet.rs"]
+mod ui_tracking_sheet;
+pub use ui_tracking_sheet::{TrackingAct, TrackingLayout, TrackingPanel, TrackingRow};
 #[path = "ui_torrentio.rs"]
 mod ui_torrentio;
 pub use ui_torrentio::{TORRENTIO_NOTICE_OK, TORRENTIO_NOTICE_TEXT, TORRENTIO_NOTICE_TITLE};
@@ -9737,6 +9752,9 @@ mod tracking_tests;
 #[cfg(test)]
 #[path = "tracking_settings_tests.rs"]
 mod tracking_settings_tests;
+#[cfg(test)]
+#[path = "tracking_sheet_tests.rs"]
+mod tracking_sheet_tests;
 
 /// The speed a list glides at after a finger lifts. `vel` is the finger's speed at the lift and
 /// `prev` the glide it put its finger down on. Below Android's usual minimum fling speed (50 dp/s)

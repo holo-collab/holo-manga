@@ -96,7 +96,7 @@ fn settings_draws_its_list_of_sections_beside_the_open_section_and_marks_the_ope
         assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Appearance));
         let shift = st.frame_shift();
         let rows = st.settings_list_rows();
-        assert_eq!(rows.len(), 7);
+        assert_eq!(rows.len(), 8);
         // The page colour, in the gap between the list and the section's page.
         let bg = px_at(&px, shift - 3.0 * D, rows[0].y + rows[0].h * 0.5);
         let at = |i: usize| (rows[i].x + shift, rows[i].y, rows[i].x + shift + rows[i].w, rows[i].y + rows[i].h);

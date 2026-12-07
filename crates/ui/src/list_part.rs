@@ -28,6 +28,12 @@ pub(crate) struct ListLine<'a> {
     /// A version's spoken language: after the first line when that fits the row, else at the
     /// start of the second line (measured here, in the row's own words and width).
     pub lang: &'a str,
+    /// A sentence in the error colour.
+    pub error: bool,
+    /// A sentence set as large as a row's name (a panel with only a sentence and its buttons).
+    pub big: bool,
+    /// Room kept free at the row's right end (px), for an indicator standing there.
+    pub reserve: f32,
 }
 
 /// What the list draws, and where it is scrolled to.
@@ -80,12 +86,15 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         if item.heading && item.wrap {
             // A sentence: wrapped, its block centred in the row, on the rows' left edge.
             let from = batch.len();
-            let lines = crate::draw_ui::wrap_lines(r, item.name, dem, g.text_w, 2, dw);
-            let pitch = dem * 1.3;
+            let room = (g.text_w - item.reserve).max(1.0);
+            let (sem, sw) = if item.big { (tem, tw) } else { (dem, dw) };
+            let lines = crate::draw_ui::wrap_lines(r, item.name, sem, room, 2, sw);
+            let pitch = sem * 1.3;
             let top_y = row.y + (row.h - pitch * lines.len() as f32) * 0.5;
             for (k, line) in lines.iter().enumerate() {
                 let ly = top_y + pitch * k as f32;
-                r.text(gl, batch, line, g.text_x, label_baseline(ly, pitch, dem), dem, g.text_w, ink, dw);
+                let line_ink = if item.error { Rgba::hex(pal.error_text) } else { ink };
+                r.text(gl, batch, line, g.text_x, label_baseline(ly, pitch, sem), sem, room, line_ink, sw);
             }
             batch.clip_y(from, top, foot);
             continue;

@@ -31,7 +31,7 @@ pub struct TrackingState {
     /// The tracker a sign-in is going on for.
     pub signing_in: Option<i32>,
     /// What the sign-in panel says when it failed, until the person cancels.
-    pub sign_in_failed: Option<String>,
+    pub sign_in_failed: Option<(i32, String)>,
     /// A question over the page (sign out).
     pub question: Option<crate::ui::TrackingQuestion>,
     /// How many times the Tracking page's rows were built, and the rows as last built.
@@ -83,11 +83,13 @@ impl AppState {
                 self.tracking.accounts.retain(|a| a.tracker != tracker);
                 self.tracking.accounts.push(TrackerAccount { tracker, name: name.clone(), expired: false });
                 self.tracking.signing_in = None;
+                self.tracking.sign_in_failed = None;
                 self.toast(format!("Signed in to {} as {name}", tracker_name(tracker)));
             }
-            Event::SignInFailed { why, .. } => {
+            Event::SignInFailed { tracker, why } => {
+                // The panel says why, in its own words, until the person closes it.
                 self.tracking.signing_in = None;
-                self.toast(why);
+                self.tracking.sign_in_failed = Some((tracker, why));
             }
             Event::NeedsSignIn { tracker } => {
                 if let Some(a) = self.tracking.accounts.iter_mut().find(|a| a.tracker == tracker) {

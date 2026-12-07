@@ -15,7 +15,7 @@ pub struct SampleSetup {
     pub desktop: bool,
 }
 
-fn base(s: SampleSetup) -> (MangaDb, AppState) {
+pub(crate) fn base(s: SampleSetup) -> (MangaDb, AppState) {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = AppState::new(s.density);
     let d = s.density;
@@ -312,6 +312,7 @@ pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
             (db, st)
         }
         ModalKind::PickLoading | ModalKind::PickList | ModalKind::PickFailed => pick_page(s, kind),
+        ModalKind::TrackSignIn | ModalKind::TrackQuestion => tracking_sample(s, kind),
         ModalKind::LanguageList => {
             let (db, mut st) = language_settings(s);
             st.on_language_row(crate::ui::ui_tio_lang::ROW_SHOW);
@@ -371,6 +372,22 @@ pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
     (db, st)
 }
 
+/// A made-up state with the panel of `kind` open, for the measuring picture test and the
+/// pictures.
+pub fn tracking_sample(s: SampleSetup, kind: ModalKind) -> (MangaDb, AppState) {
+    let (db, mut st) = base(s);
+    st.tracking.usable = vec![holo_track::trackers::ANILIST, holo_track::trackers::MYANIMELIST];
+    st.screen = Screen::SettingsSub(SettingsSection::Tracking);
+    match kind {
+        ModalKind::TrackQuestion => {
+            st.tracking.accounts.push(TrackerAccount { tracker: holo_track::trackers::ANILIST, name: "Holo Tester".into(), expired: false });
+            st.tracking.question = Some(TrackingQuestion::SignOut { tracker: holo_track::trackers::ANILIST, dropped: 3 });
+        }
+        _ => st.tracking.signing_in = Some(holo_track::trackers::ANILIST),
+    }
+    (db, st)
+}
+
 impl AppState {
     /// Scrolls the open panel's list to `frac` (0 = start, 1 = end) where it has one: the
     /// chapter and episode list, the player's panel. Other panels do not scroll.
@@ -400,5 +417,8 @@ impl AppState {
         self.cover_menu = None;
         self.lib_sheet_open = false;
         self.migrate_confirm = None;
+        self.tracking.signing_in = None;
+        self.tracking.sign_in_failed = None;
+        self.tracking.question = None;
     }
 }
