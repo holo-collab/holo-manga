@@ -24,7 +24,7 @@ fn draw_sites(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     let room = st.bs_state_area();
     let lay = st.bs_browse_layout();
     if lay.tiles.is_empty() {
-        parts::state_block(gl, r, batch, st, room, "No sites installed yet", "Add-ons and extensions bring the sites you can read or watch from", Some(("Open Add-ons", focus == Some(BUTTON_ID))));
+        parts::state_block(gl, r, batch, st, room, "No sites installed yet", "Add-ons and extensions bring the sites you can read or watch from", Some(("Find extensions", focus == Some(BUTTON_ID))));
         return;
     }
     let (win_h, top) = (st.height, area.y);

@@ -70,7 +70,7 @@ impl AppState {
             PadButton::A => {
                 let Some(t) = self.big_focus_target() else { return true };
                 if t.id == BUTTON_ID {
-                    self.open_extension_repos();
+                    self.open_extensions_tab();
                     return true;
                 }
                 let site = self.bs_browse_layout().tiles.into_iter().map(|t| t.source).find(|s| s.id as u64 == t.id);
@@ -87,12 +87,17 @@ impl AppState {
                 self.big_open_search(None, db);
                 true
             }
+            // The normal app's Extensions page of Browse: where an extension is installed.
+            PadButton::Y => {
+                self.open_extensions_tab();
+                true
+            }
             _ => false,
         }
     }
 
     pub(crate) fn bs_browse_hints(&self) -> Vec<(PadButton, &'static str)> {
-        vec![(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, "Search"), (PadButton::Menu, "Menu")]
+        vec![(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, "Search"), (PadButton::Y, "Extensions"), (PadButton::Menu, "Menu")]
     }
 
     pub(crate) fn bs_browse_scroll_room(&self) -> ScrollRoom {

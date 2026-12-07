@@ -103,7 +103,7 @@ fn updates_hints_follow_the_brief() {
         [(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, "Check for updates"), (PadButton::Y, "Options"), (PadButton::Menu, "Menu")]
     );
     let (_db, st) = sample(BigKind::Browse);
-    assert_eq!(st.big_hints(), [(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, "Search"), (PadButton::Menu, "Menu")]);
+    assert_eq!(st.big_hints(), [(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, "Search"), (PadButton::Y, "Extensions"), (PadButton::Menu, "Menu")]);
     let (_db, st) = sample(BigKind::Site);
     assert_eq!(
         st.big_hints(),
@@ -177,11 +177,74 @@ fn torrentio_tile_only_with_the_addon() {
 }
 
 #[test]
-fn no_sites_shows_a_button_that_opens_the_add_ons() {
+fn no_sites_shows_a_button_that_opens_the_extensions_page() {
     let (db, mut st) = sample(BigKind::BrowseNoSites);
     assert_eq!(st.big_targets().len(), 1);
     press(&mut st, &db, PadButton::A);
-    assert_eq!(st.screen, Screen::Extensions);
+    assert!(st.ext_page_open(), "the normal app's Extensions page of Browse");
+    assert_eq!(st.big_page(), Some(BigPage::Kept));
+}
+
+/// The Extensions page offers the extension: some control the highlight reaches installs it,
+/// and B comes back to the sites.
+#[test]
+fn an_extension_can_be_installed_with_the_highlight_alone() {
+    use crate::model::RepoExtension;
+    let ext = || RepoExtension {
+        name: "Placeholder Site".into(),
+        pkg: "eu.example.placeholder".into(),
+        apk: "placeholder.apk".into(),
+        lang: "en".into(),
+        code: 1,
+        version: "1.0".into(),
+        repo_base_url: "https://example.invalid/repo".into(),
+        ..Default::default()
+    };
+    let open = || {
+        let (db, mut st) = sample(BigKind::BrowseNoSites);
+        press(&mut st, &db, PadButton::A);
+        assert!(st.ext_page_open());
+        st.merge_repo_extensions(vec![ext()]);
+        st.take_cmds();
+        (db, st)
+    };
+    let (_db, st) = open();
+    let n = st.big_targets().len();
+    assert!(n > 3, "the page has things to reach: {n}");
+    let mut installed = false;
+    for i in 0..n {
+        let (db, mut st) = open();
+        let t = st.big_targets()[i];
+        st.big_focus_on(t);
+        st.big_press(PadButton::A, 0, &db);
+        if st.take_cmds().iter().any(|c| matches!(c, AppCmd::InstallExtension { pkg_name, .. } if pkg_name == "eu.example.placeholder")) {
+            installed = true;
+        }
+    }
+    assert!(installed, "no control on the Extensions page installs the extension");
+    // The highlight gets to every control by moving.
+    let (db, mut st) = open();
+    let rects: Vec<Rect> = st.big_targets().iter().map(|t| t.rect).collect();
+    let ok = super::big_nav::reachable(0, &rects);
+    assert!(ok.iter().all(|r| *r), "every control of the Extensions page is reachable: {ok:?}");
+    // B leaves the Extensions page for the sites.
+    st.big_back(&db);
+    for _ in 0..2 {
+        if st.big_page() == Some(BigPage::Browse) {
+            break;
+        }
+        st.big_back(&db);
+    }
+    assert_eq!(st.big_page(), Some(BigPage::Browse));
+    assert!(!st.ext_page_open());
+}
+
+#[test]
+fn browse_offers_the_extensions_page_on_y_even_with_sites_installed() {
+    let (db, mut st) = sample(BigKind::Browse);
+    assert!(st.big_hints().iter().any(|h| h.0 == PadButton::Y && h.1 == "Extensions"));
+    press(&mut st, &db, PadButton::Y);
+    assert!(st.ext_page_open());
     assert_eq!(st.big_page(), Some(BigPage::Kept));
 }
 
