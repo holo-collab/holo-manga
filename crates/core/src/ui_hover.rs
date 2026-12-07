@@ -638,6 +638,7 @@ impl AppState {
             SettingsSection::Browse => 4,
             SettingsSection::DataStorage => DataRow::ALL.len(),
             SettingsSection::Translation => self.translation_rows().len(),
+            SettingsSection::Tracking => self.tracking_rows().len(),
             SettingsSection::AiService => self.ai_service_rows().len(),
             SettingsSection::Torrentio => self.torrentio_rows().len(),
             SettingsSection::About => 5,

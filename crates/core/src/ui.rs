@@ -120,6 +120,8 @@ pub enum SettingsSection {
     Browse,
     DataStorage,
     Translation,
+    /// Signing in to list sites; the one place the feature shows while nothing is signed in.
+    Tracking,
     /// The AI service a translation is sent to; opened from Translation.
     AiService,
     /// The Torrentio add-on's page; opened from its row on Add-ons, never in `HUB`.
@@ -134,7 +136,7 @@ impl SettingsSection {
         matches!(self, SettingsSection::AiService | SettingsSection::Torrentio)
     }
 
-    pub const HUB: [SettingsSection; 7] = [
+    pub const HUB: [SettingsSection; 8] = [
         SettingsSection::Appearance,
         SettingsSection::Library,
         SettingsSection::Reader,
@@ -142,6 +144,7 @@ impl SettingsSection {
         SettingsSection::Browse,
         SettingsSection::DataStorage,
         SettingsSection::Translation,
+        SettingsSection::Tracking,
     ];
 
     pub fn title(self) -> &'static str {
@@ -153,6 +156,7 @@ impl SettingsSection {
             SettingsSection::Browse => "Browse",
             SettingsSection::DataStorage => "Data and storage",
             SettingsSection::Translation => "Translation",
+            SettingsSection::Tracking => "Tracking",
             SettingsSection::AiService => "AI service",
             SettingsSection::Torrentio => "Torrentio",
             SettingsSection::About => "About",
@@ -182,6 +186,7 @@ impl SettingsSection {
             SettingsSection::Browse => "Extension lists, 18+ sites, language",
             SettingsSection::DataStorage => "Back up, restore, free up space",
             SettingsSection::Translation => "Your own translation service",
+            SettingsSection::Tracking => "AniList and MyAnimeList",
             SettingsSection::AiService => "Service, address, key and model, set up together",
             SettingsSection::Torrentio => "Storage, sharing and your Torrentio link",
             SettingsSection::About => "Version and the software it's built with",
@@ -8257,6 +8262,7 @@ impl AppState {
             _ => {}
         },
         SettingsSection::Translation => self.on_translation_row(idx, db),
+        SettingsSection::Tracking => self.on_tracking_row(idx, db),
         SettingsSection::AiService => self.on_ai_service_row(idx, db),
         SettingsSection::Torrentio => self.on_torrentio_row(idx, db),
         SettingsSection::DataStorage => match DataRow::from_index(idx) {
@@ -9451,7 +9457,10 @@ mod ui_downloads;
 mod ui_addons;
 #[path = "ui_tracking.rs"]
 mod ui_tracking;
-pub use ui_tracking::{TrackerAccount, TrackingState, TRACKING_INTRO};
+pub use ui_tracking::{TrackerAccount, TrackingState};
+#[path = "ui_tracking_settings.rs"]
+mod ui_tracking_settings;
+pub use ui_tracking_settings::TrackingQuestion;
 #[path = "ui_torrentio.rs"]
 mod ui_torrentio;
 pub use ui_torrentio::{TORRENTIO_NOTICE_OK, TORRENTIO_NOTICE_TEXT, TORRENTIO_NOTICE_TITLE};
@@ -9725,6 +9734,9 @@ mod file_tracks_tests;
 #[cfg(test)]
 #[path = "tracking_tests.rs"]
 mod tracking_tests;
+#[cfg(test)]
+#[path = "tracking_settings_tests.rs"]
+mod tracking_settings_tests;
 
 /// The speed a list glides at after a finger lifts. `vel` is the finger's speed at the lift and
 /// `prev` the glide it put its finger down on. Below Android's usual minimum fling speed (50 dp/s)

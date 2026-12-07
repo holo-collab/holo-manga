@@ -9,8 +9,6 @@ use holo_track::store::{self, Field, LogResult, LogRow, Wish};
 use holo_track::{Event, Job, Media, Token};
 use std::path::{Path, PathBuf};
 
-pub const TRACKING_INTRO: &str = "Sign in to a list site and Holo Manga keeps your list up to date as you read and watch.";
-
 /// One signed-in list site.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrackerAccount {
@@ -32,6 +30,13 @@ pub struct TrackingState {
     pub waiting: usize,
     /// The tracker a sign-in is going on for.
     pub signing_in: Option<i32>,
+    /// What the sign-in panel says when it failed, until the person cancels.
+    pub sign_in_failed: Option<String>,
+    /// A question over the page (sign out).
+    pub question: Option<crate::ui::TrackingQuestion>,
+    /// How many times the Tracking page's rows were built, and the rows as last built.
+    pub rows_built: std::cell::Cell<u32>,
+    pub(crate) rows_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<crate::ui::ui_tracking_settings::TrackRows>)>>,
 }
 
 fn media_of(m: &MangaItem) -> Media {

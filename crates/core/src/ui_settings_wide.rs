@@ -8,13 +8,14 @@ use super::*;
 use ui_flow as fl;
 
 /// The sections of the wide Settings page, in reading order.
-pub const WIDE_SECTIONS: [SettingsSection; 8] = [
+pub const WIDE_SECTIONS: [SettingsSection; 9] = [
     SettingsSection::Appearance,
     SettingsSection::Library,
     SettingsSection::Reader,
     SettingsSection::Player,
     SettingsSection::Browse,
     SettingsSection::Translation,
+    SettingsSection::Tracking,
     SettingsSection::DataStorage,
     SettingsSection::About,
 ];
@@ -480,6 +481,7 @@ impl AppState {
                 })
                 .collect(),
             SettingsSection::Torrentio => self.torrentio_rows(),
+            SettingsSection::Tracking => return self.tracking_rows(),
             SettingsSection::About => vec![
                 ("Holo Manga", "Version 0.6.1".into(), SetRowKind::Action("")),
                 ("Renderer", self.renderer_words(), SetRowKind::Action("")),
@@ -535,6 +537,7 @@ impl AppState {
             SettingsSection::Translation => TR_COUNT,
             SettingsSection::AiService => self.ai_service_rows().len(),
             SettingsSection::Torrentio => self.torrentio_rows().len(),
+            SettingsSection::Tracking => self.tracking_rows().len(),
             SettingsSection::About => 5,
         }
     }

@@ -190,7 +190,7 @@ fn the_settings_hub_has_the_boards_rows_with_data_and_storage_sixty_high() {
     st.screen = Screen::Settings;
     let d = st.density;
     assert_eq!(SettingsSection::HUB[5], SettingsSection::DataStorage);
-    assert_eq!(SettingsSection::HUB.len(), 7);
+    assert_eq!(SettingsSection::HUB.len(), 8);
     let want = [
         (SettingsSection::Appearance, "Look, theme, glass, library layout"),
         (SettingsSection::Library, "Sorting, update checks, categories"),
@@ -199,6 +199,7 @@ fn the_settings_hub_has_the_boards_rows_with_data_and_storage_sixty_high() {
         (SettingsSection::Browse, "Extension lists, 18+ sites, language"),
         (SettingsSection::DataStorage, "Back up, restore, free up space"),
         (SettingsSection::Translation, "Your own translation service"),
+        (SettingsSection::Tracking, "AniList and MyAnimeList"),
     ];
     for (i, (sec, words)) in want.iter().enumerate() {
         assert_eq!(SettingsSection::HUB[i], *sec);

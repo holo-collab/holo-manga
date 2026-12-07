@@ -30,6 +30,7 @@ pub(crate) fn app(win_dp: f32, height_dp: f32, d: f32, look: Look, desktop: bool
 /// A computer window in Modern with the More tab opened the way a click on it opens it.
 fn more(win_dp: f32, height_dp: f32, d: f32) -> (MangaDb, AppState) {
     let (db, mut st) = app(win_dp, height_dp, d, Look::Modern, true);
+    st.tracking.usable = vec![2, 1];
     st.switch_main_tab(MainTab::More, &db);
     st.fit_frame();
     (db, st)
@@ -90,8 +91,8 @@ fn the_list_has_the_switches_the_pages_and_the_sections_in_order() {
         use MoreRow::*;
         let mut want = vec![Switch(DownloadedOnly), Switch(Incognito), Page(PrivateLibrary), Page(Categories), Page(Downloads), Page(Addons), Page(Translations)];
         want.extend(WIDE_SECTIONS.iter().map(|s| Section(*s)));
-        assert_eq!(items, want, "{w}x{h}: Downloaded only, Incognito mode | Private library, Categories, Downloads, Add-ons, Translation queue | the eight sections");
-        assert_eq!(WIDE_SECTIONS.len(), 8);
+        assert_eq!(items, want, "{w}x{h}: Downloaded only, Incognito mode | Private library, Categories, Downloads, Add-ons, Translation queue | the nine sections");
+        assert_eq!(WIDE_SECTIONS.len(), 9);
         let (side, pane, hb) = (st.side_frame(), MORE_PANE_W_DP * d, st.header_bottom());
         assert!(rows[0].rect.y >= hb, "the list starts under the header");
         for (i, r) in rows.iter().enumerate() {
@@ -108,10 +109,10 @@ fn the_list_has_the_switches_the_pages_and_the_sections_in_order() {
         }
         assert_eq!(rows.iter().filter(|r| r.group == 0).count(), 2);
         assert_eq!(rows.iter().filter(|r| r.group == 1).count(), 5);
-        assert_eq!(rows.iter().filter(|r| r.group == 2).count(), 8);
+        assert_eq!(rows.iter().filter(|r| r.group == 2).count(), 9);
         if h >= 1300.0 {
             let last = rows.last().unwrap().rect;
-            assert!(last.y + last.h <= st.height, "all fifteen fit a tall window");
+            assert!(last.y + last.h <= st.height, "all sixteen fit a tall window");
             assert_eq!(st.settings_list_max_scroll(), 0.0);
         }
     }
@@ -615,6 +616,7 @@ fn every_row_of_every_section_is_in_the_right_column_and_does_what_it_does_on_th
         for idx in 0..n {
             // The narrow window's own page for the section.
             let (_d, mut narrow) = app(480.0, 800.0, 1.0, Look::Modern, true);
+            narrow.tracking.usable = vec![2, 1];
             narrow.screen = Screen::SettingsSub(sec);
             narrow.fit_frame();
             narrow.settings_row_tap(sec, idx, &db);

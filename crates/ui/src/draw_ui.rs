@@ -791,6 +791,7 @@ enum MenuIcon {
     Browse,
     Player,
     Translate,
+    Tracking,
 }
 
 /// The translate circle on a chapter row: "TL" in a ring, its progress while
@@ -921,6 +922,15 @@ fn draw_menu_icon(batch: &mut Batch, pal: &Palette, cx: f32, cy: f32, d: f32, ki
             batch.outline_raw(Rect::new(cx - 9.5 * d, cy - 8.0 * d, 12.0 * d, 9.0 * d), col, 2.0 * d, 1.7 * d);
             batch.rect(Rect::new(cx - 1.5 * d, cy - 2.0 * d, 11.0 * d, 9.0 * d), col, 2.0 * d);
             batch.rect(Rect::new(cx + 5.0 * d, cy + 6.5 * d, 2.4 * d, 2.6 * d), col, 0.4 * d);
+        }
+        MenuIcon::Tracking => {
+            // A list with a tick on its first line.
+            batch.rect(Rect::new(cx - 8.5 * d, cy - 6.0 * d, 3.6 * d, 3.6 * d), col, 1.0 * d);
+            batch.rect(Rect::new(cx - 2.5 * d, cy - 5.4 * d, 10.5 * d, 2.4 * d), col, 0.8 * d);
+            batch.outline_raw(Rect::new(cx - 8.5 * d, cy + 0.0 * d, 3.6 * d, 3.6 * d), col, 1.0 * d, 1.5 * d);
+            batch.rect(Rect::new(cx - 2.5 * d, cy + 0.6 * d, 10.5 * d, 2.4 * d), col, 0.8 * d);
+            batch.outline_raw(Rect::new(cx - 8.5 * d, cy + 6.0 * d, 3.6 * d, 3.6 * d), col, 1.0 * d, 1.5 * d);
+            batch.rect(Rect::new(cx - 2.5 * d, cy + 6.6 * d, 7.0 * d, 2.4 * d), col, 0.8 * d);
         }
         MenuIcon::Browse => {
             // 2x2 source catalog grid
@@ -5903,6 +5913,7 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             SettingsSection::Browse => LineIcon::Compass,
             SettingsSection::DataStorage => LineIcon::Data,
             SettingsSection::Translation | SettingsSection::AiService => LineIcon::Translate,
+            SettingsSection::Tracking => LineIcon::Retry,
             // Never in the list of sections (its page opens from the add-on's row).
             SettingsSection::Torrentio => LineIcon::Player,
             SettingsSection::About => LineIcon::Info,
@@ -5915,6 +5926,7 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             SettingsSection::Browse => MenuIcon::Browse,
             SettingsSection::DataStorage => MenuIcon::Storage,
             SettingsSection::Translation | SettingsSection::AiService => MenuIcon::Translate,
+            SettingsSection::Tracking => MenuIcon::Tracking,
             SettingsSection::Torrentio => MenuIcon::Player,
             SettingsSection::About => MenuIcon::About,
         };

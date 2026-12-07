@@ -68,8 +68,8 @@ pub struct MoreRowInfo {
 /// total) and each description's lines.
 #[derive(Clone, Debug, Default)]
 pub struct HubInfo {
-    pub tops: [f32; 8],
-    pub lines: [(usize, usize); 7],
+    pub tops: [f32; 9],
+    pub lines: [(usize, usize); 8],
 }
 
 /// The rows' layout, worked out once and reused until something it depends on changes.
