@@ -17,6 +17,7 @@ mod torrentio;
 mod translator;
 #[cfg(target_os = "linux")]
 mod menu_entry;
+mod big_start;
 mod pad;
 mod host;
 mod clipboard;
@@ -794,6 +795,14 @@ struct App {
     rtx_stop: Arc<addons::Stop>,
     /// The window went full screen for the player, and goes back when it closes.
     player_fullscreen: bool,
+    /// Big-screen mode: whether the window was full screen before the mode came on.
+    big_was_full: bool,
+    /// Big-screen mode: the window is to fill the screen as soon as it exists.
+    big_fill_pending: Option<bool>,
+    /// The minute (since 1970) the battery and Wi-Fi were last read in big-screen mode.
+    big_status_minute: u64,
+    /// The pointer is hidden after a controller or key press in big-screen mode.
+    pad_hides_pointer: bool,
     /// The block on screenshots the app last asked for (a new window gets it again).
     secure_on: bool,
     frame_log: FrameLog,
@@ -862,6 +871,7 @@ impl App {
     }
 
     fn key(&mut self, key: &Key, text: Option<&str>) {
+        self.note_first_input();
         self.key_inner(key, text);
         // A key may have changed the screen under a resting pointer: look again.
         if self.state.hover.take().is_some() {
@@ -894,6 +904,7 @@ impl App {
                 let now = now_ms();
                 self.dirty |= self.state.big_input(PadEvent::Down(b), now, &self.db);
                 self.dirty |= self.state.big_input(PadEvent::Up(b), now, &self.db);
+                self.pad_hides_pointer = true;
                 self.log_pad();
                 return;
             }
@@ -1053,6 +1064,7 @@ impl App {
     fn pointer_moved(&mut self, x: f32, y: f32) {
         self.cursor = (x, y);
         self.cursor_in = true;
+        self.pad_hides_pointer = false;
         if !self.pressed && self.hover_free() {
             self.hover_at(Some((x, y)));
         }
@@ -1239,6 +1251,36 @@ impl App {
         g.window.set_fullscreen((!full).then_some(winit::window::Fullscreen::Borderless(None)));
         self.player_fullscreen = !full && self.state.screen == manga_core::ui::Screen::Player;
         self.dirty = true;
+    }
+
+    /// Big-screen mode on fills the screen; off puts the window back as it was. Asked before
+    /// the window exists, it waits for it.
+    fn big_fill(&mut self, on: bool) {
+        let Some(g) = self.gfx.as_ref() else {
+            self.big_fill_pending = Some(on);
+            return;
+        };
+        if on {
+            self.big_was_full = g.window.fullscreen().is_some();
+        }
+        let full = big_start::window_after(on, self.big_was_full);
+        g.window.set_fullscreen(full.then_some(winit::window::Fullscreen::Borderless(None)));
+        self.dirty = true;
+    }
+
+    /// The window gained or lost the keyboard: losing it lets every held button go.
+    fn focus_changed(&mut self, focused: bool) {
+        self.focused = focused;
+        if let Some(ev) = big_start::on_focus(focused) {
+            self.dirty |= self.state.big_input(ev, now_ms(), &self.db);
+        }
+    }
+
+    /// The first mouse press or key of a run (a controller's is noted by the core itself).
+    fn note_first_input(&mut self) {
+        if !self.state.big.input_seen {
+            self.dirty |= self.state.big_note_input(false, &self.db);
+        }
     }
 
     /// Esc in full screen: back to the window, before Esc goes back a screen.
@@ -1445,6 +1487,10 @@ impl App {
                 #[cfg(video)]
                 AppCmd::FetchSubtitle { url, headers } => video::fetch_subtitle(url, headers, self.send.clone()),
                 AppCmd::ToggleFullscreen => self.toggle_fullscreen(),
+                AppCmd::BigScreen { on } => {
+                    self.big_fill(on);
+                    big_start::refit(&mut self.state);
+                }
                 AppCmd::Haptic => {}
                 AppCmd::PromptPrivateSetup { error } => self.prompt = Some(Prompt::password(1, &error)),
                 AppCmd::PromptPrivateUnlock { error, .. } => self.prompt = Some(Prompt::password(2, &error)),
@@ -2118,6 +2164,9 @@ impl ApplicationHandler<Msg> for App {
                     let attrs = Window::default_attributes().with_visible(false).with_title("Holo video");
                     self.gl_host = el.create_window(attrs).ok().map(Arc::new);
                 }
+                if let Some(on) = self.big_fill_pending.take() {
+                    self.big_fill(on);
+                }
                 self.set_density();
                 self.push_system_look(None);
                 self.state.queue_reader_preloads();
@@ -2149,25 +2198,22 @@ impl ApplicationHandler<Msg> for App {
             // The window lost the mouse mid-press (another window came up, Alt+Tab): the press
             // ends with nothing done, as a touch the system takes away does.
             WindowEvent::Focused(false) if self.pressed => {
-                self.focused = false;
-                self.state.big_input(manga_core::ui::PadEvent::ReleaseAll, now_ms(), &self.db);
+                self.focus_changed(false);
                 self.pressed = false;
                 self.state.on_touch(3, self.cursor.0, self.cursor.1, now_ms(), &self.db);
                 self.vel.clear();
                 self.dirty = true;
             }
             WindowEvent::Focused(false) if self.gfx.as_ref().and_then(|g| g.window.is_minimized()) == Some(true) => {
-                self.focused = false;
-                self.dirty |= self.state.big_input(manga_core::ui::PadEvent::ReleaseAll, now_ms(), &self.db);
+                self.focus_changed(false);
                 self.lock_private()
             }
             // Focus gone while a direction is held (Steam's overlay, Alt+Tab): stop moving.
             WindowEvent::Focused(false) => {
-                self.focused = false;
-                self.dirty |= self.state.big_input(manga_core::ui::PadEvent::ReleaseAll, now_ms(), &self.db);
+                self.focus_changed(false);
             }
             WindowEvent::Focused(true) => {
-                self.focused = true;
+                self.focus_changed(true);
                 // The system's Reduce motion may have been changed while the app was behind.
                 if self.reduce_checked.elapsed() > Duration::from_secs(5) {
                     self.reduce_checked = Instant::now();
@@ -2200,6 +2246,7 @@ impl ApplicationHandler<Msg> for App {
             }
             WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                 (MouseButton::Left, ElementState::Pressed) => {
+                    self.note_first_input();
                     let (x, y) = self.cursor;
                     if self.prompt_click(x, y) {
                         return;
@@ -2332,6 +2379,7 @@ impl ApplicationHandler<Msg> for App {
         if let Msg::Pad(ev) = msg {
             if self.focused {
                 self.dirty |= self.state.big_input(ev, now_ms(), &self.db);
+                self.pad_hides_pointer |= matches!(ev, manga_core::ui::PadEvent::Down(_));
                 self.log_pad();
             }
             return;
@@ -2352,6 +2400,17 @@ impl ApplicationHandler<Msg> for App {
         }
         self.dirty |= self.state.big_input_tick(now, &self.db);
         self.log_pad();
+        // The top bar's battery and Wi-Fi are read when the clock's minute turns.
+        let minute = now / 60_000;
+        if self.state.big_on() {
+            if minute != self.big_status_minute {
+                self.big_status_minute = minute;
+                self.state.big.status = manga_core::ui::BigStatus { battery: big_start::battery(), wifi: big_start::wifi() };
+                self.dirty = true;
+            }
+        } else {
+            self.big_status_minute = u64::MAX;
+        }
         if self.state.pending_center_tap.is_some() {
             self.state.tick_taps(now);
             self.dirty = true;
@@ -2379,10 +2438,8 @@ impl ApplicationHandler<Msg> for App {
         self.dirty |= checking != self.state.lib_sync.is_some();
         // The reader's bars hide when their time is up: one wake-up, not a steady tick.
         self.dirty |= self.state.reader_hud_tick(now);
-        let hud_wake = match (self.state.reader_hud_wake(), self.state.big_input_wake()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+        let minute_wake = self.state.big_on().then(|| (minute + 1) * 60_000);
+        let hud_wake = [self.state.reader_hud_wake(), self.state.big_input_wake(), minute_wake].into_iter().flatten().min();
         let player_ticking = self.state.player_wants_tick();
         if player_ticking {
             let shown = self.state.player_osd_visible();
@@ -2397,7 +2454,7 @@ impl ApplicationHandler<Msg> for App {
             self.reopen_video();
         }
         // The pointer hides with the player's controls, as nothing on the picture needs it.
-        let hide = self.state.screen == manga_core::ui::Screen::Player && !self.state.player_osd_visible();
+        let hide = (self.state.screen == manga_core::ui::Screen::Player && !self.state.player_osd_visible()) || (self.pad_hides_pointer && self.state.big_on());
         if hide != self.cursor_hidden
             && let Some(g) = self.gfx.as_ref()
         {
@@ -2577,7 +2634,15 @@ fn main() {
     pad::start(window_send.clone());
     state.addons.pack_parts = addons::pack_parts();
     state.on_addon_size(manga_core::addons::Addon::Torrentio, torrentio::pinned().size as u64);
+    // A first start is told before anything is saved.
+    let fresh = db.is_fresh();
     state.load_from_db(&db);
+    {
+        let args: Vec<String> = std::env::args().collect();
+        let game = big_start::deck_game_mode(&|k| std::env::var(k).ok(), big_start::product_name().as_deref());
+        state.big_start_choice(big_start::arg_choice(&args), game, fresh, &db);
+        big_start::refit(&mut state);
+    }
     state.show_setup_if_needed();
     // Test aid, only when asked for: the update errors page with sample causes (nothing saved).
     if std::env::var_os("HOLO_DEBUG_ERRORS").is_some() {
@@ -2655,6 +2720,10 @@ fn main() {
         rtx_files_arrived: false,
         rtx_stop: Arc::new(addons::Stop::default()),
         player_fullscreen: false,
+        big_was_full: false,
+        big_fill_pending: None,
+        big_status_minute: u64::MAX,
+        pad_hides_pointer: false,
         secure_on: false,
         frame_log: FrameLog::new(std::env::var_os("HOLO_FRAME_LOG").is_some()),
         cursor_hidden: false,
