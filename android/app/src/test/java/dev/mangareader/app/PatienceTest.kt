@@ -7,9 +7,9 @@ import org.junit.Test
 /** Asking a site for an episode's video list: one longer wait, one automatic retry, then the message. */
 class PatienceTest {
     @Test
-    fun two_waits_of_fifteen_seconds_make_thirty() {
-        assertEquals(listOf(15L, 15L), Patience.waitsS(10L))
-        assertEquals(30L, Patience.waitsS(10L).sum())
+    fun two_waits_of_thirty_seconds_each() {
+        assertEquals(listOf(30L, 30L), Patience.waitsS(10L))
+        assertEquals(60L, Patience.waitsS(10L).sum())
     }
 
     @Test

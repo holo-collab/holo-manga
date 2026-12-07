@@ -53,6 +53,6 @@ object PlayWords {
 
 /** How long a step that asks a site for an episode's videos is waited for. */
 object Patience {
-    /** The waits for one step: an ordinary one gets two tries of 15 seconds; a step with its own long wait gets that once. */
-    fun waitsS(normalS: Long): List<Long> = if (normalS <= 10L) listOf(15L, 15L) else listOf(normalS)
+    /** The waits for one step: an ordinary one gets two tries of 30 seconds (some sites need over 15 seconds for one answer, and a second try of a too-short wait fails the same way); a step with its own long wait gets that once. */
+    fun waitsS(normalS: Long): List<Long> = if (normalS <= 10L) listOf(30L, 30L) else listOf(normalS)
 }
