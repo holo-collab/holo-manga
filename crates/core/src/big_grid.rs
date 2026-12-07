@@ -29,8 +29,11 @@ use super::*;
 
 /// How long the long title waits before it slides and after it has slid, in seconds.
 const SLIDE_REST: f32 = 1.0;
-/// How fast it slides, in pixels per second at 800 high.
-const SLIDE_SPEED: f32 = 40.0;
+/// How fast it slides, in letters per second: a long title takes the same time to read at any
+/// screen size, and a longer one only takes longer by the letters it has more.
+const SLIDE_LETTERS_PER_SEC: f32 = 9.0;
+/// How wide an average letter of the title is, as a share of its text size.
+const SLIDE_LETTER_WIDTH: f32 = 0.55;
 
 impl AppState {
     /// The grid's own tiles, or nothing when the library's filters hide every title.
@@ -124,7 +127,7 @@ impl AppState {
             self.big.grid.slide = None;
             return false;
         }
-        let speed = SLIDE_SPEED * self.bs_scale();
+        let speed = SLIDE_LETTERS_PER_SEC * SLIDE_LETTER_WIDTH * super::big_parts::BsText::CoverTitle.px(self.bs_scale());
         let slide_for = self.big.grid.overflow / speed;
         let t = t + dt;
         if t >= 2.0 * SLIDE_REST + slide_for {

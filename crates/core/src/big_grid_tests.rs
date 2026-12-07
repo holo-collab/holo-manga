@@ -309,3 +309,24 @@ fn a_range_the_library_shrank_below_is_pulled_back() {
     assert!(st.big.scroll <= st.big_scroll_room().max && st.big.scroll_to <= st.big_scroll_room().max);
     let _ = db;
 }
+
+#[test]
+fn a_sixty_letter_title_finishes_its_slide_in_six_to_eight_seconds() {
+    for (w, h) in [(1280.0f32, 800.0f32), (1920.0, 1080.0)] {
+        let (_db, mut st) = big_sample(BigKind::GridLongTitle, big_setup(w, h)).unwrap();
+        st.big.grid = GridState::default();
+        let id = st.big_focus_target().unwrap().id;
+        st.settings.reduce_chosen = true;
+        st.settings.reduce_motion = false;
+        // Sixty letters at about 0.55 of the text size, less the room the bar has (about 170 at 800 high).
+        let s = st.bs_scale();
+        let overflow = 60.0 * 0.55 * super::big_parts::BsText::CoverTitle.px(s) - 170.0 * s;
+        st.big_grid_note_title(id, overflow);
+        let mut t = 0.0;
+        while st.big_moving() && t < 60.0 {
+            st.step_scroll_by(0.05);
+            t += 0.05;
+        }
+        assert!((6.0..=8.0).contains(&t), "{w}x{h}: the slide took {t} s");
+    }
+}
