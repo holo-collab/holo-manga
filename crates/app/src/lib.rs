@@ -494,11 +494,18 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     q = cvar.wait_timeout(q, left).unwrap().0;
                 }
             } else {
-                while q.is_empty() && !dirty && !animating && !moving && state.active_toast().is_none() {
+                // A shown indicator wakes the loop once a step (eight times a second), not at
+                // every refresh: drawing the whole page 120 times a second for it while a library
+                // check ran is what made lists judder then.
+                let spin_wake = state.indicator_wake_ms();
+                while q.is_empty() && !dirty && !animating && !moving && spin_wake.is_none() && state.active_toast().is_none() {
                     q = cvar.wait(q).unwrap();
                 }
                 if q.is_empty() && !dirty && !moving {
-                    let wait = if animating { 33 } else { 120 };
+                    let mut wait = if animating { 33 } else { 120 };
+                    if let Some(at) = spin_wake {
+                        wait = wait.min(at.saturating_sub(now_ms().max(0) as u64));
+                    }
                     let (q2, _) = cvar.wait_timeout(q, Duration::from_millis(wait)).unwrap();
                     q = q2;
                 }
@@ -510,6 +517,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         };
         state.clock_ms = now_ms().max(0) as u64;
         state.tz_offset_ms = local_utc_offset_ms();
+        if state.tick_indicator(state.clock_ms) {
+            dirty = true;
+        }
         if state.pending_center_tap.is_some() || state.long_press_pending() {
             state.tick_taps(state.clock_ms);
         }

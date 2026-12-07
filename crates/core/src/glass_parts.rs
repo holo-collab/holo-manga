@@ -10,6 +10,8 @@ use manga_draw::Rect;
 pub const CONTROL_DP: f32 = 44.0;
 /// The kit's large activity indicator, outer diameter (the player's spinner).
 pub const SPINNER_LARGE_DP: f32 = 35.0;
+/// How many whole steps a second Modern's activity indicator turns (Classic's turns every other).
+pub const INDICATOR_STEPS_S: f32 = 8.0;
 /// Between the back button, the title and the controls of a header.
 pub const HEADER_GAP_DP: f32 = 12.0;
 /// The side margin of everything on a page.

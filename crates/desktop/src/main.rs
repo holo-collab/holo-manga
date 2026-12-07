@@ -2319,6 +2319,10 @@ impl ApplicationHandler<Msg> for App {
             self.stepped = true;
             self.dirty = true;
         }
+        // A shown indicator turns a step at a time when nothing else moves.
+        if self.state.tick_indicator(now) {
+            self.dirty = true;
+        }
         // The automatic library check, when its interval has passed.
         let checking = self.state.lib_sync.is_some();
         self.state.tick_auto_update((now / 1000) as i64, &self.db);
@@ -2372,7 +2376,7 @@ impl ApplicationHandler<Msg> for App {
         let waiting_on_time = animating || player_ticking || self.wheel.active() || self.state.needs_scroll_frame() || !self.script.is_empty();
         el.set_control_flow(if waiting_on_time {
             ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16))
-        } else if let Some(at) = hud_wake {
+        } else if let Some(at) = [hud_wake, self.state.indicator_wake_ms()].into_iter().flatten().min() {
             ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(at.saturating_sub(now).max(1)))
         } else if self.state.settings.auto_update_hours > 0 || self.state.settings.auto_backup_hours > 0 {
             // Idle, but the automatic check and backup need the clock looked at now and then.

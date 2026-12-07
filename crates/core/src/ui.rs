@@ -614,6 +614,8 @@ pub enum PendingPrivateAction {
 /// A tall unfolded phone (580 to 900 dp wide) in Modern: true gives the restyled glass side rail
 /// beside the tab pages (B), false the phone's layout with the floating bar (A). One constant.
 pub const UNFOLDED_RAIL: bool = true;
+/// One step of an activity indicator, in seconds of its own clock.
+const INDICATOR_STEP_S: f32 = 1.0 / glass_parts::INDICATOR_STEPS_S;
 /// A screen lower than this many dp always keeps the side rail. A phone on its side is about 400
 /// dp tall and the floating bar plus the header would take a third of it; the tall Fold shape
 /// is over 690, so 500 sits well between the two.
@@ -1161,10 +1163,16 @@ pub struct AppState {
     pub ue_all: bool,
     /// The finished run could not start for lack of a network: the host should retry later.
     pub auto_update_retry: bool,
-    /// Set while drawing when something animated (a spinner) is on screen.
+    /// Set while drawing when the page wants to be drawn again at once (a layout just measured,
+    /// a note that times out). Activity indicators set `indicator_drawn` instead.
     pub spinner_drawn: bool,
     /// The activity indicators' clock (seconds, wrapping), moved by the frame clock's steps.
     pub spin_t: f32,
+    /// Set while drawing when an activity indicator is on screen. It changes a whole step at a
+    /// time (eight a second at most), so on its own it is drawn once a step, not every refresh.
+    pub indicator_drawn: bool,
+    /// When a shown indicator next moves a step while nothing else moves (the host's clock, ms).
+    pub spin_next_ms: Option<u64>,
     /// A lone tap in the reader's middle, waiting to see if a second tap makes
     /// it a double tap (zoom). `(x, y, time ms)`.
     pub pending_center_tap: Option<(f32, f32, u64)>,
@@ -1689,6 +1697,8 @@ impl AppState {
             auto_update_retry: false,
             spinner_drawn: false,
             spin_t: 0.0,
+            indicator_drawn: false,
+            spin_next_ms: None,
             pending_center_tap: None,
             pull_dist: 0.0,
             lib_pull: 0.0,
@@ -6446,8 +6456,47 @@ impl AppState {
         self.spin_t
     }
 
+    /// When the host should next wake to turn a shown indicator (its clock, ms), while nothing
+    /// else moves; `None` when no indicator is shown or frames step it anyway.
+    pub fn indicator_wake_ms(&self) -> Option<u64> {
+        if !self.indicator_drawn || self.needs_scroll_frame() {
+            return None;
+        }
+        // Not yet timed: wake at once, and `tick_indicator` times it.
+        Some(self.spin_next_ms.unwrap_or(0))
+    }
+
+    /// Turns a shown indicator by one whole step when its time has come and nothing else moves;
+    /// true when it moved (draw the page again). Its own clock moves by exactly one step, so it
+    /// turns at the same speed as when frames step it, and the whole page is drawn eight times a
+    /// second (two under Reduce motion) instead of at every refresh.
+    pub fn tick_indicator(&mut self, now_ms: u64) -> bool {
+        if !self.indicator_drawn || self.needs_scroll_frame() {
+            // Nothing shown, or a glide steps it with every frame.
+            self.spin_next_ms = None;
+            return false;
+        }
+        let speed = if self.reduced_motion() { 0.25 } else { 1.0 };
+        let every_ms = (INDICATOR_STEP_S / speed * 1000.0).round() as u64;
+        match self.spin_next_ms {
+            Some(at) if now_ms >= at => {
+                self.spin_t = (self.spin_t + INDICATOR_STEP_S) % 600.0;
+                self.spin_next_ms = Some(now_ms + every_ms);
+                true
+            }
+            Some(_) => false,
+            None => {
+                self.spin_next_ms = Some(now_ms + every_ms);
+                false
+            }
+        }
+    }
+
     pub fn needs_scroll_frame(&self) -> bool {
-        // A shown indicator is stepped by the frame clock, never by the wall clock.
+        // A page that asked to be drawn again at once (a measured layout, a timed note) and the
+        // version pick easing to its height. A shown indicator alone does not count: it turns by
+        // whole steps (`tick_indicator`), and a frame every refresh only for it kept a phone
+        // drawing the whole page 120 times a second for as long as a library check ran.
         if self.spinner_drawn || self.pick_h.is_some() {
             return true;
         }
