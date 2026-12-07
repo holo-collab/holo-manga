@@ -7654,7 +7654,9 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     // Big-screen mode: a chevron at the edge that has more page beyond it (the buttons are fixed
     // under the content, so a cut row needs a sign that the page goes on).
     if st.big_on() && st.max_scroll > 1.0 {
-        let (cx, s, w) = (st.width * 0.5, 9.0 * d, 2.5 * d);
+        let (_, col_w) = st.setup_column();
+        // Beside the column, so it never sits on a row's words.
+        let (cx, s, w) = ((st.width + col_w) * 0.5 + 24.0 * d, 9.0 * d, 2.5 * d);
         if st.scroll_y < st.max_scroll - 1.0 {
             let cy = l.view_bottom - 14.0 * d;
             batch.stroke(cx - s, cy - s * 0.5, cx, cy + s * 0.5, w, accent);
