@@ -9448,7 +9448,7 @@ mod ui_versions;
 mod ui_file_tracks;
 #[path = "ui_tio_lang.rs"]
 mod ui_tio_lang;
-pub use ui_tio_lang::{place_language, row_language_text, start_track, version_hidden};
+pub use ui_tio_lang::{ROW_SHOW, place_language, row_language_text, start_track, version_hidden};
 #[cfg(test)]
 #[path = "tio_lang_tests.rs"]
 mod tio_lang_tests;

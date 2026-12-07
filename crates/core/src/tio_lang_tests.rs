@@ -328,8 +328,8 @@ fn value(st: &AppState, title: &str) -> String {
 fn the_languages_rows_start_on_their_defaults() {
     let (_db, st) = settings_state();
     assert_eq!(value(&st, "Show versions in"), "All languages");
-    assert_eq!(value(&st, "Sound starts in"), "The video's own choice");
-    assert_eq!(value(&st, "Subtitles start in"), "The video's own choice");
+    assert_eq!(value(&st, "Sound starts in"), "Video's own");
+    assert_eq!(value(&st, "Subtitles start in"), "Video's own");
 }
 
 #[test]
@@ -390,7 +390,7 @@ fn the_row_value_reads_all_languages_or_the_names() {
     st.settings.torrentio_show_langs = "ja".into();
     assert_eq!(value(&st, "Show versions in"), "Japanese");
     st.settings.torrentio_show_langs = "en,ja".into();
-    assert_eq!(value(&st, "Show versions in"), "English, Japanese");
+    assert_eq!(value(&st, "Show versions in"), "2 languages");
     st.settings.torrentio_show_langs = "en,fr,ja".into();
     assert_eq!(value(&st, "Show versions in"), "3 languages");
 }

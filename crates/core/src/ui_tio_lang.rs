@@ -50,6 +50,8 @@ pub const CHOOSABLE: [&str; 16] = ["ar", "zh", "en", "fr", "de", "hi", "id", "it
 /// A row's id for "Show N hidden versions" (not a version).
 pub(crate) const SHOW_HIDDEN_IDX: usize = usize::MAX;
 pub const OWN_CHOICE: &str = "The video's own choice";
+/// The same, as a settings row says it in its narrow value column.
+pub const OWN_CHOICE_SHORT: &str = "Video's own";
 pub const ALL_LANGUAGES: &str = "All languages";
 const NOTE_ALL_SHOWN: &str = "None are in your languages. All are shown.";
 
@@ -156,7 +158,7 @@ impl LangPick {
     }
 }
 
-pub(crate) const ROW_SHOW: &str = "Show versions in";
+pub const ROW_SHOW: &str = "Show versions in";
 pub(crate) const ROW_SOUND: &str = "Sound starts in";
 pub(crate) const ROW_SUBS: &str = "Subtitles start in";
 
@@ -172,12 +174,13 @@ impl AppState {
         let ticked = self.ticked_languages();
         let show = match ticked.len() {
             0 => ALL_LANGUAGES.to_string(),
-            1 | 2 => ticked.iter().map(|c| language_words(c)).collect::<Vec<_>>().join(", "),
+            // The value column is narrow: one name fits, more are counted (the list names them).
+            1 => language_words(&ticked[0]),
             n => format!("{n} languages"),
         };
         let one = |code: &str, off: bool| {
             if code.is_empty() {
-                OWN_CHOICE.to_string()
+                OWN_CHOICE_SHORT.to_string()
             } else if off && code == "off" {
                 "Off".to_string()
             } else {
@@ -228,7 +231,7 @@ impl AppState {
     }
 
     /// A row of the settings page that opens one of the lists. True when it was one.
-    pub(crate) fn on_language_row(&mut self, title: &str) -> bool {
+    pub fn on_language_row(&mut self, title: &str) -> bool {
         let which = match title {
             ROW_SHOW => LangPick::Show,
             ROW_SOUND => LangPick::Sound,

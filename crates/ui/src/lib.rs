@@ -23,6 +23,8 @@ mod versions_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod pick_page_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
+mod tio_lang_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
 mod file_tracks_screen_tests;
 mod overlay_motion;
 pub(crate) mod grow;

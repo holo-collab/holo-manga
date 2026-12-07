@@ -120,6 +120,8 @@ fn sample_languages(i: usize) -> Vec<String> {
 pub fn versions_player(s: SampleSetup) -> (MangaDb, AppState) {
     let (db, mut st) = base(s);
     st.torrentio_ready = true;
+    // Japanese is ticked: the versions marked only with other languages are hidden behind the last row.
+    st.settings.torrentio_show_langs = "ja".into();
     let m = db
         .upsert_manga(&MangaItem { source_id: crate::addons::TORRENTIO_ANIME, url: "kitsu:46474".into(), title: "Sousou no Frieren".into(), kind: 1, ..Default::default() })
         .unwrap();
@@ -167,6 +169,7 @@ pub fn versions_player(s: SampleSetup) -> (MangaDb, AppState) {
 pub fn pick_page(s: SampleSetup, phase: ModalKind) -> (MangaDb, AppState) {
     let (db, mut st) = base(s);
     st.torrentio_ready = true;
+    st.settings.torrentio_show_langs = "ja".into();
     let m = db
         .upsert_manga(&MangaItem {
             source_id: crate::addons::TORRENTIO_FILMS,
