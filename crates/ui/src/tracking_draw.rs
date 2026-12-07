@@ -52,15 +52,14 @@ pub(crate) fn draw_tracking_panel(gl: &manga_platform::Gl, r: &mut Renderer, bat
     };
     crate::grow::flat_lenses(|| draw_list(gl, r, batch, st, pal, ink, soft, &spec));
     // The waiting indicator stands at the end of its sentence's row.
-    let mut waiting = false;
+    let ph = st.spin_phase();
     for (i, row) in p.rows.iter().enumerate() {
         if row.waiting {
             let rr = Rect::new(l.list.x, l.list.y + i as f32 * l.row_h, l.list.w, l.row_h);
             let dia = crate::loading::REGULAR_DP * d;
-            crate::draw_ui::draw_spinner(batch, pal, &mut waiting, st.spin_phase(), rr.x + rr.w - gp::SIDE_DP * d - dia * 0.5, rr.y + rr.h * 0.5, dia);
+            crate::draw_ui::draw_spinner(batch, pal, &mut st.indicator_drawn, ph, rr.x + rr.w - gp::SIDE_DP * d - dia * 0.5, rr.y + rr.h * 0.5, dia);
         }
     }
-    st.spinner_drawn |= waiting;
     // The covers of the search's results come through the cover path, once each.
     let mut asks: Vec<(String, String)> = Vec::new();
     for i in 0..st.tracking_cover_count() {

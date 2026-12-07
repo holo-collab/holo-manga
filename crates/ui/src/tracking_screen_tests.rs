@@ -118,7 +118,8 @@ fn the_tracking_page_and_panels_draw_in_both_looks_themes_and_sizes() {
                         let _ = rounded;
                     }
                     let waits = matches!(scene, Scene::SignInPanel);
-                    assert_eq!(st.spinner_drawn, waits, "{tag}: only the waiting panel asks for frames");
+                    assert_eq!(st.indicator_drawn, waits, "{tag}: only the waiting panel shows an indicator");
+                    assert!(!st.spinner_drawn, "{tag}: and no indicator asks for a frame at every refresh");
                 }
             }
         }
@@ -148,18 +149,31 @@ fn nothing_is_built_again_at_rest() {
     }
 }
 
-/// The waiting indicator follows the existing rules: it asks for frames while shown and turns
-/// a quarter as fast under Reduce motion.
+/// The waiting indicator turns by whole steps on its own wake-ups: it must not keep the page
+/// drawing at every refresh while the panel waits for the browser (as the library check's pill).
 #[test]
-fn the_waiting_panel_asks_for_frames_and_the_page_behind_does_not() {
+fn the_waiting_panel_does_not_ask_for_a_frame_every_refresh() {
     let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
     let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
     r.load_fonts();
     let mut pages = PagePass::new(&gl);
-    let (_db, mut st) = state(Look::Modern, true, false, Scene::SignInPanel);
-    let _ = shot(&gl, &mut r, &mut pages, &mut st);
-    assert!(st.spinner_drawn && st.needs_scroll_frame());
-    st.tracking.signing_in = None;
-    let _ = shot(&gl, &mut r, &mut pages, &mut st);
-    assert!(!st.spinner_drawn && !st.needs_scroll_frame(), "gone with the panel");
+    for look in [Look::Modern, Look::Classic] {
+        for desktop in [false, true] {
+            let (_db, mut st) = state(look, true, desktop, Scene::SignInPanel);
+            let mut batch = Batch::new();
+            let _ = shot(&gl, &mut r, &mut pages, &mut st);
+            let mut frames = 0;
+            while st.needs_scroll_frame() && frames < 600 {
+                st.step_scroll_by(1.0 / 60.0);
+                draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+                frames += 1;
+            }
+            assert!(!st.needs_scroll_frame(), "{look:?}: after {frames} frames the panel still asks for every refresh");
+            assert!(st.indicator_drawn, "{look:?}: the indicator is drawn");
+            assert!(st.indicator_wake_ms().is_some(), "{look:?}: it asks for its next step instead");
+            st.tracking.signing_in = None;
+            let _ = shot(&gl, &mut r, &mut pages, &mut st);
+            assert!(!st.indicator_drawn && st.indicator_wake_ms().is_none(), "{look:?}: gone with the panel");
+        }
+    }
 }
