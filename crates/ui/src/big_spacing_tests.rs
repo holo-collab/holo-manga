@@ -1055,65 +1055,103 @@ fn a_lit_download_button_on_the_addons_page_has_the_ring_inside_its_box() {
     }
 }
 
+/// The pixels of one frame of `st` drawn at rest.
+fn rest_shot(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> (Vec<u8>, Frame) {
+    let f = draw_rest(gl, r, pages, st, None);
+    (gl.capture((st.window_w() as u32, st.height as u32)), f)
+}
+
 /// A panel of the normal interface opened over a big page (Sort and filter over the grid, the
-/// Torrentio notice over a site, the version list over Updates) is drawn, has the hints strip,
-/// and the blue frame sits whole on a control inside it.
+/// Torrentio notice over a site) is drawn over the big page itself: its top bar is there, a flat
+/// black layer covers the rest (no cover, no title of the normal page, no highlight of the
+/// page), and the panel sits whole between the top bar and the hints strip with the blue frame
+/// on a control inside it. The version list over Updates is the big Versions list.
 #[test]
 fn a_normal_panel_over_a_big_page_is_drawn_and_lit() {
     let Some((gl, mut r, mut pages)) = renderer() else { return eprintln!("no graphics card: skipped") };
     type Open = fn(&mut AppState);
-    let cases: Vec<(&str, BigKind, Open)> = vec![
-        ("sort_and_filter_over_grid", BigKind::GridManga, |st| st.lib_sheet_open = true),
-        ("notice_over_site", BigKind::Site, |st| st.torrentio_notice = true),
+    // (name, the sample with the panel, how to open it, the plain page's sample for the top bar)
+    let cases: Vec<(&str, BigKind, Open, BigKind)> = vec![
+        ("sort_and_filter_over_grid", BigKind::GridManga, |st| st.lib_sheet_open = true, BigKind::GridManga),
+        ("notice_over_site", BigKind::Site, |st| st.torrentio_notice = true, BigKind::Site),
         ("versions_over_updates", BigKind::VersionsList, |st| {
             st.screen = Screen::Main(MainTab::Updates);
             st.back_stack.clear();
-        }),
+        }, BigKind::Updates),
     ];
-    for (w, h) in [(1280.0f32, 800.0f32), (1920.0, 1080.0)] {
-        for (name, kind, open) in &cases {
+    for (w, h) in SIZES {
+        for (name, kind, open, plain) in &cases {
             let (_db, mut st) = big_sample(*kind, big_setup(w, h)).unwrap();
             open(&mut st);
             st.fit_frame();
-            assert!(st.modal_open(), "{name}: the panel is open");
-            assert!(st.big_kept_panel_over_page(), "{name}: it is a panel over a big page");
-            let mut batch = Batch::new();
-            BIG_LOG.with(|l| l.borrow_mut().clear());
-            for _ in 0..30 {
-                st.advance_motion_ms(100.0);
-                BIG_LOG.with(|l| l.borrow_mut().clear());
-                draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+            let versions = *name == "versions_over_updates";
+            if versions {
+                assert_eq!(st.big_layer(), Some(manga_core::ui::BigLayer::Versions), "{name}: the big version list");
+            } else {
+                assert!(st.modal_open() && st.big_kept_panel_over_page(), "{name}: a normal panel over a big page");
             }
-            let f = Frame { instances: batch.instances().to_vec(), log: BIG_LOG.with(|l| l.borrow().clone()) };
-            let px = gl.capture((w as u32, h as u32));
+            let (px, f) = rest_shot(&gl, &mut r, &mut pages, &mut st);
             save_rgba(&format!("panel_{name}_{w}x{h}"), &px);
-            // Drawn: the panel's own area is not black.
-            let panel = st.modal_shape().unwrap().1;
             let (wi, hi) = (w as usize, h as usize);
-            let lit_px = (0..40)
-                .map(|k| {
-                    let (x, y) = (panel.x + panel.w * (k % 8) as f32 / 8.0 + 3.0, panel.y + panel.h * (k / 8) as f32 / 5.0 + 3.0);
-                    let i = (y.clamp(0.0, h - 1.0) as usize * wi + x.clamp(0.0, w - 1.0) as usize) * 4;
-                    px[i] as u32 + px[i + 1] as u32 + px[i + 2] as u32
-                })
-                .filter(|s| *s > 30)
-                .count();
-            assert!(lit_px > 5, "{name} {w}x{h}: the panel is not drawn");
-            // The panel's own body is among the shapes, and the big page's top bar is not (the
-            // page behind is the ordinary one).
+            let bar = top_bar_geom(w, h).bar;
+            let strip = hints_geom(w, h).strip;
+            let panel = if versions { st.bs_versions_view().unwrap().panel } else { st.modal_shape().unwrap().1 };
+            // Between the top bar's lower line and the hints strip, whole.
+            assert!(panel.y >= bar.y + bar.h - 1.0 && panel.y + panel.h <= strip.y + 1.0, "{name} {w}x{h}: the panel {panel:?} is not between the top bar and the hints strip");
+            // The big top bar and the hints strip are there.
+            assert_eq!(parts_named(&f, "top_bar").len(), 1, "{name} {w}x{h}: the big top bar is behind the panel");
+            assert_eq!(parts_named(&f, "hints_strip").len(), 1, "{name}: the hints strip is at the foot");
+            // The bar is the plain big page's bar, pixel for pixel: no title of the normal page.
+            let (_db2, mut st2) = big_sample(*plain, big_setup(w, h)).unwrap();
+            st2.fit_frame();
+            let (px2, _) = rest_shot(&gl, &mut r, &mut pages, &mut st2);
+            // (A panel's own scrim may dim the bar, so the shapes are compared, not the colours.)
+            let sum = |p: &[u8], i: usize| p[i] as i32 + p[i + 1] as i32 + p[i + 2] as i32;
+            let mut foreign = 0;
+            let mut missing = 0;
+            for k in 0..(bar.y + bar.h) as usize * wi {
+                let (a, b) = (sum(&px, k * 4), sum(&px2, k * 4));
+                if a > 60 && b < 30 {
+                    foreign += 1;
+                }
+                if b > 240 && a < 15 {
+                    missing += 1;
+                }
+            }
+            assert!(foreign == 0 && missing == 0, "{name} {w}x{h}: the top bar is not the big page's own ({foreign} pixels of something else, {missing} missing)");
+            // Drawn: the panel's body is among the shapes.
             let near = |i: &Instance| (i.rect[0] - panel.x).abs() < 3.0 && (i.rect[1] - panel.y).abs() < 3.0 && (i.rect[2] - panel.w).abs() < 3.0 && (i.rect[3] - panel.h).abs() < 3.0;
             assert!(f.instances.iter().any(near), "{name} {w}x{h}: no shape is the panel's body {panel:?}");
-            assert!(parts_named(&f, "top_bar").is_empty(), "{name}: the big page is drawn instead of the panel");
-            assert_eq!(parts_named(&f, "hints_strip").len(), 1, "{name}: the hints strip is at the foot");
-            // Lit: the frame lies on a control that is inside the panel.
+            // Nothing of the page lit outside the panel, and (for the flat layer) nothing at all.
+            let (mut blue, mut lit) = (0, 0);
+            for y in (bar.y + bar.h) as usize + 1..strip.y as usize - 1 {
+                for x in 0..wi {
+                    if panel.x - 8.0 <= x as f32 && (x as f32) <= panel.x + panel.w + 8.0 && panel.y - 8.0 <= y as f32 && (y as f32) <= panel.y + panel.h + 8.0 {
+                        continue;
+                    }
+                    let i = (y * wi + x) * 4;
+                    if px[i] as i32 + px[i + 1] as i32 + px[i + 2] as i32 > 12 {
+                        lit += 1;
+                    }
+                    let near_c = |c: u8, want: u32| (c as i32 - want as i32).abs() <= 6;
+                    if near_c(px[i], (ACCENT >> 16) & 0xFF) && near_c(px[i + 1], (ACCENT >> 8) & 0xFF) && near_c(px[i + 2], ACCENT & 0xFF) {
+                        blue += 1;
+                    }
+                }
+            }
+            assert_eq!(blue, 0, "{name} {w}x{h}: {blue} highlight-coloured pixels of the page show outside the panel");
+            if !versions {
+                assert_eq!(lit, 0, "{name} {w}x{h}: the page shows round the panel ({lit} lit pixels): the layer is not flat black");
+            }
+            // Lit: the frame lies whole on a control inside the panel.
             let rect = st.big_focus_rect().unwrap_or_else(|| panic!("{name}: nothing is highlighted"));
             assert!(rect.x >= panel.x - 2.0 && rect.y >= panel.y - 2.0 && rect.x + rect.w <= panel.x + panel.w + 2.0 && rect.y + rect.h <= panel.y + panel.h + 2.0, "{name}: the lit control {rect:?} is not in the panel {panel:?}");
             let t = (6.0 * h / 800.0).round() as i32;
             let (x0, y0, x1, y1) = (rect.x.round() as i32, rect.y.round() as i32, (rect.x + rect.w).round() as i32, (rect.y + rect.h).round() as i32);
             let m = t / 2;
             for (a, b, side) in [((x0 + t, y0 + m), (x1 - t, y0 + m), "top"), ((x0 + t, y1 - 1 - m), (x1 - t, y1 - 1 - m), "bottom"), ((x0 + m, y0 + t), (x0 + m, y1 - t), "left"), ((x1 - 1 - m, y0 + t), (x1 - 1 - m, y1 - t), "right")] {
-                let s = blue_share(&px, wi, hi, a, b);
-                assert!(s > 0.97, "{name} {w}x{h}: the {side} of the frame is only {:.0}% blue", s * 100.0);
+                let sh = blue_share(&px, wi, hi, a, b);
+                assert!(sh > 0.97, "{name} {w}x{h}: the {side} of the frame is only {:.0}% blue", sh * 100.0);
             }
         }
     }

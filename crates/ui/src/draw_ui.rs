@@ -114,6 +114,60 @@ pub fn draw_app(
     st.press_over = if modern { r.pressed_glass() } else { None };
 }
 
+/// The sheets, questions, lists and notices of the normal interface over the page, and the
+/// toast; split out so a big-screen page can have them drawn over it too.
+pub(crate) fn draw_overlay_pass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let pal = palette(st);
+    let over_from = batch.len();
+    #[cfg(test)]
+    OVER_FROM.with(|c| c.set(over_from));
+    begin_overlays(batch);
+    if st.lib_sheet_open && !st.pop_glass() {
+        draw_lib_sheet(gl, r, batch, st);
+    }
+    if st.migrate_confirm.is_some() && !st.pop_glass() {
+        draw_migrate_confirm_sheet(gl, r, batch, st, false);
+    }
+
+    if st.choice_menu.is_some() && !st.pop_glass() {
+        draw_choice_list(gl, r, batch, st);
+    }
+    if st.cover_menu.is_some() && !st.pop_glass() {
+        crate::library_draw::draw_cover_menu(gl, r, batch, st);
+    }
+    if st.history_dialog.is_some() {
+        crate::pages_draw::draw_history_dialog(gl, r, batch, st);
+    }
+    if st.addons.asking_delete.is_some() {
+        crate::addons_draw::draw_addon_dialog(gl, r, batch, st);
+    }
+    if st.torrentio_notice {
+        crate::addons_draw::draw_torrentio_notice(gl, r, batch, st);
+    }
+    // The Download list is a sheet like the others; the title's glass menus move on their own.
+    let mut over_to = batch.len();
+    if st.screen == Screen::MangaDetail {
+        crate::title_draw::draw_title_overlays(gl, r, batch, st);
+        if st.dl_sheet().is_some() {
+            over_to = batch.len();
+        }
+    }
+    // A glass list from a control moves on its own (it is not part of the rising sheets).
+    if st.pop_glass() && (st.choice_menu.is_some() || st.cover_menu.is_some() || st.pop_ghost.is_some()) {
+        crate::title_draw::draw_pop_menu(gl, r, batch, st);
+    }
+    crate::lib_panel_draw::draw_lib_panel(gl, r, batch, st);
+    crate::title_draw::draw_dl_panel(gl, r, batch, st);
+    crate::jump_draw::draw_pick_panel(gl, r, batch, st);
+    draw_migrate_panel(gl, r, batch, st);
+    let pill_from = batch.len();
+    draw_toast(gl, r, batch, st);
+    let pill_to = batch.len();
+    crate::overlay_motion::finish(batch, st, (over_from, over_to), (pill_from, pill_to));
+    crate::pick_dissolve::finish(batch, st);
+    crate::page_slide::finish(batch, st);
+}
+
 fn draw_app_frame(
     gl: &manga_platform::Gl,
     r: &mut Renderer,
@@ -133,7 +187,16 @@ fn draw_app_frame(
     r.begin_frame();
     batch.clear();
     if crate::big_draw::owns_frame(st) {
-        crate::big_draw::draw_big(gl, r, batch, st, screen);
+        if st.big_kept_panel_over_page() {
+            // A panel of the normal interface over a big page: the page as it was, under a
+            // flat dark layer, then the panel, then the highlight and the hints.
+            crate::big_draw::draw_page_behind_panel(gl, r, batch, st);
+            draw_overlay_pass(gl, r, batch, st);
+            crate::big_draw::draw_over(gl, r, batch, st);
+            r.draw(gl, batch, screen);
+        } else {
+            crate::big_draw::draw_big(gl, r, batch, st, screen);
+        }
         return;
     }
     st.spinner_drawn = false;
@@ -379,54 +442,7 @@ fn draw_app_frame(
         draw_inline_field(batch, st, st.search_morph());
     }
 
-    let over_from = batch.len();
-    #[cfg(test)]
-    OVER_FROM.with(|c| c.set(over_from));
-    begin_overlays(batch);
-    if st.lib_sheet_open && !st.pop_glass() {
-        draw_lib_sheet(gl, r, batch, st);
-    }
-    if st.migrate_confirm.is_some() && !st.pop_glass() {
-        draw_migrate_confirm_sheet(gl, r, batch, st, false);
-    }
-
-    if st.choice_menu.is_some() && !st.pop_glass() {
-        draw_choice_list(gl, r, batch, st);
-    }
-    if st.cover_menu.is_some() && !st.pop_glass() {
-        crate::library_draw::draw_cover_menu(gl, r, batch, st);
-    }
-    if st.history_dialog.is_some() {
-        crate::pages_draw::draw_history_dialog(gl, r, batch, st);
-    }
-    if st.addons.asking_delete.is_some() {
-        crate::addons_draw::draw_addon_dialog(gl, r, batch, st);
-    }
-    if st.torrentio_notice {
-        crate::addons_draw::draw_torrentio_notice(gl, r, batch, st);
-    }
-    // The Download list is a sheet like the others; the title's glass menus move on their own.
-    let mut over_to = batch.len();
-    if st.screen == Screen::MangaDetail {
-        crate::title_draw::draw_title_overlays(gl, r, batch, st);
-        if st.dl_sheet().is_some() {
-            over_to = batch.len();
-        }
-    }
-    // A glass list from a control moves on its own (it is not part of the rising sheets).
-    if st.pop_glass() && (st.choice_menu.is_some() || st.cover_menu.is_some() || st.pop_ghost.is_some()) {
-        crate::title_draw::draw_pop_menu(gl, r, batch, st);
-    }
-    crate::lib_panel_draw::draw_lib_panel(gl, r, batch, st);
-    crate::title_draw::draw_dl_panel(gl, r, batch, st);
-    crate::jump_draw::draw_pick_panel(gl, r, batch, st);
-    draw_migrate_panel(gl, r, batch, st);
-    let pill_from = batch.len();
-    draw_toast(gl, r, batch, st);
-    let pill_to = batch.len();
-    crate::overlay_motion::finish(batch, st, (over_from, over_to), (pill_from, pill_to));
-    crate::pick_dissolve::finish(batch, st);
-    crate::page_slide::finish(batch, st);
+    draw_overlay_pass(gl, r, batch, st);
     let side = st.side_frame();
     if side > 0.0 {
         // Everything above was laid out beside the sidebar, in the column: move it there,

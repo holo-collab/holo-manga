@@ -14,9 +14,7 @@ use crate::big_parts_draw as parts;
 /// True when big-screen mode draws the whole frame: every big page except the kept pages and
 /// the reader and player, which are drawn by the normal interface.
 pub(crate) fn owns_frame(st: &AppState) -> bool {
-    // A panel of the normal interface (Sort and filter, a notice, the version list) over a big
-    // page is drawn by the normal interface's own code, so the page behind it is its ordinary one.
-    matches!(st.big_page(), Some(p) if !matches!(p, BigPage::Kept | BigPage::Reader | BigPage::Player)) && !st.big_kept_panel_over_page()
+    matches!(st.big_page(), Some(p) if !matches!(p, BigPage::Kept | BigPage::Reader | BigPage::Player))
 }
 
 /// The open layer's drawing. The panel layers dim the page behind them (plain black at 60%,
@@ -45,6 +43,30 @@ fn draw_focus(batch: &mut Batch, st: &mut AppState) {
         let inside = st.big_frame_inside();
         parts::focus_frame_for(batch, st, rect, inside);
     }
+}
+
+/// The big page as it was, with its top bar, under the flat dark layer the window's own dialogs
+/// use (plain black from the top bar's lower line to the hints strip, so no cover or highlight
+/// of the page shows round the panel). The caller draws the panel, then `draw_over`.
+pub(crate) fn draw_page_behind_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let Some(page) = st.big_page() else { return };
+    batch.rect(Rect::new(0.0, 0.0, st.window_w(), st.height), Rgba::hex(BG), 0.0);
+    parts::forget_lit_filled();
+    match page {
+        BigPage::Grid => crate::big_grid_draw::draw(gl, r, batch, st),
+        BigPage::Updates => crate::big_updates_draw::draw(gl, r, batch, st),
+        BigPage::Browse | BigPage::Site => crate::big_browse_draw::draw(gl, r, batch, st),
+        BigPage::Search => crate::big_search_draw::draw(gl, r, batch, st),
+        BigPage::Title => crate::big_title_draw::draw(gl, r, batch, st),
+        BigPage::Kept | BigPage::Reader | BigPage::Player => {}
+    }
+    if page != BigPage::Search {
+        parts::top_bar(gl, r, batch, st);
+    }
+    let (w, h) = (st.window_w(), st.height);
+    let bar = top_bar_geom(w, h).bar;
+    let strip = hints_geom(w, h).strip;
+    batch.rect(Rect::new(0.0, bar.y + bar.h, w, strip.y - (bar.y + bar.h)), Rgba::hex(BG), 0.0);
 }
 
 pub(crate) fn draw_big(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, screen: (i32, i32)) {
