@@ -122,3 +122,5 @@ mod corner_gap_tests;
 mod prompt_phone_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod tracking_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod tracking_sheet_screen_tests;

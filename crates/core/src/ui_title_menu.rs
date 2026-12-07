@@ -35,6 +35,8 @@ pub enum TitleAct {
     TogglePrivate,
     CopyTitle,
     SelectText,
+    /// The tracking sheet (only while a list site is signed in).
+    Tracking,
     HideRepeats,
     UnreadOnly,
     NewestFirst,
@@ -161,6 +163,9 @@ impl AppState {
                     v.push(item("Add to category", None, TitleAct::AddToCategory));
                 }
                 v.push(item(if anime { "Mark all as watched" } else { "Mark all as read" }, None, TitleAct::MarkAllRead));
+                if self.tracking_button_shown() {
+                    v.push(item(&self.tracking_more_label(), None, TitleAct::Tracking));
+                }
                 v.push(item("Open in browser", None, TitleAct::OpenWebsite));
                 v.push(item("Find on other sites", None, TitleAct::FindElsewhere));
                 v.push(item("Move to another source", None, TitleAct::Migrate));
@@ -263,12 +268,18 @@ impl AppState {
         }
     }
 
+    /// Opens the More list; its Tracking row counts the title's links when it opens.
+    pub(crate) fn open_more_menu(&mut self, db: &MangaDb) {
+        self.tracking.more_count = if self.tracking_button_shown() { self.tracking_link_count(db) } else { 0 };
+        self.open_title_menu(TitleMenu::More);
+    }
+
     /// One of the three buttons under the cover was pressed.
     pub(crate) fn press_title_button(&mut self, b: TitleButton, db: &MangaDb) {
         match b {
             TitleButton::Library => self.toggle_detail_library(db),
             TitleButton::Download => self.open_title_menu(TitleMenu::Download),
-            TitleButton::More => self.open_title_menu(TitleMenu::More),
+            TitleButton::More => self.open_more_menu(db),
         }
     }
 
@@ -307,6 +318,7 @@ impl AppState {
             }
             TitleAct::NewestFirst => self.detail_chapters_asc = false,
             TitleAct::OldestFirst => self.detail_chapters_asc = true,
+            TitleAct::Tracking => self.open_tracking_sheet(db),
             TitleAct::Header | TitleAct::SearchLibrary | TitleAct::SearchSource | TitleAct::SearchAll => {}
         }
     }

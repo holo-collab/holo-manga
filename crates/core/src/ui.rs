@@ -6856,6 +6856,14 @@ impl AppState {
                     self.touch.moved = true;
                     self.pressed = None;
                 }
+                // A long tracking sheet follows the finger.
+                if self.touch.active && self.choice_menu.is_none() && self.tracking_panel().is_some() {
+                    let dy = y - self.touch.last_y;
+                    if self.touch.moved {
+                        self.tracking_scroll_by(-dy);
+                    }
+                    self.touch.last_y = y;
+                }
             }
             1 => {
                 if !self.touch.active || self.pinching {
@@ -7375,12 +7383,12 @@ impl AppState {
                     if self.header_box_hit(0, x, y, false) {
                         self.refresh_detail_manga();
                     } else if self.header_box_hit(1, x, y, false) {
-                        self.open_title_menu(TitleMenu::More);
+                        self.open_more_menu(db);
                     }
                 }
                 Screen::MangaDetail if self.title_flow_on() => {
                     if self.header_box_hit(0, x, y, false) {
-                        self.open_title_menu(TitleMenu::More);
+                        self.open_more_menu(db);
                     }
                 }
                 Screen::MangaDetail => {
@@ -9475,7 +9483,7 @@ mod ui_tracking_settings;
 pub use ui_tracking_settings::TrackingQuestion;
 #[path = "ui_tracking_sheet.rs"]
 mod ui_tracking_sheet;
-pub use ui_tracking_sheet::{TrackingAct, TrackingLayout, TrackingPanel, TrackingRow};
+pub use ui_tracking_sheet::{Edit, TrackingAct, TrackingLayout, TrackingPanel, TrackingRow, TrackingSheet};
 #[path = "ui_torrentio.rs"]
 mod ui_torrentio;
 pub use ui_torrentio::{TORRENTIO_NOTICE_OK, TORRENTIO_NOTICE_TEXT, TORRENTIO_NOTICE_TITLE};

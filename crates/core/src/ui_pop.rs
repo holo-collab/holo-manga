@@ -381,13 +381,13 @@ impl AppState {
             .map(|(i, (label, note))| {
                 let r = Rect::new(rect.x, top, rect.w, heights[i]);
                 top += heights[i];
-                PopLine { rect: r, label, on: i == cur, note, act: None, danger: false, rule_before: false }
+                PopLine { rect: r, label, on: i == cur, note, act: None, danger: self.choice_danger(c, i), rule_before: false }
             })
             .collect();
         let key = {
             use std::hash::{Hash, Hasher};
             let mut hs = std::collections::hash_map::DefaultHasher::new();
-            (c as u32, row.y.to_bits(), self.width.to_bits(), self.height.to_bits()).hash(&mut hs);
+            (c, row.y.to_bits(), self.width.to_bits(), self.height.to_bits()).hash(&mut hs);
             hs.finish()
         };
         Some(PopView { key, source, rect, lines, cover: None, tight_rules: true, dim: false, panel: None, sub: 0 })

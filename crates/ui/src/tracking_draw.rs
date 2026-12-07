@@ -33,16 +33,18 @@ pub(crate) fn draw_tracking_panel(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let ink = Rgba::hex(pal.text);
     let soft = if pal.round { Rgba::hex(pal.sub) } else { glass::glass_ink(pal, false) };
     let reserve = (crate::loading::REGULAR_DP + 8.0) * d;
+    let dots_reserve = (44.0 + 8.0) * d - gp::SIDE_DP * d;
     let line = |i: usize| {
         let c = &p.rows[i];
-        ListLine { name: &c.name, sub: "", current: false, read: false, downloaded: false, heading: c.sentence, wrap: c.sentence, lang: "", error: c.error, big: true, reserve: if c.waiting { reserve } else { 0.0 } }
+        let resv = if c.waiting { reserve } else if c.dots { dots_reserve } else { 0.0 };
+        ListLine { name: &c.name, sub: &c.sub, current: false, read: false, downloaded: false, heading: c.sentence || c.heading, wrap: c.sentence, lang: "", error: c.error, big: c.sentence, reserve: resv }
     };
     let spec = ListSpec {
         title: &p.title,
         count: "",
         frame: gp::ListFrame { panel: l.panel, bar: l.bar, head: l.head, list: l.list },
         row_h: l.row_h,
-        scroll: 0.0,
+        scroll: st.tracking_scroll(),
         rows: p.rows.len(),
         line: &line,
         bar_fill: if pal.round { control_glass(st) } else { Fill::Solid },
@@ -59,4 +61,17 @@ pub(crate) fn draw_tracking_panel(gl: &manga_platform::Gl, r: &mut Renderer, bat
         }
     }
     st.spinner_drawn |= waiting;
+    // The three dots at the end of a block's heading: no outline, a 44 dp touch area.
+    let from = batch.len();
+    for (i, row) in p.rows.iter().enumerate() {
+        if !row.dots {
+            continue;
+        }
+        let Some(b) = st.tracking_dots_rect(i) else { continue };
+        let (cx, cy) = (b.x + b.w * 0.5, b.y + b.h * 0.5);
+        for k in [-1.0f32, 0.0, 1.0] {
+            batch.circle(cx + k * 7.0 * d, cy, 2.2 * d, soft);
+        }
+    }
+    batch.clip_y(from, l.list.y, l.list.y + l.list.h);
 }

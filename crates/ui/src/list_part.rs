@@ -103,7 +103,7 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
             // Section heading: no divider above or below it, words on the rows' own left edge.
             let (hem, hw) = (pal.px(Role::SectionLabel, d), pal.weight(Role::SectionLabel));
             let from = batch.len();
-            r.text(gl, batch, item.name, g.text_x, label_baseline(row.y, row.h, hem), hem, g.text_w, soft, hw);
+            r.text(gl, batch, item.name, g.text_x, label_baseline(row.y, row.h, hem), hem, (g.text_w - item.reserve).max(1.0), soft, hw);
             batch.clip_y(from, top, foot);
             continue;
         }

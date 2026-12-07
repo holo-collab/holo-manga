@@ -36,12 +36,12 @@ const KNOWN: &[(ModalKind, &str)] = &[];
 
 /// The chapter and episode list, and the version list: one panel with other rows.
 fn is_list(kind: ModalKind) -> bool {
-    matches!(kind, ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles | ModalKind::PickLoading | ModalKind::PickList | ModalKind::PickFailed | ModalKind::LanguageList | ModalKind::TrackSignIn | ModalKind::TrackQuestion)
+    matches!(kind, ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles | ModalKind::PickLoading | ModalKind::PickList | ModalKind::PickFailed | ModalKind::LanguageList | ModalKind::TrackSignIn | ModalKind::TrackQuestion | ModalKind::TrackSheet)
 }
 
 /// Where a list kind's parts are: the chapter and version lists', or the tracking panels'.
 fn layout(st: &AppState, kind: ModalKind) -> manga_core::ui::TrackingLayout {
-    if matches!(kind, ModalKind::TrackSignIn | ModalKind::TrackQuestion) {
+    if matches!(kind, ModalKind::TrackSignIn | ModalKind::TrackQuestion | ModalKind::TrackSheet) {
         return st.tracking_sheet_layout().unwrap().1;
     }
     let l = st.jump_layout().unwrap();
@@ -51,7 +51,7 @@ fn layout(st: &AppState, kind: ModalKind) -> manga_core::ui::TrackingLayout {
 /// What the rows are: whether any has one line only, the section-heading (sentence) rows' places,
 /// and the open row's place.
 fn rows_info(st: &AppState, kind: ModalKind) -> (bool, Vec<Rect>, Option<Rect>) {
-    if let Some(p) = st.tracking_panel().filter(|_| matches!(kind, ModalKind::TrackSignIn | ModalKind::TrackQuestion)) {
+    if let Some(p) = st.tracking_panel().filter(|_| matches!(kind, ModalKind::TrackSignIn | ModalKind::TrackQuestion | ModalKind::TrackSheet)) {
         let heads = p.rows.iter().enumerate().filter(|(_, r)| r.sentence).filter_map(|(i, _)| st.tracking_row_rect(i)).collect();
         return (true, heads, None);
     }
@@ -180,7 +180,7 @@ fn every_panel_sheet_and_menu_keeps_the_shared_spacing_rules() {
                 if size.0 == "phone" || is_list(kind) && size.0 == "landscape" {
                     visited.push(kind);
                 }
-                let radius = if look == Look::Classic { 0.0 } else if matches!(kind, ModalKind::History | ModalKind::AddonQuestion | ModalKind::AddonSource | ModalKind::Migrate) || (matches!(kind, ModalKind::TrackSignIn | ModalKind::TrackQuestion) && layout(&st, kind).bar.is_none()) { 38.0 * d } else { 32.0 * d };
+                let radius = if look == Look::Classic { 0.0 } else if matches!(kind, ModalKind::History | ModalKind::AddonQuestion | ModalKind::AddonSource | ModalKind::Migrate) || (matches!(kind, ModalKind::TrackSignIn | ModalKind::TrackQuestion | ModalKind::TrackSheet) && layout(&st, kind).bar.is_none()) { 38.0 * d } else { 32.0 * d };
                 let positions: &[Option<f32>] = &[None, Some(0.0), Some(0.5), Some(1.0)];
                 for (pi, &frac) in positions.iter().enumerate() {
                     if let Some(f) = frac {

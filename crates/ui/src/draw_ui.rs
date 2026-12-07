@@ -384,7 +384,9 @@ fn draw_app_frame(
         draw_migrate_confirm_sheet(gl, r, batch, st, false);
     }
 
-    if st.choice_menu.is_some() && !st.pop_glass() {
+    // A list opened from the tracking sheet stands above the sheet: it is drawn after it.
+    let tracking_open = st.tracking_panel().is_some();
+    if st.choice_menu.is_some() && !st.pop_glass() && !tracking_open {
         draw_choice_list(gl, r, batch, st);
     }
     if st.cover_menu.is_some() && !st.pop_glass() {
@@ -408,7 +410,7 @@ fn draw_app_frame(
         }
     }
     // A glass list from a control moves on its own (it is not part of the rising sheets).
-    if st.pop_glass() && (st.choice_menu.is_some() || st.cover_menu.is_some() || st.pop_ghost.is_some()) {
+    if st.pop_glass() && (st.choice_menu.is_some() || st.cover_menu.is_some() || st.pop_ghost.is_some()) && !(tracking_open && st.choice_menu.is_some()) {
         crate::title_draw::draw_pop_menu(gl, r, batch, st);
     }
     crate::lib_panel_draw::draw_lib_panel(gl, r, batch, st);
@@ -416,6 +418,13 @@ fn draw_app_frame(
     crate::jump_draw::draw_pick_panel(gl, r, batch, st);
     draw_migrate_panel(gl, r, batch, st);
     crate::tracking_draw::draw_tracking_panel(gl, r, batch, st);
+    if tracking_open && st.choice_menu.is_some() {
+        if st.pop_glass() {
+            crate::title_draw::draw_pop_menu(gl, r, batch, st);
+        } else {
+            draw_choice_list(gl, r, batch, st);
+        }
+    }
     let pill_from = batch.len();
     draw_toast(gl, r, batch, st);
     let pill_to = batch.len();
@@ -1677,7 +1686,8 @@ fn draw_choice_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
             }
             continue;
         }
-        let col = if on { Rgba::hex(pal.accent) } else { Rgba::hex(pal.text) };
+        let danger = kind.is_some_and(|c| st.choice_danger(c, i));
+        let col = if danger { Rgba::hex(pal.error_text) } else if on { Rgba::hex(pal.accent) } else { Rgba::hex(pal.text) };
         r.text(gl, batch, &label, row.x + 16.0 * d, row.y + row.h * 0.5 + 5.0 * d, pal.px(Role::RowTitle, d), row.w - 60.0 * d, col, pal.weight(Role::RowTitle));
         if on {
             draw_check_circle_icon(batch, row.x + row.w - 26.0 * d, row.y + row.h * 0.5, d, Rgba::hex(pal.accent));

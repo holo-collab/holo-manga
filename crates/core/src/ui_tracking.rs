@@ -34,6 +34,10 @@ pub struct TrackingState {
     pub sign_in_failed: Option<(i32, String)>,
     /// A question over the page (sign out).
     pub question: Option<crate::ui::TrackingQuestion>,
+    /// The title's tracking sheet, while it is open.
+    pub sheet: Option<crate::ui::TrackingSheet>,
+    /// The number on the title's Tracking row, counted when its More list opens.
+    pub more_count: usize,
     /// How many times the Tracking page's rows were built, and the rows as last built.
     pub rows_built: std::cell::Cell<u32>,
     pub(crate) rows_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<crate::ui::ui_tracking_settings::TrackRows>)>>,

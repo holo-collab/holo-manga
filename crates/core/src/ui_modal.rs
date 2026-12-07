@@ -46,12 +46,14 @@ pub enum ModalKind {
     LanguageList,
     /// Signing in to a list site: waiting for the browser, or why it failed.
     TrackSignIn,
-    /// The question before signing out of a list site.
+    /// The question before signing out of a list site, or before removing a link.
     TrackQuestion,
+    /// A title's tracking sheet: each signed-in list site's block of status, progress, score.
+    TrackSheet,
 }
 
 impl ModalKind {
-    pub const ALL: [ModalKind; 21] = [
+    pub const ALL: [ModalKind; 22] = [
         ModalKind::History,
         ModalKind::AddonQuestion,
         ModalKind::AddonSource,
@@ -73,6 +75,7 @@ impl ModalKind {
         ModalKind::LanguageList,
         ModalKind::TrackSignIn,
         ModalKind::TrackQuestion,
+        ModalKind::TrackSheet,
     ];
 }
 

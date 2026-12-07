@@ -56,7 +56,7 @@ impl DataRow {
 }
 
 /// A settings row that opens a list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Choice {
     LibraryDisplay,
     GridColumns,
@@ -73,6 +73,8 @@ pub enum Choice {
     /// The Torrentio add-on's page: how much kept videos may take, and the upload limit.
     TorrentioStore,
     TorrentioUpload,
+    /// A tracking block's three dots: Open on the site, Remove (for this tracker).
+    TrackingBlock(i32),
 }
 
 const QUALITIES: [&str; 5] = ["", "1080p", "720p", "480p", "360p"];
@@ -487,6 +489,8 @@ impl AppState {
                 (all.iter().map(|m| name(m).to_string()).collect(), pos(all.iter().position(|m| *m == s.player_smooth_method)))
             }
             Choice::TorrentioStore | Choice::TorrentioUpload => self.torrentio_choice_options(c),
+            // Nothing in it is the value now: no tick.
+            Choice::TrackingBlock(_) => (vec!["Open on the site".to_string(), "Remove".to_string()], usize::MAX),
             Choice::PlayerGivesWay => (
                 vec!["Keep sharpness".to_string(), "Keep smooth motion".to_string()],
                 pos(Some(usize::from(s.player_gives_way == crate::model::GiveWay::SmoothMotion))),
@@ -526,6 +530,11 @@ impl AppState {
                 (r, l, i == cur)
             })
             .collect()
+    }
+
+    /// A line of the open list is red words (Remove).
+    pub fn choice_danger(&self, c: Choice, i: usize) -> bool {
+        matches!(c, Choice::TrackingBlock(_)) && i == 1
     }
 
     /// The add-on line `i` of list `c` needs when it is not here: the line is greyed, shows
@@ -667,6 +676,10 @@ impl AppState {
                 self.settings.player_gives_way = if i == 1 { crate::model::GiveWay::SmoothMotion } else { crate::model::GiveWay::Sharpness };
             }
             Choice::TorrentioStore | Choice::TorrentioUpload => {}
+            Choice::TrackingBlock(t) => {
+                self.tracking_block_pick(t, i, db);
+                return;
+            }
         }
         let _ = db.save_settings(&self.settings);
     }

@@ -645,6 +645,7 @@ fn menu_icon(act: TitleAct) -> Option<LineIcon> {
         TitleAct::FindElsewhere => LineIcon::Search,
         TitleAct::RemoveFromLibrary => LineIcon::Trash,
         TitleAct::Migrate => LineIcon::Retry,
+        TitleAct::Tracking => LineIcon::Chapters,
         TitleAct::CopyTitle | TitleAct::SelectText => LineIcon::Copy,
         TitleAct::SearchLibrary | TitleAct::SearchSource | TitleAct::SearchAll => LineIcon::Search,
         _ => return None,

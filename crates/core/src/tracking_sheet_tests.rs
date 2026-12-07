@@ -42,7 +42,7 @@ fn tap_row(st: &mut AppState, db: &MangaDb, i: usize) {
 }
 
 fn names(st: &AppState) -> Vec<String> {
-    st.tracking_panel().unwrap().rows.into_iter().map(|r| r.name).collect()
+    st.tracking_panel().unwrap().rows.iter().map(|r| r.name.clone()).collect()
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn sample(s: Dev) -> super::modal_samples::SampleSetup {
 #[cfg(feature = "samples")]
 #[test]
 fn every_tracking_kind_has_a_sample() {
-    for k in [ModalKind::TrackSignIn, ModalKind::TrackQuestion] {
+    for k in [ModalKind::TrackSignIn, ModalKind::TrackQuestion, ModalKind::TrackSheet] {
         for s in [PHONE, DESK] {
             let (_, st) = modal_sample(k, sample(s));
             assert_eq!(st.modal_shape().map(|(m, _)| m), Some(k), "{k:?}");
@@ -165,5 +165,218 @@ fn the_panel_stands_inside_the_window_and_rows_are_one_height() {
         let n = st.tracking_panel().unwrap().rows.len();
         assert!(l.list.h >= n as f32 * l.row_h - 0.5);
         assert_eq!(l.bar.is_some(), !s.desktop, "a sheet on a phone, a panel on a computer");
+    }
+}
+
+// ---- The title's tracking sheet (Task 11) ----
+
+mod sheet {
+    use super::*;
+    use crate::model::TrackLink;
+    use holo_track::store;
+    use holo_track::trackers::MYANIMELIST;
+
+    fn page(kind: i32, private: bool, desktop: bool) -> (MangaDb, AppState, MangaItem) {
+        let db = MangaDb::open_in_memory().unwrap();
+        let mut st = AppState::new(3.0);
+        st.desktop = desktop;
+        st.width = if desktop { 1920.0 } else { 1080.0 };
+        st.height = if desktop { 1200.0 } else { 2400.0 };
+        st.settings.select_tip_seen = true;
+        let m = db
+            .upsert_manga(&MangaItem { source_id: 5, url: "/m".into(), title: "Frieren".into(), kind, in_library: true, is_private: private, ..Default::default() })
+            .unwrap();
+        let chs: Vec<ChapterItem> = (1..=8).rev().map(|n| ChapterItem { url: format!("/c{n}"), name: format!("Ch {n}"), chapter_number: n as f32, ..Default::default() }).collect();
+        db.sync_chapters(m.id, &chs, 100).unwrap();
+        st.sources = vec![SourceInfo { id: 5, name: "S".into(), lang: "en".into(), base_url: "https://s.example".into(), ..Default::default() }];
+        st.open_manga_detail(m.clone(), &db);
+        st.detail_loading = false;
+        st.cmds.clear();
+        (db, st, m)
+    }
+
+    fn sign_in(st: &mut AppState, tracker: i32) {
+        st.tracking.accounts.push(TrackerAccount { tracker, name: "Holo Tester".into(), expired: false });
+    }
+
+    fn link(tracker: i32) -> TrackLink {
+        TrackLink {
+            tracker_id: tracker,
+            remote_id: 1001,
+            title: "Sousou no Frieren".into(),
+            last_chapter_read: 42.0,
+            total_chapters: 120,
+            status: 1,
+            score: 85.0,
+            tracking_url: "https://anilist.co/manga/1001".into(),
+            ..Default::default()
+        }
+    }
+
+    fn more(st: &mut AppState) -> Vec<String> {
+        st.open_title_menu(TitleMenu::More);
+        st.title_menu_items().into_iter().map(|i| i.label).collect()
+    }
+
+    fn open(st: &mut AppState, db: &MangaDb) {
+        st.press_title_button(TitleButton::More, db);
+        assert!(st.title_menu.is_some());
+        let r = st.title_menu_rows().into_iter().find(|(_, i)| i.act == TitleAct::Tracking).map(|(r, _)| r).unwrap();
+        st.on_touch(0, r.x + r.w * 0.5, r.y + r.h * 0.5, 100, db);
+        st.on_touch(2, r.x + r.w * 0.5, r.y + r.h * 0.5, 130, db);
+    }
+
+    fn rows(st: &AppState) -> Vec<(String, String)> {
+        st.tracking_panel().unwrap().rows.iter().map(|r| (r.name.clone(), r.sub.clone())).collect()
+    }
+
+    #[test]
+    fn no_tracking_row_while_signed_out_or_for_a_private_title() {
+        let (_db, mut st, _) = page(0, false, false);
+        assert!(!st.tracking_button_shown());
+        assert!(!more(&mut st).iter().any(|l| l.contains("Tracking")));
+        let (_db, mut st, _) = page(0, true, false);
+        sign_in(&mut st, ANILIST);
+        assert!(!st.tracking_button_shown());
+        assert!(!more(&mut st).iter().any(|l| l.contains("Tracking")));
+    }
+
+    #[test]
+    fn signed_in_the_more_list_offers_tracking_with_the_link_count() {
+        let (db, mut st, m) = page(0, false, false);
+        sign_in(&mut st, ANILIST);
+        sign_in(&mut st, MYANIMELIST);
+        assert!(st.tracking_button_shown());
+        st.press_title_button(TitleButton::More, &db);
+        let labels: Vec<String> = st.title_menu_items().into_iter().map(|i| i.label).collect();
+        assert!(labels.contains(&"Tracking".to_string()), "{labels:?}");
+        st.title_menu = None;
+        store::save_link(db.conn(), m.id, &link(ANILIST)).unwrap();
+        store::save_link(db.conn(), m.id, &link(MYANIMELIST)).unwrap();
+        st.press_title_button(TitleButton::More, &db);
+        let labels: Vec<String> = st.title_menu_items().into_iter().map(|i| i.label).collect();
+        assert!(labels.contains(&"Tracking \u{b7} 2".to_string()), "{labels:?}");
+    }
+
+    #[test]
+    fn a_third_button_does_not_fit_a_narrow_phones_row_so_tracking_is_in_the_more_list() {
+        // The row is 360 dp less the two sides; Library and Download already need most of it.
+        let need = |l: &str| AppState::title_button_need(l, 1.0);
+        let row = 360.0 - 2.0 * 16.0;
+        let gaps = 2.0 * 12.0;
+        assert!(need("Add to library") + need("Download") + need("Tracking \u{b7} 2") + gaps > row);
+        let (_db, mut st, _) = page(0, false, false);
+        sign_in(&mut st, ANILIST);
+        let f = st.title_flow();
+        assert!(f.library.w > 0.0 && f.download.w > 0.0);
+    }
+
+    #[test]
+    fn the_sheet_shows_a_linked_block() {
+        let (db, mut st, m) = page(0, false, false);
+        sign_in(&mut st, ANILIST);
+        store::save_link(db.conn(), m.id, &link(ANILIST)).unwrap();
+        st.tracking.accounts.push(TrackerAccount { tracker: 9, name: "x".into(), expired: false });
+        st.tracking.accounts.pop();
+        db.set_setting("tracking_score_2", "Point10Decimal").unwrap();
+        open(&mut st, &db);
+        assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackSheet);
+        let r = rows(&st);
+        assert_eq!(r[0].0, "AniList \u{b7} Sousou no Frieren");
+        for want in [("Status", "Reading"), ("Chapters", "42 / 120"), ("Score", "8.5"), ("Started", "Not set"), ("Finished", "Not set"), ("Private", "Off")] {
+            assert!(r.contains(&(want.0.to_string(), want.1.to_string())), "{want:?} in {r:?}");
+        }
+        assert!(!r.iter().any(|(n, _)| n.contains("Open on") || n.contains("Remove")), "those live behind the three dots: {r:?}");
+        assert!(st.tracking_panel().unwrap().rows[0].dots);
+    }
+
+    #[test]
+    fn the_sheet_shows_not_linked_for_an_unlinked_tracker() {
+        let (db, mut st, _) = page(0, false, false);
+        sign_in(&mut st, MYANIMELIST);
+        open(&mut st, &db);
+        let r = rows(&st);
+        assert_eq!(r[0].0, "MyAnimeList");
+        assert_eq!(r[1], ("Link".to_string(), "Not linked".to_string()));
+        assert_eq!(r.len(), 2);
+    }
+
+    #[test]
+    fn anime_words_in_the_sheet() {
+        let (db, mut st, m) = page(1, false, false);
+        sign_in(&mut st, ANILIST);
+        store::save_link(db.conn(), m.id, &link(ANILIST)).unwrap();
+        open(&mut st, &db);
+        let r = rows(&st);
+        assert!(r.contains(&("Episodes".to_string(), "42 / 120".to_string())), "{r:?}");
+        assert!(r.contains(&("Status".to_string(), "Watching".to_string())), "{r:?}");
+    }
+
+    #[test]
+    fn mal_rows_have_no_private_switch_and_no_total_says_a_question_mark() {
+        let (db, mut st, m) = page(0, false, false);
+        sign_in(&mut st, MYANIMELIST);
+        store::save_link(db.conn(), m.id, &TrackLink { total_chapters: 0, score: 7.0, ..link(MYANIMELIST) }).unwrap();
+        open(&mut st, &db);
+        let r = rows(&st);
+        assert!(!r.iter().any(|(n, _)| n == "Private"), "{r:?}");
+        assert!(r.contains(&("Chapters".to_string(), "42 / ?".to_string())));
+        assert!(r.contains(&("Score".to_string(), "7".to_string())));
+    }
+
+    #[test]
+    fn no_row_explains_itself() {
+        let (db, mut st, m) = page(0, false, false);
+        sign_in(&mut st, ANILIST);
+        sign_in(&mut st, MYANIMELIST);
+        store::save_link(db.conn(), m.id, &link(ANILIST)).unwrap();
+        open(&mut st, &db);
+        for r in st.tracking_panel().unwrap().rows.iter() {
+            assert!(!r.sentence, "{r:?}");
+            assert!(r.sub.chars().count() <= 24 && !r.sub.contains(". "), "a value or a state only: {r:?}");
+        }
+    }
+
+    #[test]
+    fn open_on_the_site_is_behind_the_three_dots() {
+        let (db, mut st, m) = page(0, false, false);
+        sign_in(&mut st, ANILIST);
+        store::save_link(db.conn(), m.id, &link(ANILIST)).unwrap();
+        open(&mut st, &db);
+        let dots = st.tracking_dots_rect(0).unwrap();
+        assert!(dots.w >= 44.0 * st.density && dots.h >= 44.0 * st.density);
+        assert!(st.tracking_panel_tap(dots.x + dots.w * 0.5, dots.y + dots.h * 0.5, &db));
+        let (labels, _) = st.choice_options(st.choice_menu.unwrap().0);
+        assert_eq!(labels, vec!["Open on the site", "Remove"]);
+        st.cmds.clear();
+        let rows = st.choice_rows();
+        let r = rows[0].0;
+        st.on_touch(0, r.x + 5.0, r.y + r.h * 0.5, 200, &db);
+        st.on_touch(2, r.x + 5.0, r.y + r.h * 0.5, 230, &db);
+        let url = st.take_cmds().into_iter().find_map(|c| if let AppCmd::OpenInBrowser { url } = c { Some(url) } else { None }).expect("the browser is asked");
+        assert_eq!(url.0, "https://anilist.co/manga/1001");
+    }
+
+    #[test]
+    fn the_sheet_asks_nothing_of_the_worker() {
+        let (db, mut st, m) = page(0, false, false);
+        sign_in(&mut st, ANILIST);
+        store::save_link(db.conn(), m.id, &link(ANILIST)).unwrap();
+        open(&mut st, &db);
+        assert!(cmds(&mut st).is_empty());
+    }
+
+    #[test]
+    fn the_sheet_closes_with_back_and_with_a_touch_outside() {
+        let (db, mut st, _) = page(0, false, false);
+        sign_in(&mut st, ANILIST);
+        open(&mut st, &db);
+        assert!(st.modal_shape().is_some());
+        st.handle_back(&db);
+        assert!(st.modal_shape().is_none());
+        assert_eq!(st.screen, Screen::MangaDetail);
+        open(&mut st, &db);
+        assert!(st.tracking_panel_tap(5.0, 5.0, &db));
+        assert!(st.modal_shape().is_none());
     }
 }

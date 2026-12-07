@@ -312,7 +312,7 @@ pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
             (db, st)
         }
         ModalKind::PickLoading | ModalKind::PickList | ModalKind::PickFailed => pick_page(s, kind),
-        ModalKind::TrackSignIn | ModalKind::TrackQuestion => tracking_sample(s, kind),
+        ModalKind::TrackSignIn | ModalKind::TrackQuestion | ModalKind::TrackSheet => tracking_sample(s, kind),
         ModalKind::LanguageList => {
             let (db, mut st) = language_settings(s);
             st.on_language_row(crate::ui::ui_tio_lang::ROW_SHOW);
@@ -383,6 +383,28 @@ pub fn tracking_sample(s: SampleSetup, kind: ModalKind) -> (MangaDb, AppState) {
             st.tracking.accounts.push(TrackerAccount { tracker: holo_track::trackers::ANILIST, name: "Holo Tester".into(), expired: false });
             st.tracking.question = Some(TrackingQuestion::SignOut { tracker: holo_track::trackers::ANILIST, dropped: 3 });
         }
+        ModalKind::TrackSheet => {
+            st.tracking.accounts.push(TrackerAccount { tracker: holo_track::trackers::ANILIST, name: "Holo Tester".into(), expired: false });
+            st.tracking.accounts.push(TrackerAccount { tracker: holo_track::trackers::MYANIMELIST, name: "Holo Tester".into(), expired: false });
+            let m = db.upsert_manga(&MangaItem { source_id: 5, url: "/m".into(), title: "Sousou no Frieren".into(), in_library: true, ..Default::default() }).unwrap();
+            db.sync_chapters(m.id, &chapters(6, false), 100).unwrap();
+            let link = crate::model::TrackLink {
+                tracker_id: holo_track::trackers::ANILIST,
+                remote_id: 1001,
+                title: "Sousou no Frieren".into(),
+                last_chapter_read: 42.0,
+                total_chapters: 120,
+                status: 1,
+                score: 80.0,
+                start_date: 1_741_737_600_000,
+                tracking_url: "https://anilist.co/manga/1001".into(),
+                ..Default::default()
+            };
+            let _ = holo_track::store::save_link(db.conn(), m.id, &link);
+            st.open_manga_detail(m, &db);
+            st.detail_loading = false;
+            st.open_tracking_sheet(&db);
+        }
         _ => st.tracking.signing_in = Some(holo_track::trackers::ANILIST),
     }
     (db, st)
@@ -420,5 +442,6 @@ impl AppState {
         self.tracking.signing_in = None;
         self.tracking.sign_in_failed = None;
         self.tracking.question = None;
+        self.tracking.sheet = None;
     }
 }
