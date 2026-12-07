@@ -133,6 +133,7 @@ fn draw_app_frame(
     r.begin_frame();
     batch.clear();
     st.spinner_drawn = false;
+    st.indicator_drawn = false;
 
     if st.screen == Screen::Reader {
         draw_reader_screen(gl, r, page_pass, batch, st, screen, screen_u);
@@ -3548,7 +3549,7 @@ pub(crate) fn draw_manga_grid(
         let cx = st.content_left() + st.content_width() * 0.5;
         if st.browse_loading {
             let ph = st.spin_phase();
-            draw_spinner(batch, pal, &mut st.spinner_drawn, ph, cx, fy + 28.0 * d, crate::loading::REGULAR_DP * d);
+            draw_spinner(batch, pal, &mut st.indicator_drawn, ph, cx, fy + 28.0 * d, crate::loading::REGULAR_DP * d);
         } else if st.browse_error.is_some() {
             let lbl = &says(st, "Couldn't load more  \u{00B7}  Tap to retry");
             let lw = r.measure(lbl, pal.px(Role::Button, d), st.width, pal.weight(Role::Button));
@@ -3858,7 +3859,7 @@ fn draw_source_browse(
         let ph = st.spin_phase();
         let msg = if st.kind() == 1 { "Loading anime..." } else { "Loading manga..." };
         let (cx, room) = (st.content_left() + st.content_width() * 0.5, st.content_width() - 32.0 * d);
-        draw_wait_label(gl, r, batch, pal, &mut st.spinner_drawn, ph, d, cx, grid_top + view_h * 0.4, msg, room);
+        draw_wait_label(gl, r, batch, pal, &mut st.indicator_drawn, ph, d, cx, grid_top + view_h * 0.4, msg, room);
     } else {
         let items = st.browse_items.clone();
         let comfortable = st.browse_comfortable();
@@ -4063,7 +4064,7 @@ fn draw_source_filters(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     if filters.is_empty() {
         if st.filters_loading {
             let ph = st.spin_phase();
-            draw_wait_label(gl, r, batch, pal, &mut st.spinner_drawn, ph, d, st.width * 0.5, hb + view_h * 0.4, "Loading filters...", st.width - 32.0 * d);
+            draw_wait_label(gl, r, batch, pal, &mut st.indicator_drawn, ph, d, st.width * 0.5, hb + view_h * 0.4, "Loading filters...", st.width - 32.0 * d);
         } else {
             let msg = "This source has no filters";
             let mw = r.measure(msg, pal.px(Role::Body, d), st.width, pal.weight(Role::Body));
@@ -4222,7 +4223,7 @@ fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let mut tx = rx;
         if matches!(it.state, BulkState::Searching | BulkState::Migrating) {
             let ph = st.spin_phase();
-            tx += draw_wait_mark(batch, pal, &mut st.spinner_drawn, ph, d, rx, cy - 9.0 * d);
+            tx += draw_wait_mark(batch, pal, &mut st.indicator_drawn, ph, d, rx, cy - 9.0 * d);
         }
         r.text(gl, batch, &top, tx, cy - 4.0 * d, pal.px(Role::RowTitle, d), (rw - (tx - rx)).max(20.0 * d), Rgba::hex(col), pal.weight(Role::RowTitle));
         if !bottom.is_empty() {
@@ -4337,7 +4338,7 @@ fn draw_grouped_search(
                 let mut sx = 28.0 * d + name_w;
                 if g.loading {
                     let ph = st.spin_phase();
-                    sx += draw_wait_mark(batch, pal, &mut st.spinner_drawn, ph, d, sx, y + 20.0 * d);
+                    sx += draw_wait_mark(batch, pal, &mut st.indicator_drawn, ph, d, sx, y + 20.0 * d);
                 }
                 r.text(gl, batch, &status, sx, y + 25.0 * d, pal.px(Role::RowDesc, d), (st.width - sx - 16.0 * d).max(20.0 * d), col, pal.weight(Role::RowDesc));
             }
@@ -4703,7 +4704,7 @@ fn draw_manga_detail(
             let room = (fb.x - ch_x - 24.0 * d).max(60.0);
             let tw = r.measure(&sec_title, pal.px(Role::RowTitle, d), room, pal.weight(Role::RowTitle)).min(room);
             let ph = st.spin_phase();
-            draw_wait_mark(batch, pal, &mut st.spinner_drawn, ph, d, ch_x + 16.0 * d + tw + 8.0 * d, ch_hdr_screen_y + 24.0 * d);
+            draw_wait_mark(batch, pal, &mut st.indicator_drawn, ph, d, ch_x + 16.0 * d + tw + 8.0 * d, ch_hdr_screen_y + 24.0 * d);
         }
         let lit = st.detail_filter_active() || st.title_menu == Some(TitleMenu::Filter);
         let col = if lit { pal.accent } else { pal.sub };
@@ -4719,7 +4720,7 @@ fn draw_manga_detail(
             let room = (chips_left - ch_x - 24.0 * d).max(60.0);
             let tw = r.measure(&sec_title, pal.px(Role::RowTitle, d), room, pal.weight(Role::RowTitle)).min(room);
             let ph = st.spin_phase();
-            draw_wait_mark(batch, pal, &mut st.spinner_drawn, ph, d, ch_x + 16.0 * d + tw + 8.0 * d, ch_hdr_screen_y + 24.0 * d);
+            draw_wait_mark(batch, pal, &mut st.indicator_drawn, ph, d, ch_x + 16.0 * d + tw + 8.0 * d, ch_hdr_screen_y + 24.0 * d);
         }
         // Hide repeats, unread only, sort: lit while on.
         let on = [st.settings.dedup_chapters, st.detail_unread_only, true];
@@ -4790,7 +4791,7 @@ fn draw_manga_detail(
             crate::loading::draw_pull_ring(batch, pal, pull / thr, cx, cy, dia);
         } else {
             let ph = st.spin_phase();
-            draw_spinner(batch, pal, &mut st.spinner_drawn, ph, cx, cy, dia);
+            draw_spinner(batch, pal, &mut st.indicator_drawn, ph, cx, cy, dia);
         }
     }
 }
@@ -4832,7 +4833,7 @@ fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
         let mut ix = c.x + 16.0 * d;
         if count == 0 {
             let ph = st.spin_phase();
-            ix += draw_wait_mark(batch, pal, &mut st.spinner_drawn, ph, d, ix, c.y + 63.0 * d);
+            ix += draw_wait_mark(batch, pal, &mut st.indicator_drawn, ph, d, ix, c.y + 63.0 * d);
         }
         r.text(gl, batch, &info, ix, c.y + 68.0 * d, pal.px(Role::Meta, d), (tw - (ix - c.x - 16.0 * d)).max(20.0 * d), Rgba::hex(pal.sub), pal.weight(Role::Meta));
         let (rf, rm) = (st.repo_refresh_rect(i), st.repo_remove_rect(i));
@@ -4884,7 +4885,7 @@ fn draw_repos_body(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         let mut ix = c.x + 12.0 * d;
         if count == 0 {
             let ph = st.spin_phase();
-            ix += draw_wait_mark(batch, pal, &mut st.spinner_drawn, ph, d, ix, c.y + 61.0 * d);
+            ix += draw_wait_mark(batch, pal, &mut st.indicator_drawn, ph, d, ix, c.y + 61.0 * d);
         }
         r.text(gl, batch, &info, ix, c.y + 66.0 * d, pal.px(Role::Chip, d), (tw - (ix - c.x - 12.0 * d)).max(20.0 * d), Rgba::hex(pal.sub), pal.weight(Role::Chip));
         let rm = st.repo_remove_rect(i);
@@ -6229,7 +6230,7 @@ fn draw_reader_screen(
     let bar_rtl = st.reader_bar_rtl();
     let scrubbing = st.scrubbing;
     let phase = st.spin_phase();
-    let animating = &mut st.spinner_drawn;
+    let animating = &mut st.indicator_drawn;
     let Some(reader) = st.reader.as_mut() else { return };
     if !reader.pages.is_empty() {
         match reader.mode {
@@ -6965,7 +6966,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     if busy {
         let ph = st.spin_phase();
         if !st.player_torrent_replaces() {
-            draw_spinner(batch, crate::palette::reader_content_palette(st), &mut st.spinner_drawn, ph, w * 0.5, h * 0.5, crate::loading::LARGE_DP * d);
+            draw_spinner(batch, crate::palette::reader_content_palette(st), &mut st.indicator_drawn, ph, w * 0.5, h * 0.5, crate::loading::LARGE_DP * d);
         }
         crate::media_draw::draw_torrent_status(gl, r, batch, st);
     }
@@ -7414,7 +7415,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
                     }
                     DoneMark::Spinner => {
                         let ph = st.spin_phase();
-                        draw_spinner(batch, pal, &mut st.spinner_drawn, ph, mx, my, crate::loading::SMALL_DP * d)
+                        draw_spinner(batch, pal, &mut st.indicator_drawn, ph, mx, my, crate::loading::SMALL_DP * d)
                     }
                     DoneMark::Empty => batch.outline(Rect::new(mx - 10.0 * d, my - 10.0 * d, 20.0 * d, 20.0 * d), sub_c.with_alpha(0.5), 10.0 * d, 1.8 * d),
                 }

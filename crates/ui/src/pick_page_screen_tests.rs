@@ -60,8 +60,10 @@ fn the_pick_over_the_title_page_in_each_state_look_theme_and_size() {
                 };
                 assert!(g >= least, "{name}: only {g} glyphs in the panel");
                 if kind == ModalKind::PickLoading {
-                    // The indicator turns: frames are asked for while it shows, and by nothing else.
-                    assert!(st.needs_scroll_frame(), "{name}: the indicator is stepped by the frame clock");
+                    // The indicator turns a step at a time: the page asks to be drawn again for
+                    // each step, not for a frame at every refresh.
+                    assert!(st.indicator_drawn && st.indicator_wake_ms().is_some(), "{name}: the indicator asks for its next step");
+                    assert!(!st.needs_scroll_frame(), "{name}: the indicator alone asks for no frame every refresh");
                 } else {
                     // At rest nothing moves and nothing is asked for.
                     let (again, _) = rest(&gl, &mut r, &mut pages, &mut st, false);

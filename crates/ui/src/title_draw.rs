@@ -487,7 +487,7 @@ fn draw_pull(batch: &mut Batch, st: &mut AppState, pal: &Palette) {
         crate::loading::draw_pull_ring(batch, pal, pull / thr, cx, cy, dia);
     } else {
         let ph = st.spin_phase();
-        crate::draw_ui::draw_spinner(batch, pal, &mut st.spinner_drawn, ph, cx, cy, dia);
+        crate::draw_ui::draw_spinner(batch, pal, &mut st.indicator_drawn, ph, cx, cy, dia);
     }
 }
 

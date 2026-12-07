@@ -352,3 +352,36 @@ fn compact_and_comfort_draw_the_title_on_or_under_the_cover_in_both_looks() {
         }
     }
 }
+
+/// While the library is checked, the pill's indicator turns. It changes eight times a second, so
+/// it must not keep the phone drawing the whole page at the screen's top rate (120 times a second
+/// on a fast screen) for the minutes a check takes: that load is what made lists judder while a
+/// check ran. Only real motion asks for a frame every refresh.
+#[test]
+fn the_checking_pill_does_not_ask_for_a_frame_every_refresh() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for (look, tab) in [(Look::Modern, MainTab::Library), (Look::Classic, MainTab::Library), (Look::Modern, MainTab::Updates), (Look::Modern, MainTab::History)] {
+        let (_db, mut st) = state(21, true, look);
+        paint_covers(&gl, &mut r, &st);
+        st.screen = Screen::Main(tab);
+        st.lib_sync = Some(LibrarySync { total: 386, done: 120, ..Default::default() });
+        let mut batch = Batch::new();
+        // The pill forms (frames are wanted while it does), then rests with its indicator turning.
+        let mut frames = 0;
+        draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+        while st.needs_scroll_frame() && frames < 600 {
+            st.step_scroll_by(1.0 / 60.0);
+            draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+            frames += 1;
+        }
+        assert!(!st.needs_scroll_frame(), "{look:?} {tab:?}: after {frames} frames the page still asks for every refresh");
+        if tab != MainTab::History {
+            assert!(st.library_pill_active(), "{look:?} {tab:?}: the pill is shown");
+            assert!(st.indicator_drawn, "{look:?} {tab:?}: its indicator is drawn");
+            assert!(st.indicator_wake_ms().is_some(), "{look:?} {tab:?}: the indicator asks for its next step instead");
+        }
+    }
+}

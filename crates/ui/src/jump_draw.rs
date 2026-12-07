@@ -46,7 +46,7 @@ pub(crate) fn draw_pick_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     }
     crate::grow::finish(batch, st, &view, from, crate::grow::page_frame(st));
     // The indicator turns: the host keeps drawing for as long as it is shown.
-    st.spinner_drawn |= waiting;
+    st.indicator_drawn |= waiting;
 }
 
 /// What is inside the panel at its finished place: the shared list part, fed with the rows (or,
