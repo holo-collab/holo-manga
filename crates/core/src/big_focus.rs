@@ -25,7 +25,7 @@ const DRAG_SLOP: f32 = 10.0;
 
 impl AppState {
     /// Names the page and layer the highlight is on, so a new page can start at its first target.
-    fn big_focus_key(&self) -> u64 {
+    pub(crate) fn big_focus_key(&self) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         format!("{:?}|{:?}", self.screen, self.big_layer()).hash(&mut h);
         h.finish()

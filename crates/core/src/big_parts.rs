@@ -328,23 +328,30 @@ pub struct TitleGeom {
     pub ep_pad_right: f32,
     pub ep_inner_gap: f32,
     pub ep_bar_h: f32,
+    /// How wide the name may run beside the cover, and how high one line of each text is.
+    pub name_w: f32,
+    pub name_lh: f32,
+    pub fact_lh: f32,
+    pub desc_lh: f32,
 }
 
-/// The title page. `name_lines` is 1 or 2 (two under Reduce motion); `desc_lines` is at most 4.
+/// The title page. `name_lines` is 1 to 3; `desc_lines` is at most 4. (A name of three lines
+/// pushes the rest down by 4, so the page gives such a name at most three lines of description.)
 pub fn title_geom(w: f32, h: f32, name_lines: usize, desc_lines: usize) -> TitleGeom {
     let s = scale(h);
     let top = 88.0 * s + 28.0 * s;
     let left = 48.0 * s;
     let col_w = 440.0 * s;
     let cover = Rect::new(left, top, 180.0 * s, 252.0 * s);
-    let name_lines = name_lines.clamp(1, 2) as f32;
-    let name_h = name_lines * BsText::Name.px(s) * 1.15;
+    let name_lines = name_lines.clamp(1, 3) as f32;
+    let (name_lh, fact_lh, desc_lh) = (BsText::Name.px(s) * 1.15, BsText::Fact.px(s) * 1.5, BsText::Desc.px(s) * 1.4);
+    let name_h = name_lines * name_lh;
     let facts_top = top + name_h + 12.0 * s;
-    let facts_h = 4.0 * BsText::Fact.px(s) * 1.5;
+    let facts_h = 4.0 * fact_lh;
     // The cover and the name with its facts sit side by side; the taller one sets the height.
     let block_h = cover.h.max(name_h + 12.0 * s + facts_h);
     let desc_top = top + block_h + 24.0 * s;
-    let desc_h = desc_lines.min(4) as f32 * BsText::Desc.px(s) * 1.4;
+    let desc_h = desc_lines.min(4) as f32 * desc_lh;
     let primary = Rect::new(left, desc_top + desc_h + 30.0 * s, col_w, 76.0 * s);
     let primary_sub_y = primary.y + primary.h + 20.0 * s;
     let library = Rect::new(left, primary_sub_y + BsText::PrimarySub.px(s) + 16.0 * s, col_w, 56.0 * s);
@@ -369,6 +376,10 @@ pub fn title_geom(w: f32, h: f32, name_lines: usize, desc_lines: usize) -> Title
         ep_pad_right: 20.0 * s,
         ep_inner_gap: 18.0 * s,
         ep_bar_h: 6.0 * s,
+        name_w: col_w - cover.w - 24.0 * s,
+        name_lh,
+        fact_lh,
+        desc_lh,
     }
 }
 
@@ -445,6 +456,49 @@ pub fn state_geom(area: Rect, h: f32, has_button: bool) -> StateGeom {
     StateGeom { top, line_h, sub_h, gap, button }
 }
 
+/// The version list over a title's page: a centred box that keeps one size while its content
+/// goes from the wait to the versions (or the failure), so nothing jumps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VersionsGeom {
+    pub panel: Rect,
+    pub pad_x: f32,
+    /// Top of the head's words, and the line under them.
+    pub head_y: f32,
+    pub head_line_y: f32,
+    /// Where the rows scroll (between the head's line and the box's foot padding).
+    pub list: Rect,
+    pub row_h: f32,
+    pub row_gap: f32,
+    /// A sentence ahead of the rows (the failure's words): its height for up to three lines.
+    pub note_h: f32,
+    pub border: f32,
+}
+
+pub fn versions_geom(w: f32, h: f32) -> VersionsGeom {
+    let s = scale(h);
+    let (row_h, row_gap, pad_x) = (72.0 * s, 10.0 * s, 24.0 * s);
+    let head_y = 28.0 * s;
+    let head_line_y = head_y + BsText::MenuHead.px(s) + 14.0 * s;
+    let list_rel = head_line_y + 20.0 * s;
+    // Six rows show at once.
+    let list_h = 6.0 * row_h + 5.0 * row_gap;
+    let panel_h = list_rel + list_h + 24.0 * s;
+    let panel_w = (720.0 * s).min((w - 96.0 * s).max(0.0));
+    let (top, content_h) = (88.0 * s, h - 152.0 * s);
+    let panel = Rect::new((w - panel_w) / 2.0, top + (content_h - panel_h) / 2.0, panel_w, panel_h);
+    VersionsGeom {
+        panel,
+        pad_x,
+        head_y,
+        head_line_y,
+        list: Rect::new(panel.x + pad_x, panel.y + list_rel, panel.w - 2.0 * pad_x, list_h),
+        row_h,
+        row_gap,
+        note_h: 3.0 * BsText::StateLine.px(s) * 1.4 + 12.0 * s,
+        border: 2.0 * s,
+    }
+}
+
 /// What one list row shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowContent {
@@ -453,7 +507,8 @@ pub struct RowContent {
     pub sub: String,
     pub new: bool,
     pub kind: Option<&'static str>,
-    pub end: &'static str,
+    /// The words at the right: "Watch", "Watched", "13 min left".
+    pub end: String,
     pub progress: Option<f32>,
     pub icon: RowIcon,
 }
@@ -464,6 +519,8 @@ pub enum RowIcon {
     Done,
     Half(f32),
     Downloaded,
+    /// Not started: an empty grey ring.
+    Todo,
 }
 
 #[cfg(test)]
