@@ -680,3 +680,18 @@ fn the_phones_first_ai_chip_status_uses_plain_words() {
     let st = AppState::new(1.0);
     assert!(!st.npu_status_text.contains("LiteRT") && !st.npu_status_text.contains("CPU"), "{:?}", st.npu_status_text);
 }
+
+/// Before the download the Torrentio row says its size like the other rows do, once the host
+/// has told the app the size of the file it would fetch; until then it says only the state.
+#[test]
+fn the_torrentio_row_says_its_size_before_the_download() {
+    let (_db, mut st) = device(false);
+    assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Not downloaded", "unknown size: no size words");
+    st.on_addon_size(Addon::Torrentio, 11_590_280);
+    assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Not downloaded · 12 MB");
+    assert_eq!(st.addon_download_bytes(Addon::Torrentio), 11_590_280);
+    // Ready still says the size on disk.
+    st.on_torrentio_present(true);
+    st.on_addon_disk(Addon::Torrentio, 11_590_280);
+    assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Ready · 12 MB");
+}

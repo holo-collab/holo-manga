@@ -1622,7 +1622,7 @@ class MainActivity : Activity() {
         main.post { finish() }
     }
 
-    /** Tells the Add-ons page: kind 0 bytes (a of b), 1 failed (text), 2 cancelled, 3 done, 4 deleted, 5 size on disk, 6 found on the phone (quietly). */
+    /** Tells the Add-ons page: kind 0 bytes (a of b), 1 failed (text), 2 cancelled, 3 done, 4 deleted, 5 size on disk, 6 found on the phone (quietly), 7 size of the file a download fetches. */
     private fun addonNews(kind: Int, addon: String, a: Long = 0, b: Long = 0, text: String = "") =
         nativeAddonNews(kind, addon, a, b, text)
 
@@ -1632,6 +1632,7 @@ class MainActivity : Activity() {
             addonNews(5, "translate", TranslatePack.diskBytes(this))
             addonNews(5, "qualcomm", NpuRuntime.diskBytes(this))
             addonNews(5, "torrentio", TorrentioAddon.diskBytes(this))
+            addonNews(7, "torrentio", TorrentioAddon.FILE.size)
             // Already on the phone: its sources join Browse, with no "ready" message.
             if (TorrentioAddon.isIntact(this)) addonNews(6, "torrentio")
         }

@@ -978,6 +978,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             3 => state.on_addon_done(addon),
                             4 => state.on_addon_deleted(addon),
                             5 => state.on_addon_disk(addon, a.max(0) as u64),
+                            // The size of the file a download would fetch (the pinned release value).
+                            7 => state.on_addon_size(addon, a.max(0) as u64),
                             // Found on the phone at start: its sources join Browse, no "ready" message.
                             6 if addon == Addon::Torrentio => state.on_torrentio_present(true),
                             _ => {}

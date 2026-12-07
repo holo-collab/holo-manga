@@ -288,6 +288,10 @@ pub struct AddonsState {
     pub asking_delete: Option<Addon>,
     /// Qualcomm's download size in bytes, from the host (0 until known).
     pub qualcomm_bytes: u64,
+    /// The Torrentio file's size in bytes, from the host's pinned release values (0 until known).
+    pub torrentio_bytes: u64,
+    /// Each row's status words as the drawing side measured them: (key, one-line width, lines).
+    pub status_fit: std::cell::RefCell<std::collections::HashMap<Addon, (u64, f32, usize)>>,
 }
 
 impl AddonsState {

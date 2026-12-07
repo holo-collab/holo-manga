@@ -22,6 +22,7 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
     st.max_scroll = st.addons_max_scroll();
     let (em_t, em_d) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
     let bar_on = if pal.round { pal.main } else { pal.accent };
+    measure_statuses(r, st);
     for row in st.addon_rows() {
         let card = row.card;
         if card.y + card.h < hb || card.y > st.height {
@@ -45,11 +46,8 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
         let (_, bad) = st.addon_state_line(a);
         let (lines, room) = state_lines(r, st, &row);
         let col = if bad { Rgba::hex(pal.red) } else { Rgba::hex(pal.sub) };
-        let (btn_top, btn_h) = row.buttons.first().map_or((card.y + card.h - 48.0 * d, 36.0 * d), |(b, _)| (b.y, b.h));
-        let block = lines.len() as f32 * gp::ROW_DESC_LINE_DP * d;
-        let first = btn_top + (btn_h - block) * 0.5;
         for (i, line) in lines.iter().enumerate() {
-            let top = first + i as f32 * gp::ROW_DESC_LINE_DP * d;
+            let top = row.status.y + i as f32 * gp::ROW_DESC_LINE_DP * d;
             r.text(gl, batch, line, row.text_x, label_baseline(top, gp::ROW_DESC_LINE_DP * d, em_d), em_d, room, col, pal.weight(Role::RowDesc));
         }
         for (rect, b) in &row.buttons {
@@ -63,17 +61,37 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
     }
 }
 
-/// The words of a row's bottom line cut into the lines drawn, and the room they have (left of
-/// the first button). Long words (a reason) take two lines; a line that is wider than the room
-/// would be cut short with dots, so the draw and the tests both ask here.
+/// The words of a row's bottom line cut into the lines drawn, and the room they have: the row's
+/// own status place (see `AddonRowAt::status`). They are one line, since the row makes room for
+/// them (buttons under the words); only a long reason that is wider than the whole card takes two.
 pub(crate) fn state_lines(r: &mut Renderer, st: &AppState, row: &manga_core::ui::AddonRowAt) -> (Vec<String>, f32) {
+    let pal = palette(st);
+    let em_d = pal.px(Role::RowDesc, st.density);
+    let (words, _) = st.addon_state_line(row.addon);
+    (wrap_lines(r, &words, em_d, row.status.w, 2, pal.weight(Role::RowDesc)), row.status.w)
+}
+
+/// Measures each row's status words once per change (words, size, look) and tells the page, so
+/// it can decide whether the buttons fit beside them or stand under them. Nothing at rest.
+fn measure_statuses(r: &mut Renderer, st: &AppState) {
+    use std::hash::{Hash, Hasher};
     let pal = palette(st);
     let d = st.density;
     let em_d = pal.px(Role::RowDesc, d);
-    let (words, _) = st.addon_state_line(row.addon);
-    let line_right = row.buttons.first().map_or(row.card.x + row.card.w, |(b, _)| b.x) - 12.0 * d;
-    let room = (line_right - row.text_x).max(20.0 * d);
-    (wrap_lines(r, &words, em_d, room, 2, pal.weight(Role::RowDesc)), room)
+    let text_w = (st.content_width() - 64.0 * d).max(1.0);
+    for a in st.addons_listed() {
+        let (words, _) = st.addon_state_line(a);
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (&words, d.to_bits(), text_w.to_bits(), st.modern_look()).hash(&mut h);
+        let key = h.finish();
+        if st.addon_status_key(a) == Some(key) {
+            continue;
+        }
+        let weight = pal.weight(Role::RowDesc);
+        let width = r.measure(&words, em_d, 4000.0 * d, weight);
+        let lines = wrap_lines(r, &words, em_d, text_w, 2, weight).len().max(1);
+        st.note_addon_status(a, key, width, lines);
+    }
 }
 
 /// The box that asks before an add-on is deleted: the title and what will stop working, then

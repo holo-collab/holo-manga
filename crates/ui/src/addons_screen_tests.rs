@@ -161,47 +161,103 @@ fn the_torrentio_row_in_each_state_in_both_looks_and_themes() {
     }
 }
 
-/// The Torrentio row with its two buttons (Settings and Delete) leaves the words at the left
-/// only so much room: "Ready · takes 12 MB" was cut to "takes 12 …" in the Modern look on a
-/// real phone. Every line the draw would put there must fit its room, in both looks and themes,
-/// on a phone and a computer window, with the size the add-on really has.
+/// A row's status words ("Ready · 12 MB", "Not downloaded · 12 MB") are one line, whole, and never
+/// closer than the page's gap to a button. Beside the buttons when they fit there; when they do not
+/// (the real phone, 360 dp wide, Settings and Delete) the buttons stand on a line of their own under
+/// the words. Read from the drawn pixels, in both looks and themes, on a phone 360 dp wide, an
+/// unfolded phone and a computer window.
 #[test]
-fn the_ready_line_beside_two_buttons_is_never_cut_short() {
+fn a_status_line_is_one_whole_line_and_the_buttons_make_room_for_it() {
     let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
     let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
     r.load_fonts();
+    let mut pages = PagePass::new(&gl);
     for dark in [true, false] {
         for look in [Look::Modern, Look::Classic] {
-            // A phone 390 dp wide at 2x, the test phone 360 dp wide at 3x, and a computer window.
-            for kind in ["phone390", "phone360", "desktop"] {
-                let desktop = kind == "desktop";
-                let (_db, mut st) = base(dark, look);
-                if kind == "phone360" {
-                    st.density = 3.0;
-                    st.width = 1080.0;
-                    st.height = 2160.0;
-                    st.top_ins = 49.0 * 3.0;
-                }
-                if desktop {
-                    st.desktop = true;
-                    st.height = 1640.0;
-                    st.top_ins = 0.0;
-                    st.set_window_width(2560.0);
-                }
-                st.on_torrentio_present(true);
-                st.on_addon_disk(Addon::Torrentio, 11_863_552);
-                st.screen = Screen::Main(MainTab::More);
-                st.open_addons();
-                let row = st.addon_rows().into_iter().find(|r| r.addon == Addon::Torrentio).unwrap();
-                assert_eq!(row.buttons.len(), 2, "Settings and Delete");
-                let (lines, room) = crate::addons_draw::state_lines(&mut r, &st, &row);
-                let em = crate::palette::palette(&st).px(crate::palette::Role::RowDesc, st.density);
-                let weight = crate::palette::palette(&st).weight(crate::palette::Role::RowDesc);
-                let words = st.addon_state_line(Addon::Torrentio).0;
-                assert_eq!(lines.join(" "), words, "{look:?} dark={dark} {kind}: no word is dropped");
-                for l in &lines {
-                    let w = r.measure(l, em, room * 4.0, weight);
-                    assert!(w <= room, "{look:?} dark={dark} {kind}: {l:?} is {w} wide in {room}");
+            for kind in ["phone360", "unfolded", "desktop"] {
+                for ready in [true, false] {
+                    let (_db, mut st) = base(dark, look);
+                    match kind {
+                        "phone360" => {
+                            st.density = 3.0;
+                            st.width = 1080.0;
+                            st.height = 2160.0;
+                            st.top_ins = 49.0 * 3.0;
+                        }
+                        "unfolded" => {
+                            st.density = 2.5;
+                            st.width = 1080.0;
+                            st.height = 1296.0;
+                            st.top_ins = 40.0 * 2.5;
+                        }
+                        _ => {
+                            st.desktop = true;
+                            st.height = 1640.0;
+                            st.top_ins = 0.0;
+                            st.set_window_width(2560.0);
+                        }
+                    }
+                    st.on_addon_size(Addon::Torrentio, 11_863_552);
+                    if ready {
+                        st.on_torrentio_present(true);
+                        st.on_addon_disk(Addon::Torrentio, 11_863_552);
+                    }
+                    st.screen = Screen::Main(MainTab::More);
+                    st.open_addons();
+                    let px = shot(&gl, &mut r, &mut pages, &mut st);
+                    let size = (st.window_w().max(st.width) as u32, st.height as u32);
+                    let d = st.density;
+                    let tag = format!("{look:?} dark={dark} {kind} ready={ready}");
+                    let row = st.addon_rows().into_iter().find(|r| r.addon == Addon::Torrentio).unwrap();
+                    assert!(row.card.y + row.card.h <= st.height, "{tag}: the row is on the page");
+                    let words = st.addon_state_line(Addon::Torrentio).0;
+                    assert_eq!(words, if ready { "Ready · 12 MB" } else { "Not downloaded · 12 MB" });
+                    // Ink of the words: pixels unlike the card beside them, outside the buttons.
+                    let at = |x: usize, y: usize| {
+                        let i = (y * size.0 as usize + x) * 4;
+                        [px[i] as i32, px[i + 1] as i32, px[i + 2] as i32]
+                    };
+                    let (sy0, sy1) = ((row.status.y - 2.0 * d) as usize, (row.status.y + row.status.h + 2.0 * d) as usize);
+                    let fs = st.frame_shift();
+                    let bg = at((row.text_x + fs - 6.0 * d) as usize, ((sy0 + sy1) / 2).min(size.1 as usize - 1));
+                    let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0usize, usize::MAX, 0usize);
+                    for y in sy0..=sy1 {
+                        for x in (row.text_x + fs) as usize..(row.card.x + fs + row.card.w - 4.0 * d) as usize {
+                            if row.buttons.iter().any(|(b, _)| b.contains(x as f32 - fs, y as f32)) {
+                                continue;
+                            }
+                            let c = at(x, y);
+                            if (0..3).map(|k| (c[k] - bg[k]).abs()).sum::<i32>() > 120 {
+                                (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
+                            }
+                        }
+                    }
+                    assert!(x0 != usize::MAX, "{tag}: the words are drawn");
+                    let (ink_w, ink_h) = ((x1 - x0 + 1) as f32, (y1 - y0 + 1) as f32);
+                    let pal = crate::palette::palette(&st);
+                    let em = pal.px(crate::palette::Role::RowDesc, d);
+                    let want = r.measure(&words, em, 4000.0 * d, pal.weight(crate::palette::Role::RowDesc));
+                    assert!(ink_h <= 18.0 * d, "{tag}: one line, not two (ink {ink_h} high)");
+                    assert!(ink_w >= want * 0.92 && ink_w <= want + 2.0 * d, "{tag}: the whole words are drawn (ink {ink_w} wide, words {want})");
+                    // Never closer than the page's gap to a button.
+                    let (ix1, iy0, iy1) = (x1 as f32 + 1.0 - fs, y0 as f32, y1 as f32 + 1.0);
+                    for (b, _) in &row.buttons {
+                        let across = iy1 > b.y && iy0 < b.y + b.h;
+                        if across {
+                            assert!(b.x - ix1 >= 12.0 * d - 2.0, "{tag}: {} px from a button beside it", b.x - ix1);
+                        } else {
+                            assert!(b.y - iy1 >= 8.0 * d - 2.0, "{tag}: {} px above a button under it", b.y - iy1);
+                        }
+                    }
+                    // Where the buttons stand: under the words only when they do not fit beside them.
+                    if kind == "phone360" && ready {
+                        assert!(row.stacked && row.buttons.iter().all(|(b, _)| b.y >= row.status.y + row.status.h), "{tag}: the buttons moved under the words");
+                        let (s, dl) = (row.buttons[0].0, row.buttons[1].0);
+                        assert_eq!(s.y, dl.y, "{tag}: both buttons on one line");
+                        assert!((dl.x + dl.w) - (row.card.x + row.card.w) <= 0.0 && (row.card.x + row.card.w) - (dl.x + dl.w) <= 12.0 * d, "{tag}: right-aligned");
+                    } else {
+                        assert!(!row.stacked, "{tag}: wide enough, nothing moves");
+                    }
                 }
             }
         }

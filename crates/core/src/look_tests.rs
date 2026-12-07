@@ -733,3 +733,25 @@ fn the_look_cards_keep_their_shape_in_both_looks() {
         }
     }
 }
+
+/// Classic is dark only: the Theme choice changes nothing in it (the page, the bars and the
+/// typing box stay the same for every choice), which is why its row is not shown; the choice
+/// itself is kept for Modern.
+#[test]
+fn the_theme_choice_changes_nothing_in_classic_and_its_row_is_hidden() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = appearance(Look::Classic);
+    st.system_dark = false;
+    let seen: Vec<_> = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System]
+        .into_iter()
+        .map(|m| {
+            st.settings.theme_mode = m;
+            (st.dark(), st.search_ink(), st.theme_row_rect().h)
+        })
+        .collect();
+    assert!(seen.windows(2).all(|w| w[0] == w[1]), "{seen:?}");
+    assert!(seen[0].0 && seen[0].2 == 0.0);
+    st.set_theme_mode(ThemeMode::Light, &db);
+    st.set_look(Look::Modern, &db);
+    assert!(!st.dark() && st.theme_row_rect().h > 0.0, "the kept Light choice applies again in Modern");
+}

@@ -16,6 +16,10 @@ const BUTTON_W_DP: f32 = 108.0;
 const ADDON_BTN_GAP_DP: f32 = 8.0;
 /// A capsule button (18 dp radius) in the card's corner is concentric with the 26 dp curve at 8 dp.
 const CORNER_G_BUTTON_DP: f32 = 8.0;
+/// The status words stand at least this far from the button beside them.
+const ADDON_STATUS_GAP_DP: f32 = 12.0;
+/// Where the bottom band (status words and buttons) starts inside a row, dp from the card's top.
+const ADDON_BAND_TOP_DP: f32 = ADDON_ROW_DP - CORNER_G_BUTTON_DP - BUTTON_H_DP;
 
 /// What Qualcomm's two files weigh to download (both archives, as Maven Central lists them).
 pub const QUALCOMM_DOWNLOAD_BYTES: u64 = 75_957_725;
@@ -31,6 +35,11 @@ pub struct AddonRowAt {
     pub bar: Rect,
     pub text_x: f32,
     pub text_w: f32,
+    /// Where the status words go: one line beside the buttons when they fit there, otherwise
+    /// full width above the buttons, which then stand on a line of their own.
+    pub status: Rect,
+    /// The buttons moved under the status because the words and the buttons do not fit on one line.
+    pub stacked: bool,
 }
 
 impl AppState {
@@ -71,8 +80,8 @@ impl AppState {
             Addon::NvidiaRtx => nvidia_mb() as u64 * 1_000_000,
             Addon::QualcommAi => if self.addons.qualcomm_bytes > 0 { self.addons.qualcomm_bytes } else { QUALCOMM_DOWNLOAD_BYTES },
             Addon::TranslationPack => pack_bytes(&self.addons.pack_parts, &self.settings.translate_sources),
-            // Not known until the host says (the row then shows only "Not downloaded").
-            Addon::Torrentio => 0,
+            // From the host's pinned release file (0 until it says: the row then shows only "Not downloaded").
+            Addon::Torrentio => self.addons.torrentio_bytes,
         }
     }
 
@@ -294,6 +303,13 @@ impl AppState {
         self.on_sources_loaded(list);
     }
 
+    /// The host says how big the add-on's file is (the size it checks the download against).
+    pub fn on_addon_size(&mut self, a: Addon, bytes: u64) {
+        if a == Addon::Torrentio {
+            self.addons.torrentio_bytes = bytes;
+        }
+    }
+
     /// What a ready add-on takes on disk.
     pub fn on_addon_disk(&mut self, a: Addon, bytes: u64) {
         self.addons.disk.insert(a, bytes);
@@ -301,16 +317,41 @@ impl AppState {
 
     // ---- the page ----
 
+    /// A row's height (dp), whether its buttons stand under the status, and how many lines the
+    /// status takes, from what the drawing side measured (nothing measured: one line beside).
+    fn addon_row_shape(&self, addon: Addon) -> (f32, bool, usize) {
+        let d = self.density;
+        let fit = self.addons.status_fit.borrow().get(&addon).copied();
+        let (w, lines) = fit.map_or((0.0, 1), |(_, w, n)| (w, n.clamp(1, 2)));
+        let n = self.addon_button_count(addon) as f32;
+        if n == 0.0 {
+            return (ADDON_ROW_DP, false, lines);
+        }
+        let card_w = (self.content_width() - 2.0 * ADDON_SIDE_DP * d).max(1.0);
+        let side_room = card_w - (16.0 + CORNER_G_BUTTON_DP + ADDON_STATUS_GAP_DP + n * BUTTON_W_DP + (n - 1.0) * ADDON_BTN_GAP_DP) * d;
+        if w > side_room {
+            (ADDON_BAND_TOP_DP + lines as f32 * gp::ROW_DESC_LINE_DP + ADDON_BTN_GAP_DP + BUTTON_H_DP + CORNER_G_BUTTON_DP, true, lines)
+        } else {
+            (ADDON_ROW_DP, false, 1)
+        }
+    }
+
+    fn addon_button_count(&self, addon: Addon) -> usize {
+        let state = self.addon_state(addon);
+        state.buttons().len() + usize::from(addon == Addon::Torrentio && matches!(state, AddonState::Ready { .. }))
+    }
+
     /// The rows as drawn, in screen positions.
     pub fn addon_rows(&self) -> Vec<AddonRowAt> {
         let d = self.density;
-        let top = self.header_bottom() - self.scroll_y + if self.modern() { gp::PAGE_TOP_DP } else { 12.0 } * d;
+        let mut y = self.header_bottom() - self.scroll_y + if self.modern() { gp::PAGE_TOP_DP } else { 12.0 } * d;
         let (x, w) = (self.content_left() + ADDON_SIDE_DP * d, (self.content_width() - 2.0 * ADDON_SIDE_DP * d).max(1.0));
         self.addons_listed()
             .into_iter()
-            .enumerate()
-            .map(|(i, addon)| {
-                let card = Rect::new(x, top + i as f32 * (ADDON_ROW_DP + ADDON_GAP_DP) * d, w, ADDON_ROW_DP * d);
+            .map(|addon| {
+                let (h_dp, stacked, lines) = self.addon_row_shape(addon);
+                let card = Rect::new(x, y, w, h_dp * d);
+                y += (h_dp + ADDON_GAP_DP) * d;
                 let state = self.addon_state(addon);
                 let by = card.y + card.h - (CORNER_G_BUTTON_DP + BUTTON_H_DP) * d;
                 // Buttons stand right to left from the card's corner, the last one in the corner.
@@ -319,7 +360,7 @@ impl AppState {
                     list.insert(0, AddonButton::Settings);
                 }
                 let n = list.len();
-                let buttons = list
+                let buttons: Vec<(Rect, AddonButton)> = list
                     .into_iter()
                     .enumerate()
                     .map(|(i, b)| {
@@ -330,7 +371,15 @@ impl AppState {
                     .collect();
                 let text_x = card.x + 16.0 * d;
                 let text_w = (card.w - 32.0 * d).max(1.0);
-                AddonRowAt { addon, card, buttons, bar: Rect::new(text_x, card.y + 82.0 * d, text_w, 4.0 * d), text_x, text_w }
+                let block = lines as f32 * gp::ROW_DESC_LINE_DP * d;
+                let status = if stacked {
+                    Rect::new(text_x, card.y + ADDON_BAND_TOP_DP * d, text_w, block)
+                } else {
+                    let right = buttons.first().map_or(card.x + card.w - 16.0 * d, |(b, _)| b.x - ADDON_STATUS_GAP_DP * d);
+                    let h = if buttons.is_empty() { block } else { gp::ROW_DESC_LINE_DP * d };
+                    Rect::new(text_x, by + (BUTTON_H_DP * d - h) * 0.5, (right - text_x).max(20.0 * d), h)
+                };
+                AddonRowAt { addon, card, buttons, bar: Rect::new(text_x, card.y + 82.0 * d, text_w, 4.0 * d), text_x, text_w, status, stacked }
             })
             .collect()
     }
@@ -338,9 +387,20 @@ impl AppState {
     /// How far the page scrolls.
     pub fn addons_max_scroll(&self) -> f32 {
         let d = self.density;
-        let n = self.addons_listed().len() as f32;
-        let h = (if self.modern() { gp::PAGE_TOP_DP } else { 12.0 } + n * (ADDON_ROW_DP + ADDON_GAP_DP) + 16.0) * d;
+        let rows: f32 = self.addons_listed().into_iter().map(|a| self.addon_row_shape(a).0 + ADDON_GAP_DP).sum();
+        let h = (if self.modern() { gp::PAGE_TOP_DP } else { 12.0 } + rows + 16.0) * d;
         (h - (self.page_bottom() - self.header_bottom())).max(0.0)
+    }
+
+    /// The drawing side measured a row's status words: `key` says for what (words, size, look),
+    /// `width` is the one-line width in pixels, `lines` how many lines they take at full width.
+    pub fn note_addon_status(&self, a: Addon, key: u64, width: f32, lines: usize) {
+        self.addons.status_fit.borrow_mut().insert(a, (key, width, lines));
+    }
+
+    /// The key the status of `a` was last measured for.
+    pub fn addon_status_key(&self, a: Addon) -> Option<u64> {
+        self.addons.status_fit.borrow().get(&a).map(|f| f.0)
     }
 
     /// The words on a row's bottom line (left of the button): its size, how far, why it
