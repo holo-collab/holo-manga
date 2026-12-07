@@ -237,3 +237,18 @@ fn site_tiles_open_the_title_and_x_searches_the_site() {
     press(&mut st, &db, PadButton::A);
     assert_eq!(st.screen, Screen::GlobalSearch);
 }
+
+#[test]
+fn coming_back_from_a_reader_shows_the_read_marks_at_once() {
+    let (db, mut st) = page(&[(0, "Reader test", &[("Chapter 7", 1, false), ("Chapter 6", 2, true)])]);
+    assert!(st.big.updates.rows[0].new);
+    press(&mut st, &db, PadButton::A);
+    assert_eq!(st.screen, Screen::Reader);
+    // The reader saves the chapter as read while it is open.
+    for u in db.list_updates(10, 0).unwrap() {
+        db.set_chapter_read(u.chapter_id, true).unwrap();
+    }
+    assert!(st.big_back(&db));
+    assert_eq!(st.big_page(), Some(BigPage::Updates));
+    assert!(!st.big.updates.rows[0].new, "the NEW mark is gone as soon as the page is back, before any button");
+}

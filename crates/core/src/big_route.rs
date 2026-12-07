@@ -179,6 +179,10 @@ impl AppState {
         if marks[0] && !self.modal_open() {
             self.kept_after_panel(true, Target { id: 0, rect: Rect::new(0.0, 0.0, 0.0, 0.0) });
         }
+        // Back on Updates after a reader or player: show what was read there at once.
+        if self.big_page() == Some(BigPage::Updates) && before.0 != self.screen {
+            self.bs_updates_reload(db);
+        }
         let depth = self.back_stack.len();
         if let Some((d, entry)) = self.big.menu_origin {
             if depth <= d {
