@@ -110,6 +110,9 @@ pub fn create_tables(conn: &Connection) -> R<()> {
     // An error here means the column is already there.
     let _ = conn.execute("ALTER TABLE manga_tracks ADD COLUMN episode_offset INTEGER NOT NULL DEFAULT 0", []);
     let _ = conn.execute("ALTER TABLE manga_tracks ADD COLUMN synced_at INTEGER NOT NULL DEFAULT 0", []);
+    // The progress a held "Mark read" covered, so Undo can bring it back (older files lack these).
+    let _ = conn.execute("ALTER TABLE track_queue ADD COLUMN before_value REAL", []);
+    let _ = conn.execute("ALTER TABLE track_queue ADD COLUMN before_by_hand INTEGER NOT NULL DEFAULT 0", []);
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS track_queue (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -128,7 +131,9 @@ pub fn create_tables(conn: &Connection) -> R<()> {
             next_ms INTEGER NOT NULL DEFAULT 0,
             last_error TEXT NOT NULL DEFAULT '',
             stuck INTEGER NOT NULL DEFAULT 0,
-            paused INTEGER NOT NULL DEFAULT 0
+            paused INTEGER NOT NULL DEFAULT 0,
+            before_value REAL,
+            before_by_hand INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_track_queue_next ON track_queue(next_ms);
         CREATE TABLE IF NOT EXISTS track_log (
@@ -338,9 +343,23 @@ pub fn put_wish(conn: &Connection, w: &Wish, now_ms: i64) -> R<()> {
             let (value, by_hand, not_before) =
                 if keep_old { (o.wish.value, o.wish.by_hand, o.wish.not_before_ms) } else { (w.value, w.by_hand, w.not_before_ms) };
             let first_read = if o.wish.first_read_ms != 0 { o.wish.first_read_ms } else { w.first_read_ms };
+            // A held mark that lands on an earlier progress remembers it, so Undo can bring it back.
+            let held = w.field == Field::Progress && !keep_old && !w.by_hand && not_before > 0;
+            let (before, before_hand): (Option<f64>, bool) = if keep_old {
+                tx.query_row("SELECT before_value, before_by_hand FROM track_queue WHERE id = ?1", params![o.id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            } else if held && o.wish.field == Field::Progress {
+                if o.wish.not_before_ms > 0 && !o.wish.by_hand {
+                    // The old row was itself a held mark: what it covered is what Undo restores.
+                    tx.query_row("SELECT before_value, before_by_hand FROM track_queue WHERE id = ?1", params![o.id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                } else {
+                    (Some(o.wish.value), o.wish.by_hand)
+                }
+            } else {
+                (None, false)
+            };
             tx.execute(
-                "UPDATE track_queue SET field=?2, media=?3, value=?4, by_hand=?5, title=?6, not_before_ms=?7, first_read_ms=?8, tz_offset_ms=?9, tries=0, stuck=0 WHERE id=?1",
-                params![o.id, w.field.code(), media, value, by_hand, w.title, not_before, first_read, w.tz_offset_ms],
+                "UPDATE track_queue SET field=?2, media=?3, value=?4, by_hand=?5, title=?6, not_before_ms=?7, first_read_ms=?8, tz_offset_ms=?9, tries=0, stuck=0, before_value=?10, before_by_hand=?11 WHERE id=?1",
+                params![o.id, w.field.code(), media, value, by_hand, w.title, not_before, first_read, w.tz_offset_ms, before, before_hand],
             )?;
         }
     }
@@ -424,10 +443,16 @@ pub fn drop_tracker(conn: &Connection, tracker: i32) -> R<usize> {
     conn.execute("DELETE FROM track_queue WHERE tracker_id = ?1", params![tracker])
 }
 
-/// Undo: drops the progress wishes still being held for these titles.
+/// Undo: drops the progress wishes still being held for these titles. A held mark that covered
+/// an earlier unsent read gives that read back; it is sent as before. Says how many rows changed.
 pub fn drop_held(conn: &Connection, manga_ids: &[i64]) -> R<usize> {
     let mut n = 0;
     for id in manga_ids {
+        n += conn.execute(
+            "UPDATE track_queue SET value = before_value, by_hand = before_by_hand, not_before_ms = 0, before_value = NULL, before_by_hand = 0, tries = 0
+             WHERE manga_id = ?1 AND field = 0 AND not_before_ms > 0 AND by_hand = 0 AND before_value IS NOT NULL",
+            params![id],
+        )?;
         n += conn.execute("DELETE FROM track_queue WHERE manga_id = ?1 AND field = 0 AND not_before_ms > 0 AND by_hand = 0", params![id])?;
     }
     Ok(n)

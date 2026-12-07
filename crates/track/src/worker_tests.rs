@@ -633,6 +633,56 @@ fn a_remove_wish_removes_the_entry_even_after_the_link_is_gone() {
 }
 
 #[test]
+fn a_score_the_site_refuses_does_not_hold_the_progress_back() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, ENTRY_5), FakeAnswer::Json(400, "{}"), FakeAnswer::Json(400, "{}"), FakeAnswer::Json(200, SAVED)]);
+    h.account(ANILIST, "tok-a");
+    h.link(1, ANILIST, 120);
+    h.wish(1, ANILIST, Field::Score, 250.0, T0);
+    h.wish(1, ANILIST, Field::Progress, 43.0, T0 + 1);
+    h.poke();
+    // read, the two together (refused), the score alone (refused), the progress alone (sent)
+    assert_eq!(h.site.count(), 4, "{:?}", h.bodies());
+    assert!(h.bodies()[3].contains("\"progress\":43") && !h.bodies()[3].contains("score"), "{}", h.bodies()[3]);
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0, "the refused one is not kept for retrying");
+    let log = h.log();
+    let failed: Vec<_> = log.iter().filter(|r| r.result == LogResult::Failed).collect();
+    assert_eq!(failed.len(), 1, "{log:?}");
+    assert_eq!((failed[0].what.as_str(), failed[0].why.as_str()), ("score 250", "the site refused it"));
+    assert!(log.iter().any(|r| r.result == LogResult::Sent && r.what == "progress 43"), "{log:?}");
+    assert_eq!(store::get_link(&h.conn, 1, ANILIST).unwrap().unwrap().last_chapter_read, 43.0);
+}
+
+#[test]
+fn a_lone_refused_change_is_failed_once_and_never_retried() {
+    let clk = clk!();
+    let mut h = H::new(clk, vec![FakeAnswer::Json(200, ENTRY_5), FakeAnswer::Json(400, "{}")]);
+    h.account(ANILIST, "tok-a");
+    h.link(1, ANILIST, 120);
+    h.wish(1, ANILIST, Field::Score, 250.0, T0);
+    h.poke();
+    assert_eq!(h.site.count(), 2);
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0);
+    assert_eq!(h.log()[0].result, LogResult::Failed);
+    (clk.set)(T0 + 10 * DAY);
+    h.poke();
+    assert_eq!(h.site.count(), 2, "nothing is asked again");
+}
+
+#[test]
+fn a_temporary_trouble_while_sending_one_by_one_keeps_the_rest_waiting() {
+    let clk = clk!();
+    let mut h = H::new(clk, vec![FakeAnswer::Json(200, ENTRY_5), FakeAnswer::Json(400, "{}"), FakeAnswer::Json(400, "{}"), FakeAnswer::Json(500, "{}")]);
+    h.account(ANILIST, "tok-a");
+    h.link(1, ANILIST, 120);
+    h.wish(1, ANILIST, Field::Score, 250.0, T0);
+    h.wish(1, ANILIST, Field::Progress, 43.0, T0 + 1);
+    h.poke();
+    let q = store::queue_items(&h.conn).unwrap();
+    assert_eq!(q.len(), 1, "only the progress waits");
+    assert_eq!((q[0].wish.field, q[0].tries), (Field::Progress, 1));
+}
+
+#[test]
 fn a_wish_for_a_link_that_is_gone_is_logged_not_lost_silently() {
     let mut h = H::new(clk!(), vec![]);
     h.account(ANILIST, "tok-a");

@@ -308,3 +308,49 @@ fn every_log_result_round_trips() {
     let got: Vec<LogResult> = log_rows(&c, 10).unwrap().into_iter().rev().map(|r| r.result).collect();
     assert_eq!(got, vec![LogResult::Sent, LogResult::Waiting, LogResult::Skipped, LogResult::Failed, LogResult::Stuck]);
 }
+
+#[test]
+fn undoing_a_held_mark_brings_back_the_read_that_was_waiting_before_it() {
+    let c = db();
+    // Chapter 5 was read and is waiting; then "Mark all read" holds 12 on the same title.
+    put_wish(&c, &wish(1, ANILIST, Field::Progress, 5.0), T0).unwrap();
+    let mut held = wish(1, ANILIST, Field::Progress, 12.0);
+    held.not_before_ms = T0 + 8000;
+    put_wish(&c, &held, T0 + 1).unwrap();
+    assert_eq!(due(&c, T0 + 2).unwrap().len(), 0, "the mark is held");
+    drop_held(&c, &[1]).unwrap();
+    let items = queue_items(&c).unwrap();
+    assert_eq!(items.len(), 1, "the earlier read stays");
+    assert_eq!((items[0].wish.value, items[0].wish.not_before_ms, items[0].wish.by_hand), (5.0, 0, false));
+    assert_eq!(due(&c, T0 + 2).unwrap().len(), 1, "and it can be sent at once");
+    // A second undo finds nothing held and changes nothing.
+    assert_eq!(drop_held(&c, &[1]).unwrap(), 0);
+    assert_eq!(queue_items(&c).unwrap()[0].wish.value, 5.0);
+}
+
+#[test]
+fn undoing_two_marks_in_a_row_still_brings_back_the_first_read() {
+    let c = db();
+    put_wish(&c, &wish(1, ANILIST, Field::Progress, 5.0), T0).unwrap();
+    for (v, at) in [(12.0, 1), (20.0, 2)] {
+        let mut held = wish(1, ANILIST, Field::Progress, v);
+        held.not_before_ms = T0 + 8000;
+        put_wish(&c, &held, T0 + at).unwrap();
+    }
+    drop_held(&c, &[1]).unwrap();
+    let items = queue_items(&c).unwrap();
+    assert_eq!((items.len(), items[0].wish.value), (1, 5.0));
+}
+
+#[test]
+fn a_read_after_a_held_mark_makes_the_mark_final() {
+    let c = db();
+    put_wish(&c, &wish(1, ANILIST, Field::Progress, 5.0), T0).unwrap();
+    let mut held = wish(1, ANILIST, Field::Progress, 12.0);
+    held.not_before_ms = T0 + 8000;
+    put_wish(&c, &held, T0 + 1).unwrap();
+    // The person keeps reading: chapter 13 is a plain wish and is not held.
+    put_wish(&c, &wish(1, ANILIST, Field::Progress, 13.0), T0 + 2).unwrap();
+    assert_eq!(drop_held(&c, &[1]).unwrap(), 0, "nothing is held any more");
+    assert_eq!(queue_items(&c).unwrap()[0].wish.value, 13.0);
+}
