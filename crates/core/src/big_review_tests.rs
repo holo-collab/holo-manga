@@ -248,3 +248,35 @@ fn a_slower_site_answering_does_not_move_the_search_highlight_to_another_title()
     let opened = st.detail_manga.as_ref().map(|m| m.url.clone());
     assert_eq!(opened, title_before, "A opens the title that was lit");
 }
+
+// I5
+
+#[test]
+fn a_new_day_heading_does_not_move_the_updates_highlight_to_another_row() {
+    use super::big_updates::seed_updates;
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.desktop = true;
+    st.width = 1280.0;
+    st.height = 800.0;
+    st.tz_offset_ms = 0;
+    st.clock_ms = 10 * 24 * 3_600_000;
+    st.big.on = true;
+    st.screen = Screen::Main(MainTab::Updates);
+    // Nothing today: yesterday and older.
+    seed_updates(&db, st.clock_ms as i64, &[
+        (0, "Old one", &[("Chapter 1", 30, false)]),
+        (0, "Old two", &[("Chapter 2", 31, false)]),
+        (0, "Old three", &[("Chapter 3", 32, false)]),
+    ]);
+    st.bs_updates_reload(&db);
+    press(&mut st, &db, PadButton::Pad(Dir::Down));
+    let lit = st.big_focus_target().unwrap();
+    let lit_manga = st.big.updates.rows.iter().find(|r| st.bs_updates_layout().rows.iter().any(|(i, id, _)| *id == lit.id && st.big.updates.rows[*i].manga_id == r.manga_id)).unwrap().manga_id;
+    // First check of the day: a new chapter arrives and a "Today" group appears on top.
+    seed_updates(&db, st.clock_ms as i64, &[(0, "New one", &[("Chapter 9", 1, false)])]);
+    st.bs_updates_reload(&db);
+    let at = st.big_focus_target().unwrap();
+    let now_manga = st.bs_updates_layout().rows.iter().find(|(_, id, _)| *id == at.id).map(|(i, _, _)| st.big.updates.rows[*i].manga_id);
+    assert_eq!(now_manga, Some(lit_manga), "the same row is lit after the list is rebuilt");
+}

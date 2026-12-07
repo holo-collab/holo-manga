@@ -46,9 +46,14 @@ pub struct UpdatesLayout {
     pub end: f32,
 }
 
-/// The id of a row's target: stable when other rows come and go.
-fn row_id(row: &BigUpdateRow, day: usize) -> u64 {
-    ((row.manga_id as u64) << 8) | day.min(255) as u64
+/// The id of a row's target: named by the title and the day's heading (not the heading's
+/// place), so it stays the same when a new day heading or other rows come in above it.
+fn row_id(row: &BigUpdateRow, day: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (row.manga_id, day).hash(&mut h);
+    // Kept clear of the empty page's button (1 << 40).
+    (1 << 41) | (h.finish() & ((1 << 41) - 1))
 }
 
 /// Id of the one button an empty page shows.
@@ -141,11 +146,11 @@ impl AppState {
         let mut y = l.top;
         let (mut labels, mut rows) = (Vec::new(), Vec::new());
         let mut at = 0;
-        for (day, (_, n)) in self.big.updates.groups.iter().enumerate() {
+        for (day, (heading, n)) in self.big.updates.groups.iter().enumerate() {
             labels.push((day, Rect::new(l.left, y - self.big.scroll, l.width, l.section_h)));
             y += l.section_h;
             for _ in 0..*n {
-                rows.push((at, row_id(&self.big.updates.rows[at], day), Rect::new(l.left, y - self.big.scroll, l.width, l.row_h)));
+                rows.push((at, row_id(&self.big.updates.rows[at], heading), Rect::new(l.left, y - self.big.scroll, l.width, l.row_h)));
                 at += 1;
                 y += l.row_h + l.row_gap;
             }
