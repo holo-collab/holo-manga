@@ -1,24 +1,280 @@
-//! Big-screen mode: this part's state (filled in by its own task).
+//! Big-screen mode: the Browse tab (the installed sites as tiles, manga sites then anime sites)
+//! and a site's own page (its list as the same grid of covers). The normal Browse page shows
+//! one side at a time and is not touched.
 #![allow(dead_code)]
+
+use super::big_parts::{grid_geom, list_geom};
+use super::big_updates::BUTTON_ID;
+use super::*;
 
 #[derive(Clone, Debug, Default)]
 pub struct BrowseState {}
 
-use super::*;
-
-impl AppState {
-    pub(crate) fn bs_browse_targets(&self) -> Vec<Target> { Vec::new() }
-    pub(crate) fn bs_browse_press(&mut self, _b: PadButton, _now_ms: u64, _db: &MangaDb) -> bool { false }
-    pub(crate) fn bs_browse_hints(&self) -> Vec<(PadButton, &'static str)> { Vec::new() }
-    pub(crate) fn bs_browse_scroll_room(&self) -> ScrollRoom { ScrollRoom { max: 0.0, area: self.big_content_rect() } }
-    pub(crate) fn bs_site_targets(&self) -> Vec<Target> { Vec::new() }
-    pub(crate) fn bs_site_press(&mut self, _b: PadButton, _now_ms: u64, _db: &MangaDb) -> bool { false }
-    pub(crate) fn bs_site_hints(&self) -> Vec<(PadButton, &'static str)> { Vec::new() }
-    pub(crate) fn bs_site_scroll_room(&self) -> ScrollRoom { ScrollRoom { max: 0.0, area: self.big_content_rect() } }
+/// One site's tile and where it is now (scrolled).
+pub struct BrowseTile {
+    pub source: SourceInfo,
+    pub rect: Rect,
 }
 
-/// The state for one of this page's samples; none built yet.
+pub struct BrowseLayout {
+    pub tiles: Vec<BrowseTile>,
+    /// "MANGA SITES" and "ANIME SITES" with where their headings sit now.
+    pub labels: Vec<(&'static str, Rect)>,
+    /// Where the last tile's room ends, before scrolling.
+    pub end: f32,
+}
+
+impl AppState {
+    /// The tiles and headings of the Browse tab: manga sites, then anime sites. Torrentio's
+    /// sources are in `sources` only while the add-on is downloaded, so they are here only then.
+    pub fn bs_browse_layout(&self) -> BrowseLayout {
+        let g = grid_geom(self.window_w(), self.height);
+        let l = list_geom(self.window_w(), self.height);
+        let used = g.cols as f32 * g.tile_w + (g.cols as f32 - 1.0) * g.gap_x;
+        let mut y = l.top;
+        let (mut tiles, mut labels) = (Vec::new(), Vec::new());
+        for (kind, name) in [(0, "MANGA SITES"), (1, "ANIME SITES")] {
+            let sites = self.filtered_sources_of(kind);
+            if sites.is_empty() {
+                continue;
+            }
+            labels.push((name, Rect::new(g.left, y - self.big.scroll, used, l.section_h)));
+            y += l.section_h + g.gap_y;
+            let n = sites.len();
+            for (i, source) in sites.into_iter().enumerate() {
+                let (col, row) = (i % g.cols, i / g.cols);
+                let rect = Rect::new(g.left + col as f32 * (g.tile_w + g.gap_x), y + row as f32 * (g.tile_h + g.gap_y) - self.big.scroll, g.tile_w, g.tile_h);
+                tiles.push(BrowseTile { source, rect });
+            }
+            let rows = n.div_ceil(g.cols) as f32;
+            y += rows * g.tile_h + (rows - 1.0) * g.gap_y + g.gap_x;
+        }
+        BrowseLayout { tiles, labels, end: y }
+    }
+
+    pub(crate) fn bs_browse_targets(&self) -> Vec<Target> {
+        let lay = self.bs_browse_layout();
+        if lay.tiles.is_empty() {
+            return vec![Target { id: BUTTON_ID, rect: self.bs_state_button() }];
+        }
+        let area = self.big_content_rect();
+        lay.tiles
+            .iter()
+            .filter(|t| t.rect.y + t.rect.h > area.y && t.rect.y < area.y + area.h)
+            .map(|t| Target { id: t.source.id as u64, rect: t.rect })
+            .collect()
+    }
+
+    pub(crate) fn bs_browse_press(&mut self, b: PadButton, _now_ms: u64, db: &MangaDb) -> bool {
+        match b {
+            PadButton::A => {
+                let Some(t) = self.big_focus_target() else { return true };
+                if t.id == BUTTON_ID {
+                    self.open_extension_repos();
+                    return true;
+                }
+                let site = self.bs_browse_layout().tiles.into_iter().map(|t| t.source).find(|s| s.id as u64 == t.id);
+                if let Some(site) = site {
+                    // A site of the other side: the whole app moves to that side first.
+                    if site.kind != self.kind() {
+                        self.set_media_kind(if site.kind == 1 { MediaKind::Anime } else { MediaKind::Manga }, db);
+                    }
+                    self.open_source(site);
+                }
+                true
+            }
+            PadButton::X => {
+                self.big_open_search(None, db);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn bs_browse_hints(&self) -> Vec<(PadButton, &'static str)> {
+        vec![(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, "Search"), (PadButton::Menu, "Menu")]
+    }
+
+    pub(crate) fn bs_browse_scroll_room(&self) -> ScrollRoom {
+        let area = self.big_content_rect();
+        ScrollRoom { max: (self.bs_browse_layout().end - (area.y + area.h)).max(0.0), area }
+    }
+
+    // ---- A site's page ----
+
+    /// What the site's page shows now.
+    pub fn bs_site_phase(&self) -> SitePhase {
+        if !self.browse_items.is_empty() {
+            SitePhase::Tiles
+        } else if self.browse_loading {
+            SitePhase::Loading
+        } else if self.browse_error.is_some() {
+            SitePhase::Failed
+        } else {
+            SitePhase::Empty
+        }
+    }
+
+    /// Where site tile `i` sits now.
+    pub fn bs_site_tile_rect(&self, i: usize) -> Rect {
+        grid_geom(self.window_w(), self.height).tile_rect(i, self.big.scroll)
+    }
+
+    pub(crate) fn bs_site_targets(&self) -> Vec<Target> {
+        match self.bs_site_phase() {
+            SitePhase::Loading => Vec::new(),
+            SitePhase::Failed | SitePhase::Empty => vec![Target { id: BUTTON_ID, rect: self.bs_state_button() }],
+            SitePhase::Tiles => {
+                let area = self.big_content_rect();
+                (0..self.browse_items.len())
+                    .map(|i| (i, self.bs_site_tile_rect(i)))
+                    .filter(|(_, r)| r.y + r.h > area.y && r.y < area.y + area.h)
+                    .map(|(i, r)| Target { id: i as u64, rect: r })
+                    .collect()
+            }
+        }
+    }
+
+    /// With the highlight in the last two rows of the site's list, asks for the next page.
+    fn bs_site_more(&mut self) {
+        let n = self.browse_items.len();
+        if n == 0 || !self.browse_has_next || self.browse_loading {
+            return;
+        }
+        let Some(t) = self.big_focus_target() else { return };
+        let cols = grid_geom(self.window_w(), self.height).cols;
+        let rows = n.div_ceil(cols);
+        if t.id != BUTTON_ID && (t.id as usize / cols) + 2 >= rows {
+            self.load_more_browse();
+        }
+    }
+
+    pub(crate) fn bs_site_press(&mut self, b: PadButton, _now_ms: u64, db: &MangaDb) -> bool {
+        match b {
+            // The move is the engine's; this only looks at where the highlight landed.
+            PadButton::Pad(d) => {
+                self.big_move(d);
+                self.bs_site_more();
+                true
+            }
+            PadButton::LT | PadButton::RT => {
+                self.big_page_jump(b == PadButton::RT);
+                self.bs_site_more();
+                true
+            }
+            PadButton::A => {
+                let Some(t) = self.big_focus_target() else { return true };
+                match self.bs_site_phase() {
+                    SitePhase::Failed if t.id == BUTTON_ID => {
+                        // Nothing loaded: ask for the first page again, as the normal page's
+                        // Try again does. (`retry_browse` only asks for a page after the first,
+                        // and a page after the first failing keeps its tiles, so the next
+                        // press near the end asks again by itself.)
+                        let (feed, query) = (self.browse_feed, self.browse_query.clone());
+                        self.set_browse_feed(feed, query);
+                    }
+                    SitePhase::Empty if t.id == BUTTON_ID => {
+                        let site = self.active_source.clone();
+                        self.big_open_search(site, db);
+                    }
+                    SitePhase::Tiles => {
+                        if let Some(item) = self.browse_items.get(t.id as usize).cloned() {
+                            self.open_manga_detail(item, db);
+                        }
+                    }
+                    _ => {}
+                }
+                true
+            }
+            PadButton::X => {
+                let site = self.active_source.clone();
+                self.big_open_search(site, db);
+                true
+            }
+            PadButton::Y => {
+                self.big_open_options(OptionsFor::Site);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn bs_site_hints(&self) -> Vec<(PadButton, &'static str)> {
+        vec![(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, "Search"), (PadButton::Y, "Options"), (PadButton::Menu, "Menu")]
+    }
+
+    pub(crate) fn bs_site_scroll_room(&self) -> ScrollRoom {
+        let area = self.big_content_rect();
+        let g = grid_geom(self.window_w(), self.height);
+        ScrollRoom { max: (g.content_h(self.browse_items.len()) - area.h).max(0.0), area }
+    }
+}
+
+/// What a site's page shows: its tiles, or why it has none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SitePhase {
+    Tiles,
+    Loading,
+    Failed,
+    Empty,
+}
+
+/// Made-up sites for the samples and the tests.
 #[cfg(any(test, feature = "samples"))]
-pub(crate) fn browse_sample(_kind: super::big_samples::BigKind, _s: super::modal_samples::SampleSetup) -> Option<(MangaDb, AppState)> {
-    None
+pub(crate) fn sample_sites() -> Vec<SourceInfo> {
+    let site = |id: i64, name: &str, lang: &str, kind: i32| SourceInfo { id, name: name.into(), lang: lang.into(), kind, supports_latest: true, ..Default::default() };
+    vec![
+        site(101, "Sample Reader", "en", 0),
+        site(102, "Placeholder Scans", "en", 0),
+        site(103, "Lorem Manga", "en", 0),
+        site(104, "Another Placeholder Site With A Long Name", "en", 0),
+        site(105, "Example Library", "all", 0),
+        site(106, "Test Chapters", "en", 0),
+        site(107, "Dummy Comics", "en", 0),
+        site(201, "Sample Anime", "en", 1),
+        site(202, "Placeholder Streams", "en", 1),
+        site(203, "Lorem Episodes", "all", 1),
+    ]
+}
+
+/// A site's items: made-up titles, the fourth very long.
+#[cfg(any(test, feature = "samples"))]
+pub(crate) fn sample_items(source_id: i64, n: usize) -> Vec<MangaItem> {
+    (0..n)
+        .map(|i| MangaItem {
+            source_id,
+            url: format!("/item/{i}"),
+            title: if i == 3 { "A very long placeholder title that does not fit in its bar at all".to_string() } else { format!("Sample title {}", i + 1) },
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// The state for one of this page's samples.
+#[cfg(any(test, feature = "samples"))]
+pub(crate) fn browse_sample(kind: super::big_samples::BigKind, s: super::modal_samples::SampleSetup) -> Option<(MangaDb, AppState)> {
+    use super::big_samples::BigKind;
+    if !matches!(kind, BigKind::Browse | BigKind::BrowseNoSites | BigKind::Site | BigKind::SiteLoading | BigKind::SiteFailed | BigKind::SiteEmpty) {
+        return None;
+    }
+    let (db, mut st) = super::modal_samples::base(s);
+    st.screen = Screen::Main(MainTab::Browse);
+    if kind != BigKind::BrowseNoSites {
+        st.on_sources_loaded(sample_sites());
+    }
+    if matches!(kind, BigKind::Site | BigKind::SiteLoading | BigKind::SiteFailed | BigKind::SiteEmpty) {
+        let site = st.sources[0].clone();
+        st.open_source(site);
+        st.take_cmds();
+        st.browse_loading = kind == BigKind::SiteLoading;
+        match kind {
+            BigKind::Site => {
+                st.browse_items = sample_items(101, 14);
+                st.browse_has_next = false;
+            }
+            BigKind::SiteFailed => st.browse_error = Some("Failed to connect to the site (timed out)".into()),
+            _ => {}
+        }
+    }
+    Some((db, st))
 }

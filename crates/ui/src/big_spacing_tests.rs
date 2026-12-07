@@ -148,6 +148,7 @@ fn rule_failures(f: &Frame, w: f32, h: f32, o: &Opts) -> Vec<String> {
     // Grid pitch.
     let g = grid_geom(w, h);
     let mut tiles = parts_named(f, "cover_tile");
+    let labels = parts_named(f, "section_label");
     tiles.sort_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
     for t in &tiles {
         if !near(t.w, g.tile_w) || !near(t.h, g.tile_h) {
@@ -162,7 +163,9 @@ fn rule_failures(f: &Frame, w: f32, h: f32, o: &Opts) -> Vec<String> {
             }
         }
         // The tile under it: the nearest below in the same column.
-        let below = tiles.iter().filter(|b| near(a.x, b.x) && b.y > a.y + 1.0).map(|b| b.y - a.y).fold(f32::MAX, f32::min);
+        // (Tiles with a section heading between them, as in Browse, keep the heading's room instead.)
+        let split = |b: &Rect| labels.iter().any(|l| l.y >= a.y + a.h - 1.0 && l.y + l.h <= b.y + 1.0);
+        let below = tiles.iter().filter(|b| near(a.x, b.x) && b.y > a.y + 1.0 && !split(b)).map(|b| b.y - a.y).fold(f32::MAX, f32::min);
         if below < f32::MAX && !near(below, g.tile_h + 22.0 * s) {
             bad.push(format!("tiles down are {below:.1} apart, not {:.1}", g.tile_h + 22.0 * s));
         }

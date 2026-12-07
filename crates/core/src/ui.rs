@@ -2600,12 +2600,18 @@ impl AppState {
     }
 
     pub fn filtered_sources(&self) -> Vec<SourceInfo> {
+        self.filtered_sources_of(self.kind())
+    }
+
+    /// The sites shown for side `kind` (0 manga, 1 anime), after the language, age and search
+    /// filters.
+    pub fn filtered_sources_of(&self, kind: i32) -> Vec<SourceInfo> {
         let q = self.source_query.trim().to_ascii_lowercase();
         let mut out: Vec<SourceInfo> = self
             .sources
             .iter()
             .filter(|s| self.source_shown_for_age(s))
-            .filter(|s| s.kind == self.kind())
+            .filter(|s| s.kind == kind)
             .filter(|s| {
                 if !(s.is_local || is_torrentio_source(s.id) || self.lang_ok(&s.lang)) {
                     return false;
@@ -9640,6 +9646,9 @@ mod big_walk_tests;
 #[cfg(test)]
 #[path = "big_tests.rs"]
 mod big_tests;
+#[cfg(test)]
+#[path = "big_updates_tests.rs"]
+mod big_updates_tests;
 #[path = "ui_modal.rs"]
 mod ui_modal;
 pub use ui_modal::ModalKind;

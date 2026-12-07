@@ -203,6 +203,34 @@ fn cover_picture(r: &mut Renderer, batch: &mut Batch, st: &mut AppState, rect: R
     }
 }
 
+/// The small boxed word at the top right of a cover (the unread count, or a site's language).
+fn cover_badge(gl: &Gl, r: &mut Renderer, batch: &mut Batch, s: f32, cover: Rect, label: &str) {
+    let px = BsText::Badge.px(s);
+    let tw = r.measure(label, px, f32::MAX, Weight::Bold);
+    let (bh, bw) = (28.0 * s, (tw + 24.0 * s).max(28.0 * s));
+    let b = Rect::new(cover.x + cover.w - bw, cover.y, bw, bh);
+    log_part("badge", b);
+    batch.rect(b, col(BG), 0.0);
+    batch.outline(b, col(ACCENT), 0.0, 2.0 * s);
+    put(gl, r, batch, s, Line::new(BsText::Badge, label, b.x + (bw - tw) / 2.0, centred(b.y + bh / 2.0, px), bw, ACCENT).in_part(b));
+}
+
+/// A site in Browse: a tile with no picture, the site's name in the bar and its language as
+/// the badge. Drawn as a cover tile so the grid keeps one look.
+pub(crate) fn site_tile(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, rect: Rect, name: &str, lang: &str, focused: bool, slide: f32, two_lines: bool) {
+    let item = MangaItem { title: name.to_string(), url: name.to_string(), ..Default::default() };
+    cover_tile(gl, r, batch, st, rect, &item, focused, slide, two_lines);
+    if !lang.is_empty() {
+        let s = st.bs_scale();
+        let g = grid_geom(st.window_w(), st.height);
+        let hl = hairline(s);
+        let rect = snap(rect);
+        let bar_h = if two_lines { g.bar_h_two } else { g.bar_h };
+        let cover = Rect::new(rect.x + hl, rect.y + hl, rect.w - 2.0 * hl, rect.h - 2.0 * hl - bar_h);
+        cover_badge(gl, r, batch, s, cover, &lang.to_uppercase());
+    }
+}
+
 /// A title in the grid: cover with its unread badge and progress line, and a bar with the
 /// title under it. `slide` is how far the focused title has slid left (0 = from its start);
 /// `two_lines` gives the title two lines (Reduce motion shows long titles that way).
@@ -226,14 +254,7 @@ pub(crate) fn cover_tile(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &mut 
     }
     if st.settings.show_unread_badges && item.unread_count > 0 {
         let n = if item.unread_count > 99 { "99+".to_string() } else { item.unread_count.to_string() };
-        let px = BsText::Badge.px(s);
-        let tw = r.measure(&n, px, f32::MAX, Weight::Bold);
-        let (bh, bw) = (28.0 * s, (tw + 24.0 * s).max(28.0 * s));
-        let b = Rect::new(cover.x + cover.w - bw, cover.y, bw, bh);
-        log_part("badge", b);
-        batch.rect(b, col(BG), 0.0);
-        batch.outline(b, col(ACCENT), 0.0, 2.0 * s);
-        put(gl, r, batch, s, Line::new(BsText::Badge, &n, b.x + (bw - tw) / 2.0, centred(b.y + bh / 2.0, px), bw, ACCENT).in_part(b));
+        cover_badge(gl, r, batch, s, cover, &n);
     }
     let bar = Rect::new(inner.x, cover.y + cover.h, inner.w, bar_h);
     batch.rect(bar, col(if focused { ACCENT } else { BG }), 0.0);
@@ -433,9 +454,8 @@ pub(crate) fn state_block(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &App
     let s = st.bs_scale();
     log_part("state_block", area);
     let (lp, sp) = (BsText::StateLine.px(s), BsText::RowSub.px(s));
-    let (lh, sh, gap, bh) = (lp * 1.4, sp * 1.4, 8.0 * s, 64.0 * s);
-    let total = lh + gap + sh + if button.is_some() { 32.0 * s + bh } else { 0.0 };
-    let top = area.y + (area.h - total) / 2.0;
+    let g = state_geom(area, st.height, button.is_some());
+    let (lh, gap, top) = (g.line_h, g.gap, g.top);
     let room = (area.w - 96.0 * s).max(0.0);
     let cx = area.x + area.w / 2.0;
     let lw = r.measure(line, lp, room, Weight::Bold).min(room);
@@ -443,8 +463,7 @@ pub(crate) fn state_block(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &App
     let sw = r.measure(sub, sp, room, Weight::Regular).min(room);
     put(gl, r, batch, s, Line::new(BsText::RowSub, sub, cx - sw / 2.0, top + lh + gap + sp * 1.05, room, GREY).in_part(area));
     if let Some((label, focused)) = button {
-        let bw = 320.0 * s;
-        big_button(gl, r, batch, st, Rect::new(cx - bw / 2.0, top + lh + gap + sh + 32.0 * s, bw, bh), label, focused);
+        big_button(gl, r, batch, st, g.button, label, focused);
     }
 }
 
