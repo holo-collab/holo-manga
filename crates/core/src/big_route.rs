@@ -128,11 +128,34 @@ impl AppState {
         self.big.focus.map(|_| self.big.focus_rect)
     }
 
+    /// What B can close without leaving the page: a question, a list, a sheet, chosen titles.
+    fn big_back_marks(&self) -> [bool; 12] {
+        [
+            self.modal_open(),
+            self.phone_prompt.is_some(),
+            self.history_dialog.is_some(),
+            self.torrentio_notice,
+            self.addons.asking_delete.is_some(),
+            self.title_menu.is_some(),
+            self.choice_menu.is_some(),
+            self.cover_menu.is_some(),
+            self.lib_selection.is_some(),
+            self.chapter_selection.is_some(),
+            self.lib_sheet_open || self.reader_sheet_open || self.jump_open || self.search_active,
+            self.ext_page_open() || self.migrate_confirm.is_some() || self.player.as_ref().is_some_and(|p| p.drawer_open),
+        ]
+    }
+
     /// B: goes back one step. Coming back from a page the side menu opened reopens the menu;
-    /// on a home page with nowhere to go, opens the menu. True when something changed.
+    /// on a home page with nowhere to go, opens the menu. True when something changed,
+    /// including when it only closed a panel, a question or a list.
     pub(crate) fn big_back(&mut self, db: &MangaDb) -> bool {
         let before = (self.screen.clone(), self.back_stack.len());
+        let marks = self.big_back_marks();
         self.handle_back(db);
+        if marks[0] && !self.modal_open() {
+            self.kept_after_panel(true, Target { id: 0, rect: Rect::new(0.0, 0.0, 0.0, 0.0) });
+        }
         let depth = self.back_stack.len();
         if let Some((d, entry)) = self.big.menu_origin {
             if depth <= d {
@@ -141,7 +164,7 @@ impl AppState {
                 return true;
             }
         }
-        if before != (self.screen.clone(), depth) {
+        if before != (self.screen.clone(), depth) || marks != self.big_back_marks() {
             return true;
         }
         if matches!(self.big_page(), Some(BigPage::Grid | BigPage::Updates | BigPage::Browse)) {

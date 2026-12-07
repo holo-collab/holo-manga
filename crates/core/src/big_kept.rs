@@ -642,13 +642,6 @@ impl AppState {
                 }
                 None => false,
             },
-            // Back with a panel open closes the panel: the common routing only counts a change
-            // of page, so it would call that unused and let the host go back a page as well.
-            PadButton::B if self.modal_open() => {
-                self.handle_back(db);
-                self.kept_after_panel(true, Target { id: 0, rect: Rect::new(0.0, 0.0, 0.0, 0.0) });
-                true
-            }
             PadButton::Pad(d) => {
                 self.kept_move(d, now_ms, db);
                 true
@@ -667,7 +660,7 @@ impl AppState {
 
     /// A press may have opened or closed a panel: remember what opened it, and when it has
     /// closed put the highlight back on that control (not on whatever lies nearest the list).
-    fn kept_after_panel(&mut self, was_open: bool, pressed: Target) {
+    pub(crate) fn kept_after_panel(&mut self, was_open: bool, pressed: Target) {
         let open = self.modal_open();
         if open && !was_open {
             self.big.kept.opener = Some((pressed.id, pressed.rect));
