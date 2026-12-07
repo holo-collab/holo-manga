@@ -26,7 +26,7 @@ pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             parts::state_block(gl, r, batch, st, block, line, sub, Some((button, hit)));
         } else {
             let (line, sub) = manga_core::ui::big_grid::GRID_FILTERED;
-            parts::state_block(gl, r, batch, st, block, line, sub, None);
+            parts::state_block(gl, r, batch, st, block, line, sub, Some((manga_core::ui::big_grid::GRID_FILTERED_BUTTON, hit)));
         }
         return;
     }

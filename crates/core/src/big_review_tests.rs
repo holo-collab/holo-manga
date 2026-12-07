@@ -207,3 +207,20 @@ fn turning_the_mode_on_closes_the_normal_search_and_clears_its_words() {
     assert!(!st.search_active, "the normal search box is closed");
     assert!(st.library_query.is_empty(), "the grid is not filtered by the old words");
 }
+
+// I3
+
+#[test]
+fn with_every_title_filtered_out_the_grid_still_offers_the_filters() {
+    let (db, mut st) = big_sample(BigKind::GridManga, big_setup(1280.0, 800.0)).unwrap();
+    st.library_query = "no title is called this".into();
+    assert!(st.visible_library_shared().is_empty() && !st.lib_titles().is_empty());
+    assert_eq!(st.big_targets().len(), 1, "one button");
+    assert_lit_visible(&mut st, "filtered grid");
+    assert_eq!(st.big_hints()[0], (PadButton::A, "Sort and filter"));
+    assert!(st.big_press(PadButton::A, 0, &db));
+    assert!(st.lib_sheet_open, "A opens Sort and filter");
+    st.lib_sheet_open = false;
+    assert!(st.big_press(PadButton::Y, 0, &db));
+    assert!(st.lib_sheet_open, "Y opens it too");
+}

@@ -11,6 +11,8 @@ pub const GRID_EMPTY_ANIME_SUB: &str = "Find something to watch or read in Brows
 
 /// Shown when titles exist but the library's filters hide every one.
 pub const GRID_FILTERED: (&str, &str) = ("No titles match the filters", "Change the filters to see your titles");
+/// The filtered state's button: it opens the library's Sort and filter panel.
+pub const GRID_FILTERED_BUTTON: &str = "Sort and filter";
 
 #[derive(Clone, Debug, Default)]
 pub struct GridState {
@@ -45,7 +47,8 @@ impl AppState {
     pub(crate) fn bs_grid_targets(&self) -> Vec<Target> {
         let lib = self.visible_library_shared();
         if lib.is_empty() {
-            return if self.lib_titles().is_empty() { self.bs_grid_empty_target().into_iter().collect() } else { Vec::new() };
+            // Empty library: a button to Browse. Everything filtered out: a button to the filters.
+            return self.bs_grid_empty_target().into_iter().collect();
         }
         let g = super::big_parts::grid_geom(self.window_w(), self.height);
         (0..lib.len()).map(|i| Target { id: lib[i].id as u64, rect: g.tile_rect(i, self.big.scroll) }).collect()
@@ -58,6 +61,11 @@ impl AppState {
             if b == PadButton::A && self.lib_titles().is_empty() && self.big_focus_target().map(|t| t.id) == Some(0) {
                 let from = self.big_tab().map_or(0, |t| if t == BigTab::Anime { 1 } else { 0 });
                 self.big_switch_tab(3 - from, db);
+                return true;
+            }
+            // Every title is filtered out: A on the button, or Y anywhere, opens the filters.
+            if matches!(b, PadButton::A | PadButton::Y) && !self.lib_titles().is_empty() {
+                self.lib_sheet_open = true;
                 return true;
             }
             return false;
@@ -107,7 +115,7 @@ impl AppState {
             if self.lib_titles().is_empty() {
                 return vec![(PadButton::A, GRID_EMPTY.2), (PadButton::Menu, "Menu")];
             }
-            return vec![(PadButton::Menu, "Menu")];
+            return vec![(PadButton::A, GRID_FILTERED_BUTTON), (PadButton::Menu, "Menu")];
         }
         vec![(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, "Search"), (PadButton::Y, "Options"), (PadButton::Menu, "Menu")]
     }
