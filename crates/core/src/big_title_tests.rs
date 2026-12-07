@@ -411,3 +411,17 @@ fn a_short_list_is_still_reached_from_the_buttons() {
     assert!(st.big_move(Dir::Left));
     assert_eq!(on(&mut st), PRIMARY_ID);
 }
+
+#[test]
+fn the_library_button_ends_clear_of_the_hints_strip() {
+    for (w, h) in [(1280.0f32, 800.0f32), (1920.0, 1080.0), (1920.0, 1200.0)] {
+        let s = big_setup(w, h);
+        for kind in [BigKind::Title, BigKind::TitleAnime] {
+            let (_db, st) = big_sample(kind, s).unwrap();
+            let g = st.bs_title_geom();
+            let strip_top = h - 64.0 * (h / 800.0);
+            let gap = strip_top - (g.library.y + g.library.h);
+            assert!(gap >= 20.0 * (h / 800.0) - 0.5, "{kind:?} at {w}x{h}: only {gap} between the library button and the strip");
+        }
+    }
+}

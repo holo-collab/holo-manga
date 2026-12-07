@@ -372,11 +372,11 @@ pub fn title_geom(w: f32, h: f32, name_lines: usize, desc_lines: usize) -> Title
     let facts_h = 4.0 * fact_lh;
     // The cover and the name with its facts sit side by side; the taller one sets the height.
     let block_h = cover.h.max(name_h + 12.0 * s + facts_h);
-    let desc_top = top + block_h + 24.0 * s;
+    let desc_top = top + block_h + 20.0 * s;
     let desc_h = desc_lines.min(4) as f32 * desc_lh;
-    let primary = Rect::new(left, desc_top + desc_h + 30.0 * s, col_w, 76.0 * s);
-    let primary_sub_y = primary.y + primary.h + 20.0 * s;
-    let library = Rect::new(left, primary_sub_y + BsText::PrimarySub.px(s) + 14.0 * s, col_w, 56.0 * s);
+    let primary = Rect::new(left, desc_top + desc_h + 24.0 * s, col_w, 76.0 * s);
+    let primary_sub_y = primary.y + primary.h + 14.0 * s;
+    let library = Rect::new(left, primary_sub_y + BsText::PrimarySub.px(s) + 10.0 * s, col_w, 56.0 * s);
     let list_x = left + col_w + 40.0 * s;
     let strip_top = h - 64.0 * s;
     TitleGeom {
