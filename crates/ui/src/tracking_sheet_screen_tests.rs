@@ -338,7 +338,8 @@ fn lists_from_the_sheet_stay_under_its_title_bar_and_cut_no_number_or_date() {
             for scene in [Scene::StatusList, Scene::ScoreList, Scene::DateChoices, Scene::DateChoicesAnime] {
                 let tag = format!("{scene:?} {} {look:?}", size.0);
                 let (_db, mut st) = state(look, true, size, scene);
-                let _ = shot(&gl, &mut r, &mut pages, &mut st);
+                let (px, sz, _) = shot(&gl, &mut r, &mut pages, &mut st);
+                save(&format!("list-{}-{}-{look:?}", format!("{scene:?}").to_lowercase(), size.0), &px, sz);
                 let (b, l) = (st.choice_rect().expect("a list is open"), st.tracking_sheet_layout().unwrap().1);
                 let d = st.density;
                 assert!(b.y >= l.list.y - 0.5, "{tag}: the list runs up over the sheet's title bar ({} < {})", b.y, l.list.y);
