@@ -9558,6 +9558,11 @@ mod big_route;
 pub mod big_parts;
 #[path = "big_focus.rs"]
 mod big_focus;
+#[path = "big_nav.rs"]
+pub mod big_nav;
+#[cfg(test)]
+#[path = "big_nav_tests.rs"]
+mod big_nav_tests;
 #[path = "big_input.rs"]
 pub mod big_input;
 #[path = "big_grid.rs"]

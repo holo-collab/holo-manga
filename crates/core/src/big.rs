@@ -146,6 +146,8 @@ pub struct BigState {
     pub options: Option<big_menu::BigOptions>,
     pub kept: big_kept::KeptState,
     pub media: big_media::MediaState,
+    /// The highlight engine's own memory (touch in progress, hook motion).
+    pub nav: super::big_focus::NavState,
     #[cfg(any(test, feature = "samples"))]
     pub test_targets: Option<Vec<Target>>,
 }
