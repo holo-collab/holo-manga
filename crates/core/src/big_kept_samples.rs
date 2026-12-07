@@ -237,6 +237,22 @@ pub fn kept_sample(p: KeptPage, s: SampleSetup) -> (MangaDb, AppState) {
     (db, st)
 }
 
+/// Browse's Extensions page (where an extension is installed): a kept page of its own that
+/// is a tab of Browse, so it is not in `KeptPage::ALL`.
+pub fn extensions_tab_sample(setup: SampleSetup) -> (MangaDb, AppState) {
+    let (db, mut st) = kept_sample(KeptPage::More, setup);
+    st.repo_extensions = vec![
+        RepoExtension { name: "MangaDex".into(), pkg: "eu.kanade.mangadex".into(), lang: "all".into(), version: "1.6.6".into(), code: 6, repo_base_url: "https://example.org/repo".into(), ..Default::default() },
+        RepoExtension { name: "Other Site".into(), pkg: "eu.kanade.other".into(), lang: "en".into(), version: "1.2.0".into(), code: 2, repo_base_url: "https://example.org/repo".into(), ..Default::default() },
+    ];
+    st.back_stack.clear();
+    st.screen = Screen::Main(MainTab::Browse);
+    st.browse_subtab = BrowseSubTab::Extensions;
+    st.fit_frame();
+    st.estimate_page_room();
+    (db, st)
+}
+
 /// The layout the kept pages are tested at: the computer app, Classic, the big-screen density.
 pub fn kept_setup(width: f32, height: f32) -> SampleSetup {
     SampleSetup { look: Look::Classic, frosted: false, width, height, density: (height / 800.0).max(0.5) * KEPT_DP_AT_800, desktop: true }
@@ -261,7 +277,7 @@ impl AppState {
 
     /// The drawing normally says how far a page scrolls; a state that was never drawn finds
     /// it by scrolling until no control touches the bottom of the band.
-    fn estimate_page_room(&mut self) {
+    pub(crate) fn estimate_page_room(&mut self) {
         let (top, bottom) = self.kept_band();
         let mut content_bottom = 0.0f32;
         let mut at = 0.0f32;

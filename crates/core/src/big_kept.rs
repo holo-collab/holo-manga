@@ -284,7 +284,22 @@ impl AppState {
     /// header and the History side column) and the bars along the bottom.
     pub(crate) fn kept_is_pinned(&self, r: Rect) -> bool {
         let (top, _) = self.kept_band();
-        r.y < top - 0.5 || (self.modal_shape().is_none() && self.kept_extra_spots().1.iter().any(|b| b.x == r.x && b.y == r.y && b.w == r.w && b.h == r.h))
+        r.y < top - 0.5 || (self.modal_shape().is_none() && self.kept_extra_spots().1.iter().any(|b| [*b, self.kept_inset(*b)].iter().any(|b| b.x == r.x && b.y == r.y && b.w == r.w && b.h == r.h)))
+    }
+
+    /// A control's box, window positions, kept off the window's side edges by the page margin:
+    /// the frame is drawn inside the box, and a row or button that runs to the edge would
+    /// have its frame cut off or touching it. A box already inside the margin is unchanged.
+    pub(crate) fn kept_inset(&self, r: Rect) -> Rect {
+        let m = ui_parts::MARGIN_DP * self.density;
+        let (x0, x1) = (r.x.max(m), (r.x + r.w).min(self.window_w() - m));
+        if x0 == r.x && x1 == r.x + r.w {
+            r
+        } else if x1 - x0 >= 1.0 {
+            Rect::new(x0, r.y, x1 - x0, r.h)
+        } else {
+            r
+        }
     }
 
     /// What the highlight can sit on over any page: the hover spots (window positions), or
@@ -320,7 +335,7 @@ impl AppState {
                     continue;
                 }
             }
-            let window = Rect::new(r.x + shift, r.y, r.w, r.h);
+            let window = self.kept_inset(Rect::new(r.x + shift, r.y, r.w, r.h));
             let whole = [window.x.round() as i32, window.y.round() as i32, window.w.round() as i32, window.h.round() as i32];
             if seen.contains(&whole) {
                 continue;
@@ -352,7 +367,7 @@ impl AppState {
     pub(crate) fn kept_tap_point(&self, rect: Rect) -> (f32, f32) {
         let (cx, cy) = centre(rect);
         // A point is the control's own when a click there reaches no other hover spot.
-        let own = |x: f32, y: f32| self.hover_spot_at(x, y).is_none_or(|s| s.rect == rect);
+        let own = |x: f32, y: f32| self.hover_spot_at(x, y).is_none_or(|s| s.rect == rect || self.kept_inset(Rect::new(s.rect.x + self.frame_shift(), s.rect.y, s.rect.w, s.rect.h)) == rect);
         if own(cx, cy) {
             return (cx, cy);
         }

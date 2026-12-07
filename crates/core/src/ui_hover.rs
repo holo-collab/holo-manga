@@ -131,6 +131,11 @@ impl AppState {
             // The search pages keep their field in use all the time, and what they list under
             // it is clickable the whole while.
             self.search_page_spots(&mut out);
+            // Big-screen mode: with the box open over a page that lists things under it
+            // (Extensions), everything the page lists is still pressed with the highlight.
+            if self.big_on() && !matches!(self.screen, Screen::GlobalSearch | Screen::MigrateSearch) {
+                self.body_spots(&mut out, probe);
+            }
             return out;
         }
         self.nav_spots(&mut out);

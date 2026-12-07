@@ -3,7 +3,7 @@
 //! direction either moves or is a real edge, every control can be reached from the first, the
 //! frame is never cut by the page's edge, and B always leads somewhere.
 
-use super::big_kept_samples::{kept_sample, kept_setup, KeptPage};
+use super::big_kept_samples::{extensions_tab_sample, kept_sample, kept_setup, KeptPage};
 use super::modal_samples::modal_sample;
 use super::*;
 use std::collections::HashSet;
@@ -99,7 +99,7 @@ fn walk_with(st: &mut AppState, db: &MangaDb, label: &str, inside: Option<Rect>,
             assert!(shape.contains(cx, cy), "{label}: a target outside the open panel {:?} vs {shape:?}", t.rect);
         }
     }
-    let before_b = (st.screen.clone(), st.back_stack.len(), st.modal_shape().map(|m| m.0), st.big.menu.is_some());
+    let before_b = (st.screen.clone(), st.back_stack.len(), st.modal_shape().map(|m| m.0), st.big.menu.is_some(), st.search_active);
     if targets.is_empty() {
         assert!(may_be_empty, "{label}: a page with nothing to press");
         assert!(st.big_focus_target().is_none(), "{label}: highlight with nothing to sit on");
@@ -167,9 +167,9 @@ fn walk_with(st: &mut AppState, db: &MangaDb, label: &str, inside: Option<Rect>,
     b_leads_somewhere(st, db, label, before_b);
 }
 
-fn b_leads_somewhere(st: &mut AppState, db: &MangaDb, label: &str, before: (Screen, usize, Option<ModalKind>, bool)) {
+fn b_leads_somewhere(st: &mut AppState, db: &MangaDb, label: &str, before: (Screen, usize, Option<ModalKind>, bool, bool)) {
     assert!(st.big_press(PadButton::B, NOW, db), "{label}: B was not used");
-    let after = (st.screen.clone(), st.back_stack.len(), st.modal_shape().map(|m| m.0), st.big.menu.is_some());
+    let after = (st.screen.clone(), st.back_stack.len(), st.modal_shape().map(|m| m.0), st.big.menu.is_some(), st.search_active);
     assert_ne!(before, after, "{label}: B led nowhere");
 }
 
@@ -562,4 +562,100 @@ fn back_through_the_press_routing_closes_a_panel_once() {
     st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into() });
     assert!(st.big_press(PadButton::B, NOW, &db));
     assert!(st.history_dialog.is_none());
+}
+
+/// The Extensions page as the walk-through left it: the search bar open with one extension
+/// found, the on-screen keyboard shut again.
+fn extensions_with_search_open(w: f32, h: f32, query: &str) -> (MangaDb, AppState) {
+    let (db, mut st) = extensions_tab_sample(kept_setup(w, h));
+    st.big.last_input = BigInput::Pad;
+    st.open_inline_search(query.to_string(), "Search extensions...");
+    st.ext_query = query.to_string();
+    st.fit_frame();
+    st.estimate_page_room();
+    assert!(st.big.keyboard.is_some(), "the pad opened the on-screen keyboard");
+    st.big_press(PadButton::B, NOW, &db);
+    assert!(st.big.keyboard.is_none(), "B shut the keyboard");
+    st.big.focus = None;
+    (db, st)
+}
+
+#[test]
+fn the_extensions_page_with_its_search_open_reaches_every_control() {
+    for (w, h) in [(1280.0, 800.0), (1920.0, 1080.0), (1920.0, 1200.0), (2560.0, 1080.0), (3840.0, 2160.0)] {
+        for query in ["", "mangadex"] {
+            let label = format!("extensions search {query:?} {w}x{h}");
+            let (db, mut st) = extensions_with_search_open(w, h, query);
+            assert!(st.search_active, "{label}: the search bar is open");
+            let targets = st.big_targets();
+            // The paste field, the rows' buttons and the repositories row are all there to be lit.
+            if let Some((ry, rh, _)) = st.ext_top_rows().into_iter().find(|r| r.2 == ExtRow::RepoCard) {
+                let (px, py) = (st.content_left() + st.width / 2.0, st.header_bottom() - st.scroll_y + ry + rh / 2.0);
+                assert!(targets.iter().any(|t| t.rect.contains(px, py)), "{label}: the paste field is not a target");
+            }
+            assert!(targets.len() >= 4, "{label}: only {} targets", targets.len());
+            // Walk with the pad: Down from wherever the highlight starts must get to the last
+            // target, and every target must be reachable.
+            let mut seen = HashSet::new();
+            st.big_focus_target();
+            for _ in 0..30 {
+                if let Some(f) = st.big.focus {
+                    seen.insert(f);
+                }
+                st.big_press(PadButton::Pad(Dir::Down), NOW, &db);
+            }
+            let all = st.big_targets();
+            let low = all.iter().max_by(|a, b| a.rect.y.total_cmp(&b.rect.y)).unwrap();
+            assert_eq!(st.big.focus, Some(low.id), "{label}: Down did not reach the lowest control; targets {:?}", all.iter().map(|t| t.rect).collect::<Vec<_>>());
+            walk(&mut st, &db, &label, None);
+        }
+    }
+}
+
+/// Every kept page's controls, as lit by the frame: the frame is drawn inside the control's
+/// box, so a box that reaches the window's edge has its frame touching it.
+fn kept_states(w: f32, h: f32) -> Vec<(String, MangaDb, AppState)> {
+    let mut out = Vec::new();
+    for p in KeptPage::ALL {
+        let (db, st) = kept_sample(p, kept_setup(w, h));
+        out.push((format!("{p:?}"), db, st));
+    }
+    let (db, st) = extensions_tab_sample(kept_setup(w, h));
+    out.push(("Browse extensions".to_string(), db, st));
+    for q in ["", "mangadex"] {
+        let (db, st) = extensions_with_search_open(w, h, q);
+        out.push((format!("Browse extensions, search {q:?}"), db, st));
+    }
+    out
+}
+
+#[test]
+fn no_lit_frame_touches_or_crosses_the_window_edge_on_the_kept_pages() {
+    let mut bad: Vec<String> = Vec::new();
+    for (w, h) in [(1280.0f32, 800.0f32), (1920.0, 1080.0), (1920.0, 1200.0), (2560.0, 1080.0), (3840.0, 2160.0)] {
+        // The frame's thickness (6 at 800 high): it must clear the edge by at least that.
+        let gap = 6.0 * h / 800.0;
+        for (name, _db, st) in kept_states(w, h) {
+            let ww = st.window_w();
+            for t in st.big_targets() {
+                let r = t.rect;
+                if r.x < gap - 0.5 || r.x + r.w > ww - gap + 0.5 {
+                    bad.push(format!("{name} {w}x{h}: frame {r:?} reaches the side edge"));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} frames touch the window edge:\n{}", bad.len(), bad.join("\n"));
+}
+
+#[test]
+fn the_paste_field_asks_for_a_button_press_in_big_mode_and_a_click_otherwise() {
+    let (_db, mut st) = extensions_tab_sample(kept_setup(1280.0, 800.0));
+    assert_eq!(st.paste_field_words(true), "Press A to type the address of a Mihon or Aniyomi extension list");
+    assert_eq!(st.paste_field_words(false), "Press A to type the address of a list");
+    st.big.on = false;
+    assert_eq!(st.paste_field_words(true), "Click here and paste the address of a Mihon or Aniyomi extension list");
+    assert_eq!(st.paste_field_words(false), "Click here and paste the address of a list");
+    st.desktop = false;
+    assert_eq!(st.paste_field_words(true), "Tap here and paste the address of a Mihon or Aniyomi extension list");
 }

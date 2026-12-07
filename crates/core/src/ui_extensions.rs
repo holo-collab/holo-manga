@@ -348,3 +348,17 @@ pub const EXT_ROW_H: f32 = 64.0;
 pub fn repo_meta_url(repo_url: &str) -> String {
     format!("{}/repo.json", crate::model::repo_base(repo_url))
 }
+
+impl AppState {
+    /// What the field that takes a repository's address says: with big-screen mode on the
+    /// button to press, otherwise tap (phone) or click (computer). `long` names the kind of
+    /// list the Extensions page takes; the repositories page just says "a list".
+    pub fn paste_field_words(&self, long: bool) -> String {
+        let what = if long { "a Mihon or Aniyomi extension list" } else { "a list" };
+        if self.big_on() {
+            format!("Press A to type the address of {what}")
+        } else {
+            format!("{} here and paste the address of {what}", if self.desktop { "Click" } else { "Tap" })
+        }
+    }
+}
