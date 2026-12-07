@@ -46,6 +46,10 @@ pub struct JumpList {
     pub versions: bool,
     /// The player's subtitles and spoken languages.
     pub subs: bool,
+    /// Something is being fetched: the words beside the standard indicator, in place of rows.
+    pub waiting: Option<&'static str>,
+    /// The first row is a sentence (not a choice): it wraps and is not tappable.
+    pub note: bool,
 }
 
 /// Where the parts of the open panel are.
@@ -146,7 +150,7 @@ impl AppState {
         let unit = if anime { "episode" } else { "chapter" };
         let count = format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
         let current = rows.iter().position(|r| r.current);
-        Some(JumpList { rows, title: if anime { "Episodes" } else { "Chapters" }, count, current, versions: false, subs: false })
+        Some(JumpList { rows, title: if anime { "Episodes" } else { "Chapters" }, count, current, versions: false, subs: false, waiting: None, note: false })
     }
 
     /// The list now open, if one is.
@@ -156,6 +160,9 @@ impl AppState {
 
     /// The button the panel opens from.
     pub fn jump_anchor(&self) -> Rect {
+        if self.pre_pick.is_some() {
+            return self.pick_anchor();
+        }
         // The version list grows out of the settings button, where "Quality" lives.
         if self.versions_open() {
             return self.player_settings_rect();
@@ -196,6 +203,9 @@ impl AppState {
     }
 
     pub fn close_jump_list(&mut self) {
+        // The pick over a page lives only as long as its panel.
+        self.pre_pick = None;
+        self.pick_h = None;
         if !self.jump_open {
             return;
         }
@@ -208,6 +218,7 @@ impl AppState {
     /// hangs under its button).
     fn jump_capsule(&self) -> Rect {
         match self.screen {
+            _ if self.pre_pick.is_some() => self.pick_capsule(),
             Screen::Player => self.player_top_capsule(),
             _ => self.reader_top_capsule(),
         }
@@ -219,7 +230,11 @@ impl AppState {
         let list = self.jump_rows()?;
         let d = self.density;
         let row_h = gp::LIST_ROW_DP * d;
-        let body = list.rows.len() as f32 * row_h;
+        // A wait is one row high: the indicator and its words stand in it.
+        let body = list.rows.len().max(list.waiting.is_some() as usize) as f32 * row_h;
+        // The pick's wait and its failure open at the height a long list takes (the rows then
+        // arrive in place); a list that turns out shorter eases down to its own (`pick_h`).
+        let body = if self.pick_waits() { 1.0e6 * d } else { body };
         let anchor = self.jump_anchor();
         let hung = self.desktop || self.is_unfolded_wide();
         let (panel, sheet) = if hung {
@@ -231,6 +246,8 @@ impl AppState {
             // cover the bottom bar); a panel cut short by the screen keeps two rows.
             let stop = self.height - self.bot_ins - gp::HANG_EDGE_DP * d;
             let h = (chrome + body).min((stop - top).max(chrome + 2.0 * row_h));
+            let full = (chrome + 1.0e6 * d).min((stop - top).max(chrome + 2.0 * row_h));
+            let h = self.pick_h.map_or(h, |e| e.max(h).min(full));
             let x = (anchor.x + anchor.w - w).clamp(side, (self.width - w - side).max(side));
             (Rect::new(x, top, w, h), false)
         } else {
@@ -238,10 +255,22 @@ impl AppState {
             let max = self.height * JUMP_SHEET_MAX;
             let w = (self.width - 2.0 * gp::SHEET_SIDE_DP * d).min(520.0 * d).max(1.0);
             let h = natural.min(max);
+            let full = (gp::list_chrome_dp(true) * d + 1.0e6 * d).min(max);
+            let h = self.pick_h.map_or(h, |e| e.max(h).min(full));
             (Rect::new((self.width - w) * 0.5, self.sheet_bottom() - h, w, h), true)
         };
         let f = gp::list_frame(panel, sheet, d);
         Some(JumpLayout { panel, bar: f.bar, head: f.head, list: f.list, row_h, hung, anchor })
+    }
+
+    /// The room above the rows when they stand centred in the body (the pick's sentence and its
+    /// Retry row in a panel as tall as a long list); nothing for every other list.
+    pub fn jump_pad(&self) -> f32 {
+        let (Some(l), Some(list)) = (self.jump_layout(), self.jump_rows()) else { return 0.0 };
+        if !list.note {
+            return 0.0;
+        }
+        ((l.list.h - list.rows.len() as f32 * l.row_h) * 0.5).max(0.0)
     }
 
     /// How far the rows may scroll.
@@ -269,7 +298,7 @@ impl AppState {
     /// Row `i`'s rectangle at the scroll now (it may lie partly or wholly outside the list).
     pub fn jump_row_rect(&self, i: usize) -> Option<Rect> {
         let l = self.jump_layout()?;
-        Some(Rect::new(l.panel.x, l.list.y + i as f32 * l.row_h - self.jump_scroll, l.panel.w, l.row_h))
+        Some(Rect::new(l.panel.x, l.list.y + self.jump_pad() + i as f32 * l.row_h - self.jump_scroll, l.panel.w, l.row_h))
     }
 
     /// The rows that show (wholly or partly), by place in the list. Nothing else is drawn.
@@ -316,6 +345,7 @@ impl AppState {
 
     /// One frame of the glide after a flick.
     pub(crate) fn step_jump(&mut self, dt: f32) {
+        self.step_pick_height(dt);
         if !self.jump_open {
             self.jump_vel = 0.0;
             return;
@@ -381,7 +411,7 @@ impl AppState {
         if !l.list.contains(x, y) {
             return;
         }
-        let pos = ((y - l.list.y + self.jump_scroll) / l.row_h).floor();
+        let pos = ((y - l.list.y - self.jump_pad() + self.jump_scroll) / l.row_h).floor();
         if pos >= 0.0 {
             self.jump_pick(pos as usize, now_ms, db);
         }
@@ -392,6 +422,10 @@ impl AppState {
     pub fn jump_pick(&mut self, pos: usize, now_ms: u64, db: &MangaDb) {
         let Some(row) = self.jump_rows().and_then(|l| l.rows.get(pos)).cloned() else { return };
         if row.heading {
+            return;
+        }
+        if self.pre_pick.is_some() {
+            self.pre_pick_row(row.idx, pos);
             return;
         }
         let (versions, subs) = (self.versions_open(), self.subtitles_open());

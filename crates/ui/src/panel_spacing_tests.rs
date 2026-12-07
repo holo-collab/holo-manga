@@ -36,7 +36,7 @@ const KNOWN: &[(ModalKind, &str)] = &[];
 
 /// The chapter and episode list, and the version list: one panel with other rows.
 fn is_list(kind: ModalKind) -> bool {
-    matches!(kind, ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles)
+    matches!(kind, ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles | ModalKind::PickLoading | ModalKind::PickList | ModalKind::PickFailed)
 }
 
 fn setup(look: Look, size: (&str, f32, f32, f32, bool)) -> SampleSetup {
@@ -207,7 +207,19 @@ fn every_panel_sheet_and_menu_keeps_the_shared_spacing_rules() {
                         // less one line of ink apart: nothing is padded to hide that.
                         let one_line = st.jump_rows().is_some_and(|j| j.rows.iter().any(|r| r.sub.is_empty()));
                         let allowed = if one_line { row_h / d - ONE_LINE_INK_DP } else { row_h / d * 0.5 };
-                        t.put(kind, look, size.0, &format!("blank band in the list{tag}"), format!("{band:.1} dp (rule {allowed:.0} or less)"), band <= allowed);
+                        let waits = matches!(kind, ModalKind::PickLoading | ModalKind::PickFailed);
+                        if !waits {
+                            t.put(kind, look, size.0, &format!("blank band in the list{tag}"), format!("{band:.1} dp (rule {allowed:.0} or less)"), band <= allowed);
+                        } else if pi == 0 {
+                            // The wait and the failure stand in a panel as tall as a long list: their
+                            // words are centred in its body, and the panel is the long list's height.
+                            let inl: Vec<&&Instance> = g.iter().filter(|i| i.rect[1] >= list.y && i.rect[1] + i.rect[3] <= list.y + list.h).collect();
+                            let (a, b) = (inl.iter().map(|i| i.rect[1]).fold(f32::MAX, f32::min), inl.iter().map(|i| i.rect[1] + i.rect[3]).fold(f32::MIN, f32::max));
+                            let off = ((a + b) * 0.5 - (list.y + list.h * 0.5)).abs() / d;
+                            t.put(kind, look, size.0, "words centred in the panel's body", format!("{off:.1} dp off centre"), off <= 6.0);
+                            let (long, _) = (modal_sample(ModalKind::PickList, s).1.jump_layout().unwrap().panel.h, ());
+                            t.put(kind, look, size.0, "panel as tall as the long list's", format!("{:.1} vs {:.1} px", panel.h, long), (panel.h - long).abs() < 1.0);
+                        }
                         if pi == 0 {
                             // Both edges are the layout's (advance boxes), not the first stray ink.
                             let heading = if l.bar.is_none() { l.head.x } else { f32::MAX };
@@ -283,7 +295,7 @@ fn every_panel_sheet_and_menu_keeps_the_shared_spacing_rules() {
 /// The same state with the panel closed (the page as it is behind).
 fn close_it(st: &mut AppState, kind: ModalKind) {
     match kind {
-        ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles => st.close_jump_list(),
+        ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles | ModalKind::PickLoading | ModalKind::PickList | ModalKind::PickFailed => st.close_jump_list(),
         ModalKind::PlayerPanel => {
             if let Some(p) = st.player.as_mut() {
                 p.drawer_open = false;

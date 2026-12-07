@@ -18,6 +18,33 @@ pub const TORRENT_QUIET_MS: u64 = 30_000;
 /// How often the add-on is asked for its numbers while a version loads.
 const TORRENT_POLL_MS: u64 = 1_000;
 
+/// What the pick over a title's page has so far.
+#[derive(Clone)]
+pub(crate) enum PickPhase {
+    /// The versions are being fetched.
+    Loading,
+    /// Nothing came: the sentence the panel says.
+    Failed(String),
+    /// The versions on offer.
+    List(Vec<crate::player::Server>),
+}
+
+/// The pick of a version before the player opens: the episode asked for, over whatever page is
+/// showing. Nothing of it reaches the add-on until a row is picked.
+#[derive(Clone)]
+pub(crate) struct PrePick {
+    pub manga: MangaItem,
+    pub episodes: Vec<ChapterItem>,
+    pub idx: usize,
+    pub phase: PickPhase,
+}
+
+/// The wait's words, and the sentence for an answer with no version in it.
+pub const PICK_WAITING: &str = "Finding versions...";
+pub const PICK_NONE: &str = "No version of this episode was found.";
+/// The Retry row's words.
+pub const PICK_RETRY: &str = "Retry";
+
 /// One version in the list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VersionRow {
@@ -110,13 +137,13 @@ impl AppState {
             .map(|(i, r)| JumpRow { idx: i, name: r.title, sub: r.detail, read: false, current: r.current, downloaded: false, heading: false })
             .collect();
         let count = format!("{n} version{}", if n == 1 { "" } else { "s" });
-        self.open_jump_with(JumpList { rows, title: "Versions", count, current, versions: true, subs: false });
+        self.open_jump_with(JumpList { rows, title: "Versions", count, current, versions: true, subs: false, waiting: None, note: false });
     }
 
     /// The list was put away (a tap outside, the X, Back). With no version ever chosen there is
     /// nothing to show: the player is left, as Back from the player leaves it.
     pub(crate) fn dismiss_jump_list(&mut self, db: &MangaDb) {
-        let nothing_chosen = self.versions_open() && self.player.as_ref().is_some_and(|p| p.current.is_none() && !p.started);
+        let nothing_chosen = self.pre_pick.is_none() && self.versions_open() && self.player.as_ref().is_some_and(|p| p.current.is_none() && !p.started);
         self.close_jump_list();
         if nothing_chosen {
             self.close_player(db);
@@ -334,5 +361,154 @@ impl AppState {
     /// Is an add-on token's stream address reusable? Never: it is good for this run only.
     pub(crate) fn is_addon_token(token: &str) -> bool {
         token.starts_with(TORRENTIO_TOKEN)
+    }
+}
+
+impl AppState {
+    /// An add-on episode started from a page (not from inside the player): the versions are
+    /// picked over that page first.
+    pub(crate) fn pick_on_page(&self, manga: &MangaItem, ep: &ChapterItem) -> bool {
+        self.torrentio_ready && is_torrentio_source(manga.source_id) && self.screen != Screen::Player && ep.downloaded_path.is_empty()
+    }
+
+    /// Starts the pick: the panel opens loading over the page and the versions are asked for.
+    pub(crate) fn open_pre_pick(&mut self, manga: MangaItem, episodes: Vec<ChapterItem>, idx: usize) {
+        let Some(ep) = episodes.get(idx) else { return };
+        let (source_id, episode_url) = (manga.source_id, ep.url.clone());
+        self.close_jump_list();
+        self.pre_pick = Some(PrePick { manga, episodes, idx, phase: PickPhase::Loading });
+        self.cmds.push(AppCmd::FetchVideos { source_id, episode_url });
+        self.show_pre_pick();
+    }
+
+    /// The panel as the pick stands: the wait, the versions, or the sentence and Retry.
+    fn show_pre_pick(&mut self) {
+        let Some(pp) = self.pre_pick.as_ref() else { return };
+        let mut list = JumpList { rows: Vec::new(), title: "Versions", count: String::new(), current: None, versions: true, subs: false, waiting: None, note: false };
+        let row = |idx: usize, name: String, sub: String, heading: bool| JumpRow { idx, name, sub, read: false, current: false, downloaded: false, heading };
+        match &pp.phase {
+            PickPhase::Loading => list.waiting = Some(PICK_WAITING),
+            PickPhase::Failed(said) => {
+                list.note = true;
+                list.rows = vec![row(0, said.clone(), String::new(), true), row(1, PICK_RETRY.into(), String::new(), false)];
+            }
+            PickPhase::List(servers) => {
+                let all: Vec<&crate::player::VideoOption> = servers.iter().flat_map(|s| s.videos.iter()).collect();
+                list.count = format!("{} version{}", all.len(), if all.len() == 1 { "" } else { "s" });
+                list.rows = all.iter().enumerate().map(|(i, v)| row(i, v.title.clone(), v.detail.clone(), false)).collect();
+            }
+        }
+        self.open_jump_with(list);
+        self.needs_redraw = true;
+    }
+
+    /// The panel's kind while a pick is over a page.
+    pub(crate) fn pick_kind(&self) -> Option<ModalKind> {
+        self.pre_pick.as_ref()?;
+        let l = self.jump_rows()?;
+        Some(if l.waiting.is_some() {
+            ModalKind::PickLoading
+        } else if l.note {
+            ModalKind::PickFailed
+        } else {
+            ModalKind::PickList
+        })
+    }
+
+    /// A key while the pick is over a page: the arrows and Page keys scroll its list. False when
+    /// no pick is open.
+    pub fn pick_key(&mut self, key: ReaderKey) -> bool {
+        self.pick_open() && self.jump_key(key)
+    }
+
+    /// The pick is open (over a page, nothing playing).
+    pub fn pick_open(&self) -> bool {
+        self.pre_pick.is_some() && self.jump_open
+    }
+
+    /// The answer to `FetchVideos` while the pick waits for it. True when it was taken.
+    pub(crate) fn on_pre_pick_answer(&mut self, json: &str, err: &str) -> bool {
+        let Some(pp) = self.pre_pick.as_mut().filter(|p| matches!(p.phase, PickPhase::Loading)) else { return false };
+        let servers = crate::player::parse_servers(json);
+        if err.is_empty() {
+            // The add-on names each answer by its episode: one for another episode is not ours.
+            let want = format!("{TORRENTIO_TOKEN}{}", pp.episodes[pp.idx].url);
+            if servers.iter().any(|s| Self::is_addon_token(&s.token) && s.token != want) {
+                return true;
+            }
+        }
+        let full = self.jump_layout().map(|l| l.panel.h);
+        let Some(pp) = self.pre_pick.as_mut() else { return false };
+        pp.phase = if !err.is_empty() {
+            PickPhase::Failed(err.to_string())
+        } else if servers.iter().all(|s| s.videos.is_empty()) {
+            PickPhase::Failed(PICK_NONE.to_string())
+        } else {
+            PickPhase::List(servers)
+        };
+        self.show_pre_pick();
+        // A list shorter than the box it opens in: the box eases down to it (at once in Classic
+        // and under Reduce motion).
+        if let (Some(full), Some(to)) = (full, self.jump_layout().map(|l| l.panel.h)) {
+            if to < full - 0.5 && self.settings.look != Look::Classic && !self.reduced_motion() {
+                self.pick_h = Some(full);
+                self.pick_to = to;
+            }
+        }
+        true
+    }
+
+    /// The pick's wait or failure: the panel takes the height of a long list.
+    pub(crate) fn pick_waits(&self) -> bool {
+        self.pre_pick.as_ref().is_some_and(|p| !matches!(p.phase, PickPhase::List(_)))
+    }
+
+    /// One step of the box easing down to a short list's height.
+    pub(crate) fn step_pick_height(&mut self, dt: f32) {
+        let Some(h) = self.pick_h else { return };
+        let next = self.pick_to + (h - self.pick_to) * (-14.0 * dt).exp();
+        if self.reduced_motion() || (next - self.pick_to).abs() < 0.5 {
+            self.pick_h = None;
+        } else {
+            self.pick_h = Some(next);
+        }
+        self.needs_redraw = true;
+    }
+
+    /// A row of the pick was tapped: a version opens the player on it, Retry asks again.
+    pub(crate) fn pre_pick_row(&mut self, idx: usize, pos: usize) {
+        let Some(pp) = self.pre_pick.as_mut() else { return };
+        match &pp.phase {
+            PickPhase::Loading => {}
+            PickPhase::Failed(_) => {
+                if pos == 1 {
+                    let (source_id, episode_url) = (pp.manga.source_id, pp.episodes[pp.idx].url.clone());
+                    pp.phase = PickPhase::Loading;
+                    self.cmds.push(AppCmd::FetchVideos { source_id, episode_url });
+                    self.show_pre_pick();
+                }
+            }
+            PickPhase::List(_) => {
+                let Some(pp) = self.pre_pick.take() else { return };
+                self.close_jump_list();
+                let PickPhase::List(servers) = pp.phase else { return };
+                self.open_player_with(pp.manga, pp.episodes, pp.idx, Some(servers));
+                self.pick_version(idx);
+            }
+        }
+    }
+
+    /// Where the pick's panel hangs from over a page: a small place at the top right of the
+    /// page's content, under the header.
+    pub(crate) fn pick_anchor(&self) -> Rect {
+        let d = self.density;
+        let s = gp::CONTROL_DP * d;
+        Rect::new(self.content_left() + self.content_width() - gp::SIDE_DP * d - s, self.header_bottom() - s, s, s)
+    }
+
+    /// The shape the hung pick hangs under: it ends where the header ends.
+    pub(crate) fn pick_capsule(&self) -> Rect {
+        let a = self.pick_anchor();
+        Rect::new(a.x, a.y + a.h, a.w, 0.0)
     }
 }

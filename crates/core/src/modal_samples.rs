@@ -113,7 +113,7 @@ pub fn versions_player(s: SampleSetup) -> (MangaDb, AppState) {
     db.sync_chapters(m.id, &chapters(28, true), 1).unwrap();
     let all = db.list_chapters(m.id).unwrap();
     let idx = all.iter().position(|c| c.name == "Episode 1").unwrap();
-    st.open_reader(m, all, idx);
+    st.open_player_now(m, all, idx);
     let quality = [("4K", 2160u32), ("1080p", 1080), ("1080p", 1080), ("720p", 720), ("720p", 720), ("480p", 480)];
     let videos: Vec<crate::player::VideoOption> = (0..12)
         .map(|i| {
@@ -145,6 +145,71 @@ pub fn versions_player(s: SampleSetup) -> (MangaDb, AppState) {
     p.position_ms = 724_000;
     p.duration_ms = 1_450_000;
     (db, st)
+}
+
+/// The title's page of an add-on film (Big Buck Bunny's shape: one play row), with its play row
+/// pressed: the version pick is open over the page, loading, with the versions, or failed.
+pub fn pick_page(s: SampleSetup, phase: ModalKind) -> (MangaDb, AppState) {
+    let (db, mut st) = base(s);
+    st.torrentio_ready = true;
+    let m = db
+        .upsert_manga(&MangaItem {
+            source_id: crate::addons::TORRENTIO_FILMS,
+            url: "tt1254207".into(),
+            title: "Big Buck Bunny".into(),
+            description: "A large and lovable rabbit deals with three tiny bullies, led by a flying squirrel, who are determined to ruin his day.".into(),
+            kind: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    db.sync_chapters(m.id, &[ChapterItem { url: "movie/tt1254207".into(), name: "Big Buck Bunny".into(), chapter_number: 1.0, ..Default::default() }], 1).unwrap();
+    st.open_manga_detail(m, &db);
+    st.detail_loading = false;
+    st.fit_frame();
+    let (m, chs) = (st.detail_manga.clone().unwrap(), st.detail_chapters.clone());
+    st.open_reader(m, chs, 0);
+    match phase {
+        ModalKind::PickList => {
+            let quality = ["4K", "1080p", "1080p", "720p", "720p", "480p"];
+            let videos: Vec<crate::player::VideoOption> = (0..12)
+                .map(|i| {
+                    let (q, sharers) = (quality[i % quality.len()], 150 - i as u32 * 11);
+                    crate::player::VideoOption {
+                        token: format!("tio|{:040x}|{i}", i + 1),
+                        title: format!("{q} · {}.{} GB · {sharers} sharers", 1 + (i % 3), i % 10),
+                        detail: format!("Big.Buck.Bunny.2008.{q}.BluRay.x265-GROUP{i}.mkv"),
+                        sharers,
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            let servers = vec![crate::player::Server { name: "Torrentio".into(), token: "tio|movie/tt1254207".into(), lazy: false, videos }];
+            st.on_pre_pick_servers_for_sample(servers);
+        }
+        ModalKind::PickFailed => {
+            st.on_videos_loaded("[]", "Nobody answered. Check the connection and try again.");
+        }
+        _ => {}
+    }
+    st.cmds.clear();
+    (db, st)
+}
+
+impl AppState {
+    fn on_pre_pick_servers_for_sample(&mut self, servers: Vec<crate::player::Server>) {
+        let json: Vec<String> = servers
+            .iter()
+            .map(|s| {
+                let vs: Vec<String> = s
+                    .videos
+                    .iter()
+                    .map(|v| format!(r#"{{"token":"{}","title":"{}","detail":"{}","sharers":{}}}"#, v.token, v.title, v.detail, v.sharers))
+                    .collect();
+                format!(r#"{{"name":"{}","token":"{}","lazy":false,"videos":[{}]}}"#, s.name, s.token, vs.join(","))
+            })
+            .collect();
+        self.on_videos_loaded(&format!("[{}]", json.join(",")), "");
+    }
 }
 
 /// A player whose video has a source's subtitle file and, inside the file, two subtitle tracks and
@@ -205,6 +270,7 @@ pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
             st.open_versions_list();
             (db, st)
         }
+        ModalKind::PickLoading | ModalKind::PickList | ModalKind::PickFailed => pick_page(s, kind),
         ModalKind::Subtitles => {
             let (db, mut st) = file_tracks_player(s);
             st.open_subtitles_list();
@@ -277,6 +343,7 @@ impl AppState {
 impl AppState {
     /// Puts away whatever the samples open (the page as it is behind a panel).
     pub fn close_modals_for_sample(&mut self) {
+        self.close_jump_list();
         self.history_dialog = None;
         self.addons.asking_delete = None;
         self.torrentio_notice = false;

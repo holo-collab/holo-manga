@@ -23,6 +23,8 @@ pub(crate) struct ListLine<'a> {
     pub downloaded: bool,
     /// A section heading: its words only, in the section label's size, no divider or tick.
     pub heading: bool,
+    /// A heading that is a sentence: it wraps (two lines at most) and stands centred in its row.
+    pub wrap: bool,
 }
 
 /// What the list draws, and where it is scrolled to.
@@ -34,6 +36,9 @@ pub(crate) struct ListSpec<'a> {
     pub scroll: f32,
     pub rows: usize,
     pub line: &'a dyn Fn(usize) -> ListLine<'a>,
+    /// How a sheet's round X is filled, and what is under it.
+    pub bar_fill: Fill,
+    pub bar_under: u32,
 }
 
 /// The rows (by place) that show wholly or partly.
@@ -52,7 +57,7 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     // The heading, and the count at the other end, both the corner gap from the panel's side.
     let count_x = f.panel.x + f.panel.w - gp::SIDE_DP * d - cw;
     if let Some(bar) = f.bar {
-        crate::sheet_bar::draw_sheet_bar(gl, r, batch, st, pal, &bar, spec.title, Fill::Solid, 0);
+        crate::sheet_bar::draw_sheet_bar(gl, r, batch, st, pal, &bar, spec.title, spec.bar_fill, spec.bar_under);
         r.text(gl, batch, spec.count, count_x, label_baseline(bar.close.y, bar.close.h, cem), cem, cw + 2.0, soft, pal.weight(Role::RowDesc));
     } else {
         let x = f.head.x;
@@ -69,6 +74,19 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         let row = Rect::new(f.list.x, f.list.y + i as f32 * spec.row_h - spec.scroll, f.list.w, spec.row_h);
         let item = (spec.line)(i);
         let g = gp::list_row_grid(row, item.current, item.downloaded, d);
+        if item.heading && item.wrap {
+            // A sentence: wrapped, its block centred in the row, on the rows' left edge.
+            let from = batch.len();
+            let lines = crate::draw_ui::wrap_lines(r, item.name, dem, g.text_w, 2, dw);
+            let pitch = dem * 1.3;
+            let top_y = row.y + (row.h - pitch * lines.len() as f32) * 0.5;
+            for (k, line) in lines.iter().enumerate() {
+                let ly = top_y + pitch * k as f32;
+                r.text(gl, batch, line, g.text_x, label_baseline(ly, pitch, dem), dem, g.text_w, ink, dw);
+            }
+            batch.clip_y(from, top, foot);
+            continue;
+        }
         if item.heading {
             // Section heading: no divider above or below it, words on the rows' own left edge.
             let (hem, hw) = (pal.px(Role::SectionLabel, d), pal.weight(Role::SectionLabel));
