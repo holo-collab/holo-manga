@@ -17,6 +17,7 @@ mod torrentio;
 mod translator;
 #[cfg(target_os = "linux")]
 mod menu_entry;
+mod big_host_focus;
 mod big_start;
 mod pad;
 mod host;
@@ -822,6 +823,10 @@ struct App {
     /// A source's settings, open over the app; and the setting being typed, if any.
     settings: Option<SettingsPanel>,
     editing_setting: Option<String>,
+    /// The lit target of the window's own dialog or settings panel in big-screen mode, and what
+    /// it was lit on (a new dialog, panel or choice list starts at its first target).
+    host_focus: big_host_focus::HostFocus,
+    host_seen: Option<(big_host_focus::Owner, Option<usize>)>,
 }
 
 /// Whether the page under a resting mouse may light up.
@@ -944,9 +949,8 @@ impl App {
             }
             input::BigKey::Press(b) => {
                 use manga_core::ui::PadEvent;
-                let now = now_ms();
-                self.dirty |= self.state.big_input(PadEvent::Down(b), now, &self.db);
-                self.dirty |= self.state.big_input(PadEvent::Up(b), now, &self.db);
+                self.pad_event(PadEvent::Down(b));
+                self.pad_event(PadEvent::Up(b));
                 self.pad_hides_pointer = true;
                 self.log_pad();
                 return;
@@ -1010,7 +1014,7 @@ impl App {
             Key::Named(NamedKey::F11) => self.toggle_fullscreen(),
             _ if self.settings.is_some() => {
                 // The source settings panel scrolls with the keys too.
-                let (w, h, d) = (self.state.window_w(), self.state.height, self.state.density);
+                let (w, h, d) = (self.state.window_w(), settings_panel::room_h(&self.state), self.state.density);
                 if let (Some(dy), Some(p)) = (input::reader_key_for(key).and_then(|k| input::scroll_for(k, h, d)), self.settings.as_mut()) {
                     p.scroll_by(-dy, w, h, d);
                     self.dirty = true;
@@ -1547,7 +1551,7 @@ impl App {
 
     /// A click meant for the settings panel; true if it took it.
     fn settings_click(&mut self, x: f32, y: f32) -> bool {
-        let (w, h, d) = (self.state.window_w(), self.state.height, self.state.density);
+        let (w, h, d) = (self.state.window_w(), settings_panel::room_h(&self.state), self.state.density);
         let Some(p) = self.settings.as_mut() else { return false };
         self.dirty = true;
         match p.hit(x, y, w, h, d) {
@@ -1798,6 +1802,7 @@ impl App {
     }
 
     fn draw_frame(&mut self) {
+        self.sync_host();
         let Some(g) = self.gfx.as_mut() else { return };
         let (w, h) = g.size();
         let hdr = self.hdr_video && g.hdr_format.is_some();
@@ -1837,12 +1842,7 @@ impl App {
                     for _ in 0..3 {
                         g.gl.begin_frame();
                         draw_ui::draw_app(&g.gl, &mut g.renderer, &mut g.pages, &mut self.batch, &mut self.state);
-                        if let Some(p) = self.settings.as_ref() {
-                            p.draw(&g.gl, &mut g.renderer, &mut self.batch, &self.state);
-                        }
-                        if let Some(p) = self.prompt.as_ref() {
-                            p.draw(&g.gl, &mut g.renderer, &mut self.batch, &self.state);
-                        }
+                        big_host_focus::draw_over(&g.gl, &mut g.renderer, &mut self.batch, &self.state, self.settings.as_ref(), self.prompt.as_ref(), self.host_focus);
                         let _ = g.gl.capture((1, 1));
                     }
                     save_shot(&g.gl, (w, h), &file);
@@ -1855,12 +1855,7 @@ impl App {
         };
         g.gl.begin_frame();
         draw_ui::draw_app(&g.gl, &mut g.renderer, &mut g.pages, &mut self.batch, &mut self.state);
-        if let Some(p) = self.settings.as_ref() {
-            p.draw(&g.gl, &mut g.renderer, &mut self.batch, &self.state);
-        }
-        if let Some(p) = self.prompt.as_ref() {
-            p.draw(&g.gl, &mut g.renderer, &mut self.batch, &self.state);
-        }
+        big_host_focus::draw_over(&g.gl, &mut g.renderer, &mut self.batch, &self.state, self.settings.as_ref(), self.prompt.as_ref(), self.host_focus);
         let view = frame.texture.create_view(&Default::default());
         match g.hdr.as_mut().filter(|_| hdr) {
             Some(out) => {
@@ -2088,9 +2083,10 @@ impl App {
     /// Keys while a text box is open; false when the box doesn't want them.
     fn prompt_key(&mut self, key: &Key, text: Option<&str>) -> bool {
         let ctrl = self.ctrl();
-        let keyboard_open = self.state.big.keyboard.is_some();
+        // With the big-screen keyboard open, or its own dialog up, the arrows, Enter and Escape
+        // drive the big-screen screen (the twin), not the text.
+        let keyboard_open = self.state.big.keyboard.is_some() || big_host_focus::owner(&self.state, self.prompt.as_ref(), self.settings.as_ref()) == Some(big_host_focus::Owner::Dialog);
         let Some(p) = self.prompt.as_mut().filter(|p| p.focused) else { return false };
-        // With the big-screen keyboard open, the arrows, Enter and Escape drive it (the twin).
         if field_leaves_to_keyboard(keyboard_open, key) {
             return false;
         }
@@ -2144,6 +2140,82 @@ impl App {
         true
     }
 
+    /// One controller or twin event. The core queues the buttons for the window while one of its
+    /// own dialogs or its settings panel is open; they are acted on right after.
+    fn pad_event(&mut self, ev: manga_core::ui::PadEvent) {
+        self.sync_host();
+        self.dirty |= self.state.big_input(ev, now_ms(), &self.db);
+        self.run_host_presses();
+    }
+
+    /// Tells the core whether the window's own dialog or panel has the buttons, and starts the
+    /// highlight at the first target when that screen is new.
+    fn sync_host(&mut self) {
+        if let Some(p) = self.settings.as_mut() {
+            p.place(&self.state);
+        }
+        let owner = big_host_focus::owner(&self.state, self.prompt.as_ref(), self.settings.as_ref());
+        self.state.big.host_owns = owner.is_some();
+        if owner.is_none() {
+            self.state.big.host_presses.clear();
+        }
+        let seen = owner.map(|o| (o, self.settings.as_ref().and_then(|p| p.choosing)));
+        if seen != self.host_seen {
+            self.host_seen = seen;
+            self.host_focus = Default::default();
+        }
+    }
+
+    fn run_host_presses(&mut self) {
+        for b in std::mem::take(&mut self.state.big.host_presses) {
+            self.host_press(b);
+        }
+    }
+
+    fn host_press(&mut self, b: manga_core::ui::PadButton) {
+        use big_host_focus::HostAct;
+        let Some(owner) = big_host_focus::owner(&self.state, self.prompt.as_ref(), self.settings.as_ref()) else { return };
+        let targets = big_host_focus::targets(owner, &self.state, self.prompt.as_ref(), self.settings.as_ref());
+        let act = big_host_focus::decide(owner, &mut self.host_focus, b, &targets);
+        let (w, h, d) = (self.state.window_w(), settings_panel::room_h(&self.state), self.state.density);
+        self.dirty = true;
+        match act {
+            HostAct::Nothing => {}
+            HostAct::Moved => {
+                if let Some(p) = self.settings.as_mut() {
+                    p.reveal(self.host_focus.index, w, h, d);
+                }
+            }
+            HostAct::OpenKeyboard => self.open_dialog_keyboard(),
+            HostAct::Confirm => self.prompt_confirm(),
+            HostAct::Cancel => self.prompt_cancel(),
+            HostAct::Back => {
+                if self.settings.as_mut().is_some_and(|p| p.back()) {
+                    self.settings = None;
+                }
+            }
+            HostAct::Row(i) => {
+                if let Some(p) = self.settings.as_mut() {
+                    p.reveal(i, w, h, d);
+                }
+                let t = big_host_focus::targets(owner, &self.state, self.prompt.as_ref(), self.settings.as_ref());
+                if let Some(r) = t.get(i) {
+                    self.settings_click(r.x + r.w / 2.0, r.y + r.h / 2.0);
+                }
+            }
+        }
+    }
+
+    /// Opens the on-screen keyboard for the open dialog, with its question and dots for a
+    /// password.
+    fn open_dialog_keyboard(&mut self) {
+        self.state.big_open_keyboard(manga_core::ui::KeyboardFor::Dialog);
+        if let (Some(k), Some(p)) = (self.state.big.keyboard.as_mut(), self.prompt.as_ref()) {
+            k.secret = p.secret;
+            k.title = p.title.clone();
+        }
+    }
+
     /// An edit from the big-screen on-screen keyboard goes to the open text field, as if typed.
     /// Submit is Enter: the search runs or the dialog answers.
     fn keyboard_edit(&mut self, e: manga_core::ui::KeyboardEdit) {
@@ -2152,6 +2224,11 @@ impl App {
         }
         if e == manga_core::ui::KeyboardEdit::Submit {
             self.prompt_confirm();
+            // A password asked in steps (or tried again) is still open: its keyboard comes back
+            // with the next question.
+            if self.prompt.as_ref().is_some_and(|p| p.inline.is_none()) && self.state.big_on() {
+                self.open_dialog_keyboard();
+            }
         } else if let Some(p) = self.prompt.as_mut() {
             apply_keyboard_edit(p, e);
             self.prompt_changed();
@@ -2349,7 +2426,7 @@ impl ApplicationHandler<Msg> for App {
                     MouseScrollDelta::PixelDelta(p) => (p.x as f32, p.y as f32),
                 };
                 if let Some(p) = self.settings.as_mut() {
-                    p.scroll_by(-dy, self.state.window_w(), self.state.height, self.state.density);
+                    p.scroll_by(-dy, self.state.window_w(), settings_panel::room_h(&self.state), self.state.density);
                     self.dirty = true;
                     return;
                 }
@@ -2442,7 +2519,7 @@ impl ApplicationHandler<Msg> for App {
     fn user_event(&mut self, _el: &ActiveEventLoop, msg: Msg) {
         if let Msg::Pad(ev) = msg {
             if self.focused {
-                self.dirty |= self.state.big_input(ev, now_ms(), &self.db);
+                self.pad_event(ev);
                 self.pad_hides_pointer |= matches!(ev, manga_core::ui::PadEvent::Down(_));
                 self.log_pad();
             }
@@ -2462,7 +2539,9 @@ impl ApplicationHandler<Msg> for App {
         if self.gfx.is_some() {
             self.run_script(now);
         }
+        self.sync_host();
         self.dirty |= self.state.big_input_tick(now, &self.db);
+        self.run_host_presses();
         self.log_pad();
         // The top bar's battery and Wi-Fi are read when the clock's minute turns.
         let minute = now / 60_000;
@@ -2799,6 +2878,8 @@ fn main() {
         rtx_getting: false,
         settings: None,
         editing_setting: None,
+        host_focus: Default::default(),
+        host_seen: None,
     };
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("Holo Manga stopped: {e}");

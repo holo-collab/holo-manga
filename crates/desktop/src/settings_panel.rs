@@ -56,13 +56,27 @@ pub struct SettingsPanel {
     pub choosing: Option<usize>,
     pub scroll: f32,
     pub error: String,
+    /// Where the room the panel is centred in starts (0 for the whole window; in big-screen mode
+    /// the top bar's lower line).
+    pub top: f32,
 }
 
 fn strings(v: &Value) -> Vec<String> {
     v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
 }
 
+/// The height the panel is centred in: the window, or in big-screen mode the part above the
+/// hints strip (the strip is never covered).
+pub fn room_h(st: &AppState) -> f32 {
+    if st.big_on() { manga_core::ui::big_parts::hints_geom(st.window_w(), st.height).strip.y } else { st.height }
+}
+
 impl SettingsPanel {
+    /// Puts the panel in the room it has now (see `top`).
+    pub fn place(&mut self, st: &AppState) {
+        self.top = if st.big_on() { let b = manga_core::ui::big_parts::top_bar_geom(st.window_w(), st.height).bar; b.y + b.h } else { 0.0 };
+    }
+
     pub fn new(source: i64, title: String, json: &str, error: String) -> SettingsPanel {
         let rows = serde_json::from_str::<Value>(json)
             .ok()
@@ -80,7 +94,7 @@ impl SettingsPanel {
                 values: strings(&o["values"]),
             })
             .collect();
-        SettingsPanel { source, title, rows, choosing: None, scroll: 0.0, error }
+        SettingsPanel { source, title, rows, choosing: None, scroll: 0.0, error, top: 0.0 }
     }
 
     /// Takes fresh entries after a change, keeping the place and an open choice list.
@@ -169,16 +183,98 @@ impl SettingsPanel {
     pub fn frame(&self, w: f32, h: f32, d: f32) -> Rect {
         let content: f32 = (0..self.shown().len().max(1)).map(|i| self.line_h(i, d)).sum();
         let pw = (640.0 * d).min(w - 32.0 * d);
-        let ph = (TOP_H * d + content + 16.0 * d).min(h - 64.0 * d);
-        Rect::new((w - pw) / 2.0, (h - ph) / 2.0, pw, ph)
+        let room = (h - self.top).max(1.0);
+        let cap = room - 64.0 * d;
+        let ph = if TOP_H * d + content + 16.0 * d <= cap {
+            TOP_H * d + content + 16.0 * d
+        } else {
+            // Too long for the room: the list shows whole lines only, so the box is cut to the
+            // lines that fit from the top (nothing half shown, no empty strip under them).
+            let (mut fitted, avail) = (0.0, cap - TOP_H * d - 8.0 * d);
+            for i in 0..self.shown().len() {
+                let lh = self.line_h(i, d);
+                if fitted + lh > avail {
+                    break;
+                }
+                fitted += lh;
+            }
+            TOP_H * d + fitted + 8.0 * d
+        };
+        Rect::new((w - pw) / 2.0, self.top + (room - ph) / 2.0, pw, ph)
     }
 
     /// Scrolls the list by `dy` pixels, within its length.
     pub fn scroll_by(&mut self, dy: f32, w: f32, h: f32, d: f32) {
         let f = self.frame(w, h, d);
         let content: f32 = (0..self.shown().len()).map(|i| self.line_h(i, d)).sum();
-        let room = f.h - TOP_H * d - 16.0 * d;
+        let room = f.h - TOP_H * d - 8.0 * d;
         self.scroll = (self.scroll + dy).clamp(0.0, (content - room).max(0.0));
+    }
+
+    /// Which of the shown lines the controller can light: the ones a click does something to
+    /// (headings, plain information and locked entries are skipped). While a choice list is
+    /// open, every choice.
+    pub fn target_lines(&self) -> Vec<usize> {
+        (0..self.shown().len())
+            .filter(|&i| self.choosing.is_some() || self.rows.get(i).is_some_and(|r| r.enabled && !r.key.is_empty() && matches!(r.kind.as_str(), "switch" | "list" | "multi" | "text")))
+            .collect()
+    }
+
+    /// Where line `i` is on screen (its whole width, its own height), scrolled as now.
+    fn line_rect(&self, i: usize, w: f32, h: f32, d: f32) -> Rect {
+        let f = self.frame(w, h, d);
+        let before: f32 = (0..i).map(|k| self.line_h(k, d)).sum();
+        Rect::new(f.x, f.y + TOP_H * d - self.scroll + before, f.w, self.line_h(i, d))
+    }
+
+    /// The controller's targets: one rectangle per `target_lines` entry.
+    pub fn targets(&self, w: f32, h: f32, d: f32) -> Vec<Rect> {
+        self.target_lines().into_iter().map(|i| self.line_rect(i, w, h, d)).collect()
+    }
+
+    /// Scrolls so the line at `target` (an index into `target_lines`) shows whole.
+    pub fn reveal(&mut self, target: usize, w: f32, h: f32, d: f32) {
+        let Some(&line) = self.target_lines().get(target) else { return };
+        let f = self.frame(w, h, d);
+        let visible = f.h - TOP_H * d - 8.0 * d;
+        let start = |i: usize| -> f32 { (0..i).map(|k| self.line_h(k, d)).sum() };
+        let (a, b) = (start(line), start(line) + self.line_h(line, d));
+        if a >= self.scroll - 0.5 && b <= self.scroll + visible + 0.5 {
+            return;
+        }
+        // Scrolls by whole lines, so the list always starts on a line and no half line shows. Of
+        // the starts that keep the row inside, the one that leaves the least empty room under the
+        // last whole line wins (headings are shorter than rows); then the smallest move.
+        let n = self.shown().len();
+        let gap = |s: usize| -> f32 {
+            let mut end = s;
+            while end < n && start(end + 1) - start(s) <= visible + 0.5 {
+                end += 1;
+            }
+            visible - (start(end) - start(s))
+        };
+        let first = (0..=line)
+            .filter(|&s| b - start(s) <= visible + 0.5)
+            .min_by(|&x, &y| gap(x).total_cmp(&gap(y)).then((start(x) - self.scroll).abs().total_cmp(&(start(y) - self.scroll).abs())))
+            .unwrap_or(line);
+        let content: f32 = (0..self.shown().len()).map(|i| self.line_h(i, d)).sum();
+        self.scroll = start(first).clamp(0.0, (content - visible).max(0.0));
+    }
+
+    /// The empty room left under the last whole line shown now (0 when the lines fill the list).
+    #[cfg(test)]
+    pub fn empty_foot(&self, w: f32, h: f32, d: f32) -> f32 {
+        let f = self.frame(w, h, d);
+        let visible = f.h - TOP_H * d - 8.0 * d;
+        let (mut y, mut used) = (0.0, 0.0);
+        for i in 0..self.shown().len() {
+            let lh = self.line_h(i, d);
+            if y >= self.scroll - 0.5 && y + lh <= self.scroll + visible + 0.5 {
+                used += lh;
+            }
+            y += lh;
+        }
+        visible - used
     }
 
     pub fn hit(&self, x: f32, y: f32, w: f32, h: f32, d: f32) -> Hit {
@@ -204,7 +300,7 @@ impl SettingsPanel {
         let d = st.density;
         batch.clear();
         batch.rect(Rect::new(0.0, 0.0, st.window_w(), st.height), Rgba::hex(0x000000).with_alpha(0.6), 0.0);
-        let f = self.frame(st.window_w(), st.height, d);
+        let f = self.frame(st.window_w(), room_h(st), d);
         batch.rect(f, Rgba::hex(0x141414), 0.0);
         batch.outline(f, Rgba::hex(0x262626), 0.0, 1.0 * d);
         let pad = 20.0 * d;

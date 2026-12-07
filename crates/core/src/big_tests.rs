@@ -446,3 +446,27 @@ mod appearance_row {
         assert_eq!(st.appearance_head_h(), 275.0);
     }
 }
+
+#[test]
+fn while_the_host_owns_the_buttons_presses_are_queued_not_routed() {
+    let (db, mut st) = on();
+    st.screen = Screen::Main(MainTab::Library);
+    st.big.host_owns = true;
+    let before = st.big.focus;
+    assert!(st.big_press(PadButton::Pad(Dir::Down), 0, &db));
+    assert!(st.big_press(PadButton::A, 1, &db));
+    assert_eq!(st.big.host_presses, vec![PadButton::Pad(Dir::Down), PadButton::A]);
+    assert_eq!(st.big.focus, before, "the page behind did not move");
+    st.big.host_owns = false;
+    st.big.host_presses.clear();
+    st.big_press(PadButton::Pad(Dir::Down), 2, &db);
+    assert!(st.big.host_presses.is_empty(), "back to the page when the host lets go");
+}
+
+#[test]
+fn the_host_never_owns_the_buttons_with_the_mode_off() {
+    let (db, mut st) = fresh();
+    st.big.host_owns = true;
+    assert!(!st.big_press(PadButton::A, 0, &db));
+    assert!(st.big.host_presses.is_empty());
+}

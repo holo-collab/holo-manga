@@ -34,6 +34,10 @@ fn draw_layer(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
 
 /// The highlight's frame, when something is highlighted.
 fn draw_focus(batch: &mut Batch, st: &mut AppState) {
+    // The window's own dialog or panel is open and lights its own target.
+    if st.big.host_owns {
+        return;
+    }
     let _ = st.big_focus_target();
     if let Some(rect) = st.big_focus_rect() {
         if st.big_frame_inside() {
@@ -79,4 +83,15 @@ pub(crate) fn draw_over(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     if page == BigPage::Kept {
         parts::hints(gl, r, batch, st);
     }
+}
+
+/// The highlight's frame the window draws round a target of its own dialogs and panels: drawn
+/// inside `rect`, so it sits fully on the target and never reaches a neighbour.
+pub fn focus_frame(batch: &mut Batch, st: &AppState, rect: Rect) {
+    parts::focus_frame_inside(batch, st, rect);
+}
+
+/// The hints strip with the given buttons, for the window's own dialogs and panels.
+pub fn hints_for(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, list: &[(manga_core::ui::PadButton, &'static str)]) {
+    parts::hints_list(gl, r, batch, st, list);
 }

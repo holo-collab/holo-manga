@@ -162,6 +162,10 @@ pub struct BigState {
     pub options: Option<big_menu::BigOptions>,
     pub kept: big_kept::KeptState,
     pub media: big_media::MediaState,
+    /// The host has a dialog or panel of its own open and drives it: buttons are queued in
+    /// `host_presses` for it instead of going to the page or layer.
+    pub host_owns: bool,
+    pub host_presses: Vec<PadButton>,
     /// The highlight engine's own memory (touch in progress, hook motion).
     pub nav: super::big_focus::NavState,
     #[cfg(any(test, feature = "samples"))]

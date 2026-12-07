@@ -5,7 +5,7 @@ pub mod draw_ui;
 pub mod palette;
 pub mod text_dialog;
 mod page_slide;
-pub(crate) mod big_draw;
+pub mod big_draw;
 pub(crate) mod big_parts_draw;
 mod big_grid_draw;
 mod big_updates_draw;
