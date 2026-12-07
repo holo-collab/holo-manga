@@ -9437,6 +9437,9 @@ pub fn deduplicate_chapters(chapters: &[ChapterItem]) -> Vec<ChapterItem> {
 #[cfg(test)]
 #[path = "ui_fix_tests.rs"]
 mod fix_tests;
+#[cfg(test)]
+#[path = "basic_actions_tests.rs"]
+mod basic_actions_tests;
 
 #[cfg(test)]
 #[path = "anime_tests.rs"]
