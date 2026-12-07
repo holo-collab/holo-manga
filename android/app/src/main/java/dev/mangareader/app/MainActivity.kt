@@ -386,12 +386,16 @@ class MainActivity : Activity() {
         reportAddonDisk()
         onReloadExtensions()
         handleBackupIntent(intent)
+        // A sign-in return can start the app afresh: it waits for the engine, then goes in.
+        intent?.dataString?.let { TrackerReturn.receive(it) }
+        TrackerReturn.engineReady { nativeTrackerReturn(it) }
         intent?.getStringExtra("holo_debug")?.let { DebugHooks.run(it, this) }
     }
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         if (intent != null) handleBackupIntent(intent)
+        intent?.dataString?.let { TrackerReturn.receive(it) }
         intent?.getStringExtra("holo_debug")?.let { DebugHooks.run(it, this) }
     }
 
@@ -831,6 +835,25 @@ class MainActivity : Activity() {
     fun onSetSecureDns(mode: Int, provider: Int) = SecureDns.set(SecureDnsMode.of(mode), SecureDnsProvider.of(provider))
 
     fun onStopLibraryFetch() = extHost.stopUpdates()
+
+    /** A sign-in page or an entry on a list site, in the real browser (never the in-app one, never logged). */
+    fun onOpenInBrowser(url: String) {
+        main.post {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+            } catch (_: Throwable) {
+                nativeToast("Could not open the browser")
+            }
+        }
+    }
+
+    fun onScheduleTrackingJob(on: Boolean) {
+        ioPool.execute { TrackingJob.schedule(applicationContext, on) }
+    }
+
+    fun onTrackingIdle(retry: Boolean) = TrackingJob.idle(retry)
+
+    private external fun nativeTrackerReturn(url: String)
 
     fun onScheduleAutoBackup(hours: Int, folder: String, keep: Int) {
         AutoBackup.schedule(applicationContext, hours, folder, keep)

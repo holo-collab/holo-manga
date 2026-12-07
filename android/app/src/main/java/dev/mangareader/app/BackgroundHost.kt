@@ -27,6 +27,14 @@ class BackgroundHost(private val ctx: Context) {
         }.start()
     }
 
+    /** A tracking job with the app closed: the engine without its window, then the tracking worker. */
+    fun startForTracking() {
+        Thread {
+            nativeStartBackground(this, ctx.filesDir.absolutePath)
+            TrackingJob.nativeTrackingNow()
+        }.start()
+    }
+
     // One lane per site, as in the app, so each site's own speed limit holds.
     private fun lane(sourceId: Long) = lanes.computeIfAbsent(sourceId) {
         ThreadPoolExecutor(
@@ -68,6 +76,10 @@ class BackgroundHost(private val ctx: Context) {
     fun onSetSecureDns(mode: Int, provider: Int) = SecureDns.set(SecureDnsMode.of(mode), SecureDnsProvider.of(provider))
 
     fun onStopLibraryFetch() = ext.stopUpdates()
+
+    fun onScheduleTrackingJob(on: Boolean) = TrackingJob.schedule(ctx, on)
+
+    fun onTrackingIdle(retry: Boolean) = TrackingJob.idle(retry)
 
     fun onScheduleAutoUpdate(hours: Int, wifiOnly: Boolean, charging: Boolean) =
         AutoUpdate.schedule(ctx, hours, wifiOnly, charging)

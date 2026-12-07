@@ -125,6 +125,7 @@ impl AppCmd {
                 | AppCmd::ScheduleAutoUpdate { .. }
                 | AppCmd::SetSecureDns { .. }
                 | AppCmd::StopLibraryFetch
+                | AppCmd::ScheduleTrackingJob { .. }
         )
     }
 }

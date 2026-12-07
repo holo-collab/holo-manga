@@ -451,3 +451,12 @@ fn a_link_to_a_tracker_this_app_does_not_know_is_kept_and_never_used() {
     assert!(wishes(&db).is_empty());
     assert_eq!(db.list_tracks(m.id).unwrap().len(), 1, "it stays as data");
 }
+
+#[test]
+fn a_run_with_no_window_may_schedule_the_job_but_never_opens_a_browser() {
+    assert!(AppCmd::ScheduleTrackingJob { on: true }.needed_in_background());
+    assert!(AppCmd::ScheduleTrackingJob { on: false }.needed_in_background());
+    assert!(!AppCmd::OpenInBrowser { url: Secret("https://x".into()) }.needed_in_background());
+    // The worker is the engine's own business, not a window's.
+    assert!(!AppCmd::Tracking(Job::Poke).needed_in_background());
+}

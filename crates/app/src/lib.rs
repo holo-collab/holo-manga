@@ -5,6 +5,7 @@
 use manga_ui::draw_ui;
 mod sub_draw;
 mod torrentio;
+mod tracking;
 mod translate;
 mod upscale;
 
@@ -32,6 +33,12 @@ use manga_platform::render::{Renderer, RendererConfig};
 use holo_video_gl::video_pass::VideoPass;
 
 enum Msg {
+    /// A report from the list-site worker.
+    Tracking(holo_track::Event),
+    /// A sign-in return address (`holomanga://...`) from the browser.
+    TrackerReturn(String),
+    /// A tracking job came due: send what waits.
+    TrackingNow,
     VideosLoaded { json: String, error: String },
     VideoResolved { token: String, json: String, error: String },
     /// The add-on's `GET /stats` answer, whole, as text.
@@ -532,6 +539,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     let opened = MangaDb::open(&data_dir.join("manga.db"))
                         .unwrap_or_else(|_| MangaDb::open_in_memory().expect("in-memory db"));
                     state.load_from_db(&opened);
+                    // Who is signed in is read from the account files; no thread, no network.
+                    state.on_tracking_start(&data_dir, holo_track::clients::usable(holo_track::Platform::Phone), &opened);
+                    tracking::init(&data_dir);
                     // A run with no window has no one to report the add-on: it reads the disk itself.
                     if background {
                         state.on_headless_start(&data_dir);
@@ -559,6 +569,29 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         state.debug_sample_errors(d);
                         dirty = true;
                     }
+                }
+                Msg::Tracking(ev) => {
+                    let idle = matches!(ev, holo_track::Event::Idle);
+                    if let Some(d) = db.as_ref() {
+                        state.on_tracking_event(ev, d);
+                    }
+                    if idle && let Some(act) = activity.as_ref() {
+                        tracking::report_idle(act, state.tracking.waiting > 0);
+                    }
+                    dirty = true;
+                }
+                Msg::TrackerReturn(url) => {
+                    state.on_tracking_return(url);
+                    dirty = true;
+                }
+                Msg::TrackingNow => {
+                    if state.tracking_on() {
+                        state.cmds.push(AppCmd::Tracking(holo_track::Job::Poke));
+                    } else if let Some(act) = activity.as_ref() {
+                        // Nobody is signed in any more: nothing to send, the job can end.
+                        tracking::report_idle(act, false);
+                    }
+                    dirty = true;
                 }
                 Msg::AutoUpdateNow => {
                     if let Some(d) = db.as_ref() {
@@ -1392,6 +1425,9 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
     if translate::handle(cmd, state) {
         return true;
     }
+    if tracking::handle(cmd) {
+        return true;
+    }
     match cmd {
         AppCmd::FetchSourceFeed { source_id, query, .. } if *source_id == LOCAL_SOURCE_ID => {
             let root = PathBuf::from(&state.settings.local_dir);
@@ -1942,6 +1978,15 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::PickAutoBackupFolder => {
                 env.call_method(obj, jni_str!("onPickAutoBackupFolder"), jni_sig!("()V"), &[])?;
             }
+            // The tracking worker takes its own commands (`tracking::handle`).
+            AppCmd::Tracking(_) => {}
+            AppCmd::OpenInBrowser { url } => {
+                let ju = env.new_string(&url.0)?;
+                env.call_method(obj, jni_str!("onOpenInBrowser"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&ju)])?;
+            }
+            AppCmd::ScheduleTrackingJob { on } => {
+                env.call_method(obj, jni_str!("onScheduleTrackingJob"), jni_sig!("(Z)V"), &[JValue::Bool(on)])?;
+            }
             AppCmd::AutoUpdateFinished { retry } => {
                 env.call_method(obj, jni_str!("onAutoUpdateFinished"), jni_sig!("(Z)V"), &[JValue::Bool(retry)])?;
             }
@@ -2179,6 +2224,22 @@ pub extern "system" fn Java_dev_mangareader_app_BackgroundHost_nativeChaptersLoa
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_AutoUpdate_nativeAutoUpdateNow(_env: EnvUnowned<'_>, _this: JObject<'_>) {
     send(Msg::AutoUpdateNow);
+}
+
+/// A list site sent the browser back to `holomanga://...`: the address goes to the engine (which
+/// takes it only while a sign-in is going on).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeTrackerReturn(mut env: EnvUnowned<'_>, _this: JObject<'_>, url: JString<'_>) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::TrackerReturn(jstr(env, &url)));
+        Ok(())
+    });
+}
+
+/// Android's tracking job came due (the engine must be running).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_TrackingJob_nativeTrackingNow(_env: EnvUnowned<'_>, _cls: JClass<'_>) {
+    send(Msg::TrackingNow);
 }
 
 /// Test aid, only reached by an adb command: sample causes on the update errors page.

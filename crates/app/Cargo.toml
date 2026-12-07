@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 [target.'cfg(target_os = "android")'.dependencies]
 manga-core = { path = "../core" }
 holo-translate = { path = "../translate" }
+holo-track = { path = "../track" }
 manga-draw = { path = "../draw" }
 manga-platform = { path = "../platform" }
 manga-ui = { path = "../ui" }
