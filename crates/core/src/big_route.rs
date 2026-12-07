@@ -47,6 +47,7 @@ impl AppState {
         if !self.big_on() {
             return false;
         }
+        self.big_settle_scroll();
         // The host's own dialog or panel is open: it takes every button.
         if self.big.host_owns {
             self.big.host_presses.push(b);

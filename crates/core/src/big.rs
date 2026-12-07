@@ -155,6 +155,8 @@ pub struct BigState {
     pub focus_page: u64,
     pub scroll: f32,
     pub scroll_to: f32,
+    /// Names the page the scroll belongs to; a different page starts at its top.
+    pub(crate) scroll_key: u64,
     pub menu: Option<MenuEntry>,
     /// Where the side menu sent the person: the back stack's depth then, and the entry.
     pub menu_origin: Option<(usize, MenuEntry)>,
@@ -337,6 +339,46 @@ impl AppState {
             return true;
         }
         false
+    }
+
+    /// Names the page and list the scroll belongs to (no allocation: it runs every frame).
+    fn big_scroll_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        std::mem::discriminant(&self.screen).hash(&mut h);
+        if let Screen::Main(t) = &self.screen {
+            std::mem::discriminant(t).hash(&mut h);
+            std::mem::discriminant(&self.settings.media_kind).hash(&mut h);
+        }
+        self.back_stack.len().hash(&mut h);
+        if matches!(self.screen, Screen::SourceBrowse) {
+            std::mem::discriminant(&self.browse_feed).hash(&mut h);
+            self.active_source.as_ref().map(|s| s.id).hash(&mut h);
+        }
+        h.finish().max(1)
+    }
+
+    /// Every big page shares one scroll number, so a page that is entered (or whose list is
+    /// replaced) starts at its top and a page whose list got shorter is put back in range.
+    /// Called before anything reads the scroll.
+    pub(crate) fn big_settle_scroll(&mut self) {
+        if !self.big.on {
+            return;
+        }
+        let key = self.big_scroll_key();
+        if self.big.scroll_key != key {
+            if self.big.scroll_key != 0 {
+                self.big.scroll = 0.0;
+                self.big.scroll_to = 0.0;
+            }
+            self.big.scroll_key = key;
+        }
+        if matches!(self.big_page(), Some(BigPage::Reader | BigPage::Player)) {
+            return;
+        }
+        let max = self.big_room().max.max(0.0);
+        self.big.scroll = self.big.scroll.clamp(0.0, max);
+        self.big.scroll_to = self.big.scroll_to.clamp(0.0, max);
     }
 
     /// Walks Manga, Anime, Updates, Browse; no wrap. False at either end.

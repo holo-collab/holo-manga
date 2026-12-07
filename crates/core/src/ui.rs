@@ -9692,6 +9692,9 @@ mod big_updates_tests;
 #[cfg(test)]
 #[path = "big_title_tests.rs"]
 mod big_title_tests;
+#[cfg(test)]
+#[path = "big_review_tests.rs"]
+mod big_review_tests;
 #[path = "ui_modal.rs"]
 mod ui_modal;
 pub use ui_modal::ModalKind;

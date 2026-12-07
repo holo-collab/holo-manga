@@ -32,7 +32,7 @@ impl AppState {
     }
 
     /// The scroll room, or the test's own.
-    fn big_room(&self) -> ScrollRoom {
+    pub(crate) fn big_room(&self) -> ScrollRoom {
         #[cfg(any(test, feature = "samples"))]
         if let Some(r) = self.big.nav.test_room {
             return r;
@@ -58,6 +58,7 @@ impl AppState {
     /// The highlighted target now: the first on a new page, else the same one by id, else the
     /// one nearest where the highlight was. None only when the page has no targets.
     pub fn big_focus_target(&mut self) -> Option<Target> {
+        self.big_settle_scroll();
         let targets = self.big_targets();
         let key = self.big_focus_key();
         if targets.is_empty() {
@@ -65,11 +66,13 @@ impl AppState {
             self.big.focus_page = key;
             return None;
         }
+        let mut fell = false;
         let pick = if self.big.focus_page != key || self.big.focus.is_none() {
             targets[0]
         } else if let Some(t) = targets.iter().find(|t| Some(t.id) == self.big.focus) {
             *t
         } else {
+            fell = true;
             let (fx, fy) = (self.big.focus_rect.x + self.big.focus_rect.w / 2.0, self.big.focus_rect.y + self.big.focus_rect.h / 2.0);
             let dist = |t: &Target| {
                 let (dx, dy) = (t.rect.x + t.rect.w / 2.0 - fx, t.rect.y + t.rect.h / 2.0 - fy);
@@ -78,6 +81,11 @@ impl AppState {
             *targets.iter().min_by(|a, b| dist(a).total_cmp(&dist(b))).unwrap()
         };
         self.big_focus_on(pick);
+        if fell {
+            // The lit target went (a list changed): the one that took its place is shown.
+            let room = self.big_room();
+            self.big_reveal(pick.rect, room);
+        }
         Some(pick)
     }
 
@@ -162,6 +170,7 @@ impl AppState {
     }
 
     fn big_page_jump_in(&mut self, down: bool, room: ScrollRoom) -> bool {
+        self.big_settle_scroll();
         let old = self.big.scroll_to;
         let to = (old + if down { room.area.h } else { -room.area.h }).clamp(0.0, room.max.max(0.0));
         if to == old {
@@ -189,6 +198,7 @@ impl AppState {
             return false;
         }
         self.big.last_input = BigInput::Pointer;
+        self.big_settle_scroll();
         let Some(t) = self.big_targets().into_iter().find(|t| t.rect.contains(x, y)) else { return false };
         self.big_focus_on(t);
         self.big_press(PadButton::A, now_ms, db)
@@ -199,6 +209,7 @@ impl AppState {
         if !self.big_on() {
             return false;
         }
+        self.big_settle_scroll();
         let room = self.big_room();
         let before = self.big.scroll_to;
         self.big.scroll_to = (before - dy).clamp(0.0, room.max.max(0.0));
@@ -211,6 +222,7 @@ impl AppState {
         if !self.big_owns_input() {
             return false;
         }
+        self.big_settle_scroll();
         match kind {
             0 => self.big.nav.touch = Some((x, y, y, false)),
             1 => {
@@ -244,6 +256,7 @@ impl AppState {
             self.big.nav.hooks_moving = false;
             return;
         }
+        self.big_settle_scroll();
         let (s, to) = (self.big.scroll, self.big.scroll_to);
         if self.reduced_motion() {
             self.big.scroll = to;

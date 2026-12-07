@@ -308,6 +308,7 @@ impl AppState {
             return;
         }
         self.big_search_field_sync();
+        self.big_settle_scroll();
         let max = self.bs_search_scroll_room().max;
         if let Some((id, scroll)) = self.big.search.opened.take() {
             self.big.scroll = scroll.clamp(0.0, max);

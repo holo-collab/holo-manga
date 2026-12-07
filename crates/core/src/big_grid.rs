@@ -168,6 +168,7 @@ impl AppState {
         if self.big_page() != Some(BigPage::Grid) {
             return;
         }
+        self.big_settle_scroll();
         if let Some((id, scroll)) = self.big.grid.opened.take() {
             let max = self.bs_grid_scroll_room().max;
             self.big.scroll = scroll.clamp(0.0, max);

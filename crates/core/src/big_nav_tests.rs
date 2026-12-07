@@ -172,6 +172,7 @@ fn reveal_eases_and_reduce_motion_jumps() {
     let (_db, mut st) = with_targets(&grid(1, 1));
     st.settings.reduce_chosen = true;
     st.settings.reduce_motion = false;
+    st.big.nav.test_room = Some(room(900.0));
     st.big.scroll_to = 300.0;
     st.big_step(0.016);
     assert!(st.big.scroll > 0.0 && st.big.scroll < 300.0);
@@ -238,6 +239,7 @@ fn the_scroll_comes_to_rest() {
     let (_db, mut st) = with_targets(&grid(1, 1));
     st.settings.reduce_chosen = true;
     st.settings.reduce_motion = false;
+    st.big.nav.test_room = Some(room(900.0));
     st.big.scroll_to = 400.0;
     for _ in 0..60 {
         st.big_step(0.016);
