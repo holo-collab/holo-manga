@@ -553,3 +553,21 @@ fn versions_over_the_player_keep_the_highlight_inside_too() {
     assert!(press(&mut st, &db, PadButton::B));
     assert!(!st.modal_open());
 }
+
+#[test]
+fn a_paused_players_bars_stay_up_and_a_playing_players_go() {
+    let (db, mut st) = player(1280.0, 800.0);
+    st.player.as_mut().unwrap().playing = false;
+    press(&mut st, &db, dir(Dir::Up));
+    for _ in 0..100 {
+        st.big_step(0.1);
+    }
+    assert!(st.player.as_ref().unwrap().osd_visible && st.big.media.bars_focus, "paused: ten seconds on, the bars are still up");
+    assert!(lit(&mut st).is_some());
+    // Playing again: the same wait takes them away.
+    st.player.as_mut().unwrap().playing = true;
+    for _ in 0..40 {
+        st.big_step(0.1);
+    }
+    assert!(!st.player.as_ref().unwrap().osd_visible && !st.big.media.bars_focus);
+}

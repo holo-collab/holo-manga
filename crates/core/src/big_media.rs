@@ -357,7 +357,9 @@ impl AppState {
             }
         }
         if self.big_page() == Some(BigPage::Player) && self.big.media.bars_focus {
-            if self.media_panel_open() {
+            // A paused video keeps its bars up: the count only runs while it plays.
+            let playing = self.player.as_ref().is_some_and(|p| p.playing);
+            if self.media_panel_open() || !playing {
                 self.big.media.idle = 0.0;
             } else {
                 self.big.media.idle += dt;
@@ -365,7 +367,7 @@ impl AppState {
                     self.media_hide_bars();
                 }
             }
-            moving |= self.big.media.bars_focus;
+            moving |= self.big.media.bars_focus && self.player.as_ref().is_some_and(|p| p.playing);
         }
         moving
     }
