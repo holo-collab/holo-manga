@@ -1329,9 +1329,16 @@ impl App {
     /// The window gained or lost the keyboard: losing it lets every held button go.
     fn focus_changed(&mut self, focused: bool) {
         self.focused = focused;
+        self.sync_pad_reader();
         if let Some(ev) = big_start::on_focus(focused) {
             self.dirty |= self.state.big_input(ev, now_ms(), &self.db);
         }
+    }
+
+    /// Tells the controller reader whether sticks matter now and whether the window is in front.
+    fn sync_pad_reader(&self) {
+        let waiting = self.state.big.first_start && !self.state.big.input_seen && !self.state.big_on();
+        pad::set_state(self.state.big_on(), waiting, self.focused);
     }
 
     /// The first mouse press or key of a run (a controller's is noted by the core itself).
@@ -2558,6 +2565,7 @@ impl ApplicationHandler<Msg> for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        self.sync_pad_reader();
         self.sync_ime();
         let now = now_ms();
         self.state.clock_ms = now;

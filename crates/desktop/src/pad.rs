@@ -2,8 +2,57 @@
 //! plug event to the window as `Msg::Pad`. The thread sleeps inside the library's blocking
 //! wait, so with no controller moving it uses no time and the window draws nothing.
 //! The Mac build reads none.
+//!
+//! Two things keep it quiet when nobody is using a controller: stick movement is only sent to
+//! the window while big-screen mode is on (or a first start waits for a first press) and the
+//! window has the keyboard, and on Windows the library's own polling (it wakes every 8 ms for as
+//! long as it is held) is only held while the window has the keyboard.
 
 use crate::host::Sender;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex};
+
+/// Whether the window has the keyboard (true until it is told otherwise).
+static FOCUSED: Mutex<bool> = Mutex::new(true);
+static FOCUS_CHANGED: Condvar = Condvar::new();
+/// Whether stick movement is wanted by the window now.
+static AXES_WANTED: AtomicBool = AtomicBool::new(false);
+
+/// Stick movement matters only to big-screen mode (or the first press of a first start, which
+/// the window listens for) and only while the window is the one in front.
+pub fn axes_wanted(big_on: bool, first_start_waiting: bool, focused: bool) -> bool {
+    focused && (big_on || first_start_waiting)
+}
+
+/// Whether the library's polling is held: on Windows only while the window has the keyboard
+/// (in any mode); the other systems wait without a timer and hold it throughout.
+pub fn hold_controllers(windows: bool, focused: bool) -> bool {
+    !windows || focused
+}
+
+/// The window tells the reader how things stand (cheap: a call each time round the loop).
+pub fn set_state(big_on: bool, first_start_waiting: bool, focused: bool) {
+    AXES_WANTED.store(axes_wanted(big_on, first_start_waiting, focused), Ordering::Relaxed);
+    let mut f = FOCUSED.lock().unwrap_or_else(|e| e.into_inner());
+    if *f != focused {
+        *f = focused;
+        FOCUS_CHANGED.notify_all();
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn is_focused() -> bool {
+    *FOCUSED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Sleeps until the window has the keyboard.
+#[cfg(any(target_os = "linux", windows))]
+fn wait_until_focused() {
+    let mut f = FOCUSED.lock().unwrap_or_else(|e| e.into_inner());
+    while !*f {
+        f = FOCUS_CHANGED.wait(f).unwrap_or_else(|e| e.into_inner());
+    }
+}
 #[cfg(any(target_os = "linux", windows))]
 use manga_core::ui::{Dir, PadButton};
 
@@ -61,25 +110,51 @@ pub fn start(send: Sender) {
 
 #[cfg(any(target_os = "linux", windows))]
 fn run(send: Sender) {
+    let windows = cfg!(windows);
+    loop {
+        // Windows polls for as long as the library is held, so it is only held with the
+        // window in front.
+        if windows {
+            wait_until_focused();
+        }
+        let gilrs = match gilrs::Gilrs::new() {
+            Ok(g) => g,
+            Err(gilrs::Error::NotImplemented(g)) => g,
+            Err(e) => {
+                log::warn!("controllers are not available: {e}");
+                return;
+            }
+        };
+        hold(gilrs, &send, windows);
+        // Only Windows comes back here: the window lost the keyboard and the library is dropped.
+    }
+}
+
+/// Reads the controllers until the library should be let go (Windows, window behind).
+#[cfg(any(target_os = "linux", windows))]
+fn hold(mut gilrs: gilrs::Gilrs, send: &Sender, windows: bool) {
     use crate::host::Msg;
-    use gilrs::{Axis, EventType as E, Gilrs};
+    use gilrs::{Axis, EventType as E};
     use manga_core::ui::PadEvent;
     use std::collections::HashMap;
-    let mut gilrs = match Gilrs::new() {
-        Ok(g) => g,
-        Err(gilrs::Error::NotImplemented(g)) => g,
-        Err(e) => {
-            log::warn!("controllers are not available: {e}");
-            return;
-        }
-    };
     // Each controller's left and right stick (the stick events carry one axis at a time),
     // and which analogue triggers count as down.
     let mut sticks: HashMap<usize, [f32; 4]> = HashMap::new();
     let mut triggers: HashMap<(usize, bool), bool> = HashMap::new();
-    // The library's own wait: sleeps until something happens, no timer.
     loop {
-        let ev = next_real_event(|| gilrs.next_event_blocking(None), || std::thread::sleep(std::time::Duration::from_millis(20)));
+        if !hold_controllers(windows, is_focused()) {
+            return;
+        }
+        let ev = if windows {
+            // Windows asks every so often whether the window is still in front.
+            match gilrs.next_event_blocking(Some(std::time::Duration::from_millis(250))) {
+                Some(e) => e,
+                None => continue,
+            }
+        } else {
+            // The library's own wait: sleeps until something happens, no timer.
+            next_real_event(|| gilrs.next_event_blocking(None), || std::thread::sleep(std::time::Duration::from_millis(20)))
+        };
         let pad = usize::from(ev.id);
         match ev.event {
             E::Connected => {
@@ -123,9 +198,12 @@ fn run(send: Sender) {
                 if let Some((i, right)) = slot {
                     let s = sticks.entry(pad).or_insert([0.0; 4]);
                     s[i] = v;
-                    // gilrs already has up as positive, as the app does.
-                    let (x, y) = if right { (s[2], s[3]) } else { (s[0], s[1]) };
-                    send(Msg::Pad(PadEvent::Stick { pad: pad as u32, right, x, y }));
+                    // gilrs already has up as positive, as the app does. Sticks only matter
+                    // to big-screen mode: they are not sent (and the window not woken) otherwise.
+                    if AXES_WANTED.load(Ordering::Relaxed) {
+                        let (x, y) = if right { (s[2], s[3]) } else { (s[0], s[1]) };
+                        send(Msg::Pad(PadEvent::Stick { pad: pad as u32, right, x, y }));
+                    }
                 }
             }
             _ => {}
@@ -144,6 +222,22 @@ mod tests {
         let mut pauses = 0;
         let got = next_real_event(|| answers.next().unwrap(), || pauses += 1);
         assert_eq!((got, pauses), (7, 2), "two empty answers were waited out, then the event came");
+    }
+
+    #[test]
+    fn sticks_are_wanted_only_in_big_screen_mode_or_a_first_start_and_only_in_front() {
+        assert!(!axes_wanted(false, false, true), "mode off: not wanted");
+        assert!(axes_wanted(true, false, true));
+        assert!(axes_wanted(false, true, true), "a first start waits for a press");
+        assert!(!axes_wanted(true, false, false), "behind another window: not wanted");
+        assert!(!axes_wanted(false, true, false));
+    }
+
+    #[test]
+    fn windows_holds_the_library_only_while_the_window_is_in_front() {
+        assert!(hold_controllers(true, true));
+        assert!(!hold_controllers(true, false));
+        assert!(hold_controllers(false, false), "the other systems wait without a timer");
     }
 
     #[test]
