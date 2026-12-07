@@ -358,3 +358,149 @@ fn a_person_can_reach_create_backup_and_restore_backup_in_settings() {
         assert_eq!(w.cmds(|c| matches!(c, AppCmd::PickBackupToRestore { .. })), 1, "{tag}: Restore backup opens the file picker");
     }
 }
+
+// ---- tracking (only while signed in) ----
+
+mod tracking_walks {
+    use super::*;
+    use crate::model::TrackLink;
+    use holo_track::store;
+    use holo_track::trackers::ANILIST;
+    use holo_track::{Event, Found, Job, Status};
+
+    /// A title page of a signed-in person, linked to AniList when `linked`.
+    fn signed_in_title(w: &mut Walk, linked: bool) -> i64 {
+        title_page(w, true);
+        w.st.tracking.usable = vec![ANILIST];
+        w.st.tracking.accounts.push(TrackerAccount { tracker: ANILIST, name: "Holo Tester".into(), expired: false });
+        let id = w.st.detail_manga.as_ref().unwrap().id;
+        if linked {
+            let l = TrackLink { tracker_id: ANILIST, remote_id: 1001, title: "Sousou no Frieren".into(), last_chapter_read: 2.0, total_chapters: 120, status: 1, tracking_url: "https://anilist.co/manga/1001".into(), ..Default::default() };
+            store::save_link(w.db.conn(), id, &l).unwrap();
+        }
+        id
+    }
+
+    /// More > Tracking, tapped the way a finger does.
+    fn open_sheet(w: &mut Walk) {
+        w.st.press_title_button(TitleButton::More, &w.db);
+        let row = w.st.title_menu_rows().into_iter().find(|(_, i)| i.act == TitleAct::Tracking).unwrap_or_else(|| panic!("{}: More has no Tracking row", w.tag)).0;
+        w.tap(row, "the Tracking row");
+        assert_eq!(w.st.modal_shape().map(|s| s.0), Some(ModalKind::TrackSheet), "{}: the row opens the sheet", w.tag);
+    }
+
+    fn tap_named(w: &mut Walk, name: &str) {
+        let i = w.st.tracking_panel().unwrap().rows.iter().position(|r| r.name == name).unwrap_or_else(|| panic!("{}: no row {name}", w.tag));
+        let r = w.st.tracking_row_rect(i).unwrap();
+        w.tap(r, name);
+    }
+
+    fn value(w: &Walk, name: &str) -> String {
+        w.st.tracking_panel().unwrap().rows.iter().find(|r| r.name == name).map(|r| r.sub.clone()).unwrap_or_default()
+    }
+
+    fn found(i: i64) -> Found {
+        Found { remote_id: 2000 + i, title: format!("Sousou no Frieren {i}"), cover_url: String::new(), kind_word: "Manga".into(), year: Some(2020), total: 120, url: String::new(), on_list: false }
+    }
+
+    fn jobs(w: &mut Walk) -> Vec<Job> {
+        w.st.take_cmds().into_iter().filter_map(|c| if let AppCmd::Tracking(j) = c { Some(j) } else { None }).collect()
+    }
+
+    #[test]
+    fn a_signed_in_person_can_link_a_title_through_search() {
+        for (tag, look, desktop) in LAYOUTS {
+            let mut w = walk(tag, look, desktop);
+            let id = signed_in_title(&mut w, false);
+            open_sheet(&mut w);
+            tap_named(&mut w, "Link");
+            assert_eq!(w.st.modal_shape().map(|s| s.0), Some(ModalKind::TrackSearch), "{tag}: Link opens the search");
+            let ticket = jobs(&mut w).into_iter().find_map(|j| if let Job::Search { ticket, .. } = j { Some(ticket) } else { None }).unwrap_or_else(|| panic!("{tag}: the search asked nothing"));
+            w.st.on_tracking_event(Event::Found { ticket, tracker: ANILIST, results: Ok(vec![found(1), found(2)]) }, &w.db);
+            // The first result row is the one after the search line.
+            let i = w.st.tracking_panel().unwrap().rows.iter().position(|r| r.name == "Sousou no Frieren 2").unwrap_or_else(|| panic!("{tag}: the result is not listed"));
+            let r = w.st.tracking_row_rect(i).unwrap();
+            w.tap(r, "a result");
+            let look_job = jobs(&mut w).into_iter().find_map(|j| if let Job::Look { manga_id, found, .. } = j { Some((manga_id, found.remote_id)) } else { None });
+            assert_eq!(look_job, Some((id, 2002)), "{tag}: tapping a result asks the site about it");
+            w.st.on_tracking_event(Event::Looked { manga_id: id, tracker: ANILIST, found: found(2), entry: None }, &w.db);
+            assert_eq!(store::get_link(w.db.conn(), id, ANILIST).unwrap().map(|l| l.remote_id), Some(2002), "{tag}: the link is saved");
+            assert_eq!(w.st.modal_shape().map(|s| s.0), Some(ModalKind::TrackSheet), "{tag}: back on the sheet");
+            assert_eq!(value(&w, "Status").is_empty(), false, "{tag}: the sheet shows the linked entry");
+        }
+    }
+
+    #[test]
+    fn a_signed_in_person_can_change_the_status_from_the_sheet() {
+        for (tag, look, desktop) in LAYOUTS {
+            let mut w = walk(tag, look, desktop);
+            let id = signed_in_title(&mut w, true);
+            open_sheet(&mut w);
+            let before = value(&w, "Status");
+            tap_named(&mut w, "Status");
+            let (labels, _) = w.st.choice_options(w.st.choice_menu.unwrap_or_else(|| panic!("{tag}: Status opens no list")).0);
+            let want = labels.iter().position(|l| *l != before && l == "Completed").unwrap_or_else(|| panic!("{tag}: no Completed in {labels:?}"));
+            let r = w.st.choice_rows()[want].0;
+            w.tap(r, "Completed");
+            assert_eq!(value(&w, "Status"), "Completed", "{tag}: the sheet shows the new status");
+            let wishes: Vec<_> = store::queue_items(w.db.conn()).unwrap().into_iter().filter(|i| i.wish.manga_id == id).collect();
+            assert!(wishes.iter().any(|i| i.wish.field == store::Field::Status && i.wish.by_hand), "{tag}: the change waits in the queue: {wishes:?}");
+            let _ = Status::Completed;
+        }
+    }
+
+    #[test]
+    fn a_signed_in_person_can_remove_a_link_through_the_dots_menu_and_its_alert() {
+        for (tag, look, desktop) in LAYOUTS {
+            let mut w = walk(tag, look, desktop);
+            let id = signed_in_title(&mut w, true);
+            open_sheet(&mut w);
+            let dots = w.st.tracking_dots_rect(0).unwrap_or_else(|| panic!("{tag}: the block has no three dots"));
+            w.tap(dots, "the three dots");
+            let (labels, _) = w.st.choice_options(w.st.choice_menu.unwrap_or_else(|| panic!("{tag}: the dots open no menu")).0);
+            let i = labels.iter().position(|l| l == "Remove").unwrap_or_else(|| panic!("{tag}: no Remove in {labels:?}"));
+            let r = w.st.choice_rows()[i].0;
+            w.tap(r, "Remove in the menu");
+            let a = w.st.tracking_alert().unwrap_or_else(|| panic!("{tag}: Remove asks nothing"));
+            assert_eq!(a.go, "Remove", "{tag}");
+            let (_, [_, go]) = w.st.tracking_alert_rects().unwrap();
+            w.tap(go, "Remove in the alert");
+            assert!(store::get_link(w.db.conn(), id, ANILIST).unwrap().is_none(), "{tag}: the link is gone");
+            assert_eq!(value(&w, "Link"), "Not linked", "{tag}: the sheet offers Link again");
+        }
+    }
+
+    #[test]
+    fn a_signed_in_person_can_sign_out_from_settings() {
+        for (tag, look, desktop) in LAYOUTS {
+            let mut w = walk(tag, look, desktop);
+            w.st.tracking.usable = vec![ANILIST];
+            w.st.tracking.accounts.push(TrackerAccount { tracker: ANILIST, name: "Holo Tester".into(), expired: false });
+            w.st.screen = Screen::Main(MainTab::More);
+            w.st.fit_frame();
+            if w.st.more_two_col() {
+                let mut row = more_row_rect(&w.st, MoreRow::Settings, Some(SettingsSection::Tracking)).unwrap_or_else(|| panic!("{tag}: no Tracking in the list"));
+                if row.y + row.h > w.st.height {
+                    w.st.settings_list_scroll += row.y + row.h - w.st.height + 20.0 * w.st.density;
+                    row = more_row_rect(&w.st, MoreRow::Settings, Some(SettingsSection::Tracking)).unwrap();
+                }
+                w.tap(row, "the Tracking row");
+            } else {
+                let row = more_row_rect(&w.st, MoreRow::Settings, None).unwrap_or_else(|| panic!("{tag}: no Settings row"));
+                w.tap(row, "the Settings row");
+                let i = SettingsSection::HUB.iter().position(|s| *s == SettingsSection::Tracking).unwrap();
+                let top = w.st.header_bottom() + w.st.hub_row_top(i) - w.st.scroll_y;
+                w.tap(Rect::new(0.0, top, w.st.width, w.st.hub_row_h(i)), "the Tracking row");
+            }
+            assert_eq!(w.st.screen, Screen::SettingsSub(SettingsSection::Tracking), "{tag}");
+            w.st.cmds.clear();
+            let rect = w.st.settings_row_rect(SettingsSection::Tracking, 0);
+            w.tap(rect, "the AniList row");
+            let a = w.st.tracking_alert().unwrap_or_else(|| panic!("{tag}: Sign out asks nothing"));
+            assert_eq!(a.go, "Sign out", "{tag}");
+            let (_, [_, go]) = w.st.tracking_alert_rects().unwrap();
+            w.tap(go, "Sign out in the alert");
+            assert!(matches!(jobs(&mut w).as_slice(), [Job::SignOut { tracker: 2 }]), "{tag}: the worker is asked to sign out");
+        }
+    }
+}
