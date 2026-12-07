@@ -38,6 +38,12 @@ pub struct TrackingState {
     pub sheet: Option<crate::ui::TrackingSheet>,
     /// The number on the title's Tracking row, counted when its More list opens.
     pub more_count: usize,
+    /// The row whose typed answer the open question waits for.
+    pub editing: Option<crate::ui::Edit>,
+    /// What the open picker needs to word itself: the link, the score format, the first read.
+    pub picker_link: Option<crate::model::TrackLink>,
+    pub picker_format: Option<holo_track::ScoreFormat>,
+    pub picker_first_read: Option<i64>,
     /// How many times the Tracking page's rows were built, and the rows as last built.
     pub rows_built: std::cell::Cell<u32>,
     pub(crate) rows_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<crate::ui::ui_tracking_settings::TrackRows>)>>,
@@ -153,7 +159,7 @@ impl AppState {
         !self.tracking_links_for(m, db).is_empty()
     }
 
-    fn tracking_now(&self) -> i64 {
+    pub(crate) fn tracking_now(&self) -> i64 {
         if self.clock_ms > 0 {
             self.clock_ms as i64
         } else {

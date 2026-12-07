@@ -21,6 +21,8 @@ pub enum InputClass {
     Plain = 2,
     /// Hidden letters, no suggestions, nothing kept for the keyboard's learning.
     Password = 3,
+    /// A number: the number keyboard (typed scores and counts).
+    Number = 4,
 }
 
 /// One open question.
@@ -111,7 +113,8 @@ impl PhonePrompt {
         let class = match kind {
             PROMPT_TRANSLATE_KEY | PROMPT_TRACK_PASTE => InputClass::Password,
             PROMPT_ADD_REPO | PROMPT_TRANSLATE_ADDRESS | PROMPT_SETUP_MANGA_LIST | PROMPT_SETUP_ANIME_LIST | PROMPT_TORRENTIO_LINK | PROMPT_ADDON_SOURCE => InputClass::Url,
-            PROMPT_TRANSLATE_MODEL => InputClass::Plain,
+            PROMPT_TRANSLATE_MODEL | PROMPT_TRACK_DATE => InputClass::Plain,
+            PROMPT_TRACK_PROGRESS | PROMPT_TRACK_SCORE => InputClass::Number,
             _ => InputClass::Text,
         };
         // A hidden answer never starts filled in.

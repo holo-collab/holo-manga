@@ -653,6 +653,9 @@ pub const PROMPT_TORRENTIO_LINK: i32 = 10;
 pub const PROMPT_ADDON_SOURCE: i32 = 11;
 /// The address a computer pastes to finish a sign-in (a secret: it holds the sign-in code).
 pub const PROMPT_TRACK_PASTE: i32 = 12;
+pub const PROMPT_TRACK_PROGRESS: i32 = 13;
+pub const PROMPT_TRACK_SCORE: i32 = 14;
+pub const PROMPT_TRACK_DATE: i32 = 15;
 
 /// A list gliding faster than this (dp a second) is only stopped by a tap.
 const STOP_NOT_TAP: f32 = 150.0;
@@ -8787,6 +8790,10 @@ impl AppState {
         }
         if kind == PROMPT_TRACK_PASTE {
             self.on_tracking_pasted(text);
+            return;
+        }
+        if matches!(kind, PROMPT_TRACK_PROGRESS | PROMPT_TRACK_SCORE | PROMPT_TRACK_DATE) {
+            self.on_tracking_typed(kind, &text, db);
             return;
         }
         if kind == PROMPT_ADDON_SOURCE {

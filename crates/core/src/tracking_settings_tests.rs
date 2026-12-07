@@ -139,12 +139,12 @@ fn sign_out_asks_first_and_says_how_many_go() {
     st.on_tracking_row(0, &db);
     assert!(tracking_cmds(&mut st).is_empty(), "nothing is sent before the answer");
     assert_eq!(st.tracking_question().unwrap().0, "Sign out of AniList? 3 waiting updates will be dropped.");
-    st.tracking_answer(0);
+    st.tracking_answer(0, &db);
     assert!(matches!(tracking_cmds(&mut st).as_slice(), [AppCmd::Tracking(Job::SignOut { tracker: 2 })]));
     assert!(st.tracking_question().is_none());
     // Cancel does nothing.
     st.on_tracking_row(0, &db);
-    st.tracking_answer(1);
+    st.tracking_answer(1, &db);
     assert!(tracking_cmds(&mut st).is_empty());
     assert!(st.tracking_question().is_none());
 }

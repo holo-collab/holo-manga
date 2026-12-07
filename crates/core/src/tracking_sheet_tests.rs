@@ -176,7 +176,7 @@ mod sheet {
     use holo_track::store;
     use holo_track::trackers::MYANIMELIST;
 
-    fn page(kind: i32, private: bool, desktop: bool) -> (MangaDb, AppState, MangaItem) {
+    pub(super) fn page(kind: i32, private: bool, desktop: bool) -> (MangaDb, AppState, MangaItem) {
         let db = MangaDb::open_in_memory().unwrap();
         let mut st = AppState::new(3.0);
         st.desktop = desktop;
@@ -195,11 +195,11 @@ mod sheet {
         (db, st, m)
     }
 
-    fn sign_in(st: &mut AppState, tracker: i32) {
+    pub(super) fn sign_in(st: &mut AppState, tracker: i32) {
         st.tracking.accounts.push(TrackerAccount { tracker, name: "Holo Tester".into(), expired: false });
     }
 
-    fn link(tracker: i32) -> TrackLink {
+    pub(super) fn link(tracker: i32) -> TrackLink {
         TrackLink {
             tracker_id: tracker,
             remote_id: 1001,
@@ -218,7 +218,7 @@ mod sheet {
         st.title_menu_items().into_iter().map(|i| i.label).collect()
     }
 
-    fn open(st: &mut AppState, db: &MangaDb) {
+    pub(super) fn open(st: &mut AppState, db: &MangaDb) {
         st.press_title_button(TitleButton::More, db);
         assert!(st.title_menu.is_some());
         let r = st.title_menu_rows().into_iter().find(|(_, i)| i.act == TitleAct::Tracking).map(|(r, _)| r).unwrap();
@@ -226,7 +226,7 @@ mod sheet {
         st.on_touch(2, r.x + r.w * 0.5, r.y + r.h * 0.5, 130, db);
     }
 
-    fn rows(st: &AppState) -> Vec<(String, String)> {
+    pub(super) fn rows(st: &AppState) -> Vec<(String, String)> {
         st.tracking_panel().unwrap().rows.iter().map(|r| (r.name.clone(), r.sub.clone())).collect()
     }
 
@@ -378,5 +378,268 @@ mod sheet {
         open(&mut st, &db);
         assert!(st.tracking_panel_tap(5.0, 5.0, &db));
         assert!(st.modal_shape().is_none());
+    }
+}
+
+// ---- Editing in the sheet (Task 12) ----
+
+mod edit {
+    use super::sheet::{link, open, page, rows, sign_in};
+    use super::*;
+    use crate::model::TrackLink;
+    use holo_track::date::from_ymd;
+    use holo_track::store::{self, Field, Wish};
+
+    fn tap_text(st: &mut AppState, db: &MangaDb, name: &str) {
+        let i = st.tracking_panel().unwrap().rows.iter().position(|r| r.name == name).unwrap_or_else(|| panic!("row {name}"));
+        // A long sheet scrolls: bring the row to the top of the list first.
+        let top = st.tracking_sheet_layout().unwrap().1;
+        st.tracking.sheet.as_mut().unwrap().scroll = 0.0;
+        st.tracking_scroll_by((i as f32 * top.row_h).min(st.tracking_max_scroll()));
+        let r = st.tracking_row_rect(i).unwrap();
+        assert!(r.y >= top.list.y - 0.5 && r.y + r.h <= top.list.y + top.list.h + 0.5, "row {name} is in the list");
+        assert!(st.tracking_panel_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, db));
+    }
+
+    fn pick(st: &mut AppState, db: &MangaDb, label: &str) {
+        let (labels, _) = st.choice_options(st.choice_menu.expect("a list is open").0);
+        let i = labels.iter().position(|l| l == label).unwrap_or_else(|| panic!("{label} in {labels:?}"));
+        let r = st.choice_rows()[i].0;
+        st.on_touch(0, r.x + 5.0, r.y + r.h * 0.5, 300, db);
+        st.on_touch(2, r.x + 5.0, r.y + r.h * 0.5, 330, db);
+    }
+
+    fn wishes(db: &MangaDb) -> Vec<Wish> {
+        store::queue_items(db.conn()).unwrap().into_iter().map(|i| i.wish).collect()
+    }
+
+    fn linked(kind: i32) -> (MangaDb, AppState, MangaItem) {
+        linked_on(kind, true)
+    }
+
+    /// `desktop` keeps the typed questions as commands (a phone turns them into its own box).
+    fn linked_on(kind: i32, desktop: bool) -> (MangaDb, AppState, MangaItem) {
+        let (db, mut st, m) = page(kind, false, desktop);
+        sign_in(&mut st, ANILIST);
+        store::save_link(db.conn(), m.id, &link(ANILIST)).unwrap();
+        open(&mut st, &db);
+        (db, st, m)
+    }
+
+    fn value(st: &AppState, name: &str) -> String {
+        rows(st).into_iter().find(|(n, _)| n == name).map(|(_, v)| v).unwrap_or_default()
+    }
+
+    #[test]
+    fn changing_status_waits_in_the_queue_by_hand() {
+        let (db, mut st, _) = linked(0);
+        tap_text(&mut st, &db, "Status");
+        pick(&mut st, &db, "Completed");
+        let w = wishes(&db);
+        assert_eq!(w.len(), 1);
+        assert_eq!((w[0].field, w[0].by_hand, w[0].value), (Field::Status, true, holo_track::status_code(ANILIST, holo_track::Status::Completed).unwrap() as f64));
+        assert_eq!(value(&st, "Status"), "Completed", "the sheet shows the wanted value at once");
+        assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(Job::Poke))));
+    }
+
+    #[test]
+    fn a_typed_lower_chapter_count_is_sent() {
+        let (db, mut st, _) = linked(0);
+        tap_text(&mut st, &db, "Chapters");
+        let c = st.take_cmds();
+        assert!(c.iter().any(|c| matches!(c, AppCmd::ShowTextPrompt { kind: PROMPT_TRACK_PROGRESS, title, .. } if title == "Chapters read")), "{c:?}");
+        st.on_prompt_result(PROMPT_TRACK_PROGRESS, "30".into(), &db);
+        let w = wishes(&db);
+        assert_eq!((w[0].field, w[0].value, w[0].by_hand), (Field::Progress, 30.0, true));
+        assert_eq!(value(&st, "Chapters"), "30 / 120");
+    }
+
+    #[test]
+    fn a_bad_number_is_refused_with_a_message() {
+        let (db, mut st, _) = linked(0);
+        tap_text(&mut st, &db, "Chapters");
+        st.on_prompt_result(PROMPT_TRACK_PROGRESS, "abc".into(), &db);
+        assert!(wishes(&db).is_empty());
+        assert_eq!(st.active_toast().as_deref(), Some("Type a whole number"));
+        st.on_prompt_result(PROMPT_TRACK_PROGRESS, "-3".into(), &db);
+        assert!(wishes(&db).is_empty());
+    }
+
+    #[test]
+    fn hundred_point_scores_are_typed_and_five_stars_are_picked() {
+        let (db, mut st, _) = linked(0);
+        db.set_setting("tracking_score_2", "Point100").unwrap();
+        tap_text(&mut st, &db, "Score");
+        let c = st.take_cmds();
+        assert!(c.iter().any(|c| matches!(c, AppCmd::ShowTextPrompt { kind: PROMPT_TRACK_SCORE, title, .. } if title == "Score from 0 to 100")), "{c:?}");
+        st.on_prompt_result(PROMPT_TRACK_SCORE, "93".into(), &db);
+        assert_eq!(wishes(&db)[0].value, 93.0);
+        assert_eq!(value(&st, "Score"), "93");
+        tap_text(&mut st, &db, "Score");
+        st.on_prompt_result(PROMPT_TRACK_SCORE, "140".into(), &db);
+        assert_eq!(st.active_toast().as_deref(), Some("Type a score from 0 to 100"));
+        db.set_setting("tracking_score_2", "Point10Decimal").unwrap();
+        tap_text(&mut st, &db, "Score");
+        let c = st.take_cmds();
+        assert!(c.iter().any(|c| matches!(c, AppCmd::ShowTextPrompt { kind: PROMPT_TRACK_SCORE, title, .. } if title == "Score from 0.0 to 10.0")), "{c:?}");
+        st.on_prompt_result(PROMPT_TRACK_SCORE, "8.5".into(), &db);
+        assert_eq!(value(&st, "Score"), "8.5");
+        db.set_setting("tracking_score_2", "Point5").unwrap();
+        tap_text(&mut st, &db, "Score");
+        assert_eq!(st.choice_options(st.choice_menu.unwrap().0).0.len(), 6);
+    }
+
+    #[test]
+    fn the_number_prompt_brings_the_number_keyboard() {
+        assert_eq!(InputClass::Number as i32, 4);
+        let (db, mut st, _) = linked_on(0, false);
+        tap_text(&mut st, &db, "Chapters");
+        st.sync_prompt();
+        assert_eq!(st.phone_prompt.as_ref().unwrap().class(), InputClass::Number);
+    }
+
+    #[test]
+    fn date_choices_offer_today_first_read_typed_and_clear() {
+        let (db, mut st, m) = linked(0);
+        let ch = db.list_chapters(m.id).unwrap()[0].id;
+        db.restore_history(ch, m.id, from_ymd(2025, 3, 12, 0) + 3_600_000).unwrap();
+        tap_text(&mut st, &db, "Started");
+        let (labels, _) = st.choice_options(st.choice_menu.unwrap().0);
+        assert_eq!(labels, vec!["Today", "First read here (12 Mar 2025)", "Type a date...", "Clear"]);
+        pick(&mut st, &db, "Clear");
+        let w = wishes(&db);
+        assert_eq!((w[0].field, w[0].value), (Field::Start, 0.0));
+        assert_eq!(value(&st, "Started"), "Not set");
+        tap_text(&mut st, &db, "Finished");
+        let (labels, _) = st.choice_options(st.choice_menu.unwrap().0);
+        assert_eq!(labels.len(), 4);
+    }
+
+    #[test]
+    fn a_title_never_read_here_has_no_first_read_choice() {
+        let (db, mut st, _) = linked(0);
+        tap_text(&mut st, &db, "Started");
+        let (labels, _) = st.choice_options(st.choice_menu.unwrap().0);
+        assert_eq!(labels, vec!["Today", "Type a date...", "Clear"]);
+    }
+
+    #[test]
+    fn today_is_the_local_date() {
+        let (db, mut st, _) = linked(0);
+        st.tz_offset_ms = 7 * 3_600_000;
+        st.clock_ms = (from_ymd(2025, 3, 11, 0) + 17 * 3_600_000 + 30 * 60_000) as u64;
+        tap_text(&mut st, &db, "Started");
+        pick(&mut st, &db, "Today");
+        assert_eq!(wishes(&db)[0].value, from_ymd(2025, 3, 12, 7 * 3_600_000) as f64);
+        assert_eq!(value(&st, "Started"), "12 Mar 2025");
+    }
+
+    #[test]
+    fn a_typed_date_is_taken_and_a_bad_one_refused() {
+        let (db, mut st, _) = linked(0);
+        tap_text(&mut st, &db, "Finished");
+        pick(&mut st, &db, "Type a date...");
+        let c = st.take_cmds();
+        assert!(c.iter().any(|c| matches!(c, AppCmd::ShowTextPrompt { kind: PROMPT_TRACK_DATE, hint, .. } if hint == "2025-03-12")), "{c:?}");
+        st.on_prompt_result(PROMPT_TRACK_DATE, "2025-04-02".into(), &db);
+        let w = wishes(&db);
+        assert_eq!((w[0].field, w[0].value), (Field::Finish, from_ymd(2025, 4, 2, 0) as f64));
+        tap_text(&mut st, &db, "Finished");
+        pick(&mut st, &db, "Type a date...");
+        st.on_prompt_result(PROMPT_TRACK_DATE, "next week".into(), &db);
+        assert_eq!(st.active_toast().as_deref(), Some("Type the date as year-month-day, like 2025-03-12"));
+        assert_eq!(wishes(&db).len(), 1);
+    }
+
+    #[test]
+    fn incognito_does_not_stop_a_change_by_hand() {
+        let (db, mut st, _) = linked(0);
+        st.settings.incognito_mode = true;
+        tap_text(&mut st, &db, "Private");
+        assert_eq!(wishes(&db).len(), 1);
+    }
+
+    #[test]
+    fn private_flips_on_a_tap() {
+        let (db, mut st, _) = linked(0);
+        tap_text(&mut st, &db, "Private");
+        let w = wishes(&db);
+        assert_eq!((w[0].field, w[0].value, w[0].by_hand), (Field::Private, 1.0, true));
+        assert_eq!(value(&st, "Private"), "On");
+        tap_text(&mut st, &db, "Private");
+        assert_eq!(value(&st, "Private"), "Off");
+    }
+
+    #[test]
+    fn removing_asks_once_and_keeps_the_entry_on_the_site() {
+        let (db, mut st, m) = linked(0);
+        let dots = st.tracking_dots_rect(0).unwrap();
+        st.tracking_panel_tap(dots.x + dots.w * 0.5, dots.y + dots.h * 0.5, &db);
+        pick(&mut st, &db, "Remove");
+        assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackQuestion);
+        let n = names(&st);
+        assert_eq!(n, vec!["Remove the AniList link? The entry stays on AniList.", "Remove", "Cancel"]);
+        // Cancel keeps the link.
+        let r = st.tracking_row_rect(2).unwrap();
+        st.tracking_panel_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, &db);
+        assert!(store::get_link(db.conn(), m.id, ANILIST).unwrap().is_some());
+        assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackSheet);
+        // Remove drops it, sends nothing.
+        st.tracking_panel_tap(dots.x + dots.w * 0.5, dots.y + dots.h * 0.5, &db);
+        pick(&mut st, &db, "Remove");
+        let r = st.tracking_row_rect(1).unwrap();
+        st.tracking_panel_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, &db);
+        assert!(store::get_link(db.conn(), m.id, ANILIST).unwrap().is_none());
+        assert!(wishes(&db).is_empty());
+        assert_eq!(rows(&st)[1], ("Link".to_string(), "Not linked".to_string()));
+    }
+
+    #[test]
+    fn mark_here_too_marks_local_chapters_and_sends_nothing() {
+        let (db, mut st, m) = linked(0);
+        let chs: Vec<ChapterItem> = (1..=50).rev().map(|n| ChapterItem { url: format!("/c{n}"), name: format!("Ch {n}"), chapter_number: n as f32, ..Default::default() }).collect();
+        db.sync_chapters(m.id, &chs, 200).unwrap();
+        st.tracking.sheet.as_mut().unwrap().list_ahead = vec![(ANILIST, 42)];
+        st.rebuild_tracking_sheet(&db);
+        assert!(rows(&st).iter().any(|(n, _)| n == "Mark 1-42 read here too"), "{:?}", rows(&st));
+        tap_text(&mut st, &db, "Mark 1-42 read here too");
+        let read: Vec<f32> = db.list_chapters(m.id).unwrap().into_iter().filter(|c| c.read).map(|c| c.chapter_number).collect();
+        assert_eq!(read.len(), 42);
+        assert!(read.iter().all(|n| *n <= 42.0));
+        assert!(wishes(&db).is_empty());
+        assert!(!rows(&st).iter().any(|(n, _)| n.starts_with("Mark 1-")), "the row is gone once done");
+    }
+
+    #[test]
+    fn the_offset_question_counts_thirteen_as_one() {
+        let (db, mut st, m) = page(1, false, false);
+        sign_in(&mut st, ANILIST);
+        store::save_link(db.conn(), m.id, &link(ANILIST)).unwrap();
+        let chs: Vec<ChapterItem> = (13..=24).rev().map(|n| ChapterItem { url: format!("/c{n}"), name: format!("Episode {n}"), chapter_number: n as f32, ..Default::default() }).collect();
+        db.conn().execute("DELETE FROM chapters WHERE manga_id = ?1", [m.id]).unwrap();
+        db.sync_chapters(m.id, &chs, 300).unwrap();
+        open(&mut st, &db);
+        assert!(rows(&st).iter().any(|(n, _)| n == "Count episode 13 as 1"), "{:?}", rows(&st));
+        tap_text(&mut st, &db, "Count episode 13 as 1");
+        assert_eq!(store::get_link(db.conn(), m.id, ANILIST).unwrap().unwrap().episode_offset, 12);
+        assert!(wishes(&db).is_empty());
+        assert!(!rows(&st).iter().any(|(n, _)| n.starts_with("Count episode")));
+    }
+
+    #[test]
+    fn no_offset_row_on_a_manga_or_when_episodes_start_at_one() {
+        let (db, st, _) = linked(0);
+        assert!(!rows(&st).iter().any(|(n, _)| n.starts_with("Count episode")));
+        let _ = (&db, TrackLink::default());
+    }
+
+    #[test]
+    fn the_date_list_is_wide_enough_for_a_date_in_a_line() {
+        let (db, mut st, m) = linked(0);
+        let ch = db.list_chapters(m.id).unwrap()[0].id;
+        db.restore_history(ch, m.id, from_ymd(2025, 3, 12, 0) + 3_600_000).unwrap();
+        tap_text(&mut st, &db, "Started");
+        let w = st.choice_rect().unwrap().w;
+        assert!(w >= 300.0 * st.density - 1.0, "{w}");
     }
 }

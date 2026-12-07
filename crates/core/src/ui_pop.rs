@@ -367,7 +367,7 @@ impl AppState {
         let (labels, cur) = self.choice_options(c);
         let source = self.choice_source(row);
         let side = gp::SIDE_DP * d;
-        let w = (240.0 * d).min(self.width - 2.0 * side);
+        let w = (Self::choice_width_dp(c) * d).min(self.width - 2.0 * side);
         let notes: Vec<Option<String>> = (0..labels.len()).map(|i| self.choice_blocked(c, i).map(|a| a.needs_line())).collect();
         let heights: Vec<f32> = notes.iter().map(|n| (gp::MENU_ITEM_H_DP + if n.is_some() { 30.0 } else { 0.0 }) * d).collect();
         let h = heights.iter().sum::<f32>() + 2.0 * gp::MENU_PAD_Y_DP * d;

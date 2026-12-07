@@ -75,6 +75,12 @@ pub enum Choice {
     TorrentioUpload,
     /// A tracking block's three dots: Open on the site, Remove (for this tracker).
     TrackingBlock(i32),
+    /// The status of the title on this tracker.
+    TrackingStatus(i32),
+    /// The score on this tracker, for the formats short enough to pick from.
+    TrackingScore(i32),
+    /// The start (or finish) date on this tracker.
+    TrackingDate { tracker: i32, finish: bool },
 }
 
 const QUALITIES: [&str; 5] = ["", "1080p", "720p", "480p", "360p"];
@@ -491,6 +497,7 @@ impl AppState {
             Choice::TorrentioStore | Choice::TorrentioUpload => self.torrentio_choice_options(c),
             // Nothing in it is the value now: no tick.
             Choice::TrackingBlock(_) => (vec!["Open on the site".to_string(), "Remove".to_string()], usize::MAX),
+            Choice::TrackingStatus(_) | Choice::TrackingScore(_) | Choice::TrackingDate { .. } => self.tracking_choice_options(c),
             Choice::PlayerGivesWay => (
                 vec!["Keep sharpness".to_string(), "Keep smooth motion".to_string()],
                 pos(Some(usize::from(s.player_gives_way == crate::model::GiveWay::SmoothMotion))),
@@ -511,7 +518,7 @@ impl AppState {
         }
         let d = self.density;
         let (labels, cur) = self.choice_options(c);
-        let w = (240.0 * d).min(self.content_width() - 16.0 * d);
+        let w = (Self::choice_width_dp(c) * d).min(self.content_width() - 16.0 * d);
         // A greyed line has its note under it, so it is taller.
         let heights: Vec<f32> = (0..labels.len()).map(|i| (LIST_ROW + if self.choice_blocked(c, i).is_some() { LIST_NOTE } else { 0.0 }) * d).collect();
         let h = heights.iter().sum::<f32>() + 12.0 * d;
@@ -530,6 +537,11 @@ impl AppState {
                 (r, l, i == cur)
             })
             .collect()
+    }
+
+    /// How wide a list is: the usual 240 dp, wider where a line carries a date.
+    pub(crate) fn choice_width_dp(c: Choice) -> f32 {
+        if matches!(c, Choice::TrackingDate { .. }) { 300.0 } else { 240.0 }
     }
 
     /// A line of the open list is red words (Remove).
@@ -678,6 +690,10 @@ impl AppState {
             Choice::TorrentioStore | Choice::TorrentioUpload => {}
             Choice::TrackingBlock(t) => {
                 self.tracking_block_pick(t, i, db);
+                return;
+            }
+            Choice::TrackingStatus(_) | Choice::TrackingScore(_) | Choice::TrackingDate { .. } => {
+                self.tracking_choice_pick(c, i, db);
                 return;
             }
         }

@@ -6,7 +6,9 @@
 use super::glass_parts as gp;
 use super::*;
 use holo_track::store;
-use holo_track::score::{score_choice_of, score_choices};
+use crate::model::TrackLink;
+use holo_track::score::{score_choice_of, score_choices, score_from_choice};
+use holo_track::store::{Field, Wish};
 use holo_track::{Job, Media, ScoreFormat};
 
 /// What a row of the panel does when it is tapped.
@@ -33,6 +35,10 @@ pub enum Edit {
     Private(i32),
     /// Opens the search that links the title.
     Link(i32),
+    /// Marks the chapters here that the list already counts as read.
+    MarkHere(i32),
+    /// Counts the lowest episode here as the site's first.
+    Offset(i32),
 }
 
 /// The open tracking sheet: its rows are built once, when it opens and when something in it
@@ -153,7 +159,7 @@ impl AppState {
     }
 
     /// The panel's rows for the open title, from its links.
-    fn build_sheet_panel(&self, db: &MangaDb, m: &MangaItem) -> TrackingPanel {
+    fn build_sheet_panel(&self, db: &MangaDb, m: &MangaItem, list_ahead: &[(i32, i32)]) -> TrackingPanel {
         let media = if m.kind == 1 { Media::Anime } else { Media::Manga };
         let links = store::list_links(db.conn(), m.id).unwrap_or_default();
         let tz = self.tz_offset_ms;
@@ -182,6 +188,16 @@ impl AppState {
             if info.private {
                 rows.push(value("Private", if l.private { "On" } else { "Off" }.into(), Edit::Private(id)));
             }
+            if let Some(&(_, n)) = list_ahead.iter().find(|(t, _)| *t == id) {
+                let verb = if media == Media::Anime { "watched" } else { "read" };
+                rows.push(value(&format!("Mark 1-{n} {verb} here too"), String::new(), Edit::MarkHere(id)));
+            }
+            if media == Media::Anime && l.episode_offset == 0 {
+                let low = db.list_chapters(m.id).unwrap_or_default().into_iter().map(|c| c.chapter_number).filter(|n| *n > 0.0).fold(f32::MAX, f32::min);
+                if low.is_finite() && low < f32::MAX && low >= 2.0 {
+                    rows.push(value(&format!("Count episode {} as 1", low.floor() as i32), String::new(), Edit::Offset(id)));
+                }
+            }
         }
         TrackingPanel { kind: ModalKind::TrackSheet, title: "Tracking".into(), rows }
     }
@@ -192,7 +208,7 @@ impl AppState {
             return;
         }
         let Some(m) = self.detail_manga.clone() else { return };
-        let panel = std::rc::Rc::new(self.build_sheet_panel(db, &m));
+        let panel = std::rc::Rc::new(self.build_sheet_panel(db, &m, &[]));
         self.tracking.sheet = Some(TrackingSheet { manga_id: m.id, list_ahead: Vec::new(), scroll: 0.0, panel });
     }
 
@@ -200,7 +216,8 @@ impl AppState {
     pub(crate) fn rebuild_tracking_sheet(&mut self, db: &MangaDb) {
         let Some(m) = self.detail_manga.clone() else { return };
         let Some(id) = self.tracking.sheet.as_ref().map(|s| s.manga_id).filter(|id| *id == m.id) else { return };
-        let panel = std::rc::Rc::new(self.build_sheet_panel(db, &m));
+        let ahead = self.tracking.sheet.as_ref().map(|s| s.list_ahead.clone()).unwrap_or_default();
+        let panel = std::rc::Rc::new(self.build_sheet_panel(db, &m, &ahead));
         if let Some(s) = self.tracking.sheet.as_mut() {
             s.panel = panel;
             let _ = id;
@@ -237,7 +254,7 @@ impl AppState {
     }
 
     /// A drag over the open panel moves its rows. True when it did.
-    pub(crate) fn tracking_scroll_by(&mut self, dy: f32) -> bool {
+    pub fn tracking_scroll_by(&mut self, dy: f32) -> bool {
         let max = self.tracking_max_scroll();
         if max <= 0.0 {
             return false;
@@ -254,7 +271,7 @@ impl AppState {
         let t = &self.tracking;
         if let Some((sentence, answers)) = self.tracking_question() {
             let id = match t.question.as_ref()? {
-                TrackingQuestion::SignOut { tracker, .. } => *tracker,
+                TrackingQuestion::SignOut { tracker, .. } | TrackingQuestion::Remove { tracker } => *tracker,
             };
             let mut rows = vec![TrackingRow::sentence(sentence)];
             rows.extend(answers.iter().enumerate().map(|(i, a)| TrackingRow::button(a, TrackingAct::Answer(i))));
@@ -364,7 +381,7 @@ impl AppState {
                 hint: "http://127.0.0.1…".into(),
                 initial: String::new(),
             }),
-            Some(TrackingAct::Answer(a)) => self.tracking_answer(a),
+            Some(TrackingAct::Answer(a)) => self.tracking_answer(a, db),
             Some(TrackingAct::Edit(e)) => self.tracking_edit(e, i, db),
             None => {}
         }
@@ -386,11 +403,244 @@ impl AppState {
             if !url.is_empty() {
                 self.cmds.push(AppCmd::OpenInBrowser { url: Secret(url) });
             }
+        } else {
+            self.tracking.question = Some(TrackingQuestion::Remove { tracker });
         }
     }
 
+    /// The open title and its link to `tracker`.
+    fn tracking_link_of(&self, tracker: i32, db: &MangaDb) -> Option<(MangaItem, TrackLink)> {
+        let m = self.detail_manga.clone()?;
+        let l = store::get_link(db.conn(), m.id, tracker).ok().flatten()?;
+        Some((m, l))
+    }
+
+    /// A change made by hand: waits in the queue (incognito does not stop it), and the link and
+    /// the sheet show the wanted value at once.
+    fn tracking_hand(&mut self, m: &MangaItem, mut l: TrackLink, field: Field, value: f64, db: &MangaDb) {
+        let media = if m.kind == 1 { Media::Anime } else { Media::Manga };
+        match field {
+            Field::Progress => l.last_chapter_read = value as f32,
+            Field::Status => l.status = value as i32,
+            Field::Score => l.score = value as f32,
+            Field::Start => l.start_date = value as i64,
+            Field::Finish => l.finish_date = value as i64,
+            Field::Private => l.private = value != 0.0,
+            _ => {}
+        }
+        let _ = store::save_link(db.conn(), m.id, &l);
+        let w = Wish {
+            manga_id: m.id,
+            tracker: l.tracker_id,
+            media,
+            field,
+            value,
+            by_hand: true,
+            title: m.title.clone(),
+            not_before_ms: 0,
+            first_read_ms: 0,
+            tz_offset_ms: self.tz_offset_ms,
+        };
+        self.tracking_wish(w, db);
+        self.rebuild_tracking_sheet(db);
+    }
+
     /// A row of the sheet was tapped.
-    fn tracking_edit(&mut self, _e: Edit, _row: usize, _db: &MangaDb) {}
+    fn tracking_edit(&mut self, e: Edit, row: usize, db: &MangaDb) {
+        let anchor = self.tracking_row_rect(row).unwrap_or_default();
+        let Some(m) = self.detail_manga.clone() else { return };
+        if let Some(t) = self.tracking_row_tracker(row) {
+            self.tracking.picker_link = store::get_link(db.conn(), m.id, t).ok().flatten();
+            self.tracking.picker_format = Some(self.tracking_score_format(db, t));
+            self.tracking.picker_first_read = db.history_of_manga(m.id).unwrap_or_default().into_iter().map(|(_, ts)| ts).filter(|ts| *ts > 0).min();
+        }
+        let anime = m.kind == 1;
+        match e {
+            Edit::Link(_) => {}
+            Edit::Status(t) => self.choice_menu = Some((Choice::TrackingStatus(t), anchor)),
+            Edit::Progress(t) => {
+                let Some((_, l)) = self.tracking_link_of(t, db) else { return };
+                self.tracking.editing = Some(e);
+                self.cmds.push(AppCmd::ShowTextPrompt {
+                    kind: PROMPT_TRACK_PROGRESS,
+                    title: if anime { "Episodes watched" } else { "Chapters read" }.into(),
+                    hint: "0".into(),
+                    initial: (l.last_chapter_read.floor() as i32).to_string(),
+                });
+            }
+            Edit::Score(t) => {
+                let f = self.tracking_score_format(db, t);
+                match f {
+                    ScoreFormat::Point100 | ScoreFormat::Point10Decimal => {
+                        self.tracking.editing = Some(e);
+                        let (title, hint) = if f == ScoreFormat::Point100 { ("Score from 0 to 100", "0") } else { ("Score from 0.0 to 10.0", "0.0") };
+                        self.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_TRACK_SCORE, title: title.into(), hint: hint.into(), initial: String::new() });
+                    }
+                    _ => self.choice_menu = Some((Choice::TrackingScore(t), anchor)),
+                }
+            }
+            Edit::Start(t) => self.choice_menu = Some((Choice::TrackingDate { tracker: t, finish: false }, anchor)),
+            Edit::Finish(t) => self.choice_menu = Some((Choice::TrackingDate { tracker: t, finish: true }, anchor)),
+            Edit::Private(t) => {
+                let Some((m, l)) = self.tracking_link_of(t, db) else { return };
+                let now = l.private;
+                self.tracking_hand(&m, l, Field::Private, if now { 0.0 } else { 1.0 }, db);
+            }
+            Edit::MarkHere(t) => self.tracking_mark_here(t, db),
+            Edit::Offset(t) => {
+                let Some((m, mut l)) = self.tracking_link_of(t, db) else { return };
+                let low = db.list_chapters(m.id).unwrap_or_default().into_iter().map(|c| c.chapter_number).filter(|n| *n > 0.0).fold(f32::MAX, f32::min);
+                if low < f32::MAX {
+                    l.episode_offset = low.floor() as i32 - 1;
+                    let _ = store::save_link(db.conn(), m.id, &l);
+                    self.rebuild_tracking_sheet(db);
+                }
+            }
+        }
+    }
+
+    /// Marks the chapters here up to what the list counts as read; sends nothing.
+    fn tracking_mark_here(&mut self, tracker: i32, db: &MangaDb) {
+        let Some((m, l)) = self.tracking_link_of(tracker, db) else { return };
+        let Some(&(_, n)) = self.tracking.sheet.as_ref().and_then(|s| s.list_ahead.iter().find(|(t, _)| *t == tracker)) else { return };
+        let upto = (n + l.episode_offset) as f32;
+        let ids: Vec<i64> = db.list_chapters(m.id).unwrap_or_default().into_iter().filter(|c| !c.read && c.chapter_number > 0.0 && c.chapter_number <= upto + 0.001).map(|c| c.id).collect();
+        let _ = db.set_chapters_read(&ids, true);
+        if let Some(s) = self.tracking.sheet.as_mut() {
+            s.list_ahead.retain(|(t, _)| *t != tracker);
+        }
+        self.detail_chapters = db.list_chapters(m.id).unwrap_or_else(|_| self.detail_chapters.clone());
+        self.reload_library(db);
+        self.rebuild_tracking_sheet(db);
+    }
+
+    /// Takes the link away from the title here (the entry stays on the site).
+    pub(crate) fn tracking_remove_link(&mut self, tracker: i32, db: &MangaDb) {
+        if let Some(m) = self.detail_manga.as_ref() {
+            let _ = store::remove_link(db.conn(), m.id, tracker);
+        }
+        self.rebuild_tracking_sheet(db);
+    }
+
+    /// The words of the pickers a sheet row opens, and what is picked now.
+    pub(crate) fn tracking_choice_options(&self, c: Choice) -> (Vec<String>, usize) {
+        let Some(m) = self.detail_manga.as_ref() else { return (Vec::new(), 0) };
+        let media = if m.kind == 1 { Media::Anime } else { Media::Manga };
+        let db_link = |t: i32| self.tracking.picker_link.as_ref().filter(|l| l.tracker_id == t);
+        match c {
+            Choice::TrackingStatus(t) => {
+                let all = holo_track::statuses(t);
+                let words = all.iter().map(|s| holo_track::status_word(*s, media).to_string()).collect();
+                let cur = db_link(t).and_then(|l| holo_track::status_of(t, l.status)).and_then(|s| all.iter().position(|x| *x == s)).unwrap_or(usize::MAX);
+                (words, cur)
+            }
+            Choice::TrackingScore(t) => {
+                let f = self.tracking.picker_format.unwrap_or(ScoreFormat::Point10);
+                let cur = db_link(t).filter(|l| l.score > 0.0).map_or(0, |l| score_choice_of(f, l.score));
+                (score_choices(f), cur)
+            }
+            Choice::TrackingDate { .. } => {
+                let anime = media == Media::Anime;
+                let mut v = vec!["Today".to_string()];
+                if let Some(first) = self.tracking.picker_first_read.filter(|ms| *ms > 0) {
+                    v.push(format!("First {} here ({})", if anime { "watched" } else { "read" }, holo_track::date::shown(first, self.tz_offset_ms)));
+                }
+                v.push("Type a date...".into());
+                v.push("Clear".into());
+                (v, usize::MAX)
+            }
+            _ => (Vec::new(), 0),
+        }
+    }
+
+    /// A line of one of the sheet's pickers.
+    pub(crate) fn tracking_choice_pick(&mut self, c: Choice, i: usize, db: &MangaDb) {
+        let (words, _) = self.tracking_choice_options(c);
+        let Some(word) = words.get(i).cloned() else { return };
+        match c {
+            Choice::TrackingStatus(t) => {
+                let Some((m, l)) = self.tracking_link_of(t, db) else { return };
+                if let Some(code) = holo_track::statuses(t).get(i).and_then(|s| holo_track::status_code(t, *s)) {
+                    self.tracking_hand(&m, l, Field::Status, code as f64, db);
+                }
+            }
+            Choice::TrackingScore(t) => {
+                let Some((m, l)) = self.tracking_link_of(t, db) else { return };
+                let f = self.tracking_score_format(db, t);
+                self.tracking_hand(&m, l, Field::Score, score_from_choice(f, i) as f64, db);
+            }
+            Choice::TrackingDate { tracker, finish } => {
+                let Some((m, l)) = self.tracking_link_of(tracker, db) else { return };
+                let field = if finish { Field::Finish } else { Field::Start };
+                let tz = self.tz_offset_ms;
+                let local_day = |ms: i64| {
+                    let (y, mo, d) = holo_track::date::ymd(ms, tz);
+                    holo_track::date::from_ymd(y, mo, d, tz)
+                };
+                if word == "Today" {
+                    self.tracking_hand(&m, l, field, local_day(self.tracking_now()) as f64, db);
+                } else if word.starts_with("First ") {
+                    if let Some(first) = self.tracking.picker_first_read {
+                        self.tracking_hand(&m, l, field, local_day(first) as f64, db);
+                    }
+                } else if word == "Clear" {
+                    self.tracking_hand(&m, l, field, 0.0, db);
+                } else {
+                    self.tracking.editing = Some(if finish { Edit::Finish(tracker) } else { Edit::Start(tracker) });
+                    self.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_TRACK_DATE, title: if finish { "Finished" } else { "Started" }.into(), hint: "2025-03-12".into(), initial: String::new() });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// What the person typed for a count, a score or a date.
+    pub(crate) fn on_tracking_typed(&mut self, kind: i32, text: &str, db: &MangaDb) {
+        let t = text.trim();
+        let Some(e) = self.tracking.editing.take() else { return };
+        if t.is_empty() {
+            return;
+        }
+        match (kind, e) {
+            (PROMPT_TRACK_PROGRESS, Edit::Progress(tr)) => {
+                let Some(n) = t.parse::<i32>().ok().filter(|n| *n >= 0) else {
+                    self.tracking.editing = Some(e);
+                    self.toast("Type a whole number");
+                    return;
+                };
+                if let Some((m, l)) = self.tracking_link_of(tr, db) {
+                    self.tracking_hand(&m, l, Field::Progress, n as f64, db);
+                }
+            }
+            (PROMPT_TRACK_SCORE, Edit::Score(tr)) => {
+                let f = self.tracking_score_format(db, tr);
+                let parsed = if f == ScoreFormat::Point100 {
+                    t.parse::<i32>().ok().filter(|n| (0..=100).contains(n)).map(f64::from)
+                } else {
+                    t.replace(',', ".").parse::<f64>().ok().filter(|x| (0.0..=10.0).contains(x)).map(|x| (x * 10.0).round())
+                };
+                let Some(v) = parsed else {
+                    self.tracking.editing = Some(e);
+                    self.toast(if f == ScoreFormat::Point100 { "Type a score from 0 to 100" } else { "Type a score from 0.0 to 10.0" });
+                    return;
+                };
+                if let Some((m, l)) = self.tracking_link_of(tr, db) {
+                    self.tracking_hand(&m, l, Field::Score, v, db);
+                }
+            }
+            (PROMPT_TRACK_DATE, Edit::Start(tr) | Edit::Finish(tr)) => {
+                let Some(ms) = holo_track::date::parse_typed(t, self.tz_offset_ms) else {
+                    self.tracking.editing = Some(e);
+                    self.toast("Type the date as year-month-day, like 2025-03-12");
+                    return;
+                };
+                if let Some((m, l)) = self.tracking_link_of(tr, db) {
+                    self.tracking_hand(&m, l, if matches!(e, Edit::Finish(_)) { Field::Finish } else { Field::Start }, ms as f64, db);
+                }
+            }
+            _ => {}
+        }
+    }
 
     /// The address a person pasted; it goes to the worker as a secret and is kept nowhere else.
     pub(crate) fn on_tracking_pasted(&mut self, text: String) {

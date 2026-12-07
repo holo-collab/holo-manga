@@ -21,14 +21,26 @@ pub(crate) enum Scene {
     SheetManga,
     SheetAnime,
     BlockMenu,
+    StatusList,
+    ProgressPrompt,
+    ScorePrompt,
+    ScoreList,
+    DateChoices,
+    RemoveAlert,
 }
 
-pub(crate) const SCENES: [(Scene, &str); 5] = [
+pub(crate) const SCENES: [(Scene, &str); 11] = [
     (Scene::TitleOut, "title-signed-out"),
     (Scene::TitleIn, "title-signed-in"),
     (Scene::SheetManga, "sheet-manga"),
     (Scene::SheetAnime, "sheet-anime"),
     (Scene::BlockMenu, "block-menu"),
+    (Scene::StatusList, "status-list"),
+    (Scene::ProgressPrompt, "progress-entry"),
+    (Scene::ScorePrompt, "score-entry-100"),
+    (Scene::ScoreList, "score-list"),
+    (Scene::DateChoices, "date-choices"),
+    (Scene::RemoveAlert, "remove-alert"),
 ];
 
 /// (name, width px, height px, density, computer)
@@ -103,8 +115,33 @@ pub(crate) fn open_sheet(st: &mut AppState, db: &MangaDb) {
     tap(st, db, row);
 }
 
+/// Taps the sheet's row with this name (the sheet is scrolled to show it first).
+pub(crate) fn tap_named(st: &mut AppState, db: &MangaDb, name: &str) {
+    let i = st.tracking_panel().unwrap().rows.iter().position(|r| r.name == name).unwrap_or_else(|| panic!("row {name}"));
+    let l = st.tracking_sheet_layout().unwrap().1;
+    st.tracking_scroll_by(i as f32 * l.row_h - st.tracking_scroll());
+    let r = st.tracking_row_rect(i).unwrap();
+    tap(st, db, r);
+}
+
+/// Taps a line of the open list by its words.
+pub(crate) fn tap_line(st: &mut AppState, db: &MangaDb, word: &str) {
+    let (labels, _) = st.choice_options(st.choice_menu.expect("a list is open").0);
+    let i = labels.iter().position(|l| l == word).unwrap_or_else(|| panic!("{word}"));
+    let r = st.choice_rows()[i].0;
+    tap(st, db, r);
+}
+
 fn state(look: Look, dark: bool, size: (&str, f32, f32, f32, bool), scene: Scene) -> (MangaDb, AppState) {
     let (db, mut st) = title_state(look, dark, size, scene == Scene::SheetAnime, scene != Scene::TitleOut);
+    if scene == Scene::DateChoices {
+        let m = st.detail_manga.clone().unwrap();
+        let ch = db.list_chapters(m.id).unwrap()[0].id;
+        let _ = db.restore_history(ch, m.id, 1_741_737_600_000);
+    }
+    if scene == Scene::ScorePrompt {
+        let _ = db.set_setting("tracking_score_2", "Point100");
+    }
     match scene {
         Scene::TitleOut => {}
         Scene::TitleIn => open_more(&mut st, &db),
@@ -113,6 +150,34 @@ fn state(look: Look, dark: bool, size: (&str, f32, f32, f32, bool), scene: Scene
             open_sheet(&mut st, &db);
             let dots = st.tracking_dots_rect(0).unwrap();
             tap(&mut st, &db, dots);
+        }
+        Scene::StatusList => {
+            open_sheet(&mut st, &db);
+            tap_named(&mut st, &db, "Status");
+        }
+        Scene::ProgressPrompt => {
+            open_sheet(&mut st, &db);
+            tap_named(&mut st, &db, "Chapters");
+            st.sync_prompt();
+        }
+        Scene::ScorePrompt => {
+            open_sheet(&mut st, &db);
+            tap_named(&mut st, &db, "Score");
+            st.sync_prompt();
+        }
+        Scene::ScoreList => {
+            open_sheet(&mut st, &db);
+            tap_named(&mut st, &db, "Score");
+        }
+        Scene::DateChoices => {
+            open_sheet(&mut st, &db);
+            tap_named(&mut st, &db, "Started");
+        }
+        Scene::RemoveAlert => {
+            open_sheet(&mut st, &db);
+            let dots = st.tracking_dots_rect(0).unwrap();
+            tap(&mut st, &db, dots);
+            tap_line(&mut st, &db, "Remove");
         }
     }
     st.cmds.clear();
@@ -154,6 +219,10 @@ fn the_title_page_and_the_sheet_draw_in_both_looks_themes_and_sizes() {
                     continue;
                 }
                 for (scene, name) in SCENES {
+                    // A computer asks its typed questions in its own dialog, not drawn here.
+                    if size.4 && matches!(scene, Scene::ProgressPrompt | Scene::ScorePrompt) {
+                        continue;
+                    }
                     let tag = format!("{name}-{}-{l}-{}", size.0, if dark { "dark" } else { "light" });
                     let (_db, mut st) = state(look, dark, size, scene);
                     let (px, sz, inst) = shot(&gl, &mut r, &mut pages, &mut st);

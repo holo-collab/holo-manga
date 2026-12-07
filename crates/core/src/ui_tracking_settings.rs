@@ -19,6 +19,8 @@ pub(crate) enum TrackRowAct {
 pub enum TrackingQuestion {
     /// Sign out of this tracker; `dropped` updates for it are still waiting.
     SignOut { tracker: i32, dropped: usize },
+    /// Remove the title's link to this tracker (the entry on the site stays).
+    Remove { tracker: i32 },
 }
 
 pub(crate) type TrackRows = Vec<(TrackRowAct, String, String, SetRowKind)>;
@@ -120,20 +122,24 @@ impl AppState {
 
     /// The sign-out question's words and answers, while it is open.
     pub fn tracking_question(&self) -> Option<(String, [&'static str; 2])> {
-        let TrackingQuestion::SignOut { tracker, dropped } = self.tracking.question.as_ref()?;
-        let mut s = format!("Sign out of {}?", name_of(*tracker));
-        if *dropped > 0 {
-            s.push_str(&format!(" {dropped} waiting update{} will be dropped.", if *dropped == 1 { "" } else { "s" }));
+        match self.tracking.question.as_ref()? {
+            TrackingQuestion::SignOut { tracker, dropped } => {
+                let mut s = format!("Sign out of {}?", name_of(*tracker));
+                if *dropped > 0 {
+                    s.push_str(&format!(" {dropped} waiting update{} will be dropped.", if *dropped == 1 { "" } else { "s" }));
+                }
+                Some((s, ["Sign out", "Cancel"]))
+            }
+            TrackingQuestion::Remove { tracker } => Some((format!("Remove the {} link? The entry stays on {}.", name_of(*tracker), name_of(*tracker)), ["Remove", "Cancel"])),
         }
-        Some((s, ["Sign out", "Cancel"]))
     }
 
     /// An answer to the question: 0 signs out, anything else leaves it be.
-    pub(crate) fn tracking_answer(&mut self, answer: usize) {
-        if let Some(TrackingQuestion::SignOut { tracker, .. }) = self.tracking.question.take() {
-            if answer == 0 {
-                self.cmds.push(AppCmd::Tracking(Job::SignOut { tracker }));
-            }
+    pub(crate) fn tracking_answer(&mut self, answer: usize, db: &MangaDb) {
+        match self.tracking.question.take() {
+            Some(TrackingQuestion::SignOut { tracker, .. }) if answer == 0 => self.cmds.push(AppCmd::Tracking(Job::SignOut { tracker })),
+            Some(TrackingQuestion::Remove { tracker }) if answer == 0 => self.tracking_remove_link(tracker, db),
+            _ => {}
         }
     }
 }
