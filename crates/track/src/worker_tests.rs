@@ -648,7 +648,7 @@ fn a_score_the_site_refuses_does_not_hold_the_progress_back() {
     let failed: Vec<_> = log.iter().filter(|r| r.result == LogResult::Failed).collect();
     assert_eq!(failed.len(), 1, "{log:?}");
     assert_eq!((failed[0].what.as_str(), failed[0].why.as_str()), ("score 250", "the site refused it"));
-    assert!(log.iter().any(|r| r.result == LogResult::Sent && r.what == "progress 43"), "{log:?}");
+    assert!(log.iter().any(|r| r.result == LogResult::Sent && r.what == "chapter 43"), "{log:?}");
     assert_eq!(store::get_link(&h.conn, 1, ANILIST).unwrap().unwrap().last_chapter_read, 43.0);
 }
 
@@ -786,4 +786,82 @@ fn the_events_and_jobs_print_no_token() {
     let j = Job::Returned { address: Token::new("holomanga://x?code=tok-leak".into()) };
     let e = Event::OpenAddress { tracker: 1, address: Token::new("https://x/?state=tok-leak".into()) };
     assert!(!format!("{j:?} {e:?}").contains("tok-leak"));
+}
+
+// ---- Link library: the titles are searched one at a time at the site's pace ----
+
+fn titles(n: usize) -> Vec<(i64, String)> {
+    (1..=n as i64).map(|i| (i, format!("Title {i}"))).collect()
+}
+
+/// Reads events until none comes for `quiet` (the worker is waiting on the clock).
+fn matched_until_quiet(h: &H, quiet: Duration) -> (Vec<i64>, bool) {
+    let (mut ids, mut done) = (Vec::new(), false);
+    while let Ok(e) = h.rx.recv_timeout(quiet) {
+        match e {
+            Event::Matched { manga_id, .. } => ids.push(manga_id),
+            Event::MatchDone => done = true,
+            _ => {}
+        }
+    }
+    (ids, done)
+}
+
+#[test]
+fn library_matching_keeps_to_the_trackers_rate() {
+    let clk = clk!();
+    let mut h = H::new(clk, vec![FakeAnswer::Json(200, include_str!("../testdata/anilist_search_manga.json")), FakeAnswer::Same]);
+    h.account(ANILIST, "tok-a");
+    while h.rx.try_recv().is_ok() {}
+    h.w.as_ref().unwrap().send(Job::MatchLibrary { tracker: ANILIST, media: Media::Manga, titles: titles(30) });
+    let (ids, done) = matched_until_quiet(&h, Duration::from_millis(600));
+    assert_eq!(ids, (1..=25).collect::<Vec<i64>>(), "the first 25 go out in order");
+    assert!(!done, "not done while five wait");
+    assert_eq!(h.site.count(), 25, "at most 25 searches before the clock moves");
+    (h.clk.set)(T0 + 61_000);
+    h.w.as_ref().unwrap().send(Job::Poke);
+    let (ids, done) = matched_until_quiet(&h, Duration::from_millis(600));
+    assert_eq!(ids, (26..=30).collect::<Vec<i64>>());
+    assert!(done, "the last event is MatchDone");
+}
+
+#[test]
+fn library_matching_says_each_title_once_with_its_results_and_then_done() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/anilist_search_manga.json")), FakeAnswer::Same]);
+    h.account(ANILIST, "tok-a");
+    while h.rx.try_recv().is_ok() {}
+    h.w.as_ref().unwrap().send(Job::MatchLibrary { tracker: ANILIST, media: Media::Manga, titles: vec![(7, "Frieren".into()), (9, "Berserk".into())] });
+    let first = h.wait_for("the first match", |e| matches!(e, Event::Matched { .. }));
+    assert!(matches!(first, Event::Matched { manga_id: 7, ref results } if !results.is_empty()), "{first:?}");
+    let second = h.wait_for("the second match", |e| matches!(e, Event::Matched { .. }));
+    assert!(matches!(second, Event::Matched { manga_id: 9, .. }), "{second:?}");
+    h.wait_for("done", |e| matches!(e, Event::MatchDone));
+    assert!(h.bodies()[0].contains("Frieren") && h.bodies()[1].contains("Berserk"), "{:?}", h.bodies());
+}
+
+#[test]
+fn a_job_with_no_titles_stops_the_rest() {
+    let clk = clk!();
+    let mut h = H::new(clk, vec![FakeAnswer::Json(200, include_str!("../testdata/anilist_search_manga.json")), FakeAnswer::Same]);
+    h.account(ANILIST, "tok-a");
+    while h.rx.try_recv().is_ok() {}
+    h.w.as_ref().unwrap().send(Job::MatchLibrary { tracker: ANILIST, media: Media::Manga, titles: titles(30) });
+    let (ids, _) = matched_until_quiet(&h, Duration::from_millis(600));
+    assert_eq!(ids.len(), 25);
+    h.w.as_ref().unwrap().send(Job::MatchLibrary { tracker: ANILIST, media: Media::Manga, titles: Vec::new() });
+    (h.clk.set)(T0 + 61_000);
+    h.w.as_ref().unwrap().send(Job::Poke);
+    let (ids, done) = matched_until_quiet(&h, Duration::from_millis(600));
+    assert!(ids.is_empty() && !done, "nothing more is searched: {ids:?}");
+    assert_eq!(h.site.count(), 25);
+}
+
+#[test]
+fn library_matching_not_signed_in_stops_and_says_why() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, "{}")]);
+    while h.rx.try_recv().is_ok() {}
+    h.w.as_ref().unwrap().send(Job::MatchLibrary { tracker: ANILIST, media: Media::Manga, titles: titles(3) });
+    let e = h.wait_for("the stop", |e| matches!(e, Event::MatchFailed { .. }));
+    assert!(matches!(e, Event::MatchFailed { ref why } if !why.is_empty()), "{e:?}");
+    assert_eq!(h.site.count(), 0);
 }

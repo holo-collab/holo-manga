@@ -53,6 +53,8 @@ pub enum Event {
     Idle,
     Matched { manga_id: i64, results: Vec<Found> },
     MatchDone,
+    /// The library check stopped for a reason the person can read (not signed in, no connection).
+    MatchFailed { why: String },
 }
 
 pub struct WorkerConfig {
@@ -127,6 +129,14 @@ struct Core {
     window: HashMap<i32, VecDeque<i64>>,
     /// After a database trouble, do not try again before this.
     cool_until: i64,
+    /// The library check in progress: the titles still to search, one at a time at the site's pace.
+    matching: Option<Matching>,
+}
+
+struct Matching {
+    tracker: i32,
+    media: Media,
+    todo: VecDeque<(i64, String)>,
 }
 
 fn plain(e: &TrackError) -> String {
@@ -144,7 +154,7 @@ fn plain(e: &TrackError) -> String {
 
 fn describe(w: &Wish) -> String {
     match w.field {
-        Field::Progress => format!("progress {}", w.value as i64),
+        Field::Progress => format!("{} {}", if w.media == Media::Anime { "episode" } else { "chapter" }, w.value as i64),
         Field::Status => match status_of(w.tracker, w.value as i32) {
             Some(s) => format!("status {}", status_word(s, w.media)),
             None => "status".to_string(),
@@ -160,7 +170,7 @@ fn describe(w: &Wish) -> String {
 
 impl Core {
     fn new(cfg: WorkerConfig, events: Box<dyn Fn(Event) + Send>, own: Sender<Job>) -> Core {
-        let mut c = Core { cfg, conn: None, events, own, loopback: None, listener_port: LOOPBACK_PORT, signing_in: None, window: HashMap::new(), cool_until: 0 };
+        let mut c = Core { cfg, conn: None, events, own, loopback: None, listener_port: LOOPBACK_PORT, signing_in: None, window: HashMap::new(), cool_until: 0, matching: None };
         c.open();
         c
     }
@@ -190,6 +200,7 @@ impl Core {
     fn run(&mut self, rx: Receiver<Job>) {
         self.round();
         loop {
+            self.match_step();
             let now = self.now();
             let wait_ms = self.next_wake(now).map_or(60_000, |t| (t - now).clamp(0, 60_000));
             match rx.recv_timeout(Duration::from_millis(wait_ms.max(20) as u64)) {
@@ -238,8 +249,10 @@ impl Core {
                     let _ = store::drop_item(c, id);
                 }
             }
-            // Link library arrives with its page.
-            Job::MatchLibrary { .. } => self.say(Event::MatchDone),
+            Job::MatchLibrary { tracker, media, titles } => {
+                // No titles: the check is over and the rest is never searched.
+                self.matching = (!titles.is_empty()).then(|| Matching { tracker, media, todo: titles.into() });
+            }
         }
         false
     }
@@ -388,6 +401,11 @@ impl Core {
     /// When the worker should next wake by itself, or None for no hurry. Sites with no usable
     /// sign-in and items that are stuck or paused never wake it.
     fn next_wake(&self, now: i64) -> Option<i64> {
+        if let Some(m) = &self.matching {
+            // A title waits for a place in the site's pace.
+            let at = if self.pace_has_room(m.tracker, now) { now } else { self.release(m.tracker).unwrap_or(now) };
+            return Some(at);
+        }
         if now < self.cool_until {
             return Some(self.cool_until);
         }
@@ -402,6 +420,10 @@ impl Core {
             .filter(|(t, _)| accounts.iter().any(|a| a.tracker == *t && !a.expired))
             .map(|(t, at)| if at <= now { self.release(t).filter(|_| self.pace_full(t, now)).unwrap_or(at) } else { at })
             .min()
+    }
+
+    fn pace_has_room(&self, tracker: i32, now: i64) -> bool {
+        self.window.get(&tracker).map_or(0, |w| w.iter().filter(|&&t| now - t < 60_000).count()) < tracker_per_minute(tracker)
     }
 
     fn pace_full(&self, tracker: i32, now: i64) -> bool {
@@ -751,6 +773,37 @@ impl Core {
     }
 
     // ---- search and look ----
+
+    /// Searches the next title of the library check when the site's pace has a place. One title
+    /// per call, so a new job is heard between two searches.
+    fn match_step(&mut self) {
+        let Some((tracker, media)) = self.matching.as_ref().map(|m| (m.tracker, m.media)) else { return };
+        let now = self.now();
+        if !self.pace_has_room(tracker, now) {
+            return;
+        }
+        let Some((manga_id, title)) = self.matching.as_mut().and_then(|m| m.todo.pop_front()) else {
+            self.matching = None;
+            self.say(Event::MatchDone);
+            return;
+        };
+        let q = title.trim().to_string();
+        let res = self.asked(tracker, &|s, t| s.search(&q, media, t));
+        match res.and_then(|(r, s)| s.read_found(&r.body, media)) {
+            Ok(results) => {
+                self.say(Event::Matched { manga_id, results });
+                if self.matching.as_ref().is_some_and(|m| m.todo.is_empty()) {
+                    self.matching = None;
+                    self.say(Event::MatchDone);
+                }
+            }
+            Err(e) => {
+                // Not signed in, no connection or the site refused: the check stops here.
+                self.matching = None;
+                self.say(Event::MatchFailed { why: plain(&e) });
+            }
+        }
+    }
 
     /// A call for the sheet. A refused sign-in marks the account and asks for a new one.
     fn asked(&mut self, tracker: i32, build: &dyn Fn(&dyn Api, &Token) -> HttpRequest) -> Result<(HttpReply, &'static dyn Api), TrackError> {
