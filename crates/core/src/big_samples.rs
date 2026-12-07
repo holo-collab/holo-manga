@@ -49,6 +49,12 @@ pub enum BigKind {
     OptionsSite,
     OptionsDescription,
     Search,
+    /// Words typed in the box, the keyboard open and Shift on.
+    SearchTyped,
+    /// The keyboard on its symbols layout.
+    SearchSymbols,
+    /// The keyboard for a dialog's password field (the field shows dots).
+    SearchPassword,
     SearchResults,
     SearchLoading,
     SearchEmpty,
@@ -57,7 +63,7 @@ pub enum BigKind {
 }
 
 impl BigKind {
-    pub const ALL: [BigKind; 36] = [
+    pub const ALL: [BigKind; 39] = [
         BigKind::GridManga,
         BigKind::GridAnime,
         BigKind::GridEmpty,
@@ -90,6 +96,9 @@ impl BigKind {
         BigKind::OptionsSite,
         BigKind::OptionsDescription,
         BigKind::Search,
+        BigKind::SearchTyped,
+        BigKind::SearchSymbols,
+        BigKind::SearchPassword,
         BigKind::SearchResults,
         BigKind::SearchLoading,
         BigKind::SearchEmpty,
@@ -123,7 +132,7 @@ pub fn big_sample(kind: BigKind, s: SampleSetup) -> Option<(MangaDb, AppState)> 
         Browse | BrowseNoSites | Site | SiteLoading | SiteFailed | SiteEmpty => big_browse::browse_sample(kind, s),
         Title | TitleAnime | TitleLoading | TitleFailed | VersionsLoading | VersionsList | VersionsFailed => big_title::title_sample(kind, s),
         Menu | MenuAnime | MenuUpdates | MenuBrowse | MenuNoAddon | Options | OptionsAnime | OptionsAddon | OptionsChapter | OptionsSite | OptionsDescription => big_menu::menu_sample(kind, s),
-        Search | SearchResults | SearchLoading | SearchEmpty => big_search::search_sample(kind, s),
+        Search | SearchTyped | SearchSymbols | SearchPassword | SearchResults | SearchLoading | SearchEmpty => big_search::search_sample(kind, s),
         Message => Some(message_sample(s)),
     };
     built.map(|(db, mut st)| {

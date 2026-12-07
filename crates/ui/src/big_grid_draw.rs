@@ -66,7 +66,7 @@ pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
 /// window. Pictures and letters are cut with their share of the image; a box is cut to size;
 /// a tile's thin outline is drawn again as its two sides (and the edge that is still in view)
 /// so the cut does not add a line of its own.
-fn cut_to(batch: &mut Batch, from: usize, y0: f32, y1: f32) {
+pub(crate) fn cut_to(batch: &mut Batch, from: usize, y0: f32, y1: f32) {
     let mut lines: Vec<(Rect, Rgba)> = Vec::new();
     let end = batch.len();
     batch.map_range(from, end, |mut i| {

@@ -2929,6 +2929,10 @@ impl AppState {
     /// screen has a search applied, so nothing is ever filtered out of sight.
     /// The search pages always keep theirs.
     pub fn sync_inline_search(&mut self) {
+        if self.big_on() && self.screen == Screen::GlobalSearch {
+            // Big-screen Search lays its own box and keeps it (see `big_search.rs`).
+            return self.big_search_sync_inline();
+        }
         let always = matches!(self.screen, Screen::GlobalSearch | Screen::MigrateSearch);
         match self.screen_search() {
             Some((q, hint)) if always || !q.trim().is_empty() => self.show_inline_search(q, hint, false),
@@ -3112,6 +3116,10 @@ impl AppState {
                 }
             }
             Screen::GlobalSearch => {
+                // Big-screen Search puts the keyboard away and sends a site's search to its grid.
+                if self.big_search_submit(&q) {
+                    return;
+                }
                 if !q.is_empty() {
                     self.start_global_search(q);
                 }
@@ -9646,6 +9654,9 @@ pub mod big_menu;
 #[cfg(test)]
 #[path = "big_menu_tests.rs"]
 mod big_menu_tests;
+#[cfg(test)]
+#[path = "big_search_tests.rs"]
+mod big_search_tests;
 #[path = "big_kept.rs"]
 pub mod big_kept;
 #[cfg(any(test, feature = "samples"))]

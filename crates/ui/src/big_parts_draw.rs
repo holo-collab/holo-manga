@@ -154,7 +154,7 @@ fn put(gl: &Gl, r: &mut Renderer, batch: &mut Batch, scale: f32, l: Line) -> f32
 }
 
 /// Where a line of `px` words sits so its capitals are centred on `cy`.
-fn centred(cy: f32, px: f32) -> f32 {
+pub(crate) fn centred(cy: f32, px: f32) -> f32 {
     cy + px * 0.36
 }
 

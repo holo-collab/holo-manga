@@ -143,7 +143,7 @@ fn a_page_opened_from_elsewhere_goes_back_to_where_it_was_opened() {
 fn search_from_the_menu_closes_it_and_opens_search() {
     let (db, mut st) = sample(BigKind::Menu);
     press(&mut st, &db, PadButton::A);
-    assert_eq!(st.big_layer(), None);
+    assert_eq!(st.big_layer(), Some(BigLayer::Keyboard), "the menu is closed; the keyboard is open for typing");
     assert_eq!(st.screen, Screen::GlobalSearch);
 }
 
