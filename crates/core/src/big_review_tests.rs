@@ -361,3 +361,17 @@ fn x_on_updates_says_which_side_it_checks() {
     let msg = st.active_toast().unwrap_or("").to_string();
     assert!(msg.contains("manga") && msg.contains("Anime tab"), "the toast names the side and where the other one is checked: {msg}");
 }
+
+// Minor 10
+
+#[test]
+fn a_site_cover_not_in_the_library_has_no_mark_or_download_rows() {
+    let (db, mut st) = big_sample(BigKind::Site, big_setup(1280.0, 800.0)).unwrap();
+    site_items(&mut st, 6);
+    st.browse_loading = false;
+    let _ = st.big_focus_target().unwrap();
+    st.big_press(PadButton::Y, 0, &db);
+    let rows: Vec<String> = st.big.options.as_ref().expect("options open").rows.iter().map(|r| r.0.clone()).collect();
+    assert!(!rows.iter().any(|r| r.starts_with("Mark all") || r.starts_with("Download")), "{rows:?}");
+    assert!(rows.iter().any(|r| r == "Add to library"), "{rows:?}");
+}

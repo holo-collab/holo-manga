@@ -167,6 +167,10 @@ impl AppState {
                     ((if anime { "Download unwatched" } else { "Download unread" }).to_string(), OptAct::DownloadUnread),
                     ((if m.in_library { "Remove from library" } else { "Add to library" }).to_string(), OptAct::ToggleLibrary),
                 ];
+                // A title the library has no row for yet (a site's cover) has nothing to mark or download.
+                if m.id == 0 {
+                    rows.retain(|r| !matches!(r.1, OptAct::MarkAllRead | OptAct::DownloadUnread));
+                }
                 match page {
                     Some(BigPage::Grid) => rows.push(("Sort and filter".to_string(), OptAct::SortFilter)),
                     // On the title's own page "Open" would open the page it is on; the
