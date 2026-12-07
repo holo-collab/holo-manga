@@ -518,6 +518,25 @@ pub struct MigrateSourceSummary {
     pub is_installed: bool,
 }
 
+/// One tracking link of a title, every field Mihon's backup carries for one. Kept for the
+/// tracker feature to come; nothing in the app shows it. A tracker id this app does not know
+/// is kept as it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrackLink {
+    pub tracker_id: i32,
+    pub remote_id: i64,
+    pub library_id: i64,
+    pub title: String,
+    pub last_chapter_read: f32,
+    pub total_chapters: i32,
+    pub score: f32,
+    pub status: i32,
+    pub start_date: i64,
+    pub finish_date: i64,
+    pub tracking_url: String,
+    pub private: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct BackupStats {
     pub manga_count: usize,

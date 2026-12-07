@@ -49,6 +49,7 @@ struct PbManga {
     categories: Vec<i64>,
     chapters: Vec<PbChapter>,
     history: Vec<PbHistory>,
+    tracks: Vec<crate::model::TrackLink>,
     kind: i32,
     /// From Aniyomi's anime list: its categories are Aniyomi's anime categories.
     aniyomi_anime: bool,
@@ -234,6 +235,63 @@ fn parse_history(buf: &[u8]) -> PbHistory {
     h
 }
 
+fn le_f32(b: &[u8]) -> f32 {
+    f32::from_le_bytes([b[0], b[1], b[2], b[3]])
+}
+
+/// One tracking link as Mihon writes it (BackupTracking). The remote id is in field 100, or in
+/// the old field 3 when 100 is not there.
+fn parse_track(buf: &[u8]) -> crate::model::TrackLink {
+    let mut t = crate::model::TrackLink::default();
+    let mut old_remote = 0i64;
+    for_each_field(buf, |fn_num, wt, v, b| match (fn_num, wt) {
+        (1, 0) => t.tracker_id = v as i32,
+        (2, 0) => t.library_id = v as i64,
+        (3, 0) => old_remote = v as i32 as i64,
+        (4, 2) => t.tracking_url = as_str(b),
+        (5, 2) => t.title = as_str(b),
+        (6, 5) if b.len() == 4 => t.last_chapter_read = le_f32(b),
+        (7, 0) => t.total_chapters = v as i32,
+        (8, 5) if b.len() == 4 => t.score = le_f32(b),
+        (9, 0) => t.status = v as i32,
+        (10, 0) => t.start_date = v as i64,
+        (11, 0) => t.finish_date = v as i64,
+        (12, 0) => t.private = v != 0,
+        (100, 0) => t.remote_id = v as i64,
+        _ => {}
+    });
+    if t.remote_id == 0 {
+        t.remote_id = old_remote;
+    }
+    t
+}
+
+fn write_track(t: &crate::model::TrackLink) -> Vec<u8> {
+    let mut b = Vec::new();
+    // Mihon has no default for these two, so they are always written.
+    write_tag(&mut b, 1, 0);
+    write_varint(&mut b, t.tracker_id as i64 as u64);
+    write_tag(&mut b, 2, 0);
+    write_varint(&mut b, t.library_id as u64);
+    write_str(&mut b, 4, &t.tracking_url);
+    write_str(&mut b, 5, &t.title);
+    let write_f32 = |b: &mut Vec<u8>, field: u32, v: f32| {
+        if v != 0.0 {
+            write_tag(b, field, 5);
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+    };
+    write_f32(&mut b, 6, t.last_chapter_read);
+    write_i64(&mut b, 7, t.total_chapters as i64);
+    write_f32(&mut b, 8, t.score);
+    write_i64(&mut b, 9, t.status as i64);
+    write_i64(&mut b, 10, t.start_date);
+    write_i64(&mut b, 11, t.finish_date);
+    write_i64(&mut b, 12, t.private as i64);
+    write_i64(&mut b, 100, t.remote_id);
+    b
+}
+
 fn parse_manga(buf: &[u8], aniyomi_anime: bool) -> PbManga {
     let mut m = PbManga { favorite: true, aniyomi_anime, kind: aniyomi_anime as i32, ..Default::default() };
     for_each_field(buf, |fn_num, wt, v, b| match (fn_num, wt) {
@@ -257,6 +315,7 @@ fn parse_manga(buf: &[u8], aniyomi_anime: bool) -> PbManga {
             }
         }
         (100, 0) => m.favorite = v != 0,
+        (18, 2) => m.tracks.push(parse_track(b)),
         (104, 2) => m.history.push(parse_history(b)),
         _ => {}
     });
@@ -544,6 +603,10 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
             } else {
                 stats.manga_count += 1;
             }
+            // A backup with links for the title replaces the ones kept; one without leaves them.
+            if !m.tracks.is_empty() {
+                crate::db::set_tracks_on(&tx, manga_id, &m.tracks).map_err(|e| e.to_string())?;
+            }
 
             // A backup leaves out a position of 0, which is the newest chapter. Only when no
             // chapter has a position at all does the backup's own list order stand in.
@@ -795,6 +858,10 @@ pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool)
             }
             write_bytes(&mut mb, 16, &chb);
             stats.chapter_count += 1;
+        }
+
+        for t in db.list_tracks(m.id).unwrap_or_default() {
+            write_bytes(&mut mb, 18, &write_track(&t));
         }
 
         if let Some(hlist) = hist_by_manga.get(&m.id) {
@@ -1980,4 +2047,150 @@ mod tests {
         assert!(e.starts_with("Cannot write backup"), "{e}");
     }
 
+
+    /// One tracking link written the way Mihon writes it (floats as 4 bytes).
+    fn mihon_track(tracker: i64, remote: i64, extra: bool) -> Vec<u8> {
+        let mut t = Vec::new();
+        write_tag(&mut t, 1, 0);
+        write_varint(&mut t, tracker as u64);
+        write_tag(&mut t, 2, 0);
+        write_varint(&mut t, 31337);
+        write_str(&mut t, 4, &format!("https://tracker.example/{remote}"));
+        write_str(&mut t, 5, "Frieren on a tracker");
+        write_tag(&mut t, 6, 5);
+        t.extend_from_slice(&7.5f32.to_le_bytes());
+        write_i64(&mut t, 7, 28);
+        write_tag(&mut t, 8, 5);
+        t.extend_from_slice(&8.5f32.to_le_bytes());
+        write_i64(&mut t, 9, 3);
+        write_i64(&mut t, 10, 1_600_000_000_000);
+        write_i64(&mut t, 11, 1_650_000_000_000);
+        if extra {
+            write_i64(&mut t, 12, 1);
+        }
+        write_i64(&mut t, 100, remote);
+        t
+    }
+
+    fn mihon_backup_with_tracks(tracks: &[Vec<u8>]) -> Vec<u8> {
+        let mut m = Vec::new();
+        write_i64(&mut m, 1, 2499283573021220255);
+        write_str(&mut m, 2, "/title/abc");
+        write_str(&mut m, 3, "Frieren");
+        write_i64(&mut m, 100, 1);
+        for t in tracks {
+            write_bytes(&mut m, 18, t);
+        }
+        let mut pb = Vec::new();
+        write_bytes(&mut pb, 1, &m);
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&pb).unwrap();
+        gz.finish().unwrap()
+    }
+
+    fn frieren_id(db: &MangaDb) -> i64 {
+        db.list_library(None, "", 0).unwrap()[0].id
+    }
+
+    #[test]
+    fn a_mihon_backup_restores_every_tracking_link_of_a_title() {
+        let bytes = mihon_backup_with_tracks(&[mihon_track(2, 1234, false), mihon_track(1, 99, true)]);
+        let mut db = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_bytes(&mut db, &bytes).unwrap();
+        let links = db.list_tracks(frieren_id(&db)).unwrap();
+        assert_eq!(links.len(), 2);
+        assert_eq!(
+            links[0],
+            crate::model::TrackLink {
+                tracker_id: 2,
+                remote_id: 1234,
+                library_id: 31337,
+                title: "Frieren on a tracker".into(),
+                last_chapter_read: 7.5,
+                total_chapters: 28,
+                score: 8.5,
+                status: 3,
+                start_date: 1_600_000_000_000,
+                finish_date: 1_650_000_000_000,
+                tracking_url: "https://tracker.example/1234".into(),
+                private: false,
+            }
+        );
+        assert_eq!((links[1].tracker_id, links[1].remote_id, links[1].private), (1, 99, true));
+    }
+
+    #[test]
+    fn tracking_links_survive_backup_restore_backup_field_for_field() {
+        let bytes = mihon_backup_with_tracks(&[mihon_track(2, 1234, false), mihon_track(1, 99, true)]);
+        let mut db1 = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_bytes(&mut db1, &bytes).unwrap();
+        let before = db1.list_tracks(frieren_id(&db1)).unwrap();
+        let p1 = temp_backup("tracks1.tachibk");
+        create_tachibk_file(&db1, &p1).unwrap();
+        let mut db2 = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_file(&mut db2, &p1).unwrap();
+        assert_eq!(db2.list_tracks(frieren_id(&db2)).unwrap(), before);
+        let p2 = temp_backup("tracks2.tachibk");
+        create_tachibk_file(&db2, &p2).unwrap();
+        let mut raw = Vec::new();
+        GzDecoder::new(&std::fs::read(&p2).unwrap()[..]).read_to_end(&mut raw).unwrap();
+        let _ = std::fs::remove_file(&p1);
+        let _ = std::fs::remove_file(&p2);
+        // What Mihon reads from field 18 of the title is what Mihon wrote.
+        let mut written = Vec::new();
+        for_each_field(&raw, |f, w, _, b| {
+            if (f, w) == (1, 2) {
+                for_each_field(b, |f2, w2, _, b2| {
+                    if (f2, w2) == (18, 2) {
+                        written.push(b2.to_vec());
+                    }
+                });
+            }
+        });
+        assert_eq!(written, vec![mihon_track(2, 1234, false), mihon_track(1, 99, true)]);
+    }
+
+    #[test]
+    fn a_backup_with_no_tracking_links_restores_and_writes_none() {
+        let bytes = mihon_backup_with_tracks(&[]);
+        let mut db = MangaDb::open_in_memory().unwrap();
+        let got = restore_tachibk_bytes(&mut db, &bytes).unwrap();
+        assert_eq!(got.manga_count, 1);
+        assert!(db.list_tracks(frieren_id(&db)).unwrap().is_empty());
+        let p = temp_backup("notracks.tachibk");
+        create_tachibk_file(&db, &p).unwrap();
+        let mut raw = Vec::new();
+        GzDecoder::new(&std::fs::read(&p).unwrap()[..]).read_to_end(&mut raw).unwrap();
+        let _ = std::fs::remove_file(&p);
+        let mut field18 = 0;
+        for_each_field(&raw, |f, w, _, b| {
+            if (f, w) == (1, 2) {
+                for_each_field(b, |f2, _, _, _| field18 += (f2 == 18) as usize);
+            }
+        });
+        assert_eq!(field18, 0);
+    }
+
+    #[test]
+    fn a_tracker_this_app_does_not_know_is_kept() {
+        let bytes = mihon_backup_with_tracks(&[mihon_track(987_654, 5, false)]);
+        let mut db = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_bytes(&mut db, &bytes).unwrap();
+        let links = db.list_tracks(frieren_id(&db)).unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].tracker_id, 987_654);
+    }
+
+    #[test]
+    fn the_old_remote_id_field_is_read_when_the_new_one_is_missing() {
+        // Older Mihon backups put the remote id in field 3.
+        let mut t = Vec::new();
+        write_i64(&mut t, 1, 3);
+        write_i64(&mut t, 2, 1);
+        write_i64(&mut t, 3, 4321);
+        let bytes = mihon_backup_with_tracks(&[t]);
+        let mut db = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_bytes(&mut db, &bytes).unwrap();
+        assert_eq!(db.list_tracks(frieren_id(&db)).unwrap()[0].remote_id, 4321);
+    }
 }

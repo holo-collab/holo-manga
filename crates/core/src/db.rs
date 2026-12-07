@@ -137,6 +137,26 @@ impl MangaDb {
         let _ = self.conn.execute("ALTER TABLE chapters ADD COLUMN position_ms INTEGER NOT NULL DEFAULT 0", []);
         let _ = self.conn.execute("ALTER TABLE chapters ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0", []);
         self.conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_manga_kind ON manga(kind, in_library, is_private);")?;
+        // Tracking links a Mihon backup carried: kept and written back out, shown nowhere.
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS manga_tracks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                manga_id INTEGER NOT NULL REFERENCES manga(id) ON DELETE CASCADE,
+                tracker_id INTEGER NOT NULL,
+                remote_id INTEGER NOT NULL DEFAULT 0,
+                library_id INTEGER NOT NULL DEFAULT 0,
+                title TEXT NOT NULL DEFAULT '',
+                last_chapter_read REAL NOT NULL DEFAULT 0,
+                total_chapters INTEGER NOT NULL DEFAULT 0,
+                score REAL NOT NULL DEFAULT 0,
+                status INTEGER NOT NULL DEFAULT 0,
+                start_date INTEGER NOT NULL DEFAULT 0,
+                finish_date INTEGER NOT NULL DEFAULT 0,
+                tracking_url TEXT NOT NULL DEFAULT '',
+                private INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_manga_tracks ON manga_tracks(manga_id);",
+        )?;
         // Every translation pressed: its state, why it failed, and its log.
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS translate_runs (
@@ -959,6 +979,36 @@ impl MangaDb {
         Ok(())
     }
 
+    /// Replaces a title's tracking links with these.
+    pub fn set_tracks(&self, manga_id: i64, links: &[crate::model::TrackLink]) -> rusqlite::Result<()> {
+        set_tracks_on(&self.conn, manga_id, links)
+    }
+
+    /// A title's tracking links, in the order they were saved.
+    pub fn list_tracks(&self, manga_id: i64) -> rusqlite::Result<Vec<crate::model::TrackLink>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT tracker_id, remote_id, library_id, title, last_chapter_read, total_chapters, score, status, start_date, finish_date, tracking_url, private
+             FROM manga_tracks WHERE manga_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![manga_id], |r| {
+            Ok(crate::model::TrackLink {
+                tracker_id: r.get(0)?,
+                remote_id: r.get(1)?,
+                library_id: r.get(2)?,
+                title: r.get(3)?,
+                last_chapter_read: r.get::<_, f64>(4)? as f32,
+                total_chapters: r.get(5)?,
+                score: r.get::<_, f64>(6)? as f32,
+                status: r.get(7)?,
+                start_date: r.get(8)?,
+                finish_date: r.get(9)?,
+                tracking_url: r.get(10)?,
+                private: r.get(11)?,
+            })
+        })?;
+        rows.collect()
+    }
+
     /// One title's history: (chapter url, when last read), every entry it has.
     pub fn history_of_manga(&self, manga_id: i64) -> rusqlite::Result<Vec<(String, i64)>> {
         let mut stmt = self.conn.prepare(
@@ -1549,3 +1599,31 @@ mod tests {
         assert!(names.contains(&"Episode 3".to_string()) && names.contains(&"Episode 2".to_string()), "the download stays: {names:?}");
     }
 }
+
+/// Replaces a title's tracking links with these (also used inside a restore's transaction).
+pub(crate) fn set_tracks_on(conn: &Connection, manga_id: i64, links: &[crate::model::TrackLink]) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM manga_tracks WHERE manga_id = ?1", params![manga_id])?;
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO manga_tracks (manga_id, tracker_id, remote_id, library_id, title, last_chapter_read, total_chapters, score, status, start_date, finish_date, tracking_url, private)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+    )?;
+    for l in links {
+        stmt.execute(params![
+            manga_id,
+            l.tracker_id,
+            l.remote_id,
+            l.library_id,
+            l.title,
+            l.last_chapter_read as f64,
+            l.total_chapters,
+            l.score as f64,
+            l.status,
+            l.start_date,
+            l.finish_date,
+            l.tracking_url,
+            l.private
+        ])?;
+    }
+    Ok(())
+}
+
