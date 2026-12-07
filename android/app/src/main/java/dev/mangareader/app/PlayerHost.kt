@@ -176,7 +176,7 @@ class PlayerHost(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                Log.e(TAG, "Playback failed for $url", error)
+                Log.e(TAG, "Playback failed for ${LogSafe.address(url)}: ${error.errorCodeName}")
                 playingNow = false
                 if (player === p && !av1Tried && error.errorCode in DECODER_ERRORS) {
                     switchToAv1(p, error)
@@ -226,7 +226,7 @@ class PlayerHost(
                     }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "AV1 probe failed for $url", e)
+                Log.w(TAG, "AV1 probe failed for ${LogSafe.address(url)}: ${e.javaClass.simpleName}")
             } finally {
                 try { ex.release() } catch (_: RuntimeException) {}
             }

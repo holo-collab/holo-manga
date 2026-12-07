@@ -20,6 +20,7 @@ class TorrentioRoute(
         private const val FIRST = 7_340_000_000L
         private const val LAST = 7_340_000_099L
         const val TOKEN = "tio|"
+        const val NOT_ITS_OWN = "The add-on gave an address that is not its own, so it was not opened."
 
         /** How long the player waits on a read from the add-on (a part that has not arrived yet). */
         const val READ_LIMIT_MS = 120_000
@@ -106,7 +107,12 @@ class TorrentioRoute(
     /** Starts the torrent and gives the address to play. Mobile data first: off means no call at all. */
     fun resolve(token: String): Pair<String, String> = with("{}") { c ->
         if (metered() && c.mobileData() == false) return@with "{}" to OFF_ON_MOBILE
-        c.post("resolve", JSONObject().put("token", token).toString(), TorrentioClient.RESOLVE_MS).shape("{}") { it }
+        val (json, err) = c.post("resolve", JSONObject().put("token", token).toString(), TorrentioClient.RESOLVE_MS).shape("{}") { it }
+        // The address to play must be the add-on's own; any other is never opened.
+        if (err.isEmpty() && !ownsUrl(try { JSONObject(json).optString("url") } catch (_: Exception) { "" })) {
+            return@with "{}" to NOT_ITS_OWN
+        }
+        json to err
     }
 
     /**

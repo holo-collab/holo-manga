@@ -1,6 +1,7 @@
 package dev.mangareader.app
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -59,6 +60,17 @@ object TorrentioAddon {
         return if (o.endsWith("/")) o else "$o/"
     }
 
+    /** A test hook's value: heard only in a debuggable build (a shipped app never reads the phone's properties). */
+    fun testProp(debuggable: Boolean, name: String, read: (String) -> String?): String? = if (debuggable) read(name) else null
+
+    /** The pin the app checks against, given whether it is a debuggable build and how a property is read. */
+    fun pinWith(debuggable: Boolean, read: (String) -> String?): TranslatePack.PackFile? =
+        pinFor(FILE, testProp(debuggable, "debug.holo.torrentio_pin", read))
+
+    /** The address downloads come from, with the same rule. */
+    fun baseWith(debuggable: Boolean, read: (String) -> String?): String =
+        baseFor(testProp(debuggable, "debug.holo.torrentio_base", read))
+
     /** A debug property of the phone (the test hooks), or null. */
     private fun sysProp(name: String): String? = try {
         val p = Runtime.getRuntime().exec(arrayOf("getprop", name))
@@ -69,7 +81,10 @@ object TorrentioAddon {
         null
     }
 
-    private fun pin(): TranslatePack.PackFile? = pinFor(FILE, sysProp("debug.holo.torrentio_pin"))
+    /** The app is a debuggable build (only then are the test properties heard). */
+    fun debuggable(ctx: Context): Boolean = ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+
+    private fun pin(ctx: Context): TranslatePack.PackFile? = pinWith(debuggable(ctx), ::sysProp)
 
     class Started(val port: Int, val secret: String, val version: String) {
         val base: String get() = "http://127.0.0.1:$port/$secret"
@@ -104,7 +119,7 @@ object TorrentioAddon {
 
     /** The file is downloaded and whole (what the Add-ons row calls "here"). */
     fun isIntact(ctx: Context): Boolean {
-        val pin = pin() ?: return false
+        val pin = pin(ctx) ?: return false
         return published(pin) && present(dir(ctx), pin)
     }
 
@@ -115,7 +130,7 @@ object TorrentioAddon {
 
     /** Downloads the file, shows its progress, keeps it only if the sum is right. Returns (ok, message for the person). */
     fun download(ctx: Context, cancel: AtomicBoolean, progress: (Long, Long) -> Unit): Pair<Boolean, String> {
-        val pin = pin() ?: return false to "The test size and sum for the add-on are not written as size:sha256."
+        val pin = pin(ctx) ?: return false to "The test size and sum for the add-on are not written as size:sha256."
         if (!published(pin)) return false to "The Torrentio add-on is not published yet."
         val dir = dir(ctx)
         if (present(dir, pin)) return true to "The add-on is ready"
@@ -124,7 +139,7 @@ object TorrentioAddon {
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .build()
-        val url = baseFor(sysProp("debug.holo.torrentio_base")) + pin.name
+        val url = baseWith(debuggable(ctx), ::sysProp) + pin.name
         progress(0, pin.size)
         val throttle = Throttle()
         var got = 0L
@@ -153,27 +168,43 @@ object TorrentioAddon {
 
     // --- running ---
 
+    /** How long a start may take before the caller is told, as on the desktop. */
+    const val START_LIMIT_MS = 10_000L
+
+    /** How long a stop is waited for before it is left to finish on its own. */
+    const val STOP_LIMIT_MS = 3_000L
+
+    private val startPool = Executors.newCachedThreadPool { r -> Thread(r, "torrentio-start").apply { isDaemon = true } }
+    private val gate = StartGate<Started>(START_LIMIT_MS, startPool)
     private val lock = Any()
-    @Volatile private var started: Started? = null
     private var callback: ConnectivityManager.NetworkCallback? = null
     private val tell = Executors.newSingleThreadExecutor { r -> Thread(r, "torrentio-net").apply { isDaemon = true } }
+    private val closer = Executors.newSingleThreadExecutor { r -> Thread(r, "torrentio-close").apply { isDaemon = true } }
     @Volatile private var lastMetered: Boolean? = null
+    @Volatile private var debugBuild = false
     private var appCtx: Context? = null
 
     /** The running add-on's address, without starting it. */
-    fun runningBase(): String? = started?.base
+    fun runningBase(): String? = gate.current()?.base
 
     /**
      * Starts the add-on if it is not running (only a downloaded file whose size and sum are right is
-     * loaded) and returns its address, or null. The reason a start failed goes to [lastError].
+     * loaded) and returns its address, or null. The reason a start failed goes to [lastError]. No lock is
+     * held while it starts, and a start that does not answer in [START_LIMIT_MS] is an error here.
      */
-    fun ensureStarted(ctx: Context): String? = synchronized(lock) {
-        started?.let { return it.base }
+    fun ensureStarted(ctx: Context): String? {
+        gate.current()?.let { return it.base }
         lastError = null
-        val pin = pin()
+        val result = gate.get { startNow(ctx) }
+        val s = result.getOrNull()
+        if (s == null) lastError = result.exceptionOrNull()?.message
+        return s?.base
+    }
+
+    private fun startNow(ctx: Context): Result<Started> {
+        val pin = pin(ctx)
         if (pin == null || !published(pin) || !present(dir(ctx), pin)) {
-            lastError = "Needs Torrentio. Get it in Add-ons."
-            return null
+            return Result.failure(IllegalStateException("Needs Torrentio. Get it in Add-ons."))
         }
         val so = File(dir(ctx), pin.name)
         val data = dataDir(ctx).apply { mkdirs() }
@@ -182,22 +213,21 @@ object TorrentioAddon {
         val result = parseStart(line)
         val s = result.getOrNull()
         if (s == null) {
-            lastError = result.exceptionOrNull()?.message
-            Log.w(TAG, "the add-on did not start: $lastError")
-            return null
+            Log.w(TAG, "the add-on did not start: ${result.exceptionOrNull()?.message}")
+            return result
         }
-        Log.i(TAG, "start line: port=${s.port} secret=${s.secret.take(4)}... version=${s.version}")
-        started = s
+        Log.i(TAG, "start line: ${LogSafe.started(s.port, s.version)}")
+        debugBuild = debuggable(ctx)
         watchNetwork(ctx.applicationContext, TorrentioClient(s.base))
-        s.base
+        return result
     }
 
     /** Why the last start did not happen, as a sentence for the person. */
     @Volatile var lastError: String? = null
         private set
 
-    /** The phone's own word on it. A test can force "metered" with `setprop debug.holo.torrentio_metered 1`. */
-    private fun forced(): Boolean = sysProp("debug.holo.torrentio_metered") == "1"
+    /** The phone's own word on it. A debuggable build can force "metered" with `setprop debug.holo.torrentio_metered 1`. */
+    private fun forced(): Boolean = debugBuild && testProp(true, "debug.holo.torrentio_metered", ::sysProp) == "1"
 
     private fun isMetered(cm: ConnectivityManager): Boolean = forced() || cm.isActiveNetworkMetered
 
@@ -238,17 +268,22 @@ object TorrentioAddon {
 
     /** The player closed: the add-on pauses its torrents. Does nothing if it is not running. */
     fun playerClosed() {
-        val s = started ?: return
-        tell.execute { TorrentioClient(s.base).close() }
+        val s = gate.current() ?: return
+        closer.execute { TorrentioClient(s.base).close() }
     }
 
-    /** Stops the add-on and the watching. Safe when it is not running. */
-    fun stop() = synchronized(lock) {
-        val s = started
-        started = null
+    /**
+     * Stops the add-on and the watching. Safe when it is not running. What it takes is quick; the add-on's
+     * own stop is waited for at most [STOP_LIMIT_MS] and then left to finish by itself.
+     */
+    fun stop() {
+        val s = gate.clear()
         lastMetered = null
-        val cb = callback
-        callback = null
+        val cb: ConnectivityManager.NetworkCallback?
+        synchronized(lock) {
+            cb = callback
+            callback = null
+        }
         if (cb != null) {
             try {
                 appCtx?.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
@@ -257,8 +292,13 @@ object TorrentioAddon {
         }
         if (s != null) {
             Log.i(TAG, "stopping the add-on")
-            nativeStop()
+            if (!Limits.runWithin(STOP_LIMIT_MS) { nativeStop() }) Log.w(TAG, "the add-on did not stop in time; it is left to finish")
         }
+    }
+
+    /** For a window that is closing: the stop goes to a worker and nobody waits for it. */
+    fun stopInBackground() {
+        Thread({ stop() }, "torrentio-stop").apply { isDaemon = true }.start()
     }
 
     /** Remove: stops the add-on, then deletes its folder with everything in it. */

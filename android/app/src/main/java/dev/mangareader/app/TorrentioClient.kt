@@ -16,6 +16,9 @@ class TorrentioClient(private val base: String) {
         /** A little over the add-on's own 20 s for the sites, so its sentence arrives instead of ours. */
         const val CATALOGUE_MS = 25_000
         const val RESOLVE_MS = 100_000
+
+        /** The player's close is short: it never keeps anyone waiting. */
+        const val CLOSE_MS = 3_000
         const val NOT_ANSWERING = "The add-on is not answering. Try again."
     }
 
@@ -65,7 +68,7 @@ class TorrentioClient(private val base: String) {
     fun stats(hash: String): Result<String> = get("stats", listOf("hash" to hash))
 
     /** The player closed: the add-on pauses its torrents. */
-    fun close(): Result<String> = post("close", "{}")
+    fun close(): Result<String> = post("close", "{}", CLOSE_MS)
 
     /** Whether the add-on is allowed to work on mobile data, or null if it could not be asked. */
     fun mobileData(): Boolean? = get("settings").getOrNull()?.let {

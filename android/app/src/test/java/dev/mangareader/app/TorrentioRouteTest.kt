@@ -52,7 +52,7 @@ class TorrentioRouteTest {
             path.startsWith("/$secret/episodes") -> 200 to """[{"url":"series/kitsu:1:1","name":"Episode 1","chapter_number":1.0,"date_upload":0}]"""
             path.startsWith("/$secret/videos") -> 200 to """[{"name":"Torrentio","lazy":false,"token":"tio|series/kitsu:1:1","videos":[]}]"""
             path.startsWith("/$secret/settings") -> 200 to """{"mobile_data":$mobileData}"""
-            path.startsWith("/$secret/resolve") -> if (body.contains("bad")) 504 to """{"error":"Nobody is sharing this version right now. Pick another one."}""" else 200 to """{"token":"tio|a|1","url":"http://127.0.0.1:1/$secret/stream/a/1/x.mkv"}"""
+            path.startsWith("/$secret/resolve") -> if (body.contains("bad")) 504 to """{"error":"Nobody is sharing this version right now. Pick another one."}""" else if (body.contains("foreign")) 200 to """{"token":"tio|foreign|1","url":"http://evil.example/x.mkv"}""" else 200 to """{"token":"tio|a|1","url":"http://127.0.0.1:${sock.localPort}/$secret/stream/a/1/x.mkv"}"""
             path.startsWith("/$secret/network") -> 200 to """{"metered":true,"blocked":true}"""
             path.startsWith("/$secret/close") -> 200 to "{}"
             path.startsWith("/$secret/stats") -> if (path.contains("hash=bbbbbbbb")) 200 to """{"state":"blocked","down_bps":0,"sharers":0,"have_bytes":0,"waited_ms":0,"error":"You are on mobile data."}""" else 200 to """{"state":"loading","down_bps":2048,"up_bps":10,"sharers":3,"have_bytes":4096,"file_bytes":99999,"waited_ms":1500,"since_last_byte_ms":40,"error":""}""" 
@@ -271,5 +271,16 @@ class TorrentioRouteTest {
         // Every other source keeps the ordinary step.
         assertEquals(10L, TorrentioRoute.resolveWaitS("123|a|1", 10))
         assertEquals(10L, TorrentioRoute.videosWaitS(1234L, 10))
+    }
+
+    @Test
+    fun an_address_that_is_not_the_add_ons_own_is_an_error_not_a_video() {
+        val (json, err) = route().resolve("tio|foreign|1")
+        assertEquals("{}", json)
+        assertTrue(err, err.contains("not its own"))
+        // Its own address is passed on as before.
+        val (ok, none) = route().resolve("tio|a|1")
+        assertEquals("", none)
+        assertTrue(ok.contains("/stream/a/1/x.mkv"))
     }
 }

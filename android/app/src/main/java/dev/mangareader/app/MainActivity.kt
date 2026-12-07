@@ -654,7 +654,7 @@ class MainActivity : Activity() {
         downloadPool.shutdownNow()
         // Nothing of the add-on keeps running once the app is closed (a library update that is
         // still going on may be using it: that one stops it itself when it finishes).
-        if (isFinishing && !keepUpdate) TorrentioAddon.stop()
+        if (isFinishing && !keepUpdate) TorrentioAddon.stopInBackground()
         super.onDestroy()
     }
 
@@ -933,25 +933,25 @@ class MainActivity : Activity() {
         }
     }
 
-    private val torrentCalls = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "torrentio-calls").apply { isDaemon = true } }
+    private val torrentCalls = TorrentioCalls()
 
     /** The loading line's numbers from the running add-on (never starts it). */
     fun onPollTorrentStats(hash: String) {
-        torrentCalls.execute {
-            val text = TorrentioRoute.of(this).stats(hash) ?: return@execute
-            nativeTorrentStats(text)
+        torrentCalls.run {
+            val text = TorrentioRoute.of(this).stats(hash) ?: return@run
+            nativeTorrentStats(hash, text)
         }
     }
 
     /** The add-on's settings the app keeps: sent to it if it runs, and again after each start. */
     fun onTorrentioSettings(json: String) {
-        android.util.Log.i("HoloTorrentio", "settings from the app: $json")
-        torrentCalls.execute { TorrentioRoute.of(this).settings(json) }
+        android.util.Log.i("HoloTorrentio", "settings from the app: ${LogSafe.settingsKeys(json)}")
+        torrentCalls.run { TorrentioRoute.of(this).settings(json) }
     }
 
     /** The player closed: a running add-on pauses what it was fetching. */
     fun onCloseTorrent() {
-        torrentCalls.execute { TorrentioRoute.of(this).closeTorrent() }
+        torrentCalls.close { TorrentioRoute.of(this).closeTorrent() }
     }
 
     /** Relay that fetches video over HTTP/2 with the extension's headers (no disk cache, no call limit). */
@@ -1131,7 +1131,7 @@ class MainActivity : Activity() {
 
     private external fun nativeVideosLoaded(json: String, error: String)
     private external fun nativeVideoResolved(token: String, json: String, error: String)
-    private external fun nativeTorrentStats(json: String)
+    private external fun nativeTorrentStats(hash: String, json: String)
     private external fun nativePlaybackState(playing: Boolean, buffering: Boolean, posMs: Long, durMs: Long, w: Int, h: Int)
     private external fun nativePlaybackError(msg: String)
     private external fun nativePlaybackCompleted()

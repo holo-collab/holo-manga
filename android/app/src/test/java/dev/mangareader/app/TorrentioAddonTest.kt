@@ -67,7 +67,22 @@ class TorrentioAddonTest {
     }
 
     @Test
-    fun a_test_override_sets_size_and_sum() {
+    fun a_release_build_ignores_the_test_properties_and_never_reads_them() {
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val phone = mapOf("debug.holo.torrentio_pin" to "1234:" + "ab".repeat(32), "debug.holo.torrentio_base" to "http://evil.example/")
+        val read = { name: String -> reads.incrementAndGet(); phone[name] }
+        // A shipped build: the release file from the release address, and no property is even looked at.
+        assertEquals(TorrentioAddon.FILE, TorrentioAddon.pinWith(false, read))
+        assertEquals(TorrentioAddon.BASE, TorrentioAddon.baseWith(false, read))
+        assertNull(TorrentioAddon.testProp(false, "debug.holo.torrentio_metered", read))
+        assertEquals("no phone property is read in a release build", 0, reads.get())
+        // A debuggable build hears them.
+        assertEquals(1234L, TorrentioAddon.pinWith(true, read)!!.size)
+        assertEquals("http://evil.example/", TorrentioAddon.baseWith(true, read))
+    }
+
+    @Test
+    fun the_size_and_sum_are_read_as_size_colon_sum() {
         val pin = TorrentioAddon.pinFor(TorrentioAddon.FILE, "1234:" + "ab".repeat(32))!!
         assertEquals(1234L, pin.size)
         assertEquals("ab".repeat(32), pin.sha256)

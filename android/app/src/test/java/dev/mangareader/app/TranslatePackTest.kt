@@ -117,4 +117,23 @@ class TranslatePackTest {
         }
         assertEquals("Downloading the translation pack: 6 of 6 MB", seen.last())
     }
+
+    @Test
+    fun a_download_that_would_pass_the_pinned_size_stops_at_once_and_keeps_nothing() {
+        val dir = tmp()
+        val size = 100_000
+        val f = TranslatePack.PackFile("x.bin", size.toLong(), sha(ByteArray(size)))
+        var served = 0L
+        // An endless stream: the install must not read on past the size it was promised.
+        val endless = object : java.io.InputStream() {
+            override fun read(): Int { served++; return 0 }
+            override fun read(b: ByteArray, off: Int, len: Int): Int { java.util.Arrays.fill(b, off, off + len, 0); served += len; return len }
+        }
+        File(dir, "x.bin").writeText("older copy")
+        assertFalse(TranslatePack.install(dir, f, endless))
+        assertTrue("read $served bytes of a $size byte file", served <= size + 128 * 1024)
+        assertFalse(File(dir, "x.bin").exists())
+        assertFalse(File(dir, "x.bin.part").exists())
+        dir.deleteRecursively()
+    }
 }

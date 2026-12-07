@@ -67,16 +67,24 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:1.9.2")
     // Sound decoder for ac3, eac3, dts and truehd (Media3's own FFmpeg module, LGPL build).
     // Built by tools/build-ffmpeg-decoder.sh; the AAR is a build product and is not in git.
-    val ffmpegDecoder = file("libs/media3-decoder-ffmpeg-lgpl.aar")
-    if (!ffmpegDecoder.exists()) {
-        throw GradleException("Missing android/app/libs/media3-decoder-ffmpeg-lgpl.aar: run tools/build-ffmpeg-decoder.sh")
-    }
-    implementation(files(ffmpegDecoder))
+    // A missing file stops only the tasks that build the app (see checkFfmpegDecoder below), not
+    // Gradle's own set-up, so clean, tasks and the like work without it.
+    implementation(files(file("libs/media3-decoder-ffmpeg-lgpl.aar")))
     implementation("io.reactivex:rxjava:1.3.8")
     implementation("uy.kohesive.injekt:injekt-core:1.16.1")
     implementation("androidx.preference:preference-ktx:1.2.1")
     implementation("androidx.core:core-ktx:1.15.0")
 }
+
+val checkFfmpegDecoder = tasks.register("checkFfmpegDecoder") {
+    val aar = file("libs/media3-decoder-ffmpeg-lgpl.aar")
+    doLast {
+        if (!aar.exists()) {
+            throw GradleException("Missing android/app/libs/media3-decoder-ffmpeg-lgpl.aar: run tools/build-ffmpeg-decoder.sh")
+        }
+    }
+}
+tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(checkFfmpegDecoder) }
 
 // A release build must not be made while the Torrentio add-on's size and sum are still the placeholder
 // (the app would have nothing it could check a download against). HOLO_TORRENTIO_UNPUBLISHED=1 lets a

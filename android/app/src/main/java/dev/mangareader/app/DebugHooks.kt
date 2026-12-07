@@ -15,8 +15,15 @@ import java.util.concurrent.atomic.AtomicInteger
 object DebugHooks {
     private const val TAG = "HoloDebug"
 
+    /** Whether a hook may run here: the add-on's walk is for debuggable builds only. */
+    fun allowed(cmd: String, debuggable: Boolean): Boolean = debuggable || cmd.substringBefore(':') != "tiovideos"
+
     /** `stress:N:host` (N lookups at once, the phone's own lookup, no cache), `stressapp:N:host` (the same through the app's lookup), `notify`, `errors`. */
     fun run(cmd: String, host: MainActivity) {
+        if (!allowed(cmd, TorrentioAddon.debuggable(host))) {
+            Log.w(TAG, "that hook is for debuggable builds")
+            return
+        }
         val parts = cmd.split(':')
         when (parts.firstOrNull()) {
             "stress" -> stress(parts.getOrNull(1)?.toIntOrNull() ?: 50, parts.getOrNull(2) ?: "example.com", viaApp = false)

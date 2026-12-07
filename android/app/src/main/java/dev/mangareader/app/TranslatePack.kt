@@ -101,13 +101,15 @@ object TranslatePack {
                     out.write(buf, 0, n)
                     size += n
                     onBytes(n.toLong())
+                    // More than the pinned size is wrong whatever the sum: stop, keep nothing.
+                    if (size > f.size) break
                 }
             }
         } catch (t: Throwable) {
             part.delete()
             throw t
         }
-        if (size != f.size || hex(md.digest()) != f.sha256) {
+        if (size > f.size || size != f.size || hex(md.digest()) != f.sha256) {
             part.delete()
             target.delete()
             return false
