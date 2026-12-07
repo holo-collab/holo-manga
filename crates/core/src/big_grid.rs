@@ -14,3 +14,9 @@ impl AppState {
     /// Moves the grid's own motion on; true while it is still moving.
     pub(crate) fn bs_grid_step(&mut self, _dt: f32) -> bool { false }
 }
+
+/// The state for one of this page's samples; none built yet.
+#[cfg(any(test, feature = "samples"))]
+pub(crate) fn grid_sample(_kind: super::big_samples::BigKind, _s: super::modal_samples::SampleSetup) -> Option<(MangaDb, AppState)> {
+    None
+}

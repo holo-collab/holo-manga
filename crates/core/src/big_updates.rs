@@ -14,3 +14,9 @@ impl AppState {
     /// Reloads the list when the Updates tab is landed on.
     pub(crate) fn bs_updates_reload(&mut self, _db: &MangaDb) {}
 }
+
+/// The state for one of this page's samples; none built yet.
+#[cfg(any(test, feature = "samples"))]
+pub(crate) fn updates_sample(_kind: super::big_samples::BigKind, _s: super::modal_samples::SampleSetup) -> Option<(MangaDb, AppState)> {
+    None
+}

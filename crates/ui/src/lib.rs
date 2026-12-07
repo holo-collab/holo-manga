@@ -5,6 +5,15 @@ pub mod draw_ui;
 pub mod palette;
 pub mod text_dialog;
 mod page_slide;
+pub(crate) mod big_draw;
+pub(crate) mod big_parts_draw;
+mod big_grid_draw;
+mod big_updates_draw;
+mod big_browse_draw;
+mod big_title_draw;
+mod big_menu_draw;
+mod big_search_draw;
+mod big_keyboard_draw;
 pub(crate) mod loading;
 #[cfg(test)]
 mod loading_tests;
@@ -22,6 +31,8 @@ mod panel_spacing_tests;
 mod versions_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod big_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod big_spacing_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod pick_page_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]

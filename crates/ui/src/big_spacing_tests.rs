@@ -1,0 +1,763 @@
+//! One measuring test for every big-screen screen and state (`BigKind::ALL`), the same idea as
+//! the normal interface's panel test. Each built sample is drawn at rest by the real screen
+//! code at four window shapes, and what the parts logged and drew is measured against the
+//! shared rules:
+//!  - the first thing drawn covers the window in black;
+//!  - the top bar is 88 (scaled) high with its line (not on Search), the hints strip 64 with its line;
+//!  - nothing of the content sticks out past the side margins (48; a grid's own left edge);
+//!  - every line of words is at least 18 (scaled), reading text at least 22, and stays inside
+//!    the part it belongs to (cut with "..." rather than drawn over the next);
+//!  - every list row and menu row is at least 72 high;
+//!  - the grid's tiles are a tile and 20 apart across and a tile and 22 apart down;
+//!  - exactly one frame (6 thick, in the blue) round the highlighted thing, none without one.
+//! The rules are one function over what was drawn (`rule_failures`), so the tests below can
+//! hand it a picture with one rule broken on purpose and see it fail.
+//! `BIG_TABLE=/path/file.txt` writes every sample and size with its verdict; `BIG_SHOTS=/dir`
+//! saves each picture as raw RGBA (`<name>.rgba`).
+
+use manga_core::db::MangaDb;
+use manga_core::ui::big_parts::*;
+use manga_core::ui::big_samples::{big_sample, big_setup, BigKind, ALL_BUILT};
+use manga_core::ui::{AppState, MainTab, PadButton, Screen, SettingsSection, Target};
+use manga_draw::batch::{Batch, Instance, KIND_SHAPE};
+use manga_draw::Rect;
+use manga_platform::gpu::Gl;
+use manga_platform::page_pass::PagePass;
+use manga_platform::render::{Renderer, RendererConfig};
+
+use crate::big_parts_draw::{self as parts, BigLogItem, BIG_LOG};
+use crate::draw_ui::draw_app;
+
+/// The window shapes: the deck, a 16:10 screen, a 16:9 screen and an ultra-wide one.
+const SIZES: [(f32, f32); 4] = [(1280.0, 800.0), (1920.0, 1200.0), (1920.0, 1080.0), (2560.0, 1080.0)];
+
+/// What one frame drew.
+#[derive(Clone)]
+struct Frame {
+    instances: Vec<Instance>,
+    log: Vec<BigLogItem>,
+}
+
+/// What the rules need to know about the page the frame shows.
+#[derive(Clone)]
+struct Opts {
+    top_bar: bool,
+    /// The highlighted thing's rect, when something is highlighted.
+    focus: Option<Rect>,
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() <= 0.5
+}
+
+fn rect_near(a: Rect, b: Rect) -> bool {
+    near(a.x, b.x) && near(a.y, b.y) && near(a.w, b.w) && near(a.h, b.h)
+}
+
+fn inside(inner: Rect, outer: Rect, slack: f32) -> bool {
+    inner.x >= outer.x - slack && inner.y >= outer.y - slack && inner.x + inner.w <= outer.x + outer.w + slack && inner.y + inner.h <= outer.y + outer.h + slack
+}
+
+fn parts_named(f: &Frame, name: &str) -> Vec<Rect> {
+    f.log.iter().filter_map(|i| if let BigLogItem::Part { name: n, rect } = i { (*n == name).then_some(*rect) } else { None }).collect()
+}
+
+fn is_colour(i: &Instance, rgb: u32) -> bool {
+    let c = |shift: u32| ((rgb >> shift) & 0xFF) as f32 / 255.0;
+    i.color[3] > 0.99 && (i.color[0] - c(16)).abs() < 0.01 && (i.color[1] - c(8)).abs() < 0.01 && (i.color[2] - c(0)).abs() < 0.01
+}
+
+fn is_line(i: &Instance, x: f32, y: f32, w: f32, h: f32, rgb: u32) -> bool {
+    i.params[3] == KIND_SHAPE && i.params[1] == 0.0 && near(i.rect[0], x) && near(i.rect[1], y) && near(i.rect[2], w) && near(i.rect[3], h) && is_colour(i, rgb)
+}
+
+/// What is wrong with a frame of a `w` by `h` window; empty when every rule holds.
+fn rule_failures(f: &Frame, w: f32, h: f32, o: &Opts) -> Vec<String> {
+    let s = (h / 800.0).max(0.5);
+    let hl = hairline(s);
+    let mut bad = Vec::new();
+    // Background.
+    match f.instances.first() {
+        Some(i) if i.params[3] == KIND_SHAPE && near(i.rect[0], 0.0) && near(i.rect[1], 0.0) && near(i.rect[2], w) && near(i.rect[3], h) && is_colour(i, BG) => {}
+        other => bad.push(format!("the first thing drawn is not the black window: {:?}", other.map(|i| i.rect))),
+    }
+    // Top bar and hints strip.
+    let bars = parts_named(f, "top_bar");
+    if o.top_bar {
+        match bars.as_slice() {
+            [b] if rect_near(*b, Rect::new(0.0, 0.0, w, 88.0 * s)) => {}
+            other => bad.push(format!("top bar is not 88 high across the window: {other:?}")),
+        }
+        if !f.instances.iter().any(|i| is_line(i, 0.0, 88.0 * s - hl, w, hl, LINE)) {
+            bad.push("no line under the top bar".into());
+        }
+    } else if !bars.is_empty() {
+        bad.push("a top bar on a page that has none".into());
+    }
+    match parts_named(f, "hints_strip").as_slice() {
+        [b] if rect_near(*b, Rect::new(0.0, h - 64.0 * s, w, 64.0 * s)) => {}
+        other => bad.push(format!("hints strip is not 64 high at the foot: {other:?}")),
+    }
+    if !f.instances.iter().any(|i| is_line(i, 0.0, h - 64.0 * s, w, hl, LINE)) {
+        bad.push("no line over the hints strip".into());
+    }
+    // Nothing outside the window.
+    for i in &f.instances {
+        let r = Rect::new(i.rect[0], i.rect[1], i.rect[2], i.rect[3]);
+        if i.color[3] > 0.0 && !inside(r, Rect::new(0.0, 0.0, w, h), 1.0) {
+            bad.push(format!("something is drawn outside the window: {:?}", i.rect));
+            break;
+        }
+    }
+    // Side margins.
+    let margin = 48.0 * s;
+    let tile_left = grid_geom(w, h).left;
+    for name in ["cover_tile", "list_row", "section_label", "big_button", "key_cap", "state_block", "message"] {
+        let left = if name == "cover_tile" { tile_left } else { margin };
+        for r in parts_named(f, name) {
+            if r.x < left - 0.5 || r.x + r.w > w - left + 0.5 {
+                bad.push(format!("{name} {r:?} is closer than {left:.0} to a side"));
+            }
+        }
+    }
+    // Words.
+    for item in &f.log {
+        if let BigLogItem::Text { role, px, rect, part } = item {
+            if *px < 18.0 * s - 0.01 {
+                bad.push(format!("{role:?} text is {px:.1} px, under {:.1}", 18.0 * s));
+            }
+            if role.body() && *px < 22.0 * s - 0.01 {
+                bad.push(format!("{role:?} is reading text of {px:.1} px, under {:.1}", 22.0 * s));
+            }
+            if !inside(*rect, *part, 1.0) {
+                bad.push(format!("{role:?} words {rect:?} are not inside their part {part:?}"));
+            }
+            if rect.x < margin - 1.0 || rect.x + rect.w > w - margin + 1.0 {
+                bad.push(format!("{role:?} words {rect:?} are closer than {margin:.0} to a side"));
+            }
+        }
+    }
+    // Rows.
+    for name in ["list_row", "menu_row"] {
+        for r in parts_named(f, name) {
+            if r.h < 72.0 * s - 0.01 {
+                bad.push(format!("a {name} is {:.1} high, under {:.1}", r.h, 72.0 * s));
+            }
+        }
+    }
+    // Grid pitch.
+    let g = grid_geom(w, h);
+    let mut tiles = parts_named(f, "cover_tile");
+    tiles.sort_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
+    for t in &tiles {
+        if !near(t.w, g.tile_w) || !near(t.h, g.tile_h) {
+            bad.push(format!("a tile is {:.1} by {:.1}, not {:.1} by {:.1}", t.w, t.h, g.tile_w, g.tile_h));
+        }
+    }
+    for (k, a) in tiles.iter().enumerate() {
+        // The next tile along: the neighbour to its right in the same row.
+        if let Some(b) = tiles[k + 1..].iter().find(|b| near(a.y, b.y)) {
+            if !near(b.x - a.x, g.tile_w + 20.0 * s) {
+                bad.push(format!("tiles across are {:.1} apart, not {:.1}", b.x - a.x, g.tile_w + 20.0 * s));
+            }
+        }
+        // The tile under it: the nearest below in the same column.
+        let below = tiles.iter().filter(|b| near(a.x, b.x) && b.y > a.y + 1.0).map(|b| b.y - a.y).fold(f32::MAX, f32::min);
+        if below < f32::MAX && !near(below, g.tile_h + 22.0 * s) {
+            bad.push(format!("tiles down are {below:.1} apart, not {:.1}", g.tile_h + 22.0 * s));
+        }
+    }
+    // The frame: one outline, the blue, 6 thick, round the highlighted thing.
+    let frames: Vec<&Instance> = f.instances.iter().filter(|i| i.params[3] == KIND_SHAPE && (i.params[1] - 6.0 * s).abs() < 0.01 && is_colour(i, ACCENT)).collect();
+    match (o.focus, frames.as_slice()) {
+        (None, []) => {}
+        (None, many) => bad.push(format!("{} frames with nothing highlighted", many.len())),
+        (Some(_), []) => bad.push("something is highlighted but no frame is drawn".into()),
+        (Some(r), [one]) => {
+            let want = Rect::new(r.x - 6.0 * s, r.y - 6.0 * s, r.w + 12.0 * s, r.h + 12.0 * s);
+            let got = Rect::new(one.rect[0], one.rect[1], one.rect[2], one.rect[3]);
+            // The part lays itself on whole pixels, so each edge may be half a pixel off.
+            let close = |a: f32, b: f32| (a - b).abs() <= 1.0;
+            if !(close(got.x, want.x) && close(got.y, want.y) && close(got.w, want.w) && close(got.h, want.h)) || one.params[0] != 0.0 {
+                bad.push(format!("the frame {got:?} is not square round the highlighted thing {want:?}"));
+            }
+        }
+        (Some(_), many) => bad.push(format!("{} frames, not one", many.len())),
+    }
+    bad
+}
+
+fn renderer() -> Option<(Gl, Renderer, PagePass)> {
+    let gl = Gl::headless()?;
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let pages = PagePass::new(&gl);
+    Some((gl, r, pages))
+}
+
+fn save_rgba(name: &str, px: &[u8]) {
+    if let Ok(dir) = std::env::var("BIG_SHOTS") {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(format!("{dir}/{name}.rgba"), px).unwrap();
+    }
+}
+
+/// Draws the state at rest (30 frames of 100 ms) and returns the last frame.
+fn draw_rest(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, shot: Option<&str>) -> Frame {
+    let mut batch = Batch::new();
+    let size = (st.window_w() as u32, st.height as u32);
+    for n in 0..30 {
+        st.advance_motion_ms(100.0);
+        BIG_LOG.with(|l| l.borrow_mut().clear());
+        draw_app(gl, r, pages, &mut batch, st);
+        if n == 29 {
+            if let (Some(name), Ok(_)) = (shot, std::env::var("BIG_SHOTS")) {
+                save_rgba(name, &gl.capture(size));
+            }
+        }
+    }
+    Frame { instances: batch.instances().to_vec(), log: BIG_LOG.with(|l| l.borrow().clone()) }
+}
+
+fn opts_for(st: &AppState) -> Opts {
+    Opts { top_bar: st.big_page() != Some(manga_core::ui::BigPage::Search), focus: st.big_focus_rect() }
+}
+
+#[test]
+fn every_big_screen_state_keeps_the_shared_rules() {
+    let Some((gl, mut r, mut pages)) = renderer() else { return eprintln!("no graphics card: skipped") };
+    let mut rows = Vec::new();
+    let mut failures = Vec::new();
+    let mut unbuilt = Vec::new();
+    for kind in BigKind::ALL {
+        for (w, h) in SIZES {
+            let Some((_db, mut st)) = big_sample(kind, big_setup(w, h)) else {
+                if !unbuilt.contains(&kind) {
+                    unbuilt.push(kind);
+                }
+                continue;
+            };
+            let shot = format!("{kind:?}_{w}x{h}");
+            let frame = draw_rest(&gl, &mut r, &mut pages, &mut st, Some(&shot));
+            let bad = rule_failures(&frame, w, h, &opts_for(&st));
+            rows.push(format!("{kind:?} | {w}x{h} | {}", if bad.is_empty() { "pass".to_string() } else { format!("FAIL {}", bad.join("; ")) }));
+            failures.extend(bad.into_iter().map(|b| format!("{kind:?} {w}x{h}: {b}")));
+        }
+    }
+    rows.push(format!("not built yet: {unbuilt:?}"));
+    if let Ok(path) = std::env::var("BIG_TABLE") {
+        std::fs::write(path, rows.join("\n")).unwrap();
+    }
+    eprintln!("big-screen samples not built yet: {unbuilt:?}");
+    assert!(failures.is_empty(), "{} broken rules:\n{}", failures.len(), failures.join("\n"));
+    assert!(!ALL_BUILT || unbuilt.is_empty(), "ALL_BUILT is true but these have no sample: {unbuilt:?}");
+}
+
+fn mock_hints() -> Vec<(PadButton, &'static str)> {
+    vec![(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, "Search"), (PadButton::Y, "Options"), (PadButton::Menu, "Menu")]
+}
+
+/// The state every parts sheet is drawn on: the empty home page, nothing highlighted.
+fn base_state(w: f32, h: f32) -> AppState {
+    let (_db, mut st) = big_sample(BigKind::Message, big_setup(w, h)).expect("the message sample is built here");
+    st.toast_msg.clear();
+    st.toast_until = None;
+    st.fit_frame();
+    st
+}
+
+fn item(title: &str, unread: i32, total: i32) -> manga_core::model::MangaItem {
+    manga_core::model::MangaItem { source_id: 5, url: format!("/{title}"), title: title.into(), unread_count: unread, total_chapters: total, ..Default::default() }
+}
+
+fn row(title: &str, sub: &str, cover: bool, new: bool, kind: Option<&'static str>, end: &'static str, icon: RowIcon, progress: Option<f32>) -> RowContent {
+    RowContent { cover_key: cover.then(|| format!("cov:5:/{title}")), title: title.into(), sub: sub.into(), new, kind, end, progress, icon }
+}
+
+type Pass = fn(&Gl, &mut Renderer, &mut AppState, Option<&str>) -> (Frame, Rect);
+
+/// Draws a sheet until the letters it needs are all in the atlas (a frame has a time budget
+/// for new letters), then once more for the picture; the last frame is what is measured.
+fn settled(gl: &Gl, r: &mut Renderer, st: &mut AppState, shot: Option<&str>, pass: Pass) -> (Frame, Rect) {
+    for _ in 0..8 {
+        pass(gl, r, st, None);
+    }
+    let (frame, focus) = pass(gl, r, st, shot);
+    let words = frame.log.iter().filter(|i| matches!(i, BigLogItem::Text { .. })).count();
+    assert!(words >= 12, "the sheet drew only {words} lines of words");
+    (frame, focus)
+}
+
+/// A page of tiles built from the parts alone: the top bar, two rows of tiles (the second one
+/// highlighted) and the hints strip. Returns what it drew and the highlighted rect.
+fn grid_pass(gl: &Gl, r: &mut Renderer, st: &mut AppState, shot: Option<&str>) -> (Frame, Rect) {
+    let (w, h) = (st.window_w(), st.height);
+    let g = grid_geom(w, h);
+    let titles = ["Title one", "A longer placeholder title", "Title three", "Another long placeholder name", "Title five", "Title six", "Title seven", "Placeholder eight", "Title nine", "A third long placeholder title"];
+    let mut batch = Batch::new();
+    r.begin_frame();
+    BIG_LOG.with(|l| l.borrow_mut().clear());
+    batch.rect(Rect::new(0.0, 0.0, w, h), manga_draw::Rgba::hex(BG), 0.0);
+    let mut focus = Rect::new(0.0, 0.0, 0.0, 0.0);
+    for (i, t) in titles.iter().enumerate() {
+        let rect = g.tile_rect(i, 0.0);
+        let on = i == 1;
+        if on {
+            focus = rect;
+        }
+        parts::cover_tile(gl, r, &mut batch, st, rect, &item(t, if i % 3 == 0 { 3 } else { 0 }, 40), on, 0.0, false);
+    }
+    parts::top_bar(gl, r, &mut batch, st);
+    parts::focus_frame(&mut batch, st, focus);
+    parts::hints_list(gl, r, &mut batch, st, &mock_hints());
+    if let Some(name) = shot {
+        r.draw(gl, &batch, (w as i32, h as i32));
+        save_rgba(name, &gl.capture((w as u32, h as u32)));
+    }
+    (Frame { instances: batch.instances().to_vec(), log: BIG_LOG.with(|l| l.borrow().clone()) }, focus)
+}
+
+/// A page of rows built from the parts alone: sections, Updates rows (the second highlighted),
+/// episode rows, then the side menu's rows, a button, a keyboard key and an empty state.
+fn lists_pass(gl: &Gl, r: &mut Renderer, st: &mut AppState, shot: Option<&str>) -> (Frame, Rect) {
+    let (w, h) = (st.window_w(), st.height);
+    let s = st.bs_scale();
+    let l = list_geom(w, h);
+    let mut batch = Batch::new();
+    r.begin_frame();
+    BIG_LOG.with(|l| l.borrow_mut().clear());
+    batch.rect(Rect::new(0.0, 0.0, w, h), manga_draw::Rgba::hex(BG), 0.0);
+    let mut y = l.top;
+    parts::section_label(gl, r, &mut batch, st, Rect::new(l.left, y, l.width, l.section_h), "Today");
+    y += l.section_h;
+    let rows = [
+        row("Title one", "Chapter 48 · 2 h ago", true, false, Some("Manga"), "Read", RowIcon::None, None),
+        row("A longer placeholder title", "Episode 8 · 3 h ago", true, true, Some("Anime"), "Watch", RowIcon::None, None),
+    ];
+    let mut focus = Rect::new(0.0, 0.0, 0.0, 0.0);
+    for (i, c) in rows.iter().enumerate() {
+        let rect = Rect::new(l.left, y, l.width, l.row_h);
+        if i == 1 {
+            focus = rect;
+        }
+        parts::list_row(gl, r, &mut batch, st, rect, c, i == 1);
+        y += l.row_h + l.row_gap;
+    }
+    // Under them, on the left, the title page's episodes and an empty state; on the right the
+    // side menu's rows, a keyboard key and a button.
+    let t = title_geom(w, h, 1, 3);
+    let col_w = t.list.w.max(500.0 * s);
+    let eps = [
+        row("Episode 1", "Placeholder episode name 1", false, false, None, "Watched", RowIcon::Done, None),
+        row("Episode 7", "Placeholder episode name 7", false, false, None, "13 min left", RowIcon::Half(0.5), Some(0.45)),
+    ];
+    let mut ey = y + 8.0 * s;
+    for c in &eps {
+        parts::list_row(gl, r, &mut batch, st, Rect::new(l.left, ey, col_w, t.ep_h), c, false);
+        ey += t.ep_h + t.ep_gap;
+    }
+    parts::state_block(gl, r, &mut batch, st, Rect::new(l.left, ey, col_w, (h - 64.0 * s - ey).max(0.0)), "Nothing here yet", "Add a title to see it", Some(("Retry", false)));
+    let m = menu_geom(w, h);
+    let k = keyboard_geom(w, h);
+    let mx = l.left + col_w + 40.0 * s;
+    let right_w = w - l.left - mx;
+    let mut my = y + 8.0 * s;
+    for (i, label) in ["Search", "Downloads"].iter().enumerate() {
+        parts::menu_row(gl, r, &mut batch, st, Rect::new(mx, my, right_w, m.row_h), label, i == 0);
+        my += m.row_h + m.row_gap;
+    }
+    parts::key_cap(gl, r, &mut batch, st, Rect::new(mx, my, k.key_w, k.key_h), "Q", false);
+    parts::big_button(gl, r, &mut batch, st, Rect::new(mx + k.key_w + 16.0 * s, my + 4.0 * s, right_w - k.key_w - 16.0 * s, 56.0 * s), "Library", false);
+    parts::top_bar(gl, r, &mut batch, st);
+    parts::focus_frame(&mut batch, st, focus);
+    parts::hints_list(gl, r, &mut batch, st, &mock_hints());
+    if let Some(name) = shot {
+        r.draw(gl, &batch, (w as i32, h as i32));
+        save_rgba(name, &gl.capture((w as u32, h as u32)));
+    }
+    (Frame { instances: batch.instances().to_vec(), log: BIG_LOG.with(|l| l.borrow().clone()) }, focus)
+}
+
+#[test]
+fn the_shared_parts_keep_the_rules_at_every_window_shape() {
+    let Some((gl, mut r, _pages)) = renderer() else { return eprintln!("no graphics card: skipped") };
+    for (w, h) in SIZES {
+        let mut st = base_state(w, h);
+        for (name, pass) in [("parts_grid", grid_pass as Pass), ("parts_lists", lists_pass as Pass)] {
+            let shot = format!("{name}_{w}x{h}");
+            let (frame, focus) = settled(&gl, &mut r, &mut st, Some(&shot), pass);
+            let bad = rule_failures(&frame, w, h, &Opts { top_bar: true, focus: Some(focus) });
+            assert!(bad.is_empty(), "{name} at {w}x{h}: {bad:?}");
+        }
+    }
+}
+
+/// A good frame to break one rule in.
+fn good_frame() -> (Frame, Opts, (f32, f32)) {
+    let (gl, mut r, _p) = renderer().expect("graphics");
+    let mut st = base_state(1280.0, 800.0);
+    let (frame, focus) = settled(&gl, &mut r, &mut st, None, grid_pass);
+    let o = Opts { top_bar: true, focus: Some(focus) };
+    assert!(rule_failures(&frame, 1280.0, 800.0, &o).is_empty());
+    (frame, o, (1280.0, 800.0))
+}
+
+fn first_part(f: &mut Frame, name: &str) -> usize {
+    f.log.iter().position(|i| matches!(i, BigLogItem::Part { name: n, .. } if *n == name)).unwrap()
+}
+
+fn expect_failure(mutate: impl FnOnce(&mut Frame, &mut Opts), word: &str) {
+    if Gl::headless().is_none() {
+        return eprintln!("no graphics card: skipped");
+    }
+    let (mut f, mut o, (w, h)) = good_frame();
+    mutate(&mut f, &mut o);
+    let bad = rule_failures(&f, w, h, &o);
+    assert!(bad.iter().any(|b| b.contains(word)), "expected a failure about {word:?}, got {bad:?}");
+}
+
+#[test]
+fn the_rules_notice_a_missing_black_ground() {
+    expect_failure(|f, _| f.instances[0].color = [0.2, 0.2, 0.2, 1.0], "black window");
+}
+
+#[test]
+fn the_rules_notice_a_wrong_top_bar_or_hints_strip() {
+    expect_failure(
+        |f, _| {
+            let i = first_part(f, "top_bar");
+            f.log[i] = BigLogItem::Part { name: "top_bar", rect: Rect::new(0.0, 0.0, 1280.0, 80.0) };
+        },
+        "top bar",
+    );
+    expect_failure(
+        |f, _| {
+            let i = first_part(f, "hints_strip");
+            f.log[i] = BigLogItem::Part { name: "hints_strip", rect: Rect::new(0.0, 740.0, 1280.0, 60.0) };
+        },
+        "hints strip",
+    );
+    expect_failure(|f, _| f.instances.retain(|i| !(i.rect[3] <= 1.01 && i.rect[1] > 700.0 && i.rect[2] > 1200.0)), "line over the hints strip");
+}
+
+#[test]
+fn the_rules_notice_content_too_close_to_a_side() {
+    expect_failure(
+        |f, _| {
+            let i = first_part(f, "cover_tile");
+            f.log[i] = BigLogItem::Part { name: "cover_tile", rect: Rect::new(30.0, 108.0, 180.667, 258.0) };
+        },
+        "closer than",
+    );
+}
+
+#[test]
+fn the_rules_notice_small_text_and_text_outside_its_part() {
+    expect_failure(
+        |f, _| {
+            for i in f.log.iter_mut() {
+                if let BigLogItem::Text { px, .. } = i {
+                    *px = 16.0;
+                    break;
+                }
+            }
+        },
+        "under",
+    );
+    expect_failure(
+        |f, _| {
+            for i in f.log.iter_mut() {
+                if let BigLogItem::Text { rect, part, .. } = i {
+                    if part.w < 300.0 {
+                        rect.w = part.w + 40.0;
+                        break;
+                    }
+                }
+            }
+        },
+        "not inside their part",
+    );
+}
+
+#[test]
+fn the_rules_notice_a_short_row() {
+    expect_failure(|f, _| f.log.push(BigLogItem::Part { name: "list_row", rect: Rect::new(48.0, 120.0, 1184.0, 60.0) }), "list_row is");
+    expect_failure(|f, _| f.log.push(BigLogItem::Part { name: "menu_row", rect: Rect::new(48.0, 120.0, 400.0, 70.0) }), "menu_row is");
+}
+
+#[test]
+fn the_rules_notice_a_wrong_grid_gap() {
+    expect_failure(
+        |f, _| {
+            let mut seen = 0;
+            for i in f.log.iter_mut() {
+                if let BigLogItem::Part { name: "cover_tile", rect } = i {
+                    seen += 1;
+                    if seen == 2 {
+                        rect.x += 3.0;
+                    }
+                }
+            }
+        },
+        "tiles across",
+    );
+    expect_failure(
+        |f, _| {
+            let mut seen = 0;
+            for i in f.log.iter_mut() {
+                if let BigLogItem::Part { name: "cover_tile", rect } = i {
+                    seen += 1;
+                    if seen == 7 {
+                        rect.y += 4.0;
+                    }
+                }
+            }
+        },
+        "tiles down",
+    );
+}
+
+#[test]
+fn the_rules_notice_a_missing_extra_or_misplaced_frame() {
+    let is_frame = |i: &Instance| i.params[3] == KIND_SHAPE && (i.params[1] - 6.0).abs() < 0.01 && i.color[3] > 0.99 && i.color[2] > 0.85 && i.color[0] < 0.25;
+    expect_failure(|f, _| f.instances.retain(|i| !is_frame(i)), "no frame is drawn");
+    expect_failure(
+        |f, _| {
+            let one = *f.instances.iter().find(|i| is_frame(i)).unwrap();
+            f.instances.push(one);
+        },
+        "frames, not one",
+    );
+    expect_failure(
+        |f, _| {
+            for i in f.instances.iter_mut() {
+                if is_frame(i) {
+                    i.rect[0] += 4.0;
+                }
+            }
+        },
+        "not square round",
+    );
+    expect_failure(|_, o| o.focus = None, "nothing highlighted");
+    expect_failure(
+        |f, _| {
+            for i in f.instances.iter_mut() {
+                if is_frame(i) {
+                    i.params[1] = 4.0;
+                }
+            }
+        },
+        "no frame is drawn",
+    );
+}
+
+/// The frame of a window `h` high, so its thickness shows the scale.
+#[test]
+fn the_focus_frame_is_one_scaled_square_outline() {
+    let Some((_gl, _r, _p)) = renderer() else { return eprintln!("no graphics card: skipped") };
+    for h in [800.0f32, 1200.0] {
+        let st = base_state(h * 1.6, h);
+        let s = h / 800.0;
+        let mut batch = Batch::new();
+        manga_draw::batch::set_square(false);
+        let at = Rect::new(100.0, 200.0, 180.0, 250.0);
+        parts::focus_frame(&mut batch, &st, at);
+        let all = batch.instances();
+        assert_eq!(all.len(), 1, "one instance");
+        let i = all[0];
+        assert_eq!(i.params[3], KIND_SHAPE);
+        assert!((i.params[1] - 6.0 * s).abs() < 0.01, "6 scaled thick at {h}: {}", i.params[1]);
+        assert_eq!(i.params[0], 0.0, "square corners even when the look rounds");
+        assert!(is_colour(&i, ACCENT));
+        assert!(rect_near(Rect::new(i.rect[0], i.rect[1], i.rect[2], i.rect[3]), Rect::new(100.0 - 6.0 * s, 200.0 - 6.0 * s, 180.0 + 12.0 * s, 250.0 + 12.0 * s)));
+    }
+}
+
+/// Every instance of what one part drew lies inside the part's rect.
+fn only_inside(name: &str, batch: &Batch, rect: Rect) {
+    for i in batch.instances() {
+        let r = Rect::new(i.rect[0], i.rect[1], i.rect[2], i.rect[3]);
+        // A letter's picture may hang a pixel past its pen position.
+        let slack = if i.params[3] == manga_draw::batch::KIND_GLYPH { 1.5 } else { 0.6 };
+        assert!(inside(r, rect, slack), "{name}: drew {r:?} outside {rect:?}");
+    }
+}
+
+#[test]
+fn every_part_draws_inside_its_rect() {
+    let Some((gl, mut r, _p)) = renderer() else { return eprintln!("no graphics card: skipped") };
+    for (w, h) in [(1280.0f32, 800.0f32), (1728.0, 1080.0)] {
+        let mut st = base_state(w, h);
+        let s = h / 800.0;
+        let g = grid_geom(w, h);
+        let l = list_geom(w, h);
+        BIG_LOG.with(|g| g.borrow_mut().clear());
+        // A frame has a time budget for new letters: go round until they are all in the atlas.
+        for pass in 0..8 {
+        r.begin_frame();
+        BIG_LOG.with(|g| g.borrow_mut().clear());
+        let t = title_geom(w, h, 1, 3);
+        let tile = Rect::new(g.left, g.top, g.tile_w, g.tile_h);
+        for focused in [false, true] {
+            for two in [false, true] {
+                let mut b = Batch::new();
+                r.begin_frame();
+                parts::cover_tile(&gl, &mut r, &mut b, &mut st, tile, &item("A rather long placeholder title for a tile", 12, 40), focused, 0.0, two);
+                only_inside("cover_tile", &b, tile);
+                let mut b = Batch::new();
+                parts::cover_tile(&gl, &mut r, &mut b, &mut st, tile, &item("A rather long placeholder title for a tile", 12, 40), focused, 60.0 * s, two);
+                only_inside("cover_tile slid", &b, tile);
+            }
+            let rect = Rect::new(l.left, l.top, l.width, l.row_h);
+            for c in [
+                row("A long placeholder title that keeps going past the end of the row", "Chapter 48 · 2 h ago", true, true, Some("Manga"), "Read", RowIcon::None, Some(0.4)),
+                row("Title", "Chapter 1", true, false, None, "Watch", RowIcon::None, None),
+            ] {
+                let mut b = Batch::new();
+                parts::list_row(&gl, &mut r, &mut b, &mut st, rect, &c, focused);
+                only_inside("list_row", &b, rect);
+            }
+            let rect = Rect::new(t.list.x, t.list.y, t.list.w.max(500.0 * s), t.ep_h);
+            for icon in [RowIcon::None, RowIcon::Done, RowIcon::Half(0.5), RowIcon::Downloaded] {
+                let mut b = Batch::new();
+                parts::list_row(&gl, &mut r, &mut b, &mut st, rect, &row("Episode 1", "A placeholder name that is rather long indeed, longer than it fits", false, false, None, "13 min left", icon, Some(0.5)), focused);
+                only_inside("episode row", &b, rect);
+            }
+            let rect = Rect::new(36.0 * s, 100.0 * s, 388.0 * s, 72.0 * s);
+            let mut b = Batch::new();
+            parts::menu_row(&gl, &mut r, &mut b, &st, rect, "Leave big-screen mode and go on to something much longer", focused);
+            only_inside("menu_row", &b, rect);
+            let rect = Rect::new(100.0, 100.0, 64.0 * s, 64.0 * s);
+            let mut b = Batch::new();
+            parts::key_cap(&gl, &mut r, &mut b, &st, rect, "Backspace", focused);
+            only_inside("key_cap", &b, rect);
+            let rect = Rect::new(100.0, 100.0, 300.0 * s, 56.0 * s);
+            let mut b = Batch::new();
+            parts::big_button(&gl, &mut r, &mut b, &st, rect, "A button label that is far too long to fit", focused);
+            only_inside("big_button", &b, rect);
+        }
+        let rect = Rect::new(l.left, l.top, l.width, 36.0 * s);
+        let mut b = Batch::new();
+        parts::section_label(&gl, &mut r, &mut b, &st, rect, "Yesterday and a much longer name than fits");
+        only_inside("section_label", &b, rect);
+        let area = Rect::new(48.0 * s, 150.0 * s, w - 96.0 * s, 400.0 * s);
+        let mut b = Batch::new();
+        parts::state_block(&gl, &mut r, &mut b, &st, area, "Nothing here yet", "Add a title to see it", Some(("Retry", true)));
+        only_inside("state_block", &b, area);
+        let mut b = Batch::new();
+        let n0 = BIG_LOG.with(|g| g.borrow().len());
+        parts::message(&gl, &mut r, &mut b, &st, manga_core::ui::BIG_ON_NOTE);
+        let m = parts_named(&Frame { instances: vec![], log: BIG_LOG.with(|g| g.borrow()[n0..].to_vec()) }, "message")[0];
+        only_inside("message", &b, m);
+        let hs = hints_geom(w, h);
+        assert!(m.y + m.h <= hs.strip.y + 0.01, "the message sits above the hints strip");
+        let mut b = Batch::new();
+        parts::top_bar(&gl, &mut r, &mut b, &st);
+        only_inside("top_bar", &b, top_bar_geom(w, h).bar);
+        let mut b = Batch::new();
+        parts::hints_list(&gl, &mut r, &mut b, &st, &mock_hints());
+        only_inside("hints_strip", &b, hs.strip);
+        let mut b = Batch::new();
+        parts::dim(&mut b, &st, Rect::new(0.0, 0.0, w, hs.strip.y));
+        only_inside("dim", &b, Rect::new(0.0, 0.0, w, hs.strip.y));
+        if pass == 7 {
+            let words = BIG_LOG.with(|g| g.borrow().iter().filter(|i| matches!(i, BigLogItem::Text { .. })).count());
+            assert!(words >= 40, "the parts drew only {words} lines of words, so the checks above saw little");
+        }
+        }
+    }
+}
+
+#[test]
+fn top_bar_and_hints_match_the_mockup() {
+    let Some((gl, mut r, mut pages)) = renderer() else { return eprintln!("no graphics card: skipped") };
+    let (_db, mut st) = big_sample(BigKind::Message, big_setup(1280.0, 800.0)).unwrap();
+    let f = draw_rest(&gl, &mut r, &mut pages, &mut st, None);
+    let lb = parts_named(&f, "shoulder")[0];
+    assert!(near(lb.x, 48.0) && near(lb.h, 34.0), "LB mark {lb:?}");
+    let rb = parts_named(&f, "shoulder")[1];
+    assert!(near(rb.h, 34.0) && rb.x > lb.x + lb.w, "RB mark {rb:?}");
+    // The lit tab (Manga, the home page's own) has a 4 high blue line under its words.
+    let under = parts_named(&f, "tab_underline");
+    assert_eq!(under.len(), 1, "one lit tab");
+    assert!(near(under[0].h, 4.0));
+    let tab_words: Vec<Rect> = f.log.iter().filter_map(|i| if let BigLogItem::Text { role: BsText::Tab, rect, .. } = i { Some(*rect) } else { None }).collect();
+    assert_eq!(tab_words.len(), 4, "four tabs");
+    assert!(tab_words[0].x >= under[0].x && tab_words[0].x + tab_words[0].w <= under[0].x + under[0].w, "the line is under the lit tab");
+    assert!(under[0].y >= tab_words[0].y + tab_words[0].h - 1.0, "the line is under the words");
+    assert!(tab_words[1].x > under[0].x + under[0].w, "the other tabs are not under the line");
+    assert!(f.instances.iter().any(|i| is_colour(i, ACCENT) && near(i.rect[3], 4.0) && near(i.rect[1], under[0].y)), "the line is blue");
+    // The strip: rings of 36, 12 to the word, groups 44 apart, the first at 48.
+    // (A frame has a time budget for new letters: go round until they are all in the atlas.)
+    let mut hf = Frame { instances: vec![], log: vec![] };
+    for _ in 0..8 {
+        let mut b = Batch::new();
+        BIG_LOG.with(|g| g.borrow_mut().clear());
+        r.begin_frame();
+        parts::hints_list(&gl, &mut r, &mut b, &st, &mock_hints());
+        hf = Frame { instances: b.instances().to_vec(), log: BIG_LOG.with(|g| g.borrow().clone()) };
+    }
+    let rings = parts_named(&hf, "hint_ring");
+    assert_eq!(rings.len(), 5);
+    assert!(near(rings[0].x, 48.0), "first ring at {}", rings[0].x);
+    assert!(rings.iter().all(|r| near(r.w, 36.0) && near(r.h, 36.0)));
+    let words: Vec<Rect> = hf.log.iter().filter_map(|i| if let BigLogItem::Text { role: BsText::Hint, rect, .. } = i { Some(*rect) } else { None }).collect();
+    assert_eq!(words.len(), 5);
+    for (ring, word) in rings.iter().zip(&words) {
+        let gap = word.x - (ring.x + ring.w);
+        assert!((gap - 12.0).abs() <= 3.0, "ring to word is {gap}");
+    }
+    for k in 1..5 {
+        let gap = rings[k].x - (words[k - 1].x + words[k - 1].w);
+        assert!((gap - 44.0).abs() <= 3.0, "groups are {gap} apart");
+    }
+}
+
+#[test]
+fn a_kept_page_gets_the_frame_and_the_hints_strip() {
+    let Some((gl, mut r, mut pages)) = renderer() else { return eprintln!("no graphics card: skipped") };
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.65);
+    st.desktop = true;
+    st.height = 800.0;
+    st.top_ins = 0.0;
+    st.bot_ins = 0.0;
+    st.set_window_width(1280.0);
+    st.settings.setup_done = true;
+    st.settings.reader_hint_seen = true;
+    st.settings.new_look_note_seen = true;
+    st.screen = Screen::Main(MainTab::More);
+    st.set_big_screen(true, true, &db);
+    st.push_screen(Screen::SettingsSub(SettingsSection::Appearance));
+    st.fit_frame();
+    st.cmds.clear();
+    assert_eq!(st.big_page(), Some(manga_core::ui::BigPage::Kept));
+    let rect = Rect::new(300.0, 300.0, 400.0, 70.0);
+    st.big.test_targets = Some(vec![Target { id: 1, rect }]);
+    let f = draw_rest(&gl, &mut r, &mut pages, &mut st, Some("Kept_1280x800"));
+    let frames: Vec<&Instance> = f.instances.iter().filter(|i| i.params[3] == KIND_SHAPE && (i.params[1] - 6.0).abs() < 0.01 && is_colour(i, ACCENT)).collect();
+    assert_eq!(frames.len(), 1, "one frame");
+    assert!(rect_near(Rect::new(frames[0].rect[0], frames[0].rect[1], frames[0].rect[2], frames[0].rect[3]), Rect::new(294.0, 294.0, 412.0, 82.0)));
+    assert_eq!(parts_named(&f, "hints_strip").len(), 1, "the hints strip is at the foot");
+    assert!(rect_near(parts_named(&f, "hints_strip")[0], Rect::new(0.0, 736.0, 1280.0, 64.0)));
+    assert!(parts_named(&f, "top_bar").is_empty(), "a kept page keeps its own header");
+    // Nothing of it with the mode off.
+    let mut off = AppState::new(1.0);
+    off.desktop = true;
+    off.height = 800.0;
+    off.set_window_width(1280.0);
+    off.settings.setup_done = true;
+    off.screen = Screen::Main(MainTab::More);
+    let f = draw_rest(&gl, &mut r, &mut pages, &mut off, None);
+    assert!(f.log.is_empty(), "the normal interface logs nothing from big-screen parts");
+}
+
+#[test]
+fn nothing_is_drawn_at_rest() {
+    let Some((gl, mut r, mut pages)) = renderer() else { return eprintln!("no graphics card: skipped") };
+    for kind in BigKind::ALL {
+        let Some((_db, mut st)) = big_sample(kind, big_setup(1280.0, 800.0)) else { continue };
+        draw_rest(&gl, &mut r, &mut pages, &mut st, None);
+        assert!(!st.needs_scroll_frame(), "{kind:?} still asks for frames at rest");
+    }
+}

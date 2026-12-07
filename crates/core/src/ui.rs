@@ -9630,6 +9630,12 @@ pub mod big_menu;
 pub mod big_kept;
 #[path = "big_media.rs"]
 pub mod big_media;
+#[cfg(any(test, feature = "samples"))]
+#[path = "big_samples.rs"]
+pub mod big_samples;
+#[cfg(test)]
+#[path = "big_walk_tests.rs"]
+mod big_walk_tests;
 #[cfg(test)]
 #[path = "big_tests.rs"]
 mod big_tests;
