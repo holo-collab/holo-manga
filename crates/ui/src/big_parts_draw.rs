@@ -491,15 +491,38 @@ pub(crate) fn key_cap(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &AppStat
 
 /// A big button with words in it (the title page's Continue, Retry).
 pub(crate) fn big_button(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, rect: Rect, label: &str, focused: bool) {
+    big_button_with(gl, r, batch, st, rect, label, focused, false);
+}
+
+/// The same button with a small play triangle before its words (the Start and Continue button).
+pub(crate) fn big_play_button(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, rect: Rect, label: &str, focused: bool) {
+    big_button_with(gl, r, batch, st, rect, label, focused, true);
+}
+
+fn big_button_with(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, rect: Rect, label: &str, focused: bool, play: bool) {
     let s = st.bs_scale();
     log_part("big_button", rect);
     let rect = snap(rect);
     batch.rect(rect, col(if focused { ACCENT } else { BG }), 0.0);
     batch.outline(rect, col(if focused { ACCENT } else { BUTTON_LINE }), 0.0, 2.0 * s);
     let px = BsText::Primary.px(s);
-    let room = rect.w - 24.0 * s;
+    let ink = if focused { BG } else { TEXT };
+    // The triangle is as high as the capitals, with a gap before the words; both sit in the middle together.
+    let (tri_w, tri_h, gap) = if play { (px * 0.6, px * 0.7, 14.0 * s) } else { (0.0, 0.0, 0.0) };
+    let room = rect.w - 24.0 * s - tri_w - gap;
     let w = r.measure(label, px, room, Weight::Bold).min(room);
-    put(gl, r, batch, s, Line::new(BsText::Primary, label, rect.x + (rect.w - w) / 2.0, centred(rect.y + rect.h / 2.0, px), room, if focused { BG } else { TEXT }).in_part(rect));
+    let left = rect.x + (rect.w - (w + tri_w + gap)) / 2.0;
+    if play {
+        let cy = rect.y + rect.h / 2.0;
+        // Thin upright slices, tallest at the left, make a solid triangle pointing right.
+        let n = (tri_w / s.max(0.5)).ceil().max(9.0) as i32;
+        for i in 0..n {
+            let t = i as f32 / n as f32;
+            let h = tri_h * (1.0 - t);
+            batch.rect(Rect::new(left + tri_w * t, cy - h / 2.0, tri_w / n as f32 + 0.2, h), col(ink), 0.0);
+        }
+    }
+    put(gl, r, batch, s, Line::new(BsText::Primary, label, left + tri_w + gap, centred(rect.y + rect.h / 2.0, px), room, ink).in_part(rect));
 }
 
 /// An empty, loading or failed page: two lines of words in the middle of `area` and, when

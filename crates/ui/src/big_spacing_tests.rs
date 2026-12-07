@@ -19,7 +19,7 @@ use manga_core::db::MangaDb;
 use manga_core::ui::big_parts::*;
 use manga_core::ui::big_samples::{big_sample, big_setup, BigKind, ALL_BUILT};
 use manga_core::ui::{AppState, MainTab, PadButton, Screen, SettingsSection, Target};
-use manga_draw::batch::{Batch, Instance, KIND_SHAPE};
+use manga_draw::batch::{Batch, Instance, KIND_GLYPH, KIND_SHAPE};
 use manga_draw::Rect;
 use manga_platform::gpu::Gl;
 use manga_platform::page_pass::PagePass;
@@ -929,5 +929,25 @@ fn a_dialogs_keyboard_has_a_plain_black_page_with_the_question_above_the_field()
         let band = (g.field.y * 0.1) as u32..(g.field.y * 0.75) as u32;
         let words = band.flat_map(|y| (0..w as u32 / 2).map(move |x| (x, y))).filter(|&(x, y)| px[((y * w as u32 + x) * 4) as usize] > 200).count();
         assert!(words > 20, "{w}x{h}: no heading above the field");
+    }
+}
+
+#[test]
+fn the_continue_button_has_a_play_triangle_before_its_words() {
+    let Some((gl, mut r, mut pages)) = renderer() else { return eprintln!("no graphics card: skipped") };
+    for kind in [BigKind::Title, BigKind::TitleAnime] {
+        let (_db, mut st) = big_sample(kind, big_setup(1280.0, 800.0)).unwrap();
+        let g = st.bs_title_geom();
+        let f = draw_rest(&gl, &mut r, &mut pages, &mut st, Some(&format!("Triangle_{kind:?}")));
+        // The triangle is thin slices of the button's ink colour (black on the lit button).
+        let slices: Vec<&Instance> = f
+            .instances
+            .iter()
+            .filter(|i| i.params[3] == KIND_SHAPE && is_colour(i, BG) && i.rect[2] < 4.0 && i.rect[3] > 4.0 && inside(Rect::new(i.rect[0], i.rect[1], i.rect[2], i.rect[3]), g.primary, 0.0))
+            .collect();
+        assert!(slices.len() >= 8, "{kind:?}: {} slices of a play triangle on the Continue button", slices.len());
+        let first_word = f.instances.iter().filter(|i| i.params[3] == KIND_GLYPH && inside(Rect::new(i.rect[0], i.rect[1], i.rect[2], i.rect[3]), g.primary, 0.0)).map(|i| i.rect[0]).fold(f32::MAX, f32::min);
+        let tri_right = slices.iter().map(|i| i.rect[0] + i.rect[2]).fold(f32::MIN, f32::max);
+        assert!(tri_right <= first_word, "{kind:?}: the triangle ends at {tri_right}, the words start at {first_word}");
     }
 }

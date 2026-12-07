@@ -128,7 +128,7 @@ pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
 
     // The big button, what is left under it, and the library button.
     if let Some(label) = &left.primary {
-        parts::big_button(gl, r, batch, st, g.primary, label, focus == Some(PRIMARY_ID));
+        parts::big_play_button(gl, r, batch, st, g.primary, label, focus == Some(PRIMARY_ID));
         let spx = BsText::PrimarySub.px(s);
         let w = r.measure(&left.primary_sub, spx, g.primary.w, Weight::Regular).min(g.primary.w);
         parts::text(gl, r, batch, st, BsText::PrimarySub, &left.primary_sub, g.primary.x + (g.primary.w - w) / 2.0, g.primary_sub_y + spx * 0.95, g.primary.w, GREY);
