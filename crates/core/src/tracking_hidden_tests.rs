@@ -309,3 +309,19 @@ fn signed_out_every_sample_is_free_of_tracking_unless_it_is_a_tracking_one() {
         }
     }
 }
+
+#[test]
+fn signed_out_the_log_and_the_library_cannot_be_opened_and_ask_nothing() {
+    for dev in devices() {
+        for links in [false, true] {
+            let (db, mut st, _) = world(dev, links);
+            st.screen = Screen::SettingsSub(SettingsSection::Tracking);
+            st.open_tracking_log(&db);
+            st.open_tracking_link_library(&db);
+            assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Tracking), "{dev:?}");
+            assert!(st.tracking_page_rows().is_empty(), "{dev:?}: no rows to show");
+            assert!(tracking_cmds(&mut st).is_empty(), "{dev:?}: nothing is asked of a shell");
+            assert!(st.tracking_rows().iter().all(|r| r.0 != "Sync log" && r.0 != "Link library"), "{dev:?}");
+        }
+    }
+}

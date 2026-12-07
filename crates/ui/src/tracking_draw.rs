@@ -37,7 +37,7 @@ pub(crate) fn draw_tracking_panel(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let line = |i: usize| {
         let c = &p.rows[i];
         let resv = if c.waiting { reserve } else if c.dots { dots_reserve } else { 0.0 };
-        ListLine { name: &c.name, sub: &c.sub, current: false, read: false, downloaded: false, heading: c.sentence || c.heading, wrap: c.sentence, lang: "", error: c.error, big: c.sentence, reserve: resv, cover: c.cover.as_deref() }
+        ListLine { name: &c.name, sub: &c.sub, current: false, read: false, downloaded: false, heading: c.sentence || c.heading, wrap: c.sentence, lang: "", error: c.error, big: c.sentence, reserve: resv, cover: c.cover.as_deref(), keep: "", sub_keep: "", accent: false, dim: false, tick: None }
     };
     let spec = ListSpec {
         title: &p.title,
@@ -92,4 +92,34 @@ pub(crate) fn draw_tracking_panel(gl: &manga_platform::Gl, r: &mut Renderer, bat
 pub(crate) fn draw_tracking_alert(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let (Some(a), Some((b, [cancel, go]))) = (st.tracking_alert(), st.tracking_alert_rects()) else { return };
     crate::pages_draw::draw_alert_with(gl, r, batch, st, b, Some(cancel), go, &a.title, &a.text, a.go, 2, true);
+}
+
+/// The Sync log and the Link library: one list of rows under the page's header, through the
+/// shared list part. The rows come built from core and are kept; a page at rest draws nothing
+/// new, and the list part draws only the rows in view.
+pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let pal = palette(st);
+    let d = st.density;
+    let rows = st.tracking_page_rows();
+    let hb = st.header_bottom();
+    let view_h = (st.height - st.bot_ins - hb).max(1.0);
+    st.max_scroll = st.tracking_page_max_scroll();
+    let area = Rect::new(0.0, hb, st.width, view_h);
+    let line = |i: usize| {
+        let c = &rows[i];
+        ListLine { name: &c.name, sub: &c.sub, current: false, read: false, downloaded: false, heading: false, wrap: false, lang: "", error: c.error, big: false, reserve: 0.0, cover: None, keep: &c.keep, sub_keep: &c.sub_keep, accent: c.accent, dim: c.dim, tick: c.tick }
+    };
+    let spec = ListSpec {
+        title: "",
+        count: "",
+        frame: gp::ListFrame { panel: area, bar: None, head: Rect::new(0.0, hb, st.width, 0.0), list: area },
+        row_h: gp::LIST_ROW_DP * d,
+        scroll: st.scroll_y.clamp(0.0, st.max_scroll),
+        rows: rows.len(),
+        line: &line,
+        bar_fill: Fill::Solid,
+        bar_under: bg(st),
+    };
+    let (ink, soft) = (Rgba::hex(pal.text), Rgba::hex(pal.sub));
+    crate::grow::flat_lenses(|| draw_list(gl, r, batch, st, pal, ink, soft, &spec));
 }

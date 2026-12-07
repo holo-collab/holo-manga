@@ -66,7 +66,7 @@ fn the_log_lists_newest_first_in_plain_words() {
     assert_eq!(t[0], "AniList \u{b7} Frieren \u{b7} chapter 43 \u{b7} sent");
     assert_eq!(t[1], "AniList \u{b7} Frieren \u{b7} status Completed \u{b7} sent");
     assert_eq!(t[2], "AniList \u{b7} Frieren \u{b7} chapter 42 \u{b7} sent");
-    assert_eq!(st.tracking_page_rows()[0].sub, "Today 09:45");
+    assert_eq!(st.tracking_page_rows()[0].sub, "AniList \u{b7} Today 09:45");
 }
 
 #[test]
@@ -76,7 +76,7 @@ fn failures_say_why_and_show_in_the_error_colour() {
     log_row(&db, NOW - 120_000, ANILIST, "Frieren", "chapter 42", LogResult::Sent, "");
     st.open_tracking_log(&db);
     let rows = st.tracking_page_rows();
-    assert!(rows[0].error && rows[0].sub.contains("no connection or the site had a problem"), "{:?}", rows[0]);
+    assert!(rows[0].error && rows[0].sub.ends_with("site not reachable"), "{:?}", rows[0]);
     assert!(rows[0].text().ends_with("failed"), "the result word ends the line: {}", rows[0].text());
     assert!(!rows[1].error);
 }
@@ -88,7 +88,7 @@ fn a_line_keeps_its_result_word_apart_so_a_long_title_is_what_gets_cut() {
     st.open_tracking_log(&db);
     let r = &st.tracking_page_rows()[0];
     assert_eq!(r.keep, " \u{b7} chapter 1200 \u{b7} sent");
-    assert!(r.name.starts_with("AniList \u{b7} Sousou"));
+    assert_eq!((r.lead.as_str(), r.name.starts_with("Sousou")), ("AniList", true));
 }
 
 #[test]
@@ -120,7 +120,7 @@ fn waiting_items_are_listed_above_the_history_with_their_next_try() {
     let rows = st.tracking_page_rows();
     assert_eq!(rows[0].name, "Retry now");
     assert_eq!(rows[1].text(), "AniList \u{b7} Frieren \u{b7} chapter 43 \u{b7} waiting");
-    assert!(rows[1].sub.starts_with("Next try in 1 min"), "{}", rows[1].sub);
+    assert_eq!(rows[1].sub, "AniList \u{b7} next try in 1 min");
     assert_eq!(rows[2].text(), "AniList \u{b7} Frieren \u{b7} chapter 42 \u{b7} sent");
 }
 
@@ -133,7 +133,7 @@ fn a_stuck_item_can_be_dropped_by_hand() {
     store::failed(db.conn(), item.id, &holo_track::TrackError::Temporary("x".into()), NOW).unwrap();
     st.open_tracking_log(&db);
     let i = st.tracking_page_rows().iter().position(|r| r.text().ends_with("stuck")).unwrap_or_else(|| panic!("{:?}", texts(&st)));
-    assert!(st.tracking_page_rows()[i].sub.starts_with("Stuck for 14 days"), "{}", st.tracking_page_rows()[i].sub);
+    assert!(st.tracking_page_rows()[i].sub.ends_with("stuck for 14 days"), "{}", st.tracking_page_rows()[i].sub);
     st.cmds.clear();
     tap(&mut st, &db, i);
     let a = st.tracking_alert().expect("a question first");

@@ -17,6 +17,8 @@ use manga_platform::render::Renderer;
 /// A row's cover: its side and the gap before the words.
 const COVER_DP: f32 = 44.0;
 const COVER_GAP_DP: f32 = 12.0;
+/// A review row's tick stands in the last 64 dp of the row (the same width a touch there ticks).
+const TICK_ZONE_DP: f32 = 64.0;
 
 /// What one row says.
 pub(crate) struct ListLine<'a> {
@@ -41,6 +43,16 @@ pub(crate) struct ListLine<'a> {
     /// A small cover at the row's start (the key it is kept under): a placeholder until the
     /// picture is in. The words start after it.
     pub cover: Option<&'a str>,
+    /// The end of the first line that is never cut: a long name loses its own end instead.
+    pub keep: &'a str,
+    /// The end of `sub` that is never cut.
+    pub sub_keep: &'a str,
+    /// The row's one action: its name in the accent colour.
+    pub accent: bool,
+    /// Words that are not an action now (the name in the soft colour).
+    pub dim: bool,
+    /// A tick at the row's end (Some(ticked)): a circle, filled and ticked when on.
+    pub tick: Option<bool>,
 }
 
 /// What the list draws, and where it is scrolled to.
@@ -151,7 +163,13 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
             text_x += shift;
             text_w = (text_w - shift).max(8.0);
         }
-        let name_ink = if item.current { Rgba::hex(pal.accent) } else if item.read { soft } else { ink };
+        // A tick keeps its own place at the end of the row.
+        if item.tick.is_some() {
+            text_w = (row.x + row.w - TICK_ZONE_DP * d - text_x).max(8.0);
+        }
+        let accent = Rgba::hex(if pal.round { pal.main } else { pal.accent });
+        let err = Rgba::hex(pal.error_text);
+        let name_ink = if item.error { err } else if item.current { Rgba::hex(pal.accent) } else if item.accent { accent } else if item.read || item.dim { soft } else { ink };
         let (first, second) = if item.lang.is_empty() {
             (item.name.to_string(), item.sub.to_string())
         } else {
@@ -169,10 +187,19 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         } else {
             second
         };
+        // A first line with an end to keep: the name is cut with an ellipsis, the end stays whole.
+        let first = if item.keep.is_empty() { first } else { r.shorten_keeping_end(&first, item.keep, tem, text_w, tw) };
+        let second = match second.strip_suffix(item.sub_keep).filter(|_| !item.sub_keep.is_empty()) {
+            Some(start) => r.shorten_keeping_end(start, item.sub_keep, dem, text_w, dw),
+            None => second,
+        };
         let name_y = if second.is_empty() { label_baseline(row.y, row.h, tem) } else { row.y + t_off * d };
         r.text(gl, batch, &first, text_x, name_y, tem, text_w, name_ink, tw);
         if !second.is_empty() {
-            r.text(gl, batch, &second, text_x, row.y + d_off * d, dem, text_w, soft, dw);
+            r.text(gl, batch, &second, text_x, row.y + d_off * d, dem, text_w, if item.error { err } else { soft }, dw);
+        }
+        if let Some(on) = item.tick {
+            glass::draw_tick(batch, pal, d, row.x + row.w - TICK_ZONE_DP * d * 0.5, row.y + row.h * 0.5, on);
         }
         batch.clip_y(from, top, foot);
     }

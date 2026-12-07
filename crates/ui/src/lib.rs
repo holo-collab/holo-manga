@@ -128,3 +128,5 @@ mod tracking_screen_tests;
 mod tracking_sheet_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod tracking_hidden_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod tracking_pages_screen_tests;

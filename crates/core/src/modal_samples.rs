@@ -524,3 +524,127 @@ impl AppState {
         self.tracking.search = None;
     }
 }
+
+/// The titles of the Link library sample: (name, best match, whether the match is sure).
+const LIBRARY_SAMPLE: [(&str, &str, bool); 8] = [
+    ("Sousou no Frieren", "Sousou No Frieren!", true),
+    ("Berserk", "Berserk", true),
+    ("Dungeon Meshi", "Dungeon Meshi: Delicious in Dungeon", false),
+    ("Frieren at the Funeral", "Frieren", false),
+    ("Kaiju No. 8", "Kaiju No. 8", true),
+    ("Kimi no Todoke: From Me to You, the Complete Edition With Every Side Story", "Kimi ni Todoke: From Me to You", false),
+    ("Obscure Title", "", false),
+    ("Blue Period", "Blue Period", true),
+];
+
+/// A made-up Sync log or Link library, for the pictures and the measuring tests. `scene`: for
+/// the log 0 is a mix of sent, failed, waiting and stuck lines (long titles), 1 is empty; for the
+/// library 0 is choosing, 1 checking, 2 the review list, 3 choosing another result for a row,
+/// 4 after linking.
+pub fn tracking_page_scene(s: SampleSetup, screen: Screen, scene: u8) -> (MangaDb, AppState) {
+    use holo_track::store::{self, Field, LogResult, LogRow, Wish};
+    use holo_track::trackers::{ANILIST, MYANIMELIST};
+    let (db, mut st) = base(s);
+    if s.desktop {
+        st.set_window_width(s.width);
+    }
+    st.tracking.usable = vec![ANILIST, MYANIMELIST];
+    st.tracking.accounts.push(TrackerAccount { tracker: ANILIST, name: "Holo Tester".into(), expired: false });
+    st.tracking.accounts.push(TrackerAccount { tracker: MYANIMELIST, name: "Holo Tester".into(), expired: false });
+    st.screen = Screen::SettingsSub(SettingsSection::Tracking);
+    let now = st.clock_ms as i64;
+    if screen == Screen::TrackingLog {
+        if scene == 0 {
+            let m = db.upsert_manga(&MangaItem { source_id: 5, url: "/f".into(), title: "Sousou no Frieren".into(), in_library: true, ..Default::default() }).unwrap();
+            let log = |at: i64, tracker: i32, title: &str, what: &str, result: LogResult, why: &str| {
+                let _ = store::log(db.conn(), &LogRow { at_ms: now - at, tracker, title: title.into(), what: what.into(), result, why: why.into() });
+            };
+            log(3_600_000 * 30, MYANIMELIST, "Berserk", "status Completed", LogResult::Sent, "");
+            log(3_600_000 * 6, ANILIST, "Sousou no Frieren: Beyond Journey's End, the Complete Collected Edition", "chapter 1200", LogResult::Sent, "");
+            log(3_600_000 * 5, ANILIST, "Dungeon Meshi", "episode 14", LogResult::Skipped, "the list is already further");
+            log(1_200_000, MYANIMELIST, "Kaiju No. 8", "score 8.5", LogResult::Failed, "no connection or the site had a problem");
+            log(600_000, ANILIST, "Blue Period", "added to the list", LogResult::Sent, "");
+            log(120_000, ANILIST, "Sousou no Frieren", "chapter 43", LogResult::Sent, "");
+            let wish = |title: &str, tracker: i32, value: f64, at: i64| {
+                let w = Wish { manga_id: m.id, tracker, media: holo_track::Media::Manga, field: Field::Progress, value, by_hand: false, title: title.into(), not_before_ms: 0, first_read_ms: 0, tz_offset_ms: 0 };
+                let _ = store::put_wish(db.conn(), &w, at);
+            };
+            wish("Kaiju No. 8", MYANIMELIST, 44.0, now - 1_200_000);
+            wish("Sousou no Frieren", ANILIST, 44.0, now - 30_000);
+            wish("Dungeon Meshi", ANILIST, 9.0, now - 20 * 86_400_000);
+            for (n, it) in store::queue_items(db.conn()).unwrap_or_default().into_iter().enumerate() {
+                let at = if it.wish.title == "Dungeon Meshi" { now } else { now - 1_000 };
+                let _ = store::failed(db.conn(), it.id, &holo_track::TrackError::Temporary("x".into()), at);
+                let _ = n;
+            }
+        }
+        st.refresh_tracking_log(&db);
+        st.push_screen(Screen::TrackingLog);
+        st.cmds.clear();
+        return (db, st);
+    }
+    let ids: Vec<i64> = LIBRARY_SAMPLE
+        .iter()
+        .map(|(t, _, _)| db.upsert_manga(&MangaItem { source_id: 5, url: format!("/l/{t}"), title: (*t).into(), in_library: true, ..Default::default() }).unwrap().id)
+        .collect();
+    let extra = if scene == 1 { 381 } else { 0 };
+    for i in 0..extra {
+        let _ = db.upsert_manga(&MangaItem { source_id: 5, url: format!("/x/{i}"), title: format!("Extra title {i}"), in_library: true, ..Default::default() });
+    }
+    st.open_tracking_link_library(&db);
+    if scene >= 1 {
+        st.tracking_page_press(PageAct::Find, &db);
+        let upto = if scene == 1 { 5 } else { LIBRARY_SAMPLE.len() };
+        for (i, (_, best, _)) in LIBRARY_SAMPLE.iter().enumerate().take(upto) {
+            let results = if best.is_empty() {
+                Vec::new()
+            } else {
+                vec![holo_track::Found { remote_id: 900 + i as i64, title: (*best).into(), cover_url: String::new(), kind_word: "Manga".into(), year: Some(2020), total: 120, url: String::new(), on_list: false }]
+            };
+            st.on_tracking_event(holo_track::Event::Matched { manga_id: ids[i], results }, &db);
+        }
+        if scene == 1 {
+            if let Some(l) = st.tracking.library.as_mut() {
+                l.checked = 120;
+            }
+        } else {
+            st.on_tracking_event(holo_track::Event::MatchDone, &db);
+        }
+    }
+    if scene == 3 {
+        st.tracking_page_press(PageAct::Review(2), &db);
+        let titles = ["Dungeon Meshi", "Dungeon Meshi: Delicious in Dungeon", "Dungeon Meshi Official Guide Book", "Dungeon Meshi Anthology: Tales of the Dungeon Gourmets", "Delicious in Dungeon Short Stories"];
+        let ticket = st.tracking.search.as_ref().map_or(0, |s| s.ticket);
+        let results = titles
+            .iter()
+            .enumerate()
+            .map(|(i, t)| holo_track::Found { remote_id: 300 + i as i64, title: (*t).into(), cover_url: String::new(), kind_word: "Manga".into(), year: Some(2014 + i as i32), total: 97, url: String::new(), on_list: false })
+            .collect();
+        st.on_tracking_event(holo_track::Event::Found { ticket, tracker: ANILIST, results: Ok(results) }, &db);
+    }
+    if scene == 4 {
+        st.tracking_page_press(PageAct::Link, &db);
+        for (i, id) in ids.iter().enumerate() {
+            if LIBRARY_SAMPLE[i].2 {
+                let f = holo_track::Found { remote_id: 900 + i as i64, title: LIBRARY_SAMPLE[i].1.into(), ..Default::default() };
+                st.on_tracking_event(holo_track::Event::Looked { manga_id: *id, tracker: ANILIST, found: f, entry: None }, &db);
+            }
+        }
+    }
+    st.cmds.clear();
+    (db, st)
+}
+
+/// The page sample with its richest scene (the log with every kind of line, the library's review).
+pub fn tracking_page_sample(s: SampleSetup, screen: Screen) -> (MangaDb, AppState) {
+    tracking_page_scene(s, screen.clone(), if screen == Screen::TrackingLog { 0 } else { 2 })
+}
+
+impl AppState {
+    /// Presses the first row that does `act` (the made-up pages go through the same taps).
+    fn tracking_page_press(&mut self, act: PageAct, db: &MangaDb) {
+        let Some(i) = self.tracking_page_rows().iter().position(|r| r.act == act) else { return };
+        let Some(r) = self.tracking_page_row_rect(i) else { return };
+        self.tracking_page_tap(r.x + r.w * 0.3, r.y + r.h * 0.5, db);
+    }
+}

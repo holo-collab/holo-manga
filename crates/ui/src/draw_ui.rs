@@ -284,6 +284,11 @@ fn draw_app_frame(
             draw_language_picker(gl, r, batch, st);
             draw_sub_header(gl, r, batch, st, "Translate into", &[]);
         }
+        Screen::TrackingLog | Screen::TrackingLinkLibrary => {
+            crate::tracking_draw::draw_tracking_page(gl, r, batch, st);
+            let title = st.tracking_page_title();
+            draw_sub_header(gl, r, batch, st, title, &[]);
+        }
         Screen::TranslationLog => {
             draw_translation_log(gl, r, batch, st);
             draw_sub_header(gl, r, batch, st, "Translation details", &[]);

@@ -38,7 +38,11 @@ pub enum PageAct {
 pub struct PageRow {
     pub name: String,
     pub keep: String,
+    /// The list site, for the line read whole (the screen shows it on the second line).
+    pub lead: String,
     pub sub: String,
+    /// The end of `sub` that is never cut (a match's percent).
+    pub sub_keep: String,
     pub error: bool,
     /// The row's one action, in the accent colour.
     pub accent: bool,
@@ -62,7 +66,7 @@ impl PageRow {
 
     /// The first line as one piece of words.
     pub fn text(&self) -> String {
-        format!("{}{}", self.name, self.keep)
+        if self.lead.is_empty() { format!("{}{}", self.name, self.keep) } else { format!("{} \u{b7} {}{}", self.lead, self.name, self.keep) }
     }
 }
 
@@ -117,6 +121,11 @@ fn result_word(r: LogResult) -> &'static str {
         LogResult::Failed => "failed",
         LogResult::Stuck => "stuck",
     }
+}
+
+/// The worker's long reason, as a line this narrow can hold whole.
+fn short_reason(why: &str) -> &str {
+    if why == "no connection or the site had a problem" { "site not reachable" } else { why }
 }
 
 /// "in 5 min", "in 2 h": when an update tries again.
@@ -235,13 +244,11 @@ impl AppState {
             let w = &it.wish;
             let what = holo_track::worker::describe(w);
             let word = if it.stuck { "stuck" } else { "waiting" };
-            let mut sub = if it.stuck { "Stuck for 14 days".to_string() } else { format!("Next try {}", in_words(it.next_ms - now)) };
-            if !it.last_error.is_empty() {
-                sub.push_str(" \u{b7} ");
-                sub.push_str(&it.last_error);
-            }
+            let lead = name_of(w.tracker);
+            let sub = if it.stuck { format!("{lead} \u{b7} stuck for 14 days") } else { format!("{lead} \u{b7} next try {}", in_words(it.next_ms - now)) };
             rows.push(PageRow {
-                name: format!("{} \u{b7} {}", name_of(w.tracker), w.title),
+                lead: lead.to_string(),
+                name: w.title.clone(),
                 keep: format!(" \u{b7} {what} \u{b7} {word}"),
                 sub,
                 error: it.stuck,
@@ -250,13 +257,14 @@ impl AppState {
             });
         }
         for r in &src.rows {
-            let mut sub = self.stamp(r.at_ms);
+            let mut sub = format!("{} \u{b7} {}", name_of(r.tracker), self.stamp(r.at_ms));
             if r.result != LogResult::Sent && !r.why.is_empty() {
                 sub.push_str(" \u{b7} ");
-                sub.push_str(&r.why);
+                sub.push_str(short_reason(&r.why));
             }
             rows.push(PageRow {
-                name: format!("{} \u{b7} {}", name_of(r.tracker), r.title),
+                lead: name_of(r.tracker).to_string(),
+                name: r.title.clone(),
                 keep: format!(" \u{b7} {} \u{b7} {}", r.what, result_word(r.result)),
                 sub,
                 error: matches!(r.result, LogResult::Failed | LogResult::Stuck),
@@ -301,11 +309,14 @@ impl AppState {
         let n = l.rows.iter().filter(|r| r.ticked).count();
         rows.push(if n == 0 { PageRow { dim: true, ..PageRow::line("Link 0", "", PageAct::None) } } else { PageRow::button(format!("Link {n}"), "", PageAct::Link) });
         for (i, r) in l.rows.iter().enumerate() {
-            let sub = match r.pick.and_then(|k| r.results.get(k)) {
-                Some(f) => format!("Match: {} ({}%)", f.title, (r.score * 100.0).round() as i32),
-                None => "No match found".to_string(),
+            let (sub, sub_keep) = match r.pick.and_then(|k| r.results.get(k)) {
+                Some(f) => {
+                    let pct = format!(" ({}%)", (r.score * 100.0).round() as i32);
+                    (format!("Match: {}{pct}", f.title), pct)
+                }
+                None => ("No match found".to_string(), String::new()),
             };
-            rows.push(PageRow { name: r.title.clone(), sub, tick: Some(r.ticked), act: PageAct::Review(i), ..Default::default() });
+            rows.push(PageRow { name: r.title.clone(), sub, sub_keep, tick: Some(r.ticked), act: PageAct::Review(i), ..Default::default() });
         }
         rows
     }
