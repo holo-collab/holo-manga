@@ -15,7 +15,7 @@ pub struct SampleSetup {
     pub desktop: bool,
 }
 
-fn base(s: SampleSetup) -> (MangaDb, AppState) {
+pub(crate) fn base(s: SampleSetup) -> (MangaDb, AppState) {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = AppState::new(s.density);
     let d = s.density;

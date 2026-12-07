@@ -276,6 +276,10 @@ pub enum ClearWhat {
 
 #[derive(Clone, Debug)]
 pub enum AppCmd {
+    /// Desktop: big-screen mode went on (fill the screen) or off (put the window back).
+    BigScreen { on: bool },
+    /// Desktop: edit the host's open text field (from the big-screen keyboard).
+    KeyboardEdit(KeyboardEdit),
     /// Phone: a short buzz (a hold picked a chapter).
     Haptic,
     /// Desktop: the window in or out of full screen (a double click on a video).
@@ -995,6 +999,8 @@ pub struct AppState {
     pub bot_ins: f32,
 
     pub screen: Screen,
+    /// Big-screen mode's state; nothing in it runs while the mode is off.
+    pub big: big::BigState,
     /// Screens to go back to, each with where it was scrolled to.
     pub back_stack: Vec<(Screen, f32)>,
     pub settings: AppSettings,
@@ -1588,6 +1594,7 @@ impl AppState {
             fit_top_ins: 0.0,
             bot_ins: 0.0,
             screen: Screen::Main(MainTab::Library),
+            big: big::BigState::default(),
             back_stack: Vec::new(),
             settings: AppSettings::default(),
             system_dark: true,
@@ -6448,7 +6455,7 @@ impl AppState {
 
     pub fn needs_scroll_frame(&self) -> bool {
         // A shown indicator is stepped by the frame clock, never by the wall clock.
-        if self.spinner_drawn || self.pick_h.is_some() {
+        if self.spinner_drawn || self.pick_h.is_some() || self.big_moving() {
             return true;
         }
         if let Some(r) = self.reader.as_ref() {
@@ -6506,6 +6513,7 @@ impl AppState {
     /// One step of every glide and spring for `dt` seconds (the host passes the time since the
     /// last frame; tests pass a fixed one).
     pub fn step_scroll_by(&mut self, dt: f32) {
+        self.big_step(dt);
         // The indicators turn by the display's own steps; Reduce motion slows them to a quarter.
         self.spin_t = (self.spin_t + dt * if self.reduced_motion() { 0.25 } else { 1.0 }) % 600.0;
         self.aim_press();
@@ -6676,6 +6684,9 @@ impl AppState {
     }
 
     pub fn on_touch(&mut self, kind: i32, x: f32, y: f32, now_ms: u64, db: &MangaDb) {
+        if self.big_owns_input() && self.big_touch(kind, x, y, now_ms, db) {
+            return;
+        }
         // The app's question box keeps every touch to itself.
         if self.phone_prompt.is_some() {
             self.prompt_touch(kind, x, y, db);
@@ -9538,10 +9549,42 @@ mod ui_chapter_card;
 pub use ui_chapter_card::{CardButton, ChapterCard};
 #[path = "ui_pressed.rs"]
 mod ui_pressed;
+#[path = "big.rs"]
+pub mod big;
+pub use big::*;
+#[path = "big_route.rs"]
+mod big_route;
+#[path = "big_parts.rs"]
+pub mod big_parts;
+#[path = "big_focus.rs"]
+mod big_focus;
+#[path = "big_input.rs"]
+pub mod big_input;
+#[path = "big_grid.rs"]
+pub mod big_grid;
+#[path = "big_updates.rs"]
+pub mod big_updates;
+#[path = "big_browse.rs"]
+pub mod big_browse;
+#[path = "big_search.rs"]
+pub mod big_search;
+#[path = "big_keyboard.rs"]
+pub mod big_keyboard;
+#[path = "big_title.rs"]
+pub mod big_title;
+#[path = "big_menu.rs"]
+pub mod big_menu;
+#[path = "big_kept.rs"]
+pub mod big_kept;
+#[path = "big_media.rs"]
+pub mod big_media;
+#[cfg(test)]
+#[path = "big_tests.rs"]
+mod big_tests;
 #[path = "ui_modal.rs"]
 mod ui_modal;
 pub use ui_modal::ModalKind;
-#[cfg(feature = "samples")]
+#[cfg(any(test, feature = "samples"))]
 #[path = "modal_samples.rs"]
 pub mod modal_samples;
 pub use ui_select::{ChapterSelection, SelAction, LONG_PRESS_MS};

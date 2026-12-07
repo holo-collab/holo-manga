@@ -77,6 +77,10 @@ impl AppState {
     /// The pointer moved to (x, y). True when the spot under it changed, so the window
     /// redraws and changes the pointer's shape.
     pub fn on_pointer_hover(&mut self, x: f32, y: f32, now_ms: u64) -> bool {
+        // Big-screen pages light only the highlight, never the pointer's spot.
+        if self.big_owns_input() {
+            return self.hover.take().is_some();
+        }
         let spot = if self.desktop { self.hover_spot_at(x, y) } else { None };
         if spot.map(|s| s.rect) == self.hover.map(|(s, _)| s.rect) {
             return false;

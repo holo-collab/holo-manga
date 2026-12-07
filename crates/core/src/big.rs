@@ -1,0 +1,345 @@
+//! Big-screen mode: a second, controller-driven interface inside the computer app. This file
+//! holds the shared names, the saved switch and the rules for turning it on and off.
+
+use super::*;
+use super::{big_browse, big_grid, big_input, big_keyboard, big_kept, big_media, big_menu, big_search, big_title, big_updates};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PadButton {
+    A,
+    B,
+    X,
+    Y,
+    LB,
+    RB,
+    LT,
+    RT,
+    Menu,
+    View,
+    Pad(Dir),
+}
+
+/// x, y in -1..=1; y > 0 is up. `pad` tells two controllers apart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PadEvent {
+    Down(PadButton),
+    Up(PadButton),
+    Stick { pad: u32, right: bool, x: f32, y: f32 },
+    ReleaseAll,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BigPage {
+    Grid,
+    Updates,
+    Browse,
+    Site,
+    Search,
+    Title,
+    Kept,
+    Reader,
+    Player,
+}
+
+/// Checked in this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BigLayer {
+    Keyboard,
+    Options,
+    Menu,
+    Versions,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BigTab {
+    Manga,
+    Anime,
+    Updates,
+    Browse,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuEntry {
+    Search,
+    History,
+    Downloads,
+    Settings,
+    Addons,
+    Leave,
+    Close,
+}
+
+#[derive(Clone, Debug)]
+pub enum OptionsFor {
+    Title(MangaItem),
+    Chapter(usize),
+    Site,
+    Description,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyboardFor {
+    Search,
+    Dialog,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyboardEdit {
+    Insert(String),
+    Backspace,
+    Left,
+    Right,
+    Submit,
+    Close,
+}
+
+/// One thing the highlight can sit on; the rect is in window positions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Target {
+    pub id: u64,
+    pub rect: Rect,
+}
+
+/// How far a page can scroll, and where scrolled targets must stay.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollRoom {
+    pub max: f32,
+    pub area: Rect,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BigStatus {
+    pub battery: Option<u8>,
+    pub wifi: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BigState {
+    pub on: bool,
+    pub focus: Option<u64>,
+    pub focus_rect: Rect,
+    pub focus_page: u64,
+    pub scroll: f32,
+    pub scroll_to: f32,
+    pub menu: Option<MenuEntry>,
+    /// Where the side menu sent the person: the back stack's depth then, and the entry.
+    pub menu_origin: Option<(usize, MenuEntry)>,
+    pub status: BigStatus,
+    pub first_start: bool,
+    pub input_seen: bool,
+    pub pan: (f32, f32),
+    pub input: big_input::InputTimer,
+    pub grid: big_grid::GridState,
+    pub updates: big_updates::UpdatesState,
+    pub browse: big_browse::BrowseState,
+    pub search: big_search::SearchState,
+    pub keyboard: Option<big_keyboard::Keyboard>,
+    pub title: big_title::TitleState,
+    pub options: Option<big_menu::BigOptions>,
+    pub kept: big_kept::KeptState,
+    pub media: big_media::MediaState,
+    #[cfg(any(test, feature = "samples"))]
+    pub test_targets: Option<Vec<Target>>,
+}
+
+/// Dots per point a kept (ordinary) page is drawn at when the screen is 800 tall.
+pub const KEPT_DP_AT_800: f32 = 1.65;
+
+/// Shown when a first controller press turns the mode on by itself.
+pub const BIG_ON_NOTE: &str = "Big-screen mode is on for your controller. To leave it, press F10 or open the menu (≡) and choose Leave big-screen mode.";
+
+const TABS: [BigTab; 4] = [BigTab::Manga, BigTab::Anime, BigTab::Updates, BigTab::Browse];
+
+impl AppState {
+    pub fn big_on(&self) -> bool {
+        self.big.on
+    }
+
+    pub fn big_page(&self) -> Option<BigPage> {
+        if !self.big.on {
+            return None;
+        }
+        Some(match self.screen {
+            Screen::Main(MainTab::Library) => BigPage::Grid,
+            Screen::Main(MainTab::Updates) => BigPage::Updates,
+            Screen::Main(MainTab::Browse) => BigPage::Browse,
+            Screen::SourceBrowse => BigPage::Site,
+            Screen::GlobalSearch => BigPage::Search,
+            Screen::MangaDetail => BigPage::Title,
+            Screen::Reader => BigPage::Reader,
+            Screen::Player => BigPage::Player,
+            _ => BigPage::Kept,
+        })
+    }
+
+    pub fn big_layer(&self) -> Option<BigLayer> {
+        if !self.big.on {
+            return None;
+        }
+        if self.big.keyboard.is_some() {
+            Some(BigLayer::Keyboard)
+        } else if self.big.options.is_some() {
+            Some(BigLayer::Options)
+        } else if self.big.menu.is_some() {
+            Some(BigLayer::Menu)
+        } else if self.pick_open() && self.big_page() == Some(BigPage::Title) {
+            Some(BigLayer::Versions)
+        } else {
+            None
+        }
+    }
+
+    fn big_home_tab(&self, s: &Screen) -> Option<BigTab> {
+        match s {
+            Screen::Main(MainTab::Library) => Some(match self.settings.media_kind {
+                MediaKind::Manga => BigTab::Manga,
+                MediaKind::Anime => BigTab::Anime,
+            }),
+            Screen::Main(MainTab::Updates) => Some(BigTab::Updates),
+            Screen::Main(MainTab::Browse) | Screen::SourceBrowse => Some(BigTab::Browse),
+            _ => None,
+        }
+    }
+
+    /// The lit tab; a title's page and search show the tab they came from.
+    pub fn big_tab(&self) -> Option<BigTab> {
+        match self.big_page()? {
+            BigPage::Grid | BigPage::Updates | BigPage::Browse | BigPage::Site => self.big_home_tab(&self.screen),
+            BigPage::Title | BigPage::Search => self.back_stack.iter().rev().find_map(|(s, _)| self.big_home_tab(s)),
+            _ => None,
+        }
+    }
+
+    pub fn bs_scale(&self) -> f32 {
+        (self.height / 800.0).max(0.5)
+    }
+
+    pub fn kept_density(&self) -> f32 {
+        self.bs_scale() * KEPT_DP_AT_800
+    }
+
+    /// Between the top bar (88) and the hints strip (64), scaled.
+    pub fn big_content_rect(&self) -> Rect {
+        let s = self.bs_scale();
+        Rect::new(0.0, 88.0 * s, self.window_w(), self.height - 88.0 * s - 64.0 * s)
+    }
+
+    /// Turns the mode on or off and saves it. `by_hand` means the person chose it, so a
+    /// first controller press never decides for them again.
+    pub fn set_big_screen(&mut self, on: bool, by_hand: bool, db: &MangaDb) {
+        self.settings.big_screen = on;
+        if by_hand {
+            self.settings.big_screen_chosen = true;
+        }
+        let _ = db.save_settings(&self.settings);
+        self.big_switch_to(on);
+    }
+
+    fn big_switch_to(&mut self, on: bool) {
+        let was_on = self.big.on;
+        self.big.on = on;
+        self.big.focus = None;
+        self.big.menu = None;
+        self.big.menu_origin = None;
+        self.big.options = None;
+        self.big.keyboard = None;
+        if on && !was_on && !matches!(self.screen, Screen::Reader | Screen::Player) {
+            self.back_stack.clear();
+            self.screen = Screen::Main(MainTab::Library);
+        }
+        self.cmds.push(AppCmd::BigScreen { on });
+        self.apply_ui_scale();
+    }
+
+    /// Decides at start whether the mode is on: the command line first (never saved), then
+    /// the person's own choice, then a Steam Deck's game mode or the last saved state.
+    pub fn big_start_choice(&mut self, arg: Option<bool>, deck_game_mode: bool, fresh: bool, db: &MangaDb) {
+        let on = match arg {
+            Some(v) => v,
+            None if self.settings.big_screen_chosen => self.settings.big_screen,
+            None => {
+                let v = deck_game_mode || self.settings.big_screen;
+                if v && !self.settings.big_screen {
+                    self.settings.big_screen = true;
+                    let _ = db.save_settings(&self.settings);
+                }
+                v
+            }
+        };
+        self.big.first_start = fresh && !self.settings.big_screen_chosen;
+        self.big.input_seen = false;
+        if on != self.big.on {
+            self.big_switch_to(on);
+        }
+    }
+
+    /// The first input of a run says what the person holds: a controller on a first start
+    /// turns the mode on. Returns whether the mode changed.
+    pub fn big_note_input(&mut self, from_pad: bool, db: &MangaDb) -> bool {
+        if self.big.input_seen {
+            return false;
+        }
+        self.big.input_seen = true;
+        if self.big.first_start && from_pad && !self.big.on {
+            self.set_big_screen(true, false, db);
+            self.toast(BIG_ON_NOTE);
+            return true;
+        }
+        false
+    }
+
+    /// Walks Manga, Anime, Updates, Browse; no wrap. False at either end.
+    pub fn big_switch_tab(&mut self, delta: i32, db: &MangaDb) -> bool {
+        let Some(cur) = self.big_tab() else { return false };
+        let i = TABS.iter().position(|t| *t == cur).unwrap_or(0) as i32 + delta;
+        if i < 0 || i >= TABS.len() as i32 {
+            return false;
+        }
+        match TABS[i as usize] {
+            BigTab::Manga => {
+                self.set_media_kind(MediaKind::Manga, db);
+                self.switch_main_tab(MainTab::Library, db);
+            }
+            BigTab::Anime => {
+                self.set_media_kind(MediaKind::Anime, db);
+                self.switch_main_tab(MainTab::Library, db);
+            }
+            BigTab::Updates => {
+                self.switch_main_tab(MainTab::Updates, db);
+                self.bs_updates_reload(db);
+            }
+            BigTab::Browse => self.switch_main_tab(MainTab::Browse, db),
+        }
+        self.big.focus = None;
+        self.big.scroll = 0.0;
+        self.big.scroll_to = 0.0;
+        true
+    }
+
+    /// Opens search (on one site when given). Body: search task.
+    pub fn big_open_search(&mut self, _site: Option<SourceInfo>, _db: &MangaDb) {
+        self.push_screen(Screen::GlobalSearch);
+    }
+
+    /// Body: options task.
+    pub fn big_open_options(&mut self, _of: OptionsFor) {}
+
+    /// Body: keyboard task.
+    pub fn big_open_keyboard(&mut self, _for: KeyboardFor) {}
+
+    /// A big page or layer takes touches and the mouse.
+    pub fn big_owns_input(&self) -> bool {
+        matches!(
+            self.big_page(),
+            Some(BigPage::Grid | BigPage::Updates | BigPage::Browse | BigPage::Site | BigPage::Search | BigPage::Title)
+        ) || self.big_layer().is_some()
+    }
+}

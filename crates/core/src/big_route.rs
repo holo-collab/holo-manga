@@ -1,0 +1,153 @@
+//! Big-screen mode: sends each press and each question to the open layer or page.
+
+use super::*;
+
+impl AppState {
+    /// What the highlight can sit on now: the open layer's, else the page's.
+    pub fn big_targets(&self) -> Vec<Target> {
+        #[cfg(any(test, feature = "samples"))]
+        if let Some(t) = &self.big.test_targets {
+            return t.clone();
+        }
+        if let Some(l) = self.big_layer() {
+            return match l {
+                BigLayer::Keyboard => self.bs_keyboard_targets(),
+                BigLayer::Options => self.bs_options_targets(),
+                BigLayer::Menu => self.bs_menu_targets(),
+                BigLayer::Versions => self.bs_versions_targets(),
+            };
+        }
+        match self.big_page() {
+            Some(BigPage::Grid) => self.bs_grid_targets(),
+            Some(BigPage::Updates) => self.bs_updates_targets(),
+            Some(BigPage::Browse) => self.bs_browse_targets(),
+            Some(BigPage::Site) => self.bs_site_targets(),
+            Some(BigPage::Search) => self.bs_search_targets(),
+            Some(BigPage::Title) => self.bs_title_targets(),
+            Some(BigPage::Kept) => self.bs_kept_targets(),
+            Some(BigPage::Reader) => self.bs_reader_targets(),
+            Some(BigPage::Player) => self.bs_player_targets(),
+            None => Vec::new(),
+        }
+    }
+
+    /// A button went down. The open layer (else the page) has first refusal; then the common
+    /// buttons. True when the press was used.
+    pub fn big_press(&mut self, b: PadButton, now_ms: u64, db: &MangaDb) -> bool {
+        if !self.big_on() {
+            return false;
+        }
+        // A layer is modal: it takes every button.
+        if let Some(l) = self.big_layer() {
+            match l {
+                BigLayer::Keyboard => self.bs_keyboard_press(b, now_ms, db),
+                BigLayer::Options => self.bs_options_press(b, now_ms, db),
+                BigLayer::Menu => self.bs_menu_press(b, now_ms, db),
+                BigLayer::Versions => self.bs_versions_press(b, now_ms, db),
+            };
+            return true;
+        }
+        let page = self.big_page();
+        let taken = match page {
+            Some(BigPage::Grid) => self.bs_grid_press(b, now_ms, db),
+            Some(BigPage::Updates) => self.bs_updates_press(b, now_ms, db),
+            Some(BigPage::Browse) => self.bs_browse_press(b, now_ms, db),
+            Some(BigPage::Site) => self.bs_site_press(b, now_ms, db),
+            Some(BigPage::Search) => self.bs_search_press(b, now_ms, db),
+            Some(BigPage::Title) => self.bs_title_press(b, now_ms, db),
+            Some(BigPage::Kept) => self.bs_kept_press(b, now_ms, db),
+            Some(BigPage::Reader) => self.bs_reader_press(b, now_ms, db),
+            Some(BigPage::Player) => self.bs_player_press(b, now_ms, db),
+            None => false,
+        };
+        if taken {
+            return true;
+        }
+        match b {
+            PadButton::Pad(d) => {
+                self.big_move(d);
+                true
+            }
+            PadButton::B => self.big_back(db),
+            PadButton::Menu => {
+                self.big.menu = Some(MenuEntry::Search);
+                true
+            }
+            PadButton::LB | PadButton::RB
+                if matches!(page, Some(BigPage::Grid | BigPage::Updates | BigPage::Browse | BigPage::Site)) =>
+            {
+                self.big_switch_tab(if b == PadButton::LB { -1 } else { 1 }, db)
+            }
+            PadButton::LT => self.big_page_jump(false),
+            PadButton::RT => self.big_page_jump(true),
+            _ => false,
+        }
+    }
+
+    /// The hints strip's buttons for the open layer or page.
+    pub fn big_hints(&self) -> Vec<(PadButton, &'static str)> {
+        if let Some(l) = self.big_layer() {
+            return match l {
+                BigLayer::Keyboard => self.bs_keyboard_hints(),
+                BigLayer::Options => self.bs_options_hints(),
+                BigLayer::Menu => self.bs_menu_hints(),
+                BigLayer::Versions => self.bs_versions_hints(),
+            };
+        }
+        match self.big_page() {
+            Some(BigPage::Grid) => self.bs_grid_hints(),
+            Some(BigPage::Updates) => self.bs_updates_hints(),
+            Some(BigPage::Browse) => self.bs_browse_hints(),
+            Some(BigPage::Site) => self.bs_site_hints(),
+            Some(BigPage::Search) => self.bs_search_hints(),
+            Some(BigPage::Title) => self.bs_title_hints(),
+            Some(BigPage::Kept) => self.bs_kept_hints(),
+            Some(BigPage::Reader) => self.bs_reader_hints(),
+            Some(BigPage::Player) => self.bs_player_hints(),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn big_scroll_room(&self) -> ScrollRoom {
+        match self.big_page() {
+            Some(BigPage::Grid) => self.bs_grid_scroll_room(),
+            Some(BigPage::Updates) => self.bs_updates_scroll_room(),
+            Some(BigPage::Browse) => self.bs_browse_scroll_room(),
+            Some(BigPage::Site) => self.bs_site_scroll_room(),
+            Some(BigPage::Search) => self.bs_search_scroll_room(),
+            Some(BigPage::Title) => self.bs_title_scroll_room(),
+            Some(BigPage::Kept) => self.bs_kept_scroll_room(),
+            Some(BigPage::Reader) => self.bs_reader_scroll_room(),
+            Some(BigPage::Player) => self.bs_player_scroll_room(),
+            None => ScrollRoom { max: 0.0, area: self.big_content_rect() },
+        }
+    }
+
+    /// The highlight's frame, when something is highlighted.
+    pub fn big_focus_rect(&self) -> Option<Rect> {
+        self.big.focus.map(|_| self.big.focus_rect)
+    }
+
+    /// B: goes back one step. Coming back from a page the side menu opened reopens the menu;
+    /// on a home page with nowhere to go, opens the menu. True when something changed.
+    pub(crate) fn big_back(&mut self, db: &MangaDb) -> bool {
+        let before = (self.screen.clone(), self.back_stack.len());
+        self.handle_back(db);
+        let depth = self.back_stack.len();
+        if let Some((d, entry)) = self.big.menu_origin {
+            if depth <= d {
+                self.big.menu_origin = None;
+                self.big.menu = Some(entry);
+                return true;
+            }
+        }
+        if before != (self.screen.clone(), depth) {
+            return true;
+        }
+        if matches!(self.big_page(), Some(BigPage::Grid | BigPage::Updates | BigPage::Browse)) {
+            self.big.menu = Some(MenuEntry::Search);
+            return true;
+        }
+        false
+    }
+}

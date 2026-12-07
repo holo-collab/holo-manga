@@ -597,6 +597,12 @@ pub struct AppSettings {
     /// set the switch themselves (`reduce_chosen`) the device's own setting decides.
     #[serde(default)]
     pub reduce_motion: bool,
+    /// Big-screen mode (the controller-driven interface) is on.
+    #[serde(default)]
+    pub big_screen: bool,
+    /// The person turned big-screen mode on or off themselves.
+    #[serde(default)]
+    pub big_screen_chosen: bool,
     #[serde(default)]
     pub reduce_chosen: bool,
     /// The first-start setup guide was finished or skipped.
@@ -755,6 +761,8 @@ impl Default for AppSettings {
             frosted_glass: true,
             glass_chosen: false,
             reduce_motion: false,
+            big_screen: false,
+            big_screen_chosen: false,
             reduce_chosen: false,
             setup_done: true,
             setup_page: 0,
