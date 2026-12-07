@@ -280,11 +280,16 @@ pub fn merge_links(conn: &Connection, manga_id: i64, incoming: &[TrackLink]) -> 
     Ok(())
 }
 
-/// Migration: every link of `from` goes onto `to` (replacing `to`'s link for the same tracker).
+/// Migration: every link of `from` goes onto `to`, replacing `to`'s link for the same tracker
+/// but never with less progress than that link had. Says how many links `from` has.
 pub fn copy_links(conn: &Connection, from: i64, to: i64) -> R<usize> {
     let links = list_links(conn, from)?;
     for l in &links {
-        save_link(conn, to, l)?;
+        let mut l = l.clone();
+        if let Some(have) = get_link(conn, to, l.tracker_id)? {
+            l.last_chapter_read = l.last_chapter_read.max(have.last_chapter_read);
+        }
+        save_link(conn, to, &l)?;
     }
     Ok(links.len())
 }

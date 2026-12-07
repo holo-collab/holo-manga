@@ -658,6 +658,11 @@ impl MangaDb {
             }
         }
 
+        // Every tracking link goes along (the old title's own stay too). Nothing is sent.
+        if saved.id != old_manga_id {
+            let _ = holo_track::store::copy_links(&self.conn, old_manga_id, saved.id);
+        }
+
         if delete_old {
             let _ = self.set_in_library(old_manga_id, false, 0);
         }
@@ -1593,6 +1598,54 @@ mod tests {
         assert_eq!(holo_track::store::waiting(db.conn()).unwrap(), 0);
         assert!(holo_track::store::log_rows(db.conn(), 10).unwrap().is_empty());
         assert!(db.list_tracks(1).unwrap().is_empty());
+    }
+
+    fn linked_title(db: &MangaDb) -> MangaItem {
+        let old = db.upsert_manga(&MangaItem { source_id: 5, url: "/old".into(), title: "Frieren".into(), in_library: true, ..Default::default() }).unwrap();
+        db.set_in_library(old.id, true, 0).unwrap();
+        for (tracker, remote) in [(2, 1234), (1, 99)] {
+            let l = crate::model::TrackLink { tracker_id: tracker, remote_id: remote, title: "Frieren".into(), last_chapter_read: 7.0, episode_offset: 12, ..Default::default() };
+            holo_track::store::save_link(db.conn(), old.id, &l).unwrap();
+        }
+        old
+    }
+
+    fn moved(db: &MangaDb, old: &MangaItem, delete_old: bool) -> MangaItem {
+        let new = MangaItem { source_id: 6, url: "/new".into(), title: "Frieren".into(), ..Default::default() };
+        db.migrate_manga(old.id, &new, &[], true, true, delete_old, 1000).unwrap()
+    }
+
+    #[test]
+    fn migration_copies_every_link_to_the_new_entry() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let old = linked_title(&db);
+        let new = moved(&db, &old, true);
+        let links = db.list_tracks(new.id).unwrap();
+        assert_eq!(links.len(), 2, "{links:?}");
+        assert_eq!(links.iter().map(|l| (l.tracker_id, l.remote_id, l.episode_offset)).collect::<Vec<_>>(), vec![(2, 1234, 12), (1, 99, 12)]);
+        assert!(!db.get_manga_by_id(old.id).unwrap().is_some_and(|m| m.in_library), "the old title is out of the library");
+    }
+
+    #[test]
+    fn migration_copy_keeps_the_old_links_too() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let old = linked_title(&db);
+        let new = moved(&db, &old, false);
+        assert_eq!(db.list_tracks(new.id).unwrap().len(), 2);
+        assert_eq!(db.list_tracks(old.id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn migration_keeps_a_link_the_new_entry_already_had_when_it_is_further_along() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let old = linked_title(&db);
+        let existing = db.upsert_manga(&MangaItem { source_id: 6, url: "/new".into(), title: "Frieren".into(), ..Default::default() }).unwrap();
+        let l = crate::model::TrackLink { tracker_id: 2, remote_id: 1234, last_chapter_read: 30.0, ..Default::default() };
+        holo_track::store::save_link(db.conn(), existing.id, &l).unwrap();
+        let new = moved(&db, &old, true);
+        assert_eq!(new.id, existing.id);
+        let ani = db.list_tracks(new.id).unwrap().into_iter().find(|l| l.tracker_id == 2).unwrap();
+        assert_eq!(ani.last_chapter_read, 30.0, "progress never goes down by a move");
     }
 }
 

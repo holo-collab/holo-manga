@@ -256,3 +256,32 @@ fn ticked_sources_move_all_their_manga() {
     assert_eq!(titles, vec!["A", "B", "C"]);
     assert!(st.migrate_sources_selected.is_empty());
 }
+
+#[test]
+fn migration_takes_the_links_along_and_sends_nothing() {
+    let (db, mut st, olds) = state();
+    st.tracking.accounts.push(TrackerAccount { tracker: 2, name: "Holo Tester".into(), expired: false });
+    for old in &olds {
+        let l = crate::model::TrackLink { tracker_id: 2, remote_id: 1234, title: old.title.clone(), last_chapter_read: 7.0, ..Default::default() };
+        holo_track::store::save_link(db.conn(), old.id, &l).unwrap();
+    }
+    st.select_all_for_migrate();
+    st.start_bulk_migrate();
+    let titles: Vec<String> = st.bulk.as_ref().unwrap().items.iter().map(|i| i.old.title.clone()).collect();
+    for t in &titles {
+        st.on_global_search_loaded(6, t, vec![hit(6, t)], None);
+        st.on_global_search_loaded(7, t, vec![], None);
+    }
+    st.cmds.clear();
+    st.run_bulk_migrate(true, 1000, &db);
+    for t in &titles {
+        st.on_chapters_loaded(6, &format!("/6/{t}"), vec![], None, 2000, &db);
+    }
+    let moved: Vec<MangaItem> = db.list_library(None, "", 0).unwrap().into_iter().filter(|m| m.source_id == 6).collect();
+    assert_eq!(moved.len(), 2);
+    for m in &moved {
+        assert_eq!(db.list_tracks(m.id).unwrap().len(), 1, "{}", m.title);
+    }
+    assert!(!st.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(_) | AppCmd::OpenInBrowser { .. } | AppCmd::ScheduleTrackingJob { .. })));
+    assert_eq!(holo_track::store::waiting(db.conn()).unwrap(), 0);
+}

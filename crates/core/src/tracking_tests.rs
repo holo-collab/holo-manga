@@ -418,3 +418,36 @@ fn tracking_settings_round_trip() {
     let s = db.load_settings();
     assert_eq!((s.tracking_after_reading, s.tracking_after_mark_read, s.tracking_backup_sign_ins), (false, false, true));
 }
+
+#[test]
+fn restoring_sends_nothing() {
+    // A library with a linked title, saved as a backup.
+    let src = MangaDb::open_in_memory().unwrap();
+    let m = src.upsert_manga(&MangaItem { source_id: 9, url: "/m".into(), title: "Frieren".into(), in_library: true, ..Default::default() }).unwrap();
+    src.set_in_library(m.id, true, 0).unwrap();
+    store::save_link(src.conn(), m.id, &link(ANILIST, 30.0, 0)).unwrap();
+    let path = std::env::temp_dir().join(format!("holo-tracking-restore-{}.tachibk", std::process::id()));
+    crate::backup::create_tachibk_file(&src, &path).unwrap();
+    // Restored on a device that is signed in, onto a title that is further behind.
+    let mut db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    signed_in(&mut st);
+    st.restore_backup(&mut db, &path, false);
+    let _ = std::fs::remove_file(&path);
+    let restored = db.list_library(None, "", 0).unwrap();
+    assert_eq!(db.list_tracks(restored[0].id).unwrap().len(), 1, "the link came back");
+    assert!(tracking_cmds(&mut st).is_empty());
+    assert_eq!(store::waiting(db.conn()).unwrap(), 0);
+}
+
+#[test]
+fn a_link_to_a_tracker_this_app_does_not_know_is_kept_and_never_used() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let (mut st, m) = reading(&db, false, 9.0);
+    signed_in(&mut st);
+    store::save_link(db.conn(), m.id, &link(987_654, 1.0, 0)).unwrap();
+    assert!(!st.tracking_sends_for(&m, &db));
+    finish_chapter(&mut st, &db);
+    assert!(wishes(&db).is_empty());
+    assert_eq!(db.list_tracks(m.id).unwrap().len(), 1, "it stays as data");
+}
