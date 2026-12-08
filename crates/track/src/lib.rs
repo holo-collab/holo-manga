@@ -6,6 +6,7 @@ pub mod anilist;
 pub mod bangumi;
 pub mod api;
 pub mod clients;
+pub mod comick;
 pub mod date;
 pub mod entry;
 pub mod error;

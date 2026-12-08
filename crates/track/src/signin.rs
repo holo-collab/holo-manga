@@ -4,7 +4,7 @@ use crate::clients::{Client, Scrambled};
 use crate::error::TrackError;
 use crate::http::HttpRequest;
 use crate::secret::Token;
-use crate::trackers::{ANILIST, BANGUMI, HIKKA, KITSU, MANGABAKA, MANGAUPDATES, MYANIMELIST, Platform, SHIKIMORI};
+use crate::trackers::{ANILIST, BANGUMI, COMICK, HIKKA, KITSU, MANGABAKA, MANGAUPDATES, MYANIMELIST, Platform, SHIKIMORI};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use std::path::{Path, PathBuf};
@@ -27,6 +27,11 @@ const OAUTH: &str = "https://myanimelist.net/v1/oauth2";
 /// What MangaBaka is asked for. The site's registration form had no place for scopes, so they go
 /// in the sign-in request.
 const MANGABAKA_SCOPES: &str = "library.read library.write offline_access openid";
+/// Comick's scopes and the address of its resource server. Also sent in the sign-in request,
+/// not fixed at registration.
+const COMICK_SCOPES: &str = "library:read library:write offline_access";
+const COMICK_RESOURCE: &str = "https://api.comick.dev/integrations/v1";
+const COMICK_TOKEN: &str = "https://comick.dev/api/auth/oauth2/token";
 const MANGABAKA_TOKEN: &str = "https://mangabaka.org/auth/oauth2/token";
 
 /// What a sign-in return carried.
@@ -115,6 +120,15 @@ pub fn begin(data_dir: &Path, tracker: i32, on: Platform, c: &Client, now_ms: i6
             pct(c.id),
             pct(c.redirect),
             p.state
+        )),
+        COMICK => Some(format!(
+            "https://comick.dev/api/auth/oauth2/authorize?response_type=code&client_id={}&redirect_uri={}&scope={}&resource={}&state={}&code_challenge={}&code_challenge_method=S256",
+            pct(c.id),
+            pct(c.redirect),
+            pct(COMICK_SCOPES),
+            pct(COMICK_RESOURCE),
+            p.state,
+            pkce_s256(&p.verifier)
         )),
         MANGABAKA => Some(format!(
             "https://mangabaka.org/auth/oauth2/authorize?client_id={}&code_challenge={}&code_challenge_method=S256&response_type=code&scope={}&redirect_uri={}&state={}",
@@ -272,6 +286,10 @@ pub fn exchange(tracker: i32, c: &Client, code: &Token, verifier: &Token) -> Opt
             "https://bgm.tv/oauth/access_token".into(),
             &[("grant_type", "authorization_code"), ("client_id", c.id), ("client_secret", secret.expose()), ("code", code.expose()), ("redirect_uri", c.redirect)],
         )),
+        COMICK => Some(form(
+            COMICK_TOKEN.into(),
+            &[("grant_type", "authorization_code"), ("client_id", c.id), ("code", code.expose()), ("redirect_uri", c.redirect), ("code_verifier", verifier.expose()), ("resource", COMICK_RESOURCE)],
+        )),
         MANGABAKA => Some(form(
             MANGABAKA_TOKEN.into(),
             &[
@@ -307,6 +325,10 @@ pub fn renew(tracker: i32, c: &Client, renew: &Token) -> Option<HttpRequest> {
         KITSU => Some(form(
             "https://kitsu.app/api/oauth/token".into(),
             &[("grant_type", "refresh_token"), ("client_id", c.id), ("client_secret", secret.expose()), ("refresh_token", renew.expose())],
+        )),
+        COMICK => Some(form(
+            COMICK_TOKEN.into(),
+            &[("grant_type", "refresh_token"), ("client_id", c.id), ("refresh_token", renew.expose()), ("resource", COMICK_RESOURCE)],
         )),
         MANGABAKA => Some(form(
             MANGABAKA_TOKEN.into(),
@@ -383,6 +405,9 @@ pub fn read_tokens(tracker: i32, body: &str, now_ms: i64) -> Result<Account, Tra
     if tracker == MANGABAKA {
         return read_ending_at(tracker, body);
     }
+    if tracker == COMICK {
+        return read_comick(body);
+    }
     if !matches!(tracker, MYANIMELIST | SHIKIMORI | BANGUMI | KITSU) {
         return Err(TrackError::Permanent("this site gives no tokens in a reply".into()));
     }
@@ -427,6 +452,24 @@ fn read_ending_at(tracker: i32, body: &str) -> Result<Account, TrackError> {
     })
 }
 
+/// What the error says when Comick's reply lacks a lasting sign-in or the permission to write:
+/// the person unticked something on the site's page. `TrackError::words` turns it into a sentence.
+pub const PERMISSION_MISSING: &str = "permission missing";
+
+/// Comick's token reply. A reply with no renewal token, or whose scope lacks `library:write`,
+/// is a refusal (the person can untick either on the site's page).
+fn read_comick(body: &str) -> Result<Account, TrackError> {
+    let v: serde_json::Value = serde_json::from_str(body).map_err(|_| TrackError::Permanent("the reply could not be read".into()))?;
+    if v["error"].is_null() {
+        let has_refresh = v["refresh_token"].as_str().is_some_and(|t| !t.is_empty());
+        let can_write = v["scope"].as_str().is_some_and(|s| s.split_whitespace().any(|w| w == "library:write"));
+        if v["access_token"].as_str().is_some_and(|t| !t.is_empty()) && !(has_refresh && can_write) {
+            return Err(TrackError::Permanent(PERMISSION_MISSING.into()));
+        }
+    }
+    read_ending_at(COMICK, body)
+}
+
 /// Hikka's token reply: the token (`secret`) and when it ends, in seconds. No renewal token.
 fn read_hikka(body: &str) -> Result<Account, TrackError> {
     let v: serde_json::Value = serde_json::from_str(body).map_err(|_| TrackError::Permanent("the reply could not be read".into()))?;
@@ -456,7 +499,7 @@ fn read_session(body: &str) -> Result<Account, TrackError> {
 mod tests {
     use super::*;
     use crate::accounts::test_dir;
-    use crate::trackers::{BANGUMI, HIKKA, KITSU, MANGABAKA, MANGAUPDATES, SHIKIMORI};
+    use crate::trackers::{BANGUMI, COMICK, HIKKA, KITSU, MANGABAKA, MANGAUPDATES, SHIKIMORI};
 
     const T0: i64 = 1_700_000_000_000;
 
@@ -609,6 +652,70 @@ mod tests {
         assert!(matches!(read_tokens(MANGABAKA, r#"{"error":"invalid_grant"}"#, T0), Err(TrackError::SignedOut)));
         assert!(read_tokens(MANGABAKA, "{}", T0).is_err());
         assert!(!format!("{a:?}").contains("tok-baka-1"));
+    }
+
+    fn comick() -> Client {
+        Client { id: "test-client", secret: Scrambled::NONE, redirect: "dev.mangareader.app:/comick-auth" }
+    }
+
+    #[test]
+    fn comick_sign_in_names_its_resource_and_uses_s256() {
+        let d = test_dir("comick-begin");
+        let a = begin(&d, COMICK, Platform::Phone, &comick(), T0).unwrap();
+        let s = a.expose().to_string();
+        assert!(s.starts_with("https://comick.dev/api/auth/oauth2/authorize?response_type=code&client_id=test-client&"), "{s}");
+        for want in [
+            "resource=https%3A%2F%2Fapi.comick.dev%2Fintegrations%2Fv1",
+            "scope=library%3Aread%20library%3Awrite%20offline_access",
+            "code_challenge_method=S256",
+            "redirect_uri=dev.mangareader.app%3A%2Fcomick-auth",
+            "&state=",
+        ] {
+            assert!(s.contains(want), "{want} missing from {s}");
+        }
+        let challenge = s.split("code_challenge=").nth(1).unwrap().split('&').next().unwrap().to_string();
+        assert_eq!(challenge, pkce_s256(&load_pending(&d).unwrap().verifier));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_reverse_domain_return_is_recognised() {
+        // One slash, as registered with the site; a form with two is not this return.
+        let d = test_dir("comick-return");
+        let st = state_of(begin(&d, COMICK, Platform::Phone, &comick(), T0).unwrap().expose());
+        match take_return(&d, &format!("dev.mangareader.app:/comick-auth?code=c&state={st}"), T0 + 5).unwrap() {
+            Returned::Code { tracker, code, on, .. } => assert_eq!((tracker, code.expose(), on), (COMICK, "c", Platform::Phone)),
+            _ => panic!("expected a code"),
+        }
+        let st = state_of(begin(&d, COMICK, Platform::Phone, &comick(), T0).unwrap().expose());
+        assert_eq!(take_return(&d, &format!("dev.mangareader.app://comick-auth?code=c&state={st}"), T0 + 5).unwrap_err(), ReturnError::NotAReturn);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn comick_exchange_and_renewal_carry_the_resource() {
+        let req = exchange(COMICK, &comick(), &Token::new("c-1".into()), &Token::new("ver-1".into())).unwrap();
+        assert_eq!((req.method, req.url.as_str()), ("POST", "https://comick.dev/api/auth/oauth2/token"));
+        let b = req.body.clone().unwrap();
+        for want in ["grant_type=authorization_code", "client_id=test-client", "code=c-1", "code_verifier=ver-1", "redirect_uri=dev.mangareader.app%3A%2Fcomick-auth", "resource=https%3A%2F%2Fapi.comick.dev%2Fintegrations%2Fv1"] {
+            assert!(b.contains(want), "{want} missing from {b}");
+        }
+        assert!(!format!("{req:?}").contains("ver-1"));
+        let r = renew(COMICK, &comick(), &Token::new("ren-1".into())).unwrap();
+        let b = r.body.unwrap();
+        assert!(b.contains("grant_type=refresh_token") && b.contains("refresh_token=ren-1") && b.contains("resource=") && b.contains("client_id=test-client"), "{b}");
+    }
+
+    #[test]
+    fn comick_refuses_a_sign_in_without_lasting_or_write_permission() {
+        let ok = read_tokens(COMICK, include_str!("../testdata/comick_tokens.json"), T0).unwrap();
+        assert_eq!((ok.token.expose(), ok.renew.as_ref().map(|t| t.expose()), ok.expires_ms), ("tok-comick-1", Some("ren-comick-1"), 1_741_867_200_000));
+        for file in [include_str!("../testdata/comick_tokens_no_refresh.json"), include_str!("../testdata/comick_tokens_no_write.json")] {
+            let e = read_tokens(COMICK, file, T0).unwrap_err();
+            assert!(matches!(e, TrackError::Permanent(_)), "{e:?}");
+            assert_eq!(e.words(), "Allow every permission and try again");
+        }
+        assert!(matches!(read_tokens(COMICK, r#"{"error":"invalid_grant"}"#, T0), Err(TrackError::SignedOut)));
     }
 
     #[test]

@@ -65,6 +65,8 @@ fn test_clients(t: i32, on: Platform) -> Option<Client> {
         (crate::trackers::SHIKIMORI, Platform::Desktop) => ("test-client", "test-secret", "http://127.0.0.1:47821/shikimori"),
         (crate::trackers::BANGUMI, Platform::Phone) => ("test-client", "test-secret", "holomanga://bangumi-auth"),
         (crate::trackers::BANGUMI, Platform::Desktop) => ("test-client", "test-secret", "http://127.0.0.1:47821/bangumi"),
+        (crate::trackers::COMICK, Platform::Phone) => ("test-client", "", "dev.mangareader.app:/comick-auth"),
+        (crate::trackers::COMICK, Platform::Desktop) => ("test-client", "", "http://127.0.0.1:47821/comick"),
         (crate::trackers::MANGABAKA, Platform::Phone) => ("test-client", "", "holomanga://mangabaka-auth"),
         (crate::trackers::MANGABAKA, Platform::Desktop) => ("test-client", "", "http://127.0.0.1:47821/mangabaka"),
         (crate::trackers::HIKKA, Platform::Phone) => ("test-ref", "test-secret", "holomanga://hikka-auth"),
@@ -1770,4 +1772,65 @@ fn a_mangabaka_title_not_on_the_list_is_added_with_a_post() {
     h.poke();
     assert_eq!(h.seen(), vec!["GET /v1/my/library/1001", "POST /v1/my/library/1001"]);
     assert_eq!(store::waiting(&h.conn).unwrap(), 0);
+}
+
+// ---- Comick ----
+
+fn comick_sign_in_to_return(h: &mut H) -> Vec<Event> {
+    let evs = h.job(Job::SignIn { tracker: crate::trackers::COMICK });
+    let address = evs.iter().find_map(|e| match e { Event::OpenAddress { address, .. } => Some(address.expose().to_string()), _ => None }).unwrap();
+    assert!(address.starts_with("https://comick.dev/api/auth/oauth2/authorize?"), "{address}");
+    assert!(address.contains("redirect_uri=dev.mangareader.app%3A%2Fcomick-auth"), "{address}");
+    let st = state_of(&address);
+    h.job(Job::Returned { address: Token::new(format!("dev.mangareader.app:/comick-auth?code=c-1&state={st}")) })
+}
+
+#[test]
+fn a_comick_sign_in_ends_signed_in() {
+    let ck = crate::trackers::COMICK;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/comick_tokens.json")), FakeAnswer::Json(200, include_str!("../testdata/comick_me.json"))]);
+    let evs = comick_sign_in_to_return(&mut h);
+    assert!(has(&evs, |e| matches!(e, Event::SignedIn { tracker: 12, name, score: ScoreFormat::Mal10 } if name == "holo")), "{evs:?}");
+    assert_eq!(h.seen(), vec!["POST /api/auth/oauth2/token", "GET /integrations/v1/me"]);
+    let b = &h.bodies()[0];
+    assert!(b.contains("code_verifier=") && b.contains("resource=") && !b.contains("secret"), "{b}");
+    let a = load_accounts(&h.dir).into_iter().find(|a| a.tracker == ck).unwrap();
+    assert_eq!((a.token.expose(), a.renew.map(|t| t.expose().to_string()), a.user.as_str()), ("tok-comick-1", Some("ren-comick-1".to_string()), "user-comick-1"));
+}
+
+#[test]
+fn a_comick_sign_in_that_lacks_a_permission_says_so_in_plain_words() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/comick_tokens_no_write.json"))]);
+    let evs = comick_sign_in_to_return(&mut h);
+    assert!(has(&evs, |e| matches!(e, Event::SignInFailed { tracker: 12, why } if why == "Allow every permission and try again.")), "{evs:?}");
+    assert!(load_accounts(&h.dir).iter().all(|a| a.tracker != crate::trackers::COMICK), "nothing is kept");
+    assert_eq!(h.seen(), vec!["POST /api/auth/oauth2/token"], "no who-am-I after a refusal");
+}
+
+#[test]
+fn a_comick_progress_change_is_a_patch_by_the_id() {
+    let ck = crate::trackers::COMICK;
+    let hid_number = crate::ids::comick_id("AbCdEfGh").unwrap();
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/comick_library.json")), FakeAnswer::Json(200, "{}")]);
+    h.account_of(ck, "tok-1", "user-comick-1");
+    let l = TrackLink { tracker_id: ck, remote_id: hid_number, title: "Test Journey".into(), ..Default::default() };
+    store::save_link(&h.conn, 1, &l).unwrap();
+    h.wish(1, ck, Field::Progress, 13.0, T0);
+    h.poke();
+    assert_eq!(h.seen(), vec!["GET /integrations/v1/me/library/AbCdEfGh", "PATCH /integrations/v1/me/library/AbCdEfGh"]);
+    assert!(h.bodies()[1].contains("\"progress\":{\"number\":\"13\"}"), "{}", h.bodies()[1]);
+    assert_eq!(store::get_link(&h.conn, 1, ck).unwrap().unwrap().last_chapter_read, 13.0);
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0);
+}
+
+#[test]
+fn a_comick_title_not_on_the_list_is_added_with_a_put() {
+    let ck = crate::trackers::COMICK;
+    let hid_number = crate::ids::comick_id("AbCdEfGh").unwrap();
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(404, "{}"), FakeAnswer::Json(200, "{}")]);
+    h.account_of(ck, "tok-1", "user-comick-1");
+    store::save_link(&h.conn, 1, &TrackLink { tracker_id: ck, remote_id: hid_number, title: "Test Journey".into(), ..Default::default() }).unwrap();
+    h.wish(1, ck, Field::Progress, 3.0, T0);
+    h.poke();
+    assert_eq!(h.seen(), vec!["GET /integrations/v1/me/library/AbCdEfGh", "PUT /integrations/v1/me/library/AbCdEfGh"]);
 }
