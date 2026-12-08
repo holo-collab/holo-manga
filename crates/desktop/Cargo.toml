@@ -48,6 +48,8 @@ wgpu = { version = "30", default-features = false, features = ["gles"] }
 # The Mac's window, to keep private titles out of screenshots.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+objc2-core-wlan = { version = "0.3", default-features = false, features = ["std", "CWWiFiClient", "CWInterface"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow"] }
 
 # gilrs: game controllers, read on their own thread (Linux, Windows and the Mac).
