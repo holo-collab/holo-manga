@@ -30,6 +30,20 @@ fn labels(st: &AppState) -> Vec<String> {
 }
 
 #[test]
+fn the_leave_row_names_the_key_the_computer_set_and_nothing_else_changes() {
+    let (_db, mut st) = big_sample(BigKind::Menu, big_setup(1920.0, 1080.0)).unwrap();
+    let rows = |st: &AppState| st.big_panel_layout().unwrap().rows.into_iter().map(|r| r.1).collect::<Vec<_>>();
+    let plain = rows(&st);
+    assert_eq!(plain[5], "Leave big-screen mode", "no key set, no key shown");
+    st.big_leave_key = "Cmd+Esc";
+    let keyed = rows(&st);
+    assert_eq!(keyed[5], "Leave big-screen (Cmd+Esc)");
+    for i in [0, 1, 2, 3, 4, 6] {
+        assert_eq!(keyed[i], plain[i], "only the Leave row takes the key");
+    }
+}
+
+#[test]
 fn the_menu_lists_its_entries_in_order_and_keeps_the_highlight_inside() {
     for (w, h) in SIZES {
         let (db, mut st) = big_sample(BigKind::Menu, big_setup(w, h)).unwrap();

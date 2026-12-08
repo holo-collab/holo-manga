@@ -1,7 +1,8 @@
 //! Game controllers: one thread reads them through gilrs and sends each button, stick and
 //! plug event to the window as `Msg::Pad`. The thread sleeps inside the library's blocking
 //! wait, so with no controller moving it uses no time and the window draws nothing.
-//! The Mac build reads none.
+//! The Mac reads them through the library's own IOKit reader, which keeps its own thread and
+//! hands events over a channel, so it too waits without a timer.
 //!
 //! Two things keep it quiet when nobody is using a controller: stick movement is only sent to
 //! the window while big-screen mode is on (or a first start waits for a first press) and the
@@ -30,6 +31,13 @@ pub fn hold_controllers(windows: bool, focused: bool) -> bool {
     !windows || focused
 }
 
+/// How long one wait for a controller event may last before the thread looks round: Windows
+/// asks every so often whether the window is still in front; the other systems (the Mac
+/// included) wait with no timer at all, so with nothing happening nothing wakes.
+pub fn wait_limit(windows: bool) -> Option<std::time::Duration> {
+    windows.then(|| std::time::Duration::from_millis(250))
+}
+
 /// The window tells the reader how things stand (cheap: a call each time round the loop).
 pub fn set_state(big_on: bool, first_start_waiting: bool, focused: bool) {
     AXES_WANTED.store(axes_wanted(big_on, first_start_waiting, focused), Ordering::Relaxed);
@@ -40,24 +48,24 @@ pub fn set_state(big_on: bool, first_start_waiting: bool, focused: bool) {
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 fn is_focused() -> bool {
     *FOCUSED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Sleeps until the window has the keyboard.
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 fn wait_until_focused() {
     let mut f = FOCUSED.lock().unwrap_or_else(|e| e.into_inner());
     while !*f {
         f = FOCUS_CHANGED.wait(f).unwrap_or_else(|e| e.into_inner());
     }
 }
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 use manga_core::ui::{Dir, PadButton};
 
 /// Which of our buttons a controller button is, if any.
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub fn map_button(b: gilrs::Button) -> Option<PadButton> {
     use gilrs::Button as G;
     Some(match b {
@@ -79,20 +87,20 @@ pub fn map_button(b: gilrs::Button) -> Option<PadButton> {
     })
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 pub fn start(_send: Sender) {}
 
 /// An analogue trigger counts as pressed beyond this, and as let go below the second.
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 const TRIGGER_ON: f32 = 0.5;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 const TRIGGER_OFF: f32 = 0.35;
 
 /// The next event the library gives. Its blocking wait can come back with nothing even with no
 /// time limit (a device that appeared and could not be opened yet, a wake-up with nothing to
 /// report); that must not end the thread, or a controller plugged in later is never seen. Each
 /// empty answer waits a moment (so a library that fails over and over cannot spin) and asks again.
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 fn next_real_event<E>(mut next: impl FnMut() -> Option<E>, mut pause: impl FnMut()) -> E {
     loop {
         if let Some(e) = next() {
@@ -103,14 +111,15 @@ fn next_real_event<E>(mut next: impl FnMut() -> Option<E>, mut pause: impl FnMut
 }
 
 /// Starts the reading thread. No controller, or a system that gives none: it just waits.
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub fn start(send: Sender) {
     let _ = std::thread::Builder::new().name("controllers".into()).spawn(move || run(send));
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 fn run(send: Sender) {
     let windows = cfg!(windows);
+    log::debug!("controllers: reader thread started");
     loop {
         // Windows polls for as long as the library is held, so it is only held with the
         // window in front.
@@ -131,7 +140,7 @@ fn run(send: Sender) {
 }
 
 /// Reads the controllers until the library should be let go (Windows, window behind).
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 fn hold(mut gilrs: gilrs::Gilrs, send: &Sender, windows: bool) {
     use crate::host::Msg;
     use gilrs::{Axis, EventType as E};
@@ -145,9 +154,9 @@ fn hold(mut gilrs: gilrs::Gilrs, send: &Sender, windows: bool) {
         if !hold_controllers(windows, is_focused()) {
             return;
         }
-        let ev = if windows {
+        let ev = if let Some(limit) = wait_limit(windows) {
             // Windows asks every so often whether the window is still in front.
-            match gilrs.next_event_blocking(Some(std::time::Duration::from_millis(250))) {
+            match gilrs.next_event_blocking(Some(limit)) {
                 Some(e) => e,
                 None => continue,
             }
@@ -211,7 +220,7 @@ fn hold(mut gilrs: gilrs::Gilrs, send: &Sender, windows: bool) {
     }
 }
 
-#[cfg(all(test, any(target_os = "linux", windows)))]
+#[cfg(all(test, any(target_os = "linux", windows, target_os = "macos")))]
 mod tests {
     use super::*;
     use gilrs::Button as G;
@@ -238,6 +247,12 @@ mod tests {
         assert!(hold_controllers(true, true));
         assert!(!hold_controllers(true, false));
         assert!(hold_controllers(false, false), "the other systems wait without a timer");
+    }
+
+    #[test]
+    fn only_windows_wakes_on_a_timer_so_the_mac_at_rest_polls_nothing() {
+        assert_eq!(wait_limit(true), Some(std::time::Duration::from_millis(250)));
+        assert_eq!(wait_limit(false), None, "Linux and the Mac wait with no time limit");
     }
 
     #[test]

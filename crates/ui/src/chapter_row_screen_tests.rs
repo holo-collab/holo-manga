@@ -61,8 +61,13 @@ fn a_one_line_chapter_row_has_its_text_in_the_middle_and_a_two_line_row_is_uncha
             let rect = st.title_row_rect(i).unwrap();
             // Bring the row to the middle of the page, then draw.
             st.scroll_y = (st.scroll_y + rect.y - 300.0 * D).max(0.0);
-            for _ in 0..3 {
+            // The renderer draws only so many new letters a frame and asks for another frame
+            // for the rest (a slower machine needs more of them): draw until it is content.
+            for n in 0..60 {
                 draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+                if n >= 2 && !r.wants_redraw() {
+                    break;
+                }
             }
             let g = st.title_row_geom(i).unwrap();
             let sx = st.side_frame();

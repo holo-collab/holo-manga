@@ -21,6 +21,7 @@ mod translator;
 mod menu_entry;
 mod big_host_focus;
 mod big_start;
+mod logfile;
 mod pad;
 mod host;
 mod clipboard;
@@ -252,8 +253,14 @@ fn startup_failure_message(reason: &str, log: Option<&Path>) -> String {
     format!("Holo Manga couldn't open its window.\n\n{why}\n\n{details}")
 }
 
-/// Tells the person with a plain message box (Windows; other systems have the terminal).
+/// Tells the person with the system's own message box (Windows and the Mac, where a program
+/// started from the desktop has no terminal); Linux prints it to the terminal.
 fn show_startup_failure(text: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        // On the main thread, as the Mac needs; a plain alert with one OK button.
+        rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("Holo Manga").set_description(text).set_buttons(rfd::MessageButtons::Ok).show();
+    }
     #[cfg(windows)]
     {
         #[link(name = "user32")]
@@ -986,8 +993,8 @@ impl App {
         if self.prompt_key(key, text) {
             return;
         }
-        // Big-screen mode: the keys are the controller's twin (F10 leaves the mode).
-        match input::big_key_route(self.state.big_on(), key, self.mods.shift_key()) {
+        // Big-screen mode: the keys are the controller's twin (F10 leaves the mode, Cmd+Esc too on a Mac).
+        match input::big_key_route(self.state.big_on(), key, self.mods.shift_key(), cfg!(target_os = "macos") && self.mods.super_key()) {
             input::BigKey::Pass => {}
             input::BigKey::Leave => {
                 self.state.set_big_screen(false, true, &self.db);
@@ -2049,6 +2056,7 @@ impl App {
                         ScriptKey::Home => (named(NamedKey::Home), None),
                         ScriptKey::End => (named(NamedKey::End), None),
                         ScriptKey::Space => (named(NamedKey::Space), Some(" ".into())),
+                        ScriptKey::F10 => (named(NamedKey::F10), None),
                         ScriptKey::F11 => (named(NamedKey::F11), None),
                         ScriptKey::Char(c) => (Key::Character(c.to_string().into()), Some(c.to_string())),
                     };
@@ -2424,8 +2432,7 @@ impl ApplicationHandler<Msg> for App {
             }
             Err(e) => {
                 log::error!("Holo Manga couldn't open its window: {e}");
-                let log = cfg!(windows).then(|| data_dir().join("log.txt"));
-                show_startup_failure(&startup_failure_message(&e, log.as_deref()));
+                show_startup_failure(&startup_failure_message(&e, Some(&logfile::path(&data_dir()))));
                 self.failed_to_start = true;
                 el.exit();
             }
@@ -2758,11 +2765,13 @@ impl ApplicationHandler<Msg> for App {
     }
 }
 
-/// Prints the app's log to the terminal (`HOLO_LOG=debug` for more). On Windows, where a
-/// window program has no terminal, it goes to `log.txt` in the data folder instead.
+/// Writes the app's log (`HOLO_LOG=debug` for more) to `log.txt` in the data folder, and on
+/// Linux and the Mac to the terminal as well. Windows, a window program with no terminal, has
+/// the file only.
 struct Logger {
     level: log::LevelFilter,
-    file: Option<Mutex<std::fs::File>>,
+    file: Option<Mutex<logfile::Capped<std::fs::File>>>,
+    terminal: bool,
 }
 
 /// The level a log source may speak at, given the level asked for.
@@ -2782,12 +2791,12 @@ impl log::Log for Logger {
     }
     fn log(&self, r: &log::Record) {
         if self.enabled(r.metadata()) {
-            match &self.file {
-                Some(f) => {
-                    use std::io::Write;
-                    let _ = writeln!(f.lock().unwrap(), "{} {}: {}", r.level(), r.target(), r.args());
-                }
-                None => eprintln!("{} {}: {}", r.level(), r.target(), r.args()),
+            let line = format!("{} {}: {}", r.level(), r.target(), r.args());
+            if let Some(f) = &self.file {
+                f.lock().unwrap_or_else(|e| e.into_inner()).line(&line);
+            }
+            if self.terminal || self.file.is_none() {
+                eprintln!("{line}");
             }
         }
     }
@@ -2823,24 +2832,18 @@ fn main() {
         Ok("trace") => log::LevelFilter::Trace,
         _ => log::LevelFilter::Info,
     };
-    let file = if cfg!(windows) {
-        let dir = data_dir();
-        let _ = std::fs::create_dir_all(&dir);
-        std::fs::File::create(dir.join("log.txt")).ok().map(Mutex::new)
-    } else {
-        None
-    };
-    let _ = log::set_logger(Box::leak(Box::new(Logger { level, file }))).map(|_| log::set_max_level(level));
+    let file = logfile::open(&data_dir()).map(Mutex::new);
+    let _ = log::set_logger(Box::leak(Box::new(Logger { level, file, terminal: !cfg!(windows) }))).map(|_| log::set_max_level(level));
 
     let data = data_dir();
     if let Err(e) = std::fs::create_dir_all(&data) {
-        eprintln!("Holo Manga couldn't make its folder {}: {e}", data.display());
+        show_startup_failure(&format!("Holo Manga couldn't make its folder {}: {e}", data.display()));
         std::process::exit(1);
     }
     let event_loop = match EventLoop::<Msg>::with_user_event().build() {
         Ok(el) => el,
         Err(e) => {
-            eprintln!("Holo Manga couldn't start its window system: {e}");
+            show_startup_failure(&format!("Holo Manga couldn't start its window system: {e}"));
             std::process::exit(1);
         }
     };
@@ -2909,6 +2912,7 @@ fn main() {
     state.big.input.trace = log::log_enabled!(log::Level::Debug);
     state.desktop = true;
     state.metalfx = cfg!(target_os = "macos");
+    state.big_leave_key = input::leave_key_label(cfg!(target_os = "macos"));
     reduce_motion::ask(&window_send);
     pad::start(window_send.clone());
     state.addons.pack_parts = addons::pack_parts();
@@ -3218,7 +3222,7 @@ mod browser_tests {
         fn at(level: Level, target: &str) -> Metadata<'_> {
             Metadata::builder().level(level).target(target).build()
         }
-        let logger = super::Logger { level: LevelFilter::Trace, file: None };
+        let logger = super::Logger { level: LevelFilter::Trace, file: None, terminal: true };
         // The HTTP library prints the bytes of every request at Trace, headers and all.
         for target in ["ureq", "ureq_proto::client::flow", "ureq::unversioned::transport"] {
             assert!(!logger.enabled(&at(Level::Trace, target)), "{target} at Trace");

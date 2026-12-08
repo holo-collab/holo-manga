@@ -282,19 +282,26 @@ pub fn big_key_for(key: &winit::keyboard::Key, shift: bool) -> Option<manga_core
 pub enum BigKey {
     /// Not ours: the normal key handling goes on.
     Pass,
-    /// F10: leave big-screen mode.
+    /// F10, or Cmd+Esc on a Mac: leave big-screen mode.
     Leave,
     /// A controller button's twin.
     Press(manga_core::ui::PadButton),
 }
 
+/// The key the menu names for leaving big-screen mode: F10 is a media key on a Mac keyboard,
+/// so the Mac names Cmd+Esc (F10 works there too, for a keyboard that sends it plain).
+pub fn leave_key_label(mac: bool) -> &'static str {
+    if mac { "Cmd+Esc" } else { "F10" }
+}
+
 /// Routes a key: with the mode off nothing is ours, so the keyboard works exactly as before.
-pub fn big_key_route(big_on: bool, key: &winit::keyboard::Key, shift: bool) -> BigKey {
+/// `cmd` is the Command key held on a Mac (always false elsewhere): with Esc it leaves the mode.
+pub fn big_key_route(big_on: bool, key: &winit::keyboard::Key, shift: bool, cmd: bool) -> BigKey {
     use winit::keyboard::{Key, NamedKey};
     if !big_on {
         return BigKey::Pass;
     }
-    if matches!(key, Key::Named(NamedKey::F10)) {
+    if matches!(key, Key::Named(NamedKey::F10)) || (cmd && matches!(key, Key::Named(NamedKey::Escape))) {
         return BigKey::Leave;
     }
     big_key_for(key, shift).map_or(BigKey::Pass, BigKey::Press)
@@ -308,11 +315,11 @@ mod tests {
         let keys = [N::ArrowUp, N::ArrowDown, N::ArrowLeft, N::ArrowRight, N::Enter, N::Escape, N::Backspace, N::Tab, N::PageUp, N::PageDown, N::F10, N::F11];
         for k in keys {
             for shift in [false, true] {
-                assert_eq!(big_key_route(false, &Key::Named(k), shift), BigKey::Pass, "{k:?}");
+                assert_eq!(big_key_route(false, &Key::Named(k), shift, false), BigKey::Pass, "{k:?}");
             }
         }
         for c in ["x", "y", "m", "X", "a"] {
-            assert_eq!(big_key_route(false, &Key::Character(c.into()), false), BigKey::Pass, "{c}");
+            assert_eq!(big_key_route(false, &Key::Character(c.into()), false, false), BigKey::Pass, "{c}");
         }
     }
 
@@ -320,11 +327,29 @@ mod tests {
     fn with_the_mode_on_f10_leaves_and_twin_keys_press() {
         use manga_core::ui::PadButton as P;
         use winit::keyboard::{Key, NamedKey as N};
-        assert_eq!(big_key_route(true, &Key::Named(N::F10), false), BigKey::Leave);
-        assert_eq!(big_key_route(true, &Key::Named(N::Enter), false), BigKey::Press(P::A));
-        assert_eq!(big_key_route(true, &Key::Named(N::Escape), false), BigKey::Press(P::B), "Escape is B, not leave-full-screen");
-        assert_eq!(big_key_route(true, &Key::Named(N::F11), false), BigKey::Pass);
-        assert_eq!(big_key_route(true, &Key::Character("q".into()), false), BigKey::Pass);
+        assert_eq!(big_key_route(true, &Key::Named(N::F10), false, false), BigKey::Leave);
+        assert_eq!(big_key_route(true, &Key::Named(N::Enter), false, false), BigKey::Press(P::A));
+        assert_eq!(big_key_route(true, &Key::Named(N::Escape), false, false), BigKey::Press(P::B), "Escape is B, not leave-full-screen");
+        assert_eq!(big_key_route(true, &Key::Named(N::F11), false, false), BigKey::Pass);
+        assert_eq!(big_key_route(true, &Key::Character("q".into()), false, false), BigKey::Pass);
+    }
+
+    #[test]
+    fn cmd_esc_leaves_on_a_mac_and_plain_esc_still_steps_back() {
+        use manga_core::ui::PadButton as P;
+        use winit::keyboard::{Key, NamedKey as N};
+        assert_eq!(big_key_route(true, &Key::Named(N::Escape), false, true), BigKey::Leave);
+        assert_eq!(big_key_route(true, &Key::Named(N::Escape), false, false), BigKey::Press(P::B));
+        assert_eq!(big_key_route(true, &Key::Named(N::F10), false, true), BigKey::Leave, "F10 works with or without Cmd");
+        assert_eq!(big_key_route(true, &Key::Named(N::F10), false, false), BigKey::Leave);
+        assert_eq!(big_key_route(true, &Key::Named(N::Enter), false, true), BigKey::Press(P::A), "Cmd changes only Esc");
+        assert_eq!(big_key_route(false, &Key::Named(N::Escape), false, true), BigKey::Pass, "mode off: nothing is taken");
+    }
+
+    #[test]
+    fn the_menu_names_the_leave_key_of_the_platform() {
+        assert_eq!(leave_key_label(false), "F10");
+        assert_eq!(leave_key_label(true), "Cmd+Esc");
     }
 
     #[test]

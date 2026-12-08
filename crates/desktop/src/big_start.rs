@@ -143,11 +143,157 @@ pub fn wifi() -> Option<bool> {
     seen.then_some(false)
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+/// One entry of the Mac's list of power sources (the battery, a UPS, the mains).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq)]
+pub struct PowerSource {
+    pub kind: String,
+    pub present: bool,
+    pub current: i64,
+    pub max: i64,
+}
+
+/// The charge of the Mac's own battery, in percent: the first internal battery that is in
+/// the machine. A desktop Mac lists none, so it shows no battery, like a desktop PC.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn battery_from_sources(sources: &[PowerSource]) -> Option<u8> {
+    sources.iter().find(|s| s.kind == "InternalBattery" && s.present && s.max > 0).map(|s| (s.current.max(0) * 100 / s.max).min(100) as u8)
+}
+
+/// One Wi-Fi card as the Mac reports it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WifiCard {
+    pub power_on: bool,
+    /// Joined to a network (the system reports a signal only then).
+    pub joined: bool,
+}
+
+/// As on the other systems: no Wi-Fi card at all is `None`; up is a card that is on and has
+/// joined a network.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn wifi_from_cards(cards: &[WifiCard]) -> Option<bool> {
+    if cards.is_empty() {
+        return None;
+    }
+    Some(cards.iter().any(|c| c.power_on && c.joined))
+}
+
+#[cfg(target_os = "macos")]
+pub fn battery() -> Option<u8> {
+    battery_from_sources(&mac::power_sources())
+}
+#[cfg(target_os = "macos")]
+pub fn wifi() -> Option<bool> {
+    wifi_from_cards(&mac::wifi_cards())
+}
+
+/// The Mac's own answers: IOKit's power sources and CoreWLAN's cards. Neither asks the person
+/// for a permission (the network's name does, which is not read).
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::{PowerSource, WifiCard};
+    use std::ffi::{c_char, c_void, CString};
+
+    type CFRef = *const c_void;
+    const UTF8: u32 = 0x0800_0100;
+    const SINT64: isize = 4;
+
+    #[link(name = "IOKit", kind = "framework")]
+    unsafe extern "C" {
+        fn IOPSCopyPowerSourcesInfo() -> CFRef;
+        fn IOPSCopyPowerSourcesList(blob: CFRef) -> CFRef;
+        fn IOPSGetPowerSourceDescription(blob: CFRef, source: CFRef) -> CFRef;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFArrayGetCount(a: CFRef) -> isize;
+        fn CFArrayGetValueAtIndex(a: CFRef, i: isize) -> CFRef;
+        fn CFDictionaryGetValue(d: CFRef, key: CFRef) -> CFRef;
+        fn CFStringCreateWithCString(alloc: CFRef, s: *const c_char, enc: u32) -> CFRef;
+        fn CFStringGetCString(s: CFRef, buf: *mut c_char, size: isize, enc: u32) -> u8;
+        fn CFNumberGetValue(n: CFRef, kind: isize, out: *mut c_void) -> u8;
+        fn CFBooleanGetValue(b: CFRef) -> u8;
+        fn CFRelease(c: CFRef);
+    }
+
+    /// The value under `key` in a description dictionary (not owned: not to be released).
+    unsafe fn value(dict: CFRef, key: &str) -> CFRef {
+        let Ok(k) = CString::new(key) else { return std::ptr::null() };
+        let k = unsafe { CFStringCreateWithCString(std::ptr::null(), k.as_ptr(), UTF8) };
+        if k.is_null() {
+            return std::ptr::null();
+        }
+        let v = unsafe { CFDictionaryGetValue(dict, k) };
+        unsafe { CFRelease(k) };
+        v
+    }
+
+    pub fn power_sources() -> Vec<PowerSource> {
+        let mut out = Vec::new();
+        // SAFETY: the system's own calls; what they Copy is released here, what they Get is
+        // only read while its owner is alive.
+        unsafe {
+            let blob = IOPSCopyPowerSourcesInfo();
+            if blob.is_null() {
+                return out;
+            }
+            let list = IOPSCopyPowerSourcesList(blob);
+            if !list.is_null() {
+                for i in 0..CFArrayGetCount(list) {
+                    let d = IOPSGetPowerSourceDescription(blob, CFArrayGetValueAtIndex(list, i));
+                    if d.is_null() {
+                        continue;
+                    }
+                    let text = |key: &str| {
+                        let v = value(d, key);
+                        if v.is_null() {
+                            return None;
+                        }
+                        let mut buf = [0 as c_char; 64];
+                        (CFStringGetCString(v, buf.as_mut_ptr(), buf.len() as isize, UTF8) != 0).then(|| std::ffi::CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned())
+                    };
+                    let number = |key: &str| {
+                        let v = value(d, key);
+                        let mut n: i64 = 0;
+                        (!v.is_null() && CFNumberGetValue(v, SINT64, &mut n as *mut i64 as *mut c_void) != 0).then_some(n)
+                    };
+                    let present = {
+                        let v = value(d, "Is Present");
+                        v.is_null() || CFBooleanGetValue(v) != 0
+                    };
+                    out.push(PowerSource { kind: text("Type").unwrap_or_default(), present, current: number("Current Capacity").unwrap_or(0), max: number("Max Capacity").unwrap_or(0) });
+                }
+                CFRelease(list);
+            }
+            CFRelease(blob);
+        }
+        out
+    }
+
+    pub fn wifi_cards() -> Vec<WifiCard> {
+        use objc2_core_wlan::CWWiFiClient;
+        // SAFETY: plain property reads on the system's shared client and its interfaces.
+        unsafe {
+            let client = CWWiFiClient::sharedWiFiClient();
+            let Some(list) = client.interfaces() else { return Vec::new() };
+            (0..list.count())
+                .map(|i| {
+                    let c = list.objectAtIndex(i);
+                    let on = c.powerOn();
+                    // A signal is reported only while joined to a network (0 otherwise).
+                    WifiCard { power_on: on, joined: on && c.rssiValue() != 0 }
+                })
+                .collect()
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 pub fn battery() -> Option<u8> {
     None
 }
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 pub fn wifi() -> Option<bool> {
     None
 }
@@ -243,6 +389,41 @@ mod tests {
         put(&n, "wlan0/operstate", "up\n");
         assert_eq!(wifi_linux(&n), Some(true));
         let _ = std::fs::remove_dir_all(&n);
+    }
+
+    fn source(kind: &str, present: bool, current: i64, max: i64) -> PowerSource {
+        PowerSource { kind: kind.into(), present, current, max }
+    }
+
+    #[test]
+    fn the_macs_battery_is_the_internal_one_that_is_present() {
+        assert_eq!(battery_from_sources(&[]), None, "a desktop Mac lists no battery");
+        assert_eq!(battery_from_sources(&[source("UPS", true, 80, 100)]), None, "a UPS is not the computer's battery");
+        assert_eq!(battery_from_sources(&[source("InternalBattery", true, 73, 100)]), Some(73));
+        assert_eq!(battery_from_sources(&[source("InternalBattery", true, 3500, 5000)]), Some(70), "capacities in units, not percent");
+        assert_eq!(battery_from_sources(&[source("InternalBattery", false, 73, 100)]), None, "an empty bay");
+        assert_eq!(battery_from_sources(&[source("InternalBattery", true, 5, 0)]), None, "no maximum: unknown");
+        assert_eq!(battery_from_sources(&[source("InternalBattery", true, 130, 100)]), Some(100));
+        assert_eq!(battery_from_sources(&[source("UPS", true, 10, 100), source("InternalBattery", true, 55, 100)]), Some(55));
+    }
+
+    #[test]
+    fn the_macs_wifi_is_up_when_a_card_is_on_and_joined() {
+        let card = |power_on, joined| WifiCard { power_on, joined };
+        assert_eq!(wifi_from_cards(&[]), None, "no Wi-Fi card: nothing shown");
+        assert_eq!(wifi_from_cards(&[card(false, false)]), Some(false), "switched off");
+        assert_eq!(wifi_from_cards(&[card(true, false)]), Some(false), "on, joined to nothing");
+        assert_eq!(wifi_from_cards(&[card(true, true)]), Some(true));
+        assert_eq!(wifi_from_cards(&[card(true, false), card(true, true)]), Some(true));
+    }
+
+    /// Asks the real system (no fake): it must answer without crashing, and a percent is a percent.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_real_mac_answers_without_crashing() {
+        let (b, w) = (battery(), wifi());
+        eprintln!("this Mac: battery {b:?}, wifi {w:?}, sources {:?}", mac::power_sources());
+        assert!(b.is_none_or(|p| p <= 100));
     }
 
     #[test]

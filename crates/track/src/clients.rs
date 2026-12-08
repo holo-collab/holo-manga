@@ -163,7 +163,14 @@ pub fn client(tracker: i32, on: Platform) -> Option<Client> {
     client_from(&built(), tracker, on)
 }
 
+/// What this build was given, as the build script wrote it (names and yes/no per platform). It is
+/// read out of the built program by tools/check-tracker-table.sh, so it is kept in the program.
+pub fn manifest() -> &'static str {
+    TRACKER_MANIFEST
+}
+
 fn client_from(table: &Table, tracker: i32, on: Platform) -> Option<Client> {
+    std::hint::black_box(TRACKER_MANIFEST);
     let needs_secret = matches!(tracker, KITSU | SHIKIMORI | BANGUMI | HIKKA);
     pick(table, tracker, on).filter(|c| !c.id.is_empty() && !(needs_secret && c.secret.is_empty()))
 }
@@ -186,6 +193,22 @@ mod tests {
             assert!(u.contains(&ANILIST) && u.contains(&MYANIMELIST), "{u:?}");
         }
         assert!(client(99, Platform::Phone).is_none());
+    }
+
+    /// The line in the program says what the table really holds, for both platforms.
+    #[test]
+    fn the_manifest_in_the_program_matches_the_table() {
+        use crate::trackers::{COMICK as CK, MANGAUPDATES as MU, MANGABAKA as MB};
+        let m = manifest();
+        assert!(m.starts_with("HOLO-TRACKERS;") && m.ends_with(";END"), "{m}");
+        for (part, on) in [("phone:", Platform::Phone), ("desktop:", Platform::Desktop)] {
+            let list = m.split(';').find(|p| p.starts_with(part)).unwrap_or_else(|| panic!("no {part} in {m}"));
+            let said = |name: &str| list.contains(&format!("{name}=yes"));
+            for (name, t) in [("anilist", ANILIST), ("myanimelist", MYANIMELIST), ("kitsu", KITSU), ("shikimori", SHIKIMORI), ("bangumi", BANGUMI), ("hikka", HIKKA), ("mangabaka", MB), ("comick", CK)] {
+                assert_eq!(said(name), client(t, on).is_some(), "{name} on {part}: {m}");
+            }
+            assert!(said("mangaupdates") && usable(on).contains(&MU));
+        }
     }
 
     #[test]

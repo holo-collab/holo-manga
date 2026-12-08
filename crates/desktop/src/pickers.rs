@@ -12,7 +12,14 @@ pub fn backup_name(private: bool, local_time: (i32, u32, u32, u32, u32)) -> Stri
     format!("{prefix}{y:04}-{mo:02}-{d:02}_{h:02}-{mi:02}.tachibk")
 }
 
+/// HOLO_PICK_BACKUP_SAVE_DIR answers "save a backup" with a file of the offered name in that
+/// folder, and HOLO_PICK_BACKUP_RESTORE answers "restore a backup" with that file: no dialog,
+/// for test scripts on unattended machines.
 pub fn save_backup(send: Sender, private: bool, name: String) {
+    if let Some(dir) = std::env::var_os("HOLO_PICK_BACKUP_SAVE_DIR") {
+        send(Msg::BackupPicked { path: PathBuf::from(dir).join(&name).display().to_string(), create: true, private });
+        return;
+    }
     std::thread::spawn(move || {
         let file = rfd::FileDialog::new().set_title("Save a backup").set_file_name(&name).add_filter("Backup", &["tachibk"]).save_file();
         if let Some(path) = file {
@@ -22,6 +29,10 @@ pub fn save_backup(send: Sender, private: bool, name: String) {
 }
 
 pub fn open_backup(send: Sender, private: bool) {
+    if let Some(file) = std::env::var_os("HOLO_PICK_BACKUP_RESTORE") {
+        send(Msg::BackupPicked { path: PathBuf::from(file).display().to_string(), create: false, private });
+        return;
+    }
     std::thread::spawn(move || {
         let file = rfd::FileDialog::new().set_title("Restore a backup").add_filter("Backup", &["tachibk", "proto.gz"]).pick_file();
         if let Some(path) = file {

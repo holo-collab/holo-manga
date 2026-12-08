@@ -85,8 +85,18 @@ impl AppState {
             return Some(PanelLayout { panel: og.panel, right: true, head: o.title.clone(), rows, text: None });
         }
         self.big.menu?;
-        let rows = MENU_ROWS.iter().enumerate().map(|(i, r)| (Rect::new(g.pad_x, g.first_row + i as f32 * (g.row_h + g.row_gap), g.panel.w - g.border - 2.0 * g.pad_x, g.row_h), r.1.to_string())).collect();
+        let rows = MENU_ROWS.iter().enumerate().map(|(i, r)| (Rect::new(g.pad_x, g.first_row + i as f32 * (g.row_h + g.row_gap), g.panel.w - g.border - 2.0 * g.pad_x, g.row_h), self.menu_row_label(r.0, r.1))).collect();
         Some(PanelLayout { panel: g.panel, right: false, head: "Menu".into(), rows, text: None })
+    }
+
+    /// A menu row's words; the Leave row also names the key that does the same on a keyboard
+    /// (a little shorter then, so both fit the row).
+    fn menu_row_label(&self, e: MenuEntry, name: &str) -> String {
+        if e == MenuEntry::Leave && !self.big_leave_key.is_empty() {
+            format!("Leave big-screen ({})", self.big_leave_key)
+        } else {
+            name.to_string()
+        }
     }
 
     pub(crate) fn bs_menu_targets(&self) -> Vec<Target> {

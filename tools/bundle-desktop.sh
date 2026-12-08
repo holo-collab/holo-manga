@@ -15,6 +15,8 @@ os=${1:-linux}
 root=$(cd "$(dirname "$0")/.." && pwd)
 cache=${HOLO_BUNDLE_CACHE:-$HOME/.cache/holo-bundle}
 stage=$root/target/bundle/$os
+# A build without the tracker secrets quietly lacks most tracker sites: stop unless told to.
+bash "$root/tools/check-tracker-secrets.sh" || exit 1
 mkdir -p "$cache" "$root/dist"
 rm -rf "$stage" && mkdir -p "$stage"
 
@@ -149,6 +151,8 @@ du -h "$zip" | cut -f1 | sed 's/^/parts packed: /'
 echo "== the app, with the parts inside"
 (cd "$root" && HOLO_BUNDLE="$zip" "${build[@]}")
 cp "$target_dir/$exe" "$out"
+# The finished program must really hold the tracker table the secrets file promised.
+bash "$root/tools/check-tracker-table.sh" --platform desktop "$out" || { rm -f "$out"; exit 1; }
 du -h "$out" | cut -f1 | sed "s#^#$out: #"
 
 if [ "$os" = macos ]; then
