@@ -704,14 +704,14 @@ pub const DIALOG_BTN_GAP_DP: f32 = 8.0;
 pub const ALERT_LINE_DP: f32 = 20.0;
 
 /// How many lines an alert's message takes in `room_dp`, from the letters (the draw side wraps
-/// to the same number). 15 dp words average about 7.3 dp a letter.
+/// to the same number). 15 dp words run 7.3 to 7.6 dp a letter; 8.0 is used so a line that wraps once more than the guess never sits against the buttons.
 pub fn alert_lines(text: &str, room_dp: f32) -> usize {
     alert_lines_max(text, room_dp, 4)
 }
 
 /// The same, for a message that may run longer than four lines (a notice).
 pub fn alert_lines_max(text: &str, room_dp: f32, max: usize) -> usize {
-    alert_lines_at(text, room_dp, max, 7.3)
+    alert_lines_at(text, room_dp, max, 8.0)
 }
 
 /// The same with the width of a letter given: a long message needs the safer, wider 9.0, so a
@@ -1117,6 +1117,8 @@ mod tests {
             assert!(near(b.h, (22.0 + 22.0 + 6.0 + 40.0 + 22.0 + 48.0 + 14.0) * d));
         }
         assert_eq!(alert_lines("Short.", 252.0), 1);
+        // Real 15 dp words of 34 letters do not fit 252 dp: the box must already have two lines.
+        assert_eq!(alert_lines("3 waiting updates will be dropped.", 252.0), 2);
         assert_eq!(alert_lines(&"x".repeat(90), 252.0), 3);
         assert_eq!(alert_lines(&"x".repeat(900), 252.0), 4, "never more than four");
     }

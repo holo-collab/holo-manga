@@ -164,7 +164,7 @@ fn sign_out_asks_first_and_says_how_many_go() {
     st.on_tracking_row(0, &db);
     assert!(tracking_cmds(&mut st).is_empty(), "nothing is sent before the answer");
     let a = st.tracking_alert().expect("the question is an alert");
-    assert_eq!((a.title.as_str(), a.text.as_str(), a.go), ("Sign out of AniList?", "3 waiting updates will be dropped.", "Sign out"));
+    assert_eq!((a.title.as_str(), a.text.as_str(), a.go), ("Sign out of AniList?", "3 waiting updates dropped", "Sign out"));
     let (_, [cancel, go]) = st.tracking_alert_rects().unwrap();
     st.tracking_alert_tap(go.x + go.w * 0.5, go.y + go.h * 0.5, &db);
     assert!(matches!(tracking_cmds(&mut st).as_slice(), [AppCmd::Tracking(Job::SignOut { tracker: 2 })]));
@@ -404,7 +404,7 @@ fn turning_it_off_asks_and_says_how_many_go() {
     }
     st.on_tracking_row(i, &db);
     let a = st.tracking_alert().unwrap();
-    assert_eq!((a.title.as_str(), a.text.as_str(), a.go), ("Turn off Komga?", "1 waiting update will be dropped.", "Turn off"), "one wish per title waits");
+    assert_eq!((a.title.as_str(), a.text.as_str(), a.go), ("Turn off Komga?", "1 waiting update dropped", "Turn off"), "one wish per title waits");
     let (_, [_cancel, go]) = st.tracking_alert_rects().unwrap();
     st.tracking_alert_tap(go.x + go.w * 0.5, go.y + go.h * 0.5, &db);
     assert!(matches!(tracking_cmds(&mut st).as_slice(), [AppCmd::Tracking(Job::SignOut { tracker: KOMGA })]));
@@ -415,7 +415,7 @@ fn turning_it_off_asks_and_says_how_many_go() {
         store::put_wish(db.conn(), &w, 1_000).unwrap();
     }
     st.on_tracking_row(i, &db);
-    assert_eq!(st.tracking_alert().unwrap().text, "3 waiting updates will be dropped.");
+    assert_eq!(st.tracking_alert().unwrap().text, "3 waiting updates dropped");
 }
 
 #[test]

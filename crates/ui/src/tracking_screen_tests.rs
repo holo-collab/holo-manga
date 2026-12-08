@@ -186,6 +186,42 @@ fn the_switch_pages_draw_on_a_narrow_phone() {
     }
 }
 
+/// An alert's box is sized from a guess of how many lines its words take; the words are then
+/// wrapped by their real width. When the real count is higher the last line sits against the
+/// buttons. Every question's words must fit the lines the box was given, on a 360 dp phone.
+#[test]
+fn an_alerts_words_never_take_more_lines_than_its_box_has() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let questions = [
+        TrackingQuestion::TurnOff { tracker: 6, dropped: 1 },
+        TrackingQuestion::TurnOff { tracker: 6, dropped: 3 },
+        TrackingQuestion::TurnOff { tracker: 9, dropped: 12 },
+        TrackingQuestion::SignOut { tracker: 2, dropped: 1 },
+        TrackingQuestion::SignOut { tracker: 2, dropped: 3 },
+        TrackingQuestion::SignOut { tracker: 2, dropped: 120 },
+        TrackingQuestion::Remove { tracker: 2 },
+        TrackingQuestion::Remove { tracker: 1 },
+        TrackingQuestion::Remove { tracker: 3 },
+    ];
+    for look in [Look::Modern, Look::Classic] {
+        for q in &questions {
+            let (_db, mut st) = state_at(look, true, false, Scene::SwitchesOff, true);
+            st.tracking.question = Some(q.clone());
+            let Some(a) = st.tracking_alert() else { continue };
+            let (b, _) = st.tracking_alert_rects().unwrap();
+            let d = st.density;
+            let pal = crate::palette::palette(&st);
+            let room = b.w - 2.0 * manga_core::ui::glass_parts::DIALOG_PAD_DP * d;
+            let real = crate::draw_ui::wrap_lines(&mut r, &a.text, pal.px(crate::palette::Role::Body, d), room, 4, pal.weight(crate::palette::Role::Body)).len();
+            // The box is the fixed 134 dp of title, padding and buttons plus a 20 dp line each.
+            let given = ((b.h / d - 134.0) / 20.0).round() as usize;
+            assert!(real <= given, "{look:?} {:?}: {:?} wraps to {real} lines but the box has room for {given}", a.title, a.text);
+        }
+    }
+}
+
 /// The page's rows and the panel's are built once; frames at rest build nothing more.
 #[test]
 fn nothing_is_built_again_at_rest() {
