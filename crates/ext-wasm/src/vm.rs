@@ -1,0 +1,138 @@
+//! The interpreter: wasm3 through the glue in `csrc/holo_vm.c`. A module runs on the calling
+//! thread until its `_start` returns; while it runs, its "holo" imports call [Imports].
+
+use std::ffi::{CStr, c_char, c_void};
+
+/// What a running module may ask of the app. Each call happens on the thread that called [run],
+/// while it is inside [run].
+pub trait Imports {
+    /// Sends a request (the module's encoding, see `net`); the answer's length, or -1.
+    fn http(&mut self, req: &[u8]) -> i32;
+    /// Copies the last answer (of http, pref_get or next_cmd) into [dst]; false if it doesn't fit.
+    fn take(&mut self, dst: &mut [u8]) -> bool;
+    /// A saved setting's length (taken with [take]), or -1 when there is none.
+    fn pref_get(&mut self, key: &[u8]) -> i32;
+    /// Saves a setting; None removes it.
+    fn pref_set(&mut self, key: &[u8], value: Option<&[u8]>);
+    fn log(&mut self, msg: &[u8]);
+    fn now_ms(&mut self) -> i64;
+    fn sleep_ms(&mut self, ms: i32);
+    /// Waits for the next command; its length (taken with [take]), or -1 to end the module.
+    fn next_cmd(&mut self) -> i32;
+    /// The answer to the command last given.
+    fn result(&mut self, data: &[u8]);
+}
+
+/// How much the module may use.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// The module's own memory (its Java heap lives in it), in bytes.
+    pub memory: u64,
+    /// The interpreter's value stack, in bytes.
+    pub stack: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits { memory: 128 << 20, stack: 4 << 20 }
+    }
+}
+
+#[repr(C)]
+struct HoloVm {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn holo_vm_new(bytes: *const u8, len: u32, stack: u32, memory_limit: u64, user: *mut c_void, err: *mut c_char, errlen: usize) -> *mut HoloVm;
+    fn holo_vm_run(vm: *mut HoloVm, err: *mut c_char, errlen: usize, memory_out: *mut u64) -> i32;
+    fn holo_vm_free(vm: *mut HoloVm);
+}
+
+/// How a module's run ended.
+#[derive(Debug)]
+pub struct Ended {
+    /// None when it ended by itself; else the trap or error.
+    pub error: Option<String>,
+    /// The module memory in use at the end, in bytes.
+    pub memory: u64,
+}
+
+fn text(buf: &[c_char]) -> String {
+    // Safety: the glue always writes a terminated string into the buffer (snprintf).
+    unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned()
+}
+
+/// Loads [bytes] and runs the module until it ends. Errors loading it come back as Err.
+pub fn run(bytes: &[u8], limits: Limits, imports: &mut dyn Imports) -> Result<Ended, String> {
+    let len = u32::try_from(bytes.len()).map_err(|_| "the module is too big".to_string())?;
+    let mut user: &mut dyn Imports = imports;
+    let user_ptr = &mut user as *mut &mut dyn Imports as *mut c_void;
+    let mut err = [0 as c_char; 512];
+    // Safety: [bytes] outlives the module (freed below, before returning); [user] lives on this
+    // stack frame for the whole run, and the callbacks only use it on this thread.
+    let vm = unsafe { holo_vm_new(bytes.as_ptr(), len, limits.stack, limits.memory, user_ptr, err.as_mut_ptr(), err.len()) };
+    if vm.is_null() {
+        return Err(text(&err));
+    }
+    let mut memory = 0u64;
+    let code = unsafe { holo_vm_run(vm, err.as_mut_ptr(), err.len(), &mut memory) };
+    unsafe { holo_vm_free(vm) };
+    Ok(Ended { error: (code != 0).then(|| text(&err)), memory })
+}
+
+/// Safety for all the callbacks below: [user] is the pointer [run] passed, alive for the run.
+unsafe fn imports<'a>(user: *mut c_void) -> &'a mut dyn Imports {
+    unsafe { &mut **(user as *mut &mut dyn Imports) }
+}
+
+unsafe fn bytes<'a>(p: *const u8, len: u32) -> &'a [u8] {
+    if len == 0 || p.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(p, len as usize) } }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn holo_rs_http(user: *mut c_void, req: *const u8, len: u32) -> i32 {
+    unsafe { imports(user).http(bytes(req, len)) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn holo_rs_take(user: *mut c_void, dst: *mut u8, len: u32) -> i32 {
+    let dst: &mut [u8] = if len == 0 || dst.is_null() { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(dst, len as usize) } };
+    if unsafe { imports(user).take(dst) } { 0 } else { -1 }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn holo_rs_pref_get(user: *mut c_void, key: *const u8, len: u32) -> i32 {
+    unsafe { imports(user).pref_get(bytes(key, len)) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn holo_rs_pref_set(user: *mut c_void, key: *const u8, klen: u32, value: *const u8, vlen: i32) {
+    let value = (vlen >= 0).then(|| unsafe { bytes(value, vlen as u32) });
+    unsafe { imports(user).pref_set(bytes(key, klen), value) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn holo_rs_log(user: *mut c_void, msg: *const u8, len: u32) {
+    unsafe { imports(user).log(bytes(msg, len)) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn holo_rs_now_ms(user: *mut c_void) -> i64 {
+    unsafe { imports(user).now_ms() }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn holo_rs_sleep_ms(user: *mut c_void, ms: i32) {
+    unsafe { imports(user).sleep_ms(ms) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn holo_rs_next_cmd(user: *mut c_void) -> i32 {
+    unsafe { imports(user).next_cmd() }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn holo_rs_result(user: *mut c_void, data: *const u8, len: u32) {
+    unsafe { imports(user).result(bytes(data, len)) }
+}

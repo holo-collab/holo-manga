@@ -1,0 +1,426 @@
+//! Converted extensions inside the app: install and remove them, and ask their sources for
+//! lists, titles, chapters, pages and the requests for pictures.
+//!
+//! One module instance per installed extension, started by the first request that needs it and
+//! stopped after a while unused ([Engine::stop_idle]). An extension that covers many languages
+//! (MangaDex lists one source per language) keeps them all in one instance: each instance holds
+//! the whole Java runtime and costs tens of megabytes, and one per language would multiply that.
+//! An instance takes one command at a time, in order; different extensions run side by side.
+//!
+//! Commands (runtime 2), one line each, answered by lines of tab-separated fields:
+//! - `version` -> `2`
+//! - `sources` -> `id lang name latest site`
+//! - `popular|latest <lang> <page>`, `search <lang> <page>\t<query>` -> `hasNextPage <bool>`, then `url title thumbnail`
+//! - `details <lang> <url>` -> `key value` lines (title, author, artist, status, genre, thumbnail, description)
+//! - `chapters <lang> <url>` -> `url name number date scanlator`
+//! - `pages <lang> <url>` -> `index url image_url`
+//! - `image <lang> <index>\t<url>\t<image_url>`, `cover <lang> <url>` -> `url <address>`, `header <name> <value>`
+//!   (the request the extension makes for that picture, with its cookies for the address)
+//!
+//! Tabs, newlines and backslashes inside fields come escaped as `\t`, `\n`, `\\`.
+
+use crate::index::{self, Entry};
+use crate::instance::{Code, Instance, Prefs, Setup};
+use crate::net::{Net, Request, Web};
+use crate::store::{Description, SourceDesc, Store};
+use crate::vm::Limits;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// A title as a list or the details gave it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Title {
+    pub url: String,
+    pub title: String,
+    pub thumbnail_url: String,
+    pub author: String,
+    pub artist: String,
+    pub description: String,
+    pub genre: String,
+    pub status: i32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Chapter {
+    pub url: String,
+    pub name: String,
+    pub number: f32,
+    pub date: i64,
+    pub scanlator: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PageRef {
+    pub index: i32,
+    pub url: String,
+    pub image_url: String,
+}
+
+pub enum Feed<'a> {
+    Popular,
+    Latest,
+    Search(&'a str),
+}
+
+/// How the engine runs modules.
+#[derive(Clone)]
+pub struct Options {
+    pub limits: Limits,
+    pub thread_stack: usize,
+    /// How long one command may take before the caller gives up on it.
+    pub ask_limit: Duration,
+    /// How long an instance may stay unused before [Engine::stop_idle] ends it.
+    pub idle_limit: Duration,
+    pub max_sleep: Duration,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            limits: Limits::default(),
+            thread_stack: 16 << 20,
+            ask_limit: Duration::from_secs(120),
+            idle_limit: Duration::from_secs(5 * 60),
+            max_sleep: Duration::from_secs(10),
+        }
+    }
+}
+
+struct Running {
+    inst: Instance,
+    last_used: Mutex<Instant>,
+}
+
+pub struct Engine {
+    store: Store,
+    net: Arc<dyn Net>,
+    opts: Options,
+    running: Mutex<HashMap<String, Arc<Running>>>,
+    /// Entries of the lists read, by module address.
+    known: Mutex<HashMap<String, Entry>>,
+}
+
+fn unesc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('t') => out.push('\t'),
+            Some('n') => out.push('\n'),
+            Some(o) => out.push(o),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+fn fields(line: &str) -> Vec<String> {
+    line.split('\t').map(unesc).collect()
+}
+
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().filter(|l| !l.is_empty())
+}
+
+pub fn parse_sources(text: &str) -> Vec<SourceDesc> {
+    lines(text)
+        .filter_map(|l| {
+            let f = fields(l);
+            Some(SourceDesc {
+                id: f.first()?.parse().ok()?,
+                lang: f.get(1)?.clone(),
+                name: f.get(2).cloned().unwrap_or_default(),
+                latest: f.get(3).is_some_and(|v| v == "true"),
+                site: f.get(4).cloned().unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+pub fn parse_feed(text: &str) -> (Vec<Title>, bool) {
+    let mut more = false;
+    let mut items = Vec::new();
+    for l in lines(text) {
+        let f = fields(l);
+        if f[0] == "hasNextPage" {
+            more = f.get(1).is_some_and(|v| v == "true");
+            continue;
+        }
+        items.push(Title { url: f[0].clone(), title: f.get(1).cloned().unwrap_or_default(), thumbnail_url: f.get(2).cloned().unwrap_or_default(), ..Default::default() });
+    }
+    (items, more)
+}
+
+pub fn parse_details(url: &str, text: &str) -> Title {
+    let mut t = Title { url: url.to_string(), ..Default::default() };
+    for l in lines(text) {
+        let (k, v) = l.split_once('\t').unwrap_or((l, ""));
+        let v = unesc(v);
+        match k {
+            "title" => t.title = v,
+            "author" => t.author = v,
+            "artist" => t.artist = v,
+            "status" => t.status = v.trim().parse().unwrap_or(0),
+            "genre" => t.genre = v,
+            "thumbnail" => t.thumbnail_url = v,
+            "description" => t.description = v,
+            _ => {}
+        }
+    }
+    t
+}
+
+pub fn parse_chapters(text: &str) -> Vec<Chapter> {
+    lines(text)
+        .map(|l| {
+            let f = fields(l);
+            Chapter {
+                url: f[0].clone(),
+                name: f.get(1).cloned().unwrap_or_default(),
+                number: f.get(2).and_then(|n| n.parse().ok()).unwrap_or(-1.0),
+                date: f.get(3).and_then(|n| n.parse().ok()).unwrap_or(0),
+                scanlator: f.get(4).cloned().unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+pub fn parse_pages(text: &str) -> Vec<PageRef> {
+    lines(text)
+        .filter_map(|l| {
+            let f = fields(l);
+            Some(PageRef { index: f.first()?.parse().ok()?, url: f.get(1).cloned().unwrap_or_default(), image_url: f.get(2).cloned().unwrap_or_default() })
+        })
+        .collect()
+}
+
+pub fn parse_request(text: &str) -> Result<Request, String> {
+    let mut r = Request { method: "GET".into(), ..Default::default() };
+    for l in lines(text) {
+        let f = fields(l);
+        match f[0].as_str() {
+            "url" => r.url = f.get(1).cloned().unwrap_or_default(),
+            "header" if f.len() >= 3 => r.headers.push((f[1].clone(), f[2].clone())),
+            _ => {}
+        }
+    }
+    if r.url.is_empty() { Err("the extension gave no address for the picture".into()) } else { Ok(r) }
+}
+
+/// Fields of a command go on one line: no line breaks inside them.
+fn arg(s: &str) -> String {
+    s.replace(['\n', '\r'], " ")
+}
+
+impl Engine {
+    pub fn new(dir: impl Into<PathBuf>, net: Arc<dyn Net>, opts: Options) -> Engine {
+        let store = Store::new(dir);
+        let known = store.known().into_iter().map(|e| (e.module.clone(), e)).collect();
+        Engine { store, net, opts, running: Mutex::default(), known: Mutex::new(known) }
+    }
+
+    /// The app's own: requests through its web code.
+    pub fn with_web(dir: impl Into<PathBuf>) -> Engine {
+        Engine::new(dir, Arc::new(Web::default()), Options::default())
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    /// Takes in the entries of a list just read, for installing from later.
+    pub fn remember(&self, list_url: &str, entries: &[Entry]) {
+        let mut known = self.known.lock().unwrap();
+        known.retain(|_, e| e.list != list_url);
+        for e in entries {
+            known.insert(e.module.clone(), e.clone());
+        }
+        let all: Vec<Entry> = known.values().cloned().collect();
+        drop(known);
+        self.store.keep_known(&all);
+    }
+
+    /// The list entry for a module address, if a list named it.
+    pub fn entry_for(&self, module_url: &str) -> Option<Entry> {
+        self.known.lock().unwrap().get(module_url).cloned()
+    }
+
+    /// The installed extensions, as kept (no module is started for this).
+    pub fn installed(&self) -> Vec<Description> {
+        self.store.installed()
+    }
+
+    fn setup(&self, pkg: &str, code: Code) -> Setup {
+        Setup {
+            name: pkg.rsplit('.').next().unwrap_or(pkg).to_string(),
+            code: Arc::new(code),
+            limits: self.opts.limits,
+            net: self.net.clone(),
+            prefs: Prefs::load(self.store.prefs(pkg)),
+            thread_stack: self.opts.thread_stack,
+            max_sleep: self.opts.max_sleep,
+        }
+    }
+
+    /// Downloads, checks and installs the module a list named at [module_url]; returns what was
+    /// installed. The running copy of an older version is stopped, so the next request uses the new one.
+    pub fn install(&self, module_url: &str, pkg: &str) -> Result<Description, String> {
+        let e = self.entry_for(module_url).filter(|e| e.pkg == pkg).ok_or("the list that names it hasn't been read; open the list again")?;
+        if e.runtime > index::RUNTIME {
+            return Err("it needs a newer version of the app".into());
+        }
+        if e.build != index::BUILD {
+            return Err(format!("it was built for another interpreter ({})", e.build));
+        }
+        let part = self.store.download(&e)?;
+        let checked = (|| {
+            // It must run here and list its sources before it replaces anything.
+            let inst = Instance::start(self.setup(pkg, Code::map(&part)?))?;
+            let limit = Duration::from_secs(60);
+            let v = inst.ask("version", limit)?;
+            if v.trim().parse::<u32>().unwrap_or(0) < index::RUNTIME {
+                return Err("the module is from an older converter".to_string());
+            }
+            let sources = parse_sources(&inst.ask("sources", limit)?);
+            if sources.is_empty() {
+                return Err("the module lists no sources".to_string());
+            }
+            Ok(sources)
+        })();
+        let sources = match checked {
+            Ok(s) => s,
+            Err(err) => {
+                let _ = std::fs::remove_file(&part);
+                return Err(err);
+            }
+        };
+        let d = Description::from_entry(&e, sources);
+        self.running.lock().unwrap().remove(pkg);
+        self.store.put(&part, &d).inspect_err(|_| {
+            let _ = std::fs::remove_file(&part);
+        })?;
+        Ok(d)
+    }
+
+    /// Removes an installed extension and stops it if it runs.
+    pub fn remove(&self, pkg: &str) -> Result<(), String> {
+        self.running.lock().unwrap().remove(pkg);
+        self.store.remove(pkg)
+    }
+
+    /// Which extension and language a source id belongs to.
+    fn find(&self, source: i64) -> Result<(String, String), String> {
+        self.installed()
+            .into_iter()
+            .find_map(|d| d.sources.iter().find(|s| s.id == source).map(|s| (d.pkg.clone(), s.lang.clone())))
+            .ok_or_else(|| "this source's extension isn't installed".to_string())
+    }
+
+    fn running(&self, pkg: &str) -> Result<Arc<Running>, String> {
+        let mut map = self.running.lock().unwrap();
+        if let Some(r) = map.get(pkg).filter(|r| r.inst.alive()) {
+            *r.last_used.lock().unwrap() = Instant::now();
+            return Ok(r.clone());
+        }
+        let code = Code::map(&self.store.module(pkg))?;
+        let r = Arc::new(Running { inst: Instance::start(self.setup(pkg, code))?, last_used: Mutex::new(Instant::now()) });
+        map.insert(pkg.to_string(), r.clone());
+        Ok(r)
+    }
+
+    /// Asks the extension of [source] one command (its language is put in after the command word).
+    fn ask(&self, source: i64, word: &str, rest: &str) -> Result<String, String> {
+        let (pkg, lang) = self.find(source)?;
+        let r = self.running(&pkg)?;
+        let got = r.inst.ask(&format!("{word} {lang} {}", arg(rest)), self.opts.ask_limit);
+        *r.last_used.lock().unwrap() = Instant::now();
+        if got.is_err() && !r.inst.alive() {
+            // It stopped: the next request starts a fresh one.
+            let mut map = self.running.lock().unwrap();
+            if map.get(&pkg).is_some_and(|x| Arc::ptr_eq(x, &r)) {
+                map.remove(&pkg);
+            }
+        }
+        got
+    }
+
+    pub fn feed(&self, source: i64, feed: Feed, page: u32) -> Result<(Vec<Title>, bool), String> {
+        let page = page.max(1);
+        let text = match feed {
+            Feed::Popular => self.ask(source, "popular", &page.to_string())?,
+            Feed::Latest => self.ask(source, "latest", &page.to_string())?,
+            Feed::Search(q) => self.ask(source, "search", &format!("{page}\t{}", arg(q)))?,
+        };
+        Ok(parse_feed(&text))
+    }
+
+    pub fn details(&self, source: i64, url: &str) -> Result<Title, String> {
+        Ok(parse_details(url, &self.ask(source, "details", url)?))
+    }
+
+    pub fn chapters(&self, source: i64, url: &str) -> Result<Vec<Chapter>, String> {
+        Ok(parse_chapters(&self.ask(source, "chapters", url)?))
+    }
+
+    pub fn pages(&self, source: i64, url: &str) -> Result<Vec<PageRef>, String> {
+        let pages = parse_pages(&self.ask(source, "pages", url)?);
+        if pages.is_empty() { Err("the chapter has no pages".into()) } else { Ok(pages) }
+    }
+
+    /// The request for a page's picture, as the extension makes it.
+    pub fn image_request(&self, source: i64, page: &PageRef) -> Result<Request, String> {
+        parse_request(&self.ask(source, "image", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)))?)
+    }
+
+    /// The request for a cover, with the source's headers.
+    pub fn cover_request(&self, source: i64, url: &str) -> Result<Request, String> {
+        parse_request(&self.ask(source, "cover", url)?)
+    }
+
+    /// Ends instances unused for the idle limit; how many are still running.
+    pub fn stop_idle(&self) -> usize {
+        let mut map = self.running.lock().unwrap();
+        map.retain(|pkg, r| {
+            let keep = r.inst.alive() && r.last_used.lock().unwrap().elapsed() < self.opts.idle_limit;
+            if !keep {
+                log::info!("extension {pkg} stopped (unused)");
+            }
+            keep
+        });
+        map.len()
+    }
+
+    /// Extensions running now.
+    pub fn running_count(&self) -> usize {
+        self.running.lock().unwrap().len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_are_read_into_their_fields() {
+        let (items, more) = parse_feed("hasNextPage\ttrue\n/t/1\tA\\tB\thttps://c/1.jpg\n/t/2\tTwo\t\n");
+        assert!(more);
+        assert_eq!(items[0].title, "A\tB");
+        assert_eq!(items[1].thumbnail_url, "");
+        let d = parse_details("/t/1", "title\tOne\nstatus\t2\ndescription\tline\\nline\\\\x\n");
+        assert_eq!((d.title.as_str(), d.status, d.description.as_str()), ("One", 2, "line\nline\\x"));
+        let c = parse_chapters("/c/1\tCh. 1\t1.5\t1700000000000\tTeam\n/c/2\tExtra\t-1.0\t0\t\n");
+        assert_eq!((c[0].number, c[0].date, c[1].number), (1.5, 1700000000000, -1.0));
+        assert_eq!(parse_pages("0\t\thttps://i/0.jpg\n1\t/p/1\t\n")[1], PageRef { index: 1, url: "/p/1".into(), image_url: String::new() });
+        let r = parse_request("url\thttps://i/0.jpg\nheader\tReferer\thttps://site/\nheader\tCookie\ta=b\n").unwrap();
+        assert_eq!(r.headers.len(), 2);
+        assert!(parse_request("header\tx\ty\n").is_err());
+        let s = parse_sources("6404943692147160087\tall\tMangaDex\ttrue\thttps://mangadex.org\n-3\ten\tOld\n");
+        assert_eq!((s[0].id, s[0].latest, s[1].latest, s[1].site.as_str()), (6404943692147160087, true, false, ""));
+    }
+}
