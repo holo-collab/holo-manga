@@ -1078,3 +1078,46 @@ fn a_known_site_user_is_not_asked_for_again() {
     h.poke();
     assert_eq!(h.seen(), vec!["POST /api/graphql", "PUT /api/v2/user_rates/7001"]);
 }
+
+#[test]
+fn a_title_not_collected_is_added() {
+    let bgm = crate::trackers::BANGUMI;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(404, r#"{"title":"Not Found","description":"subject is not collected by user"}"#), FakeAnswer::Json(202, "")]);
+    h.account_of(bgm, "tok-b", "holo");
+    h.link(1, bgm, 140);
+    h.wish(1, bgm, Field::Progress, 3.0, T0);
+    h.poke();
+    assert_eq!(h.seen(), vec!["GET /v0/users/holo/collections/1001", "POST /v0/users/-/collections/1001"]);
+    let b: serde_json::Value = serde_json::from_str(&h.bodies()[1]).unwrap();
+    assert_eq!((b["type"].as_i64(), b["ep_status"].as_i64(), b["rate"].as_i64(), b["private"].as_bool()), (Some(3), Some(3), Some(0), Some(false)), "{b}");
+    assert_eq!(h.log()[0].result, LogResult::Sent);
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0, "added, not stuck");
+    let l = store::get_link(&h.conn, 1, bgm).unwrap().unwrap();
+    assert_eq!((l.status, l.last_chapter_read), (3, 3.0));
+}
+
+#[test]
+fn a_collected_title_is_changed_with_the_whole_body() {
+    let bgm = crate::trackers::BANGUMI;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/bgm_collection.json")), FakeAnswer::Json(204, "")]);
+    h.account_of(bgm, "tok-b", "holo");
+    h.link(1, bgm, 140);
+    h.wish(1, bgm, Field::Progress, 43.0, T0);
+    h.poke();
+    assert_eq!(h.seen(), vec!["GET /v0/users/holo/collections/1001", "PATCH /v0/users/-/collections/1001"]);
+    let b: serde_json::Value = serde_json::from_str(&h.bodies()[1]).unwrap();
+    assert_eq!((b["type"].as_i64(), b["ep_status"].as_i64(), b["rate"].as_i64(), b["private"].as_bool()), (Some(3), Some(43), Some(7), Some(true)), "{b}");
+    let l = store::get_link(&h.conn, 1, bgm).unwrap().unwrap();
+    assert_eq!((l.last_chapter_read, l.score, l.private), (43.0, 7.0, true));
+}
+
+#[test]
+fn bangumi_asks_who_i_am_when_the_user_is_missing() {
+    let bgm = crate::trackers::BANGUMI;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/bgm_me.json")), FakeAnswer::Json(404, "{}"), FakeAnswer::Json(202, "")]);
+    h.account(bgm, "tok-b");
+    h.link(1, bgm, 140);
+    h.wish(1, bgm, Field::Progress, 3.0, T0);
+    h.poke();
+    assert_eq!(h.seen(), vec!["GET /v0/me", "GET /v0/users/holo/collections/1001", "POST /v0/users/-/collections/1001"]);
+}

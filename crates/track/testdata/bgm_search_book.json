@@ -1,0 +1,5 @@
+{"total":3,"limit":20,"offset":0,"data":[
+{"id":1001,"name":"葬送のフリーレン","name_cn":"葬送的芙莉莲","summary":"A story.","date":"2020-04-28","images":{"common":"https://lain.bgm.tv/pic/cover/c/00/01/1001_x.jpg"},"volumes":14,"eps":140,"rating":{"score":8.4},"platform":"漫画"},
+{"id":1002,"name":"葬送のフリーレン 小説","name_cn":"","summary":"","date":null,"images":null,"volumes":1,"eps":0,"rating":null,"platform":"小说"},
+{"id":1003,"name":"Plain Book","name_cn":"","summary":null,"date":"2021-01-01","images":{"common":null},"volumes":0,"eps":0,"rating":{"score":null},"platform":null}
+]}

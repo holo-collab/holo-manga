@@ -4,7 +4,7 @@ use crate::clients::Client;
 use crate::error::TrackError;
 use crate::http::HttpRequest;
 use crate::secret::Token;
-use crate::trackers::{ANILIST, MYANIMELIST, Platform, SHIKIMORI};
+use crate::trackers::{ANILIST, BANGUMI, MYANIMELIST, Platform, SHIKIMORI};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use std::path::{Path, PathBuf};
@@ -94,6 +94,12 @@ pub fn begin(data_dir: &Path, tracker: i32, on: Platform, c: &Client, now_ms: i6
         )),
         SHIKIMORI => Some(format!(
             "https://shikimori.io/oauth/authorize?client_id={}&redirect_uri={}&response_type=code&state={}",
+            pct(c.id),
+            pct(c.redirect),
+            p.state
+        )),
+        BANGUMI => Some(format!(
+            "https://bgm.tv/oauth/authorize?client_id={}&response_type=code&redirect_uri={}&state={}",
             pct(c.id),
             pct(c.redirect),
             p.state
@@ -227,7 +233,7 @@ fn form(url: String, fields: &[(&str, &str)]) -> HttpRequest {
     }
 }
 
-/// Swaps a code for a token (MyAnimeList, Shikimori). The check value is MyAnimeList's; the
+/// Swaps a code for a token (MyAnimeList, Shikimori, Bangumi). The check value is MyAnimeList's; the
 /// sites with a secret send the secret instead.
 pub fn exchange(tracker: i32, c: &Client, code: &Token, verifier: &Token) -> Option<HttpRequest> {
     match tracker {
@@ -239,11 +245,15 @@ pub fn exchange(tracker: i32, c: &Client, code: &Token, verifier: &Token) -> Opt
             "https://shikimori.io/oauth/token".into(),
             &[("grant_type", "authorization_code"), ("client_id", c.id), ("client_secret", c.secret), ("code", code.expose()), ("redirect_uri", c.redirect)],
         )),
+        BANGUMI => Some(form(
+            "https://bgm.tv/oauth/access_token".into(),
+            &[("grant_type", "authorization_code"), ("client_id", c.id), ("client_secret", c.secret), ("code", code.expose()), ("redirect_uri", c.redirect)],
+        )),
         _ => None,
     }
 }
 
-/// Asks for a new token with the renewal one (MyAnimeList, Shikimori).
+/// Asks for a new token with the renewal one (MyAnimeList, Shikimori, Bangumi).
 pub fn renew(tracker: i32, c: &Client, renew: &Token) -> Option<HttpRequest> {
     match tracker {
         MYANIMELIST => Some(form(format!("{OAUTH}/token"), &[("client_id", c.id), ("refresh_token", renew.expose()), ("grant_type", "refresh_token")])),
@@ -251,13 +261,18 @@ pub fn renew(tracker: i32, c: &Client, renew: &Token) -> Option<HttpRequest> {
             "https://shikimori.io/oauth/token".into(),
             &[("grant_type", "refresh_token"), ("client_id", c.id), ("client_secret", c.secret), ("refresh_token", renew.expose())],
         )),
+        // Bangumi wants the return address again when it renews.
+        BANGUMI => Some(form(
+            "https://bgm.tv/oauth/access_token".into(),
+            &[("grant_type", "refresh_token"), ("client_id", c.id), ("client_secret", c.secret), ("refresh_token", renew.expose()), ("redirect_uri", c.redirect)],
+        )),
         _ => None,
     }
 }
 
 /// Reads the reply to `exchange` or `renew`.
 pub fn read_tokens(tracker: i32, body: &str, now_ms: i64) -> Result<Account, TrackError> {
-    if !matches!(tracker, MYANIMELIST | SHIKIMORI) {
+    if !matches!(tracker, MYANIMELIST | SHIKIMORI | BANGUMI) {
         return Err(TrackError::Permanent("this site gives no tokens in a reply".into()));
     }
     let v: serde_json::Value = serde_json::from_str(body).map_err(|_| TrackError::Permanent("the reply could not be read".into()))?;
@@ -570,6 +585,55 @@ mod tests {
         assert_eq!(a.expires_ms, 1_700_086_400_000, "created_at plus expires_in, not now plus expires_in");
         assert_eq!(a.renew.as_ref().unwrap().expose(), "ref-shiki-1");
         assert_eq!(read_tokens(SHIKIMORI, r#"{"error":"invalid_grant"}"#, T0).unwrap_err(), TrackError::SignedOut);
+    }
+
+    fn bgm() -> Client {
+        Client { id: "test-client", secret: "test-secret", redirect: "holomanga://bangumi-auth" }
+    }
+
+    #[test]
+    fn bangumi_sign_in_asks_for_a_code_with_state() {
+        let d = test_dir("bgm");
+        let a = begin(&d, BANGUMI, Platform::Phone, &bgm(), T0).unwrap();
+        assert!(
+            a.expose().starts_with("https://bgm.tv/oauth/authorize?client_id=test-client&response_type=code&redirect_uri=holomanga%3A%2F%2Fbangumi-auth"),
+            "{}",
+            a.expose()
+        );
+        assert!(a.expose().contains("&state="));
+        let st = state_of(a.expose());
+        match take_return(&d, &format!("holomanga://bangumi-auth?code=c-1&state={st}"), T0 + 1).unwrap() {
+            Returned::Code { tracker, code, .. } => assert_eq!((tracker, code.expose()), (BANGUMI, "c-1")),
+            _ => panic!("expected a code"),
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn bangumi_exchange_posts_to_its_own_token_address() {
+        let e = exchange(BANGUMI, &bgm(), &Token::new("c-1".into()), &Token::new("unused".into())).unwrap();
+        assert_eq!((e.method, e.url.as_str()), ("POST", "https://bgm.tv/oauth/access_token"));
+        let b = e.body.unwrap();
+        assert!(b.contains("grant_type=authorization_code") && b.contains("client_secret=test-secret") && b.contains("code=c-1"), "{b}");
+        assert!(b.contains("client_id=test-client") && b.contains("redirect_uri=holomanga%3A%2F%2Fbangumi-auth") && !b.contains("unused"), "{b}");
+    }
+
+    #[test]
+    fn bangumi_renewal_also_sends_the_return_address() {
+        let r = renew(BANGUMI, &bgm(), &Token::new("r-1".into())).unwrap();
+        assert_eq!((r.method, r.url.as_str()), ("POST", "https://bgm.tv/oauth/access_token"));
+        let b = r.body.unwrap();
+        assert!(b.contains("redirect_uri=holomanga%3A%2F%2Fbangumi-auth") && b.contains("client_secret=test-secret"), "{b}");
+        assert!(b.contains("grant_type=refresh_token") && b.contains("refresh_token=r-1") && b.contains("client_id=test-client"), "{b}");
+    }
+
+    #[test]
+    fn bangumi_tokens_expire_from_now() {
+        let a = read_tokens(BANGUMI, include_str!("../testdata/bgm_tokens.json"), T0).unwrap();
+        assert_eq!((a.tracker, a.token.expose(), a.expired), (BANGUMI, "tok-bgm-1", false));
+        assert_eq!(a.expires_ms, T0 + 604_800_000);
+        assert_eq!(a.renew.as_ref().unwrap().expose(), "ref-bgm-1");
+        assert_eq!(read_tokens(BANGUMI, r#"{"error":"invalid_grant"}"#, T0).unwrap_err(), TrackError::SignedOut);
     }
 
     #[test]
