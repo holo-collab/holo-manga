@@ -1396,10 +1396,17 @@ pub(crate) fn draw_header_edge(batch: &mut Batch, _pal: &Palette, rect: Rect, so
     if frosted {
         // The tint's alpha is how much of the fade shows (0..1): it grows in with the scroll.
         batch.frost_fade(rect, Rgba::hex(page).with_alpha(amount.clamp(0.02, 1.0)), solid);
-        // The status area and the bar's row get a second layer of the same fade: the page is
-        // gone from the status area and faint behind the bar, so no button shows through its words.
+        // The status area and the bar's row are the page's own colour (nothing under them can be
+        // read, however it is blurred), easing out to the blurred wash just below the row.
         if row_bottom > status && status > 0.0 {
-            batch.frost_fade(Rect::new(rect.x, rect.y, rect.w, row_bottom + ease), Rgba::hex(page).with_alpha(amount.clamp(0.02, 1.0)), row_bottom / (row_bottom + ease));
+            let a = amount.clamp(0.02, 1.0);
+            batch.rect(Rect::new(rect.x, rect.y, rect.w, row_bottom), Rgba::hex(page).with_alpha(a), 0.0);
+            const STEPS: usize = 8;
+            let h = ease / STEPS as f32;
+            for i in 0..STEPS {
+                let fade = a * (1.0 - (i as f32 + 0.5) / STEPS as f32);
+                batch.rect(Rect::new(rect.x, rect.y + row_bottom + i as f32 * h, rect.w, h + 0.5), Rgba::hex(page).with_alpha(fade), 0.0);
+            }
         }
     } else {
         batch.rect(Rect::new(rect.x, rect.y, rect.w, row_bottom), Rgba::hex(page), 0.0);
