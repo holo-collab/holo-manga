@@ -253,7 +253,9 @@ impl Imports for Ctx<'_> {
     fn result(&mut self, data: &[u8]) {
         if let Some((word, t0, net)) = self.timing.take() {
             let all = t0.elapsed();
-            log::info!("{}: {word} took {} ms, {} ms of it on the network", self.setup.name, all.as_millis(), net.as_millis());
+            // Picture requests are many and quick: only the lists go to the normal log.
+            let level = if matches!(word.as_str(), "image" | "cover") { log::Level::Debug } else { log::Level::Info };
+            log::log!(level, "{}: {word} took {} ms, {} ms of it on the network", self.setup.name, all.as_millis(), net.as_millis());
         }
         let r = read_answer(&String::from_utf8_lossy(data));
         self.answer(r);

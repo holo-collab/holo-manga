@@ -171,14 +171,12 @@ final class HoloTouchUITests: XCTestCase {
         shot("ext-2-installed")
     }
 
-    // Browse > Extensions > MangaDex's Open: the popular list with its covers.
+    // Browse > MangaDex (its only source row): the popular list with its covers.
     func openMangaDex() -> XCUIApplication {
         let app = start()
         tap(app, 0.68, 0.919)
         wait(1.5)
-        tap(app, 0.5, 0.837)
-        wait(2)
-        tap(app, 0.833, 0.322)  // Open
+        tap(app, 0.4, 0.275)  // the source's row
         return app
     }
 
