@@ -109,7 +109,8 @@ enum Msg {
     ChaptersLoaded {
         source_id: i64,
         manga_url: String,
-        chapters_json: String,
+        /// Read from the extension's text on the thread that sent it, not the drawing thread.
+        chapters: Vec<ChapterItem>,
         error: String,
     },
     PageListLoaded {
@@ -951,19 +952,13 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         dirty = true;
                     }
                 }
-                Msg::ChaptersLoaded { source_id, manga_url, chapters_json, error } => {
+                Msg::ChaptersLoaded { source_id, manga_url, chapters, error } => {
                     if let Some(d) = db.as_ref() {
-                        let chapters: Vec<ChapterItem> = serde_json::from_str(&chapters_json).unwrap_or_default();
-                        let parsed = perf.now();
                         let (n, list_gen) = (chapters.len(), state.list_generation());
                         let err = (!error.is_empty()).then_some(error);
                         state.on_chapters_loaded(source_id, &manga_url, chapters, err, now_ms(), d);
-                        if let (Some(t0), Some(t1)) = (msg_t, parsed) {
-                            msg_note = format!(
-                                "n={n} parse={:.1} reload={}",
-                                t1.duration_since(t0).as_secs_f64() * 1000.0,
-                                (state.list_generation() != list_gen) as u8
-                            );
+                        if perf.on() {
+                            msg_note = format!("n={n} reload={}", (state.list_generation() != list_gen) as u8);
                         }
                         dirty = true;
                     }
@@ -1628,14 +1623,8 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
         AppCmd::FetchChapters { source_id, manga_url, .. } if *source_id == LOCAL_SOURCE_ID => {
             let url = manga_url.clone();
             thread::spawn(move || {
-                let chs = local::scan_local_chapters(Path::new(&url));
-                let json = serde_json::to_string(&chs).unwrap_or_else(|_| "[]".into());
-                send(Msg::ChaptersLoaded {
-                    source_id: LOCAL_SOURCE_ID,
-                    manga_url: url,
-                    chapters_json: json,
-                    error: String::new(),
-                });
+                let chapters = local::scan_local_chapters(Path::new(&url));
+                send(Msg::ChaptersLoaded { source_id: LOCAL_SOURCE_ID, manga_url: url, chapters, error: String::new() });
             });
             true
         }
@@ -2624,12 +2613,9 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeChaptersLoade
     error: JString<'_>,
 ) {
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
-        send(Msg::ChaptersLoaded {
-            source_id,
-            manga_url: jstr(env, &manga_url),
-            chapters_json: jstr(env, &chapters_json),
-            error: jstr(env, &error),
-        });
+        // Read here, on the extension's thread: a long chapter list took the drawing thread up to 23 ms.
+        let chapters: Vec<ChapterItem> = serde_json::from_str(&jstr(env, &chapters_json)).unwrap_or_default();
+        send(Msg::ChaptersLoaded { source_id, manga_url: jstr(env, &manga_url), chapters, error: jstr(env, &error) });
         Ok(())
     });
 }
