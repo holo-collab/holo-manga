@@ -32,6 +32,7 @@ pub(super) fn reading(db: &MangaDb, private: bool, at: f32) -> (AppState, MangaI
     let mut list = db.list_chapters(m.id).unwrap();
     if at < 0.0 {
         list[0].chapter_number = at;
+        list[0].name = "Oneshot".into();
     }
     let idx = if at < 0.0 { 0 } else { list.iter().position(|c| c.chapter_number == at).unwrap() };
     st.settings.reader_hint_seen = true;

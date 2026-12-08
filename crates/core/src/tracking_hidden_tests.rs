@@ -179,6 +179,10 @@ fn signed_out_no_tracking_panel_can_be_opened() {
             st.open_more_menu(&db);
             assert!(!st.title_menu_items().iter().any(|i| i.act == TitleAct::Tracking));
             st.title_menu = None;
+            // Nothing of tracking on the page itself: no button, no rect, nothing to hover.
+            assert!(st.title_tracking_button().is_none(), "{dev:?}: no Tracking button while signed out");
+            let f = st.title_flow();
+            assert!((f.third.w, f.third.h) == (0.0, 0.0) && !f.third_short);
             for (x, y) in [(10.0, 10.0), (st.width * 0.5, st.height * 0.5), (st.width - 5.0, st.height - 5.0)] {
                 assert!(!st.tracking_panel_tap(x, y, &db));
             }
@@ -257,9 +261,10 @@ fn signed_in_the_tracking_screens_carry_no_addon_words() {
         let l = s.to_lowercase();
         ["torrentio", "torrent", "sharers"].iter().any(|w| l.contains(w))
     };
+    assert!(st.title_tracking_button().is_some(), "the Tracking button is on the page");
     st.open_more_menu(&db);
     let more: Vec<String> = st.title_menu_items().into_iter().map(|i| i.label).collect();
-    assert!(more.iter().any(|l| l.starts_with("Tracking")), "{more:?}");
+    assert!(!more.iter().any(|l| l.starts_with("Tracking")), "one way in, not two: {more:?}");
     st.title_menu = None;
     st.open_tracking_sheet(&db);
     let mut words: Vec<String> = st.tracking_panel().unwrap().rows.iter().flat_map(|r| [r.name.clone(), r.sub.clone()]).collect();

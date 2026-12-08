@@ -4866,6 +4866,7 @@ impl AppState {
             self.cmds.push(AppCmd::FetchMangaDetails { source_id, manga_url: manga_url.clone() });
             self.cmds.push(AppCmd::FetchChapters { source_id, manga_url, background: false });
         }
+        self.refresh_tracking_count(db);
         self.maybe_show_select_tip(db);
     }
 
@@ -6262,7 +6263,7 @@ impl AppState {
             if mark_read {
                 // Tracking hears of a chapter only when it turns from unread to read.
                 if !ch.read && tracking {
-                    finished = Some((r.manga.clone(), ch.chapter_number));
+                    finished = Some((r.manga.clone(), Self::tracking_number(ch)));
                 }
                 ch.read = true;
             }
@@ -7107,6 +7108,9 @@ impl AppState {
                     return;
                 }
                 if self.touch.moved && self.modal_open() {
+                    if self.choice_menu.is_none() && self.tracking_panel().is_some() {
+                        self.tracking_settle();
+                    }
                     return;
                 }
                 if self.media_swipe_finish(x, y, db) {

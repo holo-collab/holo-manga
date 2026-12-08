@@ -1194,6 +1194,9 @@ impl AppState {
             }
             out.push(HoverSpot { rect: f.library, tip: "" });
             out.push(HoverSpot { rect: f.download, tip: "" });
+            if f.third.w > 0.0 {
+                out.push(HoverSpot { rect: f.third, tip: "" });
+            }
             self.push_clipped(out, f.filter, "");
             for (rect, _) in self.title_author_hits() {
                 self.push_clipped(out, rect, "");
