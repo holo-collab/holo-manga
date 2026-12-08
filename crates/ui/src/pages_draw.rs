@@ -54,6 +54,40 @@ fn draw_two_lines(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
     r.text(gl, batch, desc, parts.text_x, parts.row.y + ds * d, pal.px(Role::RowDesc, d), parts.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
 }
 
+/// As `draw_two_lines`, for a grey line that ends in a time after " · " (History's "Chapter 106 ·
+/// page 3 · 11:48"): when the line does not fit, the chapter's words give way and end in "…"; the
+/// page and the time are always drawn whole.
+#[allow(clippy::too_many_arguments)]
+fn draw_two_lines_time(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, parts: &UpdRowParts, title: &str, desc: &str) {
+    let (t, ds) = gp::row_baselines_dp(gp::THUMB_ROW_DP, 1);
+    r.text(gl, batch, title, parts.text_x, parts.row.y + t * d, pal.px(Role::RowTitle, d), parts.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+    let (em, weight, col, base) = (pal.px(Role::RowDesc, d), pal.weight(Role::RowDesc), Rgba::hex(pal.sub), parts.row.y + ds * d);
+    let Some(at) = time_tail_start(desc) else {
+        r.text(gl, batch, desc, parts.text_x, base, em, parts.text_w, col, weight);
+        return;
+    };
+    let (head, tail) = desc.split_at(at);
+    let (full, tail_w) = (r.measure(desc, em, parts.text_w * 4.0, weight), r.measure(tail, em, parts.text_w * 4.0, weight));
+    if full <= parts.text_w {
+        r.text(gl, batch, desc, parts.text_x, base, em, parts.text_w, col, weight);
+        return;
+    }
+    let drawn = r.text(gl, batch, head, parts.text_x, base, em, (parts.text_w - tail_w).max(0.0), col, weight);
+    r.text(gl, batch, tail, parts.text_x + drawn, base, em, tail_w + 2.0 * d, col, weight);
+}
+
+/// Where the end of a History grey line that must stay whole begins: the " · 11:48" of an anime
+/// line, the " · page 3 · 11:48" of a manga one (a chapter's own words may hold " · " too, so only a
+/// "page N" part just before the time goes with it). None when there is no " · " at all.
+fn time_tail_start(desc: &str) -> Option<usize> {
+    let time_at = desc.rfind(" · ")?;
+    let head = &desc[..time_at];
+    match head.rfind(" · ") {
+        Some(p) if head[p + " · ".len()..].starts_with("page ") => Some(p),
+        _ => Some(time_at),
+    }
+}
+
 /// The middle of an end glyph's 44 box.
 fn end_centre(b: Rect) -> (f32, f32) {
     (b.x + b.w * 0.5, b.y + b.h * 0.5)
@@ -299,7 +333,7 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 let _ = write!(key, "cov:{}:{}", e.source_id, e.manga_url);
                 st.history_line_into(*i, &mut line);
                 let missing = !draw_thumb(r, batch, pal, d, parts.thumb, &key);
-                draw_two_lines(gl, r, batch, pal, d, &parts, &e.manga_title, &line, false);
+                draw_two_lines_time(gl, r, batch, pal, d, &parts, &e.manga_title, &line);
                 let ask = missing.then(|| (e.source_id, e.thumbnail_url.clone()));
                 let (cx, cy) = end_centre(parts.end);
                 crate::draw_ui::draw_clear_mark(batch, pal, d, cx, cy);
@@ -460,4 +494,20 @@ pub(crate) fn draw_message_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch
         r.text(gl, batch, act.label(), a.x + (a.w - w) * 0.5, label_baseline(a.y, a.h, em), em, a.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
     }
     true
+}
+
+#[cfg(test)]
+mod time_tail_tests {
+    use super::time_tail_start;
+
+    #[test]
+    fn the_time_and_the_page_stay_together_at_the_end() {
+        let s = "Chapter 290: The Night Ferry Home · page 12 · 10:25";
+        assert_eq!(&s[time_tail_start(s).unwrap()..], " · page 12 · 10:25");
+        let anime = "Episode 7: Lanterns · 11:48";
+        assert_eq!(&anime[time_tail_start(anime).unwrap()..], " · 11:48");
+        let dotted = "Chapter 5 · Bonus · 09:03";
+        assert_eq!(&dotted[time_tail_start(dotted).unwrap()..], " · 09:03", "a chapter's own dot is not a page");
+        assert_eq!(time_tail_start("Chapter 1"), None);
+    }
 }

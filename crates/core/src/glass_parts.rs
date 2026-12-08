@@ -308,6 +308,13 @@ pub fn row_baselines_dp(h: f32, desc_lines: usize) -> (f32, f32) {
     (off + ROW_NAME_LINE_DP * 0.5 + 0.36 * 17.0, off + ROW_NAME_LINE_DP + 1.0 + ROW_DESC_LINE_DP * 0.5 + 0.36 * 13.0)
 }
 
+/// Where the thin progress bar of a download row starts, from the row's top (dp). The name, the
+/// grey line and the bar (6 under the line, 4 high) are one block centred in the row; the bar's
+/// top is that block's bottom less its own 4.
+pub fn progress_bar_top_dp(row_h: f32) -> f32 {
+    row_h * 0.5 + 20.5
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowLead {
     None,
@@ -821,6 +828,17 @@ mod tests {
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.01
+    }
+
+    #[test]
+    fn the_progress_bar_clears_the_grey_line_and_stays_in_the_row() {
+        let h = THUMB_ROW_DP;
+        // The name and grey line sit 5 higher than in a row without a bar (the bar takes that room).
+        let (_, desc_baseline) = row_baselines_dp(h, 1);
+        let desc_foot = desc_baseline - 5.0 + 0.25 * 13.0;
+        let top = progress_bar_top_dp(h);
+        assert!(top - desc_foot >= 4.0, "at least 4 dp between the letters' feet and the bar: {}", top - desc_foot);
+        assert!(top + 4.0 <= h - 8.0, "the bar ends well inside the row");
     }
 
     #[test]

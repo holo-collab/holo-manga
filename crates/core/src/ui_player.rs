@@ -543,6 +543,8 @@ impl AppState {
         // A finger that goes down in the strip the phone keeps for its Back gesture is the
         // phone's: no seek, no brightness, no volume, no time bar.
         let in_strip = self.in_gesture_strip(x);
+        // With the "can't play" card up the time bar is not drawn, so it does not seek either.
+        let failed = self.player_failed();
         let Some(p) = self.player.as_mut() else { return };
         p.down = Some((x, y, now));
         p.moved = false;
@@ -551,7 +553,7 @@ impl AppState {
             p.drag = Drag::Done;
         } else if p.drawer_open && drawer.contains(x, y) {
             p.drag = Drag::Drawer { last_y: y };
-        } else if p.osd_visible && !p.locked && !p.drawer_open && bar.contains(x, y) && p.duration_ms > 0 {
+        } else if p.osd_visible && !p.locked && !p.drawer_open && !failed && bar.contains(x, y) && p.duration_ms > 0 {
             p.drag = Drag::SeekBar;
             let t = seekbar_target(bar, x, p.duration_ms);
             p.hud = Some((Hud::Seek { target_ms: t, delta_ms: t - p.position_ms }, now + 2_000));

@@ -126,13 +126,13 @@ fn the_held_cover_lifts_and_its_glass_menu_grows_out_of_it_in_five_moments() {
         st.tick_taps(manga_core::ui::LONG_PRESS_MS + 10);
         st.on_touch_up_with_vel(x, y, 0.0, 0.0, manga_core::ui::LONG_PRESS_MS + 20, &db2);
         assert!(st.cover_menu.is_some(), "screen {:?} flow {} cover_at {:?} cell {:?} n {} bar {}", st.screen, st.library_flow(), st.library_cover_at(x, y), cell, st.visible_library_count(), st.header_bottom());
-        let mut dim = Vec::new();
+        let mut dim: Vec<[u64; 1]> = Vec::new();
         for (k, ms) in [0.0, 50.0, 70.0, 100.0, 600.0].into_iter().enumerate() {
             st.advance_motion_ms(ms);
             let (px, _) = shot(&gl, &mut r, &mut pages, &mut st);
             save(&format!("cover-{name}-open-{k}"), &px);
-            // The whole picture's brightness: the page's margin is pure black in dark, which a dim cannot show on.
-            dim.push([(px.iter().map(|v| *v as u64).sum::<u64>() / 1000) as u8; 3]);
+            // The whole picture's brightness (the full sum: a cut-down number could wrap round to the same value): the page's margin is pure black in dark, which a dim cannot show on.
+            dim.push([px.iter().map(|v| *v as u64).sum::<u64>(); 1]);
         }
         assert!(dim[4][0] < dim[0][0] || dim[4][0] > dim[0][0], "the dim comes in over the page: {dim:?}");
         st.handle_back(&db2);

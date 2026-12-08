@@ -764,7 +764,7 @@ pub const EXT_CHIP_ROW_H: f32 = 40.0;
 pub const REPO_CARD_H: f32 = 124.0;
 /// Modern's repositories page (dp): a list's row, its buttons, the field above them and the
 /// label over the card.
-pub const REPO_ROW_H: f32 = 120.0;
+pub const REPO_ROW_H: f32 = 128.0;
 pub const REPO_BUTTON_H: f32 = 36.0;
 pub const REPO_PASTE_H: f32 = 52.0;
 pub const REPO_LABEL_H: f32 = 30.0;
@@ -5549,15 +5549,16 @@ impl AppState {
         self.reload_continue_items(db);
     }
 
-    /// "2 manga and 1 anime in your library", for the More page: both sides, whichever shows.
+    /// "2 manga · 1 anime", for the More page: both sides, whichever shows. Only the counts and
+    /// their labels, so a big library still fits the line.
     pub fn library_summary(&self) -> String {
         let (here, there) = (self.library.len(), self.other_side_count);
         let (manga, anime) = if self.kind() == 1 { (there, here) } else { (here, there) };
         match (manga, anime) {
             (0, 0) => "Nothing in your library yet".into(),
-            (m, 0) => format!("{m} manga in your library"),
-            (0, a) => format!("{a} anime in your library"),
-            (m, a) => format!("{m} manga and {a} anime in your library"),
+            (m, 0) => format!("{m} manga"),
+            (0, a) => format!("{a} anime"),
+            (m, a) => format!("{m} manga · {a} anime"),
         }
     }
 

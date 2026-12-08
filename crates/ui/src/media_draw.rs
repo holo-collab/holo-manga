@@ -215,6 +215,10 @@ pub(crate) fn draw_reader_hud(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
 
 /// The small page count that stays in the corner while the bars are hidden: a dark glass pill.
 pub(crate) fn draw_reader_corner_count(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    // The settings list sits over the corner: the count would only show as a sliver under it.
+    if st.reader_sheet_open {
+        return;
+    }
     let (d, pal) = (st.density, media_pal(st));
     let text = &st.reader_texts.1;
     let soft = media_inks(st).1;
@@ -338,6 +342,10 @@ pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, ba
     }
 
     // Bottom: the time so far, the slider, the total, and "Skip intro" while an intro is known.
+    // With the "can't play" card up there is nothing to time or seek: the bar is left out.
+    if failed {
+        return;
+    }
     let bb = st.player_bottom_bar();
     glass::draw_bar(batch, pal, d, bb, fill, 0);
     let (ex, tx2) = st.player_time_xs();

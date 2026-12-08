@@ -4872,7 +4872,7 @@ fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
         batch.rect(list, Rgba::hex(pal.card), pal.r_card * d);
         r.text(gl, batch, "No lists yet", list.x + 16.0 * d, list.y + list.h * 0.5 + 5.5 * d, pal.px(Role::RowDesc, d), list.w - 32.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
     } else {
-        draw_section_label(gl, r, batch, pal, d, "Your lists", cx + 16.0 * d, label_y + 21.0 * d, cw - 32.0 * d);
+        draw_section_label(gl, r, batch, pal, d, "Your lists", cx + gp::LABEL_X_DP * d, label_y + 21.0 * d, cw - 2.0 * gp::LABEL_X_DP * d);
         batch.rect(list, Rgba::hex(pal.card), pal.r_card * d);
     }
     for i in 0..st.repos.len() {
@@ -6602,8 +6602,8 @@ fn draw_reader_screen(
             r.text(gl, batch, pg_lbl, (w - pw) * 0.5, bot_top + 56.0 * d, 13.0 * d, w, Rgba::hex(0xF5F5F5), Weight::Bold);
         } else if !reader.pages.is_empty() && !reader.hint && modern {
             crate::media_draw::draw_reader_corner_count(gl, r, batch, st);
-        } else if !reader.pages.is_empty() && !reader.hint {
-            // With the bars hidden, a small page count stays in the bottom corner.
+        } else if !reader.pages.is_empty() && !reader.hint && !st.reader_sheet_open {
+            // With the bars hidden, a small page count stays in the bottom corner (not under the settings list).
             let lbl = &st.reader_texts.1;
             let lw = r.measure(lbl, 12.5 * d, w, Weight::Bold);
             let (bw, bh) = (lw + 16.0 * d, 24.0 * d);
