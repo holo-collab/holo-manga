@@ -35,7 +35,7 @@ fn status_word(s: Status) -> &'static str {
         Status::Completed => "completed",
         Status::OnHold => "on_hold",
         Status::Dropped => "dropped",
-        Status::Planned => "planned",
+        Status::Planned | Status::Considering => "planned",
         Status::Rereading => "rewatching",
     }
 }

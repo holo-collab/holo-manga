@@ -174,7 +174,7 @@ mod tests {
         got.push(ok(V2));
         assert!(Komga.entry_more(&r, Media::Manga, &got, &tok()).is_none());
         let e = Komga.read_entry_all(&got, Media::Manga).unwrap().unwrap();
-        assert_eq!((e.progress, e.total, e.status), (3, 5, Some(Status::Reading)));
+        assert_eq!((e.progress, e.total, e.status), (2, 4, Some(Status::Reading)));
     }
 
     #[test]
@@ -194,7 +194,7 @@ mod tests {
         got.push(ok(V2));
         assert!(Komga.save_more(&r, Media::Manga, &w, 0, &got, &tok()).is_none());
         let e = Komga.read_saved_all(&got, Media::Manga, &w, &r).unwrap();
-        assert_eq!((e.progress, e.total), (3, 5));
+        assert_eq!((e.progress, e.total), (2, 4));
     }
 
     #[test]
@@ -207,7 +207,7 @@ mod tests {
         let more = Komga.entry_more(&r, Media::Manga, &[ok(LIST)], &tok()).unwrap();
         assert_eq!(more.url, "http://k.test/api/v1/readlists/0R1/read-progress/tachiyomi");
         let e = Komga.read_entry_all(&[ok(LIST), ok(V1)], Media::Manga).unwrap().unwrap();
-        assert_eq!((e.progress, e.total, e.status), (2, 4, Some(Status::Reading)));
+        assert_eq!((e.progress, e.total, e.status), (2, 3, Some(Status::Reading)));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use crate::secret::Token;
-use crate::trackers::{ANILIST, BANGUMI, KITSU, MYANIMELIST, Platform, SHIKIMORI};
+use crate::trackers::{ANILIST, BANGUMI, COMICK, HIKKA, KITSU, MANGABAKA, MYANIMELIST, Platform, SHIKIMORI};
 
 // The app's registered client ids live here and nowhere else: no client id may appear in any
 // other file. They are public names, not secrets; the app holds no client secret (AniList is
@@ -76,6 +76,15 @@ pub const SHIKIMORI_PHONE_REDIRECT: &str = "holomanga://shikimori-auth";
 pub const SHIKIMORI_DESKTOP_REDIRECT: &str = "http://127.0.0.1:47821/shikimori";
 pub const BANGUMI_PHONE_REDIRECT: &str = "holomanga://bangumi-auth";
 pub const BANGUMI_DESKTOP_REDIRECT: &str = "http://127.0.0.1:47821/bangumi";
+pub const HIKKA_PHONE_REDIRECT: &str = "holomanga://hikka-auth";
+pub const HIKKA_DESKTOP_REDIRECT: &str = "http://127.0.0.1:47821/hikka";
+pub const MANGABAKA_PHONE_REDIRECT: &str = "holomanga://mangabaka-auth";
+pub const MANGABAKA_DESKTOP_REDIRECT: &str = "http://127.0.0.1:47821/mangabaka";
+/// Comick refused an address with `//` when it was registered, so the phone's return is the
+/// scheme, a colon and one slash. The phone's address filter must match a scheme-only address
+/// with the path `/comick-auth`.
+pub const COMICK_PHONE_REDIRECT: &str = "dev.mangareader.app:/comick-auth";
+pub const COMICK_DESKTOP_REDIRECT: &str = "http://127.0.0.1:47821/comick";
 
 /// The app's registration with one site, for one platform.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +101,10 @@ struct Table {
     kitsu_secret: Scrambled,
     shikimori: [(&'static str, Scrambled); 2],
     bangumi: [(&'static str, Scrambled); 2],
+    hikka: [(&'static str, Scrambled); 2],
+    /// MangaBaka and Comick are public clients: an id, no secret.
+    mangabaka_id: &'static str,
+    comick_id: &'static str,
 }
 
 fn built() -> Table {
@@ -99,6 +112,9 @@ fn built() -> Table {
         kitsu_secret: KITSU_SECRET,
         shikimori: [(SHIKIMORI_PHONE_ID, SHIKIMORI_PHONE_SECRET), (SHIKIMORI_DESKTOP_ID, SHIKIMORI_DESKTOP_SECRET)],
         bangumi: [(BANGUMI_PHONE_ID, BANGUMI_PHONE_SECRET), (BANGUMI_DESKTOP_ID, BANGUMI_DESKTOP_SECRET)],
+        hikka: [(HIKKA_PHONE_ID, HIKKA_PHONE_SECRET), (HIKKA_DESKTOP_ID, HIKKA_DESKTOP_SECRET)],
+        mangabaka_id: MANGABAKA_ID,
+        comick_id: COMICK_ID,
     }
 }
 
@@ -114,6 +130,12 @@ fn pick(t: &Table, tracker: i32, on: Platform) -> Option<Client> {
         (SHIKIMORI, Platform::Desktop) => (t.shikimori[at].0, t.shikimori[at].1, SHIKIMORI_DESKTOP_REDIRECT),
         (BANGUMI, Platform::Phone) => (t.bangumi[at].0, t.bangumi[at].1, BANGUMI_PHONE_REDIRECT),
         (BANGUMI, Platform::Desktop) => (t.bangumi[at].0, t.bangumi[at].1, BANGUMI_DESKTOP_REDIRECT),
+        (HIKKA, Platform::Phone) => (t.hikka[at].0, t.hikka[at].1, HIKKA_PHONE_REDIRECT),
+        (HIKKA, Platform::Desktop) => (t.hikka[at].0, t.hikka[at].1, HIKKA_DESKTOP_REDIRECT),
+        (MANGABAKA, Platform::Phone) => (t.mangabaka_id, Scrambled::NONE, MANGABAKA_PHONE_REDIRECT),
+        (MANGABAKA, Platform::Desktop) => (t.mangabaka_id, Scrambled::NONE, MANGABAKA_DESKTOP_REDIRECT),
+        (COMICK, Platform::Phone) => (t.comick_id, Scrambled::NONE, COMICK_PHONE_REDIRECT),
+        (COMICK, Platform::Desktop) => (t.comick_id, Scrambled::NONE, COMICK_DESKTOP_REDIRECT),
         _ => return None,
     };
     Some(Client { id, secret, redirect })
@@ -124,7 +146,7 @@ fn pick(t: &Table, tracker: i32, on: Platform) -> Option<Client> {
 pub fn redirects() -> Vec<(i32, &'static str)> {
     let table = built();
     let mut out: Vec<(i32, &'static str)> = Vec::new();
-    for t in [ANILIST, MYANIMELIST, SHIKIMORI, BANGUMI] {
+    for t in [ANILIST, MYANIMELIST, SHIKIMORI, BANGUMI, HIKKA, MANGABAKA, COMICK] {
         for on in [Platform::Phone, Platform::Desktop] {
             if let Some(c) = pick(&table, t, on).filter(|c| !c.redirect.is_empty()) {
                 if !out.contains(&(t, c.redirect)) {
@@ -142,7 +164,7 @@ pub fn client(tracker: i32, on: Platform) -> Option<Client> {
 }
 
 fn client_from(table: &Table, tracker: i32, on: Platform) -> Option<Client> {
-    let needs_secret = matches!(tracker, KITSU | SHIKIMORI | BANGUMI);
+    let needs_secret = matches!(tracker, KITSU | SHIKIMORI | BANGUMI | HIKKA);
     pick(table, tracker, on).filter(|c| !c.id.is_empty() && !(needs_secret && c.secret.is_empty()))
 }
 
@@ -183,7 +205,7 @@ mod tests {
             return;
         }
         for on in [Platform::Phone, Platform::Desktop] {
-            for t in [SHIKIMORI, BANGUMI, KITSU] {
+            for t in [SHIKIMORI, BANGUMI, KITSU, HIKKA, MANGABAKA, COMICK] {
                 assert!(client(t, on).is_none(), "{t} needs a secret this build does not hold");
             }
             assert!(client(crate::trackers::MANGAUPDATES, on).is_none(), "MangaUpdates needs no client");
@@ -199,6 +221,9 @@ mod tests {
             kitsu_secret: s("k-secret"),
             shikimori: [("shiki-phone-id", s("shiki-phone-secret")), ("shiki-desk-id", s("shiki-desk-secret"))],
             bangumi: [("bgm-phone-id", s("bgm-phone-secret")), ("bgm-desk-id", s("bgm-desk-secret"))],
+            hikka: [("hik-phone-ref", s("hik-phone-secret")), ("hik-desk-ref", s("hik-desk-secret"))],
+            mangabaka_id: "baka-test-id",
+            comick_id: "comick-test-id",
         }
     }
 
@@ -216,6 +241,43 @@ mod tests {
         assert_eq!((sp.id, sp.redirect), ("shiki-phone-id", "holomanga://shikimori-auth"));
         assert_eq!((sd.id, sd.redirect), ("shiki-desk-id", "http://127.0.0.1:47821/shikimori"));
         assert_eq!(client_from(&t, KITSU, Platform::Phone).unwrap().secret.reveal().expose(), "k-secret");
+    }
+
+    #[test]
+    fn hikka_has_its_own_client_on_the_phone_and_on_the_computer() {
+        let t = fake_table();
+        let p = client_from(&t, HIKKA, Platform::Phone).unwrap();
+        assert_eq!((p.id, p.redirect), ("hik-phone-ref", "holomanga://hikka-auth"));
+        assert_eq!(p.secret.reveal().expose(), "hik-phone-secret");
+        let d = client_from(&t, HIKKA, Platform::Desktop).unwrap();
+        assert_eq!((d.id, d.redirect), ("hik-desk-ref", "http://127.0.0.1:47821/hikka"));
+        assert_eq!(d.secret.reveal().expose(), "hik-desk-secret");
+        let mut none = fake_table();
+        none.hikka[1].1 = Scrambled::NONE;
+        assert!(client_from(&none, HIKKA, Platform::Desktop).is_none(), "Hikka needs its secret");
+        assert!(client_from(&none, HIKKA, Platform::Phone).is_some());
+    }
+
+    #[test]
+    fn mangabaka_and_comick_are_public_clients_with_their_own_return_addresses() {
+        let t = fake_table();
+        for on in [Platform::Phone, Platform::Desktop] {
+            let b = client_from(&t, MANGABAKA, on).unwrap();
+            assert_eq!(b.id, "baka-test-id");
+            assert!(b.secret.is_empty(), "no secret for a public client");
+            let c = client_from(&t, COMICK, on).unwrap();
+            assert_eq!(c.id, "comick-test-id");
+            assert!(c.secret.is_empty());
+        }
+        assert_eq!(client_from(&t, MANGABAKA, Platform::Phone).unwrap().redirect, "holomanga://mangabaka-auth");
+        assert_eq!(client_from(&t, MANGABAKA, Platform::Desktop).unwrap().redirect, "http://127.0.0.1:47821/mangabaka");
+        // Comick refused `//` at registration: one slash, exactly.
+        assert_eq!(client_from(&t, COMICK, Platform::Phone).unwrap().redirect, "dev.mangareader.app:/comick-auth");
+        assert_eq!(client_from(&t, COMICK, Platform::Desktop).unwrap().redirect, "http://127.0.0.1:47821/comick");
+        let mut none = fake_table();
+        none.mangabaka_id = "";
+        none.comick_id = "";
+        assert!(client_from(&none, MANGABAKA, Platform::Phone).is_none() && client_from(&none, COMICK, Platform::Desktop).is_none());
     }
 
     #[test]
@@ -269,6 +331,12 @@ mod tests {
             (SHIKIMORI, "http://127.0.0.1:47821/shikimori"),
             (BANGUMI, "holomanga://bangumi-auth"),
             (BANGUMI, "http://127.0.0.1:47821/bangumi"),
+            (HIKKA, "holomanga://hikka-auth"),
+            (HIKKA, "http://127.0.0.1:47821/hikka"),
+            (MANGABAKA, "holomanga://mangabaka-auth"),
+            (MANGABAKA, "http://127.0.0.1:47821/mangabaka"),
+            (COMICK, "dev.mangareader.app:/comick-auth"),
+            (COMICK, "http://127.0.0.1:47821/comick"),
             (ANILIST, "holomanga://anilist-auth"),
             (ANILIST, "http://127.0.0.1:47821/anilist"),
             (MYANIMELIST, "holomanga://myanimelist-auth"),
@@ -276,7 +344,7 @@ mod tests {
         ] {
             assert_eq!(r.iter().filter(|x| **x == want).count(), 1, "{want:?}");
         }
-        assert_eq!(r.len(), 8, "{r:?}");
+        assert_eq!(r.len(), 14, "{r:?}");
         assert!(r.iter().all(|(t, _)| *t != KITSU), "Kitsu signs in without a browser");
     }
 

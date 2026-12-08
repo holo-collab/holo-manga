@@ -76,6 +76,9 @@ pub fn generate(file_text: &str, key: &[u8]) -> String {
         emit(&mut out, &format!("{up}_DESKTOP_SECRET"), &both.1.1);
     }
     emit(&mut out, "KITSU_SECRET", &get("kitsu_secret"));
+    // MangaBaka and Comick are public clients: an id and no secret.
+    out.push_str(&format!("pub const MANGABAKA_ID: &str = {:?};\n", get("mangabaka_id")));
+    out.push_str(&format!("pub const COMICK_ID: &str = {:?};\n", get("comick_id")));
     out
 }
 
@@ -156,6 +159,15 @@ mod tests {
         assert_eq!(g.text("HIKKA_PHONE_ID"), "");
         assert_eq!(g.secret("HIKKA_PHONE_SECRET", &KEY), "");
         assert!(!src.contains("bp-secret") && !src.contains("sd-secret") && !src.contains("zzz"));
+    }
+
+    #[test]
+    fn the_two_public_clients_need_only_an_id() {
+        let g = parse_generated(&generate("mangabaka_id = baka-id\ncomick_id=comick-id\n", &KEY));
+        assert_eq!(g.text("MANGABAKA_ID"), "baka-id");
+        assert_eq!(g.text("COMICK_ID"), "comick-id");
+        let none = parse_generated(&generate("", &KEY));
+        assert_eq!((none.text("MANGABAKA_ID"), none.text("COMICK_ID")), (String::new(), String::new()));
     }
 
     #[test]

@@ -24,6 +24,8 @@ pub struct ListEntry {
     pub start_ms: i64,
     pub finish_ms: i64,
     pub private: bool,
+    /// Hikka's count of rereads; 0 on every other site.
+    pub repeats: i32,
 }
 
 /// What to change. `None` leaves a field alone; `Some(0)` on a date clears it.

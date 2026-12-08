@@ -1,0 +1,4 @@
+{"pagination":{"total":2,"pages":1,"page":1},"list":[
+{"data_type":"manga","title_original":"Berserk","media_type":"manga","title_ua":"Берсерк","title_en":"Berserk","chapters":380,"volumes":42,"translated_ua":true,"status":"ongoing","image":"https://cdn.example.test/hikka/berserk.jpg","year":1989,"scored_by":1000,"score":9.4,"slug":"berserk-5a1e7d","start_date":618105600},
+{"data_type":"manga","title_original":"Plain Light Story","media_type":"one_shot","title_ua":null,"title_en":null,"chapters":null,"volumes":null,"translated_ua":false,"status":"finished","image":"https://cdn.example.test/hikka/plain.jpg","year":null,"scored_by":3,"score":6.0,"slug":"plain-light-story-0f0f0f","start_date":null}
+]}

@@ -34,6 +34,7 @@ impl TrackError {
             TrackError::NotFound => "not found on the site",
             TrackError::Temporary(m) if m == EXTENSION_MISSING => EXTENSION_MISSING,
             TrackError::Temporary(_) => "no connection or the site had a problem",
+            TrackError::Permanent(m) if m == crate::signin::PERMISSION_MISSING => "Allow every permission and try again",
             TrackError::Permanent(_) => "the site refused it",
         }
         .to_string()

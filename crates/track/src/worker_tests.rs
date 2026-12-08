@@ -65,6 +65,12 @@ fn test_clients(t: i32, on: Platform) -> Option<Client> {
         (crate::trackers::SHIKIMORI, Platform::Desktop) => ("test-client", "test-secret", "http://127.0.0.1:47821/shikimori"),
         (crate::trackers::BANGUMI, Platform::Phone) => ("test-client", "test-secret", "holomanga://bangumi-auth"),
         (crate::trackers::BANGUMI, Platform::Desktop) => ("test-client", "test-secret", "http://127.0.0.1:47821/bangumi"),
+        (crate::trackers::COMICK, Platform::Phone) => ("test-client", "", "dev.mangareader.app:/comick-auth"),
+        (crate::trackers::COMICK, Platform::Desktop) => ("test-client", "", "http://127.0.0.1:47821/comick"),
+        (crate::trackers::MANGABAKA, Platform::Phone) => ("test-client", "", "holomanga://mangabaka-auth"),
+        (crate::trackers::MANGABAKA, Platform::Desktop) => ("test-client", "", "http://127.0.0.1:47821/mangabaka"),
+        (crate::trackers::HIKKA, Platform::Phone) => ("test-ref", "test-secret", "holomanga://hikka-auth"),
+        (crate::trackers::HIKKA, Platform::Desktop) => ("test-ref", "test-secret", "http://127.0.0.1:47821/hikka"),
         _ => return None,
     };
     Some(Client { id, secret: crate::clients::Scrambled::plain(secret), redirect })
@@ -1351,7 +1357,7 @@ fn leak(s: String) -> &'static str {
 }
 
 fn komga_v2_at(n: u32) -> &'static str {
-    leak(KOMGA_V2.replace("\"lastReadContinuousNumberSort\":3.0", &format!("\"lastReadContinuousNumberSort\":{n}.0")))
+    leak(KOMGA_V2.replace("\"lastReadContinuousNumberSort\":2.0", &format!("\"lastReadContinuousNumberSort\":{n}.0")))
 }
 
 /// What Komga says for one read of a title: the series, then its progress.
@@ -1362,7 +1368,7 @@ fn komga_reads(n: u32) -> Vec<FakeAnswer> {
 #[test]
 fn requests_for_an_extension_go_through_the_gate() {
     let net = Arc::new(CountingNet::default());
-    let mut answers = komga_reads(3);
+    let mut answers = komga_reads(2);
     answers.push(FakeAnswer::Json(204, ""));
     answers.extend(komga_reads(4));
     let mut h = H::build(clk!(), answers, Platform::Phone, 0, Some(net.clone()));
@@ -1458,7 +1464,7 @@ const KAVITA_SETTINGS: [(i64, &str, &str); 2] = [(7, "APIURL", "http://{addr}/ap
 
 #[test]
 fn kavita_asks_for_a_token_with_the_extensions_key_once() {
-    let latest4 = leak(KAVITA_LATEST.replace("\"number\":\"3\"", "\"number\":\"4\""));
+    let latest4 = leak(KAVITA_LATEST.replace("\"number\":\"2\"", "\"number\":\"4\""));
     let mut answers = vec![FakeAnswer::Json(200, KAVITA_TOKEN)];
     for _ in 0..2 {
         answers.extend(kavita_read(KAVITA_LATEST));
@@ -1542,9 +1548,9 @@ fn matching_reads_by_the_titles_own_address() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let Some(Event::Looked { manga_id, tracker, found, entry }) = evs.iter().find(|e| matches!(e, Event::Looked { .. })).cloned() else { panic!("no Looked: {evs:?}") };
     assert_eq!((manga_id, tracker), (1, KOMGA));
-    assert_eq!((found.url.as_str(), found.total, found.title.as_str()), ("http://k.test/api/v1/series/0A1", 5, "Title 1"));
+    assert_eq!((found.url.as_str(), found.total, found.title.as_str()), ("http://k.test/api/v1/series/0A1", 4, "Title 1"));
     let e = entry.unwrap();
-    assert_eq!((e.progress, e.total), (3, 5));
+    assert_eq!((e.progress, e.total), (3, 4));
 }
 
 #[test]
@@ -1631,4 +1637,220 @@ fn no_log_line_carries_the_kavita_key() {
     }
     let rows = format!("{:?}", h.log());
     assert!(!rows.contains("k-secret-9") && !rows.contains("jwt-secret-9"), "{rows}");
+}
+
+// ---- Hikka ----
+
+const HIKKA_SLUG_URL: &str = "https://hikka.io/manga/berserk-5a1e7d";
+const HIKKA_READ: &str = include_str!("../testdata/hikka_read.json");
+
+fn hikka_link(h: &H, manga: i64) {
+    let l = TrackLink { tracker_id: crate::trackers::HIKKA, remote_id: crate::ids::hikka_id("berserk-5a1e7d"), title: "Berserk".into(), total_chapters: 380, tracking_url: HIKKA_SLUG_URL.into(), ..Default::default() };
+    store::save_link(&h.conn, manga, &l).unwrap();
+}
+
+#[test]
+fn a_hikka_token_near_its_end_is_extended() {
+    let hk = crate::trackers::HIKKA;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/hikka_me.json")), FakeAnswer::Json(200, include_str!("../testdata/hikka_token_info.json")), FakeAnswer::Json(200, HIKKA_READ), FakeAnswer::Json(200, leak(HIKKA_READ.replace("\"chapters\":42,", "\"chapters\":43,")))]);
+    save_account(&h.dir, &Account { tracker: hk, token: Token::new("tok-old".into()), renew: None, expires_ms: T0 + 240_000, expired: false, user: String::new() }).unwrap();
+    hikka_link(&h, 1);
+    h.wish(1, hk, Field::Progress, 43.0, T0);
+    h.poke();
+    assert_eq!(h.seen(), vec!["GET /user/me", "GET /auth/token/info", "GET /read/manga/berserk-5a1e7d", "PUT /read/manga/berserk-5a1e7d"]);
+    let a = load_accounts(&h.dir).into_iter().find(|a| a.tracker == hk).unwrap();
+    assert_eq!((a.token.expose(), a.expires_ms, a.expired), ("tok-old", 1_741_867_200_000, false), "the same token, a new end");
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0);
+    let l = store::get_link(&h.conn, 1, hk).unwrap().unwrap();
+    assert_eq!(l.last_chapter_read, 43.0);
+}
+
+#[test]
+fn a_hikka_token_with_time_left_is_not_extended() {
+    let hk = crate::trackers::HIKKA;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, HIKKA_READ)]);
+    save_account(&h.dir, &Account { tracker: hk, token: Token::new("tok-old".into()), renew: None, expires_ms: T0 + 400_000, expired: false, user: String::new() }).unwrap();
+    hikka_link(&h, 1);
+    h.wish(1, hk, Field::Progress, 43.0, T0);
+    h.poke();
+    assert_eq!(h.seen(), vec!["GET /read/manga/berserk-5a1e7d", "PUT /read/manga/berserk-5a1e7d"]);
+}
+
+#[test]
+fn a_refused_hikka_extension_asks_for_a_new_sign_in() {
+    let hk = crate::trackers::HIKKA;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(401, r#"{"code":"auth:invalid_token","message":"x"}"#)]);
+    save_account(&h.dir, &Account { tracker: hk, token: Token::new("tok-old".into()), renew: None, expires_ms: T0 + 240_000, expired: false, user: String::new() }).unwrap();
+    hikka_link(&h, 1);
+    h.wish(1, hk, Field::Progress, 43.0, T0);
+    let evs = h.poke();
+    assert!(has(&evs, |e| matches!(e, Event::NeedsSignIn { tracker: 10 })), "{evs:?}");
+    assert_eq!(store::waiting(&h.conn).unwrap(), 1, "kept");
+    assert!(load_accounts(&h.dir).iter().find(|a| a.tracker == hk).unwrap().expired);
+}
+
+#[test]
+fn a_hikka_sign_in_ends_signed_in() {
+    let hk = crate::trackers::HIKKA;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/hikka_token.json")), FakeAnswer::Json(200, include_str!("../testdata/hikka_me.json"))]);
+    let evs = h.job(Job::SignIn { tracker: hk });
+    let address = evs.iter().find_map(|e| match e { Event::OpenAddress { address, .. } => Some(address.expose().to_string()), _ => None }).unwrap();
+    assert!(address.starts_with("https://hikka.io/oauth?reference=test-ref"), "{address}");
+    let st = state_of(&address);
+    let evs = h.job(Job::Returned { address: Token::new(format!("holomanga://hikka-auth?reference=r-1&state={st}")) });
+    assert!(has(&evs, |e| matches!(e, Event::SignedIn { tracker: 10, name, .. } if name == "holo_tester")), "{evs:?}");
+    assert_eq!(h.seen(), vec!["POST /auth/token", "GET /user/me"]);
+    let b = &h.bodies()[0];
+    assert!(b.contains("\"request_reference\":\"r-1\"") && b.contains("\"client_secret\":\"test-secret\""), "{b}");
+    let a = load_accounts(&h.dir).into_iter().find(|a| a.tracker == hk).unwrap();
+    assert_eq!((a.token.expose(), a.user.as_str(), a.expires_ms, a.renew.is_none()), ("tok-hk-1", "user-ref-1", 1_700_086_400_000, true));
+}
+
+#[test]
+fn a_hikka_title_not_on_the_list_is_added() {
+    let hk = crate::trackers::HIKKA;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(404, include_str!("../testdata/hikka_read_none.json")), FakeAnswer::Json(200, HIKKA_READ)]);
+    h.account_of(hk, "tok-1", "user-ref-1");
+    hikka_link(&h, 1);
+    h.wish(1, hk, Field::Progress, 3.0, T0);
+    h.poke();
+    assert_eq!(h.seen(), vec!["GET /read/manga/berserk-5a1e7d", "PUT /read/manga/berserk-5a1e7d"]);
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0);
+}
+
+// ---- MangaBaka ----
+
+#[test]
+fn a_mangabaka_sign_in_ends_signed_in_with_its_score_steps() {
+    let mb = crate::trackers::MANGABAKA;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/baka_tokens.json")), FakeAnswer::Json(200, include_str!("../testdata/baka_profile.json"))]);
+    let evs = h.job(Job::SignIn { tracker: mb });
+    let address = evs.iter().find_map(|e| match e { Event::OpenAddress { address, .. } => Some(address.expose().to_string()), _ => None }).unwrap();
+    assert!(address.starts_with("https://mangabaka.org/auth/oauth2/authorize?client_id=test-client"), "{address}");
+    let st = state_of(&address);
+    let evs = h.job(Job::Returned { address: Token::new(format!("holomanga://mangabaka-auth?code=c-1&state={st}")) });
+    assert!(has(&evs, |e| matches!(e, Event::SignedIn { tracker: 11, name, score: ScoreFormat::Step20 } if name == "Holo Tester")), "{evs:?}");
+    assert_eq!(h.seen(), vec!["POST /auth/oauth2/token", "GET /v1/my/profile"]);
+    let b = &h.bodies()[0];
+    assert!(b.contains("code_verifier=") && b.contains("code=c-1") && !b.contains("secret"), "{b}");
+    let a = load_accounts(&h.dir).into_iter().find(|a| a.tracker == mb).unwrap();
+    assert_eq!((a.token.expose(), a.renew.map(|t| t.expose().to_string()), a.user.as_str()), ("tok-baka-1", Some("ren-baka-1".to_string()), "user-baka-1"));
+}
+
+#[test]
+fn a_mangabaka_token_near_its_end_is_renewed_and_the_entry_is_written() {
+    let mb = crate::trackers::MANGABAKA;
+    let mut h = H::new(
+        clk!(),
+        vec![
+            FakeAnswer::Json(200, include_str!("../testdata/baka_tokens.json")),
+            FakeAnswer::Json(200, include_str!("../testdata/baka_library.json")),
+            FakeAnswer::Json(200, include_str!("../testdata/baka_series.json")),
+            FakeAnswer::Json(200, r#"{"status":200,"data":true}"#),
+        ],
+    );
+    save_account(&h.dir, &Account { tracker: mb, token: Token::new("tok-old".into()), renew: Some(Token::new("ren-1".into())), expires_ms: T0 + 240_000, expired: false, user: String::new() }).unwrap();
+    h.link(1, mb, 0);
+    h.wish(1, mb, Field::Progress, 43.0, T0);
+    h.poke();
+    assert_eq!(h.seen(), vec!["POST /auth/oauth2/token", "GET /v1/my/library/1001", "GET /v1/series/1001", "PUT /v1/my/library/1001"]);
+    assert!(h.bodies()[0].contains("grant_type=refresh_token"));
+    let put: serde_json::Value = serde_json::from_str(&h.bodies()[3]).unwrap();
+    assert_eq!((put["progress_chapter"].as_f64(), put["state"].as_str(), put["rating"].as_i64()), (Some(43.0), Some("reading"), Some(85)), "{put}");
+    let l = store::get_link(&h.conn, 1, mb).unwrap().unwrap();
+    assert_eq!(l.last_chapter_read, 43.0);
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0);
+}
+
+#[test]
+fn a_mangabaka_title_not_on_the_list_is_added_with_a_post() {
+    let mb = crate::trackers::MANGABAKA;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(404, r#"{"status":404}"#), FakeAnswer::Json(201, r#"{"status":201,"data":true}"#)]);
+    h.account_of(mb, "tok-1", "user-baka-1");
+    h.link(1, mb, 0);
+    h.wish(1, mb, Field::Progress, 3.0, T0);
+    h.poke();
+    assert_eq!(h.seen(), vec!["GET /v1/my/library/1001", "POST /v1/my/library/1001"]);
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0);
+}
+
+// ---- Comick ----
+
+fn comick_sign_in_to_return(h: &mut H) -> Vec<Event> {
+    let evs = h.job(Job::SignIn { tracker: crate::trackers::COMICK });
+    let address = evs.iter().find_map(|e| match e { Event::OpenAddress { address, .. } => Some(address.expose().to_string()), _ => None }).unwrap();
+    assert!(address.starts_with("https://comick.dev/api/auth/oauth2/authorize?"), "{address}");
+    assert!(address.contains("redirect_uri=dev.mangareader.app%3A%2Fcomick-auth"), "{address}");
+    let st = state_of(&address);
+    h.job(Job::Returned { address: Token::new(format!("dev.mangareader.app:/comick-auth?code=c-1&state={st}")) })
+}
+
+#[test]
+fn a_comick_sign_in_ends_signed_in() {
+    let ck = crate::trackers::COMICK;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/comick_tokens.json")), FakeAnswer::Json(200, include_str!("../testdata/comick_me.json"))]);
+    let evs = comick_sign_in_to_return(&mut h);
+    assert!(has(&evs, |e| matches!(e, Event::SignedIn { tracker: 12, name, score: ScoreFormat::Mal10 } if name == "holo")), "{evs:?}");
+    assert_eq!(h.seen(), vec!["POST /api/auth/oauth2/token", "GET /integrations/v1/me"]);
+    let b = &h.bodies()[0];
+    assert!(b.contains("code_verifier=") && b.contains("resource=") && !b.contains("secret"), "{b}");
+    let a = load_accounts(&h.dir).into_iter().find(|a| a.tracker == ck).unwrap();
+    assert_eq!((a.token.expose(), a.renew.map(|t| t.expose().to_string()), a.user.as_str()), ("tok-comick-1", Some("ren-comick-1".to_string()), "user-comick-1"));
+}
+
+#[test]
+fn a_comick_sign_in_that_lacks_a_permission_says_so_in_plain_words() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/comick_tokens_no_write.json"))]);
+    let evs = comick_sign_in_to_return(&mut h);
+    assert!(has(&evs, |e| matches!(e, Event::SignInFailed { tracker: 12, why } if why == "Allow every permission and try again.")), "{evs:?}");
+    assert!(load_accounts(&h.dir).iter().all(|a| a.tracker != crate::trackers::COMICK), "nothing is kept");
+    assert_eq!(h.seen(), vec!["POST /api/auth/oauth2/token"], "no who-am-I after a refusal");
+}
+
+#[test]
+fn a_comick_progress_change_is_a_patch_by_the_id() {
+    let ck = crate::trackers::COMICK;
+    let hid_number = crate::ids::comick_id("AbCdEfGh").unwrap();
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/comick_library.json")), FakeAnswer::Json(200, "{}")]);
+    h.account_of(ck, "tok-1", "user-comick-1");
+    let l = TrackLink { tracker_id: ck, remote_id: hid_number, title: "Test Journey".into(), ..Default::default() };
+    store::save_link(&h.conn, 1, &l).unwrap();
+    h.wish(1, ck, Field::Progress, 13.0, T0);
+    h.poke();
+    assert_eq!(h.seen(), vec!["GET /integrations/v1/me/library/AbCdEfGh", "PATCH /integrations/v1/me/library/AbCdEfGh"]);
+    assert!(h.bodies()[1].contains("\"progress\":{\"number\":\"13\"}"), "{}", h.bodies()[1]);
+    assert_eq!(store::get_link(&h.conn, 1, ck).unwrap().unwrap().last_chapter_read, 13.0);
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0);
+}
+
+#[test]
+fn a_comick_title_not_on_the_list_is_added_with_a_put() {
+    let ck = crate::trackers::COMICK;
+    let hid_number = crate::ids::comick_id("AbCdEfGh").unwrap();
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(404, "{}"), FakeAnswer::Json(200, "{}")]);
+    h.account_of(ck, "tok-1", "user-comick-1");
+    store::save_link(&h.conn, 1, &TrackLink { tracker_id: ck, remote_id: hid_number, title: "Test Journey".into(), ..Default::default() }).unwrap();
+    h.wish(1, ck, Field::Progress, 3.0, T0);
+    h.poke();
+    assert_eq!(h.seen(), vec!["GET /integrations/v1/me/library/AbCdEfGh", "PUT /integrations/v1/me/library/AbCdEfGh"]);
+}
+
+#[test]
+fn a_taken_sign_in_is_checked_with_the_site_and_fills_its_name() {
+    use crate::trackers::MANGAUPDATES;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/mu_profile.json")), FakeAnswer::Json(401, "{}")]);
+    h.account_of(MANGAUPDATES, "tok-mu", "4242");
+    let evs = h.job(Job::CheckAccount { tracker: MANGAUPDATES });
+    assert!(has(&evs, |e| matches!(e, Event::SignedIn { tracker: 7, name, .. } if name == "Holo Tester")), "{evs:?}");
+    assert_eq!(h.site.count(), 1);
+    assert_eq!(load_accounts(&h.dir)[0].user, "4242", "the user the backup gave stays");
+    // The site refusing the token asks for a new sign-in.
+    let evs = h.job(Job::CheckAccount { tracker: MANGAUPDATES });
+    assert!(has(&evs, |e| matches!(e, Event::NeedsSignIn { tracker: 7 })), "{evs:?}");
+    assert!(load_accounts(&h.dir)[0].expired);
+    // Nobody signed in to that site: nothing is asked.
+    let before = h.site.count();
+    let evs = h.job(Job::CheckAccount { tracker: ANILIST });
+    assert!(!has(&evs, |e| matches!(e, Event::SignedIn { .. })));
+    assert_eq!(h.site.count(), before);
 }

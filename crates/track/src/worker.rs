@@ -15,7 +15,7 @@ use crate::secret::Token;
 use crate::signin::{self, RENEW_EARLY_MS, ReturnError, Returned};
 use crate::store::{self, Connection, Field, LogResult, LogRow, QueueItem, Wish};
 use zeroize::Zeroize;
-use crate::trackers::{BANGUMI, KAVITA, MYANIMELIST, Media, Platform, SHIKIMORI, ScoreFormat, self_hosted, status_code, status_of, status_word_on, tracker};
+use crate::trackers::{BANGUMI, HIKKA, KAVITA, MYANIMELIST, Media, Platform, SHIKIMORI, ScoreFormat, self_hosted, status_code, status_of, status_word_on, tracker};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -39,6 +39,8 @@ pub enum Job {
     MatchLibrary { tracker: i32, media: Media, titles: Vec<(i64, String)> },
     /// Read a self-hosted title from the server it belongs to (by the title's own address).
     MatchExtension { manga_id: i64, tracker: i32 },
+    /// Ask a site who the saved sign-in belongs to (after a restore brought it in).
+    CheckAccount { tracker: i32 },
     Stop,
 }
 
@@ -288,6 +290,7 @@ impl Core {
                     self.looks.push_back(LookJob::Extension(manga_id, tracker));
                 }
             }
+            Job::CheckAccount { tracker } => self.check_account(tracker),
             Job::RetryNow => {
                 if let Some(c) = &self.conn {
                     let _ = store::retry_now(c, (self.cfg.clock)());
@@ -368,6 +371,28 @@ impl Core {
         Ok(())
     }
 
+    /// Keeps a token with no renewal token alive (Hikka): two requests with it, the second says
+    /// when it now ends. A refusal means the person has to sign in again.
+    fn extend(&mut self, acct: &mut Account) -> Result<(), Halt> {
+        let Some(reqs) = signin::extend(acct.tracker, &acct.token) else { return Ok(()) };
+        let mut last = None;
+        for req in &reqs {
+            let reply = self.raw(acct.tracker, req, false)?;
+            match reply.status {
+                // Any refusal of the token itself is "sign in again".
+                400..=428 | 430..=499 => return Err(TrackError::SignedOut.into()),
+                _ => sort_reply(&reply)?,
+            }
+            last = Some(reply);
+        }
+        let Some(reply) = last else { return Ok(()) };
+        acct.expires_ms = signin::read_extension(acct.tracker, &reply.body)?;
+        if save_account(&self.cfg.data_dir, acct).is_err() {
+            log::warn!("a kept-alive sign-in could not be saved");
+        }
+        Ok(())
+    }
+
     /// Reads the reply of a token request. A refusal comes with a body that says why.
     fn read_token_reply(&self, tracker: i32, reply: &HttpReply) -> Result<Account, TrackError> {
         match reply.status {
@@ -397,6 +422,10 @@ impl Core {
         if !*renewed && acct.renew.is_some() && acct.expires_ms != 0 && acct.expires_ms - RENEW_EARLY_MS <= self.now() {
             *renewed = true;
             self.renew(acct)?;
+        }
+        if !*renewed && acct.renew.is_none() && tracker == HIKKA && acct.expires_ms != 0 && acct.expires_ms - RENEW_EARLY_MS <= self.now() {
+            *renewed = true;
+            self.extend(acct)?;
         }
         let first = self.raw(tracker, &build(&acct.token), limited)?;
         if accept(&first) {
@@ -1088,6 +1117,26 @@ impl Core {
             let _ = store::resume_tracker(c, tracker, now);
         }
         self.say(Event::SignedIn { tracker, name, score });
+    }
+
+    /// Asks the site who a saved sign-in belongs to (one a restore brought in), so the name and
+    /// score format fill in. A refusal asks for a new sign-in; any other trouble leaves it be.
+    fn check_account(&mut self, tracker: i32) {
+        let res = self.with_account(tracker, &mut |me, acct, site, renewed| {
+            let reply = me.authed(acct, false, renewed, &|t| site.whoami(t))?;
+            let who = site.read_whoami(&reply.body)?;
+            // The person's number a backup gave stays; the site's own fills it only when none.
+            if acct.user.is_empty() && !who.user.is_empty() {
+                acct.user = who.user.clone();
+                let _ = save_account(&me.cfg.data_dir, acct);
+            }
+            Ok(who)
+        });
+        match res {
+            Ok(Me { name, score, .. }) => self.say(Event::SignedIn { tracker, name, score }),
+            // `with_account` already marked a refused sign-in and said so.
+            Err(e) => log::info!("checking the sign-in of site {tracker}: {}", plain(&e)),
+        }
     }
 
     fn sign_out(&mut self, tracker: i32) {

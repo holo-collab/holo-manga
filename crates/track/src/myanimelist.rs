@@ -33,8 +33,8 @@ fn status_word(s: Status, m: Media) -> &'static str {
         (Status::Completed, _) => "completed",
         (Status::OnHold, _) => "on_hold",
         (Status::Dropped, _) => "dropped",
-        (Status::Planned, Media::Manga) => "plan_to_read",
-        (Status::Planned, Media::Anime) => "plan_to_watch",
+        (Status::Planned | Status::Considering, Media::Manga) => "plan_to_read",
+        (Status::Planned | Status::Considering, Media::Anime) => "plan_to_watch",
     }
 }
 
@@ -110,6 +110,7 @@ fn status_entry(e: &Value, id: i64, m: Media, total: i32) -> ListEntry {
         start_ms: e["start_date"].as_str().map_or(0, read_day),
         finish_ms: e["finish_date"].as_str().map_or(0, read_day),
         private: false,
+        ..Default::default()
     }
 }
 

@@ -15,6 +15,17 @@ fn halves(stored: f32) -> String {
     if h % 2 == 0 { (h / 2).to_string() } else { format!("{}.5", h / 2) }
 }
 
+/// The step of the stepped 0 to 100 scales (MangaBaka's account setting).
+fn step_of(f: ScoreFormat) -> Option<u32> {
+    match f {
+        ScoreFormat::Step5 => Some(5),
+        ScoreFormat::Step10 => Some(10),
+        ScoreFormat::Step20 => Some(20),
+        ScoreFormat::Step25 => Some(25),
+        _ => None,
+    }
+}
+
 pub fn score_choices(f: ScoreFormat) -> Vec<String> {
     match f {
         ScoreFormat::Point100 => (0..=100).map(|i| i.to_string()).collect(),
@@ -27,6 +38,10 @@ pub fn score_choices(f: ScoreFormat) -> Vec<String> {
         ScoreFormat::KitsuAdvanced => std::iter::once("0".to_string()).chain(kitsu_steps(f).into_iter().map(halves)).collect(),
         ScoreFormat::Decimal10 => std::iter::once("-".to_string()).chain((10..=100).map(|n| format!("{}.{}", n / 10, n % 10))).collect(),
         ScoreFormat::NoScore => Vec::new(),
+        ScoreFormat::Step5 | ScoreFormat::Step10 | ScoreFormat::Step20 | ScoreFormat::Step25 => {
+            let step = step_of(f).unwrap_or(5);
+            (0..=100 / step).map(|i| (i * step).to_string()).collect()
+        }
     }
 }
 
@@ -52,6 +67,8 @@ pub fn score_from_choice(f: ScoreFormat, i: usize) -> f32 {
             if i == 0 { 0.0 } else { (i + 9) as f32 / 10.0 }
         }
         ScoreFormat::NoScore => 0.0,
+        // The stored number is the value itself.
+        ScoreFormat::Step5 | ScoreFormat::Step10 | ScoreFormat::Step20 | ScoreFormat::Step25 => n * step_of(f).unwrap_or(5) as f32,
     }
 }
 
@@ -82,6 +99,7 @@ pub fn score_choice_of(f: ScoreFormat, stored: f32) -> usize {
             if tenths < 10.0 { 0.0 } else { tenths - 9.0 }
         }
         ScoreFormat::NoScore => 0.0,
+        ScoreFormat::Step5 | ScoreFormat::Step10 | ScoreFormat::Step20 | ScoreFormat::Step25 => (stored / step_of(f).unwrap_or(5) as f32).round(),
     };
     (i.max(0.0) as usize).min(max)
 }
@@ -100,6 +118,22 @@ pub fn score_to_100(f: ScoreFormat, stored: f32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn step_scores_keep_the_hundred_scale() {
+        assert_eq!(score_choices(ScoreFormat::Step25), ["0", "25", "50", "75", "100"]);
+        assert_eq!(score_from_choice(ScoreFormat::Step20, 3), 60.0);
+        let five = score_choices(ScoreFormat::Step5);
+        assert_eq!((five.len(), five[1].as_str(), five[20].as_str()), (21, "5", "100"));
+        assert_eq!(score_choices(ScoreFormat::Step10).len(), 11);
+        assert_eq!(score_choices(ScoreFormat::Step20), ["0", "20", "40", "60", "80", "100"]);
+        // The stored number is the value itself, and a value between steps lands on the nearest one.
+        assert_eq!(score_from_choice(ScoreFormat::Step5, 17), 85.0);
+        assert_eq!(score_choice_of(ScoreFormat::Step20, 60.0), 3);
+        assert_eq!(score_choice_of(ScoreFormat::Step25, 55.0), 2);
+        assert_eq!(score_choice_of(ScoreFormat::Step10, 1000.0), 10);
+        assert_eq!(score_to_100(ScoreFormat::Step20, 60.0), 60);
+    }
 
     #[test]
     fn every_score_choice_round_trips() {

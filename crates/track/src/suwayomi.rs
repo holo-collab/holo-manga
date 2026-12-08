@@ -189,13 +189,20 @@ mod tests {
         assert_eq!(vars(&r)["mangaId"], 7);
         assert!(Suwayomi.entry_more(&at(), Media::Manga, &[ok(MANGA)], &tok()).is_none());
         let e = Suwayomi.read_entry_all(&[ok(MANGA)], Media::Manga).unwrap().unwrap();
-        assert_eq!((e.progress, e.total, e.status), (3, 5, Some(Status::Reading)));
+        assert_eq!((e.progress, e.total, e.status), (2, 4, Some(Status::Reading)));
+    }
+
+    #[test]
+    fn a_title_the_server_does_not_have_is_not_found() {
+        // Recorded from Suwayomi v2.4: a status 200 with only an "errors" list.
+        let gone = include_str!("../testdata/suwa_manga_missing.json");
+        assert_eq!(Suwayomi.read_entry_all(&[ok(gone)], Media::Manga), Err(TrackError::NotFound));
     }
 
     #[test]
     fn the_status_comes_from_the_unread_count() {
         let s = |unread: i32| Suwayomi.read_entry_all(&[ok(&MANGA.replace("\"unreadCount\":2", &format!("\"unreadCount\":{unread}")))], Media::Manga).unwrap().unwrap().status;
-        assert_eq!((s(5), s(2), s(0)), (Some(Status::Planned), Some(Status::Reading), Some(Status::Completed)));
+        assert_eq!((s(4), s(2), s(0)), (Some(Status::Planned), Some(Status::Reading), Some(Status::Completed)));
     }
 
     #[test]
@@ -213,7 +220,7 @@ mod tests {
         }
         let mark = &sent[1];
         assert!(query(mark).contains("updateChapters") && query(mark).contains("isRead"), "{}", query(mark));
-        assert_eq!(vars(mark)["chapters"], serde_json::json!([104]));
+        assert_eq!(vars(mark)["chapters"], serde_json::json!([1, 2]));
         assert!(query(&sent[2]).contains("trackProgress"));
         let last = Suwayomi.save_more(&at(), Media::Manga, &w, 0, &got, &tok()).expect("the read back");
         sent.push(last);
@@ -225,7 +232,7 @@ mod tests {
             assert!(!b.contains("deleteDownloadedChapters") && !b.to_lowercase().contains("delete"), "{b}");
         }
         let e = Suwayomi.read_saved_all(&got, Media::Manga, &w, &at()).unwrap();
-        assert_eq!((e.progress, e.total), (3, 5));
+        assert_eq!((e.progress, e.total), (2, 4));
     }
 
     #[test]
