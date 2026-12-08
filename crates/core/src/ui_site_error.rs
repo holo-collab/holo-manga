@@ -1,31 +1,43 @@
-//! A site that fails to load: what went wrong in words, Try again, Open the website, and
-//! the raw error kept behind "Show the technical details".
+//! A site that fails to load: the headline, the reason in one short line, one Try again
+//! button and a three-dots menu (Open in browser, Technical details) that keeps the raw error.
 
 use super::*;
 
-/// A button on the failure page.
+/// A part of the failure page that can be touched: Try again, and the three dots that open
+/// the menu (Open in browser, Technical details).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrButton {
     TryAgain,
-    Website,
-    Details,
+    More,
 }
 
+/// The raw words kept for a first page that came back empty with no error. The details
+/// then say which list asked, in which language and which version, so an empty answer
+/// is never a mystery.
+pub const EMPTY_ANSWER: &str = "Empty list";
+
+/// The widest the Try again button is, in dp; the three dots sit 12 dp to its right.
+const TRY_AGAIN_W_DP: f32 = 180.0;
+const MORE_W_DP: f32 = 44.0;
+
 impl AppState {
-    /// The failure in words: a headline and what to do.
+    /// The failure in a few plain words: a headline and the reason in one short line.
     pub fn browse_error_words(&self) -> Option<(String, String)> {
         let raw = self.browse_error.as_deref()?;
-        let site = self.active_source.as_ref().map_or("The site".to_string(), |s| s.name.clone());
         let e = raw.to_ascii_lowercase();
         let has = |words: &[&str]| words.iter().any(|w| e.contains(w));
-        let (head, tip) = if raw.contains("isn't installed") {
-            (raw.to_string(), "Go to Browse, Extensions, and Install it again.".to_string())
-        } else if raw == "gave no titles" {
-            (format!("{site} gave no titles"), "Its extension may be missing or broken, for example removed outside the app. Try again, or go to Browse, Extensions, Remove it and Install it again.".to_string())
+        // The page's header already names the site, so the headline never does: a long site name
+        // could not fit on one line without being cut.
+        let (head, why) = if raw.contains("isn't installed") {
+            ("Cannot open", "Extension is not installed")
+        } else if raw.starts_with(EMPTY_ANSWER) {
+            ("No titles", "The list is empty")
+        } else if has(&["classnotfound", "noclassdeffound", "nosuchmethod", "nosuchfield", "linkageerror", "incompatibleclasschange", "abstractmethoderror", "could not be loaded", "did not load"]) {
+            ("Extension error", "Extension could not be loaded")
         } else if has(&["rate limit", "too many requests", "http 429"]) {
-            (format!("{site} asked the app to slow down"), "Wait a few seconds, then try again.".to_string())
+            ("Too many requests", "Site asked to slow down")
         } else if has(&["http 403", "http 503", "cloudflare", "captcha", "(403)", "(503)"]) {
-            (format!("{site} is blocking the app right now"), "Open the website once to get past its check, then try again.".to_string())
+            ("Site is blocking the app", "Site refused the request")
         } else if has(&[
             "failed to connect",
             "timeout",
@@ -38,73 +50,81 @@ impl AppState {
             "network is unreachable",
             "dns",
         ]) {
-            (format!("{site} is not answering"), "Check your connection. The site may also be down, or blocked on this network.".to_string())
+            ("Site is not answering", "No connection")
         } else {
-            (format!("{site} didn't load"), "Try again, or open the website to see whether it works there.".to_string())
+            ("Site did not load", "Unexpected answer")
         };
-        Some((head, tip))
+        Some((head.to_string(), why.to_string()))
     }
 
-    /// Modern's failure page, set in the empty page's parts: a tile, the headline, the help
-    /// (all centred), then two grey 44 dp pills. None in Classic, which keeps its wide buttons.
+    /// The failure page in the empty page's parts: a tile, the headline and the reason
+    /// (centred), then the one Try again button. Both looks use it.
     pub fn browse_error_layout(&self) -> Option<EmptyLayout> {
-        if !self.modern() || self.screen != Screen::SourceBrowse {
+        if self.screen != Screen::SourceBrowse {
             return None;
         }
         let d = self.density;
         let (left, width) = self.empty_column();
-        let tip = self.browse_error_words().map_or(String::new(), |(_, t)| t);
-        let lines = empty_text_lines(&tip, width - 4.0 * glass_parts::SIDE_DP * d, d);
-        let has_site = self.active_source.as_ref().is_some_and(|s| !s.base_url.is_empty());
         let top = self.header_bottom() + self.browse_bar_h() + 40.0 * d;
-        let second_h = if has_site { glass_parts::BTN_STAND_DP } else { 0.0 };
-        Some(EmptyLayout::build(left, width, top, d, lines, glass_parts::BTN_STAND_DP, second_h))
+        Some(EmptyLayout::build(left, width, top, d, 1, glass_parts::BTN_STAND_DP, 0.0))
     }
 
-    /// The failure page's buttons (only while the page has nothing else to show).
+    /// The failure page's buttons (only while the page has nothing else to show): Try again
+    /// and, to its right on the same row, the three dots.
     pub fn browse_error_buttons(&self) -> Vec<(Rect, ErrButton)> {
         if self.screen != Screen::SourceBrowse || self.browse_error.is_none() || !self.browse_items.is_empty() || self.browse_loading {
             return Vec::new();
         }
+        let Some(e) = self.browse_error_layout() else { return Vec::new() };
         let d = self.density;
-        if let Some(e) = self.browse_error_layout() {
-            let mut out = vec![(e.open, ErrButton::TryAgain)];
-            let mut bottom = e.open.y + e.open.h;
-            if e.second.h > 0.0 {
-                out.push((e.second, ErrButton::Website));
-                bottom = e.second.y + e.second.h;
+        let gap = 12.0 * d;
+        let more_w = MORE_W_DP * d;
+        let try_w = (TRY_AGAIN_W_DP * d).min(e.open.w - more_w - gap);
+        let x = e.open.x + (e.open.w - (try_w + gap + more_w)) * 0.5;
+        vec![
+            (Rect::new(x, e.open.y, try_w, e.open.h), ErrButton::TryAgain),
+            (Rect::new(x + try_w + gap, e.open.y, more_w, e.open.h), ErrButton::More),
+        ]
+    }
+
+    /// Where the technical details are written: under the buttons, as wide as the page's column.
+    pub fn browse_error_details_rect(&self) -> Option<Rect> {
+        let e = self.browse_error_layout()?;
+        let d = self.density;
+        Some(Rect::new(e.title.x, e.open.y + e.open.h + 20.0 * d, e.title.w, 17.0 * d * 8.0))
+    }
+
+    /// The more button's menu: Open in browser (when the site has an address) and the technical details.
+    pub(crate) fn open_site_error_menu(&mut self, from: Rect) {
+        let has_site = self.active_source.as_ref().is_some_and(|s| !s.base_url.is_empty());
+        let mut menu = CoverMenu { target: MenuFor::SiteError { has_site, details_open: self.browse_error_details_open }, from, categories: false, on_page: true, entries: Vec::new(), layout: CoverMenuLayout::default() };
+        self.fill_menu(&mut menu);
+        self.cover_menu = Some(menu);
+    }
+
+    /// A line of the more button's menu.
+    pub(crate) fn site_error_act(&mut self, act: CoverAct) {
+        match act {
+            CoverAct::OpenBrowser => {
+                if let Some(src) = self.active_source.as_ref() {
+                    self.cmds.push(AppCmd::OpenWebView { url: src.base_url.clone(), title: src.name.clone() });
+                }
             }
-            out.push((Rect::new(e.open.x, bottom + 8.0 * d, e.open.w, 36.0 * d), ErrButton::Details));
-            return out;
+            CoverAct::TechDetails => self.browse_error_details_open = !self.browse_error_details_open,
+            _ => {}
         }
-        // A computer's window is wide: the buttons stay a button's width, not the whole page.
-        let (x, w) = (16.0 * d, (self.width - 32.0 * d).min(if self.desktop { 360.0 * d } else { f32::MAX }));
-        let mut y = self.header_bottom() + self.browse_bar_h() + 128.0 * d;
-        let mut out = vec![(Rect::new(x, y, w, 44.0 * d), ErrButton::TryAgain)];
-        y += 54.0 * d;
-        if self.active_source.as_ref().is_some_and(|s| !s.base_url.is_empty()) {
-            out.push((Rect::new(x, y, w, 44.0 * d), ErrButton::Website));
-            y += 54.0 * d;
-        }
-        out.push((Rect::new(x, y, w, 36.0 * d), ErrButton::Details));
-        out
     }
 
     /// A tap on the failure page; true when it hit one of its buttons.
     pub(crate) fn browse_error_tap(&mut self, x: f32, y: f32) -> bool {
-        let Some((_, b)) = self.browse_error_buttons().into_iter().find(|(r, _)| r.contains(x, y)) else { return false };
+        let Some((r, b)) = self.browse_error_buttons().into_iter().find(|(r, _)| r.contains(x, y)) else { return false };
         match b {
             ErrButton::TryAgain => {
                 self.browse_error_details_open = false;
                 let (feed, query) = (self.browse_feed, self.browse_query.clone());
                 self.set_browse_feed(feed, query);
             }
-            ErrButton::Website => {
-                if let Some(src) = self.active_source.as_ref() {
-                    self.cmds.push(AppCmd::OpenWebView { url: src.base_url.clone(), title: src.name.clone() });
-                }
-            }
-            ErrButton::Details => self.browse_error_details_open = !self.browse_error_details_open,
+            ErrButton::More => self.open_site_error_menu(r),
         }
         true
     }

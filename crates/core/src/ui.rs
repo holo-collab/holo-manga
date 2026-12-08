@@ -4795,6 +4795,19 @@ impl AppState {
         last.y + last.h + self.grid_metrics(comfortable).below + 10.0 * self.density
     }
 
+    /// What the technical details say for a first page that came back empty with no error: which
+    /// site and language asked for which list, so an empty answer is never a mystery.
+    fn empty_answer_note(&self) -> String {
+        let feed = match self.browse_feed {
+            BrowseFeed::Popular => "Popular",
+            BrowseFeed::Latest => "Latest",
+            BrowseFeed::Search => "Search",
+        };
+        let (name, lang, pkg) = self.active_source.as_ref().map_or((String::new(), String::new(), String::new()), |s| (s.name.clone(), s.lang.clone(), s.pkg_name.clone()));
+        let version = self.repo_extensions.iter().find(|e| !pkg.is_empty() && e.pkg == pkg).map_or(String::new(), |e| format!(", extension {}", e.version));
+        format!("{EMPTY_ANSWER}: {name} (language {lang}{version}) answered {feed} page 1 with no titles and no error")
+    }
+
     pub fn on_source_feed_loaded(
         &mut self,
         source_id: i64,
@@ -4818,7 +4831,7 @@ impl AppState {
         // A first page with nothing and no reason is never shown as a blank page: an extension
         // that was removed or can no longer load looks exactly like that.
         let blank = source_id != LOCAL_SOURCE_ID && !is_torrentio_source(source_id) && error.is_none() && page <= 1 && items.is_empty() && self.browse_query.trim().is_empty() && self.browse_feed != BrowseFeed::Search;
-        self.browse_error = if blank { Some("gave no titles".to_string()) } else { error };
+        self.browse_error = if blank { Some(self.empty_answer_note()) } else { error };
         if page <= 1 {
             self.browse_items.clear();
         }
@@ -9815,7 +9828,7 @@ mod ui_choices;
 pub use ui_choices::{Choice, DataRow, CATEGORIES_ADD_WORD};
 #[path = "ui_site_error.rs"]
 mod ui_site_error;
-pub use ui_site_error::ErrButton;
+pub use ui_site_error::{ErrButton, EMPTY_ANSWER};
 /// A computer's Manga | Anime switch, and the gap above it when it has a row of its own.
 pub const DESK_SWITCH_W_DP: f32 = 220.0;
 /// The room the title of a main tab gets before the Manga | Anime switch on a computer: the same
@@ -9964,6 +9977,8 @@ mod other_side_tests;
 #[cfg(test)]
 #[path = "site_error_tests.rs"]
 mod site_error_tests;
+#[path = "site_error_fix_tests.rs"]
+mod site_error_fix_tests;
 
 #[cfg(test)]
 #[path = "ext_tab_tests.rs"]

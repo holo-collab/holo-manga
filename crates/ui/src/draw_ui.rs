@@ -3846,47 +3846,25 @@ fn draw_source_browse(
     let view_h = (st.page_bottom() - grid_top).max(1.0);
 
     if let Some(err) = st.browse_error.clone().filter(|_| st.browse_items.is_empty()) {
-        // What went wrong in words; the raw error only on request.
-        let (head, tip) = st.browse_error_words().unwrap_or_default();
-        let tw = st.width - 32.0 * d;
+        // The headline and the reason in a few words, one Try again and the three dots; the raw
+        // error only when the dots' menu asks for it.
+        let (head, why) = st.browse_error_words().unwrap_or_default();
         if let Some(e) = st.browse_error_layout() {
-            // Modern: the empty page's parts, centred, with two grey pills and a quiet link.
-            crate::library_draw::draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Alert, &head, &tip, [Some(("Try again", ButtonKind::Quiet)), (e.second.h > 0.0).then_some(("Open in browser", ButtonKind::Quiet))]);
-            let details = st.browse_error_buttons().into_iter().find(|(_, k)| *k == ErrButton::Details).map(|(b, _)| b);
-            if let Some(b) = details {
-                let l = if st.browse_error_details_open { "Hide the technical details" } else { "Show the technical details" };
-                let em = pal.px(Role::Meta, d);
-                let lw = r.measure(l, em, b.w, pal.weight(Role::Meta));
-                r.text(gl, batch, l, b.x + (b.w - lw) * 0.5, label_baseline(b.y, b.h, em), em, b.w, Rgba::hex(pal.sub), pal.weight(Role::Meta));
-                if st.browse_error_details_open {
-                    draw_wrapped_text(gl, r, batch, &err, b.x, b.y + b.h + 20.0 * d, pal.px(Role::RowDesc, d), 17.0 * d, b.w, 6, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+            crate::library_draw::draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Alert, &head, &why, [None, None]);
+            for (b, k) in st.browse_error_buttons() {
+                match k {
+                    ErrButton::TryAgain => crate::parts::draw_button(gl, r, batch, pal, d, b, "Try again", ButtonKind::Quiet, false),
+                    ErrButton::More => {
+                        crate::parts::draw_button(gl, r, batch, pal, d, b, "", ButtonKind::Quiet, false);
+                        glass::draw_dots(batch, b.x + b.w * 0.5, b.y + b.h * 0.5, 20.0 * d, Rgba::hex(pal.text));
+                    }
                 }
             }
-        } else {
-        draw_wrapped_text(gl, r, batch, &head, 16.0 * d, grid_top + 44.0 * d, pal.px(Role::Heading, d), 24.0 * d, tw, 2, Rgba::hex(pal.text), pal.weight(Role::Heading));
-        draw_wrapped_text(gl, r, batch, &tip, 16.0 * d, grid_top + 92.0 * d, pal.px(Role::Body, d), 19.0 * d, tw, 2, Rgba::hex(pal.sub), pal.weight(Role::Body));
-        let buttons = st.browse_error_buttons();
-        for (b, kind) in &buttons {
-            let (lbl, fill, fg) = match kind {
-                ErrButton::TryAgain => ("Try again".to_string(), Some(Rgba::hex(pal.main)), Rgba::hex(pal.on_main)),
-                ErrButton::Website => ("Open the website".to_string(), None, Rgba::hex(pal.accent)),
-                ErrButton::Details => {
-                    let l = if st.browse_error_details_open { "Hide the technical details" } else { "Show the technical details" };
-                    (l.to_string(), None, Rgba::hex(pal.sub))
+            if st.browse_error_details_open {
+                if let Some(b) = st.browse_error_details_rect() {
+                    draw_wrapped_text(gl, r, batch, &err, b.x, b.y + 14.0 * d, pal.px(Role::RowDesc, d), 17.0 * d, b.w, 8, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
                 }
-            };
-            match (kind, fill) {
-                (_, Some(f)) => batch.rect(*b, f, 0.0),
-                (ErrButton::Website, None) => batch.outline(*b, Rgba::hex(pal.accent).with_alpha(0.6), 6.0 * d, 1.2 * d),
-                _ => {}
             }
-            let lw = r.measure(&lbl, pal.px(Role::Button, d), b.w, pal.weight(Role::Button));
-            r.text(gl, batch, &lbl, b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, pal.px(Role::Button, d), b.w, fg, pal.weight(Role::Button));
-        }
-        if st.browse_error_details_open {
-            let y = buttons.last().map_or(grid_top + 240.0 * d, |(b, _)| b.y + b.h + 20.0 * d);
-            draw_wrapped_text(gl, r, batch, &err, 16.0 * d, y, pal.px(Role::RowDesc, d), 17.0 * d, tw, 6, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-        }
         }
     }
     if st.browse_loading && st.browse_items.is_empty() {
