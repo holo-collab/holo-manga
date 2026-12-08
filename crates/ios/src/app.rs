@@ -350,6 +350,14 @@ impl App {
                 self.state.handle_back(&self.db);
                 self.dirty = true;
             }
+            Ev::Url(url) => {
+                // A sign-in coming back (taken only while one is going on).
+                if crate::tracking::is_return(&url) {
+                    log::info!("a sign-in return arrived");
+                    self.state.on_tracking_return(url);
+                    self.dirty = true;
+                }
+            }
             Ev::Setting { source, key, value } => self.host.set_source_setting(source, key, value),
             Ev::Wake => {}
         }
@@ -430,6 +438,9 @@ impl App {
         self.state.note_search_ink();
         let cmds = self.state.take_cmds();
         for cmd in cmds {
+            if crate::tracking::handle(&cmd) {
+                continue;
+            }
             let Some(cmd) = self.host.handle(cmd) else { continue };
             match cmd {
                 AppCmd::ShowInlineSearch { show: false, .. } => ui.hide_search(),
@@ -469,6 +480,10 @@ impl App {
 
     /// Answers from the web and the extensions.
     fn deliver(&mut self) {
+        for ev in crate::tracking::reports() {
+            self.state.on_tracking_event(ev, &self.db);
+            self.dirty = true;
+        }
         for m in self.host.poll() {
             match m {
                 Msg::Cover { key, w, h, .. } if key == "probe" => log::info!("COVER PROBE {w}x{h}"),
@@ -768,6 +783,7 @@ pub fn start() {
     }
     state.cmds.clear();
 
+    crate::tracking::init(&paths.data, Arc::new(uikit::wake));
     let app = App {
         state,
         db,

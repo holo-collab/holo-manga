@@ -19,6 +19,7 @@ mod host;
 mod paths;
 mod script;
 mod settings_rows;
+mod tracking;
 mod start;
 
 #[cfg(target_os = "ios")]

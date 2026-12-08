@@ -12,7 +12,7 @@ use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send,
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSSet, NSString, NSTimer, NSValue, ns_string};
 use objc2_quartz_core::{CADisplayLink, CAMetalLayer};
 use objc2_ui_kit::{
-    UIAccessibilityIsReduceMotionEnabled, UIApplication, UIApplicationDelegate, UIColor, UIControlEvents, UIEvent, UIFont, UIKeyboardFrameEndUserInfoKey, UIKeyboardType, UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UIInterfaceOrientationMask, UIKeyboardAppearance, UIKeyboardWillChangeFrameNotification, UIGestureRecognizerState, UIPasteboard, UIPinchGestureRecognizer, UIRectEdge, UIResponder, UIScreenEdgePanGestureRecognizer, UIReturnKeyType, UIScene,
+    UIAccessibilityIsReduceMotionEnabled, UIApplication, UIApplicationDelegate, UIColor, UIControlEvents, UIEvent, UIFont, UIKeyboardFrameEndUserInfoKey, UIKeyboardType, UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UIInterfaceOrientationMask, UIKeyboardAppearance, UIKeyboardWillChangeFrameNotification, UIGestureRecognizerState, UIOpenURLContext, UIPasteboard, UIPinchGestureRecognizer, UIRectEdge, UIResponder, UIScreenEdgePanGestureRecognizer, UIReturnKeyType, UIScene,
     UISceneConnectionOptions, UISceneSession, UIScreen, UIStatusBarStyle, UITextAutocapitalizationType, UITextAutocorrectionType, UITextBorderStyle, UITextField, UITextFieldDelegate, UITextSpellCheckingType, UITouch, UITraitCollection,
     UIUserInterfaceStyle, UIView, UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate, UISceneDelegate, UITextInputTraits, UITraitEnvironment, NSValueUIGeometryExtensions,
 };
@@ -47,6 +47,8 @@ pub enum Ev {
     EdgeBack,
     /// One of an extension's settings was changed in its sheet (the value as JSON).
     Setting { source: i64, key: String, value: String },
+    /// The app was opened with a link (a sign-in coming back).
+    Url(String),
     /// Something that asks for a frame (a look change, an answer from the web).
     Wake,
 }
@@ -278,9 +280,17 @@ define_class!(
 
     unsafe impl UISceneDelegate for SceneDelegate {
         #[unsafe(method(scene:willConnectToSession:options:))]
-        fn will_connect(&self, scene: &UIScene, _session: &UISceneSession, _options: &UISceneConnectionOptions) {
+        fn will_connect(&self, scene: &UIScene, _session: &UISceneSession, options: &UISceneConnectionOptions) {
             let Some(scene) = scene.downcast_ref::<UIWindowScene>() else { return };
             connect(self.mtm(), scene);
+            // Opened by a link (a sign-in coming back while the app was not running).
+            post_urls(&options.URLContexts());
+        }
+
+        /// A link opened the running app.
+        #[unsafe(method(scene:openURLContexts:))]
+        fn open_urls(&self, _scene: &UIScene, contexts: &NSSet<UIOpenURLContext>) {
+            post_urls(contexts);
         }
 
         #[unsafe(method(sceneDidBecomeActive:))]
@@ -312,6 +322,14 @@ define_class!(
 
     unsafe impl UIWindowSceneDelegate for SceneDelegate {}
 );
+
+fn post_urls(contexts: &NSSet<UIOpenURLContext>) {
+    for c in contexts.iter() {
+        if let Some(s) = c.URL().absoluteString() {
+            post(Ev::Url(s.to_string()));
+        }
+    }
+}
 
 // --- the live UIKit objects ---
 

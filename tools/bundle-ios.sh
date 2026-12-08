@@ -9,6 +9,8 @@
 # IOS_FONTS      a folder with Roboto-{Light,Regular,Medium,Bold}.ttf (and any wide-coverage font,
 #                for Japanese) to pack beside the program: an app can't read the system's font files.
 # IOS_BUNDLE_ID  the app's identifier (default dev.holomanga.ios.probe).
+# HOLO_TRACKER_SECRETS  a file of tracker keys, read by the build as for the other platforms (see
+#                crates/track/build.rs); without it the sites that need a key are not offered.
 set -euo pipefail
 kind=${1:-sim}
 features=()
@@ -22,6 +24,7 @@ device) triple=aarch64-apple-ios; platform=iPhoneOS ;;
 *) echo "sim or device" >&2; exit 2 ;;
 esac
 export IPHONEOS_DEPLOYMENT_TARGET=$min
+if [ -n "${HOLO_TRACKER_SECRETS:-}" ] && [ -f "$HOLO_TRACKER_SECRETS" ]; then echo "tracker keys: given"; else echo "tracker keys: none (only the sites that need no key are offered)"; fi
 (cd "$root" && cargo build --release -p holo-ios --target $triple ${features[@]+"${features[@]}"})
 app=$root/target/ios/$kind/HoloManga.app
 rm -rf "$app" && mkdir -p "$app"
@@ -52,6 +55,10 @@ cat > "$app/Info.plist" <<PLIST
 <key>UIApplicationSupportsIndirectInputEvents</key><true/>
 <key>UIFileSharingEnabled</key><true/>
 <key>LSSupportsOpeningDocumentsInPlace</key><true/>
+<key>CFBundleURLTypes</key><array>
+<dict><key>CFBundleURLName</key><string>Tracker sign-in</string><key>CFBundleURLSchemes</key><array><string>holomanga</string></array></dict>
+<dict><key>CFBundleURLName</key><string>Comick sign-in</string><key>CFBundleURLSchemes</key><array><string>dev.mangareader.app</string></array></dict>
+</array>
 <key>UIApplicationSceneManifest</key><dict>
 <key>UIApplicationSupportsMultipleScenes</key><false/>
 <key>UISceneConfigurations</key><dict>
