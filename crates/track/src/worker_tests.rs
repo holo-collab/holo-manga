@@ -676,6 +676,36 @@ fn a_remove_wish_removes_the_entry_even_after_the_link_is_gone() {
     assert_eq!(store::waiting(&h.conn).unwrap(), 0);
 }
 
+const KITSU_HELD: &str = r#"{"data":{"findMangaById":{"id":"1001","chapterCount":120,"myLibraryEntry":{"id":"5001","private":true,"progress":42,"rating":16,"status":"ON_HOLD","startedAt":"2025-03-12T12:00:00Z","finishedAt":null}}}}"#;
+const KITSU_HELD_SAVED: &str = r#"{"data":{"libraryEntry":{"update":{"errors":null,"libraryEntry":{"id":"5001","private":true,"progress":43,"rating":16,"status":"ON_HOLD","startedAt":"2025-03-12T12:00:00Z","finishedAt":null}}}}}"#;
+
+#[test]
+fn a_kitsu_progress_change_keeps_the_lists_status_and_privacy_through_the_worker() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, KITSU_HELD), FakeAnswer::Json(200, KITSU_HELD_SAVED)]);
+    h.account(crate::trackers::KITSU, "tok-k");
+    h.link(1, crate::trackers::KITSU, 120);
+    h.wish(1, crate::trackers::KITSU, Field::Progress, 43.0, T0);
+    h.poke();
+    assert_eq!(h.seen(), vec!["POST /api/graphql", "POST /api/graphql"]);
+    let b = &h.bodies()[1];
+    assert!(b.contains("\"progress\":43") && b.contains("\"status\":\"ON_HOLD\"") && b.contains("\"private\":true") && b.contains("\"id\":\"5001\""), "{b}");
+    let l = store::get_link(&h.conn, 1, crate::trackers::KITSU).unwrap().unwrap();
+    assert_eq!((l.last_chapter_read, l.status, l.library_id, l.private), (43.0, 3, 5001, true));
+    assert_eq!(h.log()[0].result, LogResult::Sent);
+}
+
+#[test]
+fn removing_a_kitsu_entry_that_is_already_gone_is_done() {
+    let gone = include_str!("../testdata/kitsu_remove_gone.json");
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, KITSU_HELD), FakeAnswer::Json(500, gone)]);
+    h.account(crate::trackers::KITSU, "tok-k");
+    h.wish(1, crate::trackers::KITSU, Field::Remove, 1001.0, T0);
+    h.poke();
+    assert!(h.bodies()[1].contains("delete") && h.bodies()[1].contains("5001"), "{}", h.bodies()[1]);
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0, "nothing is left waiting");
+    assert_eq!(h.log()[0].result, LogResult::Sent);
+}
+
 #[test]
 fn a_score_the_site_refuses_does_not_hold_the_progress_back() {
     let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, ENTRY_5), FakeAnswer::Json(400, "{}"), FakeAnswer::Json(400, "{}"), FakeAnswer::Json(200, SAVED)]);

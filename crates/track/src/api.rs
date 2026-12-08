@@ -91,6 +91,7 @@ pub fn api(id: i32) -> Option<&'static dyn Api> {
     match id {
         crate::trackers::ANILIST => Some(&crate::anilist::AniList),
         crate::trackers::MYANIMELIST => Some(&crate::myanimelist::MyAnimeList),
+        crate::trackers::KITSU => Some(&crate::kitsu::Kitsu),
         _ => None,
     }
 }
@@ -122,7 +123,7 @@ mod tests {
     #[test]
     fn both_sites_are_found_and_others_are_not() {
         assert!(api(crate::trackers::ANILIST).is_some() && api(crate::trackers::MYANIMELIST).is_some());
-        assert!(api(3).is_none());
+        assert!(api(99).is_none());
     }
 
     fn tok() -> Token {

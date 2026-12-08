@@ -11,6 +11,7 @@ pub mod error;
 #[cfg(any(test, feature = "fakes"))]
 pub mod fake_site;
 pub mod http;
+pub mod kitsu;
 pub mod lazy;
 pub mod link;
 pub mod loopback;
