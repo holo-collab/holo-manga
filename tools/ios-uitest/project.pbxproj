@@ -1,0 +1,21 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1; classes = {}; objectVersion = 56;
+	objects = {
+		A1 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HoloTouchUITests.swift; sourceTree = "<group>";};
+		A2 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HoloTouchUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR;};
+		A3 = {isa = PBXBuildFile; fileRef = A1;};
+		A4 = {isa = PBXGroup; children = (A1,); path = HoloTouchUITests; sourceTree = "<group>";};
+		A5 = {isa = PBXGroup; children = (A2,); name = Products; sourceTree = "<group>";};
+		A6 = {isa = PBXGroup; children = (A4, A5,); sourceTree = "<group>";};
+		A7 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A3,); runOnlyForDeploymentPostprocessing = 0;};
+		A8 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
+		A9 = {isa = PBXNativeTarget; buildConfigurationList = B1; buildPhases = (A7, A8,); buildRules = (); dependencies = (); name = HoloTouchUITests; productName = HoloTouchUITests; productReference = A2; productType = "com.apple.product-type.bundle.ui-testing";};
+		B0 = {isa = PBXProject; buildConfigurationList = B2; compatibilityVersion = "Xcode 14.0"; mainGroup = A6; productRefGroup = A5; projectDirPath = ""; projectRoot = ""; targets = (A9,);};
+		B1 = {isa = XCConfigurationList; buildConfigurations = (C1,); defaultConfigurationName = Debug;};
+		B2 = {isa = XCConfigurationList; buildConfigurations = (C2,); defaultConfigurationName = Debug;};
+		C1 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {PRODUCT_NAME = HoloTouchUITests; PRODUCT_BUNDLE_IDENTIFIER = dev.holomanga.ios.probe.uitests; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphonesimulator iphoneos"; SWIFT_VERSION = 5.0; IPHONEOS_DEPLOYMENT_TARGET = 17.0; GENERATE_INFOPLIST_FILE = YES; CODE_SIGN_IDENTITY = "-"; CODE_SIGNING_ALLOWED = NO; TARGETED_DEVICE_FAMILY = 1; };};
+		C2 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {};};
+	};
+	rootObject = B0;
+}

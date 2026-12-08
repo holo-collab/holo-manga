@@ -910,3 +910,30 @@ fn a_card_has_one_text_button_and_every_card_the_same_gap_under_its_name() {
         }
     }
 }
+
+// ---- what a platform cannot run ----
+
+#[test]
+fn an_add_on_the_platform_cannot_run_is_not_listed_and_nothing_needing_it_shows() {
+    let (_, mut st) = device(false);
+    assert!(st.addons_listed().contains(&Addon::TranslationPack) && st.addons_listed().contains(&Addon::Torrentio));
+    assert!(st.addon_source_row().is_some());
+    st.addons_unavailable = vec![Addon::TranslationPack, Addon::Torrentio];
+    assert!(st.addons_listed().is_empty(), "no row for either");
+    assert!(st.addon_source_row().is_none(), "no Torrentio source row");
+    assert!(st.addons_empty());
+    assert_eq!(st.addons_summary(), "None");
+    assert_eq!(st.feature_blocked(Feature::Translate), None, "nothing is greyed for want of the pack");
+    // One of them can still be listed alone.
+    st.addons_unavailable = vec![Addon::Torrentio];
+    assert!(st.addons_listed().contains(&Addon::TranslationPack) && !st.addons_listed().contains(&Addon::Torrentio));
+    assert!(!st.addons_empty());
+}
+
+#[test]
+fn about_names_the_drawing_system_the_platform_gives_and_android_keeps_its_own() {
+    let (_, mut st) = device(false);
+    assert_eq!(st.renderer_words(), "OpenGL ES 3.0", "a phone that names nothing draws with OpenGL ES");
+    st.graphics_name = "Metal".into();
+    assert_eq!(st.renderer_words(), "Metal");
+}

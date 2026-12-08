@@ -1179,36 +1179,43 @@ fn a_short_manga_page_opens_the_chapter_tapped() {
     assert_eq!(ch.as_deref(), Some("Ch.2"), "the row drawn first is the one opened");
 }
 
-fn one_history_entry(db: &MangaDb) {
+pub(crate) fn one_history_entry(db: &MangaDb) {
     let m = db.upsert_manga(&MangaItem { source_id: 1, url: "/m".into(), title: "M".into(), in_library: true, ..Default::default() }).unwrap();
     db.sync_chapters(m.id, &[ChapterItem { url: "/c1".into(), name: "Ch 1".into(), chapter_number: 1.0, ..Default::default() }], 1000).unwrap();
     let c = db.list_chapters(m.id).unwrap();
     db.update_chapter_progress(c[0].id, m.id, 3, 10, false, 2000, true).unwrap();
 }
 
-#[test]
-fn clearing_history_asks_first_and_a_second_click_clears() {
-    let db = MangaDb::open_in_memory().unwrap();
-    one_history_entry(&db);
-    let mut st = AppState::new(1.5);
-    st.history = db.list_history(120, 0).unwrap();
-    st.clear_history_asked(&db, false);
-    assert_eq!(db.list_history(10, 0).unwrap().len(), 1, "one click only asks");
-    assert!(st.toast_msg.contains("again"), "{}", st.toast_msg);
-    st.clear_history_asked(&db, false);
-    assert!(db.list_history(10, 0).unwrap().is_empty());
-    assert!(st.history.is_empty());
+/// Answers the shared question that is up: its red button (`yes`) or Cancel. Panics when no
+/// question is up, so a test cannot pass by never asking.
+pub(crate) fn answer_question(st: &mut AppState, db: &MangaDb, yes: bool) {
+    let (_, [cancel, go]) = st.history_dialog_rects().expect("a question is up");
+    let r = if yes { go } else { cancel };
+    st.on_touch(0, r.x + r.w * 0.5, r.y + r.h * 0.5, 9000, db);
+    st.on_touch(2, r.x + r.w * 0.5, r.y + r.h * 0.5, 9040, db);
 }
 
 #[test]
-fn a_click_elsewhere_between_the_two_cancels_the_clear() {
+fn clearing_history_asks_in_the_shared_question_and_only_its_red_button_clears() {
     let db = MangaDb::open_in_memory().unwrap();
     one_history_entry(&db);
     let mut st = AppState::new(1.5);
+    st.width = 540.0;
+    st.height = 1200.0;
+    st.history = db.list_history(120, 0).unwrap();
     st.clear_history_asked(&db, false);
-    st.clear_downloads_asked(&db);
+    assert_eq!(db.list_history(10, 0).unwrap().len(), 1, "asking clears nothing");
+    let d = st.history_dialog.clone().expect("a real question, not a message");
+    assert!(d.title.ends_with('?') && d.title.contains("manga"), "{}", d.title);
+    assert_eq!(d.go, "Clear");
+    answer_question(&mut st, &db, false);
+    assert!(st.history_dialog.is_none());
+    assert_eq!(db.list_history(10, 0).unwrap().len(), 1, "Cancel keeps it");
     st.clear_history_asked(&db, false);
-    assert_eq!(db.list_history(10, 0).unwrap().len(), 1, "the downloads click changed the question; history wasn't asked twice in a row");
+    answer_question(&mut st, &db, true);
+    assert!(db.list_history(10, 0).unwrap().is_empty());
+    assert!(st.history.is_empty());
+    assert!(st.history_dialog.is_none());
 }
 
 #[test]
@@ -1244,13 +1251,24 @@ fn chapter_edges_say_first_and_last_in_plain_words() {
     let mut st = reader_with_pages(&db);
     st.reader.as_mut().unwrap().mode = ReaderMode::Ltr;
     st.reader_switch_chapter(1, 0, &db);
-    assert_eq!(Some(st.toast_msg.as_str()), Some("This is the first chapter"));
+    assert_eq!(Some(st.toast_msg.as_str()), Some("First chapter"));
     st.reader_switch_chapter(-1, 0, &db);
-    assert_eq!(Some(st.toast_msg.as_str()), Some("That was the last chapter: you're all caught up"));
+    assert_eq!(Some(st.toast_msg.as_str()), Some("Last chapter"));
     st.reader.as_mut().unwrap().mode = ReaderMode::Rtl;
     st.reader_switch_chapter(1, 0, &db);
     let t = st.toast_msg.clone();
-    assert!(t.starts_with("This is the first chapter") && t.contains("right to left"), "{t}");
+    assert!(t.starts_with("This is the first chapter") && t.contains("right to left") && t.contains("left side to go forward"), "{t}");
+}
+
+#[test]
+fn a_failed_download_says_where_to_look() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let (mut st, m) = library_and_manga(&db);
+    let ch = db.list_chapters(m.id).unwrap().remove(0);
+    st.open_manga_detail(m, &db);
+    st.downloading_chapters.insert(ch.id, (0, 0));
+    st.on_chapter_download_done(ch.id, String::new(), Some("HTTP 404".into()), &db);
+    assert!(st.toast_msg.starts_with("Download failed: HTTP 404") && st.toast_msg.ends_with("See More > Downloads"), "{}", st.toast_msg);
 }
 
 #[test]
@@ -1329,11 +1347,17 @@ fn the_green_tick_asks_before_deleting_a_download() {
     db.set_chapter_downloaded(ch.id, "/dl/c1").unwrap();
     st.open_manga_detail(m.clone(), &db);
     let ch = st.detail_chapters.iter().find(|c| c.id == ch.id).unwrap().clone();
+    st.width = 540.0;
+    st.height = 1200.0;
     st.cmds.clear();
     st.on_download_button(&ch, &db, 1000);
-    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })), "first tap only asks");
-    assert!(st.toast_msg.contains("again to delete"), "{}", st.toast_msg);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })), "the tick only asks");
+    let d = st.history_dialog.clone().expect("a real question, not a message");
+    assert!(d.title.starts_with("Delete this downloaded") && d.title.ends_with('?'), "{}", d.title);
+    answer_question(&mut st, &db, false);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })), "Cancel keeps the download");
     st.on_download_button(&ch, &db, 2000);
+    answer_question(&mut st, &db, true);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })));
 }
 
@@ -1348,29 +1372,128 @@ fn a_tap_on_another_chapter_does_not_confirm_the_first() {
     st.open_manga_detail(m, &db);
     let (a, b) = (st.detail_chapters[0].clone(), st.detail_chapters[1].clone());
     st.cmds.clear();
+    st.width = 540.0;
+    st.height = 1200.0;
     st.on_download_button(&a, &db, 1000);
     st.on_download_button(&b, &db, 1100);
     assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })));
+    answer_question(&mut st, &db, true);
+    let gone = st.cmds.iter().filter(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })).count();
+    assert_eq!(gone, 1, "the answer is about the chapter asked last, and only it");
+    assert_eq!(db.list_chapters(a.manga_id).unwrap().iter().filter(|c| c.downloaded_path.is_empty()).count(), 1);
 }
 
-#[test]
-fn deleting_a_category_asks_first_and_says_the_titles_stay() {
-    let db = MangaDb::open_in_memory().unwrap();
-    let (mut st, _) = library_and_manga(&db);
-    db.add_category("Reading").unwrap();
+fn tap_at(st: &mut AppState, db: &MangaDb, x: f32, y: f32, t: u64) {
+    st.on_touch(0, x, y, t, db);
+    st.on_touch(2, x, y, t + 40, db);
+}
+
+/// The categories page with "Reading" and "Later", and the titles' first one filed under Reading.
+fn categories_page(db: &MangaDb) -> AppState {
+    let (mut st, m) = library_and_manga(db);
+    let reading = db.add_category("Reading").unwrap();
+    db.add_category("Later").unwrap();
+    db.set_manga_category(m.id, reading).unwrap();
     st.categories = db.list_categories().unwrap();
     st.screen = Screen::Categories;
     st.scroll_y = 0.0;
-    let d = st.density;
-    let y = st.header_bottom() + 20.0 * d;
-    let x = st.width - 20.0 * d;
-    st.on_touch(0, x, y, 1000, &db);
-    st.on_touch(2, x, y, 1040, &db);
-    assert_eq!(db.list_categories().unwrap().len(), 1, "first tap only asks");
-    assert!(st.toast_msg.contains("stay in your library"), "{}", st.toast_msg);
-    st.on_touch(0, x, y, 2000, &db);
-    st.on_touch(2, x, y, 2040, &db);
-    assert!(db.list_categories().unwrap().is_empty());
+    st
+}
+
+fn open_row_menu(st: &mut AppState, db: &MangaDb, row: usize) {
+    let dots = st.category_dots(row);
+    tap_at(st, db, dots.x + dots.w * 0.5, dots.y + dots.h * 0.5, 1000);
+    assert!(matches!(st.cover_menu.as_ref().map(|m| &m.target), Some(MenuFor::Category(_))), "the three dots open the row's menu");
+}
+
+fn menu_line(st: &AppState, act: CoverAct) -> Rect {
+    st.cover_menu_layout().unwrap().items.iter().find(|(_, a)| *a == act).map(|(r, _)| *r).expect("the line")
+}
+
+#[test]
+fn a_categorys_three_dots_offer_rename_and_delete() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = categories_page(&db);
+    open_row_menu(&mut st, &db, 0);
+    let labels: Vec<_> = st.cover_menu_items().iter().map(|e| (e.label.clone(), e.danger)).collect();
+    assert_eq!(labels, vec![("Rename".to_string(), false), ("Delete".to_string(), true)]);
+    // Anywhere else closes it without doing anything.
+    let low = st.height - 5.0;
+    tap_at(&mut st, &db, 5.0, low, 2000);
+    assert!(st.cover_menu.is_none());
+    assert_eq!(db.list_categories().unwrap().len(), 2);
+}
+
+#[test]
+fn renaming_a_category_asks_for_the_new_name_in_the_shared_box_and_keeps_its_titles() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = categories_page(&db);
+    let id = st.categories[0].id;
+    let old = st.categories[0].name.clone();
+    st.cmds.clear();
+    open_row_menu(&mut st, &db, 0);
+    let r = menu_line(&st, CoverAct::RenameCategory);
+    tap_at(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5, 3000);
+    assert!(st.cover_menu.is_none());
+    let asked: Vec<_> = st.cmds.iter().filter_map(|c| if let AppCmd::ShowTextPrompt { kind, title, initial, .. } = c { Some((*kind, title.clone(), initial.clone())) } else { None }).collect();
+    assert_eq!(asked, vec![(PROMPT_RENAME_CATEGORY, "Rename category".to_string(), old.clone())], "the box opens with the current name");
+
+    st.on_prompt_result(PROMPT_RENAME_CATEGORY, "  Currently reading ".into(), &db);
+    let names: Vec<_> = db.list_categories().unwrap().iter().map(|c| c.name.clone()).collect();
+    assert!(names.contains(&"Currently reading".to_string()) && !names.contains(&old), "{names:?}");
+    assert_eq!(st.categories.iter().map(|c| c.name.clone()).collect::<Vec<_>>(), db.list_categories().unwrap().iter().map(|c| c.name.clone()).collect::<Vec<_>>(), "the page shows it");
+    assert_eq!(db.list_categories().unwrap().iter().find(|c| c.id == id).unwrap().name, "Currently reading", "same category, same id");
+    assert_eq!(st.toast_msg, "Renamed to \"Currently reading\"");
+    let kept = db.list_library(None, "", 0).unwrap().iter().filter(|m| m.category_id == id).count();
+    assert_eq!(kept, 1, "its titles stay in it");
+}
+
+#[test]
+fn a_name_another_category_has_is_refused_and_the_same_name_changes_nothing() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = categories_page(&db);
+    let (first, second) = (st.categories[0].clone(), st.categories[1].clone());
+    for who in [&first, &second] {
+        st.renaming_category = Some(who.id);
+        st.on_prompt_result(PROMPT_RENAME_CATEGORY, if who.id == first.id { second.name.clone() } else { second.name.clone() }, &db);
+    }
+    let now = db.list_categories().unwrap();
+    assert_eq!((now[0].name.as_str(), now[1].name.as_str()), (first.name.as_str(), second.name.as_str()), "nothing changed");
+    st.toast_msg.clear();
+    st.renaming_category = Some(first.id);
+    st.on_prompt_result(PROMPT_RENAME_CATEGORY, second.name.clone(), &db);
+    assert_eq!(st.toast_msg, format!("\"{}\" is taken", second.name));
+    // An empty name asks nothing of the library.
+    st.renaming_category = Some(first.id);
+    st.on_prompt_result(PROMPT_RENAME_CATEGORY, "   ".into(), &db);
+    assert_eq!(db.list_categories().unwrap()[0].name, first.name);
+}
+
+#[test]
+fn deleting_a_category_asks_in_the_shared_question_and_the_titles_stay() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = categories_page(&db);
+    let id = st.categories[0].id;
+    let name = st.categories[0].name.clone();
+    let titles = db.list_library(None, "", 0).unwrap().len();
+    open_row_menu(&mut st, &db, 0);
+    let r = menu_line(&st, CoverAct::DeleteCategory);
+    tap_at(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5, 3000);
+    assert_eq!(db.list_categories().unwrap().len(), 2, "the menu line only asks");
+    assert_eq!(st.history_dialog.as_ref().map(|d| (d.title.clone(), d.go.clone())), Some((format!("Delete \"{name}\"?"), "Delete".to_string())));
+    // Cancel keeps it.
+    let (_, [cancel, go]) = st.history_dialog_rects().unwrap();
+    tap_at(&mut st, &db, cancel.x + cancel.w * 0.5, cancel.y + cancel.h * 0.5, 4000);
+    assert!(st.history_dialog.is_none());
+    assert_eq!(db.list_categories().unwrap().len(), 2);
+    // Ask again and go on.
+    open_row_menu(&mut st, &db, 0);
+    let r = menu_line(&st, CoverAct::DeleteCategory);
+    tap_at(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5, 5000);
+    tap_at(&mut st, &db, go.x + go.w * 0.5, go.y + go.h * 0.5, 6000);
+    assert!(db.list_categories().unwrap().iter().all(|c| c.id != id));
+    assert_eq!(db.list_library(None, "", 0).unwrap().len(), titles, "the titles stay in the library");
+    assert!(db.list_library(None, "", 0).unwrap().iter().all(|m| m.category_id != id));
 }
 
 #[test]
@@ -1429,9 +1552,12 @@ fn the_history_tab_clears_only_the_history_it_shows() {
     manga_and_anime_history(&db);
     let mut st = AppState::new(1.5);
     assert_eq!(st.kind(), 0);
+    st.width = 540.0;
+    st.height = 1200.0;
     st.clear_history_asked(&db, false);
-    assert!(st.toast_msg.contains("manga") && st.toast_msg.contains("(1)"), "{}", st.toast_msg);
-    st.clear_history_asked(&db, false);
+    let d = st.history_dialog.clone().expect("asks");
+    assert!(d.title.contains("manga") && d.text.contains('1'), "{d:?}");
+    answer_question(&mut st, &db, true);
     assert!(db.list_history(10, 0).unwrap().is_empty(), "the manga history went");
     assert_eq!(db.list_history(10, 1).unwrap().len(), 1, "the anime history stays");
 }
@@ -1442,8 +1568,28 @@ fn clearing_everything_names_the_real_total() {
     manga_and_anime_history(&db);
     let mut st = AppState::new(1.5);
     st.history = db.list_history(120, 0).unwrap();
+    st.width = 540.0;
+    st.height = 1200.0;
     st.clear_history_asked(&db, true);
-    assert!(st.toast_msg.contains("(2)"), "both manga and anime counted: {}", st.toast_msg);
-    st.clear_history_asked(&db, true);
+    let d = st.history_dialog.clone().expect("asks");
+    assert!(d.text.contains('2'), "both manga and anime counted: {d:?}");
+    answer_question(&mut st, &db, true);
     assert!(db.list_history(10, 0).unwrap().is_empty() && db.list_history(10, 1).unwrap().is_empty());
+}
+
+#[test]
+fn the_bottom_bar_stays_under_the_keyboard_unless_the_platform_says_the_page_shows_through() {
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    st.settings.look = Look::Modern;
+    st.settings.setup_done = true;
+    st.screen = Screen::Main(MainTab::Library);
+    st.keyboard_h = 800.0;
+    assert!(st.phone_layout() && !st.use_nav_rail(), "a phone shape");
+    assert!(!st.bottom_bar_hidden_by_keyboard(), "the default is what every shipped platform did before");
+    st.keyboard_shows_page = true;
+    assert!(st.bottom_bar_hidden_by_keyboard(), "iPhone's keyboard lets the page show through");
+    st.keyboard_h = 0.0;
+    assert!(!st.bottom_bar_hidden_by_keyboard(), "no keyboard, the bar is there");
 }

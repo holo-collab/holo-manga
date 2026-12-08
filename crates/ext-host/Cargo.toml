@@ -14,11 +14,18 @@ ureq = "3"
 wry = { version = "0.58", optional = true }
 tao = { version = "0.38", optional = true }
 http = { version = "1", optional = true }
-rquickjs = "0.15.0"
+# The scripts engine for extensions that are JavaScript. It ships no bindings for iOS.
+rquickjs = { version = "0.15.0", optional = true }
 
 [features]
+default = ["js"]
+js = ["dep:rquickjs"]
 window = ["dep:wry", "dep:tao", "dep:http"]
 
 [[example]]
 name = "try_extensions"
 required-features = ["window"]
+
+[[test]]
+name = "js"
+required-features = ["js"]

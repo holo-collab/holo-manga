@@ -283,8 +283,8 @@ fn a_done_glyph_asks_before_it_deletes() {
     st.detail_chapters = db.list_chapters(st.detail_manga.as_ref().unwrap().id).unwrap();
     let g = st.title_row_parts(1).unwrap();
     tap_rect(&mut st, &db, g.end.unwrap());
-    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })), "the first tap only asks");
-    tap_rect(&mut st, &db, g.end.unwrap());
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })), "the tap only asks");
+    super::fix_tests::answer_question(&mut st, &db, true);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })));
 }
 
@@ -555,20 +555,24 @@ fn delete_download_is_tied_to_the_exact_chapters_it_asked_about() {
     pick(&mut st, "Chapter 10");
     pick(&mut st, "Chapter 9");
     delete(&mut st, &db);
-    assert_eq!(deleted(&st), 0, "the first tap only asks");
-    assert!(st.toast_msg.contains("2 chapters"), "{}", st.toast_msg);
-    // The picked set changes: the question was about two chapters, not three.
+    assert_eq!(deleted(&st), 0, "the tap only asks");
+    let title = st.history_dialog.as_ref().map(|d| d.title.clone()).unwrap_or_default();
+    assert!(title.contains("2 chapters"), "{title}");
+    // Cancel, and the picked set changes: the question is about three chapters, not two.
+    super::fix_tests::answer_question(&mut st, &db, false);
+    assert_eq!(deleted(&st), 0, "Cancel deletes nothing");
     pick(&mut st, "Chapter 8");
     delete(&mut st, &db);
     assert_eq!(deleted(&st), 0, "a different set is asked about again, never deleted on the old answer");
-    assert!(st.toast_msg.contains("3 chapters"), "{}", st.toast_msg);
-    delete(&mut st, &db);
-    assert_eq!(deleted(&st), 3, "the second tap on the same three deletes exactly those");
+    let title = st.history_dialog.as_ref().map(|d| d.title.clone()).unwrap_or_default();
+    assert!(title.contains("3 chapters"), "{title}");
+    super::fix_tests::answer_question(&mut st, &db, true);
+    assert_eq!(deleted(&st), 3, "the red button deletes exactly those three");
     assert!(!st.selecting_chapters());
 }
 
 #[test]
-fn a_waiting_delete_question_is_forgotten_when_the_picking_ends() {
+fn cancelling_the_delete_question_deletes_nothing_and_starting_again_asks_again() {
     let (db, mut st) = phone(Look::Modern);
     show_rows(&mut st);
     db.set_chapter_downloaded(id_of(&st, "Chapter 10"), "/dl/10").unwrap();
@@ -577,10 +581,19 @@ fn a_waiting_delete_question_is_forgotten_when_the_picking_ends() {
     st.select_chapter_at(r.x + 60.0, r.y + 10.0);
     let del = st.selection_bar().into_iter().find(|(_, x)| *x == SelAction::DeleteDownloads).map(|(r, _)| r).unwrap();
     tap_rect(&mut st, &db, del);
+    let (_, [cancel, _]) = st.history_dialog_rects().expect("asked");
+    tap_rect(&mut st, &db, cancel);
+    assert!(st.history_dialog.is_none());
     st.clear_chapter_selection();
+    let r = st.title_row_rect(row_of(&st, "Chapter 10")).unwrap();
     st.select_chapter_at(r.x + 60.0, r.y + 10.0);
-    tap_rect(&mut st, &db, del);
-    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })), "starting again asks again");
+    assert!(st.selection_enabled(SelAction::DeleteDownloads));
+    let del = st.selection_bar().into_iter().find(|(_, x)| *x == SelAction::DeleteDownloads).map(|(r, _)| r).unwrap();
+    let (x, y) = (del.x + del.w * 0.5, del.y + del.h * 0.5);
+    st.on_touch(0, x, y, 5000, &db);
+    st.on_touch(2, x, y, 5030, &db);
+    assert!(st.history_dialog.is_some(), "starting again asks again");
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })));
 }
 
 #[test]

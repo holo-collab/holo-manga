@@ -261,10 +261,13 @@ fn a_person_can_download_a_chapter_from_its_row_and_delete_the_download_again() 
         assert!(!chapter(&w, "Chapter 3").downloaded_path.is_empty(), "{tag}: it is downloaded");
         w.st.detail_chapters = w.db.list_chapters(w.st.detail_manga.as_ref().unwrap().id).unwrap();
         w.st.cmds.clear();
-        // The same button now deletes it: the first tap asks, the second deletes.
+        // The same button now deletes it: the tap asks, the alert's red button deletes.
         w.tap(end(&w), "the row's tick");
-        assert_eq!(w.cmds(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })), 0, "{tag}: the first tap only asks");
-        w.tap(end(&w), "the row's tick, again");
+        assert_eq!(w.cmds(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })), 0, "{tag}: the tap only asks");
+        let dialog = w.st.history_dialog.clone().unwrap_or_else(|| panic!("{tag}: the tick asks nothing"));
+        assert_eq!(dialog.go, "Delete", "{tag}");
+        let (_, [_, go]) = w.st.history_dialog_rects().unwrap();
+        w.tap(go, "Delete in the alert");
         assert_eq!(w.cmds(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })), 1, "{tag}: the second deletes");
         assert!(chapter(&w, "Chapter 3").downloaded_path.is_empty(), "{tag}: no download is left");
     }

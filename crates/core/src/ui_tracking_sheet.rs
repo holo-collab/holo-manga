@@ -923,7 +923,7 @@ impl AppState {
             (PROMPT_TRACK_DATE, Edit::Start(tr) | Edit::Finish(tr)) => {
                 let Some(ms) = holo_track::date::parse_typed(t, self.tz_offset_ms) else {
                     self.tracking.editing = Some(e);
-                    self.toast("Type the date as year-month-day, like 2025-03-12");
+                    self.toast("Date: year-month-day");
                     return;
                 };
                 if let Some((m, l)) = self.tracking_link_of(tr, db) {

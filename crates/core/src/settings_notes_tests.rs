@@ -215,3 +215,167 @@ fn the_wide_page_cards_grow_with_a_two_line_name() {
         assert!(card_h(&st) > before + 5.0, "{look:?}: {before} -> {}", card_h(&st));
     }
 }
+
+// ---- what a platform cannot do is not listed ----
+
+fn names(st: &AppState, sec: SettingsSection) -> Vec<String> {
+    st.settings_rows(sec).into_iter().map(|r| r.0).collect()
+}
+
+fn tap_listed(st: &mut AppState, db: &MangaDb, sec: SettingsSection, i: usize, t: u64) {
+    let r = st.settings_row_rect(sec, i);
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+    st.on_touch(0, x, y, t, db);
+    st.on_touch(2, x, y, t + 40, db);
+}
+
+#[test]
+fn a_platform_with_no_timed_backups_lists_no_backup_timer_rows_and_taps_the_rows_it_lists() {
+    use super::Lacks;
+    for look in [Look::Modern, Look::Classic] {
+        let sec = SettingsSection::DataStorage;
+        let (db, mut st) = phone(look, sec);
+        let full = names(&st, sec);
+        assert!(full.contains(&"Automatic backups".to_string()) && full.contains(&"Backup folder".to_string()) && full.contains(&"Backups to keep".to_string()));
+        st.platform_lacks = vec![Lacks::BackgroundBackup];
+        let now = names(&st, sec);
+        assert_eq!(now.len(), full.len() - 3, "{look:?}");
+        for gone in ["Automatic backups", "Backup folder", "Backups to keep"] {
+            assert!(!now.contains(&gone.to_string()), "{gone}");
+        }
+        // The rows after the gap act as themselves: the row listed as "Local manga folder" asks for the folder.
+        let at = now.iter().position(|n| n == "Local manga folder").unwrap();
+        st.cmds.clear();
+        st.height = 2000.0;
+        tap_listed(&mut st, &db, sec, at, 50_000);
+        assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PickLocalFolder)), "{look:?}");
+        let at = now.iter().position(|n| n == "Restore backup").unwrap();
+        st.cmds.clear();
+        tap_listed(&mut st, &db, sec, at, 51_000);
+        assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PickBackupToRestore { .. })), "{look:?}");
+    }
+}
+
+#[test]
+fn the_local_manga_folder_row_shows_the_label_a_platform_gives_it_else_the_address() {
+    let sec = SettingsSection::DataStorage;
+    let (_db, mut st) = phone(Look::Modern, sec);
+    st.settings.local_dir = "/some/long/address/Local".into();
+    let note = |st: &AppState| st.settings_rows(sec).into_iter().find(|r| r.0 == "Local manga folder").unwrap().1;
+    assert_eq!(note(&st), "/some/long/address/Local");
+    st.local_dir_label = "Files > Holo Manga > Local".into();
+    assert_eq!(note(&st), "Files > Holo Manga > Local");
+}
+
+#[test]
+fn a_platform_that_cannot_sharpen_lists_no_sharpening_rows_and_taps_the_rows_it_lists() {
+    use super::Lacks;
+    let sec = SettingsSection::Reader;
+    let (db, mut st) = phone(Look::Modern, sec);
+    let full = names(&st, sec);
+    st.platform_lacks = vec![Lacks::PageSharpening];
+    let now = names(&st, sec);
+    assert_eq!(now.len(), full.len() - 4);
+    assert!(now.iter().all(|n| !n.contains("Sharpen") && !n.contains("Qualcomm") && !n.contains("sharpened")), "{now:?}");
+    // "Detect webtoons automatically" is a switch: tapping its listed row flips it (it was row 6 of the full page).
+    let at = now.iter().position(|n| n == "Detect webtoons automatically").unwrap();
+    let before = st.settings.auto_webtoon;
+    st.height = 2000.0;
+    tap_listed(&mut st, &db, sec, at, 60_000);
+    assert_ne!(st.settings.auto_webtoon, before);
+}
+
+#[test]
+fn the_guide_has_no_backups_step_where_there_are_no_timed_backups() {
+    use super::Lacks;
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.load_from_db(&db);
+    st.platform_lacks = vec![Lacks::BackgroundBackup];
+    st.show_setup_if_needed();
+    assert_eq!(st.setup_step_label().as_deref(), Some("Step 1 of 4"));
+    st.setup_next(&db);
+    assert_eq!(st.screen, Screen::Setup(SetupPage::Lists), "Welcome goes straight to the lists");
+    assert_eq!(st.setup_step_label().as_deref(), Some("Step 2 of 4"));
+    st.setup_back(&db);
+    assert_eq!(st.screen, Screen::Setup(SetupPage::Welcome));
+    st.setup_next(&db);
+    st.setup_next(&db);
+    st.setup_next(&db);
+    assert_eq!(st.screen, Screen::Setup(SetupPage::Done));
+    assert_eq!(st.setup_step_label().as_deref(), Some("Step 4 of 4"));
+    // Left on the backups page by a guide that had it: it opens on the next page.
+    let mut again = AppState::new(3.0);
+    again.load_from_db(&db);
+    again.screen = Screen::Main(MainTab::Library);
+    again.platform_lacks = vec![Lacks::BackgroundBackup];
+    again.settings.setup_done = false;
+    again.settings.setup_page = 1;
+    again.show_setup_if_needed();
+    assert_eq!(again.screen, Screen::Setup(SetupPage::Lists));
+}
+
+#[test]
+fn a_platform_that_cannot_translate_lists_no_translation_page_or_queue_and_the_rows_it_lists_open_themselves() {
+    use super::Lacks;
+    for look in [Look::Modern, Look::Classic] {
+        let (db, mut st) = phone(look, SettingsSection::Appearance);
+        st.screen = Screen::Settings;
+        assert_eq!(st.hub_sections().len(), 8);
+        let more: Vec<&str> = st.more_infos().iter().map(|i| i.title).collect();
+        assert!(more.contains(&"Translation queue"), "{look:?}");
+        st.platform_lacks = vec![Lacks::Translation];
+        let hub = st.hub_sections();
+        assert_eq!(hub.len(), 7);
+        assert!(!hub.contains(&SettingsSection::Translation) && hub.contains(&SettingsSection::Tracking));
+        let more: Vec<&str> = st.more_infos().iter().map(|i| i.title).collect();
+        assert!(!more.contains(&"Translation queue") && more.contains(&"Add-ons") && more.contains(&"Settings"), "{more:?}");
+        // A tap on the last row opens Tracking.
+        st.height = 2000.0;
+        let hb = st.header_bottom();
+        let y = hb + st.hub_row_top(6) + st.hub_row_h(6) * 0.5;
+        st.on_touch(0, 100.0, y, 70_000, &db);
+        st.on_touch(2, 100.0, y, 70_040, &db);
+        assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Tracking), "{look:?}");
+    }
+}
+
+#[test]
+fn a_platform_that_does_not_unfold_lists_no_two_pages_row() {
+    use super::Lacks;
+    let sec = SettingsSection::Reader;
+    let (db, mut st) = phone(Look::Modern, sec);
+    let full = names(&st, sec);
+    assert!(full.contains(&"Two pages when unfolded".to_string()));
+    st.platform_lacks = vec![Lacks::Unfolding];
+    let now = names(&st, sec);
+    assert_eq!(now.len(), full.len() - 1);
+    assert!(!now.contains(&"Two pages when unfolded".to_string()));
+    let at = now.iter().position(|n| n == "Keep screen on").unwrap();
+    let before = st.settings.keep_screen_on;
+    st.height = 2000.0;
+    tap_listed(&mut st, &db, sec, at, 80_000);
+    assert_ne!(st.settings.keep_screen_on, before);
+}
+
+#[test]
+fn a_row_with_a_list_after_a_left_out_row_opens_that_list_at_its_own_place() {
+    use super::Lacks;
+    let sec = SettingsSection::Reader;
+    let (db, mut st) = phone(Look::Modern, sec);
+    // A computer with the RTX page upscaler has the upscaler's list on row 4 of the full page.
+    st.desktop = true;
+    st.rtx_pages = true;
+    st.platform_lacks = vec![Lacks::Unfolding];
+    st.height = 2000.0;
+    let listed = st.settings_rows(sec).iter().position(|(n, ..)| n == "Page upscaler" || n.starts_with("Upscal")).unwrap_or(3);
+    assert_eq!(st.listed_row_to_real(sec, listed), 4, "the row after the left-out one");
+    // What the page draws for that row: it has a list, and the row beside it does not.
+    assert!(st.listed_choice_at(sec, listed).is_some(), "the drawn row shows its list's arrows");
+    assert!(st.listed_choice_at(sec, listed + 1).is_none(), "the next one does not");
+    // A tap opens the list hanging from the row that was tapped.
+    st.settings_row_tap(sec, listed, &db);
+    let (c, from) = st.choice_menu.expect("the list opened");
+    assert_eq!(c, Choice::PageUpscaler);
+    assert_eq!(from, st.settings_row_rect(sec, listed), "it hangs from its own row, not another one");
+}

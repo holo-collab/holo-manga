@@ -25,12 +25,28 @@ pub(crate) const MINI_ROLE: Role = Role::Chip;
 
 /// The strip a scrolled header washes: from the top of the screen to 30 dp under the controls.
 pub(crate) fn edge_rect(st: &AppState) -> Rect {
-    Rect::new(0.0, 0.0, st.width, manga_draw::glass::FADE_END_DP * st.density)
+    Rect::new(0.0, 0.0, st.width, edge_extent(st).0 * st.density)
+}
+
+/// The fade's height and its solid part in dp, for this phone's status area.
+pub(crate) fn edge_extent(st: &AppState) -> (f32, f32) {
+    manga_draw::glass::fade_extent(status_area(st) / st.density.max(0.01))
+}
+
+/// The status area the header's wash must cover (px): the platform's, or none (the design's numbers).
+pub(crate) fn status_area(st: &AppState) -> f32 {
+    if st.bands_to_screen_edges { st.top_ins } else { 0.0 }
+}
+
+/// Where the fade starts to ease, as a share of `edge_rect`'s height.
+pub(crate) fn edge_solid(st: &AppState) -> f32 {
+    let (h, solid) = edge_extent(st);
+    solid / h
 }
 
 /// The scrolled header's edge over the covers passing under it (the mockup's 118 dp).
 pub(crate) fn draw_edge(batch: &mut Batch, st: &AppState) {
-    glass::draw_header_edge(batch, palette(st), edge_rect(st), st.header_bottom(), glass_on(st), bg(st), st.edge_amount());
+    glass::draw_header_edge(batch, palette(st), edge_rect(st), edge_solid(st), st.header_bottom(), 24.0 * st.density, status_area(st), glass_on(st), bg(st), st.edge_amount());
 }
 
 /// The pinned block: while the page has moved under it, a wash behind the title row, the
@@ -527,7 +543,7 @@ pub(crate) fn menu_icon(act: CoverAct) -> Option<LineIcon> {
         CoverAct::DownloadUnread => LineIcon::Down,
         CoverAct::MoveToCategory => LineIcon::Tag,
         CoverAct::Remove => LineIcon::Trash,
-        CoverAct::Category(_) | CoverAct::OpenBrowser | CoverAct::TechDetails | CoverAct::AddonDo(_) | CoverAct::AddonUseBuiltin => return None,
+        CoverAct::Category(_) | CoverAct::OpenBrowser | CoverAct::TechDetails | CoverAct::AddonDo(_) | CoverAct::AddonUseBuiltin | CoverAct::RenameCategory | CoverAct::DeleteCategory => return None,
     })
 }
 
@@ -596,4 +612,25 @@ pub(crate) fn draw_cover_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
         }
     }
     st.cover_menu = Some(menu);
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+    use manga_core::ui::AppState;
+
+    /// The header's fade must still be at full strength over the whole status area on a phone
+    /// whose status area is taller than the design's, and reach down past the bar's row.
+    #[test]
+    fn the_header_fade_covers_a_tall_status_area_and_the_bar_row() {
+        for (top_dp, d) in [(24.0f32, 3.0f32), (47.0, 3.0), (62.0, 3.0), (62.0, 2.0)] {
+            let mut st = AppState::new(d);
+            st.top_ins = top_dp * d;
+            st.bands_to_screen_edges = true;
+            let e = edge_rect(&st);
+            assert!(e.h >= st.header_bottom(), "{top_dp} dp: the fade ends above the bar row's bottom");
+            let solid_px = edge_solid(&st) * e.h;
+            assert!(solid_px >= st.header_bottom() - 0.5, "{top_dp} dp: the full-strength part ({solid_px}) stops above the bar row's bottom ({})", st.header_bottom());
+        }
+    }
 }

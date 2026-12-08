@@ -419,7 +419,7 @@ pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batc
             if rr.y + rr.h < hb || rr.y > bottom {
                 continue;
             }
-            crate::draw_ui::draw_settings_row(gl, r, batch, st, pal, d, (rr.x - frame_inset, rr.w + 2.0 * frame_inset), rr.y, rr.h, k, title, sub, kind, st.settings_row_blocked(b.sec, k).is_some(), st.setting_choice_at(b.sec, k).is_some());
+            crate::draw_ui::draw_settings_row(gl, r, batch, st, pal, d, (rr.x - frame_inset, rr.w + 2.0 * frame_inset), rr.y, rr.h, k, title, sub, kind, st.listed_row_blocked(b.sec, k).is_some(), st.listed_choice_at(b.sec, k).is_some());
         }
     }
 }
@@ -436,7 +436,7 @@ fn section_line_icon(sec: manga_core::ui::SettingsSection) -> LineIcon {
         S::DataStorage => LineIcon::Data,
         S::Translation | S::AiService => LineIcon::Translate,
         S::Tracking => LineIcon::Retry,
-        S::Torrentio => LineIcon::Player,
+        S::Torrentio | S::Extension => LineIcon::Player,
         S::About => LineIcon::Info,
     }
 }
@@ -464,7 +464,7 @@ pub(crate) fn draw_settings_list(gl: &manga_platform::Gl, r: &mut Renderer, batc
     let strip_w = -x0 + 1.0;
     batch.rect(Rect::new(x0, 0.0, strip_w, st.height), Rgba::hex(under), 0.0);
     let (em, ink) = (pal.px(Role::RowTitle, d), Rgba::hex(pal.text));
-    for (sec, rc) in manga_core::ui::SettingsSection::HUB.iter().zip(rows.iter()) {
+    for (sec, rc) in st.hub_sections().iter().zip(rows.iter()) {
         if rc.y + rc.h < hb || rc.y > bottom {
             continue;
         }

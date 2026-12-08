@@ -246,7 +246,10 @@ impl AppState {
     /// At start-up: a first run opens the guide at the page it was left on.
     pub fn show_setup_if_needed(&mut self) {
         if !self.settings.setup_done && !matches!(self.screen, Screen::Setup(_)) {
-            self.open_setup(SetupPage::from_index(self.settings.setup_page));
+            let page = SetupPage::from_index(self.settings.setup_page);
+            // A page this platform has no steps for (left on it by another platform's guide) opens the next.
+            let page = if page == SetupPage::Storage && !self.setup_steps().contains(&page) { SetupPage::Lists } else { page };
+            self.open_setup(page);
         }
     }
 
@@ -285,8 +288,28 @@ impl AppState {
         }
     }
 
+    /// The steps this platform has: the backups-and-own-files page is left out where there are no
+    /// timed backups to set up.
+    pub fn setup_steps(&self) -> Vec<SetupPage> {
+        let mut v = vec![SetupPage::Welcome];
+        if !self.platform_lacks.contains(&crate::ui::Lacks::BackgroundBackup) {
+            v.push(SetupPage::Storage);
+        }
+        v.extend([SetupPage::Lists, SetupPage::Languages, SetupPage::Done]);
+        v
+    }
+
+    /// "Step N of M" for a page: its place among the steps there are here.
+    pub fn setup_step_of(&self, page: SetupPage) -> Option<(u8, u8)> {
+        let steps = self.setup_steps();
+        page.step()?;
+        let at = steps.iter().position(|p| *p == page)?;
+        Some((at as u8 + 1, steps.len() as u8))
+    }
+
     pub fn setup_next(&mut self, db: &MangaDb) {
         match self.setup_page() {
+            Some(SetupPage::Welcome) if !self.setup_steps().contains(&SetupPage::Storage) => self.setup_go(SetupPage::Lists, db),
             Some(SetupPage::Welcome) => self.setup_go(SetupPage::Storage, db),
             Some(SetupPage::Storage) => self.setup_go(SetupPage::Lists, db),
             Some(SetupPage::Lists) => self.setup_go(SetupPage::Languages, db),
@@ -300,6 +323,7 @@ impl AppState {
     pub fn setup_back(&mut self, db: &MangaDb) {
         match self.setup_page() {
             Some(SetupPage::Storage) => self.setup_go(SetupPage::Welcome, db),
+            Some(SetupPage::Lists) if !self.setup_steps().contains(&SetupPage::Storage) => self.setup_go(SetupPage::Welcome, db),
             Some(SetupPage::Lists) => self.setup_go(SetupPage::Storage, db),
             Some(SetupPage::Languages) => self.setup_go(SetupPage::Lists, db),
             Some(SetupPage::Done) => self.setup_go(SetupPage::Languages, db),
@@ -522,7 +546,7 @@ impl AppState {
     /// "Step 2 of 5" over the dots; none on the restore result.
     pub fn setup_step_label(&self) -> Option<String> {
         let page = self.setup_page()?;
-        page.step().map(|n| format!("Step {n} of {SETUP_STEPS}"))
+        self.setup_step_of(page).map(|(n, of)| format!("Step {n} of {of}"))
     }
 
     /// The words on the main button.

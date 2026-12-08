@@ -689,17 +689,16 @@ fn the_menu_marks_read_downloads_unread_moves_to_a_category_and_removes_with_a_s
     tap_rect(&mut st, &db, rect);
     assert!(st.cover_menu.is_none());
     assert_eq!(db.get_manga_by_id(third.id).unwrap().unwrap().category_id, cat);
-    // Remove: the first tap asks, the second does it.
+    // Remove: the tap asks, the red button does it.
     let victim = st.visible_library()[3].clone();
     let n_before = st.library.len();
     let r = cover(&st, 3);
     hold(&mut st, &db, r);
     let rect = menu_item(&st, CoverAct::Remove);
     tap_rect(&mut st, &db, rect);
-    assert!(st.cover_menu.is_some(), "asked first");
+    assert!(st.history_dialog.is_some(), "asked first");
     assert_eq!(st.library.len(), n_before);
-    let rect = menu_item(&st, CoverAct::Remove);
-    tap_rect(&mut st, &db, rect);
+    answer_question(&mut st, &db, true);
     assert!(st.cover_menu.is_none());
     assert_eq!(st.library.len(), n_before - 1);
     assert!(!db.get_manga_by_id(victim.id).unwrap().unwrap().in_library);
@@ -867,7 +866,7 @@ fn the_tray_replaces_the_tab_bar_with_four_actions_and_taps_land_on_what_is_draw
     tap_rect(&mut st, &db, rects[3]);
     assert_eq!(st.library.len(), n);
     assert!(st.selecting_titles());
-    tap_rect(&mut st, &db, rects[3]);
+    answer_question(&mut st, &db, true);
     assert_eq!(st.library.len(), n - 2);
     assert!(!st.selecting_titles());
 }
@@ -887,53 +886,38 @@ fn download_in_the_tray_asks_for_the_unread_chapters_of_every_picked_title() {
 
 // ---- Remove asks about the exact title ----
 
+use super::fix_tests::answer_question;
+
 #[test]
-fn a_remove_question_for_one_title_never_lets_another_title_go() {
+fn a_remove_question_names_its_title_and_only_that_title_goes() {
     let (db, mut st) = library(Look::Modern, 12);
     st.scroll_y = 0.0;
     let n = st.library.len();
     let (a, b) = (st.visible_library()[2].clone(), st.visible_library()[3].clone());
-    // Hold A, tap Remove (the question), close the menu by tapping away.
+    // Hold A, tap Remove: a real question about A; Cancel keeps everything.
     let r = cover(&st, 2);
     hold(&mut st, &db, r);
     let rect = menu_item(&st, CoverAct::Remove);
     tap_rect(&mut st, &db, rect);
-    assert!(st.cover_menu.is_some());
-    let mid = st.height * 0.5;
-    tap(&mut st, &db, 5.0, mid);
-    assert!(st.cover_menu.is_none());
-    // Hold B within the message's time, tap Remove: it only asks.
+    let d = st.history_dialog.clone().expect("a question, not a message");
+    assert_eq!((d.title.as_str(), d.text.as_str(), d.go.as_str()), ("Remove from library?", a.title.as_str(), "Remove"));
+    assert!(st.cover_menu.is_none(), "the menu gives way to the question");
+    answer_question(&mut st, &db, false);
+    assert_eq!(st.library.len(), n);
+    // Hold B and go on: B goes, A stays.
     let r = cover(&st, 3);
     hold(&mut st, &db, r);
     let rect = menu_item(&st, CoverAct::Remove);
     tap_rect(&mut st, &db, rect);
-    assert!(st.cover_menu.is_some(), "B was only asked about");
+    assert_eq!(st.history_dialog.as_ref().map(|d| d.text.clone()), Some(b.title.clone()));
     assert_eq!(st.library.len(), n);
-    assert!(db.get_manga_by_id(b.id).unwrap().unwrap().in_library);
-    assert!(db.get_manga_by_id(a.id).unwrap().unwrap().in_library);
-    // Its own second tap does remove B.
-    let rect = menu_item(&st, CoverAct::Remove);
-    tap_rect(&mut st, &db, rect);
+    answer_question(&mut st, &db, true);
     assert!(!db.get_manga_by_id(b.id).unwrap().unwrap().in_library);
     assert!(db.get_manga_by_id(a.id).unwrap().unwrap().in_library);
 }
 
 #[test]
-fn closing_the_menu_forgets_a_waiting_remove() {
-    let (db, mut st) = library(Look::Modern, 12);
-    st.scroll_y = 0.0;
-    let r = cover(&st, 1);
-    hold(&mut st, &db, r);
-    let rect = menu_item(&st, CoverAct::Remove);
-    tap_rect(&mut st, &db, rect);
-    assert!(st.clear_armed.is_some() && st.remove_armed.is_some());
-    st.handle_back(&db);
-    assert!(st.cover_menu.is_none());
-    assert!(st.clear_armed.is_none() && st.remove_armed.is_none());
-}
-
-#[test]
-fn a_tray_remove_is_forgotten_when_the_picked_titles_change() {
+fn a_tray_remove_asks_about_the_picked_count_and_cancel_keeps_the_picking() {
     let (db, mut st) = library(Look::Modern, 12);
     start_selecting(&mut st, &db, 0);
     let r1 = cover(&st, 1);
@@ -941,14 +925,19 @@ fn a_tray_remove_is_forgotten_when_the_picked_titles_change() {
     let rects = st.tray_item_rects();
     let n = st.library.len();
     tap_rect(&mut st, &db, rects[3]);
+    let d = st.history_dialog.clone().expect("asks in the shared question");
+    assert!(d.title.contains('2') && d.title.ends_with('?') && d.go == "Remove", "{d:?}");
     assert_eq!(st.library.len(), n, "asked first");
-    // Pick one more title: the question was about two, so the next Remove asks again.
+    answer_question(&mut st, &db, false);
+    assert!(st.selecting_titles(), "Cancel keeps the picking");
+    // Pick one more title: the question is about three now.
     let r2 = cover(&st, 2);
     tap_rect(&mut st, &db, r2);
     tap_rect(&mut st, &db, rects[3]);
-    assert_eq!(st.library.len(), n, "asked again about three");
-    tap_rect(&mut st, &db, rects[3]);
+    assert!(st.history_dialog.as_ref().is_some_and(|d| d.title.contains('3')));
+    answer_question(&mut st, &db, true);
     assert_eq!(st.library.len(), n - 3);
+    assert!(!st.selecting_titles());
 }
 
 // ---- the List display ----

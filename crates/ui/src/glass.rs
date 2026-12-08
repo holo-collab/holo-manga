@@ -1392,13 +1392,40 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
 /// with its own colour (the mockup's fade: full to 40 dp, easing out by 118 dp), so covers go
 /// from sharp to soft to gone without a line. `rect` is the strip from the top of the screen.
 /// Without frosted glass the title row is simply the page colour.
-pub(crate) fn draw_header_edge(batch: &mut Batch, _pal: &Palette, rect: Rect, row_bottom: f32, frosted: bool, page: u32, amount: f32) {
+pub(crate) fn draw_header_edge(batch: &mut Batch, _pal: &Palette, rect: Rect, solid: f32, row_bottom: f32, ease: f32, status: f32, frosted: bool, page: u32, amount: f32) {
     if frosted {
         // The tint's alpha is how much of the fade shows (0..1): it grows in with the scroll.
-        batch.frost_fade(rect, Rgba::hex(page).with_alpha(amount.clamp(0.02, 1.0)), manga_draw::glass::FADE_START_DP / manga_draw::glass::FADE_END_DP);
+        batch.frost_fade(rect, Rgba::hex(page).with_alpha(amount.clamp(0.02, 1.0)), solid);
+        // The status area and the bar's row are the page's own colour (nothing under them can be
+        // read, however it is blurred), easing out to the blurred wash just below the row.
+        if row_bottom > status && status > 0.0 {
+            let a = amount.clamp(0.02, 1.0);
+            batch.rect(Rect::new(rect.x, rect.y, rect.w, row_bottom), Rgba::hex(page).with_alpha(a), 0.0);
+            const STEPS: usize = 8;
+            let h = ease / STEPS as f32;
+            for i in 0..STEPS {
+                let fade = a * (1.0 - (i as f32 + 0.5) / STEPS as f32);
+                batch.rect(Rect::new(rect.x, rect.y + row_bottom + i as f32 * h, rect.w, h + 0.5), Rgba::hex(page).with_alpha(fade), 0.0);
+            }
+        }
     } else {
         batch.rect(Rect::new(rect.x, rect.y, rect.w, row_bottom), Rgba::hex(page), 0.0);
     }
+}
+
+/// The strip under the floating bar, down to the screen's edge (over the home indicator or a
+/// gesture bar): the page colour, no rows showing, easing in over the last `ease` px of the bar.
+pub(crate) fn draw_bottom_strip(batch: &mut Batch, width: f32, bar_bottom: f32, bottom: f32, ease: f32, page: u32) {
+    if bottom <= bar_bottom {
+        return;
+    }
+    const STEPS: usize = 8;
+    let h = ease / STEPS as f32;
+    for i in 0..STEPS {
+        let a = (i as f32 + 0.5) / STEPS as f32;
+        batch.rect(Rect::new(0.0, bar_bottom - ease + i as f32 * h, width, h + 0.5), Rgba::hex(page).with_alpha(a), 0.0);
+    }
+    batch.rect(Rect::new(0.0, bar_bottom, width, bottom - bar_bottom), Rgba::hex(page), 0.0);
 }
 
 /// The wash behind the bar at the bottom of a page: the page colour growing to its strength

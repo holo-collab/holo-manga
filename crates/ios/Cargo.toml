@@ -1,0 +1,46 @@
+[package]
+name = "holo-ios"
+edition.workspace = true
+version.workspace = true
+description = "Holo Manga on iPhone: the desktop drawing engine (wgpu on Metal) in a small iOS window and touch loop"
+
+[[bin]]
+name = "holo-ios"
+path = "src/main.rs"
+
+[features]
+# The Library filled with sample titles (nothing is saved).
+samples = ["manga-core/samples"]
+
+[dependencies]
+manga-core = { path = "../core" }
+manga-draw = { path = "../draw" }
+manga-platform = { path = "../platform", features = ["wgpu"] }
+manga-ui = { path = "../ui", features = ["wgpu"] }
+# Only the repo lists are read here; the JavaScript engine has no iOS build.
+manga-ext-host = { path = "../ext-host", default-features = false }
+# Converted extensions, run inside the app.
+holo-ext-wasm = { path = "../ext-wasm" }
+holo-track = { path = "../track" }
+log = "0.4"
+serde_json = "1"
+# Web requests: rustls with the Mozilla root list built in (ureq's default), no system store.
+ureq = "3"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+wat = "1"
+sha2 = "0.10"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "metal", "wgsl"] }
+pollster = "0.4"
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = "0.3"
+objc2-ui-kit = { version = "0.3", features = ["objc2-uniform-type-identifiers"] }
+objc2-quartz-core = "0.3"
+objc2-uniform-type-identifiers = "0.3"

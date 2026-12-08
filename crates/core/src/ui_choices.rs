@@ -82,6 +82,8 @@ pub enum Choice {
     TrackingScore(i32),
     /// The start (or finish) date on this tracker.
     TrackingDate { tracker: i32, finish: bool },
+    /// A pick list on an extension's settings page: the row's place on it.
+    ExtList(usize),
 }
 
 const QUALITIES: [&str; 5] = ["", "1080p", "720p", "480p", "360p"];
@@ -432,6 +434,7 @@ impl AppState {
                 _ => None,
             },
             SettingsSection::Torrentio => self.torrentio_choice_at(idx),
+            SettingsSection::Extension => self.ext_settings_choice_at(idx),
             _ => None,
         }
     }
@@ -531,6 +534,7 @@ impl AppState {
                 (all.iter().map(|m| name(m).to_string()).collect(), pos(all.iter().position(|m| *m == s.player_smooth_method)))
             }
             Choice::TorrentioStore | Choice::TorrentioUpload => self.torrentio_choice_options(c),
+            Choice::ExtList(row) => self.ext_choice_options(row),
             // Nothing in it is the value now: no tick.
             Choice::TrackingBlock(t) if holo_track::self_hosted(t) => (vec!["Remove".to_string()], usize::MAX),
             Choice::TrackingBlock(_) => (vec!["Open on the site".to_string(), "Remove".to_string()], usize::MAX),
@@ -707,10 +711,16 @@ impl AppState {
         }
     }
 
+    /// The list behind the row LISTED at `idx` (rows the platform leaves out are not counted).
+    pub fn listed_choice_at(&self, sec: SettingsSection, idx: usize) -> Option<Choice> {
+        self.setting_choice_at(sec, self.listed_row_to_real(sec, idx))
+    }
+
     /// A settings row was tapped: open its list if it has one. True when it did.
+    /// `idx` is the row's place in the full page; the row's rect is looked up by where it is listed.
     pub(crate) fn settings_row_choice(&mut self, sec: SettingsSection, idx: usize) -> bool {
         let Some(c) = self.setting_choice_at(sec, idx) else { return false };
-        let row = self.settings_row_rect(sec, idx);
+        let row = self.settings_row_rect(sec, self.real_row_to_listed(sec, idx));
         self.open_choice(c, row);
         true
     }
@@ -808,6 +818,10 @@ impl AppState {
                 self.settings.player_gives_way = if i == 1 { crate::model::GiveWay::SmoothMotion } else { crate::model::GiveWay::Sharpness };
             }
             Choice::TorrentioStore | Choice::TorrentioUpload => {}
+            Choice::ExtList(row) => {
+                self.apply_ext_choice(row, i);
+                return;
+            }
             Choice::TrackingBlock(t) => {
                 self.tracking_block_pick(t, i, db);
                 return;

@@ -206,3 +206,19 @@ fn the_reader_settings_grow_out_of_their_button_and_shrink_back() {
     assert!(st.pop_view().is_none());
 }
 
+
+#[test]
+fn a_platform_that_cannot_sharpen_has_no_sharpen_row_in_the_reading_list() {
+    use super::Lacks;
+    let (db, mut st) = reader(ReaderMode::Rtl);
+    st.platform_lacks = vec![Lacks::PageSharpening];
+    open_sheet(&mut st, &db);
+    let rows: Vec<SheetRow> = st.reader_sheet_rows().into_iter().map(|(_, r)| r).collect();
+    assert!(!rows.contains(&SheetRow::Sharpen) && rows.contains(&SheetRow::KeepAwake), "{rows:?}");
+    // The switches still start after a gap, with Keep the screen on first.
+    assert!(st.reader_sheet_gap_before(SheetRow::KeepAwake) && !st.reader_sheet_gap_before(SheetRow::Mode(ReaderMode::Ltr)));
+    // And the row listed still does what it says.
+    let before = st.settings.keep_screen_on;
+    tap_row(&mut st, &db, SheetRow::KeepAwake, 2000);
+    assert_ne!(st.settings.keep_screen_on, before);
+}

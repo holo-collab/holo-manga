@@ -21,6 +21,15 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
     st.max_scroll = st.addons_max_scroll();
     let (em_t, em_d) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
     let bar_on = if pal.round { pal.main } else { pal.accent };
+    if st.addons_empty() {
+        st.max_scroll = 0.0;
+        let msg = st.addons_empty_words();
+        let (cx, cw) = (st.content_left(), st.content_width());
+        let view_h = (st.height - st.bot_ins - hb).max(1.0);
+        let mw = r.measure(msg, pal.px(Role::Heading, d), cw, pal.weight(Role::Heading));
+        r.text(gl, batch, msg, cx + (cw - mw) * 0.5, hb + view_h * 0.42, pal.px(Role::Heading, d), cw, Rgba::hex(pal.text), pal.weight(Role::Heading));
+        return;
+    }
     measure_statuses(r, st);
     draw_source_row(gl, r, batch, st);
     for row in st.addon_rows() {

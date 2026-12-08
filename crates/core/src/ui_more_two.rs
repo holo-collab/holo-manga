@@ -149,7 +149,6 @@ impl AppState {
         self.close_inline_search();
         self.lib_sheet_open = false;
         self.clear_private_armed = false;
-        self.clear_armed = None;
         self.refresh_secure_screen();
         self.sync_inline_search();
     }

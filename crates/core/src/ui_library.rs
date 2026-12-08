@@ -169,6 +169,10 @@ pub enum CoverAct {
     AddonDo(crate::addons::AddonButton),
     /// The Torrentio source's card: go back to the built-in page.
     AddonUseBuiltin,
+    /// A category's row: ask for a new name.
+    RenameCategory,
+    /// A category's row: ask before deleting it.
+    DeleteCategory,
 }
 
 /// What a chip of the Library's row stands for. `Private` is not a category of the database:
@@ -226,6 +230,8 @@ pub enum MenuFor {
     SiteError { has_site: bool, details_open: bool },
     /// The three dots on an Add-ons card.
     Addon(crate::addons::AddonMenuOwner),
+    /// The three dots on a category's row, by id.
+    Category(i64),
 }
 
 /// Where the menu's parts are: the lifted cover and its name, the menu, and its lines.
@@ -834,7 +840,6 @@ impl AppState {
 
     pub fn clear_title_selection(&mut self) {
         self.lib_selection = None;
-        self.forget_remove_question();
     }
 
     fn toggle_title(&mut self, id: i64) {
@@ -845,14 +850,12 @@ impl AppState {
         if sel.is_empty() {
             self.lib_selection = None;
         }
-        self.forget_remove_question();
     }
 
     pub fn select_all_titles(&mut self) {
         let ids: BTreeSet<i64> = self.visible_library_shared().iter().map(|m| m.id).collect();
         if !ids.is_empty() {
-            self.forget_remove_question();
-            self.lib_selection = Some(ids);
+                self.lib_selection = Some(ids);
         }
     }
 
@@ -912,30 +915,20 @@ impl AppState {
         false
     }
 
-    /// Closes the hold menu. A Remove that was waiting for its second tap is forgotten with it.
+    /// Closes the hold menu.
     pub(crate) fn close_cover_menu(&mut self) {
         self.cover_menu = None;
-        self.forget_remove_question();
     }
 
-    fn forget_remove_question(&mut self) {
-        if self.clear_armed == Some(ClearWhat::RemoveTitles) {
-            self.clear_armed = None;
-        }
-        self.remove_armed = None;
-    }
-
-    /// The second tap of a Remove, for exactly the titles the first tap asked about.
-    fn second_remove_tap(&mut self, ids: Vec<i64>, question: String) -> bool {
-        if self.remove_armed.as_ref() != Some(&ids) {
-            self.forget_remove_question();
-        }
-        if self.second_click(ClearWhat::RemoveTitles, question) {
-            self.remove_armed = None;
-            return true;
-        }
-        self.remove_armed = Some(ids);
-        false
+    /// Asks before these titles leave the library: Cancel and a red Remove. The held cover's
+    /// menu gives way to the question.
+    fn ask_remove_titles(&mut self, titles: &[MangaItem], picked: bool) {
+        let ids: Vec<i64> = titles.iter().map(|m| m.id).collect();
+        let (title, text) = match titles {
+            [one] if !picked => ("Remove from library?".to_string(), one.title.clone()),
+            _ => (format!("Remove {}?", titles_label(titles.len())), String::new()),
+        };
+        self.ask_wipe(title, text, "Remove", ui_history::Confirm::RemoveTitles { ids, picked });
     }
 
     fn picked_titles(&self) -> Vec<MangaItem> {
@@ -956,11 +949,7 @@ impl AppState {
                 self.download_titles_unread(&picked, db);
             }
             TrayAct::Remove => {
-                let q = format!("{} Remove again to take {} out of your library", self.click_word(), titles_label(picked.len()));
-                if self.second_remove_tap(picked.iter().map(|m| m.id).collect(), q) {
-                    self.remove_titles(&picked, db);
-                    self.clear_title_selection();
-                }
+                self.ask_remove_titles(&picked, true);
             }
         }
     }
@@ -1084,7 +1073,7 @@ impl AppState {
         menu.entries = if menu.categories {
             let now = match &menu.target {
                 MenuFor::Title(m) => Some(m.category_id),
-                MenuFor::Picked | MenuFor::Extension(_) | MenuFor::SiteError { .. } | MenuFor::Addon(_) => None,
+                MenuFor::Picked | MenuFor::Extension(_) | MenuFor::SiteError { .. } | MenuFor::Addon(_) | MenuFor::Category(_) => None,
             };
             let mut v = vec![CoverMenuItem { tick: now == Some(0), ..item("Default", CoverAct::Category(0)) }];
             for c in &self.categories {
@@ -1100,6 +1089,8 @@ impl AppState {
             v
         } else if let MenuFor::Addon(owner) = &menu.target {
             self.addon_menu_items(*owner)
+        } else if let MenuFor::Category(_) = &menu.target {
+            vec![item("Rename", CoverAct::RenameCategory), CoverMenuItem { danger: true, rule_before: true, ..item("Delete", CoverAct::DeleteCategory) }]
         } else if let MenuFor::Extension(ext) = &menu.target {
             // Open is the row's own button, except while that button says Update.
             let update = ext.installed_code > 0 && ext.code > ext.installed_code;
@@ -1152,6 +1143,16 @@ impl AppState {
                 let h = gp::menu(0.0, 0.0, w, n, rules, d).h;
                 let x_lo = (self.content_left() + 8.0 * d).max(gp::SIDE_DP * d);
                 let right = self.ext_menu_right(menu.from);
+                layout.menu = self.place_menu(menu.from, right - w, x_lo, w, h);
+                layout.menu = gp::menu(layout.menu.x, layout.menu.y, w, n, rules, d);
+            }
+            MenuFor::Category(_) => {
+                // From a category row's three dots: the list hangs from them, its right edge a
+                // little beyond theirs (the row's inset), below them or above when there is no room.
+                let w = (EXT_MENU_W_DP * d).min(self.width - 48.0 * d);
+                let h = gp::menu(0.0, 0.0, w, n, rules, d).h;
+                let x_lo = (self.content_left() + 8.0 * d).max(gp::SIDE_DP * d);
+                let right = menu.from.x + menu.from.w + 8.0 * d;
                 layout.menu = self.place_menu(menu.from, right - w, x_lo, w, h);
                 layout.menu = gp::menu(layout.menu.x, layout.menu.y, w, n, rules, d);
             }
@@ -1228,7 +1229,7 @@ impl AppState {
                 layout.menu = gp::menu(mx, top + lh + name_gap + name_h + gap, w, n, rules, d);
             }
             MenuFor::Extension(_) | MenuFor::SiteError { .. } => {}
-            MenuFor::Addon(_) => {}
+            MenuFor::Addon(_) | MenuFor::Category(_) => {}
             MenuFor::Picked => {
                 let bar = self.full_bar_rect();
                 layout.menu = gp::menu((self.width - w) * 0.5, (bar.y - 12.0 * d - h).max(top_min), w, n, rules, d);
@@ -1267,7 +1268,7 @@ impl AppState {
         let titles = match &menu.target {
             MenuFor::Title(m) => vec![m.clone()],
             MenuFor::Picked => self.picked_titles(),
-            MenuFor::Extension(_) | MenuFor::SiteError { .. } | MenuFor::Addon(_) => Vec::new(),
+            MenuFor::Extension(_) | MenuFor::SiteError { .. } | MenuFor::Addon(_) | MenuFor::Category(_) => Vec::new(),
         };
         if let MenuFor::SiteError { .. } = &menu.target {
             self.close_cover_menu();
@@ -1277,6 +1278,11 @@ impl AppState {
         if let MenuFor::Addon(owner) = &menu.target {
             self.close_cover_menu();
             self.addon_menu_act(*owner, act, db);
+            return;
+        }
+        if let MenuFor::Category(id) = &menu.target {
+            self.close_cover_menu();
+            self.category_menu_act(*id, act);
             return;
         }
         if let MenuFor::Extension(ext) = &menu.target {
@@ -1318,13 +1324,10 @@ impl AppState {
                 self.close_cover_menu();
                 self.move_titles_to(&titles, id, db);
             }
-            CoverAct::OpenBrowser | CoverAct::TechDetails | CoverAct::AddonDo(_) | CoverAct::AddonUseBuiltin => self.close_cover_menu(),
+            CoverAct::OpenBrowser | CoverAct::TechDetails | CoverAct::AddonDo(_) | CoverAct::AddonUseBuiltin | CoverAct::RenameCategory | CoverAct::DeleteCategory => self.close_cover_menu(),
             CoverAct::Remove => {
-                let q = format!("{} Remove from library again to take {} out", self.click_word(), titles.first().map_or("it".to_string(), |m| format!("\"{}\"", m.title)));
-                if self.second_remove_tap(titles.iter().map(|m| m.id).collect(), q) {
-                    self.close_cover_menu();
-                    self.remove_titles(&titles, db);
-                }
+                self.close_cover_menu();
+                self.ask_remove_titles(&titles, false);
             }
         }
     }

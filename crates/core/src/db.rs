@@ -283,7 +283,8 @@ impl MangaDb {
                description = CASE WHEN excluded.description != '' THEN excluded.description ELSE manga.description END,
                genre = CASE WHEN excluded.genre != '' THEN excluded.genre ELSE manga.genre END,
                status = CASE WHEN excluded.status != 0 THEN excluded.status ELSE manga.status END,
-               thumbnail_url = CASE WHEN excluded.thumbnail_url != '' THEN excluded.thumbnail_url ELSE manga.thumbnail_url END",
+               thumbnail_url = CASE WHEN excluded.thumbnail_url != '' THEN excluded.thumbnail_url ELSE manga.thumbnail_url END,
+               kind = CASE WHEN excluded.kind != 0 THEN excluded.kind ELSE manga.kind END",
             params![
                 m.source_id,
                 m.url,
@@ -578,6 +579,15 @@ impl MangaDb {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    /// Gives a category a new name. False when another category already has it.
+    pub fn rename_category(&self, id: i64, name: &str) -> rusqlite::Result<bool> {
+        match self.conn.execute("UPDATE categories SET name = ?2 WHERE id = ?1", params![id, name.trim()]) {
+            Ok(n) => Ok(n > 0),
+            Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::ConstraintViolation => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     pub fn delete_category(&self, id: i64) -> rusqlite::Result<()> {
@@ -1583,6 +1593,17 @@ mod tests {
         assert_eq!(db.clear_private_library().unwrap(), 1);
         assert_eq!(db.count_private_library(0), 0);
         assert_eq!(db.list_library(None, "", 0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_title_saved_without_its_kind_becomes_an_anime_when_the_source_says_so() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let old = db.upsert_manga(&MangaItem { source_id: 92, url: "/a/1".into(), title: "Test Anime".into(), ..Default::default() }).unwrap();
+        assert_eq!(old.kind, 0);
+        let now = db.upsert_manga(&MangaItem { source_id: 92, url: "/a/1".into(), title: "Test Anime".into(), kind: 1, ..Default::default() }).unwrap();
+        assert_eq!(now.kind, 1, "the source's word on the kind wins over an old row");
+        let again = db.upsert_manga(&MangaItem { source_id: 92, url: "/a/1".into(), title: "Test Anime".into(), ..Default::default() }).unwrap();
+        assert_eq!(again.kind, 1, "an item that does not say keeps what is known");
     }
 
     fn show_with_two_episodes(db: &MangaDb) -> (i64, Vec<ChapterItem>) {

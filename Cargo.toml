@@ -8,6 +8,8 @@ members = [
     "crates/translate",
     "crates/ext-host",
     "crates/desktop",
+    "crates/ios",
+    "crates/ext-wasm",
     "crates/browser",
     "crates/infer",
     "crates/rtx-player",

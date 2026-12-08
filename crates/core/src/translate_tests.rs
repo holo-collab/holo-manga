@@ -149,6 +149,15 @@ fn rows_and_taps_line_up() {
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::DownloadTranslatePack { langs } if langs == "ja,zh")));
 }
 
+/// The pack row with no language ticked says what to do.
+#[test]
+fn the_pack_row_with_no_language_ticked_says_to_tick_one() {
+    let (db, mut st) = state();
+    st.settings.translate_sources = String::new();
+    st.on_translation_row(TR_PACK, &db);
+    assert_eq!(st.toast_msg, "Tick at least one language to read first");
+}
+
 /// Reasoning steps Default, Low, Medium, High and back, and is saved.
 #[test]
 fn reasoning_row_steps_through_the_levels() {
@@ -391,7 +400,7 @@ fn cbz_chapter_has_no_translate() {
     let (db, mut st, mut ch) = detail_state();
     ch.downloaded_path = "/dl/c1.cbz".into();
     st.on_translate_button(&ch, &db, 1_000);
-    assert_eq!(st.active_toast().unwrap(), "Only downloaded folders can be translated");
+    assert_eq!(st.active_toast().unwrap(), "Not downloaded");
     assert!(st.cmds.is_empty());
 }
 

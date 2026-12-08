@@ -78,6 +78,8 @@ pub enum SetRowKind {
     Action(&'static str),
     /// Words only: nothing to tap, so no chevron and no hover.
     Info,
+    /// A heading over the rows that follow (a group's name): no card, no row.
+    Heading,
 }
 
 /// The most grey lines a Settings note may use before it is cut with an ellipsis.
@@ -125,7 +127,7 @@ impl AppState {
             let (end, value_w) = match kind {
                 SetRowKind::Toggle(_) => (gp::RowEnd::Switch, 0.0),
                 SetRowKind::Action(a) if !a.is_empty() => (gp::RowEnd::Button(self.end_est_px(a, 15.0, 84.0) + 32.0 * d), 0.0),
-                SetRowKind::Info => (gp::RowEnd::None, 0.0),
+                SetRowKind::Info | SetRowKind::Heading => (gp::RowEnd::None, 0.0),
                 SetRowKind::Action(_) => (gp::RowEnd::Glyph, 0.0),
                 SetRowKind::Value(v) => (gp::RowEnd::Glyph, self.end_est_px(v, 17.0, 132.0)),
             };
@@ -135,7 +137,7 @@ impl AppState {
         match kind {
             SetRowKind::Action(a) if !a.is_empty() => (fw - self.end_est_px(a, 13.0, 84.0) - 32.0 * d - 18.0 * d - 10.0 * d).max(40.0 * d),
             SetRowKind::Value(v) => (fw - 80.0 * d).min(fw - self.end_est_px(v, 13.0, 132.0) - 44.0 * d).max(40.0 * d),
-            SetRowKind::Info => (fw - 36.0 * d).max(40.0 * d),
+            SetRowKind::Info | SetRowKind::Heading => (fw - 36.0 * d).max(40.0 * d),
             SetRowKind::Toggle(_) => (fw - 90.0 * d).max(40.0 * d),
             _ => (fw - 80.0 * d).max(40.0 * d),
         }
@@ -205,12 +207,30 @@ impl AppState {
         dp * self.density
     }
 
+    /// The room a heading takes over its group: its label and the gap to the card, and above it
+    /// the gap to the group before (none for the first).
+    pub fn settings_heading_h_px(&self, after_rows: bool) -> f32 {
+        let d = self.density;
+        if self.modern() {
+            (if after_rows { gp::LABEL_TOP_DP } else { 0.0 } + gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d
+        } else {
+            (if after_rows { 24.0 } else { 8.0 } + 32.0) * d
+        }
+    }
+
     /// Each row's `(top from the first row's top, height, note lines)`, for rows in the frame
     /// `fx`, `fw` wide. Drawing, taps, hover and the scroll length all read this.
     pub fn settings_row_layout(&self, rows: &[(String, String, SetRowKind)], fx: f32, fw: f32) -> Vec<(f32, f32, usize)> {
         let mut y = 0.0;
         rows.iter()
             .map(|(title, note, kind)| {
+                if *kind == SetRowKind::Heading {
+                    // A heading takes the room of its label (and the gap above it, unless it is first).
+                    let h = self.settings_heading_h_px(y > 0.0);
+                    let out = (y, h, 0);
+                    y += h;
+                    return out;
+                }
                 let lines = self.settings_note_lines(note, self.settings_note_room_px(kind, fx, fw));
                 let name_lines = self.settings_name_lines(title, self.settings_name_room_px(kind, fx, fw));
                 let h = self.settings_row_h2_px(name_lines, lines);
@@ -237,8 +257,10 @@ impl AppState {
     /// True when the row does something when it is tapped: not About's first rows, which only
     /// say what the app is, and not the Qualcomm row where the chip cannot be used.
     pub fn settings_row_acts(&self, sec: SettingsSection, idx: usize) -> bool {
+        let idx = self.listed_row_to_real(sec, idx);
         match sec {
             SettingsSection::About => idx >= 3,
+            SettingsSection::Extension => self.ext_settings_row_acts(idx),
             SettingsSection::Reader if !self.desktop && idx == QUALCOMM_ROW => !self.qualcomm_row().1.is_empty(),
             _ => true,
         }
@@ -257,6 +279,44 @@ impl AppState {
         } else {
             ("Not available on this phone's chip".to_string(), "")
         }
+    }
+
+    /// The rows (by their place in the full page) the platform leaves out: what it cannot do.
+    pub fn hidden_settings_rows(&self, sec: SettingsSection) -> Vec<usize> {
+        use crate::ui::Lacks;
+        match sec {
+            SettingsSection::DataStorage if self.platform_lacks.contains(&Lacks::BackgroundBackup) => {
+                vec![DataRow::AutoBackup.index(), DataRow::BackupFolder.index(), DataRow::BackupKeep.index()]
+            }
+            SettingsSection::Reader => {
+                let mut gone = Vec::new();
+                // The two-pages row (1) is only for a screen that unfolds.
+                if self.platform_lacks.contains(&Lacks::Unfolding) {
+                    gone.push(1);
+                }
+                // Sharpen pages, its model, the chip row and the sharpened downloads.
+                if self.platform_lacks.contains(&Lacks::PageSharpening) {
+                    gone.extend([3, 4, QUALCOMM_ROW, 7]);
+                }
+                gone
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The place in the full page of the row listed at `idx` (the same when nothing is left out).
+    pub fn listed_row_to_real(&self, sec: SettingsSection, idx: usize) -> usize {
+        let hidden = self.hidden_settings_rows(sec);
+        if hidden.is_empty() {
+            return idx;
+        }
+        (0..).filter(|i| !hidden.contains(i)).nth(idx).unwrap_or(usize::MAX)
+    }
+
+    /// Where the row at `real` (its place in the full page) is listed: the row count minus the
+    /// left-out rows before it (the same when nothing is left out).
+    pub fn real_row_to_listed(&self, sec: SettingsSection, real: usize) -> usize {
+        real - self.hidden_settings_rows(sec).iter().filter(|h| **h < real).count()
     }
 
     /// The rows of a settings page, in order: the name, the grey line under it, and the end.
@@ -434,7 +494,7 @@ impl AppState {
                     DataRow::BackupKeep => ("Backups to keep", String::new(), SetRowKind::Value(self.settings.auto_backup_keep.to_string())),
                     DataRow::LocalFolder => (
                         "Local manga folder",
-                        self.settings.local_dir.clone(),
+                        if self.local_dir_label.is_empty() { self.settings.local_dir.clone() } else { self.local_dir_label.clone() },
                         SetRowKind::Action("Choose"),
                     ),
                     DataRow::MoveLibrary => {
@@ -452,6 +512,7 @@ impl AppState {
                 })
                 .collect(),
             SettingsSection::Torrentio => self.torrentio_rows(),
+            SettingsSection::Extension => return self.ext_settings_rows(),
             SettingsSection::Tracking => return self.tracking_rows(),
             SettingsSection::About => vec![
                 ("Holo Manga", "Version 0.6.1".into(), SetRowKind::Action("")),
@@ -462,19 +523,21 @@ impl AppState {
             ],
         };
 
-        rows.into_iter().map(|(t, s, k)| (t.to_string(), s, k)).collect()
+        let hidden = self.hidden_settings_rows(sec);
+        rows.into_iter().enumerate().filter(|(i, _)| !hidden.contains(i)).map(|(_, (t, s, k))| (t.to_string(), s, k)).collect()
     }
 
     /// True when Settings is one page of every section: a computer's window wide enough for the
     /// side panel. (The window under 900 dp keeps the list of sections that open.)
     /// What About says is drawing the page: OpenGL ES on a phone, the computer's own graphics system.
     pub fn renderer_words(&self) -> String {
-        if !self.desktop {
-            "OpenGL ES 3.0".into()
-        } else if self.graphics_name.is_empty() {
-            "Not known".into()
-        } else {
+        // A platform that draws with something else says what (iPhone: Metal); Android's is OpenGL ES.
+        if !self.graphics_name.is_empty() {
             self.graphics_name.clone()
+        } else if !self.desktop {
+            "OpenGL ES 3.0".into()
+        } else {
+            "Not known".into()
         }
     }
 
@@ -501,13 +564,14 @@ impl AppState {
         match sec {
             SettingsSection::Appearance => self.appearance_rows().len(),
             SettingsSection::Library => if self.desktop { 8 } else { 10 },
-            SettingsSection::Reader => 8,
+            SettingsSection::Reader => 8 - self.hidden_settings_rows(sec).len(),
             SettingsSection::Player => 6 + usize::from(self.player_method_row().is_some()) + usize::from(self.player_gives_way_row().is_some()) + usize::from(self.desktop && self.rtx_hdr),
             SettingsSection::Browse => 4,
-            SettingsSection::DataStorage => DataRow::ALL.len(),
+            SettingsSection::DataStorage => DataRow::ALL.len() - self.hidden_settings_rows(sec).len(),
             SettingsSection::Translation => TR_COUNT,
             SettingsSection::AiService => self.ai_service_rows().len(),
             SettingsSection::Torrentio => self.torrentio_rows().len(),
+            SettingsSection::Extension => self.ext_settings_rows().len(),
             SettingsSection::Tracking => self.tracking_rows().len(),
             SettingsSection::About => 5,
         }

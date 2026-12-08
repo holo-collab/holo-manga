@@ -126,6 +126,8 @@ pub enum SettingsSection {
     AiService,
     /// The Torrentio add-on's page; opened from its row on Add-ons, never in `HUB`.
     Torrentio,
+    /// One extension's own settings (named by `ext_settings`); never in `HUB`.
+    Extension,
     About,
 }
 
@@ -133,7 +135,7 @@ impl SettingsSection {
     /// A page that is its own screen on every layout (never a section of the one wide Settings
     /// page): the AI service form, and the Torrentio add-on's page.
     pub fn own_page(self) -> bool {
-        matches!(self, SettingsSection::AiService | SettingsSection::Torrentio)
+        matches!(self, SettingsSection::AiService | SettingsSection::Torrentio | SettingsSection::Extension)
     }
 
     pub const HUB: [SettingsSection; 8] = [
@@ -147,6 +149,12 @@ impl SettingsSection {
         SettingsSection::Tracking,
     ];
 
+    /// The sections of the Settings list for a platform that lacks some things: `HUB` less the
+    /// sections whose whole point it cannot do.
+    pub fn hub_for(lacks: &[Lacks]) -> Vec<SettingsSection> {
+        Self::HUB.iter().copied().filter(|s| !(*s == SettingsSection::Translation && lacks.contains(&Lacks::Translation))).collect()
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             SettingsSection::Appearance => "Appearance",
@@ -159,6 +167,7 @@ impl SettingsSection {
             SettingsSection::Tracking => "Tracking",
             SettingsSection::AiService => "AI service",
             SettingsSection::Torrentio => "Torrentio",
+            SettingsSection::Extension => "Extension settings",
             SettingsSection::About => "About",
         }
     }
@@ -237,20 +246,17 @@ impl CategoryStrip {
     }
 }
 
-/// A wipe that waits for a second click.
+/// A thing a platform cannot do at all, so nothing for it is offered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ClearWhat {
-    History,
-    AllHistory,
-    Downloads,
-    /// One chapter's download, by chapter id.
-    Download(i64),
-    /// A category, by id.
-    Category(i64),
-    /// The downloads of the chapters picked on a title page.
-    SelectedDownloads,
-    /// Titles taken out of the library (a held cover, or the ones picked).
-    RemoveTitles,
+pub enum Lacks {
+    /// Running by itself on a timer (automatic backups to a chosen folder).
+    BackgroundBackup,
+    /// Sharpening pages (and the files and chip that do it).
+    PageSharpening,
+    /// Translating pages (the queue, the Translation settings): needs the translation pack.
+    Translation,
+    /// A screen that unfolds into two pages (the "Two pages when unfolded" row).
+    Unfolding,
 }
 
 #[derive(Clone, Debug)]
@@ -427,6 +433,9 @@ pub enum AppCmd {
     },
     /// Opens an extension's own settings page (quality, language and so on).
     OpenSourceSettings { source_id: i64 },
+    /// Saves one of the extension's settings (the value as JSON); the host then sends the
+    /// screen again with `on_source_settings`. Only where extensions run in the app.
+    SetSourceSetting { source_id: i64, key: String, value_json: String },
     /// Asks an anime extension for an episode's servers and videos.
     FetchVideos { source_id: i64, episode_url: String },
     /// Loads the videos of a server the extension lists lazily.
@@ -669,6 +678,10 @@ pub const PROMPT_TRACK_DATE: i32 = 15;
 pub const PROMPT_TRACK_SEARCH: i32 = 16;
 /// The name-then-password box of a password sign-in (answered by `on_tracker_sign_in_answer`).
 pub const PROMPT_TRACK_SIGN_IN: i32 = 17;
+/// The new name of a category (which one: `renaming_category`).
+pub const PROMPT_RENAME_CATEGORY: i32 = 18;
+/// The value of one of an extension's own text settings (which: `ext_settings.typing`).
+pub const PROMPT_EXT_SETTING: i32 = 19;
 
 /// A list gliding faster than this (dp a second) is only stopped by a tap.
 const STOP_NOT_TAP: f32 = 150.0;
@@ -1251,6 +1264,8 @@ pub struct AppState {
     pub key_buf: String,
     /// The question History's trash asks, while it is up.
     pub history_dialog: Option<ui_history::HistoryDialog>,
+    /// The category whose new name the open question asks for.
+    pub renaming_category: Option<i64>,
     /// The widest the message pill's words and its button's word are, with the key they were
     /// measured for.
     pub message_text: std::cell::Cell<(u64, f32, f32)>,
@@ -1272,8 +1287,6 @@ pub struct AppState {
     pub history_view_builds: u32,
     /// The hold menu (or the category list), while open.
     pub cover_menu: Option<ui_library::CoverMenu>,
-    /// The titles a Remove question was asked about.
-    pub remove_armed: Option<Vec<i64>>,
     /// The widest the pill's words and its button's word are, with the key they were measured for.
     pub pill_text: std::cell::Cell<(u64, f32, f32)>,
     /// The shrunk bar's word, measured, with its key.
@@ -1353,6 +1366,26 @@ pub struct AppState {
     pub npu_installing: bool,
     /// The Add-ons page's state: downloads going, sizes, the delete question.
     pub addons: AddonsState,
+    /// Add-ons this platform can never run (the platform says so at start-up): not listed, and
+    /// nothing that needs them shows.
+    pub addons_unavailable: Vec<crate::addons::Addon>,
+    /// Things this platform cannot do (it says so at start-up): the Settings rows for them are not listed.
+    pub platform_lacks: Vec<Lacks>,
+    /// The open page of an extension's own settings (iPhone, where extensions run in the app).
+    pub ext_settings: Option<ExtSettings>,
+    /// The platform hands each video picture over to draw (as the computer does) instead of
+    /// showing the video behind the app's window (set at start-up).
+    pub video_as_pictures: bool,
+    /// What Data and storage shows for the local manga folder instead of its address, when the
+    /// address means nothing to the person (empty: show the address).
+    pub local_dir_label: String,
+    /// The platform's keyboard lets the page show through it (iPhone's), so the bottom bar and
+    /// the wash behind it are not drawn while it is up. Off: the bar is drawn as always.
+    pub keyboard_shows_page: bool,
+    /// The platform's top edge and bottom edge need the header's wash and the bar's strip drawn all
+    /// the way to the screen's edges (iPhone: a tall status area, the home indicator). Off: the
+    /// design's fixed header fade and no strip under the bar.
+    pub bands_to_screen_edges: bool,
 
     // Scrolling & Touch
     pub scroll_y: f32,
@@ -1415,8 +1448,6 @@ pub struct AppState {
     pub private_master_key: Option<VaultKey>,
     pub pending_private_action: Option<PendingPrivateAction>,
     pub clear_private_armed: bool,
-    /// Which wipe (history or downloads) was clicked once and waits for a second click.
-    pub clear_armed: Option<ClearWhat>,
     /// The player's volume before M muted it.
     pub unmute_volume: f32,
     /// The upscaler and smooth-motion strength before the U and I keys turned them off.
@@ -1460,8 +1491,6 @@ pub struct AppState {
     pub title_menu: Option<TitleMenu>,
     /// The Download sheet's five lines as they were when it opened.
     pub dl_snapshot: Option<std::sync::Arc<Vec<DlChoiceRow>>>,
-    /// The chapters a Delete download question was asked about (see ui_select.rs).
-    pub delete_armed: Option<Vec<i64>>,
     /// The title's rows, built again only when the chapters or the filters change (ui_title.rs).
     pub title_rows_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<TitleRows>)>>,
     pub title_row_builds: std::cell::Cell<usize>,
@@ -1805,6 +1834,7 @@ impl AppState {
             lib_selection: None,
             key_buf: String::new(),
             history_dialog: None,
+            renaming_category: None,
             message_text: Default::default(),
             message_lines: Default::default(),
             updates_checked_ms: 0,
@@ -1815,7 +1845,6 @@ impl AppState {
             history_view_cache: None,
             history_view_builds: 0,
             cover_menu: None,
-            remove_armed: None,
             pill_text: Default::default(),
             mini_text: Default::default(),
             name_lines: HashMap::new(),
@@ -1856,6 +1885,13 @@ impl AppState {
             npu_ready: false,
             npu_installing: false,
             addons: AddonsState::default(),
+            addons_unavailable: Vec::new(),
+            platform_lacks: Vec::new(),
+            ext_settings: None,
+            video_as_pictures: false,
+            local_dir_label: String::new(),
+            keyboard_shows_page: false,
+            bands_to_screen_edges: false,
             scroll_y: 0.0,
             max_scroll: 0.0,
             fling_vel: 0.0,
@@ -1894,7 +1930,6 @@ impl AppState {
             private_master_key: None,
             pending_private_action: None,
             clear_private_armed: false,
-            clear_armed: None,
             unmute_volume: 1.0,
             last_upscaler: String::new(),
             last_smooth: 0,
@@ -1919,7 +1954,6 @@ impl AppState {
             browse_error_details_open: false,
             title_menu: None,
             dl_snapshot: None,
-            delete_armed: None,
             title_rows_cache: Default::default(),
             title_row_builds: Default::default(),
             desc_lines_measured: Default::default(),
@@ -2522,18 +2556,6 @@ impl AppState {
         }
     }
 
-    /// True on the second click in a row on the same wipe; the first only asks.
-    fn second_click(&mut self, what: ClearWhat, question: String) -> bool {
-        // The question's message has to still be up, so an old tap never counts.
-        if self.clear_armed == Some(what) && self.active_toast().is_some() {
-            self.clear_armed = None;
-            return true;
-        }
-        self.clear_armed = Some(what);
-        self.toast(question);
-        false
-    }
-
     pub fn click_word(&self) -> &'static str {
         if self.big_on() {
             "Press A on"
@@ -2574,35 +2596,57 @@ impl AppState {
     }
 
     /// Clear on the History tab (`everything` false) empties the history it shows, manga or
-    /// anime; the one in Data and storage empties all of it. Both say how many first.
+    /// anime; the one in Data and storage empties all of it. Both ask first, in the shared
+    /// question, and say how many.
     pub fn clear_history_asked(&mut self, db: &MangaDb, everything: bool) {
         let kind = self.kind();
         let n = db.count_history((!everything).then_some(kind)).unwrap_or(0);
-        let what = if everything { "all reading and watching history" } else if kind == 1 { "your anime watch history" } else { "your manga reading history" };
         if n == 0 {
-            self.clear_armed = None;
             self.toast(if everything { "History is already empty" } else { "This history is already empty" });
             return;
         }
-        let ask = format!("{} Clear again to delete {what} ({n})", self.click_word());
-        let armed = if everything { ClearWhat::AllHistory } else { ClearWhat::History };
-        if self.second_click(armed, ask) {
-            let _ = if everything { db.clear_history() } else { db.clear_history_of_kind(kind) };
-            self.reload_history(db, kind);
-            self.toast(format!("Deleted {n} history entries"));
-        }
+        let title = if everything { "Clear all history?".to_string() } else if kind == 1 { "Clear anime history?".to_string() } else { "Clear manga history?".to_string() };
+        let text = if n == 1 { "This removes 1 entry.".to_string() } else { format!("This removes {n} entries.") };
+        self.ask_wipe(title, text, "Clear", ui_history::Confirm::ClearHistory { everything });
     }
 
-    pub fn clear_downloads_asked(&mut self, db: &MangaDb) {
-        let ask = format!("{} CLEAR again to delete every downloaded chapter", self.click_word());
-        if self.second_click(ClearWhat::Downloads, ask) {
-            let _ = db.clear_all_downloaded_paths();
-            self.downloaded_manga_ids.clear();
-            for dc in &mut self.detail_chapters {
-                dc.downloaded_path.clear();
+    pub fn clear_downloads_asked(&mut self, _db: &MangaDb) {
+        self.ask_wipe("Delete every download?".into(), String::new(), "Delete", ui_history::Confirm::ClearDownloads);
+    }
+
+    /// The red button of a wipe's question.
+    pub(crate) fn run_confirmed(&mut self, what: ui_history::Confirm, db: &MangaDb) {
+        use ui_history::Confirm;
+        match what {
+            Confirm::ClearHistory { everything } => {
+                let kind = self.kind();
+                let n = db.count_history((!everything).then_some(kind)).unwrap_or(0);
+                let _ = if everything { db.clear_history() } else { db.clear_history_of_kind(kind) };
+                self.reload_history(db, kind);
+                self.toast(format!("Deleted {n} history entries"));
             }
-            self.cmds.push(AppCmd::ClearAllDownloads);
-            self.toast("Downloaded chapters cleared");
+            Confirm::ClearDownloads => {
+                let _ = db.clear_all_downloaded_paths();
+                self.downloaded_manga_ids.clear();
+                for dc in &mut self.detail_chapters {
+                    dc.downloaded_path.clear();
+                }
+                self.cmds.push(AppCmd::ClearAllDownloads);
+                self.toast("Downloaded chapters cleared");
+            }
+            Confirm::DeleteDownload(id) => {
+                if let Some(ch) = self.detail_chapters.iter().find(|c| c.id == id).cloned() {
+                    self.delete_chapter_download(&ch, db);
+                }
+            }
+            Confirm::DeleteSelectedDownloads(ids) => self.delete_selected_downloads(&ids, db),
+            Confirm::RemoveTitles { ids, picked } => {
+                let titles: Vec<MangaItem> = self.library.iter().filter(|m| ids.contains(&m.id)).cloned().collect();
+                self.remove_titles(&titles, db);
+                if picked {
+                    self.clear_title_selection();
+                }
+            }
         }
     }
 
@@ -2612,7 +2656,7 @@ impl AppState {
         self.private_library.clear();
         self.private_count = db.count_private_library(self.kind());
         self.scroll_y = 0.0;
-        self.toast(format!("Removed {} from the private library. Your library isn't touched", titles_label(removed)));
+        self.toast(format!("Removed {} from the private library", titles_label(removed)));
     }
 
     pub fn lock_private_library(&mut self, db: &MangaDb) {
@@ -2920,7 +2964,7 @@ impl AppState {
     pub fn install_all_missing_extensions(&mut self) {
         let missing = self.missing_extensions();
         if missing.is_empty() {
-            self.toast("All library extensions are already installed");
+            self.toast("All installed");
             return;
         }
         let n = missing.len();
@@ -4532,6 +4576,13 @@ impl AppState {
         (self.width - self.nav_rail_width()).max(1.0)
     }
 
+    /// The bottom tab bar (and the wash behind it) is not drawn while the keyboard is up, on a
+    /// platform whose keyboard lets the page show through (iPhone's: it must not show the bar
+    /// through it). Everywhere else the bar is drawn as always.
+    pub fn bottom_bar_hidden_by_keyboard(&self) -> bool {
+        self.keyboard_shows_page && self.keyboard_h > 0.0 && self.phone_layout() && !self.use_nav_rail() && !self.wide_sidebar()
+    }
+
     /// Modern on the phone: the tab bar floats as a rounded pill over the page.
     pub fn floating_bar(&self) -> bool {
         self.modern() && self.bar_tab().is_some() && !self.use_nav_rail()
@@ -4790,7 +4841,6 @@ impl AppState {
         self.close_inline_search();
         self.lib_sheet_open = false;
         self.clear_private_armed = false;
-        self.clear_armed = None;
         if self.screen != next {
             self.back_stack.push((self.screen.clone(), self.scroll_y));
             self.screen = next;
@@ -4834,7 +4884,6 @@ impl AppState {
         self.history_dialog = None;
         self.close_inline_search();
         self.lib_sheet_open = false;
-        self.clear_armed = None;
         // Remember the place in the tab being left (under any inner screen); tapping the
         // tab you're already on goes to its top.
         let leaving = match &self.screen {
@@ -5120,7 +5169,6 @@ impl AppState {
         self.detail_manga = Some(saved);
         self.detail_chapters = chapters;
         self.chapter_selection = None;
-        self.forget_delete_question();
         self.close_title_menu();
         self.detail_desc_expanded = false;
         self.detail_unread_only = false;
@@ -6221,10 +6269,7 @@ impl AppState {
     pub fn on_download_button(&mut self, ch: &ChapterItem, db: &MangaDb, now_ms: u64) {
         if !ch.downloaded_path.is_empty() {
             let unit = if self.detail_unit_plural() == "episodes" { "episode" } else { "chapter" };
-            let q = format!("{} the tick again to delete this downloaded {unit}", self.click_word());
-            if self.second_click(ClearWhat::Download(ch.id), q) {
-                self.delete_chapter_download(ch, db);
-            }
+            self.ask_wipe(format!("Delete this downloaded {unit}?"), ch.name.clone(), "Delete", ui_history::Confirm::DeleteDownload(ch.id));
             return;
         }
         let Some(&(done, total)) = self.downloading_chapters.get(&ch.id) else {
@@ -6323,7 +6368,7 @@ impl AppState {
                 downloaded_path: local_dir,
                 realesrgan: self.settings.npu_model_realesrgan,
             });
-            self.toast("Chapter downloaded. Sharpening its pages...");
+            self.toast("Sharpening pages");
             return;
         }
         self.toast(if anime { "Episode downloaded for offline viewing" } else { "Chapter downloaded for offline reading" });
@@ -6334,7 +6379,7 @@ impl AppState {
         self.sharpening_chapters.remove(&chapter_id);
         match error {
             None => self.toast(format!("Sharpened {pages} pages")),
-            Some(e) => self.toast(format!("Sharpening stopped: {e}. The chapter still reads normally.")),
+            Some(e) => self.toast(format!("Sharpening stopped: {e}")),
         }
         if self.translate_after.contains(&chapter_id) {
             self.start_translate(chapter_id);
@@ -6449,7 +6494,7 @@ impl AppState {
             r.strip_anchor = (r.current_page > 0).then_some(r.current_page);
             let id = r.manga.id;
             let _ = db.set_manga_reader_mode(id, Some(ReaderMode::Webtoon));
-            self.toast("Long-strip pages: switched to webtoon mode");
+            self.toast("Webtoon mode");
         } else if r.page_sizes.len() >= 6 {
             r.auto_webtoon = false;
         }
@@ -6634,14 +6679,13 @@ impl AppState {
             let Some(r) = self.reader.as_mut() else { return };
             let target = r.chapter_idx as isize + delta_idx;
             if target < 0 || target >= r.chapters.len() as isize {
-                let rtl = r.mode.reads_rtl();
-                let side = if self.desktop { "click" } else { "tap" };
                 let msg = if delta_idx < 0 {
-                    "That was the last chapter: you're all caught up".to_string()
-                } else if rtl {
+                    "Last chapter".to_string()
+                } else if r.mode.reads_rtl() {
+                    let side = if self.desktop { "click" } else { "tap" };
                     format!("This is the first chapter. Pages go right to left: {side} the left side to go forward")
                 } else {
-                    "This is the first chapter".to_string()
+                    "First chapter".to_string()
                 };
                 self.toast(msg);
                 return;
@@ -6736,6 +6780,9 @@ impl AppState {
             return;
         }
         if self.choice_menu.take().is_some() {
+            return;
+        }
+        if self.ext_settings_back() {
             return;
         }
         if self.tracking_panel_back(db) {
@@ -8043,7 +8090,9 @@ impl AppState {
                 let rel_y = y - hb + self.scroll_y;
                 if rel_y >= 0.0 {
                     if let Some(idx) = self.hub_row_at(rel_y) {
-                        self.push_screen(Screen::SettingsSub(SettingsSection::HUB[idx]));
+                        if let Some(sec) = self.hub_sections().get(idx).copied() {
+                            self.push_screen(Screen::SettingsSub(sec));
+                        }
                     }
                 }
             }
@@ -8080,21 +8129,12 @@ impl AppState {
                 let rel_y = y - self.subpage_list_top() + self.scroll_y;
                 if rel_y >= 0.0 {
                     let hit = self.deep_hit(x, rel_y, self.categories.len(), row_h);
-                    if let Some(cat) = hit.and_then(|idx| self.categories.get(idx).cloned()) {
-                        // The bin is at the end of the row's own column.
-                        let (fx, fw, _) = self.deep_cell(hit.unwrap_or(0), row_h);
-                        let q = format!(
-                            "{} the bin again to delete \"{}\". Its titles stay in your library",
-                            self.click_word(),
-                            cat.name
-                        );
-                        if x > fx + fw - 56.0 * d && self.second_click(ClearWhat::Category(cat.id), q) {
-                            let _ = db.delete_category(cat.id);
-                            self.categories = db.list_categories().unwrap_or_default();
-                            if self.active_category == Some(cat.id) {
-                                self.active_category = None;
-                            }
-                            self.toast(format!("Deleted category \"{}\"", cat.name));
+                    if let Some((idx, cat)) = hit.and_then(|idx| self.categories.get(idx).cloned().map(|c| (idx, c))) {
+                        // The three dots are at the end of the row's own column.
+                        let (fx, fw, _) = self.deep_cell(idx, row_h);
+                        if x > fx + fw - 56.0 * d {
+                            let dots = self.category_dots(idx);
+                            self.open_category_menu(cat.id, dots);
                         }
                     }
                 }
@@ -8603,6 +8643,8 @@ impl AppState {
     /// A tap on row `idx` of settings page `sec`: opens its list, flips it, or does what it says.
     /// A section's own page and the wide Settings page both come here.
     pub(crate) fn settings_row_tap(&mut self, sec: SettingsSection, idx: usize, db: &MangaDb) {
+    // The rows the platform leaves out shift the rest up: the row tapped is the one that is listed.
+    let idx = self.listed_row_to_real(sec, idx);
     if self.settings_row_choice(sec, idx) {
         return;
     }
@@ -8764,6 +8806,7 @@ impl AppState {
         SettingsSection::Tracking => self.on_tracking_row(idx, db),
         SettingsSection::AiService => self.on_ai_service_row(idx, db),
         SettingsSection::Torrentio => self.on_torrentio_row(idx, db),
+        SettingsSection::Extension => self.on_ext_setting_row(idx),
         SettingsSection::DataStorage => match DataRow::from_index(idx) {
             Some(DataRow::CreateBackup) => self.cmds.push(AppCmd::PickBackupToCreate { is_private: false }),
             Some(DataRow::PrivateBackup) => self.ask_to_create_private_backup(db),
@@ -8902,6 +8945,50 @@ impl AppState {
 
     /// The row's more button asks first: "Remove X?" with Cancel and a red Remove. Nothing is
     /// removed by this call.
+    /// Where the three dots of category row `i` are, on the page as it is scrolled now.
+    pub fn category_dots(&self, i: usize) -> Rect {
+        let d = self.density;
+        let row_h = 58.0 * d;
+        let sh = if self.modern() { ui_parts::OLD_ROW_SHIFT_DP * d } else { 0.0 };
+        let (fx, fw, ry) = self.deep_cell(i, row_h);
+        let y = self.header_bottom() + ry - self.scroll_y;
+        let (cx, cy) = (fx + fw - 28.0 * d - sh, y + row_h * 0.5);
+        Rect::new(cx - 11.0 * d, cy - 11.0 * d, 22.0 * d, 22.0 * d)
+    }
+
+    /// The three dots of a category row: its menu (Rename, Delete).
+    pub fn open_category_menu(&mut self, id: i64, dots: Rect) {
+        let mut menu = CoverMenu { target: MenuFor::Category(id), from: dots, categories: false, on_page: true, entries: Vec::new(), layout: CoverMenuLayout::default() };
+        self.fill_menu(&mut menu);
+        self.cover_menu = Some(menu);
+    }
+
+    /// A line of a category's menu was tapped.
+    pub(crate) fn category_menu_act(&mut self, id: i64, act: CoverAct) {
+        let Some(cat) = self.categories.iter().find(|c| c.id == id).cloned() else { return };
+        match act {
+            CoverAct::RenameCategory => {
+                self.renaming_category = Some(id);
+                self.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_RENAME_CATEGORY, title: "Rename category".into(), hint: "Category name".into(), initial: cat.name });
+            }
+            CoverAct::DeleteCategory => {
+                self.history_dialog = Some(ui_history::HistoryDialog { count: 0, title: format!("Delete \"{}\"?", cat.name), text: String::new(), go: "Delete".into(), ext_pkg: None, library_id: None, category_id: Some(id), confirm: None });
+            }
+            _ => {}
+        }
+    }
+
+    /// The red Delete of that question: the category goes, its titles stay in the library.
+    pub fn delete_category_now(&mut self, id: i64, db: &MangaDb) {
+        let name = self.categories.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_default();
+        let _ = db.delete_category(id);
+        self.categories = db.list_categories().unwrap_or_default();
+        if self.active_category == Some(id) {
+            self.active_category = None;
+        }
+        self.toast(format!("Deleted category \"{name}\""));
+    }
+
     pub fn ask_remove_extension(&mut self, ext: &RepoExtension) {
         self.history_dialog = Some(ui_history::HistoryDialog {
             count: 0,
@@ -8910,6 +8997,8 @@ impl AppState {
             go: "Remove".into(),
             ext_pkg: Some(ext.pkg.clone()),
             library_id: None,
+            category_id: None,
+            confirm: None,
         });
     }
 
@@ -9411,6 +9500,10 @@ impl AppState {
             self.on_addon_source_typed(&text, db);
             return;
         }
+        if kind == PROMPT_EXT_SETTING {
+            self.on_ext_setting_typed(&text);
+            return;
+        }
         if kind == PROMPT_TORRENTIO_LINK {
             // An empty answer is a real one here: it puts Torrentio's own defaults back.
             self.on_torrentio_link(&text, db);
@@ -9437,6 +9530,19 @@ impl AppState {
                 if db.add_category(&trimmed).is_ok() {
                     self.categories = db.list_categories().unwrap_or_default();
                     self.toast(format!("Added category \"{trimmed}\""));
+                }
+            }
+            PROMPT_RENAME_CATEGORY => {
+                let Some(id) = self.renaming_category.take() else { return };
+                if self.categories.iter().any(|c| c.id == id && c.name == trimmed) {
+                    return;
+                }
+                match db.rename_category(id, &trimmed) {
+                    Ok(true) => {
+                        self.categories = db.list_categories().unwrap_or_default();
+                        self.toast(format!("Renamed to \"{trimmed}\""));
+                    }
+                    _ => self.toast(format!("\"{trimmed}\" is taken")),
                 }
             }
             _ => {}
@@ -10120,6 +10226,9 @@ mod ui_tracking_sheet;
 pub use ui_tracking_sheet::{Edit, TrackEnd, TrackingAct, TrackingLayout, TrackingPanel, TrackingRow, TrackingSearch, TrackingSheet};
 #[path = "ui_torrentio.rs"]
 mod ui_torrentio;
+#[path = "ui_ext_settings.rs"]
+mod ui_ext_settings;
+pub use ui_ext_settings::{ExtSettingRow, ExtSettings, parse_ext_rows};
 pub use ui_torrentio::{TORRENTIO_NOTICE_OK, TORRENTIO_NOTICE_TEXT, TORRENTIO_NOTICE_TITLE};
 pub use ui_addons::{AddonRowAt, AddonSourceRowAt, AddonSourceButton, ADDON_ROW_DP, QUALCOMM_DOWNLOAD_BYTES, SOURCE_ROW_DP, SOURCE_TITLE};
 #[cfg(test)]

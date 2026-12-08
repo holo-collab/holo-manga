@@ -95,15 +95,6 @@ impl AppState {
 
     pub fn clear_chapter_selection(&mut self) {
         self.keeping_rows_still(|s| s.chapter_selection = None);
-        self.forget_delete_question();
-    }
-
-    /// A Delete download question that was waiting for its second tap is forgotten.
-    pub(crate) fn forget_delete_question(&mut self) {
-        if self.clear_armed == Some(ClearWhat::SelectedDownloads) {
-            self.clear_armed = None;
-        }
-        self.delete_armed = None;
     }
 
     /// Where chapter row `row` (of the rows shown) sits, in the page's own positions.
@@ -358,6 +349,21 @@ impl AppState {
         if n == 1 { format!("1 {}", plural.trim_end_matches('s')) } else { format!("{n} {plural}") }
     }
 
+    /// The red button of the question about deleting the picked chapters' downloads.
+    pub(crate) fn delete_selected_downloads(&mut self, ids: &[i64], db: &MangaDb) {
+        let done: Vec<ChapterItem> = self.detail_chapters.iter().filter(|c| ids.contains(&c.id) && !c.downloaded_path.is_empty()).cloned().collect();
+        let n = done.len();
+        for c in &done {
+            self.delete_chapter_download(c, db);
+        }
+        self.toast(format!("Deleted {} downloaded", self.units(n)));
+        if let Some(m) = self.detail_manga.as_ref() {
+            self.detail_chapters = db.list_chapters(m.id).unwrap_or_else(|_| self.detail_chapters.clone());
+        }
+        self.reload_library_after_marks(db);
+        self.clear_chapter_selection();
+    }
+
     pub fn run_selection_action(&mut self, action: SelAction, db: &MangaDb) {
         let picked: Vec<ChapterItem> = self.detail_chapters.iter().filter(|c| self.chapter_is_selected(c.id)).cloned().collect();
         if picked.is_empty() || !self.selection_enabled(action) {
@@ -393,22 +399,10 @@ impl AppState {
             }
             SelAction::DeleteDownloads => {
                 let done: Vec<&ChapterItem> = picked.iter().filter(|c| !c.downloaded_path.is_empty()).collect();
-                // The question is about exactly these chapters: a different set asks again.
                 let ids: Vec<i64> = done.iter().map(|c| c.id).collect();
-                if self.delete_armed.as_ref() != Some(&ids) {
-                    self.forget_delete_question();
-                }
-                let q = format!("{} Delete download again to delete {} from this {}", self.click_word(), self.units(done.len()), self.device_word());
-                if !self.second_click(ClearWhat::SelectedDownloads, q) {
-                    self.delete_armed = Some(ids);
-                    return;
-                }
-                self.delete_armed = None;
-                let n = done.len();
-                for c in done {
-                    self.delete_chapter_download(c, db);
-                }
-                self.toast(format!("Deleted {} downloaded", self.units(n)));
+                let title = format!("Delete {} from this {}?", self.units(ids.len()), self.device_word());
+                self.ask_wipe(title, String::new(), "Delete", ui_history::Confirm::DeleteSelectedDownloads(ids));
+                return;
             }
         }
         if let Some(m) = self.detail_manga.as_ref() {

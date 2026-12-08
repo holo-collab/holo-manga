@@ -173,7 +173,7 @@ fn nothing_switches_while_something_modal_owns_the_buttons() {
     st.big.keyboard = None;
     // The shared alert.
     st.ask_remove_from_library();
-    st.history_dialog = Some(HistoryDialog { count: 0, title: "t".into(), text: "x".into(), go: "Remove".into(), ext_pkg: None, library_id: None });
+    st.history_dialog = Some(HistoryDialog { count: 0, title: "t".into(), text: "x".into(), go: "Remove".into(), ext_pkg: None, library_id: None, category_id: None, confirm: None });
     press(&mut st, &db, PadButton::RB);
     press(&mut st, &db, PadButton::LB);
     assert_eq!(st.screen, screen);

@@ -53,6 +53,9 @@ pub struct AddonRowAt {
 impl AppState {
     /// This device can use the add-on at all (a row that it cannot use is never listed).
     pub fn addon_usable(&self, a: Addon) -> bool {
+        if self.addons_unavailable.contains(&a) {
+            return false;
+        }
         match a {
             Addon::NvidiaRtx => self.desktop && (self.rtx_pages || self.rtx_frames),
             Addon::QualcommAi => !self.desktop && self.addons.qualcomm_chip,
@@ -110,7 +113,7 @@ impl AppState {
         let usable = match f {
             Feature::RtxUpscaler | Feature::RtxFrames | Feature::RtxHdr => self.desktop && self.rtx_frames,
             Feature::RtxPages => self.desktop && self.rtx_pages,
-            Feature::Translate => true,
+            Feature::Translate => self.addon_usable(Addon::TranslationPack),
         };
         let a = f.addon();
         (usable && !self.addon_here(a)).then_some(a)
@@ -121,7 +124,13 @@ impl AppState {
         self.feature_blocked(f).map(|a| a.needs_line())
     }
 
-    /// A row of a settings page that is greyed for want of an add-on: the add-on it needs.
+    /// The same for the row LISTED at `idx` (rows the platform leaves out are not counted).
+    pub fn listed_row_blocked(&self, sec: SettingsSection, idx: usize) -> Option<Addon> {
+        self.settings_row_blocked(sec, self.listed_row_to_real(sec, idx))
+    }
+
+    /// A row of a settings page that is greyed for want of an add-on: the add-on it needs. `idx`
+    /// is the row's place in the full page.
     pub fn settings_row_blocked(&self, sec: SettingsSection, idx: usize) -> Option<Addon> {
         match sec {
             SettingsSection::Player if self.desktop && self.rtx_hdr && idx == self.player_hdr_row() && !self.settings.player_rtx_hdr => {
@@ -139,12 +148,24 @@ impl AppState {
     /// The page's second line on More.
     pub fn addons_summary(&self) -> String {
         let listed = self.addons_listed();
+        if listed.is_empty() {
+            return "None".to_string();
+        }
         let going = listed.iter().filter(|a| matches!(self.addon_state(**a), AddonState::Downloading { .. })).count();
         if going > 0 {
             return format!("{going} downloading");
         }
         let ready = listed.iter().filter(|a| matches!(self.addon_state(**a), AddonState::Ready { .. })).count();
         format!("{ready} of {} downloaded", listed.len())
+    }
+
+    /// The page has nothing to list on this platform.
+    pub fn addons_empty(&self) -> bool {
+        self.addons_listed().is_empty() && self.addon_source_row().is_none()
+    }
+
+    pub fn addons_empty_words(&self) -> &'static str {
+        "No add-ons"
     }
 
     pub fn open_addons(&mut self) {
@@ -747,6 +768,9 @@ impl AppState {
 
     /// The row, below the add-ons.
     pub fn addon_source_row(&self) -> Option<AddonSourceRowAt> {
+        if !self.addon_usable(Addon::Torrentio) {
+            return None;
+        }
         let d = self.density;
         let (x, w) = (self.content_left() + ADDON_SIDE_DP * d, (self.content_width() - 2.0 * ADDON_SIDE_DP * d).max(1.0));
         let above: f32 = self.addons_listed().into_iter().map(|a| self.addon_row_shape(a).0 + ADDON_GAP_DP).sum();

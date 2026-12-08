@@ -1,0 +1,45 @@
+//! Holo Manga on iPhone. The screens and the drawing are the desktop app's (`manga-ui` on
+//! `manga-platform`'s wgpu engine, which draws through Metal); this crate is the app's own
+//! UIKit entry (app and scene delegates, a view with a Metal layer, finger events, safe areas,
+//! the keyboard, light/dark), where the app keeps its files, and the web requests.
+//!
+//! Launch arguments (all optional, for testing):
+//! - `--frame-log`: print drawing times every few seconds while the screen moves.
+//! - `--dp-width=360`: lay the page out as if the screen were that many dp wide (an Android-style
+//!   board), by choosing the density instead of using the screen's own scale.
+//! - `--script="wait:2500;drag:0.5,0.8,0.5,0.3,400;tab:2"`: touch events made by the app itself
+//!   and fed through the same function real touches use. Positions are fractions of the screen;
+//!   `tab:N` taps the Nth bottom-bar tab. `END` is printed when it is done.
+//! - `--log-file=PATH`: also append the log to that file, each line with the seconds since start.
+//! - `--samples`: with a build that has the `samples` feature, the Library filled with sample titles.
+
+mod anime;
+mod backups;
+mod bars;
+mod host;
+mod local_files;
+mod paths;
+mod script;
+mod tracking;
+mod start;
+
+#[cfg(target_os = "ios")]
+mod app;
+#[cfg(target_os = "ios")]
+mod picker;
+#[cfg(target_os = "ios")]
+mod sheets;
+#[cfg(target_os = "ios")]
+mod uikit;
+#[cfg(target_os = "ios")]
+mod video;
+
+#[cfg(not(target_os = "ios"))]
+fn main() {
+    eprintln!("holo-ios runs on iOS only (build with --target aarch64-apple-ios-sim or aarch64-apple-ios)");
+}
+
+#[cfg(target_os = "ios")]
+fn main() {
+    uikit::main();
+}

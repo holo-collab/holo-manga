@@ -392,7 +392,7 @@ fn a_finished_download_is_sharpened_when_the_option_is_on() {
     st.on_chapter_download_done(ch.id, "/dl/c1".into(), None, &db);
     assert_eq!(sharpen_cmds(&st), vec![(ch.id, "/dl/c1".to_string(), true)]);
     assert!(st.sharpening_chapters.contains(&ch.id));
-    assert_eq!(st.active_toast(), Some("Chapter downloaded. Sharpening its pages..."));
+    assert_eq!(st.active_toast(), Some("Sharpening pages"));
 }
 
 #[test]
@@ -414,7 +414,7 @@ fn sharpening_reports_when_done_or_failed() {
     assert_eq!(st.active_toast(), Some("Sharpened 22 pages"));
     st.sharpening_chapters.insert(ch.id);
     st.on_chapter_sharpened(ch.id, 3, Some("004.png: the upscaler gave no picture".into()));
-    assert_eq!(st.active_toast(), Some("Sharpening stopped: 004.png: the upscaler gave no picture. The chapter still reads normally."));
+    assert_eq!(st.active_toast(), Some("Sharpening stopped: 004.png: the upscaler gave no picture"));
 }
 
 #[test]

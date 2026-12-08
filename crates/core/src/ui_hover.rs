@@ -680,14 +680,15 @@ impl AppState {
             SettingsSection::Appearance if self.modern() => self.appearance_geom().n_rows,
             SettingsSection::Appearance => self.appearance_rows().len(),
             SettingsSection::Library => if self.desktop { 8 } else { 10 },
-            SettingsSection::Reader => 8,
+            SettingsSection::Reader => 8 - self.hidden_settings_rows(sec).len(),
             SettingsSection::Player => 6 + usize::from(self.desktop && self.rtx_hdr),
             SettingsSection::Browse => 4,
-            SettingsSection::DataStorage => DataRow::ALL.len(),
+            SettingsSection::DataStorage => DataRow::ALL.len() - self.hidden_settings_rows(sec).len(),
             SettingsSection::Translation => self.translation_rows().len(),
             SettingsSection::Tracking => self.tracking_rows().len(),
             SettingsSection::AiService => self.ai_service_rows().len(),
             SettingsSection::Torrentio => self.torrentio_rows().len(),
+            SettingsSection::Extension => self.ext_settings_rows().len(),
             SettingsSection::About => 5,
         }
     }
@@ -1173,7 +1174,7 @@ impl AppState {
     fn settings_hub_spots(&self, out: &mut Vec<HoverSpot>) {
         let hb = self.header_bottom();
         let hub = self.hub_info();
-        for i in 0..SettingsSection::HUB.len() {
+        for i in 0..self.hub_sections().len() {
             let rect = if self.modern() {
                 let r = self.hub_card_rect(i);
                 Rect::new(r.x, hb - self.scroll_y + r.y, r.w, r.h)

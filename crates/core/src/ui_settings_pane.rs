@@ -23,6 +23,11 @@ impl AppState {
         SettingsSection::HUB.contains(&sec)
     }
 
+    /// The sections of the Settings list on this platform.
+    pub fn hub_sections(&self) -> Vec<SettingsSection> {
+        SettingsSection::hub_for(&self.platform_lacks)
+    }
+
     /// The room beside the rail is wide enough for two panes: measured on the window, not on
     /// the page (which the list narrows).
     pub fn pane_room_ok(&self) -> bool {
@@ -75,7 +80,7 @@ impl AppState {
     }
 
     fn list_content_h(&self) -> f32 {
-        let n = SettingsSection::HUB.len() as f32;
+        let n = self.hub_sections().len() as f32;
         (n * SETTINGS_LIST_ROW_DP + (n - 1.0) * LIST_GAP_DP + gp::PAGE_TOP_DP + 16.0) * self.density
     }
 
@@ -88,7 +93,7 @@ impl AppState {
         let x = -SETTINGS_PANE_W_DP * d + LIST_LEFT_DP * d;
         let w = (SETTINGS_PANE_W_DP - LIST_LEFT_DP - LIST_RIGHT_DP) * d;
         let top = self.list_top() - self.settings_list_scroll;
-        (0..SettingsSection::HUB.len()).map(|i| Rect::new(x, top + i as f32 * (SETTINGS_LIST_ROW_DP + LIST_GAP_DP) * d, w, SETTINGS_LIST_ROW_DP * d)).collect()
+        (0..self.hub_sections().len()).map(|i| Rect::new(x, top + i as f32 * (SETTINGS_LIST_ROW_DP + LIST_GAP_DP) * d, w, SETTINGS_LIST_ROW_DP * d)).collect()
     }
 
     /// How far the list can be scrolled (0 when all of it fits).
@@ -118,7 +123,7 @@ impl AppState {
             return false;
         }
         let Some(i) = self.settings_list_rows().iter().position(|r| r.contains(x, y)) else { return true };
-        let sec = SettingsSection::HUB[i];
+        let sec = self.hub_sections()[i];
         if self.screen != Screen::SettingsSub(sec) {
             self.screen = Screen::SettingsSub(sec);
             self.settings_pane = sec;

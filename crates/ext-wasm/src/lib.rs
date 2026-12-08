@@ -1,0 +1,19 @@
+//! Mihon extensions converted ahead of time to WebAssembly, run inside the app by the wasm3
+//! interpreter (no executable memory is made, no separate process is started). Used where the
+//! Java helper or Android cannot run: the iPhone app. Its tests run on any system.
+//!
+//! - `vm`: the interpreter and the module's imports.
+//! - `net`: the module's web requests, sent with the app's web code.
+//! - `instance`: one module running on its own thread, one command at a time.
+//! - `index`: the list format extensions are installed from.
+//! - `store`: installed modules on disk.
+//! - `engine`: all of it together, as the app uses it.
+
+pub mod engine;
+pub mod index;
+pub mod instance;
+pub mod net;
+pub mod store;
+#[doc(hidden)]
+pub mod testing;
+pub mod vm;
