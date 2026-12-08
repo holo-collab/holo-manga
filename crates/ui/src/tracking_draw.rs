@@ -6,11 +6,11 @@
 
 use crate::draw_ui::{bg, control_glass};
 use crate::glass::{self, Fill};
-use crate::list_part::{draw_list, ListLine, ListSpec};
+use crate::list_part::{draw_list, ListEnd, ListLine, ListSpec};
 use crate::palette::palette;
 use manga_core::ui::glass_parts as gp;
 use manga_core::ui::ui_parts::ButtonKind;
-use manga_core::ui::AppState;
+use manga_core::ui::{AppState, TrackEnd};
 use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};
 use manga_platform::render::Renderer;
@@ -20,7 +20,7 @@ pub(crate) fn draw_tracking_panel(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let pal = palette(st);
     let d = st.density;
     glass::draw_scrim(batch, pal, Rect::new(0.0, 0.0, st.width, st.height));
-    let hung = l.bar.is_none();
+    let hung = l.hung;
     if pal.round {
         if hung {
             glass::draw_dialog_frame(batch, pal, d, l.panel, control_glass(st), bg(st));
@@ -34,11 +34,15 @@ pub(crate) fn draw_tracking_panel(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let ink = Rgba::hex(pal.text);
     let soft = if pal.round { Rgba::hex(pal.sub) } else { glass::glass_ink(pal, false) };
     let reserve = (crate::loading::REGULAR_DP + 8.0) * d;
-    let dots_reserve = (44.0 + 8.0) * d - gp::SIDE_DP * d;
     let line = |i: usize| {
         let c = &p.rows[i];
-        let resv = if c.waiting { reserve } else if c.dots { dots_reserve } else { 0.0 };
-        ListLine { name: &c.name, sub: &c.sub, current: false, read: false, downloaded: false, heading: c.sentence || c.heading, wrap: c.sentence, lang: "", error: c.error, big: c.sentence, reserve: resv, cover: c.cover.as_deref() }
+        let resv = if c.waiting { reserve } else { 0.0 };
+        let end = match c.end {
+            TrackEnd::None => ListEnd::None,
+            TrackEnd::Chevron => ListEnd::Chevron,
+            TrackEnd::Button(w) => ListEnd::Button(w),
+        };
+        ListLine { name: &c.name, sub: &c.sub, current: false, read: false, downloaded: false, heading: c.sentence, quiet: c.heading, wrap: c.sentence, lang: "", error: c.error, big: c.sentence, reserve: resv, cover: c.cover.as_deref(), end }
     };
     let spec = ListSpec {
         title: &p.title,
@@ -50,6 +54,7 @@ pub(crate) fn draw_tracking_panel(gl: &manga_platform::Gl, r: &mut Renderer, bat
         line: &line,
         bar_fill: if pal.round { control_glass(st) } else { Fill::Solid },
         bar_under: bg(st),
+        ends: crate::sheet_bar::BarEnds { back: p.back, dots: l.dots },
     };
     crate::grow::flat_lenses(|| draw_list(gl, r, batch, st, pal, ink, soft, &spec));
     // The waiting indicator stands at the end of its sentence's row.
@@ -73,19 +78,6 @@ pub(crate) fn draw_tracking_panel(gl: &manga_platform::Gl, r: &mut Renderer, bat
     for (k, u) in asks {
         st.request_cover_if_needed(manga_core::model::TRACKER_COVERS_SOURCE_ID, &k, &u);
     }
-    // The three dots at the end of a block's heading: no outline, a 44 dp touch area.
-    let from = batch.len();
-    for (i, row) in p.rows.iter().enumerate() {
-        if !row.dots {
-            continue;
-        }
-        let Some(b) = st.tracking_dots_rect(i) else { continue };
-        let (cx, cy) = (b.x + b.w * 0.5, b.y + b.h * 0.5);
-        for k in [-1.0f32, 0.0, 1.0] {
-            batch.circle(cx + k * 7.0 * d, cy, 2.2 * d, soft);
-        }
-    }
-    batch.clip_y(from, l.list.y, l.list.y + l.list.h);
 }
 
 /// The sign-out and remove-link questions: the shared alert (title, at most one short line,

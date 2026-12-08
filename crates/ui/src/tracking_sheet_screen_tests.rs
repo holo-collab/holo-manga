@@ -203,7 +203,7 @@ fn state(look: Look, dark: bool, size: (&str, f32, f32, f32, bool), scene: Scene
         let (db, mut st) = hosted_state(look, dark, size, scene != Scene::HostedUnlinked);
         open_sheet(&mut st, &db);
         if matches!(scene, Scene::HostedMenu | Scene::HostedRemoveAlert) {
-            let dots = st.tracking_dots_rect(0).unwrap();
+            let dots = st.tracking_dots_rect().unwrap();
             tap(&mut st, &db, dots);
         }
         if scene == Scene::HostedRemoveAlert {
@@ -227,6 +227,7 @@ fn state(look: Look, dark: bool, size: (&str, f32, f32, f32, bool), scene: Scene
         }
         open_sheet(&mut st, &db);
         if !matches!(scene, Scene::FourSites | Scene::AnimeAllSites) {
+            tap_named(&mut st, &db, if only == Some(3) { "Kitsu" } else { "MangaUpdates" });
             tap_named(&mut st, &db, "Score");
             st.sync_prompt();
         }
@@ -250,34 +251,40 @@ fn state(look: Look, dark: bool, size: (&str, f32, f32, f32, bool), scene: Scene
         Scene::SheetManga | Scene::SheetAnime => open_sheet(&mut st, &db),
         Scene::BlockMenu => {
             open_sheet(&mut st, &db);
-            let dots = st.tracking_dots_rect(0).unwrap();
+            tap_named(&mut st, &db, "AniList");
+            let dots = st.tracking_dots_rect().unwrap();
             tap(&mut st, &db, dots);
         }
         Scene::StatusList => {
             open_sheet(&mut st, &db);
+            tap_named(&mut st, &db, "AniList");
             tap_named(&mut st, &db, "Status");
         }
         Scene::ProgressPrompt => {
             open_sheet(&mut st, &db);
+            tap_named(&mut st, &db, "AniList");
             tap_named(&mut st, &db, "Chapters");
             st.sync_prompt();
         }
         Scene::ScorePrompt => {
             open_sheet(&mut st, &db);
+            tap_named(&mut st, &db, "AniList");
             tap_named(&mut st, &db, "Score");
             st.sync_prompt();
         }
         Scene::ScoreList => {
             open_sheet(&mut st, &db);
+            tap_named(&mut st, &db, "AniList");
             tap_named(&mut st, &db, "Score");
         }
         Scene::DateChoices | Scene::DateChoicesAnime => {
             open_sheet(&mut st, &db);
+            tap_named(&mut st, &db, "AniList");
             tap_named(&mut st, &db, "Started");
         }
         Scene::SearchResults | Scene::SearchNone | Scene::SearchFailed => {
             open_sheet(&mut st, &db);
-            tap_named(&mut st, &db, "Link");
+            tap_named(&mut st, &db, "MyAnimeList");
             st.sample_search_answer(match scene {
                 Scene::SearchResults => 0,
                 Scene::SearchNone => 1,
@@ -286,7 +293,8 @@ fn state(look: Look, dark: bool, size: (&str, f32, f32, f32, bool), scene: Scene
         }
         Scene::RemoveAlert => {
             open_sheet(&mut st, &db);
-            let dots = st.tracking_dots_rect(0).unwrap();
+            tap_named(&mut st, &db, "AniList");
+            let dots = st.tracking_dots_rect().unwrap();
             tap(&mut st, &db, dots);
             tap_line(&mut st, &db, "Remove");
         }
@@ -380,7 +388,7 @@ fn search_rows_with_covers_keep_the_list_rules() {
         for size in [SIZES[0], SIZES[2]] {
             let (db, mut st) = title_state(look, true, size, false, true);
             open_sheet(&mut st, &db);
-            tap_named(&mut st, &db, "Link");
+            tap_named(&mut st, &db, "MyAnimeList");
             st.sample_search_answer(0);
             let (_, _, inst) = shot(&gl, &mut r, &mut pages, &mut st);
             let d = st.density;

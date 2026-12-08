@@ -521,6 +521,35 @@ impl AppState {
         self.on_tracking_found(ticket, tracker, results);
     }
 
+    /// An update waiting to be sent for the open title on `tracker`, made up for the pictures.
+    pub fn sample_tracking_waiting(&mut self, db: &MangaDb, tracker: i32) {
+        let Some(m) = self.detail_manga.clone() else { return };
+        let w = holo_track::store::Wish {
+            manga_id: m.id,
+            tracker,
+            media: if m.kind == 1 { holo_track::Media::Anime } else { holo_track::Media::Manga },
+            field: holo_track::store::Field::Progress,
+            value: 43.0,
+            by_hand: false,
+            title: m.title.clone(),
+            not_before_ms: 0,
+            first_read_ms: 0,
+            tz_offset_ms: 0,
+        };
+        let _ = holo_track::store::put_wish(db.conn(), &w, 1);
+        self.rebuild_tracking_sheet(db);
+    }
+
+    /// The open summary's rows replaced by made-up ones (more sites than this build lists), for
+    /// the pictures of a long sheet.
+    pub fn sample_tracking_rows(&mut self, rows: Vec<TrackingRow>) {
+        if let Some(s) = self.tracking.sheet.as_mut() {
+            let mut p = (*s.panel).clone();
+            p.rows = rows;
+            s.panel = std::rc::Rc::new(p);
+        }
+    }
+
     /// Puts away whatever the samples open (the page as it is behind a panel).
     pub fn close_modals_for_sample(&mut self) {
         self.close_jump_list();

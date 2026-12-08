@@ -131,6 +131,8 @@ mod nested_button_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod tracking_sheet_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
+mod tracking_boards_tests;
+#[cfg(all(test, feature = "wgpu"))]
 mod tracking_hidden_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod tracking_pages_screen_tests;
