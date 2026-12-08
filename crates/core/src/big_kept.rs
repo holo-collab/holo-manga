@@ -102,7 +102,7 @@ impl AppState {
     }
 
     /// Where the open panel's list, or else the page, is scrolled to now.
-    fn kept_scroll_pos(&self) -> f32 {
+    pub(crate) fn kept_scroll_pos(&self) -> f32 {
         if self.jump_open {
             self.jump_scroll
         } else if self.player.as_ref().is_some_and(|p| p.drawer_open) {

@@ -44,11 +44,16 @@ struct Snap {
 }
 
 fn snap(st: &AppState) -> Snap {
-    Snap { scroll: st.scroll_y, focus: st.big.focus, rect: st.big.focus_rect, page: st.big.focus_page }
+    Snap { scroll: st.kept_scroll_pos(), focus: st.big.focus, rect: st.big.focus_rect, page: st.big.focus_page }
 }
 
 fn restore(st: &mut AppState, s: Snap) {
-    st.scroll_y = s.scroll;
+    // A panel's own list scrolls apart from the page behind it.
+    if st.jump_open {
+        st.jump_scroll = s.scroll;
+    } else {
+        st.scroll_y = s.scroll;
+    }
     st.big.focus = s.focus;
     st.big.focus_rect = s.rect;
     st.big.focus_page = s.page;
