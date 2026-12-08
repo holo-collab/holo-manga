@@ -171,6 +171,8 @@ pub struct BigState {
     pub search: big_search::SearchState,
     pub keyboard: Option<big_keyboard::Keyboard>,
     pub title: big_title::TitleState,
+    /// What each tab had open when it was left (see `big_tabs.rs`).
+    pub tabs: Vec<(BigTab, big_tabs::TabStash)>,
     pub options: Option<big_menu::BigOptions>,
     pub kept: big_kept::KeptState,
     pub media: big_media::MediaState,
@@ -263,6 +265,8 @@ impl AppState {
         match self.big_page()? {
             BigPage::Grid | BigPage::Updates | BigPage::Browse | BigPage::Site => self.big_home_tab(&self.screen),
             BigPage::Title | BigPage::Search => self.back_stack.iter().rev().find_map(|(s, _)| self.big_home_tab(s)),
+            // A page the menu opened (Settings, History, Downloads...) belongs to the tab it was opened from.
+            BigPage::Kept => self.big_home_tab(&self.screen).or_else(|| self.back_stack.iter().rev().find_map(|(s, _)| self.big_home_tab(s))),
             _ => None,
         }
     }
@@ -408,6 +412,8 @@ impl AppState {
         if i < 0 || i >= TABS.len() as i32 {
             return false;
         }
+        // What this tab has open is set aside to be put back when it is shown again.
+        self.big_tab_stash_current();
         // HOLO_TAB_LOG=1 prints how long each part of a switch took on the interface thread.
         let log = std::env::var_os("HOLO_TAB_LOG").is_some();
         let t0 = std::time::Instant::now();
@@ -438,6 +444,7 @@ impl AppState {
         self.big.focus = None;
         self.big.scroll = 0.0;
         self.big.scroll_to = 0.0;
+        self.big_tab_unstash(TABS[i as usize]);
         true
     }
 

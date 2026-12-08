@@ -92,7 +92,8 @@ impl AppState {
                 true
             }
             PadButton::LB | PadButton::RB
-                if matches!(page, Some(BigPage::Grid | BigPage::Updates | BigPage::Browse | BigPage::Site)) =>
+                if matches!(page, Some(BigPage::Grid | BigPage::Updates | BigPage::Browse | BigPage::Site | BigPage::Title | BigPage::Search | BigPage::Kept))
+                    && !self.big_tab_switch_blocked() =>
             {
                 self.big_switch_tab(if b == PadButton::LB { -1 } else { 1 }, db)
             }

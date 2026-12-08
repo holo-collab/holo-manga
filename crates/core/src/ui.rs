@@ -10111,6 +10111,8 @@ pub mod big_search;
 pub mod big_keyboard;
 #[path = "big_title.rs"]
 pub mod big_title;
+#[path = "big_tabs.rs"]
+pub mod big_tabs;
 #[path = "big_menu.rs"]
 pub mod big_menu;
 #[cfg(test)]
@@ -10147,6 +10149,9 @@ mod big_updates_tests;
 #[cfg(test)]
 #[path = "big_title_tests.rs"]
 mod big_title_tests;
+#[cfg(test)]
+#[path = "big_tabs_tests.rs"]
+mod big_tabs_tests;
 #[cfg(test)]
 #[path = "big_review_tests.rs"]
 mod big_review_tests;

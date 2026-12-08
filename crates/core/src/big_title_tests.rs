@@ -326,16 +326,6 @@ fn a_long_title_and_a_long_description_keep_inside_their_lines() {
 }
 
 #[test]
-fn the_shoulder_buttons_do_not_change_tab_on_a_title_page() {
-    let (db, mut st) = sample(BigKind::Title);
-    let tab = st.big_tab();
-    press(&mut st, &db, PadButton::LB);
-    press(&mut st, &db, PadButton::RB);
-    assert_eq!(st.screen, Screen::MangaDetail);
-    assert_eq!(st.big_tab(), tab);
-}
-
-#[test]
 fn the_hints_follow_what_is_highlighted() {
     let (db, mut st) = sample(BigKind::TitleAnime);
     let words = |st: &AppState| st.big_hints().iter().map(|(b, w)| format!("{b:?}:{w}")).collect::<Vec<_>>();
