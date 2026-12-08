@@ -706,6 +706,72 @@ fn removing_a_kitsu_entry_that_is_already_gone_is_done() {
     assert_eq!(h.log()[0].result, LogResult::Sent);
 }
 
+const MU_ITEM: &str = include_str!("../testdata/mu_list_item.json");
+const MU_RATING: &str = include_str!("../testdata/mu_rating.json");
+
+#[test]
+fn a_404_list_item_means_add_it() {
+    let mu = crate::trackers::MANGAUPDATES;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(404, r#"{"status":"exception","reason":"not on the list"}"#), FakeAnswer::Json(200, "{}"), FakeAnswer::Json(200, "{}")]);
+    h.account(mu, "tok-m");
+    h.link(1, mu, 0);
+    h.wish(1, mu, Field::Progress, 3.0, T0);
+    h.poke();
+    assert_eq!(h.seen(), vec!["GET /v1/lists/series/1001", "POST /v1/lists/series", "POST /v1/lists/series/update"]);
+    assert!(h.bodies()[1].contains("\"list_id\":0") && h.bodies()[1].contains("1001"), "{}", h.bodies()[1]);
+    assert!(h.bodies()[2].contains("\"chapter\":3"), "{}", h.bodies()[2]);
+    assert_eq!(h.log()[0].result, LogResult::Sent);
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0, "added, not stuck");
+    let l = store::get_link(&h.conn, 1, mu).unwrap().unwrap();
+    assert_eq!((l.status, l.last_chapter_read), (0, 3.0), "the Reading list is a real status");
+}
+
+#[test]
+fn an_entry_and_its_score_are_read_and_written_in_their_own_steps() {
+    let mu = crate::trackers::MANGAUPDATES;
+    let mut h = H::new(
+        clk!(),
+        vec![FakeAnswer::Json(200, MU_ITEM), FakeAnswer::Json(200, MU_RATING), FakeAnswer::Json(200, "{}"), FakeAnswer::Json(200, "{}")],
+    );
+    h.account(mu, "tok-m");
+    h.link(1, mu, 0);
+    h.wish(1, mu, Field::Progress, 43.0, T0);
+    h.wish(1, mu, Field::Score, 7.5, T0 + 1);
+    h.poke();
+    assert_eq!(
+        h.seen(),
+        vec!["GET /v1/lists/series/1001", "GET /v1/series/1001/rating", "POST /v1/lists/series/update", "PUT /v1/series/1001/rating"],
+        "in order"
+    );
+    assert!(h.bodies()[2].contains("\"chapter\":43") && h.bodies()[3].contains("\"rating\":7.5"), "{:?}", h.bodies());
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0);
+    let l = store::get_link(&h.conn, 1, mu).unwrap().unwrap();
+    assert_eq!((l.last_chapter_read, l.score, l.status), (43.0, 7.5, 0));
+    assert!(h.log().iter().all(|r| r.result == LogResult::Sent), "{:?}", h.log());
+}
+
+#[test]
+fn extra_requests_of_a_chain_are_sent_in_order_and_count_against_the_pace() {
+    let mu = crate::trackers::MANGAUPDATES;
+    // One body reads as a list item and shrugs as a rating and as a save: every request of every title gets it.
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, MU_ITEM), FakeAnswer::Same]);
+    h.account(mu, "tok-m");
+    for m in 1..=11 {
+        h.link(m, mu, 0);
+        h.wish(m, mu, Field::Progress, 43.0, T0 + m);
+    }
+    let evs = h.poke();
+    // Three requests a title (item, rating, update) and thirty a minute: ten titles fit, the eleventh waits.
+    assert_eq!(h.site.count(), 30, "{:?}", h.seen());
+    assert_eq!(&h.seen()[..3], ["GET /v1/lists/series/1001", "GET /v1/series/1001/rating", "POST /v1/lists/series/update"]);
+    assert!(has(&evs, |e| matches!(e, Event::Waiting { count: 1 })), "{evs:?}");
+    assert_eq!(store::waiting(&h.conn).unwrap(), 1);
+    (h.clk.set)(T0 + 60_001);
+    h.poke();
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0);
+    assert_eq!(h.site.count(), 33);
+}
+
 #[test]
 fn a_score_the_site_refuses_does_not_hold_the_progress_back() {
     let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, ENTRY_5), FakeAnswer::Json(400, "{}"), FakeAnswer::Json(400, "{}"), FakeAnswer::Json(200, SAVED)]);

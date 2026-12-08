@@ -17,6 +17,7 @@ pub mod link;
 pub mod loopback;
 pub mod queue;
 pub mod store;
+pub mod mangaupdates;
 pub mod myanimelist;
 pub mod score;
 pub mod secret;

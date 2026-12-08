@@ -92,6 +92,7 @@ pub fn api(id: i32) -> Option<&'static dyn Api> {
         crate::trackers::ANILIST => Some(&crate::anilist::AniList),
         crate::trackers::MYANIMELIST => Some(&crate::myanimelist::MyAnimeList),
         crate::trackers::KITSU => Some(&crate::kitsu::Kitsu),
+        crate::trackers::MANGAUPDATES => Some(&crate::mangaupdates::MangaUpdates),
         _ => None,
     }
 }
@@ -106,6 +107,51 @@ pub(crate) fn pct(s: &str) -> String {
             out.push_str(&format!("%{b:02X}"));
         }
     }
+    out
+}
+
+/// Text the site wrote with HTML character codes (`&amp;`, `&#39;`, `&#x27;`) as plain text.
+pub(crate) fn html_decode(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let end = rest.find(';').filter(|e| *e <= 10);
+        let decoded = end.and_then(|e| {
+            let code = &rest[1..e];
+            let ch = match code {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "nbsp" => Some(' '),
+                _ => code
+                    .strip_prefix('#')
+                    .and_then(|n| match n.strip_prefix(['x', 'X']) {
+                        Some(h) => u32::from_str_radix(h, 16).ok(),
+                        None => n.parse().ok(),
+                    })
+                    .and_then(char::from_u32),
+            };
+            ch.map(|c| (c, e))
+        });
+        match decoded {
+            Some((c, e)) => {
+                out.push(c);
+                rest = &rest[e + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
     out
 }
 
@@ -164,6 +210,15 @@ mod tests {
         let r = crate::anilist::AniList.by_id_text("1001", Media::Manga, &tok()).unwrap();
         assert!(r.body.unwrap().contains("\"id\":1001"));
         assert!(crate::anilist::AniList.by_id_text("x y", Media::Manga, &tok()).is_none());
+    }
+
+    #[test]
+    fn html_character_codes_become_text() {
+        assert_eq!(html_decode("Frieren &amp; Co"), "Frieren & Co");
+        assert_eq!(html_decode("a &lt;b&gt; &quot;c&quot; it&#39;s it&#x27;s &apos;x&apos;"), "a <b> \"c\" it's it's 'x'");
+        assert_eq!(html_decode("&amp;amp; &unknown; & alone &#xZZ; &#99999999999;"), "&amp; &unknown; & alone &#xZZ; &#99999999999;");
+        assert_eq!(html_decode("plain"), "plain");
+        assert_eq!(html_decode("caf\u{e9} &#233;"), "caf\u{e9} \u{e9}");
     }
 
     #[test]

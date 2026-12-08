@@ -1,0 +1,4 @@
+{"total_hits":2,"page":1,"per_page":10,"results":[
+{"record":{"series_id":1001,"title":"Frieren &amp; Co","url":"https://www.mangaupdates.com/series/rt/sousou-no-frieren","description":"A short note","image":{"url":{"original":"https://example.test/mu/1001.jpg","thumb":"https://example.test/mu/1001t.jpg"},"height":400,"width":300},"type":"Manga","year":"2020","bayesian_rating":8.9,"rating_votes":1200,"latest_chapter":130,"authors":[{"name":"Author A","type":"Author"}]},"hit_title":"Frieren &amp; Co","metadata":{"user_list":{}}},
+{"record":{"series_id":1005,"title":"Frieren: Another","url":"https://www.mangaupdates.com/series/xy/frieren-another","description":null,"image":null,"type":"Manhwa","year":null,"bayesian_rating":null,"authors":[]},"hit_title":"Frieren: Another","metadata":{}}
+]}
