@@ -181,8 +181,9 @@ impl AppState {
     /// The score format the person chose on a site (from the site's own answer at sign-in).
     fn tracking_score_format(&self, db: &MangaDb, tracker: i32) -> ScoreFormat {
         let name = db.get_setting(&format!("tracking_score_{tracker}")).unwrap_or_default();
-        [ScoreFormat::Point100, ScoreFormat::Point10Decimal, ScoreFormat::Point10, ScoreFormat::Point5, ScoreFormat::Point3, ScoreFormat::Mal10]
-            .into_iter()
+        ScoreFormat::ALL
+            .iter()
+            .copied()
             .find(|f| format!("{f:?}") == name)
             .unwrap_or_else(|| holo_track::tracker(tracker).map_or(ScoreFormat::Point10, |t| t.default_score))
     }
@@ -202,13 +203,17 @@ impl AppState {
             };
             let value = |name: &str, sub: String, e: Edit| TrackingRow { name: name.into(), sub, act: Some(TrackingAct::Edit(e)), tracker: id, ..Default::default() };
             rows.push(TrackingRow { name: format!("{} \u{b7} {}", info.name, l.title), heading: true, dots: true, tracker: id, ..Default::default() });
-            let status = holo_track::status_of(id, l.status).map_or("Not set", |s| holo_track::status_word(s, media));
+            let status = holo_track::status_of(id, l.status).map_or("Not set", |s| holo_track::status_word_on(id, s, media));
             rows.push(value("Status", status.into(), Edit::Status(id)));
             let total = if l.total_chapters > 0 { l.total_chapters.to_string() } else { "?".to_string() };
             rows.push(value(if media == Media::Anime { "Episodes" } else { "Chapters" }, format!("{} / {total}", l.last_chapter_read.floor() as i32), Edit::Progress(id)));
             let f = self.tracking_score_format(db, id);
-            let score = if l.score > 0.0 { score_choices(f)[score_choice_of(f, l.score)].clone() } else { "Not set".to_string() };
-            rows.push(value("Score", score, Edit::Score(id)));
+            // A site that keeps no scores shows no Score row.
+            let choices = score_choices(f);
+            if !choices.is_empty() {
+                let score = if l.score > 0.0 { choices[score_choice_of(f, l.score)].clone() } else { "Not set".to_string() };
+                rows.push(value("Score", score, Edit::Score(id)));
+            }
             if info.dates {
                 let date = |ms: i64| if ms > 0 { holo_track::date::shown(ms, tz) } else { "Not set".to_string() };
                 rows.push(value("Started", date(l.start_date), Edit::Start(id)));
@@ -579,7 +584,7 @@ impl AppState {
         match c {
             Choice::TrackingStatus(t) => {
                 let all = holo_track::statuses(t);
-                let words = all.iter().map(|s| holo_track::status_word(*s, media).to_string()).collect();
+                let words = all.iter().map(|s| holo_track::status_word_on(t, *s, media).to_string()).collect();
                 let cur = db_link(t).and_then(|l| holo_track::status_of(t, l.status)).and_then(|s| all.iter().position(|x| *x == s)).unwrap_or(usize::MAX);
                 (words, cur)
             }

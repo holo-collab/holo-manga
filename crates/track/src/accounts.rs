@@ -10,6 +10,9 @@ pub struct Account {
     pub renew: Option<Token>,
     pub expires_ms: i64,
     pub expired: bool,
+    /// The site's own id or name for the person (Shikimori and Bangumi need it in their
+    /// addresses); `""` when not known.
+    pub user: String,
 }
 
 impl std::fmt::Debug for Account {
@@ -21,6 +24,7 @@ impl std::fmt::Debug for Account {
             .field("renew", &self.renew.as_ref().map(|_| "***"))
             .field("expires_ms", &self.expires_ms)
             .field("expired", &self.expired)
+            .field("user", &self.user)
             .finish()
     }
 }
@@ -74,6 +78,7 @@ pub fn save_account(data_dir: &Path, a: &Account) -> std::io::Result<()> {
         "renew": a.renew.as_ref().map(|t| t.expose()),
         "expires_ms": a.expires_ms,
         "expired": a.expired,
+        "user": a.user,
     });
     write_private(data_dir, &account_path(data_dir, a.tracker), v.to_string().as_bytes())
 }
@@ -98,6 +103,7 @@ pub fn load_accounts(data_dir: &Path) -> Vec<Account> {
                 renew: v["renew"].as_str().filter(|t| !t.is_empty()).map(|t| Token::new(t.to_string())),
                 expires_ms: v["expires_ms"].as_i64().unwrap_or(0),
                 expired: v["expired"].as_bool().unwrap_or(false),
+                user: v["user"].as_str().unwrap_or("").to_string(),
             })
         })
         .collect();
@@ -129,7 +135,7 @@ mod tests {
     use crate::trackers::{ANILIST, MYANIMELIST};
 
     fn acct(t: i32) -> Account {
-        Account { tracker: t, token: Token::new("tok-1".into()), renew: Some(Token::new("ren-1".into())), expires_ms: 1234, expired: false }
+        Account { tracker: t, token: Token::new("tok-1".into()), renew: Some(Token::new("ren-1".into())), expires_ms: 1234, expired: false, user: String::new() }
     }
 
     #[test]
@@ -182,6 +188,20 @@ mod tests {
         let got = load_accounts(&d);
         assert_eq!(got.iter().map(|a| a.tracker).collect::<Vec<_>>(), vec![ANILIST]);
         assert!(load_accounts(&d.join("nowhere")).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_account_keeps_the_sites_user() {
+        let d = test_dir("user");
+        let mut a = acct(ANILIST);
+        a.user = "4242".into();
+        save_account(&d, &a).unwrap();
+        assert_eq!(load_accounts(&d)[0].user, "4242");
+        // A file written before the user was kept loads with none.
+        std::fs::write(accounts_dir(&d).join("1.json"), r#"{"token":"t","renew":null,"expires_ms":0,"expired":false}"#).unwrap();
+        let old = load_accounts(&d);
+        assert_eq!((old[0].tracker, old[0].user.as_str()), (MYANIMELIST, ""));
         let _ = std::fs::remove_dir_all(&d);
     }
 

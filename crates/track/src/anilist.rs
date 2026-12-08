@@ -1,4 +1,4 @@
-use crate::api::{Api, day_noon_utc};
+use crate::api::{Api, Me, Remote, day_noon_utc};
 use crate::date::ymd;
 use crate::entry::{Found, ListEntry, Write};
 use crate::error::TrackError;
@@ -61,6 +61,7 @@ fn post(query: &str, vars: &[(&str, String)], t: &Token) -> HttpRequest {
             ("Accept".into(), "application/json".into()),
         ],
         body: Some(format!("{{\"query\":{},\"variables\":{{{}}}}}", json(query), vars.join(","))),
+        ..Default::default()
     }
 }
 
@@ -174,11 +175,11 @@ impl Api for AniList {
             .collect())
     }
 
-    fn get_entry(&self, remote_id: i64, m: Media, t: &Token) -> HttpRequest {
+    fn get_entry(&self, r: &Remote, m: Media, t: &Token) -> HttpRequest {
         let q = format!(
             "query ($id: Int, $type: MediaType) {{ Media(id: $id, type: $type) {{ id chapters episodes mediaListEntry {{ {ENTRY_FIELDS} }} }} }}"
         );
-        post(&q, &[("id", remote_id.to_string()), ("type", json(media_word(m)))], t)
+        post(&q, &[("id", r.id.to_string()), ("type", json(media_word(m)))], t)
     }
 
     fn read_entry(&self, body: &str, m: Media) -> Result<Option<ListEntry>, TrackError> {
@@ -191,13 +192,13 @@ impl Api for AniList {
         Ok(Some(read_entry_value(e, total_of(media, m))))
     }
 
-    fn save(&self, remote_id: i64, entry_id: i64, m: Media, w: &Write, tz_offset_ms: i64, t: &Token) -> HttpRequest {
+    fn save(&self, r: &Remote, m: Media, w: &Write, tz_offset_ms: i64, t: &Token) -> HttpRequest {
         let mut vars: Vec<(&str, String)> = Vec::new();
         // An entry that exists is saved by its own number; a new one by the title's.
-        if entry_id != 0 {
-            vars.push(("id", entry_id.to_string()));
+        if r.entry_id != 0 {
+            vars.push(("id", r.entry_id.to_string()));
         } else {
-            vars.push(("mediaId", remote_id.to_string()));
+            vars.push(("mediaId", r.id.to_string()));
         }
         if let Some(p) = w.progress {
             vars.push(("progress", p.to_string()));
@@ -233,10 +234,10 @@ impl Api for AniList {
         Ok(read_entry_value(e, total_of(&e["media"], m)))
     }
 
-    fn remove(&self, _remote_id: i64, entry_id: i64, _m: Media, t: &Token) -> HttpRequest {
+    fn remove(&self, r: &Remote, _m: Media, t: &Token) -> HttpRequest {
         post(
             "mutation ($id: Int) { DeleteMediaListEntry(id: $id) { deleted } }",
-            &[("id", entry_id.to_string())],
+            &[("id", r.entry_id.to_string())],
             t,
         )
     }
@@ -245,7 +246,7 @@ impl Api for AniList {
         post("query { Viewer { id name mediaListOptions { scoreFormat } } }", &[], t)
     }
 
-    fn read_whoami(&self, body: &str) -> Result<(String, ScoreFormat), TrackError> {
+    fn read_whoami(&self, body: &str) -> Result<Me, TrackError> {
         let v = parse(body)?;
         let viewer = &v["data"]["Viewer"];
         let name = viewer["name"].as_str().ok_or_else(|| TrackError::Permanent("the reply held no account".into()))?;
@@ -257,7 +258,7 @@ impl Api for AniList {
             Some("POINT_3") => ScoreFormat::Point3,
             _ => ScoreFormat::Point10Decimal,
         };
-        Ok((name.to_string(), f))
+        Ok(Me { name: name.to_string(), user: viewer["id"].as_i64().map(|i| i.to_string()).unwrap_or_default(), score: f })
     }
 
     fn entry_url(&self, remote_id: i64, m: Media) -> String {
@@ -272,6 +273,10 @@ mod tests {
 
     fn tok() -> Token {
         Token::new("tok-1".into())
+    }
+
+    fn rm(id: i64, entry_id: i64) -> Remote<'static> {
+        Remote { id, entry_id, ..Default::default() }
     }
 
     #[test]
@@ -333,7 +338,7 @@ mod tests {
 
     #[test]
     fn anilist_save_sends_only_what_changed() {
-        let r = AniList.save(1001, 5001, Media::Manga, &Write { progress: Some(43), ..Default::default() }, 0, &tok());
+        let r = AniList.save(&rm(1001, 5001), Media::Manga, &Write { progress: Some(43), ..Default::default() }, 0, &tok());
         let b = r.body.unwrap();
         let v: Value = serde_json::from_str(&b).unwrap();
         assert_eq!(v["variables"], serde_json::json!({"id": 5001, "progress": 43}));
@@ -344,7 +349,7 @@ mod tests {
     #[test]
     fn anilist_adds_a_new_entry_by_the_titles_number() {
         let w = Write { progress: Some(1), status: Some(Status::Rereading), private: Some(true), score: Some(85.0), ..Default::default() };
-        let v: Value = serde_json::from_str(&AniList.save(1001, 0, Media::Manga, &w, 0, &tok()).body.unwrap()).unwrap();
+        let v: Value = serde_json::from_str(&AniList.save(&rm(1001, 0), Media::Manga, &w, 0, &tok()).body.unwrap()).unwrap();
         assert_eq!(v["variables"], serde_json::json!({"mediaId": 1001, "progress": 1, "status": "REPEATING", "scoreRaw": 85, "private": true}));
     }
 
@@ -353,7 +358,7 @@ mod tests {
         let tz = 7 * 3_600_000;
         let start = from_ymd(2025, 3, 11, 0) + 17 * 3_600_000 + 30 * 60_000;
         let w = Write { start_ms: Some(start), finish_ms: Some(0), ..Default::default() };
-        let b = AniList.save(1001, 5001, Media::Manga, &w, tz, &tok()).body.unwrap();
+        let b = AniList.save(&rm(1001, 5001), Media::Manga, &w, tz, &tok()).body.unwrap();
         assert!(b.contains("\"year\":2025,\"month\":3,\"day\":12"), "{b}");
         assert!(b.contains("\"completedAt\":{\"year\":null,\"month\":null,\"day\":null}"), "{b}");
     }
@@ -362,17 +367,17 @@ mod tests {
     fn anilist_reads_the_viewer_and_score_format() {
         assert_eq!(
             AniList.read_whoami(include_str!("../testdata/anilist_viewer.json")).unwrap(),
-            ("Holo Tester".into(), ScoreFormat::Point10Decimal)
+            Me { name: "Holo Tester".into(), user: "2001".into(), score: ScoreFormat::Point10Decimal }
         );
         let five = r#"{"data":{"Viewer":{"name":"x","mediaListOptions":{"scoreFormat":"POINT_5"}}}}"#;
-        assert_eq!(AniList.read_whoami(five).unwrap().1, ScoreFormat::Point5);
+        assert_eq!(AniList.read_whoami(five).unwrap().score, ScoreFormat::Point5);
     }
 
     #[test]
     fn anilist_remove_and_entry_requests() {
-        let b = AniList.remove(1001, 5001, Media::Manga, &tok()).body.unwrap();
+        let b = AniList.remove(&rm(1001, 5001), Media::Manga, &tok()).body.unwrap();
         assert!(b.contains("DeleteMediaListEntry") && b.contains("\"id\":5001"));
-        let b = AniList.get_entry(1001, Media::Anime, &tok()).body.unwrap();
+        let b = AniList.get_entry(&rm(1001, 0), Media::Anime, &tok()).body.unwrap();
         assert!(b.contains("\"id\":1001") && b.contains("ANIME") && !b.contains("MANGA"));
         assert!(AniList.whoami(&tok()).body.unwrap().contains("Viewer"));
     }

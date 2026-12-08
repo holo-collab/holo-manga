@@ -312,6 +312,31 @@ mod sheet {
     }
 
     #[test]
+    fn a_format_with_no_choices_has_no_score_row() {
+        let (db, mut st, m) = page(0, false, false);
+        sign_in(&mut st, ANILIST);
+        store::save_link(db.conn(), m.id, &link(ANILIST)).unwrap();
+        db.set_setting("tracking_score_2", "NoScore").unwrap();
+        open(&mut st, &db);
+        let r = rows(&st);
+        assert!(r.iter().any(|(n, _)| n == "Status"), "{r:?}");
+        assert!(!r.iter().any(|(n, _)| n == "Score"), "{r:?}");
+    }
+
+    #[test]
+    fn saved_formats_are_read_by_name() {
+        let (db, mut st, m) = page(0, false, false);
+        sign_in(&mut st, ANILIST);
+        let mut l = link(ANILIST);
+        l.score = 6.0;
+        store::save_link(db.conn(), m.id, &l).unwrap();
+        db.set_setting("tracking_score_2", "KitsuRegular").unwrap();
+        open(&mut st, &db);
+        let r = rows(&st);
+        assert!(r.contains(&("Score".to_string(), "1.5 \u{2605}".to_string())), "{r:?}");
+    }
+
+    #[test]
     fn the_sheet_shows_not_linked_for_an_unlinked_tracker() {
         let (db, mut st, _) = page(0, false, false);
         sign_in(&mut st, MYANIMELIST);

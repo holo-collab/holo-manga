@@ -18,6 +18,14 @@ pub enum Status {
 pub enum SignInKind {
     TokenInAddress,
     CodePkcePlain,
+    /// A name and password typed in the app, sent once (Kitsu, MangaUpdates).
+    Password,
+    /// A one-time code swapped for a token with the app's client secret (Shikimori, Bangumi).
+    CodeSecret,
+    Reference,
+    CodePkceS256,
+    /// No sign-in: a switch, with requests sent through an installed extension.
+    Extension,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +36,31 @@ pub enum ScoreFormat {
     Point5,
     Point3,
     Mal10,
+    /// Kitsu's three rating systems; the stored number is always on its 2 to 20 scale.
+    KitsuSimple,
+    KitsuRegular,
+    KitsuAdvanced,
+    /// MangaUpdates: 1.0 to 10.0 by tenths, stored as the decimal itself.
+    Decimal10,
+    /// The site keeps no scores.
+    NoScore,
+}
+
+impl ScoreFormat {
+    /// Every format. Saved formats are read by name through this list.
+    pub const ALL: &'static [ScoreFormat] = &[
+        ScoreFormat::Point100,
+        ScoreFormat::Point10Decimal,
+        ScoreFormat::Point10,
+        ScoreFormat::Point5,
+        ScoreFormat::Point3,
+        ScoreFormat::Mal10,
+        ScoreFormat::KitsuSimple,
+        ScoreFormat::KitsuRegular,
+        ScoreFormat::KitsuAdvanced,
+        ScoreFormat::Decimal10,
+        ScoreFormat::NoScore,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,12 +79,27 @@ pub struct TrackerInfo {
     pub remove: bool,
     pub per_minute: u32,
     pub default_score: ScoreFormat,
+    /// A name the site asks for in place of ours (Bangumi); None keeps `Holo Manga/<version>`.
+    pub user_agent: Option<&'static str>,
+    /// The extension package a self-hosted tracker works through.
+    pub extension_pkg: Option<&'static str>,
 }
 
 pub const MYANIMELIST: i32 = 1;
 pub const ANILIST: i32 = 2;
+pub const KITSU: i32 = 3;
+pub const SHIKIMORI: i32 = 4;
+pub const BANGUMI: i32 = 5;
+pub const KOMGA: i32 = 6;
+pub const MANGAUPDATES: i32 = 7;
+pub const KAVITA: i32 = 8;
+pub const SUWAYOMI: i32 = 9;
+pub const HIKKA: i32 = 10;
+pub const MANGABAKA: i32 = 11;
+pub const COMICK: i32 = 12;
 
 static BOTH: &[Media] = &[Media::Manga, Media::Anime];
+static MANGA_ONLY: &[Media] = &[Media::Manga];
 
 static MAL: TrackerInfo = TrackerInfo {
     id: MYANIMELIST,
@@ -63,6 +111,8 @@ static MAL: TrackerInfo = TrackerInfo {
     remove: true,
     per_minute: 30,
     default_score: ScoreFormat::Mal10,
+    user_agent: None,
+    extension_pkg: None,
 };
 
 static ANI: TrackerInfo = TrackerInfo {
@@ -75,14 +125,91 @@ static ANI: TrackerInfo = TrackerInfo {
     remove: true,
     per_minute: 25,
     default_score: ScoreFormat::Point10,
+    user_agent: None,
+    extension_pkg: None,
+};
+
+static KIT: TrackerInfo = TrackerInfo {
+    id: KITSU,
+    name: "Kitsu",
+    media: BOTH,
+    sign_in: SignInKind::Password,
+    dates: true,
+    private: true,
+    remove: true,
+    per_minute: 30,
+    default_score: ScoreFormat::KitsuAdvanced,
+    user_agent: None,
+    extension_pkg: None,
+};
+
+static MU: TrackerInfo = TrackerInfo {
+    id: MANGAUPDATES,
+    name: "MangaUpdates",
+    media: MANGA_ONLY,
+    sign_in: SignInKind::Password,
+    dates: false,
+    private: false,
+    remove: true,
+    per_minute: 30,
+    default_score: ScoreFormat::Decimal10,
+    user_agent: None,
+    extension_pkg: None,
+};
+
+static SHIKI: TrackerInfo = TrackerInfo {
+    id: SHIKIMORI,
+    name: "Shikimori",
+    media: BOTH,
+    sign_in: SignInKind::CodeSecret,
+    dates: false,
+    private: false,
+    remove: true,
+    per_minute: 30,
+    default_score: ScoreFormat::Mal10,
+    user_agent: None,
+    extension_pkg: None,
+};
+
+#[cfg(target_os = "android")]
+const BANGUMI_AGENT: &str = concat!("holo-collab/HoloManga/", env!("CARGO_PKG_VERSION"), " (Android) (https://github.com/holo-collab/holo-manga)");
+#[cfg(target_os = "windows")]
+const BANGUMI_AGENT: &str = concat!("holo-collab/HoloManga/", env!("CARGO_PKG_VERSION"), " (Windows) (https://github.com/holo-collab/holo-manga)");
+#[cfg(target_os = "macos")]
+const BANGUMI_AGENT: &str = concat!("holo-collab/HoloManga/", env!("CARGO_PKG_VERSION"), " (macOS) (https://github.com/holo-collab/holo-manga)");
+#[cfg(not(any(target_os = "android", target_os = "windows", target_os = "macos")))]
+const BANGUMI_AGENT: &str = concat!("holo-collab/HoloManga/", env!("CARGO_PKG_VERSION"), " (Linux) (https://github.com/holo-collab/holo-manga)");
+
+/// Bangumi asks apps to name themselves; the shape is Mihon's, the project page is assumed.
+static BGM: TrackerInfo = TrackerInfo {
+    id: BANGUMI,
+    name: "Bangumi",
+    media: BOTH,
+    sign_in: SignInKind::CodeSecret,
+    dates: false,
+    private: true,
+    remove: false,
+    per_minute: 30,
+    default_score: ScoreFormat::Mal10,
+    user_agent: Some(BANGUMI_AGENT),
+    extension_pkg: None,
 };
 
 pub fn tracker(id: i32) -> Option<&'static TrackerInfo> {
     match id {
         MYANIMELIST => Some(&MAL),
         ANILIST => Some(&ANI),
+        KITSU => Some(&KIT),
+        MANGAUPDATES => Some(&MU),
+        SHIKIMORI => Some(&SHIKI),
+        BANGUMI => Some(&BGM),
         _ => None,
     }
+}
+
+/// A tracker that works through an extension instead of a sign-in.
+pub fn self_hosted(id: i32) -> bool {
+    tracker(id).is_some_and(|t| t.sign_in == SignInKind::Extension)
 }
 
 /// Every tracker this build knows, in the order they are listed.
@@ -92,15 +219,22 @@ pub fn known() -> &'static [i32] {
 
 const ALL_STATUSES: &[Status] =
     &[Status::Reading, Status::Completed, Status::OnHold, Status::Dropped, Status::Planned, Status::Rereading];
+const FIVE_STATUSES: &[Status] = &[Status::Reading, Status::Completed, Status::OnHold, Status::Dropped, Status::Planned];
 
+/// The statuses a tracker offers, in the order Mihon lists them.
 pub fn statuses(id: i32) -> &'static [Status] {
-    if tracker(id).is_some() { ALL_STATUSES } else { &[] }
+    match id {
+        MYANIMELIST | ANILIST | SHIKIMORI => ALL_STATUSES,
+        KITSU | BANGUMI | MANGAUPDATES => FIVE_STATUSES,
+        _ => &[],
+    }
 }
 
 /// Mihon's number for a status on that tracker, so links keep their meaning across Mihon.
+/// A number of 0 is a real status on MangaUpdates (its Reading list), never "not set".
 pub fn status_code(id: i32, s: Status) -> Option<i32> {
     match id {
-        ANILIST => Some(match s {
+        ANILIST | SHIKIMORI => Some(match s {
             Status::Reading => 1,
             Status::Completed => 2,
             Status::OnHold => 3,
@@ -116,6 +250,30 @@ pub fn status_code(id: i32, s: Status) -> Option<i32> {
             Status::Planned => 6,
             Status::Rereading => 7,
         }),
+        KITSU => match s {
+            Status::Reading => Some(1),
+            Status::Completed => Some(2),
+            Status::OnHold => Some(3),
+            Status::Dropped => Some(4),
+            Status::Planned => Some(5),
+            Status::Rereading => None,
+        },
+        BANGUMI => match s {
+            Status::Planned => Some(1),
+            Status::Completed => Some(2),
+            Status::Reading => Some(3),
+            Status::OnHold => Some(4),
+            Status::Dropped => Some(5),
+            Status::Rereading => None,
+        },
+        MANGAUPDATES => match s {
+            Status::Reading => Some(0),
+            Status::Planned => Some(1),
+            Status::Completed => Some(2),
+            Status::Dropped => Some(3),
+            Status::OnHold => Some(4),
+            Status::Rereading => None,
+        },
         _ => None,
     }
 }
@@ -138,6 +296,16 @@ pub fn status_word(s: Status, m: Media) -> &'static str {
     }
 }
 
+/// The word a site uses for a status where its meaning differs from the common word.
+pub fn status_word_on(tracker: i32, s: Status, m: Media) -> &'static str {
+    match (tracker, s) {
+        (MANGAUPDATES, Status::Planned) => "Wish list",
+        (MANGAUPDATES, Status::Dropped) => "Unfinished",
+        (KOMGA | KAVITA | SUWAYOMI, Status::Planned) => "Unread",
+        _ => status_word(s, m),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,7 +316,7 @@ mod tests {
         assert_eq!(tracker(2).unwrap().name, "AniList");
         assert_eq!(tracker(1).unwrap().name, "MyAnimeList");
         assert_eq!(known(), &[ANILIST, MYANIMELIST]);
-        assert!(tracker(3).is_none());
+        assert!(tracker(99).is_none());
     }
 
     #[test]
@@ -174,6 +342,69 @@ mod tests {
                 assert_eq!(status_of(t, status_code(t, s).unwrap()), Some(s));
             }
         }
+    }
+
+    #[test]
+    fn stage_three_facts_are_mihons() {
+        let k = tracker(KITSU).unwrap();
+        assert_eq!((k.name, k.media, k.sign_in, k.dates, k.private, k.remove, k.per_minute), ("Kitsu", &[Media::Manga, Media::Anime][..], SignInKind::Password, true, true, true, 30));
+        assert_eq!(k.default_score, ScoreFormat::KitsuAdvanced);
+        let m = tracker(MANGAUPDATES).unwrap();
+        assert_eq!((m.name, m.media, m.sign_in, m.dates, m.private, m.remove), ("MangaUpdates", &[Media::Manga][..], SignInKind::Password, false, false, true));
+        assert_eq!(m.default_score, ScoreFormat::Decimal10);
+        let s = tracker(SHIKIMORI).unwrap();
+        assert_eq!((s.name, s.media, s.sign_in, s.dates, s.private, s.remove), ("Shikimori", &[Media::Manga, Media::Anime][..], SignInKind::CodeSecret, false, false, true));
+        let b = tracker(BANGUMI).unwrap();
+        assert_eq!((b.name, b.media, b.sign_in, b.dates, b.private, b.remove), ("Bangumi", &[Media::Manga, Media::Anime][..], SignInKind::CodeSecret, false, true, false));
+        assert!(b.user_agent.unwrap().starts_with("holo-collab/HoloManga/"));
+        for t in [KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI] {
+            let i = tracker(t).unwrap();
+            assert_eq!((i.per_minute, i.extension_pkg), (30, None));
+            assert_eq!(i.user_agent.is_some(), t == BANGUMI, "only Bangumi names itself");
+        }
+        for t in [ANILIST, MYANIMELIST] {
+            assert_eq!((tracker(t).unwrap().user_agent, tracker(t).unwrap().extension_pkg), (None, None));
+        }
+    }
+
+    #[test]
+    fn stage_three_status_numbers_are_mihons() {
+        assert_eq!(status_code(KITSU, Status::Planned), Some(5));
+        assert!(!statuses(KITSU).contains(&Status::Rereading));
+        assert_eq!(status_code(SHIKIMORI, Status::Rereading), Some(6));
+        assert_eq!(status_code(BANGUMI, Status::Reading), Some(3));
+        assert_eq!(status_code(BANGUMI, Status::Planned), Some(1));
+        assert_eq!(status_code(MANGAUPDATES, Status::Dropped), Some(3));
+        assert_eq!(status_code(MANGAUPDATES, Status::OnHold), Some(4));
+        // Mihon's list order.
+        assert_eq!(statuses(MANGAUPDATES), &[Status::Reading, Status::Completed, Status::OnHold, Status::Dropped, Status::Planned]);
+        assert_eq!(statuses(SHIKIMORI).len(), 6);
+        for t in [KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI] {
+            for &s in statuses(t) {
+                assert_eq!(status_of(t, status_code(t, s).unwrap()), Some(s), "{t} {s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn status_zero_is_reading_on_mangaupdates_and_hikka() {
+        assert_eq!(status_of(MANGAUPDATES, 0), Some(Status::Reading));
+        assert_eq!(status_of(ANILIST, 0), None);
+    }
+
+    #[test]
+    fn site_words_where_the_site_differs() {
+        assert_eq!(status_word_on(MANGAUPDATES, Status::Planned, Media::Manga), "Wish list");
+        assert_eq!(status_word_on(MANGAUPDATES, Status::Dropped, Media::Manga), "Unfinished");
+        assert_eq!(status_word_on(KITSU, Status::Planned, Media::Anime), "Plan to watch");
+        assert_eq!(status_word_on(KOMGA, Status::Planned, Media::Manga), "Unread");
+        assert_eq!(status_word_on(ANILIST, Status::Dropped, Media::Manga), "Dropped");
+    }
+
+    #[test]
+    fn the_first_two_trackers_are_still_the_only_known_ones() {
+        assert_eq!(known(), &[ANILIST, MYANIMELIST]);
+        assert!(!self_hosted(KITSU) && !self_hosted(KOMGA));
     }
 
     #[test]

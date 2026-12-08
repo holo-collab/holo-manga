@@ -1,4 +1,4 @@
-//! Tracker sites (AniList, MyAnimeList) as plain request-building and reply-reading functions.
+//! Tracker sites (AniList, MyAnimeList and the ones added after them) as plain request-building and reply-reading functions.
 //! Nothing here touches the network except `http::UreqNet`.
 
 pub mod accounts;
@@ -31,7 +31,8 @@ pub use worker::{Event, Job, Worker, WorkerConfig};
 pub use error::{TrackError, sort_reply};
 pub use http::{HttpReply, HttpRequest, Net, UreqNet};
 pub use secret::Token;
+pub use api::{Me, Remote};
 pub use trackers::{
-    ANILIST, MYANIMELIST, Media, Platform, ScoreFormat, SignInKind, Status, TrackerInfo, known, status_code,
-    status_of, status_word, statuses, tracker,
+    ANILIST, BANGUMI, KITSU, MANGAUPDATES, MYANIMELIST, Media, Platform, SHIKIMORI, ScoreFormat, SignInKind, Status,
+    TrackerInfo, known, self_hosted, status_code, status_of, status_word, status_word_on, statuses, tracker,
 };

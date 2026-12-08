@@ -62,7 +62,7 @@ fn test_clients(t: i32, on: Platform) -> Option<Client> {
         (MYANIMELIST, Platform::Desktop) => ("test-client", "http://127.0.0.1:47821/myanimelist"),
         _ => return None,
     };
-    Some(Client { id, redirect })
+    Some(Client { id, secret: "", redirect })
 }
 
 fn free_port() -> u16 {
@@ -161,7 +161,7 @@ impl H {
 
     fn account(&self, tracker: i32, token: &str) {
         let renew = (tracker == MYANIMELIST).then(|| Token::new("ren-1".into()));
-        save_account(&self.dir, &Account { tracker, token: Token::new(token.into()), renew, expires_ms: 0, expired: false }).unwrap();
+        save_account(&self.dir, &Account { tracker, token: Token::new(token.into()), renew, expires_ms: 0, expired: false, user: String::new() }).unwrap();
     }
 
     fn link(&self, manga: i64, tracker: i32, total: i32) {
@@ -555,7 +555,7 @@ fn a_taken_port_still_gives_the_address_for_pasting() {
 #[test]
 fn mal_renews_once_then_sends() {
     let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, MAL_TOKENS), FakeAnswer::Json(200, MAL_ENTRY), FakeAnswer::Json(200, MAL_SAVED)]);
-    save_account(&h.dir, &Account { tracker: MYANIMELIST, token: Token::new("tok-old".into()), renew: Some(Token::new("ren-1".into())), expires_ms: T0 - 1000, expired: false }).unwrap();
+    save_account(&h.dir, &Account { tracker: MYANIMELIST, token: Token::new("tok-old".into()), renew: Some(Token::new("ren-1".into())), expires_ms: T0 - 1000, expired: false, user: String::new() }).unwrap();
     h.link(1, MYANIMELIST, 120);
     h.wish(1, MYANIMELIST, Field::Progress, 43.0, T0);
     h.poke();
@@ -570,9 +570,53 @@ fn mal_renews_once_then_sends() {
 }
 
 #[test]
+fn a_token_ending_within_five_minutes_is_renewed_first() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, MAL_TOKENS), FakeAnswer::Json(200, MAL_ENTRY), FakeAnswer::Json(200, MAL_SAVED)]);
+    save_account(&h.dir, &Account { tracker: MYANIMELIST, token: Token::new("tok-old".into()), renew: Some(Token::new("ren-1".into())), expires_ms: T0 + 240_000, expired: false, user: String::new() }).unwrap();
+    h.link(1, MYANIMELIST, 120);
+    h.wish(1, MYANIMELIST, Field::Progress, 43.0, T0);
+    h.poke();
+    assert!(h.seen()[0].starts_with("POST /v1/oauth2/token"), "{:?}", h.seen());
+    assert!(h.seen()[2].starts_with("PUT /v2/manga/1001/my_list_status"), "{:?}", h.seen());
+}
+
+#[test]
+fn a_token_with_more_than_five_minutes_left_is_not_renewed() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, MAL_ENTRY), FakeAnswer::Json(200, MAL_SAVED)]);
+    save_account(&h.dir, &Account { tracker: MYANIMELIST, token: Token::new("tok-old".into()), renew: Some(Token::new("ren-1".into())), expires_ms: T0 + 400_000, expired: false, user: String::new() }).unwrap();
+    h.link(1, MYANIMELIST, 120);
+    h.wish(1, MYANIMELIST, Field::Progress, 43.0, T0);
+    h.poke();
+    assert!(h.seen()[0].starts_with("GET /v2/manga/1001"), "{:?}", h.seen());
+    assert_eq!(h.seen().len(), 2);
+}
+
+#[test]
+fn a_password_sign_in_is_refused_politely_until_built() {
+    let mut h = H::new(clk!(), vec![]);
+    let evs = h.job(Job::SignInPassword { tracker: crate::trackers::KITSU, user: Token::new("a@b.test".into()), password: Token::new("pw-secret-1".into()) });
+    match evs.iter().find(|e| matches!(e, Event::SignInFailed { .. })) {
+        Some(Event::SignInFailed { tracker, why }) => assert_eq!((*tracker, why.as_str()), (crate::trackers::KITSU, "This build cannot sign in to that site yet.")),
+        _ => panic!("{evs:?}"),
+    }
+    assert_eq!(h.site.count(), 0, "no request");
+    assert!(!format!("{:?}", Job::SignInPassword { tracker: 3, user: Token::new("u-leak".into()), password: Token::new("pw-leak".into()) }).contains("leak"));
+}
+
+#[test]
+fn a_sign_in_keeps_the_sites_user() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, VIEWER)]);
+    let evs = h.job(Job::SignIn { tracker: ANILIST });
+    let address = evs.iter().find_map(|e| match e { Event::OpenAddress { address, .. } => Some(address.expose().to_string()), _ => None }).unwrap();
+    let st = state_of(&address);
+    h.job(Job::Returned { address: Token::new(format!("holomanga://anilist-auth#access_token=tok-9&expires_in=60&state={st}")) });
+    assert_eq!(load_accounts(&h.dir)[0].user, "2001");
+}
+
+#[test]
 fn a_refused_renewal_asks_for_a_new_sign_in() {
     let mut h = H::new(clk!(), vec![FakeAnswer::Json(400, r#"{"error":"invalid_grant"}"#)]);
-    save_account(&h.dir, &Account { tracker: MYANIMELIST, token: Token::new("tok-old".into()), renew: Some(Token::new("ren-1".into())), expires_ms: T0 - 1000, expired: false }).unwrap();
+    save_account(&h.dir, &Account { tracker: MYANIMELIST, token: Token::new("tok-old".into()), renew: Some(Token::new("ren-1".into())), expires_ms: T0 - 1000, expired: false, user: String::new() }).unwrap();
     h.link(1, MYANIMELIST, 120);
     h.wish(1, MYANIMELIST, Field::Progress, 43.0, T0);
     let evs = h.poke();

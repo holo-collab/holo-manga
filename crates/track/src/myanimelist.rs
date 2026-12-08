@@ -1,4 +1,4 @@
-use crate::api::{Api, day_noon_utc, pct};
+use crate::api::{Api, Me, Remote, day_noon_utc, pct};
 use crate::date::ymd;
 use crate::entry::{Found, ListEntry, Write};
 use crate::error::TrackError;
@@ -55,6 +55,7 @@ fn get(url: String, t: &Token) -> HttpRequest {
         url,
         headers: vec![("Authorization".into(), format!("Bearer {}", t.expose())), ("Accept".into(), "application/json".into())],
         body: None,
+        ..Default::default()
     }
 }
 
@@ -175,9 +176,9 @@ impl Api for MyAnimeList {
         Ok(found_of(&v, m, self).into_iter().collect())
     }
 
-    fn get_entry(&self, remote_id: i64, m: Media, t: &Token) -> HttpRequest {
+    fn get_entry(&self, r: &Remote, m: Media, t: &Token) -> HttpRequest {
         let count = if m == Media::Manga { "num_chapters" } else { "num_episodes" };
-        get(format!("{BASE}/{}/{remote_id}?fields={count},my_list_status{{start_date,finish_date}}", path(m)), t)
+        get(format!("{BASE}/{}/{}?fields={count},my_list_status{{start_date,finish_date}}", path(m), r.id), t)
     }
 
     fn read_entry(&self, body: &str, m: Media) -> Result<Option<ListEntry>, TrackError> {
@@ -189,7 +190,7 @@ impl Api for MyAnimeList {
         Ok(Some(status_entry(s, v["id"].as_i64().unwrap_or(0), m, total_of(&v, m))))
     }
 
-    fn save(&self, remote_id: i64, _entry_id: i64, m: Media, w: &Write, tz_offset_ms: i64, t: &Token) -> HttpRequest {
+    fn save(&self, r: &Remote, m: Media, w: &Write, tz_offset_ms: i64, t: &Token) -> HttpRequest {
         let mut f: Vec<String> = Vec::new();
         if let Some(p) = w.progress {
             let k = if m == Media::Manga { "num_chapters_read" } else { "num_watched_episodes" };
@@ -211,13 +212,14 @@ impl Api for MyAnimeList {
         }
         HttpRequest {
             method: "PUT",
-            url: format!("{BASE}/{}/{remote_id}/my_list_status", path(m)),
+            url: format!("{BASE}/{}/{}/my_list_status", path(m), r.id),
             headers: vec![
                 ("Authorization".into(), format!("Bearer {}", t.expose())),
                 ("Content-Type".into(), "application/x-www-form-urlencoded".into()),
                 ("Accept".into(), "application/json".into()),
             ],
             body: Some(f.join("&")),
+            ..Default::default()
         }
     }
 
@@ -230,20 +232,20 @@ impl Api for MyAnimeList {
         Ok(status_entry(&v, 0, m, 0))
     }
 
-    fn remove(&self, remote_id: i64, _entry_id: i64, m: Media, t: &Token) -> HttpRequest {
-        let mut r = get(format!("{BASE}/{}/{remote_id}/my_list_status", path(m)), t);
-        r.method = "DELETE";
-        r
+    fn remove(&self, r: &Remote, m: Media, t: &Token) -> HttpRequest {
+        let mut req = get(format!("{BASE}/{}/{}/my_list_status", path(m), r.id), t);
+        req.method = "DELETE";
+        req
     }
 
     fn whoami(&self, t: &Token) -> HttpRequest {
         get(format!("{BASE}/users/@me"), t)
     }
 
-    fn read_whoami(&self, body: &str) -> Result<(String, ScoreFormat), TrackError> {
+    fn read_whoami(&self, body: &str) -> Result<Me, TrackError> {
         let v = parse(body)?;
         let name = v["name"].as_str().ok_or_else(|| TrackError::Permanent("the reply held no account".into()))?;
-        Ok((name.to_string(), ScoreFormat::Mal10))
+        Ok(Me { name: name.to_string(), user: v["id"].as_i64().map(|i| i.to_string()).unwrap_or_default(), score: ScoreFormat::Mal10 })
     }
 
     fn entry_url(&self, remote_id: i64, m: Media) -> String {
@@ -260,6 +262,10 @@ mod tests {
 
     fn tok() -> Token {
         Token::new("tok-1".into())
+    }
+
+    fn rm(id: i64) -> Remote<'static> {
+        Remote { id, ..Default::default() }
     }
 
     #[test]
@@ -295,7 +301,7 @@ mod tests {
 
     #[test]
     fn mal_anime_progress_is_watched_episodes() {
-        let r = MyAnimeList.save(1001, 0, Media::Anime, &Write { progress: Some(12), status: Some(Status::Reading), ..Default::default() }, 0, &tok());
+        let r = MyAnimeList.save(&rm(1001), Media::Anime, &Write { progress: Some(12), status: Some(Status::Reading), ..Default::default() }, 0, &tok());
         assert_eq!((r.method, r.url.as_str()), ("PUT", "https://api.myanimelist.net/v2/anime/1001/my_list_status"));
         let b = r.body.unwrap();
         assert!(b.contains("num_watched_episodes=12") && b.contains("status=watching"), "{b}");
@@ -305,23 +311,23 @@ mod tests {
     #[test]
     fn mal_rereading_is_reading_with_a_flag() {
         let w = Write { status: Some(Status::Rereading), ..Default::default() };
-        let b = MyAnimeList.save(1, 0, Media::Manga, &w, 0, &tok()).body.unwrap();
+        let b = MyAnimeList.save(&rm(1), Media::Manga, &w, 0, &tok()).body.unwrap();
         assert!(b.contains("status=reading") && b.contains("is_rereading=true"), "{b}");
-        let b = MyAnimeList.save(1, 0, Media::Anime, &w, 0, &tok()).body.unwrap();
+        let b = MyAnimeList.save(&rm(1), Media::Anime, &w, 0, &tok()).body.unwrap();
         assert!(b.contains("status=watching") && b.contains("is_rewatching=true"), "{b}");
         let w = Write { status: Some(Status::Planned), ..Default::default() };
-        let b = MyAnimeList.save(1, 0, Media::Manga, &w, 0, &tok()).body.unwrap();
+        let b = MyAnimeList.save(&rm(1), Media::Manga, &w, 0, &tok()).body.unwrap();
         assert!(b.contains("status=plan_to_read") && b.contains("is_rereading=false"), "{b}");
     }
 
     #[test]
     fn mal_save_sends_only_what_changed_and_dates_as_the_local_day() {
-        let b = MyAnimeList.save(1, 0, Media::Manga, &Write { progress: Some(5), ..Default::default() }, 0, &tok()).body.unwrap();
+        let b = MyAnimeList.save(&rm(1), Media::Manga, &Write { progress: Some(5), ..Default::default() }, 0, &tok()).body.unwrap();
         assert_eq!(b, "num_chapters_read=5");
         let tz = 7 * 3_600_000;
         let start = from_ymd(2025, 3, 11, 0) + 17 * 3_600_000 + 30 * 60_000;
         let w = Write { start_ms: Some(start), finish_ms: Some(0), score: Some(8.0), ..Default::default() };
-        let b = MyAnimeList.save(1, 0, Media::Manga, &w, tz, &tok()).body.unwrap();
+        let b = MyAnimeList.save(&rm(1), Media::Manga, &w, tz, &tok()).body.unwrap();
         assert_eq!(b, "score=8&start_date=2025-03-12&finish_date=");
     }
 
@@ -348,16 +354,16 @@ mod tests {
 
     #[test]
     fn mal_reads_who_i_am() {
-        assert_eq!(MyAnimeList.read_whoami(include_str!("../testdata/mal_me.json")).unwrap(), ("Holo Tester".into(), ScoreFormat::Mal10));
+        assert_eq!(MyAnimeList.read_whoami(include_str!("../testdata/mal_me.json")).unwrap(), Me { name: "Holo Tester".into(), user: "3001".into(), score: ScoreFormat::Mal10 });
         let r = MyAnimeList.whoami(&tok());
         assert_eq!((r.method, r.url.as_str()), ("GET", "https://api.myanimelist.net/v2/users/@me"));
     }
 
     #[test]
     fn mal_remove_and_entry_requests() {
-        let r = MyAnimeList.remove(1001, 0, Media::Anime, &tok());
+        let r = MyAnimeList.remove(&rm(1001), Media::Anime, &tok());
         assert_eq!((r.method, r.url.as_str()), ("DELETE", "https://api.myanimelist.net/v2/anime/1001/my_list_status"));
-        let r = MyAnimeList.get_entry(1001, Media::Manga, &tok());
+        let r = MyAnimeList.get_entry(&rm(1001), Media::Manga, &tok());
         assert!(r.url.starts_with("https://api.myanimelist.net/v2/manga/1001?fields=num_chapters,my_list_status{start_date,finish_date}"), "{}", r.url);
     }
 

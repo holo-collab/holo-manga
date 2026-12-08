@@ -3,7 +3,7 @@
 //! sign-in steps. Nothing here starts by itself: a shell starts it on the first tracking command.
 
 use crate::accounts::{Account, load_accounts, remove_account, save_account};
-use crate::api::{Api, api};
+use crate::api::{Api, Me, Remote, api};
 use crate::clients::Client;
 use crate::entry::{Found, ListEntry};
 use crate::error::{TrackError, sort_reply};
@@ -12,9 +12,9 @@ use crate::link::TrackLink;
 use crate::loopback::{LOOPBACK_PORT, LOOPBACK_WAIT, Loopback};
 use crate::queue::{Plan, STUCK_AFTER_MS, plan};
 use crate::secret::Token;
-use crate::signin::{self, ReturnError, Returned};
+use crate::signin::{self, RENEW_EARLY_MS, ReturnError, Returned};
 use crate::store::{self, Connection, Field, LogResult, LogRow, QueueItem, Wish};
-use crate::trackers::{MYANIMELIST, Media, Platform, ScoreFormat, status_code, status_of, status_word, tracker};
+use crate::trackers::{BANGUMI, MYANIMELIST, Media, Platform, SHIKIMORI, ScoreFormat, status_code, status_of, status_word_on, tracker};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -25,6 +25,8 @@ pub enum Job {
     /// Look at the waiting list now.
     Poke,
     SignIn { tracker: i32 },
+    /// A name and password typed in the app (Kitsu, MangaUpdates). They are sent once and never kept.
+    SignInPassword { tracker: i32, user: Token, password: Token },
     /// The address a sign-in ended on (from the phone's hand-off, the listener, or a paste).
     Returned { address: Token },
     CancelSignIn,
@@ -116,6 +118,9 @@ enum Outcome {
     SignedOut,
 }
 
+/// No chain of requests for one action is longer than this.
+const MAX_CHAIN: usize = 8;
+
 struct Core {
     cfg: WorkerConfig,
     conn: Option<Connection>,
@@ -159,7 +164,7 @@ pub fn describe(w: &Wish) -> String {
     match w.field {
         Field::Progress => format!("{} {}", if w.media == Media::Anime { "episode" } else { "chapter" }, w.value as i64),
         Field::Status => match status_of(w.tracker, w.value as i32) {
-            Some(s) => format!("status {}", status_word(s, w.media)),
+            Some(s) => format!("status {}", status_word_on(w.tracker, s, w.media)),
             None => "status".to_string(),
         },
         Field::Score => format!("score {}", w.value),
@@ -233,6 +238,8 @@ impl Core {
             Job::Stop => return true,
             Job::Poke => {}
             Job::SignIn { tracker } => self.sign_in(tracker),
+            // The sign-in itself comes with the password task; until then it is refused in plain words.
+            Job::SignInPassword { tracker, .. } => self.say(Event::SignInFailed { tracker, why: "This build cannot sign in to that site yet.".into() }),
             Job::Returned { address } => self.returned(address),
             Job::CancelSignIn => {
                 signin::cancel(&self.cfg.data_dir);
@@ -332,23 +339,59 @@ impl Core {
     /// One request with the account's token. A site that takes renewal tokens gets one renewal
     /// and one more try when it says the token is no good.
     fn authed(&mut self, acct: &mut Account, limited: bool, renewed: &mut bool, build: &dyn Fn(&Token) -> HttpRequest) -> Result<HttpReply, Halt> {
+        self.authed_with(acct, limited, renewed, &|_| false, build)
+    }
+
+    /// Like `authed`, but a reply `accept` likes is handed back as it is instead of being sorted
+    /// into trouble (a 404 inside a chain, Kitsu's 500 for an entry already gone).
+    fn authed_with(
+        &mut self,
+        acct: &mut Account,
+        limited: bool,
+        renewed: &mut bool,
+        accept: &dyn Fn(&HttpReply) -> bool,
+        build: &dyn Fn(&Token) -> HttpRequest,
+    ) -> Result<HttpReply, Halt> {
         let tracker = acct.tracker;
-        if !*renewed && acct.renew.is_some() && acct.expires_ms != 0 && acct.expires_ms <= self.now() {
+        // A token about to end is swapped before it does, so no request is wasted on a refusal.
+        if !*renewed && acct.renew.is_some() && acct.expires_ms != 0 && acct.expires_ms - RENEW_EARLY_MS <= self.now() {
             *renewed = true;
             self.renew(acct)?;
         }
         let first = self.raw(tracker, &build(&acct.token), limited)?;
+        if accept(&first) {
+            return Ok(first);
+        }
         match sort_reply(&first) {
             Ok(()) => Ok(first),
             Err(TrackError::SignedOut) if !*renewed && acct.renew.is_some() => {
                 *renewed = true;
                 self.renew(acct)?;
                 let again = self.raw(tracker, &build(&acct.token), limited)?;
+                if accept(&again) {
+                    return Ok(again);
+                }
                 sort_reply(&again)?;
                 Ok(again)
             }
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Reads the list entry: the first request, then each the site asks for after it. A 404 on
+    /// the first means "not on the list" when the site says so; a 404 later is the site's to read.
+    fn fetch_entry(&mut self, acct: &mut Account, site: &dyn Api, r: &Remote, media: Media, limited: bool, renewed: &mut bool) -> Result<Option<ListEntry>, Halt> {
+        let missing_ok = site.missing_is_404();
+        let first = self.authed_with(acct, limited, renewed, &|x| missing_ok && x.status == 404, &|t| site.get_entry(r, media, t))?;
+        if first.status == 404 {
+            return Ok(None);
+        }
+        let mut got = vec![first];
+        while got.len() < MAX_CHAIN && site.entry_more(r, media, &got, &acct.token).is_some() {
+            let step = self.authed_with(acct, limited, renewed, &|x| x.status == 404, &|t| site.entry_more(r, media, &got, t).unwrap_or_default())?;
+            got.push(step);
+        }
+        Ok(site.read_entry_all(&got, media)?)
     }
 
     fn mark_signed_out(&mut self, acct: &mut Account) {
@@ -472,6 +515,9 @@ impl Core {
         if !self.room(tracker, 2) {
             return Ok(Outcome::Rate);
         }
+        if let Err(h) = self.ensure_user(acct, site) {
+            return self.after_halt(conn, acct, items, h, now);
+        }
         match self.group_requests(conn, acct, site, &wishes, link.as_ref(), remote_id, media, now) {
             Ok(done) => {
                 for (i, it) in items.iter().enumerate() {
@@ -498,8 +544,16 @@ impl Core {
                 }
                 Ok(if done.rate { Outcome::Rate } else { Outcome::Done })
             }
-            Err(Halt::Rate) => Ok(Outcome::Rate),
-            Err(Halt::Fail(e)) => {
+            Err(h) => self.after_halt(conn, acct, items, h, now),
+        }
+    }
+
+    /// What a halt before or during a group means for its waiting items.
+    fn after_halt(&mut self, conn: &Connection, acct: &mut Account, items: &[QueueItem], h: Halt, now: i64) -> Result<Outcome, rusqlite::Error> {
+        let tracker = acct.tracker;
+        match h {
+            Halt::Rate => Ok(Outcome::Rate),
+            Halt::Fail(e) => {
                 for it in items {
                     store::failed(conn, it.id, &e, now)?;
                     let stuck = now - it.made_ms >= STUCK_AFTER_MS;
@@ -512,6 +566,22 @@ impl Core {
                 Ok(Outcome::Done)
             }
         }
+    }
+
+    /// Shikimori and Bangumi name the person in their addresses. An account that lacks it (one
+    /// taken from a backup) asks the site once before the first send and keeps the answer.
+    fn ensure_user(&mut self, acct: &mut Account, site: &dyn Api) -> Result<(), Halt> {
+        if !acct.user.is_empty() || !matches!(acct.tracker, SHIKIMORI | BANGUMI) {
+            return Ok(());
+        }
+        let mut renewed = false;
+        let reply = self.authed(acct, true, &mut renewed, &|t| site.whoami(t))?;
+        let me = site.read_whoami(&reply.body)?;
+        acct.user = me.user;
+        if save_account(&self.cfg.data_dir, acct).is_err() {
+            log::warn!("the site's user could not be saved");
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -528,8 +598,16 @@ impl Core {
     ) -> Result<GroupDone, Halt> {
         let tracker = acct.tracker;
         let mut renewed = false;
-        let reply = self.authed(acct, true, &mut renewed, &|t| site.get_entry(remote_id, media, t))?;
-        let entry = site.read_entry(&reply.body, media)?;
+        let user = acct.user.clone();
+        let base = Remote {
+            id: remote_id,
+            entry_id: link.map_or(0, |l| l.library_id),
+            url: link.map_or("", |l| l.tracking_url.as_str()),
+            user: &user,
+            source: 0,
+            current: None,
+        };
+        let entry = self.fetch_entry(acct, site, &base, media, true, &mut renewed)?;
         let mut out = GroupDone { log: Vec::new(), changed: false, refused: Vec::new(), unsent: Vec::new(), rate: false, error: None };
 
         if wishes.iter().any(|w| w.field == Field::Remove) {
@@ -540,8 +618,8 @@ impl Core {
                     }
                 }
                 Some(e) => {
-                    let entry_id = e.entry_id;
-                    self.authed(acct, true, &mut renewed, &|t| site.remove(remote_id, entry_id, media, t))?;
+                    let gone = Remote { entry_id: e.entry_id, current: Some(e), ..base };
+                    self.authed_with(acct, true, &mut renewed, &|x| site.remove_done(x), &|t| site.remove(&gone, media, t))?;
                     for w in wishes {
                         let (r, why) = if w.field == Field::Remove { (LogResult::Sent, "") } else { (LogResult::Skipped, "the entry was removed") };
                         out.log.push((w.clone(), r, why.to_string()));
@@ -553,7 +631,7 @@ impl Core {
 
         let link = link.cloned().unwrap_or_default();
         let tz = wishes[0].tz_offset_ms;
-        match self.write_wishes(conn, acct, site, wishes, &link, entry.as_ref(), remote_id, media, tz, now, &mut renewed) {
+        match self.write_wishes(conn, acct, site, wishes, &link, entry.as_ref(), &base, media, tz, now, &mut renewed) {
             Ok(Written { log, changed }) => {
                 out.log.extend(log);
                 out.changed |= changed;
@@ -570,7 +648,7 @@ impl Core {
                 let mut entry = entry;
                 for (i, w) in wishes.iter().enumerate() {
                     let one = std::slice::from_ref(w);
-                    match self.write_wishes(conn, acct, site, one, &link, entry.as_ref(), remote_id, media, tz, now, &mut renewed) {
+                    match self.write_wishes(conn, acct, site, one, &link, entry.as_ref(), &base, media, tz, now, &mut renewed) {
                         Ok(Written { log, changed }) => {
                             out.log.extend(log);
                             out.changed |= changed;
@@ -614,7 +692,7 @@ impl Core {
         wishes: &[Wish],
         link: &TrackLink,
         entry: Option<&ListEntry>,
-        remote_id: i64,
+        base: &Remote,
         media: Media,
         tz: i64,
         now: i64,
@@ -638,9 +716,17 @@ impl Core {
             Plan::Send(w) => (w, false),
             Plan::Add(w) => (w, true),
         };
-        let entry_id = if adding { 0 } else { entry.map_or(0, |e| e.entry_id) };
-        let reply = self.authed(acct, true, renewed, &|t| site.save(remote_id, entry_id, media, &write, tz, t))?;
-        let saved = site.read_saved(&reply.body, media)?;
+        let here = if adding { None } else { entry };
+        let rem = Remote { entry_id: here.map_or(0, |e| e.entry_id), current: here, ..*base };
+        let first = self.authed(acct, true, renewed, &|t| site.save(&rem, media, &write, tz, t))?;
+        let mut got = vec![first];
+        // The rest of a change that takes several requests goes out once the first has: it is
+        // counted against the pace but never held back, so a change is not left half done.
+        while got.len() < MAX_CHAIN && site.save_more(&rem, media, &write, tz, &got, &acct.token).is_some() {
+            let step = self.authed_with(acct, false, renewed, &|x| x.status == 404, &|t| site.save_more(&rem, media, &write, tz, &got, t).unwrap_or_default())?;
+            got.push(step);
+        }
+        let saved = site.read_saved_all(&got, media, &write, &rem)?;
         let fresh = refreshed(link, &saved, tracker, true, now);
         if store::save_link(conn, wishes[0].manga_id, &fresh).is_ok() {
             out.changed = true;
@@ -723,8 +809,8 @@ impl Core {
                 return;
             }
         };
-        let (tracker, account) = match got {
-            Returned::Token { tracker, token, expires_ms } => (tracker, Account { tracker, token, renew: None, expires_ms, expired: false }),
+        let (tracker, mut account) = match got {
+            Returned::Token { tracker, token, expires_ms } => (tracker, Account { tracker, token, renew: None, expires_ms, expired: false, user: String::new() }),
             Returned::Code { tracker, code, verifier, on } => {
                 let Some(client) = (self.cfg.clients)(tracker, on) else {
                     self.fail_sign_in("This build cannot sign in to that site yet.");
@@ -760,13 +846,14 @@ impl Core {
             Err(Halt::Fail(e)) => Err(e),
             Err(Halt::Rate) => return,
         };
-        let (name, score) = match who {
+        let Me { name, user, score } = match who {
             Ok(w) => w,
             Err(e) => {
                 self.fail_sign_in(&plain(&e));
                 return;
             }
         };
+        account.user = user;
         if save_account(&self.cfg.data_dir, &account).is_err() {
             self.fail_sign_in("The sign-in could not be saved.");
             return;
@@ -827,14 +914,19 @@ impl Core {
         }
     }
 
-    /// A call for the sheet. A refused sign-in marks the account and asks for a new one.
-    fn asked(&mut self, tracker: i32, build: &dyn Fn(&dyn Api, &Token) -> HttpRequest) -> Result<(HttpReply, &'static dyn Api), TrackError> {
+    /// Runs a call for the sheet with the tracker's account. A refused sign-in marks the account
+    /// and asks for a new one.
+    fn with_account<T>(
+        &mut self,
+        tracker: i32,
+        run: &mut dyn FnMut(&mut Self, &mut Account, &'static dyn Api, &mut bool) -> Result<T, Halt>,
+    ) -> Result<T, TrackError> {
         let Some(site) = api(tracker) else { return Err(TrackError::Permanent("no such site".into())) };
         let mut accounts = load_accounts(&self.cfg.data_dir);
         let Some(i) = accounts.iter().position(|a| a.tracker == tracker && !a.expired) else { return Err(TrackError::SignedOut) };
         let mut renewed = false;
-        match self.authed(&mut accounts[i], false, &mut renewed, &|t| build(site, t)) {
-            Ok(r) => Ok((r, site)),
+        match run(self, &mut accounts[i], site, &mut renewed) {
+            Ok(v) => Ok(v),
             Err(Halt::Fail(e)) => {
                 if e == TrackError::SignedOut {
                     self.mark_signed_out(&mut accounts[i]);
@@ -845,11 +937,16 @@ impl Core {
         }
     }
 
+    /// One call for the sheet.
+    fn asked(&mut self, tracker: i32, build: &dyn Fn(&dyn Api, &Token) -> HttpRequest) -> Result<(HttpReply, &'static dyn Api), TrackError> {
+        self.with_account(tracker, &mut |me, acct, site, renewed| me.authed(acct, false, renewed, &|t| build(site, t)).map(|r| (r, site)))
+    }
+
     fn search(&mut self, tracker: i32, media: Media, query: &str, ticket: u64) {
         let q = query.trim().to_string();
-        let by_id = q.strip_prefix("id:").and_then(|d| d.trim().parse::<i64>().ok());
-        let res = self.asked(tracker, &|s, t| match by_id {
-            Some(id) => s.by_id(id, media, t),
+        let by_id = q.strip_prefix("id:").map(|d| d.trim().to_string());
+        let res = self.asked(tracker, &|s, t| match by_id.as_deref().and_then(|text| s.by_id_text(text, media, t)) {
+            Some(r) => r,
             None => s.search(&q, media, t),
         });
         let results = res.and_then(|(r, s)| s.read_found(&r.body, media)).map_err(|e| plain(&e));
@@ -857,9 +954,12 @@ impl Core {
     }
 
     fn look(&mut self, manga_id: i64, tracker: i32, media: Media, found: Found) {
-        let id = found.remote_id;
-        let res = self.asked(tracker, &|s, t| s.get_entry(id, media, t));
-        match res.and_then(|(r, s)| s.read_entry(&r.body, media)) {
+        let res = self.with_account(tracker, &mut |me, acct, site, renewed| {
+            let user = acct.user.clone();
+            let remote = Remote { id: found.remote_id, url: &found.url, user: &user, ..Default::default() };
+            me.fetch_entry(acct, site, &remote, media, false, renewed)
+        });
+        match res {
             Ok(entry) => self.say(Event::Looked { manga_id, tracker, found, entry }),
             Err(e) => self.say(Event::LookFailed { manga_id, tracker, why: plain(&e) }),
         }

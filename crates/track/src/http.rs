@@ -1,24 +1,33 @@
+#[derive(Default)]
 pub struct HttpRequest {
     pub method: &'static str,
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
+    /// The extension source a self-hosted site's request must go through (sent by the source gate,
+    /// never by `UreqNet`).
+    pub via_source: Option<i64>,
+}
+
+/// Whether a header can carry a secret: Authorization, `auth`, anything named for a token or key.
+fn secret_header(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n == "authorization" || n == "auth" || n.contains("token") || n.contains("key")
 }
 
 impl std::fmt::Debug for HttpRequest {
-    /// Tokens ride in the Authorization header and in bodies, so neither is ever printed.
+    /// Tokens ride in headers and bodies and keys in the address after `?`, so none of those
+    /// is ever printed.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let headers: Vec<(&str, &str)> = self
-            .headers
-            .iter()
-            .map(|(k, v)| (k.as_str(), if k.eq_ignore_ascii_case("authorization") { "***" } else { v.as_str() }))
-            .collect();
+        let headers: Vec<(&str, &str)> = self.headers.iter().map(|(k, v)| (k.as_str(), if secret_header(k) { "***" } else { v.as_str() })).collect();
         let body = self.body.as_ref().map(|_| "***");
+        let url = self.url.split('?').next().unwrap_or("");
         f.debug_struct("HttpRequest")
             .field("method", &self.method)
-            .field("url", &self.url)
+            .field("url", &url)
             .field("headers", &headers)
             .field("body", &body)
+            .field("via_source", &self.via_source)
             .finish()
     }
 }
@@ -43,20 +52,26 @@ fn send_with(agent: &ureq::Agent, url: &str, r: &HttpRequest) -> Result<HttpRepl
         ureq::Error::Timeout(_) => "the site took too long to answer".to_string(),
         _ => "could not reach the site".to_string(),
     };
-    let ua = concat!("Holo Manga/", env!("CARGO_PKG_VERSION"));
+    // A site that asks for its own name gets only that one.
+    let own = r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("user-agent")).map(|(_, v)| v.as_str());
+    let ua = own.unwrap_or(concat!("Holo Manga/", env!("CARGO_PKG_VERSION")));
     let mut resp = match r.method {
         "GET" | "DELETE" => {
             let mut q = if r.method == "GET" { agent.get(url) } else { agent.delete(url) };
             q = q.header("User-Agent", ua);
-            for (k, v) in &r.headers {
+            for (k, v) in r.headers.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("user-agent")) {
                 q = q.header(k, v);
             }
             q.call().map_err(fail)?
         }
-        "POST" | "PUT" => {
-            let mut q = if r.method == "POST" { agent.post(url) } else { agent.put(url) };
+        "POST" | "PUT" | "PATCH" => {
+            let mut q = match r.method {
+                "POST" => agent.post(url),
+                "PUT" => agent.put(url),
+                _ => agent.patch(url),
+            };
             q = q.header("User-Agent", ua);
-            for (k, v) in &r.headers {
+            for (k, v) in r.headers.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("user-agent")) {
                 q = q.header(k, v);
             }
             q.send(r.body.as_deref().unwrap_or("")).map_err(fail)?
@@ -132,6 +147,7 @@ mod tests {
             url: "https://example.test/x".into(),
             headers: vec![("Authorization".into(), "Bearer tok-secret-1".into()), ("Accept".into(), "application/json".into())],
             body: Some("refresh_token=tok-secret-2".into()),
+            ..Default::default()
         };
         let s = format!("{r:?}");
         assert!(!s.contains("tok-secret"), "{s}");
@@ -143,7 +159,7 @@ mod tests {
     #[test]
     fn the_counting_net_counts_and_answers_nothing_useful() {
         let n = CountingNet::default();
-        let r = HttpRequest { method: "GET", url: "https://example.test/".into(), headers: vec![], body: None };
+        let r = HttpRequest { method: "GET", url: "https://example.test/".into(), headers: vec![], body: None, via_source: None };
         assert_eq!(n.send(&r).unwrap().status, 599);
         assert_eq!(n.send(&r).unwrap().status, 599);
         assert_eq!(n.count(), 2);
@@ -164,11 +180,89 @@ mod tests {
             s.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 42\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi").unwrap();
             seen
         });
-        let r = HttpRequest { method: "GET", url: format!("http://{addr}/a?b=1"), headers: vec![], body: None };
+        let r = HttpRequest { method: "GET", url: format!("http://{addr}/a?b=1"), headers: vec![], body: None, via_source: None };
         let reply = UreqNet.send(&r).unwrap();
         assert_eq!((reply.status, reply.retry_after_s, reply.body.as_str()), (429, Some(42), "hi"));
         let seen = h.join().unwrap().to_lowercase();
         assert!(seen.contains(&format!("user-agent: holo manga/{}", env!("CARGO_PKG_VERSION"))), "{seen}");
+    }
+
+    #[test]
+    fn a_request_never_prints_its_query_or_auth_headers() {
+        let r = HttpRequest {
+            method: "POST",
+            url: "https://k.test/api/Plugin/authenticate?apiKey=k-secret-1".into(),
+            headers: vec![
+                ("auth".into(), "tok-secret-3".into()),
+                ("X-Api-Key".into(), "k-secret-4".into()),
+                ("X-Session-Token".into(), "tok-secret-5".into()),
+                ("Accept".into(), "application/json".into()),
+            ],
+            body: Some("{}".into()),
+            ..Default::default()
+        };
+        let s = format!("{r:?}");
+        assert!(!s.contains("k-secret") && !s.contains("tok-secret"), "{s}");
+        assert!(s.contains("https://k.test/api/Plugin/authenticate"), "{s}");
+        assert!(!s.contains("apiKey") && !s.contains('?'), "the query is cut off: {s}");
+        assert!(s.contains("application/json"));
+    }
+
+    /// A tiny server that answers once and gives back what it was sent.
+    fn once() -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let h = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = s.read(&mut chunk).unwrap();
+                buf.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&buf).to_string();
+                if let Some(i) = text.find("\r\n\r\n") {
+                    let len = text.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                    if buf.len() >= i + 4 + len {
+                        break;
+                    }
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+            String::from_utf8_lossy(&buf).to_string()
+        });
+        (format!("http://{addr}/x"), h)
+    }
+
+    #[test]
+    fn patch_is_sent() {
+        let (url, h) = once();
+        let r = HttpRequest { method: "PATCH", url, headers: vec![("Content-Type".into(), "application/json".into())], body: Some("{\"a\":1}".into()), via_source: None };
+        let reply = UreqNet.send(&r).unwrap();
+        assert_eq!((reply.status, reply.body.as_str()), (200, "ok"));
+        let seen = h.join().unwrap();
+        assert!(seen.starts_with("PATCH /x "), "{seen}");
+        assert!(seen.ends_with("{\"a\":1}"), "{seen}");
+    }
+
+    #[test]
+    fn a_site_user_agent_replaces_ours() {
+        let (url, h) = once();
+        let r = HttpRequest {
+            method: "GET",
+            url,
+            headers: vec![("User-Agent".into(), "holo-collab/HoloManga/0.6.1 (Linux) (x)".into())],
+            body: None,
+            via_source: None,
+        };
+        UreqNet.send(&r).unwrap();
+        let seen = h.join().unwrap().to_lowercase();
+        let agents: Vec<&str> = seen.lines().filter(|l| l.starts_with("user-agent:")).collect();
+        assert_eq!(agents, vec!["user-agent: holo-collab/holomanga/0.6.1 (linux) (x)"], "{seen}");
     }
 
     #[test]
@@ -183,7 +277,7 @@ mod tests {
             s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
             String::from_utf8_lossy(&buf[..n]).to_string()
         });
-        let r = HttpRequest { method: "PUT", url: "https://api.myanimelist.net/v2/manga/1/my_list_status?x=1".into(), headers: vec![], body: Some("a=b".into()) };
+        let r = HttpRequest { method: "PUT", url: "https://api.myanimelist.net/v2/manga/1/my_list_status?x=1".into(), headers: vec![], body: Some("a=b".into()), via_source: None };
         let reply = RedirectNet { to: addr }.send(&r).unwrap();
         assert_eq!((reply.status, reply.body.as_str()), (200, "ok"));
         let seen = h.join().unwrap();

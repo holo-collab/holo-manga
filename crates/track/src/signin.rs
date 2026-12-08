@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 /// How long a sign-in may wait for the person to come back from the browser.
 pub const PENDING_MS: i64 = 600_000;
 
+/// A token that would end within this long is swapped before a request is sent with it.
+pub const RENEW_EARLY_MS: i64 = 300_000;
+
 const OAUTH: &str = "https://myanimelist.net/v1/oauth2";
 
 /// What a sign-in return carried.
@@ -99,14 +102,6 @@ pub fn begin(data_dir: &Path, tracker: i32, on: Platform, c: &Client, now_ms: i6
     Ok(Token::new(a))
 }
 
-/// The four registered return shapes, and the tracker each belongs to.
-const RETURNS: [(&str, i32); 4] = [
-    ("holomanga://anilist-auth", ANILIST),
-    ("holomanga://myanimelist-auth", MYANIMELIST),
-    ("http://127.0.0.1:47821/anilist", ANILIST),
-    ("http://127.0.0.1:47821/myanimelist", MYANIMELIST),
-];
-
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -147,9 +142,9 @@ fn same(a: &str, b: &str) -> bool {
 /// old. Nothing from the address is put in an error.
 pub fn take_return(data_dir: &Path, address: &str, now_ms: i64) -> Result<Returned, ReturnError> {
     let address = address.trim();
-    let (tracker, rest) = RETURNS
+    let (tracker, rest) = crate::clients::redirects()
         .iter()
-        .find_map(|&(prefix, t)| {
+        .find_map(|&(t, prefix)| {
             let rest = address.strip_prefix(prefix)?;
             matches!(rest.chars().next(), None | Some('?' | '#' | '/')).then_some((t, rest))
         })
@@ -195,11 +190,10 @@ pub fn take_return(data_dir: &Path, address: &str, now_ms: i64) -> Result<Return
 /// own site returns on, and the check value of this attempt. Reads only; nothing is ended here
 /// (`take_return` does that) and nothing from the address is kept or logged.
 pub(crate) fn return_matches(data_dir: &Path, tracker: i32, path_and_query: &str) -> bool {
-    let want = match tracker {
-        ANILIST => "/anilist/token",
-        MYANIMELIST => "/myanimelist",
-        _ => return false,
-    };
+    // The path this site's desktop return address ends in (AniList's page hands its token on at /token).
+    let Some(&(_, address)) = crate::clients::redirects().iter().find(|(t, a)| *t == tracker && a.starts_with("http://")) else { return false };
+    let own = address.split_once("://").and_then(|(_, rest)| rest.find('/').map(|i| &rest[i..])).unwrap_or("");
+    let want = if tracker == ANILIST { format!("{own}/token") } else { own.to_string() };
     let Some(p) = load_pending(data_dir) else { return false };
     let path = path_and_query.split(['?', '#']).next().unwrap_or("");
     if path != want || p.tracker != tracker {
@@ -223,6 +217,7 @@ fn form(url: String, fields: &[(&str, &str)]) -> HttpRequest {
             ("Accept".into(), "application/json".into()),
         ],
         body: Some(body.join("&")),
+        ..Default::default()
     }
 }
 
@@ -267,6 +262,7 @@ pub fn read_tokens(tracker: i32, body: &str, now_ms: i64) -> Result<Account, Tra
         renew: v["refresh_token"].as_str().filter(|t| !t.is_empty()).map(|t| Token::new(t.to_string())),
         expires_ms: v["expires_in"].as_i64().map_or(0, |s| now_ms + s * 1000),
         expired: false,
+        user: String::new(),
     })
 }
 
@@ -274,14 +270,15 @@ pub fn read_tokens(tracker: i32, body: &str, now_ms: i64) -> Result<Account, Tra
 mod tests {
     use super::*;
     use crate::accounts::test_dir;
+    use crate::trackers::{BANGUMI, KITSU, SHIKIMORI};
 
     const T0: i64 = 1_700_000_000_000;
 
     fn ani() -> Client {
-        Client { id: "test-client", redirect: "holomanga://anilist-auth" }
+        Client { id: "test-client", secret: "", redirect: "holomanga://anilist-auth" }
     }
     fn mal() -> Client {
-        Client { id: "test-client", redirect: "holomanga://myanimelist-auth" }
+        Client { id: "test-client", secret: "", redirect: "holomanga://myanimelist-auth" }
     }
     fn state_of(address: &str) -> String {
         address.split("state=").nth(1).unwrap().split('&').next().unwrap().to_string()
@@ -380,7 +377,7 @@ mod tests {
     #[test]
     fn the_listener_only_takes_this_attempts_return() {
         let d = test_dir("lm");
-        let c = Client { id: "test-client", redirect: "http://127.0.0.1:47821/myanimelist" };
+        let c = Client { id: "test-client", secret: "", redirect: "http://127.0.0.1:47821/myanimelist" };
         let st = state_of(begin(&d, MYANIMELIST, Platform::Desktop, &c, T0).unwrap().expose());
         assert!(return_matches(&d, MYANIMELIST, &format!("/myanimelist?code=c&state={st}")));
         assert!(!return_matches(&d, MYANIMELIST, "/myanimelist?code=c&state=nope"));
@@ -394,17 +391,56 @@ mod tests {
         assert!(!return_matches(&d, MYANIMELIST, &format!("/myanimelist?code=c&state={st}")));
     }
 
+    fn pending_for(d: &Path, tracker: i32, on: Platform) -> String {
+        let p = Pending { tracker, state: "st-1".into(), verifier: "v-1".into(), made_ms: T0, on };
+        save_pending(d, &p).unwrap();
+        p.state
+    }
+
+    #[test]
+    fn returns_are_recognised_from_the_registered_addresses() {
+        let d = test_dir("reg");
+        let st = pending_for(&d, SHIKIMORI, Platform::Phone);
+        match take_return(&d, &format!("holomanga://shikimori-auth?code=c-1&state={st}"), T0 + 1).unwrap() {
+            Returned::Code { tracker, code, on, .. } => assert_eq!((tracker, code.expose(), on), (SHIKIMORI, "c-1", Platform::Phone)),
+            _ => panic!("expected a code"),
+        }
+        let st = pending_for(&d, BANGUMI, Platform::Desktop);
+        match take_return(&d, &format!("http://127.0.0.1:47821/bangumi?code=c-2&state={st}"), T0 + 1).unwrap() {
+            Returned::Code { tracker, .. } => assert_eq!(tracker, BANGUMI),
+            _ => panic!("expected a code"),
+        }
+        // The two Stage 1 shapes are still returns, and a site's address does not take another's attempt.
+        let st = pending_for(&d, ANILIST, Platform::Desktop);
+        assert!(matches!(take_return(&d, &format!("http://127.0.0.1:47821/anilist#access_token=t&state={st}"), T0 + 1), Ok(Returned::Token { tracker: ANILIST, .. })));
+        let st = pending_for(&d, SHIKIMORI, Platform::Phone);
+        assert_eq!(take_return(&d, &format!("holomanga://bangumi-auth?code=c&state={st}"), T0 + 1).unwrap_err(), ReturnError::WrongState);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_listener_takes_the_new_sites_paths_too() {
+        let d = test_dir("lm3");
+        let st = pending_for(&d, SHIKIMORI, Platform::Desktop);
+        assert!(return_matches(&d, SHIKIMORI, &format!("/shikimori?code=c&state={st}")));
+        assert!(!return_matches(&d, SHIKIMORI, &format!("/bangumi?code=c&state={st}")));
+        let st = pending_for(&d, BANGUMI, Platform::Desktop);
+        assert!(return_matches(&d, BANGUMI, &format!("/bangumi?code=c&state={st}")));
+        assert!(!return_matches(&d, KITSU, &format!("/bangumi?code=c&state={st}")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn a_pasted_desktop_address_is_read() {
         let d = test_dir("paste");
-        let c = Client { id: "test-client", redirect: "http://127.0.0.1:47821/myanimelist" };
+        let c = Client { id: "test-client", secret: "", redirect: "http://127.0.0.1:47821/myanimelist" };
         let st = state_of(begin(&d, MYANIMELIST, Platform::Desktop, &c, T0).unwrap().expose());
         let pasted = format!("  http://127.0.0.1:47821/myanimelist?code=c-2&state={st}\n");
         match take_return(&d, &pasted, T0 + 1).unwrap() {
             Returned::Code { code, on, .. } => assert_eq!((code.expose(), on), ("c-2", Platform::Desktop)),
             _ => panic!("expected a code"),
         }
-        let c = Client { id: "test-client", redirect: "http://127.0.0.1:47821/anilist" };
+        let c = Client { id: "test-client", secret: "", redirect: "http://127.0.0.1:47821/anilist" };
         let st = state_of(begin(&d, ANILIST, Platform::Desktop, &c, T0).unwrap().expose());
         let pasted = format!("http://127.0.0.1:47821/anilist#access_token=tok%2B2&expires_in=10&state={st}");
         match take_return(&d, &pasted, T0).unwrap() {

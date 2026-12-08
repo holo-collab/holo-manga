@@ -126,7 +126,7 @@ mod tests {
     use crate::http::{HttpRequest, Net, RedirectNet};
 
     fn get(site: &FakeSite, path: &str) -> Result<crate::http::HttpReply, String> {
-        RedirectNet { to: site.addr }.send(&HttpRequest { method: "GET", url: format!("https://x.test{path}"), headers: vec![], body: None })
+        RedirectNet { to: site.addr }.send(&HttpRequest { method: "GET", url: format!("https://x.test{path}"), headers: vec![], body: None, via_source: None })
     }
 
     #[test]
@@ -147,7 +147,7 @@ mod tests {
     #[test]
     fn it_records_bodies() {
         let site = FakeSite::start(vec![FakeAnswer::Json(200, "{}")]);
-        let r = HttpRequest { method: "POST", url: "https://x.test/".into(), headers: vec![], body: Some("hello=1".into()) };
+        let r = HttpRequest { method: "POST", url: "https://x.test/".into(), headers: vec![], body: Some("hello=1".into()), via_source: None };
         RedirectNet { to: site.addr }.send(&r).unwrap();
         assert_eq!(site.bodies.lock().unwrap()[0], "hello=1");
     }
