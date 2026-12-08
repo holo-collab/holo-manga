@@ -1936,6 +1936,7 @@ version = "0.6.1"
 dependencies = [
  "block2 0.6.2",
  "holo-ext-wasm",
+ "holo-track",
  "image",
  "log",
  "manga-core",
