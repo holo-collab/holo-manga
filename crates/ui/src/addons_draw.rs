@@ -53,7 +53,7 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
                 AddonButton::Update => (ButtonKind::Primary, false),
                 AddonButton::Delete => (ButtonKind::Quiet, true),
             };
-            draw_button(gl, r, batch, pal, d, *rect, b.label(), kind, danger);
+            crate::parts::draw_nested_button(gl, r, batch, pal, d, *rect, b.label(), kind, danger);
         }
     }
 }
@@ -74,7 +74,7 @@ fn draw_source_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     r.text(gl, batch, &words, row.text_x, label_baseline(row.status.y, row.status.h, em_d), em_d, row.status.w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
     for (rect, b) in &row.buttons {
         let kind = ButtonKind::Tinted;
-        draw_button(gl, r, batch, pal, d, *rect, b.label(), kind, false);
+        crate::parts::draw_nested_button(gl, r, batch, pal, d, *rect, b.label(), kind, false);
     }
 }
 

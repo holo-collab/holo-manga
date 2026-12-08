@@ -157,7 +157,7 @@ pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batc
                             let vw = settings_value_w(r, pal, d, &kind);
                             r.text(gl, batch, val, row_value_right(e, d, false) - vw, y + h * 0.5 + 0.36 * pal.px(Role::RowValue, d), pal.px(Role::RowValue, d), 132.0 * d, soft, pal.weight(Role::RowValue));
                         }
-                        PageEnd::Button(w) => crate::parts::draw_button(gl, r, batch, pal, d, e, w, ButtonKind::Tinted, false),
+                        PageEnd::Button(w) => crate::parts::draw_nested_button(gl, r, batch, pal, d, e, w, ButtonKind::Tinted, false),
                         PageEnd::None => {}
                     }
                 }
