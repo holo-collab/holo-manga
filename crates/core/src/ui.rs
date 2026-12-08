@@ -8560,6 +8560,20 @@ impl AppState {
                     }
                 }
             }
+            // A row with an update pending updates from its button only; the rest of the row
+            // does what it does on a current row.
+            if ext.installed_code > 0 && ext.installed_code < ext.code {
+                let room = |b: Rect| {
+                    let (px, py) = (((44.0 * self.density - b.w) * 0.5).max(0.0), ((44.0 * self.density - b.h) * 0.5).max(0.0));
+                    Rect::new(b.x - px, b.y - py, b.w + 2.0 * px, b.h + 2.0 * py)
+                };
+                let (fx, fw) = self.ext_item_frame(idx, counts);
+                let (main, _) = self.ext_row_buttons(fx, fw, list_start + self.ext_item_y(idx, counts), true);
+                if !room(main).contains(x, rel_y) {
+                    self.open_repo_extension(&ext);
+                    return;
+                }
+            }
             self.tap_repo_extension(ext);
         }
     }
@@ -8781,16 +8795,20 @@ impl AppState {
     }
     }
 
+    /// Opens an installed extension. One with several languages opens the one the language
+    /// setting picks, else the first.
+    fn open_repo_extension(&mut self, ext: &RepoExtension) {
+        let mine: Vec<SourceInfo> = self.sources.iter().filter(|s| s.pkg_name == ext.pkg).cloned().collect();
+        match self.pick_language_source(&mine) {
+            Some(src) => self.open_source(src.clone()),
+            None => self.toast(format!("{} is up to date", ext.name)),
+        }
+    }
+
     /// The button on an extension's row: install or update it, once.
     pub fn tap_repo_extension(&mut self, ext: RepoExtension) {
         if ext.installed_code > 0 && ext.installed_code >= ext.code {
-            // Installed and current: its button opens it. An extension with several
-            // languages opens the one the language setting picks, else the first.
-            let mine: Vec<SourceInfo> = self.sources.iter().filter(|s| s.pkg_name == ext.pkg).cloned().collect();
-            match self.pick_language_source(&mine) {
-                Some(src) => self.open_source(src.clone()),
-                None => self.toast(format!("{} is up to date", ext.name)),
-            }
+            self.open_repo_extension(&ext);
             return;
         }
         if !self.begin_install(&ext) {

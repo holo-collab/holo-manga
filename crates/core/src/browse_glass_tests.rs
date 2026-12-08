@@ -234,14 +234,25 @@ fn rows_are_unchanged_when_tapped_install_update_open() {
     st.open_extensions_tab();
     st.ext_lang_filter = "ALL".into();
     st.cmds.clear();
-    // The first row is MangaDex (an update waits): a tap on its row updates it.
+    // The first row is MangaDex (an update waits): its words do not update it, its button does.
     let view = st.extensions_view();
     let counts = AppState::ext_group_counts(&view);
+    let (fx, fw) = st.ext_item_frame(0, counts);
     let top = st.ext_body_top() + st.ext_list_start() + st.ext_item_y(0, counts);
+    let (main, _) = st.ext_row_buttons(fx, fw, top, true);
     let (x, y) = (st.width * 0.5, top + 20.0);
+    assert!(x < main.x, "the middle of the row is the words, not the button");
     st.on_touch(0, x, y, 1000, &db);
     st.on_touch(2, x, y, 1030, &db);
-    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::InstallExtension { .. })) || !st.ext_installing.is_empty());
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::InstallExtension { .. })) && st.ext_installing.is_empty());
+    st.screen = Screen::Main(MainTab::Browse);
+    st.back_stack.clear();
+    st.open_extensions_tab();
+    st.cmds.clear();
+    let (x, y) = (main.x + main.w * 0.5, main.y + main.h * 0.5);
+    st.on_touch(0, x, y, 2000, &db);
+    st.on_touch(2, x, y, 2030, &db);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::InstallExtension { .. })) || !st.ext_installing.is_empty(), "the button updates");
 }
 
 #[test]

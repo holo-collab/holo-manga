@@ -118,3 +118,43 @@ fn the_header_button_opens_languages_and_no_longer_adds_a_repo() {
     assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::ShowTextPrompt { .. })));
     assert_eq!(st.screen, Screen::Languages);
 }
+
+/// Taps row `name` of the list: `Some(true)` on its text button, `Some(false)` on its words.
+fn tap_row(st: &mut AppState, name: &str, on_button: bool) {
+    let filtered = st.filtered_repo_extensions();
+    let idx = filtered.iter().position(|e| e.name == name).unwrap();
+    let counts = if st.glass_page() { AppState::ext_group_counts(&st.filtered_repo_extensions_counted()) } else { (0, 0) };
+    let (fx, fw) = st.ext_item_frame(idx, counts);
+    let row_top = st.ext_body_top() + st.ext_list_start() + st.ext_item_y(idx, counts);
+    let (main, _) = st.ext_row_buttons(fx, fw, row_top, filtered[idx].installed_code > 0);
+    let x = if on_button { main.x + main.w * 0.5 } else { fx + 60.0 * st.density };
+    st.handle_tap(x, row_top + st.ext_row_dp() * st.density * 0.5, 0, &db());
+}
+
+#[test]
+fn an_update_starts_only_from_its_button_not_from_the_rest_of_the_row() {
+    for (w, desktop) in [(400.0, false), (1280.0, true)] {
+        let mut st = state();
+        st.desktop = desktop;
+        st.width = w;
+        st.window_width = w;
+        st.fit_frame();
+        // The row that has an update pending: its words open the extension, as on a current row.
+        st.sources = vec![SourceInfo { id: 5, name: "Asura".into(), lang: "en".into(), pkg_name: st.repo_extensions[0].pkg.clone(), ..Default::default() }];
+        tap_row(&mut st, "Asura", false);
+        assert!(installs(&st).is_empty(), "width {w}: the name area started an update: {:?}", st.cmds);
+        assert!(!st.ext_updating.contains(&st.repo_extensions[0].pkg), "width {w}");
+        assert_eq!(st.screen, Screen::SourceBrowse, "it opened the extension");
+        st.screen = Screen::Main(MainTab::Browse);
+        st.back_stack.clear();
+        st.browse_subtab = BrowseSubTab::Extensions;
+        st.fit_frame();
+        // The button starts it.
+        tap_row(&mut st, "Asura", true);
+        assert_eq!(installs(&st), vec![st.repo_extensions[0].pkg.clone()], "width {w}: the button updates");
+        // A current row's words open it, as they did.
+        st.cmds.clear();
+        tap_row(&mut st, "Bato", false);
+        assert!(installs(&st).is_empty(), "width {w}");
+    }
+}
