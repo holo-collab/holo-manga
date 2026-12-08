@@ -647,3 +647,77 @@ fn the_players_episode_list_icon_is_a_target_the_pad_can_reach_and_press() {
         }
     }
 }
+
+fn effect_marks(st: &AppState) -> (bool, bool, bool, usize, bool, Screen, bool) {
+    let p = st.player.as_ref();
+    (st.jump_open, st.subtitles_open(), p.is_some_and(|p| p.drawer_open), st.cmds.len(), p.is_some_and(|p| p.playing), st.screen.clone(), p.is_some_and(|p| p.note.is_some()))
+}
+
+#[test]
+fn every_player_control_is_reached_by_the_pad_and_a_acts_on_it() {
+    for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (1280.0, 800.0)] {
+        let (_db0, st0) = player_with_episodes(w, h, true);
+        let n = st0.big_targets().len();
+        let ids: Vec<u64> = st0.big_targets().iter().map(|t| t.id).collect();
+        assert!(n >= 8, "{w}x{h}: back, list, subtitles, settings, full screen, three transport buttons and the seek bar: {n}");
+        for id in ids {
+            let (db, mut st) = player_with_episodes(w, h, true);
+            let t = st.big_targets().into_iter().find(|t| t.id == id).unwrap();
+            let rects: Vec<Rect> = st.big_targets().iter().map(|t| t.rect).collect();
+            let start = st.big_targets().iter().position(|x| Some(x.id) == lit(&mut st).map(|l| l.id)).unwrap();
+            let to = st.big_targets().iter().position(|x| x.id == id).unwrap();
+            assert!(big_nav::reachable(start, &rects)[to], "{w}x{h}: control at {:?} cannot be reached", t.rect);
+            st.big.focus = Some(t.id);
+            st.big.focus_rect = t.rect;
+            let before = effect_marks(&st);
+            let was = st.player.as_ref().unwrap().playing;
+            assert!(press(&mut st, &db, PadButton::A));
+            let after = effect_marks(&st);
+            assert!(before != after || Some(was) != st.player.as_ref().map(|p| p.playing), "{w}x{h}: A on {:?} did nothing", t.rect);
+            if st.jump_open || st.player.as_ref().is_some_and(|p| p.drawer_open) {
+                one_highlight(&mut st);
+                assert!(press(&mut st, &db, PadButton::B));
+                assert!(!st.jump_open && !st.player.as_ref().unwrap().drawer_open);
+                assert_eq!(lit(&mut st).map(|l| l.id), Some(id), "{w}x{h}: B returns the highlight to the icon that opened the panel");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_players_auto_hide_does_not_swallow_the_first_press() {
+    let (db, mut st) = player(1280.0, 720.0);
+    // Hidden bars: the first direction shows them with the highlight, the second moves it.
+    assert!(press(&mut st, &db, dir(Dir::Up)));
+    let first = lit(&mut st).expect("bars lit by the first press");
+    assert!(press(&mut st, &db, dir(Dir::Right)));
+    assert_ne!(lit(&mut st).map(|l| l.id), Some(first.id), "the second press moved");
+    // Just before the bars would go: a press keeps them and still acts.
+    let almost = super::ui_player::OSD_MS as f32 / 1000.0 - 0.2;
+    st.big_step(almost);
+    assert!(st.big.media.bars_focus);
+    assert!(press(&mut st, &db, dir(Dir::Left)));
+    st.big_step(almost);
+    assert!(st.big.media.bars_focus, "the press kept the bars up another while");
+    // They do go by themselves when left alone, and then the first press shows them again.
+    st.big_step(super::ui_player::OSD_MS as f32 / 1000.0 + 1.0);
+    assert!(!st.big.media.bars_focus);
+    assert!(press(&mut st, &db, dir(Dir::Up)));
+    assert!(st.big.media.bars_focus && lit(&mut st).is_some());
+}
+
+#[test]
+fn the_three_transport_buttons_are_centred_on_the_screen_and_evenly_spaced() {
+    for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (1280.0, 800.0)] {
+        for modern in [true, false] {
+            let (_db, mut st) = player_with_episodes(w, h, modern);
+            let (b, p, f) = (st.player_skip_rect(-1), st.player_play_rect(), st.player_skip_rect(1));
+            let win = st.window_w();
+            let mid = (b.x + f.x + f.w) / 2.0 + st.frame_shift();
+            assert!((mid - win / 2.0).abs() < 1.0, "{w}x{h}: the row's middle {mid} is not the screen's {}", win / 2.0);
+            assert!((p.x + p.w / 2.0 + st.frame_shift() - win / 2.0).abs() < 1.0, "{w}x{h}: pause is not centred");
+            assert!(((p.x - (b.x + b.w)) - (f.x - (p.x + p.w))).abs() < 1.0, "{w}x{h}: the gaps differ");
+            let _ = lit(&mut st);
+        }
+    }
+}
