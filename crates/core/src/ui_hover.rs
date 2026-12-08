@@ -85,6 +85,18 @@ impl AppState {
         true
     }
 
+    /// The light is on a spot that the page no longer has (a row was removed, rows moved):
+    /// clears it. True when it did. The pointer's own place is looked at again by the caller.
+    pub fn drop_stale_hover(&mut self) -> bool {
+        let Some((s, _)) = self.hover else { return false };
+        let (cx, cy) = (s.rect.x + s.rect.w * 0.5, s.rect.y + s.rect.h * 0.5);
+        if self.hover_spot_at(cx, cy).is_some_and(|n| n.rect == s.rect) {
+            return false;
+        }
+        self.hover = None;
+        true
+    }
+
     /// The tip to show and the button it belongs to, once the pointer has rested long enough.
     pub fn hover_tip(&self, now_ms: u64) -> Option<(&'static str, Rect)> {
         let (s, since) = self.hover?;

@@ -102,3 +102,28 @@ fn an_extension_can_be_removed() {
     assert!(store.installed().is_empty());
     assert_eq!(std::fs::read_dir(store.dir()).unwrap().count(), 0);
 }
+
+fn refuse(_: &std::path::Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "in use by another program"))
+}
+
+#[test]
+fn a_removal_whose_delete_is_refused_still_reads_as_removed_and_finishes_at_the_next_look() {
+    let dir = temp("refused");
+    let store = Store::new(&dir);
+    store.install_from(&serve(200, apk("animepahe.manifest"), 1), PAHE).unwrap();
+    store.install_from(&serve(200, apk("mangadex.manifest"), 1), DEX).unwrap();
+    std::fs::write(dir.join(format!("{PAHE}-1.0-c1.jar")), b"code").unwrap();
+    // The files are held open: every delete is refused.
+    let busy = Store::new(&dir).with_delete(refuse);
+    busy.remove(PAHE).unwrap();
+    let names: Vec<String> = busy.installed().into_iter().map(|(i, _)| i.pkg).collect();
+    assert_eq!(names, vec![DEX.to_string()], "the leftover file does not bring the extension back");
+    assert!(dir.join(format!("{PAHE}.apk")).exists(), "the file is still there for now");
+    // Next start: nothing holds it any more.
+    let names: Vec<String> = Store::new(&dir).installed().into_iter().map(|(i, _)| i.pkg).collect();
+    assert_eq!(names, vec![DEX.to_string()]);
+    assert!(!dir.join(format!("{PAHE}.apk")).exists(), "the file is gone at the next start");
+    assert!(!dir.join(format!("{PAHE}-1.0-c1.jar")).exists(), "and so is its converted code");
+    assert!(!dir.join(format!("{PAHE}.gone")).exists(), "and the note");
+}

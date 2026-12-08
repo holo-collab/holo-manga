@@ -50,7 +50,7 @@ impl AppState {
         }
         let mut n = 0;
         for ext in ups {
-            if self.ext_installing.insert(ext.pkg.clone()) {
+            if self.begin_install(&ext) {
                 let apk_url = Self::extension_apk_url(&ext);
                 self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
                 n += 1;
@@ -76,6 +76,9 @@ impl AppState {
     /// The name of the installed version, when it can be told: lists name a version "prefix.code"
     /// (1.4.206 is code 206), so the installed code gives the installed name the same way.
     pub fn installed_version_name(ext: &RepoExtension) -> Option<String> {
+        if ext.installed_code > 0 && !ext.installed_version.is_empty() {
+            return Some(ext.installed_version.clone());
+        }
         let (prefix, last) = ext.version.rsplit_once('.')?;
         (last.parse::<i64>().ok()? == ext.code && ext.installed_code > 0).then(|| format!("{prefix}.{}", ext.installed_code))
     }

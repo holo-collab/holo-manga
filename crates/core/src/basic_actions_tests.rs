@@ -504,3 +504,106 @@ mod tracking_walks {
         }
     }
 }
+
+// ---- the others stay as they are ----
+
+/// A row's place in window positions.
+fn window_rect(st: &AppState, r: Rect) -> Rect {
+    Rect::new(r.x + st.frame_shift(), r.y, r.w, r.h)
+}
+
+#[test]
+fn installing_or_removing_one_extension_leaves_the_others_reading_installed() {
+    let versions = |pairs: &[(&str, i64)]| -> std::collections::HashMap<String, i64> { pairs.iter().map(|(p, c)| (p.to_string(), *c)).collect() };
+    for (tag, look, desktop) in LAYOUTS {
+        let mut w = walk(tag, look, desktop);
+        extensions_page(&mut w, vec![ext("Alpha", "p.alpha", 3, 3), ext("Beta", "p.beta", 4, 4), ext("Gamma", PKG, 0, 5)]);
+        w.st.on_installed_versions(versions(&[("p.alpha", 3), ("p.beta", 4)]));
+        // Install Gamma: the app answers with what is really installed, all three.
+        let (_, main, _) = ext_row(&w.st, PKG);
+        w.tap(main, "the Install button");
+        w.st.on_extension_installed(PKG, true, "5");
+        w.st.on_installed_versions(versions(&[("p.alpha", 3), ("p.beta", 4), (PKG, 5)]));
+        assert_eq!((code_of(&w.st, "p.alpha"), code_of(&w.st, "p.beta"), code_of(&w.st, PKG)), (3, 4, 5), "{tag}: installing one leaves the others installed, at their versions");
+        assert_eq!(w.st.ext_chip_label("INST"), "Installed (3)", "{tag}");
+        // Remove Beta.
+        w.st.on_extension_removed("p.beta", true, "");
+        w.st.on_installed_versions(versions(&[("p.alpha", 3), (PKG, 5)]));
+        assert_eq!((code_of(&w.st, "p.alpha"), code_of(&w.st, "p.beta"), code_of(&w.st, PKG)), (3, 0, 5), "{tag}: removing one leaves the others installed");
+        assert_eq!(w.st.ext_chip_label("INST"), "Installed (2)", "{tag}");
+    }
+}
+
+#[test]
+fn the_hover_light_never_stays_where_a_row_used_to_be() {
+    for (tag, look, desktop) in LAYOUTS.into_iter().filter(|l| l.2) {
+        let mut w = walk(tag, look, desktop);
+        extensions_page(&mut w, vec![ext("Alpha", "p.alpha", 3, 3), ext("Beta", "p.beta", 4, 4), ext("Gamma", PKG, 0, 5)]);
+        let (row, _, _) = ext_row(&w.st, "p.beta");
+        let row = window_rect(&w.st, row);
+        assert!(w.st.on_pointer_hover(row.x + 20.0, row.y + row.h * 0.5, 10), "{tag}: the pointer is on Beta's row");
+        let lit = w.st.hover.expect("lit").0.rect;
+        w.st.on_extension_removed("p.beta", true, "");
+        w.st.fit_frame();
+        w.st.drop_stale_hover();
+        if let Some((s, _)) = w.st.hover {
+            let c = (s.rect.x + s.rect.w * 0.5, s.rect.y + s.rect.h * 0.5);
+            assert_eq!(w.st.hover_spot_at(c.0, c.1).map(|n| n.rect), Some(s.rect), "{tag}: a light is drawn at {:?} where the page has no spot any more (it was {lit:?})", s.rect);
+        }
+    }
+}
+
+#[test]
+fn an_updates_row_that_appears_late_does_not_take_a_tap_meant_for_the_row_it_pushed_down() {
+    for (tag, look, desktop) in LAYOUTS {
+        let mut w = walk(tag, look, desktop);
+        extensions_page(&mut w, vec![ext("Alpha", "p.alpha", 3, 3), ext("Beta", "p.beta", 4, 4)]);
+        // The update check finishes after the page is up: Alpha has a newer version.
+        w.st.merge_repo_extensions(vec![ext("Alpha", "p.alpha", 3, 9)]);
+        w.st.fit_frame();
+        w.st.cmds.clear();
+        let (_, top, _) = w.st.ext_top_rows().into_iter().find(|r| r.2 == ExtRow::Updates).map(|r| (r.0, r.1, r.2)).expect("the updates row is there");
+        let banner = Rect::new(w.st.content_left(), w.st.ext_body_top() + top, w.st.content_width(), 10.0);
+        // The pointer was on a row's button; the row moved down and the updates row is under it.
+        w.tap(Rect::new(banner.x + banner.w - 40.0, banner.y - 5.0, 20.0, 20.0), "where the Update all button now is");
+        assert_eq!(w.cmds(|c| matches!(c, AppCmd::InstallExtension { .. })), 0, "{tag}: a tap just after the row appeared is not taken for Update all");
+        // A moment later it works.
+        w.st.ext_banner_since = None;
+        w.tap(Rect::new(banner.x + banner.w - 40.0, banner.y - 5.0, 20.0, 20.0), "Update all");
+        assert_eq!(w.cmds(|c| matches!(c, AppCmd::InstallExtension { .. })), 1, "{tag}: Update all works once things have settled");
+    }
+}
+
+#[test]
+fn a_first_install_says_installed_even_when_the_app_already_knows_the_file_is_there() {
+    for (tag, look, desktop) in LAYOUTS {
+        let mut w = walk(tag, look, desktop);
+        extensions_page(&mut w, vec![ext("Walk Site", PKG, 0, 5)]);
+        let (_, main, _) = ext_row(&w.st, PKG);
+        w.tap(main, "the Install button");
+        // The helper's list of what is installed can arrive before the answer to Install.
+        w.st.on_installed_versions([(PKG.to_string(), 5)].into_iter().collect());
+        w.st.on_extension_installed(PKG, true, "5");
+        assert_eq!(w.st.toast_msg, "Walk Site installed", "{tag}");
+    }
+}
+
+#[test]
+fn text_from_an_extension_is_plain_by_the_time_the_app_holds_it() {
+    let mut w = walk("Modern computer", Look::Modern, true);
+    let mut m = MangaItem { source_id: 9, url: "/m".into(), title: "Tom &amp; Jerry".into(), description: "It&#x2019;s &quot;fine&quot; & more".into(), ..Default::default() };
+    w.st.on_manga_details_loaded(MangaItem { ..m.clone() }, None, &w.db);
+    m.decode_site_text();
+    assert_eq!((m.title.as_str(), m.description.as_str()), ("Tom & Jerry", "It\u{2019}s \"fine\" & more"));
+    let mut c = ChapterItem { name: "Ch &#39;1&#39;".into(), scanlator: "A &amp; B".into(), ..Default::default() };
+    c.decode_site_text();
+    assert_eq!((c.name.as_str(), c.scanlator.as_str()), ("Ch '1'", "A & B"));
+}
+
+#[test]
+fn an_update_row_shows_the_installed_version_read_from_the_file_next_to_the_new_one() {
+    let mut e = ext("Walk Site", PKG, 4, 9);
+    e.version = "2.0 beta".into();
+    e.installed_version = "1.9".into();
+    assert_eq!(AppState::ext_row_subtitle(&e, 0), "v1.9 → v2.0 beta · English");
+}

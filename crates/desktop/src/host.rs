@@ -76,6 +76,8 @@ pub enum Msg {
     Removed { pkg: String, ok: bool, msg: String },
     /// The extension versions really loaded: {package: version code}.
     Versions(std::collections::HashMap<String, i64>),
+    /// The same extensions' own version names: {package: name}.
+    VersionNames(std::collections::HashMap<String, String>),
     Filters { source_id: i64, json: String },
     Videos { json: String, err: String },
     Toast(String),
@@ -357,9 +359,21 @@ impl Shared {
                 }
             })
             .collect();
-        self.list.save(&loaded);
-        self.use_list(&loaded, false);
+        self.keep_and_use(loaded, false);
         Ok(Arc::new(ext))
+    }
+
+    /// Keeps and uses what the helper read, completed from the kept record for any installed
+    /// extension it did not give. An empty answer while files are installed is not "nothing
+    /// installed": it changes nothing and is never written over the record.
+    fn keep_and_use(&self, loaded: Vec<Loaded>, always: bool) {
+        match self.list.settled(loaded, &self.on_disk()) {
+            Some(all) => {
+                self.list.save(&all);
+                self.use_list(&all, always);
+            }
+            None => log::warn!("the helper gave no sources though extensions are installed: keeping the record as it is"),
+        }
     }
 
     /// Takes on a fresh source list; tells the app when it differs (or always, if asked).
@@ -374,9 +388,13 @@ impl Shared {
             changed
         };
         if changed || always {
-            let versions = loaded.iter().map(|l| (l.pkg.clone(), l.code)).collect();
+            // Real files decide what is installed, not what happened to load.
+            let files = Store::new(self.data.join("extensions")).installed();
+            let versions = files.iter().map(|(i, _)| (i.pkg.clone(), i.code)).collect();
+            let names = files.iter().map(|(i, _)| (i.pkg.clone(), i.version.clone())).collect();
             self.send(Msg::Sources(list));
             self.send(Msg::Versions(versions));
+            self.send(Msg::VersionNames(names));
         }
     }
 
@@ -420,14 +438,41 @@ impl Shared {
                     .into_iter()
                     .filter_map(|(info, r)| r.ok().map(|sources| Loaded { pkg: info.pkg, code: info.code, nsfw: info.nsfw, sources }))
                     .collect();
-                self.list.save(&loaded);
-                self.use_list(&loaded, true);
+                self.keep_and_use(loaded, true);
             }
             Err(e) => {
                 self.send(Msg::Toast(format!("Extensions couldn't start: {e}")));
                 self.send(Msg::Sources(Vec::new()));
             }
         }
+    }
+
+    /// What is really installed, from the files on disk: (package, version code).
+    fn on_disk(&self) -> Vec<(String, i64)> {
+        Store::new(self.data.join("extensions")).installed().into_iter().map(|(i, _)| (i.pkg, i.code)).collect()
+    }
+
+    /// The list of everything installed now, decided by the files on disk. Kept entries are
+    /// reused for every extension whose file and version are unchanged; `fresh` is the one just
+    /// installed; anything else is read through the helper (started if need be).
+    fn loaded_now(&self, fresh: Option<Loaded>) -> Vec<Loaded> {
+        let (mut got, mut missing) = self.list.reusable(&self.on_disk());
+        if let Some(f) = fresh {
+            got.retain(|l| l.pkg != f.pkg);
+            missing.retain(|p| *p != f.pkg);
+            got.push(f);
+        }
+        if !missing.is_empty() {
+            if let Ok(ext) = self.ext() {
+                for (info, r) in ext.load_installed() {
+                    if let (true, Ok(sources)) = (missing.contains(&info.pkg), r) {
+                        got.retain(|l| l.pkg != info.pkg);
+                        got.push(Loaded { pkg: info.pkg, code: info.code, nsfw: info.nsfw, sources });
+                    }
+                }
+            }
+        }
+        got
     }
 
     /// Stops the helper so the next use starts a fresh one that reads what is installed now:
@@ -458,15 +503,8 @@ impl Shared {
         });
         match done {
             Ok((info, sources)) => {
-                let installed: Vec<(String, i64)> = {
-                    let mut i = self.installed.lock().unwrap();
-                    i.insert(info.pkg.clone(), info.code);
-                    i.iter().map(|(p, c)| (p.clone(), *c)).collect()
-                };
-                // The kept list gains this one, so the next start still needs no Java.
-                let mut kept = self.list.matching(&installed.iter().filter(|(p, _)| *p != info.pkg).cloned().collect::<Vec<_>>()).unwrap_or_default();
-                kept.retain(|l| l.pkg != info.pkg);
-                kept.push(Loaded { pkg: info.pkg.clone(), code: info.code, nsfw: info.nsfw, sources });
+                // The kept list gains this one; the others stay as the files on disk say.
+                let kept = self.loaded_now(Some(Loaded { pkg: info.pkg.clone(), code: info.code, nsfw: info.nsfw, sources }));
                 self.list.save(&kept);
                 self.send(Msg::Installed { pkg: pkg.to_string(), ok: true, msg: info.code.to_string() });
                 self.use_list(&kept, true);
@@ -478,15 +516,14 @@ impl Shared {
     /// Takes an extension off the computer: its file and converted code, and its sources from the list.
     fn remove(&self, pkg: &str) {
         let store = Store::new(self.data.join("extensions"));
+        // The helper holds the files open (Windows will not delete them then) and still has the
+        // code loaded: stop it first, so the files can go and a removed extension cannot be
+        // opened by a title saved from it. The next use starts one without it.
+        self.stop_engine();
         match store.remove(pkg) {
             Ok(()) => {
-                let installed: Vec<(String, i64)> = store.installed().into_iter().map(|(i, _)| (i.pkg, i.code)).collect();
-                let mut kept = self.list.matching(&installed).unwrap_or_default();
-                kept.retain(|l| l.pkg != pkg);
+                let kept = self.loaded_now(None);
                 self.list.save(&kept);
-                // The helper still holds its code: stop it, so a removed extension cannot be opened
-                // by a title that was saved from it. The next use starts one without it.
-                self.stop_engine();
                 self.send(Msg::Removed { pkg: pkg.to_string(), ok: true, msg: String::new() });
                 self.use_list(&kept, true);
             }
@@ -1212,7 +1249,7 @@ mod tests {
     fn next_not_sources(rx: &mpsc::Receiver<Msg>) -> Msg {
         loop {
             match next(rx) {
-                Msg::Sources(_) | Msg::Versions(_) => continue,
+                Msg::Sources(_) | Msg::Versions(_) | Msg::VersionNames(_) => continue,
                 m => return m,
             }
         }

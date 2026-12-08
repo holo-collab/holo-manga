@@ -220,7 +220,8 @@ impl AppState {
     }
 
     /// A source answered the search for `query`. Answers to an older search are dropped.
-    pub fn on_global_search_loaded(&mut self, source_id: i64, query: &str, items: Vec<MangaItem>, error: Option<String>) {
+    pub fn on_global_search_loaded(&mut self, source_id: i64, query: &str, mut items: Vec<MangaItem>, error: Option<String>) {
+        items.iter_mut().for_each(MangaItem::decode_site_text);
         let error = error.filter(|e| !e.trim().is_empty());
         self.bulk_on_answer(source_id, query, &items);
         for migrate in [false, true] {

@@ -1605,6 +1605,7 @@ impl App {
             }
             Msg::RepoMeta(url, text) => st.on_repo_meta(&url, &text, db),
             Msg::Installed { pkg, ok, msg } => st.on_extension_installed(&pkg, ok, &msg),
+            Msg::VersionNames(n) => st.on_installed_version_names(n),
             Msg::Versions(v) => st.on_installed_versions(v),
             Msg::Removed { pkg, ok, msg } => st.on_extension_removed(&pkg, ok, &msg),
             Msg::Filters { source_id, json } => st.on_source_filters_loaded(source_id, &json),
@@ -1751,6 +1752,14 @@ impl App {
                 let icon = if self.state.hover.is_some() { winit::window::CursorIcon::Pointer } else { winit::window::CursorIcon::Default };
                 g.window.set_cursor(icon);
             }
+        }
+        // A pointer that is not known to be over the window (a script's click, a pointer that
+        // left) must not leave a light on a spot the page no longer has.
+        if !look_under_pointer && {
+            self.state.fit_frame();
+            self.state.drop_stale_hover()
+        } {
+            g.window.set_cursor(winit::window::CursorIcon::Default);
         }
         let frame = match g.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
