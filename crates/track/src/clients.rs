@@ -1,3 +1,4 @@
+use crate::secret::Token;
 use crate::trackers::{ANILIST, BANGUMI, KITSU, MYANIMELIST, Platform, SHIKIMORI};
 
 // The app's registered client ids live here and nowhere else: no client id may appear in any
@@ -8,23 +9,63 @@ pub const ANILIST_DESKTOP_ID: &str = "59320";
 pub const MYANIMELIST_PHONE_ID: &str = "a43d17a111862bad37a67eb3beee22df";
 pub const MYANIMELIST_DESKTOP_ID: &str = "a43d17a111862bad37a67eb3beee22df";
 
-// Kitsu: the client pair for third-party apps. It is the pair Mihon's own code uses, which the
-// lead took to be Kitsu's published pair for any app; it is to be confirmed against Kitsu's API
-// documentation before release (not checked here). It is public, not a private secret: it only
-// names the app, and the person's own name and password are sent once and never kept.
+// Kitsu's id is the public one Mihon's code also uses (to be confirmed against Kitsu's API
+// documentation before release; not checked here). Its secret, and every id and secret of
+// Shikimori and Bangumi, come from the private file the build reads (see build.rs): they are
+// not in the source. Empty means "this build cannot sign in there".
 pub const KITSU_ID: &str = "dd031b32d2f56c990b1425efe6c42ad847e7fe3ab46bf1299f05ecd856bdb7dd";
-pub const KITSU_SECRET: &str = "54d7307928f63414defd96399fc31ba847961ceaecef3a5fd93144e960c0e151";
 
-// Shikimori and Bangumi: filled in when the owner has registered the app (Task 33). Empty means
-// "this build cannot sign in there yet".
-pub const SHIKIMORI_PHONE_ID: &str = "";
-pub const SHIKIMORI_DESKTOP_ID: &str = "";
-pub const SHIKIMORI_PHONE_SECRET: &str = "";
-pub const SHIKIMORI_DESKTOP_SECRET: &str = "";
-pub const BANGUMI_PHONE_ID: &str = "";
-pub const BANGUMI_DESKTOP_ID: &str = "";
-pub const BANGUMI_PHONE_SECRET: &str = "";
-pub const BANGUMI_DESKTOP_SECRET: &str = "";
+#[allow(dead_code)]
+mod embedded {
+    // Written by build.rs: plain ids, scrambled secrets and the key.
+    include!(concat!(env!("OUT_DIR"), "/secrets.rs"));
+}
+use embedded::*;
+
+/// A client secret as the program holds it: scrambled, with the key kept in another constant.
+/// It is unscrambled only when a request is built (`reveal`), and prints as stars.
+#[derive(Clone, Copy)]
+pub struct Scrambled {
+    data: &'static [u8],
+    key: &'static [u8],
+    salt: u8,
+}
+
+impl Scrambled {
+    pub const NONE: Scrambled = Scrambled { data: &[], key: &[], salt: 0 };
+
+    pub const fn new(data: &'static [u8], key: &'static [u8], salt: u8) -> Scrambled {
+        Scrambled { data, key, salt }
+    }
+
+    /// For tests: an unscrambled value (empty key).
+    pub const fn plain(text: &'static str) -> Scrambled {
+        Scrambled { data: text.as_bytes(), key: &[], salt: 0 }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+
+    /// The real secret, held in a wiping `Token`. Never log it.
+    pub fn reveal(&self) -> Token {
+        let plain = crate::scramble::unscramble(self.data, self.key, self.salt);
+        Token::new(String::from_utf8(plain).unwrap_or_default())
+    }
+}
+
+impl std::fmt::Debug for Scrambled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("***")
+    }
+}
+
+impl PartialEq for Scrambled {
+    fn eq(&self, o: &Scrambled) -> bool {
+        self.data == o.data && self.key == o.key && self.salt == o.salt
+    }
+}
+impl Eq for Scrambled {}
 
 // The return addresses are fixed by the owner's registrations with the sites.
 pub const ANILIST_PHONE_REDIRECT: &str = "holomanga://anilist-auth";
@@ -40,18 +81,18 @@ pub const BANGUMI_DESKTOP_REDIRECT: &str = "http://127.0.0.1:47821/bangumi";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Client {
     pub id: &'static str,
-    /// `""` for the sites that take no client secret (AniList, MyAnimeList).
-    pub secret: &'static str,
+    /// Empty for the sites that take no client secret (AniList, MyAnimeList).
+    pub secret: Scrambled,
     /// `""` for the sites that sign in without a browser (Kitsu).
     pub redirect: &'static str,
 }
 
 fn pick(tracker: i32, on: Platform) -> Option<Client> {
     let (id, secret, redirect) = match (tracker, on) {
-        (ANILIST, Platform::Phone) => (ANILIST_PHONE_ID, "", ANILIST_PHONE_REDIRECT),
-        (ANILIST, Platform::Desktop) => (ANILIST_DESKTOP_ID, "", ANILIST_DESKTOP_REDIRECT),
-        (MYANIMELIST, Platform::Phone) => (MYANIMELIST_PHONE_ID, "", MYANIMELIST_PHONE_REDIRECT),
-        (MYANIMELIST, Platform::Desktop) => (MYANIMELIST_DESKTOP_ID, "", MYANIMELIST_DESKTOP_REDIRECT),
+        (ANILIST, Platform::Phone) => (ANILIST_PHONE_ID, Scrambled::NONE, ANILIST_PHONE_REDIRECT),
+        (ANILIST, Platform::Desktop) => (ANILIST_DESKTOP_ID, Scrambled::NONE, ANILIST_DESKTOP_REDIRECT),
+        (MYANIMELIST, Platform::Phone) => (MYANIMELIST_PHONE_ID, Scrambled::NONE, MYANIMELIST_PHONE_REDIRECT),
+        (MYANIMELIST, Platform::Desktop) => (MYANIMELIST_DESKTOP_ID, Scrambled::NONE, MYANIMELIST_DESKTOP_REDIRECT),
         (KITSU, _) => (KITSU_ID, KITSU_SECRET, ""),
         (SHIKIMORI, Platform::Phone) => (SHIKIMORI_PHONE_ID, SHIKIMORI_PHONE_SECRET, SHIKIMORI_PHONE_REDIRECT),
         (SHIKIMORI, Platform::Desktop) => (SHIKIMORI_DESKTOP_ID, SHIKIMORI_DESKTOP_SECRET, SHIKIMORI_DESKTOP_REDIRECT),
@@ -78,9 +119,10 @@ pub fn redirects() -> Vec<(i32, &'static str)> {
     out
 }
 
-/// None while the id is empty.
+/// None while the id is empty, or while a site that needs a secret has none in this build.
 pub fn client(tracker: i32, on: Platform) -> Option<Client> {
-    pick(tracker, on).filter(|c| !c.id.is_empty())
+    let needs_secret = matches!(tracker, KITSU | SHIKIMORI | BANGUMI);
+    pick(tracker, on).filter(|c| !c.id.is_empty() && !(needs_secret && c.secret.is_empty()))
 }
 
 /// The trackers this build can sign in to on this platform: the known ones with a client. A
@@ -104,27 +146,60 @@ mod tests {
 
     #[test]
     fn no_client_while_an_id_is_empty() {
-        let c = Client { id: "", secret: "", redirect: "x" };
+        let c = Client { id: "", secret: Scrambled::NONE, redirect: "x" };
         assert!(Some(c).filter(|c| !c.id.is_empty()).is_none());
     }
 
+    // Only meaningful when the build was given no secrets file (the usual test build).
+    fn built_without_secrets() -> bool {
+        option_env!("HOLO_TRACKER_SECRETS").is_none_or(|p| p.is_empty() || !std::path::Path::new(p).exists())
+    }
+
     #[test]
-    fn shikimori_and_bangumi_wait_for_the_owner_and_kitsu_has_its_published_pair() {
+    fn without_a_secrets_file_the_sites_that_need_a_secret_are_not_usable() {
+        if !built_without_secrets() {
+            return;
+        }
         for on in [Platform::Phone, Platform::Desktop] {
-            assert!(client(SHIKIMORI, on).is_none() && client(BANGUMI, on).is_none());
-            let k = client(KITSU, on).unwrap();
-            assert!(k.id.len() == 64 && k.secret.len() == 64 && k.redirect.is_empty());
+            for t in [SHIKIMORI, BANGUMI, KITSU] {
+                assert!(client(t, on).is_none(), "{t} needs a secret this build does not hold");
+            }
             assert!(client(crate::trackers::MANGAUPDATES, on).is_none(), "MangaUpdates needs no client");
         }
-        // Not known yet, so not offered.
         assert_eq!(usable(Platform::Phone), vec![ANILIST, MYANIMELIST]);
+        assert_eq!(usable(Platform::Desktop), vec![ANILIST, MYANIMELIST]);
+    }
+
+    #[test]
+    fn kitsus_id_stays_in_the_source_but_its_secret_does_not() {
+        assert_eq!(KITSU_ID.len(), 64);
+        let src = include_str!("clients.rs");
+        let old_secret = ["54d73079", "28f63414"].concat();
+        assert!(!src.contains(&old_secret), "no secret may sit in the source");
+        for on in [Platform::Phone, Platform::Desktop] {
+            if let Some(k) = client(KITSU, on) {
+                assert!(k.redirect.is_empty() && !k.secret.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_client_prints_no_secret() {
+        const KEY: &[u8] = &[7, 9, 11, 13];
+        let data: &'static [u8] = Box::leak(crate::scramble::scramble(b"zz-fake-secret-for-scan-1", KEY, 2).into_boxed_slice());
+        let c = Client { id: "test-client", secret: Scrambled::new(data, KEY, 2), redirect: "" };
+        let shown = format!("{c:?} {:?}", c.secret);
+        assert!(!shown.contains("zz-fake") && !shown.contains("scan-1"), "{shown}");
+        assert!(shown.contains("***"), "{shown}");
+        assert_eq!(c.secret.reveal().expose(), "zz-fake-secret-for-scan-1");
+        assert_eq!(format!("{:?}", c.secret.reveal()), "***");
     }
 
     #[test]
     fn the_first_two_trackers_take_no_secret() {
         for on in [Platform::Phone, Platform::Desktop] {
-            assert_eq!(client(ANILIST, on).unwrap().secret, "");
-            assert_eq!(client(MYANIMELIST, on).unwrap().secret, "");
+            assert!(client(ANILIST, on).unwrap().secret.is_empty());
+            assert!(client(MYANIMELIST, on).unwrap().secret.is_empty());
         }
     }
 

@@ -17,6 +17,9 @@ getrandom = "0.2"
 zeroize = "1.8"
 log = "0.4"
 
+[build-dependencies]
+getrandom = "0.2"
+
 [features]
 default = []
 fakes = []

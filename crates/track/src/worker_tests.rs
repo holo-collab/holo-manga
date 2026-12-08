@@ -67,7 +67,7 @@ fn test_clients(t: i32, on: Platform) -> Option<Client> {
         (crate::trackers::BANGUMI, Platform::Desktop) => ("test-client", "test-secret", "http://127.0.0.1:47821/bangumi"),
         _ => return None,
     };
-    Some(Client { id, secret, redirect })
+    Some(Client { id, secret: crate::clients::Scrambled::plain(secret), redirect })
 }
 
 fn free_port() -> u16 {

@@ -1,0 +1,38 @@
+// Reads the app's client secrets at build time and writes them into the program scrambled.
+//
+// The secrets are NOT in the source or in git. They come from a small text file whose path is
+// in the environment variable HOLO_TRACKER_SECRETS. If the variable or the file is missing, the
+// build still works with empty secrets, and a site that needs a secret is simply not offered.
+//
+// The file is lines of `name=value` (blank lines and lines starting with # are skipped; unknown
+// names are ignored). The accepted names are:
+//
+//   bangumi_phone_id      bangumi_phone_secret      bangumi_desktop_id      bangumi_desktop_secret
+//   shikimori_phone_id    shikimori_phone_secret    shikimori_desktop_id    shikimori_desktop_secret
+//   hikka_phone_id        hikka_phone_secret        hikka_desktop_id        hikka_desktop_secret
+//   kitsu_secret
+//
+// A site's id and secret count as a pair only when both are given. If only one platform's pair is
+// given, both platforms use it. Ids are public names and are written as they are; secrets are
+// scrambled with a fresh random key for every build (the key sits in its own constant), so the
+// secret's plain letters appear nowhere in the built program. The secrets are never printed.
+
+#[path = "src/scramble.rs"]
+mod scramble;
+
+fn main() {
+    println!("cargo:rerun-if-env-changed=HOLO_TRACKER_SECRETS");
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/scramble.rs");
+    let text = match std::env::var("HOLO_TRACKER_SECRETS") {
+        Ok(path) if !path.is_empty() => {
+            println!("cargo:rerun-if-changed={path}");
+            std::fs::read_to_string(&path).unwrap_or_default()
+        }
+        _ => String::new(),
+    };
+    let mut key = [0u8; 32];
+    getrandom::getrandom(&mut key).expect("no random numbers for the build key");
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("secrets.rs");
+    std::fs::write(out, scramble::generate(&text, &key)).expect("could not write the secrets file");
+}

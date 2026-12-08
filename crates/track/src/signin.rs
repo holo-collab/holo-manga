@@ -1,6 +1,6 @@
 use crate::accounts::{Account, accounts_dir, write_private};
 use crate::api::pct;
-use crate::clients::Client;
+use crate::clients::{Client, Scrambled};
 use crate::error::TrackError;
 use crate::http::HttpRequest;
 use crate::secret::Token;
@@ -236,6 +236,7 @@ fn form(url: String, fields: &[(&str, &str)]) -> HttpRequest {
 /// Swaps a code for a token (MyAnimeList, Shikimori, Bangumi). The check value is MyAnimeList's; the
 /// sites with a secret send the secret instead.
 pub fn exchange(tracker: i32, c: &Client, code: &Token, verifier: &Token) -> Option<HttpRequest> {
+    let secret = c.secret.reveal();
     match tracker {
         MYANIMELIST => Some(form(
             format!("{OAUTH}/token"),
@@ -243,11 +244,11 @@ pub fn exchange(tracker: i32, c: &Client, code: &Token, verifier: &Token) -> Opt
         )),
         SHIKIMORI => Some(form(
             "https://shikimori.io/oauth/token".into(),
-            &[("grant_type", "authorization_code"), ("client_id", c.id), ("client_secret", c.secret), ("code", code.expose()), ("redirect_uri", c.redirect)],
+            &[("grant_type", "authorization_code"), ("client_id", c.id), ("client_secret", secret.expose()), ("code", code.expose()), ("redirect_uri", c.redirect)],
         )),
         BANGUMI => Some(form(
             "https://bgm.tv/oauth/access_token".into(),
-            &[("grant_type", "authorization_code"), ("client_id", c.id), ("client_secret", c.secret), ("code", code.expose()), ("redirect_uri", c.redirect)],
+            &[("grant_type", "authorization_code"), ("client_id", c.id), ("client_secret", secret.expose()), ("code", code.expose()), ("redirect_uri", c.redirect)],
         )),
         _ => None,
     }
@@ -255,20 +256,21 @@ pub fn exchange(tracker: i32, c: &Client, code: &Token, verifier: &Token) -> Opt
 
 /// Asks for a new token with the renewal one (MyAnimeList, Shikimori, Bangumi, Kitsu).
 pub fn renew(tracker: i32, c: &Client, renew: &Token) -> Option<HttpRequest> {
+    let secret = c.secret.reveal();
     match tracker {
         MYANIMELIST => Some(form(format!("{OAUTH}/token"), &[("client_id", c.id), ("refresh_token", renew.expose()), ("grant_type", "refresh_token")])),
         SHIKIMORI => Some(form(
             "https://shikimori.io/oauth/token".into(),
-            &[("grant_type", "refresh_token"), ("client_id", c.id), ("client_secret", c.secret), ("refresh_token", renew.expose())],
+            &[("grant_type", "refresh_token"), ("client_id", c.id), ("client_secret", secret.expose()), ("refresh_token", renew.expose())],
         )),
         KITSU => Some(form(
             "https://kitsu.app/api/oauth/token".into(),
-            &[("grant_type", "refresh_token"), ("client_id", c.id), ("client_secret", c.secret), ("refresh_token", renew.expose())],
+            &[("grant_type", "refresh_token"), ("client_id", c.id), ("client_secret", secret.expose()), ("refresh_token", renew.expose())],
         )),
         // Bangumi wants the return address again when it renews.
         BANGUMI => Some(form(
             "https://bgm.tv/oauth/access_token".into(),
-            &[("grant_type", "refresh_token"), ("client_id", c.id), ("client_secret", c.secret), ("refresh_token", renew.expose()), ("redirect_uri", c.redirect)],
+            &[("grant_type", "refresh_token"), ("client_id", c.id), ("client_secret", secret.expose()), ("refresh_token", renew.expose()), ("redirect_uri", c.redirect)],
         )),
         _ => None,
     }
@@ -279,10 +281,11 @@ pub fn renew(tracker: i32, c: &Client, renew: &Token) -> Option<HttpRequest> {
 pub fn password_request(tracker: i32, c: Option<&Client>, user: &Token, password: &Token) -> Option<HttpRequest> {
     match tracker {
         KITSU => {
-            let c = c.filter(|c| !c.id.is_empty())?;
+            let c = c.filter(|c| !c.id.is_empty() && !c.secret.is_empty())?;
+            let secret = c.secret.reveal();
             Some(form(
                 "https://kitsu.app/api/oauth/token".into(),
-                &[("grant_type", "password"), ("username", user.expose()), ("password", password.expose()), ("client_id", c.id), ("client_secret", c.secret)],
+                &[("grant_type", "password"), ("username", user.expose()), ("password", password.expose()), ("client_id", c.id), ("client_secret", secret.expose())],
             ))
         }
         MANGAUPDATES => Some(HttpRequest {
@@ -348,10 +351,10 @@ mod tests {
     const T0: i64 = 1_700_000_000_000;
 
     fn ani() -> Client {
-        Client { id: "test-client", secret: "", redirect: "holomanga://anilist-auth" }
+        Client { id: "test-client", secret: Scrambled::plain(""), redirect: "holomanga://anilist-auth" }
     }
     fn mal() -> Client {
-        Client { id: "test-client", secret: "", redirect: "holomanga://myanimelist-auth" }
+        Client { id: "test-client", secret: Scrambled::plain(""), redirect: "holomanga://myanimelist-auth" }
     }
     fn state_of(address: &str) -> String {
         address.split("state=").nth(1).unwrap().split('&').next().unwrap().to_string()
@@ -450,7 +453,7 @@ mod tests {
     #[test]
     fn the_listener_only_takes_this_attempts_return() {
         let d = test_dir("lm");
-        let c = Client { id: "test-client", secret: "", redirect: "http://127.0.0.1:47821/myanimelist" };
+        let c = Client { id: "test-client", secret: Scrambled::plain(""), redirect: "http://127.0.0.1:47821/myanimelist" };
         let st = state_of(begin(&d, MYANIMELIST, Platform::Desktop, &c, T0).unwrap().expose());
         assert!(return_matches(&d, MYANIMELIST, &format!("/myanimelist?code=c&state={st}")));
         assert!(!return_matches(&d, MYANIMELIST, "/myanimelist?code=c&state=nope"));
@@ -506,14 +509,14 @@ mod tests {
     #[test]
     fn a_pasted_desktop_address_is_read() {
         let d = test_dir("paste");
-        let c = Client { id: "test-client", secret: "", redirect: "http://127.0.0.1:47821/myanimelist" };
+        let c = Client { id: "test-client", secret: Scrambled::plain(""), redirect: "http://127.0.0.1:47821/myanimelist" };
         let st = state_of(begin(&d, MYANIMELIST, Platform::Desktop, &c, T0).unwrap().expose());
         let pasted = format!("  http://127.0.0.1:47821/myanimelist?code=c-2&state={st}\n");
         match take_return(&d, &pasted, T0 + 1).unwrap() {
             Returned::Code { code, on, .. } => assert_eq!((code.expose(), on), ("c-2", Platform::Desktop)),
             _ => panic!("expected a code"),
         }
-        let c = Client { id: "test-client", secret: "", redirect: "http://127.0.0.1:47821/anilist" };
+        let c = Client { id: "test-client", secret: Scrambled::plain(""), redirect: "http://127.0.0.1:47821/anilist" };
         let st = state_of(begin(&d, ANILIST, Platform::Desktop, &c, T0).unwrap().expose());
         let pasted = format!("http://127.0.0.1:47821/anilist#access_token=tok%2B2&expires_in=10&state={st}");
         match take_return(&d, &pasted, T0).unwrap() {
@@ -586,7 +589,7 @@ mod tests {
     }
 
     fn shiki() -> Client {
-        Client { id: "test-client", secret: "test-secret", redirect: "holomanga://shikimori-auth" }
+        Client { id: "test-client", secret: Scrambled::plain("test-secret"), redirect: "holomanga://shikimori-auth" }
     }
 
     #[test]
@@ -632,7 +635,7 @@ mod tests {
     }
 
     fn bgm() -> Client {
-        Client { id: "test-client", secret: "test-secret", redirect: "holomanga://bangumi-auth" }
+        Client { id: "test-client", secret: Scrambled::plain("test-secret"), redirect: "holomanga://bangumi-auth" }
     }
 
     #[test]
@@ -681,7 +684,7 @@ mod tests {
     }
 
     fn kit() -> Client {
-        Client { id: "test-client", secret: "test-secret", redirect: "" }
+        Client { id: "test-client", secret: Scrambled::plain("test-secret"), redirect: "" }
     }
 
     #[test]
