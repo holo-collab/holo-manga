@@ -22,6 +22,9 @@ const FALLBACK: &[(&str, u32)] = &[
     ("NotoSansCJK-Regular.ttc", 0),
     ("NotoSansCJK-VF.ttc", 0),
     ("NotoSansCJKjp-Regular.otf", 0),
+    // Noto Sans JP, a single file for Japanese: what the iPhone app packs beside its program.
+    ("NotoSansJP-Regular.ttf", 0),
+    ("NotoSansJP[wght].ttf", 0),
     ("YuGothR.ttc", 0),
     ("msgothic.ttc", 0),
     ("malgun.ttf", 0),
@@ -221,6 +224,14 @@ fn map(name: &str) -> Option<&'static [u8]> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn noto_sans_jp_is_a_wide_coverage_font_for_every_weight() {
+        for w in [Weight::Light, Weight::Regular, Weight::Medium, Weight::Bold] {
+            let names: Vec<&str> = wanted(w).iter().map(|(n, _)| *n).collect();
+            assert!(names.contains(&"NotoSansJP-Regular.ttf"), "{w:?}");
+        }
+    }
 
     #[test]
     fn font_files_are_found_by_name_whatever_their_case_and_folder() {
