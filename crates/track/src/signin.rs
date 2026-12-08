@@ -4,7 +4,7 @@ use crate::clients::{Client, Scrambled};
 use crate::error::TrackError;
 use crate::http::HttpRequest;
 use crate::secret::Token;
-use crate::trackers::{ANILIST, BANGUMI, HIKKA, KITSU, MANGAUPDATES, MYANIMELIST, Platform, SHIKIMORI};
+use crate::trackers::{ANILIST, BANGUMI, HIKKA, KITSU, MANGABAKA, MANGAUPDATES, MYANIMELIST, Platform, SHIKIMORI};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use std::path::{Path, PathBuf};
@@ -23,6 +23,11 @@ pub fn pkce_s256(verifier: &str) -> String {
 pub const RENEW_EARLY_MS: i64 = 300_000;
 
 const OAUTH: &str = "https://myanimelist.net/v1/oauth2";
+
+/// What MangaBaka is asked for. The site's registration form had no place for scopes, so they go
+/// in the sign-in request.
+const MANGABAKA_SCOPES: &str = "library.read library.write offline_access openid";
+const MANGABAKA_TOKEN: &str = "https://mangabaka.org/auth/oauth2/token";
 
 /// What a sign-in return carried.
 #[derive(Debug)]
@@ -108,6 +113,14 @@ pub fn begin(data_dir: &Path, tracker: i32, on: Platform, c: &Client, now_ms: i6
         BANGUMI => Some(format!(
             "https://bgm.tv/oauth/authorize?client_id={}&response_type=code&redirect_uri={}&state={}",
             pct(c.id),
+            pct(c.redirect),
+            p.state
+        )),
+        MANGABAKA => Some(format!(
+            "https://mangabaka.org/auth/oauth2/authorize?client_id={}&code_challenge={}&code_challenge_method=S256&response_type=code&scope={}&redirect_uri={}&state={}",
+            pct(c.id),
+            pkce_s256(&p.verifier),
+            pct(MANGABAKA_SCOPES),
             pct(c.redirect),
             p.state
         )),
@@ -259,6 +272,18 @@ pub fn exchange(tracker: i32, c: &Client, code: &Token, verifier: &Token) -> Opt
             "https://bgm.tv/oauth/access_token".into(),
             &[("grant_type", "authorization_code"), ("client_id", c.id), ("client_secret", secret.expose()), ("code", code.expose()), ("redirect_uri", c.redirect)],
         )),
+        MANGABAKA => Some(form(
+            MANGABAKA_TOKEN.into(),
+            &[
+                ("client_id", c.id),
+                ("code", code.expose()),
+                ("code_verifier", verifier.expose()),
+                ("code_challenge_method", "S256"),
+                ("grant_type", "authorization_code"),
+                ("redirect_uri", c.redirect),
+                ("scope", MANGABAKA_SCOPES),
+            ],
+        )),
         HIKKA => Some(HttpRequest {
             method: "POST",
             url: "https://api.hikka.io/auth/token".into(),
@@ -282,6 +307,10 @@ pub fn renew(tracker: i32, c: &Client, renew: &Token) -> Option<HttpRequest> {
         KITSU => Some(form(
             "https://kitsu.app/api/oauth/token".into(),
             &[("grant_type", "refresh_token"), ("client_id", c.id), ("client_secret", secret.expose()), ("refresh_token", renew.expose())],
+        )),
+        MANGABAKA => Some(form(
+            MANGABAKA_TOKEN.into(),
+            &[("grant_type", "refresh_token"), ("client_id", c.id), ("refresh_token", renew.expose()), ("redirect_uri", c.redirect)],
         )),
         // Bangumi wants the return address again when it renews.
         BANGUMI => Some(form(
@@ -351,6 +380,9 @@ pub fn read_tokens(tracker: i32, body: &str, now_ms: i64) -> Result<Account, Tra
     if tracker == HIKKA {
         return read_hikka(body);
     }
+    if tracker == MANGABAKA {
+        return read_ending_at(tracker, body);
+    }
     if !matches!(tracker, MYANIMELIST | SHIKIMORI | BANGUMI | KITSU) {
         return Err(TrackError::Permanent("this site gives no tokens in a reply".into()));
     }
@@ -369,6 +401,27 @@ pub fn read_tokens(tracker: i32, body: &str, now_ms: i64) -> Result<Account, Tra
         token: Token::new(token.to_string()),
         renew: v["refresh_token"].as_str().filter(|t| !t.is_empty()).map(|t| Token::new(t.to_string())),
         expires_ms: v["expires_in"].as_i64().map_or(0, |s| started_ms + s * 1000),
+        expired: false,
+        user: String::new(),
+    })
+}
+
+/// A token reply that says when the token ends as a moment in seconds (`expires_at`), with a
+/// renewal token (MangaBaka, Comick).
+fn read_ending_at(tracker: i32, body: &str) -> Result<Account, TrackError> {
+    let v: serde_json::Value = serde_json::from_str(body).map_err(|_| TrackError::Permanent("the reply could not be read".into()))?;
+    if let Some(e) = v["error"].as_str() {
+        return Err(match e {
+            "invalid_grant" | "invalid_token" => TrackError::SignedOut,
+            _ => TrackError::Permanent("the site refused the sign-in".into()),
+        });
+    }
+    let token = v["access_token"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| TrackError::Permanent("the reply held no token".into()))?;
+    Ok(Account {
+        tracker,
+        token: Token::new(token.to_string()),
+        renew: v["refresh_token"].as_str().filter(|t| !t.is_empty()).map(|t| Token::new(t.to_string())),
+        expires_ms: v["expires_at"].as_i64().filter(|s| *s > 0).map_or(0, |s| s * 1000),
         expired: false,
         user: String::new(),
     })
@@ -403,7 +456,7 @@ fn read_session(body: &str) -> Result<Account, TrackError> {
 mod tests {
     use super::*;
     use crate::accounts::test_dir;
-    use crate::trackers::{BANGUMI, HIKKA, KITSU, MANGAUPDATES, SHIKIMORI};
+    use crate::trackers::{BANGUMI, HIKKA, KITSU, MANGABAKA, MANGAUPDATES, SHIKIMORI};
 
     const T0: i64 = 1_700_000_000_000;
 
@@ -492,6 +545,70 @@ mod tests {
         assert!(extend(MYANIMELIST, &Token::new("t".into())).is_none());
         assert_eq!(read_extension(HIKKA, include_str!("../testdata/hikka_token_info.json")).unwrap(), 1_741_867_200_000);
         assert!(read_extension(HIKKA, "{}").is_err());
+    }
+
+    fn baka() -> Client {
+        Client { id: "test-client", secret: Scrambled::NONE, redirect: "holomanga://mangabaka-auth" }
+    }
+
+    #[test]
+    fn mangabaka_sign_in_uses_s256_and_state() {
+        let d = test_dir("baka-begin");
+        let a = begin(&d, MANGABAKA, Platform::Phone, &baka(), T0).unwrap();
+        let s = a.expose().to_string();
+        assert!(s.starts_with("https://mangabaka.org/auth/oauth2/authorize?client_id=test-client&"), "{s}");
+        assert!(s.contains("code_challenge_method=S256") && s.contains("response_type=code"), "{s}");
+        assert!(s.contains("scope=library.read%20library.write%20offline_access%20openid"), "{s}");
+        assert!(s.contains("redirect_uri=holomanga%3A%2F%2Fmangabaka-auth") && s.contains("&state="), "{s}");
+        // The challenge is the S256 of the verifier kept in the waiting file.
+        let challenge = s.split("code_challenge=").nth(1).unwrap().split('&').next().unwrap().to_string();
+        let verifier = load_pending(&d).unwrap().verifier;
+        assert_eq!(challenge, pkce_s256(&verifier));
+        assert!(verifier.len() >= 43 && verifier.len() <= 128);
+        assert!(!s.contains(&verifier), "the verifier itself is not in the address");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_mangabaka_return_gives_a_code_and_the_verifier() {
+        let d = test_dir("baka-return");
+        let st = state_of(begin(&d, MANGABAKA, Platform::Phone, &baka(), T0).unwrap().expose());
+        let verifier = load_pending(&d).unwrap().verifier;
+        match take_return(&d, &format!("holomanga://mangabaka-auth?code=c-1&state={st}"), T0 + 5).unwrap() {
+            Returned::Code { tracker, code, verifier: v, on } => assert_eq!((tracker, code.expose(), v.expose(), on), (MANGABAKA, "c-1", verifier.as_str(), Platform::Phone)),
+            _ => panic!("expected a code"),
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn mangabaka_exchange_sends_the_verifier() {
+        let req = exchange(MANGABAKA, &baka(), &Token::new("c-1".into()), &Token::new("ver-1".into())).unwrap();
+        assert_eq!((req.method, req.url.as_str()), ("POST", "https://mangabaka.org/auth/oauth2/token"));
+        let b = req.body.clone().unwrap();
+        for want in ["client_id=test-client", "code=c-1", "code_verifier=ver-1", "grant_type=authorization_code", "code_challenge_method=S256", "redirect_uri=holomanga%3A%2F%2Fmangabaka-auth"] {
+            assert!(b.contains(want), "{want} missing from {b}");
+        }
+        assert!(!b.contains("client_secret"), "a public client has no secret");
+        assert!(!format!("{req:?}").contains("ver-1"), "no verifier in a printout");
+    }
+
+    #[test]
+    fn mangabaka_renews_without_a_secret() {
+        let req = renew(MANGABAKA, &baka(), &Token::new("ren-1".into())).unwrap();
+        assert_eq!((req.method, req.url.as_str()), ("POST", "https://mangabaka.org/auth/oauth2/token"));
+        let b = req.body.unwrap();
+        assert!(b.contains("grant_type=refresh_token") && b.contains("refresh_token=ren-1") && b.contains("client_id=test-client") && b.contains("redirect_uri="), "{b}");
+        assert!(!b.contains("secret"));
+    }
+
+    #[test]
+    fn mangabaka_tokens_say_when_they_end() {
+        let a = read_tokens(MANGABAKA, include_str!("../testdata/baka_tokens.json"), T0).unwrap();
+        assert_eq!((a.tracker, a.token.expose(), a.renew.as_ref().map(|t| t.expose()), a.expires_ms), (MANGABAKA, "tok-baka-1", Some("ren-baka-1"), 1_741_867_200_000));
+        assert!(matches!(read_tokens(MANGABAKA, r#"{"error":"invalid_grant"}"#, T0), Err(TrackError::SignedOut)));
+        assert!(read_tokens(MANGABAKA, "{}", T0).is_err());
+        assert!(!format!("{a:?}").contains("tok-baka-1"));
     }
 
     #[test]

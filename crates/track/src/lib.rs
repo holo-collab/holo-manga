@@ -21,6 +21,7 @@ pub mod lazy;
 pub mod link;
 pub(crate) mod md5;
 pub mod loopback;
+pub mod mangabaka;
 pub mod queue;
 pub mod store;
 pub mod mangaupdates;

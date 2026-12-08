@@ -65,6 +65,8 @@ fn test_clients(t: i32, on: Platform) -> Option<Client> {
         (crate::trackers::SHIKIMORI, Platform::Desktop) => ("test-client", "test-secret", "http://127.0.0.1:47821/shikimori"),
         (crate::trackers::BANGUMI, Platform::Phone) => ("test-client", "test-secret", "holomanga://bangumi-auth"),
         (crate::trackers::BANGUMI, Platform::Desktop) => ("test-client", "test-secret", "http://127.0.0.1:47821/bangumi"),
+        (crate::trackers::MANGABAKA, Platform::Phone) => ("test-client", "", "holomanga://mangabaka-auth"),
+        (crate::trackers::MANGABAKA, Platform::Desktop) => ("test-client", "", "http://127.0.0.1:47821/mangabaka"),
         (crate::trackers::HIKKA, Platform::Phone) => ("test-ref", "test-secret", "holomanga://hikka-auth"),
         (crate::trackers::HIKKA, Platform::Desktop) => ("test-ref", "test-secret", "http://127.0.0.1:47821/hikka"),
         _ => return None,
@@ -1711,5 +1713,61 @@ fn a_hikka_title_not_on_the_list_is_added() {
     h.wish(1, hk, Field::Progress, 3.0, T0);
     h.poke();
     assert_eq!(h.seen(), vec!["GET /read/manga/berserk-5a1e7d", "PUT /read/manga/berserk-5a1e7d"]);
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0);
+}
+
+// ---- MangaBaka ----
+
+#[test]
+fn a_mangabaka_sign_in_ends_signed_in_with_its_score_steps() {
+    let mb = crate::trackers::MANGABAKA;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/baka_tokens.json")), FakeAnswer::Json(200, include_str!("../testdata/baka_profile.json"))]);
+    let evs = h.job(Job::SignIn { tracker: mb });
+    let address = evs.iter().find_map(|e| match e { Event::OpenAddress { address, .. } => Some(address.expose().to_string()), _ => None }).unwrap();
+    assert!(address.starts_with("https://mangabaka.org/auth/oauth2/authorize?client_id=test-client"), "{address}");
+    let st = state_of(&address);
+    let evs = h.job(Job::Returned { address: Token::new(format!("holomanga://mangabaka-auth?code=c-1&state={st}")) });
+    assert!(has(&evs, |e| matches!(e, Event::SignedIn { tracker: 11, name, score: ScoreFormat::Step20 } if name == "Holo Tester")), "{evs:?}");
+    assert_eq!(h.seen(), vec!["POST /auth/oauth2/token", "GET /v1/my/profile"]);
+    let b = &h.bodies()[0];
+    assert!(b.contains("code_verifier=") && b.contains("code=c-1") && !b.contains("secret"), "{b}");
+    let a = load_accounts(&h.dir).into_iter().find(|a| a.tracker == mb).unwrap();
+    assert_eq!((a.token.expose(), a.renew.map(|t| t.expose().to_string()), a.user.as_str()), ("tok-baka-1", Some("ren-baka-1".to_string()), "user-baka-1"));
+}
+
+#[test]
+fn a_mangabaka_token_near_its_end_is_renewed_and_the_entry_is_written() {
+    let mb = crate::trackers::MANGABAKA;
+    let mut h = H::new(
+        clk!(),
+        vec![
+            FakeAnswer::Json(200, include_str!("../testdata/baka_tokens.json")),
+            FakeAnswer::Json(200, include_str!("../testdata/baka_library.json")),
+            FakeAnswer::Json(200, include_str!("../testdata/baka_series.json")),
+            FakeAnswer::Json(200, r#"{"status":200,"data":true}"#),
+        ],
+    );
+    save_account(&h.dir, &Account { tracker: mb, token: Token::new("tok-old".into()), renew: Some(Token::new("ren-1".into())), expires_ms: T0 + 240_000, expired: false, user: String::new() }).unwrap();
+    h.link(1, mb, 0);
+    h.wish(1, mb, Field::Progress, 43.0, T0);
+    h.poke();
+    assert_eq!(h.seen(), vec!["POST /auth/oauth2/token", "GET /v1/my/library/1001", "GET /v1/series/1001", "PUT /v1/my/library/1001"]);
+    assert!(h.bodies()[0].contains("grant_type=refresh_token"));
+    let put: serde_json::Value = serde_json::from_str(&h.bodies()[3]).unwrap();
+    assert_eq!((put["progress_chapter"].as_f64(), put["state"].as_str(), put["rating"].as_i64()), (Some(43.0), Some("reading"), Some(85)), "{put}");
+    let l = store::get_link(&h.conn, 1, mb).unwrap().unwrap();
+    assert_eq!(l.last_chapter_read, 43.0);
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0);
+}
+
+#[test]
+fn a_mangabaka_title_not_on_the_list_is_added_with_a_post() {
+    let mb = crate::trackers::MANGABAKA;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(404, r#"{"status":404}"#), FakeAnswer::Json(201, r#"{"status":201,"data":true}"#)]);
+    h.account_of(mb, "tok-1", "user-baka-1");
+    h.link(1, mb, 0);
+    h.wish(1, mb, Field::Progress, 3.0, T0);
+    h.poke();
+    assert_eq!(h.seen(), vec!["GET /v1/my/library/1001", "POST /v1/my/library/1001"]);
     assert_eq!(store::waiting(&h.conn).unwrap(), 0);
 }
