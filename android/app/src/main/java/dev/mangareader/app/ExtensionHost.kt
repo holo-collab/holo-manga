@@ -424,9 +424,7 @@ class ExtensionHost(private val context: Context) {
         withSourceUpdatePermit(sourceId) {
             synchronized(mangaLock(sourceId, url)) {
                 try {
-                    val req = SAnime.create().apply { this.url = url; title = "" }
-                    val details = kotlinx.coroutines.runBlocking { la.source.getAnimeDetails(req) }
-                    if (details.url.isEmpty()) details.url = url
+                    val details = kotlinx.coroutines.runBlocking { ExtensionCalls.animeDetails(la.source, url) }
                     Pair(animeToJson(sourceId, details).toString(), "")
                 } catch (t: Throwable) {
                     Log.e(TAG, "fetchAnimeDetails($sourceId) failed", t)
@@ -613,14 +611,7 @@ class ExtensionHost(private val context: Context) {
         return withSourceUpdatePermit(sourceId) {
             synchronized(mangaLock(sourceId, mangaUrl)) {
                 try {
-                    val req = SManga.create().apply {
-                        url = mangaUrl
-                        title = ""
-                    }
-                    val details = kotlinx.coroutines.runBlocking {
-                        loaded.source.getMangaUpdate(req, emptyList(), fetchDetails = true, fetchChapters = false).manga
-                    }
-                    if (details.url.isEmpty()) details.url = mangaUrl
+                    val details = kotlinx.coroutines.runBlocking { ExtensionCalls.mangaDetails(loaded.source, mangaUrl) }
                     Pair(mangaToJson(sourceId, details).toString(), "")
                 } catch (t: Throwable) {
                     Log.e(TAG, "fetchMangaDetails($sourceId) failed", t)
@@ -1304,8 +1295,8 @@ class ExtensionHost(private val context: Context) {
 
     private fun mangaToJson(sourceId: Long, m: SManga): JSONObject = JSONObject().apply {
         put("source_id", sourceId)
-        put("url", m.url)
-        put("title", m.title)
+        put("url", m.urlOrEmpty())
+        put("title", m.titleOrEmpty())
         put("author", m.author ?: "")
         put("artist", m.artist ?: "")
         put("description", m.description ?: "")
@@ -1316,8 +1307,8 @@ class ExtensionHost(private val context: Context) {
 
     private fun animeToJson(sourceId: Long, a: SAnime): JSONObject = JSONObject().apply {
         put("source_id", sourceId)
-        put("url", a.url)
-        put("title", a.title)
+        put("url", a.urlOrEmpty())
+        put("title", a.titleOrEmpty())
         put("author", a.author ?: "")
         put("artist", a.artist ?: "")
         put("description", a.description ?: "")
