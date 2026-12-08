@@ -270,7 +270,8 @@ fn a_status_line_is_one_whole_line_and_the_buttons_make_room_for_it() {
                         }
                     }
                     // Where the buttons stand: under the words only when they do not fit beside them.
-                    if (kind == "phone360" && ready) || (update && kind != "desktop") {
+                    // A ready row stands the way an offered update would need it (see `tio_room`), so the answer moves nothing.
+                    if ready && kind != "desktop" {
                         assert!(row.stacked && row.buttons.iter().all(|(b, _)| b.y >= row.status.y + row.status.h), "{tag}: the buttons moved under the words");
                         let (s, dl) = (row.buttons[0].0, row.buttons.last().unwrap().0);
                         assert!(row.buttons.iter().all(|(b, _)| b.y == s.y), "{tag}: all the buttons on one line");

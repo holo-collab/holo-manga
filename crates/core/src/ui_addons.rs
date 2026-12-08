@@ -395,14 +395,21 @@ impl AppState {
         let d = self.density;
         let fit = self.addons.status_fit.borrow().get(&addon).copied();
         let (w, lines) = fit.map_or((0.0, 1), |(_, w, n)| (w, n.clamp(1, 2)));
-        let n = self.addon_button_count(addon) as f32;
+        let mut n = self.addon_button_count(addon) as f32;
+        let mut w = w;
         if n == 0.0 {
             return (ADDON_ROW_DP, false, lines);
         }
-        // A ready Torrentio row that may be offered an update stands in its roomy form from the
-        // start: words above, buttons below, one line of words.
-        if addon == Addon::Torrentio && self.addon_extra_buttons(addon, &self.addon_state(addon)) > 0 && (self.addons.tio_room || self.addons.tio_update.offer.is_some()) {
-            return (ADDON_BAND_TOP_DP + gp::ROW_DESC_LINE_DP + ADDON_BTN_GAP_DP + BUTTON_H_DP + CORNER_G_BUTTON_DP, true, 1);
+        // A ready Torrentio row whose update question is still open is laid out for the answer
+        // that needs the most room (the Update button and its longer words), so the answer, if
+        // it is yes, changes nothing in the page: the row has the same shape from the start.
+        if addon == Addon::Torrentio && self.addons.tio_room && self.addons.tio_update.offer.is_none() && self.addon_extra_buttons(addon, &self.addon_state(addon)) > 0 {
+            n += 1.0;
+            let (now, _) = self.addon_state_line(addon);
+            let longer = format!("Update available \u{b7} 9.99.9{}", now.strip_prefix("Ready").unwrap_or(""));
+            // The extra words, at about what a letter or digit of the row's size takes.
+            let extra = longer.chars().count().saturating_sub(now.chars().count()) as f32;
+            w += extra * 6.0 * d;
         }
         let card_w = (self.content_width() - 2.0 * ADDON_SIDE_DP * d).max(1.0);
         let side_room = card_w - (16.0 + CORNER_G_BUTTON_DP + ADDON_STATUS_GAP_DP + n * BUTTON_W_DP + (n - 1.0) * ADDON_BTN_GAP_DP) * d;

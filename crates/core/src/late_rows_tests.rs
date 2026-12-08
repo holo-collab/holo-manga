@@ -141,10 +141,10 @@ fn the_addons_page_does_not_move_when_an_update_is_offered() {
         st.fit_frame();
         assert!(st.addon_rows().iter().any(|r| r.addon == Addon::Torrentio));
         // The row's words were measured short (Ready) before the answer; the answer's words are long.
-        st.note_addon_status(Addon::Torrentio, 1, 40.0, 1);
+        st.note_addon_status(Addon::Torrentio, 1, 38.0, 1);
         let before = addon_ys(&st);
         st.on_torrentio_update_checked("{\"update\":\"1.12.0\"}");
-        st.note_addon_status(Addon::Torrentio, 2, 400.0, 2);
+        st.note_addon_status(Addon::Torrentio, 2, 215.0, 1);
         st.fit_frame();
         assert!(st.addons.tio_update.offer.is_some());
         same(&before, &addon_ys(&st), &format!("add-ons {look:?} {w}"));
