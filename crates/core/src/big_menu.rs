@@ -213,7 +213,8 @@ impl AppState {
             }
             OptionsFor::Description => {
                 let Some(m) = self.detail_manga.as_ref() else { return };
-                let text = if m.description.trim().is_empty() { "There is no description.".to_string() } else { m.description.clone() };
+                let plain = crate::model::plain_description(&m.description);
+                let text = if plain.is_empty() { "There is no description.".to_string() } else { plain };
                 BigOptions { title: m.title.clone(), rows: vec![("Close".to_string(), OptAct::Close)], text: Some(text), of: Some(of.clone()) }
             }
         };
@@ -261,7 +262,11 @@ impl AppState {
             (OptAct::DownloadUnread, Some(OptionsFor::Title(m))) => self.download_titles_unread(&[m], db),
             (OptAct::ToggleLibrary, Some(OptionsFor::Title(m))) => {
                 if m.id != 0 && self.detail_manga.as_ref().is_some_and(|d| d.id == m.id) {
-                    self.toggle_detail_library(db);
+                    if m.in_library {
+                        self.ask_remove_from_library();
+                    } else {
+                        self.toggle_detail_library(db);
+                    }
                 } else if m.in_library {
                     self.remove_titles(&[m], db);
                 } else if let Ok(saved) = db.upsert_manga(&m) {

@@ -23,6 +23,8 @@ pub struct HistoryDialog {
     pub go: String,
     /// Set when the question is about removing this extension (by package), not clearing history.
     pub ext_pkg: Option<String>,
+    /// Set when the question is about taking this library title out of the library.
+    pub library_id: Option<i64>,
 }
 
 /// "Pick up where you left off": how many titles, and a card's size (dp): 12 in, a 52 by 78
@@ -524,6 +526,21 @@ impl AppState {
             text: format!("This removes {entries}. Your library and downloads stay as they are."),
             go: "Clear".into(),
             ext_pkg: None,
+            library_id: None,
+        });
+    }
+
+    /// Asks before the open title leaves the library: Cancel and a red Remove. Nothing is
+    /// removed by this call.
+    pub fn ask_remove_from_library(&mut self) {
+        let Some(m) = self.detail_manga.as_ref().filter(|m| m.in_library) else { return };
+        self.history_dialog = Some(HistoryDialog {
+            count: 0,
+            title: "Remove from library?".into(),
+            text: m.title.clone(),
+            go: "Remove".into(),
+            ext_pkg: None,
+            library_id: Some(m.id),
         });
     }
 
@@ -546,6 +563,13 @@ impl AppState {
         if clear.contains(x, y) && self.history_dialog.as_ref().is_some_and(|d| d.ext_pkg.is_some()) {
             let pkg = self.history_dialog.take().and_then(|d| d.ext_pkg).unwrap_or_default();
             self.confirm_remove_extension(&pkg);
+            return;
+        }
+        if clear.contains(x, y) && self.history_dialog.as_ref().is_some_and(|d| d.library_id.is_some()) {
+            let id = self.history_dialog.take().and_then(|d| d.library_id);
+            if self.detail_manga.as_ref().is_some_and(|m| Some(m.id) == id && m.in_library) {
+                self.toggle_detail_library(db);
+            }
             return;
         }
         if clear.contains(x, y) {

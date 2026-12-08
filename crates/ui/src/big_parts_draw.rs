@@ -408,7 +408,7 @@ pub(crate) fn list_row(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &mut Ap
     let s = st.bs_scale();
     let hl = hairline(s);
     let l = list_geom(st.window_w(), st.height);
-    let t = title_geom(st.window_w(), st.height, 1, 1);
+    let t = title_geom(st.window_w(), st.height, 1, 1, true);
     log_part("list_row", rect);
     let rect = snap(rect);
     let cy = rect.y + rect.h / 2.0;

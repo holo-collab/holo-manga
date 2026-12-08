@@ -176,7 +176,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         let full = match st.wrap_get(kfull) {
             Some(l) => l,
             None => {
-                let text = st.detail_manga.as_ref().map(|m| m.description.trim().to_string()).unwrap_or_default();
+                let text = st.detail_manga.as_ref().map(|m| manga_core::model::plain_description(&m.description).replace('\n', " ")).unwrap_or_default();
                 st.wrap_put(kfull, wrap_lines(r, &text, em, dr.w, manga_core::ui::TITLE_DESC_MAX_LINES, weight))
             }
         };
@@ -186,7 +186,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
             match st.wrap_get(kfold) {
                 Some(l) => l,
                 None => {
-                    let text = st.detail_manga.as_ref().map(|m| m.description.trim().to_string()).unwrap_or_default();
+                    let text = st.detail_manga.as_ref().map(|m| manga_core::model::plain_description(&m.description).replace('\n', " ")).unwrap_or_default();
                     st.wrap_put(kfold, wrap_lines(r, &text, em, dr.w, st.title_desc_folded_lines(), weight))
                 }
             }

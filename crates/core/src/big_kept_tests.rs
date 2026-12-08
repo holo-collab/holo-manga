@@ -266,7 +266,7 @@ fn panels_over_kept_pages_hold_the_highlight_inside() {
     for (w, h) in SIZES {
         // A question over History, over Add-ons, a choice list over Settings.
         let cases: Vec<(&str, KeptPage, fn(&mut AppState))> = vec![
-            ("history question", KeptPage::History, |st| st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into(), go: "Clear".into(), ext_pkg: None })),
+            ("history question", KeptPage::History, |st| st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into(), go: "Clear".into(), ext_pkg: None, library_id: None })),
             ("add-on question", KeptPage::Addons, |st| st.addons.asking_delete = Some(Addon::NvidiaRtx)),
             ("choice list", KeptPage::Settings, |st| st.choice_menu = Some((Choice::LibraryDisplay, Rect::new(40.0, 300.0, 600.0, 60.0)))),
         ];
@@ -549,7 +549,7 @@ fn back_that_only_closes_a_panel_counts_as_used() {
     // A question over History, a sheet over the library, a chosen-titles bar: Back closes the
     // thing and says so, so the host does not pass the same Back on and go back a page too.
     let cases: Vec<(&str, KeptPage, fn(&mut AppState))> = vec![
-        ("history question", KeptPage::History, |st| st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into(), go: "Clear".into(), ext_pkg: None })),
+        ("history question", KeptPage::History, |st| st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into(), go: "Clear".into(), ext_pkg: None, library_id: None })),
         ("add-on question", KeptPage::Addons, |st| st.addons.asking_delete = Some(Addon::NvidiaRtx)),
         ("choice list", KeptPage::Settings, |st| st.choice_menu = Some((Choice::LibraryDisplay, Rect::new(40.0, 300.0, 600.0, 60.0)))),
         ("library sheet", KeptPage::History, |st| st.lib_sheet_open = true),
@@ -567,7 +567,7 @@ fn back_that_only_closes_a_panel_counts_as_used() {
 fn back_through_the_press_routing_closes_a_panel_once() {
     // The common routing alone (no kept-page special case) must take the press.
     let (db, mut st) = kept_sample(KeptPage::History, kept_setup(1280.0, 800.0));
-    st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into(), go: "Clear".into(), ext_pkg: None });
+    st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into(), go: "Clear".into(), ext_pkg: None, library_id: None });
     assert!(st.big_press(PadButton::B, NOW, &db));
     assert!(st.history_dialog.is_none());
 }

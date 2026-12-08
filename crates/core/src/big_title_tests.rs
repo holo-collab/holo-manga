@@ -59,7 +59,7 @@ fn right_from_continue_reaches_the_list_and_left_comes_back() {
     let (db, mut st) = sample(BigKind::TitleAnime);
     let first = into_list(&mut st, &db);
     assert!(first != PRIMARY_ID && first != LIBRARY_ID);
-    let g = title_geom(1280.0, 800.0, 1, 3);
+    let g = title_geom(1280.0, 800.0, 1, 3, true);
     let r = st.big_focus_rect().unwrap();
     assert!(r.x >= g.list.x - 0.5, "the highlight is in the right column");
     press(&mut st, &db, PadButton::Pad(Dir::Left));
@@ -81,13 +81,15 @@ fn a_on_a_chapter_opens_the_reader_and_on_an_episode_the_player() {
     let (db, mut st) = sample(BigKind::Title);
     press(&mut st, &db, PadButton::A);
     assert_eq!(st.screen, Screen::Reader);
-    // A on the library button flips it.
+    // A on the library button asks first (the shared alert); the question's own tests are below.
     let (db, mut st) = sample(BigKind::TitleAnime);
     press(&mut st, &db, PadButton::Pad(Dir::Down));
     assert_eq!(on(&mut st), LIBRARY_ID);
     assert!(st.detail_manga.as_ref().unwrap().in_library);
     press(&mut st, &db, PadButton::A);
-    assert!(!st.detail_manga.as_ref().unwrap().in_library);
+    assert!(st.detail_manga.as_ref().unwrap().in_library && st.history_dialog.is_some());
+    st.history_dialog = None;
+    st.toggle_detail_library(&db);
     assert_eq!(st.bs_title_left().unwrap().library, "Add to library");
 }
 
@@ -313,11 +315,11 @@ fn a_title_with_one_chapter_or_outside_the_library_keeps_the_rules() {
 fn a_long_title_and_a_long_description_keep_inside_their_lines() {
     let (_db, st) = sample(BigKind::Title);
     let left = st.bs_title_left().unwrap();
-    assert_eq!((left.name_lines, left.desc_lines), (3, 4), "a three line name still leaves four of description");
-    let g = title_geom(1280.0, 800.0, left.name_lines, left.desc_lines);
+    assert_eq!((left.name_lines, left.desc_lines), (2, 3), "a long name takes two lines and the description three");
+    let g = title_geom(1280.0, 800.0, left.name_lines, left.desc_lines, true);
     // The library button still ends above the hints strip, with either split of the lines.
     assert!(g.library.y + g.library.h <= 736.0, "{:?}", g.library);
-    let g = title_geom(1280.0, 800.0, 2, 4);
+    let g = title_geom(1280.0, 800.0, 2, 3, true);
     assert!(g.library.y + g.library.h <= 736.0, "{:?}", g.library);
     let (_db, st) = one_chapter(false, true);
     assert_eq!(st.bs_title_left().unwrap().desc_lines, 0);
@@ -466,4 +468,52 @@ fn an_anime_with_no_episodes_says_episodes() {
     );
     st.detail_loading = false;
     assert_eq!(st.bs_title_empty_words(), Some("No episodes yet."));
+}
+
+#[test]
+fn chapters_arriving_after_the_page_opened_pull_the_highlight_to_the_main_action() {
+    let (db, mut st) = sample(BigKind::TitleNoChapters);
+    assert_eq!(on(&mut st), LIBRARY_ID, "with no chapters the library button is the only stop");
+    let (_db2, full) = sample(BigKind::TitleAnime);
+    st.detail_chapters = full.detail_chapters.clone();
+    assert_eq!(on(&mut st), PRIMARY_ID, "the main action takes the highlight once it exists");
+    // Once the person has moved, the highlight stays where they put it.
+    press(&mut st, &db, PadButton::Pad(Dir::Down));
+    assert_eq!(on(&mut st), LIBRARY_ID);
+    st.detail_chapters.clear();
+    st.detail_chapters = full.detail_chapters.clone();
+    assert_eq!(on(&mut st), LIBRARY_ID);
+}
+
+#[test]
+fn a_on_in_library_asks_first_and_only_the_red_remove_removes() {
+    let (db, mut st) = sample(BigKind::TitleAnime);
+    assert!(st.detail_manga.as_ref().unwrap().in_library);
+    press(&mut st, &db, PadButton::Pad(Dir::Down));
+    assert_eq!(on(&mut st), LIBRARY_ID);
+    press(&mut st, &db, PadButton::A);
+    assert!(st.detail_manga.as_ref().unwrap().in_library, "A alone removes nothing");
+    let d = st.history_dialog.as_ref().expect("the shared alert asks");
+    assert_eq!(d.go, "Remove");
+    assert!(st.modal_open());
+    // B (Cancel) leaves the title in the library.
+    press(&mut st, &db, PadButton::B);
+    assert!(st.history_dialog.is_none() && st.detail_manga.as_ref().unwrap().in_library);
+    // A, then the red button.
+    press(&mut st, &db, PadButton::A);
+    let (_, [_cancel, remove]) = st.history_dialog_rects().expect("the alert is up");
+    let first = on(&mut st);
+    assert_eq!(st.big_targets().iter().position(|t| t.id == first), Some(0), "the highlight is inside the alert");
+    let t = st.big_targets().into_iter().find(|t| t.rect.x == remove.x && t.rect.y == remove.y).expect("Remove is a stop");
+    st.big.focus = Some(t.id);
+    st.big.focus_rect = t.rect;
+    press(&mut st, &db, PadButton::A);
+    assert!(st.history_dialog.is_none());
+    assert!(!st.detail_manga.as_ref().unwrap().in_library, "the red Remove removes");
+    // Adding needs no question.
+    st.big.focus = Some(LIBRARY_ID);
+    let lib = st.bs_title_geom().library;
+    st.big.focus_rect = lib;
+    press(&mut st, &db, PadButton::A);
+    assert!(st.history_dialog.is_none() && st.detail_manga.as_ref().unwrap().in_library);
 }

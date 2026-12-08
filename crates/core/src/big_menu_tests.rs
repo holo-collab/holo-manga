@@ -351,7 +351,7 @@ fn site_options_switch_to_latest() {
 #[test]
 fn a_description_shows_in_full_with_one_close_row() {
     let (db, mut st) = sample(BigKind::OptionsDescription);
-    let o = st.big.options.clone().unwrap();
+    let desc = crate::model::plain_description(&st.detail_manga.as_ref().unwrap().description);
     let desc = st.detail_manga.as_ref().unwrap().description.clone();
     assert_eq!(o.text.as_deref(), Some(desc.as_str()));
     assert_eq!(labels(&st), ["Close"]);

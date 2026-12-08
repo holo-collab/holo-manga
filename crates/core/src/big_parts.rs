@@ -361,30 +361,62 @@ pub struct TitleGeom {
     pub name_lh: f32,
     pub fact_lh: f32,
     pub desc_lh: f32,
+    /// The lines of description the room allows now, and the height of the line under Continue.
+    pub desc_lines: usize,
+    pub sub_h: f32,
 }
 
-/// The title page. `name_lines` is 1 to 3; `desc_lines` is at most 4. (A name of three lines
-/// pushes the rest down by 4, so the page gives such a name at most three lines of description.)
-pub fn title_geom(w: f32, h: f32, name_lines: usize, desc_lines: usize) -> TitleGeom {
+/// The most lines of the description the page shows; the rest is behind Y.
+pub const TITLE_DESC_LINES: usize = 3;
+/// The most lines the name takes beside the cover.
+pub const TITLE_NAME_LINES: usize = 2;
+
+/// The title page. `name_lines` is 1 or 2; `desc_lines` is what the description would like
+/// (at most `TITLE_DESC_LINES`, fewer when the column has no room: the page never overlaps).
+/// Every gap in the left column is the corner gap, 16. The column runs from under the top bar
+/// to the hints strip, and the highlight's frame (6, outside the button) is kept clear of both
+/// its neighbours and the strip. `with_primary` is false for a title with no chapters yet.
+pub fn title_geom(w: f32, h: f32, name_lines: usize, desc_lines: usize, with_primary: bool) -> TitleGeom {
     let s = scale(h);
+    let g = 16.0 * s;
+    let frame = 6.0 * s;
     let top = 88.0 * s + 28.0 * s;
     let left = 48.0 * s;
     let col_w = 440.0 * s;
     let cover = Rect::new(left, top, 180.0 * s, 252.0 * s);
-    let name_lines = name_lines.clamp(1, 3) as f32;
+    let name_lines = name_lines.clamp(1, TITLE_NAME_LINES) as f32;
     let (name_lh, fact_lh, desc_lh) = (BsText::Name.px(s) * 1.15, BsText::Fact.px(s) * 1.5, BsText::Desc.px(s) * 1.4);
     let name_h = name_lines * name_lh;
     let facts_top = top + name_h + 12.0 * s;
     let facts_h = 4.0 * fact_lh;
     // The cover and the name with its facts sit side by side; the taller one sets the height.
     let block_h = cover.h.max(name_h + 12.0 * s + facts_h);
-    let desc_top = top + block_h + 20.0 * s;
-    let desc_h = desc_lines.min(4) as f32 * desc_lh;
-    let primary = Rect::new(left, desc_top + desc_h + 24.0 * s, col_w, 76.0 * s);
-    let primary_sub_y = primary.y + primary.h + 14.0 * s;
-    let library = Rect::new(left, primary_sub_y + BsText::PrimarySub.px(s) + 10.0 * s, col_w, 56.0 * s);
-    let list_x = left + col_w + 40.0 * s;
     let strip_top = h - 64.0 * s;
+    let sub_h = BsText::PrimarySub.px(s) * 1.4;
+    let (primary_h, library_h) = (76.0 * s, 56.0 * s);
+    let desc_top = top + block_h + g;
+    // Fewer lines of description until the last button and its frame clear the strip by a gap.
+    let end_for = |lines: usize| {
+        let mut y = desc_top + if lines > 0 { lines as f32 * desc_lh + g } else { 0.0 };
+        if with_primary {
+            y += primary_h + g + sub_h + g;
+        }
+        y + library_h
+    };
+    let mut lines = desc_lines.min(TITLE_DESC_LINES);
+    while lines > 0 && end_for(lines) + frame + g > strip_top {
+        lines -= 1;
+    }
+    let desc_h = lines as f32 * desc_lh;
+    let mut y = desc_top + if lines > 0 { desc_h + g } else { 0.0 };
+    let primary = Rect::new(left, y, col_w, primary_h);
+    let mut primary_sub_y = y;
+    if with_primary {
+        primary_sub_y = y + primary_h + g;
+        y = primary_sub_y + sub_h + g;
+    }
+    let library = Rect::new(left, y, col_w, library_h);
+    let list_x = left + col_w + 40.0 * s;
     TitleGeom {
         left_col: Rect::new(left, top, col_w, (strip_top - top).max(0.0)),
         cover,
@@ -404,10 +436,12 @@ pub fn title_geom(w: f32, h: f32, name_lines: usize, desc_lines: usize) -> Title
         ep_pad_right: 20.0 * s,
         ep_inner_gap: 18.0 * s,
         ep_bar_h: 6.0 * s,
-        name_w: col_w - cover.w - 4.0 * s,
+        name_w: col_w - cover.w - 24.0 * s,
         name_lh,
         fact_lh,
         desc_lh,
+        desc_lines: lines,
+        sub_h,
     }
 }
 
@@ -587,7 +621,7 @@ mod tests {
         let l = list_geom(w, h);
         assert_eq!((l.left, l.width, l.top, l.section_h, l.row_h, l.row_gap), (48.0, 1184.0, 102.0, 36.0, 80.0, 12.0));
         assert_eq!((l.thumb, l.inner_gap, l.end_w, l.pad_left, l.pad_right), ((48.0, 64.0), 20.0, 90.0, 12.0, 20.0));
-        let t = title_geom(w, h, 1, 3);
+        let t = title_geom(w, h, 1, 3, true);
         assert_eq!((t.left_col.x, t.left_col.y, t.left_col.w), (48.0, 116.0, 440.0));
         assert_eq!((t.cover.w, t.cover.h), (180.0, 252.0));
         assert_eq!((t.primary.h, t.library.h, t.list_head_h, t.ep_h, t.ep_gap, t.ep_icon), (76.0, 56.0, 48.0, 72.0, 8.0, 36.0));
@@ -615,7 +649,7 @@ mod tests {
             assert!(near(a.strip.h * f, b.strip.h) && near(a.ring * f, b.ring) && near(a.group_gap * f, b.group_gap));
             let (a, b) = (list_geom(base.0, base.1), list_geom(w, h));
             assert!(near(a.row_h * f, b.row_h) && near(a.thumb.1 * f, b.thumb.1) && near(a.top * f, b.top));
-            let (a, b) = (title_geom(base.0, base.1, 1, 3), title_geom(w, h, 1, 3));
+            let (a, b) = (title_geom(base.0, base.1, 1, 3, true), title_geom(w, h, 1, 3, true));
             assert!(near(a.left_col.w * f, b.left_col.w) && near(a.cover.h * f, b.cover.h) && near(a.primary.h * f, b.primary.h));
             assert!(near(a.library.y * f, b.library.y) && near(a.ep_h * f, b.ep_h));
             let (a, b) = (menu_geom(base.0, base.1), menu_geom(w, h));
@@ -653,7 +687,7 @@ mod tests {
             }
             let (l, m, k) = (list_geom(w, h), menu_geom(w, h), keyboard_geom(w, h));
             assert!(l.width > 0.0 && m.panel.w > 0.0 && k.key_w > 0.0);
-            let t = title_geom(w, h, 2, 4);
+            let t = title_geom(w, h, 2, 3, true);
             assert!(t.list.w >= 0.0 && t.left_col.h >= 0.0);
         }
     }

@@ -892,6 +892,80 @@ pub struct TranslateRun {
     pub log: String,
 }
 
+/// A site's description as plain words: HTML line breaks become line breaks, other tags go,
+/// character references are decoded, and simple markup markers (`*`, `**`, a `_` that opens or
+/// closes a word) are dropped. Line breaks are kept (one per source line; blank lines and
+/// trailing spaces go). The one cleaner both title pages use.
+pub fn plain_description(s: &str) -> String {
+    let mut text = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = rest.find('<') {
+        text.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let tag_end = rest.find('>').filter(|&n| n <= 40);
+        let is_tag = tag_end.is_some() && rest[1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/');
+        match (is_tag, tag_end) {
+            (true, Some(n)) => {
+                let tag = rest[1..n].trim_start_matches('/').trim().to_ascii_lowercase();
+                if tag == "br" || tag.starts_with("br ") || tag.starts_with("br/") || rest.starts_with("</p") || rest.starts_with("</div") {
+                    text.push('\n');
+                }
+                rest = &rest[n + 1..];
+            }
+            _ => {
+                text.push('<');
+                rest = &rest[1..];
+            }
+        }
+    }
+    text.push_str(rest);
+    let text = decode_html_text(&text.replace("\r\n", "\n").replace('\r', "\n"));
+    let mut out = String::with_capacity(text.len());
+    let mut lines = 0;
+    for line in text.lines() {
+        let chars: Vec<char> = line.chars().collect();
+        let mut clean = String::with_capacity(line.len());
+        for (i, &c) in chars.iter().enumerate() {
+            match c {
+                '*' => {}
+                '_' => {
+                    let inside = i > 0 && i + 1 < chars.len() && chars[i - 1].is_alphanumeric() && chars[i + 1].is_alphanumeric();
+                    if inside {
+                        clean.push(c);
+                    }
+                }
+                _ => clean.push(c),
+            }
+        }
+        let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+        if clean.is_empty() {
+            continue;
+        }
+        if lines > 0 {
+            out.push('\n');
+        }
+        out.push_str(&clean);
+        lines += 1;
+    }
+    out
+}
+
+/// The story part of a plain description: the lines up to the first one that starts a block of
+/// facts a site tacks on ("Japanese: ...", "Aired: ...", "External Links: ..."). The whole text
+/// when it starts with such a line.
+pub fn synopsis_of(plain: &str) -> &str {
+    const LABELS: [&str; 14] = ["japanese", "synonyms", "synonym", "aired", "season", "external links", "links", "status", "type", "episodes", "studio", "studios", "source", "premiered"];
+    let mut at = 0;
+    for line in plain.split('\n') {
+        let label = line.split_once(':').map(|(l, _)| l.trim().to_ascii_lowercase());
+        if at > 0 && label.is_some_and(|l| LABELS.contains(&l.as_str())) {
+            return plain[..at - 1].trim_end();
+        }
+        at += line.len() + 1;
+    }
+    plain
+}
+
 /// Turns HTML character references (`&#x2019;`, `&#39;`, `&amp;`, `&quot;`, ...) in text an
 /// extension handed over into the characters themselves. A bare `&` or an unknown name stays.
 pub fn decode_html_text(s: &str) -> String {
@@ -969,6 +1043,28 @@ impl ChapterItem {
 
 #[cfg(test)]
 mod html_text_tests {
+    const SOURCE: &str = "Second part of **Mahou no Shimai** Lulutto Lilly.\n\nJapanese: 魔法の姉妹\nAired: Oct 04, 2026 to ?\nSeason: Fall 2026\n\n*External Links:*\n[Site](https://example.com)";
+
+    #[test]
+    fn a_site_description_loses_its_markers_and_keeps_its_line_breaks() {
+        let plain = plain_description(SOURCE);
+        assert_eq!(plain.lines().count(), 6, "{plain:?}");
+        assert!(plain.starts_with("Second part of Mahou no Shimai Lulutto Lilly.\nJapanese: 魔法の姉妹\nAired"), "{plain:?}");
+        assert!(!plain.contains('*'));
+        assert_eq!(plain_description("_Hello_ snake_case and __bold__ <br>next &amp; <i>last</i>"), "Hello snake_case and bold\nnext & last");
+        assert_eq!(plain_description("a < b and c > d"), "a < b and c > d");
+        assert_eq!(plain_description(""), "");
+    }
+
+    #[test]
+    fn the_synopsis_stops_before_the_facts_a_site_tacks_on() {
+        let plain = plain_description(SOURCE);
+        assert_eq!(synopsis_of(&plain), "Second part of Mahou no Shimai Lulutto Lilly.");
+        // A text that starts with a label is shown whole; one with none is untouched.
+        assert_eq!(synopsis_of("Aired: Oct 2026\nA story."), "Aired: Oct 2026\nA story.");
+        assert_eq!(synopsis_of("One.\nTwo."), "One.\nTwo.");
+    }
+
     use super::*;
 
     #[test]

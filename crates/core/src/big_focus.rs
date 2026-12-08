@@ -94,6 +94,9 @@ impl AppState {
                 }
             }
         }
+        if self.big_page() == Some(BigPage::Title) && self.big_layer().is_none() {
+            self.bs_title_refocus(&targets, key);
+        }
         let mut fell = false;
         let pick = if self.big.focus_page != key || self.big.focus.is_none() {
             targets[0]

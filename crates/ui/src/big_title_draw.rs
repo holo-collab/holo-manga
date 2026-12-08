@@ -86,6 +86,43 @@ pub(crate) fn wrap_words(m: &mut dyn FnMut(&str) -> f32, s: &str, max_w: f32, ma
     lines
 }
 
+/// `text` (its lines kept as lines) over at most `max_lines` lines no wider than `max_w`: each
+/// source line wraps by itself; when words or lines are left over the last line ends with "…".
+pub(crate) fn wrap_paragraphs(m: &mut dyn FnMut(&str) -> f32, text: &str, max_w: f32, max_lines: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let paras: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    for (pi, p) in paras.iter().enumerate() {
+        let room = max_lines.saturating_sub(out.len());
+        if room == 0 {
+            break;
+        }
+        let mut lines = wrap_words(m, p, max_w, room);
+        // Another source line follows but there is no room for it: this one ends in "…".
+        if pi + 1 < paras.len() && out.len() + lines.len() >= max_lines {
+            if let Some(last) = lines.last_mut() {
+                if !last.ends_with('…') {
+                    let mut c = last.clone();
+                    loop {
+                        let t = format!("{c}…");
+                        if m(&t) <= max_w || c.is_empty() {
+                            *last = t;
+                            break;
+                        }
+                        match c.rfind(' ') {
+                            Some(i) => c.truncate(i),
+                            None => {
+                                c.pop();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out.extend(lines);
+    }
+    out
+}
+
 pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     use manga_core::ui::TitleBody;
     let _ = st.big_focus_target();
@@ -121,7 +158,7 @@ pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
 
     // The description, cut to its lines.
     let dpx = BsText::Desc.px(s);
-    let lines = wrap_words(&mut |t| r.measure(t, dpx, f32::MAX, Weight::Regular), &left.desc, g.left_col.w, left.desc_lines);
+    let lines = wrap_paragraphs(&mut |t| r.measure(t, dpx, f32::MAX, Weight::Regular), &left.desc, g.left_col.w, left.desc_lines);
     for (i, l) in lines.iter().enumerate() {
         parts::text(gl, r, batch, st, BsText::Desc, l, g.left_col.x, baseline(g.desc_top + i as f32 * g.desc_lh, g.desc_lh, dpx), g.left_col.w, TEXT_SOFT);
     }
@@ -131,7 +168,7 @@ pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         parts::big_play_button(gl, r, batch, st, g.primary, label, focus == Some(PRIMARY_ID));
         let spx = BsText::PrimarySub.px(s);
         let w = r.measure(&left.primary_sub, spx, g.primary.w, Weight::Regular).min(g.primary.w);
-        parts::text(gl, r, batch, st, BsText::PrimarySub, &left.primary_sub, g.primary.x + (g.primary.w - w) / 2.0, g.primary_sub_y + spx * 0.95, g.primary.w, GREY);
+        parts::text(gl, r, batch, st, BsText::PrimarySub, &left.primary_sub, g.primary.x + (g.primary.w - w) / 2.0, baseline(g.primary_sub_y, g.sub_h, spx), g.primary.w, GREY);
     }
     parts::big_button(gl, r, batch, st, g.library, left.library, focus == Some(LIBRARY_ID));
 
@@ -268,7 +305,7 @@ mod tests {
                 assert!(r.measure(l, px, f32::MAX, Weight::Bold) <= g.name_w + 0.5, "{l:?} is wider than its place");
             }
             let dpx = BsText::Desc.px(st.bs_scale());
-            let lines = wrap_words(&mut |t| r.measure(t, dpx, f32::MAX, Weight::Regular), &left.desc, g.left_col.w, left.desc_lines);
+            let lines = wrap_paragraphs(&mut |t| r.measure(t, dpx, f32::MAX, Weight::Regular), &left.desc, g.left_col.w, left.desc_lines);
             whole_words(&left.desc, &lines);
             assert_eq!(lines.len(), left.desc_lines.min(lines.len()));
         }

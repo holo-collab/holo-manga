@@ -7,7 +7,7 @@
 //! same rows) and nothing about a torrent starts until a version is picked.
 #![allow(dead_code)]
 
-use super::big_parts::{title_geom, versions_geom, BsText, RowContent, RowIcon, TitleGeom};
+use super::big_parts::{title_geom, versions_geom, BsText, RowContent, RowIcon, TitleGeom, TITLE_DESC_LINES, TITLE_NAME_LINES};
 use super::*;
 
 /// The primary button, the library button and a failed page's Retry button.
@@ -25,6 +25,8 @@ pub struct TitleState {
     came_from: Option<u64>,
     /// Set while a move runs inside the list: only the rows are in reach.
     rows_only: bool,
+    /// The person has pressed something on this visit: the highlight is theirs now.
+    moved: bool,
 }
 
 /// The page as it was when the list opened: the list's scroll (the list over it has its own)
@@ -161,19 +163,30 @@ impl AppState {
         self.detail_manga.as_ref().is_some_and(|m| m.kind == 1)
     }
 
-    /// The lines the name and the description are given.
+    /// The lines the name and the description would like (the geometry may give the
+    /// description fewer when the column has no room).
     fn bs_title_lines(&self) -> (usize, usize) {
         let Some(m) = self.detail_manga.as_ref() else { return (1, 0) };
         let s = self.bs_scale();
-        let g = title_geom(self.window_w(), self.height, 1, 0);
-        let name = guess_lines(&m.title, BsText::Name.px(s), true, g.name_w, 3).max(1);
-        (name, guess_lines(&m.description, BsText::Desc.px(s), false, g.left_col.w, 4))
+        let g = title_geom(self.window_w(), self.height, 1, 0, true);
+        let name = guess_lines(&m.title, BsText::Name.px(s), true, g.name_w, TITLE_NAME_LINES).max(1);
+        let desc = self.bs_title_synopsis();
+        let dpx = BsText::Desc.px(s);
+        let lines: usize = desc.lines().map(|l| guess_lines(l, dpx, false, g.left_col.w, TITLE_DESC_LINES)).sum();
+        (name, lines.min(TITLE_DESC_LINES))
+    }
+
+    /// The description the page shows: the plain synopsis, a source line to a line.
+    pub fn bs_title_synopsis(&self) -> String {
+        let Some(m) = self.detail_manga.as_ref() else { return String::new() };
+        let plain = crate::model::plain_description(&m.description);
+        crate::model::synopsis_of(&plain).to_string()
     }
 
     /// The page's sizes, for the name and description it has.
     pub fn bs_title_geom(&self) -> TitleGeom {
         let (n, d) = self.bs_title_lines();
-        title_geom(self.window_w(), self.height, n, d)
+        title_geom(self.window_w(), self.height, n, d, self.detail_fab_target().is_some())
     }
 
     /// The room the rows scroll in.
@@ -185,7 +198,8 @@ impl AppState {
         let m = self.detail_manga.as_ref()?;
         let anime = m.kind == 1;
         let rows = self.title_rows();
-        let (name_lines, desc_lines) = self.bs_title_lines();
+        let (name_lines, _) = self.bs_title_lines();
+        let desc_lines = self.bs_title_geom().desc_lines;
         let mut facts = vec![if anime { "Anime" } else { "Manga" }.to_string()];
         if !rows.is_empty() {
             let unit = if anime { "episode" } else { "chapter" };
@@ -226,7 +240,7 @@ impl AppState {
             name: m.title.clone(),
             name_lines,
             facts,
-            desc: m.description.split_whitespace().collect::<Vec<_>>().join(" "),
+            desc: self.bs_title_synopsis(),
             desc_lines,
             primary,
             primary_sub,
@@ -304,6 +318,17 @@ impl AppState {
             i += 1;
         }
         TitleLayout { area, rows }
+    }
+
+    /// Before the highlight is picked: it was put on "In library" because the page opened with
+    /// no chapters yet (nothing else to stand on). When the main action appears and the person
+    /// has not moved, it goes there. A new visit starts over.
+    pub(crate) fn bs_title_refocus(&mut self, targets: &[Target], key: u64) {
+        if self.big.focus_page != key {
+            self.big.title.moved = false;
+        } else if !self.big.title.moved && self.big.focus == Some(LIBRARY_ID) && targets.first().is_some_and(|t| t.id == PRIMARY_ID) {
+            self.big.focus = None;
+        }
     }
 
     pub(crate) fn bs_title_targets(&self) -> Vec<Target> {
@@ -400,6 +425,7 @@ impl AppState {
     /// (or the first visible row), and Left from the list goes back to the button it came
     /// from. Up and Down in the list stay on the rows. None when the page has no columns now.
     pub(crate) fn bs_title_move(&mut self, d: Dir) -> Option<bool> {
+        self.big.title.moved = true;
         if self.big.title.rows_only || self.big_layer().is_some() || self.title_body() != TitleBody::Content {
             return None;
         }
@@ -451,6 +477,7 @@ impl AppState {
     }
 
     pub(crate) fn bs_title_press(&mut self, b: PadButton, _now_ms: u64, db: &MangaDb) -> bool {
+        self.big.title.moved = true;
         self.bs_title_after_pick();
         match self.title_body() {
             TitleBody::Loading => return false,
@@ -473,7 +500,13 @@ impl AppState {
                             self.bs_title_start(m, chs, i);
                         }
                     }
-                    (LIBRARY_ID, _) => self.toggle_detail_library(db),
+                    (LIBRARY_ID, _) => {
+                        if self.detail_manga.as_ref().is_some_and(|m| m.in_library) {
+                            self.ask_remove_from_library();
+                        } else {
+                            self.toggle_detail_library(db);
+                        }
+                    }
                     (_, Some(i)) => {
                         let id = self.title_rows()[i].id;
                         self.bs_title_open(id);

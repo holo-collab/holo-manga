@@ -393,7 +393,7 @@ fn lists_pass(gl: &Gl, r: &mut Renderer, st: &mut AppState, shot: Option<&str>) 
     }
     // Under them, on the left, the title page's episodes and an empty state; on the right the
     // side menu's rows, a keyboard key and a button.
-    let t = title_geom(w, h, 1, 3);
+    let t = title_geom(w, h, 1, 3, true);
     let col_w = t.list.w.max(500.0 * s);
     let eps = [
         row("Episode 1", "Placeholder episode name 1", false, false, None, "Watched", RowIcon::Done, None),
@@ -644,7 +644,7 @@ fn every_part_draws_inside_its_rect() {
         for pass in 0..8 {
         r.begin_frame();
         BIG_LOG.with(|g| g.borrow_mut().clear());
-        let t = title_geom(w, h, 1, 3);
+        let t = title_geom(w, h, 1, 3, true);
         let tile = Rect::new(g.left, g.top, g.tile_w, g.tile_h);
         for focused in [false, true] {
             for two in [false, true] {
@@ -841,7 +841,7 @@ fn the_frame_on_kept_pages_and_panels_is_whole_and_exactly_on_the_control() {
     let cases: Vec<(&str, KeptPage, fn(&mut AppState), bool)> = vec![
         ("settings", KeptPage::Settings, |_| {}, false),
         ("history", KeptPage::History, |_| {}, false),
-        ("history_question", KeptPage::History, |st| st.history_dialog = Some(manga_core::ui::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into(), go: "Clear".into(), ext_pkg: None }), true),
+        ("history_question", KeptPage::History, |st| st.history_dialog = Some(manga_core::ui::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into(), go: "Clear".into(), ext_pkg: None, library_id: None }), true),
     ];
     for (w, h) in [(1280.0f32, 800.0f32), (1920.0, 1080.0)] {
         for (name, page, open, _panel) in &cases {

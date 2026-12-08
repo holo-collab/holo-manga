@@ -8751,6 +8751,7 @@ impl AppState {
             text: "Your library stays.".into(),
             go: "Remove".into(),
             ext_pkg: Some(ext.pkg.clone()),
+            library_id: None,
         });
     }
 

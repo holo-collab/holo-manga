@@ -205,7 +205,7 @@ fn the_glass_pages_in_each_of_the_boards_states() {
         h.history_dialog = Some(manga_core::ui::HistoryDialog {
             count: 6,
             title: "Clear manga history?".into(),
-            text: "This removes 6 entries. Your library and downloads stay as they are.".into(), go: "Clear".into(), ext_pkg: None });
+            text: "This removes 6 entries. Your library and downloads stay as they are.".into(), go: "Clear".into(), ext_pkg: None, library_id: None });
         save(&format!("confirm-{suffix}"), &shot(&gl, &mut r, &mut pages, &mut h));
         h.handle_back(&db);
         // A removed row: the pill with Undo. (The rows are state only; the database is empty.)
