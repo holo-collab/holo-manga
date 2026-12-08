@@ -376,6 +376,56 @@ final class HoloTouchUITests: XCTestCase {
                 let el = app.descendants(matching: .any).matching(q).firstMatch
                 XCTAssertTrue(el.waitForExistence(timeout: 10), "something labelled \(rest)")
                 el.tap()
+            case "dumpx":
+                // The tree of another app (the system's file sheet may be drawn by one): `dumpx <bundle id> <file>`.
+                let parts = rest.split(separator: " ").map(String.init)
+                let other = XCUIApplication(bundleIdentifier: parts[0])
+                try? other.debugDescription.write(toFile: URL(fileURLWithPath: out).appendingPathComponent(parts[1] + ".txt").path, atomically: true, encoding: .utf8)
+            case "tapx":
+                // `tapx <bundle id> <label>`: a control of another app, by its words (waits up to 10 s).
+                let parts = rest.split(separator: " ", maxSplits: 1).map(String.init)
+                let other = XCUIApplication(bundleIdentifier: parts[0])
+                let q = NSPredicate(format: "label == %@", parts[1])
+                let el = other.descendants(matching: .any).matching(q).firstMatch
+                XCTAssertTrue(el.waitForExistence(timeout: 10), "something labelled \(parts[1]) in \(parts[0])")
+                el.tap()
+            case "tapxc":
+                // Like `tapx`, but the label only has to contain the words.
+                let parts = rest.split(separator: " ", maxSplits: 1).map(String.init)
+                let other = XCUIApplication(bundleIdentifier: parts[0])
+                let q = NSPredicate(format: "label CONTAINS %@", parts[1])
+                let el = other.descendants(matching: .any).matching(q).firstMatch
+                XCTAssertTrue(el.waitForExistence(timeout: 10), "something labelled like \(parts[1]) in \(parts[0])")
+                el.tap()
+            case "dtapx":
+                // Like `tapx` with a double tap (a folder in the system's file sheet opens that way when one tap only selects).
+                let parts = rest.split(separator: " ", maxSplits: 1).map(String.init)
+                let other = XCUIApplication(bundleIdentifier: parts[0])
+                let q = NSPredicate(format: "label == %@", parts[1])
+                let el = other.descendants(matching: .any).matching(q).firstMatch
+                XCTAssertTrue(el.waitForExistence(timeout: 10), "something labelled \(parts[1]) in \(parts[0])")
+                el.doubleTap()
+            case "typex":
+                // `typex <bundle id> <words>`: words typed into the search line of another app (the system's file sheet).
+                let parts = rest.split(separator: " ", maxSplits: 1).map(String.init)
+                let other = XCUIApplication(bundleIdentifier: parts[0])
+                let f = other.searchFields.firstMatch
+                XCTAssertTrue(f.waitForExistence(timeout: 10), "a search line in \(parts[0])")
+                f.tap()
+                f.typeText(parts[1])
+            case "tapxat":
+                // `tapxat <bundle id> <label starts with>`: a touch on the middle of the thing (for the file sheet's cells, which ignore a plain tap).
+                let parts = rest.split(separator: " ", maxSplits: 1).map(String.init)
+                let other = XCUIApplication(bundleIdentifier: parts[0])
+                let q = NSPredicate(format: "label BEGINSWITH %@", parts[1])
+                let el = other.descendants(matching: .any).matching(q).firstMatch
+                XCTAssertTrue(el.waitForExistence(timeout: 10), "something labelled like \(parts[1]) in \(parts[0])")
+                let fr = el.frame
+                other.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: fr.midX, dy: fr.minY + 40)).doubleTap()
+            case "openx":
+                // Brings another app (for example the Files app) to the front: `openx <bundle id>`.
+                XCUIApplication(bundleIdentifier: rest).activate()
+                wait(3)
             case "expect_label":
                 let q = NSPredicate(format: "label CONTAINS %@", rest)
                 XCTAssertTrue(app.descendants(matching: .any).matching(q).firstMatch.waitForExistence(timeout: 10), "something labelled \(rest)")
