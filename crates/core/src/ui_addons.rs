@@ -142,10 +142,12 @@ impl AppState {
 
     pub fn open_addons(&mut self) {
         self.addons.asking_delete = None;
+        self.addons.tio_room = false;
         self.push_screen(Screen::Addons);
         // Only here, only with the add-on on the device, and once per run: is there a later version?
         if self.torrentio_ready && !self.addons.tio_update.asked && !self.addons.tio_update.updating {
             self.addons.tio_update.asked = true;
+            self.addons.tio_room = true;
             self.cmds.push(AppCmd::CheckTorrentioUpdate {
                 source: self.addon_source(),
                 keys: self.settings.addon_keys.clone(),
@@ -397,6 +399,11 @@ impl AppState {
         if n == 0.0 {
             return (ADDON_ROW_DP, false, lines);
         }
+        // A ready Torrentio row that may be offered an update stands in its roomy form from the
+        // start: words above, buttons below, one line of words.
+        if addon == Addon::Torrentio && self.addon_extra_buttons(addon, &self.addon_state(addon)) > 0 && (self.addons.tio_room || self.addons.tio_update.offer.is_some()) {
+            return (ADDON_BAND_TOP_DP + gp::ROW_DESC_LINE_DP + ADDON_BTN_GAP_DP + BUTTON_H_DP + CORNER_G_BUTTON_DP, true, 1);
+        }
         let card_w = (self.content_width() - 2.0 * ADDON_SIDE_DP * d).max(1.0);
         let side_room = card_w - (16.0 + CORNER_G_BUTTON_DP + ADDON_STATUS_GAP_DP + n * BUTTON_W_DP + (n - 1.0) * ADDON_BTN_GAP_DP) * d;
         if w > side_room {
@@ -435,10 +442,11 @@ impl AppState {
                 // Buttons stand right to left from the card's corner, the last one in the corner.
                 let mut list = state.buttons();
                 if addon == Addon::Torrentio && matches!(state, AddonState::Ready { .. }) {
+                    // Settings keeps its place when Update comes: Update is the new one at the left.
+                    list.insert(0, AddonButton::Settings);
                     if self.addons.tio_update.offer.is_some() {
                         list.insert(0, AddonButton::Update);
                     }
-                    list.insert(0, AddonButton::Settings);
                 }
                 let n = list.len();
                 let buttons: Vec<(Rect, AddonButton)> = list

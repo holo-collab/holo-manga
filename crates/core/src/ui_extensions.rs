@@ -27,6 +27,10 @@ pub enum ExtRow {
     Updates,
     /// "N sites your library needs are not installed" with "Install all".
     Missing,
+    /// The same row's place when there is nothing to update or install: "Up to date" and how many
+    /// are installed. The place is always there once the list has rows, so what the check finds
+    /// fills it and no row moves.
+    Summary,
     /// "Extensions (x of y)", or the search line with Clear.
     Header,
 }
@@ -142,19 +146,23 @@ impl AppState {
             out.push((y, EXT_CHIP_ROW_H * d, ExtRow::Chips));
             y += EXT_CHIP_ROW_H * d;
         }
-        // The glass page has one summary row (updates first, else what the library needs); the
-        // older layouts keep a strip for each.
-        let one = self.glass_page();
-        let h = if one { EXT_SUMMARY_H } else { EXT_BANNER_H };
+        // One summary row in every look (updates first, else what the library needs, else the
+        // count installed): its place is there from the first row on, so a check that finds
+        // something later fills it and moves nothing under the finger.
+        let h = if self.glass_page() { EXT_SUMMARY_H } else { EXT_BANNER_H };
         let has_updates = !self.extension_updates().is_empty();
-        if has_updates {
+        let slot = if has_updates {
+            Some(ExtRow::Updates)
+        } else if !self.missing_extensions().is_empty() {
+            Some(ExtRow::Missing)
+        } else if self.repo_extensions.iter().any(|e| e.kind == self.kind()) {
+            Some(ExtRow::Summary)
+        } else {
+            None
+        };
+        if let Some(row) = slot {
             y += 8.0 * d;
-            out.push((y, h * d, ExtRow::Updates));
-            y += h * d;
-        }
-        if !self.missing_extensions().is_empty() && !(one && has_updates) {
-            y += 8.0 * d;
-            out.push((y, h * d, ExtRow::Missing));
+            out.push((y, h * d, row));
             y += h * d;
         }
         // The glass page's section labels stand in for the "Extensions (x of y)" line.

@@ -30,6 +30,8 @@ mod file_tracks_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod ext_row_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
+mod late_rows_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
 mod site_error_screen_tests;
 mod overlay_motion;
 pub(crate) mod grow;

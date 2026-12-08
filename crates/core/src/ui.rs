@@ -3334,15 +3334,13 @@ impl AppState {
     /// updates up to 6 distinct websites in parallel while respecting per-source rate limits.
     /// Height of the "Updating library" strip on the Updates screen.
     pub fn updates_banner_h(&self) -> f32 {
-        if self.glass_page() {
+        if self.glass_page() || self.updates.is_empty() {
             // The pill says how far the check is, and a failure is a line in the page.
             0.0
-        } else if self.lib_sync.is_some() {
-            52.0 * self.density
-        } else if self.shows_update_errors_strip() {
-            44.0 * self.density
         } else {
-            0.0
+            // Classic's strip is always there while the list has rows: it says how far a check
+            // is, what failed, or when the last one ran, in the same place.
+            52.0 * self.density
         }
     }
 
@@ -8331,7 +8329,7 @@ impl AppState {
                     }
                     if self.ext_banner_button(ry).contains(x, ry + rh * 0.5) || x > self.width - 134.0 * d {
                         self.update_all_extensions();
-                    } else if self.glass_page() && self.ext_lang_filter == "INST" && !self.missing_extensions().is_empty() {
+                    } else if self.ext_lang_filter == "INST" && !self.missing_extensions().is_empty() {
                         // The one summary row also speaks for the sites the library needs:
                         // a second tap on its words shows those.
                         self.ext_lang_filter = "NEED".into();
@@ -8350,6 +8348,7 @@ impl AppState {
                         self.scroll_y = 0.0;
                     }
                 }
+                ExtRow::Summary => {}
                 ExtRow::Header => {
                     if !self.ext_query.is_empty() && x > self.width - 90.0 * d {
                         self.ext_query.clear();
@@ -10269,3 +10268,6 @@ pub fn chapter_failure_words(error: &str) -> String {
 #[cfg(test)]
 #[path = "tab_places_tests.rs"]
 mod tab_places_tests;
+#[cfg(test)]
+#[path = "late_rows_tests.rs"]
+mod late_rows_tests;
