@@ -37,6 +37,8 @@ mod big_spacing_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod big_title_layout_tests;
 #[cfg(all(test, feature = "wgpu"))]
+mod big_site_error_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
 mod big_media_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod pick_page_screen_tests;
