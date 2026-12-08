@@ -5028,8 +5028,12 @@ fn draw_extensions_body(
                 let b = st.ext_banner_button(y);
                 let tx = card.x + 58.0 * d;
                 let tw = b.x - tx - 10.0 * d;
-                r.text(gl, batch, &title, tx, y + 27.0 * d, pal.px(Role::RowTitle, d), tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-                draw_wrapped_text(gl, r, batch, &sub, tx, y + 46.0 * d, pal.px(Role::Meta, d), 16.0 * d, tw, 2, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+                // A card with one line has it centred beside the icon.
+                let title_y = if sub.is_empty() { label_baseline(y, rh, pal.px(Role::RowTitle, d)) } else { y + 27.0 * d };
+                r.text(gl, batch, &title, tx, title_y, pal.px(Role::RowTitle, d), tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+                if !sub.is_empty() {
+                    draw_wrapped_text(gl, r, batch, &sub, tx, y + 46.0 * d, pal.px(Role::Meta, d), 16.0 * d, tw, 2, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+                }
                 if !label.is_empty() {
                     crate::parts::draw_nested_button(gl, r, batch, pal, d, b, label, ButtonKind::Tinted, false);
                 }
@@ -5040,8 +5044,11 @@ fn draw_extensions_body(
                 batch.rect(Rect::new(bx, y, bw, rh), Rgba::hex(pal.card), pal.r_card.min(rh / d * 0.5) * d);
                 let n = st.repo_extensions.iter().filter(|e| e.kind == st.kind() && e.installed_code > 0).count();
                 let (title, sub) = if n == 0 { ("None installed".to_string(), String::new()) } else { ("Up to date".to_string(), format!("{n} installed")) };
-                r.text(gl, batch, &title, bx + 14.0 * d, y + 23.0 * d, pal.px(Role::RowTitle, d), bw - 28.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-                r.text(gl, batch, &sub, bx + 14.0 * d, y + 43.0 * d, pal.px(Role::RowDesc, d), bw - 28.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+                let title_y = if sub.is_empty() { label_baseline(y, rh, pal.px(Role::RowTitle, d)) } else { y + 23.0 * d };
+                r.text(gl, batch, &title, bx + 14.0 * d, title_y, pal.px(Role::RowTitle, d), bw - 28.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+                if !sub.is_empty() {
+                    r.text(gl, batch, &sub, bx + 14.0 * d, y + 43.0 * d, pal.px(Role::RowDesc, d), bw - 28.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+                }
             }
             ExtRow::Updates => {
                 let bx = cx + 14.0 * d;

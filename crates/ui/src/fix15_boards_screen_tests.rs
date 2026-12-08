@@ -1,0 +1,182 @@
+//! The pages and boxes touched by the last hands-on check, drawn by the real screen code at a
+//! 360 dp phone and a computer window in Modern dark, Modern light and Classic. With
+//! `FIX15_SHOTS=/dir` each picture is saved as raw RGBA (`dir/<name>-<w>x<h>.rgba`) for the
+//! before and after boards.
+//! `VK_DRIVER_FILES=... cargo test -p manga-ui --features wgpu fix15_boards`.
+
+use manga_core::addons::Addon;
+use manga_core::db::MangaDb;
+use manga_core::model::{Look, ThemeMode};
+use manga_core::ui::modal_samples::{modal_sample, sample_extensions, SampleSetup};
+use manga_core::ui::{AppState, MainTab, ModalKind, Screen, SettingsSection, SetupPage};
+use manga_draw::batch::Batch;
+use manga_platform::gpu::Gl;
+use manga_platform::page_pass::PagePass;
+use manga_platform::render::{Renderer, RendererConfig};
+
+use crate::draw_ui::draw_app;
+
+/// (tag, look, dark)
+pub(crate) const VARIANTS: [(&str, Look, bool); 3] = [("mdark", Look::Modern, true), ("mlight", Look::Modern, false), ("classic", Look::Classic, true)];
+/// (tag, width px, height px, density, desktop)
+pub(crate) const SIZES: [(&str, f32, f32, f32, bool); 2] = [("phone", 720.0, 1560.0, 2.0, false), ("desk", 1280.0, 733.0, 1.0, true)];
+
+pub(crate) fn setup(size: (&str, f32, f32, f32, bool), look: Look) -> SampleSetup {
+    SampleSetup { look, frosted: true, width: size.1, height: size.2, density: size.3, desktop: size.4 }
+}
+
+pub(crate) fn themed(mut st: AppState, dark: bool, size: (&str, f32, f32, f32, bool)) -> AppState {
+    st.settings.theme_mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
+    if size.4 {
+        st.set_window_width(size.1);
+    }
+    st.fit_frame();
+    st
+}
+
+/// The ordinary page state of the sample: nothing open.
+pub(crate) fn blank(size: (&str, f32, f32, f32, bool), look: Look, dark: bool) -> (MangaDb, AppState) {
+    let (db, mut st) = modal_sample(ModalKind::ExtMenu, setup(size, look));
+    st.close_modals_for_sample();
+    st.settings.select_tip_seen = true;
+    (db, themed(st, dark, size))
+}
+
+pub(crate) fn shot(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> (Vec<u8>, (u32, u32)) {
+    let size = (st.window_w().max(st.width) as u32, st.height as u32);
+    let mut batch = Batch::new();
+    let mut px = Vec::new();
+    for _ in 0..30 {
+        st.advance_motion_ms(100.0);
+        draw_app(gl, r, pages, &mut batch, st);
+        px = gl.capture(size);
+        if !r.wants_redraw() && !st.spinner_drawn {
+            break;
+        }
+    }
+    (px, size)
+}
+
+pub(crate) fn save(name: &str, px: &[u8], size: (u32, u32)) {
+    assert!(px.iter().any(|&b| b != 0), "{name} drew nothing");
+    if let Ok(dir) = std::env::var("FIX15_SHOTS") {
+        std::fs::write(format!("{dir}/{name}-{}x{}.rgba", size.0, size.1), px).unwrap();
+    }
+}
+
+fn snap(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, name: &str, st: &mut AppState) {
+    let (px, size) = shot(gl, r, pages, st);
+    save(name, &px, size);
+}
+
+fn gpu() -> Option<(Gl, Renderer, PagePass)> {
+    let gl = Gl::headless()?;
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let pages = PagePass::new(&gl);
+    Some((gl, r, pages))
+}
+
+#[test]
+fn board_none_installed_card() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for size in SIZES {
+        for (v, look, dark) in VARIANTS {
+            let (_db, mut st) = blank(size, look, dark);
+            st.repo_extensions = sample_extensions().into_iter().map(|mut e| { e.installed_code = 0; e }).collect();
+            st.ext_lang_filter = "INST".into();
+            st.screen = Screen::Main(MainTab::Browse);
+            st.browse_subtab = manga_core::ui::BrowseSubTab::Extensions;
+            snap(&gl, &mut r, &mut pages, &format!("f4-none-{}-{v}", size.0), &mut st);
+        }
+    }
+}
+
+fn error_player(size: (&str, f32, f32, f32, bool), look: Look, dark: bool, big: bool) -> (MangaDb, AppState) {
+    let (db, mut st) = modal_sample(ModalKind::PlayerPanel, setup(size, look));
+    st = themed(st, dark, size);
+    let p = st.player.as_mut().unwrap();
+    p.drawer_open = false;
+    p.loading = false;
+    p.playing = false;
+    p.error = Some("This computer's video player can't show this video's format.".into());
+    if big {
+        st.set_big_screen(true, false, &db);
+    }
+    (db, st)
+}
+
+#[test]
+fn board_player_error() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for size in SIZES {
+        for (v, look, dark) in VARIANTS {
+            let (_db, mut st) = error_player(size, look, dark, false);
+            snap(&gl, &mut r, &mut pages, &format!("f5-error-{}-{v}", size.0), &mut st);
+        }
+        let (_db, mut st) = error_player(size, Look::Modern, true, true);
+        snap(&gl, &mut r, &mut pages, &format!("f5-error-{}-big", size.0), &mut st);
+    }
+}
+
+#[test]
+fn board_sentences() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for size in SIZES {
+        for (v, look, dark) in VARIANTS {
+            // The remove-extension alert.
+            let (_db, st) = modal_sample(ModalKind::ExtRemove, setup(size, look));
+            let mut st = themed(st, dark, size);
+            snap(&gl, &mut r, &mut pages, &format!("f6-remove-{}-{v}", size.0), &mut st);
+            // Settings > Translation > AI service.
+            let (_db, mut st) = blank(size, look, dark);
+            st.screen = Screen::SettingsSub(SettingsSection::AiService);
+            snap(&gl, &mut r, &mut pages, &format!("f6-ai-{}-{v}", size.0), &mut st);
+            // Settings > Appearance (the big-screen row is a computer's).
+            let (_db, mut st) = blank(size, look, dark);
+            st.screen = Screen::SettingsSub(SettingsSection::Appearance);
+            snap(&gl, &mut r, &mut pages, &format!("f6-appearance-{}-{v}", size.0), &mut st);
+            // The guide, step 2.
+            let (db, mut st) = crate::setup_screen_tests::guide(dark, look, SetupPage::Storage);
+            let (w, h, d, desk) = (size.1, size.2, size.3, size.4);
+            st.density = d;
+            st.width = w;
+            st.height = h;
+            st.desktop = desk;
+            st.top_ins = if desk { 0.0 } else { 24.0 * d };
+            let _ = db;
+            snap(&gl, &mut r, &mut pages, &format!("f6-guide2-{}-{v}", size.0), &mut st);
+        }
+    }
+}
+
+/// The rows of ink (pixels unlike the card's colour) in `x0..x1` of `y0..y1`: first and last.
+fn ink_rows(px: &[u8], w: u32, x0: u32, x1: u32, y0: u32, y1: u32) -> Option<(u32, u32)> {
+    let at = |x: u32, y: u32| [px[((y * w + x) * 4) as usize], px[((y * w + x) * 4) as usize + 1], px[((y * w + x) * 4) as usize + 2]];
+    let bg = at(x1 + 6, y0 + 2);
+    let differs = |a: [u8; 3]| a.iter().zip(bg).any(|(p, q)| (*p as i32 - q as i32).abs() > 40);
+    let rows: Vec<u32> = (y0..y1).filter(|&y| (x0..x1).any(|x| differs(at(x, y)))).collect();
+    Some((*rows.first()?, *rows.last()?))
+}
+
+#[test]
+fn a_summary_card_with_one_line_has_it_centred() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for size in SIZES {
+        for (v, look, dark) in VARIANTS {
+            let (_db, mut st) = blank(size, look, dark);
+            st.repo_extensions = sample_extensions().into_iter().map(|mut e| { e.installed_code = 0; e }).collect();
+            st.ext_lang_filter = "INST".into();
+            st.screen = Screen::Main(MainTab::Browse);
+            st.browse_subtab = manga_core::ui::BrowseSubTab::Extensions;
+            let (px, (w, _h)) = shot(&gl, &mut r, &mut pages, &mut st);
+            let d = st.density;
+            let (y, h, _) = st.ext_top_rows().into_iter().find(|(_, _, row)| *row == manga_core::ui::ExtRow::Summary).expect("the summary row");
+            let top = st.ext_body_top() + y - st.scroll_y;
+            let x0 = st.frame_shift() + st.content_left() + 80.0 * d;
+            let (a, b) = ink_rows(&px, w, x0 as u32, (x0 + 60.0 * d) as u32, top as u32 + 2, (top + h) as u32 - 2).expect("the words are drawn");
+            let (above, below) = (a as f32 - top, top + h - b as f32);
+            assert!((above - below).abs() <= 3.0 * d, "{v} {}: words {above}px under the top edge and {below}px over the bottom", size.0);
+        }
+    }
+}

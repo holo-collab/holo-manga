@@ -27,6 +27,8 @@ mod title_boards_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod jump_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
+mod fix15_boards_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
 mod panel_spacing_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod versions_screen_tests;
