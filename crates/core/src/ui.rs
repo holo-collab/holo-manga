@@ -5777,7 +5777,18 @@ impl AppState {
         self.player_progress(db, false);
     }
 
+    /// The video engine's own short phrases, in words for the person.
+    pub fn plain_playback_reason(msg: &str) -> String {
+        match msg.trim().to_ascii_lowercase().as_str() {
+            "loading failed" => "The video would not load".to_string(),
+            "unrecognized file format" => "The video is in a format the player can't read".to_string(),
+            _ => msg.to_string(),
+        }
+    }
+
     pub fn on_playback_error(&mut self, msg: &str) {
+        let plain = Self::plain_playback_reason(msg);
+        let msg = plain.as_str();
         if self.player.as_ref().is_some_and(|p| p.from_saved_links) {
             self.replace_saved_links();
             return;

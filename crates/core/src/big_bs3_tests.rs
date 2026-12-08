@@ -199,3 +199,9 @@ fn the_failed_card_has_a_button_with_a_label_and_no_sentence() {
     let (_db, st) = failed_player(Look::Classic, true, 1280.0, 800.0);
     assert_eq!(st.player_error_words().1, "Try again");
 }
+
+#[test]
+fn the_video_engines_short_phrases_become_plain_words() {
+    assert_eq!(AppState::plain_playback_reason("loading failed"), "The video would not load");
+    assert_eq!(AppState::plain_playback_reason("Nobody answered"), "Nobody answered");
+}
