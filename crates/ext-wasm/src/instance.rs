@@ -122,6 +122,10 @@ struct Ctx<'a> {
     jobs: Receiver<Job>,
     current: Option<Reply>,
     pending: Vec<u8>,
+    /// The command running: its first word, when it started, and its time on the network.
+    timing: Option<(String, Instant, Duration)>,
+    /// When loading began, until the module first asks for a command.
+    loading: Option<Instant>,
 }
 
 impl Ctx<'_> {
@@ -166,7 +170,12 @@ impl Imports for Ctx<'_> {
             log::warn!("{}: a request it made couldn't be read", self.setup.name);
             return -1;
         };
-        match self.setup.net.send(&r) {
+        let t = Instant::now();
+        let sent = self.setup.net.send(&r);
+        if let Some((_, _, net)) = self.timing.as_mut() {
+            *net += t.elapsed();
+        }
+        match sent {
             Ok(resp) => {
                 log::debug!("{}: {} {} -> {}", self.setup.name, r.method, r.url, resp.status);
                 self.pending = net::encode_response(&resp);
@@ -226,8 +235,12 @@ impl Imports for Ctx<'_> {
     fn next_cmd(&mut self) -> i32 {
         // A module that moves on without answering has failed that command.
         self.answer(Err("the extension gave no answer".into()));
+        if let Some(t) = self.loading.take() {
+            log::info!("{}: module ready in {} ms", self.setup.name, t.elapsed().as_millis());
+        }
         match self.jobs.recv() {
             Ok(job) => {
+                self.timing = Some((job.cmd.split(' ').next().unwrap_or("").to_string(), Instant::now(), Duration::ZERO));
                 self.current = Some(job.reply);
                 self.pending = job.cmd.into_bytes();
                 self.pending.len() as i32
@@ -238,6 +251,10 @@ impl Imports for Ctx<'_> {
     }
 
     fn result(&mut self, data: &[u8]) {
+        if let Some((word, t0, net)) = self.timing.take() {
+            let all = t0.elapsed();
+            log::info!("{}: {word} took {} ms, {} ms of it on the network", self.setup.name, all.as_millis(), net.as_millis());
+        }
         let r = read_answer(&String::from_utf8_lossy(data));
         self.answer(r);
     }
@@ -254,7 +271,7 @@ impl Instance {
             .name(format!("ext-{}", setup.name))
             .stack_size(setup.thread_stack)
             .spawn(move || {
-                let mut ctx = Ctx { setup: &setup, jobs: rx, current: None, pending: Vec::new() };
+                let mut ctx = Ctx { setup: &setup, jobs: rx, current: None, pending: Vec::new(), timing: None, loading: Some(Instant::now()) };
                 let t0 = Instant::now();
                 let why = match vm::run(setup.code.bytes(), setup.limits, &mut ctx) {
                     Ok(vm::Ended { error: None, .. }) => None,
