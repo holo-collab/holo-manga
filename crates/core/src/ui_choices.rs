@@ -711,10 +711,16 @@ impl AppState {
         }
     }
 
+    /// The list behind the row LISTED at `idx` (rows the platform leaves out are not counted).
+    pub fn listed_choice_at(&self, sec: SettingsSection, idx: usize) -> Option<Choice> {
+        self.setting_choice_at(sec, self.listed_row_to_real(sec, idx))
+    }
+
     /// A settings row was tapped: open its list if it has one. True when it did.
+    /// `idx` is the row's place in the full page; the row's rect is looked up by where it is listed.
     pub(crate) fn settings_row_choice(&mut self, sec: SettingsSection, idx: usize) -> bool {
         let Some(c) = self.setting_choice_at(sec, idx) else { return false };
-        let row = self.settings_row_rect(sec, idx);
+        let row = self.settings_row_rect(sec, self.real_row_to_listed(sec, idx));
         self.open_choice(c, row);
         true
     }

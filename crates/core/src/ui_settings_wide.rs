@@ -313,6 +313,12 @@ impl AppState {
         (0..).filter(|i| !hidden.contains(i)).nth(idx).unwrap_or(usize::MAX)
     }
 
+    /// Where the row at `real` (its place in the full page) is listed: the row count minus the
+    /// left-out rows before it (the same when nothing is left out).
+    pub fn real_row_to_listed(&self, sec: SettingsSection, real: usize) -> usize {
+        real - self.hidden_settings_rows(sec).iter().filter(|h| **h < real).count()
+    }
+
     /// The rows of a settings page, in order: the name, the grey line under it, and the end.
     /// Drawing, hover and clicks all read this one list.
     pub fn settings_rows(&self, sec: SettingsSection) -> Vec<(String, String, SetRowKind)> {

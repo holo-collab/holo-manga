@@ -124,7 +124,13 @@ impl AppState {
         self.feature_blocked(f).map(|a| a.needs_line())
     }
 
-    /// A row of a settings page that is greyed for want of an add-on: the add-on it needs.
+    /// The same for the row LISTED at `idx` (rows the platform leaves out are not counted).
+    pub fn listed_row_blocked(&self, sec: SettingsSection, idx: usize) -> Option<Addon> {
+        self.settings_row_blocked(sec, self.listed_row_to_real(sec, idx))
+    }
+
+    /// A row of a settings page that is greyed for want of an add-on: the add-on it needs. `idx`
+    /// is the row's place in the full page.
     pub fn settings_row_blocked(&self, sec: SettingsSection, idx: usize) -> Option<Addon> {
         match sec {
             SettingsSection::Player if self.desktop && self.rtx_hdr && idx == self.player_hdr_row() && !self.settings.player_rtx_hdr => {

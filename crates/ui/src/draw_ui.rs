@@ -6098,7 +6098,7 @@ fn draw_settings_sub(
         }
         // The first row of a group has no rule above it.
         let shown_i = if run_start[i] || (!modern && (i == 0 || is_heading(i - 1))) { 0 } else { i.max(1) };
-        draw_settings_row(gl, r, batch, st, pal, d, (0.0, st.width), y, row_h, shown_i, title, sub, kind, st.settings_row_blocked(sec, i).is_some(), st.setting_choice_at(sec, i).is_some());
+        draw_settings_row(gl, r, batch, st, pal, d, (0.0, st.width), y, row_h, shown_i, title, sub, kind, st.listed_row_blocked(sec, i).is_some(), st.listed_choice_at(sec, i).is_some());
     }
 }
 

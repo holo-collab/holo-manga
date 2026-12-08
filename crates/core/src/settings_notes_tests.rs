@@ -357,3 +357,25 @@ fn a_platform_that_does_not_unfold_lists_no_two_pages_row() {
     tap_listed(&mut st, &db, sec, at, 80_000);
     assert_ne!(st.settings.keep_screen_on, before);
 }
+
+#[test]
+fn a_row_with_a_list_after_a_left_out_row_opens_that_list_at_its_own_place() {
+    use super::Lacks;
+    let sec = SettingsSection::Reader;
+    let (db, mut st) = phone(Look::Modern, sec);
+    // A computer with the RTX page upscaler has the upscaler's list on row 4 of the full page.
+    st.desktop = true;
+    st.rtx_pages = true;
+    st.platform_lacks = vec![Lacks::Unfolding];
+    st.height = 2000.0;
+    let listed = st.settings_rows(sec).iter().position(|(n, ..)| n == "Page upscaler" || n.starts_with("Upscal")).unwrap_or(3);
+    assert_eq!(st.listed_row_to_real(sec, listed), 4, "the row after the left-out one");
+    // What the page draws for that row: it has a list, and the row beside it does not.
+    assert!(st.listed_choice_at(sec, listed).is_some(), "the drawn row shows its list's arrows");
+    assert!(st.listed_choice_at(sec, listed + 1).is_none(), "the next one does not");
+    // A tap opens the list hanging from the row that was tapped.
+    st.settings_row_tap(sec, listed, &db);
+    let (c, from) = st.choice_menu.expect("the list opened");
+    assert_eq!(c, Choice::PageUpscaler);
+    assert_eq!(from, st.settings_row_rect(sec, listed), "it hangs from its own row, not another one");
+}
