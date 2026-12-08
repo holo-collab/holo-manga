@@ -1353,6 +1353,9 @@ pub struct AppState {
     pub npu_installing: bool,
     /// The Add-ons page's state: downloads going, sizes, the delete question.
     pub addons: AddonsState,
+    /// Add-ons this platform can never run (the platform says so at start-up): not listed, and
+    /// nothing that needs them shows.
+    pub addons_unavailable: Vec<crate::addons::Addon>,
 
     // Scrolling & Touch
     pub scroll_y: f32,
@@ -1853,6 +1856,7 @@ impl AppState {
             npu_ready: false,
             npu_installing: false,
             addons: AddonsState::default(),
+            addons_unavailable: Vec::new(),
             scroll_y: 0.0,
             max_scroll: 0.0,
             fling_vel: 0.0,
