@@ -408,20 +408,32 @@ impl AppState {
         if i < 0 || i >= TABS.len() as i32 {
             return false;
         }
+        // HOLO_TAB_LOG=1 prints how long each part of a switch took on the interface thread.
+        let log = std::env::var_os("HOLO_TAB_LOG").is_some();
+        let t0 = std::time::Instant::now();
+        let mut kind_ms = 0.0;
+        let mut step = |me: &mut Self, f: &mut dyn FnMut(&mut Self)| {
+            let t = std::time::Instant::now();
+            f(me);
+            t.elapsed().as_secs_f64() * 1000.0
+        };
         match TABS[i as usize] {
             BigTab::Manga => {
-                self.set_media_kind(MediaKind::Manga, db);
-                self.switch_main_tab(MainTab::Library, db);
+                kind_ms = step(self, &mut |s| s.set_media_kind(MediaKind::Manga, db));
+                step(self, &mut |s| s.switch_main_tab(MainTab::Library, db));
             }
             BigTab::Anime => {
-                self.set_media_kind(MediaKind::Anime, db);
-                self.switch_main_tab(MainTab::Library, db);
+                kind_ms = step(self, &mut |s| s.set_media_kind(MediaKind::Anime, db));
+                step(self, &mut |s| s.switch_main_tab(MainTab::Library, db));
             }
             BigTab::Updates => {
                 self.switch_main_tab(MainTab::Updates, db);
                 self.bs_updates_reload(db);
             }
             BigTab::Browse => self.switch_main_tab(MainTab::Browse, db),
+        }
+        if log {
+            eprintln!("tab switch to {:?}: {:.1} ms in all, {:.1} ms of it choosing manga or anime", TABS[i as usize], t0.elapsed().as_secs_f64() * 1000.0, kind_ms);
         }
         self.big.focus = None;
         self.big.scroll = 0.0;

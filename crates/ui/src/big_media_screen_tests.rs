@@ -133,3 +133,48 @@ fn the_failed_player_boards() {
         }
     }
 }
+
+/// How long the first frame after a Manga/Anime switch takes in a big library, and how many covers it asks for.
+#[test]
+fn the_first_frame_after_a_tab_switch_asks_only_for_the_covers_it_shows() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    use manga_core::model::{ChapterItem, MangaItem};
+    use manga_core::ui::big_samples::{big_sample, BigKind};
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    let (db, mut st) = big_sample(BigKind::GridManga, big_setup(1920.0, 1080.0)).unwrap();
+    for kind in 0..2i32 {
+        for i in 0..500 {
+            let m = db
+                .upsert_manga(&MangaItem { source_id: 3 + kind as i64, url: format!("/t/{kind}/{i}"), title: format!("Sample title {kind}-{i:04}"), thumbnail_url: format!("https://img.example/{kind}/{i}.jpg"), in_library: true, kind, ..Default::default() })
+                .unwrap();
+            let chs: Vec<ChapterItem> = (0..3).map(|c| ChapterItem { url: format!("/c/{c}"), name: format!("Chapter {c}"), chapter_number: c as f32, ..Default::default() }).collect();
+            db.sync_chapters(m.id, &chs, 100).unwrap();
+        }
+    }
+    st.load_from_db(&db);
+    st.settings.big_screen = true;
+    st.big.on = true;
+    let mut batch = Batch::new();
+    for _ in 0..5 {
+        draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+    }
+    st.cmds.clear();
+    for (name, delta) in [("manga->anime", 1), ("anime->manga", -1)] {
+        let t = std::time::Instant::now();
+        st.big_switch_tab(delta, &db);
+        let switch_ms = t.elapsed().as_secs_f64() * 1000.0;
+        st.cmds.clear();
+        let t = std::time::Instant::now();
+        draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+        let draw_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let covers = st.cmds.iter().filter(|c| matches!(c, manga_core::ui::AppCmd::FetchCoverImage { .. })).count();
+        let others = st.cmds.len() - covers;
+        eprintln!("TABSWITCH {name}: switch {switch_ms:.1} ms, first frame {draw_ms:.1} ms, cover requests {covers}, other commands {others}");
+        // A screenful of covers (and a margin), nothing for the network or the extensions, a quick frame.
+        assert!(covers <= 40, "{name}: the first frame asked for {covers} covers");
+        assert_eq!(others, 0, "{name}: the switch sent {:?}", st.cmds);
+        assert!(draw_ms < 150.0 && switch_ms < 150.0, "{name}: switch {switch_ms:.0} ms, frame {draw_ms:.0} ms");
+    }
+}

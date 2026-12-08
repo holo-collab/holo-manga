@@ -1322,6 +1322,9 @@ impl MangaDb {
     }
 
     pub fn save_settings(&self, s: &AppSettings) -> rusqlite::Result<()> {
+        // One transaction for every key: each insert alone is its own disk commit, and a hundred
+        // of them took a fifth of a second (the tab switch between Manga and Anime waited on it).
+        let tx = self.conn.unchecked_transaction()?;
         for (k, v) in [
             ("look", s.look.as_str().to_string()),
             ("theme_mode", s.theme_mode.as_str().to_string()),
@@ -1410,12 +1413,12 @@ impl MangaDb {
             ("recent_sources", s.recent_sources.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")),
             ("pinned_sources", s.pinned_sources.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")),
         ] {
-            self.conn.execute(
+            tx.execute(
                 "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
                 params![k, v],
             )?;
         }
-        Ok(())
+        tx.commit()
     }
 }
 

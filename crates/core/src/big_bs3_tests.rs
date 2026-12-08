@@ -205,3 +205,67 @@ fn the_video_engines_short_phrases_become_plain_words() {
     assert_eq!(AppState::plain_playback_reason("loading failed"), "The video would not load");
     assert_eq!(AppState::plain_playback_reason("Nobody answered"), "Nobody answered");
 }
+
+// ---- Switching tabs ----
+
+/// A library as big as a long-time user's: `n` manga and `n` anime, each with `eps` chapters, on a real file
+/// (the app's database is a file, and a write to it costs more than one in memory).
+fn big_library(n: usize, eps: usize, dir: &std::path::Path) -> (MangaDb, AppState) {
+    let db = MangaDb::open(&dir.join("lib.db")).unwrap();
+    for kind in 0..2i32 {
+        for i in 0..n {
+            let m = db
+                .upsert_manga(&MangaItem {
+                    source_id: 1 + kind as i64,
+                    url: format!("/t/{kind}/{i}"),
+                    title: format!("Sample title {kind}-{i:04}"),
+                    thumbnail_url: format!("https://img.example/{kind}/{i}.jpg"),
+                    in_library: true,
+                    kind,
+                    ..Default::default()
+                })
+                .unwrap();
+            let chapters: Vec<ChapterItem> = (0..eps).map(|c| ChapterItem { url: format!("/c/{c}"), name: format!("Chapter {c}"), chapter_number: c as f32, date_upload: 1_700_000_000_000 + c as i64, ..Default::default() }).collect();
+            db.sync_chapters(m.id, &chapters, 1_700_000_000_000).unwrap();
+            db.set_in_library(m.id, true, 0).unwrap();
+        }
+    }
+    let mut st = AppState::new(2.0);
+    st.width = 1920.0;
+    st.height = 1080.0;
+    st.desktop = true;
+    st.settings.setup_done = true;
+    st.settings.big_screen = true;
+    st.big.on = true;
+    st.settings.media_kind = MediaKind::Manga;
+    st.categories = db.list_categories().unwrap_or_default();
+    st.reload_library(&db);
+    st.screen = Screen::Main(MainTab::Library);
+    st.cmds.clear();
+    (db, st)
+}
+
+/// The interface thread's own work for a tab switch (the draw after it is measured in the ui crate).
+const SWITCH_BUDGET_MS: f64 = 60.0;
+
+#[test]
+fn switching_between_manga_and_anime_does_no_slow_disk_work_and_asks_for_nothing() {
+    let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(".cache/bs3-probe");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (db, mut st) = big_library(500, 12, &dir);
+    let mut worst = (0.0f64, "");
+    for (name, delta) in [("manga->anime", 1), ("anime->manga", -1), ("manga->anime", 1), ("anime->updates", 1), ("updates->anime", -1), ("anime->manga", -1)] {
+        let t = std::time::Instant::now();
+        assert!(st.big_switch_tab(delta, &db));
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        if ms > worst.0 {
+            worst = (ms, name);
+        }
+        // Nothing goes out to the network or the extensions while the page changes.
+        assert!(st.cmds.is_empty(), "{name}: the switch sent {:?}", st.cmds);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    eprintln!("SWITCH worst {:.1} ms ({})", worst.0, worst.1);
+    assert!(worst.0 < SWITCH_BUDGET_MS, "{} took {:.1} ms on the interface thread (budget {SWITCH_BUDGET_MS} ms)", worst.1, worst.0);
+}
