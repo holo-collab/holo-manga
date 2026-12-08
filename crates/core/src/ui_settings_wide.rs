@@ -237,6 +237,7 @@ impl AppState {
     /// True when the row does something when it is tapped: not About's first rows, which only
     /// say what the app is, and not the Qualcomm row where the chip cannot be used.
     pub fn settings_row_acts(&self, sec: SettingsSection, idx: usize) -> bool {
+        let idx = self.listed_row_to_real(sec, idx);
         match sec {
             SettingsSection::About => idx >= 3,
             SettingsSection::Reader if !self.desktop && idx == QUALCOMM_ROW => !self.qualcomm_row().1.is_empty(),
@@ -257,6 +258,28 @@ impl AppState {
         } else {
             ("Not available on this phone's chip".to_string(), "")
         }
+    }
+
+    /// The rows (by their place in the full page) the platform leaves out: what it cannot do.
+    pub fn hidden_settings_rows(&self, sec: SettingsSection) -> Vec<usize> {
+        use crate::ui::Lacks;
+        match sec {
+            SettingsSection::DataStorage if self.platform_lacks.contains(&Lacks::BackgroundBackup) => {
+                vec![DataRow::AutoBackup.index(), DataRow::BackupFolder.index(), DataRow::BackupKeep.index()]
+            }
+            // Sharpen pages, its model, the chip row and the sharpened downloads.
+            SettingsSection::Reader if self.platform_lacks.contains(&Lacks::PageSharpening) => vec![3, 4, QUALCOMM_ROW, 7],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The place in the full page of the row listed at `idx` (the same when nothing is left out).
+    pub fn listed_row_to_real(&self, sec: SettingsSection, idx: usize) -> usize {
+        let hidden = self.hidden_settings_rows(sec);
+        if hidden.is_empty() {
+            return idx;
+        }
+        (0..).filter(|i| !hidden.contains(i)).nth(idx).unwrap_or(usize::MAX)
     }
 
     /// The rows of a settings page, in order: the name, the grey line under it, and the end.
@@ -462,7 +485,8 @@ impl AppState {
             ],
         };
 
-        rows.into_iter().map(|(t, s, k)| (t.to_string(), s, k)).collect()
+        let hidden = self.hidden_settings_rows(sec);
+        rows.into_iter().enumerate().filter(|(i, _)| !hidden.contains(i)).map(|(_, (t, s, k))| (t.to_string(), s, k)).collect()
     }
 
     /// True when Settings is one page of every section: a computer's window wide enough for the
@@ -502,10 +526,10 @@ impl AppState {
         match sec {
             SettingsSection::Appearance => self.appearance_rows().len(),
             SettingsSection::Library => if self.desktop { 8 } else { 10 },
-            SettingsSection::Reader => 8,
+            SettingsSection::Reader => 8 - self.hidden_settings_rows(sec).len(),
             SettingsSection::Player => 6 + usize::from(self.player_method_row().is_some()) + usize::from(self.player_gives_way_row().is_some()) + usize::from(self.desktop && self.rtx_hdr),
             SettingsSection::Browse => 4,
-            SettingsSection::DataStorage => DataRow::ALL.len(),
+            SettingsSection::DataStorage => DataRow::ALL.len() - self.hidden_settings_rows(sec).len(),
             SettingsSection::Translation => TR_COUNT,
             SettingsSection::AiService => self.ai_service_rows().len(),
             SettingsSection::Torrentio => self.torrentio_rows().len(),

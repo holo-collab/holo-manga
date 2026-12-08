@@ -12,6 +12,8 @@ pub fn new_state(db: &MangaDb, data_dir: &Path, downloads: &Path) -> AppState {
     st.load_from_db(db);
     // Neither the translation models nor the torrent program run on iPhone: nothing about them shows.
     st.addons_unavailable = vec![manga_core::addons::Addon::TranslationPack, manga_core::addons::Addon::Torrentio];
+    // Nothing wakes the app to back up on a timer, and nothing here sharpens pages.
+    st.platform_lacks = vec![manga_core::ui::Lacks::BackgroundBackup, manga_core::ui::Lacks::PageSharpening];
     st.on_tracking_start(data_dir, holo_track::clients::usable(holo_track::Platform::Phone), db);
     st
 }
@@ -43,6 +45,27 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let st = new_state(&db, &dir, &dir.join("downloads"));
         assert!(!st.tracking_rows().is_empty(), "an empty page with nothing on it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_leave_out_the_rows_iphone_cannot_do() {
+        use manga_core::ui::SettingsSection;
+        let db = MangaDb::open_in_memory().unwrap();
+        let dir = std::env::temp_dir().join("holo-ios-rows-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let st = new_state(&db, &dir, &dir.join("downloads"));
+        let words = |sec| st.settings_rows(sec).into_iter().map(|r| r.0).collect::<Vec<_>>().join("|");
+        let data = words(SettingsSection::DataStorage);
+        for gone in ["Automatic backups", "Backup folder", "Backups to keep"] {
+            assert!(!data.contains(gone), "{gone}");
+        }
+        for kept in ["Create backup", "Restore backup", "Local manga folder"] {
+            assert!(data.contains(kept), "{kept}");
+        }
+        let reader = words(SettingsSection::Reader);
+        assert!(!reader.contains("Qualcomm") && !reader.contains("Sharpen"), "{reader}");
+        assert_eq!(st.setup_steps().len(), 4);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

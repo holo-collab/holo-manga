@@ -215,3 +215,91 @@ fn the_wide_page_cards_grow_with_a_two_line_name() {
         assert!(card_h(&st) > before + 5.0, "{look:?}: {before} -> {}", card_h(&st));
     }
 }
+
+// ---- what a platform cannot do is not listed ----
+
+fn names(st: &AppState, sec: SettingsSection) -> Vec<String> {
+    st.settings_rows(sec).into_iter().map(|r| r.0).collect()
+}
+
+fn tap_listed(st: &mut AppState, db: &MangaDb, sec: SettingsSection, i: usize, t: u64) {
+    let r = st.settings_row_rect(sec, i);
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+    st.on_touch(0, x, y, t, db);
+    st.on_touch(2, x, y, t + 40, db);
+}
+
+#[test]
+fn a_platform_with_no_timed_backups_lists_no_backup_timer_rows_and_taps_the_rows_it_lists() {
+    use super::Lacks;
+    for look in [Look::Modern, Look::Classic] {
+        let sec = SettingsSection::DataStorage;
+        let (db, mut st) = phone(look, sec);
+        let full = names(&st, sec);
+        assert!(full.contains(&"Automatic backups".to_string()) && full.contains(&"Backup folder".to_string()) && full.contains(&"Backups to keep".to_string()));
+        st.platform_lacks = vec![Lacks::BackgroundBackup];
+        let now = names(&st, sec);
+        assert_eq!(now.len(), full.len() - 3, "{look:?}");
+        for gone in ["Automatic backups", "Backup folder", "Backups to keep"] {
+            assert!(!now.contains(&gone.to_string()), "{gone}");
+        }
+        // The rows after the gap act as themselves: the row listed as "Local manga folder" asks for the folder.
+        let at = now.iter().position(|n| n == "Local manga folder").unwrap();
+        st.cmds.clear();
+        st.height = 2000.0;
+        tap_listed(&mut st, &db, sec, at, 50_000);
+        assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PickLocalFolder)), "{look:?}");
+        let at = now.iter().position(|n| n == "Restore backup").unwrap();
+        st.cmds.clear();
+        tap_listed(&mut st, &db, sec, at, 51_000);
+        assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PickBackupToRestore { .. })), "{look:?}");
+    }
+}
+
+#[test]
+fn a_platform_that_cannot_sharpen_lists_no_sharpening_rows_and_taps_the_rows_it_lists() {
+    use super::Lacks;
+    let sec = SettingsSection::Reader;
+    let (db, mut st) = phone(Look::Modern, sec);
+    let full = names(&st, sec);
+    st.platform_lacks = vec![Lacks::PageSharpening];
+    let now = names(&st, sec);
+    assert_eq!(now.len(), full.len() - 4);
+    assert!(now.iter().all(|n| !n.contains("Sharpen") && !n.contains("Qualcomm") && !n.contains("sharpened")), "{now:?}");
+    // "Detect webtoons automatically" is a switch: tapping its listed row flips it (it was row 6 of the full page).
+    let at = now.iter().position(|n| n == "Detect webtoons automatically").unwrap();
+    let before = st.settings.auto_webtoon;
+    st.height = 2000.0;
+    tap_listed(&mut st, &db, sec, at, 60_000);
+    assert_ne!(st.settings.auto_webtoon, before);
+}
+
+#[test]
+fn the_guide_has_no_backups_step_where_there_are_no_timed_backups() {
+    use super::Lacks;
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.load_from_db(&db);
+    st.platform_lacks = vec![Lacks::BackgroundBackup];
+    st.show_setup_if_needed();
+    assert_eq!(st.setup_step_label().as_deref(), Some("Step 1 of 4"));
+    st.setup_next(&db);
+    assert_eq!(st.screen, Screen::Setup(SetupPage::Lists), "Welcome goes straight to the lists");
+    assert_eq!(st.setup_step_label().as_deref(), Some("Step 2 of 4"));
+    st.setup_back(&db);
+    assert_eq!(st.screen, Screen::Setup(SetupPage::Welcome));
+    st.setup_next(&db);
+    st.setup_next(&db);
+    st.setup_next(&db);
+    assert_eq!(st.screen, Screen::Setup(SetupPage::Done));
+    assert_eq!(st.setup_step_label().as_deref(), Some("Step 4 of 4"));
+    // Left on the backups page by a guide that had it: it opens on the next page.
+    let mut again = AppState::new(3.0);
+    again.load_from_db(&db);
+    again.screen = Screen::Main(MainTab::Library);
+    again.platform_lacks = vec![Lacks::BackgroundBackup];
+    again.settings.setup_done = false;
+    again.settings.setup_page = 1;
+    again.show_setup_if_needed();
+    assert_eq!(again.screen, Screen::Setup(SetupPage::Lists));
+}

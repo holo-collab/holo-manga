@@ -7698,14 +7698,14 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     batch.rect(Rect::new(0.0, l.view_bottom, st.width, st.height - l.view_bottom), page_bg, 0.0);
     // "Step N of 5" over the dots: the active dot is the long one. On Welcome and the last
     // page they sit under the words and scroll with them.
-    if let Some(step) = page.step() {
+    if let Some((step, of)) = st.setup_step_of(page) {
         // Big-screen mode keeps the step line in the band on every page that has one.
         let head = band || st.big_on();
         let (counter, dots) = if head { (l.counter, l.dots) } else { (up(l.counter), up(l.dots)) };
-        let label = format!("Step {step} of {}", manga_core::ui::SETUP_STEPS);
+        let label = format!("Step {step} of {of}");
         setup_centered(gl, r, batch, &label, counter, pal.px(Role::RowDesc, d), sub_c, pal.weight(Role::RowDesc));
         let mut dx = dots.x;
-        for i in 0..manga_core::ui::SETUP_STEPS {
+        for i in 0..of {
             let on = i + 1 == step;
             let dw = if on { 18.0 * d } else { 6.0 * d };
             batch.rect(Rect::new(dx, dots.y, dw, dots.h), if on { accent } else { sub_c.with_alpha(0.45) }, 3.0 * d);

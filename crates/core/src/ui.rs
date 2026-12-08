@@ -237,6 +237,15 @@ impl CategoryStrip {
     }
 }
 
+/// A thing a platform cannot do at all, so nothing for it is offered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lacks {
+    /// Running by itself on a timer (automatic backups to a chosen folder).
+    BackgroundBackup,
+    /// Sharpening pages (and the files and chip that do it).
+    PageSharpening,
+}
+
 /// A wipe that waits for a second click.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClearWhat {
@@ -1358,6 +1367,8 @@ pub struct AppState {
     /// Add-ons this platform can never run (the platform says so at start-up): not listed, and
     /// nothing that needs them shows.
     pub addons_unavailable: Vec<crate::addons::Addon>,
+    /// Things this platform cannot do (it says so at start-up): the Settings rows for them are not listed.
+    pub platform_lacks: Vec<Lacks>,
 
     // Scrolling & Touch
     pub scroll_y: f32,
@@ -1860,6 +1871,7 @@ impl AppState {
             npu_installing: false,
             addons: AddonsState::default(),
             addons_unavailable: Vec::new(),
+            platform_lacks: Vec::new(),
             scroll_y: 0.0,
             max_scroll: 0.0,
             fling_vel: 0.0,
@@ -8583,6 +8595,8 @@ impl AppState {
     /// A tap on row `idx` of settings page `sec`: opens its list, flips it, or does what it says.
     /// A section's own page and the wide Settings page both come here.
     pub(crate) fn settings_row_tap(&mut self, sec: SettingsSection, idx: usize, db: &MangaDb) {
+    // The rows the platform leaves out shift the rest up: the row tapped is the one that is listed.
+    let idx = self.listed_row_to_real(sec, idx);
     if self.settings_row_choice(sec, idx) {
         return;
     }
