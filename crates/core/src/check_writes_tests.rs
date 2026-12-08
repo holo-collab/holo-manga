@@ -185,3 +185,31 @@ fn answers_still_on_their_way_after_stop_are_saved_off_the_drawing_thread_too() 
     drop((ui_db, writer));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_updates_list_read_before_mark_all_read_does_not_bring_the_unread_rows_back() {
+    let (ui_db, writer, mut st, dir) = big_library("updates", 3, 2);
+    st.check_writes_elsewhere = true;
+    st.clock_ms = 10_000;
+    st.queue_library_sync();
+    st.cmds.clear();
+    let mut reads = 0;
+    for i in 0..3 {
+        st.clock_ms += 2000;
+        st.on_chapters_loaded(5 + (i % 3) as i64, &format!("/m/{i}"), chapters(i, 3), None, 2, &ui_db);
+        host_thread(&mut st, &ui_db, &writer, &mut reads);
+    }
+    assert!(!st.updates.is_empty() && st.updates.iter().all(|u| !u.read), "the check found new chapters");
+    // A read is asked for and made, and before it is put in place the person taps Mark all read.
+    st.ask_library_read(true);
+    let Some(AppCmd::ReadLibrary(ask)) = st.cmds.pop() else { panic!("a read is asked for") };
+    let stale = read_library(&writer, &ask);
+    st.mark_updates_read(&ui_db);
+    assert!(st.updates.iter().all(|u| u.read));
+    st.cmds.clear();
+    st.on_library_read(stale);
+    assert!(st.updates.iter().all(|u| u.read), "the older read does not put the rows back as unread");
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ReadLibrary(a) if a.updates)), "the Updates list is read again");
+    drop((ui_db, writer));
+    let _ = std::fs::remove_dir_all(&dir);
+}

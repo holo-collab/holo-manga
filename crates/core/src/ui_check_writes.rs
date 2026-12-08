@@ -43,6 +43,8 @@ pub struct CheckSaved {
 pub struct LibraryReadAsk {
     /// The lists' generation when asked: a list changed since is not replaced by this read.
     pub generation: u64,
+    /// The Updates rows' generation when asked (see `AppState::updates_generation`).
+    pub updates_generation: u64,
     pub kind: i32,
     pub dedup: bool,
     pub private: bool,
@@ -54,6 +56,7 @@ pub struct LibraryReadAsk {
 #[derive(Clone, Debug, Default)]
 pub struct LibraryRead {
     pub generation: u64,
+    pub updates_generation: u64,
     pub kind: i32,
     pub library: Vec<MangaItem>,
     pub other_side_count: usize,
@@ -105,6 +108,7 @@ pub fn read_library(db: &MangaDb, ask: &LibraryReadAsk) -> LibraryRead {
     let library = library_list(db, ask.kind, ask.dedup, false);
     LibraryRead {
         generation: ask.generation,
+        updates_generation: ask.updates_generation,
         kind: ask.kind,
         continue_items: super::ui_continue::continue_items_for(&library, ask.kind, db),
         library,
@@ -163,6 +167,7 @@ impl AppState {
         self.lib_read_out = true;
         self.cmds.push(AppCmd::ReadLibrary(LibraryReadAsk {
             generation: self.list_generation,
+            updates_generation: self.updates_generation,
             kind: self.kind(),
             dedup: self.settings.dedup_chapters,
             private: self.private_unlocked,
@@ -176,7 +181,12 @@ impl AppState {
         self.lib_read_out = false;
         if r.kind == self.kind() {
             if let Some(u) = r.updates {
-                self.updates = u;
+                if r.updates_generation == self.updates_generation {
+                    self.updates = u;
+                } else {
+                    // Rows changed here since it was asked (read, downloaded): read again.
+                    self.lib_read_again = Some(true);
+                }
             }
             if r.generation == self.list_generation {
                 self.library = r.library;

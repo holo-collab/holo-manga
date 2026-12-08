@@ -1328,6 +1328,9 @@ pub struct AppState {
     list_rebuilds: std::cell::Cell<usize>,
     /// Bumped whenever a Library list is reloaded, so the cached view is dropped.
     list_generation: u64,
+    /// Bumped when the Updates rows change here (read marks, downloads, a reload): a read of the
+    /// list asked for before is older than they are and is not put in place.
+    updates_generation: u64,
     pub npu_ready: bool,
     pub npu_installing: bool,
     /// The Add-ons page's state: downloads going, sizes, the delete question.
@@ -1816,6 +1819,7 @@ impl AppState {
             private_list_cache: Default::default(),
             list_rebuilds: Default::default(),
             list_generation: 0,
+            updates_generation: 0,
             npu_ready: false,
             npu_installing: false,
             addons: AddonsState::default(),
@@ -2031,6 +2035,7 @@ impl AppState {
         self.categories = db.list_categories().unwrap_or_default();
         self.reload_library(db);
         self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+        self.updates_generation += 1;
         self.refresh_checked_ms(db);
         self.reload_history(db, self.kind());
         self.repos = db.list_repos().unwrap_or_default();
@@ -2621,6 +2626,7 @@ impl AppState {
             self.reload_library(db);
             self.reload_history(db, self.kind());
             self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+            self.updates_generation += 1;
             self.private_count = db.count_private_library(self.kind());
             if self.private_unlocked {
                 self.reload_private_library(db);
@@ -3423,6 +3429,7 @@ impl AppState {
         self.auto_update_retry |= done.no_conn > 0;
         if !self.check_writes_elsewhere {
             self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+            self.updates_generation += 1;
         }
         // The side that was checked remembers when, for the note on Updates.
         // Only a check that got to the end counts: a stopped one leaves the earlier time.
@@ -4670,6 +4677,7 @@ impl AppState {
             }
             MainTab::Updates => {
                 self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+                self.updates_generation += 1;
             }
             MainTab::History => {
                 self.reload_history(db, self.kind());
@@ -5066,6 +5074,7 @@ impl AppState {
             self.reload_private_library(db);
         }
         self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+        self.updates_generation += 1;
         self.refresh_checked_ms(db);
         self.reload_history(db, self.kind());
         self.private_count = db.count_private_library(self.kind());
@@ -6043,6 +6052,7 @@ impl AppState {
         for u in self.updates.iter_mut().filter(|u| u.chapter_id == chapter_id) {
             u.downloaded = true;
         }
+        self.updates_generation += 1;
         self.translated_marks.borrow_mut().remove(&chapter_id);
         self.downloaded_manga_ids = db.list_downloaded_manga_ids();
         for dc in &mut self.detail_chapters {

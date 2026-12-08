@@ -397,6 +397,7 @@ impl AppState {
         for u in self.updates.iter_mut().filter(|u| ids.contains(&u.chapter_id)) {
             u.read = true;
         }
+        self.updates_generation += 1;
         let msg = if ids.len() == 1 { "Marked 1 chapter as read".to_string() } else { format!("Marked {} chapters as read", ids.len()) };
         // The site hears of it once the message (with Undo) is gone.
         let hold_ms = Self::toast_secs(&msg).max(8) as i64 * 1000;
@@ -416,6 +417,7 @@ impl AppState {
         for u in self.updates.iter_mut().filter(|u| ids.contains(&u.chapter_id)) {
             u.read = false;
         }
+        self.updates_generation += 1;
     }
 
     /// True when the typed search (if any) is in the update's title or chapter name.
