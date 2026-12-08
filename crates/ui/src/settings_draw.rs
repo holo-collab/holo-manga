@@ -281,8 +281,7 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
                     r.text(gl, batch, &desc, p.text_x, p.row.y + (db - bar_shift) * d, de, p.text_w, col, pal.weight(Role::RowDesc));
                 }
                 if let Some(share) = progress {
-                    // The bar sits 6 under the grey line: 4 high.
-                    let bar = Rect::new(p.text_x, p.row.y + 60.5 * d, p.text_w, 4.0 * d);
+                    let bar = Rect::new(p.text_x, p.row.y + gp::progress_bar_top_dp(p.row.h / d) * d, p.text_w, 4.0 * d);
                     batch.rect(bar, Rgba::hex(pal.track).with_alpha(pal.track_alpha), 2.0 * d);
                     batch.rect(Rect::new(bar.x, bar.y, bar.w * share.max(0.02), bar.h), Rgba::hex(pal.main), 2.0 * d);
                 }

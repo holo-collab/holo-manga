@@ -82,6 +82,12 @@ mod reader_hover_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod pages_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
+mod pinned_header_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod mini_bar_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod subpage_gap_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
 mod update_errors_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod reader_message_tests;

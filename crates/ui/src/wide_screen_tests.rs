@@ -213,7 +213,8 @@ fn a_pick_list_keeps_even_spacing_round_its_words_and_its_chosen_row() {
         assert_eq!(chosen, 0, "English first, and chosen by default");
         let px = shot(&gl, &mut r, &mut pages, &mut st, &format!("{tag}-languages"));
         let shift = st.frame_shift();
-        let (hb, row_h) = (st.header_bottom(), manga_core::ui::TL_MODEL_ROW_H * D);
+        // The list starts a gap under the header row, as every sub-page's first card does.
+        let (hb, row_h) = (st.subpage_list_top(), manga_core::ui::TL_MODEL_ROW_H * D);
         let (card_x, card_r) = (16.0 * D + shift, st.width - 16.0 * D + shift);
         // The plain card: the second row, close to the card's left edge.
         let card = px_at(&px, card_x + 5.0 * D, hb + row_h * 1.5);

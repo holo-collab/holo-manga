@@ -14,3 +14,9 @@ wgpu = ["manga-platform/wgpu"]
 
 [dev-dependencies]
 manga-core = { path = "../core", features = ["samples"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# The picture tool needs the wgpu back end; plain `cargo test` leaves it out.
+[[example]]
+name = "shot"
+required-features = ["wgpu"]

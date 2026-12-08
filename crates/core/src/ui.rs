@@ -777,7 +777,7 @@ pub const EXT_CHIP_ROW_H: f32 = 40.0;
 pub const REPO_CARD_H: f32 = 124.0;
 /// Modern's repositories page (dp): a list's row, its buttons, the field above them and the
 /// label over the card.
-pub const REPO_ROW_H: f32 = 120.0;
+pub const REPO_ROW_H: f32 = 128.0;
 pub const REPO_BUTTON_H: f32 = 36.0;
 pub const REPO_PASTE_H: f32 = 52.0;
 pub const REPO_LABEL_H: f32 = 30.0;
@@ -3904,6 +3904,13 @@ impl AppState {
         None
     }
 
+    /// Where the list of a sub-page (Categories, the language and model pickers) starts: 11 dp
+    /// under the header row, so its card is 16 under the header's buttons like every other page's
+    /// first card. The big-screen mode keeps the header's bottom.
+    pub fn subpage_list_top(&self) -> f32 {
+        self.header_bottom() + if self.big_on() { 0.0 } else { glass_parts::PAGE_TOP_DP * self.density }
+    }
+
     pub fn header_bottom(&self) -> f32 {
         // The glass phone's tab pages have a one-row header: the switch under it scrolls with
         // the page (see `page_top`).
@@ -5410,7 +5417,7 @@ impl AppState {
             // The segmented control under the title row: 12 under the controls (8 on a short
             // screen), margins 16. It scrolls away with the page.
             let h = glass_parts::SEG_H_DP * d;
-            return Rect::new(self.content_left() + glass_parts::SIDE_DP * d, self.header_bottom() + self.switch_gap() - self.scroll_y, (self.content_width() - 2.0 * glass_parts::SIDE_DP * d).max(1.0), h);
+            return Rect::new(self.content_left() + glass_parts::SIDE_DP * d, self.header_bottom() + self.switch_gap() - self.pin_scroll(), (self.content_width() - 2.0 * glass_parts::SIDE_DP * d).max(1.0), h);
         }
         if self.desk_modern_page() {
             // A computer: the switch right after the title (the board's), 220 wide; on a row of
@@ -5585,15 +5592,16 @@ impl AppState {
         self.reload_continue_items(db);
     }
 
-    /// "2 manga and 1 anime in your library", for the More page: both sides, whichever shows.
+    /// "2 manga · 1 anime", for the More page: both sides, whichever shows. Only the counts and
+    /// their labels, so a big library still fits the line.
     pub fn library_summary(&self) -> String {
         let (here, there) = (self.library.len(), self.other_side_count);
         let (manga, anime) = if self.kind() == 1 { (there, here) } else { (here, there) };
         match (manga, anime) {
             (0, 0) => "Nothing in your library yet".into(),
-            (m, 0) => format!("{m} manga in your library"),
-            (0, a) => format!("{a} anime in your library"),
-            (m, a) => format!("{m} manga and {a} anime in your library"),
+            (m, 0) => format!("{m} manga"),
+            (0, a) => format!("{a} anime"),
+            (m, a) => format!("{m} manga · {a} anime"),
         }
     }
 
@@ -7892,13 +7900,17 @@ impl AppState {
             return;
         }
 
-        // The Manga | Anime control scrolls with the page: it is tapped where it is now.
+        // The Manga | Anime control is pinned: it is tapped where it is now.
         if self.top_scrolls() && !self.library_flow() && self.media_switch_tappable() && self.media_switch_rect().contains(x, y) {
             let p = self.media_switch_rect();
             let kind = if x < p.x + p.w * 0.5 { MediaKind::Manga } else { MediaKind::Anime };
             if kind != self.media_kind() {
                 self.set_media_kind(kind, db);
             }
+            return;
+        }
+        // What has gone up under the pinned block takes no taps.
+        if self.top_pinned() && !self.library_flow() && y < self.pinned_bottom() {
             return;
         }
 
@@ -8109,7 +8121,7 @@ impl AppState {
             }
             Screen::Categories => {
                 let row_h = 58.0 * d;
-                let rel_y = y - hb + self.scroll_y;
+                let rel_y = y - self.subpage_list_top() + self.scroll_y;
                 if rel_y >= 0.0 {
                     let hit = self.deep_hit(x, rel_y, self.categories.len(), row_h);
                     if let Some((idx, cat)) = hit.and_then(|idx| self.categories.get(idx).cloned().map(|c| (idx, c))) {
@@ -9069,7 +9081,7 @@ impl AppState {
             return None;
         }
         let d = self.density;
-        Some(Rect::new(self.content_left() + 16.0 * d, self.repos_top() + 8.0 * d, self.content_width() - 32.0 * d, REPO_PASTE_H * d))
+        Some(Rect::new(self.content_left() + 16.0 * d, self.repos_top() + glass_parts::PAGE_TOP_DP * d, self.content_width() - 32.0 * d, REPO_PASTE_H * d))
     }
 
     /// Top of the label above the glass page's card of lists.
@@ -10174,7 +10186,7 @@ mod library_swipe_tests;
 mod ui_library;
 pub use ui_library::{
     badge_str, badge_text, LibListRow, LIST_COVER_H_DP, LIST_COVER_W_DP, LIST_ROW_DP, CoverAct, CoverMenu, CoverMenuItem, CoverMenuLayout, EmptyLayout, LibFlow, LibNote, MenuFor, NameLines, TrayAct, CONTINUE_THUMB_H_DP, CONTINUE_THUMB_W_DP, EMPTY_TITLE,
-    LibChip, PRIVATE_EMPTY_TITLE, LIBRARY_PILL_ACTION, LIB_SCROLLED_DP, MINI_BAR_H_DP, NAME_BOX_DP, NAME_GAP_DP, NAME_LINE_DP,
+    LibChip, PRIVATE_EMPTY_TITLE, LIBRARY_PILL_ACTION, LIB_SCROLLED_DP, MINI_BAR_H_DP, MINI_PAD_DP, MINI_ICON_DP, MINI_GAP_DP, mini_bar_w, mini_word_x, mini_icon_cx, mini_words_estimate, NAME_BOX_DP, NAME_GAP_DP, NAME_LINE_DP,
 };
 #[cfg(test)]
 #[path = "library_tests.rs"]

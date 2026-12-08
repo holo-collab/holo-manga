@@ -2590,6 +2590,7 @@ name = "manga-ui"
 version = "0.6.1"
 dependencies = [
  "glow 0.18.0",
+ "image",
  "manga-core",
  "manga-draw",
  "manga-platform",

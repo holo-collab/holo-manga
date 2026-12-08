@@ -256,3 +256,27 @@ fn a_loaded_list_remembers_which_side_it_serves() {
     let sides = db.repo_sides();
     assert_eq!((sides[manga], sides[anime], sides[waiting]), (1, 2, 0), "a list not loaded yet stays unknown");
 }
+
+/// The Extensions page's first card (paste card, or the summary / updates row when a list is
+/// added) starts 11 dp under the header row on the glass page, like every sub-page's, so it is 16 dp
+/// under the header's buttons.
+#[test]
+fn the_extensions_pages_first_card_starts_11_dp_under_the_header() {
+    let (_db, mut st) = browse();
+    st.settings.look = Look::Modern;
+    st.settings.frosted_glass = true;
+    st.browse_subtab = BrowseSubTab::Extensions;
+    assert!(st.glass_page());
+    let want = glass_parts::PAGE_TOP_DP * st.density;
+    let first = |st: &AppState| st.ext_top_rows()[0];
+    assert_eq!(first(&st).2, ExtRow::RepoCard, "no list yet: the paste card");
+    assert_eq!(first(&st).0, want);
+    st.repos = vec![ExtensionRepo { id: 1, url: "https://k/repo/index.min.json".into(), name: "k".into() }];
+    let ext = |pkg: &str, code: i64, installed: i64| RepoExtension { pkg: pkg.into(), code, installed_code: installed, ..Default::default() };
+    st.repo_extensions = vec![ext("a", 5, 5)];
+    assert_eq!(first(&st).2, ExtRow::Summary);
+    assert_eq!(first(&st).0, want, "summary row");
+    st.repo_extensions = vec![ext("a", 7, 5)];
+    assert_eq!(first(&st).2, ExtRow::Updates);
+    assert_eq!(first(&st).0, want, "updates row");
+}

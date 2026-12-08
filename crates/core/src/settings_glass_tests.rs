@@ -127,7 +127,7 @@ fn the_app_row_has_the_library_count_and_does_nothing_when_tapped() {
     let (db, mut st) = phone(Look::Modern);
     st.library = vec![MangaItem::default(); 386];
     st.other_side_count = 2;
-    assert_eq!(st.library_summary(), "386 manga and 2 anime in your library");
+    assert_eq!(st.library_summary(), "386 manga · 2 anime");
     let app = st.more_app_rect().unwrap();
     tap_rect(&mut st, &db, app);
     assert_eq!(st.screen, Screen::Main(MainTab::More));

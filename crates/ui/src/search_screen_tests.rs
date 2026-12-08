@@ -102,12 +102,16 @@ fn the_old_title_fades_out_as_the_field_grows_and_back_in_as_it_shrinks_so_no_tw
         st.settings.frosted_glass = true;
         st.settings.reduce_motion = reduced;
         st.motion.slow = 1.0;
-        let _ = frame(&gl, &mut r, &mut pages, &mut st);
+        // The letters of a new size come a few at a time, a frame each: warm them up first.
+        for _ in 0..8 {
+            let _ = frame(&gl, &mut r, &mut pages, &mut st);
+        }
         st.advance_motion_ms(1000.0);
         let hb = st.header_bottom();
         // The strongest header word, at the strength the ordinary header draws it.
         let title_strength = |b: &Batch| b.instances().iter().filter(|i| i.params[3] == KIND_GLYPH && i.rect[1] + i.rect[3] * 0.5 < hb).map(|i| i.color[3]).fold(0.0f32, f32::max);
-        let rest = title_strength(&frame(&gl, &mut r, &mut pages, &mut st));
+        let fb = frame(&gl, &mut r, &mut pages, &mut st);
+        let rest = title_strength(&fb);
         assert!(rest > 0.5, "the ordinary header has its title: {rest}");
         let btn = st.header_rects().boxes[0];
         let (x, y) = (btn.x + btn.w * 0.5, btn.y + btn.h * 0.5);

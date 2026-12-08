@@ -56,7 +56,7 @@ impl AppState {
     /// The fade of the title and the control at the page's scroll now; full strength (and no
     /// small title) where the top does not scroll.
     pub fn top_fade(&self) -> TopFade {
-        if !self.title_scrolls() {
+        if !self.title_scrolls() || self.top_pinned() {
             return TopFade { big: 1.0, small: 0.0, switch: 1.0 };
         }
         top_fade_at(self.scroll_y / self.density.max(0.01))
@@ -143,7 +143,33 @@ impl AppState {
     }
 
     /// How far the big title has moved up with the page: all the way, it is page content.
+    /// Pinned, it does not move.
     pub fn big_title_dy(&self) -> f32 {
-        if !self.title_scrolls() { 0.0 } else { -self.scroll_y.max(0.0) }
+        if !self.title_scrolls() || self.top_pinned() { 0.0 } else { -self.scroll_y.max(0.0) }
+    }
+
+    /// The phone's tab pages in Modern keep their header block (the title row, the Manga | Anime
+    /// control and, on the Library, the chips) at the top while the page scrolls under it. Not
+    /// while picking covers: the picking header takes the title row's place and the rest goes
+    /// up with the page, as before. A computer's side-panel window and the big-screen mode are not here.
+    pub fn top_pinned(&self) -> bool {
+        !self.big_on() && self.title_scrolls() && !self.desk_under_glass() && !(self.library_flow() && self.selecting_titles())
+    }
+
+    /// The scroll the pinned parts take off their places: none while pinned, else the page's.
+    pub fn pin_scroll(&self) -> f32 {
+        if self.top_pinned() { 0.0 } else { self.scroll_y }
+    }
+
+    /// Where the pinned block ends: what scrolls under it is washed there, and takes no taps
+    /// above it. The header's bottom where nothing is pinned.
+    pub fn pinned_bottom(&self) -> f32 {
+        if !self.top_pinned() {
+            return self.header_bottom();
+        }
+        match self.library_flow_layout() {
+            Some(f) => f.pin_bottom,
+            None => self.page_top(),
+        }
     }
 }

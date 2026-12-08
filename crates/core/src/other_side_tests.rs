@@ -46,13 +46,13 @@ fn with_nothing_anywhere_the_second_button_restores() {
 #[test]
 fn the_more_page_counts_both_sides() {
     let (db, mut st) = state();
-    assert_eq!(st.library_summary(), "2 manga in your library", "on the Anime side the manga still count");
+    assert_eq!(st.library_summary(), "2 manga", "on the Anime side the manga still count");
     st.set_media_kind(MediaKind::Manga, &db);
-    assert_eq!(st.library_summary(), "2 manga in your library");
+    assert_eq!(st.library_summary(), "2 manga");
     let a = db.upsert_manga(&MangaItem { source_id: 9, url: "/a".into(), title: "Frieren".into(), kind: 1, ..Default::default() }).unwrap();
     db.set_in_library(a.id, true, 0).unwrap();
     st.reload_library(&db);
-    assert_eq!(st.library_summary(), "2 manga and 1 anime in your library");
+    assert_eq!(st.library_summary(), "2 manga · 1 anime");
     let (db2, mut empty) = (MangaDb::open_in_memory().unwrap(), AppState::new(3.0));
     empty.load_from_db(&db2);
     assert_eq!(empty.library_summary(), "Nothing in your library yet");

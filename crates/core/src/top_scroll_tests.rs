@@ -72,44 +72,46 @@ fn the_notes_never_include_incognito() {
 // ---- the top block moves with the scroll ----
 
 #[test]
-fn the_librarys_top_block_moves_with_the_page_and_its_taps_follow() {
+fn the_librarys_header_block_stays_and_the_rest_moves_with_the_page() {
     let (db, mut st) = full_library(844.0);
     let d = st.density;
     let f0 = st.library_flow_layout().unwrap();
     scroll_to(&mut st, 6.0);
     let f1 = st.library_flow_layout().unwrap();
     let s = 6.0 * d;
-    assert_eq!(f1.switch.unwrap().y, f0.switch.unwrap().y - s);
-    assert_eq!(f1.chips.unwrap().y, f0.chips.unwrap().y - s);
-    assert_eq!(f1.notes[0].unwrap().1.y, f0.notes[0].unwrap().1.y - s);
-    assert_eq!(f1.continue_card.unwrap().y, f0.continue_card.unwrap().y - s);
-    // A tap on the Anime half of the switch, where it is now, switches.
-    let sw = f1.switch.unwrap();
-    assert!(sw.y + sw.h > st.header_bottom(), "still on show");
-    assert_eq!(st.media_kind(), MediaKind::Manga);
-    tap(&mut st, &db, sw.x + sw.w * 0.75, sw.y + sw.h * 0.5);
-    assert_eq!(st.media_kind(), MediaKind::Anime, "the tap followed the switch up the page");
+    assert_eq!(f1.switch, f0.switch, "the control is pinned");
+    assert_eq!(f1.chips, f0.chips, "the chips are pinned");
+    assert_eq!(f1.pin_bottom, f0.pin_bottom);
+    assert_eq!(f1.notes[0].unwrap().1.y, f0.notes[0].unwrap().1.y - s, "a note is page content");
+    assert_eq!(f1.continue_card.unwrap().y, f0.continue_card.unwrap().y - s, "so is the Continue card");
+    // A tap on the Anime half of the switch switches, at any scroll.
+    for dp in [6.0, 80.0, 900.0] {
+        scroll_to(&mut st, dp);
+        let sw = st.library_flow_layout().unwrap().switch.unwrap();
+        let kind = st.media_kind();
+        tap(&mut st, &db, sw.x + sw.w * if kind == MediaKind::Manga { 0.75 } else { 0.25 }, sw.y + sw.h * 0.5);
+        assert_ne!(st.media_kind(), kind, "the tap lands on the pinned control at {dp} dp");
+    }
 }
-
 #[test]
-fn a_tab_pages_switch_moves_with_the_page_and_taps_where_it_is() {
+fn a_tab_pages_switch_stays_put_and_taps_where_it_is() {
     for screen in [Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse)] {
         let (db, mut st) = phone_on(screen.clone(), 844.0, 3);
         let d = st.density;
         let top0 = st.page_top();
         let sw0 = st.media_switch_rect();
         assert!(sw0.y >= st.header_bottom(), "{screen:?}: the control is under the header row, not in it");
-        scroll_to(&mut st, 6.0);
+        scroll_to(&mut st, 60.0);
         let sw1 = st.media_switch_rect();
-        assert_eq!(sw1.y, sw0.y - 6.0 * d, "{screen:?}: it went up with the page");
+        assert_eq!(sw1, sw0, "{screen:?}: it stays where it is");
         assert_eq!(st.page_top(), top0, "{screen:?}: where the page starts at the top does not move");
+        assert_eq!(st.pinned_bottom(), top0, "{screen:?}: the block ends where the page starts");
         assert_eq!(st.header_bottom(), st.top_ins + 54.0 * d, "{screen:?}: the header is one row");
         assert_eq!(st.media_kind(), MediaKind::Manga);
         tap(&mut st, &db, sw1.x + sw1.w * 0.75, sw1.y + sw1.h * 0.5);
-        assert_eq!(st.media_kind(), MediaKind::Anime, "{screen:?}: the tap followed the control");
+        assert_eq!(st.media_kind(), MediaKind::Anime, "{screen:?}: the tap lands on the control");
     }
 }
-
 #[test]
 fn a_tab_pages_first_content_starts_where_the_page_top_says() {
     let (_db, st) = phone_on(Screen::Main(MainTab::Browse), 844.0, 3);
@@ -121,31 +123,33 @@ fn a_tab_pages_first_content_starts_where_the_page_top_says() {
 // ---- the big title is page content ----
 
 #[test]
-fn the_big_title_goes_up_with_the_page_on_the_five_tabs() {
-    for screen in [Screen::Main(MainTab::Library), Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse)] {
+fn the_big_title_stays_on_the_five_tabs_and_the_wash_comes_in_with_the_scroll() {
+    for screen in [Screen::Main(MainTab::Library), Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse), Screen::Main(MainTab::More)] {
         let (_db, mut st) = phone_on(screen.clone(), 844.0, 12);
         let d = st.density;
         st.max_scroll = 100_000.0;
         st.scroll_y = 0.0;
+        assert!(st.top_pinned(), "{screen:?}");
         assert!(!st.top_scrolled() && !st.header_edge_on(), "{screen:?}: at the top nothing is under the header");
         assert_eq!(st.big_title_dy(), 0.0);
         for dp in [5.0, 25.9, 26.0, 80.0, 300.0] {
             st.scroll_y = dp * d;
-            assert_eq!(st.big_title_dy(), -dp * d, "{screen:?}: the title is at the page's place at {dp} dp");
+            assert_eq!(st.big_title_dy(), 0.0, "{screen:?}: the title stays at {dp} dp");
             assert!(st.header_edge_on(), "{screen:?}");
         }
-        st.scroll_y = 8.0 * d;
-        assert!(!st.top_scrolled(), "{screen:?}: the control's gap above it");
-        st.scroll_y = 8.1 * d;
-        assert!(st.top_scrolled(), "{screen:?}");
+        if screen != Screen::Main(MainTab::More) {
+            st.scroll_y = 8.0 * d;
+            assert!(!st.top_scrolled(), "{screen:?}: the bar shrinks from the same point as before");
+            st.scroll_y = 8.1 * d;
+            assert!(st.top_scrolled(), "{screen:?}");
+        }
     }
     // Classic has the same top.
     let (_db, mut st) = library(844.0);
     st.settings.look = Look::Classic;
     scroll_to(&mut st, 200.0);
-    assert!(st.top_scrolled() && st.big_title_dy() != 0.0 && st.header_edge_on());
+    assert!(st.top_scrolled() && st.big_title_dy() == 0.0 && st.header_edge_on());
 }
-
 #[test]
 fn the_headers_fade_comes_in_over_the_first_26_dp_of_scroll() {
     let (_db, mut st) = phone_on(Screen::Main(MainTab::Library), 844.0, 12);
@@ -171,112 +175,94 @@ fn the_headers_fade_comes_in_over_the_first_26_dp_of_scroll() {
 // ---- the control fades as it goes up ----
 
 #[test]
-fn the_control_fades_out_and_the_title_does_not_fade_at_all() {
+fn the_pinned_control_and_title_never_fade() {
     for screen in [Screen::Main(MainTab::Library), Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse)] {
         let (_db, mut st) = phone_on(screen.clone(), 844.0, 12);
         let d = st.density;
         st.max_scroll = 100_000.0;
-        st.scroll_y = 0.0;
-        let f = st.top_fade();
-        assert_eq!((f.big, f.small, f.switch), (1.0, 0.0, 1.0), "{screen:?}: at rest only the big title and the control show");
-        let mut last = st.top_fade();
-        for dp in 1..=30 {
-            st.scroll_y = dp as f32 * d;
+        for dp in [0.0, 1.0, 13.0, 26.0, 300.0] {
+            st.scroll_y = dp * d;
             let f = st.top_fade();
-            assert!(f.switch <= last.switch, "{screen:?}: {dp} dp moves one way only");
-            assert_eq!((f.big, f.small), (1.0, 0.0), "{screen:?}: the title has no fade and there is no small one");
-            if st.top_scrolled() {
-                assert!(f.switch < 0.9, "{screen:?}: control at {dp} dp is {}", f.switch);
-            }
-            last = f;
+            assert_eq!((f.big, f.small, f.switch), (1.0, 0.0, 1.0), "{screen:?}: at {dp} dp the title and the control are whole");
+            assert!(st.media_switch_tappable());
         }
-        st.scroll_y = 26.0 * d;
-        assert_eq!(st.top_fade().switch, 0.0, "{screen:?}: the control has gone");
     }
 }
-
 // ---- More scrolls its big title away too ----
 
 #[test]
-fn more_scrolls_its_title_away_under_the_same_fade() {
+fn more_keeps_its_title_under_the_same_wash() {
     let (_db, mut st) = phone_on(Screen::Main(MainTab::More), 844.0, 3);
     let d = st.density;
     st.max_scroll = 100_000.0;
-    assert!(st.title_scrolls());
+    assert!(st.title_scrolls() && st.top_pinned());
     assert_eq!(st.page_top(), st.header_bottom(), "no control row on More");
+    assert_eq!(st.pinned_bottom(), st.header_bottom());
     st.scroll_y = 0.0;
-    assert!(!st.top_scrolled());
-    assert_eq!(st.big_title_dy(), 0.0);
+    assert!(!st.header_edge_on());
     st.scroll_y = 10.0 * d;
-    assert!(st.top_scrolled(), "the fade comes on with the first rows passing under");
-    assert_eq!(st.big_title_dy(), -10.0 * d, "the big title goes up with the page");
+    assert!(st.header_edge_on(), "the wash comes on with the first rows passing under");
+    assert_eq!(st.big_title_dy(), 0.0, "the title stays");
     st.scroll_y = 200.0 * d;
-    assert_eq!(st.big_title_dy(), -200.0 * d);
-    // Classic scrolls it the same way.
+    assert_eq!(st.big_title_dy(), 0.0);
     let (_db, mut c) = phone_on(Screen::Main(MainTab::More), 844.0, 3);
     c.settings.look = Look::Classic;
-    assert!(c.title_scrolls());
+    assert!(c.title_scrolls() && c.top_pinned());
 }
-
 // ---- a faded control takes no taps ----
 
 #[test]
-fn the_faded_switch_lets_taps_through_on_the_library() {
-    let (db, mut st) = full_library(844.0);
+fn the_pinned_switch_takes_taps_at_any_scroll_and_the_page_under_it_takes_none() {
+    let (db, mut st) = library(844.0);
     let d = st.density;
     scroll_to(&mut st, 25.0);
-    assert!(st.top_fade().switch < 0.01, "the control is gone from the page");
-    let sw = st.library_flow_layout().unwrap().switch.unwrap();
-    let (x, y) = (sw.x + sw.w * 0.75, sw.y + sw.h - 2.0 * d);
-    assert!(y > st.header_bottom(), "the band is under the header, on show as blank page");
-    assert!(!st.media_switch_tappable());
-    tap(&mut st, &db, x, y);
-    assert_eq!(st.media_kind(), MediaKind::Manga, "a tap on the blank band does not switch");
+    assert!(st.media_switch_tappable());
+    // A cover that has gone up under the block takes no tap there, and does just under it.
+    let pb = st.library_flow_layout().unwrap().pin_bottom;
+    scroll_to(&mut st, 100.0);
+    let x = 40.0 * d;
+    assert!(st.library_cover_at(x, pb - 2.0 * d).is_none(), "a cover under the block is not tappable there");
+    assert!((0..60).any(|k| st.library_cover_at(x, pb + (1.0 + 6.0 * k as f32) * d).is_some()), "just under the block covers are tappable");
+    tap(&mut st, &db, x, pb - 2.0 * d);
+    assert_eq!(st.screen, Screen::Main(MainTab::Library), "nothing opened");
 }
-
 #[test]
-fn the_faded_switch_lets_taps_through_on_the_other_tab_pages() {
+fn the_pinned_switch_takes_taps_on_the_other_tab_pages_at_any_scroll() {
     for screen in [Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse)] {
         let (db, mut st) = phone_on(screen.clone(), 844.0, 3);
-        let d = st.density;
-        scroll_to(&mut st, 25.0);
+        scroll_to(&mut st, 400.0);
         let sw = st.media_switch_rect();
-        let (x, y) = (sw.x + sw.w * 0.75, sw.y + sw.h - 2.0 * d);
-        assert!(y > st.header_bottom(), "{screen:?}: the band is still under the header");
-        tap(&mut st, &db, x, y);
-        assert_eq!(st.media_kind(), MediaKind::Manga, "{screen:?}: a faded control takes no taps");
+        assert!(st.media_switch_tappable());
+        tap(&mut st, &db, sw.x + sw.w * 0.75, sw.y + sw.h * 0.5);
+        assert_eq!(st.media_kind(), MediaKind::Anime, "{screen:?}");
+        // Under the block's bottom edge nothing takes a tap (rows have gone up there).
+        let s0 = st.screen.clone();
+        let pb = st.pinned_bottom();
+        tap(&mut st, &db, sw.x + 20.0, pb - 2.0);
+        assert_eq!(st.screen, s0, "{screen:?}: a tap in the block's own gap does nothing");
     }
 }
-
 #[test]
-fn a_solid_switch_still_takes_taps_and_the_edge_is_where_it_is_faint() {
+fn the_pinned_switch_is_tappable_whatever_the_scroll() {
     let (_db, mut st) = full_library(844.0);
-    scroll_to(&mut st, 0.0);
-    assert!(st.media_switch_tappable());
-    scroll_to(&mut st, 6.0);
-    assert!(st.media_switch_tappable(), "mostly solid at 6 dp");
-    scroll_to(&mut st, 14.0);
-    assert!(!st.media_switch_tappable(), "mostly gone at 14 dp");
+    for dp in [0.0, 6.0, 14.0, 500.0] {
+        scroll_to(&mut st, dp);
+        assert!(st.media_switch_tappable(), "at {dp} dp");
+    }
 }
-
 #[test]
-fn a_chip_strip_drag_cannot_start_on_chips_hidden_under_the_header() {
+fn the_chip_strip_is_pinned_and_a_drag_starts_on_it_at_any_scroll() {
     let (db, mut st) = full_library(844.0);
     let d = st.density;
     st.cat_total_w = 3000.0 * d;
+    let at_rest = st.cat_strip_rect();
     scroll_to(&mut st, 64.0);
     let strip = st.cat_strip_rect();
-    let hb = st.header_bottom();
-    assert!(strip.y < hb - 4.0 * d && strip.y + strip.h > hb + 4.0 * d, "the strip is half under the header: {strip:?} vs {hb}");
-    // Down on the hidden part: no strip drag.
-    st.on_touch(0, strip.x + 200.0, hb - 4.0 * d, 0, &db);
-    assert!(st.cat_drag_start.is_none(), "chips under the header take no drag");
-    st.on_touch(2, strip.x + 200.0, hb - 4.0 * d, 30, &db);
-    // Down on the part that shows: it does.
-    st.on_touch(0, strip.x + 200.0, hb + 4.0 * d, 100, &db);
-    assert!(st.cat_drag_start.is_some(), "the visible part still slides");
+    assert_eq!(strip, at_rest, "the strip does not move");
+    assert!(strip.y >= st.header_bottom(), "it is under the header row");
+    st.on_touch(0, strip.x + 200.0, strip.y + strip.h * 0.5, 0, &db);
+    assert!(st.cat_drag_start.is_some(), "the pinned strip slides");
 }
-
 // ---- the bar comes back when the page jumps to the top ----
 
 #[test]
@@ -487,4 +473,44 @@ fn chips_scrolled_under_the_header_light_only_where_they_show() {
         }
     }
     assert!(seen > 0, "the chips light when they are on show");
+}
+
+// ---- the pinned block in the states that change the header ----
+
+#[test]
+fn picking_covers_puts_the_old_scroll_back_because_the_picking_header_replaces_the_block() {
+    let (_db, mut st) = full_library(844.0);
+    let d = st.density;
+    let at_rest = st.library_flow_layout().unwrap().switch.unwrap();
+    st.lib_selection = Some([st.library[0].id].into_iter().collect());
+    assert!(st.selecting_titles());
+    assert!(!st.top_pinned(), "the picking header takes the title row's place");
+    scroll_to(&mut st, 40.0);
+    assert_eq!(st.library_flow_layout().unwrap().switch.unwrap().y, at_rest.y - 40.0 * d, "the control goes up with the page while picking");
+    assert_eq!(st.pinned_bottom(), st.header_bottom());
+}
+
+#[test]
+fn the_block_is_the_same_height_with_the_search_open_with_and_without_chips() {
+    let (_db, mut st) = full_library(844.0);
+    let with_chips = st.pinned_bottom();
+    st.search_active = true;
+    assert_eq!(st.pinned_bottom(), with_chips, "the search field takes the title row only");
+    st.search_active = false;
+    st.categories.clear();
+    assert!(st.pinned_bottom() < with_chips, "without chips the block is shorter by the chips' row");
+    let d = st.density;
+    let f = st.library_flow_layout().unwrap();
+    assert_eq!(f.pin_bottom, f.switch.unwrap().y + f.switch.unwrap().h + 6.0 * d);
+}
+
+#[test]
+fn every_tab_starts_its_first_row_at_or_under_the_pinned_block() {
+    for screen in [Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse), Screen::Main(MainTab::More)] {
+        let (_db, st) = phone_on(screen.clone(), 844.0, 3);
+        assert!(st.top_pinned(), "{screen:?}");
+        assert_eq!(st.pinned_bottom(), st.page_top(), "{screen:?}: the list's top inset is the block's height");
+    }
+    let (_db, st) = library(844.0);
+    assert!(st.library_lift_rect(0).y >= st.pinned_bottom(), "the Library too");
 }

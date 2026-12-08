@@ -567,6 +567,18 @@ fn dragging_the_slider_seeks() {
 }
 
 #[test]
+fn the_slider_does_not_seek_while_the_cant_play_card_is_up() {
+    let (db, mut st) = player(Look::Modern);
+    st.player.as_mut().unwrap().error = Some("Source not found".into());
+    assert!(st.player_failed());
+    let bar = st.player_seekbar_rect();
+    let y = bar.y + bar.h * 0.5;
+    st.on_touch(0, bar.x + bar.w * 0.5, y, 1000, &db);
+    st.on_touch(2, bar.x + bar.w * 0.5, y, 1100, &db);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::SeekPlayer { .. })), "the bar is not drawn, so it does nothing");
+}
+
+#[test]
 fn skip_intro_shows_only_when_an_intro_is_known() {
     let (db, mut st) = player(Look::Modern);
     assert!(st.player_skip_intro_rect().is_none(), "no intro known: no button");
