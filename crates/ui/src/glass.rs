@@ -707,6 +707,37 @@ pub(crate) fn draw_button_body(batch: &mut Batch, pal: &Palette, d: f32, rect: R
     }
 }
 
+/// The fill of a button that sits inside a row or a card (Modern): the kit's quiet neutral
+/// "filled" capsule, a little darker than the card in light and a little lighter in dark.
+pub(crate) fn nested_fill(pal: &Palette) -> u32 {
+    pal.raised
+}
+
+/// The body of a Modern button inside a list row or a card: flat. A soft neutral fill (or the
+/// accent, or red, when it is the main action), no shadow, no glass, no rim. Shadows and glass
+/// stay on things that float over the page. Classic keeps its own flat boxes.
+pub(crate) fn draw_nested_body(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, fill: Option<u32>) {
+    if !pal.round || pal.square {
+        return draw_button_body(batch, pal, d, rect, fill);
+    }
+    batch.rect(rect, Rgba::hex(fill.unwrap_or_else(|| nested_fill(pal))), rect.h * 0.5);
+}
+
+/// A button inside a row or a card, Modern: see [draw_nested_body]. The words are the normal
+/// ink (red when destructive; the darker error red, which reads on the grey fill).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_nested_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, kind: manga_core::ui::ui_parts::ButtonKind, danger: bool) {
+    use manga_core::ui::ui_parts::ButtonKind;
+    let look = button_look(pal, kind, danger);
+    draw_nested_body(batch, pal, d, rect, look.fill);
+    let words = if look.fill.is_none() && danger { pal.error_text } else { look.words };
+    let role = if kind == ButtonKind::Primary { Role::PrimaryButton } else { Role::Button };
+    let em = pal.px(role, d);
+    let room = (rect.w - 8.0 * d).max(8.0);
+    let w = r.measure(label, em, room, pal.weight(role));
+    r.text(gl, batch, label, rect.x + (rect.w - w) * 0.5, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(words), pal.weight(role));
+}
+
 /// The body of a pill in a row of choices (the Browse tabs, the extension languages): the same
 /// small glass button as the category chips, the chosen one filled with the accent. Returns the
 /// colour of its words.

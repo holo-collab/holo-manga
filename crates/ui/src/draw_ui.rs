@@ -2914,7 +2914,7 @@ fn draw_main_content(
                             let lbl = st.updates_button_label(i, kind);
                             if pal.round {
                                 // Glass capsules with the light rim: Read is the main action (filled), Download is plain glass.
-                                glass::draw_button_body(batch, pal, d, b, (kind == UpdButton::Read).then_some(pal.main));
+                                glass::draw_nested_body(batch, pal, d, b, (kind == UpdButton::Read).then_some(pal.main));
                             } else {
                                 batch.rect(b, fill, pill(pal, b.h));
                             }
@@ -3138,7 +3138,7 @@ fn draw_main_content(
                                         match kind {
                                             SourceButton::Latest if modern => {
                                                 // The kit's plain glass button (a plain-colour one with Frosted glass off).
-                                                glass::draw_button(gl, r, batch, pal, d, b, "Latest", ButtonKind::Tinted, false);
+                                                crate::parts::draw_nested_button(gl, r, batch, pal, d, b, "Latest", ButtonKind::Tinted, false);
                                             }
                                             SourceButton::Latest => {
                                                 batch.rect(b, Rgba::hex(pal.accent).with_alpha(0.14), pill(pal, b.h));
@@ -4851,8 +4851,8 @@ fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
         let (rf, rm) = (st.repo_refresh_rect(i), st.repo_remove_rect(i));
         let pending = st.repo_remove_pending(repo.id);
         let again = says(st, "Tap again");
-        draw_button(gl, r, batch, pal, d, rf, "Refresh", ButtonKind::Quiet, false);
-        draw_button(gl, r, batch, pal, d, rm, if pending { again.as_str() } else { "Remove" }, ButtonKind::Quiet, true);
+        crate::parts::draw_nested_button(gl, r, batch, pal, d, rf, "Refresh", ButtonKind::Quiet, false);
+        crate::parts::draw_nested_button(gl, r, batch, pal, d, rm, if pending { again.as_str() } else { "Remove" }, ButtonKind::Quiet, true);
         if pending {
             batch.outline(rm, Rgba::hex(pal.error_text), pill(pal, rm.h), 1.5 * d);
         }
@@ -4903,8 +4903,8 @@ fn draw_repos_body(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         let rm = st.repo_remove_rect(i);
         let pending = st.repo_remove_pending(repo.id);
         let again = says(st, "Tap again");
-        draw_button(gl, r, batch, pal, d, rf, "Refresh", ButtonKind::Tinted, false);
-        draw_button(gl, r, batch, pal, d, rm, if pending { again.as_str() } else { "Remove" }, ButtonKind::Quiet, true);
+        crate::parts::draw_nested_button(gl, r, batch, pal, d, rf, "Refresh", ButtonKind::Tinted, false);
+        crate::parts::draw_nested_button(gl, r, batch, pal, d, rm, if pending { again.as_str() } else { "Remove" }, ButtonKind::Quiet, true);
         if pending {
             batch.outline(rm, Rgba::hex(pal.error_text), pill(pal, rm.h), 1.5 * d);
         }
@@ -4994,7 +4994,7 @@ fn draw_extensions_body(
                 let tw = b.x - tx - 10.0 * d;
                 r.text(gl, batch, &title, tx, y + 27.0 * d, pal.px(Role::RowTitle, d), tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
                 draw_wrapped_text(gl, r, batch, &sub, tx, y + 46.0 * d, pal.px(Role::Meta, d), 16.0 * d, tw, 2, Rgba::hex(pal.sub), pal.weight(Role::Meta));
-                draw_button(gl, r, batch, pal, d, b, label, ButtonKind::Tinted, false);
+                crate::parts::draw_nested_button(gl, r, batch, pal, d, b, label, ButtonKind::Tinted, false);
             }
             ExtRow::Updates => {
                 let bx = cx + 14.0 * d;
@@ -5009,7 +5009,7 @@ fn draw_extensions_body(
                 r.text(gl, batch, &format!("Updates ready ({n})"), bx + 14.0 * d, y + 23.0 * d, pal.px(Role::RowTitle, d), bw - 132.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
                 r.text(gl, batch, &format!("{}{more}", names.join(", ")), bx + 14.0 * d, y + 43.0 * d, pal.px(Role::RowDesc, d), bw - 132.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
                 let b = st.ext_banner_button(y);
-                if pal.round { glass::draw_button_body(batch, pal, d, b, Some(pal.main)) } else { batch.rect(b, Rgba::hex(pal.main), pill(pal, b.h)) }
+                if pal.round { glass::draw_nested_body(batch, pal, d, b, Some(pal.main)) } else { batch.rect(b, Rgba::hex(pal.main), pill(pal, b.h)) }
                 let lw = r.measure("Update all", pal.px(Role::Chip, d), b.w - 6.0 * d, pal.weight(Role::Chip));
                 r.text(gl, batch, "Update all", b.x + (b.w - lw) * 0.5, b.y + 20.0 * d, pal.px(Role::Chip, d), b.w - 6.0 * d, Rgba::hex(pal.on_main), pal.weight(Role::Chip));
             }
@@ -5027,7 +5027,7 @@ fn draw_extensions_body(
                 r.text(gl, batch, &title, bx + 14.0 * d, y + 23.0 * d, pal.px(Role::RowTitle, d), bw - 132.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
                 r.text(gl, batch, &sub, bx + 14.0 * d, y + 43.0 * d, pal.px(Role::RowDesc, d), bw - 132.0 * d, Rgba::hex(pal.orange), pal.weight(Role::RowDesc));
                 let b = st.ext_banner_button(y);
-                if pal.round { glass::draw_button_body(batch, pal, d, b, Some(pal.main)) } else { batch.rect(b, Rgba::hex(pal.main), pill(pal, b.h)) }
+                if pal.round { glass::draw_nested_body(batch, pal, d, b, Some(pal.main)) } else { batch.rect(b, Rgba::hex(pal.main), pill(pal, b.h)) }
                 let lw = r.measure("Install all", pal.px(Role::Chip, d), b.w - 6.0 * d, pal.weight(Role::Chip));
                 r.text(gl, batch, "Install all", b.x + (b.w - lw) * 0.5, b.y + 20.0 * d, pal.px(Role::Chip, d), b.w - 6.0 * d, Rgba::hex(pal.on_main), pal.weight(Role::Chip));
             }
@@ -5138,7 +5138,7 @@ fn draw_extensions_body(
             let (main_b, more_b) = st.ext_row_buttons(cx, cw, y, installed);
             if modern {
                 // Grey buttons: Update, Install and Open all read the same, as on the board.
-                draw_button(gl, r, batch, pal, d, main_b, lbl, ButtonKind::Quiet, false);
+                crate::parts::draw_nested_button(gl, r, batch, pal, d, main_b, lbl, ButtonKind::Quiet, false);
                 if let Some(mb) = more_b {
                     draw_ext_more(batch, pal, d, mb);
                 }
@@ -5233,7 +5233,7 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
                 "Install"
             };
             let (main_b, more_b) = st.ext_row_buttons(cx, cw, y, ext.installed_code > 0);
-            draw_button(gl, r, batch, pal, d, main_b, lbl, ButtonKind::Quiet, false);
+            crate::parts::draw_nested_button(gl, r, batch, pal, d, main_b, lbl, ButtonKind::Quiet, false);
             if let Some(mb) = more_b {
                 draw_ext_more(batch, pal, d, mb);
             }
@@ -6103,7 +6103,7 @@ pub(crate) fn draw_settings_row(
                     }
                     r.text(gl, batch, v, row_value_right(e, d, pick) - value_w, y + row_h * 0.5 + 0.36 * pal.px(Role::RowValue, d), pal.px(Role::RowValue, d), 132.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowValue));
                 }
-                RowKind::Action(a) if !a.is_empty() => crate::parts::draw_button(gl, r, batch, pal, d, e, a, ButtonKind::Tinted, false),
+                RowKind::Action(a) if !a.is_empty() => crate::parts::draw_nested_button(gl, r, batch, pal, d, e, a, ButtonKind::Tinted, false),
                 RowKind::Action(_) => draw_row_chevron(batch, pal, d, e),
                 RowKind::Info => {}
             }

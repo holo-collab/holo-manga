@@ -37,6 +37,18 @@ pub(crate) fn draw_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
     r.text(gl, batch, label, rect.x + (rect.w - lw) * 0.5, label_baseline(rect.y, rect.h, em), em, room, text, pal.weight(role));
 }
 
+/// A button that sits inside a list row or a card. Modern's is flat (a quiet neutral fill, no
+/// shadow, no glass, no rim: [crate::glass::draw_nested_button]); Classic's is the same box as
+/// any button. Every nested button goes through here so the two cannot drift apart.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_nested_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, kind: ButtonKind, danger: bool) {
+    if pal.round {
+        crate::glass::draw_nested_button(gl, r, batch, pal, d, rect, label, kind, danger);
+    } else {
+        draw_button(gl, r, batch, pal, d, rect, label, kind, danger);
+    }
+}
+
 /// A small grey capital label that opens a group. Not accent: blue means chosen or
 /// tappable, and a label is neither.
 #[allow(clippy::too_many_arguments)]

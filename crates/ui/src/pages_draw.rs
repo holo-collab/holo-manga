@@ -191,7 +191,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                                 &line
                             }
                         };
-                        glass::draw_button(gl, r, batch, pal, d, b, label, manga_core::ui::ui_parts::ButtonKind::Quiet, false);
+                        crate::parts::draw_nested_button(gl, r, batch, pal, d, b, label, manga_core::ui::ui_parts::ButtonKind::Quiet, false);
                     }
                 }
                 if let Some((sid, url)) = ask {
