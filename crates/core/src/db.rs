@@ -1444,7 +1444,7 @@ impl MangaDb {
             ("recent_sources", s.recent_sources.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")),
             ("pinned_sources", s.pinned_sources.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")),
         ] {
-            tx.execute(
+            self.conn.execute(
                 "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
                 params![k, v],
             )?;
