@@ -286,7 +286,11 @@ define_class!(
             let Some(scene) = scene.downcast_ref::<UIWindowScene>() else { return };
             connect(self.mtm(), scene);
             // Opened by a link (a sign-in coming back while the app was not running).
-            post_urls(&options.URLContexts());
+            // (the binding assumes the set is never nil, but it is when nothing opened the app)
+            let contexts: Option<Retained<NSSet<UIOpenURLContext>>> = unsafe { msg_send![options, URLContexts] };
+            if let Some(c) = contexts {
+                post_urls(&c);
+            }
         }
 
         /// A link opened the running app.

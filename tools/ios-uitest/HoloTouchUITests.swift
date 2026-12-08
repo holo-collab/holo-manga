@@ -374,6 +374,12 @@ final class HoloTouchUITests: XCTestCase {
                 XCTAssertEqual(app.state != .runningForeground, n[0] == 1, "app in the background \(rest)")
             case "home": XCUIDevice.shared.press(.home)
             case "activate": app.activate()
+            case "allow":
+                // The system's "Open in Holo Manga?" question that a link to the app raises.
+                let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+                let b = sb.buttons["Open"]
+                if b.waitForExistence(timeout: 15) { b.tap() }
+                wait(2)
             case "expect_keyboard": XCTAssertEqual(app.keyboards.firstMatch.exists, n[0] == 1, "keyboard \(rest)")
             case "expect_field": XCTAssertEqual(app.textFields.firstMatch.value as? String, rest)
             default: XCTFail("unknown command \(line)")

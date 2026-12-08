@@ -64,6 +64,18 @@ pub fn reports() -> Vec<holo_track::Event> {
     REPORTS.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default()
 }
 
+/// The address as the tracking code registered it. iOS hands a link of the form `scheme:/path`
+/// over as `scheme:///path`, so Comick's return (`dev.mangareader.app:/comick-auth`) arrives with
+/// two more slashes than the sign-in expects.
+pub fn normalize_return(url: &str) -> String {
+    const COMICK: &str = "dev.mangareader.app:";
+    let head = url.get(..COMICK.len()).filter(|h| h.eq_ignore_ascii_case(COMICK));
+    match (head, url.get(COMICK.len()..)) {
+        (Some(_), Some(rest)) if rest.starts_with("///") => format!("{COMICK}{}", &rest[2..]),
+        _ => url.to_string(),
+    }
+}
+
 /// Whether a link the phone was opened with is a sign-in coming back: one of the registered
 /// return addresses' schemes. Anything else is not the tracking code's to read.
 pub fn is_return(url: &str) -> bool {
@@ -88,6 +100,14 @@ mod tests {
                 assert!(is_return(address), "{address}");
             }
         }
+    }
+
+    #[test]
+    fn comicks_return_is_given_back_the_shape_it_was_registered_in() {
+        assert_eq!(normalize_return("dev.mangareader.app:///comick-auth?code=x&state=y"), "dev.mangareader.app:/comick-auth?code=x&state=y");
+        assert_eq!(normalize_return("dev.mangareader.app:/comick-auth?code=x"), "dev.mangareader.app:/comick-auth?code=x");
+        assert_eq!(normalize_return("holomanga://hikka-auth?reference=r"), "holomanga://hikka-auth?reference=r");
+        assert!(is_return(&normalize_return("dev.mangareader.app:///comick-auth")));
     }
 
     #[test]

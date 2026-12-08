@@ -372,8 +372,8 @@ impl App {
             Ev::Url(url) => {
                 // A sign-in coming back (taken only while one is going on).
                 if crate::tracking::is_return(&url) {
-                    log::info!("a sign-in return arrived");
-                    self.state.on_tracking_return(url);
+                    log::info!("a sign-in return arrived: {}", url.split('?').next().unwrap_or(""));
+                    self.state.on_tracking_return(crate::tracking::normalize_return(&url));
                     self.dirty = true;
                 }
             }
