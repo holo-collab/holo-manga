@@ -457,7 +457,7 @@ impl AppState {
                     DataRow::BackupKeep => ("Backups to keep", String::new(), SetRowKind::Value(self.settings.auto_backup_keep.to_string())),
                     DataRow::LocalFolder => (
                         "Local manga folder",
-                        self.settings.local_dir.clone(),
+                        if self.local_dir_label.is_empty() { self.settings.local_dir.clone() } else { self.local_dir_label.clone() },
                         SetRowKind::Action("Choose"),
                     ),
                     DataRow::MoveLibrary => {

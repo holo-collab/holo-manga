@@ -17,6 +17,7 @@ pub fn new_state(db: &MangaDb, data_dir: &Path, downloads: &Path, local: &Path) 
         st.settings.local_dir = local;
         let _ = db.save_settings(&st.settings);
     }
+    st.local_dir_label = "Files > Holo Manga > Local".into();
     // Neither the translation models nor the torrent program run on iPhone: nothing about them shows.
     st.addons_unavailable = vec![manga_core::addons::Addon::TranslationPack, manga_core::addons::Addon::Torrentio];
     // Nothing wakes the app to back up on a timer, and nothing here sharpens pages.

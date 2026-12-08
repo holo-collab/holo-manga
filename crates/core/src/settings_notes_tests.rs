@@ -257,6 +257,17 @@ fn a_platform_with_no_timed_backups_lists_no_backup_timer_rows_and_taps_the_rows
 }
 
 #[test]
+fn the_local_manga_folder_row_shows_the_label_a_platform_gives_it_else_the_address() {
+    let sec = SettingsSection::DataStorage;
+    let (_db, mut st) = phone(Look::Modern, sec);
+    st.settings.local_dir = "/some/long/address/Local".into();
+    let note = |st: &AppState| st.settings_rows(sec).into_iter().find(|r| r.0 == "Local manga folder").unwrap().1;
+    assert_eq!(note(&st), "/some/long/address/Local");
+    st.local_dir_label = "Files > Holo Manga > Local".into();
+    assert_eq!(note(&st), "Files > Holo Manga > Local");
+}
+
+#[test]
 fn a_platform_that_cannot_sharpen_lists_no_sharpening_rows_and_taps_the_rows_it_lists() {
     use super::Lacks;
     let sec = SettingsSection::Reader;

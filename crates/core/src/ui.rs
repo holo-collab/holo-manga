@@ -1369,6 +1369,9 @@ pub struct AppState {
     pub addons_unavailable: Vec<crate::addons::Addon>,
     /// Things this platform cannot do (it says so at start-up): the Settings rows for them are not listed.
     pub platform_lacks: Vec<Lacks>,
+    /// What Data and storage shows for the local manga folder instead of its address, when the
+    /// address means nothing to the person (empty: show the address).
+    pub local_dir_label: String,
 
     // Scrolling & Touch
     pub scroll_y: f32,
@@ -1872,6 +1875,7 @@ impl AppState {
             addons: AddonsState::default(),
             addons_unavailable: Vec::new(),
             platform_lacks: Vec::new(),
+            local_dir_label: String::new(),
             scroll_y: 0.0,
             max_scroll: 0.0,
             fling_vel: 0.0,
