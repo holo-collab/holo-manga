@@ -160,3 +160,9 @@ fn message_sample(s: SampleSetup) -> (MangaDb, AppState) {
     st.toast(BIG_ON_NOTE);
     (db, st)
 }
+
+/// A title page with a long name and a long, multi-paragraph description full of markup, for
+/// the layout measuring tests: manga or anime, in the library or not.
+pub fn title_layout_sample(s: SampleSetup, anime: bool, in_library: bool) -> (MangaDb, AppState) {
+    big_title::long_title_sample(s, anime, in_library)
+}

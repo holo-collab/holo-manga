@@ -825,3 +825,13 @@ mod narrow_tests {
         }
     }
 }
+
+#[cfg(any(test, feature = "samples"))]
+pub(crate) fn long_title_sample(s: super::modal_samples::SampleSetup, anime: bool, in_library: bool) -> (MangaDb, AppState) {
+    const NAME: &str = "Mahou no Shimai Lulutto Lilly: The Second Part of a Very Long Placeholder Season Name";
+    const DESC: &str = "Second part of **Mahou no Shimai** Lulutto Lilly. The two sisters find the old shop open again and the _spring_ festival is near.\n\nA second paragraph that keeps going with plain made-up words, so that the page has to cut the story with an ellipsis.\n\nJapanese: placeholder words\nAired: Oct 04, 2026 to ?\nSeason: Fall 2026\n\n*External Links:*\n[Placeholder](https://example.com)";
+    let (db, mut st) = title_page(s, &PageSpec { title: NAME, description: DESC, anime, source_id: 5, in_library, chapters: 10 });
+    st.detail_chapters_asc = true;
+    st.cmds.clear();
+    (db, st)
+}
