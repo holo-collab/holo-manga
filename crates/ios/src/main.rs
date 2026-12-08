@@ -16,6 +16,7 @@
 mod backups;
 mod bars;
 mod host;
+mod local_files;
 mod paths;
 mod script;
 mod settings_rows;
@@ -24,6 +25,8 @@ mod start;
 
 #[cfg(target_os = "ios")]
 mod app;
+#[cfg(target_os = "ios")]
+mod picker;
 #[cfg(target_os = "ios")]
 mod settings_ui;
 #[cfg(target_os = "ios")]

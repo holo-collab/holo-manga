@@ -39,9 +39,14 @@ impl Paths {
         self.documents.join("backups")
     }
 
+    /// The manga files the person keeps for the app to read (seen in the Files app).
+    pub fn local(&self) -> PathBuf {
+        self.documents.join("Local")
+    }
+
     /// Makes the folders the app writes into.
     pub fn create(&self) {
-        for d in [&self.data, &self.caches, &self.documents] {
+        for d in [&self.data, &self.caches, &self.documents, &self.local()] {
             let _ = std::fs::create_dir_all(d);
         }
     }
@@ -81,6 +86,7 @@ mod tests {
         assert_eq!(p.covers(), Path::new("/c/Library/Caches/Holo Manga/covers"));
         assert_eq!(p.downloads(), Path::new("/c/Documents/downloads"));
         assert_eq!(p.backups(), Path::new("/c/Documents/backups"));
+        assert_eq!(p.local(), Path::new("/c/Documents/Local"));
     }
 
     #[test]

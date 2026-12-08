@@ -47,6 +47,8 @@ pub enum Ev {
     EdgeBack,
     /// One of an extension's settings was changed in its sheet (the value as JSON).
     Setting { source: i64, key: String, value: String },
+    /// Files were picked in the Files sheet (copies in the app's own folders).
+    Picked { purpose: crate::picker::Purpose, paths: Vec<String> },
     /// The app was opened with a link (a sign-in coming back).
     Url(String),
     /// Something that asks for a frame (a look change, an answer from the web).

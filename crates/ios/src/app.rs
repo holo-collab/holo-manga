@@ -201,8 +201,12 @@ struct App {
     scale_override: Option<f32>,
     dp_width: Option<f32>,
     reduced: Option<bool>,
-    /// Where backups are written and read (in Documents).
+    /// Where backups are written (in Documents, so they show in the Files app).
     backups: std::path::PathBuf,
+    /// Where the person's own manga archives are kept.
+    local: std::path::PathBuf,
+    /// The restore asked for was the private kind.
+    restore_private: bool,
     /// The drawn look is dark (from the app's last `SystemBars`), and what the status bar was last given.
     bars_dark: bool,
     status: Option<(bool, bool)>,
@@ -350,6 +354,21 @@ impl App {
                 self.state.handle_back(&self.db);
                 self.dirty = true;
             }
+            Ev::Picked { purpose, paths } => {
+                let files: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
+                match purpose {
+                    crate::picker::Purpose::Restore => {
+                        if let Some(file) = files.first() {
+                            self.state.on_backup_picked(&mut self.db, file, false, self.restore_private);
+                        }
+                    }
+                    crate::picker::Purpose::Local => {
+                        let n = crate::local_files::import(&files, &self.local);
+                        self.state.toast(if n == 0 { "No .cbz or .zip files".to_string() } else { format!("Added {n}") });
+                    }
+                }
+                self.dirty = true;
+            }
             Ev::Url(url) => {
                 // A sign-in coming back (taken only while one is going on).
                 if crate::tracking::is_return(&url) {
@@ -460,18 +479,21 @@ impl App {
                 AppCmd::OpenInBrowser { url } => ui.open_url(&url.0),
                 // No in-app web view yet: the page opens in the browser.
                 AppCmd::OpenWebView { url, .. } => ui.open_url(&url),
-                // No folder picker yet: say so instead of doing nothing.
-                AppCmd::PickLocalFolder | AppCmd::PickAutoBackupFolder => self.state.toast("Choosing a folder isn't available on iPhone yet".to_string()),
+                // The person's own manga: archives picked in the Files sheet are kept in the app's folder.
+                AppCmd::PickLocalFolder => crate::picker::pick(crate::picker::Purpose::Local),
+                // Timed backups are left out of the iPhone's Settings, so nothing asks for a folder.
+                AppCmd::PickAutoBackupFolder => self.state.toast("No backup folder here".to_string()),
                 AppCmd::Haptic => ui.haptic(),
                 AppCmd::PickBackupToCreate { is_private } => {
                     let _ = std::fs::create_dir_all(&self.backups);
                     let file = self.backups.join(crate::backups::name(is_private, now_ms() as i64, self.state.tz_offset_ms));
                     self.state.on_backup_picked(&mut self.db, &file, true, is_private);
                 }
-                AppCmd::PickBackupToRestore { preset_private } => match crate::backups::newest(&self.backups) {
-                    Some(file) => self.state.on_backup_picked(&mut self.db, &file, false, preset_private),
-                    None => self.state.toast("No backups saved".to_string()),
-                },
+                // Any backup file, from anywhere the Files sheet reaches.
+                AppCmd::PickBackupToRestore { preset_private } => {
+                    self.restore_private = preset_private;
+                    crate::picker::pick(crate::picker::Purpose::Restore);
+                }
                 other => log::info!("not handled on iOS yet: {}", format!("{other:?}").chars().take(60).collect::<String>()),
             }
             self.dirty = true;
@@ -764,7 +786,7 @@ pub fn start() {
             eprintln!("Holo Manga couldn't open its library ({e}); nothing will be saved this time");
             MangaDb::open_in_memory().expect("a library in memory")
         });
-        let mut st = crate::start::new_state(&db, &paths.data, &paths.downloads());
+        let mut st = crate::start::new_state(&db, &paths.data, &paths.downloads(), &paths.local());
         // Test aid: `--skip-setup=modern|classic` answers the first-run guide.
         if let Some(look) = arg("--skip-setup=") {
             st.settings.look = if look == "classic" { manga_core::model::Look::Classic } else { manga_core::model::Look::Modern };
@@ -801,6 +823,8 @@ pub fn start() {
         dp_width: arg("--dp-width=").and_then(|s| s.parse().ok()),
         reduced: None,
         backups: paths.backups(),
+        local: paths.local(),
+        restore_private: false,
         bars_dark: true,
         status: None,
         look_read: false,

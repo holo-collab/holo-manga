@@ -6,10 +6,17 @@ use std::path::Path;
 
 /// The state read from the library, with the signed-in trackers read from the account files (the
 /// Tracking page lists the trackers this build can sign in to only after this).
-pub fn new_state(db: &MangaDb, data_dir: &Path, downloads: &Path) -> AppState {
+pub fn new_state(db: &MangaDb, data_dir: &Path, downloads: &Path, local: &Path) -> AppState {
     rehome_downloads(db, downloads);
     let mut st = AppState::new(3.0);
     st.load_from_db(db);
+    // The person's own manga files live in one folder of the app's (seen in the Files app); a
+    // folder another phone's backup carried over would not exist here.
+    let local = local.display().to_string();
+    if st.settings.local_dir != local {
+        st.settings.local_dir = local;
+        let _ = db.save_settings(&st.settings);
+    }
     // Neither the translation models nor the torrent program run on iPhone: nothing about them shows.
     st.addons_unavailable = vec![manga_core::addons::Addon::TranslationPack, manga_core::addons::Addon::Torrentio];
     // Nothing wakes the app to back up on a timer, and nothing here sharpens pages.
@@ -43,7 +50,7 @@ mod tests {
         let db = MangaDb::open_in_memory().unwrap();
         let dir = std::env::temp_dir().join("holo-ios-start-test");
         let _ = std::fs::create_dir_all(&dir);
-        let st = new_state(&db, &dir, &dir.join("downloads"));
+        let st = new_state(&db, &dir, &dir.join("downloads"), &dir.join("Local"));
         assert!(!st.tracking_rows().is_empty(), "an empty page with nothing on it");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -54,7 +61,7 @@ mod tests {
         let db = MangaDb::open_in_memory().unwrap();
         let dir = std::env::temp_dir().join("holo-ios-rows-test");
         let _ = std::fs::create_dir_all(&dir);
-        let st = new_state(&db, &dir, &dir.join("downloads"));
+        let st = new_state(&db, &dir, &dir.join("downloads"), &dir.join("Local"));
         let words = |sec| st.settings_rows(sec).into_iter().map(|r| r.0).collect::<Vec<_>>().join("|");
         let data = words(SettingsSection::DataStorage);
         for gone in ["Automatic backups", "Backup folder", "Backups to keep"] {
@@ -66,13 +73,14 @@ mod tests {
         let reader = words(SettingsSection::Reader);
         assert!(!reader.contains("Qualcomm") && !reader.contains("Sharpen"), "{reader}");
         assert_eq!(st.setup_steps().len(), 4);
+        assert_eq!(st.settings.local_dir, dir.join("Local").display().to_string(), "the local source reads the app's own folder");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_add_ons_page_has_nothing_to_list_on_iphone() {
         let db = MangaDb::open_in_memory().unwrap();
-        let st = new_state(&db, &std::env::temp_dir(), &std::env::temp_dir().join("downloads"));
+        let st = new_state(&db, &std::env::temp_dir(), &std::env::temp_dir().join("downloads"), &std::env::temp_dir().join("Local"));
         assert!(st.addons_listed().is_empty() && st.addon_source_row().is_none() && st.addons_empty());
         assert_eq!(st.addons_summary(), "None");
     }

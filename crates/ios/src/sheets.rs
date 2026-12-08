@@ -16,7 +16,7 @@ fn action(mtm: MainThreadMarker, title: &str, style: UIAlertActionStyle, f: Opti
 }
 
 /// The view controller a sheet is shown from: the front-most one.
-fn presenter() -> Option<Retained<UIViewController>> {
+pub fn presenter() -> Option<Retained<UIViewController>> {
     let mut vc: Retained<UIViewController> = with_ui(|ui| ui.root_controller())?;
     while let Some(next) = vc.presentedViewController() {
         vc = next;

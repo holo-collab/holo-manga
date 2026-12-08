@@ -8,7 +8,7 @@ use crate::paths::Paths;
 use holo_ext_wasm::engine::{Engine, Feed, PageRef, Title};
 use holo_ext_wasm::index;
 use holo_ext_wasm::net::Request;
-use manga_core::model::{ChapterItem, MangaItem, PageInfo, RepoExtension, SourceInfo};
+use manga_core::model::{ChapterItem, LOCAL_SOURCE_ID, MangaItem, PageInfo, RepoExtension, SourceInfo};
 use manga_core::ui::{AppCmd, BrowseFeed};
 use manga_ext_host::repo;
 use std::collections::{HashMap, HashSet};
@@ -94,6 +94,8 @@ struct Shared {
     downloads: PathBuf,
     /// Chapters whose download was cancelled.
     cancelled: Mutex<HashSet<i64>>,
+    /// The person's own manga files (Documents/Local), which the local source lists.
+    local: PathBuf,
 }
 
 pub struct Host {
@@ -114,7 +116,7 @@ impl Host {
         let pictures: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).build().into();
         // Chapters that were still coming in when the app last closed are not complete.
         remove_half_downloads(&paths.downloads());
-        let shared = Arc::new(Shared { engine, covers: paths.covers(), send, wake, cover_headers: Mutex::default(), pictures, downloads: paths.downloads(), cancelled: Mutex::default() });
+        let shared = Arc::new(Shared { engine, covers: paths.covers(), send, wake, cover_headers: Mutex::default(), pictures, downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local() });
         // Extensions left unused give their memory back.
         let weak = Arc::downgrade(&shared);
         let _ = std::thread::Builder::new().name("ext-idle".into()).spawn(move || {
@@ -131,6 +133,24 @@ impl Host {
     pub fn handle(&self, cmd: AppCmd) -> Option<AppCmd> {
         let s = self.shared.clone();
         match cmd {
+            // The person's own files: no extension is asked.
+            AppCmd::FetchSourceFeed { source_id: LOCAL_SOURCE_ID, query, page, .. } => self.lists.run(move || {
+                let q = query.trim().to_lowercase();
+                let mut items = manga_core::local::scan_local_manga(&s.local);
+                items.retain(|m| q.is_empty() || m.title.to_lowercase().contains(&q));
+                s.say(Msg::Feed { source_id: LOCAL_SOURCE_ID, page, items, more: false, err: None });
+            }),
+            // The folder's name is all there is to know about a title.
+            AppCmd::FetchMangaDetails { source_id: LOCAL_SOURCE_ID, .. } => {}
+            AppCmd::FetchChapters { source_id: LOCAL_SOURCE_ID, manga_url, .. } => self.lists.run(move || {
+                let chapters = manga_core::local::scan_local_chapters(Path::new(&manga_url));
+                s.say(Msg::Chapters { source_id: LOCAL_SOURCE_ID, url: manga_url, chapters, err: None });
+            }),
+            AppCmd::FetchPageList { source_id: LOCAL_SOURCE_ID, chapter_url } => self.lists.run(move || {
+                let pages = manga_core::local::list_local_pages(Path::new(&chapter_url));
+                let err = pages.is_empty().then(|| "No pages in this folder".to_string());
+                s.say(Msg::PageList { source_id: LOCAL_SOURCE_ID, url: chapter_url, pages, err });
+            }),
             AppCmd::ReloadExtensions | AppCmd::CheckExtensions => self.lists.run(move || s.send_installed()),
             AppCmd::FetchRepoIndex { repo_url } => self.lists.run(move || s.repo(&repo_url)),
             AppCmd::InstallExtension { apk_url, pkg_name } => self.lists.run(move || s.install(&apk_url, &pkg_name)),
@@ -222,7 +242,7 @@ impl Host {
                 let err = pages.is_empty().then(|| "The downloaded pages are missing".to_string());
                 s.say(Msg::PageList { source_id, url: chapter_url, pages, err });
             }),
-            AppCmd::FetchPageImage { page_key, page_index, image_url, .. } if image_url.starts_with("file://") => self.images.run(move || {
+            AppCmd::FetchPageImage { page_key, page_index, image_url, .. } if image_url.starts_with("file://") || image_url.starts_with("cbz://") => self.images.run(move || {
                 let m = match manga_core::local::decode_local_image(&image_url, 4096) {
                     Ok((w, h, rgba)) => Msg::Page { key: page_key, index: page_index, w, h, rgba },
                     Err(err) => Msg::PageFailed { key: page_key, index: page_index, err },
@@ -489,6 +509,19 @@ impl Shared {
         let file = dir.join(file_name(url));
         let cached = std::fs::read(&file);
         let fresh = cached.is_err();
+        // The person's own files: a picture in a folder or inside an archive, read here.
+        if url.starts_with("file://") || url.starts_with("cbz://") {
+            return match manga_core::local::decode_local_image(url, COVER_PX * 3) {
+                Ok((w, h, rgba)) => {
+                    let sq = manga_draw::shape::fit_cover_square(&rgba, w, h, COVER_PX);
+                    Msg::Cover { key, w: COVER_PX, h: COVER_PX, rgba: sq }
+                }
+                Err(e) => {
+                    log::info!("cover {url}: {e}");
+                    Msg::Cover { key, w: 0, h: 0, rgba: Vec::new() }
+                }
+            };
+        }
         let got = cached.or_else(|_| {
             if !url.starts_with("http") {
                 return Err("no address".to_string());
@@ -782,6 +815,40 @@ mod tests {
         r.host.set_source_setting(77, "saver".into(), "true".into());
         let got = r.answers();
         assert!(matches!(got.as_slice(), [Msg::Settings { source_id: 77, .. }]), "the screen is sent again after a change");
+        let _ = std::fs::remove_dir_all(&r.d);
+    }
+
+    #[test]
+    fn the_persons_own_files_are_listed_and_read_without_any_extension() {
+        let r = rig("local");
+        let png = |c: u8| {
+            let mut b = Vec::new();
+            image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(30, 45, image::Rgb([c, c, c]))).write_to(&mut std::io::Cursor::new(&mut b), image::ImageFormat::Png).unwrap();
+            b
+        };
+        let title = r.paths.local().join("Berserk");
+        std::fs::create_dir_all(title.join("Chapter 1")).unwrap();
+        std::fs::write(title.join("cover.png"), png(200)).unwrap();
+        std::fs::write(title.join("Chapter 1/001.png"), png(10)).unwrap();
+        std::fs::write(title.join("Chapter 1/002.png"), png(20)).unwrap();
+
+        let got = r.ask(AppCmd::FetchSourceFeed { source_id: LOCAL_SOURCE_ID, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() });
+        let [Msg::Feed { items, more: false, err: None, .. }] = got.as_slice() else { panic!("a feed") };
+        assert_eq!((items.len(), items[0].title.as_str()), (1, "Berserk"));
+        let found = r.ask(AppCmd::FetchSourceFeed { source_id: LOCAL_SOURCE_ID, feed: BrowseFeed::Search, query: "zzz".into(), page: 1, filters: String::new() });
+        assert!(matches!(found.as_slice(), [Msg::Feed { items, .. }] if items.is_empty()), "the search narrows the list");
+
+        let got = r.ask(AppCmd::FetchCoverImage { source_id: LOCAL_SOURCE_ID, cover_key: "k".into(), url: items[0].thumbnail_url.clone() });
+        assert!(matches!(got.as_slice(), [Msg::Cover { w, .. }] if *w == COVER_PX), "the folder's cover.png is read from the file");
+        let got = r.ask(AppCmd::FetchChapters { source_id: LOCAL_SOURCE_ID, manga_url: items[0].url.clone(), background: false });
+        let [Msg::Chapters { chapters, err: None, .. }] = got.as_slice() else { panic!("chapters") };
+        assert_eq!(chapters.len(), 1);
+        let got = r.ask(AppCmd::FetchPageList { source_id: LOCAL_SOURCE_ID, chapter_url: chapters[0].url.clone() });
+        let [Msg::PageList { pages, err: None, .. }] = got.as_slice() else { panic!("pages") };
+        assert_eq!(pages.len(), 2);
+        let got = r.ask(AppCmd::FetchPageImage { source_id: LOCAL_SOURCE_ID, page_key: "p".into(), page_index: 0, page_url: pages[0].url.clone(), image_url: pages[0].image_url.clone() });
+        assert!(matches!(got.as_slice(), [Msg::Page { w: 30, h: 45, .. }]), "the picture's own size");
+        assert!(r.heads.lock().unwrap().is_empty(), "nothing went to the web");
         let _ = std::fs::remove_dir_all(&r.d);
     }
 
