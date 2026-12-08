@@ -236,6 +236,23 @@ impl AppState {
                 add(Rect::new(0.0, bar, w * 0.5, 64.0 * d), &mut bars);
                 add(Rect::new(w * 0.5, bar, w * 0.5, 64.0 * d), &mut bars);
             }
+            // An installed extension's three dots (its more menu): the row itself installs, updates
+            // or opens, so the dots are a control of their own beside it, with the same thumb room
+            // the tap code gives them.
+            Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Extensions => {
+                let page_top = self.page_top();
+                let list = self.filtered_repo_extensions();
+                let counts = if self.glass_page() { Self::ext_group_counts(&self.filtered_repo_extensions_counted()) } else { (0, 0) };
+                let start = self.ext_list_start();
+                for (i, ext) in list.iter().enumerate().filter(|(_, e)| e.installed_code > 0) {
+                    let (fx, fw) = self.ext_item_frame(i, counts);
+                    let (_, more) = self.ext_row_buttons(fx, fw, start + self.ext_item_y(i, counts), true);
+                    let Some(m) = more else { continue };
+                    let (px, py) = (((44.0 * d - m.w) * 0.5).max(0.0), ((44.0 * d - m.h) * 0.5).max(0.0));
+                    let _ = ext;
+                    add(Rect::new(m.x - px, m.y - py + page_top - self.scroll_y, m.w + 2.0 * px, m.h + 2.0 * py), &mut out);
+                }
+            }
             Screen::Extensions => {
                 if let Some(p) = self.repo_paste_rect() {
                     add(p, &mut out);
