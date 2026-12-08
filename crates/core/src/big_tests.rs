@@ -368,7 +368,7 @@ mod appearance_row {
             let (_db, st) = page(true, look);
             let rows = st.settings_rows(Appearance);
             assert_eq!(rows.last().unwrap(), &(BIG_ROW_NAME.to_string(), BIG_ROW_NOTE.to_string(), SetRowKind::Toggle(false)), "{look:?}");
-            assert_eq!((BIG_ROW_NAME, BIG_ROW_NOTE), ("Big-screen mode", "For controllers and handhelds. F10 leaves it"));
+            assert_eq!((BIG_ROW_NAME, BIG_ROW_NOTE), ("Big-screen mode", ""));
             let (_db, st) = page(false, look);
             assert!(!names(&st).iter().any(|n| n == BIG_ROW_NAME), "the phone has no such row");
             assert!(!(0..6).any(|i| st.appearance_row_words(i).0 == BIG_ROW_NAME));

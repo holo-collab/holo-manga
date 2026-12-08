@@ -639,3 +639,16 @@ fn a_failure_before_the_worker_began_is_written() {
     st.on_chapter_translated(ch.id, Some("no pack".into()), 0, &db);
     assert!(db.list_translate_runs(50).unwrap()[0].log.contains("Failed: no pack"));
 }
+
+#[test]
+fn the_ai_service_rows_have_labels_and_values_but_no_explaining_sentence() {
+    let (_db, mut st) = state();
+    for kind in ["anthropic", "openai"] {
+        st.settings.translate_kind = kind.into();
+        for (label, desc, _) in st.ai_service_rows() {
+            assert!(!desc.contains("Only for"), "{label}: {desc}");
+        }
+    }
+    st.settings.translate_kind = "anthropic".into();
+    assert_eq!(st.ai_service_rows()[1].1, "", "the address row of a service with its own address says nothing");
+}

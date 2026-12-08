@@ -835,7 +835,7 @@ fn no_kept_page_shows_tap_or_click_words_for_the_pad() {
     // What the pages build themselves (the ones a sample can reach without a network).
     for (w, h) in [(1280.0, 800.0), (3840.0, 2160.0)] {
         let (_db, mut st) = kept_sample(KeptPage::Section(SettingsSection::Translation), kept_setup(w, h));
-        for row_text in [st.paste_field_words(true), st.paste_field_words(false), st.reader_start_phrase()] {
+        for row_text in [st.paste_field_words(true), st.paste_field_words(false)] {
             let t = row_text.to_lowercase();
             assert!(!t.contains("tap ") && !t.contains("click here"), "{row_text}");
         }

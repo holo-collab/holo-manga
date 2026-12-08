@@ -239,12 +239,16 @@ fn a_row_puts_its_version_first_and_shows_both_when_an_update_waits() {
 }
 
 #[test]
-fn the_alert_before_a_removal_is_a_title_and_one_short_line() {
+fn the_alert_before_a_removal_is_a_title_and_the_two_buttons() {
     let mut st = page(true, &[5]);
     let e = st.repo_extensions[0].clone();
     st.ask_remove_extension(&e);
     let d = st.history_dialog.clone().unwrap();
-    assert_eq!((d.title.as_str(), d.text.as_str(), d.go.as_str()), ("Remove Site 0?", "Your library stays.", "Remove"));
+    assert_eq!((d.title.as_str(), d.text.as_str(), d.go.as_str()), ("Remove Site 0?", "", "Remove"));
+    // No room is kept for a sentence that is not there.
+    let (b, _) = st.history_dialog_rects().unwrap();
+    let with_a_line = super::glass_parts::dialog(st.width, st.height, 1, st.density).0;
+    assert!(b.h < with_a_line.h, "box {} px high, a box with a line is {}", b.h, with_a_line.h);
 }
 
 #[test]

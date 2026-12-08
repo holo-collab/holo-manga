@@ -8887,7 +8887,7 @@ impl AppState {
         self.history_dialog = Some(ui_history::HistoryDialog {
             count: 0,
             title: format!("Remove {}?", ext.name),
-            text: "Your library stays.".into(),
+            text: String::new(),
             go: "Remove".into(),
             ext_pkg: Some(ext.pkg.clone()),
             library_id: None,
@@ -9104,12 +9104,7 @@ impl AppState {
         let Some(r) = self.reader.as_ref().filter(|r| r.hint) else { return Vec::new() };
         let (w, h) = (self.width, self.height);
         if r.mode == ReaderMode::Webtoon {
-            let line = match (self.big_on(), self.big.last_input) {
-                (true, BigInput::Pad) => "Scroll to read. Press A for the menu".to_string(),
-                (true, BigInput::Key) => "Scroll to read. Press Enter for the menu".to_string(),
-                _ => format!("Scroll to read. {} for the menu", if self.desktop { "Click" } else { "Tap" }),
-            };
-            return vec![(Rect::new(0.0, 0.0, w, h), line)];
+            return vec![(Rect::new(0.0, 0.0, w, h), "Menu".to_string())];
         }
         let (fwd, back) = ("Next page".to_string(), "Previous page".to_string());
         let (left, right) = if r.mode.reads_rtl() { (fwd, back) } else { (back, fwd) };
@@ -9118,6 +9113,11 @@ impl AppState {
             (Rect::new(w * 0.28, 0.0, w * 0.44, h), "Menu".to_string()),
             (Rect::new(w * 0.72, 0.0, w * 0.28, h), right),
         ]
+    }
+
+    /// The guide's one state label: how this title reads ("Right to left", "Left to right"...).
+    pub fn reader_hint_state(&self) -> &'static str {
+        self.reader.as_ref().map_or("", |r| r.mode.label())
     }
 
     /// Puts the reader guide away for good. True when it was showing.

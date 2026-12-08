@@ -132,7 +132,7 @@ impl AppState {
             ("1. Service".into(), String::new(), RowEnd::Value(service_name(&s.translate_kind).into())),
             (
                 "2. Address".into(),
-                if openai { if s.translate_address.is_empty() { "Not set".into() } else { s.translate_address.clone() } } else { "Only for OpenAI-compatible services".into() },
+                if openai { if s.translate_address.is_empty() { "Not set".into() } else { s.translate_address.clone() } } else { String::new() },
                 RowEnd::Action(""),
             ),
             ("3. Key".into(), String::new(), RowEnd::Value(if self.translate_key_set { "Set" } else { "Not set" }.into())),

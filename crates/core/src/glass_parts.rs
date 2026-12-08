@@ -717,6 +717,10 @@ pub fn alert_lines_max(text: &str, room_dp: f32, max: usize) -> usize {
 /// The same with the width of a letter given: a long message needs the safer, wider 9.0, so a
 /// line that wraps one more time than the guess never runs into the buttons.
 pub fn alert_lines_at(text: &str, room_dp: f32, max: usize, letter_dp: f32) -> usize {
+    // An alert that is only a title keeps no room for a message.
+    if text.trim().is_empty() {
+        return 0;
+    }
     ((text.chars().count() as f32 * letter_dp / room_dp.max(60.0)).ceil() as usize).clamp(1, max)
 }
 

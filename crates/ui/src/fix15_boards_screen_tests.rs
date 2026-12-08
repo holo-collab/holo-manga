@@ -153,6 +153,16 @@ fn board_sentences() {
             st.top_ins = if desk { 0.0 } else { 24.0 * d };
             let _ = db;
             snap(&gl, &mut r, &mut pages, &format!("f6-guide2-{}-{v}", size.0), &mut st);
+            // The reader's first-time guide.
+            let mut st = crate::media_screen_tests::reader_state(look, !dark, true, &gl, &mut pages);
+            st.width = size.1 * 2.0 / size.3;
+            st.height = size.2 * 2.0 / size.3;
+            st.desktop = size.4;
+            st.fit_frame();
+            st.settings.reader_hint_seen = false;
+            st.reader.as_mut().unwrap().hint = true;
+            st.reader.as_mut().unwrap().hud_visible = false;
+            snap(&gl, &mut r, &mut pages, &format!("f6-reader-{}-{v}", size.0), &mut st);
         }
     }
 }

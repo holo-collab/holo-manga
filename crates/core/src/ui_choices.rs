@@ -135,7 +135,7 @@ pub const CATEGORIES_ADD_WORD: &str = "Add";
 
 /// The name and grey line of Appearance's last row on a computer: the switch for big-screen mode.
 pub const BIG_ROW_NAME: &str = "Big-screen mode";
-pub const BIG_ROW_NOTE: &str = "For controllers and handhelds. F10 leaves it";
+pub const BIG_ROW_NOTE: &str = "";
 
 /// The rows Appearance can have, whichever of them this device and mode shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

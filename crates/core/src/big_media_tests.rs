@@ -573,35 +573,24 @@ fn a_paused_players_bars_stay_up_and_a_playing_players_go() {
 }
 
 #[test]
-fn the_first_run_reader_hint_says_what_to_press_and_a_puts_it_away() {
+fn the_first_run_reader_hint_is_labels_only_and_a_puts_it_away() {
     let (db, mut st) = reader(1280.0, 800.0);
     st.reader.as_mut().unwrap().hint = true;
     st.settings.reader_hint_seen = false;
-    assert_eq!(st.reader_start_phrase(), "Click anywhere to start", "the pointer was the last input");
-    st.big.last_input = BigInput::Pad;
-    assert_eq!(st.reader_start_phrase(), "Press A to start");
-    st.big.last_input = BigInput::Key;
-    assert_eq!(st.reader_start_phrase(), "Press Enter to start");
+    // The zones and one state label; nothing names a button or says what to do.
+    for input in [BigInput::Pointer, BigInput::Pad, BigInput::Key] {
+        st.big.last_input = input;
+        let words: Vec<String> = st.reader_hint_zones().into_iter().map(|z| z.1).chain([st.reader_hint_state().to_string()]).collect();
+        assert!(words.iter().all(|w| !w.contains("anywhere") && !w.contains("Press") && !w.contains("start")), "{words:?}");
+        assert_eq!(words.len(), 4, "three zones and the state: {words:?}");
+    }
+    assert_eq!(st.reader_hint_state(), st.reader.as_ref().unwrap().mode.label());
     // A closes the hint and shows the bars.
     st.big.last_input = BigInput::Pad;
     assert!(press(&mut st, &db, PadButton::A));
     assert!(!st.reader.as_ref().unwrap().hint, "the hint is gone");
     assert!(st.settings.reader_hint_seen);
     assert!(st.reader.as_ref().unwrap().hud_visible, "and the bars are up");
-    // With the mode off the words are the normal ones.
-    st.big.on = false;
-    assert_eq!(st.reader_start_phrase(), "Click anywhere to start");
-}
-
-#[test]
-fn a_controller_button_redraws_the_reader_guide_that_names_the_key() {
-    let (db, mut st) = reader(1280.0, 800.0);
-    st.reader.as_mut().unwrap().hint = true;
-    st.big.last_input = BigInput::Key;
-    assert!(st.big_input(PadEvent::Down(PadButton::View), NOW, &db), "the words change, so the screen is drawn again");
-    assert_eq!(st.reader_start_phrase(), "Press A to start");
-    st.big_input(PadEvent::Up(PadButton::View), NOW, &db);
-    assert!(!st.big_input(PadEvent::Down(PadButton::View), NOW + 100, &db), "and not again for the next press");
 }
 
 /// The player's top-bar icons and transport buttons, as the controller sees them.

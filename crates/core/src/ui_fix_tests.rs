@@ -1289,7 +1289,7 @@ fn left_to_right_guide_points_forward_on_the_right() {
     st.reader.as_mut().unwrap().mode = ReaderMode::Webtoon;
     let zones = st.reader_hint_zones();
     let labels: Vec<&str> = zones.iter().map(|z| z.1.as_str()).collect();
-    assert_eq!(labels, ["Scroll to read. Tap for the menu"]);
+    assert_eq!(labels, ["Menu"]);
 }
 
 // --- The Start button stays off the chapter rows; messages sit above it ---

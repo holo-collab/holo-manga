@@ -26,16 +26,6 @@ pub struct MediaState {
 }
 
 impl AppState {
-    /// What the one-time reader guide asks for: a click or tap, or the button the person has
-    /// been using in big-screen mode.
-    pub fn reader_start_phrase(&self) -> String {
-        match (self.big_on(), self.big.last_input) {
-            (true, BigInput::Pad) => "Press A to start".to_string(),
-            (true, BigInput::Key) => "Press Enter to start".to_string(),
-            _ => format!("{} anywhere to start", if self.desktop { "Click" } else { "Tap" }),
-        }
-    }
-
     /// The bars are showing now.
     fn media_bars_shown(&self) -> bool {
         match self.big_page() {

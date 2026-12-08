@@ -6628,11 +6628,8 @@ fn draw_reader_screen(
                     r.text(gl, batch, line, z.x + (z.w - lw) * 0.5, y, em, max, hint_ink, hint_weight);
                 }
             }
-            let more = match (st.reader.as_ref().map(|r| r.mode), bar_rtl) {
-                (Some(ReaderMode::Webtoon), _) => format!("Scroll down to read. {}", st.reader_start_phrase()),
-                (_, true) => format!("This manga reads right to left. {}", st.reader_start_phrase()),
-                _ => format!("This manga reads left to right. {}", st.reader_start_phrase()),
-            };
+            // A state label only: how the title reads.
+            let more = st.reader_hint_state().to_string();
             // In a dark pill like the zone names, so it isn't missed.
             let mw = r.measure(&more, 13.0 * d, w - 32.0 * d, hint_weight);
             let pill = Rect::new((w - mw) * 0.5 - 14.0 * d, h - st.bot_ins - 62.0 * d, mw + 28.0 * d, 34.0 * d);
@@ -7541,8 +7538,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
             batch.rect(card2, Rgba::hex(pal.card), card_r);
             let on = st.settings.auto_backup_hours > 0;
             let r1 = up(l.row_auto);
-            setup_line(gl, r, batch, "Automatic backups", r1.x + 16.0 * d, r1.y + 14.0 * d, 18.0 * d, pal.px(Role::RowTitle, d), w - 100.0 * d, text_c, pal.weight(Role::RowTitle));
-            setup_line(gl, r, batch, "Runs even when the app is closed", r1.x + 16.0 * d, r1.y + 34.0 * d, 18.0 * d, pal.px(Role::RowDesc, d), w - 100.0 * d, sub_c, pal.weight(Role::RowDesc));
+            setup_line(gl, r, batch, "Automatic backups", r1.x + 16.0 * d, r1.y, r1.h, pal.px(Role::RowTitle, d), w - 100.0 * d, text_c, pal.weight(Role::RowTitle));
             let tg = up(l.toggle);
             draw_holo_switch(batch, pal, tg.x + if pal.round { d } else { 0.0 }, tg.y + 3.0 * d, d, on);
             let r2 = up(l.row_often);
@@ -7559,9 +7555,9 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
             }
             let r3 = up(l.row_keep);
             batch.rect(Rect::new(card2.x, r2.y + r2.h, card2.w, d), Rgba::hex(pal.div), 0.0);
-            setup_line(gl, r, batch, "Keep", r3.x + 16.0 * d, r3.y + 14.0 * d, 18.0 * d, pal.px(Role::RowTitle, d), w - 140.0 * d, text_c, pal.weight(Role::RowTitle));
+            // The label, and the number between the two steppers.
+            setup_line(gl, r, batch, "Keep", r3.x + 16.0 * d, r3.y, r3.h, pal.px(Role::RowTitle, d), w - 140.0 * d, text_c, pal.weight(Role::RowTitle));
             let keep = st.settings.auto_backup_keep;
-            setup_line(gl, r, batch, &format!("The newest {keep} backups"), r3.x + 16.0 * d, r3.y + 34.0 * d, 18.0 * d, pal.px(Role::RowDesc, d), w - 140.0 * d, sub_c, pal.weight(Role::RowDesc));
             for (b, plus) in [(l.keep_less, false), (l.keep_more, true)] {
                 let b = up(b);
                 batch.rect(b, Rgba::hex(pal.placeholder), pill(pal, b.h));
