@@ -224,6 +224,10 @@ pub fn kept_sample(p: KeptPage, s: SampleSetup) -> (MangaDb, AppState) {
             }
         }
         KeptPage::MigrateSource => st.migrate_source_id = 5,
+        // The sites the page lists are the ones this build can sign in to.
+        KeptPage::Section(SettingsSection::Tracking) | KeptPage::TrackingLog | KeptPage::TrackingLinkLibrary => {
+            st.tracking.usable = vec![holo_track::trackers::ANILIST, holo_track::trackers::MYANIMELIST, holo_track::trackers::KITSU];
+        }
         KeptPage::SourceFilters => {
             st.browse_filters = vec![
                 SourceFilter::Header { name: "Filters".into() },
