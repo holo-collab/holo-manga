@@ -381,3 +381,72 @@ fn a_move_to_another_source_keeps_a_self_hosted_link_only_where_told_and_rewrite
     // Nothing to do is nothing changed.
     assert_eq!(fix_self_hosted_links(&c, 1, &[(SUWAYOMI, "http://new.test/manga/12".to_string())]).unwrap(), 0);
 }
+
+// ---- two connections on one file ----
+
+/// Another thread, with its own connection to the file, holds the write lock for `hold_ms`.
+fn other_writes_for(path: &std::path::Path, hold_ms: u64) -> std::thread::JoinHandle<()> {
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let path = path.to_path_buf();
+    let h = std::thread::spawn(move || {
+        let other = open_connection(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        other.execute("UPDATE manga SET title = title WHERE id = -1", []).unwrap();
+        ready_tx.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(hold_ms));
+        other.execute_batch("COMMIT").unwrap();
+    });
+    ready_rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the other thread took the write lock");
+    h
+}
+
+/// Runs `op` while another connection holds the write lock; it must wait for it and succeed.
+fn must_wait_and_succeed(path: &std::path::Path, what: &str, op: impl FnOnce() -> R<()>) {
+    let holder = other_writes_for(path, 300);
+    let t = std::time::Instant::now();
+    let r = op();
+    let waited = t.elapsed();
+    holder.join().unwrap();
+    if let Err(e) = r {
+        panic!("{what}: failed after {waited:?} instead of waiting: {e}");
+    }
+    assert!(waited >= std::time::Duration::from_millis(150), "{what}: did not wait for the other write ({waited:?})");
+}
+
+fn file_db(name: &str) -> (std::path::PathBuf, std::path::PathBuf, Connection) {
+    let dir = std::env::temp_dir().join(format!("holo-track-lock-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("manga.db");
+    drop(test_support::open(Some(&path)));
+    let c = open_connection(&path).unwrap();
+    (dir, path, c)
+}
+
+#[test]
+fn the_workers_link_and_wish_saves_wait_for_another_connections_write() {
+    let (dir, path, c) = file_db("worker");
+    save_link(&c, 1, &link(ANILIST, 1, 0.0)).unwrap();
+    // A link already there is read first, then changed.
+    must_wait_and_succeed(&path, "save_link", || save_link(&c, 1, &link(ANILIST, 2, 3.0)));
+    assert_eq!(get_link(&c, 1, ANILIST).unwrap().unwrap().remote_id, 2);
+    must_wait_and_succeed(&path, "put_wish", || put_wish(&c, &wish(1, ANILIST, Field::Progress, 4.0), T0));
+    assert_eq!(queue_items(&c).unwrap().len(), 1);
+    // The same wish again: the old row is read, then replaced.
+    must_wait_and_succeed(&path, "put_wish again", || put_wish(&c, &wish(1, ANILIST, Field::Progress, 5.0), T0 + 1));
+    assert_eq!(queue_items(&c).unwrap()[0].wish.value, 5.0);
+    must_wait_and_succeed(&path, "log", || log(&c, &LogRow { at_ms: T0, tracker: ANILIST, title: "t".into(), what: "w".into(), result: LogResult::Sent, why: String::new() }));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_save_inside_an_open_transaction_joins_it() {
+    // The migration moves links inside its own transaction.
+    let (dir, _path, c) = file_db("nested");
+    save_link(&c, 1, &link(ANILIST, 1, 2.0)).unwrap();
+    c.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(copy_links(&c, 1, 2).unwrap(), 1);
+    c.execute_batch("ROLLBACK").unwrap();
+    assert!(get_link(&c, 2, ANILIST).unwrap().is_none(), "rolled back with the outer transaction");
+    let _ = std::fs::remove_dir_all(dir);
+}

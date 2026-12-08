@@ -668,6 +668,9 @@ impl AppState {
     pub fn stop_library_check(&mut self, db: &MangaDb) {
         let Some(done) = self.lib_sync.take() else { return };
         self.cmds.push(AppCmd::StopLibraryFetch);
+        if self.check_writes_elsewhere {
+            self.stopped_pending = done.pending.clone();
+        }
         let (n, total) = (done.done, done.total);
         self.finish_library_sync(done, db);
         if self.auto_update.take().is_some() {

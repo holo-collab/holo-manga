@@ -227,15 +227,16 @@ fn insert_link(conn: &Connection, manga_id: i64, l: &TrackLink) -> R<()> {
 /// Saves a link, keeping one row per title per tracker (an older row for the same tracker is
 /// updated in place and any extra ones are removed).
 pub fn save_link(conn: &Connection, manga_id: i64, l: &TrackLink) -> R<()> {
-    let tx = conn.unchecked_transaction()?;
-    let first: Option<i64> = tx
+    // Joins the caller's transaction when there is one (a migration moves links inside its own).
+    let tx = if conn.is_autocommit() { Some(conn.unchecked_transaction()?) } else { None };
+    let first: Option<i64> = conn
         .query_row("SELECT id FROM manga_tracks WHERE manga_id = ?1 AND tracker_id = ?2 ORDER BY id LIMIT 1", params![manga_id, l.tracker_id], |r| r.get(0))
         .optional()?;
     match first {
-        None => insert_link(&tx, manga_id, l)?,
+        None => insert_link(conn, manga_id, l)?,
         Some(id) => {
-            tx.execute("DELETE FROM manga_tracks WHERE manga_id = ?1 AND tracker_id = ?2 AND id <> ?3", params![manga_id, l.tracker_id, id])?;
-            tx.execute(
+            conn.execute("DELETE FROM manga_tracks WHERE manga_id = ?1 AND tracker_id = ?2 AND id <> ?3", params![manga_id, l.tracker_id, id])?;
+            conn.execute(
                 "UPDATE manga_tracks SET remote_id=?2, library_id=?3, title=?4, last_chapter_read=?5, total_chapters=?6, score=?7, status=?8, start_date=?9, finish_date=?10, tracking_url=?11, private=?12, episode_offset=?13, synced_at=?14 WHERE id=?1",
                 params![
                     id,
@@ -256,7 +257,10 @@ pub fn save_link(conn: &Connection, manga_id: i64, l: &TrackLink) -> R<()> {
             )?;
         }
     }
-    tx.commit()
+    match tx {
+        Some(tx) => tx.commit(),
+        None => Ok(()),
+    }
 }
 
 /// Replaces all of a title's links with these (a restore from a backup the person chose to replace with).
@@ -537,6 +541,28 @@ pub fn log_rows(conn: &Connection, limit: usize) -> R<Vec<LogRow>> {
     rows.collect()
 }
 
+fn wait_for_the_write_lock(tries: i32) -> bool {
+    if tries >= 5000 {
+        return false;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    true
+}
+
+/// The tracker worker's own connection to the app's database file.
+pub fn open_connection(path: &std::path::Path) -> R<Connection> {
+    let mut c = Connection::open(path)?;
+    // A save that reads first and writes after must take the write lock when it starts: a
+    // deferred one fails at once, whatever the busy timeout, when the app's other connection
+    // is writing (the busy wait only applies to a lock asked for at the start).
+    c.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
+    // Tries again every millisecond (up to 5 s) rather than backing off to 100 ms between
+    // tries, so it gets in at the first gap between the library check's saves.
+    let _ = c.busy_handler(Some(wait_for_the_write_lock));
+    let _ = c.execute_batch("PRAGMA foreign_keys = ON;");
+    Ok(c)
+}
+
 /// A small database the way the app makes it, for tests here and in the worker.
 #[cfg(any(test, feature = "fakes"))]
 pub mod test_support {
@@ -548,10 +574,12 @@ pub mod test_support {
             Some(p) => Connection::open(p).expect("open test database"),
             None => Connection::open_in_memory().expect("open test database"),
         };
+        let mut c = c;
         if path.is_some() {
             let _ = c.pragma_update(None, "journal_mode", "WAL");
         }
         let _ = c.busy_timeout(std::time::Duration::from_secs(5));
+        c.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         c.execute_batch(
             "PRAGMA foreign_keys = ON;
             CREATE TABLE IF NOT EXISTS manga (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL DEFAULT '', source_id INTEGER NOT NULL DEFAULT 0, url TEXT NOT NULL DEFAULT '');

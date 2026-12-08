@@ -403,10 +403,19 @@ impl AppState {
     }
 
     /// Puts a wish on the waiting list and wakes the worker.
-    pub(crate) fn tracking_wish(&mut self, w: Wish, db: &MangaDb) {
+    /// False when it could not be saved: the change is then not sent, and the caller decides
+    /// whether the person is told.
+    pub(crate) fn tracking_wish(&mut self, w: Wish, db: &MangaDb) -> bool {
         let now = self.tracking_now();
-        if store::put_wish(db.conn(), &w, now).is_ok() {
-            self.cmds.push(AppCmd::Tracking(Job::Poke));
+        match store::put_wish(db.conn(), &w, now) {
+            Ok(()) => {
+                self.cmds.push(AppCmd::Tracking(Job::Poke));
+                true
+            }
+            Err(e) => {
+                log::warn!("a tracker change could not be saved: {e}");
+                false
+            }
         }
     }
 

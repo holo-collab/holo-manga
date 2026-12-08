@@ -172,8 +172,8 @@ impl AppState {
                 title: format!("Sign out of {}?", name_of(*tracker)),
                 text: match *dropped {
                     0 => String::new(),
-                    1 => "1 waiting update will be dropped.".into(),
-                    n => format!("{n} waiting updates will be dropped."),
+                    1 => "1 waiting update dropped".into(),
+                    n => format!("{n} waiting updates dropped"),
                 },
                 go: "Sign out",
             },
@@ -181,8 +181,8 @@ impl AppState {
                 title: format!("Turn off {}?", name_of(*tracker)),
                 text: match *dropped {
                     0 => String::new(),
-                    1 => "1 waiting update will be dropped.".into(),
-                    n => format!("{n} waiting updates will be dropped."),
+                    1 => "1 waiting update dropped".into(),
+                    n => format!("{n} waiting updates dropped"),
                 },
                 go: "Turn off",
             },
