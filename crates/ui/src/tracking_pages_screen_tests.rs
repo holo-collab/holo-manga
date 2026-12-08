@@ -57,8 +57,11 @@ pub(crate) fn state(look: Look, dark: bool, size: (&str, f32, f32, f32, bool), s
             st.back_stack.clear();
             st.screen = Screen::Main(MainTab::More);
             st.tracking.accounts.clear();
+            st.tracking.usable = vec![2, 1, 3, 7, 4, 5];
             if scene == Scene::TrackingIn {
                 st.tracking.accounts.push(TrackerAccount { tracker: 2, name: "Holo Tester".into(), expired: false });
+                st.tracking.accounts.push(TrackerAccount { tracker: 3, name: "Holo Tester".into(), expired: false });
+                st.tracking.accounts.push(TrackerAccount { tracker: 4, name: "Holo Tester".into(), expired: true });
                 st.tracking.waiting = 3;
             }
             st.push_screen(Screen::SettingsSub(SettingsSection::Tracking));

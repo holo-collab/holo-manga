@@ -51,6 +51,8 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="holomanga" android:host="anilist-auth" />
                 <data android:scheme="holomanga" android:host="myanimelist-auth" />
+                <data android:scheme="holomanga" android:host="shikimori-auth" />
+                <data android:scheme="holomanga" android:host="bangumi-auth" />
             </intent-filter>
         </activity>
         <service

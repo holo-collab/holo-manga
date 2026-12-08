@@ -544,9 +544,13 @@ impl AppState {
             Edit::Score(t) => {
                 let f = self.tracking_score_format(db, t);
                 match f {
-                    ScoreFormat::Point100 | ScoreFormat::Point10Decimal => {
+                    ScoreFormat::Point100 | ScoreFormat::Point10Decimal | ScoreFormat::Decimal10 => {
                         self.tracking.editing = Some(e);
-                        let (title, hint) = if f == ScoreFormat::Point100 { ("Score from 0 to 100", "0") } else { ("Score from 0.0 to 10.0", "0.0") };
+                        let (title, hint) = match f {
+                            ScoreFormat::Point100 => ("Score from 0 to 100", "0"),
+                            ScoreFormat::Decimal10 => ("Score from 1.0 to 10.0", "0.0"),
+                            _ => ("Score from 0.0 to 10.0", "0.0"),
+                        };
                         self.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_TRACK_SCORE, title: title.into(), hint: hint.into(), initial: String::new() });
                     }
                     _ => self.choice_menu = Some((Choice::TrackingScore(t), anchor)),
@@ -690,12 +694,19 @@ impl AppState {
                 let f = self.tracking_score_format(db, tr);
                 let parsed = if f == ScoreFormat::Point100 {
                     t.parse::<i32>().ok().filter(|n| (0..=100).contains(n)).map(f64::from)
+                } else if f == ScoreFormat::Decimal10 {
+                    // MangaUpdates keeps the decimal itself; 0 clears the score.
+                    t.replace(',', ".").parse::<f64>().ok().filter(|x| *x == 0.0 || (1.0..=10.0).contains(x)).map(|x| (x * 10.0).round() / 10.0)
                 } else {
                     t.replace(',', ".").parse::<f64>().ok().filter(|x| (0.0..=10.0).contains(x)).map(|x| (x * 10.0).round())
                 };
                 let Some(v) = parsed else {
                     self.tracking.editing = Some(e);
-                    self.toast(if f == ScoreFormat::Point100 { "Type a score from 0 to 100" } else { "Type a score from 0.0 to 10.0" });
+                    self.toast(match f {
+                        ScoreFormat::Point100 => "Type a score from 0 to 100",
+                        ScoreFormat::Decimal10 => "Type a score from 1.0 to 10.0",
+                        _ => "Type a score from 0.0 to 10.0",
+                    });
                     return;
                 };
                 if let Some((m, l)) = self.tracking_link_of(tr, db) {

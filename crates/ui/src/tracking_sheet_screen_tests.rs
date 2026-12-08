@@ -31,9 +31,14 @@ pub(crate) enum Scene {
     SearchResults,
     SearchNone,
     SearchFailed,
+    FourSites,
+    AnimeAllSites,
+    KitsuSimpleList,
+    KitsuRegularList,
+    MangaUpdatesScoreBox,
 }
 
-pub(crate) const SCENES: [(Scene, &str); 15] = [
+pub(crate) const SCENES: [(Scene, &str); 20] = [
     (Scene::TitleOut, "title-signed-out"),
     (Scene::TitleIn, "title-signed-in"),
     (Scene::SheetManga, "sheet-manga"),
@@ -49,6 +54,11 @@ pub(crate) const SCENES: [(Scene, &str); 15] = [
     (Scene::SearchResults, "search-results"),
     (Scene::SearchNone, "search-none"),
     (Scene::SearchFailed, "search-failed"),
+    (Scene::FourSites, "sheet-four-sites"),
+    (Scene::AnimeAllSites, "sheet-anime-all-sites"),
+    (Scene::KitsuSimpleList, "score-list-kitsu-simple"),
+    (Scene::KitsuRegularList, "score-list-kitsu-regular"),
+    (Scene::MangaUpdatesScoreBox, "score-entry-mangaupdates"),
 ];
 
 /// (name, width px, height px, density, computer)
@@ -146,7 +156,48 @@ pub(crate) fn tap_line(st: &mut AppState, db: &MangaDb, word: &str) {
     tap(st, db, r);
 }
 
+/// The four Stage 3 sites signed in with links (only `only`'s when given), on a title page.
+fn stage_three_state(look: Look, dark: bool, size: (&str, f32, f32, f32, bool), anime: bool, only: Option<i32>) -> (MangaDb, AppState) {
+    let (db, mut st) = title_state(look, dark, size, anime, false);
+    st.tracking.usable = vec![2, 1, 3, 7, 4, 5];
+    for t in [2, 1, 3, 7, 4, 5] {
+        st.tracking.accounts.push(TrackerAccount { tracker: t, name: "Holo Tester".into(), expired: false });
+    }
+    let name = if anime { "Sousou no Frieren: Beyond Journey's End (Season 2)" } else { "Sousou no Frieren: Beyond Journey's End" };
+    let mut links = Vec::new();
+    for (t, status, score) in [(2, 1, 80.0), (3, 1, 14.0), (7, 0, 7.5), (4, 1, 8.0), (5, 3, 8.0)] {
+        if only.is_none_or(|o| o == t) {
+            links.push(manga_core::model::TrackLink { status, score, ..link(t, name) });
+        }
+    }
+    let m = st.detail_manga.clone().unwrap();
+    let _ = db.set_tracks(m.id, &links);
+    st.cmds.clear();
+    (db, st)
+}
+
 fn state(look: Look, dark: bool, size: (&str, f32, f32, f32, bool), scene: Scene) -> (MangaDb, AppState) {
+    if matches!(scene, Scene::FourSites | Scene::AnimeAllSites | Scene::KitsuSimpleList | Scene::KitsuRegularList | Scene::MangaUpdatesScoreBox) {
+        let only = match scene {
+            Scene::KitsuSimpleList | Scene::KitsuRegularList => Some(3),
+            Scene::MangaUpdatesScoreBox => Some(7),
+            _ => None,
+        };
+        let (db, mut st) = stage_three_state(look, dark, size, scene == Scene::AnimeAllSites, only);
+        if scene == Scene::KitsuSimpleList {
+            let _ = db.set_setting("tracking_score_3", "KitsuSimple");
+        }
+        if scene == Scene::KitsuRegularList {
+            let _ = db.set_setting("tracking_score_3", "KitsuRegular");
+        }
+        open_sheet(&mut st, &db);
+        if !matches!(scene, Scene::FourSites | Scene::AnimeAllSites) {
+            tap_named(&mut st, &db, "Score");
+            st.sync_prompt();
+        }
+        st.cmds.clear();
+        return (db, st);
+    }
     let (db, mut st) = title_state(look, dark, size, matches!(scene, Scene::SheetAnime | Scene::DateChoicesAnime), scene != Scene::TitleOut);
     if matches!(scene, Scene::DateChoices | Scene::DateChoicesAnime) {
         let m = st.detail_manga.clone().unwrap();
@@ -157,6 +208,7 @@ fn state(look: Look, dark: bool, size: (&str, f32, f32, f32, bool), scene: Scene
         let _ = db.set_setting("tracking_score_2", "Point100");
     }
     match scene {
+        Scene::FourSites | Scene::AnimeAllSites | Scene::KitsuSimpleList | Scene::KitsuRegularList | Scene::MangaUpdatesScoreBox => {}
         Scene::TitleOut => {}
         Scene::TitleIn => open_more(&mut st, &db),
         Scene::SheetManga | Scene::SheetAnime => open_sheet(&mut st, &db),
@@ -243,7 +295,7 @@ fn the_title_page_and_the_sheet_draw_in_both_looks_themes_and_sizes() {
                 }
                 for (scene, name) in SCENES {
                     // A computer asks its typed questions in its own dialog, not drawn here.
-                    if size.4 && matches!(scene, Scene::ProgressPrompt | Scene::ScorePrompt) {
+                    if size.4 && matches!(scene, Scene::ProgressPrompt | Scene::ScorePrompt | Scene::MangaUpdatesScoreBox) {
                         continue;
                     }
                     let tag = format!("{name}-{}-{l}-{}", size.0, if dark { "dark" } else { "light" });
@@ -333,7 +385,7 @@ fn lists_from_the_sheet_stay_under_its_title_bar_and_cut_no_number_or_date() {
     let sizes = [SIZES[0], SIZES[1], SIZES[2], ("short", 720.0, 1280.0, 2.0, false)];
     for size in sizes {
         for look in [Look::Modern, Look::Classic] {
-            for scene in [Scene::StatusList, Scene::ScoreList, Scene::DateChoices, Scene::DateChoicesAnime] {
+            for scene in [Scene::StatusList, Scene::ScoreList, Scene::DateChoices, Scene::DateChoicesAnime, Scene::KitsuSimpleList, Scene::KitsuRegularList] {
                 let tag = format!("{scene:?} {} {look:?}", size.0);
                 let (_db, mut st) = state(look, true, size, scene);
                 let (px, sz, _) = shot(&gl, &mut r, &mut pages, &mut st);
@@ -350,7 +402,7 @@ fn lists_from_the_sheet_stay_under_its_title_bar_and_cut_no_number_or_date() {
                     let w = r.measure(label, pal.px(Role::RowTitle, d), 4000.0 * d, pal.weight(Role::RowTitle));
                     assert!(w <= room, "{tag}: \"{label}\" is cut ({w} wide in {room})");
                 }
-                if scene == Scene::ScoreList {
+                if matches!(scene, Scene::ScoreList | Scene::KitsuSimpleList | Scene::KitsuRegularList) {
                     assert!(st.choice_rect().unwrap().h <= l.panel.h, "{tag}: not taller than the sheet");
                 }
             }
@@ -369,19 +421,32 @@ fn no_row_of_the_sheet_is_partly_under_its_title_bar_at_the_start_or_the_end() {
     let sizes = [SIZES[0], SIZES[1], SIZES[2], ("tall", 720.0, 1800.0, 2.0, false), ("short", 720.0, 1280.0, 2.0, false)];
     for size in sizes {
         for look in [Look::Modern, Look::Classic] {
-            for anime in [false, true] {
-                let (db, mut st) = title_state(look, true, size, anime, true);
-                let m = st.detail_manga.clone().unwrap();
-                let _ = db.set_tracks(m.id, &[link(2, "Sousou no Frieren"), link(1, "Sousou no Frieren")]);
+            for (anime, four) in [(false, false), (true, false), (false, true), (true, true)] {
+                let (db, mut st) = if four {
+                    stage_three_state(look, true, size, anime, None)
+                } else {
+                    let (db, st) = title_state(look, true, size, anime, true);
+                    let m = st.detail_manga.clone().unwrap();
+                    let _ = db.set_tracks(m.id, &[link(2, "Sousou no Frieren"), link(1, "Sousou no Frieren")]);
+                    (db, st)
+                };
                 open_sheet(&mut st, &db);
                 let n = st.tracking_panel().unwrap().rows.len();
-                for end in [false, true] {
-                    let tag = format!("{} {look:?} anime={anime} end={end}", size.0);
+                for (pos, end) in [("start", false), ("mid", false), ("end", true)] {
+                    if pos == "mid" && !four {
+                        continue;
+                    }
+                    let tag = format!("{} {look:?} anime={anime} four={four} {pos}", size.0);
                     let l = st.tracking_sheet_layout().unwrap().1;
-                    let by = if end { st.tracking_max_scroll() - st.tracking_scroll() } else { -st.tracking_scroll() };
+                    let to = match pos {
+                        "end" => st.tracking_max_scroll(),
+                        "mid" => ((st.tracking_max_scroll() * 0.5) / l.row_h).round() * l.row_h,
+                        _ => 0.0,
+                    };
+                    let by = to - st.tracking_scroll();
                     st.tracking_scroll_by(by);
                     let (px, sz, _) = shot(&gl, &mut r, &mut pages, &mut st);
-                    save(&format!("sheet2-{}-{look:?}-{}-{}", size.0, if anime { "anime" } else { "manga" }, if end { "end" } else { "start" }), &px, sz);
+                    save(&format!("sheet2-{}-{look:?}-{}{}-{}", size.0, if anime { "anime" } else { "manga" }, if four { "-four" } else { "" }, pos), &px, sz);
                     for i in 0..n {
                         let rr = st.tracking_row_rect(i).unwrap();
                         let (top, bottom) = (rr.y, rr.y + rr.h);
@@ -392,7 +457,7 @@ fn no_row_of_the_sheet_is_partly_under_its_title_bar_at_the_start_or_the_end() {
                             assert!(!shows || bottom <= l.list.y + l.list.h + 0.5, "{tag}: row {i} runs past the end of the list at the end of the scroll");
                         }
                     }
-                    if !end {
+                    if pos == "start" {
                         assert!(st.tracking_row_rect(0).unwrap().y >= l.list.y - 0.5, "{tag}: the first row starts under the bar");
                     }
                 }

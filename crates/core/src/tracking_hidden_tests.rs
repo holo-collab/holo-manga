@@ -9,7 +9,7 @@ use super::modal_samples::{modal_sample, SampleSetup};
 use super::tracking_tests::{finish_chapter, link, reading, tracking_cmds};
 use super::*;
 use holo_track::store;
-use holo_track::trackers::{ANILIST, MYANIMELIST};
+use holo_track::trackers::{ANILIST, BANGUMI, KITSU, MANGAUPDATES, MYANIMELIST, SHIKIMORI};
 
 #[derive(Clone, Copy, Debug)]
 struct Dev {
@@ -30,7 +30,7 @@ fn devices() -> Vec<Dev> {
 /// The words a person could meet that name tracking in any way.
 fn has_tracking_word(s: &str) -> bool {
     let l = s.to_lowercase();
-    ["track", "anilist", "myanimelist", "sync", "list site", "sign in to"].iter().any(|w| l.contains(w))
+    ["track", "anilist", "myanimelist", "kitsu", "mangaupdates", "shikimori", "bangumi", "sync", "list site", "sign in to"].iter().any(|w| l.contains(w))
 }
 
 /// A library with one manga and one anime, with the links of a restored backup when asked.
@@ -151,6 +151,35 @@ fn signed_out_no_tracking_word_shows_outside_its_settings_page() {
             assert!(words.iter().any(|w| w == "Frieren" || w.contains("Library")), "the words were really collected");
             let bad: Vec<&String> = words.iter().filter(|w| has_tracking_word(w) && !ok.contains(w)).collect();
             assert!(bad.is_empty(), "{dev:?} links={links}: {bad:?}");
+        }
+    }
+}
+
+#[test]
+fn stage_three_sites_leave_no_trace_while_signed_out() {
+    for dev in devices() {
+        for links in [false, true] {
+            let (db, mut st, titles) = world(dev, links);
+            st.tracking.usable = vec![ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI];
+            assert!(!st.tracking_on());
+            let ok = allowed(&st, dev.look);
+            assert!(ok.iter().any(|w| w == "MangaUpdates"), "the Tracking page lists it: {ok:?}");
+            let words = page_words(&mut st, &db, &titles, dev.look);
+            let bad: Vec<&String> = words.iter().filter(|w| has_tracking_word(w) && !ok.contains(w)).collect();
+            assert!(bad.is_empty(), "{dev:?} links={links}: {bad:?}");
+            // Only the Settings row and the Tracking page name a site.
+            for sec in SettingsSection::HUB.into_iter().filter(|s| *s != SettingsSection::Tracking) {
+                for (t, d, _) in st.settings_rows(sec) {
+                    assert!(!has_tracking_word(&t) && !has_tracking_word(&d), "{sec:?}: {t} {d}");
+                }
+            }
+            for m in &titles {
+                st.open_manga_detail(m.clone(), &db);
+                st.detail_loading = false;
+                assert!(!st.tracking_button_shown() && st.title_tracking_button().is_none());
+                st.open_tracking_sheet(&db);
+                assert!(st.modal_shape().is_none());
+            }
         }
     }
 }

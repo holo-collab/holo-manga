@@ -6,8 +6,8 @@ package dev.mangareader.app
  * start, before the engine runs: the newest one waits here and is handed over once.
  */
 object TrackerReturn {
-    /** The two hosts of the fixed return addresses, `holomanga://anilist-auth` and `holomanga://myanimelist-auth`. */
-    private val HOSTS = setOf("anilist-auth", "myanimelist-auth")
+    /** The hosts of the fixed return addresses, such as `holomanga://anilist-auth`. */
+    private val HOSTS = setOf("anilist-auth", "myanimelist-auth", "shikimori-auth", "bangumi-auth")
     private const val SCHEME = "holomanga://"
 
     private val lock = Any()

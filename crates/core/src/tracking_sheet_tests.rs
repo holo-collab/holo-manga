@@ -461,6 +461,7 @@ mod edit {
     use crate::model::TrackLink;
     use holo_track::date::from_ymd;
     use holo_track::store::{self, Field, Wish};
+    use holo_track::trackers::{BANGUMI, KITSU, MANGAUPDATES, MYANIMELIST, SHIKIMORI};
 
     fn tap_text(st: &mut AppState, db: &MangaDb, name: &str) {
         let i = st.tracking_panel().unwrap().rows.iter().position(|r| r.name == name).unwrap_or_else(|| panic!("row {name}"));
@@ -869,5 +870,110 @@ mod edit {
                 }
             }
         }
+    }
+
+    // Stage three: the four sites in the sheet.
+
+    fn linked_to(kind: i32, tracker: i32, l: TrackLink) -> (MangaDb, AppState, MangaItem) {
+        let (db, mut st, m) = page(kind, false, true);
+        st.tracking.usable = vec![tracker];
+        sign_in(&mut st, tracker);
+        store::save_link(db.conn(), m.id, &TrackLink { tracker_id: tracker, ..l }).unwrap();
+        open(&mut st, &db);
+        (db, st, m)
+    }
+
+    fn row_names(st: &AppState) -> Vec<String> {
+        rows(st).into_iter().map(|r| r.0).collect()
+    }
+
+    #[test]
+    fn a_mangaupdates_link_with_status_zero_shows_its_reading_list() {
+        let (db, mut st, m) = linked_to(0, MANGAUPDATES, TrackLink { status: 0, ..link(MANGAUPDATES) });
+        assert_eq!(value(&st, "Status"), "Reading");
+        store::save_link(db.conn(), m.id, &TrackLink { status: 1, ..link(MANGAUPDATES) }).unwrap();
+        st.rebuild_tracking_sheet(&db);
+        assert_eq!(value(&st, "Status"), "Wish list");
+        store::save_link(db.conn(), m.id, &TrackLink { status: 3, ..link(MANGAUPDATES) }).unwrap();
+        st.rebuild_tracking_sheet(&db);
+        assert_eq!(value(&st, "Status"), "Unfinished");
+        let n = row_names(&st);
+        assert!(!n.iter().any(|n| n == "Started" || n == "Finished" || n == "Private"), "{n:?}");
+    }
+
+    #[test]
+    fn shikimori_blocks_have_no_dates_or_private() {
+        let (_db, st, _) = linked_to(0, SHIKIMORI, link(SHIKIMORI));
+        let n = row_names(&st);
+        for want in ["Status", "Chapters", "Score"] {
+            assert!(n.contains(&want.to_string()), "{want} in {n:?}");
+        }
+        assert!(!n.iter().any(|n| n == "Started" || n == "Finished" || n == "Private"), "{n:?}");
+    }
+
+    #[test]
+    fn bangumi_blocks_have_private_but_no_dates() {
+        let (_db, st, _) = linked_to(0, BANGUMI, link(BANGUMI));
+        let n = row_names(&st);
+        assert!(n.contains(&"Private".to_string()), "{n:?}");
+        assert!(!n.iter().any(|n| n == "Started" || n == "Finished"), "{n:?}");
+    }
+
+    #[test]
+    fn kitsu_blocks_keep_every_field() {
+        let (_db, st, _) = linked_to(0, KITSU, link(KITSU));
+        let n = row_names(&st);
+        for want in ["Status", "Chapters", "Score", "Started", "Finished", "Private"] {
+            assert!(n.contains(&want.to_string()), "{want} in {n:?}");
+        }
+    }
+
+    #[test]
+    fn the_mangaupdates_score_is_typed() {
+        let (db, mut st, _) = linked_to(0, MANGAUPDATES, TrackLink { score: 0.0, ..link(MANGAUPDATES) });
+        tap_text(&mut st, &db, "Score");
+        let c = st.take_cmds();
+        assert!(c.iter().any(|c| matches!(c, AppCmd::ShowTextPrompt { kind: PROMPT_TRACK_SCORE, title, .. } if title == "Score from 1.0 to 10.0")), "{c:?}");
+        st.on_prompt_result(PROMPT_TRACK_SCORE, "7.5".into(), &db);
+        assert_eq!((wishes(&db)[0].field, wishes(&db)[0].value), (Field::Score, 7.5));
+        assert_eq!(value(&st, "Score"), "7.5");
+        tap_text(&mut st, &db, "Score");
+        st.on_prompt_result(PROMPT_TRACK_SCORE, "0".into(), &db);
+        assert_eq!(wishes(&db).last().unwrap().value, 0.0, "0 clears the score");
+        let before = wishes(&db).len();
+        tap_text(&mut st, &db, "Score");
+        st.on_prompt_result(PROMPT_TRACK_SCORE, "0.5".into(), &db);
+        assert_eq!(st.active_toast().as_deref(), Some("Type a score from 1.0 to 10.0"));
+        assert_eq!(wishes(&db).len(), before);
+        st.on_prompt_result(PROMPT_TRACK_SCORE, "10.5".into(), &db);
+        assert_eq!(wishes(&db).len(), before);
+        st.on_prompt_result(PROMPT_TRACK_SCORE, "10".into(), &db);
+        assert_eq!(wishes(&db).last().unwrap().value, 10.0);
+    }
+
+    #[test]
+    fn kitsu_scores_are_picked_in_the_accounts_system() {
+        let (db, mut st, _) = linked_to(0, KITSU, link(KITSU));
+        db.set_setting("tracking_score_3", "KitsuSimple").unwrap();
+        tap_text(&mut st, &db, "Score");
+        let (labels, _) = st.choice_options(st.choice_menu.unwrap().0);
+        assert_eq!(labels, vec!["No score", "Awful", "Meh", "Good", "Great"]);
+        pick(&mut st, &db, "Good");
+        assert_eq!(wishes(&db)[0].value, 14.0, "Kitsu keeps its own 2 to 20 steps");
+        db.set_setting("tracking_score_3", "KitsuRegular").unwrap();
+        st.choice_menu = None;
+        tap_text(&mut st, &db, "Score");
+        assert_eq!(st.choice_options(st.choice_menu.unwrap().0).0.len(), 11);
+    }
+
+    #[test]
+    fn kitsu_and_shikimori_list_anime_but_mangaupdates_does_not() {
+        let (db, mut st, _) = page(1, false, true);
+        for t in [ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI] {
+            sign_in(&mut st, t);
+        }
+        open(&mut st, &db);
+        let heads: Vec<String> = st.tracking_panel().unwrap().rows.iter().filter(|r| r.heading).map(|r| r.name.clone()).collect();
+        assert_eq!(heads, vec!["AniList", "MyAnimeList", "Kitsu", "Shikimori", "Bangumi"]);
     }
 }

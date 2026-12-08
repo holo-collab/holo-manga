@@ -87,17 +87,33 @@ pub struct Client {
     pub redirect: &'static str,
 }
 
-fn pick(tracker: i32, on: Platform) -> Option<Client> {
+/// The ids and secrets this build was given (index 0 = phone, 1 = desktop). Tests build their own.
+struct Table {
+    kitsu_secret: Scrambled,
+    shikimori: [(&'static str, Scrambled); 2],
+    bangumi: [(&'static str, Scrambled); 2],
+}
+
+fn built() -> Table {
+    Table {
+        kitsu_secret: KITSU_SECRET,
+        shikimori: [(SHIKIMORI_PHONE_ID, SHIKIMORI_PHONE_SECRET), (SHIKIMORI_DESKTOP_ID, SHIKIMORI_DESKTOP_SECRET)],
+        bangumi: [(BANGUMI_PHONE_ID, BANGUMI_PHONE_SECRET), (BANGUMI_DESKTOP_ID, BANGUMI_DESKTOP_SECRET)],
+    }
+}
+
+fn pick(t: &Table, tracker: i32, on: Platform) -> Option<Client> {
+    let at = if on == Platform::Phone { 0 } else { 1 };
     let (id, secret, redirect) = match (tracker, on) {
         (ANILIST, Platform::Phone) => (ANILIST_PHONE_ID, Scrambled::NONE, ANILIST_PHONE_REDIRECT),
         (ANILIST, Platform::Desktop) => (ANILIST_DESKTOP_ID, Scrambled::NONE, ANILIST_DESKTOP_REDIRECT),
         (MYANIMELIST, Platform::Phone) => (MYANIMELIST_PHONE_ID, Scrambled::NONE, MYANIMELIST_PHONE_REDIRECT),
         (MYANIMELIST, Platform::Desktop) => (MYANIMELIST_DESKTOP_ID, Scrambled::NONE, MYANIMELIST_DESKTOP_REDIRECT),
-        (KITSU, _) => (KITSU_ID, KITSU_SECRET, ""),
-        (SHIKIMORI, Platform::Phone) => (SHIKIMORI_PHONE_ID, SHIKIMORI_PHONE_SECRET, SHIKIMORI_PHONE_REDIRECT),
-        (SHIKIMORI, Platform::Desktop) => (SHIKIMORI_DESKTOP_ID, SHIKIMORI_DESKTOP_SECRET, SHIKIMORI_DESKTOP_REDIRECT),
-        (BANGUMI, Platform::Phone) => (BANGUMI_PHONE_ID, BANGUMI_PHONE_SECRET, BANGUMI_PHONE_REDIRECT),
-        (BANGUMI, Platform::Desktop) => (BANGUMI_DESKTOP_ID, BANGUMI_DESKTOP_SECRET, BANGUMI_DESKTOP_REDIRECT),
+        (KITSU, _) => (KITSU_ID, t.kitsu_secret, ""),
+        (SHIKIMORI, Platform::Phone) => (t.shikimori[at].0, t.shikimori[at].1, SHIKIMORI_PHONE_REDIRECT),
+        (SHIKIMORI, Platform::Desktop) => (t.shikimori[at].0, t.shikimori[at].1, SHIKIMORI_DESKTOP_REDIRECT),
+        (BANGUMI, Platform::Phone) => (t.bangumi[at].0, t.bangumi[at].1, BANGUMI_PHONE_REDIRECT),
+        (BANGUMI, Platform::Desktop) => (t.bangumi[at].0, t.bangumi[at].1, BANGUMI_DESKTOP_REDIRECT),
         _ => return None,
     };
     Some(Client { id, secret, redirect })
@@ -106,10 +122,11 @@ fn pick(tracker: i32, on: Platform) -> Option<Client> {
 /// Every return address of every browser sign-in, phone and desktop, with its tracker. This is
 /// the only list of them: the sign-in code and the desktop listener read it.
 pub fn redirects() -> Vec<(i32, &'static str)> {
+    let table = built();
     let mut out: Vec<(i32, &'static str)> = Vec::new();
     for t in [ANILIST, MYANIMELIST, SHIKIMORI, BANGUMI] {
         for on in [Platform::Phone, Platform::Desktop] {
-            if let Some(c) = pick(t, on).filter(|c| !c.redirect.is_empty()) {
+            if let Some(c) = pick(&table, t, on).filter(|c| !c.redirect.is_empty()) {
                 if !out.contains(&(t, c.redirect)) {
                     out.push((t, c.redirect));
                 }
@@ -121,8 +138,12 @@ pub fn redirects() -> Vec<(i32, &'static str)> {
 
 /// None while the id is empty, or while a site that needs a secret has none in this build.
 pub fn client(tracker: i32, on: Platform) -> Option<Client> {
+    client_from(&built(), tracker, on)
+}
+
+fn client_from(table: &Table, tracker: i32, on: Platform) -> Option<Client> {
     let needs_secret = matches!(tracker, KITSU | SHIKIMORI | BANGUMI);
-    pick(tracker, on).filter(|c| !c.id.is_empty() && !(needs_secret && c.secret.is_empty()))
+    pick(table, tracker, on).filter(|c| !c.id.is_empty() && !(needs_secret && c.secret.is_empty()))
 }
 
 /// The trackers this build can sign in to on this platform: the known ones with a client. A
@@ -139,7 +160,8 @@ mod tests {
     #[test]
     fn both_stage_one_trackers_can_sign_in_on_phone_and_computer() {
         for on in [Platform::Phone, Platform::Desktop] {
-            assert_eq!(usable(on), vec![ANILIST, MYANIMELIST]);
+            let u = usable(on);
+            assert!(u.contains(&ANILIST) && u.contains(&MYANIMELIST), "{u:?}");
         }
         assert!(client(99, Platform::Phone).is_none());
     }
@@ -166,8 +188,44 @@ mod tests {
             }
             assert!(client(crate::trackers::MANGAUPDATES, on).is_none(), "MangaUpdates needs no client");
         }
-        assert_eq!(usable(Platform::Phone), vec![ANILIST, MYANIMELIST]);
-        assert_eq!(usable(Platform::Desktop), vec![ANILIST, MYANIMELIST]);
+        // MangaUpdates needs no client, so it is offered; the order is the list's own.
+        assert_eq!(usable(Platform::Phone), vec![ANILIST, MYANIMELIST, crate::trackers::MANGAUPDATES]);
+        assert_eq!(usable(Platform::Desktop), vec![ANILIST, MYANIMELIST, crate::trackers::MANGAUPDATES]);
+    }
+
+    fn fake_table() -> Table {
+        let s = |t: &'static str| Scrambled::plain(t);
+        Table {
+            kitsu_secret: s("k-secret"),
+            shikimori: [("shiki-phone-id", s("shiki-phone-secret")), ("shiki-desk-id", s("shiki-desk-secret"))],
+            bangumi: [("bgm-phone-id", s("bgm-phone-secret")), ("bgm-desk-id", s("bgm-desk-secret"))],
+        }
+    }
+
+    #[test]
+    fn bangumi_has_its_own_app_on_the_phone_and_on_the_computer() {
+        let t = fake_table();
+        let p = client_from(&t, BANGUMI, Platform::Phone).unwrap();
+        assert_eq!((p.id, p.redirect), ("bgm-phone-id", "holomanga://bangumi-auth"));
+        assert_eq!(p.secret.reveal().expose(), "bgm-phone-secret");
+        let d = client_from(&t, BANGUMI, Platform::Desktop).unwrap();
+        assert_eq!((d.id, d.redirect), ("bgm-desk-id", "http://127.0.0.1:47821/bangumi"));
+        assert_eq!(d.secret.reveal().expose(), "bgm-desk-secret");
+        let sp = client_from(&t, SHIKIMORI, Platform::Phone).unwrap();
+        let sd = client_from(&t, SHIKIMORI, Platform::Desktop).unwrap();
+        assert_eq!((sp.id, sp.redirect), ("shiki-phone-id", "holomanga://shikimori-auth"));
+        assert_eq!((sd.id, sd.redirect), ("shiki-desk-id", "http://127.0.0.1:47821/shikimori"));
+        assert_eq!(client_from(&t, KITSU, Platform::Phone).unwrap().secret.reveal().expose(), "k-secret");
+    }
+
+    #[test]
+    fn a_site_with_an_id_but_no_secret_is_not_offered() {
+        let mut t = fake_table();
+        t.bangumi[0].1 = Scrambled::NONE;
+        t.kitsu_secret = Scrambled::NONE;
+        assert!(client_from(&t, BANGUMI, Platform::Phone).is_none());
+        assert!(client_from(&t, BANGUMI, Platform::Desktop).is_some());
+        assert!(client_from(&t, KITSU, Platform::Desktop).is_none());
     }
 
     #[test]

@@ -50,6 +50,31 @@ fn signed_out_the_page_is_the_intro_and_the_trackers() {
 }
 
 #[test]
+fn mangaupdates_is_offered_without_a_registration() {
+    use holo_track::trackers::{BANGUMI, KITSU, MANGAUPDATES, SHIKIMORI};
+    // What a build with no secrets file offers: the two browser sites and MangaUpdates.
+    let (_db, mut st) = page();
+    st.tracking.usable = vec![ANILIST, MYANIMELIST, MANGAUPDATES];
+    let n = names(&st);
+    assert_eq!(n, vec!["AniList", "MyAnimeList", "MangaUpdates"]);
+    assert_eq!(st.tracking_rows()[2].2, SetRowKind::Action("Sign in"));
+    for t in [KITSU, SHIKIMORI, BANGUMI] {
+        assert!(!n.contains(&holo_track::tracker(t).unwrap().name.to_string()));
+    }
+}
+
+#[test]
+fn all_six_sites_in_their_order_when_registered() {
+    use holo_track::trackers::{BANGUMI, KITSU, MANGAUPDATES, SHIKIMORI};
+    let (_db, mut st) = page();
+    st.tracking.usable = vec![ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI];
+    assert_eq!(names(&st), vec!["AniList", "MyAnimeList", "Kitsu", "MangaUpdates", "Shikimori", "Bangumi"]);
+    // The tap on a browser site asks the worker; on a password site it opens the typing box.
+    st.tracking_sign_in(SHIKIMORI);
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(Job::SignIn { tracker: SHIKIMORI }))));
+}
+
+#[test]
 fn without_a_client_a_tracker_is_not_offered() {
     let (_db, mut st) = page();
     st.tracking.usable = vec![];

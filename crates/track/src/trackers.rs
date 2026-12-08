@@ -214,7 +214,7 @@ pub fn self_hosted(id: i32) -> bool {
 
 /// Every tracker this build knows, in the order they are listed.
 pub fn known() -> &'static [i32] {
-    &[ANILIST, MYANIMELIST]
+    &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI]
 }
 
 const ALL_STATUSES: &[Status] =
@@ -315,7 +315,7 @@ mod tests {
         assert_eq!((MYANIMELIST, ANILIST), (1, 2));
         assert_eq!(tracker(2).unwrap().name, "AniList");
         assert_eq!(tracker(1).unwrap().name, "MyAnimeList");
-        assert_eq!(known(), &[ANILIST, MYANIMELIST]);
+        assert_eq!(known(), &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI]);
         assert!(tracker(99).is_none());
     }
 
@@ -402,8 +402,8 @@ mod tests {
     }
 
     #[test]
-    fn the_first_two_trackers_are_still_the_only_known_ones() {
-        assert_eq!(known(), &[ANILIST, MYANIMELIST]);
+    fn six_trackers_are_known_in_their_order() {
+        assert_eq!(known(), &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI]);
         assert!(!self_hosted(KITSU) && !self_hosted(KOMGA));
     }
 

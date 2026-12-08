@@ -19,6 +19,20 @@ class TrackerReturnTest {
         assertFalse(TrackerReturn.isReturn(""))
     }
 
+    @Test fun shikimoriAndBangumiReturnsAreTaken() {
+        assertTrue(TrackerReturn.isReturn("holomanga://shikimori-auth?code=c&state=s"))
+        assertTrue(TrackerReturn.isReturn("holomanga://bangumi-auth?code=c&state=s"))
+        assertFalse(TrackerReturn.isReturn("holomanga://other-auth"))
+        assertFalse(TrackerReturn.isReturn("holomanga://bangumi-auth.evil.example/x"))
+        val got = mutableListOf<String>()
+        TrackerReturn.engineReady { got += it }
+        TrackerReturn.receive("holomanga://shikimori-auth?code=c&state=s")
+        TrackerReturn.receive("holomanga://bangumi-auth?code=d&state=t")
+        TrackerReturn.receive("holomanga://other-auth")
+        assertEquals(listOf("holomanga://shikimori-auth?code=c&state=s", "holomanga://bangumi-auth?code=d&state=t"), got)
+        assertEquals("holomanga://bangumi-auth", TrackerReturn.forLog("holomanga://bangumi-auth?code=d&state=t"))
+    }
+
     @Test fun a_return_before_the_engine_is_ready_is_kept_and_delivered_once() {
         val a = "holomanga://anilist-auth#access_token=x&state=s"
         TrackerReturn.receive(a)
