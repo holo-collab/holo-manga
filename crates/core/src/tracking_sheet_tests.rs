@@ -976,4 +976,69 @@ mod edit {
         let heads: Vec<String> = st.tracking_panel().unwrap().rows.iter().filter(|r| r.heading).map(|r| r.name.clone()).collect();
         assert_eq!(heads, vec!["AniList", "MyAnimeList", "Kitsu", "Shikimori", "Bangumi"]);
     }
+
+    // ---- self-hosted blocks ----
+
+    fn komga_page() -> (MangaDb, AppState, MangaItem) {
+        let (db, mut st, m) = page(0, false, false);
+        st.sources = vec![SourceInfo { id: 5, name: "Komga".into(), lang: "all".into(), pkg_name: "eu.kanade.tachiyomi.extension.all.komga".into(), base_url: "http://k.test".into(), ..Default::default() }];
+        (db, st, m)
+    }
+
+    #[test]
+    fn a_title_from_another_source_gets_no_self_hosted_block() {
+        use holo_track::trackers::KOMGA;
+        let (db, mut st, m) = page(0, false, false);
+        sign_in(&mut st, ANILIST);
+        sign_in(&mut st, KOMGA);
+        store::save_link(db.conn(), m.id, &TrackLink { tracker_id: KOMGA, title: "Berserk".into(), ..Default::default() }).unwrap();
+        open(&mut st, &db);
+        let heads: Vec<String> = st.tracking_panel().unwrap().rows.iter().filter(|r| r.heading).map(|r| r.name.clone()).collect();
+        assert_eq!(heads, vec!["AniList"], "source 5 is an ordinary source: no Komga block");
+    }
+
+    #[test]
+    fn the_self_hosted_block_shows_status_and_chapters_only() {
+        use holo_track::trackers::KOMGA;
+        let (db, mut st, m) = komga_page();
+        sign_in(&mut st, KOMGA);
+        store::save_link(db.conn(), m.id, &TrackLink { tracker_id: KOMGA, remote_id: 0, title: "Berserk".into(), last_chapter_read: 0.0, total_chapters: 5, status: 1, tracking_url: "http://k.test/api/v1/series/1".into(), ..Default::default() }).unwrap();
+        open(&mut st, &db);
+        assert_eq!(rows(&st), vec![("Komga \u{b7} Berserk".to_string(), String::new()), ("Status".to_string(), "Unread".to_string()), ("Chapters".to_string(), "0 / 5".to_string())]);
+        // Status is read only: a tap changes nothing and opens nothing.
+        let i = st.tracking_panel().unwrap().rows.iter().position(|r| r.name == "Status").unwrap();
+        let r = st.tracking_row_rect(i).unwrap();
+        st.tracking_panel_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, &db);
+        assert!(st.choice_menu.is_none());
+        assert!(st.take_cmds().iter().all(|c| !matches!(c, AppCmd::Tracking(_) | AppCmd::ShowTextPrompt { .. })));
+        // Chapters can be typed.
+        let i = st.tracking_panel().unwrap().rows.iter().position(|r| r.name == "Chapters").unwrap();
+        let r = st.tracking_row_rect(i).unwrap();
+        st.tracking_panel_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, &db);
+        assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::ShowTextPrompt { kind: PROMPT_TRACK_PROGRESS, .. })));
+    }
+
+    #[test]
+    fn the_link_row_runs_a_match_and_the_menu_holds_remove_only() {
+        use holo_track::trackers::KOMGA;
+        let (db, mut st, m) = komga_page();
+        sign_in(&mut st, KOMGA);
+        open(&mut st, &db);
+        assert_eq!(rows(&st), vec![("Komga".to_string(), String::new()), ("Link".to_string(), "Not linked".to_string())]);
+        st.cmds.clear();
+        let i = st.tracking_panel().unwrap().rows.iter().position(|r| r.name == "Link").unwrap();
+        let r = st.tracking_row_rect(i).unwrap();
+        st.tracking_panel_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, &db);
+        let cmds = st.take_cmds();
+        assert!(cmds.iter().any(|c| matches!(c, AppCmd::Tracking(Job::MatchExtension { manga_id, tracker: KOMGA }) if *manga_id == m.id)), "{cmds:?}");
+        assert!(st.tracking.search.is_none(), "no search box for a server");
+        // Linked: the three dots hold Remove alone, in red.
+        store::save_link(db.conn(), m.id, &TrackLink { tracker_id: KOMGA, title: "Berserk".into(), status: 2, tracking_url: "http://k.test/api/v1/series/1".into(), ..Default::default() }).unwrap();
+        st.rebuild_tracking_sheet(&db);
+        let c = Choice::TrackingBlock(KOMGA);
+        assert_eq!(st.choice_options(c).0, vec!["Remove".to_string()]);
+        assert!(st.choice_danger(c, 0));
+        st.apply_choice(c, 0, &db);
+        assert_eq!(st.tracking_alert().unwrap().title, "Remove the Komga link?");
+    }
 }

@@ -318,8 +318,9 @@ impl AppState {
     }
 
     /// The signed-in sites that can be checked.
-    fn library_trackers(&self) -> Vec<i32> {
-        trackers::known().iter().copied().filter(|t| self.tracking.accounts.iter().any(|a| a.tracker == *t && !a.expired)).collect()
+    pub(crate) fn library_trackers(&self) -> Vec<i32> {
+        // A server is read through its extension, never searched, so it has no place here.
+        trackers::known().iter().copied().filter(|t| !trackers::self_hosted(*t)).filter(|t| self.tracking.accounts.iter().any(|a| a.tracker == *t && !a.expired)).collect()
     }
 
     fn fresh_library(&self, tracker: i32, media: Media, db: &MangaDb) -> LinkLibrary {

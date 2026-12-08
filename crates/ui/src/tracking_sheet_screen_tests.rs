@@ -36,9 +36,13 @@ pub(crate) enum Scene {
     KitsuSimpleList,
     KitsuRegularList,
     MangaUpdatesScoreBox,
+    HostedSheet,
+    HostedUnlinked,
+    HostedMenu,
+    HostedRemoveAlert,
 }
 
-pub(crate) const SCENES: [(Scene, &str); 20] = [
+pub(crate) const SCENES: [(Scene, &str); 24] = [
     (Scene::TitleOut, "title-signed-out"),
     (Scene::TitleIn, "title-signed-in"),
     (Scene::SheetManga, "sheet-manga"),
@@ -59,6 +63,10 @@ pub(crate) const SCENES: [(Scene, &str); 20] = [
     (Scene::KitsuSimpleList, "score-list-kitsu-simple"),
     (Scene::KitsuRegularList, "score-list-kitsu-regular"),
     (Scene::MangaUpdatesScoreBox, "score-entry-mangaupdates"),
+    (Scene::HostedSheet, "sheet-komga"),
+    (Scene::HostedUnlinked, "sheet-komga-unlinked"),
+    (Scene::HostedMenu, "block-menu-komga"),
+    (Scene::HostedRemoveAlert, "remove-alert-komga"),
 ];
 
 /// (name, width px, height px, density, computer)
@@ -176,7 +184,34 @@ fn stage_three_state(look: Look, dark: bool, size: (&str, f32, f32, f32, bool), 
     (db, st)
 }
 
+/// A title from a Komga source with the switch on, linked or not.
+fn hosted_state(look: Look, dark: bool, size: (&str, f32, f32, f32, bool), linked: bool) -> (MangaDb, AppState) {
+    let (db, mut st) = title_state(look, dark, size, false, false);
+    st.sources = vec![SourceInfo { id: 5, name: "Komga".into(), lang: "all".into(), pkg_name: "eu.kanade.tachiyomi.extension.all.komga".into(), base_url: "http://komga.local:25600".into(), ..Default::default() }];
+    st.tracking.accounts.push(TrackerAccount { tracker: 6, name: String::new(), expired: false });
+    if linked {
+        let m = st.detail_manga.clone().unwrap();
+        let l = manga_core::model::TrackLink { tracker_id: 6, remote_id: 0, title: "Sousou no Frieren: Beyond Journey's End".into(), last_chapter_read: 4.0, total_chapters: 8, status: 2, tracking_url: "http://komga.local:25600/api/v1/series/0A1".into(), ..Default::default() };
+        let _ = db.set_tracks(m.id, &[l]);
+    }
+    st.cmds.clear();
+    (db, st)
+}
+
 fn state(look: Look, dark: bool, size: (&str, f32, f32, f32, bool), scene: Scene) -> (MangaDb, AppState) {
+    if matches!(scene, Scene::HostedSheet | Scene::HostedUnlinked | Scene::HostedMenu | Scene::HostedRemoveAlert) {
+        let (db, mut st) = hosted_state(look, dark, size, scene != Scene::HostedUnlinked);
+        open_sheet(&mut st, &db);
+        if matches!(scene, Scene::HostedMenu | Scene::HostedRemoveAlert) {
+            let dots = st.tracking_dots_rect(0).unwrap();
+            tap(&mut st, &db, dots);
+        }
+        if scene == Scene::HostedRemoveAlert {
+            tap_line(&mut st, &db, "Remove");
+        }
+        st.cmds.clear();
+        return (db, st);
+    }
     if matches!(scene, Scene::FourSites | Scene::AnimeAllSites | Scene::KitsuSimpleList | Scene::KitsuRegularList | Scene::MangaUpdatesScoreBox) {
         let only = match scene {
             Scene::KitsuSimpleList | Scene::KitsuRegularList => Some(3),
@@ -209,6 +244,7 @@ fn state(look: Look, dark: bool, size: (&str, f32, f32, f32, bool), scene: Scene
     }
     match scene {
         Scene::FourSites | Scene::AnimeAllSites | Scene::KitsuSimpleList | Scene::KitsuRegularList | Scene::MangaUpdatesScoreBox => {}
+        Scene::HostedSheet | Scene::HostedUnlinked | Scene::HostedMenu | Scene::HostedRemoveAlert => {}
         Scene::TitleOut => {}
         Scene::TitleIn => open_more(&mut st, &db),
         Scene::SheetManga | Scene::SheetAnime => open_sheet(&mut st, &db),

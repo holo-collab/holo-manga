@@ -21,6 +21,8 @@ pub(crate) enum TrackRowAct {
 pub enum TrackingQuestion {
     /// Sign out of this tracker; `dropped` updates for it are still waiting.
     SignOut { tracker: i32, dropped: usize },
+    /// Turn off this self-hosted switch; `dropped` updates for it are still waiting.
+    TurnOff { tracker: i32, dropped: usize },
     /// Remove the title's link to this tracker (the entry on the site stays).
     Remove { tracker: i32 },
     /// Drop an update that is stuck.
@@ -50,6 +52,9 @@ impl AppState {
         for a in &t.accounts {
             (a.tracker, &a.name, a.expired).hash(&mut h);
         }
+        for id in trackers::known().iter().filter(|id| trackers::self_hosted(**id)) {
+            self.tracking_extension_source(*id).hash(&mut h);
+        }
         (&t.usable, t.waiting, self.settings.tracking_after_reading, self.settings.tracking_after_mark_read).hash(&mut h);
         let key = h.finish();
         if let Some((k, rows)) = t.rows_cache.borrow().as_ref() {
@@ -68,6 +73,13 @@ impl AppState {
         let mut rows: TrackRows = Vec::new();
         for &id in trackers::known() {
             let name = name_of(id);
+            if trackers::self_hosted(id) {
+                // A switch, shown only while its extension is installed.
+                if self.tracking_extension_source(id).is_some() {
+                    rows.push((TrackRowAct::Tracker(id), name.to_string(), String::new(), SetRowKind::Toggle(t.accounts.iter().any(|a| a.tracker == id))));
+                }
+                continue;
+            }
             match t.accounts.iter().find(|a| a.tracker == id) {
                 Some(a) if a.expired => rows.push((TrackRowAct::Tracker(id), name.to_string(), "Sign in again".to_string(), SetRowKind::Action("Sign in"))),
                 Some(a) => {
@@ -92,7 +104,9 @@ impl AppState {
                 String::new(),
                 SetRowKind::Value(if self.settings.tracking_after_mark_read { "Always" } else { "Never" }.to_string()),
             ));
-            rows.push((TrackRowAct::LinkLibrary, "Link library".to_string(), String::new(), SetRowKind::Action("")));
+            if !self.library_trackers().is_empty() {
+                rows.push((TrackRowAct::LinkLibrary, "Link library".to_string(), String::new(), SetRowKind::Action("")));
+            }
             rows.push((
                 TrackRowAct::SyncLog,
                 "Sync log".to_string(),
@@ -112,6 +126,14 @@ impl AppState {
     pub(crate) fn on_tracking_row(&mut self, idx: usize, db: &MangaDb) {
         let Some(act) = self.tracking_plan().get(idx).map(|r| r.0) else { return };
         match act {
+            TrackRowAct::Tracker(id) if trackers::self_hosted(id) => {
+                if self.tracking.accounts.iter().any(|a| a.tracker == id) {
+                    let dropped = store::queue_items(db.conn()).map(|q| q.iter().filter(|i| i.wish.tracker == id).count()).unwrap_or(0);
+                    self.tracking.question = Some(TrackingQuestion::TurnOff { tracker: id, dropped });
+                } else {
+                    self.tracking_set_switch(id, true, db);
+                }
+            }
             TrackRowAct::Tracker(id) => match self.tracking.accounts.iter().find(|a| a.tracker == id) {
                 Some(a) if !a.expired => {
                     let dropped = holo_track::store::queue_items(db.conn()).map(|q| q.iter().filter(|i| i.wish.tracker == id).count()).unwrap_or(0);
@@ -155,8 +177,22 @@ impl AppState {
                 },
                 go: "Sign out",
             },
+            TrackingQuestion::TurnOff { tracker, dropped } => TrackAlert {
+                title: format!("Turn off {}?", name_of(*tracker)),
+                text: match *dropped {
+                    0 => String::new(),
+                    1 => "1 waiting update will be dropped.".into(),
+                    n => format!("{n} waiting updates will be dropped."),
+                },
+                go: "Turn off",
+            },
             TrackingQuestion::Drop { .. } => TrackAlert { title: "Drop this update?".into(), text: String::new(), go: "Drop" },
-            TrackingQuestion::Remove { tracker } => TrackAlert { title: format!("Remove the {} link?", name_of(*tracker)), text: format!("The entry stays on {}.", name_of(*tracker)), go: "Remove" },
+            TrackingQuestion::Remove { tracker } => TrackAlert {
+                title: format!("Remove the {} link?", name_of(*tracker)),
+                // A server has no entry of ours to leave behind: only the link goes.
+                text: if trackers::self_hosted(*tracker) { String::new() } else { format!("The entry stays on {}.", name_of(*tracker)) },
+                go: "Remove",
+            },
         })
     }
 
@@ -186,6 +222,7 @@ impl AppState {
     pub(crate) fn tracking_answer(&mut self, answer: usize, db: &MangaDb) {
         match self.tracking.question.take() {
             Some(TrackingQuestion::SignOut { tracker, .. }) if answer == 0 => self.cmds.push(AppCmd::Tracking(Job::SignOut { tracker })),
+            Some(TrackingQuestion::TurnOff { tracker, .. }) if answer == 0 => self.tracking_set_switch(tracker, false, db),
             Some(TrackingQuestion::Remove { tracker }) if answer == 0 => self.tracking_remove_link(tracker, db),
             Some(TrackingQuestion::Drop { id }) if answer == 0 => {
                 let _ = store::drop_item(db.conn(), id);

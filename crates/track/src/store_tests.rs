@@ -362,3 +362,22 @@ fn a_titles_source_and_address_are_read() {
     assert_eq!(title_source(&c, 3).unwrap(), Some((42, "http://k.test/api/v1/series/0A1".to_string())));
     assert_eq!(title_source(&c, 99).unwrap(), None, "a title that is not there");
 }
+
+#[test]
+fn a_move_to_another_source_keeps_a_self_hosted_link_only_where_told_and_rewrites_its_address() {
+    use crate::trackers::{KAVITA, KOMGA, SUWAYOMI};
+    let c = db();
+    for (t, url) in [(KOMGA, "http://old.test/api/v1/series/A"), (KAVITA, "http://old.test/api/Series/4"), (SUWAYOMI, "http://old.test/manga/9")] {
+        save_link(&c, 1, &TrackLink { tracker_id: t, remote_id: 9, title: "T".into(), last_chapter_read: 7.0, tracking_url: url.into(), ..Default::default() }).unwrap();
+    }
+    save_link(&c, 1, &link(ANILIST, 5, 3.0)).unwrap();
+    let n = fix_self_hosted_links(&c, 1, &[(SUWAYOMI, "http://new.test/manga/12".to_string())]).unwrap();
+    assert_eq!(n, 3, "two dropped and one rewritten");
+    assert!(get_link(&c, 1, KOMGA).unwrap().is_none());
+    assert!(get_link(&c, 1, KAVITA).unwrap().is_none());
+    let s = get_link(&c, 1, SUWAYOMI).unwrap().unwrap();
+    assert_eq!((s.tracking_url.as_str(), s.last_chapter_read), ("http://new.test/manga/12", 7.0), "address rewritten, progress kept");
+    assert_eq!(get_link(&c, 1, ANILIST).unwrap().unwrap().remote_id, 5, "other sites are left alone");
+    // Nothing to do is nothing changed.
+    assert_eq!(fix_self_hosted_links(&c, 1, &[(SUWAYOMI, "http://new.test/manga/12".to_string())]).unwrap(), 0);
+}

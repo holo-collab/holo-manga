@@ -259,9 +259,9 @@ pub fn self_hosted(id: i32) -> bool {
     tracker(id).is_some_and(|t| t.sign_in == SignInKind::Extension)
 }
 
-/// Every tracker this build knows, in the order they are listed.
+/// Every tracker this build knows, in the order they are listed (the three servers last).
 pub fn known() -> &'static [i32] {
-    &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI]
+    &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI]
 }
 
 const ALL_STATUSES: &[Status] =
@@ -371,7 +371,7 @@ mod tests {
         assert_eq!((MYANIMELIST, ANILIST), (1, 2));
         assert_eq!(tracker(2).unwrap().name, "AniList");
         assert_eq!(tracker(1).unwrap().name, "MyAnimeList");
-        assert_eq!(known(), &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI]);
+        assert_eq!(known(), &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI]);
         assert!(tracker(99).is_none());
     }
 
@@ -473,13 +473,13 @@ mod tests {
             assert_eq!(status_code(t, Status::Dropped), None);
             assert_eq!(status_of(t, 1), Some(Status::Planned));
             assert_eq!(status_word_on(t, Status::Planned, Media::Manga), "Unread");
-            assert!(!known().contains(&t), "nothing about them is shown yet");
+            assert!(known().contains(&t), "the three servers are listed, after the six sites");
         }
     }
 
     #[test]
-    fn six_trackers_are_known_in_their_order() {
-        assert_eq!(known(), &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI]);
+    fn nine_trackers_are_known_in_their_order() {
+        assert_eq!(known(), &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI]);
         assert!(!self_hosted(KITSU) && self_hosted(KOMGA));
     }
 

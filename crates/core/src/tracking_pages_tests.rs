@@ -601,3 +601,26 @@ fn the_header_button_has_a_place_on_a_computer_too() {
         assert!(h.n_boxes >= 1 && h.boxes[0].w > 0.0 && h.boxes[0].x + h.boxes[0].w <= st.width + st.side_frame() + 1.0, "{desktop}: {:?} of {}", h.boxes[0], st.width);
     }
 }
+
+#[test]
+fn link_library_lists_no_self_hosted_site() {
+    use holo_track::trackers::KOMGA;
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    // Only a Komga switch is on: there is no site to link to, so the page does not open.
+    st.tracking.accounts.push(TrackerAccount { tracker: KOMGA, name: String::new(), expired: false });
+    st.open_tracking_link_library(&db);
+    assert_ne!(st.screen, Screen::TrackingLinkLibrary);
+    // With a site signed in too, the page checks that site, never the server.
+    st.tracking.accounts.push(TrackerAccount { tracker: 2, name: "Holo Tester".into(), expired: false });
+    st.open_tracking_link_library(&db);
+    assert_eq!(st.screen, Screen::TrackingLinkLibrary);
+    assert_eq!(st.tracking.library.as_ref().unwrap().tracker, 2);
+    // And the Tracking page offers the row only when there is a site to check.
+    let mut only = AppState::new(3.0);
+    only.tracking.accounts.push(TrackerAccount { tracker: KOMGA, name: String::new(), expired: false });
+    let names: Vec<String> = only.tracking_rows().into_iter().map(|r| r.0).collect();
+    assert!(!names.contains(&"Link library".to_string()), "{names:?}");
+}

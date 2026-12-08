@@ -448,6 +448,14 @@ pub fn tracking_sample(s: SampleSetup, kind: ModalKind) -> (MangaDb, AppState) {
                 st.tracking.accounts.push(TrackerAccount { tracker: t, name: "Holo Tester".into(), expired: false });
                 let _ = holo_track::store::save_link(db.conn(), m.id, &crate::model::TrackLink { tracker_id: t, score, status, tracking_url: String::new(), ..link.clone() });
             }
+            // A Komga block (status shown, chapters): the title comes from a Komga source.
+            st.sources = vec![SourceInfo { id: 5, name: "Komga".into(), lang: "all".into(), pkg_name: "eu.kanade.tachiyomi.extension.all.komga".into(), base_url: "http://komga.local:25600".into(), ..Default::default() }];
+            st.tracking.accounts.push(TrackerAccount { tracker: holo_track::trackers::KOMGA, name: String::new(), expired: false });
+            let _ = holo_track::store::save_link(
+                db.conn(),
+                m.id,
+                &crate::model::TrackLink { tracker_id: holo_track::trackers::KOMGA, remote_id: 0, title: "Sousou no Frieren".into(), last_chapter_read: 4.0, total_chapters: 6, status: 2, tracking_url: "http://komga.local:25600/api/v1/series/0A1".into(), ..Default::default() },
+            );
             st.open_manga_detail(m, &db);
             st.detail_loading = false;
             st.open_tracking_sheet(&db);
@@ -544,7 +552,8 @@ const LIBRARY_SAMPLE: [(&str, &str, bool); 8] = [
 ];
 
 /// A made-up Sync log or Link library, for the pictures and the measuring tests. `scene`: for
-/// the log 0 is a mix of sent, failed, waiting and stuck lines (long titles), 1 is empty; for the
+/// the log 0 is a mix of sent, failed, waiting and stuck lines (long titles), 1 is empty, 2 has
+/// Komga updates waiting with the extension gone; for the
 /// library 0 is choosing, 1 checking, 2 the review list, 3 choosing another result for a row,
 /// 4 after linking.
 pub fn tracking_page_scene(s: SampleSetup, screen: Screen, scene: u8) -> (MangaDb, AppState) {
@@ -582,6 +591,21 @@ pub fn tracking_page_scene(s: SampleSetup, screen: Screen, scene: u8) -> (MangaD
                 let at = if it.wish.title == "Dungeon Meshi" { now } else { now - 1_000 };
                 let _ = store::failed(db.conn(), it.id, &holo_track::TrackError::Temporary("x".into()), at);
                 let _ = n;
+            }
+        }
+        if scene == 2 {
+            // A Komga switch whose extension is gone: its updates wait and say why.
+            let komga = holo_track::trackers::KOMGA;
+            st.tracking.accounts.push(TrackerAccount { tracker: komga, name: String::new(), expired: false });
+            let _ = store::log(db.conn(), &LogRow { at_ms: now - 3_600_000, tracker: ANILIST, title: "Sousou no Frieren".into(), what: "chapter 43".into(), result: LogResult::Sent, why: String::new() });
+            for (n, (title, value)) in [("Berserk", 364.0), ("Vagabond: The Complete Collected Edition With Every Side Story", 327.0)].into_iter().enumerate() {
+                let m = db.upsert_manga(&MangaItem { source_id: 42, url: format!("/api/v1/series/{n}"), title: title.into(), in_library: true, ..Default::default() }).unwrap();
+                let w = Wish { manga_id: m.id, tracker: komga, media: holo_track::Media::Manga, field: Field::Progress, value, by_hand: false, title: title.into(), not_before_ms: 0, first_read_ms: 0, tz_offset_ms: 0 };
+                let _ = store::put_wish(db.conn(), &w, now - 600_000);
+                let _ = store::log(db.conn(), &LogRow { at_ms: now - 300_000 - n as i64 * 1_000, tracker: komga, title: title.into(), what: format!("chapter {value}"), result: LogResult::Failed, why: holo_track::error::EXTENSION_MISSING.into() });
+            }
+            for it in store::queue_items(db.conn()).unwrap_or_default() {
+                let _ = store::failed(db.conn(), it.id, &holo_track::TrackError::Temporary(holo_track::error::EXTENSION_MISSING.into()), now);
             }
         }
         st.refresh_tracking_log(&db);

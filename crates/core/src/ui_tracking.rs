@@ -89,6 +89,107 @@ impl AppState {
         self.cmds.push(AppCmd::Tracking(Job::SignInPassword { tracker, user: Token::new(user), password: Token::new(password) }));
     }
 
+    /// The installed sources of the extension a self-hosted tracker works through.
+    pub(crate) fn tracking_hosted_sources(&self, tracker: i32) -> Vec<i64> {
+        let Some(pkg) = holo_track::tracker(tracker).and_then(|t| t.extension_pkg) else { return Vec::new() };
+        self.sources.iter().filter(|s| s.pkg_name == pkg && s.kind == 0).map(|s| s.id).collect()
+    }
+
+    /// The source of the extension behind a self-hosted tracker, None while it is not installed.
+    pub fn tracking_extension_source(&self, tracker: i32) -> Option<i64> {
+        self.tracking_hosted_sources(tracker).first().copied()
+    }
+
+    /// The self-hosted trackers whose switch is on.
+    fn tracking_switches_on(&self) -> Vec<i32> {
+        holo_track::known().iter().copied().filter(|t| holo_track::self_hosted(*t) && self.tracking.accounts.iter().any(|a| a.tracker == *t)).collect()
+    }
+
+    /// A title's address made whole with the address of the source it comes from: a short one
+    /// ("/api/v1/series/1") is joined to the source's own, and Suwayomi's is its server and
+    /// "/manga/" and the title's number.
+    pub(crate) fn tracking_hosted_address(&self, tracker: i32, source_id: i64, url: &str) -> String {
+        let base = self.sources.iter().find(|s| s.id == source_id).map_or("", |s| s.base_url.trim_end_matches('/'));
+        if url.starts_with("http://") || url.starts_with("https://") || base.is_empty() {
+            return url.to_string();
+        }
+        let last = url.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+        if tracker == holo_track::trackers::SUWAYOMI && !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()) {
+            return format!("{base}/manga/{last}");
+        }
+        format!("{base}{}{url}", if url.starts_with('/') { "" } else { "/" })
+    }
+
+    /// Turns a self-hosted switch on (the account file with no token, then one match for each library
+    /// title of the extension that has no link yet) or off (the worker removes the file and drops
+    /// what waits; links stay as data).
+    pub(crate) fn tracking_set_switch(&mut self, tracker: i32, on: bool, db: &MangaDb) {
+        if !holo_track::self_hosted(tracker) {
+            return;
+        }
+        if !on {
+            self.cmds.push(AppCmd::Tracking(Job::SignOut { tracker }));
+            return;
+        }
+        if self.tracking_extension_source(tracker).is_none() {
+            return;
+        }
+        if let Some(dir) = self.tracking.data_dir.clone() {
+            let a = holo_track::accounts::Account { tracker, token: Token::new(String::new()), renew: None, expires_ms: 0, expired: false, user: String::new() };
+            if holo_track::accounts::save_account(&dir, &a).is_err() {
+                self.toast(format!("Could not turn on {}", tracker_name(tracker)));
+                return;
+            }
+        }
+        self.tracking.accounts.retain(|a| a.tracker != tracker);
+        self.tracking.accounts.push(TrackerAccount { tracker, name: String::new(), expired: false });
+        let hosted = self.tracking_hosted_sources(tracker);
+        let mut titles: Vec<i64> = db
+            .list_library(None, "", 0)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|m| m.in_library && !m.is_private && hosted.contains(&m.source_id))
+            .filter(|m| store::get_link(db.conn(), m.id, tracker).ok().flatten().is_none())
+            .map(|m| m.id)
+            .collect();
+        titles.sort_unstable();
+        for manga_id in titles {
+            self.cmds.push(AppCmd::Tracking(Job::MatchExtension { manga_id, tracker }));
+        }
+    }
+
+    /// A title joined the library: for each self-hosted switch that is on and whose extension the
+    /// title comes from, and where it has no link yet, one match. Nothing otherwise.
+    pub(crate) fn tracking_after_library_add(&mut self, manga_id: i64, db: &MangaDb) {
+        let on = self.tracking_switches_on();
+        if on.is_empty() {
+            return;
+        }
+        let Ok(Some(m)) = db.get_manga_by_id(manga_id) else { return };
+        if m.is_private || m.kind == 1 {
+            return;
+        }
+        for tracker in on {
+            if self.tracking_hosted_sources(tracker).contains(&m.source_id) && store::get_link(db.conn(), m.id, tracker).ok().flatten().is_none() {
+                self.cmds.push(AppCmd::Tracking(Job::MatchExtension { manga_id, tracker }));
+            }
+        }
+    }
+
+    /// A title moved to another source: its self-hosted links stay only where the new title is from
+    /// the same extension, with the new title's address; the rest are removed. Runs whether or not
+    /// anything is switched on (it only tidies the links the move copied) and sends nothing.
+    pub(crate) fn tracking_after_migration(&mut self, new_manga_id: i64, db: &MangaDb) {
+        let Ok(Some(m)) = db.get_manga_by_id(new_manga_id) else { return };
+        let keep: Vec<(i32, String)> = holo_track::known()
+            .iter()
+            .copied()
+            .filter(|t| holo_track::self_hosted(*t) && self.tracking_hosted_sources(*t).contains(&m.source_id))
+            .map(|t| (t, self.tracking_hosted_address(t, m.source_id, &m.url)))
+            .collect();
+        let _ = store::fix_self_hosted_links(db.conn(), new_manga_id, &keep);
+    }
+
     /// True only when a tracker is signed in.
     pub fn tracking_on(&self) -> bool {
         !self.tracking.accounts.is_empty()
@@ -148,7 +249,7 @@ impl AppState {
             }
             Event::SignedOut { tracker, dropped } => {
                 self.tracking.accounts.retain(|a| a.tracker != tracker);
-                let mut msg = format!("Signed out of {}", tracker_name(tracker));
+                let mut msg = if holo_track::self_hosted(tracker) { format!("Turned off {}", tracker_name(tracker)) } else { format!("Signed out of {}", tracker_name(tracker)) };
                 if dropped > 0 {
                     msg.push_str(&format!(". {dropped} waiting update{} dropped", if dropped == 1 { "" } else { "s" }));
                 }

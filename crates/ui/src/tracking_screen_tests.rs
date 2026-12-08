@@ -24,9 +24,13 @@ enum Scene {
     SignInPanel,
     FailedPanel,
     Question,
+    SwitchesOff,
+    SwitchesOn,
+    TurnOff,
+    TurnOffWaiting,
 }
 
-const SCENES: [(Scene, &str); 7] = [
+const SCENES: [(Scene, &str); 11] = [
     (Scene::Hub, "hub"),
     (Scene::SignedOut, "signed-out"),
     (Scene::SignedIn, "signed-in"),
@@ -34,10 +38,23 @@ const SCENES: [(Scene, &str); 7] = [
     (Scene::SignInPanel, "signin-panel"),
     (Scene::FailedPanel, "signin-failed"),
     (Scene::Question, "signout-question"),
+    (Scene::SwitchesOff, "switches-off"),
+    (Scene::SwitchesOn, "switches-on"),
+    (Scene::TurnOff, "turn-off-question"),
+    (Scene::TurnOffWaiting, "turn-off-question-waiting"),
 ];
 
 fn state(look: Look, dark: bool, desktop: bool, scene: Scene) -> (MangaDb, AppState) {
+    state_at(look, dark, desktop, scene, false)
+}
+
+/// `narrow`: a phone 360 dp wide (the page's usual phone is 390).
+fn state_at(look: Look, dark: bool, desktop: bool, scene: Scene, narrow: bool) -> (MangaDb, AppState) {
     let (db, mut st) = crate::settings_screen_tests::base(dark, look);
+    if narrow && !desktop {
+        st.width = 720.0;
+        st.height = 1560.0;
+    }
     st.settings.theme_mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
     if desktop {
         st.desktop = true;
@@ -67,6 +84,25 @@ fn state(look: Look, dark: bool, desktop: bool, scene: Scene) -> (MangaDb, AppSt
         Scene::FailedPanel => {
             st.push_screen(Screen::SettingsSub(SettingsSection::Tracking));
             st.tracking.sign_in_failed = Some((2, "the site refused it".into()));
+        }
+        Scene::SwitchesOff | Scene::SwitchesOn | Scene::TurnOff | Scene::TurnOffWaiting => {
+            let pkg = |n: &str| format!("eu.kanade.tachiyomi.extension.all.{n}");
+            st.sources = vec![
+                manga_core::model::SourceInfo { id: 41, name: "Komga".into(), lang: "all".into(), pkg_name: pkg("komga"), ..Default::default() },
+                manga_core::model::SourceInfo { id: 42, name: "Kavita".into(), lang: "all".into(), pkg_name: pkg("kavita"), ..Default::default() },
+                manga_core::model::SourceInfo { id: 43, name: "Suwayomi".into(), lang: "all".into(), pkg_name: pkg("tachidesk"), ..Default::default() },
+            ];
+            if scene != Scene::SwitchesOff {
+                st.tracking.accounts.push(ani(false));
+                for t in [6, 9] {
+                    st.tracking.accounts.push(TrackerAccount { tracker: t, name: String::new(), expired: false });
+                }
+            }
+            st.tracking.waiting = if scene == Scene::SwitchesOn { 2 } else { 0 };
+            st.push_screen(Screen::SettingsSub(SettingsSection::Tracking));
+            if matches!(scene, Scene::TurnOff | Scene::TurnOffWaiting) {
+                st.tracking.question = Some(TrackingQuestion::TurnOff { tracker: 6, dropped: if scene == Scene::TurnOffWaiting { 3 } else { 0 } });
+            }
         }
         Scene::Question => {
             st.tracking.accounts.push(ani(false));
@@ -121,6 +157,30 @@ fn the_tracking_page_and_panels_draw_in_both_looks_themes_and_sizes() {
                     assert_eq!(st.indicator_drawn, waits, "{tag}: only the waiting panel shows an indicator");
                     assert!(!st.spinner_drawn, "{tag}: and no indicator asks for a frame at every refresh");
                 }
+            }
+        }
+    }
+}
+
+/// The switches page and its question on a phone 360 dp wide.
+#[test]
+fn the_switch_pages_draw_on_a_narrow_phone() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for dark in [true, false] {
+        for (look, l) in [(Look::Modern, "modern"), (Look::Classic, "classic")] {
+            if look == Look::Classic && !dark {
+                continue;
+            }
+            for (scene, name) in [(Scene::SwitchesOff, "switches-off"), (Scene::SwitchesOn, "switches-on"), (Scene::TurnOff, "turn-off-question"), (Scene::TurnOffWaiting, "turn-off-question-waiting")] {
+                let tag = format!("{name}-p360-{l}-{}", if dark { "dark" } else { "light" });
+                let (_db, mut st) = state_at(look, dark, false, scene, true);
+                let (px, size, inst) = shot(&gl, &mut r, &mut pages, &mut st);
+                save(&tag, &px, size);
+                let glyphs = inst.iter().filter(|i| i.params[3] == KIND_GLYPH && i.color[3] > 0.0).count();
+                assert!(glyphs > 8, "{tag}: words are drawn");
             }
         }
     }

@@ -30,7 +30,7 @@ fn devices() -> Vec<Dev> {
 /// The words a person could meet that name tracking in any way.
 fn has_tracking_word(s: &str) -> bool {
     let l = s.to_lowercase();
-    ["track", "anilist", "myanimelist", "kitsu", "mangaupdates", "shikimori", "bangumi", "sync", "list site", "sign in to"].iter().any(|w| l.contains(w))
+    ["track", "anilist", "myanimelist", "kitsu", "mangaupdates", "shikimori", "bangumi", "komga", "kavita", "suwayomi", "sync", "list site", "sign in to"].iter().any(|w| l.contains(w))
 }
 
 /// A library with one manga and one anime, with the links of a restored backup when asked.
@@ -357,5 +357,39 @@ fn signed_out_the_log_and_the_library_cannot_be_opened_and_ask_nothing() {
             assert!(tracking_cmds(&mut st).is_empty(), "{dev:?}: nothing is asked of a shell");
             assert!(st.tracking_rows().iter().all(|r| r.0 != "Sync log" && r.0 != "Link library"), "{dev:?}");
         }
+    }
+}
+
+#[test]
+fn an_installed_extension_with_its_switch_off_leaves_no_trace() {
+    for dev in devices() {
+        let (db, mut st, titles) = world(dev, false);
+        // Komga's extension is installed (under a plain name); its switch was never turned on.
+        st.sources.push(SourceInfo { id: 42, name: "Library server".into(), lang: "all".into(), pkg_name: "eu.kanade.tachiyomi.extension.all.komga".into(), base_url: "http://k.test".into(), ..Default::default() });
+        assert!(!st.tracking_on());
+        let ok = allowed(&st, dev.look);
+        assert!(ok.iter().any(|w| w == "Komga"), "the Tracking page lists the switch: {ok:?}");
+        let words = page_words(&mut st, &db, &titles, dev.look);
+        let bad: Vec<&String> = words.iter().filter(|w| has_tracking_word(w) && !ok.contains(w)).collect();
+        assert!(bad.is_empty(), "{dev:?}: {bad:?}");
+        for sec in SettingsSection::HUB.into_iter().filter(|s| *s != SettingsSection::Tracking) {
+            for (t, d, _) in st.settings_rows(sec) {
+                assert!(!has_tracking_word(&t) && !has_tracking_word(&d), "{sec:?}: {t} {d}");
+            }
+        }
+        // A title of that extension joins the library, is read and moved: nothing is asked.
+        let k = db.upsert_manga(&MangaItem { source_id: 42, url: "http://k.test/api/v1/series/1".into(), title: "Berserk".into(), ..Default::default() }).unwrap();
+        st.open_manga_detail(k.clone(), &db);
+        st.detail_loading = false;
+        st.toggle_detail_library(&db);
+        assert!(!st.tracking_button_shown() && st.title_tracking_button().is_none());
+        st.open_tracking_sheet(&db);
+        assert!(st.modal_shape().is_none(), "{dev:?}: no sheet");
+        let moved = db.upsert_manga(&MangaItem { source_id: 6, url: "/moved".into(), title: "Moved".into(), ..Default::default() }).unwrap();
+        db.migrate_manga(k.id, &moved, &[], true, true, false, 1000).unwrap();
+        st.tracking_after_migration(moved.id, &db);
+        assert!(tracking_cmds(&mut st).is_empty(), "{dev:?}: no job, no gate call, nothing for a shell");
+        assert_eq!(store::waiting(db.conn()).unwrap(), 0);
+        assert!(store::log_rows(db.conn(), 10).unwrap().is_empty());
     }
 }

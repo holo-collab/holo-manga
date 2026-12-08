@@ -316,3 +316,126 @@ fn an_empty_answer_asks_again() {
     assert_eq!(sign_in_asks(&st.take_cmds()).len(), 1);
     assert_eq!(st.tracking.signing_in, None);
 }
+
+// ---- self-hosted switches ----
+
+const KOMGA_PKG: &str = "eu.kanade.tachiyomi.extension.all.komga";
+
+fn komga_source() -> SourceInfo {
+    SourceInfo { id: 42, name: "Komga".into(), lang: "all".into(), pkg_name: KOMGA_PKG.into(), base_url: "http://k.test".into(), ..Default::default() }
+}
+
+fn temp_dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("holo-core-switch-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn row_of(st: &AppState, name: &str) -> usize {
+    names(st).iter().position(|n| n == name).unwrap_or_else(|| panic!("no row {name}: {:?}", names(st)))
+}
+
+fn library_title(db: &MangaDb, source: i64, n: i64) -> MangaItem {
+    db.upsert_manga(&MangaItem { source_id: source, url: format!("/api/v1/series/{n}"), title: format!("T{n}"), in_library: true, ..Default::default() }).unwrap()
+}
+
+#[test]
+fn a_switch_row_shows_only_with_its_extension() {
+    let (_db, mut st) = page();
+    assert_eq!(names(&st), vec!["AniList", "MyAnimeList"], "no Komga source: no Komga row");
+    st.sources = vec![SourceInfo { id: 7, name: "Other".into(), lang: "en".into(), pkg_name: "eu.kanade.tachiyomi.extension.en.other".into(), ..Default::default() }];
+    assert!(!names(&st).contains(&"Komga".to_string()));
+    st.sources = vec![komga_source()];
+    let rows = st.tracking_rows();
+    assert_eq!(rows.last().unwrap().clone(), ("Komga".to_string(), String::new(), SetRowKind::Toggle(false)));
+    assert!(!names(&st).contains(&"Kavita".to_string()) && !names(&st).contains(&"Suwayomi".to_string()));
+    assert_eq!(st.tracking_extension_source(holo_track::trackers::KOMGA), Some(42));
+    assert_eq!(st.tracking_extension_source(holo_track::trackers::KAVITA), None);
+    // The extension goes away: the row goes with it.
+    st.sources.clear();
+    assert!(!names(&st).contains(&"Komga".to_string()));
+}
+
+#[test]
+fn turning_a_switch_on_counts_as_signed_in_and_links_the_library() {
+    use holo_track::trackers::KOMGA;
+    let (db, mut st) = page();
+    let dir = temp_dir("on");
+    st.tracking.data_dir = Some(dir.clone());
+    st.sources = vec![komga_source()];
+    let a = library_title(&db, 42, 1);
+    let b = library_title(&db, 42, 2);
+    let _other = library_title(&db, 7, 3);
+    assert!(!st.tracking_on());
+    let i = row_of(&st, "Komga");
+    st.on_tracking_row(i, &db);
+    assert!(st.tracking_on(), "a switch counts as signed in");
+    assert_eq!(st.tracking_rows().iter().find(|r| r.0 == "Komga").unwrap().2, SetRowKind::Toggle(true));
+    let jobs: Vec<_> = tracking_cmds(&mut st).into_iter().filter_map(|c| if let AppCmd::Tracking(j) = c { Some(j) } else { None }).collect();
+    let ids: Vec<i64> = jobs.iter().filter_map(|j| if let Job::MatchExtension { manga_id, tracker } = j { assert_eq!(*tracker, KOMGA); Some(*manga_id) } else { None }).collect();
+    assert_eq!(ids, vec![a.id, b.id], "one match for each library title of that extension, none for other sources");
+    // The switch is a file with no token, so it lives through a restart.
+    let got = holo_track::accounts::load_accounts(&dir);
+    assert_eq!((got.len(), got[0].tracker, got[0].token.expose()), (1, KOMGA, ""));
+    let mut again = AppState::new(2.0);
+    again.on_tracking_start(&dir, vec![], &db);
+    assert!(again.tracking_on());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn turning_it_off_asks_and_says_how_many_go() {
+    use holo_track::trackers::KOMGA;
+    let (db, mut st) = page();
+    st.sources = vec![komga_source()];
+    st.tracking.accounts.push(TrackerAccount { tracker: KOMGA, name: String::new(), expired: false });
+    let m = library_title(&db, 42, 1);
+    let i = row_of(&st, "Komga");
+    // Nothing waits: the question has no second line.
+    st.on_tracking_row(i, &db);
+    let a = st.tracking_alert().expect("the shared alert");
+    assert_eq!((a.title.as_str(), a.text.as_str(), a.go), ("Turn off Komga?", "", "Turn off"));
+    st.tracking_answer(1, &db);
+    assert!(tracking_cmds(&mut st).is_empty(), "Cancel does nothing");
+    for n in 1..=3 {
+        let w = Wish { manga_id: m.id, tracker: KOMGA, media: Media::Manga, field: Field::Progress, value: n as f64, by_hand: false, title: "T1".into(), not_before_ms: 0, first_read_ms: 0, tz_offset_ms: 0 };
+        store::put_wish(db.conn(), &w, 1_000).unwrap();
+    }
+    st.on_tracking_row(i, &db);
+    let a = st.tracking_alert().unwrap();
+    assert_eq!((a.title.as_str(), a.text.as_str(), a.go), ("Turn off Komga?", "1 waiting update will be dropped.", "Turn off"), "one wish per title waits");
+    let (_, [_cancel, go]) = st.tracking_alert_rects().unwrap();
+    st.tracking_alert_tap(go.x + go.w * 0.5, go.y + go.h * 0.5, &db);
+    assert!(matches!(tracking_cmds(&mut st).as_slice(), [AppCmd::Tracking(Job::SignOut { tracker: KOMGA })]));
+    // Three titles waiting say three.
+    for n in 2..=3 {
+        let t = library_title(&db, 42, n);
+        let w = Wish { manga_id: t.id, tracker: KOMGA, media: Media::Manga, field: Field::Progress, value: 1.0, by_hand: false, title: format!("T{n}"), not_before_ms: 0, first_read_ms: 0, tz_offset_ms: 0 };
+        store::put_wish(db.conn(), &w, 1_000).unwrap();
+    }
+    st.on_tracking_row(i, &db);
+    assert_eq!(st.tracking_alert().unwrap().text, "3 waiting updates will be dropped.");
+}
+
+#[test]
+fn a_removed_extension_keeps_its_waiting_updates() {
+    use holo_track::trackers::KOMGA;
+    let (db, mut st) = page();
+    st.sources = vec![komga_source()];
+    st.tracking.accounts.push(TrackerAccount { tracker: KOMGA, name: String::new(), expired: false });
+    let m = library_title(&db, 42, 1);
+    let w = Wish { manga_id: m.id, tracker: KOMGA, media: Media::Manga, field: Field::Progress, value: 4.0, by_hand: false, title: "T1".into(), not_before_ms: 0, first_read_ms: 0, tz_offset_ms: 0 };
+    store::put_wish(db.conn(), &w, 1_000).unwrap();
+    assert!(names(&st).contains(&"Komga".to_string()));
+    st.sources.clear();
+    assert!(!names(&st).contains(&"Komga".to_string()), "the row hides");
+    assert!(st.tracking_on(), "the switch stays, so putting the extension back resumes");
+    assert_eq!(store::waiting(db.conn()).unwrap(), 1, "the waiting update stays");
+    // The log says why it waits, in the words of the worker.
+    let it = store::queue_items(db.conn()).unwrap().remove(0);
+    store::failed(db.conn(), it.id, &holo_track::TrackError::Temporary(holo_track::error::EXTENSION_MISSING.into()), 2_000).unwrap();
+    let rows = store::queue_items(db.conn()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].last_error, "extension not available");
+}

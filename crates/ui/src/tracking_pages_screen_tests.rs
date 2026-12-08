@@ -18,6 +18,7 @@ use crate::draw_ui::draw_app;
 pub(crate) enum Scene {
     LogMixed,
     LogEmpty,
+    LogHosted,
     LibChoosing,
     LibChecking,
     LibReview,
@@ -27,9 +28,10 @@ pub(crate) enum Scene {
     TrackingIn,
 }
 
-pub(crate) const SCENES: [(Scene, &str); 9] = [
+pub(crate) const SCENES: [(Scene, &str); 10] = [
     (Scene::LogMixed, "log-mixed"),
     (Scene::LogEmpty, "log-empty"),
+    (Scene::LogHosted, "log-komga-missing"),
     (Scene::LibChoosing, "lib-choosing"),
     (Scene::LibChecking, "lib-checking"),
     (Scene::LibReview, "lib-review"),
@@ -47,6 +49,7 @@ pub(crate) fn state(look: Look, dark: bool, size: (&str, f32, f32, f32, bool), s
     let (db, mut st) = match scene {
         Scene::LogMixed => tracking_page_scene(setup, Screen::TrackingLog, 0),
         Scene::LogEmpty => tracking_page_scene(setup, Screen::TrackingLog, 1),
+        Scene::LogHosted => tracking_page_scene(setup, Screen::TrackingLog, 2),
         Scene::LibChoosing => tracking_page_scene(setup, Screen::TrackingLinkLibrary, 0),
         Scene::LibChecking => tracking_page_scene(setup, Screen::TrackingLinkLibrary, 1),
         Scene::LibReview => tracking_page_scene(setup, Screen::TrackingLinkLibrary, 2),

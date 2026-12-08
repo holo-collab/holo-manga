@@ -4915,6 +4915,7 @@ impl AppState {
                     now_ms,
                 ) {
                     Ok(migrated) => {
+                        self.tracking_after_migration(migrated.id, db);
                         self.reload_library(db);
                         if self.private_unlocked {
                             self.reload_private_library(db);
@@ -4970,6 +4971,7 @@ impl AppState {
         let Some(m) = self.detail_manga.as_mut() else { return };
         let next = !m.in_library;
         let cat = if next { self.active_category.unwrap_or(0) } else { 0 };
+        let id = m.id;
         if db.set_in_library(m.id, next, cat).is_ok() {
             m.in_library = next;
             m.category_id = cat;
@@ -4983,6 +4985,9 @@ impl AppState {
             self.private_count = db.count_private_library(self.kind());
             self.refresh_secure_screen();
             self.toast(if next { "Added to Library" } else { "Removed from Library" });
+            if next {
+                self.tracking_after_library_add(id, db);
+            }
         }
     }
 

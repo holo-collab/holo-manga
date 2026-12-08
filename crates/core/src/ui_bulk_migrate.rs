@@ -334,10 +334,14 @@ impl AppState {
             return false;
         };
         let new = it.target.clone().unwrap_or_default();
+        let mut moved: Option<i64> = None;
         it.state = match error {
             Some(e) => BulkState::Failed(e.clone()),
             None => match db.migrate_manga(it.old.id, &new, chapters, true, true, delete_old, now_ms) {
-                Ok(_) => BulkState::Done,
+                Ok(saved) => {
+                    moved = Some(saved.id);
+                    BulkState::Done
+                }
                 Err(e) => BulkState::Failed(e.to_string()),
             },
         };
@@ -348,6 +352,9 @@ impl AppState {
             let msg = if failed > 0 { format!("{verb} {done} manga, {failed} failed") } else { format!("{verb} {done} manga") };
             self.reload_library(db);
             self.toast(msg);
+        }
+        if let Some(id) = moved {
+            self.tracking_after_migration(id, db);
         }
         true
     }

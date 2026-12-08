@@ -163,6 +163,8 @@ impl AppState {
             .copied()
             .filter(|id| self.tracking.accounts.iter().any(|a| a.tracker == *id && !a.expired))
             .filter(|id| holo_track::tracker(*id).is_some_and(|t| t.media.contains(&media)))
+            // A server's block is only for a title that comes from its extension.
+            .filter(|id| !holo_track::self_hosted(*id) || self.tracking_hosted_sources(*id).contains(&m.source_id))
             .collect()
     }
 
@@ -209,7 +211,12 @@ impl AppState {
             let value = |name: &str, sub: String, e: Edit| TrackingRow { name: name.into(), sub, act: Some(TrackingAct::Edit(e)), tracker: id, ..Default::default() };
             rows.push(TrackingRow { name: format!("{} \u{b7} {}", info.name, l.title), heading: true, dots: true, tracker: id, ..Default::default() });
             let status = holo_track::status_of(id, l.status).map_or("Not set", |s| holo_track::status_word_on(id, s, media));
-            rows.push(value("Status", status.into(), Edit::Status(id)));
+            let mut status_row = value("Status", status.into(), Edit::Status(id));
+            if holo_track::self_hosted(id) {
+                // The server decides it from the chapters read: shown, never changed here.
+                status_row.act = None;
+            }
+            rows.push(status_row);
             let total = if l.total_chapters > 0 { l.total_chapters.to_string() } else { "?".to_string() };
             rows.push(value(if media == Media::Anime { "Episodes" } else { "Chapters" }, format!("{} / {total}", l.last_chapter_read.floor() as i32), Edit::Progress(id)));
             let f = self.tracking_score_format(db, id);
@@ -469,7 +476,8 @@ impl AppState {
     /// A line of a block's three dots: 0 opens the entry on the site, 1 asks about removing.
     pub(crate) fn tracking_block_pick(&mut self, tracker: i32, i: usize, db: &MangaDb) {
         let Some(m) = self.detail_manga.clone() else { return };
-        if i == 0 {
+        // A server's menu holds Remove alone.
+        if i == 0 && !holo_track::self_hosted(tracker) {
             let Some(l) = store::get_link(db.conn(), m.id, tracker).ok().flatten() else { return };
             let media = if m.kind == 1 { Media::Anime } else { Media::Manga };
             let url = if l.tracking_url.is_empty() { holo_track::api::api(tracker).map(|a| a.entry_url(l.remote_id, media)).unwrap_or_default() } else { l.tracking_url };
@@ -529,6 +537,8 @@ impl AppState {
         }
         let anime = m.kind == 1;
         match e {
+            // A server is not searched: the title is read from the server it belongs to.
+            Edit::Link(t) if holo_track::self_hosted(t) => self.cmds.push(AppCmd::Tracking(Job::MatchExtension { manga_id: m.id, tracker: t })),
             Edit::Link(t) => self.open_tracking_search(t, db),
             Edit::Status(t) => self.choice_menu = Some((Choice::TrackingStatus(t), anchor)),
             Edit::Progress(t) => {
@@ -810,6 +820,13 @@ impl AppState {
 
     /// The entry could not be read: the search says why and stays open.
     pub(crate) fn on_tracking_look_failed(&mut self, manga_id: i64, tracker: i32, why: String) {
+        if holo_track::self_hosted(tracker) {
+            // No search to stay open: a person who asked from the sheet is told; a library check is quiet.
+            if self.tracking.sheet.as_ref().is_some_and(|s| s.manga_id == manga_id) {
+                self.toast(format!("Could not link: {why}"));
+            }
+            return;
+        }
         let Some(s) = self.tracking.search.as_mut() else { return };
         if s.manga_id != manga_id || s.tracker != tracker {
             return;
@@ -827,12 +844,14 @@ impl AppState {
         let local = chapters.iter().filter(|c| c.read).map(|c| Self::tracking_number(c)).filter(|n| *n > 0.0).map(|n| n.floor() as i32).max().unwrap_or(0);
         let first_read = db.history_of_manga(m.id).unwrap_or_default().into_iter().map(|(_, t)| t).filter(|t| *t > 0).min().unwrap_or(0);
         let code = |s: holo_track::Status| holo_track::status_code(tracker, s).unwrap_or(0);
+        // A server's link keeps the title's whole address (the worker reads by it) and the number in it.
+        let hosted = holo_track::self_hosted(tracker);
         let mut l = TrackLink {
             tracker_id: tracker,
-            remote_id: found.remote_id,
+            remote_id: if hosted { found.url.trim_end_matches('/').rsplit('/').next().and_then(|n| n.parse().ok()).unwrap_or(0) } else { found.remote_id },
             title: found.title.clone(),
             total_chapters: found.total,
-            tracking_url: found.url.clone(),
+            tracking_url: if hosted { self.tracking_hosted_address(tracker, m.source_id, &found.url) } else { found.url.clone() },
             ..Default::default()
         };
         let mut wish: Option<(Field, f64)> = None;
@@ -847,7 +866,8 @@ impl AppState {
                 if target > 0 {
                     l.start_date = if first_read != 0 { first_read } else { self.tracking_now() };
                 }
-                wish = Some((Field::Add, target as f64));
+                // A server has no list to add to: only progress goes, and only when there is some.
+                wish = if hosted { (target > 0).then_some((Field::Progress, target as f64)) } else { Some((Field::Add, target as f64)) };
             }
             Some(e) => {
                 l.library_id = e.entry_id;
@@ -865,11 +885,12 @@ impl AppState {
                     // The sheet shows what waits, the way a typed change does.
                     l.last_chapter_read = target as f32;
                     l.status = code(sheet_status(e.status, target, l.total_chapters));
-                    if e.start_ms == 0 && matches!(e.status, None | Some(holo_track::Status::Planned)) {
+                    if !hosted && e.start_ms == 0 && matches!(e.status, None | Some(holo_track::Status::Planned)) {
                         l.start_date = if first_read != 0 { first_read } else { self.tracking_now() };
                     }
                     wish = Some((Field::Progress, target as f64));
-                } else if e.progress > local {
+                } else if e.progress > local && (!hosted || self.tracking.sheet.as_ref().is_some_and(|s| s.manga_id == m.id)) {
+                    // A server is read back only when the person asked from the sheet.
                     ahead = Some(e.progress);
                 }
             }

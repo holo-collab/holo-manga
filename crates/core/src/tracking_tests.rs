@@ -461,3 +461,82 @@ fn a_run_with_no_window_may_schedule_the_job_but_never_opens_a_browser() {
     // The worker is the engine's own business, not a window's.
     assert!(!AppCmd::Tracking(Job::Poke).needed_in_background());
 }
+
+// ---- self-hosted: a title joins the library ----
+
+fn komga_world(switch_on: bool) -> (MangaDb, AppState) {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    st.sources = vec![
+        SourceInfo { id: 42, name: "Komga".into(), lang: "all".into(), pkg_name: "eu.kanade.tachiyomi.extension.all.komga".into(), base_url: "http://k.test".into(), ..Default::default() },
+        SourceInfo { id: 9, name: "Other".into(), lang: "en".into(), ..Default::default() },
+    ];
+    if switch_on {
+        st.tracking.accounts.push(TrackerAccount { tracker: holo_track::trackers::KOMGA, name: String::new(), expired: false });
+    }
+    (db, st)
+}
+
+fn matches_asked(st: &mut AppState) -> Vec<(i64, i32)> {
+    st.take_cmds().into_iter().filter_map(|c| if let AppCmd::Tracking(Job::MatchExtension { manga_id, tracker }) = c { Some((manga_id, tracker)) } else { None }).collect()
+}
+
+#[test]
+fn adding_a_komga_title_to_the_library_links_it() {
+    use holo_track::trackers::KOMGA;
+    let (db, mut st) = komga_world(true);
+    let m = db.upsert_manga(&MangaItem { source_id: 42, url: "http://k.test/api/v1/series/0A1".into(), title: "Berserk".into(), ..Default::default() }).unwrap();
+    st.open_manga_detail(m.clone(), &db);
+    st.detail_loading = false;
+    st.cmds.clear();
+    st.toggle_detail_library(&db);
+    assert_eq!(matches_asked(&mut st), vec![(m.id, KOMGA)], "one match, for the extension it belongs to");
+    // Taking it out of the library asks nothing.
+    st.toggle_detail_library(&db);
+    assert!(matches_asked(&mut st).is_empty());
+    // A title already linked is not matched again.
+    store::save_link(db.conn(), m.id, &TrackLink { tracker_id: KOMGA, remote_id: 0, title: "Berserk".into(), tracking_url: "http://k.test/api/v1/series/0A1".into(), ..Default::default() }).unwrap();
+    st.toggle_detail_library(&db);
+    assert!(matches_asked(&mut st).is_empty());
+}
+
+#[test]
+fn a_title_from_another_source_gets_no_match() {
+    let (db, mut st) = komga_world(true);
+    let m = db.upsert_manga(&MangaItem { source_id: 9, url: "/x".into(), title: "Frieren".into(), ..Default::default() }).unwrap();
+    st.open_manga_detail(m, &db);
+    st.detail_loading = false;
+    st.cmds.clear();
+    st.toggle_detail_library(&db);
+    assert!(matches_asked(&mut st).is_empty());
+    // With the switch off a Komga title asks nothing either.
+    let (db, mut st) = komga_world(false);
+    let m = db.upsert_manga(&MangaItem { source_id: 42, url: "/api/v1/series/1".into(), title: "Berserk".into(), ..Default::default() }).unwrap();
+    st.open_manga_detail(m, &db);
+    st.detail_loading = false;
+    st.cmds.clear();
+    st.toggle_detail_library(&db);
+    assert!(st.take_cmds().iter().all(|c| !matches!(c, AppCmd::Tracking(_))));
+}
+
+#[test]
+fn a_looked_title_saves_its_address_and_progress_and_asks_for_no_add() {
+    use holo_track::trackers::KOMGA;
+    let (db, mut st) = komga_world(true);
+    let m = db.upsert_manga(&MangaItem { source_id: 42, url: "/api/v1/series/0A1".into(), title: "Berserk".into(), in_library: true, ..Default::default() }).unwrap();
+    let chs: Vec<ChapterItem> = (1..=5).rev().map(|n| ChapterItem { url: format!("/c{n}"), name: format!("Chapter {n}"), chapter_number: n as f32, ..Default::default() }).collect();
+    db.sync_chapters(m.id, &chs, 1).unwrap();
+    let first = db.list_chapters(m.id).unwrap().into_iter().filter(|c| c.chapter_number <= 2.0).map(|c| c.id).collect::<Vec<_>>();
+    db.set_chapters_read(&first, true).unwrap();
+    let found = holo_track::Found { remote_id: 0, title: "Berserk".into(), url: "/api/v1/series/0A1".into(), total: 5, ..Default::default() };
+    let entry = holo_track::ListEntry { progress: 1, total: 5, status: Some(holo_track::Status::Reading), ..Default::default() };
+    st.on_tracking_event(Event::Looked { manga_id: m.id, tracker: KOMGA, found, entry: Some(entry) }, &db);
+    let l = store::get_link(db.conn(), m.id, KOMGA).unwrap().unwrap();
+    assert_eq!(l.tracking_url, "http://k.test/api/v1/series/0A1", "a short address is made whole with the source's own");
+    assert_eq!((l.total_chapters, l.last_chapter_read), (5, 2.0), "the server is behind: what waits shows");
+    let w = wishes(&db);
+    assert_eq!(w.len(), 1);
+    assert_eq!((w[0].tracker, w[0].field, w[0].value), (KOMGA, Field::Progress, 2.0), "progress only: no add");
+}

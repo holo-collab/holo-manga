@@ -305,6 +305,30 @@ pub fn copy_links(conn: &Connection, from: i64, to: i64) -> R<usize> {
     Ok(links.len())
 }
 
+/// After a title moved to another source: its self-hosted links stay only for the sites in `keep`,
+/// with the address given there (progress and the rest are kept); every other self-hosted link is
+/// removed. Links to other sites are not touched. Says how many were removed or rewritten.
+pub fn fix_self_hosted_links(conn: &Connection, manga_id: i64, keep: &[(i32, String)]) -> R<usize> {
+    let mut changed = 0;
+    for l in list_links(conn, manga_id)? {
+        if !crate::trackers::self_hosted(l.tracker_id) {
+            continue;
+        }
+        match keep.iter().find(|(t, _)| *t == l.tracker_id) {
+            Some((_, url)) if *url == l.tracking_url => {}
+            Some((_, url)) => {
+                save_link(conn, manga_id, &TrackLink { tracking_url: url.clone(), ..l })?;
+                changed += 1;
+            }
+            None => {
+                remove_link(conn, manga_id, l.tracker_id)?;
+                changed += 1;
+            }
+        }
+    }
+    Ok(changed)
+}
+
 // ---- the waiting list ----
 
 const ITEM_COLS: &str = "id, manga_id, tracker_id, media, field, value, by_hand, title, not_before_ms, first_read_ms, tz_offset_ms, made_ms, tries, next_ms, last_error, stuck";

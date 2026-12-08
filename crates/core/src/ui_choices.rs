@@ -479,6 +479,7 @@ impl AppState {
             }
             Choice::TorrentioStore | Choice::TorrentioUpload => self.torrentio_choice_options(c),
             // Nothing in it is the value now: no tick.
+            Choice::TrackingBlock(t) if holo_track::self_hosted(t) => (vec!["Remove".to_string()], usize::MAX),
             Choice::TrackingBlock(_) => (vec!["Open on the site".to_string(), "Remove".to_string()], usize::MAX),
             Choice::TrackingStatus(_) | Choice::TrackingScore(_) | Choice::TrackingDate { .. } => self.tracking_choice_options(c),
             Choice::PlayerGivesWay => (
@@ -613,7 +614,7 @@ impl AppState {
 
     /// A line of the open list is red words (Remove).
     pub fn choice_danger(&self, c: Choice, i: usize) -> bool {
-        matches!(c, Choice::TrackingBlock(_)) && i == 1
+        matches!(c, Choice::TrackingBlock(t) if i == usize::from(!holo_track::self_hosted(t)))
     }
 
     /// The add-on line `i` of list `c` needs when it is not here: the line is greyed, shows
