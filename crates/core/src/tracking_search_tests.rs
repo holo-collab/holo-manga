@@ -172,7 +172,7 @@ fn linking_takes_the_lists_fields_and_pushes_higher_local_progress() {
     let ids: Vec<i64> = db.list_chapters(m.id).unwrap().into_iter().filter(|c| c.chapter_number <= 5.0).map(|c| c.id).collect();
     db.set_chapters_read(&ids, true).unwrap();
     results(&mut st, &db, 1, vec![found(1, true)]);
-    let entry = ListEntry { entry_id: 77, progress: 3, total: 120, status: Some(Status::Reading), score: 8.0, start_ms: 1_700_000_000_000, finish_ms: 0, private: false };
+    let entry = ListEntry { entry_id: 77, progress: 3, total: 120, status: Some(Status::Reading), score: 8.0, start_ms: 1_700_000_000_000, finish_ms: 0, private: false, repeats: 0 };
     st.on_tracking_event(Event::Looked { manga_id: m.id, tracker: MYANIMELIST, found: found(1, true), entry: Some(entry) }, &db);
     let l = store::get_link(db.conn(), m.id, MYANIMELIST).unwrap().unwrap();
     assert_eq!((l.score, l.status, l.library_id, l.start_date), (8.0, 1, 77, 1_700_000_000_000));

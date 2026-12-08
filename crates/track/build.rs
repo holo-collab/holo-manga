@@ -11,6 +11,7 @@
 //   shikimori_phone_id    shikimori_phone_secret    shikimori_desktop_id    shikimori_desktop_secret
 //   hikka_phone_id        hikka_phone_secret        hikka_desktop_id        hikka_desktop_secret
 //   kitsu_secret
+//   mangabaka_id          comick_id        (public clients: an id and no secret)
 //
 // A site's id and secret count as a pair only when both are given. If only one platform's pair is
 // given, both platforms use it. Ids are public names and are written as they are; secrets are

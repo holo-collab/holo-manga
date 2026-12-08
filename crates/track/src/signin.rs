@@ -12,6 +12,13 @@ use std::path::{Path, PathBuf};
 /// How long a sign-in may wait for the person to come back from the browser.
 pub const PENDING_MS: i64 = 600_000;
 
+/// The S256 check value for a verifier: the SHA-256 of its letters, base64url without padding
+/// (RFC 7636). Sent when a sign-in starts; the verifier itself goes with the code.
+pub fn pkce_s256(verifier: &str) -> String {
+    use sha2::{Digest, Sha256};
+    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
 /// A token that would end within this long is swapped before a request is sent with it.
 pub const RENEW_EARLY_MS: i64 = 300_000;
 
@@ -358,6 +365,12 @@ mod tests {
     }
     fn state_of(address: &str) -> String {
         address.split("state=").nth(1).unwrap().split('&').next().unwrap().to_string()
+    }
+
+    #[test]
+    fn pkce_s256_matches_the_rfc_example() {
+        // RFC 7636, appendix B (the plan had a typo in the verifier: it is "r_wW", not "r7wW").
+        assert_eq!(pkce_s256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
     }
 
     #[test]
