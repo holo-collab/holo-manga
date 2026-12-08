@@ -3392,6 +3392,8 @@ impl AppState {
             }
         }
         if count > 0 {
+            // Titles an earlier, stopped check never heard from are not waited for any more.
+            self.stopped_pending.clear();
             self.lib_sync = Some(LibrarySync { total: count, pending, anime, ..Default::default() });
             self.cmds.push(AppCmd::LibraryUpdateProgress { done: 0, total: count, title: String::new(), anime });
         }
@@ -5312,12 +5314,12 @@ impl AppState {
         })
     }
 
-    /// Reloads the library; with DEDUP on, badges count each chapter once.
     /// Goes up each time the library list is read again (for the host's timing log).
     pub fn list_generation(&self) -> u64 {
         self.list_generation
     }
 
+    /// Reloads the library; with DEDUP on, badges count each chapter once.
     pub(crate) fn reload_library(&mut self, db: &MangaDb) {
         // The same read the host's thread makes during a check (`read_library`).
         self.library = library_list(db, self.kind(), self.settings.dedup_chapters, false);

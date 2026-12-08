@@ -213,3 +213,16 @@ fn an_updates_list_read_before_mark_all_read_does_not_bring_the_unread_rows_back
     drop((ui_db, writer));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn titles_a_stopped_check_still_waited_for_are_forgotten_when_the_next_check_starts() {
+    let (ui_db, _writer, mut st, dir) = big_library("forget", 4, 2);
+    st.check_writes_elsewhere = true;
+    st.clock_ms = 10_000;
+    st.queue_library_sync();
+    st.stop_library_check(&ui_db);
+    assert!(!st.stopped_pending.is_empty());
+    st.queue_library_sync();
+    assert!(st.stopped_pending.is_empty(), "a title the stopped check never heard from is not waited for any more");
+    let _ = std::fs::remove_dir_all(&dir);
+}
