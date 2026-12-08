@@ -79,6 +79,30 @@ pub fn generate(file_text: &str, key: &[u8]) -> String {
     // MangaBaka and Comick are public clients: an id and no secret.
     out.push_str(&format!("pub const MANGABAKA_ID: &str = {:?};\n", get("mangabaka_id")));
     out.push_str(&format!("pub const COMICK_ID: &str = {:?};\n", get("comick_id")));
+    out.push_str(&format!("pub const TRACKER_MANIFEST: &str = {:?};\n", manifest(file_text)));
+    out
+}
+
+/// The tracker sites this build holds what they need for, per platform, as one line the
+/// check script reads out of the built program (names and yes/no, never a value). It is
+/// worked out from the same file text as the constants, so it says what they hold.
+pub fn manifest(file_text: &str) -> String {
+    let values = parse(file_text);
+    let has = |name: &str| values.get(name).is_some_and(|v| !v.is_empty());
+    let mut out = String::from("HOLO-TRACKERS");
+    for on in ["phone", "desktop"] {
+        let other = if on == "phone" { "desktop" } else { "phone" };
+        let pair = |site: &str, p: &str| has(&format!("{site}_{p}_id")) && has(&format!("{site}_{p}_secret"));
+        let mut sites: Vec<(&str, bool)> = vec![("anilist", true), ("myanimelist", true), ("kitsu", has("kitsu_secret")), ("mangaupdates", true)];
+        for site in ["shikimori", "bangumi", "hikka"] {
+            sites.push((site, pair(site, on) || pair(site, other)));
+        }
+        sites.push(("mangabaka", has("mangabaka_id")));
+        sites.push(("comick", has("comick_id")));
+        let list: Vec<String> = sites.iter().map(|(n, y)| format!("{n}={}", if *y { "yes" } else { "no" })).collect();
+        out.push_str(&format!(";{on}:{}", list.join(",")));
+    }
+    out.push_str(";END");
     out
 }
 
@@ -175,5 +199,15 @@ mod tests {
         let g = parse_generated(&generate("", &KEY));
         assert_eq!(g.text("BANGUMI_PHONE_ID"), "");
         assert_eq!(g.secret("KITSU_SECRET", &KEY), "");
+    }
+
+    #[test]
+    fn the_manifest_names_what_each_platform_has_and_holds_no_value() {
+        let text = "bangumi_phone_id=bp-id\nbangumi_phone_secret=bp-secret\nshikimori_desktop_id=sd-id\nkitsu_secret=ks\nhikka_desktop_id=h\nhikka_desktop_secret=hs\ncomick_id=c\n";
+        let m = manifest(text);
+        assert!(m.starts_with("HOLO-TRACKERS;phone:anilist=yes,myanimelist=yes,kitsu=yes,mangaupdates=yes,shikimori=no,bangumi=yes,hikka=yes,mangabaka=no,comick=yes;desktop:"), "{m}");
+        assert!(m.ends_with(";END") && m.contains("desktop:anilist=yes"), "{m}");
+        assert!(!m.contains("bp-secret") && !m.contains("sd-id") && !m.contains("ks,"), "no value in it: {m}");
+        assert!(manifest("").contains("kitsu=no,mangaupdates=yes,shikimori=no,bangumi=no,hikka=no,mangabaka=no,comick=no"));
     }
 }

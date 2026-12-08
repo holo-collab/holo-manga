@@ -17,6 +17,10 @@
 // given, both platforms use it. Ids are public names and are written as they are; secrets are
 // scrambled with a fresh random key for every build (the key sits in its own constant), so the
 // secret's plain letters appear nowhere in the built program. The secrets are never printed.
+//
+// The program also holds one line, `HOLO-TRACKERS;phone:...;desktop:...;END`, naming each site
+// and whether this build has what it needs (yes or no, never a value). tools/check-tracker-table.sh
+// reads it out of the built file and refuses a build that hides sites.
 
 #[path = "src/scramble.rs"]
 mod scramble;
@@ -28,9 +32,16 @@ fn main() {
     let text = match std::env::var("HOLO_TRACKER_SECRETS") {
         Ok(path) if !path.is_empty() => {
             println!("cargo:rerun-if-changed={path}");
-            std::fs::read_to_string(&path).unwrap_or_default()
+            std::fs::read_to_string(&path).unwrap_or_else(|e| {
+                // Not silent: a build that can't read the file hides most tracker sites.
+                println!("cargo:warning=HOLO_TRACKER_SECRETS names a file that can't be read ({e}): the build holds no tracker secrets");
+                String::new()
+            })
         }
-        _ => String::new(),
+        _ => {
+            println!("cargo:warning=HOLO_TRACKER_SECRETS is not set: the build holds no tracker secrets and hides most tracker sites");
+            String::new()
+        }
     };
     let mut key = [0u8; 32];
     getrandom::getrandom(&mut key).expect("no random numbers for the build key");
