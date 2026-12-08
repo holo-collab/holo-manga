@@ -73,7 +73,7 @@ class UpdateNotificationTextTest {
     @Test fun noConnectionSaidOnceAndNothingListedAsFailed() {
         val t = n.doneText(0, 0, 189, emptyList(), false, true)!!
         assertEquals("Couldn't check for updates", t.title)
-        assertEquals(listOf("No connection. Will try again later."), t.lines)
+        assertEquals(listOf("No connection"), t.lines)
     }
 
     @Test fun nothingToSayGivesNothing() {

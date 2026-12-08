@@ -16,7 +16,7 @@ class TorrentioRoute(
 ) {
     companion object {
         const val NEEDS = "Needs Torrentio. Get it in Add-ons."
-        const val OFF_ON_MOBILE = "Playing from torrents is off on mobile data. You can change it in Add-ons, Torrentio."
+        const val OFF_ON_MOBILE = "Playing from torrents is off on mobile data"
         private const val FIRST = 7_340_000_000L
         private const val LAST = 7_340_000_099L
         const val TOKEN = "tio|"

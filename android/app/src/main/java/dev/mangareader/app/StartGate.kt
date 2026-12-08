@@ -15,7 +15,7 @@ import java.util.concurrent.TimeoutException
  */
 class StartGate<T : Any>(private val limitMs: Long, private val pool: Executor) {
     companion object {
-        const val TOO_SLOW = "The add-on is slow to start. Try again in a moment."
+        const val TOO_SLOW = "The add-on is slow to start"
     }
 
     private val lock = Any()

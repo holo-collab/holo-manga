@@ -1373,14 +1373,7 @@ class MainActivity : Activity() {
                 typeface = Typeface.DEFAULT_BOLD
                 setPadding((18 * d).toInt(), (14 * d).toInt(), (18 * d).toInt(), (10 * d).toInt())
             }
-            val tvHint = TextView(this).apply {
-                text = "Long-press & drag handles to copy any part of the text"
-                setTextColor(Color.parseColor("#8A8A8A"))
-                textSize = 11.5f
-                setPadding((18 * d).toInt(), 0, (18 * d).toInt(), (10 * d).toInt())
-            }
             box.addView(tvTitle)
-            box.addView(tvHint)
             box.addView(
                 View(this).apply { setBackgroundColor(Color.parseColor("#33B5E5")) },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (2 * d).toInt())
@@ -1908,7 +1901,6 @@ class MainActivity : Activity() {
 
                 val prompt = BiometricPrompt.Builder(this)
                     .setTitle("Enable Fingerprint Unlock")
-                    .setSubtitle("Lock your Private Library key in hardware TEE")
                     .setNegativeButton("Skip", mainExecutor) { _, _ ->
                         Arrays.fill(keyCopy, 0.toByte())
                         biometricPromptActive = false
@@ -1989,7 +1981,6 @@ class MainActivity : Activity() {
 
                 val prompt = BiometricPrompt.Builder(this)
                     .setTitle("Unlock Private Library")
-                    .setSubtitle("Scan your fingerprint to access private manga")
                     .setNegativeButton("Use Password", mainExecutor) { _, _ ->
                         biometricPromptActive = false
                         nativePrivateBioResult(3, null, "")
@@ -2115,7 +2106,7 @@ class MainActivity : Activity() {
 
     private fun showRestoreDestinationDialog(tmpPath: String) {
         val msg = TextView(this).apply {
-            text = "Where should the titles in this backup go? The private library is hidden behind its lock."
+            text = "Where should the titles in this backup go?"
             setTextColor(Color.parseColor("#D8D8D8"))
             textSize = 14f
         }

@@ -164,7 +164,7 @@ class LibraryUpdateNotifier(private val activity: Context) {
         fun titleLine(u: Updated): String = if (u.items > 0) "${u.items} new · ${u.title}" else u.title
 
         const val MAX_LINES = 6
-        const val CONTINUE_LINE = "Open Updates to continue where it stopped"
+        const val CONTINUE_LINE = "The rest were not checked"
 
         data class DoneText(val title: String, val collapsed: String, val lines: List<String>)
 
@@ -182,7 +182,7 @@ class LibraryUpdateNotifier(private val activity: Context) {
             checked: Int = 0,
         ): DoneText? {
             if (noConnection) {
-                val line = "No connection. Will try again later."
+                val line = "No connection"
                 return DoneText("Couldn't check for updates", line, listOf(line))
             }
             if (stopped) return stoppedText(newItems, updatedTitles, failed, titles, anime, total, checked)

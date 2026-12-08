@@ -146,7 +146,7 @@ class TorrentioRouteTest {
         mobileData = false
         val (json, err) = route(metered = true).resolve("tio|a|1")
         assertEquals("{}", json)
-        assertEquals("Playing from torrents is off on mobile data. You can change it in Add-ons, Torrentio.", err)
+        assertEquals("Playing from torrents is off on mobile data", err)
         assertFalse(seen.any { it.contains("/resolve") })
     }
 

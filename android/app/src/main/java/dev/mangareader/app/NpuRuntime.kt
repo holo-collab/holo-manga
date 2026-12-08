@@ -104,7 +104,7 @@ object NpuRuntime {
         return when {
             !chip.isQualcomm -> "${chip.label} · using the graphics chip"
             isInstalled(ctx) -> "${chip.label} · AI chip ready"
-            else -> "Optional, faster: tap INSTALL to download Qualcomm's AI chip files. Uses the graphics chip until then"
+            else -> "${chip.label} · AI chip files not installed"
         }
     }
 
