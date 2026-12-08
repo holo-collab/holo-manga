@@ -55,19 +55,27 @@ final class HoloTouchUITests: XCTestCase {
 
     // Browse > Extensions > the address box: type a repo list address with the iOS keyboard, Return,
     // and the list is read from the web.
+    // Browse > Extensions > the lists page > the address box (positions are fractions of the screen).
+    func openAddressBox(_ app: XCUIApplication) {
+        tap(app, 0.68, 0.919)  // Browse
+        sleep(2)
+        tap(app, 0.73, 0.16)  // Extensions
+        sleep(2)
+        tap(app, 0.9, 0.1)  // the lists
+        sleep(2)
+        tap(app, 0.5, 0.168)  // the address box
+        sleep(2)
+    }
+
     func testAddExtensionListByKeyboard() {
         let app = start()
-        tap(app, 0.68, 0.919)
-        sleep(2)
-        tap(app, 0.5, 0.84)  // Extensions
-        sleep(2)
+        openAddressBox(app)
         shot("net-0-extensions")
-        tap(app, 0.5, 0.169)  // the address box
         sleep(2)
         shot("net-1-keyboard")
         let field = app.textFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5), "a text field is laid over the box")
-        field.typeText("https://raw.githubusercontent.com/keiyoushi/extensions/repo/")
+        field.typeText(list)
         sleep(1)
         shot("net-2-typed")
         field.typeText("\n")
@@ -141,12 +149,8 @@ final class HoloTouchUITests: XCTestCase {
     // Browse > Extensions > Add a list: the test list's address typed and confirmed.
     func testExt1AddList() {
         let app = start()
-        tap(app, 0.68, 0.919)  // Browse
-        wait(1.5)
-        tap(app, 0.5, 0.837)  // Extensions
-        wait(1.5)
+        openAddressBox(app)
         shot("ext-1-extensions-empty")
-        tap(app, 0.5, 0.169)  // Add a list
         let field = app.textFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.typeText(list)
