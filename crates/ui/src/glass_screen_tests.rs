@@ -475,21 +475,60 @@ fn a_dialog_sized_piece_already_has_the_heavy_frost() {
 fn glass_of_a_button_size_is_drawn_exactly_as_before() {
     let Some((gl, mut r)) = setup() else { return eprintln!("no graphics card: skipped") };
     // A fingerprint of the picture, taken with the numbers as they were before big glass got
-    // deeper: if a small piece changes by even one step, this changes.
-    let mut sums = [0u64; 2];
+    // deeper: if a small piece changes, this changes. Not a hash of every byte: graphics chips
+    // round a step differently (two cards and a Mac differ by one step of 255 here), so the
+    // fingerprint is the green value at a grid of points (five rows through the piece, from
+    // its top rim to its foot, thirty places along each), each allowed two steps either way.
+    // A frost deeper or a rim lit differently moves these by tens.
     for (k, dark) in [true, false].into_iter().enumerate() {
         let img = render(&gl, &mut r, |b| {
             fine_text(b, dark);
             piece(b, dark, CAP);
         });
-        sums[k] = img.iter().enumerate().fold(0u64, |a, (i, v)| a.wrapping_mul(31).wrapping_add(*v as u64 + i as u64 % 7));
+        let got = small_glass_fingerprint(&img);
+        let want = &SMALL_GLASS_BEFORE[k];
+        let far = got.iter().zip(want).filter(|(a, b)| a.abs_diff(**b) > 2).count();
+        assert_eq!(far, 0, "dark={dark}: small glass changed at {far} of {} points: {got:?}", want.len());
     }
-    assert_eq!(sums, SMALL_GLASS_BEFORE, "small glass changed: {sums:?}");
 }
 
-// Both are new on purpose: glass at rest is flat inside with a faint, narrow edge light, as in
-// Apple's kit (it had a wide band of light reaching in from the rim).
-const SMALL_GLASS_BEFORE: [u64; 2] = [15788922031097639491, 100624574777983582];
+const FINGERPRINT_ROWS: [u32; 5] = [112, 120, 142, 164, 172];
+
+fn small_glass_fingerprint(img: &[u8]) -> Vec<u8> {
+    FINGERPRINT_ROWS.iter().flat_map(|&y| (0..30).map(move |i| (y, 104 + i * 8))).map(|(y, x)| img[((y * W + x) * 4 + 1) as usize]).collect()
+}
+
+#[test]
+fn the_fingerprint_tolerates_a_step_but_not_a_different_frost() {
+    // The guard itself: the fingerprint of the heavy frost (a tall piece) is far from the
+    // small piece's, so two steps of leeway do not blind it.
+    let Some((gl, mut r)) = setup() else { return eprintln!("no graphics card: skipped") };
+    let img = render(&gl, &mut r, |b| {
+        fine_text(b, true);
+        piece(b, true, Rect { x: CAP.x, y: CAP.y - 60.0, w: CAP.w, h: 190.0 });
+    });
+    let far = small_glass_fingerprint(&img).iter().zip(&SMALL_GLASS_BEFORE[0]).filter(|(a, b)| a.abs_diff(**b) > 2).count();
+    assert!(far > 20, "a differently frosted piece must show in the fingerprint ({far} points differ)");
+}
+
+// New on purpose: glass at rest is flat inside with a faint, narrow edge light, as in Apple's
+// kit (it had a wide band of light reaching in from the rim). Dark theme, then light.
+const SMALL_GLASS_BEFORE: [[u8; 150]; 2] = [
+    [
+    0, 0, 100, 43, 52, 52, 52, 64, 43, 52, 52, 52, 64, 43, 52, 52, 52, 64, 43, 52, 52, 52, 64, 43, 52, 52, 58, 169, 0, 255,
+    0, 52, 57, 41, 48, 47, 47, 55, 41, 48, 47, 47, 55, 41, 48, 47, 47, 55, 41, 48, 47, 47, 55, 41, 48, 47, 48, 54, 45, 255,
+    46, 47, 54, 41, 48, 47, 47, 54, 41, 48, 47, 47, 54, 41, 48, 47, 47, 54, 41, 48, 47, 47, 54, 41, 48, 47, 47, 54, 41, 55,
+    0, 56, 58, 41, 48, 47, 47, 55, 41, 48, 47, 47, 55, 41, 48, 47, 47, 55, 41, 48, 47, 47, 55, 41, 48, 47, 48, 54, 51, 255,
+    0, 0, 249, 45, 54, 56, 55, 70, 45, 54, 56, 55, 70, 45, 54, 56, 55, 70, 45, 54, 56, 55, 70, 45, 54, 56, 66, 255, 0, 255,
+    ],
+    [
+    255, 255, 193, 232, 223, 223, 223, 212, 231, 223, 223, 223, 212, 231, 223, 223, 223, 212, 231, 223, 223, 223, 212, 231, 223, 223, 218, 104, 255, 0,
+    255, 222, 219, 233, 227, 229, 228, 222, 233, 227, 229, 228, 222, 233, 227, 229, 228, 222, 233, 227, 229, 228, 222, 233, 227, 229, 228, 221, 229, 0,
+    228, 228, 222, 234, 227, 229, 228, 222, 234, 227, 229, 228, 222, 234, 227, 229, 228, 222, 234, 227, 229, 228, 222, 234, 227, 229, 228, 222, 233, 215,
+    255, 215, 217, 233, 227, 228, 227, 221, 233, 227, 228, 227, 221, 233, 227, 228, 227, 221, 233, 227, 228, 227, 221, 233, 227, 228, 227, 218, 211, 0,
+    255, 255, 6, 219, 209, 208, 209, 194, 218, 209, 208, 209, 194, 218, 209, 208, 209, 194, 218, 209, 208, 209, 194, 218, 209, 208, 197, 0, 255, 0,
+    ],
+];
 
 #[test]
 fn big_glass_hides_text_drawn_after_the_first_glass_of_the_screen() {
