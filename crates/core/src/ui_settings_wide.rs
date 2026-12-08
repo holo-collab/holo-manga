@@ -469,12 +469,13 @@ impl AppState {
     /// side panel. (The window under 900 dp keeps the list of sections that open.)
     /// What About says is drawing the page: OpenGL ES on a phone, the computer's own graphics system.
     pub fn renderer_words(&self) -> String {
-        if !self.desktop {
-            "OpenGL ES 3.0".into()
-        } else if self.graphics_name.is_empty() {
-            "Not known".into()
-        } else {
+        // A platform that draws with something else says what (iPhone: Metal); Android's is OpenGL ES.
+        if !self.graphics_name.is_empty() {
             self.graphics_name.clone()
+        } else if !self.desktop {
+            "OpenGL ES 3.0".into()
+        } else {
+            "Not known".into()
         }
     }
 

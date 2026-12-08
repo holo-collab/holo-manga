@@ -929,3 +929,11 @@ fn an_add_on_the_platform_cannot_run_is_not_listed_and_nothing_needing_it_shows(
     assert!(st.addons_listed().contains(&Addon::TranslationPack) && !st.addons_listed().contains(&Addon::Torrentio));
     assert!(!st.addons_empty());
 }
+
+#[test]
+fn about_names_the_drawing_system_the_platform_gives_and_android_keeps_its_own() {
+    let (_, mut st) = device(false);
+    assert_eq!(st.renderer_words(), "OpenGL ES 3.0", "a phone that names nothing draws with OpenGL ES");
+    st.graphics_name = "Metal".into();
+    assert_eq!(st.renderer_words(), "Metal");
+}

@@ -639,6 +639,7 @@ impl App {
         if self.gfx.is_none() {
             match Gfx::new(ui.layer(), self.px()) {
                 Ok(g) => {
+                    self.state.graphics_name = "Metal".to_string();
                     self.gfx = Some(g);
                     self.clock0 = Instant::now();
                     self.dirty = true;
