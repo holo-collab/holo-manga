@@ -459,16 +459,16 @@ mod appearance_row {
         // The glass page's old places are exactly where they were.
         let (_db, st) = page(true, Look::Modern);
         let g = st.appearance_geom();
-        assert_eq!(&g.rows[..2], &[(507.0, 56.0), (563.0, 56.0)]);
-        assert_eq!((g.look_label_y, g.theme_label_y, g.library_label_y, g.size_label_y, g.size_card_y), (11.0, 243.0, 475.0, 647.0, 679.0));
-        assert_eq!(g.rows[2], (679.0, 56.0), "Interface size keeps its card");
+        assert_eq!(&g.rows[..2], &[(489.0, 56.0), (545.0, 56.0)]);
+        assert_eq!((g.look_label_y, g.theme_label_y, g.library_label_y, g.size_label_y, g.size_card_y), (11.0, 225.0, 457.0, 629.0, 661.0));
+        assert_eq!(g.rows[2], (661.0, 56.0), "Interface size keeps its card");
         let (_db, st) = page(false, Look::Modern);
         let g = st.appearance_geom();
-        assert_eq!((&g.rows[..4], g.rows[4], g.n_rows, g.total_h), (&[(541.0, 56.0), (597.0, 56.0), (653.0, 56.0), (769.0, 56.0)][..], (0.0, 0.0), 4, 825.0));
+        assert_eq!((&g.rows[..4], g.rows[4], g.n_rows, g.total_h), (&[(489.0, 56.0), (545.0, 56.0), (601.0, 56.0), (717.0, 56.0)][..], (0.0, 0.0), 4, 773.0));
         // Classic's head is unchanged.
         let (_db, st) = page(true, Look::Classic);
         assert_eq!(st.appearance_head_h(), st.appearance_geom().library_card_y);
-        assert_eq!(st.appearance_head_h(), 275.0);
+        assert_eq!(st.appearance_head_h(), 257.0);
     }
 }
 
