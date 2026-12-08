@@ -226,3 +226,79 @@ fn titles_a_stopped_check_still_waited_for_are_forgotten_when_the_next_check_sta
     assert!(st.stopped_pending.is_empty(), "a title the stopped check never heard from is not waited for any more");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// How long the other connection (the drawing thread's) waits for the write lock while `work`
+/// runs on this one: asks for it over and over and keeps the longest wait.
+fn longest_wait_for_the_write_lock(path: &std::path::Path, work: impl FnOnce()) -> std::time::Duration {
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (flag, p) = (stop.clone(), path.to_path_buf());
+    let drawing = std::thread::spawn(move || {
+        let db = MangaDb::open(&p).unwrap();
+        let mut longest = std::time::Duration::ZERO;
+        while !flag.load(std::sync::atomic::Ordering::Relaxed) {
+            let t = std::time::Instant::now();
+            db.conn().execute_batch("BEGIN IMMEDIATE").unwrap();
+            let waited = t.elapsed();
+            db.conn().execute_batch("COMMIT").unwrap();
+            longest = longest.max(waited);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        longest
+    });
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    work();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    drawing.join().unwrap()
+}
+
+#[test]
+fn a_check_holds_the_write_lock_for_one_title_at_a_time_and_briefly() {
+    // 300 titles of 20 chapters, and one of 1500 (the biggest a library has).
+    let (ui_db, writer, _st, dir) = big_library("hold", 300, 20);
+    let path = dir.join("manga.db");
+    let big = ui_db.upsert_manga(&MangaItem { source_id: 5, url: "/m/big".into(), title: "Big".into(), in_library: true, ..Default::default() }).unwrap();
+    ui_db.refresh_chapters(big.id, &chapters(9999, 1500), 1).unwrap();
+    let mut slowest_save = std::time::Duration::ZERO;
+    let wait = longest_wait_for_the_write_lock(&path, || {
+        for i in (0..300).chain([9999]) {
+            let url = if i == 9999 { "/m/big".to_string() } else { format!("/m/{i}") };
+            let n = if i == 9999 { 1501 } else { 21 };
+            let t = std::time::Instant::now();
+            let saved = save_check_answer(&writer, CheckAnswer { source_id: if i == 9999 { 5 } else { 5 + (i % 3) as i64 }, manga_url: url, chapters: chapters(i, n), error: None, now_ms: 2 });
+            slowest_save = slowest_save.max(t.elapsed());
+            assert_eq!(saved.result, Ok(1), "title {i}");
+        }
+    });
+    // The lock is held only while one title is saved, so no wait is longer than the slowest save.
+    assert!(slowest_save < std::time::Duration::from_millis(400), "one title's save took {slowest_save:?}");
+    assert!(wait < slowest_save + std::time::Duration::from_millis(100), "the drawing side waited {wait:?} for the lock, longer than one title's save ({slowest_save:?})");
+    drop((ui_db, writer));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reading_the_whole_library_again_never_holds_the_write_lock() {
+    let (ui_db, writer, _st, dir) = big_library("readlock", 300, 20);
+    let path = dir.join("manga.db");
+    let ask = LibraryReadAsk { generation: 0, updates_generation: 0, kind: 0, dedup: true, private: true, updates: true };
+    let wait = longest_wait_for_the_write_lock(&path, || {
+        for _ in 0..5 {
+            let r = read_library(&writer, &ask);
+            assert_eq!(r.library.len(), 300);
+        }
+    });
+    assert!(wait < std::time::Duration::from_millis(30), "the drawing side waited {wait:?} for the write lock while the library was read");
+    drop((ui_db, writer));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_check_of_a_title_that_has_not_changed_rewrites_no_chapter_rows() {
+    let (ui_db, writer, _st, dir) = big_library("same", 2, 1200);
+    let before = writes(&writer);
+    let saved = save_check_answer(&writer, CheckAnswer { source_id: 5, manga_url: "/m/0".into(), chapters: chapters(0, 1200), error: None, now_ms: 2 });
+    assert_eq!(saved.result, Ok(0));
+    assert!(writes(&writer) - before <= 2, "{} writes for 1200 chapters that did not change", writes(&writer) - before);
+    drop((ui_db, writer));
+    let _ = std::fs::remove_dir_all(&dir);
+}

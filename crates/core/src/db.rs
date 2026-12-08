@@ -14,6 +14,15 @@ pub struct MangaDb {
     conn: Connection,
 }
 
+/// The busy handler of every connection: tries again in a millisecond, for up to 5 s.
+fn wait_for_the_write_lock(tries: i32) -> bool {
+    if tries >= 5000 {
+        return false;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    true
+}
+
 impl MangaDb {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         if let Some(parent) = path.parent() {
@@ -38,7 +47,11 @@ impl MangaDb {
     /// fails at once with "database is locked" when the other one is writing, busy timeout or not.
     fn configure(mut conn: Connection) -> Connection {
         conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
-        let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+        // SQLite's own wait backs off to 100 ms between tries, so a short write on the drawing
+        // thread could sit out several of the check's saves, which follow each other with no gap
+        // but a few microseconds. Trying again every millisecond gets it in at the first gap.
+        // Gives up after 5 s, like the busy timeout it replaces.
+        let _ = conn.busy_handler(Some(wait_for_the_write_lock));
         conn
     }
 
@@ -800,8 +813,10 @@ impl MangaDb {
                 .optional()?;
             if exists.is_some() {
                 self.conn.execute(
+                    // Only a row that differs is written: a check finds nearly all of them as they were.
                     "UPDATE chapters SET name = ?1, scanlator = ?2, chapter_number = ?3, date_upload = ?4, source_order = ?5
-                     WHERE manga_id = ?6 AND url = ?7",
+                     WHERE manga_id = ?6 AND url = ?7
+                       AND (name IS NOT ?1 OR scanlator IS NOT ?2 OR chapter_number IS NOT ?3 OR date_upload IS NOT ?4 OR source_order IS NOT ?5)",
                     params![ch.name, ch.scanlator, ch.chapter_number, ch.date_upload, idx as i64, manga_id, ch.url],
                 )?;
             } else {

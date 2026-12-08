@@ -541,6 +541,14 @@ pub fn log_rows(conn: &Connection, limit: usize) -> R<Vec<LogRow>> {
     rows.collect()
 }
 
+fn wait_for_the_write_lock(tries: i32) -> bool {
+    if tries >= 5000 {
+        return false;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    true
+}
+
 /// The tracker worker's own connection to the app's database file.
 pub fn open_connection(path: &std::path::Path) -> R<Connection> {
     let mut c = Connection::open(path)?;
@@ -548,7 +556,9 @@ pub fn open_connection(path: &std::path::Path) -> R<Connection> {
     // deferred one fails at once, whatever the busy timeout, when the app's other connection
     // is writing (the busy wait only applies to a lock asked for at the start).
     c.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
-    let _ = c.busy_timeout(std::time::Duration::from_secs(5));
+    // Tries again every millisecond (up to 5 s) rather than backing off to 100 ms between
+    // tries, so it gets in at the first gap between the library check's saves.
+    let _ = c.busy_handler(Some(wait_for_the_write_lock));
     let _ = c.execute_batch("PRAGMA foreign_keys = ON;");
     Ok(c)
 }
