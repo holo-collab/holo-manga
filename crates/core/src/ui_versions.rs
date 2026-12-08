@@ -229,7 +229,7 @@ impl AppState {
         } else if self.player_error_picks_version() {
             "Pick another version"
         } else {
-            "Tap to try again"
+            "Try again"
         };
         (said, act.to_string())
     }

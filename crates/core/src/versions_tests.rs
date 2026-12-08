@@ -670,7 +670,7 @@ fn another_source_keeps_the_usual_way_back_from_the_same_message() {
     st.on_videos_loaded(r#"[{"name":"S","lazy":false,"token":"9|0","videos":[{"token":"9|0|0","title":"1080p","url":"","preferred":false}]}]"#, "");
     st.on_video_resolved(&resolved("9|0|0"), "");
     st.on_playback_error(CANT_SHOW);
-    assert_eq!(st.player_error_words(), (CANT_SHOW.to_string(), "Tap to try again".to_string()));
+    assert_eq!(st.player_error_words(), (CANT_SHOW.to_string(), "Try again".to_string()));
 }
 
 #[test]

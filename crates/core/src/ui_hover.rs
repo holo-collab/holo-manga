@@ -209,6 +209,11 @@ impl AppState {
         if self.player_shows_episodes_button() {
             out.push(HoverSpot { rect: self.player_episodes_rect(), tip: "Episodes" });
         }
+        if self.player_failed() {
+            // Nothing to play: the card's one button is all that is left in the middle.
+            out.insert(0, HoverSpot { rect: self.player_error_button_rect(), tip: "" });
+            return;
+        }
         out.push(HoverSpot { rect: self.player_play_rect(), tip: "Play or pause (Space)" });
         out.push(HoverSpot { rect: self.player_skip_rect(-1), tip: "Skip back (Left arrow)" });
         out.push(HoverSpot { rect: self.player_skip_rect(1), tip: "Skip forward (Right arrow)" });

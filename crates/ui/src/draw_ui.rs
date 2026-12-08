@@ -6925,8 +6925,9 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
             }
         }
 
-        // Centre: −skip, play / pause, +skip.
-        if !busy {
+        // Centre: −skip, play / pause, +skip (none of it once the video failed).
+        let failed = error.is_some();
+        if !busy && !failed {
             let pr = st.player_play_rect();
             batch.rect(pr, Rgba::hex(0x000000).with_alpha(0.5), 0.0);
             let (cx, cy) = (pr.x + pr.w * 0.5, pr.y + pr.h * 0.5);
@@ -6937,7 +6938,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
                 draw_play_icon(batch, cx + 3.0 * d, cy, 30.0 * d, Rgba::hex(0xF5F5F5));
             }
         }
-        for dir in [-1, 1] {
+        for dir in [-1, 1].into_iter().filter(|_| !failed) {
             let sr = st.player_skip_rect(dir);
             batch.rect(sr, Rgba::hex(0x000000).with_alpha(0.45), 0.0);
             let lbl = format!("{}{}", if dir < 0 { "−" } else { "+" }, skip_s);
@@ -6958,14 +6959,14 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         let dl = fmt_ms(dur);
         let dw = r.measure(&dl, 12.5 * d, 120.0 * d, Weight::Regular);
         r.text(gl, batch, &dl, bar.x + bar.w - dw, bar.y - 6.0 * d, 12.5 * d, 120.0 * d, Rgba::hex(0x9A9A9A), Weight::Regular);
-        if has_prev {
+        if has_prev && !failed {
             let pr = st.player_prev_rect();
             batch.rect(pr, Rgba::hex(0x000000).with_alpha(0.55), 0.0);
             batch.outline(pr, Rgba::hex(0x33B5E5), 0.0, 1.5 * d);
             let pw = r.measure("‹  Previous", 13.0 * d, pr.w, Weight::Bold);
             r.text(gl, batch, "‹  Previous", pr.x + (pr.w - pw) * 0.5, pr.y + 26.0 * d, 13.0 * d, pr.w, Rgba::hex(0x33B5E5), Weight::Bold);
         }
-        if has_next {
+        if has_next && !failed {
             let nr = st.player_next_rect();
             batch.rect(nr, Rgba::hex(0x33B5E5), 0.0);
             let nw = r.measure("Next episode  ›", 13.0 * d, nr.w, Weight::Bold);
@@ -7022,8 +7023,14 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         let card = if modern { Rgba::hex(crate::media_draw::media_pal(st).glass).with_alpha(0.92) } else { Rgba::hex(0x181818).with_alpha(0.92) };
         batch.rect(c, card, if modern { 24.0 * d } else { 0.0 });
         r.text(gl, batch, "Can't play this video", bx + 16.0 * d, by + 30.0 * d, 15.0 * d, bw - 32.0 * d, Rgba::hex(0xF5F5F5), Weight::Bold);
-        r.text(gl, batch, &err, bx + 16.0 * d, by + 56.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(0xFF4444), Weight::Regular);
-        r.text(gl, batch, &says(st, &st.player_error_words().1), bx + 16.0 * d, by + 82.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(0x33B5E5), Weight::Bold);
+        r.text(gl, batch, &capitalised(&err), bx + 16.0 * d, by + 56.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(0xFF4444), Weight::Regular);
+        // The one action is a real button with its own label; the highlight (big-screen mode) is
+        // drawn by the page's own focus frame.
+        let b = st.player_error_button_rect();
+        let label = st.player_error_words().1;
+        batch.rect(b, Rgba::hex(0xFFFFFF).with_alpha(0.10), if modern { 22.0 * d } else { 0.0 });
+        let lw = r.measure(&label, 14.0 * d, b.w - 16.0 * d, Weight::Bold);
+        r.text(gl, batch, &label, b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, 14.0 * d, b.w - 16.0 * d, Rgba::hex(0x33B5E5), Weight::Bold);
     }
 
     if st.pop_glass() {
@@ -7287,6 +7294,12 @@ fn counted(n: i64, one: &str) -> String {
 }
 
 /// Phone wording for a mouse: "Tap" becomes "Click" on the desktop.
+/// A reason in a few plain words starts with a capital.
+fn capitalised(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
+}
+
 fn says(st: &AppState, phone: &str) -> String {
     if st.big_on() {
         st.neutral_words(phone)

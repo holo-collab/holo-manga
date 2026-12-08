@@ -91,3 +91,45 @@ fn the_bars_of_the_reader_and_the_player_carry_a_whole_blue_frame() {
         }
     }
 }
+
+/// Pictures of the player after a failed load, for looking at: every look, big-screen mode on and off.
+/// Saved as raw RGBA in the folder named by `BIG_SHOTS` (nothing is written without it).
+#[test]
+fn the_failed_player_boards() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let Ok(dir) = std::env::var("BIG_SHOTS") else { return };
+    use manga_core::ui::modal_samples::SampleSetup;
+    use manga_core::model::Look;
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for look in [Look::Classic, Look::Modern] {
+        for big in [false, true] {
+            let (w, h) = (1280.0f32, 800.0f32);
+            let setup = SampleSetup { look, frosted: look == Look::Modern, ..big_setup(w, h) };
+            let (db, mut st) = modal_sample(ModalKind::PlayerPanel, setup);
+            st.close_modals_for_sample();
+            let p = st.player.as_mut().unwrap();
+            p.drawer_open = false;
+            p.osd_visible = true;
+            p.osd_until = u64::MAX / 2;
+            p.error = Some("loading failed".into());
+            p.playing = false;
+            if big {
+                st.settings.big_screen = true;
+                st.big.on = true;
+                st.big_press(PadButton::Pad(Dir::Down), NOW, &db);
+            }
+            st.fit_frame();
+            let mut batch = Batch::new();
+            for _ in 0..30 {
+                st.advance_motion_ms(100.0);
+                draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+            }
+            let px = gl.capture((w as u32, h as u32));
+            std::fs::create_dir_all(&dir).unwrap();
+            let name = format!("{}_{}", if look == Look::Classic { "classic" } else { "modern" }, if big { "big" } else { "normal" });
+            std::fs::write(format!("{dir}/{name}.rgba"), &px).unwrap();
+        }
+    }
+}

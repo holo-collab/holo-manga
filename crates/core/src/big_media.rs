@@ -200,6 +200,15 @@ impl AppState {
         if self.media_bars_lit() { self.media_bar_targets() } else { Vec::new() }
     }
 
+    fn media_try_again_target(&self) -> Target {
+        let r = self.player_error_button_rect();
+        let w = Rect::new(r.x + self.frame_shift(), r.y, r.w, r.h);
+        let whole = [w.x.round() as i32, w.y.round() as i32, w.w.round() as i32, w.h.round() as i32];
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        ("media-bar", Some(BigPage::Player as u8), whole).hash(&mut h);
+        Target { id: h.finish(), rect: w }
+    }
+
     pub(crate) fn bs_reader_press(&mut self, b: PadButton, now_ms: u64, db: &MangaDb) -> bool {
         if self.media_panel_open() {
             return self.bs_kept_press(b, now_ms, db);
@@ -270,14 +279,22 @@ impl AppState {
         if self.media_panel_open() {
             return self.bs_kept_targets();
         }
-        if self.media_bars_lit() { self.media_bar_targets() } else { Vec::new() }
+        if self.media_bars_lit() {
+            return self.media_bar_targets();
+        }
+        // A failed video: its one button holds the highlight, bars or no bars.
+        if self.player_failed() {
+            return vec![self.media_try_again_target()];
+        }
+        Vec::new()
     }
 
     pub(crate) fn bs_player_press(&mut self, b: PadButton, now_ms: u64, db: &MangaDb) -> bool {
         if self.media_panel_open() {
             return self.bs_kept_press(b, now_ms, db);
         }
-        let lit = self.media_bars_lit();
+        let failed = self.player_failed();
+        let lit = self.media_bars_lit() || failed;
         if lit {
             // Any press while the bars carry the highlight keeps them showing a while longer.
             self.big.media.idle = 0.0;
@@ -287,7 +304,7 @@ impl AppState {
         }
         match b {
             PadButton::B => {
-                if lit {
+                if lit && !failed {
                     self.media_hide_bars();
                     true
                 } else {

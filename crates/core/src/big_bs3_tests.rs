@@ -2,6 +2,8 @@
 
 use super::big_kept_samples::{extensions_tab_sample, kept_setup};
 use super::big_input::InputTimer;
+use super::big_samples::big_setup;
+use super::modal_samples::{modal_sample, SampleSetup};
 use super::*;
 
 const NOW: u64 = 5_000;
@@ -119,4 +121,81 @@ fn a_controller_at_rest_does_nothing_and_down_and_up_repeat_at_the_same_pace() {
         n
     };
     assert_eq!(count(0.9), count(-0.9), "up and down repeat at the same pace");
+}
+
+// ---- The player after a failed load ----
+
+fn failed_player(look: Look, big: bool, w: f32, h: f32) -> (MangaDb, AppState) {
+    let setup = SampleSetup { look, frosted: look == Look::Modern, ..big_setup(w, h) };
+    let (db, mut st) = modal_sample(ModalKind::PlayerPanel, setup);
+    st.close_modals_for_sample();
+    let p = st.player.as_mut().unwrap();
+    p.drawer_open = false;
+    p.osd_visible = true;
+    p.osd_until = u64::MAX / 2;
+    p.error = Some("Loading failed".into());
+    p.playing = false;
+    if big {
+        st.settings.big_screen = true;
+        st.big.on = true;
+    }
+    st.cmds.clear();
+    st.fit_frame();
+    (db, st)
+}
+
+fn inside(outer: Rect, r: Rect) -> bool {
+    r.x >= outer.x - 0.5 && r.y >= outer.y - 0.5 && r.x + r.w <= outer.x + outer.w + 0.5 && r.y + r.h <= outer.y + outer.h + 0.5
+}
+
+#[test]
+fn a_failed_video_leaves_no_transport_button_to_see_light_or_press() {
+    for look in [Look::Classic, Look::Modern] {
+        for big in [false, true] {
+            let (db, mut st) = failed_player(look, big, 1280.0, 800.0);
+            let label = format!("{look:?} big={big}");
+            let button = st.player_error_button_rect();
+            assert!(inside(st.player_error_rect(), button), "{label}: the button sits inside the card");
+            // The places of the centre buttons hold no spot, and no target but the one button.
+            let transport = [st.player_play_rect(), st.player_skip_rect(-1), st.player_skip_rect(1), st.player_prev_rect(), st.player_next_rect()];
+            for sp in st.hover_spots_at_probe(None) {
+                for t in transport {
+                    assert!(!(sp.rect.x == t.x && sp.rect.y == t.y), "{label}: a transport button {t:?} is still a control");
+                }
+            }
+            if big {
+                // The bars may carry the highlight; with nothing lit the one button has it.
+                let ts = st.big_targets();
+                assert!(!ts.is_empty(), "{label}: something can be lit");
+                for t in &ts {
+                    let r = Rect::new(t.rect.x - st.frame_shift(), t.rect.y, t.rect.w, t.rect.h);
+                    let bar = r.y + r.h <= st.height * 0.3 || r.y >= st.height * 0.7;
+                    assert!(r == button || bar, "{label}: a lit stop {r:?} is neither the button nor a bar");
+                }
+                let lit = st.big_focus_target().expect("lit");
+                assert_eq!(Rect::new(lit.rect.x - st.frame_shift(), lit.rect.y, lit.rect.w, lit.rect.h), button, "{label}: the button has the highlight");
+                assert!(st.big_press(PadButton::A, NOW, &db), "{label}");
+                assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchVideos { .. })), "{label}: A asked again: {:?}", st.cmds);
+                assert!(st.player.as_ref().unwrap().error.is_none(), "{label}");
+            } else {
+                // A tap where play was does nothing; a tap on the button asks again.
+                let play = st.player_play_rect();
+                let (px, py) = (play.x + 2.0, play.y + 2.0);
+                if !st.player_error_rect().contains(px, py) {
+                    st.on_touch(0, px, py, NOW, &db);
+                    st.on_touch(2, px, py, NOW + 40, &db);
+                    assert!(st.cmds.is_empty() && st.player.as_ref().unwrap().error.is_some(), "{label}: a tap on the old play place did something");
+                }
+                st.on_touch(0, button.x + 5.0, button.y + 5.0, NOW + 100, &db);
+                st.on_touch(2, button.x + 5.0, button.y + 5.0, NOW + 140, &db);
+                assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchVideos { .. })), "{label}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_failed_card_has_a_button_with_a_label_and_no_sentence() {
+    let (_db, st) = failed_player(Look::Classic, true, 1280.0, 800.0);
+    assert_eq!(st.player_error_words().1, "Try again");
 }

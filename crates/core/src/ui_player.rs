@@ -396,7 +396,19 @@ impl AppState {
     pub fn player_error_rect(&self) -> Rect {
         let d = self.density;
         let bw = (self.width - 48.0 * d).min(520.0 * d);
-        Rect::new((self.width - bw) * 0.5, self.height * 0.5 - 50.0 * d, bw, 100.0 * d)
+        Rect::new((self.width - bw) * 0.5, self.height * 0.5 - 66.0 * d, bw, 132.0 * d)
+    }
+
+    /// The video could not be played: the "can't play" card is up (and nothing of the transport
+    /// controls is, since there is nothing to play).
+    pub fn player_failed(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.error.is_some() && !p.drawer_open)
+    }
+
+    /// The card's one button: try again (or the version list, or the add-on's settings).
+    pub fn player_error_button_rect(&self) -> Rect {
+        let (c, d) = (self.player_error_rect(), self.density);
+        Rect::new(c.x + 16.0 * d, c.y + c.h - 16.0 * d - 44.0 * d, (c.w - 32.0 * d).min(240.0 * d), 44.0 * d)
     }
 
     /// The desktop's mouse moved over the player: the controls show, then hide again when
@@ -632,12 +644,15 @@ impl AppState {
         let quality = self.player_quality_rect();
         let subs = self.player_subs_rect();
         let subs_shown = self.player_shows_subs_button();
-        let play = self.player_play_rect();
-        let skip_b = self.player_skip_rect(-1);
-        let skip_f = self.player_skip_rect(1);
-        let next = self.player_next_rect();
-        let prev = self.player_prev_rect();
-        let intro = self.player_skip_intro_rect();
+        // With the video failed there are no transport buttons: their places hold nothing.
+        let none = Rect::new(0.0, 0.0, 0.0, 0.0);
+        let failed = self.player_failed();
+        let play = if failed { none } else { self.player_play_rect() };
+        let skip_b = if failed { none } else { self.player_skip_rect(-1) };
+        let skip_f = if failed { none } else { self.player_skip_rect(1) };
+        let next = if failed { none } else { self.player_next_rect() };
+        let prev = if failed { none } else { self.player_prev_rect() };
+        let intro = if failed { None } else { self.player_skip_intro_rect() };
         let drawer = self.player_drawer_rect();
         let error_card = self.player_error_rect();
         let (modern, settings) = (self.modern(), self.player_settings_rect());
