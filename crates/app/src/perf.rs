@@ -195,11 +195,13 @@ impl Perf {
         let Some(start) = self.start.take() else { return };
         let now = Instant::now();
         let total = now.duration_since(start);
-        let late = glide_vsync.map_or(0, |v| self.start_mono_ns - v);
-        if glide_vsync.is_some() {
-            self.late_max = self.late_max.max(late);
-            self.late_over8 += (late > 8_000_000) as u32;
-        }
+        // Counted only between two glide frames in a row: the first after a rest has an old frame time.
+        let late = match (glide_vsync, self.last_vsync) {
+            (Some(v), Some(_)) => self.start_mono_ns - v,
+            _ => 0,
+        };
+        self.late_max = self.late_max.max(late);
+        self.late_over8 += (late > 8_000_000) as u32;
         if let Some(v) = glide_vsync {
             if let Some(last) = self.last_vsync {
                 let gap = v - last;
@@ -209,7 +211,7 @@ impl Perf {
             }
             self.last_vsync = Some(v);
             self.glide_frames += 1;
-        } else if !drew {
+        } else {
             self.last_vsync = None;
         }
         if total >= SLOW {
