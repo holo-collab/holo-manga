@@ -5,7 +5,7 @@
 use super::desk_room_tests::room;
 use super::*;
 
-/// The three windows the owner's pictures and our checks use.
+/// The three windows the pictures and our checks use.
 const SIZES: [f32; 3] = [1280.0, 1920.0, 2560.0];
 
 fn library(w: f32, look: Look) -> AppState {
@@ -51,7 +51,7 @@ fn covers_are_bigger_in_a_bigger_window_and_more_of_them_fit() {
         }
         last = Some((n, g.card_w));
     }
-    // Where today's covers are 148 / 146 / 146, the new ones are from the owner's 150 up.
+    // Where today's covers are 148 / 146 / 146, the new ones are from 150 up.
     let w2560 = library(2560.0, Look::Modern).grid_metrics(false).card_w;
     assert!((220.0..=250.0).contains(&w2560), "{w2560}");
     let w1920 = library(1920.0, Look::Modern).grid_metrics(false).card_w;

@@ -203,7 +203,7 @@ fn picking_covers_beside_the_rail_puts_the_tray_in_the_pages_room_and_its_button
     for (i, r) in st.tray_item_rects().iter().enumerate() {
         assert!(r.x >= left && r.x + r.w <= st.width, "tray item {i} is on the page");
     }
-    // Only the Category button, as the owner asked: its list hangs from that button.
+    // Only the Category button, as requested: its list hangs from that button.
     let cat = st.tray_item_rects()[0];
     st.on_touch(0, cat.x + shift + cat.w * 0.5, cat.y + cat.h * 0.5, 1000, &db);
     st.on_touch(2, cat.x + shift + cat.w * 0.5, cat.y + cat.h * 0.5, 1030, &db);
@@ -265,8 +265,8 @@ fn at_the_fold_every_page_shows_the_rail_except_the_reader_and_the_player() {
         st.fit_frame();
         let rail = st.side_frame() > 0.0;
         let bar = st.floating_bar() || st.subpage_bar();
-        // The owner: "categories and translation pages not uniform vs downloads page, it hiding
-        // the rail". So every page keeps the rail, as a computer keeps its side panel; only the
+        // Reported: the categories and translation pages were not uniform with the downloads page
+        // and hid the rail. So every page keeps the rail, as a computer keeps its side panel; only the
         // reader and the player take the whole screen.
         let whole_screen = matches!(screen, Screen::Reader | Screen::Player);
         assert_eq!(rail, !whole_screen, "{screen:?}: the rail on every page but the reader and the player");

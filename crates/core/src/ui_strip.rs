@@ -29,7 +29,7 @@ impl AppState {
     /// A drag that started on the strip. Who owns the gesture is decided once, when it first
     /// moves: the strip if it went mostly sideways and the chips overflow, else the page (the
     /// chips are the first row of the scrolling page, so a wheel turned or a finger dragged up
-    /// or down over them scrolls it). The owner keeps it to the end: a strip slide never flings
+    /// or down over them scrolls it). It is kept that way to the end: a strip slide never flings
     /// the page and a page scroll never slides the strip.
     pub(super) fn drag_cat_strip(&mut self, x: f32, y: f32) -> bool {
         let Some(start) = self.cat_drag_start else { return false };

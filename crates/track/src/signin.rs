@@ -542,7 +542,7 @@ mod tests {
 
     #[test]
     fn a_hikka_return_without_state_is_refused() {
-        // Until the owner decides otherwise, a Hikka return that does not give the check value back is not taken.
+        // Until that is decided otherwise, a Hikka return that does not give the check value back is not taken.
         let d = test_dir("hik-nostate");
         begin(&d, HIKKA, Platform::Phone, &hikka(), T0).unwrap();
         assert_eq!(take_return(&d, "holomanga://hikka-auth?reference=r-1", T0 + 5).unwrap_err(), ReturnError::WrongState);

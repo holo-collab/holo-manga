@@ -366,7 +366,7 @@ fn the_source_row_at_320_dp_and_a_very_long_name_in_both_looks_and_themes() {
     }
 }
 
-/// The source card at 360 dp and 390 dp in both looks: the state words and Change share one line, a long name is cut in its middle and stays inside, and a page added by the owner puts both buttons on one line.
+/// The source card at 360 dp and 390 dp in both looks: the state words and Change share one line, a long name is cut in its middle and stays inside, and a page added by the user puts both buttons on one line.
 #[test]
 fn the_source_card_has_the_state_line_and_its_button_on_one_row_at_360_and_390_dp() {
     let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };

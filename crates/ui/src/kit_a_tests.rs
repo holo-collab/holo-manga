@@ -242,7 +242,7 @@ fn small_glass_has_a_visible_thin_rim_all_round() {
     }
 }
 
-/// The owner's phone, 2026-12-06: going from More to Settings the Back button flickered before it
+/// Reported on a phone, 2026-12-06: going from More to Settings the Back button flickered before it
 /// settled. A recording showed the button forming without its rim line, which then appeared in
 /// one frame at the very end. The line comes in with the glass.
 #[test]

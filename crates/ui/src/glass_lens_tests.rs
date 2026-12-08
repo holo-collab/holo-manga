@@ -69,7 +69,7 @@ fn without_the_lens_a_switch_draws_exactly_what_it_always_did() {
     }
 }
 
-/// The owner, 2026-12-06: "why motion on the switch locked behind frosted glass?" With Frosted
+/// Reported 2026-12-06: the switch's motion was locked behind Frosted glass. With Frosted
 /// glass off the knob slid but no longer swelled under the finger and on its way. The motion is
 /// the switch's own; only the see-through glass needs Frosted glass.
 #[test]
@@ -224,7 +224,7 @@ fn tab_mark_at(pal: &Palette, x: f32, fade: f32, moving: bool, page: u64) -> Bat
     b
 }
 
-/// The owner's phone, 2026-12-06: with Frosted glass on the mark flickered when changing tabs.
+/// Reported on a phone, 2026-12-06: with Frosted glass on the mark flickered when changing tabs.
 /// A recording showed it flat the whole way across, then flipping between the flat capsule and
 /// the lens frame by frame as it settled, then a pop at the end. The lift was remembered by the
 /// mark's own place, so every step of its travel began a new one.
@@ -288,7 +288,7 @@ fn mark_shapes(b: &Batch, w: f32, h: f32) -> usize {
     b.instances().iter().filter(|i| i.rect[2] > w * 0.9 && i.rect[3] > h * 0.9 && !(i.params[3] == manga_draw::batch::KIND_SHAPE && i.params[2] > 0.0)).count()
 }
 
-/// The owner's phone, 2026-12-06, after the first fix: the mark was still two shapes while it
+/// Reported on a phone, 2026-12-06, after the first fix: the mark was still two shapes while it
 /// travelled (the flat capsule faded out under a lens that faded in, and the lens at half
 /// strength was darker than both), and at the end the lens dropped out in one frame. Now it is
 /// one shape from rest to lens and back: one piece in every frame, its lens amount (the shader's

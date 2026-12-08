@@ -201,7 +201,7 @@ fn translations_are_drawn_as_cards_in_two_columns() {
 
 #[test]
 fn a_pick_list_keeps_even_spacing_round_its_words_and_its_chosen_row() {
-    // "Translate into": the owner found the spacing messy. The words sit 16 dp inside the card
+    // "Translate into": the spacing was reported as messy. The words sit 16 dp inside the card
     // (as on Settings), and the chosen row's tint keeps clear of the card's edges.
     let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
     for (dark, tag) in [(false, "light"), (true, "dark")] {

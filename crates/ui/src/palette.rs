@@ -717,7 +717,7 @@ mod tests {
 
     #[test]
     fn the_colours_are_apples_from_the_design_kit() {
-        // The owner chose "Apple's colours everywhere": pure black page in dark, neutral greys, one
+        // The request was Apple's colours everywhere: pure black page in dark, neutral greys, one
         // bright blue for words and fills, Apple's red, green switches. Values from the kit.
         let d = MODERN_DARK;
         assert_eq!([d.bg, d.card, d.row_div, d.div, d.text, d.sub, d.red], [0x000000, 0x1C1C1E, 0x373739, 0x373739, 0xFFFFFF, 0x98989F, 0xFF4245]);

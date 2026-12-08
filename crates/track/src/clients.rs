@@ -67,7 +67,7 @@ impl PartialEq for Scrambled {
 }
 impl Eq for Scrambled {}
 
-// The return addresses are fixed by the owner's registrations with the sites.
+// The return addresses are fixed by the app's registrations with the sites.
 pub const ANILIST_PHONE_REDIRECT: &str = "holomanga://anilist-auth";
 pub const ANILIST_DESKTOP_REDIRECT: &str = "http://127.0.0.1:47821/anilist";
 pub const MYANIMELIST_PHONE_REDIRECT: &str = "holomanga://myanimelist-auth";

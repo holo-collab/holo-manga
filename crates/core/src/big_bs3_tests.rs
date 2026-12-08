@@ -100,7 +100,7 @@ fn holding_down_moves_the_highlight_as_far_per_second_as_holding_up() {
 
 #[test]
 fn a_controller_at_rest_does_nothing_and_down_and_up_repeat_at_the_same_pace() {
-    // Resting stick readings a worn pad can give (the owner's pad could not be read: it was off).
+    // Resting stick readings a worn pad can give (the pad that was reported on could not be read: it was off).
     let mut t = InputTimer::default();
     let mut acts = vec![];
     for (i, (x, y)) in [(0.0, 0.0), (0.02, -0.04), (-0.05, -0.12), (0.08, -0.3), (0.0, 0.3), (0.0, -0.34)].into_iter().enumerate() {

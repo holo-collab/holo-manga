@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 static ACCENT: AtomicU32 = AtomicU32::new(0x33B5E5);
 
-/// The accent colour the owner picked (Holo blue unless changed).
+/// The accent colour the user picked (Holo blue unless changed).
 pub fn accent() -> u32 {
     ACCENT.load(Ordering::Relaxed)
 }

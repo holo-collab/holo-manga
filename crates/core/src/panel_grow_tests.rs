@@ -145,7 +145,7 @@ fn reduce_motion_fades_the_library_sheet_with_no_travel() {
     assert!(s.materialise < 1.0, "it fades in");
 }
 
-/// The owner, 2026-12-06: with Frosted glass off the Filter / Sort / Display sheet was still the
+/// Reported 2026-12-06: with Frosted glass off the Filter / Sort / Display sheet was still the
 /// old one (three pills across the whole screen, no header), unlike every other sheet. It has
 /// the same places with Frosted glass off as with it on; only what it is made of differs.
 #[test]
@@ -175,8 +175,8 @@ fn with_frosted_glass_off_the_library_sheet_has_the_same_places_as_with_it_on() 
     assert!(!st.lib_sheet_open, "the X closes it");
 }
 
-/// The owner, 2026-12-06, on a computer: "it open the modal on the bottom, why it not showing on
-/// the near button like the one on manga detail?" On a computer it hangs under the filter button.
+/// Reported 2026-12-06, on a computer: the sheet opened at the bottom instead of near its button,
+/// unlike the one on the manga detail page. On a computer it hangs under the filter button.
 #[test]
 fn on_a_computer_the_library_sheet_hangs_under_the_filter_button() {
     for frosted in [true, false] {

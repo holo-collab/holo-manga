@@ -98,7 +98,7 @@ pub fn owner(st: &AppState, prompt: Option<&Prompt>, settings: Option<&SettingsP
     }
 }
 
-/// The lit things of the owner's screen, in the order `decide` expects.
+/// The lit things of the screen, in the order `decide` expects.
 pub fn targets(owner: Owner, st: &AppState, prompt: Option<&Prompt>, settings: Option<&SettingsPanel>) -> Vec<Rect> {
     match owner {
         Owner::Dialog => prompt.map(|p| p.targets(st)).unwrap_or_default(),
