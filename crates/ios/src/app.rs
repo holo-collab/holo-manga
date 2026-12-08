@@ -423,6 +423,11 @@ impl App {
             }
             self.dirty = true;
         }
+        let ts = ui.text_scale();
+        if (ts - self.state.system_text_scale).abs() > 0.001 {
+            self.state.set_system_text_scale(ts);
+            self.dirty = true;
+        }
         let dark = ui.dark();
         if !self.look_read || dark != self.state.system_dark {
             self.look_read = true;

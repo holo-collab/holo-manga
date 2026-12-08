@@ -415,6 +415,21 @@ fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
     search.setReturnKeyType(UIReturnKeyType::Search);
     let prompt = make_field(mtm, PROMPT_TAG, &ticker);
     prompt.setReturnKeyType(UIReturnKeyType::Done);
+    // The words start 16 dp inside the drawn field, as on the other phones (the field itself has
+    // no inset), and the end of the line keeps the same room.
+    for left in [true, false] {
+        let gap = UIView::initWithFrame(UIView::alloc(mtm), objc2_foundation::NSRect::new(objc2_foundation::NSPoint::new(0.0, 0.0), objc2_foundation::NSSize::new(16.0, 1.0)));
+        // Safety: both are UITextField methods taking a view and the "always" mode (3).
+        unsafe {
+            if left {
+                let _: () = msg_send![&*prompt, setLeftView: &*gap];
+                let _: () = msg_send![&*prompt, setLeftViewMode: 3isize];
+            } else {
+                let _: () = msg_send![&*prompt, setRightView: &*gap];
+                let _: () = msg_send![&*prompt, setRightViewMode: 3isize];
+            }
+        }
+    }
     view.addSubview(&search);
     view.addSubview(&prompt);
     let pinch = unsafe { UIPinchGestureRecognizer::initWithTarget_action(UIPinchGestureRecognizer::alloc(mtm), Some(&ticker), Some(sel!(pinched:))) };
@@ -483,6 +498,18 @@ impl Ui {
     pub fn dark(&self) -> bool {
         let style = unsafe { self.view.traitCollection().userInterfaceStyle() };
         style == UIUserInterfaceStyle::Dark
+    }
+
+    /// The phone's text size setting (Dynamic Type) as a factor: 1.0 at its default size. The
+    /// app's "Automatic" interface size follows it, as it follows the text size on Android.
+    pub fn text_scale(&self) -> f32 {
+        // Safety: UIFontMetrics.defaultMetrics and scaledValueForValue: take and return plain numbers.
+        unsafe {
+            let m: Option<Retained<AnyObject>> = msg_send![objc2::class!(UIFontMetrics), defaultMetrics];
+            let Some(m) = m else { return 1.0 };
+            let v: f64 = msg_send![&*m, scaledValueForValue: 100.0f64];
+            (v / 100.0) as f32
+        }
     }
 
     /// How far the phone's own clock is from UTC now, in milliseconds.
