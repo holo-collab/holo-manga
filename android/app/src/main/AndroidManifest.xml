@@ -53,6 +53,17 @@
                 <data android:scheme="holomanga" android:host="myanimelist-auth" />
                 <data android:scheme="holomanga" android:host="shikimori-auth" />
                 <data android:scheme="holomanga" android:host="bangumi-auth" />
+                <data android:scheme="holomanga" android:host="hikka-auth" />
+                <data android:scheme="holomanga" android:host="mangabaka-auth" />
+            </intent-filter>
+            <!-- Comick's return is dev.mangareader.app:/comick-auth, with no host. A filter with no
+                 host ignores any path (IntentFilter.matchData), so it takes the scheme alone and
+                 TrackerReturn.isReturn picks the one path. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="dev.mangareader.app" />
             </intent-filter>
         </activity>
         <service

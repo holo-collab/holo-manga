@@ -318,9 +318,9 @@ pub fn self_hosted(id: i32) -> bool {
     tracker(id).is_some_and(|t| t.sign_in == SignInKind::Extension)
 }
 
-/// Every tracker this build knows, in the order they are listed (the three servers last).
+/// Every tracker this build knows, in the order they are listed (the three servers, then the three newest sites).
 pub fn known() -> &'static [i32] {
-    &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI]
+    &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI, HIKKA, MANGABAKA, COMICK]
 }
 
 const ALL_STATUSES: &[Status] =
@@ -464,7 +464,7 @@ mod tests {
         assert_eq!((MYANIMELIST, ANILIST), (1, 2));
         assert_eq!(tracker(2).unwrap().name, "AniList");
         assert_eq!(tracker(1).unwrap().name, "MyAnimeList");
-        assert_eq!(known(), &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI]);
+        assert_eq!(known(), &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI, HIKKA, MANGABAKA, COMICK]);
         assert!(tracker(99).is_none());
     }
 
@@ -598,10 +598,10 @@ mod tests {
     }
 
     #[test]
-    fn nothing_of_stage_five_is_known_yet() {
-        // The app learns of the three sites later; until then nothing about them shows.
+    fn the_three_stage_five_sites_are_known_after_the_servers() {
         for t in [HIKKA, MANGABAKA, COMICK] {
-            assert!(!known().contains(&t), "{t}");
+            assert!(known().contains(&t), "{t}");
+            assert!(!self_hosted(t), "{t}");
         }
         assert!(ScoreFormat::ALL.contains(&ScoreFormat::Step25));
     }
@@ -636,8 +636,8 @@ mod tests {
     }
 
     #[test]
-    fn nine_trackers_are_known_in_their_order() {
-        assert_eq!(known(), &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI]);
+    fn twelve_trackers_are_known_in_their_order() {
+        assert_eq!(known(), &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI, HIKKA, MANGABAKA, COMICK]);
         assert!(!self_hosted(KITSU) && self_hosted(KOMGA));
     }
 
