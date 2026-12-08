@@ -302,3 +302,63 @@ fn a_check_of_a_title_that_has_not_changed_rewrites_no_chapter_rows() {
     drop((ui_db, writer));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Opens title `i` of a big library on its page with its first `picked` chapters picked.
+fn open_with_picks(st: &mut AppState, db: &MangaDb, i: usize, picked: usize) {
+    let m = db.get_manga_by_source_url(5 + (i % 3) as i64, &format!("/m/{i}")).unwrap().unwrap();
+    st.detail_chapters = db.list_chapters(m.id).unwrap();
+    st.detail_manga = Some(m);
+    st.screen = Screen::MangaDetail;
+    let ids = st.detail_chapters.iter().take(picked).map(|c| c.id).collect();
+    st.chapter_selection = Some(ChapterSelection { ids, anchor: None, keep: true });
+}
+
+fn median_ms(mut f: impl FnMut()) -> f64 {
+    let mut t: Vec<f64> = (0..5)
+        .map(|_| {
+            let at = std::time::Instant::now();
+            f();
+            at.elapsed().as_secs_f64() * 1000.0
+        })
+        .collect();
+    t.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    t[2]
+}
+
+/// Measured on a phone: marking a chapter read during a check cost one frame of 75-80 ms on the
+/// drawing thread, which is the cost of reading the whole library again (every title's unread
+/// count) right after the write. The write and the title's own chapter list are all the page
+/// needs at once; the library lists are read by the host's thread like during a check.
+#[test]
+fn marking_chapters_read_does_not_read_the_whole_library_on_the_drawing_thread() {
+    let (ui_db, writer, mut st, dir) = big_library("markread", 389, 60);
+    st.check_writes_elsewhere = true;
+    // What reading the whole library on this thread costs, with this many titles.
+    let full = median_ms(|| st.reload_library(&ui_db));
+    // Time the action alone.
+    let mut acts = Vec::new();
+    st.cmds.clear();
+    for _ in 0..5 {
+        open_with_picks(&mut st, &ui_db, 1, 1);
+        let id = *st.chapter_selection.as_ref().unwrap().ids.iter().next().unwrap();
+        let _ = ui_db.set_chapter_read(id, false);
+        st.chapter_selection = Some(ChapterSelection { ids: [id].into(), anchor: None, keep: true });
+        let at = std::time::Instant::now();
+        st.run_selection_action(SelAction::MarkRead, &ui_db);
+        acts.push(at.elapsed().as_secs_f64() * 1000.0);
+        assert!(st.detail_chapters.iter().any(|c| c.id == id && c.read), "the title page shows the chapter read at once");
+    }
+    acts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let act = acts[2];
+    eprintln!("whole-library read {full:.1} ms; Mark read action {act:.1} ms");
+    assert!(act < full * 0.4, "Mark read took {act:.1} ms on the drawing thread; reading the whole library alone is {full:.1} ms");
+    // The library lists still follow: the host's thread reads them.
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ReadLibrary(_))), "the library is read by the host's thread");
+    let mut reads = 0;
+    host_thread(&mut st, &ui_db, &writer, &mut reads);
+    assert!(reads >= 1);
+    let m = ui_db.get_manga_by_source_url(6, "/m/1").unwrap().unwrap();
+    let shown = st.library.iter().find(|l| l.id == m.id).unwrap();
+    assert_eq!(shown.unread_count, 59, "the Library's badge counts the chapter as read once the read is back");
+    let _ = std::fs::remove_dir_all(dir);
+}
