@@ -18,6 +18,14 @@ pub fn new_state(db: &MangaDb, data_dir: &Path, downloads: &Path, local: &Path) 
         let _ = db.save_settings(&st.settings);
     }
     st.local_dir_label = "Files > Holo Manga > Local".into();
+    apply_platform(&mut st);
+    st.on_tracking_start(data_dir, holo_track::clients::usable(holo_track::Platform::Phone), db);
+    st
+}
+
+/// What this platform lacks or does differently, as the shared screens are told (the defaults are
+/// the other platforms').
+pub fn apply_platform(st: &mut AppState) {
     // Neither the translation models nor the torrent program run on iPhone: nothing about them shows.
     st.addons_unavailable = vec![manga_core::addons::Addon::TranslationPack, manga_core::addons::Addon::Torrentio];
     // Nothing wakes the app to back up on a timer, nothing here sharpens or translates pages,
@@ -30,8 +38,6 @@ pub fn new_state(db: &MangaDb, data_dir: &Path, downloads: &Path, local: &Path) 
     st.keyboard_shows_page = true;
     // The tall status area and the home indicator are washed to the screen's edges.
     st.bands_to_screen_edges = true;
-    st.on_tracking_start(data_dir, holo_track::clients::usable(holo_track::Platform::Phone), db);
-    st
 }
 
 /// The library keeps a downloaded chapter's whole path; the app's container moves when the app is

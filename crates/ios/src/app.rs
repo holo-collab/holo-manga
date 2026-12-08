@@ -872,6 +872,8 @@ pub fn start() {
         st.settings.reader_hint_seen = true;
         st.settings.select_tip_seen = true;
         st.settings.theme_mode = manga_core::model::ThemeMode::System;
+        // The same platform switches as a real start.
+        crate::start::apply_platform(&mut st);
         (db, st)
     };
     #[cfg(not(feature = "samples"))]
