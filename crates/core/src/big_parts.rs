@@ -49,6 +49,7 @@ pub enum BsText {
     Fact,
     Desc,
     Primary,
+    PrimarySub,
     ListHead,
     ListCount,
     EpTitle,
@@ -62,7 +63,7 @@ pub enum BsText {
     StateLine,
 }
 
-pub const ALL_TEXT: [BsText; 27] = [
+pub const ALL_TEXT: [BsText; 28] = [
     BsText::Tab,
     BsText::Shoulder,
     BsText::Status,
@@ -79,6 +80,7 @@ pub const ALL_TEXT: [BsText; 27] = [
     BsText::Fact,
     BsText::Desc,
     BsText::Primary,
+    BsText::PrimarySub,
     BsText::ListHead,
     BsText::ListCount,
     BsText::EpTitle,
@@ -112,6 +114,7 @@ impl BsText {
             BsText::Fact => 20.0,
             BsText::Desc => 22.0,
             BsText::Primary => 28.0,
+            BsText::PrimarySub => 20.0,
             BsText::ListHead => 26.0,
             BsText::ListCount => 20.0,
             BsText::EpTitle => 24.0,
@@ -340,6 +343,8 @@ pub struct TitleGeom {
     pub facts_top: f32,
     pub desc_top: f32,
     pub primary: Rect,
+    /// The top of the resume note under the big button (only when the page shows one).
+    pub primary_sub_y: f32,
     pub library: Rect,
     pub list: Rect,
     pub list_head_h: f32,
@@ -358,6 +363,8 @@ pub struct TitleGeom {
     pub desc_lh: f32,
     /// The lines of description the room allows now.
     pub desc_lines: usize,
+    /// The height of the resume note under the big button; 0 when there is none.
+    pub sub_h: f32,
 }
 
 /// The most lines of the description the page shows; the rest is behind Y.
@@ -371,6 +378,12 @@ pub const TITLE_NAME_LINES: usize = 2;
 /// to the hints strip, and the highlight's frame (6, outside the button) is kept clear of both
 /// its neighbours and the strip. `with_primary` is false for a title with no chapters yet.
 pub fn title_geom(w: f32, h: f32, name_lines: usize, desc_lines: usize, with_primary: bool) -> TitleGeom {
+    title_geom_with_note(w, h, name_lines, desc_lines, with_primary, false)
+}
+
+/// `with_note` adds the resume note's line under the big button, at the column's standard gaps;
+/// without it nothing is reserved there.
+pub fn title_geom_with_note(w: f32, h: f32, name_lines: usize, desc_lines: usize, with_primary: bool, with_note: bool) -> TitleGeom {
     let s = scale(h);
     let g = 16.0 * s;
     // A lit filled button's frame reaches this far outside it (the black ring and the frame).
@@ -388,12 +401,16 @@ pub fn title_geom(w: f32, h: f32, name_lines: usize, desc_lines: usize, with_pri
     let block_h = cover.h.max(name_h + 12.0 * s + facts_h);
     let strip_top = h - 64.0 * s;
     let (primary_h, library_h) = (76.0 * s, 56.0 * s);
+    let sub_h = if with_primary && with_note { BsText::PrimarySub.px(s) * 1.4 } else { 0.0 };
     let desc_top = top + block_h + g;
     // Fewer lines of description until the last button and its frame clear the strip by a gap.
     let end_for = |lines: usize| {
         let mut y = desc_top + if lines > 0 { lines as f32 * desc_lh + g + frame } else { 0.0 };
         if with_primary {
             y += primary_h + (g + frame);
+            if sub_h > 0.0 {
+                y += sub_h + (g + frame);
+            }
         }
         y + library_h
     };
@@ -404,8 +421,13 @@ pub fn title_geom(w: f32, h: f32, name_lines: usize, desc_lines: usize, with_pri
     let desc_h = lines as f32 * desc_lh;
     let mut y = desc_top + if lines > 0 { desc_h + g + frame } else { 0.0 };
     let primary = Rect::new(left, y, col_w, primary_h);
+    let mut primary_sub_y = y;
     if with_primary {
-        y += primary_h + g + frame;
+        primary_sub_y = y + primary_h + g + frame;
+        y = primary_sub_y;
+        if sub_h > 0.0 {
+            y += sub_h + g + frame;
+        }
     }
     let library = Rect::new(left, y, col_w, library_h);
     let list_x = left + col_w + 40.0 * s;
@@ -417,6 +439,7 @@ pub fn title_geom(w: f32, h: f32, name_lines: usize, desc_lines: usize, with_pri
         facts_top,
         desc_top,
         primary,
+        primary_sub_y,
         library,
         list: Rect::new(list_x, top, (w - 48.0 * s - list_x).max(0.0), (strip_top - top).max(0.0)),
         list_head_h: 48.0 * s,
@@ -432,6 +455,7 @@ pub fn title_geom(w: f32, h: f32, name_lines: usize, desc_lines: usize, with_pri
         fact_lh,
         desc_lh,
         desc_lines: lines,
+        sub_h,
     }
 }
 

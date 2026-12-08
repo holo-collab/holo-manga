@@ -86,6 +86,7 @@ fn faults(st: &mut AppState, log: &[BigLogItem], w: f32, h: f32) -> Vec<String> 
     let facts = texts(log, BsText::Fact);
     let descs = texts(log, BsText::Desc);
     let buttons = parts(log, "big_button");
+    let sub = texts(log, BsText::PrimarySub);
     let head: Vec<Rect> = names.iter().chain(facts.iter()).map(|t| t.0).collect();
     let desc_box = bbox(&descs.iter().map(|t| t.0).collect::<Vec<_>>());
     let head_box = bbox(&head);
@@ -98,6 +99,9 @@ fn faults(st: &mut AppState, log: &[BigLogItem], w: f32, h: f32) -> Vec<String> 
     }
     for (i, b) in buttons.iter().enumerate() {
         items.push((if i == 0 && buttons.len() == 2 { "primary" } else { "library" }, *b));
+    }
+    if let Some(b) = bbox(&sub.iter().map(|t| t.0).collect::<Vec<_>>()) {
+        items.push(("resume note", b));
     }
     // No two overlap (the name beside the cover is the one deliberate neighbour pair, apart in x).
     for i in 0..items.len() {
@@ -156,12 +160,32 @@ fn faults(st: &mut AppState, log: &[BigLogItem], w: f32, h: f32) -> Vec<String> 
             bad.push(format!("a button spans {}..{}, want {left}..{right}", b.x, b.x + b.w));
         }
     }
+    // The resume note is drawn once, in the column, only when there is a resume point; with
+    // none, no line and no gap.
+    let note = st.bs_title_note();
+    if note.is_some() != (sub.len() == 1) || sub.len() > 1 {
+        bad.push(format!("the resume note {:?} is drawn {} times", note, sub.len()));
+    }
+    if note.is_none() && geom.sub_h != 0.0 {
+        bad.push("room is kept for a note that is not there".into());
+    }
+    for (r, _) in sub.iter() {
+        if r.x < left - 1.0 || r.x + r.w > right + 1.0 {
+            bad.push("the resume note leaves the column".into());
+        }
+    }
+    if note.is_some() && geom.primary.h > 0.0 && buttons.len() == 2 {
+        let want = g + filled_gap(h) + 6.0 * s;
+        if (geom.primary_sub_y - (geom.primary.y + geom.primary.h) - want).abs() > 0.6 || (geom.library.y - (geom.primary_sub_y + geom.sub_h) - want).abs() > 0.6 {
+            bad.push("the note does not sit at the column's standard gaps between the two buttons".into());
+        }
+    }
     // The count is said once, at the head of the list, and the library button follows the big
     // one at the column's standard spacing (the corner gap plus the lit frame's reach).
     if texts(log, BsText::ListCount).len() != 1 {
         bad.push(format!("the count is drawn {} times, want once", texts(log, BsText::ListCount).len()));
     }
-    if geom.primary.h > 0.0 && buttons.len() == 2 {
+    if note.is_none() && geom.primary.h > 0.0 && buttons.len() == 2 {
         let want = g + filled_gap(h) + 6.0 * s;
         let got = geom.library.y - (geom.primary.y + geom.primary.h);
         if (got - want).abs() > 0.6 {
@@ -205,9 +229,25 @@ fn save(name: &str, px: &[u8]) {
     }
 }
 
-fn build(w: f32, h: f32, look: Look, anime: bool, in_library: bool) -> (MangaDb, AppState) {
+/// `resume` keeps a chapter or episode left part way; without it nothing is part way.
+fn build(w: f32, h: f32, look: Look, anime: bool, in_library: bool, resume: bool) -> (MangaDb, AppState) {
     let (db, mut st) = title_layout_sample(big_setup(w, h), anime, in_library);
     st.settings.look = look;
+    for c in st.detail_chapters.iter_mut() {
+        c.last_page_read = 0;
+        c.position_ms = 0;
+    }
+    if resume {
+        // The newest unread one is left part way.
+        if let Some(c) = st.detail_chapters.iter_mut().find(|c| !c.read) {
+            if anime {
+                (c.position_ms, c.duration_ms) = (11 * 60_000, 24 * 60_000);
+            } else {
+                (c.last_page_read, c.total_pages) = (11, 40);
+            }
+        }
+    }
+    assert_eq!(st.bs_title_note().is_some(), resume, "the sample has a resume point exactly when asked");
     (db, st)
 }
 
@@ -218,14 +258,14 @@ fn the_title_page_keeps_its_gaps_edges_and_room_at_every_size_look_and_state() {
     for (w, h) in SIZES {
         for look in [Look::Classic, Look::Modern] {
             for anime in [false, true] {
-                for in_library in [true, false] {
+                for (in_library, resume) in [(true, true), (true, false), (false, true), (false, false)] {
                     for lit_library in [false, true] {
-                        let (db, mut st) = build(w, h, look, anime, in_library);
+                        let (db, mut st) = build(w, h, look, anime, in_library, resume);
                         if lit_library {
                             st.big_press(PadButton::Pad(Dir::Down), 1_000, &db);
                         }
                         let (_i, log, px) = frame(&mut rig, &mut st);
-                        let name = format!("title_{}x{}_{:?}_{}_{}_{}", w as u32, h as u32, look, if anime { "anime" } else { "manga" }, if in_library { "in" } else { "out" }, if lit_library { "libfocus" } else { "main" });
+                        let name = format!("title_{}x{}_{:?}_{}_{}_{}_{}", w as u32, h as u32, look, if anime { "anime" } else { "manga" }, if in_library { "in" } else { "out" }, if resume { "resume" } else { "fresh" }, if lit_library { "libfocus" } else { "main" });
                         save(&name, &px);
                         for f in faults(&mut st, &log, w, h) {
                             all.push(format!("{name}: {f}"));
@@ -242,7 +282,7 @@ fn the_title_page_keeps_its_gaps_edges_and_room_at_every_size_look_and_state() {
 fn entering_the_title_page_lights_the_main_action() {
     let Some(mut rig) = rig() else { return eprintln!("no graphics card: skipped") };
     for (w, h) in SIZES {
-        let (_db, mut st) = build(w, h, Look::Classic, true, true);
+        let (_db, mut st) = build(w, h, Look::Classic, true, true, true);
         let (_i, log, _px) = frame(&mut rig, &mut st);
         let geom = st.bs_title_geom();
         let f = parts(&log, "focus_frame");
@@ -256,7 +296,7 @@ fn entering_the_title_page_lights_the_main_action() {
 fn the_description_view_keeps_the_sources_line_breaks_and_loses_the_markers() {
     let Some(mut rig) = rig() else { return eprintln!("no graphics card: skipped") };
     for (w, h) in SIZES {
-        let (_db, mut st) = build(w, h, Look::Classic, true, true);
+        let (_db, mut st) = build(w, h, Look::Classic, true, true, true);
         st.big_open_options(manga_core::ui::OptionsFor::Description);
         let text = st.big.options.as_ref().and_then(|o| o.text.clone()).expect("the description is shown");
         assert!(!text.contains('*') && !text.contains("_spring_"), "markers are gone: {text:?}");

@@ -1,7 +1,7 @@
 //! The big-screen title page and its version list: where the highlight starts and goes, what
 //! each button does, what the rows say, and the version list's three states.
 
-use super::big_parts::{title_geom, versions_geom, RowIcon};
+use super::big_parts::{title_geom, title_geom_with_note, versions_geom, RowIcon};
 use super::big_samples::{big_sample, big_setup, BigKind};
 use super::big_title::{torrentio_title, title_page, PageSpec, LIBRARY_ID, PRIMARY_ID, RETRY_ID, VERSION_BASE};
 use super::*;
@@ -201,13 +201,38 @@ fn a_half_watched_episode_says_what_is_left() {
     assert_eq!((todo.end.as_str(), todo.icon), ("24 min", RowIcon::Todo));
     let left = st.bs_title_left().unwrap();
     assert_eq!(left.primary.as_deref(), Some("Continue · Episode 7"));
-    // The count is said once, at the head of the list; nothing sits under the button.
+    // The count is said once, at the head of the list; under the button only the resume note.
     assert_eq!(st.bs_title_head().count, "6 of 12 watched");
+    assert_eq!(left.primary_note.as_deref(), Some("13 min left in Episode 7"));
     // A manga says the page.
     let (_db, st) = sample(BigKind::Title);
     let rows = st.title_rows();
     let i = rows.iter().position(|c| c.last_page_read > 0 && !c.read).expect("a half-read chapter");
     assert_eq!(st.bs_title_row_content(i).unwrap().end, "Page 12 of 40");
+    let note = st.bs_title_left().unwrap().primary_note.expect("a manga left part way has a note");
+    assert!(note.starts_with("Page 12 of 40 in "), "{note}");
+}
+
+#[test]
+fn the_resume_note_is_there_only_with_a_resume_point_and_costs_no_room_otherwise() {
+    for kind in [BigKind::Title, BigKind::TitleAnime] {
+        let (_db, mut st) = sample(kind);
+        let with = st.bs_title_geom();
+        assert!(st.bs_title_left().unwrap().primary_note.is_some(), "{kind:?}");
+        assert!(with.sub_h > 0.0 && with.library.y > with.primary_sub_y + with.sub_h, "{kind:?}: the note has its line between the buttons");
+        // Nothing left part way: no note, no line, no gap.
+        for c in st.detail_chapters.iter_mut() {
+            c.last_page_read = 0;
+            c.position_ms = 0;
+        }
+        assert_eq!(st.bs_title_left().unwrap().primary_note, None, "{kind:?}");
+        let without = st.bs_title_geom();
+        assert_eq!(without.sub_h, 0.0, "{kind:?}");
+        assert!(without.library.y < with.library.y, "{kind:?}: the library button moved up into the freed room");
+        let g = title_geom(1280.0, 800.0, 1, 3, true);
+        assert_eq!(g.sub_h, 0.0);
+        assert_eq!(g.library.y, g.primary_sub_y, "{kind:?}: with no note the library button follows the big one");
+    }
 }
 
 #[test]
@@ -314,12 +339,18 @@ fn a_title_with_one_chapter_or_outside_the_library_keeps_the_rules() {
 
 #[test]
 fn a_long_title_and_a_long_description_keep_inside_their_lines() {
-    let (_db, st) = sample(BigKind::Title);
+    let (_db, mut st) = sample(BigKind::Title);
     let left = st.bs_title_left().unwrap();
-    assert_eq!((left.name_lines, left.desc_lines), (2, 3), "a long name takes two lines; with nothing under the big button the room holds all three of description, with every gap kept");
-    let g = title_geom(1280.0, 800.0, left.name_lines, left.desc_lines, true);
+    assert_eq!((left.name_lines, left.desc_lines), (2, 2), "a long name takes two lines; with the resume note under the big button the room leaves two of description, with every gap kept");
+    let g = title_geom_with_note(1280.0, 800.0, left.name_lines, left.desc_lines, true, true);
     // The library button still ends above the hints strip, with either split of the lines.
     assert!(g.library.y + g.library.h <= 736.0, "{:?}", g.library);
+    // With no resume point nothing sits under the button and all three lines fit.
+    for c in st.detail_chapters.iter_mut() {
+        c.last_page_read = 0;
+    }
+    let left = st.bs_title_left().unwrap();
+    assert_eq!((left.name_lines, left.desc_lines), (2, 3));
     let g = title_geom(1280.0, 800.0, 2, 3, true);
     assert!(g.library.y + g.library.h <= 736.0, "{:?}", g.library);
     let (_db, st) = one_chapter(false, true);

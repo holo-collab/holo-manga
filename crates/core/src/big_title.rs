@@ -7,7 +7,7 @@
 //! same rows) and nothing about a torrent starts until a version is picked.
 #![allow(dead_code)]
 
-use super::big_parts::{title_geom, versions_geom, BsText, RowContent, RowIcon, TitleGeom, TITLE_DESC_LINES, TITLE_NAME_LINES};
+use super::big_parts::{title_geom, title_geom_with_note, versions_geom, BsText, RowContent, RowIcon, TitleGeom, TITLE_DESC_LINES, TITLE_NAME_LINES};
 use super::*;
 
 /// The primary button, the library button and a failed page's Retry button.
@@ -52,6 +52,9 @@ pub struct TitleLeft {
     pub desc_lines: usize,
     /// The big button's words; none when the title has no chapters yet.
     pub primary: Option<String>,
+    /// Where the person is partway through: "13 min left in Episode 7", or the page. None
+    /// when there is no resume point (no line under the button, no gap).
+    pub primary_note: Option<String>,
     pub library: &'static str,
 }
 
@@ -184,7 +187,16 @@ impl AppState {
     /// The page's sizes, for the name and description it has.
     pub fn bs_title_geom(&self) -> TitleGeom {
         let (n, d) = self.bs_title_lines();
-        title_geom(self.window_w(), self.height, n, d, self.detail_fab_target().is_some())
+        title_geom_with_note(self.window_w(), self.height, n, d, self.detail_fab_target().is_some(), self.bs_title_note().is_some())
+    }
+
+    /// The resume note: what is left of the chapter or episode the big button continues, only
+    /// when it was left part way.
+    pub fn bs_title_note(&self) -> Option<String> {
+        let anime = self.bs_title_anime();
+        let (chs, i) = self.detail_fab_target()?;
+        let c = &chs[i];
+        half_read(c, anime).then(|| format!("{} in {}", if anime { left_words(c) } else { page_words(c) }, c.name))
     }
 
     /// The room the rows scroll in.
@@ -229,6 +241,7 @@ impl AppState {
             desc: self.bs_title_synopsis(),
             desc_lines,
             primary,
+            primary_note: self.bs_title_note(),
             library: if m.in_library { "In library" } else { "Add to library" },
         })
     }
