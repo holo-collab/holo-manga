@@ -1,0 +1,26 @@
+[package]
+name = "holo-ios"
+edition.workspace = true
+version.workspace = true
+description = "Holo Manga on iPhone: the desktop drawing engine (wgpu on Metal) in a small iOS window and touch loop"
+
+[[bin]]
+name = "holo-ios"
+path = "src/main.rs"
+
+[features]
+# The Library filled with sample titles (nothing is saved).
+samples = ["manga-core/samples"]
+
+[target.'cfg(target_os = "ios")'.dependencies]
+manga-core = { path = "../core" }
+manga-draw = { path = "../draw" }
+manga-platform = { path = "../platform", features = ["wgpu"] }
+manga-ui = { path = "../ui", features = ["wgpu"] }
+winit = "0.30"
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "metal", "wgsl"] }
+pollster = "0.4"
+log = "0.4"
+objc2 = "0.5"
+objc2-foundation = { version = "0.2", default-features = false, features = ["std"] }
+objc2-ui-kit = { version = "0.2", default-features = false, features = ["std", "UIScreen", "UITraitCollection", "UIInterface"] }
