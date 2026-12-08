@@ -41,10 +41,6 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-clipboard = "0.7.3"
 
-# Game controllers, read on their own thread (Linux and Windows; the Mac build reads none).
-[target.'cfg(any(target_os = "linux", windows))'.dependencies]
-gilrs = "0.11"
-
 # Windows also gets OpenGL as the last graphics system to try (Vulkan, then DirectX 12, then this).
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "30", default-features = false, features = ["gles"] }
@@ -54,7 +50,9 @@ wgpu = { version = "30", default-features = false, features = ["gles"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow"] }
 
+# gilrs: game controllers, read on their own thread (Linux, Windows and the Mac).
 [target.'cfg(any(target_os = "linux", windows, target_os = "macos"))'.dependencies]
+gilrs = "0.11"
 holo-rtx-player = { path = "../rtx-player" }
 
 [dev-dependencies]
