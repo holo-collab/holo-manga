@@ -329,7 +329,7 @@ final class HoloTouchUITests: XCTestCase {
     // ---- A small script runner: HOLO_SCRIPT names a file with one command per line ----
     // launch [args...] | relaunch | terminate | tap x y | dtap x y | long x y | drag x1 y1 x2 y2 [seconds]
     // | pinch scale | type text | typef text (into the first text field) | return | wait s | shot name
-    // | orient landscape|portrait | expect_background 0|1 | home | activate | expect_keyboard 0|1 | expect_field text | # comment.
+    // | orient landscape|portrait | expect_background 0|1 | home | activate | taplabel words | expect_label words | dump name | expect_keyboard 0|1 | expect_field text | # comment.
     // Positions are fractions of the screen.
     func testScript() throws {
         let path = ProcessInfo.processInfo.environment["HOLO_SCRIPT"] ?? ""
@@ -370,6 +370,16 @@ final class HoloTouchUITests: XCTestCase {
                 f.typeText(rest)
             case "return": app.textFields.firstMatch.typeText("\n")
             case "wait": wait(n[0])
+            case "taplabel":
+                // A control or row of the app or of the system sheet laid over it, by its words.
+                let q = NSPredicate(format: "label == %@", rest)
+                let el = app.descendants(matching: .any).matching(q).firstMatch
+                XCTAssertTrue(el.waitForExistence(timeout: 10), "something labelled \(rest)")
+                el.tap()
+            case "expect_label":
+                let q = NSPredicate(format: "label CONTAINS %@", rest)
+                XCTAssertTrue(app.descendants(matching: .any).matching(q).firstMatch.waitForExistence(timeout: 10), "something labelled \(rest)")
+            case "dump": try? app.debugDescription.write(toFile: URL(fileURLWithPath: out).appendingPathComponent(rest + ".txt").path, atomically: true, encoding: .utf8)
             case "shot": shot(rest)
             case "orient":
                 XCUIDevice.shared.orientation = rest == "landscape" ? .landscapeLeft : .portrait
