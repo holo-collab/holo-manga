@@ -201,6 +201,8 @@ struct App {
     scale_override: Option<f32>,
     dp_width: Option<f32>,
     reduced: Option<bool>,
+    /// Where backups are written and read (in Documents).
+    backups: std::path::PathBuf,
     /// The drawn look is dark (from the app's last `SystemBars`), and what the status bar was last given.
     bars_dark: bool,
     status: Option<(bool, bool)>,
@@ -390,6 +392,12 @@ impl App {
             self.state.on_system_look(dark, &ui.language());
             self.dirty = true;
         }
+        // Times are shown in the phone's own zone (it can change while the app runs).
+        let off = ui.utc_offset_ms();
+        if self.state.tz_offset_ms != off {
+            self.state.tz_offset_ms = off;
+            self.dirty = true;
+        }
         let rm = ui.reduce_motion();
         if self.reduced != Some(rm) {
             self.reduced = Some(rm);
@@ -433,6 +441,21 @@ impl App {
                 AppCmd::SearchBoxInk { text, hint } => ui.set_ink(text, hint),
                 AppCmd::SystemBars { dark } => self.bars_dark = dark,
                 AppCmd::SetKeepScreenOn(on) => ui.keep_awake(on),
+                AppCmd::CopyToClipboard { text, .. } => {
+                    ui.copy(&text);
+                    self.state.toast("Copied".to_string());
+                }
+                AppCmd::OpenInBrowser { url } => ui.open_url(&url.0),
+                AppCmd::Haptic => ui.haptic(),
+                AppCmd::PickBackupToCreate { is_private } => {
+                    let _ = std::fs::create_dir_all(&self.backups);
+                    let file = self.backups.join(crate::backups::name(is_private, now_ms() as i64, self.state.tz_offset_ms));
+                    self.state.on_backup_picked(&mut self.db, &file, true, is_private);
+                }
+                AppCmd::PickBackupToRestore { preset_private } => match crate::backups::newest(&self.backups) {
+                    Some(file) => self.state.on_backup_picked(&mut self.db, &file, false, preset_private),
+                    None => self.state.toast("No backups saved".to_string()),
+                },
                 other => log::info!("not handled on iOS yet: {}", format!("{other:?}").chars().take(60).collect::<String>()),
             }
             self.dirty = true;
@@ -747,6 +770,7 @@ pub fn start() {
         scale_override: arg("--scale=").and_then(|s| s.parse().ok()),
         dp_width: arg("--dp-width=").and_then(|s| s.parse().ok()),
         reduced: None,
+        backups: paths.backups(),
         bars_dark: true,
         status: None,
         look_read: false,

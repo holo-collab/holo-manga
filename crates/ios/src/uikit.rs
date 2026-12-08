@@ -12,7 +12,7 @@ use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send,
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSSet, NSString, NSTimer, NSValue, ns_string};
 use objc2_quartz_core::{CADisplayLink, CAMetalLayer};
 use objc2_ui_kit::{
-    UIAccessibilityIsReduceMotionEnabled, UIApplication, UIApplicationDelegate, UIColor, UIControlEvents, UIEvent, UIFont, UIKeyboardFrameEndUserInfoKey, UIKeyboardType, UIKeyboardWillChangeFrameNotification, UIGestureRecognizerState, UIPinchGestureRecognizer, UIRectEdge, UIResponder, UIScreenEdgePanGestureRecognizer, UIReturnKeyType, UIScene,
+    UIAccessibilityIsReduceMotionEnabled, UIApplication, UIApplicationDelegate, UIColor, UIControlEvents, UIEvent, UIFont, UIKeyboardFrameEndUserInfoKey, UIKeyboardType, UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UIKeyboardWillChangeFrameNotification, UIGestureRecognizerState, UIPasteboard, UIPinchGestureRecognizer, UIRectEdge, UIResponder, UIScreenEdgePanGestureRecognizer, UIReturnKeyType, UIScene,
     UISceneConnectionOptions, UISceneSession, UIScreen, UIStatusBarStyle, UITextAutocapitalizationType, UITextAutocorrectionType, UITextBorderStyle, UITextField, UITextFieldDelegate, UITextSpellCheckingType, UITouch, UITraitCollection,
     UIUserInterfaceStyle, UIView, UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate, UISceneDelegate, UITextInputTraits, UITraitEnvironment, NSValueUIGeometryExtensions,
 };
@@ -438,6 +438,11 @@ impl Ui {
         style == UIUserInterfaceStyle::Dark
     }
 
+    /// How far the phone's own clock is from UTC now, in milliseconds.
+    pub fn utc_offset_ms(&self) -> i64 {
+        objc2_foundation::NSTimeZone::localTimeZone().secondsFromGMT() as i64 * 1000
+    }
+
     pub fn reduce_motion(&self) -> bool {
         UIAccessibilityIsReduceMotionEnabled()
     }
@@ -467,6 +472,27 @@ impl Ui {
         STATUS_STYLE.store(if light { 1 } else { 3 }, Ordering::Relaxed);
         STATUS_HIDDEN.store(hidden, Ordering::Relaxed);
         self.vc.setNeedsStatusBarAppearanceUpdate();
+    }
+
+    /// Puts text on the pasteboard.
+    pub fn copy(&self, text: &str) {
+        unsafe { UIPasteboard::generalPasteboard().setString(Some(&NSString::from_str(text))) };
+    }
+
+    /// Opens a web address in the browser (nothing else is opened).
+    pub fn open_url(&self, url: &str) {
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return;
+        }
+        let Some(u) = objc2_foundation::NSURL::URLWithString(&NSString::from_str(url)) else { return };
+        let app = UIApplication::sharedApplication(MainThreadMarker::new().expect("main thread"));
+        unsafe { app.openURL_options_completionHandler(&u, &objc2_foundation::NSDictionary::new(), None) };
+    }
+
+    /// A light tap on the phone.
+    pub fn haptic(&self) {
+        let g = UIImpactFeedbackGenerator::initWithStyle(UIImpactFeedbackGenerator::alloc(MainThreadMarker::new().expect("main thread")), UIImpactFeedbackStyle::Light);
+        g.impactOccurred();
     }
 
     pub fn keep_awake(&self, on: bool) {
