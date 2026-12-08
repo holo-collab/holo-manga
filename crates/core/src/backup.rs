@@ -2369,6 +2369,33 @@ mod tests {
     }
 
     #[test]
+    fn simkl_and_jellyfin_links_are_kept_as_data() {
+        // Aniyomi's trackers 101 (Simkl) and 102 (Jellyfin) are not Holo's; their links ride along
+        // untouched through a restore and back out into field 18.
+        let mut db = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_bytes(&mut db, &anime_backup_bytes(18, &[track_at(101, 555, 4.0), track_at(102, 777, 2.0), track_at(2, 1234, 3.0)])).unwrap();
+        let id = the_anime_title(&db);
+        let got = db.list_tracks(id).unwrap();
+        assert_eq!(got.iter().map(|l| (l.tracker_id, l.remote_id)).collect::<Vec<_>>(), vec![(101, 555), (102, 777), (2, 1234)]);
+        let p = temp_backup("anime-links-unknown.tachibk");
+        create_tachibk_file(&db, &p).unwrap();
+        let mut raw = Vec::new();
+        GzDecoder::new(&std::fs::read(&p).unwrap()[..]).read_to_end(&mut raw).unwrap();
+        let _ = std::fs::remove_file(&p);
+        let mut in_18 = Vec::new();
+        for_each_field(&raw, |f, w, _, b| {
+            if (f, w) == (501, 2) {
+                for_each_field(b, |f2, w2, _, b2| {
+                    if (f2, w2) == (18, 2) {
+                        in_18.push(b2.to_vec());
+                    }
+                });
+            }
+        });
+        assert!(in_18.contains(&track_at(101, 555, 4.0)) && in_18.contains(&track_at(102, 777, 2.0)), "kept and written back");
+    }
+
+    #[test]
     fn manga_links_stay_in_mihons_field_without_the_offset() {
         let mut db = MangaDb::open_in_memory().unwrap();
         restore_tachibk_bytes(&mut db, &mihon_backup_with_tracks(&[track_at(2, 1234, 3.0)])).unwrap();
