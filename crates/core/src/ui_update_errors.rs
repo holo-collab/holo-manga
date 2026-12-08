@@ -339,8 +339,16 @@ impl AppState {
         self.update_errors.iter().filter(|e| ErrorCause::classify(&e.reason) == ErrorCause::NoConnection).count()
     }
 
+    /// There are failures to look at (the strip's "See why" opens them).
+    pub fn update_errors_has_reasons(&self) -> bool {
+        !self.update_errors.is_empty()
+    }
+
     /// The strip's words: "3 failed to update", or how far a run got when the connection was lost.
     pub fn update_errors_line(&self) -> String {
+        if let Some((checked, total)) = self.update_stopped {
+            return format!("Stopped \u{b7} checked {checked} of {total}");
+        }
         let lost = self.unreached_count();
         if lost > 0 {
             let total = self.update_run_total.max(lost);
@@ -351,7 +359,7 @@ impl AppState {
 
     /// The strip on Updates that leads here: shown when the last update had failures.
     pub fn shows_update_errors_strip(&self) -> bool {
-        self.lib_sync.is_none() && !self.update_errors.is_empty()
+        self.lib_sync.is_none() && (!self.update_errors.is_empty() || self.update_stopped.is_some())
     }
 
     /// Opens a card (closing the one that was open), or closes it again.

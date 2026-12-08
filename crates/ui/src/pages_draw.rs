@@ -142,7 +142,9 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                     line.clear();
                     line.push_str(&st.update_errors_line());
                     let rect = Rect::new(left + 2.0 * gp::SIDE_DP * d, y, cw - 4.0 * gp::SIDE_DP * d, *rh);
-                    draw_errors_note(gl, r, batch, pal, d, rect, &line, see_why, see_why_w);
+                    // A stopped check with nothing failed has nothing to see.
+                    let (act, act_w) = if st.update_errors_has_reasons() { (see_why, see_why_w) } else { ("", 0.0) };
+                    draw_errors_note(gl, r, batch, pal, d, rect, &line, act, act_w);
                 }
             }
             UpdatesRow::Header(label) => {

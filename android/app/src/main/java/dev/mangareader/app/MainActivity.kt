@@ -843,11 +843,11 @@ class MainActivity : Activity() {
         main.post { translateNotifier.gone(chapterId) }
     }
 
-    fun onLibraryUpdateDone(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean, noConnection: Boolean, unreached: Int, total: Int) {
+    fun onLibraryUpdateDone(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean, noConnection: Boolean, unreached: Int, total: Int, stopped: Boolean, checked: Int) {
         main.post {
             // The service goes first, so its notification is gone before the summary is posted.
             if (UpdateService.run.finished() == UpdateRun.Step.STOP_SERVICE) UpdateService.stop(applicationContext)
-            libraryNotifier.done(newChapters, updatedManga, failed, titles, anime, noConnection, unreached, total)
+            libraryNotifier.done(newChapters, updatedManga, failed, titles, anime, noConnection, unreached, total, stopped, checked)
         }
     }
 

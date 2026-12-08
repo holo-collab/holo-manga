@@ -2840,7 +2840,7 @@ fn draw_main_content(
             if st.shows_update_errors_strip() {
                 // "N failed to update · see why", opening the update errors page.
                 batch.rect(Rect::new(cx, hb, cw, banner_h), Rgba::hex(pal.red).with_alpha(0.16), 0.0);
-                let lbl = format!("{} · see why", st.update_errors_line());
+                let lbl = if st.update_errors_has_reasons() { format!("{} · see why", st.update_errors_line()) } else { st.update_errors_line() };
                 r.text(gl, batch, &lbl, cx + 16.0 * d, hb + 27.0 * d, pal.px(Role::SectionLabel, d), cw - 48.0 * d, Rgba::hex(pal.text), pal.weight(Role::SectionLabel));
             }
             if let Some(p) = st.updates_empty_page() {
