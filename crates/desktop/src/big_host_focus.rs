@@ -181,6 +181,38 @@ mod tests {
         assert!(t[0].y + t[0].h <= cancel.y, "the field is above the buttons");
     }
 
+    /// The name-and-password sign-in of a list site is this same typing box: the controller owns
+    /// it, A on the line opens the on-screen keyboard, OK moves from the name to the password
+    /// (the box stays), B closes it unanswered, and nothing is a dead end.
+    #[test]
+    fn the_list_sites_sign_in_box_is_driven_by_the_controller() {
+        for (w, h) in [(1280.0, 800.0), (1920.0, 1080.0)] {
+            let st = big(w, h);
+            let mut p = Prompt::sign_in(17, 3, "Kitsu", "Email", "Wrong email or password");
+            assert_eq!(owner(&st, Some(&p), None), Some(Owner::Dialog), "{w}x{h}: the box has the controller");
+            let t = p.targets(&st);
+            assert_eq!(t.len(), 3, "{w}x{h}: the line, Cancel and OK");
+            let mut f = HostFocus::default();
+            assert_eq!(decide(Owner::Dialog, &mut f, PadButton::A, &t), HostAct::OpenKeyboard);
+            // Every target is reachable by the shared step.
+            assert!(big_nav::reachable(0, &t).iter().all(|r| *r), "{w}x{h}");
+            // OK with a name typed moves on to the password; the box is still open and still lit.
+            p.insert("someone@example.test");
+            let mut f = HostFocus { index: 2 };
+            assert_eq!(decide(Owner::Dialog, &mut f, PadButton::A, &t), HostAct::Confirm);
+            assert_eq!(p.submit(), None);
+            assert!(p.secret && p.hint == "Password", "the second step asks for the password");
+            assert_eq!(owner(&st, Some(&p), None), Some(Owner::Dialog), "{w}x{h}: still the controller's");
+            assert_eq!(p.targets(&st).len(), 3);
+            // B closes it unanswered, from either step.
+            assert_eq!(decide(Owner::Dialog, &mut f, PadButton::B, &t), HostAct::Cancel);
+            // While the on-screen keyboard is open the core owns the buttons, not the box.
+            let mut kb = big(w, h);
+            kb.big_open_keyboard(manga_core::ui::KeyboardFor::Dialog);
+            assert_eq!(owner(&kb, Some(&p), None), None);
+        }
+    }
+
     #[test]
     fn the_dialog_moves_up_above_the_keyboard() {
         for (w, h) in [(1280.0, 800.0), (1920.0, 1080.0)] {

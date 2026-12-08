@@ -846,3 +846,240 @@ fn no_kept_page_shows_tap_or_click_words_for_the_pad() {
         assert!(!failed.to_lowercase().contains("tap"), "{failed}");
     }
 }
+
+// ---- What the tracker, extension and site-error work added, with the controller only ----
+
+use super::big_samples::{big_sample, big_setup, BigKind};
+
+fn signed_in(st: &mut AppState) {
+    st.tracking.usable = vec![holo_track::trackers::ANILIST, holo_track::trackers::MYANIMELIST];
+    st.tracking.accounts = vec![
+        TrackerAccount { tracker: holo_track::trackers::ANILIST, name: "Holo Tester".into(), expired: false },
+        TrackerAccount { tracker: holo_track::trackers::MYANIMELIST, name: "Holo Tester".into(), expired: true },
+    ];
+}
+
+#[test]
+fn the_tracking_settings_page_is_walkable_signed_out_and_signed_in() {
+    for (w, h) in SIZES {
+        let (db, mut st) = kept_sample(KeptPage::Section(SettingsSection::Tracking), kept_setup(w, h));
+        assert!(st.kept_spot_targets().len() > 3, "{w}x{h}: the page lists the sites");
+        walk(&mut st, &db, &format!("tracking, signed out {w}x{h}"), None);
+        let (db, mut st) = kept_sample(KeptPage::Section(SettingsSection::Tracking), kept_setup(w, h));
+        signed_in(&mut st);
+        st.fit_frame();
+        st.estimate_page_room();
+        walk(&mut st, &db, &format!("tracking, signed in {w}x{h}"), None);
+    }
+}
+
+/// Presses A on the first control below the header of the open page and says what opened.
+#[test]
+fn a_on_a_tracking_row_opens_the_sign_in_and_b_closes_it() {
+    let (db, mut st) = kept_sample(KeptPage::Section(SettingsSection::Tracking), kept_setup(1280.0, 800.0));
+    let (top, _) = st.kept_band();
+    let ts: Vec<Target> = st.kept_spot_targets().into_iter().filter(|t| t.rect.y >= top - 0.5).collect();
+    assert!(!ts.is_empty(), "the page has rows to press");
+    // Some row on the page opens a panel; B always closes it again and leaves the page where it was.
+    let mut opened = 0;
+    for t in ts {
+        let (db2, mut s2) = kept_sample(KeptPage::Section(SettingsSection::Tracking), kept_setup(1280.0, 800.0));
+        s2.big_focus_target();
+        s2.big.focus = Some(t.id);
+        s2.big.focus_rect = t.rect;
+        let page = s2.screen.clone();
+        s2.big_press(PadButton::A, NOW, &db2);
+        if s2.modal_shape().is_some() {
+            opened += 1;
+            assert!(s2.big_press(PadButton::B, NOW, &db2), "B was used");
+            assert!(s2.modal_shape().is_none(), "B closed the panel");
+            assert_eq!(s2.screen, page, "B did not leave the page");
+        }
+    }
+    assert!(opened >= 1, "a row opened the sign-in");
+    let _ = db;
+}
+
+#[test]
+fn the_tracking_pages_with_things_on_them_keep_the_highlight_rules() {
+    for (w, h) in [(1280.0, 800.0), (1920.0, 1080.0)] {
+        for p in [KeptPage::TrackingLog, KeptPage::TrackingLinkLibrary] {
+            let (db, mut st) = kept_sample(p, kept_setup(w, h));
+            signed_in(&mut st);
+            st.fit_frame();
+            st.estimate_page_room();
+            walk_with(&mut st, &db, &format!("{p:?} {w}x{h}"), None, true);
+        }
+    }
+}
+
+#[test]
+fn the_title_options_list_has_a_tracking_row_that_opens_the_sheet() {
+    for kind in [BigKind::Title, BigKind::TitleAnime] {
+        let (db, mut st) = big_sample(kind, big_setup(1280.0, 800.0)).unwrap();
+        // Signed out: no row, as the normal page has no button.
+        st.big_focus_target();
+        st.big_press(PadButton::Y, NOW, &db);
+        let rows: Vec<String> = st.big.options.as_ref().unwrap().rows.iter().map(|r| r.0.clone()).collect();
+        assert!(!rows.iter().any(|r| r.starts_with("Tracking")), "{kind:?}: {rows:?}");
+        st.big_press(PadButton::B, NOW, &db);
+        assert!(st.big.options.is_none());
+        // Signed in: the row is there, A on it opens the sheet over the page.
+        signed_in(&mut st);
+        st.big_press(PadButton::Y, NOW, &db);
+        let rows: Vec<String> = st.big.options.as_ref().unwrap().rows.iter().map(|r| r.0.clone()).collect();
+        let at = rows.iter().position(|r| r.starts_with("Tracking")).unwrap_or_else(|| panic!("{kind:?}: no Tracking row in {rows:?}"));
+        st.big_focus_target();
+        for _ in 0..at {
+            st.big_press(PadButton::Pad(Dir::Down), NOW, &db);
+        }
+        st.big_press(PadButton::A, NOW, &db);
+        assert!(st.big.options.is_none(), "the list closed");
+        assert_eq!(st.modal_shape().map(|m| m.0), Some(ModalKind::TrackSheet), "{kind:?}: the sheet opened");
+        // The sheet has things to press, every one reachable, and B closes it back to the page.
+        let rects: Vec<Rect> = st.big_targets().iter().map(|t| t.rect).collect();
+        assert!(!rects.is_empty(), "{kind:?}: a sheet with nothing to press");
+        assert!(big_nav::reachable(0, &rects).iter().all(|r| *r), "{kind:?}: a control cannot be reached");
+        let screen = st.screen.clone();
+        assert!(st.big_press(PadButton::B, NOW, &db));
+        assert!(st.modal_shape().is_none(), "{kind:?}: B closed the sheet");
+        assert_eq!(st.screen, screen, "{kind:?}: B stayed on the title page");
+    }
+}
+
+#[test]
+fn the_tracking_sheet_leads_to_its_search_and_back_by_buttons_alone() {
+    let (db, mut st) = open_sample_modal(ModalKind::TrackSheet, 1280.0, 800.0);
+    // Press A on each control of the sheet in turn; whatever opens (a list, the search, a
+    // question) can be walked and B comes back to the sheet or the page, never to nothing.
+    let n = st.big_targets().len();
+    assert!(n >= 3, "the sheet has controls");
+    let mut opened = 0;
+    for i in 0..n {
+        let (db2, mut s2) = open_sample_modal(ModalKind::TrackSheet, 1280.0, 800.0);
+        let t = s2.big_targets()[i].clone();
+        s2.big_focus_target();
+        s2.big.focus = Some(t.id);
+        s2.big.focus_rect = t.rect;
+        let before = s2.modal_shape().map(|m| m.0);
+        s2.big_press(PadButton::A, NOW, &db2);
+        if s2.modal_shape().map(|m| m.0) != before || s2.choice_menu.is_some() {
+            opened += 1;
+            let rects: Vec<Rect> = s2.big_targets().iter().map(|t| t.rect).collect();
+            assert!(!rects.is_empty(), "control {i}: what opened has nothing to press");
+            assert!(big_nav::reachable(0, &rects).iter().all(|r| *r), "control {i}: not every control of what opened is reachable");
+            for _ in 0..3 {
+                s2.big_press(PadButton::B, NOW, &db2);
+            }
+        }
+    }
+    assert!(opened >= 1, "a control of the sheet opens something");
+    let _ = db;
+}
+
+#[test]
+fn the_questions_and_the_sign_in_close_with_b_and_hold_the_highlight() {
+    for kind in [ModalKind::TrackQuestion, ModalKind::TrackSignIn, ModalKind::ExtRemove, ModalKind::AddonSource] {
+        for (w, h) in [(1280.0, 800.0), (1920.0, 1080.0)] {
+            let (db, mut st) = open_sample_modal(kind, w, h);
+            let (_, shape) = st.modal_shape().unwrap();
+            let shape = Rect::new(shape.x + st.frame_shift(), shape.y, shape.w, shape.h);
+            let targets = st.big_targets();
+            assert!(!targets.is_empty(), "{kind:?}: nothing to press");
+            // Every direction from every control lands on a control inside the box.
+            for t in &targets {
+                for d in DIRS {
+                    st.big.focus = Some(t.id);
+                    st.big.focus_rect = t.rect;
+                    st.big_press(PadButton::Pad(d), NOW, &db);
+                    let f = st.big_targets().into_iter().find(|x| Some(x.id) == st.big.focus).unwrap_or_else(|| panic!("{kind:?}: {d:?} left the controls"));
+                    let (cx, cy) = centre(f.rect);
+                    assert!(shape.contains(cx, cy), "{kind:?}: {d:?} left the box");
+                }
+            }
+            let before = st.modal_shape().map(|m| m.0);
+            assert!(st.big_press(PadButton::B, NOW, &db), "{kind:?}: B unused");
+            assert!(st.modal_shape().map(|m| m.0) != before || st.modal_shape().is_none(), "{kind:?}: B led nowhere");
+        }
+    }
+}
+
+#[test]
+fn an_installed_extension_rows_three_dots_can_be_lit_and_opened() {
+    for (w, h) in SIZES {
+        let (db, mut st) = extensions_tab_sample(kept_setup(w, h));
+        st.ext_lang_filter = "ALL".into();
+        st.repo_extensions = super::modal_samples::sample_extensions();
+        st.scroll_y = 0.0;
+        st.fit_frame();
+        st.estimate_page_room();
+        let label = format!("extension rows {w}x{h}");
+        let list = st.filtered_repo_extensions();
+        let counts = if st.glass_page() { AppState::ext_group_counts(&st.filtered_repo_extensions_counted()) } else { (0, 0) };
+        let (i, ext) = list.iter().enumerate().find(|(_, e)| e.installed_code > 0).map(|(i, e)| (i, e.clone())).expect("an installed row");
+        let (fx, fw) = st.ext_item_frame(i, counts);
+        let row_top = st.ext_list_start() + st.ext_item_y(i, counts);
+        let (_, more) = st.ext_row_buttons(fx, fw, row_top, true);
+        let m = more.unwrap();
+        // Bring the row on screen, then the dots must be inside a lit target.
+        let (top, bottom) = st.kept_band();
+        let dots_y = m.y + st.ext_body_top() - st.scroll_y;
+        if dots_y + m.h > bottom {
+            st.scroll_y = (dots_y + m.h - bottom + 20.0).min(st.max_scroll.max(0.0));
+        }
+        let dots = Rect::new(m.x, m.y + st.ext_body_top() - st.scroll_y, m.w, m.h);
+        assert!(dots.y > top && dots.y + dots.h < bottom, "{label}: dots {dots:?} not in the band");
+        let at = st.big_targets().into_iter().filter(|t| t.rect.contains(dots.x + dots.w / 2.0, dots.y + dots.h / 2.0)).min_by(|a, b| (a.rect.w * a.rect.h).total_cmp(&(b.rect.w * b.rect.h)));
+        let at = at.unwrap_or_else(|| panic!("{label}: the three dots of {} are not a target", ext.name));
+        st.big_focus_target();
+        st.big.focus = Some(at.id);
+        st.big.focus_rect = at.rect;
+        st.big_press(PadButton::A, NOW, &db);
+        assert_eq!(st.modal_shape().map(|m| m.0), Some(ModalKind::ExtMenu), "{label}: A on the dots opened the menu");
+        let (_, shape) = st.modal_shape().unwrap();
+        let rects: Vec<Rect> = st.big_targets().iter().map(|t| t.rect).collect();
+        assert!(rects.len() >= 2, "{label}: the menu's lines are targets");
+        assert!(big_nav::reachable(0, &rects).iter().all(|r| *r), "{label}");
+        for r in &rects {
+            let (cx, cy) = centre(*r);
+            assert!(shape.contains(cx - st.frame_shift(), cy), "{label}: a line outside the menu");
+        }
+        // The last line asks before removing; B on the question leaves it; B on the menu closes it.
+        st.big.focus = Some(st.big_targets().last().unwrap().id);
+        st.big.focus_rect = st.big_targets().last().unwrap().rect;
+        st.big_press(PadButton::A, NOW, &db);
+        if st.modal_shape().map(|m| m.0) == Some(ModalKind::ExtRemove) {
+            assert!(!st.big_targets().is_empty());
+            st.big_press(PadButton::B, NOW, &db);
+        }
+        for _ in 0..2 {
+            st.big_press(PadButton::B, NOW, &db);
+        }
+        assert!(st.modal_shape().is_none(), "{label}: B closed what the dots opened");
+    }
+}
+
+#[test]
+fn the_failed_site_page_can_be_left_retried_and_its_list_opened_without_getting_stuck() {
+    for (w, h) in [(1280.0, 800.0), (1920.0, 1080.0)] {
+        let (db, mut st) = big_sample(BigKind::SiteFailed, big_setup(w, h)).unwrap();
+        let ts = st.big_targets();
+        assert_eq!(ts.len(), 1, "the failed page has its one button");
+        st.big_focus_target();
+        // Every direction stays on it; Y opens the site's list and B shuts it; B leaves the page.
+        for d in DIRS {
+            st.big_press(PadButton::Pad(d), NOW, &db);
+            assert_eq!(st.big.focus, Some(ts[0].id));
+        }
+        st.big_press(PadButton::Y, NOW, &db);
+        assert!(st.big.options.is_some(), "Y opened the site's list");
+        let n = st.big_targets().len();
+        assert!(n >= 2);
+        st.big_press(PadButton::B, NOW, &db);
+        assert!(st.big.options.is_none());
+        assert!(st.big_press(PadButton::A, NOW, &db), "A on Try again is used");
+        let screen = st.screen.clone();
+        assert!(st.big_press(PadButton::B, NOW, &db));
+        assert_ne!(st.screen, screen, "B left the failed page");
+    }
+}
