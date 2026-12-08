@@ -308,6 +308,28 @@ pub fn row_baselines_dp(h: f32, desc_lines: usize) -> (f32, f32) {
     (off + ROW_NAME_LINE_DP * 0.5 + 0.36 * 17.0, off + ROW_NAME_LINE_DP + 1.0 + ROW_DESC_LINE_DP * 0.5 + 0.36 * 13.0)
 }
 
+// ---- A list card with a text block over a row of buttons (the repositories page) ----
+
+/// The card's inner padding, the same at the top (to the first line's capitals) and the foot (to
+/// the buttons): a picture row's own.
+pub const TEXT_CARD_PAD_DP: f32 = THUMB_PAD_Y_DP;
+/// The gap from the last text line's baseline to the top of the button row.
+pub const TEXT_TO_BUTTONS_DP: f32 = 16.0;
+/// The pitch of the card's text lines (name, address, status).
+pub const TEXT_CARD_LINE_DP: f32 = ROW_NAME_LINE_DP;
+/// The first line's baseline, from the card's top: the padding and the height of the 17 px name's tallest letters (0.767 em).
+pub const TEXT_CARD_BASELINE_DP: f32 = TEXT_CARD_PAD_DP + 0.767 * 17.0;
+/// The height of the buttons in such a card.
+pub const TEXT_CARD_BUTTON_DP: f32 = BTN_ROW_DP;
+/// The card's height: padding, three lines, the gap, the buttons, padding.
+pub const TEXT_CARD_H_DP: f32 = TEXT_CARD_BASELINE_DP + 2.0 * TEXT_CARD_LINE_DP + TEXT_TO_BUTTONS_DP + TEXT_CARD_BUTTON_DP + TEXT_CARD_PAD_DP;
+
+/// The Extensions summary card (updates, what is needed, the count): its name's and its grey
+/// line's baselines from the card's top, set so the two lines sit centred in the card, as the rows'
+/// text does.
+pub const SUMMARY_TITLE_BASE_DP: f32 = 32.0;
+pub const SUMMARY_SUB_BASE_DP: f32 = SUMMARY_TITLE_BASE_DP + 20.0;
+
 /// Where the thin progress bar of a download row starts, from the row's top (dp). The name, the
 /// grey line and the bar (6 under the line, 4 high) are one block centred in the row; the bar's
 /// top is that block's bottom less its own 4.

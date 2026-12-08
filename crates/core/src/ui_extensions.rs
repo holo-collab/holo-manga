@@ -170,7 +170,13 @@ impl AppState {
             y += h * d;
         }
         // The glass page's section labels stand in for the "Extensions (x of y)" line.
-        let header_h = if self.glass_page() && self.ext_query.is_empty() { 4.0 } else { 32.0 };
+        // Under a card the first label stands the shared label gap below it (the 12 dp the label
+        // adds itself, and these); with no card above, a little under the strip.
+        let header_h = if self.glass_page() && self.ext_query.is_empty() {
+            if y > 0.0 { glass_parts::LABEL_TOP_DP - 12.0 } else { 4.0 }
+        } else {
+            32.0
+        };
         out.push((y, header_h * d, ExtRow::Header));
         out
     }
