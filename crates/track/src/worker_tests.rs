@@ -55,14 +55,19 @@ macro_rules! clk {
 }
 
 fn test_clients(t: i32, on: Platform) -> Option<Client> {
-    let (id, redirect) = match (t, on) {
-        (ANILIST, Platform::Phone) => ("test-client", "holomanga://anilist-auth"),
-        (ANILIST, Platform::Desktop) => ("test-client", "http://127.0.0.1:47821/anilist"),
-        (MYANIMELIST, Platform::Phone) => ("test-client", "holomanga://myanimelist-auth"),
-        (MYANIMELIST, Platform::Desktop) => ("test-client", "http://127.0.0.1:47821/myanimelist"),
+    let (id, secret, redirect) = match (t, on) {
+        (ANILIST, Platform::Phone) => ("test-client", "", "holomanga://anilist-auth"),
+        (ANILIST, Platform::Desktop) => ("test-client", "", "http://127.0.0.1:47821/anilist"),
+        (MYANIMELIST, Platform::Phone) => ("test-client", "", "holomanga://myanimelist-auth"),
+        (MYANIMELIST, Platform::Desktop) => ("test-client", "", "http://127.0.0.1:47821/myanimelist"),
+        (crate::trackers::KITSU, _) => ("test-client", "test-secret", ""),
+        (crate::trackers::SHIKIMORI, Platform::Phone) => ("test-client", "test-secret", "holomanga://shikimori-auth"),
+        (crate::trackers::SHIKIMORI, Platform::Desktop) => ("test-client", "test-secret", "http://127.0.0.1:47821/shikimori"),
+        (crate::trackers::BANGUMI, Platform::Phone) => ("test-client", "test-secret", "holomanga://bangumi-auth"),
+        (crate::trackers::BANGUMI, Platform::Desktop) => ("test-client", "test-secret", "http://127.0.0.1:47821/bangumi"),
         _ => return None,
     };
-    Some(Client { id, secret: "", redirect })
+    Some(Client { id, secret, redirect })
 }
 
 fn free_port() -> u16 {
@@ -162,6 +167,11 @@ impl H {
     fn account(&self, tracker: i32, token: &str) {
         let renew = (tracker == MYANIMELIST).then(|| Token::new("ren-1".into()));
         save_account(&self.dir, &Account { tracker, token: Token::new(token.into()), renew, expires_ms: 0, expired: false, user: String::new() }).unwrap();
+    }
+
+    /// An account that already knows the site's name for the person.
+    fn account_of(&self, tracker: i32, token: &str, user: &str) {
+        save_account(&self.dir, &Account { tracker, token: Token::new(token.into()), renew: None, expires_ms: 0, expired: false, user: user.into() }).unwrap();
     }
 
     fn link(&self, manga: i64, tracker: i32, total: i32) {
@@ -1029,4 +1039,42 @@ fn many_looks_keep_to_the_trackers_rate_and_all_get_answered() {
     (h.clk.set)(T0 + 61_000);
     h.w.as_ref().unwrap().send(Job::Poke);
     assert_eq!(count(&h), 5, "the rest follow once the pace frees up");
+}
+
+const SHIKI_USER: &str = include_str!("../testdata/shiki_user.json");
+const SHIKI_ENTRY: &str = include_str!("../testdata/shiki_entry.json");
+const SHIKI_SAVED: &str = include_str!("../testdata/shiki_saved.json");
+
+#[test]
+fn a_site_user_is_asked_for_once_before_the_first_send() {
+    let shiki = crate::trackers::SHIKIMORI;
+    let mut h = H::new(
+        clk!(),
+        vec![FakeAnswer::Json(200, SHIKI_USER), FakeAnswer::Json(200, SHIKI_ENTRY), FakeAnswer::Json(200, SHIKI_SAVED), FakeAnswer::Json(200, SHIKI_ENTRY), FakeAnswer::Json(200, SHIKI_SAVED)],
+    );
+    h.account(shiki, "tok-s");
+    h.link(1, shiki, 140);
+    h.wish(1, shiki, Field::Progress, 43.0, T0);
+    h.poke();
+    assert_eq!(h.seen(), vec!["POST /api/graphql", "POST /api/graphql", "PUT /api/v2/user_rates/7001"]);
+    assert!(h.bodies()[0].contains("currentUser"), "who-am-I comes first: {}", h.bodies()[0]);
+    assert!(h.bodies()[1].contains("userRate"), "{}", h.bodies()[1]);
+    assert_eq!(h.log()[0].result, LogResult::Sent);
+    assert_eq!(load_accounts(&h.dir).iter().find(|a| a.tracker == shiki).unwrap().user, "4242", "the answer is kept");
+    // The next title does not ask again.
+    h.wish(1, shiki, Field::Progress, 44.0, T0 + 1);
+    h.poke();
+    assert_eq!(h.site.count(), 5, "{:?}", h.seen());
+    assert!(h.bodies()[3].contains("userRate") && !h.bodies()[3].contains("currentUser"), "{}", h.bodies()[3]);
+}
+
+#[test]
+fn a_known_site_user_is_not_asked_for_again() {
+    let shiki = crate::trackers::SHIKIMORI;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, SHIKI_ENTRY), FakeAnswer::Json(200, SHIKI_SAVED)]);
+    h.account_of(shiki, "tok-s", "4242");
+    h.link(1, shiki, 140);
+    h.wish(1, shiki, Field::Progress, 43.0, T0);
+    h.poke();
+    assert_eq!(h.seen(), vec!["POST /api/graphql", "PUT /api/v2/user_rates/7001"]);
 }

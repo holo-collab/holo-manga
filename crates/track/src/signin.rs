@@ -4,7 +4,7 @@ use crate::clients::Client;
 use crate::error::TrackError;
 use crate::http::HttpRequest;
 use crate::secret::Token;
-use crate::trackers::{ANILIST, MYANIMELIST, Platform};
+use crate::trackers::{ANILIST, MYANIMELIST, Platform, SHIKIMORI};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use std::path::{Path, PathBuf};
@@ -91,6 +91,12 @@ pub fn begin(data_dir: &Path, tracker: i32, on: Platform, c: &Client, now_ms: i6
             p.verifier,
             p.state,
             pct(c.redirect)
+        )),
+        SHIKIMORI => Some(format!(
+            "https://shikimori.io/oauth/authorize?client_id={}&redirect_uri={}&response_type=code&state={}",
+            pct(c.id),
+            pct(c.redirect),
+            p.state
         )),
         _ => None,
     };
@@ -221,31 +227,37 @@ fn form(url: String, fields: &[(&str, &str)]) -> HttpRequest {
     }
 }
 
-/// Swaps a code for a token. Only MyAnimeList has this step.
+/// Swaps a code for a token (MyAnimeList, Shikimori). The check value is MyAnimeList's; the
+/// sites with a secret send the secret instead.
 pub fn exchange(tracker: i32, c: &Client, code: &Token, verifier: &Token) -> Option<HttpRequest> {
-    (tracker == MYANIMELIST).then(|| {
-        form(
+    match tracker {
+        MYANIMELIST => Some(form(
             format!("{OAUTH}/token"),
-            &[
-                ("client_id", c.id),
-                ("code", code.expose()),
-                ("code_verifier", verifier.expose()),
-                ("grant_type", "authorization_code"),
-                ("redirect_uri", c.redirect),
-            ],
-        )
-    })
+            &[("client_id", c.id), ("code", code.expose()), ("code_verifier", verifier.expose()), ("grant_type", "authorization_code"), ("redirect_uri", c.redirect)],
+        )),
+        SHIKIMORI => Some(form(
+            "https://shikimori.io/oauth/token".into(),
+            &[("grant_type", "authorization_code"), ("client_id", c.id), ("client_secret", c.secret), ("code", code.expose()), ("redirect_uri", c.redirect)],
+        )),
+        _ => None,
+    }
 }
 
-/// Asks for a new token with the renewal one. Only MyAnimeList has this step.
+/// Asks for a new token with the renewal one (MyAnimeList, Shikimori).
 pub fn renew(tracker: i32, c: &Client, renew: &Token) -> Option<HttpRequest> {
-    (tracker == MYANIMELIST)
-        .then(|| form(format!("{OAUTH}/token"), &[("client_id", c.id), ("refresh_token", renew.expose()), ("grant_type", "refresh_token")]))
+    match tracker {
+        MYANIMELIST => Some(form(format!("{OAUTH}/token"), &[("client_id", c.id), ("refresh_token", renew.expose()), ("grant_type", "refresh_token")])),
+        SHIKIMORI => Some(form(
+            "https://shikimori.io/oauth/token".into(),
+            &[("grant_type", "refresh_token"), ("client_id", c.id), ("client_secret", c.secret), ("refresh_token", renew.expose())],
+        )),
+        _ => None,
+    }
 }
 
 /// Reads the reply to `exchange` or `renew`.
 pub fn read_tokens(tracker: i32, body: &str, now_ms: i64) -> Result<Account, TrackError> {
-    if tracker != MYANIMELIST {
+    if !matches!(tracker, MYANIMELIST | SHIKIMORI) {
         return Err(TrackError::Permanent("this site gives no tokens in a reply".into()));
     }
     let v: serde_json::Value = serde_json::from_str(body).map_err(|_| TrackError::Permanent("the reply could not be read".into()))?;
@@ -256,11 +268,13 @@ pub fn read_tokens(tracker: i32, body: &str, now_ms: i64) -> Result<Account, Tra
         });
     }
     let token = v["access_token"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| TrackError::Permanent("the reply held no token".into()))?;
+    // Shikimori counts a token's life from its creation; the others from now.
+    let started_ms = if tracker == SHIKIMORI { v["created_at"].as_i64().map_or(now_ms, |c| c * 1000) } else { now_ms };
     Ok(Account {
         tracker,
         token: Token::new(token.to_string()),
         renew: v["refresh_token"].as_str().filter(|t| !t.is_empty()).map(|t| Token::new(t.to_string())),
-        expires_ms: v["expires_in"].as_i64().map_or(0, |s| now_ms + s * 1000),
+        expires_ms: v["expires_in"].as_i64().map_or(0, |s| started_ms + s * 1000),
         expired: false,
         user: String::new(),
     })
@@ -510,6 +524,52 @@ mod tests {
         assert!(b.contains("grant_type=refresh_token") && b.contains("refresh_token=r-1"), "{b}");
         assert!(exchange(ANILIST, &ani(), &Token::new("c".into()), &Token::new("v".into())).is_none());
         assert!(renew(ANILIST, &ani(), &Token::new("r".into())).is_none());
+    }
+
+    fn shiki() -> Client {
+        Client { id: "test-client", secret: "test-secret", redirect: "holomanga://shikimori-auth" }
+    }
+
+    #[test]
+    fn shikimori_sign_in_asks_for_a_code_with_state() {
+        let d = test_dir("shiki");
+        let a = begin(&d, SHIKIMORI, Platform::Phone, &shiki(), T0).unwrap();
+        assert!(
+            a.expose().starts_with("https://shikimori.io/oauth/authorize?client_id=test-client&redirect_uri=holomanga%3A%2F%2Fshikimori-auth&response_type=code&state="),
+            "{}",
+            a.expose()
+        );
+        let st = state_of(a.expose());
+        match take_return(&d, &format!("holomanga://shikimori-auth?code=c-1&state={st}"), T0 + 1).unwrap() {
+            Returned::Code { tracker, code, .. } => assert_eq!((tracker, code.expose()), (SHIKIMORI, "c-1")),
+            _ => panic!("expected a code"),
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn shikimori_exchange_and_renew_carry_the_secret() {
+        let c = shiki();
+        let e = exchange(SHIKIMORI, &c, &Token::new("c-1".into()), &Token::new("unused".into())).unwrap();
+        assert_eq!((e.method, e.url.as_str()), ("POST", "https://shikimori.io/oauth/token"));
+        let b = e.body.clone().unwrap();
+        assert!(b.contains("grant_type=authorization_code") && b.contains("client_secret=test-secret") && b.contains("code=c-1"), "{b}");
+        assert!(b.contains("client_id=test-client") && b.contains("redirect_uri=holomanga%3A%2F%2Fshikimori-auth"), "{b}");
+        assert!(!b.contains("unused"), "no check value is sent: {b}");
+        assert!(!format!("{e:?}").contains("test-secret") && !format!("{e:?}").contains("c-1"));
+        let r = renew(SHIKIMORI, &c, &Token::new("r-1".into())).unwrap();
+        assert_eq!(r.url, "https://shikimori.io/oauth/token");
+        let b = r.body.unwrap();
+        assert!(b.contains("grant_type=refresh_token") && b.contains("client_secret=test-secret") && b.contains("refresh_token=r-1") && b.contains("client_id=test-client"), "{b}");
+    }
+
+    #[test]
+    fn shikimori_tokens_expire_from_their_creation() {
+        let a = read_tokens(SHIKIMORI, include_str!("../testdata/shiki_tokens.json"), T0 + 5_000_000).unwrap();
+        assert_eq!((a.tracker, a.token.expose(), a.expired), (SHIKIMORI, "tok-shiki-1", false));
+        assert_eq!(a.expires_ms, 1_700_086_400_000, "created_at plus expires_in, not now plus expires_in");
+        assert_eq!(a.renew.as_ref().unwrap().expose(), "ref-shiki-1");
+        assert_eq!(read_tokens(SHIKIMORI, r#"{"error":"invalid_grant"}"#, T0).unwrap_err(), TrackError::SignedOut);
     }
 
     #[test]

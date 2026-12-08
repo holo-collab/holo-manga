@@ -21,6 +21,7 @@ pub mod mangaupdates;
 pub mod myanimelist;
 pub mod score;
 pub mod secret;
+pub mod shikimori;
 pub mod signin;
 pub mod trackers;
 pub mod worker;

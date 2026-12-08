@@ -1,0 +1,4 @@
+{"data":{"mangas":[
+{"id":"1001","name":"Sousou no Frieren","chapters":140,"kind":"manga","poster":{"mainUrl":"https://shikimori.io/system/mangas/original/1001.jpg"},"url":"https://shikimori.io/mangas/1001-sousou-no-frieren","airedOn":{"date":"2020-04-28"},"userRate":null},
+{"id":"1002","name":"Frieren Light Novel","chapters":0,"kind":"light_novel","poster":null,"url":"https://shikimori.io/ranobe/1002-frieren","airedOn":{"date":null},"userRate":{"id":"7002"}}
+]}}
