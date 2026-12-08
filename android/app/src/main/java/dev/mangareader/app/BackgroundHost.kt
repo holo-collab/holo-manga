@@ -29,6 +29,7 @@ class BackgroundHost(private val ctx: Context) {
 
     /** A tracking job with the app closed: the engine without its window, then the tracking worker. */
     fun startForTracking() {
+        TrackerGate.ext = ext
         Thread {
             nativeStartBackground(this, ctx.filesDir.absolutePath)
             TrackingJob.nativeTrackingNow()

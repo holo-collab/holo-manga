@@ -920,6 +920,27 @@ impl Host {
         });
     }
 
+    /// The gate a self-hosted server's updates go through. It asks the helper (starting it) only for
+    /// a source an installed extension gives, judged from the kept list, so nothing starts the
+    /// helper while no such extension is there.
+    pub fn gate(&self) -> crate::tracking_gate::HelperGate {
+        let s = self.shared.clone();
+        self.gate_with(Arc::new(move |id| s.sources.lock().unwrap().iter().any(|x| x.id == id)))
+    }
+
+    fn gate_with(&self, has_source: crate::tracking_gate::HasSource) -> crate::tracking_gate::HelperGate {
+        let s = self.shared.clone();
+        let ask: crate::tracking_gate::Ask = Arc::new(move |op, body| {
+            let ext = s.ext().map_err(|_| holo_track::error::EXTENSION_MISSING.to_string())?;
+            let source = body["source"].as_i64().unwrap_or(0);
+            match op {
+                "track_request" => ext.track_request(source, body),
+                _ => ext.track_setting(source, body["key"].as_str().unwrap_or("")),
+            }
+        });
+        crate::tracking_gate::HelperGate::new(ask, has_source)
+    }
+
     /// Keeps the helper from stopping while held; None if it isn't running.
     #[cfg(test)]
     pub fn hold(&self) -> Option<Hold> {
@@ -1352,6 +1373,26 @@ mod tests {
         let Msg::Feed { err, .. } = next_not_sources(&rx) else { panic!("not a feed") };
         assert_eq!(err, None);
         assert!(host.engine_running(), "browsing a source started it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_self_hosted_request_goes_through_the_helper_and_only_for_an_installed_source() {
+        use holo_track::http::{HttpRequest, SourceGate};
+        let dir = data("gate");
+        let (host, _rx) = fake(&dir);
+        // Made and asked about a source no extension gives: the helper never starts.
+        let r = HttpRequest { method: "GET", url: "http://server.invalid/api".into(), headers: vec![], body: None, via_source: Some(5) };
+        let g = host.gate();
+        assert_eq!(g.send(5, &r).unwrap_err(), "extension not available");
+        assert!(g.setting(5, "APIURL").is_none());
+        assert!(!host.engine_running(), "nothing installed, nothing started");
+        // With the source listed, the request reaches the helper and its answer comes back whole.
+        let g = host.gate_with(Arc::new(|_| true));
+        let reply = g.send(5, &r).unwrap();
+        assert_eq!((reply.status, reply.retry_after_s, reply.body.as_str()), (200, Some(4), "echo:GET"));
+        assert_eq!(g.setting(5, "APIURL").unwrap().expose(), "setting:APIURL");
+        assert!(host.engine_running());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

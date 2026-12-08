@@ -41,6 +41,10 @@ for line in sys.stdin:
         open(os.path.join(d, "episode.json"), "w").write(json.dumps({"video": "video.mp4", "title": m.get("quality", ""), "subtitles": []}))
         send({"event": "episode_progress", "chapter": m["chapter"], "done": 10, "total": 10})
         send({"id": i, "ok": {"dir": d, "err": ""}})
+    elif op == "track_request":
+        send({"id": i, "ok": {"status": 200, "retry_after": 4, "body": "echo:" + m.get("method", "")}})
+    elif op == "track_setting":
+        send({"id": i, "ok": {"value": "setting:" + m.get("key", "")}})
     elif op == "cancel_episode":
         send({"id": i, "ok": True})
     else:

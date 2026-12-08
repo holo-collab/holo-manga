@@ -166,9 +166,42 @@ impl SourceGate for FakeGate {
     }
 }
 
+/// Reads what the phone's or the helper's gate answers, `{"status","retry_after","body"}`, into a
+/// reply. `{"error":"extension not available"}` is that exact error; any other `error` (and
+/// anything unreadable) says only that the server could not be reached: the text is dropped,
+/// as it may carry an address.
+pub fn reply_from_gate(text: &str) -> Result<HttpReply, String> {
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|_| COULD_NOT_REACH.to_string())?;
+    if let Some(e) = v.get("error").and_then(|e| e.as_str()) {
+        return Err(if e == crate::error::EXTENSION_MISSING { e.to_string() } else { COULD_NOT_REACH.to_string() });
+    }
+    let status = v.get("status").and_then(|s| s.as_u64()).filter(|s| *s <= u16::MAX as u64).ok_or_else(|| COULD_NOT_REACH.to_string())?;
+    Ok(HttpReply {
+        status: status as u16,
+        retry_after_s: v.get("retry_after").and_then(|r| r.as_u64()),
+        body: v.get("body").and_then(|b| b.as_str()).unwrap_or("").to_string(),
+    })
+}
+
+/// What a failed gate send says (the real reason may hold an address).
+pub const COULD_NOT_REACH: &str = "could not reach the server";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gate_answer_becomes_a_reply_and_a_refusal_keeps_only_its_plain_words() {
+        let r = reply_from_gate(r#"{"status":429,"retry_after":7,"body":"slow"}"#).unwrap();
+        assert_eq!((r.status, r.retry_after_s, r.body.as_str()), (429, Some(7), "slow"));
+        let r = reply_from_gate(r#"{"status":200,"retry_after":null,"body":"{}"}"#).unwrap();
+        assert_eq!(r.retry_after_s, None);
+        assert_eq!(reply_from_gate(r#"{"error":"extension not available"}"#).unwrap_err(), "extension not available");
+        let e = reply_from_gate(r#"{"error":"failed http://10.0.0.5/x?key=abc"}"#).unwrap_err();
+        assert_eq!(e, "could not reach the server");
+        assert_eq!(reply_from_gate("not json").unwrap_err(), "could not reach the server");
+        assert_eq!(reply_from_gate(r#"{"nothing":1}"#).unwrap_err(), "could not reach the server");
+    }
 
     #[test]
     fn a_request_never_prints_its_token() {

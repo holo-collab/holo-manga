@@ -72,6 +72,15 @@ class ExtensionHost(private val context: Context) {
     /** The source object behind an id, manga or anime (for settings screens). */
     fun sourceObject(sourceId: Long): Any? = resolveSource(sourceId)?.source ?: animeSources[sourceId]?.source
 
+    /** Loads the installed extensions if nothing has yet (a closed-app job starts without them). */
+    fun ensureLoaded() {
+        if (!loadedOnce) synchronized(this) { if (!loadedOnce) reloadExtensions() }
+    }
+
+    /** The saved settings of a loaded source, null when no extension is loaded for it. */
+    fun preferencesOf(sourceId: Long, name: String): android.content.SharedPreferences? =
+        if (sourceObject(sourceId) == null) null else context.getSharedPreferences(name, Context.MODE_PRIVATE)
+
     fun sourceName(sourceId: Long): String =
         resolveSource(sourceId)?.source?.name ?: animeSources[sourceId]?.source?.name ?: "Extension settings"
 

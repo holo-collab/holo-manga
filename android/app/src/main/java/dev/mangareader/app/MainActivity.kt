@@ -162,6 +162,7 @@ class MainActivity : Activity() {
             onCue = { nativeCueText(it) },
         )
         ExtensionHost.current = extHost
+        TrackerGate.ext = extHost
         val pipFilter = android.content.IntentFilter(PIP_ACTION)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(pipReceiver, pipFilter, RECEIVER_NOT_EXPORTED)
         else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(pipReceiver, pipFilter)

@@ -15,6 +15,7 @@ mod mac_icon;
 mod tl_pack;
 mod torrentio;
 mod tracking;
+mod tracking_gate;
 mod translator;
 #[cfg(target_os = "linux")]
 mod menu_entry;
@@ -2588,6 +2589,7 @@ fn main() {
         })
     };
     let host = Host::start(helper_launch(&data, parts.as_deref()), handlers, &data, send);
+    let app_gate = host.gate();
     host.set_idle_limit(idle);
 
     let db = MangaDb::open(&data.join("manga.db")).unwrap_or_else(|e| {
@@ -2635,7 +2637,7 @@ fn main() {
     let mut app = App {
         host,
         translator,
-        tracking: tracking::Tracking::new(&data, window_send.clone()),
+        tracking: tracking::Tracking::new(&data, window_send.clone(), Some(Arc::new(app_gate))),
         sharpen,
         awake: awake::Awake::new(),
         video_volume: 1.0,

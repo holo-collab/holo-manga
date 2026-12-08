@@ -6,6 +6,7 @@ use manga_ui::draw_ui;
 mod sub_draw;
 mod torrentio;
 mod tracking;
+mod tracking_gate;
 mod translate;
 mod upscale;
 
@@ -2191,6 +2192,7 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInit(
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         let vm = env.get_java_vm()?;
         let _ = JVM.set(vm);
+        tracking_gate::cache_class(env);
         let global = env.new_global_ref(&activity)?;
         let dir = PathBuf::from(jstr(env, &data_dir));
         if ENGINE.get().is_none() {
@@ -2219,6 +2221,7 @@ pub extern "system" fn Java_dev_mangareader_app_BackgroundHost_nativeStartBackgr
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         let vm = env.get_java_vm()?;
         let _ = JVM.set(vm);
+        tracking_gate::cache_class(env);
         let global = env.new_global_ref(&host)?;
         let dir = PathBuf::from(jstr(env, &data_dir));
         if ENGINE.get().is_none() {
@@ -2284,7 +2287,11 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeTrackerReturn
 
 /// Android's tracking job came due (the engine must be running).
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_TrackingJob_nativeTrackingNow(_env: EnvUnowned<'_>, _cls: JClass<'_>) {
+pub extern "system" fn Java_dev_mangareader_app_TrackingJob_nativeTrackingNow(mut env: EnvUnowned<'_>, _cls: JClass<'_>) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        tracking_gate::cache_class(env);
+        Ok(())
+    });
     send(Msg::TrackingNow);
 }
 

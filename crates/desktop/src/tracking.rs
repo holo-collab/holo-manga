@@ -20,7 +20,7 @@ fn now_ms() -> i64 {
 impl Tracking {
     /// Starts nothing: the worker is made on the first tracking command, with the sign-in
     /// listener on the registered port (it opens only while someone signs in).
-    pub fn new(data: &Path, send: Sender) -> Tracking {
+    pub fn new(data: &Path, send: Sender, gate: Option<Arc<dyn holo_track::http::SourceGate>>) -> Tracking {
         let data = data.to_path_buf();
         let make = move || WorkerConfig {
             data_dir: data.clone(),
@@ -30,7 +30,7 @@ impl Tracking {
             clients: holo_track::client,
             clock: now_ms,
             loopback_port: holo_track::loopback::LOOPBACK_PORT,
-            gate: None,
+            gate: gate.clone(),
         };
         Tracking { worker: Lazy::new(make, Arc::new(move |e| send(Msg::Tracking(e)))) }
     }
@@ -85,7 +85,7 @@ mod tests {
     #[test]
     fn no_worker_runs_until_a_tracking_command_arrives() {
         let dir = temp("lazy");
-        let mut t = Tracking::new(&dir, quiet());
+        let mut t = Tracking::new(&dir, quiet(), None);
         assert!(!t.running(), "making it starts nothing");
         assert!(!t.handle(&AppCmd::ExitApp), "other commands are not its own");
         assert!(!t.running());
@@ -106,7 +106,7 @@ mod tests {
         let mut st = AppState::new(1.0);
         start_up(&mut st, &dir, &db);
         assert!(st.tracking_on());
-        let t = Tracking::new(&dir, quiet());
+        let t = Tracking::new(&dir, quiet(), None);
         assert!(!t.running());
         // An empty folder: not signed in.
         let empty = temp("empty");
@@ -123,7 +123,7 @@ mod tests {
         let db = MangaDb::open_in_memory().unwrap();
         let mut st = AppState::new(1.0);
         start_up(&mut st, &dir, &db);
-        let mut t = Tracking::new(&dir, quiet());
+        let mut t = Tracking::new(&dir, quiet(), None);
         t.handle(&AppCmd::Tracking(Job::Poke));
         let bind = std::net::TcpListener::bind(("127.0.0.1", holo_track::loopback::LOOPBACK_PORT));
         assert!(bind.is_ok(), "nothing listens before a sign-in: {:?}", bind.err());

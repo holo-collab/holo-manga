@@ -30,6 +30,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.json.JSONArray
 import org.json.JSONObject
+import dev.mangareader.app.TrackerGateCore
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.InjektModule
 import uy.kohesive.injekt.api.InjektRegistrar
@@ -129,6 +130,8 @@ private fun handle(m: JSONObject): Any = when (val op = m.getString("op")) {
     "cancel_episode" -> episodeStops[m.getLong("chapter")]?.set(true) ?: false
     "relay" -> relay(m.getString("url"), m.optJSONObject("headers")?.let { h -> h.keySet().associateWith { h.getString(it) } } ?: emptyMap())
     "settings" -> settingsScreen(m.getLong("source")).describeAll()
+    "track_request" -> JSONObject(trackRequest((sources[m.getLong("source")]?.manga as? HttpSource)?.client, m))
+    "track_setting" -> trackSetting(sources[m.getLong("source")]?.let { l -> { k: String -> Host.APP.getSharedPreferences(TrackerGateCore.prefsName(m.getLong("source")), Context.MODE_PRIVATE).getString(k, null) } }, m)
     "set" -> settingsScreen(m.getLong("source")).change(m.getString("key"), fromJson(m.get("value")))
     else -> throw IllegalArgumentException("Unknown request $op")
 }
