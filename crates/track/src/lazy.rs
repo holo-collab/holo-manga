@@ -53,6 +53,7 @@ mod tests {
             clients: |_, _| None,
             clock: || 1_741_780_800_000,
             loopback_port: 0,
+            loopback_wait: crate::loopback::LOOPBACK_WAIT,
             gate: None,
         }
     }

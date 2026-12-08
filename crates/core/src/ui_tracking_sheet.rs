@@ -467,7 +467,12 @@ impl AppState {
         if let Some((id, why)) = t.sign_in_failed.as_ref() {
             let mut row = TrackingRow::sentence(format!("Could not sign in: {why}"));
             row.error = true;
-            return Some(std::rc::Rc::new(TrackingPanel { kind: ModalKind::TrackSignIn, title: tracker_title(*id), rows: vec![row, TrackingRow::button("Cancel", TrackingAct::Cancel)], back: false }));
+            let mut rows = vec![row];
+            if *id != 0 {
+                rows.push(TrackingRow::button("Try again", TrackingAct::SignIn(*id)));
+            }
+            rows.push(TrackingRow::button("Cancel", TrackingAct::Cancel));
+            return Some(std::rc::Rc::new(TrackingPanel { kind: ModalKind::TrackSignIn, title: tracker_title(*id), rows, back: false }));
         }
         let Some(id) = t.signing_in else {
             return self.tracking_sheet_open().map(|s| std::rc::Rc::clone(&s.panel));

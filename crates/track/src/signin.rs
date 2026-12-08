@@ -209,8 +209,11 @@ pub fn take_return(data_dir: &Path, address: &str, now_ms: i64) -> Result<Return
     let error = get("error").filter(|e| !e.is_empty());
     let state_ok = match get("state") {
         Some(s) => same(s, &p.state),
-        // A refusal may come back without it.
-        None => error.is_some(),
+        // A refusal may come back without it. So does all of Hikka's: its return carries only the
+        // `reference` (its docs give no way to have a check value echoed). That return is taken only
+        // for a waiting Hikka attempt (checked just above), once (the attempt ends below), and the
+        // reference is worth nothing without this client's secret.
+        None => error.is_some() || (tracker == HIKKA && is_reference(get("reference"))),
     };
     if p.tracker != tracker || !state_ok {
         end();
@@ -234,6 +237,11 @@ pub fn take_return(data_dir: &Path, address: &str, now_ms: i64) -> Result<Return
     }
 }
 
+/// Hikka's reference is a UUID: hex digits and dashes, 36 long. Anything else is not one.
+fn is_reference(v: Option<&str>) -> bool {
+    v.is_some_and(|r| r.len() == 36 && r.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+}
+
 /// Whether a request the desktop listener got belongs to the sign-in waiting now: the path its
 /// own site returns on, and the check value of this attempt. Reads only; nothing is ended here
 /// (`take_return` does that) and nothing from the address is kept or logged.
@@ -247,7 +255,12 @@ pub(crate) fn return_matches(data_dir: &Path, tracker: i32, path_and_query: &str
     if path != want || p.tracker != tracker {
         return false;
     }
-    params(path_and_query).iter().any(|(k, v)| k == "state" && same(v, &p.state))
+    let ps = params(path_and_query);
+    match ps.iter().find(|(k, _)| k == "state") {
+        Some((_, v)) => same(v, &p.state),
+        // Hikka's return has no check value; see `take_return`.
+        None => tracker == HIKKA && is_reference(ps.iter().find(|(k, _)| k == "reference").map(|(_, v)| v.as_str())),
+    }
 }
 
 /// Drops a waiting sign-in.
@@ -395,6 +408,12 @@ pub fn read_extension(tracker: i32, body: &str) -> Result<i64, TrackError> {
 }
 
 /// Reads the reply to `exchange` or `renew`.
+/// Whether a token reply says the site does not know the client it was sent (the registration
+/// the token was issued to is not the one that asked to renew it).
+pub fn client_refused(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body).is_ok_and(|v| v["error"].as_str() == Some("invalid_client"))
+}
+
 pub fn read_tokens(tracker: i32, body: &str, now_ms: i64) -> Result<Account, TrackError> {
     if tracker == MANGAUPDATES {
         return read_session(body);
@@ -428,6 +447,7 @@ pub fn read_tokens(tracker: i32, body: &str, now_ms: i64) -> Result<Account, Tra
         expires_ms: v["expires_in"].as_i64().map_or(0, |s| started_ms + s * 1000),
         expired: false,
         user: String::new(),
+        client: None,
     })
 }
 
@@ -449,6 +469,7 @@ fn read_ending_at(tracker: i32, body: &str) -> Result<Account, TrackError> {
         expires_ms: v["expires_at"].as_i64().filter(|s| *s > 0).map_or(0, |s| s * 1000),
         expired: false,
         user: String::new(),
+        client: None,
     })
 }
 
@@ -481,6 +502,7 @@ fn read_hikka(body: &str) -> Result<Account, TrackError> {
         expires_ms: v["expiration"].as_i64().filter(|s| *s > 0).map_or(0, |s| s * 1000),
         expired: false,
         user: String::new(),
+        client: None,
     })
 }
 
@@ -492,7 +514,7 @@ fn read_session(body: &str) -> Result<Account, TrackError> {
     let ctx = &v["context"];
     let token = ctx["session_token"].as_str().filter(|t| !t.is_empty()).ok_or(TrackError::SignedOut)?;
     let user = ctx["uid"].as_i64().map(|n| n.to_string()).or_else(|| ctx["uid"].as_str().map(str::to_string)).unwrap_or_default();
-    Ok(Account { tracker: MANGAUPDATES, token: Token::new(token.to_string()), renew: None, expires_ms: 0, expired: false, user })
+    Ok(Account { tracker: MANGAUPDATES, token: Token::new(token.to_string()), renew: None, expires_ms: 0, expired: false, user, client: None })
 }
 
 #[cfg(test)]
@@ -540,12 +562,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    const HK_REF: &str = "5f1c1f0e-8d3a-4c52-9a53-0c8f2f6f9a11";
+
     #[test]
-    fn a_hikka_return_without_state_is_refused() {
-        // Until that is decided otherwise, a Hikka return that does not give the check value back is not taken.
+    fn a_hikka_return_without_state_is_taken_once_while_its_sign_in_waits() {
+        // Hikka's return carries only `reference`: that is how it really comes back.
         let d = test_dir("hik-nostate");
         begin(&d, HIKKA, Platform::Phone, &hikka(), T0).unwrap();
+        match take_return(&d, &format!("holomanga://hikka-auth?reference={HK_REF}"), T0 + 5).unwrap() {
+            Returned::Code { tracker, code, .. } => assert_eq!((tracker, code.expose()), (HIKKA, HK_REF)),
+            _ => panic!("expected a code"),
+        }
+        // once: the attempt ended, a second return finds nothing waiting
+        assert_eq!(take_return(&d, &format!("holomanga://hikka-auth?reference={HK_REF}"), T0 + 6).unwrap_err(), ReturnError::NoPending);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_hikka_return_is_not_taken_for_another_sites_attempt_or_when_old_or_odd() {
+        let d = test_dir("hik-nostate2");
+        // another site's attempt is waiting
+        pending_for(&d, COMICK, Platform::Phone);
+        assert_eq!(take_return(&d, &format!("holomanga://hikka-auth?reference={HK_REF}"), T0 + 1).unwrap_err(), ReturnError::WrongState);
+        // too old
+        begin(&d, HIKKA, Platform::Phone, &hikka(), T0).unwrap();
+        assert_eq!(take_return(&d, &format!("holomanga://hikka-auth?reference={HK_REF}"), T0 + PENDING_MS + 1).unwrap_err(), ReturnError::Expired);
+        // not shaped like a reference, and a state that is given but wrong
+        begin(&d, HIKKA, Platform::Phone, &hikka(), T0).unwrap();
         assert_eq!(take_return(&d, "holomanga://hikka-auth?reference=r-1", T0 + 5).unwrap_err(), ReturnError::WrongState);
+        begin(&d, HIKKA, Platform::Phone, &hikka(), T0).unwrap();
+        assert_eq!(take_return(&d, &format!("holomanga://hikka-auth?reference={HK_REF}&state=nope"), T0 + 5).unwrap_err(), ReturnError::WrongState);
+        // no attempt at all
+        assert_eq!(take_return(&d, &format!("holomanga://hikka-auth?reference={HK_REF}"), T0 + 5).unwrap_err(), ReturnError::NoPending);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_hikka_may_come_back_without_state() {
+        let d = test_dir("hik-only");
+        pending_for(&d, COMICK, Platform::Desktop);
+        assert!(!return_matches(&d, COMICK, "/comick?code=c"));
+        assert_eq!(take_return(&d, "dev.mangareader.app:/comick-auth?code=c", T0 + 1).unwrap_err(), ReturnError::WrongState);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -556,6 +613,11 @@ mod tests {
         let st = state_of(begin(&d, HIKKA, Platform::Desktop, &c, T0).unwrap().expose());
         assert!(return_matches(&d, HIKKA, &format!("/hikka?reference=r&state={st}")));
         assert!(!return_matches(&d, HIKKA, &format!("/comick?reference=r&state={st}")));
+        // Hikka's real return has no state; the path, the waiting attempt and a reference shape stand in for it.
+        assert!(return_matches(&d, HIKKA, &format!("/hikka?reference={HK_REF}")));
+        assert!(!return_matches(&d, HIKKA, "/hikka?reference=r"));
+        assert!(!return_matches(&d, HIKKA, &format!("/hikka?reference={HK_REF}&state=nope")));
+        assert!(!return_matches(&d, HIKKA, "/hikka"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

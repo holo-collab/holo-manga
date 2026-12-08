@@ -1,5 +1,5 @@
 use crate::secret::Token;
-use crate::trackers::{self_hosted, tracker};
+use crate::trackers::{self_hosted, tracker, Platform};
 use std::path::{Path, PathBuf};
 
 /// A signed-in tracker. `expires_ms` is 0 when the site did not say; `expired` is set when the
@@ -13,6 +13,10 @@ pub struct Account {
     /// The site's own id or name for the person (Shikimori and Bangumi need it in their
     /// addresses); `""` when not known.
     pub user: String,
+    /// Which of the app's own registrations with the site the token was issued to. A token is
+    /// renewed with the registration that issued it, whichever device it is now on. `None` when
+    /// not known (a file or backup from before this was kept, or a Mihon backup).
+    pub client: Option<Platform>,
 }
 
 impl std::fmt::Debug for Account {
@@ -25,7 +29,21 @@ impl std::fmt::Debug for Account {
             .field("expires_ms", &self.expires_ms)
             .field("expired", &self.expired)
             .field("user", &self.user)
+            .field("client", &self.client)
             .finish()
+    }
+}
+
+/// How a platform is written in an account file and in a backup.
+pub fn platform_word(p: Platform) -> &'static str {
+    if p == Platform::Phone { "phone" } else { "desktop" }
+}
+
+pub fn platform_of(word: &str) -> Option<Platform> {
+    match word {
+        "phone" => Some(Platform::Phone),
+        "desktop" => Some(Platform::Desktop),
+        _ => None,
     }
 }
 
@@ -79,6 +97,7 @@ pub fn save_account(data_dir: &Path, a: &Account) -> std::io::Result<()> {
         "expires_ms": a.expires_ms,
         "expired": a.expired,
         "user": a.user,
+        "client": a.client.map(platform_word),
     });
     write_private(data_dir, &account_path(data_dir, a.tracker), v.to_string().as_bytes())
 }
@@ -105,6 +124,7 @@ pub fn load_accounts(data_dir: &Path) -> Vec<Account> {
                 expires_ms: v["expires_ms"].as_i64().unwrap_or(0),
                 expired: v["expired"].as_bool().unwrap_or(false),
                 user: v["user"].as_str().unwrap_or("").to_string(),
+                client: v["client"].as_str().and_then(platform_of),
             })
         })
         .collect();
@@ -152,10 +172,10 @@ pub(crate) fn test_dir(name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::trackers::{ANILIST, MYANIMELIST};
+    use crate::trackers::{ANILIST, MYANIMELIST, Platform};
 
     fn acct(t: i32) -> Account {
-        Account { tracker: t, token: Token::new("tok-1".into()), renew: Some(Token::new("ren-1".into())), expires_ms: 1234, expired: false, user: String::new() }
+        Account { tracker: t, token: Token::new("tok-1".into()), renew: Some(Token::new("ren-1".into())), expires_ms: 1234, expired: false, user: String::new(), client: None }
     }
 
     #[test]
@@ -222,6 +242,24 @@ mod tests {
         std::fs::write(accounts_dir(&d).join("1.json"), r#"{"token":"t","renew":null,"expires_ms":0,"expired":false}"#).unwrap();
         let old = load_accounts(&d);
         assert_eq!((old[0].tracker, old[0].user.as_str()), (MYANIMELIST, ""));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_account_keeps_the_registration_it_was_issued_to() {
+        let d = test_dir("client");
+        let mut a = acct(ANILIST);
+        a.client = Some(Platform::Desktop);
+        save_account(&d, &a).unwrap();
+        assert_eq!(load_accounts(&d)[0].client, Some(Platform::Desktop));
+        a.client = Some(Platform::Phone);
+        save_account(&d, &a).unwrap();
+        assert_eq!(load_accounts(&d)[0].client, Some(Platform::Phone));
+        // A file from before it was kept, or one with a word this build does not know, has none.
+        std::fs::write(accounts_dir(&d).join("2.json"), r#"{"token":"t","renew":null,"expires_ms":0,"expired":false}"#).unwrap();
+        assert_eq!(load_accounts(&d)[0].client, None);
+        std::fs::write(accounts_dir(&d).join("2.json"), r#"{"token":"t","client":"toaster"}"#).unwrap();
+        assert_eq!(load_accounts(&d)[0].client, None);
         let _ = std::fs::remove_dir_all(&d);
     }
 

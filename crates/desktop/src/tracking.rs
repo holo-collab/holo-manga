@@ -30,6 +30,7 @@ impl Tracking {
             clients: holo_track::client,
             clock: now_ms,
             loopback_port: holo_track::loopback::LOOPBACK_PORT,
+            loopback_wait: holo_track::loopback::LOOPBACK_WAIT,
             gate: gate.clone(),
         };
         Tracking { worker: Lazy::new(make, Arc::new(move |e| send(Msg::Tracking(e)))) }
@@ -102,7 +103,7 @@ mod tests {
         let db = MangaDb::open_in_memory().unwrap();
         // One account file: signed in, and still no thread.
         let dir = temp("signed");
-        save_account(&dir, &Account { tracker: 2, token: Token::new("made-up".into()), renew: None, expires_ms: 0, expired: false, user: String::new() }).unwrap();
+        save_account(&dir, &Account { tracker: 2, token: Token::new("made-up".into()), renew: None, expires_ms: 0, expired: false, user: String::new(), client: None }).unwrap();
         let mut st = AppState::new(1.0);
         start_up(&mut st, &dir, &db);
         assert!(st.tracking_on());

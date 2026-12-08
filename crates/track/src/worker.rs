@@ -9,7 +9,7 @@ use crate::entry::{Found, ListEntry};
 use crate::error::{EXTENSION_MISSING, TrackError, sort_reply};
 use crate::http::{HttpReply, HttpRequest, Net};
 use crate::link::TrackLink;
-use crate::loopback::{LOOPBACK_PORT, LOOPBACK_WAIT, Loopback};
+use crate::loopback::{LOOPBACK_PORT, Loopback};
 use crate::queue::{Plan, STUCK_AFTER_MS, plan};
 use crate::secret::Token;
 use crate::signin::{self, RENEW_EARLY_MS, ReturnError, Returned};
@@ -31,6 +31,8 @@ pub enum Job {
     /// The address a sign-in ended on (from the phone's hand-off, the listener, or a paste).
     Returned { address: Token },
     CancelSignIn,
+    /// The sign-in listener's time ran out with no return (sent by the listener's own forwarder).
+    ListenerGaveUp { tracker: i32 },
     SignOut { tracker: i32 },
     Search { tracker: i32, media: Media, query: String, ticket: u64 },
     Look { manga_id: i64, tracker: i32, media: Media, found: Found },
@@ -75,6 +77,8 @@ pub struct WorkerConfig {
     pub clock: fn() -> i64,
     /// The sign-in listener's port on a computer (the shipped one is `LOOPBACK_PORT`; 0 picks any).
     pub loopback_port: u16,
+    /// How long the listener waits for a return (the shipped one is `LOOPBACK_WAIT`).
+    pub loopback_wait: Duration,
     /// How requests for self-hosted sites travel (through the extension); None when there is no way yet.
     pub gate: Option<std::sync::Arc<dyn crate::http::SourceGate>>,
 }
@@ -273,6 +277,12 @@ impl Core {
             Job::SignInPassword { tracker, user, password } => self.sign_in_password(tracker, user, password, rx),
             Job::Returned { address } => self.returned(address),
             Job::CancelSignIn => self.cancel_sign_in(),
+            Job::ListenerGaveUp { tracker } => {
+                if self.signing_in == Some(tracker) {
+                    self.cancel_sign_in();
+                    self.say(Event::SignInFailed { tracker, why: "The sign-in took too long. Try again.".into() });
+                }
+            }
             Job::SignOut { tracker } => self.sign_out(tracker),
             Job::Search { tracker, media, query, ticket } => self.search(tracker, media, &query, ticket),
             Job::Look { manga_id, tracker, media, found } => {
@@ -353,22 +363,46 @@ impl Core {
 
     // ---- authorised calls ----
 
-    /// Swaps the renewal token for a new access token (MyAnimeList).
+    /// Swaps the renewal token for a new access token. It is asked with the registration that
+    /// issued the token (the app holds both the phone's and the computer's), so a sign-in
+    /// restored from the other kind of device still renews. When that is not known, this
+    /// device's own is tried first and, if the site does not know it, the other one once.
     fn renew(&mut self, acct: &mut Account) -> Result<(), Halt> {
-        let (Some(c), Some(old)) = ((self.cfg.clients)(acct.tracker, self.cfg.on), acct.renew.clone()) else {
-            return Err(TrackError::SignedOut.into());
+        let Some(old) = acct.renew.clone() else { return Err(TrackError::SignedOut.into()) };
+        let other = |p: Platform| if p == Platform::Phone { Platform::Desktop } else { Platform::Phone };
+        let (first, second) = match acct.client {
+            Some(p) => (p, None),
+            None => (self.cfg.on, Some(other(self.cfg.on))),
         };
-        let Some(req) = signin::renew(acct.tracker, &c, &old) else { return Err(TrackError::SignedOut.into()) };
-        let reply = self.raw(acct.tracker, &req, false)?;
-        let new = self.read_token_reply(acct.tracker, &reply)?;
+        let mut tried = first;
+        let mut reply = self.renew_with(acct.tracker, tried, &old)?;
+        if let (true, Some(p)) = (signin::client_refused(&reply.body), second) {
+            if (self.cfg.clients)(acct.tracker, p).is_some() {
+                tried = p;
+                reply = self.renew_with(acct.tracker, tried, &old)?;
+            }
+        }
+        // A site that does not know the client asking to renew can never renew this token: the
+        // person signs in again, rather than every call failing for good with no word of it.
+        let new = match self.read_token_reply(acct.tracker, &reply) {
+            Err(TrackError::Permanent(_)) if signin::client_refused(&reply.body) => return Err(TrackError::SignedOut.into()),
+            other => other?,
+        };
         acct.token = new.token;
         acct.renew = new.renew.or(Some(old));
         acct.expires_ms = new.expires_ms;
         acct.expired = false;
+        acct.client = Some(tried);
         if save_account(&self.cfg.data_dir, acct).is_err() {
             log::warn!("a renewed sign-in could not be saved");
         }
         Ok(())
+    }
+
+    fn renew_with(&mut self, tracker: i32, on: Platform, old: &Token) -> Result<HttpReply, Halt> {
+        let Some(c) = (self.cfg.clients)(tracker, on) else { return Err(TrackError::SignedOut.into()) };
+        let Some(req) = signin::renew(tracker, &c, old) else { return Err(TrackError::SignedOut.into()) };
+        self.raw(tracker, &req, false)
     }
 
     /// Keeps a token with no renewal token alive (Hikka): two requests with it, the second says
@@ -493,7 +527,7 @@ impl Core {
                 Halt::Fail(e) => Halt::Fail(hosted_trouble(e)),
                 other => other,
             })? } else { Token::new(String::new()) };
-            let mut acct = Account { tracker, token, renew: None, expires_ms: 0, expired: false, user: String::new() };
+            let mut acct = Account { tracker, token, renew: None, expires_ms: 0, expired: false, user: String::new(), client: None };
             match run(self, &mut acct) {
                 Err(Halt::Fail(TrackError::SignedOut)) => {
                     if tracker == KAVITA {
@@ -925,21 +959,32 @@ impl Core {
         if self.cfg.on == Platform::Desktop {
             let dir = self.cfg.data_dir.clone();
             let accept = Box::new(move |p: &str| signin::return_matches(&dir, tracker, p));
-            match Loopback::start(self.cfg.loopback_port, LOOPBACK_WAIT, accept) {
+            match Loopback::start(self.cfg.loopback_port, self.cfg.loopback_wait, accept) {
                 Ok((lb, rx)) => {
                     self.listener_port = lb.port();
+                    let gave_up = lb.gave_up_flag();
                     self.loopback = Some(lb);
                     let own = self.own.clone();
                     let _ = std::thread::Builder::new().name("tracker-signin-forward".into()).spawn(move || {
                         for t in rx {
                             if own.send(Job::Returned { address: t }).is_err() {
-                                break;
+                                return;
                             }
+                        }
+                        if gave_up.load(std::sync::atomic::Ordering::Relaxed) {
+                            let _ = own.send(Job::ListenerGaveUp { tracker });
                         }
                     });
                 }
-                // The person can paste the address instead.
-                Err(_) => log::info!("the sign-in listener could not open; the paste row is the way"),
+                // Nothing would bring the browser's return back, so say so now instead of waiting for nothing.
+                Err(e) => {
+                    log::warn!("the sign-in listener could not open on port {}: {}", self.cfg.loopback_port, e.kind());
+                    signin::cancel(&self.cfg.data_dir);
+                    self.signing_in = None;
+                    let why = format!("Port {} is in use by another program, so the browser cannot hand the sign-in back. Close that program and try again.", self.cfg.loopback_port);
+                    self.say(Event::SignInFailed { tracker, why });
+                    return;
+                }
             }
         }
         self.say(Event::OpenAddress { tracker, address });
@@ -1023,6 +1068,7 @@ impl Core {
         if account.user.is_empty() {
             account.user = user;
         }
+        account.client = Some(self.cfg.on);
         if save_account(&self.cfg.data_dir, &account).is_err() {
             return self.fail_sign_in("The sign-in could not be saved.");
         }
@@ -1062,9 +1108,11 @@ impl Core {
                 return;
             }
         };
+        let mut signed_with = self.cfg.on;
         let (tracker, mut account) = match got {
-            Returned::Token { tracker, token, expires_ms } => (tracker, Account { tracker, token, renew: None, expires_ms, expired: false, user: String::new() }),
+            Returned::Token { tracker, token, expires_ms } => (tracker, Account { tracker, token, renew: None, expires_ms, expired: false, user: String::new(), client: None }),
             Returned::Code { tracker, code, verifier, on } => {
+                signed_with = on;
                 let Some(client) = (self.cfg.clients)(tracker, on) else {
                     self.fail_sign_in("This build cannot sign in to that site yet.");
                     return;
@@ -1107,6 +1155,7 @@ impl Core {
             }
         };
         account.user = user;
+        account.client = Some(signed_with);
         if save_account(&self.cfg.data_dir, &account).is_err() {
             self.fail_sign_in("The sign-in could not be saved.");
             return;
