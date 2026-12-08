@@ -52,6 +52,20 @@ pub fn inside(p: &Path, dir: &Path) -> bool {
     p.starts_with(dir)
 }
 
+/// A downloaded chapter's folder as the library kept it, found again under the downloads folder as
+/// it is now: the app's container moves when the app is updated or restored, and the library keeps
+/// the whole path it was given at download time.
+pub fn rebase_download(path: &str, downloads: &Path) -> PathBuf {
+    let p = PathBuf::from(path);
+    if p.starts_with(downloads) {
+        return p;
+    }
+    match path.rsplit_once("/downloads/") {
+        Some((_, rest)) => downloads.join(rest),
+        None => p,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,4 +98,14 @@ mod tests {
         assert_eq!(p.covers(), Path::new("/x/Caches/covers"));
         assert_eq!(p.downloads(), Path::new("/x/Documents/downloads"));
     }
+
+    #[test]
+    fn a_download_kept_under_an_old_container_path_is_found_under_the_current_one() {
+        let now = Path::new("/new/container/Documents/downloads");
+        assert_eq!(rebase_download("/old/container/Documents/downloads/s1/m2/c3", now), now.join("s1/m2/c3"));
+        assert_eq!(rebase_download("/new/container/Documents/downloads/s1/m2/c3", now), now.join("s1/m2/c3"));
+        // Something that is not in a downloads folder at all stays where it is (and is never deleted).
+        assert_eq!(rebase_download("/elsewhere/c3", now), PathBuf::from("/elsewhere/c3"));
+    }
+
 }

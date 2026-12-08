@@ -6,13 +6,30 @@ use std::path::Path;
 
 /// The state read from the library, with the signed-in trackers read from the account files (the
 /// Tracking page lists the trackers this build can sign in to only after this).
-pub fn new_state(db: &MangaDb, data_dir: &Path) -> AppState {
+pub fn new_state(db: &MangaDb, data_dir: &Path, downloads: &Path) -> AppState {
+    rehome_downloads(db, downloads);
     let mut st = AppState::new(3.0);
     st.load_from_db(db);
     // Neither the translation models nor the torrent program run on iPhone: nothing about them shows.
     st.addons_unavailable = vec![manga_core::addons::Addon::TranslationPack, manga_core::addons::Addon::Torrentio];
     st.on_tracking_start(data_dir, holo_track::clients::usable(holo_track::Platform::Phone), db);
     st
+}
+
+/// The library keeps a downloaded chapter's whole path; the app's container moves when the app is
+/// updated or restored, so the paths are brought under the downloads folder as it is now.
+fn rehome_downloads(db: &MangaDb, downloads: &Path) {
+    let rows: Vec<(i64, String)> = db
+        .conn()
+        .prepare("SELECT id, downloaded_path FROM chapters WHERE downloaded_path != ''")
+        .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+        .unwrap_or_default();
+    for (id, old) in rows {
+        let new = crate::paths::rebase_download(&old, downloads).display().to_string();
+        if new != old {
+            let _ = db.set_chapter_downloaded(id, &new);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -24,7 +41,7 @@ mod tests {
         let db = MangaDb::open_in_memory().unwrap();
         let dir = std::env::temp_dir().join("holo-ios-start-test");
         let _ = std::fs::create_dir_all(&dir);
-        let st = new_state(&db, &dir);
+        let st = new_state(&db, &dir, &dir.join("downloads"));
         assert!(!st.tracking_rows().is_empty(), "an empty page with nothing on it");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -32,8 +49,19 @@ mod tests {
     #[test]
     fn the_add_ons_page_has_nothing_to_list_on_iphone() {
         let db = MangaDb::open_in_memory().unwrap();
-        let st = new_state(&db, &std::env::temp_dir());
+        let st = new_state(&db, &std::env::temp_dir(), &std::env::temp_dir().join("downloads"));
         assert!(st.addons_listed().is_empty() && st.addon_source_row().is_none() && st.addons_empty());
         assert_eq!(st.addons_summary(), "None");
+    }
+
+    #[test]
+    fn downloaded_chapter_paths_follow_the_container() {
+        let db = MangaDb::open_in_memory().unwrap();
+        db.conn().execute("INSERT INTO manga (id, source_id, url, title) VALUES (1, 2, '/m', 'T')", []).ok();
+        db.conn().execute("INSERT INTO chapters (id, manga_id, url, name, downloaded_path) VALUES (7, 1, '/c', 'C', '/old/Documents/downloads/s2/m1/c7')", []).unwrap();
+        let now = Path::new("/new/Documents/downloads");
+        rehome_downloads(&db, now);
+        let got: String = db.conn().query_row("SELECT downloaded_path FROM chapters WHERE id = 7", [], |r| r.get(0)).unwrap();
+        assert_eq!(got, "/new/Documents/downloads/s2/m1/c7");
     }
 }

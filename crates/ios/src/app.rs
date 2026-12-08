@@ -738,7 +738,7 @@ pub fn start() {
             eprintln!("Holo Manga couldn't open its library ({e}); nothing will be saved this time");
             MangaDb::open_in_memory().expect("a library in memory")
         });
-        let mut st = crate::start::new_state(&db, &paths.data);
+        let mut st = crate::start::new_state(&db, &paths.data, &paths.downloads());
         // Test aid: `--skip-setup=modern|classic` answers the first-run guide.
         if let Some(look) = arg("--skip-setup=") {
             st.settings.look = if look == "classic" { manga_core::model::Look::Classic } else { manga_core::model::Look::Modern };

@@ -198,7 +198,7 @@ impl Host {
             }
             AppCmd::DeleteDownloadedChapter { downloaded_path } => self.lists.run(move || {
                 // Only ever inside the downloads folder.
-                let p = rebase_download(&downloaded_path, &s.downloads);
+                let p = crate::paths::rebase_download(&downloaded_path, &s.downloads);
                 if p.starts_with(&s.downloads) {
                     let _ = std::fs::remove_dir_all(&p);
                 }
@@ -208,7 +208,7 @@ impl Host {
             }),
             AppCmd::LoadDownloadedPages { source_id, chapter_url, downloaded_path, translated } => self.lists.run(move || {
                 // Translated pages are not made on iPhone.
-                let base = rebase_download(&downloaded_path, &s.downloads);
+                let base = crate::paths::rebase_download(&downloaded_path, &s.downloads);
                 let dir = if translated { base.join(".tl") } else { base };
                 let pages = manga_core::local::list_local_pages(&dir);
                 let err = pages.is_empty().then(|| "The downloaded pages are missing".to_string());
@@ -480,20 +480,6 @@ impl Shared {
                 Msg::Cover { key, w: 0, h: 0, rgba: Vec::new() }
             }
         }
-    }
-}
-
-/// A downloaded chapter's folder as the library kept it, found again under the downloads folder as
-/// it is now: the app's container moves when the app is updated or restored, and the library keeps
-/// the whole path it was given at download time.
-fn rebase_download(path: &str, downloads: &Path) -> PathBuf {
-    let p = PathBuf::from(path);
-    if p.starts_with(downloads) {
-        return p;
-    }
-    match path.rsplit_once("/downloads/") {
-        Some((_, rest)) => downloads.join(rest),
-        None => p,
     }
 }
 
@@ -827,15 +813,6 @@ mod tests {
         }
         assert!(!folder.exists() && outside.exists());
         let _ = std::fs::remove_dir_all(&r.d);
-    }
-
-    #[test]
-    fn a_download_kept_under_an_old_container_path_is_found_under_the_current_one() {
-        let now = Path::new("/new/container/Documents/downloads");
-        assert_eq!(rebase_download("/old/container/Documents/downloads/s1/m2/c3", now), now.join("s1/m2/c3"));
-        assert_eq!(rebase_download("/new/container/Documents/downloads/s1/m2/c3", now), now.join("s1/m2/c3"));
-        // Something that is not in a downloads folder at all stays where it is (and is never deleted).
-        assert_eq!(rebase_download("/elsewhere/c3", now), PathBuf::from("/elsewhere/c3"));
     }
 
     #[test]
