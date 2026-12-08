@@ -73,8 +73,8 @@ pub const FADE_START_DP: f32 = 40.0;
 pub const FADE_END_DP: f32 = 118.0;
 pub const FADE_STRENGTH: f32 = 0.85;
 pub const FADE_PAGE_MIX: f32 = 0.55;
-/// The bar row under the status area, in dp: the fade is at full strength over it.
-pub const FADE_BAR_ROW_DP: f32 = 54.0;
+/// The bar row under the status area and a small gap under it, in dp: the fade is at full strength over it.
+pub const FADE_BAR_ROW_DP: f32 = 66.0;
 
 /// The fade for a status area `top_ins_dp` tall: `(height, solid)` in dp, the fade being full to
 /// `solid` and easing to nothing at `height`. With a status area the full part covers it and the
