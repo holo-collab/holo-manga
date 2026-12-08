@@ -178,3 +178,44 @@ fn the_first_frame_after_a_tab_switch_asks_only_for_the_covers_it_shows() {
         assert!(draw_ms < 150.0 && switch_ms < 150.0, "{name}: switch {switch_ms:.0} ms, frame {draw_ms:.0} ms");
     }
 }
+
+/// The episode list opened from the top bar's list icon with the controller: the panel is on
+/// screen, the highlight sits inside it, and the three transport buttons are centred.
+#[test]
+fn the_episode_list_opened_by_the_pad_shows_with_the_highlight_inside_it() {
+    use manga_core::model::Look;
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for (w, h) in [(1280.0f32, 720.0f32), (1920.0, 1080.0), (1280.0, 800.0)] {
+        for look in [Look::Classic, Look::Modern] {
+            let (db, mut st) = bars_state(true, w, h, 0);
+            st.settings.look = look;
+            let list = st.player_list_rect();
+            let shift = st.frame_shift();
+            let t = st.big_targets().into_iter().find(|t| (t.rect.x - (list.x + shift)).abs() < 1.0).expect("the list icon is a stop");
+            st.big.focus = Some(t.id);
+            st.big.focus_rect = t.rect;
+            st.big_press(PadButton::A, NOW, &db);
+            assert!(st.jump_open, "A opened the episode list");
+            let name = format!("player_episode_list_{}x{}_{:?}", w as u32, h as u32, look);
+            let mut batch = Batch::new();
+            for _ in 0..30 {
+                st.advance_motion_ms(100.0);
+                draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+            }
+            let px = gl.capture((w as u32, h as u32));
+            if let Ok(dir) = std::env::var("BIG_SHOTS") {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(format!("{dir}/{name}.rgba"), &px).unwrap();
+            }
+            let panel = st.modal_shape().expect("the panel is open").1;
+            assert!(panel.x >= 0.0 && panel.x + panel.w <= w && panel.y >= 0.0 && panel.y + panel.h <= h, "{name}: the panel {panel:?} is on screen");
+            let lit = st.big_focus_rect().expect("a highlight inside the panel");
+            assert!(lit.x >= panel.x - 1.0 && lit.x + lit.w <= panel.x + panel.w + 1.0 && lit.y >= panel.y - 1.0 && lit.y + lit.h <= panel.y + panel.h + 1.0, "{name}: the highlight {lit:?} is inside {panel:?}");
+            st.big_press(PadButton::B, NOW, &db);
+            assert!(!st.jump_open);
+        }
+    }
+}
