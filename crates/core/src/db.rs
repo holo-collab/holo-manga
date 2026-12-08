@@ -1320,6 +1320,9 @@ impl MangaDb {
     }
 
     pub fn save_settings(&self, s: &AppSettings) -> rusqlite::Result<()> {
+        // One transaction: each row on its own was a commit (and a flush to storage) of its own,
+        // about eighty of them, on the drawing thread.
+        let tx = if self.conn.is_autocommit() { Some(self.conn.unchecked_transaction()?) } else { None };
         for (k, v) in [
             ("look", s.look.as_str().to_string()),
             ("theme_mode", s.theme_mode.as_str().to_string()),
@@ -1410,6 +1413,9 @@ impl MangaDb {
                 "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
                 params![k, v],
             )?;
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
         }
         Ok(())
     }
