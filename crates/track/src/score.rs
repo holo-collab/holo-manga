@@ -31,10 +31,10 @@ pub fn score_choices(f: ScoreFormat) -> Vec<String> {
         ScoreFormat::Point100 => (0..=100).map(|i| i.to_string()).collect(),
         ScoreFormat::Point10Decimal => (0..=100).map(|i| format!("{}.{}", i / 10, i % 10)).collect(),
         ScoreFormat::Point10 | ScoreFormat::Mal10 => (0..=10).map(|i| i.to_string()).collect(),
-        ScoreFormat::Point5 => (0..=5).map(|i| format!("{i} \u{2605}")).collect(),
+        ScoreFormat::Point5 => (0..=5).map(|i| format!("\u{2605} {i}")).collect(),
         ScoreFormat::Point3 => ["No score", "Didn't like it", "It was okay", "Liked it"].map(String::from).to_vec(),
         ScoreFormat::KitsuSimple => ["No score", "Awful", "Meh", "Good", "Great"].map(String::from).to_vec(),
-        ScoreFormat::KitsuRegular => (0..=10).map(|i| format!("{} \u{2605}", halves(i as f32))).collect(),
+        ScoreFormat::KitsuRegular => (0..=10).map(|i| format!("\u{2605} {}", halves(i as f32))).collect(),
         ScoreFormat::KitsuAdvanced => std::iter::once("0".to_string()).chain(kitsu_steps(f).into_iter().map(halves)).collect(),
         ScoreFormat::Decimal10 => std::iter::once("-".to_string()).chain((10..=100).map(|n| format!("{}.{}", n / 10, n % 10))).collect(),
         ScoreFormat::NoScore => Vec::new(),
@@ -161,8 +161,8 @@ mod tests {
         assert_eq!(score_choices(ScoreFormat::Point10Decimal)[0], "0.0");
         assert_eq!(score_choices(ScoreFormat::Point10Decimal)[100], "10.0");
         assert_eq!(score_choices(ScoreFormat::Point10), (0..=10).map(|i| i.to_string()).collect::<Vec<_>>());
-        assert_eq!(score_choices(ScoreFormat::Point5)[0], "0 ★");
-        assert_eq!(score_choices(ScoreFormat::Point5)[5], "5 ★");
+        assert_eq!(score_choices(ScoreFormat::Point5)[0], "★ 0");
+        assert_eq!(score_choices(ScoreFormat::Point5)[5], "★ 5");
         assert_eq!(score_choices(ScoreFormat::Point3), ["No score", "Didn't like it", "It was okay", "Liked it"]);
         assert_eq!(score_from_choice(ScoreFormat::Point10, 7), 70.0);
         assert_eq!(score_from_choice(ScoreFormat::Point5, 0), 0.0);
@@ -185,7 +185,7 @@ mod tests {
     #[test]
     fn kitsu_regular_and_advanced_have_the_decided_words() {
         let r = score_choices(ScoreFormat::KitsuRegular);
-        assert_eq!((r.len(), r[0].as_str(), r[1].as_str(), r[3].as_str(), r[10].as_str()), (11, "0 \u{2605}", "0.5 \u{2605}", "1.5 \u{2605}", "5 \u{2605}"));
+        assert_eq!((r.len(), r[0].as_str(), r[1].as_str(), r[3].as_str(), r[10].as_str()), (11, "\u{2605} 0", "\u{2605} 0.5", "\u{2605} 1.5", "\u{2605} 5"));
         let a = score_choices(ScoreFormat::KitsuAdvanced);
         assert_eq!((a.len(), a[0].as_str(), a[1].as_str(), a[2].as_str(), a[19].as_str()), (20, "0", "1", "1.5", "10"));
         // A stored value between steps shows the last step not above it; nothing stored shows the first.
@@ -217,5 +217,20 @@ mod tests {
     #[test]
     fn mal_style_ten_scores_are_times_ten_to_a_hundred() {
         assert_eq!(score_to_100(ScoreFormat::Mal10, 7.0), 70);
+    }
+
+    #[test]
+    fn a_star_always_comes_first() {
+        // Every form of every site: a star leads the word, never trails it.
+        let mut with_star = 0;
+        for &f in ScoreFormat::ALL {
+            for c in score_choices(f) {
+                if c.contains('\u{2605}') {
+                    with_star += 1;
+                    assert!(c.starts_with("\u{2605} "), "{f:?}: {c:?}");
+                }
+            }
+        }
+        assert!(with_star > 0);
     }
 }

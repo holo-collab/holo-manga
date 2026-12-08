@@ -98,7 +98,7 @@ fn twelve() -> Vec<TrackingRow> {
     let subs = [
         "Reading \u{b7} 42 / 120 \u{b7} \u{2605} 8 \u{b7} Waiting",
         "",
-        "Reading \u{b7} 42 / 120 \u{b7} 7.0 \u{2605}",
+        "Reading \u{b7} 42 / 120 \u{b7} \u{2605} 7.0",
         "Plan to read \u{b7} 0 / ?",
         "",
         "Sign in again",
