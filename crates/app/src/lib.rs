@@ -2259,6 +2259,8 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::ToggleFullscreen => {}
             // Big-screen mode and its on-screen keyboard are for the computer app only.
             AppCmd::BigScreen { .. } | AppCmd::KeyboardEdit(_) => {}
+            // Extensions that run in the app (the iPhone's) save their own settings; Android's open their own page.
+            AppCmd::SetSourceSetting { .. } => {}
             AppCmd::Haptic => {
                 env.call_method(obj, jni_str!("onHaptic"), jni_sig!("()V"), &[])?;
             }
