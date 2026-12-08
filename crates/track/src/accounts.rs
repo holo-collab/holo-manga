@@ -120,6 +120,13 @@ pub fn remove_account(data_dir: &Path, tracker: i32) -> std::io::Result<()> {
     }
 }
 
+/// Whether a sign-in found in a Mihon backup's private settings may be used. Only for a site
+/// whose sign-in is not tied to Mihon's own registration; none of the sites this build can sign
+/// in to is one yet, so a person signs in again (AniList and MyAnimeList always will).
+pub fn takes_mihon_sign_in(_tracker: i32) -> bool {
+    false
+}
+
 #[cfg(test)]
 pub(crate) fn test_dir(name: &str) -> PathBuf {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -211,5 +218,12 @@ mod tests {
         let s = format!("{:?}", acct(ANILIST));
         assert!(!s.contains("tok-1") && !s.contains("ren-1"), "{s}");
         assert!(s.contains("***"));
+    }
+
+    #[test]
+    fn no_stage_one_or_two_tracker_takes_mihon_sign_ins() {
+        assert!(!takes_mihon_sign_in(ANILIST) && !takes_mihon_sign_in(MYANIMELIST));
+        // Nor does a site this build has never heard of.
+        assert!(!takes_mihon_sign_in(987_654));
     }
 }

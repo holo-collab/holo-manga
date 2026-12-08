@@ -795,8 +795,8 @@ pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool)
     create_tachibk_file_with(db, path, is_private, &[])
 }
 
-/// The list sign-ins a Holo backup file carries (none unless the person asked for them when it
-/// was made). Anything unreadable gives none. No token is ever logged.
+/// The list sign-ins a backup file brings: a Holo file's own (none unless the person asked for
+/// them when it was made), or a Mihon file's where that site allows it. Anything unreadable gives none. No token is ever logged.
 pub fn backup_sign_ins(path: &Path) -> Vec<holo_track::accounts::Account> {
     let Ok(raw) = std::fs::read(path) else { return Vec::new() };
     let pb = if raw.starts_with(&[0x1F, 0x8B]) {
@@ -811,7 +811,63 @@ pub fn backup_sign_ins(path: &Path) -> Vec<holo_track::accounts::Account> {
     if !wire_is_clean(&pb) {
         return Vec::new();
     }
-    holo_sign_ins(&pb)
+    sign_ins_in(&pb)
+}
+
+/// Mihon's text value of one preference: in kotlinx-serialization's polymorphic form
+/// (`{1: class name, 2: {1: text}}`) or a plain string. Only called for a key that is wanted.
+fn pref_text(value: &[u8]) -> Option<String> {
+    let mut inner = None;
+    if wire_is_clean(value) {
+        for_each_field(value, |n, wt, _, b| {
+            if (n, wt) == (2, 2) && inner.is_none() && wire_is_clean(b) {
+                for_each_field(b, |n2, wt2, _, t| {
+                    if (n2, wt2) == (1, 2) && inner.is_none() {
+                        inner = Some(as_str(t));
+                    }
+                });
+            }
+        });
+    }
+    inner.or_else(|| std::str::from_utf8(value).ok().map(str::to_string)).filter(|t| !t.is_empty())
+}
+
+/// The sign-ins of a Mihon backup's private preferences (top-level field 104, keys
+/// `__PRIVATE_track_token_<id>`) for the sites `allow` says may be taken. Every other key,
+/// every password and every site not allowed is skipped without its value being read.
+fn read_mihon_sign_ins(pb: &[u8], allow: impl Fn(i32) -> bool) -> Vec<(i32, String)> {
+    const KEY: &str = "__PRIVATE_track_token_";
+    let mut out = Vec::new();
+    for_each_field(pb, |n, wt, _, b| {
+        if (n, wt) != (104, 2) {
+            return;
+        }
+        let (mut key, mut value) = (String::new(), None);
+        for_each_field(b, |fn_num, wt, _, fb| match (fn_num, wt) {
+            (1, 2) => key = as_str(fb),
+            (2, 2) => value = Some(fb),
+            _ => {}
+        });
+        let Some(id) = key.strip_prefix(KEY).and_then(|r| r.parse::<i32>().ok()).filter(|id| allow(*id)) else { return };
+        if let Some(token) = value.and_then(pref_text) {
+            out.push((id, token));
+        }
+    });
+    out
+}
+
+/// The sign-ins a restored file brings: a Holo file's own, or, from a Mihon or Aniyomi file,
+/// only those of sites that allow it.
+fn sign_ins_in(pb: &[u8]) -> Vec<holo_track::accounts::Account> {
+    let mut holo_file = false;
+    for_each_field(pb, |n, wt, _, _| holo_file |= (n, wt) == (HOLO_SIGN_INS, 2));
+    if holo_file {
+        return holo_sign_ins(pb);
+    }
+    read_mihon_sign_ins(pb, holo_track::accounts::takes_mihon_sign_in)
+        .into_iter()
+        .map(|(tracker, token)| holo_track::accounts::Account { tracker, token: holo_track::Token::new(token), renew: None, expires_ms: 0, expired: false, user: String::new() })
+        .collect()
 }
 
 fn holo_sign_ins(pb: &[u8]) -> Vec<holo_track::accounts::Account> {
@@ -2601,5 +2657,127 @@ mod tests {
         let mut pb = Vec::new();
         write_bytes(&mut pb, HOLO_SIGN_INS, &m);
         assert!(holo_sign_ins(&pb).is_empty());
+    }
+
+    // ---- sign-ins in a Mihon backup (field 104, only where allowed) ----
+
+    /// One of Mihon's preferences, its value in kotlinx-serialization's polymorphic form.
+    fn mihon_pref(key: &str, value: &str) -> Vec<u8> {
+        let mut text = Vec::new();
+        write_str(&mut text, 1, value);
+        let mut poly = Vec::new();
+        write_str(&mut poly, 1, "eu.kanade.tachiyomi.data.backup.models.StringPreferenceValue");
+        write_bytes(&mut poly, 2, &text);
+        let mut pref = Vec::new();
+        write_str(&mut pref, 1, key);
+        write_bytes(&mut pref, 2, &poly);
+        pref
+    }
+
+    fn mihon_backup_with_prefs(prefs: &[Vec<u8>]) -> Vec<u8> {
+        let mut m = Vec::new();
+        write_i64(&mut m, 1, 2499283573021220255);
+        write_str(&mut m, 2, "/title/abc");
+        write_str(&mut m, 3, "Frieren");
+        write_i64(&mut m, 100, 1);
+        write_bytes(&mut m, 18, &mihon_track(2, 1234, false));
+        let mut pb = Vec::new();
+        write_bytes(&mut pb, 1, &m);
+        for p in prefs {
+            write_bytes(&mut pb, 104, p);
+        }
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&pb).unwrap();
+        gz.finish().unwrap()
+    }
+
+    fn unzip(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        GzDecoder::new(bytes).read_to_end(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn mihon_anilist_and_mal_sign_ins_are_never_taken() {
+        let bytes = mihon_backup_with_prefs(&[mihon_pref("__PRIVATE_track_token_2", "tok-anilist"), mihon_pref("__PRIVATE_track_token_1", "tok-mal")]);
+        let dir = std::env::temp_dir().join(format!("holo-mihon-signins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.tachibk");
+        std::fs::write(&path, &bytes).unwrap();
+        let mut db = MangaDb::open_in_memory().unwrap();
+        let mut st = crate::ui::AppState::new(3.0);
+        st.on_tracking_start(&dir, vec![2, 1], &db);
+        st.restore_backup(&mut db, &path, false);
+        assert!(holo_track::accounts::load_accounts(&dir).is_empty());
+        assert!(!st.tracking_on());
+        assert_eq!(db.list_tracks(frieren_id(&db)).unwrap().len(), 1, "the links still come back");
+        assert!(!st.toast_msg.contains("sign-in"), "{}", st.toast_msg);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_allowed_tracker_sign_in_would_be_read() {
+        let bytes = unzip(&mihon_backup_with_prefs(&[mihon_pref("__PRIVATE_track_token_7", "tok-mu"), mihon_pref("__PRIVATE_track_token_2", "tok-anilist")]));
+        assert_eq!(read_mihon_sign_ins(&bytes, |id| id == 7), vec![(7, "tok-mu".to_string())]);
+        // A plain string value is read too.
+        let mut pref = Vec::new();
+        write_str(&mut pref, 1, "__PRIVATE_track_token_7");
+        write_str(&mut pref, 2, "tok-plain");
+        let mut pb = Vec::new();
+        write_bytes(&mut pb, 104, &pref);
+        assert_eq!(read_mihon_sign_ins(&pb, |id| id == 7), vec![(7, "tok-plain".to_string())]);
+        // A key that is not a sign-in, or has no number, is no sign-in.
+        for key in ["track_token_7", "__PRIVATE_track_token_", "__PRIVATE_track_token_x", "__PRIVATE_something_7"] {
+            let mut pb = Vec::new();
+            write_bytes(&mut pb, 104, &mihon_pref(key, "tok"));
+            assert!(read_mihon_sign_ins(&pb, |_| true).is_empty(), "{key}");
+        }
+        // Nothing is read when nothing is allowed.
+        assert!(read_mihon_sign_ins(&bytes, |_| false).is_empty());
+    }
+
+    #[test]
+    fn a_mihon_password_is_never_kept() {
+        let bytes = mihon_backup_with_prefs(&[
+            mihon_pref("__PRIVATE_pref_mangasync_password_7", "pw-secret-7"),
+            mihon_pref("__PRIVATE_pref_mangasync_username_7", "user-7"),
+            mihon_pref("__PRIVATE_track_token_7", "tok-mu"),
+        ]);
+        let dir = std::env::temp_dir().join(format!("holo-mihon-pw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.tachibk");
+        std::fs::write(&path, &bytes).unwrap();
+        let mut db = MangaDb::open_in_memory().unwrap();
+        let mut st = crate::ui::AppState::new(3.0);
+        st.on_tracking_start(&dir, vec![7], &db);
+        st.restore_backup(&mut db, &path, false);
+        // Nothing of the password anywhere it could have landed: files, settings, the message.
+        let mut all = String::new();
+        for e in walk(&dir) {
+            if e != path {
+                all.push_str(&String::from_utf8_lossy(&std::fs::read(&e).unwrap()));
+            }
+        }
+        for (k, v) in db.conn().prepare("select key, value from settings").unwrap().query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap().flatten() {
+            all.push_str(&k);
+            all.push_str(&v);
+        }
+        all.push_str(&st.toast_msg);
+        assert!(!all.contains("pw-secret-7") && !all.contains("tok-mu"), "{all}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if e.path().is_dir() {
+                out.extend(walk(&e.path()));
+            } else {
+                out.push(e.path());
+            }
+        }
+        out
     }
 }
