@@ -44,6 +44,8 @@ pub struct Extensions {
 
 impl Extensions {
     pub fn start(launch: &Launch, handlers: Handlers, store: Store) -> Result<Extensions, String> {
+        // Without the `js` feature (the iPhone build) the helper's JavaScript questions go unanswered.
+        #[cfg(feature = "js")]
         let handlers = handlers.with_javascript(Duration::from_secs(30));
         Ok(Extensions { helper: Helper::start(launch, handlers)?, store, limit: Duration::from_secs(240) })
     }

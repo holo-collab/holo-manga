@@ -11,6 +11,7 @@ pub mod repo;
 pub mod helper;
 pub mod store;
 pub mod extensions;
+#[cfg(feature = "js")]
 pub mod js;
 #[cfg(feature = "window")]
 pub mod window;
