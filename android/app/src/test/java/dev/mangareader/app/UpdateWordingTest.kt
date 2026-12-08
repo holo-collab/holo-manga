@@ -99,12 +99,12 @@ class UpdateNotificationTextTest {
         val t = n.doneText(3, 2, 0, listOf(u("A", 2), u("B", 1)), false, false, unreached = 190, total = 389)!!
         assertEquals("Checked 199 of 389 · connection lost", t.title)
         assertEquals("3 new chapters in 2 manga", t.lines.first())
-        assertTrue(t.lines.last().contains("continue"))
+        assertEquals("The rest were not checked", t.lines.last())
     }
 
     @Test fun aConnectionLostWithNothingNewStillHasASummary() {
         val t = n.doneText(0, 0, 0, emptyList(), false, false, unreached = 5, total = 10)!!
         assertEquals("Checked 5 of 10 · connection lost", t.title)
-        assertTrue(t.collapsed.contains("continue"))
+        assertEquals("The rest were not checked", t.collapsed)
     }
 }
