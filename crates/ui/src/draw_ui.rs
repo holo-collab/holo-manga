@@ -5958,12 +5958,8 @@ fn draw_categories(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             batch.rect(Rect::new(fx, y, fw, row_h - d), Rgba::hex(pal.card), 0.0);
         }
         r.text(gl, batch, &cat.name, fx + 18.0 * d + sh, y + 35.0 * d, pal.px(Role::RowTitle, d), fw - 76.0 * d - 2.0 * sh, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-        // A drawn cross (not the letter): grey in Modern, red in Classic.
-        if pal.round {
-            draw_clear_mark(batch, pal, d, fx + fw - 28.0 * d - sh, y + row_h * 0.5);
-        } else {
-            draw_close_icon(batch, fx + fw - 28.0 * d - sh, y + row_h * 0.5, d, Rgba::hex(pal.red));
-        }
+        // The row's three dots; its menu has Rename and Delete.
+        crate::glass::draw_dots(batch, fx + fw - 28.0 * d - sh, y + row_h * 0.5, 20.0 * d, Rgba::hex(pal.text));
     }
 }
 

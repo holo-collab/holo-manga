@@ -1353,24 +1353,117 @@ fn a_tap_on_another_chapter_does_not_confirm_the_first() {
     assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })));
 }
 
-#[test]
-fn deleting_a_category_asks_first_and_says_the_titles_stay() {
-    let db = MangaDb::open_in_memory().unwrap();
-    let (mut st, _) = library_and_manga(&db);
-    db.add_category("Reading").unwrap();
+fn tap_at(st: &mut AppState, db: &MangaDb, x: f32, y: f32, t: u64) {
+    st.on_touch(0, x, y, t, db);
+    st.on_touch(2, x, y, t + 40, db);
+}
+
+/// The categories page with "Reading" and "Later", and the titles' first one filed under Reading.
+fn categories_page(db: &MangaDb) -> AppState {
+    let (mut st, m) = library_and_manga(db);
+    let reading = db.add_category("Reading").unwrap();
+    db.add_category("Later").unwrap();
+    db.set_manga_category(m.id, reading).unwrap();
     st.categories = db.list_categories().unwrap();
     st.screen = Screen::Categories;
     st.scroll_y = 0.0;
-    let d = st.density;
-    let y = st.header_bottom() + 20.0 * d;
-    let x = st.width - 20.0 * d;
-    st.on_touch(0, x, y, 1000, &db);
-    st.on_touch(2, x, y, 1040, &db);
-    assert_eq!(db.list_categories().unwrap().len(), 1, "first tap only asks");
-    assert!(st.toast_msg.starts_with("Delete \"") && st.toast_msg.ends_with("\"?"), "{}", st.toast_msg);
-    st.on_touch(0, x, y, 2000, &db);
-    st.on_touch(2, x, y, 2040, &db);
-    assert!(db.list_categories().unwrap().is_empty());
+    st
+}
+
+fn open_row_menu(st: &mut AppState, db: &MangaDb, row: usize) {
+    let dots = st.category_dots(row);
+    tap_at(st, db, dots.x + dots.w * 0.5, dots.y + dots.h * 0.5, 1000);
+    assert!(matches!(st.cover_menu.as_ref().map(|m| &m.target), Some(MenuFor::Category(_))), "the three dots open the row's menu");
+}
+
+fn menu_line(st: &AppState, act: CoverAct) -> Rect {
+    st.cover_menu_layout().unwrap().items.iter().find(|(_, a)| *a == act).map(|(r, _)| *r).expect("the line")
+}
+
+#[test]
+fn a_categorys_three_dots_offer_rename_and_delete() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = categories_page(&db);
+    open_row_menu(&mut st, &db, 0);
+    let labels: Vec<_> = st.cover_menu_items().iter().map(|e| (e.label.clone(), e.danger)).collect();
+    assert_eq!(labels, vec![("Rename".to_string(), false), ("Delete".to_string(), true)]);
+    // Anywhere else closes it without doing anything.
+    let low = st.height - 5.0;
+    tap_at(&mut st, &db, 5.0, low, 2000);
+    assert!(st.cover_menu.is_none());
+    assert_eq!(db.list_categories().unwrap().len(), 2);
+}
+
+#[test]
+fn renaming_a_category_asks_for_the_new_name_in_the_shared_box_and_keeps_its_titles() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = categories_page(&db);
+    let id = st.categories[0].id;
+    let old = st.categories[0].name.clone();
+    st.cmds.clear();
+    open_row_menu(&mut st, &db, 0);
+    let r = menu_line(&st, CoverAct::RenameCategory);
+    tap_at(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5, 3000);
+    assert!(st.cover_menu.is_none());
+    let asked: Vec<_> = st.cmds.iter().filter_map(|c| if let AppCmd::ShowTextPrompt { kind, title, initial, .. } = c { Some((*kind, title.clone(), initial.clone())) } else { None }).collect();
+    assert_eq!(asked, vec![(PROMPT_RENAME_CATEGORY, "Rename Category".to_string(), old.clone())], "the box opens with the current name");
+
+    st.on_prompt_result(PROMPT_RENAME_CATEGORY, "  Currently reading ".into(), &db);
+    let names: Vec<_> = db.list_categories().unwrap().iter().map(|c| c.name.clone()).collect();
+    assert!(names.contains(&"Currently reading".to_string()) && !names.contains(&old), "{names:?}");
+    assert_eq!(st.categories.iter().map(|c| c.name.clone()).collect::<Vec<_>>(), db.list_categories().unwrap().iter().map(|c| c.name.clone()).collect::<Vec<_>>(), "the page shows it");
+    assert_eq!(db.list_categories().unwrap().iter().find(|c| c.id == id).unwrap().name, "Currently reading", "same category, same id");
+    assert_eq!(st.toast_msg, "Renamed to \"Currently reading\"");
+    let kept = db.list_library(None, "", 0).unwrap().iter().filter(|m| m.category_id == id).count();
+    assert_eq!(kept, 1, "its titles stay in it");
+}
+
+#[test]
+fn a_name_another_category_has_is_refused_and_the_same_name_changes_nothing() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = categories_page(&db);
+    let (first, second) = (st.categories[0].clone(), st.categories[1].clone());
+    for who in [&first, &second] {
+        st.renaming_category = Some(who.id);
+        st.on_prompt_result(PROMPT_RENAME_CATEGORY, if who.id == first.id { second.name.clone() } else { second.name.clone() }, &db);
+    }
+    let now = db.list_categories().unwrap();
+    assert_eq!((now[0].name.as_str(), now[1].name.as_str()), (first.name.as_str(), second.name.as_str()), "nothing changed");
+    st.toast_msg.clear();
+    st.renaming_category = Some(first.id);
+    st.on_prompt_result(PROMPT_RENAME_CATEGORY, second.name.clone(), &db);
+    assert_eq!(st.toast_msg, format!("\"{}\" is taken", second.name));
+    // An empty name asks nothing of the library.
+    st.renaming_category = Some(first.id);
+    st.on_prompt_result(PROMPT_RENAME_CATEGORY, "   ".into(), &db);
+    assert_eq!(db.list_categories().unwrap()[0].name, first.name);
+}
+
+#[test]
+fn deleting_a_category_asks_in_the_shared_question_and_the_titles_stay() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = categories_page(&db);
+    let id = st.categories[0].id;
+    let name = st.categories[0].name.clone();
+    let titles = db.list_library(None, "", 0).unwrap().len();
+    open_row_menu(&mut st, &db, 0);
+    let r = menu_line(&st, CoverAct::DeleteCategory);
+    tap_at(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5, 3000);
+    assert_eq!(db.list_categories().unwrap().len(), 2, "the menu line only asks");
+    assert_eq!(st.history_dialog.as_ref().map(|d| (d.title.clone(), d.go.clone())), Some((format!("Delete \"{name}\"?"), "Delete".to_string())));
+    // Cancel keeps it.
+    let (_, [cancel, go]) = st.history_dialog_rects().unwrap();
+    tap_at(&mut st, &db, cancel.x + cancel.w * 0.5, cancel.y + cancel.h * 0.5, 4000);
+    assert!(st.history_dialog.is_none());
+    assert_eq!(db.list_categories().unwrap().len(), 2);
+    // Ask again and go on.
+    open_row_menu(&mut st, &db, 0);
+    let r = menu_line(&st, CoverAct::DeleteCategory);
+    tap_at(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5, 5000);
+    tap_at(&mut st, &db, go.x + go.w * 0.5, go.y + go.h * 0.5, 6000);
+    assert!(db.list_categories().unwrap().iter().all(|c| c.id != id));
+    assert_eq!(db.list_library(None, "", 0).unwrap().len(), titles, "the titles stay in the library");
+    assert!(db.list_library(None, "", 0).unwrap().iter().all(|m| m.category_id != id));
 }
 
 #[test]

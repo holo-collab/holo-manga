@@ -25,6 +25,8 @@ pub struct HistoryDialog {
     pub ext_pkg: Option<String>,
     /// Set when the question is about taking this library title out of the library.
     pub library_id: Option<i64>,
+    /// Set when the question is about deleting this category.
+    pub category_id: Option<i64>,
 }
 
 /// "Pick up where you left off": how many titles, and a card's size (dp): 12 in, a 52 by 78
@@ -527,6 +529,7 @@ impl AppState {
             go: "Clear".into(),
             ext_pkg: None,
             library_id: None,
+            category_id: None,
         });
     }
 
@@ -541,6 +544,7 @@ impl AppState {
             go: "Remove".into(),
             ext_pkg: None,
             library_id: Some(m.id),
+            category_id: None,
         });
     }
 
@@ -563,6 +567,11 @@ impl AppState {
         if clear.contains(x, y) && self.history_dialog.as_ref().is_some_and(|d| d.ext_pkg.is_some()) {
             let pkg = self.history_dialog.take().and_then(|d| d.ext_pkg).unwrap_or_default();
             self.confirm_remove_extension(&pkg);
+            return;
+        }
+        if clear.contains(x, y) && self.history_dialog.as_ref().is_some_and(|d| d.category_id.is_some()) {
+            let id = self.history_dialog.take().and_then(|d| d.category_id).unwrap_or_default();
+            self.delete_category_now(id, db);
             return;
         }
         if clear.contains(x, y) && self.history_dialog.as_ref().is_some_and(|d| d.library_id.is_some()) {

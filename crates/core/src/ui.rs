@@ -245,8 +245,6 @@ pub enum ClearWhat {
     Downloads,
     /// One chapter's download, by chapter id.
     Download(i64),
-    /// A category, by id.
-    Category(i64),
     /// The downloads of the chapters picked on a title page.
     SelectedDownloads,
     /// Titles taken out of the library (a held cover, or the ones picked).
@@ -669,6 +667,8 @@ pub const PROMPT_TRACK_DATE: i32 = 15;
 pub const PROMPT_TRACK_SEARCH: i32 = 16;
 /// The name-then-password box of a password sign-in (answered by `on_tracker_sign_in_answer`).
 pub const PROMPT_TRACK_SIGN_IN: i32 = 17;
+/// The new name of a category (which one: `renaming_category`).
+pub const PROMPT_RENAME_CATEGORY: i32 = 18;
 
 /// A list gliding faster than this (dp a second) is only stopped by a tap.
 const STOP_NOT_TAP: f32 = 150.0;
@@ -1251,6 +1251,8 @@ pub struct AppState {
     pub key_buf: String,
     /// The question History's trash asks, while it is up.
     pub history_dialog: Option<ui_history::HistoryDialog>,
+    /// The category whose new name the open question asks for.
+    pub renaming_category: Option<i64>,
     /// The widest the message pill's words and its button's word are, with the key they were
     /// measured for.
     pub message_text: std::cell::Cell<(u64, f32, f32)>,
@@ -1805,6 +1807,7 @@ impl AppState {
             lib_selection: None,
             key_buf: String::new(),
             history_dialog: None,
+            renaming_category: None,
             message_text: Default::default(),
             message_lines: Default::default(),
             updates_checked_ms: 0,
@@ -8066,17 +8069,12 @@ impl AppState {
                 let rel_y = y - hb + self.scroll_y;
                 if rel_y >= 0.0 {
                     let hit = self.deep_hit(x, rel_y, self.categories.len(), row_h);
-                    if let Some(cat) = hit.and_then(|idx| self.categories.get(idx).cloned()) {
-                        // The bin is at the end of the row's own column.
-                        let (fx, fw, _) = self.deep_cell(hit.unwrap_or(0), row_h);
-                        let q = format!("Delete \"{}\"?", cat.name);
-                        if x > fx + fw - 56.0 * d && self.second_click(ClearWhat::Category(cat.id), q) {
-                            let _ = db.delete_category(cat.id);
-                            self.categories = db.list_categories().unwrap_or_default();
-                            if self.active_category == Some(cat.id) {
-                                self.active_category = None;
-                            }
-                            self.toast(format!("Deleted category \"{}\"", cat.name));
+                    if let Some((idx, cat)) = hit.and_then(|idx| self.categories.get(idx).cloned().map(|c| (idx, c))) {
+                        // The three dots are at the end of the row's own column.
+                        let (fx, fw, _) = self.deep_cell(idx, row_h);
+                        if x > fx + fw - 56.0 * d {
+                            let dots = self.category_dots(idx);
+                            self.open_category_menu(cat.id, dots);
                         }
                     }
                 }
@@ -8884,6 +8882,50 @@ impl AppState {
 
     /// The row's more button asks first: "Remove X?" with Cancel and a red Remove. Nothing is
     /// removed by this call.
+    /// Where the three dots of category row `i` are, on the page as it is scrolled now.
+    pub fn category_dots(&self, i: usize) -> Rect {
+        let d = self.density;
+        let row_h = 58.0 * d;
+        let sh = if self.modern() { ui_parts::OLD_ROW_SHIFT_DP * d } else { 0.0 };
+        let (fx, fw, ry) = self.deep_cell(i, row_h);
+        let y = self.header_bottom() + ry - self.scroll_y;
+        let (cx, cy) = (fx + fw - 28.0 * d - sh, y + row_h * 0.5);
+        Rect::new(cx - 11.0 * d, cy - 11.0 * d, 22.0 * d, 22.0 * d)
+    }
+
+    /// The three dots of a category row: its menu (Rename, Delete).
+    pub fn open_category_menu(&mut self, id: i64, dots: Rect) {
+        let mut menu = CoverMenu { target: MenuFor::Category(id), from: dots, categories: false, on_page: true, entries: Vec::new(), layout: CoverMenuLayout::default() };
+        self.fill_menu(&mut menu);
+        self.cover_menu = Some(menu);
+    }
+
+    /// A line of a category's menu was tapped.
+    pub(crate) fn category_menu_act(&mut self, id: i64, act: CoverAct) {
+        let Some(cat) = self.categories.iter().find(|c| c.id == id).cloned() else { return };
+        match act {
+            CoverAct::RenameCategory => {
+                self.renaming_category = Some(id);
+                self.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_RENAME_CATEGORY, title: "Rename Category".into(), hint: "Category name".into(), initial: cat.name });
+            }
+            CoverAct::DeleteCategory => {
+                self.history_dialog = Some(ui_history::HistoryDialog { count: 0, title: format!("Delete \"{}\"?", cat.name), text: String::new(), go: "Delete".into(), ext_pkg: None, library_id: None, category_id: Some(id) });
+            }
+            _ => {}
+        }
+    }
+
+    /// The red Delete of that question: the category goes, its titles stay in the library.
+    pub fn delete_category_now(&mut self, id: i64, db: &MangaDb) {
+        let name = self.categories.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_default();
+        let _ = db.delete_category(id);
+        self.categories = db.list_categories().unwrap_or_default();
+        if self.active_category == Some(id) {
+            self.active_category = None;
+        }
+        self.toast(format!("Deleted category \"{name}\""));
+    }
+
     pub fn ask_remove_extension(&mut self, ext: &RepoExtension) {
         self.history_dialog = Some(ui_history::HistoryDialog {
             count: 0,
@@ -8892,6 +8934,7 @@ impl AppState {
             go: "Remove".into(),
             ext_pkg: Some(ext.pkg.clone()),
             library_id: None,
+            category_id: None,
         });
     }
 
@@ -9419,6 +9462,19 @@ impl AppState {
                 if db.add_category(&trimmed).is_ok() {
                     self.categories = db.list_categories().unwrap_or_default();
                     self.toast(format!("Added category \"{trimmed}\""));
+                }
+            }
+            PROMPT_RENAME_CATEGORY => {
+                let Some(id) = self.renaming_category.take() else { return };
+                if self.categories.iter().any(|c| c.id == id && c.name == trimmed) {
+                    return;
+                }
+                match db.rename_category(id, &trimmed) {
+                    Ok(true) => {
+                        self.categories = db.list_categories().unwrap_or_default();
+                        self.toast(format!("Renamed to \"{trimmed}\""));
+                    }
+                    _ => self.toast(format!("\"{trimmed}\" is taken")),
                 }
             }
             _ => {}

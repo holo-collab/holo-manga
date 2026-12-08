@@ -235,7 +235,7 @@ pub(crate) fn popup_states(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, look
     pg::paint(gl, r, &st);
     desk(&mut st, w, h);
     let _ = shot(gl, r, pages, &mut st);
-    st.history_dialog = Some(manga_core::ui::HistoryDialog { count: 6, title: "Clear manga history?".into(), text: "This removes 6 entries.".into(), go: "Clear".into(), ext_pkg: None, library_id: None });
+    st.history_dialog = Some(manga_core::ui::HistoryDialog { count: 6, title: "Clear manga history?".into(), text: "This removes 6 entries.".into(), go: "Clear".into(), ext_pkg: None, library_id: None, category_id: None });
     let _ = settle(gl, r, pages, &mut st);
     out.push(("pop-alert", st));
     // A message at the foot of the page.

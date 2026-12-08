@@ -580,6 +580,15 @@ impl MangaDb {
         Ok(out)
     }
 
+    /// Gives a category a new name. False when another category already has it.
+    pub fn rename_category(&self, id: i64, name: &str) -> rusqlite::Result<bool> {
+        match self.conn.execute("UPDATE categories SET name = ?2 WHERE id = ?1", params![id, name.trim()]) {
+            Ok(n) => Ok(n > 0),
+            Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::ConstraintViolation => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn delete_category(&self, id: i64) -> rusqlite::Result<()> {
         self.conn.execute("UPDATE manga SET category_id = 0 WHERE category_id = ?1", params![id])?;
         self.conn.execute("DELETE FROM categories WHERE id = ?1", params![id])?;

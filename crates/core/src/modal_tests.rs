@@ -179,7 +179,7 @@ fn assert_swallowed(st: &mut AppState, db: &MangaDb, rect: Rect, name: &str, ski
 fn the_history_question_keeps_taps_inside_its_box_and_closes_for_taps_outside() {
     for (look, frosted) in looks() {
         let (db, mut st) = library(look, frosted, 3);
-        st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into(), go: "Clear".into(), ext_pkg: None, library_id: None });
+        st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into(), go: "Clear".into(), ext_pkg: None, library_id: None, category_id: None });
         let (b, _) = st.history_dialog_rects().unwrap();
         assert_swallowed(&mut st, &db, b, &format!("history {look:?}/{frosted}"), &|_, _, _| false);
         tap(&mut st, &db, 5.0, 5.0);
