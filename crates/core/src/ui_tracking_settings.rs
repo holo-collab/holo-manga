@@ -173,6 +173,7 @@ impl AppState {
             return;
         }
         self.tracking.signing_in = Some(tracker);
+        self.tracking.sign_in_failed = None;
         self.cmds.push(AppCmd::Tracking(Job::SignIn { tracker }));
     }
 

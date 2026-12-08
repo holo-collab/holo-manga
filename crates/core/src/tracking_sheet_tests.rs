@@ -117,12 +117,25 @@ fn a_failure_says_why_in_the_error_colour() {
     let p = st.tracking_panel().unwrap();
     assert_eq!(p.rows[0].name, "Could not sign in: the site refused it");
     assert!(p.rows[0].error && !p.rows[0].waiting);
-    assert_eq!(p.rows[1].name, "Cancel");
+    assert_eq!(p.rows[1].name, "Try again");
+    assert_eq!(p.rows[2].name, "Cancel");
     assert_eq!(st.tracking.signing_in, None);
     st.cmds.clear();
-    tap_row(&mut st, &db, 1);
+    tap_row(&mut st, &db, 2);
     assert!(st.modal_shape().is_none());
     assert!(cmds(&mut st).is_empty(), "nothing is going on, so nothing to cancel");
+}
+
+#[test]
+fn a_failure_offers_try_again_which_starts_the_sign_in_again() {
+    let (db, mut st) = settings(PHONE);
+    st.on_tracking_row(0, &db);
+    st.on_tracking_event(Event::SignInFailed { tracker: ANILIST, why: "The sign-in took too long. Try again.".into() }, &db);
+    st.cmds.clear();
+    tap_row(&mut st, &db, 1);
+    assert!(matches!(cmds(&mut st).as_slice(), [AppCmd::Tracking(Job::SignIn { tracker })] if *tracker == ANILIST));
+    assert_eq!(st.tracking.signing_in, Some(ANILIST));
+    assert!(st.tracking.sign_in_failed.is_none());
 }
 
 #[cfg(feature = "samples")]
