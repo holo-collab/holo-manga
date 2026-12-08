@@ -9978,6 +9978,9 @@ pub use ui_jump::{JumpLayout, JumpList, JumpRow};
 #[cfg(test)]
 #[path = "jump_tests.rs"]
 mod jump_tests;
+#[cfg(test)]
+#[path = "incognito_tests.rs"]
+mod incognito_tests;
 #[path = "ui_media_bars.rs"]
 mod ui_media_bars;
 pub use ui_media_bars::*;
