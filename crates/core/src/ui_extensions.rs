@@ -454,15 +454,14 @@ pub fn repo_meta_url(repo_url: &str) -> String {
 
 impl AppState {
     /// What the field that takes a repository's address says: with big-screen mode on the
-    /// button to press (`long` names the kind of list the Extensions page takes), otherwise the
-    /// plain label "Add a list".
+    /// button to press, otherwise tap (phone) or click (computer). `long` names the kind of
+    /// list the Extensions page takes; the repositories page just says "a list".
     pub fn paste_field_words(&self, long: bool) -> String {
         let what = if long { "a Mihon or Aniyomi extension list" } else { "a list" };
         if self.big_on() {
             format!("Press A to type the address of {what}")
         } else {
-            // A label, not an instruction: the row opens the box that asks for the address.
-            "Add a list".into()
+            format!("{} here and paste the address of {what}", if self.desktop { "Click" } else { "Tap" })
         }
     }
 }

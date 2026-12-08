@@ -2190,7 +2190,7 @@ pub(crate) fn draw_tab_icon_filled(batch: &mut Batch, t: MainTab, cx: f32, cy: f
 /// up behind it, the page frosted into it, then the bar itself with the page's tab lit.
 /// The page colour under the floating bar, down to the screen's edge, on every page that has the bar.
 fn draw_strip_under_bar(batch: &mut Batch, st: &AppState) {
-    if !st.floating_bar() || st.bottom_bar_hidden_by_keyboard() {
+    if !st.bands_to_screen_edges || !st.floating_bar() || st.bottom_bar_hidden_by_keyboard() {
         return;
     }
     let bar = st.nav_bar_rect();

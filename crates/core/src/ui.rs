@@ -1382,6 +1382,10 @@ pub struct AppState {
     /// The platform's keyboard lets the page show through it (iPhone's), so the bottom bar and
     /// the wash behind it are not drawn while it is up. Off: the bar is drawn as always.
     pub keyboard_shows_page: bool,
+    /// The platform's top edge and bottom edge need the header's wash and the bar's strip drawn all
+    /// the way to the screen's edges (iPhone: a tall status area, the home indicator). Off: the
+    /// design's fixed header fade and no strip under the bar.
+    pub bands_to_screen_edges: bool,
 
     // Scrolling & Touch
     pub scroll_y: f32,
@@ -1887,6 +1891,7 @@ impl AppState {
             video_as_pictures: false,
             local_dir_label: String::new(),
             keyboard_shows_page: false,
+            bands_to_screen_edges: false,
             scroll_y: 0.0,
             max_scroll: 0.0,
             fling_vel: 0.0,

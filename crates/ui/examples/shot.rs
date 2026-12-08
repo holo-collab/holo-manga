@@ -116,6 +116,11 @@ fn base(o: &Opt, dv: &Dev) -> (MangaDb, AppState) {
     st.top_ins = dv.top * dv.d;
     st.bot_ins = dv.bot * dv.d;
     st.desktop = dv.desktop;
+    if o.size == "iphone" {
+        // What the iPhone start sets (crates/ios/src/start.rs) and the pictures depend on.
+        st.keyboard_shows_page = true;
+        st.bands_to_screen_edges = true;
+    }
     if dv.desktop {
         st.set_window_width(dv.w * dv.d);
     }
@@ -339,7 +344,7 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
         "alert" => {
             fill_library(&db, &mut st, o, 30);
             st.screen = Screen::Main(MainTab::Library);
-            st.history_dialog = Some(HistoryDialog { count: 1, title: "Delete this download?".into(), text: "Lantern Harbor, Chapter 106 comes off this phone. You can download it again later.".into(), go: "Delete".into(), ext_pkg: None, library_id: None });
+            st.history_dialog = Some(HistoryDialog { count: 1, title: "Delete this download?".into(), text: "Lantern Harbor, Chapter 106 comes off this phone. You can download it again later.".into(), go: "Delete".into(), ext_pkg: None, library_id: None, category_id: None, confirm: None });
         }
         "text-question" => {
             st.screen = Screen::Main(MainTab::More);

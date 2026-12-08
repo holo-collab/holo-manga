@@ -28,6 +28,8 @@ pub fn new_state(db: &MangaDb, data_dir: &Path, downloads: &Path, local: &Path) 
     st.video_as_pictures = true;
     // The keyboard lets the page show through it, so the bottom bar is not drawn behind it.
     st.keyboard_shows_page = true;
+    // The tall status area and the home indicator are washed to the screen's edges.
+    st.bands_to_screen_edges = true;
     st.on_tracking_start(data_dir, holo_track::clients::usable(holo_track::Platform::Phone), db);
     st
 }
