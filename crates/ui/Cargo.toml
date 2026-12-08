@@ -14,3 +14,4 @@ wgpu = ["manga-platform/wgpu"]
 
 [dev-dependencies]
 manga-core = { path = "../core", features = ["samples"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
