@@ -20,6 +20,9 @@ use crate::glass::{self, Fill, LineIcon};
 use crate::palette::{palette, Palette, Role};
 use crate::parts::{draw_book_mark, wrap_two};
 
+/// The shrunk bar's word is the board's 13 dp medium (the full bar's own words are 11).
+pub(crate) const MINI_ROLE: Role = Role::Chip;
+
 /// The strip a scrolled header washes: from the top of the screen to 30 dp under the controls.
 pub(crate) fn edge_rect(st: &AppState) -> Rect {
     Rect::new(0.0, 0.0, st.width, manga_draw::glass::FADE_END_DP * st.density)
@@ -30,6 +33,50 @@ pub(crate) fn draw_edge(batch: &mut Batch, st: &AppState) {
     glass::draw_header_edge(batch, palette(st), edge_rect(st), st.header_bottom(), glass_on(st), bg(st), st.edge_amount());
 }
 
+/// The pinned block: while the page has moved under it, a wash behind the title row, the
+/// Manga | Anime control and the chips (Frosted glass: the page behind it blurred and washed with
+/// its own colour, fading out under the block's last part; off: the page colour, plain), then
+/// the control and the chips themselves. Nothing is drawn behind them at rest.
+pub(crate) fn draw_pinned(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let amount = st.edge_amount();
+    if amount > 0.0 {
+        let (x, w, pb) = (st.content_left(), st.content_width(), st.pinned_bottom());
+        let page = Rgba::hex(bg(st));
+        if glass_on(st) {
+            // Solid down to the block's end, then 24 dp of fade.
+            let h = pb + PINNED_FADE_DP * st.density;
+            let (band, solid) = (Rect::new(x, 0.0, w, h), pb / h);
+            // Twice, so that what is under the title and the chips is soft colour only.
+            batch.frost_fade(band, page.with_alpha(amount.clamp(0.02, 1.0)), solid);
+            batch.frost_fade(band, page.with_alpha(amount.clamp(0.02, 1.0)), solid);
+            // And the page's own colour over it, as strong as the block is tall and easing out
+            // with the wash below, so the words and chips on it stay clear of what passes under.
+            let tint = PINNED_TINT * amount.clamp(0.0, 1.0);
+            batch.rect(Rect::new(x, 0.0, w, pb), page.with_alpha(tint), 0.0);
+            let tail = PINNED_FADE_DP * st.density;
+            for i in 0..PINNED_TAIL_STEPS {
+                let u = (i as f32 + 0.5) / PINNED_TAIL_STEPS as f32;
+                let ease = 1.0 - u * u * (3.0 - 2.0 * u);
+                batch.rect(Rect::new(x, pb + tail * i as f32 / PINNED_TAIL_STEPS as f32, w, tail / PINNED_TAIL_STEPS as f32 + 0.5), page.with_alpha(tint * ease), 0.0);
+            }
+        } else {
+            batch.rect(Rect::new(x, 0.0, w, pb), page, 0.0);
+        }
+    }
+    if st.shows_media_switch() && st.media_switch_below() {
+        draw_media_switch(gl, r, batch, st);
+    }
+    if st.library_flow() && st.library_flow_layout().is_some_and(|f| f.chips.is_some()) {
+        draw_category_strip(gl, r, batch, st);
+    }
+}
+
+/// How far the frosted wash under the pinned block fades out below its last part (dp).
+pub(crate) const PINNED_FADE_DP: f32 = 24.0;
+/// The page colour's share over the frosted wash under the block, and the steps it eases out in.
+const PINNED_TINT: f32 = 0.7;
+const PINNED_TAIL_STEPS: usize = 24;
+
 /// The words the frame's bars need measured before the frosted strips are captured: the
 /// shrunk bar's word and the pill's widest words. Each is measured once per change.
 pub(crate) fn measure_words(r: &mut Renderer, st: &AppState) {
@@ -37,7 +84,7 @@ pub(crate) fn measure_words(r: &mut Renderer, st: &AppState) {
     let d = st.density;
     if st.bar_is_mini() && st.mini_text.get().0 != st.mini_words_key_now() {
         let label = st.home_tab().label();
-        let w = r.measure(label, pal.px(Role::SectionLabel, d), 200.0 * d, pal.weight(Role::SectionLabel));
+        let w = r.measure(label, pal.px(MINI_ROLE, d), 200.0 * d, pal.weight(MINI_ROLE));
         st.set_mini_words_w(w);
     }
     if let Some(s) = st.lib_sync.as_ref().filter(|_| st.library_pill_active()) {
@@ -84,10 +131,12 @@ pub(crate) fn draw_flow(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let items = st.visible_library_shared();
     let top = f.grid_top;
     let view_h = (st.bottom_bar_top() - top).max(1.0);
-    if f.switch.is_some_and(|s| s.y + s.h > 0.0) {
+    // Pinned, the switch and the chips are drawn with the header (see `draw_pinned`).
+    let pinned = st.top_pinned();
+    if !pinned && f.switch.is_some_and(|s| s.y + s.h > 0.0) {
         draw_media_switch(gl, r, batch, st);
     }
-    if f.chips.is_some_and(|c| c.y + c.h + 6.0 * d > 0.0) {
+    if !pinned && f.chips.is_some_and(|c| c.y + c.h + 6.0 * d > 0.0) {
         draw_category_strip(gl, r, batch, st);
     }
     for (note, rect) in f.notes.iter().flatten() {
@@ -432,12 +481,18 @@ pub(crate) fn draw_mini_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
     let pal = palette(st);
     let d = st.density;
     measure_words(r, st);
-    let bar = st.nav_bar_rect();
+    draw_mini_pill(gl, r, batch, st, active, st.nav_bar_rect());
+}
+
+/// The shrunk bar's pill at `bar`: the icon and the word, the same padding at both ends.
+pub(crate) fn draw_mini_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab, bar: Rect) {
+    let pal = palette(st);
+    let d = st.density;
     glass::draw_bar(batch, pal, d, bar, bar_glass(st), bg(st));
     let col = glass::glass_ink(pal, true);
-    draw_tab_icon_filled(batch, active, bar.x + 14.0 * d + 11.0 * d, bar.y + bar.h * 0.5, d, crate::draw_ui::BAR_ICON_FILLED_DP, col);
-    let em = pal.px(Role::SectionLabel, d);
-    r.text(gl, batch, active.label(), bar.x + (14.0 + 22.0 + 8.0) * d, label_baseline(bar.y, bar.h, em), em, bar.w, col, pal.weight(Role::SectionLabel));
+    draw_tab_icon_filled(batch, active, bar.x + manga_core::ui::mini_icon_cx(d), bar.y + bar.h * 0.5, d, crate::draw_ui::BAR_ICON_FILLED_DP, col);
+    let em = pal.px(MINI_ROLE, d);
+    r.text(gl, batch, active.label(), bar.x + manga_core::ui::mini_word_x(d), label_baseline(bar.y, bar.h, em), em, bar.w, col, pal.weight(MINI_ROLE));
 }
 
 /// "Checking 120 of 386" with Stop, floating above the bar while the library is checked.

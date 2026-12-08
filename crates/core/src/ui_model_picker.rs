@@ -84,7 +84,7 @@ impl AppState {
     }
 
     pub(super) fn handle_language_picker_tap(&mut self, y: f32, db: &MangaDb) {
-        let rel = y - self.header_bottom() + self.scroll_y;
+        let rel = y - self.subpage_list_top() + self.scroll_y;
         if rel < 0.0 {
             return;
         }
@@ -97,7 +97,7 @@ impl AppState {
     }
 
     pub(super) fn handle_model_picker_tap(&mut self, y: f32, db: &MangaDb) {
-        let rel = y - self.header_bottom() + self.scroll_y;
+        let rel = y - self.subpage_list_top() + self.scroll_y;
         if rel < 0.0 {
             return;
         }

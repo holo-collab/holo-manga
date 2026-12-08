@@ -496,7 +496,7 @@ impl AppState {
 
     /// The source id of the settings-bearing row at (x, y) on the sources page.
     fn source_hold_target(&self, x: f32, y: f32) -> Option<i64> {
-        if self.screen != Screen::Main(MainTab::Browse) || self.browse_subtab != BrowseSubTab::Sources || x < 0.0 {
+        if self.screen != Screen::Main(MainTab::Browse) || self.browse_subtab != BrowseSubTab::Sources || x < 0.0 || y < self.pinned_bottom() {
             return None;
         }
         let top = self.sources_list_top();

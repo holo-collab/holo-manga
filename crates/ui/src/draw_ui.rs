@@ -1272,6 +1272,12 @@ fn draw_inline_search_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
 
 fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, tab: MainTab) {
     let pal = palette(st);
+    if pal.round && st.top_pinned() {
+        // The block that stays at the top: its wash first (once the page has moved under it),
+        // then the control and the chips on it. The title row's own parts come after.
+        batch.mark_controls();
+        crate::library_draw::draw_pinned(gl, r, batch, st);
+    }
     if st.search_whole() {
         draw_inline_search_header(gl, r, batch, st);
         return;
@@ -1430,7 +1436,8 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     // page content, so the band goes down first and they go up over it (and off the top of the
     // screen) instead of being wiped at the first pixel of scroll. What is under the band's lower
     // edge, the covers, the chips, the part of the control that is still below it, passes under it.
-    let solid_band = scrolled && !glass_on(st) && (top_scrolls || st.desk_under_glass());
+    let pinned = st.top_pinned();
+    let solid_band = scrolled && !glass_on(st) && (top_scrolls || st.desk_under_glass()) && !pinned;
     if solid_band {
         crate::library_draw::draw_edge(batch, st);
     }
@@ -1445,7 +1452,7 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     }
     if top_scrolls || st.desk_under_glass() {
         if scrolled {
-            if !solid_band {
+            if !solid_band && !pinned {
                 crate::library_draw::draw_edge(batch, st);
             }
             if glass_on(st) {
@@ -2486,7 +2493,7 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let alpha = if is_active { 1.0 } else { parts.others };
         let (icy, wtop) = gp::bar_item_content(item, d);
         let (fx, fy) = (item.x + item.w * 0.5, icy - 8.0 * d);
-        let (tx, ty) = (bar.x + (14.0 + 11.0) * d, bar.y + bar.h * 0.5 - 8.0 * d);
+        let (tx, ty) = (bar.x + manga_core::ui::mini_icon_cx(d), bar.y + bar.h * 0.5 - 8.0 * d);
         let m = mn.clamp(0.0, 1.0);
         let (cx, cy) = if is_active { (manga_core::motion::lerp(fx, tx, m), manga_core::motion::lerp(fy, ty, m)) } else { (fx, fy) };
         if alpha > 0.003 {
@@ -2501,9 +2508,9 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     }
     if parts.word > 0.003 {
         // The shrunk bar's own word arrives last.
-        let em = pal.px(Role::SectionLabel, d);
+        let em = pal.px(crate::library_draw::MINI_ROLE, d);
         let col = glass::glass_ink(pal, true).with_alpha(parts.word);
-        r.text(gl, batch, active.label(), bar.x + (14.0 + 22.0 + 8.0) * d, label_baseline(bar.y, bar.h, em), em, bar.w, col, pal.weight(Role::SectionLabel));
+        r.text(gl, batch, active.label(), bar.x + manga_core::ui::mini_word_x(d), label_baseline(bar.y, bar.h, em), em, bar.w, col, pal.weight(crate::library_draw::MINI_ROLE));
     }
 }
 
@@ -2803,7 +2810,7 @@ fn draw_main_content(
         crate::library_draw::draw_flow(gl, r, batch, st);
         return;
     }
-    if st.top_scrolls() && st.media_switch_rect().y + st.media_switch_rect().h > 0.0 {
+    if st.top_scrolls() && !st.top_pinned() && st.media_switch_rect().y + st.media_switch_rect().h > 0.0 {
         draw_media_switch(gl, r, batch, st);
     }
     // The glass pages: rows and cards as the boards have them.
@@ -5317,19 +5324,20 @@ fn draw_languages(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
     let pal = palette(st);
     let d = st.density;
     let hb = st.header_bottom();
+    let top = st.subpage_list_top();
     let view_h = (st.height - st.bot_ins - hb).max(1.0);
     let row_h = manga_core::ui::LANG_ROW_H * d;
     let rows = st.language_rows();
-    st.max_scroll = (st.deep_total_h(rows.len(), row_h) + 16.0 * d - view_h).max(0.0);
+    st.max_scroll = (st.deep_total_h(rows.len(), row_h) + (top - hb) + 16.0 * d - view_h).max(0.0);
     let wide = st.deep_columns().0 > 1;
     let modern = pal.round;
     if modern && !wide {
-        draw_list_card_at(batch, pal, d, st.width, hb - st.scroll_y, rows.len(), row_h, PAGE_INSET);
+        draw_list_card_at(batch, pal, d, st.width, top - st.scroll_y, rows.len(), row_h, PAGE_INSET);
     }
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     for (i, row) in rows.iter().enumerate() {
         let (fx, fw, ry) = st.deep_cell(i, row_h);
-        let y = hb + ry - st.scroll_y;
+        let y = top + ry - st.scroll_y;
         if y + row_h < hb || y > st.height {
             continue;
         }
@@ -5377,19 +5385,20 @@ fn draw_model_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let pal = palette(st);
     let d = st.density;
     let hb = st.header_bottom();
+    let top = st.subpage_list_top();
     let view_h = (st.height - st.bot_ins - hb).max(1.0);
     let rows = st.translate_model_rows();
     let row_h = TL_MODEL_ROW_H * d;
-    st.max_scroll = (rows.len() as f32 * row_h + 16.0 * d - view_h).max(0.0);
+    st.max_scroll = (rows.len() as f32 * row_h + (top - hb) + 16.0 * d - view_h).max(0.0);
     let modern = pal.round;
     let tx = if modern { PICK_TEXT_DP * d } else { 16.0 * d };
     let w = st.width - 2.0 * tx;
     let chosen = rows.iter().position(|r| matches!(r, ModelRow::Model { current: true, .. }));
     if modern {
-        draw_list_card(batch, pal, d, st.width, hb - st.scroll_y, rows.len(), row_h);
+        draw_list_card(batch, pal, d, st.width, top - st.scroll_y, rows.len(), row_h);
     }
     for (i, row) in rows.iter().enumerate() {
-        let y = hb + i as f32 * row_h - st.scroll_y;
+        let y = top + i as f32 * row_h - st.scroll_y;
         if y + row_h < hb || y > st.height {
             continue;
         }
@@ -5428,19 +5437,20 @@ fn draw_language_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let pal = palette(st);
     let d = st.density;
     let hb = st.header_bottom();
+    let top = st.subpage_list_top();
     let view_h = (st.height - st.bot_ins - hb).max(1.0);
     let rows = st.translate_language_rows();
     let row_h = TL_MODEL_ROW_H * d;
-    st.max_scroll = (rows.len() as f32 * row_h + 16.0 * d - view_h).max(0.0);
+    st.max_scroll = (rows.len() as f32 * row_h + (top - hb) + 16.0 * d - view_h).max(0.0);
     let modern = pal.round;
     let tx = if modern { PICK_TEXT_DP * d } else { 16.0 * d };
     let w = st.width - 2.0 * tx;
     let chosen = rows.iter().position(|(_, c)| *c);
     if modern {
-        draw_list_card(batch, pal, d, st.width, hb - st.scroll_y, rows.len(), row_h);
+        draw_list_card(batch, pal, d, st.width, top - st.scroll_y, rows.len(), row_h);
     }
     for (i, (name, current)) in rows.iter().enumerate() {
-        let y = hb + i as f32 * row_h - st.scroll_y;
+        let y = top + i as f32 * row_h - st.scroll_y;
         if y + row_h < hb || y > st.height {
             continue;
         }
@@ -5909,6 +5919,7 @@ fn draw_categories(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let pal = palette(st);
     let d = st.density;
     let hb = st.header_bottom();
+    let top = st.subpage_list_top();
     let view_h = (st.page_bottom() - hb).max(1.0);
     if st.categories.is_empty() {
         st.max_scroll = 0.0;
@@ -5921,16 +5932,16 @@ fn draw_categories(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         return;
     }
     let row_h = 58.0 * d;
-    st.max_scroll = (st.deep_total_h(st.categories.len(), row_h) - view_h).max(0.0);
+    st.max_scroll = (st.deep_total_h(st.categories.len(), row_h) + (top - hb) - view_h).max(0.0);
     let modern = pal.round;
     let wide = st.deep_columns().0 > 1;
     if modern && !wide {
-        draw_list_card_at(batch, pal, d, st.width, hb - st.scroll_y, st.categories.len(), row_h, PAGE_INSET);
+        draw_list_card_at(batch, pal, d, st.width, top - st.scroll_y, st.categories.len(), row_h, PAGE_INSET);
     }
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     for (i, cat) in st.categories.iter().enumerate() {
         let (fx, fw, ry) = st.deep_cell(i, row_h);
-        let y = hb + ry - st.scroll_y;
+        let y = top + ry - st.scroll_y;
         if y + row_h < hb || y > st.height {
             continue;
         }

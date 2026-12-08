@@ -33,6 +33,33 @@ pub const LIST_COVER_H_DP: f32 = 54.0;
 pub const LIBRARY_PILL_ACTION: &str = "Stop";
 /// The shrunk tab bar: the current tab's icon and word in a pill 52 high.
 pub const MINI_BAR_H_DP: f32 = 52.0;
+/// Inside it: the same padding at both ends, the icon's 22 dp (its drawn width), 8 between it and
+/// the word.
+pub const MINI_PAD_DP: f32 = 18.0;
+pub const MINI_ICON_DP: f32 = 22.0;
+pub const MINI_GAP_DP: f32 = 8.0;
+
+/// The shrunk bar's width for a word `words_w` px wide at density `d`: padding, icon, gap, the
+/// word, padding.
+pub fn mini_bar_w(words_w: f32, d: f32) -> f32 {
+    (2.0 * MINI_PAD_DP + MINI_ICON_DP + MINI_GAP_DP) * d + words_w
+}
+
+/// What the word is taken to be, until it is measured: a safe over-estimate of its 13 dp medium
+/// width (0.7 of the size a letter), so the pill is never short of the word.
+pub fn mini_words_estimate(label: &str, d: f32) -> f32 {
+    label.chars().count() as f32 * 0.7 * 13.0 * d
+}
+
+/// Where the shrunk bar's word starts, from the bar's left edge, in px.
+pub fn mini_word_x(d: f32) -> f32 {
+    (MINI_PAD_DP + MINI_ICON_DP + MINI_GAP_DP) * d
+}
+
+/// The middle of the shrunk bar's icon, from the bar's left edge, in px.
+pub fn mini_icon_cx(d: f32) -> f32 {
+    (MINI_PAD_DP + MINI_ICON_DP * 0.5) * d
+}
 pub const EMPTY_TITLE: &str = "Nothing in your library yet";
 /// The empty Private view's words.
 pub const PRIVATE_EMPTY_TITLE: &str = "Private Library is empty";
@@ -95,6 +122,8 @@ pub struct LibFlow {
     pub notes: [Option<(LibNote, Rect)>; 2],
     pub continue_card: Option<Rect>,
     pub grid_top: f32,
+    /// Where the pinned block (title row, switch, chips) ends at the top of the screen.
+    pub pin_bottom: f32,
 }
 
 /// The parts of one row of the List display. Every rectangle is where the page is now.
@@ -322,6 +351,8 @@ impl AppState {
         // A computer's header may have the switch on a row of its own: the page starts under it.
         let o = if self.desktop { self.header_bottom() } else { self.top_ins + gp::HEADER_ROW_DP * d };
         let s = self.scroll_y;
+        // The switch and the chips are pinned: they do not take the scroll off.
+        let sp = self.pin_scroll();
         let (x, w) = (self.content_left() + gp::SIDE_DP * d, (self.content_width() - 2.0 * gp::SIDE_DP * d).max(1.0));
         let mut f = LibFlow { origin: o, ..Default::default() };
         // On a short screen each gap gives up 4 dp (see `gap_tight`).
@@ -330,7 +361,7 @@ impl AppState {
         let mut any = false;
         // On a computer the switch is in the header row, not in the column.
         if self.shows_media_switch() && self.media_switch_below() {
-            f.switch = Some(Rect::new(x, o + y - s, w, gp::SEG_H_DP * d));
+            f.switch = Some(Rect::new(x, o + y - sp, w, gp::SEG_H_DP * d));
             y += gp::SEG_H_DP * d;
             any = true;
         }
@@ -338,9 +369,11 @@ impl AppState {
             if any {
                 y += 12.0 * d - tight;
             }
-            f.chips = Some(Rect::new(self.content_left(), o + y - s, self.content_width(), gp::SEG_H_DP * d));
+            f.chips = Some(Rect::new(self.content_left(), o + y - sp, self.content_width(), gp::SEG_H_DP * d));
             y += gp::SEG_H_DP * d;
         }
+        // The pinned block ends 6 dp under its last part (the chips' band is 6 above and below).
+        f.pin_bottom = if any || f.chips.is_some() { o + y + 6.0 * d } else { o };
         let (nx, nw) = (self.content_left() + 2.0 * gp::SIDE_DP * d, (self.content_width() - 4.0 * gp::SIDE_DP * d).max(1.0));
         for (slot, note) in f.notes.iter_mut().zip(self.notes_now()) {
             if let Some(note) = note {
@@ -422,7 +455,7 @@ impl AppState {
     /// The cover (an index into the visible list) under (x, y) in the flowing Library.
     pub fn library_cover_at(&self, x: f32, y: f32) -> Option<usize> {
         let f = self.library_flow_layout()?;
-        if y < self.header_bottom() {
+        if y < self.pinned_bottom() {
             return None;
         }
         if self.library_is_list() {
@@ -596,6 +629,9 @@ impl AppState {
 
     /// Where a pull may start: under the header (and, in Classic, under the strips).
     fn library_pull_top(&self) -> f32 {
+        if self.top_pinned() {
+            return self.pinned_bottom();
+        }
         if self.screen == Screen::Main(MainTab::Updates) || self.library_flow() { self.header_bottom() } else { self.library_grid_top() }
     }
 
@@ -701,7 +737,7 @@ impl AppState {
         let d = self.density;
         let full = self.full_bar_rect();
         let h = MINI_BAR_H_DP * d;
-        let w = (14.0 + 22.0 + 8.0 + 18.0) * d + self.mini_words_w();
+        let w = mini_bar_w(self.mini_words_w(), d);
         Rect::new(full.x, full.y + full.h - h, w, h)
     }
 
@@ -721,7 +757,7 @@ impl AppState {
         if key == self.mini_words_key_now() && w > 0.0 {
             return w;
         }
-        self.home_tab().label().chars().count() as f32 * 0.58 * 13.0 * self.density
+        mini_words_estimate(self.home_tab().label(), self.density)
     }
 
     /// Called after the page scrolled: moving down once past the header shrinks the bar, a
@@ -1311,6 +1347,10 @@ impl AppState {
         }
         if let Some(chips) = f.chips.filter(|r| y >= r.y - 6.0 * self.density && y < r.y + r.h + 6.0 * self.density) {
             self.tap_category_chip(x, y, chips.y - 6.0 * self.density);
+            return;
+        }
+        // What has gone up under the pinned block takes no taps.
+        if self.top_pinned() && y < f.pin_bottom {
             return;
         }
         if !picking {

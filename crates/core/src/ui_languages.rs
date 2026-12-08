@@ -271,7 +271,7 @@ impl AppState {
     }
 
     pub(super) fn handle_languages_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
-        let rel = y - self.header_bottom() + self.scroll_y;
+        let rel = y - self.subpage_list_top() + self.scroll_y;
         let rows = self.language_rows();
         let Some(i) = self.deep_hit(x, rel, rows.len(), LANG_ROW_H * self.density) else { return };
         if let Some(row) = rows.get(i).cloned() {

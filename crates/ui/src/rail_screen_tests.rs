@@ -15,7 +15,7 @@ use manga_platform::render::{Renderer, RendererConfig};
 use crate::draw_ui::draw_app;
 use crate::palette::{palette, MODERN_DARK, MODERN_LIGHT};
 
-fn state(dark: bool, frosted: bool, w: f32, h: f32, d: f32) -> (MangaDb, AppState) {
+pub(crate) fn state(dark: bool, frosted: bool, w: f32, h: f32, d: f32) -> (MangaDb, AppState) {
     let db = MangaDb::open_in_memory().unwrap();
     for i in 0..12 {
         let m = db.upsert_manga(&MangaItem { source_id: 5, url: format!("/m/{i}"), title: format!("A long title number {i} that wraps"), in_library: true, unread_count: (i % 4) as i32, ..Default::default() }).unwrap();

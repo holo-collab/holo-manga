@@ -257,7 +257,7 @@ fn stop_ends_the_check_with_what_is_done_so_far() {
 // ---- header and tab bar while scrolling ----
 
 #[test]
-fn the_header_is_one_row_and_the_switch_chips_and_covers_scroll_under_it() {
+fn the_header_is_one_row_and_the_switch_and_chips_stay_while_covers_scroll_under_them() {
     let (_db, mut st) = library(Look::Modern, 12);
     let d = st.density;
     assert!(st.library_flow());
@@ -266,10 +266,15 @@ fn the_header_is_one_row_and_the_switch_chips_and_covers_scroll_under_it() {
     let sw = f.switch.unwrap();
     assert_eq!((sw.x, sw.w, sw.h), (16.0 * d, st.width - 32.0 * d, 36.0 * d));
     assert!((sw.y - (st.header_bottom() + 7.0 * d)).abs() < 0.01, "12 under the controls");
+    let first = st.library_lift_rect(0);
     st.max_scroll = 4000.0;
     st.scroll_y = 100.0;
     let moved = st.library_flow_layout().unwrap();
-    assert!((moved.switch.unwrap().y - (sw.y - 100.0)).abs() < 0.01);
+    assert_eq!(moved.switch.unwrap(), sw, "the switch and the chips stay under the title row");
+    assert_eq!(moved.chips, f.chips);
+    assert_eq!(moved.pin_bottom, f.pin_bottom);
+    assert!(f.grid_top <= f.pin_bottom && first.y >= f.pin_bottom, "the first cover starts under the pinned block: {} vs {}", first.y, f.pin_bottom);
+    assert!(first.y - f.pin_bottom < 24.0 * d, "and not a long way under it");
     assert_eq!(moved.grid_top, f.grid_top, "the grid's own top is where it starts; its rects subtract the scroll");
 }
 
@@ -1031,7 +1036,7 @@ fn the_continue_card_notes_and_pull_still_work_in_the_list() {
     let f = st.library_flow_layout().unwrap();
     assert!(f.notes.iter().flatten().count() <= 3);
     // A pull from the top starts one check.
-    let (x, y0) = (W * 0.5, st.header_bottom() + 40.0);
+    let (x, y0) = (W * 0.5, st.pinned_bottom() + 40.0);
     drag(&mut st, &db, x, y0, y0 + 600.0, 40.0);
     release(&mut st, &db, x, y0 + 600.0);
     assert!(st.library_pill_active(), "one check running");
@@ -1185,14 +1190,17 @@ fn a_finger_on_the_springing_page_stops_the_spring_and_leaving_the_tab_ends_it()
 }
 
 #[test]
-fn the_pulled_page_and_its_taps_move_together() {
+fn the_pulled_covers_and_their_taps_move_together_under_the_pinned_header() {
     let (db, mut st) = library(Look::Modern, 4);
     st.max_scroll = 4000.0;
     let at_rest = st.library_flow_layout().unwrap().switch.unwrap();
+    let cover_rest = st.library_lift_rect(0);
     let (x, y0) = (W * 0.5, st.height * 0.4);
     drag(&mut st, &db, x, y0, y0 + 100.0, 8.0);
     let pulled = st.library_flow_layout().unwrap().switch.unwrap();
-    assert_eq!(pulled.y, at_rest.y + st.pull_shown(), "the layout every tap uses is the drawn one");
+    assert_eq!(pulled, at_rest, "the pinned header does not follow the pull");
+    assert_eq!(st.library_lift_rect(0).y, cover_rest.y + st.pull_shown(), "the covers do, and every tap uses the drawn place");
+    assert_eq!(st.pull_gap_top(), st.pinned_bottom(), "the gap the pull opens starts under the pinned block");
 }
 
 #[test]
@@ -1491,5 +1499,38 @@ fn the_tray_buttons_light_under_the_mouse_and_the_tabs_under_the_tray_do_not() {
     let tabs = (0..MainTab::ALL.len()).map(|i| gp::bar_item(bar, i, MainTab::ALL.len(), st.density));
     for t in tabs {
         assert!(!spots.contains(&t), "no tab lights while the tray is there");
+    }
+}
+
+// ---- the shrunk tab bar ----
+
+#[test]
+fn the_shrunk_bar_has_the_same_padding_at_both_ends_for_any_word() {
+    let d = 3.0;
+    for words in [20.0, 44.0, 52.0, 61.0, 80.0] {
+        let words = words * d;
+        let (w, pad) = (mini_bar_w(words, d), MINI_PAD_DP * d);
+        let left = mini_icon_cx(d) - MINI_ICON_DP * d * 0.5;
+        let right = w - mini_word_x(d) - words;
+        assert_eq!((left, right), (pad, pad), "equal padding at both ends");
+        assert_eq!(mini_word_x(d) - (mini_icon_cx(d) + MINI_ICON_DP * d * 0.5), MINI_GAP_DP * d, "the gap between icon and word");
+    }
+}
+
+#[test]
+fn the_shrunk_bar_is_as_wide_as_the_measured_word_needs_and_as_tall_and_low_as_the_bar() {
+    let (_db, mut st) = library(Look::Modern, 30);
+    let d = st.density;
+    let full = st.full_bar_rect();
+    for words in [30.0 * d, 55.0 * d] {
+        st.set_mini_words_w(words);
+        let m = st.mini_bar_rect();
+        assert_eq!(m.w, mini_bar_w(words, d));
+        assert_eq!((m.x, m.y + m.h, m.h), (full.x, full.y + full.h, MINI_BAR_H_DP * d), "52 high, on the bar's bottom edge and left");
+    }
+    // Before the word is measured the pill is wider than any of the five words needs.
+    for t in MainTab::ALL {
+        let est = mini_words_estimate(t.label(), d);
+        assert!(est >= t.label().chars().count() as f32 * 6.0 * d, "{t:?}");
     }
 }
