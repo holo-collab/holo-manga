@@ -11,7 +11,7 @@ use holo_ext_wasm::net::Request;
 use manga_core::model::{ChapterItem, MangaItem, PageInfo, RepoExtension, SourceInfo};
 use manga_core::ui::{AppCmd, BrowseFeed};
 use manga_ext_host::repo;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -41,6 +41,8 @@ pub enum Msg {
     PageFailed { key: String, index: i32, err: String },
     Filters { source_id: i64, json: String },
     Toast(String),
+    DownloadProgress { chapter_id: i64, done: i32, total: i32 },
+    DownloadDone { chapter_id: i64, dir: String, err: Option<String> },
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -86,12 +88,17 @@ struct Shared {
     /// The headers a source sends with a cover request, and when they were asked for.
     cover_headers: Mutex<HashMap<i64, (Instant, Vec<(String, String)>)>>,
     pictures: ureq::Agent,
+    /// Where downloaded chapters go (Documents, so they show in the Files app).
+    downloads: PathBuf,
+    /// Chapters whose download was cancelled.
+    cancelled: Mutex<HashSet<i64>>,
 }
 
 pub struct Host {
     shared: Arc<Shared>,
     lists: Pool,
     images: Pool,
+    downloads: Pool,
     got: Receiver<Msg>,
 }
 
@@ -103,7 +110,9 @@ impl Host {
     pub fn with_engine(paths: &Paths, wake: Arc<dyn Fn() + Send + Sync>, engine: Engine) -> Host {
         let (send, got) = channel();
         let pictures: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).build().into();
-        let shared = Arc::new(Shared { engine, covers: paths.covers(), send, wake, cover_headers: Mutex::default(), pictures });
+        // Chapters that were still coming in when the app last closed are not complete.
+        remove_half_downloads(&paths.downloads());
+        let shared = Arc::new(Shared { engine, covers: paths.covers(), send, wake, cover_headers: Mutex::default(), pictures, downloads: paths.downloads(), cancelled: Mutex::default() });
         // Extensions left unused give their memory back.
         let weak = Arc::downgrade(&shared);
         let _ = std::thread::Builder::new().name("ext-idle".into()).spawn(move || {
@@ -113,7 +122,7 @@ impl Host {
                 s.engine.stop_idle();
             }
         });
-        Host { shared, lists: Pool::new(3, "lists"), images: Pool::new(4, "images"), got }
+        Host { shared, lists: Pool::new(3, "lists"), images: Pool::new(4, "images"), downloads: Pool::new(2, "downloads"), got }
     }
 
     /// Takes the requests that are the phone's; gives back the rest.
@@ -172,6 +181,44 @@ impl Host {
                 let err = got.as_ref().err().cloned();
                 let pages = got.unwrap_or_default().into_iter().map(|p| PageInfo { index: p.index, url: p.url, image_url: p.image_url }).collect();
                 s.say(Msg::PageList { source_id, url: chapter_url, pages, err });
+            }),
+            AppCmd::DownloadChapter { source_id, manga_id, chapter_id, chapter_url, .. } => {
+                s.cancelled.lock().unwrap().remove(&chapter_id);
+                self.downloads.run(move || {
+                    let (dir, err) = match s.download(source_id, manga_id, chapter_id, &chapter_url) {
+                        Ok(d) => (d.display().to_string(), None),
+                        Err(e) => (String::new(), Some(e)),
+                    };
+                    s.cancelled.lock().unwrap().remove(&chapter_id);
+                    s.say(Msg::DownloadDone { chapter_id, dir, err });
+                })
+            }
+            AppCmd::CancelDownload { chapter_id } => {
+                s.cancelled.lock().unwrap().insert(chapter_id);
+            }
+            AppCmd::DeleteDownloadedChapter { downloaded_path } => self.lists.run(move || {
+                // Only ever inside the downloads folder.
+                let p = PathBuf::from(&downloaded_path);
+                if p.starts_with(&s.downloads) {
+                    let _ = std::fs::remove_dir_all(&p);
+                }
+            }),
+            AppCmd::ClearAllDownloads => self.lists.run(move || {
+                let _ = std::fs::remove_dir_all(&s.downloads);
+            }),
+            AppCmd::LoadDownloadedPages { source_id, chapter_url, downloaded_path, translated } => self.lists.run(move || {
+                // Translated pages are not made on iPhone.
+                let dir = if translated { PathBuf::from(&downloaded_path).join(".tl") } else { PathBuf::from(&downloaded_path) };
+                let pages = manga_core::local::list_local_pages(&dir);
+                let err = pages.is_empty().then(|| "The downloaded pages are missing".to_string());
+                s.say(Msg::PageList { source_id, url: chapter_url, pages, err });
+            }),
+            AppCmd::FetchPageImage { page_key, page_index, image_url, .. } if image_url.starts_with("file://") => self.images.run(move || {
+                let m = match manga_core::local::decode_local_image(&image_url, 4096) {
+                    Ok((w, h, rgba)) => Msg::Page { key: page_key, index: page_index, w, h, rgba },
+                    Err(err) => Msg::PageFailed { key: page_key, index: page_index, err },
+                };
+                s.say(m);
             }),
             AppCmd::FetchPageImage { source_id, page_key, page_index, page_url, image_url } => {
                 self.images.run(move || s.page(source_id, page_key, page_index, page_url, image_url))
@@ -338,6 +385,49 @@ impl Shared {
         }
     }
 
+    /// Saves a chapter's pages one by one into `downloads/s<source>/m<manga>/c<chapter>`, through
+    /// a `.part` folder that only becomes the chapter when every page is in.
+    fn download(&self, source: i64, manga: i64, chapter: i64, url: &str) -> Result<PathBuf, String> {
+        let parent = self.downloads.join(format!("s{source}")).join(format!("m{manga}"));
+        let done = parent.join(format!("c{chapter}"));
+        let part = parent.join(format!("c{chapter}.part"));
+        let _ = std::fs::remove_dir_all(&part);
+        std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
+        let r = (|| {
+            let pages = self.engine.pages(source, url)?;
+            if pages.is_empty() {
+                return Err("No pages returned".to_string());
+            }
+            let total = pages.len() as i32;
+            self.say(Msg::DownloadProgress { chapter_id: chapter, done: 0, total });
+            for (i, p) in pages.into_iter().enumerate() {
+                if self.cancelled.lock().unwrap().contains(&chapter) {
+                    return Err("Cancelled".to_string());
+                }
+                let bytes = self
+                    .engine
+                    .image_request(source, &PageRef { index: p.index, url: p.url, image_url: p.image_url })
+                    .and_then(|req| self.fetch(&req))
+                    .map_err(|e| format!("page {}: {e}", i + 1))?;
+                let ext = match image::guess_format(&bytes) {
+                    Ok(image::ImageFormat::Png) => "png",
+                    Ok(image::ImageFormat::WebP) => "webp",
+                    Ok(image::ImageFormat::Gif) => "gif",
+                    Ok(image::ImageFormat::Jpeg) => "jpg",
+                    _ => return Err(format!("page {} isn't a picture this app reads", i + 1)),
+                };
+                std::fs::write(part.join(format!("{i:04}.{ext}")), &bytes).map_err(|e| e.to_string())?;
+                self.say(Msg::DownloadProgress { chapter_id: chapter, done: i as i32 + 1, total });
+            }
+            let _ = std::fs::remove_dir_all(&done);
+            std::fs::rename(&part, &done).map_err(|e| e.to_string())
+        })();
+        if r.is_err() {
+            let _ = std::fs::remove_dir_all(&part);
+        }
+        r.map(|_| done)
+    }
+
     /// The request for a cover: with its source's headers when an installed extension has it
     /// (asked once in a while, not per cover), else plain.
     fn cover_request(&self, source: i64, url: &str) -> Request {
@@ -387,6 +477,20 @@ impl Shared {
             Err(e) => {
                 log::info!("cover {url}: {e}");
                 Msg::Cover { key, w: 0, h: 0, rgba: Vec::new() }
+            }
+        }
+    }
+}
+
+/// Chapters still downloading when the app last closed (`downloads/s*/m*/c*.part`).
+fn remove_half_downloads(downloads: &Path) {
+    let dirs = |p: &Path| std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect::<Vec<_>>();
+    for source in dirs(downloads) {
+        for manga in dirs(&source) {
+            for ch in dirs(&manga) {
+                if ch.extension().is_some_and(|e| e == "part") {
+                    let _ = std::fs::remove_dir_all(&ch);
+                }
             }
         }
     }
@@ -511,6 +615,7 @@ mod tests {
                 "popular" => format!("OK\nhasNextPage\tfalse\n/t/1\tFirst\t{p}/c.png\n"),
                 "details" => "OK\ntitle\tFirst\nauthor\tSomeone\nstatus\t1\n".to_string(),
                 "chapters" => "OK\n/c/2\tChapter 2\t2.0\t1700000000000\t\n/c/1\tChapter 1\t1.0\t1690000000000\t\n".to_string(),
+                "pages" if cmd.contains("/c/3") => "OK\n0\t\t/p0.png\n1\t\t/p0.png\n".to_string(),
                 "pages" => "OK\n0\t\t/p0.png\n1\t\t/missing.png\n".to_string(),
                 "image" => {
                     let path = cmd.rsplit('\t').next().unwrap_or("");
@@ -654,5 +759,70 @@ mod tests {
         }
         assert!(!r.paths.covers().exists());
         let _ = std::fs::remove_dir_all(&r.d);
+    }
+
+    #[test]
+    fn a_chapter_downloads_into_documents_and_reads_back_from_the_files() {
+        let r = rig("download");
+        let url = format!("{}/index.json", r.base);
+        let got = r.ask(AppCmd::FetchRepoIndex { repo_url: url });
+        let [Msg::Repo(_, Ok(list))] = got.as_slice() else { panic!("a list") };
+        r.ask(AppCmd::InstallExtension { apk_url: list[0].apk.clone(), pkg_name: "test.fake".into() });
+        assert!(r.host.handle(AppCmd::DownloadChapter { source_id: 77, manga_id: 4, chapter_id: 5, chapter_url: "/c/3".into(), chapter_name: "Ch".into() }).is_none());
+        let mut progress = Vec::new();
+        loop {
+            for m in r.answers() {
+                match m {
+                    Msg::DownloadProgress { chapter_id: 5, done, total } => progress.push((done, total)),
+                    Msg::DownloadDone { chapter_id: 5, dir, err } => {
+                        assert_eq!(progress.last(), Some(&(2, 2)));
+                        return finish(&r, dir, err);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn finish(r: &Rig, dir: String, err: Option<String>) {
+        assert_eq!(err, None);
+        let folder = PathBuf::from(&dir);
+        assert_eq!(folder, r.paths.documents.join("downloads/s77/m4/c5"), "inside Documents, where the Files app shows it");
+        let mut names: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, ["0000.png", "0001.png"]);
+        // Read back from the files alone: the site is not asked again.
+        let asked = r.heads.lock().unwrap().len();
+        let got = r.ask(AppCmd::LoadDownloadedPages { source_id: 77, chapter_url: "/c/3".into(), downloaded_path: dir.clone(), translated: false });
+        let [Msg::PageList { pages, err: None, .. }] = got.as_slice() else { panic!("pages from the folder") };
+        assert_eq!(pages.len(), 2);
+        let got = r.ask(AppCmd::FetchPageImage { source_id: 77, page_key: "k".into(), page_index: 0, page_url: pages[0].url.clone(), image_url: pages[0].image_url.clone() });
+        assert!(matches!(got.as_slice(), [Msg::Page { w: 40, h: 60, .. }]));
+        assert_eq!(r.heads.lock().unwrap().len(), asked, "no request to the site");
+        // Only what is inside the downloads folder is ever deleted.
+        let outside = r.d.join("keep");
+        std::fs::create_dir_all(&outside).unwrap();
+        r.host.handle(AppCmd::DeleteDownloadedChapter { downloaded_path: outside.display().to_string() });
+        r.host.handle(AppCmd::DeleteDownloadedChapter { downloaded_path: dir });
+        for _ in 0..100 {
+            if !folder.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!folder.exists() && outside.exists());
+        let _ = std::fs::remove_dir_all(&r.d);
+    }
+
+    #[test]
+    fn half_downloaded_chapters_from_a_closed_app_are_cleared_at_the_next_start() {
+        let d = dir("leftover");
+        let left = d.join("downloads/s9/m4/c6.part");
+        let kept = d.join("downloads/s9/m4/c7");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::create_dir_all(&kept).unwrap();
+        remove_half_downloads(&d.join("downloads"));
+        assert!(!left.exists() && kept.exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

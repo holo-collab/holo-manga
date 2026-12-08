@@ -490,6 +490,12 @@ impl App {
                 Msg::PageFailed { key, index, err } => self.state.on_page_failed(&key, index, err),
                 Msg::Filters { source_id, json } => self.state.on_source_filters_loaded(source_id, &json),
                 Msg::Toast(t) => self.state.toast(t),
+                Msg::DownloadProgress { chapter_id, done, total } => {
+                    let _ = self.state.on_chapter_download_progress(chapter_id, done, total);
+                }
+                Msg::DownloadDone { chapter_id, dir, err } => {
+                    let _ = self.state.on_chapter_download_done(chapter_id, dir, err, &self.db);
+                }
             }
             self.dirty = true;
         }
