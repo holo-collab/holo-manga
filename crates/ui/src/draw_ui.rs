@@ -7037,13 +7037,20 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         crate::media_draw::draw_torrent_status(gl, r, batch, st);
     }
     if let Some(err) = error {
+        // The reason wraps inside the card, and the card is as high as the words need.
+        let pad = st.player_error_pad();
+        let reason = capitalised(&err);
+        let inner_w = ((st.width - 32.0 * d).min(320.0 * d) - 2.0 * pad).max(1.0);
+        let reason_lines = wrap_lines(r, &reason, 12.5 * d, inner_w, manga_core::ui::PLAYER_ERROR_LINES_MAX, Weight::Regular);
+        st.note_player_error_lines(reason_lines.len().max(1));
         let c = st.player_error_rect();
         let (bx, by, bw) = (c.x, c.y, c.w);
-        let pad = st.player_error_pad();
         let card = if modern { Rgba::hex(crate::media_draw::media_pal(st).glass).with_alpha(0.92) } else { Rgba::hex(0x181818).with_alpha(0.92) };
         batch.rect(c, card, if modern { 24.0 * d } else { 0.0 });
         r.text(gl, batch, "Can't play this video", bx + pad, by + pad + 12.0 * d, 15.0 * d, bw - 2.0 * pad, Rgba::hex(0xF5F5F5), Weight::Bold);
-        r.text(gl, batch, &capitalised(&err), bx + pad, by + pad + 38.0 * d, 12.5 * d, bw - 2.0 * pad, Rgba::hex(0xFF4444), Weight::Regular);
+        for (i, line) in reason_lines.iter().enumerate() {
+            r.text(gl, batch, line, bx + pad, by + pad + (38.0 + manga_core::ui::PLAYER_ERROR_LINE_DP * i as f32) * d, 12.5 * d, bw - 2.0 * pad, Rgba::hex(0xFF4444), Weight::Regular);
+        }
         // The one action is a real button with its own label; the highlight (big-screen mode) is
         // drawn by the page's own focus frame.
         let b = st.player_error_button_rect();

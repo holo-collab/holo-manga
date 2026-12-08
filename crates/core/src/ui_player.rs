@@ -14,6 +14,10 @@ pub const PLAYER_SUB_GAP_DP: f32 = 12.0;
 pub const PLAYER_NOTE_H_DP: f32 = 40.0;
 pub const PLAYER_NOTE_GAP_DP: f32 = 8.0;
 
+/// A line of the error card's reason (dp), and the most lines it takes.
+pub const PLAYER_ERROR_LINE_DP: f32 = 17.0;
+pub const PLAYER_ERROR_LINES_MAX: usize = 4;
+
 impl AppState {
     pub fn player_osd_visible(&self) -> bool {
         self.player.as_ref().is_some_and(|p| p.osd_visible)
@@ -398,7 +402,19 @@ impl AppState {
         // screen less the standard margins, centred.
         let d = self.density;
         let bw = (self.width - 32.0 * d).min(320.0 * d);
-        Rect::new((self.width - bw) * 0.5, self.height * 0.5 - 78.0 * d, bw, 156.0 * d)
+        // The reason wraps; the card has a line's room more for each line after the first.
+        let h = (156.0 + PLAYER_ERROR_LINE_DP * (self.player_error_lines() - 1) as f32) * d;
+        Rect::new((self.width - bw) * 0.5, self.height * 0.5 - h * 0.5, bw, h)
+    }
+
+    /// How many lines the reason takes (the drawing measures it and tells the card).
+    pub fn player_error_lines(&self) -> usize {
+        self.player_error_fit.get().clamp(1, PLAYER_ERROR_LINES_MAX)
+    }
+
+    /// The drawing measured the reason: `n` lines at the card's width.
+    pub fn note_player_error_lines(&self, n: usize) {
+        self.player_error_fit.set(n);
     }
 
     /// The card's inner padding (the shared alert's).

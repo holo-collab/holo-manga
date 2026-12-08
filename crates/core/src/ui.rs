@@ -1552,6 +1552,8 @@ pub struct AppState {
     /// The Modern header title's width at its full size, with the key (title, width,
     /// density) it was measured for, so the header doesn't re-measure it every frame.
     pub header_title_width: (u64, f32),
+    /// How many lines the player's error reason takes, as last measured by the drawing.
+    pub(crate) player_error_fit: std::cell::Cell<usize>,
     /// Measured descriptions, and the rows' layout built from them (see ui_more.rs).
     pub desc_measured: std::cell::RefCell<HashMap<u64, (usize, usize)>>,
     /// What the measured descriptions were measured at (width, density, look): when it
@@ -1958,6 +1960,7 @@ impl AppState {
             cat_label_widths: (0, Vec::new()),
             continue_head_w: (0.0, 0.0),
             header_title_width: (0, 0.0),
+            player_error_fit: std::cell::Cell::new(1),
             desc_measured: Default::default(),
             desc_epoch: Default::default(),
             header_text: Default::default(),
@@ -9928,6 +9931,7 @@ mod player_tests;
 mod player_rotate_tests;
 #[path = "ui_player.rs"]
 mod ui_player;
+pub use ui_player::{PLAYER_ERROR_LINES_MAX, PLAYER_ERROR_LINE_DP};
 #[path = "ui_auto_update.rs"]
 mod ui_auto_update;
 #[path = "ui_auto_backup.rs"]

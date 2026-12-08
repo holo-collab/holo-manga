@@ -93,16 +93,23 @@ fn board_none_installed_card() {
 }
 
 fn error_player(size: (&str, f32, f32, f32, bool), look: Look, dark: bool, big: bool) -> (MangaDb, AppState) {
-    let (db, mut st) = modal_sample(ModalKind::PlayerPanel, setup(size, look));
+    // Big-screen mode is a computer's mode with its own density (the window's height over 800).
+    let s = if big { manga_core::ui::big_samples::big_setup(size.1, size.2) } else { setup(size, look) };
+    let (db, mut st) = modal_sample(ModalKind::PlayerPanel, SampleSetup { look: if big { Look::Classic } else { look }, ..s });
+    st.close_modals_for_sample();
     st = themed(st, dark, size);
     let p = st.player.as_mut().unwrap();
     p.drawer_open = false;
     p.loading = false;
     p.playing = false;
+    p.osd_visible = true;
+    p.osd_until = u64::MAX / 2;
     p.error = Some("This computer's video player can't show this video's format.".into());
     if big {
-        st.set_big_screen(true, false, &db);
+        st.settings.big_screen = true;
+        st.big.on = true;
     }
+    st.fit_frame();
     (db, st)
 }
 
@@ -177,6 +184,32 @@ fn a_summary_card_with_one_line_has_it_centred() {
             let (a, b) = ink_rows(&px, w, x0 as u32, (x0 + 60.0 * d) as u32, top as u32 + 2, (top + h) as u32 - 2).expect("the words are drawn");
             let (above, below) = (a as f32 - top, top + h - b as f32);
             assert!((above - below).abs() <= 3.0 * d, "{v} {}: words {above}px under the top edge and {below}px over the bottom", size.0);
+        }
+    }
+}
+
+/// The reason on the player's error card is read in full: it wraps inside the card, the card
+/// grows with it, and the button stays under the words.
+#[test]
+fn the_player_error_reason_wraps_and_the_card_grows_to_hold_it() {
+    use manga_platform::fonts::Weight;
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for size in SIZES {
+        for (v, look, dark, big) in [("mdark", Look::Modern, true, false), ("mlight", Look::Modern, false, false), ("classic", Look::Classic, true, false), ("big", Look::Classic, true, true)] {
+            let (_db, mut st) = error_player(size, look, dark, big);
+            let _ = shot(&gl, &mut r, &mut pages, &mut st);
+            let d = st.density;
+            let (card, button, pad) = (st.player_error_rect(), st.player_error_button_rect(), st.player_error_pad());
+            let reason = "This computer's video player can't show this video's format.";
+            let full = r.measure(reason, 12.5 * d, 100_000.0, Weight::Regular);
+            let need = (full / (card.w - 2.0 * pad)).ceil().max(1.0);
+            assert!(need >= 2.0 || big, "{} {v}: the sample reason is meant to be longer than one line", size.0);
+            assert!(card.h >= (156.0 + 17.0 * (need - 1.0)) * d - 0.5, "{} {v}: {need} lines of reason but the card is {} dp high", size.0, card.h / d);
+            // The last line ends above the button, and the card is on the screen.
+            let last_line_bottom = card.y + pad + (38.0 + 17.0 * (need - 1.0) + 4.0) * d;
+            assert!(last_line_bottom <= button.y, "{} {v}: the words run into the button", size.0);
+            assert!(card.y >= 0.0 && card.y + card.h <= st.height, "{} {v}: inside the window", size.0);
+            assert!(button.y + button.h <= card.y + card.h - pad + 0.5, "{} {v}: the button is inside the card", size.0);
         }
     }
 }
