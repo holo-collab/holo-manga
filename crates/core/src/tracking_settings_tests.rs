@@ -211,3 +211,83 @@ fn the_page_opens_from_settings_and_its_rows_are_the_settings_rows() {
     assert_eq!(i, 7);
     assert!(matches!(tracking_cmds(&mut st).as_slice(), [AppCmd::Tracking(Job::SignIn { .. })]));
 }
+
+// ---- the password box (sites that sign in with a typed name and password) ----
+
+fn sign_in_asks(cmds: &[AppCmd]) -> Vec<(i32, String, String, String)> {
+    cmds.iter()
+        .filter_map(|c| match c {
+            AppCmd::PromptTrackerSignIn { tracker, name, user_hint, error } => Some((*tracker, name.clone(), user_hint.clone(), error.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn signing_in_to_kitsu_asks_for_email_then_password() {
+    let (_db, mut st) = page();
+    // Kitsu is not in `known()` yet (a later task adds it), so the tap's own step is called.
+    st.tracking.usable = vec![holo_track::trackers::KITSU, holo_track::trackers::MANGAUPDATES];
+    st.tracking_sign_in(holo_track::trackers::KITSU);
+    let cmds = st.take_cmds();
+    assert_eq!(sign_in_asks(&cmds), vec![(3, "Kitsu".to_string(), "Email".to_string(), String::new())], "{cmds:?}");
+    assert!(!cmds.iter().any(|c| matches!(c, AppCmd::Tracking(_))), "no request and no browser yet");
+    assert_eq!(st.tracking.signing_in, None);
+    st.tracking_sign_in(holo_track::trackers::MANGAUPDATES);
+    assert_eq!(sign_in_asks(&st.take_cmds()), vec![(7, "MangaUpdates".to_string(), "Username".to_string(), String::new())]);
+}
+
+#[test]
+fn a_browser_tracker_still_opens_the_browser() {
+    let (_db, mut st) = page();
+    st.tracking_sign_in(ANILIST);
+    let cmds = st.take_cmds();
+    assert!(sign_in_asks(&cmds).is_empty());
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::Tracking(Job::SignIn { tracker: ANILIST }))), "{cmds:?}");
+}
+
+#[test]
+fn the_answer_goes_to_the_worker_as_secrets() {
+    let (_db, mut st) = page();
+    st.desktop = true;
+    st.on_tracker_sign_in_answer(7, "holo".into(), "pw-secret-1".into());
+    let cmds = st.take_cmds();
+    let jobs: Vec<&AppCmd> = cmds.iter().filter(|c| matches!(c, AppCmd::Tracking(Job::SignInPassword { tracker: 7, .. }))).collect();
+    assert_eq!(jobs.len(), 1, "{cmds:?}");
+    let shown = format!("{jobs:?}");
+    assert!(!shown.contains("pw-secret") && !shown.contains("holo"), "{shown}");
+    assert_eq!(st.tracking.signing_in, Some(7));
+    let p = st.tracking_panel().expect("the panel opens");
+    assert_eq!(p.kind, ModalKind::TrackSignIn);
+    assert_eq!(p.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["Signing in", "Cancel"]);
+    assert!(p.rows[0].waiting, "the indicator stands at its end");
+    assert!(!p.rows.iter().any(|r| r.name.contains("Paste")), "no Paste row for a password sign-in");
+}
+
+#[test]
+fn a_wrong_password_brings_the_box_back_with_one_red_line() {
+    let (db, mut st) = page();
+    st.on_tracker_sign_in_answer(7, "holo".into(), "bad".into());
+    st.take_cmds();
+    st.on_tracking_event(holo_track::Event::SignInRefused { tracker: 7 }, &db);
+    assert_eq!(sign_in_asks(&st.take_cmds()), vec![(7, "MangaUpdates".to_string(), "Username".to_string(), "Wrong username or password".to_string())]);
+    assert!(st.tracking_panel().is_none(), "the panel closed");
+    assert_eq!(st.tracking.signing_in, None);
+    assert!(st.tracking.sign_in_failed.is_none());
+    st.on_tracker_sign_in_answer(3, "a@b.test".into(), "bad".into());
+    st.take_cmds();
+    st.on_tracking_event(holo_track::Event::SignInRefused { tracker: 3 }, &db);
+    assert_eq!(sign_in_asks(&st.take_cmds())[0].3, "Wrong email or password");
+}
+
+#[test]
+fn an_empty_answer_asks_again() {
+    let (_db, mut st) = page();
+    st.on_tracker_sign_in_answer(7, String::new(), "pw".into());
+    let cmds = st.take_cmds();
+    assert_eq!(sign_in_asks(&cmds).len(), 1, "{cmds:?}");
+    assert!(!cmds.iter().any(|c| matches!(c, AppCmd::Tracking(_))), "no request for an empty field");
+    st.on_tracker_sign_in_answer(7, "holo".into(), String::new());
+    assert_eq!(sign_in_asks(&st.take_cmds()).len(), 1);
+    assert_eq!(st.tracking.signing_in, None);
+}

@@ -23,6 +23,8 @@ pub enum InputClass {
     Password = 3,
     /// A number: the number keyboard (typed scores and counts).
     Number = 4,
+    /// An email address: the email keyboard (Kitsu's sign-in name).
+    Email = 5,
 }
 
 /// One open question.
@@ -45,6 +47,9 @@ pub struct PhonePrompt {
     answers: Vec<String>,
     /// Changes whenever the keyboard side must empty its line and raise the keyboard again.
     turn: u32,
+    /// A password site's sign-in box: which site. The two steps are the name (visible) and
+    /// the password (hidden).
+    sign_in: Option<i32>,
 }
 
 impl std::fmt::Debug for PhonePrompt {
@@ -77,6 +82,7 @@ enum Step {
     More,
     Text { kind: i32, text: String },
     Password { kind: i32, p1: String, p2: String },
+    SignIn { tracker: i32, user: String, password: String },
 }
 
 impl PhonePrompt {
@@ -119,7 +125,7 @@ impl PhonePrompt {
         };
         // A hidden answer never starts filled in.
         let text = if class == InputClass::Password { String::new() } else { initial };
-        PhonePrompt { kind, private: false, title, subtitle: String::new(), hint, class, text, error: String::new(), steps: Vec::new(), answers: Vec::new(), turn }
+        PhonePrompt { kind, private: false, title, subtitle: String::new(), hint, class, text, error: String::new(), steps: Vec::new(), answers: Vec::new(), turn, sign_in: None }
     }
 
     /// The private library's password questions: 1 choose one, 2 unlock, 3 change it. The
@@ -142,6 +148,27 @@ impl PhonePrompt {
             steps,
             answers: Vec::new(),
             turn,
+            sign_in: None,
+        }
+    }
+
+    /// The box of a password sign-in: the site's name as the title, no lines under it, the
+    /// name first and the password second. `error` is the red line of a wrong try, or empty.
+    fn sign_in_question(kind: i32, tracker: i32, name: &str, user_hint: &str, error: &str, turn: u32) -> PhonePrompt {
+        let user_class = if user_hint == "Email" { InputClass::Email } else { InputClass::Plain };
+        PhonePrompt {
+            kind,
+            private: false,
+            title: name.to_string(),
+            subtitle: String::new(),
+            hint: user_hint.to_string(),
+            class: user_class,
+            text: String::new(),
+            error: error.to_string(),
+            steps: Vec::new(),
+            answers: Vec::new(),
+            turn,
+            sign_in: Some(tracker),
         }
     }
 
@@ -149,6 +176,23 @@ impl PhonePrompt {
     /// again with an error when the two new passwords differ).
     fn submit(&mut self) -> Step {
         let text = std::mem::take(&mut self.text);
+        if let Some(tracker) = self.sign_in {
+            // An empty field asks again; nothing is sent.
+            if text.is_empty() {
+                return Step::More;
+            }
+            if self.answers.is_empty() {
+                self.answers.push(text);
+                self.hint = "Password".into();
+                self.class = InputClass::Password;
+                self.error.clear();
+                self.turn += 1;
+                return Step::More;
+            }
+            let user = std::mem::take(&mut self.answers[0]);
+            self.answers.clear();
+            return Step::SignIn { tracker, user, password: text };
+        }
         if self.steps.is_empty() {
             return Step::Text { kind: self.kind, text };
         }
@@ -197,7 +241,7 @@ impl AppState {
     /// A phone asks its questions itself: turns the commands that would open a system dialog
     /// into the app's own box. A computer's window answers them (crates/desktop).
     fn adopt_prompt_cmds(&mut self) {
-        if self.desktop || !self.cmds.iter().any(|c| matches!(c, AppCmd::ShowTextPrompt { .. } | AppCmd::PromptPrivateSetup { .. } | AppCmd::PromptPrivateUnlock { .. } | AppCmd::PromptPrivateChangePwd { .. })) {
+        if self.desktop || !self.cmds.iter().any(|c| matches!(c, AppCmd::ShowTextPrompt { .. } | AppCmd::PromptPrivateSetup { .. } | AppCmd::PromptPrivateUnlock { .. } | AppCmd::PromptPrivateChangePwd { .. } | AppCmd::PromptTrackerSignIn { .. })) {
             return;
         }
         let cmds = std::mem::take(&mut self.cmds);
@@ -208,6 +252,7 @@ impl AppState {
                 AppCmd::PromptPrivateSetup { error } => Some(PhonePrompt::password_question(1, &error, turn)),
                 AppCmd::PromptPrivateUnlock { error, .. } => Some(PhonePrompt::password_question(2, &error, turn)),
                 AppCmd::PromptPrivateChangePwd { error } => Some(PhonePrompt::password_question(3, &error, turn)),
+                AppCmd::PromptTrackerSignIn { tracker, name, user_hint, error } => Some(PhonePrompt::sign_in_question(PROMPT_TRACK_SIGN_IN, tracker, &name, &user_hint, &error, turn)),
                 other => {
                     self.cmds.push(other);
                     None
@@ -321,6 +366,10 @@ impl AppState {
             Step::Text { kind, text } => {
                 self.phone_prompt = None;
                 self.on_prompt_result(kind, text, db);
+            }
+            Step::SignIn { tracker, user, password } => {
+                self.phone_prompt = None;
+                self.on_tracker_sign_in_answer(tracker, user, password);
             }
             Step::Password { kind, p1, p2 } => {
                 self.phone_prompt = None;

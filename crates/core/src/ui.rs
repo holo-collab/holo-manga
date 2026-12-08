@@ -579,6 +579,14 @@ pub enum AppCmd {
     PromptPrivateChangePwd {
         error: String,
     },
+    /// The box that asks a password site for a name and then a password (Kitsu: "Email",
+    /// MangaUpdates: "Username"). `error` is empty, or the red line of a wrong try.
+    PromptTrackerSignIn {
+        tracker: i32,
+        name: String,
+        user_hint: String,
+        error: String,
+    },
     EnrollPrivateBiometric {
         master_key: Vec<u8>,
     },
@@ -646,6 +654,8 @@ pub const PROMPT_TRACK_PROGRESS: i32 = 13;
 pub const PROMPT_TRACK_SCORE: i32 = 14;
 pub const PROMPT_TRACK_DATE: i32 = 15;
 pub const PROMPT_TRACK_SEARCH: i32 = 16;
+/// The name-then-password box of a password sign-in (answered by `on_tracker_sign_in_answer`).
+pub const PROMPT_TRACK_SIGN_IN: i32 = 17;
 
 /// A list gliding faster than this (dp a second) is only stopped by a tap.
 const STOP_NOT_TAP: f32 = 150.0;

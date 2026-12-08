@@ -134,6 +134,11 @@ impl AppState {
 
     /// Starts a sign-in: the panel shows until the worker answers or the person cancels.
     pub(crate) fn tracking_sign_in(&mut self, tracker: i32) {
+        // A site that signs in with a typed name and password asks in the app's own box.
+        if trackers::tracker(tracker).is_some_and(|t| t.sign_in == trackers::SignInKind::Password) {
+            self.ask_tracker_sign_in(tracker, String::new());
+            return;
+        }
         self.tracking.signing_in = Some(tracker);
         self.cmds.push(AppCmd::Tracking(Job::SignIn { tracker }));
     }

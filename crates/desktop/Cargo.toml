@@ -9,6 +9,7 @@ name = "holo-desktop"
 path = "src/main.rs"
 
 [dependencies]
+zeroize = "1.8"
 manga-core = { path = "../core" }
 manga-draw = { path = "../draw" }
 manga-platform = { path = "../platform", features = ["wgpu"] }

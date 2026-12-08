@@ -1466,6 +1466,7 @@ impl App {
                 AppCmd::PromptPrivateSetup { error } => self.prompt = Some(Prompt::password(1, &error)),
                 AppCmd::PromptPrivateUnlock { error, .. } => self.prompt = Some(Prompt::password(2, &error)),
                 AppCmd::PromptPrivateChangePwd { error } => self.prompt = Some(Prompt::password(3, &error)),
+                AppCmd::PromptTrackerSignIn { tracker, name, user_hint, error } => self.prompt = Some(Prompt::sign_in(manga_core::ui::PROMPT_TRACK_SIGN_IN, tracker, &name, &user_hint, &error)),
                 _ => {}
             }
             self.dirty = true;
@@ -2002,6 +2003,10 @@ impl App {
                 self.prompt = None;
                 self.state.on_prompt_result(kind, text, &self.db);
             }
+            Some(Answer::SignIn { tracker, user, password }) => {
+                self.prompt = None;
+                self.state.on_tracker_sign_in_answer(tracker, user, password);
+            }
             Some(Answer::Password { kind, p1, p2 }) => {
                 self.prompt = None;
                 self.state.on_private_password_submit(kind, p1, p2, &self.db);
@@ -2017,7 +2022,7 @@ impl App {
             p.focused = false;
             return;
         }
-        if p.secret {
+        if p.secret && p.kind != manga_core::ui::PROMPT_TRACK_SIGN_IN {
             // What the password was asked for doesn't happen later by surprise.
             self.state.pending_private_action = None;
         }

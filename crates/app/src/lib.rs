@@ -1866,7 +1866,7 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                 )?;
             }
             // The phone asks these itself (AppState::sync_prompt), so none comes this far.
-            AppCmd::ShowTextPrompt { .. } | AppCmd::PromptPrivateSetup { .. } | AppCmd::PromptPrivateUnlock { .. } | AppCmd::PromptPrivateChangePwd { .. } => {}
+            AppCmd::ShowTextPrompt { .. } | AppCmd::PromptPrivateSetup { .. } | AppCmd::PromptPrivateUnlock { .. } | AppCmd::PromptPrivateChangePwd { .. } | AppCmd::PromptTrackerSignIn { .. } => {}
             AppCmd::ShowPromptInput { show, focus, reset, class, initial, hint, x, y, w, h, text, hint_ink } => {
                 let ji = env.new_string(&initial)?;
                 let jh = env.new_string(&hint)?;

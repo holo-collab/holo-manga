@@ -66,7 +66,29 @@ fn tracker_name(id: i32) -> &'static str {
     holo_track::tracker(id).map_or("the list site", |t| t.name)
 }
 
+/// What the first box of a password sign-in is called: "Email" (Kitsu) or "Username".
+fn sign_in_name_word(tracker: i32) -> &'static str {
+    if tracker == holo_track::trackers::KITSU { "Email" } else { "Username" }
+}
+
 impl AppState {
+    /// Opens the name-then-password box of a password site, with `error` as its red line.
+    pub(crate) fn ask_tracker_sign_in(&mut self, tracker: i32, error: String) {
+        self.cmds.push(AppCmd::PromptTrackerSignIn { tracker, name: tracker_name(tracker).to_string(), user_hint: sign_in_name_word(tracker).to_string(), error });
+    }
+
+    /// The box was answered: the name and password go to the worker as secrets and the
+    /// "Signing in" panel opens. An empty field asks again, with no request.
+    pub fn on_tracker_sign_in_answer(&mut self, tracker: i32, user: String, password: String) {
+        if user.is_empty() || password.is_empty() {
+            self.ask_tracker_sign_in(tracker, String::new());
+            return;
+        }
+        self.tracking.signing_in = Some(tracker);
+        self.tracking.sign_in_failed = None;
+        self.cmds.push(AppCmd::Tracking(Job::SignInPassword { tracker, user: Token::new(user), password: Token::new(password) }));
+    }
+
     /// True only when a tracker is signed in.
     pub fn tracking_on(&self) -> bool {
         !self.tracking.accounts.is_empty()
@@ -113,10 +135,11 @@ impl AppState {
                 self.tracking.sign_in_failed = Some((tracker, why));
             }
             Event::SignInRefused { tracker } => {
-                // Until the password box exists (it comes with the password sign-ins), the panel
-                // says it in its own words like any other failed sign-in.
+                // The panel closes and the box comes back with one red line.
                 self.tracking.signing_in = None;
-                self.tracking.sign_in_failed = Some((tracker, "The name or password was not accepted.".into()));
+                self.tracking.sign_in_failed = None;
+                let word = if sign_in_name_word(tracker) == "Email" { "email" } else { "username" };
+                self.ask_tracker_sign_in(tracker, format!("Wrong {word} or password"));
             }
             Event::NeedsSignIn { tracker } => {
                 if let Some(a) = self.tracking.accounts.iter_mut().find(|a| a.tracker == tracker) {

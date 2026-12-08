@@ -327,10 +327,11 @@ impl AppState {
             return Some(std::rc::Rc::new(TrackingPanel { kind: ModalKind::TrackSignIn, title: tracker_title(*id), rows: vec![row, TrackingRow::button("Cancel", TrackingAct::Cancel)] }));
         }
         let id = t.signing_in?;
-        let mut wait = TrackingRow::sentence("Finish signing in in your browser");
+        let password = holo_track::trackers::tracker(id).is_some_and(|t| t.sign_in == holo_track::trackers::SignInKind::Password);
+        let mut wait = TrackingRow::sentence(if password { "Signing in" } else { "Finish signing in in your browser" });
         wait.waiting = true;
         let mut rows = vec![wait];
-        if self.desktop {
+        if self.desktop && !password {
             rows.push(TrackingRow::button(PASTE_ROW, TrackingAct::Paste));
         }
         rows.push(TrackingRow::button("Cancel", TrackingAct::Cancel));

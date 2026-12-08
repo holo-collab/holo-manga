@@ -365,3 +365,52 @@ fn the_phone_layout_is_the_alerts_own_width_and_centres_without_a_keyboard() {
     assert_eq!(t, alert, "no keyboard: exactly the desktop's box");
     assert!((t.panel.w - (W - 2.0 * gp::DIALOG_SIDE_DP * 3.0)).abs() < 0.5);
 }
+
+#[test]
+fn the_phone_box_uses_the_email_keyboard_then_hides_the_password() {
+    let (db, mut st) = phone(Look::Modern);
+    st.cmds.push(AppCmd::PromptTrackerSignIn { tracker: 3, name: "Kitsu".into(), user_hint: "Email".into(), error: String::new() });
+    st.sync_prompt();
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::PromptTrackerSignIn { .. })), "the box took the command");
+    let p = st.phone_prompt.as_ref().expect("the box opens");
+    assert_eq!((p.title(), p.hint.as_str(), p.class(), p.secret()), ("Kitsu", "Email", InputClass::Email, false));
+    assert_eq!(p.message(), "", "no explanatory line");
+    let AppCmd::ShowPromptInput { class, hint, .. } = last_input(&st) else { unreachable!() };
+    assert_eq!((class, hint.as_str()), (5, "Email"));
+    st.on_prompt_text("holo@kitsu.test".into());
+    st.prompt_confirm(&db);
+    let p = st.phone_prompt.as_ref().expect("the password question");
+    assert_eq!((p.title(), p.hint.as_str(), p.class(), p.secret(), p.text_len()), ("Kitsu", "Password", InputClass::Password, true, 0));
+    assert!(!format!("{p:?}").contains("holo"), "{p:?}");
+    st.sync_prompt();
+    let AppCmd::ShowPromptInput { class, reset, initial, hint, .. } = last_input(&st) else { unreachable!() };
+    assert_eq!((class, reset, initial.as_str(), hint.as_str()), (3, true, "", "Password"));
+    st.on_prompt_text("pw-secret-1".into());
+    st.take_cmds();
+    st.prompt_confirm(&db);
+    assert!(st.phone_prompt.is_none());
+    let cmds = st.take_cmds();
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::Tracking(holo_track::Job::SignInPassword { tracker: 3, .. }))), "{cmds:?}");
+    assert!(!format!("{cmds:?}").contains("pw-secret"));
+    assert_eq!(st.tracking.signing_in, Some(3));
+}
+
+#[test]
+fn the_phone_box_shows_the_wrong_password_line_and_an_empty_field_stays() {
+    let (db, mut st) = phone(Look::Modern);
+    st.cmds.push(AppCmd::PromptTrackerSignIn { tracker: 7, name: "MangaUpdates".into(), user_hint: "Username".into(), error: "Wrong username or password".into() });
+    st.sync_prompt();
+    let p = st.phone_prompt.as_ref().unwrap();
+    assert!(p.is_error() && p.message() == "Wrong username or password");
+    assert_eq!(p.class(), InputClass::Plain);
+    st.prompt_confirm(&db);
+    assert_eq!(st.phone_prompt.as_ref().unwrap().hint, "Username", "an empty name asks again");
+    st.on_prompt_text("holo".into());
+    st.prompt_confirm(&db);
+    assert!(!st.phone_prompt.as_ref().unwrap().is_error(), "the red line goes once the next question shows");
+    st.prompt_confirm(&db);
+    assert_eq!(st.phone_prompt.as_ref().unwrap().hint, "Password", "an empty password asks again");
+    st.prompt_cancel();
+    assert!(st.phone_prompt.is_none());
+    assert!(!st.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(_))));
+}

@@ -177,3 +177,132 @@ fn the_waiting_panel_does_not_ask_for_a_frame_every_refresh() {
         }
     }
 }
+
+// ---- the password box (Task 29) ----
+
+mod sign_in_box {
+    use super::*;
+    use manga_core::ui::AppCmd;
+    use manga_draw::Rgba;
+    use manga_platform::fonts::Weight;
+
+    const D: f32 = 2.0;
+    const H: u32 = 1688;
+    const KEYBOARD_DP: f32 = 300.0;
+
+    fn phone(w_dp: u32, look: Look, dark: bool) -> AppState {
+        let (_db, mut st) = crate::settings_screen_tests::base(dark, look);
+        st.width = w_dp as f32 * D;
+        st.set_keyboard_height(KEYBOARD_DP * D);
+        st
+    }
+
+    /// The keyboard's own line is a real phone view laid over the field: a stand-in is drawn there.
+    fn stand_in(gl: &Gl, r: &mut Renderer, st: &AppState, w: u32, letters: &str) {
+        let (Some(p), Some(t)) = (st.phone_prompt.as_ref(), st.phone_prompt_rects()) else { return };
+        let (ink, hint) = st.search_ink();
+        let em = 16.0 * D;
+        let x = t.field.x + manga_core::ui::glass_parts::TEXT_FIELD_PAD_DP * D;
+        let base = t.field.y + t.field.h / 2.0 + r.ascent(em) * 0.4;
+        let mut batch = Batch::new();
+        if letters.is_empty() {
+            r.text(gl, &mut batch, &p.hint, x, base, em, t.field.w, Rgba::hex(hint), Weight::Regular);
+        } else {
+            let shown = if p.secret() { "•".repeat(letters.chars().count()) } else { letters.to_string() };
+            r.text(gl, &mut batch, &shown, x, base, em, t.field.w, Rgba::hex(ink), Weight::Regular);
+        }
+        r.draw_layer(gl, &mut batch, (w as i32, H as i32), false);
+    }
+
+    fn save(name: &str, px: &[u8], size: (u32, u32)) {
+        assert!(px.iter().any(|&b| b != 0), "{name} drew nothing");
+        if let Ok(prefix) = std::env::var("SIGNIN_SHOTS") {
+            std::fs::write(format!("{prefix}-{name}-{}x{}.rgba", size.0, size.1), px).unwrap();
+        }
+    }
+
+    /// The box on a 360 and a 390 dp phone: step 1 (the email or username), step 2 (the password
+    /// as dots), and the red line; and the "Signing in" panel after the answer. Modern dark,
+    /// Modern light and Classic, with the computer's panel too.
+    #[test]
+    fn the_sign_in_box_and_signing_in_panel_draw_in_both_looks() {
+        let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+        let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+        r.load_fonts();
+        let mut pages = PagePass::new(&gl);
+        for w_dp in [360u32, 390] {
+            for (look, dark, l) in [(Look::Modern, true, "modern-dark"), (Look::Modern, false, "modern-light"), (Look::Classic, true, "classic")] {
+                for (name, tracker, hint, error, step) in [
+                    ("step1-email", 3, "Email", "", 1),
+                    ("step1-username", 7, "Username", "", 1),
+                    ("step2", 3, "Email", "", 2),
+                    ("error", 7, "Username", "Wrong username or password", 1),
+                    ("error-email", 3, "Email", "Wrong email or password", 1),
+                ] {
+                    let tag = format!("box-{name}-{w_dp}-{l}");
+                    let mut st = phone(w_dp, look, dark);
+                    st.cmds.push(AppCmd::PromptTrackerSignIn { tracker, name: if tracker == 3 { "Kitsu" } else { "MangaUpdates" }.into(), user_hint: hint.into(), error: error.into() });
+                    st.sync_prompt();
+                    let typed = match (step, name) {
+                        (2, _) => {
+                            st.on_prompt_text("someone@example.test".into());
+                            let db = MangaDb::open_in_memory().unwrap();
+                            st.prompt_confirm(&db);
+                            st.sync_prompt();
+                            "hunter22"
+                        }
+                        (_, "error" | "error-email") => "holo",
+                        _ => "",
+                    };
+                    st.on_prompt_text(typed.into());
+                    let mut batch = Batch::new();
+                    let mut px = Vec::new();
+                    for _ in 0..30 {
+                        st.advance_motion_ms(100.0);
+                        draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+                        stand_in(&gl, &mut r, &st, st.width as u32, typed);
+                        px = gl.capture((st.width as u32, H));
+                        if !r.wants_redraw() {
+                            break;
+                        }
+                    }
+                    let t = st.phone_prompt_rects().expect("the box is open");
+                    assert!(t.panel.y + t.panel.h <= H as f32 - KEYBOARD_DP * D, "{tag}: above the keyboard");
+                    assert!(t.panel.x >= 0.0 && t.panel.x + t.panel.w <= st.width, "{tag}: inside the window");
+                    assert!(!st.indicator_drawn && !st.spinner_drawn, "{tag}: nothing draws per frame at rest");
+                    if look == Look::Classic {
+                        let bad = crate::classic_layout_screen_tests::bad_shapes(batch.instances(), st.density);
+                        assert!(bad.is_empty(), "{tag}: Classic draws parts it must not: {:?}", &bad[..bad.len().min(6)]);
+                    }
+                    save(&tag, &px, (st.width as u32, H));
+                }
+                // The panel after the answer, a phone sheet.
+                let tag = format!("panel-{w_dp}-{l}");
+                let mut st = phone(w_dp, look, dark);
+                st.set_keyboard_height(0.0);
+                st.tracking.usable = vec![3, 7];
+                st.screen = Screen::Main(MainTab::More);
+                st.push_screen(Screen::SettingsSub(SettingsSection::Tracking));
+                st.tracking.signing_in = Some(7);
+                let (px, size, inst) = shot(&gl, &mut r, &mut pages, &mut st);
+                assert!(st.indicator_drawn && !st.spinner_drawn, "{tag}: the indicator turns by steps, not every refresh");
+                if look == Look::Classic {
+                    let bad = crate::classic_layout_screen_tests::bad_shapes(&inst, st.density);
+                    assert!(bad.is_empty(), "{tag}: {:?}", &bad[..bad.len().min(6)]);
+                }
+                let p = st.tracking_panel().unwrap();
+                assert_eq!(p.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["Signing in", "Cancel"]);
+                save(&tag, &px, size);
+            }
+        }
+        // The computer's window: the same panel.
+        for (look, dark, l) in [(Look::Modern, true, "modern-dark"), (Look::Modern, false, "modern-light"), (Look::Classic, true, "classic")] {
+            let (_db, mut st) = state(look, dark, true, Scene::SignInPanel);
+            st.tracking.usable = vec![3, 7];
+            st.tracking.signing_in = Some(7);
+            let (px, size, _) = shot(&gl, &mut r, &mut pages, &mut st);
+            assert!(st.tracking_panel().unwrap().rows.iter().all(|r| !r.name.contains("Paste")), "no Paste row on the computer for a password site");
+            save(&format!("panel-desk-{l}"), &px, size);
+        }
+    }
+}

@@ -1860,6 +1860,7 @@ dependencies = [
  "ureq",
  "wgpu",
  "winit",
+ "zeroize",
  "zip",
 ]
 
