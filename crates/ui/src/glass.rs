@@ -1406,6 +1406,21 @@ pub(crate) fn draw_header_edge(batch: &mut Batch, _pal: &Palette, rect: Rect, so
     }
 }
 
+/// The strip under the floating bar, down to the screen's edge (over the home indicator or a
+/// gesture bar): the page colour, no rows showing, easing in over the last `ease` px of the bar.
+pub(crate) fn draw_bottom_strip(batch: &mut Batch, width: f32, bar_bottom: f32, bottom: f32, ease: f32, page: u32) {
+    if bottom <= bar_bottom {
+        return;
+    }
+    const STEPS: usize = 8;
+    let h = ease / STEPS as f32;
+    for i in 0..STEPS {
+        let a = (i as f32 + 0.5) / STEPS as f32;
+        batch.rect(Rect::new(0.0, bar_bottom - ease + i as f32 * h, width, h + 0.5), Rgba::hex(page).with_alpha(a), 0.0);
+    }
+    batch.rect(Rect::new(0.0, bar_bottom, width, bottom - bar_bottom), Rgba::hex(page), 0.0);
+}
+
 /// The wash behind the bar at the bottom of a page: the page colour growing to its strength
 /// over `height`, in even steps (the mockup's `.fade`).
 pub(crate) fn draw_bottom_fade(batch: &mut Batch, pal: &Palette, d: f32, width: f32, bottom: f32, height: f32, page: u32) {

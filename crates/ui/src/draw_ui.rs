@@ -257,11 +257,12 @@ fn draw_app_frame(
             // The shrunk bar's and the pill's words are measured before the frosted strips are
             // captured, so the strips are the size the bars will be.
             crate::library_draw::measure_words(r, st);
-            if st.floating_bar() {
+            if st.floating_bar() && !st.bottom_bar_hidden_by_keyboard() {
                 batch.mark_controls();
                 // The page colour washed up behind the bar (it is part of what the bar blurs).
                 let (w, h, fade_h) = (st.width, st.height, 130.0 * st.density);
                 glass::draw_bottom_fade(batch, pal, st.density, w, h, fade_h, bg(st));
+                draw_strip_under_bar(batch, st);
             }
             draw_main_header(gl, r, batch, st, tab);
             if tab == MainTab::Library && !st.library_flow() {
@@ -2179,12 +2180,24 @@ pub(crate) fn draw_tab_icon_filled(batch: &mut Batch, t: MainTab, cx: f32, cy: f
 
 /// The floating bar on the pages under Browse and More (the glass phone): the page colour washed
 /// up behind it, the page frosted into it, then the bar itself with the page's tab lit.
+/// The page colour under the floating bar, down to the screen's edge, on every page that has the bar.
+fn draw_strip_under_bar(batch: &mut Batch, st: &AppState) {
+    if !st.floating_bar() || st.bottom_bar_hidden_by_keyboard() {
+        return;
+    }
+    let bar = st.nav_bar_rect();
+    glass::draw_bottom_strip(batch, st.width, bar.y + bar.h, st.height, 14.0 * st.density, bg(st));
+}
+
 pub(crate) fn draw_subpage_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, _screen: (i32, i32)) {
     let Some(tab) = st.bar_tab().filter(|_| st.subpage_bar() && st.floating_bar()) else { return };
     batch.mark_controls();
     let pal = palette(st);
     crate::library_draw::measure_words(r, st);
-    glass::draw_bottom_fade(batch, pal, st.density, st.width, st.height, 130.0 * st.density, bg(st));
+    if !st.bottom_bar_hidden_by_keyboard() {
+        glass::draw_bottom_fade(batch, pal, st.density, st.width, st.height, 130.0 * st.density, bg(st));
+        draw_strip_under_bar(batch, st);
+    }
     draw_navigation(gl, r, batch, st, tab);
 }
 
@@ -2211,7 +2224,7 @@ fn draw_navigation(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             batch.mark_controls();
             crate::library_draw::draw_tray(gl, r, batch, st);
         }
-    } else {
+    } else if !st.bottom_bar_hidden_by_keyboard() {
         draw_bottom_tabs(gl, r, batch, st, active);
     }
 }

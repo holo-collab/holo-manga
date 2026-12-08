@@ -652,7 +652,7 @@ mod edit {
         tap_text(&mut st, &db, "Finished");
         pick(&mut st, &db, "Type a date...");
         st.on_prompt_result(PROMPT_TRACK_DATE, "next week".into(), &db);
-        assert_eq!(st.active_toast().as_deref(), Some("Type the date as year-month-day, like 2025-03-12"));
+        assert_eq!(st.active_toast().as_deref(), Some("Date: year-month-day"));
         assert_eq!(wishes(&db).len(), 1);
     }
 

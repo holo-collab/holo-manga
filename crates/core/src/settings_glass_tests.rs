@@ -656,7 +656,7 @@ fn each_destructive_data_row_reaches_its_own_action_and_nothing_else() {
                 }
                 DataRow::ClearDownloads => {
                     assert!(cmds.is_empty(), "the first tap only asks: {ctx}");
-                    assert!(msg.contains("CLEAR again to delete every downloaded chapter"), "{ctx}");
+                    assert!(msg == "Delete every download?", "{ctx}");
                 }
                 DataRow::ClearPrivate => {
                     assert!(cmds.is_empty(), "{ctx}");

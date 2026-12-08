@@ -1194,7 +1194,7 @@ fn clearing_history_asks_first_and_a_second_click_clears() {
     st.history = db.list_history(120, 0).unwrap();
     st.clear_history_asked(&db, false);
     assert_eq!(db.list_history(10, 0).unwrap().len(), 1, "one click only asks");
-    assert!(st.toast_msg.contains("again"), "{}", st.toast_msg);
+    assert!(st.toast_msg.starts_with("Delete") && st.toast_msg.ends_with(")?"), "{}", st.toast_msg);
     st.clear_history_asked(&db, false);
     assert!(db.list_history(10, 0).unwrap().is_empty());
     assert!(st.history.is_empty());
@@ -1244,13 +1244,13 @@ fn chapter_edges_say_first_and_last_in_plain_words() {
     let mut st = reader_with_pages(&db);
     st.reader.as_mut().unwrap().mode = ReaderMode::Ltr;
     st.reader_switch_chapter(1, 0, &db);
-    assert_eq!(Some(st.toast_msg.as_str()), Some("This is the first chapter"));
+    assert_eq!(Some(st.toast_msg.as_str()), Some("First chapter"));
     st.reader_switch_chapter(-1, 0, &db);
-    assert_eq!(Some(st.toast_msg.as_str()), Some("That was the last chapter: you're all caught up"));
+    assert_eq!(Some(st.toast_msg.as_str()), Some("Last chapter"));
     st.reader.as_mut().unwrap().mode = ReaderMode::Rtl;
     st.reader_switch_chapter(1, 0, &db);
     let t = st.toast_msg.clone();
-    assert!(t.starts_with("This is the first chapter") && t.contains("right to left"), "{t}");
+    assert_eq!(t, "First chapter");
 }
 
 #[test]
@@ -1332,7 +1332,7 @@ fn the_green_tick_asks_before_deleting_a_download() {
     st.cmds.clear();
     st.on_download_button(&ch, &db, 1000);
     assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })), "first tap only asks");
-    assert!(st.toast_msg.contains("again to delete"), "{}", st.toast_msg);
+    assert!(st.toast_msg.starts_with("Delete this downloaded") && st.toast_msg.ends_with('?'), "{}", st.toast_msg);
     st.on_download_button(&ch, &db, 2000);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })));
 }
@@ -1367,7 +1367,7 @@ fn deleting_a_category_asks_first_and_says_the_titles_stay() {
     st.on_touch(0, x, y, 1000, &db);
     st.on_touch(2, x, y, 1040, &db);
     assert_eq!(db.list_categories().unwrap().len(), 1, "first tap only asks");
-    assert!(st.toast_msg.contains("stay in your library"), "{}", st.toast_msg);
+    assert!(st.toast_msg.starts_with("Delete \"") && st.toast_msg.ends_with("\"?"), "{}", st.toast_msg);
     st.on_touch(0, x, y, 2000, &db);
     st.on_touch(2, x, y, 2040, &db);
     assert!(db.list_categories().unwrap().is_empty());

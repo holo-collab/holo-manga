@@ -391,7 +391,7 @@ fn cbz_chapter_has_no_translate() {
     let (db, mut st, mut ch) = detail_state();
     ch.downloaded_path = "/dl/c1.cbz".into();
     st.on_translate_button(&ch, &db, 1_000);
-    assert_eq!(st.active_toast().unwrap(), "Only downloaded folders can be translated");
+    assert_eq!(st.active_toast().unwrap(), "Not downloaded");
     assert!(st.cmds.is_empty());
 }
 

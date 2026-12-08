@@ -200,7 +200,7 @@ impl AppState {
             }
             AI_ADDRESS => {
                 if self.settings.translate_kind != "openai" {
-                    self.toast("Only OpenAI-compatible services need an address");
+                    self.toast("No address needed");
                     return;
                 }
                 self.cmds.push(AppCmd::ShowTextPrompt {
@@ -244,7 +244,7 @@ impl AppState {
         }
         let wanted: Vec<Script> = SOURCES.iter().filter(|x| self.source_ticked(x.0)).map(|x| x.1).collect();
         if wanted.is_empty() {
-            self.toast("Tick at least one language to read first");
+            self.toast("No language ticked");
             return;
         }
         let complete = wanted.iter().all(|s| self.translate_pack.contains(s));
@@ -424,7 +424,7 @@ impl AppState {
         }
         let dl = ch.downloaded_path.as_str();
         if !dl.is_empty() && (dl.ends_with(".cbz") || std::path::Path::new(dl).is_file()) {
-            self.toast("Only downloaded folders can be translated");
+            self.toast("Not downloaded");
             return;
         }
         let script = match self.script_for_manga(manga) {

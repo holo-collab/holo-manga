@@ -673,7 +673,7 @@ fn a_private_backup_from_the_plain_restore_says_why_it_needs_the_password() {
     let mut st = library(true, 1280.0);
     st.on_backup_picked(&mut db, &private, false, false);
     let _ = (std::fs::remove_file(&normal), std::fs::remove_file(&private));
-    assert!(st.toast_msg.contains("private backup"), "{}", st.toast_msg);
+    assert!(st.toast_msg.contains("Private backup"), "{}", st.toast_msg);
 }
 
 #[test]

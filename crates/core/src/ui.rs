@@ -2584,7 +2584,7 @@ impl AppState {
             self.toast(if everything { "History is already empty" } else { "This history is already empty" });
             return;
         }
-        let ask = format!("{} Clear again to delete {what} ({n})", self.click_word());
+        let ask = format!("Delete {what} ({n})?");
         let armed = if everything { ClearWhat::AllHistory } else { ClearWhat::History };
         if self.second_click(armed, ask) {
             let _ = if everything { db.clear_history() } else { db.clear_history_of_kind(kind) };
@@ -2594,7 +2594,7 @@ impl AppState {
     }
 
     pub fn clear_downloads_asked(&mut self, db: &MangaDb) {
-        let ask = format!("{} CLEAR again to delete every downloaded chapter", self.click_word());
+        let ask = "Delete every download?".to_string();
         if self.second_click(ClearWhat::Downloads, ask) {
             let _ = db.clear_all_downloaded_paths();
             self.downloaded_manga_ids.clear();
@@ -2612,7 +2612,7 @@ impl AppState {
         self.private_library.clear();
         self.private_count = db.count_private_library(self.kind());
         self.scroll_y = 0.0;
-        self.toast(format!("Removed {} from the private library. Your library isn't touched", titles_label(removed)));
+        self.toast(format!("Removed {} from the private library", titles_label(removed)));
     }
 
     pub fn lock_private_library(&mut self, db: &MangaDb) {
@@ -2920,7 +2920,7 @@ impl AppState {
     pub fn install_all_missing_extensions(&mut self) {
         let missing = self.missing_extensions();
         if missing.is_empty() {
-            self.toast("All library extensions are already installed");
+            self.toast("All installed");
             return;
         }
         let n = missing.len();
@@ -4523,6 +4523,12 @@ impl AppState {
 
     pub fn content_width(&self) -> f32 {
         (self.width - self.nav_rail_width()).max(1.0)
+    }
+
+    /// The bottom tab bar (and the wash behind it) is not drawn while the keyboard is up: a
+    /// keyboard that lets the page show through (iPhone's) must not show the bar through it.
+    pub fn bottom_bar_hidden_by_keyboard(&self) -> bool {
+        self.keyboard_h > 0.0 && self.phone_layout() && !self.use_nav_rail() && !self.wide_sidebar()
     }
 
     /// Modern on the phone: the tab bar floats as a rounded pill over the page.
@@ -6213,7 +6219,7 @@ impl AppState {
     pub fn on_download_button(&mut self, ch: &ChapterItem, db: &MangaDb, now_ms: u64) {
         if !ch.downloaded_path.is_empty() {
             let unit = if self.detail_unit_plural() == "episodes" { "episode" } else { "chapter" };
-            let q = format!("{} the tick again to delete this downloaded {unit}", self.click_word());
+            let q = format!("Delete this downloaded {unit}?");
             if self.second_click(ClearWhat::Download(ch.id), q) {
                 self.delete_chapter_download(ch, db);
             }
@@ -6271,7 +6277,7 @@ impl AppState {
                 return; // cancelled: the user already saw "Download cancelled"
             }
             self.download_ended(chapter_id, Some(Err(err.clone())));
-            self.toast(format!("Download failed: {err}. See More > Downloads"));
+            self.toast(format!("Download failed: {err}"));
             return;
         }
         self.download_ended(chapter_id, Some(Ok(())));
@@ -6315,7 +6321,7 @@ impl AppState {
                 downloaded_path: local_dir,
                 realesrgan: self.settings.npu_model_realesrgan,
             });
-            self.toast("Chapter downloaded. Sharpening its pages...");
+            self.toast("Sharpening pages");
             return;
         }
         self.toast(if anime { "Episode downloaded for offline viewing" } else { "Chapter downloaded for offline reading" });
@@ -6326,7 +6332,7 @@ impl AppState {
         self.sharpening_chapters.remove(&chapter_id);
         match error {
             None => self.toast(format!("Sharpened {pages} pages")),
-            Some(e) => self.toast(format!("Sharpening stopped: {e}. The chapter still reads normally.")),
+            Some(e) => self.toast(format!("Sharpening stopped: {e}")),
         }
         if self.translate_after.contains(&chapter_id) {
             self.start_translate(chapter_id);
@@ -6441,7 +6447,7 @@ impl AppState {
             r.strip_anchor = (r.current_page > 0).then_some(r.current_page);
             let id = r.manga.id;
             let _ = db.set_manga_reader_mode(id, Some(ReaderMode::Webtoon));
-            self.toast("Long-strip pages: switched to webtoon mode");
+            self.toast("Webtoon mode");
         } else if r.page_sizes.len() >= 6 {
             r.auto_webtoon = false;
         }
@@ -6626,15 +6632,7 @@ impl AppState {
             let Some(r) = self.reader.as_mut() else { return };
             let target = r.chapter_idx as isize + delta_idx;
             if target < 0 || target >= r.chapters.len() as isize {
-                let rtl = r.mode.reads_rtl();
-                let side = if self.desktop { "click" } else { "tap" };
-                let msg = if delta_idx < 0 {
-                    "That was the last chapter: you're all caught up".to_string()
-                } else if rtl {
-                    format!("This is the first chapter. Pages go right to left: {side} the left side to go forward")
-                } else {
-                    "This is the first chapter".to_string()
-                };
+                let msg = if delta_idx < 0 { "Last chapter" } else { "First chapter" };
                 self.toast(msg);
                 return;
             }
@@ -8071,11 +8069,7 @@ impl AppState {
                     if let Some(cat) = hit.and_then(|idx| self.categories.get(idx).cloned()) {
                         // The bin is at the end of the row's own column.
                         let (fx, fw, _) = self.deep_cell(hit.unwrap_or(0), row_h);
-                        let q = format!(
-                            "{} the bin again to delete \"{}\". Its titles stay in your library",
-                            self.click_word(),
-                            cat.name
-                        );
+                        let q = format!("Delete \"{}\"?", cat.name);
                         if x > fx + fw - 56.0 * d && self.second_click(ClearWhat::Category(cat.id), q) {
                             let _ = db.delete_category(cat.id);
                             self.categories = db.list_categories().unwrap_or_default();

@@ -341,9 +341,9 @@ impl AppState {
             let raw = self.detail_chapters.len();
             let hidden = raw.saturating_sub(self.deduped_detail_chapters().len());
             if hidden > 0 {
-                self.toast(format!("Hiding {hidden} repeated {} (same number from another group)", if hidden == 1 { "chapter" } else { "chapters" }));
+                self.toast(format!("Hiding {hidden} repeated {}", if hidden == 1 { "chapter" } else { "chapters" }));
             } else {
-                self.toast("Hide repeats is on (no repeated chapters here)");
+                self.toast("No repeated chapters");
             }
         } else {
             self.toast(format!("Showing all {} chapters", self.detail_chapters.len()));

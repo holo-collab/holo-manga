@@ -203,7 +203,7 @@ impl AppState {
             return;
         }
         if self.player.as_ref().is_some_and(|p| p.torrent_hash.is_some()) {
-            self.toast("Close the video first: Torrentio can't update while it is playing one.");
+            self.toast("Torrentio is playing a video");
             return;
         }
         self.addons.tio_update.updating = true;
@@ -217,7 +217,7 @@ impl AppState {
         self.addons.tio_update = crate::addons::TorrentioUpdate { asked: true, offer: None, updating: false };
         self.addons.clear_run(Addon::Torrentio);
         if note == "restart" {
-            self.toast("Torrentio updated. Close the app and open it again to run the new version.");
+            self.toast("Torrentio updated");
         } else {
             self.toast("Torrentio updated");
         }

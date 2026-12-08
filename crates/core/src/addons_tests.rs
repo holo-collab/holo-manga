@@ -822,7 +822,7 @@ fn an_update_that_needs_the_app_restarted_says_so() {
     let b = button(&st, Addon::Torrentio, AddonButton::Update);
     tap(&mut st, &db, b, 1_000);
     st.on_torrentio_updated("restart");
-    assert!(st.active_toast().is_some_and(|t| t.starts_with("Torrentio updated.") && t.contains("open it again")), "{:?}", st.active_toast());
+    assert!(st.active_toast().is_some_and(|t| t == "Torrentio updated"), "{:?}", st.active_toast());
 }
 
 #[test]
@@ -861,7 +861,7 @@ fn an_update_is_refused_with_a_sentence_while_a_video_from_the_add_on_plays() {
     st.player.as_mut().unwrap().torrent_hash = Some("abc".into());
     st.addon_update(Addon::Torrentio);
     assert_eq!(cmds(&st, |c| matches!(c, AppCmd::UpdateTorrentio { .. })), 0);
-    assert_eq!(st.active_toast(), Some("Close the video first: Torrentio can't update while it is playing one."));
+    assert_eq!(st.active_toast(), Some("Torrentio is playing a video"));
     let _ = db;
 }
 

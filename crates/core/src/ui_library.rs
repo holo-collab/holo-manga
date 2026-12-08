@@ -920,7 +920,7 @@ impl AppState {
                 self.download_titles_unread(&picked, db);
             }
             TrayAct::Remove => {
-                let q = format!("{} Remove again to take {} out of your library", self.click_word(), titles_label(picked.len()));
+                let q = format!("Remove {}?", titles_label(picked.len()));
                 if self.second_remove_tap(picked.iter().map(|m| m.id).collect(), q) {
                     self.remove_titles(&picked, db);
                     self.clear_title_selection();
@@ -1284,7 +1284,7 @@ impl AppState {
             }
             CoverAct::OpenBrowser | CoverAct::TechDetails | CoverAct::AddonDo(_) | CoverAct::AddonUseBuiltin => self.close_cover_menu(),
             CoverAct::Remove => {
-                let q = format!("{} Remove from library again to take {} out", self.click_word(), titles.first().map_or("it".to_string(), |m| format!("\"{}\"", m.title)));
+                let q = format!("Remove {}?", titles.first().map_or("it".to_string(), |m| format!("\"{}\"", m.title)));
                 if self.second_remove_tap(titles.iter().map(|m| m.id).collect(), q) {
                     self.close_cover_menu();
                     self.remove_titles(&titles, db);

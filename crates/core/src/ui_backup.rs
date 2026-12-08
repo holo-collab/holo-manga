@@ -10,7 +10,7 @@ impl AppState {
     /// library to save.
     pub fn ask_to_create_private_backup(&mut self, db: &MangaDb) {
         if db.count_private_library(0) + db.count_private_library(1) == 0 {
-            self.toast("Your private library is empty, so there's nothing to back up");
+            self.toast("Private library is empty");
         } else if self.private_unlocked {
             self.cmds.push(AppCmd::PickBackupToCreate { is_private: true });
         } else {
@@ -27,7 +27,7 @@ impl AppState {
         let shown = path.display().to_string();
         if private && !self.private_unlocked {
             if marked {
-                self.toast("That's a private backup: it goes into the private library, behind its password");
+                self.toast("Private backup");
             }
             let action = if create { PendingPrivateAction::CreateBackup(shown) } else { PendingPrivateAction::RestoreBackup(shown) };
             self.request_private_unlock(action);

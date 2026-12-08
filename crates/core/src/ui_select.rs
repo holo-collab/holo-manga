@@ -398,7 +398,7 @@ impl AppState {
                 if self.delete_armed.as_ref() != Some(&ids) {
                     self.forget_delete_question();
                 }
-                let q = format!("{} Delete download again to delete {} from this {}", self.click_word(), self.units(done.len()), self.device_word());
+                let q = format!("Delete {} from this {}?", self.units(done.len()), self.device_word());
                 if !self.second_click(ClearWhat::SelectedDownloads, q) {
                     self.delete_armed = Some(ids);
                     return;
