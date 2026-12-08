@@ -11,7 +11,6 @@ use manga_platform::render::Renderer;
 
 use crate::draw_ui::wrap_lines;
 use crate::palette::{palette, Role};
-use crate::parts::draw_button;
 
 /// The page: one card per add-on this device can use. Modern's cards are rounded glass,
 /// Classic's are flat; the words, bar and buttons are the same.
