@@ -17,6 +17,10 @@ pub struct KeptState {
     /// The control that opened the panel now open: the highlight goes back to it when the panel
     /// closes.
     pub(crate) opener: Option<(u64, Rect)>,
+    /// The tracking panel that was open at the last look, and what was lit under each panel
+    /// opened over another (the page, a summary, a tracker's page): B comes back to it.
+    pub(crate) track_panel: Option<ModalKind>,
+    pub(crate) track_under: Vec<(Option<ModalKind>, Option<u64>, Rect)>,
 }
 
 /// How much of the band an Up or Down press with nothing further scrolls (the engine's share).
@@ -101,12 +105,19 @@ impl AppState {
         (self.header_bottom(), self.height - self.bot_ins)
     }
 
+    /// A tracking sheet, a search or a sign-in is the open panel and its rows are what scrolls.
+    fn tracking_list_open(&self) -> bool {
+        matches!(self.modal_shape().map(|m| m.0), Some(ModalKind::TrackSheet | ModalKind::TrackDetail | ModalKind::TrackSearch))
+    }
+
     /// Where the open panel's list, or else the page, is scrolled to now.
     pub(crate) fn kept_scroll_pos(&self) -> f32 {
         if self.jump_open {
             self.jump_scroll
         } else if self.player.as_ref().is_some_and(|p| p.drawer_open) {
             self.player.as_ref().map_or(0.0, |p| p.drawer_scroll)
+        } else if self.tracking_list_open() {
+            self.tracking_scroll()
         } else if self.modal_open() {
             0.0
         } else {
@@ -120,6 +131,8 @@ impl AppState {
             self.jump_max_scroll()
         } else if self.player.as_ref().is_some_and(|p| p.drawer_open) {
             self.player_drawer_max_scroll()
+        } else if self.tracking_list_open() {
+            self.tracking_max_scroll()
         } else if self.modal_open() {
             0.0
         } else {
@@ -689,6 +702,14 @@ impl AppState {
                 }
                 None => false,
             },
+            // A tracker's page: Y opens its three-dots menu from wherever the highlight is.
+            PadButton::Y if self.modal_shape().is_some_and(|m| m.0 == ModalKind::TrackDetail) && self.tracking_dots_rect().is_some() => {
+                let dots = self.tracking_dots_rect().unwrap_or_default();
+                let was_open = self.modal_open();
+                self.kept_tap(Rect::new(dots.x + self.frame_shift(), dots.y, dots.w, dots.h), now_ms, db);
+                self.kept_after_panel(was_open, Target { id: self.big.focus.unwrap_or(0), rect: self.big.focus_rect });
+                true
+            }
             PadButton::Y => match self.big_focus_target() {
                 Some(t) => {
                     self.kept_hold(t.rect, now_ms, db);
@@ -737,6 +758,9 @@ impl AppState {
     }
 
     pub(crate) fn bs_kept_hints(&self) -> Vec<(PadButton, &'static str)> {
+        if self.modal_shape().is_some_and(|m| m.0 == ModalKind::TrackDetail) && self.choice_menu.is_none() {
+            return vec![(PadButton::A, "Select"), (PadButton::B, "Back"), (PadButton::Y, "Options")];
+        }
         vec![(PadButton::A, "Select"), (PadButton::B, "Back")]
     }
 

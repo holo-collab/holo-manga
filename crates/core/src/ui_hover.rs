@@ -281,6 +281,11 @@ impl AppState {
             out.push(HoverSpot { rect: clear, tip: "" });
             return true;
         }
+        if let Some((_, [cancel, go])) = self.tracking_alert_rects() {
+            out.push(HoverSpot { rect: cancel, tip: "" });
+            out.push(HoverSpot { rect: go, tip: "" });
+            return true;
+        }
         if let Some((_, [cancel, delete])) = self.addon_dialog_rects() {
             out.push(HoverSpot { rect: cancel, tip: "" });
             out.push(HoverSpot { rect: delete, tip: "" });
@@ -323,6 +328,10 @@ impl AppState {
         }
         if let Some(m) = self.cover_menu.as_ref() {
             out.extend(m.layout.items.iter().map(|(rect, _)| HoverSpot { rect: *rect, tip: "" }));
+            return true;
+        }
+        if self.tracking_sheet_layout().is_some() {
+            self.tracking_spots(out);
             return true;
         }
         if self.lib_sheet_open && self.modern() {

@@ -97,6 +97,7 @@ impl AppState {
         if self.big_page() == Some(BigPage::Title) && self.big_layer().is_none() {
             self.bs_title_refocus(&targets, key);
         }
+        self.big_track_panel_step(key);
         let mut fell = false;
         let pick = if self.big.focus_page != key || self.big.focus.is_none() {
             targets[0]
@@ -118,6 +119,37 @@ impl AppState {
             self.big_reveal(pick.rect, room);
         }
         Some(pick)
+    }
+
+    /// The tracking sheet's pages, a search over it, a sign-in or a question are panels one over
+    /// the other: a panel that opens starts on its first control, and when it closes the
+    /// highlight goes back to what was lit under it.
+    fn big_track_panel_step(&mut self, key: u64) {
+        let t = &self.tracking;
+        let busy = t.sheet.is_some() || t.search.is_some() || t.signing_in.is_some() || t.sign_in_failed.is_some() || t.question.is_some();
+        let now = if busy {
+            self.modal_shape().map(|m| m.0).filter(|k| matches!(k, ModalKind::TrackSheet | ModalKind::TrackDetail | ModalKind::TrackSearch | ModalKind::TrackSignIn | ModalKind::TrackQuestion))
+        } else {
+            None
+        };
+        let was = self.big.kept.track_panel;
+        if now == was {
+            return;
+        }
+        self.big.kept.track_panel = now;
+        let under = &mut self.big.kept.track_under;
+        // Back to a panel (or the page) that is lower in the stack: its place comes back.
+        let at = if now.is_none() { (!under.is_empty()).then_some(0) } else { under.iter().rposition(|u| u.0 == now) };
+        if let Some(i) = at {
+            let (_, focus, rect) = under[i];
+            under.truncate(i);
+            self.big.focus = focus;
+            self.big.focus_rect = rect;
+            self.big.focus_page = key;
+        } else if now.is_some() {
+            under.push((was, self.big.focus, self.big.focus_rect));
+            self.big.focus = None;
+        }
     }
 
     /// False means a deliberate edge: nothing lies that way and the page cannot scroll further.

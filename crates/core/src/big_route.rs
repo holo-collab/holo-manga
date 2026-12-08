@@ -176,7 +176,7 @@ impl AppState {
     }
 
     /// What B can close without leaving the page: a question, a list, a sheet, chosen titles.
-    fn big_back_marks(&self) -> [bool; 12] {
+    fn big_back_marks(&self) -> [bool; 13] {
         [
             self.modal_open(),
             self.phone_prompt.is_some(),
@@ -190,6 +190,8 @@ impl AppState {
             self.chapter_selection.is_some(),
             self.lib_sheet_open || self.reader_sheet_open || self.jump_open || self.search_active,
             self.ext_page_open() || self.migrate_confirm.is_some() || self.player.as_ref().is_some_and(|p| p.drawer_open),
+            // A tracker's page of the tracking sheet: B steps up to the summary.
+            self.tracking.sheet.as_ref().is_some_and(|s| s.page.is_some()),
         ]
     }
 

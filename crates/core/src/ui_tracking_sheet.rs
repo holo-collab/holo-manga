@@ -524,6 +524,29 @@ impl AppState {
         Some((p.kind, TrackingLayout { panel, bar, head: f.head, list: f.list, row_h, hung, dots }))
     }
 
+    /// What a press can land on in the open panel: the rows that do something (cut to the list
+    /// where they scroll under the header), then the three dots and the round control.
+    pub(crate) fn tracking_spots(&self, out: &mut Vec<HoverSpot>) {
+        let (Some(p), Some((_, l))) = (self.tracking_panel(), self.tracking_sheet_layout()) else { return };
+        let (top, bottom) = (l.list.y, l.list.y + l.list.h);
+        for (i, r) in p.rows.iter().enumerate() {
+            if r.act.is_none() {
+                continue;
+            }
+            let Some(row) = self.tracking_row_rect(i) else { continue };
+            let (y0, y1) = (row.y.max(top), (row.y + row.h).min(bottom));
+            if y1 - y0 > 1.0 {
+                out.push(HoverSpot { rect: Rect::new(row.x, y0, row.w, y1 - y0), tip: "" });
+            }
+        }
+        if let Some(dots) = l.dots {
+            out.push(HoverSpot { rect: dots, tip: "" });
+        }
+        if let Some(b) = l.bar {
+            out.push(HoverSpot { rect: b.close, tip: if p.back { "Back (Esc)" } else { "Close" } });
+        }
+    }
+
     /// Row `i` of the open panel.
     pub fn tracking_row_rect(&self, i: usize) -> Option<Rect> {
         let (_, l) = self.tracking_sheet_layout()?;
