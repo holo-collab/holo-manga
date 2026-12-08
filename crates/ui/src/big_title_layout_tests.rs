@@ -248,3 +248,21 @@ fn entering_the_title_page_lights_the_main_action() {
         assert_eq!(st.big_hints()[0].1, "Play");
     }
 }
+
+#[test]
+fn the_description_view_keeps_the_sources_line_breaks_and_loses_the_markers() {
+    let Some(mut rig) = rig() else { return eprintln!("no graphics card: skipped") };
+    for (w, h) in SIZES {
+        let (_db, mut st) = build(w, h, Look::Classic, true, true);
+        st.big_open_options(manga_core::ui::OptionsFor::Description);
+        let text = st.big.options.as_ref().and_then(|o| o.text.clone()).expect("the description is shown");
+        assert!(!text.contains('*') && !text.contains("_spring_"), "markers are gone: {text:?}");
+        assert!(text.lines().count() >= 4, "the source's lines are kept: {text:?}");
+        let (_i, log, px) = frame(&mut rig, &mut st);
+        save(&format!("desc_{}x{}_Classic_anime", w as u32, h as u32), &px);
+        let lines = texts(&log, BsText::Desc);
+        assert!(lines.len() >= 4, "{} lines drawn", lines.len());
+        // A source line starts a drawn line: "Japanese: ..." begins at the left edge on its own line.
+        assert!(lines.iter().all(|(r, part)| r.x + r.w <= part.x + part.w + 1.0));
+    }
+}

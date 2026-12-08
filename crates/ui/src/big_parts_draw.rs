@@ -523,7 +523,25 @@ pub(crate) fn wrapped_words(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &A
     let lh = px * 1.4;
     let n = ((rect.h / lh).floor() as usize).max(1);
     log_part("wrapped_words", rect);
-    let lines = wrap(r, words, px, Weight::Regular, rect.w, n);
+    // A line break in the words stays a line break; what does not fit ends in "…".
+    let mut lines: Vec<String> = Vec::new();
+    let paras: Vec<&str> = words.lines().filter(|l| !l.trim().is_empty()).collect();
+    for (pi, p) in paras.iter().enumerate() {
+        let room = n.saturating_sub(lines.len());
+        if room == 0 {
+            break;
+        }
+        let mut got = wrap(r, p, px, Weight::Regular, rect.w, if pi + 1 < paras.len() && room == 1 { 1 } else { room });
+        if pi + 1 < paras.len() && lines.len() + got.len() >= n {
+            if let Some(last) = got.last_mut() {
+                if !last.ends_with('…') {
+                    let all = format!("{last} …");
+                    *last = cut(r, &all, px, 0.0, rect.w, Weight::Regular);
+                }
+            }
+        }
+        lines.extend(got);
+    }
     for (i, l) in lines.iter().enumerate() {
         put(gl, r, batch, s, Line::new(BsText::Desc, l, rect.x, rect.y + i as f32 * lh + px * 1.0, rect.w, TEXT_SOFT).in_part(rect));
     }
