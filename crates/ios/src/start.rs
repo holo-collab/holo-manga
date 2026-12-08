@@ -4,6 +4,19 @@ use manga_core::db::MangaDb;
 use manga_core::ui::AppState;
 use std::path::Path;
 
+/// The library file, opened. When it cannot be opened the app still runs on a library in memory
+/// (nothing is kept), and the reason comes back so the person is told: lists, sources and
+/// settings saved there would otherwise be gone at the next start with no word about why.
+pub fn open_library(path: &Path) -> (MangaDb, Option<String>) {
+    match MangaDb::open(path) {
+        Ok(db) => (db, None),
+        Err(e) => {
+            eprintln!("Holo Manga couldn't open its library ({e}); nothing will be saved this time");
+            (MangaDb::open_in_memory().expect("a library in memory"), Some(e.to_string()))
+        }
+    }
+}
+
 /// The state read from the library, with the signed-in trackers read from the account files (the
 /// Tracking page lists the trackers this build can sign in to only after this).
 pub fn new_state(db: &MangaDb, data_dir: &Path, downloads: &Path, local: &Path) -> AppState {
@@ -59,6 +72,28 @@ fn rehome_downloads(db: &MangaDb, downloads: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_library_that_cannot_be_opened_is_reported_and_one_that_can_keeps_its_lists() {
+        let dir = std::env::temp_dir().join(format!("holo-ios-open-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("manga.db");
+        let (db, why) = open_library(&file);
+        assert!(why.is_none());
+        db.add_repo("https://example.org/index.json", "x").unwrap();
+        drop(db);
+        let (db, why) = open_library(&file);
+        assert!(why.is_none());
+        assert_eq!(db.list_repos().unwrap().len(), 1, "a saved list is there after the library is opened again");
+        drop(db);
+        // A folder where the file should be: no library, and the app says so.
+        let bad = dir.join("bad.db");
+        std::fs::create_dir_all(&bad).unwrap();
+        let (_db, why) = open_library(&bad);
+        assert!(why.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_tracking_page_lists_the_trackers_that_can_be_signed_in_to() {

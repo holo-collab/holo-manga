@@ -878,11 +878,12 @@ pub fn start() {
     };
     #[cfg(not(feature = "samples"))]
     let (db, mut state) = {
-        let db = MangaDb::open(&paths.db()).unwrap_or_else(|e| {
-            eprintln!("Holo Manga couldn't open its library ({e}); nothing will be saved this time");
-            MangaDb::open_in_memory().expect("a library in memory")
-        });
+        let (db, open_failed) = crate::start::open_library(&paths.db());
         let mut st = crate::start::new_state(&db, &paths.data, &paths.downloads(), &paths.local());
+        if let Some(why) = open_failed {
+            log::warn!("library not opened: {why}");
+            st.toast("Your library couldn't be opened, so nothing will be kept this time");
+        }
         // Test aid: `--skip-setup=modern|classic` answers the first-run guide.
         if let Some(look) = arg("--skip-setup=") {
             st.settings.look = if look == "classic" { manga_core::model::Look::Classic } else { manga_core::model::Look::Modern };
