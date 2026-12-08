@@ -446,6 +446,8 @@ impl App {
                     self.state.toast("Copied".to_string());
                 }
                 AppCmd::OpenInBrowser { url } => ui.open_url(&url.0),
+                // No in-app web view yet: the page opens in the browser.
+                AppCmd::OpenWebView { url, .. } => ui.open_url(&url),
                 // No folder picker yet: say so instead of doing nothing.
                 AppCmd::PickLocalFolder | AppCmd::PickAutoBackupFolder => self.state.toast("Choosing a folder isn't available on iPhone yet".to_string()),
                 AppCmd::Haptic => ui.haptic(),
