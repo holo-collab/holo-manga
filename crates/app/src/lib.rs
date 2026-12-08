@@ -1266,10 +1266,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                 }
                 Msg::LibraryRead(read) => {
-                    if let Some(d) = db.as_ref() {
-                        state.on_library_read(read, d);
-                        dirty = true;
-                    }
+                    state.on_library_read(read);
+                    dirty = true;
                 }
             }
             perf.msg(kind, msg_t, || std::mem::take(&mut msg_note));

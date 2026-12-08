@@ -17,6 +17,11 @@ fn big_library(name: &str, n: usize, chs: usize) -> (MangaDb, MangaDb, AppState,
             .upsert_manga(&MangaItem { source_id: 5 + (i % 3) as i64, url: format!("/m/{i}"), title: format!("Manga {i}"), in_library: true, ..Default::default() })
             .unwrap();
         ui_db.refresh_chapters(m.id, &chapters(i, chs), 1).unwrap();
+        if i == 0 {
+            // Something read lately, for the Continue row.
+            let first = ui_db.list_chapters(m.id).unwrap().last().unwrap().id;
+            ui_db.restore_history(first, m.id, 5).unwrap();
+        }
     }
     ui_db.conn().execute_batch("COMMIT").unwrap();
     let writer = MangaDb::open(&path).unwrap();
@@ -54,7 +59,7 @@ fn host_thread(st: &mut AppState, ui_db: &MangaDb, writer: &MangaDb, reads: &mut
                     any = true;
                     *reads += 1;
                     let r = read_library(writer, &ask);
-                    st.on_library_read(r, ui_db);
+                    st.on_library_read(r);
                 }
                 other => st.cmds.push(other),
             }
@@ -97,6 +102,10 @@ fn a_big_checks_answers_are_saved_and_the_library_read_off_the_drawing_thread() 
     assert!(st.list_generation() > gen0, "the read lists were put in place");
     assert!(st.library.len() == n && st.library.iter().all(|m| m.total_chapters == 21 && m.unread_count == 21), "the Library shows the new chapters");
     assert!(!st.updates.is_empty(), "the Updates list is read at the end");
+    let shown: Vec<(i64, String)> = st.continue_items.iter().map(|c| (c.chapter_id, c.line.clone())).collect();
+    st.reload_continue_items(&ui_db);
+    let here: Vec<(i64, String)> = st.continue_items.iter().map(|c| (c.chapter_id, c.line.clone())).collect();
+    assert!(!here.is_empty() && shown == here, "the Continue row came with the read: {shown:?} / {here:?}");
     let done = st.cmds.iter().find_map(|c| match c {
         AppCmd::LibraryUpdateDone { new_chapters, updated_manga, .. } => Some((*new_chapters, *updated_manga)),
         _ => None,
@@ -124,7 +133,7 @@ fn a_library_read_asked_before_the_list_changed_here_does_not_replace_it() {
     ui_db.set_in_library(gone, false, 0).unwrap();
     st.reload_library(&ui_db);
     assert_eq!(st.library.len(), 2);
-    st.on_library_read(stale, &ui_db);
+    st.on_library_read(stale);
     assert_eq!(st.library.len(), 2, "the older read does not bring the removed title back");
     drop((ui_db, writer));
     let _ = std::fs::remove_dir_all(&dir);

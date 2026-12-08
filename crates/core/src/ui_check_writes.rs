@@ -60,6 +60,8 @@ pub struct LibraryRead {
     pub private: Option<Vec<MangaItem>>,
     pub private_count: usize,
     pub updates: Option<Vec<UpdateEntry>>,
+    /// The Continue row for `library` (it reads history and a chapter list per series tried).
+    pub continue_items: Vec<super::ContinueItem>,
 }
 
 /// Saves one answer (any thread, any connection to the same database).
@@ -96,10 +98,12 @@ pub fn library_list(db: &MangaDb, kind: i32, dedup: bool, private: bool) -> Vec<
 
 /// Reads what `ask` names (any thread, any connection to the same database).
 pub fn read_library(db: &MangaDb, ask: &LibraryReadAsk) -> LibraryRead {
+    let library = library_list(db, ask.kind, ask.dedup, false);
     LibraryRead {
         generation: ask.generation,
         kind: ask.kind,
-        library: library_list(db, ask.kind, ask.dedup, false),
+        continue_items: super::ui_continue::continue_items_for(&library, ask.kind, db),
+        library,
         other_side_count: db.count_library(1 - ask.kind),
         private: ask.private.then(|| library_list(db, ask.kind, ask.dedup, true)),
         private_count: db.count_private_library(ask.kind),
@@ -158,7 +162,7 @@ impl AppState {
 
     /// A library read asked for with [`AppCmd::ReadLibrary`] is back: the lists take it unless
     /// they changed here since it was asked (then the newer lists stay).
-    pub fn on_library_read(&mut self, r: LibraryRead, db: &MangaDb) {
+    pub fn on_library_read(&mut self, r: LibraryRead) {
         self.lib_read_out = false;
         if r.kind == self.kind() {
             if let Some(u) = r.updates {
@@ -173,7 +177,7 @@ impl AppState {
                     self.list_generation += 1;
                 }
                 self.private_count = r.private_count;
-                self.reload_continue_items(db);
+                self.continue_items = r.continue_items;
             }
         }
         if let Some(updates) = self.lib_read_again.take() {
