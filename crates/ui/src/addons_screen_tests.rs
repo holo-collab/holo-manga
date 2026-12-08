@@ -170,7 +170,7 @@ fn the_torrentio_row_in_each_state_in_both_looks_and_themes() {
             save(&format!("torrentio-updated-{l}-{t}"), &after);
             assert!(diff(&updating, &after) > 1500, "{l} {t}: the bar is gone once it is updated");
             assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Ready · 8 MB", "{l} {t}: the plain Ready row again");
-            assert_eq!(st.addon_rows().iter().find(|r| r.addon == Addon::Torrentio).unwrap().buttons.len(), 2);
+            assert_eq!(st.addon_rows().iter().find(|r| r.addon == Addon::Torrentio).unwrap().buttons.len(), 1, "one text button, the rest behind the dots");
             st.addon_ask_delete(Addon::Torrentio);
             save(&format!("torrentio-delete-{l}-{t}"), &shot(&gl, &mut r, &mut pages, &mut st));
         }
@@ -243,7 +243,7 @@ fn a_status_line_is_one_whole_line_and_the_buttons_make_room_for_it() {
                     let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0usize, usize::MAX, 0usize);
                     for y in sy0..=sy1 {
                         for x in (row.text_x + fs) as usize..(row.card.x + fs + row.card.w - 4.0 * d) as usize {
-                            if row.buttons.iter().any(|(b, _)| b.contains(x as f32 - fs, y as f32)) {
+                            if row.buttons.iter().any(|(b, _)| b.contains(x as f32 - fs, y as f32)) || row.more.is_some_and(|m| m.contains(x as f32 - fs, y as f32)) {
                                 continue;
                             }
                             let c = at(x, y);
@@ -271,18 +271,18 @@ fn a_status_line_is_one_whole_line_and_the_buttons_make_room_for_it() {
                     }
                     // Where the buttons stand: under the words only when they do not fit beside them.
                     // A ready row stands the way an offered update would need it (see `tio_room`), so the answer moves nothing.
-                    if ready && kind != "desktop" {
-                        assert!(row.stacked && row.buttons.iter().all(|(b, _)| b.y >= row.status.y + row.status.h), "{tag}: the buttons moved under the words");
+                    if row.stacked {
+                        assert!(row.buttons.iter().all(|(b, _)| b.y >= row.status.y + row.status.h), "{tag}: the buttons moved under the words");
                         let (s, dl) = (row.buttons[0].0, row.buttons.last().unwrap().0);
-                        assert!(row.buttons.iter().all(|(b, _)| b.y == s.y), "{tag}: all the buttons on one line");
+                        assert!(row.more.is_some_and(|m| m.y == s.y), "{tag}: the dots and the button on one line");
                         assert!((dl.x + dl.w) - (row.card.x + row.card.w) <= 0.0 && (row.card.x + row.card.w) - (dl.x + dl.w) <= 12.0 * d, "{tag}: right-aligned");
-                        assert_eq!(row.buttons.len(), if update { 3 } else { 2 }, "{tag}");
-                        for pair in row.buttons.windows(2) {
-                            assert!(pair[1].0.x - (pair[0].0.x + pair[0].0.w) >= 4.0 * d, "{tag}: buttons do not touch");
-                        }
-                        assert!(row.buttons[0].0.x >= row.card.x + 8.0 * d - 1.0, "{tag}: the first button stays inside the card");
+                        assert_eq!(row.buttons.len(), 1, "{tag}: one text button");
+                        let m = row.more.expect("the dots");
+                        assert!(s.x - (m.x + m.w) >= 4.0 * d, "{tag}: the dots do not touch the button");
+                        assert!(m.x >= row.card.x + 8.0 * d - 1.0, "{tag}: the dots stay inside the card");
                     } else {
-                        assert!(!row.stacked, "{tag}: wide enough, nothing moves");
+                        let first = row.more.or(row.buttons.first().map(|(b, _)| *b)).expect("a button");
+                        assert!(row.status.x + row.status.w <= first.x, "{tag}: wide enough, the words are beside the buttons");
                     }
                 }
             }
@@ -315,11 +315,12 @@ fn the_add_on_source_row_and_its_question_in_both_looks_and_themes() {
             let custom = shot(&gl, &mut r, &mut pages, &mut st);
             save(&format!("source-custom-{l}-{t}"), &custom);
             let row = st.addon_source_row().unwrap();
-            assert_eq!(row.buttons.len(), 2);
-            for (b, _) in &row.buttons {
+            assert_eq!(row.buttons.len(), 1, "one text button; Use built-in is behind the dots");
+            let dots = row.more.expect("the dots");
+            for b in [row.buttons[0].0, dots] {
                 assert!(b.x >= row.card.x && b.x + b.w <= row.card.x + row.card.w && b.y + b.h <= row.card.y + row.card.h, "{l} {t}: a button stays inside the card");
             }
-            assert!(row.buttons[0].0.x + row.buttons[0].0.w <= row.buttons[1].0.x, "the buttons do not overlap");
+            assert!(dots.x + dots.w <= row.buttons[0].0.x, "the dots and the button do not overlap");
             assert!(diff(&builtin, &custom) > 1000, "{l} {t}: the custom page changes the row");
             st.addons.asking_source = Some("someone/else".into());
             for _ in 0..10 {
@@ -351,8 +352,8 @@ fn the_source_row_at_320_dp_and_a_very_long_name_in_both_looks_and_themes() {
             st.settings.addon_source = "someone/else".into();
             save(&format!("n320-custom-{l}-{t}"), &shot(&gl, &mut r, &mut pages, &mut st));
             let row = st.addon_source_row().unwrap();
-            let [(a, _), (b, _)] = row.buttons[..] else { panic!() };
-            assert!(a.x + a.w <= b.x && a.y == b.y, "{l} {t}: the two buttons stand side by side, never stacked");
+            let (a, b) = (row.more.expect("the dots"), row.buttons[0].0);
+            assert!(a.x + a.w <= b.x && a.y == b.y, "{l} {t}: the dots and the button stand side by side, never stacked");
             assert!(row.status.y + row.status.h <= a.y, "{l} {t}: the words are above the buttons");
             assert!(row.card.y + row.card.h <= st.height, "{l} {t}: the row is on the page");
             st.addons.asking_source = Some(format!("{}/{}", "o".repeat(39), "r".repeat(100)));
@@ -395,8 +396,8 @@ fn the_source_card_has_the_state_line_and_its_button_on_one_row_at_360_and_390_d
             st.settings.addon_source = format!("{}/{}", "someone-with-a-long-name", "and-a-very-long-repository-name-too");
             save(&format!("source-row-custom-{l}-{dp}"), &shot(&gl, &mut r, &mut pages, &mut st));
             let row = st.addon_source_row().unwrap();
-            let [(a, _), (b, _)] = row.buttons[..] else { panic!("{tag}") };
-            assert!(a.x + a.w <= b.x && a.y == b.y, "{tag}: both buttons on one line");
+            let (a, b) = (row.more.expect("the dots"), row.buttons[0].0);
+            assert!(a.x + a.w <= b.x && a.y == b.y, "{tag}: the dots and the button on one line");
             assert!(row.card.y + row.card.h <= st.height, "{tag}: on the page");
             let words = crate::addons_draw::middle_cut(&mut r, &st.addon_source_words(), em, row.status.w, pal.weight(crate::palette::Role::RowDesc));
             assert!(words.contains('…') && words.starts_with("someone") && words.ends_with("name-too"), "{tag}: {words}");

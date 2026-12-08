@@ -259,6 +259,14 @@ fn board_addons() {
             st.on_torrentio_present(true);
             st.addons.disk.insert(Addon::Torrentio, 12_000_000);
             snap(&gl, &mut r, &mut pages, &format!("f8-addons-{}-{v}", size.0), &mut st);
+            // The card's three dots opened.
+            let dots = st.addon_rows().into_iter().find(|r| r.addon == Addon::Torrentio).and_then(|r| r.more).expect("the dots");
+            st.open_addon_menu(manga_core::addons::AddonMenuOwner::Row(Addon::Torrentio), dots);
+            for _ in 0..4 {
+                let _ = shot(&gl, &mut r, &mut pages, &mut st);
+            }
+            snap(&gl, &mut r, &mut pages, &format!("f8-menu-{}-{v}", size.0), &mut st);
+            st.cover_menu = None;
             // The same with an update offered (the row's extra button).
             st.addons.tio_update.offer = Some("9.9.9".to_string());
             snap(&gl, &mut r, &mut pages, &format!("f8-addons-update-{}-{v}", size.0), &mut st);

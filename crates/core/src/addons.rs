@@ -188,6 +188,13 @@ pub enum AddonButton {
     Update,
 }
 
+/// Whose three dots a menu hangs from on the Add-ons page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddonMenuOwner {
+    Row(Addon),
+    Source,
+}
+
 impl AddonButton {
     pub fn label(self) -> &'static str {
         match self {

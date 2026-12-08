@@ -437,7 +437,7 @@ impl AppState {
                 (Some(PopCover { item: m.clone(), from: menu.from, to: c, name: l.name }), src)
             }
             // The tray's category list grows out of the tray's own button.
-            MenuFor::Picked | MenuFor::Extension(_) | MenuFor::SiteError { .. } => (None, menu.from),
+            MenuFor::Picked | MenuFor::Extension(_) | MenuFor::SiteError { .. } | MenuFor::Addon(_) => (None, menu.from),
         };
         let lines = l
             .items

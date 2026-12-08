@@ -48,11 +48,12 @@ fn the_settings_open_from_the_addon_row_only() {
         assert!(!st.open_torrentio_settings());
         assert!(!matches!(st.screen, Screen::SettingsSub(SettingsSection::Torrentio)));
         assert!(st.settings_rows(SettingsSection::Torrentio).is_empty());
-        // Downloaded: the row has Settings and Delete, and Settings opens the page.
+        // Downloaded: the row has Settings (Delete is behind its dots), and Settings opens the page.
         st.on_torrentio_present(true);
         st.open_addons();
         let row = st.addon_rows().into_iter().find(|r| r.addon == Addon::Torrentio).unwrap();
-        assert_eq!(row.buttons.iter().map(|b| b.1).collect::<Vec<_>>(), [AddonButton::Settings, AddonButton::Delete], "{look:?}");
+        assert_eq!(row.buttons.iter().map(|b| b.1).collect::<Vec<_>>(), [AddonButton::Settings], "{look:?}");
+        assert!(row.more.is_some(), "{look:?}: Delete is behind the three dots");
         let (r, _) = row.buttons[0];
         st.addons_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, &db);
         assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Torrentio), "{look:?}");

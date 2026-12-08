@@ -772,10 +772,16 @@ impl AppState {
                     for (rect, _) in row.buttons {
                         self.push_clipped(out, rect, "");
                     }
+                    if let Some(m) = row.more {
+                        self.push_clipped(out, self.addon_dots_hit(m), "");
+                    }
                 }
                 if let Some(row) = self.addon_source_row() {
                     for (rect, _) in row.buttons {
                         self.push_clipped(out, rect, "");
+                    }
+                    if let Some(m) = row.more {
+                        self.push_clipped(out, self.addon_dots_hit(m), "");
                     }
                 }
             }

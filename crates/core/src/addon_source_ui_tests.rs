@@ -21,6 +21,14 @@ fn page(look: Look) -> (MangaDb, AppState) {
 
 fn press(st: &mut AppState, db: &MangaDb, b: AddonSourceButton) {
     let row = st.addon_source_row().expect("the source row is on the page");
+    if b == AddonSourceButton::UseBuiltin {
+        // It is behind the three dots: open the menu from them, then take its one line.
+        let dots = row.more.expect("a page was added: the dots are there");
+        st.addons_tap(dots.x + dots.w * 0.5, dots.y + dots.h * 0.5, db);
+        let (item, _) = st.cover_menu_layout().expect("the menu is open").items[0];
+        st.handle_tap(item.x + item.w * 0.5, item.y + item.h * 0.5, 0, db);
+        return;
+    }
     let (r, _) = row.buttons.iter().copied().find(|(_, x)| *x == b).unwrap_or_else(|| panic!("no {b:?} button: {:?}", row.buttons));
     st.addons_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, db);
 }
@@ -92,21 +100,22 @@ fn the_question_names_the_page_being_added() {
 }
 
 #[test]
-fn on_a_narrow_phone_the_two_buttons_stand_side_by_side_and_never_overlap() {
+fn on_a_narrow_phone_the_button_and_the_dots_stand_side_by_side_and_never_overlap() {
     for width in [640.0f32, 780.0, 1200.0] {
         let (_, mut st) = page(Look::Modern);
         st.width = width;
         st.settings.addon_source = "someone/else".into();
         let row = st.addon_source_row().unwrap();
         let dp = row.card.w / st.density;
-        let [(a, _), (b, _)] = row.buttons[..] else { panic!() };
+        let [(b, _)] = row.buttons[..] else { panic!("one text button") };
+        let a = row.more.expect("the dots");
         for r in [a, b] {
             assert!(r.x >= row.card.x && r.x + r.w <= row.card.x + row.card.w && r.y + r.h <= row.card.y + row.card.h, "{width}: inside the card");
         }
         let apart = a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
         assert!(apart, "{width}: {a:?} {b:?}");
         assert!(a.x + a.w <= b.x && a.y == b.y, "{width} ({dp} dp): one line, never stacked");
-        assert!(row.status.y + row.status.h <= a.y, "{width}: the words are above the buttons");
+        assert!(row.status.y + row.status.h <= a.y || row.status.x + row.status.w <= a.x, "{width}: the words are clear of the buttons");
     }
 }
 
@@ -174,7 +183,8 @@ fn use_the_built_in_source_goes_back_and_the_button_shows_only_for_a_custom_one(
     let (db, mut st) = page(Look::Modern);
     st.settings.addon_source = "someone/else".into();
     let row = st.addon_source_row().unwrap();
-    assert_eq!(row.buttons.iter().map(|b| b.1).collect::<Vec<_>>(), [AddonSourceButton::UseBuiltin, AddonSourceButton::Change]);
+    assert_eq!(row.buttons.iter().map(|b| b.1).collect::<Vec<_>>(), [AddonSourceButton::Change], "one text button");
+    assert!(row.more.is_some(), "Use built-in is behind the three dots");
     assert_eq!(AddonSourceButton::UseBuiltin.label(), "Use built-in");
     assert_eq!(st.addon_source_words(), "someone/else");
     press(&mut st, &db, AddonSourceButton::UseBuiltin);

@@ -21,6 +21,10 @@ const CORNER_G_BUTTON_DP: f32 = 8.0;
 const ADDON_STATUS_GAP_DP: f32 = 12.0;
 /// Where the bottom band (status words and buttons) starts inside a row, dp from the card's top.
 const ADDON_BAND_TOP_DP: f32 = ADDON_ROW_DP - CORNER_G_BUTTON_DP - BUTTON_H_DP;
+/// Where the status words' line starts, dp from the card's top, on every card: the line a button
+/// beside it is centred on. A card whose buttons stand under the words keeps the words here too,
+/// so the gap under the name is the same on every card.
+const ADDON_STATUS_TOP_DP: f32 = ADDON_BAND_TOP_DP + (BUTTON_H_DP - gp::ROW_DESC_LINE_DP) * 0.5;
 
 /// What Qualcomm's two files weigh to download (both archives, as Maven Central lists them).
 pub const QUALCOMM_DOWNLOAD_BYTES: u64 = 75_957_725;
@@ -30,8 +34,11 @@ pub const QUALCOMM_DOWNLOAD_BYTES: u64 = 75_957_725;
 pub struct AddonRowAt {
     pub addon: Addon,
     pub card: Rect,
-    /// The buttons on its bottom line.
+    /// The row's one text button on its bottom line.
     pub buttons: Vec<(Rect, AddonButton)>,
+    /// The three dots left of it, when the row has more actions than the one button (they open
+    /// a menu, see `addon_menu_items`).
+    pub more: Option<Rect>,
     /// Where the progress bar goes (a downloading row), full text width.
     pub bar: Rect,
     pub text_x: f32,
@@ -389,29 +396,104 @@ impl AppState {
         let d = self.density;
         let fit = self.addons.status_fit.borrow().get(&addon).copied();
         let (w, lines) = fit.map_or((0.0, 1), |(_, w, n)| (w, n.clamp(1, 2)));
-        let mut n = self.addon_button_count(addon) as f32;
-        let mut w = w;
-        if n == 0.0 {
+        let (main, menu) = self.addon_row_split(addon);
+        if main.is_none() {
             return (ADDON_ROW_DP, false, lines);
         }
+        let mut w = w;
         // A ready Torrentio row whose update question is still open is laid out for the answer
-        // that needs the most room (the Update button and its longer words), so the answer, if
-        // it is yes, changes nothing in the page: the row has the same shape from the start.
+        // that needs the most room (its longer words), so the answer, if it is yes, changes
+        // nothing in the page: the row has the same shape from the start.
         if addon == Addon::Torrentio && self.addons.tio_room && self.addons.tio_update.offer.is_none() && self.addon_extra_buttons(addon, &self.addon_state(addon)) > 0 {
-            n += 1.0;
             let (now, _) = self.addon_state_line(addon);
             let longer = format!("Update available \u{b7} 9.99.9{}", now.strip_prefix("Ready").unwrap_or(""));
             // The extra words, at about what a letter or digit of the row's size takes.
             let extra = longer.chars().count().saturating_sub(now.chars().count()) as f32;
             w += extra * 6.0 * d;
         }
+        let dots = if menu.is_empty() { 0.0 } else { crate::ui::EXT_MORE_W_DP + crate::ui::EXT_MORE_GAP_DP };
         let card_w = (self.content_width() - 2.0 * ADDON_SIDE_DP * d).max(1.0);
-        let side_room = card_w - (16.0 + CORNER_G_BUTTON_DP + ADDON_STATUS_GAP_DP + n * BUTTON_W_DP + (n - 1.0) * ADDON_BTN_GAP_DP) * d;
+        let side_room = card_w - (16.0 + CORNER_G_BUTTON_DP + ADDON_STATUS_GAP_DP + BUTTON_W_DP + dots) * d;
         if w > side_room {
-            (ADDON_BAND_TOP_DP + lines as f32 * gp::ROW_DESC_LINE_DP + ADDON_BTN_GAP_DP + BUTTON_H_DP + CORNER_G_BUTTON_DP, true, lines)
+            (ADDON_STATUS_TOP_DP + lines as f32 * gp::ROW_DESC_LINE_DP + ADDON_BTN_GAP_DP + BUTTON_H_DP + CORNER_G_BUTTON_DP, true, lines)
         } else {
             (ADDON_ROW_DP, false, 1)
         }
+    }
+
+    /// A row's one text button and what goes behind its three dots. A ready Torrentio row's
+    /// button is Update when one is offered, else Settings; the rest (Settings, Delete) are in
+    /// the menu. A row with one action has just its button.
+    pub fn addon_row_split(&self, addon: Addon) -> (Option<AddonButton>, Vec<AddonButton>) {
+        let state = self.addon_state(addon);
+        let mut all = state.buttons();
+        if addon == Addon::Torrentio && matches!(state, AddonState::Ready { .. }) {
+            all.insert(0, AddonButton::Settings);
+            if self.addons.tio_update.offer.is_some() {
+                all.insert(0, AddonButton::Update);
+            }
+        }
+        if all.is_empty() {
+            return (None, Vec::new());
+        }
+        let main = all.remove(0);
+        (Some(main), all)
+    }
+
+    /// The lines of the menu the dots of a card open.
+    pub(crate) fn addon_menu_items(&self, owner: AddonMenuOwner) -> Vec<CoverMenuItem> {
+        let item = |label: &str, act: CoverAct, danger: bool, rule_before: bool| CoverMenuItem { label: label.to_string(), act, danger, rule_before, tick: false };
+        match owner {
+            AddonMenuOwner::Row(addon) => {
+                let menu = self.addon_row_split(addon).1;
+                menu.iter()
+                    .enumerate()
+                    .map(|(i, b)| item(b.label(), CoverAct::AddonDo(*b), *b == AddonButton::Delete, *b == AddonButton::Delete && i > 0))
+                    .collect()
+            }
+            AddonMenuOwner::Source => vec![item(AddonSourceButton::UseBuiltin.label(), CoverAct::AddonUseBuiltin, false, false)],
+        }
+    }
+
+    /// Where the right edge of a card's menu is: the right edge of the card's text button.
+    pub(crate) fn addon_menu_right(&self, dots: Rect) -> f32 {
+        let d = self.density;
+        dots.x + dots.w + crate::ui::EXT_MORE_GAP_DP * d + BUTTON_W_DP * d
+    }
+
+    /// Opens the menu from a card's three dots (`dots` as drawn, in screen positions).
+    pub fn open_addon_menu(&mut self, owner: AddonMenuOwner, dots: Rect) {
+        let mut menu = CoverMenu { target: MenuFor::Addon(owner), from: dots, categories: false, on_page: true, entries: Vec::new(), layout: CoverMenuLayout::default() };
+        self.fill_menu(&mut menu);
+        self.cover_menu = Some(menu);
+    }
+
+    /// A line of a card's menu was tapped.
+    pub(crate) fn addon_menu_act(&mut self, owner: AddonMenuOwner, act: CoverAct, db: &MangaDb) {
+        match (owner, act) {
+            (AddonMenuOwner::Row(a), CoverAct::AddonDo(b)) => self.addon_button_act(a, b),
+            (AddonMenuOwner::Source, CoverAct::AddonUseBuiltin) => self.addon_source_set(crate::addon_source::ADDON_SOURCE, db),
+            _ => {}
+        }
+    }
+
+    fn addon_button_act(&mut self, addon: Addon, b: AddonButton) {
+        match b {
+            AddonButton::Download | AddonButton::TryAgain => self.addon_get(addon),
+            AddonButton::Cancel => self.addon_cancel(addon),
+            AddonButton::Delete => self.addon_ask_delete(addon),
+            AddonButton::Update => self.addon_update(addon),
+            AddonButton::Settings => {
+                self.open_torrentio_settings();
+            }
+        }
+    }
+
+    /// The touch area round a card's three dots (44 dp at least).
+    pub(crate) fn addon_dots_hit(&self, dots: Rect) -> Rect {
+        let d = self.density;
+        let (px, py) = (((44.0 * d - dots.w) * 0.5).max(0.0), ((44.0 * d - dots.h) * 0.5).max(0.0));
+        Rect::new(dots.x - px, dots.y - py, dots.w + 2.0 * px, dots.h + 2.0 * py)
     }
 
     /// Buttons a ready Torrentio row has besides Delete: Settings, and Update when the source offers one.
@@ -438,39 +520,26 @@ impl AppState {
                 let (h_dp, stacked, lines) = self.addon_row_shape(addon);
                 let card = Rect::new(x, y, w, h_dp * d);
                 y += (h_dp + ADDON_GAP_DP) * d;
-                let state = self.addon_state(addon);
                 let by = card.y + card.h - (CORNER_G_BUTTON_DP + BUTTON_H_DP) * d;
-                // Buttons stand right to left from the card's corner, the last one in the corner.
-                let mut list = state.buttons();
-                if addon == Addon::Torrentio && matches!(state, AddonState::Ready { .. }) {
-                    // Settings keeps its place when Update comes: Update is the new one at the left.
-                    list.insert(0, AddonButton::Settings);
-                    if self.addons.tio_update.offer.is_some() {
-                        list.insert(0, AddonButton::Update);
-                    }
-                }
-                let n = list.len();
-                let buttons: Vec<(Rect, AddonButton)> = list
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, b)| {
-                        // Three buttons share a narrow card.
-                        let bw = (BUTTON_W_DP * d).min((card.w - (2.0 * CORNER_G_BUTTON_DP + (n as f32 - 1.0) * ADDON_BTN_GAP_DP) * d) / n as f32);
-                        let from_right = (n - 1 - i) as f32;
-                        (Rect::new(card.x + card.w - CORNER_G_BUTTON_DP * d - bw - from_right * (bw + ADDON_BTN_GAP_DP * d), by, bw, BUTTON_H_DP * d), b)
-                    })
-                    .collect();
+                // The one text button stands in the card's corner; the dots are left of it.
+                let (main, menu) = self.addon_row_split(addon);
+                let bw = BUTTON_W_DP * d;
+                let buttons: Vec<(Rect, AddonButton)> = main.into_iter().map(|b| (Rect::new(card.x + card.w - CORNER_G_BUTTON_DP * d - bw, by, bw, BUTTON_H_DP * d), b)).collect();
+                let more = (!buttons.is_empty() && !menu.is_empty()).then(|| {
+                    let b = buttons[0].0;
+                    Rect::new(b.x - crate::ui::EXT_MORE_GAP_DP * d - crate::ui::EXT_MORE_W_DP * d, b.y, crate::ui::EXT_MORE_W_DP * d, b.h)
+                });
                 let text_x = card.x + 16.0 * d;
                 let text_w = (card.w - 32.0 * d).max(1.0);
                 let block = lines as f32 * gp::ROW_DESC_LINE_DP * d;
                 let status = if stacked {
-                    Rect::new(text_x, card.y + ADDON_BAND_TOP_DP * d, text_w, block)
+                    Rect::new(text_x, card.y + ADDON_STATUS_TOP_DP * d, text_w, block)
                 } else {
-                    let right = buttons.first().map_or(card.x + card.w - 16.0 * d, |(b, _)| b.x - ADDON_STATUS_GAP_DP * d);
+                    let right = more.or(buttons.first().map(|(b, _)| *b)).map_or(card.x + card.w - 16.0 * d, |b| b.x - ADDON_STATUS_GAP_DP * d);
                     let h = if buttons.is_empty() { block } else { gp::ROW_DESC_LINE_DP * d };
                     Rect::new(text_x, by + (BUTTON_H_DP * d - h) * 0.5, (right - text_x).max(20.0 * d), h)
                 };
-                AddonRowAt { addon, card, buttons, bar: Rect::new(text_x, card.y + (ADDON_BAND_TOP_DP - 10.0) * d, text_w, 4.0 * d), text_x, text_w, status, stacked }
+                AddonRowAt { addon, card, buttons, more, bar: Rect::new(text_x, card.y + (ADDON_BAND_TOP_DP - 10.0) * d, text_w, 4.0 * d), text_x, text_w, status, stacked }
             })
             .collect()
     }
@@ -584,15 +653,17 @@ impl AppState {
     pub(crate) fn addons_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
         if let Some(row) = self.addon_source_row() {
             if row.card.contains(x, y) {
-                match row.buttons.iter().find(|(r, _)| r.contains(x, y)).map(|(_, b)| *b) {
-                    Some(AddonSourceButton::Change) => self.cmds.push(AppCmd::ShowTextPrompt {
+                if let Some(dots) = row.more.filter(|m| self.addon_dots_hit(*m).contains(x, y)) {
+                    self.open_addon_menu(AddonMenuOwner::Source, dots);
+                    return;
+                }
+                if let Some(AddonSourceButton::Change) = row.buttons.iter().find(|(r, _)| r.contains(x, y)).map(|(_, b)| *b) {
+                    self.cmds.push(AppCmd::ShowTextPrompt {
                         kind: PROMPT_ADDON_SOURCE,
                         title: SOURCE_TITLE.into(),
                         hint: "owner/repo".into(),
                         initial: if self.addon_source_custom() { self.addon_source() } else { String::new() },
-                    }),
-                    Some(AddonSourceButton::UseBuiltin) => self.addon_source_set(crate::addon_source::ADDON_SOURCE, db),
-                    None => {}
+                    });
                 }
                 return;
             }
@@ -602,16 +673,12 @@ impl AppState {
             if !row.card.contains(x, y) {
                 continue;
             }
-            let Some(b) = row.buttons.iter().find(|(r, _)| r.contains(x, y)).map(|(_, b)| *b) else { return };
-            match b {
-                AddonButton::Download | AddonButton::TryAgain => self.addon_get(row.addon),
-                AddonButton::Cancel => self.addon_cancel(row.addon),
-                AddonButton::Delete => self.addon_ask_delete(row.addon),
-                AddonButton::Update => self.addon_update(row.addon),
-                AddonButton::Settings => {
-                    self.open_torrentio_settings();
-                }
+            if let Some(dots) = row.more.filter(|m| self.addon_dots_hit(*m).contains(x, y)) {
+                self.open_addon_menu(AddonMenuOwner::Row(row.addon), dots);
+                return;
             }
+            let Some(b) = row.buttons.iter().find(|(r, _)| r.contains(x, y)).map(|(_, b)| *b) else { return };
+            self.addon_button_act(row.addon, b);
             return;
         }
     }
@@ -643,7 +710,10 @@ impl AddonSourceButton {
 #[derive(Clone, Debug)]
 pub struct AddonSourceRowAt {
     pub card: Rect,
+    /// The one text button: Change.
     pub buttons: Vec<(Rect, AddonSourceButton)>,
+    /// The three dots left of it when a page was added (Use built-in is behind them).
+    pub more: Option<Rect>,
     pub text_x: f32,
     pub text_w: f32,
     /// The source's own line.
@@ -658,7 +728,7 @@ impl AppState {
 
     /// The source row's height, dp.
     pub fn source_row_dp(&self) -> f32 {
-        if self.source_words_above() { ADDON_BAND_TOP_DP + gp::ROW_DESC_LINE_DP + ADDON_BTN_GAP_DP + BUTTON_H_DP + CORNER_G_BUTTON_DP } else { SOURCE_ROW_DP }
+        if self.source_words_above() { ADDON_STATUS_TOP_DP + gp::ROW_DESC_LINE_DP + ADDON_BTN_GAP_DP + BUTTON_H_DP + CORNER_G_BUTTON_DP } else { SOURCE_ROW_DP }
     }
 
     /// The page the Torrentio add-on comes from now, as "owner/repo".
@@ -685,19 +755,18 @@ impl AppState {
         let by = card.y + card.h - (CORNER_G_BUTTON_DP + BUTTON_H_DP) * d;
         let right = card.x + card.w - CORNER_G_BUTTON_DP * d;
         let change = Rect::new(right - BUTTON_W_DP * d, by, BUTTON_W_DP * d, BUTTON_H_DP * d);
-        let mut buttons = vec![(change, AddonSourceButton::Change)];
-        if self.addon_source_custom() {
-            buttons.insert(0, (Rect::new(change.x - ADDON_BTN_GAP_DP * d - BUTTON_W_DP * d, by, BUTTON_W_DP * d, BUTTON_H_DP * d), AddonSourceButton::UseBuiltin));
-        }
+        let buttons = vec![(change, AddonSourceButton::Change)];
+        let more = self.addon_source_custom().then(|| Rect::new(change.x - crate::ui::EXT_MORE_GAP_DP * d - crate::ui::EXT_MORE_W_DP * d, by, crate::ui::EXT_MORE_W_DP * d, BUTTON_H_DP * d));
         let text_x = card.x + 16.0 * d;
         let text_w = (card.w - 32.0 * d).max(1.0);
         let status = if self.source_words_above() {
-            Rect::new(text_x, card.y + ADDON_BAND_TOP_DP * d, text_w, gp::ROW_DESC_LINE_DP * d)
+            Rect::new(text_x, card.y + ADDON_STATUS_TOP_DP * d, text_w, gp::ROW_DESC_LINE_DP * d)
         } else {
             let h = gp::ROW_DESC_LINE_DP * d;
-            Rect::new(text_x, by + (BUTTON_H_DP * d - h) * 0.5, (change.x - ADDON_STATUS_GAP_DP * d - text_x).max(20.0 * d), h)
+            let right = more.map_or(change.x, |m| m.x);
+            Rect::new(text_x, by + (BUTTON_H_DP * d - h) * 0.5, (right - ADDON_STATUS_GAP_DP * d - text_x).max(20.0 * d), h)
         };
-        Some(AddonSourceRowAt { card, buttons, text_x, text_w, status })
+        Some(AddonSourceRowAt { card, buttons, more, text_x, text_w, status })
     }
 
     /// The typed address of a page.

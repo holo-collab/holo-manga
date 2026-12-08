@@ -303,7 +303,11 @@ fn a_person_can_download_update_and_delete_an_add_on_from_the_add_ons_page() {
         assert_eq!(w.st.addon_state_line(Addon::Torrentio).0, "Ready · 12 MB", "{tag}: ready again with no offer");
         // Delete, through its question.
         w.st.cmds.clear();
-        w.tap(addon_button(&w, AddonButton::Delete), "Delete");
+        // Delete is behind the card's three dots.
+        let dots = w.st.addon_rows().into_iter().find(|r| r.addon == Addon::Torrentio).and_then(|r| r.more).unwrap_or_else(|| panic!("{tag}: the card has no three dots"));
+        w.tap(dots, "the card's three dots");
+        let (item, _) = w.st.cover_menu_layout().unwrap_or_else(|| panic!("{tag}: the dots opened no menu")).items[0];
+        w.tap(item, "Delete in the menu");
         let (_, [_, go]) = w.st.addon_dialog_rects().unwrap_or_else(|| panic!("{tag}: Delete asks nothing"));
         w.tap(go, "Delete in the question");
         assert_eq!(w.cmds(|c| matches!(c, AppCmd::DeleteAddon(Addon::Torrentio))), 1, "{tag}");

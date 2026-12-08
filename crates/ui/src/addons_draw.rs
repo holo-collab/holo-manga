@@ -54,6 +54,10 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
             };
             crate::parts::draw_nested_button(gl, r, batch, pal, d, *rect, b.label(), kind, danger);
         }
+        // The rest of the card's actions are behind three dots, as on an extension's row.
+        if let Some(m) = row.more {
+            crate::glass::draw_dots(batch, m.x + m.w * 0.5, m.y + m.h * 0.5, 20.0 * d, Rgba::hex(pal.text));
+        }
     }
 }
 
@@ -74,6 +78,9 @@ fn draw_source_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     for (rect, b) in &row.buttons {
         let kind = ButtonKind::Tinted;
         crate::parts::draw_nested_button(gl, r, batch, pal, d, *rect, b.label(), kind, false);
+    }
+    if let Some(m) = row.more {
+        crate::glass::draw_dots(batch, m.x + m.w * 0.5, m.y + m.h * 0.5, 20.0 * d, Rgba::hex(pal.text));
     }
 }
 

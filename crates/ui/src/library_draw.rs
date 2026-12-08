@@ -470,7 +470,7 @@ pub(crate) fn menu_icon(act: CoverAct) -> Option<LineIcon> {
         CoverAct::DownloadUnread => LineIcon::Down,
         CoverAct::MoveToCategory => LineIcon::Tag,
         CoverAct::Remove => LineIcon::Trash,
-        CoverAct::Category(_) | CoverAct::OpenBrowser | CoverAct::TechDetails => return None,
+        CoverAct::Category(_) | CoverAct::OpenBrowser | CoverAct::TechDetails | CoverAct::AddonDo(_) | CoverAct::AddonUseBuiltin => return None,
     })
 }
 

@@ -141,7 +141,7 @@ impl AppState {
             return self.choice_rect().map(|r| (ModalKind::Choice, r));
         }
         if let Some(m) = self.cover_menu.as_ref() {
-            let ext = matches!(m.target, MenuFor::Extension(_) | MenuFor::SiteError { .. });
+            let ext = matches!(m.target, MenuFor::Extension(_) | MenuFor::SiteError { .. } | MenuFor::Addon(_));
             return Some((if ext { ModalKind::ExtMenu } else { ModalKind::CoverMenu }, m.layout.menu));
         }
         if let Some((kind, l)) = self.tracking_sheet_layout() {

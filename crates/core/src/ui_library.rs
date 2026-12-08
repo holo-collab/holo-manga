@@ -136,6 +136,10 @@ pub enum CoverAct {
     OpenBrowser,
     /// A site's failure page: show or hide the technical details.
     TechDetails,
+    /// An Add-ons card's own action, from its three dots.
+    AddonDo(crate::addons::AddonButton),
+    /// The Torrentio source's card: go back to the built-in page.
+    AddonUseBuiltin,
 }
 
 /// What a chip of the Library's row stands for. `Private` is not a category of the database:
@@ -191,6 +195,8 @@ pub enum MenuFor {
     Extension(RepoExtension),
     /// The three dots on a site's failure page.
     SiteError { has_site: bool, details_open: bool },
+    /// The three dots on an Add-ons card.
+    Addon(crate::addons::AddonMenuOwner),
 }
 
 /// Where the menu's parts are: the lifted cover and its name, the menu, and its lines.
@@ -1042,7 +1048,7 @@ impl AppState {
         menu.entries = if menu.categories {
             let now = match &menu.target {
                 MenuFor::Title(m) => Some(m.category_id),
-                MenuFor::Picked | MenuFor::Extension(_) | MenuFor::SiteError { .. } => None,
+                MenuFor::Picked | MenuFor::Extension(_) | MenuFor::SiteError { .. } | MenuFor::Addon(_) => None,
             };
             let mut v = vec![CoverMenuItem { tick: now == Some(0), ..item("Default", CoverAct::Category(0)) }];
             for c in &self.categories {
@@ -1056,6 +1062,8 @@ impl AppState {
             }
             v.push(item(if *details_open { "Hide technical details" } else { "Technical details" }, CoverAct::TechDetails));
             v
+        } else if let MenuFor::Addon(owner) = &menu.target {
+            self.addon_menu_items(*owner)
         } else if let MenuFor::Extension(ext) = &menu.target {
             // Open is the row's own button, except while that button says Update.
             let update = ext.installed_code > 0 && ext.code > ext.installed_code;
@@ -1089,6 +1097,15 @@ impl AppState {
                 let h = gp::menu(0.0, 0.0, w, n, rules, d).h;
                 let x_lo = (self.content_left() + 8.0 * d).max(gp::SIDE_DP * d);
                 layout.menu = self.place_menu(menu.from, menu.from.x + menu.from.w - w, x_lo, w, h);
+                layout.menu = gp::menu(layout.menu.x, layout.menu.y, w, n, rules, d);
+            }
+            MenuFor::Addon(_) => {
+                // From an Add-ons card: the same list as an extension row's, from the three dots.
+                let w = (EXT_MENU_W_DP * d).min(self.width - 48.0 * d);
+                let h = gp::menu(0.0, 0.0, w, n, rules, d).h;
+                let x_lo = (self.content_left() + 8.0 * d).max(gp::SIDE_DP * d);
+                let right = self.addon_menu_right(menu.from);
+                layout.menu = self.place_menu(menu.from, right - w, x_lo, w, h);
                 layout.menu = gp::menu(layout.menu.x, layout.menu.y, w, n, rules, d);
             }
             MenuFor::Extension(_) => {
@@ -1175,6 +1192,7 @@ impl AppState {
                 layout.menu = gp::menu(mx, top + lh + name_gap + name_h + gap, w, n, rules, d);
             }
             MenuFor::Extension(_) | MenuFor::SiteError { .. } => {}
+            MenuFor::Addon(_) => {}
             MenuFor::Picked => {
                 let bar = self.full_bar_rect();
                 layout.menu = gp::menu((self.width - w) * 0.5, (bar.y - 12.0 * d - h).max(top_min), w, n, rules, d);
@@ -1213,11 +1231,16 @@ impl AppState {
         let titles = match &menu.target {
             MenuFor::Title(m) => vec![m.clone()],
             MenuFor::Picked => self.picked_titles(),
-            MenuFor::Extension(_) | MenuFor::SiteError { .. } => Vec::new(),
+            MenuFor::Extension(_) | MenuFor::SiteError { .. } | MenuFor::Addon(_) => Vec::new(),
         };
         if let MenuFor::SiteError { .. } = &menu.target {
             self.close_cover_menu();
             self.site_error_act(act);
+            return;
+        }
+        if let MenuFor::Addon(owner) = &menu.target {
+            self.close_cover_menu();
+            self.addon_menu_act(*owner, act, db);
             return;
         }
         if let MenuFor::Extension(ext) = &menu.target {
@@ -1259,7 +1282,7 @@ impl AppState {
                 self.close_cover_menu();
                 self.move_titles_to(&titles, id, db);
             }
-            CoverAct::OpenBrowser | CoverAct::TechDetails => self.close_cover_menu(),
+            CoverAct::OpenBrowser | CoverAct::TechDetails | CoverAct::AddonDo(_) | CoverAct::AddonUseBuiltin => self.close_cover_menu(),
             CoverAct::Remove => {
                 let q = format!("{} Remove from library again to take {} out", self.click_word(), titles.first().map_or("it".to_string(), |m| format!("\"{}\"", m.title)));
                 if self.second_remove_tap(titles.iter().map(|m| m.id).collect(), q) {

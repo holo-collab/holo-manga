@@ -765,7 +765,9 @@ fn a_newer_version_makes_the_row_say_so_and_offer_update() {
     st.on_torrentio_update_checked(r#"{"update":"0.2.0"}"#);
     assert_eq!(st.addon_state_line(Addon::Torrentio), ("Update available · 0.2.0 · 12 MB".to_string(), false));
     let row = st.addon_rows().into_iter().find(|r| r.addon == Addon::Torrentio).unwrap();
-    assert_eq!(row.buttons.iter().map(|(_, b)| *b).collect::<Vec<_>>(), [AddonButton::Update, AddonButton::Settings, AddonButton::Delete]);
+    assert_eq!(row.buttons.iter().map(|(_, b)| *b).collect::<Vec<_>>(), [AddonButton::Update], "one text button");
+    assert!(row.more.is_some(), "the rest is behind the three dots");
+    assert_eq!(st.addon_menu_items(AddonMenuOwner::Row(Addon::Torrentio)).iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Settings", "Delete"]);
     assert!(matches!(st.addon_state(Addon::Torrentio), AddonState::Ready { .. }), "it is still downloaded and counted so");
 }
 
@@ -778,7 +780,8 @@ fn nothing_changes_when_there_is_no_update_or_the_list_could_not_be_read() {
         assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Ready · 12 MB", "{answer}");
         assert!(st.active_toast().is_none(), "{answer}: silent");
         let row = st.addon_rows().into_iter().find(|r| r.addon == Addon::Torrentio).unwrap();
-        assert_eq!(row.buttons.len(), 2, "{answer}");
+        assert_eq!(row.buttons.iter().map(|(_, b)| *b).collect::<Vec<_>>(), [AddonButton::Settings], "{answer}: one text button");
+        assert_eq!(st.addon_menu_items(AddonMenuOwner::Row(Addon::Torrentio)).iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Delete"], "{answer}");
     }
 }
 
@@ -878,4 +881,32 @@ fn only_torrentio_has_an_update_button() {
     assert!(AddonState::Ready { bytes: 1 }.buttons().iter().all(|b| *b != AddonButton::Update));
     assert_eq!(AddonButton::Update.label(), "Update");
     let _ = st;
+}
+
+// ---- the cards ----
+
+#[test]
+fn a_card_has_one_text_button_and_every_card_the_same_gap_under_its_name() {
+    for offer in [false, true] {
+        for long_words in [false, true] {
+            let (_, mut st) = tio_phone();
+            st.open_addons();
+            if offer {
+                st.on_torrentio_update_checked(r#"{"update":"0.2.0"}"#);
+            }
+            // The drawing measured the words: short ones fit beside the button, long ones do not.
+            let width = if long_words { 5000.0 } else { 100.0 };
+            for a in st.addons_listed() {
+                st.note_addon_status(a, 1, width, 1);
+            }
+            let rows = st.addon_rows();
+            assert!(rows.len() >= 2, "a pack row and the Torrentio row at least");
+            let gaps: Vec<f32> = rows.iter().map(|r| r.status.y - r.card.y).collect();
+            for r in &rows {
+                assert!(r.buttons.len() <= 1, "{:?}: {} text buttons on one row", r.addon, r.buttons.len());
+                assert!(r.status.y - r.card.y > 0.0);
+            }
+            assert!(gaps.windows(2).all(|g| (g[0] - g[1]).abs() < 0.5), "offer {offer} long {long_words}: the gap under the name differs between cards: {gaps:?}");
+        }
+    }
 }

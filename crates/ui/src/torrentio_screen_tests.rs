@@ -90,13 +90,13 @@ fn the_page_the_lists_and_the_notice_in_both_looks_themes_and_sizes() {
                 let (px, sz) = shot(&gl, &mut r, &mut pages, &mut st);
                 save(&format!("row-{tag}"), &px, sz);
                 let row = st.addon_rows().into_iter().find(|x| x.addon == Addon::Torrentio).unwrap();
-                assert_eq!(row.buttons.len(), 2);
-                let (a, b) = (row.buttons[0].0, row.buttons[1].0);
+                assert_eq!(row.buttons.len(), 1, "one text button");
+                let (a, b) = (row.more.expect("the dots"), row.buttons[0].0);
                 assert!(a.x + a.w <= b.x && (a.y, a.h) == (b.y, b.h), "{tag}: two buttons side by side, one line");
                 assert!(a.x > row.text_x + 60.0 * st.density, "{tag}: they leave room for the words");
                 // Settings opens from the button, by a real tap.
                 let fs = st.frame_shift();
-                tap(&mut st, &db, a.x + fs + a.w * 0.5, a.y + a.h * 0.5);
+                tap(&mut st, &db, b.x + fs + b.w * 0.5, b.y + b.h * 0.5);
                 assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Torrentio), "{tag}");
                 let (page, sz) = shot(&gl, &mut r, &mut pages, &mut st);
                 save(&format!("page-{tag}"), &page, sz);
