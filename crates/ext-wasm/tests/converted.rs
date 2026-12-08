@@ -128,6 +128,10 @@ fn comichubfree_reads_its_pages_with_jsoup() {
     assert!(!title.description.is_empty() || !title.thumbnail_url.is_empty(), "{title:?}");
     let chapters = e.chapters(en, "/comic/hellblazer").unwrap();
     eprintln!("ComicHubFree details + {} chapters in {:?}", chapters.len(), t.elapsed());
+    // The most memory the test process held (Linux only).
+    if let Ok(st) = std::fs::read_to_string("/proc/self/status") {
+        eprintln!("{}", st.lines().find(|l| l.starts_with("VmHWM")).unwrap_or(""));
+    }
     assert!(chapters.len() > 100);
     let _ = std::fs::remove_dir_all(&d);
 }
