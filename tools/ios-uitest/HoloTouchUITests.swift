@@ -325,7 +325,7 @@ final class HoloTouchUITests: XCTestCase {
     // ---- A small script runner: HOLO_SCRIPT names a file with one command per line ----
     // launch [args...] | relaunch | terminate | tap x y | dtap x y | long x y | drag x1 y1 x2 y2 [seconds]
     // | pinch scale | type text | typef text (into the first text field) | return | wait s | shot name
-    // | home | activate | expect_keyboard 0|1 | expect_field text | # comment.
+    // | orient landscape|portrait | expect_background 0|1 | home | activate | expect_keyboard 0|1 | expect_field text | # comment.
     // Positions are fractions of the screen.
     func testScript() throws {
         let path = ProcessInfo.processInfo.environment["HOLO_SCRIPT"] ?? ""
@@ -367,6 +367,11 @@ final class HoloTouchUITests: XCTestCase {
             case "return": app.textFields.firstMatch.typeText("\n")
             case "wait": wait(n[0])
             case "shot": shot(rest)
+            case "orient":
+                XCUIDevice.shared.orientation = rest == "landscape" ? .landscapeLeft : .portrait
+                wait(2)
+            case "expect_background":
+                XCTAssertEqual(app.state != .runningForeground, n[0] == 1, "app in the background \(rest)")
             case "home": XCUIDevice.shared.press(.home)
             case "activate": app.activate()
             case "expect_keyboard": XCTAssertEqual(app.keyboards.firstMatch.exists, n[0] == 1, "keyboard \(rest)")

@@ -12,7 +12,7 @@ use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send,
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSSet, NSString, NSTimer, NSValue, ns_string};
 use objc2_quartz_core::{CADisplayLink, CAMetalLayer};
 use objc2_ui_kit::{
-    UIAccessibilityIsReduceMotionEnabled, UIApplication, UIApplicationDelegate, UIColor, UIControlEvents, UIEvent, UIFont, UIKeyboardFrameEndUserInfoKey, UIKeyboardType, UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UIKeyboardWillChangeFrameNotification, UIGestureRecognizerState, UIPasteboard, UIPinchGestureRecognizer, UIRectEdge, UIResponder, UIScreenEdgePanGestureRecognizer, UIReturnKeyType, UIScene,
+    UIAccessibilityIsReduceMotionEnabled, UIApplication, UIApplicationDelegate, UIColor, UIControlEvents, UIEvent, UIFont, UIKeyboardFrameEndUserInfoKey, UIKeyboardType, UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UIInterfaceOrientationMask, UIKeyboardWillChangeFrameNotification, UIGestureRecognizerState, UIPasteboard, UIPinchGestureRecognizer, UIRectEdge, UIResponder, UIScreenEdgePanGestureRecognizer, UIReturnKeyType, UIScene,
     UISceneConnectionOptions, UISceneSession, UIScreen, UIStatusBarStyle, UITextAutocapitalizationType, UITextAutocorrectionType, UITextBorderStyle, UITextField, UITextFieldDelegate, UITextSpellCheckingType, UITouch, UITraitCollection,
     UIUserInterfaceStyle, UIView, UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate, UISceneDelegate, UITextInputTraits, UITraitEnvironment, NSValueUIGeometryExtensions,
 };
@@ -169,6 +169,17 @@ define_class!(
         #[unsafe(method(preferredStatusBarStyle))]
         fn status_style(&self) -> UIStatusBarStyle {
             UIStatusBarStyle(STATUS_STYLE.load(Ordering::Relaxed))
+        }
+
+        /// Portrait only: the screens are laid out for it (the reader may turn later).
+        #[unsafe(method(supportedInterfaceOrientations))]
+        fn orientations(&self) -> UIInterfaceOrientationMask {
+            UIInterfaceOrientationMask::Portrait
+        }
+
+        #[unsafe(method(shouldAutorotate))]
+        fn should_autorotate(&self) -> bool {
+            false
         }
 
         #[unsafe(method(prefersStatusBarHidden))]
