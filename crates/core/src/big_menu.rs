@@ -20,6 +20,8 @@ pub enum OptAct {
     SiteOptions,
     /// Opens the title's whole description from the title page's list.
     ShowDescription,
+    /// Opens the title's tracking sheet from the title page's list (the normal page's Tracking button).
+    Tracking,
     Close,
 }
 
@@ -177,6 +179,10 @@ impl AppState {
                     // description and the site's list are one row away instead.
                     Some(BigPage::Title) => {
                         rows.remove(0);
+                        // The normal page's Tracking button, one row away (it shows only while a list site is signed in).
+                        if self.tracking_button_shown() {
+                            rows.push((self.tracking_more_label(), OptAct::Tracking));
+                        }
                         rows.push(("Description".to_string(), OptAct::ShowDescription));
                     }
                     Some(BigPage::Site) if self.active_source.is_some() => rows.push(("This site".to_string(), OptAct::SiteOptions)),
@@ -249,6 +255,7 @@ impl AppState {
             (OptAct::SortFilter, _) => self.lib_sheet_open = true,
             (OptAct::SiteOptions, _) => self.big_open_options(OptionsFor::Site),
             (OptAct::ShowDescription, _) => self.big_open_options(OptionsFor::Description),
+            (OptAct::Tracking, _) => self.open_tracking_sheet(db),
             (OptAct::Open, Some(OptionsFor::Title(m))) => self.open_manga_detail(m, db),
             (OptAct::MarkAllRead, Some(OptionsFor::Title(m))) => self.mark_titles_read(&[m], db),
             (OptAct::DownloadUnread, Some(OptionsFor::Title(m))) => self.download_titles_unread(&[m], db),
