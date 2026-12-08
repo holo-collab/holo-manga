@@ -34,7 +34,7 @@ fn updates_with_nothing_new_says_so_and_offers_a_check() {
     let (_db, st) = phone(Look::Modern, MainTab::Updates);
     let p = st.updates_empty_page().expect("no updates: the empty page");
     assert_eq!(p.title, "No new chapters");
-    assert!(!p.text.is_empty());
+    assert!(p.text.is_empty() && p.layout.text.h == 0.0, "a heading and a button; no sentence");
     assert_eq!(p.button.as_deref(), Some("Check now"));
 }
 
@@ -158,7 +158,7 @@ fn the_button_taps_on_the_rectangle_it_is_drawn_in() {
     let r = st.updates_empty_page().unwrap().layout.open;
     tap_rect(&mut st, &db, r);
     assert_eq!(st.screen, Screen::Main(MainTab::Updates));
-    assert_eq!(st.active_toast(), Some("Nothing to check yet. Add titles to your library first."));
+    assert_eq!(st.active_toast(), Some("Nothing to check yet"));
 }
 
 #[test]

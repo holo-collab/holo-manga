@@ -9,7 +9,7 @@ use std::fmt::Write;
 use manga_core::ui::glass_parts as gp;
 use manga_core::ui::ui_parts::{label_baseline, ButtonKind};
 use manga_core::ui::{
-    badge_str, AppState, CoverAct, EmptyIcon, EmptyLayout, EmptyPage, LibNote, MainTab, MenuFor, TrayAct, EMPTY_TEXT, EMPTY_TITLE, LIBRARY_PILL_ACTION, NAME_GAP_DP, NAME_LINE_DP, PRIVATE_EMPTY_TEXT, PRIVATE_EMPTY_TITLE,
+    badge_str, AppState, CoverAct, EmptyIcon, EmptyLayout, EmptyPage, LibNote, MainTab, MenuFor, TrayAct, EMPTY_TITLE, LIBRARY_PILL_ACTION, NAME_GAP_DP, NAME_LINE_DP, PRIVATE_EMPTY_TITLE,
 };
 use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};
@@ -227,11 +227,11 @@ pub(crate) fn draw_empty(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
     if st.private_view() {
         // Today's words of the private page, and its one button.
         let kind = if pal.round { ButtonKind::Primary } else { ButtonKind::Quiet };
-        draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Lock, PRIVATE_EMPTY_TITLE, &st.neutral_words(PRIVATE_EMPTY_TEXT), [Some(("Restore backup", kind)), None]);
+        draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Lock, PRIVATE_EMPTY_TITLE, "", [Some(("Restore backup", kind)), None]);
         return;
     }
     let second = if st.other_side_count > 0 { st.empty_second_label() } else { "Restore a backup".to_string() };
-    draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Book, EMPTY_TITLE, EMPTY_TEXT, [Some(("Open Browse", ButtonKind::Primary)), Some((&second, ButtonKind::Quiet))]);
+    draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Book, EMPTY_TITLE, "", [Some(("Open Browse", ButtonKind::Primary)), Some((&second, ButtonKind::Quiet))]);
 }
 
 /// An empty page of Updates, History or Browse, from its words and rectangles.
@@ -274,6 +274,7 @@ pub(crate) fn draw_empty_parts(
     r.text(gl, batch, title, cx - tw * 0.5, label_baseline(e.title.y, e.title.h, tem), tem, e.title.w, Rgba::hex(pal.text), pal.weight(Role::SubTitle));
     // The help text, centred, at most two lines of 21 (the count the layout was made from).
     let w = e.text.w;
+    let text = if e.lines == 0 { "" } else { text };
     let lines = st.cover_name_lines(text, w, || wrap_two(r, text, bem, w, pal.weight(Role::Body)));
     let (first, second) = if lines.n >= 2 && (lines.split as usize) < text.len() {
         let (a, b) = text.split_at(lines.split as usize);
@@ -281,7 +282,7 @@ pub(crate) fn draw_empty_parts(
     } else {
         (text, None)
     };
-    for (i, line) in [Some(first), second].into_iter().flatten().enumerate() {
+    for (i, line) in [Some(first), second].into_iter().flatten().filter(|l| !l.is_empty()).enumerate() {
         let lw = st.cached_text_w(line, bem, || r.measure(line, bem, w, pal.weight(Role::Body)));
         r.text(gl, batch, line, cx - lw * 0.5, label_baseline(e.text.y + i as f32 * 21.0 * d, 21.0 * d, bem), bem, w, Rgba::hex(pal.sub), pal.weight(Role::Body));
     }

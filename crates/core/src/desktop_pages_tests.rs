@@ -70,7 +70,7 @@ fn updates_on_a_computer_is_the_glass_page_beside_the_panel() {
         let layout = st.updates_layout(0.0);
         assert!(matches!(layout[0].2, UpdatesRow::Note), "the 'Checked ... ago' note comes first");
         assert!(st.updates_note().starts_with("Checked 3 minutes ago"), "{}", st.updates_note());
-        assert!(!st.updates_note().contains("pull down"), "a computer has no pull to refresh");
+        assert!(!st.updates_note().contains("pull down"), "no instruction in the note");
         // Rows are the glass rows: the grid's 44 end box, inside the column.
         let UpdatesRow::Item(first) = layout.iter().find(|(_, _, r)| matches!(r, UpdatesRow::Item(_))).unwrap().2 else { unreachable!() };
         let parts = st.updates_row_parts(first).expect("glass row parts");

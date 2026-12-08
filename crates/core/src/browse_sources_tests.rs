@@ -210,9 +210,9 @@ fn an_empty_search_says_when_the_match_is_a_hidden_18_plus_site() {
     st.ext_query = "animepahe".into();
     assert!(st.filtered_repo_extensions().is_empty());
     let why = st.ext_empty_reason().unwrap();
-    assert!(why.contains("AnimePahe") && why.contains("18+") && why.contains("Settings"), "{why}");
+    assert_eq!(why, "AnimePahe is hidden (18+)");
     st.ext_query = "nothing".into();
-    assert_eq!(st.ext_empty_reason().unwrap(), "No extension's name matches \"nothing\".");
+    assert_eq!(st.ext_empty_reason().unwrap(), "Nothing matches");
     st.ext_query = "anizone".into();
     assert_eq!(st.ext_empty_reason(), None, "a list with rows needs no reason");
 }

@@ -159,7 +159,7 @@ impl AppState {
     }
 
     pub fn downloads_empty_words(&self) -> (&'static str, &'static str) {
-        ("Nothing downloading", "Chapters you download show up here")
+        ("Nothing downloading", "")
     }
 
     fn downloads_key(&self) -> u64 {

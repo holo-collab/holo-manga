@@ -322,13 +322,7 @@ impl AppState {
             Addon::TranslationPack => self.translate_pack_busy = false,
             Addon::Torrentio => self.on_torrentio_present(true),
         }
-        let what = match a {
-            Addon::NvidiaRtx => "RTX upscaling, RTX HDR and RTX frame generation can be chosen now.",
-            Addon::QualcommAi => "Sharpening and translation can use the AI chip now.",
-            Addon::TranslationPack => "You can translate chapters now.",
-            Addon::Torrentio => "Its anime is in Browse and Search now.",
-        };
-        self.toast(format!("{} ready. {what}", capital(a.short())));
+        self.toast(format!("{} ready", capital(a.short())));
     }
 
     /// The files were deleted: what needed them is greyed again.

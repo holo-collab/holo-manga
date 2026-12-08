@@ -3,14 +3,11 @@
 //! scrolls to keep the highlighted cover fully on screen.
 #![allow(dead_code)]
 
-/// Shown when the library has nothing: the line, the words under it, the button.
-pub const GRID_EMPTY: (&str, &str, &str) = ("Your library is empty", "Find something to read or watch in Browse", "Go to Browse");
-
-/// The words under the empty line on the Anime side: "watch" comes first there.
-pub const GRID_EMPTY_ANIME_SUB: &str = "Find something to watch or read in Browse";
+/// Shown when the library has nothing: the line, no words under it, the button.
+pub const GRID_EMPTY: (&str, &str, &str) = ("Your library is empty", "", "Go to Browse");
 
 /// Shown when titles exist but the library's filters hide every one.
-pub const GRID_FILTERED: (&str, &str) = ("No titles match the filters", "Change the filters to see your titles");
+pub const GRID_FILTERED: (&str, &str) = ("No titles match the filters", "");
 /// The filtered state's button: it opens the library's Sort and filter panel.
 pub const GRID_FILTERED_BUTTON: &str = "Sort and filter";
 

@@ -192,7 +192,7 @@ fn clear_in_the_box_clears_this_sides_history_and_says_how_many() {
     tap_rect(&mut st, &db, b, 1000);
     let dlg = st.history_dialog.clone().unwrap();
     assert_eq!(dlg.title, "Clear manga history?");
-    assert_eq!(dlg.text, "This removes 3 entries. Your library and downloads stay as they are.");
+    assert_eq!(dlg.text, "This removes 3 entries.");
     let (_, [_, clear]) = st.history_dialog_rects().unwrap();
     tap_rect(&mut st, &db, clear, 2000);
     assert!(st.history_dialog.is_none());
@@ -210,7 +210,7 @@ fn the_box_says_anime_on_the_anime_side_and_one_entry_in_the_singular() {
     assert_eq!(db.count_history(Some(0)).unwrap(), 1);
     let b = st.header_rects().boxes[1];
     tap_rect(&mut st, &db, b, 1000);
-    assert_eq!(st.history_dialog.as_ref().unwrap().text, "This removes 1 entry. Your library and downloads stay as they are.");
+    assert_eq!(st.history_dialog.as_ref().unwrap().text, "This removes 1 entry.");
     st.handle_back(&db);
     st.settings.media_kind = MediaKind::Anime;
     st.request_clear_history(&db);

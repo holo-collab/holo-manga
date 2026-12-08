@@ -725,7 +725,7 @@ mod ui_empty;
 pub use ui_empty::{empty_text_lines, EmptyIcon, EmptyPage};
 #[path = "ui_setup.rs"]
 mod ui_setup;
-pub use ui_setup::{disk_free_bytes, free_text, tree_uri_to_path, DoneMark, ListCounts, ListStatus, SetupDoneRow, SetupHit, SetupLang, SetupLayout, SetupPage, SetupRestored, SETUP_EVERY, SETUP_FOLDER_NOTE, SETUP_LISTS_INFO, SETUP_STEPS};
+pub use ui_setup::{disk_free_bytes, free_text, tree_uri_to_path, DoneMark, ListCounts, ListStatus, SetupDoneRow, SetupHit, SetupLang, SetupLayout, SetupPage, SetupRestored, SETUP_EVERY, SETUP_STEPS};
 #[path = "ui_scale.rs"]
 mod ui_scale;
 pub use ui_scale::{ui_scale_label, UI_SCALES, UI_SCALE_MAX, UI_SCALE_MIN};
@@ -3700,7 +3700,7 @@ impl AppState {
             .filter(|s| s.id != old_sid && !s.is_local && !is_torrentio_source(s.id))
             .collect();
         if targets.is_empty() {
-            self.toast("No matching target extensions — tap LANG: ALL or install extensions");
+            self.toast("No matching target extensions");
             return;
         }
         for src in &targets {
@@ -5117,7 +5117,7 @@ impl AppState {
             self.toast_with(Addon::Torrentio.title_needs_line(), ToastAction::Addons);
         } else if is_priv {
             if self.detail_chapters.is_empty() {
-                self.toast("Private manga — tap Refresh to fetch chapters");
+                self.toast("Private manga");
             }
         } else {
             self.cmds.push(AppCmd::FetchMangaDetails { source_id, manga_url: manga_url.clone() });
@@ -10040,8 +10040,8 @@ mod library_swipe_tests;
 #[path = "ui_library.rs"]
 mod ui_library;
 pub use ui_library::{
-    badge_str, badge_text, LibListRow, LIST_COVER_H_DP, LIST_COVER_W_DP, LIST_ROW_DP, CoverAct, CoverMenu, CoverMenuItem, CoverMenuLayout, EmptyLayout, LibFlow, LibNote, MenuFor, NameLines, TrayAct, CONTINUE_THUMB_H_DP, CONTINUE_THUMB_W_DP, EMPTY_TEXT, EMPTY_TITLE,
-    LibChip, PRIVATE_EMPTY_TEXT, PRIVATE_EMPTY_TITLE, LIBRARY_PILL_ACTION, LIB_SCROLLED_DP, MINI_BAR_H_DP, NAME_BOX_DP, NAME_GAP_DP, NAME_LINE_DP,
+    badge_str, badge_text, LibListRow, LIST_COVER_H_DP, LIST_COVER_W_DP, LIST_ROW_DP, CoverAct, CoverMenu, CoverMenuItem, CoverMenuLayout, EmptyLayout, LibFlow, LibNote, MenuFor, NameLines, TrayAct, CONTINUE_THUMB_H_DP, CONTINUE_THUMB_W_DP, EMPTY_TITLE,
+    LibChip, PRIVATE_EMPTY_TITLE, LIBRARY_PILL_ACTION, LIB_SCROLLED_DP, MINI_BAR_H_DP, NAME_BOX_DP, NAME_GAP_DP, NAME_LINE_DP,
 };
 #[cfg(test)]
 #[path = "library_tests.rs"]

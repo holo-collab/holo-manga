@@ -20,9 +20,7 @@ pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     if lib.is_empty() {
         let hit = st.big_focus_target().is_some();
         if st.lib_titles().is_empty() {
-            let anime = st.big_tab() == Some(BigTab::Anime);
             let (line, sub, button) = manga_core::ui::big_grid::GRID_EMPTY;
-            let sub = if anime { manga_core::ui::big_grid::GRID_EMPTY_ANIME_SUB } else { sub };
             parts::state_block(gl, r, batch, st, block, line, sub, Some((button, hit)));
         } else {
             let (line, sub) = manga_core::ui::big_grid::GRID_FILTERED;

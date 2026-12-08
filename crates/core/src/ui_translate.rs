@@ -256,7 +256,7 @@ impl AppState {
                 self.toast("Deleting the translation pack...");
             } else {
                 self.translate_delete_armed = Some(self.clock_ms);
-                self.toast("The pack is ready · tap again to delete it");
+                self.toast("The pack is ready");
             }
             return;
         }
@@ -440,7 +440,7 @@ impl AppState {
         };
         if self.chapter_is_translated(ch) && !armed {
             self.translate_armed = Some((ch.id, now_ms));
-            self.toast("Already translated · tap again to translate again");
+            self.toast("Already translated");
             return;
         }
         self.translate_armed = None;

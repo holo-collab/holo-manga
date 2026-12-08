@@ -842,8 +842,7 @@ fn no_kept_page_shows_tap_or_click_words_for_the_pad() {
         st.setup_lists.push((MediaKind::Manga, "https://x".into(), ListStatus::Loading));
         st.on_setup_repo_loaded("https://x", Some("boom".into()));
         let failed = st.setup_lists.iter().find_map(|(_, _, s)| if let ListStatus::Failed(m) = s { Some(m.clone()) } else { None }).expect("a failed list");
-        assert!(failed.contains("Press A on the box"), "{failed}");
-        assert!(!failed.to_lowercase().contains("tap"), "{failed}");
+        assert_eq!(failed, "Couldn't load that list (boom)", "an error in a few plain words, with no instruction after it");
     }
 }
 

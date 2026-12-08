@@ -736,7 +736,7 @@ fn the_addons_error_for_a_version_it_has_not_heard_of_yet_is_not_shown() {
 
 // ---- Hardening wave: another version's numbers are not this one's, and the mobile-data sentence ----
 
-const OFF_MOBILE: &str = "Playing from torrents is off on mobile data. You can change it in Add-ons, Torrentio.";
+const OFF_MOBILE: &str = "Playing from torrents is off on mobile data";
 
 #[test]
 fn the_mobile_data_sentence_offers_the_addons_settings_not_another_version() {

@@ -553,14 +553,13 @@ fn the_empty_library_follows_the_board_and_its_buttons_are_tapped_where_they_are
     assert!(e.icon.y >= sw.y + sw.h + 96.0 * d - 0.01, "at least 96 under the switch");
     assert!((e.icon.x + e.icon.w * 0.5 - st.width * 0.5).abs() < 0.01);
     assert!((e.title.y - (e.icon.y + e.icon.h + 14.0 * d)).abs() < 0.01);
-    assert!((e.text.y - (e.title.y + e.title.h + 6.0 * d)).abs() < 0.01);
+    assert!(e.text.h == 0.0 && (e.text.y - (e.title.y + e.title.h)).abs() < 0.01, "no sentence under the heading, and no gap kept for one");
     assert_eq!((e.open.h, e.second.h), (48.0 * d, 48.0 * d));
     assert_eq!((e.open.x, e.open.w), (16.0 * d, st.width - 32.0 * d), "16 in from the screen's sides");
     assert!((e.open.y + e.open.h - (st.bottom_bar_top() - 16.0 * d)).abs() < 0.01, "the main button ends 16 above the bar");
     assert!(e.text.y + e.text.h < e.second.y, "the words end above the buttons");
     assert!((e.open.y - (e.second.y + e.second.h + 12.0 * d)).abs() < 0.01);
     assert_eq!(EMPTY_TITLE, "Nothing in your library yet");
-    assert_eq!(EMPTY_TEXT, "Find something on Browse and tap Add to library. It shows up here.");
     assert_eq!(st.empty_library_buttons(), [e.open, e.second], "the same rectangles for taps");
     tap_rect(&mut st, &db, e.open);
     assert_eq!(st.screen, Screen::Main(MainTab::Browse));

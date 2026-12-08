@@ -28,9 +28,12 @@ pub struct EmptyPage {
     pub layout: EmptyLayout,
 }
 
-/// How many lines a grey line of `text` takes in `avail` px of room: counted from its length
+/// How many lines a grey line of `text` takes in `avail` px of room (none for no words): counted from its length
 /// (about 7.8 dp a letter), so the drawing and the button under it agree without measuring.
 pub fn empty_text_lines(text: &str, avail: f32, d: f32) -> usize {
+    if text.trim().is_empty() {
+        return 0;
+    }
     ((text.chars().count() as f32 * 7.8 / (avail / d.max(0.01))).ceil() as usize).clamp(1, 4)
 }
 
@@ -43,7 +46,7 @@ impl EmptyLayout {
         let icon_s = 64.0 * d;
         let icon = Rect::new(left + (width - icon_s) * 0.5, top, icon_s, icon_s);
         let title = Rect::new(left + 2.0 * gp::SIDE_DP * d, icon.y + icon.h + 16.0 * d, width - 4.0 * gp::SIDE_DP * d, 21.0 * d);
-        let text = Rect::new(title.x, title.y + title.h + 6.0 * d, title.w, lines as f32 * 21.0 * d);
+        let text = Rect::new(title.x, title.y + title.h + if lines > 0 { 6.0 * d } else { 0.0 }, title.w, lines as f32 * 21.0 * d);
         let open = Rect::new(title.x, text.y + text.h + 24.0 * d, title.w, first_h_dp * d);
         let second = Rect::new(title.x, open.y + open.h + if first_h_dp > 0.0 { 12.0 * d } else { 0.0 }, title.w, second_h_dp * d);
         EmptyLayout { icon, title, text, lines, open, second }
@@ -65,12 +68,12 @@ impl EmptyLayout {
         let second = Rect::new(bx, open.y - if first_h > 0.0 && second_h > 0.0 { 12.0 * d } else { 0.0 } - second_h * d, bw, second_h * d);
         let stack_top = if second_h > 0.0 { second.y } else if first_h > 0.0 { open.y } else { bottom };
         let icon_s = 56.0 * d;
-        let block = icon_s + (14.0 + 21.0 + 6.0 + lines as f32 * 21.0) * d;
+        let block = icon_s + (14.0 + 21.0 + if lines > 0 { 6.0 } else { 0.0 } + lines as f32 * 21.0) * d;
         let free = (stack_top - 16.0 * d) - top - block;
         let y0 = top + (free * 0.42).max(0.0);
         let icon = Rect::new(left + (width - icon_s) * 0.5, y0, icon_s, icon_s);
         let title = Rect::new(left + 2.0 * gp::SIDE_DP * d, icon.y + icon.h + 14.0 * d, width - 4.0 * gp::SIDE_DP * d, 21.0 * d);
-        let text = Rect::new(title.x, title.y + title.h + 6.0 * d, title.w, lines as f32 * 21.0 * d);
+        let text = Rect::new(title.x, title.y + title.h + if lines > 0 { 6.0 * d } else { 0.0 }, title.w, lines as f32 * 21.0 * d);
         EmptyLayout { icon, title, text, lines, open, second }
     }
 }
@@ -119,29 +122,18 @@ impl AppState {
         }
         let anime = self.kind() == 1;
         let title = if anime { "No new episodes" } else { "No new chapters" };
-        let text = if self.desktop {
-            if anime { "Click Check now to look for new episodes." } else { "Click Check now to look for new chapters." }
-        } else if anime {
-            "Pull down to check for new episodes."
-        } else {
-            "Pull down to check for new chapters."
-        };
-        Some(self.one_button_page(EmptyIcon::Retry, title, text, Some("Check now")))
+        Some(self.one_button_page(EmptyIcon::Retry, title, "", Some("Check now")))
     }
 
     /// History with nothing in it: "Nothing read yet". A search that finds no row is "Nothing matches".
     pub fn history_empty_page(&self) -> Option<EmptyPage> {
         let anime = self.kind() == 1;
         if self.history.is_empty() {
-            let (title, text) = if anime {
-                ("Nothing watched yet", "Episodes you play show up here, so you can pick up where you left off.")
-            } else {
-                ("Nothing read yet", "Chapters you open show up here, so you can pick up where you left off.")
-            };
-            return Some(self.one_button_page(EmptyIcon::Clock, title, text, Some("Open Library")));
+            let title = if anime { "Nothing watched yet" } else { "Nothing read yet" };
+            return Some(self.one_button_page(EmptyIcon::Clock, title, "", Some("Open Library")));
         }
         let none_match = !self.history_query.trim().is_empty() && !self.history_layout().iter().any(|(_, _, r)| matches!(r, HistoryRow::Item(_)));
-        none_match.then(|| self.one_button_page(EmptyIcon::Clock, "Nothing matches", "Try another word.", None))
+        none_match.then(|| self.one_button_page(EmptyIcon::Clock, "Nothing matches", "", None))
     }
 
     /// Browse with no sources to show: "No sources yet", with the Extensions button.
@@ -150,10 +142,9 @@ impl AppState {
             return None;
         }
         if !self.source_query.trim().is_empty() {
-            return Some(self.one_button_page(EmptyIcon::Compass, "Nothing matches", "Try another word.", None));
+            return Some(self.one_button_page(EmptyIcon::Compass, "Nothing matches", "", None));
         }
-        let text = if self.kind() == 1 { "Add a list of extensions to get anime sites to watch from." } else { "Add a list of extensions to get manga sites to read from." };
-        Some(self.empty_page(EmptyIcon::Compass, "No sources yet", text, Some("Extensions"), Some("Read my own files")))
+        Some(self.empty_page(EmptyIcon::Compass, "No sources yet", "", Some("Extensions"), Some("Read my own files")))
     }
 
     /// A tap on an empty page's button: true when the page had it and the tap was on it.
@@ -169,7 +160,7 @@ impl AppState {
                     return false;
                 }
                 if self.queue_library_sync() == 0 && self.lib_sync.is_none() {
-                    self.toast("Nothing to check yet. Add titles to your library first.");
+                    self.toast("Nothing to check yet");
                 }
                 true
             }

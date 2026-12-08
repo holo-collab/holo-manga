@@ -128,7 +128,7 @@ fn a_first_controller_press_on_a_first_start_turns_it_on_once() {
     assert!(st.big.first_start && !st.big_on());
     assert!(st.big_note_input(true, &db));
     assert!(st.big_on());
-    assert!(st.active_toast().is_some_and(|t| t.contains("F10")));
+    assert_eq!(st.active_toast(), Some(BIG_ON_NOTE), "a state word and no instruction");
     st.set_big_screen(false, true, &db);
     assert!(st.settings.big_screen_chosen);
 

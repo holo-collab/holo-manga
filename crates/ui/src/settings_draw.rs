@@ -180,9 +180,11 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
         let (msg, sub) = st.downloads_empty_words();
         let view_h = (st.page_bottom() - hb).max(1.0);
         let mw = r.measure(msg, pal.px(Role::Heading, d), cw, pal.weight(Role::Heading));
-        let sw = r.measure(sub, pal.px(Role::RowDesc, d), cw - 64.0 * d, pal.weight(Role::RowDesc));
         r.text(gl, batch, msg, left + (cw - mw) * 0.5, hb + view_h * 0.40, pal.px(Role::Heading, d), cw, Rgba::hex(pal.text), pal.weight(Role::Heading));
-        r.text(gl, batch, sub, left + (cw - sw.min(cw - 64.0 * d)) * 0.5, hb + view_h * 0.40 + 26.0 * d, pal.px(Role::RowDesc, d), cw - 64.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        if !sub.is_empty() {
+            let sw = r.measure(sub, pal.px(Role::RowDesc, d), cw - 64.0 * d, pal.weight(Role::RowDesc));
+            r.text(gl, batch, sub, left + (cw - sw.min(cw - 64.0 * d)) * 0.5, hb + view_h * 0.40 + 26.0 * d, pal.px(Role::RowDesc, d), cw - 64.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        }
         return;
     }
     st.max_scroll = st.downloads_max_scroll_of(&view);

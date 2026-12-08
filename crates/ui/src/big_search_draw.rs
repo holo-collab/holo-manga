@@ -31,17 +31,17 @@ pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
                 Some(src) => format!("Search {}", src.name),
                 None => SEARCH_EMPTY.0.to_string(),
             };
-            let sub = if typing { "Choose Done when you have typed it" } else { SEARCH_EMPTY.1 };
+            let sub = SEARCH_EMPTY.1;
             parts::state_block(gl, r, batch, st, area, &line, sub, None);
         }
         SearchView::Searching(n) => {
             let line = format!("Searching {}...", site_count_words(n));
-            parts::state_block(gl, r, batch, st, area, &line, "The library answers first, the sites as they reply", None);
+            parts::state_block(gl, r, batch, st, area, &line, "", None);
         }
         SearchView::Nothing(q) => {
             let line = format!("Nothing found for \u{201c}{q}\u{201d}");
             let hit = st.big_focus_target().is_some_and(|t| t.rect == state_geom(area, h, true).button);
-            parts::state_block(gl, r, batch, st, area, &line, "Check the spelling, or try fewer words", Some((SEARCH_EDIT, hit)));
+            parts::state_block(gl, r, batch, st, area, &line, "", Some((SEARCH_EDIT, hit)));
         }
         SearchView::Results => {
             let lay = st.big_search_layout(st.big.scroll);

@@ -456,8 +456,8 @@ fn a_title_with_no_chapters_says_so_in_the_normal_apps_words() {
     assert_eq!(st.big_page(), Some(BigPage::Title));
     assert_eq!(st.title_body(), TitleBody::Content);
     // A pad cannot pull down, so big mode drops that half of the normal page's sentence.
-    assert_eq!(st.bs_title_empty_words(), Some("No chapters yet."));
-    assert!(st.title_empty_words().starts_with("No chapters yet."), "the normal page keeps its own words");
+    assert_eq!(st.bs_title_empty_words(), Some("No chapters yet"));
+    assert_eq!(st.title_empty_words(), "No chapters yet", "the normal page says the same");
     // X checks again, as the normal page's refresh does, and the strip says so.
     assert!(st.big_hints().contains(&(PadButton::X, "Check again")), "{:?}", st.big_hints());
     st.take_cmds();
@@ -489,7 +489,7 @@ fn an_anime_with_no_episodes_says_episodes() {
         &PageSpec { title: "A placeholder anime", description: "", anime: true, source_id: 5, in_library: false, chapters: 0 },
     );
     st.detail_loading = false;
-    assert_eq!(st.bs_title_empty_words(), Some("No episodes yet."));
+    assert_eq!(st.bs_title_empty_words(), Some("No episodes yet"));
 }
 
 #[test]

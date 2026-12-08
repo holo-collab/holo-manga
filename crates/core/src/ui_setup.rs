@@ -126,8 +126,6 @@ pub fn disk_free_bytes(path: &str) -> Option<u64> {
 
 /// Hours the three chips on the Storage page set.
 pub const SETUP_EVERY: [u32; 3] = [12, 24, 168];
-pub const SETUP_FOLDER_NOTE: &str = "Backups go straight into it, your own manga in its local folder.";
-pub const SETUP_LISTS_INFO: &str = "You can add or remove lists later in Browse, then Extensions.";
 
 /// The most common languages, in the order the page lists them.
 const COMMON_LANGS: [&str; 7] = ["en", "id", "ja", "es", "pt-br", "fr", "de"];
@@ -185,7 +183,6 @@ pub struct SetupLayout {
     pub done_note: Rect,
     pub folder_card: Rect,
     pub folder_row: Rect,
-    pub folder_note: Rect,
     pub backup_card: Rect,
     pub row_auto: Rect,
     pub toggle: Rect,
@@ -197,7 +194,6 @@ pub struct SetupLayout {
     pub labels: [Rect; 2],
     pub fields: [Rect; 2],
     pub notes: [Rect; 2],
-    pub info: Rect,
     pub search: Rect,
     pub lang_card: Rect,
     pub lang_rows: Vec<Rect>,
@@ -518,11 +514,7 @@ impl AppState {
 
     pub fn setup_body(&self, page: SetupPage) -> String {
         match page {
-            SetupPage::Welcome => "Read manga and watch anime from the sites you choose. A few quick steps: the look, storage, lists and languages.".into(),
-            SetupPage::Storage => "Pick a folder. Holo Manga saves backups there, and reads manga files you put in it yourself. Downloads stay inside the app.".into(),
-            SetupPage::Lists => "A list is a web address that tells Holo Manga which sites you can read from. Holo Manga doesn't come with any, so paste the address of a list you trust.".into(),
-            SetupPage::Languages => "Sites and chapters show only these. You can change this later in Settings, Browse.".into(),
-            SetupPage::Done => "You can change any of this later in Settings.".into(),
+            SetupPage::Welcome | SetupPage::Storage | SetupPage::Lists | SetupPage::Languages | SetupPage::Done => String::new(),
             SetupPage::Restored => self.setup_restored_line(),
         }
     }
@@ -664,10 +656,10 @@ impl AppState {
     pub fn setup_done_note(&self) -> Option<String> {
         let c = self.setup_list_counts();
         match c.loading {
-            0 if c.added == 0 => Some("No sources yet. Add a list to see manga and anime in Browse.".into()),
+            0 if c.added == 0 => Some("No sources yet".into()),
             0 => None,
-            1 => Some("The list that's still loading finishes on its own. Its sites show up in Browse when it's done.".into()),
-            _ => Some("The lists that are still loading finish on their own. Their sites show up in Browse when they're done.".into()),
+            1 => Some("A list is still loading".into()),
+            _ => Some("Lists are still loading".into()),
         }
     }
 
@@ -676,7 +668,7 @@ impl AppState {
         match self.setup_list_status(kind) {
             ListStatus::Empty => None,
             ListStatus::Loading => Some(("Checking the list...".into(), true)),
-            ListStatus::Loaded => Some(("List added. Its extensions are ready in Browse.".into(), true)),
+            ListStatus::Loaded => Some(("List added".into(), true)),
             ListStatus::Failed(why) => Some((why, false)),
         }
     }
@@ -731,7 +723,7 @@ impl AppState {
             None => ListStatus::Loaded,
             Some(e) => {
                 let e: String = e.trim().chars().take(70).collect();
-                ListStatus::Failed(format!("Couldn't load that list ({e}). {} the box to try another address.", if big { "Press A on" } else { "Tap" }))
+                ListStatus::Failed(format!("Couldn't load that list ({e})"))
             }
         };
         self.needs_redraw = true;
@@ -826,6 +818,8 @@ impl AppState {
         let (x, w) = self.setup_column();
         let mut l = SetupLayout { x, w, ..Default::default() };
         let lines = |i: usize| self.setup_lines[i].max(1) as f32;
+        // A page with no sentence under its title keeps no room (and no gap) for one.
+        let has_body = !self.setup_body(page).is_empty();
         let modern = self.modern();
         let band = matches!(page, SetupPage::Storage | SetupPage::Lists | SetupPage::Languages);
 
@@ -885,7 +879,8 @@ impl AppState {
         // Content, from the top.
         let mut y = l.view_top;
         let title_h = lines(0) * LINE_TITLE * d;
-        let body_h = lines(1) * LINE_BODY * d;
+        let body_h = if has_body { lines(1) * LINE_BODY * d } else { 0.0 };
+        let body_gap = |gap: f32| if has_body { gap * d } else { 0.0 };
         match page {
             SetupPage::Welcome => {
                 y += g(if head { 24.0 } else { 100.0 }) * d;
@@ -894,7 +889,7 @@ impl AppState {
                 l.logo = Rect::new(centre - lg * 0.5 * d, y, lg * d, lg * d);
                 y += l.logo.h + g(28.0) * d;
                 l.title = Rect::new(x, y, w, title_h);
-                y += title_h + 12.0 * d;
+                y += title_h + body_gap(12.0);
                 l.body = Rect::new(x, y, w, body_h);
                 y += body_h + g(20.0) * d;
                 // Two small look cards side by side; tapping one switches the look at once.
@@ -911,7 +906,7 @@ impl AppState {
             SetupPage::Done => {
                 y += g(if head { 16.0 } else { 40.0 }) * d;
                 l.title = Rect::new(x, y, w, title_h);
-                y += title_h + 8.0 * d;
+                y += title_h + body_gap(8.0);
                 l.body = Rect::new(x, y, w, body_h);
                 y += body_h + g(24.0) * d;
                 l.done_card = Rect::new(x, y, w, 3.0 * DONE_ROW_DP * d + 2.0 * d);
@@ -941,7 +936,7 @@ impl AppState {
             _ => {
                 y += g(24.0) * d;
                 l.title = Rect::new(x, y, w, title_h);
-                y += title_h + 10.0 * d;
+                y += title_h + body_gap(10.0);
                 l.body = Rect::new(x, y, w, body_h);
                 y += body_h;
             }
@@ -951,9 +946,7 @@ impl AppState {
             SetupPage::Storage => {
                 y += g(24.0) * d;
                 l.folder_row = Rect::new(x, y, w, 68.0 * d);
-                let note_h = 22.0 * d + lines(2) * 18.0 * d;
-                l.folder_note = Rect::new(x, y + 69.0 * d, w, note_h);
-                l.folder_card = Rect::new(x, y, w, 69.0 * d + note_h);
+                l.folder_card = Rect::new(x, y, w, 68.0 * d);
                 y += l.folder_card.h + g(14.0) * d;
                 let c0 = y;
                 l.row_auto = Rect::new(x, y, w, 66.0 * d);
@@ -990,8 +983,7 @@ impl AppState {
                     }
                     y += g(22.0) * d;
                 }
-                l.info = Rect::new(x, y, w, 28.0 * d + lines(2) * 19.0 * d);
-                y += l.info.h;
+                y -= g(22.0) * d;
             }
             SetupPage::Languages => {
                 y += g(20.0) * d;
@@ -1135,7 +1127,7 @@ impl AppState {
         self.settings.auto_backup_hours = hours;
         let _ = db.save_settings(&self.settings);
         if hours > 0 && self.settings.auto_backup_folder.is_empty() {
-            self.toast("Pick the folder the backups go in");
+            self.toast("No backup folder chosen");
             self.cmds.push(AppCmd::PickAutoBackupFolder);
         }
         self.announce_auto_backup();

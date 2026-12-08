@@ -75,18 +75,6 @@ impl ErrorCause {
             ErrorCause::Other => "Something else went wrong",
         }
     }
-
-    pub fn hint(self) -> &'static str {
-        match self {
-            ErrorCause::NoConnection => "Check the connection and try again.",
-            ErrorCause::Lookup => "Check the connection, or turn on Secure address lookup in Settings, Library.",
-            ErrorCause::Connect => "The site may be down or blocked on this network. Try again later.",
-            ErrorCause::Refused => "The site may want a browser check. Open it once from Browse, then try again.",
-            ErrorCause::TimedOut => "The site was too slow to answer. Try again later.",
-            ErrorCause::PageChanged => "The extension needs an update. Look under Extensions in Browse.",
-            ErrorCause::Other => "Open the technical details if you need to report it.",
-        }
-    }
 }
 
 /// The titles that failed for one cause on one site.
@@ -265,7 +253,6 @@ impl AppState {
                     parts.push(UePart { kind, y: *cy, h });
                     *cy += h;
                 };
-                push(UeKind::Hint, self.ue_lines(grp.cause.hint(), UE_EM_SMALL * d, g.body_text_w) as f32 * 17.0 * d + 10.0 * d, &mut cy);
                 push(UeKind::Details, 46.0 * d, &mut cy);
                 if self.ue_details {
                     push(UeKind::Raw, self.ue_lines(&grp.raw, UE_EM_RAW * d, g.body_text_w) as f32 * 16.0 * d + 12.0 * d, &mut cy);

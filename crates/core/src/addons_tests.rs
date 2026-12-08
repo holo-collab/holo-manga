@@ -589,7 +589,7 @@ fn finishing_a_download_unlocks_what_waited_without_switching_anything_on() {
     assert_eq!(format!("{:?}", st.settings), before, "nothing was switched on");
     assert_eq!(st.feature_blocked(Feature::RtxUpscaler), None);
     assert!(list(&st, Choice::PlayerUpscaler).iter().all(|(_, b)| !*b), "no restart: the line is choosable at once");
-    assert!(st.active_toast().unwrap().starts_with("NVIDIA's RTX video files ready."), "{:?}", st.active_toast());
+    assert!(st.active_toast().unwrap().starts_with("NVIDIA's RTX video files ready"), "{:?}", st.active_toast());
     let i = st.choice_options(Choice::PlayerUpscaler).0.iter().position(|n| n == "NVIDIA RTX").unwrap();
     st.apply_choice(Choice::PlayerUpscaler, i, &db);
     assert_eq!(st.settings.player_upscaler, "rtx");

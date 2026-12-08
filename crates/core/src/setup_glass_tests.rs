@@ -150,12 +150,15 @@ fn back_is_there_from_step_two_on_and_goes_one_page_back() {
 }
 
 #[test]
-fn the_lists_step_says_what_a_list_is_and_that_you_supply_the_address() {
-    let (st, _db) = guide(Look::Modern);
-    let body = st.setup_body(SetupPage::Lists).to_lowercase();
-    assert!(body.contains("a list is"), "{body}");
-    assert!(body.contains("address"), "{body}");
-    assert!(body.contains("paste"), "{body}");
+fn the_steps_have_a_title_and_no_explaining_sentence() {
+    let (mut st, db) = guide(Look::Modern);
+    for page in [SetupPage::Welcome, SetupPage::Storage, SetupPage::Lists, SetupPage::Languages, SetupPage::Done] {
+        at(&mut st, &db, page);
+        assert!(!AppState::setup_title(page).is_empty());
+        assert_eq!(st.setup_body(page), "", "{page:?}: the title names the step; nothing more");
+        let l = st.setup_layout();
+        assert_eq!(l.body.h, 0.0, "{page:?}: no room is kept for a sentence");
+    }
 }
 
 // ---- the honest end ----
@@ -229,12 +232,12 @@ fn the_note_about_loading_lists_shows_only_while_one_is_loading() {
     add_list(&mut st, &db, MediaKind::Manga, "https://m.example/index.min.json", ListStatus::Loading);
     assert_eq!(
         st.setup_done_note().as_deref(),
-        Some("The list that's still loading finishes on its own. Its sites show up in Browse when it's done.")
+        Some("A list is still loading")
     );
     add_list(&mut st, &db, MediaKind::Anime, "https://a.example/index.min.json", ListStatus::Loading);
     assert_eq!(
         st.setup_done_note().as_deref(),
-        Some("The lists that are still loading finish on their own. Their sites show up in Browse when they're done.")
+        Some("Lists are still loading")
     );
     st.on_setup_repo_loaded("https://m.example/index.min.json", None);
     st.on_setup_repo_loaded("https://a.example/index.min.json", None);
@@ -456,13 +459,10 @@ fn welcome_keeps_both_buttons_and_everything_on_screen_on_small_phones() {
 }
 
 #[test]
-fn the_welcome_words_match_the_real_steps() {
+fn the_welcome_page_is_a_title_and_the_two_looks() {
     let (st, _db) = guide(Look::Modern);
-    let b = st.setup_body(SetupPage::Welcome);
-    assert!(!b.contains("Three"), "{b}");
-    for w in ["look", "storage", "lists", "languages"] {
-        assert!(b.contains(w), "{b}");
-    }
+    assert_eq!(AppState::setup_title(SetupPage::Welcome), "Welcome to Holo Manga");
+    assert_eq!(st.setup_body(SetupPage::Welcome), "");
 }
 
 fn ext(name: &str, kind: i32, ids: &[i64]) -> RepoExtension {

@@ -250,8 +250,7 @@ impl AppState {
     /// own, or None when there are rows or the page is waiting or failed.
     pub fn bs_title_empty_words(&self) -> Option<&'static str> {
         let empty = self.detail_manga.is_some() && self.title_body() == TitleBody::Content && self.title_rows().is_empty();
-        // The normal page says "Pull down to load them", which a pad cannot do: X checks again.
-        empty.then(|| if self.bs_title_anime() { "No episodes yet." } else { "No chapters yet." })
+        empty.then(|| Self::empty_list_words(self.bs_title_anime()))
     }
 
     /// "Episodes" and how many are watched.

@@ -17,9 +17,9 @@ pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let room = st.bs_state_area();
     if st.big.updates.rows.is_empty() {
         let (line, sub) = if st.lib_sync.is_some() {
-            ("Checking for new chapters and episodes", "This can take a minute")
+            ("Checking for new chapters and episodes", "")
         } else {
-            ("No new chapters or episodes", "Check for updates to look for new ones")
+            ("No new chapters or episodes", "")
         };
         parts::state_block(gl, r, batch, st, room, line, sub, Some(("Check for updates", focus == Some(BUTTON_ID))));
         return;

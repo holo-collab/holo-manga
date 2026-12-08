@@ -1,5 +1,5 @@
 //! Updates on the phone: no refresh button (pull the page down instead, with the same pill as
-//! the Library), the note "Checked … ago · pull down to check now", rows on the row grid with
+//! the Library), the note "Checked … ago", rows on the row grid with
 //! the board's words, and the Manga | Anime control that taps where it is drawn.
 
 use super::*;
@@ -105,13 +105,13 @@ fn how_long_ago_is_said_in_plain_everyday_words() {
 fn the_note_line_says_when_the_library_was_last_checked_and_how_to_check_again() {
     let (_db, mut st) = phone(Look::Modern);
     st.updates_checked_ms = NOW - 2 * HOUR;
-    assert_eq!(st.updates_note(), "Checked 2 hours ago · pull down to check now");
+    assert_eq!(st.updates_note(), "Checked 2 hours ago");
     st.clock_ms = NOW as u64 + 3 * HOUR as u64;
-    assert_eq!(st.updates_note(), "Checked 5 hours ago · pull down to check now");
+    assert_eq!(st.updates_note(), "Checked 5 hours ago");
     st.updates_checked_ms = st.clock_ms as i64 - 20_000;
-    assert_eq!(st.updates_note(), "Checked just now · pull down to check now");
+    assert_eq!(st.updates_note(), "Checked just now");
     st.updates_checked_ms = 0;
-    assert_eq!(st.updates_note(), "Not checked yet · pull down to check now");
+    assert_eq!(st.updates_note(), "Not checked yet");
 }
 
 #[test]
@@ -120,7 +120,7 @@ fn the_note_is_worked_out_again_only_when_the_minute_changes() {
     st.updates_checked_ms = NOW - 10 * MIN;
     let base = (NOW / MIN) * MIN;
     st.clock_ms = base as u64 + 5_000;
-    assert_eq!(st.updates_note(), "Checked 10 minutes ago · pull down to check now");
+    assert_eq!(st.updates_note(), "Checked 10 minutes ago");
     let built = st.updates_note_builds;
     // Many frames inside the same minute cost nothing.
     for ms in [6_000u64, 20_000, 59_000] {
@@ -130,11 +130,11 @@ fn the_note_is_worked_out_again_only_when_the_minute_changes() {
     assert_eq!(st.updates_note_builds, built, "same minute: the words are kept");
     // The next minute builds them once.
     st.clock_ms = base as u64 + MIN as u64 + 1_000;
-    assert_eq!(st.updates_note(), "Checked 11 minutes ago · pull down to check now");
+    assert_eq!(st.updates_note(), "Checked 11 minutes ago");
     assert_eq!(st.updates_note_builds, built + 1);
     // A new check time builds them again at once.
     st.updates_checked_ms = st.clock_ms as i64;
-    assert_eq!(st.updates_note(), "Checked just now · pull down to check now");
+    assert_eq!(st.updates_note(), "Checked just now");
     assert_eq!(st.updates_note_builds, built + 2);
 }
 

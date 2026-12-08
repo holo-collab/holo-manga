@@ -44,7 +44,7 @@ pub struct SearchLayout {
     pub content_h: f32,
 }
 
-pub const SEARCH_EMPTY: (&str, &str) = ("Search your library and the sites", "Choose the box above to type");
+pub const SEARCH_EMPTY: (&str, &str) = ("Search your library and the sites", "");
 pub const SEARCH_EDIT: &str = "Edit search";
 pub const SEARCH_LIBRARY: &str = "In your library";
 

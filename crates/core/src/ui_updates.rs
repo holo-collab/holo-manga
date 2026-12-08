@@ -428,8 +428,7 @@ impl AppState {
         let minute = (self.clock_ms as i64).div_euclid(60_000);
         if self.updates_note_cache.0 != minute || self.updates_note_cache.1 != self.updates_checked_ms {
             let when = if self.updates_checked_ms <= 0 { "Not checked yet".to_string() } else { format!("Checked {}", ago_words(self.clock_ms as i64 - self.updates_checked_ms)) };
-            let hint = if self.desktop { "" } else { " · pull down to check now" };
-            self.updates_note_cache = (minute, self.updates_checked_ms, format!("{when}{hint}"));
+            self.updates_note_cache = (minute, self.updates_checked_ms, when);
             self.updates_note_builds += 1;
         }
         &self.updates_note_cache.2

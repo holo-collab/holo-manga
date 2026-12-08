@@ -34,10 +34,8 @@ pub const LIBRARY_PILL_ACTION: &str = "Stop";
 /// The shrunk tab bar: the current tab's icon and word in a pill 52 high.
 pub const MINI_BAR_H_DP: f32 = 52.0;
 pub const EMPTY_TITLE: &str = "Nothing in your library yet";
-/// The empty Private view's words (today's Private library page's own).
+/// The empty Private view's words.
 pub const PRIVATE_EMPTY_TITLE: &str = "Private Library is empty";
-pub const PRIVATE_EMPTY_TEXT: &str = "Restore a private backup, or tap Private on a title's page";
-pub const EMPTY_TEXT: &str = "Find something on Browse and tap Add to library. It shows up here.";
 /// How far the lifted cover of the hold menu is wide, and the menu.
 const LIFT_W_DP: f32 = 150.0;
 const MENU_W_DP: f32 = 250.0;
@@ -451,13 +449,6 @@ impl AppState {
 
     // ---- the empty page ----
 
-    /// How many lines the empty page's words take: counted from the length, so the drawing and
-    /// the buttons under them agree without measuring.
-    fn empty_lines(&self) -> usize {
-        let w = (self.empty_column().1 - 4.0 * gp::SIDE_DP * self.density) / self.density;
-        ((EMPTY_TEXT.chars().count() as f32 * 7.8 / w).ceil() as usize).clamp(1, 4)
-    }
-
     /// What the second button of the empty page says.
     pub fn empty_second_label(&self) -> String {
         self.other_side_label().unwrap_or_else(|| "Restore a backup".to_string())
@@ -473,17 +464,15 @@ impl AppState {
         let (left, width) = self.empty_column();
         let m = self.modern();
         if self.private_view() {
-            // Today's private page: its words and one button (Restore backup).
-            let lines = empty_text_lines(&self.neutral_words(PRIVATE_EMPTY_TEXT), width - 4.0 * gp::SIDE_DP * d, d);
+            // Today's private page: its heading and one button (Restore backup).
             let h = ui_parts::button_h_dp(ui_parts::ButtonSize::Standard, m);
-            return Some(self.empty_build(left, width, top + 96.0 * d, lines, h, 0.0));
+            return Some(self.empty_build(left, width, top + 96.0 * d, 0, h, 0.0));
         }
-        let lines = self.empty_lines();
         Some(self.empty_build(
             left,
             width,
             top + 96.0 * d,
-            lines,
+            0,
             ui_parts::button_h_dp(ui_parts::ButtonSize::Main, m),
             ui_parts::button_h_dp(ui_parts::ButtonSize::Standard, m),
         ))

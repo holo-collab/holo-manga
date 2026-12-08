@@ -380,7 +380,7 @@ fn already_translated_needs_a_second_tap() {
     tc.finish();
     ch.downloaded_path = tc.path();
     st.on_translate_button(&ch, &db, 1_000);
-    assert_eq!(st.active_toast().unwrap(), "Already translated · tap again to translate again");
+    assert_eq!(st.active_toast().unwrap(), "Already translated");
     assert_eq!(count(&st, |c| matches!(c, AppCmd::TranslateChapter { .. })), 0);
     st.on_translate_button(&ch, &db, 3_000);
     assert_eq!(count(&st, |c| matches!(c, AppCmd::TranslateChapter { .. })), 1);

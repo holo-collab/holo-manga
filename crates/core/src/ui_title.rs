@@ -337,7 +337,7 @@ impl AppState {
     }
 
     pub(crate) fn empty_list_words(anime: bool) -> &'static str {
-        if anime { "No episodes yet. Pull down to load them." } else { "No chapters yet. Pull down to load them." }
+        if anime { "No episodes yet" } else { "No chapters yet" }
     }
 
     pub fn title_body(&self) -> TitleBody {

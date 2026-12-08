@@ -379,7 +379,7 @@ fn empty_sections_are_hidden_and_nothing_queued_shows_the_empty_state() {
     assert!(st.downloads_layout().is_empty());
     st.download_jobs.push(job(9, DlState::Finished));
     assert!(st.downloads_empty(), "finished ones are not queued");
-    assert_eq!(st.downloads_empty_words(), ("Nothing downloading", "Chapters you download show up here"));
+    assert_eq!(st.downloads_empty_words(), ("Nothing downloading", ""));
 }
 
 #[test]

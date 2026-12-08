@@ -202,15 +202,15 @@ impl AppState {
                 .then(|| self.repo_extensions.iter().find(|e| e.kind == self.kind() && e.nsfw != 0 && e.name.to_ascii_lowercase().contains(&q)))
                 .flatten();
             return Some(match hidden {
-                Some(e) => format!("{} is marked 18+, and 18+ sites are hidden. To see it, turn on Show 18+ / NSFW sources in Settings, Browse.", e.name),
-                None => format!("No extension's name matches \"{}\".", self.ext_query),
+                Some(e) => format!("{} is hidden (18+)", e.name),
+                None => "Nothing matches".to_string(),
             });
         }
         Some(
             match self.ext_lang_filter.as_str() {
-                "INST" => "None installed yet. Pick All to see every extension.",
-                "NEED" => "Your library doesn't need any missing extensions.",
-                _ => "None in this language. Pick All to see every extension.",
+                "INST" => "None installed",
+                "NEED" => "No missing extensions",
+                _ => "None in this language",
             }
             .to_string(),
         )

@@ -523,7 +523,7 @@ impl AppState {
         self.history_dialog = Some(HistoryDialog {
             count: n,
             title: format!("Clear {side} history?"),
-            text: format!("This removes {entries}. Your library and downloads stay as they are."),
+            text: format!("This removes {entries}."),
             go: "Clear".into(),
             ext_pkg: None,
             library_id: None,

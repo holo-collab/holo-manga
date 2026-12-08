@@ -88,7 +88,7 @@ impl AppState {
         self.settings.auto_backup_hours = AUTO_BACKUP_HOURS[(cur + 1) % AUTO_BACKUP_HOURS.len()];
         let _ = db.save_settings(&self.settings);
         if self.settings.auto_backup_hours > 0 && self.settings.auto_backup_folder.is_empty() {
-            self.toast("Pick the folder the backups go in");
+            self.toast("No backup folder chosen");
             self.cmds.push(AppCmd::PickAutoBackupFolder);
         }
         self.announce_auto_backup();
