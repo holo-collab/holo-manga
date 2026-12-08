@@ -21,6 +21,8 @@ int64_t holo_rs_now_ms(void* user);
 void holo_rs_sleep_ms(void* user, int32_t ms);
 int32_t holo_rs_next_cmd(void* user);
 void holo_rs_result(void* user, const uint8_t* data, uint32_t len);
+// Fills buf with the system's secure random bytes; 0 when it did.
+int32_t holo_rs_random(uint8_t* buf, uint32_t len);
 
 // What the runtime's user data points to: the app's own pointer, and the work one command may do.
 typedef struct {
@@ -269,12 +271,8 @@ m3ApiRawFunction(w_random_get) {
     m3ApiGetArg(int32_t, len);
     if (len < 0) m3ApiReturn(28);
     m3ApiCheckMem(buf, len);
-    // Not for secrets: the converted code only seeds hash tables and the like with it.
-    uint64_t x = (uint64_t) holo_rs_now_ms(USER) * 0x9E3779B97F4A7C15ull ^ (uintptr_t) buf;
-    for (int32_t i = 0; i < len; i++) {
-        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
-        buf[i] = (uint8_t) x;
-    }
+    // The system's secure random bytes: a module may make keys or tokens with them.
+    if (len > 0 && holo_rs_random(buf, (uint32_t) len) != 0) m3ApiReturn(29);
     m3ApiReturn(W_OK);
 }
 

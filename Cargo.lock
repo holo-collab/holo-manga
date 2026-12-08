@@ -1912,6 +1912,7 @@ name = "holo-ext-wasm"
 version = "0.6.1"
 dependencies = [
  "cc",
+ "getrandom 0.2.17",
  "log",
  "memmap2",
  "serde",

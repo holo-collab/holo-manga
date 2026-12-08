@@ -127,6 +127,13 @@ unsafe extern "C" fn holo_rs_log(user: *mut c_void, msg: *const u8, len: u32) {
     unsafe { imports(user).log(bytes(msg, len)) }
 }
 
+/// Fills [buf] with the system's secure random bytes: 0 when it did, -1 when the system could not.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn holo_rs_random(buf: *mut u8, len: u32) -> i32 {
+    let buf: &mut [u8] = if len == 0 || buf.is_null() { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(buf, len as usize) } };
+    if getrandom::getrandom(buf).is_ok() { 0 } else { -1 }
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn holo_rs_now_ms(user: *mut c_void) -> i64 {
     unsafe { imports(user).now_ms() }
@@ -145,4 +152,74 @@ unsafe extern "C" fn holo_rs_next_cmd(user: *mut c_void) -> i32 {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn holo_rs_result(user: *mut c_void, data: *const u8, len: u32) {
     unsafe { imports(user).result(bytes(data, len)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Asks the system for 32 random bytes and hands them back as the command's answer.
+    const ASKS_FOR_BYTES: &str = r#"(module
+      (import "wasi_snapshot_preview1" "random_get" (func $random (param i32 i32) (result i32)))
+      (import "holo" "result" (func $result (param i32 i32)))
+      (import "holo" "http" (func (param i32 i32) (result i32)))
+      (import "holo" "take" (func (param i32 i32)))
+      (import "holo" "next_cmd" (func (result i32)))
+      (memory (export "memory") 1)
+      (func (export "_start")
+        (if (i32.ne (call $random (i32.const 0) (i32.const 32)) (i32.const 0)) (then unreachable))
+        (call $result (i32.const 0) (i32.const 32))))"#;
+
+    /// A host whose clock never moves, so that anything seeded from the clock repeats exactly.
+    #[derive(Default)]
+    struct FrozenClock {
+        answer: Vec<u8>,
+        /// How many times the clock was read.
+        clock_reads: u32,
+    }
+
+    impl Imports for FrozenClock {
+        fn http(&mut self, _: &[u8]) -> i32 {
+            -1
+        }
+        fn take(&mut self, _: &mut [u8]) -> bool {
+            false
+        }
+        fn pref_get(&mut self, _: &[u8]) -> i32 {
+            -1
+        }
+        fn pref_set(&mut self, _: &[u8], _: Option<&[u8]>) {}
+        fn log(&mut self, _: &[u8]) {}
+        fn now_ms(&mut self) -> i64 {
+            self.clock_reads += 1;
+            1_700_000_000_000
+        }
+        fn sleep_ms(&mut self, _: i32) {}
+        fn next_cmd(&mut self) -> i32 {
+            -1
+        }
+        fn result(&mut self, data: &[u8]) {
+            self.answer = data.to_vec();
+        }
+    }
+
+    fn random_bytes() -> (Vec<u8>, u32) {
+        let module = wat::parse_str(ASKS_FOR_BYTES).unwrap();
+        let mut host = FrozenClock::default();
+        let ended = run(&module, Limits::default(), &mut host).unwrap();
+        assert!(ended.error.is_none(), "the module failed: {:?}", ended.error);
+        (host.answer, host.clock_reads)
+    }
+
+    /// The system's random bytes are for secrets (a module may make keys or tokens with them), so
+    /// they must not be a function of the clock or of where the buffer sits: two runs with the
+    /// same clock and the same layout still differ.
+    #[test]
+    fn random_bytes_do_not_come_from_the_clock() {
+        let ((a, reads_a), (b, reads_b)) = (random_bytes(), random_bytes());
+        assert_eq!((reads_a, reads_b), (0, 0), "the random bytes were made from the clock");
+        assert_eq!((a.len(), b.len()), (32, 32));
+        assert_ne!(a, b, "two runs with one clock gave the same 'random' bytes");
+        assert!(a.iter().any(|&x| x != 0) && a.iter().collect::<std::collections::HashSet<_>>().len() > 8, "bytes look unspread: {a:?}");
+    }
 }
