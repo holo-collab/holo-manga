@@ -661,11 +661,14 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     // The new window has not been told the bar icon colour yet.
                     state.forget_bars();
                     let db_path = data_dir.join("manga.db");
-                    let opened = MangaDb::open(&db_path).unwrap_or_else(|_| MangaDb::open_in_memory().expect("in-memory db"));
+                    let real = MangaDb::open(&db_path);
+                    let on_file = real.is_ok();
+                    let opened = real.unwrap_or_else(|_| MangaDb::open_in_memory().expect("in-memory db"));
                     state.load_from_db(&opened);
                     // A library check's answers are saved, and the library read, on a thread of
-                    // their own, so lists keep gliding while a check runs.
-                    state.check_writes_elsewhere = check_writer::start(&db_path);
+                    // their own, so lists keep gliding while a check runs. Not when this side
+                    // fell back to a database in memory: the thread would write the file instead.
+                    state.check_writes_elsewhere = on_file && check_writer::start(&db_path);
                     // Who is signed in is read from the account files; no thread, no network.
                     state.on_tracking_start(&data_dir, holo_track::clients::usable(holo_track::Platform::Phone), &opened);
                     tracking::init(&data_dir);

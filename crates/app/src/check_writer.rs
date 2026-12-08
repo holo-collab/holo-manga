@@ -48,8 +48,13 @@ pub(crate) fn start(db_path: &Path) -> bool {
 pub(crate) fn take(cmd: AppCmd) -> Option<AppCmd> {
     match cmd {
         AppCmd::SaveCheckAnswer(_) | AppCmd::ReadLibrary(_) => {
-            if let Some(tx) = JOBS.get() {
-                let _ = tx.lock().unwrap().send(cmd);
+            match JOBS.get() {
+                Some(tx) => {
+                    if tx.lock().unwrap().send(cmd).is_err() {
+                        log::error!("check writer: the thread is gone, a save or read was dropped");
+                    }
+                }
+                None => log::error!("check writer: not started, a save or read was dropped"),
             }
             None
         }
