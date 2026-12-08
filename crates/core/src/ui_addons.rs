@@ -217,7 +217,7 @@ impl AppState {
         self.addons.tio_update = crate::addons::TorrentioUpdate { asked: true, offer: None, updating: false };
         self.addons.clear_run(Addon::Torrentio);
         if note == "restart" {
-            self.toast("Torrentio updated");
+            self.toast("Torrentio updated. Close the app and open it again to run the new version.");
         } else {
             self.toast("Torrentio updated");
         }

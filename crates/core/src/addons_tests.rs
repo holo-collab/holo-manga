@@ -822,7 +822,7 @@ fn an_update_that_needs_the_app_restarted_says_so() {
     let b = button(&st, Addon::Torrentio, AddonButton::Update);
     tap(&mut st, &db, b, 1_000);
     st.on_torrentio_updated("restart");
-    assert!(st.active_toast().is_some_and(|t| t == "Torrentio updated"), "{:?}", st.active_toast());
+    assert!(st.active_toast().is_some_and(|t| t.starts_with("Torrentio updated.") && t.contains("open it again")), "{:?}", st.active_toast());
 }
 
 #[test]
