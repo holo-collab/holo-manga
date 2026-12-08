@@ -764,10 +764,11 @@ pub const EXT_CHIP_ROW_H: f32 = 40.0;
 pub const REPO_CARD_H: f32 = 124.0;
 /// Modern's repositories page (dp): a list's row, its buttons, the field above them and the
 /// label over the card.
-pub const REPO_ROW_H: f32 = 128.0;
-pub const REPO_BUTTON_H: f32 = 36.0;
+pub const REPO_ROW_H: f32 = glass_parts::TEXT_CARD_H_DP;
+pub const REPO_BUTTON_H: f32 = glass_parts::TEXT_CARD_BUTTON_DP;
 pub const REPO_PASTE_H: f32 = 52.0;
-pub const REPO_LABEL_H: f32 = 30.0;
+/// The label over the card: its own box and the room under it (the shared label's).
+pub const REPO_LABEL_H: f32 = glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP;
 
 /// One running library update.
 #[derive(Clone, Debug, Default)]
@@ -9003,7 +9004,7 @@ impl AppState {
     /// Top of the label above the glass page's card of lists.
     pub fn repo_label_y(&self) -> f32 {
         let d = self.density;
-        self.repo_paste_rect().map_or(0.0, |p| p.y + p.h + 12.0 * d)
+        self.repo_paste_rect().map_or(0.0, |p| p.y + p.h + glass_parts::LABEL_TOP_DP * d)
     }
 
     /// The glass page's card holding the rows (with no list, the one sentence's height).
@@ -9047,7 +9048,7 @@ impl AppState {
         let d = self.density;
         let c = self.repo_card_rect(i);
         if self.repos_glass() {
-            return Rect::new(c.x + c.w - (16.0 + 88.0) * d, c.y + c.h - (12.0 + REPO_BUTTON_H) * d, 88.0 * d, REPO_BUTTON_H * d);
+            return Rect::new(c.x + c.w - (16.0 + 88.0) * d, c.y + c.h - (glass_parts::TEXT_CARD_PAD_DP + REPO_BUTTON_H) * d, 88.0 * d, REPO_BUTTON_H * d);
         }
         Rect::new(c.x + c.w - 100.0 * d, c.y + c.h - (8.0 + ui_parts::BUTTON_H_DP) * d, 92.0 * d, ui_parts::BUTTON_H_DP * d)
     }

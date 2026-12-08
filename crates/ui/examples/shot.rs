@@ -4,7 +4,7 @@
 use manga_core::db::MangaDb;
 use manga_core::model::{PageInfo, ChapterItem, ExtensionRepo, HistoryEntry, Look, MangaItem, MediaKind, RepoExtension, SourceInfo, ThemeMode, UpdateEntry};
 use manga_core::ui::{HistoryDialog, LibSheetTab, ToastAction, AppCmd, AppState, BrowseSubTab, DlState, DownloadJob, MainTab, Screen, SettingsSection, PROMPT_ADD_CATEGORY};
-use manga_draw::batch::Batch;
+use manga_draw::batch::{Batch, Instance, KIND_GLYPH, KIND_SHAPE};
 use manga_platform::gpu::Gl;
 use manga_platform::page_pass::PagePass;
 use manga_platform::render::{Renderer, RendererConfig};
@@ -75,6 +75,8 @@ struct Dev {
 fn dev(size: &str) -> Dev {
     match size {
         "iphone" => Dev { w: 402.0, h: 874.0, d: 3.0, top: 59.0, bot: 34.0, desktop: false },
+        // A phone as wide as ever but tall enough to lay a whole page out with no scrolling (for the audit).
+        "tall" => Dev { w: 360.0, h: 2400.0, d: 3.0, top: 28.0, bot: 16.0, desktop: false },
         "desktop" => Dev { w: 1280.0, h: 800.0, d: 1.0, top: 0.0, bot: 0.0, desktop: true },
         _ => Dev { w: 360.0, h: 720.0, d: 3.0, top: 28.0, bot: 16.0, desktop: false },
     }
@@ -394,7 +396,7 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
     (db, st)
 }
 
-fn render(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, o: &Opt) -> (u32, u32, Vec<u8>) {
+fn render(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, o: &Opt) -> (u32, u32, Vec<u8>, Vec<Instance>) {
     let size = (st.window_w() as u32, st.height as u32);
     let d = st.density;
     // The cover store is made big enough for every title first, as the app does while it scrolls.
@@ -430,7 +432,244 @@ fn render(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, o:
     }
     draw_app(gl, r, pages, &mut batch, st);
     let px = gl.capture(size);
-    (size.0, size.1, px)
+    (size.0, size.1, px, batch.instances().to_vec())
+}
+
+
+// ---- The spacing audit ----
+
+/// One card's inner spaces (dp) and the gap to the label under it.
+#[derive(Clone, Debug, Default)]
+pub struct CardPads {
+    pub top: Option<f32>,
+    pub bottom: Option<f32>,
+    pub left: f32,
+    pub right: Option<f32>,
+    /// From the card's foot to the baseline of the next section label.
+    pub to_next_label: Option<f32>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PageAudit {
+    /// Label baseline to the card under it, one per section label.
+    pub labels: Vec<f32>,
+    pub cards: Vec<CardPads>,
+}
+
+struct Line {
+    x0: f32,
+    top: f32,
+    base: f32,
+}
+
+/// Reads the spaces off what a frame drew: the cards (filled rounded boxes the width of the page
+/// less its two margins, in the colour that covers most area), the letters in and out of them, and
+/// the labels (letters outside the cards that start at the card text line, 32 in).
+pub fn audit_page(st: &AppState, inst: &[Instance]) -> PageAudit {
+    let d = st.density;
+    let side = 16.0;
+    let (win_w, hb, bar) = (st.width / d, st.header_bottom() / d, st.bottom_bar_top() / d);
+    let dp = |i: &Instance| [i.rect[0] / d, i.rect[1] / d, i.rect[2] / d, i.rect[3] / d];
+    let shape = |i: &Instance| i.params[3] == KIND_SHAPE;
+    let cands: Vec<(&Instance, [f32; 4])> = inst
+        .iter()
+        .filter(|i| shape(i) && i.params[1] == 0.0 && i.color[3] > 0.95)
+        .map(|i| (i, dp(i)))
+        .filter(|(_, r)| (r[2] - (win_w - 2.0 * side)).abs() < 1.0 && (r[0] - side).abs() < 1.0 && r[3] >= 40.0)
+        .collect();
+    let key = |c: &[f32; 4]| ((c[0] * 255.0) as i32, (c[1] * 255.0) as i32, (c[2] * 255.0) as i32);
+    let mut area: std::collections::HashMap<(i32, i32, i32), f32> = Default::default();
+    for (i, r) in &cands {
+        *area.entry(key(&i.color)).or_default() += r[2] * r[3];
+    }
+    let Some((&best, _)) = area.iter().max_by(|a, b| a.1.total_cmp(b.1)) else { return PageAudit::default() };
+    let mut cards: Vec<[f32; 4]> = cands.iter().filter(|(i, _)| key(&i.color) == best).map(|(_, r)| *r).collect();
+    cards.sort_by(|a, b| a[1].total_cmp(&b[1]).then(a[3].total_cmp(&b[3])));
+    cards.dedup_by(|a, b| (a[1] - b[1]).abs() < 0.2 && (a[3] - b[3]).abs() < 0.2);
+    let inside = |r: &[f32; 4], c: &[f32; 4]| {
+        let (cx, cy) = (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+        cx >= c[0] && cx <= c[0] + c[2] && cy >= c[1] && cy <= c[1] + c[3]
+    };
+    // What is drawn inside each card: letters, pictures, small shapes (no rules, no backgrounds).
+    let mut out = PageAudit::default();
+    for c in &cards {
+        let mut top = f32::MAX;
+        let (mut bottom, mut left, mut right) = (f32::MIN, f32::MAX, f32::MIN);
+        for i in inst {
+            let r = dp(i);
+            let kind = i.params[3];
+            // Shadows and glows (a switch knob's) are not content.
+            let ok = kind == KIND_GLYPH || (kind == KIND_SHAPE && i.params[2] == 0.0) || kind == 1.0;
+            let big = r[2] >= c[2] - 2.0 || (r[3] < 2.5 && r[2] > 0.4 * c[2]);
+            if !ok || big || r[2] * r[3] == 0.0 || !inside(&r, c) {
+                continue;
+            }
+            top = top.min(r[1]);
+            bottom = bottom.max(r[1] + r[3]);
+            left = left.min(r[0]);
+            // The right space is the end control's (a mark, a switch, a button), not the length of a text.
+            if kind != KIND_GLYPH {
+                right = right.max(r[0] + r[2]);
+            }
+        }
+        if top == f32::MAX {
+            continue;
+        }
+        // A card cut by the header or the bar has no true top or foot.
+        let cut_top = c[1] < hb - 0.5;
+        let cut_bottom = c[1] + c[3] > bar + 0.5;
+        out.cards.push(CardPads {
+            top: (!cut_top).then_some(top - c[1]),
+            bottom: (!cut_bottom).then_some(c[1] + c[3] - bottom),
+            left: left - c[0],
+            // An end control sits within a short way of the edge; a lone shape at the left is not one.
+            right: (right > f32::MIN).then_some(c[0] + c[2] - right).filter(|r| *r < 40.0),
+            to_next_label: None,
+        });
+    }
+    // Lines of letters outside the cards, between the header and the bar.
+    let mut glyphs: Vec<[f32; 4]> = inst
+        .iter()
+        .filter(|i| i.params[3] == KIND_GLYPH)
+        .map(dp)
+        .filter(|r| r[2] * r[3] > 0.0 && r[1] > hb && r[1] + r[3] < bar && !cards.iter().any(|c| inside(r, c)))
+        .collect();
+    glyphs.sort_by(|a, b| (a[1] + a[3] * 0.5).total_cmp(&(b[1] + b[3] * 0.5)));
+    let mut groups: Vec<Vec<[f32; 4]>> = Vec::new();
+    for g in glyphs {
+        let cy = g[1] + g[3] * 0.5;
+        match groups.last_mut() {
+            Some(l) if cy - (l[l.len() - 1][1] + l[l.len() - 1][3] * 0.5) < 8.0 => l.push(g),
+            _ => groups.push(vec![g]),
+        }
+    }
+    let lines: Vec<Line> = groups
+        .iter()
+        .map(|g| {
+            let mut bottoms: Vec<f32> = g.iter().map(|r| r[1] + r[3]).collect();
+            bottoms.sort_by(f32::total_cmp);
+            Line { x0: g.iter().map(|r| r[0]).fold(f32::MAX, f32::min), top: g.iter().map(|r| r[1]).fold(f32::MAX, f32::min), base: bottoms[bottoms.len() / 2] }
+        })
+        .collect();
+    // A label is the last line before a card that starts at the card text line (32 in).
+    for (k, l) in lines.iter().enumerate() {
+        let Some(ci) = cards.iter().position(|c| c[1] > l.base) else { continue };
+        let next_line = lines.get(k + 1).map(|n| n.top);
+        if next_line.is_some_and(|t| t < cards[ci][1]) || !(31.0..=36.0).contains(&l.x0) {
+            continue;
+        }
+        out.labels.push(cards[ci][1] - l.base);
+        // The card above it (if any) gets the gap to this label.
+        if ci > 0 {
+            let prev = &cards[ci - 1];
+            if let Some(p) = out.cards.get_mut(ci - 1) {
+                let _ = prev;
+                p.to_next_label = Some(l.base - (prev[1] + prev[3]));
+            }
+        }
+    }
+    out
+}
+
+/// The kinds of number the audit compares across pages.
+const KINDS: [&str; 6] = ["label to card", "top", "bottom", "left", "right", "card to label"];
+
+fn values(a: &PageAudit) -> Vec<(usize, f32)> {
+    let mut v: Vec<(usize, f32)> = a.labels.iter().map(|x| (0, *x)).collect();
+    for c in &a.cards {
+        v.extend(c.top.map(|x| (1, x)));
+        v.extend(c.bottom.map(|x| (2, x)));
+        v.push((3, c.left));
+        v.extend(c.right.map(|x| (4, x)));
+        v.extend(c.to_next_label.map(|x| (5, x)));
+    }
+    v
+}
+
+/// The most common value (to half a dp) of each kind over every page.
+pub fn majority(all: &[(String, PageAudit)]) -> [f32; 6] {
+    let mut m = [0.0; 6];
+    for (k, slot) in m.iter_mut().enumerate() {
+        let mut count: std::collections::HashMap<i32, usize> = Default::default();
+        for (_, a) in all {
+            for (kind, x) in values(a) {
+                if kind == k {
+                    *count.entry((x * 2.0).round() as i32).or_default() += 1;
+                }
+            }
+        }
+        *slot = count.iter().max_by_key(|(v, n)| (**n, -**v)).map_or(0.0, |(v, _)| *v as f32 / 2.0);
+    }
+    m
+}
+
+/// Every value that is not within a dp of its kind's majority: (page, kind, value, majority).
+pub fn flags(all: &[(String, PageAudit)]) -> Vec<(String, &'static str, f32, f32)> {
+    let m = majority(all);
+    let mut out = Vec::new();
+    for (name, a) in all {
+        for (kind, x) in values(a) {
+            // The top and foot of a card follow its rows (content centred in rows of their own
+            // heights), so they are compared with each other, not with the majority.
+            if kind != 1 && kind != 2 && (x - m[kind]).abs() > 1.25 {
+                out.push((name.clone(), KINDS[kind], x, m[kind]));
+            }
+        }
+        for c in &a.cards {
+            if let (Some(t), Some(b)) = (c.top, c.bottom) {
+                if (t - b).abs() > 1.25 {
+                    out.push((name.clone(), "top differs from bottom", t, b));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The pages that hold cards, drawn whole on a tall phone, with their spaces.
+pub fn audit_all(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, look: Look) -> Vec<(String, PageAudit)> {
+    let mut all = Vec::new();
+    // Pages whose picture is a sheet, a question or a message over another page, or only buttons.
+    const OVER: [&str; 9] = ["alert", "text-question", "reader-settings", "library-filter", "toast", "toast-undo", "video-error", "library-empty", "library"];
+    for p in PAGES.iter().filter(|p| !OVER.contains(p)) {
+        for (suffix, o) in [("", Opt { page: (*p).into(), size: "tall".into(), look, ..Opt::default() })] {
+            let (mut st, _) = {
+                let (_db, st) = setup(&o);
+                (st, ())
+            };
+            let (_, _, _, inst) = render(gl, r, pages, &mut st, &o);
+            all.push((format!("{p}{suffix}"), audit_page(&st, &inst)));
+        }
+    }
+    // The pages with an extension list in its other states.
+    for (name, page, ext) in [("extensions-updates", "extensions", "updates"), ("repos-updates", "repos", "updates")] {
+        let o = Opt { page: page.into(), ext: ext.into(), size: "tall".into(), look, ..Opt::default() };
+        let (_db, mut st) = setup(&o);
+        let (_, _, _, inst) = render(gl, r, pages, &mut st, &o);
+        all.push((name.to_string(), audit_page(&st, &inst)));
+    }
+    all
+}
+
+fn print_audit(all: &[(String, PageAudit)]) {
+    let m = majority(all);
+    let f = |x: f32, kind: usize| if kind != 1 && kind != 2 && (x - m[kind]).abs() > 1.25 { format!("{x:.1}*") } else { format!("{x:.1}") };
+    println!("majority (dp): label baseline to card {:.1} | card top {:.1} | card bottom {:.1} | left {:.1} | right {:.1} | card to next label baseline {:.1}", m[0], m[1], m[2], m[3], m[4], m[5]);
+    println!("a * marks a value more than 1 dp from its kind's majority, or a card whose top and bottom differ by more than 1 dp (top and bottom follow the rows, so they are only compared with each other)\n");
+    for (name, a) in all {
+        if a.labels.is_empty() && a.cards.is_empty() {
+            println!("{name}: no cards");
+            continue;
+        }
+        let labels: Vec<String> = a.labels.iter().map(|x| f(*x, 0)).collect();
+        println!("{name}: labels [{}]", labels.join(" "));
+        for (i, c) in a.cards.iter().enumerate() {
+            let opt = |v: Option<f32>, k: usize| v.map_or("-".to_string(), |x| f(x, k));
+            let asym = c.top.zip(c.bottom).is_some_and(|(t, b)| (t - b).abs() > 1.25);
+            println!("  card {i}: top {} bottom {}{} left {} right {} to next label {}", opt(c.top, 1), opt(c.bottom, 2), if asym { "*" } else { "" }, f(c.left, 3), opt(c.right, 4), opt(c.to_next_label, 5));
+        }
+    }
+    println!("\n{} flagged", flags(all).len());
 }
 
 fn save_png(path: &str, w: u32, h: u32, px: &[u8]) {
@@ -509,7 +748,7 @@ fn parse(args: &[String]) -> Opt {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args[0] == "--help" {
-        eprintln!("shot <page> <out.png> [--size phone|iphone|desktop] [--look modern|classic] [--theme dark|light] [--glass on|off]\n  [--scroll dp] [--side manga|anime] [--bar full|pill] [--ext current|updates] [--keyboard]\nshot all <outdir>      every page, phone size, dark and light\nshot gaps              header-button gap of each sub-page (Browse extensions in both states too), in dp\npages: {} (extensions = the Browse tab list; repos = the repository page)", PAGES.join(" "));
+        eprintln!("shot <page> <out.png> [--size phone|iphone|desktop] [--look modern|classic] [--theme dark|light] [--glass on|off]\n  [--scroll dp] [--side manga|anime] [--bar full|pill] [--ext current|updates] [--keyboard]\nshot all <outdir>      every page, phone size, dark and light\nshot audit [classic]   the spaces of every card and label, flagged against the majority\nshot gaps              header-button gap of each sub-page (Browse extensions in both states too), in dp\npages: {} (extensions = the Browse tab list; repos = the repository page)", PAGES.join(" "));
         return;
     }
     let t0 = std::time::Instant::now();
@@ -519,7 +758,7 @@ fn main() {
     let mut pages = PagePass::new(&gl);
     let run = |gl: &Gl, r: &mut Renderer, pages: &mut PagePass, o: &Opt| {
         let (_db, mut st) = setup(o);
-        let (w, h, px) = render(gl, r, pages, &mut st, o);
+        let (w, h, px, _) = render(gl, r, pages, &mut st, o);
         (st, w, h, px)
     };
     match args[0].as_str() {
@@ -552,6 +791,11 @@ fn main() {
                 let (_, w, h, px) = run(&gl, &mut r, &mut pages, &o);
                 save_png(&format!("{dir}/{name}.png"), w, h, &px);
             }
+        }
+        "audit" => {
+            let look = if args.iter().any(|a| a == "classic") { Look::Classic } else { Look::Modern };
+            let all = audit_all(&gl, &mut r, &mut pages, look);
+            print_audit(&all);
         }
         "gaps" => {
             println!("| page | light dp | dark dp |");

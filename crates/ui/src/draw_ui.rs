@@ -4872,7 +4872,7 @@ fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
         batch.rect(list, Rgba::hex(pal.card), pal.r_card * d);
         r.text(gl, batch, "No lists yet", list.x + 16.0 * d, list.y + list.h * 0.5 + 5.5 * d, pal.px(Role::RowDesc, d), list.w - 32.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
     } else {
-        draw_section_label(gl, r, batch, pal, d, "Your lists", cx + gp::LABEL_X_DP * d, label_y + 21.0 * d, cw - 2.0 * gp::LABEL_X_DP * d);
+        glass::draw_label(gl, r, batch, pal, d, cx, label_y, cw - 2.0 * gp::LABEL_X_DP * d, "Your lists");
         batch.rect(list, Rgba::hex(pal.card), pal.r_card * d);
     }
     for i in 0..st.repos.len() {
@@ -4885,17 +4885,17 @@ fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
             draw_row_divider(batch, pal, d, cx, cw, 16.0, c.y);
         }
         let tw = c.w - 32.0 * d;
-        r.text(gl, batch, &manga_core::ui::repo_label(&repo.url), c.x + 16.0 * d, c.y + 28.0 * d, pal.px(Role::RowTitle, d), tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-        r.text(gl, batch, &repo.url, c.x + 16.0 * d, c.y + 48.0 * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+        r.text(gl, batch, &manga_core::ui::repo_label(&repo.url), c.x + 16.0 * d, c.y + gp::TEXT_CARD_BASELINE_DP * d, pal.px(Role::RowTitle, d), tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        r.text(gl, batch, &repo.url, c.x + 16.0 * d, c.y + (gp::TEXT_CARD_BASELINE_DP + gp::TEXT_CARD_LINE_DP) * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
         let count = st.repo_extension_count(&repo);
         let kind = st.repo_kind_label(&repo);
         let info = if count == 0 { "Loading extensions...".to_string() } else { format!("{kind}  ·  {count} extensions") };
         let mut ix = c.x + 16.0 * d;
         if count == 0 {
             let ph = st.spin_phase();
-            ix += draw_wait_mark(batch, pal, &mut st.indicator_drawn, ph, d, ix, c.y + 63.0 * d);
+            ix += draw_wait_mark(batch, pal, &mut st.indicator_drawn, ph, d, ix, c.y + (gp::TEXT_CARD_BASELINE_DP + 2.0 * gp::TEXT_CARD_LINE_DP - 5.0) * d);
         }
-        r.text(gl, batch, &info, ix, c.y + 68.0 * d, pal.px(Role::Meta, d), (tw - (ix - c.x - 16.0 * d)).max(20.0 * d), Rgba::hex(pal.sub), pal.weight(Role::Meta));
+        r.text(gl, batch, &info, ix, c.y + (gp::TEXT_CARD_BASELINE_DP + 2.0 * gp::TEXT_CARD_LINE_DP) * d, pal.px(Role::Meta, d), (tw - (ix - c.x - 16.0 * d)).max(20.0 * d), Rgba::hex(pal.sub), pal.weight(Role::Meta));
         let (rf, rm) = (st.repo_refresh_rect(i), st.repo_remove_rect(i));
         let pending = st.repo_remove_pending(repo.id);
         let again = says(st, "Tap again");
@@ -5039,15 +5039,19 @@ fn draw_extensions_body(
                 };
                 let card = Rect::new(cx + PAGE_INSET * d, y, cw - 2.0 * PAGE_INSET * d, rh);
                 batch.rect(card, Rgba::hex(pal.card), pal.r_card * d);
-                glass::draw_line_icon(batch, LineIcon::Puzzle, card.x + 30.0 * d, y + rh * 0.5, 22.0 * d, glass::glass_ink(pal, false));
+                // The icon and the words stand where a row's do (the shared row grid).
+                let g = gp::row_grid(card, gp::RowLead::Icon, gp::RowEnd::None, d);
+                let lead = g.lead.unwrap_or_default();
+                glass::draw_line_icon(batch, LineIcon::Puzzle, lead.x + lead.w * 0.5, lead.y + lead.h * 0.5, 22.0 * d, glass::glass_ink(pal, false));
                 let b = st.ext_banner_button(y);
-                let tx = card.x + 58.0 * d;
+                let tx = g.text_x;
                 let tw = b.x - tx - 10.0 * d;
                 // A card with one line has it centred beside the icon.
-                let title_y = if sub.is_empty() { label_baseline(y, rh, pal.px(Role::RowTitle, d)) } else { y + 27.0 * d };
+                let title_y = if sub.is_empty() { label_baseline(y, rh, pal.px(Role::RowTitle, d)) } else { y + gp::SUMMARY_TITLE_BASE_DP * d };
                 r.text(gl, batch, &title, tx, title_y, pal.px(Role::RowTitle, d), tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
                 if !sub.is_empty() {
-                    draw_wrapped_text(gl, r, batch, &sub, tx, y + 46.0 * d, pal.px(Role::Meta, d), 16.0 * d, tw, 2, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+                    // One line, cut with "…" when the names are many: a second line would not fit the card.
+                    r.text(gl, batch, &sub, tx, y + gp::SUMMARY_SUB_BASE_DP * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
                 }
                 if !label.is_empty() {
                     crate::parts::draw_nested_button(gl, r, batch, pal, d, b, label, ButtonKind::Tinted, false);
@@ -5121,7 +5125,8 @@ fn draw_extensions_body(
     if !st.ext_query.is_empty() {
         r.text(gl, batch, "Clear", st.width - 66.0 * d, y + 21.0 * d, pal.px(Role::Chip, d), 56.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Chip));
     }
-    y += if quiet_header { 4.0 } else { 32.0 } * d;
+    // The header row's own height (it grows under a card, to leave the shared label gap).
+    y += st.ext_top_rows().last().map_or(if quiet_header { 4.0 * d } else { 32.0 * d }, |r| r.1);
 
     let row_h = st.ext_row_dp() * d;
     let manage_y = y0 + st.ext_manage_row_y(filtered.len());
@@ -5938,7 +5943,6 @@ fn draw_categories(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     if modern && !wide {
         draw_list_card_at(batch, pal, d, st.width, top - st.scroll_y, st.categories.len(), row_h, PAGE_INSET);
     }
-    let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     for (i, cat) in st.categories.iter().enumerate() {
         let (fx, fw, ry) = st.deep_cell(i, row_h);
         let y = top + ry - st.scroll_y;
@@ -5950,17 +5954,22 @@ fn draw_categories(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
                 // A tile in a column is its own card.
                 batch.rect(Rect::new(fx + PAGE_INSET * d, y, fw - 2.0 * PAGE_INSET * d, row_h), Rgba::hex(pal.card), pal.r_card * d);
             } else if i > 0 {
-                draw_row_divider_at(batch, pal, d, fx, fw, 12.0, y, PAGE_INSET);
+                draw_row_divider_at(batch, pal, d, fx, fw, gp::ROW_PAD_X_DP, y, PAGE_INSET);
             }
         } else {
             batch.rect(Rect::new(fx, y, fw, row_h - d), Rgba::hex(pal.card), 0.0);
         }
-        r.text(gl, batch, &cat.name, fx + 18.0 * d + sh, y + 35.0 * d, pal.px(Role::RowTitle, d), fw - 76.0 * d - 2.0 * sh, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        // The words and the cross stand where every row's do (the shared row grid).
+        let row = if modern { Rect::new(fx + PAGE_INSET * d, y, fw - 2.0 * PAGE_INSET * d, row_h) } else { Rect::new(fx, y, fw, row_h - d) };
+        let g = gp::row_grid(row, gp::RowLead::None, gp::RowEnd::Glyph, d);
+        let end = g.end.unwrap_or_default();
+        let (ex, ey) = (end.x + end.w * 0.5, end.y + end.h * 0.5);
+        r.text(gl, batch, &cat.name, g.text_x, label_baseline(row.y, row.h, pal.px(Role::RowTitle, d)), pal.px(Role::RowTitle, d), (end.x - g.text_x).max(1.0), Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         // A drawn cross (not the letter): grey in Modern, red in Classic.
         if pal.round {
-            draw_clear_mark(batch, pal, d, fx + fw - 28.0 * d - sh, y + row_h * 0.5);
+            draw_clear_mark(batch, pal, d, ex, ey);
         } else {
-            draw_close_icon(batch, fx + fw - 28.0 * d - sh, y + row_h * 0.5, d, Rgba::hex(pal.red));
+            draw_close_icon(batch, ex, ey, d, Rgba::hex(pal.red));
         }
     }
 }
