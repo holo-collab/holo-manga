@@ -2034,3 +2034,26 @@ fn a_new_sign_in_remembers_which_registration_it_was_made_with() {
     h.wait_for("a sign-in", |e| matches!(e, Event::SignedIn { .. }));
     assert_eq!(load_accounts(&h.dir)[0].client, Some(Platform::Desktop));
 }
+
+// The shape of a backup made before the registration was kept: refresh tokens, no platform.
+#[test]
+fn an_unmarked_bangumi_sign_in_from_a_computer_renews_on_a_phone_by_trying_the_other_registration() {
+    let bgm = crate::trackers::BANGUMI;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(401, r#"{"error":"invalid_client"}"#), FakeAnswer::Json(200, MAL_TOKENS), FakeAnswer::Json(200, r#"{"username":"holo","nickname":"Holo"}"#)]);
+    save_account(&h.dir, &Account { tracker: bgm, token: Token::new("old".into()), renew: Some(Token::new("ren-b".into())), expires_ms: T0 - 1, expired: false, user: "holo".into(), client: None }).unwrap();
+    h.job(Job::CheckAccount { tracker: bgm });
+    assert!(h.bodies()[0].contains("client_id=bgm-phone") && h.bodies()[1].contains("client_id=bgm-desktop") && h.bodies()[1].contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A47821%2Fbangumi"), "{:?}", h.bodies());
+    let a = &load_accounts(&h.dir)[0];
+    assert!(!a.expired && a.client == Some(Platform::Desktop) && a.token.expose() != "old");
+}
+
+#[test]
+fn an_unmarked_sign_in_on_the_computer_that_made_it_renews_with_one_ask() {
+    let comick = crate::trackers::COMICK;
+    let mut h = H::build(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/comick_tokens.json")), FakeAnswer::Json(200, include_str!("../testdata/comick_me.json"))], Platform::Desktop, 0, None);
+    save_account(&h.dir, &Account { tracker: comick, token: Token::new("old".into()), renew: Some(Token::new("ren-c".into())), expires_ms: T0 - 1, expired: false, user: "u".into(), client: None }).unwrap();
+    h.job(Job::CheckAccount { tracker: comick });
+    assert_eq!(h.bodies().iter().filter(|b| b.contains("grant_type=refresh_token")).count(), 1, "{:?}", h.bodies());
+    assert!(h.bodies()[0].contains("client_id=test-client"));
+    assert!(!load_accounts(&h.dir)[0].expired);
+}
