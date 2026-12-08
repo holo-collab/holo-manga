@@ -5,7 +5,9 @@ use crate::paths::Paths;
 use crate::script::{self, Step};
 use crate::uikit::{self, Ev, Geometry, Phase, Ui};
 use manga_core::db::MangaDb;
-use manga_core::ui::{AppCmd, AppState, MainTab, Screen};
+use manga_core::ui::{AppCmd, AppState};
+#[cfg(feature = "samples")]
+use manga_core::ui::{MainTab, Screen};
 use manga_draw::batch::Batch;
 use manga_platform::Gl;
 use manga_platform::page_pass::PagePass;
@@ -193,6 +195,8 @@ struct App {
     reduced: Option<bool>,
     look_read: bool,
     frames: u64,
+    /// Say so when the first picture after coming back is drawn.
+    log_next_draw: bool,
     stats: FrameStats,
     script: VecDeque<Step>,
     next_step: Instant,
@@ -242,6 +246,7 @@ pub fn background() {
 pub fn foreground() {
     with_app(|app| {
         log::info!("FOREGROUND frames={}", app.frames);
+        app.log_next_draw = true;
         app.dirty = true;
     });
 }
@@ -362,12 +367,14 @@ impl App {
         let dark = ui.dark();
         if !self.look_read || dark != self.state.system_dark {
             self.look_read = true;
+            log::info!("system look: dark={dark}");
             self.state.on_system_look(dark, &ui.language());
             self.dirty = true;
         }
         let rm = ui.reduce_motion();
         if self.reduced != Some(rm) {
             self.reduced = Some(rm);
+            log::info!("system reduce motion: {rm}");
             self.state.set_system_reduced(rm);
             self.dirty = true;
         }
@@ -376,6 +383,8 @@ impl App {
     /// The requests the app made of the phone.
     fn run_cmds(&mut self, ui: &Ui) {
         let s = self.scale();
+        // The phone asks its questions itself: this turns them into the typing line below.
+        self.state.sync_prompt();
         let cmds = self.state.take_cmds();
         for cmd in cmds {
             let Some(cmd) = self.host.handle(cmd) else { continue };
@@ -400,6 +409,7 @@ impl App {
     fn deliver(&mut self) {
         for m in self.host.poll() {
             match m {
+                Msg::Cover { key, w, h, .. } if key == "probe" => log::info!("COVER PROBE {w}x{h}"),
                 Msg::Cover { key, w, h, rgba } => match self.gfx.as_mut() {
                     Some(g) => manga_ui::covers::deliver_cover(&g.gl, &mut g.renderer, &mut self.state, &key, w, h, &rgba, false),
                     None => self.state.on_cover_result(&key, false),
@@ -459,6 +469,9 @@ impl App {
         let _ = g.pages.hdr_shown();
         g.gl.queue.present(frame);
         self.frames += 1;
+        if std::mem::take(&mut self.log_next_draw) {
+            log::info!("DRAWN after return, frames={}", self.frames);
+        }
         // The first pictures after start-up are drawn again: layout and fonts settle in them.
         self.dirty = g.renderer.wants_redraw() || self.frames < 4;
         self.stats.record(started, started.elapsed());
@@ -627,12 +640,23 @@ pub fn start() {
         });
         let mut st = AppState::new(3.0);
         st.load_from_db(&db);
+        // Test aid: `--skip-setup=modern|classic` answers the first-run guide.
+        if let Some(look) = arg("--skip-setup=") {
+            st.settings.look = if look == "classic" { manga_core::model::Look::Classic } else { manga_core::model::Look::Modern };
+            st.settings.frosted_glass = true;
+            st.settings.setup_done = true;
+            st.screen = manga_core::ui::Screen::Main(manga_core::ui::MainTab::Library);
+            st.save_settings_if_changed(&db);
+        }
         st.show_setup_if_needed();
         (db, st)
     };
-    state.screen = Screen::Main(MainTab::Library);
+    // The sample Library skips the first-run guide; a real start goes through it.
+    #[cfg(feature = "samples")]
+    {
+        state.screen = Screen::Main(MainTab::Library);
+    }
     state.cmds.clear();
-    let _ = MainTab::Library;
 
     let app = App {
         state,
@@ -652,6 +676,7 @@ pub fn start() {
         reduced: None,
         look_read: false,
         frames: 0,
+        log_next_draw: false,
         stats: FrameStats { measuring: false, on: args.iter().any(|a| a == "--frame-log"), window_start: None, last_start: None, work_ms: Vec::new(), gap_ms: Vec::new() },
         script: arg("--script=").map(|s| script::parse(&s).into()).unwrap_or_default(),
         next_step: Instant::now() + Duration::from_millis(1500),
@@ -660,6 +685,11 @@ pub fn start() {
         #[cfg(feature = "samples")]
         covers_painted: false,
     };
+    // Test aid: `--probe-cover=URL` fetches one picture through the cover path and says what came.
+    let mut app = app;
+    if let Some(url) = arg("--probe-cover=") {
+        app.state.cmds.push(AppCmd::FetchCoverImage { source_id: 0, cover_key: "probe".into(), url });
+    }
     APP.with(|a| *a.borrow_mut() = Some(app));
     uikit::with_ui(|ui| ui.kick());
 }
