@@ -22,12 +22,23 @@ use crate::parts::{draw_book_mark, wrap_two};
 
 /// The strip a scrolled header washes: from the top of the screen to 30 dp under the controls.
 pub(crate) fn edge_rect(st: &AppState) -> Rect {
-    Rect::new(0.0, 0.0, st.width, manga_draw::glass::FADE_END_DP * st.density)
+    Rect::new(0.0, 0.0, st.width, edge_extent(st).0 * st.density)
+}
+
+/// The fade's height and its solid part in dp, for this phone's status area.
+pub(crate) fn edge_extent(st: &AppState) -> (f32, f32) {
+    manga_draw::glass::fade_extent(st.top_ins / st.density.max(0.01))
+}
+
+/// Where the fade starts to ease, as a share of `edge_rect`'s height.
+pub(crate) fn edge_solid(st: &AppState) -> f32 {
+    let (h, solid) = edge_extent(st);
+    solid / h
 }
 
 /// The scrolled header's edge over the covers passing under it (the mockup's 118 dp).
 pub(crate) fn draw_edge(batch: &mut Batch, st: &AppState) {
-    glass::draw_header_edge(batch, palette(st), edge_rect(st), st.header_bottom(), glass_on(st), bg(st), st.edge_amount());
+    glass::draw_header_edge(batch, palette(st), edge_rect(st), edge_solid(st), st.header_bottom(), st.top_ins, glass_on(st), bg(st), st.edge_amount());
 }
 
 /// The words the frame's bars need measured before the frosted strips are captured: the
@@ -539,4 +550,24 @@ pub(crate) fn draw_cover_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
         }
     }
     st.cover_menu = Some(menu);
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+    use manga_core::ui::AppState;
+
+    /// The header's fade must still be at full strength over the whole status area on a phone
+    /// whose status area is taller than the design's, and reach down past the bar's row.
+    #[test]
+    fn the_header_fade_covers_a_tall_status_area_and_the_bar_row() {
+        for (top_dp, d) in [(24.0f32, 3.0f32), (47.0, 3.0), (62.0, 3.0), (62.0, 2.0)] {
+            let mut st = AppState::new(d);
+            st.top_ins = top_dp * d;
+            let e = edge_rect(&st);
+            assert!(e.h >= st.header_bottom(), "{top_dp} dp: the fade ends above the bar row's bottom");
+            let solid_px = edge_solid(&st) * e.h;
+            assert!(solid_px >= st.top_ins, "{top_dp} dp: the full-strength part ({solid_px}) stops inside the status area ({})", st.top_ins);
+        }
+    }
 }
