@@ -890,3 +890,57 @@ fn many_looks_keep_to_the_trackers_rate_and_all_get_answered() {
     h.w.as_ref().unwrap().send(Job::Poke);
     assert_eq!(count(&h), 5, "the rest follow once the pace frees up");
 }
+
+fn entry_json(status: &str, progress: i32, total: i32) -> &'static str {
+    Box::leak(
+        format!(
+            r#"{{"data":{{"Media":{{"id":1001,"chapters":{total},"episodes":null,"mediaListEntry":{{"id":5001,"status":"{status}","progress":{progress},"scoreRaw":0,"private":false,"startedAt":{{"year":null,"month":null,"day":null}},"completedAt":{{"year":null,"month":null,"day":null}}}}}}}}}}"#
+        )
+        .into_boxed_str(),
+    )
+}
+
+#[test]
+fn a_list_behind_the_app_is_brought_up_to_what_was_read() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, entry_json("CURRENT", 36, 107)), FakeAnswer::Json(200, SAVED)]);
+    h.account(ANILIST, "tok-a");
+    h.link(1, ANILIST, 107);
+    h.wish(1, ANILIST, Field::Progress, 106.0, T0);
+    h.poke();
+    let body = &h.bodies()[1];
+    assert!(body.contains("\"progress\":106"), "{body}");
+    assert!(!body.contains("COMPLETED"), "{body}");
+}
+
+#[test]
+fn a_title_not_on_the_list_is_added_where_it_was_read_to() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, ENTRY_NONE), FakeAnswer::Json(200, SAVED)]);
+    h.account(ANILIST, "tok-a");
+    h.link(1, ANILIST, 107);
+    h.wish(1, ANILIST, Field::Add, 106.0, T0);
+    h.poke();
+    let body = &h.bodies()[1];
+    assert!(body.contains("\"progress\":106") && body.contains("\"status\":\"CURRENT\""), "{body}");
+}
+
+#[test]
+fn more_read_than_the_site_knows_is_capped_at_its_total_and_completes() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, entry_json("PLANNING", 0, 107)), FakeAnswer::Json(200, SAVED)]);
+    h.account(ANILIST, "tok-a");
+    h.link(1, ANILIST, 107);
+    h.wish(1, ANILIST, Field::Progress, 109.0, T0);
+    h.poke();
+    let body = &h.bodies()[1];
+    assert!(body.contains("\"progress\":107") && body.contains("\"status\":\"COMPLETED\""), "{body}");
+}
+
+#[test]
+fn an_entry_put_on_hold_stays_on_hold_when_the_total_is_reached() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, entry_json("PAUSED", 100, 107)), FakeAnswer::Json(200, SAVED)]);
+    h.account(ANILIST, "tok-a");
+    h.link(1, ANILIST, 107);
+    h.wish(1, ANILIST, Field::Progress, 107.0, T0);
+    h.poke();
+    let body = &h.bodies()[1];
+    assert!(body.contains("\"progress\":107") && !body.contains("COMPLETED"), "{body}");
+}

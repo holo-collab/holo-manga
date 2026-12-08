@@ -6252,7 +6252,7 @@ impl AppState {
             if mark_read {
                 // Tracking hears of a chapter only when it turns from unread to read.
                 if !ch.read && tracking {
-                    finished = Some((r.manga.clone(), ch.chapter_number));
+                    finished = Some((r.manga.clone(), Self::tracking_number(ch)));
                 }
                 ch.read = true;
             }

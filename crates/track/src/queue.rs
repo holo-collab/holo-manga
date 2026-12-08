@@ -73,9 +73,12 @@ pub fn plan(wishes: &[Wish], link: &TrackLink, list: Option<&ListEntry>, now_ms:
         }
     }
 
-    // Progress, and what follows from it.
+    // Progress, and what follows from it. More read here than the site knows chapters of is
+    // capped at the site's total (a number typed by hand is sent as typed).
+    let total = if base.total > 0 { base.total } else { link.total_chapters.max(0) };
     let mut forward = None;
     if let Some((p, hand)) = cand.filter(|(p, _)| *p > 0) {
+        let p = if !hand && total > 0 { p.min(total) } else { p };
         if !have || p > base.progress {
             w.progress = Some(p);
             forward = Some(p);
@@ -88,11 +91,12 @@ pub fn plan(wishes: &[Wish], link: &TrackLink, list: Option<&ListEntry>, now_ms:
         }
     }
     if let (Some(p), None) = (forward, status) {
-        let total = if base.total > 0 { base.total } else { link.total_chapters.max(0) };
         let cur = if have { base.status } else { None };
         let from_start = matches!(cur, None | Some(Status::Planned));
+        // On hold and Dropped are the person's own choice: reading on does not undo them.
+        let chosen = matches!(cur, Some(Status::OnHold | Status::Dropped));
         if total > 0 && p >= total {
-            if cur != Some(Status::Completed) {
+            if cur != Some(Status::Completed) && !chosen {
                 w.status = Some(Status::Completed);
                 if base.finish_ms == 0 && finish.is_none() {
                     w.finish_ms = Some(now_ms);

@@ -279,13 +279,23 @@ impl AppState {
         }
     }
 
+    /// The number tracking uses for a chapter or episode: the source's own, or, when the source
+    /// gave none, the one the chapter list reads out of the name ("Vol.12 Ch.106" is 106).
+    /// -1 when there is none.
+    pub(crate) fn tracking_number(ch: &ChapterItem) -> f32 {
+        if ch.chapter_number >= 0.0 && ch.chapter_number.is_finite() {
+            return ch.chapter_number;
+        }
+        crate::ui::chapter_dedup_key(ch).map_or(-1.0, |k| k as f32 / 100.0)
+    }
+
     /// The numbers of the chapters of a title with these ids (all of its chapters for None).
     pub(crate) fn tracking_numbers_of(db: &MangaDb, manga_id: i64, ids: Option<&[i64]>) -> Vec<f32> {
         db.list_chapters(manga_id)
             .unwrap_or_default()
             .into_iter()
             .filter(|c| ids.is_none_or(|ids| ids.contains(&c.id)))
-            .map(|c| c.chapter_number)
+            .map(|c| Self::tracking_number(&c))
             .collect()
     }
 

@@ -222,7 +222,7 @@ impl AppState {
                 rows.push(value(&format!("Mark 1-{n} {verb} here too"), String::new(), Edit::MarkHere(id)));
             }
             if media == Media::Anime && l.episode_offset == 0 {
-                let low = db.list_chapters(m.id).unwrap_or_default().into_iter().map(|c| c.chapter_number).filter(|n| *n > 0.0).fold(f32::MAX, f32::min);
+                let low = db.list_chapters(m.id).unwrap_or_default().into_iter().map(|c| Self::tracking_number(&c)).filter(|n| *n > 0.0).fold(f32::MAX, f32::min);
                 if low.is_finite() && low < f32::MAX && low >= 2.0 {
                     rows.push(value(&format!("Count episode {} as 1", low.floor() as i32), String::new(), Edit::Offset(id)));
                 }
@@ -538,7 +538,7 @@ impl AppState {
             Edit::MarkHere(t) => self.tracking_mark_here(t, db),
             Edit::Offset(t) => {
                 let Some((m, mut l)) = self.tracking_link_of(t, db) else { return };
-                let low = db.list_chapters(m.id).unwrap_or_default().into_iter().map(|c| c.chapter_number).filter(|n| *n > 0.0).fold(f32::MAX, f32::min);
+                let low = db.list_chapters(m.id).unwrap_or_default().into_iter().map(|c| Self::tracking_number(&c)).filter(|n| *n > 0.0).fold(f32::MAX, f32::min);
                 if low < f32::MAX {
                     l.episode_offset = low.floor() as i32 - 1;
                     let _ = store::save_link(db.conn(), m.id, &l);
@@ -553,7 +553,7 @@ impl AppState {
         let Some((m, l)) = self.tracking_link_of(tracker, db) else { return };
         let Some(&(_, n)) = self.tracking.sheet.as_ref().and_then(|s| s.list_ahead.iter().find(|(t, _)| *t == tracker)) else { return };
         let upto = (n + l.episode_offset) as f32;
-        let ids: Vec<i64> = db.list_chapters(m.id).unwrap_or_default().into_iter().filter(|c| !c.read && c.chapter_number > 0.0 && c.chapter_number <= upto + 0.001).map(|c| c.id).collect();
+        let ids: Vec<i64> = db.list_chapters(m.id).unwrap_or_default().into_iter().filter(|c| !c.read && Self::tracking_number(c) > 0.0 && Self::tracking_number(c) <= upto + 0.001).map(|c| c.id).collect();
         let _ = db.set_chapters_read(&ids, true);
         if let Some(s) = self.tracking.sheet.as_mut() {
             s.list_ahead.retain(|(t, _)| *t != tracker);
@@ -788,7 +788,7 @@ impl AppState {
         let Ok(Some(m)) = db.get_manga_by_id(manga_id) else { return };
         let media = if m.kind == 1 { Media::Anime } else { Media::Manga };
         let chapters = db.list_chapters(m.id).unwrap_or_default();
-        let local = chapters.iter().filter(|c| c.read && c.chapter_number > 0.0).map(|c| c.chapter_number.floor() as i32).max().unwrap_or(0);
+        let local = chapters.iter().filter(|c| c.read).map(|c| Self::tracking_number(c)).filter(|n| *n > 0.0).map(|n| n.floor() as i32).max().unwrap_or(0);
         let first_read = db.history_of_manga(m.id).unwrap_or_default().into_iter().map(|(_, t)| t).filter(|t| *t > 0).min().unwrap_or(0);
         let code = |s: holo_track::Status| holo_track::status_code(tracker, s).unwrap_or(0);
         let mut l = TrackLink {
@@ -801,11 +801,17 @@ impl AppState {
         };
         let mut wish: Option<(Field, f64)> = None;
         let mut ahead: Option<i32> = None;
+        // More read here than the site has chapters: the site's total is as far as it can go.
+        let cap = |total: i32| if total > 0 { local.min(total) } else { local };
         match entry {
             None => {
-                l.status = code(if local > 0 { holo_track::Status::Reading } else { holo_track::Status::Planned });
-                l.last_chapter_read = local as f32;
-                wish = Some((Field::Add, local as f64));
+                let target = cap(found.total);
+                l.status = code(sheet_status(None, target, found.total));
+                l.last_chapter_read = target as f32;
+                if target > 0 {
+                    l.start_date = if first_read != 0 { first_read } else { self.tracking_now() };
+                }
+                wish = Some((Field::Add, target as f64));
             }
             Some(e) => {
                 l.library_id = e.entry_id;
@@ -818,8 +824,15 @@ impl AppState {
                 l.start_date = e.start_ms;
                 l.finish_date = e.finish_ms;
                 l.private = e.private;
-                if e.progress < local {
-                    wish = Some((Field::Progress, local as f64));
+                let target = cap(l.total_chapters);
+                if e.progress < target {
+                    // The sheet shows what waits, the way a typed change does.
+                    l.last_chapter_read = target as f32;
+                    l.status = code(sheet_status(e.status, target, l.total_chapters));
+                    if e.start_ms == 0 && matches!(e.status, None | Some(holo_track::Status::Planned)) {
+                        l.start_date = if first_read != 0 { first_read } else { self.tracking_now() };
+                    }
+                    wish = Some((Field::Progress, target as f64));
                 } else if e.progress > local {
                     ahead = Some(e.progress);
                 }
@@ -929,5 +942,25 @@ impl AppState {
         if !t.is_empty() {
             self.on_tracking_return(t);
         }
+    }
+}
+
+/// The status the sheet shows for an entry brought up to `progress` (the worker works the same out
+/// from the site's own entry): first progress on a planned or new entry is Reading, the total
+/// reached is Completed, and On hold, Dropped, Rereading and Completed stay as they are.
+fn sheet_status(cur: Option<holo_track::Status>, progress: i32, total: i32) -> holo_track::Status {
+    use holo_track::Status::*;
+    match cur {
+        None | Some(Planned) => {
+            if progress <= 0 {
+                Planned
+            } else if total > 0 && progress >= total {
+                Completed
+            } else {
+                Reading
+            }
+        }
+        Some(Rereading) if total > 0 && progress >= total => Completed,
+        Some(s) => s,
     }
 }

@@ -238,3 +238,81 @@ fn a_torrentio_title_links_with_no_addon_words() {
     }
     let _ = (db, TrackLink::default(), ANILIST);
 }
+
+// ---- linking a title that was read here: the site is brought up to what was read ----
+
+/// A title whose chapters 1..=n carry no number from the source (only the name has it), all read.
+fn volume_named_title(n: i32, kind: i32) -> (MangaDb, AppState, MangaItem) {
+    let (db, st, m) = page(kind, false);
+    let chs: Vec<ChapterItem> =
+        (1..=n).rev().map(|k| ChapterItem { url: format!("/v{k}"), name: format!("Vol.{} Ch.{k}", 1 + k / 10), chapter_number: -1.0, ..Default::default() }).collect();
+    db.sync_chapters(m.id, &chs, 200).unwrap();
+    let ids: Vec<i64> = db.list_chapters(m.id).unwrap().into_iter().map(|c| c.id).collect();
+    db.set_chapters_read(&ids, true).unwrap();
+    (db, st, m)
+}
+
+fn looked(st: &mut AppState, db: &MangaDb, m: &MangaItem, entry: Option<ListEntry>, total: i32) {
+    let mut f = found(1, entry.is_some());
+    f.total = total;
+    st.on_tracking_event(Event::Looked { manga_id: m.id, tracker: MYANIMELIST, found: f, entry }, db);
+}
+
+#[test]
+fn chapters_numbered_only_in_their_names_count_when_linking_to_an_entry_behind() {
+    let (db, mut st, m) = volume_named_title(106, 0);
+    let entry = ListEntry { entry_id: 77, progress: 36, total: 106, status: Some(Status::Reading), start_ms: 1_700_000_000_000, ..Default::default() };
+    looked(&mut st, &db, &m, Some(entry), 106);
+    let w = wishes(&db);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!((w[0].field, w[0].value), (Field::Progress, 106.0));
+}
+
+#[test]
+fn chapters_numbered_only_in_their_names_count_when_linking_to_an_entry_not_on_the_list() {
+    let (db, mut st, m) = volume_named_title(106, 0);
+    looked(&mut st, &db, &m, None, 107);
+    let w = wishes(&db);
+    assert_eq!((w[0].field, w[0].value), (Field::Add, 106.0), "{w:?}");
+    let l = store::get_link(db.conn(), m.id, MYANIMELIST).unwrap().unwrap();
+    assert_eq!((l.last_chapter_read, l.status), (106.0, holo_track::status_code(MYANIMELIST, Status::Reading).unwrap()));
+    assert_ne!(l.start_date, 0, "the start date waits too");
+}
+
+#[test]
+fn an_anime_linked_with_episodes_watched_is_brought_up_too() {
+    let (db, mut st, m) = volume_named_title(12, 1);
+    st.on_tracking_event(Event::Looked { manga_id: m.id, tracker: ANILIST, found: found(1, true), entry: Some(ListEntry { entry_id: 9, progress: 3, total: 24, status: Some(Status::Planned), ..Default::default() }) }, &db);
+    let w = wishes(&db);
+    assert_eq!((w[0].field, w[0].value, w[0].media), (Field::Progress, 12.0, Media::Anime), "{w:?}");
+}
+
+#[test]
+fn a_list_ahead_changes_nothing_here_and_sends_nothing_for_name_numbered_chapters() {
+    let (db, mut st, m) = volume_named_title(36, 0);
+    looked(&mut st, &db, &m, Some(ListEntry { entry_id: 7, progress: 50, total: 120, status: Some(Status::Reading), ..Default::default() }), 120);
+    assert!(wishes(&db).is_empty());
+    assert_eq!(db.list_chapters(m.id).unwrap().iter().filter(|c| c.read).count(), 36 + 8);
+}
+
+#[test]
+fn a_local_number_above_the_sites_total_is_capped_and_the_sheet_shows_it_waiting() {
+    let (db, mut st, m) = volume_named_title(109, 0);
+    let entry = ListEntry { entry_id: 77, progress: 0, total: 107, status: Some(Status::Planned), ..Default::default() };
+    looked(&mut st, &db, &m, Some(entry), 107);
+    let w = wishes(&db);
+    assert_eq!((w[0].field, w[0].value), (Field::Progress, 107.0), "{w:?}");
+    let l = store::get_link(db.conn(), m.id, MYANIMELIST).unwrap().unwrap();
+    assert_eq!(l.last_chapter_read, 107.0, "the sheet shows what waits");
+}
+
+#[test]
+fn reading_a_volume_named_chapter_raises_the_site() {
+    let (db, mut st, m) = volume_named_title(10, 0);
+    let l = TrackLink { tracker_id: MYANIMELIST, remote_id: 1001, total_chapters: 120, last_chapter_read: 3.0, status: 1, ..Default::default() };
+    store::save_link(db.conn(), m.id, &l).unwrap();
+    let ch = db.list_chapters(m.id).unwrap().into_iter().find(|c| c.name.ends_with("Ch.9")).unwrap();
+    st.tracking_read(&m, AppState::tracking_number(&ch), &db);
+    let w = wishes(&db);
+    assert_eq!((w[0].field, w[0].value), (Field::Progress, 9.0), "{w:?}");
+}

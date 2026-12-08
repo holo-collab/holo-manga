@@ -902,7 +902,7 @@ impl AppState {
         let _ = db.update_chapter_progress(ep.id, p.manga.id, ep.last_page_read, 0, crossed, wall_ms(), record_history);
         p.saved_pos = pos;
         if crossed && tracking {
-            let (m, number) = (p.manga.clone(), ep.chapter_number);
+            let (m, number) = (p.manga.clone(), Self::tracking_number(ep));
             self.tracking_read(&m, number, db);
         }
     }
