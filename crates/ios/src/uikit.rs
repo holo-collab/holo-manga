@@ -12,7 +12,7 @@ use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send,
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSSet, NSString, NSTimer, NSValue, ns_string};
 use objc2_quartz_core::{CADisplayLink, CAMetalLayer};
 use objc2_ui_kit::{
-    UIAccessibilityIsReduceMotionEnabled, UIApplication, UIApplicationDelegate, UIColor, UIControlEvents, UIEvent, UIFont, UIKeyboardFrameEndUserInfoKey, UIKeyboardType, UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UIInterfaceOrientationMask, UIKeyboardWillChangeFrameNotification, UIGestureRecognizerState, UIPasteboard, UIPinchGestureRecognizer, UIRectEdge, UIResponder, UIScreenEdgePanGestureRecognizer, UIReturnKeyType, UIScene,
+    UIAccessibilityIsReduceMotionEnabled, UIApplication, UIApplicationDelegate, UIColor, UIControlEvents, UIEvent, UIFont, UIKeyboardFrameEndUserInfoKey, UIKeyboardType, UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UIInterfaceOrientationMask, UIKeyboardAppearance, UIKeyboardWillChangeFrameNotification, UIGestureRecognizerState, UIPasteboard, UIPinchGestureRecognizer, UIRectEdge, UIResponder, UIScreenEdgePanGestureRecognizer, UIReturnKeyType, UIScene,
     UISceneConnectionOptions, UISceneSession, UIScreen, UIStatusBarStyle, UITextAutocapitalizationType, UITextAutocorrectionType, UITextBorderStyle, UITextField, UITextFieldDelegate, UITextSpellCheckingType, UITouch, UITraitCollection,
     UIUserInterfaceStyle, UIView, UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate, UISceneDelegate, UITextInputTraits, UITraitEnvironment, NSValueUIGeometryExtensions,
 };
@@ -357,6 +357,13 @@ fn color(rgb: u32) -> Retained<UIColor> {
     UIColor::colorWithRed_green_blue_alpha(c(16), c(8), c(0), 1.0)
 }
 
+/// The keyboard matches the page: light writing means a dark page, so a dark keyboard (the system's
+/// own look may be the other one).
+fn keyboard_for(text: u32) -> UIKeyboardAppearance {
+    let lum = (((text >> 16) & 0xFF) * 3 + ((text >> 8) & 0xFF) * 6 + (text & 0xFF)) / 10;
+    if lum > 127 { UIKeyboardAppearance::Dark } else { UIKeyboardAppearance::Light }
+}
+
 fn make_field(mtm: MainThreadMarker, tag: isize, ticker: &Ticker) -> Retained<UITextField> {
     let f = UITextField::new(mtm);
     f.setTag(tag);
@@ -576,6 +583,7 @@ impl Ui {
     pub fn set_ink(&self, text: u32, hint: u32) {
         self.ink.set((text, hint));
         for f in [&self.search, &self.prompt] {
+            f.setKeyboardAppearance(keyboard_for(text));
             f.setTextColor(Some(&color(text)));
             unsafe { f.setTintColor(Some(&color(text))) };
         }
@@ -585,6 +593,7 @@ impl Ui {
     }
 
     pub fn set_prompt_ink(&self, text: u32) {
+        self.prompt.setKeyboardAppearance(keyboard_for(text));
         self.prompt.setTextColor(Some(&color(text)));
         unsafe { self.prompt.setTintColor(Some(&color(text))) };
     }
