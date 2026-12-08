@@ -420,3 +420,66 @@ fn a_manga_source_is_asked_for_chapters_and_an_older_module_has_no_videos() {
     }
     let _ = std::fs::remove_dir_all(&d);
 }
+
+fn entry_of(pkg: &str, module_url: &str, bytes: &[u8]) -> index::Entry {
+    let json = format!(
+        r#"{{"name":"Fake","pkg":"{pkg}","version":"1","lang":"all","module":"{module_url}","sha256":"{}","size":{},"runtime":2}}"#,
+        sha(bytes),
+        bytes.len()
+    );
+    serde_json::from_str(&json).unwrap()
+}
+
+#[test]
+fn a_module_or_list_on_plain_http_is_refused_before_anything_is_sent() {
+    use holo_ext_wasm::store::Store;
+    let d = dir("http");
+    let store = Store::new(&d);
+    let module = fake_module(2);
+    // Not a local address: no request is made at all, and the reason says why.
+    let err = store.download(&entry_of("test.http", "http://example.invalid/m.wasm", &module)).unwrap_err();
+    assert!(err.contains("https"), "{err}");
+    let err = index::fetch("http://example.invalid/index.json").unwrap_err();
+    assert!(err.contains("https"), "{err}");
+    // The address's own tricks do not pass for a local one.
+    let err = store.download(&entry_of("test.http", "http://127.0.0.1@example.invalid/m.wasm", &module)).unwrap_err();
+    assert!(err.contains("https"), "{err}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn two_downloads_of_one_package_do_not_share_a_partial_file() {
+    use holo_ext_wasm::store::Store;
+    let d = dir("part");
+    let store = Store::new(&d);
+    let module = fake_module(2);
+    let base = serve(HashMap::from([("/m.wasm".to_string(), module.clone())]));
+    let e = entry_of("test.part", &format!("{base}/m.wasm"), &module);
+    let (a, b) = (store.download(&e).unwrap(), store.download(&e).unwrap());
+    assert_ne!(a, b, "each install has its own file to write");
+    assert_eq!(std::fs::read(&a).unwrap(), module);
+    assert_eq!(std::fs::read(&b).unwrap(), module);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn package_names_that_would_share_a_file_are_refused() {
+    use holo_ext_wasm::store::{Description, Store};
+    let d = dir("names");
+    let store = Store::new(&d);
+    let module = fake_module(2);
+    let base = serve(HashMap::from([("/m.wasm".to_string(), module.clone())]));
+    let url = format!("{base}/m.wasm");
+    // A name with characters a file name cannot hold would be turned into others: "a/b" and "a_b" would meet.
+    let err = store.download(&entry_of("a/b", &url, &module)).unwrap_err();
+    assert!(err.contains("package name"), "{err}");
+    assert!(store.download(&entry_of("", &url, &module)).is_err());
+    // A name that differs from an installed one only in capitals is the same file on a phone.
+    let first = entry_of("Test.Names", &url, &module);
+    let part = store.download(&first).unwrap();
+    store.put(&part, &Description::from_entry(&first, vec![])).unwrap();
+    let err = store.download(&entry_of("test.names", &url, &module)).unwrap_err();
+    assert!(err.contains("package name"), "{err}");
+    assert!(store.download(&first).is_ok(), "the same package again is an update");
+    let _ = std::fs::remove_dir_all(&d);
+}

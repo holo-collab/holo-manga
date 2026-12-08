@@ -124,6 +124,28 @@ pub fn base_of(list_url: &str) -> String {
     }
 }
 
+/// The host part of an address: after any `user@`, before the port, path, query or fragment.
+fn host_of(url: &str) -> String {
+    let rest = url.split_once("://").map_or("", |x| x.1);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit('@').next().unwrap_or("");
+    match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or("").to_string(),
+        None => host.split(':').next().unwrap_or("").to_string(),
+    }
+}
+
+/// Whether the extension traffic may use [url]: an https address, or one on this very device
+/// (a list served locally). Over plain http the checksum a list gives proves nothing, because
+/// whoever can change the module on the way can change the list too.
+pub fn secure(url: &str) -> Result<(), String> {
+    if url.starts_with("https://") {
+        return Ok(());
+    }
+    let local = url.starts_with("http://") && matches!(host_of(url).to_ascii_lowercase().as_str(), "localhost" | "127.0.0.1" | "::1");
+    if local { Ok(()) } else { Err(format!("{url}: extensions are only taken from https addresses")) }
+}
+
 fn absolute(base: &str, addr: &str) -> String {
     if addr.is_empty() || addr.starts_with("http://") || addr.starts_with("https://") {
         addr.to_string()
@@ -172,7 +194,8 @@ pub fn parse(bytes: &[u8], list_url: &str) -> Result<Vec<Entry>, String> {
 /// Downloads [url]; the list's entries if it is a list of converted extensions, None if it is
 /// some other kind of file (a Mihon repo's list, say).
 pub fn fetch(url: &str) -> Result<Option<Vec<Entry>>, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(30))).build().into();
+    secure(url)?;
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(30))).https_only(url.starts_with("https://")).build().into();
     let mut resp = agent.get(url).call().map_err(|e| format!("{url}: {e}"))?;
     let bytes = resp.body_mut().with_config().limit(16 << 20).read_to_vec().map_err(|e| format!("{url}: {e}"))?;
     if !is_index(&bytes) {

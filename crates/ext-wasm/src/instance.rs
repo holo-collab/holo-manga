@@ -41,6 +41,11 @@ pub struct Prefs {
     file: Option<PathBuf>,
 }
 
+/// The most a module may keep as settings: a name, a value, and all of them together (bytes).
+const MAX_PREF_KEY: usize = 256;
+const MAX_PREF_VALUE: usize = 64 << 10;
+const MAX_PREFS_TOTAL: usize = 1 << 20;
+
 impl Prefs {
     pub fn load(file: PathBuf) -> Prefs {
         let map = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -52,7 +57,18 @@ impl Prefs {
     }
 
     pub fn set(&self, key: &str, value: Option<&str>) {
+        if key.len() > MAX_PREF_KEY || value.is_some_and(|v| v.len() > MAX_PREF_VALUE) {
+            log::warn!("an extension setting is too big to keep");
+            return;
+        }
         let mut map = self.map.lock().unwrap();
+        if let Some(v) = value {
+            let now: usize = map.iter().filter(|(k, _)| k.as_str() != key).map(|(k, v)| k.len() + v.len()).sum();
+            if now + key.len() + v.len() > MAX_PREFS_TOTAL {
+                log::warn!("an extension has kept as many settings as it may");
+                return;
+            }
+        }
         let changed = match value {
             Some(v) => map.insert(key.to_string(), v.to_string()).as_deref() != Some(v),
             None => map.remove(key).is_some(),
@@ -373,6 +389,23 @@ mod tests {
         assert_eq!(read_answer("time_total_ms\t3\nERROR java.io.IOException: HTTP error 503\n    at x\n").unwrap_err(), "HTTP error 503");
         assert_eq!(read_answer("ERROR java.lang.OutOfMemoryError\n").unwrap_err(), "OutOfMemoryError");
         assert!(read_answer("nothing").is_err());
+    }
+
+    #[test]
+    fn a_module_cannot_fill_the_phone_with_settings() {
+        let d = std::env::temp_dir().join(format!("holo-prefs-cap-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&d);
+        let f = d.join("p.json");
+        let p = Prefs::load(f.clone());
+        p.set("big", Some(&"x".repeat(MAX_PREF_VALUE + 1)));
+        assert_eq!(p.get("big"), None, "one value over its size is refused");
+        p.set(&"k".repeat(MAX_PREF_KEY + 1), Some("v"));
+        let chunk = "y".repeat(MAX_PREF_VALUE);
+        for i in 0..(MAX_PREFS_TOTAL / MAX_PREF_VALUE + 8) {
+            p.set(&format!("k{i}"), Some(&chunk));
+        }
+        assert!(std::fs::metadata(&f).unwrap().len() as usize <= MAX_PREFS_TOTAL + 4096, "the file stays under its cap: {}", std::fs::metadata(&f).unwrap().len());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

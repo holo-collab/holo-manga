@@ -85,6 +85,9 @@ pub struct Store {
     dir: PathBuf,
 }
 
+/// Makes each download's file name its own, so two installs of one package never write to the same file.
+static DOWNLOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl Store {
     pub fn new(dir: impl Into<PathBuf>) -> Store {
         Store { dir: dir.into() }
@@ -121,17 +124,34 @@ impl Store {
         out
     }
 
+    /// A package name becomes file names here (see [safe]); it must be one that two packages
+    /// cannot share: nothing changed by [safe], and not the same as an installed package's name
+    /// but for capitals (phone file systems do not tell them apart).
+    fn check_package(&self, pkg: &str) -> Result<(), String> {
+        if pkg.is_empty() || safe(pkg) != pkg || pkg.starts_with('.') {
+            return Err(format!("the package name {pkg:?} has characters that can't be used in a file name"));
+        }
+        if self.installed().iter().any(|d| d.pkg != pkg && d.pkg.eq_ignore_ascii_case(pkg)) {
+            return Err(format!("the package name {pkg:?} is too like one that is installed"));
+        }
+        Ok(())
+    }
+
     /// Downloads [e]'s module next to the installed ones and checks its size and checksum.
     /// Returns the downloaded file, which the caller puts in place with [put] or deletes.
     pub fn download(&self, e: &Entry) -> Result<PathBuf, String> {
+        self.check_package(&e.pkg)?;
+        crate::index::secure(&e.module)?;
         std::fs::create_dir_all(&self.dir).map_err(|err| err.to_string())?;
         if e.size > MAX_MODULE {
             return Err(format!("the module is too big ({} MB)", e.size >> 20));
         }
         let host = host_of(&e.module);
-        let part = self.dir.join(format!("{}.part", safe(&e.pkg)));
+        let part = self.dir.join(format!("{}.{}.{}.part", safe(&e.pkg), std::process::id(), DOWNLOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let r = (|| {
-            let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(180))).build().into();
+            // https only, also after a redirect (the list may be served from this device, for tests).
+            let https_only = e.module.starts_with("https://");
+            let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(180))).https_only(https_only).build().into();
             let mut resp = agent.get(&e.module).call().map_err(|err| match err {
                 ureq::Error::StatusCode(code) => format!("HTTP {code} from {host}"),
                 other => format!("couldn't download from {host}: {other}"),
@@ -175,7 +195,7 @@ impl Store {
     /// Puts a checked download in place with its description.
     pub fn put(&self, part: &Path, d: &Description) -> Result<(), String> {
         let text = serde_json::to_vec_pretty(d).map_err(|e| e.to_string())?;
-        let tmp = self.dir.join(format!("{}.json.tmp", safe(&d.pkg)));
+        let tmp = self.dir.join(format!("{}.{}.json.tmp", safe(&d.pkg), DOWNLOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
         std::fs::rename(part, self.module(&d.pkg)).map_err(|e| format!("couldn't replace the old copy: {e}"))?;
         std::fs::rename(&tmp, self.description(&d.pkg)).map_err(|e| e.to_string())
