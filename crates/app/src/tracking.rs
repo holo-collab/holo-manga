@@ -29,6 +29,7 @@ pub fn init(data_dir: &Path) {
             clients: holo_track::client,
             clock: now_ms,
             loopback_port: 0,
+            gate: None,
         };
         Mutex::new(Lazy::new(make, Arc::new(|e| send(Msg::Tracking(e)))))
     });

@@ -195,6 +195,50 @@ static BGM: TrackerInfo = TrackerInfo {
     extension_pkg: None,
 };
 
+/// The three self-hosted servers. No sign-in (a switch), progress only, manga only. They are
+/// read and written through the extension that reads the title, at the common pace.
+static KOM: TrackerInfo = TrackerInfo {
+    id: KOMGA,
+    name: "Komga",
+    media: MANGA_ONLY,
+    sign_in: SignInKind::Extension,
+    dates: false,
+    private: false,
+    remove: false,
+    per_minute: 30,
+    default_score: ScoreFormat::NoScore,
+    user_agent: None,
+    extension_pkg: Some("eu.kanade.tachiyomi.extension.all.komga"),
+};
+
+static KAV: TrackerInfo = TrackerInfo {
+    id: KAVITA,
+    name: "Kavita",
+    media: MANGA_ONLY,
+    sign_in: SignInKind::Extension,
+    dates: false,
+    private: false,
+    remove: false,
+    per_minute: 30,
+    default_score: ScoreFormat::NoScore,
+    user_agent: None,
+    extension_pkg: Some("eu.kanade.tachiyomi.extension.all.kavita"),
+};
+
+static SUWA: TrackerInfo = TrackerInfo {
+    id: SUWAYOMI,
+    name: "Suwayomi",
+    media: MANGA_ONLY,
+    sign_in: SignInKind::Extension,
+    dates: false,
+    private: false,
+    remove: false,
+    per_minute: 30,
+    default_score: ScoreFormat::NoScore,
+    user_agent: None,
+    extension_pkg: Some("eu.kanade.tachiyomi.extension.all.tachidesk"),
+};
+
 pub fn tracker(id: i32) -> Option<&'static TrackerInfo> {
     match id {
         MYANIMELIST => Some(&MAL),
@@ -203,6 +247,9 @@ pub fn tracker(id: i32) -> Option<&'static TrackerInfo> {
         MANGAUPDATES => Some(&MU),
         SHIKIMORI => Some(&SHIKI),
         BANGUMI => Some(&BGM),
+        KOMGA => Some(&KOM),
+        KAVITA => Some(&KAV),
+        SUWAYOMI => Some(&SUWA),
         _ => None,
     }
 }
@@ -219,6 +266,7 @@ pub fn known() -> &'static [i32] {
 
 const ALL_STATUSES: &[Status] =
     &[Status::Reading, Status::Completed, Status::OnHold, Status::Dropped, Status::Planned, Status::Rereading];
+const SELF_HOSTED_STATUSES: &[Status] = &[Status::Planned, Status::Reading, Status::Completed];
 const FIVE_STATUSES: &[Status] = &[Status::Reading, Status::Completed, Status::OnHold, Status::Dropped, Status::Planned];
 
 /// The statuses a tracker offers, in the order Mihon lists them.
@@ -226,6 +274,7 @@ pub fn statuses(id: i32) -> &'static [Status] {
     match id {
         MYANIMELIST | ANILIST | SHIKIMORI => ALL_STATUSES,
         KITSU | BANGUMI | MANGAUPDATES => FIVE_STATUSES,
+        KOMGA | KAVITA | SUWAYOMI => SELF_HOSTED_STATUSES,
         _ => &[],
     }
 }
@@ -273,6 +322,13 @@ pub fn status_code(id: i32, s: Status) -> Option<i32> {
             Status::Dropped => Some(3),
             Status::OnHold => Some(4),
             Status::Rereading => None,
+        },
+        // Unread 1, Reading 2, Completed 3 (Mihon's numbers for the three self-hosted sites).
+        KOMGA | KAVITA | SUWAYOMI => match s {
+            Status::Planned => Some(1),
+            Status::Reading => Some(2),
+            Status::Completed => Some(3),
+            _ => None,
         },
         _ => None,
     }
@@ -402,9 +458,29 @@ mod tests {
     }
 
     #[test]
+    fn the_three_self_hosted_sites_keep_progress_only() {
+        for (t, name, pkg) in [
+            (KOMGA, "Komga", "eu.kanade.tachiyomi.extension.all.komga"),
+            (KAVITA, "Kavita", "eu.kanade.tachiyomi.extension.all.kavita"),
+            (SUWAYOMI, "Suwayomi", "eu.kanade.tachiyomi.extension.all.tachidesk"),
+        ] {
+            let i = tracker(t).unwrap();
+            assert_eq!((i.name, i.media, i.sign_in, i.dates, i.private, i.remove), (name, &[Media::Manga][..], SignInKind::Extension, false, false, false));
+            assert_eq!((i.per_minute, i.default_score, i.extension_pkg, i.user_agent), (30, ScoreFormat::NoScore, Some(pkg), None));
+            assert!(self_hosted(t));
+            assert_eq!(statuses(t), &[Status::Planned, Status::Reading, Status::Completed]);
+            assert_eq!((status_code(t, Status::Planned), status_code(t, Status::Reading), status_code(t, Status::Completed)), (Some(1), Some(2), Some(3)));
+            assert_eq!(status_code(t, Status::Dropped), None);
+            assert_eq!(status_of(t, 1), Some(Status::Planned));
+            assert_eq!(status_word_on(t, Status::Planned, Media::Manga), "Unread");
+            assert!(!known().contains(&t), "nothing about them is shown yet");
+        }
+    }
+
+    #[test]
     fn six_trackers_are_known_in_their_order() {
         assert_eq!(known(), &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI]);
-        assert!(!self_hosted(KITSU) && !self_hosted(KOMGA));
+        assert!(!self_hosted(KITSU) && self_hosted(KOMGA));
     }
 
     #[test]

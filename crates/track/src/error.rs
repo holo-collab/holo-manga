@@ -9,6 +9,10 @@ pub enum TrackError {
     Permanent(String),
 }
 
+/// The words for a send that could not go because the extension (or the helper that hosts it)
+/// is not there. A `Temporary` error carrying exactly this text is shown as such in the log.
+pub const EXTENSION_MISSING: &str = "extension not available";
+
 /// Sorts a reply into fine or one of the five kinds of trouble.
 pub fn sort_reply(r: &HttpReply) -> Result<(), TrackError> {
     match r.status {
@@ -28,6 +32,7 @@ impl TrackError {
             TrackError::SignedOut => "sign in again",
             TrackError::TooMany { .. } => "the site asked to slow down",
             TrackError::NotFound => "not found on the site",
+            TrackError::Temporary(m) if m == EXTENSION_MISSING => EXTENSION_MISSING,
             TrackError::Temporary(_) => "no connection or the site had a problem",
             TrackError::Permanent(_) => "the site refused it",
         }
@@ -63,5 +68,6 @@ mod tests {
         assert_eq!(TrackError::NotFound.words(), "not found on the site");
         assert_eq!(TrackError::Temporary("x".into()).words(), "no connection or the site had a problem");
         assert_eq!(TrackError::Permanent("x".into()).words(), "the site refused it");
+        assert_eq!(TrackError::Temporary(EXTENSION_MISSING.into()).words(), "extension not available");
     }
 }

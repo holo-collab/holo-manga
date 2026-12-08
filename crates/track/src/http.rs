@@ -43,6 +43,16 @@ pub trait Net: Send + Sync {
     fn send(&self, r: &HttpRequest) -> Result<HttpReply, String>;
 }
 
+/// What a self-hosted site's requests travel through: the extension that reads the title, in
+/// the phone's or the desktop helper's own client. Anything not sent over the plain network goes here.
+pub trait SourceGate: Send + Sync {
+    /// Sends one request through the extension of `source`. `Err("extension not available")`
+    /// (`error::EXTENSION_MISSING`) says the extension, or the helper that hosts it, is not there.
+    fn send(&self, source: i64, r: &HttpRequest) -> Result<HttpReply, String>;
+    /// One of the extension's saved settings (Kavita's `APIURL` and `APIKEY`), None when it has none.
+    fn setting(&self, source: i64, key: &str) -> Option<crate::secret::Token>;
+}
+
 /// The real network: 30 seconds for a whole request, a status is not an error, replies over
 /// 32 MB are cut. Failures come back as a short fixed sentence, never the address.
 pub struct UreqNet;
@@ -133,6 +143,26 @@ impl Net for RedirectNet {
         let path = rest.find(['/', '?']).map_or("/", |i| &rest[i..]);
         let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
         send_with(&agent(), &format!("http://{}{}", self.to, path), r)
+    }
+}
+
+/// A gate for tests: forwards what it is given to the fake site (keeping path and query),
+/// counts the requests, and answers settings from a list of `(source, key, value)`.
+#[cfg(any(test, feature = "fakes"))]
+pub struct FakeGate {
+    pub to: std::net::SocketAddr,
+    pub settings: Vec<(i64, String, String)>,
+    pub calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[cfg(any(test, feature = "fakes"))]
+impl SourceGate for FakeGate {
+    fn send(&self, _source: i64, r: &HttpRequest) -> Result<HttpReply, String> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        RedirectNet { to: self.to }.send(r)
+    }
+    fn setting(&self, source: i64, key: &str) -> Option<crate::secret::Token> {
+        self.settings.iter().find(|(s, k, _)| *s == source && k == key).map(|(_, _, v)| crate::secret::Token::new(v.clone()))
     }
 }
 
@@ -282,5 +312,28 @@ mod tests {
         assert_eq!((reply.status, reply.body.as_str()), (200, "ok"));
         let seen = h.join().unwrap();
         assert!(seen.starts_with("PUT /v2/manga/1/my_list_status?x=1 "), "{seen}");
+    }
+
+    #[test]
+    fn the_fake_gate_forwards_counts_and_answers_settings() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let h = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap();
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+            String::from_utf8_lossy(&buf[..n]).to_string()
+        });
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let g = FakeGate { to: addr, settings: vec![(7, "APIKEY".into(), "k-1".into())], calls: calls.clone() };
+        let r = HttpRequest { method: "GET", url: "http://k.test/api/v1/series/0A1?x=1".into(), via_source: Some(42), ..Default::default() };
+        let reply = g.send(42, &r).unwrap();
+        assert_eq!((reply.status, reply.body.as_str()), (200, "ok"));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(h.join().unwrap().starts_with("GET /api/v1/series/0A1?x=1 "));
+        assert_eq!(g.setting(7, "APIKEY").unwrap().expose(), "k-1");
+        assert!(g.setting(7, "APIURL").is_none() && g.setting(8, "APIKEY").is_none());
     }
 }

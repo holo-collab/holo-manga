@@ -149,6 +149,17 @@ pub fn create_tables(conn: &Connection) -> R<()> {
     )
 }
 
+/// The source a title belongs to and its address there (what a self-hosted tracker reads from).
+/// None when the title is not in the database.
+pub fn title_source(conn: &Connection, manga_id: i64) -> R<Option<(i64, String)>> {
+    conn.query_row("SELECT source_id, url FROM manga WHERE id = ?1", params![manga_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()
+}
+
+/// A title's name, for what a self-hosted look says about it.
+pub fn title_name(conn: &Connection, manga_id: i64) -> R<Option<String>> {
+    conn.query_row("SELECT title FROM manga WHERE id = ?1", params![manga_id], |r| r.get(0)).optional()
+}
+
 // ---- links ----
 
 const LINK_COLS: &str = "tracker_id, remote_id, library_id, title, last_chapter_read, total_chapters, score, status, start_date, finish_date, tracking_url, private, episode_offset, synced_at";
@@ -519,7 +530,7 @@ pub mod test_support {
         let _ = c.busy_timeout(std::time::Duration::from_secs(5));
         c.execute_batch(
             "PRAGMA foreign_keys = ON;
-            CREATE TABLE IF NOT EXISTS manga (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL DEFAULT '');
+            CREATE TABLE IF NOT EXISTS manga (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL DEFAULT '', source_id INTEGER NOT NULL DEFAULT 0, url TEXT NOT NULL DEFAULT '');
             CREATE TABLE IF NOT EXISTS manga_tracks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 manga_id INTEGER NOT NULL REFERENCES manga(id) ON DELETE CASCADE,

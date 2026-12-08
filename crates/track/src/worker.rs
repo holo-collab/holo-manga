@@ -6,7 +6,7 @@ use crate::accounts::{Account, load_accounts, remove_account, save_account};
 use crate::api::{Api, Me, Remote, api};
 use crate::clients::Client;
 use crate::entry::{Found, ListEntry};
-use crate::error::{TrackError, sort_reply};
+use crate::error::{EXTENSION_MISSING, TrackError, sort_reply};
 use crate::http::{HttpReply, HttpRequest, Net};
 use crate::link::TrackLink;
 use crate::loopback::{LOOPBACK_PORT, LOOPBACK_WAIT, Loopback};
@@ -15,7 +15,7 @@ use crate::secret::Token;
 use crate::signin::{self, RENEW_EARLY_MS, ReturnError, Returned};
 use crate::store::{self, Connection, Field, LogResult, LogRow, QueueItem, Wish};
 use zeroize::Zeroize;
-use crate::trackers::{BANGUMI, MYANIMELIST, Media, Platform, SHIKIMORI, ScoreFormat, status_code, status_of, status_word_on, tracker};
+use crate::trackers::{BANGUMI, KAVITA, MYANIMELIST, Media, Platform, SHIKIMORI, ScoreFormat, self_hosted, status_code, status_of, status_word_on, tracker};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -37,6 +37,8 @@ pub enum Job {
     RetryNow,
     DropItem { id: i64 },
     MatchLibrary { tracker: i32, media: Media, titles: Vec<(i64, String)> },
+    /// Read a self-hosted title from the server it belongs to (by the title's own address).
+    MatchExtension { manga_id: i64, tracker: i32 },
     Stop,
 }
 
@@ -71,6 +73,8 @@ pub struct WorkerConfig {
     pub clock: fn() -> i64,
     /// The sign-in listener's port on a computer (the shipped one is `LOOPBACK_PORT`; 0 picks any).
     pub loopback_port: u16,
+    /// How requests for self-hosted sites travel (through the extension); None when there is no way yet.
+    pub gate: Option<std::sync::Arc<dyn crate::http::SourceGate>>,
 }
 
 pub struct Worker {
@@ -140,9 +144,26 @@ struct Core {
     /// The library check in progress: the titles still to search, one at a time at the site's pace.
     matching: Option<Matching>,
     /// Looks the site's pace had no place for yet, in the order they were asked.
-    looks: VecDeque<(i64, i32, Media, Found)>,
+    looks: VecDeque<LookJob>,
+    /// Kavita's tokens by source, kept for the worker's life and never written anywhere.
+    kavita_tokens: HashMap<i64, Token>,
     /// Jobs that arrived while a sign-in waited for its reply, to be heard next and in order.
     deferred: VecDeque<Job>,
+}
+
+/// A look that waits for a place in the site's pace.
+enum LookJob {
+    Title(i64, i32, Media, Found),
+    /// A self-hosted title read by its own address.
+    Extension(i64, i32),
+}
+
+impl LookJob {
+    fn tracker(&self) -> i32 {
+        match self {
+            LookJob::Title(_, t, ..) | LookJob::Extension(_, t) => *t,
+        }
+    }
 }
 
 struct Matching {
@@ -183,7 +204,7 @@ pub fn describe(w: &Wish) -> String {
 
 impl Core {
     fn new(cfg: WorkerConfig, events: Box<dyn Fn(Event) + Send>, own: Sender<Job>) -> Core {
-        let mut c = Core { cfg, conn: None, events, own, loopback: None, listener_port: LOOPBACK_PORT, signing_in: None, window: HashMap::new(), cool_until: 0, matching: None, looks: VecDeque::new(), deferred: VecDeque::new() };
+        let mut c = Core { cfg, conn: None, events, own, loopback: None, listener_port: LOOPBACK_PORT, signing_in: None, window: HashMap::new(), cool_until: 0, matching: None, looks: VecDeque::new(), kavita_tokens: HashMap::new(), deferred: VecDeque::new() };
         c.open();
         c
     }
@@ -261,7 +282,14 @@ impl Core {
                 if self.looks.is_empty() && self.pace_has_room(tracker, self.now()) {
                     self.look(manga_id, tracker, media, found);
                 } else {
-                    self.looks.push_back((manga_id, tracker, media, found));
+                    self.looks.push_back(LookJob::Title(manga_id, tracker, media, found));
+                }
+            }
+            Job::MatchExtension { manga_id, tracker } => {
+                if self.looks.is_empty() && self.pace_has_room(tracker, self.now()) {
+                    self.match_extension(manga_id, tracker);
+                } else {
+                    self.looks.push_back(LookJob::Extension(manga_id, tracker));
                 }
             }
             Job::RetryNow => {
@@ -287,6 +315,10 @@ impl Core {
     /// Asks the site, counting the request against its pace. `limited` requests are refused when
     /// the pace is used up; the others (sign-in, search) are counted but never held back.
     fn raw(&mut self, tracker: i32, req: &HttpRequest, limited: bool) -> Result<HttpReply, Halt> {
+        // A request for an extension with no gate to send it through is not sent and not counted.
+        if req.via_source.is_some() && self.cfg.gate.is_none() {
+            return Err(missing_extension());
+        }
         let now = self.now();
         let per = tracker_per_minute(tracker);
         let w = self.window.entry(tracker).or_default();
@@ -297,7 +329,11 @@ impl Core {
             return Err(Halt::Rate);
         }
         w.push_back(now);
-        self.cfg.net.send(req).map_err(|m| Halt::Fail(TrackError::Temporary(m)))
+        let sent = match (req.via_source, &self.cfg.gate) {
+            (Some(source), Some(gate)) => gate.send(source, req).map_err(|m| if m == EXTENSION_MISSING { m } else { "could not reach the server".to_string() }),
+            _ => self.cfg.net.send(req),
+        };
+        sent.map_err(|m| Halt::Fail(TrackError::Temporary(m)))
     }
 
     /// Whether this many more requests fit in the site's pace right now.
@@ -402,6 +438,53 @@ impl Core {
         Ok(site.read_entry_all(&got, media)?)
     }
 
+    /// Kavita's token for a source: the one kept, or a new one asked for with the key and address
+    /// the extension saved. The key rides in the request's address, which is wiped once sent.
+    fn kavita_token(&mut self, tracker: i32, source: i64) -> Result<Token, Halt> {
+        if let Some(t) = self.kavita_tokens.get(&source) {
+            return Ok(t.clone());
+        }
+        let Some(gate) = self.cfg.gate.clone() else { return Err(missing_extension()) };
+        let (Some(api_url), Some(key)) = (gate.setting(source, "APIURL"), gate.setting(source, "APIKEY")) else { return Err(missing_extension()) };
+        let mut req = crate::kavita::authenticate(api_url.expose(), &key);
+        drop(key);
+        let sent = self.raw(tracker, &req, false);
+        req.url.zeroize();
+        drop(req);
+        let reply = sent?;
+        sort_reply(&reply)?;
+        let token = crate::kavita::read_token(&reply.body)?;
+        self.kavita_tokens.insert(source, token.clone());
+        Ok(token)
+    }
+
+    /// Runs a call for a self-hosted title with a stand-in account (no sign-in; Kavita's token
+    /// as the token). A refused Kavita token is dropped and asked for once more; a refusal after
+    /// that is a trouble that passes, never "sign in again".
+    fn hosted_run<T>(&mut self, tracker: i32, source: i64, run: &mut dyn FnMut(&mut Self, &mut Account) -> Result<T, Halt>) -> Result<T, Halt> {
+        let mut second = false;
+        loop {
+            let token = if tracker == KAVITA { self.kavita_token(tracker, source).map_err(|h| match h {
+                Halt::Fail(e) => Halt::Fail(hosted_trouble(e)),
+                other => other,
+            })? } else { Token::new(String::new()) };
+            let mut acct = Account { tracker, token, renew: None, expires_ms: 0, expired: false, user: String::new() };
+            match run(self, &mut acct) {
+                Err(Halt::Fail(TrackError::SignedOut)) => {
+                    if tracker == KAVITA {
+                        self.kavita_tokens.remove(&source);
+                        if !second {
+                            second = true;
+                            continue;
+                        }
+                    }
+                    return Err(Halt::Fail(hosted_trouble(TrackError::SignedOut)));
+                }
+                other => return other,
+            }
+        }
+    }
+
     fn mark_signed_out(&mut self, acct: &mut Account) {
         acct.expired = true;
         let _ = save_account(&self.cfg.data_dir, acct);
@@ -462,7 +545,7 @@ impl Core {
     /// When the worker should next wake by itself, or None for no hurry. Sites with no usable
     /// sign-in and items that are stuck or paused never wake it.
     fn next_wake(&self, now: i64) -> Option<i64> {
-        if let Some(tracker) = self.looks.front().map(|l| l.1) {
+        if let Some(tracker) = self.looks.front().map(LookJob::tracker) {
             return Some(if self.pace_has_room(tracker, now) { now } else { self.release(tracker).unwrap_or(now) });
         }
         if let Some(m) = &self.matching {
@@ -505,6 +588,22 @@ impl Core {
         let manga_id = items[0].wish.manga_id;
         let media = items[0].wish.media;
         let Some(site) = api(tracker) else { return Ok(Outcome::Done) };
+        let hosted_site = self_hosted(tracker);
+        // A self-hosted server keeps progress only: every other wish is logged and let go.
+        let kept: Vec<QueueItem>;
+        let items = if hosted_site {
+            kept = items.iter().filter(|i| i.wish.field == Field::Progress).cloned().collect();
+            for it in items.iter().filter(|i| i.wish.field != Field::Progress) {
+                store::done(conn, it.id)?;
+                self.log(conn, tracker, &it.wish, LogResult::Skipped, "this site keeps progress only");
+            }
+            if kept.is_empty() {
+                return Ok(Outcome::Done);
+            }
+            &kept[..]
+        } else {
+            items
+        };
         let wishes: Vec<Wish> = items.iter().map(|i| i.wish.clone()).collect();
         let link = store::get_link(conn, manga_id, tracker)?;
         let removing = wishes.iter().find(|w| w.field == Field::Remove);
@@ -520,13 +619,41 @@ impl Core {
                 return Ok(Outcome::Done);
             }
         };
+        // A self-hosted title is read where it is kept: its source and its address there.
+        let hosted: Option<(i64, String)> = if hosted_site {
+            match store::title_source(conn, manga_id)?.filter(|(source, url)| *source != 0 && !url.is_empty()) {
+                Some(own) => Some(own),
+                None => {
+                    for it in items {
+                        store::done(conn, it.id)?;
+                        self.log(conn, tracker, &it.wish, LogResult::Skipped, "the title has no address on its source");
+                    }
+                    return Ok(Outcome::Done);
+                }
+            }
+        } else {
+            None
+        };
         if !self.room(tracker, 2) {
             return Ok(Outcome::Rate);
         }
         if let Err(h) = self.ensure_user(acct, site) {
             return self.after_halt(conn, acct, items, h, now);
         }
-        match self.group_requests(conn, acct, site, &wishes, link.as_ref(), remote_id, media, now) {
+        let ran = match &hosted {
+            Some((source, _)) => {
+                let source = *source;
+                self.hosted_run(tracker, source, &mut |me, a| me.group_requests(conn, a, site, &wishes, link.as_ref(), remote_id, media, now, hosted.as_ref())).map(|mut done| {
+                    if done.error == Some(TrackError::SignedOut) && tracker == KAVITA {
+                        self.kavita_tokens.remove(&source);
+                    }
+                    done.error = done.error.take().map(hosted_trouble);
+                    done
+                })
+            }
+            None => self.group_requests(conn, acct, site, &wishes, link.as_ref(), remote_id, media, now, None),
+        };
+        match ran {
             Ok(done) => {
                 for (i, it) in items.iter().enumerate() {
                     if done.unsent.contains(&i) {
@@ -603,16 +730,20 @@ impl Core {
         remote_id: i64,
         media: Media,
         now: i64,
+        hosted: Option<&(i64, String)>,
     ) -> Result<GroupDone, Halt> {
         let tracker = acct.tracker;
         let mut renewed = false;
         let user = acct.user.clone();
+        // A link's own address wins; a self-hosted title with none is read at its address on the source.
+        let link_url = link.map_or("", |l| l.tracking_url.as_str());
+        let url = if link_url.is_empty() { hosted.map_or("", |h| h.1.as_str()) } else { link_url };
         let base = Remote {
             id: remote_id,
             entry_id: link.map_or(0, |l| l.library_id),
-            url: link.map_or("", |l| l.tracking_url.as_str()),
+            url,
             user: &user,
-            source: 0,
+            source: hosted.map_or(0, |h| h.0),
             current: None,
         };
         let entry = self.fetch_entry(acct, site, &base, media, true, &mut renewed)?;
@@ -975,10 +1106,12 @@ impl Core {
     /// per call, so a new job is heard between two searches.
     fn match_step(&mut self) {
         // Looks waiting for a place come first: a person is waiting for each.
-        if let Some(tracker) = self.looks.front().map(|l| l.1) {
+        if let Some(tracker) = self.looks.front().map(LookJob::tracker) {
             if self.pace_has_room(tracker, self.now()) {
-                if let Some((manga_id, tracker, media, found)) = self.looks.pop_front() {
-                    self.look(manga_id, tracker, media, found);
+                match self.looks.pop_front() {
+                    Some(LookJob::Title(manga_id, tracker, media, found)) => self.look(manga_id, tracker, media, found),
+                    Some(LookJob::Extension(manga_id, tracker)) => self.match_extension(manga_id, tracker),
+                    None => {}
                 }
             }
             return;
@@ -1050,6 +1183,40 @@ impl Core {
         self.say(Event::Found { ticket, tracker, results });
     }
 
+    /// Reads a self-hosted title where it is kept, by the title's own address.
+    fn match_extension(&mut self, manga_id: i64, tracker: i32) {
+        match self.extension_look(manga_id, tracker) {
+            Ok((found, entry)) => self.say(Event::Looked { manga_id, tracker, found, entry }),
+            Err(e) => self.say(Event::LookFailed { manga_id, tracker, why: plain(&e) }),
+        }
+    }
+
+    fn extension_look(&mut self, manga_id: i64, tracker: i32) -> Result<(Found, Option<ListEntry>), TrackError> {
+        let Some(site) = api(tracker).filter(|_| self_hosted(tracker)) else { return Err(TrackError::Permanent("no such site".into())) };
+        if !load_accounts(&self.cfg.data_dir).iter().any(|a| a.tracker == tracker && !a.expired) {
+            return Err(TrackError::Permanent("the switch is off".into()));
+        }
+        let (own, name) = match &self.conn {
+            Some(c) => (store::title_source(c, manga_id).ok().flatten(), store::title_name(c, manga_id).ok().flatten().unwrap_or_default()),
+            None => (None, String::new()),
+        };
+        let Some((source, url)) = own.filter(|(source, url)| *source != 0 && !url.is_empty()) else {
+            return Err(TrackError::Permanent("the title has no address on its source".into()));
+        };
+        let got = self.hosted_run(tracker, source, &mut |me, acct| {
+            let remote = Remote { url: &url, source, ..Default::default() };
+            let mut renewed = false;
+            me.fetch_entry(acct, site, &remote, Media::Manga, false, &mut renewed)
+        });
+        let entry = match got {
+            Ok(e) => e,
+            Err(Halt::Fail(e)) => return Err(hosted_trouble(e)),
+            Err(Halt::Rate) => return Err(TrackError::Temporary("slow down".into())),
+        };
+        let total = entry.as_ref().map_or(0, |e| e.total);
+        Ok((Found { title: name, url, total, ..Default::default() }, entry))
+    }
+
     fn look(&mut self, manga_id: i64, tracker: i32, media: Media, found: Found) {
         let res = self.with_account(tracker, &mut |me, acct, site, renewed| {
             let user = acct.user.clone();
@@ -1078,6 +1245,15 @@ struct GroupDone {
 struct Written {
     log: Vec<(Wish, LogResult, String)>,
     changed: bool,
+}
+
+fn missing_extension() -> Halt {
+    Halt::Fail(TrackError::Temporary(EXTENSION_MISSING.into()))
+}
+
+/// A refusal from a self-hosted server is never "sign in again": there is no sign-in to redo.
+fn hosted_trouble(e: TrackError) -> TrackError {
+    if e == TrackError::SignedOut { TrackError::Temporary("the server refused the request".into()) } else { e }
 }
 
 fn tracker_per_minute(id: i32) -> usize {

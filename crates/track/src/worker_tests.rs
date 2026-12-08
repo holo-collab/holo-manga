@@ -91,6 +91,8 @@ struct H {
     on: Platform,
     port: u16,
     counting: Option<Arc<CountingNet>>,
+    /// The settings a test gate answers with (`{addr}` stands for the fake site) and its call count; None for no gate.
+    gate: Option<(Vec<(i64, String, String)>, Arc<std::sync::atomic::AtomicUsize>)>,
 }
 
 impl H {
@@ -102,7 +104,7 @@ impl H {
         let dir = test_dir("worker");
         let conn = store::test_support::open(Some(&dir.join("manga.db")));
         let (_tx, rx) = std::sync::mpsc::channel();
-        let mut h = H { dir, site: FakeSite::start(answers), conn, w: None, rx, clk, on, port, counting };
+        let mut h = H { dir, site: FakeSite::start(answers), conn, w: None, rx, clk, on, port, counting, gate: None };
         (h.clk.set)(T0);
         h.spawn();
         h
@@ -123,6 +125,14 @@ impl H {
             clients: test_clients,
             clock: self.clk.now,
             loopback_port: self.port,
+            gate: self.gate.as_ref().map(|(settings, calls)| {
+                let addr = self.site.addr.to_string();
+                Arc::new(crate::http::FakeGate {
+                    to: self.site.addr,
+                    settings: settings.iter().map(|(s, k, v)| (*s, k.clone(), v.replace("{addr}", &addr))).collect(),
+                    calls: calls.clone(),
+                }) as Arc<dyn crate::http::SourceGate>
+            }),
         };
         self.w = Some(Worker::spawn(cfg, move |e| {
             let _ = tx.send(e);
@@ -198,6 +208,19 @@ impl H {
 
     fn put(&self, w: &Wish, at: i64) {
         store::put_wish(&self.conn, w, at).unwrap();
+    }
+
+    /// Puts a gate in front of the extension requests and starts the worker again; gives back the count of what went through it.
+    fn with_gate(&mut self, settings: &[(i64, &str, &str)]) -> Arc<std::sync::atomic::AtomicUsize> {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        self.gate = Some((settings.iter().map(|(s, k, v)| (*s, k.to_string(), v.to_string())).collect(), calls.clone()));
+        self.spawn();
+        calls
+    }
+
+    /// Where a title is kept: its extension source and its address there.
+    fn title(&self, manga: i64, source: i64, url: &str) {
+        self.conn.execute("UPDATE manga SET source_id = ?2, url = ?3 WHERE id = ?1", rusqlite::params![manga, source, url]).unwrap();
     }
 
     fn bodies(&self) -> Vec<String> {
@@ -1309,4 +1332,303 @@ fn an_entry_put_on_hold_stays_on_hold_when_the_total_is_reached() {
     h.poke();
     let body = &h.bodies()[1];
     assert!(body.contains("\"progress\":107") && !body.contains("COMPLETED"), "{body}");
+}
+
+
+// ---- Stage 4: self-hosted servers through the source gate ----
+
+use crate::trackers::{KAVITA, KOMGA, SUWAYOMI};
+
+const KOMGA_SERIES: &str = include_str!("../testdata/komga_series.json");
+const KOMGA_V2: &str = include_str!("../testdata/komga_progress_v2.json");
+const KAVITA_SERIES: &str = include_str!("../testdata/kavita_series.json");
+const KAVITA_VOLUMES: &str = include_str!("../testdata/kavita_volumes.json");
+const KAVITA_LATEST: &str = include_str!("../testdata/kavita_latest.json");
+const KAVITA_TOKEN: &str = include_str!("../testdata/kavita_token.json");
+
+fn leak(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
+fn komga_v2_at(n: u32) -> &'static str {
+    leak(KOMGA_V2.replace("\"lastReadContinuousNumberSort\":3.0", &format!("\"lastReadContinuousNumberSort\":{n}.0")))
+}
+
+/// What Komga says for one read of a title: the series, then its progress.
+fn komga_reads(n: u32) -> Vec<FakeAnswer> {
+    vec![FakeAnswer::Json(200, KOMGA_SERIES), FakeAnswer::Json(200, komga_v2_at(n))]
+}
+
+#[test]
+fn requests_for_an_extension_go_through_the_gate() {
+    let net = Arc::new(CountingNet::default());
+    let mut answers = komga_reads(3);
+    answers.push(FakeAnswer::Json(204, ""));
+    answers.extend(komga_reads(4));
+    let mut h = H::build(clk!(), answers, Platform::Phone, 0, Some(net.clone()));
+    let calls = h.with_gate(&[]);
+    h.account(KOMGA, "");
+    h.title(1, 42, "http://k.test/api/v1/series/0A1");
+    h.link(1, KOMGA, 5);
+    h.wish(1, KOMGA, Field::Progress, 4.0, T0);
+    let evs = h.poke();
+    assert_eq!(
+        h.seen(),
+        vec![
+            "GET /api/v1/series/0A1",
+            "GET /api/v2/series/0A1/read-progress/tachiyomi",
+            "PUT /api/v2/series/0A1/read-progress/tachiyomi",
+            "GET /api/v1/series/0A1",
+            "GET /api/v2/series/0A1/read-progress/tachiyomi"
+        ]
+    );
+    assert_eq!(h.bodies()[2], "{\"lastBookNumberSortRead\":4.0}");
+    assert_eq!(calls.load(Ordering::SeqCst), 5, "every request went through the gate");
+    assert_eq!(net.count(), 0, "none went over the plain network");
+    assert!(has(&evs, |e| matches!(e, Event::Changed { manga_id: 1 })), "{evs:?}");
+    assert_eq!(store::get_link(&h.conn, 1, KOMGA).unwrap().unwrap().last_chapter_read, 4.0);
+    assert_eq!(h.log()[0].result, LogResult::Sent);
+}
+
+#[test]
+fn no_gate_means_the_update_waits() {
+    let net = Arc::new(CountingNet::default());
+    let mut h = H::build(clk!(), vec![], Platform::Phone, 0, Some(net.clone()));
+    h.account(KOMGA, "");
+    h.title(1, 42, "http://k.test/api/v1/series/0A1");
+    h.link(1, KOMGA, 5);
+    h.wish(1, KOMGA, Field::Progress, 4.0, T0);
+    let evs = h.poke();
+    assert!(has(&evs, |e| matches!(e, Event::Waiting { count: 1 })), "{evs:?}");
+    let row = &h.log()[0];
+    assert_eq!((row.result, row.why.as_str()), (LogResult::Waiting, "extension not available"));
+    assert_eq!((net.count(), h.site.count()), (0, 0));
+    assert_eq!(store::waiting(&h.conn).unwrap(), 1, "never dropped");
+}
+
+#[test]
+fn a_gate_that_says_the_extension_is_missing_waits_the_same() {
+    struct Missing;
+    impl crate::http::SourceGate for Missing {
+        fn send(&self, _s: i64, _r: &HttpRequest) -> Result<HttpReply, String> {
+            Err(crate::error::EXTENSION_MISSING.into())
+        }
+        fn setting(&self, _s: i64, _k: &str) -> Option<Token> {
+            None
+        }
+    }
+    let h = H::new(clk!(), vec![]);
+    h.account(KOMGA, "");
+    h.title(1, 42, "http://k.test/api/v1/series/0A1");
+    h.link(1, KOMGA, 5);
+    h.wish(1, KOMGA, Field::Progress, 4.0, T0);
+    // a worker of its own with that gate
+    let (tx, rx) = std::sync::mpsc::channel();
+    let cfg = WorkerConfig {
+        data_dir: h.dir.clone(),
+        db_path: h.dir.join("manga.db"),
+        on: Platform::Phone,
+        net: Box::new(CountingNet::default()),
+        clients: test_clients,
+        clock: h.clk.now,
+        loopback_port: 0,
+        gate: Some(Arc::new(Missing)),
+    };
+    let w = Worker::spawn(cfg, move |e| {
+        let _ = tx.send(e);
+    });
+    loop {
+        match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(Event::Idle) => break,
+            Ok(_) => {}
+            Err(_) => panic!("never idle"),
+        }
+    }
+    drop(w);
+    let row = &h.log()[0];
+    assert_eq!((row.result, row.why.as_str()), (LogResult::Waiting, "extension not available"));
+    assert_eq!(store::waiting(&h.conn).unwrap(), 1);
+}
+
+fn kavita_read(latest: &'static str) -> Vec<FakeAnswer> {
+    vec![FakeAnswer::Json(200, KAVITA_SERIES), FakeAnswer::Json(200, KAVITA_VOLUMES), FakeAnswer::Json(200, latest)]
+}
+
+const KAVITA_SETTINGS: [(i64, &str, &str); 2] = [(7, "APIURL", "http://{addr}/api"), (7, "APIKEY", "k-1")];
+
+#[test]
+fn kavita_asks_for_a_token_with_the_extensions_key_once() {
+    let latest4 = leak(KAVITA_LATEST.replace("\"number\":\"3\"", "\"number\":\"4\""));
+    let mut answers = vec![FakeAnswer::Json(200, KAVITA_TOKEN)];
+    for _ in 0..2 {
+        answers.extend(kavita_read(KAVITA_LATEST));
+        answers.push(FakeAnswer::Json(200, "{}"));
+        answers.extend(kavita_read(latest4));
+    }
+    let mut h = H::new(clk!(), answers);
+    let calls = h.with_gate(&KAVITA_SETTINGS);
+    h.account(KAVITA, "");
+    for m in [1, 2] {
+        h.title(m, 7, &format!("http://kv.test/api/Series/1{m}"));
+        h.link(m, KAVITA, 5);
+        h.wish(m, KAVITA, Field::Progress, 4.0, T0 + m);
+    }
+    h.poke();
+    let seen = h.seen();
+    assert_eq!(seen[0], "POST /api/Plugin/authenticate?apiKey=k-1&pluginName=Tachiyomi-Kavita", "{seen:?}");
+    assert_eq!(seen.iter().filter(|l| l.contains("authenticate")).count(), 1, "one token for both titles: {seen:?}");
+    assert_eq!(seen[1..4], ["GET /api/Series/11", "GET /api/Series/volumes?seriesId=11", "GET /api/Tachiyomi/latest-chapter?seriesId=11"]);
+    assert_eq!(seen[4], "POST /api/Tachiyomi/mark-chapter-until-as-read?seriesId=11&chapterNumber=4");
+    assert!(seen.iter().any(|l| l == "POST /api/Tachiyomi/mark-chapter-until-as-read?seriesId=12&chapterNumber=4"), "{seen:?}");
+    assert_eq!(seen.len(), 1 + 7 + 7, "{seen:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "Kavita goes over the plain network, not the gate");
+    assert_eq!(store::get_link(&h.conn, 1, KAVITA).unwrap().unwrap().last_chapter_read, 4.0);
+}
+
+#[test]
+fn a_refused_kavita_token_is_asked_again_once() {
+    // the token, a refusal, a new token, then the reads (the list is ahead: nothing to write)
+    let mut answers = vec![FakeAnswer::Json(200, KAVITA_TOKEN), FakeAnswer::Json(401, "{}"), FakeAnswer::Json(200, KAVITA_TOKEN)];
+    answers.extend(kavita_read(KAVITA_LATEST));
+    let mut h = H::new(clk!(), answers);
+    h.with_gate(&KAVITA_SETTINGS);
+    h.account(KAVITA, "");
+    h.title(1, 7, "http://kv.test/api/Series/12");
+    h.link(1, KAVITA, 5);
+    h.wish(1, KAVITA, Field::Progress, 2.0, T0);
+    h.poke();
+    let seen = h.seen();
+    assert_eq!(seen.iter().filter(|l| l.contains("authenticate")).count(), 2, "{seen:?}");
+    assert_eq!(seen.len(), 3 + 3, "{seen:?}");
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0, "the read was enough");
+    assert_eq!(h.log()[0].result, LogResult::Skipped);
+}
+
+#[test]
+fn a_token_refused_twice_waits_and_does_not_sign_the_switch_out() {
+    let answers = vec![FakeAnswer::Json(200, KAVITA_TOKEN), FakeAnswer::Json(401, "{}"), FakeAnswer::Json(200, KAVITA_TOKEN), FakeAnswer::Json(401, "{}")];
+    let mut h = H::new(clk!(), answers);
+    h.with_gate(&KAVITA_SETTINGS);
+    h.account(KAVITA, "");
+    h.title(1, 7, "http://kv.test/api/Series/12");
+    h.link(1, KAVITA, 5);
+    h.wish(1, KAVITA, Field::Progress, 4.0, T0);
+    let evs = h.poke();
+    assert_eq!(h.seen().len(), 4, "{:?}", h.seen());
+    assert!(!has(&evs, |e| matches!(e, Event::NeedsSignIn { .. })), "{evs:?}");
+    assert!(!load_accounts(&h.dir)[0].expired);
+    assert_eq!(store::waiting(&h.conn).unwrap(), 1);
+    assert_eq!(h.log()[0].result, LogResult::Waiting);
+}
+
+#[test]
+fn a_switch_counts_as_signed_in_without_a_token() {
+    let d = test_dir("switch");
+    save_account(&d, &Account { tracker: KOMGA, token: Token::new(String::new()), renew: None, expires_ms: 0, expired: false, user: String::new() }).unwrap();
+    save_account(&d, &Account { tracker: ANILIST, token: Token::new(String::new()), renew: None, expires_ms: 0, expired: false, user: String::new() }).unwrap();
+    let got = load_accounts(&d);
+    assert_eq!(got.iter().map(|a| a.tracker).collect::<Vec<_>>(), vec![KOMGA], "an empty token is a switch only for a self-hosted site");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn matching_reads_by_the_titles_own_address() {
+    let mut h = H::new(clk!(), komga_reads(3));
+    let calls = h.with_gate(&[]);
+    h.account(KOMGA, "");
+    h.title(1, 42, "http://k.test/api/v1/series/0A1");
+    let evs = h.job(Job::MatchExtension { manga_id: 1, tracker: KOMGA });
+    assert_eq!(h.seen(), vec!["GET /api/v1/series/0A1", "GET /api/v2/series/0A1/read-progress/tachiyomi"]);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let Some(Event::Looked { manga_id, tracker, found, entry }) = evs.iter().find(|e| matches!(e, Event::Looked { .. })).cloned() else { panic!("no Looked: {evs:?}") };
+    assert_eq!((manga_id, tracker), (1, KOMGA));
+    assert_eq!((found.url.as_str(), found.total, found.title.as_str()), ("http://k.test/api/v1/series/0A1", 5, "Title 1"));
+    let e = entry.unwrap();
+    assert_eq!((e.progress, e.total), (3, 5));
+}
+
+#[test]
+fn matching_with_no_extension_says_why() {
+    let mut h = H::new(clk!(), vec![]);
+    h.account(KOMGA, "");
+    h.title(1, 42, "http://k.test/api/v1/series/0A1");
+    let evs = h.job(Job::MatchExtension { manga_id: 1, tracker: KOMGA });
+    let Some(Event::LookFailed { why, .. }) = evs.iter().find(|e| matches!(e, Event::LookFailed { .. })).cloned() else { panic!("{evs:?}") };
+    assert_eq!(why, "Extension not available.");
+    assert_eq!(h.site.count(), 0);
+}
+
+#[test]
+fn matching_a_title_with_no_address_fails_plainly() {
+    let mut h = H::new(clk!(), vec![]);
+    h.with_gate(&[]);
+    h.account(KOMGA, "");
+    let evs = h.job(Job::MatchExtension { manga_id: 1, tracker: KOMGA });
+    assert!(has(&evs, |e| matches!(e, Event::LookFailed { manga_id: 1, .. })), "{evs:?}");
+    assert_eq!(h.site.count(), 0);
+}
+
+#[test]
+fn self_hosted_sites_take_progress_only() {
+    let mut h = H::new(clk!(), vec![]);
+    let calls = h.with_gate(&[]);
+    h.account(KOMGA, "");
+    h.title(1, 42, "http://k.test/api/v1/series/0A1");
+    h.link(1, KOMGA, 5);
+    h.wish(1, KOMGA, Field::Status, 3.0, T0);
+    h.wish(1, KOMGA, Field::Score, 8.0, T0 + 1);
+    h.wish(1, KOMGA, Field::Add, 0.0, T0 + 2);
+    h.wish(1, KOMGA, Field::Remove, 1001.0, T0 + 3);
+    h.poke();
+    assert_eq!((h.site.count(), calls.load(Ordering::SeqCst)), (0, 0));
+    let rows = h.log();
+    assert_eq!(rows.len(), 3, "a status, a score, and the remove that replaced the add");
+    assert!(rows.iter().all(|r| r.result == LogResult::Skipped && r.why == "this site keeps progress only"), "{rows:?}");
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0);
+}
+
+#[test]
+fn a_worker_with_no_switch_touches_no_gate() {
+    let net = Arc::new(CountingNet::default());
+    let mut h = H::build(clk!(), vec![], Platform::Phone, 0, Some(net.clone()));
+    let calls = h.with_gate(&KAVITA_SETTINGS);
+    for (m, t) in [(1, KOMGA), (2, KAVITA), (3, SUWAYOMI)] {
+        h.title(m, 7, "http://x.test/api/Series/1");
+        h.link(m, t, 5);
+        h.wish(m, t, Field::Progress, 4.0, T0);
+    }
+    let evs = h.poke();
+    assert_eq!((calls.load(Ordering::SeqCst), net.count(), h.site.count()), (0, 0, 0));
+    assert!(has(&evs, |e| matches!(e, Event::Waiting { count: 3 })), "{evs:?}");
+}
+
+#[test]
+fn no_log_line_carries_the_kavita_key() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let _ = log::set_logger(&Capture);
+        log::set_max_level(log::LevelFilter::Debug);
+    });
+    let token = leak(KAVITA_TOKEN.replace("jwt-1", "jwt-secret-9"));
+    let mut answers = vec![FakeAnswer::Json(200, token), FakeAnswer::Json(401, "{}"), FakeAnswer::Json(200, token)];
+    answers.extend(kavita_read(KAVITA_LATEST));
+    answers.push(FakeAnswer::Json(200, "{}"));
+    answers.extend(kavita_read(KAVITA_LATEST));
+    let mut h = H::new(clk!(), answers);
+    h.with_gate(&[(7, "APIURL", "http://{addr}/api"), (7, "APIKEY", "k-secret-9")]);
+    h.account(KAVITA, "");
+    h.title(1, 7, "http://kv.test/api/Series/12");
+    h.link(1, KAVITA, 5);
+    h.wish(1, KAVITA, Field::Progress, 4.0, T0);
+    h.poke();
+    assert!(h.seen().iter().any(|l| l.contains("apiKey=k-secret-9")), "the key really was sent: {:?}", h.seen());
+    let logs = LOGS.lock().unwrap().join("\n");
+    for secret in ["k-secret-9", "jwt-secret-9"] {
+        if let Some(l) = logs.lines().find(|l| l.contains(secret)) {
+            let shown: String = l.chars().take(80).collect();
+            panic!("a log line carried a secret (starts: {shown})");
+        }
+    }
+    let rows = format!("{:?}", h.log());
+    assert!(!rows.contains("k-secret-9") && !rows.contains("jwt-secret-9"), "{rows}");
 }

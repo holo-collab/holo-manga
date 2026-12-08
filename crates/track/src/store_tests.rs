@@ -354,3 +354,11 @@ fn a_read_after_a_held_mark_makes_the_mark_final() {
     assert_eq!(drop_held(&c, &[1]).unwrap(), 0, "nothing is held any more");
     assert_eq!(queue_items(&c).unwrap()[0].wish.value, 13.0);
 }
+
+#[test]
+fn a_titles_source_and_address_are_read() {
+    let c = db();
+    c.execute("UPDATE manga SET source_id = 42, url = 'http://k.test/api/v1/series/0A1' WHERE id = 3", []).unwrap();
+    assert_eq!(title_source(&c, 3).unwrap(), Some((42, "http://k.test/api/v1/series/0A1".to_string())));
+    assert_eq!(title_source(&c, 99).unwrap(), None, "a title that is not there");
+}

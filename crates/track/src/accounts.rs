@@ -1,5 +1,5 @@
 use crate::secret::Token;
-use crate::trackers::tracker;
+use crate::trackers::{self_hosted, tracker};
 use std::path::{Path, PathBuf};
 
 /// A signed-in tracker. `expires_ms` is 0 when the site did not say; `expired` is set when the
@@ -96,7 +96,8 @@ pub fn load_accounts(data_dir: &Path) -> Vec<Account> {
             let id: i32 = p.file_stem()?.to_str()?.parse().ok()?;
             tracker(id)?;
             let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).ok()?).ok()?;
-            let token = v["token"].as_str().filter(|t| !t.is_empty())?.to_string();
+            // A self-hosted site's switch has no token; for any other site an empty one is no sign-in.
+            let token = v["token"].as_str().filter(|t| !t.is_empty() || self_hosted(id))?.to_string();
             Some(Account {
                 tracker: id,
                 token: Token::new(token),
