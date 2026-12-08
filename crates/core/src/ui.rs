@@ -259,20 +259,6 @@ pub enum Lacks {
     Unfolding,
 }
 
-/// A wipe that waits for a second click.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ClearWhat {
-    History,
-    AllHistory,
-    Downloads,
-    /// One chapter's download, by chapter id.
-    Download(i64),
-    /// The downloads of the chapters picked on a title page.
-    SelectedDownloads,
-    /// Titles taken out of the library (a held cover, or the ones picked).
-    RemoveTitles,
-}
-
 #[derive(Clone, Debug)]
 pub enum AppCmd {
     /// Desktop: big-screen mode went on (fill the screen) or off (put the window back).
@@ -1301,8 +1287,6 @@ pub struct AppState {
     pub history_view_builds: u32,
     /// The hold menu (or the category list), while open.
     pub cover_menu: Option<ui_library::CoverMenu>,
-    /// The titles a Remove question was asked about.
-    pub remove_armed: Option<Vec<i64>>,
     /// The widest the pill's words and its button's word are, with the key they were measured for.
     pub pill_text: std::cell::Cell<(u64, f32, f32)>,
     /// The shrunk bar's word, measured, with its key.
@@ -1457,8 +1441,6 @@ pub struct AppState {
     pub private_master_key: Option<VaultKey>,
     pub pending_private_action: Option<PendingPrivateAction>,
     pub clear_private_armed: bool,
-    /// Which wipe (history or downloads) was clicked once and waits for a second click.
-    pub clear_armed: Option<ClearWhat>,
     /// The player's volume before M muted it.
     pub unmute_volume: f32,
     /// The upscaler and smooth-motion strength before the U and I keys turned them off.
@@ -1502,8 +1484,6 @@ pub struct AppState {
     pub title_menu: Option<TitleMenu>,
     /// The Download sheet's five lines as they were when it opened.
     pub dl_snapshot: Option<std::sync::Arc<Vec<DlChoiceRow>>>,
-    /// The chapters a Delete download question was asked about (see ui_select.rs).
-    pub delete_armed: Option<Vec<i64>>,
     /// The title's rows, built again only when the chapters or the filters change (ui_title.rs).
     pub title_rows_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<TitleRows>)>>,
     pub title_row_builds: std::cell::Cell<usize>,
@@ -1858,7 +1838,6 @@ impl AppState {
             history_view_cache: None,
             history_view_builds: 0,
             cover_menu: None,
-            remove_armed: None,
             pill_text: Default::default(),
             mini_text: Default::default(),
             name_lines: HashMap::new(),
@@ -1942,7 +1921,6 @@ impl AppState {
             private_master_key: None,
             pending_private_action: None,
             clear_private_armed: false,
-            clear_armed: None,
             unmute_volume: 1.0,
             last_upscaler: String::new(),
             last_smooth: 0,
@@ -1967,7 +1945,6 @@ impl AppState {
             browse_error_details_open: false,
             title_menu: None,
             dl_snapshot: None,
-            delete_armed: None,
             title_rows_cache: Default::default(),
             title_row_builds: Default::default(),
             desc_lines_measured: Default::default(),
@@ -2570,18 +2547,6 @@ impl AppState {
         }
     }
 
-    /// True on the second click in a row on the same wipe; the first only asks.
-    fn second_click(&mut self, what: ClearWhat, question: String) -> bool {
-        // The question's message has to still be up, so an old tap never counts.
-        if self.clear_armed == Some(what) && self.active_toast().is_some() {
-            self.clear_armed = None;
-            return true;
-        }
-        self.clear_armed = Some(what);
-        self.toast(question);
-        false
-    }
-
     pub fn click_word(&self) -> &'static str {
         if self.big_on() {
             "Press A on"
@@ -2622,35 +2587,57 @@ impl AppState {
     }
 
     /// Clear on the History tab (`everything` false) empties the history it shows, manga or
-    /// anime; the one in Data and storage empties all of it. Both say how many first.
+    /// anime; the one in Data and storage empties all of it. Both ask first, in the shared
+    /// question, and say how many.
     pub fn clear_history_asked(&mut self, db: &MangaDb, everything: bool) {
         let kind = self.kind();
         let n = db.count_history((!everything).then_some(kind)).unwrap_or(0);
-        let what = if everything { "all reading and watching history" } else if kind == 1 { "your anime watch history" } else { "your manga reading history" };
         if n == 0 {
-            self.clear_armed = None;
             self.toast(if everything { "History is already empty" } else { "This history is already empty" });
             return;
         }
-        let ask = format!("Delete {what} ({n})?");
-        let armed = if everything { ClearWhat::AllHistory } else { ClearWhat::History };
-        if self.second_click(armed, ask) {
-            let _ = if everything { db.clear_history() } else { db.clear_history_of_kind(kind) };
-            self.reload_history(db, kind);
-            self.toast(format!("Deleted {n} history entries"));
-        }
+        let title = if everything { "Clear all history?".to_string() } else if kind == 1 { "Clear anime history?".to_string() } else { "Clear manga history?".to_string() };
+        let text = if n == 1 { "This removes 1 entry.".to_string() } else { format!("This removes {n} entries.") };
+        self.ask_wipe(title, text, "Clear", ui_history::Confirm::ClearHistory { everything });
     }
 
-    pub fn clear_downloads_asked(&mut self, db: &MangaDb) {
-        let ask = "Delete every download?".to_string();
-        if self.second_click(ClearWhat::Downloads, ask) {
-            let _ = db.clear_all_downloaded_paths();
-            self.downloaded_manga_ids.clear();
-            for dc in &mut self.detail_chapters {
-                dc.downloaded_path.clear();
+    pub fn clear_downloads_asked(&mut self, _db: &MangaDb) {
+        self.ask_wipe("Delete every download?".into(), String::new(), "Delete", ui_history::Confirm::ClearDownloads);
+    }
+
+    /// The red button of a wipe's question.
+    pub(crate) fn run_confirmed(&mut self, what: ui_history::Confirm, db: &MangaDb) {
+        use ui_history::Confirm;
+        match what {
+            Confirm::ClearHistory { everything } => {
+                let kind = self.kind();
+                let n = db.count_history((!everything).then_some(kind)).unwrap_or(0);
+                let _ = if everything { db.clear_history() } else { db.clear_history_of_kind(kind) };
+                self.reload_history(db, kind);
+                self.toast(format!("Deleted {n} history entries"));
             }
-            self.cmds.push(AppCmd::ClearAllDownloads);
-            self.toast("Downloaded chapters cleared");
+            Confirm::ClearDownloads => {
+                let _ = db.clear_all_downloaded_paths();
+                self.downloaded_manga_ids.clear();
+                for dc in &mut self.detail_chapters {
+                    dc.downloaded_path.clear();
+                }
+                self.cmds.push(AppCmd::ClearAllDownloads);
+                self.toast("Downloaded chapters cleared");
+            }
+            Confirm::DeleteDownload(id) => {
+                if let Some(ch) = self.detail_chapters.iter().find(|c| c.id == id).cloned() {
+                    self.delete_chapter_download(&ch, db);
+                }
+            }
+            Confirm::DeleteSelectedDownloads(ids) => self.delete_selected_downloads(&ids, db),
+            Confirm::RemoveTitles { ids, picked } => {
+                let titles: Vec<MangaItem> = self.library.iter().filter(|m| ids.contains(&m.id)).cloned().collect();
+                self.remove_titles(&titles, db);
+                if picked {
+                    self.clear_title_selection();
+                }
+            }
         }
     }
 
@@ -4837,7 +4824,6 @@ impl AppState {
         self.close_inline_search();
         self.lib_sheet_open = false;
         self.clear_private_armed = false;
-        self.clear_armed = None;
         if self.screen != next {
             self.back_stack.push((self.screen.clone(), self.scroll_y));
             self.screen = next;
@@ -4881,7 +4867,6 @@ impl AppState {
         self.history_dialog = None;
         self.close_inline_search();
         self.lib_sheet_open = false;
-        self.clear_armed = None;
         // Remember the place in the tab being left (under any inner screen); tapping the
         // tab you're already on goes to its top.
         let leaving = match &self.screen {
@@ -5167,7 +5152,6 @@ impl AppState {
         self.detail_manga = Some(saved);
         self.detail_chapters = chapters;
         self.chapter_selection = None;
-        self.forget_delete_question();
         self.close_title_menu();
         self.detail_desc_expanded = false;
         self.detail_unread_only = false;
@@ -6267,10 +6251,7 @@ impl AppState {
     pub fn on_download_button(&mut self, ch: &ChapterItem, db: &MangaDb, now_ms: u64) {
         if !ch.downloaded_path.is_empty() {
             let unit = if self.detail_unit_plural() == "episodes" { "episode" } else { "chapter" };
-            let q = format!("Delete this downloaded {unit}?");
-            if self.second_click(ClearWhat::Download(ch.id), q) {
-                self.delete_chapter_download(ch, db);
-            }
+            self.ask_wipe(format!("Delete this downloaded {unit}?"), ch.name.clone(), "Delete", ui_history::Confirm::DeleteDownload(ch.id));
             return;
         }
         let Some(&(done, total)) = self.downloading_chapters.get(&ch.id) else {
@@ -8962,7 +8943,7 @@ impl AppState {
                 self.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_RENAME_CATEGORY, title: "Rename category".into(), hint: "Category name".into(), initial: cat.name });
             }
             CoverAct::DeleteCategory => {
-                self.history_dialog = Some(ui_history::HistoryDialog { count: 0, title: format!("Delete \"{}\"?", cat.name), text: String::new(), go: "Delete".into(), ext_pkg: None, library_id: None, category_id: Some(id) });
+                self.history_dialog = Some(ui_history::HistoryDialog { count: 0, title: format!("Delete \"{}\"?", cat.name), text: String::new(), go: "Delete".into(), ext_pkg: None, library_id: None, category_id: Some(id), confirm: None });
             }
             _ => {}
         }
@@ -8988,6 +8969,7 @@ impl AppState {
             ext_pkg: Some(ext.pkg.clone()),
             library_id: None,
             category_id: None,
+            confirm: None,
         });
     }
 

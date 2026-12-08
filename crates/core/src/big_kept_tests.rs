@@ -266,7 +266,7 @@ fn panels_over_kept_pages_hold_the_highlight_inside() {
     for (w, h) in SIZES {
         // A question over History, over Add-ons, a choice list over Settings.
         let cases: Vec<(&str, KeptPage, fn(&mut AppState))> = vec![
-            ("history question", KeptPage::History, |st| st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into(), go: "Clear".into(), ext_pkg: None, library_id: None, category_id: None })),
+            ("history question", KeptPage::History, |st| st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into(), go: "Clear".into(), ext_pkg: None, library_id: None, category_id: None, confirm: None })),
             ("add-on question", KeptPage::Addons, |st| st.addons.asking_delete = Some(Addon::NvidiaRtx)),
             ("choice list", KeptPage::Settings, |st| st.choice_menu = Some((Choice::LibraryDisplay, Rect::new(40.0, 300.0, 600.0, 60.0)))),
         ];
@@ -549,7 +549,7 @@ fn back_that_only_closes_a_panel_counts_as_used() {
     // A question over History, a sheet over the library, a chosen-titles bar: Back closes the
     // thing and says so, so the host does not pass the same Back on and go back a page too.
     let cases: Vec<(&str, KeptPage, fn(&mut AppState))> = vec![
-        ("history question", KeptPage::History, |st| st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into(), go: "Clear".into(), ext_pkg: None, library_id: None, category_id: None })),
+        ("history question", KeptPage::History, |st| st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into(), go: "Clear".into(), ext_pkg: None, library_id: None, category_id: None, confirm: None })),
         ("add-on question", KeptPage::Addons, |st| st.addons.asking_delete = Some(Addon::NvidiaRtx)),
         ("choice list", KeptPage::Settings, |st| st.choice_menu = Some((Choice::LibraryDisplay, Rect::new(40.0, 300.0, 600.0, 60.0)))),
         ("library sheet", KeptPage::History, |st| st.lib_sheet_open = true),
@@ -567,7 +567,7 @@ fn back_that_only_closes_a_panel_counts_as_used() {
 fn back_through_the_press_routing_closes_a_panel_once() {
     // The common routing alone (no kept-page special case) must take the press.
     let (db, mut st) = kept_sample(KeptPage::History, kept_setup(1280.0, 800.0));
-    st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into(), go: "Clear".into(), ext_pkg: None, library_id: None, category_id: None });
+    st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into(), go: "Clear".into(), ext_pkg: None, library_id: None, category_id: None, confirm: None });
     assert!(st.big_press(PadButton::B, NOW, &db));
     assert!(st.history_dialog.is_none());
 }
@@ -816,8 +816,13 @@ fn big_mode_says_press_a_where_the_normal_app_says_tap_or_click() {
     st.toast("Private manga — tap Refresh to fetch chapters");
     assert_eq!(st.toast_msg, "Private manga — press A on Refresh to fetch chapters");
     // Words the pad reaches on the kept pages: History's question, Categories' empty page.
+    super::fix_tests::one_history_entry(&db);
     st.clear_history_asked(&db, true);
-    assert!(!st.toast_msg.to_lowercase().contains("click") && !st.toast_msg.to_lowercase().contains("tap "), "{}", st.toast_msg);
+    let d = st.history_dialog.clone().expect("History's question is the shared alert");
+    for w in [d.title.to_lowercase(), d.text.to_lowercase()] {
+        assert!(!w.contains("click") && !w.contains("tap "), "{w}");
+    }
+    st.history_dialog = None;
     assert_eq!(st.categories_empty_words(), format!("Press A on {} above to organize your Library", CATEGORIES_ADD_WORD));
     // With the mode off the words are exactly the normal app's.
     st.big.on = false;
@@ -1081,4 +1086,28 @@ fn the_failed_site_page_can_be_left_retried_and_its_list_opened_without_getting_
         assert!(st.big_press(PadButton::B, NOW, &db));
         assert_ne!(st.screen, screen, "B left the failed page");
     }
+}
+
+#[test]
+fn big_mode_answers_a_wipe_question_with_the_pad() {
+    // The wipes used to be a toast and a second press; they are the shared alert now, so the
+    // pad answers them as it answers every other alert: B cancels, A on the red button goes on.
+    let (db, mut st) = kept_sample(KeptPage::History, kept_setup(1280.0, 800.0));
+    super::fix_tests::one_history_entry(&db);
+    assert!(db.count_history(Some(st.kind())).unwrap_or(0) > 0, "there is a history to clear");
+    st.clear_history_asked(&db, false);
+    assert!(st.history_dialog.is_some() && st.modal_open(), "asks in the shared alert");
+    assert!(st.big_press(PadButton::B, NOW, &db));
+    assert!(st.history_dialog.is_none());
+    assert!(db.count_history(Some(st.kind())).unwrap_or(0) > 0, "B cancels");
+    st.clear_history_asked(&db, false);
+    let (_, [_cancel, go]) = st.history_dialog_rects().expect("the alert is up");
+    let first = st.big_focus_target().expect("the highlight is inside the alert").id;
+    assert_eq!(st.big_targets().iter().position(|t| t.id == first), Some(0));
+    let t = st.big_targets().into_iter().find(|t| t.rect.x == go.x && t.rect.y == go.y).expect("the red button is a stop");
+    st.big.focus = Some(t.id);
+    st.big.focus_rect = t.rect;
+    st.big_press(PadButton::A, NOW, &db);
+    assert!(st.history_dialog.is_none());
+    assert_eq!(db.count_history(Some(st.kind())).unwrap_or(1), 0, "A on the red button clears");
 }

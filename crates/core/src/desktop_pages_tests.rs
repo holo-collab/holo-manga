@@ -353,7 +353,7 @@ fn resizing_across_900_dp_keeps_the_page_the_scroll_and_the_open_menu_and_taps_u
     let (db, mut st) = desk_history(1280.0);
     st.scroll_y = 120.0;
     st.max_scroll = 300.0;
-    st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into(), go: "Clear".into(), ext_pkg: None, library_id: None, category_id: None });
+    st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into(), go: "Clear".into(), ext_pkg: None, library_id: None, category_id: None, confirm: None });
     for (w, narrow) in [(800.0f32, true), (1280.0, false), (700.0, true), (1920.0, false)] {
         st.set_window_width(w);
         assert_eq!(st.screen, Screen::Main(MainTab::History), "the page stays at {w}");

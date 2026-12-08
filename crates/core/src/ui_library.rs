@@ -804,7 +804,6 @@ impl AppState {
 
     pub fn clear_title_selection(&mut self) {
         self.lib_selection = None;
-        self.forget_remove_question();
     }
 
     fn toggle_title(&mut self, id: i64) {
@@ -815,14 +814,12 @@ impl AppState {
         if sel.is_empty() {
             self.lib_selection = None;
         }
-        self.forget_remove_question();
     }
 
     pub fn select_all_titles(&mut self) {
         let ids: BTreeSet<i64> = self.visible_library_shared().iter().map(|m| m.id).collect();
         if !ids.is_empty() {
-            self.forget_remove_question();
-            self.lib_selection = Some(ids);
+                self.lib_selection = Some(ids);
         }
     }
 
@@ -882,30 +879,20 @@ impl AppState {
         false
     }
 
-    /// Closes the hold menu. A Remove that was waiting for its second tap is forgotten with it.
+    /// Closes the hold menu.
     pub(crate) fn close_cover_menu(&mut self) {
         self.cover_menu = None;
-        self.forget_remove_question();
     }
 
-    fn forget_remove_question(&mut self) {
-        if self.clear_armed == Some(ClearWhat::RemoveTitles) {
-            self.clear_armed = None;
-        }
-        self.remove_armed = None;
-    }
-
-    /// The second tap of a Remove, for exactly the titles the first tap asked about.
-    fn second_remove_tap(&mut self, ids: Vec<i64>, question: String) -> bool {
-        if self.remove_armed.as_ref() != Some(&ids) {
-            self.forget_remove_question();
-        }
-        if self.second_click(ClearWhat::RemoveTitles, question) {
-            self.remove_armed = None;
-            return true;
-        }
-        self.remove_armed = Some(ids);
-        false
+    /// Asks before these titles leave the library: Cancel and a red Remove. The held cover's
+    /// menu gives way to the question.
+    fn ask_remove_titles(&mut self, titles: &[MangaItem], picked: bool) {
+        let ids: Vec<i64> = titles.iter().map(|m| m.id).collect();
+        let (title, text) = match titles {
+            [one] if !picked => ("Remove from library?".to_string(), one.title.clone()),
+            _ => (format!("Remove {}?", titles_label(titles.len())), String::new()),
+        };
+        self.ask_wipe(title, text, "Remove", ui_history::Confirm::RemoveTitles { ids, picked });
     }
 
     fn picked_titles(&self) -> Vec<MangaItem> {
@@ -926,11 +913,7 @@ impl AppState {
                 self.download_titles_unread(&picked, db);
             }
             TrayAct::Remove => {
-                let q = format!("Remove {}?", titles_label(picked.len()));
-                if self.second_remove_tap(picked.iter().map(|m| m.id).collect(), q) {
-                    self.remove_titles(&picked, db);
-                    self.clear_title_selection();
-                }
+                self.ask_remove_titles(&picked, true);
             }
         }
     }
@@ -1307,11 +1290,8 @@ impl AppState {
             }
             CoverAct::OpenBrowser | CoverAct::TechDetails | CoverAct::AddonDo(_) | CoverAct::AddonUseBuiltin | CoverAct::RenameCategory | CoverAct::DeleteCategory => self.close_cover_menu(),
             CoverAct::Remove => {
-                let q = format!("Remove {}?", titles.first().map_or("it".to_string(), |m| format!("\"{}\"", m.title)));
-                if self.second_remove_tap(titles.iter().map(|m| m.id).collect(), q) {
-                    self.close_cover_menu();
-                    self.remove_titles(&titles, db);
-                }
+                self.close_cover_menu();
+                self.ask_remove_titles(&titles, false);
             }
         }
     }

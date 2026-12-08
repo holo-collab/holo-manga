@@ -205,9 +205,14 @@ fn delete_downloads_is_dim_until_something_picked_is_downloaded_and_asks_first()
     st.detail_chapters = db.list_chapters(st.detail_manga.as_ref().unwrap().id).unwrap();
     st.select_chapter_at(row_center(&st, 0).0, row_center(&st, 0).1);
     bar_tap(&mut st, &db, SelAction::DeleteDownloads, 5_000);
-    assert!(st.toast_msg.starts_with("Delete") && st.toast_msg.ends_with('?'), "asks first: {}", st.toast_msg);
+    let d = st.history_dialog.clone().expect("asks first, in the shared question");
+    assert!(d.title.starts_with("Delete") && d.title.ends_with('?'), "{}", d.title);
     assert!(st.selecting_chapters());
+    super::fix_tests::answer_question(&mut st, &db, false);
+    assert!(st.selecting_chapters(), "Cancel keeps the picking");
+    assert!(!db.list_chapters(st.detail_manga.as_ref().unwrap().id).unwrap().iter().find(|c| c.id == id).unwrap().downloaded_path.is_empty());
     bar_tap(&mut st, &db, SelAction::DeleteDownloads, 5_500);
+    super::fix_tests::answer_question(&mut st, &db, true);
     let c = db.list_chapters(st.detail_manga.as_ref().unwrap().id).unwrap().into_iter().find(|c| c.id == id).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(c.downloaded_path.is_empty());

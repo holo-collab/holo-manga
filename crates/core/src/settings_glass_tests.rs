@@ -656,7 +656,8 @@ fn each_destructive_data_row_reaches_its_own_action_and_nothing_else() {
                 }
                 DataRow::ClearDownloads => {
                     assert!(cmds.is_empty(), "the first tap only asks: {ctx}");
-                    assert!(msg == "Delete every download?", "{ctx}");
+                    let d = st.history_dialog.clone().unwrap_or_else(|| panic!("a real question: {ctx}"));
+                    assert_eq!((d.title.as_str(), d.go.as_str()), ("Delete every download?", "Delete"), "{ctx}");
                 }
                 DataRow::ClearPrivate => {
                     assert!(cmds.is_empty(), "{ctx}");

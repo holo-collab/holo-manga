@@ -1179,36 +1179,43 @@ fn a_short_manga_page_opens_the_chapter_tapped() {
     assert_eq!(ch.as_deref(), Some("Ch.2"), "the row drawn first is the one opened");
 }
 
-fn one_history_entry(db: &MangaDb) {
+pub(crate) fn one_history_entry(db: &MangaDb) {
     let m = db.upsert_manga(&MangaItem { source_id: 1, url: "/m".into(), title: "M".into(), in_library: true, ..Default::default() }).unwrap();
     db.sync_chapters(m.id, &[ChapterItem { url: "/c1".into(), name: "Ch 1".into(), chapter_number: 1.0, ..Default::default() }], 1000).unwrap();
     let c = db.list_chapters(m.id).unwrap();
     db.update_chapter_progress(c[0].id, m.id, 3, 10, false, 2000, true).unwrap();
 }
 
-#[test]
-fn clearing_history_asks_first_and_a_second_click_clears() {
-    let db = MangaDb::open_in_memory().unwrap();
-    one_history_entry(&db);
-    let mut st = AppState::new(1.5);
-    st.history = db.list_history(120, 0).unwrap();
-    st.clear_history_asked(&db, false);
-    assert_eq!(db.list_history(10, 0).unwrap().len(), 1, "one click only asks");
-    assert!(st.toast_msg.starts_with("Delete") && st.toast_msg.ends_with(")?"), "{}", st.toast_msg);
-    st.clear_history_asked(&db, false);
-    assert!(db.list_history(10, 0).unwrap().is_empty());
-    assert!(st.history.is_empty());
+/// Answers the shared question that is up: its red button (`yes`) or Cancel. Panics when no
+/// question is up, so a test cannot pass by never asking.
+pub(crate) fn answer_question(st: &mut AppState, db: &MangaDb, yes: bool) {
+    let (_, [cancel, go]) = st.history_dialog_rects().expect("a question is up");
+    let r = if yes { go } else { cancel };
+    st.on_touch(0, r.x + r.w * 0.5, r.y + r.h * 0.5, 9000, db);
+    st.on_touch(2, r.x + r.w * 0.5, r.y + r.h * 0.5, 9040, db);
 }
 
 #[test]
-fn a_click_elsewhere_between_the_two_cancels_the_clear() {
+fn clearing_history_asks_in_the_shared_question_and_only_its_red_button_clears() {
     let db = MangaDb::open_in_memory().unwrap();
     one_history_entry(&db);
     let mut st = AppState::new(1.5);
+    st.width = 540.0;
+    st.height = 1200.0;
+    st.history = db.list_history(120, 0).unwrap();
     st.clear_history_asked(&db, false);
-    st.clear_downloads_asked(&db);
+    assert_eq!(db.list_history(10, 0).unwrap().len(), 1, "asking clears nothing");
+    let d = st.history_dialog.clone().expect("a real question, not a message");
+    assert!(d.title.ends_with('?') && d.title.contains("manga"), "{}", d.title);
+    assert_eq!(d.go, "Clear");
+    answer_question(&mut st, &db, false);
+    assert!(st.history_dialog.is_none());
+    assert_eq!(db.list_history(10, 0).unwrap().len(), 1, "Cancel keeps it");
     st.clear_history_asked(&db, false);
-    assert_eq!(db.list_history(10, 0).unwrap().len(), 1, "the downloads click changed the question; history wasn't asked twice in a row");
+    answer_question(&mut st, &db, true);
+    assert!(db.list_history(10, 0).unwrap().is_empty());
+    assert!(st.history.is_empty());
+    assert!(st.history_dialog.is_none());
 }
 
 #[test]
@@ -1329,11 +1336,17 @@ fn the_green_tick_asks_before_deleting_a_download() {
     db.set_chapter_downloaded(ch.id, "/dl/c1").unwrap();
     st.open_manga_detail(m.clone(), &db);
     let ch = st.detail_chapters.iter().find(|c| c.id == ch.id).unwrap().clone();
+    st.width = 540.0;
+    st.height = 1200.0;
     st.cmds.clear();
     st.on_download_button(&ch, &db, 1000);
-    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })), "first tap only asks");
-    assert!(st.toast_msg.starts_with("Delete this downloaded") && st.toast_msg.ends_with('?'), "{}", st.toast_msg);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })), "the tick only asks");
+    let d = st.history_dialog.clone().expect("a real question, not a message");
+    assert!(d.title.starts_with("Delete this downloaded") && d.title.ends_with('?'), "{}", d.title);
+    answer_question(&mut st, &db, false);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })), "Cancel keeps the download");
     st.on_download_button(&ch, &db, 2000);
+    answer_question(&mut st, &db, true);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })));
 }
 
@@ -1348,9 +1361,15 @@ fn a_tap_on_another_chapter_does_not_confirm_the_first() {
     st.open_manga_detail(m, &db);
     let (a, b) = (st.detail_chapters[0].clone(), st.detail_chapters[1].clone());
     st.cmds.clear();
+    st.width = 540.0;
+    st.height = 1200.0;
     st.on_download_button(&a, &db, 1000);
     st.on_download_button(&b, &db, 1100);
     assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })));
+    answer_question(&mut st, &db, true);
+    let gone = st.cmds.iter().filter(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })).count();
+    assert_eq!(gone, 1, "the answer is about the chapter asked last, and only it");
+    assert_eq!(db.list_chapters(a.manga_id).unwrap().iter().filter(|c| c.downloaded_path.is_empty()).count(), 1);
 }
 
 fn tap_at(st: &mut AppState, db: &MangaDb, x: f32, y: f32, t: u64) {
@@ -1522,9 +1541,12 @@ fn the_history_tab_clears_only_the_history_it_shows() {
     manga_and_anime_history(&db);
     let mut st = AppState::new(1.5);
     assert_eq!(st.kind(), 0);
+    st.width = 540.0;
+    st.height = 1200.0;
     st.clear_history_asked(&db, false);
-    assert!(st.toast_msg.contains("manga") && st.toast_msg.contains("(1)"), "{}", st.toast_msg);
-    st.clear_history_asked(&db, false);
+    let d = st.history_dialog.clone().expect("asks");
+    assert!(d.title.contains("manga") && d.text.contains('1'), "{d:?}");
+    answer_question(&mut st, &db, true);
     assert!(db.list_history(10, 0).unwrap().is_empty(), "the manga history went");
     assert_eq!(db.list_history(10, 1).unwrap().len(), 1, "the anime history stays");
 }
@@ -1535,8 +1557,11 @@ fn clearing_everything_names_the_real_total() {
     manga_and_anime_history(&db);
     let mut st = AppState::new(1.5);
     st.history = db.list_history(120, 0).unwrap();
+    st.width = 540.0;
+    st.height = 1200.0;
     st.clear_history_asked(&db, true);
-    assert!(st.toast_msg.contains("(2)"), "both manga and anime counted: {}", st.toast_msg);
-    st.clear_history_asked(&db, true);
+    let d = st.history_dialog.clone().expect("asks");
+    assert!(d.text.contains('2'), "both manga and anime counted: {d:?}");
+    answer_question(&mut st, &db, true);
     assert!(db.list_history(10, 0).unwrap().is_empty() && db.list_history(10, 1).unwrap().is_empty());
 }

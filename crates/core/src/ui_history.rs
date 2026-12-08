@@ -27,6 +27,23 @@ pub struct HistoryDialog {
     pub library_id: Option<i64>,
     /// Set when the question is about deleting this category.
     pub category_id: Option<i64>,
+    /// Set when the red button runs one of the wipes that used to wait for a second tap.
+    pub confirm: Option<Confirm>,
+}
+
+/// What the red button does for the wipes the shared question asks about.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Confirm {
+    /// The history of the side shown (`false`), or all of it (`true`).
+    ClearHistory { everything: bool },
+    /// Every downloaded chapter and episode.
+    ClearDownloads,
+    /// One chapter's download, by chapter id.
+    DeleteDownload(i64),
+    /// The downloads of these chapters, picked on a title page.
+    DeleteSelectedDownloads(Vec<i64>),
+    /// These titles leave the library: a held cover, or the ones picked in the tray.
+    RemoveTitles { ids: Vec<i64>, picked: bool },
 }
 
 /// "Pick up where you left off": how many titles, and a card's size (dp): 12 in, a 52 by 78
@@ -530,6 +547,7 @@ impl AppState {
             ext_pkg: None,
             library_id: None,
             category_id: None,
+            confirm: None,
         });
     }
 
@@ -545,7 +563,13 @@ impl AppState {
             ext_pkg: None,
             library_id: Some(m.id),
             category_id: None,
+            confirm: None,
         });
+    }
+
+    /// Puts up the shared question for one of the wipes: Cancel and the red `go` button.
+    pub(crate) fn ask_wipe(&mut self, title: String, text: String, go: &str, confirm: Confirm) {
+        self.history_dialog = Some(HistoryDialog { count: 0, title, text, go: go.into(), ext_pkg: None, library_id: None, category_id: None, confirm: Some(confirm) });
     }
 
     /// Where the question's box and its two buttons are: Cancel, then Clear.
@@ -578,6 +602,12 @@ impl AppState {
             let id = self.history_dialog.take().and_then(|d| d.library_id);
             if self.detail_manga.as_ref().is_some_and(|m| Some(m.id) == id && m.in_library) {
                 self.toggle_detail_library(db);
+            }
+            return;
+        }
+        if clear.contains(x, y) && self.history_dialog.as_ref().is_some_and(|d| d.confirm.is_some()) {
+            if let Some(c) = self.history_dialog.take().and_then(|d| d.confirm) {
+                self.run_confirmed(c, db);
             }
             return;
         }
