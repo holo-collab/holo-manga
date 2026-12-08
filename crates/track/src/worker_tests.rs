@@ -1834,3 +1834,23 @@ fn a_comick_title_not_on_the_list_is_added_with_a_put() {
     h.poke();
     assert_eq!(h.seen(), vec!["GET /integrations/v1/me/library/AbCdEfGh", "PUT /integrations/v1/me/library/AbCdEfGh"]);
 }
+
+#[test]
+fn a_taken_sign_in_is_checked_with_the_site_and_fills_its_name() {
+    use crate::trackers::MANGAUPDATES;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/mu_profile.json")), FakeAnswer::Json(401, "{}")]);
+    h.account_of(MANGAUPDATES, "tok-mu", "4242");
+    let evs = h.job(Job::CheckAccount { tracker: MANGAUPDATES });
+    assert!(has(&evs, |e| matches!(e, Event::SignedIn { tracker: 7, name, .. } if name == "Holo Tester")), "{evs:?}");
+    assert_eq!(h.site.count(), 1);
+    assert_eq!(load_accounts(&h.dir)[0].user, "4242", "the user the backup gave stays");
+    // The site refusing the token asks for a new sign-in.
+    let evs = h.job(Job::CheckAccount { tracker: MANGAUPDATES });
+    assert!(has(&evs, |e| matches!(e, Event::NeedsSignIn { tracker: 7 })), "{evs:?}");
+    assert!(load_accounts(&h.dir)[0].expired);
+    // Nobody signed in to that site: nothing is asked.
+    let before = h.site.count();
+    let evs = h.job(Job::CheckAccount { tracker: ANILIST });
+    assert!(!has(&evs, |e| matches!(e, Event::SignedIn { .. })));
+    assert_eq!(h.site.count(), before);
+}

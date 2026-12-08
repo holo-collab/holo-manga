@@ -832,12 +832,18 @@ fn pref_text(value: &[u8]) -> Option<String> {
     inner.or_else(|| std::str::from_utf8(value).ok().map(str::to_string)).filter(|t| !t.is_empty())
 }
 
-/// The sign-ins of a Mihon backup's private preferences (top-level field 104, keys
-/// `__PRIVATE_track_token_<id>`) for the sites `allow` says may be taken. Every other key,
-/// every password and every site not allowed is skipped without its value being read.
-fn read_mihon_sign_ins(pb: &[u8], allow: impl Fn(i32) -> bool) -> Vec<(i32, String)> {
-    const KEY: &str = "__PRIVATE_track_token_";
-    let mut out = Vec::new();
+/// The sign-ins of a Mihon backup's private preferences (top-level field 104) for the sites
+/// `allow` says may be taken, each read from where Mihon keeps it. Every other key and every
+/// other site's password is skipped without its value being read.
+fn read_mihon_sign_ins(pb: &[u8], allow: impl Fn(i32) -> bool) -> Vec<holo_track::accounts::Account> {
+    use holo_track::trackers::{KITSU, MANGAUPDATES};
+    const TOKEN: &str = "__PRIVATE_track_token_";
+    // MangaUpdates keeps its session token and the person's number in the account's "password"
+    // and "name" preferences, Kitsu its person's number in the "password" one. Those two keys
+    // are read for those two sites only; every other password stays unread.
+    const PASSWORD: &str = "__PRIVATE_pref_mangasync_password_";
+    const NAME: &str = "__PRIVATE_pref_mangasync_username_";
+    let (mut tokens, mut passwords, mut names): (Vec<(i32, String)>, Vec<(i32, String)>, Vec<(i32, String)>) = (Vec::new(), Vec::new(), Vec::new());
     for_each_field(pb, |n, wt, _, b| {
         if (n, wt) != (104, 2) {
             return;
@@ -848,11 +854,46 @@ fn read_mihon_sign_ins(pb: &[u8], allow: impl Fn(i32) -> bool) -> Vec<(i32, Stri
             (2, 2) => value = Some(fb),
             _ => {}
         });
-        let Some(id) = key.strip_prefix(KEY).and_then(|r| r.parse::<i32>().ok()).filter(|id| allow(*id)) else { return };
-        if let Some(token) = value.and_then(pref_text) {
-            out.push((id, token));
+        let id_after = |prefix: &str| key.strip_prefix(prefix).and_then(|r| r.parse::<i32>().ok()).filter(|id| allow(*id));
+        let (list, id) = if let Some(id) = id_after(TOKEN) {
+            (&mut tokens, id)
+        } else if let Some(id) = id_after(PASSWORD).filter(|id| matches!(*id, MANGAUPDATES | KITSU)) {
+            (&mut passwords, id)
+        } else if let Some(id) = id_after(NAME).filter(|id| *id == MANGAUPDATES) {
+            (&mut names, id)
+        } else {
+            return;
+        };
+        if let Some(text) = value.and_then(pref_text) {
+            list.push((id, text));
         }
     });
+    let find = |list: &[(i32, String)], id: i32| list.iter().find(|(i, _)| *i == id).map(|(_, t)| t.clone());
+    let account = |tracker: i32, token: String, renew: Option<String>, expires_ms: i64, user: String| holo_track::accounts::Account {
+        tracker,
+        token: holo_track::Token::new(token),
+        renew: renew.map(holo_track::Token::new),
+        expires_ms,
+        expired: false,
+        user,
+    };
+    let mut out = Vec::new();
+    if let Some(token) = find(&passwords, MANGAUPDATES) {
+        out.push(account(MANGAUPDATES, token, None, 0, find(&names, MANGAUPDATES).unwrap_or_default()));
+    }
+    if let Some(json) = find(&tokens, KITSU) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) {
+            if let Some(access) = v["access_token"].as_str().filter(|t| !t.is_empty()) {
+                let expires = (v["created_at"].as_i64().unwrap_or(0) + v["expires_in"].as_i64().unwrap_or(0)) * 1000;
+                let renew = v["refresh_token"].as_str().filter(|t| !t.is_empty()).map(str::to_string);
+                out.push(account(KITSU, access.to_string(), renew, expires, find(&passwords, KITSU).unwrap_or_default()));
+            }
+        }
+    }
+    // Any other allowed site keeps a plain token under its own key.
+    for (id, token) in tokens.into_iter().filter(|(id, _)| !matches!(*id, MANGAUPDATES | KITSU)) {
+        out.push(account(id, token, None, 0, String::new()));
+    }
     out
 }
 
@@ -865,9 +906,6 @@ fn sign_ins_in(pb: &[u8]) -> Vec<holo_track::accounts::Account> {
         return holo_sign_ins(pb);
     }
     read_mihon_sign_ins(pb, holo_track::accounts::takes_mihon_sign_in)
-        .into_iter()
-        .map(|(tracker, token)| holo_track::accounts::Account { tracker, token: holo_track::Token::new(token), renew: None, expires_ms: 0, expired: false, user: String::new() })
-        .collect()
 }
 
 fn holo_sign_ins(pb: &[u8]) -> Vec<holo_track::accounts::Account> {
@@ -2719,14 +2757,18 @@ mod tests {
     #[test]
     fn an_allowed_tracker_sign_in_would_be_read() {
         let bytes = unzip(&mihon_backup_with_prefs(&[mihon_pref("__PRIVATE_track_token_7", "tok-mu"), mihon_pref("__PRIVATE_track_token_2", "tok-anilist")]));
-        assert_eq!(read_mihon_sign_ins(&bytes, |id| id == 7), vec![(7, "tok-mu".to_string())]);
+        let got = read_mihon_sign_ins(&bytes, |id| id == 7);
+        assert!(got.is_empty(), "MangaUpdates keeps its sign-in in the password key, not here");
+        let bytes = unzip(&mihon_backup_with_prefs(&[mihon_pref("__PRIVATE_track_token_5", "tok-other"), mihon_pref("__PRIVATE_track_token_2", "tok-anilist")]));
+        let got = read_mihon_sign_ins(&bytes, |id| id == 5);
+        assert_eq!(got.iter().map(|a| (a.tracker, a.token.expose().to_string())).collect::<Vec<_>>(), vec![(5, "tok-other".to_string())]);
         // A plain string value is read too.
         let mut pref = Vec::new();
-        write_str(&mut pref, 1, "__PRIVATE_track_token_7");
+        write_str(&mut pref, 1, "__PRIVATE_track_token_5");
         write_str(&mut pref, 2, "tok-plain");
         let mut pb = Vec::new();
         write_bytes(&mut pb, 104, &pref);
-        assert_eq!(read_mihon_sign_ins(&pb, |id| id == 7), vec![(7, "tok-plain".to_string())]);
+        assert_eq!(read_mihon_sign_ins(&pb, |id| id == 5)[0].token.expose(), "tok-plain");
         // A key that is not a sign-in, or has no number, is no sign-in.
         for key in ["track_token_7", "__PRIVATE_track_token_", "__PRIVATE_track_token_x", "__PRIVATE_something_7"] {
             let mut pb = Vec::new();
@@ -2740,9 +2782,10 @@ mod tests {
     #[test]
     fn a_mihon_password_is_never_kept() {
         let bytes = mihon_backup_with_prefs(&[
-            mihon_pref("__PRIVATE_pref_mangasync_password_7", "pw-secret-7"),
-            mihon_pref("__PRIVATE_pref_mangasync_username_7", "user-7"),
-            mihon_pref("__PRIVATE_track_token_7", "tok-mu"),
+            mihon_pref("__PRIVATE_pref_mangasync_password_2", "pw-secret-7"),
+            mihon_pref("__PRIVATE_pref_mangasync_username_2", "user-7"),
+            mihon_pref("__PRIVATE_pref_mangasync_password_5", "pw-secret-5"),
+            mihon_pref("__PRIVATE_track_token_2", "tok-mu"),
         ]);
         let dir = std::env::temp_dir().join(format!("holo-mihon-pw-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2751,7 +2794,7 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         let mut db = MangaDb::open_in_memory().unwrap();
         let mut st = crate::ui::AppState::new(3.0);
-        st.on_tracking_start(&dir, vec![7], &db);
+        st.on_tracking_start(&dir, vec![2, 5, 7], &db);
         st.restore_backup(&mut db, &path, false);
         // Nothing of the password anywhere it could have landed: files, settings, the message.
         let mut all = String::new();
@@ -2765,7 +2808,89 @@ mod tests {
             all.push_str(&v);
         }
         all.push_str(&st.toast_msg);
-        assert!(!all.contains("pw-secret-7") && !all.contains("tok-mu"), "{all}");
+        assert!(!all.contains("pw-secret-7") && !all.contains("pw-secret-5") && !all.contains("tok-mu"), "{all}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_mihon_mangaupdates_sign_in_is_taken_from_its_password_key() {
+        let bytes = unzip(&mihon_backup_with_prefs(&[
+            mihon_pref("__PRIVATE_pref_mangasync_password_7", "tok-mu"),
+            mihon_pref("__PRIVATE_pref_mangasync_username_7", "4242"),
+            mihon_pref("__PRIVATE_track_token_7", "not-this"),
+        ]));
+        let got = read_mihon_sign_ins(&bytes, |id| id == 7);
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].tracker, got[0].token.expose(), got[0].user.as_str(), got[0].renew.is_none()), (7, "tok-mu", "4242", true));
+        // The key with no user still gives the sign-in; with no token it gives none.
+        let only = unzip(&mihon_backup_with_prefs(&[mihon_pref("__PRIVATE_pref_mangasync_password_7", "tok-mu")]));
+        assert_eq!(read_mihon_sign_ins(&only, |id| id == 7)[0].user, "");
+        let none = unzip(&mihon_backup_with_prefs(&[mihon_pref("__PRIVATE_pref_mangasync_username_7", "4242")]));
+        assert!(read_mihon_sign_ins(&none, |id| id == 7).is_empty());
+    }
+
+    #[test]
+    fn a_mihon_kitsu_sign_in_reads_its_json_and_its_user() {
+        let json = r#"{"access_token":"tok-kitsu","created_at":1700000000,"expires_in":2592000,"refresh_token":"ren-kitsu","token_type":"bearer"}"#;
+        let bytes = unzip(&mihon_backup_with_prefs(&[mihon_pref("__PRIVATE_track_token_3", json), mihon_pref("__PRIVATE_pref_mangasync_password_3", "77001")]));
+        assert!(read_mihon_sign_ins(&bytes, |id| id == 7).is_empty(), "not allowed: not read");
+        let got = read_mihon_sign_ins(&bytes, |id| id == 3);
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].tracker, got[0].token.expose(), got[0].renew.as_ref().unwrap().expose(), got[0].expires_ms, got[0].user.as_str()), (3, "tok-kitsu", "ren-kitsu", (1_700_000_000 + 2_592_000) * 1000, "77001"));
+        // Text that is not that JSON is no sign-in.
+        let bad = unzip(&mihon_backup_with_prefs(&[mihon_pref("__PRIVATE_track_token_3", "not json")]));
+        assert!(read_mihon_sign_ins(&bad, |id| id == 3).is_empty());
+    }
+
+    #[test]
+    fn other_sites_sign_ins_and_passwords_are_left() {
+        let bytes = mihon_backup_with_prefs(&[
+            mihon_pref("__PRIVATE_track_token_2", "tok-anilist-x"),
+            mihon_pref("__PRIVATE_pref_mangasync_password_2", "pw-anilist-x"),
+            mihon_pref("__PRIVATE_pref_mangasync_username_2", "user-anilist-x"),
+            mihon_pref("__PRIVATE_pref_mangasync_password_1", "pw-mal-x"),
+        ]);
+        let raw = unzip(&bytes);
+        assert!(read_mihon_sign_ins(&raw, holo_track::accounts::takes_mihon_sign_in).is_empty());
+        let dir = std::env::temp_dir().join(format!("holo-mihon-others-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.tachibk");
+        std::fs::write(&path, &bytes).unwrap();
+        let mut db = MangaDb::open_in_memory().unwrap();
+        let mut st = crate::ui::AppState::new(3.0);
+        st.on_tracking_start(&dir, vec![2, 1, 7], &db);
+        st.restore_backup(&mut db, &path, false);
+        assert!(holo_track::accounts::load_accounts(&dir).is_empty());
+        let mut all = st.toast_msg.clone();
+        for e in walk(&dir).into_iter().filter(|e| *e != path) {
+            all.push_str(&String::from_utf8_lossy(&std::fs::read(e).unwrap()));
+        }
+        assert!(!all.contains("anilist-x") && !all.contains("mal-x"), "{all}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_taken_sign_in_is_checked_once() {
+        let bytes = mihon_backup_with_prefs(&[mihon_pref("__PRIVATE_pref_mangasync_password_7", "tok-mu-restore"), mihon_pref("__PRIVATE_pref_mangasync_username_7", "4242")]);
+        let dir = std::env::temp_dir().join(format!("holo-mihon-mu-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.tachibk");
+        std::fs::write(&path, &bytes).unwrap();
+        let mut db = MangaDb::open_in_memory().unwrap();
+        let mut st = crate::ui::AppState::new(3.0);
+        st.on_tracking_start(&dir, vec![2, 5, 7], &db);
+        st.take_cmds();
+        st.restore_backup(&mut db, &path, false);
+        let got = holo_track::accounts::load_accounts(&dir);
+        assert_eq!((got.len(), got[0].tracker, got[0].token.expose(), got[0].user.as_str()), (1, 7, "tok-mu-restore", "4242"));
+        assert!(st.tracking_on());
+        let checks: Vec<_> = st.take_cmds().into_iter().filter(|c| matches!(c, crate::ui::AppCmd::Tracking(holo_track::Job::CheckAccount { tracker: 7 }))).collect();
+        assert_eq!(checks.len(), 1);
+        // The site's answer fills the name.
+        st.on_tracking_event(holo_track::Event::SignedIn { tracker: 7, name: "Holo Tester".into(), score: holo_track::trackers::ScoreFormat::Decimal10 }, &db);
+        assert_eq!(st.tracking_rows().iter().find(|r| r.0 == "MangaUpdates").map(|r| r.2.clone()), Some(crate::ui::SetRowKind::Value("Holo Tester".into())));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

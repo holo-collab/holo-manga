@@ -120,14 +120,20 @@ impl AppState {
         let Some(dir) = self.tracking.data_dir.clone() else { return 0 };
         let found = backup::backup_sign_ins(path);
         let mut taken = 0;
+        let mut checks = Vec::new();
         for a in &found {
             if holo_track::accounts::save_account(&dir, a).is_ok() {
                 taken += 1;
+                checks.push(a.tracker);
             }
         }
         if taken > 0 {
             let usable = self.tracking.usable.clone();
             self.on_tracking_start(&dir, usable, db);
+            // Each site is asked once who the sign-in belongs to, so its name fills in.
+            for tracker in checks {
+                self.cmds.push(AppCmd::Tracking(holo_track::Job::CheckAccount { tracker }));
+            }
         }
         taken
     }

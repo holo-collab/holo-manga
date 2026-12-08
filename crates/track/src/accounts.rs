@@ -120,11 +120,23 @@ pub fn remove_account(data_dir: &Path, tracker: i32) -> std::io::Result<()> {
     }
 }
 
-/// Whether a sign-in found in a Mihon backup's private settings may be used. Only for a site
-/// whose sign-in is not tied to Mihon's own registration; none of the sites this build can sign
-/// in to is one yet, so a person signs in again (AniList and MyAnimeList always will).
-pub fn takes_mihon_sign_in(_tracker: i32) -> bool {
-    false
+/// Whether a sign-in found in a Mihon backup's private settings may be used: only for a site
+/// whose sign-in is not tied to Mihon's own registration. MangaUpdates (a plain account session)
+/// and Kitsu when this build holds Kitsu's own client pair. Every other site, AniList and
+/// MyAnimeList included, asks the person to sign in again.
+pub fn takes_mihon_sign_in(tracker: i32) -> bool {
+    takes_mihon_sign_in_with(tracker, |t, on| crate::clients::client(t, on).is_some())
+}
+
+/// `takes_mihon_sign_in` with the question "does this build hold a client for that site on that
+/// platform" answered by `has_client`.
+pub fn takes_mihon_sign_in_with(tracker: i32, has_client: impl Fn(i32, crate::trackers::Platform) -> bool) -> bool {
+    use crate::trackers::{KITSU, MANGAUPDATES, Platform};
+    match tracker {
+        MANGAUPDATES => true,
+        KITSU => has_client(KITSU, Platform::Phone) || has_client(KITSU, Platform::Desktop),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -225,5 +237,16 @@ mod tests {
         assert!(!takes_mihon_sign_in(ANILIST) && !takes_mihon_sign_in(MYANIMELIST));
         // Nor does a site this build has never heard of.
         assert!(!takes_mihon_sign_in(987_654));
+    }
+
+    #[test]
+    fn mangaupdates_takes_a_mihon_sign_in_and_kitsu_only_with_its_pair() {
+        use crate::trackers::{KITSU, MANGAUPDATES};
+        assert!(takes_mihon_sign_in(MANGAUPDATES));
+        assert!(!takes_mihon_sign_in(ANILIST) && !takes_mihon_sign_in(MYANIMELIST));
+        // Kitsu follows whether this build holds its client pair.
+        assert_eq!(takes_mihon_sign_in(KITSU), crate::clients::client(KITSU, crate::trackers::Platform::Phone).is_some() || crate::clients::client(KITSU, crate::trackers::Platform::Desktop).is_some());
+        assert!(takes_mihon_sign_in_with(KITSU, |t, _| t == KITSU));
+        assert!(!takes_mihon_sign_in_with(KITSU, |_, _| false));
     }
 }

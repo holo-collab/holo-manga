@@ -39,6 +39,8 @@ pub enum Job {
     MatchLibrary { tracker: i32, media: Media, titles: Vec<(i64, String)> },
     /// Read a self-hosted title from the server it belongs to (by the title's own address).
     MatchExtension { manga_id: i64, tracker: i32 },
+    /// Ask a site who the saved sign-in belongs to (after a restore brought it in).
+    CheckAccount { tracker: i32 },
     Stop,
 }
 
@@ -288,6 +290,7 @@ impl Core {
                     self.looks.push_back(LookJob::Extension(manga_id, tracker));
                 }
             }
+            Job::CheckAccount { tracker } => self.check_account(tracker),
             Job::RetryNow => {
                 if let Some(c) = &self.conn {
                     let _ = store::retry_now(c, (self.cfg.clock)());
@@ -1114,6 +1117,26 @@ impl Core {
             let _ = store::resume_tracker(c, tracker, now);
         }
         self.say(Event::SignedIn { tracker, name, score });
+    }
+
+    /// Asks the site who a saved sign-in belongs to (one a restore brought in), so the name and
+    /// score format fill in. A refusal asks for a new sign-in; any other trouble leaves it be.
+    fn check_account(&mut self, tracker: i32) {
+        let res = self.with_account(tracker, &mut |me, acct, site, renewed| {
+            let reply = me.authed(acct, false, renewed, &|t| site.whoami(t))?;
+            let who = site.read_whoami(&reply.body)?;
+            // The person's number a backup gave stays; the site's own fills it only when none.
+            if acct.user.is_empty() && !who.user.is_empty() {
+                acct.user = who.user.clone();
+                let _ = save_account(&me.cfg.data_dir, acct);
+            }
+            Ok(who)
+        });
+        match res {
+            Ok(Me { name, score, .. }) => self.say(Event::SignedIn { tracker, name, score }),
+            // `with_account` already marked a refused sign-in and said so.
+            Err(e) => log::info!("checking the sign-in of site {tracker}: {}", plain(&e)),
+        }
     }
 
     fn sign_out(&mut self, tracker: i32) {
