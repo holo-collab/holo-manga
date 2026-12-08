@@ -12,7 +12,7 @@ use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send,
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSSet, NSString, NSTimer, NSValue, ns_string};
 use objc2_quartz_core::{CADisplayLink, CAMetalLayer};
 use objc2_ui_kit::{
-    UIAccessibilityIsReduceMotionEnabled, UIApplication, UIApplicationDelegate, UIColor, UIControlEvents, UIEvent, UIFont, UIKeyboardFrameEndUserInfoKey, UIKeyboardType, UIKeyboardWillChangeFrameNotification, UIResponder, UIReturnKeyType, UIScene,
+    UIAccessibilityIsReduceMotionEnabled, UIApplication, UIApplicationDelegate, UIColor, UIControlEvents, UIEvent, UIFont, UIKeyboardFrameEndUserInfoKey, UIKeyboardType, UIKeyboardWillChangeFrameNotification, UIGestureRecognizerState, UIPinchGestureRecognizer, UIRectEdge, UIResponder, UIScreenEdgePanGestureRecognizer, UIReturnKeyType, UIScene,
     UISceneConnectionOptions, UISceneSession, UIScreen, UIStatusBarStyle, UITextAutocapitalizationType, UITextAutocorrectionType, UITextBorderStyle, UITextField, UITextFieldDelegate, UITextSpellCheckingType, UITouch, UITraitCollection,
     UIUserInterfaceStyle, UIView, UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate, UISceneDelegate, UITextInputTraits, UITraitEnvironment, NSValueUIGeometryExtensions,
 };
@@ -41,6 +41,10 @@ pub enum Ev {
     Keyboard(f32),
     /// A text field's letters changed (`submit`: the return key was pressed).
     Field { prompt: bool, text: String, submit: bool },
+    /// Two fingers pinching: `phase` 0 starts, 1 changes (`scale` is the change since the last one), 2 ends. A point in points.
+    Pinch { phase: i32, scale: f32, x: f32, y: f32 },
+    /// A swipe in from the left edge: the same as the app's Back.
+    EdgeBack,
     /// Something that asks for a frame (a look change, an answer from the web).
     Wake,
 }
@@ -50,6 +54,8 @@ static QUEUE: Mutex<VecDeque<Ev>> = Mutex::new(VecDeque::new());
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// `UIStatusBarStyle` the view controller answers with.
 static STATUS_STYLE: AtomicIsize = AtomicIsize::new(0);
+/// The status bar is hidden (the reader with its bars away).
+static STATUS_HIDDEN: AtomicBool = AtomicBool::new(false);
 
 pub fn is_active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
@@ -164,6 +170,11 @@ define_class!(
         fn status_style(&self) -> UIStatusBarStyle {
             UIStatusBarStyle(STATUS_STYLE.load(Ordering::Relaxed))
         }
+
+        #[unsafe(method(prefersStatusBarHidden))]
+        fn status_hidden(&self) -> bool {
+            STATUS_HIDDEN.load(Ordering::Relaxed)
+        }
     }
 
     unsafe impl NSObjectProtocol for HoloViewController {}
@@ -179,6 +190,34 @@ define_class!(
         #[unsafe(method(tick:))]
         fn tick(&self, _link: &AnyObject) {
             crate::app::tick();
+        }
+
+        /// Two fingers pinching.
+        #[unsafe(method(pinched:))]
+        fn pinched(&self, g: &UIPinchGestureRecognizer) {
+            let phase = match g.state() {
+                UIGestureRecognizerState::Began => 0,
+                UIGestureRecognizerState::Changed => 1,
+                UIGestureRecognizerState::Ended | UIGestureRecognizerState::Cancelled | UIGestureRecognizerState::Failed => 2,
+                _ => return,
+            };
+            let view = g.view();
+            let p = g.locationInView(view.as_deref());
+            post(Ev::Pinch { phase, scale: g.scale() as f32, x: p.x as f32, y: p.y as f32 });
+            if phase == 1 {
+                g.setScale(1.0);
+            }
+        }
+
+        /// A swipe in from the left edge, far enough to mean Back.
+        #[unsafe(method(edged:))]
+        fn edged(&self, g: &UIScreenEdgePanGestureRecognizer) {
+            if g.state() == UIGestureRecognizerState::Ended {
+                let view = g.view();
+                if g.translationInView(view.as_deref()).x > EDGE_BACK_PT {
+                    post(Ev::EdgeBack);
+                }
+            }
         }
 
         /// A text field's letters changed.
@@ -200,6 +239,8 @@ define_class!(
     }
 );
 
+/// How far in from the left edge a swipe must go to count as Back, in points.
+const EDGE_BACK_PT: f64 = 60.0;
 const SEARCH_TAG: isize = 1;
 const PROMPT_TAG: isize = 2;
 
@@ -323,7 +364,8 @@ fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
     let window = UIWindow::initWithWindowScene(UIWindow::alloc(mtm), scene);
     let vc: Retained<HoloViewController> = unsafe { msg_send![HoloViewController::alloc(mtm), init] };
     let view: Retained<HoloView> = unsafe { msg_send![HoloView::alloc(mtm), initWithFrame: window.bounds()] };
-    view.setMultipleTouchEnabled(false);
+    // The app follows one finger; the pinch is read by its own recognizer.
+    view.setMultipleTouchEnabled(true);
     view.setBackgroundColor(Some(&UIColor::blackColor()));
     vc.setView(Some(&view));
     let ticker: Retained<Ticker> = unsafe { msg_send![super(Ticker::alloc(mtm).set_ivars(())), init] };
@@ -333,6 +375,11 @@ fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
     prompt.setReturnKeyType(UIReturnKeyType::Done);
     view.addSubview(&search);
     view.addSubview(&prompt);
+    let pinch = unsafe { UIPinchGestureRecognizer::initWithTarget_action(UIPinchGestureRecognizer::alloc(mtm), Some(&ticker), Some(sel!(pinched:))) };
+    view.addGestureRecognizer(&pinch);
+    let edge = unsafe { UIScreenEdgePanGestureRecognizer::initWithTarget_action(UIScreenEdgePanGestureRecognizer::alloc(mtm), Some(&ticker), Some(sel!(edged:))) };
+    edge.setEdges(UIRectEdge::Left);
+    view.addGestureRecognizer(&edge);
     window.setRootViewController(Some(&vc));
     window.makeKeyAndVisible();
 
@@ -414,10 +461,11 @@ impl Ui {
         self.link.setPaused(!on || !is_active());
     }
 
-    /// The status bar's writing: light on the app's dark look.
-    pub fn set_status_bar(&self, dark_look: bool) {
+    /// The status bar: light writing on a dark page, and gone or not.
+    pub fn set_status_bar(&self, light: bool, hidden: bool) {
         // 1 light content, 3 dark content.
-        STATUS_STYLE.store(if dark_look { 1 } else { 3 }, Ordering::Relaxed);
+        STATUS_STYLE.store(if light { 1 } else { 3 }, Ordering::Relaxed);
+        STATUS_HIDDEN.store(hidden, Ordering::Relaxed);
         self.vc.setNeedsStatusBarAppearanceUpdate();
     }
 

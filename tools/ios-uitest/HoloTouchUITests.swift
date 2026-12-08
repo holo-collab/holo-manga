@@ -321,4 +321,58 @@ final class HoloTouchUITests: XCTestCase {
         wait(1.5)
         shot("chf-1-reader-tap")
     }
+
+    // ---- A small script runner: HOLO_SCRIPT names a file with one command per line ----
+    // launch [args...] | relaunch | terminate | tap x y | dtap x y | long x y | drag x1 y1 x2 y2 [seconds]
+    // | pinch scale | type text | typef text (into the first text field) | return | wait s | shot name
+    // | home | activate | expect_keyboard 0|1 | expect_field text | # comment.
+    // Positions are fractions of the screen.
+    func testScript() throws {
+        let path = ProcessInfo.processInfo.environment["HOLO_SCRIPT"] ?? ""
+        let text = try String(contentsOfFile: path, encoding: .utf8)
+        var app = XCUIApplication(bundleIdentifier: "dev.holomanga.ios.probe")
+        var launchArgs: [String] = []
+        let logPath = URL(fileURLWithPath: out).appendingPathComponent("app.log").path
+        func point(_ x: Double, _ y: Double) -> XCUICoordinate { app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)) }
+        for raw in text.split(separator: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            let w = line.split(separator: " ", maxSplits: 1).map(String.init)
+            let cmd = w[0]
+            let rest = w.count > 1 ? w[1] : ""
+            let n = rest.split(separator: " ").map { Double($0) ?? 0 }
+            switch cmd {
+            case "launch":
+                app.terminate()
+                launchArgs = rest.split(separator: " ").map(String.init)
+                app.launchArguments = launchArgs + ["--log-file=" + logPath]
+                app.launch()
+                wait(7)
+            case "relaunch":
+                app.terminate()
+                app.launchArguments = launchArgs + ["--log-file=" + logPath]
+                app.launch()
+                wait(7)
+            case "terminate": app.terminate()
+            case "tap": point(n[0], n[1]).tap()
+            case "dtap": point(n[0], n[1]).doubleTap()
+            case "long": point(n[0], n[1]).press(forDuration: 1.2)
+            case "drag": point(n[0], n[1]).press(forDuration: n.count > 4 ? n[4] : 0.05, thenDragTo: point(n[2], n[3]))
+            case "pinch": app.pinch(withScale: CGFloat(n[0]), velocity: n[0] < 1 ? -1 : 1)
+            case "type": app.typeText(rest)
+            case "typef":
+                let f = app.textFields.firstMatch
+                XCTAssertTrue(f.waitForExistence(timeout: 5), "a text field")
+                f.typeText(rest)
+            case "return": app.textFields.firstMatch.typeText("\n")
+            case "wait": wait(n[0])
+            case "shot": shot(rest)
+            case "home": XCUIDevice.shared.press(.home)
+            case "activate": app.activate()
+            case "expect_keyboard": XCTAssertEqual(app.keyboards.firstMatch.exists, n[0] == 1, "keyboard \(rest)")
+            case "expect_field": XCTAssertEqual(app.textFields.firstMatch.value as? String, rest)
+            default: XCTFail("unknown command \(line)")
+            }
+        }
+    }
 }

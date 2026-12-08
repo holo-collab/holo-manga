@@ -6,8 +6,9 @@ use crate::script::{self, Step};
 use crate::uikit::{self, Ev, Geometry, Phase, Ui};
 use manga_core::db::MangaDb;
 use manga_core::ui::{AppCmd, AppState};
+use manga_core::ui::Screen;
 #[cfg(feature = "samples")]
-use manga_core::ui::{MainTab, Screen};
+use manga_core::ui::MainTab;
 use manga_draw::batch::Batch;
 use manga_platform::Gl;
 use manga_platform::page_pass::PagePass;
@@ -200,6 +201,9 @@ struct App {
     scale_override: Option<f32>,
     dp_width: Option<f32>,
     reduced: Option<bool>,
+    /// The drawn look is dark (from the app's last `SystemBars`), and what the status bar was last given.
+    bars_dark: bool,
+    status: Option<(bool, bool)>,
     look_read: bool,
     frames: u64,
     /// Say so when the first picture after coming back is drawn.
@@ -336,6 +340,14 @@ impl App {
                 }
                 self.dirty = true;
             }
+            Ev::Pinch { phase, scale, x, y } => {
+                self.state.on_pinch(phase, scale, x * s, y * s);
+                self.dirty = true;
+            }
+            Ev::EdgeBack => {
+                self.state.handle_back(&self.db);
+                self.dirty = true;
+            }
             Ev::Wake => {}
         }
     }
@@ -387,6 +399,17 @@ impl App {
         }
     }
 
+    /// The status bar's writing and whether it shows, for the screen now.
+    fn follow_status_bar(&mut self, ui: &Ui) {
+        let reader = self.state.screen == Screen::Reader && self.state.reader.is_some();
+        let shown = self.state.reader.as_ref().is_some_and(|r| r.hud_visible);
+        let want = crate::bars::status(reader, shown, self.bars_dark);
+        if self.status != Some(want) {
+            self.status = Some(want);
+            ui.set_status_bar(want.0, want.1);
+        }
+    }
+
     /// The requests the app made of the phone.
     fn run_cmds(&mut self, ui: &Ui) {
         let s = self.scale();
@@ -408,9 +431,9 @@ impl App {
                     ui.set_prompt_ink(text);
                 }
                 AppCmd::SearchBoxInk { text, hint } => ui.set_ink(text, hint),
-                AppCmd::SystemBars { dark } => ui.set_status_bar(dark),
+                AppCmd::SystemBars { dark } => self.bars_dark = dark,
                 AppCmd::SetKeepScreenOn(on) => ui.keep_awake(on),
-                other => log::debug!("not handled on iOS yet: {}", format!("{other:?}").chars().take(60).collect::<String>()),
+                other => log::info!("not handled on iOS yet: {}", format!("{other:?}").chars().take(60).collect::<String>()),
             }
             self.dirty = true;
         }
@@ -619,6 +642,7 @@ impl App {
             self.dirty = true;
         }
         self.run_cmds(ui);
+        self.follow_status_bar(ui);
         self.deliver();
         let animating = self.state.spinner_drawn || self.state.pending_center_tap.is_some() || self.state.active_toast().is_some();
         if self.dirty || animating {
@@ -717,6 +741,8 @@ pub fn start() {
         scale_override: arg("--scale=").and_then(|s| s.parse().ok()),
         dp_width: arg("--dp-width=").and_then(|s| s.parse().ok()),
         reduced: None,
+        bars_dark: true,
+        status: None,
         look_read: false,
         frames: 0,
         log_next_draw: false,
