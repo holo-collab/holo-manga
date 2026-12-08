@@ -6505,7 +6505,7 @@ impl AppState {
         if self.choice_menu.take().is_some() {
             return;
         }
-        if self.tracking_panel_dismiss() {
+        if self.tracking_panel_back(db) {
             return;
         }
         if self.cover_menu.is_some() {
@@ -9845,7 +9845,7 @@ mod ui_tracking_pages;
 pub use ui_tracking_pages::{fit_line2, LibraryMatch, LinkLibrary, LogSource, PageAct, PageEnd, PageGeo, PageRow, PageView, Rank, Seg};
 #[path = "ui_tracking_sheet.rs"]
 mod ui_tracking_sheet;
-pub use ui_tracking_sheet::{Edit, TrackingAct, TrackingLayout, TrackingPanel, TrackingRow, TrackingSearch, TrackingSheet};
+pub use ui_tracking_sheet::{Edit, TrackEnd, TrackingAct, TrackingLayout, TrackingPanel, TrackingRow, TrackingSearch, TrackingSheet};
 #[path = "ui_torrentio.rs"]
 mod ui_torrentio;
 pub use ui_torrentio::{TORRENTIO_NOTICE_OK, TORRENTIO_NOTICE_TEXT, TORRENTIO_NOTICE_TITLE};

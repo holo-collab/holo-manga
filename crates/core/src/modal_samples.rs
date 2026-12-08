@@ -328,7 +328,7 @@ pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
             (db, st)
         }
         ModalKind::PickLoading | ModalKind::PickList | ModalKind::PickFailed => pick_page(s, kind),
-        ModalKind::TrackSignIn | ModalKind::TrackQuestion | ModalKind::TrackSheet | ModalKind::TrackSearch => tracking_sample(s, kind),
+        ModalKind::TrackSignIn | ModalKind::TrackQuestion | ModalKind::TrackSheet | ModalKind::TrackDetail | ModalKind::TrackSearch => tracking_sample(s, kind),
         ModalKind::LanguageList => {
             let (db, mut st) = language_settings(s);
             st.on_language_row(crate::ui::ui_tio_lang::ROW_SHOW);
@@ -424,7 +424,7 @@ pub fn tracking_sample(s: SampleSetup, kind: ModalKind) -> (MangaDb, AppState) {
             st.tracking.accounts.push(TrackerAccount { tracker: holo_track::trackers::ANILIST, name: "Holo Tester".into(), expired: false });
             st.tracking.question = Some(TrackingQuestion::SignOut { tracker: holo_track::trackers::ANILIST, dropped: 3 });
         }
-        ModalKind::TrackSheet => {
+        ModalKind::TrackSheet | ModalKind::TrackDetail => {
             st.tracking.accounts.push(TrackerAccount { tracker: holo_track::trackers::ANILIST, name: "Holo Tester".into(), expired: false });
             st.tracking.accounts.push(TrackerAccount { tracker: holo_track::trackers::MYANIMELIST, name: "Holo Tester".into(), expired: false });
             let m = db.upsert_manga(&MangaItem { source_id: 5, url: "/m".into(), title: "Sousou no Frieren".into(), in_library: true, ..Default::default() }).unwrap();
@@ -459,6 +459,9 @@ pub fn tracking_sample(s: SampleSetup, kind: ModalKind) -> (MangaDb, AppState) {
             st.open_manga_detail(m, &db);
             st.detail_loading = false;
             st.open_tracking_sheet(&db);
+            if kind == ModalKind::TrackDetail {
+                st.tracking_open_page(holo_track::trackers::ANILIST, &db);
+            }
         }
         ModalKind::TrackSearch => {
             let mal = holo_track::trackers::MYANIMELIST;

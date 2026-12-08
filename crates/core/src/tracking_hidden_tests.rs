@@ -320,7 +320,7 @@ fn page_words_of_sign_in(st: &mut AppState, db: &MangaDb) -> Vec<String> {
 #[cfg(feature = "samples")]
 #[test]
 fn signed_out_every_sample_is_free_of_tracking_unless_it_is_a_tracking_one() {
-    let tracking_kinds = [ModalKind::TrackSignIn, ModalKind::TrackQuestion, ModalKind::TrackSheet, ModalKind::TrackSearch];
+    let tracking_kinds = [ModalKind::TrackSignIn, ModalKind::TrackQuestion, ModalKind::TrackSheet, ModalKind::TrackDetail, ModalKind::TrackSearch];
     for dev in devices() {
         let s = SampleSetup { look: dev.look, frosted: true, width: if dev.desktop { 1280.0 } else { 780.0 }, height: if dev.desktop { 733.0 } else { 1688.0 }, density: if dev.desktop { 1.0 } else { 2.0 }, desktop: dev.desktop };
         for kind in ModalKind::ALL {

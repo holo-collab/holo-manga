@@ -40,7 +40,7 @@ fn searching(kind: i32, desktop: bool) -> (MangaDb, AppState, MangaItem) {
     let x = r.x + 5.0 + st.side_frame();
     st.on_touch(0, x, r.y + r.h * 0.5, 100, &db);
     st.on_touch(2, x, r.y + r.h * 0.5, 130, &db);
-    tap_row(&mut st, &db, "Link");
+    tap_row(&mut st, &db, "MyAnimeList");
     (db, st, m)
 }
 
@@ -153,7 +153,7 @@ fn linking_an_entry_not_on_the_list_adds_it() {
     assert_eq!((l.remote_id, l.title.as_str(), l.total_chapters), (1001, "Sousou no Frieren 1", 120));
     let w = wishes(&db);
     assert_eq!((w[0].field, w[0].value, w[0].by_hand), (Field::Add, 0.0, false));
-    assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackSheet, "the search closed, the sheet shows the block");
+    assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackDetail, "the search closed, the new link's page opens");
     // With chapters 1..=5 read here the entry starts as Reading with that progress.
     let (db, mut st, m) = searching(0, false);
     let ids: Vec<i64> = db.list_chapters(m.id).unwrap().into_iter().filter(|c| c.chapter_number <= 5.0).map(|c| c.id).collect();
