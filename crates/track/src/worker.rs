@@ -14,6 +14,7 @@ use crate::queue::{Plan, STUCK_AFTER_MS, plan};
 use crate::secret::Token;
 use crate::signin::{self, RENEW_EARLY_MS, ReturnError, Returned};
 use crate::store::{self, Connection, Field, LogResult, LogRow, QueueItem, Wish};
+use zeroize::Zeroize;
 use crate::trackers::{BANGUMI, MYANIMELIST, Media, Platform, SHIKIMORI, ScoreFormat, status_code, status_of, status_word_on, tracker};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -44,6 +45,8 @@ pub enum Event {
     OpenAddress { tracker: i32, address: Token },
     SignedIn { tracker: i32, name: String, score: ScoreFormat },
     SignInFailed { tracker: i32, why: String },
+    /// The site said the name or password is wrong (the box asks again).
+    SignInRefused { tracker: i32 },
     NeedsSignIn { tracker: i32 },
     SignedOut { tracker: i32, dropped: usize },
     Found { ticket: u64, tracker: i32, results: Result<Vec<Found>, String> },
@@ -138,6 +141,8 @@ struct Core {
     matching: Option<Matching>,
     /// Looks the site's pace had no place for yet, in the order they were asked.
     looks: VecDeque<(i64, i32, Media, Found)>,
+    /// Jobs that arrived while a sign-in waited for its reply, to be heard next and in order.
+    deferred: VecDeque<Job>,
 }
 
 struct Matching {
@@ -178,7 +183,7 @@ pub fn describe(w: &Wish) -> String {
 
 impl Core {
     fn new(cfg: WorkerConfig, events: Box<dyn Fn(Event) + Send>, own: Sender<Job>) -> Core {
-        let mut c = Core { cfg, conn: None, events, own, loopback: None, listener_port: LOOPBACK_PORT, signing_in: None, window: HashMap::new(), cool_until: 0, matching: None, looks: VecDeque::new() };
+        let mut c = Core { cfg, conn: None, events, own, loopback: None, listener_port: LOOPBACK_PORT, signing_in: None, window: HashMap::new(), cool_until: 0, matching: None, looks: VecDeque::new(), deferred: VecDeque::new() };
         c.open();
         c
     }
@@ -211,13 +216,21 @@ impl Core {
             self.match_step();
             let now = self.now();
             let wait_ms = self.next_wake(now).map_or(60_000, |t| (t - now).clamp(0, 60_000));
-            match rx.recv_timeout(Duration::from_millis(wait_ms.max(20) as u64)) {
+            let next = match self.deferred.pop_front() {
+                Some(j) => Ok(j),
+                None => rx.recv_timeout(Duration::from_millis(wait_ms.max(20) as u64)),
+            };
+            match next {
                 Ok(Job::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(job) => {
-                    let mut stop = self.handle(job);
+                    let mut stop = self.handle(job, &rx);
                     while !stop {
-                        match rx.try_recv() {
-                            Ok(j) => stop = self.handle(j),
+                        let more = match self.deferred.pop_front() {
+                            Some(j) => Ok(j),
+                            None => rx.try_recv(),
+                        };
+                        match more {
+                            Ok(j) => stop = self.handle(j, &rx),
                             Err(_) => break,
                         }
                     }
@@ -233,19 +246,14 @@ impl Core {
     }
 
     /// Returns true to stop.
-    fn handle(&mut self, job: Job) -> bool {
+    fn handle(&mut self, job: Job, rx: &Receiver<Job>) -> bool {
         match job {
             Job::Stop => return true,
             Job::Poke => {}
             Job::SignIn { tracker } => self.sign_in(tracker),
-            // The sign-in itself comes with the password task; until then it is refused in plain words.
-            Job::SignInPassword { tracker, .. } => self.say(Event::SignInFailed { tracker, why: "This build cannot sign in to that site yet.".into() }),
+            Job::SignInPassword { tracker, user, password } => self.sign_in_password(tracker, user, password, rx),
             Job::Returned { address } => self.returned(address),
-            Job::CancelSignIn => {
-                signin::cancel(&self.cfg.data_dir);
-                self.loopback = None;
-                self.signing_in = None;
-            }
+            Job::CancelSignIn => self.cancel_sign_in(),
             Job::SignOut { tracker } => self.sign_out(tracker),
             Job::Search { tracker, media, query, ticket } => self.search(tracker, media, &query, ticket),
             Job::Look { manga_id, tracker, media, found } => {
@@ -779,6 +787,95 @@ impl Core {
             }
         }
         self.say(Event::OpenAddress { tracker, address });
+    }
+
+    fn cancel_sign_in(&mut self) {
+        signin::cancel(&self.cfg.data_dir);
+        self.loopback = None;
+        self.signing_in = None;
+    }
+
+    /// Whether the person gave up while the site was answering. Every job that came meanwhile is
+    /// read: a cancel is carried out, the others wait their turn in order.
+    fn cancel_arrived(&mut self, rx: &Receiver<Job>) -> bool {
+        let mut cancelled = false;
+        while let Ok(j) = rx.try_recv() {
+            match j {
+                Job::CancelSignIn => {
+                    cancelled = true;
+                    self.cancel_sign_in();
+                }
+                other => self.deferred.push_back(other),
+            }
+        }
+        cancelled
+    }
+
+    /// A sign-in with a typed name and password: one login request (no browser, no listener, no
+    /// waiting file), then who-am-I, then the account is saved with the token alone. The typed
+    /// name and password are wiped as soon as the request has been built, and the request's own
+    /// copy as soon as it has been sent. Nothing about them is logged.
+    fn sign_in_password(&mut self, tracker: i32, user: Token, password: Token, rx: &Receiver<Job>) {
+        let client = (self.cfg.clients)(tracker, self.cfg.on);
+        let built = signin::password_request(tracker, client.as_ref(), &user, &password);
+        drop(user);
+        drop(password);
+        let (Some(mut req), Some(site)) = (built, api(tracker)) else {
+            self.say(Event::SignInFailed { tracker, why: "This build cannot sign in to that site yet.".into() });
+            return;
+        };
+        self.signing_in = Some(tracker);
+        let sent = self.raw(tracker, &req, false);
+        if let Some(mut body) = req.body.take() {
+            body.zeroize();
+        }
+        drop(req);
+        let reply = match sent {
+            Ok(r) => r,
+            Err(Halt::Fail(e)) => return self.fail_sign_in(&plain(&e)),
+            Err(Halt::Rate) => return,
+        };
+        if self.cancel_arrived(rx) {
+            return;
+        }
+        // A wrong name or password is its own answer: the box asks again.
+        let refused = |me: &mut Core| {
+            me.signing_in = None;
+            me.say(Event::SignInRefused { tracker });
+        };
+        if matches!(reply.status, 400 | 401) {
+            return refused(self);
+        }
+        let mut account = match self.read_token_reply(tracker, &reply) {
+            Ok(a) => a,
+            Err(TrackError::SignedOut) => return refused(self),
+            Err(e) => return self.fail_sign_in(&plain(&e)),
+        };
+        let who = match self.raw(tracker, &site.whoami(&account.token), false) {
+            Ok(r) => sort_reply(&r).and_then(|_| site.read_whoami(&r.body)),
+            Err(Halt::Fail(e)) => Err(e),
+            Err(Halt::Rate) => return,
+        };
+        if self.cancel_arrived(rx) {
+            return;
+        }
+        let Me { name, user, score } = match who {
+            Ok(w) => w,
+            Err(e) => return self.fail_sign_in(&plain(&e)),
+        };
+        // The login may already have given the person's number (MangaUpdates); the site's own answer fills a gap.
+        if account.user.is_empty() {
+            account.user = user;
+        }
+        if save_account(&self.cfg.data_dir, &account).is_err() {
+            return self.fail_sign_in("The sign-in could not be saved.");
+        }
+        self.signing_in = None;
+        let now = self.now();
+        if let Some(c) = &self.conn {
+            let _ = store::resume_tracker(c, tracker, now);
+        }
+        self.say(Event::SignedIn { tracker, name, score });
     }
 
     fn fail_sign_in(&mut self, why: &str) {

@@ -4,7 +4,7 @@ use crate::clients::Client;
 use crate::error::TrackError;
 use crate::http::HttpRequest;
 use crate::secret::Token;
-use crate::trackers::{ANILIST, BANGUMI, MYANIMELIST, Platform, SHIKIMORI};
+use crate::trackers::{ANILIST, BANGUMI, KITSU, MANGAUPDATES, MYANIMELIST, Platform, SHIKIMORI};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use std::path::{Path, PathBuf};
@@ -253,12 +253,16 @@ pub fn exchange(tracker: i32, c: &Client, code: &Token, verifier: &Token) -> Opt
     }
 }
 
-/// Asks for a new token with the renewal one (MyAnimeList, Shikimori, Bangumi).
+/// Asks for a new token with the renewal one (MyAnimeList, Shikimori, Bangumi, Kitsu).
 pub fn renew(tracker: i32, c: &Client, renew: &Token) -> Option<HttpRequest> {
     match tracker {
         MYANIMELIST => Some(form(format!("{OAUTH}/token"), &[("client_id", c.id), ("refresh_token", renew.expose()), ("grant_type", "refresh_token")])),
         SHIKIMORI => Some(form(
             "https://shikimori.io/oauth/token".into(),
+            &[("grant_type", "refresh_token"), ("client_id", c.id), ("client_secret", c.secret), ("refresh_token", renew.expose())],
+        )),
+        KITSU => Some(form(
+            "https://kitsu.app/api/oauth/token".into(),
             &[("grant_type", "refresh_token"), ("client_id", c.id), ("client_secret", c.secret), ("refresh_token", renew.expose())],
         )),
         // Bangumi wants the return address again when it renews.
@@ -270,9 +274,38 @@ pub fn renew(tracker: i32, c: &Client, renew: &Token) -> Option<HttpRequest> {
     }
 }
 
+/// The one request of a sign-in with a typed name and password (Kitsu, MangaUpdates). The
+/// request holds the password, so it is sent once and dropped; nothing prints it.
+pub fn password_request(tracker: i32, c: Option<&Client>, user: &Token, password: &Token) -> Option<HttpRequest> {
+    match tracker {
+        KITSU => {
+            let c = c.filter(|c| !c.id.is_empty())?;
+            Some(form(
+                "https://kitsu.app/api/oauth/token".into(),
+                &[("grant_type", "password"), ("username", user.expose()), ("password", password.expose()), ("client_id", c.id), ("client_secret", c.secret)],
+            ))
+        }
+        MANGAUPDATES => Some(HttpRequest {
+            method: "PUT",
+            url: "https://api.mangaupdates.com/v1/account/login".into(),
+            headers: vec![("Content-Type".into(), "application/json".into()), ("Accept".into(), "application/json".into())],
+            body: Some(format!(
+                "{{\"username\":{},\"password\":{}}}",
+                serde_json::Value::String(user.expose().to_string()),
+                serde_json::Value::String(password.expose().to_string())
+            )),
+            ..Default::default()
+        }),
+        _ => None,
+    }
+}
+
 /// Reads the reply to `exchange` or `renew`.
 pub fn read_tokens(tracker: i32, body: &str, now_ms: i64) -> Result<Account, TrackError> {
-    if !matches!(tracker, MYANIMELIST | SHIKIMORI | BANGUMI) {
+    if tracker == MANGAUPDATES {
+        return read_session(body);
+    }
+    if !matches!(tracker, MYANIMELIST | SHIKIMORI | BANGUMI | KITSU) {
         return Err(TrackError::Permanent("this site gives no tokens in a reply".into()));
     }
     let v: serde_json::Value = serde_json::from_str(body).map_err(|_| TrackError::Permanent("the reply could not be read".into()))?;
@@ -283,8 +316,8 @@ pub fn read_tokens(tracker: i32, body: &str, now_ms: i64) -> Result<Account, Tra
         });
     }
     let token = v["access_token"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| TrackError::Permanent("the reply held no token".into()))?;
-    // Shikimori counts a token's life from its creation; the others from now.
-    let started_ms = if tracker == SHIKIMORI { v["created_at"].as_i64().map_or(now_ms, |c| c * 1000) } else { now_ms };
+    // Shikimori and Kitsu count a token's life from its creation; the others from now.
+    let started_ms = if matches!(tracker, SHIKIMORI | KITSU) { v["created_at"].as_i64().map_or(now_ms, |c| c * 1000) } else { now_ms };
     Ok(Account {
         tracker,
         token: Token::new(token.to_string()),
@@ -295,11 +328,22 @@ pub fn read_tokens(tracker: i32, body: &str, now_ms: i64) -> Result<Account, Tra
     })
 }
 
+/// MangaUpdates' login reply: a session token (kept as the token, it has no end and no renewal)
+/// and the person's number. A reply with no session is the site refusing the name or password;
+/// what it says is never copied.
+fn read_session(body: &str) -> Result<Account, TrackError> {
+    let v: serde_json::Value = serde_json::from_str(body).map_err(|_| TrackError::Permanent("the reply could not be read".into()))?;
+    let ctx = &v["context"];
+    let token = ctx["session_token"].as_str().filter(|t| !t.is_empty()).ok_or(TrackError::SignedOut)?;
+    let user = ctx["uid"].as_i64().map(|n| n.to_string()).or_else(|| ctx["uid"].as_str().map(str::to_string)).unwrap_or_default();
+    Ok(Account { tracker: MANGAUPDATES, token: Token::new(token.to_string()), renew: None, expires_ms: 0, expired: false, user })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::accounts::test_dir;
-    use crate::trackers::{BANGUMI, KITSU, SHIKIMORI};
+    use crate::trackers::{BANGUMI, KITSU, MANGAUPDATES, SHIKIMORI};
 
     const T0: i64 = 1_700_000_000_000;
 
@@ -634,6 +678,72 @@ mod tests {
         assert_eq!(a.expires_ms, T0 + 604_800_000);
         assert_eq!(a.renew.as_ref().unwrap().expose(), "ref-bgm-1");
         assert_eq!(read_tokens(BANGUMI, r#"{"error":"invalid_grant"}"#, T0).unwrap_err(), TrackError::SignedOut);
+    }
+
+    fn kit() -> Client {
+        Client { id: "test-client", secret: "test-secret", redirect: "" }
+    }
+
+    #[test]
+    fn kitsu_password_request_is_a_form_with_the_pair() {
+        let r = password_request(KITSU, Some(&kit()), &Token::new("a@b.test".into()), &Token::new("pw-secret-1".into())).unwrap();
+        assert_eq!((r.method, r.url.as_str()), ("POST", "https://kitsu.app/api/oauth/token"));
+        let b = r.body.clone().unwrap();
+        assert!(b.contains("grant_type=password") && b.contains("username=a%40b.test") && b.contains("password=pw-secret-1"), "{b}");
+        assert!(b.contains("client_id=test-client") && b.contains("client_secret=test-secret"), "{b}");
+        assert!(r.headers.iter().any(|(k, v)| k == "Content-Type" && v == "application/x-www-form-urlencoded"));
+        let shown = format!("{r:?}");
+        assert!(!shown.contains("pw-secret") && !shown.contains("a@b.test") && !shown.contains("test-secret"), "{shown}");
+        assert!(password_request(KITSU, None, &Token::new("a".into()), &Token::new("b".into())).is_none(), "no pair, no request");
+    }
+
+    #[test]
+    fn mu_password_request_is_json_to_login() {
+        let r = password_request(MANGAUPDATES, None, &Token::new("holo".into()), &Token::new("pw-secret-1".into())).unwrap();
+        assert_eq!((r.method, r.url.as_str()), ("PUT", "https://api.mangaupdates.com/v1/account/login"));
+        assert_eq!(r.body.as_deref(), Some(r#"{"username":"holo","password":"pw-secret-1"}"#));
+        assert!(r.headers.iter().any(|(k, v)| k == "Content-Type" && v == "application/json"));
+        assert!(r.headers.iter().all(|(k, _)| !k.eq_ignore_ascii_case("authorization")), "no token yet");
+        assert!(!format!("{r:?}").contains("pw-secret"));
+        // A quote in the password stays a quote.
+        let r = password_request(MANGAUPDATES, None, &Token::new("a\"b".into()), &Token::new("p\\q".into())).unwrap();
+        let v: serde_json::Value = serde_json::from_str(r.body.as_ref().unwrap()).unwrap();
+        assert_eq!((v["username"].as_str(), v["password"].as_str()), (Some("a\"b"), Some("p\\q")));
+    }
+
+    #[test]
+    fn the_other_sites_have_no_password_request() {
+        for t in [ANILIST, MYANIMELIST, SHIKIMORI, BANGUMI, 99] {
+            assert!(password_request(t, Some(&kit()), &Token::new("a".into()), &Token::new("b".into())).is_none(), "{t}");
+        }
+    }
+
+    #[test]
+    fn mu_login_reply_gives_the_session_and_user() {
+        let a = read_tokens(MANGAUPDATES, include_str!("../testdata/mu_login.json"), T0).unwrap();
+        assert_eq!((a.tracker, a.token.expose(), a.user.as_str(), a.expires_ms, a.expired), (MANGAUPDATES, "tok-mu-1", "4242", 0, false));
+        assert!(a.renew.is_none());
+        // No session in the reply is a refusal, and its words are not copied.
+        let e = read_tokens(MANGAUPDATES, r#"{"status":"exception","reason":"Invalid password pw-leak","context":{}}"#, T0).unwrap_err();
+        assert_eq!(e, TrackError::SignedOut);
+        assert!(read_tokens(MANGAUPDATES, "not json", T0).is_err());
+    }
+
+    #[test]
+    fn kitsu_tokens_expire_from_their_creation() {
+        let a = read_tokens(KITSU, include_str!("../testdata/kitsu_tokens.json"), T0 + 9_000_000).unwrap();
+        assert_eq!((a.tracker, a.token.expose(), a.renew.as_ref().map(|t| t.expose().to_string())), (KITSU, "tok-kitsu-1", Some("ref-kitsu-1".to_string())));
+        assert_eq!(a.expires_ms, (1_741_780_800 + 2_592_000) * 1000);
+        assert_eq!(read_tokens(KITSU, r#"{"error":"invalid_grant","error_description":"pw-leak"}"#, T0).unwrap_err(), TrackError::SignedOut);
+    }
+
+    #[test]
+    fn kitsu_renews_with_its_pair_at_its_own_address() {
+        let r = renew(KITSU, &kit(), &Token::new("r-1".into())).unwrap();
+        assert_eq!((r.method, r.url.as_str()), ("POST", "https://kitsu.app/api/oauth/token"));
+        let b = r.body.unwrap();
+        assert!(b.contains("grant_type=refresh_token") && b.contains("refresh_token=r-1") && b.contains("client_id=test-client") && b.contains("client_secret=test-secret"), "{b}");
+        assert!(exchange(KITSU, &kit(), &Token::new("c".into()), &Token::new("v".into())).is_none(), "Kitsu has no code step");
     }
 
     #[test]

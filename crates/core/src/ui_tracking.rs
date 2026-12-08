@@ -112,6 +112,12 @@ impl AppState {
                 self.tracking.signing_in = None;
                 self.tracking.sign_in_failed = Some((tracker, why));
             }
+            Event::SignInRefused { tracker } => {
+                // Until the password box exists (it comes with the password sign-ins), the panel
+                // says it in its own words like any other failed sign-in.
+                self.tracking.signing_in = None;
+                self.tracking.sign_in_failed = Some((tracker, "The name or password was not accepted.".into()));
+            }
             Event::NeedsSignIn { tracker } => {
                 if let Some(a) = self.tracking.accounts.iter_mut().find(|a| a.tracker == tracker) {
                     a.expired = true;

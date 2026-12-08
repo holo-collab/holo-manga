@@ -602,14 +602,7 @@ fn a_token_with_more_than_five_minutes_left_is_not_renewed() {
 }
 
 #[test]
-fn a_password_sign_in_is_refused_politely_until_built() {
-    let mut h = H::new(clk!(), vec![]);
-    let evs = h.job(Job::SignInPassword { tracker: crate::trackers::KITSU, user: Token::new("a@b.test".into()), password: Token::new("pw-secret-1".into()) });
-    match evs.iter().find(|e| matches!(e, Event::SignInFailed { .. })) {
-        Some(Event::SignInFailed { tracker, why }) => assert_eq!((*tracker, why.as_str()), (crate::trackers::KITSU, "This build cannot sign in to that site yet.")),
-        _ => panic!("{evs:?}"),
-    }
-    assert_eq!(h.site.count(), 0, "no request");
+fn a_password_job_prints_no_password() {
     assert!(!format!("{:?}", Job::SignInPassword { tracker: 3, user: Token::new("u-leak".into()), password: Token::new("pw-leak".into()) }).contains("leak"));
 }
 
@@ -1120,4 +1113,146 @@ fn bangumi_asks_who_i_am_when_the_user_is_missing() {
     h.wish(1, bgm, Field::Progress, 3.0, T0);
     h.poke();
     assert_eq!(h.seen(), vec!["GET /v0/me", "GET /v0/users/holo/collections/1001", "POST /v0/users/-/collections/1001"]);
+}
+
+// ---- Password sign-in (Kitsu, MangaUpdates) ----
+
+const MU_LOGIN: &str = include_str!("../testdata/mu_login.json");
+const MU_PROFILE: &str = include_str!("../testdata/mu_profile.json");
+
+fn password_job(tracker: i32) -> Job {
+    Job::SignInPassword { tracker, user: Token::new("holo".into()), password: Token::new("pw-secret-1".into()) }
+}
+
+#[test]
+fn a_password_sign_in_ends_signed_in() {
+    let mu = crate::trackers::MANGAUPDATES;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, MU_LOGIN), FakeAnswer::Json(200, MU_PROFILE)]);
+    let evs = h.job(password_job(mu));
+    assert!(has(&evs, |e| matches!(e, Event::SignedIn { tracker: 7, name, score: ScoreFormat::Decimal10 } if name == "Holo Tester")), "{evs:?}");
+    assert_eq!(h.seen(), vec!["PUT /v1/account/login", "GET /v1/account/profile"]);
+    assert!(h.bodies()[0].contains("pw-secret-1"), "the password goes to the site once");
+    let a = load_accounts(&h.dir);
+    let a = a.iter().find(|a| a.tracker == mu).unwrap();
+    assert_eq!((a.token.expose(), a.user.as_str(), a.expires_ms, a.renew.is_none()), ("tok-mu-1", "4242", 0, true));
+    let saved = std::fs::read_to_string(h.dir.join("secrets/trackers/7.json")).unwrap();
+    assert!(!saved.contains("pw-secret-1") && !saved.contains("holo\""), "only the token is kept: {saved}");
+}
+
+#[test]
+fn a_kitsu_password_sign_in_sends_the_pair_and_keeps_both_tokens() {
+    let kitsu = crate::trackers::KITSU;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/kitsu_tokens.json")), FakeAnswer::Json(200, include_str!("../testdata/kitsu_account.json"))]);
+    let evs = h.job(Job::SignInPassword { tracker: kitsu, user: Token::new("a@b.test".into()), password: Token::new("pw-secret-1".into()) });
+    assert!(has(&evs, |e| matches!(e, Event::SignedIn { tracker: 3, .. })), "{evs:?}");
+    assert_eq!(h.seen(), vec!["POST /api/oauth/token", "POST /api/graphql"]);
+    let b = &h.bodies()[0];
+    assert!(b.contains("grant_type=password") && b.contains("client_secret=test-secret") && b.contains("password=pw-secret-1"), "{b}");
+    let a = load_accounts(&h.dir);
+    let a = a.iter().find(|a| a.tracker == kitsu).unwrap();
+    assert_eq!((a.token.expose(), a.renew.as_ref().map(|t| t.expose().to_string())), ("tok-kitsu-1", Some("ref-kitsu-1".to_string())));
+    assert!(!a.user.is_empty(), "the site's number for the person comes from who-am-I");
+}
+
+#[test]
+fn a_wrong_password_asks_again() {
+    let mu = crate::trackers::MANGAUPDATES;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(401, r#"{"status":"exception","reason":"Invalid"}"#)]);
+    let evs = h.job(password_job(mu));
+    assert!(has(&evs, |e| matches!(e, Event::SignInRefused { tracker: 7 })), "{evs:?}");
+    assert!(!has(&evs, |e| matches!(e, Event::SignInFailed { .. } | Event::SignedIn { .. })), "{evs:?}");
+    assert!(load_accounts(&h.dir).is_empty(), "no account file");
+    // Kitsu answers a wrong password with 400.
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(400, r#"{"error":"invalid_grant"}"#)]);
+    let evs = h.job(Job::SignInPassword { tracker: crate::trackers::KITSU, user: Token::new("a@b.test".into()), password: Token::new("x".into()) });
+    assert!(has(&evs, |e| matches!(e, Event::SignInRefused { tracker: 3 })), "{evs:?}");
+    assert!(load_accounts(&h.dir).is_empty());
+}
+
+#[test]
+fn no_connection_during_sign_in_says_so() {
+    let mu = crate::trackers::MANGAUPDATES;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Offline]);
+    let evs = h.job(password_job(mu));
+    let why = evs.iter().find_map(|e| match e {
+        Event::SignInFailed { tracker: 7, why } => Some(why.clone()),
+        _ => None,
+    });
+    assert!(why.is_some_and(|w| w.to_lowercase().starts_with("no connection")), "{evs:?}");
+    assert!(load_accounts(&h.dir).is_empty());
+}
+
+#[test]
+fn a_site_that_is_down_during_sign_in_is_a_failure_not_a_wrong_password() {
+    let mu = crate::trackers::MANGAUPDATES;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(503, "{}")]);
+    let evs = h.job(password_job(mu));
+    assert!(has(&evs, |e| matches!(e, Event::SignInFailed { tracker: 7, .. })) && !has(&evs, |e| matches!(e, Event::SignInRefused { .. })), "{evs:?}");
+}
+
+#[test]
+fn a_site_with_no_password_sign_in_says_so() {
+    let mut h = H::new(clk!(), vec![]);
+    let evs = h.job(password_job(ANILIST));
+    assert!(has(&evs, |e| matches!(e, Event::SignInFailed { tracker: t, .. } if *t == ANILIST)), "{evs:?}");
+    assert_eq!(h.site.count(), 0);
+}
+
+#[test]
+fn cancelling_drops_a_late_answer() {
+    let mu = crate::trackers::MANGAUPDATES;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Late(300, 200, MU_LOGIN), FakeAnswer::Json(200, MU_PROFILE)]);
+    while h.rx.try_recv().is_ok() {}
+    h.w.as_ref().unwrap().send(password_job(mu));
+    h.w.as_ref().unwrap().send(Job::CancelSignIn);
+    let evs = h.until_idle();
+    assert!(!has(&evs, |e| matches!(e, Event::SignedIn { .. } | Event::SignInFailed { .. } | Event::SignInRefused { .. })), "{evs:?}");
+    assert!(load_accounts(&h.dir).is_empty(), "nothing saved");
+    assert_eq!(h.site.count(), 1, "who-am-I was never asked: {:?}", h.seen());
+    // A later job is still heard, in order.
+    let evs = h.poke();
+    assert!(!has(&evs, |e| matches!(e, Event::SignedIn { .. })));
+}
+
+#[test]
+fn no_log_line_carries_a_password() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let _ = log::set_logger(&Capture);
+        log::set_max_level(log::LevelFilter::Debug);
+    });
+    let mut h = H::new(
+        clk!(),
+        vec![FakeAnswer::Json(401, "{}"), FakeAnswer::Offline, FakeAnswer::Json(200, include_str!("../testdata/kitsu_tokens.json")), FakeAnswer::Json(200, include_str!("../testdata/kitsu_account.json"))],
+    );
+    let job = |tracker| Job::SignInPassword { tracker, user: Token::new("a@b.test".into()), password: Token::new("pw-secret-1".into()) };
+    assert!(format!("{:?}", job(7)).contains("***"));
+    assert!(!format!("{:?}", job(7)).contains("pw-secret") && !format!("{:?}", job(7)).contains("a@b.test"));
+    h.job(job(crate::trackers::MANGAUPDATES));
+    h.job(job(crate::trackers::MANGAUPDATES));
+    h.job(job(crate::trackers::KITSU));
+    assert!(h.site.count() >= 3, "{:?}", h.seen());
+    let logs = LOGS.lock().unwrap().join("\n");
+    for secret in ["pw-secret", "a@b.test", "tok-kitsu-1", "ref-kitsu-1"] {
+        if let Some(l) = logs.lines().find(|l| l.contains(secret)) {
+            let shown: String = l.chars().take(60).collect();
+            panic!("a log line carried a secret (starts: {shown})");
+        }
+    }
+}
+
+#[test]
+fn kitsu_renews_with_its_pair() {
+    let kitsu = crate::trackers::KITSU;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/kitsu_tokens.json")), FakeAnswer::Json(200, KITSU_HELD), FakeAnswer::Json(200, KITSU_HELD_SAVED)]);
+    save_account(&h.dir, &Account { tracker: kitsu, token: Token::new("old".into()), renew: Some(Token::new("ren-k".into())), expires_ms: T0 - 1, expired: false, user: "5001".into() }).unwrap();
+    h.link(1, kitsu, 120);
+    h.wish(1, kitsu, Field::Progress, 43.0, T0);
+    h.poke();
+    assert_eq!(h.seen()[0], "POST /api/oauth/token", "{:?}", h.seen());
+    let b = &h.bodies()[0];
+    assert!(b.contains("grant_type=refresh_token") && b.contains("refresh_token=ren-k") && b.contains("client_secret=test-secret") && b.contains("client_id=test-client"), "{b}");
+    assert_eq!(h.seen().len(), 3);
+    let a = load_accounts(&h.dir);
+    assert_eq!(a.iter().find(|a| a.tracker == kitsu).unwrap().token.expose(), "tok-kitsu-1");
 }

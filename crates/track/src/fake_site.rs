@@ -8,10 +8,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-/// One answer. `Offline` closes the connection with no reply; `Same` repeats the last answer.
+/// One answer. `Offline` closes the connection with no reply; `Same` repeats the last answer;
+/// `Late` answers after that many milliseconds.
 #[derive(Clone, Copy, Debug)]
 pub enum FakeAnswer {
     Json(u16, &'static str),
+    Late(u64, u16, &'static str),
     TooMany(u64),
     Offline,
     Same,
@@ -88,9 +90,12 @@ impl FakeSite {
                     a = last;
                 }
                 last = a;
+                if let FakeAnswer::Late(ms, ..) = a {
+                    std::thread::sleep(Duration::from_millis(ms));
+                }
                 let reply = match a {
                     FakeAnswer::Offline | FakeAnswer::Same => continue,
-                    FakeAnswer::Json(status, body) => format!(
+                    FakeAnswer::Json(status, body) | FakeAnswer::Late(_, status, body) => format!(
                         "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     ),
