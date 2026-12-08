@@ -672,7 +672,7 @@ impl AppState {
             self.stopped_pending = done.pending.clone();
         }
         let (n, total) = (done.done, done.total);
-        self.finish_library_sync(done, db);
+        self.finish_library_sync_as(done, db, true);
         if self.auto_update.take().is_some() {
             // A scheduled run ends here too: the anime side is not started, and Android hears it is over.
             let retry = std::mem::take(&mut self.auto_update_retry);
@@ -1345,7 +1345,7 @@ impl AppState {
         }
         if e.open.contains(x, y) {
             self.browse_subtab = BrowseSubTab::Sources;
-            self.switch_main_tab(MainTab::Browse, db);
+            self.open_main_tab_fresh(MainTab::Browse, db);
         } else if e.second.contains(x, y) {
             if self.other_side_count > 0 {
                 let other = if self.kind() == 1 { MediaKind::Manga } else { MediaKind::Anime };

@@ -92,7 +92,7 @@ pub fn plan(wishes: &[Wish], link: &TrackLink, list: Option<&ListEntry>, now_ms:
     }
     if let (Some(p), None) = (forward, status) {
         let cur = if have { base.status } else { None };
-        let from_start = matches!(cur, None | Some(Status::Planned));
+        let from_start = matches!(cur, None | Some(Status::Planned) | Some(Status::Considering));
         // On hold and Dropped are the person's own choice: reading on does not undo them.
         let chosen = matches!(cur, Some(Status::OnHold | Status::Dropped));
         if total > 0 && p >= total {
@@ -245,6 +245,16 @@ mod tests {
         assert_eq!(send(plan(&[w(Field::Progress, 120.0)], &link(120), Some(&unknown), NOW)).status, Some(Status::Completed));
         // no total known anywhere: never complete
         assert_eq!(send(plan(&[w(Field::Progress, 120.0)], &link(0), Some(&unknown), NOW)).status, None);
+    }
+
+    #[test]
+    fn the_first_progress_on_considering_starts_reading() {
+        let l = entry(0, Status::Considering, 120);
+        let out = send(plan(&[w(Field::Progress, 1.0)], &link(120), Some(&l), NOW));
+        assert_eq!((out.progress, out.status, out.start_ms), (Some(1), Some(Status::Reading), Some(NOW)));
+        // Reading on from Considering to the end completes it and dates the start too.
+        let out = send(plan(&[w(Field::Progress, 120.0)], &link(120), Some(&l), NOW));
+        assert_eq!((out.status, out.finish_ms, out.start_ms), (Some(Status::Completed), Some(NOW), Some(NOW)));
     }
 
     #[test]

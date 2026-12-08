@@ -9,7 +9,7 @@ use super::modal_samples::{modal_sample, SampleSetup};
 use super::tracking_tests::{finish_chapter, link, reading, tracking_cmds};
 use super::*;
 use holo_track::store;
-use holo_track::trackers::{ANILIST, BANGUMI, KITSU, MANGAUPDATES, MYANIMELIST, SHIKIMORI};
+use holo_track::trackers::{ANILIST, BANGUMI, COMICK, HIKKA, KITSU, MANGABAKA, MANGAUPDATES, MYANIMELIST, SHIKIMORI};
 
 #[derive(Clone, Copy, Debug)]
 struct Dev {
@@ -30,7 +30,7 @@ fn devices() -> Vec<Dev> {
 /// The words a person could meet that name tracking in any way.
 fn has_tracking_word(s: &str) -> bool {
     let l = s.to_lowercase();
-    ["track", "anilist", "myanimelist", "kitsu", "mangaupdates", "shikimori", "bangumi", "komga", "kavita", "suwayomi", "sync", "list site", "sign in to"].iter().any(|w| l.contains(w))
+    ["track", "anilist", "myanimelist", "kitsu", "mangaupdates", "shikimori", "bangumi", "komga", "kavita", "suwayomi", "hikka", "mangabaka", "comick", "sync", "list site", "sign in to"].iter().any(|w| l.contains(w))
 }
 
 /// A library with one manga and one anime, with the links of a restored backup when asked.
@@ -55,7 +55,7 @@ fn world(dev: Dev, links: bool) -> (MangaDb, AppState, Vec<MangaItem>) {
         let src = MangaDb::open_in_memory().unwrap();
         for (title, kind, source_id) in [("Frieren", 0, 5), ("Frieren Season 2", 1, 6)] {
             let m = make(&src, title, kind, source_id);
-            for tracker in [ANILIST, MYANIMELIST, 987_654] {
+            for tracker in [ANILIST, MYANIMELIST, HIKKA, MANGABAKA, COMICK, 987_654] {
                 store::save_link(src.conn(), m.id, &link(tracker, 12.0, 0)).unwrap();
             }
         }
@@ -77,7 +77,7 @@ fn world(dev: Dev, links: bool) -> (MangaDb, AppState, Vec<MangaItem>) {
         .collect();
     if links {
         for m in &titles {
-            assert_eq!(db.list_tracks(m.id).unwrap().len(), 3, "{}: the restored links are there as data", m.title);
+            assert_eq!(db.list_tracks(m.id).unwrap().len(), 6, "{}: the restored links are there as data", m.title);
         }
     }
     st.cmds.clear();
@@ -164,6 +164,35 @@ fn stage_three_sites_leave_no_trace_while_signed_out() {
             assert!(!st.tracking_on());
             let ok = allowed(&st, dev.look);
             assert!(ok.iter().any(|w| w == "MangaUpdates"), "the Tracking page lists it: {ok:?}");
+            let words = page_words(&mut st, &db, &titles, dev.look);
+            let bad: Vec<&String> = words.iter().filter(|w| has_tracking_word(w) && !ok.contains(w)).collect();
+            assert!(bad.is_empty(), "{dev:?} links={links}: {bad:?}");
+            // Only the Settings row and the Tracking page name a site.
+            for sec in SettingsSection::HUB.into_iter().filter(|s| *s != SettingsSection::Tracking) {
+                for (t, d, _) in st.settings_rows(sec) {
+                    assert!(!has_tracking_word(&t) && !has_tracking_word(&d), "{sec:?}: {t} {d}");
+                }
+            }
+            for m in &titles {
+                st.open_manga_detail(m.clone(), &db);
+                st.detail_loading = false;
+                assert!(!st.tracking_button_shown() && st.title_tracking_button().is_none());
+                st.open_tracking_sheet(&db);
+                assert!(st.modal_shape().is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn stage_five_sites_leave_no_trace_while_signed_out() {
+    for dev in devices() {
+        for links in [false, true] {
+            let (db, mut st, titles) = world(dev, links);
+            st.tracking.usable = holo_track::known().iter().copied().filter(|t| !holo_track::self_hosted(*t)).collect();
+            assert!(!st.tracking_on());
+            let ok = allowed(&st, dev.look);
+            assert!(ok.iter().any(|w| w == "Comick"), "the Tracking page lists it: {ok:?}");
             let words = page_words(&mut st, &db, &titles, dev.look);
             let bad: Vec<&String> = words.iter().filter(|w| has_tracking_word(w) && !ok.contains(w)).collect();
             assert!(bad.is_empty(), "{dev:?} links={links}: {bad:?}");
@@ -320,7 +349,7 @@ fn page_words_of_sign_in(st: &mut AppState, db: &MangaDb) -> Vec<String> {
 #[cfg(feature = "samples")]
 #[test]
 fn signed_out_every_sample_is_free_of_tracking_unless_it_is_a_tracking_one() {
-    let tracking_kinds = [ModalKind::TrackSignIn, ModalKind::TrackQuestion, ModalKind::TrackSheet, ModalKind::TrackSearch];
+    let tracking_kinds = [ModalKind::TrackSignIn, ModalKind::TrackQuestion, ModalKind::TrackSheet, ModalKind::TrackDetail, ModalKind::TrackSearch];
     for dev in devices() {
         let s = SampleSetup { look: dev.look, frosted: true, width: if dev.desktop { 1280.0 } else { 780.0 }, height: if dev.desktop { 733.0 } else { 1688.0 }, density: if dev.desktop { 1.0 } else { 2.0 }, desktop: dev.desktop };
         for kind in ModalKind::ALL {

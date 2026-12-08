@@ -18,6 +18,17 @@ use manga_platform::render::Renderer;
 const COVER_DP: f32 = 44.0;
 const COVER_GAP_DP: f32 = 12.0;
 
+/// What stands at a row's right end (a tick and a mark are the chapter list's own).
+#[derive(Clone, Copy, Default)]
+pub(crate) enum ListEnd<'a> {
+    #[default]
+    None,
+    /// The chevron of a row that opens a page.
+    Chevron,
+    /// One flat text button in the row's end, drawn by the shared nested-button part.
+    Button(&'a str),
+}
+
 /// What one row says.
 pub(crate) struct ListLine<'a> {
     pub name: &'a str,
@@ -41,6 +52,11 @@ pub(crate) struct ListLine<'a> {
     /// A small cover at the row's start (the key it is kept under): a placeholder until the
     /// picture is in. The words start after it.
     pub cover: Option<&'a str>,
+    /// A chevron or a button at the row's end: the words stop before it.
+    pub end: ListEnd<'a>,
+    /// One quiet line of grey words (the row's grey size), no divider, one line cut with an
+    /// ellipsis: the entry a page is about.
+    pub quiet: bool,
 }
 
 /// What the list draws, and where it is scrolled to.
@@ -55,6 +71,8 @@ pub(crate) struct ListSpec<'a> {
     /// How a sheet's round X is filled, and what is under it.
     pub bar_fill: Fill,
     pub bar_under: u32,
+    /// A page inside a sheet: its back control and three dots in the header.
+    pub ends: crate::sheet_bar::BarEnds,
 }
 
 /// The rows (by place) that show wholly or partly.
@@ -73,7 +91,7 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     // The heading, and the count at the other end, both the corner gap from the panel's side.
     let count_x = f.panel.x + f.panel.w - gp::SIDE_DP * d - cw;
     if let Some(bar) = f.bar {
-        crate::sheet_bar::draw_sheet_bar(gl, r, batch, st, pal, &bar, spec.title, spec.bar_fill, spec.bar_under);
+        crate::sheet_bar::draw_sheet_bar_with(gl, r, batch, st, pal, &bar, spec.title, spec.bar_fill, spec.bar_under, spec.ends);
         r.text(gl, batch, spec.count, count_x, label_baseline(bar.close.y, bar.close.h, cem), cem, cw + 2.0, soft, pal.weight(Role::RowDesc));
     } else {
         let x = f.head.x;
@@ -106,6 +124,12 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
             batch.clip_y(from, top, foot);
             continue;
         }
+        if item.quiet {
+            let from = batch.len();
+            r.text(gl, batch, item.name, g.text_x, label_baseline(row.y, row.h, dem), dem, g.text_w, soft, dw);
+            batch.clip_y(from, top, foot);
+            continue;
+        }
         if item.heading {
             // Section heading: no divider above or below it, words on the rows' own left edge.
             let (hem, hw) = (pal.px(Role::SectionLabel, d), pal.weight(Role::SectionLabel));
@@ -125,7 +149,7 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         }
         let from = batch.len();
         // The kit hides a separator next to a selection; the first row has none above it.
-        let beside = item.current || (i > 0 && ((spec.line)(i - 1).current || (spec.line)(i - 1).heading));
+        let beside = item.current || (i > 0 && ((spec.line)(i - 1).current || (spec.line)(i - 1).heading || (spec.line)(i - 1).quiet));
         if i > 0 && !beside {
             batch.rect(g.divider, Rgba::hex(pal.row_div), 0.0);
         }
@@ -135,8 +159,20 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         if item.downloaded {
             glass::draw_downloaded_mark(batch, pal, d, g.mark.x + g.mark.w * 0.5, g.mark.y + g.mark.h * 0.5);
         }
+        // A chevron or a button at the row's end: the words stop a gap before it.
+        let end_box = match item.end {
+            ListEnd::None => None,
+            ListEnd::Chevron => gp::row_grid(row, gp::RowLead::None, gp::RowEnd::Glyph, d).end,
+            ListEnd::Button(w) => {
+                let wd = r.measure(w, pal.px(Role::Button, d), 84.0 * d, pal.weight(Role::Button)) + 32.0 * d;
+                gp::row_grid(row, gp::RowLead::None, gp::RowEnd::Button(wd), d).end
+            }
+        };
         // A cover at the start of the row: the words begin after it.
         let (mut text_x, mut text_w) = (g.text_x, g.text_w);
+        if let Some(e) = end_box {
+            text_w = (e.x - gp::ROW_GAP_DP * d - text_x).max(8.0);
+        }
         if let Some(key) = item.cover {
             let side = COVER_DP * d;
             let c = Rect::new(g.text_x, row.y + (row.h - side) * 0.5, side, side);
@@ -173,6 +209,13 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         r.text(gl, batch, &first, text_x, name_y, tem, text_w, name_ink, tw);
         if !second.is_empty() {
             r.text(gl, batch, &second, text_x, row.y + d_off * d, dem, text_w, soft, dw);
+        }
+        if let Some(e) = end_box {
+            match item.end {
+                ListEnd::Chevron => crate::draw_ui::draw_row_chevron(batch, pal, d, e),
+                ListEnd::Button(w) => crate::parts::draw_nested_button(gl, r, batch, pal, d, e, w, manga_core::ui::ui_parts::ButtonKind::Tinted, false),
+                ListEnd::None => {}
+            }
         }
         batch.clip_y(from, top, foot);
     }

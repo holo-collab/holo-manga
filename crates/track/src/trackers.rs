@@ -12,6 +12,8 @@ pub enum Status {
     Dropped,
     Planned,
     Rereading,
+    /// MangaBaka's seventh status.
+    Considering,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +46,11 @@ pub enum ScoreFormat {
     Decimal10,
     /// The site keeps no scores.
     NoScore,
+    /// A 0 to 100 scale that moves in steps of 5, 10, 20 or 25 (MangaBaka, by the account's setting).
+    Step5,
+    Step10,
+    Step20,
+    Step25,
 }
 
 impl ScoreFormat {
@@ -60,6 +67,10 @@ impl ScoreFormat {
         ScoreFormat::KitsuAdvanced,
         ScoreFormat::Decimal10,
         ScoreFormat::NoScore,
+        ScoreFormat::Step5,
+        ScoreFormat::Step10,
+        ScoreFormat::Step20,
+        ScoreFormat::Step25,
     ];
 }
 
@@ -239,6 +250,51 @@ static SUWA: TrackerInfo = TrackerInfo {
     extension_pkg: Some("eu.kanade.tachiyomi.extension.all.tachidesk"),
 };
 
+/// Hikka: a reference and the app's secret, no renewal token. Manga only in Mihon.
+static HIK: TrackerInfo = TrackerInfo {
+    id: HIKKA,
+    name: "Hikka",
+    media: MANGA_ONLY,
+    sign_in: SignInKind::Reference,
+    dates: true,
+    private: false,
+    remove: true,
+    per_minute: 30,
+    default_score: ScoreFormat::Mal10,
+    user_agent: None,
+    extension_pkg: None,
+};
+
+/// MangaBaka: code plus S256 check value; scores 0 to 100 in the account's steps.
+static BAKA: TrackerInfo = TrackerInfo {
+    id: MANGABAKA,
+    name: "MangaBaka",
+    media: MANGA_ONLY,
+    sign_in: SignInKind::CodePkceS256,
+    dates: true,
+    private: true,
+    remove: true,
+    per_minute: 30,
+    default_score: ScoreFormat::Point100,
+    user_agent: None,
+    extension_pkg: None,
+};
+
+/// Comick: code plus S256 check value; 55 requests a minute (Mihon's own pace).
+static COMIC: TrackerInfo = TrackerInfo {
+    id: COMICK,
+    name: "Comick",
+    media: MANGA_ONLY,
+    sign_in: SignInKind::CodePkceS256,
+    dates: false,
+    private: false,
+    remove: true,
+    per_minute: 55,
+    default_score: ScoreFormat::Mal10,
+    user_agent: None,
+    extension_pkg: None,
+};
+
 pub fn tracker(id: i32) -> Option<&'static TrackerInfo> {
     match id {
         MYANIMELIST => Some(&MAL),
@@ -250,6 +306,9 @@ pub fn tracker(id: i32) -> Option<&'static TrackerInfo> {
         KOMGA => Some(&KOM),
         KAVITA => Some(&KAV),
         SUWAYOMI => Some(&SUWA),
+        HIKKA => Some(&HIK),
+        MANGABAKA => Some(&BAKA),
+        COMICK => Some(&COMIC),
         _ => None,
     }
 }
@@ -259,21 +318,25 @@ pub fn self_hosted(id: i32) -> bool {
     tracker(id).is_some_and(|t| t.sign_in == SignInKind::Extension)
 }
 
-/// Every tracker this build knows, in the order they are listed (the three servers last).
+/// Every tracker this build knows, in the order they are listed (the three servers, then the three newest sites).
 pub fn known() -> &'static [i32] {
-    &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI]
+    &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI, HIKKA, MANGABAKA, COMICK]
 }
 
 const ALL_STATUSES: &[Status] =
     &[Status::Reading, Status::Completed, Status::OnHold, Status::Dropped, Status::Planned, Status::Rereading];
+/// MangaBaka lists seven, in Mihon's order.
+const BAKA_STATUSES: &[Status] =
+    &[Status::Reading, Status::Completed, Status::OnHold, Status::Dropped, Status::Planned, Status::Rereading, Status::Considering];
 const SELF_HOSTED_STATUSES: &[Status] = &[Status::Planned, Status::Reading, Status::Completed];
 const FIVE_STATUSES: &[Status] = &[Status::Reading, Status::Completed, Status::OnHold, Status::Dropped, Status::Planned];
 
 /// The statuses a tracker offers, in the order Mihon lists them.
 pub fn statuses(id: i32) -> &'static [Status] {
     match id {
-        MYANIMELIST | ANILIST | SHIKIMORI => ALL_STATUSES,
-        KITSU | BANGUMI | MANGAUPDATES => FIVE_STATUSES,
+        MYANIMELIST | ANILIST | SHIKIMORI | HIKKA => ALL_STATUSES,
+        KITSU | BANGUMI | MANGAUPDATES | COMICK => FIVE_STATUSES,
+        MANGABAKA => BAKA_STATUSES,
         KOMGA | KAVITA | SUWAYOMI => SELF_HOSTED_STATUSES,
         _ => &[],
     }
@@ -290,6 +353,7 @@ pub fn status_code(id: i32, s: Status) -> Option<i32> {
             Status::Dropped => 4,
             Status::Planned => 5,
             Status::Rereading => 6,
+            Status::Considering => return None,
         }),
         MYANIMELIST => Some(match s {
             Status::Reading => 1,
@@ -298,6 +362,7 @@ pub fn status_code(id: i32, s: Status) -> Option<i32> {
             Status::Dropped => 4,
             Status::Planned => 6,
             Status::Rereading => 7,
+            Status::Considering => return None,
         }),
         KITSU => match s {
             Status::Reading => Some(1),
@@ -305,7 +370,7 @@ pub fn status_code(id: i32, s: Status) -> Option<i32> {
             Status::OnHold => Some(3),
             Status::Dropped => Some(4),
             Status::Planned => Some(5),
-            Status::Rereading => None,
+            Status::Rereading | Status::Considering => None,
         },
         BANGUMI => match s {
             Status::Planned => Some(1),
@@ -313,7 +378,7 @@ pub fn status_code(id: i32, s: Status) -> Option<i32> {
             Status::Reading => Some(3),
             Status::OnHold => Some(4),
             Status::Dropped => Some(5),
-            Status::Rereading => None,
+            Status::Rereading | Status::Considering => None,
         },
         MANGAUPDATES => match s {
             Status::Reading => Some(0),
@@ -321,7 +386,7 @@ pub fn status_code(id: i32, s: Status) -> Option<i32> {
             Status::Completed => Some(2),
             Status::Dropped => Some(3),
             Status::OnHold => Some(4),
-            Status::Rereading => None,
+            Status::Rereading | Status::Considering => None,
         },
         // Unread 1, Reading 2, Completed 3 (Mihon's numbers for the three self-hosted sites).
         KOMGA | KAVITA | SUWAYOMI => match s {
@@ -329,6 +394,33 @@ pub fn status_code(id: i32, s: Status) -> Option<i32> {
             Status::Reading => Some(2),
             Status::Completed => Some(3),
             _ => None,
+        },
+        // Hikka's numbers start at 0: Reading is a real status there.
+        HIKKA => match s {
+            Status::Reading => Some(0),
+            Status::Completed => Some(1),
+            Status::OnHold => Some(2),
+            Status::Dropped => Some(3),
+            Status::Planned => Some(4),
+            Status::Rereading => Some(5),
+            Status::Considering => None,
+        },
+        MANGABAKA => Some(match s {
+            Status::Reading => 1,
+            Status::Completed => 2,
+            Status::OnHold => 3,
+            Status::Dropped => 4,
+            Status::Planned => 5,
+            Status::Rereading => 6,
+            Status::Considering => 7,
+        }),
+        COMICK => match s {
+            Status::Reading => Some(1),
+            Status::Completed => Some(2),
+            Status::OnHold => Some(3),
+            Status::Dropped => Some(4),
+            Status::Planned => Some(5),
+            Status::Rereading | Status::Considering => None,
         },
         _ => None,
     }
@@ -349,6 +441,7 @@ pub fn status_word(s: Status, m: Media) -> &'static str {
         (Status::Planned, Media::Anime) => "Plan to watch",
         (Status::Rereading, Media::Manga) => "Rereading",
         (Status::Rereading, Media::Anime) => "Rewatching",
+        (Status::Considering, _) => "Considering",
     }
 }
 
@@ -371,7 +464,7 @@ mod tests {
         assert_eq!((MYANIMELIST, ANILIST), (1, 2));
         assert_eq!(tracker(2).unwrap().name, "AniList");
         assert_eq!(tracker(1).unwrap().name, "MyAnimeList");
-        assert_eq!(known(), &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI]);
+        assert_eq!(known(), &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI, HIKKA, MANGABAKA, COMICK]);
         assert!(tracker(99).is_none());
     }
 
@@ -445,7 +538,72 @@ mod tests {
     #[test]
     fn status_zero_is_reading_on_mangaupdates_and_hikka() {
         assert_eq!(status_of(MANGAUPDATES, 0), Some(Status::Reading));
+        assert_eq!(status_of(HIKKA, 0), Some(Status::Reading));
+        assert_eq!(status_code(HIKKA, Status::Reading), Some(0));
         assert_eq!(status_of(ANILIST, 0), None);
+    }
+
+    #[test]
+    fn considering_is_mangabakas_seventh() {
+        assert_eq!(status_code(MANGABAKA, Status::Considering), Some(7));
+        assert_eq!(status_of(MANGABAKA, 7), Some(Status::Considering));
+        assert_eq!(status_of(ANILIST, 7), None);
+        assert_eq!(status_of(MYANIMELIST, 7), Some(Status::Rereading), "7 is another status there");
+        assert_eq!(status_word(Status::Considering, Media::Manga), "Considering");
+        assert_eq!(status_word_on(MANGABAKA, Status::Considering, Media::Manga), "Considering");
+        assert_eq!(statuses(MANGABAKA).len(), 7);
+        assert_eq!(statuses(MANGABAKA).last(), Some(&Status::Considering));
+        for t in [ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, HIKKA, COMICK] {
+            assert!(!statuses(t).contains(&Status::Considering), "{t}");
+        }
+    }
+
+    #[test]
+    fn stage_five_status_numbers_are_mihons() {
+        // Hikka: 0 to 5, Reading first.
+        for (s, n) in [(Status::Reading, 0), (Status::Completed, 1), (Status::OnHold, 2), (Status::Dropped, 3), (Status::Planned, 4), (Status::Rereading, 5)] {
+            assert_eq!(status_code(HIKKA, s), Some(n), "{s:?}");
+        }
+        assert_eq!(statuses(HIKKA).len(), 6);
+        // MangaBaka: 1 to 7.
+        for (s, n) in [(Status::Reading, 1), (Status::Completed, 2), (Status::OnHold, 3), (Status::Dropped, 4), (Status::Planned, 5), (Status::Rereading, 6), (Status::Considering, 7)] {
+            assert_eq!(status_code(MANGABAKA, s), Some(n), "{s:?}");
+        }
+        // Comick: 1 to 5, no rereading.
+        for (s, n) in [(Status::Reading, 1), (Status::Completed, 2), (Status::OnHold, 3), (Status::Dropped, 4), (Status::Planned, 5)] {
+            assert_eq!(status_code(COMICK, s), Some(n), "{s:?}");
+        }
+        assert_eq!(status_code(COMICK, Status::Rereading), None);
+        assert_eq!(statuses(COMICK).len(), 5);
+        for t in [HIKKA, MANGABAKA, COMICK] {
+            for &s in statuses(t) {
+                assert_eq!(status_of(t, status_code(t, s).unwrap()), Some(s), "{t} {s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn stage_five_facts_are_as_decided() {
+        let h = tracker(HIKKA).unwrap();
+        assert_eq!((h.name, h.media, h.sign_in, h.dates, h.private, h.remove, h.default_score, h.per_minute), ("Hikka", &[Media::Manga][..], SignInKind::Reference, true, false, true, ScoreFormat::Mal10, 30));
+        let b = tracker(MANGABAKA).unwrap();
+        assert_eq!((b.name, b.media, b.sign_in, b.dates, b.private, b.remove, b.default_score, b.per_minute), ("MangaBaka", &[Media::Manga][..], SignInKind::CodePkceS256, true, true, true, ScoreFormat::Point100, 30));
+        let c = tracker(COMICK).unwrap();
+        assert_eq!((c.name, c.media, c.sign_in, c.dates, c.private, c.remove, c.default_score, c.per_minute), ("Comick", &[Media::Manga][..], SignInKind::CodePkceS256, false, false, true, ScoreFormat::Mal10, 55));
+        for t in [HIKKA, MANGABAKA, COMICK] {
+            let i = tracker(t).unwrap();
+            assert_eq!((i.user_agent, i.extension_pkg), (None, None));
+            assert!(!self_hosted(t));
+        }
+    }
+
+    #[test]
+    fn the_three_stage_five_sites_are_known_after_the_servers() {
+        for t in [HIKKA, MANGABAKA, COMICK] {
+            assert!(known().contains(&t), "{t}");
+            assert!(!self_hosted(t), "{t}");
+        }
+        assert!(ScoreFormat::ALL.contains(&ScoreFormat::Step25));
     }
 
     #[test]
@@ -478,8 +636,8 @@ mod tests {
     }
 
     #[test]
-    fn nine_trackers_are_known_in_their_order() {
-        assert_eq!(known(), &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI]);
+    fn twelve_trackers_are_known_in_their_order() {
+        assert_eq!(known(), &[ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, KOMGA, KAVITA, SUWAYOMI, HIKKA, MANGABAKA, COMICK]);
         assert!(!self_hosted(KITSU) && self_hosted(KOMGA));
     }
 

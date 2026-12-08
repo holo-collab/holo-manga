@@ -978,7 +978,7 @@ impl AppState {
                     };
                     self.push_clipped(out, rect, "");
                 }
-                UpdatesRow::Errors if self.glass_page() => {
+                UpdatesRow::Errors if self.glass_page() && self.update_errors_has_reasons() => {
                     let x = self.content_left() + glass_parts::SIDE_DP * d;
                     let w = (self.content_width() - 2.0 * glass_parts::SIDE_DP * d).max(1.0);
                     self.push_clipped(out, Rect::new(x, self.page_top() + banner + ry - self.scroll_y, w, rh), "");
@@ -1065,7 +1065,7 @@ impl AppState {
                     let r = self.ext_banner_button(y);
                     self.push_clipped(out, r, "");
                 }
-                ExtRow::Header => {}
+                ExtRow::Summary | ExtRow::Header => {}
             }
         }
         let filtered = self.filtered_repo_extensions();

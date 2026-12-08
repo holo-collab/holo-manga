@@ -385,7 +385,7 @@ mod tracking_walks {
     fn open_sheet(w: &mut Walk) {
         let button = w.st.title_tracking_button().unwrap_or_else(|| panic!("{}: no Tracking button", w.tag));
         w.tap(button, "the Tracking button");
-        assert_eq!(w.st.modal_shape().map(|s| s.0), Some(ModalKind::TrackSheet), "{}: the row opens the sheet", w.tag);
+        assert!(matches!(w.st.modal_shape().map(|s| s.0), Some(ModalKind::TrackSheet | ModalKind::TrackDetail)), "{}: the row opens the sheet", w.tag);
     }
 
     fn tap_named(w: &mut Walk, name: &str) {
@@ -412,7 +412,7 @@ mod tracking_walks {
             let mut w = walk(tag, look, desktop);
             let id = signed_in_title(&mut w, false);
             open_sheet(&mut w);
-            tap_named(&mut w, "Link");
+            tap_named(&mut w, "AniList");
             assert_eq!(w.st.modal_shape().map(|s| s.0), Some(ModalKind::TrackSearch), "{tag}: Link opens the search");
             let ticket = jobs(&mut w).into_iter().find_map(|j| if let Job::Search { ticket, .. } = j { Some(ticket) } else { None }).unwrap_or_else(|| panic!("{tag}: the search asked nothing"));
             w.st.on_tracking_event(Event::Found { ticket, tracker: ANILIST, results: Ok(vec![found(1), found(2)]) }, &w.db);
@@ -424,7 +424,7 @@ mod tracking_walks {
             assert_eq!(look_job, Some((id, 2002)), "{tag}: tapping a result asks the site about it");
             w.st.on_tracking_event(Event::Looked { manga_id: id, tracker: ANILIST, found: found(2), entry: None }, &w.db);
             assert_eq!(store::get_link(w.db.conn(), id, ANILIST).unwrap().map(|l| l.remote_id), Some(2002), "{tag}: the link is saved");
-            assert_eq!(w.st.modal_shape().map(|s| s.0), Some(ModalKind::TrackSheet), "{tag}: back on the sheet");
+            assert_eq!(w.st.modal_shape().map(|s| s.0), Some(ModalKind::TrackDetail), "{tag}: back on the sheet, on the new link's page");
             assert_eq!(value(&w, "Status").is_empty(), false, "{tag}: the sheet shows the linked entry");
         }
     }
@@ -437,7 +437,7 @@ mod tracking_walks {
             let ids: Vec<i64> = w.db.list_chapters(id).unwrap().into_iter().map(|c| c.id).collect();
             w.db.set_chapters_read(&ids, true).unwrap();
             open_sheet(&mut w);
-            tap_named(&mut w, "Link");
+            tap_named(&mut w, "AniList");
             let ticket = jobs(&mut w).into_iter().find_map(|j| if let Job::Search { ticket, .. } = j { Some(ticket) } else { None }).unwrap_or_else(|| panic!("{tag}: no search"));
             w.st.on_tracking_event(Event::Found { ticket, tracker: ANILIST, results: Ok(vec![found(1)]) }, &w.db);
             let i = w.st.tracking_panel().unwrap().rows.iter().position(|r| r.name == "Sousou no Frieren 1").unwrap();
@@ -493,7 +493,7 @@ mod tracking_walks {
             let mut w = walk(tag, look, desktop);
             let id = signed_in_title(&mut w, true);
             open_sheet(&mut w);
-            let dots = w.st.tracking_dots_rect(0).unwrap_or_else(|| panic!("{tag}: the block has no three dots"));
+            let dots = w.st.tracking_dots_rect().unwrap_or_else(|| panic!("{tag}: the block has no three dots"));
             w.tap(dots, "the three dots");
             let (labels, _) = w.st.choice_options(w.st.choice_menu.unwrap_or_else(|| panic!("{tag}: the dots open no menu")).0);
             let i = labels.iter().position(|l| l == "Remove").unwrap_or_else(|| panic!("{tag}: no Remove in {labels:?}"));
@@ -504,7 +504,7 @@ mod tracking_walks {
             let (_, [_, go]) = w.st.tracking_alert_rects().unwrap();
             w.tap(go, "Remove in the alert");
             assert!(store::get_link(w.db.conn(), id, ANILIST).unwrap().is_none(), "{tag}: the link is gone");
-            assert_eq!(value(&w, "Link"), "Not linked", "{tag}: the sheet offers Link again");
+            assert_eq!(w.st.tracking_panel().unwrap().rows[0].end, TrackEnd::Button("Link"), "{tag}: the sheet offers Link again");
         }
     }
 

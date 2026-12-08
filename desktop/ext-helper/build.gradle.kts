@@ -27,6 +27,8 @@ val sharedSources = tasks.register<Sync>("sharedSources") {
         include("dev/mangareader/app/SourceFilters.kt")
         // Tracker updates for self-hosted servers travel through a source's own client.
         include("dev/mangareader/app/TrackerGateCore.kt")
+        // How a title's details are asked of an extension, the same on both hosts.
+        include("dev/mangareader/app/ExtensionCalls.kt")
         exclude("eu/kanade/tachiyomi/network/NetworkHelper.kt", "eu/kanade/tachiyomi/network/JavaScriptEngine.kt")
     }
     into(layout.buildDirectory.dir("shared-src"))

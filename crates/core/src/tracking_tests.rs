@@ -540,3 +540,124 @@ fn a_looked_title_saves_its_address_and_progress_and_asks_for_no_add() {
     assert_eq!(w.len(), 1);
     assert_eq!((w[0].tracker, w[0].field, w[0].value), (KOMGA, Field::Progress, 2.0), "progress only: no add");
 }
+
+// ---- sign-ins in backups ----
+
+fn signed_in_with_file(st: &mut AppState, db: &MangaDb, token: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("holo-bk-signins-{}-{}", std::process::id(), token));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    save_account(&dir, &Account { tracker: ANILIST, token: Token::new(token.into()), renew: None, expires_ms: 0, expired: false, user: String::new() }).unwrap();
+    st.on_tracking_start(&dir, vec![ANILIST], db);
+    dir
+}
+
+fn one_title(db: &MangaDb) {
+    let m = db.upsert_manga(&MangaItem { source_id: 9, url: "/m".into(), title: "Frieren".into(), in_library: true, ..Default::default() }).unwrap();
+    db.set_in_library(m.id, true, 0).unwrap();
+}
+
+fn bytes_hold(path: &std::path::Path, needle: &str) -> bool {
+    use std::io::Read;
+    let raw = std::fs::read(path).unwrap();
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(&raw[..]).read_to_end(&mut out).unwrap();
+    out.windows(needle.len()).any(|w| w == needle.as_bytes()) || raw.windows(needle.len()).any(|w| w == needle.as_bytes())
+}
+
+#[test]
+fn a_backup_with_sign_ins_says_so() {
+    let db = MangaDb::open_in_memory().unwrap();
+    one_title(&db);
+    let mut st = AppState::new(3.0);
+    let dir = signed_in_with_file(&mut st, &db, "tok-bk-say");
+    let path = dir.join("a.tachibk");
+    // Off (the default): no word of it, no token in the file.
+    assert!(st.create_backup(&db, &path, false));
+    assert_eq!(st.toast_msg, "Backup created (1 manga)");
+    assert!(!bytes_hold(&path, "tok-bk-say"));
+    // On: the message says so and the file holds the sign-in.
+    st.settings.tracking_backup_sign_ins = true;
+    assert!(st.create_backup(&db, &path, false));
+    assert_eq!(st.toast_msg, "Backup created (1 manga) with your list sign-ins");
+    assert!(bytes_hold(&path, "tok-bk-say"));
+    // A private backup never does, switch or not.
+    let m = db.upsert_manga(&MangaItem { source_id: 9, url: "/p".into(), title: "Hidden".into(), in_library: true, is_private: true, ..Default::default() }).unwrap();
+    db.set_in_library(m.id, true, 0).unwrap();
+    assert!(st.create_backup(&db, &path, true));
+    assert_eq!(st.toast_msg, "Private backup created (1 manga)");
+    assert!(!bytes_hold(&path, "tok-bk-say"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_backup_with_the_switch_on_but_nobody_signed_in_is_plain() {
+    let db = MangaDb::open_in_memory().unwrap();
+    one_title(&db);
+    let mut st = AppState::new(3.0);
+    st.settings.tracking_backup_sign_ins = true;
+    let path = std::env::temp_dir().join(format!("holo-bk-none-{}.tachibk", std::process::id()));
+    assert!(st.create_backup(&db, &path, false));
+    assert_eq!(st.toast_msg, "Backup created (1 manga)");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn restoring_sign_ins_signs_in() {
+    let src = MangaDb::open_in_memory().unwrap();
+    one_title(&src);
+    let mut a = AppState::new(3.0);
+    let dir_a = signed_in_with_file(&mut a, &src, "tok-bk-restore");
+    a.settings.tracking_backup_sign_ins = true;
+    let path = dir_a.join("r.tachibk");
+    assert!(a.create_backup(&src, &path, false));
+    // A fresh device: a new data folder, nobody signed in.
+    let dir_b = std::env::temp_dir().join(format!("holo-bk-fresh-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir_b);
+    std::fs::create_dir_all(&dir_b).unwrap();
+    let mut db = MangaDb::open_in_memory().unwrap();
+    let mut b = AppState::new(3.0);
+    b.on_tracking_start(&dir_b, vec![ANILIST], &db);
+    assert!(!b.tracking_on());
+    b.restore_backup(&mut db, &path, false);
+    let got = holo_track::accounts::load_accounts(&dir_b);
+    assert_eq!((got.len(), got[0].tracker, got[0].token.expose()), (1, ANILIST, "tok-bk-restore"));
+    assert!(b.tracking_on());
+    assert_eq!(b.toast_msg, "Restored 1 manga and your list sign-ins");
+    let _ = (std::fs::remove_dir_all(&dir_a), std::fs::remove_dir_all(&dir_b));
+}
+
+#[test]
+fn a_backup_without_sign_ins_leaves_existing_ones() {
+    let src = MangaDb::open_in_memory().unwrap();
+    one_title(&src);
+    let path = std::env::temp_dir().join(format!("holo-bk-plain-{}.tachibk", std::process::id()));
+    crate::backup::create_tachibk_file(&src, &path).unwrap();
+    let mut db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    let dir = signed_in_with_file(&mut st, &db, "tok-bk-stays");
+    st.restore_backup(&mut db, &path, false);
+    assert_eq!(holo_track::accounts::load_accounts(&dir)[0].token.expose(), "tok-bk-stays");
+    assert!(!st.toast_msg.contains("sign-ins"), "{}", st.toast_msg);
+    let _ = (std::fs::remove_dir_all(&dir), std::fs::remove_file(&path));
+}
+
+#[test]
+fn the_computers_saved_backups_follow_the_same_sign_in_rule() {
+    let db = MangaDb::open_in_memory().unwrap();
+    one_title(&db);
+    let mut st = AppState::new(1.0);
+    st.desktop = true;
+    let dir = signed_in_with_file(&mut st, &db, "tok-bk-auto");
+    let out = dir.join("auto");
+    std::fs::create_dir_all(&out).unwrap();
+    st.settings.auto_backup_hours = 1;
+    st.settings.auto_backup_folder = out.display().to_string();
+    let file = out.join("holo_manga_auto_2026-12-04_12-00.tachibk");
+    st.tick_auto_backup(10 * 3600, (2026, 12, 4, 12, 0), &db);
+    assert!(file.exists() && !bytes_hold(&file, "tok-bk-auto"));
+    st.settings.tracking_backup_sign_ins = true;
+    st.tick_auto_backup(20 * 3600, (2026, 12, 4, 12, 0), &db);
+    assert!(bytes_hold(&file, "tok-bk-auto"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

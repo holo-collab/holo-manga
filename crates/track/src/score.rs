@@ -15,18 +15,33 @@ fn halves(stored: f32) -> String {
     if h % 2 == 0 { (h / 2).to_string() } else { format!("{}.5", h / 2) }
 }
 
+/// The step of the stepped 0 to 100 scales (MangaBaka's account setting).
+fn step_of(f: ScoreFormat) -> Option<u32> {
+    match f {
+        ScoreFormat::Step5 => Some(5),
+        ScoreFormat::Step10 => Some(10),
+        ScoreFormat::Step20 => Some(20),
+        ScoreFormat::Step25 => Some(25),
+        _ => None,
+    }
+}
+
 pub fn score_choices(f: ScoreFormat) -> Vec<String> {
     match f {
         ScoreFormat::Point100 => (0..=100).map(|i| i.to_string()).collect(),
         ScoreFormat::Point10Decimal => (0..=100).map(|i| format!("{}.{}", i / 10, i % 10)).collect(),
         ScoreFormat::Point10 | ScoreFormat::Mal10 => (0..=10).map(|i| i.to_string()).collect(),
-        ScoreFormat::Point5 => (0..=5).map(|i| format!("{i} \u{2605}")).collect(),
+        ScoreFormat::Point5 => (0..=5).map(|i| format!("\u{2605} {i}")).collect(),
         ScoreFormat::Point3 => ["No score", "Didn't like it", "It was okay", "Liked it"].map(String::from).to_vec(),
         ScoreFormat::KitsuSimple => ["No score", "Awful", "Meh", "Good", "Great"].map(String::from).to_vec(),
-        ScoreFormat::KitsuRegular => (0..=10).map(|i| format!("{} \u{2605}", halves(i as f32))).collect(),
+        ScoreFormat::KitsuRegular => (0..=10).map(|i| format!("\u{2605} {}", halves(i as f32))).collect(),
         ScoreFormat::KitsuAdvanced => std::iter::once("0".to_string()).chain(kitsu_steps(f).into_iter().map(halves)).collect(),
         ScoreFormat::Decimal10 => std::iter::once("-".to_string()).chain((10..=100).map(|n| format!("{}.{}", n / 10, n % 10))).collect(),
         ScoreFormat::NoScore => Vec::new(),
+        ScoreFormat::Step5 | ScoreFormat::Step10 | ScoreFormat::Step20 | ScoreFormat::Step25 => {
+            let step = step_of(f).unwrap_or(5);
+            (0..=100 / step).map(|i| (i * step).to_string()).collect()
+        }
     }
 }
 
@@ -52,6 +67,8 @@ pub fn score_from_choice(f: ScoreFormat, i: usize) -> f32 {
             if i == 0 { 0.0 } else { (i + 9) as f32 / 10.0 }
         }
         ScoreFormat::NoScore => 0.0,
+        // The stored number is the value itself.
+        ScoreFormat::Step5 | ScoreFormat::Step10 | ScoreFormat::Step20 | ScoreFormat::Step25 => n * step_of(f).unwrap_or(5) as f32,
     }
 }
 
@@ -82,6 +99,7 @@ pub fn score_choice_of(f: ScoreFormat, stored: f32) -> usize {
             if tenths < 10.0 { 0.0 } else { tenths - 9.0 }
         }
         ScoreFormat::NoScore => 0.0,
+        ScoreFormat::Step5 | ScoreFormat::Step10 | ScoreFormat::Step20 | ScoreFormat::Step25 => (stored / step_of(f).unwrap_or(5) as f32).round(),
     };
     (i.max(0.0) as usize).min(max)
 }
@@ -100,6 +118,22 @@ pub fn score_to_100(f: ScoreFormat, stored: f32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn step_scores_keep_the_hundred_scale() {
+        assert_eq!(score_choices(ScoreFormat::Step25), ["0", "25", "50", "75", "100"]);
+        assert_eq!(score_from_choice(ScoreFormat::Step20, 3), 60.0);
+        let five = score_choices(ScoreFormat::Step5);
+        assert_eq!((five.len(), five[1].as_str(), five[20].as_str()), (21, "5", "100"));
+        assert_eq!(score_choices(ScoreFormat::Step10).len(), 11);
+        assert_eq!(score_choices(ScoreFormat::Step20), ["0", "20", "40", "60", "80", "100"]);
+        // The stored number is the value itself, and a value between steps lands on the nearest one.
+        assert_eq!(score_from_choice(ScoreFormat::Step5, 17), 85.0);
+        assert_eq!(score_choice_of(ScoreFormat::Step20, 60.0), 3);
+        assert_eq!(score_choice_of(ScoreFormat::Step25, 55.0), 2);
+        assert_eq!(score_choice_of(ScoreFormat::Step10, 1000.0), 10);
+        assert_eq!(score_to_100(ScoreFormat::Step20, 60.0), 60);
+    }
 
     #[test]
     fn every_score_choice_round_trips() {
@@ -127,8 +161,8 @@ mod tests {
         assert_eq!(score_choices(ScoreFormat::Point10Decimal)[0], "0.0");
         assert_eq!(score_choices(ScoreFormat::Point10Decimal)[100], "10.0");
         assert_eq!(score_choices(ScoreFormat::Point10), (0..=10).map(|i| i.to_string()).collect::<Vec<_>>());
-        assert_eq!(score_choices(ScoreFormat::Point5)[0], "0 ★");
-        assert_eq!(score_choices(ScoreFormat::Point5)[5], "5 ★");
+        assert_eq!(score_choices(ScoreFormat::Point5)[0], "★ 0");
+        assert_eq!(score_choices(ScoreFormat::Point5)[5], "★ 5");
         assert_eq!(score_choices(ScoreFormat::Point3), ["No score", "Didn't like it", "It was okay", "Liked it"]);
         assert_eq!(score_from_choice(ScoreFormat::Point10, 7), 70.0);
         assert_eq!(score_from_choice(ScoreFormat::Point5, 0), 0.0);
@@ -151,7 +185,7 @@ mod tests {
     #[test]
     fn kitsu_regular_and_advanced_have_the_decided_words() {
         let r = score_choices(ScoreFormat::KitsuRegular);
-        assert_eq!((r.len(), r[0].as_str(), r[1].as_str(), r[3].as_str(), r[10].as_str()), (11, "0 \u{2605}", "0.5 \u{2605}", "1.5 \u{2605}", "5 \u{2605}"));
+        assert_eq!((r.len(), r[0].as_str(), r[1].as_str(), r[3].as_str(), r[10].as_str()), (11, "\u{2605} 0", "\u{2605} 0.5", "\u{2605} 1.5", "\u{2605} 5"));
         let a = score_choices(ScoreFormat::KitsuAdvanced);
         assert_eq!((a.len(), a[0].as_str(), a[1].as_str(), a[2].as_str(), a[19].as_str()), (20, "0", "1", "1.5", "10"));
         // A stored value between steps shows the last step not above it; nothing stored shows the first.
@@ -183,5 +217,20 @@ mod tests {
     #[test]
     fn mal_style_ten_scores_are_times_ten_to_a_hundred() {
         assert_eq!(score_to_100(ScoreFormat::Mal10, 7.0), 70);
+    }
+
+    #[test]
+    fn a_star_always_comes_first() {
+        // Every form of every site: a star leads the word, never trails it.
+        let mut with_star = 0;
+        for &f in ScoreFormat::ALL {
+            for c in score_choices(f) {
+                if c.contains('\u{2605}') {
+                    with_star += 1;
+                    assert!(c.starts_with("\u{2605} "), "{f:?}: {c:?}");
+                }
+            }
+        }
+        assert!(with_star > 0);
     }
 }

@@ -1,0 +1,4 @@
+{"status":200,"pagination":{"page":1,"limit":20,"count":2},"data":[
+{"id":1001,"cover":{"x250":{"x1":"https://cdn.example.test/baka/1001.jpg"}},"authors":["A. Writer"],"artists":["B. Artist"],"description":"A test story.","published":{"start_date":"2020-04-28"},"status":"releasing","type":"manga","rating":8.5,"titles":[{"language":"ja-Latn","traits":["native"],"title":"Sousou no Test","is_primary":false},{"language":"en","traits":["official"],"title":"Test Beyond Journey","is_primary":false},{"language":"en","traits":[],"title":"Test Journey Alt","is_primary":true}]},
+{"id":1002,"cover":{"x250":{"x1":null}},"authors":null,"artists":null,"description":null,"published":{"start_date":null},"status":"finished","type":"manhwa","rating":null,"titles":[{"language":"ko","traits":[],"title":"Hangul Only","is_primary":false}]}
+]}

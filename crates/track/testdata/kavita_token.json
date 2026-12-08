@@ -1,1 +1,1 @@
-{"username":"tester","token":"jwt-1","apiKey":"k-1"}
+{"id":0,"oidcId":null,"username":"tester","email":null,"roles":[],"token":"jwt-1","refreshToken":"refresh-1","apiKey":"k-1","preferences":null,"ageRestriction":null,"kavitaVersion":"0.9.1.4","identityProvider":0,"created":"0001-01-01T00:00:00","createdUtc":"0001-01-01T00:00:00","authKeys":null,"coverImage":null,"primaryColor":null,"secondaryColor":null}

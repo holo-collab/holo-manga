@@ -765,7 +765,7 @@ fn a_newer_version_makes_the_row_say_so_and_offer_update() {
     st.on_torrentio_update_checked(r#"{"update":"0.2.0"}"#);
     assert_eq!(st.addon_state_line(Addon::Torrentio), ("Update available · 0.2.0 · 12 MB".to_string(), false));
     let row = st.addon_rows().into_iter().find(|r| r.addon == Addon::Torrentio).unwrap();
-    assert_eq!(row.buttons.iter().map(|(_, b)| *b).collect::<Vec<_>>(), [AddonButton::Settings, AddonButton::Update, AddonButton::Delete]);
+    assert_eq!(row.buttons.iter().map(|(_, b)| *b).collect::<Vec<_>>(), [AddonButton::Update, AddonButton::Settings, AddonButton::Delete]);
     assert!(matches!(st.addon_state(Addon::Torrentio), AddonState::Ready { .. }), "it is still downloaded and counted so");
 }
 

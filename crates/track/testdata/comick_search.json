@@ -1,0 +1,5 @@
+{"data":[
+{"hid":"AbCdEfGh","title":"Test Journey","year":2020,"description":"A test story.","status":1,"bayesian_rating":8.1,"cover_url":"https://cdn.example.test/comick/abcd.jpg","country":"kr","url":"https://comick.dev/comic/test-journey"},
+{"hid":"ZyXwVuTs","title":"Plain Story","year":null,"description":null,"status":null,"bayesian_rating":null,"cover_url":null,"country":"jp","url":"https://comick.dev/comic/plain-story"},
+{"hid":"short","title":"Broken Id","year":2001,"description":null,"status":2,"bayesian_rating":null,"cover_url":null,"country":"cn","url":"https://comick.dev/comic/broken"}
+]}

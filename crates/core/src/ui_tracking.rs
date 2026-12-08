@@ -219,6 +219,7 @@ impl AppState {
     /// signing in.
     pub fn on_tracking_event(&mut self, ev: Event, db: &MangaDb) {
         // The pages read the news that is about them (a copy only for those).
+        let sheet_news = matches!(ev, Event::SignedIn { .. } | Event::SignedOut { .. } | Event::NeedsSignIn { .. } | Event::Waiting { .. });
         let for_pages = matches!(ev, Event::Matched { .. } | Event::MatchDone | Event::MatchFailed { .. } | Event::Changed { .. } | Event::Waiting { .. }).then(|| ev.clone());
         match ev {
             Event::SignedIn { tracker, name, score } => {
@@ -277,6 +278,9 @@ impl AppState {
             _ => {}
         }
         self.refresh_tracking_count(db);
+        if sheet_news {
+            self.rebuild_tracking_sheet(db);
+        }
         if let Some(e) = for_pages {
             self.tracking_page_event(&e, db);
         }

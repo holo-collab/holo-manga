@@ -133,7 +133,7 @@ fn sample(s: Dev) -> super::modal_samples::SampleSetup {
 #[cfg(feature = "samples")]
 #[test]
 fn every_tracking_kind_has_a_sample() {
-    for k in [ModalKind::TrackSignIn, ModalKind::TrackQuestion, ModalKind::TrackSheet] {
+    for k in [ModalKind::TrackSignIn, ModalKind::TrackQuestion, ModalKind::TrackSheet, ModalKind::TrackDetail] {
         for s in [PHONE, DESK] {
             let (_, st) = modal_sample(k, sample(s));
             assert_eq!(st.modal_shape().map(|(m, _)| m), Some(k), "{k:?}");
@@ -327,14 +327,18 @@ mod sheet {
         st.tracking.accounts.pop();
         db.set_setting("tracking_score_2", "Point10Decimal").unwrap();
         open(&mut st, &db);
-        assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackSheet);
+        // One site applies and it is linked: the sheet opens on its page.
+        assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackDetail);
+        let p = st.tracking_panel().unwrap();
+        assert_eq!(p.title, "AniList");
         let r = rows(&st);
-        assert_eq!(r[0].0, "AniList \u{b7} Sousou no Frieren");
+        assert_eq!(r[0], ("Sousou no Frieren".to_string(), String::new()), "the linked entry's title, one quiet line under the title");
+        assert!(p.rows[0].heading && p.rows[0].act.is_none());
         for want in [("Status", "Reading"), ("Chapters", "42 / 120"), ("Score", "8.5"), ("Started", "Not set"), ("Finished", "Not set"), ("Private", "Off")] {
             assert!(r.contains(&(want.0.to_string(), want.1.to_string())), "{want:?} in {r:?}");
         }
         assert!(!r.iter().any(|(n, _)| n.contains("Open on") || n.contains("Remove")), "those live behind the three dots: {r:?}");
-        assert!(st.tracking_panel().unwrap().rows[0].dots);
+        assert!(p.back && st.tracking_dots_rect().is_some(), "a back control at the left, the three dots at the right");
     }
 
     #[test]
@@ -359,7 +363,7 @@ mod sheet {
         db.set_setting("tracking_score_2", "KitsuRegular").unwrap();
         open(&mut st, &db);
         let r = rows(&st);
-        assert!(r.contains(&("Score".to_string(), "1.5 \u{2605}".to_string())), "{r:?}");
+        assert!(r.contains(&("Score".to_string(), "\u{2605} 1.5".to_string())), "{r:?}");
     }
 
     #[test]
@@ -367,10 +371,12 @@ mod sheet {
         let (db, mut st, _) = page(0, false, false);
         sign_in(&mut st, MYANIMELIST);
         open(&mut st, &db);
+        // One site applies and it is not linked: page one, with its Link row.
+        assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackSheet);
         let r = rows(&st);
-        assert_eq!(r[0].0, "MyAnimeList");
-        assert_eq!(r[1], ("Link".to_string(), "Not linked".to_string()));
-        assert_eq!(r.len(), 2);
+        assert_eq!(r, vec![("MyAnimeList".to_string(), String::new())]);
+        let row = &st.tracking_panel().unwrap().rows[0];
+        assert_eq!((row.end, row.act), (TrackEnd::Button("Link"), Some(TrackingAct::Edit(Edit::Link(MYANIMELIST)))));
     }
 
     #[test]
@@ -405,7 +411,7 @@ mod sheet {
         open(&mut st, &db);
         for r in st.tracking_panel().unwrap().rows.iter() {
             assert!(!r.sentence, "{r:?}");
-            assert!(r.sub.chars().count() <= 24 && !r.sub.contains(". "), "a value or a state only: {r:?}");
+            assert!(r.sub.chars().count() <= 40 && !r.sub.contains(". "), "a value or a state only: {r:?}");
         }
     }
 
@@ -415,7 +421,7 @@ mod sheet {
         sign_in(&mut st, ANILIST);
         store::save_link(db.conn(), m.id, &link(ANILIST)).unwrap();
         open(&mut st, &db);
-        let dots = st.tracking_dots_rect(0).unwrap();
+        let dots = st.tracking_dots_rect().unwrap();
         assert!(dots.w >= 44.0 * st.density && dots.h >= 44.0 * st.density);
         assert!(st.tracking_panel_tap(dots.x + dots.w * 0.5, dots.y + dots.h * 0.5, &db));
         let (labels, _) = st.choice_options(st.choice_menu.unwrap().0);
@@ -672,7 +678,7 @@ mod edit {
     #[test]
     fn removing_asks_once_and_keeps_the_entry_on_the_site() {
         let (db, mut st, m) = linked(0);
-        let dots = st.tracking_dots_rect(0).unwrap();
+        let dots = st.tracking_dots_rect().unwrap();
         st.tracking_panel_tap(dots.x + dots.w * 0.5, dots.y + dots.h * 0.5, &db);
         pick(&mut st, &db, "Remove");
         assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackQuestion);
@@ -682,14 +688,17 @@ mod edit {
         let (_, [cancel, go]) = st.tracking_alert_rects().unwrap();
         st.tracking_alert_tap(cancel.x + cancel.w * 0.5, cancel.y + cancel.h * 0.5, &db);
         assert!(store::get_link(db.conn(), m.id, ANILIST).unwrap().is_some());
-        assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackSheet);
+        assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackDetail);
         // Remove drops it, sends nothing.
         st.tracking_panel_tap(dots.x + dots.w * 0.5, dots.y + dots.h * 0.5, &db);
         pick(&mut st, &db, "Remove");
         st.tracking_alert_tap(go.x + go.w * 0.5, go.y + go.h * 0.5, &db);
         assert!(store::get_link(db.conn(), m.id, ANILIST).unwrap().is_none());
         assert!(wishes(&db).is_empty());
-        assert_eq!(rows(&st)[1], ("Link".to_string(), "Not linked".to_string()));
+        // The page has nothing left to show: the summary, with the Link row.
+        assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackSheet);
+        assert_eq!(rows(&st), vec![("AniList".to_string(), String::new())]);
+        assert_eq!(st.tracking_panel().unwrap().rows[0].end, TrackEnd::Button("Link"));
     }
 
     #[test]
@@ -973,7 +982,7 @@ mod edit {
             sign_in(&mut st, t);
         }
         open(&mut st, &db);
-        let heads: Vec<String> = st.tracking_panel().unwrap().rows.iter().filter(|r| r.heading).map(|r| r.name.clone()).collect();
+        let heads: Vec<String> = st.tracking_panel().unwrap().rows.iter().map(|r| r.name.clone()).collect();
         assert_eq!(heads, vec!["AniList", "MyAnimeList", "Kitsu", "Shikimori", "Bangumi"]);
     }
 
@@ -993,8 +1002,8 @@ mod edit {
         sign_in(&mut st, KOMGA);
         store::save_link(db.conn(), m.id, &TrackLink { tracker_id: KOMGA, title: "Berserk".into(), ..Default::default() }).unwrap();
         open(&mut st, &db);
-        let heads: Vec<String> = st.tracking_panel().unwrap().rows.iter().filter(|r| r.heading).map(|r| r.name.clone()).collect();
-        assert_eq!(heads, vec!["AniList"], "source 5 is an ordinary source: no Komga block");
+        let heads: Vec<String> = st.tracking_panel().unwrap().rows.iter().map(|r| r.name.clone()).collect();
+        assert_eq!(heads, vec!["AniList"], "source 5 is an ordinary source: no Komga row");
     }
 
     #[test]
@@ -1004,7 +1013,7 @@ mod edit {
         sign_in(&mut st, KOMGA);
         store::save_link(db.conn(), m.id, &TrackLink { tracker_id: KOMGA, remote_id: 0, title: "Berserk".into(), last_chapter_read: 0.0, total_chapters: 5, status: 1, tracking_url: "http://k.test/api/v1/series/1".into(), ..Default::default() }).unwrap();
         open(&mut st, &db);
-        assert_eq!(rows(&st), vec![("Komga \u{b7} Berserk".to_string(), String::new()), ("Status".to_string(), "Unread".to_string()), ("Chapters".to_string(), "0 / 5".to_string())]);
+        assert_eq!(rows(&st), vec![("Berserk".to_string(), String::new()), ("Status".to_string(), "Unread".to_string()), ("Chapters".to_string(), "0 / 5".to_string())]);
         // Status is read only: a tap changes nothing and opens nothing.
         let i = st.tracking_panel().unwrap().rows.iter().position(|r| r.name == "Status").unwrap();
         let r = st.tracking_row_rect(i).unwrap();
@@ -1024,9 +1033,10 @@ mod edit {
         let (db, mut st, m) = komga_page();
         sign_in(&mut st, KOMGA);
         open(&mut st, &db);
-        assert_eq!(rows(&st), vec![("Komga".to_string(), String::new()), ("Link".to_string(), "Not linked".to_string())]);
+        assert_eq!(rows(&st), vec![("Komga".to_string(), String::new())]);
+        assert_eq!(st.tracking_panel().unwrap().rows[0].end, TrackEnd::Button("Link"));
         st.cmds.clear();
-        let i = st.tracking_panel().unwrap().rows.iter().position(|r| r.name == "Link").unwrap();
+        let i = 0;
         let r = st.tracking_row_rect(i).unwrap();
         st.tracking_panel_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, &db);
         let cmds = st.take_cmds();
@@ -1040,5 +1050,518 @@ mod edit {
         assert!(st.choice_danger(c, 0));
         st.apply_choice(c, 0, &db);
         assert_eq!(st.tracking_alert().unwrap().title, "Remove the Komga link?");
+    }
+}
+
+// ---- Two pages: the summary list and one site's page ----
+
+mod pages {
+    use super::sheet::{link, open, page, rows, sign_in};
+    use super::*;
+    use crate::model::TrackLink;
+    use holo_track::store::{self, Field, Wish};
+    use holo_track::trackers::{BANGUMI, KITSU, KOMGA, MANGAUPDATES, MYANIMELIST, SHIKIMORI};
+    use holo_track::Found;
+
+    fn names(st: &AppState) -> Vec<String> {
+        st.tracking_panel().unwrap().rows.iter().map(|r| r.name.clone()).collect()
+    }
+
+    fn subs(st: &AppState) -> Vec<String> {
+        st.tracking_panel().unwrap().rows.iter().map(|r| r.sub.clone()).collect()
+    }
+
+    fn tap(st: &mut AppState, db: &MangaDb, i: usize) {
+        let r = st.tracking_row_rect(i).unwrap();
+        assert!(st.tracking_panel_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, db));
+    }
+
+    fn tap_named(st: &mut AppState, db: &MangaDb, name: &str) {
+        let i = st.tracking_panel().unwrap().rows.iter().position(|r| r.name == name).unwrap_or_else(|| panic!("row {name} in {:?}", names(st)));
+        tap(st, db, i);
+    }
+
+    fn wishes(db: &MangaDb) -> Vec<Wish> {
+        store::queue_items(db.conn()).unwrap().into_iter().map(|i| i.wish).collect()
+    }
+
+    fn back_control(st: &AppState) -> Rect {
+        st.tracking_sheet_layout().unwrap().1.bar.expect("a header with a round control").close
+    }
+
+    fn tap_rect(st: &mut AppState, db: &MangaDb, r: Rect) {
+        assert!(st.tracking_panel_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, db));
+    }
+
+    /// Two sites signed in (AniList linked, MyAnimeList not) on a manga: the summary list.
+    fn two() -> (MangaDb, AppState, MangaItem) {
+        let (db, mut st, m) = page(0, false, false);
+        sign_in(&mut st, MYANIMELIST);
+        sign_in(&mut st, ANILIST);
+        store::save_link(db.conn(), m.id, &TrackLink { score: 85.0, ..link(ANILIST) }).unwrap();
+        db.set_setting("tracking_score_2", "Point10Decimal").unwrap();
+        open(&mut st, &db);
+        (db, st, m)
+    }
+
+    #[test]
+    fn the_summary_has_one_row_for_each_signed_in_site_in_the_settings_order() {
+        let (db, mut st, _) = page(0, false, false);
+        for t in [BANGUMI, MYANIMELIST, KITSU, ANILIST, SHIKIMORI, MANGAUPDATES] {
+            sign_in(&mut st, t);
+        }
+        open(&mut st, &db);
+        let p = st.tracking_panel().unwrap();
+        assert_eq!((p.kind, p.title.as_str(), p.back), (ModalKind::TrackSheet, "Tracking", false));
+        assert_eq!(names(&st), vec!["AniList", "MyAnimeList", "Kitsu", "MangaUpdates", "Shikimori", "Bangumi"]);
+        assert!(p.rows.iter().all(|r| !r.heading && !r.sentence && r.sub.is_empty()), "unlinked rows say only the name");
+    }
+
+    #[test]
+    fn a_linked_row_says_its_state_in_one_line_with_a_chevron() {
+        let (db, st, _) = two();
+        let p = st.tracking_panel().unwrap();
+        assert_eq!(names(&st), vec!["AniList", "MyAnimeList"]);
+        assert_eq!(p.rows[0].sub, "Reading \u{b7} 42 / 120 \u{b7} \u{2605} 8.5");
+        assert_eq!((p.rows[0].end, p.rows[0].act), (TrackEnd::Chevron, Some(TrackingAct::Open(ANILIST))));
+        let _ = db;
+    }
+
+    #[test]
+    fn the_line_leaves_out_what_is_not_set_and_uses_the_sites_own_score_form() {
+        let (db, mut st, m) = page(0, false, false);
+        sign_in(&mut st, MYANIMELIST);
+        sign_in(&mut st, KITSU);
+        sign_in(&mut st, ANILIST);
+        store::save_link(db.conn(), m.id, &TrackLink { total_chapters: 0, score: 0.0, last_chapter_read: 8.0, ..link(MYANIMELIST) }).unwrap();
+        store::save_link(db.conn(), m.id, &TrackLink { score: 6.0, ..link(KITSU) }).unwrap();
+        store::save_link(db.conn(), m.id, &TrackLink { status: 0, score: 0.0, ..link(ANILIST) }).unwrap();
+        db.set_setting("tracking_score_3", "KitsuRegular").unwrap();
+        open(&mut st, &db);
+        assert_eq!(names(&st), vec!["AniList", "MyAnimeList", "Kitsu"]);
+        let s = subs(&st);
+        assert_eq!(s[0], "42 / 120", "no status set, no score: the count alone");
+        assert_eq!(s[1], "Reading \u{b7} 8 / ?", "no total, no score");
+        assert_eq!(s[2], "Reading \u{b7} 42 / 120 \u{b7} \u{2605} 1.5", "a score already carrying its star keeps one, in front");
+    }
+
+    #[test]
+    fn an_unlinked_row_has_one_flat_link_button_that_opens_the_search() {
+        let (db, mut st, _) = two();
+        let row = st.tracking_panel().unwrap().rows[1].clone();
+        assert_eq!((row.name.as_str(), row.sub.as_str(), row.end, row.act), ("MyAnimeList", "", TrackEnd::Button("Link"), Some(TrackingAct::Edit(Edit::Link(MYANIMELIST)))));
+        tap(&mut st, &db, 1);
+        assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackSearch);
+        assert_eq!(st.tracking.search.as_ref().map(|s| s.tracker), Some(MYANIMELIST));
+    }
+
+    #[test]
+    fn a_waiting_update_shows_as_the_short_state_word() {
+        let (db, mut st, _) = two();
+        assert!(!subs(&st)[0].contains("Waiting"));
+        tap_named(&mut st, &db, "AniList");
+        tap_named(&mut st, &db, "Private");
+        assert_eq!(wishes(&db).len(), 1);
+        assert!(st.tracking_panel_back(&db));
+        assert_eq!(subs(&st)[0], "Reading \u{b7} 42 / 120 \u{b7} \u{2605} 8.5 \u{b7} Waiting");
+        assert!(!subs(&st)[1].contains("Waiting"), "only the site with something waiting");
+    }
+
+    #[test]
+    fn a_site_that_needs_signing_in_again_says_so_and_a_tap_signs_in() {
+        let (db, mut st, m) = page(0, false, false);
+        sign_in(&mut st, MYANIMELIST);
+        sign_in(&mut st, ANILIST);
+        store::save_link(db.conn(), m.id, &link(ANILIST)).unwrap();
+        st.tracking.accounts.iter_mut().find(|a| a.tracker == ANILIST).unwrap().expired = true;
+        open(&mut st, &db);
+        assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackSheet);
+        assert_eq!(subs(&st)[0], "Sign in again");
+        assert_eq!(st.tracking_panel().unwrap().rows[0].act, Some(TrackingAct::SignIn(ANILIST)));
+        st.cmds.clear();
+        tap(&mut st, &db, 0);
+        assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(Job::SignIn { tracker: ANILIST }))));
+        assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackSignIn, "the sign-in panel stands over the sheet");
+        // Done: the sheet is there again, and the word is gone.
+        st.on_tracking_event(Event::SignedIn { tracker: ANILIST, name: "Holo Tester".into(), score: holo_track::ScoreFormat::Point100 }, &db);
+        assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackSheet);
+        assert!(subs(&st)[0].starts_with("Reading"), "{:?}", subs(&st));
+    }
+
+    #[test]
+    fn one_site_linked_opens_on_its_page_and_back_closes_the_sheet() {
+        let (db, mut st, m) = page(0, false, false);
+        sign_in(&mut st, ANILIST);
+        store::save_link(db.conn(), m.id, &link(ANILIST)).unwrap();
+        open(&mut st, &db);
+        assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackDetail);
+        st.handle_back(&db);
+        assert!(st.modal_shape().is_none(), "no summary behind it: back closes the sheet");
+        open(&mut st, &db);
+        let c = back_control(&st);
+        tap_rect(&mut st, &db, c);
+        assert!(st.modal_shape().is_none(), "the back control closes it too");
+        assert_eq!(st.screen, Screen::MangaDetail);
+    }
+
+    #[test]
+    fn one_site_linked_but_signed_out_of_shows_the_summary_first() {
+        let (db, mut st, m) = page(0, false, false);
+        sign_in(&mut st, ANILIST);
+        sign_in(&mut st, MYANIMELIST);
+        store::save_link(db.conn(), m.id, &link(ANILIST)).unwrap();
+        open(&mut st, &db);
+        assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackSheet, "two apply");
+        // An anime: MangaUpdates does not list it, so one applies.
+        let (db, mut st, m) = page(1, false, false);
+        sign_in(&mut st, ANILIST);
+        sign_in(&mut st, MANGAUPDATES);
+        store::save_link(db.conn(), m.id, &link(ANILIST)).unwrap();
+        open(&mut st, &db);
+        assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackDetail, "one applies and it is linked");
+    }
+
+    #[test]
+    fn a_tap_on_a_linked_row_opens_its_page_and_back_returns_to_the_summary() {
+        let (db, mut st, _) = two();
+        tap_named(&mut st, &db, "AniList");
+        let p = st.tracking_panel().unwrap();
+        assert_eq!((p.kind, p.title.as_str(), p.back), (ModalKind::TrackDetail, "AniList", true));
+        assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackDetail);
+        assert_eq!(p.rows[0].name, "Sousou no Frieren");
+        let n = names(&st);
+        for want in ["Status", "Chapters", "Score", "Started", "Finished", "Private"] {
+            assert!(n.contains(&want.to_string()), "{want} in {n:?}");
+        }
+        assert!(!n.contains(&"MyAnimeList".to_string()), "only this site's rows");
+        // The phone's Back goes up one level.
+        st.handle_back(&db);
+        assert_eq!(st.tracking_panel().unwrap().title, "Tracking");
+        assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackSheet);
+        // The page's back control does the same.
+        tap_named(&mut st, &db, "AniList");
+        let c = back_control(&st);
+        tap_rect(&mut st, &db, c);
+        assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackSheet);
+        // On the summary Back closes the sheet.
+        st.handle_back(&db);
+        assert!(st.modal_shape().is_none());
+        assert_eq!(st.screen, Screen::MangaDetail);
+    }
+
+    #[test]
+    fn a_touch_outside_a_page_closes_the_whole_sheet() {
+        let (db, mut st, _) = two();
+        tap_named(&mut st, &db, "AniList");
+        assert!(st.tracking_panel_tap(5.0, 5.0, &db));
+        assert!(st.modal_shape().is_none());
+    }
+
+    #[test]
+    fn back_to_the_summary_keeps_its_place() {
+        let (db, mut st, m) = page(0, false, false);
+        st.density = 3.0;
+        st.height = 1300.0;
+        for t in [ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI] {
+            sign_in(&mut st, t);
+        }
+        store::save_link(db.conn(), m.id, &link(SHIKIMORI)).unwrap();
+        open(&mut st, &db);
+        assert!(st.tracking_max_scroll() > 0.0, "six rows do not fit this height");
+        st.tracking_scroll_by(10_000.0);
+        let at = st.tracking_scroll();
+        let i = names(&st).iter().position(|n| n == "Shikimori").unwrap();
+        tap(&mut st, &db, i);
+        assert_eq!(st.tracking_panel().unwrap().title, "Shikimori");
+        assert_eq!(st.tracking_scroll(), 0.0, "a page starts at its top");
+        st.handle_back(&db);
+        assert_eq!(st.tracking_scroll(), at, "same place, same scroll");
+    }
+
+    #[test]
+    fn the_three_dots_on_a_page_hold_what_the_block_menu_held() {
+        let (db, mut st, _) = two();
+        assert!(st.tracking_dots_rect().is_none(), "the summary has no three dots");
+        tap_named(&mut st, &db, "AniList");
+        let dots = st.tracking_dots_rect().unwrap();
+        let bar = st.tracking_sheet_layout().unwrap().1.bar.unwrap();
+        assert!(dots.x > bar.title_x + bar.title_w - 0.5 && dots.x + dots.w <= st.tracking_sheet_layout().unwrap().1.panel.x + st.tracking_sheet_layout().unwrap().1.panel.w);
+        tap_rect(&mut st, &db, dots);
+        assert_eq!(st.choice_options(st.choice_menu.unwrap().0).0, vec!["Open on the site", "Remove"]);
+    }
+
+    #[test]
+    fn a_page_has_the_fields_its_site_keeps() {
+        for (t, want, not) in [
+            (ANILIST, vec!["Status", "Chapters", "Score", "Started", "Finished", "Private"], vec![]),
+            (MYANIMELIST, vec!["Status", "Chapters", "Score", "Started", "Finished"], vec!["Private"]),
+            (MANGAUPDATES, vec!["Status", "Chapters", "Score"], vec!["Started", "Finished", "Private"]),
+            (SHIKIMORI, vec!["Status", "Chapters", "Score"], vec!["Started", "Finished", "Private"]),
+            (KITSU, vec!["Status", "Chapters", "Score", "Started", "Finished", "Private"], vec![]),
+            (BANGUMI, vec!["Status", "Chapters", "Score", "Private"], vec!["Started", "Finished"]),
+        ] {
+            let (db, mut st, m) = page(0, false, false);
+            sign_in(&mut st, t);
+            sign_in(&mut st, if t == ANILIST { MYANIMELIST } else { ANILIST });
+            store::save_link(db.conn(), m.id, &link(t)).unwrap();
+            open(&mut st, &db);
+            tap_named(&mut st, &db, holo_track::tracker(t).unwrap().name);
+            let n = names(&st);
+            for w in &want {
+                assert!(n.contains(&w.to_string()), "{t}: {w} in {n:?}");
+            }
+            for w in &not {
+                assert!(!n.contains(&w.to_string()), "{t}: no {w} in {n:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_anime_page_says_episodes_and_the_summary_leaves_out_manga_only_sites() {
+        let (db, mut st, m) = page(1, false, false);
+        for t in [ANILIST, MYANIMELIST, MANGAUPDATES] {
+            sign_in(&mut st, t);
+        }
+        store::save_link(db.conn(), m.id, &link(ANILIST)).unwrap();
+        open(&mut st, &db);
+        assert_eq!(names(&st), vec!["AniList", "MyAnimeList"]);
+        assert!(subs(&st)[0].starts_with("Watching"), "{:?}", subs(&st));
+        tap_named(&mut st, &db, "AniList");
+        assert!(names(&st).contains(&"Episodes".to_string()));
+    }
+
+    #[test]
+    fn a_self_hosted_site_has_its_row_only_for_a_title_from_its_extension() {
+        let (db, mut st, m) = page(0, false, false);
+        sign_in(&mut st, ANILIST);
+        sign_in(&mut st, KOMGA);
+        open(&mut st, &db);
+        assert_eq!(names(&st), vec!["AniList"], "source 5 is not Komga's");
+        st.tracking.sheet = None;
+        st.sources = vec![SourceInfo { id: 5, name: "Komga".into(), lang: "all".into(), pkg_name: "eu.kanade.tachiyomi.extension.all.komga".into(), base_url: "http://k.test".into(), ..Default::default() }];
+        store::save_link(db.conn(), m.id, &TrackLink { tracker_id: KOMGA, title: "Berserk".into(), last_chapter_read: 4.0, total_chapters: 6, status: 2, ..Default::default() }).unwrap();
+        st.open_tracking_sheet(&db);
+        assert_eq!(names(&st), vec!["AniList", "Komga"]);
+        assert_eq!(subs(&st)[1], "Reading \u{b7} 4 / 6");
+        tap_named(&mut st, &db, "Komga");
+        assert_eq!(names(&st), vec!["Berserk", "Status", "Chapters"]);
+    }
+
+    #[test]
+    fn every_edit_from_a_page_in_a_longer_sheet_queues_the_same_wish() {
+        let (db, mut st, _) = two();
+        tap_named(&mut st, &db, "AniList");
+        tap_named(&mut st, &db, "Chapters");
+        st.on_prompt_result(PROMPT_TRACK_PROGRESS, "30".into(), &db);
+        tap_named(&mut st, &db, "Private");
+        let w = wishes(&db);
+        assert_eq!((w[0].field, w[0].value, w[0].by_hand, w[0].tracker), (Field::Progress, 30.0, true, ANILIST));
+        assert_eq!((w[1].field, w[1].value, w[1].by_hand), (Field::Private, 1.0, true));
+        let r = rows(&st);
+        assert!(r.contains(&("Chapters".to_string(), "30 / 120".to_string())), "the wanted value at once: {r:?}");
+        assert_eq!(st.tracking_panel().unwrap().title, "AniList", "an edit keeps the page open");
+    }
+
+    #[test]
+    fn linking_from_the_summary_lands_on_the_new_page() {
+        let (db, mut st, m) = two();
+        tap(&mut st, &db, 1);
+        let found = Found { remote_id: 77, title: "Frieren".into(), total: 10, ..Default::default() };
+        st.on_tracking_looked(m.id, MYANIMELIST, found, None, &db);
+        assert!(st.tracking.search.is_none());
+        let p = st.tracking_panel().unwrap();
+        assert_eq!((p.kind, p.title.as_str()), (ModalKind::TrackDetail, "MyAnimeList"));
+        st.handle_back(&db);
+        assert_eq!(st.tracking_panel().unwrap().title, "Tracking");
+    }
+
+    #[test]
+    fn a_page_has_a_header_with_controls_on_a_wide_window_too() {
+        let (db, mut st, m) = page(0, false, true);
+        sign_in(&mut st, ANILIST);
+        sign_in(&mut st, MYANIMELIST);
+        store::save_link(db.conn(), m.id, &link(ANILIST)).unwrap();
+        open(&mut st, &db);
+        let (_, l) = st.tracking_sheet_layout().unwrap();
+        assert!(l.bar.is_none() && l.hung && l.dots.is_none(), "the summary is a plain panel");
+        tap_named(&mut st, &db, "AniList");
+        let (_, l) = st.tracking_sheet_layout().unwrap();
+        assert!(l.hung && l.bar.is_some() && l.dots.is_some(), "a page has a back control and the three dots");
+        assert!(l.panel.x >= 0.0 && l.panel.x + l.panel.w <= st.width && l.panel.y >= 0.0 && l.panel.y + l.panel.h <= st.height);
+        let c = back_control(&st);
+        tap_rect(&mut st, &db, c);
+        assert_eq!(st.tracking_panel().unwrap().title, "Tracking");
+    }
+
+    #[test]
+    fn nothing_about_the_pages_shows_while_signed_out() {
+        let (db, mut st, m) = page(0, false, false);
+        store::save_link(db.conn(), m.id, &link(ANILIST)).unwrap();
+        st.open_tracking_sheet(&db);
+        assert!(st.tracking.sheet.is_none() && st.modal_shape().is_none());
+    }
+}
+
+// ---- Stage five: Hikka, MangaBaka and Comick ----
+
+mod stage_five {
+    use super::sheet::{link, open, page, rows, sign_in};
+    use super::*;
+    use crate::model::TrackLink;
+    use holo_track::store;
+    use holo_track::trackers::{COMICK, HIKKA, MANGABAKA};
+    use holo_track::ScoreFormat;
+
+    fn tap_named(st: &mut AppState, db: &MangaDb, name: &str) {
+        let i = st.tracking_panel().unwrap().rows.iter().position(|r| r.name == name).unwrap_or_else(|| panic!("row {name}"));
+        let r = st.tracking_row_rect(i).unwrap();
+        assert!(st.tracking_panel_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, db));
+    }
+
+    /// One site signed in and linked on a manga: its page is open.
+    fn on_page(t: i32, kind: i32) -> (MangaDb, AppState, MangaItem) {
+        let (db, mut st, m) = page(kind, false, true);
+        sign_in(&mut st, t);
+        store::save_link(db.conn(), m.id, &TrackLink { remote_id: 7, ..link(t) }).unwrap();
+        open(&mut st, &db);
+        (db, st, m)
+    }
+
+    fn names(st: &AppState) -> Vec<String> {
+        st.tracking_panel().unwrap().rows.iter().map(|r| r.name.clone()).collect()
+    }
+
+    #[test]
+    fn mangabaka_offers_considering() {
+        let (db, mut st, _) = on_page(MANGABAKA, 0);
+        tap_named(&mut st, &db, "Status");
+        let (words, _) = st.choice_options(st.choice_menu.unwrap().0);
+        assert_eq!(words.len(), 7, "{words:?}");
+        assert_eq!(words.last().map(String::as_str), Some("Considering"));
+        let (db, mut st, _) = on_page(HIKKA, 0);
+        tap_named(&mut st, &db, "Status");
+        let (words, _) = st.choice_options(st.choice_menu.unwrap().0);
+        assert!(!words.iter().any(|w| w == "Considering"), "{words:?}");
+        let _ = db;
+    }
+
+    #[test]
+    fn hikka_blocks_have_dates_but_no_private() {
+        let (_db, st, _) = on_page(HIKKA, 0);
+        let n = names(&st);
+        for want in ["Status", "Chapters", "Score", "Started", "Finished"] {
+            assert!(n.iter().any(|x| x == want), "{want} in {n:?}");
+        }
+        assert!(!n.iter().any(|x| x == "Private"), "{n:?}");
+    }
+
+    #[test]
+    fn mangabaka_blocks_have_dates_and_private() {
+        let (_db, st, _) = on_page(MANGABAKA, 0);
+        let n = names(&st);
+        for want in ["Status", "Chapters", "Score", "Started", "Finished", "Private"] {
+            assert!(n.iter().any(|x| x == want), "{want} in {n:?}");
+        }
+    }
+
+    #[test]
+    fn comick_blocks_have_neither_dates_nor_private() {
+        let (_db, st, _) = on_page(COMICK, 0);
+        let n = names(&st);
+        for want in ["Status", "Chapters", "Score"] {
+            assert!(n.iter().any(|x| x == want), "{want} in {n:?}");
+        }
+        for not in ["Started", "Finished", "Private"] {
+            assert!(!n.iter().any(|x| x == not), "{not} in {n:?}");
+        }
+    }
+
+    #[test]
+    fn stepped_scores_are_picked() {
+        let (db, mut st, _) = on_page(MANGABAKA, 0);
+        db.set_setting("tracking_score_11", "Step25").unwrap();
+        tap_named(&mut st, &db, "Score");
+        let (words, _) = st.choice_options(st.choice_menu.expect("a list, not a box").0);
+        assert_eq!(words, ["0", "25", "50", "75", "100"]);
+        st.choice_menu = None;
+        db.set_setting("tracking_score_11", "Step20").unwrap();
+        tap_named(&mut st, &db, "Score");
+        let (words, _) = st.choice_options(st.choice_menu.unwrap().0);
+        assert_eq!(words, ["0", "20", "40", "60", "80", "100"]);
+    }
+
+    #[test]
+    fn mangabaka_with_one_point_steps_types_the_score() {
+        let (db, mut st, _) = on_page(MANGABAKA, 0);
+        tap_named(&mut st, &db, "Score");
+        let c = st.take_cmds();
+        assert!(c.iter().any(|c| matches!(c, AppCmd::ShowTextPrompt { kind: PROMPT_TRACK_SCORE, title, .. } if title == "Score from 0 to 100")), "{c:?}");
+        assert!(st.choice_menu.is_none());
+    }
+
+    #[test]
+    fn comick_and_hikka_score_from_a_list_of_whole_numbers() {
+        for t in [COMICK, HIKKA] {
+            let (db, mut st, _) = on_page(t, 0);
+            tap_named(&mut st, &db, "Score");
+            let (words, _) = st.choice_options(st.choice_menu.unwrap().0);
+            assert_eq!(words.len(), 11, "{t}");
+        }
+    }
+
+    #[test]
+    fn a_star_leads_every_score_form_in_the_summary_and_on_the_page() {
+        // Every form a tracker has, on every site, signed in and linked with a score set.
+        let mut checked = 0;
+        for t in holo_track::known().iter().copied().filter(|t| !holo_track::self_hosted(*t)) {
+            for &f in ScoreFormat::ALL {
+                let (db, mut st, m) = page(0, false, false);
+                sign_in(&mut st, t);
+                // A second site, not linked, keeps the sheet on its summary.
+                sign_in(&mut st, if t == holo_track::trackers::ANILIST { COMICK } else { holo_track::trackers::ANILIST });
+                store::save_link(db.conn(), m.id, &TrackLink { score: 60.0, ..link(t) }).unwrap();
+                db.set_setting(&format!("tracking_score_{t}"), &format!("{f:?}")).unwrap();
+                open(&mut st, &db);
+                let name = holo_track::tracker(t).unwrap().name;
+                let sub = st.tracking_panel().unwrap().rows.iter().find(|r| r.name == name).unwrap().sub.clone();
+                let score = sub.split(" \u{b7} ").nth(2).unwrap_or("");
+                if f == ScoreFormat::NoScore {
+                    assert_eq!(score, "", "{t}/{f:?}: {sub}");
+                    continue;
+                }
+                assert!(score.starts_with("\u{2605} "), "{t}/{f:?}: {sub:?}");
+                assert!(!sub.ends_with('\u{2605}'), "{t}/{f:?}: {sub:?}");
+                tap_named(&mut st, &db, name);
+                let page_score = rows(&st).into_iter().find(|(n, _)| n == "Score").map(|(_, v)| v).unwrap();
+                assert!(!page_score.ends_with('\u{2605}'), "{t}/{f:?}: {page_score:?}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 100, "{checked}");
+    }
+
+    #[test]
+    fn the_summary_lists_the_three_in_order_after_the_servers() {
+        let (db, mut st, m) = page(0, false, false);
+        for t in [COMICK, HIKKA, MANGABAKA, holo_track::trackers::ANILIST] {
+            sign_in(&mut st, t);
+        }
+        store::save_link(db.conn(), m.id, &link(HIKKA)).unwrap();
+        open(&mut st, &db);
+        assert_eq!(names(&st), vec!["AniList", "Hikka", "MangaBaka", "Comick"]);
+        let p = st.tracking_panel().unwrap();
+        assert_eq!(p.rows[1].end, TrackEnd::Chevron);
+        assert_eq!(p.rows[2].end, TrackEnd::Button("Link"));
+    }
+
+    #[test]
+    fn stage_five_sites_leave_no_trace_while_signed_out() {
+        let (db, mut st, m) = page(0, false, false);
+        for t in [HIKKA, MANGABAKA, COMICK] {
+            store::save_link(db.conn(), m.id, &link(t)).unwrap();
+        }
+        assert!(!st.tracking_button_shown());
+        st.open_tracking_sheet(&db);
+        assert!(st.tracking.sheet.is_none() && st.modal_shape().is_none());
     }
 }

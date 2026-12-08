@@ -2186,14 +2186,14 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::StopLibraryFetch => {
                 env.call_method(obj, jni_str!("onStopLibraryFetch"), jni_sig!("()V"), &[])?;
             }
-            AppCmd::LibraryUpdateDone { new_chapters, updated_manga, failed, titles, anime, no_connection, unreached, total } => {
+            AppCmd::LibraryUpdateDone { new_chapters, updated_manga, failed, titles, anime, no_connection, unreached, total, stopped, checked } => {
                 // One title per line, "count TAB title".
                 let lines: Vec<String> = titles.iter().map(|(t, n)| format!("{n}\t{}", t.replace(['\n', '\t'], " "))).collect();
                 let jt = env.new_string(lines.join("\n"))?;
                 env.call_method(
                     obj,
                     jni_str!("onLibraryUpdateDone"),
-                    jni_sig!("(IIILjava/lang/String;ZZII)V"),
+                    jni_sig!("(IIILjava/lang/String;ZZIIZI)V"),
                     &[
                         JValue::Int(new_chapters as i32),
                         JValue::Int(updated_manga as i32),
@@ -2203,6 +2203,8 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                         JValue::Bool(no_connection),
                         JValue::Int(unreached as i32),
                         JValue::Int(total as i32),
+                        JValue::Bool(stopped),
+                        JValue::Int(checked as i32),
                     ],
                 )?;
             }
@@ -2786,7 +2788,14 @@ pub extern "system" fn Java_dev_mangareader_app_AutoBackup_nativeWriteBackup(
     let mut written = -1;
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         let (db_path, out) = (jstr(env, &db_path), jstr(env, &out));
-        match MangaDb::open(Path::new(&db_path)).map_err(|e| e.to_string()).and_then(|db| manga_core::backup::create_tachibk_file_filtered(&db, Path::new(&out), false)) {
+        match MangaDb::open(Path::new(&db_path)).map_err(|e| e.to_string()).and_then(|db| {
+            // Sign-ins only when the person turned that on; the data folder is the database's.
+            let sign_ins = match Path::new(&db_path).parent() {
+                Some(dir) if db.load_settings().tracking_backup_sign_ins => holo_track::accounts::load_accounts(dir),
+                _ => Vec::new(),
+            };
+            manga_core::backup::create_tachibk_file_with(&db, Path::new(&out), false, &sign_ins)
+        }) {
             Ok(stats) => written = (stats.manga_count + stats.anime_count) as jint,
             Err(e) => log::warn!("automatic backup failed: {e}"),
         }

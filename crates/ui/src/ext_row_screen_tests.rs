@@ -96,3 +96,48 @@ fn check_rows(r: &mut Renderer, st: &AppState, name: &str) {
         }
     }
 }
+
+/// The second line of an installed or available row as the page shows it.
+fn shown_second_line(r: &mut Renderer, st: &AppState, e: &manga_core::model::RepoExtension, room: f32) -> String {
+    let pal = crate::palette::palette(st);
+    let d = st.density;
+    let (px, w) = (pal.px(crate::palette::Role::Meta, d), pal.weight(crate::palette::Role::Meta));
+    AppState::ext_row_subtitle_fit(e, 0, room, &mut |t| r.measure(t, px, 10_000.0, w))
+}
+
+/// On a 360 and a 390 dp phone, in Modern light and dark and in Classic, every row's second line
+/// is shown whole: it gives up its language before it is cut in the middle of a word, the version
+/// always stays, and the room is the one the drawing uses (text to the more button, or to the text
+/// button for a row without one).
+#[test]
+fn second_lines_are_never_cut_on_a_phone_in_any_look() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for size in &SIZES[..2] {
+        for (tag, look, dark) in [("modern-light", Look::Modern, false), ("modern-dark", Look::Modern, true), ("classic", Look::Classic, true)] {
+            let s = SampleSetup { look, frosted: true, width: size.1, height: size.2, density: size.3, desktop: size.4 };
+            let (_db, mut st) = modal_sample(ModalKind::ExtMenu, s);
+            st.close_modals_for_sample();
+            st.settings.theme_mode = if dark { manga_core::model::ThemeMode::Dark } else { manga_core::model::ThemeMode::Light };
+            let d = st.density;
+            let pal = crate::palette::palette(&st);
+            let counts = AppState::ext_group_counts(&st.filtered_repo_extensions_counted());
+            for (i, e) in st.filtered_repo_extensions().iter().enumerate() {
+                let (_fx, fw) = st.ext_item_frame(i, counts);
+                let room = st.ext_row_words_w(fw, e.installed_code > 0);
+                let line = shown_second_line(&mut r, &st, e, room);
+                let w = r.measure(&line, pal.px(crate::palette::Role::Meta, d), 10_000.0, pal.weight(crate::palette::Role::Meta));
+                let name = format!("{} {tag} {}", size.0, e.name);
+                assert!(w <= room, "{name}: '{line}' is {w} wide in {room}");
+                assert!(line.starts_with('v'), "{name}: the version stays in '{line}'");
+                assert!(!line.contains('\u{2026}'), "{name}: '{line}' is not cut");
+            }
+            if std::env::var("EXT_SHOTS").is_ok() {
+                let (px, _) = rest(&gl, &mut r, &mut pages, &mut st, false);
+                save(&format!("lines-{}-{tag}", size.0), &px);
+            }
+        }
+    }
+}

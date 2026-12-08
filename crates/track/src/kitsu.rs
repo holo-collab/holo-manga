@@ -42,7 +42,7 @@ fn status_word(s: Status) -> &'static str {
         Status::Completed => "COMPLETED",
         Status::OnHold => "ON_HOLD",
         Status::Dropped => "DROPPED",
-        Status::Planned => "PLANNED",
+        Status::Planned | Status::Considering => "PLANNED",
     }
 }
 
@@ -128,6 +128,7 @@ fn entry_of(e: &Value, total: i32) -> ListEntry {
         start_ms: read_day(&e["startedAt"]),
         finish_ms: read_day(&e["finishedAt"]),
         private: e["private"].as_bool().unwrap_or(false),
+        ..Default::default()
     }
 }
 

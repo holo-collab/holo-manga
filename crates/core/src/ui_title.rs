@@ -1589,7 +1589,7 @@ impl AppState {
         if let Some(m) = self.detail_manga.as_ref() {
             self.detail_chapters = db.list_chapters(m.id).unwrap_or_else(|_| self.detail_chapters.clone());
         }
-        self.reload_library(db);
+        self.reload_library_after_marks(db);
         let n = ids.len();
         let unit = if anime { "episode" } else { "chapter" };
         self.toast(format!("Marked {n} {unit}{} {}", if n == 1 { "" } else { "s" }, if anime { "watched" } else { "read" }));

@@ -65,4 +65,33 @@ class TrackerReturnTest {
         assertEquals("holomanga://myanimelist-auth", TrackerReturn.forLog("holomanga://myanimelist-auth?code=c&state=s"))
         assertEquals("(an address)", TrackerReturn.forLog("not an address"))
     }
+
+    @Test fun hikkaAndMangabakaReturnsAreTaken() {
+        assertTrue(TrackerReturn.isReturn("holomanga://hikka-auth?reference=r&state=s"))
+        assertTrue(TrackerReturn.isReturn("holomanga://mangabaka-auth?code=c&state=s"))
+        assertFalse(TrackerReturn.isReturn("holomanga://hikka-auth.evil.example/x"))
+        assertFalse(TrackerReturn.isReturn("holomanga://comick-auth?code=c&state=s"))
+        assertEquals("holomanga://hikka-auth", TrackerReturn.forLog("holomanga://hikka-auth?reference=r&state=s"))
+        assertEquals("holomanga://mangabaka-auth", TrackerReturn.forLog("holomanga://mangabaka-auth?code=c&state=s"))
+    }
+
+    @Test fun comickReturnsUseTheAppsOwnScheme() {
+        // The one-slash form is exactly what the site is given.
+        assertTrue(TrackerReturn.isReturn("dev.mangareader.app:/comick-auth?code=c&state=s"))
+        assertTrue(TrackerReturn.isReturn("dev.mangareader.app:/comick-auth"))
+        // The two-slash form is tolerated and handed on in the one-slash form.
+        assertTrue(TrackerReturn.isReturn("dev.mangareader.app://comick-auth?code=c&state=s"))
+        assertFalse(TrackerReturn.isReturn("dev.mangareader.app:/other"))
+        assertFalse(TrackerReturn.isReturn("dev.mangareader.app:/comick-auth-evil"))
+        assertFalse(TrackerReturn.isReturn("dev.mangareader.app://other"))
+        assertFalse(TrackerReturn.isReturn("holomanga://comick-auth"))
+        assertFalse(TrackerReturn.isReturn("dev.mangareader.app"))
+        val got = mutableListOf<String>()
+        TrackerReturn.engineReady { got += it }
+        TrackerReturn.receive("dev.mangareader.app:/comick-auth?code=c&state=s")
+        TrackerReturn.receive("dev.mangareader.app://comick-auth?code=d&state=t")
+        TrackerReturn.receive("dev.mangareader.app:/other")
+        assertEquals(listOf("dev.mangareader.app:/comick-auth?code=c&state=s", "dev.mangareader.app:/comick-auth?code=d&state=t"), got)
+        assertEquals("dev.mangareader.app:/comick-auth", TrackerReturn.forLog("dev.mangareader.app:/comick-auth?code=c&state=s"))
+    }
 }

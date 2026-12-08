@@ -40,7 +40,7 @@ fn searching(kind: i32, desktop: bool) -> (MangaDb, AppState, MangaItem) {
     let x = r.x + 5.0 + st.side_frame();
     st.on_touch(0, x, r.y + r.h * 0.5, 100, &db);
     st.on_touch(2, x, r.y + r.h * 0.5, 130, &db);
-    tap_row(&mut st, &db, "Link");
+    tap_row(&mut st, &db, "MyAnimeList");
     (db, st, m)
 }
 
@@ -153,7 +153,7 @@ fn linking_an_entry_not_on_the_list_adds_it() {
     assert_eq!((l.remote_id, l.title.as_str(), l.total_chapters), (1001, "Sousou no Frieren 1", 120));
     let w = wishes(&db);
     assert_eq!((w[0].field, w[0].value, w[0].by_hand), (Field::Add, 0.0, false));
-    assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackSheet, "the search closed, the sheet shows the block");
+    assert_eq!(st.modal_shape().unwrap().0, ModalKind::TrackDetail, "the search closed, the new link's page opens");
     // With chapters 1..=5 read here the entry starts as Reading with that progress.
     let (db, mut st, m) = searching(0, false);
     let ids: Vec<i64> = db.list_chapters(m.id).unwrap().into_iter().filter(|c| c.chapter_number <= 5.0).map(|c| c.id).collect();
@@ -172,7 +172,7 @@ fn linking_takes_the_lists_fields_and_pushes_higher_local_progress() {
     let ids: Vec<i64> = db.list_chapters(m.id).unwrap().into_iter().filter(|c| c.chapter_number <= 5.0).map(|c| c.id).collect();
     db.set_chapters_read(&ids, true).unwrap();
     results(&mut st, &db, 1, vec![found(1, true)]);
-    let entry = ListEntry { entry_id: 77, progress: 3, total: 120, status: Some(Status::Reading), score: 8.0, start_ms: 1_700_000_000_000, finish_ms: 0, private: false };
+    let entry = ListEntry { entry_id: 77, progress: 3, total: 120, status: Some(Status::Reading), score: 8.0, start_ms: 1_700_000_000_000, finish_ms: 0, private: false, repeats: 0 };
     st.on_tracking_event(Event::Looked { manga_id: m.id, tracker: MYANIMELIST, found: found(1, true), entry: Some(entry) }, &db);
     let l = store::get_link(db.conn(), m.id, MYANIMELIST).unwrap().unwrap();
     assert_eq!((l.score, l.status, l.library_id, l.start_date), (8.0, 1, 77, 1_700_000_000_000));

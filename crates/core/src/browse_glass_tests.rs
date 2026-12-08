@@ -108,9 +108,12 @@ fn the_browse_tab_returns_from_extensions() {
     st.open_extensions_tab();
     st.switch_main_tab(MainTab::Browse, &db);
     assert_eq!(st.browse_subtab, BrowseSubTab::Sources);
-    // Another tab and back also lands on the sources.
+    // Another tab and back lands on the Extensions page again; the tab pressed once more
+    // brings the sources.
     st.open_extensions_tab();
     st.switch_main_tab(MainTab::History, &db);
+    st.switch_main_tab(MainTab::Browse, &db);
+    assert_eq!(st.browse_subtab, BrowseSubTab::Extensions);
     st.switch_main_tab(MainTab::Browse, &db);
     assert_eq!(st.browse_subtab, BrowseSubTab::Sources);
 }

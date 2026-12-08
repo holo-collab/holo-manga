@@ -89,7 +89,7 @@ fn signed_in_the_switches_appear() {
     signed_in(&mut st, false);
     let rows = st.tracking_rows();
     let n: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
-    assert_eq!(n, vec!["AniList", "MyAnimeList", "Update after reading", "After Mark read", "Link library", "Sync log"]);
+    assert_eq!(n, vec!["AniList", "MyAnimeList", "Update after reading", "After Mark read", "Include sign-ins in backups", "Link library", "Sync log"]);
     // A sub-line is state or a value, never an explanation.
     assert_eq!(rows[0].1, "");
     assert_eq!(rows[0].2, SetRowKind::Value("Holo Tester".into()), "one short name, the account as its value: the row never wraps");
@@ -438,4 +438,57 @@ fn a_removed_extension_keeps_its_waiting_updates() {
     let rows = store::queue_items(db.conn()).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].last_error, "extension not available");
+}
+
+#[test]
+fn the_switch_is_off_by_default_and_shows_only_when_signed_in() {
+    let (db, mut st) = page();
+    assert!(!names(&st).iter().any(|n| n == "Include sign-ins in backups"), "signed out: no row");
+    signed_in(&mut st, false);
+    let rows = st.tracking_rows();
+    let i = rows.iter().position(|r| r.0 == "Include sign-ins in backups").expect("the row shows while signed in");
+    assert_eq!((rows[i].1.as_str(), &rows[i].2), ("", &SetRowKind::Toggle(false)));
+    assert!(!st.settings.tracking_backup_sign_ins);
+    st.on_tracking_row(i, &db);
+    assert!(st.settings.tracking_backup_sign_ins);
+    assert!(db.load_settings().tracking_backup_sign_ins);
+    assert_eq!(st.tracking_rows()[i].2, SetRowKind::Toggle(true));
+    st.on_tracking_row(i, &db);
+    assert!(!st.settings.tracking_backup_sign_ins);
+}
+
+#[test]
+fn all_twelve_sites_in_one_list_in_their_order() {
+    use holo_track::trackers::{COMICK, HIKKA, MANGABAKA};
+    let (_db, mut st) = page();
+    st.tracking.usable = holo_track::known().iter().copied().filter(|t| !holo_track::self_hosted(*t)).collect();
+    let n = names(&st);
+    assert_eq!(n, vec!["AniList", "MyAnimeList", "Kitsu", "MangaUpdates", "Shikimori", "Bangumi", "Hikka", "MangaBaka", "Comick"]);
+    // Mixed states: one signed in, one that needs signing in again.
+    st.tracking.accounts.push(TrackerAccount { tracker: HIKKA, name: "holo".into(), expired: false });
+    st.tracking.accounts.push(TrackerAccount { tracker: COMICK, name: "holo".into(), expired: true });
+    let rows = st.tracking_rows();
+    let at = |name: &str| rows.iter().find(|r| r.0 == name).cloned().unwrap();
+    assert_eq!(at("Hikka").2, SetRowKind::Value("holo".into()));
+    assert_eq!(at("MangaBaka").2, SetRowKind::Action("Sign in"));
+    assert_eq!((at("Comick").1.as_str(), at("Comick").2), ("Sign in again", SetRowKind::Action("Sign in")));
+    assert!(rows.iter().all(|r| r.1.is_empty() || r.1 == "Sign in again"), "no sentence on any row: {rows:?}");
+    assert_eq!(rows.iter().position(|r| r.0 == "Hikka"), Some(6), "{rows:?}");
+    // A site with no client in the build is not offered.
+    st.tracking.usable.retain(|t| *t != MANGABAKA);
+    assert!(!names(&st).contains(&"MangaBaka".to_string()));
+}
+
+#[test]
+fn the_new_sites_sign_in_with_the_browser_and_sign_out_with_a_question() {
+    use holo_track::trackers::{COMICK, HIKKA, MANGABAKA};
+    let (db, mut st) = page();
+    st.tracking.usable = vec![HIKKA, MANGABAKA, COMICK];
+    for t in [HIKKA, MANGABAKA, COMICK] {
+        st.tracking_sign_in(t);
+        assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(Job::SignIn { tracker }) if *tracker == t)), "{t}");
+    }
+    st.tracking.accounts.push(TrackerAccount { tracker: COMICK, name: "holo".into(), expired: false });
+    st.on_tracking_row(2, &db);
+    assert_eq!(st.tracking_alert().unwrap().title, "Sign out of Comick?");
 }

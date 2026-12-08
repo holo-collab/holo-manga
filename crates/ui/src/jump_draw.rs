@@ -58,7 +58,7 @@ fn draw_jump_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let wrap = list.note;
     let line = |i: usize| {
         let c = &rows[i];
-        ListLine { name: &c.name, sub: &c.sub, current: c.current, read: c.read, downloaded: c.downloaded, heading: c.heading, wrap: wrap && c.heading, lang: &c.lang, error: false, big: false, reserve: 0.0, cover: None }
+        ListLine { name: &c.name, sub: &c.sub, current: c.current, read: c.read, downloaded: c.downloaded, heading: c.heading, wrap: wrap && c.heading, lang: &c.lang, error: false, big: false, reserve: 0.0, cover: None, end: crate::list_part::ListEnd::None, quiet: false }
     };
     let spec = ListSpec {
         title: list.title,
@@ -70,6 +70,7 @@ fn draw_jump_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         line: &line,
         bar_fill,
         bar_under,
+        ends: Default::default(),
     };
     draw_list(gl, r, batch, st, pal, ink, soft, &spec);
     if let Some(words) = list.waiting {

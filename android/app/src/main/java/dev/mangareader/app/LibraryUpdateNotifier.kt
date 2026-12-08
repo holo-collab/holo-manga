@@ -106,10 +106,10 @@ class LibraryUpdateNotifier(private val activity: Context) {
         return b.build()
     }
 
-    fun done(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean, noConnection: Boolean = false, unreached: Int = 0, total: Int = 0) {
+    fun done(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean, noConnection: Boolean = false, unreached: Int = 0, total: Int = 0, stopped: Boolean = false, checked: Int = 0) {
         last = null
         nm.cancel(ID_PROGRESS)
-        val text = doneText(newChapters, updatedManga, failed, parseTitles(titles), anime, noConnection, unreached, total) ?: return
+        val text = doneText(newChapters, updatedManga, failed, parseTitles(titles), anime, noConnection, unreached, total, stopped, checked) ?: return
         val b = builder(CH_DONE)
             .setContentTitle(text.title)
             .setContentText(text.collapsed)
@@ -178,11 +178,14 @@ class LibraryUpdateNotifier(private val activity: Context) {
             noConnection: Boolean,
             unreached: Int = 0,
             total: Int = 0,
+            stopped: Boolean = false,
+            checked: Int = 0,
         ): DoneText? {
             if (noConnection) {
                 val line = "No connection. Will try again later."
                 return DoneText("Couldn't check for updates", line, listOf(line))
             }
+            if (stopped) return stoppedText(newItems, updatedTitles, failed, titles, anime, total, checked)
             if (newItems == 0 && failed == 0 && unreached == 0) return null
             val head = if (unreached > 0) {
                 "Checked ${(total - unreached).coerceAtLeast(0)} of $total · connection lost"
@@ -207,6 +210,29 @@ class LibraryUpdateNotifier(private val activity: Context) {
                 titles.size == 1 -> titleLine(titles[0])
                 else -> "${titleLine(titles[0])} +${titles.size - 1} more"
             }
+            return DoneText(head, collapsed, lines)
+        }
+
+        /** The person pressed Stop: how far it got comes first, then what it found. Always worth a notification. */
+        private fun stoppedText(newItems: Int, updatedTitles: Int, failed: Int, titles: List<Updated>, anime: Boolean, total: Int, checked: Int): DoneText {
+            val head = "Stopped · checked $checked of $total"
+            val lines = ArrayList<String>()
+            if (newItems > 0) lines.add(summaryTitle(newItems, updatedTitles, anime))
+            val room = MAX_LINES - (if (failed > 0) 1 else 0) - (if (newItems > 0) 1 else 0)
+            if (titles.size <= room) {
+                titles.forEach { lines.add(titleLine(it)) }
+            } else {
+                titles.take(room).forEach { lines.add(titleLine(it)) }
+                lines.add("+${titles.size - room} more")
+            }
+            if (failed > 0) lines.add(failedLine(failed))
+            val collapsed = when {
+                titles.size == 1 -> titleLine(titles[0])
+                titles.size > 1 -> "${titleLine(titles[0])} +${titles.size - 1} more"
+                failed > 0 -> failedLine(failed)
+                else -> summaryTitle(0, 0, anime)
+            }
+            if (lines.isEmpty()) lines.add(collapsed)
             return DoneText(head, collapsed, lines)
         }
 

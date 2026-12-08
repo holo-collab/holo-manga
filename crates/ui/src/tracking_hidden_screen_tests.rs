@@ -63,7 +63,7 @@ fn restored_links_draw_nothing_new_while_signed_out() {
     let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
     r.load_fonts();
     let mut pages = PagePass::new(&gl);
-    let tracking_kinds = [ModalKind::TrackSignIn, ModalKind::TrackQuestion, ModalKind::TrackSheet, ModalKind::TrackSearch];
+    let tracking_kinds = [ModalKind::TrackSignIn, ModalKind::TrackQuestion, ModalKind::TrackSheet, ModalKind::TrackDetail, ModalKind::TrackSearch];
     for size in [SIZES[1], SIZES[2]] {
         for look in [Look::Modern, Look::Classic] {
             let what = |s: &str| format!("{s} {} {look:?}", size.0);

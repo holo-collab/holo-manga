@@ -18,8 +18,12 @@ pub enum TrackingAct {
     Paste,
     /// Ends the attempt and closes the panel.
     Cancel,
-    /// A row of the tracking sheet.
+    /// A row of the tracking sheet's page for one tracker.
     Edit(Edit),
+    /// A summary row of the tracking sheet: opens that tracker's page.
+    Open(i32),
+    /// A summary row of a tracker whose sign-in ran out: signs in again.
+    SignIn(i32),
     /// Types a new search (the search line).
     NewSearch,
     /// Asks the list site again.
@@ -73,7 +77,25 @@ pub struct TrackingSheet {
     /// Where the list is ahead of the reading here: (tracker, its progress).
     pub list_ahead: Vec<(i32, i32)>,
     pub scroll: f32,
+    /// The tracker whose page is open; None is the summary list (page one).
+    pub page: Option<i32>,
+    /// Where the summary list was scrolled to while a page is open over it.
+    pub list_scroll: f32,
+    /// The sheet opened on the page itself (one site applies and it is linked): its back
+    /// control closes the sheet.
+    pub solo: bool,
     pub(crate) panel: std::rc::Rc<TrackingPanel>,
+}
+
+/// What stands at a row's right end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrackEnd {
+    #[default]
+    None,
+    /// The chevron of a row that opens a page.
+    Chevron,
+    /// One flat text button (its word); the whole row does what the button does.
+    Button(&'static str),
 }
 
 /// One row of the panel.
@@ -82,11 +104,11 @@ pub struct TrackingRow {
     pub name: String,
     /// The grey line: a value or a state, never an explanation.
     pub sub: String,
-    /// A block's heading (small words, no divider, no tap).
+    /// Small quiet words, no divider, no tap (a page's line with the entry's title).
     pub heading: bool,
-    /// The heading carries the block's three dots at its end.
-    pub dots: bool,
-    /// The list site whose block the row is in (0 in the sign-in panels).
+    /// What stands at the row's end.
+    pub end: TrackEnd,
+    /// The list site the row is about (0 in the sign-in panels).
     pub tracker: i32,
     /// The cover of a search result: the key it is kept under.
     pub cover: Option<String>,
@@ -115,6 +137,9 @@ pub struct TrackingPanel {
     pub kind: ModalKind,
     pub title: String,
     pub rows: Vec<TrackingRow>,
+    /// A tracker's page: its header has a back control at the left and the three dots at the
+    /// right, on a wide window too.
+    pub back: bool,
 }
 
 /// Where the parts of the open panel are (the list part's frame, one row height).
@@ -126,12 +151,14 @@ pub struct TrackingLayout {
     pub head: Rect,
     pub list: Rect,
     pub row_h: f32,
+    /// The panel hangs in the middle of a wide window (a phone's sheet has a grabber).
+    pub hung: bool,
+    /// The three dots of a tracker's page: a 44 dp touch area at the header's right end.
+    pub dots: Option<Rect>,
 }
 
 /// The most of the window a sheet takes before its rows scroll.
 const SHEET_MAX: f32 = 0.78;
-/// A block's three dots: the touch area's side.
-const DOTS_DP: f32 = 44.0;
 
 /// The width of the panel on a wide window: room for the Paste row on one line.
 const PANEL_W_DP: f32 = 440.0;
@@ -195,79 +222,179 @@ impl AppState {
             .unwrap_or_else(|| holo_track::tracker(tracker).map_or(ScoreFormat::Point10, |t| t.default_score))
     }
 
-    /// The panel's rows for the open title, from its links.
-    fn build_sheet_panel(&self, db: &MangaDb, m: &MangaItem, list_ahead: &[(i32, i32)]) -> TrackingPanel {
+    /// The trackers of the sheet's summary list, in the Settings page's order: signed in (one
+    /// that needs signing in again too, so its state shows), listing this kind of title.
+    fn tracking_sheet_trackers(&self, m: &MangaItem) -> Vec<i32> {
         let media = if m.kind == 1 { Media::Anime } else { Media::Manga };
-        let links = store::list_links(db.conn(), m.id).unwrap_or_default();
-        let tz = self.tz_offset_ms;
-        let mut rows: Vec<TrackingRow> = Vec::new();
-        for id in self.tracking_block_trackers(m) {
-            let Some(info) = holo_track::tracker(id) else { continue };
-            let Some(l) = links.iter().find(|l| l.tracker_id == id) else {
-                rows.push(TrackingRow { name: info.name.to_string(), heading: true, tracker: id, ..Default::default() });
-                rows.push(TrackingRow { name: "Link".into(), sub: "Not linked".into(), act: Some(TrackingAct::Edit(Edit::Link(id))), tracker: id, ..Default::default() });
-                continue;
-            };
-            let value = |name: &str, sub: String, e: Edit| TrackingRow { name: name.into(), sub, act: Some(TrackingAct::Edit(e)), tracker: id, ..Default::default() };
-            rows.push(TrackingRow { name: format!("{} \u{b7} {}", info.name, l.title), heading: true, dots: true, tracker: id, ..Default::default() });
-            let status = holo_track::status_of(id, l.status).map_or("Not set", |s| holo_track::status_word_on(id, s, media));
-            let mut status_row = value("Status", status.into(), Edit::Status(id));
-            if holo_track::self_hosted(id) {
-                // The server decides it from the chapters read: shown, never changed here.
-                status_row.act = None;
-            }
-            rows.push(status_row);
-            let total = if l.total_chapters > 0 { l.total_chapters.to_string() } else { "?".to_string() };
-            rows.push(value(if media == Media::Anime { "Episodes" } else { "Chapters" }, format!("{} / {total}", l.last_chapter_read.floor() as i32), Edit::Progress(id)));
-            let f = self.tracking_score_format(db, id);
-            // A site that keeps no scores shows no Score row.
-            let choices = score_choices(f);
-            if !choices.is_empty() {
-                let score = if l.score > 0.0 { choices[score_choice_of(f, l.score)].clone() } else { "Not set".to_string() };
-                rows.push(value("Score", score, Edit::Score(id)));
-            }
-            if info.dates {
-                let date = |ms: i64| if ms > 0 { holo_track::date::shown(ms, tz) } else { "Not set".to_string() };
-                rows.push(value("Started", date(l.start_date), Edit::Start(id)));
-                rows.push(value("Finished", date(l.finish_date), Edit::Finish(id)));
-            }
-            if info.private {
-                rows.push(value("Private", if l.private { "On" } else { "Off" }.into(), Edit::Private(id)));
-            }
-            if let Some(&(_, n)) = list_ahead.iter().find(|(t, _)| *t == id) {
-                let verb = if media == Media::Anime { "watched" } else { "read" };
-                rows.push(value(&format!("Mark 1-{n} {verb} here too"), String::new(), Edit::MarkHere(id)));
-            }
-            if media == Media::Anime && l.episode_offset == 0 {
-                let low = db.list_chapters(m.id).unwrap_or_default().into_iter().map(|c| Self::tracking_number(&c)).filter(|n| *n > 0.0).fold(f32::MAX, f32::min);
-                if low.is_finite() && low < f32::MAX && low >= 2.0 {
-                    rows.push(value(&format!("Count episode {} as 1", low.floor() as i32), String::new(), Edit::Offset(id)));
-                }
-            }
-        }
-        TrackingPanel { kind: ModalKind::TrackSheet, title: "Tracking".into(), rows }
+        holo_track::known()
+            .iter()
+            .copied()
+            .filter(|id| self.tracking.accounts.iter().any(|a| a.tracker == *id))
+            .filter(|id| holo_track::tracker(*id).is_some_and(|t| t.media.contains(&media)))
+            .filter(|id| !holo_track::self_hosted(*id) || self.tracking_hosted_sources(*id).contains(&m.source_id))
+            .collect()
     }
 
-    /// Opens the tracking sheet of the open title.
+    /// The one short line of a linked tracker's summary row: its status, the count, the score in
+    /// the site's own form, and "Waiting" while an update is waiting to be sent.
+    fn tracking_summary_line(&self, db: &MangaDb, id: i32, l: &TrackLink, media: Media, waiting: bool) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(s) = holo_track::status_of(id, l.status) {
+            parts.push(holo_track::status_word_on(id, s, media).to_string());
+        }
+        let total = if l.total_chapters > 0 { l.total_chapters.to_string() } else { "?".to_string() };
+        parts.push(format!("{} / {total}", l.last_chapter_read.floor() as i32));
+        let f = self.tracking_score_format(db, id);
+        let choices = score_choices(f);
+        if l.score > 0.0 && !choices.is_empty() {
+            let word = &choices[score_choice_of(f, l.score)];
+            parts.push(if word.contains('\u{2605}') { word.clone() } else { format!("\u{2605} {word}") });
+        }
+        if waiting {
+            parts.push("Waiting".to_string());
+        }
+        parts.join(" \u{b7} ")
+    }
+
+    /// Page one: a row for each tracker.
+    fn build_summary_panel(&self, db: &MangaDb, m: &MangaItem) -> TrackingPanel {
+        let media = if m.kind == 1 { Media::Anime } else { Media::Manga };
+        let links = store::list_links(db.conn(), m.id).unwrap_or_default();
+        let queue = store::queue_items(db.conn()).unwrap_or_default();
+        let mut rows: Vec<TrackingRow> = Vec::new();
+        for id in self.tracking_sheet_trackers(m) {
+            let Some(info) = holo_track::tracker(id) else { continue };
+            let name = info.name.to_string();
+            let expired = self.tracking.accounts.iter().any(|a| a.tracker == id && a.expired);
+            let row = if expired {
+                TrackingRow { name, sub: "Sign in again".into(), act: Some(TrackingAct::SignIn(id)), end: TrackEnd::Chevron, tracker: id, ..Default::default() }
+            } else if let Some(l) = links.iter().find(|l| l.tracker_id == id) {
+                let waiting = queue.iter().any(|q| q.wish.manga_id == m.id && q.wish.tracker == id);
+                TrackingRow { name, sub: self.tracking_summary_line(db, id, l, media, waiting), act: Some(TrackingAct::Open(id)), end: TrackEnd::Chevron, tracker: id, ..Default::default() }
+            } else {
+                TrackingRow { name, act: Some(TrackingAct::Edit(Edit::Link(id))), end: TrackEnd::Button("Link"), tracker: id, ..Default::default() }
+            };
+            rows.push(row);
+        }
+        TrackingPanel { kind: ModalKind::TrackSheet, title: "Tracking".into(), rows, back: false }
+    }
+
+    /// Page two: one tracker's rows, under a quiet line with the linked entry's title.
+    fn build_detail_panel(&self, db: &MangaDb, m: &MangaItem, id: i32, l: &TrackLink, list_ahead: &[(i32, i32)]) -> TrackingPanel {
+        let media = if m.kind == 1 { Media::Anime } else { Media::Manga };
+        let info = holo_track::tracker(id);
+        let tz = self.tz_offset_ms;
+        let mut rows: Vec<TrackingRow> = Vec::new();
+        let value = |name: &str, sub: String, e: Edit| TrackingRow { name: name.into(), sub, act: Some(TrackingAct::Edit(e)), tracker: id, ..Default::default() };
+        if !l.title.is_empty() {
+            rows.push(TrackingRow { name: l.title.clone(), heading: true, tracker: id, ..Default::default() });
+        }
+        let status = holo_track::status_of(id, l.status).map_or("Not set", |s| holo_track::status_word_on(id, s, media));
+        let mut status_row = value("Status", status.into(), Edit::Status(id));
+        if holo_track::self_hosted(id) {
+            // The server decides it from the chapters read: shown, never changed here.
+            status_row.act = None;
+        }
+        rows.push(status_row);
+        let total = if l.total_chapters > 0 { l.total_chapters.to_string() } else { "?".to_string() };
+        rows.push(value(if media == Media::Anime { "Episodes" } else { "Chapters" }, format!("{} / {total}", l.last_chapter_read.floor() as i32), Edit::Progress(id)));
+        let f = self.tracking_score_format(db, id);
+        // A site that keeps no scores shows no Score row.
+        let choices = score_choices(f);
+        if !choices.is_empty() {
+            let score = if l.score > 0.0 { choices[score_choice_of(f, l.score)].clone() } else { "Not set".to_string() };
+            rows.push(value("Score", score, Edit::Score(id)));
+        }
+        if info.is_some_and(|i| i.dates) {
+            let date = |ms: i64| if ms > 0 { holo_track::date::shown(ms, tz) } else { "Not set".to_string() };
+            rows.push(value("Started", date(l.start_date), Edit::Start(id)));
+            rows.push(value("Finished", date(l.finish_date), Edit::Finish(id)));
+        }
+        if info.is_some_and(|i| i.private) {
+            rows.push(value("Private", if l.private { "On" } else { "Off" }.into(), Edit::Private(id)));
+        }
+        if let Some(&(_, n)) = list_ahead.iter().find(|(t, _)| *t == id) {
+            let verb = if media == Media::Anime { "watched" } else { "read" };
+            rows.push(value(&format!("Mark 1-{n} {verb} here too"), String::new(), Edit::MarkHere(id)));
+        }
+        if media == Media::Anime && l.episode_offset == 0 {
+            let low = db.list_chapters(m.id).unwrap_or_default().into_iter().map(|c| Self::tracking_number(&c)).filter(|n| *n > 0.0).fold(f32::MAX, f32::min);
+            if low.is_finite() && low < f32::MAX && low >= 2.0 {
+                rows.push(value(&format!("Count episode {} as 1", low.floor() as i32), String::new(), Edit::Offset(id)));
+            }
+        }
+        TrackingPanel { kind: ModalKind::TrackDetail, title: info.map_or_else(String::new, |i| i.name.to_string()), rows, back: true }
+    }
+
+    /// The panel of the page asked for (a tracker's page when it has a link, else the summary),
+    /// and the page it really is.
+    fn build_sheet_panel(&self, db: &MangaDb, m: &MangaItem, list_ahead: &[(i32, i32)], page: Option<i32>) -> (TrackingPanel, Option<i32>) {
+        if let Some(id) = page.filter(|id| self.tracking_sheet_trackers(m).contains(id)) {
+            if let Some(l) = store::get_link(db.conn(), m.id, id).ok().flatten() {
+                return (self.build_detail_panel(db, m, id, &l, list_ahead), Some(id));
+            }
+        }
+        (self.build_summary_panel(db, m), None)
+    }
+
+    /// Opens the tracking sheet of the open title: on the summary list, or, when exactly one
+    /// tracker applies and it is linked, on that tracker's page.
     pub fn open_tracking_sheet(&mut self, db: &MangaDb) {
         if !self.tracking_button_shown() {
             return;
         }
         let Some(m) = self.detail_manga.clone() else { return };
-        let panel = std::rc::Rc::new(self.build_sheet_panel(db, &m, &[]));
-        self.tracking.sheet = Some(TrackingSheet { manga_id: m.id, list_ahead: Vec::new(), scroll: 0.0, panel });
+        let ids = self.tracking_sheet_trackers(&m);
+        let only = match ids.as_slice() {
+            [id] if !self.tracking.accounts.iter().any(|a| a.tracker == *id && a.expired) => Some(*id),
+            _ => None,
+        };
+        let (panel, page) = self.build_sheet_panel(db, &m, &[], only);
+        self.tracking.sheet = Some(TrackingSheet { manga_id: m.id, list_ahead: Vec::new(), scroll: 0.0, page, list_scroll: 0.0, solo: page.is_some(), panel: std::rc::Rc::new(panel) });
     }
 
     /// Builds the open sheet's rows again after something in it changed.
     pub(crate) fn rebuild_tracking_sheet(&mut self, db: &MangaDb) {
         let Some(m) = self.detail_manga.clone() else { return };
-        let Some(id) = self.tracking.sheet.as_ref().map(|s| s.manga_id).filter(|id| *id == m.id) else { return };
-        let ahead = self.tracking.sheet.as_ref().map(|s| s.list_ahead.clone()).unwrap_or_default();
-        let panel = std::rc::Rc::new(self.build_sheet_panel(db, &m, &ahead));
+        let Some((ahead, page)) = self.tracking.sheet.as_ref().filter(|s| s.manga_id == m.id).map(|s| (s.list_ahead.clone(), s.page)) else { return };
+        let (panel, now) = self.build_sheet_panel(db, &m, &ahead, page);
         if let Some(s) = self.tracking.sheet.as_mut() {
-            s.panel = panel;
-            let _ = id;
+            if now != page {
+                // The page has nothing left to show (its link was removed): the summary, where it was.
+                s.scroll = s.list_scroll;
+            }
+            s.page = now;
+            s.panel = std::rc::Rc::new(panel);
         }
+    }
+
+    /// Opens a tracker's page over the summary list.
+    pub(crate) fn tracking_open_page(&mut self, tracker: i32, db: &MangaDb) {
+        if let Some(s) = self.tracking.sheet.as_mut() {
+            s.list_scroll = s.scroll;
+            s.scroll = 0.0;
+            s.page = Some(tracker);
+        }
+        self.rebuild_tracking_sheet(db);
+    }
+
+    /// One level up from a tracker's page, to the summary list at the place it was left. False
+    /// when the sheet is not on a page, or opened on the page itself (nothing is behind it).
+    fn tracking_page_up(&mut self, db: &MangaDb) -> bool {
+        let Some(s) = self.tracking.sheet.as_mut().filter(|s| s.page.is_some() && !s.solo) else { return false };
+        s.page = None;
+        s.scroll = s.list_scroll;
+        self.rebuild_tracking_sheet(db);
+        true
+    }
+
+    /// Back, on the phone and from the page's back control: a question closes first, then a
+    /// sign-in, then a tracker's page goes up to the summary, then the sheet closes.
+    pub(crate) fn tracking_panel_back(&mut self, db: &MangaDb) -> bool {
+        if self.tracking.question.is_none() && self.tracking_search_open().is_none() && self.tracking.signing_in.is_none() && self.tracking.sign_in_failed.is_none() && self.tracking_sheet_open().is_some() && self.tracking_page_up(db) {
+            return true;
+        }
+        self.tracking_panel_dismiss()
     }
 
     /// The search that is open on this page.
@@ -283,16 +410,9 @@ impl AppState {
         (self.screen == Screen::MangaDetail && self.detail_manga.as_ref().is_some_and(|m| m.id == s.manga_id) && self.tracking_on()).then_some(s)
     }
 
-    /// Where the three dots of row `i` are: a 44 dp touch area at the row's end.
-    pub fn tracking_dots_rect(&self, i: usize) -> Option<Rect> {
-        let p = self.tracking_panel()?;
-        if !p.rows.get(i)?.dots {
-            return None;
-        }
-        let row = self.tracking_row_rect(i)?;
-        let d = self.density;
-        let s = DOTS_DP * d;
-        Some(Rect::new(row.x + row.w - 8.0 * d - s, row.y + (row.h - s) * 0.5, s, s))
+    /// Where the three dots of a tracker's page are: a 44 dp touch area at the header's right end.
+    pub fn tracking_dots_rect(&self) -> Option<Rect> {
+        self.tracking_sheet_layout()?.1.dots
     }
 
     /// How far the open panel's rows may scroll.
@@ -343,15 +463,15 @@ impl AppState {
         if let Some(s) = self.tracking_search_open() {
             return Some(std::rc::Rc::clone(&s.panel));
         }
-        if let Some(s) = self.tracking_sheet_open() {
-            return Some(std::rc::Rc::clone(&s.panel));
-        }
+        // A sign-in asked for from the sheet stands over it.
         if let Some((id, why)) = t.sign_in_failed.as_ref() {
             let mut row = TrackingRow::sentence(format!("Could not sign in: {why}"));
             row.error = true;
-            return Some(std::rc::Rc::new(TrackingPanel { kind: ModalKind::TrackSignIn, title: tracker_title(*id), rows: vec![row, TrackingRow::button("Cancel", TrackingAct::Cancel)] }));
+            return Some(std::rc::Rc::new(TrackingPanel { kind: ModalKind::TrackSignIn, title: tracker_title(*id), rows: vec![row, TrackingRow::button("Cancel", TrackingAct::Cancel)], back: false }));
         }
-        let id = t.signing_in?;
+        let Some(id) = t.signing_in else {
+            return self.tracking_sheet_open().map(|s| std::rc::Rc::clone(&s.panel));
+        };
         let password = holo_track::trackers::tracker(id).is_some_and(|t| t.sign_in == holo_track::trackers::SignInKind::Password);
         let mut wait = TrackingRow::sentence(if password { "Signing in" } else { "Finish signing in in your browser" });
         wait.waiting = true;
@@ -360,20 +480,22 @@ impl AppState {
             rows.push(TrackingRow::button(PASTE_ROW, TrackingAct::Paste));
         }
         rows.push(TrackingRow::button("Cancel", TrackingAct::Cancel));
-        Some(std::rc::Rc::new(TrackingPanel { kind: ModalKind::TrackSignIn, title: tracker_title(id), rows }))
+        Some(std::rc::Rc::new(TrackingPanel { kind: ModalKind::TrackSignIn, title: tracker_title(id), rows, back: false }))
     }
 
     /// Where the open panel stands: a sheet along the bottom on a phone, a panel in the middle
-    /// of a wide window, as the chapter list does.
+    /// of a wide window, as the chapter list does. A tracker's page has a header with a round
+    /// back control and the three dots on both.
     pub fn tracking_sheet_layout(&self) -> Option<(ModalKind, TrackingLayout)> {
         let p = self.tracking_panel()?;
         let d = self.density;
         let row_h = gp::LIST_ROW_DP * d;
         let body = p.rows.len() as f32 * row_h;
         let hung = self.desktop || self.is_unfolded_wide();
+        let bar_form = !hung || p.back;
         let (panel, sheet) = if hung {
             let w = (PANEL_W_DP * d).min(self.width - 2.0 * gp::SIDE_DP * d).max(1.0);
-            let chrome = gp::list_chrome_dp(false) * d;
+            let chrome = gp::list_chrome_dp(bar_form) * d;
             let room = (self.height - 2.0 * gp::SIDE_DP * d).max(chrome + 2.0 * row_h);
             let h = (chrome + body).min(room);
             (Rect::new((self.width - w) * 0.5, ((self.height - h) * 0.5).max(0.0), w, h), false)
@@ -383,8 +505,23 @@ impl AppState {
             let h = (chrome + body).min((self.height * SHEET_MAX).max(chrome + 2.0 * row_h));
             (Rect::new((self.width - w) * 0.5, self.sheet_bottom() - h, w, h), true)
         };
-        let f = gp::list_frame(panel, sheet, d);
-        Some((p.kind, TrackingLayout { panel, bar: f.bar, head: f.head, list: f.list, row_h }))
+        let _ = sheet;
+        let f = gp::list_frame(panel, bar_form, d);
+        let mut bar = f.bar;
+        let mut dots = None;
+        if let Some(b) = bar.as_mut() {
+            if hung {
+                // A panel in the middle of the window has no grabber.
+                b.grab = Rect::default();
+            }
+            if p.back {
+                let s = gp::CONTROL_DP * d;
+                let r = Rect::new(panel.x + panel.w - 12.0 * d - s, b.close.y, s, s);
+                b.title_w = (r.x - 8.0 * d - b.title_x).max(1.0);
+                dots = Some(r);
+            }
+        }
+        Some((p.kind, TrackingLayout { panel, bar, head: f.head, list: f.list, row_h, hung, dots }))
     }
 
     /// Row `i` of the open panel.
@@ -414,6 +551,10 @@ impl AppState {
             self.tracking.search = None;
             return true;
         }
+        if self.tracking.signing_in.is_some() || self.tracking.sign_in_failed.is_some() {
+            self.tracking_cancel_sign_in();
+            return true;
+        }
         if self.tracking_sheet_open().is_some() {
             self.tracking.sheet = None;
             return true;
@@ -426,22 +567,30 @@ impl AppState {
     pub(crate) fn tracking_panel_tap(&mut self, x: f32, y: f32, db: &MangaDb) -> bool {
         let Some(p) = self.tracking_panel() else { return false };
         let Some((_, l)) = self.tracking_sheet_layout() else { return false };
-        if !l.panel.contains(x, y) || l.bar.is_some_and(|b| b.close.contains(x, y)) {
+        if !l.panel.contains(x, y) {
             self.tracking_panel_dismiss();
+            return true;
+        }
+        if l.bar.is_some_and(|b| b.close.contains(x, y)) {
+            // The round control: a page's back, a summary's close.
+            if p.back {
+                self.tracking_panel_back(db);
+            } else {
+                self.tracking_panel_dismiss();
+            }
+            return true;
+        }
+        if let Some(dots) = l.dots.filter(|r| r.contains(x, y)) {
+            let page = self.tracking.sheet.as_ref().and_then(|s| s.page);
+            if let Some(t) = page {
+                self.choice_menu = Some((Choice::TrackingBlock(t), dots));
+            }
             return true;
         }
         if y < l.list.y || y >= l.list.y + l.list.h {
             return true;
         }
         let i = ((y - l.list.y + self.tracking_scroll()) / l.row_h).floor() as usize;
-        if let Some(dots) = self.tracking_dots_rect(i) {
-            if dots.contains(x, y) {
-                if let Some(t) = self.tracking_row_tracker(i) {
-                    self.choice_menu = Some((Choice::TrackingBlock(t), dots));
-                }
-                return true;
-            }
-        }
         match p.rows.get(i).and_then(|r| r.act) {
             Some(TrackingAct::Cancel) => {
                 self.tracking_cancel_sign_in();
@@ -453,6 +602,8 @@ impl AppState {
                 initial: String::new(),
             }),
             Some(TrackingAct::Edit(e)) => self.tracking_edit(e, i, db),
+            Some(TrackingAct::Open(t)) => self.tracking_open_page(t, db),
+            Some(TrackingAct::SignIn(t)) => self.tracking_sign_in(t),
             Some(TrackingAct::NewSearch) => {
                 let (name, q) = self.tracking.search.as_ref().map(|s| (tracker_name(s.tracker), s.query.clone())).unwrap_or_default();
                 self.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_TRACK_SEARCH, title: format!("Search {name}"), hint: "Name, or id:123".into(), initial: q });
@@ -772,7 +923,7 @@ impl AppState {
             looking: false,
             failed: None,
             scroll: 0.0,
-            panel: std::rc::Rc::new(TrackingPanel { kind: ModalKind::TrackSearch, title: String::new(), rows: Vec::new() }),
+            panel: std::rc::Rc::new(TrackingPanel { kind: ModalKind::TrackSearch, title: String::new(), rows: Vec::new(), back: false }),
             covers: Vec::new(),
         });
         self.tracking_search_for(title);
@@ -867,6 +1018,8 @@ impl AppState {
         };
         let mut wish: Option<(Field, f64)> = None;
         let mut ahead: Option<i32> = None;
+        // The link was asked for from the sheet (a search over it, or a server's Link row).
+        let from_sheet = hosted || self.tracking.search.as_ref().is_some_and(|s| s.manga_id == m.id && s.tracker == tracker);
         // More read here than the site has chapters: the site's total is as far as it can go.
         let cap = |total: i32| if total > 0 { local.min(total) } else { local };
         match entry {
@@ -929,7 +1082,12 @@ impl AppState {
             }
         }
         self.tracking.more_count = self.tracking_link_count(db);
-        self.rebuild_tracking_sheet(db);
+        // Linked from the summary: the new link's page opens.
+        if from_sheet && self.tracking.sheet.as_ref().is_some_and(|s| s.manga_id == m.id && s.page.is_none()) {
+            self.tracking_open_page(tracker, db);
+        } else {
+            self.rebuild_tracking_sheet(db);
+        }
     }
 
     /// The covers the open search wants, as (key, address): asked for through the cover path
@@ -1005,7 +1163,7 @@ impl AppState {
                 }
             }
         }
-        let panel = std::rc::Rc::new(TrackingPanel { kind: ModalKind::TrackSearch, title: format!("Find on {name}"), rows });
+        let panel = std::rc::Rc::new(TrackingPanel { kind: ModalKind::TrackSearch, title: format!("Find on {name}"), rows, back: false });
         if let Some(s) = self.tracking.search.as_mut() {
             s.panel = panel;
             s.covers = covers;

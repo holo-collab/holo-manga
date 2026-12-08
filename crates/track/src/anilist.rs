@@ -28,7 +28,8 @@ fn status_word(s: Status) -> &'static str {
         Status::Completed => "COMPLETED",
         Status::OnHold => "PAUSED",
         Status::Dropped => "DROPPED",
-        Status::Planned => "PLANNING",
+        // Considering is MangaBaka's; no site here has it, so it reads as planned.
+        Status::Planned | Status::Considering => "PLANNING",
         Status::Rereading => "REPEATING",
     }
 }
@@ -129,6 +130,7 @@ fn read_entry_value(e: &Value, total: i32) -> ListEntry {
         start_ms: day_of(&e["startedAt"]),
         finish_ms: day_of(&e["completedAt"]),
         private: e["private"].as_bool().unwrap_or(false),
+        ..Default::default()
     }
 }
 
