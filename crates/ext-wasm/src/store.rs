@@ -23,6 +23,9 @@ pub struct SourceDesc {
     /// The module has a preference screen (the sixth field of the line; absent means none).
     #[serde(default)]
     pub settings: bool,
+    /// The source lists anime (the seventh field of the line: `anime`; absent means manga).
+    #[serde(default)]
+    pub anime: bool,
 }
 
 /// What is kept about an installed extension.

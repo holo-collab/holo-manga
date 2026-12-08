@@ -266,7 +266,7 @@ impl AppState {
         let (now, waiting, failed) = self.downloads_counts();
         (self.width.to_bits(), self.density.to_bits(), self.modern(), self.desktop, self.new_look_note_shown(), self.measure_gen.get(), self.more_columns().0).hash(&mut h);
         (self.private_vault_exists, self.private_unlocked, self.private_has_bio, self.private_library.len()).hash(&mut h);
-        (self.categories.len(), self.translating.len(), now, waiting, failed).hash(&mut h);
+        (self.categories.len(), self.translating.len(), now, waiting, failed, self.platform_lacks.len()).hash(&mut h);
         self.addons_summary().hash(&mut h);
         h.finish()
     }
@@ -286,6 +286,7 @@ impl AppState {
         let d = self.density;
         // The board's three cards. Classic keeps the old thin groups: Private library alone.
         let modern = self.modern();
+        let lacks_translation = self.platform_lacks.contains(&Lacks::Translation);
         let all_groups: [&[MoreRow]; 4] = [&[DownloadedOnly, Incognito], &[PrivateLibrary], &[Categories, Downloads, Addons, Translations], &[Settings, About]];
         let modern_groups: [&[MoreRow]; 3] = [&[DownloadedOnly, Incognito], &[PrivateLibrary, Categories, Downloads, Addons, Translations], &[Settings, About]];
         let (cols, col_w) = self.more_columns();
@@ -316,7 +317,7 @@ impl AppState {
                 }
                 (self.content_left(), self.content_width())
             };
-            for row in g.iter() {
+            for row in g.iter().filter(|r| !(lacks_translation && **r == Translations)) {
                 let (title, desc) = self.more_row_text(*row);
                 // Modern: one line cut with an ellipsis, unless the row is marked two (then
                 // measured). A one-line row needs no measuring at all.
@@ -356,7 +357,7 @@ impl AppState {
     fn hub_key(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (self.width.to_bits(), self.density.to_bits(), self.modern(), self.desktop, self.measure_gen.get()).hash(&mut h);
+        (self.width.to_bits(), self.density.to_bits(), self.modern(), self.desktop, self.measure_gen.get(), self.hub_sections().len()).hash(&mut h);
         h.finish()
     }
 
@@ -375,13 +376,13 @@ impl AppState {
         let mut info = HubInfo::default();
         let complete = true;
         let mut y = if self.modern() { super::glass_parts::PAGE_TOP_DP * self.density } else { 0.0 };
-        for (i, sec) in SettingsSection::HUB.iter().enumerate() {
-            let _ = sec;
+        let hub_len = self.hub_sections().len();
+        for i in 0..hub_len {
             info.tops[i] = y;
             info.lines[i] = (0, 0);
             y += if self.modern() { super::glass_parts::row_min_dp(0) } else { ROW_H } * self.density;
         }
-        info.tops[SettingsSection::HUB.len()] = y;
+        info.tops[hub_len] = y;
         let rc = std::rc::Rc::new(info);
         let mut c = self.row_cache.borrow_mut();
         c.hub_key = key;
@@ -446,18 +447,18 @@ impl AppState {
 
     /// Top of Settings hub row `i`, from the top of the list.
     pub fn hub_row_top(&self, i: usize) -> f32 {
-        self.hub_info().tops[i.min(SettingsSection::HUB.len())]
+        self.hub_info().tops[i.min(self.hub_sections().len())]
     }
 
     /// Total height of the Settings hub list.
     pub fn hub_total_h(&self) -> f32 {
-        self.hub_info().tops[SettingsSection::HUB.len()]
+        self.hub_info().tops[self.hub_sections().len()]
     }
 
     /// Which hub row a point `rel_y` down the list (before scrolling) is in.
     pub fn hub_row_at(&self, rel_y: f32) -> Option<usize> {
         let t = self.hub_info().tops;
-        (0..SettingsSection::HUB.len()).find(|&i| rel_y >= t[i] && rel_y < t[i + 1])
+        (0..self.hub_sections().len()).find(|&i| rel_y >= t[i] && rel_y < t[i + 1])
     }
 
     /// Where the first row starts, before scrolling: under the header, and under the

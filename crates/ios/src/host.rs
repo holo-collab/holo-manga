@@ -45,6 +45,14 @@ pub enum Msg {
     Toast(String),
     DownloadProgress { chapter_id: i64, done: i32, total: i32 },
     DownloadDone { chapter_id: i64, dir: String, err: Option<String> },
+    /// An episode's servers and videos as JSON (tokens wrapped, see `anime`), or why not.
+    Videos { json: String, err: String },
+    /// The videos of a lazy server.
+    Hoster { token: String, json: String, err: String },
+    /// One video made playable (its address and headers), or why not.
+    Resolved { token: String, json: String, err: String },
+    /// A subtitle file's text.
+    Subtitle { url: String, text: String, err: String },
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -162,17 +170,19 @@ impl Host {
                     BrowseFeed::Search => Feed::Filtered(&query, &filters),
                 };
                 let t = Instant::now();
+                let anime = s.engine.is_anime(source_id);
                 let got = s.engine.feed(source_id, feed, page.max(1) as u32);
                 log::info!("feed {source_id} page {page}: {} in {} ms", got.as_ref().map_or_else(|e| e.clone(), |g| format!("{} titles", g.0.len())), t.elapsed().as_millis());
                 let err = got.as_ref().err().cloned();
                 let (items, more) = got.unwrap_or_default();
-                let items = items.iter().map(|t| manga_item(source_id, t)).collect();
+                let items = items.iter().map(|t| manga_item(source_id, anime, t)).collect();
                 s.say(Msg::Feed { source_id, page, items, more, err });
             }),
             AppCmd::FetchGlobalSearch { source_id, query } | AppCmd::FetchMigrateMatch { source_id, query } => self.lists.run(move || {
+                let anime = s.engine.is_anime(source_id);
                 let got = s.engine.feed(source_id, Feed::Search(&query), 1);
                 let err = got.as_ref().err().cloned();
-                let items = got.map(|(i, _)| i.iter().map(|t| manga_item(source_id, t)).collect()).unwrap_or_default();
+                let items = got.map(|(i, _)| i.iter().map(|t| manga_item(source_id, anime, t)).collect()).unwrap_or_default();
                 s.say(Msg::GlobalSearch { source_id, query, items, err });
             }),
             // A module that has no filters, or does not know the command yet, gives none.
@@ -185,10 +195,11 @@ impl Host {
             }),
             AppCmd::FetchMangaDetails { source_id, manga_url } => self.lists.run(move || {
                 let t = Instant::now();
+                let anime = s.engine.is_anime(source_id);
                 let got = s.engine.details(source_id, &manga_url);
                 log::info!("details {source_id}: {} in {} ms", if got.is_ok() { "ok" } else { "failed" }, t.elapsed().as_millis());
                 let err = got.as_ref().err().cloned();
-                s.say(Msg::Details { item: Box::new(got.map(|t| manga_item(source_id, &t)).unwrap_or_default()), err });
+                s.say(Msg::Details { item: Box::new(got.map(|t| manga_item(source_id, anime, &t)).unwrap_or_default()), err });
             }),
             AppCmd::FetchChapters { source_id, manga_url, .. } => self.lists.run(move || {
                 let t = Instant::now();
@@ -262,7 +273,38 @@ impl Host {
                     let _ = std::fs::remove_dir_all(dir);
                 })
             }
+            AppCmd::FetchVideos { source_id, episode_url } => self.lists.run(move || {
+                let t = Instant::now();
+                let got = s.engine.videos(source_id, &episode_url);
+                log::info!("videos {source_id}: {} in {} ms", got.as_ref().map_or_else(|e| e.clone(), |_| "ok".into()), t.elapsed().as_millis());
+                s.say(match got {
+                    Ok(json) => Msg::Videos { json: crate::anime::wrap_servers(source_id, &json), err: String::new() },
+                    Err(err) => Msg::Videos { json: "[]".into(), err },
+                });
+            }),
+            AppCmd::LoadHoster { token } => self.lists.run(move || {
+                let got = crate::anime::unwrap(&token).ok_or_else(|| "the server isn't known".to_string()).and_then(|(src, t)| s.engine.hoster(src, t).map(|j| crate::anime::wrap_videos(src, &j)));
+                s.say(match got {
+                    Ok(json) => Msg::Hoster { token, json, err: String::new() },
+                    Err(err) => Msg::Hoster { token, json: "[]".into(), err },
+                });
+            }),
+            AppCmd::ResolveVideo { token } => self.lists.run(move || {
+                let got = crate::anime::unwrap(&token).ok_or_else(|| "the video isn't known".to_string()).and_then(|(src, t)| s.engine.resolve(src, t).map(|j| crate::anime::wrap_one(src, &j)));
+                s.say(match got {
+                    Ok(json) => Msg::Resolved { token, json, err: String::new() },
+                    Err(err) => Msg::Resolved { token, json: String::new(), err },
+                });
+            }),
+            AppCmd::FetchSubtitle { url, headers } => self.images.run(move || {
+                let req = Request { method: "GET".into(), url: url.clone(), headers, body: Vec::new() };
+                s.say(match s.fetch(&req) {
+                    Ok(b) => Msg::Subtitle { url, text: String::from_utf8_lossy(&b).into_owned(), err: String::new() },
+                    Err(err) => Msg::Subtitle { url, text: String::new(), err },
+                });
+            }),
             AppCmd::OpenSourceSettings { source_id } => self.lists.run(move || s.send_settings(source_id)),
+            AppCmd::SetSourceSetting { source_id, key, value_json } => self.set_source_setting(source_id, key, value_json),
             other => return Some(other),
         }
         None
@@ -314,7 +356,7 @@ impl Shared {
                     is_nsfw: d.nsfw != 0,
                     is_local: false,
                     base_url: s.site.clone(),
-                    kind: 0,
+                    kind: i32::from(s.anime),
                     configurable: s.settings,
                 })
             })
@@ -348,7 +390,7 @@ impl Shared {
                         installed_code: installed.get(&e.pkg).copied().unwrap_or(0),
                         installed_version: String::new(),
                         source_ids: e.sources.iter().map(|s| s.id).collect(),
-                        kind: 0,
+                        kind: i32::from(e.kind == "anime"),
                     })
                     .collect();
                 self.say(Msg::Repo(url.to_string(), Ok(list)));
@@ -557,10 +599,10 @@ fn remove_half_downloads(downloads: &Path) {
     }
 }
 
-fn manga_item(source_id: i64, t: &Title) -> MangaItem {
+fn manga_item(source_id: i64, anime: bool, t: &Title) -> MangaItem {
     MangaItem {
         source_id,
-        kind: 0,
+        kind: i32::from(anime),
         url: t.url.clone(),
         title: t.title.clone(),
         author: t.author.clone(),
@@ -664,6 +706,7 @@ mod tests {
     /// Plays the extension behind the test module (see holo_ext_wasm::testing).
     struct Site {
         pictures: String,
+        anime: bool,
     }
 
     impl Net for Site {
@@ -672,7 +715,12 @@ mod tests {
             let p = &self.pictures;
             let body = match cmd.split(' ').next().unwrap_or("") {
                 "version" => "OK\n2\n".to_string(),
+                "sources" if self.anime => "OK\n77\ten\tFake\ttrue\thttps://fake.example\tfalse\tanime\n".to_string(),
                 "sources" => "OK\n77\ten\tFake\ttrue\thttps://fake.example\n".to_string(),
+                "episodes" if self.anime => "OK\n/e/2\tEpisode 2\t2.0\t1700000000000\t\n/e/1\tEpisode 1\t1.0\t1690000000000\t\n".to_string(),
+                "videos" => format!("OK\n[{{\"name\":\"Direct\",\"token\":\"h|0\",\"lazy\":false,\"videos\":[{{\"token\":\"v|0\",\"title\":\"1080p\",\"url\":\"{p}/a.mp4\",\"headers\":{{}},\"subtitles\":[{{\"url\":\"{p}/en.vtt\",\"lang\":\"en\"}}]}}]}},{{\"name\":\"Later\",\"token\":\"h|1\",\"lazy\":true,\"videos\":[]}}]\n"),
+                "hoster" => "OK\n[{\"token\":\"v|1\",\"title\":\"720p\",\"url\":\"\"}]\n".to_string(),
+                "resolve" => format!("OK\n{{\"token\":\"v|1\",\"title\":\"720p\",\"url\":\"{p}/b.mp4\",\"headers\":{{\"Referer\":\"https://fake.example/\"}}}}\n"),
                 "popular" => format!("OK\nhasNextPage\tfalse\n/t/1\tFirst\t{p}/c.png\n"),
                 "details" => "OK\ntitle\tFirst\nauthor\tSomeone\nstatus\t1\n".to_string(),
                 "chapters" => "OK\n/c/2\tChapter 2\t2.0\t1700000000000\t\n/c/1\tChapter 1\t1.0\t1690000000000\t\n".to_string(),
@@ -703,6 +751,10 @@ mod tests {
     }
 
     fn rig(name: &str) -> Rig {
+        rig_with(name, false)
+    }
+
+    fn rig_with(name: &str, anime: bool) -> Rig {
         let d = dir(name);
         let module = wat::parse_str(holo_ext_wasm::testing::fake_module_wat(2)).unwrap();
         let sha: String = {
@@ -719,10 +771,11 @@ mod tests {
             ("/fake.wasm".to_string(), module),
             ("/c.png".to_string(), png()),
             ("/p0.png".to_string(), png()),
+            ("/en.vtt".to_string(), b"WEBVTT\n\n00:00.000 --> 00:01.000\nHello\n".to_vec()),
         ]);
         let base = serve(files, heads.clone());
         let paths = Paths { data: d.join("d"), caches: d.join("c"), documents: d.join("f") };
-        let engine = Engine::new(paths.data.join("extensions"), Arc::new(Site { pictures: base.clone() }), Options::default());
+        let engine = Engine::new(paths.data.join("extensions"), Arc::new(Site { pictures: base.clone(), anime }), Options::default());
         let (tx, woke) = channel();
         let host = Host::with_engine(&paths, Arc::new(move || {
             let _ = tx.send(());
@@ -812,9 +865,47 @@ mod tests {
 
         let got = r.ask(AppCmd::OpenSourceSettings { source_id: 77 });
         assert!(matches!(got.as_slice(), [Msg::Settings { source_id: 77, json, err }] if json.contains("saver") && err.is_empty()));
-        r.host.set_source_setting(77, "saver".into(), "true".into());
+        // The page asks through the shared request; the module saves it and the screen comes again.
+        assert!(r.host.handle(AppCmd::SetSourceSetting { source_id: 77, key: "saver".into(), value_json: "true".into() }).is_none());
         let got = r.answers();
         assert!(matches!(got.as_slice(), [Msg::Settings { source_id: 77, .. }]), "the screen is sent again after a change");
+        let _ = std::fs::remove_dir_all(&r.d);
+    }
+
+    #[test]
+    fn an_anime_source_lists_episodes_and_gives_videos_servers_and_subtitles_to_the_player() {
+        let r = rig_with("anime", true);
+        let got = r.ask(AppCmd::FetchRepoIndex { repo_url: format!("{}/index.json", r.base) });
+        let [Msg::Repo(_, Ok(list))] = got.as_slice() else { panic!("a list") };
+        let got = r.ask(AppCmd::InstallExtension { apk_url: list[0].apk.clone(), pkg_name: "test.fake".into() });
+        let Some(Msg::Sources(sources)) = got.iter().find(|m| matches!(m, Msg::Sources(_))) else { panic!("the sources") };
+        assert_eq!(sources[0].kind, 1, "the app lists it as an anime source");
+        // Its titles are anime titles (the app opens the player for them, not the reader).
+        let got = r.ask(AppCmd::FetchSourceFeed { source_id: 77, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() });
+        assert!(matches!(got.as_slice(), [Msg::Feed { items, .. }] if items[0].kind == 1));
+        let got = r.ask(AppCmd::FetchMangaDetails { source_id: 77, manga_url: "/t/1".into() });
+        assert!(matches!(got.as_slice(), [Msg::Details { item, .. }] if item.kind == 1));
+        // The episodes come as the chapter list does.
+        let got = r.ask(AppCmd::FetchChapters { source_id: 77, manga_url: "/t/1".into(), background: false });
+        assert!(matches!(got.as_slice(), [Msg::Chapters { chapters, err: None, .. }] if chapters.len() == 2 && chapters[0].name == "Episode 2"));
+        // The servers: a ready one and a lazy one; the tokens say which source they came from.
+        let got = r.ask(AppCmd::FetchVideos { source_id: 77, episode_url: "/e/1".into() });
+        let [Msg::Videos { json, err }] = got.as_slice() else { panic!("videos") };
+        assert!(err.is_empty());
+        let v: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!((v[0]["videos"][0]["token"].as_str(), v[1]["token"].as_str(), v[1]["lazy"].as_bool()), (Some("s77|v|0"), Some("s77|h|1"), Some(true)));
+        let got = r.ask(AppCmd::LoadHoster { token: "s77|h|1".into() });
+        assert!(matches!(got.as_slice(), [Msg::Hoster { token, json, err }] if token == "s77|h|1" && json.contains("s77|v|1") && err.is_empty()));
+        let got = r.ask(AppCmd::ResolveVideo { token: "s77|v|1".into() });
+        let [Msg::Resolved { token, json, err }] = got.as_slice() else { panic!("resolved") };
+        assert!(err.is_empty() && token == "s77|v|1" && json.contains("/b.mp4") && json.contains("Referer"), "{json}");
+        // A token from nowhere is an error the player can show, not a crash.
+        let got = r.ask(AppCmd::ResolveVideo { token: "tio|x".into() });
+        assert!(matches!(got.as_slice(), [Msg::Resolved { err, .. }] if !err.is_empty()));
+        // The subtitle file is fetched with the video's headers.
+        let got = r.ask(AppCmd::FetchSubtitle { url: format!("{}/en.vtt", r.base), headers: vec![("Referer".into(), "https://fake.example/".into())] });
+        assert!(matches!(got.as_slice(), [Msg::Subtitle { text, err, .. }] if text.contains("Hello") && err.is_empty()));
+        assert!(r.heads.lock().unwrap().iter().any(|h| h.starts_with("GET /en.vtt") && h.contains("eferer: https://fake.example/")));
         let _ = std::fs::remove_dir_all(&r.d);
     }
 

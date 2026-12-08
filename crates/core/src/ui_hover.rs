@@ -688,6 +688,7 @@ impl AppState {
             SettingsSection::Tracking => self.tracking_rows().len(),
             SettingsSection::AiService => self.ai_service_rows().len(),
             SettingsSection::Torrentio => self.torrentio_rows().len(),
+            SettingsSection::Extension => self.ext_settings_rows().len(),
             SettingsSection::About => 5,
         }
     }
@@ -1173,7 +1174,7 @@ impl AppState {
     fn settings_hub_spots(&self, out: &mut Vec<HoverSpot>) {
         let hb = self.header_bottom();
         let hub = self.hub_info();
-        for i in 0..SettingsSection::HUB.len() {
+        for i in 0..self.hub_sections().len() {
             let rect = if self.modern() {
                 let r = self.hub_card_rect(i);
                 Rect::new(r.x, hb - self.scroll_y + r.y, r.w, r.h)

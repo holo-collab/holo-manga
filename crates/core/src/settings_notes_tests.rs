@@ -314,3 +314,46 @@ fn the_guide_has_no_backups_step_where_there_are_no_timed_backups() {
     again.show_setup_if_needed();
     assert_eq!(again.screen, Screen::Setup(SetupPage::Lists));
 }
+
+#[test]
+fn a_platform_that_cannot_translate_lists_no_translation_page_or_queue_and_the_rows_it_lists_open_themselves() {
+    use super::Lacks;
+    for look in [Look::Modern, Look::Classic] {
+        let (db, mut st) = phone(look, SettingsSection::Appearance);
+        st.screen = Screen::Settings;
+        assert_eq!(st.hub_sections().len(), 8);
+        let more: Vec<&str> = st.more_infos().iter().map(|i| i.title).collect();
+        assert!(more.contains(&"Translation queue"), "{look:?}");
+        st.platform_lacks = vec![Lacks::Translation];
+        let hub = st.hub_sections();
+        assert_eq!(hub.len(), 7);
+        assert!(!hub.contains(&SettingsSection::Translation) && hub.contains(&SettingsSection::Tracking));
+        let more: Vec<&str> = st.more_infos().iter().map(|i| i.title).collect();
+        assert!(!more.contains(&"Translation queue") && more.contains(&"Add-ons") && more.contains(&"Settings"), "{more:?}");
+        // A tap on the last row opens Tracking.
+        st.height = 2000.0;
+        let hb = st.header_bottom();
+        let y = hb + st.hub_row_top(6) + st.hub_row_h(6) * 0.5;
+        st.on_touch(0, 100.0, y, 70_000, &db);
+        st.on_touch(2, 100.0, y, 70_040, &db);
+        assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Tracking), "{look:?}");
+    }
+}
+
+#[test]
+fn a_platform_that_does_not_unfold_lists_no_two_pages_row() {
+    use super::Lacks;
+    let sec = SettingsSection::Reader;
+    let (db, mut st) = phone(Look::Modern, sec);
+    let full = names(&st, sec);
+    assert!(full.contains(&"Two pages when unfolded".to_string()));
+    st.platform_lacks = vec![Lacks::Unfolding];
+    let now = names(&st, sec);
+    assert_eq!(now.len(), full.len() - 1);
+    assert!(!now.contains(&"Two pages when unfolded".to_string()));
+    let at = now.iter().position(|n| n == "Keep screen on").unwrap();
+    let before = st.settings.keep_screen_on;
+    st.height = 2000.0;
+    tap_listed(&mut st, &db, sec, at, 80_000);
+    assert_ne!(st.settings.keep_screen_on, before);
+}

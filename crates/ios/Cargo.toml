@@ -28,6 +28,9 @@ serde_json = "1"
 ureq = "3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 
+[build-dependencies]
+cc = "1"
+
 [dev-dependencies]
 wat = "1"
 sha2 = "0.10"

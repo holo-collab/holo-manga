@@ -28,6 +28,21 @@
 //!   (the third field is left out or empty: the source's own defaults)
 //! - `settings <lang>` -> the extension's preference screen (see [Engine::settings])
 //! - `setsetting <lang> <key>\t<value json>` -> `ok` once saved through the `pref_set` import
+//!
+//! Anime (also runtime 3): a module whose sources list anime puts `anime` in the seventh field
+//! of their `sources` line (the sixth is `settings`: `true` or `false`). Such a source is asked
+//! for `episodes <lang> <url>` where a manga source is asked for `chapters` (same answer: `url
+//! name number date scanlator`); `popular`, `latest`, `search`, `details`, `filters`,
+//! `settings` and `setsetting` are as for manga. The videos of an episode:
+//! - `videos <lang> <episode url>` -> ONE line, a JSON array of servers: `{"name": s, "token": s,
+//!   "lazy": bool, "videos": [video]}`; a `lazy` server lists its videos only when asked
+//! - `hoster <lang> <server token>` -> a JSON array of videos
+//! - `resolve <lang> <video token>` -> ONE video as a JSON object, the address filled in
+//!
+//! A video is `{"token": s, "title": s, "url": s, "preferred": bool, "headers": {name: value},
+//! "subtitles": [{"url": s, "lang": s}], "audio": [{"url": s, "lang": s}], "detail": s}`. A
+//! token must describe the thing completely: the module may have been stopped and started again
+//! between the asks, so nothing may depend on what an earlier call left in its memory.
 
 use crate::index::{self, Entry};
 use crate::instance::{Code, Instance, Prefs, Setup};
@@ -157,6 +172,7 @@ pub fn parse_sources(text: &str) -> Vec<SourceDesc> {
                 latest: f.get(3).is_some_and(|v| v == "true"),
                 site: f.get(4).cloned().unwrap_or_default(),
                 settings: f.get(5).is_some_and(|v| v == "true"),
+                anime: f.get(6).is_some_and(|v| v == "anime"),
             })
         })
         .collect()
@@ -243,6 +259,16 @@ fn json_array(text: &str) -> String {
     match serde_json::from_str::<serde_json::Value>(t) {
         Ok(v) if v.is_array() => t.to_string(),
         _ => "[]".to_string(),
+    }
+}
+
+/// The answer if it is the JSON array (or object) asked for; otherwise an error naming what the
+/// module said (a module of the older set answers an error, which is passed on).
+fn json_value(text: &str, array: bool) -> Result<String, String> {
+    let t = text.trim();
+    match serde_json::from_str::<serde_json::Value>(t) {
+        Ok(v) if v.is_array() == array && (array || v.is_object()) => Ok(t.to_string()),
+        _ => Err(if t.is_empty() { "the module gave no answer".to_string() } else { t.chars().take(200).collect() }),
     }
 }
 
@@ -419,8 +445,31 @@ impl Engine {
         Ok(parse_details(url, &self.ask(source, "details", url)?))
     }
 
+    /// The chapters of a manga, or the episodes of an anime (asked for by its own word).
     pub fn chapters(&self, source: i64, url: &str) -> Result<Vec<Chapter>, String> {
-        Ok(parse_chapters(&self.ask(source, "chapters", url)?))
+        let word = if self.is_anime(source) { "episodes" } else { "chapters" };
+        Ok(parse_chapters(&self.ask(source, word, url)?))
+    }
+
+    /// Whether the source lists anime (as its module said when it was installed).
+    pub fn is_anime(&self, source: i64) -> bool {
+        self.installed().iter().any(|d| d.sources.iter().any(|s| s.id == source && s.anime))
+    }
+
+    /// An episode's servers and their videos as the module's JSON array (see the module
+    /// contract in the header): `[{name, token, lazy, videos: [video]}]`.
+    pub fn videos(&self, source: i64, episode_url: &str) -> Result<String, String> {
+        json_value(&self.ask(source, "videos", episode_url)?, true)
+    }
+
+    /// The videos of a server that was listed as lazy: a JSON array of videos.
+    pub fn hoster(&self, source: i64, token: &str) -> Result<String, String> {
+        json_value(&self.ask(source, "hoster", token)?, true)
+    }
+
+    /// A listed video made playable: one video as a JSON object, its address and headers filled in.
+    pub fn resolve(&self, source: i64, token: &str) -> Result<String, String> {
+        json_value(&self.ask(source, "resolve", token)?, false)
     }
 
     pub fn pages(&self, source: i64, url: &str) -> Result<Vec<PageRef>, String> {

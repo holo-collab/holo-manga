@@ -45,8 +45,6 @@ pub enum Ev {
     Pinch { phase: i32, scale: f32, x: f32, y: f32 },
     /// A swipe in from the left edge: the same as the app's Back.
     EdgeBack,
-    /// One of an extension's settings was changed in its sheet (the value as JSON).
-    Setting { source: i64, key: String, value: String },
     /// Files were picked in the Files sheet (copies in the app's own folders).
     Picked { purpose: crate::picker::Purpose, paths: Vec<String> },
     /// The app was opened with a link (a sign-in coming back).

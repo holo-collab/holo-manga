@@ -82,6 +82,8 @@ pub enum Choice {
     TrackingScore(i32),
     /// The start (or finish) date on this tracker.
     TrackingDate { tracker: i32, finish: bool },
+    /// A pick list on an extension's settings page: the row's place on it.
+    ExtList(usize),
 }
 
 const QUALITIES: [&str; 5] = ["", "1080p", "720p", "480p", "360p"];
@@ -432,6 +434,7 @@ impl AppState {
                 _ => None,
             },
             SettingsSection::Torrentio => self.torrentio_choice_at(idx),
+            SettingsSection::Extension => self.ext_settings_choice_at(idx),
             _ => None,
         }
     }
@@ -531,6 +534,7 @@ impl AppState {
                 (all.iter().map(|m| name(m).to_string()).collect(), pos(all.iter().position(|m| *m == s.player_smooth_method)))
             }
             Choice::TorrentioStore | Choice::TorrentioUpload => self.torrentio_choice_options(c),
+            Choice::ExtList(row) => self.ext_choice_options(row),
             // Nothing in it is the value now: no tick.
             Choice::TrackingBlock(t) if holo_track::self_hosted(t) => (vec!["Remove".to_string()], usize::MAX),
             Choice::TrackingBlock(_) => (vec!["Open on the site".to_string(), "Remove".to_string()], usize::MAX),
@@ -808,6 +812,10 @@ impl AppState {
                 self.settings.player_gives_way = if i == 1 { crate::model::GiveWay::SmoothMotion } else { crate::model::GiveWay::Sharpness };
             }
             Choice::TorrentioStore | Choice::TorrentioUpload => {}
+            Choice::ExtList(row) => {
+                self.apply_ext_choice(row, i);
+                return;
+            }
             Choice::TrackingBlock(t) => {
                 self.tracking_block_pick(t, i, db);
                 return;

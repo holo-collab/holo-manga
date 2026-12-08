@@ -55,6 +55,7 @@ cat > "$app/Info.plist" <<PLIST
 <key>UIApplicationSupportsIndirectInputEvents</key><true/>
 <key>UIFileSharingEnabled</key><true/>
 <key>LSSupportsOpeningDocumentsInPlace</key><true/>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoadsForMedia</key><true/></dict>
 <key>CFBundleURLTypes</key><array>
 <dict><key>CFBundleURLName</key><string>Tracker sign-in</string><key>CFBundleURLSchemes</key><array><string>holomanga</string></array></dict>
 <dict><key>CFBundleURLName</key><string>Comick sign-in</string><key>CFBundleURLSchemes</key><array><string>dev.mangareader.app</string></array></dict>

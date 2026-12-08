@@ -217,7 +217,7 @@ fn draw_app_frame(
         draw_reader_screen(gl, r, page_pass, batch, st, screen, screen_u);
         return;
     }
-    if st.screen == Screen::Player && st.desktop {
+    if st.screen == Screen::Player && (st.desktop || st.video_as_pictures) {
         // The desktop's video comes as pictures in the page pass; the phone's controls go on top.
         manga_platform::gpu::clear(gl, screen);
         if let Some((vw, vh)) = page_pass.size(VIDEO_FRAME) {
@@ -434,7 +434,8 @@ fn draw_app_frame(
             } else {
                 draw_settings_sub(gl, r, batch, st, sec);
             }
-            draw_sub_header(gl, r, batch, st, sec.title(), &[]);
+            let title = if sec == SettingsSection::Extension { st.ext_settings_title() } else { sec.title().to_string() };
+            draw_sub_header(gl, r, batch, st, &title, &[]);
             if st.more_two_col() {
                 crate::settings_draw::draw_more_list(gl, r, batch, st);
             } else if st.settings_two_pane() {
@@ -5968,15 +5969,15 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let d = st.density;
     let hb = st.header_bottom();
     let hub = st.hub_info();
-    st.max_scroll = (hub.tops[SettingsSection::HUB.len()] + if pal.round { 16.0 * d } else { 0.0 } - (st.page_bottom() - hb)).max(0.0);
+    st.max_scroll = (hub.tops[st.hub_sections().len()] + if pal.round { 16.0 * d } else { 0.0 } - (st.page_bottom() - hb)).max(0.0);
 
     let modern = pal.round;
     if modern {
         let inset = PAGE_INSET * d;
-        let (a, b) = (hub.tops[0], hub.tops[SettingsSection::HUB.len()]);
+        let (a, b) = (hub.tops[0], hub.tops[st.hub_sections().len()]);
         batch.rect(Rect::new(inset, hb - st.scroll_y + a, st.width - 2.0 * inset, b - a), Rgba::hex(pal.card), pal.r_card * d);
     }
-    for (i, sec) in SettingsSection::HUB.iter().enumerate() {
+    for (i, sec) in st.hub_sections().iter().enumerate() {
         let (row_h, y) = (hub.tops[i + 1] - hub.tops[i], hb + hub.tops[i] - st.scroll_y);
         if modern {
             if i > 0 {
@@ -5998,7 +5999,7 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             SettingsSection::Translation | SettingsSection::AiService => LineIcon::Translate,
             SettingsSection::Tracking => LineIcon::Retry,
             // Never in the list of sections (its page opens from the add-on's row).
-            SettingsSection::Torrentio => LineIcon::Player,
+            SettingsSection::Torrentio | SettingsSection::Extension => LineIcon::Player,
             SettingsSection::About => LineIcon::Info,
         };
         let icon = match sec {
@@ -6010,7 +6011,7 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             SettingsSection::DataStorage => MenuIcon::Storage,
             SettingsSection::Translation | SettingsSection::AiService => MenuIcon::Translate,
             SettingsSection::Tracking => MenuIcon::Tracking,
-            SettingsSection::Torrentio => MenuIcon::Player,
+            SettingsSection::Torrentio | SettingsSection::Extension => MenuIcon::Player,
             SettingsSection::About => MenuIcon::About,
         };
         if modern {
@@ -6062,14 +6063,42 @@ fn draw_settings_sub(
     if sec == SettingsSection::Appearance && !modern {
         draw_appearance_head(gl, r, batch, st, pal);
     }
+    // Headings split the rows into groups; each group is its own card (one card when there are none).
+    let is_heading = |i: usize| matches!(rows[i].2, RowKind::Heading);
+    let mut run_start = vec![false; rows.len()];
     if modern {
         let inset = PAGE_INSET * d;
-        batch.rect(Rect::new(inset, hb + head - st.scroll_y, st.width - 2.0 * inset, rows_h), Rgba::hex(pal.card), pal.r_card * d);
+        let mut i = 0;
+        while i < rows.len() {
+            if is_heading(i) {
+                i += 1;
+                continue;
+            }
+            let a = i;
+            run_start[a] = true;
+            while i < rows.len() && !is_heading(i) {
+                i += 1;
+            }
+            let (top, bottom) = (layout[a].0, layout[i - 1].0 + layout[i - 1].1);
+            batch.rect(Rect::new(inset, hb + head + top - st.scroll_y, st.width - 2.0 * inset, bottom - top), Rgba::hex(pal.card), pal.r_card * d);
+        }
     }
     for (i, (title, sub, kind)) in rows.iter().enumerate() {
         let (top, row_h, _) = layout[i];
         let y = hb + head + top - st.scroll_y;
-        draw_settings_row(gl, r, batch, st, pal, d, (0.0, st.width), y, row_h, i, title, sub, kind, st.settings_row_blocked(sec, i).is_some(), st.setting_choice_at(sec, i).is_some());
+        if matches!(kind, RowKind::Heading) {
+            // The group's name sits just above its card.
+            if modern {
+                let label_top = y + row_h - (gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d;
+                glass::draw_label(gl, r, batch, pal, d, 0.0, label_top, st.width - 2.0 * gp::LABEL_X_DP * d, title);
+            } else {
+                r.text(gl, batch, title, 18.0 * d, y + row_h - 12.0 * d, pal.px(Role::SectionLabel, d), st.width - 36.0 * d, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
+            }
+            continue;
+        }
+        // The first row of a group has no rule above it.
+        let shown_i = if run_start[i] || (!modern && (i == 0 || is_heading(i - 1))) { 0 } else { i.max(1) };
+        draw_settings_row(gl, r, batch, st, pal, d, (0.0, st.width), y, row_h, shown_i, title, sub, kind, st.settings_row_blocked(sec, i).is_some(), st.setting_choice_at(sec, i).is_some());
     }
 }
 
@@ -6087,7 +6116,7 @@ pub(crate) fn settings_row_grid(r: &mut Renderer, pal: &Palette, d: f32, card: R
     let end = match kind {
         RowKind::Toggle(_) => gp::RowEnd::Switch,
         RowKind::Action(a) if !a.is_empty() => gp::RowEnd::Button(r.measure(a, pal.px(Role::Button, d), 84.0 * d, pal.weight(Role::Button)) + 32.0 * d),
-        RowKind::Info => gp::RowEnd::None,
+        RowKind::Info | RowKind::Heading => gp::RowEnd::None,
         _ => gp::RowEnd::Glyph,
     };
     gp::row_grid(card, gp::RowLead::None, end, d)
@@ -6168,7 +6197,7 @@ pub(crate) fn draw_settings_row(
                 }
                 RowKind::Action(a) if !a.is_empty() => crate::parts::draw_nested_button(gl, r, batch, pal, d, e, a, ButtonKind::Tinted, false),
                 RowKind::Action(_) => draw_row_chevron(batch, pal, d, e),
-                RowKind::Info => {}
+                RowKind::Info | RowKind::Heading => {}
             }
         }
         return;
@@ -6724,7 +6753,7 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     }
     let rows = st.reader_sheet_rows();
     for (rect, row) in rows {
-        if row == SheetRow::Sharpen {
+        if st.reader_sheet_gap_before(row) {
             batch.rect(Rect::new(p.x + pad, rect.y - 6.0 * d, p.w - 2.0 * pad, d), if modern { Rgba::hex(0xFFFFFF).with_alpha(0.1) } else { Rgba::hex(0x262626) }, 0.0);
         }
         let (title, on) = match row {

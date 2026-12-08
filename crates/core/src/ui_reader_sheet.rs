@@ -27,7 +27,9 @@ impl AppState {
         if r.mode != self.settings.default_reader_mode {
             rows.push(SheetRow::MakeDefault);
         }
-        rows.push(SheetRow::Sharpen);
+        if !self.platform_lacks.contains(&crate::ui::Lacks::PageSharpening) {
+            rows.push(SheetRow::Sharpen);
+        }
         rows.push(SheetRow::KeepAwake);
         rows
     }
@@ -57,6 +59,16 @@ impl AppState {
         Rect::new((self.width - w) * 0.5, bottom - h, w, h)
     }
 
+    /// The first of the switches (after the modes) has a gap and a rule above it: Sharpen, or
+    /// Keep the screen on where nothing sharpens.
+    pub fn reader_sheet_gap_before(&self, row: SheetRow) -> bool {
+        match row {
+            SheetRow::Sharpen => true,
+            SheetRow::KeepAwake => self.platform_lacks.contains(&crate::ui::Lacks::PageSharpening),
+            _ => false,
+        }
+    }
+
     /// Each line of the list and where it is. The switches follow a gap after the modes.
     pub fn reader_sheet_rows(&self) -> Vec<(Rect, SheetRow)> {
         let d = self.density;
@@ -64,7 +76,7 @@ impl AppState {
         let mut y = p.y + self.reader_sheet_head();
         let mut out = Vec::new();
         for row in self.reader_sheet_rows_list() {
-            if row == SheetRow::Sharpen {
+            if self.reader_sheet_gap_before(row) {
                 y += 12.0 * d;
             }
             let h = self.sheet_row_h(row);

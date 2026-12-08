@@ -20,8 +20,12 @@ pub fn new_state(db: &MangaDb, data_dir: &Path, downloads: &Path, local: &Path) 
     st.local_dir_label = "Files > Holo Manga > Local".into();
     // Neither the translation models nor the torrent program run on iPhone: nothing about them shows.
     st.addons_unavailable = vec![manga_core::addons::Addon::TranslationPack, manga_core::addons::Addon::Torrentio];
-    // Nothing wakes the app to back up on a timer, and nothing here sharpens pages.
-    st.platform_lacks = vec![manga_core::ui::Lacks::BackgroundBackup, manga_core::ui::Lacks::PageSharpening];
+    // Nothing wakes the app to back up on a timer, nothing here sharpens or translates pages,
+    // and the screen does not unfold.
+    use manga_core::ui::Lacks;
+    st.platform_lacks = vec![Lacks::BackgroundBackup, Lacks::PageSharpening, Lacks::Translation, Lacks::Unfolding];
+    // Each video picture is handed to the app to draw under its own controls.
+    st.video_as_pictures = true;
     st.on_tracking_start(data_dir, holo_track::clients::usable(holo_track::Platform::Phone), db);
     st
 }
@@ -73,6 +77,10 @@ mod tests {
         }
         let reader = words(SettingsSection::Reader);
         assert!(!reader.contains("Qualcomm") && !reader.contains("Sharpen"), "{reader}");
+        assert!(!reader.contains("unfolded"), "{reader}");
+        // The Settings list has no Translation page and More no translation queue.
+        assert!(!st.hub_sections().contains(&SettingsSection::Translation));
+        assert!(st.more_infos().iter().all(|i| i.title != "Translation queue"));
         assert_eq!(st.setup_steps().len(), 4);
         assert_eq!(st.settings.local_dir, dir.join("Local").display().to_string(), "the local source reads the app's own folder");
         let _ = std::fs::remove_dir_all(&dir);

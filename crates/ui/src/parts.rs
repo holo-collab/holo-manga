@@ -319,7 +319,7 @@ mod measured_tests {
             }
             // The Settings hub, the same way.
             let hub = st.hub_info();
-            for i in 0..SettingsSection::HUB.len() {
+            for i in 0..st.hub_sections().len() {
                 assert_eq!(hub.lines[i].0, 0, "hub rows carry no grey line");
                 let want = manga_core::ui::glass_parts::row_min_dp(0) * d;
                 assert_eq!(hub.tops[i + 1] - hub.tops[i], want);

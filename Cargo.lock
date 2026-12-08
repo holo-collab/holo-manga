@@ -1937,6 +1937,7 @@ name = "holo-ios"
 version = "0.6.1"
 dependencies = [
  "block2 0.6.2",
+ "cc",
  "holo-ext-wasm",
  "holo-track",
  "image",

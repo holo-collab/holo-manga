@@ -59,6 +59,9 @@ pub struct Entry {
     pub lang: String,
     #[serde(default)]
     pub nsfw: i32,
+    /// `anime` for a list of anime sources (absent: manga).
+    #[serde(default)]
+    pub kind: String,
     /// The module's address (made absolute when read).
     pub module: String,
     pub sha256: String,

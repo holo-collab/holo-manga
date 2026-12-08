@@ -126,6 +126,8 @@ pub enum SettingsSection {
     AiService,
     /// The Torrentio add-on's page; opened from its row on Add-ons, never in `HUB`.
     Torrentio,
+    /// One extension's own settings (named by `ext_settings`); never in `HUB`.
+    Extension,
     About,
 }
 
@@ -133,7 +135,7 @@ impl SettingsSection {
     /// A page that is its own screen on every layout (never a section of the one wide Settings
     /// page): the AI service form, and the Torrentio add-on's page.
     pub fn own_page(self) -> bool {
-        matches!(self, SettingsSection::AiService | SettingsSection::Torrentio)
+        matches!(self, SettingsSection::AiService | SettingsSection::Torrentio | SettingsSection::Extension)
     }
 
     pub const HUB: [SettingsSection; 8] = [
@@ -147,6 +149,12 @@ impl SettingsSection {
         SettingsSection::Tracking,
     ];
 
+    /// The sections of the Settings list for a platform that lacks some things: `HUB` less the
+    /// sections whose whole point it cannot do.
+    pub fn hub_for(lacks: &[Lacks]) -> Vec<SettingsSection> {
+        Self::HUB.iter().copied().filter(|s| !(*s == SettingsSection::Translation && lacks.contains(&Lacks::Translation))).collect()
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             SettingsSection::Appearance => "Appearance",
@@ -159,6 +167,7 @@ impl SettingsSection {
             SettingsSection::Tracking => "Tracking",
             SettingsSection::AiService => "AI service",
             SettingsSection::Torrentio => "Torrentio",
+            SettingsSection::Extension => "Extension settings",
             SettingsSection::About => "About",
         }
     }
@@ -244,6 +253,10 @@ pub enum Lacks {
     BackgroundBackup,
     /// Sharpening pages (and the files and chip that do it).
     PageSharpening,
+    /// Translating pages (the queue, the Translation settings): needs the translation pack.
+    Translation,
+    /// A screen that unfolds into two pages (the "Two pages when unfolded" row).
+    Unfolding,
 }
 
 /// A wipe that waits for a second click.
@@ -434,6 +447,9 @@ pub enum AppCmd {
     },
     /// Opens an extension's own settings page (quality, language and so on).
     OpenSourceSettings { source_id: i64 },
+    /// Saves one of the extension's settings (the value as JSON); the host then sends the
+    /// screen again with `on_source_settings`. Only where extensions run in the app.
+    SetSourceSetting { source_id: i64, key: String, value_json: String },
     /// Asks an anime extension for an episode's servers and videos.
     FetchVideos { source_id: i64, episode_url: String },
     /// Loads the videos of a server the extension lists lazily.
@@ -678,6 +694,8 @@ pub const PROMPT_TRACK_SEARCH: i32 = 16;
 pub const PROMPT_TRACK_SIGN_IN: i32 = 17;
 /// The new name of a category (which one: `renaming_category`).
 pub const PROMPT_RENAME_CATEGORY: i32 = 18;
+/// The value of one of an extension's own text settings (which: `ext_settings.typing`).
+pub const PROMPT_EXT_SETTING: i32 = 19;
 
 /// A list gliding faster than this (dp a second) is only stopped by a tap.
 const STOP_NOT_TAP: f32 = 150.0;
@@ -1369,6 +1387,11 @@ pub struct AppState {
     pub addons_unavailable: Vec<crate::addons::Addon>,
     /// Things this platform cannot do (it says so at start-up): the Settings rows for them are not listed.
     pub platform_lacks: Vec<Lacks>,
+    /// The open page of an extension's own settings (iPhone, where extensions run in the app).
+    pub ext_settings: Option<ExtSettings>,
+    /// The platform hands each video picture over to draw (as the computer does) instead of
+    /// showing the video behind the app's window (set at start-up).
+    pub video_as_pictures: bool,
     /// What Data and storage shows for the local manga folder instead of its address, when the
     /// address means nothing to the person (empty: show the address).
     pub local_dir_label: String,
@@ -1878,6 +1901,8 @@ impl AppState {
             addons: AddonsState::default(),
             addons_unavailable: Vec::new(),
             platform_lacks: Vec::new(),
+            ext_settings: None,
+            video_as_pictures: false,
             local_dir_label: String::new(),
             scroll_y: 0.0,
             max_scroll: 0.0,
@@ -6751,6 +6776,9 @@ impl AppState {
         if self.choice_menu.take().is_some() {
             return;
         }
+        if self.ext_settings_back() {
+            return;
+        }
         if self.tracking_panel_back(db) {
             return;
         }
@@ -8052,7 +8080,9 @@ impl AppState {
                 let rel_y = y - hb + self.scroll_y;
                 if rel_y >= 0.0 {
                     if let Some(idx) = self.hub_row_at(rel_y) {
-                        self.push_screen(Screen::SettingsSub(SettingsSection::HUB[idx]));
+                        if let Some(sec) = self.hub_sections().get(idx).copied() {
+                            self.push_screen(Screen::SettingsSub(sec));
+                        }
                     }
                 }
             }
@@ -8766,6 +8796,7 @@ impl AppState {
         SettingsSection::Tracking => self.on_tracking_row(idx, db),
         SettingsSection::AiService => self.on_ai_service_row(idx, db),
         SettingsSection::Torrentio => self.on_torrentio_row(idx, db),
+        SettingsSection::Extension => self.on_ext_setting_row(idx),
         SettingsSection::DataStorage => match DataRow::from_index(idx) {
             Some(DataRow::CreateBackup) => self.cmds.push(AppCmd::PickBackupToCreate { is_private: false }),
             Some(DataRow::PrivateBackup) => self.ask_to_create_private_backup(db),
@@ -8928,7 +8959,7 @@ impl AppState {
         match act {
             CoverAct::RenameCategory => {
                 self.renaming_category = Some(id);
-                self.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_RENAME_CATEGORY, title: "Rename Category".into(), hint: "Category name".into(), initial: cat.name });
+                self.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_RENAME_CATEGORY, title: "Rename category".into(), hint: "Category name".into(), initial: cat.name });
             }
             CoverAct::DeleteCategory => {
                 self.history_dialog = Some(ui_history::HistoryDialog { count: 0, title: format!("Delete \"{}\"?", cat.name), text: String::new(), go: "Delete".into(), ext_pkg: None, library_id: None, category_id: Some(id) });
@@ -9456,6 +9487,10 @@ impl AppState {
         }
         if kind == PROMPT_ADDON_SOURCE {
             self.on_addon_source_typed(&text, db);
+            return;
+        }
+        if kind == PROMPT_EXT_SETTING {
+            self.on_ext_setting_typed(&text);
             return;
         }
         if kind == PROMPT_TORRENTIO_LINK {
@@ -10180,6 +10215,9 @@ mod ui_tracking_sheet;
 pub use ui_tracking_sheet::{Edit, TrackEnd, TrackingAct, TrackingLayout, TrackingPanel, TrackingRow, TrackingSearch, TrackingSheet};
 #[path = "ui_torrentio.rs"]
 mod ui_torrentio;
+#[path = "ui_ext_settings.rs"]
+mod ui_ext_settings;
+pub use ui_ext_settings::{ExtSettingRow, ExtSettings, parse_ext_rows};
 pub use ui_torrentio::{TORRENTIO_NOTICE_OK, TORRENTIO_NOTICE_TEXT, TORRENTIO_NOTICE_TITLE};
 pub use ui_addons::{AddonRowAt, AddonSourceRowAt, AddonSourceButton, ADDON_ROW_DP, QUALCOMM_DOWNLOAD_BYTES, SOURCE_ROW_DP, SOURCE_TITLE};
 #[cfg(test)]

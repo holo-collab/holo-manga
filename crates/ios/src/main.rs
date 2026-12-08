@@ -13,13 +13,13 @@
 //! - `--log-file=PATH`: also append the log to that file, each line with the seconds since start.
 //! - `--samples`: with a build that has the `samples` feature, the Library filled with sample titles.
 
+mod anime;
 mod backups;
 mod bars;
 mod host;
 mod local_files;
 mod paths;
 mod script;
-mod settings_rows;
 mod tracking;
 mod start;
 
@@ -28,11 +28,11 @@ mod app;
 #[cfg(target_os = "ios")]
 mod picker;
 #[cfg(target_os = "ios")]
-mod settings_ui;
-#[cfg(target_os = "ios")]
 mod sheets;
 #[cfg(target_os = "ios")]
 mod uikit;
+#[cfg(target_os = "ios")]
+mod video;
 
 #[cfg(not(target_os = "ios"))]
 fn main() {

@@ -23,6 +23,9 @@ const FILTERS: &str = r#"[{"type":"header","name":"Pick"},{"type":"separator","n
 /// An extension's preference screen with one row of every kind.
 const SETTINGS: &str = r#"[{"kind":"group","title":"Images"},{"kind":"switch","key":"data_saver","title":"Data saver","summary":"","enabled":true,"value":false},{"kind":"list","key":"quality","title":"Quality","summary":"High","enabled":true,"value":"high","entries":["High","Low"],"values":["high","low"]},{"kind":"text","key":"user","title":"Name","summary":"","enabled":true,"value":""},{"kind":"multi","key":"langs","title":"Languages","summary":"","enabled":true,"value":["en"],"entries":["English","Japanese"],"values":["en","ja"]}]"#;
 
+/// An episode's servers: one with its videos listed, one that lists them when asked.
+const VIDEOS: &str = r#"[{"name":"Direct","token":"h|0","lazy":false,"videos":[{"token":"v|0","title":"1080p","url":"https://fake.example/a.mp4","preferred":true,"headers":{"Referer":"https://fake.example/"},"subtitles":[{"url":"https://fake.example/en.vtt","lang":"en"}],"audio":[]}]},{"name":"Later","token":"h|1","lazy":true,"videos":[]}]"#;
+
 /// The extension's behaviour: answers by command.
 #[derive(Default)]
 struct FakeSite {
@@ -30,6 +33,8 @@ struct FakeSite {
     offline: Mutex<bool>,
     /// Answers as a module of the older command set does.
     unknown: Mutex<bool>,
+    /// Its sources are anime ones.
+    anime: Mutex<bool>,
 }
 
 impl Net for FakeSite {
@@ -42,7 +47,14 @@ impl Net for FakeSite {
         let word = cmd.split(' ').next().unwrap_or("");
         let body = match word {
             "version" => "OK\n2\n".to_string(),
+            "sources" if *self.anime.lock().unwrap() => "OK\n77\ten\tFake\ttrue\thttps://fake.example\tfalse\tanime\n78\tja\tFake\tfalse\thttps://fake.example\tfalse\tanime\n".to_string(),
             "sources" => "OK\n77\ten\tFake\ttrue\thttps://fake.example\n78\tja\tFake\tfalse\thttps://fake.example\n".to_string(),
+            "episodes" if !*self.anime.lock().unwrap() => "ERROR java.lang.IllegalStateException: unknown command\n".to_string(),
+            "episodes" => "OK\n/ep/2\tEpisode 2\t2.0\t1700000000000\t\n/ep/1\tEpisode 1\t1.0\t1700000000000\t\n".to_string(),
+            "videos" | "hoster" | "resolve" if *self.unknown.lock().unwrap() => "ERROR java.lang.IllegalStateException: unknown command\n".to_string(),
+            "videos" => format!("OK\n{VIDEOS}\n"),
+            "hoster" => "OK\n[{\"token\":\"v|1\",\"title\":\"720p\",\"url\":\"\"}]\n".to_string(),
+            "resolve" => "OK\n{\"token\":\"v|1\",\"title\":\"720p\",\"url\":\"https://fake.example/v.mp4\",\"headers\":{\"Referer\":\"https://fake.example/\"}}\n".to_string(),
             "popular" => "time_total_ms\t1\nOK\nhasNextPage\ttrue\n/t/1\tFirst\thttps://fake.example/c/1.jpg\n/t/2\tSecond\t\n".to_string(),
             "details" => "OK\ntitle\tFirst\nauthor\tSomeone\nstatus\t1\ndescription\ttwo\\nlines\n".to_string(),
             "chapters" => (1..=300).rev().map(|i| format!("/c/{i}\tChapter {i}\t{i}.0\t1700000000000\tTeam\n")).fold("OK\n".to_string(), |a, l| a + &l),
@@ -305,5 +317,57 @@ fn filters_and_settings_go_through_the_module_in_the_agreed_shape() {
     *site.unknown.lock().unwrap() = true;
     assert_eq!(e.filters(77).unwrap(), "[]");
     assert!(e.settings(77).is_err());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn an_anime_source_lists_episodes_servers_and_videos_through_its_module() {
+    let site = Arc::new(FakeSite::default());
+    *site.anime.lock().unwrap() = true;
+    let d = dir("anime");
+    let module = fake_module(2);
+    let mut files = HashMap::new();
+    files.insert("/list/index.json".to_string(), list_json(&[("test.fake", "fake.wasm", &module)]));
+    files.insert("/list/fake.wasm".to_string(), module);
+    let base = serve(files);
+    let e = engine(&d, site.clone(), 64 << 20);
+    let url = format!("{base}/list/index.json");
+    let entries = index::fetch(&url).unwrap().expect("a list");
+    e.remember(&url, &entries);
+    let got = e.install(&entries[0].module, "test.fake").expect("installed");
+    assert!(got.sources.iter().all(|s| s.anime), "the module said its sources are anime ones: {:?}", got.sources);
+    assert!(e.is_anime(77) && !e.is_anime(5));
+
+    // The episode list is asked for by its own word, and read like a chapter list.
+    let eps = e.chapters(77, "/a/1").unwrap();
+    assert_eq!(eps.iter().map(|c| (c.url.as_str(), c.name.as_str(), c.number)).collect::<Vec<_>>(), vec![("/ep/2", "Episode 2", 2.0), ("/ep/1", "Episode 1", 1.0)]);
+    // The servers of an episode come back as the module's own JSON, the lazy server's videos and a video's address as further asks.
+    let servers: serde_json::Value = serde_json::from_str(&e.videos(77, "/ep/1").unwrap()).unwrap();
+    assert_eq!(servers[0]["videos"][0]["url"], "https://fake.example/a.mp4");
+    assert_eq!(servers[1]["lazy"], true);
+    let later: serde_json::Value = serde_json::from_str(&e.hoster(77, "h|1").unwrap()).unwrap();
+    assert_eq!(later[0]["token"], "v|1");
+    let video: serde_json::Value = serde_json::from_str(&e.resolve(77, "v|1").unwrap()).unwrap();
+    assert_eq!((video["url"].as_str(), video["headers"]["Referer"].as_str()), (Some("https://fake.example/v.mp4"), Some("https://fake.example/")));
+    let asked = site.asked.lock().unwrap().clone();
+    for want in ["episodes en /a/1", "videos en /ep/1", "hoster en h|1", "resolve en v|1"] {
+        assert!(asked.contains(&want.to_string()), "{want} in {asked:?}");
+    }
+    assert!(!asked.iter().any(|a| a.starts_with("chapters")), "an anime source is never asked for chapters: {asked:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_manga_source_is_asked_for_chapters_and_an_older_module_has_no_videos() {
+    let site = Arc::new(FakeSite::default());
+    let (e, d) = installed("notanime", site.clone(), 64 << 20, fake_module(2));
+    assert!(!e.is_anime(77));
+    assert_eq!(e.chapters(77, "/t/1").unwrap().len(), 300);
+    assert!(site.asked.lock().unwrap().iter().all(|a| !a.starts_with("episodes")));
+    *site.unknown.lock().unwrap() = true;
+    // A module of the older set answers an error for the anime commands: it is an error, not an empty list.
+    for got in [e.videos(77, "/ep/1"), e.hoster(77, "h|1"), e.resolve(77, "v|1")] {
+        assert!(got.unwrap_err().contains("unknown command"));
+    }
     let _ = std::fs::remove_dir_all(&d);
 }

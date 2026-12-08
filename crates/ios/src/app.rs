@@ -184,6 +184,14 @@ impl Gfx {
     }
 }
 
+/// What the player screens were last told about the video (so each is said once).
+#[derive(Default)]
+struct VideoSaid {
+    failed: bool,
+    ended: bool,
+    at_ms: u64,
+}
+
 struct App {
     state: AppState,
     db: MangaDb,
@@ -219,6 +227,9 @@ struct App {
     next_step: Instant,
     drag: Option<Dragging>,
     end_at: Option<Instant>,
+    /// The video that is playing, and what was last said about it to the screens.
+    video: Option<crate::video::Video>,
+    video_said: VideoSaid,
     /// The keyboard's letters go to the app's own question box or the search line.
     #[cfg(feature = "samples")]
     covers_painted: bool,
@@ -377,7 +388,6 @@ impl App {
                     self.dirty = true;
                 }
             }
-            Ev::Setting { source, key, value } => self.host.set_source_setting(source, key, value),
             Ev::Wake => {}
         }
     }
@@ -484,6 +494,15 @@ impl App {
                 // Timed backups are left out of the iPhone's Settings, so nothing asks for a folder.
                 AppCmd::PickAutoBackupFolder => self.state.toast("No backup folder here".to_string()),
                 AppCmd::Haptic => ui.haptic(),
+                AppCmd::PlayVideo { url, headers, resume_ms, .. } => self.start_video(ui, &url, &headers, resume_ms),
+                AppCmd::StopPlayer => self.stop_video(ui),
+                AppCmd::PausePlayer => self.video.as_ref().iter().for_each(|v| v.play(false)),
+                AppCmd::ResumePlayer => self.video.as_ref().iter().for_each(|v| v.play(true)),
+                AppCmd::SeekPlayer { ms } => self.video.as_ref().iter().for_each(|v| v.seek(ms)),
+                AppCmd::SetPlayerSpeed { speed } => self.video.as_ref().iter().for_each(|v| v.speed(speed)),
+                AppCmd::SetVolume { frac } => self.video.as_ref().iter().for_each(|v| v.volume(frac)),
+                // The player stays upright (the app is portrait only); there is no picture-in-picture yet.
+                AppCmd::PlayerScreen { .. } | AppCmd::PlayerOrientation { .. } | AppCmd::SetBrightness { .. } => {}
                 AppCmd::PickBackupToCreate { is_private } => {
                     let _ = std::fs::create_dir_all(&self.backups);
                     let file = self.backups.join(crate::backups::name(is_private, now_ms() as i64, self.state.tz_offset_ms));
@@ -496,6 +515,60 @@ impl App {
                 }
                 other => log::info!("not handled on iOS yet: {}", format!("{other:?}").chars().take(60).collect::<String>()),
             }
+            self.dirty = true;
+        }
+    }
+
+    /// Opens the video the shared player asked for (the one before it is let go).
+    fn start_video(&mut self, ui: &Ui, url: &str, headers: &[(String, String)], resume_ms: i64) {
+        self.video = None;
+        self.video_said = VideoSaid::default();
+        match crate::video::Video::open(url, headers, resume_ms) {
+            Some(v) => {
+                log::info!("video: opened");
+                self.video = Some(v);
+                ui.keep_awake(true);
+            }
+            None => self.state.on_playback_error("The video address isn't valid"),
+        }
+        self.dirty = true;
+    }
+
+    fn stop_video(&mut self, ui: &Ui) {
+        if self.video.take().is_some() {
+            log::info!("video: closed");
+            if let Some(g) = self.gfx.as_mut() {
+                g.pages.remove(&g.gl, draw_ui::VIDEO_FRAME);
+            }
+            ui.keep_awake(false);
+        }
+        self.dirty = true;
+    }
+
+    /// Tells the player screens where the video is, and draws its newest picture under them.
+    fn poll_video(&mut self) {
+        let Some(v) = self.video.as_mut() else { return };
+        let now = now_ms();
+        let st = v.state();
+        if let Some(why) = st.failed {
+            if !self.video_said.failed {
+                self.video_said.failed = true;
+                log::info!("video: failed: {why}");
+                self.state.on_playback_error(&why);
+                self.dirty = true;
+            }
+        } else if st.ended || now >= self.video_said.at_ms + 250 || self.video_said.ended != st.ended {
+            self.video_said.at_ms = now;
+            self.state.on_playback_state(st.playing, st.buffering, st.pos_ms, st.dur_ms, st.w, st.h, &self.db);
+            if st.ended && !self.video_said.ended {
+                self.video_said.ended = true;
+                self.state.on_playback_completed(&self.db);
+            }
+            self.video_said.ended = st.ended;
+            self.dirty = true;
+        }
+        if let (Some(f), Some(g)) = (v.frame(), self.gfx.as_mut()) {
+            g.pages.video_frame(&g.gl, draw_ui::VIDEO_FRAME, f.w, f.h, &f.rgba);
             self.dirty = true;
         }
     }
@@ -557,11 +630,15 @@ impl App {
                 Msg::Settings { source_id, json, err } => {
                     if err.is_empty() {
                         let name = self.state.sources.iter().find(|s| s.id == source_id).map(|s| s.name.clone()).unwrap_or_else(|| "Settings".into());
-                        crate::settings_ui::show(source_id, &name, &json);
+                        self.state.on_source_settings(source_id, &name, &json);
                     } else {
                         self.state.toast(err);
                     }
                 }
+                Msg::Videos { json, err } => self.state.on_videos_loaded(&json, &err),
+                Msg::Hoster { token, json, err } => self.state.on_hoster_loaded(&token, &json, &err),
+                Msg::Resolved { token, json, err } => self.state.on_video_resolved_for(&token, &json, &err),
+                Msg::Subtitle { url, text, err } => self.state.on_subtitle_loaded(&url, &text, &err),
                 Msg::Toast(t) => self.state.toast(t),
                 Msg::DownloadProgress { chapter_id, done, total } => {
                     let _ = self.state.on_chapter_download_progress(chapter_id, done, total);
@@ -725,13 +802,14 @@ impl App {
         self.run_cmds(ui);
         self.follow_status_bar(ui);
         self.deliver();
+        self.poll_video();
         let animating = self.state.spinner_drawn || self.state.pending_center_tap.is_some() || self.state.long_press_pending() || self.state.active_toast().is_some();
         if self.dirty || animating {
             self.draw();
             self.stepped = false;
             self.run_cmds(ui);
         }
-        let moving = self.dirty || animating || self.state.needs_scroll_frame() || self.drag.is_some() || !self.script.is_empty() || self.end_at.is_some() || self.finger.is_some();
+        let moving = self.dirty || animating || self.state.needs_scroll_frame() || self.drag.is_some() || !self.script.is_empty() || self.end_at.is_some() || self.finger.is_some() || self.video.is_some();
         ui.set_running(moving);
     }
 }
@@ -836,6 +914,8 @@ pub fn start() {
         next_step: Instant::now() + Duration::from_millis(1500),
         drag: None,
         end_at: None,
+        video: None,
+        video_said: VideoSaid::default(),
         #[cfg(feature = "samples")]
         covers_painted: false,
     };

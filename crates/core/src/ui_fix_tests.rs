@@ -1406,7 +1406,7 @@ fn renaming_a_category_asks_for_the_new_name_in_the_shared_box_and_keeps_its_tit
     tap_at(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5, 3000);
     assert!(st.cover_menu.is_none());
     let asked: Vec<_> = st.cmds.iter().filter_map(|c| if let AppCmd::ShowTextPrompt { kind, title, initial, .. } = c { Some((*kind, title.clone(), initial.clone())) } else { None }).collect();
-    assert_eq!(asked, vec![(PROMPT_RENAME_CATEGORY, "Rename Category".to_string(), old.clone())], "the box opens with the current name");
+    assert_eq!(asked, vec![(PROMPT_RENAME_CATEGORY, "Rename category".to_string(), old.clone())], "the box opens with the current name");
 
     st.on_prompt_result(PROMPT_RENAME_CATEGORY, "  Currently reading ".into(), &db);
     let names: Vec<_> = db.list_categories().unwrap().iter().map(|c| c.name.clone()).collect();
