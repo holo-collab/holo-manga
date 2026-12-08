@@ -11,6 +11,7 @@ pub mod entry;
 pub mod error;
 #[cfg(any(test, feature = "fakes"))]
 pub mod fake_site;
+pub mod hikka;
 pub mod http;
 pub mod ids;
 pub mod kavita;

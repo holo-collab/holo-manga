@@ -4,7 +4,7 @@ use crate::clients::{Client, Scrambled};
 use crate::error::TrackError;
 use crate::http::HttpRequest;
 use crate::secret::Token;
-use crate::trackers::{ANILIST, BANGUMI, KITSU, MANGAUPDATES, MYANIMELIST, Platform, SHIKIMORI};
+use crate::trackers::{ANILIST, BANGUMI, HIKKA, KITSU, MANGAUPDATES, MYANIMELIST, Platform, SHIKIMORI};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use std::path::{Path, PathBuf};
@@ -111,6 +111,7 @@ pub fn begin(data_dir: &Path, tracker: i32, on: Platform, c: &Client, now_ms: i6
             pct(c.redirect),
             p.state
         )),
+        HIKKA => Some(format!("https://hikka.io/oauth?reference={}&scope={}&state={}", pct(c.id), pct("readlist,read:user-details"), p.state)),
         _ => None,
     };
     let p = Pending { tracker, state: random_text(32)?, verifier: random_text(64)?, made_ms: now_ms, on };
@@ -199,7 +200,8 @@ pub fn take_return(data_dir: &Path, address: &str, now_ms: i64) -> Result<Return
             Ok(Returned::Token { tracker, token: Token::new(token.to_string()), expires_ms })
         }
         _ => {
-            let code = get("code").filter(|t| !t.is_empty()).ok_or_else(|| ReturnError::Refused("missing_code".into()))?;
+            // Hikka hands back a reference where the others hand back a code.
+            let code = get(if tracker == HIKKA { "reference" } else { "code" }).filter(|t| !t.is_empty()).ok_or_else(|| ReturnError::Refused("missing_code".into()))?;
             Ok(Returned::Code { tracker, code: Token::new(code.to_string()), verifier: Token::new(p.verifier), on: p.on })
         }
     }
@@ -257,6 +259,13 @@ pub fn exchange(tracker: i32, c: &Client, code: &Token, verifier: &Token) -> Opt
             "https://bgm.tv/oauth/access_token".into(),
             &[("grant_type", "authorization_code"), ("client_id", c.id), ("client_secret", secret.expose()), ("code", code.expose()), ("redirect_uri", c.redirect)],
         )),
+        HIKKA => Some(HttpRequest {
+            method: "POST",
+            url: "https://api.hikka.io/auth/token".into(),
+            headers: vec![("Content-Type".into(), "application/json".into()), ("Accept".into(), "application/json".into())],
+            body: Some(serde_json::json!({ "request_reference": code.expose(), "client_secret": secret.expose() }).to_string()),
+            ..Default::default()
+        }),
         _ => None,
     }
 }
@@ -310,10 +319,37 @@ pub fn password_request(tracker: i32, c: Option<&Client>, user: &Token, password
     }
 }
 
+/// Hikka has no renewal token: a token about to end is kept alive by asking the site with it,
+/// once to touch it and once for its new end (`read_extension`). None for every other site.
+pub fn extend(tracker: i32, token: &Token) -> Option<Vec<HttpRequest>> {
+    if tracker != HIKKA {
+        return None;
+    }
+    let get = |url: &str| HttpRequest {
+        method: "GET",
+        url: url.to_string(),
+        headers: vec![("auth".into(), token.expose().to_string()), ("accept".into(), "application/json".into())],
+        ..Default::default()
+    };
+    Some(vec![get("https://api.hikka.io/user/me"), get("https://api.hikka.io/auth/token/info")])
+}
+
+/// The new end (in milliseconds) from the reply to `extend`'s last request.
+pub fn read_extension(tracker: i32, body: &str) -> Result<i64, TrackError> {
+    let v: serde_json::Value = serde_json::from_str(body).map_err(|_| TrackError::Permanent("the reply could not be read".into()))?;
+    match (tracker, v["expiration"].as_i64()) {
+        (HIKKA, Some(secs)) if secs > 0 => Ok(secs * 1000),
+        _ => Err(TrackError::Permanent("the reply held no end time".into())),
+    }
+}
+
 /// Reads the reply to `exchange` or `renew`.
 pub fn read_tokens(tracker: i32, body: &str, now_ms: i64) -> Result<Account, TrackError> {
     if tracker == MANGAUPDATES {
         return read_session(body);
+    }
+    if tracker == HIKKA {
+        return read_hikka(body);
     }
     if !matches!(tracker, MYANIMELIST | SHIKIMORI | BANGUMI | KITSU) {
         return Err(TrackError::Permanent("this site gives no tokens in a reply".into()));
@@ -338,6 +374,20 @@ pub fn read_tokens(tracker: i32, body: &str, now_ms: i64) -> Result<Account, Tra
     })
 }
 
+/// Hikka's token reply: the token (`secret`) and when it ends, in seconds. No renewal token.
+fn read_hikka(body: &str) -> Result<Account, TrackError> {
+    let v: serde_json::Value = serde_json::from_str(body).map_err(|_| TrackError::Permanent("the reply could not be read".into()))?;
+    let token = v["secret"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| TrackError::Permanent("the reply held no token".into()))?;
+    Ok(Account {
+        tracker: HIKKA,
+        token: Token::new(token.to_string()),
+        renew: None,
+        expires_ms: v["expiration"].as_i64().filter(|s| *s > 0).map_or(0, |s| s * 1000),
+        expired: false,
+        user: String::new(),
+    })
+}
+
 /// MangaUpdates' login reply: a session token (kept as the token, it has no end and no renewal)
 /// and the person's number. A reply with no session is the site refusing the name or password;
 /// what it says is never copied.
@@ -353,7 +403,7 @@ fn read_session(body: &str) -> Result<Account, TrackError> {
 mod tests {
     use super::*;
     use crate::accounts::test_dir;
-    use crate::trackers::{BANGUMI, KITSU, MANGAUPDATES, SHIKIMORI};
+    use crate::trackers::{BANGUMI, HIKKA, KITSU, MANGAUPDATES, SHIKIMORI};
 
     const T0: i64 = 1_700_000_000_000;
 
@@ -365,6 +415,83 @@ mod tests {
     }
     fn state_of(address: &str) -> String {
         address.split("state=").nth(1).unwrap().split('&').next().unwrap().to_string()
+    }
+
+    fn hikka() -> Client {
+        Client { id: "test-ref", secret: Scrambled::plain("test-secret"), redirect: "holomanga://hikka-auth" }
+    }
+
+    #[test]
+    fn hikka_sign_in_asks_with_the_reference_and_scope() {
+        let d = test_dir("hik-begin");
+        let a = begin(&d, HIKKA, Platform::Phone, &hikka(), T0).unwrap();
+        assert!(a.expose().starts_with("https://hikka.io/oauth?reference=test-ref&scope=readlist%2Cread%3Auser-details&state="), "{}", a.expose());
+        assert!(!a.expose().contains("redirect_uri"), "Hikka's return address is fixed per client");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_hikka_return_carries_a_reference() {
+        let d = test_dir("hik-return");
+        let st = state_of(begin(&d, HIKKA, Platform::Phone, &hikka(), T0).unwrap().expose());
+        match take_return(&d, &format!("holomanga://hikka-auth?reference=r-1&state={st}"), T0 + 5).unwrap() {
+            Returned::Code { tracker, code, on, .. } => assert_eq!((tracker, code.expose(), on), (HIKKA, "r-1", Platform::Phone)),
+            _ => panic!("expected a code"),
+        }
+        // A return with a code word instead of a reference is no return of Hikka's.
+        let st = state_of(begin(&d, HIKKA, Platform::Phone, &hikka(), T0).unwrap().expose());
+        assert_eq!(take_return(&d, &format!("holomanga://hikka-auth?code=c-1&state={st}"), T0 + 5).unwrap_err(), ReturnError::Refused("missing_code".into()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_hikka_return_without_state_is_refused() {
+        // Until the owner decides otherwise, a Hikka return that does not give the check value back is not taken.
+        let d = test_dir("hik-nostate");
+        begin(&d, HIKKA, Platform::Phone, &hikka(), T0).unwrap();
+        assert_eq!(take_return(&d, "holomanga://hikka-auth?reference=r-1", T0 + 5).unwrap_err(), ReturnError::WrongState);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_listener_takes_hikkas_path() {
+        let d = test_dir("hik-lm");
+        let c = Client { redirect: "http://127.0.0.1:47821/hikka", ..hikka() };
+        let st = state_of(begin(&d, HIKKA, Platform::Desktop, &c, T0).unwrap().expose());
+        assert!(return_matches(&d, HIKKA, &format!("/hikka?reference=r&state={st}")));
+        assert!(!return_matches(&d, HIKKA, &format!("/comick?reference=r&state={st}")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn hikka_swaps_the_reference_with_its_secret() {
+        let req = exchange(HIKKA, &hikka(), &Token::new("r-1".into()), &Token::new("unused".into())).unwrap();
+        assert_eq!((req.method, req.url.as_str()), ("POST", "https://api.hikka.io/auth/token"));
+        let b: serde_json::Value = serde_json::from_str(req.body.as_ref().unwrap()).unwrap();
+        assert_eq!((b["request_reference"].as_str(), b["client_secret"].as_str()), (Some("r-1"), Some("test-secret")));
+        assert!(req.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v == "application/json"));
+        assert!(!format!("{req:?}").contains("test-secret"), "no secret in a printout");
+        assert!(renew(HIKKA, &hikka(), &Token::new("x".into())).is_none(), "Hikka has no renewal token");
+    }
+
+    #[test]
+    fn hikka_tokens_say_when_they_end() {
+        let a = read_tokens(HIKKA, include_str!("../testdata/hikka_token.json"), T0).unwrap();
+        assert_eq!((a.tracker, a.token.expose(), a.expires_ms, a.renew.is_none(), a.expired), (HIKKA, "tok-hk-1", 1_700_086_400_000, true, false));
+        assert!(read_tokens(HIKKA, "{}", T0).is_err());
+        assert!(read_tokens(HIKKA, "nope", T0).is_err());
+        assert!(!format!("{a:?}").contains("tok-hk-1"));
+    }
+
+    #[test]
+    fn hikka_is_kept_alive_by_two_requests_with_its_token() {
+        let reqs = extend(HIKKA, &Token::new("tok-1".into())).unwrap();
+        let shown: Vec<(&str, &str)> = reqs.iter().map(|r| (r.method, r.url.as_str())).collect();
+        assert_eq!(shown, vec![("GET", "https://api.hikka.io/user/me"), ("GET", "https://api.hikka.io/auth/token/info")]);
+        assert!(reqs.iter().all(|r| r.headers.iter().any(|(k, v)| k == "auth" && v == "tok-1")));
+        assert!(extend(MYANIMELIST, &Token::new("t".into())).is_none());
+        assert_eq!(read_extension(HIKKA, include_str!("../testdata/hikka_token_info.json")).unwrap(), 1_741_867_200_000);
+        assert!(read_extension(HIKKA, "{}").is_err());
     }
 
     #[test]

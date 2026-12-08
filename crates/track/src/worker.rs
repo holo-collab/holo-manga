@@ -15,7 +15,7 @@ use crate::secret::Token;
 use crate::signin::{self, RENEW_EARLY_MS, ReturnError, Returned};
 use crate::store::{self, Connection, Field, LogResult, LogRow, QueueItem, Wish};
 use zeroize::Zeroize;
-use crate::trackers::{BANGUMI, KAVITA, MYANIMELIST, Media, Platform, SHIKIMORI, ScoreFormat, self_hosted, status_code, status_of, status_word_on, tracker};
+use crate::trackers::{BANGUMI, HIKKA, KAVITA, MYANIMELIST, Media, Platform, SHIKIMORI, ScoreFormat, self_hosted, status_code, status_of, status_word_on, tracker};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -368,6 +368,28 @@ impl Core {
         Ok(())
     }
 
+    /// Keeps a token with no renewal token alive (Hikka): two requests with it, the second says
+    /// when it now ends. A refusal means the person has to sign in again.
+    fn extend(&mut self, acct: &mut Account) -> Result<(), Halt> {
+        let Some(reqs) = signin::extend(acct.tracker, &acct.token) else { return Ok(()) };
+        let mut last = None;
+        for req in &reqs {
+            let reply = self.raw(acct.tracker, req, false)?;
+            match reply.status {
+                // Any refusal of the token itself is "sign in again".
+                400..=428 | 430..=499 => return Err(TrackError::SignedOut.into()),
+                _ => sort_reply(&reply)?,
+            }
+            last = Some(reply);
+        }
+        let Some(reply) = last else { return Ok(()) };
+        acct.expires_ms = signin::read_extension(acct.tracker, &reply.body)?;
+        if save_account(&self.cfg.data_dir, acct).is_err() {
+            log::warn!("a kept-alive sign-in could not be saved");
+        }
+        Ok(())
+    }
+
     /// Reads the reply of a token request. A refusal comes with a body that says why.
     fn read_token_reply(&self, tracker: i32, reply: &HttpReply) -> Result<Account, TrackError> {
         match reply.status {
@@ -397,6 +419,10 @@ impl Core {
         if !*renewed && acct.renew.is_some() && acct.expires_ms != 0 && acct.expires_ms - RENEW_EARLY_MS <= self.now() {
             *renewed = true;
             self.renew(acct)?;
+        }
+        if !*renewed && acct.renew.is_none() && tracker == HIKKA && acct.expires_ms != 0 && acct.expires_ms - RENEW_EARLY_MS <= self.now() {
+            *renewed = true;
+            self.extend(acct)?;
         }
         let first = self.raw(tracker, &build(&acct.token), limited)?;
         if accept(&first) {

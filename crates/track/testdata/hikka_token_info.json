@@ -1,0 +1,1 @@
+{"reference":"token-ref-1","created":1741700000,"client":{"reference":"client-ref-1","name":"Test client","description":"","verified":false,"user":{"reference":"user-ref-2","username":"owner"},"created":1700000000,"updated":1700000000},"scope":["readlist","read:user-details"],"expiration":1741867200,"used":1741780000}

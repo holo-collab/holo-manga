@@ -65,6 +65,8 @@ fn test_clients(t: i32, on: Platform) -> Option<Client> {
         (crate::trackers::SHIKIMORI, Platform::Desktop) => ("test-client", "test-secret", "http://127.0.0.1:47821/shikimori"),
         (crate::trackers::BANGUMI, Platform::Phone) => ("test-client", "test-secret", "holomanga://bangumi-auth"),
         (crate::trackers::BANGUMI, Platform::Desktop) => ("test-client", "test-secret", "http://127.0.0.1:47821/bangumi"),
+        (crate::trackers::HIKKA, Platform::Phone) => ("test-ref", "test-secret", "holomanga://hikka-auth"),
+        (crate::trackers::HIKKA, Platform::Desktop) => ("test-ref", "test-secret", "http://127.0.0.1:47821/hikka"),
         _ => return None,
     };
     Some(Client { id, secret: crate::clients::Scrambled::plain(secret), redirect })
@@ -1631,4 +1633,83 @@ fn no_log_line_carries_the_kavita_key() {
     }
     let rows = format!("{:?}", h.log());
     assert!(!rows.contains("k-secret-9") && !rows.contains("jwt-secret-9"), "{rows}");
+}
+
+// ---- Hikka ----
+
+const HIKKA_SLUG_URL: &str = "https://hikka.io/manga/berserk-5a1e7d";
+const HIKKA_READ: &str = include_str!("../testdata/hikka_read.json");
+
+fn hikka_link(h: &H, manga: i64) {
+    let l = TrackLink { tracker_id: crate::trackers::HIKKA, remote_id: crate::ids::hikka_id("berserk-5a1e7d"), title: "Berserk".into(), total_chapters: 380, tracking_url: HIKKA_SLUG_URL.into(), ..Default::default() };
+    store::save_link(&h.conn, manga, &l).unwrap();
+}
+
+#[test]
+fn a_hikka_token_near_its_end_is_extended() {
+    let hk = crate::trackers::HIKKA;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/hikka_me.json")), FakeAnswer::Json(200, include_str!("../testdata/hikka_token_info.json")), FakeAnswer::Json(200, HIKKA_READ), FakeAnswer::Json(200, leak(HIKKA_READ.replace("\"chapters\":42,", "\"chapters\":43,")))]);
+    save_account(&h.dir, &Account { tracker: hk, token: Token::new("tok-old".into()), renew: None, expires_ms: T0 + 240_000, expired: false, user: String::new() }).unwrap();
+    hikka_link(&h, 1);
+    h.wish(1, hk, Field::Progress, 43.0, T0);
+    h.poke();
+    assert_eq!(h.seen(), vec!["GET /user/me", "GET /auth/token/info", "GET /read/manga/berserk-5a1e7d", "PUT /read/manga/berserk-5a1e7d"]);
+    let a = load_accounts(&h.dir).into_iter().find(|a| a.tracker == hk).unwrap();
+    assert_eq!((a.token.expose(), a.expires_ms, a.expired), ("tok-old", 1_741_867_200_000, false), "the same token, a new end");
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0);
+    let l = store::get_link(&h.conn, 1, hk).unwrap().unwrap();
+    assert_eq!(l.last_chapter_read, 43.0);
+}
+
+#[test]
+fn a_hikka_token_with_time_left_is_not_extended() {
+    let hk = crate::trackers::HIKKA;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, HIKKA_READ)]);
+    save_account(&h.dir, &Account { tracker: hk, token: Token::new("tok-old".into()), renew: None, expires_ms: T0 + 400_000, expired: false, user: String::new() }).unwrap();
+    hikka_link(&h, 1);
+    h.wish(1, hk, Field::Progress, 43.0, T0);
+    h.poke();
+    assert_eq!(h.seen(), vec!["GET /read/manga/berserk-5a1e7d", "PUT /read/manga/berserk-5a1e7d"]);
+}
+
+#[test]
+fn a_refused_hikka_extension_asks_for_a_new_sign_in() {
+    let hk = crate::trackers::HIKKA;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(401, r#"{"code":"auth:invalid_token","message":"x"}"#)]);
+    save_account(&h.dir, &Account { tracker: hk, token: Token::new("tok-old".into()), renew: None, expires_ms: T0 + 240_000, expired: false, user: String::new() }).unwrap();
+    hikka_link(&h, 1);
+    h.wish(1, hk, Field::Progress, 43.0, T0);
+    let evs = h.poke();
+    assert!(has(&evs, |e| matches!(e, Event::NeedsSignIn { tracker: 10 })), "{evs:?}");
+    assert_eq!(store::waiting(&h.conn).unwrap(), 1, "kept");
+    assert!(load_accounts(&h.dir).iter().find(|a| a.tracker == hk).unwrap().expired);
+}
+
+#[test]
+fn a_hikka_sign_in_ends_signed_in() {
+    let hk = crate::trackers::HIKKA;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/hikka_token.json")), FakeAnswer::Json(200, include_str!("../testdata/hikka_me.json"))]);
+    let evs = h.job(Job::SignIn { tracker: hk });
+    let address = evs.iter().find_map(|e| match e { Event::OpenAddress { address, .. } => Some(address.expose().to_string()), _ => None }).unwrap();
+    assert!(address.starts_with("https://hikka.io/oauth?reference=test-ref"), "{address}");
+    let st = state_of(&address);
+    let evs = h.job(Job::Returned { address: Token::new(format!("holomanga://hikka-auth?reference=r-1&state={st}")) });
+    assert!(has(&evs, |e| matches!(e, Event::SignedIn { tracker: 10, name, .. } if name == "holo_tester")), "{evs:?}");
+    assert_eq!(h.seen(), vec!["POST /auth/token", "GET /user/me"]);
+    let b = &h.bodies()[0];
+    assert!(b.contains("\"request_reference\":\"r-1\"") && b.contains("\"client_secret\":\"test-secret\""), "{b}");
+    let a = load_accounts(&h.dir).into_iter().find(|a| a.tracker == hk).unwrap();
+    assert_eq!((a.token.expose(), a.user.as_str(), a.expires_ms, a.renew.is_none()), ("tok-hk-1", "user-ref-1", 1_700_086_400_000, true));
+}
+
+#[test]
+fn a_hikka_title_not_on_the_list_is_added() {
+    let hk = crate::trackers::HIKKA;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(404, include_str!("../testdata/hikka_read_none.json")), FakeAnswer::Json(200, HIKKA_READ)]);
+    h.account_of(hk, "tok-1", "user-ref-1");
+    hikka_link(&h, 1);
+    h.wish(1, hk, Field::Progress, 3.0, T0);
+    h.poke();
+    assert_eq!(h.seen(), vec!["GET /read/manga/berserk-5a1e7d", "PUT /read/manga/berserk-5a1e7d"]);
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0);
 }
