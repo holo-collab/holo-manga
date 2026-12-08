@@ -40,6 +40,8 @@ pub enum Msg {
     Page { key: String, index: i32, w: u32, h: u32, rgba: Vec<u8> },
     PageFailed { key: String, index: i32, err: String },
     Filters { source_id: i64, json: String },
+    /// An extension's preference screen (rows as JSON), to show or to refresh; `err` says why not.
+    Settings { source_id: i64, json: String, err: String },
     Toast(String),
     DownloadProgress { chapter_id: i64, done: i32, total: i32 },
     DownloadDone { chapter_id: i64, dir: String, err: Option<String> },
@@ -133,11 +135,11 @@ impl Host {
             AppCmd::FetchRepoIndex { repo_url } => self.lists.run(move || s.repo(&repo_url)),
             AppCmd::InstallExtension { apk_url, pkg_name } => self.lists.run(move || s.install(&apk_url, &pkg_name)),
             AppCmd::RemoveExtension { pkg_name } => self.lists.run(move || s.remove(&pkg_name)),
-            AppCmd::FetchSourceFeed { source_id, feed, query, page, .. } => self.lists.run(move || {
+            AppCmd::FetchSourceFeed { source_id, feed, query, page, filters } => self.lists.run(move || {
                 let feed = match feed {
                     BrowseFeed::Popular => Feed::Popular,
                     BrowseFeed::Latest => Feed::Latest,
-                    BrowseFeed::Search => Feed::Search(&query),
+                    BrowseFeed::Search => Feed::Filtered(&query, &filters),
                 };
                 let t = Instant::now();
                 let got = s.engine.feed(source_id, feed, page.max(1) as u32);
@@ -153,8 +155,14 @@ impl Host {
                 let items = got.map(|(i, _)| i.iter().map(|t| manga_item(source_id, t)).collect()).unwrap_or_default();
                 s.say(Msg::GlobalSearch { source_id, query, items, err });
             }),
-            // Filters are not offered yet: an empty list.
-            AppCmd::FetchSourceFilters { source_id } => s.say(Msg::Filters { source_id, json: "[]".into() }),
+            // A module that has no filters, or does not know the command yet, gives none.
+            AppCmd::FetchSourceFilters { source_id } => self.lists.run(move || {
+                let json = s.engine.filters(source_id).unwrap_or_else(|e| {
+                    log::info!("filters {source_id}: {e}");
+                    "[]".into()
+                });
+                s.say(Msg::Filters { source_id, json });
+            }),
             AppCmd::FetchMangaDetails { source_id, manga_url } => self.lists.run(move || {
                 let t = Instant::now();
                 let got = s.engine.details(source_id, &manga_url);
@@ -234,10 +242,21 @@ impl Host {
                     let _ = std::fs::remove_dir_all(dir);
                 })
             }
-            AppCmd::OpenSourceSettings { .. } => s.say(Msg::Toast("Extension settings aren't available on iPhone yet".into())),
+            AppCmd::OpenSourceSettings { source_id } => self.lists.run(move || s.send_settings(source_id)),
             other => return Some(other),
         }
         None
+    }
+
+    /// Saves one setting of an extension (its value as JSON), then sends its screen again.
+    pub fn set_source_setting(&self, source_id: i64, key: String, value_json: String) {
+        let s = self.shared.clone();
+        self.lists.run(move || {
+            if let Err(e) = s.engine.set_setting(source_id, &key, &value_json) {
+                s.say(Msg::Toast(e));
+            }
+            s.send_settings(source_id);
+        });
     }
 
     pub fn poll(&self) -> Vec<Msg> {
@@ -249,6 +268,14 @@ impl Shared {
     fn say(&self, m: Msg) {
         let _ = self.send.send(m);
         (self.wake)();
+    }
+
+    fn send_settings(&self, source_id: i64) {
+        match self.engine.settings(source_id) {
+            Ok(json) if json != "[]" => self.say(Msg::Settings { source_id, json, err: String::new() }),
+            Ok(_) => self.say(Msg::Toast("No settings".into())),
+            Err(err) => self.say(Msg::Settings { source_id, json: "[]".into(), err }),
+        }
     }
 
     /// The installed extensions' sources and versions, from what was kept at install (no module
@@ -622,6 +649,10 @@ mod tests {
                     let path = cmd.rsplit('\t').next().unwrap_or("");
                     format!("OK\nurl\t{p}{path}\nheader\tReferer\thttps://fake.example/\n")
                 }
+                "search" => format!("OK\nhasNextPage\tfalse\n/t/9\tFound {}\t\n", cmd.matches('\t').count()),
+                "filters" => "OK\n[{\"type\":\"checkbox\",\"name\":\"Safe\",\"state\":true}]\n".to_string(),
+                "settings" => "OK\n[{\"kind\":\"switch\",\"key\":\"saver\",\"title\":\"Data saver\",\"enabled\":true,\"value\":false}]\n".to_string(),
+                "setsetting" => "OK\nok\n".to_string(),
                 "cover" => format!("OK\nurl\t{p}/c.png\nheader\tReferer\thttps://fake.example/\nheader\tCookie\tk=v\n"),
                 _ => "ERROR java.lang.IllegalStateException: unknown command\n".to_string(),
             };
@@ -727,6 +758,30 @@ mod tests {
         let got = r.ask(AppCmd::FetchSourceFeed { source_id: 77, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() });
         assert!(matches!(got.as_slice(), [Msg::Feed { err: Some(_), .. }]), "a removed source answers with an error line");
         assert!(r.host.handle(AppCmd::Haptic).is_some(), "other requests are not the host's");
+        let _ = std::fs::remove_dir_all(&r.d);
+    }
+
+    #[test]
+    fn filters_a_filtered_search_and_the_extensions_settings_reach_the_screens() {
+        let r = rig("filters");
+        let got = r.ask(AppCmd::FetchRepoIndex { repo_url: format!("{}/index.json", r.base) });
+        let [Msg::Repo(_, Ok(list))] = got.as_slice() else { panic!("a list") };
+        r.ask(AppCmd::InstallExtension { apk_url: list[0].apk.clone(), pkg_name: "test.fake".into() });
+
+        let got = r.ask(AppCmd::FetchSourceFilters { source_id: 77 });
+        let [Msg::Filters { source_id: 77, json }] = got.as_slice() else { panic!("filters") };
+        assert!(json.contains("Safe"));
+        // The filters go with the search (two tabs: query and filters), and not with a plain one.
+        let with = r.ask(AppCmd::FetchSourceFeed { source_id: 77, feed: BrowseFeed::Search, query: "q".into(), page: 1, filters: json.clone() });
+        assert!(matches!(&with[0], Msg::Feed { items, .. } if items[0].title == "Found 2"));
+        let without = r.ask(AppCmd::FetchSourceFeed { source_id: 77, feed: BrowseFeed::Search, query: "q".into(), page: 1, filters: String::new() });
+        assert!(matches!(&without[0], Msg::Feed { items, .. } if items[0].title == "Found 1"));
+
+        let got = r.ask(AppCmd::OpenSourceSettings { source_id: 77 });
+        assert!(matches!(got.as_slice(), [Msg::Settings { source_id: 77, json, err }] if json.contains("saver") && err.is_empty()));
+        r.host.set_source_setting(77, "saver".into(), "true".into());
+        let got = r.answers();
+        assert!(matches!(got.as_slice(), [Msg::Settings { source_id: 77, .. }]), "the screen is sent again after a change");
         let _ = std::fs::remove_dir_all(&r.d);
     }
 

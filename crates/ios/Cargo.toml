@@ -23,6 +23,7 @@ manga-ext-host = { path = "../ext-host", default-features = false }
 holo-ext-wasm = { path = "../ext-wasm" }
 holo-track = { path = "../track" }
 log = "0.4"
+serde_json = "1"
 # Web requests: rustls with the Mozilla root list built in (ureq's default), no system store.
 ureq = "3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }

@@ -17,11 +17,19 @@ fn fake_module(pages: u32) -> Vec<u8> {
     wat::parse_str(holo_ext_wasm::testing::fake_module_wat(pages)).expect("the test module")
 }
 
+/// One filter of every kind the app knows, as a module is asked to give them.
+const FILTERS: &str = r#"[{"type":"header","name":"Pick"},{"type":"separator","name":""},{"type":"text","name":"Author","state":""},{"type":"checkbox","name":"Safe","state":true},{"type":"tristate","name":"Action","state":0},{"type":"select","name":"Status","values":["Any","Ongoing"],"state":0},{"type":"sort","name":"Order","values":["Title","Updated"],"index":null,"ascending":false},{"type":"group","name":"Genres","filters":[{"type":"tristate","name":"Drama","state":0}]}]"#;
+
+/// An extension's preference screen with one row of every kind.
+const SETTINGS: &str = r#"[{"kind":"group","title":"Images"},{"kind":"switch","key":"data_saver","title":"Data saver","summary":"","enabled":true,"value":false},{"kind":"list","key":"quality","title":"Quality","summary":"High","enabled":true,"value":"high","entries":["High","Low"],"values":["high","low"]},{"kind":"text","key":"user","title":"Name","summary":"","enabled":true,"value":""},{"kind":"multi","key":"langs","title":"Languages","summary":"","enabled":true,"value":["en"],"entries":["English","Japanese"],"values":["en","ja"]}]"#;
+
 /// The extension's behaviour: answers by command.
 #[derive(Default)]
 struct FakeSite {
     asked: Mutex<Vec<String>>,
     offline: Mutex<bool>,
+    /// Answers as a module of the older command set does.
+    unknown: Mutex<bool>,
 }
 
 impl Net for FakeSite {
@@ -41,6 +49,13 @@ impl Net for FakeSite {
             "pages" => "OK\n0\t\thttps://fake.example/p/0.jpg\n1\t\thttps://fake.example/p/1.jpg\n".to_string(),
             "image" => "OK\nurl\thttps://fake.example/p/0.jpg\nheader\tReferer\thttps://fake.example/\n".to_string(),
             "cover" => "OK\nurl\thttps://fake.example/c/1.jpg\nheader\tReferer\thttps://fake.example/\n".to_string(),
+            "search" => "OK\nhasNextPage\tfalse\n/t/9\tFound\t\n".to_string(),
+            // The older command set listed the filters' names only, and knew no settings.
+            "filters" if *self.unknown.lock().unwrap() => "OK\nGenres\nStatus\n".to_string(),
+            "filters" => format!("OK\n{}\n", FILTERS),
+            "settings" | "setsetting" if *self.unknown.lock().unwrap() => "ERROR java.lang.IllegalStateException: unknown command\n".to_string(),
+            "settings" => format!("OK\n{}\n", SETTINGS),
+            "setsetting" => "OK\nok\n".to_string(),
             _ => "ERROR java.lang.IllegalStateException: unknown command\n".to_string(),
         };
         Ok(Response { status: 200, reason: "OK".into(), headers: vec![], body: body.into_bytes(), sent_ms: 0, received_ms: 0 })
@@ -148,7 +163,7 @@ fn a_module_installs_from_a_list_and_answers_every_screen() {
     *site.offline.lock().unwrap() = true;
     assert_eq!(e.feed(77, Feed::Latest, 2).unwrap_err(), "offline");
     *site.offline.lock().unwrap() = false;
-    assert!(e.feed(77, Feed::Search("a b"), 1).is_err(), "unknown to this fake: an error line");
+    assert_eq!(e.feed(77, Feed::Search("a b"), 1).unwrap().0[0].title, "Found");
     assert!(e.details(77, "/t/1").is_ok());
 
     e.remove("test.fake").unwrap();
@@ -255,4 +270,40 @@ fn a_mihon_repo_list_is_not_taken_for_one() {
     let base = serve(files);
     assert_eq!(index::fetch(&format!("{base}/index.min.json")).unwrap(), None);
     let _ = PageRef::default();
+}
+
+#[test]
+fn filters_and_settings_go_through_the_module_in_the_agreed_shape() {
+    let site = Arc::new(FakeSite::default());
+    let (e, d) = installed("filters", site.clone(), 64 << 20, fake_module(2));
+    let filters = e.filters(77).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&filters).unwrap();
+    let kinds: Vec<&str> = v.as_array().unwrap().iter().map(|f| f["type"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["header", "separator", "text", "checkbox", "tristate", "select", "sort", "group"]);
+
+    // The list comes back with the person's states, in a search; tabs and line ends in the query never split the line.
+    let mut sent = v.clone();
+    sent[4]["state"] = 1.into();
+    let (items, _) = e.feed(77, Feed::Filtered("one\ttwo", &sent.to_string()), 2).unwrap();
+    assert_eq!(items[0].url, "/t/9");
+    let asked = site.asked.lock().unwrap().clone();
+    let search = asked.iter().rev().find(|c| c.starts_with("search en 2\t")).expect("a search with its page");
+    let parts: Vec<&str> = search.splitn(3, '\t').collect();
+    assert_eq!(parts[1], "one two");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(parts[2]).unwrap()[4]["state"], 1);
+    // No filters set: the plain search line.
+    e.feed(77, Feed::Filtered("q", ""), 1).unwrap();
+    assert!(site.asked.lock().unwrap().contains(&"search en 1\tq".to_string()));
+
+    let rows: serde_json::Value = serde_json::from_str(&e.settings(77).unwrap()).unwrap();
+    let kinds: Vec<&str> = rows.as_array().unwrap().iter().map(|f| f["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["group", "switch", "list", "text", "multi"]);
+    e.set_setting(77, "langs", "[\"en\",\"ja\"]").unwrap();
+    assert!(site.asked.lock().unwrap().contains(&"setsetting en langs\t[\"en\",\"ja\"]".to_string()));
+
+    // A module that does not know the commands (or answers something else) gives no filters and no settings.
+    *site.unknown.lock().unwrap() = true;
+    assert_eq!(e.filters(77).unwrap(), "[]");
+    assert!(e.settings(77).is_err());
+    let _ = std::fs::remove_dir_all(&d);
 }

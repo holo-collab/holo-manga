@@ -18,6 +18,15 @@
 //!   (the request the extension makes for that picture, with its cookies for the address)
 //!
 //! Tabs, newlines and backslashes inside fields come escaped as `\t`, `\n`, `\\`.
+//!
+//! Commands that need runtime 3 (a module that does not know them answers an error or
+//! something that is not JSON, which the app takes as "none"); their answers are ONE line of
+//! JSON, not tab fields:
+//! - `filters <lang>` -> the source's filter list (see [Feed::Filtered])
+//! - `search <lang> <page>\t<query>\t<filters json>` -> as `search` above, the filters applied
+//!   (the third field is left out or empty: the source's own defaults)
+//! - `settings <lang>` -> the extension's preference screen (see [Engine::settings])
+//! - `setsetting <lang> <key>\t<value json>` -> `ok` once saved through the `pref_set` import
 
 use crate::index::{self, Entry};
 use crate::instance::{Code, Instance, Prefs, Setup};
@@ -62,6 +71,14 @@ pub enum Feed<'a> {
     Popular,
     Latest,
     Search(&'a str),
+    /// A search with the filters the person set: the same JSON array the `filters` command
+    /// gave, with the new states filled in. Each filter is an object with `type` and `name`:
+    /// `header`, `separator`; `text` {state: string}; `checkbox` {state: bool};
+    /// `tristate` {state: 0 ignored, 1 included, 2 excluded}; `select` {values: display names,
+    /// state: index}; `sort` {values, index: number or null, ascending: bool};
+    /// `group` {filters: the same objects, one level}. The module matches them by position, so
+    /// `filters` must give the same list every time.
+    Filtered(&'a str, &'a str),
 }
 
 /// How the engine runs modules.
@@ -213,6 +230,20 @@ pub fn parse_request(text: &str) -> Result<Request, String> {
     if r.url.is_empty() { Err("the extension gave no address for the picture".into()) } else { Ok(r) }
 }
 
+/// A field inside a command's tab-separated line: no line breaks, no tabs.
+fn field(s: &str) -> String {
+    s.replace(['\n', '\r', '\t'], " ")
+}
+
+/// The answer if it is a JSON array, else "[]".
+fn json_array(text: &str) -> String {
+    let t = text.trim();
+    match serde_json::from_str::<serde_json::Value>(t) {
+        Ok(v) if v.is_array() => t.to_string(),
+        _ => "[]".to_string(),
+    }
+}
+
 /// Fields of a command go on one line: no line breaks inside them.
 fn arg(s: &str) -> String {
     s.replace(['\n', '\r'], " ")
@@ -272,7 +303,7 @@ impl Engine {
     /// installed. The running copy of an older version is stopped, so the next request uses the new one.
     pub fn install(&self, module_url: &str, pkg: &str) -> Result<Description, String> {
         let e = self.entry_for(module_url).filter(|e| e.pkg == pkg).ok_or("the list that names it hasn't been read; open the list again")?;
-        if e.runtime > index::RUNTIME {
+        if e.runtime > index::MAX_RUNTIME {
             return Err("it needs a newer version of the app".into());
         }
         if e.build != index::BUILD {
@@ -355,9 +386,31 @@ impl Engine {
         let text = match feed {
             Feed::Popular => self.ask(source, "popular", &page.to_string())?,
             Feed::Latest => self.ask(source, "latest", &page.to_string())?,
-            Feed::Search(q) => self.ask(source, "search", &format!("{page}\t{}", arg(q)))?,
+            Feed::Search(q) => self.ask(source, "search", &format!("{page}\t{}", field(q)))?,
+            Feed::Filtered(q, f) if f.trim().is_empty() => self.ask(source, "search", &format!("{page}\t{}", field(q)))?,
+            Feed::Filtered(q, f) => self.ask(source, "search", &format!("{page}\t{}\t{}", field(q), field(f)))?,
         };
         Ok(parse_feed(&text))
+    }
+
+    /// The source's filter list as JSON; "[]" when it has none or the module does not know the command.
+    pub fn filters(&self, source: i64) -> Result<String, String> {
+        Ok(json_array(&self.ask(source, "filters", "")?))
+    }
+
+    /// The extension's preference screen as a JSON array of rows `{kind, key, title, summary,
+    /// enabled, value, entries, values}`: `group` (a heading), `info`, `switch` (value: bool),
+    /// `text` (value: string), `list` (value: a stored string; entries: display names; values:
+    /// stored strings), `multi` (value: array of stored strings). "[]" when it has none or the
+    /// module is older.
+    pub fn settings(&self, source: i64) -> Result<String, String> {
+        Ok(json_array(&self.ask(source, "settings", "")?))
+    }
+
+    /// Saves one preference through the module (it writes it with `pref_set`, so it is kept per extension).
+    pub fn set_setting(&self, source: i64, key: &str, value_json: &str) -> Result<(), String> {
+        let got = self.ask(source, "setsetting", &format!("{}\t{}", field(key), field(value_json)))?;
+        if got.trim() == "ok" { Ok(()) } else { Err(got.trim().to_string()) }
     }
 
     pub fn details(&self, source: i64, url: &str) -> Result<Title, String> {

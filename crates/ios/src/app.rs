@@ -350,6 +350,7 @@ impl App {
                 self.state.handle_back(&self.db);
                 self.dirty = true;
             }
+            Ev::Setting { source, key, value } => self.host.set_source_setting(source, key, value),
             Ev::Wake => {}
         }
     }
@@ -516,6 +517,14 @@ impl App {
                 }
                 Msg::PageFailed { key, index, err } => self.state.on_page_failed(&key, index, err),
                 Msg::Filters { source_id, json } => self.state.on_source_filters_loaded(source_id, &json),
+                Msg::Settings { source_id, json, err } => {
+                    if err.is_empty() {
+                        let name = self.state.sources.iter().find(|s| s.id == source_id).map(|s| s.name.clone()).unwrap_or_else(|| "Settings".into());
+                        crate::settings_ui::show(source_id, &name, &json);
+                    } else {
+                        self.state.toast(err);
+                    }
+                }
                 Msg::Toast(t) => self.state.toast(t),
                 Msg::DownloadProgress { chapter_id, done, total } => {
                     let _ = self.state.on_chapter_download_progress(chapter_id, done, total);

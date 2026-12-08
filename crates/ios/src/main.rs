@@ -18,10 +18,15 @@ mod bars;
 mod host;
 mod paths;
 mod script;
+mod settings_rows;
 mod start;
 
 #[cfg(target_os = "ios")]
 mod app;
+#[cfg(target_os = "ios")]
+mod settings_ui;
+#[cfg(target_os = "ios")]
+mod sheets;
 #[cfg(target_os = "ios")]
 mod uikit;
 

@@ -32,8 +32,10 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 pub const FORMAT: &str = "holo-wasm-extensions";
-/// The command set this app speaks with modules.
+/// The oldest command set this app runs (a module's `version` must be at least this).
 pub const RUNTIME: u32 = 2;
+/// The newest it knows: 3 adds `filters`, `settings`, `setsetting` and filters in `search`.
+pub const MAX_RUNTIME: u32 = 3;
 /// The exception encoding this app's interpreter runs.
 pub const BUILD: &str = "exnref";
 

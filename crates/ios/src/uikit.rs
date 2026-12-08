@@ -45,6 +45,8 @@ pub enum Ev {
     Pinch { phase: i32, scale: f32, x: f32, y: f32 },
     /// A swipe in from the left edge: the same as the app's Back.
     EdgeBack,
+    /// One of an extension's settings was changed in its sheet (the value as JSON).
+    Setting { source: i64, key: String, value: String },
     /// Something that asks for a frame (a look change, an answer from the web).
     Wake,
 }
@@ -65,7 +67,7 @@ pub fn drain() -> Vec<Ev> {
     QUEUE.lock().unwrap().drain(..).collect()
 }
 
-fn post(e: Ev) {
+pub fn post(e: Ev) {
     QUEUE.lock().unwrap().push_back(e);
     wake_main();
 }
@@ -429,6 +431,11 @@ fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
 }
 
 impl Ui {
+    /// The app's own view controller (sheets are shown from it).
+    pub fn root_controller(&self) -> Retained<UIViewController> {
+        Retained::into_super(self.vc.clone())
+    }
+
     pub fn geometry(&self) -> Geometry {
         let b = self.view.bounds();
         let i = self.view.safeAreaInsets();
