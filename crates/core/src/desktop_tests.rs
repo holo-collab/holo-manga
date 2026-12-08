@@ -467,7 +467,11 @@ fn a_click_on_the_sidebar_of_a_page_opens_that_tab() {
     st.on_touch(0, x, y, 100, &db);
     st.on_touch(2, x, y, 150, &db);
     st.fit_frame();
-    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+    assert!(matches!(st.screen, Screen::SettingsSub(_)), "the Library comes back on the page it had open");
+    st.on_touch(0, x, y, 200, &db);
+    st.on_touch(2, x, y, 250, &db);
+    st.fit_frame();
+    assert_eq!(st.screen, Screen::Main(MainTab::Library), "pressed again, its first page");
     assert_eq!(st.width, (1280.0 - 280.0) * 1.5, "the Library is framed beside the panel too");
 }
 

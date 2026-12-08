@@ -178,7 +178,7 @@ impl AppState {
                 if p.button.is_none() || !p.layout.open.contains(x, y) {
                     return false;
                 }
-                self.switch_main_tab(MainTab::Library, db);
+                self.open_main_tab_fresh(MainTab::Library, db);
                 true
             }
             MainTab::Browse => {

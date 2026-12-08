@@ -1345,7 +1345,7 @@ impl AppState {
         }
         if e.open.contains(x, y) {
             self.browse_subtab = BrowseSubTab::Sources;
-            self.switch_main_tab(MainTab::Browse, db);
+            self.open_main_tab_fresh(MainTab::Browse, db);
         } else if e.second.contains(x, y) {
             if self.other_side_count > 0 {
                 let other = if self.kind() == 1 { MediaKind::Manga } else { MediaKind::Anime };
