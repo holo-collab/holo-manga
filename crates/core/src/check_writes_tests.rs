@@ -1,0 +1,155 @@
+//! A library check's answers are saved, and the library read again, off the drawing thread:
+//! measured on phones, those two cost 2-37 ms per title and 60-117 ms every 1.5 s on the
+//! drawing thread, which stopped a gliding list for up to 14 refreshes during a check.
+
+use super::*;
+
+/// A library of `n` titles of `chs` chapters each, in a file database, with a second
+/// connection standing in for the host's writing thread.
+fn big_library(name: &str, n: usize, chs: usize) -> (MangaDb, MangaDb, AppState, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("holo-check-writes-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("manga.db");
+    let ui_db = MangaDb::open(&path).unwrap();
+    ui_db.conn().execute_batch("BEGIN").unwrap();
+    for i in 0..n {
+        let m = ui_db
+            .upsert_manga(&MangaItem { source_id: 5 + (i % 3) as i64, url: format!("/m/{i}"), title: format!("Manga {i}"), in_library: true, ..Default::default() })
+            .unwrap();
+        ui_db.refresh_chapters(m.id, &chapters(i, chs), 1).unwrap();
+    }
+    ui_db.conn().execute_batch("COMMIT").unwrap();
+    let writer = MangaDb::open(&path).unwrap();
+    let ui_db = MangaDb::open(&path).unwrap();
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    st.load_from_db(&ui_db);
+    st.sources = (5..8).map(|id| SourceInfo { id, name: format!("S{id}"), lang: "en".into(), ..Default::default() }).collect();
+    (ui_db, writer, st, dir)
+}
+
+fn chapters(i: usize, n: usize) -> Vec<ChapterItem> {
+    (0..n).map(|c| ChapterItem { url: format!("/m/{i}/{c}"), name: format!("Chapter {c}"), chapter_number: c as f32, ..Default::default() }).collect()
+}
+
+/// Writes made through this connection since it was opened.
+fn writes(db: &MangaDb) -> i64 {
+    db.conn().query_row("SELECT total_changes()", [], |r| r.get(0)).unwrap()
+}
+
+/// Runs what the host's writing thread would: every save and read asked for, in order.
+fn host_thread(st: &mut AppState, ui_db: &MangaDb, writer: &MangaDb, reads: &mut usize) {
+    loop {
+        let cmds: Vec<AppCmd> = std::mem::take(&mut st.cmds);
+        let mut any = false;
+        for c in cmds {
+            match c {
+                AppCmd::SaveCheckAnswer(a) => {
+                    any = true;
+                    let saved = save_check_answer(writer, a);
+                    st.on_check_saved(saved, ui_db);
+                }
+                AppCmd::ReadLibrary(ask) => {
+                    any = true;
+                    *reads += 1;
+                    let r = read_library(writer, &ask);
+                    st.on_library_read(r, ui_db);
+                }
+                other => st.cmds.push(other),
+            }
+        }
+        if !any {
+            break;
+        }
+    }
+}
+
+#[test]
+fn a_big_checks_answers_are_saved_and_the_library_read_off_the_drawing_thread() {
+    let n = 300;
+    let (ui_db, writer, mut st, dir) = big_library("big", n, 20);
+    st.check_writes_elsewhere = true;
+    st.clock_ms = 10_000;
+    assert_eq!(st.queue_library_sync(), n);
+    st.cmds.clear();
+    let gen0 = st.list_generation();
+    let mut reads = 0;
+    // Answers come in at a big check's pace: one every 50 ms, each with one new chapter.
+    for i in 0..n {
+        st.clock_ms += 50;
+        st.on_chapters_loaded(5 + (i % 3) as i64, &format!("/m/{i}"), chapters(i, 21), None, 2, &ui_db);
+        assert_eq!(writes(&ui_db), 0, "answer {i}: the drawing side wrote to the database");
+        let before = st.list_generation();
+        assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SaveCheckAnswer(_))), "answer {i} is handed to the host's thread");
+        assert_eq!(st.list_generation(), before);
+        host_thread(&mut st, &ui_db, &writer, &mut reads);
+        if i + 1 < n {
+            assert_eq!(writes(&ui_db), 0, "answer {i}: the drawing side wrote to the database");
+        }
+    }
+    // At the end only the settings (when the side was last checked) are saved here.
+    let settings_rows: i64 = ui_db.conn().query_row("SELECT COUNT(*) FROM settings", [], |r| r.get(0)).unwrap();
+    assert!(writes(&ui_db) <= settings_rows, "only the settings are written here at the end");
+    assert!(st.lib_sync.is_none(), "the check is over");
+    let secs = (n as u64 * 50) / 1000;
+    assert!(reads >= 2 && reads as u64 <= secs * 1000 / 1500 + 3, "{reads} library reads for {secs} s of answers: at most one per 1.5 s and one at the end");
+    assert!(st.list_generation() > gen0, "the read lists were put in place");
+    assert!(st.library.len() == n && st.library.iter().all(|m| m.total_chapters == 21 && m.unread_count == 21), "the Library shows the new chapters");
+    assert!(!st.updates.is_empty(), "the Updates list is read at the end");
+    let done = st.cmds.iter().find_map(|c| match c {
+        AppCmd::LibraryUpdateDone { new_chapters, updated_manga, .. } => Some((*new_chapters, *updated_manga)),
+        _ => None,
+    });
+    assert_eq!(done, Some((n, n)));
+    assert_eq!(writer.list_chapters(st.library[0].id).unwrap().len(), 21, "saved by the writing thread");
+    drop((ui_db, writer));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_library_read_asked_before_the_list_changed_here_does_not_replace_it() {
+    let (ui_db, writer, mut st, dir) = big_library("stale", 3, 2);
+    st.check_writes_elsewhere = true;
+    st.clock_ms = 10_000;
+    st.queue_library_sync();
+    st.cmds.clear();
+    st.on_chapters_loaded(5, "/m/0", chapters(0, 3), None, 2, &ui_db);
+    let Some(AppCmd::SaveCheckAnswer(a)) = st.cmds.pop() else { panic!("handed to the host's thread") };
+    st.on_check_saved(save_check_answer(&writer, a), &ui_db);
+    let ask = st.cmds.iter().find_map(|c| if let AppCmd::ReadLibrary(a) = c { Some(a.clone()) } else { None }).expect("a library read is asked for");
+    let stale = read_library(&writer, &ask);
+    // Meanwhile the drawing side changes the list itself (a title taken out).
+    let gone = st.library[2].id;
+    ui_db.set_in_library(gone, false, 0).unwrap();
+    st.reload_library(&ui_db);
+    assert_eq!(st.library.len(), 2);
+    st.on_library_read(stale, &ui_db);
+    assert_eq!(st.library.len(), 2, "the older read does not bring the removed title back");
+    drop((ui_db, writer));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_answer_for_the_open_title_page_is_still_saved_here_and_shown_at_once() {
+    let (ui_db, _writer, mut st, dir) = big_library("detail", 2, 2);
+    st.check_writes_elsewhere = true;
+    st.queue_library_sync();
+    st.cmds.clear();
+    st.detail_manga = ui_db.get_manga_by_source_url(5, "/m/0").unwrap();
+    st.on_chapters_loaded(5, "/m/0", chapters(0, 3), None, 2, &ui_db);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::SaveCheckAnswer(_))));
+    assert_eq!(st.detail_chapters.len(), 3, "the open page shows the new chapter");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn with_the_switch_off_answers_are_saved_here_as_before() {
+    let (ui_db, _writer, mut st, dir) = big_library("off", 2, 2);
+    st.queue_library_sync();
+    st.cmds.clear();
+    st.on_chapters_loaded(5, "/m/0", chapters(0, 3), None, 2, &ui_db);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::SaveCheckAnswer(_) | AppCmd::ReadLibrary(_))));
+    assert!(writes(&ui_db) > 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}

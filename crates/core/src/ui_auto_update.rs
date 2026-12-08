@@ -119,6 +119,8 @@ impl AppCmd {
         matches!(
             self,
             AppCmd::FetchChapters { .. }
+                | AppCmd::SaveCheckAnswer(_)
+                | AppCmd::ReadLibrary(_)
                 | AppCmd::LibraryUpdateProgress { .. }
                 | AppCmd::LibraryUpdateDone { .. }
                 | AppCmd::AutoUpdateFinished { .. }

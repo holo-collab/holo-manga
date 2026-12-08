@@ -255,6 +255,12 @@ pub enum ClearWhat {
 
 #[derive(Clone, Debug)]
 pub enum AppCmd {
+    /// Save one library-check answer on the host's writing thread (only with
+    /// `check_writes_elsewhere`); the result goes to `on_check_saved`.
+    SaveCheckAnswer(CheckAnswer),
+    /// Read the library lists on the host's writing thread, after what it saved before; the
+    /// result goes to `on_library_read`.
+    ReadLibrary(LibraryReadAsk),
     /// Something for the tracking worker. Only made while a tracker is signed in or signing in.
     Tracking(holo_track::Job),
     /// Open an address in the browser (a sign-in page). Printed as `***`.
@@ -674,6 +680,9 @@ impl std::fmt::Debug for Secret {
 
 #[path = "ui_update_errors.rs"]
 mod ui_update_errors;
+#[path = "ui_check_writes.rs"]
+mod ui_check_writes;
+pub use ui_check_writes::{library_list, read_library, save_check_answer, CheckAnswer, CheckSaved, LibraryRead, LibraryReadAsk};
 #[path = "ui_bulk_migrate.rs"]
 mod ui_bulk_migrate;
 pub use ui_bulk_migrate::{title_match, BulkItem, BulkMigrate, BulkState, BULK_ROW_H};
@@ -1165,6 +1174,13 @@ pub struct AppState {
     pub repo_remove_armed: Option<(i64, u64)>,
     /// When the library list was last rebuilt during an update.
     lib_reload_ms: u64,
+    /// The host saves a check's answers and reads the library on a thread of its own
+    /// (see `ui_check_writes`); off, both happen here as before.
+    pub check_writes_elsewhere: bool,
+    /// A library read asked of the host and not back yet, and whether another is wanted
+    /// after it (`Some(updates too)`).
+    lib_read_out: bool,
+    lib_read_again: Option<bool>,
     /// The phone's offset from UTC in ms, for grouping updates by local day.
     pub tz_offset_ms: i64,
     /// Tracking: which list sites are signed in. Empty for people who never sign in.
@@ -1723,6 +1739,9 @@ impl AppState {
             auto_update: None,
             repo_remove_armed: None,
             lib_reload_ms: 0,
+            check_writes_elsewhere: false,
+            lib_read_out: false,
+            lib_read_again: None,
             tz_offset_ms: 0,
             tracking: TrackingState::default(),
             lib_sync: None,
@@ -3398,7 +3417,9 @@ impl AppState {
         }
         let unreached = self.unreached_count();
         self.auto_update_retry |= done.no_conn > 0;
-        self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+        if !self.check_writes_elsewhere {
+            self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+        }
         // The side that was checked remembers when, for the note on Updates.
         // Only a check that got to the end counts: a stopped one leaves the earlier time.
         if done.pending.is_empty() && !no_connection && unreached == 0 {
@@ -3411,9 +3432,14 @@ impl AppState {
             let _ = db.save_settings(&self.settings);
         }
         self.refresh_checked_ms(db);
-        self.reload_library(db);
-        if self.private_unlocked {
-            self.reload_private_library(db);
+        if self.check_writes_elsewhere {
+            // The lists and Updates are read on the host's thread, after the last answer was saved.
+            self.ask_library_read(true);
+        } else {
+            self.reload_library(db);
+            if self.private_unlocked {
+                self.reload_private_library(db);
+            }
         }
         self.cmds.push(AppCmd::LibraryUpdateDone {
             new_chapters: done.new_chapters,
@@ -4944,6 +4970,11 @@ impl AppState {
         }
 
         let is_detail = self.detail_manga.as_ref().is_some_and(|m| m.source_id == source_id && m.url == manga_url);
+        if self.check_writes_elsewhere && !is_detail && self.awaits_check_answer(source_id, manga_url) {
+            // Saved on the host's own thread; the drawing thread does not wait for the database.
+            self.cmds.push(AppCmd::SaveCheckAnswer(CheckAnswer { source_id, manga_url: manga_url.to_string(), chapters, error, now_ms }));
+            return;
+        }
         if let Some(err) = error {
             if is_detail {
                 self.detail_loading = false;
@@ -5266,9 +5297,8 @@ impl AppState {
     }
 
     pub(crate) fn reload_library(&mut self, db: &MangaDb) {
-        let mut lib = db.list_library(None, "", self.kind()).unwrap_or_default();
-        self.apply_dedup_counts(&mut lib, db);
-        self.library = lib;
+        // The same read the host's thread makes during a check (`read_library`).
+        self.library = library_list(db, self.kind(), self.settings.dedup_chapters, false);
         self.list_generation += 1;
         self.other_side_count = db.count_library(1 - self.kind());
         self.reload_continue_items(db);
@@ -5328,23 +5358,8 @@ impl AppState {
     }
 
     fn reload_private_library(&mut self, db: &MangaDb) {
-        let mut lib = db.list_private_library("", self.kind()).unwrap_or_default();
-        self.apply_dedup_counts(&mut lib, db);
-        self.private_library = lib;
+        self.private_library = library_list(db, self.kind(), self.settings.dedup_chapters, true);
         self.list_generation += 1;
-    }
-
-    fn apply_dedup_counts(&self, list: &mut [MangaItem], db: &MangaDb) {
-        if !self.settings.dedup_chapters || list.is_empty() {
-            return;
-        }
-        let Ok(counts) = db.dedup_chapter_counts() else { return };
-        for m in list.iter_mut() {
-            if let Some(&(unread, total)) = counts.get(&m.id) {
-                m.unread_count = unread;
-                m.total_chapters = total;
-            }
-        }
     }
 
     pub fn set_dedup_chapters(&mut self, on: bool, db: &MangaDb) {
@@ -9666,6 +9681,9 @@ mod visible_library_tests;
 #[cfg(test)]
 #[path = "update_errors_tests.rs"]
 mod update_errors_tests;
+#[cfg(test)]
+#[path = "check_writes_tests.rs"]
+mod check_writes_tests;
 #[cfg(test)]
 #[path = "ext_install_tests.rs"]
 mod ext_install_tests;

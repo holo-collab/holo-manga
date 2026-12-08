@@ -10,6 +10,7 @@ mod tracking_gate;
 mod translate;
 mod upscale;
 mod perf;
+mod check_writer;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -267,6 +268,10 @@ enum Msg {
         key_set: bool,
     },
     Toast(String),
+    /// A library-check answer the writing thread saved.
+    CheckSaved(manga_core::ui::CheckSaved),
+    /// The library lists the writing thread read.
+    LibraryRead(manga_core::ui::LibraryRead),
 }
 
 /// The message's name, for the frame timing log.
@@ -353,6 +358,8 @@ fn msg_kind(m: &Msg) -> &'static str {
         Msg::TranslateChecked { .. } => "TranslateChecked",
         Msg::TranslatePack { .. } => "TranslatePack",
         Msg::Toast { .. } => "Toast",
+        Msg::CheckSaved { .. } => "CheckSaved",
+        Msg::LibraryRead { .. } => "LibraryRead",
     }
 }
 
@@ -652,9 +659,12 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     activity = Some(act);
                     // The new window has not been told the bar icon colour yet.
                     state.forget_bars();
-                    let opened = MangaDb::open(&data_dir.join("manga.db"))
-                        .unwrap_or_else(|_| MangaDb::open_in_memory().expect("in-memory db"));
+                    let db_path = data_dir.join("manga.db");
+                    let opened = MangaDb::open(&db_path).unwrap_or_else(|_| MangaDb::open_in_memory().expect("in-memory db"));
                     state.load_from_db(&opened);
+                    // A library check's answers are saved, and the library read, on a thread of
+                    // their own, so lists keep gliding while a check runs.
+                    state.check_writes_elsewhere = check_writer::start(&db_path);
                     // Who is signed in is read from the account files; no thread, no network.
                     state.on_tracking_start(&data_dir, holo_track::clients::usable(holo_track::Platform::Phone), &opened);
                     tracking::init(&data_dir);
@@ -1249,6 +1259,18 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     state.toast(msg);
                     dirty = true;
                 }
+                Msg::CheckSaved(saved) => {
+                    if let Some(d) = db.as_ref() {
+                        state.on_check_saved(saved, d);
+                        dirty = true;
+                    }
+                }
+                Msg::LibraryRead(read) => {
+                    if let Some(d) = db.as_ref() {
+                        state.on_library_read(read, d);
+                        dirty = true;
+                    }
+                }
             }
             perf.msg(kind, msg_t, || std::mem::take(&mut msg_note));
         }
@@ -1563,6 +1585,7 @@ fn flush_cmds(state: &mut AppState, activity: Option<&Global<JObject<'static>>>)
     }
     let cmds: Vec<AppCmd> = state.cmds.drain(..).collect();
     for cmd in cmds {
+        let Some(cmd) = check_writer::take(cmd) else { continue };
         if handle_local_cmd(&cmd, state) {
             continue;
         }
@@ -1734,6 +1757,8 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
     let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
         let obj = activity.as_obj();
         match cmd {
+            // Run by the check writer's thread (taken in `flush_cmds`), never sent to Kotlin.
+            AppCmd::SaveCheckAnswer(_) | AppCmd::ReadLibrary(_) => {}
             AppCmd::ReloadExtensions => {
                 env.call_method(obj, jni_str!("onReloadExtensions"), jni_sig!("()V"), &[])?;
             }
