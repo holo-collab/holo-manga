@@ -50,7 +50,7 @@ Six pages each from one Japanese, one Korean and one Chinese chapter translated 
 ### Upscalers and smooth motion
 The desktop app can enlarge manga pages with XLSR or Real-ESRGAN, sharpen video with Anime4K, AMD FSR, NVIDIA NIS, NVIDIA RTX VSR (on NVIDIA cards that support it) or Apple MetalFX (on a Mac), and build in-between frames with NVIDIA RTX frame generation where it is available. NVIDIA RTX Video HDR is downloaded by the app, but the player cannot show HDR yet.
 
-<sub>Translation samples from *RE: united*, *Futari no Kyori no Hakari kata* (Korean edition) and *Wolf-chan wa Sumashitai* (Chinese edition) with their English editions, and *To Aru Myouto no Nichijou* in English with its Indonesian edition, as found on MangaDex, shown only to compare the translations. Desktop samples from *MAXED OUT!*, *From Far Away* and *Hotel Inhumans* season 2, shown only to compare the methods. All rights belong to their owners. *Big Buck Bunny* © Blender Foundation, [peach.blender.org](https://peach.blender.org), used under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).</sub>
+<sub>Translation samples from *RE: united*, *Futari no Kyori no Hakari kata* (Korean edition) and *Wolf-chan wa Sumashitai* (Chinese edition) with their English editions, and *To Aru Myouto no Nichijou* in English with its Indonesian edition, as found on MangaDex, shown only to compare the translations. All rights belong to their owners.</sub>
 
 ## Building
 
