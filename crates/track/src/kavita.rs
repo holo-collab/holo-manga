@@ -54,16 +54,19 @@ fn parse(body: &str) -> Result<Value, TrackError> {
 }
 
 /// Chapters in the series, ignoring volumes; a volume of one unnumbered file counts as a chapter.
+/// A file with no chapter number is "0" on an older server and "-100000" on a newer one (0.9.1.4
+/// was seen), so any number up to 0 means unnumbered.
 fn total_of(volumes: &Value) -> i32 {
     let (mut by_volume, mut max_chapter) = (0i64, 0i64);
     for v in volumes.as_array().into_iter().flatten() {
-        let top = v["chapters"]
+        let numbers: Vec<f32> = v["chapters"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|c| c["number"].as_str().and_then(|n| n.replace(',', ".").trim().parse::<f32>().ok()))
-            .fold(f32::MIN, f32::max);
-        if top == 0.0 {
+            .collect();
+        let Some(top) = numbers.into_iter().reduce(f32::max) else { continue };
+        if top <= 0.0 {
             by_volume += 1;
         } else if top > max_chapter as f32 {
             max_chapter = top as i64;
@@ -228,7 +231,7 @@ mod tests {
         got.push(ok(LATEST));
         assert!(Kavita.entry_more(&at(), Media::Manga, &got, &tok()).is_none());
         let e = Kavita.read_entry_all(&got, Media::Manga).unwrap().unwrap();
-        assert_eq!((e.progress, e.total, e.status), (3, 5, Some(Status::Reading)));
+        assert_eq!((e.progress, e.total, e.status), (2, 4, Some(Status::Reading)));
         // 204: nothing read yet
         got[2] = HttpReply { status: 204, retry_after_s: None, body: String::new() };
         let e = Kavita.read_entry_all(&got, Media::Manga).unwrap().unwrap();
@@ -243,12 +246,20 @@ mod tests {
     }
 
     #[test]
+    fn a_real_servers_volume_only_series_counts_each_volume() {
+        // Recorded from Kavita 0.9.1.4: three volume files, each one chapter numbered -100000.
+        let vols = include_str!("../testdata/kavita_volumes_by_volume.json");
+        let got = [ok(SERIES), ok(vols), HttpReply { status: 204, retry_after_s: None, body: String::new() }];
+        assert_eq!(Kavita.read_entry_all(&got, Media::Manga).unwrap().unwrap().total, 3);
+    }
+
+    #[test]
     fn the_status_comes_from_the_pages() {
         let s = |read: i32| {
-            let body = SERIES.replace("\"pagesRead\":72", &format!("\"pagesRead\":{read}"));
+            let body = SERIES.replace("\"pagesRead\":6,", &format!("\"pagesRead\":{read},"));
             Kavita.read_entry_all(&[ok(&body), ok(VOLUMES), ok(LATEST)], Media::Manga).unwrap().unwrap().status
         };
-        assert_eq!((s(0), s(72), s(120)), (Some(Status::Planned), Some(Status::Reading), Some(Status::Completed)));
+        assert_eq!((s(0), s(6), s(12)), (Some(Status::Planned), Some(Status::Reading), Some(Status::Completed)));
     }
 
     #[test]

@@ -1357,7 +1357,7 @@ fn leak(s: String) -> &'static str {
 }
 
 fn komga_v2_at(n: u32) -> &'static str {
-    leak(KOMGA_V2.replace("\"lastReadContinuousNumberSort\":3.0", &format!("\"lastReadContinuousNumberSort\":{n}.0")))
+    leak(KOMGA_V2.replace("\"lastReadContinuousNumberSort\":2.0", &format!("\"lastReadContinuousNumberSort\":{n}.0")))
 }
 
 /// What Komga says for one read of a title: the series, then its progress.
@@ -1368,7 +1368,7 @@ fn komga_reads(n: u32) -> Vec<FakeAnswer> {
 #[test]
 fn requests_for_an_extension_go_through_the_gate() {
     let net = Arc::new(CountingNet::default());
-    let mut answers = komga_reads(3);
+    let mut answers = komga_reads(2);
     answers.push(FakeAnswer::Json(204, ""));
     answers.extend(komga_reads(4));
     let mut h = H::build(clk!(), answers, Platform::Phone, 0, Some(net.clone()));
@@ -1464,7 +1464,7 @@ const KAVITA_SETTINGS: [(i64, &str, &str); 2] = [(7, "APIURL", "http://{addr}/ap
 
 #[test]
 fn kavita_asks_for_a_token_with_the_extensions_key_once() {
-    let latest4 = leak(KAVITA_LATEST.replace("\"number\":\"3\"", "\"number\":\"4\""));
+    let latest4 = leak(KAVITA_LATEST.replace("\"number\":\"2\"", "\"number\":\"4\""));
     let mut answers = vec![FakeAnswer::Json(200, KAVITA_TOKEN)];
     for _ in 0..2 {
         answers.extend(kavita_read(KAVITA_LATEST));
@@ -1548,9 +1548,9 @@ fn matching_reads_by_the_titles_own_address() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let Some(Event::Looked { manga_id, tracker, found, entry }) = evs.iter().find(|e| matches!(e, Event::Looked { .. })).cloned() else { panic!("no Looked: {evs:?}") };
     assert_eq!((manga_id, tracker), (1, KOMGA));
-    assert_eq!((found.url.as_str(), found.total, found.title.as_str()), ("http://k.test/api/v1/series/0A1", 5, "Title 1"));
+    assert_eq!((found.url.as_str(), found.total, found.title.as_str()), ("http://k.test/api/v1/series/0A1", 4, "Title 1"));
     let e = entry.unwrap();
-    assert_eq!((e.progress, e.total), (3, 5));
+    assert_eq!((e.progress, e.total), (3, 4));
 }
 
 #[test]
