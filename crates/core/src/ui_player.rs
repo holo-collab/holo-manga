@@ -394,9 +394,16 @@ impl AppState {
 
     /// The "can't play" message; a tap on it tries again.
     pub fn player_error_rect(&self) -> Rect {
+        // Hugs its content like the shared alert: a comfortable fixed width, never wider than the
+        // screen less the standard margins, centred.
         let d = self.density;
-        let bw = (self.width - 48.0 * d).min(520.0 * d);
-        Rect::new((self.width - bw) * 0.5, self.height * 0.5 - 66.0 * d, bw, 132.0 * d)
+        let bw = (self.width - 32.0 * d).min(320.0 * d);
+        Rect::new((self.width - bw) * 0.5, self.height * 0.5 - 78.0 * d, bw, 156.0 * d)
+    }
+
+    /// The card's inner padding (the shared alert's).
+    pub fn player_error_pad(&self) -> f32 {
+        super::glass_parts::DIALOG_PAD_DP * self.density
     }
 
     /// The video could not be played: the "can't play" card is up (and nothing of the transport
@@ -407,8 +414,8 @@ impl AppState {
 
     /// The card's one button: try again (or the version list, or the add-on's settings).
     pub fn player_error_button_rect(&self) -> Rect {
-        let (c, d) = (self.player_error_rect(), self.density);
-        Rect::new(c.x + 16.0 * d, c.y + c.h - 16.0 * d - 44.0 * d, (c.w - 32.0 * d).min(240.0 * d), 44.0 * d)
+        let (c, d, pad) = (self.player_error_rect(), self.density, self.player_error_pad());
+        Rect::new(c.x + pad, c.y + c.h - pad - 44.0 * d, c.w - 2.0 * pad, 44.0 * d)
     }
 
     /// The desktop's mouse moved over the player: the controls show, then hide again when

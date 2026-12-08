@@ -113,7 +113,7 @@ fn the_failed_player_boards() {
             p.drawer_open = false;
             p.osd_visible = true;
             p.osd_until = u64::MAX / 2;
-            p.error = Some("loading failed".into());
+            p.error = Some(AppState::plain_playback_reason("loading failed"));
             p.playing = false;
             if big {
                 st.settings.big_screen = true;

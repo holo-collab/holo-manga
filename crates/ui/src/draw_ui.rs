@@ -7020,10 +7020,11 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     if let Some(err) = error {
         let c = st.player_error_rect();
         let (bx, by, bw) = (c.x, c.y, c.w);
+        let pad = st.player_error_pad();
         let card = if modern { Rgba::hex(crate::media_draw::media_pal(st).glass).with_alpha(0.92) } else { Rgba::hex(0x181818).with_alpha(0.92) };
         batch.rect(c, card, if modern { 24.0 * d } else { 0.0 });
-        r.text(gl, batch, "Can't play this video", bx + 16.0 * d, by + 30.0 * d, 15.0 * d, bw - 32.0 * d, Rgba::hex(0xF5F5F5), Weight::Bold);
-        r.text(gl, batch, &capitalised(&err), bx + 16.0 * d, by + 56.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(0xFF4444), Weight::Regular);
+        r.text(gl, batch, "Can't play this video", bx + pad, by + pad + 12.0 * d, 15.0 * d, bw - 2.0 * pad, Rgba::hex(0xF5F5F5), Weight::Bold);
+        r.text(gl, batch, &capitalised(&err), bx + pad, by + pad + 38.0 * d, 12.5 * d, bw - 2.0 * pad, Rgba::hex(0xFF4444), Weight::Regular);
         // The one action is a real button with its own label; the highlight (big-screen mode) is
         // drawn by the page's own focus frame.
         let b = st.player_error_button_rect();
