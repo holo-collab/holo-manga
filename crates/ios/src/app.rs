@@ -1,0 +1,665 @@
+//! The app's loop: state, the drawing engine, and one `tick` per frame.
+
+use crate::host::{Host, Msg};
+use crate::paths::Paths;
+use crate::script::{self, Step};
+use crate::uikit::{self, Ev, Geometry, Phase, Ui};
+use manga_core::db::MangaDb;
+use manga_core::ui::{AppCmd, AppState, MainTab, Screen};
+use manga_draw::batch::Batch;
+use manga_platform::Gl;
+use manga_platform::page_pass::PagePass;
+use manga_platform::render::{Renderer, RendererConfig};
+use manga_ui::draw_ui;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const RENDERER: RendererConfig = RendererConfig { image_atlas: (3200, 1280), image_atlas_max_h: 8192, glyph_atlas: (2048, 1024) };
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+struct Logger;
+
+impl log::Log for Logger {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        m.level() <= log::Level::Info
+    }
+    fn log(&self, r: &log::Record) {
+        if self.enabled(r.metadata()) && !r.target().starts_with("wgpu") && !r.target().starts_with("naga") {
+            eprintln!("[{}] {}", r.level(), r.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
+/// One finger's speed from its last tenth of a second, as the desktop app does for a mouse drag.
+#[derive(Default)]
+struct Velocity {
+    samples: VecDeque<(u64, f32, f32)>,
+}
+
+impl Velocity {
+    fn clear(&mut self) {
+        self.samples.clear();
+    }
+    fn add(&mut self, now: u64, x: f32, y: f32) {
+        self.samples.push_back((now, x, y));
+        while self.samples.front().is_some_and(|s| now.saturating_sub(s.0) > 100) {
+            self.samples.pop_front();
+        }
+    }
+    fn get(&self, now: u64) -> (f32, f32) {
+        let (Some(a), Some(b)) = (self.samples.front(), self.samples.back()) else { return (0.0, 0.0) };
+        if now.saturating_sub(b.0) > 50 || a.0 == b.0 {
+            return (0.0, 0.0);
+        }
+        let s = (b.0 - a.0) as f32 / 1000.0;
+        ((b.1 - a.1) / s, (b.2 - a.2) / s)
+    }
+}
+
+/// Drawing times, printed every few seconds while frames are drawn (`--frame-log`).
+struct FrameStats {
+    on: bool,
+    /// The script's first drag has started: the numbers are from there on.
+    measuring: bool,
+    window_start: Option<Instant>,
+    last_start: Option<Instant>,
+    work_ms: Vec<f32>,
+    gap_ms: Vec<f32>,
+}
+
+impl FrameStats {
+    fn record(&mut self, started: Instant, work: Duration) {
+        if !self.on {
+            return;
+        }
+        if let Some(l) = self.last_start {
+            let gap = started.duration_since(l);
+            // A pause between touches is not a frame gap.
+            if gap < Duration::from_millis(200) {
+                self.gap_ms.push(gap.as_secs_f32() * 1000.0);
+            }
+        }
+        self.last_start = Some(started);
+        self.work_ms.push(work.as_secs_f32() * 1000.0);
+        let w0 = *self.window_start.get_or_insert(started);
+        if started.duration_since(w0) >= Duration::from_secs(3) {
+            self.report();
+            self.window_start = Some(started);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.window_start = None;
+        self.last_start = None;
+        self.work_ms.clear();
+        self.gap_ms.clear();
+    }
+
+    fn report(&mut self) {
+        fn stats(v: &mut Vec<f32>) -> (f32, f32, f32) {
+            if v.is_empty() {
+                return (0.0, 0.0, 0.0);
+            }
+            v.sort_by(|a, b| a.total_cmp(b));
+            let avg = v.iter().sum::<f32>() / v.len() as f32;
+            (avg, v[(v.len() * 95 / 100).min(v.len() - 1)], v[v.len() - 1])
+        }
+        let n = self.work_ms.len();
+        let over = |v: &[f32], t: f32| v.iter().filter(|x| **x > t).count();
+        let (gap_over_20, gap_over_34) = (over(&self.gap_ms, 20.0), over(&self.gap_ms, 34.0));
+        let on_time = self.gap_ms.iter().filter(|g| **g <= 20.0).count();
+        let (wa, wp, wm) = stats(&mut self.work_ms);
+        let (ga, gp, gm) = stats(&mut self.gap_ms);
+        let median = self.gap_ms.get(self.gap_ms.len() / 2).copied().unwrap_or(0.0);
+        eprintln!(
+            "FRAMES n={n} work_ms avg={wa:.2} p95={wp:.2} max={wm:.2} | start_gap_ms avg={ga:.2} p95={gp:.2} max={gm:.2} median={median:.2} gaps<=20ms={on_time} gaps>20ms={gap_over_20} gaps>34ms={gap_over_34}"
+        );
+        self.work_ms.clear();
+        self.gap_ms.clear();
+    }
+}
+
+/// A drag the script is in the middle of.
+struct Dragging {
+    from: (f32, f32),
+    to: (f32, f32),
+    started: Instant,
+    ms: u64,
+}
+
+struct Gfx {
+    renderer: Renderer,
+    pages: PagePass,
+    gl: Gl,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+}
+
+impl Gfx {
+    fn new(layer: *mut std::ffi::c_void, (w, h): (u32, u32)) -> Result<Gfx, String> {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::METAL;
+        let instance = wgpu::Instance::new(desc);
+        // Safety: the layer belongs to the app's one view, which lives as long as the process.
+        let surface = unsafe { instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer)) }.map_err(|e| format!("can't draw into the view: {e}"))?;
+        let (adapter, device, queue) = pollster::block_on(manga_platform::gpu::adapter(&instance, Some(&surface)))?;
+        let info = adapter.get_info();
+        log::info!("drawing with {} on {:?}", info.name, info.backend);
+        let mut config = surface.get_default_config(&adapter, w.max(1), h.max(1)).ok_or("this graphics chip can't draw into the view")?;
+        let formats = surface.get_capabilities(&adapter).formats;
+        // Plain 8-bit colour, not the sRGB kind: the app's colours are already final.
+        config.format = [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm].into_iter().find(|f| formats.contains(f)).unwrap_or(config.format.remove_srgb_suffix());
+        config.present_mode = wgpu::PresentMode::Fifo;
+        config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
+        config.desired_maximum_frame_latency = 2;
+        surface.configure(&device, &config);
+        let gl = Gl::new(device, queue, config.format);
+        let renderer = Renderer::new(&gl, RENDERER);
+        let pages = PagePass::new(&gl);
+        Ok(Gfx { renderer, pages, gl, surface, config })
+    }
+
+    fn resize(&mut self, (w, h): (u32, u32)) {
+        if (self.config.width, self.config.height) != (w, h) {
+            self.config.width = w;
+            self.config.height = h;
+            self.surface.configure(&self.gl.device, &self.config);
+        }
+    }
+}
+
+struct App {
+    state: AppState,
+    db: MangaDb,
+    host: Host,
+    gfx: Option<Gfx>,
+    geo: Option<Geometry>,
+    batch: Batch,
+    dirty: bool,
+    /// The finger being followed (a second finger is ignored).
+    finger: Option<usize>,
+    last_pos: (f32, f32),
+    vel: Velocity,
+    stepped: bool,
+    clock0: Instant,
+    scale_override: Option<f32>,
+    dp_width: Option<f32>,
+    reduced: Option<bool>,
+    look_read: bool,
+    frames: u64,
+    stats: FrameStats,
+    script: VecDeque<Step>,
+    next_step: Instant,
+    drag: Option<Dragging>,
+    end_at: Option<Instant>,
+    /// The keyboard's letters go to the app's own question box or the search line.
+    #[cfg(feature = "samples")]
+    covers_painted: bool,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+fn with_app(f: impl FnOnce(&mut App)) {
+    APP.with(|a| {
+        // Not while the app is already inside a frame.
+        if let Ok(mut a) = a.try_borrow_mut()
+            && let Some(app) = a.as_mut()
+        {
+            f(app);
+        }
+    });
+}
+
+/// One frame (from the display link or the timer that looks in while it is stopped).
+pub fn tick() {
+    with_app(|app| {
+        uikit::with_ui(|ui| app.tick(ui));
+    });
+}
+
+/// The scene became active (`true`) or is about to stop being (`false`).
+pub fn activity(on: bool) {
+    with_app(|app| {
+        log::info!("{} frames={}", if on { "ACTIVE" } else { "INACTIVE" }, app.frames);
+        if on {
+            app.dirty = true;
+        }
+    });
+}
+
+pub fn background() {
+    with_app(|app| log::info!("BACKGROUND frames={}", app.frames));
+}
+
+pub fn foreground() {
+    with_app(|app| {
+        log::info!("FOREGROUND frames={}", app.frames);
+        app.dirty = true;
+    });
+}
+
+impl App {
+    // The one entrance for finger events. Real touches and the script's made-up ones both come
+    // through these four.
+    fn touch_down(&mut self, x: f32, y: f32) {
+        self.vel.clear();
+        self.vel.add(now_ms(), x, y);
+        self.last_pos = (x, y);
+        self.state.on_touch(0, x, y, now_ms(), &self.db);
+        self.dirty = true;
+    }
+
+    fn touch_move(&mut self, x: f32, y: f32) {
+        self.vel.add(now_ms(), x, y);
+        self.last_pos = (x, y);
+        self.state.on_touch(1, x, y, now_ms(), &self.db);
+        self.dirty = true;
+    }
+
+    fn touch_up(&mut self, x: f32, y: f32) {
+        let now = now_ms();
+        let (vx, vy) = self.vel.get(now);
+        self.state.on_touch_up_with_vel(x, y, vx, vy, now, &self.db);
+        self.state.hover = None;
+        self.dirty = true;
+    }
+
+    fn touch_cancel(&mut self) {
+        let (x, y) = self.last_pos;
+        self.state.on_touch(3, x, y, now_ms(), &self.db);
+        self.dirty = true;
+    }
+
+    fn scale(&self) -> f32 {
+        self.geo.map_or(1.0, |g| g.scale)
+    }
+
+    fn event(&mut self, e: Ev) {
+        let s = self.scale();
+        match e {
+            Ev::Touch { phase, id, x, y } => {
+                let (x, y) = (x * s, y * s);
+                match phase {
+                    Phase::Down if self.finger.is_none() => {
+                        self.finger = Some(id);
+                        self.touch_down(x, y);
+                    }
+                    Phase::Move if self.finger == Some(id) => self.touch_move(x, y),
+                    Phase::Up if self.finger == Some(id) => {
+                        self.finger = None;
+                        self.touch_up(x, y);
+                    }
+                    Phase::Cancel if self.finger == Some(id) => {
+                        self.finger = None;
+                        self.touch_cancel();
+                    }
+                    _ => {}
+                }
+            }
+            Ev::Keyboard(h) => {
+                log::info!("keyboard {h:.0} pt");
+                self.state.set_keyboard_height(h * s);
+                self.dirty = true;
+            }
+            Ev::Field { prompt: false, text, submit } => {
+                if submit {
+                    self.state.on_inline_search_submit(text);
+                } else {
+                    self.state.on_inline_search_changed(text);
+                }
+                self.dirty = true;
+            }
+            Ev::Field { prompt: true, text, submit } => {
+                self.state.on_prompt_text(text);
+                if submit {
+                    self.state.prompt_confirm(&self.db);
+                }
+                self.dirty = true;
+            }
+            Ev::Wake => {}
+        }
+    }
+
+    fn px(&self) -> (u32, u32) {
+        self.geo.map_or((1, 1), |g| (((g.w * g.scale).round() as u32).max(1), ((g.h * g.scale).round() as u32).max(1)))
+    }
+
+    fn set_density(&mut self) {
+        let Some(g) = self.geo else { return };
+        let d = match self.dp_width {
+            Some(dp) => self.px().0 as f32 / dp,
+            None => g.scale * self.scale_override.unwrap_or(1.0),
+        };
+        self.state.set_base_density(d.max(0.5));
+        log::info!("density {d:.3} on a view of {:?} px", self.px());
+        self.dirty = true;
+    }
+
+    /// Follows the view's size, scale and safe area, and the system's look and motion settings.
+    fn follow_system(&mut self, ui: &Ui) {
+        let g = ui.geometry();
+        if self.geo != Some(g) {
+            let scale_changed = self.geo.is_none_or(|o| o.scale != g.scale || o.w != g.w);
+            self.geo = Some(g);
+            ui.set_scale(g.scale as f64);
+            let px = self.px();
+            if let Some(gfx) = self.gfx.as_mut() {
+                gfx.resize(px);
+            }
+            if scale_changed {
+                self.set_density();
+            }
+            self.dirty = true;
+        }
+        let dark = ui.dark();
+        if !self.look_read || dark != self.state.system_dark {
+            self.look_read = true;
+            self.state.on_system_look(dark, &ui.language());
+            self.dirty = true;
+        }
+        let rm = ui.reduce_motion();
+        if self.reduced != Some(rm) {
+            self.reduced = Some(rm);
+            self.state.set_system_reduced(rm);
+            self.dirty = true;
+        }
+    }
+
+    /// The requests the app made of the phone.
+    fn run_cmds(&mut self, ui: &Ui) {
+        let s = self.scale();
+        let cmds = self.state.take_cmds();
+        for cmd in cmds {
+            let Some(cmd) = self.host.handle(cmd) else { continue };
+            match cmd {
+                AppCmd::ShowInlineSearch { show: false, .. } => ui.hide_search(),
+                AppCmd::ShowInlineSearch { focus, initial, hint, top_px, height_px, left_px, right_px, .. } => ui.show_search(s, (left_px, top_px, right_px, height_px), &initial, &hint, focus),
+                AppCmd::ShowPromptInput { show: false, .. } => ui.hide_prompt(),
+                AppCmd::ShowPromptInput { focus, reset, class, initial, hint, x, y, w, h, text, .. } => {
+                    ui.show_prompt(s, (x, y, w, h), class, reset, &initial, &hint, focus);
+                    ui.set_prompt_ink(text);
+                }
+                AppCmd::SearchBoxInk { text, .. } => ui.set_ink(text),
+                AppCmd::SystemBars { dark } => ui.set_status_bar(dark),
+                AppCmd::SetKeepScreenOn(on) => ui.keep_awake(on),
+                other => log::debug!("not handled on iOS yet: {}", format!("{other:?}").chars().take(60).collect::<String>()),
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// Answers from the web.
+    fn deliver(&mut self) {
+        for m in self.host.poll() {
+            match m {
+                Msg::Cover { key, w, h, rgba } => match self.gfx.as_mut() {
+                    Some(g) => manga_ui::covers::deliver_cover(&g.gl, &mut g.renderer, &mut self.state, &key, w, h, &rgba, false),
+                    None => self.state.on_cover_result(&key, false),
+                },
+                Msg::Repo(url, Ok(list)) => {
+                    self.state.merge_repo_extensions(list);
+                    self.state.remember_repo_sides(&self.db);
+                    self.state.save_settings_if_changed(&self.db);
+                    self.state.on_setup_repo_loaded(&url, None);
+                }
+                Msg::Repo(url, Err(e)) => {
+                    log::info!("repo {url}: {e}");
+                    self.state.on_setup_repo_loaded(&url, Some(e.clone()));
+                    self.state.toast(format!("Repo error: {e}"));
+                }
+                Msg::RepoMeta(url, text) => self.state.on_repo_meta(&url, &text, &self.db),
+            }
+            self.dirty = true;
+        }
+    }
+
+    fn draw(&mut self) {
+        if !uikit::is_active() {
+            log::error!("a frame was asked for while the app is not active");
+            return;
+        }
+        let started = Instant::now();
+        let (w, h) = self.px();
+        let (top, bottom) = self.geo.map_or((0.0, 0.0), |g| (g.top * g.scale, g.bottom * g.scale));
+        let Some(g) = self.gfx.as_mut() else { return };
+        g.resize((w, h));
+        self.state.top_ins = top;
+        self.state.bot_ins = bottom;
+        self.state.set_window_width(w as f32);
+        self.state.height = h as f32;
+        let frame = match g.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                g.surface.configure(&g.gl.device, &g.config);
+                self.dirty = true;
+                return;
+            }
+            _ => {
+                self.dirty = true;
+                return;
+            }
+        };
+        g.gl.begin_frame();
+        #[cfg(feature = "samples")]
+        if !self.covers_painted {
+            paint_sample_covers(&g.gl, &mut g.renderer, &self.state);
+            self.covers_painted = true;
+        }
+        draw_ui::draw_app(&g.gl, &mut g.renderer, &mut g.pages, &mut self.batch, &mut self.state);
+        let view = frame.texture.create_view(&Default::default());
+        g.gl.finish(&view, (w, h));
+        let _ = g.pages.hdr_shown();
+        g.gl.queue.present(frame);
+        self.frames += 1;
+        // The first pictures after start-up are drawn again: layout and fonts settle in them.
+        self.dirty = g.renderer.wants_redraw() || self.frames < 4;
+        self.stats.record(started, started.elapsed());
+    }
+
+    /// The screen-fraction point as pixels of the whole view.
+    fn at(&self, fx: f32, fy: f32) -> (f32, f32) {
+        let (w, h) = self.px();
+        (fx * w as f32, fy * h as f32)
+    }
+
+    fn run_script(&mut self) {
+        if let Some(d) = self.drag.as_ref() {
+            let t = (d.started.elapsed().as_millis() as f32 / d.ms.max(1) as f32).min(1.0);
+            let (x, y) = (d.from.0 + (d.to.0 - d.from.0) * t, d.from.1 + (d.to.1 - d.from.1) * t);
+            if t >= 1.0 {
+                self.drag = None;
+                self.touch_up(x, y);
+            } else {
+                self.touch_move(x, y);
+            }
+            return;
+        }
+        if Instant::now() < self.next_step || self.gfx.is_none() {
+            return;
+        }
+        let Some(step) = self.script.pop_front() else { return };
+        match step {
+            Step::Wait(ms) => self.next_step = Instant::now() + Duration::from_millis(ms),
+            Step::Tap(fx, fy) => {
+                let (x, y) = self.at(fx, fy);
+                self.touch_down(x, y);
+                self.touch_up(x, y);
+                self.next_step = Instant::now() + Duration::from_millis(80);
+            }
+            Step::Tab(i) => {
+                self.state.fit_frame();
+                let r = self.state.nav_bar_rect();
+                let (x, y) = (r.x + r.w * (i as f32 + 0.5) / 5.0, r.y + r.h * 0.5);
+                log::info!("script: tap tab {i} at {x:.0},{y:.0}");
+                self.touch_down(x, y);
+                self.touch_up(x, y);
+                self.next_step = Instant::now() + Duration::from_millis(80);
+            }
+            Step::Drag { from, to, ms } => {
+                if self.stats.on && !self.stats.measuring {
+                    self.stats.measuring = true;
+                    self.stats.clear();
+                }
+                let (x, y) = self.at(from.0, from.1);
+                let to = self.at(to.0, to.1);
+                self.touch_down(x, y);
+                self.drag = Some(Dragging { from: (x, y), to, started: Instant::now(), ms });
+            }
+        }
+        if self.script.is_empty() && self.drag.is_none() {
+            // Let the last step's drawing finish before saying so.
+            self.end_at = Some(Instant::now() + Duration::from_millis(1200));
+        }
+    }
+
+    fn tick(&mut self, ui: &Ui) {
+        if !uikit::is_active() {
+            return;
+        }
+        for e in uikit::drain() {
+            self.event(e);
+        }
+        self.follow_system(ui);
+        if self.gfx.is_none() {
+            match Gfx::new(ui.layer(), self.px()) {
+                Ok(g) => {
+                    self.gfx = Some(g);
+                    self.clock0 = Instant::now();
+                    self.dirty = true;
+                }
+                Err(e) => {
+                    log::error!("Holo Manga couldn't start drawing: {e}");
+                    ui.stop();
+                    return;
+                }
+            }
+        }
+        let now = now_ms();
+        self.state.clock_ms = now;
+        self.run_script();
+        if self.end_at.is_some_and(|t| Instant::now() >= t) {
+            if self.stats.on {
+                self.stats.report();
+            }
+            eprintln!("END script finished");
+            self.end_at = None;
+        }
+        if self.state.pending_center_tap.is_some() {
+            self.state.tick_taps(now);
+            self.dirty = true;
+        }
+        if self.state.needs_scroll_frame() && !self.stepped {
+            self.state.step_scroll_locked(self.clock0.elapsed().as_nanos() as i64);
+            self.stepped = true;
+            self.dirty = true;
+        }
+        if self.state.tick_indicator(now) {
+            self.dirty = true;
+        }
+        self.run_cmds(ui);
+        self.deliver();
+        let animating = self.state.spinner_drawn || self.state.pending_center_tap.is_some() || self.state.active_toast().is_some();
+        if self.dirty || animating {
+            self.draw();
+            self.stepped = false;
+            self.run_cmds(ui);
+        }
+        let moving = self.dirty || animating || self.state.needs_scroll_frame() || self.drag.is_some() || !self.script.is_empty() || self.end_at.is_some() || self.finger.is_some();
+        ui.set_running(moving);
+    }
+}
+
+#[cfg(feature = "samples")]
+fn paint_sample_covers(gl: &Gl, r: &mut Renderer, st: &AppState) {
+    const COLS: [(u32, u32, u32); 6] = [(0x2F5F6F, 0x24495A, 0x6FA8B8), (0x7A5A4A, 0x5E4538, 0xC9A48C), (0x4A5A8A, 0x3A476E, 0x9AA8D8), (0x6A3A3A, 0x522D2D, 0xC98A7A), (0x3F6A4A, 0x30523A, 0x94C4A0), (0x6B5A2E, 0x524523, 0xD2B872)];
+    for (i, m) in st.library.iter().enumerate() {
+        let (w, h) = (256usize, 256usize);
+        let (base, band, block) = COLS[i % COLS.len()];
+        let mut px = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let in_block = x >= w * 9 / 100 && x < w * 91 / 100 && y >= h * 9 / 100 && y < h * 43 / 100;
+                let c = if in_block { block } else if y >= h * 65 / 100 { band } else { base };
+                px[(y * w + x) * 4..][..4].copy_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]);
+            }
+        }
+        r.icon(gl, &m.cover_key(), &px, 256, 256);
+    }
+}
+
+/// Called once the scene has connected.
+pub fn start() {
+    let _ = log::set_logger(&Logger).map(|_| log::set_max_level(log::LevelFilter::Info));
+    let args: Vec<String> = std::env::args().collect();
+    let arg = |name: &str| args.iter().find_map(|a| a.strip_prefix(name)).map(str::to_string);
+    let paths = Paths::from_env(&|k| std::env::var_os(k));
+    paths.create();
+    log::info!("data {} | caches {} | files {}", paths.data.display(), paths.caches.display(), paths.documents.display());
+
+    #[cfg(feature = "samples")]
+    let (db, mut state) = {
+        use manga_core::model::Look;
+        use manga_core::ui::modal_samples::{SampleSetup, library};
+        // The size is set again from the real screen before the first frame.
+        let (db, mut st) = library(SampleSetup { look: Look::Modern, frosted: true, width: 1206.0, height: 2622.0, density: 3.0, desktop: false }, 40);
+        // `library` read the saved (default) settings after setting these: set them again.
+        st.settings.look = Look::Modern;
+        st.settings.frosted_glass = true;
+        st.settings.setup_done = true;
+        st.settings.reader_hint_seen = true;
+        st.settings.select_tip_seen = true;
+        st.settings.theme_mode = manga_core::model::ThemeMode::System;
+        (db, st)
+    };
+    #[cfg(not(feature = "samples"))]
+    let (db, mut state) = {
+        let db = MangaDb::open(&paths.db()).unwrap_or_else(|e| {
+            eprintln!("Holo Manga couldn't open its library ({e}); nothing will be saved this time");
+            MangaDb::open_in_memory().expect("a library in memory")
+        });
+        let mut st = AppState::new(3.0);
+        st.load_from_db(&db);
+        st.show_setup_if_needed();
+        (db, st)
+    };
+    state.screen = Screen::Main(MainTab::Library);
+    state.cmds.clear();
+    let _ = MainTab::Library;
+
+    let app = App {
+        state,
+        db,
+        host: Host::new(&paths, Arc::new(uikit::wake)),
+        gfx: None,
+        geo: None,
+        batch: Batch::new(),
+        dirty: true,
+        finger: None,
+        last_pos: (0.0, 0.0),
+        vel: Velocity::default(),
+        stepped: false,
+        clock0: Instant::now(),
+        scale_override: arg("--scale=").and_then(|s| s.parse().ok()),
+        dp_width: arg("--dp-width=").and_then(|s| s.parse().ok()),
+        reduced: None,
+        look_read: false,
+        frames: 0,
+        stats: FrameStats { measuring: false, on: args.iter().any(|a| a == "--frame-log"), window_start: None, last_start: None, work_ms: Vec::new(), gap_ms: Vec::new() },
+        script: arg("--script=").map(|s| script::parse(&s).into()).unwrap_or_default(),
+        next_step: Instant::now() + Duration::from_millis(1500),
+        drag: None,
+        end_at: None,
+        #[cfg(feature = "samples")]
+        covers_painted: false,
+    };
+    APP.with(|a| *a.borrow_mut() = Some(app));
+    uikit::with_ui(|ui| ui.kick());
+}

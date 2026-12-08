@@ -1,0 +1,524 @@
+//! The app's own UIKit entry: an app delegate, a scene delegate (the scene-based life cycle
+//! iOS 27 requires), one view with a Metal layer that the drawing engine draws into, finger
+//! events, the safe area, the keyboard through two text fields laid over the app's own boxes,
+//! and a display link that paces the frames.
+//!
+//! Everything UIKit calls back into only puts an `Ev` in a queue (or sets a flag); the frame
+//! loop in `app::tick` takes them. That keeps the app's state out of UIKit's call stack.
+
+use objc2::rc::Retained;
+use objc2::runtime::{AnyClass, AnyObject, ProtocolObject};
+use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSSet, NSString, NSTimer, NSValue, ns_string};
+use objc2_quartz_core::{CADisplayLink, CAMetalLayer};
+use objc2_ui_kit::{
+    UIAccessibilityIsReduceMotionEnabled, UIApplication, UIApplicationDelegate, UIColor, UIControlEvents, UIEvent, UIFont, UIKeyboardFrameEndUserInfoKey, UIKeyboardType, UIKeyboardWillChangeFrameNotification, UIResponder, UIReturnKeyType, UIScene,
+    UISceneConnectionOptions, UISceneSession, UIScreen, UIStatusBarStyle, UITextAutocapitalizationType, UITextAutocorrectionType, UITextBorderStyle, UITextField, UITextFieldDelegate, UITextSpellCheckingType, UITouch, UITraitCollection,
+    UIUserInterfaceStyle, UIView, UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate, UISceneDelegate, UITextInputTraits, UITraitEnvironment, NSValueUIGeometryExtensions,
+};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::ffi::{c_char, c_int, c_void};
+use std::ptr::NonNull;
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Phase {
+    Down,
+    Move,
+    Up,
+    Cancel,
+}
+
+/// What UIKit tells the app.
+#[derive(Debug)]
+pub enum Ev {
+    /// A finger, in points.
+    Touch { phase: Phase, id: usize, x: f32, y: f32 },
+    /// How far the keyboard rises from the bottom of the screen, in points (0 when it is down).
+    Keyboard(f32),
+    /// A text field's letters changed (`submit`: the return key was pressed).
+    Field { prompt: bool, text: String, submit: bool },
+    /// Something that asks for a frame (a look change, an answer from the web).
+    Wake,
+}
+
+static QUEUE: Mutex<VecDeque<Ev>> = Mutex::new(VecDeque::new());
+/// The scene is in the foreground and active: only then is anything drawn.
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// `UIStatusBarStyle` the view controller answers with.
+static STATUS_STYLE: AtomicIsize = AtomicIsize::new(0);
+
+pub fn is_active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
+pub fn drain() -> Vec<Ev> {
+    QUEUE.lock().unwrap().drain(..).collect()
+}
+
+fn post(e: Ev) {
+    QUEUE.lock().unwrap().push_back(e);
+    wake_main();
+}
+
+/// Asks for a frame from any thread.
+pub fn wake() {
+    extern "C" fn run(_: *mut c_void) {
+        with_ui(|ui| ui.kick());
+    }
+    // Safety: libdispatch's main queue; `run` ignores its argument.
+    unsafe { dispatch_async_f(&raw const _dispatch_main_q, std::ptr::null_mut(), run) };
+}
+
+fn wake_main() {
+    if MainThreadMarker::new().is_some() {
+        with_ui(|ui| ui.kick());
+    } else {
+        wake();
+    }
+}
+
+unsafe extern "C" {
+    static _dispatch_main_q: c_void;
+    fn dispatch_async_f(queue: *const c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
+    fn _NSGetArgc() -> *mut c_int;
+    fn _NSGetArgv() -> *mut *mut *mut c_char;
+}
+
+// --- the classes ---
+
+define_class!(
+    #[unsafe(super = UIView)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "HoloView"]
+    struct HoloView;
+
+    impl HoloView {
+        #[unsafe(method(layerClass))]
+        fn layer_class() -> &'static AnyClass {
+            CAMetalLayer::class()
+        }
+
+        #[unsafe(method(touchesBegan:withEvent:))]
+        fn touches_began(&self, touches: &NSSet<UITouch>, _e: Option<&UIEvent>) {
+            self.touches(touches, Phase::Down);
+        }
+
+        #[unsafe(method(touchesMoved:withEvent:))]
+        fn touches_moved(&self, touches: &NSSet<UITouch>, _e: Option<&UIEvent>) {
+            self.touches(touches, Phase::Move);
+        }
+
+        #[unsafe(method(touchesEnded:withEvent:))]
+        fn touches_ended(&self, touches: &NSSet<UITouch>, _e: Option<&UIEvent>) {
+            self.touches(touches, Phase::Up);
+        }
+
+        #[unsafe(method(touchesCancelled:withEvent:))]
+        fn touches_cancelled(&self, touches: &NSSet<UITouch>, _e: Option<&UIEvent>) {
+            self.touches(touches, Phase::Cancel);
+        }
+
+        #[unsafe(method(layoutSubviews))]
+        fn layout_subviews(&self) {
+            let _: () = unsafe { msg_send![super(self), layoutSubviews] };
+            post(Ev::Wake);
+        }
+
+        #[unsafe(method(safeAreaInsetsDidChange))]
+        fn safe_area_changed(&self) {
+            let _: () = unsafe { msg_send![super(self), safeAreaInsetsDidChange] };
+            post(Ev::Wake);
+        }
+
+        #[unsafe(method(traitCollectionDidChange:))]
+        fn trait_changed(&self, previous: Option<&UITraitCollection>) {
+            let _: () = unsafe { msg_send![super(self), traitCollectionDidChange: previous] };
+            post(Ev::Wake);
+        }
+    }
+
+    unsafe impl NSObjectProtocol for HoloView {}
+);
+
+impl HoloView {
+    fn touches(&self, touches: &NSSet<UITouch>, phase: Phase) {
+        for t in touches.iter() {
+            let p = t.locationInView(Some(self));
+            post(Ev::Touch { phase, id: Retained::as_ptr(&t) as usize, x: p.x as f32, y: p.y as f32 });
+        }
+    }
+}
+
+define_class!(
+    #[unsafe(super = UIViewController)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "HoloViewController"]
+    struct HoloViewController;
+
+    impl HoloViewController {
+        #[unsafe(method(preferredStatusBarStyle))]
+        fn status_style(&self) -> UIStatusBarStyle {
+            UIStatusBarStyle(STATUS_STYLE.load(Ordering::Relaxed))
+        }
+    }
+
+    unsafe impl NSObjectProtocol for HoloViewController {}
+);
+
+define_class!(
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "HoloTicker"]
+    struct Ticker;
+
+    impl Ticker {
+        #[unsafe(method(tick:))]
+        fn tick(&self, _link: &AnyObject) {
+            crate::app::tick();
+        }
+
+        /// A text field's letters changed.
+        #[unsafe(method(changed:))]
+        fn changed(&self, field: &UITextField) {
+            post(Ev::Field { prompt: field.tag() == PROMPT_TAG, text: field.text().map(|t| t.to_string()).unwrap_or_default(), submit: false });
+        }
+    }
+
+    unsafe impl NSObjectProtocol for Ticker {}
+
+    unsafe impl UITextFieldDelegate for Ticker {
+        #[unsafe(method(textFieldShouldReturn:))]
+        fn should_return(&self, field: &UITextField) -> bool {
+            post(Ev::Field { prompt: field.tag() == PROMPT_TAG, text: field.text().map(|t| t.to_string()).unwrap_or_default(), submit: true });
+            field.resignFirstResponder();
+            true
+        }
+    }
+);
+
+const SEARCH_TAG: isize = 1;
+const PROMPT_TAG: isize = 2;
+
+define_class!(
+    #[unsafe(super = UIResponder)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "HoloAppDelegate"]
+    struct AppDelegate;
+
+    unsafe impl NSObjectProtocol for AppDelegate {}
+
+    unsafe impl UIApplicationDelegate for AppDelegate {}
+);
+
+define_class!(
+    #[unsafe(super = UIResponder)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "HoloSceneDelegate"]
+    struct SceneDelegate;
+
+    unsafe impl NSObjectProtocol for SceneDelegate {}
+
+    unsafe impl UISceneDelegate for SceneDelegate {
+        #[unsafe(method(scene:willConnectToSession:options:))]
+        fn will_connect(&self, scene: &UIScene, _session: &UISceneSession, _options: &UISceneConnectionOptions) {
+            let Some(scene) = scene.downcast_ref::<UIWindowScene>() else { return };
+            connect(self.mtm(), scene);
+        }
+
+        #[unsafe(method(sceneDidBecomeActive:))]
+        fn did_become_active(&self, _scene: &UIScene) {
+            ACTIVE.store(true, Ordering::Relaxed);
+            crate::app::activity(true);
+            post(Ev::Wake);
+        }
+
+        #[unsafe(method(sceneWillResignActive:))]
+        fn will_resign_active(&self, _scene: &UIScene) {
+            ACTIVE.store(false, Ordering::Relaxed);
+            crate::app::activity(false);
+            with_ui(|ui| ui.stop());
+        }
+
+        #[unsafe(method(sceneDidEnterBackground:))]
+        fn did_enter_background(&self, _scene: &UIScene) {
+            ACTIVE.store(false, Ordering::Relaxed);
+            crate::app::background();
+            with_ui(|ui| ui.stop());
+        }
+
+        #[unsafe(method(sceneWillEnterForeground:))]
+        fn will_enter_foreground(&self, _scene: &UIScene) {
+            crate::app::foreground();
+        }
+    }
+
+    unsafe impl UIWindowSceneDelegate for SceneDelegate {}
+);
+
+// --- the live UIKit objects ---
+
+/// What the app needs from the live UIKit objects, kept for the life of the process.
+pub struct Ui {
+    view: Retained<HoloView>,
+    vc: Retained<HoloViewController>,
+    search: Retained<UITextField>,
+    prompt: Retained<UITextField>,
+    ticker: Retained<Ticker>,
+    link: Retained<CADisplayLink>,
+    #[allow(dead_code)]
+    window: Retained<UIWindow>,
+    #[allow(dead_code)]
+    timer: Retained<NSTimer>,
+    #[allow(dead_code)]
+    observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+}
+
+thread_local! {
+    static UI: RefCell<Option<Rc<Ui>>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with the live objects, if the scene has connected.
+pub fn with_ui<R>(f: impl FnOnce(&Ui) -> R) -> Option<R> {
+    let ui = UI.with(|u| u.borrow().clone())?;
+    Some(f(&ui))
+}
+
+/// The view's size, scale and safe area in points.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Geometry {
+    pub w: f32,
+    pub h: f32,
+    pub scale: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
+fn color(rgb: u32) -> Retained<UIColor> {
+    let c = |shift: u32| ((rgb >> shift) & 0xFF) as f64 / 255.0;
+    UIColor::colorWithRed_green_blue_alpha(c(16), c(8), c(0), 1.0)
+}
+
+fn make_field(mtm: MainThreadMarker, tag: isize, ticker: &Ticker) -> Retained<UITextField> {
+    let f = UITextField::new(mtm);
+    f.setTag(tag);
+    f.setBorderStyle(UITextBorderStyle::None);
+    f.setBackgroundColor(Some(&UIColor::clearColor()));
+    f.setFont(Some(&UIFont::systemFontOfSize(16.0)));
+    f.setAutocapitalizationType(UITextAutocapitalizationType::None);
+    f.setHidden(true);
+    f.setDelegate(Some(ProtocolObject::from_ref(ticker)));
+    // Safety: `changed:` is a method of the ticker taking the field.
+    unsafe { f.addTarget_action_forControlEvents(Some(ticker), sel!(changed:), UIControlEvents::EditingChanged) };
+    f
+}
+
+fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
+    let window = UIWindow::initWithWindowScene(UIWindow::alloc(mtm), scene);
+    let vc: Retained<HoloViewController> = unsafe { msg_send![HoloViewController::alloc(mtm), init] };
+    let view: Retained<HoloView> = unsafe { msg_send![HoloView::alloc(mtm), initWithFrame: window.bounds()] };
+    view.setMultipleTouchEnabled(false);
+    view.setBackgroundColor(Some(&UIColor::blackColor()));
+    vc.setView(Some(&view));
+    let ticker: Retained<Ticker> = unsafe { msg_send![super(Ticker::alloc(mtm).set_ivars(())), init] };
+    let search = make_field(mtm, SEARCH_TAG, &ticker);
+    search.setReturnKeyType(UIReturnKeyType::Search);
+    let prompt = make_field(mtm, PROMPT_TAG, &ticker);
+    prompt.setReturnKeyType(UIReturnKeyType::Done);
+    view.addSubview(&search);
+    view.addSubview(&prompt);
+    window.setRootViewController(Some(&vc));
+    window.makeKeyAndVisible();
+
+    // The frame clock. It runs only while something moves; the timer looks in a few times a second.
+    let link = unsafe { CADisplayLink::displayLinkWithTarget_selector(&ticker, sel!(tick:)) };
+    unsafe { link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes) };
+    link.setPaused(true);
+    let block = block2::RcBlock::new(|_t: NonNull<NSTimer>| crate::app::tick());
+    let timer = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.25, true, &block) };
+
+    // The keyboard rises and falls: tell the app how far.
+    let center = NSNotificationCenter::defaultCenter();
+    let on_keyboard = block2::RcBlock::new(|n: NonNull<NSNotification>| {
+        let n = unsafe { n.as_ref() };
+        let Some(info) = n.userInfo() else { return };
+        let Some(value) = info.objectForKey(unsafe { UIKeyboardFrameEndUserInfoKey }) else { return };
+        let Some(value) = value.downcast_ref::<NSValue>() else { return };
+        let frame = unsafe { value.CGRectValue() };
+        let screen_h = UIScreen::mainScreen(MainThreadMarker::new().expect("main thread")).bounds().size.height;
+        post(Ev::Keyboard((screen_h - frame.origin.y).max(0.0) as f32));
+    });
+    let mut observers = Vec::new();
+    observers.push(unsafe { center.addObserverForName_object_queue_usingBlock(Some(UIKeyboardWillChangeFrameNotification), None, None, &on_keyboard) });
+
+    let ui = Rc::new(Ui { view, vc, search, prompt, ticker, link, window, timer, observers });
+    UI.with(|u| *u.borrow_mut() = Some(ui));
+    crate::app::start();
+}
+
+impl Ui {
+    pub fn geometry(&self) -> Geometry {
+        let b = self.view.bounds();
+        let i = self.view.safeAreaInsets();
+        // A view with its own kind of layer starts at scale 1: give it the screen's.
+        let scale = unsafe { self.view.traitCollection().displayScale() };
+        let scale = if scale >= 1.0 { scale } else { 1.0 };
+        if self.view.contentScaleFactor() != scale {
+            self.view.setContentScaleFactor(scale);
+        }
+        Geometry { w: b.size.width as f32, h: b.size.height as f32, scale: scale as f32, top: i.top as f32, bottom: i.bottom as f32 }
+    }
+
+    /// The layer the drawing engine draws into.
+    pub fn layer(&self) -> *mut c_void {
+        Retained::as_ptr(&self.view.layer()) as *mut c_void
+    }
+
+    /// Tells the layer how many pixels a point is.
+    pub fn set_scale(&self, scale: f64) {
+        self.view.layer().setContentsScale(scale);
+    }
+
+    pub fn dark(&self) -> bool {
+        let style = unsafe { self.view.traitCollection().userInterfaceStyle() };
+        style == UIUserInterfaceStyle::Dark
+    }
+
+    pub fn reduce_motion(&self) -> bool {
+        UIAccessibilityIsReduceMotionEnabled()
+    }
+
+    pub fn language(&self) -> String {
+        objc2_foundation::NSLocale::preferredLanguages().firstObject().map(|l| l.to_string()).unwrap_or_else(|| "en".into())
+    }
+
+    /// Frames at the screen's pace.
+    pub fn kick(&self) {
+        if is_active() {
+            self.link.setPaused(false);
+        }
+    }
+
+    pub fn stop(&self) {
+        self.link.setPaused(true);
+    }
+
+    pub fn set_running(&self, on: bool) {
+        self.link.setPaused(!on || !is_active());
+    }
+
+    /// The status bar's writing: light on the app's dark look.
+    pub fn set_status_bar(&self, dark_look: bool) {
+        // 1 light content, 3 dark content.
+        STATUS_STYLE.store(if dark_look { 1 } else { 3 }, Ordering::Relaxed);
+        self.vc.setNeedsStatusBarAppearanceUpdate();
+    }
+
+    pub fn keep_awake(&self, on: bool) {
+        UIApplication::sharedApplication(MainThreadMarker::new().expect("main thread")).setIdleTimerDisabled(on);
+    }
+
+    /// Lays the search line over the app's box (pixels from the view's edges) and shows it; `focus`
+    /// brings the keyboard up into it, otherwise the keyboard goes down and the line stays.
+    pub fn show_search(&self, scale: f32, (left, top, right, height): (i32, i32, i32, i32), initial: &str, hint: &str, focus: bool) {
+        let f = &self.search;
+        self.place(f, scale, left, top, right, height);
+        f.setPlaceholder(Some(&NSString::from_str(hint)));
+        if f.text().map(|t| t.to_string()).unwrap_or_default() != initial {
+            f.setText(Some(&NSString::from_str(initial)));
+        }
+        f.setHidden(false);
+        if focus {
+            f.becomeFirstResponder();
+        } else {
+            f.resignFirstResponder();
+        }
+    }
+
+    pub fn hide_search(&self) {
+        self.search.resignFirstResponder();
+        self.search.setHidden(true);
+    }
+
+    /// The typing line of the app's own question box (`class` as in `AppCmd::ShowPromptInput`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_prompt(&self, scale: f32, rect: (i32, i32, i32, i32), class: i32, reset: bool, initial: &str, hint: &str, focus: bool) {
+        let f = &self.prompt;
+        let was_hidden = f.isHidden();
+        f.setFrame(objc2_foundation::NSRect::new(
+            objc2_foundation::NSPoint::new(rect.0 as f64 / scale as f64, rect.1 as f64 / scale as f64),
+            objc2_foundation::NSSize::new(rect.2 as f64 / scale as f64, rect.3 as f64 / scale as f64),
+        ));
+        if reset || was_hidden {
+            f.setPlaceholder(Some(&NSString::from_str(hint)));
+            f.setText(Some(&NSString::from_str(initial)));
+            f.setSecureTextEntry(class == 3);
+            f.setKeyboardType(match class {
+                1 => UIKeyboardType::URL,
+                4 => UIKeyboardType::DecimalPad,
+                5 => UIKeyboardType::EmailAddress,
+                _ => UIKeyboardType::Default,
+            });
+            let plain = class != 0;
+            f.setAutocorrectionType(if plain { UITextAutocorrectionType::No } else { UITextAutocorrectionType::Default });
+            f.setSpellCheckingType(if plain { UITextSpellCheckingType::No } else { UITextSpellCheckingType::Default });
+            f.setAutocapitalizationType(if class == 0 { UITextAutocapitalizationType::Sentences } else { UITextAutocapitalizationType::None });
+        }
+        f.setHidden(false);
+        if focus {
+            f.becomeFirstResponder();
+        }
+    }
+
+    pub fn hide_prompt(&self) {
+        self.prompt.resignFirstResponder();
+        self.prompt.setText(Some(ns_string!("")));
+        self.prompt.setHidden(true);
+    }
+
+    /// The typing lines' ink (0xRRGGBB).
+    pub fn set_ink(&self, text: u32) {
+        for f in [&self.search, &self.prompt] {
+            f.setTextColor(Some(&color(text)));
+            unsafe { f.setTintColor(Some(&color(text))) };
+        }
+    }
+
+    pub fn set_prompt_ink(&self, text: u32) {
+        self.prompt.setTextColor(Some(&color(text)));
+        unsafe { self.prompt.setTintColor(Some(&color(text))) };
+    }
+
+    fn place(&self, f: &UITextField, scale: f32, left: i32, top: i32, right: i32, height: i32) {
+        let s = scale as f64;
+        let w = self.view.bounds().size.width - (left + right) as f64 / s;
+        f.setFrame(objc2_foundation::NSRect::new(objc2_foundation::NSPoint::new(left as f64 / s, top as f64 / s), objc2_foundation::NSSize::new(w.max(1.0), height as f64 / s)));
+    }
+
+    /// True while a typing line has the keyboard.
+    pub fn typing(&self) -> bool {
+        self.search.isFirstResponder() || self.prompt.isFirstResponder()
+    }
+
+    #[allow(dead_code)]
+    fn keep(&self) -> &Ticker {
+        &self.ticker
+    }
+}
+
+/// UIKit's entry. Never returns.
+pub fn main() {
+    // The classes the Info.plist names must exist before UIKit looks for them.
+    let _ = (SceneDelegate::class(), AppDelegate::class(), HoloView::class(), HoloViewController::class(), Ticker::class());
+    let mtm = MainThreadMarker::new().expect("main thread");
+    let _ = mtm;
+    // Safety: the process's own argument list.
+    let code = unsafe {
+        #[allow(deprecated)]
+        objc2_ui_kit::UIApplicationMain(*_NSGetArgc(), NonNull::new(*_NSGetArgv()).expect("argv"), None, Some(ns_string!("HoloAppDelegate")))
+    };
+    std::process::exit(code);
+}

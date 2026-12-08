@@ -49,16 +49,20 @@ cat > "$app/Info.plist" <<PLIST
 <key>UILaunchScreen</key><dict/>
 <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
 <key>UIStatusBarStyle</key><string>UIStatusBarStyleDefault</string>
+<key>UIApplicationSupportsIndirectInputEvents</key><true/>
+<key>UIFileSharingEnabled</key><true/>
+<key>LSSupportsOpeningDocumentsInPlace</key><true/>
+<key>UIApplicationSceneManifest</key><dict>
+<key>UIApplicationSupportsMultipleScenes</key><false/>
+<key>UISceneConfigurations</key><dict>
+<key>UIWindowSceneSessionRoleApplication</key><array><dict>
+<key>UISceneConfigurationName</key><string>Default</string>
+<key>UISceneDelegateClassName</key><string>HoloSceneDelegate</string>
+</dict></array>
+</dict>
+</dict>
 </dict></plist>
 PLIST
-# iOS 27 stops an app that was linked against the iOS 27 SDK and has no UIScene lifecycle
-# (winit 0.30 has none): UIKit hits a runtime-issue trap right after launch. Until the iOS
-# entry adopts scenes, the program says it was linked against an older SDK (IOS_SDK_STAMP).
-stamp=${IOS_SDK_STAMP:-26.0}
-if [ "$stamp" != none ]; then
-    vt=$([ "$kind" = sim ] && echo iossim || echo ios)
-    xcrun vtool -set-build-version $vt "$min" "$stamp" -replace -output "$app/holo-ios" "$app/holo-ios" >/dev/null 2>&1
-fi
 # No signing identity: an ad-hoc signature is all the Simulator needs.
 codesign --force --sign - "$app" >/dev/null 2>&1 || true
 echo "$app"
