@@ -119,10 +119,16 @@ impl AppState {
             && !(tab == MainTab::Browse && self.browse_subtab != BrowseSubTab::Sources)
     }
 
+    /// Where a tab's place is kept: per side (Manga or Anime), except More, whose pages are the
+    /// same on both sides and so are one place.
+    pub(crate) fn tab_place_key(&self, tab: MainTab) -> (MainTab, i32) {
+        (tab, if tab == MainTab::More { 0 } else { self.kind() })
+    }
+
     /// Sets aside what the tab showing has open, or forgets it when the tab is at its first page.
     pub(crate) fn tab_stash_current(&mut self) {
         let Some(tab) = self.tab_owner() else { return };
-        let key = (tab, self.kind());
+        let key = self.tab_place_key(tab);
         self.tab_stash.retain(|(k, _)| *k != key);
         if self.tab_at_root(tab) {
             return;
@@ -196,7 +202,7 @@ impl AppState {
 
     /// Puts back what `tab` had open, if it had anything. True when it did.
     pub(crate) fn tab_unstash(&mut self, tab: MainTab) -> bool {
-        let key = (tab, self.kind());
+        let key = self.tab_place_key(tab);
         let Some(i) = self.tab_stash.iter().position(|(k, _)| *k == key) else { return false };
         let (_, s) = self.tab_stash.remove(i);
         // A private title does not come back while the private library is locked.
@@ -266,8 +272,7 @@ impl AppState {
     /// Big-screen mode's Updates and Browse tabs are not of one side: when the place the tab
     /// kept was left on the other side, the tab is entered on that side so it comes back whole.
     pub(crate) fn tab_kept_kind(&self, tab: MainTab) -> Option<MediaKind> {
-        let here = self.kind();
-        if self.tab_stash.iter().any(|(k, _)| *k == (tab, here)) {
+        if self.tab_stash.iter().any(|(k, _)| *k == self.tab_place_key(tab)) {
             return None;
         }
         self.tab_stash.iter().find(|((t, _), _)| *t == tab).map(|((_, k), _)| if *k == 0 { MediaKind::Manga } else { MediaKind::Anime })
@@ -275,7 +280,7 @@ impl AppState {
 
     /// The tab's kept place is dropped (its first page is shown instead).
     pub(crate) fn tab_forget(&mut self, tab: MainTab) {
-        let key = (tab, self.kind());
+        let key = self.tab_place_key(tab);
         self.tab_stash.retain(|(k, _)| *k != key);
     }
 }

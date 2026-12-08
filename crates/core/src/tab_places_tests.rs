@@ -235,3 +235,56 @@ fn every_main_tab_keeps_a_title_opened_in_it() {
         assert_eq!(st.scroll_y, 77.0);
     }
 }
+
+/// Opens `pages` from the More tab, leaves with the Back key, shows another tab and returns.
+fn left_after_back(desktop: bool, pages: &[Screen], backs: usize) -> (MangaDb, AppState) {
+    let (db, mut st) = state(desktop);
+    st.switch_main_tab(MainTab::More, &db);
+    for p in pages {
+        st.push_screen(p.clone());
+    }
+    for _ in 0..backs {
+        st.handle_back(&db);
+    }
+    (db, st)
+}
+
+#[test]
+fn more_comes_back_on_the_settings_list_when_left_there_by_the_back_key() {
+    let (db, mut st) = left_after_back(false, &[Screen::Settings, Screen::SettingsSub(SettingsSection::Reader)], 1);
+    assert_eq!(st.screen, Screen::Settings);
+    st.switch_main_tab(MainTab::History, &db);
+    st.switch_main_tab(MainTab::More, &db);
+    assert_eq!(st.screen, Screen::Settings);
+}
+
+#[test]
+fn more_comes_back_on_its_top_page_when_left_there_by_the_back_key() {
+    let (db, mut st) = left_after_back(false, &[Screen::Settings, Screen::SettingsSub(SettingsSection::Reader)], 2);
+    assert_eq!(st.screen, Screen::Main(MainTab::More));
+    st.switch_main_tab(MainTab::History, &db);
+    st.switch_main_tab(MainTab::More, &db);
+    assert_eq!(st.screen, Screen::Main(MainTab::More));
+}
+
+/// More's pages (Settings and the rest) are the same on both sides, so the tab keeps one place
+/// whichever of Manga or Anime was showing when it was left or entered.
+#[test]
+fn more_keeps_one_place_whichever_side_is_showing() {
+    let (db, mut st) = state(false);
+    // Left on the Settings list while Manga shows; Anime is chosen elsewhere; More is pressed.
+    st.switch_main_tab(MainTab::More, &db);
+    st.push_screen(Screen::Settings);
+    st.switch_main_tab(MainTab::Library, &db);
+    st.set_media_kind(MediaKind::Anime, &db);
+    st.switch_main_tab(MainTab::More, &db);
+    assert_eq!(st.screen, Screen::Settings, "left on the list, comes back on the list");
+    // Left on its top page: it comes back on its top page, also after the side changed back.
+    st.handle_back(&db);
+    assert_eq!(st.screen, Screen::Main(MainTab::More));
+    st.switch_main_tab(MainTab::Library, &db);
+    st.set_media_kind(MediaKind::Manga, &db);
+    st.switch_main_tab(MainTab::More, &db);
+    assert_eq!(st.screen, Screen::Main(MainTab::More), "left on the top page, comes back on the top page");
+    assert!(st.tab_stash.iter().all(|((t, _), _)| *t != MainTab::More), "nothing stale is left behind");
+}

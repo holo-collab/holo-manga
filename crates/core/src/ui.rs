@@ -4903,7 +4903,7 @@ impl AppState {
 
     fn tab_scroll_key(&self, tab: MainTab) -> (MainTab, i32, BrowseSubTab) {
         let sub = if tab == MainTab::Browse { self.browse_subtab } else { BrowseSubTab::Sources };
-        (tab, self.kind(), sub)
+        (tab, self.tab_place_key(tab).1, sub)
     }
 
     pub fn open_source(&mut self, source: SourceInfo) {
