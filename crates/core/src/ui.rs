@@ -4791,16 +4791,26 @@ impl AppState {
         if self.tab_switch_blocked() {
             return;
         }
-        self.enter_main_tab(tab, db, ui_tabs::TabEntry::Press);
+        self.enter_main_tab(tab, db, ui_tabs::TabEntry::Press, None);
+    }
+
+    /// A press on a tab that also chooses manga or anime (big-screen mode's Manga and Anime tabs
+    /// are the Library of one side or the other): the place of the tab being left is kept under
+    /// its own side and the one of the tab entered comes back from its side.
+    pub(crate) fn switch_main_tab_of_kind(&mut self, tab: MainTab, kind: MediaKind, db: &MangaDb) {
+        if self.tab_switch_blocked() {
+            return;
+        }
+        self.enter_main_tab(tab, db, ui_tabs::TabEntry::Press, Some(kind));
     }
 
     /// The app sends the person to a tab's first page (a button that says "Browse", a library
     /// search begun from a title): what the tab kept is dropped.
     pub fn open_main_tab_fresh(&mut self, tab: MainTab, db: &MangaDb) {
-        self.enter_main_tab(tab, db, ui_tabs::TabEntry::Fresh);
+        self.enter_main_tab(tab, db, ui_tabs::TabEntry::Fresh, None);
     }
 
-    fn enter_main_tab(&mut self, tab: MainTab, db: &MangaDb, entry: ui_tabs::TabEntry) {
+    fn enter_main_tab(&mut self, tab: MainTab, db: &MangaDb, entry: ui_tabs::TabEntry, kind: Option<MediaKind>) {
         // A page still springing back from a pull is at rest before it is left.
         self.lib_pull = 0.0;
         self.stop_pull_spring();
@@ -4814,7 +4824,7 @@ impl AppState {
             Screen::Main(t) => Some((*t, self.scroll_y)),
             _ => self.back_stack.iter().find_map(|(s, y)| if let Screen::Main(t) = s { Some((*t, *y)) } else { None }),
         };
-        let same_tab = self.tab_owner() == Some(tab);
+        let same_tab = self.tab_owner() == Some(tab) && kind.is_none_or(|k| k == self.settings.media_kind);
         if let Some((t, y)) = leaving {
             let key = self.tab_scroll_key(t);
             self.tab_scroll.retain(|(k, _)| *k != key);
@@ -4829,6 +4839,11 @@ impl AppState {
             }
         } else {
             self.tab_stash_current();
+            // The side is chosen after what the tab being left has open is set aside under its
+            // own side, and before the one being entered is put back from its side.
+            if let Some(k) = kind.filter(|k| *k != self.settings.media_kind) {
+                self.set_media_kind(k, db);
+            }
             restored = self.tab_unstash(tab);
         }
         if !restored {
@@ -4841,6 +4856,10 @@ impl AppState {
             self.chapter_selection = None;
             self.screen = Screen::Main(tab);
             self.lib_selection = None;
+            // Big-screen mode: the tab's first page starts with no highlight, at the top.
+            self.big.focus = None;
+            self.big.scroll = 0.0;
+            self.big.scroll_to = 0.0;
         }
         self.bar_mini = false;
         self.close_cover_menu();
@@ -6779,7 +6798,7 @@ impl AppState {
         }
         // The two-column page, with only the tab under it: Back leaves the tab.
         if self.more_page_is_root() {
-            self.enter_main_tab(MainTab::Library, db, ui_tabs::TabEntry::Press);
+            self.enter_main_tab(MainTab::Library, db, ui_tabs::TabEntry::Press, None);
             return;
         }
         let mut popped = self.back_stack.pop();
@@ -6807,7 +6826,7 @@ impl AppState {
             return;
         }
         if !matches!(self.screen, Screen::Main(MainTab::Library)) {
-            self.enter_main_tab(MainTab::Library, db, ui_tabs::TabEntry::Press);
+            self.enter_main_tab(MainTab::Library, db, ui_tabs::TabEntry::Press, None);
             return;
         }
         // A window closes by its own button; Esc or a mouse's back button never quits.
@@ -10216,8 +10235,6 @@ pub mod big_search;
 pub mod big_keyboard;
 #[path = "big_title.rs"]
 pub mod big_title;
-#[path = "big_tabs.rs"]
-pub mod big_tabs;
 #[path = "big_menu.rs"]
 pub mod big_menu;
 #[cfg(test)]

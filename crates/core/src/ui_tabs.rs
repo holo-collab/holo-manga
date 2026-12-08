@@ -6,8 +6,8 @@
 //!
 //! Only data and places are kept (no pictures: the covers sit in the shared cover cache and are
 //! drawn again from it), and every part is bounded, so a hidden tab cannot grow without limit.
-//! The big-screen branch keeps its controller-mode places in the same shape (`TabStash`, one per
-//! tab, set aside and put back whole); see the report for how the two line up.
+//! Big-screen mode uses the same mechanism: its highlight, scroll and page states ride along in
+//! `TabStash::big` (one list, one set of functions for both ways of using the app).
 #![allow(dead_code)]
 
 use super::*;
@@ -18,6 +18,21 @@ pub const TAB_STACK_MAX: usize = 16;
 pub const TAB_RESULTS_MAX: usize = 600;
 /// Most site groups of the all-sites results a hidden tab keeps.
 pub const TAB_GROUPS_MAX: usize = 60;
+
+/// What big-screen mode adds to a place: the page's own scroll, the highlight and the states of
+/// its pages. Only kept when the tab was left while the mode was on.
+#[derive(Clone, Debug)]
+pub struct BigPlace {
+    scroll: f32,
+    scroll_to: f32,
+    scroll_key: u64,
+    focus: Option<u64>,
+    focus_rect: Rect,
+    focus_page: u64,
+    browse: big_browse::BrowseState,
+    search: big_search::SearchState,
+    title: big_title::TitleState,
+}
 
 /// What one tab had open when it was left.
 pub struct TabStash {
@@ -52,6 +67,7 @@ pub struct TabStash {
     global_results: Vec<SearchGroup>,
     search_row_offsets: HashMap<i64, f32>,
     search_text: String,
+    big: Option<BigPlace>,
 }
 
 /// How a main tab is entered.
@@ -90,6 +106,8 @@ impl AppState {
             || self.addons.asking_delete.is_some()
             || self.addons.asking_source.is_some()
             || self.migrate_confirm.is_some()
+            || self.big_layer().is_some()
+            || self.big.host_owns
     }
 
     /// The tab shows its first page and nothing of its own is open.
@@ -161,6 +179,17 @@ impl AppState {
             global_results,
             search_row_offsets: self.search_row_offsets.clone(),
             search_text: self.search_text.clone(),
+            big: self.big.on.then(|| BigPlace {
+                scroll: self.big.scroll,
+                scroll_to: self.big.scroll_to,
+                scroll_key: self.big.scroll_key,
+                focus: self.big.focus,
+                focus_rect: self.big.focus_rect,
+                focus_page: self.big.focus_page,
+                browse: self.big.browse.clone(),
+                search: self.big.search.clone(),
+                title: self.big.title.clone(),
+            }),
         };
         self.tab_stash.push((key, stash));
     }
@@ -210,7 +239,38 @@ impl AppState {
         self.global_results = s.global_results;
         self.search_row_offsets = s.search_row_offsets;
         self.search_text = s.search_text;
+        match s.big {
+            Some(b) => {
+                self.big.scroll = b.scroll;
+                self.big.scroll_to = b.scroll_to;
+                self.big.scroll_key = b.scroll_key;
+                self.big.focus = b.focus;
+                self.big.focus_rect = b.focus_rect;
+                self.big.focus_page = b.focus_page;
+                self.big.browse = b.browse;
+                self.big.search = b.search;
+                self.big.title = b.title;
+            }
+            // Kept by the normal views: the highlight starts afresh.
+            None => {
+                self.big.focus = None;
+                self.big.scroll = 0.0;
+                self.big.scroll_to = 0.0;
+            }
+        }
+        self.big.menu_origin = None;
+        self.refresh_secure_screen();
         true
+    }
+
+    /// Big-screen mode's Updates and Browse tabs are not of one side: when the place the tab
+    /// kept was left on the other side, the tab is entered on that side so it comes back whole.
+    pub(crate) fn tab_kept_kind(&self, tab: MainTab) -> Option<MediaKind> {
+        let here = self.kind();
+        if self.tab_stash.iter().any(|(k, _)| *k == (tab, here)) {
+            return None;
+        }
+        self.tab_stash.iter().find(|((t, _), _)| *t == tab).map(|((_, k), _)| if *k == 0 { MediaKind::Manga } else { MediaKind::Anime })
     }
 
     /// The tab's kept place is dropped (its first page is shown instead).

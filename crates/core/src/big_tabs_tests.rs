@@ -207,3 +207,19 @@ fn a_settings_page_opened_from_the_menu_switches_tab_too() {
     assert!(press(&mut st, &db, PadButton::LB));
     assert_eq!(st.screen, Screen::Settings, "the Settings page is where it was left");
 }
+
+#[test]
+fn big_screen_and_the_normal_views_keep_places_in_the_one_list() {
+    let (db, mut st) = big_sample(BigKind::TitleAnime, big_setup(1280.0, 800.0)).unwrap();
+    assert!(st.tab_stash.is_empty());
+    let (away, _) = if st.big_tab() == Some(BigTab::Browse) { (PadButton::LB, PadButton::RB) } else { (PadButton::RB, PadButton::LB) };
+    assert!(press(&mut st, &db, away));
+    assert_eq!(st.tab_stash.len(), 1, "one place, in the same list the normal views use");
+    // Turning the mode off and pressing the tab the normal way brings the same place back.
+    let key = st.tab_stash[0].0;
+    st.big.on = false;
+    st.set_media_kind(if key.1 == 0 { MediaKind::Manga } else { MediaKind::Anime }, &db);
+    st.switch_main_tab(key.0, &db);
+    assert_eq!(st.screen, Screen::MangaDetail);
+    assert!(st.tab_stash.is_empty());
+}

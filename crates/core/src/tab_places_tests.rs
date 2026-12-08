@@ -183,7 +183,7 @@ fn nothing_switches_while_a_sheet_an_alert_the_reader_or_the_player_is_open() {
     assert_ne!(st2.screen, Screen::Main(MainTab::Updates));
     st2.lib_sheet_open = false;
     // An alert.
-    st2.history_dialog = Some(ui_history::HistoryDialog { count: 1, title: "t".into(), text: "x".into(), go: "Clear".into(), ext_pkg: None });
+    st2.history_dialog = Some(ui_history::HistoryDialog { count: 1, title: "t".into(), text: "x".into(), go: "Clear".into(), ext_pkg: None, library_id: None });
     st2.switch_main_tab(MainTab::Updates, &db2);
     assert_ne!(st2.screen, Screen::Main(MainTab::Updates));
     st2.history_dialog = None;
