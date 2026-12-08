@@ -19,17 +19,27 @@ impl MangaDb {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let conn = Connection::open(path)?;
+        let conn = Self::configure(Connection::open(path)?);
         let db = Self { conn };
         db.init_schema()?;
         Ok(db)
     }
 
     pub fn open_in_memory() -> rusqlite::Result<Self> {
-        let conn = Connection::open_in_memory()?;
+        let conn = Self::configure(Connection::open_in_memory()?);
         let db = Self { conn };
         db.init_schema()?;
         Ok(db)
+    }
+
+    /// Every transaction takes the write lock when it starts, and waits for it (up to the busy
+    /// timeout). The library check saves on a thread of its own with its own connection, so two
+    /// connections write to this file; a deferred transaction that has read and then writes
+    /// fails at once with "database is locked" when the other one is writing, busy timeout or not.
+    fn configure(mut conn: Connection) -> Connection {
+        conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
+        let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+        conn
     }
 
     pub fn conn(&self) -> &Connection {
@@ -597,6 +607,9 @@ impl MangaDb {
         delete_old: bool,
         now_ms: i64,
     ) -> rusqlite::Result<MangaItem> {
+        // One transaction, database work only: a step that fails leaves the old title as it was
+        // and no half-made copy of the new one next to it.
+        let tx = if self.conn.is_autocommit() { Some(self.conn.unchecked_transaction()?) } else { None };
         let old_manga = self.get_manga_by_id(old_manga_id)?;
         let old_chapters = self.list_chapters(old_manga_id)?;
 
@@ -613,14 +626,11 @@ impl MangaDb {
         let saved = self.upsert_manga(&target)?;
         self.set_in_library(saved.id, true, target.category_id)?;
         if is_priv {
-            let _ = self.set_manga_private(saved.id, true, true);
+            self.set_manga_private(saved.id, true, true)?;
         }
         if let Some(ref om) = old_manga {
             if om.date_added > 0 {
-                let _ = self.conn.execute(
-                    "UPDATE manga SET date_added = ?1 WHERE id = ?2",
-                    params![om.date_added, saved.id],
-                );
+                self.conn.execute("UPDATE manga SET date_added = ?1 WHERE id = ?2", params![om.date_added, saved.id])?;
             }
         }
         self.sync_chapters(saved.id, new_chapters, now_ms)?;
@@ -648,27 +658,30 @@ impl MangaDb {
                     && (read_nums.iter().any(|&n| (n - nc.chapter_number).abs() < 0.005)
                         || (max_read_num >= 0.0 && nc.chapter_number <= max_read_num));
                 if matched_num {
-                    let _ = self.set_chapter_read(nc.id, true);
+                    self.set_chapter_read(nc.id, true)?;
                 } else if let Some(&(r, pg)) = read_names.get(&nc.name.trim().to_lowercase()) {
-                    let _ = self.conn.execute(
+                    self.conn.execute(
                         "UPDATE chapters SET read = ?1, last_page_read = ?2 WHERE id = ?3",
                         params![if r { 1 } else { 0 }, pg, nc.id],
-                    );
+                    )?;
                 }
             }
         }
 
         // Every tracking link goes along (the old title's own stay too). Nothing is sent.
         if saved.id != old_manga_id {
-            let _ = holo_track::store::copy_links(&self.conn, old_manga_id, saved.id);
+            holo_track::store::copy_links(&self.conn, old_manga_id, saved.id)?;
         }
 
         if delete_old {
-            let _ = self.set_in_library(old_manga_id, false, 0);
+            self.set_in_library(old_manga_id, false, 0)?;
         }
 
-        self.get_manga_by_id(saved.id)?
-            .ok_or(rusqlite::Error::QueryReturnedNoRows)
+        let migrated = self.get_manga_by_id(saved.id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(migrated)
     }
 
     pub fn sync_chapters(&self, manga_id: i64, chapters: &[ChapterItem], now_ms: i64) -> rusqlite::Result<usize> {
@@ -892,9 +905,9 @@ impl MangaDb {
 
     /// Marks chapters read or unread in one go; unread also forgets the page reached.
     pub fn set_chapters_read(&self, ids: &[i64], read: bool) -> rusqlite::Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = if self.conn.is_autocommit() { Some(self.conn.unchecked_transaction()?) } else { None };
         {
-            let mut stmt = tx.prepare_cached(if read {
+            let mut stmt = self.conn.prepare_cached(if read {
                 "UPDATE chapters SET read = 1 WHERE id = ?1"
             } else {
                 "UPDATE chapters SET read = 0, last_page_read = 0 WHERE id = ?1"
@@ -903,7 +916,10 @@ impl MangaDb {
                 stmt.execute(params![id])?;
             }
         }
-        tx.commit()
+        match tx {
+            Some(tx) => tx.commit(),
+            None => Ok(()),
+        }
     }
 
     pub fn set_chapter_downloaded(&self, chapter_id: i64, path: &str) -> rusqlite::Result<()> {
@@ -1660,3 +1676,7 @@ pub(crate) fn set_tracks_on(conn: &Connection, manga_id: i64, links: &[crate::mo
     holo_track::store::replace_links(conn, manga_id, links)
 }
 
+
+#[cfg(test)]
+#[path = "db_lock_tests.rs"]
+mod db_lock_tests;
