@@ -2,8 +2,8 @@
 //! look at a change. Use it through `tools/shot.sh`; `shot --help` lists the options.
 
 use manga_core::db::MangaDb;
-use manga_core::model::{ChapterItem, ExtensionRepo, HistoryEntry, Look, MangaItem, MediaKind, RepoExtension, SourceInfo, ThemeMode, UpdateEntry};
-use manga_core::ui::{AppCmd, AppState, BrowseSubTab, DlState, DownloadJob, MainTab, Screen, SettingsSection, PROMPT_ADD_CATEGORY};
+use manga_core::model::{PageInfo, ChapterItem, ExtensionRepo, HistoryEntry, Look, MangaItem, MediaKind, RepoExtension, SourceInfo, ThemeMode, UpdateEntry};
+use manga_core::ui::{HistoryDialog, LibSheetTab, ToastAction, AppCmd, AppState, BrowseSubTab, DlState, DownloadJob, MainTab, Screen, SettingsSection, PROMPT_ADD_CATEGORY};
 use manga_draw::batch::Batch;
 use manga_platform::gpu::Gl;
 use manga_platform::page_pass::PagePass;
@@ -24,8 +24,9 @@ const COLS: [(u32, u32, u32); 6] =
     [(0x2F5F6F, 0x24495A, 0x6FA8B8), (0x7A5A4A, 0x5E4538, 0xC9A48C), (0x4A5A8A, 0x3A476E, 0x9AA8D8), (0x6A3A3A, 0x522D2D, 0xC98A7A), (0x3F6A4A, 0x30523A, 0x94C4A0), (0x6B5A2E, 0x524523, 0xD2B872)];
 const CATS: [&str; 5] = ["Reading", "Plan to read", "Finished", "On hold", "Favourites"];
 
-pub const PAGES: [&str; 17] = [
+pub const PAGES: [&str; 24] = [
     "library", "updates", "history", "browse", "extensions", "more", "settings", "appearance", "categories", "repos", "languages", "data-and-storage", "title", "add-category", "downloads", "library-empty", "extensions-empty",
+    "alert", "text-question", "reader-settings", "library-filter", "toast", "toast-undo", "video-error",
 ];
 
 fn cover_pixels(i: usize) -> Vec<u8> {
@@ -230,7 +231,12 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
                         manga_url: format!("/m/{i}"),
                         manga_title: NAMES[i].into(),
                         chapter_id: 200 + i as i64,
-                        chapter_name: format!("{side_word} {ch}"),
+                        // A few chapters carry a name after the number, as many sources give them.
+                        chapter_name: match ch {
+                            "290" => format!("{side_word} {ch}: The Night Ferry Home"),
+                            "160" => format!("{side_word} {ch}: Salt, Rope and Lamp Oil"),
+                            _ => format!("{side_word} {ch}"),
+                        },
                         last_page_read: page,
                         last_read_ms: day0 - days * DAY + h * 3_600_000 + m * 60_000,
                         ..Default::default()
@@ -330,6 +336,59 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
             st.detail_loading = false;
             st.cmds.clear();
         }
+        "alert" => {
+            fill_library(&db, &mut st, o, 30);
+            st.screen = Screen::Main(MainTab::Library);
+            st.history_dialog = Some(HistoryDialog { count: 1, title: "Delete this download?".into(), text: "Lantern Harbor, Chapter 106 comes off this phone. You can download it again later.".into(), go: "Delete".into(), ext_pkg: None, library_id: None });
+        }
+        "text-question" => {
+            st.screen = Screen::Main(MainTab::More);
+            st.set_keyboard_height(if o.keyboard { 300.0 * dv.d } else { 0.0 });
+            st.cmds.push(AppCmd::PromptPrivateSetup { error: "The two passwords didn't match. Try again.".into() });
+            st.sync_prompt();
+        }
+        "library-filter" => {
+            fill_library(&db, &mut st, o, 30);
+            st.screen = Screen::Main(MainTab::Library);
+            st.lib_sheet_open = true;
+            st.lib_sheet_tab = LibSheetTab::Filter;
+        }
+        "toast" | "toast-undo" => {
+            fill_library(&db, &mut st, o, 30);
+            st.screen = Screen::Main(MainTab::Library);
+            if o.page == "toast" {
+                st.toast("Added 3 titles to Reading");
+            } else {
+                st.toast_with("Marked 4 chapters as read", ToastAction::UndoMarkRead);
+            }
+        }
+        "reader-settings" | "video-error" => {
+            let video = o.page == "video-error";
+            let m = db.upsert_manga(&MangaItem { source_id: 9, url: "/m".into(), title: NAMES[0].into(), kind: video as i32, ..Default::default() }).unwrap();
+            let chs: Vec<ChapterItem> = (3..=7).rev().map(|n| ChapterItem { url: format!("/c{n}"), name: format!("{} {n}", if video { "Episode" } else { "Chapter" }), chapter_number: n as f32, ..Default::default() }).collect();
+            db.sync_chapters(m.id, &chs, 1).unwrap();
+            let all = db.list_chapters(m.id).unwrap();
+            st.sources = vec![SourceInfo { id: 9, name: "Example Source".into(), kind: video as i32, ..Default::default() }];
+            st.open_reader(m, all, 2);
+            if video {
+                st.on_videos_loaded(r#"[{"name":"S","lazy":false,"token":"9|0","videos":[{"token":"9|0|0","title":"1080p","url":"https://v/1.m3u8","preferred":false,"headers":{},"subtitles":[],"audio":[]}]}]"#, "");
+                st.on_video_resolved(r#"{"token":"9|0|0","title":"1080p","url":"https://v/1.m3u8","headers":{},"subtitles":[]}"#, "");
+                let p = st.player.as_mut().unwrap();
+                p.loading = false;
+                p.buffering = false;
+                p.playing = false;
+                p.osd_visible = true;
+                p.osd_until = u64::MAX;
+                p.position_ms = 15_000;
+                p.error = Some("Source not found".into());
+            } else {
+                let list = (0..20).map(|i| PageInfo { index: i, url: format!("/p{i}"), image_url: format!("https://x/{i}.jpg") }).collect();
+                st.on_page_list_loaded(9, "/c5", list, None, 0, &db);
+                st.open_reader_settings();
+            }
+            apply(&mut st, o);
+            st.cmds.clear();
+        }
         other => panic!("no such page: {other}"),
     }
     (db, st)
@@ -346,6 +405,10 @@ fn render(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, o:
     let go = |st: &mut AppState, r: &mut Renderer, pages: &mut PagePass, batch: &mut Batch, n: usize| {
         for i in 0..n {
             st.advance_motion_ms(100.0);
+            // The phone's video is drawn before the controls; here a plain dark picture stands for it.
+            if st.screen == Screen::Player {
+                manga_platform::gpu::clear(gl, (st.window_w() as i32, st.height as i32));
+            }
             draw_app(gl, r, pages, batch, st);
             if i >= 3 && !r.wants_redraw() && !st.spinner_drawn {
                 break;
@@ -361,6 +424,9 @@ fn render(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, o:
             st.bar_mini = true;
         }
         go(st, r, pages, &mut batch, 40);
+    }
+    if st.screen == Screen::Player {
+        manga_platform::gpu::clear(gl, (st.window_w() as i32, st.height as i32));
     }
     draw_app(gl, r, pages, &mut batch, st);
     let px = gl.capture(size);
@@ -403,7 +469,15 @@ fn gap(st: &AppState, w: u32, h: u32, px: &[u8]) -> Option<f32> {
     None
 }
 
-const SUBPAGES: [&str; 8] = ["categories", "repos", "languages", "settings", "appearance", "data-and-storage", "downloads", "add-category"];
+const SUBPAGES: [&str; 12] = ["categories", "repos", "languages", "settings", "appearance", "data-and-storage", "downloads", "add-category", "extensions", "extensions-empty", "extensions-updates", "repos-updates"];
+
+/// The page and the extension state a name in [SUBPAGES] stands for ("repos-updates" is the repository page with updates waiting).
+fn gap_page(name: &str) -> (String, String) {
+    match name.strip_suffix("-updates") {
+        Some(page) => (page.to_string(), "updates".to_string()),
+        None => (name.to_string(), "current".to_string()),
+    }
+}
 
 fn parse(args: &[String]) -> Opt {
     let mut o = Opt::default();
@@ -435,7 +509,7 @@ fn parse(args: &[String]) -> Opt {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args[0] == "--help" {
-        eprintln!("shot <page> <out.png> [--size phone|iphone|desktop] [--look modern|classic] [--theme dark|light] [--glass on|off]\n  [--scroll dp] [--side manga|anime] [--bar full|pill] [--ext current|updates] [--keyboard]\nshot all <outdir>      every page, phone size, dark and light\nshot gaps              header-button gap of each sub-page, in dp\npages: {} (extensions = the Browse tab list; repos = the repository page)", PAGES.join(" "));
+        eprintln!("shot <page> <out.png> [--size phone|iphone|desktop] [--look modern|classic] [--theme dark|light] [--glass on|off]\n  [--scroll dp] [--side manga|anime] [--bar full|pill] [--ext current|updates] [--keyboard]\nshot all <outdir>      every page, phone size, dark and light\nshot gaps              header-button gap of each sub-page (Browse extensions in both states too), in dp\npages: {} (extensions = the Browse tab list; repos = the repository page)", PAGES.join(" "));
         return;
     }
     let t0 = std::time::Instant::now();
@@ -465,7 +539,10 @@ fn main() {
                 jobs.push((format!("extensions-anime-{th}"), Opt { page: "extensions".into(), dark, anime: true, ..Opt::default() }));
                 jobs.push((format!("repos-updates-{th}"), Opt { page: "repos".into(), dark, ext: "updates".into(), ..Opt::default() }));
                 jobs.push((format!("library-noglass-{th}"), Opt { page: "library".into(), dark, glass: false, ..Opt::default() }));
-                jobs.push((format!("library-classic-{th}"), Opt { page: "library".into(), dark, look: Look::Classic, ..Opt::default() }));
+            }
+            // Classic is dark only.
+            for p in PAGES {
+                jobs.push((format!("{p}-classic-dark"), Opt { page: p.into(), look: Look::Classic, ..Opt::default() }));
             }
             for p in ["library", "browse", "more", "categories", "extensions", "title"] {
                 jobs.push((format!("{p}-iphone-dark"), Opt { page: p.into(), size: "iphone".into(), ..Opt::default() }));
@@ -483,7 +560,8 @@ fn main() {
                 let g: Vec<String> = [false, true]
                     .iter()
                     .map(|&dark| {
-                        let (st, w, h, px) = run(&gl, &mut r, &mut pages, &Opt { page: p.into(), dark, ..Opt::default() });
+                        let (page, ext) = gap_page(p);
+                        let (st, w, h, px) = run(&gl, &mut r, &mut pages, &Opt { page, ext, dark, ..Opt::default() });
                         gap(&st, w, h, &px).map_or("none".into(), |g| format!("{g:.1}"))
                     })
                     .collect();
@@ -497,7 +575,8 @@ fn main() {
             let o = parse(&rest);
             let (st, w, h, px) = run(&gl, &mut r, &mut pages, &o);
             save_png(&out, w, h, &px);
-            if let Some(g) = gap(&st, w, h, &px).filter(|_| SUBPAGES.contains(&o.page.as_str())) {
+            let known = SUBPAGES.iter().any(|p| gap_page(p).0 == o.page);
+            if let Some(g) = gap(&st, w, h, &px).filter(|_| known) {
                 eprintln!("gap under the header buttons: {g:.1} dp");
             }
         }
