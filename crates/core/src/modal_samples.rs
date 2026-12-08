@@ -49,7 +49,7 @@ fn chapters(n: i64, anime: bool) -> Vec<ChapterItem> {
         .collect()
 }
 
-fn library(s: SampleSetup, n: usize) -> (MangaDb, AppState) {
+pub fn library(s: SampleSetup, n: usize) -> (MangaDb, AppState) {
     let (db, mut st) = base(s);
     for i in 0..n {
         let m = db
