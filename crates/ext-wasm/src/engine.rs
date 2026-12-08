@@ -27,7 +27,7 @@
 //! - `search <lang> <page>\t<query>\t<filters json>` -> as `search` above, the filters applied
 //!   (the third field is left out or empty: the source's own defaults)
 //! - `settings <lang>` -> the extension's preference screen (see [Engine::settings])
-//! - `setsetting <lang> <key>\t<value json>` -> `ok` once saved through the `pref_set` import
+//! - `setsetting <lang> <key>\t<value json>` -> `OK` with no body once saved through the `pref_set` import
 //!
 //! Anime (also runtime 3): a module whose sources list anime puts `anime` in the seventh field
 //! of their `sources` line (the sixth is `settings`: `true` or `false`). Such a source is asked
@@ -438,7 +438,9 @@ impl Engine {
     /// Saves one preference through the module (it writes it with `pref_set`, so it is kept per extension).
     pub fn set_setting(&self, source: i64, key: &str, value_json: &str) -> Result<(), String> {
         let got = self.ask(source, "setsetting", &format!("{}\t{}", field(key), field(value_json)))?;
-        if got.trim() == "ok" { Ok(()) } else { Err(got.trim().to_string()) }
+        // The converter's answer is "OK" and nothing after it; "ok" is what older test modules said.
+        let got = got.trim();
+        if got.is_empty() || got.eq_ignore_ascii_case("ok") { Ok(()) } else { Err(got.to_string()) }
     }
 
     pub fn details(&self, source: i64, url: &str) -> Result<Title, String> {

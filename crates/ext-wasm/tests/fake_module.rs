@@ -67,7 +67,7 @@ impl Net for FakeSite {
             "filters" => format!("OK\n{}\n", FILTERS),
             "settings" | "setsetting" if *self.unknown.lock().unwrap() => "ERROR java.lang.IllegalStateException: unknown command\n".to_string(),
             "settings" => format!("OK\n{}\n", SETTINGS),
-            "setsetting" => "OK\nok\n".to_string(),
+            "setsetting" => "OK\n".to_string(),
             _ => "ERROR java.lang.IllegalStateException: unknown command\n".to_string(),
         };
         Ok(Response { status: 200, reason: "OK".into(), headers: vec![], body: body.into_bytes(), sent_ms: 0, received_ms: 0 })
