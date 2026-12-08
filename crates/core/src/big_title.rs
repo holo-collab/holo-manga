@@ -52,8 +52,6 @@ pub struct TitleLeft {
     pub desc_lines: usize,
     /// The big button's words; none when the title has no chapters yet.
     pub primary: Option<String>,
-    /// "6 of 12 watched · 13 min left in Episode 7".
-    pub primary_sub: String,
     pub library: &'static str,
 }
 
@@ -221,18 +219,6 @@ impl AppState {
                 None => verb.to_string(),
             }
         });
-        let mut primary_sub = String::new();
-        if !rows.is_empty() {
-            let done = rows.iter().filter(|c| c.read).count();
-            primary_sub = format!("{done} of {} {}", rows.len(), if anime { "watched" } else { "read" });
-            if let Some((chs, i)) = self.detail_fab_target() {
-                let c = &chs[i];
-                if half_read(c, anime) {
-                    let what = if anime { left_words(c) } else { page_words(c) };
-                    primary_sub.push_str(&format!(" · {what} in {}", c.name));
-                }
-            }
-        }
         Some(TitleLeft {
             cover_key: m.cover_key(),
             source_id: m.source_id,
@@ -243,7 +229,6 @@ impl AppState {
             desc: self.bs_title_synopsis(),
             desc_lines,
             primary,
-            primary_sub,
             library: if m.in_library { "In library" } else { "Add to library" },
         })
     }

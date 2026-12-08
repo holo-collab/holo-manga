@@ -49,7 +49,6 @@ pub enum BsText {
     Fact,
     Desc,
     Primary,
-    PrimarySub,
     ListHead,
     ListCount,
     EpTitle,
@@ -63,7 +62,7 @@ pub enum BsText {
     StateLine,
 }
 
-pub const ALL_TEXT: [BsText; 28] = [
+pub const ALL_TEXT: [BsText; 27] = [
     BsText::Tab,
     BsText::Shoulder,
     BsText::Status,
@@ -80,7 +79,6 @@ pub const ALL_TEXT: [BsText; 28] = [
     BsText::Fact,
     BsText::Desc,
     BsText::Primary,
-    BsText::PrimarySub,
     BsText::ListHead,
     BsText::ListCount,
     BsText::EpTitle,
@@ -114,7 +112,6 @@ impl BsText {
             BsText::Fact => 20.0,
             BsText::Desc => 22.0,
             BsText::Primary => 28.0,
-            BsText::PrimarySub => 20.0,
             BsText::ListHead => 26.0,
             BsText::ListCount => 20.0,
             BsText::EpTitle => 24.0,
@@ -343,8 +340,6 @@ pub struct TitleGeom {
     pub facts_top: f32,
     pub desc_top: f32,
     pub primary: Rect,
-    /// The top of the line under the Continue button.
-    pub primary_sub_y: f32,
     pub library: Rect,
     pub list: Rect,
     pub list_head_h: f32,
@@ -361,9 +356,8 @@ pub struct TitleGeom {
     pub name_lh: f32,
     pub fact_lh: f32,
     pub desc_lh: f32,
-    /// The lines of description the room allows now, and the height of the line under Continue.
+    /// The lines of description the room allows now.
     pub desc_lines: usize,
-    pub sub_h: f32,
 }
 
 /// The most lines of the description the page shows; the rest is behind Y.
@@ -393,14 +387,13 @@ pub fn title_geom(w: f32, h: f32, name_lines: usize, desc_lines: usize, with_pri
     // The cover and the name with its facts sit side by side; the taller one sets the height.
     let block_h = cover.h.max(name_h + 12.0 * s + facts_h);
     let strip_top = h - 64.0 * s;
-    let sub_h = BsText::PrimarySub.px(s) * 1.4;
     let (primary_h, library_h) = (76.0 * s, 56.0 * s);
     let desc_top = top + block_h + g;
     // Fewer lines of description until the last button and its frame clear the strip by a gap.
     let end_for = |lines: usize| {
         let mut y = desc_top + if lines > 0 { lines as f32 * desc_lh + g + frame } else { 0.0 };
         if with_primary {
-            y += primary_h + (g + frame) + sub_h + (g + frame);
+            y += primary_h + (g + frame);
         }
         y + library_h
     };
@@ -411,10 +404,8 @@ pub fn title_geom(w: f32, h: f32, name_lines: usize, desc_lines: usize, with_pri
     let desc_h = lines as f32 * desc_lh;
     let mut y = desc_top + if lines > 0 { desc_h + g + frame } else { 0.0 };
     let primary = Rect::new(left, y, col_w, primary_h);
-    let mut primary_sub_y = y;
     if with_primary {
-        primary_sub_y = y + primary_h + g + frame;
-        y = primary_sub_y + sub_h + g + frame;
+        y += primary_h + g + frame;
     }
     let library = Rect::new(left, y, col_w, library_h);
     let list_x = left + col_w + 40.0 * s;
@@ -426,7 +417,6 @@ pub fn title_geom(w: f32, h: f32, name_lines: usize, desc_lines: usize, with_pri
         facts_top,
         desc_top,
         primary,
-        primary_sub_y,
         library,
         list: Rect::new(list_x, top, (w - 48.0 * s - list_x).max(0.0), (strip_top - top).max(0.0)),
         list_head_h: 48.0 * s,
@@ -442,7 +432,6 @@ pub fn title_geom(w: f32, h: f32, name_lines: usize, desc_lines: usize, with_pri
         fact_lh,
         desc_lh,
         desc_lines: lines,
-        sub_h,
     }
 }
 
@@ -626,7 +615,7 @@ mod tests {
         assert_eq!((t.left_col.x, t.left_col.y, t.left_col.w), (48.0, 116.0, 440.0));
         assert_eq!((t.cover.w, t.cover.h), (180.0, 252.0));
         assert_eq!((t.primary.h, t.library.h, t.list_head_h, t.ep_h, t.ep_gap, t.ep_icon), (76.0, 56.0, 48.0, 72.0, 8.0, 36.0));
-        assert!(t.primary.y > t.desc_top && t.library.y > t.primary_sub_y && t.facts_top > t.name_top);
+        assert!(t.primary.y > t.desc_top && t.library.y > t.primary.y + t.primary.h && t.facts_top > t.name_top);
         assert!(t.list.x >= t.left_col.x + t.left_col.w + 40.0);
         let m = menu_geom(w, h);
         assert_eq!((m.panel.w, m.panel.h, m.row_h, m.row_gap, m.pad_x), (460.0, 736.0, 72.0, 10.0, 36.0));

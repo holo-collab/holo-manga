@@ -85,7 +85,6 @@ fn faults(st: &mut AppState, log: &[BigLogItem], w: f32, h: f32) -> Vec<String> 
     let names = texts(log, BsText::Name);
     let facts = texts(log, BsText::Fact);
     let descs = texts(log, BsText::Desc);
-    let sub = texts(log, BsText::PrimarySub);
     let buttons = parts(log, "big_button");
     let head: Vec<Rect> = names.iter().chain(facts.iter()).map(|t| t.0).collect();
     let desc_box = bbox(&descs.iter().map(|t| t.0).collect::<Vec<_>>());
@@ -99,9 +98,6 @@ fn faults(st: &mut AppState, log: &[BigLogItem], w: f32, h: f32) -> Vec<String> 
     }
     for (i, b) in buttons.iter().enumerate() {
         items.push((if i == 0 && buttons.len() == 2 { "primary" } else { "library" }, *b));
-    }
-    if let Some(b) = bbox(&sub.iter().map(|t| t.0).collect::<Vec<_>>()) {
-        items.push(("sub line", b));
     }
     // No two overlap (the name beside the cover is the one deliberate neighbour pair, apart in x).
     for i in 0..items.len() {
@@ -160,9 +156,16 @@ fn faults(st: &mut AppState, log: &[BigLogItem], w: f32, h: f32) -> Vec<String> 
             bad.push(format!("a button spans {}..{}, want {left}..{right}", b.x, b.x + b.w));
         }
     }
-    for (r, _) in sub.iter() {
-        if r.x < left - 1.0 || r.x + r.w > right + 1.0 {
-            bad.push("the sub line leaves the column".into());
+    // The count is said once, at the head of the list, and the library button follows the big
+    // one at the column's standard spacing (the corner gap plus the lit frame's reach).
+    if texts(log, BsText::ListCount).len() != 1 {
+        bad.push(format!("the count is drawn {} times, want once", texts(log, BsText::ListCount).len()));
+    }
+    if geom.primary.h > 0.0 && buttons.len() == 2 {
+        let want = g + filled_gap(h) + 6.0 * s;
+        let got = geom.library.y - (geom.primary.y + geom.primary.h);
+        if (got - want).abs() > 0.6 {
+            bad.push(format!("the library button is {got} under the big one, want {want}"));
         }
     }
     let name_x = geom.name_x;
