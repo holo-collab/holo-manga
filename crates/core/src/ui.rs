@@ -1181,6 +1181,9 @@ pub struct AppState {
     /// after it (`Some(updates too)`).
     lib_read_out: bool,
     lib_read_again: Option<bool>,
+    /// Titles a stopped check had asked for and not heard back from: their answers still go to
+    /// the host's thread.
+    stopped_pending: HashSet<(i64, String)>,
     /// The phone's offset from UTC in ms, for grouping updates by local day.
     pub tz_offset_ms: i64,
     /// Tracking: which list sites are signed in. Empty for people who never sign in.
@@ -1742,6 +1745,7 @@ impl AppState {
             check_writes_elsewhere: false,
             lib_read_out: false,
             lib_read_again: None,
+            stopped_pending: HashSet::new(),
             tz_offset_ms: 0,
             tracking: TrackingState::default(),
             lib_sync: None,

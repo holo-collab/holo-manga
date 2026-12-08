@@ -112,9 +112,11 @@ pub fn read_library(db: &MangaDb, ask: &LibraryReadAsk) -> LibraryRead {
 }
 
 impl AppState {
-    /// The running check still waits for this title's answer.
-    pub(crate) fn awaits_check_answer(&self, source_id: i64, manga_url: &str) -> bool {
-        self.lib_sync.as_ref().is_some_and(|s| s.pending.contains(&(source_id, manga_url.to_string())))
+    /// The running check still waits for this title's answer, or a stopped one asked for it
+    /// and the answer is still on its way.
+    pub(crate) fn awaits_check_answer(&mut self, source_id: i64, manga_url: &str) -> bool {
+        let key = (source_id, manga_url.to_string());
+        self.lib_sync.as_ref().is_some_and(|s| s.pending.contains(&key)) || self.stopped_pending.remove(&key)
     }
 
     /// One saved answer of the running check is back from the host's thread: count it, and
@@ -124,6 +126,7 @@ impl AppState {
             return;
         }
         let ok = s.result.is_ok();
+        let was_running = self.lib_sync.is_some();
         self.note_library_sync(s.source_id, &s.manga_url, s.manga_id, s.title, s.result, db);
         if !ok {
             return;
@@ -136,8 +139,11 @@ impl AppState {
             }
             self.refresh_secure_screen();
         }
-        // The check's last answer already asked for the final read.
-        if self.lib_sync.is_some() && self.clock_ms.saturating_sub(self.lib_reload_ms) >= 1500 {
+        // The check's last answer already asked for the final read; an answer after Stop asks
+        // for one (they come in a short burst, and one read is out at a time).
+        if !was_running {
+            self.ask_library_read(false);
+        } else if self.lib_sync.is_some() && self.clock_ms.saturating_sub(self.lib_reload_ms) >= 1500 {
             self.lib_reload_ms = self.clock_ms;
             self.ask_library_read(false);
         }

@@ -162,3 +162,26 @@ fn with_the_switch_off_answers_are_saved_here_as_before() {
     assert!(writes(&ui_db) > 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn answers_still_on_their_way_after_stop_are_saved_off_the_drawing_thread_too() {
+    let (ui_db, writer, mut st, dir) = big_library("stop", 6, 2);
+    st.check_writes_elsewhere = true;
+    st.clock_ms = 10_000;
+    st.queue_library_sync();
+    st.stop_library_check(&ui_db);
+    let mut reads = 0;
+    host_thread(&mut st, &ui_db, &writer, &mut reads);
+    let before = writes(&ui_db);
+    st.cmds.clear();
+    // The sites already asked answer after Stop.
+    for i in 0..3 {
+        st.on_chapters_loaded(5 + (i % 3) as i64, &format!("/m/{i}"), chapters(i, 3), None, 2, &ui_db);
+    }
+    assert_eq!(st.cmds.iter().filter(|c| matches!(c, AppCmd::SaveCheckAnswer(_))).count(), 3, "handed to the host's thread");
+    host_thread(&mut st, &ui_db, &writer, &mut reads);
+    assert_eq!(writes(&ui_db), before, "nothing written on the drawing side");
+    assert!(st.library.iter().filter(|m| m.total_chapters == 3).count() == 3, "the Library shows what they saved");
+    drop((ui_db, writer));
+    let _ = std::fs::remove_dir_all(&dir);
+}
