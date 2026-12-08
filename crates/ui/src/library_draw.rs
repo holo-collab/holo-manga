@@ -379,7 +379,9 @@ pub(crate) fn draw_cover_overlay_name(gl: &manga_platform::Gl, r: &mut Renderer,
     } else {
         let fade = band + COMPACT_FADE_DP * d;
         for k in 0..COMPACT_FADE_STEPS {
-            let h = fade * (COMPACT_FADE_STEPS - k) as f32 / COMPACT_FADE_STEPS as f32;
+            // A layer shorter than two corners could not keep the cover's own corner curve (it would
+            // poke out of the picture's rounded foot), so the lowest layers are no shorter than that.
+            let h = (fade * (COMPACT_FADE_STEPS - k) as f32 / COMPACT_FADE_STEPS as f32).max(2.0 * pal.r_cover * d).min(rect.h);
             batch.rect_tb(Rect::new(rect.x, bottom - h, rect.w, h), Rgba::hex(0x000000).with_alpha(COMPACT_FADE_ALPHA), 0.0, pal.r_cover * d);
         }
     }
