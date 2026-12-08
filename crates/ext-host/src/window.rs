@@ -34,26 +34,137 @@ const LIMIT: Duration = Duration::from_secs(300);
 /// reopen it after every close).
 const QUIET: Duration = Duration::from_secs(600);
 
-/// Sites whose window the person closed (and when), and sites that blocked us: those stay
-/// blocked until the app is restarted.
+/// After a check ended (passed, or given up on), later requests for the same site get its answer
+/// again for this long instead of opening another window: the extension retries its request with
+/// the cookies the answer carried, and a library of covers must not ask a second time.
+const COOL_OFF: Duration = Duration::from_secs(60);
+
+/// The site a request belongs to for a check: its registrable domain, so `animepahe.si` and
+/// `i.animepahe.si` (the picture host) share one check and one answer, as they share cookies.
+pub(crate) fn scope_of(host: &str) -> String {
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let host = host.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map_or(host, |(h, _)| h).trim_end_matches('.').to_ascii_lowercase();
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() <= 2 || host.parse::<std::net::IpAddr>().is_ok() {
+        return host;
+    }
+    // A country code with a generic second level (co.uk, com.au) takes one label more.
+    let second_level = ["co", "com", "org", "net", "gov", "edu", "ac", "or", "ne", "go"];
+    let n = labels.len();
+    let keep = if labels[n - 1].len() == 2 && second_level.contains(&labels[n - 2]) { 3 } else { 2 };
+    labels[n - keep..].join(".")
+}
+
+/// Sites whose window the person closed (and when), sites that blocked us (those stay blocked
+/// until the app is restarted), and the answer of the check that ended last for each site.
+/// All keyed by the site's scope.
 #[derive(Default)]
 struct Refusals {
     closed: std::collections::HashMap<String, Instant>,
     blocked: std::collections::HashSet<String>,
+    answered: std::collections::HashMap<String, (Instant, Value)>,
 }
 
 impl Refusals {
     fn remember(&mut self, host: &str, now: Instant) {
-        self.closed.insert(host.to_string(), now);
+        self.closed.insert(scope_of(host), now);
     }
 
     fn block(&mut self, host: &str) {
-        self.blocked.insert(host.to_string());
+        self.blocked.insert(scope_of(host));
     }
 
     fn recently(&self, host: &str, now: Instant) -> bool {
-        self.blocked.contains(host) || self.closed.get(host).is_some_and(|&t| now.saturating_duration_since(t) <= QUIET)
+        let scope = scope_of(host);
+        self.blocked.contains(&scope) || self.closed.get(&scope).is_some_and(|&t| now.saturating_duration_since(t) <= QUIET)
     }
+
+    /// A check for this site ended with `answer`.
+    fn answered(&mut self, host: &str, answer: Value, now: Instant) {
+        self.answered.insert(scope_of(host), (now, answer));
+    }
+
+    /// The answer of a check that ended a moment ago for this site, if one did.
+    fn just_answered(&self, host: &str, now: Instant) -> Option<Value> {
+        self.answered.get(&scope_of(host)).filter(|(t, _)| now.saturating_duration_since(*t) <= COOL_OFF).map(|(_, a)| a.clone())
+    }
+}
+
+/// How a check ended.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Outcome {
+    /// Past the check: the answer carries the cookies.
+    Passed,
+    /// The person closed the window.
+    Closed,
+    /// The site turned this computer away.
+    Blocked,
+    /// Nothing worked in the time allowed, or no window could be made.
+    GaveUp,
+}
+
+/// What a new request for a check is to do.
+enum Next<R> {
+    /// Answer it now with this (a recent check's answer, or a refusal).
+    Answer(R, Value),
+    /// Another request of the site is already being checked: it will be answered with that one.
+    Joined,
+    /// Nothing is checking this site: open the window.
+    Open,
+}
+
+/// The rules for who may open a check window: one at a time per site (all hosts of a registrable
+/// domain are one site), later requests wait on it and get its answer, and a check that just ended
+/// is not asked for again for a while. `R` is how an answer reaches the one waiting.
+struct Checks<R> {
+    refused: Refusals,
+    /// The site's checks being run, with everyone who waits on each and the address they asked for.
+    running: std::collections::HashMap<String, Vec<(String, R)>>,
+}
+
+impl<R> Default for Checks<R> {
+    fn default() -> Self {
+        Checks { refused: Refusals::default(), running: Default::default() }
+    }
+}
+
+impl<R> Checks<R> {
+    fn ask(&mut self, url: &str, reply: R, now: Instant) -> Next<R> {
+        let host = host_of(url);
+        if self.refused.recently(&host, now) {
+            return Next::Answer(reply, json!({"url": url, "cookies": [], "err": "this site was closed or blocked a moment ago"}));
+        }
+        if let Some(a) = self.refused.just_answered(&host, now) {
+            return Next::Answer(reply, answer_for(&a, url));
+        }
+        match self.running.get_mut(&scope_of(&host)) {
+            Some(waiters) => {
+                waiters.push((url.to_string(), reply));
+                Next::Joined
+            }
+            None => {
+                self.running.insert(scope_of(&host), vec![(url.to_string(), reply)]);
+                Next::Open
+            }
+        }
+    }
+
+    /// The check for `host`'s site ended: everyone who waited on it, each with its own answer.
+    fn finish(&mut self, host: &str, outcome: Outcome, answer: Value, now: Instant) -> Vec<(R, Value)> {
+        match outcome {
+            Outcome::Closed => self.refused.remember(host, now),
+            Outcome::Blocked => self.refused.block(host),
+            Outcome::Passed | Outcome::GaveUp => self.refused.answered(host, answer.clone(), now),
+        }
+        self.running.remove(&scope_of(host)).unwrap_or_default().into_iter().map(|(u, r)| (r, answer_for(&answer, &u))).collect()
+    }
+}
+
+/// An answer for another request of the same site: the same cookies, with that request's own address.
+fn answer_for(answer: &Value, url: &str) -> Value {
+    let mut a = answer.clone();
+    a["url"] = json!(url);
+    a
 }
 
 pub enum Ask {
@@ -65,8 +176,6 @@ pub enum Ask {
 struct Open {
     url: String,
     host: String,
-    /// Everyone waiting on this page: later requests for the same site wait on the window already open.
-    replies: Vec<Sender<Value>>,
     started: Instant,
     /// Whether the window is on screen yet (it opens hidden).
     shown: bool,
@@ -87,28 +196,25 @@ pub type Proxy = EventLoopProxy<Ask>;
 /// Runs the windows until [Ask::Quit]. Must be called on the main thread.
 pub fn run(event_loop: EventLoop<Ask>) -> ! {
     let mut open: Vec<Open> = Vec::new();
-    let mut refused = Refusals::default();
+    let mut checks: Checks<Sender<Value>> = Checks::default();
     event_loop.run(move |event, target, flow| {
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(500));
         match event {
             // The extension's wished-for identity (user_agent) is not used; see make().
-            Event::UserEvent(Ask::Open { url, headers, user_agent: _, reply }) => {
-                let host = host_of(&url);
-                if refused.recently(&host, Instant::now()) {
-                    let _ = reply.send(json!({"url": url, "cookies": [], "err": "this site was closed or blocked a moment ago"}));
-                    return;
+            Event::UserEvent(Ask::Open { url, headers, user_agent: _, reply }) => match checks.ask(&url, reply, Instant::now()) {
+                Next::Answer(reply, answer) => {
+                    let _ = reply.send(answer);
                 }
-                if let Some(o) = open.iter_mut().find(|o| o.host == host) {
-                    o.replies.push(reply);
-                    return;
-                }
-                match make(target, &url, &headers) {
-                    Ok((window, webview)) => open.push(Open { url, host, replies: vec![reply], started: Instant::now(), shown: false, title: Arc::default(), engine_ua: Arc::default(), webview, _window: window }),
+                Next::Joined => {}
+                Next::Open => match make(target, &url, &headers) {
+                    Ok((window, webview)) => open.push(Open { url: url.clone(), host: host_of(&url), started: Instant::now(), shown: false, title: Arc::default(), engine_ua: Arc::default(), webview, _window: window }),
                     Err(e) => {
-                        let _ = reply.send(json!({"url": url, "cookies": [], "err": e}));
+                        for (reply, answer) in checks.finish(&host_of(&url), Outcome::GaveUp, json!({"url": url, "cookies": [], "err": e}), Instant::now()) {
+                            let _ = reply.send(answer);
+                        }
                     }
-                }
-            }
+                },
+            },
             Event::UserEvent(Ask::Quit) => *flow = ControlFlow::Exit,
             Event::WindowEvent { event: WindowEvent::CloseRequested, window_id, .. } => {
                 // The person closed it: give up on that page.
@@ -116,9 +222,9 @@ pub fn run(event_loop: EventLoop<Ask>) -> ! {
                     if o._window.id() != window_id {
                         return true;
                     }
-                    refused.remember(&o.host, Instant::now());
-                    for r in &o.replies {
-                        let _ = r.send(json!({"url": o.url, "cookies": [], "err": "the window was closed"}));
+                    let gone = json!({"url": o.url, "cookies": [], "err": "the window was closed"});
+                    for (reply, answer) in checks.finish(&o.host, Outcome::Closed, gone, Instant::now()) {
+                        let _ = reply.send(answer);
                     }
                     false
                 });
@@ -132,9 +238,9 @@ pub fn run(event_loop: EventLoop<Ask>) -> ! {
                         o.shown = true;
                     }
                     if title.as_deref().is_some_and(blocked) {
-                        refused.block(&o.host);
-                        for r in &o.replies {
-                            let _ = r.send(json!({"url": o.url, "cookies": [], "err": "the site blocked this computer"}));
+                        let gone = json!({"url": o.url, "cookies": [], "err": "the site blocked this computer"});
+                        for (reply, answer) in checks.finish(&o.host, Outcome::Blocked, gone, Instant::now()) {
+                            let _ = reply.send(answer);
                         }
                         return false;
                     }
@@ -148,8 +254,8 @@ pub fn run(event_loop: EventLoop<Ask>) -> ! {
                         if !passed {
                             out["err"] = json!(format!("the site's check wasn't passed within {} s", LIMIT.as_secs()));
                         }
-                        for r in &o.replies {
-                            let _ = r.send(out.clone());
+                        for (reply, answer) in checks.finish(&o.host, if passed { Outcome::Passed } else { Outcome::GaveUp }, out, Instant::now()) {
+                            let _ = reply.send(answer);
                         }
                         return false;
                     }
@@ -315,5 +421,76 @@ mod tests {
         assert!(!should_show(Some(&page), early), "a page that passed by itself is never shown");
         assert!(!should_show(None, early), "still loading");
         assert!(should_show(None, SHOW_AFTER + early), "nothing after a while: let the person see why");
+    }
+
+    /// A fake site: every request is refused with a challenge until its one check has run.
+    /// Returns how many checks (windows) it took and the answers each request got.
+    fn cover_run(urls: &[&str]) -> (usize, Vec<Value>) {
+        let t = Instant::now();
+        let mut checks: Checks<usize> = Checks::default();
+        let mut windows = 0;
+        let mut answers: Vec<Option<Value>> = vec![None; urls.len()];
+        let mut first: Option<&str> = None;
+        for (i, u) in urls.iter().enumerate() {
+            match checks.ask(u, i, t) {
+                Next::Open => {
+                    windows += 1;
+                    first = Some(u);
+                }
+                Next::Joined => {}
+                Next::Answer(i, a) => answers[i] = Some(a),
+            }
+        }
+        // The one window passes its check.
+        if let Some(u) = first {
+            let out = json!({"url": u, "cookies": [{"url": "https://animepahe.example/", "set": "cf=1"}], "ua": "Engine/1"});
+            for (i, a) in checks.finish(&host_of(u), Outcome::Passed, out, t + Duration::from_secs(5)) {
+                answers[i] = Some(a);
+            }
+        }
+        (windows, answers.into_iter().map(|a| a.expect("every request was answered")).collect())
+    }
+
+    #[test]
+    fn a_list_of_covers_asks_for_one_check_and_every_cover_retries_after_it() {
+        let urls = ["https://i.animepahe.example/a.jpg", "https://i.animepahe.example/b.jpg", "https://animepahe.example/api", "https://i.animepahe.example/c.jpg", "https://i.animepahe.example/d.jpg", "https://i.animepahe.example/e.jpg"];
+        let (windows, answers) = cover_run(&urls);
+        assert_eq!(windows, 1, "one check for the whole list");
+        for (u, a) in urls.iter().zip(&answers) {
+            assert_eq!(a["url"], *u, "each request gets its own address back");
+            assert_eq!(a["cookies"][0]["set"], "cf=1", "and the cookies, to retry with");
+        }
+    }
+
+    #[test]
+    fn a_check_that_just_ended_or_was_closed_is_not_asked_again_for_a_while() {
+        let t = Instant::now();
+        let mut c: Checks<u8> = Checks::default();
+        assert!(matches!(c.ask("https://animepahe.example/", 0, t), Next::Open));
+        let done = c.finish("animepahe.example", Outcome::Passed, json!({"url": "https://animepahe.example/", "cookies": [], "ua": "E"}), t);
+        assert_eq!(done.len(), 1);
+        // The picture host, a moment later: answered from the check, no window.
+        match c.ask("https://i.animepahe.example/x.jpg", 1, t + Duration::from_secs(10)) {
+            Next::Answer(1, a) => assert_eq!(a["url"], "https://i.animepahe.example/x.jpg"),
+            _ => panic!("expected the recent answer"),
+        }
+        // After the cool-off it may check again.
+        assert!(matches!(c.ask("https://i.animepahe.example/x.jpg", 2, t + COOL_OFF + Duration::from_secs(1)), Next::Open));
+        // A window the person closed: every host of the site is left alone.
+        let mut c: Checks<u8> = Checks::default();
+        assert!(matches!(c.ask("https://other.example/", 0, t), Next::Open));
+        c.finish("other.example", Outcome::Closed, json!({"err": "the window was closed"}), t);
+        assert!(matches!(c.ask("https://i.other.example/a.jpg", 1, t + Duration::from_secs(30)), Next::Answer(1, _)));
+    }
+
+    #[test]
+    fn hosts_of_one_site_share_a_scope_and_other_sites_do_not() {
+        assert_eq!(scope_of("i.animepahe.si"), scope_of("animepahe.si"));
+        assert_eq!(scope_of("www.animepahe.si:443"), "animepahe.si");
+        assert_eq!(scope_of("img.site.co.uk"), "site.co.uk");
+        assert_ne!(scope_of("a.co.uk"), scope_of("b.co.uk"));
+        assert_ne!(scope_of("animepahe.si"), scope_of("animepahe.ru"));
+        assert_eq!(scope_of("localhost"), "localhost");
+        assert_eq!(scope_of("127.0.0.1"), "127.0.0.1");
     }
 }
