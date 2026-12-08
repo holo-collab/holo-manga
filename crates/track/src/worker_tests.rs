@@ -99,6 +99,8 @@ struct H {
     counting: Option<Arc<CountingNet>>,
     /// The settings a test gate answers with (`{addr}` stands for the fake site) and its call count; None for no gate.
     gate: Option<(Vec<(i64, String, String)>, Arc<std::sync::atomic::AtomicUsize>)>,
+    /// How long the listener waits for a return.
+    wait: Duration,
 }
 
 impl H {
@@ -110,7 +112,7 @@ impl H {
         let dir = test_dir("worker");
         let conn = store::test_support::open(Some(&dir.join("manga.db")));
         let (_tx, rx) = std::sync::mpsc::channel();
-        let mut h = H { dir, site: FakeSite::start(answers), conn, w: None, rx, clk, on, port, counting, gate: None };
+        let mut h = H { dir, site: FakeSite::start(answers), conn, w: None, rx, clk, on, port, counting, gate: None, wait: crate::loopback::LOOPBACK_WAIT };
         (h.clk.set)(T0);
         h.spawn();
         h
@@ -131,6 +133,7 @@ impl H {
             clients: test_clients,
             clock: self.clk.now,
             loopback_port: self.port,
+            loopback_wait: self.wait,
             gate: self.gate.as_ref().map(|(settings, calls)| {
                 let addr = self.site.addr.to_string();
                 Arc::new(crate::http::FakeGate {
@@ -565,6 +568,75 @@ fn a_desktop_sign_in_comes_back_through_the_listener() {
     assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
 }
 
+/// A desktop sign-in through the real listener: the browser's own request shape goes to the port,
+/// and the worker must end signed in having sent the exchange the site's docs describe.
+fn listener_sign_in(tracker: i32, answers: Vec<FakeAnswer>, shape: &str) -> (H, String) {
+    let port = free_port();
+    let mut h = H::build(clk!(), answers, Platform::Desktop, port, None);
+    let evs = h.job(Job::SignIn { tracker });
+    let address = evs.iter().find_map(|e| match e { Event::OpenAddress { address, .. } => Some(address.expose().to_string()), _ => None }).expect("an address to open");
+    let target = if shape.contains("{st}") { shape.replace("{st}", &state_of(&address)) } else { shape.to_string() };
+    let mut s = TcpStream::connect(("127.0.0.1", port)).expect("the listener is open during a sign-in");
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(s, "GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: keep-alive\r\nAccept: text/html\r\n\r\n").unwrap();
+    let mut page = String::new();
+    let _ = s.read_to_string(&mut page);
+    (h, page)
+}
+
+const HIKKA_REFERENCE: &str = "5f1c1f0e-8d3a-4c52-9a53-0c8f2f6f9a11";
+
+#[test]
+fn a_hikka_return_without_state_comes_back_through_the_listener() {
+    let (h, page) = listener_sign_in(crate::trackers::HIKKA, vec![FakeAnswer::Json(200, include_str!("../testdata/hikka_token.json")), FakeAnswer::Json(200, include_str!("../testdata/hikka_me.json"))], &format!("/hikka?reference={HIKKA_REFERENCE}"));
+    assert!(page.starts_with("HTTP/1.1 200") && page.contains(crate::loopback::SIGNED_IN_PAGE_WORDS), "{page}");
+    h.wait_for("a sign-in", |e| matches!(e, Event::SignedIn { tracker: 10, .. }));
+    assert_eq!(h.seen()[0], "POST /auth/token");
+    let b: serde_json::Value = serde_json::from_str(&h.bodies()[0]).unwrap();
+    assert_eq!((b["request_reference"].as_str(), b["client_secret"].as_str()), (Some(HIKKA_REFERENCE), Some("test-secret")));
+    assert_eq!(load_accounts(&h.dir)[0].token.expose(), "tok-hk-1");
+}
+
+#[test]
+fn a_comick_return_with_the_issuer_comes_back_through_the_listener() {
+    let (h, page) = listener_sign_in(crate::trackers::COMICK, vec![FakeAnswer::Json(200, include_str!("../testdata/comick_tokens.json")), FakeAnswer::Json(200, include_str!("../testdata/comick_me.json"))], "/comick?code=made-up-code&state={st}&iss=https%3A%2F%2Fcomick.dev%2Fapi%2Fauth");
+    assert!(page.contains(crate::loopback::SIGNED_IN_PAGE_WORDS), "{page}");
+    h.wait_for("a sign-in", |e| matches!(e, Event::SignedIn { tracker: 12, .. }));
+    assert_eq!(h.seen()[0], "POST /api/auth/oauth2/token");
+    assert!(h.bodies()[0].contains("code=made-up-code") && h.bodies()[0].contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A47821%2Fcomick"), "{}", h.bodies()[0]);
+}
+
+#[test]
+fn a_mangabaka_return_with_the_issuer_comes_back_through_the_listener() {
+    let (h, page) = listener_sign_in(crate::trackers::MANGABAKA, vec![FakeAnswer::Json(200, include_str!("../testdata/baka_tokens.json")), FakeAnswer::Json(200, include_str!("../testdata/baka_profile.json"))], "/mangabaka?code=made-up-code&state={st}&iss=https%3A%2F%2Fmangabaka.org%2Fauth");
+    assert!(page.contains(crate::loopback::SIGNED_IN_PAGE_WORDS), "{page}");
+    h.wait_for("a sign-in", |e| matches!(e, Event::SignedIn { .. }));
+    assert!(h.bodies()[0].contains("code=made-up-code") && h.bodies()[0].contains("code_verifier="), "{}", h.bodies()[0]);
+}
+
+#[test]
+fn a_bangumi_return_comes_back_through_the_listener() {
+    let (h, page) = listener_sign_in(crate::trackers::BANGUMI, vec![FakeAnswer::Json(200, MAL_TOKENS), FakeAnswer::Json(200, r#"{"username":"holo","nickname":"Holo"}"#)], "/bangumi?code=made-up-code&state={st}");
+    assert!(page.contains(crate::loopback::SIGNED_IN_PAGE_WORDS), "{page}");
+    h.wait_for("a sign-in", |e| matches!(e, Event::SignedIn { .. }));
+    assert!(h.bodies()[0].contains("client_secret=test-secret") && h.bodies()[0].contains("code=made-up-code"), "{}", h.bodies()[0]);
+}
+
+#[test]
+fn a_shikimori_return_comes_back_through_the_listener() {
+    let (h, page) = listener_sign_in(crate::trackers::SHIKIMORI, vec![FakeAnswer::Json(200, include_str!("../testdata/shiki_tokens.json")), FakeAnswer::Json(200, include_str!("../testdata/shiki_user.json"))], "/shikimori?code=made-up-code&state={st}");
+    assert!(page.contains(crate::loopback::SIGNED_IN_PAGE_WORDS), "{page}");
+    h.wait_for("a sign-in", |e| matches!(e, Event::SignedIn { .. }));
+}
+
+#[test]
+fn a_pasted_hikka_address_without_state_signs_in() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/hikka_token.json")), FakeAnswer::Json(200, include_str!("../testdata/hikka_me.json"))]);
+    h.job(Job::SignIn { tracker: crate::trackers::HIKKA });
+    let evs = h.job(Job::Returned { address: Token::new(format!("http://127.0.0.1:47821/hikka?reference={HIKKA_REFERENCE}")) });
+    assert!(has(&evs, |e| matches!(e, Event::SignedIn { tracker: 10, .. })), "{evs:?}");
+}
+
 #[test]
 fn the_listener_is_not_opened_on_the_phone_and_not_without_a_sign_in() {
     let port = free_port();
@@ -583,12 +655,46 @@ fn the_listener_is_not_opened_on_the_phone_and_not_without_a_sign_in() {
 }
 
 #[test]
-fn a_taken_port_still_gives_the_address_for_pasting() {
+fn a_taken_port_is_told_in_one_plain_line_and_opens_no_browser() {
     let taken = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = taken.local_addr().unwrap().port();
     let mut h = H::build(clk!(), vec![], Platform::Desktop, port, None);
     let evs = h.job(Job::SignIn { tracker: MYANIMELIST });
-    assert!(has(&evs, |e| matches!(e, Event::OpenAddress { tracker: 1, .. })), "{evs:?}");
+    assert!(!has(&evs, |e| matches!(e, Event::OpenAddress { .. })), "{evs:?}");
+    match evs.iter().find(|e| matches!(e, Event::SignInFailed { .. })) {
+        Some(Event::SignInFailed { tracker: 1, why }) => assert!(why.contains(&port.to_string()) && why.ends_with("try again.") && !why.contains('\n'), "{why}"),
+        _ => panic!("{evs:?}"),
+    }
+    // nothing is left waiting
+    let evs = h.job(Job::Returned { address: Token::new("http://127.0.0.1:47821/myanimelist?code=c&state=x".into()) });
+    assert!(has(&evs, |e| matches!(e, Event::SignInFailed { .. })), "{evs:?}");
+}
+
+#[test]
+fn a_listener_that_runs_out_of_time_says_so_with_a_way_to_try_again() {
+    let port = free_port();
+    let mut h = H::build(clk!(), vec![], Platform::Desktop, port, None);
+    h.wait = Duration::from_millis(300);
+    h.spawn();
+    h.job(Job::SignIn { tracker: crate::trackers::COMICK });
+    match h.wait_for("a timeout", |e| matches!(e, Event::SignInFailed { .. })) {
+        Event::SignInFailed { tracker, why } => assert_eq!((tracker, why.as_str()), (12, "The sign-in took too long. Try again.")),
+        _ => unreachable!(),
+    }
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_err(), "the port is free again");
+}
+
+#[test]
+fn a_cancelled_sign_in_does_not_report_a_timeout() {
+    let port = free_port();
+    let mut h = H::build(clk!(), vec![], Platform::Desktop, port, None);
+    h.wait = Duration::from_millis(300);
+    h.spawn();
+    h.job(Job::SignIn { tracker: crate::trackers::COMICK });
+    h.job(Job::CancelSignIn);
+    std::thread::sleep(Duration::from_millis(600));
+    let said: Vec<Event> = h.rx.try_iter().collect();
+    assert!(!said.iter().any(|e| matches!(e, Event::SignInFailed { .. })), "{said:?}");
 }
 
 #[test]
@@ -1438,6 +1544,7 @@ fn a_gate_that_says_the_extension_is_missing_waits_the_same() {
         clients: test_clients,
         clock: h.clk.now,
         loopback_port: 0,
+        loopback_wait: crate::loopback::LOOPBACK_WAIT,
         gate: Some(Arc::new(Missing)),
     };
     let w = Worker::spawn(cfg, move |e| {

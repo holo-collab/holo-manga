@@ -30,6 +30,7 @@ impl Tracking {
             clients: holo_track::client,
             clock: now_ms,
             loopback_port: holo_track::loopback::LOOPBACK_PORT,
+            loopback_wait: holo_track::loopback::LOOPBACK_WAIT,
             gate: gate.clone(),
         };
         Tracking { worker: Lazy::new(make, Arc::new(move |e| send(Msg::Tracking(e)))) }

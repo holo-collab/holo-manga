@@ -9,7 +9,7 @@ use crate::entry::{Found, ListEntry};
 use crate::error::{EXTENSION_MISSING, TrackError, sort_reply};
 use crate::http::{HttpReply, HttpRequest, Net};
 use crate::link::TrackLink;
-use crate::loopback::{LOOPBACK_PORT, LOOPBACK_WAIT, Loopback};
+use crate::loopback::{LOOPBACK_PORT, Loopback};
 use crate::queue::{Plan, STUCK_AFTER_MS, plan};
 use crate::secret::Token;
 use crate::signin::{self, RENEW_EARLY_MS, ReturnError, Returned};
@@ -31,6 +31,8 @@ pub enum Job {
     /// The address a sign-in ended on (from the phone's hand-off, the listener, or a paste).
     Returned { address: Token },
     CancelSignIn,
+    /// The sign-in listener's time ran out with no return (sent by the listener's own forwarder).
+    ListenerGaveUp { tracker: i32 },
     SignOut { tracker: i32 },
     Search { tracker: i32, media: Media, query: String, ticket: u64 },
     Look { manga_id: i64, tracker: i32, media: Media, found: Found },
@@ -75,6 +77,8 @@ pub struct WorkerConfig {
     pub clock: fn() -> i64,
     /// The sign-in listener's port on a computer (the shipped one is `LOOPBACK_PORT`; 0 picks any).
     pub loopback_port: u16,
+    /// How long the listener waits for a return (the shipped one is `LOOPBACK_WAIT`).
+    pub loopback_wait: Duration,
     /// How requests for self-hosted sites travel (through the extension); None when there is no way yet.
     pub gate: Option<std::sync::Arc<dyn crate::http::SourceGate>>,
 }
@@ -273,6 +277,12 @@ impl Core {
             Job::SignInPassword { tracker, user, password } => self.sign_in_password(tracker, user, password, rx),
             Job::Returned { address } => self.returned(address),
             Job::CancelSignIn => self.cancel_sign_in(),
+            Job::ListenerGaveUp { tracker } => {
+                if self.signing_in == Some(tracker) {
+                    self.cancel_sign_in();
+                    self.say(Event::SignInFailed { tracker, why: "The sign-in took too long. Try again.".into() });
+                }
+            }
             Job::SignOut { tracker } => self.sign_out(tracker),
             Job::Search { tracker, media, query, ticket } => self.search(tracker, media, &query, ticket),
             Job::Look { manga_id, tracker, media, found } => {
@@ -925,21 +935,32 @@ impl Core {
         if self.cfg.on == Platform::Desktop {
             let dir = self.cfg.data_dir.clone();
             let accept = Box::new(move |p: &str| signin::return_matches(&dir, tracker, p));
-            match Loopback::start(self.cfg.loopback_port, LOOPBACK_WAIT, accept) {
+            match Loopback::start(self.cfg.loopback_port, self.cfg.loopback_wait, accept) {
                 Ok((lb, rx)) => {
                     self.listener_port = lb.port();
+                    let gave_up = lb.gave_up_flag();
                     self.loopback = Some(lb);
                     let own = self.own.clone();
                     let _ = std::thread::Builder::new().name("tracker-signin-forward".into()).spawn(move || {
                         for t in rx {
                             if own.send(Job::Returned { address: t }).is_err() {
-                                break;
+                                return;
                             }
+                        }
+                        if gave_up.load(std::sync::atomic::Ordering::Relaxed) {
+                            let _ = own.send(Job::ListenerGaveUp { tracker });
                         }
                     });
                 }
-                // The person can paste the address instead.
-                Err(_) => log::info!("the sign-in listener could not open; the paste row is the way"),
+                // Nothing would bring the browser's return back, so say so now instead of waiting for nothing.
+                Err(e) => {
+                    log::warn!("the sign-in listener could not open on port {}: {}", self.cfg.loopback_port, e.kind());
+                    signin::cancel(&self.cfg.data_dir);
+                    self.signing_in = None;
+                    let why = format!("Port {} is in use by another program, so the browser cannot hand the sign-in back. Close that program and try again.", self.cfg.loopback_port);
+                    self.say(Event::SignInFailed { tracker, why });
+                    return;
+                }
             }
         }
         self.say(Event::OpenAddress { tracker, address });
