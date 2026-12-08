@@ -22,7 +22,16 @@ void holo_rs_sleep_ms(void* user, int32_t ms);
 int32_t holo_rs_next_cmd(void* user);
 void holo_rs_result(void* user, const uint8_t* data, uint32_t len);
 
-#define USER m3_GetUserData(runtime)
+// What the runtime's user data points to: the app's own pointer, and the work one command may do.
+typedef struct {
+    void* rust;
+    // Gas units one command may use (0: no limit); the budget is made whole again as each command begins.
+    uint64_t gas_per_cmd;
+    // The most gas any one command has used so far.
+    uint64_t gas_peak;
+} holo_user;
+
+#define USER (((holo_user*) m3_GetUserData(runtime))->rust)
 
 m3ApiRawFunction(h_http) {
     m3ApiReturnType(int32_t);
@@ -85,7 +94,17 @@ m3ApiRawFunction(h_sleep_ms) {
 
 m3ApiRawFunction(h_next_cmd) {
     m3ApiReturnType(int32_t);
-    m3ApiReturn(holo_rs_next_cmd(USER));
+    holo_user* u = (holo_user*) m3_GetUserData(runtime);
+    // What the command that just ended used, then a whole budget for the next one.
+    if (u->gas_per_cmd) {
+        uint64_t used = m3_GetResourceUsage(runtime, c_m3Limit_GasUnits);
+        if (used > u->gas_peak) u->gas_peak = used;
+    }
+    int32_t n = holo_rs_next_cmd(u->rust);
+    if (u->gas_per_cmd) {
+        m3_SetResourceLimit(runtime, c_m3Limit_GasUnits, u->gas_per_cmd);
+    }
+    m3ApiReturn(n);
 }
 
 m3ApiRawFunction(h_result) {
@@ -268,6 +287,7 @@ m3ApiRawFunction(w_proc_exit) {
 typedef struct {
     IM3Environment env;
     IM3Runtime rt;
+    holo_user user;
 } holo_vm;
 
 static void copy_err(char* out, size_t n, const char* a, const char* b) {
@@ -306,14 +326,20 @@ static const link_t LINKS[] = {
 };
 
 // Loads [bytes] (kept by the caller until holo_vm_free) with [stack] bytes of interpreter stack
-// and at most [memory_limit] bytes of module memory (0: no limit). Returns NULL, or a reason.
-holo_vm* holo_vm_new(const uint8_t* bytes, uint32_t len, uint32_t stack, uint64_t memory_limit, void* user, char* err, size_t errlen) {
+// and at most [memory_limit] bytes of module memory (0: no limit). A command may use at most
+// [gas_per_cmd] gas units of work (0: no limit): a module that goes on past that traps. Returns
+// NULL, or a reason.
+holo_vm* holo_vm_new(const uint8_t* bytes, uint32_t len, uint32_t stack, uint64_t memory_limit, uint64_t gas_per_cmd, void* user, char* err, size_t errlen) {
     holo_vm* vm = calloc(1, sizeof *vm);
     if (!vm) { copy_err(err, errlen, "out of memory", NULL); return NULL; }
+    vm->user.rust = user;
+    vm->user.gas_per_cmd = gas_per_cmd;
     vm->env = m3_NewEnvironment();
-    vm->rt = vm->env ? m3_NewRuntime(vm->env, stack, user) : NULL;
+    vm->rt = vm->env ? m3_NewRuntime(vm->env, stack, &vm->user) : NULL;
     if (!vm->rt) { copy_err(err, errlen, "out of memory", NULL); goto fail; }
     M3Result r;
+    // Armed before anything is compiled: only code compiled after this counts its work.
+    if (gas_per_cmd && (r = m3_SetResourceLimit(vm->rt, c_m3Limit_GasUnits, gas_per_cmd))) { copy_err(err, errlen, "work limit", r); goto fail; }
     if (memory_limit && (r = m3_SetResourceLimit(vm->rt, c_m3Limit_MemoryBytes, memory_limit))) { copy_err(err, errlen, "memory limit", r); goto fail; }
     IM3Module mod = NULL;
     if ((r = m3_ParseModule(vm->env, &mod, bytes, len))) { copy_err(err, errlen, "not a module this app can run", r); goto fail; }
@@ -336,11 +362,15 @@ fail:
 
 // Runs the module's `_start` until it returns. 0: it ended by itself; 1: it stopped on a trap
 // or an error ([err] says which); [memory_out] gets the module memory in use at the end.
-int holo_vm_run(holo_vm* vm, char* err, size_t errlen, uint64_t* memory_out) {
+int holo_vm_run(holo_vm* vm, char* err, size_t errlen, uint64_t* memory_out, uint64_t* gas_peak_out) {
     IM3Function start;
     M3Result r = m3_FindFunction(&start, vm->rt, "_start");
     if (!r) r = m3_CallV(start);
     if (memory_out) *memory_out = m3_GetResourceUsage(vm->rt, c_m3Limit_MemoryBytes);
+    if (gas_peak_out) {
+        uint64_t last = m3_GetResourceUsage(vm->rt, c_m3Limit_GasUnits);
+        *gas_peak_out = last > vm->user.gas_peak ? last : vm->user.gas_peak;
+    }
     if (!r || r == m3Err_trapExit) return 0;
     M3ErrorInfo info;
     m3_GetErrorInfo(vm->rt, &info);

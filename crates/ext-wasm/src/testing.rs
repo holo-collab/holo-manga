@@ -2,7 +2,9 @@
 //! nothing. It sends every command to the web as `fake://<command>` and answers with the body
 //! that comes back (a test's network plays the extension; answers without headers). A command
 //! ending in `!` hits `unreachable`; one ending in `+` takes memory a megabyte at a time until
-//! refused, then traps, as a runtime out of memory would. A failed request is answered with
+//! refused, then traps, as a runtime out of memory would; one ending in `~` loops for ever
+//! without asking the app for anything; one ending in `@` keeps sending requests until one
+//! fails. A failed request is answered with
 //! [OFFLINE].
 
 pub const OFFLINE: &str = "ERROR java.io.IOException: offline";
@@ -28,6 +30,20 @@ pub fn fake_module_wat(pages: u32) -> String {
         (local.set $end (i32.add (i32.const 11) (local.get $n)))
         ;; a command ending in "!" traps
         (if (i32.eq (i32.load8_u (i32.sub (local.get $end) (i32.const 1))) (i32.const 33)) (then unreachable))
+        ;; one ending in "~" spins
+        (if (i32.eq (i32.load8_u (i32.sub (local.get $end) (i32.const 1))) (i32.const 126))
+          (then (loop $spin (br $spin))))
+        ;; one ending in "@" asks the app for the same thing until a request fails
+        (if (i32.eq (i32.load8_u (i32.sub (local.get $end) (i32.const 1))) (i32.const 64))
+          (then
+            (i32.store8 (local.get $end) (i32.const 10))
+            (i32.store8 (i32.add (local.get $end) (i32.const 1)) (i32.const 48))
+            (i32.store8 (i32.add (local.get $end) (i32.const 2)) (i32.const 10))
+            (i32.store8 (i32.add (local.get $end) (i32.const 3)) (i32.const 48))
+            (i32.store8 (i32.add (local.get $end) (i32.const 4)) (i32.const 10))
+            (loop $again
+              (local.set $r (call $http (i32.const 0) (i32.add (local.get $end) (i32.const 5))))
+              (br_if $again (i32.ge_s (local.get $r) (i32.const 0))))))
         ;; one ending in "+" takes memory until refused
         (if (i32.eq (i32.load8_u (i32.sub (local.get $end) (i32.const 1))) (i32.const 43))
           (then

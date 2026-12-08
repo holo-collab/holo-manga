@@ -30,11 +30,19 @@ pub struct Limits {
     pub memory: u64,
     /// The interpreter's value stack, in bytes.
     pub stack: u32,
+    /// The work one command may do, in the interpreter's gas units (0: no limit). A module that
+    /// uses more stops with a trap, so a loop that never ends cannot hold a core for ever.
+    pub gas: u64,
 }
+
+/// What one command may do by default: about 25 seconds of the interpreter's work on a fast
+/// computer, and under the 120 seconds a caller waits on a phone. The busiest command of the
+/// converted extensions tried so far (a long chapter list) used a seventh of it.
+pub const DEFAULT_GAS: u64 = 1_000_000_000_000;
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { memory: 128 << 20, stack: 4 << 20 }
+        Limits { memory: 128 << 20, stack: 4 << 20, gas: DEFAULT_GAS }
     }
 }
 
@@ -44,8 +52,8 @@ struct HoloVm {
 }
 
 unsafe extern "C" {
-    fn holo_vm_new(bytes: *const u8, len: u32, stack: u32, memory_limit: u64, user: *mut c_void, err: *mut c_char, errlen: usize) -> *mut HoloVm;
-    fn holo_vm_run(vm: *mut HoloVm, err: *mut c_char, errlen: usize, memory_out: *mut u64) -> i32;
+    fn holo_vm_new(bytes: *const u8, len: u32, stack: u32, memory_limit: u64, gas_per_cmd: u64, user: *mut c_void, err: *mut c_char, errlen: usize) -> *mut HoloVm;
+    fn holo_vm_run(vm: *mut HoloVm, err: *mut c_char, errlen: usize, memory_out: *mut u64, gas_peak_out: *mut u64) -> i32;
     fn holo_vm_free(vm: *mut HoloVm);
 }
 
@@ -56,6 +64,8 @@ pub struct Ended {
     pub error: Option<String>,
     /// The module memory in use at the end, in bytes.
     pub memory: u64,
+    /// The most gas any one command used, in the interpreter's units (0 when no limit is set).
+    pub gas_peak: u64,
 }
 
 fn text(buf: &[c_char]) -> String {
@@ -71,14 +81,14 @@ pub fn run(bytes: &[u8], limits: Limits, imports: &mut dyn Imports) -> Result<En
     let mut err = [0 as c_char; 512];
     // Safety: [bytes] outlives the module (freed below, before returning); [user] lives on this
     // stack frame for the whole run, and the callbacks only use it on this thread.
-    let vm = unsafe { holo_vm_new(bytes.as_ptr(), len, limits.stack, limits.memory, user_ptr, err.as_mut_ptr(), err.len()) };
+    let vm = unsafe { holo_vm_new(bytes.as_ptr(), len, limits.stack, limits.memory, limits.gas, user_ptr, err.as_mut_ptr(), err.len()) };
     if vm.is_null() {
         return Err(text(&err));
     }
-    let mut memory = 0u64;
-    let code = unsafe { holo_vm_run(vm, err.as_mut_ptr(), err.len(), &mut memory) };
+    let (mut memory, mut gas_peak) = (0u64, 0u64);
+    let code = unsafe { holo_vm_run(vm, err.as_mut_ptr(), err.len(), &mut memory, &mut gas_peak) };
     unsafe { holo_vm_free(vm) };
-    Ok(Ended { error: (code != 0).then(|| text(&err)), memory })
+    Ok(Ended { error: (code != 0).then(|| text(&err)), memory, gas_peak })
 }
 
 /// Safety for all the callbacks below: [user] is the pointer [run] passed, alive for the run.

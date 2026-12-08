@@ -227,6 +227,55 @@ fn commands_waiting_behind_a_trap_fail_with_its_reason() {
     assert_eq!(inst.ask("version", Duration::from_secs(5)).unwrap_err(), "the extension stopped (unreachable)");
 }
 
+fn instance_with(limits: Limits) -> holo_ext_wasm::instance::Instance {
+    use holo_ext_wasm::instance::{Code, Instance, Prefs, Setup};
+    Instance::start(Setup {
+        name: "fake".into(),
+        code: Arc::new(Code::Owned(fake_module(2))),
+        limits,
+        net: Arc::new(FakeSite::default()),
+        prefs: Prefs::default(),
+        thread_stack: 16 << 20,
+        max_sleep: Duration::from_secs(1),
+    })
+    .unwrap()
+}
+
+fn finishes_within(inst: &holo_ext_wasm::instance::Instance, secs: u64) -> bool {
+    let t = std::time::Instant::now();
+    while t.elapsed() < Duration::from_secs(secs) {
+        if inst.finished() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    inst.finished()
+}
+
+#[test]
+fn a_module_that_never_stops_is_stopped_by_its_work_limit() {
+    let inst = instance_with(Limits { gas: 40_000_000_000, ..Limits::default() });
+    assert_eq!(inst.ask("version", Duration::from_secs(20)).unwrap(), "2\n");
+    let t = std::time::Instant::now();
+    // The caller would wait this long; the limit must end the loop well before.
+    let err = inst.ask("spin~", Duration::from_secs(30)).unwrap_err();
+    assert_eq!(err, "the extension worked for too long");
+    assert!(t.elapsed() < Duration::from_secs(25), "stopped by the limit, not by the wait: {:?}", t.elapsed());
+    assert!(!inst.alive());
+    assert!(finishes_within(&inst, 5), "its thread is gone");
+}
+
+#[test]
+fn a_command_given_up_on_does_not_leave_its_module_running() {
+    // This one asks the app for something over and over, never stopping by itself.
+    let inst = instance_with(Limits::default());
+    assert_eq!(inst.ask("version", Duration::from_secs(20)).unwrap(), "2\n");
+    let err = inst.ask("again@", Duration::from_secs(1)).unwrap_err();
+    assert!(err.starts_with("the extension didn't answer"), "{err}");
+    assert!(!inst.alive(), "an instance whose command was given up on is not used again");
+    assert!(finishes_within(&inst, 5), "its thread ended at its next call to the app instead of running on");
+}
+
 #[test]
 fn a_module_bigger_than_the_limit_from_the_start_does_not_start() {
     let site = Arc::new(FakeSite::default());

@@ -95,6 +95,9 @@ struct Job {
 #[derive(Default)]
 struct Status {
     ended: AtomicBool,
+    /// The caller gave up on the command it asked, or let the instance go: the module is ended at its
+    /// next call to the app (a module that never calls it is stopped by its work limit).
+    abandoned: AtomicBool,
     why: Mutex<Option<String>>,
 }
 
@@ -107,6 +110,9 @@ pub struct Instance {
 
 /// Turns the module's ending into words for a person.
 fn ending(error: &str, memory: u64, limits: Limits) -> String {
+    if error.contains("out of gas") {
+        return "the extension worked for too long".to_string();
+    }
     // A refused memory.grow is not reported by the interpreter: the module just fails after it,
     // often with some other trap. Its memory only grows, by large steps, so a module that stops
     // holding more than half of what it may have ran into the limit. (Converted extensions use
@@ -119,6 +125,7 @@ fn ending(error: &str, memory: u64, limits: Limits) -> String {
 
 struct Ctx<'a> {
     setup: &'a Setup,
+    status: Arc<Status>,
     jobs: Receiver<Job>,
     current: Option<Reply>,
     pending: Vec<u8>,
@@ -166,6 +173,9 @@ fn plain_error(e: &str) -> String {
 
 impl Imports for Ctx<'_> {
     fn http(&mut self, req: &[u8]) -> i32 {
+        if self.status.abandoned.load(Ordering::SeqCst) {
+            return -1;
+        }
         let Some(r) = net::decode_request(req) else {
             log::warn!("{}: a request it made couldn't be read", self.setup.name);
             return -1;
@@ -226,6 +236,9 @@ impl Imports for Ctx<'_> {
     }
 
     fn sleep_ms(&mut self, ms: i32) {
+        if self.status.abandoned.load(Ordering::SeqCst) {
+            return;
+        }
         let d = Duration::from_millis(ms.max(0) as u64).min(self.setup.max_sleep);
         if !d.is_zero() {
             std::thread::sleep(d);
@@ -237,6 +250,9 @@ impl Imports for Ctx<'_> {
         self.answer(Err("the extension gave no answer".into()));
         if let Some(t) = self.loading.take() {
             log::info!("{}: module ready in {} ms", self.setup.name, t.elapsed().as_millis());
+        }
+        if self.status.abandoned.load(Ordering::SeqCst) {
+            return -1;
         }
         match self.jobs.recv() {
             Ok(job) => {
@@ -273,11 +289,14 @@ impl Instance {
             .name(format!("ext-{}", setup.name))
             .stack_size(setup.thread_stack)
             .spawn(move || {
-                let mut ctx = Ctx { setup: &setup, jobs: rx, current: None, pending: Vec::new(), timing: None, loading: Some(Instant::now()) };
+                let mut ctx = Ctx { setup: &setup, status: st.clone(), jobs: rx, current: None, pending: Vec::new(), timing: None, loading: Some(Instant::now()) };
                 let t0 = Instant::now();
                 let why = match vm::run(setup.code.bytes(), setup.limits, &mut ctx) {
-                    Ok(vm::Ended { error: None, .. }) => None,
-                    Ok(vm::Ended { error: Some(e), memory }) => {
+                    Ok(vm::Ended { error: None, gas_peak, .. }) => {
+                        log::debug!("{}: busiest command used {gas_peak} gas units", setup.name);
+                        None
+                    }
+                    Ok(vm::Ended { error: Some(e), memory, .. }) => {
                         log::warn!("{}: module stopped after {:?}: {e} ({} MB in use)", setup.name, t0.elapsed(), memory >> 20);
                         Some(ending(&e, memory, setup.limits))
                     }
@@ -299,9 +318,15 @@ impl Instance {
         Ok(Instance { jobs: Mutex::new(Some(tx)), status, thread: Some(thread), started: Instant::now() })
     }
 
-    /// False once the module has ended (a trap, or it could not load).
+    /// False once the module has ended (a trap, or it could not load) or a command it was given
+    /// was given up on.
     pub fn alive(&self) -> bool {
-        !self.status.ended.load(Ordering::SeqCst)
+        !self.status.ended.load(Ordering::SeqCst) && !self.status.abandoned.load(Ordering::SeqCst)
+    }
+
+    /// The module's thread has finished.
+    pub fn finished(&self) -> bool {
+        self.status.ended.load(Ordering::SeqCst)
     }
 
     /// Sends one command and waits for its answer, at most [limit]. Commands run in order.
@@ -313,7 +338,12 @@ impl Instance {
         }
         match answer.recv_timeout(limit) {
             Ok(r) => r,
-            Err(RecvTimeoutError::Timeout) => Err(format!("the extension didn't answer within {} s", limit.as_secs())),
+            Err(RecvTimeoutError::Timeout) => {
+                // It is still working on that command: end it at its next call to the app, so it
+                // does not go on in the background and hold up the commands that follow.
+                self.status.abandoned.store(true, Ordering::SeqCst);
+                Err(format!("the extension didn't answer within {} s", limit.as_secs()))
+            }
             Err(RecvTimeoutError::Disconnected) => Err(self.why()),
         }
     }
@@ -325,8 +355,9 @@ impl Instance {
 
 impl Drop for Instance {
     /// Ends the module: its next wait for a command returns "no more". A command still running
-    /// finishes first; the thread is not waited for.
+    /// ends at its next call to the app; the thread is not waited for.
     fn drop(&mut self) {
+        self.status.abandoned.store(true, Ordering::SeqCst);
         self.jobs.lock().unwrap().take();
         drop(self.thread.take());
     }
