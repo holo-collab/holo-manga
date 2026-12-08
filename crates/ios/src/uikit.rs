@@ -267,6 +267,9 @@ pub struct Ui {
     vc: Retained<HoloViewController>,
     search: Retained<UITextField>,
     prompt: Retained<UITextField>,
+    /// The typing lines' text and hint colours, and each line's hint words.
+    ink: std::cell::Cell<(u32, u32)>,
+    hints: RefCell<(String, String)>,
     ticker: Retained<Ticker>,
     link: Retained<CADisplayLink>,
     #[allow(dead_code)]
@@ -354,7 +357,8 @@ fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
     let mut observers = Vec::new();
     observers.push(unsafe { center.addObserverForName_object_queue_usingBlock(Some(UIKeyboardWillChangeFrameNotification), None, None, &on_keyboard) });
 
-    let ui = Rc::new(Ui { view, vc, search, prompt, ticker, link, window, timer, observers });
+    // Light on dark until the app says otherwise (the first pages are dark).
+    let ui = Rc::new(Ui { view, vc, search, prompt, ink: std::cell::Cell::new((0xF5F5F5, 0x7A7A7A)), hints: RefCell::default(), ticker, link, window, timer, observers });
     UI.with(|u| *u.borrow_mut() = Some(ui));
     crate::app::start();
 }
@@ -426,7 +430,10 @@ impl Ui {
     pub fn show_search(&self, scale: f32, (left, top, right, height): (i32, i32, i32, i32), initial: &str, hint: &str, focus: bool) {
         let f = &self.search;
         self.place(f, scale, left, top, right, height);
-        f.setPlaceholder(Some(&NSString::from_str(hint)));
+        if self.hints.borrow().0 != hint {
+            self.hints.borrow_mut().0 = hint.to_string();
+            self.set_hint(f, hint);
+        }
         if f.text().map(|t| t.to_string()).unwrap_or_default() != initial {
             f.setText(Some(&NSString::from_str(initial)));
         }
@@ -453,7 +460,8 @@ impl Ui {
             objc2_foundation::NSSize::new(rect.2 as f64 / scale as f64, rect.3 as f64 / scale as f64),
         ));
         if reset || was_hidden {
-            f.setPlaceholder(Some(&NSString::from_str(hint)));
+            self.hints.borrow_mut().1 = hint.to_string();
+            self.set_hint(f, hint);
             f.setText(Some(&NSString::from_str(initial)));
             f.setSecureTextEntry(class == 3);
             f.setKeyboardType(match class {
@@ -480,16 +488,31 @@ impl Ui {
     }
 
     /// The typing lines' ink (0xRRGGBB).
-    pub fn set_ink(&self, text: u32) {
+    pub fn set_ink(&self, text: u32, hint: u32) {
+        self.ink.set((text, hint));
         for f in [&self.search, &self.prompt] {
             f.setTextColor(Some(&color(text)));
             unsafe { f.setTintColor(Some(&color(text))) };
         }
+        let (a, b) = self.hints.borrow().clone();
+        self.set_hint(&self.search, &a);
+        self.set_hint(&self.prompt, &b);
     }
 
     pub fn set_prompt_ink(&self, text: u32) {
         self.prompt.setTextColor(Some(&color(text)));
         unsafe { self.prompt.setTintColor(Some(&color(text))) };
+    }
+
+    /// The hint shown in an empty line, in the app's hint colour (the system's own grey is meant
+    /// for the system's look, which may be light while the app's page is dark).
+    fn set_hint(&self, f: &UITextField, hint: &str) {
+        let c = color(self.ink.get().1);
+        let obj: &AnyObject = &c;
+        let key: &NSString = unsafe { objc2_ui_kit::NSForegroundColorAttributeName };
+        let attrs = objc2_foundation::NSDictionary::from_slices(&[key], &[obj]);
+        let text = unsafe { objc2_foundation::NSAttributedString::new_with_attributes(&NSString::from_str(hint), &attrs) };
+        f.setAttributedPlaceholder(Some(&text));
     }
 
     fn place(&self, f: &UITextField, scale: f32, left: i32, top: i32, right: i32, height: i32) {

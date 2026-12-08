@@ -385,6 +385,10 @@ impl App {
         let s = self.scale();
         // The phone asks its questions itself: this turns them into the typing line below.
         self.state.sync_prompt();
+        // The bars' and typing lines' colours for the drawn look, sent when they change (as
+        // Android's loop does; without it the search line kept the system's ink).
+        self.state.note_bars();
+        self.state.note_search_ink();
         let cmds = self.state.take_cmds();
         for cmd in cmds {
             let Some(cmd) = self.host.handle(cmd) else { continue };
@@ -396,7 +400,7 @@ impl App {
                     ui.show_prompt(s, (x, y, w, h), class, reset, &initial, &hint, focus);
                     ui.set_prompt_ink(text);
                 }
-                AppCmd::SearchBoxInk { text, .. } => ui.set_ink(text),
+                AppCmd::SearchBoxInk { text, hint } => ui.set_ink(text, hint),
                 AppCmd::SystemBars { dark } => ui.set_status_bar(dark),
                 AppCmd::SetKeepScreenOn(on) => ui.keep_awake(on),
                 other => log::debug!("not handled on iOS yet: {}", format!("{other:?}").chars().take(60).collect::<String>()),
