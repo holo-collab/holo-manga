@@ -44,6 +44,12 @@ pub struct VideoOption {
     /// The size of a version in bytes, and how many are sharing it; 0 when not told.
     pub bytes: u64,
     pub sharers: u32,
+    /// The add-on's marks of a version: the spoken languages (two-letter codes), how many it
+    /// speaks ("single", "dual", "multi", "unknown") and the subtitle languages. All empty when
+    /// the add-on says nothing (an older one, or another source).
+    pub languages: Vec<String>,
+    pub audio_kind: String,
+    pub sub_languages: Vec<String>,
 }
 
 /// What a track inside the playing file is.
@@ -66,11 +72,40 @@ pub struct FileTrack {
     pub lang: String,
     /// The title the file gives it ("Signs and songs"); empty when it has none.
     pub label: String,
+    /// The player can draw it. A subtitle that is a picture (PGS, VobSub, DVB) or in a format the
+    /// phone cannot read is listed but cannot be shown.
+    pub can_show: bool,
+}
+
+/// Where a loading version is, as the add-on says it (`stage` of its `/stats`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TorrentStage {
+    /// Not said (an older add-on): the words are as they were.
+    #[default]
+    None,
+    Finding,
+    FileList,
+    Connecting,
+    Receiving,
+}
+
+impl TorrentStage {
+    /// The add-on's word for it; a word the app does not know is no word.
+    pub fn from_word(w: &str) -> TorrentStage {
+        match w {
+            "finding sharers" => TorrentStage::Finding,
+            "getting file list" => TorrentStage::FileList,
+            "connecting" => TorrentStage::Connecting,
+            "receiving" => TorrentStage::Receiving,
+            _ => TorrentStage::None,
+        }
+    }
 }
 
 /// What the Torrentio add-on says about the version being loaded (one answer of its `/stats`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TorrentStats {
+    pub stage: TorrentStage,
     pub down_bps: u64,
     pub sharers: u32,
     pub have_bytes: u64,
@@ -426,7 +461,15 @@ pub fn parse_video(v: &serde_json::Value) -> VideoOption {
         detail: s("detail"),
         bytes: v.get("bytes").and_then(|x| x.as_u64()).unwrap_or(0),
         sharers: v.get("sharers").and_then(|x| x.as_u64()).unwrap_or(0).min(u32::MAX as u64) as u32,
+        languages: json_codes(v, "languages"),
+        audio_kind: s("audio_kind"),
+        sub_languages: json_codes(v, "sub_languages"),
     }
+}
+
+/// A list of language codes ("ja", "en"), lower-cased; anything else in the field is left out.
+fn json_codes(v: &serde_json::Value, key: &str) -> Vec<String> {
+    v.get(key).and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|c| c.as_str()).map(|c| c.trim().to_ascii_lowercase()).filter(|c| !c.is_empty()).collect()).unwrap_or_default()
 }
 
 pub fn parse_videos(json: &str) -> Vec<VideoOption> {

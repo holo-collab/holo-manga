@@ -398,6 +398,9 @@ impl AppState {
             u.read = true;
         }
         let msg = if ids.len() == 1 { "Marked 1 chapter as read".to_string() } else { format!("Marked {} chapters as read", ids.len()) };
+        // The site hears of it once the message (with Undo) is gone.
+        let hold_ms = Self::toast_secs(&msg).max(8) as i64 * 1000;
+        self.tracking_marked_updates(&ids, hold_ms, db);
         self.toast_with(msg, ToastAction::UndoMarkRead);
         self.read_undo = ids;
     }
@@ -405,6 +408,8 @@ impl AppState {
     /// Undo on that message: only the read mark goes back; the page reached stays as it was.
     pub(crate) fn undo_mark_read(&mut self, db: &MangaDb) {
         let ids = std::mem::take(&mut self.read_undo);
+        let titles = self.tracking_titles_of_updates(&ids);
+        self.tracking_undo_marked(&titles, db);
         for id in &ids {
             let _ = db.set_chapter_read(*id, false);
         }

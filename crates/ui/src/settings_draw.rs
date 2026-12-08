@@ -72,9 +72,9 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
     let modern_pal = if st.dark() { &MODERN_DARK } else { &MODERN_LIGHT };
     let cards = st.look_card_rects();
     let shown_cards = if st.big_on() { 0 } else { cards.len() };
-    let looks = [("Classic", "Square, the original", Look::Classic), ("Modern", "Rounded, with glass", Look::Modern)];
+    let looks = [("Classic", Look::Classic), ("Modern", Look::Modern)];
     let _ = modern_pal;
-    for (c, (name, what, look)) in cards.iter().take(shown_cards).zip(looks) {
+    for (c, (name, look)) in cards.iter().take(shown_cards).zip(looks) {
         let on = st.settings.look == look;
         card(batch, pal, d, *c);
         let round = look == Look::Modern;
@@ -89,9 +89,8 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
             batch.rect(t, Rgba::hex(*col), if round { 6.0 * d } else { 0.0 });
         }
         let y0 = c.y + 122.0 * d;
-        let (tb, db) = (gp::ROW_NAME_LINE_DP * 0.5 + 0.36 * 17.0, gp::ROW_NAME_LINE_DP + 1.0 + gp::ROW_DESC_LINE_DP * 0.5 + 0.36 * 13.0);
+        let tb = gp::ROW_NAME_LINE_DP * 0.5 + 0.36 * 17.0;
         r.text(gl, batch, name, c.x + 12.0 * d, y0 + tb * d, pal.px(Role::RowTitle, d), c.w - 24.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-        r.text(gl, batch, what, c.x + 12.0 * d, y0 + db * d, pal.px(Role::RowDesc, d), c.w - 24.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         if on {
             batch.outline(*c, Rgba::hex(pal.main), pal.r_card * d, 2.0 * d);
             glass::draw_tick(batch, pal, d, c.x + c.w - 22.0 * d, c.y + 22.0 * d, true);
@@ -108,33 +107,18 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
     }
     // Frosted glass and Reduce motion: a card of their own each; on a phone the words use two
     // lines.
-    let mut rows: Vec<(Rect, &str, &str, bool)> = Vec::with_capacity(2);
+    let mut rows: Vec<(Rect, &str, bool)> = Vec::with_capacity(2);
     if st.frosted_row_shown() {
-        rows.push((st.frosted_row_rect(), "Frosted glass", st.glass_text(), st.settings.frosted_glass));
+        rows.push((st.frosted_row_rect(), "Frosted glass", st.settings.frosted_glass));
     }
     if st.look_rows_shown() {
-        rows.push((st.reduce_row_rect(), "Reduce motion", st.reduce_motion_text(), st.reduced_motion()));
+        rows.push((st.reduce_row_rect(), "Reduce motion", st.reduced_motion()));
     }
-    for (f, name, words, on) in rows {
+    for (f, name, on) in rows {
         card(batch, pal, d, f);
         let fg = gp::row_grid(f, gp::RowLead::None, gp::RowEnd::Switch, d);
-        let (lines, split) = if st.frosted_row_two() {
-            crate::parts::measure_desc(r, st, pal, words, fg.text_w);
-            st.desc_measured(words, fg.text_w).unwrap_or((2, 0))
-        } else {
-            (1, 0)
-        };
-        // The row is as tall as two lines; a description that fits on one is centred as one.
-        let shown = if lines >= 2 { 2 } else { 1 };
-        let (tb, db) = gp::row_baselines_dp(f.h / d, shown);
+        let (tb, _) = gp::row_baselines_dp(f.h / d, 0);
         r.text(gl, batch, name, fg.text_x, f.y + tb * d, pal.px(Role::RowTitle, d), fg.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-        let (de, col, wt) = (pal.px(Role::RowDesc, d), Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-        if shown == 2 && split > 0 && split < words.len() {
-            r.text(gl, batch, words[..split].trim_end(), fg.text_x, f.y + db * d, de, fg.text_w, col, wt);
-            r.text(gl, batch, &words[split..], fg.text_x, f.y + (db + gp::ROW_DESC_LINE_DP) * d, de, fg.text_w, col, wt);
-        } else {
-            r.text(gl, batch, words, fg.text_x, f.y + db * d, de, fg.text_w, col, wt);
-        }
         if let Some(e) = fg.end {
             glass::draw_switch(batch, pal, d, e, on);
         }
@@ -319,8 +303,8 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
 fn draw_wide_look_cards(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, pal: &Palette, d: f32, cards: [Rect; 2]) {
     use crate::palette::{CLASSIC, MODERN_DARK, MODERN_LIGHT};
     if pal.round {
-        let looks = [("Classic", "Square, the original", Look::Classic), ("Modern", "Rounded, with glass", Look::Modern)];
-        for (c, (name, what, look)) in cards.iter().zip(looks) {
+        let looks = [("Classic", Look::Classic), ("Modern", Look::Modern)];
+        for (c, (name, look)) in cards.iter().zip(looks) {
             let on = st.settings.look == look;
             let round = look == Look::Modern;
             batch.rect(*c, Rgba::hex(bg(st)), pal.r_card * d);
@@ -333,9 +317,8 @@ fn draw_wide_look_cards(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
                 batch.rect(Rect::new(inner.x + pad + cx * (tw + gap), inner.y + pad + cy * (th + gap), tw, th), Rgba::hex(*col), if round { 6.0 * d } else { 0.0 });
             }
             let y0 = c.y + 122.0 * d;
-            let (tb, db) = (gp::ROW_NAME_LINE_DP * 0.5 + 0.36 * 17.0, gp::ROW_NAME_LINE_DP + 1.0 + gp::ROW_DESC_LINE_DP * 0.5 + 0.36 * 13.0);
+            let tb = gp::ROW_NAME_LINE_DP * 0.5 + 0.36 * 17.0;
             r.text(gl, batch, name, c.x + 12.0 * d, y0 + tb * d, pal.px(Role::RowTitle, d), c.w - 24.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-            r.text(gl, batch, what, c.x + 12.0 * d, y0 + db * d, pal.px(Role::RowDesc, d), c.w - 24.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
             if on {
                 batch.outline(*c, Rgba::hex(pal.main), pal.r_card * d, 2.0 * d);
                 glass::draw_tick(batch, pal, d, c.x + c.w - 22.0 * d, c.y + 22.0 * d, true);
@@ -451,6 +434,7 @@ fn section_line_icon(sec: manga_core::ui::SettingsSection) -> LineIcon {
         S::Browse => LineIcon::Compass,
         S::DataStorage => LineIcon::Data,
         S::Translation | S::AiService => LineIcon::Translate,
+        S::Tracking => LineIcon::Retry,
         S::Torrentio => LineIcon::Player,
         S::About => LineIcon::Info,
     }

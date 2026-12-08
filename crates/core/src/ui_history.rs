@@ -19,6 +19,10 @@ pub struct HistoryDialog {
     pub count: usize,
     pub title: String,
     pub text: String,
+    /// The red button's word.
+    pub go: String,
+    /// Set when the question is about removing this extension (by package), not clearing history.
+    pub ext_pkg: Option<String>,
 }
 
 /// "Pick up where you left off": how many titles, and a card's size (dp): 12 in, a 52 by 78
@@ -518,6 +522,8 @@ impl AppState {
             count: n,
             title: format!("Clear {side} history?"),
             text: format!("This removes {entries}. Your library and downloads stay as they are."),
+            go: "Clear".into(),
+            ext_pkg: None,
         });
     }
 
@@ -535,6 +541,11 @@ impl AppState {
         let Some((boxr, [cancel, clear])) = self.history_dialog_rects() else { return };
         // A touch on an empty part of the box does nothing; Cancel and outside close it.
         if boxr.contains(x, y) && !clear.contains(x, y) && !cancel.contains(x, y) {
+            return;
+        }
+        if clear.contains(x, y) && self.history_dialog.as_ref().is_some_and(|d| d.ext_pkg.is_some()) {
+            let pkg = self.history_dialog.take().and_then(|d| d.ext_pkg).unwrap_or_default();
+            self.confirm_remove_extension(&pkg);
             return;
         }
         if clear.contains(x, y) {

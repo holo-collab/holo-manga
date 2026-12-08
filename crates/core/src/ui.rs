@@ -120,6 +120,8 @@ pub enum SettingsSection {
     Browse,
     DataStorage,
     Translation,
+    /// Signing in to list sites; the one place the feature shows while nothing is signed in.
+    Tracking,
     /// The AI service a translation is sent to; opened from Translation.
     AiService,
     /// The Torrentio add-on's page; opened from its row on Add-ons, never in `HUB`.
@@ -134,7 +136,7 @@ impl SettingsSection {
         matches!(self, SettingsSection::AiService | SettingsSection::Torrentio)
     }
 
-    pub const HUB: [SettingsSection; 7] = [
+    pub const HUB: [SettingsSection; 8] = [
         SettingsSection::Appearance,
         SettingsSection::Library,
         SettingsSection::Reader,
@@ -142,6 +144,7 @@ impl SettingsSection {
         SettingsSection::Browse,
         SettingsSection::DataStorage,
         SettingsSection::Translation,
+        SettingsSection::Tracking,
     ];
 
     pub fn title(self) -> &'static str {
@@ -153,38 +156,10 @@ impl SettingsSection {
             SettingsSection::Browse => "Browse",
             SettingsSection::DataStorage => "Data and storage",
             SettingsSection::Translation => "Translation",
+            SettingsSection::Tracking => "Tracking",
             SettingsSection::AiService => "AI service",
             SettingsSection::Torrentio => "Torrentio",
             SettingsSection::About => "About",
-        }
-    }
-
-    /// The subtitle as a computer shows it: no phone-only settings mentioned.
-    pub fn subtitle_for(self, _desktop: bool) -> &'static str {
-        self.subtitle()
-    }
-
-    /// The subtitle in `look`: names only what that look's page really has (Classic's
-    /// Appearance page has no glass).
-    pub fn subtitle_in(self, look: Look, desktop: bool) -> &'static str {
-        if self == SettingsSection::Appearance && look == Look::Classic {
-            return "Look, library layout, interface size";
-        }
-        self.subtitle_for(desktop)
-    }
-
-    pub fn subtitle(self) -> &'static str {
-        match self {
-            SettingsSection::Appearance => "Look, theme, glass, library layout",
-            SettingsSection::Library => "Sorting, update checks, categories",
-            SettingsSection::Reader => "Reading mode, keep screen on",
-            SettingsSection::Player => "Video quality, skipping, subtitles",
-            SettingsSection::Browse => "Extension lists, 18+ sites, language",
-            SettingsSection::DataStorage => "Back up, restore, free up space",
-            SettingsSection::Translation => "Your own translation service",
-            SettingsSection::AiService => "Service, address, key and model, set up together",
-            SettingsSection::Torrentio => "Storage, sharing and your Torrentio link",
-            SettingsSection::About => "Version and the software it's built with",
         }
     }
 }
@@ -226,6 +201,10 @@ pub enum Screen {
     Downloads,
     /// More > Add-ons: the extra downloads (NVIDIA's video files, Qualcomm's AI chip files, the translation pack).
     Addons,
+    /// Settings > Tracking > Sync log: what was sent to each list site and what waits.
+    TrackingLog,
+    /// Settings > Tracking > Link library: find library titles on a list site and link them.
+    TrackingLinkLibrary,
     Translations,
     /// One translation's step-by-step log.
     TranslationLog,
@@ -280,13 +259,27 @@ pub enum AppCmd {
     BigScreen { on: bool },
     /// Desktop: edit the host's open text field (from the big-screen keyboard).
     KeyboardEdit(KeyboardEdit),
+    /// Something for the tracking worker. Only made while a tracker is signed in or signing in.
+    Tracking(holo_track::Job),
+    /// Open an address in the browser (a sign-in page). Printed as `***`.
+    OpenInBrowser { url: Secret },
+    /// Phone: ask for a background job that sends waiting updates (or cancel it).
+    ScheduleTrackingJob { on: bool },
     /// Phone: a short buzz (a hold picked a chapter).
     Haptic,
     /// Desktop: the window in or out of full screen (a double click on a video).
     ToggleFullscreen,
     ReloadExtensions,
     /// Download the Torrentio add-on (its row's Download button).
-    GetTorrentio,
+    /// Download the add-on from `source` ("owner/repo"); `keys` is what the app remembers of each page's key.
+    GetTorrentio { source: String, keys: String },
+    /// The Add-ons page asks the host to read the source's list and say whether it names a later
+    /// version than the installed one (answer: `on_torrentio_update_checked`, or
+    /// `on_torrentio_update_skipped` when the host did not make the check). `mobile_data` is
+    /// the add-on's "Use mobile data" rule: on a metered connection the host makes no check without it.
+    CheckTorrentioUpdate { source: String, keys: String, mobile_data: bool },
+    /// Replaces the add-on's program file with the source's later one, keeping its data and settings.
+    UpdateTorrentio { source: String, keys: String },
     /// Ask the Torrentio add-on how the version being loaded is doing (`GET /stats?hash=`) and
     /// answer with `on_torrent_stats`. The core asks about once a second while a version loads
     /// or buffers and stops when it plays smoothly.
@@ -459,6 +452,12 @@ pub enum AppCmd {
     SearchBoxInk { text: u32, hint: u32 },
     /// Media volume, 0..1.
     SetVolume { frac: f32 },
+    /// Take an installed extension off the phone (or the computer).
+    /// Look again at which extensions are really installed (cheap when nothing changed).
+    CheckExtensions,
+    RemoveExtension {
+        pkg_name: String,
+    },
     InstallExtension {
         apk_url: String,
         pkg_name: String,
@@ -584,6 +583,14 @@ pub enum AppCmd {
     PromptPrivateChangePwd {
         error: String,
     },
+    /// The box that asks a password site for a name and then a password (Kitsu: "Email",
+    /// MangaUpdates: "Username"). `error` is empty, or the red line of a wrong try.
+    PromptTrackerSignIn {
+        tracker: i32,
+        name: String,
+        user_hint: String,
+        error: String,
+    },
     EnrollPrivateBiometric {
         master_key: Vec<u8>,
     },
@@ -618,6 +625,8 @@ pub enum PendingPrivateAction {
 /// A tall unfolded phone (580 to 900 dp wide) in Modern: true gives the restyled glass side rail
 /// beside the tab pages (B), false the phone's layout with the floating bar (A). One constant.
 pub const UNFOLDED_RAIL: bool = true;
+/// One step of an activity indicator, in seconds of its own clock.
+const INDICATOR_STEP_S: f32 = 1.0 / glass_parts::INDICATOR_STEPS_S;
 /// A screen lower than this many dp always keeps the side rail. A phone on its side is about 400
 /// dp tall and the floating bar plus the header would take a third of it; the tall Fold shape
 /// is over 690, so 500 sits well between the two.
@@ -642,6 +651,15 @@ pub const PROMPT_SETUP_MANGA_LIST: i32 = 7;
 pub const PROMPT_SETUP_ANIME_LIST: i32 = 8;
 pub const PROMPT_SETUP_LANG_SEARCH: i32 = 9;
 pub const PROMPT_TORRENTIO_LINK: i32 = 10;
+pub const PROMPT_ADDON_SOURCE: i32 = 11;
+/// The address a computer pastes to finish a sign-in (a secret: it holds the sign-in code).
+pub const PROMPT_TRACK_PASTE: i32 = 12;
+pub const PROMPT_TRACK_PROGRESS: i32 = 13;
+pub const PROMPT_TRACK_SCORE: i32 = 14;
+pub const PROMPT_TRACK_DATE: i32 = 15;
+pub const PROMPT_TRACK_SEARCH: i32 = 16;
+/// The name-then-password box of a password sign-in (answered by `on_tracker_sign_in_answer`).
+pub const PROMPT_TRACK_SIGN_IN: i32 = 17;
 
 /// A list gliding faster than this (dp a second) is only stopped by a tap.
 const STOP_NOT_TAP: f32 = 150.0;
@@ -1159,6 +1177,8 @@ pub struct AppState {
     lib_reload_ms: u64,
     /// The phone's offset from UTC in ms, for grouping updates by local day.
     pub tz_offset_ms: i64,
+    /// Tracking: which list sites are signed in. Empty for people who never sign in.
+    pub tracking: TrackingState,
     /// The running library update, if any.
     pub lib_sync: Option<LibrarySync>,
     /// Titles the last finished library update could not check, and why.
@@ -1171,10 +1191,16 @@ pub struct AppState {
     pub ue_all: bool,
     /// The finished run could not start for lack of a network: the host should retry later.
     pub auto_update_retry: bool,
-    /// Set while drawing when something animated (a spinner) is on screen.
+    /// Set while drawing when the page wants to be drawn again at once (a layout just measured,
+    /// a note that times out). Activity indicators set `indicator_drawn` instead.
     pub spinner_drawn: bool,
     /// The activity indicators' clock (seconds, wrapping), moved by the frame clock's steps.
     pub spin_t: f32,
+    /// Set while drawing when an activity indicator is on screen. It changes a whole step at a
+    /// time (eight a second at most), so on its own it is drawn once a step, not every refresh.
+    pub indicator_drawn: bool,
+    /// When a shown indicator next moves a step while nothing else moves (the host's clock, ms).
+    pub spin_next_ms: Option<u64>,
     /// A lone tap in the reader's middle, waiting to see if a second tap makes
     /// it a double tap (zoom). `(x, y, time ms)`.
     pub pending_center_tap: Option<(f32, f32, u64)>,
@@ -1380,6 +1406,10 @@ pub struct AppState {
     pub(crate) jump_list: Option<std::sync::Arc<JumpList>>,
     /// The version pick of an add-on title over the page that asked for it (no player yet).
     pub(crate) pre_pick: Option<ui_versions::PrePick>,
+    /// A list of the add-on's language settings is open over its settings page.
+    pub(crate) lang_pick: Option<ui_tio_lang::LangPick>,
+    /// "Show hidden versions" was pressed in the open version list.
+    pub(crate) versions_show_all: bool,
     /// The pick's panel height while it eases down to a short list's, and where it is going.
     pub(crate) pick_h: Option<f32>,
     pub(crate) pick_to: f32,
@@ -1454,6 +1484,9 @@ pub struct AppState {
     pub download_jobs: Vec<DownloadJob>,
     /// A settings row's open list of values, and the row it hangs from.
     pub choice_menu: Option<(Choice, Rect)>,
+    /// How far the open list's lines are scrolled, and which list that was told for (a list
+    /// that does not fit its place scrolls; a new list starts with its set line in view).
+    pub(crate) choice_scroll: (u64, f32),
     /// Phone: what is lit up under the finger right now.
     pub pressed: Option<Rect>,
     /// Wheel travel not yet turned into a page, so small touchpad steps add up.
@@ -1514,6 +1547,13 @@ pub struct AppState {
     pub toast_msg: String,
     /// Extensions being downloaded right now, by package name.
     pub ext_installing: HashSet<String>,
+    /// Of those, the ones that were installed when asked: an update, not a first install.
+    pub ext_updating: HashSet<String>,
+    /// Extensions being removed right now.
+    pub ext_removing: HashSet<String>,
+    /// The extension versions really loaded right now, as the phone or computer last reported them; None until then.
+    pub installed_versions: Option<HashMap<String, i64>>,
+    pub installed_version_names: HashMap<String, String>,
     /// The screen's own scale; `density` is this times the interface size.
     pub base_density: f32,
     /// The phone's text size setting, 1.0 when it is the default.
@@ -1521,6 +1561,8 @@ pub struct AppState {
     /// The settings changed without a tap (see `save_settings_if_changed`).
     pub settings_unsaved: bool,
     pub toast_until: Option<Instant>,
+    /// When the "updates ready" row last appeared on a page that was already showing.
+    pub ext_banner_since: Option<Instant>,
     /// What the button on the current message does, if it has one.
     pub toast_action: Option<ToastAction>,
     /// A finger came down on the message's button.
@@ -1584,6 +1626,8 @@ impl Fingerprint {
         self.num(tail);
     }
 }
+
+const EXT_BANNER_SETTLE: Duration = Duration::from_millis(600);
 
 impl AppState {
     pub fn new(density: f32) -> Self {
@@ -1695,6 +1739,7 @@ impl AppState {
             repo_remove_armed: None,
             lib_reload_ms: 0,
             tz_offset_ms: 0,
+            tracking: TrackingState::default(),
             lib_sync: None,
             update_errors: Vec::new(),
             update_run_total: 0,
@@ -1704,6 +1749,8 @@ impl AppState {
             auto_update_retry: false,
             spinner_drawn: false,
             spin_t: 0.0,
+            indicator_drawn: false,
+            spin_next_ms: None,
             pending_center_tap: None,
             pull_dist: 0.0,
             lib_pull: 0.0,
@@ -1813,6 +1860,8 @@ impl AppState {
             jump_open: false,
             jump_list: None,
             pre_pick: None,
+            lang_pick: None,
+            versions_show_all: false,
             pick_h: None,
             pick_to: 0.0,
             jump_scroll: 0.0,
@@ -1853,6 +1902,7 @@ impl AppState {
             history_query: String::new(),
             download_jobs: Vec::new(),
             choice_menu: None,
+            choice_scroll: (0, 0.0),
             pressed: None,
             reader_wheel_acc: 0.0,
             cat_first: 0,
@@ -1882,10 +1932,15 @@ impl AppState {
             last_secure_screen: false,
             toast_msg: String::new(),
             ext_installing: HashSet::new(),
+            ext_updating: HashSet::new(),
+            ext_removing: HashSet::new(),
+            installed_versions: None,
+            installed_version_names: HashMap::new(),
             base_density: density,
             system_text_scale: 1.0,
             settings_unsaved: false,
             toast_until: None,
+            ext_banner_since: None,
             toast_action: None,
             toast_pressed: false,
             cmds: Vec::new(),
@@ -2679,6 +2734,7 @@ impl AppState {
 
     /// Merges extensions from multiple repos (e.g. Keiyoushi + Yuzono) by package name.
     pub fn merge_repo_extensions(&mut self, incoming: Vec<RepoExtension>) {
+        let had_updates = !self.extension_updates().is_empty();
         let mut by_pkg: HashMap<String, RepoExtension> = self
             .repo_extensions
             .drain(..)
@@ -2694,18 +2750,52 @@ impl AppState {
         }
         self.repo_extensions = by_pkg.into_values().collect();
         self.sync_installed_flags();
+        self.note_banner_appeared(had_updates);
+    }
+
+    /// The "updates ready" row just came into a page that was showing: it moves the rows under
+    /// the pointer, so taps on it wait a moment (see `EXT_BANNER_SETTLE`).
+    fn note_banner_appeared(&mut self, had_updates: bool) {
+        if !had_updates && !self.extension_updates().is_empty() {
+            self.ext_banner_since = Some(Instant::now());
+        }
+    }
+
+    /// The versions of the extensions really loaded: the page's Installed marks follow them.
+    pub fn on_installed_versions(&mut self, versions: HashMap<String, i64>) {
+        let had_updates = !self.extension_updates().is_empty();
+        self.installed_versions = Some(versions);
+        self.sync_installed_flags();
+        self.note_banner_appeared(had_updates);
+    }
+
+    /// The computer reads each installed file's own version name: kept for the rows.
+    pub fn on_installed_version_names(&mut self, names: HashMap<String, String>) {
+        for e in &mut self.repo_extensions {
+            e.installed_version = names.get(&e.pkg).cloned().unwrap_or_default();
+        }
+        self.installed_version_names = names;
     }
 
     pub fn sync_installed_flags(&mut self) {
         let installed_pkgs: HashSet<&str> = self.sources.iter().map(|s| s.pkg_name.as_str()).collect();
         let installed_sids: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
+        let real = self.installed_versions.as_ref();
         for ext in &mut self.repo_extensions {
+            ext.installed_version = self.installed_version_names.get(&ext.pkg).cloned().unwrap_or_default();
             let pkg_match = installed_pkgs.contains(ext.pkg.as_str());
             let sid_match = !ext.source_ids.is_empty() && ext.source_ids.iter().any(|id| installed_sids.contains(id));
-            if pkg_match || sid_match {
-                if ext.installed_code == 0 {
-                    ext.installed_code = ext.code.max(1);
+            if let Some(v) = real {
+                // Reality wins: an extension removed or changed outside the app is noticed here.
+                if let Some(&c) = v.get(&ext.pkg) {
+                    ext.installed_code = c;
+                } else if sid_match {
+                    ext.installed_code = ext.installed_code.max(ext.code.max(1));
+                } else {
+                    ext.installed_code = 0;
                 }
+            } else if (pkg_match || sid_match) && ext.installed_code == 0 {
+                ext.installed_code = ext.code.max(1);
             }
         }
         self.remember_list_ratings();
@@ -2784,7 +2874,7 @@ impl AppState {
         }
         let n = missing.len();
         for (ext, _) in missing {
-            if self.ext_installing.insert(ext.pkg.clone()) {
+            if self.begin_install(&ext) {
                 let apk_url = Self::extension_apk_url(&ext);
                 self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
             }
@@ -2822,7 +2912,7 @@ impl AppState {
         list
     }
 
-    fn filtered_repo_extensions_counted(&self) -> Vec<(RepoExtension, usize)> {
+    pub fn filtered_repo_extensions_counted(&self) -> Vec<(RepoExtension, usize)> {
         let q = self.ext_query.trim().to_ascii_lowercase();
         // The glass page has no chips: it shows what the language choice and the library call for.
         let lang = if self.glass_page() { "LANG" } else { self.ext_lang_filter.as_str() };
@@ -3920,7 +4010,7 @@ impl AppState {
     /// Desktop: where sharpening runs, as (short value, sentence).
     pub fn sharpen_where(&self) -> (String, String) {
         match self.sharpen_device.as_deref() {
-            None => ("Graphics card".into(), "Found when the first page is sharpened".into()),
+            None => ("Graphics card".into(), String::new()),
             Some("") => ("None".into(), "No graphics card found, so pages aren't sharpened".into()),
             Some(card) => ("GPU".into(), format!("On the graphics card: {card}")),
         }
@@ -3931,15 +4021,15 @@ impl AppState {
         self.desktop && self.rtx_hdr && self.settings.player_rtx_hdr
     }
 
-    /// The HDR setting's sentence: what it does and what it still needs.
+    /// What the HDR row says when it cannot work as it stands: what it still needs.
     pub fn rtx_hdr_note(&self) -> String {
         let place = if cfg!(windows) { "Windows' display settings" } else { "the display settings" };
         if let Some(note) = self.feature_note(Feature::RtxHdr) {
             note
         } else if self.hdr_screen == Some(false) {
-            format!("Turns ordinary video into HDR. This screen isn't showing HDR now: turn on HDR in {place}")
+            format!("This screen isn't showing HDR now: turn on HDR in {place}")
         } else {
-            "Turns ordinary video into HDR on an HDR screen, brightening highlights past normal white".into()
+            String::new()
         }
     }
 
@@ -4122,6 +4212,8 @@ impl AppState {
                 | Screen::Addons
                 | Screen::Translations
                 | Screen::TranslationLog
+                | Screen::TrackingLog
+                | Screen::TrackingLinkLibrary
                 | Screen::TranslateModels
                 | Screen::TranslateLanguages
                 | Screen::Languages
@@ -4161,7 +4253,7 @@ impl AppState {
     /// even where its rows are kept to a list at the left, so the buttons are always in the same
     /// place.
     pub fn desk_wide_top(&self) -> bool {
-        self.desktop && self.modern() && self.side_frame() > 0.0 && self.column_screen() && !self.more_two_col()
+        self.desktop && self.modern() && self.side_frame() > 0.0 && self.column_screen() && !self.more_two_col() && !matches!(self.screen, Screen::TrackingLog | Screen::TrackingLinkLibrary)
     }
 
     /// How wide the header's row is: the page, or the whole room when the page's rows are kept
@@ -4381,7 +4473,7 @@ impl AppState {
             Screen::SourceBrowse | Screen::GlobalSearch if self.glass_page() && self.phone_layout() => Some(MainTab::Browse),
             Screen::PrivateLibrary if self.glass_page() && self.phone_layout() => Some(MainTab::More),
             // Settings (and every page in it) and Downloads: More stays lit.
-            Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads | Screen::Addons if self.glass_page() && self.phone_layout() => Some(MainTab::More),
+            Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads | Screen::Addons | Screen::TrackingLog | Screen::TrackingLinkLibrary if self.glass_page() && self.phone_layout() => Some(MainTab::More),
             // The tab the title was opened from stays lit.
             Screen::MangaDetail if self.glass_page() && self.phone_layout() => Some(self.home_tab()),
             _ => None,
@@ -4832,15 +4924,29 @@ impl AppState {
         last.y + last.h + self.grid_metrics(comfortable).below + 10.0 * self.density
     }
 
+    /// What the technical details say for a first page that came back empty with no error: which
+    /// site and language asked for which list, so an empty answer is never a mystery.
+    fn empty_answer_note(&self) -> String {
+        let feed = match self.browse_feed {
+            BrowseFeed::Popular => "Popular",
+            BrowseFeed::Latest => "Latest",
+            BrowseFeed::Search => "Search",
+        };
+        let (name, lang, pkg) = self.active_source.as_ref().map_or((String::new(), String::new(), String::new()), |s| (s.name.clone(), s.lang.clone(), s.pkg_name.clone()));
+        let version = self.repo_extensions.iter().find(|e| !pkg.is_empty() && e.pkg == pkg).map_or(String::new(), |e| format!(", extension {}", e.version));
+        format!("{EMPTY_ANSWER}: {name} (language {lang}{version}) answered {feed} page 1 with no titles and no error")
+    }
+
     pub fn on_source_feed_loaded(
         &mut self,
         source_id: i64,
         page: i32,
-        items: Vec<MangaItem>,
+        mut items: Vec<MangaItem>,
         has_next: bool,
         error: Option<String>,
         db: &MangaDb,
     ) {
+        items.iter_mut().for_each(MangaItem::decode_site_text);
         if self.active_source.as_ref().map(|s| s.id) != Some(source_id) {
             return;
         }
@@ -4851,7 +4957,10 @@ impl AppState {
             self.browse_page = page - 1;
             self.browse_has_next = true;
         }
-        self.browse_error = error;
+        // A first page with nothing and no reason is never shown as a blank page: an extension
+        // that was removed or can no longer load looks exactly like that.
+        let blank = source_id != LOCAL_SOURCE_ID && !is_torrentio_source(source_id) && error.is_none() && page <= 1 && items.is_empty() && self.browse_query.trim().is_empty() && self.browse_feed != BrowseFeed::Search;
+        self.browse_error = if blank { Some(self.empty_answer_note()) } else { error };
         if page <= 1 {
             self.browse_items.clear();
         }
@@ -4904,10 +5013,12 @@ impl AppState {
             self.cmds.push(AppCmd::FetchMangaDetails { source_id, manga_url: manga_url.clone() });
             self.cmds.push(AppCmd::FetchChapters { source_id, manga_url, background: false });
         }
+        self.refresh_tracking_count(db);
         self.maybe_show_select_tip(db);
     }
 
-    pub fn on_manga_details_loaded(&mut self, manga: MangaItem, error: Option<String>, db: &MangaDb) {
+    pub fn on_manga_details_loaded(&mut self, mut manga: MangaItem, error: Option<String>, db: &MangaDb) {
+        manga.decode_site_text();
         if let Some(err) = error {
             self.detail_error = Some(err);
             return;
@@ -4924,11 +5035,12 @@ impl AppState {
         &mut self,
         source_id: i64,
         manga_url: &str,
-        chapters: Vec<ChapterItem>,
+        mut chapters: Vec<ChapterItem>,
         error: Option<String>,
         now_ms: i64,
         db: &MangaDb,
     ) {
+        chapters.iter_mut().for_each(ChapterItem::decode_site_text);
         if self.bulk_on_chapters(source_id, manga_url, &chapters, &error, now_ms, db) {
             return;
         }
@@ -4950,6 +5062,7 @@ impl AppState {
                     now_ms,
                 ) {
                     Ok(migrated) => {
+                        self.tracking_after_migration(migrated.id, db);
                         self.reload_library(db);
                         if self.private_unlocked {
                             self.reload_private_library(db);
@@ -5005,6 +5118,7 @@ impl AppState {
         let Some(m) = self.detail_manga.as_mut() else { return };
         let next = !m.in_library;
         let cat = if next { self.active_category.unwrap_or(0) } else { 0 };
+        let id = m.id;
         if db.set_in_library(m.id, next, cat).is_ok() {
             m.in_library = next;
             m.category_id = cat;
@@ -5018,6 +5132,9 @@ impl AppState {
             self.private_count = db.count_private_library(self.kind());
             self.refresh_secure_screen();
             self.toast(if next { "Added to Library" } else { "Removed from Library" });
+            if next {
+                self.tracking_after_library_add(id, db);
+            }
         }
     }
 
@@ -5585,6 +5702,8 @@ impl AppState {
         {
             let row = &p.servers[si].videos[vi];
             (video.title, video.detail, video.bytes, video.sharers) = (row.title.clone(), row.detail.clone(), row.bytes, row.sharers);
+            // The marks of the row (language, sound, subtitles) are the list's, not the file's.
+            (video.languages, video.audio_kind, video.sub_languages) = (row.languages.clone(), row.audio_kind.clone(), row.sub_languages.clone());
         }
         if let Some((si, vi)) = pos {
             p.servers[si].videos[vi] = video.clone();
@@ -6278,6 +6397,7 @@ impl AppState {
     }
 
     pub fn save_reader_progress(&mut self, now_ms: i64, db: &MangaDb) {
+        let tracking = self.tracking_on();
         let Some(r) = self.reader.as_mut() else { return };
         if self.settings.incognito_mode && !r.manga.is_private {
             return;
@@ -6286,15 +6406,23 @@ impl AppState {
         let total = r.pages.len() as i32;
         let cur = r.current_page as i32;
         let mark_read = total > 0 && cur >= total - 1;
+        let mut finished: Option<(MangaItem, f32)> = None;
         if let Some(ch) = r.chapters.get_mut(r.chapter_idx) {
             ch.last_page_read = cur;
             if total > 0 {
                 ch.total_pages = total;
             }
             if mark_read {
+                // Tracking hears of a chapter only when it turns from unread to read.
+                if !ch.read && tracking {
+                    finished = Some((r.manga.clone(), Self::tracking_number(ch)));
+                }
                 ch.read = true;
             }
             let _ = db.update_chapter_progress(ch.id, r.manga.id, cur, total, mark_read, now_ms, record_history);
+        }
+        if let Some((m, number)) = finished {
+            self.tracking_read(&m, number, db);
         }
     }
 
@@ -6456,7 +6584,7 @@ impl AppState {
             self.close_torrentio_notice(db);
             return;
         }
-        if self.addons.asking_delete.take().is_some() {
+        if self.addons.asking_delete.take().is_some() || self.addons.asking_source.take().is_some() {
             return;
         }
         if self.title_menu.is_some() {
@@ -6464,6 +6592,9 @@ impl AppState {
             return;
         }
         if self.choice_menu.take().is_some() {
+            return;
+        }
+        if self.tracking_panel_dismiss() {
             return;
         }
         if self.cover_menu.is_some() {
@@ -6516,6 +6647,9 @@ impl AppState {
         if self.chapter_selection.is_some() {
             self.clear_chapter_selection();
             return;
+        }
+        if self.screen == Screen::TrackingLinkLibrary {
+            self.tracking_library_left();
         }
         if self.screen == Screen::Reader {
             self.cmds.push(AppCmd::SetKeepScreenOn(false));
@@ -6580,8 +6714,47 @@ impl AppState {
         self.spin_t
     }
 
+    /// When the host should next wake to turn a shown indicator (its clock, ms), while nothing
+    /// else moves; `None` when no indicator is shown or frames step it anyway.
+    pub fn indicator_wake_ms(&self) -> Option<u64> {
+        if !self.indicator_drawn || self.needs_scroll_frame() {
+            return None;
+        }
+        // Not yet timed: wake at once, and `tick_indicator` times it.
+        Some(self.spin_next_ms.unwrap_or(0))
+    }
+
+    /// Turns a shown indicator by one whole step when its time has come and nothing else moves;
+    /// true when it moved (draw the page again). Its own clock moves by exactly one step, so it
+    /// turns at the same speed as when frames step it, and the whole page is drawn eight times a
+    /// second (two under Reduce motion) instead of at every refresh.
+    pub fn tick_indicator(&mut self, now_ms: u64) -> bool {
+        if !self.indicator_drawn || self.needs_scroll_frame() {
+            // Nothing shown, or a glide steps it with every frame.
+            self.spin_next_ms = None;
+            return false;
+        }
+        let speed = if self.reduced_motion() { 0.25 } else { 1.0 };
+        let every_ms = (INDICATOR_STEP_S / speed * 1000.0).round() as u64;
+        match self.spin_next_ms {
+            Some(at) if now_ms >= at => {
+                self.spin_t = (self.spin_t + INDICATOR_STEP_S) % 600.0;
+                self.spin_next_ms = Some(now_ms + every_ms);
+                true
+            }
+            Some(_) => false,
+            None => {
+                self.spin_next_ms = Some(now_ms + every_ms);
+                false
+            }
+        }
+    }
+
     pub fn needs_scroll_frame(&self) -> bool {
-        // A shown indicator is stepped by the frame clock, never by the wall clock.
+        // A page that asked to be drawn again at once (a measured layout, a timed note) and the
+        // version pick easing to its height. A shown indicator alone does not count: it turns by
+        // whole steps (`tick_indicator`), and a frame every refresh only for it kept a phone
+        // drawing the whole page 120 times a second for as long as a library check ran.
         if self.spinner_drawn || self.pick_h.is_some() || self.big_moving() {
             return true;
         }
@@ -6956,6 +7129,22 @@ impl AppState {
                     self.touch.moved = true;
                     self.pressed = None;
                 }
+                // A list too long for its place follows the finger inside its box.
+                if self.touch.active && self.choice_menu.is_some() {
+                    let dy = y - self.touch.last_y;
+                    if self.touch.moved {
+                        self.choice_scroll_by(-dy);
+                    }
+                    self.touch.last_y = y;
+                }
+                // A long tracking sheet follows the finger.
+                if self.touch.active && self.choice_menu.is_none() && self.tracking_panel().is_some() {
+                    let dy = y - self.touch.last_y;
+                    if self.touch.moved {
+                        self.tracking_scroll_by(-dy);
+                    }
+                    self.touch.last_y = y;
+                }
             }
             1 => {
                 if !self.touch.active || self.pinching {
@@ -7075,6 +7264,9 @@ impl AppState {
                     return;
                 }
                 if self.touch.moved && self.modal_open() {
+                    if self.choice_menu.is_none() && self.tracking_panel().is_some() {
+                        self.tracking_settle();
+                    }
                     return;
                 }
                 if self.media_swipe_finish(x, y, db) {
@@ -7185,8 +7377,12 @@ impl AppState {
             self.torrentio_notice_tap(x, y, db);
             return;
         }
-        if self.addons.asking_delete.is_some() {
-            self.addon_dialog_tap(x, y);
+        if self.tracking.question.is_some() {
+            self.tracking_alert_tap(x, y, db);
+            return;
+        }
+        if self.addons.asking_delete.is_some() || self.addons.asking_source.is_some() {
+            self.addon_dialog_tap(x, y, db);
             return;
         }
         if self.screen == Screen::MangaDetail && self.selecting_chapters() {
@@ -7203,6 +7399,9 @@ impl AppState {
         }
         if self.cover_menu.is_some() {
             self.cover_menu_tap(x, y, db);
+            return;
+        }
+        if self.tracking_panel_tap(x, y, db) {
             return;
         }
         // The wide touch layout's list of sections, left of the section's page: its Back
@@ -7472,12 +7671,12 @@ impl AppState {
                     if self.header_box_hit(0, x, y, false) {
                         self.refresh_detail_manga();
                     } else if self.header_box_hit(1, x, y, false) {
-                        self.open_title_menu(TitleMenu::More);
+                        self.open_more_menu(db);
                     }
                 }
                 Screen::MangaDetail if self.title_flow_on() => {
                     if self.header_box_hit(0, x, y, false) {
-                        self.open_title_menu(TitleMenu::More);
+                        self.open_more_menu(db);
                     }
                 }
                 Screen::MangaDetail => {
@@ -7493,6 +7692,11 @@ impl AppState {
                             hint: "https://.../index.pb or index.min.json".into(),
                             initial: String::new(),
                         });
+                    }
+                }
+                Screen::TrackingLinkLibrary => {
+                    if self.header_box_hit(0, x, y, x > self.width - 100.0 * d) {
+                        self.tracking_header_tap(db);
                     }
                 }
                 Screen::Categories => {
@@ -7967,8 +8171,9 @@ impl AppState {
             Screen::BulkMigrate => self.handle_bulk_tap(x, y, db),
             Screen::Translations => self.handle_translations_tap(x, y, db),
             Screen::Downloads => self.downloads_tap(x, y, db),
-            Screen::Addons => self.addons_tap(x, y),
+            Screen::Addons => self.addons_tap(x, y, db),
             Screen::TranslationLog => self.handle_translate_log_tap(x, y, db),
+            Screen::TrackingLog | Screen::TrackingLinkLibrary => self.handle_tracking_page_tap(x, y, db),
             Screen::TranslateModels => self.handle_model_picker_tap(y, db),
             Screen::TranslateLanguages => self.handle_language_picker_tap(y, db),
             Screen::Setup(_) => {}
@@ -8157,6 +8362,11 @@ impl AppState {
                     self.scroll_y = 0.0;
                 }
                 ExtRow::Updates => {
+                    // The row has just come in and pushed the list down under the pointer: this
+                    // tap was meant for what was there a moment ago.
+                    if self.ext_banner_since.is_some_and(|t| t.elapsed() < EXT_BANNER_SETTLE) {
+                        return;
+                    }
                     if self.ext_banner_button(ry).contains(x, ry + rh * 0.5) || x > self.width - 134.0 * d {
                         self.update_all_extensions();
                     } else if self.glass_page() && self.ext_lang_filter == "INST" && !self.missing_extensions().is_empty() {
@@ -8203,6 +8413,24 @@ impl AppState {
         let counts = if self.glass_page() { Self::ext_group_counts(&self.filtered_repo_extensions_counted()) } else { (0, 0) };
         let Some(idx) = self.ext_item_at_xy(x, rel_y - list_start, filtered.len(), counts) else { return };
         if let Some(ext) = filtered.get(idx).cloned() {
+            if ext.installed_code > 0 {
+                let (fx, fw) = self.ext_item_frame(idx, counts);
+                let row_top = list_start + self.ext_item_y(idx, counts);
+                let (_, more) = self.ext_row_buttons(fx, fw, row_top, true);
+                // A thumb's room round the small button (44 dp at least).
+                let hit = more.map(|m| {
+                    let (px, py) = (((44.0 * self.density - m.w) * 0.5).max(0.0), ((44.0 * self.density - m.h) * 0.5).max(0.0));
+                    Rect::new(m.x - px, m.y - py, m.w + 2.0 * px, m.h + 2.0 * py)
+                });
+                if let (Some(m), Some(h)) = (more, hit) {
+                    if h.contains(x, rel_y) {
+                        // The menu hangs from the button in page positions.
+                        let from = Rect::new(m.x, m.y + top - self.scroll_y, m.w, m.h);
+                        self.open_extension_menu(ext, from);
+                        return;
+                    }
+                }
+            }
             self.tap_repo_extension(ext);
         }
     }
@@ -8320,7 +8548,7 @@ impl AppState {
             4 => self.cycle_page_upscaler(db),
             5 if self.desktop => {
                 let t = self.sharpen_where().1;
-                self.toast(t)
+                self.toast(if t.is_empty() { "Not checked yet".to_string() } else { t })
             }
             5 => {
                 // The files are managed on the Add-ons page: downloading, cancelling, deleting.
@@ -8368,6 +8596,7 @@ impl AppState {
             _ => {}
         },
         SettingsSection::Translation => self.on_translation_row(idx, db),
+        SettingsSection::Tracking => self.on_tracking_row(idx, db),
         SettingsSection::AiService => self.on_ai_service_row(idx, db),
         SettingsSection::Torrentio => self.on_torrentio_row(idx, db),
         SettingsSection::DataStorage => match DataRow::from_index(idx) {
@@ -8429,13 +8658,13 @@ impl AppState {
             // Installed and current: its button opens it. An extension with several
             // languages opens the one the language setting picks, else the first.
             let mine: Vec<SourceInfo> = self.sources.iter().filter(|s| s.pkg_name == ext.pkg).cloned().collect();
-            match mine.iter().find(|s| self.lang_ok(&s.lang)).or(mine.first()) {
+            match self.pick_language_source(&mine) {
                 Some(src) => self.open_source(src.clone()),
                 None => self.toast(format!("{} is up to date", ext.name)),
             }
             return;
         }
-        if !self.ext_installing.insert(ext.pkg.clone()) {
+        if !self.begin_install(&ext) {
             self.toast(format!("{} is still installing", ext.name));
             return;
         }
@@ -8445,17 +8674,135 @@ impl AppState {
         self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
     }
 
-    /// The phone finished (or gave up on) installing `pkg`.
+    /// The phone finished (or gave up on) installing `pkg`. On success `why` may carry the version
+    /// code now in use (the phone reads it back from the file it loaded); the row then reads as
+    /// installed at that version. A success note only appears when that version is the one asked for.
+    /// Marks an install or update as started; false when one is already running for it.
+    pub fn begin_install(&mut self, ext: &RepoExtension) -> bool {
+        if !self.ext_installing.insert(ext.pkg.clone()) {
+            return false;
+        }
+        if ext.installed_code > 0 {
+            self.ext_updating.insert(ext.pkg.clone());
+        }
+        true
+    }
+
     pub fn on_extension_installed(&mut self, pkg: &str, ok: bool, why: &str) {
-        self.ext_installing.remove(pkg);
-        let ext = self.repo_extensions.iter().find(|e| e.pkg == pkg);
-        let name = ext.map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |e| e.name.clone());
-        let msg = match (ok, ext) {
-            (true, Some(e)) if e.installed_code > 0 => format!("{name} updated to v{}", e.version),
-            (true, _) => format!("{name} installed"),
-            (false, _) => format!("Couldn't install {name}: {why}"),
+        // Judged when it was asked: by now the app may already know the new file is there.
+        let asked = self.ext_installing.remove(pkg);
+        let kept_mark = self.ext_updating.remove(pkg);
+        let was_installed = if asked { kept_mark } else { self.repo_extensions.iter().any(|e| e.pkg == pkg && e.installed_code > 0) };
+        let name = self.repo_extensions.iter().find(|e| e.pkg == pkg).map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |e| e.name.clone());
+        if !ok {
+            let verb = if was_installed { "update" } else { "install" };
+            // The reason only when it tells a person what to do; never a path or a code.
+            self.toast(match Self::ext_short_reason(why) {
+                Some(r) => format!("Couldn't {verb} {name}: {r}. Nothing changed."),
+                None => format!("Couldn't {verb} {name}. Nothing changed."),
+            });
+            return;
+        }
+        let in_use: Option<i64> = why.trim().parse().ok();
+        let mut stale = false;
+        for e in self.repo_extensions.iter_mut().filter(|e| e.pkg == pkg) {
+            let now = in_use.unwrap_or(e.code);
+            stale |= now < e.code;
+            e.installed_code = now;
+        }
+        let version = self.repo_extensions.iter().find(|e| e.pkg == pkg).map(|e| e.version.clone()).unwrap_or_default();
+        self.toast(match (stale, was_installed) {
+            (true, _) => format!("{name} is still the older version. Nothing changed."),
+            (false, true) => format!("{name} updated to v{version}"),
+            (false, false) => format!("{name} installed"),
+        });
+    }
+
+    /// The few reasons worth saying: what a person can act on.
+    fn ext_short_reason(why: &str) -> Option<&'static str> {
+        let w = why.to_ascii_lowercase();
+        let has = |ws: &[&str]| ws.iter().any(|x| w.contains(x));
+        if has(&["no room", "enospc", "no space"]) {
+            Some("no storage space")
+        } else if has(&["unable to resolve", "unknownhost", "timeout", "timed out", "failed to connect", "connection", "network", "couldn't download", "broke off"]) {
+            Some("no connection")
+        } else {
+            None
+        }
+    }
+
+    /// The row's more button asks first: "Remove X?" with Cancel and a red Remove. Nothing is
+    /// removed by this call.
+    pub fn ask_remove_extension(&mut self, ext: &RepoExtension) {
+        self.history_dialog = Some(ui_history::HistoryDialog {
+            count: 0,
+            title: format!("Remove {}?", ext.name),
+            text: "Your library stays.".into(),
+            go: "Remove".into(),
+            ext_pkg: Some(ext.pkg.clone()),
+        });
+    }
+
+    /// The red Remove of that question: takes the extension off.
+    pub fn confirm_remove_extension(&mut self, pkg: &str) {
+        let name = self.repo_extensions.iter().find(|e| e.pkg == pkg).map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |e| e.name.clone());
+        if self.ext_removing.contains(pkg) || self.ext_installing.contains(pkg) {
+            self.toast(format!("{name} is busy, try again in a moment"));
+            return;
+        }
+        self.ext_removing.insert(pkg.to_string());
+        self.toast(format!("Removing {name}..."));
+        self.cmds.push(AppCmd::RemoveExtension { pkg_name: pkg.to_string() });
+    }
+
+    /// The row's more button: opens the menu (Open when an update waits, and Remove) from it.
+    pub fn open_extension_menu(&mut self, ext: RepoExtension, from: Rect) {
+        let mut menu = CoverMenu { target: MenuFor::Extension(ext), from, categories: false, on_page: true, entries: Vec::new(), layout: CoverMenuLayout::default() };
+        self.fill_menu(&mut menu);
+        self.cover_menu = Some(menu);
+    }
+
+    /// Which of an extension's language sources Open shows. The languages the person chose, in
+    /// the order they chose them; with All chosen, the extension's own all-languages list when it
+    /// has one, then the device language, then English, then the first. The phone lists sources
+    /// sorted by code, so "first" alone used to open Afrikaans, which is often empty.
+    fn pick_language_source(&self, mine: &[SourceInfo]) -> Option<SourceInfo> {
+        let by = |code: &str| mine.iter().find(|s| s.lang.eq_ignore_ascii_case(code));
+        let chosen = &self.settings.source_langs;
+        let picked = if chosen.is_empty() {
+            by("all").or_else(|| by(&self.system_lang)).or_else(|| by("en"))
+        } else {
+            chosen.iter().find_map(|l| by(l))
         };
-        self.toast(msg);
+        picked.or_else(|| by("all")).or_else(|| by("en")).or_else(|| mine.first()).cloned()
+    }
+
+    /// Opens an installed extension's site (the row's Open).
+    pub fn tap_open_extension(&mut self, ext: RepoExtension) {
+        let mine: Vec<SourceInfo> = self.sources.iter().filter(|s| s.pkg_name == ext.pkg).cloned().collect();
+        match self.pick_language_source(&mine) {
+            Some(src) => self.open_source(src.clone()),
+            None => self.toast(format!("{} has no site to open", ext.name)),
+        }
+    }
+
+    /// The phone finished (or gave up on) removing `pkg`.
+    pub fn on_extension_removed(&mut self, pkg: &str, ok: bool, why: &str) {
+        self.ext_removing.remove(pkg);
+        let name = self.repo_extensions.iter().find(|e| e.pkg == pkg).map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |e| e.name.clone());
+        if !ok {
+            self.toast(if why.contains("through Android") {
+                format!("{name} came from Android. Remove it in Android's app settings.")
+            } else {
+                format!("Couldn't remove {name}. Nothing changed.")
+            });
+            return;
+        }
+        for e in self.repo_extensions.iter_mut().filter(|e| e.pkg == pkg) {
+            e.installed_code = 0;
+        }
+        self.sources.retain(|s| s.pkg_name != pkg);
+        self.toast(format!("{name} removed"));
     }
 
     pub fn repo_extension_count(&self, repo: &ExtensionRepo) -> usize {
@@ -8876,6 +9223,22 @@ impl AppState {
         if kind == PROMPT_SETUP_LANG_SEARCH {
             self.setup_lang_query = text.trim().to_string();
             self.scroll_y = 0.0;
+            return;
+        }
+        if kind == PROMPT_TRACK_PASTE {
+            self.on_tracking_pasted(text);
+            return;
+        }
+        if kind == PROMPT_TRACK_SEARCH {
+            self.on_tracking_search_typed(&text, db);
+            return;
+        }
+        if matches!(kind, PROMPT_TRACK_PROGRESS | PROMPT_TRACK_SCORE | PROMPT_TRACK_DATE) {
+            self.on_tracking_typed(kind, &text, db);
+            return;
+        }
+        if kind == PROMPT_ADDON_SOURCE {
+            self.on_addon_source_typed(&text, db);
             return;
         }
         if kind == PROMPT_TORRENTIO_LINK {
@@ -9402,6 +9765,9 @@ pub fn deduplicate_chapters(chapters: &[ChapterItem]) -> Vec<ChapterItem> {
 #[cfg(test)]
 #[path = "ui_fix_tests.rs"]
 mod fix_tests;
+#[cfg(test)]
+#[path = "basic_actions_tests.rs"]
+mod basic_actions_tests;
 
 #[cfg(test)]
 #[path = "anime_tests.rs"]
@@ -9560,10 +9926,22 @@ pub use ui_history::{HistCell, HistoryDialog, HistoryRow};
 mod ui_downloads;
 #[path = "ui_addons.rs"]
 mod ui_addons;
+#[path = "ui_tracking.rs"]
+mod ui_tracking;
+pub use ui_tracking::{TrackerAccount, TrackingState};
+#[path = "ui_tracking_settings.rs"]
+mod ui_tracking_settings;
+pub use ui_tracking_settings::{TrackAlert, TrackingQuestion};
+#[path = "ui_tracking_pages.rs"]
+mod ui_tracking_pages;
+pub use ui_tracking_pages::{fit_line2, LibraryMatch, LinkLibrary, LogSource, PageAct, PageEnd, PageGeo, PageRow, PageView, Rank, Seg};
+#[path = "ui_tracking_sheet.rs"]
+mod ui_tracking_sheet;
+pub use ui_tracking_sheet::{Edit, TrackingAct, TrackingLayout, TrackingPanel, TrackingRow, TrackingSearch, TrackingSheet};
 #[path = "ui_torrentio.rs"]
 mod ui_torrentio;
 pub use ui_torrentio::{TORRENTIO_NOTICE_OK, TORRENTIO_NOTICE_TEXT, TORRENTIO_NOTICE_TITLE};
-pub use ui_addons::{AddonRowAt, ADDON_ROW_DP, QUALCOMM_DOWNLOAD_BYTES};
+pub use ui_addons::{AddonRowAt, AddonSourceRowAt, AddonSourceButton, ADDON_ROW_DP, QUALCOMM_DOWNLOAD_BYTES, SOURCE_ROW_DP, SOURCE_TITLE};
 #[cfg(test)]
 #[path = "addons_tests.rs"]
 mod addons_tests;
@@ -9581,8 +9959,17 @@ mod pick_page_tests;
 mod ui_versions;
 #[path = "ui_file_tracks.rs"]
 mod ui_file_tracks;
+#[path = "ui_tio_lang.rs"]
+mod ui_tio_lang;
+pub use ui_tio_lang::{ROW_SHOW, place_language, row_language_text, start_track, version_hidden};
+#[cfg(test)]
+#[path = "tio_lang_tests.rs"]
+mod tio_lang_tests;
 pub use ui_file_tracks::SubtitleRow;
 pub use ui_versions::VersionRow;
+#[cfg(test)]
+#[path = "addon_source_ui_tests.rs"]
+mod addon_source_ui_tests;
 #[cfg(test)]
 #[path = "torrentio_settings_tests.rs"]
 mod torrentio_settings_tests;
@@ -9604,7 +9991,7 @@ mod ui_choices;
 pub use ui_choices::{AppearanceRow, Choice, DataRow, BIG_ROW_NAME, BIG_ROW_NOTE, CATEGORIES_ADD_WORD};
 #[path = "ui_site_error.rs"]
 mod ui_site_error;
-pub use ui_site_error::ErrButton;
+pub use ui_site_error::{ErrButton, EMPTY_ANSWER};
 /// A computer's Manga | Anime switch, and the gap above it when it has a row of its own.
 pub const DESK_SWITCH_W_DP: f32 = 220.0;
 /// The room the title of a main tab gets before the Manga | Anime switch on a computer: the same
@@ -9820,6 +10207,8 @@ mod other_side_tests;
 #[cfg(test)]
 #[path = "site_error_tests.rs"]
 mod site_error_tests;
+#[path = "site_error_fix_tests.rs"]
+mod site_error_fix_tests;
 
 #[cfg(test)]
 #[path = "ext_tab_tests.rs"]
@@ -9888,6 +10277,24 @@ mod player_fullscreen_tests;
 #[cfg(test)]
 #[path = "file_tracks_tests.rs"]
 mod file_tracks_tests;
+#[cfg(test)]
+#[path = "tracking_tests.rs"]
+mod tracking_tests;
+#[cfg(test)]
+#[path = "tracking_settings_tests.rs"]
+mod tracking_settings_tests;
+#[cfg(test)]
+#[path = "tracking_hidden_tests.rs"]
+mod tracking_hidden_tests;
+#[cfg(test)]
+#[path = "tracking_sheet_tests.rs"]
+mod tracking_sheet_tests;
+#[cfg(test)]
+#[path = "tracking_search_tests.rs"]
+mod tracking_search_tests;
+#[cfg(test)]
+#[path = "tracking_pages_tests.rs"]
+mod tracking_pages_tests;
 
 /// The speed a list glides at after a finger lifts. `vel` is the finger's speed at the lift and
 /// `prev` the glide it put its finger down on. Below Android's usual minimum fling speed (50 dp/s)

@@ -36,7 +36,28 @@ const KNOWN: &[(ModalKind, &str)] = &[];
 
 /// The chapter and episode list, and the version list: one panel with other rows.
 fn is_list(kind: ModalKind) -> bool {
-    matches!(kind, ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles | ModalKind::PickLoading | ModalKind::PickList | ModalKind::PickFailed)
+    matches!(kind, ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles | ModalKind::PickLoading | ModalKind::PickList | ModalKind::PickFailed | ModalKind::LanguageList | ModalKind::TrackSignIn | ModalKind::TrackSheet | ModalKind::TrackSearch)
+}
+
+/// Where a list kind's parts are: the chapter and version lists', or the tracking panels'.
+fn layout(st: &AppState, kind: ModalKind) -> manga_core::ui::TrackingLayout {
+    if matches!(kind, ModalKind::TrackSignIn | ModalKind::TrackSheet | ModalKind::TrackSearch) {
+        return st.tracking_sheet_layout().unwrap().1;
+    }
+    let l = st.jump_layout().unwrap();
+    manga_core::ui::TrackingLayout { panel: l.panel, bar: l.bar, head: l.head, list: l.list, row_h: l.row_h }
+}
+
+/// What the rows are: whether any has one line only, the section-heading (sentence) rows' places,
+/// and the open row's place.
+fn rows_info(st: &AppState, kind: ModalKind) -> (bool, Vec<Rect>, Option<Rect>) {
+    if let Some(p) = st.tracking_panel().filter(|_| matches!(kind, ModalKind::TrackSignIn | ModalKind::TrackSheet | ModalKind::TrackSearch)) {
+        let heads = p.rows.iter().enumerate().filter(|(_, r)| r.sentence).filter_map(|(i, _)| st.tracking_row_rect(i)).collect();
+        return (true, heads, None);
+    }
+    let Some(j) = st.jump_rows() else { return (false, Vec::new(), None) };
+    let heads = j.rows.iter().enumerate().filter(|(_, r)| r.heading).filter_map(|(i, _)| st.jump_row_rect(i)).collect();
+    (j.rows.iter().any(|r| r.sub.is_empty()), heads, j.current.and_then(|c| st.jump_row_rect(c)))
 }
 
 fn setup(look: Look, size: (&str, f32, f32, f32, bool)) -> SampleSetup {
@@ -159,7 +180,7 @@ fn every_panel_sheet_and_menu_keeps_the_shared_spacing_rules() {
                 if size.0 == "phone" || is_list(kind) && size.0 == "landscape" {
                     visited.push(kind);
                 }
-                let radius = if look == Look::Classic { 0.0 } else if matches!(kind, ModalKind::History | ModalKind::AddonQuestion | ModalKind::Migrate) { 38.0 * d } else { 32.0 * d };
+                let radius = if look == Look::Classic { 0.0 } else if matches!(kind, ModalKind::History | ModalKind::AddonQuestion | ModalKind::AddonSource | ModalKind::Migrate | ModalKind::TrackQuestion) || (matches!(kind, ModalKind::TrackSignIn | ModalKind::TrackSheet | ModalKind::TrackSearch) && layout(&st, kind).bar.is_none()) { 38.0 * d } else { 32.0 * d };
                 let positions: &[Option<f32>] = &[None, Some(0.0), Some(0.5), Some(1.0)];
                 for (pi, &frac) in positions.iter().enumerate() {
                     if let Some(f) = frac {
@@ -181,7 +202,7 @@ fn every_panel_sheet_and_menu_keeps_the_shared_spacing_rules() {
                             // A list's words start where the layout puts them (the text's advance box):
                             // a letter that overhangs its box ("J" of "Japanese", 1.3 dp) is not a
                             // different edge. The heading and the rows are both read this way.
-                            let l = st.jump_layout().unwrap();
+                            let l = layout(&st, kind);
                             let row = Rect::new(l.list.x, l.list.y, l.list.w, l.row_h);
                             let rows_x = gp::list_row_grid(row, false, false, d).text_x;
                             left = if l.bar.is_none() { rows_x.min(l.head.x) } else { rows_x } - panel.x;
@@ -199,13 +220,13 @@ fn every_panel_sheet_and_menu_keeps_the_shared_spacing_rules() {
                         t.put(kind, look, size.0, "nothing in the corner curve", bad.clone().unwrap_or_else(|| "clear".into()), bad.is_none());
                     }
                     if is_list(kind) {
-                        let l = st.jump_layout().unwrap();
+                        let l = layout(&st, kind);
                         let (list, row_h) = (l.list, l.row_h);
                         let band = longest_blank(&g, list, d);
                         // Between the words of two rows with a grey line there is half a row; a one-line
                         // row (or a heading) has no second line, so its neighbours' words are a row
                         // less one line of ink apart: nothing is padded to hide that.
-                        let one_line = st.jump_rows().is_some_and(|j| j.rows.iter().any(|r| r.sub.is_empty()));
+                        let one_line = rows_info(&st, kind).0;
                         let allowed = if one_line { row_h / d - ONE_LINE_INK_DP } else { row_h / d * 0.5 };
                         let waits = matches!(kind, ModalKind::PickLoading | ModalKind::PickFailed);
                         if !waits {
@@ -230,9 +251,8 @@ fn every_panel_sheet_and_menu_keeps_the_shared_spacing_rules() {
                             // A section heading row: its words start on the rows' left edge (to the
                             // advance box, 2 dp for stray ink), stand centred in the row, and no
                             // divider is drawn in it or touches it.
-                            let heads: Vec<usize> = st.jump_rows().map(|j| j.rows.iter().enumerate().filter(|(_, r)| r.heading).map(|(i, _)| i).collect()).unwrap_or_default();
-                            for hi in heads {
-                                let Some(row) = st.jump_row_rect(hi).filter(|r| r.y >= list.y - 0.5 && r.y + r.h <= list.y + list.h + 0.5) else { continue };
+                            for row in rows_info(&st, kind).1 {
+                                let Some(row) = Some(row).filter(|r| r.y >= list.y - 0.5 && r.y + r.h <= list.y + list.h + 0.5) else { continue };
                                 let words: Vec<&&Instance> = g.iter().filter(|i| i.rect[1] >= row.y && i.rect[1] + i.rect[3] <= row.y + row.h).collect();
                                 if words.is_empty() {
                                     t.put(kind, look, size.0, "heading row words", "none drawn".into(), false);
@@ -254,7 +274,7 @@ fn every_panel_sheet_and_menu_keeps_the_shared_spacing_rules() {
                                 t.put(kind, look, size.0, "dividers run from the words to 16 dp short of the side", format!("{} dividers", divs.len()), right_ok && left_ok);
                             }
                             // Highlight: the open row's bar, inset the same on all four sides.
-                            let cur = st.jump_rows().and_then(|j| j.current).and_then(|c| st.jump_row_rect(c));
+                            let cur = rows_info(&st, kind).2;
                             if let Some(row) = cur {
                                 let hl = new.iter().find(|i| i.params[3] == KIND_SHAPE && seen(i) && i.rect[2] > panel.w * 0.8 && i.rect[3] > 30.0 * d && i.rect[3] < row.h * 1.01 && (i.rect[1] - row.y).abs() < row.h * 0.5);
                                 match hl {
@@ -295,7 +315,7 @@ fn every_panel_sheet_and_menu_keeps_the_shared_spacing_rules() {
 /// The same state with the panel closed (the page as it is behind).
 fn close_it(st: &mut AppState, kind: ModalKind) {
     match kind {
-        ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles | ModalKind::PickLoading | ModalKind::PickList | ModalKind::PickFailed => st.close_jump_list(),
+        ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles | ModalKind::PickLoading | ModalKind::PickList | ModalKind::PickFailed | ModalKind::LanguageList => st.close_jump_list(),
         ModalKind::PlayerPanel => {
             if let Some(p) = st.player.as_mut() {
                 p.drawer_open = false;

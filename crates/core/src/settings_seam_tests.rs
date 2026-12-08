@@ -41,7 +41,6 @@ fn the_narrow_appearance_page_and_the_wide_one_have_the_same_switches() {
     // It sits right under Frosted glass and above the first row.
     assert!(r.y >= a.frosted.unwrap().y + a.frosted.unwrap().h);
     assert!(r.y + r.h <= a.rows[0].y + 0.01);
-    assert_eq!(wide.reduce_motion_text(), narrow.reduce_motion_text());
 }
 
 #[test]
@@ -90,21 +89,6 @@ fn every_row_of_every_narrow_section_is_on_the_wide_page_and_does_the_same() {
                 assert_eq!(n.screen, w.screen, "{sec:?} row {i} ({}): opens the same page", nrows[i].0);
             }
         }
-    }
-}
-
-#[test]
-fn the_reduce_motion_note_stops_saying_it_follows_the_device_once_the_switch_was_used() {
-    let db = MangaDb::open_in_memory().unwrap();
-    for desktop in [true, false] {
-        let mut st = AppState::new(1.0);
-        st.desktop = desktop;
-        assert!(st.reduce_motion_text().contains("Follows"), "before: it says the device decides");
-        st.toggle_reduce_motion(&db);
-        assert!(!st.reduce_motion_text().contains("Follows"), "{desktop}: {}", st.reduce_motion_text());
-        assert!(st.reduce_motion_text().starts_with("No bouncing or sliding"));
-        st.toggle_reduce_motion(&db);
-        assert!(!st.reduce_motion_text().contains("Follows"), "off by hand says the same");
     }
 }
 

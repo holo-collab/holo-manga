@@ -72,6 +72,15 @@ class ExtensionHost(private val context: Context) {
     /** The source object behind an id, manga or anime (for settings screens). */
     fun sourceObject(sourceId: Long): Any? = resolveSource(sourceId)?.source ?: animeSources[sourceId]?.source
 
+    /** Loads the installed extensions if nothing has yet (a closed-app job starts without them). */
+    fun ensureLoaded() {
+        if (!loadedOnce) synchronized(this) { if (!loadedOnce) reloadExtensions() }
+    }
+
+    /** The saved settings of a loaded source, null when no extension is loaded for it. */
+    fun preferencesOf(sourceId: Long, name: String): android.content.SharedPreferences? =
+        if (sourceObject(sourceId) == null) null else context.getSharedPreferences(name, Context.MODE_PRIVATE)
+
     fun sourceName(sourceId: Long): String =
         resolveSource(sourceId)?.source?.name ?: animeSources[sourceId]?.source?.name ?: "Extension settings"
 
@@ -84,6 +93,11 @@ class ExtensionHost(private val context: Context) {
     private val sources = ConcurrentHashMap<Long, LoadedSource>()
     private val sourceAliases = ConcurrentHashMap<Long, LoadedSource>()
     private val installedVersions = ConcurrentHashMap<String, Long>()
+    /** The versions of every extension file found at the last load, loaded or not. */
+    private val fileVersions = ConcurrentHashMap<String, Long>()
+    /** Why an extension file gave no sources at the last load. */
+    private val loadErrors = ConcurrentHashMap<String, String>()
+    private val sourcesPerPackage = ConcurrentHashMap<String, Int>()
     private val network: NetworkHelper get() = Injekt.get()
 
     /** The shared client (cookies, Cloudflare solving, default User-Agent). */
@@ -101,17 +115,16 @@ class ExtensionHost(private val context: Context) {
     @Synchronized
     private fun addSource(s: Source, pkg: String, isNsfw: Boolean) {
         sources[s.id] = LoadedSource(s, pkg, isNsfw)
+        sourcesPerPackage.merge(pkg, 1, Int::plus)
         if (s is ConfigurableSource) {
             runCatching { LanguageDefaults.apply(context.getSharedPreferences("source_${s.id}", Context.MODE_PRIVATE), s.lang) }
         }
     }
 
-    fun reloadExtensions(): String {
-        sources.clear()
-        animeSources.clear()
-        sourceAliases.clear()
-        installedVersions.clear()
+    @Volatile private var loadedOnce = false
 
+    /** The extensions installed right now (Android's own packages, and our private copies), newest version of each. */
+    private fun collectCandidates(): LinkedHashMap<String, Pair<PackageInfo, String>> {
         val pm = context.packageManager
         val flags = PackageManager.GET_CONFIGURATIONS or PackageManager.GET_META_DATA
 
@@ -159,10 +172,30 @@ class ExtensionHost(private val context: Context) {
             }
         }
 
+        return candidates
+    }
+
+    fun reloadExtensions(): String {
+        sources.clear()
+        animeSources.clear()
+        sourceAliases.clear()
+        installedVersions.clear()
+        fileVersions.clear()
+        loadErrors.clear()
+        sourcesPerPackage.clear()
+        loadedOnce = true
+
+        val candidates = collectCandidates()
+
         for ((pkg, pair) in candidates) {
             val (pi, apkPath) = pair
-            installedVersions[pkg] = versionCodeOf(pi)
+            fileVersions[pkg] = versionCodeOf(pi)
             loadExtensionPackage(pi, apkPath)
+        }
+        // Installed means loaded: a file whose classes would not load is not offered as installed.
+        for ((pkg, v) in ExtLoad.loadedVersions(fileVersions.toMap(), sourcesPerPackage.toMap())) installedVersions[pkg] = v
+        for (pkg in fileVersions.keys - installedVersions.keys) {
+            Log.w(TAG, "Extension $pkg is on disk but gave no sources: ${loadErrors[pkg] ?: "no reason"}")
         }
 
         // Alias TachiyomiSY built-in E-Hentai (6901) and ExHentai (6902) to the installed
@@ -241,10 +274,16 @@ class ExtensionHost(private val context: Context) {
     }
 
     private fun loadExtensionPackage(pi: PackageInfo, apkPath: String) {
-        val meta = pi.applicationInfo?.metaData ?: return
+        val meta = pi.applicationInfo?.metaData ?: run {
+            loadErrors[pi.packageName] = "the file has no extension details"
+            return
+        }
         val anime = isAnimeExtension(pi)
         val classNames = meta.getString(if (anime) ANIME_META_CLASS else META_CLASS)
-            ?.split(";")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: return
+            ?.split(";")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: run {
+                loadErrors[pi.packageName] = "the file names no source classes"
+                return
+            }
         val isNsfw = meta.getInt(if (anime) ANIME_META_NSFW else META_NSFW, 0) == 1
         val libDir = pi.applicationInfo?.nativeLibraryDir
         try {
@@ -260,20 +299,23 @@ class ExtensionHost(private val context: Context) {
                                 addSource(s, pi.packageName, isNsfw)
                             }
                         }
-                        is AnimeSource -> animeSources[obj.id] = LoadedAnime(obj, pi.packageName, isNsfw)
+                        is AnimeSource -> { animeSources[obj.id] = LoadedAnime(obj, pi.packageName, isNsfw); sourcesPerPackage.merge(pi.packageName, 1, Int::plus) }
                         is AnimeSourceFactory -> {
                             for (s in obj.createSources()) {
                                 animeSources[s.id] = LoadedAnime(s, pi.packageName, isNsfw)
+                                sourcesPerPackage.merge(pi.packageName, 1, Int::plus)
                             }
                         }
                         else -> Log.w(TAG, "Unknown extension class type: $fqcn")
                     }
                 } catch (t: Throwable) {
                     Log.e(TAG, "Failed instantiating $fqcn (${pi.packageName}): ${t.javaClass.simpleName}: ${t.message}")
+                    loadErrors[pi.packageName] = "${t.javaClass.simpleName}: ${t.message}".take(300)
                 }
             }
         } catch (t: Throwable) {
             Log.e(TAG, "Failed creating ClassLoader for ${pi.packageName}: ${t.message}")
+            loadErrors[pi.packageName] = "${t.javaClass.simpleName}: ${t.message}".take(300)
         }
     }
 
@@ -290,7 +332,7 @@ class ExtensionHost(private val context: Context) {
     fun fetchSourceFeed(sourceId: Long, feedKind: Int, query: String, page: Int, filtersJson: String = ""): Triple<String, Boolean, String> {
         if (tio.owns(sourceId)) return tio.feed(sourceId, feedKind, query, page)
         animeSources[sourceId]?.let { return fetchAnimeFeed(sourceId, it, feedKind, query, page, filtersJson) }
-        val loaded = resolveSource(sourceId) ?: return Triple("[]", false, "Source not found")
+        val loaded = resolveSource(sourceId) ?: return Triple("[]", false, "This extension isn't installed any more")
         val cat = loaded.source as? CatalogueSource ?: return Triple("[]", false, "Source cannot be browsed")
         return try {
             val mp = kotlinx.coroutines.runBlocking {
@@ -311,7 +353,7 @@ class ExtensionHost(private val context: Context) {
             Triple(arr.toString(), mp.hasNextPage, "")
         } catch (t: Throwable) {
             Log.e(TAG, "fetchSourceFeed($sourceId) failed", t)
-            Triple("[]", false, friendlyError(t))
+            Triple("[]", false, friendlyError(t).ifBlank { t.javaClass.simpleName })
         }
     }
 
@@ -1122,10 +1164,50 @@ class ExtensionHost(private val context: Context) {
                 part.delete()
                 return Pair(false, "could not replace the old copy")
             }
-            Pair(true, "")
+            // On success the message is the version code of the file now in place.
+            Pair(true, versionCodeOf(pi).toString())
         } catch (t: Throwable) {
             Log.e(TAG, "installPrivateExtension($pkgName) failed", t)
             part.delete()
+            Pair(false, installError(t))
+        }
+    }
+
+    /** True when what is installed now differs from what was loaded (a package removed or updated outside the app). */
+    fun installedChanged(): Boolean {
+        if (!loadedOnce) return false
+        val now = collectCandidates().mapValues { versionCodeOf(it.value.first) }
+        return now != fileVersions.toMap()
+    }
+
+    /** The loaded extensions' versions as {"package": code}. */
+    fun installedVersionsJson(): String = JSONObject(installedVersions.toMap()).toString()
+
+    /** The version code of the loaded copy of [pkg], or null when it is not loaded. */
+    fun installedVersionOf(pkg: String): Long? = installedVersions[pkg]
+
+    /** Why [pkg] is on disk but not loaded, for the words after an install. */
+    fun notLoadedWhy(pkg: String): String = ExtLoad.notLoadedWhy(loadErrors[pkg])
+
+    /**
+     * Removes the private copy of an extension. An extension installed through Android itself
+     * cannot be removed here: that is said plainly. Returns (ok, why it failed).
+     */
+    fun removePrivateExtension(pkgName: String): Pair<Boolean, String> {
+        val safePkg = pkgName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val target = File(privateExtDir(), "$safePkg$PRIVATE_EXT_SUFFIX")
+        return try {
+            if (!target.exists()) {
+                val system = runCatching { context.packageManager.getPackageInfo(pkgName, 0) }.isSuccess
+                return if (system) Pair(false, "it was installed through Android, so remove it in Android's app settings")
+                else Pair(false, "its file was not found")
+            }
+            target.setWritable(true, false)
+            if (!target.delete()) return Pair(false, "the file is in use and could not be deleted")
+            File(privateExtDir(), "$safePkg.part").delete()
+            Pair(true, "")
+        } catch (t: Throwable) {
+            Log.e(TAG, "removePrivateExtension($pkgName) failed", t)
             Pair(false, installError(t))
         }
     }
@@ -1135,6 +1217,8 @@ class ExtensionHost(private val context: Context) {
         val msg = t.message?.trim().orEmpty()
         val kind = t.javaClass.simpleName
         return when {
+            msg.contains("EACCES") || msg.contains("EPERM") -> "the app is not allowed to save the file"
+            msg.contains("ENOSPC") -> "the phone has no room left for the file"
             msg.isEmpty() -> kind
             msg.none { it.isLetter() } -> "$kind $msg"
             else -> friendlyError(t)

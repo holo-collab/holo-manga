@@ -1,3 +1,4 @@
+pub mod addon_source;
 pub mod addons;
 pub mod backup;
 pub mod budget;

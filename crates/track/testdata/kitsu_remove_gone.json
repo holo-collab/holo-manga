@@ -1,0 +1,1 @@
+{"errors":[{"message":"Couldn't find LibraryEntry with 'id'=9999","path":["libraryEntry","delete"]}],"data":{"libraryEntry":{"delete":null}}}

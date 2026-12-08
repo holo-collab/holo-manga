@@ -279,7 +279,7 @@ fn the_version_rows_are_the_normal_lists_rows() {
     let mut list = (**st.jump_list.as_ref().unwrap()).clone();
     list.rows[0].name = "1080p · 1.4 GB · 152 sharers · Japanese + English".into();
     let n = list.rows.len();
-    list.rows.push(JumpRow { idx: n, name: "Show 3 hidden versions".into(), sub: String::new(), read: false, current: false, downloaded: false, heading: false });
+    list.rows.push(JumpRow { idx: n, name: "Show 3 hidden versions".into(), sub: String::new(), read: false, current: false, downloaded: false, heading: false, lang: String::new() });
     st.jump_list = Some(std::sync::Arc::new(list));
     let big: Vec<String> = st.bs_versions_view().unwrap().rows.iter().map(|r| r.label.clone()).collect();
     assert_eq!(big[0], "1080p · 1.4 GB · 152 sharers · Japanese + English");

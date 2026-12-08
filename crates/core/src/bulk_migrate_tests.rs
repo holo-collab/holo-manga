@@ -256,3 +256,79 @@ fn ticked_sources_move_all_their_manga() {
     assert_eq!(titles, vec!["A", "B", "C"]);
     assert!(st.migrate_sources_selected.is_empty());
 }
+
+#[test]
+fn migration_takes_the_links_along_and_sends_nothing() {
+    let (db, mut st, olds) = state();
+    st.tracking.accounts.push(TrackerAccount { tracker: 2, name: "Holo Tester".into(), expired: false });
+    for old in &olds {
+        let l = crate::model::TrackLink { tracker_id: 2, remote_id: 1234, title: old.title.clone(), last_chapter_read: 7.0, ..Default::default() };
+        holo_track::store::save_link(db.conn(), old.id, &l).unwrap();
+    }
+    st.select_all_for_migrate();
+    st.start_bulk_migrate();
+    let titles: Vec<String> = st.bulk.as_ref().unwrap().items.iter().map(|i| i.old.title.clone()).collect();
+    for t in &titles {
+        st.on_global_search_loaded(6, t, vec![hit(6, t)], None);
+        st.on_global_search_loaded(7, t, vec![], None);
+    }
+    st.cmds.clear();
+    st.run_bulk_migrate(true, 1000, &db);
+    for t in &titles {
+        st.on_chapters_loaded(6, &format!("/6/{t}"), vec![], None, 2000, &db);
+    }
+    let moved: Vec<MangaItem> = db.list_library(None, "", 0).unwrap().into_iter().filter(|m| m.source_id == 6).collect();
+    assert_eq!(moved.len(), 2);
+    for m in &moved {
+        assert_eq!(db.list_tracks(m.id).unwrap().len(), 1, "{}", m.title);
+    }
+    assert!(!st.take_cmds().iter().any(|c| matches!(c, AppCmd::Tracking(_) | AppCmd::OpenInBrowser { .. } | AppCmd::ScheduleTrackingJob { .. })));
+    assert_eq!(holo_track::store::waiting(db.conn()).unwrap(), 0);
+}
+
+// ---- self-hosted links follow a title only to the same extension ----
+
+const KOMGA_PKG: &str = "eu.kanade.tachiyomi.extension.all.komga";
+
+fn komga_source(id: i64, base: &str) -> SourceInfo {
+    SourceInfo { id, name: format!("Komga {id}"), lang: "all".into(), pkg_name: KOMGA_PKG.into(), base_url: base.into(), ..Default::default() }
+}
+
+/// Migrates the first title from source 5 to source 6 with links: Komga, and AniList.
+fn migrated_with_links(sources: Vec<SourceInfo>) -> (MangaDb, i64) {
+    use holo_track::trackers::{ANILIST, KOMGA};
+    let (db, mut st, olds) = started();
+    st.sources = sources;
+    let _ = olds;
+    let old = st.bulk.as_ref().unwrap().items[0].old.clone();
+    let l = |tracker, url: &str| crate::model::TrackLink { tracker_id: tracker, remote_id: 3, title: old.title.clone(), last_chapter_read: 12.0, tracking_url: url.into(), ..Default::default() };
+    holo_track::store::save_link(db.conn(), old.id, &l(KOMGA, "http://old.test/api/v1/series/AA")).unwrap();
+    holo_track::store::save_link(db.conn(), old.id, &l(ANILIST, "https://anilist.co/manga/3")).unwrap();
+    let q = old.title.clone();
+    st.on_global_search_loaded(6, &q, vec![hit(6, &q)], None);
+    st.on_global_search_loaded(7, &q, vec![], None);
+    st.toggle_bulk_include(1);
+    st.run_bulk_migrate(true, 1000, &db);
+    st.on_chapters_loaded(6, &format!("/6/{q}"), vec![], None, 2000, &db);
+    let new = db.list_library(None, "", 0).unwrap().into_iter().find(|m| m.source_id == 6).unwrap();
+    (db, new.id)
+}
+
+#[test]
+fn migrating_to_another_komga_source_rewrites_the_link() {
+    use holo_track::trackers::{ANILIST, KOMGA};
+    let (db, new_id) = migrated_with_links(vec![src(5, "Old"), komga_source(6, "http://new.test"), src(7, "Seven")]);
+    // The old source is not Komga here, so only the new one's ownership matters.
+    let k = holo_track::store::get_link(db.conn(), new_id, KOMGA).unwrap().expect("the Komga link went along");
+    assert!(k.tracking_url.starts_with("http://new.test/6/"), "the address is the new title's, on the new source: {}", k.tracking_url);
+    assert_eq!(k.last_chapter_read, 12.0);
+    assert!(holo_track::store::get_link(db.conn(), new_id, ANILIST).unwrap().is_some());
+}
+
+#[test]
+fn migrating_away_from_komga_drops_only_that_link() {
+    use holo_track::trackers::{ANILIST, KOMGA};
+    let (db, new_id) = migrated_with_links(vec![komga_source(5, "http://old.test"), src(6, "Six"), src(7, "Seven")]);
+    assert!(holo_track::store::get_link(db.conn(), new_id, KOMGA).unwrap().is_none(), "the new source is not Komga");
+    assert!(holo_track::store::get_link(db.conn(), new_id, ANILIST).unwrap().is_some(), "the AniList link is kept");
+}

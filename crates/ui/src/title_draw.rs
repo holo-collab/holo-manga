@@ -70,12 +70,15 @@ fn draw_icon_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     let d = st.density;
     glass::draw_button_body(batch, pal, d, rect, None);
     let (em, weight) = (pal.px(Role::Button, d), pal.weight(Role::Button));
-    let room = (rect.w - 2.0 * 14.0 * d - 28.0 * d).max(8.0);
-    let tw = st.cached_text_w(label, em, || r.measure(label, em, room, weight)).min(room);
-    let total = 20.0 * d + 8.0 * d + tw;
+    // The words get everything but the icon, its gap and a few dp at each side.
+    let room = (rect.w - 2.0 * 4.0 * d - 26.0 * d).max(8.0);
+    let tw = if label.is_empty() { 0.0 } else { st.cached_text_w(label, em, || r.measure(label, em, room, weight)).min(room) };
+    let total = if label.is_empty() { 20.0 * d } else { 20.0 * d + 6.0 * d + tw };
     let x0 = rect.x + (rect.w - total) * 0.5;
     icon(batch, x0 + 10.0 * d, rect.y + rect.h * 0.5);
-    r.text(gl, batch, label, x0 + 28.0 * d, label_baseline(rect.y, rect.h, em), em, room, ink, weight);
+    if !label.is_empty() {
+        r.text(gl, batch, label, x0 + 26.0 * d, label_baseline(rect.y, rect.h, em), em, room, ink, weight);
+    }
 }
 
 fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette) {
@@ -157,6 +160,13 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     }
     if f.download.w > 0.0 {
         draw_icon_button(gl, r, batch, st, pal, f.download, "Download", ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Down, cx, cy, 20.0 * d, ink));
+    }
+
+    // Tracking: the third button while a tracker is signed in (the count alone when narrow).
+    if f.third.w > 0.0 {
+        let (full, short) = st.title_tracking_words();
+        let label = if f.third_short { short } else { full };
+        draw_icon_button(gl, r, batch, st, pal, f.third, &label, ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Chapters, cx, cy, 20.0 * d, ink));
     }
 
     // The description: two lines folded, all of it open.
@@ -487,7 +497,7 @@ fn draw_pull(batch: &mut Batch, st: &mut AppState, pal: &Palette) {
         crate::loading::draw_pull_ring(batch, pal, pull / thr, cx, cy, dia);
     } else {
         let ph = st.spin_phase();
-        crate::draw_ui::draw_spinner(batch, pal, &mut st.spinner_drawn, ph, cx, cy, dia);
+        crate::draw_ui::draw_spinner(batch, pal, &mut st.indicator_drawn, ph, cx, cy, dia);
     }
 }
 
@@ -645,6 +655,7 @@ fn menu_icon(act: TitleAct) -> Option<LineIcon> {
         TitleAct::FindElsewhere => LineIcon::Search,
         TitleAct::RemoveFromLibrary => LineIcon::Trash,
         TitleAct::Migrate => LineIcon::Retry,
+        TitleAct::Tracking => LineIcon::Chapters,
         TitleAct::CopyTitle | TitleAct::SelectText => LineIcon::Copy,
         TitleAct::SearchLibrary | TitleAct::SearchSource | TitleAct::SearchAll => LineIcon::Search,
         _ => return None,
@@ -707,6 +718,7 @@ pub(crate) fn draw_lines_only(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     // The lines keep their places in the finished menu, carried along with its top left corner.
     let (dx, dy) = (shape.x - from.x, shape.y - from.y);
     let (em, mem) = (pal.px(Role::RowTitle, d), pal.px(Role::Meta, d));
+    let lines_from = batch.len();
     for line in lines {
         let rect = Rect::new(line.rect.x + dx, line.rect.y + dy, line.rect.w, line.rect.h);
         let a = shape.words * fade * line_covered(m, rect);
@@ -744,6 +756,10 @@ pub(crate) fn draw_lines_only(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
         if line.tick == Some(true) {
             glass::draw_check(batch, rect.x + rect.w - 16.0 * d - 9.0 * d, rect.y + rect.h * 0.5, 18.0 * d, 2.0 * d, Rgba::hex(pal.accent).with_alpha(a));
         }
+    }
+    // A list that scrolls inside its box shows only what is inside it.
+    if st.choice_menu.is_some() && st.choice_scroll_max() > 0.0 {
+        batch.clip_y(lines_from, m.y + 4.0 * d, m.y + m.h - 4.0 * d);
     }
 }
 

@@ -11,6 +11,7 @@ members = [
     "crates/browser",
     "crates/infer",
     "crates/rtx-player",
+    "crates/track",
 ]
 resolver = "2"
 

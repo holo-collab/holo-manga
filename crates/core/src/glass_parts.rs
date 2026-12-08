@@ -10,6 +10,8 @@ use manga_draw::Rect;
 pub const CONTROL_DP: f32 = 44.0;
 /// The kit's large activity indicator, outer diameter (the player's spinner).
 pub const SPINNER_LARGE_DP: f32 = 35.0;
+/// How many whole steps a second Modern's activity indicator turns (Classic's turns every other).
+pub const INDICATOR_STEPS_S: f32 = 8.0;
 /// Between the back button, the title and the controls of a header.
 pub const HEADER_GAP_DP: f32 = 12.0;
 /// The side margin of everything on a page.
@@ -180,7 +182,7 @@ pub const SEG_MAX: usize = 3;
 /// below the header row, whose controls end 5 above its bottom.
 pub const PAGE_TOP_DP: f32 = 11.0;
 /// The two look cards on Appearance.
-pub const LOOK_CARD_H_DP: f32 = 172.0;
+pub const LOOK_CARD_H_DP: f32 = 154.0;
 /// How far above and below a picture in a list row (a cover, a source's tile): the picture
 /// stays clear of the card's 26 dp curve and the rows do not feel packed.
 pub const THUMB_PAD_Y_DP: f32 = 16.0;

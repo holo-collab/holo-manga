@@ -143,7 +143,7 @@ fn rows_and_taps_line_up() {
     st.on_translation_row(TR_PICTURES, &db);
     assert!(st.settings.translate_pictures);
     assert!(db.load_settings().translate_pictures);
-    assert_eq!(st.translation_rows()[TR_PICTURES].0, "Send text pictures");
+    assert_eq!(st.translation_rows()[TR_PICTURES].0, "Send text pictures to the AI service");
     st.on_translation_row(TR_LATIN, &db);
     st.on_translation_row(TR_PACK, &db);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::DownloadTranslatePack { langs } if langs == "ja,zh")));

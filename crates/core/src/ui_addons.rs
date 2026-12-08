@@ -6,8 +6,9 @@ use super::glass_parts as gp;
 use super::*;
 use crate::addons::*;
 
-/// A row (a card) is this high, dp; rows are 12 apart.
-pub const ADDON_ROW_DP: f32 = 136.0;
+/// A row (a card) is this high, dp: the name, then the state words and the buttons on one line;
+/// rows are 12 apart.
+pub const ADDON_ROW_DP: f32 = 94.0;
 const ADDON_GAP_DP: f32 = 12.0;
 const ADDON_SIDE_DP: f32 = 16.0;
 const BUTTON_H_DP: f32 = 36.0;
@@ -142,6 +143,60 @@ impl AppState {
     pub fn open_addons(&mut self) {
         self.addons.asking_delete = None;
         self.push_screen(Screen::Addons);
+        // Only here, only with the add-on on the device, and once per run: is there a later version?
+        if self.torrentio_ready && !self.addons.tio_update.asked && !self.addons.tio_update.updating {
+            self.addons.tio_update.asked = true;
+            self.cmds.push(AppCmd::CheckTorrentioUpdate {
+                source: self.addon_source(),
+                keys: self.settings.addon_keys.clone(),
+                mobile_data: !self.desktop && self.settings.torrentio_mobile_data,
+            });
+        }
+    }
+
+    /// The host read the source's list: `{"update":"<version>"}` when it names a later version, `{}` when
+    /// it does not, `{"error":..}` when it could not be used. The row changes only for an update.
+    pub fn on_torrentio_update_checked(&mut self, answer: &str) {
+        if !self.torrentio_ready {
+            return;
+        }
+        let version = serde_json::from_str::<serde_json::Value>(answer).ok().and_then(|v| v.get("update")?.as_str().map(String::from));
+        if let Some(v) = version.filter(|v| !v.is_empty()) {
+            self.addons.tio_update.offer = Some(v);
+            self.needs_redraw = true;
+        }
+    }
+
+    /// The host made no check (a metered connection with mobile data off): the next visit may ask again.
+    pub fn on_torrentio_update_skipped(&mut self) {
+        self.addons.tio_update.asked = false;
+    }
+
+    /// Update was pressed: the host fetches the later program and swaps it in, keeping the add-on's data.
+    pub fn addon_update(&mut self, a: Addon) {
+        let up = &self.addons.tio_update;
+        if a != Addon::Torrentio || up.updating || up.offer.is_none() || !matches!(self.addon_state(a), AddonState::Ready { .. }) {
+            return;
+        }
+        if self.player.as_ref().is_some_and(|p| p.torrent_hash.is_some()) {
+            self.toast("Close the video first: Torrentio can't update while it is playing one.");
+            return;
+        }
+        self.addons.tio_update.updating = true;
+        self.cmds.push(AppCmd::UpdateTorrentio { source: self.addon_source(), keys: self.settings.addon_keys.clone() });
+        self.addons.set_run(a, AddonRun::Downloading { done: 0, total: 0 });
+    }
+
+    /// The update is in place. `note` is "restart" when the add-on was already running in this run of the
+    /// app, so the new program starts with the next start of the app.
+    pub fn on_torrentio_updated(&mut self, note: &str) {
+        self.addons.tio_update = crate::addons::TorrentioUpdate { asked: true, offer: None, updating: false };
+        self.addons.clear_run(Addon::Torrentio);
+        if note == "restart" {
+            self.toast("Torrentio updated. Close the app and open it again to run the new version.");
+        } else {
+            self.toast("Torrentio updated");
+        }
     }
 
     /// A greyed choice was clicked: say what it needs and open the page. Nothing is turned on
@@ -173,7 +228,7 @@ impl AppState {
                 self.translate_pack_busy = true;
                 self.cmds.push(AppCmd::DownloadTranslatePack { langs });
             }
-            Addon::Torrentio => self.cmds.push(AppCmd::GetTorrentio),
+            Addon::Torrentio => self.cmds.push(AppCmd::GetTorrentio { source: self.addon_source(), keys: self.settings.addon_keys.clone() }),
         }
         let total = self.addon_download_bytes(a);
         self.addons.set_run(a, AddonRun::Downloading { done: 0, total });
@@ -219,6 +274,13 @@ impl AppState {
 
     /// The download stopped before the end, and why.
     pub fn on_addon_failed(&mut self, a: Addon, why: String) {
+        if a == Addon::Torrentio && self.addons.tio_update.updating {
+            // The old program is still there and still works.
+            self.addons.tio_update.updating = false;
+            self.addons.clear_run(a);
+            self.toast(format!("Couldn't update {}: {why}", a.short()));
+            return;
+        }
         match a {
             Addon::QualcommAi => self.npu_installing = false,
             Addon::TranslationPack => self.translate_pack_busy = false,
@@ -230,6 +292,12 @@ impl AppState {
 
     /// Cancel went through: the partial file is gone.
     pub fn on_addon_cancelled(&mut self, a: Addon) {
+        if a == Addon::Torrentio && self.addons.tio_update.updating {
+            self.addons.tio_update.updating = false;
+            self.addons.clear_run(a);
+            self.toast("Stopped. Torrentio was not changed");
+            return;
+        }
         match a {
             Addon::QualcommAi => self.npu_installing = false,
             Addon::TranslationPack => self.translate_pack_busy = false,
@@ -273,6 +341,8 @@ impl AppState {
             }
             Addon::TranslationPack => self.translate_pack_busy = false,
             Addon::Torrentio => {
+                self.addons.tio_update.offer = None;
+                self.addons.tio_update.updating = false;
                 self.torrentio_settings_forgotten();
                 self.on_torrentio_present(false);
             }
@@ -336,9 +406,17 @@ impl AppState {
         }
     }
 
+    /// Buttons a ready Torrentio row has besides Delete: Settings, and Update when the source offers one.
+    fn addon_extra_buttons(&self, addon: Addon, state: &AddonState) -> usize {
+        if addon != Addon::Torrentio || !matches!(state, AddonState::Ready { .. }) {
+            return 0;
+        }
+        1 + usize::from(self.addons.tio_update.offer.is_some())
+    }
+
     fn addon_button_count(&self, addon: Addon) -> usize {
         let state = self.addon_state(addon);
-        state.buttons().len() + usize::from(addon == Addon::Torrentio && matches!(state, AddonState::Ready { .. }))
+        state.buttons().len() + self.addon_extra_buttons(addon, &state)
     }
 
     /// The rows as drawn, in screen positions.
@@ -357,6 +435,9 @@ impl AppState {
                 // Buttons stand right to left from the card's corner, the last one in the corner.
                 let mut list = state.buttons();
                 if addon == Addon::Torrentio && matches!(state, AddonState::Ready { .. }) {
+                    if self.addons.tio_update.offer.is_some() {
+                        list.insert(0, AddonButton::Update);
+                    }
                     list.insert(0, AddonButton::Settings);
                 }
                 let n = list.len();
@@ -364,7 +445,8 @@ impl AppState {
                     .into_iter()
                     .enumerate()
                     .map(|(i, b)| {
-                        let bw = BUTTON_W_DP * d;
+                        // Three buttons share a narrow card.
+                        let bw = (BUTTON_W_DP * d).min((card.w - (2.0 * CORNER_G_BUTTON_DP + (n as f32 - 1.0) * ADDON_BTN_GAP_DP) * d) / n as f32);
                         let from_right = (n - 1 - i) as f32;
                         (Rect::new(card.x + card.w - CORNER_G_BUTTON_DP * d - bw - from_right * (bw + ADDON_BTN_GAP_DP * d), by, bw, BUTTON_H_DP * d), b)
                     })
@@ -379,7 +461,7 @@ impl AppState {
                     let h = if buttons.is_empty() { block } else { gp::ROW_DESC_LINE_DP * d };
                     Rect::new(text_x, by + (BUTTON_H_DP * d - h) * 0.5, (right - text_x).max(20.0 * d), h)
                 };
-                AddonRowAt { addon, card, buttons, bar: Rect::new(text_x, card.y + 82.0 * d, text_w, 4.0 * d), text_x, text_w, status, stacked }
+                AddonRowAt { addon, card, buttons, bar: Rect::new(text_x, card.y + (ADDON_BAND_TOP_DP - 10.0) * d, text_w, 4.0 * d), text_x, text_w, status, stacked }
             })
             .collect()
     }
@@ -387,7 +469,7 @@ impl AppState {
     /// How far the page scrolls.
     pub fn addons_max_scroll(&self) -> f32 {
         let d = self.density;
-        let rows: f32 = self.addons_listed().into_iter().map(|a| self.addon_row_shape(a).0 + ADDON_GAP_DP).sum();
+        let rows: f32 = self.addons_listed().into_iter().map(|a| self.addon_row_shape(a).0 + ADDON_GAP_DP).sum::<f32>() + self.source_row_dp() + ADDON_GAP_DP;
         let h = (if self.modern() { gp::PAGE_TOP_DP } else { 12.0 } + rows + 16.0) * d;
         (h - (self.page_bottom() - self.header_bottom())).max(0.0)
     }
@@ -410,7 +492,7 @@ impl AppState {
             AddonState::Missing => {
                 let bytes = self.addon_download_bytes(a);
                 if a == Addon::TranslationPack && !self.translate_pack.is_empty() {
-                    (format!("Reads {}. Download adds the languages ticked in Settings", self.translate_pack_names()), false)
+                    (format!("Reads {}", self.translate_pack_names()), false)
                 } else {
                     (if bytes > 0 { format!("Not downloaded · {}", size_words(bytes)) } else { "Not downloaded".to_string() }, false)
                 }
@@ -419,6 +501,9 @@ impl AppState {
             AddonState::Failed(why) => (why, true),
             AddonState::Ready { bytes } => {
                 let mut s = String::from("Ready");
+                if let (Addon::Torrentio, Some(v)) = (a, self.addons.tio_update.offer.as_deref()) {
+                    s = format!("Update available · {v}");
+                }
                 if a == Addon::TranslationPack && !self.translate_pack.is_empty() {
                     s = format!("Ready · reads {}", self.translate_pack_names());
                 }
@@ -447,10 +532,10 @@ impl AppState {
 
     /// Where the delete question's box and its two buttons are: Cancel, then Delete.
     pub fn addon_dialog_rects(&self) -> Option<(Rect, [Rect; 2])> {
-        self.addons.asking_delete?;
+        let (_, text, _) = self.addon_dialog_words()?;
+        let text = text.as_str();
         let d = self.density;
         let w = self.width.min(460.0 * d);
-        let (_, text) = self.addons.asking_delete?.delete_question();
         let room = (w - 2.0 * gp::DIALOG_SIDE_DP * d) / d - 2.0 * gp::DIALOG_PAD_DP;
         let (b, [c, x]) = gp::dialog(w, self.height, gp::alert_lines(text, room), d);
         let dx = (self.width - w) * 0.5;
@@ -458,21 +543,51 @@ impl AppState {
         Some((shift(b), [shift(c), shift(x)]))
     }
 
-    /// A tap while the question is up: Delete deletes, anything else closes it.
-    pub(crate) fn addon_dialog_tap(&mut self, x: f32, y: f32) {
-        let Some((boxr, [cancel, del])) = self.addon_dialog_rects() else { return };
-        let Some(a) = self.addons.asking_delete else { return };
-        if boxr.contains(x, y) && !del.contains(x, y) && !cancel.contains(x, y) {
+    /// The open question's title, words and the name of its second button.
+    pub fn addon_dialog_words(&self) -> Option<(String, String, &'static str)> {
+        if let Some(src) = &self.addons.asking_source {
+            return Some((SOURCE_TITLE.to_string(), crate::addon_source::add_question(src), "Add"));
+        }
+        let (title, text) = self.addons.asking_delete?.delete_question();
+        Some((title, text.to_string(), "Delete"))
+    }
+
+    /// A tap while the question is up: the second button does it, anything else closes it.
+    pub(crate) fn addon_dialog_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        let Some((boxr, [cancel, go])) = self.addon_dialog_rects() else { return };
+        if boxr.contains(x, y) && !go.contains(x, y) && !cancel.contains(x, y) {
             return;
         }
-        if del.contains(x, y) {
+        if let Some(src) = self.addons.asking_source.take() {
+            if go.contains(x, y) {
+                self.addon_source_set(&src, db);
+            }
+            return;
+        }
+        let Some(a) = self.addons.asking_delete else { return };
+        if go.contains(x, y) {
             self.addon_delete(a);
         } else {
             self.addons.asking_delete = None;
         }
     }
 
-    pub(crate) fn addons_tap(&mut self, x: f32, y: f32) {
+    pub(crate) fn addons_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        if let Some(row) = self.addon_source_row() {
+            if row.card.contains(x, y) {
+                match row.buttons.iter().find(|(r, _)| r.contains(x, y)).map(|(_, b)| *b) {
+                    Some(AddonSourceButton::Change) => self.cmds.push(AppCmd::ShowTextPrompt {
+                        kind: PROMPT_ADDON_SOURCE,
+                        title: SOURCE_TITLE.into(),
+                        hint: "owner/repo".into(),
+                        initial: if self.addon_source_custom() { self.addon_source() } else { String::new() },
+                    }),
+                    Some(AddonSourceButton::UseBuiltin) => self.addon_source_set(crate::addon_source::ADDON_SOURCE, db),
+                    None => {}
+                }
+                return;
+            }
+        }
         let rows = self.addon_rows();
         for row in rows {
             if !row.card.contains(x, y) {
@@ -483,12 +598,122 @@ impl AppState {
                 AddonButton::Download | AddonButton::TryAgain => self.addon_get(row.addon),
                 AddonButton::Cancel => self.addon_cancel(row.addon),
                 AddonButton::Delete => self.addon_ask_delete(row.addon),
+                AddonButton::Update => self.addon_update(row.addon),
                 AddonButton::Settings => {
                     self.open_torrentio_settings();
                 }
             }
             return;
         }
+    }
+}
+
+// ---- the "Torrentio source" row ----
+
+/// The source row is as high as an add-on card: the title, then one line with the state words on the left and the button on the right.
+pub const SOURCE_ROW_DP: f32 = ADDON_ROW_DP;
+/// The row's name. Only the Torrentio add-on is downloaded from it (the AI chip files and the translation pack come from elsewhere).
+pub const SOURCE_TITLE: &str = "Torrentio source";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddonSourceButton {
+    Change,
+    UseBuiltin,
+}
+
+impl AddonSourceButton {
+    pub fn label(self) -> &'static str {
+        match self {
+            AddonSourceButton::Change => "Change",
+            AddonSourceButton::UseBuiltin => "Use built-in",
+        }
+    }
+}
+
+/// The source row, where it is on screen now.
+#[derive(Clone, Debug)]
+pub struct AddonSourceRowAt {
+    pub card: Rect,
+    pub buttons: Vec<(Rect, AddonSourceButton)>,
+    pub text_x: f32,
+    pub text_w: f32,
+    /// The source's own line.
+    pub status: Rect,
+}
+
+impl AppState {
+    /// A page was added: both buttons need the room, so the words stand on a line above them (as on an add-on card whose words do not fit).
+    fn source_words_above(&self) -> bool {
+        self.addon_source_custom()
+    }
+
+    /// The source row's height, dp.
+    pub fn source_row_dp(&self) -> f32 {
+        if self.source_words_above() { ADDON_BAND_TOP_DP + gp::ROW_DESC_LINE_DP + ADDON_BTN_GAP_DP + BUTTON_H_DP + CORNER_G_BUTTON_DP } else { SOURCE_ROW_DP }
+    }
+
+    /// The page the Torrentio add-on comes from now, as "owner/repo".
+    pub fn addon_source(&self) -> String {
+        if self.settings.addon_source.is_empty() { crate::addon_source::ADDON_SOURCE.to_string() } else { self.settings.addon_source.clone() }
+    }
+
+    pub fn addon_source_custom(&self) -> bool {
+        !self.settings.addon_source.is_empty()
+    }
+
+    /// The source's own line on the row.
+    pub fn addon_source_words(&self) -> String {
+        if self.addon_source_custom() { self.settings.addon_source.clone() } else { "Built-in".to_string() }
+    }
+
+    /// The row, below the add-ons.
+    pub fn addon_source_row(&self) -> Option<AddonSourceRowAt> {
+        let d = self.density;
+        let (x, w) = (self.content_left() + ADDON_SIDE_DP * d, (self.content_width() - 2.0 * ADDON_SIDE_DP * d).max(1.0));
+        let above: f32 = self.addons_listed().into_iter().map(|a| self.addon_row_shape(a).0 + ADDON_GAP_DP).sum();
+        let top = self.header_bottom() - self.scroll_y + (if self.modern() { gp::PAGE_TOP_DP } else { 12.0 } + above) * d;
+        let card = Rect::new(x, top, w, self.source_row_dp() * d);
+        let by = card.y + card.h - (CORNER_G_BUTTON_DP + BUTTON_H_DP) * d;
+        let right = card.x + card.w - CORNER_G_BUTTON_DP * d;
+        let change = Rect::new(right - BUTTON_W_DP * d, by, BUTTON_W_DP * d, BUTTON_H_DP * d);
+        let mut buttons = vec![(change, AddonSourceButton::Change)];
+        if self.addon_source_custom() {
+            buttons.insert(0, (Rect::new(change.x - ADDON_BTN_GAP_DP * d - BUTTON_W_DP * d, by, BUTTON_W_DP * d, BUTTON_H_DP * d), AddonSourceButton::UseBuiltin));
+        }
+        let text_x = card.x + 16.0 * d;
+        let text_w = (card.w - 32.0 * d).max(1.0);
+        let status = if self.source_words_above() {
+            Rect::new(text_x, card.y + ADDON_BAND_TOP_DP * d, text_w, gp::ROW_DESC_LINE_DP * d)
+        } else {
+            let h = gp::ROW_DESC_LINE_DP * d;
+            Rect::new(text_x, by + (BUTTON_H_DP * d - h) * 0.5, (change.x - ADDON_STATUS_GAP_DP * d - text_x).max(20.0 * d), h)
+        };
+        Some(AddonSourceRowAt { card, buttons, text_x, text_w, status })
+    }
+
+    /// The typed address of a page.
+    pub(crate) fn on_addon_source_typed(&mut self, text: &str, db: &MangaDb) {
+        match crate::addon_source::read_source(text) {
+            Err(why) => self.toast(why),
+            Ok(src) if crate::addon_source::is_builtin(&src) => self.addon_source_set(crate::addon_source::ADDON_SOURCE, db),
+            Ok(src) if src.eq_ignore_ascii_case(&self.addon_source()) => {}
+            // Asked once, when the page is added.
+            Ok(src) => self.addons.asking_source = Some(src),
+        }
+    }
+
+    /// Makes `src` the source. A page set (or set again) is new to the app: what it said about its key is forgotten.
+    pub(crate) fn addon_source_set(&mut self, src: &str, db: &MangaDb) {
+        let builtin = crate::addon_source::is_builtin(src);
+        self.settings.addon_keys = crate::addon_source::without_key(&self.settings.addon_keys, src);
+        self.settings.addon_source = if builtin { String::new() } else { src.to_string() };
+        let _ = db.save_settings(&self.settings);
+    }
+
+    /// The host met a page for the first time: the key it offered (empty: none) is kept.
+    pub fn on_addon_source_key(&mut self, source: &str, key: &str, db: &MangaDb) {
+        self.settings.addon_keys = crate::addon_source::with_key(&self.settings.addon_keys, source, key);
+        let _ = db.save_settings(&self.settings);
     }
 }
 

@@ -17,6 +17,8 @@ const GESTURE_STRIP_DP: f32 = 24.0;
 pub enum ModalKind {
     History,
     AddonQuestion,
+    /// Asked once when a page is typed as the add-on source.
+    AddonSource,
     Jump,
     PlayerPanel,
     ReaderSheet,
@@ -39,12 +41,28 @@ pub enum ModalKind {
     PickList,
     /// The version pick over a title's page when nothing came: a sentence and a Retry row.
     PickFailed,
+    /// One of the add-on's language lists over its settings page (the list part, ticks or one
+    /// choice).
+    LanguageList,
+    /// An installed extension's more menu on the Extensions page.
+    ExtMenu,
+    /// The question before an extension is removed.
+    ExtRemove,
+    /// Signing in to a list site: waiting for the browser, or why it failed.
+    TrackSignIn,
+    /// The question before signing out of a list site, or before removing a link.
+    TrackQuestion,
+    /// A title's tracking sheet: each signed-in list site's block of status, progress, score.
+    TrackSheet,
+    /// Searching a list site to link a title.
+    TrackSearch,
 }
 
 impl ModalKind {
-    pub const ALL: [ModalKind; 17] = [
+    pub const ALL: [ModalKind; 25] = [
         ModalKind::History,
         ModalKind::AddonQuestion,
+        ModalKind::AddonSource,
         ModalKind::Jump,
         ModalKind::PlayerPanel,
         ModalKind::ReaderSheet,
@@ -60,6 +78,13 @@ impl ModalKind {
         ModalKind::PickLoading,
         ModalKind::PickList,
         ModalKind::PickFailed,
+        ModalKind::LanguageList,
+        ModalKind::ExtMenu,
+        ModalKind::ExtRemove,
+        ModalKind::TrackSignIn,
+        ModalKind::TrackQuestion,
+        ModalKind::TrackSheet,
+        ModalKind::TrackSearch,
     ];
 }
 
@@ -75,13 +100,18 @@ impl AppState {
     /// here and is measured with the others.
     pub fn modal_shape(&self) -> Option<(ModalKind, Rect)> {
         if let Some((b, _)) = self.history_dialog_rects() {
-            return Some((ModalKind::History, b));
+            let ext = self.history_dialog.as_ref().is_some_and(|d| d.ext_pkg.is_some());
+            return Some((if ext { ModalKind::ExtRemove } else { ModalKind::History }, b));
         }
         if let Some((b, _)) = self.torrentio_notice_rects() {
             return Some((ModalKind::Notice, b));
         }
+        if let Some((b, _)) = self.tracking_alert_rects() {
+            return Some((ModalKind::TrackQuestion, b));
+        }
         if let Some((b, _)) = self.addon_dialog_rects() {
-            return Some((ModalKind::AddonQuestion, b));
+            let kind = if self.addons.asking_source.is_some() { ModalKind::AddonSource } else { ModalKind::AddonQuestion };
+            return Some((kind, b));
         }
         // The chapter and episode list over the reader or the player.
         if self.jump_open {
@@ -108,7 +138,11 @@ impl AppState {
             return self.choice_rect().map(|r| (ModalKind::Choice, r));
         }
         if let Some(m) = self.cover_menu.as_ref() {
-            return Some((ModalKind::CoverMenu, m.layout.menu));
+            let ext = matches!(m.target, MenuFor::Extension(_) | MenuFor::SiteError { .. });
+            return Some((if ext { ModalKind::ExtMenu } else { ModalKind::CoverMenu }, m.layout.menu));
+        }
+        if let Some((kind, l)) = self.tracking_sheet_layout() {
+            return Some((kind, l.panel));
         }
         if self.lib_sheet_open {
             if let Some(p) = self.lib_panel() {

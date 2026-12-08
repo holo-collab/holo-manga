@@ -49,6 +49,7 @@ struct PbManga {
     categories: Vec<i64>,
     chapters: Vec<PbChapter>,
     history: Vec<PbHistory>,
+    tracks: Vec<crate::model::TrackLink>,
     kind: i32,
     /// From Aniyomi's anime list: its categories are Aniyomi's anime categories.
     aniyomi_anime: bool,
@@ -63,6 +64,12 @@ const HOLO_PRIVATE: u32 = 1001;
 /// Every extension list, as Holo keeps it (address and name). Field 106 only carries lists
 /// whose website and signing key are known, because Mihon rejects the file otherwise.
 const HOLO_REPOS: u32 = 1002;
+/// A tracking link of an anime entry, with its episode offset inside (field 1000 of the link).
+/// Aniyomi keeps anime links in field 18 like Mihon, which Holo writes too; this field is the
+/// same link with the offset, which Aniyomi skips.
+const HOLO_ANIME_LINKS: u32 = 1010;
+/// The episode offset inside a link in `HOLO_ANIME_LINKS`.
+const LINK_EPISODE_OFFSET: u32 = 1000;
 /// Episode fields inside an anime entry's chapter message.
 const EP_POSITION: u32 = 1000;
 const EP_DURATION: u32 = 1001;
@@ -234,8 +241,68 @@ fn parse_history(buf: &[u8]) -> PbHistory {
     h
 }
 
+fn le_f32(b: &[u8]) -> f32 {
+    f32::from_le_bytes([b[0], b[1], b[2], b[3]])
+}
+
+/// One tracking link as Mihon writes it (BackupTracking). The remote id is in field 100, or in
+/// the old field 3 when 100 is not there.
+fn parse_track(buf: &[u8]) -> crate::model::TrackLink {
+    let mut t = crate::model::TrackLink::default();
+    let mut old_remote = 0i64;
+    for_each_field(buf, |fn_num, wt, v, b| match (fn_num, wt) {
+        (1, 0) => t.tracker_id = v as i32,
+        (2, 0) => t.library_id = v as i64,
+        (3, 0) => old_remote = v as i32 as i64,
+        (4, 2) => t.tracking_url = as_str(b),
+        (5, 2) => t.title = as_str(b),
+        (6, 5) if b.len() == 4 => t.last_chapter_read = le_f32(b),
+        (7, 0) => t.total_chapters = v as i32,
+        (8, 5) if b.len() == 4 => t.score = le_f32(b),
+        (9, 0) => t.status = v as i32,
+        (10, 0) => t.start_date = v as i64,
+        (11, 0) => t.finish_date = v as i64,
+        (12, 0) => t.private = v != 0,
+        (100, 0) => t.remote_id = v as i64,
+        // Holo's own: only in an anime entry's `HOLO_ANIME_LINKS`.
+        (LINK_EPISODE_OFFSET, 0) => t.episode_offset = v as i32,
+        _ => {}
+    });
+    if t.remote_id == 0 {
+        t.remote_id = old_remote;
+    }
+    t
+}
+
+fn write_track(t: &crate::model::TrackLink) -> Vec<u8> {
+    let mut b = Vec::new();
+    // Mihon has no default for these two, so they are always written.
+    write_tag(&mut b, 1, 0);
+    write_varint(&mut b, t.tracker_id as i64 as u64);
+    write_tag(&mut b, 2, 0);
+    write_varint(&mut b, t.library_id as u64);
+    write_str(&mut b, 4, &t.tracking_url);
+    write_str(&mut b, 5, &t.title);
+    let write_f32 = |b: &mut Vec<u8>, field: u32, v: f32| {
+        if v != 0.0 {
+            write_tag(b, field, 5);
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+    };
+    write_f32(&mut b, 6, t.last_chapter_read);
+    write_i64(&mut b, 7, t.total_chapters as i64);
+    write_f32(&mut b, 8, t.score);
+    write_i64(&mut b, 9, t.status as i64);
+    write_i64(&mut b, 10, t.start_date);
+    write_i64(&mut b, 11, t.finish_date);
+    write_i64(&mut b, 12, t.private as i64);
+    write_i64(&mut b, 100, t.remote_id);
+    b
+}
+
 fn parse_manga(buf: &[u8], aniyomi_anime: bool) -> PbManga {
     let mut m = PbManga { favorite: true, aniyomi_anime, kind: aniyomi_anime as i32, ..Default::default() };
+    let mut holo_links = Vec::new();
     for_each_field(buf, |fn_num, wt, v, b| match (fn_num, wt) {
         (1, 0) => m.source_id = v as i64,
         (2, 2) => m.url = as_str(b),
@@ -257,9 +324,18 @@ fn parse_manga(buf: &[u8], aniyomi_anime: bool) -> PbManga {
             }
         }
         (100, 0) => m.favorite = v != 0,
+        // Mihon's field, and Aniyomi's too: its anime links use the same layout and ids.
+        (18, 2) => m.tracks.push(parse_track(b)),
+        (HOLO_ANIME_LINKS, 2) if aniyomi_anime => holo_links.push(parse_track(b)),
         (104, 2) => m.history.push(parse_history(b)),
         _ => {}
     });
+    // Holo's own copy of an anime link carries the offset, so it stands in for the same
+    // tracker's link in field 18 (written by Aniyomi, or by Holo as it did before).
+    for h in holo_links {
+        m.tracks.retain(|t| t.tracker_id != h.tracker_id);
+        m.tracks.push(h);
+    }
     m
 }
 
@@ -544,6 +620,11 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
             } else {
                 stats.manga_count += 1;
             }
+            // Links the title lacks are added and the ones it has only go further along; none is
+            // lowered or removed, and the offset and sync time kept here stay. Nothing is sent.
+            if !m.tracks.is_empty() {
+                holo_track::store::merge_links(&tx, manga_id, &m.tracks).map_err(|e| e.to_string())?;
+            }
 
             // A backup leaves out a position of 0, which is the newest chapter. Only when no
             // chapter has a position at all does the backup's own list order stand in.
@@ -795,6 +876,17 @@ pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool)
             }
             write_bytes(&mut mb, 16, &chb);
             stats.chapter_count += 1;
+        }
+
+        for t in db.list_tracks(m.id).unwrap_or_default() {
+            let plain = write_track(&t);
+            if anime {
+                // Holo's own copy carries the offset; Aniyomi reads field 18 and skips this.
+                let mut b = plain.clone();
+                write_i64(&mut b, LINK_EPISODE_OFFSET, t.episode_offset as i64);
+                write_bytes(&mut mb, HOLO_ANIME_LINKS, &b);
+            }
+            write_bytes(&mut mb, 18, &plain);
         }
 
         if let Some(hlist) = hist_by_manga.get(&m.id) {
@@ -1802,11 +1894,8 @@ mod tests {
         write_tag(&mut ch, 9, 5);
         ch.extend_from_slice(&10.0f32.to_le_bytes());
         write_i64(&mut ch, 11, 1_700_000_000); // last modified
-        let mut track = Vec::new();
-        write_i64(&mut track, 1, 2);
-        write_str(&mut track, 4, "Some title on a tracker");
-        write_tag(&mut track, 10, 5);
-        track.extend_from_slice(&7.5f32.to_le_bytes());
+        // Mihon's real layout: field 4 is the address, field 10 a whole-number date.
+        let track = mihon_track(2, 1234, false);
         let mut hist = Vec::new();
         write_str(&mut hist, 1, "/chapter/10");
         write_i64(&mut hist, 2, 1_690_000_000_000);
@@ -1858,6 +1947,8 @@ mod tests {
         assert!(chs[0].read);
         assert_eq!(chs[0].chapter_number, 10.0);
         assert_eq!(db.list_source_names().get(&2499283573021220255).map(String::as_str), Some("MangaDex (EN)"));
+        let links = db.list_tracks(lib[0].id).unwrap();
+        assert_eq!((links.len(), links[0].tracker_id, links[0].remote_id), (1, 2, 1234));
     }
 
     #[test]
@@ -1980,4 +2071,367 @@ mod tests {
         assert!(e.starts_with("Cannot write backup"), "{e}");
     }
 
+
+    /// One tracking link written the way Mihon writes it (floats as 4 bytes).
+    fn mihon_track(tracker: i64, remote: i64, extra: bool) -> Vec<u8> {
+        let mut t = Vec::new();
+        write_tag(&mut t, 1, 0);
+        write_varint(&mut t, tracker as u64);
+        write_tag(&mut t, 2, 0);
+        write_varint(&mut t, 31337);
+        write_str(&mut t, 4, &format!("https://tracker.example/{remote}"));
+        write_str(&mut t, 5, "Frieren on a tracker");
+        write_tag(&mut t, 6, 5);
+        t.extend_from_slice(&7.5f32.to_le_bytes());
+        write_i64(&mut t, 7, 28);
+        write_tag(&mut t, 8, 5);
+        t.extend_from_slice(&8.5f32.to_le_bytes());
+        write_i64(&mut t, 9, 3);
+        write_i64(&mut t, 10, 1_600_000_000_000);
+        write_i64(&mut t, 11, 1_650_000_000_000);
+        if extra {
+            write_i64(&mut t, 12, 1);
+        }
+        write_i64(&mut t, 100, remote);
+        t
+    }
+
+    fn mihon_backup_with_tracks(tracks: &[Vec<u8>]) -> Vec<u8> {
+        let mut m = Vec::new();
+        write_i64(&mut m, 1, 2499283573021220255);
+        write_str(&mut m, 2, "/title/abc");
+        write_str(&mut m, 3, "Frieren");
+        write_i64(&mut m, 100, 1);
+        for t in tracks {
+            write_bytes(&mut m, 18, t);
+        }
+        let mut pb = Vec::new();
+        write_bytes(&mut pb, 1, &m);
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&pb).unwrap();
+        gz.finish().unwrap()
+    }
+
+    fn frieren_id(db: &MangaDb) -> i64 {
+        db.list_library(None, "", 0).unwrap()[0].id
+    }
+
+    #[test]
+    fn a_mihon_backup_restores_every_tracking_link_of_a_title() {
+        let bytes = mihon_backup_with_tracks(&[mihon_track(2, 1234, false), mihon_track(1, 99, true)]);
+        let mut db = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_bytes(&mut db, &bytes).unwrap();
+        let links = db.list_tracks(frieren_id(&db)).unwrap();
+        assert_eq!(links.len(), 2);
+        assert_eq!(
+            links[0],
+            crate::model::TrackLink {
+                tracker_id: 2,
+                remote_id: 1234,
+                library_id: 31337,
+                title: "Frieren on a tracker".into(),
+                last_chapter_read: 7.5,
+                total_chapters: 28,
+                score: 8.5,
+                status: 3,
+                start_date: 1_600_000_000_000,
+                finish_date: 1_650_000_000_000,
+                tracking_url: "https://tracker.example/1234".into(),
+                private: false,
+                ..Default::default()
+            }
+        );
+        assert_eq!((links[1].tracker_id, links[1].remote_id, links[1].private), (1, 99, true));
+    }
+
+    #[test]
+    fn tracking_links_survive_backup_restore_backup_field_for_field() {
+        let bytes = mihon_backup_with_tracks(&[mihon_track(2, 1234, false), mihon_track(1, 99, true)]);
+        let mut db1 = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_bytes(&mut db1, &bytes).unwrap();
+        let before = db1.list_tracks(frieren_id(&db1)).unwrap();
+        let p1 = temp_backup("tracks1.tachibk");
+        create_tachibk_file(&db1, &p1).unwrap();
+        let mut db2 = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_file(&mut db2, &p1).unwrap();
+        assert_eq!(db2.list_tracks(frieren_id(&db2)).unwrap(), before);
+        let p2 = temp_backup("tracks2.tachibk");
+        create_tachibk_file(&db2, &p2).unwrap();
+        let mut raw = Vec::new();
+        GzDecoder::new(&std::fs::read(&p2).unwrap()[..]).read_to_end(&mut raw).unwrap();
+        let _ = std::fs::remove_file(&p1);
+        let _ = std::fs::remove_file(&p2);
+        // What Mihon reads from field 18 of the title is what Mihon wrote.
+        let mut written = Vec::new();
+        for_each_field(&raw, |f, w, _, b| {
+            if (f, w) == (1, 2) {
+                for_each_field(b, |f2, w2, _, b2| {
+                    if (f2, w2) == (18, 2) {
+                        written.push(b2.to_vec());
+                    }
+                });
+            }
+        });
+        assert_eq!(written, vec![mihon_track(2, 1234, false), mihon_track(1, 99, true)]);
+    }
+
+    #[test]
+    fn a_backup_with_no_tracking_links_restores_and_writes_none() {
+        let bytes = mihon_backup_with_tracks(&[]);
+        let mut db = MangaDb::open_in_memory().unwrap();
+        let got = restore_tachibk_bytes(&mut db, &bytes).unwrap();
+        assert_eq!(got.manga_count, 1);
+        assert!(db.list_tracks(frieren_id(&db)).unwrap().is_empty());
+        let p = temp_backup("notracks.tachibk");
+        create_tachibk_file(&db, &p).unwrap();
+        let mut raw = Vec::new();
+        GzDecoder::new(&std::fs::read(&p).unwrap()[..]).read_to_end(&mut raw).unwrap();
+        let _ = std::fs::remove_file(&p);
+        let mut field18 = 0;
+        for_each_field(&raw, |f, w, _, b| {
+            if (f, w) == (1, 2) {
+                for_each_field(b, |f2, _, _, _| field18 += (f2 == 18) as usize);
+            }
+        });
+        assert_eq!(field18, 0);
+    }
+
+    #[test]
+    fn a_tracker_this_app_does_not_know_is_kept() {
+        let bytes = mihon_backup_with_tracks(&[mihon_track(987_654, 5, false)]);
+        let mut db = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_bytes(&mut db, &bytes).unwrap();
+        let links = db.list_tracks(frieren_id(&db)).unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].tracker_id, 987_654);
+    }
+
+    /// A tracking link the way Mihon writes it, with the progress chosen.
+    fn track_at(tracker: i64, remote: i64, last: f32) -> Vec<u8> {
+        let mut t = Vec::new();
+        write_tag(&mut t, 1, 0);
+        write_varint(&mut t, tracker as u64);
+        write_tag(&mut t, 2, 0);
+        write_varint(&mut t, 5000 + remote as u64);
+        write_str(&mut t, 4, &format!("https://tracker.example/{remote}"));
+        write_str(&mut t, 5, "Frieren on a tracker");
+        write_tag(&mut t, 6, 5);
+        t.extend_from_slice(&last.to_le_bytes());
+        write_i64(&mut t, 100, remote);
+        t
+    }
+
+    #[test]
+    fn restoring_adds_new_links_and_only_raises_progress() {
+        let mut db = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_bytes(&mut db, &mihon_backup_with_tracks(&[track_at(2, 1234, 10.0)])).unwrap();
+        let id = frieren_id(&db);
+        // The person's own link: further along, with an episode offset the backup cannot know.
+        let mut mine = db.list_tracks(id).unwrap().remove(0);
+        mine.last_chapter_read = 40.0;
+        mine.episode_offset = 12;
+        mine.synced_at = 777;
+        holo_track::store::save_link(db.conn(), id, &mine).unwrap();
+        // A backup with older progress on AniList and a MyAnimeList link the title lacks.
+        restore_tachibk_bytes(&mut db, &mihon_backup_with_tracks(&[track_at(2, 1234, 30.0), track_at(1, 99, 5.0)])).unwrap();
+        let links = db.list_tracks(id).unwrap();
+        assert_eq!(links.len(), 2, "{links:?}");
+        let ani = links.iter().find(|l| l.tracker_id == 2).unwrap();
+        assert_eq!((ani.last_chapter_read, ani.episode_offset, ani.synced_at), (40.0, 12, 777));
+        let mal = links.iter().find(|l| l.tracker_id == 1).unwrap();
+        assert_eq!((mal.remote_id, mal.last_chapter_read), (99, 5.0));
+        // A backup further along raises it; a backup with no links removes nothing.
+        restore_tachibk_bytes(&mut db, &mihon_backup_with_tracks(&[track_at(2, 1234, 45.0)])).unwrap();
+        restore_tachibk_bytes(&mut db, &mihon_backup_with_tracks(&[])).unwrap();
+        let links = db.list_tracks(id).unwrap();
+        assert_eq!(links.len(), 2);
+        let ani = links.iter().find(|l| l.tracker_id == 2).unwrap();
+        assert_eq!((ani.last_chapter_read, ani.episode_offset), (45.0, 12));
+    }
+
+    #[test]
+    fn a_link_for_a_tracker_we_do_not_know_survives_a_restore_that_raises_it() {
+        let mut db = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_bytes(&mut db, &mihon_backup_with_tracks(&[track_at(987_654, 5, 3.0), track_at(2, 1, 1.0)])).unwrap();
+        restore_tachibk_bytes(&mut db, &mihon_backup_with_tracks(&[track_at(2, 1, 9.0)])).unwrap();
+        let links = db.list_tracks(frieren_id(&db)).unwrap();
+        assert_eq!(links.iter().map(|l| l.tracker_id).collect::<Vec<_>>(), vec![987_654, 2]);
+        assert_eq!(links[0].last_chapter_read, 3.0);
+    }
+
+    fn anime_backup_bytes(field: u32, tracks: &[Vec<u8>]) -> Vec<u8> {
+        let mut a = Vec::new();
+        write_i64(&mut a, 1, 77);
+        write_str(&mut a, 2, "/a/1");
+        write_str(&mut a, 3, "Frieren");
+        for t in tracks {
+            write_bytes(&mut a, field, t);
+        }
+        let mut pb = Vec::new();
+        write_bytes(&mut pb, 501, &a);
+        pb
+    }
+
+    fn the_anime_title(db: &MangaDb) -> i64 {
+        db.list_library(None, "", 1).unwrap()[0].id
+    }
+
+    #[test]
+    fn holo_keeps_anime_links_in_its_own_field_with_their_offset() {
+        let mut db1 = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_bytes(&mut db1, &anime_backup_bytes(HOLO_ANIME_LINKS, &[])).unwrap();
+        let id = the_anime_title(&db1);
+        let mut l = crate::model::TrackLink { tracker_id: 2, remote_id: 1234, title: "Frieren".into(), last_chapter_read: 3.0, episode_offset: 12, ..Default::default() };
+        holo_track::store::save_link(db1.conn(), id, &l).unwrap();
+        l.tracker_id = 1;
+        holo_track::store::save_link(db1.conn(), id, &l).unwrap();
+        let p = temp_backup("anime-links.tachibk");
+        create_tachibk_file(&db1, &p).unwrap();
+        let mut raw = Vec::new();
+        GzDecoder::new(&std::fs::read(&p).unwrap()[..]).read_to_end(&mut raw).unwrap();
+        let _ = std::fs::remove_file(&p);
+        let (mut in_18, mut in_holo) = (0, 0);
+        for_each_field(&raw, |f, w, _, b| {
+            if (f, w) == (501, 2) {
+                for_each_field(b, |f2, _, _, _| {
+                    in_18 += (f2 == 18) as usize;
+                    in_holo += (f2 == HOLO_ANIME_LINKS) as usize;
+                });
+            }
+        });
+        assert_eq!((in_18, in_holo), (2, 2), "Aniyomi reads field 18 of an anime entry, Holo keeps the offset in its own field too");
+        // A fresh install gets them back, offset included.
+        let mut db2 = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_bytes(&mut db2, &raw).unwrap();
+        let got = db2.list_tracks(the_anime_title(&db2)).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!((got[0].tracker_id, got[0].remote_id, got[0].episode_offset, got[0].last_chapter_read), (2, 1234, 12, 3.0));
+    }
+
+    #[test]
+    fn an_aniyomi_anime_backup_brings_its_links() {
+        // Aniyomi's BackupAnimeTracking is Mihon's layout in field 18 (ids 1 MyAnimeList, 2 AniList).
+        // Backups made by the earlier storage-only code look the same, so they restore too.
+        let mut db = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_bytes(&mut db, &anime_backup_bytes(18, &[track_at(2, 1234, 3.0), track_at(1, 99, 7.0)])).unwrap();
+        let got = db.list_tracks(the_anime_title(&db)).unwrap();
+        assert_eq!(got.len(), 2, "{got:?}");
+        let ani = got.iter().find(|l| l.tracker_id == 2).unwrap();
+        assert_eq!((ani.remote_id, ani.last_chapter_read, ani.episode_offset), (1234, 3.0, 0));
+        // Restoring again only raises progress, and sends nothing.
+        restore_tachibk_bytes(&mut db, &anime_backup_bytes(18, &[track_at(2, 1234, 1.0)])).unwrap();
+        let got = db.list_tracks(the_anime_title(&db)).unwrap();
+        assert_eq!(got.iter().find(|l| l.tracker_id == 2).unwrap().last_chapter_read, 3.0);
+    }
+
+    #[test]
+    fn holo_writes_anime_links_where_aniyomi_reads_them() {
+        let mut db1 = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_bytes(&mut db1, &anime_backup_bytes(HOLO_ANIME_LINKS, &[])).unwrap();
+        let id = the_anime_title(&db1);
+        let l = crate::model::TrackLink { tracker_id: 2, remote_id: 1234, library_id: 6234, tracking_url: "https://tracker.example/1234".into(), title: "Frieren on a tracker".into(), last_chapter_read: 3.0, episode_offset: 12, ..Default::default() };
+        holo_track::store::save_link(db1.conn(), id, &l).unwrap();
+        let p = temp_backup("anime-links-aniyomi.tachibk");
+        create_tachibk_file(&db1, &p).unwrap();
+        let mut raw = Vec::new();
+        GzDecoder::new(&std::fs::read(&p).unwrap()[..]).read_to_end(&mut raw).unwrap();
+        let _ = std::fs::remove_file(&p);
+        let mut in_18 = Vec::new();
+        for_each_field(&raw, |f, w, _, b| {
+            if (f, w) == (501, 2) {
+                for_each_field(b, |f2, w2, _, b2| {
+                    if (f2, w2) == (18, 2) {
+                        in_18.push(b2.to_vec());
+                    }
+                });
+            }
+        });
+        assert_eq!(in_18, vec![track_at(2, 1234, 3.0)], "exactly what Aniyomi would write, without the offset");
+    }
+
+    #[test]
+    fn a_link_in_both_anime_fields_is_one_link_with_the_offset() {
+        let mut db = MangaDb::open_in_memory().unwrap();
+        let mut holo = track_at(2, 1234, 3.0);
+        write_i64(&mut holo, LINK_EPISODE_OFFSET, 12);
+        let mut a = Vec::new();
+        write_i64(&mut a, 1, 77);
+        write_str(&mut a, 2, "/a/1");
+        write_str(&mut a, 3, "Frieren");
+        write_bytes(&mut a, 18, &track_at(2, 1234, 3.0));
+        write_bytes(&mut a, HOLO_ANIME_LINKS, &holo);
+        let mut pb = Vec::new();
+        write_bytes(&mut pb, 501, &a);
+        restore_tachibk_bytes(&mut db, &pb).unwrap();
+        let got = db.list_tracks(the_anime_title(&db)).unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].episode_offset, 12);
+    }
+
+    #[test]
+    fn simkl_and_jellyfin_links_are_kept_as_data() {
+        // Aniyomi's trackers 101 (Simkl) and 102 (Jellyfin) are not Holo's; their links ride along
+        // untouched through a restore and back out into field 18.
+        let mut db = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_bytes(&mut db, &anime_backup_bytes(18, &[track_at(101, 555, 4.0), track_at(102, 777, 2.0), track_at(2, 1234, 3.0)])).unwrap();
+        let id = the_anime_title(&db);
+        let got = db.list_tracks(id).unwrap();
+        assert_eq!(got.iter().map(|l| (l.tracker_id, l.remote_id)).collect::<Vec<_>>(), vec![(101, 555), (102, 777), (2, 1234)]);
+        let p = temp_backup("anime-links-unknown.tachibk");
+        create_tachibk_file(&db, &p).unwrap();
+        let mut raw = Vec::new();
+        GzDecoder::new(&std::fs::read(&p).unwrap()[..]).read_to_end(&mut raw).unwrap();
+        let _ = std::fs::remove_file(&p);
+        let mut in_18 = Vec::new();
+        for_each_field(&raw, |f, w, _, b| {
+            if (f, w) == (501, 2) {
+                for_each_field(b, |f2, w2, _, b2| {
+                    if (f2, w2) == (18, 2) {
+                        in_18.push(b2.to_vec());
+                    }
+                });
+            }
+        });
+        assert!(in_18.contains(&track_at(101, 555, 4.0)) && in_18.contains(&track_at(102, 777, 2.0)), "kept and written back");
+    }
+
+    #[test]
+    fn manga_links_stay_in_mihons_field_without_the_offset() {
+        let mut db = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_bytes(&mut db, &mihon_backup_with_tracks(&[track_at(2, 1234, 3.0)])).unwrap();
+        let id = frieren_id(&db);
+        let mut l = db.list_tracks(id).unwrap().remove(0);
+        l.episode_offset = 12;
+        l.synced_at = 5;
+        holo_track::store::save_link(db.conn(), id, &l).unwrap();
+        let p = temp_backup("manga-links.tachibk");
+        create_tachibk_file(&db, &p).unwrap();
+        let mut raw = Vec::new();
+        GzDecoder::new(&std::fs::read(&p).unwrap()[..]).read_to_end(&mut raw).unwrap();
+        let _ = std::fs::remove_file(&p);
+        let mut written = Vec::new();
+        for_each_field(&raw, |f, w, _, b| {
+            if (f, w) == (1, 2) {
+                for_each_field(b, |f2, w2, _, b2| {
+                    if (f2, w2) == (18, 2) {
+                        written.push(b2.to_vec());
+                    }
+                });
+            }
+        });
+        assert_eq!(written, vec![track_at(2, 1234, 3.0)], "exactly what Mihon would write");
+    }
+
+    #[test]
+    fn the_old_remote_id_field_is_read_when_the_new_one_is_missing() {
+        // Older Mihon backups put the remote id in field 3.
+        let mut t = Vec::new();
+        write_i64(&mut t, 1, 3);
+        write_i64(&mut t, 2, 1);
+        write_i64(&mut t, 3, 4321);
+        let bytes = mihon_backup_with_tracks(&[t]);
+        let mut db = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_bytes(&mut db, &bytes).unwrap();
+        assert_eq!(db.list_tracks(frieren_id(&db)).unwrap()[0].remote_id, 4321);
+    }
 }

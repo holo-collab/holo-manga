@@ -841,7 +841,7 @@ fn the_frame_on_kept_pages_and_panels_is_whole_and_exactly_on_the_control() {
     let cases: Vec<(&str, KeptPage, fn(&mut AppState), bool)> = vec![
         ("settings", KeptPage::Settings, |_| {}, false),
         ("history", KeptPage::History, |_| {}, false),
-        ("history_question", KeptPage::History, |st| st.history_dialog = Some(manga_core::ui::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into() }), true),
+        ("history_question", KeptPage::History, |st| st.history_dialog = Some(manga_core::ui::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into(), go: "Clear".into(), ext_pkg: None }), true),
     ];
     for (w, h) in [(1280.0f32, 800.0f32), (1920.0, 1080.0)] {
         for (name, page, open, _panel) in &cases {

@@ -13,21 +13,6 @@ pub enum SheetRow {
     KeepAwake,
 }
 
-impl SheetRow {
-    /// The small grey words under a mode's name.
-    pub fn hint(self) -> &'static str {
-        match self {
-            SheetRow::Mode(ReaderMode::Rtl) => "Japanese manga",
-            SheetRow::Mode(ReaderMode::Ltr) => "Comics",
-            SheetRow::Mode(ReaderMode::Webtoon) => "Webtoons: scroll down",
-            SheetRow::Mode(ReaderMode::DualPage) => "Side by side, right to left",
-            SheetRow::MakeDefault => "",
-            SheetRow::Sharpen => "Clearer pages, a little slower",
-            SheetRow::KeepAwake => "While a chapter is open",
-        }
-    }
-}
-
 const MODES: [ReaderMode; 4] = [ReaderMode::Rtl, ReaderMode::Ltr, ReaderMode::Webtoon, ReaderMode::DualPage];
 
 impl AppState {

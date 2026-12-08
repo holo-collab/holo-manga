@@ -29,11 +29,13 @@ pub enum KeptPage {
     TranslationLog,
     TranslateModels,
     TranslateLanguages,
+    TrackingLog,
+    TrackingLinkLibrary,
     Setup(SetupPage),
 }
 
 impl KeptPage {
-    pub const ALL: [KeptPage; 35] = [
+    pub const ALL: [KeptPage; 38] = [
         KeptPage::History,
         KeptPage::More,
         KeptPage::PrivateLibrary,
@@ -51,6 +53,7 @@ impl KeptPage {
         KeptPage::Section(SettingsSection::DataStorage),
         KeptPage::Section(SettingsSection::Translation),
         KeptPage::Section(SettingsSection::AiService),
+        KeptPage::Section(SettingsSection::Tracking),
         KeptPage::Section(SettingsSection::Torrentio),
         KeptPage::Section(SettingsSection::About),
         KeptPage::UpdateErrors,
@@ -63,6 +66,8 @@ impl KeptPage {
         KeptPage::TranslationLog,
         KeptPage::TranslateModels,
         KeptPage::TranslateLanguages,
+        KeptPage::TrackingLog,
+        KeptPage::TrackingLinkLibrary,
         KeptPage::Setup(SetupPage::Welcome),
         KeptPage::Setup(SetupPage::Storage),
         KeptPage::Setup(SetupPage::Lists),
@@ -93,6 +98,8 @@ impl KeptPage {
             KeptPage::TranslationLog => Screen::TranslationLog,
             KeptPage::TranslateModels => Screen::TranslateModels,
             KeptPage::TranslateLanguages => Screen::TranslateLanguages,
+            KeptPage::TrackingLog => Screen::TrackingLog,
+            KeptPage::TrackingLinkLibrary => Screen::TrackingLinkLibrary,
             KeptPage::Setup(p) => Screen::Setup(p),
         }
     }
@@ -123,6 +130,8 @@ impl KeptPage {
             Screen::TranslationLog => KeptPage::TranslationLog,
             Screen::TranslateModels => KeptPage::TranslateModels,
             Screen::TranslateLanguages => KeptPage::TranslateLanguages,
+            Screen::TrackingLog => KeptPage::TrackingLog,
+            Screen::TrackingLinkLibrary => KeptPage::TrackingLinkLibrary,
             Screen::Setup(p) => KeptPage::Setup(*p),
         })
     }

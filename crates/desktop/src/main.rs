@@ -14,6 +14,8 @@ mod icon;
 mod mac_icon;
 mod tl_pack;
 mod torrentio;
+mod tracking;
+mod tracking_gate;
 mod translator;
 #[cfg(target_os = "linux")]
 mod menu_entry;
@@ -440,17 +442,53 @@ fn desktop_page(url: &str, data: &Path) -> String {
     out.display().to_string()
 }
 
-fn open_in_browser(url: &str) {
-    let r = if cfg!(windows) {
-        std::process::Command::new("cmd").args(["/c", "start", "", url]).spawn()
+/// What opens an address in the browser: the program and its arguments. On Windows the one
+/// argument is the whole text after `cmd`, passed as it is (see `windows_start_args`).
+fn browser_command(url: &str) -> (String, Vec<String>) {
+    if cfg!(windows) {
+        ("cmd".to_string(), vec![windows_start_args(url)])
     } else if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg(url).spawn()
+        ("open".to_string(), vec![url.to_string()])
     } else {
-        std::process::Command::new("xdg-open").arg(url).spawn()
-    };
-    if let Err(e) = r {
-        log::warn!("couldn't open {url}: {e}");
+        ("xdg-open".to_string(), vec![url.to_string()])
     }
+}
+
+/// Windows' `cmd /c start "" "<address>"`: the address stays inside quotes, so `cmd` does not
+/// read its `&` as the start of another command (a sign-in address has several).
+fn windows_start_args(url: &str) -> String {
+    // A quote would end the quoted address early and let the rest run as a command.
+    format!("/c start \"\" \"{}\"", url.replace('"', "%22"))
+}
+
+/// The one line the log gets when the browser cannot be opened: the site's name and nothing
+/// of the address (a sign-in address carries the sign-in's secrets).
+fn open_failure_line(url: &str, _err: &std::io::Error) -> String {
+    let host = url.split_once("://").map_or(url, |(_, rest)| rest).split(['/', '?', '#']).next().unwrap_or("").rsplit('@').next().unwrap_or("");
+    format!("could not open the browser for {host}")
+}
+
+/// Opens `url` with `spawn` (the program and its arguments); a failure is logged by name only.
+fn open_with(url: &str, spawn: impl FnOnce(&str, &[String]) -> std::io::Result<()>) {
+    let (program, args) = browser_command(url);
+    if let Err(e) = spawn(&program, &args) {
+        log::warn!("{}", open_failure_line(url, &e));
+    }
+}
+
+fn open_in_browser(url: &str) {
+    open_with(url, |program, args| {
+        let mut cmd = std::process::Command::new(program);
+        #[cfg(windows)]
+        {
+            // The whole text after `cmd`, as it is: `&` stays inside the quotes.
+            use std::os::windows::process::CommandExt;
+            cmd.raw_arg(&args[0]);
+        }
+        #[cfg(not(windows))]
+        cmd.args(args);
+        cmd.spawn().map(|_| ())
+    });
 }
 
 /// The window and its drawing. Fields go in this order on purpose: the drawing is let go
@@ -727,6 +765,8 @@ impl Gfx {
 struct App {
     host: Host,
     translator: translator::Translator,
+    /// The list-site worker; made on the first tracking command, never before.
+    tracking: tracking::Tracking,
     sharpen: sharpen::Worker,
     awake: awake::Awake,
     /// The player's volume, kept from one episode to the next.
@@ -1493,12 +1533,17 @@ impl App {
                 self.dirty = true;
                 continue;
             }
+            if self.tracking.handle(&cmd) {
+                continue;
+            }
             match cmd {
                 AppCmd::ShowTextPrompt { kind, title, hint, initial } => self.prompt = Some(Prompt::dialog(kind, title, hint, initial)),
                 AppCmd::KeyboardEdit(e) => self.keyboard_edit(e),
                 AppCmd::ShowInlineSearch { show, focus, initial, hint, top_px, height_px, left_px, right_px } => {
                     self.prompt = show.then(|| Prompt::inline(initial, hint, focus, (left_px, top_px, right_px, height_px)));
                 }
+                // A sign-in address or an entry on a list site: the real browser, never logged.
+                AppCmd::OpenInBrowser { url } => open_in_browser(&url.0),
                 AppCmd::OpenWebView { url, .. } => {
                     open_in_browser(&desktop_page(&url, &data_dir()));
                     self.state.on_webview_closed();
@@ -1561,6 +1606,7 @@ impl App {
                 AppCmd::PromptPrivateSetup { error } => self.prompt = Some(Prompt::password(1, &error)),
                 AppCmd::PromptPrivateUnlock { error, .. } => self.prompt = Some(Prompt::password(2, &error)),
                 AppCmd::PromptPrivateChangePwd { error } => self.prompt = Some(Prompt::password(3, &error)),
+                AppCmd::PromptTrackerSignIn { tracker, name, user_hint, error } => self.prompt = Some(Prompt::sign_in(manga_core::ui::PROMPT_TRACK_SIGN_IN, tracker, &name, &user_hint, &error)),
                 _ => {}
             }
             self.dirty = true;
@@ -1638,6 +1684,7 @@ impl App {
                     self.dirty = true;
                 }
             }
+            Msg::Tracking(ev) => st.on_tracking_event(ev, db),
             Msg::Sources(list) => {
                 st.on_sources_loaded(list);
                 st.save_settings_if_changed(db);
@@ -1705,6 +1752,9 @@ impl App {
             }
             Msg::RepoMeta(url, text) => st.on_repo_meta(&url, &text, db),
             Msg::Installed { pkg, ok, msg } => st.on_extension_installed(&pkg, ok, &msg),
+            Msg::VersionNames(n) => st.on_installed_version_names(n),
+            Msg::Versions(v) => st.on_installed_versions(v),
+            Msg::Removed { pkg, ok, msg } => st.on_extension_removed(&pkg, ok, &msg),
             Msg::Filters { source_id, json } => st.on_source_filters_loaded(source_id, &json),
             Msg::Videos { json, err } => st.on_videos_loaded(&json, &err),
             Msg::Toast(t) => st.toast(t),
@@ -1746,6 +1796,9 @@ impl App {
                     }
                     Deleted(a) => st.on_addon_deleted(a),
                     Disk(a, bytes) => st.on_addon_disk(a, bytes),
+                    SourceKey(src, key) => st.on_addon_source_key(&src, &key, db),
+                    UpdateChecked(answer) => st.on_torrentio_update_checked(&answer),
+                    Updated(note) => st.on_torrentio_updated(&note),
                     Here(a) => {
                         if a == Addon::Torrentio {
                             st.on_torrentio_present(true);
@@ -1800,7 +1853,7 @@ impl App {
                         let kind = |k| if k == Kind::Sub { manga_core::player::TrackKind::Sub } else { manga_core::player::TrackKind::Audio };
                         let selected = |want| list.iter().find(|t| t.kind == want && t.selected).map(|t| t.id);
                         let (sub, audio) = (selected(Kind::Sub), selected(Kind::Audio));
-                        let tracks = list.iter().map(|t| manga_core::player::FileTrack { id: t.id, kind: kind(t.kind), lang: t.lang.clone(), label: t.title.clone() }).collect();
+                        let tracks = list.iter().map(|t| manga_core::player::FileTrack { id: t.id, kind: kind(t.kind), lang: t.lang.clone(), label: t.title.clone(), can_show: true }).collect();
                         st.on_file_tracks(tracks, sub, audio);
                     }
                     Note::Lowered(t) => {
@@ -1851,6 +1904,14 @@ impl App {
                 let icon = if self.state.hover.is_some() { winit::window::CursorIcon::Pointer } else { winit::window::CursorIcon::Default };
                 g.window.set_cursor(icon);
             }
+        }
+        // A pointer that is not known to be over the window (a script's click, a pointer that
+        // left) must not leave a light on a spot the page no longer has.
+        if !look_under_pointer && {
+            self.state.fit_frame();
+            self.state.drop_stale_hover()
+        } {
+            g.window.set_cursor(winit::window::CursorIcon::Default);
         }
         let frame = match g.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -2083,6 +2144,10 @@ impl App {
                 self.prompt = None;
                 self.state.on_prompt_result(kind, text, &self.db);
             }
+            Some(Answer::SignIn { tracker, user, password }) => {
+                self.prompt = None;
+                self.state.on_tracker_sign_in_answer(tracker, user, password);
+            }
             Some(Answer::Password { kind, p1, p2 }) => {
                 self.prompt = None;
                 self.state.on_private_password_submit(kind, p1, p2, &self.db);
@@ -2098,7 +2163,7 @@ impl App {
             p.focused = false;
             return;
         }
-        if p.secret {
+        if p.secret && p.kind != manga_core::ui::PROMPT_TRACK_SIGN_IN {
             // What the password was asked for doesn't happen later by surprise.
             self.state.pending_private_action = None;
         }
@@ -2624,6 +2689,10 @@ impl ApplicationHandler<Msg> for App {
             self.stepped = true;
             self.dirty = true;
         }
+        // A shown indicator turns a step at a time when nothing else moves.
+        if self.state.tick_indicator(now) {
+            self.dirty = true;
+        }
         // The automatic library check, when its interval has passed.
         let checking = self.state.lib_sync.is_some();
         self.state.tick_auto_update((now / 1000) as i64, &self.db);
@@ -2678,7 +2747,7 @@ impl ApplicationHandler<Msg> for App {
         let waiting_on_time = animating || player_ticking || self.wheel.active() || self.state.needs_scroll_frame() || !self.script.is_empty();
         el.set_control_flow(if waiting_on_time {
             ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16))
-        } else if let Some(at) = hud_wake {
+        } else if let Some(at) = [hud_wake, self.state.indicator_wake_ms()].into_iter().flatten().min() {
             ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(at.saturating_sub(now).max(1)))
         } else if self.state.settings.auto_update_hours > 0 || self.state.settings.auto_backup_hours > 0 {
             // Idle, but the automatic check and backup need the clock looked at now and then.
@@ -2696,9 +2765,20 @@ struct Logger {
     file: Option<Mutex<std::fs::File>>,
 }
 
+/// The level a log source may speak at, given the level asked for.
+fn level_for(asked: log::LevelFilter, target: &str) -> log::LevelFilter {
+    // The HTTP library prints the bytes of every request at Trace, and with them the sign-in
+    // token in its header: it never speaks above Info, whatever level was asked for.
+    if target.starts_with("ureq") {
+        asked.min(log::LevelFilter::Info)
+    } else {
+        asked
+    }
+}
+
 impl log::Log for Logger {
     fn enabled(&self, m: &log::Metadata) -> bool {
-        m.level() <= self.level
+        m.level() <= level_for(self.level, m.target())
     }
     fn log(&self, r: &log::Record) {
         if self.enabled(r.metadata()) {
@@ -2815,6 +2895,7 @@ fn main() {
         })
     };
     let host = Host::start(helper_launch(&data, parts.as_deref()), handlers, &data, send);
+    let app_gate = host.gate();
     host.set_idle_limit(idle);
 
     let db = MangaDb::open(&data.join("manga.db")).unwrap_or_else(|e| {
@@ -2839,6 +2920,7 @@ fn main() {
         state.big_start_choice(big_start::arg_choice(&args), game, fresh, &db);
         big_start::refit(&mut state);
     }
+    tracking::start_up(&mut state, &data, &db);
     state.show_setup_if_needed();
     // Test aid, only when asked for: the update errors page with sample causes (nothing saved).
     if std::env::var_os("HOLO_DEBUG_ERRORS").is_some() {
@@ -2872,6 +2954,7 @@ fn main() {
     let mut app = App {
         host,
         translator,
+        tracking: tracking::Tracking::new(&data, window_send.clone(), Some(Arc::new(app_gate))),
         sharpen,
         awake: awake::Awake::new(),
         video_volume: 1.0,
@@ -3085,5 +3168,65 @@ mod tests {
         assert_eq!(super::offset_from_windows_bias(300, 0, -60, 1), -5 * HOUR);
         // Unknown answer from Windows: the standard offset.
         assert_eq!(super::offset_from_windows_bias(-420, 0, -60, 0xFFFF_FFFF), 7 * HOUR);
+    }
+}
+
+#[cfg(test)]
+mod browser_tests {
+    #[test]
+    fn windows_browser_command_keeps_every_part_of_the_address() {
+        let url = "https://anilist.co/api/v2/oauth/authorize?client_id=1&response_type=token&state=s";
+        assert_eq!(super::windows_start_args(url), format!("/c start \"\" \"{url}\""));
+        // A quote cannot end the quoted address early.
+        assert!(!super::windows_start_args("https://x/a\"&calc").trim_start_matches("/c start \"\" \"").trim_end_matches('"').contains('"'));
+    }
+
+    #[test]
+    fn other_systems_pass_the_address_as_one_argument() {
+        let url = "https://x/a?b=1&c=2&state=s";
+        if cfg!(windows) {
+            assert_eq!(super::browser_command(url), ("cmd".to_string(), vec![super::windows_start_args(url)]));
+        } else if cfg!(target_os = "macos") {
+            assert_eq!(super::browser_command(url), ("open".to_string(), vec![url.to_string()]));
+        } else {
+            assert_eq!(super::browser_command(url), ("xdg-open".to_string(), vec![url.to_string()]));
+        }
+    }
+
+    #[test]
+    fn the_opener_never_logs_the_address() {
+        let url = "https://myanimelist.net/v1/oauth2/authorize?response_type=code&client_id=c&code_challenge=VERIFIER&state=STATE";
+        let line = super::open_failure_line(url, &std::io::Error::other("no such program"));
+        for secret in ["state=", "STATE", "code_challenge", "VERIFIER", "client_id", "?"] {
+            assert!(!line.contains(secret), "{secret} in {line}");
+        }
+        assert_eq!(line, "could not open the browser for myanimelist.net");
+        // Failing for real logs only that line.
+        let mut asked = Vec::new();
+        super::open_with(url, |program, args| {
+            asked.push((program.to_string(), args.to_vec()));
+            Err(std::io::Error::other("no such program"))
+        });
+        assert_eq!(asked.len(), 1);
+    }
+
+    #[test]
+    fn the_logger_caps_the_http_library_so_a_trace_log_never_prints_a_token() {
+        use log::{Level, LevelFilter, Log, Metadata};
+        fn at(level: Level, target: &str) -> Metadata<'_> {
+            Metadata::builder().level(level).target(target).build()
+        }
+        let logger = super::Logger { level: LevelFilter::Trace, file: None };
+        // The HTTP library prints the bytes of every request at Trace, headers and all.
+        for target in ["ureq", "ureq_proto::client::flow", "ureq::unversioned::transport"] {
+            assert!(!logger.enabled(&at(Level::Trace, target)), "{target} at Trace");
+            assert!(!logger.enabled(&at(Level::Debug, target)), "{target} at Debug");
+            assert!(logger.enabled(&at(Level::Info, target)), "{target} at Info still shows");
+        }
+        // Everything else still follows the level asked for.
+        assert!(logger.enabled(&at(Level::Trace, "manga_core")));
+        assert!(logger.enabled(&at(Level::Trace, "holo_track::worker")));
+        assert_eq!(super::level_for(LevelFilter::Debug, "ureq_proto"), LevelFilter::Info);
+        assert_eq!(super::level_for(LevelFilter::Warn, "ureq_proto"), LevelFilter::Warn, "never raised");
     }
 }

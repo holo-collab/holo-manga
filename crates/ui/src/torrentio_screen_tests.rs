@@ -107,7 +107,7 @@ fn the_page_the_lists_and_the_notice_in_both_looks_themes_and_sizes() {
                 let (px, osz) = shot(&gl, &mut r, &mut pages, &mut other);
                 save(&format!("browse-{tag}"), &px, osz);
                 let rows = st.settings_rows(SettingsSection::Torrentio);
-                assert_eq!(rows.len(), if desktop { 3 } else { 4 }, "{tag}");
+                assert_eq!(rows.len(), if desktop { 6 } else { 7 }, "{tag}");
                 // The page's rows share the shared rows' left edge and width.
                 let first = st.settings_row_rect(SettingsSection::Torrentio, 0);
                 for i in 1..rows.len() {

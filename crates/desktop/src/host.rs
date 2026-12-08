@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 
 /// An answer for the window to hand to the app.
 pub enum Msg {
+    /// A report from the list-site worker (tracking).
+    Tracking(holo_track::Event),
     /// A report from the translation worker.
     Translate(holo_translate::worker::Event),
     /// The translation pack was downloaded: look at it again.
@@ -73,6 +75,11 @@ pub enum Msg {
     /// A list's repo.json: (list address, its text).
     RepoMeta(String, String),
     Installed { pkg: String, ok: bool, msg: String },
+    Removed { pkg: String, ok: bool, msg: String },
+    /// The extension versions really loaded: {package: version code}.
+    Versions(std::collections::HashMap<String, i64>),
+    /// The same extensions' own version names: {package: name}.
+    VersionNames(std::collections::HashMap<String, String>),
     Filters { source_id: i64, json: String },
     Videos { json: String, err: String },
     Toast(String),
@@ -99,6 +106,12 @@ pub enum AddonNews {
     Disk(manga_core::addons::Addon, u64),
     /// Found already on the disk when the app started (no "ready" notice for this).
     Here(manga_core::addons::Addon),
+    /// A page's key, the first time the add-on was fetched from it (empty: it offers none).
+    SourceKey(String, String),
+    /// The answer to "is there a later add-on?": one line of JSON from `addon_source::check_json`.
+    UpdateChecked(String),
+    /// The add-on's program was replaced (the text is "restart" when it was running in this run of the app).
+    Updated(String),
 }
 
 pub type Sender = Arc<dyn Fn(Msg) + Send + Sync>;
@@ -201,8 +214,8 @@ struct Shared {
     tio_pin: Mutex<torrentio::Pin>,
     /// Its download is running, and the Cancel button for it.
     tio_getting: std::sync::atomic::AtomicBool,
-    /// Where its file comes from (the release, or the test override).
-    tio_base: Mutex<String>,
+    /// A test's folder or address for the old-way files, in place of the old release (None: the source).
+    tio_base: Mutex<Option<String>>,
     tio_stop: crate::addons::Stop,
     /// The add-on's settings as the app last said them: posted when it starts and on change.
     tio_settings: Mutex<Option<Value>>,
@@ -301,7 +314,7 @@ impl Shared {
             }
             *slot = None;
         }
-        let pin = *self.tio_pin.lock().unwrap();
+        let pin = torrentio::pinned_in(&self.data, *self.tio_pin.lock().unwrap());
         if !torrentio::present(&self.data, &pin) {
             return Err(Addon::Torrentio.needs_line());
         }
@@ -350,9 +363,21 @@ impl Shared {
                 }
             })
             .collect();
-        self.list.save(&loaded);
-        self.use_list(&loaded, false);
+        self.keep_and_use(loaded, false);
         Ok(Arc::new(ext))
+    }
+
+    /// Keeps and uses what the helper read, completed from the kept record for any installed
+    /// extension it did not give. An empty answer while files are installed is not "nothing
+    /// installed": it changes nothing and is never written over the record.
+    fn keep_and_use(&self, loaded: Vec<Loaded>, always: bool) {
+        match self.list.settled(loaded, &self.on_disk()) {
+            Some(all) => {
+                self.list.save(&all);
+                self.use_list(&all, always);
+            }
+            None => log::warn!("the helper gave no sources though extensions are installed: keeping the record as it is"),
+        }
     }
 
     /// Takes on a fresh source list; tells the app when it differs (or always, if asked).
@@ -367,7 +392,13 @@ impl Shared {
             changed
         };
         if changed || always {
+            // Real files decide what is installed, not what happened to load.
+            let files = Store::new(self.data.join("extensions")).installed();
+            let versions = files.iter().map(|(i, _)| (i.pkg.clone(), i.code)).collect();
+            let names = files.iter().map(|(i, _)| (i.pkg.clone(), i.version.clone())).collect();
             self.send(Msg::Sources(list));
+            self.send(Msg::Versions(versions));
+            self.send(Msg::VersionNames(names));
         }
     }
 
@@ -411,8 +442,7 @@ impl Shared {
                     .into_iter()
                     .filter_map(|(info, r)| r.ok().map(|sources| Loaded { pkg: info.pkg, code: info.code, nsfw: info.nsfw, sources }))
                     .collect();
-                self.list.save(&loaded);
-                self.use_list(&loaded, true);
+                self.keep_and_use(loaded, true);
             }
             Err(e) => {
                 self.send(Msg::Toast(format!("Extensions couldn't start: {e}")));
@@ -421,29 +451,87 @@ impl Shared {
         }
     }
 
+    /// What is really installed, from the files on disk: (package, version code).
+    fn on_disk(&self) -> Vec<(String, i64)> {
+        Store::new(self.data.join("extensions")).installed().into_iter().map(|(i, _)| (i.pkg, i.code)).collect()
+    }
+
+    /// The list of everything installed now, decided by the files on disk. Kept entries are
+    /// reused for every extension whose file and version are unchanged; `fresh` is the one just
+    /// installed; anything else is read through the helper (started if need be).
+    fn loaded_now(&self, fresh: Option<Loaded>) -> Vec<Loaded> {
+        let (mut got, mut missing) = self.list.reusable(&self.on_disk());
+        if let Some(f) = fresh {
+            got.retain(|l| l.pkg != f.pkg);
+            missing.retain(|p| *p != f.pkg);
+            got.push(f);
+        }
+        if !missing.is_empty() {
+            if let Ok(ext) = self.ext() {
+                for (info, r) in ext.load_installed() {
+                    if let (true, Ok(sources)) = (missing.contains(&info.pkg), r) {
+                        got.retain(|l| l.pkg != info.pkg);
+                        got.push(Loaded { pkg: info.pkg, code: info.code, nsfw: info.nsfw, sources });
+                    }
+                }
+            }
+        }
+        got
+    }
+
+    /// Stops the helper so the next use starts a fresh one that reads what is installed now:
+    /// an updated extension runs its new code, a removed one is not there at all.
+    fn stop_engine(&self) {
+        let mut engine = self.engine.lock().unwrap();
+        if matches!(*engine, Engine::On(_)) {
+            log::info!("restarting the extension helper so it reads what is installed now");
+            *engine = Engine::Off;
+        }
+        self.changed.notify_all();
+    }
+
     fn install(&self, apk_url: &str, pkg: &str) {
-        let done = self.ext().and_then(|ext| {
-            let info = ext.store().install_from(apk_url, pkg)?;
+        // The new file goes in first; a failed or damaged download leaves the old one working.
+        let store = Store::new(self.data.join("extensions"));
+        let was_installed = self.installed.lock().unwrap().contains_key(pkg);
+        let put = store.install_from(apk_url, pkg);
+        if put.is_ok() && was_installed {
+            // The running helper may still hold the old code: a fresh one reads the new file.
+            self.stop_engine();
+        }
+        let done = put.and_then(|info| {
+            let ext = self.ext()?;
             let apk = ext.store().installed().into_iter().find(|(i, _)| i.pkg == info.pkg).map(|(_, p)| p).ok_or("the installed copy went missing")?;
             let sources = ext.load(&info, &apk)?;
             Ok((info, sources))
         });
         match done {
             Ok((info, sources)) => {
-                let installed: Vec<(String, i64)> = {
-                    let mut i = self.installed.lock().unwrap();
-                    i.insert(info.pkg.clone(), info.code);
-                    i.iter().map(|(p, c)| (p.clone(), *c)).collect()
-                };
-                // The kept list gains this one, so the next start still needs no Java.
-                let mut kept = self.list.matching(&installed.iter().filter(|(p, _)| *p != info.pkg).cloned().collect::<Vec<_>>()).unwrap_or_default();
-                kept.retain(|l| l.pkg != info.pkg);
-                kept.push(Loaded { pkg: info.pkg.clone(), code: info.code, nsfw: info.nsfw, sources });
+                // The kept list gains this one; the others stay as the files on disk say.
+                let kept = self.loaded_now(Some(Loaded { pkg: info.pkg.clone(), code: info.code, nsfw: info.nsfw, sources }));
                 self.list.save(&kept);
-                self.send(Msg::Installed { pkg: pkg.to_string(), ok: true, msg: String::new() });
+                self.send(Msg::Installed { pkg: pkg.to_string(), ok: true, msg: info.code.to_string() });
                 self.use_list(&kept, true);
             }
             Err(e) => self.send(Msg::Installed { pkg: pkg.to_string(), ok: false, msg: e }),
+        }
+    }
+
+    /// Takes an extension off the computer: its file and converted code, and its sources from the list.
+    fn remove(&self, pkg: &str) {
+        let store = Store::new(self.data.join("extensions"));
+        // The helper holds the files open (Windows will not delete them then) and still has the
+        // code loaded: stop it first, so the files can go and a removed extension cannot be
+        // opened by a title saved from it. The next use starts one without it.
+        self.stop_engine();
+        match store.remove(pkg) {
+            Ok(()) => {
+                let kept = self.loaded_now(None);
+                self.list.save(&kept);
+                self.send(Msg::Removed { pkg: pkg.to_string(), ok: true, msg: String::new() });
+                self.use_list(&kept, true);
+            }
+            Err(e) => self.send(Msg::Removed { pkg: pkg.to_string(), ok: false, msg: e }),
         }
     }
 
@@ -597,8 +685,9 @@ impl Shared {
         let fresh = cached.is_err();
         let bytes = cached.or_else(|_| {
             let tmp = self.scratch();
-            // The add-on's pictures are plain addresses: no extension (and no Java) for them.
-            let got = if is_torrentio_source(source) {
+            // The add-on's pictures and a list site's search results are plain addresses: no extension
+            // (and no Java) for them.
+            let got = if is_torrentio_source(source) || source == manga_core::model::TRACKER_COVERS_SOURCE_ID {
                 plain_get(url)
             } else {
                 self.ext()
@@ -678,7 +767,7 @@ impl Host {
             torrentio: Mutex::new(None),
             tio_pin: Mutex::new(torrentio::pinned()),
             tio_getting: std::sync::atomic::AtomicBool::new(false),
-            tio_base: Mutex::new(torrentio::base()),
+            tio_base: Mutex::new(torrentio::base_override()),
             tio_stop: crate::addons::Stop::default(),
             tio_settings: Mutex::new(None),
         });
@@ -696,24 +785,113 @@ impl Host {
 
     /// Downloads the Torrentio add-on from its release (or the test override), checked against
     /// the pinned size and sum. Only the Add-ons page asks for it.
-    fn get_torrentio(&self) {
+    fn get_torrentio(&self, source: String, keys: String) {
         let s = self.shared.clone();
         if s.tio_getting.swap(true, Ordering::SeqCst) {
             return;
         }
         s.tio_stop.clear();
         let _ = std::thread::Builder::new().name("torrentio-get".into()).spawn(move || {
-            let pin = *s.tio_pin.lock().unwrap();
-            let r = if torrentio::present(&s.data, &pin) {
+            let base_pin = *s.tio_pin.lock().unwrap();
+            let say = |done: u64, total: u64| s.send(Msg::Addon(AddonNews::Progress { addon: Addon::Torrentio, done, total }));
+            // The old way: the pinned file of the old release (or a test's folder). TEMPORARY, see torrentio.rs.
+            let old = || {
+                torrentio::clear_record(&s.data);
+                if torrentio::present(&s.data, &base_pin) {
+                    return Ok(());
+                }
+                let base = s.tio_base.lock().unwrap().clone().unwrap_or_else(|| torrentio::BASE.to_string());
+                let fetch = torrentio::fetcher(&base, base_pin.asset);
+                torrentio::download(&s.data, &base_pin, &fetch, &say, &s.tio_stop)
+            };
+            let over = s.tio_base.lock().unwrap().clone();
+            // The tester's address or folder replaces the source: the list and the file are both read from there.
+            let r = if let Some(base) = over {
+                torrentio::get_from_source(
+                    &s.data,
+                    &source,
+                    &keys,
+                    &|url, limit| torrentio::base_get(&base, url.rsplit('/').next().unwrap_or(""), limit),
+                    &|name| torrentio::base_file(&base, name),
+                    &say,
+                    &s.tio_stop,
+                    &|src, key| s.send(Msg::Addon(AddonNews::SourceKey(src.to_string(), key.to_string()))),
+                    &old,
+                )
+            } else if torrentio::present(&s.data, &torrentio::pinned_in(&s.data, base_pin)) && torrentio::recorded_source(&s.data).as_deref() == Some(source.as_str()) {
                 Ok(())
             } else {
-                let fetch = torrentio::fetcher(&s.tio_base.lock().unwrap().clone(), pin.asset);
-                let say = |done: u64, total: u64| s.send(Msg::Addon(AddonNews::Progress { addon: Addon::Torrentio, done, total }));
-                torrentio::download(&s.data, &pin, &fetch, &say, &s.tio_stop)
+                torrentio::get_from_source(
+                    &s.data,
+                    &source,
+                    &keys,
+                    &torrentio::http_get,
+                    &|name| torrentio::source_fetcher(&source, name)(name),
+                    &say,
+                    &s.tio_stop,
+                    &|src, key| s.send(Msg::Addon(AddonNews::SourceKey(src.to_string(), key.to_string()))),
+                    &old,
+                )
             };
             s.tio_getting.store(false, Ordering::SeqCst);
             s.send(Msg::Addon(match r {
                 Ok(()) => AddonNews::Done(Addon::Torrentio),
+                Err(e) if e == crate::addons::CANCELLED => AddonNews::Cancelled(Addon::Torrentio),
+                Err(e) => AddonNews::Failed(Addon::Torrentio, e),
+            }));
+            s.send(Msg::Addon(AddonNews::Disk(Addon::Torrentio, crate::addons::dir_bytes(&torrentio::dir(&s.data)))));
+        });
+    }
+
+    /// Reads the source's list (once per run, the page asks) and says whether it names a later add-on.
+    fn check_torrentio_update(&self, source: String, keys: String) {
+        let s = self.shared.clone();
+        let _ = std::thread::Builder::new().name("torrentio-check".into()).spawn(move || {
+            let base_pin = *s.tio_pin.lock().unwrap();
+            let over = s.tio_base.lock().unwrap().clone();
+            let answer = match over {
+                Some(base) => torrentio::check_update(&s.data, &source, &keys, &|url, limit| torrentio::base_get(&base, url.rsplit('/').next().unwrap_or(""), limit), base_pin),
+                None => torrentio::check_update(&s.data, &source, &keys, &torrentio::http_get, base_pin),
+            };
+            s.send(Msg::Addon(AddonNews::UpdateChecked(answer)));
+        });
+    }
+
+    /// Replaces the add-on's program with the source's later one. The running add-on is stopped first (a
+    /// program in use cannot be replaced on Windows); its data and settings are not touched, and the
+    /// old program stays until the new one has arrived whole with the list's size and sum.
+    fn update_torrentio(&self, source: String, keys: String) {
+        let s = self.shared.clone();
+        if s.tio_getting.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        s.tio_stop.clear();
+        let _ = std::thread::Builder::new().name("torrentio-update".into()).spawn(move || {
+            let say = |done: u64, total: u64| s.send(Msg::Addon(AddonNews::Progress { addon: Addon::Torrentio, done, total }));
+            let no_list = || Err("The page has no add-on list.".to_string());
+            let learn = |src: &str, key: &str| s.send(Msg::Addon(AddonNews::SourceKey(src.to_string(), key.to_string())));
+            if let Some(running) = s.torrentio.lock().unwrap().take() {
+                running.stop();
+            }
+            let over = s.tio_base.lock().unwrap().clone();
+            let r = match over {
+                Some(base) => torrentio::get_from_source(
+                    &s.data,
+                    &source,
+                    &keys,
+                    &|url, limit| torrentio::base_get(&base, url.rsplit('/').next().unwrap_or(""), limit),
+                    &|name| torrentio::base_file(&base, name),
+                    &say,
+                    &s.tio_stop,
+                    &learn,
+                    &no_list,
+                ),
+                None => torrentio::get_from_source(&s.data, &source, &keys, &torrentio::http_get, &|name| torrentio::source_fetcher(&source, name)(name), &say, &s.tio_stop, &learn, &no_list),
+            };
+            s.tio_getting.store(false, Ordering::SeqCst);
+            s.send(Msg::Addon(match r {
+                // The add-on is a separate program here: the next start runs the new one.
+                Ok(()) => AddonNews::Updated(String::new()),
                 Err(e) if e == crate::addons::CANCELLED => AddonNews::Cancelled(Addon::Torrentio),
                 Err(e) => AddonNews::Failed(Addon::Torrentio, e),
             }));
@@ -746,6 +924,27 @@ impl Host {
         });
     }
 
+    /// The gate a self-hosted server's updates go through. It asks the helper (starting it) only for
+    /// a source an installed extension gives, judged from the kept list, so nothing starts the
+    /// helper while no such extension is there.
+    pub fn gate(&self) -> crate::tracking_gate::HelperGate {
+        let s = self.shared.clone();
+        self.gate_with(Arc::new(move |id| s.sources.lock().unwrap().iter().any(|x| x.id == id)))
+    }
+
+    fn gate_with(&self, has_source: crate::tracking_gate::HasSource) -> crate::tracking_gate::HelperGate {
+        let s = self.shared.clone();
+        let ask: crate::tracking_gate::Ask = Arc::new(move |op, body| {
+            let ext = s.ext().map_err(|_| holo_track::error::EXTENSION_MISSING.to_string())?;
+            let source = body["source"].as_i64().unwrap_or(0);
+            match op {
+                "track_request" => ext.track_request(source, body),
+                _ => ext.track_setting(source, body["key"].as_str().unwrap_or("")),
+            }
+        });
+        crate::tracking_gate::HelperGate::new(ask, has_source)
+    }
+
     /// Keeps the helper from stopping while held; None if it isn't running.
     #[cfg(test)]
     pub fn hold(&self) -> Option<Hold> {
@@ -768,7 +967,7 @@ impl Host {
     #[cfg(test)]
     pub fn use_torrentio(&self, pin: torrentio::Pin, base: &str) {
         *self.shared.tio_pin.lock().unwrap() = pin;
-        *self.shared.tio_base.lock().unwrap() = base.to_string();
+        *self.shared.tio_base.lock().unwrap() = Some(base.to_string());
     }
 
     /// Whether the extension helper is running now.
@@ -818,6 +1017,8 @@ impl Host {
         match cmd {
             AppCmd::ReloadExtensions => self.lists.run(move || s.reload()),
             AppCmd::FetchRepoIndex { repo_url } => self.lists.run(move || s.repo(&repo_url)),
+            AppCmd::CheckExtensions => self.lists.run(move || s.reload()),
+            AppCmd::RemoveExtension { pkg_name } => self.lists.run(move || s.remove(&pkg_name)),
             AppCmd::InstallExtension { apk_url, pkg_name } => self.lists.run(move || s.install(&apk_url, &pkg_name)),
             AppCmd::FetchSourceFeed { source_id, feed, query, page, filters } => self.lists.run(move || {
                 let feed = match feed {
@@ -965,7 +1166,9 @@ impl Host {
                 };
                 s.send(Msg::Videos { json, err });
             }),
-            AppCmd::GetTorrentio => self.get_torrentio(),
+            AppCmd::GetTorrentio { source, keys } => self.get_torrentio(source, keys),
+            AppCmd::CheckTorrentioUpdate { source, keys, .. } => self.check_torrentio_update(source, keys),
+            AppCmd::UpdateTorrentio { source, keys } => self.update_torrentio(source, keys),
             AppCmd::CancelAddon(Addon::Torrentio) => s.tio_stop.press(),
             // Kept for its next start; sent now only if it is running (settings never start it).
             AppCmd::TorrentioSettings { store_limit_bytes, up_limit_bps, mobile_data, torrentio_base } => {
@@ -1071,7 +1274,7 @@ mod tests {
     fn next_not_sources(rx: &mpsc::Receiver<Msg>) -> Msg {
         loop {
             match next(rx) {
-                Msg::Sources(_) => continue,
+                Msg::Sources(_) | Msg::Versions(_) | Msg::VersionNames(_) => continue,
                 m => return m,
             }
         }
@@ -1113,6 +1316,55 @@ mod tests {
         host.handle(AppCmd::FetchSourceFeed { source_id: 9, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() });
     }
 
+    /// Removing an extension stops the helper that still holds its code, so a title saved from
+    /// it cannot be opened through it; the next use starts a helper without it.
+    #[test]
+    fn removing_an_extension_stops_the_helper_that_still_holds_its_code() {
+        let dir = data("remove");
+        let (host, rx) = fake(&dir);
+        host.handle(AppCmd::ReloadExtensions);
+        let _ = next(&rx);
+        feed(&host);
+        let _ = next_not_sources(&rx);
+        assert!(host.engine_running(), "browsing started the helper");
+        host.handle(AppCmd::RemoveExtension { pkg_name: "p.gone".into() });
+        let Msg::Removed { pkg, ok, .. } = next_not_sources(&rx) else { panic!("not the answer to Remove") };
+        assert_eq!((pkg.as_str(), ok), ("p.gone", true));
+        assert!(!host.engine_running(), "the helper that held the old code is gone");
+    }
+
+    /// A damaged download of an update says so and changes nothing: the old file stays, the
+    /// helper keeps running with the old code.
+    #[test]
+    fn a_damaged_update_download_leaves_the_old_copy_and_the_helper_alone() {
+        use std::io::{Read, Write};
+        let dir = data("damaged");
+        let (host, rx) = fake(&dir);
+        host.handle(AppCmd::ReloadExtensions);
+        let _ = next(&rx);
+        feed(&host);
+        let _ = next_not_sources(&rx);
+        host.shared.installed.lock().unwrap().insert("p.old".into(), 3);
+        let old = dir.join("extensions").join("p.old.apk");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, b"old copy").unwrap();
+        let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/p.apk", srv.local_addr().unwrap());
+        std::thread::spawn(move || {
+            if let Ok((mut c, _)) = srv.accept() {
+                let mut buf = [0u8; 512];
+                let _ = c.read(&mut buf);
+                let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nJUNK");
+            }
+        });
+        host.handle(AppCmd::InstallExtension { apk_url: url, pkg_name: "p.old".into() });
+        let Msg::Installed { ok, msg, .. } = next_not_sources(&rx) else { panic!("not the answer to Install") };
+        assert!(!ok, "a damaged file is not an update");
+        assert!(msg.contains("not an extension"), "{msg}");
+        assert_eq!(std::fs::read(&old).unwrap(), b"old copy", "the old copy is untouched");
+        assert!(host.engine_running(), "the helper was not restarted for nothing");
+    }
+
     #[test]
     fn opening_the_app_lists_sources_without_starting_java() {
         let dir = data("lazy");
@@ -1125,6 +1377,26 @@ mod tests {
         let Msg::Feed { err, .. } = next_not_sources(&rx) else { panic!("not a feed") };
         assert_eq!(err, None);
         assert!(host.engine_running(), "browsing a source started it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_self_hosted_request_goes_through_the_helper_and_only_for_an_installed_source() {
+        use holo_track::http::{HttpRequest, SourceGate};
+        let dir = data("gate");
+        let (host, _rx) = fake(&dir);
+        // Made and asked about a source no extension gives: the helper never starts.
+        let r = HttpRequest { method: "GET", url: "http://server.invalid/api".into(), headers: vec![], body: None, via_source: Some(5) };
+        let g = host.gate();
+        assert_eq!(g.send(5, &r).unwrap_err(), "extension not available");
+        assert!(g.setting(5, "APIURL").is_none());
+        assert!(!host.engine_running(), "nothing installed, nothing started");
+        // With the source listed, the request reaches the helper and its answer comes back whole.
+        let g = host.gate_with(Arc::new(|_| true));
+        let reply = g.send(5, &r).unwrap();
+        assert_eq!((reply.status, reply.retry_after_s, reply.body.as_str()), (200, Some(4), "echo:GET"));
+        assert_eq!(g.setting(5, "APIURL").unwrap().expose(), "setting:APIURL");
+        assert!(host.engine_running());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1589,7 +1861,7 @@ mod tests {
         std::fs::rename(torrentio::dir(&src).join(torrentio::EXE), src.join(pin.asset)).unwrap();
         let (host, rx) = fake(&dir);
         host.use_torrentio(pin, src.to_str().unwrap());
-        host.handle(AppCmd::GetTorrentio);
+        host.handle(AppCmd::GetTorrentio { source: manga_core::addon_source::ADDON_SOURCE.into(), keys: String::new() });
         let mut last = (0, 0);
         loop {
             match next_not_sources(&rx) {

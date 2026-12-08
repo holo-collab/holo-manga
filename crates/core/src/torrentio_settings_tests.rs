@@ -43,7 +43,7 @@ fn row_of(st: &AppState, title: &str) -> usize {
 fn the_settings_open_from_the_addon_row_only() {
     for look in [Look::Modern, Look::Classic] {
         // Not downloaded: the row offers Download, there is no page and no way to open one.
-        let (_, mut st) = device(false, look);
+        let (db, mut st) = device(false, look);
         assert_eq!(st.addon_rows().iter().find(|r| r.addon == Addon::Torrentio).unwrap().buttons.iter().map(|b| b.1).collect::<Vec<_>>(), [AddonButton::Download]);
         assert!(!st.open_torrentio_settings());
         assert!(!matches!(st.screen, Screen::SettingsSub(SettingsSection::Torrentio)));
@@ -54,7 +54,7 @@ fn the_settings_open_from_the_addon_row_only() {
         let row = st.addon_rows().into_iter().find(|r| r.addon == Addon::Torrentio).unwrap();
         assert_eq!(row.buttons.iter().map(|b| b.1).collect::<Vec<_>>(), [AddonButton::Settings, AddonButton::Delete], "{look:?}");
         let (r, _) = row.buttons[0];
-        st.addons_tap(r.x + r.w * 0.5, r.y + r.h * 0.5);
+        st.addons_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, &db);
         assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Torrentio), "{look:?}");
         assert!(!st.settings_rows(SettingsSection::Torrentio).is_empty());
         // It is nowhere else: not in the hub, not in any list of sections.

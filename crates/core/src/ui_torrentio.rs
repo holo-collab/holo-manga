@@ -81,23 +81,24 @@ impl AppState {
         }
         let s = &self.settings;
         let mut rows = vec![
-            ("Video storage", "How much the videos it keeps may take. The ones watched longest ago go first.".to_string(), SetRowKind::Value(format!("{} GB", self.torrentio_store_gb()))),
+            ("Video storage", String::new(), SetRowKind::Value(format!("{} GB", self.torrentio_store_gb()))),
             (
                 "Upload speed",
-                "How fast others may take parts from you, only while a video is open.".to_string(),
+                String::new(),
                 SetRowKind::Value(if s.torrentio_up_kbps == 0 { "No limit".to_string() } else { format!("{} KB/s", s.torrentio_up_kbps) }),
             ),
         ];
         if !self.desktop {
-            rows.push(("Use mobile data", "Off: it waits for Wi-Fi.".to_string(), SetRowKind::Toggle(s.torrentio_mobile_data)));
+            rows.push(("Use mobile data", String::new(), SetRowKind::Toggle(s.torrentio_mobile_data)));
         }
         let (note, end) = if s.torrentio_link.is_empty() {
-            ("Paste a link from Torrentio's configure page to use its options.".to_string(), "Not set")
+            (String::new(), "Not set")
         } else {
             // The link can carry a key of the person's: only where it comes from is shown.
             (format!("From {}", link_host(&s.torrentio_link)), "Set")
         };
         rows.push(("Torrentio link", note, SetRowKind::Value(end.into())));
+        rows.extend(self.tio_language_rows());
         rows
     }
 
@@ -136,6 +137,9 @@ impl AppState {
     /// A tap on a row that has no list: the switch, or the link.
     pub(crate) fn on_torrentio_row(&mut self, idx: usize, db: &MangaDb) {
         let Some((title, _, _)) = self.torrentio_rows().into_iter().nth(idx) else { return };
+        if self.on_language_row(title) {
+            return;
+        }
         match title {
             "Use mobile data" => {
                 self.settings.torrentio_mobile_data = !self.settings.torrentio_mobile_data;
@@ -170,6 +174,7 @@ impl AppState {
         self.torrentio_notice = false;
         if matches!(self.screen, Screen::SettingsSub(SettingsSection::Torrentio)) {
             self.choice_menu = None;
+            self.close_jump_list();
             match self.back_stack.pop() {
                 Some((s, y)) => {
                     self.screen = s;
@@ -187,6 +192,9 @@ impl AppState {
         s.torrentio_up_kbps = 500;
         s.torrentio_mobile_data = false;
         s.torrentio_link.clear();
+        s.torrentio_show_langs.clear();
+        s.torrentio_sound_lang.clear();
+        s.torrentio_sub_lang.clear();
         // The database is told with the next save the host makes after this turn.
         self.settings_unsaved = true;
     }

@@ -313,11 +313,10 @@ fn a_settings_page_row_puts_its_switch_16_from_the_card_and_its_words_before_it(
         assert!(near(e.w, want_w * d));
         assert!(g.text_x + g.text_w <= e.x);
     }
-    // The Frosted glass row is marked two-line on a phone (its words say why it may be turned
-    // off) and its switch has its own end box.
+    // The Frosted glass row is a name and a switch: the one-line height.
     st.screen = Screen::SettingsSub(SettingsSection::Appearance);
     let f = st.frosted_row_rect();
-    assert!(near(f.h, gp::row_min_dp(2) * d), "a name and two grey lines");
+    assert!(near(f.h, gp::row_min_dp(0) * d), "a name alone");
 }
 
 #[test]
@@ -335,7 +334,7 @@ fn modern_descriptions_are_one_line_unless_the_row_is_marked_two() {
     assert!(st.more_measured(), "no measuring is needed for one-line rows");
     let hub = st.hub_info();
     for i in 0..SettingsSection::HUB.len() {
-        assert_eq!(hub.lines[i], (1, 0));
+        assert_eq!(hub.lines[i], (0, 0));
         assert!(near(hub.tops[i + 1] - hub.tops[i], 56.0 * d));
     }
     // The rule: only a row marked two may use a second line.

@@ -1,0 +1,5 @@
+{"data":{"searchMangaByTitle":{"nodes":[
+{"id":"1001","titles":{"preferred":"Sousou no Frieren"},"chapterCount":120,"posterImage":{"views":[{"name":"small","url":"https://example.test/k/1001-small.jpg"}],"original":{"name":"original","url":"https://example.test/k/1001.jpg"}},"startDate":"2020-04-28","slug":"sousou-no-frieren","subtype":"MANGA","myLibraryEntry":{"id":"5001"}},
+{"id":"1002","titles":{"preferred":"Sousou no Frieren (Novel)"},"chapterCount":null,"posterImage":null,"startDate":null,"slug":"sousou-no-frieren-novel","subtype":"NOVEL","myLibraryEntry":null},
+{"id":"1004","titles":{"preferred":"Frieren Short"},"chapterCount":1,"posterImage":{"views":[],"original":{"name":"original","url":"https://example.test/k/1004.jpg"}},"startDate":"2021-01-01","slug":"frieren-short","subtype":"OEL","myLibraryEntry":null}
+]}}}

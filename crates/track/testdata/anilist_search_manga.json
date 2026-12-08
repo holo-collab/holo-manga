@@ -1,0 +1,4 @@
+{"data":{"Page":{"media":[
+ {"id":1001,"title":{"userPreferred":"Sousou no Frieren"},"coverImage":{"large":"https://example.test/covers/1001.jpg"},"format":"MANGA","startDate":{"year":2020,"month":4,"day":28},"chapters":120,"episodes":null,"mediaListEntry":{"id":5001}},
+ {"id":1002,"title":{"userPreferred":"Sousou no Frieren Side Stories"},"coverImage":{"large":null},"format":"ONE_SHOT","startDate":{"year":null,"month":null,"day":null},"chapters":null,"episodes":null,"mediaListEntry":null}
+]}}}

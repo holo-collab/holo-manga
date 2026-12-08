@@ -3,7 +3,10 @@
 #![cfg(target_os = "android")]
 
 use manga_ui::draw_ui;
+mod sub_draw;
 mod torrentio;
+mod tracking;
+mod tracking_gate;
 mod translate;
 mod upscale;
 
@@ -31,6 +34,12 @@ use manga_platform::render::{Renderer, RendererConfig};
 use holo_video_gl::video_pass::VideoPass;
 
 enum Msg {
+    /// A report from the list-site worker.
+    Tracking(holo_track::Event),
+    /// A sign-in return address (`holomanga://...`) from the browser.
+    TrackerReturn(String),
+    /// A tracking job came due: send what waits.
+    TrackingNow,
     VideosLoaded { json: String, error: String },
     VideoResolved { token: String, json: String, error: String },
     /// The add-on's `GET /stats` answer, whole, as text.
@@ -153,6 +162,14 @@ enum Msg {
         json: String,
     },
     ExtensionInstalled {
+        pkg: String,
+        ok: bool,
+        msg: String,
+    },
+    InstalledVersions {
+        json: String,
+    },
+    ExtensionRemoved {
         pkg: String,
         ok: bool,
         msg: String,
@@ -432,6 +449,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut av1_frame_pending = false;
     let mut sub_doc: Option<(u64, holo_media::ass::SubtitleDoc)> = None;
     let mut ass_comp: Option<holo_media::ass_render::AssCompositor> = None;
+    // The document was just replaced: the compositor lets go of what it kept for the old one.
+    let mut new_sub_doc = false;
     let mut sub_anchor: (i64, std::time::Instant) = (0, std::time::Instant::now());
     let mut st_matrix = [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
     // Anime4K upscaler: built on first use; runs once per new frame.
@@ -494,11 +513,18 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     q = cvar.wait_timeout(q, left).unwrap().0;
                 }
             } else {
-                while q.is_empty() && !dirty && !animating && !moving && state.active_toast().is_none() {
+                // A shown indicator wakes the loop once a step (eight times a second), not at
+                // every refresh: drawing the whole page 120 times a second for it while a library
+                // check ran is what made lists judder then.
+                let spin_wake = state.indicator_wake_ms();
+                while q.is_empty() && !dirty && !animating && !moving && spin_wake.is_none() && state.active_toast().is_none() {
                     q = cvar.wait(q).unwrap();
                 }
                 if q.is_empty() && !dirty && !moving {
-                    let wait = if animating { 33 } else { 120 };
+                    let mut wait = if animating { 33 } else { 120 };
+                    if let Some(at) = spin_wake {
+                        wait = wait.min(at.saturating_sub(now_ms().max(0) as u64));
+                    }
                     let (q2, _) = cvar.wait_timeout(q, Duration::from_millis(wait)).unwrap();
                     q = q2;
                 }
@@ -510,6 +536,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         };
         state.clock_ms = now_ms().max(0) as u64;
         state.tz_offset_ms = local_utc_offset_ms();
+        if state.tick_indicator(state.clock_ms) {
+            dirty = true;
+        }
         if state.pending_center_tap.is_some() || state.long_press_pending() {
             state.tick_taps(state.clock_ms);
         }
@@ -529,6 +558,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     let opened = MangaDb::open(&data_dir.join("manga.db"))
                         .unwrap_or_else(|_| MangaDb::open_in_memory().expect("in-memory db"));
                     state.load_from_db(&opened);
+                    // Who is signed in is read from the account files; no thread, no network.
+                    state.on_tracking_start(&data_dir, holo_track::clients::usable(holo_track::Platform::Phone), &opened);
+                    tracking::init(&data_dir);
                     // A run with no window has no one to report the add-on: it reads the disk itself.
                     if background {
                         state.on_headless_start(&data_dir);
@@ -556,6 +588,29 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         state.debug_sample_errors(d);
                         dirty = true;
                     }
+                }
+                Msg::Tracking(ev) => {
+                    let idle = matches!(ev, holo_track::Event::Idle);
+                    if let Some(d) = db.as_ref() {
+                        state.on_tracking_event(ev, d);
+                    }
+                    if idle && let Some(act) = activity.as_ref() {
+                        tracking::report_idle(act, state.tracking.waiting > 0);
+                    }
+                    dirty = true;
+                }
+                Msg::TrackerReturn(url) => {
+                    state.on_tracking_return(url);
+                    dirty = true;
+                }
+                Msg::TrackingNow => {
+                    if state.tracking_on() {
+                        state.cmds.push(AppCmd::Tracking(holo_track::Job::Poke));
+                    } else if let Some(act) = activity.as_ref() {
+                        // Nobody is signed in any more: nothing to send, the job can end.
+                        tracking::report_idle(act, false);
+                    }
+                    dirty = true;
                 }
                 Msg::AutoUpdateNow => {
                     if let Some(d) = db.as_ref() {
@@ -896,6 +951,15 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     state.on_extension_installed(&pkg, ok, &msg);
                     dirty = true;
                 }
+                Msg::InstalledVersions { json } => {
+                    let map: std::collections::HashMap<String, i64> = serde_json::from_str(&json).unwrap_or_default();
+                    state.on_installed_versions(map);
+                    dirty = true;
+                }
+                Msg::ExtensionRemoved { pkg, ok, msg } => {
+                    state.on_extension_removed(&pkg, ok, &msg);
+                    dirty = true;
+                }
                 Msg::GlobalSearchLoaded { source_id, query, items_json, error } => {
                     let items: Vec<MangaItem> = serde_json::from_str(&items_json).unwrap_or_default();
                     state.on_global_search_loaded(source_id, &query, items, error);
@@ -980,6 +1044,16 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             5 => state.on_addon_disk(addon, a.max(0) as u64),
                             // The size of the file a download would fetch (the pinned release value).
                             7 => state.on_addon_size(addon, a.max(0) as u64),
+                            // A page's key, the first time the add-on was fetched from it: "page|key".
+                            8 => {
+                                if let (Some(d), Some((src, key))) = (db.as_ref(), text.split_once('|')) {
+                                    state.on_addon_source_key(src, key, d);
+                                }
+                            }
+                            // The source's list was read: is there a later add-on? (JSON), no check made, or updated ("restart" or "").
+                            9 => state.on_torrentio_update_checked(&text),
+                            10 => state.on_torrentio_update_skipped(),
+                            11 => state.on_torrentio_updated(&text),
                             // Found on the phone at start: its sources join Browse, no "ready" message.
                             6 if addon == Addon::Torrentio => state.on_torrentio_present(true),
                             _ => {}
@@ -1307,6 +1381,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         // Subtitles over the picture.
                         if sub_doc.as_ref().map(|(g, _)| *g) != Some(p.sub_gen) {
                             vp.clear_subtitle();
+                            new_sub_doc = true;
                             sub_doc = Some((p.sub_gen, match p.sub_text.as_deref() {
                                 Some(t) => holo_media::ass::SubtitleDoc::parse_auto(t),
                                 None => holo_media::ass::SubtitleDoc::default(),
@@ -1325,7 +1400,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             };
                             let comp = ass_comp.get_or_insert_with(holo_media::ass_render::AssCompositor::new);
                             if let Some((sw, sh, rgba, changed)) =
-                                comp.render(doc, live, 0, rect.2.max(1.0) as u32, rect.3.max(1.0) as u32, 100)
+                                sub_draw::render(comp, doc, new_sub_doc, live, rect.2.max(1.0) as u32, rect.3.max(1.0) as u32)
                                 && changed
                             {
                                 if sw == 0 {
@@ -1334,7 +1409,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                                     vp.upload_subtitle(g.gl(), sw, sh, rgba);
                                 }
                             }
-                            vp.draw_subtitle(g.gl(), rect, screen);
+                            new_sub_doc = false;
+                            // Lifted above the bottom bar while the controls show, so the seek bar never covers it.
+                            let lift = state.player_subtitle_lift(rect.1 + rect.3);
+                            vp.draw_subtitle(g.gl(), (rect.0, rect.1 - lift, rect.2, rect.3), screen);
                         }
                     }
                 }
@@ -1377,6 +1455,9 @@ fn flush_cmds(state: &mut AppState, activity: Option<&Global<JObject<'static>>>)
 /// Executes Local Source (`source_id == 0`) commands directly in Rust on a background thread.
 fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
     if translate::handle(cmd, state) {
+        return true;
+    }
+    if tracking::handle(cmd) {
         return true;
     }
     match cmd {
@@ -1768,6 +1849,13 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::OpenSourceSettings { source_id } => {
                 env.call_method(obj, jni_str!("onOpenSourceSettings"), jni_sig!("(J)V"), &[JValue::Long(source_id)])?;
             }
+            AppCmd::CheckExtensions => {
+                env.call_method(obj, jni_str!("onCheckExtensions"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::RemoveExtension { pkg_name } => {
+                let jp = env.new_string(&pkg_name)?;
+                env.call_method(obj, jni_str!("onRemoveExtension"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&jp)])?;
+            }
             AppCmd::InstallExtension { apk_url, pkg_name } => {
                 let ju = env.new_string(&apk_url)?;
                 let jp = env.new_string(&pkg_name)?;
@@ -1779,7 +1867,7 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                 )?;
             }
             // The phone asks these itself (AppState::sync_prompt), so none comes this far.
-            AppCmd::ShowTextPrompt { .. } | AppCmd::PromptPrivateSetup { .. } | AppCmd::PromptPrivateUnlock { .. } | AppCmd::PromptPrivateChangePwd { .. } => {}
+            AppCmd::ShowTextPrompt { .. } | AppCmd::PromptPrivateSetup { .. } | AppCmd::PromptPrivateUnlock { .. } | AppCmd::PromptPrivateChangePwd { .. } | AppCmd::PromptTrackerSignIn { .. } => {}
             AppCmd::ShowPromptInput { show, focus, reset, class, initial, hint, x, y, w, h, text, hint_ink } => {
                 let ji = env.new_string(&initial)?;
                 let jh = env.new_string(&hint)?;
@@ -1860,8 +1948,17 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::DeleteTranslatePack => {
                 env.call_method(obj, jni_str!("onDeleteTranslatePack"), jni_sig!("()V"), &[])?;
             }
-            AppCmd::GetTorrentio => {
-                env.call_method(obj, jni_str!("onDownloadTorrentio"), jni_sig!("()V"), &[])?;
+            AppCmd::GetTorrentio { source, keys } => {
+                let (js, jk) = (env.new_string(&source)?, env.new_string(&keys)?);
+                env.call_method(obj, jni_str!("onDownloadTorrentio"), jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"), &[JValue::Object(&js), JValue::Object(&jk)])?;
+            }
+            AppCmd::CheckTorrentioUpdate { source, keys, mobile_data } => {
+                let (js, jk) = (env.new_string(&source)?, env.new_string(&keys)?);
+                env.call_method(obj, jni_str!("onCheckTorrentioUpdate"), jni_sig!("(Ljava/lang/String;Ljava/lang/String;Z)V"), &[JValue::Object(&js), JValue::Object(&jk), JValue::Bool(mobile_data)])?;
+            }
+            AppCmd::UpdateTorrentio { source, keys } => {
+                let (js, jk) = (env.new_string(&source)?, env.new_string(&keys)?);
+                env.call_method(obj, jni_str!("onUpdateTorrentio"), jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"), &[JValue::Object(&js), JValue::Object(&jk)])?;
             }
             // The add-on's settings, with the same four names the add-on takes; the phone sends them
             // to a running add-on and again after each start.
@@ -1927,6 +2024,15 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             }
             AppCmd::PickAutoBackupFolder => {
                 env.call_method(obj, jni_str!("onPickAutoBackupFolder"), jni_sig!("()V"), &[])?;
+            }
+            // The tracking worker takes its own commands (`tracking::handle`).
+            AppCmd::Tracking(_) => {}
+            AppCmd::OpenInBrowser { url } => {
+                let ju = env.new_string(&url.0)?;
+                env.call_method(obj, jni_str!("onOpenInBrowser"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&ju)])?;
+            }
+            AppCmd::ScheduleTrackingJob { on } => {
+                env.call_method(obj, jni_str!("onScheduleTrackingJob"), jni_sig!("(Z)V"), &[JValue::Bool(on)])?;
             }
             AppCmd::AutoUpdateFinished { retry } => {
                 env.call_method(obj, jni_str!("onAutoUpdateFinished"), jni_sig!("(Z)V"), &[JValue::Bool(retry)])?;
@@ -2086,6 +2192,7 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInit(
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         let vm = env.get_java_vm()?;
         let _ = JVM.set(vm);
+        tracking_gate::cache_class(env);
         let global = env.new_global_ref(&activity)?;
         let dir = PathBuf::from(jstr(env, &data_dir));
         if ENGINE.get().is_none() {
@@ -2114,6 +2221,7 @@ pub extern "system" fn Java_dev_mangareader_app_BackgroundHost_nativeStartBackgr
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         let vm = env.get_java_vm()?;
         let _ = JVM.set(vm);
+        tracking_gate::cache_class(env);
         let global = env.new_global_ref(&host)?;
         let dir = PathBuf::from(jstr(env, &data_dir));
         if ENGINE.get().is_none() {
@@ -2165,6 +2273,26 @@ pub extern "system" fn Java_dev_mangareader_app_BackgroundHost_nativeChaptersLoa
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_AutoUpdate_nativeAutoUpdateNow(_env: EnvUnowned<'_>, _this: JObject<'_>) {
     send(Msg::AutoUpdateNow);
+}
+
+/// A list site sent the browser back to `holomanga://...`: the address goes to the engine (which
+/// takes it only while a sign-in is going on).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeTrackerReturn(mut env: EnvUnowned<'_>, _this: JObject<'_>, url: JString<'_>) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::TrackerReturn(jstr(env, &url)));
+        Ok(())
+    });
+}
+
+/// Android's tracking job came due (the engine must be running).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_TrackingJob_nativeTrackingNow(mut env: EnvUnowned<'_>, _cls: JClass<'_>) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        tracking_gate::cache_class(env);
+        Ok(())
+    });
+    send(Msg::TrackingNow);
 }
 
 /// Test aid, only reached by an adb command: sample causes on the update errors page.
@@ -2594,6 +2722,32 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeExtensionInst
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInstalledVersions(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    json: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::InstalledVersions { json: jstr(env, &json) });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeExtensionRemoved(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    pkg: JString<'_>,
+    ok: jboolean,
+    msg: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::ExtensionRemoved { pkg: jstr(env, &pkg), ok, msg: jstr(env, &msg) });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeGlobalSearchLoaded(
     mut env: EnvUnowned<'_>,
     _cls: JClass<'_>,
@@ -2816,6 +2970,76 @@ pub extern "system" fn Java_dev_mangareader_app_TorrentioAddon_nativeStart<'loca
         let line = std::panic::catch_unwind(|| torrentio::start(&path, &cfg, vm, ctx))
             .unwrap_or_else(|_| torrentio::error_line("The add-on failed while starting"));
         Ok(env.new_string(line)?.into())
+    });
+    outcome.resolve::<jni::errors::LogErrorAndDefault>()
+}
+
+/// What to download for the add-on, from what the Kotlin side fetched (a code for each file: 0 got it,
+/// 1 not found, 2 failed with the bytes as the sentence). One line of JSON, see `addon_source::plan_json`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_dev_mangareader_app_TorrentioAddon_nativeAddonPlan<'local>(
+    mut env: EnvUnowned<'local>,
+    _cls: JClass<'local>,
+    source: JString<'local>,
+    keys: JString<'local>,
+    list_code: jint,
+    list: JByteArray<'local>,
+    sig_code: jint,
+    sig: JByteArray<'local>,
+    pub_code: jint,
+    pubkey: JByteArray<'local>,
+) -> JObject<'local> {
+    use manga_core::addon_source::{plan_json, platform, Fetched};
+    let outcome = env.with_env(|env| -> jni::errors::Result<JObject<'local>> {
+        let mut one = |code: jint, bytes: &JByteArray<'_>| -> jni::errors::Result<Fetched> {
+            let b = if bytes.is_null() { Vec::new() } else { env.convert_byte_array(bytes)? };
+            Ok(match code {
+                0 => Fetched::Got(b),
+                1 => Fetched::Missing,
+                _ => Fetched::Failed(String::from_utf8_lossy(&b).into_owned()),
+            })
+        };
+        let (l, s, p) = (one(list_code, &list)?, one(sig_code, &sig)?, one(pub_code, &pubkey)?);
+        let (src, k) = (jstr(env, &source), jstr(env, &keys));
+        Ok(env.new_string(plan_json(&src, &k, platform(), l, s, p))?.into())
+    });
+    outcome.resolve::<jni::errors::LogErrorAndDefault>()
+}
+
+/// Is there a later add-on on the page? The same reading of the list as `nativeAddonPlan`, then the shared
+/// comparison with what is installed. One line of JSON, see `addon_source::check_json`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_dev_mangareader_app_TorrentioAddon_nativeAddonCheck<'local>(
+    mut env: EnvUnowned<'local>,
+    _cls: JClass<'local>,
+    source: JString<'local>,
+    keys: JString<'local>,
+    list_code: jint,
+    list: JByteArray<'local>,
+    sig_code: jint,
+    sig: JByteArray<'local>,
+    pub_code: jint,
+    pubkey: JByteArray<'local>,
+    version: JString<'local>,
+    size: jlong,
+    sha256: JString<'local>,
+) -> JObject<'local> {
+    use manga_core::addon_source::{check_json, platform, Fetched, Installed};
+    let outcome = env.with_env(|env| -> jni::errors::Result<JObject<'local>> {
+        let mut one = |code: jint, bytes: &JByteArray<'_>| -> jni::errors::Result<Fetched> {
+            let b = if bytes.is_null() { Vec::new() } else { env.convert_byte_array(bytes)? };
+            Ok(match code {
+                0 => Fetched::Got(b),
+                1 => Fetched::Missing,
+                _ => Fetched::Failed(String::from_utf8_lossy(&b).into_owned()),
+            })
+        };
+        let (l, s, p) = (one(list_code, &list)?, one(sig_code, &sig)?, one(pub_code, &pubkey)?);
+        let (src, k) = (jstr(env, &source), jstr(env, &keys));
+        let installed = Installed { version: jstr(env, &version), size: size.max(0) as u64, sha256: jstr(env, &sha256) };
+        Ok(env.new_string(check_json(&src, &k, platform(), l, s, p, &installed))?.into())
     });
     outcome.resolve::<jni::errors::LogErrorAndDefault>()
 }

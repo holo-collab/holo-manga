@@ -11,6 +11,7 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -28,6 +29,9 @@ object TorrentioAddon {
     /** The text that stands where the release's sum goes until the file is published. */
     const val PLACEHOLDER = "FILL-IN-AT-RELEASE"
 
+    // OLD PINS, TEMPORARY: until the add-on's public release carries addon.json, the built-in page
+    // falls back to BASE and FILE below. When that release exists, delete BASE, FILE, the markers
+    // around FILE, checkTorrentioRelease in app/build.gradle.kts, and downloadOld.
     const val BASE = "https://github.com/holo-collab/holo-torrentio/releases/download/v0.1.0/"
 
     // RELEASE VALUES BEGIN: the only place; a release build refuses to be made while the sum is the placeholder
@@ -59,6 +63,20 @@ object TorrentioAddon {
         return if (o.endsWith("/")) o else "$o/"
     }
 
+    /** The tester's address for the list, key, signature and file (`setprop debug.holo.torrentio_base`), only in a debuggable build; null when none. */
+    fun testBase(debuggable: Boolean, read: (String) -> String?): String? = testProp(debuggable, "debug.holo.torrentio_base", read)?.trim()?.ifEmpty { null }
+
+    /** Where a file of the page is read from: its latest release, or the tester's address when there is one. */
+    fun urlFor(source: String, name: String, testBase: String?): String =
+        if (testBase.isNullOrBlank()) releaseUrl(source, name) else baseFor(testBase) + name
+
+    /** The version its list gave for the installed file; empty when none was kept (installed before versions were kept, or the old way). */
+    fun installedVersion(dir: File): String = try {
+        JSONObject(File(dir, RECORD).readText()).optString("version", "")
+    } catch (_: Exception) {
+        ""
+    }
+
     /** A test hook's value: heard only in a debuggable build (a shipped app never reads the phone's properties). */
     fun testProp(debuggable: Boolean, name: String, read: (String) -> String?): String? = if (debuggable) read(name) else null
 
@@ -83,7 +101,53 @@ object TorrentioAddon {
     /** The app is a debuggable build (only then are the test properties heard). */
     fun debuggable(ctx: Context): Boolean = ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
 
-    private fun pin(ctx: Context): TranslatePack.PackFile? = pinWith(debuggable(ctx), ::sysProp)
+    /** What the installed file is checked against: its list's size and sum (see [writeRecord]), else the old pins. */
+    private fun pin(ctx: Context): TranslatePack.PackFile? = pinWith(debuggable(ctx), ::sysProp)?.let { installedPin(dir(ctx), it) }
+
+    private const val RECORD = "installed.json"
+
+    /** The size and sum its list gave for the installed file, or [base] when it was not installed from a list. */
+    fun installedPin(dir: File, base: TranslatePack.PackFile): TranslatePack.PackFile {
+        return try {
+            val o = JSONObject(File(dir, RECORD).readText())
+            val size = o.getLong("size")
+            val sum = o.getString("sha256")
+            if (size > 0 && Regex("[0-9a-f]{64}").matches(sum)) base.copy(size = size, sha256 = sum) else base
+        } catch (_: Exception) {
+            base
+        }
+    }
+
+    fun writeRecord(dir: File, pin: TranslatePack.PackFile, version: String, source: String) {
+        File(dir, RECORD).writeText(JSONObject().put("size", pin.size).put("sha256", pin.sha256).put("version", version).put("source", source).toString())
+    }
+
+    /** The page's latest release file, for a source written "owner/repo". */
+    fun releaseUrl(source: String, name: String): String = "https://github.com/$source/releases/latest/download/$name"
+
+    const val LIST_LIMIT = 64L * 1024
+    private const val KEY_LIMIT = 4096L
+
+    /** A small file's answer: code 0 got it, 1 not found, 2 failed (the bytes are the sentence). */
+    class Small(val code: Int, val bytes: ByteArray)
+
+    fun fetchSmall(client: OkHttpClient, url: String, limit: Long): Small = try {
+        client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
+            when {
+                resp.code == 404 -> Small(1, ByteArray(0))
+                !resp.isSuccessful -> Small(2, "The page answered ${resp.code}".toByteArray())
+                else -> {
+                    val body = resp.body.byteStream().readNBytes(limit.toInt() + 1)
+                    if (body.size > limit) Small(2, "The file on that page is too big.".toByteArray()) else Small(0, body)
+                }
+            }
+        }
+    } catch (e: Exception) {
+        Small(2, "Couldn't reach the page: ${e.message ?: e.javaClass.simpleName}".toByteArray())
+    }
+
+    /** The shared decision (core's addon_source::plan_json): what to download from the page, or why not. */
+    @JvmStatic external fun nativeAddonPlan(source: String, keys: String, listCode: Int, list: ByteArray, sigCode: Int, sig: ByteArray, pubCode: Int, pub: ByteArray): String
 
     class Started(val port: Int, val secret: String, val version: String) {
         val base: String get() = "http://127.0.0.1:$port/$secret"
@@ -113,6 +177,49 @@ object TorrentioAddon {
         return true
     }
 
+    /**
+     * Like [install] for an update: the new file is written beside the old one and replaces it only when
+     * its size and sum are right; [beforeSwap] runs just before. A file that is wrong, or a download that
+     * stops, leaves the old file, its record and the add-on's data exactly as they were.
+     */
+    fun installReplacing(dir: File, pin: TranslatePack.PackFile, bytes: InputStream, onBytes: (Long) -> Unit, beforeSwap: () -> Unit): Boolean {
+        dir.mkdirs()
+        val part = File(dir, pin.name + ".part")
+        val target = File(dir, pin.name)
+        val md = MessageDigest.getInstance("SHA-256")
+        var size = 0L
+        try {
+            part.outputStream().use { out ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = bytes.read(buf)
+                    if (n < 0) break
+                    md.update(buf, 0, n)
+                    out.write(buf, 0, n)
+                    size += n
+                    onBytes(n.toLong())
+                    if (size > pin.size) break
+                }
+            }
+        } catch (t: Throwable) {
+            part.delete()
+            throw t
+        }
+        val sum = md.digest().joinToString("") { "%02x".format(it) }
+        if (size != pin.size || sum != pin.sha256) {
+            part.delete()
+            return false
+        }
+        beforeSwap()
+        target.setWritable(true)
+        if (!part.renameTo(target)) {
+            part.delete()
+            return false
+        }
+        target.setReadOnly()
+        return true
+    }
+
     /** The file is there with the right size and sum. */
     fun present(dir: File, pin: TranslatePack.PackFile): Boolean = TranslatePack.isIntact(dir, pin)
 
@@ -127,10 +234,122 @@ object TorrentioAddon {
 
     const val CANCELLED = "cancelled"
 
-    /** Downloads the file, shows its progress, keeps it only if the sum is right. Returns (ok, message for the person). */
-    fun download(ctx: Context, cancel: AtomicBoolean, progress: (Long, Long) -> Unit): Pair<Boolean, String> {
-        val pin = pin(ctx) ?: return false to "The test size and sum for the add-on are not written as size:sha256."
-        if (!published(pin)) return false to "The Torrentio add-on is not published yet."
+    /**
+     * Downloads the add-on from the page [source] ("owner/repo", given by the app's core): reads the page's
+     * list, then the file for this phone, and keeps it only if its size and sum are the list's. [keys] is what
+     * the app remembers of each page's key; [learn] hears a page's key the first time.
+     */
+    fun download(ctx: Context, source: String, keys: String, cancel: AtomicBoolean, progress: (Long, Long) -> Unit, update: Boolean = false, learn: (String, String) -> Unit): Pair<Boolean, String> {
+        val client = OkHttpClient.Builder().dns(SecureDns.dns).connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
+        val base = testBase(debuggable(ctx), ::sysProp)
+        return downloadFrom(
+            dir(ctx), source, keys, cancel, progress, learn,
+            urlOf = { src, name -> urlFor(src, name, base) },
+            small = { url, limit -> fetchSmall(client, url, limit) },
+            plan = ::nativeAddonPlan,
+            open = { url ->
+                val resp = client.newCall(Request.Builder().url(url).build()).execute()
+                if (resp.isSuccessful) resp.body.byteStream().let { st -> object : InputStream() {
+                    override fun read() = st.read()
+                    override fun read(b: ByteArray, o: Int, l: Int) = st.read(b, o, l)
+                    override fun close() { st.close(); resp.close() }
+                } } else { val c = resp.code; resp.close(); throw java.io.IOException("The download answered $c") }
+            },
+            old = if (update) ({ false to "The page has no add-on list." }) else ({ downloadOld(ctx, cancel, progress) }),
+            // An update stops the running add-on just before the new program takes the old one's place.
+            beforeSwap = if (update) ({ stop() }) else null,
+        )
+    }
+
+    /** The shared check (core's addon_source::check_json): `{"update":"<version>"}`, `{}`, or `{"error":..}`. */
+    @JvmStatic external fun nativeAddonCheck(source: String, keys: String, listCode: Int, list: ByteArray, sigCode: Int, sig: ByteArray, pubCode: Int, pub: ByteArray, version: String, size: Long, sha256: String): String
+
+    /**
+     * Is there a later add-on on the page? Reads the list like a download does and asks the shared check. Null when no
+     * check was made (the phone is on mobile data and the add-on's "Use mobile data" is off).
+     */
+    fun checkUpdate(ctx: Context, source: String, keys: String, mobileData: Boolean): String? {
+        if (!mobileData && metered(ctx)) return null
+        val pin = pin(ctx) ?: return "{}"
+        val client = OkHttpClient.Builder().dns(SecureDns.dns).connectTimeout(20, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+        val base = testBase(debuggable(ctx), ::sysProp)
+        val list = fetchSmall(client, urlFor(source, "addon.json", base), LIST_LIMIT)
+        val ok = list.code == 0
+        val sig = if (ok) fetchSmall(client, urlFor(source, "addon.json.sig", base), KEY_LIMIT) else Small(1, ByteArray(0))
+        val pub = if (ok) fetchSmall(client, urlFor(source, "addon.pub", base), KEY_LIMIT) else Small(1, ByteArray(0))
+        return try {
+            nativeAddonCheck(source, keys, list.code, list.bytes, sig.code, sig.bytes, pub.code, pub.bytes, installedVersion(dir(ctx)), pin.size, pin.sha256)
+        } catch (_: Exception) {
+            "{}"
+        }
+    }
+
+    /** True once the add-on's program was loaded in this run of the app (a new file then needs the app restarted). */
+    @Volatile var loadedThisRun = false
+        private set
+
+    /** The steps of [download] with the network and the shared decision handed in (so a test can stand in for them). */
+    fun downloadFrom(
+        dir: File,
+        source: String,
+        keys: String,
+        cancel: AtomicBoolean,
+        progress: (Long, Long) -> Unit,
+        learn: (String, String) -> Unit,
+        small: (String, Long) -> Small,
+        plan: (String, String, Int, ByteArray, Int, ByteArray, Int, ByteArray) -> String,
+        open: (String) -> InputStream,
+        old: () -> Pair<Boolean, String>,
+        urlOf: (String, String) -> String = ::releaseUrl,
+        beforeSwap: (() -> Unit)? = null,
+    ): Pair<Boolean, String> {
+        val list = small(urlOf(source, "addon.json"), LIST_LIMIT)
+        val ok = list.code == 0
+        val sig = if (ok) small(urlOf(source, "addon.json.sig"), KEY_LIMIT) else Small(1, ByteArray(0))
+        val pub = if (ok) small(urlOf(source, "addon.pub"), KEY_LIMIT) else Small(1, ByteArray(0))
+        val answer = try {
+            JSONObject(plan(source, keys, list.code, list.bytes, sig.code, sig.bytes, pub.code, pub.bytes))
+        } catch (_: Exception) {
+            return false to "The add-on list could not be checked."
+        }
+        if (answer.has("error")) return false to answer.getString("error")
+        if (answer.optString("mode") == "old") return old()
+        val pin = TranslatePack.PackFile(FILE.name, answer.getLong("size"), answer.getString("sha256"))
+        if (!answer.isNull("learn")) learn(source, answer.getString("learn"))
+        dir.mkdirs()
+        progress(0, pin.size)
+        val throttle = Throttle()
+        var got = 0L
+        return try {
+            val stream = open(urlOf(source, answer.getString("name")))
+            stream.use { raw ->
+                val count = { n: Long ->
+                    got += n
+                    if (throttle.due(got, pin.size)) progress(got, pin.size)
+                }
+                // An update keeps the old program until the new one is whole (and stops it just before the swap).
+                val ok2 = if (beforeSwap == null) install(dir, pin, CountingStream(raw, cancel) {}, count) else installReplacing(dir, pin, CountingStream(raw, cancel) {}, count, beforeSwap)
+                if (ok2) {
+                    writeRecord(dir, pin, answer.optString("version"), source)
+                    progress(pin.size, pin.size)
+                    true to "The add-on is ready"
+                } else {
+                    false to "The download arrived damaged. Try again"
+                }
+            }
+        } catch (_: AddonCancelled) {
+            false to CANCELLED
+        } catch (e: Exception) {
+            Log.w(TAG, "download failed: ${e.message}")
+            false to "The download failed: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    /** The old way: the pinned file of the old release. TEMPORARY, see OLD PINS above. */
+    private fun downloadOld(ctx: Context, cancel: AtomicBoolean, progress: (Long, Long) -> Unit): Pair<Boolean, String> {
+        File(dir(ctx), RECORD).delete()
+        val pin = pinWith(debuggable(ctx), ::sysProp) ?: return false to "The test size and sum for the add-on are not written as size:sha256."
+        if (!published(pin)) return false to "The add-on is not published yet."
         val dir = dir(ctx)
         if (present(dir, pin)) return true to "The add-on is ready"
         val client = OkHttpClient.Builder()
@@ -217,6 +436,7 @@ object TorrentioAddon {
         }
         Log.i(TAG, "start line: ${LogSafe.started(s.port, s.version)}")
         debugBuild = debuggable(ctx)
+        loadedThisRun = true
         watchNetwork(ctx.applicationContext, TorrentioClient(s.base))
         return result
     }

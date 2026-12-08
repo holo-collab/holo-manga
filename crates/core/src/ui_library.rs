@@ -41,6 +41,8 @@ pub const EMPTY_TEXT: &str = "Find something on Browse and tap Add to library. I
 /// How far the lifted cover of the hold menu is wide, and the menu.
 const LIFT_W_DP: f32 = 150.0;
 const MENU_W_DP: f32 = 250.0;
+/// An extension row's menu: its icon, "Remove" or "Open" and the padding.
+const EXT_MENU_W_DP: f32 = 168.0;
 
 /// What a badge on a cover says: the count, or "99+" past 99. Written into `buf`, so
 /// drawing a frame allocates nothing.
@@ -132,6 +134,10 @@ pub enum CoverAct {
     Remove,
     /// A category, by id (0 is Default).
     Category(i64),
+    /// A site's failure page: open the site in the browser.
+    OpenBrowser,
+    /// A site's failure page: show or hide the technical details.
+    TechDetails,
 }
 
 /// What a chip of the Library's row stands for. `Private` is not a category of the database:
@@ -183,6 +189,10 @@ pub enum MenuFor {
     Title(MangaItem),
     /// Every title picked (the tray's Category).
     Picked,
+    /// An installed extension's more button on the Extensions page.
+    Extension(RepoExtension),
+    /// The three dots on a site's failure page.
+    SiteError { has_site: bool, details_open: bool },
 }
 
 /// Where the menu's parts are: the lifted cover and its name, the menu, and its lines.
@@ -928,6 +938,8 @@ impl AppState {
             let ids: Vec<i64> = db.list_chapters(m.id).unwrap_or_default().iter().map(|c| c.id).collect();
             let _ = db.set_chapters_read(&ids, true);
         }
+        let marks: Vec<(i64, Vec<f32>)> = if self.tracking_on() { titles.iter().map(|m| (m.id, Self::tracking_numbers_of(db, m.id, None))).collect() } else { Vec::new() };
+        self.tracking_marked(&marks, 0, db);
         self.reload_library(db);
         let anime = self.kind() == 1;
         self.toast(format!("Marked {} as {}", titles_label(titles.len()), if anime { "watched" } else { "read" }));
@@ -1031,19 +1043,35 @@ impl AppState {
     }
 
     /// Builds a menu's lines and where they go.
-    fn fill_menu(&self, menu: &mut CoverMenu) {
+    pub(crate) fn fill_menu(&self, menu: &mut CoverMenu) {
         let d = self.density;
         let anime = self.kind() == 1;
         let item = |label: &str, act: CoverAct| CoverMenuItem { label: label.to_string(), act, danger: false, rule_before: false, tick: false };
         menu.entries = if menu.categories {
             let now = match &menu.target {
                 MenuFor::Title(m) => Some(m.category_id),
-                MenuFor::Picked => None,
+                MenuFor::Picked | MenuFor::Extension(_) | MenuFor::SiteError { .. } => None,
             };
             let mut v = vec![CoverMenuItem { tick: now == Some(0), ..item("Default", CoverAct::Category(0)) }];
             for c in &self.categories {
                 v.push(CoverMenuItem { tick: now == Some(c.id), ..item(&c.name, CoverAct::Category(c.id)) });
             }
+            v
+        } else if let MenuFor::SiteError { has_site, details_open } = &menu.target {
+            let mut v = Vec::new();
+            if *has_site {
+                v.push(item("Open in browser", CoverAct::OpenBrowser));
+            }
+            v.push(item(if *details_open { "Hide technical details" } else { "Technical details" }, CoverAct::TechDetails));
+            v
+        } else if let MenuFor::Extension(ext) = &menu.target {
+            // Open is the row's own button, except while that button says Update.
+            let update = ext.installed_code > 0 && ext.code > ext.installed_code;
+            let mut v = Vec::new();
+            if update {
+                v.push(item("Open", CoverAct::Open));
+            }
+            v.push(CoverMenuItem { danger: true, rule_before: update, ..item("Remove", CoverAct::Remove) });
             v
         } else {
             vec![
@@ -1062,6 +1090,26 @@ impl AppState {
         let (top_min, bottom_max) = (self.top_ins + 16.0 * d, self.height - self.bot_ins - 16.0 * d);
         let mut layout = CoverMenuLayout::default();
         match &menu.target {
+            MenuFor::SiteError { .. } => {
+                // From the three dots on the failure page: the list hangs from the dots, its
+                // right edge on theirs, wide enough for "Open in browser".
+                let w = (210.0 * d).min(self.width - 48.0 * d);
+                let h = gp::menu(0.0, 0.0, w, n, rules, d).h;
+                let x_lo = (self.content_left() + 8.0 * d).max(gp::SIDE_DP * d);
+                layout.menu = self.place_menu(menu.from, menu.from.x + menu.from.w - w, x_lo, w, h);
+                layout.menu = gp::menu(layout.menu.x, layout.menu.y, w, n, rules, d);
+            }
+            MenuFor::Extension(_) => {
+                // From an extension row: the list grows from the three dots, as wide as its
+                // longest line needs, its right edge in line with the row's right inset, below
+                // the dots (above when there is no room below).
+                let w = (EXT_MENU_W_DP * d).min(self.width - 48.0 * d);
+                let h = gp::menu(0.0, 0.0, w, n, rules, d).h;
+                let x_lo = (self.content_left() + 8.0 * d).max(gp::SIDE_DP * d);
+                let right = self.ext_menu_right(menu.from);
+                layout.menu = self.place_menu(menu.from, right - w, x_lo, w, h);
+                layout.menu = gp::menu(layout.menu.x, layout.menu.y, w, n, rules, d);
+            }
             MenuFor::Title(_) if menu.on_page => {
                 // From a title's page: the list hangs from the control that offered it.
                 let side = gp::SIDE_DP * d;
@@ -1134,6 +1182,7 @@ impl AppState {
                 let mx = x.clamp(16.0 * d, (self.width - 16.0 * d - w).max(16.0 * d));
                 layout.menu = gp::menu(mx, top + lh + name_gap + name_h + gap, w, n, rules, d);
             }
+            MenuFor::Extension(_) | MenuFor::SiteError { .. } => {}
             MenuFor::Picked => {
                 let bar = self.full_bar_rect();
                 layout.menu = gp::menu((self.width - w) * 0.5, (bar.y - 12.0 * d - h).max(top_min), w, n, rules, d);
@@ -1172,7 +1221,22 @@ impl AppState {
         let titles = match &menu.target {
             MenuFor::Title(m) => vec![m.clone()],
             MenuFor::Picked => self.picked_titles(),
+            MenuFor::Extension(_) | MenuFor::SiteError { .. } => Vec::new(),
         };
+        if let MenuFor::SiteError { .. } = &menu.target {
+            self.close_cover_menu();
+            self.site_error_act(act);
+            return;
+        }
+        if let MenuFor::Extension(ext) = &menu.target {
+            self.close_cover_menu();
+            match act {
+                CoverAct::Open => self.tap_open_extension(ext.clone()),
+                CoverAct::Remove => self.ask_remove_extension(ext),
+                _ => {}
+            }
+            return;
+        }
         match act {
             CoverAct::Open => {
                 self.close_cover_menu();
@@ -1203,6 +1267,7 @@ impl AppState {
                 self.close_cover_menu();
                 self.move_titles_to(&titles, id, db);
             }
+            CoverAct::OpenBrowser | CoverAct::TechDetails => self.close_cover_menu(),
             CoverAct::Remove => {
                 let q = format!("{} Remove from library again to take {} out", self.click_word(), titles.first().map_or("it".to_string(), |m| format!("\"{}\"", m.title)));
                 if self.second_remove_tap(titles.iter().map(|m| m.id).collect(), q) {

@@ -102,11 +102,26 @@ fn player(s: SampleSetup) -> (MangaDb, AppState) {
     (db, st)
 }
 
+/// The marks a sample version has: none, one, two, or many languages in turn.
+fn sample_languages(i: usize) -> Vec<String> {
+    let l: &[&str] = match i % 6 {
+        0 => &["ja"],
+        1 => &["ja", "en"],
+        2 => &[],
+        3 => &["en", "fr", "de", "es"],
+        4 => &[],
+        _ => &["id", "en"],
+    };
+    l.iter().map(|c| c.to_string()).collect()
+}
+
 /// A player on one of the Torrentio add-on's episodes that has twelve versions on offer, the
 /// third of them playing.
 pub fn versions_player(s: SampleSetup) -> (MangaDb, AppState) {
     let (db, mut st) = base(s);
     st.torrentio_ready = true;
+    // Japanese is ticked: the versions marked only with other languages are hidden behind the last row.
+    st.settings.torrentio_show_langs = "ja".into();
     let m = db
         .upsert_manga(&MangaItem { source_id: crate::addons::TORRENTIO_ANIME, url: "kitsu:46474".into(), title: "Sousou no Frieren".into(), kind: 1, ..Default::default() })
         .unwrap();
@@ -115,10 +130,10 @@ pub fn versions_player(s: SampleSetup) -> (MangaDb, AppState) {
     let idx = all.iter().position(|c| c.name == "Episode 1").unwrap();
     st.open_player_now(m, all, idx);
     let quality = [("4K", 2160u32), ("1080p", 1080), ("1080p", 1080), ("720p", 720), ("720p", 720), ("480p", 480)];
-    let videos: Vec<crate::player::VideoOption> = (0..12)
+    let videos: Vec<crate::player::VideoOption> = (0..16)
         .map(|i| {
             let (q, _) = quality[i % quality.len()];
-            let sharers = 150 - i as u32 * 11;
+            let sharers = 150 - i as u32 * 8;
             crate::player::VideoOption {
                 token: format!("tio|{:040x}|{i}", i + 1),
                 title: format!("{q} · {}.{} GB · {sharers} sharers", 1 + (i % 3), i % 10),
@@ -129,6 +144,8 @@ pub fn versions_player(s: SampleSetup) -> (MangaDb, AppState) {
                 },
                 bytes: 1_400_000_000,
                 sharers,
+                languages: sample_languages(i),
+                audio_kind: if i % 5 == 4 { "dual".into() } else { "unknown".into() },
                 ..Default::default()
             }
         })
@@ -152,6 +169,7 @@ pub fn versions_player(s: SampleSetup) -> (MangaDb, AppState) {
 pub fn pick_page(s: SampleSetup, phase: ModalKind) -> (MangaDb, AppState) {
     let (db, mut st) = base(s);
     st.torrentio_ready = true;
+    st.settings.torrentio_show_langs = "ja".into();
     let m = db
         .upsert_manga(&MangaItem {
             source_id: crate::addons::TORRENTIO_FILMS,
@@ -171,14 +189,16 @@ pub fn pick_page(s: SampleSetup, phase: ModalKind) -> (MangaDb, AppState) {
     match phase {
         ModalKind::PickList => {
             let quality = ["4K", "1080p", "1080p", "720p", "720p", "480p"];
-            let videos: Vec<crate::player::VideoOption> = (0..12)
+            let videos: Vec<crate::player::VideoOption> = (0..16)
                 .map(|i| {
-                    let (q, sharers) = (quality[i % quality.len()], 150 - i as u32 * 11);
+                    let (q, sharers) = (quality[i % quality.len()], 150 - i as u32 * 8);
                     crate::player::VideoOption {
                         token: format!("tio|{:040x}|{i}", i + 1),
                         title: format!("{q} · {}.{} GB · {sharers} sharers", 1 + (i % 3), i % 10),
                         detail: format!("Big.Buck.Bunny.2008.{q}.BluRay.x265-GROUP{i}.mkv"),
                         sharers,
+                        languages: sample_languages(i),
+                        audio_kind: if i % 5 == 4 { "dual".into() } else { "unknown".into() },
                         ..Default::default()
                     }
                 })
@@ -203,7 +223,10 @@ impl AppState {
                 let vs: Vec<String> = s
                     .videos
                     .iter()
-                    .map(|v| format!(r#"{{"token":"{}","title":"{}","detail":"{}","sharers":{}}}"#, v.token, v.title, v.detail, v.sharers))
+                    .map(|v| {
+                        let l: Vec<String> = v.languages.iter().map(|c| format!("\"{c}\"")).collect();
+                        format!(r#"{{"token":"{}","title":"{}","detail":"{}","sharers":{},"languages":[{}],"audio_kind":"{}"}}"#, v.token, v.title, v.detail, v.sharers, l.join(","), v.audio_kind)
+                    })
                     .collect();
                 format!(r#"{{"name":"{}","token":"{}","lazy":false,"videos":[{}]}}"#, s.name, s.token, vs.join(","))
             })
@@ -228,7 +251,7 @@ pub fn file_tracks_player(s: SampleSetup) -> (MangaDb, AppState) {
     p.servers = vec![crate::player::Server { name: "S".into(), token: "9|0".into(), lazy: false, videos: vec![video] }];
     p.current = Some((0, 0));
     p.started = true;
-    let t = |id, kind, lang: &str, label: &str| FileTrack { id, kind, lang: lang.into(), label: label.into() };
+    let t = |id, kind, lang: &str, label: &str| FileTrack { id, kind, lang: lang.into(), label: label.into(), can_show: true };
     p.file_tracks = vec![
         t(1, TrackKind::Sub, "eng", ""),
         t(2, TrackKind::Sub, "jpn", "Signs and songs"),
@@ -240,18 +263,52 @@ pub fn file_tracks_player(s: SampleSetup) -> (MangaDb, AppState) {
     (db, st)
 }
 
+/// The add-on's settings page (downloaded), with two languages ticked in "Show versions in".
+pub fn language_settings(s: SampleSetup) -> (MangaDb, AppState) {
+    let (db, mut st) = base(s);
+    st.settings.media_kind = MediaKind::Anime;
+    st.settings.new_look_note_seen = true;
+    st.on_torrentio_present(true);
+    st.settings.torrentio_show_langs = "en,ja".into();
+    st.settings.torrentio_sound_lang = "ja".into();
+    st.open_torrentio_settings();
+    st.cmds.clear();
+    (db, st)
+}
+
 /// A state with `kind` open. Reader and player samples are the chapter list over a reader
 /// (or the episode list over a player) for `Jump`; the player's own panel is its Speed list.
+/// The Extensions page's rows for the samples: one installed and current, one installed with an
+/// update waiting, one not installed, and a long name.
+pub fn sample_extensions() -> Vec<RepoExtension> {
+    let e = |name: &str, pkg: &str, installed: i64, code: i64| RepoExtension {
+        name: name.into(),
+        pkg: pkg.into(),
+        lang: "all".into(),
+        code,
+        version: format!("1.6.{code}"),
+        installed_code: installed,
+        repo_base_url: "https://repo.example".into(),
+        ..Default::default()
+    };
+    vec![e("Current Site", "p.current", 5, 5), e("Update Site", "p.update", 4, 6), e("Not Installed Site", "p.fresh", 0, 3), e("A Rather Long Extension Name Here", "p.long", 2, 2)]
+}
+
 pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
     let (db, mut st) = match kind {
         ModalKind::History => {
             let (db, mut st) = library(s, 3);
-            st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into() });
+            st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into(), go: "Clear".into(), ext_pkg: None });
             (db, st)
         }
         ModalKind::AddonQuestion => {
             let (db, mut st) = library(s, 3);
             st.addons.asking_delete = Some(Addon::NvidiaRtx);
+            (db, st)
+        }
+        ModalKind::AddonSource => {
+            let (db, mut st) = library(s, 3);
+            st.addons.asking_source = Some("someone/else".into());
             (db, st)
         }
         ModalKind::Notice => {
@@ -271,6 +328,12 @@ pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
             (db, st)
         }
         ModalKind::PickLoading | ModalKind::PickList | ModalKind::PickFailed => pick_page(s, kind),
+        ModalKind::TrackSignIn | ModalKind::TrackQuestion | ModalKind::TrackSheet | ModalKind::TrackSearch => tracking_sample(s, kind),
+        ModalKind::LanguageList => {
+            let (db, mut st) = language_settings(s);
+            st.on_language_row(crate::ui::ui_tio_lang::ROW_SHOW);
+            (db, st)
+        }
         ModalKind::Subtitles => {
             let (db, mut st) = file_tracks_player(s);
             st.open_subtitles_list();
@@ -310,6 +373,31 @@ pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
             st.open_cover_menu(m, r);
             (db, st)
         }
+        ModalKind::ExtMenu | ModalKind::ExtRemove => {
+            let (db, mut st) = base(s);
+            st.screen = Screen::Main(MainTab::Browse);
+            st.browse_subtab = BrowseSubTab::Extensions;
+            st.repos = vec![ExtensionRepo { url: "https://repo.example/index.min.json".into(), ..Default::default() }];
+            st.ext_lang_filter = "ALL".into();
+            st.repo_extensions = sample_extensions();
+            st.scroll_y = 0.0;
+            let list = st.filtered_repo_extensions();
+            // The first installed row that has an update waiting: its menu has both lines.
+            let ext = list.iter().find(|e| e.installed_code > 0 && e.code > e.installed_code).cloned().expect("a row with an update");
+            let counts = if st.glass_page() { AppState::ext_group_counts(&st.filtered_repo_extensions_counted()) } else { (0, 0) };
+            let i = list.iter().position(|e| e.pkg == ext.pkg).unwrap();
+            let (fx, fw) = st.ext_item_frame(i, counts);
+            let row_top = st.ext_list_start() + st.ext_item_y(i, counts);
+            let (_, more) = st.ext_row_buttons(fx, fw, row_top, true);
+            let m = more.unwrap();
+            let from = Rect::new(m.x, m.y + st.ext_body_top() - st.scroll_y, m.w, m.h);
+            if kind == ModalKind::ExtMenu {
+                st.open_extension_menu(ext, from);
+            } else {
+                st.ask_remove_extension(&ext);
+            }
+            (db, st)
+        }
         ModalKind::LibraryPanel => {
             let (db, mut st) = library(s, 12);
             st.lib_sheet_open = true;
@@ -322,6 +410,69 @@ pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
         }
     };
     st.cmds.clear();
+    (db, st)
+}
+
+/// A made-up state with the panel of `kind` open, for the measuring picture test and the
+/// pictures.
+pub fn tracking_sample(s: SampleSetup, kind: ModalKind) -> (MangaDb, AppState) {
+    let (db, mut st) = base(s);
+    st.tracking.usable = vec![holo_track::trackers::ANILIST, holo_track::trackers::MYANIMELIST];
+    st.screen = Screen::SettingsSub(SettingsSection::Tracking);
+    match kind {
+        ModalKind::TrackQuestion => {
+            st.tracking.accounts.push(TrackerAccount { tracker: holo_track::trackers::ANILIST, name: "Holo Tester".into(), expired: false });
+            st.tracking.question = Some(TrackingQuestion::SignOut { tracker: holo_track::trackers::ANILIST, dropped: 3 });
+        }
+        ModalKind::TrackSheet => {
+            st.tracking.accounts.push(TrackerAccount { tracker: holo_track::trackers::ANILIST, name: "Holo Tester".into(), expired: false });
+            st.tracking.accounts.push(TrackerAccount { tracker: holo_track::trackers::MYANIMELIST, name: "Holo Tester".into(), expired: false });
+            let m = db.upsert_manga(&MangaItem { source_id: 5, url: "/m".into(), title: "Sousou no Frieren".into(), in_library: true, ..Default::default() }).unwrap();
+            db.sync_chapters(m.id, &chapters(6, false), 100).unwrap();
+            let link = crate::model::TrackLink {
+                tracker_id: holo_track::trackers::ANILIST,
+                remote_id: 1001,
+                title: "Sousou no Frieren".into(),
+                last_chapter_read: 42.0,
+                total_chapters: 120,
+                status: 1,
+                score: 80.0,
+                start_date: 1_741_737_600_000,
+                tracking_url: "https://anilist.co/manga/1001".into(),
+                ..Default::default()
+            };
+            let _ = holo_track::store::save_link(db.conn(), m.id, &link);
+            // A Kitsu block (every field) and a MangaUpdates block (no dates, no private).
+            for (t, score, status) in [(holo_track::trackers::KITSU, 14.0, 1), (holo_track::trackers::MANGAUPDATES, 7.5, 0)] {
+                st.tracking.usable.push(t);
+                st.tracking.accounts.push(TrackerAccount { tracker: t, name: "Holo Tester".into(), expired: false });
+                let _ = holo_track::store::save_link(db.conn(), m.id, &crate::model::TrackLink { tracker_id: t, score, status, tracking_url: String::new(), ..link.clone() });
+            }
+            // A Komga block (status shown, chapters): the title comes from a Komga source.
+            st.sources = vec![SourceInfo { id: 5, name: "Komga".into(), lang: "all".into(), pkg_name: "eu.kanade.tachiyomi.extension.all.komga".into(), base_url: "http://komga.local:25600".into(), ..Default::default() }];
+            st.tracking.accounts.push(TrackerAccount { tracker: holo_track::trackers::KOMGA, name: String::new(), expired: false });
+            let _ = holo_track::store::save_link(
+                db.conn(),
+                m.id,
+                &crate::model::TrackLink { tracker_id: holo_track::trackers::KOMGA, remote_id: 0, title: "Sousou no Frieren".into(), last_chapter_read: 4.0, total_chapters: 6, status: 2, tracking_url: "http://komga.local:25600/api/v1/series/0A1".into(), ..Default::default() },
+            );
+            st.open_manga_detail(m, &db);
+            st.detail_loading = false;
+            st.open_tracking_sheet(&db);
+        }
+        ModalKind::TrackSearch => {
+            let mal = holo_track::trackers::MYANIMELIST;
+            st.tracking.accounts.push(TrackerAccount { tracker: mal, name: "Holo Tester".into(), expired: false });
+            let m = db.upsert_manga(&MangaItem { source_id: 5, url: "/m".into(), title: "Sousou no Frieren".into(), in_library: true, ..Default::default() }).unwrap();
+            db.sync_chapters(m.id, &chapters(6, false), 100).unwrap();
+            st.open_manga_detail(m, &db);
+            st.detail_loading = false;
+            st.open_tracking_sheet(&db);
+            st.open_tracking_search(mal, &db);
+            st.sample_search_answer(0);
+        }
+        _ => st.tracking.signing_in = Some(holo_track::trackers::ANILIST),
+    }
     (db, st)
 }
 
@@ -341,11 +492,38 @@ impl AppState {
 }
 
 impl AppState {
+    /// The site's answer to the open search, made up: 0 six results (long titles, one already on
+    /// the list), 1 nothing found, 2 a failure.
+    pub fn sample_search_answer(&mut self, which: u8) {
+        let Some((tracker, ticket)) = self.tracking.search.as_ref().map(|s| (s.tracker, s.ticket)) else { return };
+        let titles = ["Sousou no Frieren", "Sousou no Frieren: Anime Official Guide Book", "Frieren at the Funeral", "Sousou no Frieren Gaiden: Beyond Journey's End Special", "Frieren", "Sousou no Frieren: Short Stories"];
+        let results = match which {
+            0 => Ok(titles
+                .iter()
+                .enumerate()
+                .map(|(i, t)| holo_track::Found {
+                    remote_id: 100 + i as i64,
+                    title: (*t).into(),
+                    cover_url: format!("https://img.example/{i}.jpg"),
+                    kind_word: "Manga".into(),
+                    year: Some(2020 + i as i32),
+                    total: if i == 4 { 0 } else { 120 },
+                    url: format!("https://myanimelist.net/manga/{}", 100 + i),
+                    on_list: i == 0,
+                })
+                .collect()),
+            1 => Ok(Vec::new()),
+            _ => Err("the site did not answer".to_string()),
+        };
+        self.on_tracking_found(ticket, tracker, results);
+    }
+
     /// Puts away whatever the samples open (the page as it is behind a panel).
     pub fn close_modals_for_sample(&mut self) {
         self.close_jump_list();
         self.history_dialog = None;
         self.addons.asking_delete = None;
+        self.addons.asking_source = None;
         self.torrentio_notice = false;
         self.reader_sheet_open = false;
         self.title_menu = None;
@@ -353,5 +531,150 @@ impl AppState {
         self.cover_menu = None;
         self.lib_sheet_open = false;
         self.migrate_confirm = None;
+        self.tracking.signing_in = None;
+        self.tracking.sign_in_failed = None;
+        self.tracking.question = None;
+        self.tracking.sheet = None;
+        self.tracking.search = None;
+    }
+}
+
+/// The titles of the Link library sample: (name, best match, whether the match is sure).
+const LIBRARY_SAMPLE: [(&str, &str, bool); 8] = [
+    ("Sousou no Frieren", "Sousou No Frieren!", true),
+    ("Berserk", "Berserk", true),
+    ("Dungeon Meshi", "Dungeon Meshi: Delicious in Dungeon", false),
+    ("Frieren at the Funeral", "Frieren", false),
+    ("Kaiju No. 8", "Kaiju No. 8", true),
+    ("Kimi no Todoke: From Me to You, the Complete Edition With Every Side Story", "Kimi ni Todoke: From Me to You", false),
+    ("Obscure Title", "", false),
+    ("Blue Period", "Blue Period", true),
+];
+
+/// A made-up Sync log or Link library, for the pictures and the measuring tests. `scene`: for
+/// the log 0 is a mix of sent, failed, waiting and stuck lines (long titles), 1 is empty, 2 has
+/// Komga updates waiting with the extension gone; for the
+/// library 0 is choosing, 1 checking, 2 the review list, 3 choosing another result for a row,
+/// 4 after linking.
+pub fn tracking_page_scene(s: SampleSetup, screen: Screen, scene: u8) -> (MangaDb, AppState) {
+    use holo_track::store::{self, Field, LogResult, LogRow, Wish};
+    use holo_track::trackers::{ANILIST, MYANIMELIST};
+    let (db, mut st) = base(s);
+    if s.desktop {
+        st.set_window_width(s.width);
+    }
+    st.tracking.usable = vec![ANILIST, MYANIMELIST];
+    st.tracking.accounts.push(TrackerAccount { tracker: ANILIST, name: "Holo Tester".into(), expired: false });
+    st.tracking.accounts.push(TrackerAccount { tracker: MYANIMELIST, name: "Holo Tester".into(), expired: false });
+    st.screen = Screen::SettingsSub(SettingsSection::Tracking);
+    let now = st.clock_ms as i64;
+    if screen == Screen::TrackingLog {
+        if scene == 0 {
+            let m = db.upsert_manga(&MangaItem { source_id: 5, url: "/f".into(), title: "Sousou no Frieren".into(), in_library: true, ..Default::default() }).unwrap();
+            let log = |at: i64, tracker: i32, title: &str, what: &str, result: LogResult, why: &str| {
+                let _ = store::log(db.conn(), &LogRow { at_ms: now - at, tracker, title: title.into(), what: what.into(), result, why: why.into() });
+            };
+            log(3_600_000 * 30, MYANIMELIST, "Berserk", "status Completed", LogResult::Sent, "");
+            log(3_600_000 * 6, ANILIST, "Sousou no Frieren: Beyond Journey's End, the Complete Collected Edition", "chapter 1200", LogResult::Sent, "");
+            log(3_600_000 * 5, ANILIST, "Dungeon Meshi", "episode 14", LogResult::Skipped, "the list is already further");
+            log(1_200_000, MYANIMELIST, "Kaiju No. 8", "score 8.5", LogResult::Failed, "no connection or the site had a problem");
+            log(600_000, ANILIST, "Blue Period", "added to the list", LogResult::Sent, "");
+            log(120_000, ANILIST, "Sousou no Frieren", "chapter 43", LogResult::Sent, "");
+            let wish = |title: &str, tracker: i32, value: f64, at: i64| {
+                let w = Wish { manga_id: m.id, tracker, media: holo_track::Media::Manga, field: Field::Progress, value, by_hand: false, title: title.into(), not_before_ms: 0, first_read_ms: 0, tz_offset_ms: 0 };
+                let _ = store::put_wish(db.conn(), &w, at);
+            };
+            wish("Kaiju No. 8", MYANIMELIST, 44.0, now - 1_200_000);
+            wish("Sousou no Frieren", ANILIST, 44.0, now - 30_000);
+            wish("Dungeon Meshi", ANILIST, 9.0, now - 20 * 86_400_000);
+            for (n, it) in store::queue_items(db.conn()).unwrap_or_default().into_iter().enumerate() {
+                let at = if it.wish.title == "Dungeon Meshi" { now } else { now - 1_000 };
+                let _ = store::failed(db.conn(), it.id, &holo_track::TrackError::Temporary("x".into()), at);
+                let _ = n;
+            }
+        }
+        if scene == 2 {
+            // A Komga switch whose extension is gone: its updates wait and say why.
+            let komga = holo_track::trackers::KOMGA;
+            st.tracking.accounts.push(TrackerAccount { tracker: komga, name: String::new(), expired: false });
+            let _ = store::log(db.conn(), &LogRow { at_ms: now - 3_600_000, tracker: ANILIST, title: "Sousou no Frieren".into(), what: "chapter 43".into(), result: LogResult::Sent, why: String::new() });
+            for (n, (title, value)) in [("Berserk", 364.0), ("Vagabond: The Complete Collected Edition With Every Side Story", 327.0)].into_iter().enumerate() {
+                let m = db.upsert_manga(&MangaItem { source_id: 42, url: format!("/api/v1/series/{n}"), title: title.into(), in_library: true, ..Default::default() }).unwrap();
+                let w = Wish { manga_id: m.id, tracker: komga, media: holo_track::Media::Manga, field: Field::Progress, value, by_hand: false, title: title.into(), not_before_ms: 0, first_read_ms: 0, tz_offset_ms: 0 };
+                let _ = store::put_wish(db.conn(), &w, now - 600_000);
+                let _ = store::log(db.conn(), &LogRow { at_ms: now - 300_000 - n as i64 * 1_000, tracker: komga, title: title.into(), what: format!("chapter {value}"), result: LogResult::Failed, why: holo_track::error::EXTENSION_MISSING.into() });
+            }
+            for it in store::queue_items(db.conn()).unwrap_or_default() {
+                let _ = store::failed(db.conn(), it.id, &holo_track::TrackError::Temporary(holo_track::error::EXTENSION_MISSING.into()), now);
+            }
+        }
+        st.refresh_tracking_log(&db);
+        st.push_screen(Screen::TrackingLog);
+        st.cmds.clear();
+        return (db, st);
+    }
+    let ids: Vec<i64> = LIBRARY_SAMPLE
+        .iter()
+        .map(|(t, _, _)| db.upsert_manga(&MangaItem { source_id: 5, url: format!("/l/{t}"), title: (*t).into(), in_library: true, ..Default::default() }).unwrap().id)
+        .collect();
+    let extra = if scene == 1 { 381 } else { 0 };
+    for i in 0..extra {
+        let _ = db.upsert_manga(&MangaItem { source_id: 5, url: format!("/x/{i}"), title: format!("Extra title {i}"), in_library: true, ..Default::default() });
+    }
+    st.open_tracking_link_library(&db);
+    if scene >= 1 {
+        st.tracking_page_press(PageAct::Find, &db);
+        let upto = if scene == 1 { 5 } else { LIBRARY_SAMPLE.len() };
+        for (i, (_, best, _)) in LIBRARY_SAMPLE.iter().enumerate().take(upto) {
+            let results = if best.is_empty() {
+                Vec::new()
+            } else {
+                vec![holo_track::Found { remote_id: 900 + i as i64, title: (*best).into(), cover_url: String::new(), kind_word: "Manga".into(), year: Some(2020), total: 120, url: String::new(), on_list: false }]
+            };
+            st.on_tracking_event(holo_track::Event::Matched { manga_id: ids[i], results }, &db);
+        }
+        if scene == 1 {
+            if let Some(l) = st.tracking.library.as_mut() {
+                l.checked = 120;
+            }
+        } else {
+            st.on_tracking_event(holo_track::Event::MatchDone, &db);
+        }
+    }
+    if scene == 3 {
+        st.tracking_page_press(PageAct::Review(2), &db);
+        let titles = ["Dungeon Meshi", "Dungeon Meshi: Delicious in Dungeon", "Dungeon Meshi Official Guide Book", "Dungeon Meshi Anthology: Tales of the Dungeon Gourmets", "Delicious in Dungeon Short Stories"];
+        let ticket = st.tracking.search.as_ref().map_or(0, |s| s.ticket);
+        let results = titles
+            .iter()
+            .enumerate()
+            .map(|(i, t)| holo_track::Found { remote_id: 300 + i as i64, title: (*t).into(), cover_url: String::new(), kind_word: "Manga".into(), year: Some(2014 + i as i32), total: 97, url: String::new(), on_list: false })
+            .collect();
+        st.on_tracking_event(holo_track::Event::Found { ticket, tracker: ANILIST, results: Ok(results) }, &db);
+    }
+    if scene == 4 {
+        st.tracking_page_press(PageAct::Link, &db);
+        for (i, id) in ids.iter().enumerate() {
+            if LIBRARY_SAMPLE[i].2 {
+                let f = holo_track::Found { remote_id: 900 + i as i64, title: LIBRARY_SAMPLE[i].1.into(), ..Default::default() };
+                st.on_tracking_event(holo_track::Event::Looked { manga_id: *id, tracker: ANILIST, found: f, entry: None }, &db);
+            }
+        }
+    }
+    st.cmds.clear();
+    (db, st)
+}
+
+/// The page sample with its richest scene (the log with every kind of line, the library's review).
+pub fn tracking_page_sample(s: SampleSetup, screen: Screen) -> (MangaDb, AppState) {
+    tracking_page_scene(s, screen.clone(), if screen == Screen::TrackingLog { 0 } else { 2 })
+}
+
+impl AppState {
+    /// Presses the first row that does `act` (the made-up pages go through the same taps).
+    fn tracking_page_press(&mut self, act: PageAct, db: &MangaDb) {
+        let Some(i) = self.tracking_page_rows().iter().position(|r| r.act == act) else { return };
+        let Some(r) = self.tracking_page_row_rect(i) else { return };
+        self.tracking_page_tap(r.x + r.w * 0.3, r.y + r.h * 0.5, db);
     }
 }

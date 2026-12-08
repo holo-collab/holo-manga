@@ -7,7 +7,7 @@ use super::*;
 use crate::player::{FileTrack, TrackKind};
 
 fn track(id: i64, kind: TrackKind, lang: &str, label: &str) -> FileTrack {
-    FileTrack { id, kind, lang: lang.into(), label: label.into() }
+    FileTrack { id, kind, lang: lang.into(), label: label.into(), can_show: true }
 }
 
 /// Two sound tracks (Japanese first) and one English subtitle track, as `tracks.mkv` has them.
@@ -391,4 +391,116 @@ fn a_list_with_no_spoken_languages_has_no_headings_and_names_where_a_subtitle_co
     st.player.as_mut().unwrap().current = None;
     st.on_file_tracks(vec![track(1, TrackKind::Sub, "eng", "Signs")], None, None);
     assert_eq!(st.subtitle_rows().iter().map(|r| r.detail.as_str()).collect::<Vec<_>>(), vec!["", "Signs"]);
+}
+
+// ---- subtitles the player cannot draw, and a video with none ----
+
+/// The sentence the player tells the person on the video (the player draws no toast).
+fn note(st: &AppState) -> Option<String> {
+    st.player.as_ref().and_then(|p| p.note.as_ref()).map(|(t, _)| t.clone())
+}
+
+fn picture(id: i64, lang: &str) -> FileTrack {
+    FileTrack { can_show: false, ..track(id, TrackKind::Sub, lang, "") }
+}
+
+/// The fetched file taken away: only what is inside the video is left.
+fn without_fetched_files(st: &mut AppState) {
+    for s in st.player.as_mut().unwrap().servers.iter_mut() {
+        for v in s.videos.iter_mut() {
+            v.subtitles.clear();
+        }
+    }
+}
+
+#[test]
+fn a_picture_subtitle_is_listed_and_marked_and_picking_it_changes_nothing() {
+    let (_db, mut st) = fresh();
+    without_fetched_files(&mut st);
+    st.on_file_tracks(vec![picture(1, "eng"), track(2, TrackKind::Sub, "jpn", "")], None, None);
+    assert_eq!(names(&st), vec!["Off", "English", "Japanese"]);
+    let rows = st.subtitle_rows();
+    assert_eq!(rows[1].detail, "Can't be shown");
+    assert_eq!(rows[2].detail, "");
+    st.cmds.clear();
+    st.pick_subtitle_row(1);
+    assert!(sent(&st).is_empty(), "nothing goes to the player");
+    let p = st.player.as_ref().unwrap();
+    assert_eq!(p.file_sub, None);
+    assert!(!p.file_sub_decided, "the person has not chosen anything");
+    assert!(note(&st).is_some_and(|t| t.contains("can't be shown")), "it says so on the video: {:?}", note(&st));
+    // The other one still works.
+    st.pick_subtitle_row(2);
+    assert_eq!(sent(&st), vec![(TrackKind::Sub, Some(2))]);
+}
+
+#[test]
+fn the_title_of_a_picture_subtitle_stays_on_its_line() {
+    let (_db, mut st) = fresh();
+    without_fetched_files(&mut st);
+    st.on_file_tracks(vec![FileTrack { can_show: false, ..track(1, TrackKind::Sub, "eng", "Full") }], None, None);
+    assert_eq!(st.subtitle_rows()[1].detail, "Can't be shown · Full");
+}
+
+#[test]
+fn a_picture_the_player_picked_by_itself_is_not_taken_for_a_shown_subtitle() {
+    let (_db, mut st) = fresh();
+    without_fetched_files(&mut st);
+    st.on_file_tracks(vec![picture(1, "eng")], Some(1), None);
+    assert_eq!(st.player.as_ref().unwrap().file_sub, None);
+    assert!(st.subtitle_rows()[0].current, "Off is what is on");
+}
+
+#[test]
+fn the_subtitles_setting_starts_on_the_first_track_that_can_be_shown() {
+    let (_db, mut st) = player(Look::Modern);
+    st.settings.player_subs_on = true;
+    st.player.as_mut().unwrap().sub_track = None;
+    st.cmds.clear();
+    st.on_file_tracks(vec![picture(1, "eng"), track(2, TrackKind::Sub, "eng", "")], Some(1), None);
+    assert_eq!(sent(&st), vec![(TrackKind::Sub, Some(2))]);
+    assert_eq!(st.player.as_ref().unwrap().file_sub, Some(2));
+    // Pictures alone: nothing is turned on.
+    let (_db, mut st) = player(Look::Modern);
+    st.settings.player_subs_on = true;
+    st.player.as_mut().unwrap().sub_track = None;
+    st.cmds.clear();
+    st.on_file_tracks(vec![picture(1, "eng")], None, None);
+    assert!(sent(&st).is_empty());
+}
+
+#[test]
+fn the_phones_list_says_which_track_cannot_be_shown() {
+    let (_db, mut st) = fresh();
+    st.on_file_tracks_json(
+        r#"{"sub":null,"audio":null,"tracks":[{"id":200,"kind":"sub","lang":"en","label":"","show":false},{"id":300,"kind":"sub","lang":"ja","label":"","show":true},{"id":400,"kind":"sub","lang":"fr","label":""}]}"#,
+    );
+    let shown: Vec<bool> = st.player.as_ref().unwrap().file_tracks.iter().map(|t| t.can_show).collect();
+    assert_eq!(shown, vec![false, true, true], "no word on it is the older player: shown");
+}
+
+#[test]
+fn a_video_with_no_subtitles_says_so_instead_of_opening_an_empty_list() {
+    let (_db, mut st) = fresh();
+    without_fetched_files(&mut st);
+    st.on_file_tracks(Vec::new(), None, None);
+    st.open_subtitles_list();
+    assert!(!st.subtitles_open(), "no list with only Off in it");
+    assert_eq!(note(&st).as_deref(), Some("This video has no subtitles"));
+    // Two spoken languages are a choice: the list opens.
+    st.on_file_tracks(vec![track(1, TrackKind::Audio, "jpn", ""), track(2, TrackKind::Audio, "eng", "")], None, Some(1));
+    st.open_subtitles_list();
+    assert!(st.subtitles_open());
+}
+
+#[test]
+fn a_video_with_only_pictures_lists_them_and_says_none_can_be_shown() {
+    let (_db, mut st) = fresh();
+    without_fetched_files(&mut st);
+    st.on_file_tracks(vec![picture(1, "eng"), picture(2, "jpn")], None, None);
+    st.open_subtitles_list();
+    assert!(st.subtitles_open());
+    let l = st.jump_rows().unwrap();
+    assert_eq!(l.count, "None can be shown");
+    assert_eq!(l.rows.len(), 3);
 }

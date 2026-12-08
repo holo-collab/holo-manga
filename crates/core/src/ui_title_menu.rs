@@ -35,6 +35,8 @@ pub enum TitleAct {
     TogglePrivate,
     CopyTitle,
     SelectText,
+    /// The tracking sheet (only while a list site is signed in).
+    Tracking,
     HideRepeats,
     UnreadOnly,
     NewestFirst,
@@ -263,12 +265,18 @@ impl AppState {
         }
     }
 
+    /// Opens the More list; its Tracking row counts the title's links when it opens.
+    pub(crate) fn open_more_menu(&mut self, db: &MangaDb) {
+        self.refresh_tracking_count(db);
+        self.open_title_menu(TitleMenu::More);
+    }
+
     /// One of the three buttons under the cover was pressed.
     pub(crate) fn press_title_button(&mut self, b: TitleButton, db: &MangaDb) {
         match b {
             TitleButton::Library => self.toggle_detail_library(db),
             TitleButton::Download => self.open_title_menu(TitleMenu::Download),
-            TitleButton::More => self.open_title_menu(TitleMenu::More),
+            TitleButton::More => self.open_more_menu(db),
         }
     }
 
@@ -307,6 +315,7 @@ impl AppState {
             }
             TitleAct::NewestFirst => self.detail_chapters_asc = false,
             TitleAct::OldestFirst => self.detail_chapters_asc = true,
+            TitleAct::Tracking => self.open_tracking_sheet(db),
             TitleAct::Header | TitleAct::SearchLibrary | TitleAct::SearchSource | TitleAct::SearchAll => {}
         }
     }

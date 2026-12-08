@@ -273,6 +273,7 @@ class PlayerHost(
                     selected = g.isTrackSelected(ti),
                     mime = f.sampleMimeType.orEmpty(),
                     supported = g.isTrackSupported(ti),
+                    codecs = f.codecs.orEmpty(),
                 )
             }
         }

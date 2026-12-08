@@ -191,6 +191,20 @@ impl Extensions {
         self.ask("settings", json!({"source": source}))
     }
 
+    /// Sends a self-hosted server's request with the loaded source's own client. The helper gives
+    /// up at 30 s; this waits five seconds longer for its answer. Answers `{status, retry_after, body}`
+    /// or `{error}`.
+    pub fn track_request(&self, source: i64, body: Value) -> Result<Value, String> {
+        let mut body = body;
+        body["source"] = json!(source);
+        self.helper.ask("track_request", body, Duration::from_secs(35))
+    }
+
+    /// One of the source's saved settings as `{value}` (null when it has none).
+    pub fn track_setting(&self, source: i64, key: &str) -> Result<Value, String> {
+        self.helper.ask("track_setting", json!({"source": source, "key": key}), Duration::from_secs(10))
+    }
+
     /// Changes one setting; false if the extension turned the value down.
     pub fn set_setting(&self, source: i64, key: &str, value: Value) -> Result<bool, String> {
         Ok(self.ask("set", json!({"source": source, "key": key, "value": value}))?.as_bool().unwrap_or(false))

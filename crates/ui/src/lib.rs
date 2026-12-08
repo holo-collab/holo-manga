@@ -20,6 +20,7 @@ mod loading_tests;
 mod round_icons;
 mod sheet_bar;
 mod list_part;
+mod tracking_draw;
 mod jump_draw;
 #[cfg(all(test, feature = "wgpu"))]
 mod title_boards_screen_tests;
@@ -38,7 +39,13 @@ mod big_media_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod pick_page_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
+mod tio_lang_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
 mod file_tracks_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod ext_row_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod site_error_screen_tests;
 mod overlay_motion;
 pub(crate) mod grow;
 pub(crate) mod lib_panel_draw;
@@ -132,3 +139,13 @@ mod frostless_screen_tests;
 mod corner_gap_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod prompt_phone_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod tracking_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod nested_button_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod tracking_sheet_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod tracking_hidden_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod tracking_pages_screen_tests;

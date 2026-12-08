@@ -30,6 +30,9 @@ pub struct JumpRow {
     pub downloaded: bool,
     /// A section heading ("Subtitles", "Spoken language"): not a choice, no tick, no divider.
     pub heading: bool,
+    /// A version's spoken language ("Japanese + English"): the list part puts it after the first
+    /// line when that fits and at the start of the second line when it does not. Empty elsewhere.
+    pub lang: String,
 }
 
 /// What the panel lists: built when it opens, kept while it is open.
@@ -141,6 +144,7 @@ impl AppState {
                 current: i == cur,
                 downloaded: !c.downloaded_path.is_empty(),
                 heading: false,
+                lang: String::new(),
             })
             .collect();
         if asc {
@@ -160,7 +164,7 @@ impl AppState {
 
     /// The button the panel opens from.
     pub fn jump_anchor(&self) -> Rect {
-        if self.pre_pick.is_some() {
+        if self.over_page_pick() {
             return self.pick_anchor();
         }
         // The version list grows out of the settings button, where "Quality" lives.
@@ -205,6 +209,8 @@ impl AppState {
     pub fn close_jump_list(&mut self) {
         // The pick over a page lives only as long as its panel.
         self.pre_pick = None;
+        self.lang_pick = None;
+        self.versions_show_all = false;
         self.pick_h = None;
         if !self.jump_open {
             return;
@@ -218,7 +224,7 @@ impl AppState {
     /// hangs under its button).
     fn jump_capsule(&self) -> Rect {
         match self.screen {
-            _ if self.pre_pick.is_some() => self.pick_capsule(),
+            _ if self.over_page_pick() => self.pick_capsule(),
             Screen::Player => self.player_top_capsule(),
             _ => self.reader_top_capsule(),
         }
@@ -422,6 +428,14 @@ impl AppState {
     pub fn jump_pick(&mut self, pos: usize, now_ms: u64, db: &MangaDb) {
         let Some(row) = self.jump_rows().and_then(|l| l.rows.get(pos)).cloned() else { return };
         if row.heading {
+            return;
+        }
+        if self.lang_pick.is_some() {
+            self.lang_pick_row(row.idx, db);
+            return;
+        }
+        if row.idx == crate::ui::ui_tio_lang::SHOW_HIDDEN_IDX {
+            self.show_hidden_versions();
             return;
         }
         if self.pre_pick.is_some() {

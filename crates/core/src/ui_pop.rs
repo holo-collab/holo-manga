@@ -154,7 +154,7 @@ impl AppState {
         if self.migrate_confirm.is_some() {
             return Some(PanelKind::Migrate);
         }
-        if self.jump_open && (matches!(self.screen, Screen::Reader | Screen::Player) || self.pre_pick.is_some()) {
+        if self.jump_open && (matches!(self.screen, Screen::Reader | Screen::Player) || self.over_page_pick()) {
             return Some(PanelKind::Jump);
         }
         if self.reader_sheet_open && self.screen == Screen::Reader {
@@ -301,7 +301,7 @@ impl AppState {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut hs = std::collections::hash_map::DefaultHasher::new();
-            if self.pre_pick.is_some() {
+            if self.over_page_pick() {
                 // The pick's panel changes height as the versions arrive: still the same panel.
                 (kind, self.width.to_bits(), self.height.to_bits()).hash(&mut hs);
             } else {
@@ -343,11 +343,19 @@ impl AppState {
     /// limits allow.
     pub(crate) fn place_menu(&self, anchor: Rect, x_pref: f32, x_lo: f32, w: f32, h: f32) -> Rect {
         let d = self.density;
+        let top = self.top_ins + 8.0 * d;
+        let bottom = if self.floating_bar() { self.bottom_bar_top() } else { self.height - self.bot_ins } - 8.0 * d;
+        self.place_menu_in(anchor, x_pref, x_lo, w, h, top, bottom)
+    }
+
+    /// `place_menu` between a top and a bottom the caller chose (a list from a sheet stays
+    /// inside the sheet).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn place_menu_in(&self, anchor: Rect, x_pref: f32, x_lo: f32, w: f32, h: f32, top: f32, bottom: f32) -> Rect {
+        let d = self.density;
         let side = gp::SIDE_DP * d;
         let hi = (self.width - w - side).max(side);
         let x = x_pref.clamp(x_lo.min(hi), hi);
-        let top = self.top_ins + 8.0 * d;
-        let bottom = if self.floating_bar() { self.bottom_bar_top() } else { self.height - self.bot_ins } - 8.0 * d;
         let below = anchor.y + anchor.h + 6.0 * d;
         let above = anchor.y - h - 6.0 * d;
         let y = if below + h <= bottom {
@@ -367,13 +375,16 @@ impl AppState {
         let (labels, cur) = self.choice_options(c);
         let source = self.choice_source(row);
         let side = gp::SIDE_DP * d;
-        let w = (240.0 * d).min(self.width - 2.0 * side);
+        let w = (Self::choice_width_dp(c) * d).min(self.width - 2.0 * side);
         let notes: Vec<Option<String>> = (0..labels.len()).map(|i| self.choice_blocked(c, i).map(|a| a.needs_line())).collect();
         let heights: Vec<f32> = notes.iter().map(|n| (gp::MENU_ITEM_H_DP + if n.is_some() { 30.0 } else { 0.0 }) * d).collect();
-        let h = heights.iter().sum::<f32>() + 2.0 * gp::MENU_PAD_Y_DP * d;
+        let full = heights.iter().sum::<f32>() + 2.0 * gp::MENU_PAD_Y_DP * d;
+        let (lo, hi) = self.choice_limits(true);
+        let h = full.min((hi - lo).max(0.0));
         let x_lo = (self.content_left() + 8.0 * d).max(side);
-        let rect = self.place_menu(source, source.x + source.w - w, x_lo, w, h);
-        let mut top = rect.y + gp::MENU_PAD_Y_DP * d;
+        let rect = self.place_menu_in(source, source.x + source.w - w, x_lo, w, h, lo, hi);
+        let scroll = self.choice_scroll_at(full - h, &heights, cur, gp::MENU_PAD_Y_DP * d, h);
+        let mut top = rect.y + gp::MENU_PAD_Y_DP * d - scroll;
         let lines = labels
             .into_iter()
             .zip(notes)
@@ -381,13 +392,13 @@ impl AppState {
             .map(|(i, (label, note))| {
                 let r = Rect::new(rect.x, top, rect.w, heights[i]);
                 top += heights[i];
-                PopLine { rect: r, label, on: i == cur, note, act: None, danger: false, rule_before: false }
+                PopLine { rect: r, label, on: i == cur, note, act: None, danger: self.choice_danger(c, i), rule_before: false }
             })
             .collect();
         let key = {
             use std::hash::{Hash, Hasher};
             let mut hs = std::collections::hash_map::DefaultHasher::new();
-            (c as u32, row.y.to_bits(), self.width.to_bits(), self.height.to_bits()).hash(&mut hs);
+            (c, row.y.to_bits(), self.width.to_bits(), self.height.to_bits()).hash(&mut hs);
             hs.finish()
         };
         Some(PopView { key, source, rect, lines, cover: None, tight_rules: true, dim: false, panel: None, sub: 0 })
@@ -426,7 +437,7 @@ impl AppState {
                 (Some(PopCover { item: m.clone(), from: menu.from, to: c, name: l.name }), src)
             }
             // The tray's category list grows out of the tray's own button.
-            MenuFor::Picked => (None, menu.from),
+            MenuFor::Picked | MenuFor::Extension(_) | MenuFor::SiteError { .. } => (None, menu.from),
         };
         let lines = l
             .items

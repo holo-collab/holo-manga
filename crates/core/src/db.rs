@@ -137,6 +137,28 @@ impl MangaDb {
         let _ = self.conn.execute("ALTER TABLE chapters ADD COLUMN position_ms INTEGER NOT NULL DEFAULT 0", []);
         let _ = self.conn.execute("ALTER TABLE chapters ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0", []);
         self.conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_manga_kind ON manga(kind, in_library, is_private);")?;
+        // Tracking links a Mihon backup carried: kept and written back out, shown nowhere.
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS manga_tracks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                manga_id INTEGER NOT NULL REFERENCES manga(id) ON DELETE CASCADE,
+                tracker_id INTEGER NOT NULL,
+                remote_id INTEGER NOT NULL DEFAULT 0,
+                library_id INTEGER NOT NULL DEFAULT 0,
+                title TEXT NOT NULL DEFAULT '',
+                last_chapter_read REAL NOT NULL DEFAULT 0,
+                total_chapters INTEGER NOT NULL DEFAULT 0,
+                score REAL NOT NULL DEFAULT 0,
+                status INTEGER NOT NULL DEFAULT 0,
+                start_date INTEGER NOT NULL DEFAULT 0,
+                finish_date INTEGER NOT NULL DEFAULT 0,
+                tracking_url TEXT NOT NULL DEFAULT '',
+                private INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_manga_tracks ON manga_tracks(manga_id);",
+        )?;
+        // The two added link columns, the updates waiting to go to a list site, and the sync log.
+        holo_track::store::create_tables(&self.conn)?;
         // Every translation pressed: its state, why it failed, and its log.
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS translate_runs (
@@ -636,6 +658,11 @@ impl MangaDb {
             }
         }
 
+        // Every tracking link goes along (the old title's own stay too). Nothing is sent.
+        if saved.id != old_manga_id {
+            let _ = holo_track::store::copy_links(&self.conn, old_manga_id, saved.id);
+        }
+
         if delete_old {
             let _ = self.set_in_library(old_manga_id, false, 0);
         }
@@ -959,6 +986,16 @@ impl MangaDb {
         Ok(())
     }
 
+    /// Replaces a title's tracking links with these.
+    pub fn set_tracks(&self, manga_id: i64, links: &[crate::model::TrackLink]) -> rusqlite::Result<()> {
+        set_tracks_on(&self.conn, manga_id, links)
+    }
+
+    /// A title's tracking links, in the order they were saved.
+    pub fn list_tracks(&self, manga_id: i64) -> rusqlite::Result<Vec<crate::model::TrackLink>> {
+        holo_track::store::list_links(&self.conn, manga_id)
+    }
+
     /// One title's history: (chapter url, when last read), every entry it has.
     pub fn history_of_manga(&self, manga_id: i64) -> rusqlite::Result<Vec<(String, i64)>> {
         let mut stmt = self.conn.prepare(
@@ -1196,6 +1233,9 @@ impl MangaDb {
                         "ui_scale" => s.ui_scale = row.1.parse().unwrap_or(0.0),
                         "show_category_tabs" => s.show_category_tabs = row.1 == "1",
                         "incognito_mode" => s.incognito_mode = row.1 == "1",
+                        "tracking_after_reading" => s.tracking_after_reading = row.1 == "1",
+                        "tracking_after_mark_read" => s.tracking_after_mark_read = row.1 == "1",
+                        "tracking_backup_sign_ins" => s.tracking_backup_sign_ins = row.1 == "1",
                         "downloaded_only" => s.downloaded_only = row.1 == "1",
                         "keep_screen_on" => s.keep_screen_on = row.1 == "1",
                         "auto_dual_page" => s.auto_dual_page = row.1 == "1",
@@ -1248,7 +1288,12 @@ impl MangaDb {
                         "torrentio_up_kbps" => s.torrentio_up_kbps = row.1.parse().unwrap_or(500),
                         "torrentio_mobile_data" => s.torrentio_mobile_data = row.1 == "1",
                         "torrentio_link" => s.torrentio_link = row.1.clone(),
+                        "addon_source" => s.addon_source = row.1.clone(),
+                        "addon_keys" => s.addon_keys = row.1.clone(),
                         "torrentio_notice_seen" => s.torrentio_notice_seen = row.1 == "1",
+                        "torrentio_show_langs" => s.torrentio_show_langs = row.1.clone(),
+                        "torrentio_sound_lang" => s.torrentio_sound_lang = row.1.clone(),
+                        "torrentio_sub_lang" => s.torrentio_sub_lang = row.1.clone(),
                         "translate_kind" => s.translate_kind = row.1.clone(),
                         "translate_address" => s.translate_address = row.1.clone(),
                         "translate_model" => s.translate_model = row.1.clone(),
@@ -1303,6 +1348,9 @@ impl MangaDb {
             ("all_ages_pkgs", s.all_ages_pkgs.join(",")),
             ("show_category_tabs", if s.show_category_tabs { "1" } else { "0" }.to_string()),
             ("incognito_mode", if s.incognito_mode { "1" } else { "0" }.to_string()),
+            ("tracking_after_reading", if s.tracking_after_reading { "1" } else { "0" }.to_string()),
+            ("tracking_after_mark_read", if s.tracking_after_mark_read { "1" } else { "0" }.to_string()),
+            ("tracking_backup_sign_ins", if s.tracking_backup_sign_ins { "1" } else { "0" }.to_string()),
             ("downloaded_only", if s.downloaded_only { "1" } else { "0" }.to_string()),
             ("keep_screen_on", if s.keep_screen_on { "1" } else { "0" }.to_string()),
             ("auto_dual_page", if s.auto_dual_page { "1" } else { "0" }.to_string()),
@@ -1343,7 +1391,12 @@ impl MangaDb {
             ("torrentio_up_kbps", s.torrentio_up_kbps.to_string()),
             ("torrentio_mobile_data", if s.torrentio_mobile_data { "1" } else { "0" }.to_string()),
             ("torrentio_link", s.torrentio_link.clone()),
+            ("addon_source", s.addon_source.clone()),
+            ("addon_keys", s.addon_keys.clone()),
             ("torrentio_notice_seen", if s.torrentio_notice_seen { "1" } else { "0" }.to_string()),
+            ("torrentio_show_langs", s.torrentio_show_langs.clone()),
+            ("torrentio_sound_lang", s.torrentio_sound_lang.clone()),
+            ("torrentio_sub_lang", s.torrentio_sub_lang.clone()),
             ("translate_kind", s.translate_kind.clone()),
             ("translate_address", s.translate_address.clone()),
             ("translate_model", s.translate_model.clone()),
@@ -1542,4 +1595,66 @@ mod tests {
         assert_eq!(names.len(), 2, "{names:?}");
         assert!(names.contains(&"Episode 3".to_string()) && names.contains(&"Episode 2".to_string()), "the download stays: {names:?}");
     }
+
+    #[test]
+    fn the_tracking_tables_are_made_with_the_database() {
+        let db = MangaDb::open_in_memory().unwrap();
+        assert_eq!(holo_track::store::waiting(db.conn()).unwrap(), 0);
+        assert!(holo_track::store::log_rows(db.conn(), 10).unwrap().is_empty());
+        assert!(db.list_tracks(1).unwrap().is_empty());
+    }
+
+    fn linked_title(db: &MangaDb) -> MangaItem {
+        let old = db.upsert_manga(&MangaItem { source_id: 5, url: "/old".into(), title: "Frieren".into(), in_library: true, ..Default::default() }).unwrap();
+        db.set_in_library(old.id, true, 0).unwrap();
+        for (tracker, remote) in [(2, 1234), (1, 99)] {
+            let l = crate::model::TrackLink { tracker_id: tracker, remote_id: remote, title: "Frieren".into(), last_chapter_read: 7.0, episode_offset: 12, ..Default::default() };
+            holo_track::store::save_link(db.conn(), old.id, &l).unwrap();
+        }
+        old
+    }
+
+    fn moved(db: &MangaDb, old: &MangaItem, delete_old: bool) -> MangaItem {
+        let new = MangaItem { source_id: 6, url: "/new".into(), title: "Frieren".into(), ..Default::default() };
+        db.migrate_manga(old.id, &new, &[], true, true, delete_old, 1000).unwrap()
+    }
+
+    #[test]
+    fn migration_copies_every_link_to_the_new_entry() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let old = linked_title(&db);
+        let new = moved(&db, &old, true);
+        let links = db.list_tracks(new.id).unwrap();
+        assert_eq!(links.len(), 2, "{links:?}");
+        assert_eq!(links.iter().map(|l| (l.tracker_id, l.remote_id, l.episode_offset)).collect::<Vec<_>>(), vec![(2, 1234, 12), (1, 99, 12)]);
+        assert!(!db.get_manga_by_id(old.id).unwrap().is_some_and(|m| m.in_library), "the old title is out of the library");
+    }
+
+    #[test]
+    fn migration_copy_keeps_the_old_links_too() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let old = linked_title(&db);
+        let new = moved(&db, &old, false);
+        assert_eq!(db.list_tracks(new.id).unwrap().len(), 2);
+        assert_eq!(db.list_tracks(old.id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn migration_keeps_a_link_the_new_entry_already_had_when_it_is_further_along() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let old = linked_title(&db);
+        let existing = db.upsert_manga(&MangaItem { source_id: 6, url: "/new".into(), title: "Frieren".into(), ..Default::default() }).unwrap();
+        let l = crate::model::TrackLink { tracker_id: 2, remote_id: 1234, last_chapter_read: 30.0, ..Default::default() };
+        holo_track::store::save_link(db.conn(), existing.id, &l).unwrap();
+        let new = moved(&db, &old, true);
+        assert_eq!(new.id, existing.id);
+        let ani = db.list_tracks(new.id).unwrap().into_iter().find(|l| l.tracker_id == 2).unwrap();
+        assert_eq!(ani.last_chapter_read, 30.0, "progress never goes down by a move");
+    }
 }
+
+/// Replaces a title's tracking links with these (also used inside a restore's transaction).
+pub(crate) fn set_tracks_on(conn: &Connection, manga_id: i64, links: &[crate::model::TrackLink]) -> rusqlite::Result<()> {
+    holo_track::store::replace_links(conn, manga_id, links)
+}
+

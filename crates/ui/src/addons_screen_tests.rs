@@ -155,6 +155,22 @@ fn the_torrentio_row_in_each_state_in_both_looks_and_themes() {
             let ready = shot(&gl, &mut r, &mut pages, &mut st);
             save(&format!("torrentio-ready-{l}-{t}"), &ready);
             assert!(diff(&missing, &ready) > 2000, "{l} {t}: Ready and Delete show");
+            // A later version on the source: the words and the Update button.
+            st.on_torrentio_update_checked(r#"{"update":"0.2.0"}"#);
+            let offer = shot(&gl, &mut r, &mut pages, &mut st);
+            save(&format!("torrentio-update-{l}-{t}"), &offer);
+            assert!(diff(&ready, &offer) > 1500, "{l} {t}: Update available and its button show");
+            st.addon_update(Addon::Torrentio);
+            st.on_addon_progress(Addon::Torrentio, 4_000_000, 11_698_568);
+            let updating = shot(&gl, &mut r, &mut pages, &mut st);
+            save(&format!("torrentio-updating-{l}-{t}"), &updating);
+            assert!(diff(&offer, &updating) > 1500, "{l} {t}: the bar shows while it updates");
+            st.on_torrentio_updated("");
+            let after = shot(&gl, &mut r, &mut pages, &mut st);
+            save(&format!("torrentio-updated-{l}-{t}"), &after);
+            assert!(diff(&updating, &after) > 1500, "{l} {t}: the bar is gone once it is updated");
+            assert_eq!(st.addon_state_line(Addon::Torrentio).0, "Ready · 8 MB", "{l} {t}: the plain Ready row again");
+            assert_eq!(st.addon_rows().iter().find(|r| r.addon == Addon::Torrentio).unwrap().buttons.len(), 2);
             st.addon_ask_delete(Addon::Torrentio);
             save(&format!("torrentio-delete-{l}-{t}"), &shot(&gl, &mut r, &mut pages, &mut st));
         }
@@ -175,7 +191,8 @@ fn a_status_line_is_one_whole_line_and_the_buttons_make_room_for_it() {
     for dark in [true, false] {
         for look in [Look::Modern, Look::Classic] {
             for kind in ["phone360", "unfolded", "desktop"] {
-                for ready in [true, false] {
+                for state in ["ready", "missing", "update"] {
+                    let (ready, update) = (state != "missing", state == "update");
                     let (_db, mut st) = base(dark, look);
                     match kind {
                         "phone360" => {
@@ -202,16 +219,19 @@ fn a_status_line_is_one_whole_line_and_the_buttons_make_room_for_it() {
                         st.on_torrentio_present(true);
                         st.on_addon_disk(Addon::Torrentio, 11_863_552);
                     }
+                    if update {
+                        st.on_torrentio_update_checked(r#"{"update":"0.2.0"}"#);
+                    }
                     st.screen = Screen::Main(MainTab::More);
                     st.open_addons();
                     let px = shot(&gl, &mut r, &mut pages, &mut st);
                     let size = (st.window_w().max(st.width) as u32, st.height as u32);
                     let d = st.density;
-                    let tag = format!("{look:?} dark={dark} {kind} ready={ready}");
+                    let tag = format!("{look:?} dark={dark} {kind} {state}");
                     let row = st.addon_rows().into_iter().find(|r| r.addon == Addon::Torrentio).unwrap();
                     assert!(row.card.y + row.card.h <= st.height, "{tag}: the row is on the page");
                     let words = st.addon_state_line(Addon::Torrentio).0;
-                    assert_eq!(words, if ready { "Ready · 12 MB" } else { "Not downloaded · 12 MB" });
+                    assert_eq!(words, match state { "ready" => "Ready · 12 MB", "update" => "Update available · 0.2.0 · 12 MB", _ => "Not downloaded · 12 MB" });
                     // Ink of the words: pixels unlike the card beside them, outside the buttons.
                     let at = |x: usize, y: usize| {
                         let i = (y * size.0 as usize + x) * 4;
@@ -250,16 +270,135 @@ fn a_status_line_is_one_whole_line_and_the_buttons_make_room_for_it() {
                         }
                     }
                     // Where the buttons stand: under the words only when they do not fit beside them.
-                    if kind == "phone360" && ready {
+                    if (kind == "phone360" && ready) || (update && kind != "desktop") {
                         assert!(row.stacked && row.buttons.iter().all(|(b, _)| b.y >= row.status.y + row.status.h), "{tag}: the buttons moved under the words");
-                        let (s, dl) = (row.buttons[0].0, row.buttons[1].0);
-                        assert_eq!(s.y, dl.y, "{tag}: both buttons on one line");
+                        let (s, dl) = (row.buttons[0].0, row.buttons.last().unwrap().0);
+                        assert!(row.buttons.iter().all(|(b, _)| b.y == s.y), "{tag}: all the buttons on one line");
                         assert!((dl.x + dl.w) - (row.card.x + row.card.w) <= 0.0 && (row.card.x + row.card.w) - (dl.x + dl.w) <= 12.0 * d, "{tag}: right-aligned");
+                        assert_eq!(row.buttons.len(), if update { 3 } else { 2 }, "{tag}");
+                        for pair in row.buttons.windows(2) {
+                            assert!(pair[1].0.x - (pair[0].0.x + pair[0].0.w) >= 4.0 * d, "{tag}: buttons do not touch");
+                        }
+                        assert!(row.buttons[0].0.x >= row.card.x + 8.0 * d - 1.0, "{tag}: the first button stays inside the card");
                     } else {
                         assert!(!row.stacked, "{tag}: wide enough, nothing moves");
                     }
                 }
             }
+        }
+    }
+}
+
+/// The "Add-on source" row under the add-on rows: the built-in page, a page the person added, and
+/// the question asked once when a page is added. Both looks, both themes, on a phone.
+#[test]
+fn the_add_on_source_row_and_its_question_in_both_looks_and_themes() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for dark in [true, false] {
+        for (look, l) in [(Look::Modern, "modern"), (Look::Classic, "classic")] {
+            let t = if dark { "dark" } else { "light" };
+            let (_db, mut st) = base(dark, look);
+            st.addons.qualcomm_chip = true;
+            st.screen = Screen::Main(MainTab::More);
+            st.open_addons();
+            let builtin = shot(&gl, &mut r, &mut pages, &mut st);
+            save(&format!("source-builtin-{l}-{t}"), &builtin);
+            let row = st.addon_source_row().unwrap();
+            let last = st.addon_rows().last().unwrap().card;
+            assert!(row.card.y >= last.y + last.h, "{l} {t}: the row is under the add-ons");
+            assert!(row.card.y + row.card.h <= st.height, "{l} {t}: the row is on the page");
+            st.settings.addon_source = "someone/else".into();
+            let custom = shot(&gl, &mut r, &mut pages, &mut st);
+            save(&format!("source-custom-{l}-{t}"), &custom);
+            let row = st.addon_source_row().unwrap();
+            assert_eq!(row.buttons.len(), 2);
+            for (b, _) in &row.buttons {
+                assert!(b.x >= row.card.x && b.x + b.w <= row.card.x + row.card.w && b.y + b.h <= row.card.y + row.card.h, "{l} {t}: a button stays inside the card");
+            }
+            assert!(row.buttons[0].0.x + row.buttons[0].0.w <= row.buttons[1].0.x, "the buttons do not overlap");
+            assert!(diff(&builtin, &custom) > 1000, "{l} {t}: the custom page changes the row");
+            st.addons.asking_source = Some("someone/else".into());
+            for _ in 0..10 {
+                st.advance_motion_ms(100.0);
+            }
+            let ask = shot(&gl, &mut r, &mut pages, &mut st);
+            save(&format!("source-ask-{l}-{t}"), &ask);
+            assert!(diff(&custom, &ask) > 5000, "{l} {t}: the question is drawn");
+        }
+    }
+}
+
+/// A phone 320 dp wide: the two buttons of a custom source stand side by side and fit, and the
+/// question with a very long page name stays inside its box.
+#[test]
+fn the_source_row_at_320_dp_and_a_very_long_name_in_both_looks_and_themes() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for dark in [true, false] {
+        for (look, l) in [(Look::Modern, "modern"), (Look::Classic, "classic")] {
+            let t = if dark { "dark" } else { "light" };
+            let (_db, mut st) = base(dark, look);
+            st.width = 640.0;
+            st.addons.qualcomm_chip = true;
+            st.screen = Screen::Main(MainTab::More);
+            st.open_addons();
+            st.settings.addon_source = "someone/else".into();
+            save(&format!("n320-custom-{l}-{t}"), &shot(&gl, &mut r, &mut pages, &mut st));
+            let row = st.addon_source_row().unwrap();
+            let [(a, _), (b, _)] = row.buttons[..] else { panic!() };
+            assert!(a.x + a.w <= b.x && a.y == b.y, "{l} {t}: the two buttons stand side by side, never stacked");
+            assert!(row.status.y + row.status.h <= a.y, "{l} {t}: the words are above the buttons");
+            assert!(row.card.y + row.card.h <= st.height, "{l} {t}: the row is on the page");
+            st.addons.asking_source = Some(format!("{}/{}", "o".repeat(39), "r".repeat(100)));
+            for _ in 0..10 {
+                st.advance_motion_ms(100.0);
+            }
+            save(&format!("n320-long-ask-{l}-{t}"), &shot(&gl, &mut r, &mut pages, &mut st));
+            let (boxr, _) = st.addon_dialog_rects().unwrap();
+            assert!(boxr.x >= 0.0 && boxr.x + boxr.w <= st.width, "{l} {t}: the box is on the screen");
+        }
+    }
+}
+
+/// The source card at 360 dp and 390 dp in both looks: the state words and Change share one line, a long name is cut in its middle and stays inside, and a page added by the owner puts both buttons on one line.
+#[test]
+fn the_source_card_has_the_state_line_and_its_button_on_one_row_at_360_and_390_dp() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for width in [720.0f32, 780.0] {
+        for (look, l) in [(Look::Modern, "modern"), (Look::Classic, "classic")] {
+            let (_db, mut st) = base(true, look);
+            st.width = width;
+            st.addons.qualcomm_chip = true;
+            st.screen = Screen::Main(MainTab::More);
+            st.open_addons();
+            let dp = (width / 2.0) as u32;
+            let tag = format!("{l} {dp}");
+            save(&format!("source-row-builtin-{l}-{dp}"), &shot(&gl, &mut r, &mut pages, &mut st));
+            let row = st.addon_source_row().unwrap();
+            let [(change, _)] = row.buttons[..] else { panic!("{tag}") };
+            assert!(row.status.x + row.status.w <= change.x && row.status.y >= row.card.y + 40.0 * st.density, "{tag}: the words are left of Change on the button's row");
+            assert!(row.status.y + row.status.h <= change.y + change.h && row.status.y >= change.y, "{tag}: one row");
+            let pal = crate::palette::palette(&st);
+            let em = pal.px(crate::palette::Role::RowDesc, st.density);
+            let words = crate::addons_draw::middle_cut(&mut r, &st.addon_source_words(), em, row.status.w, pal.weight(crate::palette::Role::RowDesc));
+            assert!(r.measure(&words, em, row.status.w * 4.0, pal.weight(crate::palette::Role::RowDesc)) <= row.status.w, "{tag}: the words fit");
+            assert_eq!(words, "Built-in", "{tag}: the built-in source says only that, whole");
+            st.settings.addon_source = format!("{}/{}", "someone-with-a-long-name", "and-a-very-long-repository-name-too");
+            save(&format!("source-row-custom-{l}-{dp}"), &shot(&gl, &mut r, &mut pages, &mut st));
+            let row = st.addon_source_row().unwrap();
+            let [(a, _), (b, _)] = row.buttons[..] else { panic!("{tag}") };
+            assert!(a.x + a.w <= b.x && a.y == b.y, "{tag}: both buttons on one line");
+            assert!(row.card.y + row.card.h <= st.height, "{tag}: on the page");
+            let words = crate::addons_draw::middle_cut(&mut r, &st.addon_source_words(), em, row.status.w, pal.weight(crate::palette::Role::RowDesc));
+            assert!(words.contains('…') && words.starts_with("someone") && words.ends_with("name-too"), "{tag}: {words}");
         }
     }
 }

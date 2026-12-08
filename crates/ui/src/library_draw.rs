@@ -456,7 +456,7 @@ pub(crate) fn draw_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     glass::draw_message_pill(gl, r, batch, pal, d, pill, Some(stop), &st.note_buf, LIBRARY_PILL_ACTION, 24.0 * d, pal.round, fill, bg(st));
     // The kit's small indicator turns where the arc icon stood.
     let ph = st.spin_phase();
-    crate::draw_ui::draw_spinner(batch, pal, &mut st.spinner_drawn, ph, pill.x + 24.0 * d, pill.y + pill.h * 0.5, crate::loading::SMALL_DP * d);
+    crate::draw_ui::draw_spinner(batch, pal, &mut st.indicator_drawn, ph, pill.x + 24.0 * d, pill.y + pill.h * 0.5, crate::loading::SMALL_DP * d);
 }
 
 // ---- the hold menu ----
@@ -469,7 +469,7 @@ pub(crate) fn menu_icon(act: CoverAct) -> Option<LineIcon> {
         CoverAct::DownloadUnread => LineIcon::Down,
         CoverAct::MoveToCategory => LineIcon::Tag,
         CoverAct::Remove => LineIcon::Trash,
-        CoverAct::Category(_) => return None,
+        CoverAct::Category(_) | CoverAct::OpenBrowser | CoverAct::TechDetails => return None,
     })
 }
 

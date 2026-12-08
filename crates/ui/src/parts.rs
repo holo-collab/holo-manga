@@ -37,6 +37,18 @@ pub(crate) fn draw_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
     r.text(gl, batch, label, rect.x + (rect.w - lw) * 0.5, label_baseline(rect.y, rect.h, em), em, room, text, pal.weight(role));
 }
 
+/// A button that sits inside a list row or a card. Modern's is flat (a quiet neutral fill, no
+/// shadow, no glass, no rim: [crate::glass::draw_nested_button]); Classic's is the same box as
+/// any button. Every nested button goes through here so the two cannot drift apart.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_nested_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, kind: ButtonKind, danger: bool) {
+    if pal.round {
+        crate::glass::draw_nested_button(gl, r, batch, pal, d, rect, label, kind, danger);
+    } else {
+        draw_button(gl, r, batch, pal, d, rect, label, kind, danger);
+    }
+}
+
 /// A small grey capital label that opens a group. Not accent: blue means chosen or
 /// tappable, and a label is neither.
 #[allow(clippy::too_many_arguments)]
@@ -165,8 +177,13 @@ pub(crate) fn draw_row_text(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
         let n = if desc.is_empty() { 0 } else { lines.max(1) };
         let (t, ds) = manga_core::ui::glass_parts::row_baselines_dp(manga_core::ui::glass_parts::row_min_dp(n), n);
         (top + t * d, top + ds * d, manga_core::ui::glass_parts::ROW_DESC_LINE_DP * d)
+    } else if desc.is_empty() {
+        // No grey line: the name stands alone, in the middle of the row.
+        (top + 34.0 * d, top + 44.0 * d, de * 1.3)
     } else {
-        (top + 25.0 * d, top + 44.0 * d, de * 1.3)
+        // Classic with no grey line: the name in the middle of its row (Classic uses Modern's 56 dp).
+        let t = if desc.is_empty() { top + 28.0 * d + 0.36 * te } else { top + 25.0 * d };
+        (t, top + 44.0 * d, de * 1.3)
     };
     r.text(gl, batch, title, x, title_base, te, w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
     let col = Rgba::hex(pal.sub);
@@ -257,9 +274,6 @@ mod measured_tests {
         for info in st.more_infos().iter() {
             measure_desc(r, st, pal, &info.desc, st.more_desc_width_in(info.row, info.fx, info.fw));
         }
-        for sec in SettingsSection::HUB.iter() {
-            measure_desc(r, st, pal, sec.subtitle_in(st.settings.look, st.desktop), st.hub_desc_width_px());
-        }
     }
 
     #[test]
@@ -305,11 +319,9 @@ mod measured_tests {
             }
             // The Settings hub, the same way.
             let hub = st.hub_info();
-            for (i, sec) in SettingsSection::HUB.iter().enumerate() {
-                let w = st.hub_desc_width_px();
-                let full = r.measure(sec.subtitle_in(st.settings.look, false), st.desc_em_px(), w * 4.0, pal.weight(Role::RowDesc));
-                assert_eq!(hub.lines[i].0 == 1, one_line || full <= w, "{look:?} hub {}", sec.title());
-                let want = if one_line { manga_core::ui::glass_parts::row_min_dp(hub.lines[i].0) * d } else { 68.0 * d + (hub.lines[i].0 as f32 - 1.0) * 17.0 * d };
+            for i in 0..SettingsSection::HUB.len() {
+                assert_eq!(hub.lines[i].0, 0, "hub rows carry no grey line");
+                let want = manga_core::ui::glass_parts::row_min_dp(0) * d;
                 assert_eq!(hub.tops[i + 1] - hub.tops[i], want);
             }
             // A tap in the last pixel row of the tallest More row still lands in it.

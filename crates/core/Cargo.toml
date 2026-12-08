@@ -10,6 +10,7 @@ samples = []
 [dependencies]
 manga-draw = { path = "../draw" }
 holo-translate = { path = "../translate" }
+holo-track = { path = "../track" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -21,6 +22,7 @@ base64 = "0.22"
 chacha20poly1305 = "0.10"
 getrandom = "0.2"
 zeroize = { version = "1.8", features = ["derive"] }
+ed25519-dalek = { version = "2", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -80,7 +80,7 @@ pub fn report_disk(data: &Path, send: &Sender) {
         }
         send(Msg::Addon(AddonNews::Disk(Addon::TranslationPack, dir_bytes(&crate::translator::pack_dir(&data)))));
         // The Torrentio add-on, if it was downloaded before: the app lists its sources from now on.
-        if crate::torrentio::present(&data, &crate::torrentio::pinned()) {
+        if crate::torrentio::present(&data, &crate::torrentio::pinned_in(&data, crate::torrentio::pinned())) {
             send(Msg::Addon(AddonNews::Here(Addon::Torrentio)));
             send(Msg::Addon(AddonNews::Disk(Addon::Torrentio, dir_bytes(&crate::torrentio::dir(&data)))));
         }

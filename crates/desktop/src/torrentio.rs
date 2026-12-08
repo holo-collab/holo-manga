@@ -6,6 +6,8 @@
 //! for lists, and hands its stream address to the player.
 
 use crate::tl_pack::PackFile;
+#[allow(unused_imports)]
+use manga_core::addon_source::ADDON_SOURCE;
 use serde_json::Value;
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
@@ -14,6 +16,13 @@ use std::sync::Mutex;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+// ====================================================================================
+// OLD PINS, TEMPORARY. Until the add-on's public release carries `addon.json`, the built-in
+// source falls back to these fixed values (see `addon_source::Plan::OldPins`). When that release
+// exists, delete everything between this line and the END OLD PINS line below (BASE, FILE and
+// the sum check, `release_pin`), the test overrides that use them, and the fallback in host.rs
+// `get_torrentio`. `Pin` stays: it describes the installed file too.
+// ====================================================================================
 /// Where the release files are (a folder on this computer is read too, see [fetcher]).
 pub const BASE: &str = "https://github.com/holo-collab/holo-torrentio/releases/download/v0.1.0/";
 
@@ -78,6 +87,8 @@ pub fn release_pin() -> Pin {
 pub fn is_placeholder(pin: &Pin) -> bool {
     same(pin.sha256, TO_FILL)
 }
+
+// ======================== END OLD PINS ========================
 
 /// The test overrides above are read in a debug build only: a shipped build runs the pinned file
 /// from the pinned address and nothing in its environment changes that.
@@ -180,6 +191,11 @@ pub fn fetcher(base: &str, asset: &'static str) -> impl Fn(&str) -> Result<Box<d
 /// The address the files come from today.
 pub fn base() -> String {
     base_with(OVERRIDES_ALLOWED, if OVERRIDES_ALLOWED { std::env::var(BASE_ENV).ok() } else { None })
+}
+
+/// A test's address or folder for the files (debug builds only), in place of the source.
+pub fn base_override() -> Option<String> {
+    if OVERRIDES_ALLOWED { std::env::var(BASE_ENV).ok().filter(|b| !b.is_empty()) } else { None }
 }
 
 /// Downloads the add-on's file into its folder, keeping it only when its size and sum match.
@@ -426,6 +442,179 @@ impl Drop for Torrentio {
     /// Closing its input is what ends it, even when the app itself is closed in a hurry.
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+// ====================================================================================
+// THE SOURCE: the add-on comes from a GitHub page's latest release (see core's addon_source).
+// ====================================================================================
+
+/// What the app keeps about the installed file: its size and sum as the list gave them.
+const RECORD: &str = "installed.json";
+
+fn record_path(data: &Path) -> PathBuf {
+    dir(data).join(RECORD)
+}
+
+/// The pin of the installed file as its list gave it, if one was installed from a list.
+fn recorded_pin(data: &Path) -> Option<Pin> {
+    static LAST: Mutex<Option<Pin>> = Mutex::new(None);
+    let v: Value = serde_json::from_slice(&std::fs::read(record_path(data)).ok()?).ok()?;
+    let (size, sum) = (v.get("size")?.as_u64()?, v.get("sha256")?.as_str()?);
+    let mut last = LAST.lock().unwrap();
+    if let Some(p) = last.filter(|p| p.size == size && p.sha256 == sum) {
+        return Some(p);
+    }
+    let pin = Pin { asset: "installed", size, sha256: Box::leak(sum.to_string().into_boxed_str()) };
+    *last = Some(pin);
+    Some(pin)
+}
+
+/// What to check the installed file against: what its list said, or else `base` (the old pins, or a test's).
+pub fn pinned_in(data: &Path, base: Pin) -> Pin {
+    recorded_pin(data).unwrap_or(base)
+}
+
+/// The page the installed file came from, if it was installed from a list.
+pub fn recorded_source(data: &Path) -> Option<String> {
+    let v: Value = serde_json::from_slice(&std::fs::read(record_path(data)).ok()?).ok()?;
+    v.get("source")?.as_str().map(String::from)
+}
+
+/// The version its list gave for the installed file; empty when none was kept (an install made before
+/// versions were kept, or the old way).
+pub fn recorded_version(data: &Path) -> String {
+    let Some(v) = std::fs::read(record_path(data)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return String::new() };
+    v.get("version").and_then(Value::as_str).unwrap_or("").to_string()
+}
+
+/// Whether the source's list names a later add-on than the installed one: `{"update":"<version>"}`,
+/// `{}`, or `{"error":..}` (the page stays quiet about that). Reads the list, and the key and
+/// signature where they apply, exactly as a download does. `base` stands in for the size and sum of an
+/// install that has no record.
+pub fn check_update(data: &Path, source: &str, keys: &str, get: &dyn Fn(&str, u64) -> manga_core::addon_source::Fetched, base: Pin) -> String {
+    use manga_core::addon_source as a;
+    use manga_core::addon_source::Fetched;
+    let pin = pinned_in(data, base);
+    let installed = a::Installed { version: recorded_version(data), size: pin.size, sha256: pin.sha256.to_string() };
+    let known = a::key_for(keys, source);
+    let list = get(&a::list_url(source), a::LIST_LIMIT);
+    let got = matches!(list, Fetched::Got(_));
+    let sig = if got && known.as_deref() != Some("") { get(&a::sig_url(source), 4096) } else { Fetched::Missing };
+    let pubkey = if got && known.is_none() { get(&a::pub_url(source), 4096) } else { Fetched::Missing };
+    a::check_json(source, keys, a::platform(), list, sig, pubkey, &installed)
+}
+
+/// The old pins apply again (an install made with them has no list record).
+pub fn clear_record(data: &Path) {
+    let _ = std::fs::remove_file(record_path(data));
+}
+
+/// A GET of a small file from GitHub: not found is its own answer; the body is read up to `limit` bytes.
+pub fn http_get(url: &str, limit: u64) -> manga_core::addon_source::Fetched {
+    use manga_core::addon_source::Fetched;
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(15))).timeout_recv_response(Some(Duration::from_secs(30))).http_status_as_error(false).build().into();
+    let resp = match agent.get(url).call() {
+        Ok(r) => r,
+        Err(e) => return Fetched::Failed(format!("Couldn't reach the page: {e}")),
+    };
+    match resp.status().as_u16() {
+        404 => Fetched::Missing,
+        200 => {
+            let mut body = Vec::new();
+            match resp.into_body().into_reader().take(limit + 1).read_to_end(&mut body) {
+                Ok(_) if body.len() as u64 > limit => Fetched::Failed("The file on that page is too big.".into()),
+                Ok(_) => Fetched::Got(body),
+                Err(e) => Fetched::Failed(format!("The download broke off: {e}")),
+            }
+        }
+        n => Fetched::Failed(format!("The page answered {n}")),
+    }
+}
+
+/// The tester's override (`HOLO_TORRENTIO_BASE`, a folder or an address): a small file of the list read from there, by its name.
+pub fn base_get(base: &str, name: &str, limit: u64) -> manga_core::addon_source::Fetched {
+    use manga_core::addon_source::Fetched;
+    if base.starts_with("http://") || base.starts_with("https://") {
+        return http_get(&format!("{}{name}", if base.ends_with('/') { base.to_string() } else { format!("{base}/") }), limit);
+    }
+    let path = Path::new(base).join(name);
+    match std::fs::File::open(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Fetched::Missing,
+        Err(e) => Fetched::Failed(format!("Couldn't open {}: {e}", path.display())),
+        Ok(f) => {
+            let mut body = Vec::new();
+            match f.take(limit + 1).read_to_end(&mut body) {
+                Ok(_) if body.len() as u64 > limit => Fetched::Failed("The file is too big.".into()),
+                Ok(_) => Fetched::Got(body),
+                Err(e) => Fetched::Failed(e.to_string()),
+            }
+        }
+    }
+}
+
+/// The tester's override: the add-on file, read from the same folder or address as the list.
+pub fn base_file(base: &str, name: &str) -> Result<Box<dyn Read>, String> {
+    if base.starts_with("http://") || base.starts_with("https://") {
+        let url = format!("{}{name}", if base.ends_with('/') { base.to_string() } else { format!("{base}/") });
+        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(15))).timeout_recv_response(Some(Duration::from_secs(30))).build().into();
+        let resp = agent.get(&url).call().map_err(|e| format!("couldn't reach the download: {e}"))?;
+        return Ok(Box::new(resp.into_body().into_reader()) as Box<dyn Read>);
+    }
+    let path = Path::new(base).join(name);
+    std::fs::File::open(&path).map(|f| Box::new(f) as Box<dyn Read>).map_err(|e| format!("couldn't open {}: {e}", path.display()))
+}
+
+/// A reader of a file of the source's latest release.
+pub fn source_fetcher(source: &str, name: &str) -> impl Fn(&str) -> Result<Box<dyn Read>, String> + use<> {
+    let url = manga_core::addon_source::file_url(source, name);
+    move |_| {
+        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(15))).timeout_recv_response(Some(Duration::from_secs(30))).build().into();
+        let resp = agent.get(&url).call().map_err(|e| format!("couldn't reach the download: {e}"))?;
+        Ok(Box::new(resp.into_body().into_reader()) as Box<dyn Read>)
+    }
+}
+
+/// Downloads the add-on from `source`: reads its list (and its key and signature when they apply),
+/// then the file for this computer, checked against the list. `get` fetches small files and
+/// `file` a reader of the big one (by the file's name in the list); `learn` hears a page's key the first time. When
+/// the built-in source has no list yet, `old` runs the old way (temporary).
+#[allow(clippy::too_many_arguments)]
+pub fn get_from_source(
+    data: &Path,
+    source: &str,
+    keys: &str,
+    get: &dyn Fn(&str, u64) -> manga_core::addon_source::Fetched,
+    file: &dyn Fn(&str) -> Result<Box<dyn Read>, String>,
+    progress: &dyn Fn(u64, u64),
+    stop: &crate::addons::Stop,
+    learn: &dyn Fn(&str, &str),
+    old: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    use manga_core::addon_source as a;
+    use manga_core::addon_source::{Fetched, Plan};
+    let known = a::key_for(keys, source);
+    let list = get(&a::list_url(source), a::LIST_LIMIT);
+    let got = matches!(list, Fetched::Got(_));
+    let sig = if got && known.as_deref() != Some("") { get(&a::sig_url(source), 4096) } else { Fetched::Missing };
+    let pubkey = if got && known.is_none() { get(&a::pub_url(source), 4096) } else { Fetched::Missing };
+    match a::plan(source, known.as_deref(), a::platform(), list, sig, pubkey)? {
+        Plan::OldPins => old(),
+        Plan::List { file: f, version, learn: key } => {
+            if let Some(k) = key {
+                learn(source, &k);
+            }
+            let dir = dir(data);
+            make_private_dir(&dir).map_err(|e| format!("Couldn't make the add-on's folder: {e}"))?;
+            let want = PackFile { name: EXE, size: f.size, sha256: Box::leak(f.sha256.clone().into_boxed_str()) };
+            // Kept only when its size and sum are the list's.
+            let fetch = |_: &str| file(&f.name);
+            crate::tl_pack::download_files(&dir, &[want], &fetch, progress, stop)?;
+            make_runnable(&dir.join(EXE));
+            let rec = serde_json::json!({"size": f.size, "sha256": f.sha256, "version": version, "source": source});
+            std::fs::write(record_path(data), rec.to_string()).map_err(|e| format!("Couldn't write the add-on's record: {e}"))?;
+            Ok(())
+        }
     }
 }
 
@@ -696,6 +885,260 @@ mod tests {
                         assert!(!line.contains(bad), "{name}:{}: {line}", n + 1);
                     }
                 }
+            }
+        }
+    }
+
+    // ---- the source ----
+
+    mod source {
+        use super::*;
+        use manga_core::addon_source::{self as a, Fetched};
+        use sha2::Digest;
+        use std::cell::RefCell;
+
+        fn sum(b: &[u8]) -> String {
+            sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
+        }
+
+        fn list_for(body: &[u8], sha: &str) -> String {
+            format!(r#"{{"version":"0.2.0","files":{{"{p}":{{"name":"the-file","size":{},"sha256":"{sha}"}}}}}}"#, body.len(), p = a::platform())
+        }
+
+        /// Runs a download against a fake page: `pages` answers by address; returns what was asked, the old way's calls and the result.
+        fn run(source: &str, pages: &[(String, Vec<u8>)], keys: &str, d: &Path) -> (Vec<String>, usize, Result<(), String>, Vec<(String, String)>) {
+            let asked = RefCell::new(Vec::new());
+            let old_ran = RefCell::new(0usize);
+            let learnt = RefCell::new(Vec::new());
+            let get = |url: &str, _limit: u64| {
+                asked.borrow_mut().push(url.to_string());
+                pages.iter().find(|(u, _)| u == url).map_or(Fetched::Missing, |(_, b)| Fetched::Got(b.clone()))
+            };
+            let file = |name: &str| {
+                let url = a::file_url(source, name);
+                asked.borrow_mut().push(url.clone());
+                pages.iter().find(|(u, _)| *u == url).map(|(_, b)| Box::new(std::io::Cursor::new(b.clone())) as Box<dyn Read>).ok_or_else(|| "The download answered 404".to_string())
+            };
+            let r = get_from_source(
+                d,
+                source,
+                keys,
+                &get,
+                &file,
+                &|_, _| {},
+                &crate::addons::Stop::default(),
+                &|s, k| learnt.borrow_mut().push((s.to_string(), k.to_string())),
+                &|| {
+                    *old_ran.borrow_mut() += 1;
+                    Ok(())
+                },
+            );
+            (asked.into_inner(), old_ran.into_inner(), r, learnt.into_inner())
+        }
+
+        #[test]
+        fn the_built_in_source_is_the_shared_constant_and_the_file_is_checked() {
+            let d = data("src-builtin");
+            let body = b"the add-on".to_vec();
+            let pages = vec![(a::list_url(ADDON_SOURCE), list_for(&body, &sum(&body)).into_bytes()), (a::file_url(ADDON_SOURCE, "the-file"), body.clone())];
+            let (asked, old, r, learnt) = run(ADDON_SOURCE, &pages, "", &d);
+            assert_eq!(r, Ok(()));
+            assert_eq!(old, 0);
+            let base = format!("https://github.com/{ADDON_SOURCE}/releases/latest/download/");
+            assert!(asked.iter().all(|u| u.starts_with(&base)), "{asked:?}");
+            assert!(asked.contains(&format!("{base}addon.json")) && asked.contains(&format!("{base}the-file")));
+            assert_eq!(learnt, vec![(ADDON_SOURCE.to_string(), String::new())], "no key offered: remembered as keyless");
+            let pin = pinned_in(&d, release_pin());
+            assert_eq!((pin.size, pin.sha256.to_string()), (body.len() as u64, sum(&body)));
+            assert!(present(&d, &pin));
+            assert!(dir(&d).join(EXE).exists());
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn a_custom_source_builds_its_addresses_from_the_setting() {
+            let d = data("src-custom");
+            let body = b"other add-on".to_vec();
+            let pages = vec![(a::list_url("someone/else"), list_for(&body, &sum(&body)).into_bytes()), (a::file_url("someone/else", "the-file"), body.clone())];
+            let (asked, _, r, _) = run("someone/else", &pages, "", &d);
+            assert_eq!(r, Ok(()));
+            assert!(asked.iter().all(|u| u.starts_with("https://github.com/someone/else/releases/latest/download/")), "{asked:?}");
+            assert!(!asked.iter().any(|u| u.contains(ADDON_SOURCE)));
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn a_file_that_does_not_match_the_list_is_refused_and_nothing_is_kept() {
+            let d = data("src-bad");
+            let body = b"the add-on".to_vec();
+            for (list, served) in [(list_for(&body, &sum(b"something else")), body.clone()), (list_for(&body, &sum(&body)), b"the add-oN".to_vec()), (list_for(&body, &sum(&body)), b"short".to_vec())] {
+                let pages = vec![(a::list_url("someone/else"), list.into_bytes()), (a::file_url("someone/else", "the-file"), served)];
+                let (_, _, r, _) = run("someone/else", &pages, "", &d);
+                assert!(r.is_err(), "refused");
+                assert!(!dir(&d).join(EXE).exists());
+                assert!(recorded_pin(&d).is_none(), "no record of a file that was refused");
+            }
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn only_the_built_in_source_falls_back_to_the_old_pins() {
+            let d = data("src-fallback");
+            let (_, old, r, learnt) = run(ADDON_SOURCE, &[], "", &d);
+            assert_eq!((old, r), (1, Ok(())));
+            assert!(learnt.is_empty());
+            let (asked, old, r, _) = run("someone/else", &[], "", &d);
+            assert_eq!(old, 0, "a custom source has no fallback");
+            assert!(r.unwrap_err().contains("no add-on list"));
+            assert!(asked.iter().all(|u| u.contains("someone/else")));
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn the_testers_folder_gives_both_the_list_and_the_file() {
+            let d = data("src-override");
+            let folder = data("src-override-folder");
+            std::fs::create_dir_all(&folder).unwrap();
+            let body = b"from the folder".to_vec();
+            std::fs::write(folder.join("addon.json"), list_for(&body, &sum(&body))).unwrap();
+            std::fs::write(folder.join("the-file"), &body).unwrap();
+            let base = folder.to_str().unwrap().to_string();
+            let old_ran = std::cell::Cell::new(0);
+            let r = get_from_source(
+                &d,
+                ADDON_SOURCE,
+                "",
+                &|url, limit| base_get(&base, url.rsplit('/').next().unwrap(), limit),
+                &|name| base_file(&base, name),
+                &|_, _| {},
+                &crate::addons::Stop::default(),
+                &|_, _| {},
+                &|| {
+                    old_ran.set(old_ran.get() + 1);
+                    Ok(())
+                },
+            );
+            assert_eq!((r, old_ran.get()), (Ok(()), 0));
+            assert_eq!(pinned_in(&d, release_pin()).sha256, sum(&body));
+            // A folder with no list: the built-in source falls back to the old way, as before.
+            let empty = data("src-override-empty");
+            std::fs::create_dir_all(&empty).unwrap();
+            let e = empty.to_str().unwrap().to_string();
+            let r = get_from_source(&d, ADDON_SOURCE, "", &|u, l| base_get(&e, u.rsplit('/').next().unwrap(), l), &|n| base_file(&e, n), &|_, _| {}, &crate::addons::Stop::default(), &|_, _| {}, &|| {
+                old_ran.set(old_ran.get() + 1);
+                Ok(())
+            });
+            assert_eq!((r, old_ran.get()), (Ok(()), 1));
+            for p in [&d, &folder, &empty] {
+                let _ = std::fs::remove_dir_all(p);
+            }
+        }
+
+        #[test]
+        fn a_recorded_install_is_checked_against_its_record_and_the_old_pin_otherwise() {
+            let d = data("src-record");
+            let base = release_pin();
+            assert_eq!(pinned_in(&d, base).sha256, base.sha256, "nothing recorded: the old pin");
+            std::fs::create_dir_all(dir(&d)).unwrap();
+            std::fs::write(record_path(&d), r#"{"size":5,"sha256":"abc"}"#).unwrap();
+            assert_eq!(pinned_in(&d, base).sha256, "abc");
+            clear_record(&d);
+            assert_eq!(pinned_in(&d, base).sha256, base.sha256);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        // ---- an update ----
+
+        /// A list for this computer naming `version` and `body`.
+        fn list_v(version: &str, body: &[u8]) -> String {
+            format!(r#"{{"version":"{version}","files":{{"{p}":{{"name":"the-file","size":{},"sha256":"{}"}}}}}}"#, body.len(), sum(body), p = a::platform())
+        }
+
+        fn page(source: &str, list: String) -> impl Fn(&str, u64) -> Fetched {
+            let url = a::list_url(source);
+            move |u: &str, _| if u == url { Fetched::Got(list.clone().into_bytes()) } else { Fetched::Missing }
+        }
+
+        /// Installs `body` from a list that named `version`, the way a download does.
+        fn installed_from_list(d: &Path, version: &str, body: &[u8]) {
+            let pages = vec![(a::list_url("someone/else"), list_v(version, body).into_bytes()), (a::file_url("someone/else", "the-file"), body.to_vec())];
+            let (_, _, r, _) = run("someone/else", &pages, "", d);
+            assert_eq!(r, Ok(()));
+        }
+
+        #[test]
+        fn a_download_remembers_the_version_and_a_later_list_is_an_update() {
+            let d = data("upd-version");
+            installed_from_list(&d, "0.1.0", b"old program");
+            assert_eq!(recorded_version(&d), "0.1.0");
+            let got = check_update(&d, "someone/else", "", &page("someone/else", list_v("0.2.0", b"new program")), release_pin());
+            assert_eq!(got, r#"{"update":"0.2.0"}"#);
+            let same = check_update(&d, "someone/else", "", &page("someone/else", list_v("0.1.0", b"old program")), release_pin());
+            assert_eq!(same, "{}");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn an_add_on_installed_before_versions_were_kept_is_compared_by_size_and_sum() {
+            let d = data("upd-unknown");
+            installed_from_list(&d, "0.1.0", b"old program");
+            // A record with no version, as an install made before versions were kept has.
+            let rec = serde_json::json!({"size": 11, "sha256": sum(b"old program"), "source": "someone/else"});
+            std::fs::write(record_path(&d), rec.to_string()).unwrap();
+            assert_eq!(recorded_version(&d), "");
+            assert_eq!(check_update(&d, "someone/else", "", &page("someone/else", list_v("0.2.0", b"new program")), release_pin()), r#"{"update":"0.2.0"}"#);
+            assert_eq!(check_update(&d, "someone/else", "", &page("someone/else", list_v("0.2.0", b"old program")), release_pin()), "{}", "the very same file: no update");
+            // No record at all (the old pins): the pinned size and sum stand in.
+            clear_record(&d);
+            assert_eq!(check_update(&d, "someone/else", "", &page("someone/else", list_v("0.2.0", b"new program")), release_pin()), r#"{"update":"0.2.0"}"#);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn a_list_that_cannot_be_read_gives_no_offer() {
+            let d = data("upd-quiet");
+            installed_from_list(&d, "0.1.0", b"old program");
+            let got = check_update(&d, "someone/else", "", &|_: &str, _| Fetched::Failed("Couldn't reach the page".into()), release_pin());
+            assert!(got.contains("error") && !got.contains("update"), "{got}");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn an_update_replaces_the_program_keeps_the_data_and_checks_before_swapping() {
+            let d = data("upd-swap");
+            installed_from_list(&d, "0.1.0", b"old program");
+            // What the add-on keeps: its data folder and a settings file.
+            std::fs::create_dir_all(dir(&d).join("data")).unwrap();
+            std::fs::write(dir(&d).join("data").join("settings.json"), "mine").unwrap();
+            // A damaged download changes nothing: the old program is still there and recorded.
+            let bad = vec![(a::list_url("someone/else"), list_v("0.2.0", b"new program").into_bytes()), (a::file_url("someone/else", "the-file"), b"new prograM".to_vec())];
+            let (_, _, r, _) = run("someone/else", &bad, "", &d);
+            assert!(r.is_err());
+            assert_eq!(std::fs::read(dir(&d).join(EXE)).unwrap(), b"old program");
+            assert_eq!(recorded_version(&d), "0.1.0");
+            // A good one swaps it, records the new version, and leaves the data alone.
+            let good = vec![(a::list_url("someone/else"), list_v("0.2.0", b"new program").into_bytes()), (a::file_url("someone/else", "the-file"), b"new program".to_vec())];
+            let (_, _, r, _) = run("someone/else", &good, "", &d);
+            assert_eq!(r, Ok(()));
+            assert_eq!(std::fs::read(dir(&d).join(EXE)).unwrap(), b"new program");
+            assert_eq!(recorded_version(&d), "0.2.0");
+            assert_eq!(std::fs::read_to_string(dir(&d).join("data").join("settings.json")).unwrap(), "mine");
+            assert!(!dir(&d).join(format!("{EXE}.part")).exists());
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn the_testers_folder_gives_the_list_for_the_check_too() {
+            let d = data("upd-folder");
+            let folder = data("upd-folder-src");
+            std::fs::create_dir_all(&folder).unwrap();
+            installed_from_list(&d, "0.1.0", b"old program");
+            std::fs::write(folder.join("addon.json"), list_v("0.3.0", b"newer")).unwrap();
+            let base = folder.to_str().unwrap().to_string();
+            let got = check_update(&d, ADDON_SOURCE, "", &|url, limit| base_get(&base, url.rsplit('/').next().unwrap(), limit), release_pin());
+            assert_eq!(got, r#"{"update":"0.3.0"}"#);
+            for p in [&d, &folder] {
+                let _ = std::fs::remove_dir_all(p);
             }
         }
     }

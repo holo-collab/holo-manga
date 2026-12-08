@@ -44,6 +44,16 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- The list sites send the browser back here after a sign-in (fixed by the registrations). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="holomanga" android:host="anilist-auth" />
+                <data android:scheme="holomanga" android:host="myanimelist-auth" />
+                <data android:scheme="holomanga" android:host="shikimori-auth" />
+                <data android:scheme="holomanga" android:host="bangumi-auth" />
+            </intent-filter>
         </activity>
         <service
             android:name=".UpdateService"
@@ -55,6 +65,10 @@
             android:permission="android.permission.BIND_JOB_SERVICE" />
         <service
             android:name=".AutoBackupJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service
+            android:name=".TrackingJobService"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
         <activity

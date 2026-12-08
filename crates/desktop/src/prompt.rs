@@ -2,6 +2,7 @@
 //! one, either in the app's search bar or as a small dialog in the middle.
 
 use manga_core::ui::AppState;
+use zeroize::Zeroize;
 use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};
 use manga_platform::fonts::Weight;
@@ -29,6 +30,9 @@ pub struct Prompt {
     from_end: usize,
     /// A word the system's input method is still composing (Japanese, Chinese, Korean).
     pub preedit: String,
+    /// A password site's sign-in dialog: which site. Step 1 is the name (shown), step 2 the
+    /// password (dots).
+    sign_in: Option<i32>,
 }
 
 /// A caret move or a deletion, from the keyboard.
@@ -51,6 +55,14 @@ pub enum Answer {
     Text { kind: i32, text: String },
     /// The private library's password questions: 1 new, 2 unlock, 3 change (old, new).
     Password { kind: i32, p1: String, p2: String },
+    /// A password site's name and password.
+    SignIn { tracker: i32, user: String, password: String },
+}
+
+impl Drop for Prompt {
+    fn drop(&mut self) {
+        self.wipe();
+    }
 }
 
 const ACCENT: u32 = 0x33B5E5;
@@ -203,11 +215,33 @@ impl Prompt {
     }
 
     pub fn dialog(kind: i32, title: String, hint: String, initial: String) -> Prompt {
-        Prompt { kind, title, hint, text: initial, focused: true, inline: None, secret: false, error: String::new(), steps: Vec::new(), answers: Vec::new(), all_selected: false, from_end: 0, preedit: String::new() }
+        Prompt { kind, title, hint, text: initial, focused: true, inline: None, secret: false, error: String::new(), steps: Vec::new(), answers: Vec::new(), all_selected: false, from_end: 0, preedit: String::new(), sign_in: None }
+    }
+
+    /// Wipes what was typed, in place. Runs when the dialog goes.
+    pub fn wipe(&mut self) {
+        self.text.zeroize();
+        self.preedit.zeroize();
+        for a in &mut self.answers {
+            a.zeroize();
+        }
+        self.answers.clear();
     }
 
     pub fn inline(initial: String, hint: String, focused: bool, edges: (i32, i32, i32, i32)) -> Prompt {
-        Prompt { inline: Some(edges), focused, ..Prompt::dialog(0, String::new(), hint, initial) }
+        let mut p = Prompt::dialog(0, String::new(), hint, initial);
+        p.inline = Some(edges);
+        p.focused = focused;
+        p
+    }
+
+    /// A password site's sign-in: the site's name as the title, the name first (shown), then the
+    /// password (dots). `error` is the red line of a wrong try, or empty.
+    pub fn sign_in(kind: i32, tracker: i32, name: &str, user_hint: &str, error: &str) -> Prompt {
+        let mut p = Prompt::dialog(kind, name.to_string(), user_hint.to_string(), String::new());
+        p.error = error.to_string();
+        p.sign_in = Some(tracker);
+        p
     }
 
     /// The private library's password questions: 1 choose one, 2 unlock, 3 change it.
@@ -217,13 +251,34 @@ impl Prompt {
             3 => vec!["Your current password", "Your new password", "Type the new password again"],
             _ => vec!["Private Library password"],
         };
-        Prompt { secret: true, error: error.to_string(), title: steps[0].to_string(), steps, ..Prompt::dialog(kind, String::new(), "Password".into(), String::new()) }
+        let mut p = Prompt::dialog(kind, String::new(), "Password".into(), String::new());
+        p.secret = true;
+        p.error = error.to_string();
+        p.title = steps[0].to_string();
+        p.steps = steps;
+        p
     }
 
     /// Enter: the answer if this was the last step, or None while there are more steps.
     pub fn submit(&mut self) -> Option<Answer> {
         let text = std::mem::take(&mut self.text);
         (self.from_end, self.all_selected) = (0, false);
+        if let Some(tracker) = self.sign_in {
+            // An empty field asks again; nothing is sent.
+            if text.is_empty() {
+                return None;
+            }
+            if self.answers.is_empty() {
+                self.answers.push(text);
+                self.hint = "Password".into();
+                self.secret = true;
+                self.error.clear();
+                return None;
+            }
+            let user = std::mem::take(&mut self.answers[0]);
+            self.answers.clear();
+            return Some(Answer::SignIn { tracker, user, password: text });
+        }
         if self.steps.is_empty() {
             return Some(Answer::Text { kind: self.kind, text });
         }
@@ -569,6 +624,43 @@ mod tests {
     }
 
     #[test]
+    fn the_desktop_dialog_shows_the_name_and_hides_the_password() {
+        let mut p = Prompt::sign_in(17, 7, "MangaUpdates", "Username", "Wrong username or password");
+        assert_eq!((p.title.as_str(), p.hint.as_str(), p.secret), ("MangaUpdates", "Username", false));
+        assert_eq!(p.error, "Wrong username or password");
+        p.insert("holo");
+        assert_eq!(p.copyable(), Some("holo"), "the name may be copied");
+        assert_eq!(p.submit(), None, "Enter on the first step moves on");
+        assert_eq!((p.title.as_str(), p.hint.as_str(), p.secret, p.text.as_str(), p.error.as_str()), ("MangaUpdates", "Password", true, "", ""));
+        p.insert("pw");
+        assert_eq!(p.copyable(), None, "a password is never copied");
+        assert_eq!(p.submit(), Some(Answer::SignIn { tracker: 7, user: "holo".into(), password: "pw".into() }));
+    }
+
+    #[test]
+    fn an_empty_field_in_the_desktop_dialog_stays_on_its_step() {
+        let mut p = Prompt::sign_in(17, 3, "Kitsu", "Email", "");
+        assert_eq!(type_in(&mut p, ""), None);
+        assert_eq!((p.hint.as_str(), p.secret), ("Email", false));
+        assert_eq!(type_in(&mut p, "a@b.test"), None);
+        assert_eq!(type_in(&mut p, ""), None);
+        assert_eq!((p.hint.as_str(), p.secret), ("Password", true));
+        assert_eq!(type_in(&mut p, "x"), Some(Answer::SignIn { tracker: 3, user: "a@b.test".into(), password: "x".into() }));
+    }
+
+    #[test]
+    fn what_was_typed_is_wiped_when_the_dialog_goes() {
+        let mut p = Prompt::sign_in(17, 3, "Kitsu", "Email", "");
+        p.insert("a@b.test");
+        p.submit();
+        p.insert("pw-secret-1");
+        assert_eq!((p.answers.len(), p.text.as_str()), (1, "pw-secret-1"));
+        // Dropping the dialog runs this same wipe.
+        p.wipe();
+        assert!(p.text.is_empty() && p.answers.iter().all(|a| a.is_empty()) && p.preedit.is_empty());
+    }
+
+    #[test]
     fn an_ordinary_dialog_answers_with_its_text() {
         let mut p = Prompt::dialog(3, "Add repo".into(), String::new(), String::new());
         assert!(!p.secret);
@@ -728,5 +820,46 @@ mod tests {
         }
         assert!(pics[0] == pics[1], "dark: Frosted glass on or off, the same box");
         assert!(pics[2] == pics[3], "light: Frosted glass on or off, the same box");
+    }
+
+    /// The sign-in dialog of a password site drawn in every look: the name, the shown name or the
+    /// dots, the red line. `PROMPT_SHOTS=/path/prefix` saves each picture.
+    #[test]
+    fn the_sign_in_dialog_draws_in_every_look() {
+        use manga_core::model::{Look, ThemeMode};
+        use manga_platform::render::RendererConfig;
+        if manga_platform::gpu::Gl::headless().is_none() {
+            return eprintln!("no graphics card: skipped");
+        }
+        let (w, h) = (1280u32, 800u32);
+        for (look, mode, l) in [(Look::Modern, ThemeMode::Dark, "modern-dark"), (Look::Modern, ThemeMode::Light, "modern-light"), (Look::Classic, ThemeMode::Dark, "classic")] {
+            for (name, step2, error) in [("step1", false, ""), ("step2", true, ""), ("error", false, "Wrong email or password")] {
+                let gl = manga_platform::gpu::Gl::headless().unwrap();
+                let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+                r.load_fonts();
+                r.set_glyph_budget(std::time::Duration::from_secs(30));
+                let mut st = AppState::new(1.0);
+                st.settings.look = look;
+                st.settings.theme_mode = mode;
+                st.desktop = true;
+                st.height = h as f32;
+                st.set_window_width(w as f32);
+                let mut p = Prompt::sign_in(17, 3, "Kitsu", "Email", error);
+                if step2 {
+                    p.insert("someone@example.test");
+                    p.submit();
+                    p.insert("hunter22");
+                } else if !error.is_empty() {
+                    p.insert("someone@example.test");
+                }
+                let mut batch = Batch::new();
+                p.draw(&gl, &mut r, &mut batch, &st);
+                let px = gl.capture((w, h));
+                assert!(px.iter().any(|&b| b != 0), "{l} {name}: drew nothing");
+                if let Ok(prefix) = std::env::var("PROMPT_SHOTS") {
+                    std::fs::write(format!("{prefix}-{name}-{l}-{w}x{h}.rgba"), &px).unwrap();
+                }
+            }
+        }
     }
 }

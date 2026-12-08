@@ -162,6 +162,7 @@ class MainActivity : Activity() {
             onCue = { nativeCueText(it) },
         )
         ExtensionHost.current = extHost
+        TrackerGate.ext = extHost
         val pipFilter = android.content.IntentFilter(PIP_ACTION)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(pipReceiver, pipFilter, RECEIVER_NOT_EXPORTED)
         else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(pipReceiver, pipFilter)
@@ -386,12 +387,16 @@ class MainActivity : Activity() {
         reportAddonDisk()
         onReloadExtensions()
         handleBackupIntent(intent)
+        // A sign-in return can start the app afresh: it waits for the engine, then goes in.
+        intent?.dataString?.let { TrackerReturn.receive(it) }
+        TrackerReturn.engineReady { nativeTrackerReturn(it) }
         intent?.getStringExtra("holo_debug")?.let { DebugHooks.run(it, this) }
     }
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         if (intent != null) handleBackupIntent(intent)
+        intent?.dataString?.let { TrackerReturn.receive(it) }
         intent?.getStringExtra("holo_debug")?.let { DebugHooks.run(it, this) }
     }
 
@@ -417,6 +422,8 @@ class MainActivity : Activity() {
         pipClosedByUser = false
         // "Remove animations" (or the animation scale set to off) can change while the app is away.
         sendReduceMotion()
+        // A package removed or updated in Android's settings while the app was away.
+        onCheckExtensions()
         askForTopRefreshRate()
         (getSystemService(DISPLAY_SERVICE) as? DisplayManager)?.registerDisplayListener(displayListener, main)
     }
@@ -722,9 +729,25 @@ class MainActivity : Activity() {
     // --- Callbacks invoked from Rust GL thread via JNI ---
 
     fun onReloadExtensions() {
+        ioPool.execute { reloadAndReport() }
+    }
+
+    /** Reloads every extension and tells the app which versions are really loaded. */
+    private fun reloadAndReport() {
+        val json = extHost.reloadExtensions()
+        nativeInstalledVersions(extHost.installedVersionsJson())
+        nativeSourcesLoaded(json)
+    }
+
+    /** Re-reads what is installed; reloads only when it differs from what is loaded. */
+    fun onCheckExtensions() {
         ioPool.execute {
-            val json = extHost.reloadExtensions()
-            nativeSourcesLoaded(json)
+            if (extHost.installedChanged()) {
+                android.util.Log.i("HoloMangaExt", "installed extensions changed outside the app, reloading")
+                reloadAndReport()
+            } else {
+                nativeInstalledVersions(extHost.installedVersionsJson())
+            }
         }
     }
 
@@ -832,6 +855,25 @@ class MainActivity : Activity() {
 
     fun onStopLibraryFetch() = extHost.stopUpdates()
 
+    /** A sign-in page or an entry on a list site, in the real browser (never the in-app one, never logged). */
+    fun onOpenInBrowser(url: String) {
+        main.post {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+            } catch (_: Throwable) {
+                nativeToast("Could not open the browser")
+            }
+        }
+    }
+
+    fun onScheduleTrackingJob(on: Boolean) {
+        ioPool.execute { TrackingJob.schedule(applicationContext, on) }
+    }
+
+    fun onTrackingIdle(retry: Boolean) = TrackingJob.idle(retry)
+
+    private external fun nativeTrackerReturn(url: String)
+
     fun onScheduleAutoBackup(hours: Int, folder: String, keep: Int) {
         AutoBackup.schedule(applicationContext, hours, folder, keep)
     }
@@ -871,11 +913,30 @@ class MainActivity : Activity() {
     fun onInstallExtension(apkUrl: String, pkgName: String) {
         ioPool.execute {
             val (ok, msg) = extHost.installPrivateExtension(apkUrl, pkgName)
-            nativeExtensionInstalled(pkgName, ok, msg)
-            if (ok) {
-                val json = extHost.reloadExtensions()
-                nativeSourcesLoaded(json)
+            if (!ok) {
+                android.util.Log.w("HoloMangaExt", "install $pkgName failed: $msg")
+                nativeExtensionInstalled(pkgName, false, msg)
+                return@execute
             }
+            // Say "installed" only once the reloaded list really carries the file's version.
+            val want = msg.toLongOrNull()
+            reloadAndReport()
+            val now = extHost.installedVersionOf(pkgName)
+            android.util.Log.i("HoloMangaExt", "install $pkgName: file carries $want, now in use $now")
+            if (now != null && want != null && now == want) {
+                nativeExtensionInstalled(pkgName, true, now.toString())
+            } else {
+                nativeExtensionInstalled(pkgName, false, "the new copy was saved but ${if (now == null) extHost.notLoadedWhy(pkgName) else "version code $now is still the one in use"}")
+            }
+        }
+    }
+
+    fun onRemoveExtension(pkgName: String) {
+        ioPool.execute {
+            val (ok, msg) = extHost.removePrivateExtension(pkgName)
+            android.util.Log.i("HoloMangaExt", "remove $pkgName: ok=$ok $msg")
+            if (ok) reloadAndReport()
+            nativeExtensionRemoved(pkgName, ok, msg)
         }
     }
 
@@ -1432,6 +1493,8 @@ class MainActivity : Activity() {
                     1 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
                     2 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                     3 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    4 -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                    5 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
                     else -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                 }
                 promptInput.inputType = kind
@@ -1648,7 +1711,7 @@ class MainActivity : Activity() {
         main.post { finish() }
     }
 
-    /** Tells the Add-ons page: kind 0 bytes (a of b), 1 failed (text), 2 cancelled, 3 done, 4 deleted, 5 size on disk, 6 found on the phone (quietly), 7 size of the file a download fetches. */
+    /** Tells the Add-ons page: kind 0 bytes (a of b), 1 failed (text), 2 cancelled, 3 done, 4 deleted, 5 size on disk, 6 found on the phone (quietly), 7 size of the file a download fetches, 8 a page's key, 9 the answer to is-there-a-later-add-on (text is JSON), 10 that check was not made, 11 the add-on was updated. */
     private fun addonNews(kind: Int, addon: String, a: Long = 0, b: Long = 0, text: String = "") =
         nativeAddonNews(kind, addon, a, b, text)
 
@@ -1658,7 +1721,6 @@ class MainActivity : Activity() {
             addonNews(5, "translate", TranslatePack.diskBytes(this))
             addonNews(5, "qualcomm", NpuRuntime.diskBytes(this))
             addonNews(5, "torrentio", TorrentioAddon.diskBytes(this))
-            addonNews(7, "torrentio", TorrentioAddon.FILE.size)
             // Already on the phone: its sources join Browse, with no "ready" message.
             if (TorrentioAddon.isIntact(this)) addonNews(6, "torrentio")
         }
@@ -1680,13 +1742,38 @@ class MainActivity : Activity() {
         }
     }
 
-    fun onDownloadTorrentio() {
+    /** [source] and [keys] come from the app's core (its one source line and what it remembers of each page's key). */
+    fun onDownloadTorrentio(source: String, keys: String) {
         tioCancel.set(false)
         addonPool.execute {
-            val (ok, msg) = TorrentioAddon.download(this, tioCancel) { done, total -> addonNews(0, "torrentio", done, total) }
+            val (ok, msg) = TorrentioAddon.download(this, source, keys, tioCancel, { done, total -> addonNews(0, "torrentio", done, total) }) { src, key -> addonNews(8, "torrentio", text = "$src|$key") }
             when {
                 ok -> {
                     addonNews(3, "torrentio")
+                    reportAddonDisk()
+                }
+                msg == TorrentioAddon.CANCELLED -> addonNews(2, "torrentio")
+                else -> addonNews(1, "torrentio", text = msg)
+            }
+        }
+    }
+
+    /** The Add-ons page asks whether the source has a later add-on: answered with news kind 9 (the line of JSON) or 10 (no check made). */
+    fun onCheckTorrentioUpdate(source: String, keys: String, mobileData: Boolean) {
+        addonPool.execute {
+            val answer = try { TorrentioAddon.checkUpdate(this, source, keys, mobileData) } catch (_: Exception) { "{}" }
+            if (answer == null) addonNews(10, "torrentio") else addonNews(9, "torrentio", text = answer)
+        }
+    }
+
+    /** Update on the Add-ons page: replaces the add-on's program, keeping its data. Kind 11 says it is in place (text "restart" when it ran in this run of the app). */
+    fun onUpdateTorrentio(source: String, keys: String) {
+        tioCancel.set(false)
+        addonPool.execute {
+            val (ok, msg) = TorrentioAddon.download(this, source, keys, tioCancel, { done, total -> addonNews(0, "torrentio", done, total) }, update = true) { src, key -> addonNews(8, "torrentio", text = "$src|$key") }
+            when {
+                ok -> {
+                    addonNews(11, "torrentio", text = if (TorrentioAddon.loadedThisRun) "restart" else "")
                     reportAddonDisk()
                 }
                 msg == TorrentioAddon.CANCELLED -> addonNews(2, "torrentio")
@@ -2091,6 +2178,8 @@ class MainActivity : Activity() {
     private external fun nativeSourceFeedLoaded(sourceId: Long, page: Int, itemsJson: String, hasNext: Boolean, error: String)
     private external fun nativeSourceFiltersLoaded(sourceId: Long, json: String)
     private external fun nativeExtensionInstalled(pkg: String, ok: Boolean, msg: String)
+    private external fun nativeInstalledVersions(json: String)
+    private external fun nativeExtensionRemoved(pkg: String, ok: Boolean, msg: String)
     private external fun nativeGlobalSearchLoaded(sourceId: Long, query: String, itemsJson: String, error: String)
     private external fun nativeMangaDetailsLoaded(mangaJson: String, error: String)
     private external fun nativeChaptersLoaded(sourceId: Long, mangaUrl: String, chaptersJson: String, error: String)

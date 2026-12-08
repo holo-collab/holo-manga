@@ -77,20 +77,13 @@ impl AppState {
             };
             (how_far, RowEnd::Value("...".into()))
         } else if self.translate_pack.is_empty() {
-            (format!("Not downloaded. Needed to read the pages on this {}", self.device_word()), RowEnd::Action("Download"))
+            ("Not downloaded".to_string(), RowEnd::Action("Download"))
         } else {
             let names: Vec<&str> = self.translate_pack.iter().map(|x| script_name(*x)).collect();
-            (
-                if self.big_on() {
-                    format!("Reads {}. Press A to add ticked languages, twice to delete", names.join(", "))
-                } else {
-                    format!("Reads {}. {} to add ticked languages, {} twice to delete", names.join(", "), self.click_word(), self.click_word().to_lowercase())
-                },
-                RowEnd::Value("Ready".into()),
-            )
+            (format!("Reads {}", names.join(", ")), RowEnd::Value("Ready".into()))
         };
         let tick = |code: &str, name: &str| {
-            (format!("Read {name}"), "Downloads this language's reader with the pack".to_string(), RowEnd::Toggle(self.source_ticked(code)))
+            (format!("Read {name}"), String::new(), RowEnd::Toggle(self.source_ticked(code)))
         };
         let rows = vec![
             ("Translation pack".to_string(), pack.0, pack.1),
@@ -98,15 +91,15 @@ impl AppState {
             tick("ko", "Korean"),
             tick("zh", "Chinese"),
             tick("latin", "English, Indonesian and more"),
-            ("Translate into".into(), "Language of the translation".into(), RowEnd::Value(s.translate_language.clone())),
+            ("Translate into".into(), String::new(), RowEnd::Value(s.translate_language.clone())),
             ("AI service".into(), self.ai_service_summary(), RowEnd::Value(self.ai_service_state().into())),
-            ("Pages sent at once".into(), "More pages per request keeps names consistent but waits longer".into(), RowEnd::Value(s.translate_pages.to_string())),
+            ("Pages sent at once".into(), String::new(), RowEnd::Value(s.translate_pages.to_string())),
             (
-                "Send text pictures".into(),
-                format!("Fewer misreadings, but costs more and pictures of the text leave the {}", self.device_word()),
+                "Send text pictures to the AI service".into(),
+                String::new(),
                 RowEnd::Toggle(s.translate_pictures),
             ),
-            ("Show translated pages".into(), "Read the translation when a chapter has one".into(), RowEnd::Toggle(s.show_translated)),
+            ("Show translated pages".into(), String::new(), RowEnd::Toggle(s.show_translated)),
         ];
         debug_assert_eq!(rows.len(), TR_COUNT);
         rows
@@ -126,7 +119,7 @@ impl AppState {
     fn ai_service_summary(&self) -> String {
         let s = &self.settings;
         if self.service_filled_in().is_err() {
-            return "Where the words are sent. Service, key and model are all needed".into();
+            return String::new();
         }
         format!("{} · {}", service_name(&s.translate_kind), s.translate_model)
     }
@@ -136,22 +129,22 @@ impl AppState {
         let s = &self.settings;
         let openai = s.translate_kind == "openai";
         let rows = vec![
-            ("1. Service".into(), "Where the words are sent; you bring your own".into(), RowEnd::Value(service_name(&s.translate_kind).into())),
+            ("1. Service".into(), String::new(), RowEnd::Value(service_name(&s.translate_kind).into())),
             (
                 "2. Address".into(),
                 if openai { if s.translate_address.is_empty() { "Not set".into() } else { s.translate_address.clone() } } else { "Only for OpenAI-compatible services".into() },
                 RowEnd::Action(""),
             ),
-            ("3. Key".into(), format!("Kept on this {}, sent only to the service", self.device_word()), RowEnd::Value(if self.translate_key_set { "Set" } else { "Not set" }.into())),
+            ("3. Key".into(), String::new(), RowEnd::Value(if self.translate_key_set { "Set" } else { "Not set" }.into())),
             ("4. Model".into(), if s.translate_model.is_empty() { "Not set".into() } else { s.translate_model.clone() }, RowEnd::Action("")),
             (
                 "5. Reasoning".into(),
-                "Lower is faster and cheaper".into(),
+                String::new(),
                 RowEnd::Value(EFFORT_CHOICES.iter().find(|e| e.0 == s.translate_effort).map_or("Default", |e| e.1).into()),
             ),
             (
                 "6. Check connection".into(),
-                if self.translate_checking { "Checking...".into() } else if s.translate_checked { "Works".into() } else { "Sends one short request".into() },
+                if self.translate_checking { "Checking...".into() } else if s.translate_checked { "Works".into() } else { String::new() },
                 RowEnd::Action(""),
             ),
         ];

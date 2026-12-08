@@ -86,7 +86,9 @@ impl AppState {
                 let Some(r) = self.reader.as_mut() else { return true };
                 if db.set_in_library(r.manga.id, true, 0).is_ok() {
                     r.manga.in_library = true;
+                    let id = r.manga.id;
                     self.reload_library(db);
+                    self.tracking_after_library_add(id, db);
                     self.toast("Added to your library");
                 }
             }

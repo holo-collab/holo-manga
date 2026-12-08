@@ -1,0 +1,5 @@
+{"data":[
+ {"node":{"id":1001,"title":"Sousou no Frieren","main_picture":{"medium":"https://example.test/m/1001.jpg","large":"https://example.test/l/1001.jpg"},"media_type":"manga","start_date":"2020-04-28","num_chapters":0,"my_list_status":{"status":"reading","score":0,"num_chapters_read":42,"is_rereading":false}}},
+ {"node":{"id":1002,"title":"Sousou no Frieren (Novel)","media_type":"light_novel","start_date":"2021-01","num_chapters":0}},
+ {"node":{"id":1004,"title":"Sousou no Frieren Side Stories","media_type":"one_shot","num_chapters":1}}
+],"paging":{"next":null}}

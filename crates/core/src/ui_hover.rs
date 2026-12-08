@@ -89,6 +89,18 @@ impl AppState {
         true
     }
 
+    /// The light is on a spot that the page no longer has (a row was removed, rows moved):
+    /// clears it. True when it did. The pointer's own place is looked at again by the caller.
+    pub fn drop_stale_hover(&mut self) -> bool {
+        let Some((s, _)) = self.hover else { return false };
+        let (cx, cy) = (s.rect.x + s.rect.w * 0.5, s.rect.y + s.rect.h * 0.5);
+        if self.hover_spot_at(cx, cy).is_some_and(|n| n.rect == s.rect) {
+            return false;
+        }
+        self.hover = None;
+        true
+    }
+
     /// The tip to show and the button it belongs to, once the pointer has rested long enough.
     pub fn hover_tip(&self, now_ms: u64) -> Option<(&'static str, Rect)> {
         let (s, since) = self.hover?;
@@ -272,7 +284,7 @@ impl AppState {
                 return true;
             }
         }
-        if self.jump_open && self.pre_pick.is_some() {
+        if self.jump_open && self.over_page_pick() {
             self.jump_spots(out);
             return true;
         }
@@ -655,6 +667,7 @@ impl AppState {
             SettingsSection::Browse => 4,
             SettingsSection::DataStorage => DataRow::ALL.len(),
             SettingsSection::Translation => self.translation_rows().len(),
+            SettingsSection::Tracking => self.tracking_rows().len(),
             SettingsSection::AiService => self.ai_service_rows().len(),
             SettingsSection::Torrentio => self.torrentio_rows().len(),
             SettingsSection::About => 5,
@@ -738,6 +751,11 @@ impl AppState {
             }
             Screen::Addons => {
                 for row in self.addon_rows() {
+                    for (rect, _) in row.buttons {
+                        self.push_clipped(out, rect, "");
+                    }
+                }
+                if let Some(row) = self.addon_source_row() {
                     for (rect, _) in row.buttons {
                         self.push_clipped(out, rect, "");
                     }
@@ -1193,6 +1211,9 @@ impl AppState {
             }
             out.push(HoverSpot { rect: f.library, tip: "" });
             out.push(HoverSpot { rect: f.download, tip: "" });
+            if f.third.w > 0.0 {
+                out.push(HoverSpot { rect: f.third, tip: "" });
+            }
             self.push_clipped(out, f.filter, "");
             for (rect, _) in self.title_author_hits() {
                 self.push_clipped(out, rect, "");
