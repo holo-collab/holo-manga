@@ -13,3 +13,5 @@
 /survey-*/
 /dist/
 /android/app/libs/
+__pycache__/
+*.pyc
