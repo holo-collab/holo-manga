@@ -10115,6 +10115,9 @@ pub mod big_kept_samples;
 #[cfg(test)]
 #[path = "big_kept_tests.rs"]
 mod big_kept_tests;
+#[cfg(test)]
+#[path = "big_bs3_tests.rs"]
+mod big_bs3_tests;
 #[path = "big_media.rs"]
 pub mod big_media;
 #[cfg(any(test, feature = "samples"))]

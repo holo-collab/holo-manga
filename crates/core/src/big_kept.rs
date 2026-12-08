@@ -460,6 +460,11 @@ impl AppState {
         let travel = if dy.abs() < min { min * if dy < 0.0 { -1.0 } else { 1.0 } } else { dy };
         self.on_touch(0, x, y, now_ms, db);
         self.on_touch(1, x, y + travel, now_ms, db);
+        // The one move is made at one instant, so its "speed" is meaningless; the lift-off must
+        // carry none. (The release only trusts a stated speed of the same sign as the last one
+        // it measured, so a move toward later content, whose speed is negative, kept its own.)
+        self.touch.vel_y = 0.0;
+        self.touch.vel_x = 0.0;
         self.on_touch_up_with_vel(x, y + travel, 0.0, 0.0, now_ms, db);
         self.kept_scroll_pos() - before
     }
