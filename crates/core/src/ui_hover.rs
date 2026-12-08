@@ -1039,7 +1039,7 @@ impl AppState {
                     let r = self.ext_banner_button(y);
                     self.push_clipped(out, r, "");
                 }
-                ExtRow::Header => {}
+                ExtRow::Summary | ExtRow::Header => {}
             }
         }
         let filtered = self.filtered_repo_extensions();

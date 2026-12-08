@@ -339,7 +339,7 @@ impl AppState {
         let returns = std::mem::take(&mut self.detail_return);
         let from = (Screen::MangaDetail, self.scroll_y);
         self.library_query = words;
-        self.switch_main_tab(MainTab::Library, db);
+        self.open_main_tab_fresh(MainTab::Library, db);
         self.back_stack = stack;
         self.back_stack.push(from);
         self.detail_return = returns;

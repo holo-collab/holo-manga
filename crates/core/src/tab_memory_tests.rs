@@ -41,6 +41,9 @@ fn the_place_under_an_inner_screen_is_kept() {
     st.scroll_y = 40.0;
     st.switch_main_tab(MainTab::Updates, &db);
     st.switch_main_tab(MainTab::Library, &db);
+    assert_eq!(st.screen, Screen::Downloads, "the page that was open comes back");
+    assert_eq!(st.scroll_y, 40.0);
+    st.handle_back(&db);
     assert_eq!(st.screen, Screen::Main(MainTab::Library));
     assert_eq!(st.scroll_y, 300.0);
 }

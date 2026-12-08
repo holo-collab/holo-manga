@@ -236,11 +236,10 @@ impl AppState {
         let gap = self.cols_gap();
         let mut out = Vec::with_capacity(self.updates.len() + 10);
         let mut y = top + 6.0 * d;
-        if self.shows_update_errors_strip() {
-            out.push(UpdCell { y, h: gp::NOTE_H_DP * d, row: UpdatesRow::Errors, x: x0, w: inner });
-            y += (gp::NOTE_H_DP + 12.0) * d;
-        }
-        out.push(UpdCell { y, h: gp::NOTE_H_DP * d, row: UpdatesRow::Note, x: x0, w: inner });
+        // One line holds the note, or the failures when the last check had some: a check that
+        // ends with failures changes this line and moves nothing under it.
+        let line = if self.shows_update_errors_strip() { UpdatesRow::Errors } else { UpdatesRow::Note };
+        out.push(UpdCell { y, h: gp::NOTE_H_DP * d, row: line, x: x0, w: inner });
         y += gp::NOTE_H_DP * d;
         let mut first = true;
         for (label, groups) in day_groups {
@@ -291,11 +290,8 @@ impl AppState {
         let mut out = Vec::with_capacity(self.updates.len() + 10);
         // The switch ends 6 above the header's bottom and the note sits 12 under it.
         let mut y = top + 6.0 * d;
-        if self.shows_update_errors_strip() {
-            out.push((y, gp::NOTE_H_DP * d, UpdatesRow::Errors));
-            y += (gp::NOTE_H_DP + 12.0) * d;
-        }
-        out.push((y, gp::NOTE_H_DP * d, UpdatesRow::Note));
+        let line = if self.shows_update_errors_strip() { UpdatesRow::Errors } else { UpdatesRow::Note };
+        out.push((y, gp::NOTE_H_DP * d, line));
         y += gp::NOTE_H_DP * d;
         let mut first = true;
         for (label, groups) in day_groups {

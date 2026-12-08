@@ -738,6 +738,8 @@ mod ui_reader_hud;
 pub use ui_hover::HoverSpot;
 #[path = "ui_keys.rs"]
 mod ui_keys;
+#[path = "ui_tabs.rs"]
+mod ui_tabs;
 pub use ui_keys::{ReaderKey, Shortcut};
 #[path = "ui_translate.rs"]
 mod ui_translate;
@@ -1438,6 +1440,8 @@ pub struct AppState {
     pub source_langs_open: Option<i64>,
     /// Where each main tab was scrolled to, per side (manga / anime) and Browse tab.
     pub tab_scroll: Vec<((MainTab, i32, BrowseSubTab), f32)>,
+    /// What each main tab had open when it was left, per side (manga / anime); see `ui_tabs`.
+    pub(crate) tab_stash: Vec<((MainTab, i32), ui_tabs::TabStash)>,
     /// Titles in the library on the other side (anime when showing manga, and back).
     pub other_side_count: usize,
     /// A site's failure page shows the raw error.
@@ -1888,6 +1892,7 @@ impl AppState {
             jump_touch: None,
             source_langs_open: None,
             tab_scroll: Vec::new(),
+            tab_stash: Vec::new(),
             other_side_count: 0,
             browse_error_details_open: false,
             title_menu: None,
@@ -3329,15 +3334,13 @@ impl AppState {
     /// updates up to 6 distinct websites in parallel while respecting per-source rate limits.
     /// Height of the "Updating library" strip on the Updates screen.
     pub fn updates_banner_h(&self) -> f32 {
-        if self.glass_page() {
+        if self.glass_page() || self.updates.is_empty() {
             // The pill says how far the check is, and a failure is a line in the page.
             0.0
-        } else if self.lib_sync.is_some() {
-            52.0 * self.density
-        } else if self.shows_update_errors_strip() {
-            44.0 * self.density
         } else {
-            0.0
+            // Classic's strip is always there while the list has rows: it says how far a check
+            // is, what failed, or when the last one ran, in the same place.
+            52.0 * self.density
         }
     }
 
@@ -4652,7 +4655,23 @@ impl AppState {
         self.sync_inline_search();
     }
 
+    /// The person pressed a tab: its kept place comes back (the page, its scroll, the picked
+    /// rows, the loaded results); the tab already shown goes to its first page, at the top.
+    /// Nothing changes while a sheet, a question, the reader or the player is open.
     pub fn switch_main_tab(&mut self, tab: MainTab, db: &MangaDb) {
+        if self.tab_switch_blocked() {
+            return;
+        }
+        self.enter_main_tab(tab, db, ui_tabs::TabEntry::Press);
+    }
+
+    /// The app sends the person to a tab's first page (a button that says "Browse", a library
+    /// search begun from a title): what the tab kept is dropped.
+    pub fn open_main_tab_fresh(&mut self, tab: MainTab, db: &MangaDb) {
+        self.enter_main_tab(tab, db, ui_tabs::TabEntry::Fresh);
+    }
+
+    fn enter_main_tab(&mut self, tab: MainTab, db: &MangaDb, entry: ui_tabs::TabEntry) {
         // A page still springing back from a pull is at rest before it is left.
         self.lib_pull = 0.0;
         self.stop_pull_spring();
@@ -4661,32 +4680,48 @@ impl AppState {
         self.lib_sheet_open = false;
         self.clear_armed = None;
         // Remember the place in the tab being left (under any inner screen); tapping the
-        // tab you're already on goes to its top, as before.
+        // tab you're already on goes to its top.
         let leaving = match &self.screen {
             Screen::Main(t) => Some((*t, self.scroll_y)),
             _ => self.back_stack.iter().find_map(|(s, y)| if let Screen::Main(t) = s { Some((*t, *y)) } else { None }),
         };
-        let same_tab = self.screen == Screen::Main(tab);
+        let same_tab = self.tab_owner() == Some(tab);
         if let Some((t, y)) = leaving {
             let key = self.tab_scroll_key(t);
             self.tab_scroll.retain(|(k, _)| *k != key);
             self.tab_scroll.push((key, y));
         }
-        // The Extensions page is a page of Browse: the tab itself brings the sources back.
-        if tab == MainTab::Browse && self.browse_subtab == BrowseSubTab::Extensions {
-            self.browse_subtab = BrowseSubTab::Sources;
+        // What the tab being left has open is set aside; what the tab being entered had comes back.
+        let mut restored = false;
+        if same_tab || entry == ui_tabs::TabEntry::Fresh {
+            self.tab_forget(tab);
+            if !same_tab {
+                self.tab_stash_current();
+            }
+        } else {
+            self.tab_stash_current();
+            restored = self.tab_unstash(tab);
         }
-        self.back_stack.clear();
-        self.detail_return.clear();
-        self.screen = Screen::Main(tab);
+        if !restored {
+            // The Extensions page is a page of Browse: the tab itself brings the sources back.
+            if tab == MainTab::Browse && self.browse_subtab == BrowseSubTab::Extensions {
+                self.browse_subtab = BrowseSubTab::Sources;
+            }
+            self.back_stack.clear();
+            self.detail_return.clear();
+            self.chapter_selection = None;
+            self.screen = Screen::Main(tab);
+            self.lib_selection = None;
+        }
         self.bar_mini = false;
         self.close_cover_menu();
-        self.lib_selection = None;
-        let key = self.tab_scroll_key(tab);
-        let saved = if same_tab { 0.0 } else { self.tab_scroll.iter().find(|(k, _)| *k == key).map_or(0.0, |(_, y)| *y) };
-        // The next frame re-measures the page and clamps this.
-        self.scroll_y = saved;
-        self.max_scroll = self.max_scroll.max(saved);
+        if !restored {
+            let key = self.tab_scroll_key(tab);
+            let saved = if same_tab { 0.0 } else { self.tab_scroll.iter().find(|(k, _)| *k == key).map_or(0.0, |(_, y)| *y) };
+            // The next frame re-measures the page and clamps this.
+            self.scroll_y = saved;
+            self.max_scroll = self.max_scroll.max(saved);
+        }
         self.fling_vel = 0.0;
         match tab {
             MainTab::Library => {
@@ -6599,7 +6634,7 @@ impl AppState {
         }
         // The two-column page, with only the tab under it: Back leaves the tab.
         if self.more_page_is_root() {
-            self.switch_main_tab(MainTab::Library, db);
+            self.enter_main_tab(MainTab::Library, db, ui_tabs::TabEntry::Press);
             return;
         }
         let mut popped = self.back_stack.pop();
@@ -6627,7 +6662,7 @@ impl AppState {
             return;
         }
         if !matches!(self.screen, Screen::Main(MainTab::Library)) {
-            self.switch_main_tab(MainTab::Library, db);
+            self.enter_main_tab(MainTab::Library, db, ui_tabs::TabEntry::Press);
             return;
         }
         // A window closes by its own button; Esc or a mouse's back button never quits.
@@ -7724,7 +7759,7 @@ impl AppState {
                     }
                     if browse.contains(x, y) {
                         self.browse_subtab = BrowseSubTab::Sources;
-                        self.switch_main_tab(MainTab::Browse, db);
+                        self.open_main_tab_fresh(MainTab::Browse, db);
                     } else if second.contains(x, y) {
                         if self.other_side_count > 0 {
                             let other = if self.kind() == 1 { MediaKind::Manga } else { MediaKind::Anime };
@@ -8294,7 +8329,7 @@ impl AppState {
                     }
                     if self.ext_banner_button(ry).contains(x, ry + rh * 0.5) || x > self.width - 134.0 * d {
                         self.update_all_extensions();
-                    } else if self.glass_page() && self.ext_lang_filter == "INST" && !self.missing_extensions().is_empty() {
+                    } else if self.ext_lang_filter == "INST" && !self.missing_extensions().is_empty() {
                         // The one summary row also speaks for the sites the library needs:
                         // a second tap on its words shows those.
                         self.ext_lang_filter = "NEED".into();
@@ -8313,6 +8348,7 @@ impl AppState {
                         self.scroll_y = 0.0;
                     }
                 }
+                ExtRow::Summary => {}
                 ExtRow::Header => {
                     if !self.ext_query.is_empty() && x > self.width - 90.0 * d {
                         self.ext_query.clear();
@@ -10229,3 +10265,9 @@ pub fn chapter_failure_words(error: &str) -> String {
     }
     format!("The site answered: {e}")
 }
+#[cfg(test)]
+#[path = "tab_places_tests.rs"]
+mod tab_places_tests;
+#[cfg(test)]
+#[path = "late_rows_tests.rs"]
+mod late_rows_tests;

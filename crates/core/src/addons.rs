@@ -298,6 +298,10 @@ pub struct AddonsState {
     pub torrentio_bytes: u64,
     /// The Torrentio row's update offer.
     pub tio_update: TorrentioUpdate,
+    /// This visit to the page asked whether a later Torrentio exists: its row keeps the room
+    /// for the Update button from the first frame to the last, whatever the answer, so the rows
+    /// under it never move.
+    pub tio_room: bool,
     /// Each row's status words as the drawing side measured them: (key, one-line width, lines).
     pub status_fit: std::cell::RefCell<std::collections::HashMap<Addon, (u64, f32, usize)>>,
 }

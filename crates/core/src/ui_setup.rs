@@ -325,7 +325,7 @@ impl AppState {
         self.settings.setup_page = 0;
         self.setup_restored = None;
         let _ = db.save_settings(&self.settings);
-        self.switch_main_tab(tab, db);
+        self.open_main_tab_fresh(tab, db);
     }
 
     pub fn setup_finish(&mut self, db: &MangaDb) {
