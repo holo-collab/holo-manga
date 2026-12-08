@@ -41,7 +41,10 @@ impl AppState {
     /// Restores a backup into the library (or the private one).
     pub fn restore_backup(&mut self, db: &mut MangaDb, path: &Path, to_private: bool) {
         match backup::restore_tachibk_file_to(db, path, to_private) {
-            Ok(stats) => {
+            Ok(mut stats) => {
+                if !to_private {
+                    stats.sign_ins = self.take_backup_sign_ins(db, path);
+                }
                 if stats.manga_count + stats.anime_count > 0 && self.settings.downloaded_only {
                     self.settings.downloaded_only = false;
                     let _ = db.save_settings(&self.settings);
@@ -67,7 +70,11 @@ impl AppState {
                     }
                     self.toast(format!("Restored {} into the private library", stats.titles_label()));
                 } else {
-                    self.toast(format!("Restored {}. Install their sites in Browse > Extensions", stats.titles_label()));
+                    self.toast(if stats.sign_ins > 0 {
+                        format!("Restored {} and your list sign-ins", stats.titles_label())
+                    } else {
+                        format!("Restored {}. Install their sites in Browse > Extensions", stats.titles_label())
+                    });
                 }
             }
             Err(e) => {
@@ -78,10 +85,13 @@ impl AppState {
 
     /// Writes a backup of the library (or the private one); true if it was written.
     pub fn create_backup(&mut self, db: &MangaDb, path: &Path, is_private: bool) -> bool {
-        match backup::create_tachibk_file_filtered(db, path, is_private) {
+        let sign_ins = self.sign_ins_for_backup(is_private);
+        match backup::create_tachibk_file_with(db, path, is_private, &sign_ins) {
             Ok(stats) => {
                 self.toast(if is_private {
                     format!("Private backup created ({})", stats.titles_label())
+                } else if stats.sign_ins > 0 {
+                    format!("Backup created ({}) with your list sign-ins", stats.titles_label())
                 } else {
                     format!("Backup created ({})", stats.titles_label())
                 });
@@ -92,5 +102,33 @@ impl AppState {
                 false
             }
         }
+    }
+
+    /// The sign-ins a backup made now should carry: none unless the person turned that on, never
+    /// for the private library, and none when nobody is signed in. The tokens live only in
+    /// the returned values and the file.
+    pub(super) fn sign_ins_for_backup(&self, is_private: bool) -> Vec<holo_track::accounts::Account> {
+        if is_private || !self.settings.tracking_backup_sign_ins || !self.tracking_on() {
+            return Vec::new();
+        }
+        self.tracking.data_dir.as_deref().map(holo_track::accounts::load_accounts).unwrap_or_default()
+    }
+
+    /// Puts the sign-ins a restored file carries in place (one for the same site is replaced), and
+    /// says how many. A file with none leaves what is signed in alone.
+    fn take_backup_sign_ins(&mut self, db: &MangaDb, path: &Path) -> usize {
+        let Some(dir) = self.tracking.data_dir.clone() else { return 0 };
+        let found = backup::backup_sign_ins(path);
+        let mut taken = 0;
+        for a in &found {
+            if holo_track::accounts::save_account(&dir, a).is_ok() {
+                taken += 1;
+            }
+        }
+        if taken > 0 {
+            let usable = self.tracking.usable.clone();
+            self.on_tracking_start(&dir, usable, db);
+        }
+        taken
     }
 }

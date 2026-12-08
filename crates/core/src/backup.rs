@@ -64,6 +64,8 @@ const HOLO_PRIVATE: u32 = 1001;
 /// Every extension list, as Holo keeps it (address and name). Field 106 only carries lists
 /// whose website and signing key are known, because Mihon rejects the file otherwise.
 const HOLO_REPOS: u32 = 1002;
+/// One signed-in list site (Holo only, written only when the person asks).
+const HOLO_SIGN_INS: u32 = 1003;
 /// A tracking link of an anime entry, with its episode offset inside (field 1000 of the link).
 /// Aniyomi keeps anime links in field 18 like Mihon, which Holo writes too; this field is the
 /// same link with the offset, which Aniyomi skips.
@@ -790,6 +792,81 @@ pub fn create_tachibk_file(db: &MangaDb, path: &Path) -> Result<BackupStats, Str
 }
 
 pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool) -> Result<BackupStats, String> {
+    create_tachibk_file_with(db, path, is_private, &[])
+}
+
+/// The list sign-ins a Holo backup file carries (none unless the person asked for them when it
+/// was made). Anything unreadable gives none. No token is ever logged.
+pub fn backup_sign_ins(path: &Path) -> Vec<holo_track::accounts::Account> {
+    let Ok(raw) = std::fs::read(path) else { return Vec::new() };
+    let pb = if raw.starts_with(&[0x1F, 0x8B]) {
+        let mut out = Vec::new();
+        if GzDecoder::new(&raw[..]).read_to_end(&mut out).is_err() {
+            return Vec::new();
+        }
+        out
+    } else {
+        raw
+    };
+    if !wire_is_clean(&pb) {
+        return Vec::new();
+    }
+    holo_sign_ins(&pb)
+}
+
+fn holo_sign_ins(pb: &[u8]) -> Vec<holo_track::accounts::Account> {
+    let mut out = Vec::new();
+    for_each_field(pb, |n, wt, _, b| {
+        if (n, wt) != (HOLO_SIGN_INS, 2) {
+            return;
+        }
+        let (mut tracker, mut token, mut renew, mut expires, mut user) = (0i64, String::new(), String::new(), 0i64, String::new());
+        for_each_field(b, |fn_num, wt, v, fb| match (fn_num, wt) {
+            (1, 0) => tracker = v as i64,
+            (2, 2) => token = as_str(fb),
+            (3, 2) => renew = as_str(fb),
+            (4, 0) => expires = v as i64,
+            (5, 2) => user = as_str(fb),
+            _ => {}
+        });
+        // A site this build does not know, or a message with no token, is no sign-in.
+        if token.is_empty() || holo_track::trackers::tracker(tracker as i32).is_none() {
+            return;
+        }
+        out.push(holo_track::accounts::Account {
+            tracker: tracker as i32,
+            token: holo_track::Token::new(token),
+            renew: (!renew.is_empty()).then(|| holo_track::Token::new(renew)),
+            expires_ms: expires,
+            expired: false,
+            user,
+        });
+    });
+    out
+}
+
+/// Writes the sign-ins the person asked to carry. A switch (self-hosted site, no token) and a
+/// sign-in the site already refused are left out.
+fn write_sign_ins(pb: &mut Vec<u8>, sign_ins: &[holo_track::accounts::Account]) -> usize {
+    let mut n = 0;
+    for a in sign_ins.iter().filter(|a| !a.expired && !a.token.expose().is_empty() && !holo_track::trackers::self_hosted(a.tracker)) {
+        let mut m = Vec::new();
+        write_i64(&mut m, 1, a.tracker as i64);
+        write_str(&mut m, 2, a.token.expose());
+        if let Some(r) = &a.renew {
+            write_str(&mut m, 3, r.expose());
+        }
+        write_i64(&mut m, 4, a.expires_ms);
+        write_str(&mut m, 5, &a.user);
+        write_bytes(pb, HOLO_SIGN_INS, &m);
+        n += 1;
+    }
+    n
+}
+
+/// Like `create_tachibk_file_filtered`, and also carries `sign_ins` in a Holo-only field. A
+/// private-library backup never carries any.
+pub fn create_tachibk_file_with(db: &MangaDb, path: &Path, is_private: bool, sign_ins: &[holo_track::accounts::Account]) -> Result<BackupStats, String> {
     let mut pb = Vec::with_capacity(64 * 1024);
     let mut stats = BackupStats::default();
 
@@ -973,6 +1050,8 @@ pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool)
 
     if is_private {
         write_i64(&mut pb, HOLO_PRIVATE, 1);
+    } else if !pb.is_empty() {
+        stats.sign_ins = write_sign_ins(&mut pb, sign_ins);
     }
 
     let mut enc = GzEncoder::new(Vec::new(), Compression::default());
@@ -2433,5 +2512,94 @@ mod tests {
         let mut db = MangaDb::open_in_memory().unwrap();
         restore_tachibk_bytes(&mut db, &bytes).unwrap();
         assert_eq!(db.list_tracks(frieren_id(&db)).unwrap()[0].remote_id, 4321);
+    }
+
+    // ---- sign-ins in a backup (Holo-only field, only when asked) ----
+
+    fn one_title_db() -> MangaDb {
+        let db = MangaDb::open_in_memory().unwrap();
+        let m = db.upsert_manga(&crate::model::MangaItem { source_id: 9, url: "/m".into(), title: "Frieren".into(), in_library: true, ..Default::default() }).unwrap();
+        db.set_in_library(m.id, true, 0).unwrap();
+        db
+    }
+
+    fn account(tracker: i32, token: &str) -> holo_track::accounts::Account {
+        holo_track::accounts::Account {
+            tracker,
+            token: holo_track::Token::new(token.into()),
+            renew: Some(holo_track::Token::new("ren-secret".into())),
+            expires_ms: 1_800_000_000_000,
+            expired: false,
+            user: "4242".into(),
+        }
+    }
+
+    fn unzipped(path: &Path) -> Vec<u8> {
+        let raw = std::fs::read(path).unwrap();
+        let mut out = Vec::new();
+        GzDecoder::new(&raw[..]).read_to_end(&mut out).unwrap();
+        out
+    }
+
+    fn holds(bytes: &[u8], needle: &str) -> bool {
+        bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+    }
+
+    fn file_of(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("holo-signins-{name}-{}.tachibk", std::process::id()))
+    }
+
+    #[test]
+    fn sign_ins_go_into_a_backup_only_when_asked() {
+        let db = one_title_db();
+        let (off, on) = (file_of("off"), file_of("on"));
+        let st = create_tachibk_file_with(&db, &off, false, &[]).unwrap();
+        assert_eq!(st.sign_ins, 0);
+        // Nothing of an account anywhere in the produced bytes, zipped or not.
+        let raw = unzipped(&off);
+        assert!(!holds(&raw, "tok-secret") && !holds(&raw, "ren-secret"));
+        assert!(!holds(&std::fs::read(&off).unwrap(), "tok-secret"));
+        let mut fields = Vec::new();
+        for_each_field(&raw, |n, _, _, _| fields.push(n));
+        assert!(!fields.contains(&HOLO_SIGN_INS));
+        assert!(backup_sign_ins(&off).is_empty());
+        // The old entry points never carry one either.
+        create_tachibk_file_filtered(&db, &off, false).unwrap();
+        assert!(!holds(&unzipped(&off), "tok-secret"));
+        // Asked for: one message per account.
+        let st = create_tachibk_file_with(&db, &on, false, &[account(2, "tok-secret"), account(7, "tok-mu")]).unwrap();
+        assert_eq!(st.sign_ins, 2);
+        let mut count = 0;
+        for_each_field(&unzipped(&on), |n, wt, _, _| count += (n == HOLO_SIGN_INS && wt == 2) as usize);
+        assert_eq!(count, 2);
+        let got = backup_sign_ins(&on);
+        assert_eq!(got.iter().map(|a| a.tracker).collect::<Vec<_>>(), vec![2, 7]);
+        assert_eq!((got[0].token.expose(), got[0].renew.as_ref().unwrap().expose(), got[0].expires_ms, got[0].user.as_str()), ("tok-secret", "ren-secret", 1_800_000_000_000, "4242"));
+        // The titles still restore from the same file, and Mihon's reader skips the extra field.
+        let mut db2 = MangaDb::open_in_memory().unwrap();
+        assert_eq!(restore_tachibk_file(&mut db2, &on).unwrap().manga_count, 1);
+        let _ = (std::fs::remove_file(&off), std::fs::remove_file(&on));
+    }
+
+    #[test]
+    fn a_private_backup_never_carries_sign_ins() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let m = db.upsert_manga(&crate::model::MangaItem { source_id: 9, url: "/p".into(), title: "Secret".into(), in_library: true, is_private: true, ..Default::default() }).unwrap();
+        db.set_in_library(m.id, true, 0).unwrap();
+        let path = file_of("private");
+        let st = create_tachibk_file_with(&db, &path, true, &[account(2, "tok-secret")]).unwrap();
+        assert_eq!(st.sign_ins, 0);
+        assert!(!holds(&unzipped(&path), "tok-secret"));
+        assert!(backup_sign_ins(&path).is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_sign_in_in_a_backup_with_no_token_is_not_read() {
+        let mut m = Vec::new();
+        write_i64(&mut m, 1, 2);
+        let mut pb = Vec::new();
+        write_bytes(&mut pb, HOLO_SIGN_INS, &m);
+        assert!(holo_sign_ins(&pb).is_empty());
     }
 }

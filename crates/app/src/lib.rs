@@ -2784,7 +2784,14 @@ pub extern "system" fn Java_dev_mangareader_app_AutoBackup_nativeWriteBackup(
     let mut written = -1;
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         let (db_path, out) = (jstr(env, &db_path), jstr(env, &out));
-        match MangaDb::open(Path::new(&db_path)).map_err(|e| e.to_string()).and_then(|db| manga_core::backup::create_tachibk_file_filtered(&db, Path::new(&out), false)) {
+        match MangaDb::open(Path::new(&db_path)).map_err(|e| e.to_string()).and_then(|db| {
+            // Sign-ins only when the person turned that on; the data folder is the database's.
+            let sign_ins = match Path::new(&db_path).parent() {
+                Some(dir) if db.load_settings().tracking_backup_sign_ins => holo_track::accounts::load_accounts(dir),
+                _ => Vec::new(),
+            };
+            manga_core::backup::create_tachibk_file_with(&db, Path::new(&out), false, &sign_ins)
+        }) {
             Ok(stats) => written = (stats.manga_count + stats.anime_count) as jint,
             Err(e) => log::warn!("automatic backup failed: {e}"),
         }

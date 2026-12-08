@@ -536,6 +536,8 @@ pub struct BackupStats {
     pub category_count: usize,
     pub repo_count: usize,
     pub history_count: usize,
+    /// List sign-ins written into (or read from) the file.
+    pub sign_ins: usize,
 }
 
 impl BackupStats {

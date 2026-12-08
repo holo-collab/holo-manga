@@ -12,6 +12,7 @@ pub(crate) enum TrackRowAct {
     Tracker(i32),
     AfterReading,
     AfterMarkRead,
+    BackupSignIns,
     LinkLibrary,
     SyncLog,
 }
@@ -55,7 +56,7 @@ impl AppState {
         for id in trackers::known().iter().filter(|id| trackers::self_hosted(**id)) {
             self.tracking_extension_source(*id).hash(&mut h);
         }
-        (&t.usable, t.waiting, self.settings.tracking_after_reading, self.settings.tracking_after_mark_read).hash(&mut h);
+        (&t.usable, t.waiting, self.settings.tracking_after_reading, self.settings.tracking_after_mark_read, self.settings.tracking_backup_sign_ins).hash(&mut h);
         let key = h.finish();
         if let Some((k, rows)) = t.rows_cache.borrow().as_ref() {
             if *k == key {
@@ -104,6 +105,12 @@ impl AppState {
                 String::new(),
                 SetRowKind::Value(if self.settings.tracking_after_mark_read { "Always" } else { "Never" }.to_string()),
             ));
+            rows.push((
+                TrackRowAct::BackupSignIns,
+                "Include sign-ins in backups".to_string(),
+                String::new(),
+                SetRowKind::Toggle(self.settings.tracking_backup_sign_ins),
+            ));
             if !self.library_trackers().is_empty() {
                 rows.push((TrackRowAct::LinkLibrary, "Link library".to_string(), String::new(), SetRowKind::Action("")));
             }
@@ -147,6 +154,10 @@ impl AppState {
             }
             TrackRowAct::AfterMarkRead => {
                 self.settings.tracking_after_mark_read = !self.settings.tracking_after_mark_read;
+                let _ = db.save_settings(&self.settings);
+            }
+            TrackRowAct::BackupSignIns => {
+                self.settings.tracking_backup_sign_ins = !self.settings.tracking_backup_sign_ins;
                 let _ = db.save_settings(&self.settings);
             }
             TrackRowAct::LinkLibrary => self.open_tracking_link_library(db),

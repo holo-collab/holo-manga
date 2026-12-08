@@ -132,7 +132,8 @@ impl AppState {
         let _ = db.save_settings(&self.settings);
         let dir = Path::new(&self.settings.auto_backup_folder).to_path_buf();
         let path = dir.join(auto_backup_name(local));
-        match backup::create_tachibk_file_filtered(db, &path, false) {
+        let sign_ins = self.sign_ins_for_backup(false);
+        match backup::create_tachibk_file_with(db, &path, false, &sign_ins) {
             Ok(_) => {
                 let names: Vec<String> = std::fs::read_dir(&dir)
                     .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
