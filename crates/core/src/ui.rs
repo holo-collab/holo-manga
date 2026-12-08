@@ -5260,6 +5260,11 @@ impl AppState {
     }
 
     /// Reloads the library; with DEDUP on, badges count each chapter once.
+    /// Goes up each time the library list is read again (for the host's timing log).
+    pub fn list_generation(&self) -> u64 {
+        self.list_generation
+    }
+
     pub(crate) fn reload_library(&mut self, db: &MangaDb) {
         let mut lib = db.list_library(None, "", self.kind()).unwrap_or_default();
         self.apply_dedup_counts(&mut lib, db);

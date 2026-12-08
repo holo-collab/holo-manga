@@ -9,6 +9,7 @@ mod tracking;
 mod tracking_gate;
 mod translate;
 mod upscale;
+mod perf;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -268,6 +269,93 @@ enum Msg {
     Toast(String),
 }
 
+/// The message's name, for the frame timing log.
+fn msg_kind(m: &Msg) -> &'static str {
+    match m {
+        Msg::Tracking { .. } => "Tracking",
+        Msg::TrackerReturn { .. } => "TrackerReturn",
+        Msg::TrackingNow { .. } => "TrackingNow",
+        Msg::VideosLoaded { .. } => "VideosLoaded",
+        Msg::VideoResolved { .. } => "VideoResolved",
+        Msg::TorrentStats { .. } => "TorrentStats",
+        Msg::PlaybackState { .. } => "PlaybackState",
+        Msg::PlaybackError { .. } => "PlaybackError",
+        Msg::PlaybackCompleted { .. } => "PlaybackCompleted",
+        Msg::VideoFrame { .. } => "VideoFrame",
+        Msg::HosterLoaded { .. } => "HosterLoaded",
+        Msg::SubtitleLoaded { .. } => "SubtitleLoaded",
+        Msg::FileTracks { .. } => "FileTracks",
+        Msg::CueText { .. } => "CueText",
+        Msg::PipMode { .. } => "PipMode",
+        Msg::Av1Mode { .. } => "Av1Mode",
+        Msg::Av1FrameReady { .. } => "Av1FrameReady",
+        Msg::PipAction { .. } => "PipAction",
+        Msg::ClosePlayer { .. } => "ClosePlayer",
+        Msg::WebViewClosed { .. } => "WebViewClosed",
+        Msg::OpenTranslations { .. } => "OpenTranslations",
+        Msg::PlayerLevels { .. } => "PlayerLevels",
+        Msg::Init { .. } => "Init",
+        Msg::AutoUpdateNow { .. } => "AutoUpdateNow",
+        Msg::DebugSampleErrors { .. } => "DebugSampleErrors",
+        Msg::SurfaceReady { .. } => "SurfaceReady",
+        Msg::SurfaceDestroyed { .. } => "SurfaceDestroyed",
+        Msg::Insets { .. } => "Insets",
+        Msg::DisplayRate { .. } => "DisplayRate",
+        Msg::Vsync { .. } => "Vsync",
+        Msg::SystemLook { .. } => "SystemLook",
+        Msg::ReduceMotion { .. } => "ReduceMotion",
+        Msg::Touch { .. } => "Touch",
+        Msg::GestureInsets { .. } => "GestureInsets",
+        Msg::TouchUp { .. } => "TouchUp",
+        Msg::Pinch { .. } => "Pinch",
+        Msg::Back { .. } => "Back",
+        Msg::StopLibraryCheck { .. } => "StopLibraryCheck",
+        Msg::SourcesLoaded { .. } => "SourcesLoaded",
+        Msg::SourceFeedLoaded { .. } => "SourceFeedLoaded",
+        Msg::MangaDetailsLoaded { .. } => "MangaDetailsLoaded",
+        Msg::ChaptersLoaded { .. } => "ChaptersLoaded",
+        Msg::PageListLoaded { .. } => "PageListLoaded",
+        Msg::PageImageLoaded { .. } => "PageImageLoaded",
+        Msg::PageProgress { .. } => "PageProgress",
+        Msg::PageFailed { .. } => "PageFailed",
+        Msg::CoverLoaded { .. } => "CoverLoaded",
+        Msg::RepoIndexLoaded { .. } => "RepoIndexLoaded",
+        Msg::RepoMetaLoaded { .. } => "RepoMetaLoaded",
+        Msg::Keyboard { .. } => "Keyboard",
+        Msg::PromptText { .. } => "PromptText",
+        Msg::PromptDone { .. } => "PromptDone",
+        Msg::InlineSearchChanged { .. } => "InlineSearchChanged",
+        Msg::InlineSearchSubmit { .. } => "InlineSearchSubmit",
+        Msg::SourceFiltersLoaded { .. } => "SourceFiltersLoaded",
+        Msg::ExtensionInstalled { .. } => "ExtensionInstalled",
+        Msg::InstalledVersions { .. } => "InstalledVersions",
+        Msg::ExtensionRemoved { .. } => "ExtensionRemoved",
+        Msg::GlobalSearchLoaded { .. } => "GlobalSearchLoaded",
+        Msg::RestoreBackup { .. } => "RestoreBackup",
+        Msg::CreateBackup { .. } => "CreateBackup",
+        Msg::PrivateCapabilities { .. } => "PrivateCapabilities",
+        Msg::PrivateBioResult { .. } => "PrivateBioResult",
+        Msg::LockPrivateLibrary { .. } => "LockPrivateLibrary",
+        Msg::LocalDirPicked { .. } => "LocalDirPicked",
+        Msg::AutoBackupFolderPicked { .. } => "AutoBackupFolderPicked",
+        Msg::ChapterDownloadProgress { .. } => "ChapterDownloadProgress",
+        Msg::ChapterDownloadDone { .. } => "ChapterDownloadDone",
+        Msg::InitNpu { .. } => "InitNpu",
+        Msg::AddonNews { .. } => "AddonNews",
+        Msg::PackFiles { .. } => "PackFiles",
+        Msg::NpuStatus { .. } => "NpuStatus",
+        Msg::PageUpscaled { .. } => "PageUpscaled",
+        Msg::ChapterSharpened { .. } => "ChapterSharpened",
+        Msg::ChapterTranslateProgress { .. } => "ChapterTranslateProgress",
+        Msg::ChapterTranslated { .. } => "ChapterTranslated",
+        Msg::ChapterTranslateLog { .. } => "ChapterTranslateLog",
+        Msg::TranslateModels { .. } => "TranslateModels",
+        Msg::TranslateChecked { .. } => "TranslateChecked",
+        Msg::TranslatePack { .. } => "TranslatePack",
+        Msg::Toast { .. } => "Toast",
+    }
+}
+
 struct Engine {
     queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>,
 }
@@ -479,10 +567,15 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut vsync_ns: Option<i64> = None;
     let mut vsync_requested = false;
     let mut vsync_ok = true;
+    // Frame timing for measuring on a phone; off unless `debug.holo.perf` is 1.
+    let mut perf = perf::Perf::new();
     loop {
+        perf.poll_switch();
         let msgs: Vec<Msg> = {
             let (lock, cvar) = &*queue;
+            let asked = perf.now();
             let mut q = lock.lock().unwrap();
+            perf.lock_taken(asked);
             // A finger resting on a chapter row is checked again soon: it may become a hold.
             let animating = state.spinner_drawn || state.pending_center_tap.is_some() || state.player_wants_tick() || state.long_press_pending();
             // Glides and springs are stepped once per screen refresh, by the display's own frame
@@ -534,6 +627,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             }
             q.drain(..).collect()
         };
+        perf.begin();
         state.clock_ms = now_ms().max(0) as u64;
         state.tz_offset_ms = local_utc_offset_ms();
         if state.tick_indicator(state.clock_ms) {
@@ -547,6 +641,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         }
 
         for msg in msgs {
+            let kind = msg_kind(&msg);
+            let msg_t = perf.now();
+            let mut msg_note = String::new();
             match msg {
                 Msg::Init { data_dir, density, text_scale, activity: act, background } => {
                     HEADLESS.store(background, std::sync::atomic::Ordering::Relaxed);
@@ -847,8 +944,17 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::ChaptersLoaded { source_id, manga_url, chapters_json, error } => {
                     if let Some(d) = db.as_ref() {
                         let chapters: Vec<ChapterItem> = serde_json::from_str(&chapters_json).unwrap_or_default();
+                        let parsed = perf.now();
+                        let (n, list_gen) = (chapters.len(), state.list_generation());
                         let err = (!error.is_empty()).then_some(error);
                         state.on_chapters_loaded(source_id, &manga_url, chapters, err, now_ms(), d);
+                        if let (Some(t0), Some(t1)) = (msg_t, parsed) {
+                            msg_note = format!(
+                                "n={n} parse={:.1} reload={}",
+                                t1.duration_since(t0).as_secs_f64() * 1000.0,
+                                (state.list_generation() != list_gen) as u8
+                            );
+                        }
                         dirty = true;
                     }
                 }
@@ -1144,6 +1250,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     dirty = true;
                 }
             }
+            perf.msg(kind, msg_t, || std::mem::take(&mut msg_note));
         }
 
         if let Some(until) = state.toast_until {
@@ -1163,8 +1270,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             dirty = true;
         }
 
+        perf.phase(perf::Phase::Msgs);
         // Dispatch outbound commands (handle LOCAL_SOURCE_ID directly in Rust; Mihon sources via JNI!)
         flush_cmds(&mut state, activity.as_ref());
+        perf.phase(perf::Phase::Cmds);
 
         // Covers go into the graphics store within a small budget per frame (the rest next frame).
         if !pending_covers.is_empty() {
@@ -1181,8 +1290,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 dirty = true;
             }
         }
+        perf.phase(perf::Phase::Covers);
+        let mut glide_vsync = None;
         if state.needs_scroll_frame() {
             if let Some(ns) = vsync_ns.take() {
+                glide_vsync = Some(ns);
                 state.step_frame(ns);
                 WANT_VSYNC.store(state.needs_scroll_frame(), std::sync::atomic::Ordering::Relaxed);
                 dirty = true;
@@ -1191,6 +1303,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 dirty = true;
             }
         }
+        perf.phase(perf::Phase::Step);
+        let mut drew = false;
 
         if dirty {
             let mut want_more = false;
@@ -1416,13 +1530,22 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         }
                     }
                 }
+                perf.phase(perf::Phase::Step);
                 draw_ui::draw_app(g.gl(), rend, pp, &mut batch, &mut state);
+                perf.phase(perf::Phase::Draw);
                 let _ = g.swap();
+                perf.phase(perf::Phase::Swap);
+                drew = true;
                 want_more = rend.wants_redraw() || smooth_moving;
             }
             // Dispatch any cover / reader page fetches queued during draw_app immediately!
             flush_cmds(&mut state, activity.as_ref());
+            perf.phase(perf::Phase::Cmds);
             dirty = want_more;
+        }
+        if perf.on() {
+            let period = if ui_hz > 1.0 { (1e9 / ui_hz as f64) as i64 } else { 16_666_667 };
+            perf.end(drew, glide_vsync, period, state.lib_sync.is_some());
         }
     }
 }
