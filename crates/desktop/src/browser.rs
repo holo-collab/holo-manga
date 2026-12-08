@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
@@ -15,11 +15,57 @@ use std::time::{Duration, Instant};
 /// The window gives the person 300 s to pass a check; a little more for the answer.
 const LIMIT: Duration = Duration::from_secs(330);
 
+/// How long the window program stays up after the last page was answered (a check passed,
+/// given up on, or closed). Pages that follow at once reuse it; after that it ends and the
+/// app collects it, so nothing of the check is left running.
+pub const LINGER: Duration = Duration::from_secs(3);
+
 type Waiting = Arc<Mutex<HashMap<u64, Sender<Value>>>>;
 
 struct Running {
     input: ChildStdin,
     child: Child,
+}
+
+/// How long the window program gets to end after its input closes before it is made to.
+const CLOSE_GRACE: Duration = Duration::from_secs(2);
+
+/// Ends the window program and collects it: its input closing tells it to quit; if it has
+/// not gone within `grace` it is killed. Returns once the process is gone.
+fn end(input: ChildStdin, mut child: Child, grace: Duration) {
+    drop(input);
+    let give_up = Instant::now() + grace;
+    while child.try_wait().ok().flatten().is_none() {
+        if Instant::now() > give_up {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+impl Drop for Browser {
+    /// The app quitting leaves no window program behind.
+    fn drop(&mut self) {
+        if let Some(Running { input, child }) = self.running.get_mut().ok().and_then(|r| r.take()) {
+            end(input, child, CLOSE_GRACE);
+        }
+    }
+}
+
+/// The command that starts the window program: its own executable, run directly as a child
+/// of this program. Never `open` (Launch Services would give a bare program to the Mac's
+/// Terminal), a shell or a terminal.
+fn launch_command(program: &Path, args: &[String]) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
 }
 
 pub struct Browser {
@@ -37,14 +83,7 @@ impl Browser {
     }
 
     fn start(&self) -> Result<Running, String> {
-        let mut cmd = Command::new(&self.program);
-        cmd.args(&self.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        let mut child = cmd
+        let mut child = launch_command(&self.program, &self.args)
             .spawn()
             .map_err(|e| format!("the browser window couldn't start ({}): {e}", self.program.display()))?;
         let out = child.stdout.take().ok_or("no answers from the browser window")?;
@@ -83,18 +122,8 @@ impl Browser {
         if running.is_none() || !self.waiting.lock().unwrap().is_empty() || self.last_used.lock().unwrap().elapsed() < limit {
             return false;
         }
-        let Some(Running { input, mut child }) = running.take() else { return false };
-        // Its input closing tells it to end; it gets two seconds before being made to.
-        drop(input);
-        let give_up = Instant::now() + Duration::from_secs(2);
-        while child.try_wait().ok().flatten().is_none() {
-            if Instant::now() > give_up {
-                let _ = child.kill();
-                let _ = child.wait();
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let Some(Running { input, child }) = running.take() else { return false };
+        end(input, child, CLOSE_GRACE);
         log::info!("the bot-check window was idle, closed it");
         true
     }
@@ -153,7 +182,6 @@ impl Browser {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::path::Path;
 
     fn fake() -> Browser {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata/fake_browser.py");
@@ -190,6 +218,65 @@ mod tests {
         assert!(b.stop_if_idle(Duration::ZERO));
         assert!(!b.running());
         assert_eq!(two(&b).1["ua"], "Engine/1", "started again");
+    }
+
+    #[test]
+    fn the_window_program_is_started_as_itself_never_through_open_a_shell_or_a_terminal() {
+        let program = Path::new("/data/runtime/x/holo-browser");
+        let cmd = launch_command(program, &["--one".to_string()]);
+        assert_eq!(cmd.get_program(), program.as_os_str());
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["--one"]);
+        for wrapper in ["open", "sh", "bash", "zsh", "cmd", "osascript", "Terminal", "xterm", "x-terminal-emulator"] {
+            assert_ne!(Path::new(cmd.get_program()).file_name().unwrap(), wrapper);
+        }
+    }
+
+    fn two(b: &Arc<Browser>) -> (Value, Value) {
+        let b2 = b.clone();
+        let first = std::thread::spawn(move || b2.open(&json!({"url": "https://a.example/", "headers": {}})));
+        std::thread::sleep(Duration::from_millis(200));
+        (b.open(&json!({"url": "https://b.example/", "headers": {}})), first.join().unwrap())
+    }
+
+    #[test]
+    fn the_window_program_ends_by_itself_soon_after_the_check_is_done() {
+        let b = Arc::new(fake());
+        b.watch(LINGER);
+        assert_eq!(two(&b).0["ua"], "Engine/1");
+        assert!(b.running(), "up for the page");
+        let wait = LINGER + Duration::from_secs(4);
+        let until = Instant::now() + wait;
+        while b.running.lock().unwrap().is_some() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(b.running.lock().unwrap().is_none(), "still held {} s after the check", wait.as_secs());
+    }
+
+    fn pid_alive(pid: u32) -> bool {
+        Command::new("kill").arg("-0").arg(pid.to_string()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    }
+
+    #[test]
+    fn a_window_program_that_will_not_end_is_killed_and_collected() {
+        // Ignores its input closing, as a stuck window loop would.
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "trap '' HUP; while true; do sleep 1; done"]).stdin(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        let (pid, input) = (child.id(), child.stdin.take().unwrap());
+        let started = Instant::now();
+        end(input, child, Duration::from_millis(300));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(!pid_alive(pid), "the stuck program was left running");
+    }
+
+    #[test]
+    fn the_app_quitting_leaves_no_window_program_behind() {
+        let b = Arc::new(fake());
+        assert_eq!(two(&b).0["ua"], "Engine/1");
+        let pid = b.running.lock().unwrap().as_ref().unwrap().child.id();
+        assert!(pid_alive(pid));
+        drop(b);
+        assert!(!pid_alive(pid), "the window program outlived the app's browser");
     }
 
     #[test]

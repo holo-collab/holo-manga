@@ -2869,9 +2869,11 @@ fn main() {
         }
     }
     let browser = Arc::new(browser::Browser::new(browser_program(parts.as_deref()), Vec::new()));
-    // HOLO_IDLE=<seconds> changes how long Java and the bot-check window stay up unused.
-    let idle = std::env::var("HOLO_IDLE").ok().and_then(|v| v.parse().ok()).map(Duration::from_secs).unwrap_or(host::IDLE_LIMIT);
-    browser.watch(idle);
+    // HOLO_IDLE=<seconds> changes how long Java stays up unused (and, if set, the bot-check
+    // window too); the bot-check window otherwise ends a few seconds after its last page.
+    let idle_env = std::env::var("HOLO_IDLE").ok().and_then(|v| v.parse().ok()).map(Duration::from_secs);
+    let idle = idle_env.unwrap_or(host::IDLE_LIMIT);
+    browser.watch(idle_env.unwrap_or(browser::LINGER));
     let handlers = Handlers {
         on_call: Arc::new(move |kind, msg| match kind {
             "page" => browser.open(msg),

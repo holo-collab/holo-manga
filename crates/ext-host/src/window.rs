@@ -188,7 +188,17 @@ struct Open {
 }
 
 pub fn event_loop() -> EventLoop<Ask> {
-    EventLoopBuilder::<Ask>::with_user_event().build()
+    #[allow(unused_mut)]
+    let mut event_loop = EventLoopBuilder::<Ask>::with_user_event().build();
+    // On the Mac a program outside an app bundle otherwise gets its own Dock icon (the
+    // generic "exec" one) and an app-switcher entry. As an accessory it has neither; its
+    // window still comes to the front when a check needs a click.
+    #[cfg(target_os = "macos")]
+    {
+        use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
+        event_loop.set_activation_policy(ActivationPolicy::Accessory);
+    }
+    event_loop
 }
 
 pub type Proxy = EventLoopProxy<Ask>;
