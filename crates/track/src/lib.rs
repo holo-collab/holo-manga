@@ -12,7 +12,9 @@ pub mod error;
 #[cfg(any(test, feature = "fakes"))]
 pub mod fake_site;
 pub mod http;
+pub mod kavita;
 pub mod kitsu;
+pub mod komga;
 pub mod lazy;
 pub mod link;
 pub mod loopback;
@@ -25,6 +27,7 @@ pub mod scramble;
 pub mod secret;
 pub mod shikimori;
 pub mod signin;
+pub mod suwayomi;
 pub mod trackers;
 pub mod worker;
 

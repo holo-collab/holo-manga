@@ -95,6 +95,9 @@ pub fn api(id: i32) -> Option<&'static dyn Api> {
         crate::trackers::MANGAUPDATES => Some(&crate::mangaupdates::MangaUpdates),
         crate::trackers::SHIKIMORI => Some(&crate::shikimori::Shikimori),
         crate::trackers::BANGUMI => Some(&crate::bangumi::Bangumi),
+        crate::trackers::KOMGA => Some(&crate::komga::Komga),
+        crate::trackers::KAVITA => Some(&crate::kavita::Kavita),
+        crate::trackers::SUWAYOMI => Some(&crate::suwayomi::Suwayomi),
         _ => None,
     }
 }
