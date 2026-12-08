@@ -244,7 +244,7 @@ impl AppState {
         }
         let wanted: Vec<Script> = SOURCES.iter().filter(|x| self.source_ticked(x.0)).map(|x| x.1).collect();
         if wanted.is_empty() {
-            self.toast("No language ticked");
+            self.toast("Tick at least one language to read first");
             return;
         }
         let complete = wanted.iter().all(|s| self.translate_pack.contains(s));

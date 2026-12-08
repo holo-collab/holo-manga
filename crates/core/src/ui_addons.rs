@@ -203,7 +203,7 @@ impl AppState {
             return;
         }
         if self.player.as_ref().is_some_and(|p| p.torrent_hash.is_some()) {
-            self.toast("Torrentio is playing a video");
+            self.toast("Close the video first: Torrentio can't update while it is playing one.");
             return;
         }
         self.addons.tio_update.updating = true;

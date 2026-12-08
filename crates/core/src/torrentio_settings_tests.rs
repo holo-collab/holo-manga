@@ -130,7 +130,7 @@ fn a_pasted_link_is_checked_and_sent() {
     st.on_prompt_result(PROMPT_TORRENTIO_LINK, "https://example.com/qualityfilter=4k/manifest.json".into(), &db);
     assert!(sent(&st).is_empty());
     assert!(st.settings.torrentio_link.is_empty());
-    assert!(st.active_toast().unwrap().contains("Not a Torrentio link"));
+    assert!(st.active_toast().unwrap().contains("not a link from Torrentio"));
     // Torrentio's own, in either form.
     st.on_prompt_result(PROMPT_TORRENTIO_LINK, " stremio://torrentio.strem.fun/qualityfilter=4k/manifest.json ".into(), &db);
     assert_eq!(sent(&st).last().unwrap().3, "stremio://torrentio.strem.fun/qualityfilter=4k/manifest.json");

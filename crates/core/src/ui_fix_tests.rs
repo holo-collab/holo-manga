@@ -1257,7 +1257,18 @@ fn chapter_edges_say_first_and_last_in_plain_words() {
     st.reader.as_mut().unwrap().mode = ReaderMode::Rtl;
     st.reader_switch_chapter(1, 0, &db);
     let t = st.toast_msg.clone();
-    assert_eq!(t, "First chapter");
+    assert!(t.starts_with("This is the first chapter") && t.contains("right to left") && t.contains("left side to go forward"), "{t}");
+}
+
+#[test]
+fn a_failed_download_says_where_to_look() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let (mut st, m) = library_and_manga(&db);
+    let ch = db.list_chapters(m.id).unwrap().remove(0);
+    st.open_manga_detail(m, &db);
+    st.downloading_chapters.insert(ch.id, (0, 0));
+    st.on_chapter_download_done(ch.id, String::new(), Some("HTTP 404".into()), &db);
+    assert!(st.toast_msg.starts_with("Download failed: HTTP 404") && st.toast_msg.ends_with("See More > Downloads"), "{}", st.toast_msg);
 }
 
 #[test]

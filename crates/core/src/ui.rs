@@ -6311,7 +6311,7 @@ impl AppState {
                 return; // cancelled: the user already saw "Download cancelled"
             }
             self.download_ended(chapter_id, Some(Err(err.clone())));
-            self.toast(format!("Download failed: {err}"));
+            self.toast(format!("Download failed: {err}. See More > Downloads"));
             return;
         }
         self.download_ended(chapter_id, Some(Ok(())));
@@ -6666,7 +6666,14 @@ impl AppState {
             let Some(r) = self.reader.as_mut() else { return };
             let target = r.chapter_idx as isize + delta_idx;
             if target < 0 || target >= r.chapters.len() as isize {
-                let msg = if delta_idx < 0 { "Last chapter" } else { "First chapter" };
+                let msg = if delta_idx < 0 {
+                    "Last chapter".to_string()
+                } else if r.mode.reads_rtl() {
+                    let side = if self.desktop { "click" } else { "tap" };
+                    format!("This is the first chapter. Pages go right to left: {side} the left side to go forward")
+                } else {
+                    "First chapter".to_string()
+                };
                 self.toast(msg);
                 return;
             }

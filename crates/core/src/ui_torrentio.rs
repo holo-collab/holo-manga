@@ -160,7 +160,7 @@ impl AppState {
     pub(crate) fn on_torrentio_link(&mut self, text: &str, db: &MangaDb) {
         let t = text.trim();
         if !t.is_empty() && !is_torrentio_link(t) {
-            self.toast("Not a Torrentio link");
+            self.toast("That is not a link from Torrentio's configure page");
             return;
         }
         self.settings.torrentio_link = t.to_string();

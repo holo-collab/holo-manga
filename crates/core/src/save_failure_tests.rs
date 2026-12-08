@@ -112,3 +112,16 @@ fn a_tracker_change_that_cannot_be_queued_is_reported_to_the_caller() {
     assert!(!st.tracking_wish(w, &db), "not queued");
     assert!(st.take_cmds().is_empty(), "the worker is not woken for nothing");
 }
+
+#[test]
+fn a_tracker_change_saved_but_not_queued_says_to_try_again() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(2.0);
+    st.width = 780.0;
+    st.height = 1688.0;
+    signed_in_title(&db, &mut st);
+    st.open_tracking_sheet(&db);
+    db.conn().execute_batch("CREATE TRIGGER no_wishes BEFORE INSERT ON track_queue BEGIN SELECT RAISE(ABORT, 'disk said no'); END;").unwrap();
+    st.tracking_choice_pick(Choice::TrackingScore(ANILIST), 3, &db);
+    assert_eq!(st.toast_msg, "Change saved here but not queued to send. Try again.");
+}

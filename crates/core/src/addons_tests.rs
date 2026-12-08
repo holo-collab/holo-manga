@@ -861,7 +861,7 @@ fn an_update_is_refused_with_a_sentence_while_a_video_from_the_add_on_plays() {
     st.player.as_mut().unwrap().torrent_hash = Some("abc".into());
     st.addon_update(Addon::Torrentio);
     assert_eq!(cmds(&st, |c| matches!(c, AppCmd::UpdateTorrentio { .. })), 0);
-    assert_eq!(st.active_toast(), Some("Torrentio is playing a video"));
+    assert_eq!(st.active_toast(), Some("Close the video first: Torrentio can't update while it is playing one."));
     let _ = db;
 }
 

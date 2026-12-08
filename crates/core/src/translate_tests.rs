@@ -149,6 +149,15 @@ fn rows_and_taps_line_up() {
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::DownloadTranslatePack { langs } if langs == "ja,zh")));
 }
 
+/// The pack row with no language ticked says what to do.
+#[test]
+fn the_pack_row_with_no_language_ticked_says_to_tick_one() {
+    let (db, mut st) = state();
+    st.settings.translate_sources = String::new();
+    st.on_translation_row(TR_PACK, &db);
+    assert_eq!(st.toast_msg, "Tick at least one language to read first");
+}
+
 /// Reasoning steps Default, Low, Medium, High and back, and is saved.
 #[test]
 fn reasoning_row_steps_through_the_levels() {

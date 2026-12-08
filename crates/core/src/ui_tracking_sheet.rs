@@ -715,7 +715,7 @@ impl AppState {
             tz_offset_ms: self.tz_offset_ms,
         };
         if !self.tracking_wish(w, db) {
-            self.toast("Saved here, not queued");
+            self.toast("Change saved here but not queued to send. Try again.");
         }
         self.rebuild_tracking_sheet(db);
     }
