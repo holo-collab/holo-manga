@@ -993,8 +993,8 @@ impl App {
         if self.prompt_key(key, text) {
             return;
         }
-        // Big-screen mode: the keys are the controller's twin (F10 leaves the mode).
-        match input::big_key_route(self.state.big_on(), key, self.mods.shift_key()) {
+        // Big-screen mode: the keys are the controller's twin (F10 leaves the mode, Cmd+Esc too on a Mac).
+        match input::big_key_route(self.state.big_on(), key, self.mods.shift_key(), cfg!(target_os = "macos") && self.mods.super_key()) {
             input::BigKey::Pass => {}
             input::BigKey::Leave => {
                 self.state.set_big_screen(false, true, &self.db);
@@ -2056,6 +2056,7 @@ impl App {
                         ScriptKey::Home => (named(NamedKey::Home), None),
                         ScriptKey::End => (named(NamedKey::End), None),
                         ScriptKey::Space => (named(NamedKey::Space), Some(" ".into())),
+                        ScriptKey::F10 => (named(NamedKey::F10), None),
                         ScriptKey::F11 => (named(NamedKey::F11), None),
                         ScriptKey::Char(c) => (Key::Character(c.to_string().into()), Some(c.to_string())),
                     };
@@ -2911,6 +2912,7 @@ fn main() {
     state.big.input.trace = log::log_enabled!(log::Level::Debug);
     state.desktop = true;
     state.metalfx = cfg!(target_os = "macos");
+    state.big_leave_key = input::leave_key_label(cfg!(target_os = "macos"));
     reduce_motion::ask(&window_send);
     pad::start(window_send.clone());
     state.addons.pack_parts = addons::pack_parts();

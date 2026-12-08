@@ -9,7 +9,7 @@
 //! scroll -5          # wheel turns at the pointer; minus goes down the page
 //! drag 400 600 0 -300
 //! type One Piece
-//! key enter          # enter, esc, backspace
+//! key enter          # enter, esc, backspace, f10, f11; ctrl+ holds Ctrl (Cmd on a Mac)
 //! down 120 300       # presses the button and holds it
 //! up 120 300         # lets it go
 //! freeze            # real time stops moving anything; only tick does
@@ -36,6 +36,7 @@ pub enum ScriptKey {
     Home,
     End,
     Space,
+    F10,
     F11,
     /// A letter, number or sign key.
     Char(char),
@@ -106,6 +107,7 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
                     "home" => Some(ScriptKey::Home),
                     "end" => Some(ScriptKey::End),
                     "space" => Some(ScriptKey::Space),
+                    "f10" => Some(ScriptKey::F10),
                     "f11" => Some(ScriptKey::F11),
                     n if n.chars().count() == 1 => n.chars().next().map(ScriptKey::Char),
                     _ => None,
@@ -163,7 +165,7 @@ mod tests {
     fn keys_can_be_held_with_ctrl_and_include_the_editing_and_page_keys() {
         let k = |ctrl, key| Step::Key { ctrl, key };
         assert_eq!(
-            parse("key ctrl+v\nkey ctrl+left\nkey ctrl+backspace\nkey pagedown\nkey pageup\nkey home\nkey end\nkey delete\nkey up\nkey down\nkey a\n").unwrap(),
+            parse("key ctrl+v\nkey ctrl+left\nkey ctrl+backspace\nkey pagedown\nkey pageup\nkey home\nkey end\nkey delete\nkey up\nkey down\nkey a\nkey ctrl+esc\nkey f10\n").unwrap(),
             vec![
                 k(true, ScriptKey::Char('v')),
                 k(true, ScriptKey::Left),
@@ -176,6 +178,8 @@ mod tests {
                 k(false, ScriptKey::Up),
                 k(false, ScriptKey::Down),
                 k(false, ScriptKey::Char('a')),
+                k(true, ScriptKey::Escape),
+                k(false, ScriptKey::F10),
             ]
         );
         assert_eq!(parse("key ctrl+").unwrap_err(), "line 1: unknown key \"\"");

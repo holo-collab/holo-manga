@@ -1635,6 +1635,9 @@ pub struct AppState {
     pub rtx_frames: bool,
     /// The computer can run Apple's MetalFX upscaler (a Mac).
     pub metalfx: bool,
+    /// Desktop: the name of the key that leaves big-screen mode, shown on the menu's Leave row
+    /// ("" shows none).
+    pub big_leave_key: &'static str,
     /// Desktop: where pages were last sharpened, a graphics card's name or "" for the
     /// processor; None before the first page.
     pub sharpen_device: Option<String>,
@@ -2003,6 +2006,7 @@ impl AppState {
             rtx_pages: false,
             rtx_frames: false,
             metalfx: false,
+            big_leave_key: "",
             sharpen_device: None,
         }
     }
