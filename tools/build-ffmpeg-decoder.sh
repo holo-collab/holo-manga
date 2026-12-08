@@ -2,7 +2,7 @@
 # Builds Media3's own FFmpeg audio decoder module (Apache-2.0) against an LGPL FFmpeg
 # (no --enable-gpl, no --enable-nonfree) and writes android/app/libs/media3-decoder-ffmpeg-lgpl.aar.
 # Decoders: ac3 eac3 dca truehd mlp (nothing else). arm64-v8a only (the app's only ABI).
-# Run:  bash tools/build-ffmpeg-decoder.sh [work-folder]   (default /home/debian/build-ffmpeg-decoder)
+# Run:  bash tools/build-ffmpeg-decoder.sh [work-folder]   (default $HOLO_FFMPEG_WORK, else $HOME/build-ffmpeg-decoder)
 set -euo pipefail
 
 MEDIA3_TAG=1.9.2
@@ -15,7 +15,7 @@ ANDROID_API=26
 DECODERS=(ac3 eac3 dca truehd mlp)
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-WORK="${1:-/home/debian/build-ffmpeg-decoder}"
+WORK="${1:-${HOLO_FFMPEG_WORK:-$HOME/build-ffmpeg-decoder}}"
 SDK="${ANDROID_HOME:-$HOME/Android/Sdk}"
 NDK="$SDK/ndk/$NDK_VERSION"
 OUT="$REPO/android/app/libs/media3-decoder-ffmpeg-lgpl.aar"

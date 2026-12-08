@@ -26,8 +26,27 @@ pub mod worker;
 
 use std::path::PathBuf;
 
-/// Where the test models and golden pages live. They are too large for the
-/// repository; tests that need them skip when they are missing.
+/// Where the test models and golden pages live: the folder named by
+/// `HOLO_TL_ASSETS`, or `test-assets` next to where the tests run. They are too
+/// large for the repository; tests that need them skip when they are missing.
 pub fn assets() -> PathBuf {
-    std::env::var("HOLO_TL_ASSETS").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("/home/debian/ocr-bench"))
+    assets_from(std::env::var_os("HOLO_TL_ASSETS"))
+}
+
+fn assets_from(set: Option<std::ffi::OsString>) -> PathBuf {
+    set.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("test-assets"))
+}
+
+#[cfg(test)]
+mod assets_tests {
+    use super::assets_from;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    #[test]
+    fn the_assets_folder_is_the_one_asked_for_or_a_relative_default() {
+        assert_eq!(assets_from(Some(OsString::from("/data/x"))), PathBuf::from("/data/x"));
+        let d = assets_from(None);
+        assert!(d.is_relative(), "the default must not point into anyone's home folder");
+    }
 }
