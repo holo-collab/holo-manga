@@ -9744,7 +9744,7 @@ mod ui_tracking_settings;
 pub use ui_tracking_settings::{TrackAlert, TrackingQuestion};
 #[path = "ui_tracking_pages.rs"]
 mod ui_tracking_pages;
-pub use ui_tracking_pages::{LibraryMatch, LinkLibrary, LogSource, PageAct, PageEnd, PageGeo, PageRow, PageView};
+pub use ui_tracking_pages::{fit_line2, LibraryMatch, LinkLibrary, LogSource, PageAct, PageEnd, PageGeo, PageRow, PageView, Rank, Seg};
 #[path = "ui_tracking_sheet.rs"]
 mod ui_tracking_sheet;
 pub use ui_tracking_sheet::{Edit, TrackingAct, TrackingLayout, TrackingPanel, TrackingRow, TrackingSearch, TrackingSheet};

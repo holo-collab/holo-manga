@@ -63,10 +63,10 @@ fn the_log_lists_newest_first_in_plain_words() {
     st.open_tracking_log(&db);
     assert_eq!(st.screen, Screen::TrackingLog);
     let t = texts(&st);
-    assert_eq!(t[0], "AniList \u{b7} Frieren \u{b7} chapter 43 \u{b7} sent");
-    assert_eq!(t[1], "AniList \u{b7} Frieren \u{b7} status Completed \u{b7} sent");
-    assert_eq!(t[2], "AniList \u{b7} Frieren \u{b7} chapter 42 \u{b7} sent");
-    assert_eq!(st.tracking_page_rows()[0].sub, "AniList \u{b7} 09:45");
+    assert_eq!(t[0], "Frieren \u{b7} chapter 43 \u{b7} sent \u{b7} AniList \u{b7} 09:45");
+    assert_eq!(t[1], "Frieren \u{b7} status Completed \u{b7} sent \u{b7} AniList \u{b7} 09:44");
+    assert_eq!(t[2], "Frieren \u{b7} chapter 42 \u{b7} sent \u{b7} AniList \u{b7} 08:46");
+    assert_eq!(st.tracking_page_rows()[0].name, "Frieren", "the first line is the title alone");
 }
 
 #[test]
@@ -76,20 +76,55 @@ fn failures_say_why_and_show_in_the_error_colour() {
     log_row(&db, NOW - 120_000, ANILIST, "Frieren", "chapter 42", LogResult::Sent, "");
     st.open_tracking_log(&db);
     let rows = st.tracking_page_rows();
-    assert_eq!(rows[0].keep_bad, "failed", "only the result word is in the error colour: {:?}", rows[0]);
-    assert_eq!(rows[0].sub_bad, "site not reachable");
-    assert!(rows[0].text().ends_with("failed"), "the result word ends the line: {}", rows[0].text());
-    assert!(rows[1].keep_bad.is_empty() && rows[1].sub_bad.is_empty() && !rows[1].error);
+    let bad: Vec<&str> = rows[0].line2.iter().filter(|g| g.bad).map(|g| g.text.as_str()).collect();
+    assert_eq!(bad, ["failed", "site not reachable"], "only the result word and the reason are in the error colour: {:?}", rows[0]);
+    assert!(rows[1].line2.iter().all(|g| !g.bad) && !rows[1].error);
 }
 
 #[test]
-fn a_line_keeps_its_result_word_apart_so_a_long_title_is_what_gets_cut() {
+fn a_log_row_is_the_title_alone_and_then_what_result_reason_tracker_time() {
     let (db, mut st) = world();
-    log_row(&db, NOW, ANILIST, "Sousou no Frieren: Beyond Journey's End Special Edition Volume", "chapter 1200", LogResult::Sent, "");
+    log_row(&db, NOW, ANILIST, "Sousou no Frieren: Beyond Journey's End Special Edition Volume", "score 8.5", LogResult::Failed, "no connection or the site had a problem");
     st.open_tracking_log(&db);
     let r = &st.tracking_page_rows()[0];
-    assert_eq!(r.keep, " \u{b7} chapter 1200 \u{b7} sent");
-    assert_eq!((r.lead.as_str(), r.name.starts_with("Sousou")), ("AniList", true));
+    assert_eq!(r.name, "Sousou no Frieren: Beyond Journey's End Special Edition Volume");
+    let words: Vec<&str> = r.line2.iter().map(|g| g.text.as_str()).collect();
+    assert_eq!(words, ["score 8.5", "failed", "site not reachable", "AniList", "09:46"]);
+    let ranks: Vec<Rank> = r.line2.iter().map(|g| g.rank).collect();
+    assert_eq!(ranks, [Rank::Keep, Rank::Keep, Rank::Reason, Rank::Tracker, Rank::Time]);
+}
+
+/// One letter is one unit wide.
+fn units(t: &str) -> f32 {
+    t.chars().count() as f32
+}
+
+fn line_of(pieces: &[(String, bool)]) -> String {
+    pieces.iter().map(|p| p.0.as_str()).collect()
+}
+
+fn segs() -> Vec<Seg> {
+    let g = |t: &str, rank, bad| Seg { text: t.into(), bad, rank };
+    vec![g("score 8.5", Rank::Keep, false), g("failed", Rank::Keep, true), g("site not reachable", Rank::Reason, true), g("MyAnimeList", Rank::Tracker, false), g("09:26", Rank::Time, false)]
+}
+
+#[test]
+fn a_too_long_second_line_drops_the_tracker_then_the_time_then_cuts_the_reason_and_never_the_result() {
+    let full = "score 8.5 \u{b7} failed \u{b7} site not reachable \u{b7} MyAnimeList \u{b7} 09:26";
+    let all = units(full);
+    assert_eq!(line_of(&fit_line2(&segs(), all, &mut units)), full);
+    let no_tracker = line_of(&fit_line2(&segs(), all - 1.0, &mut units));
+    assert_eq!(no_tracker, "score 8.5 \u{b7} failed \u{b7} site not reachable \u{b7} 09:26", "the tracker goes first");
+    let no_time = line_of(&fit_line2(&segs(), units(&no_tracker) - 1.0, &mut units));
+    assert_eq!(no_time, "score 8.5 \u{b7} failed \u{b7} site not reachable", "then the time");
+    let cut = line_of(&fit_line2(&segs(), units(&no_time) - 3.0, &mut units));
+    assert!(cut.starts_with("score 8.5 \u{b7} failed \u{b7} site no") && cut.ends_with('\u{2026}') && units(&cut) <= units(&no_time) - 3.0, "{cut}");
+    // Even with no room at all the result word and the number stay whole.
+    let least = line_of(&fit_line2(&segs(), 1.0, &mut units));
+    assert!(least.starts_with("score 8.5 \u{b7} failed"), "{least}");
+    // Colours: the separators and the plain words are never in the error colour.
+    let p = fit_line2(&segs(), all, &mut units);
+    assert!(p.iter().filter(|x| x.1).map(|x| x.0.as_str()).eq(["failed", "site not reachable"]));
 }
 
 #[test]
@@ -119,9 +154,8 @@ fn waiting_items_are_listed_above_the_history_with_their_next_try() {
     st.open_tracking_log(&db);
     let rows = st.tracking_page_rows();
     assert_eq!(rows[0].end, PageEnd::Button("Retry now"));
-    assert_eq!(rows[1].text(), "AniList \u{b7} Frieren \u{b7} chapter 43 \u{b7} waiting");
-    assert_eq!(rows[1].sub, "AniList \u{b7} next try in 1 min");
-    assert_eq!(rows[2].text(), "AniList \u{b7} Frieren \u{b7} chapter 42 \u{b7} sent");
+    assert_eq!(rows[1].text(), "Frieren \u{b7} chapter 43 \u{b7} waiting \u{b7} AniList \u{b7} next try in 1 min");
+    assert_eq!(rows[2].text(), "Frieren \u{b7} chapter 42 \u{b7} sent \u{b7} AniList \u{b7} 08:46");
 }
 
 #[test]
@@ -132,8 +166,8 @@ fn a_stuck_item_can_be_dropped_by_hand() {
     let item = store::queue_items(db.conn()).unwrap().remove(0);
     store::failed(db.conn(), item.id, &holo_track::TrackError::Temporary("x".into()), NOW).unwrap();
     st.open_tracking_log(&db);
-    let i = st.tracking_page_rows().iter().position(|r| r.text().ends_with("stuck")).unwrap_or_else(|| panic!("{:?}", texts(&st)));
-    assert!(st.tracking_page_rows()[i].sub.ends_with("stuck for 14 days"), "{}", st.tracking_page_rows()[i].sub);
+    let i = st.tracking_page_rows().iter().position(|r| r.text().contains(" \u{b7} stuck \u{b7} ")).unwrap_or_else(|| panic!("{:?}", texts(&st)));
+    assert!(st.tracking_page_rows()[i].text().ends_with("stuck for 14 days"), "{}", st.tracking_page_rows()[i].text());
     st.cmds.clear();
     tap(&mut st, &db, i);
     let a = st.tracking_alert().expect("a question first");
@@ -552,7 +586,7 @@ fn a_skipped_lines_reason_is_plain_and_only_a_failures_is_in_the_error_colour() 
     log_row(&db, NOW - 60_000, ANILIST, "Frieren", "episode 14", LogResult::Skipped, "the list is already further");
     st.open_tracking_log(&db);
     let r = &st.tracking_page_rows()[0];
-    assert!(r.sub_bad.is_empty() && r.keep_bad.is_empty() && r.sub.ends_with("the list is already further"), "{r:?}");
+    assert!(r.line2.iter().all(|g| !g.bad) && r.line2.iter().any(|g| g.text == "the list is already further"), "{r:?}");
 }
 
 #[cfg(feature = "samples")]

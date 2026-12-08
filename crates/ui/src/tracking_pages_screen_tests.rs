@@ -195,9 +195,10 @@ fn the_log_and_library_pages_keep_the_page_rules_in_both_looks() {
     }
 }
 
-/// The result word and any number end the log's first line whole: only the title gives way.
+/// The log's second line (what, result, reason, tracker, time) fits the row at every size and
+/// look: the tracker drops first, then the time; the result word and any number are never cut.
 #[test]
-fn a_long_title_is_cut_but_the_result_word_and_number_are_not() {
+fn the_second_line_fits_and_keeps_the_result_word_and_number_whole() {
     let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
     let (mut r, _pages) = renderer(&gl);
     for size in SIZES {
@@ -205,15 +206,24 @@ fn a_long_title_is_cut_but_the_result_word_and_number_are_not() {
             let (_db, st) = state(look, dark, size, Scene::LogMixed);
             let d = st.density;
             let pal = crate::palette::palette(&st);
-            let (em, w) = (pal.px(crate::palette::Role::RowTitle, d), pal.weight(crate::palette::Role::RowTitle));
+            let (em, w) = (pal.px(crate::palette::Role::RowDesc, d), pal.weight(crate::palette::Role::RowDesc));
             let side = manga_core::ui::ui_parts::MARGIN_DP * d;
             let room = manga_core::ui::glass_parts::row_grid(manga_draw::Rect::new(side, 0.0, st.width - 2.0 * side, 56.0 * d), manga_core::ui::glass_parts::RowLead::None, manga_core::ui::glass_parts::RowEnd::Glyph, d).text_w;
-            for row in st.tracking_page_view().iter().filter(|r| !r.keep.is_empty()) {
-                let tail = format!("{}{}", row.keep, row.keep_bad);
-                let shown = r.shorten_keeping_end(&row.name, &tail, em, room, w);
-                assert!(shown.ends_with(&tail), "{}: the end stays: {shown}", size.0);
-                assert!(r.measure(&shown, em, 1.0e6, w) <= room + 1.0, "{}: it fits: {shown}", size.0);
+            let mut dropped = 0;
+            for row in st.tracking_page_view().iter().filter(|r| !r.line2.is_empty()) {
+                let pieces = manga_core::ui::fit_line2(&row.line2, room, &mut |t: &str| r.measure(t, em, 1.0e6, w));
+                let line: String = pieces.iter().map(|p| p.0.as_str()).collect();
+                for g in row.line2.iter().filter(|g| g.rank == manga_core::ui::Rank::Keep) {
+                    assert!(pieces.iter().any(|p| p.0 == g.text), "{} {look:?}: '{}' stays whole in '{line}'", size.0, g.text);
+                }
+                let wide = r.measure(&line, em, 1.0e6, w);
+                assert!(wide <= room + 1.0, "{} {look:?}: '{line}' fits ({wide} > {room})", size.0);
+                let has = |rank| pieces.iter().any(|p| row.line2.iter().any(|g| g.rank == rank && g.text == p.0));
+                assert!(has(manga_core::ui::Rank::Time) || !has(manga_core::ui::Rank::Tracker), "{} {look:?}: the tracker goes before the time: '{line}'", size.0);
+                dropped += usize::from(!has(manga_core::ui::Rank::Tracker));
+                assert!(pieces.iter().filter(|p| p.1).all(|p| row.line2.iter().any(|g| g.bad && g.text == p.0 || g.bad && p.0.ends_with('\u{2026}'))), "only the failure's words are red");
             }
+            let _ = dropped;
         }
     }
 }

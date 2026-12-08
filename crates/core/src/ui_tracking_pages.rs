@@ -46,24 +46,93 @@ pub enum PageEnd {
     Tick(bool),
 }
 
-/// One row of a page. `name` then `keep` then `keep_bad` make the first line; `keep` and
-/// `keep_bad` are never cut, the name is what gives way when the line is too long. `keep_bad`
-/// and `sub_bad` are the only words in the error colour; `error` colours a whole state line.
-#[derive(Clone, Debug, PartialEq, Default)]
+/// One row of a page. On the Sync log the first line is the title alone (`name`, cut with an
+/// ellipsis at its end only when the row is too short) and the second line is `line2`: what,
+/// result, reason, tracker, time. Only the result word and the reason of a failure are in the
+/// error colour (`bad`); `error` colours a whole state line.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PageRow {
     pub name: String,
-    pub keep: String,
-    pub keep_bad: String,
-    /// The list site, for the line read whole (the screen shows it on the second line).
-    pub lead: String,
+    /// The second line of a log row, piece by piece.
+    pub line2: Vec<Seg>,
     pub sub: String,
-    /// The reason, after `sub` and a dot, in the error colour.
-    pub sub_bad: String,
     pub end: PageEnd,
     /// Words that are not an action now (a greyed button, an empty page's line).
     pub dim: bool,
     pub error: bool,
     pub act: PageAct,
+}
+
+/// How a piece of a log row's second line is dealt with when the line is too long.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rank {
+    /// What and result: never cut.
+    Keep,
+    /// The reason: the last to give way, cut at its end.
+    Reason,
+    /// The time: dropped second.
+    Time,
+    /// The tracker's name: dropped first.
+    Tracker,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seg {
+    pub text: String,
+    pub bad: bool,
+    pub rank: Rank,
+}
+
+impl Seg {
+    fn new(text: impl Into<String>, rank: Rank, bad: bool) -> Seg {
+        Seg { text: text.into(), bad, rank }
+    }
+}
+
+const SEP: &str = " \u{b7} ";
+
+/// The pieces of a second line as they are drawn, in order, with the separators between
+/// them (plain). When `room` is too small the tracker goes first, then the time; if the line
+/// still does not fit the reason is cut at its end. What and the result are never cut.
+/// `measure` gives a text's width.
+pub fn fit_line2(segs: &[Seg], room: f32, measure: &mut dyn FnMut(&str) -> f32) -> Vec<(String, bool)> {
+    let join = |kept: &[&Seg], reason: Option<&str>| -> Vec<(String, bool)> {
+        let mut out: Vec<(String, bool)> = Vec::new();
+        for (i, s) in kept.iter().enumerate() {
+            if i > 0 {
+                out.push((SEP.to_string(), false));
+            }
+            let t = if s.rank == Rank::Reason { reason.unwrap_or(&s.text).to_string() } else { s.text.clone() };
+            out.push((t, s.bad));
+        }
+        out
+    };
+    let mut width = |v: &[(String, bool)]| measure(&v.iter().map(|p| p.0.as_str()).collect::<String>());
+    let mut kept: Vec<&Seg> = segs.iter().collect();
+    let all = join(&kept, None);
+    if width(&all) <= room {
+        return all;
+    }
+    for drop in [Rank::Tracker, Rank::Time] {
+        kept.retain(|s| s.rank != drop);
+        let v = join(&kept, None);
+        if width(&v) <= room {
+            return v;
+        }
+    }
+    // Still too long: the reason gives up its end.
+    if let Some(reason) = kept.iter().find(|s| s.rank == Rank::Reason) {
+        let chars: Vec<char> = reason.text.chars().collect();
+        for n in (1..chars.len()).rev() {
+            let cut: String = chars[..n].iter().collect::<String>().trim_end().to_string() + "\u{2026}";
+            let v = join(&kept, Some(&cut));
+            if width(&v) <= room {
+                return v;
+            }
+        }
+        return join(&kept, Some("\u{2026}"));
+    }
+    join(&kept, None)
 }
 
 impl PageRow {
@@ -74,10 +143,18 @@ impl PageRow {
         PageRow { error, ..PageRow::line(name, "", PageAct::None) }
     }
 
-    /// The first line as one piece of words.
+    /// Has a second line.
+    pub fn has_sub(&self) -> bool {
+        !self.sub.is_empty() || !self.line2.is_empty()
+    }
+
+    /// The row as one piece of words (title, then the whole second line).
     pub fn text(&self) -> String {
-        let line = format!("{}{}{}", self.name, self.keep, self.keep_bad);
-        if self.lead.is_empty() { line } else { format!("{} \u{b7} {line}", self.lead) }
+        if self.line2.is_empty() {
+            return self.name.clone();
+        }
+        let rest: Vec<&str> = self.line2.iter().map(|s| s.text.as_str()).collect();
+        format!("{} \u{b7} {}", self.name, rest.join(SEP))
     }
 }
 
@@ -325,37 +402,34 @@ impl AppState {
         for it in items {
             let w = &it.wish;
             let what = holo_track::worker::describe(w);
-            let lead = name_of(w.tracker);
-            let (keep, keep_bad, sub) = if it.stuck {
-                (format!(" \u{b7} {what} \u{b7} "), "stuck".to_string(), format!("{lead} \u{b7} stuck for 14 days"))
+            let tracker = name_of(w.tracker);
+            let mut line2 = vec![Seg::new(what, Rank::Keep, false)];
+            if it.stuck {
+                line2.push(Seg::new("stuck", Rank::Keep, true));
+                line2.push(Seg::new(tracker, Rank::Tracker, false));
+                line2.push(Seg::new("stuck for 14 days", Rank::Time, false));
             } else {
-                (format!(" \u{b7} {what} \u{b7} waiting"), String::new(), format!("{lead} \u{b7} next try {}", in_words(it.next_ms - now)))
-            };
+                line2.push(Seg::new("waiting", Rank::Keep, false));
+                line2.push(Seg::new(tracker, Rank::Tracker, false));
+                line2.push(Seg::new(format!("next try {}", in_words(it.next_ms - now)), Rank::Time, false));
+            }
             card.push(PageRow {
-                lead: lead.to_string(),
                 name: w.title.clone(),
-                keep,
-                keep_bad,
-                sub,
+                line2,
                 act: if it.stuck { PageAct::Drop(it.id) } else { PageAct::None },
                 ..Default::default()
             });
         }
         for r in &src.rows {
             let bad = matches!(r.result, LogResult::Failed | LogResult::Stuck);
-            let (keep, keep_bad) = if bad { (format!(" \u{b7} {} \u{b7} ", r.what), result_word(r.result).to_string()) } else { (format!(" \u{b7} {} \u{b7} {}", r.what, result_word(r.result)), String::new()) };
-            let reason = if r.result != LogResult::Sent && !r.why.is_empty() { short_reason(&r.why).to_string() } else { String::new() };
-            // Only a failure's reason is in the error colour; a skipped line's is plain.
-            let (reason_plain, reason_bad) = if bad { (String::new(), reason) } else { (reason, String::new()) };
-            card.push(PageRow {
-                lead: name_of(r.tracker).to_string(),
-                name: r.title.clone(),
-                keep,
-                keep_bad,
-                sub: if reason_plain.is_empty() { format!("{} \u{b7} {}", name_of(r.tracker), self.stamp(r.at_ms)) } else { format!("{} \u{b7} {} \u{b7} {reason_plain}", name_of(r.tracker), self.stamp(r.at_ms)) },
-                sub_bad: reason_bad,
-                ..Default::default()
-            });
+            let mut line2 = vec![Seg::new(r.what.clone(), Rank::Keep, false), Seg::new(result_word(r.result), Rank::Keep, bad)];
+            // Only a failure's result word and reason are in the error colour; a skipped line's reason is plain.
+            if r.result != LogResult::Sent && !r.why.is_empty() {
+                line2.push(Seg::new(short_reason(&r.why), Rank::Reason, bad));
+            }
+            line2.push(Seg::new(name_of(r.tracker), Rank::Tracker, false));
+            line2.push(Seg::new(self.stamp(r.at_ms), Rank::Time, false));
+            card.push(PageRow { name: r.title.clone(), line2, ..Default::default() });
         }
         let states = if card.is_empty() { vec![PageRow { dim: true, ..PageRow::state("Nothing sent yet", false) }] } else { Vec::new() };
         PageView::make(states, top, card, String::new(), None, false)
@@ -427,7 +501,7 @@ impl AppState {
         let d = self.density;
         let side = ui_parts::MARGIN_DP * d;
         let (x, w) = if self.modern() { (side, (self.width - 2.0 * side).max(1.0)) } else { (0.0, self.width) };
-        let row_h = |rows: &[PageRow]| self.settings_row_h_px(usize::from(rows.iter().any(|r| !r.sub.is_empty())));
+        let row_h = |rows: &[PageRow]| self.settings_row_h_px(usize::from(rows.iter().any(|r| r.has_sub())));
         let (top_row_h, card_row_h) = (row_h(v.top()), row_h(v.card()));
         let hb = self.header_bottom();
         let mut y = hb - self.scroll_y + if self.modern() { gp::PAGE_TOP_DP * d } else { 0.0 };

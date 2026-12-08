@@ -139,7 +139,7 @@ pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batc
                 PageEnd::Value(s) => SetRowKind::Value(s.clone()),
                 PageEnd::Button(w) => SetRowKind::Action(w),
             };
-            let has_sub = !row.sub.is_empty();
+            let has_sub = row.has_sub();
             let (text_x, text_w, name_base, sub_base);
             if pal.round {
                 if i > 0 {
@@ -185,25 +185,20 @@ pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batc
                 let mid = y + (h - manga_core::ui::CLASSIC_NAME_LINE_DP * d) * 0.5 + manga_core::ui::CLASSIC_NAME_LINE_DP * d * 0.5 + 0.36 * tem;
                 (text_x, text_w, name_base, sub_base) = (g.x + 18.0 * d, (right - g.x - 18.0 * d).max(8.0), if has_sub { y + 28.0 * d } else { mid }, y + 49.0 * d);
             }
-            // The first line: the name gives way; the result word and numbers stay whole.
+            // The first line: the title alone, cut with an ellipsis only when the row is too short.
             let name_ink = if row.dim { soft } else { ink };
-            let tail = format!("{}{}", row.keep, row.keep_bad);
-            let shown = if tail.is_empty() { row.name.clone() } else { r.shorten_keeping_end(&row.name, &tail, tem, text_w, tw) };
-            if !row.keep_bad.is_empty() && shown.ends_with(&row.keep_bad) {
-                let head = &shown[..shown.len() - row.keep_bad.len()];
-                let hw = r.text(gl, batch, head, text_x, name_base, tem, text_w, name_ink, tw);
-                r.text(gl, batch, &row.keep_bad, text_x + hw, name_base, tem, text_w, err, tw);
-            } else {
-                r.text(gl, batch, &shown, text_x, name_base, tem, text_w, name_ink, tw);
-            }
-            if has_sub {
-                if row.sub_bad.is_empty() {
-                    r.text(gl, batch, &row.sub, text_x, sub_base, dem, text_w, soft, dw);
-                } else {
-                    let head = format!("{} \u{b7} ", row.sub);
-                    let hw = r.text(gl, batch, &head, text_x, sub_base, dem, text_w, soft, dw);
-                    r.text(gl, batch, &row.sub_bad, text_x + hw, sub_base, dem, (text_w - hw).max(8.0), err, dw);
+            r.text(gl, batch, &row.name, text_x, name_base, tem, text_w, name_ink, tw);
+            if !row.line2.is_empty() {
+                // The second line: what, result, reason, tracker, time; the tracker drops first, then
+                // the time; the result word and numbers are never cut; the error colour is only the
+                // result word and the reason of a failure.
+                let pieces = manga_core::ui::fit_line2(&row.line2, text_w, &mut |t: &str| r.measure(t, dem, 1.0e6, dw));
+                let mut x = text_x;
+                for (t, bad) in &pieces {
+                    x += r.text(gl, batch, t, x, sub_base, dem, 1.0e6, if *bad { err } else { soft }, dw);
                 }
+            } else if has_sub {
+                r.text(gl, batch, &row.sub, text_x, sub_base, dem, text_w, soft, dw);
             }
         }
     };
