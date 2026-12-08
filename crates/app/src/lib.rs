@@ -2117,6 +2117,8 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::PlayerLookChanged => {}
             // Full screen is the computer window's; the phone is always full screen.
             AppCmd::ToggleFullscreen => {}
+            // Big-screen mode and its on-screen keyboard are for the computer app only.
+            AppCmd::BigScreen { .. } | AppCmd::KeyboardEdit(_) => {}
             AppCmd::Haptic => {
                 env.call_method(obj, jni_str!("onHaptic"), jni_sig!("()V"), &[])?;
             }
