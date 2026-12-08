@@ -61,10 +61,11 @@ fn test_clients(t: i32, on: Platform) -> Option<Client> {
         (MYANIMELIST, Platform::Phone) => ("test-client", "", "holomanga://myanimelist-auth"),
         (MYANIMELIST, Platform::Desktop) => ("test-client", "", "http://127.0.0.1:47821/myanimelist"),
         (crate::trackers::KITSU, _) => ("test-client", "test-secret", ""),
-        (crate::trackers::SHIKIMORI, Platform::Phone) => ("test-client", "test-secret", "holomanga://shikimori-auth"),
-        (crate::trackers::SHIKIMORI, Platform::Desktop) => ("test-client", "test-secret", "http://127.0.0.1:47821/shikimori"),
-        (crate::trackers::BANGUMI, Platform::Phone) => ("test-client", "test-secret", "holomanga://bangumi-auth"),
-        (crate::trackers::BANGUMI, Platform::Desktop) => ("test-client", "test-secret", "http://127.0.0.1:47821/bangumi"),
+        // The real sites hold one registration per platform, with its own id and secret.
+        (crate::trackers::SHIKIMORI, Platform::Phone) => ("shiki-phone", "secret-phone", "holomanga://shikimori-auth"),
+        (crate::trackers::SHIKIMORI, Platform::Desktop) => ("shiki-desktop", "secret-desktop", "http://127.0.0.1:47821/shikimori"),
+        (crate::trackers::BANGUMI, Platform::Phone) => ("bgm-phone", "secret-phone", "holomanga://bangumi-auth"),
+        (crate::trackers::BANGUMI, Platform::Desktop) => ("bgm-desktop", "secret-desktop", "http://127.0.0.1:47821/bangumi"),
         (crate::trackers::COMICK, Platform::Phone) => ("test-client", "", "dev.mangareader.app:/comick-auth"),
         (crate::trackers::COMICK, Platform::Desktop) => ("test-client", "", "http://127.0.0.1:47821/comick"),
         (crate::trackers::MANGABAKA, Platform::Phone) => ("test-client", "", "holomanga://mangabaka-auth"),
@@ -185,12 +186,12 @@ impl H {
 
     fn account(&self, tracker: i32, token: &str) {
         let renew = (tracker == MYANIMELIST).then(|| Token::new("ren-1".into()));
-        save_account(&self.dir, &Account { tracker, token: Token::new(token.into()), renew, expires_ms: 0, expired: false, user: String::new() }).unwrap();
+        save_account(&self.dir, &Account { tracker, token: Token::new(token.into()), renew, expires_ms: 0, expired: false, user: String::new(), client: None }).unwrap();
     }
 
     /// An account that already knows the site's name for the person.
     fn account_of(&self, tracker: i32, token: &str, user: &str) {
-        save_account(&self.dir, &Account { tracker, token: Token::new(token.into()), renew: None, expires_ms: 0, expired: false, user: user.into() }).unwrap();
+        save_account(&self.dir, &Account { tracker, token: Token::new(token.into()), renew: None, expires_ms: 0, expired: false, user: user.into(), client: None }).unwrap();
     }
 
     fn link(&self, manga: i64, tracker: i32, total: i32) {
@@ -619,7 +620,7 @@ fn a_bangumi_return_comes_back_through_the_listener() {
     let (h, page) = listener_sign_in(crate::trackers::BANGUMI, vec![FakeAnswer::Json(200, MAL_TOKENS), FakeAnswer::Json(200, r#"{"username":"holo","nickname":"Holo"}"#)], "/bangumi?code=made-up-code&state={st}");
     assert!(page.contains(crate::loopback::SIGNED_IN_PAGE_WORDS), "{page}");
     h.wait_for("a sign-in", |e| matches!(e, Event::SignedIn { .. }));
-    assert!(h.bodies()[0].contains("client_secret=test-secret") && h.bodies()[0].contains("code=made-up-code"), "{}", h.bodies()[0]);
+    assert!(h.bodies()[0].contains("client_secret=secret-desktop") && h.bodies()[0].contains("code=made-up-code"), "{}", h.bodies()[0]);
 }
 
 #[test]
@@ -700,7 +701,7 @@ fn a_cancelled_sign_in_does_not_report_a_timeout() {
 #[test]
 fn mal_renews_once_then_sends() {
     let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, MAL_TOKENS), FakeAnswer::Json(200, MAL_ENTRY), FakeAnswer::Json(200, MAL_SAVED)]);
-    save_account(&h.dir, &Account { tracker: MYANIMELIST, token: Token::new("tok-old".into()), renew: Some(Token::new("ren-1".into())), expires_ms: T0 - 1000, expired: false, user: String::new() }).unwrap();
+    save_account(&h.dir, &Account { tracker: MYANIMELIST, token: Token::new("tok-old".into()), renew: Some(Token::new("ren-1".into())), expires_ms: T0 - 1000, expired: false, user: String::new(), client: None }).unwrap();
     h.link(1, MYANIMELIST, 120);
     h.wish(1, MYANIMELIST, Field::Progress, 43.0, T0);
     h.poke();
@@ -717,7 +718,7 @@ fn mal_renews_once_then_sends() {
 #[test]
 fn a_token_ending_within_five_minutes_is_renewed_first() {
     let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, MAL_TOKENS), FakeAnswer::Json(200, MAL_ENTRY), FakeAnswer::Json(200, MAL_SAVED)]);
-    save_account(&h.dir, &Account { tracker: MYANIMELIST, token: Token::new("tok-old".into()), renew: Some(Token::new("ren-1".into())), expires_ms: T0 + 240_000, expired: false, user: String::new() }).unwrap();
+    save_account(&h.dir, &Account { tracker: MYANIMELIST, token: Token::new("tok-old".into()), renew: Some(Token::new("ren-1".into())), expires_ms: T0 + 240_000, expired: false, user: String::new(), client: None }).unwrap();
     h.link(1, MYANIMELIST, 120);
     h.wish(1, MYANIMELIST, Field::Progress, 43.0, T0);
     h.poke();
@@ -728,7 +729,7 @@ fn a_token_ending_within_five_minutes_is_renewed_first() {
 #[test]
 fn a_token_with_more_than_five_minutes_left_is_not_renewed() {
     let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, MAL_ENTRY), FakeAnswer::Json(200, MAL_SAVED)]);
-    save_account(&h.dir, &Account { tracker: MYANIMELIST, token: Token::new("tok-old".into()), renew: Some(Token::new("ren-1".into())), expires_ms: T0 + 400_000, expired: false, user: String::new() }).unwrap();
+    save_account(&h.dir, &Account { tracker: MYANIMELIST, token: Token::new("tok-old".into()), renew: Some(Token::new("ren-1".into())), expires_ms: T0 + 400_000, expired: false, user: String::new(), client: None }).unwrap();
     h.link(1, MYANIMELIST, 120);
     h.wish(1, MYANIMELIST, Field::Progress, 43.0, T0);
     h.poke();
@@ -754,7 +755,7 @@ fn a_sign_in_keeps_the_sites_user() {
 #[test]
 fn a_refused_renewal_asks_for_a_new_sign_in() {
     let mut h = H::new(clk!(), vec![FakeAnswer::Json(400, r#"{"error":"invalid_grant"}"#)]);
-    save_account(&h.dir, &Account { tracker: MYANIMELIST, token: Token::new("tok-old".into()), renew: Some(Token::new("ren-1".into())), expires_ms: T0 - 1000, expired: false, user: String::new() }).unwrap();
+    save_account(&h.dir, &Account { tracker: MYANIMELIST, token: Token::new("tok-old".into()), renew: Some(Token::new("ren-1".into())), expires_ms: T0 - 1000, expired: false, user: String::new(), client: None }).unwrap();
     h.link(1, MYANIMELIST, 120);
     h.wish(1, MYANIMELIST, Field::Progress, 43.0, T0);
     let evs = h.poke();
@@ -1380,7 +1381,7 @@ fn no_log_line_carries_a_password() {
 fn kitsu_renews_with_its_pair() {
     let kitsu = crate::trackers::KITSU;
     let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/kitsu_tokens.json")), FakeAnswer::Json(200, KITSU_HELD), FakeAnswer::Json(200, KITSU_HELD_SAVED)]);
-    save_account(&h.dir, &Account { tracker: kitsu, token: Token::new("old".into()), renew: Some(Token::new("ren-k".into())), expires_ms: T0 - 1, expired: false, user: "5001".into() }).unwrap();
+    save_account(&h.dir, &Account { tracker: kitsu, token: Token::new("old".into()), renew: Some(Token::new("ren-k".into())), expires_ms: T0 - 1, expired: false, user: "5001".into(), client: None }).unwrap();
     h.link(1, kitsu, 120);
     h.wish(1, kitsu, Field::Progress, 43.0, T0);
     h.poke();
@@ -1637,8 +1638,8 @@ fn a_token_refused_twice_waits_and_does_not_sign_the_switch_out() {
 #[test]
 fn a_switch_counts_as_signed_in_without_a_token() {
     let d = test_dir("switch");
-    save_account(&d, &Account { tracker: KOMGA, token: Token::new(String::new()), renew: None, expires_ms: 0, expired: false, user: String::new() }).unwrap();
-    save_account(&d, &Account { tracker: ANILIST, token: Token::new(String::new()), renew: None, expires_ms: 0, expired: false, user: String::new() }).unwrap();
+    save_account(&d, &Account { tracker: KOMGA, token: Token::new(String::new()), renew: None, expires_ms: 0, expired: false, user: String::new(), client: None }).unwrap();
+    save_account(&d, &Account { tracker: ANILIST, token: Token::new(String::new()), renew: None, expires_ms: 0, expired: false, user: String::new(), client: None }).unwrap();
     let got = load_accounts(&d);
     assert_eq!(got.iter().map(|a| a.tracker).collect::<Vec<_>>(), vec![KOMGA], "an empty token is a switch only for a self-hosted site");
     let _ = std::fs::remove_dir_all(&d);
@@ -1760,7 +1761,7 @@ fn hikka_link(h: &H, manga: i64) {
 fn a_hikka_token_near_its_end_is_extended() {
     let hk = crate::trackers::HIKKA;
     let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/hikka_me.json")), FakeAnswer::Json(200, include_str!("../testdata/hikka_token_info.json")), FakeAnswer::Json(200, HIKKA_READ), FakeAnswer::Json(200, leak(HIKKA_READ.replace("\"chapters\":42,", "\"chapters\":43,")))]);
-    save_account(&h.dir, &Account { tracker: hk, token: Token::new("tok-old".into()), renew: None, expires_ms: T0 + 240_000, expired: false, user: String::new() }).unwrap();
+    save_account(&h.dir, &Account { tracker: hk, token: Token::new("tok-old".into()), renew: None, expires_ms: T0 + 240_000, expired: false, user: String::new(), client: None }).unwrap();
     hikka_link(&h, 1);
     h.wish(1, hk, Field::Progress, 43.0, T0);
     h.poke();
@@ -1776,7 +1777,7 @@ fn a_hikka_token_near_its_end_is_extended() {
 fn a_hikka_token_with_time_left_is_not_extended() {
     let hk = crate::trackers::HIKKA;
     let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, HIKKA_READ)]);
-    save_account(&h.dir, &Account { tracker: hk, token: Token::new("tok-old".into()), renew: None, expires_ms: T0 + 400_000, expired: false, user: String::new() }).unwrap();
+    save_account(&h.dir, &Account { tracker: hk, token: Token::new("tok-old".into()), renew: None, expires_ms: T0 + 400_000, expired: false, user: String::new(), client: None }).unwrap();
     hikka_link(&h, 1);
     h.wish(1, hk, Field::Progress, 43.0, T0);
     h.poke();
@@ -1787,7 +1788,7 @@ fn a_hikka_token_with_time_left_is_not_extended() {
 fn a_refused_hikka_extension_asks_for_a_new_sign_in() {
     let hk = crate::trackers::HIKKA;
     let mut h = H::new(clk!(), vec![FakeAnswer::Json(401, r#"{"code":"auth:invalid_token","message":"x"}"#)]);
-    save_account(&h.dir, &Account { tracker: hk, token: Token::new("tok-old".into()), renew: None, expires_ms: T0 + 240_000, expired: false, user: String::new() }).unwrap();
+    save_account(&h.dir, &Account { tracker: hk, token: Token::new("tok-old".into()), renew: None, expires_ms: T0 + 240_000, expired: false, user: String::new(), client: None }).unwrap();
     hikka_link(&h, 1);
     h.wish(1, hk, Field::Progress, 43.0, T0);
     let evs = h.poke();
@@ -1856,7 +1857,7 @@ fn a_mangabaka_token_near_its_end_is_renewed_and_the_entry_is_written() {
             FakeAnswer::Json(200, r#"{"status":200,"data":true}"#),
         ],
     );
-    save_account(&h.dir, &Account { tracker: mb, token: Token::new("tok-old".into()), renew: Some(Token::new("ren-1".into())), expires_ms: T0 + 240_000, expired: false, user: String::new() }).unwrap();
+    save_account(&h.dir, &Account { tracker: mb, token: Token::new("tok-old".into()), renew: Some(Token::new("ren-1".into())), expires_ms: T0 + 240_000, expired: false, user: String::new(), client: None }).unwrap();
     h.link(1, mb, 0);
     h.wish(1, mb, Field::Progress, 43.0, T0);
     h.poke();
@@ -1960,4 +1961,76 @@ fn a_taken_sign_in_is_checked_with_the_site_and_fills_its_name() {
     let evs = h.job(Job::CheckAccount { tracker: ANILIST });
     assert!(!has(&evs, |e| matches!(e, Event::SignedIn { .. })));
     assert_eq!(h.site.count(), before);
+}
+
+const SHIKI_TOKENS: &str = include_str!("../testdata/shiki_tokens.json");
+
+fn expired_shiki(h: &H, client: Option<Platform>) {
+    save_account(&h.dir, &Account { tracker: crate::trackers::SHIKIMORI, token: Token::new("old".into()), renew: Some(Token::new("ren-s".into())), expires_ms: T0 - 1, expired: false, user: "4242".into(), client }).unwrap();
+}
+
+#[test]
+fn a_site_that_refuses_the_renewal_client_asks_for_a_new_sign_in() {
+    let shiki = crate::trackers::SHIKIMORI;
+    // Known to belong to this device's registration: nothing else to try.
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(401, r#"{"error":"invalid_client"}"#)]);
+    expired_shiki(&h, Some(Platform::Phone));
+    let evs = h.job(Job::CheckAccount { tracker: shiki });
+    assert!(has(&evs, |e| matches!(e, Event::NeedsSignIn { tracker } if *tracker == shiki)), "{evs:?}");
+    assert!(load_accounts(&h.dir)[0].expired);
+    assert_eq!(h.site.count(), 1);
+}
+
+#[test]
+fn a_sign_in_from_a_computer_renews_on_a_phone_with_the_computers_registration() {
+    let shiki = crate::trackers::SHIKIMORI;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, SHIKI_TOKENS), FakeAnswer::Json(200, SHIKI_USER)]);
+    expired_shiki(&h, Some(Platform::Desktop));
+    let evs = h.job(Job::CheckAccount { tracker: shiki });
+    assert!(has(&evs, |e| matches!(e, Event::SignedIn { .. })), "{evs:?}");
+    let b = &h.bodies()[0];
+    assert!(b.contains("client_id=shiki-desktop") && b.contains("client_secret=secret-desktop") && !b.contains("phone"), "{b}");
+    let a = &load_accounts(&h.dir)[0];
+    assert!(!a.expired && a.token.expose() != "old");
+    assert_eq!(a.client, Some(Platform::Desktop), "still the computer's");
+}
+
+#[test]
+fn a_sign_in_from_a_phone_renews_on_a_computer_with_the_phones_registration() {
+    let bgm = crate::trackers::BANGUMI;
+    let mut h = H::build(clk!(), vec![FakeAnswer::Json(200, SHIKI_TOKENS), FakeAnswer::Json(200, r#"{"username":"holo","nickname":"Holo"}"#)], Platform::Desktop, 0, None);
+    save_account(&h.dir, &Account { tracker: bgm, token: Token::new("old".into()), renew: Some(Token::new("ren-b".into())), expires_ms: T0 - 1, expired: false, user: "holo".into(), client: Some(Platform::Phone) }).unwrap();
+    h.job(Job::CheckAccount { tracker: bgm });
+    let b = &h.bodies()[0];
+    assert!(b.contains("client_id=bgm-phone") && b.contains("client_secret=secret-phone") && b.contains("redirect_uri=holomanga%3A%2F%2Fbangumi-auth"), "{b}");
+    assert_eq!(load_accounts(&h.dir)[0].client, Some(Platform::Phone));
+}
+
+#[test]
+fn a_sign_in_of_unknown_origin_tries_the_other_registration_once() {
+    let shiki = crate::trackers::SHIKIMORI;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(401, r#"{"error":"invalid_client"}"#), FakeAnswer::Json(200, SHIKI_TOKENS), FakeAnswer::Json(200, SHIKI_USER)]);
+    expired_shiki(&h, None);
+    let evs = h.job(Job::CheckAccount { tracker: shiki });
+    assert!(has(&evs, |e| matches!(e, Event::SignedIn { .. })), "{evs:?}");
+    assert!(h.bodies()[0].contains("client_id=shiki-phone"), "this device's first: {}", h.bodies()[0]);
+    assert!(h.bodies()[1].contains("client_id=shiki-desktop"), "then the other: {}", h.bodies()[1]);
+    assert_eq!(load_accounts(&h.dir)[0].client, Some(Platform::Desktop), "remembered");
+}
+
+#[test]
+fn a_sign_in_of_unknown_origin_that_neither_registration_renews_asks_for_a_new_one() {
+    let shiki = crate::trackers::SHIKIMORI;
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(401, r#"{"error":"invalid_client"}"#), FakeAnswer::Same]);
+    expired_shiki(&h, None);
+    let evs = h.job(Job::CheckAccount { tracker: shiki });
+    assert!(has(&evs, |e| matches!(e, Event::NeedsSignIn { tracker } if *tracker == shiki)), "{evs:?}");
+    assert_eq!(h.site.count(), 2, "two asks, no more");
+}
+
+#[test]
+fn a_new_sign_in_remembers_which_registration_it_was_made_with() {
+    let (h, _page) = listener_sign_in(crate::trackers::SHIKIMORI, vec![FakeAnswer::Json(200, SHIKI_TOKENS), FakeAnswer::Json(200, include_str!("../testdata/shiki_user.json"))], "/shikimori?code=made-up-code&state={st}");
+    h.wait_for("a sign-in", |e| matches!(e, Event::SignedIn { .. }));
+    assert_eq!(load_accounts(&h.dir)[0].client, Some(Platform::Desktop));
 }

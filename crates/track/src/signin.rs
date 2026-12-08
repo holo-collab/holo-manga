@@ -408,6 +408,12 @@ pub fn read_extension(tracker: i32, body: &str) -> Result<i64, TrackError> {
 }
 
 /// Reads the reply to `exchange` or `renew`.
+/// Whether a token reply says the site does not know the client it was sent (the registration
+/// the token was issued to is not the one that asked to renew it).
+pub fn client_refused(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body).is_ok_and(|v| v["error"].as_str() == Some("invalid_client"))
+}
+
 pub fn read_tokens(tracker: i32, body: &str, now_ms: i64) -> Result<Account, TrackError> {
     if tracker == MANGAUPDATES {
         return read_session(body);
@@ -441,6 +447,7 @@ pub fn read_tokens(tracker: i32, body: &str, now_ms: i64) -> Result<Account, Tra
         expires_ms: v["expires_in"].as_i64().map_or(0, |s| started_ms + s * 1000),
         expired: false,
         user: String::new(),
+        client: None,
     })
 }
 
@@ -462,6 +469,7 @@ fn read_ending_at(tracker: i32, body: &str) -> Result<Account, TrackError> {
         expires_ms: v["expires_at"].as_i64().filter(|s| *s > 0).map_or(0, |s| s * 1000),
         expired: false,
         user: String::new(),
+        client: None,
     })
 }
 
@@ -494,6 +502,7 @@ fn read_hikka(body: &str) -> Result<Account, TrackError> {
         expires_ms: v["expiration"].as_i64().filter(|s| *s > 0).map_or(0, |s| s * 1000),
         expired: false,
         user: String::new(),
+        client: None,
     })
 }
 
@@ -505,7 +514,7 @@ fn read_session(body: &str) -> Result<Account, TrackError> {
     let ctx = &v["context"];
     let token = ctx["session_token"].as_str().filter(|t| !t.is_empty()).ok_or(TrackError::SignedOut)?;
     let user = ctx["uid"].as_i64().map(|n| n.to_string()).or_else(|| ctx["uid"].as_str().map(str::to_string)).unwrap_or_default();
-    Ok(Account { tracker: MANGAUPDATES, token: Token::new(token.to_string()), renew: None, expires_ms: 0, expired: false, user })
+    Ok(Account { tracker: MANGAUPDATES, token: Token::new(token.to_string()), renew: None, expires_ms: 0, expired: false, user, client: None })
 }
 
 #[cfg(test)]

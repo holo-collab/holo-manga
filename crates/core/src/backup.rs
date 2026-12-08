@@ -876,6 +876,7 @@ fn read_mihon_sign_ins(pb: &[u8], allow: impl Fn(i32) -> bool) -> Vec<holo_track
         expires_ms,
         expired: false,
         user,
+        client: None,
     };
     let mut out = Vec::new();
     if let Some(token) = find(&passwords, MANGAUPDATES) {
@@ -914,13 +915,19 @@ fn holo_sign_ins(pb: &[u8]) -> Vec<holo_track::accounts::Account> {
         if (n, wt) != (HOLO_SIGN_INS, 2) {
             return;
         }
-        let (mut tracker, mut token, mut renew, mut expires, mut user) = (0i64, String::new(), String::new(), 0i64, String::new());
+        let (mut tracker, mut token, mut renew, mut expires, mut user, mut client) = (0i64, String::new(), String::new(), 0i64, String::new(), None);
         for_each_field(b, |fn_num, wt, v, fb| match (fn_num, wt) {
             (1, 0) => tracker = v as i64,
             (2, 2) => token = as_str(fb),
             (3, 2) => renew = as_str(fb),
             (4, 0) => expires = v as i64,
             (5, 2) => user = as_str(fb),
+            // Which of the app's registrations the token was issued to, so it is renewed with it.
+            (6, 0) => client = match v {
+                1 => Some(holo_track::Platform::Phone),
+                2 => Some(holo_track::Platform::Desktop),
+                _ => None,
+            },
             _ => {}
         });
         // A site this build does not know, or a message with no token, is no sign-in.
@@ -934,6 +941,7 @@ fn holo_sign_ins(pb: &[u8]) -> Vec<holo_track::accounts::Account> {
             expires_ms: expires,
             expired: false,
             user,
+            client,
         });
     });
     out
@@ -952,6 +960,9 @@ fn write_sign_ins(pb: &mut Vec<u8>, sign_ins: &[holo_track::accounts::Account]) 
         }
         write_i64(&mut m, 4, a.expires_ms);
         write_str(&mut m, 5, &a.user);
+        if let Some(p) = a.client {
+            write_i64(&mut m, 6, if p == holo_track::Platform::Phone { 1 } else { 2 });
+        }
         write_bytes(pb, HOLO_SIGN_INS, &m);
         n += 1;
     }
@@ -2625,6 +2636,7 @@ mod tests {
             expires_ms: 1_800_000_000_000,
             expired: false,
             user: "4242".into(),
+            client: Some(holo_track::Platform::Desktop),
         }
     }
 

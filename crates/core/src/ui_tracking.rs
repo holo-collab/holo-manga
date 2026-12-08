@@ -135,7 +135,7 @@ impl AppState {
             return;
         }
         if let Some(dir) = self.tracking.data_dir.clone() {
-            let a = holo_track::accounts::Account { tracker, token: Token::new(String::new()), renew: None, expires_ms: 0, expired: false, user: String::new() };
+            let a = holo_track::accounts::Account { tracker, token: Token::new(String::new()), renew: None, expires_ms: 0, expired: false, user: String::new(), client: None };
             if holo_track::accounts::save_account(&dir, &a).is_err() {
                 self.toast(format!("Could not turn on {}", tracker_name(tracker)));
                 return;

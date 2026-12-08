@@ -357,7 +357,7 @@ fn start_reports_sign_in_without_starting_anything() {
     st.on_tracking_start(&dir, vec![], &db);
     assert!(st.take_cmds().is_empty());
     // With an account file, it is on and asks for the worker and the phone job.
-    save_account(&dir, &Account { tracker: ANILIST, token: Token::new("tok".into()), renew: None, expires_ms: 0, expired: false, user: String::new() }).unwrap();
+    save_account(&dir, &Account { tracker: ANILIST, token: Token::new("tok".into()), renew: None, expires_ms: 0, expired: false, user: String::new(), client: None }).unwrap();
     db.set_setting("tracking_name_2", "Holo Tester").unwrap();
     st.on_tracking_start(&dir, vec![ANILIST], &db);
     assert!(st.tracking_on());
@@ -547,7 +547,7 @@ fn signed_in_with_file(st: &mut AppState, db: &MangaDb, token: &str) -> std::pat
     let dir = std::env::temp_dir().join(format!("holo-bk-signins-{}-{}", std::process::id(), token));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    save_account(&dir, &Account { tracker: ANILIST, token: Token::new(token.into()), renew: None, expires_ms: 0, expired: false, user: String::new() }).unwrap();
+    save_account(&dir, &Account { tracker: ANILIST, token: Token::new(token.into()), renew: None, expires_ms: 0, expired: false, user: String::new(), client: None }).unwrap();
     st.on_tracking_start(&dir, vec![ANILIST], db);
     dir
 }

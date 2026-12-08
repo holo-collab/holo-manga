@@ -363,22 +363,46 @@ impl Core {
 
     // ---- authorised calls ----
 
-    /// Swaps the renewal token for a new access token (MyAnimeList).
+    /// Swaps the renewal token for a new access token. It is asked with the registration that
+    /// issued the token (the app holds both the phone's and the computer's), so a sign-in
+    /// restored from the other kind of device still renews. When that is not known, this
+    /// device's own is tried first and, if the site does not know it, the other one once.
     fn renew(&mut self, acct: &mut Account) -> Result<(), Halt> {
-        let (Some(c), Some(old)) = ((self.cfg.clients)(acct.tracker, self.cfg.on), acct.renew.clone()) else {
-            return Err(TrackError::SignedOut.into());
+        let Some(old) = acct.renew.clone() else { return Err(TrackError::SignedOut.into()) };
+        let other = |p: Platform| if p == Platform::Phone { Platform::Desktop } else { Platform::Phone };
+        let (first, second) = match acct.client {
+            Some(p) => (p, None),
+            None => (self.cfg.on, Some(other(self.cfg.on))),
         };
-        let Some(req) = signin::renew(acct.tracker, &c, &old) else { return Err(TrackError::SignedOut.into()) };
-        let reply = self.raw(acct.tracker, &req, false)?;
-        let new = self.read_token_reply(acct.tracker, &reply)?;
+        let mut tried = first;
+        let mut reply = self.renew_with(acct.tracker, tried, &old)?;
+        if let (true, Some(p)) = (signin::client_refused(&reply.body), second) {
+            if (self.cfg.clients)(acct.tracker, p).is_some() {
+                tried = p;
+                reply = self.renew_with(acct.tracker, tried, &old)?;
+            }
+        }
+        // A site that does not know the client asking to renew can never renew this token: the
+        // person signs in again, rather than every call failing for good with no word of it.
+        let new = match self.read_token_reply(acct.tracker, &reply) {
+            Err(TrackError::Permanent(_)) if signin::client_refused(&reply.body) => return Err(TrackError::SignedOut.into()),
+            other => other?,
+        };
         acct.token = new.token;
         acct.renew = new.renew.or(Some(old));
         acct.expires_ms = new.expires_ms;
         acct.expired = false;
+        acct.client = Some(tried);
         if save_account(&self.cfg.data_dir, acct).is_err() {
             log::warn!("a renewed sign-in could not be saved");
         }
         Ok(())
+    }
+
+    fn renew_with(&mut self, tracker: i32, on: Platform, old: &Token) -> Result<HttpReply, Halt> {
+        let Some(c) = (self.cfg.clients)(tracker, on) else { return Err(TrackError::SignedOut.into()) };
+        let Some(req) = signin::renew(tracker, &c, old) else { return Err(TrackError::SignedOut.into()) };
+        self.raw(tracker, &req, false)
     }
 
     /// Keeps a token with no renewal token alive (Hikka): two requests with it, the second says
@@ -503,7 +527,7 @@ impl Core {
                 Halt::Fail(e) => Halt::Fail(hosted_trouble(e)),
                 other => other,
             })? } else { Token::new(String::new()) };
-            let mut acct = Account { tracker, token, renew: None, expires_ms: 0, expired: false, user: String::new() };
+            let mut acct = Account { tracker, token, renew: None, expires_ms: 0, expired: false, user: String::new(), client: None };
             match run(self, &mut acct) {
                 Err(Halt::Fail(TrackError::SignedOut)) => {
                     if tracker == KAVITA {
@@ -1044,6 +1068,7 @@ impl Core {
         if account.user.is_empty() {
             account.user = user;
         }
+        account.client = Some(self.cfg.on);
         if save_account(&self.cfg.data_dir, &account).is_err() {
             return self.fail_sign_in("The sign-in could not be saved.");
         }
@@ -1083,9 +1108,11 @@ impl Core {
                 return;
             }
         };
+        let mut signed_with = self.cfg.on;
         let (tracker, mut account) = match got {
-            Returned::Token { tracker, token, expires_ms } => (tracker, Account { tracker, token, renew: None, expires_ms, expired: false, user: String::new() }),
+            Returned::Token { tracker, token, expires_ms } => (tracker, Account { tracker, token, renew: None, expires_ms, expired: false, user: String::new(), client: None }),
             Returned::Code { tracker, code, verifier, on } => {
+                signed_with = on;
                 let Some(client) = (self.cfg.clients)(tracker, on) else {
                     self.fail_sign_in("This build cannot sign in to that site yet.");
                     return;
@@ -1128,6 +1155,7 @@ impl Core {
             }
         };
         account.user = user;
+        account.client = Some(signed_with);
         if save_account(&self.cfg.data_dir, &account).is_err() {
             self.fail_sign_in("The sign-in could not be saved.");
             return;

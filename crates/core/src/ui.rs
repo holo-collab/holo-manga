@@ -10461,6 +10461,9 @@ mod tracking_tests;
 #[path = "tracking_settings_tests.rs"]
 mod tracking_settings_tests;
 #[cfg(test)]
+#[path = "restore_signins_tests.rs"]
+mod restore_signins_tests;
+#[cfg(test)]
 #[path = "tracking_hidden_tests.rs"]
 mod tracking_hidden_tests;
 #[cfg(test)]
