@@ -16,6 +16,7 @@
 mod host;
 mod paths;
 mod script;
+mod start;
 
 #[cfg(target_os = "ios")]
 mod app;
