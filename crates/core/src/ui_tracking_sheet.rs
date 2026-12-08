@@ -509,7 +509,13 @@ impl AppState {
             Field::Private => l.private = value != 0.0,
             _ => {}
         }
-        let _ = store::save_link(db.conn(), m.id, &l);
+        if let Err(e) = store::save_link(db.conn(), m.id, &l) {
+            // The sheet is built from what is saved, so it keeps showing the old value.
+            log::warn!("a tracking change typed in the sheet could not be saved: {e}");
+            self.toast("Change not saved. Try again.");
+            self.rebuild_tracking_sheet(db);
+            return;
+        }
         let w = Wish {
             manga_id: m.id,
             tracker: l.tracker_id,
@@ -522,7 +528,9 @@ impl AppState {
             first_read_ms: 0,
             tz_offset_ms: self.tz_offset_ms,
         };
-        self.tracking_wish(w, db);
+        if !self.tracking_wish(w, db) {
+            self.toast("Change saved here but not queued to send. Try again.");
+        }
         self.rebuild_tracking_sheet(db);
     }
 
@@ -579,7 +587,10 @@ impl AppState {
                 let low = db.list_chapters(m.id).unwrap_or_default().into_iter().map(|c| Self::tracking_number(&c)).filter(|n| *n > 0.0).fold(f32::MAX, f32::min);
                 if low < f32::MAX {
                     l.episode_offset = low.floor() as i32 - 1;
-                    let _ = store::save_link(db.conn(), m.id, &l);
+                    if let Err(e) = store::save_link(db.conn(), m.id, &l) {
+                        log::warn!("a tracking offset could not be saved: {e}");
+                        self.toast("Change not saved. Try again.");
+                    }
                     self.rebuild_tracking_sheet(db);
                 }
             }
@@ -895,7 +906,15 @@ impl AppState {
                 }
             }
         }
-        let _ = store::save_link(db.conn(), m.id, &l);
+        if let Err(e) = store::save_link(db.conn(), m.id, &l) {
+            // What the site answered is not kept, so nothing is sent on top of it.
+            log::warn!("a tracking link could not be saved: {e}");
+            if self.tracking.sheet.as_ref().is_some_and(|s| s.manga_id == m.id) {
+                self.toast("Change not saved. Try again.");
+            }
+            self.rebuild_tracking_sheet(db);
+            return;
+        }
         if let Some((field, value)) = wish {
             let w = Wish { manga_id: m.id, tracker, media, field, value, by_hand: false, title: m.title.clone(), not_before_ms: 0, first_read_ms: first_read, tz_offset_ms: self.tz_offset_ms };
             self.tracking_wish(w, db);

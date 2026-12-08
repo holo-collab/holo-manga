@@ -4993,8 +4993,17 @@ impl AppState {
             self.detail_loading = false;
         }
         if let Ok(Some(saved)) = db.get_manga_by_source_url(source_id, manga_url) {
-            let added = db.refresh_chapters(saved.id, &chapters, now_ms).unwrap_or(0);
-            self.note_library_sync(source_id, manga_url, saved.id, saved.title.clone(), Ok(added), db);
+            let added = db.refresh_chapters(saved.id, &chapters, now_ms).map_err(|e| {
+                log::warn!("a title's chapters could not be saved: {e}");
+                format!("Could not save the chapters: {e}")
+            });
+            if let Err(reason) = &added {
+                if is_detail {
+                    self.detail_error = Some(reason.clone());
+                }
+            }
+            self.note_library_sync(source_id, manga_url, saved.id, saved.title.clone(), added.clone(), db);
+            let added = added.unwrap_or(0);
             if self.detail_manga.as_ref().is_some_and(|d| d.id == saved.id) {
                 self.detail_chapters = db.list_chapters(saved.id).unwrap_or_default();
                 self.detail_manga = db.get_manga_by_id(saved.id).unwrap_or(Some(saved));
@@ -9688,6 +9697,9 @@ mod update_errors_tests;
 #[cfg(test)]
 #[path = "check_writes_tests.rs"]
 mod check_writes_tests;
+#[cfg(test)]
+#[path = "save_failure_tests.rs"]
+mod save_failure_tests;
 #[cfg(test)]
 #[path = "ext_install_tests.rs"]
 mod ext_install_tests;

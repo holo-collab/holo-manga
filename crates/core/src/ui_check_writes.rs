@@ -71,7 +71,11 @@ pub fn save_check_answer(db: &MangaDb, a: CheckAnswer) -> CheckSaved {
     let result = match a.error {
         Some(e) => Err(e),
         None => match found.as_ref() {
-            Some(m) => Ok(db.refresh_chapters(m.id, &a.chapters, a.now_ms).unwrap_or(0)),
+            // A save that failed is a failed title (listed and tried again), not "nothing new".
+            Some(m) => db.refresh_chapters(m.id, &a.chapters, a.now_ms).map_err(|e| {
+                log::warn!("a title's chapters could not be saved during a check: {e}");
+                format!("Could not save the chapters: {e}")
+            }),
             None => Ok(0),
         },
     };
