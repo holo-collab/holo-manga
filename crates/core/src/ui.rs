@@ -8514,7 +8514,7 @@ impl AppState {
             // Installed and current: its button opens it. An extension with several
             // languages opens the one the language setting picks, else the first.
             let mine: Vec<SourceInfo> = self.sources.iter().filter(|s| s.pkg_name == ext.pkg).cloned().collect();
-            match mine.iter().find(|s| self.lang_ok(&s.lang)).or(mine.first()) {
+            match self.pick_language_source(&mine) {
                 Some(src) => self.open_source(src.clone()),
                 None => self.toast(format!("{} is up to date", ext.name)),
             }
@@ -8618,10 +8618,25 @@ impl AppState {
         self.cover_menu = Some(menu);
     }
 
+    /// Which of an extension's language sources Open shows. The languages the person chose, in
+    /// the order they chose them; with All chosen, the extension's own all-languages list when it
+    /// has one, then the device language, then English, then the first. The phone lists sources
+    /// sorted by code, so "first" alone used to open Afrikaans, which is often empty.
+    fn pick_language_source(&self, mine: &[SourceInfo]) -> Option<SourceInfo> {
+        let by = |code: &str| mine.iter().find(|s| s.lang.eq_ignore_ascii_case(code));
+        let chosen = &self.settings.source_langs;
+        let picked = if chosen.is_empty() {
+            by("all").or_else(|| by(&self.system_lang)).or_else(|| by("en"))
+        } else {
+            chosen.iter().find_map(|l| by(l))
+        };
+        picked.or_else(|| by("all")).or_else(|| by("en")).or_else(|| mine.first()).cloned()
+    }
+
     /// Opens an installed extension's site (the row's Open).
     pub fn tap_open_extension(&mut self, ext: RepoExtension) {
         let mine: Vec<SourceInfo> = self.sources.iter().filter(|s| s.pkg_name == ext.pkg).cloned().collect();
-        match mine.iter().find(|s| self.lang_ok(&s.lang)).or(mine.first()) {
+        match self.pick_language_source(&mine) {
             Some(src) => self.open_source(src.clone()),
             None => self.toast(format!("{} has no site to open", ext.name)),
         }

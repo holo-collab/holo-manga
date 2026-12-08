@@ -84,3 +84,56 @@ fn the_dots_hold_open_in_browser_and_technical_details() {
     st.on_touch(2, line.x + 5.0, line.y + 5.0, 4040, &db);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::OpenWebView { url, .. } if url == "https://mangadex.org")));
 }
+
+#[test]
+fn a_really_empty_list_names_the_site_and_language_and_says_only_no_titles() {
+    let st = blank_page(true);
+    assert_eq!(st.browse_error_words().unwrap(), ("MangaDex · German".to_string(), "No titles".to_string()));
+    // A long site name leaves the language alone so the headline is never cut.
+    let mut st = blank_page(true);
+    st.active_source.as_mut().unwrap().name = "Kun Manga Online Reader Hub".into();
+    assert_eq!(st.browse_error_words().unwrap().0, "German");
+}
+
+fn dex_sources(langs: &[&str]) -> Vec<SourceInfo> {
+    langs.iter().enumerate().map(|(i, l)| SourceInfo { id: 100 + i as i64, name: "MangaDex".into(), pkg_name: "p.dex".into(), lang: (*l).into(), ..Default::default() }).collect()
+}
+
+fn opened_lang(st: &mut AppState) -> String {
+    let ext = RepoExtension { name: "MangaDex".into(), pkg: "p.dex".into(), installed_code: 6, code: 6, ..Default::default() };
+    st.tap_open_extension(ext);
+    st.active_source.as_ref().unwrap().lang.clone()
+}
+
+#[test]
+fn with_all_languages_a_multi_language_extension_opens_its_all_languages_list() {
+    // The phone lists a package's sources sorted by language code, so Afrikaans comes first.
+    let mut st = AppState::new(3.0);
+    st.sources = dex_sources(&["af", "all", "ar", "de", "en", "id"]);
+    st.settings.source_langs.clear();
+    assert_eq!(opened_lang(&mut st), "all");
+}
+
+#[test]
+fn without_an_all_list_it_opens_the_device_language_then_english_then_the_first() {
+    let mut st = AppState::new(3.0);
+    st.sources = dex_sources(&["af", "ar", "de", "en", "id"]);
+    st.settings.source_langs.clear();
+    st.system_lang = "id".into();
+    assert_eq!(opened_lang(&mut st), "id");
+    st.system_lang = "ja".into();
+    assert_eq!(opened_lang(&mut st), "en");
+    st.sources = dex_sources(&["af", "ar", "de"]);
+    assert_eq!(opened_lang(&mut st), "af");
+}
+
+#[test]
+fn chosen_languages_win_in_the_order_they_were_chosen() {
+    let mut st = AppState::new(3.0);
+    st.sources = dex_sources(&["af", "all", "de", "en", "id"]);
+    st.settings.source_langs = vec!["id".into(), "en".into()];
+    assert_eq!(opened_lang(&mut st), "id");
+    st.settings.source_langs = vec!["fr".into()];
+    // None of them is in the extension: still something opens.
+    assert_eq!(opened_lang(&mut st), "all");
+}

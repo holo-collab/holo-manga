@@ -28,16 +28,16 @@ impl AppState {
         let has = |words: &[&str]| words.iter().any(|w| e.contains(w));
         // The page's header already names the site, so the headline never does: a long site name
         // could not fit on one line without being cut.
-        let (head, why) = if raw.contains("isn't installed") {
-            ("Cannot open", "Extension is not installed")
+        let (head, why): (String, &str) = if raw.contains("isn't installed") {
+            ("Cannot open".into(), "Extension is not installed")
         } else if raw.starts_with(EMPTY_ANSWER) {
-            ("No titles", "The list is empty")
+            (self.empty_list_head(), "No titles")
         } else if has(&["classnotfound", "noclassdeffound", "nosuchmethod", "nosuchfield", "linkageerror", "incompatibleclasschange", "abstractmethoderror", "could not be loaded", "did not load"]) {
-            ("Extension error", "Extension could not be loaded")
+            ("Extension error".into(), "Extension could not be loaded")
         } else if has(&["rate limit", "too many requests", "http 429"]) {
-            ("Too many requests", "Site asked to slow down")
+            ("Too many requests".into(), "Site asked to slow down")
         } else if has(&["http 403", "http 503", "cloudflare", "captcha", "(403)", "(503)"]) {
-            ("Site is blocking the app", "Site refused the request")
+            ("Site is blocking the app".into(), "Site refused the request")
         } else if has(&[
             "failed to connect",
             "timeout",
@@ -50,11 +50,19 @@ impl AppState {
             "network is unreachable",
             "dns",
         ]) {
-            ("Site is not answering", "No connection")
+            ("Site is not answering".into(), "No connection")
         } else {
-            ("Site did not load", "Unexpected answer")
+            ("Site did not load".into(), "Unexpected answer")
         };
-        Some((head.to_string(), why.to_string()))
+        Some((head, why.to_string()))
+    }
+
+    /// The headline of a list that really is empty: the site and the language it was asked in
+    /// (a site with a long name shows the language alone so the line is never cut).
+    fn empty_list_head(&self) -> String {
+        let Some(src) = self.active_source.as_ref() else { return "No titles".into() };
+        let lang = language_name(&src.lang);
+        if src.name.chars().count() + lang.chars().count() > 26 { lang } else { format!("{} · {lang}", src.name) }
     }
 
     /// The failure page in the empty page's parts: a tile, the headline and the reason

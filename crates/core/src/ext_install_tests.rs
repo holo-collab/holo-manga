@@ -292,8 +292,8 @@ fn a_site_that_answers_with_nothing_and_no_reason_says_so_in_a_few_words() {
     st.open_source(src);
     st.on_source_feed_loaded(9, 1, Vec::new(), false, None, &db);
     let (head, why) = st.browse_error_words().expect("words, not a blank page");
-    assert_eq!(head, "No titles");
-    assert_eq!(why, "The list is empty");
+    assert_eq!(head, "MangaDex · English");
+    assert_eq!(why, "No titles");
 }
 
 #[test]
