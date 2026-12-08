@@ -285,15 +285,15 @@ fn opening_the_extensions_page_asks_for_a_fresh_look_at_what_is_installed() {
 }
 
 #[test]
-fn a_site_that_answers_with_nothing_and_no_reason_says_so_in_a_sentence() {
+fn a_site_that_answers_with_nothing_and_no_reason_says_so_in_a_few_words() {
     let mut st = page(true, &[5]);
     let db = MangaDb::open_in_memory().unwrap();
     let src = SourceInfo { id: 9, name: "MangaDex".into(), pkg_name: "p.site0".into(), lang: "en".into(), ..Default::default() };
     st.open_source(src);
     st.on_source_feed_loaded(9, 1, Vec::new(), false, None, &db);
-    let (head, tip) = st.browse_error_words().expect("a sentence, not a blank page");
-    assert_eq!(head, "MangaDex gave no titles");
-    assert!(tip.contains("Remove it and Install it again"), "{tip}");
+    let (head, why) = st.browse_error_words().expect("words, not a blank page");
+    assert_eq!(head, "MangaDex · English");
+    assert_eq!(why, "No titles");
 }
 
 #[test]
@@ -302,7 +302,7 @@ fn a_source_whose_extension_is_gone_says_it_is_not_installed() {
     let db = MangaDb::open_in_memory().unwrap();
     st.open_source(SourceInfo { id: 9, name: "MangaDex".into(), pkg_name: "p.site0".into(), lang: "en".into(), ..Default::default() });
     st.on_source_feed_loaded(9, 1, Vec::new(), false, Some("This extension isn't installed any more".into()), &db);
-    let (head, tip) = st.browse_error_words().unwrap();
-    assert_eq!(head, "This extension isn't installed any more");
-    assert!(tip.contains("Install it again"));
+    let (head, why) = st.browse_error_words().unwrap();
+    assert_eq!(head, "Cannot open");
+    assert_eq!(why, "Extension is not installed");
 }

@@ -93,6 +93,11 @@ class ExtensionHost(private val context: Context) {
     private val sources = ConcurrentHashMap<Long, LoadedSource>()
     private val sourceAliases = ConcurrentHashMap<Long, LoadedSource>()
     private val installedVersions = ConcurrentHashMap<String, Long>()
+    /** The versions of every extension file found at the last load, loaded or not. */
+    private val fileVersions = ConcurrentHashMap<String, Long>()
+    /** Why an extension file gave no sources at the last load. */
+    private val loadErrors = ConcurrentHashMap<String, String>()
+    private val sourcesPerPackage = ConcurrentHashMap<String, Int>()
     private val network: NetworkHelper get() = Injekt.get()
 
     /** The shared client (cookies, Cloudflare solving, default User-Agent). */
@@ -110,6 +115,7 @@ class ExtensionHost(private val context: Context) {
     @Synchronized
     private fun addSource(s: Source, pkg: String, isNsfw: Boolean) {
         sources[s.id] = LoadedSource(s, pkg, isNsfw)
+        sourcesPerPackage.merge(pkg, 1, Int::plus)
         if (s is ConfigurableSource) {
             runCatching { LanguageDefaults.apply(context.getSharedPreferences("source_${s.id}", Context.MODE_PRIVATE), s.lang) }
         }
@@ -174,14 +180,22 @@ class ExtensionHost(private val context: Context) {
         animeSources.clear()
         sourceAliases.clear()
         installedVersions.clear()
+        fileVersions.clear()
+        loadErrors.clear()
+        sourcesPerPackage.clear()
         loadedOnce = true
 
         val candidates = collectCandidates()
 
         for ((pkg, pair) in candidates) {
             val (pi, apkPath) = pair
-            installedVersions[pkg] = versionCodeOf(pi)
+            fileVersions[pkg] = versionCodeOf(pi)
             loadExtensionPackage(pi, apkPath)
+        }
+        // Installed means loaded: a file whose classes would not load is not offered as installed.
+        for ((pkg, v) in ExtLoad.loadedVersions(fileVersions.toMap(), sourcesPerPackage.toMap())) installedVersions[pkg] = v
+        for (pkg in fileVersions.keys - installedVersions.keys) {
+            Log.w(TAG, "Extension $pkg is on disk but gave no sources: ${loadErrors[pkg] ?: "no reason"}")
         }
 
         // Alias TachiyomiSY built-in E-Hentai (6901) and ExHentai (6902) to the installed
@@ -260,10 +274,16 @@ class ExtensionHost(private val context: Context) {
     }
 
     private fun loadExtensionPackage(pi: PackageInfo, apkPath: String) {
-        val meta = pi.applicationInfo?.metaData ?: return
+        val meta = pi.applicationInfo?.metaData ?: run {
+            loadErrors[pi.packageName] = "the file has no extension details"
+            return
+        }
         val anime = isAnimeExtension(pi)
         val classNames = meta.getString(if (anime) ANIME_META_CLASS else META_CLASS)
-            ?.split(";")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: return
+            ?.split(";")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: run {
+                loadErrors[pi.packageName] = "the file names no source classes"
+                return
+            }
         val isNsfw = meta.getInt(if (anime) ANIME_META_NSFW else META_NSFW, 0) == 1
         val libDir = pi.applicationInfo?.nativeLibraryDir
         try {
@@ -279,20 +299,23 @@ class ExtensionHost(private val context: Context) {
                                 addSource(s, pi.packageName, isNsfw)
                             }
                         }
-                        is AnimeSource -> animeSources[obj.id] = LoadedAnime(obj, pi.packageName, isNsfw)
+                        is AnimeSource -> { animeSources[obj.id] = LoadedAnime(obj, pi.packageName, isNsfw); sourcesPerPackage.merge(pi.packageName, 1, Int::plus) }
                         is AnimeSourceFactory -> {
                             for (s in obj.createSources()) {
                                 animeSources[s.id] = LoadedAnime(s, pi.packageName, isNsfw)
+                                sourcesPerPackage.merge(pi.packageName, 1, Int::plus)
                             }
                         }
                         else -> Log.w(TAG, "Unknown extension class type: $fqcn")
                     }
                 } catch (t: Throwable) {
                     Log.e(TAG, "Failed instantiating $fqcn (${pi.packageName}): ${t.javaClass.simpleName}: ${t.message}")
+                    loadErrors[pi.packageName] = "${t.javaClass.simpleName}: ${t.message}".take(300)
                 }
             }
         } catch (t: Throwable) {
             Log.e(TAG, "Failed creating ClassLoader for ${pi.packageName}: ${t.message}")
+            loadErrors[pi.packageName] = "${t.javaClass.simpleName}: ${t.message}".take(300)
         }
     }
 
@@ -330,7 +353,7 @@ class ExtensionHost(private val context: Context) {
             Triple(arr.toString(), mp.hasNextPage, "")
         } catch (t: Throwable) {
             Log.e(TAG, "fetchSourceFeed($sourceId) failed", t)
-            Triple("[]", false, friendlyError(t))
+            Triple("[]", false, friendlyError(t).ifBlank { t.javaClass.simpleName })
         }
     }
 
@@ -1154,7 +1177,7 @@ class ExtensionHost(private val context: Context) {
     fun installedChanged(): Boolean {
         if (!loadedOnce) return false
         val now = collectCandidates().mapValues { versionCodeOf(it.value.first) }
-        return now != installedVersions.toMap()
+        return now != fileVersions.toMap()
     }
 
     /** The loaded extensions' versions as {"package": code}. */
@@ -1162,6 +1185,9 @@ class ExtensionHost(private val context: Context) {
 
     /** The version code of the loaded copy of [pkg], or null when it is not loaded. */
     fun installedVersionOf(pkg: String): Long? = installedVersions[pkg]
+
+    /** Why [pkg] is on disk but not loaded, for the words after an install. */
+    fun notLoadedWhy(pkg: String): String = ExtLoad.notLoadedWhy(loadErrors[pkg])
 
     /**
      * Removes the private copy of an extension. An extension installed through Android itself

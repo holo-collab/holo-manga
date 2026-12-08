@@ -926,7 +926,7 @@ class MainActivity : Activity() {
             if (now != null && want != null && now == want) {
                 nativeExtensionInstalled(pkgName, true, now.toString())
             } else {
-                nativeExtensionInstalled(pkgName, false, "the new copy was saved but ${if (now == null) "the extension did not load" else "version code $now is still the one in use"}")
+                nativeExtensionInstalled(pkgName, false, "the new copy was saved but ${if (now == null) extHost.notLoadedWhy(pkgName) else "version code $now is still the one in use"}")
             }
         }
     }
