@@ -11,6 +11,7 @@ samples = []
 manga-draw = { path = "../draw" }
 holo-translate = { path = "../translate" }
 holo-track = { path = "../track" }
+log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }

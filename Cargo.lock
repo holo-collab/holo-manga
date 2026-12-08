@@ -2410,6 +2410,7 @@ dependencies = [
  "holo-translate",
  "image",
  "libc",
+ "log",
  "manga-draw",
  "rusqlite",
  "serde",

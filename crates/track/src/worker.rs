@@ -213,12 +213,8 @@ impl Core {
         if self.conn.is_some() {
             return;
         }
-        match Connection::open(&self.cfg.db_path) {
-            Ok(c) => {
-                let _ = c.busy_timeout(Duration::from_secs(5));
-                let _ = c.execute_batch("PRAGMA foreign_keys = ON;");
-                self.conn = Some(c);
-            }
+        match store::open_connection(&self.cfg.db_path) {
+            Ok(c) => self.conn = Some(c),
             Err(_) => log::warn!("the tracker worker could not open the database"),
         }
     }

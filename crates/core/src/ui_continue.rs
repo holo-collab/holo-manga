@@ -17,42 +17,50 @@ pub struct ContinueItem {
     pub line: String,
 }
 
+/// The Continue row from reading history: the newest series of `library` that still has
+/// something left, skipping any read to the end. (Built whatever the window size: the window
+/// can widen later.) Reads history and chapter lists, so during a library check it runs on the
+/// host's writing thread with the library read.
+pub(crate) fn continue_items_for(library: &[MangaItem], kind: i32, db: &MangaDb) -> Vec<ContinueItem> {
+    let mut items = Vec::new();
+    let Ok(history) = db.list_history(40, kind) else { return items };
+    let mut seen = HashSet::new();
+    for h in history {
+        if !items.is_empty() {
+            break;
+        }
+        if !seen.insert(h.manga_id) {
+            continue;
+        }
+        let Some(m) = library.iter().find(|m| m.id == h.manga_id).cloned() else { continue };
+        let chs = db.list_chapters(m.id).unwrap_or_default();
+        let Some(i) = chs.iter().position(|c| c.id == h.chapter_id) else { continue };
+        let c = &chs[i];
+        // The list is newest first, so the chapter after this one is at i - 1.
+        let (target, label, progress) = if c.read {
+            match i.checked_sub(1).map(|j| &chs[j]) {
+                Some(next) => (next.id, format!("Next: {}", next.name), 0.0),
+                None => continue,
+            }
+        } else if c.last_page_read > 0 {
+            let p = if c.total_pages > 0 { c.last_page_read as f32 / c.total_pages as f32 } else { 0.0 };
+            (c.id, format!("{} · page {}", c.name, c.last_page_read + 1), p.clamp(0.0, 1.0))
+        } else {
+            (c.id, c.name.clone(), 0.0)
+        };
+        let title = m.title.clone();
+        let line = format!("{title} · {label}");
+        items.push(ContinueItem { manga: m, title, label, progress, chapter_id: target, line });
+    }
+    items
+}
+
 /// Classic's flat Continue strip, under the category tabs.
 const STRIP_H: f32 = 56.0;
 impl AppState {
-    /// Rebuilds the row from reading history: the newest library series that still has
-    /// something left, skipping any read to the end. (Built whatever the window size: the window can widen later.)
+    /// Rebuilds the row from reading history (see [`continue_items_for`]).
     pub(crate) fn reload_continue_items(&mut self, db: &MangaDb) {
-        self.continue_items.clear();
-        let Ok(history) = db.list_history(40, self.kind()) else { return };
-        let mut seen = HashSet::new();
-        for h in history {
-            if !self.continue_items.is_empty() {
-                break;
-            }
-            if !seen.insert(h.manga_id) {
-                continue;
-            }
-            let Some(m) = self.library.iter().find(|m| m.id == h.manga_id).cloned() else { continue };
-            let chs = db.list_chapters(m.id).unwrap_or_default();
-            let Some(i) = chs.iter().position(|c| c.id == h.chapter_id) else { continue };
-            let c = &chs[i];
-            // The list is newest first, so the chapter after this one is at i - 1.
-            let (target, label, progress) = if c.read {
-                match i.checked_sub(1).map(|j| &chs[j]) {
-                    Some(next) => (next.id, format!("Next: {}", next.name), 0.0),
-                    None => continue,
-                }
-            } else if c.last_page_read > 0 {
-                let p = if c.total_pages > 0 { c.last_page_read as f32 / c.total_pages as f32 } else { 0.0 };
-                (c.id, format!("{} · page {}", c.name, c.last_page_read + 1), p.clamp(0.0, 1.0))
-            } else {
-                (c.id, c.name.clone(), 0.0)
-            };
-            let title = m.title.clone();
-            let line = format!("{title} · {label}");
-            self.continue_items.push(ContinueItem { manga: m, title, label, progress, chapter_id: target, line });
-        }
+        self.continue_items = continue_items_for(&self.library, self.kind(), db);
     }
 
     /// Wide enough for a row of cards: computers and an unfolded Fold.
