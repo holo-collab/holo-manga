@@ -603,3 +603,47 @@ fn a_controller_button_redraws_the_reader_guide_that_names_the_key() {
     st.big_input(PadEvent::Up(PadButton::View), NOW, &db);
     assert!(!st.big_input(PadEvent::Down(PadButton::View), NOW + 100, &db), "and not again for the next press");
 }
+
+/// The player's top-bar icons and transport buttons, as the controller sees them.
+fn player_with_episodes(w: f32, h: f32, modern: bool) -> (MangaDb, AppState) {
+    let (db, mut st) = player(w, h);
+    st.settings.look = if modern { Look::Modern } else { Look::Classic };
+    assert!(st.player.as_ref().unwrap().episodes.len() > 1, "the sample has several episodes");
+    press(&mut st, &db, dir(Dir::Up));
+    (db, st)
+}
+
+fn target_at(st: &AppState, r: Rect) -> Option<Target> {
+    let shift = st.frame_shift();
+    st.big_targets().into_iter().find(|t| (t.rect.x - (r.x + shift)).abs() < 1.0 && (t.rect.y - r.y).abs() < 1.0)
+}
+
+#[test]
+fn the_players_episode_list_icon_is_a_target_the_pad_can_reach_and_press() {
+    for modern in [true, false] {
+        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0), (1280.0, 800.0)] {
+            let (db, mut st) = player_with_episodes(w, h, modern);
+            if !st.player_shows_list() {
+                continue;
+            }
+            let list = st.player_list_rect();
+            let t = target_at(&st, list).unwrap_or_else(|| panic!("modern={modern} {w}x{h}: the list icon is no target"));
+            // Walk to it from the play button with the d-pad only.
+            let mut reached = false;
+            for step in [Dir::Up, Dir::Left, Dir::Right, Dir::Left, Dir::Left, Dir::Left, Dir::Left] {
+                press(&mut st, &db, dir(step));
+                if lit(&mut st).is_some_and(|l| l.id == t.id) {
+                    reached = true;
+                    break;
+                }
+            }
+            assert!(reached, "modern={modern} {w}x{h}: the pad cannot reach the list icon");
+            assert!(press(&mut st, &db, PadButton::A));
+            assert!(st.jump_open && !st.subtitles_open() && !st.versions_open(), "A opens the episode list");
+            one_highlight(&mut st);
+            assert!(press(&mut st, &db, PadButton::B));
+            assert!(!st.jump_open);
+            assert_eq!(lit(&mut st).map(|l| l.id), Some(t.id), "B returns the highlight to the icon that opened the list");
+        }
+    }
+}

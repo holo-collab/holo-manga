@@ -200,6 +200,10 @@ impl AppState {
         if self.player_shows_rotate() {
             out.push(HoverSpot { rect: self.player_rotate_rect(), tip: "Rotate" });
         }
+        // The episode list's button (Modern's top bar): the controller reaches the bars through these.
+        if self.player_shows_list() {
+            out.push(HoverSpot { rect: self.player_list_rect(), tip: "Episodes" });
+        }
         if self.player_shows_subs_button() {
             out.push(HoverSpot { rect: self.player_subs_rect(), tip: "Subtitles" });
         }
