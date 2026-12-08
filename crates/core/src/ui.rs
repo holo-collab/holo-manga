@@ -1552,6 +1552,8 @@ pub struct AppState {
     /// The Modern header title's width at its full size, with the key (title, width,
     /// density) it was measured for, so the header doesn't re-measure it every frame.
     pub header_title_width: (u64, f32),
+    /// The widest of the four main tabs' names as drawn (what a computer's switch leaves room for), with its key.
+    pub main_title_widest: (u64, f32),
     /// How many lines the player's error reason takes, as last measured by the drawing.
     pub(crate) player_error_fit: std::cell::Cell<usize>,
     /// Measured descriptions, and the rows' layout built from them (see ui_more.rs).
@@ -1960,6 +1962,7 @@ impl AppState {
             cat_label_widths: (0, Vec::new()),
             continue_head_w: (0.0, 0.0),
             header_title_width: (0, 0.0),
+            main_title_widest: (0, 0.0),
             player_error_fit: std::cell::Cell::new(1),
             desc_measured: Default::default(),
             desc_epoch: Default::default(),
@@ -3874,7 +3877,7 @@ impl AppState {
         let d = self.density;
         let Screen::Main(tab) = self.screen else { return false };
         let right = self.header_rects().trailing.map_or(self.content_left() + self.content_width() - glass_parts::SIDE_DP * d, |t| t.x);
-        let title_w = (tab.label().chars().count() as f32 * 15.0).max(DESK_TITLE_SLOT_DP) * d;
+        let title_w = ((tab.label().chars().count() as f32 * 15.0).max(DESK_TITLE_SLOT_DP) * d).max(self.main_title_widest.1);
         let need = glass_parts::SIDE_DP * d + title_w + glass_parts::HEADER_GAP_DP * d + DESK_SWITCH_W_DP * d + glass_parts::HEADER_GAP_DP * d;
         self.content_left() + need > right
     }
@@ -5378,7 +5381,7 @@ impl AppState {
                 _ => match self.screen { Screen::Main(t) => t.label().chars().count() as f32 * 15.0 * d, _ => 0.0 },
             };
             // On the main tabs the title has one slot for every tab, so the switch never moves.
-            let title_w = if matches!(self.screen, Screen::Main(_)) { title_w.max(DESK_TITLE_SLOT_DP * d) } else { title_w };
+            let title_w = if matches!(self.screen, Screen::Main(_)) { title_w.max(DESK_TITLE_SLOT_DP * d).max(self.main_title_widest.1) } else { title_w };
             return Rect::new(hr.title_x + title_w + glass_parts::HEADER_GAP_DP * d + 1.0, glass_parts::header_cy(self.top_ins, d) - h * 0.5 + dy, w, h);
         }
         if self.modern() {

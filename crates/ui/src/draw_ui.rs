@@ -1416,6 +1416,12 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
         if st.header_title_width.0 != key {
             st.header_title_width = (key, r.measure(title, pal.px(Role::PageTitle, d), cw, pal.weight(Role::PageTitle)));
         }
+        // The switch stands after the widest of the four names, so it is in one place on every tab.
+        let widest_key = crate::palette::title_width_key("widest", "", cw, d, pal.round, pal.ty.size(Role::PageTitle));
+        if st.main_title_widest.0 != widest_key {
+            let widest = [MainTab::Library, MainTab::Updates, MainTab::History, MainTab::Browse].into_iter().map(|t| r.measure(main_tab_title(t), pal.px(Role::PageTitle, d), cw, pal.weight(Role::PageTitle))).fold(0.0, f32::max);
+            st.main_title_widest = (widest_key, widest);
+        }
         (st.header_title_dp(st.header_title_width.1), (st.main_title_slot() - 28.0 * d).max(20.0 * d))
     } else {
         (pal.ty.size(Role::PageTitle), h.title_room)

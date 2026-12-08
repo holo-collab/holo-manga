@@ -326,3 +326,27 @@ fn long_lists_under_more_scroll_clear_of_the_bar() {
         assert!(last.y + last.h <= st.page_bottom() + 0.5, "{v} queue: the last row ends {} px under the top of the bar", last.y + last.h - st.page_bottom());
     }
 }
+
+/// The Manga | Anime switch is in the same place on every tab of a computer's window, whatever
+/// the width of the tab's name.
+#[test]
+fn the_media_switch_stands_in_one_place_on_all_four_tabs() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for (wname, w) in [("1280", 1280.0f32), ("1920", 1920.0)] {
+        for dark in [true, false] {
+            let size = ("desk", w, 800.0, 1.0, true);
+            let mut xs = Vec::new();
+            for tab in [MainTab::Library, MainTab::Updates, MainTab::History, MainTab::Browse] {
+                let (_db, mut st) = blank(size, Look::Modern, dark);
+                st.screen = Screen::Main(tab);
+                st.browse_subtab = manga_core::ui::BrowseSubTab::Sources;
+                let (px, size_px) = shot(&gl, &mut r, &mut pages, &mut st);
+                if dark {
+                    save(&format!("f9-switch-{wname}-{}", tab.label().to_lowercase()), &px, size_px);
+                }
+                xs.push((tab.label(), st.media_switch_rect().x));
+            }
+            assert!(xs.windows(2).all(|p| (p[0].1 - p[1].1).abs() < 0.5), "{wname} dark {dark}: the switch's left edge by tab: {xs:?}");
+        }
+    }
+}
