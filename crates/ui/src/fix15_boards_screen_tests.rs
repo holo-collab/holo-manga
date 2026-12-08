@@ -223,3 +223,98 @@ fn the_player_error_reason_wraps_and_the_card_grows_to_hold_it() {
         }
     }
 }
+
+fn with_runs(st: &mut AppState) {
+    let run = |id: i64, title: &str, ch: &str, status: &str| manga_core::model::TranslateRun { id, chapter_id: id, manga_id: id, manga_title: title.into(), chapter_name: ch.into(), status: status.into(), created_ms: 1_720_000_000_000, ..Default::default() };
+    st.translate_runs = vec![run(1, "Frieren", "Chapter 106", "done"), run(2, "Dandadan", "Chapter 171", "running"), run(3, "Blue Lock", "Chapter 290", "waiting")];
+    st.translate_runs_checked = true;
+}
+
+#[test]
+fn board_more_pages_with_the_bar() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    let size = SIZES[0];
+    for (v, look, dark) in VARIANTS {
+        for (name, screen) in [("categories", Screen::Categories), ("queue", Screen::Translations), ("queue-runs", Screen::Translations), ("downloads", Screen::Downloads)] {
+            let (_db, mut st) = blank(size, look, dark);
+            st.screen = Screen::Main(MainTab::More);
+            st.categories = vec![manga_core::model::Category { id: 1, name: "Reading".into(), sort_order: 0 }, manga_core::model::Category { id: 2, name: "Waiting".into(), sort_order: 1 }];
+            if name == "queue-runs" {
+                with_runs(&mut st);
+            }
+            st.push_screen(screen);
+            snap(&gl, &mut r, &mut pages, &format!("f7-{name}-{}-{v}", size.0), &mut st);
+        }
+    }
+}
+
+#[test]
+fn board_addons() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for size in SIZES {
+        for (v, look, dark) in VARIANTS {
+            let (_db, mut st) = blank(size, look, dark);
+            st.screen = Screen::Main(MainTab::More);
+            st.open_addons();
+            st.on_torrentio_present(true);
+            st.addons.disk.insert(Addon::Torrentio, 12_000_000);
+            snap(&gl, &mut r, &mut pages, &format!("f8-addons-{}-{v}", size.0), &mut st);
+            // The same with an update offered (the row's extra button).
+            st.addons.tio_update.offer = Some("9.9.9".to_string());
+            snap(&gl, &mut r, &mut pages, &format!("f8-addons-update-{}-{v}", size.0), &mut st);
+        }
+    }
+}
+
+/// The bar is drawn on every page the More list opens, not only allowed by the layout: its
+/// place holds more than one colour (its tab words and icons).
+#[test]
+fn the_bar_is_drawn_on_every_page_under_more() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    let size = SIZES[0];
+    for (v, look, dark) in VARIANTS {
+        for screen in [Screen::Downloads, Screen::Addons, Screen::Categories, Screen::Translations] {
+            let (_db, mut st) = blank(size, look, dark);
+            st.screen = Screen::Main(MainTab::More);
+            st.push_screen(screen.clone());
+            let (px, (w, _)) = shot(&gl, &mut r, &mut pages, &mut st);
+            let bar = st.nav_bar_rect();
+            let mut colours = std::collections::HashSet::new();
+            for y in (bar.y as u32 + 4)..((bar.y + bar.h) as u32 - 4) {
+                for x in (bar.x as u32 + 4)..((bar.x + bar.w) as u32 - 4) {
+                    let i = ((y * w + x) * 4) as usize;
+                    colours.insert([px[i] / 16, px[i + 1] / 16, px[i + 2] / 16]);
+                }
+            }
+            assert!(colours.len() >= 4, "{v} {screen:?}: the bar's place is empty ({} colours)", colours.len());
+        }
+    }
+}
+
+/// A long list on a page with the bar scrolls up until its last row is clear of the bar.
+#[test]
+fn long_lists_under_more_scroll_clear_of_the_bar() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    let size = SIZES[0];
+    for (v, look, dark) in VARIANTS {
+        let (_db, mut st) = blank(size, look, dark);
+        st.screen = Screen::Main(MainTab::More);
+        st.categories = (0..40).map(|i| manga_core::model::Category { id: i + 1, name: format!("Category {i}"), sort_order: i as i32 }).collect();
+        st.push_screen(Screen::Categories);
+        let _ = shot(&gl, &mut r, &mut pages, &mut st);
+        let d = st.density;
+        let need = st.deep_total_h(st.categories.len(), 58.0 * d) - (st.page_bottom() - st.header_bottom());
+        assert!(st.max_scroll >= need - 0.5, "{v} categories: the list can be scrolled {} px, to clear the bar it needs {need}", st.max_scroll);
+
+        let (_db, mut st) = blank(size, look, dark);
+        st.screen = Screen::Main(MainTab::More);
+        let run = |id: i64| manga_core::model::TranslateRun { id, chapter_id: id, manga_id: id, manga_title: format!("Title {id}"), chapter_name: "Chapter 1".into(), status: "done".into(), created_ms: 1_720_000_000_000, ..Default::default() };
+        st.translate_runs = (1..=40).map(run).collect();
+        st.translate_runs_checked = true;
+        st.push_screen(Screen::Translations);
+        let _ = shot(&gl, &mut r, &mut pages, &mut st);
+        st.scroll_y = st.max_scroll;
+        let last = st.tl_run_rect(39);
+        assert!(last.y + last.h <= st.page_bottom() + 0.5, "{v} queue: the last row ends {} px under the top of the bar", last.y + last.h - st.page_bottom());
+    }
+}

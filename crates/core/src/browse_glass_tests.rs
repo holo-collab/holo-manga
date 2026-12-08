@@ -509,9 +509,25 @@ fn source_search_and_private_show_the_floating_bar_and_its_taps_work() {
 }
 
 #[test]
-fn classic_and_other_pages_have_no_bar_there() {
+fn every_page_the_more_list_opens_keeps_the_bar_with_more_lit_in_both_looks() {
+    // One rule for the pages under More: Categories, Downloads, Add-ons, the Translation queue,
+    // Settings and the private library all show the bar.
+    for look in [Look::Modern, Look::Classic] {
+        let (db, mut st) = browse(look);
+        for screen in [Screen::Categories, Screen::Downloads, Screen::Addons, Screen::Translations, Screen::Settings, Screen::PrivateLibrary] {
+            st.screen = screen.clone();
+            assert_eq!(st.bar_tab(), Some(MainTab::More), "{look:?} {screen:?}");
+            assert!(st.subpage_bar(), "{look:?} {screen:?}: the bar is there");
+            assert!(st.page_bottom() < st.height - st.bot_ins, "{look:?} {screen:?}: the page ends above the bar");
+            // A tab in the bar goes to that tab.
+            let hit = bar_hit(&st, 1);
+            tap(&mut st, &db, hit);
+            assert_eq!(st.screen, Screen::Main(MainTab::Updates), "{look:?} {screen:?}");
+        }
+    }
+    // A page that is not under More has none.
     let (_db, mut m) = browse(Look::Modern);
-    m.screen = Screen::Categories;
+    m.screen = Screen::Reader;
     assert_eq!(m.bar_tab(), None);
 }
 

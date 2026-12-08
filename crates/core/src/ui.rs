@@ -4533,8 +4533,8 @@ impl AppState {
             Screen::Main(t) => Some(*t),
             Screen::SourceBrowse | Screen::GlobalSearch if self.glass_page() && self.phone_layout() => Some(MainTab::Browse),
             Screen::PrivateLibrary if self.glass_page() && self.phone_layout() => Some(MainTab::More),
-            // Settings (and every page in it) and Downloads: More stays lit.
-            Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads | Screen::Addons | Screen::TrackingLog | Screen::TrackingLinkLibrary if self.glass_page() && self.phone_layout() => Some(MainTab::More),
+            // Every page the More list opens (and every page in Settings): More stays lit.
+            Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads | Screen::Addons | Screen::Categories | Screen::Translations | Screen::TrackingLog | Screen::TrackingLinkLibrary if self.glass_page() && self.phone_layout() => Some(MainTab::More),
             // The tab the title was opened from stays lit.
             Screen::MangaDetail if self.glass_page() && self.phone_layout() => Some(self.home_tab()),
             _ => None,

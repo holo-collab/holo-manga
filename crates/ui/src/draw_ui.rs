@@ -339,6 +339,7 @@ fn draw_app_frame(
             draw_translations(gl, r, batch, st);
             draw_sub_header(gl, r, batch, st, manga_core::ui::TRANSLATIONS_TITLE, &[]);
             draw_more_col_list(gl, r, batch, st);
+            draw_subpage_bar(gl, r, batch, st, screen);
         }
         Screen::Downloads => {
             if palette(st).round {
@@ -400,6 +401,7 @@ fn draw_app_frame(
             draw_categories(gl, r, batch, st);
             draw_sub_header(gl, r, batch, st, "Categories", &[manga_core::ui::CATEGORIES_ADD_WORD]);
             draw_more_col_list(gl, r, batch, st);
+            draw_subpage_bar(gl, r, batch, st, screen);
         }
         Screen::MigrateList => {
             draw_migrate_list(gl, r, batch, st);
@@ -5650,7 +5652,7 @@ fn draw_translations(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let pal = palette(st);
     let d = st.density;
     let hb = st.header_bottom();
-    let view_h = (st.height - st.bot_ins - hb).max(1.0);
+    let view_h = (st.page_bottom() - hb).max(1.0);
     if st.translate_runs.is_empty() {
         st.max_scroll = 0.0;
         let msg = "No translations yet";
@@ -5901,7 +5903,7 @@ fn draw_categories(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let pal = palette(st);
     let d = st.density;
     let hb = st.header_bottom();
-    let view_h = (st.height - st.bot_ins - hb).max(1.0);
+    let view_h = (st.page_bottom() - hb).max(1.0);
     if st.categories.is_empty() {
         st.max_scroll = 0.0;
         let msg = "No custom categories yet";

@@ -206,7 +206,7 @@ impl AppState {
             return 0.0;
         }
         let last = self.tl_run_rect(n - 1);
-        let view = (self.height - self.bot_ins - self.header_bottom()).max(1.0);
+        let view = (self.page_bottom() - self.header_bottom()).max(1.0);
         (last.y + last.h + self.scroll_y - self.header_bottom() + 16.0 * self.density - view).max(0.0)
     }
 
