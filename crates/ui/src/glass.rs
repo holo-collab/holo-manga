@@ -1392,14 +1392,14 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
 /// with its own colour (the mockup's fade: full to 40 dp, easing out by 118 dp), so covers go
 /// from sharp to soft to gone without a line. `rect` is the strip from the top of the screen.
 /// Without frosted glass the title row is simply the page colour.
-pub(crate) fn draw_header_edge(batch: &mut Batch, _pal: &Palette, rect: Rect, solid: f32, row_bottom: f32, status: f32, frosted: bool, page: u32, amount: f32) {
+pub(crate) fn draw_header_edge(batch: &mut Batch, _pal: &Palette, rect: Rect, solid: f32, row_bottom: f32, ease: f32, status: f32, frosted: bool, page: u32, amount: f32) {
     if frosted {
         // The tint's alpha is how much of the fade shows (0..1): it grows in with the scroll.
         batch.frost_fade(rect, Rgba::hex(page).with_alpha(amount.clamp(0.02, 1.0)), solid);
         // The status area and the bar's row get a second layer of the same fade: the page is
         // gone from the status area and faint behind the bar, so no button shows through its words.
         if row_bottom > status && status > 0.0 {
-            batch.frost_fade(Rect::new(rect.x, rect.y, rect.w, row_bottom), Rgba::hex(page).with_alpha(amount.clamp(0.02, 1.0)), status / row_bottom);
+            batch.frost_fade(Rect::new(rect.x, rect.y, rect.w, row_bottom + ease), Rgba::hex(page).with_alpha(amount.clamp(0.02, 1.0)), row_bottom / (row_bottom + ease));
         }
     } else {
         batch.rect(Rect::new(rect.x, rect.y, rect.w, row_bottom), Rgba::hex(page), 0.0);

@@ -38,7 +38,7 @@ pub(crate) fn edge_solid(st: &AppState) -> f32 {
 
 /// The scrolled header's edge over the covers passing under it (the mockup's 118 dp).
 pub(crate) fn draw_edge(batch: &mut Batch, st: &AppState) {
-    glass::draw_header_edge(batch, palette(st), edge_rect(st), edge_solid(st), st.header_bottom(), st.top_ins, glass_on(st), bg(st), st.edge_amount());
+    glass::draw_header_edge(batch, palette(st), edge_rect(st), edge_solid(st), st.header_bottom(), 24.0 * st.density, st.top_ins, glass_on(st), bg(st), st.edge_amount());
 }
 
 /// The words the frame's bars need measured before the frosted strips are captured: the
@@ -567,7 +567,7 @@ mod edge_tests {
             let e = edge_rect(&st);
             assert!(e.h >= st.header_bottom(), "{top_dp} dp: the fade ends above the bar row's bottom");
             let solid_px = edge_solid(&st) * e.h;
-            assert!(solid_px >= st.top_ins, "{top_dp} dp: the full-strength part ({solid_px}) stops inside the status area ({})", st.top_ins);
+            assert!(solid_px >= st.header_bottom() - 0.5, "{top_dp} dp: the full-strength part ({solid_px}) stops above the bar row's bottom ({})", st.header_bottom());
         }
     }
 }

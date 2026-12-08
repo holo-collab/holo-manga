@@ -73,16 +73,18 @@ pub const FADE_START_DP: f32 = 40.0;
 pub const FADE_END_DP: f32 = 118.0;
 pub const FADE_STRENGTH: f32 = 0.85;
 pub const FADE_PAGE_MIX: f32 = 0.55;
-/// The status area the fade was drawn for: a taller one (a phone with a notch or an island)
-/// pushes the whole fade down by the difference, so that it still covers the status area and the
-/// bar row the same way.
-pub const FADE_DESIGN_TOP_DP: f32 = 24.0;
+/// The bar row under the status area, in dp: the fade is at full strength over it.
+pub const FADE_BAR_ROW_DP: f32 = 54.0;
 
 /// The fade for a status area `top_ins_dp` tall: `(height, solid)` in dp, the fade being full to
-/// `solid` and easing to nothing at `height`.
+/// `solid` and easing to nothing at `height`. With a status area the full part covers it and the
+/// bar's row under it; a computer (none) keeps the design's numbers.
 pub fn fade_extent(top_ins_dp: f32) -> (f32, f32) {
-    let shift = (top_ins_dp - FADE_DESIGN_TOP_DP).max(0.0);
-    (FADE_END_DP + shift, FADE_START_DP + shift)
+    if top_ins_dp <= 0.0 {
+        return (FADE_END_DP, FADE_START_DP);
+    }
+    let solid = top_ins_dp + FADE_BAR_ROW_DP;
+    (solid + (FADE_END_DP - FADE_START_DP), solid)
 }
 
 /// How much of the page the fade replaces at `y_dp` from the top, for that status area.
@@ -121,21 +123,18 @@ mod fade_tests {
         assert!(fade_at(60.0) > 0.6 && fade_at(100.0) < 0.15);
     }
 
-    /// The status area is never left with the page readable in it: the fade is as strong over
-    /// all of it as it is on the design's own phone, whatever the phone's status area height.
+    /// The status area and the bar's row under it are never left with the page readable: the
+    /// fade is at full strength over all of it, whatever the phone's status area height.
     #[test]
-    fn the_fade_covers_the_whole_status_area_whatever_its_height() {
-        for top in [0.0, 24.0, 32.0, 40.0, 47.0, 54.0, 62.0, 70.0, 80.0] {
+    fn the_fade_covers_the_status_area_and_the_bar_row_whatever_its_height() {
+        for top in [24.0, 32.0, 40.0, 47.0, 54.0, 62.0, 70.0, 80.0] {
             let mut y = 0.0;
-            while y < top {
+            while y < top + FADE_BAR_ROW_DP {
                 assert!(fade_at_in(y, top) >= FADE_STRENGTH - 0.001, "status area {top} dp: weak fade at {y} dp");
                 y += 1.0;
             }
-            // The bar's row (the 54 dp under the status area) is faded at least as much as on the design's phone.
-            let on_design = fade_at_in(FADE_DESIGN_TOP_DP + 54.0, FADE_DESIGN_TOP_DP);
-            assert!(fade_at_in(top + 54.0, top) >= on_design - 0.001, "status area {top} dp: bar row faded less than on the design's phone");
+            assert!(fade_at_in(top + FADE_BAR_ROW_DP + 80.0, top) < 0.01, "and it is gone further down");
         }
-        assert_eq!(fade_extent(24.0), (FADE_END_DP, FADE_START_DP), "the design's phone is unchanged");
         assert_eq!(fade_extent(0.0), (FADE_END_DP, FADE_START_DP), "a computer is unchanged");
     }
 
