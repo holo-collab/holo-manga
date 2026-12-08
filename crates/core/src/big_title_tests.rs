@@ -315,7 +315,7 @@ fn a_title_with_one_chapter_or_outside_the_library_keeps_the_rules() {
 fn a_long_title_and_a_long_description_keep_inside_their_lines() {
     let (_db, st) = sample(BigKind::Title);
     let left = st.bs_title_left().unwrap();
-    assert_eq!((left.name_lines, left.desc_lines), (2, 3), "a long name takes two lines and the description three");
+    assert_eq!((left.name_lines, left.desc_lines), (2, 2), "a long name takes two lines; the room leaves two of description, with every gap kept");
     let g = title_geom(1280.0, 800.0, left.name_lines, left.desc_lines, true);
     // The library button still ends above the hints strip, with either split of the lines.
     assert!(g.library.y + g.library.h <= 736.0, "{:?}", g.library);

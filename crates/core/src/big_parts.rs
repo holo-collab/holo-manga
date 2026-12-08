@@ -379,7 +379,8 @@ pub const TITLE_NAME_LINES: usize = 2;
 pub fn title_geom(w: f32, h: f32, name_lines: usize, desc_lines: usize, with_primary: bool) -> TitleGeom {
     let s = scale(h);
     let g = 16.0 * s;
-    let frame = 6.0 * s;
+    // A lit filled button's frame reaches this far outside it (the black ring and the frame).
+    let frame = filled_gap(h) + 6.0 * s;
     let top = 88.0 * s + 28.0 * s;
     let left = 48.0 * s;
     let col_w = 440.0 * s;
@@ -397,9 +398,9 @@ pub fn title_geom(w: f32, h: f32, name_lines: usize, desc_lines: usize, with_pri
     let desc_top = top + block_h + g;
     // Fewer lines of description until the last button and its frame clear the strip by a gap.
     let end_for = |lines: usize| {
-        let mut y = desc_top + if lines > 0 { lines as f32 * desc_lh + g } else { 0.0 };
+        let mut y = desc_top + if lines > 0 { lines as f32 * desc_lh + g + frame } else { 0.0 };
         if with_primary {
-            y += primary_h + g + sub_h + g;
+            y += primary_h + (g + frame) + sub_h + (g + frame);
         }
         y + library_h
     };
@@ -408,12 +409,12 @@ pub fn title_geom(w: f32, h: f32, name_lines: usize, desc_lines: usize, with_pri
         lines -= 1;
     }
     let desc_h = lines as f32 * desc_lh;
-    let mut y = desc_top + if lines > 0 { desc_h + g } else { 0.0 };
+    let mut y = desc_top + if lines > 0 { desc_h + g + frame } else { 0.0 };
     let primary = Rect::new(left, y, col_w, primary_h);
     let mut primary_sub_y = y;
     if with_primary {
-        primary_sub_y = y + primary_h + g;
-        y = primary_sub_y + sub_h + g;
+        primary_sub_y = y + primary_h + g + frame;
+        y = primary_sub_y + sub_h + g + frame;
     }
     let library = Rect::new(left, y, col_w, library_h);
     let list_x = left + col_w + 40.0 * s;
