@@ -9,7 +9,8 @@
 //!
 //! Commands (runtime 2), one line each, answered by lines of tab-separated fields:
 //! - `version` -> `2`
-//! - `sources` -> `id lang name latest site`
+//! - `sources` -> `id lang name latest site settings` (the last is optional: `true` when the
+//!   module answers `settings`)
 //! - `popular|latest <lang> <page>`, `search <lang> <page>\t<query>` -> `hasNextPage <bool>`, then `url title thumbnail`
 //! - `details <lang> <url>` -> `key value` lines (title, author, artist, status, genre, thumbnail, description)
 //! - `chapters <lang> <url>` -> `url name number date scanlator`
@@ -155,6 +156,7 @@ pub fn parse_sources(text: &str) -> Vec<SourceDesc> {
                 name: f.get(2).cloned().unwrap_or_default(),
                 latest: f.get(3).is_some_and(|v| v == "true"),
                 site: f.get(4).cloned().unwrap_or_default(),
+                settings: f.get(5).is_some_and(|v| v == "true"),
             })
         })
         .collect()
@@ -473,7 +475,8 @@ mod tests {
         let r = parse_request("url\thttps://i/0.jpg\nheader\tReferer\thttps://site/\nheader\tCookie\ta=b\n").unwrap();
         assert_eq!(r.headers.len(), 2);
         assert!(parse_request("header\tx\ty\n").is_err());
-        let s = parse_sources("6404943692147160087\tall\tMangaDex\ttrue\thttps://mangadex.org\n-3\ten\tOld\n");
+        let s = parse_sources("6404943692147160087\tall\tMangaDex\ttrue\thttps://mangadex.org\ttrue\n-3\ten\tOld\n");
         assert_eq!((s[0].id, s[0].latest, s[1].latest, s[1].site.as_str()), (6404943692147160087, true, false, ""));
+        assert!(s[0].settings && !s[1].settings);
     }
 }

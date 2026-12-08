@@ -20,6 +20,9 @@ pub struct SourceDesc {
     pub latest: bool,
     #[serde(default)]
     pub site: String,
+    /// The module has a preference screen (the sixth field of the line; absent means none).
+    #[serde(default)]
+    pub settings: bool,
 }
 
 /// What is kept about an installed extension.

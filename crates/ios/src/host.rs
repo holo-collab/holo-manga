@@ -302,7 +302,7 @@ impl Shared {
     /// is started for this).
     fn send_installed(&self) {
         let installed = self.engine.installed();
-        let sources = installed
+        let sources: Vec<SourceInfo> = installed
             .iter()
             .flat_map(|d| {
                 d.sources.iter().map(move |s| SourceInfo {
@@ -315,7 +315,7 @@ impl Shared {
                     is_local: false,
                     base_url: s.site.clone(),
                     kind: 0,
-                    configurable: false,
+                    configurable: s.settings,
                 })
             })
             .collect();

@@ -709,7 +709,8 @@ impl App {
             eprintln!("END script finished");
             self.end_at = None;
         }
-        if self.state.pending_center_tap.is_some() {
+        // A finger resting on a row becomes a hold here, without waiting for it to lift.
+        if self.state.pending_center_tap.is_some() || self.state.long_press_pending() {
             self.state.tick_taps(now);
             self.dirty = true;
         }
@@ -724,7 +725,7 @@ impl App {
         self.run_cmds(ui);
         self.follow_status_bar(ui);
         self.deliver();
-        let animating = self.state.spinner_drawn || self.state.pending_center_tap.is_some() || self.state.active_toast().is_some();
+        let animating = self.state.spinner_drawn || self.state.pending_center_tap.is_some() || self.state.long_press_pending() || self.state.active_toast().is_some();
         if self.dirty || animating {
             self.draw();
             self.stepped = false;
