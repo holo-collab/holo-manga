@@ -37,7 +37,7 @@ fn the_leave_row_names_the_key_the_computer_set_and_nothing_else_changes() {
     assert_eq!(plain[5], "Leave big-screen mode", "no key set, no key shown");
     st.big_leave_key = "Cmd+Esc";
     let keyed = rows(&st);
-    assert_eq!(keyed[5], "Leave big-screen mode (Cmd+Esc)");
+    assert_eq!(keyed[5], "Leave big-screen (Cmd+Esc)");
     for i in [0, 1, 2, 3, 4, 6] {
         assert_eq!(keyed[i], plain[i], "only the Leave row takes the key");
     }

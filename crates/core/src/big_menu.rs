@@ -89,10 +89,11 @@ impl AppState {
         Some(PanelLayout { panel: g.panel, right: false, head: "Menu".into(), rows, text: None })
     }
 
-    /// A menu row's words; the Leave row also names the key that does the same on a keyboard.
+    /// A menu row's words; the Leave row also names the key that does the same on a keyboard
+    /// (a little shorter then, so both fit the row).
     fn menu_row_label(&self, e: MenuEntry, name: &str) -> String {
         if e == MenuEntry::Leave && !self.big_leave_key.is_empty() {
-            format!("{name} ({})", self.big_leave_key)
+            format!("Leave big-screen ({})", self.big_leave_key)
         } else {
             name.to_string()
         }
