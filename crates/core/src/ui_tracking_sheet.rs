@@ -496,9 +496,16 @@ impl AppState {
         let (panel, sheet) = if hung {
             let w = (PANEL_W_DP * d).min(self.width - 2.0 * gp::SIDE_DP * d).max(1.0);
             let chrome = gp::list_chrome_dp(bar_form) * d;
-            let room = (self.height - 2.0 * gp::SIDE_DP * d).max(chrome + 2.0 * row_h);
+            // Big-screen mode keeps the panel between its top bar and its hints strip.
+            let (band_top, band_h) = if self.big_on() {
+                let r = self.big_content_rect();
+                (r.y, r.h)
+            } else {
+                (0.0, self.height)
+            };
+            let room = (band_h - 2.0 * gp::SIDE_DP * d).max(chrome + 2.0 * row_h);
             let h = (chrome + body).min(room);
-            (Rect::new((self.width - w) * 0.5, ((self.height - h) * 0.5).max(0.0), w, h), false)
+            (Rect::new((self.width - w) * 0.5, band_top + ((band_h - h) * 0.5).max(0.0), w, h), false)
         } else {
             let w = (self.width - 2.0 * gp::SHEET_SIDE_DP * d).min(520.0 * d).max(1.0);
             let chrome = gp::list_chrome_dp(true) * d;
