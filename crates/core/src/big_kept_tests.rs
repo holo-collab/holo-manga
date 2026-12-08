@@ -657,15 +657,15 @@ fn no_lit_frame_touches_or_crosses_the_window_edge_on_the_kept_pages() {
 }
 
 #[test]
-fn the_paste_field_asks_for_a_button_press_in_big_mode_and_a_click_otherwise() {
+fn the_paste_field_asks_for_a_button_press_in_big_mode_and_is_a_label_otherwise() {
     let (_db, mut st) = extensions_tab_sample(kept_setup(1280.0, 800.0));
     assert_eq!(st.paste_field_words(true), "Press A to type the address of a Mihon or Aniyomi extension list");
     assert_eq!(st.paste_field_words(false), "Press A to type the address of a list");
     st.big.on = false;
-    assert_eq!(st.paste_field_words(true), "Click here and paste the address of a Mihon or Aniyomi extension list");
-    assert_eq!(st.paste_field_words(false), "Click here and paste the address of a list");
+    assert_eq!(st.paste_field_words(true), "Add a list");
+    assert_eq!(st.paste_field_words(false), "Add a list");
     st.desktop = false;
-    assert_eq!(st.paste_field_words(true), "Tap here and paste the address of a Mihon or Aniyomi extension list");
+    assert_eq!(st.paste_field_words(true), "Add a list", "a label on a phone too, never a sentence that gets cut off");
 }
 
 /// The five window shapes the walk-through is held at.
