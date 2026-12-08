@@ -82,6 +82,10 @@ pub enum OptionsFor {
     Title(MangaItem),
     Chapter(usize),
     Site,
+    /// A failed site page: Open in browser and Technical details.
+    SiteError,
+    /// The raw words of the failure, as a text panel.
+    SiteErrorDetails,
     Description,
 }
 

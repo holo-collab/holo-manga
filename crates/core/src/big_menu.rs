@@ -22,6 +22,10 @@ pub enum OptAct {
     ShowDescription,
     /// Opens the title's tracking sheet from the title page's list (the normal page's Tracking button).
     Tracking,
+    /// A failed site page's list: open the site in the browser.
+    OpenBrowser,
+    /// A failed site page's list: the raw words of the failure.
+    TechDetails,
     Close,
 }
 
@@ -211,6 +215,19 @@ impl AppState {
                 }
                 BigOptions { title: src.name, rows, text: None, of: Some(of.clone()) }
             }
+            OptionsFor::SiteError => {
+                let mut rows = Vec::new();
+                if self.active_source.as_ref().is_some_and(|s| !s.base_url.is_empty()) {
+                    rows.push(("Open in browser".to_string(), OptAct::OpenBrowser));
+                }
+                rows.push(("Technical details".to_string(), OptAct::TechDetails));
+                BigOptions { title: self.active_source.as_ref().map_or(String::new(), |s| s.name.clone()), rows, text: None, of: Some(of.clone()) }
+            }
+            OptionsFor::SiteErrorDetails => {
+                let Some(raw) = self.browse_error.clone() else { return };
+                let title = self.browse_error_words().map_or(String::new(), |(h, _)| h);
+                BigOptions { title, rows: vec![("Close".to_string(), OptAct::Close)], text: Some(raw), of: Some(of.clone()) }
+            }
             OptionsFor::Description => {
                 let Some(m) = self.detail_manga.as_ref() else { return };
                 let plain = crate::model::plain_description(&m.description);
@@ -287,6 +304,12 @@ impl AppState {
                 }
                 self.clear_chapter_selection();
             }
+            (OptAct::OpenBrowser, Some(OptionsFor::SiteError)) => {
+                if let Some(src) = self.active_source.as_ref() {
+                    self.cmds.push(AppCmd::OpenWebView { url: src.base_url.clone(), title: src.name.clone() });
+                }
+            }
+            (OptAct::TechDetails, Some(OptionsFor::SiteError)) => self.big_open_options(OptionsFor::SiteErrorDetails),
             (OptAct::Popular, Some(OptionsFor::Site)) => self.set_browse_feed(BrowseFeed::Popular, String::new()),
             (OptAct::Latest, Some(OptionsFor::Site)) => self.set_browse_feed(BrowseFeed::Latest, String::new()),
             (OptAct::SearchSite, Some(OptionsFor::Site)) => {

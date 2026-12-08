@@ -10183,6 +10183,10 @@ mod big_kept_tests;
 #[cfg(test)]
 #[path = "big_bs3_tests.rs"]
 mod big_bs3_tests;
+
+#[cfg(test)]
+#[path = "big_site_error_tests.rs"]
+mod big_site_error_tests;
 #[path = "big_media.rs"]
 pub mod big_media;
 #[cfg(any(test, feature = "samples"))]

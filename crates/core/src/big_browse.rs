@@ -120,6 +120,12 @@ impl AppState {
         }
     }
 
+    /// A failed page's words, the normal page's: the headline, the one reason line and the button.
+    pub fn bs_site_state_words(&self) -> Option<(String, String, &'static str)> {
+        let (head, why) = self.browse_error_words()?;
+        Some((head, why, "Try again"))
+    }
+
     /// The words searched on this site, when the page shows a search's results. They get a
     /// line of their own above the covers, so the host's search box is not used here.
     pub fn bs_site_query(&self) -> Option<&str> {
@@ -236,6 +242,7 @@ impl AppState {
                 };
                 match item {
                     Some(m) => self.big_open_options(OptionsFor::Title(m)),
+                    None if self.bs_site_phase() == SitePhase::Failed => self.big_open_options(OptionsFor::SiteError),
                     None => self.big_open_options(OptionsFor::Site),
                 }
                 true
@@ -246,7 +253,12 @@ impl AppState {
 
     pub(crate) fn bs_site_hints(&self) -> Vec<(PadButton, &'static str)> {
         let x = if self.bs_site_query().is_some() { "Edit search" } else { "Search" };
-        vec![(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, x), (PadButton::Y, "Options"), (PadButton::Menu, "Menu")]
+        let a = match self.bs_site_phase() {
+            SitePhase::Failed => "Try again",
+            SitePhase::Empty => "Search",
+            _ => "Open",
+        };
+        vec![(PadButton::A, a), (PadButton::B, "Back"), (PadButton::X, x), (PadButton::Y, "Options"), (PadButton::Menu, "Menu")]
     }
 
     /// The heading over a search's results: the words, and the site they were asked of.

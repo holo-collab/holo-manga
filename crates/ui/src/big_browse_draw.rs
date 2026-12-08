@@ -50,8 +50,8 @@ fn draw_site(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &
     match st.bs_site_phase() {
         SitePhase::Loading => parts::state_block(gl, r, batch, st, area, "Loading", &name, None),
         SitePhase::Failed => {
-            let sub = st.browse_error_words().map_or(String::new(), |(head, _)| head);
-            parts::state_block(gl, r, batch, st, area, "Couldn't load this site", &sub, button("Retry"));
+            let (head, why, label) = st.bs_site_state_words().unwrap_or_default();
+            parts::state_block(gl, r, batch, st, area, &head, &why, button(label));
         }
         SitePhase::Empty => parts::state_block(gl, r, batch, st, area, "Nothing here", &name, button("Search this site")),
         SitePhase::Tiles => {

@@ -1072,9 +1072,9 @@ fn the_failed_site_page_can_be_left_retried_and_its_list_opened_without_getting_
             assert_eq!(st.big.focus, Some(ts[0].id));
         }
         st.big_press(PadButton::Y, NOW, &db);
-        assert!(st.big.options.is_some(), "Y opened the site's list");
+        assert!(st.big.options.is_some(), "Y opened the failed page's list (Technical details; Open in browser too when the site has an address)");
         let n = st.big_targets().len();
-        assert!(n >= 2);
+        assert!(n >= 1);
         st.big_press(PadButton::B, NOW, &db);
         assert!(st.big.options.is_none());
         assert!(st.big_press(PadButton::A, NOW, &db), "A on Try again is used");
