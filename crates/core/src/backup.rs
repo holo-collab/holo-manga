@@ -795,6 +795,18 @@ pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool)
     create_tachibk_file_with(db, path, is_private, &[])
 }
 
+/// The automatic backup of the phone: opens the database at `db_path`, and carries the list
+/// sign-ins kept beside it only when the person turned that on (the setting is read from the
+/// database now, so a change made a moment ago counts).
+pub fn write_auto_backup(db_path: &Path, out: &Path) -> Result<BackupStats, String> {
+    let db = MangaDb::open(db_path).map_err(|e| e.to_string())?;
+    let sign_ins = match db_path.parent() {
+        Some(dir) if db.load_settings().tracking_backup_sign_ins => holo_track::accounts::load_accounts(dir),
+        _ => Vec::new(),
+    };
+    create_tachibk_file_with(&db, out, false, &sign_ins)
+}
+
 /// The list sign-ins a backup file brings: a Holo file's own (none unless the person asked for
 /// them when it was made), or a Mihon file's where that site allows it. Anything unreadable gives none. No token is ever logged.
 pub fn backup_sign_ins(path: &Path) -> Vec<holo_track::accounts::Account> {

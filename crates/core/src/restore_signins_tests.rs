@@ -149,3 +149,119 @@ fn an_account_already_refused_is_not_carried_into_a_backup() {
 fn manga_core_backup_sign_ins(file: &std::path::Path) -> Vec<i32> {
     crate::backup::backup_sign_ins(file).iter().map(|a| a.tracker).collect()
 }
+
+// ---- The making side: every way a backup file is made carries every signed-in site, with the switch on, and none with it off ----
+
+use holo_track::trackers::{BANGUMI, COMICK, HIKKA, MANGABAKA};
+
+const EVERY_SITE: [i32; 9] = [ANILIST, MYANIMELIST, KITSU, MANGAUPDATES, SHIKIMORI, BANGUMI, HIKKA, MANGABAKA, COMICK];
+
+fn all_sites() -> Vec<Account> {
+    EVERY_SITE.iter().map(|&t| acct(t, &format!("tok-{t}"), (t != ANILIST && t != MANGAUPDATES).then_some("ren"), FAR, "9", Some(Platform::Desktop))).collect()
+}
+
+/// A device that is signed in everywhere, with its database on disk beside the sign-ins.
+fn signed_in_device(name: &str) -> (std::path::PathBuf, MangaDb, AppState) {
+    let dir = folder(name);
+    for a in all_sites() {
+        save_account(&dir, &a).unwrap();
+    }
+    let db = MangaDb::open(&dir.join("manga.db")).unwrap();
+    one_title(&db);
+    let mut st = AppState::new(3.0);
+    st.on_tracking_start(&dir, EVERY_SITE.to_vec(), &db);
+    (dir, db, st)
+}
+
+/// What the person does: opens Settings > Tracking and taps the "Include sign-ins in backups" row.
+fn tap_the_switch(st: &mut AppState, db: &MangaDb) {
+    let idx = st.tracking_rows().iter().position(|r| r.0 == "Include sign-ins in backups").expect("the row is on the page");
+    st.on_tracking_row(idx, db);
+}
+
+fn sites_in(file: &std::path::Path) -> Vec<i32> {
+    let mut v: Vec<i32> = crate::backup::backup_sign_ins(file).iter().map(|a| a.tracker).collect();
+    v.sort();
+    v
+}
+
+fn every_site_sorted() -> Vec<i32> {
+    let mut v = EVERY_SITE.to_vec();
+    v.sort();
+    v
+}
+
+#[test]
+fn the_switch_defaults_to_off_and_is_kept_across_a_restart() {
+    let (dir, db, mut st) = signed_in_device("switch");
+    assert!(!st.settings.tracking_backup_sign_ins);
+    tap_the_switch(&mut st, &db);
+    assert!(st.settings.tracking_backup_sign_ins);
+    assert!(MangaDb::open(&dir.join("manga.db")).unwrap().load_settings().tracking_backup_sign_ins, "saved, read again by a fresh start");
+    tap_the_switch(&mut st, &db);
+    assert!(!MangaDb::open(&dir.join("manga.db")).unwrap().load_settings().tracking_backup_sign_ins);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_save_backup_button_on_the_computer_and_the_phone_carries_every_site_when_on() {
+    let (dir, db, mut st) = signed_in_device("button");
+    let file = dir.join("by-button.tachibk");
+    // Off: the picked file is a plain backup.
+    st.on_backup_picked(&mut db_mut(&dir), &file, true, false);
+    assert!(sites_in(&file).is_empty());
+    tap_the_switch(&mut st, &db);
+    // The computer: the picker answers with the file; the phone: the same call after its own picker.
+    st.on_backup_picked(&mut db_mut(&dir), &file, true, false);
+    assert_eq!(sites_in(&file), every_site_sorted());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The button's function wants `&mut MangaDb`; a second handle on the same file stands in.
+fn db_mut(dir: &std::path::Path) -> MangaDb {
+    MangaDb::open(&dir.join("manga.db")).unwrap()
+}
+
+#[test]
+fn the_computers_saved_backups_on_a_timer_carry_every_site_when_on() {
+    let (dir, db, mut st) = signed_in_device("timer");
+    st.desktop = true;
+    let out = dir.join("auto");
+    std::fs::create_dir_all(&out).unwrap();
+    st.settings.auto_backup_hours = 1;
+    st.settings.auto_backup_folder = out.display().to_string();
+    let file = out.join("holo_manga_auto_2026-12-04_12-00.tachibk");
+    st.tick_auto_backup(10 * 3600, (2026, 12, 4, 12, 0), &db);
+    assert!(file.exists() && sites_in(&file).is_empty());
+    tap_the_switch(&mut st, &db);
+    st.tick_auto_backup(20 * 3600, (2026, 12, 4, 12, 0), &db);
+    assert_eq!(sites_in(&file), every_site_sorted());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_phones_saved_backups_on_a_timer_carry_every_site_when_on() {
+    let (dir, db, mut st) = signed_in_device("phone-timer");
+    let out = dir.join("auto.tachibk");
+    // The phone's job opens the database itself, with nothing of the running app: it reads the switch from there.
+    crate::backup::write_auto_backup(&dir.join("manga.db"), &out).unwrap();
+    assert!(sites_in(&out).is_empty());
+    tap_the_switch(&mut st, &db);
+    crate::backup::write_auto_backup(&dir.join("manga.db"), &out).unwrap();
+    assert_eq!(sites_in(&out), every_site_sorted());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_site_signed_in_after_the_start_is_in_the_next_backup() {
+    let (dir, db, mut st) = signed_in_device("late");
+    let _ = std::fs::remove_file(holo_track::accounts::accounts_dir(&dir).join("2.json"));
+    st.on_tracking_start(&dir, EVERY_SITE.to_vec(), &db);
+    tap_the_switch(&mut st, &db);
+    save_account(&dir, &acct(ANILIST, "late", None, FAR, "1", Some(Platform::Desktop))).unwrap();
+    st.on_tracking_event(holo_track::Event::SignedIn { tracker: ANILIST, name: "x".into(), score: holo_track::ScoreFormat::Point100 }, &db);
+    let file = dir.join("late.tachibk");
+    assert!(st.create_backup(&db, &file, false));
+    assert_eq!(sites_in(&file), every_site_sorted());
+    let _ = std::fs::remove_dir_all(&dir);
+}
