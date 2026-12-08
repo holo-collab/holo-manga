@@ -549,6 +549,9 @@ pub enum AppCmd {
         unreached: usize,
         /// How many titles this run was to check.
         total: usize,
+        /// The person stopped the run: `checked` of `total` had answered.
+        stopped: bool,
+        checked: usize,
     },
     /// The secure address lookup setting (mode 0 off, 1 when the normal one fails, 2 always; provider 0 to 2).
     SetSecureDns { mode: u8, provider: u8 },
@@ -1184,6 +1187,9 @@ pub struct AppState {
     /// Titles a stopped check had asked for and not heard back from: their answers still go to
     /// the host's thread.
     stopped_pending: HashSet<(i64, String)>,
+    /// The last check was stopped by the person: (titles that had answered, titles it was to check).
+    /// Kept until the next check starts.
+    pub update_stopped: Option<(usize, usize)>,
     /// The phone's offset from UTC in ms, for grouping updates by local day.
     pub tz_offset_ms: i64,
     /// Tracking: which list sites are signed in. Empty for people who never sign in.
@@ -1749,6 +1755,7 @@ impl AppState {
             lib_read_out: false,
             lib_read_again: None,
             stopped_pending: HashSet::new(),
+            update_stopped: None,
             tz_offset_ms: 0,
             tracking: TrackingState::default(),
             lib_sync: None,
@@ -3394,6 +3401,7 @@ impl AppState {
         if count > 0 {
             // Titles an earlier, stopped check never heard from are not waited for any more.
             self.stopped_pending.clear();
+            self.update_stopped = None;
             self.lib_sync = Some(LibrarySync { total: count, pending, anime, ..Default::default() });
             self.cmds.push(AppCmd::LibraryUpdateProgress { done: 0, total: count, title: String::new(), anime });
         }
@@ -3420,6 +3428,12 @@ impl AppState {
     /// The check is over (all answered, or stopped): keep what it found, refresh the lists and
     /// tell the host so its notification ends.
     pub(crate) fn finish_library_sync(&mut self, done: LibrarySync, db: &MangaDb) {
+        self.finish_library_sync_as(done, db, false);
+    }
+
+    /// The check is over; `stopped` when the person ended it, which the card and the notification say.
+    pub(crate) fn finish_library_sync_as(&mut self, done: LibrarySync, db: &MangaDb, stopped: bool) {
+        self.update_stopped = stopped.then_some((done.done, done.total));
         let no_connection = done.ok == 0 && done.failed == 0 && done.no_conn > 0;
         // Part-way connection loss: those titles were NOT checked, and the run says so and can continue them.
         let partial = done.no_conn > 0 && done.ok + done.failed > 0;
@@ -3463,6 +3477,8 @@ impl AppState {
             no_connection,
             unreached,
             total: if unreached > 0 { self.update_run_total.max(unreached) } else { done.total },
+            stopped,
+            checked: done.done,
         });
     }
 
@@ -7759,7 +7775,9 @@ impl AppState {
             }
             Screen::Main(MainTab::Updates) => {
                 if self.shows_update_errors_strip() && y < self.page_top() + self.updates_banner_h() {
-                    self.push_screen(Screen::UpdateErrors);
+                    if self.update_errors_has_reasons() {
+                        self.push_screen(Screen::UpdateErrors);
+                    }
                     return;
                 }
                 self.updates_tap(x, y, db);

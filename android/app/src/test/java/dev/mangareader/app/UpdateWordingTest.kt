@@ -84,6 +84,17 @@ class UpdateNotificationTextTest {
         assertEquals(listOf(u("Ponkotsu, Fuukiiin", 3)), n.parseTitles("3\tPonkotsu, Fuukiiin\n"))
     }
 
+    @Test fun aStoppedCheckSaysSoEvenWhenItFoundNothing() {
+        val none = n.doneText(0, 0, 0, emptyList(), false, false, total = 389, stopped = true, checked = 120)!!
+        assertEquals("Stopped · checked 120 of 389", none.title)
+        assertEquals("No new chapters", none.collapsed)
+        val some = n.doneText(3, 2, 1, listOf(u("A", 2), u("B", 1)), false, false, total = 389, stopped = true, checked = 120)!!
+        assertEquals("Stopped · checked 120 of 389", some.title)
+        assertEquals(listOf("3 new chapters in 2 manga", "2 new · A", "1 new · B", "1 couldn't be checked"), some.lines)
+        // A check that ran to the end is worded as before.
+        assertEquals(null, n.doneText(0, 0, 0, emptyList(), false, false, total = 389, stopped = false, checked = 389))
+    }
+
     @Test fun aConnectionLostPartWayIsSaidPlainly() {
         val t = n.doneText(3, 2, 0, listOf(u("A", 2), u("B", 1)), false, false, unreached = 190, total = 389)!!
         assertEquals("Checked 199 of 389 · connection lost", t.title)

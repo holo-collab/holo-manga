@@ -30,6 +30,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.json.JSONArray
 import org.json.JSONObject
+import dev.mangareader.app.ExtensionCalls
+import dev.mangareader.app.titleOrEmpty
+import dev.mangareader.app.urlOrEmpty
 import dev.mangareader.app.TrackerGateCore
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.InjektModule
@@ -43,7 +46,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 /** Everything the helper knows about one loaded source. */
-private class Loaded(val manga: Source?, val anime: AnimeSource?, val pkg: String, val nsfw: Boolean)
+internal class Loaded(val manga: Source?, val anime: AnimeSource?, val pkg: String, val nsfw: Boolean)
 
 private val sources = ConcurrentHashMap<Long, Loaded>()
 private val videos = ConcurrentHashMap<String, Video>()
@@ -253,16 +256,13 @@ private fun details(id: Long, url: String, memo: JsonObject): JSONObject = oneAt
 
 private fun chapters(id: Long, url: String, memo: JsonObject): JSONArray = oneAtATime(id, url) { chaptersNow(id, url, memo) }
 
-private fun detailsNow(id: Long, url: String, memo: JsonObject): JSONObject = runBlocking {
-    val l = source(id)
+private fun detailsNow(id: Long, url: String, memo: JsonObject): JSONObject = detailsOf(source(id), url, memo)
+
+internal fun detailsOf(l: Loaded, url: String, memo: JsonObject): JSONObject = runBlocking {
     l.anime?.let { a ->
-        val d = a.getAnimeDetails(SAnime.create().apply { this.url = url; title = ""; this.memo = memo })
-        if (d.url.isEmpty()) d.url = url
-        return@runBlocking animeJson(d)
+        return@runBlocking animeJson(ExtensionCalls.animeDetails(a, url, memo))
     }
-    val d = l.manga!!.getMangaUpdate(SManga.create().apply { this.url = url; title = ""; this.memo = memo }, emptyList(), fetchDetails = true, fetchChapters = false).manga
-    if (d.url.isEmpty()) d.url = url
-    mangaJson(d)
+    mangaJson(ExtensionCalls.mangaDetails(l.manga!!, url, memo))
 }
 
 private fun chaptersNow(id: Long, url: String, memo: JsonObject): JSONArray = runBlocking {
@@ -409,8 +409,8 @@ private fun fromJson(v: Any): Any = when (v) {
 }
 
 internal fun mangaJson(m: SManga) = JSONObject().apply {
-    put("url", m.url)
-    put("title", m.title)
+    put("url", m.urlOrEmpty())
+    put("title", m.titleOrEmpty())
     put("author", m.author ?: "")
     put("artist", m.artist ?: "")
     put("description", m.description ?: "")
@@ -421,8 +421,8 @@ internal fun mangaJson(m: SManga) = JSONObject().apply {
 }
 
 private fun animeJson(a: SAnime) = JSONObject().apply {
-    put("url", a.url)
-    put("title", a.title)
+    put("url", a.urlOrEmpty())
+    put("title", a.titleOrEmpty())
     put("author", a.author ?: "")
     put("description", a.description ?: "")
     put("genre", a.genre ?: "")

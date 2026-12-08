@@ -2840,7 +2840,7 @@ fn draw_main_content(
             if st.shows_update_errors_strip() {
                 // "N failed to update · see why", opening the update errors page.
                 batch.rect(Rect::new(cx, hb, cw, banner_h), Rgba::hex(pal.red).with_alpha(0.16), 0.0);
-                let lbl = format!("{} · see why", st.update_errors_line());
+                let lbl = if st.update_errors_has_reasons() { format!("{} · see why", st.update_errors_line()) } else { st.update_errors_line() };
                 r.text(gl, batch, &lbl, cx + 16.0 * d, hb + 27.0 * d, pal.px(Role::SectionLabel, d), cw - 48.0 * d, Rgba::hex(pal.text), pal.weight(Role::SectionLabel));
             }
             if let Some(p) = st.updates_empty_page() {
@@ -5119,7 +5119,9 @@ fn draw_extensions_body(
                 batch.rect(Rect::new(tx, y + row_h * 0.5 - 19.0 * d, 28.0 * d, 18.0 * d), Rgba::hex(pal.sub).with_alpha(0.16), pill(pal, 18.0 * d));
                 r.text(gl, batch, "18+", tx + 5.0 * d, y + row_h * 0.5 - 5.5 * d, pal.px(Role::Badge, d), 24.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Badge));
             }
-            let sub = AppState::ext_row_subtitle(ext, need_cnt);
+            let sub_room = cw - if modern { 180.0 } else { 168.0 } * d - 2.0 * sh - st.ext_more_cut(ext.installed_code > 0);
+            let (sub_px, sub_w) = (pal.px(Role::Meta, d), pal.weight(if need_cnt > 0 { Role::Chip } else { Role::Meta }));
+            let sub = AppState::ext_row_subtitle_fit(ext, need_cnt, sub_room, &mut |t| r.measure(t, sub_px, 10_000.0, sub_w));
             let sub_col = if need_cnt > 0 && !modern { Rgba::hex(pal.orange) } else { Rgba::hex(pal.sub) };
             r.text(gl, batch, &sub, cx + (if modern { 74.0 } else { 66.0 }) * d + sh, y + row_h * 0.5 + 16.0 * d, pal.px(Role::Meta, d), cw - if modern { 180.0 } else { 168.0 } * d - 2.0 * sh - st.ext_more_cut(ext.installed_code > 0), sub_col, pal.weight(if need_cnt > 0 { Role::Chip } else { Role::Meta }));
 
@@ -5219,7 +5221,8 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
                 batch.rect(Rect::new(ox, y + row_h * 0.5 - 19.0 * d, 28.0 * d, 18.0 * d), Rgba::hex(pal.sub).with_alpha(0.16), 9.0 * d);
                 r.text(gl, batch, "18+", ox + 5.0 * d, y + row_h * 0.5 - 5.5 * d, pal.px(Role::Badge, d), 24.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Badge));
             }
-            let sub = AppState::ext_row_subtitle(ext, *need);
+            let (sub_px, sub_w) = (pal.px(Role::Meta, d), pal.weight(Role::Meta));
+            let sub = AppState::ext_row_subtitle_fit(ext, *need, tw, &mut |t| r.measure(t, sub_px, 10_000.0, sub_w));
             r.text(gl, batch, &sub, tx, y + row_h * 0.5 + 16.0 * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
             let lbl = if st.ext_removing.contains(&ext.pkg) {
                 "Removing"

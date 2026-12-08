@@ -189,3 +189,65 @@ fn the_chip_is_sized_for_its_label() {
     assert!(long > short, "{long} vs {short}");
     assert!(st.lang_chip_dp(11.5) > short, "bigger text, bigger chip");
 }
+
+/// A state where nothing is installed in English or Multiple languages (the page used to list a
+/// language only while something used it or it was ticked).
+fn only_japanese() -> (MangaDb, AppState) {
+    let (db, mut st) = state();
+    st.sources = vec![src(2, "Jap", "ja")];
+    st.repo_extensions.clear();
+    (db, st)
+}
+
+#[test]
+fn english_and_multiple_languages_stay_listed_while_all_is_ticked() {
+    let (db, mut st) = only_japanese();
+    st.open_language_picker();
+    assert!(codes(&st).contains(&Some("en".into())) && codes(&st).contains(&Some("all".into())), "listed at first");
+    tap_lang(&mut st, &db, None);
+    assert_eq!(st.lang_label(), "All");
+    let c = codes(&st);
+    assert!(c.contains(&Some("en".into())), "English stays listed: {c:?}");
+    assert!(c.contains(&Some("all".into())), "Multiple languages stays listed: {c:?}");
+}
+
+#[test]
+fn every_row_reads_as_covered_while_all_is_ticked() {
+    let (db, mut st) = only_japanese();
+    st.open_language_picker();
+    tap_lang(&mut st, &db, None);
+    assert!(st.language_rows().iter().all(|r| r.selected), "All covers every language");
+}
+
+#[test]
+fn unticking_all_brings_back_the_earlier_choices() {
+    let (db, mut st) = state();
+    st.settings.source_langs = vec!["en".into(), "all".into(), "ko".into()];
+    st.open_language_picker();
+    tap_lang(&mut st, &db, None);
+    assert!(st.settings.source_langs.is_empty());
+    tap_lang(&mut st, &db, None);
+    assert_eq!(st.settings.source_langs, vec!["en".to_string(), "all".to_string(), "ko".to_string()]);
+    assert_eq!(st.lang_label(), "EN +1");
+    // Kept between runs, too: All, then close and open the app again, then untick.
+    tap_lang(&mut st, &db, None);
+    let mut again = AppState::new(3.0);
+    again.load_from_db(&db);
+    assert!(again.settings.source_langs.is_empty());
+    again.open_language_picker();
+    let i = again.language_rows().iter().position(|r| r.code.is_none()).unwrap();
+    let y = again.header_bottom() + (i as f32 + 0.5) * LANG_ROW_H * again.density;
+    again.width = 1080.0;
+    again.height = 2400.0;
+    again.handle_tap(again.width * 0.5, y, 0, &db);
+    assert_eq!(again.settings.source_langs, vec!["en".to_string(), "all".to_string(), "ko".to_string()]);
+}
+
+#[test]
+fn unticking_all_with_nothing_remembered_goes_back_to_the_first_choice() {
+    let (db, mut st) = state();
+    st.settings.source_langs.clear();
+    st.open_language_picker();
+    tap_lang(&mut st, &db, None);
+    assert_eq!(st.settings.source_langs, vec!["en".to_string(), "all".to_string()]);
+}

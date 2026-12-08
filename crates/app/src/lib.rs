@@ -2186,14 +2186,14 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::StopLibraryFetch => {
                 env.call_method(obj, jni_str!("onStopLibraryFetch"), jni_sig!("()V"), &[])?;
             }
-            AppCmd::LibraryUpdateDone { new_chapters, updated_manga, failed, titles, anime, no_connection, unreached, total } => {
+            AppCmd::LibraryUpdateDone { new_chapters, updated_manga, failed, titles, anime, no_connection, unreached, total, stopped, checked } => {
                 // One title per line, "count TAB title".
                 let lines: Vec<String> = titles.iter().map(|(t, n)| format!("{n}\t{}", t.replace(['\n', '\t'], " "))).collect();
                 let jt = env.new_string(lines.join("\n"))?;
                 env.call_method(
                     obj,
                     jni_str!("onLibraryUpdateDone"),
-                    jni_sig!("(IIILjava/lang/String;ZZII)V"),
+                    jni_sig!("(IIILjava/lang/String;ZZIIZI)V"),
                     &[
                         JValue::Int(new_chapters as i32),
                         JValue::Int(updated_manga as i32),
@@ -2203,6 +2203,8 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                         JValue::Bool(no_connection),
                         JValue::Int(unreached as i32),
                         JValue::Int(total as i32),
+                        JValue::Bool(stopped),
+                        JValue::Int(checked as i32),
                     ],
                 )?;
             }

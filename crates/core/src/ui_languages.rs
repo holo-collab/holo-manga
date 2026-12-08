@@ -207,14 +207,18 @@ impl AppState {
         for e in self.repo_extensions.iter().filter(|e| e.kind == kind && e.installed_code == 0) {
             *counts.entry(e.lang.to_ascii_lowercase()).or_default() += 1;
         }
-        for l in &self.settings.source_langs {
+        // The first choice and the ones ticked before All stay listed whatever is installed, so ticking
+        // All never takes a language off the page.
+        let always = ["en", "all"].map(String::from);
+        for l in self.settings.source_langs.iter().chain(&self.settings.source_langs_before_all).chain(&always) {
             counts.entry(l.clone()).or_default();
         }
         let mut rows: Vec<LangRow> = counts
             .into_iter()
             .filter(|(code, _)| !code.is_empty())
             .map(|(code, count)| LangRow {
-                selected: self.settings.source_langs.contains(&code),
+                // With All ticked every language is covered by it.
+                selected: self.settings.source_langs.is_empty() || self.settings.source_langs.contains(&code),
                 name: language_name(&code),
                 code: Some(code),
                 count,
@@ -235,11 +239,18 @@ impl AppState {
         rows
     }
 
-    /// Tick or untick a language; None is "All languages".
+    /// Tick or untick a language; None is "All languages" (ticking it again unticks it).
     pub fn toggle_language(&mut self, code: Option<&str>, db: &MangaDb) {
         let langs = &mut self.settings.source_langs;
         match code {
-            None => langs.clear(),
+            None if langs.is_empty() => {
+                // Unticking All: the languages ticked before it, or the first choice.
+                let before = std::mem::take(&mut self.settings.source_langs_before_all);
+                *langs = if before.is_empty() { vec!["en".into(), "all".into()] } else { before };
+            }
+            None => {
+                self.settings.source_langs_before_all = std::mem::take(langs);
+            }
             Some(c) => {
                 let c = c.to_ascii_lowercase();
                 if let Some(i) = langs.iter().position(|l| *l == c) {

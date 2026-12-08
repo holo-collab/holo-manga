@@ -624,6 +624,8 @@ pub struct AppSettings {
     pub all_ages_pkgs: Vec<String>,
     /// Languages of sources and extensions to show (lowercase codes); empty means all.
     pub source_langs: Vec<String>,
+    /// The languages that were ticked when All languages was ticked, so unticking All brings them back.
+    pub source_langs_before_all: Vec<String>,
     pub local_dir: String,
     pub library_columns: u32,
     pub library_sort: LibrarySort,
@@ -792,6 +794,7 @@ impl Default for AppSettings {
             show_nsfw_sources: false,
             all_ages_pkgs: Vec::new(),
             source_langs: vec!["en".into(), "all".into()],
+            source_langs_before_all: Vec::new(),
             local_dir: String::new(),
             library_columns: 3,
             library_sort: LibrarySort::Alphabetical,

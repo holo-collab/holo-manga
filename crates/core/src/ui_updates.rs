@@ -563,7 +563,7 @@ impl AppState {
         let cells = self.updates_cells(0.0);
         if self.glass_page() {
             // The line that says some titles failed opens the reasons.
-            if cells.iter().any(|c| c.row == UpdatesRow::Errors && rel_y >= c.y - 6.0 * self.density && rel_y < c.y + c.h + 6.0 * self.density) {
+            if self.update_errors_has_reasons() && cells.iter().any(|c| c.row == UpdatesRow::Errors && rel_y >= c.y - 6.0 * self.density && rel_y < c.y + c.h + 6.0 * self.density) {
                 self.push_screen(Screen::UpdateErrors);
                 return;
             }

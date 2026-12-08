@@ -1249,6 +1249,9 @@ impl MangaDb {
                         "source_langs" => {
                             s.source_langs = row.1.split(',').map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
                         }
+                        "source_langs_before_all" => {
+                            s.source_langs_before_all = row.1.split(',').map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+                        }
                         "local_dir" => s.local_dir = row.1,
                         "library_columns" => {
                             if let Ok(n) = row.1.parse::<u32>() {
@@ -1368,6 +1371,7 @@ impl MangaDb {
             ("default_reader_mode", s.default_reader_mode.as_str().to_string()),
             ("show_nsfw_sources", if s.show_nsfw_sources { "1" } else { "0" }.to_string()),
             ("source_langs", s.source_langs.join(",")),
+            ("source_langs_before_all", s.source_langs_before_all.join(",")),
             ("local_dir", s.local_dir.clone()),
             ("library_columns", s.library_columns.to_string()),
             ("library_sort", s.library_sort.as_str().to_string()),

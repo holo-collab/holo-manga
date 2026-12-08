@@ -85,17 +85,44 @@ impl AppState {
 
     /// A row's second line: what it is needed for, its language in words, its version.
     pub fn ext_row_subtitle(ext: &RepoExtension, need: usize) -> String {
-        // Short enough to read whole on a phone: what it is needed for replaces the language and version.
+        Self::ext_row_subtitle_steps(ext, need).swap_remove(0)
+    }
+
+    /// The same line and the shorter forms it takes, longest first. The language is the least
+    /// useful part, so it goes before anything is cut in the middle of a word; an update's old
+    /// version goes after it.
+    fn ext_row_subtitle_steps(ext: &RepoExtension, need: usize) -> Vec<String> {
+        // What it is needed for replaces the language and version.
         if need > 0 {
-            format!("Needed for {need} title{}", if need == 1 { "" } else { "s" })
-        } else {
-            // The version comes first, so a cut never falls on it; an update waiting shows both.
-            let lang = language_name(&ext.lang);
-            match Self::installed_version_name(ext) {
-                Some(old) if ext.installed_code > 0 && ext.code > ext.installed_code => format!("v{old} → v{} · {lang}", ext.version),
-                _ => format!("v{} · {lang}", ext.version),
-            }
+            let s = if need == 1 { "" } else { "s" };
+            return vec![format!("Needed for {need} title{s}"), format!("Needed for {need}")];
         }
+        // The version comes first, so a cut never falls on it; an update waiting shows both.
+        let lang = language_name(&ext.lang);
+        match Self::installed_version_name(ext) {
+            Some(old) if ext.installed_code > 0 && ext.code > ext.installed_code => {
+                vec![format!("v{old} \u{2192} v{} \u{b7} {lang}", ext.version), format!("v{old} \u{2192} v{}", ext.version), format!("v{}", ext.version)]
+            }
+            _ => vec![format!("v{} \u{b7} {lang}", ext.version), format!("v{}", ext.version)],
+        }
+    }
+
+    /// The second line as far as it fits in `room`: the whole line, else the version without its
+    /// language, else the newest version alone. Never cut in the middle of a word unless even the
+    /// shortest form does not fit (then it is that one, cut at its end by the drawing).
+    /// `measure` gives a text's width.
+    pub fn ext_row_subtitle_fit(ext: &RepoExtension, need: usize, room: f32, measure: &mut dyn FnMut(&str) -> f32) -> String {
+        let mut steps = Self::ext_row_subtitle_steps(ext, need);
+        let last = steps.len() - 1;
+        let at = steps.iter().position(|s| measure(s) <= room).unwrap_or(last);
+        steps.swap_remove(at)
+    }
+
+    /// The room (px) a grouped row's words have, from the words' left edge to the more button (or the
+    /// text button of a row without one).
+    pub fn ext_row_words_w(&self, cw: f32, installed: bool) -> f32 {
+        let d = self.density;
+        cw - 164.0 * d - 2.0 * ui_parts::OLD_ROW_SHIFT_DP * d - self.ext_more_cut(installed)
     }
 
     /// The parts above the list as (top, height, part), measured from the top of

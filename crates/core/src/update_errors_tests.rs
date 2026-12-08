@@ -360,3 +360,60 @@ fn a_continue_that_loses_the_connection_again_stays_unchecked() {
     assert_eq!(st.unreached_count(), 1);
     assert_eq!(st.update_errors_line(), "Checked 3 of 4 · connection lost");
 }
+
+/// A check of 4 titles of which 2 answered, then the person pressed Stop.
+fn stopped_after_two(db: &MangaDb) -> AppState {
+    let mut st = library_with(db, 4);
+    st.queue_library_sync();
+    for i in 0..2 {
+        st.on_chapters_loaded(5, &format!("/m/{i}"), vec![ChapterItem { url: format!("/m/{i}/1"), name: "1".into(), ..Default::default() }], None, 1, db);
+    }
+    st.cmds.clear();
+    st.stop_library_check(db);
+    st
+}
+
+#[test]
+fn a_stopped_check_says_so_on_the_updates_page_even_with_nothing_failed() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = stopped_after_two(&db);
+    assert!(st.update_errors.is_empty());
+    assert!(st.shows_update_errors_strip(), "a line says the check was stopped");
+    assert_eq!(st.update_errors_line(), "Stopped · checked 2 of 4");
+    st.switch_main_tab(MainTab::Updates, &db);
+    assert!(st.updates_cells(0.0).iter().any(|c| c.row == UpdatesRow::Errors), "the line is on the page");
+    assert!(!st.update_errors_has_reasons(), "there is nothing to see why for");
+}
+
+#[test]
+fn the_stopped_line_goes_when_the_next_check_starts_and_a_finished_check_does_not_have_it() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = stopped_after_two(&db);
+    st.queue_library_sync();
+    assert!(!st.shows_update_errors_strip(), "while it runs the pill speaks");
+    for i in 0..4 {
+        st.on_chapters_loaded(5, &format!("/m/{i}"), vec![], None, 1, &db);
+    }
+    assert!(st.lib_sync.is_none());
+    assert!(!st.shows_update_errors_strip(), "a check that finished says nothing about stopping");
+}
+
+#[test]
+fn the_notification_for_a_stopped_check_knows_it_was_stopped() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let st = stopped_after_two(&db);
+    let done = st.cmds.iter().find_map(|c| match c {
+        AppCmd::LibraryUpdateDone { stopped, checked, total, .. } => Some((*stopped, *checked, *total)),
+        _ => None,
+    });
+    assert_eq!(done, Some((true, 2, 4)));
+    // A finished check is not marked.
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = library_with(&db, 2);
+    run_update(&mut st, &db, &[], 2);
+    let done = st.cmds.iter().find_map(|c| match c {
+        AppCmd::LibraryUpdateDone { stopped, .. } => Some(*stopped),
+        _ => None,
+    });
+    assert_eq!(done, Some(false));
+}

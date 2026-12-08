@@ -157,6 +157,18 @@ impl AppState {
         }
     }
 
+    /// The lists after chapters were marked read or unread from a title's page. The page already
+    /// shows the change (its own chapter list is read at once); the library's unread counts are
+    /// read by the host's thread when it has one, instead of the drawing thread reading every
+    /// title again for one tap.
+    pub(crate) fn reload_library_after_marks(&mut self, db: &MangaDb) {
+        if self.check_writes_elsewhere {
+            self.ask_library_read(false);
+        } else {
+            self.reload_library(db);
+        }
+    }
+
     /// Asks the host's thread to read the lists (and Updates). One read is out at a time; one
     /// asked meanwhile follows it, so no read is answered for a list that changed since.
     pub(crate) fn ask_library_read(&mut self, updates: bool) {
