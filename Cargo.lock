@@ -1935,6 +1935,7 @@ name = "holo-ios"
 version = "0.6.1"
 dependencies = [
  "block2 0.6.2",
+ "holo-ext-wasm",
  "image",
  "log",
  "manga-core",
@@ -1947,7 +1948,9 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "objc2-ui-kit 0.3.2",
  "pollster 0.4.0",
+ "sha2 0.10.9",
  "ureq",
+ "wat",
  "wgpu",
 ]
 

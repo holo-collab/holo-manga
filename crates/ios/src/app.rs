@@ -26,6 +26,9 @@ fn now_ms() -> u64 {
 
 struct Logger;
 
+/// Test aid: `--log-file=PATH` also appends the log there, with the time since start.
+static LOG_FILE: std::sync::Mutex<Option<(std::fs::File, Instant)>> = std::sync::Mutex::new(None);
+
 impl log::Log for Logger {
     fn enabled(&self, m: &log::Metadata) -> bool {
         m.level() <= log::Level::Info
@@ -33,6 +36,10 @@ impl log::Log for Logger {
     fn log(&self, r: &log::Record) {
         if self.enabled(r.metadata()) && !r.target().starts_with("wgpu") && !r.target().starts_with("naga") {
             eprintln!("[{}] {}", r.level(), r.args());
+            if let Some((f, t0)) = LOG_FILE.lock().unwrap().as_mut() {
+                use std::io::Write;
+                let _ = writeln!(f, "{:>9.3} [{}] {}", t0.elapsed().as_secs_f64(), r.level(), r.args());
+            }
         }
     }
     fn flush(&self) {}
@@ -409,7 +416,7 @@ impl App {
         }
     }
 
-    /// Answers from the web.
+    /// Answers from the web and the extensions.
     fn deliver(&mut self) {
         for m in self.host.poll() {
             match m {
@@ -430,6 +437,36 @@ impl App {
                     self.state.toast(format!("Repo error: {e}"));
                 }
                 Msg::RepoMeta(url, text) => self.state.on_repo_meta(&url, &text, &self.db),
+                Msg::Sources(list) => {
+                    self.state.on_sources_loaded(list);
+                    self.state.save_settings_if_changed(&self.db);
+                }
+                Msg::Versions(codes, names) => {
+                    self.state.on_installed_versions(codes);
+                    self.state.on_installed_version_names(names);
+                }
+                Msg::Installed { pkg, ok, msg } => self.state.on_extension_installed(&pkg, ok, &msg),
+                Msg::Removed { pkg, ok, msg } => self.state.on_extension_removed(&pkg, ok, &msg),
+                Msg::Feed { source_id, page, items, more, err } => self.state.on_source_feed_loaded(source_id, page, items, more, err, &self.db),
+                Msg::GlobalSearch { source_id, query, items, err } => self.state.on_global_search_loaded(source_id, &query, items, err),
+                Msg::Details { item, err } => self.state.on_manga_details_loaded(if err.is_some() { Default::default() } else { *item }, err, &self.db),
+                Msg::Chapters { source_id, url, chapters, err } => self.state.on_chapters_loaded(source_id, &url, chapters, err, now_ms() as i64, &self.db),
+                Msg::PageList { source_id, url, pages, err } => self.state.on_page_list_loaded(source_id, &url, pages, err, now_ms() as i64, &self.db),
+                Msg::Page { key, index, w, h, rgba } => {
+                    self.state.on_page_arrived(&key, index);
+                    match self.gfx.as_mut() {
+                        Some(g) => g.pages.upload_rgba(&g.gl, key.clone(), w, h, &rgba),
+                        None => {
+                            if let Some(r) = self.state.reader.as_mut() {
+                                r.requested_pages.remove(&key);
+                            }
+                        }
+                    }
+                    self.state.on_page_size(&key, index, w, h, &self.db);
+                }
+                Msg::PageFailed { key, index, err } => self.state.on_page_failed(&key, index, err),
+                Msg::Filters { source_id, json } => self.state.on_source_filters_loaded(source_id, &json),
+                Msg::Toast(t) => self.state.toast(t),
             }
             self.dirty = true;
         }
@@ -614,9 +651,12 @@ fn paint_sample_covers(gl: &Gl, r: &mut Renderer, st: &AppState) {
 
 /// Called once the scene has connected.
 pub fn start() {
-    let _ = log::set_logger(&Logger).map(|_| log::set_max_level(log::LevelFilter::Info));
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| args.iter().find_map(|a| a.strip_prefix(name)).map(str::to_string);
+    if let Some(f) = arg("--log-file=").and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()) {
+        *LOG_FILE.lock().unwrap() = Some((f, Instant::now()));
+    }
+    let _ = log::set_logger(&Logger).map(|_| log::set_max_level(log::LevelFilter::Info));
     let paths = Paths::from_env(&|k| std::env::var_os(k));
     paths.create();
     log::info!("data {} | caches {} | files {}", paths.data.display(), paths.caches.display(), paths.documents.display());
@@ -694,6 +734,8 @@ pub fn start() {
     if let Some(url) = arg("--probe-cover=") {
         app.state.cmds.push(AppCmd::FetchCoverImage { source_id: 0, cover_key: "probe".into(), url });
     }
+    // The installed extensions' sources, from what was kept at install (no extension starts).
+    app.state.cmds.push(AppCmd::ReloadExtensions);
     APP.with(|a| *a.borrow_mut() = Some(app));
     uikit::with_ui(|ui| ui.kick());
 }

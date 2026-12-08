@@ -19,10 +19,16 @@ manga-platform = { path = "../platform", features = ["wgpu"] }
 manga-ui = { path = "../ui", features = ["wgpu"] }
 # Only the repo lists are read here; the JavaScript engine has no iOS build.
 manga-ext-host = { path = "../ext-host", default-features = false }
+# Converted extensions, run inside the app.
+holo-ext-wasm = { path = "../ext-wasm" }
 log = "0.4"
 # Web requests: rustls with the Mozilla root list built in (ureq's default), no system store.
 ureq = "3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
+
+[dev-dependencies]
+wat = "1"
+sha2 = "0.10"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "metal", "wgsl"] }

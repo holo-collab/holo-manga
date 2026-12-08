@@ -1,11 +1,12 @@
 import XCTest
 
 final class HoloTouchUITests: XCTestCase {
-    let out = "/Users/admin/ios4/"
+    // Where pictures go: the folder in HOLO_SHOTS (pass TEST_RUNNER_HOLO_SHOTS to xcodebuild).
+    let out = ProcessInfo.processInfo.environment["HOLO_SHOTS"] ?? NSTemporaryDirectory()
 
     func shot(_ name: String) {
         let png = XCUIScreen.main.screenshot().pngRepresentation
-        try? png.write(to: URL(fileURLWithPath: out + name + ".png"))
+        try? png.write(to: URL(fileURLWithPath: out).appendingPathComponent(name + ".png"))
     }
 
     func testRealTouches() {
@@ -42,7 +43,7 @@ final class HoloTouchUITests: XCTestCase {
     func start(_ args: [String] = ["--skip-setup=modern"]) -> XCUIApplication {
         let app = XCUIApplication(bundleIdentifier: "dev.holomanga.ios.probe")
         app.terminate()
-        app.launchArguments = args
+        app.launchArguments = args + ["--log-file=" + URL(fileURLWithPath: out).appendingPathComponent("app.log").path]
         app.launch()
         sleep(7)
         return app
@@ -129,5 +130,197 @@ final class HoloTouchUITests: XCTestCase {
         field.typeText("漫画のタイトル")
         sleep(2)
         shot("font-0-japanese")
+    }
+
+    // ---- Converted extensions (a test list served on this computer at HOLO_LIST) ----
+
+    var list: String { ProcessInfo.processInfo.environment["HOLO_LIST"] ?? "http://127.0.0.1:8765/index.json" }
+
+    func wait(_ s: Double) { usleep(UInt32(s * 1_000_000)) }
+
+    // Browse > Extensions > Add a list: the test list's address typed and confirmed.
+    func testExt1AddList() {
+        let app = start()
+        tap(app, 0.68, 0.919)  // Browse
+        wait(1.5)
+        tap(app, 0.5, 0.837)  // Extensions
+        wait(1.5)
+        shot("ext-1-extensions-empty")
+        tap(app, 0.5, 0.169)  // Add a list
+        let field = app.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText(list)
+        shot("ext-1-typed")
+        field.typeText("\n")
+        wait(4)
+        shot("ext-1-list")
+    }
+
+    // Install MangaDex from the list.
+    func testExt2Install() {
+        let app = start()
+        tap(app, 0.68, 0.919)
+        wait(1.5)
+        tap(app, 0.5, 0.837)
+        wait(2)
+        shot("ext-2-list")
+        tap(app, 0.833, 0.41)  // MangaDex's Install
+        wait(1)
+        shot("ext-2-installing")
+        wait(6)
+        shot("ext-2-installed")
+    }
+
+    // Browse > Extensions > MangaDex's Open: the popular list with its covers.
+    func openMangaDex() -> XCUIApplication {
+        let app = start()
+        tap(app, 0.68, 0.919)
+        wait(1.5)
+        tap(app, 0.5, 0.837)
+        wait(2)
+        tap(app, 0.833, 0.322)  // Open
+        return app
+    }
+
+    func testExt3Popular() {
+        let app = openMangaDex()
+        wait(2)
+        shot("ext-3-popular-loading")
+        wait(8)
+        shot("ext-3-popular")
+        _ = app
+    }
+
+    // A title from the list: its details and chapter list; then a chapter in the reader.
+    func testExt4TitleAndReader() {
+        let app = openMangaDex()
+        wait(6)
+        tap(app, 0.17, 0.30)  // the first title
+        wait(1)
+        shot("ext-4-title-loading")
+        wait(5)
+        shot("ext-4-title")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)).press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)))
+        wait(2)
+        shot("ext-4-chapters")
+    }
+
+    func openFirstTitle() -> XCUIApplication {
+        let app = openMangaDex()
+        wait(6)
+        tap(app, 0.17, 0.30)
+        wait(5)
+        return app
+    }
+
+    func drag(_ app: XCUIApplication, _ x1: Double, _ y1: Double, _ x2: Double, _ y2: Double) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: x1, dy: y1)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: x2, dy: y2)))
+    }
+
+    // Start reading: the pages draw in the reader, a page is turned, the reader is left.
+    func testExt5Reader() {
+        let app = openFirstTitle()
+        tap(app, 0.5, 0.383)  // Start reading
+        wait(1.5)
+        shot("ext-5-reader-loading")
+        wait(6)
+        shot("ext-5-reader-hint")
+        tap(app, 0.5, 0.5)  // the first-time hint goes; the reader's bars show
+        wait(1.5)
+        shot("ext-5-reader-page1")
+        tap(app, 0.12, 0.5)  // right-to-left: the left side goes forward
+        wait(3)
+        shot("ext-5-reader-page2")
+        tap(app, 0.11, 0.108)  // Back
+        wait(2)
+        shot("ext-5-reader-left")
+    }
+
+    // Remove: the first installed row's more button, then Remove.
+    func removeFirst(_ p: String) {
+        let app = start()
+        tap(app, 0.68, 0.919)
+        wait(1.5)
+        shot(p + "-browse-sources")
+        tap(app, 0.897, 0.102)  // Extensions, in the header once there are sources
+        wait(2)
+        shot(p + "-extensions")
+        tap(app, 0.708, 0.322)  // the more button
+        wait(1.5)
+        shot(p + "-menu")
+        tap(app, 0.69, 0.379)  // Remove
+        wait(1.5)
+        shot(p + "-confirm")
+        tap(app, 0.694, 0.483)  // Remove
+        wait(1)
+        shot(p + "-removed")
+        tap(app, 0.095, 0.101)  // Back
+        wait(1.5)
+        shot(p + "-browse-after")
+    }
+
+    func testExt6Remove() { removeFirst("ext-6") }
+
+    func testChf2Remove() { removeFirst("chf-2") }
+
+    // A long series: MangaDex's own search, the first result's chapters.
+    func testExt7LongSeries() {
+        let app = openMangaDex()
+        wait(4)
+        tap(app, 0.68, 0.102)  // the source's search
+        let field = app.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText("one piece\n")
+        wait(8)
+        shot("ext-7-search")
+        tap(app, 0.17, 0.30)
+        wait(12)
+        shot("ext-7-title")
+    }
+
+    // Classic look: what is typed into the search line has the page's text colour, and so has its hint.
+    func testClassicSearchInk() {
+        let app = start(["--skip-setup=classic"])
+        tap(app, 0.68, 0.919)
+        wait(1.5)
+        tap(app, 0.5, 0.837)
+        wait(2)
+        tap(app, 0.77, 0.101)  // the magnifier
+        let field = app.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        wait(1)
+        shot("ink-0-classic-hint")
+        field.typeText("manga")
+        wait(1)
+        shot("ink-1-classic-typed")
+        XCTAssertEqual(field.value as? String, "manga")
+    }
+
+    // The second extension (ComicHubFree, first in the list while nothing is installed): install,
+    // open, a title, a chapter.
+    func testChf1InstallAndOpen() {
+        let app = start()
+        tap(app, 0.68, 0.919)
+        wait(1.5)
+        tap(app, 0.5, 0.837)
+        wait(2)
+        tap(app, 0.833, 0.322)  // ComicHubFree's Install
+        wait(6)
+        shot("chf-1-installed")
+        tap(app, 0.833, 0.322)  // Open
+        wait(10)
+        shot("chf-1-popular")
+        tap(app, 0.17, 0.30)
+        wait(10)
+        shot("chf-1-title")
+        drag(app, 0.5, 0.8, 0.5, 0.35)
+        wait(2)
+        shot("chf-1-chapters")
+        tap(app, 0.5, 0.383)
+        wait(10)
+        shot("chf-1-reader")
+        tap(app, 0.5, 0.5)
+        wait(1.5)
+        shot("chf-1-reader-tap")
     }
 }

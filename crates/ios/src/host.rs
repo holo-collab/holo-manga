@@ -1,13 +1,21 @@
-//! What the app asks of the phone around it: lists of extensions and cover pictures from the
-//! web, and the cover cache. Work runs on a few threads; answers come back through `poll`.
+//! What the app asks of the phone around it: extension lists, converted extensions run inside
+//! the app (`holo_ext_wasm`), cover and page pictures from the web, and the cover cache. These are
+//! the same requests the desktop's extension helper and Android's extension host answer, so every
+//! screen works unchanged. Work runs on a few threads, never the drawing one; answers come back
+//! through `poll`.
 
 use crate::paths::Paths;
-use manga_core::model::RepoExtension;
-use manga_core::ui::AppCmd;
+use holo_ext_wasm::engine::{Engine, Feed, PageRef, Title};
+use holo_ext_wasm::index;
+use holo_ext_wasm::net::Request;
+use manga_core::model::{ChapterItem, MangaItem, PageInfo, RepoExtension, SourceInfo};
+use manga_core::ui::{AppCmd, BrowseFeed};
 use manga_ext_host::repo;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Covers are kept as squares this many pixels a side.
 pub const COVER_PX: u32 = 256;
@@ -19,6 +27,20 @@ pub enum Msg {
     RepoMeta(String, String),
     /// A cover's pixels; 0 x 0 when it couldn't be had.
     Cover { key: String, w: u32, h: u32, rgba: Vec<u8> },
+    Sources(Vec<SourceInfo>),
+    /// The installed extensions' version codes and names, by package.
+    Versions(HashMap<String, i64>, HashMap<String, String>),
+    Installed { pkg: String, ok: bool, msg: String },
+    Removed { pkg: String, ok: bool, msg: String },
+    Feed { source_id: i64, page: i32, items: Vec<MangaItem>, more: bool, err: Option<String> },
+    GlobalSearch { source_id: i64, query: String, items: Vec<MangaItem>, err: Option<String> },
+    Details { item: Box<MangaItem>, err: Option<String> },
+    Chapters { source_id: i64, url: String, chapters: Vec<ChapterItem>, err: Option<String> },
+    PageList { source_id: i64, url: String, pages: Vec<PageInfo>, err: Option<String> },
+    Page { key: String, index: i32, w: u32, h: u32, rgba: Vec<u8> },
+    PageFailed { key: String, index: i32, err: String },
+    Filters { source_id: i64, json: String },
+    Toast(String),
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -34,7 +56,9 @@ impl Pool {
         for i in 0..threads {
             let rx = rx.clone();
             let _ = std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || {
-                while let Ok(job) = rx.lock().unwrap().recv() {
+                loop {
+                    let job = rx.lock().unwrap().recv();
+                    let Ok(job) = job else { break };
                     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
                         log::error!("a {name} job crashed");
                     }
@@ -49,48 +73,120 @@ impl Pool {
     }
 }
 
-pub struct Host {
+/// How long a source's cover request headers are reused before asking the extension again.
+const COVER_HEADERS_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// What the worker threads share.
+struct Shared {
+    engine: Engine,
     covers: PathBuf,
-    lists: Pool,
-    images: Pool,
     send: Sender<Msg>,
-    got: Receiver<Msg>,
     /// Called from a worker thread when an answer is waiting.
     wake: Arc<dyn Fn() + Send + Sync>,
+    /// The headers a source sends with a cover request, and when they were asked for.
+    cover_headers: Mutex<HashMap<i64, (Instant, Vec<(String, String)>)>>,
+    pictures: ureq::Agent,
+}
+
+pub struct Host {
+    shared: Arc<Shared>,
+    lists: Pool,
+    images: Pool,
+    got: Receiver<Msg>,
 }
 
 impl Host {
     pub fn new(paths: &Paths, wake: Arc<dyn Fn() + Send + Sync>) -> Host {
-        let (send, got) = channel();
-        Host { covers: paths.covers(), lists: Pool::new(2, "lists"), images: Pool::new(4, "images"), send, got, wake }
+        Host::with_engine(paths, wake, Engine::with_web(paths.data.join("extensions")))
     }
 
-    /// Takes the requests that are the web's; gives back the rest.
-    pub fn handle(&self, cmd: AppCmd) -> Option<AppCmd> {
-        let (send, wake) = (self.send.clone(), self.wake.clone());
-        match cmd {
-            AppCmd::FetchRepoIndex { repo_url } => self.lists.run(move || {
-                let list = repo::fetch(&repo_url).map(|entries| entries.iter().map(repo_extension).collect());
-                let _ = send.send(Msg::Repo(repo_url.clone(), list));
-                // Its details, kept for backups that Mihon and Aniyomi can restore.
-                if let Ok(text) = repo::fetch_meta(&manga_core::ui::repo_meta_url(&repo_url)) {
-                    let _ = send.send(Msg::RepoMeta(repo_url, text));
-                }
-                wake();
-            }),
-            AppCmd::FetchCoverImage { cover_key, url, .. } => {
-                let dir = self.covers.clone();
-                self.images.run(move || {
-                    let _ = send.send(cover(&dir, cover_key, &url));
-                    wake();
-                })
+    pub fn with_engine(paths: &Paths, wake: Arc<dyn Fn() + Send + Sync>, engine: Engine) -> Host {
+        let (send, got) = channel();
+        let pictures: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).build().into();
+        let shared = Arc::new(Shared { engine, covers: paths.covers(), send, wake, cover_headers: Mutex::default(), pictures });
+        // Extensions left unused give their memory back.
+        let weak = Arc::downgrade(&shared);
+        let _ = std::thread::Builder::new().name("ext-idle".into()).spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(30));
+                let Some(s) = weak.upgrade() else { break };
+                s.engine.stop_idle();
             }
+        });
+        Host { shared, lists: Pool::new(3, "lists"), images: Pool::new(4, "images"), got }
+    }
+
+    /// Takes the requests that are the phone's; gives back the rest.
+    pub fn handle(&self, cmd: AppCmd) -> Option<AppCmd> {
+        let s = self.shared.clone();
+        match cmd {
+            AppCmd::ReloadExtensions | AppCmd::CheckExtensions => self.lists.run(move || s.send_installed()),
+            AppCmd::FetchRepoIndex { repo_url } => self.lists.run(move || s.repo(&repo_url)),
+            AppCmd::InstallExtension { apk_url, pkg_name } => self.lists.run(move || s.install(&apk_url, &pkg_name)),
+            AppCmd::RemoveExtension { pkg_name } => self.lists.run(move || s.remove(&pkg_name)),
+            AppCmd::FetchSourceFeed { source_id, feed, query, page, .. } => self.lists.run(move || {
+                let feed = match feed {
+                    BrowseFeed::Popular => Feed::Popular,
+                    BrowseFeed::Latest => Feed::Latest,
+                    BrowseFeed::Search => Feed::Search(&query),
+                };
+                let t = Instant::now();
+                let got = s.engine.feed(source_id, feed, page.max(1) as u32);
+                log::info!("feed {source_id} page {page}: {} in {} ms", got.as_ref().map_or_else(|e| e.clone(), |g| format!("{} titles", g.0.len())), t.elapsed().as_millis());
+                let err = got.as_ref().err().cloned();
+                let (items, more) = got.unwrap_or_default();
+                let items = items.iter().map(|t| manga_item(source_id, t)).collect();
+                s.say(Msg::Feed { source_id, page, items, more, err });
+            }),
+            AppCmd::FetchGlobalSearch { source_id, query } | AppCmd::FetchMigrateMatch { source_id, query } => self.lists.run(move || {
+                let got = s.engine.feed(source_id, Feed::Search(&query), 1);
+                let err = got.as_ref().err().cloned();
+                let items = got.map(|(i, _)| i.iter().map(|t| manga_item(source_id, t)).collect()).unwrap_or_default();
+                s.say(Msg::GlobalSearch { source_id, query, items, err });
+            }),
+            // Filters are not offered yet: an empty list.
+            AppCmd::FetchSourceFilters { source_id } => s.say(Msg::Filters { source_id, json: "[]".into() }),
+            AppCmd::FetchMangaDetails { source_id, manga_url } => self.lists.run(move || {
+                let t = Instant::now();
+                let got = s.engine.details(source_id, &manga_url);
+                log::info!("details {source_id}: {} in {} ms", if got.is_ok() { "ok" } else { "failed" }, t.elapsed().as_millis());
+                let err = got.as_ref().err().cloned();
+                s.say(Msg::Details { item: Box::new(got.map(|t| manga_item(source_id, &t)).unwrap_or_default()), err });
+            }),
+            AppCmd::FetchChapters { source_id, manga_url, .. } => self.lists.run(move || {
+                let t = Instant::now();
+                let got = s.engine.chapters(source_id, &manga_url);
+                log::info!("chapters {source_id}: {} in {} ms", got.as_ref().map_or_else(|e| e.clone(), |c| c.len().to_string()), t.elapsed().as_millis());
+                let err = got.as_ref().err().cloned();
+                let chapters = got
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|c| ChapterItem { url: c.url, name: c.name, scanlator: c.scanlator, chapter_number: c.number, date_upload: c.date, ..Default::default() })
+                    .collect();
+                s.say(Msg::Chapters { source_id, url: manga_url, chapters, err });
+            }),
+            AppCmd::FetchPageList { source_id, chapter_url } => self.lists.run(move || {
+                let t = Instant::now();
+                let got = s.engine.pages(source_id, &chapter_url);
+                log::info!("page list {source_id}: {} in {} ms", got.as_ref().map_or_else(|e| e.clone(), |p| p.len().to_string()), t.elapsed().as_millis());
+                let err = got.as_ref().err().cloned();
+                let pages = got.unwrap_or_default().into_iter().map(|p| PageInfo { index: p.index, url: p.url, image_url: p.image_url }).collect();
+                s.say(Msg::PageList { source_id, url: chapter_url, pages, err });
+            }),
+            AppCmd::FetchPageImage { source_id, page_key, page_index, page_url, image_url } => {
+                self.images.run(move || s.page(source_id, page_key, page_index, page_url, image_url))
+            }
+            AppCmd::FetchCoverImage { source_id, cover_key, url } => self.images.run(move || {
+                let m = s.cover(source_id, cover_key, &url);
+                s.say(m);
+            }),
             AppCmd::ClearCoverCache => {
-                let dir = self.covers.clone();
+                let dir = s.covers.clone();
                 self.images.run(move || {
                     let _ = std::fs::remove_dir_all(dir);
                 })
             }
+            AppCmd::OpenSourceSettings { .. } => s.say(Msg::Toast("Extension settings aren't available on iPhone yet".into())),
             other => return Some(other),
         }
         None
@@ -98,6 +194,217 @@ impl Host {
 
     pub fn poll(&self) -> Vec<Msg> {
         self.got.try_iter().collect()
+    }
+}
+
+impl Shared {
+    fn say(&self, m: Msg) {
+        let _ = self.send.send(m);
+        (self.wake)();
+    }
+
+    /// The installed extensions' sources and versions, from what was kept at install (no module
+    /// is started for this).
+    fn send_installed(&self) {
+        let installed = self.engine.installed();
+        let sources = installed
+            .iter()
+            .flat_map(|d| {
+                d.sources.iter().map(move |s| SourceInfo {
+                    id: s.id,
+                    name: s.name.clone(),
+                    lang: s.lang.clone(),
+                    pkg_name: d.pkg.clone(),
+                    supports_latest: s.latest,
+                    is_nsfw: d.nsfw != 0,
+                    is_local: false,
+                    base_url: s.site.clone(),
+                    kind: 0,
+                    configurable: false,
+                })
+            })
+            .collect();
+        let codes = installed.iter().map(|d| (d.pkg.clone(), d.code)).collect();
+        let names = installed.iter().map(|d| (d.pkg.clone(), d.version.clone())).collect();
+        let _ = self.send.send(Msg::Sources(sources));
+        self.say(Msg::Versions(codes, names));
+    }
+
+    /// A list of converted extensions, or else a Mihon repo's list (shown, but its extensions
+    /// cannot be installed here).
+    fn repo(&self, url: &str) {
+        let ours = if url.trim_end_matches('/').ends_with(".json") { index::fetch(url) } else { Ok(None) };
+        match ours {
+            Ok(Some(entries)) => {
+                self.engine.remember(url, &entries);
+                let installed: HashMap<String, i64> = self.engine.installed().into_iter().map(|d| (d.pkg, d.code)).collect();
+                let base = index::base_of(url);
+                let list = entries
+                    .iter()
+                    .map(|e| RepoExtension {
+                        name: e.name.clone(),
+                        pkg: e.pkg.clone(),
+                        apk: e.module.clone(),
+                        lang: e.lang.clone(),
+                        code: e.code,
+                        version: e.version.clone(),
+                        nsfw: e.nsfw,
+                        repo_base_url: base.clone(),
+                        installed_code: installed.get(&e.pkg).copied().unwrap_or(0),
+                        installed_version: String::new(),
+                        source_ids: e.sources.iter().map(|s| s.id).collect(),
+                        kind: 0,
+                    })
+                    .collect();
+                self.say(Msg::Repo(url.to_string(), Ok(list)));
+            }
+            Ok(None) => {
+                let list = repo::fetch(url).map(|entries| entries.iter().map(repo_extension).collect());
+                let _ = self.send.send(Msg::Repo(url.to_string(), list));
+                // Its details, kept for backups that Mihon and Aniyomi can restore.
+                if let Ok(text) = repo::fetch_meta(&manga_core::ui::repo_meta_url(url)) {
+                    let _ = self.send.send(Msg::RepoMeta(url.to_string(), text));
+                }
+                (self.wake)();
+            }
+            Err(e) => self.say(Msg::Repo(url.to_string(), Err(e))),
+        }
+    }
+
+    fn install(&self, module_url: &str, pkg: &str) {
+        let t = Instant::now();
+        let r = if self.engine.entry_for(module_url).is_none() && !module_url.ends_with(".wasm") {
+            Err("this extension has no iPhone version".to_string())
+        } else {
+            self.engine.install(module_url, pkg)
+        };
+        match r {
+            Ok(d) => {
+                log::info!("extension {pkg} {} installed in {} ms, {} sources", d.version, t.elapsed().as_millis(), d.sources.len());
+                let _ = self.send.send(Msg::Installed { pkg: pkg.to_string(), ok: true, msg: d.code.to_string() });
+                self.cover_headers.lock().unwrap().clear();
+                self.send_installed();
+            }
+            Err(e) => {
+                log::warn!("extension {pkg} not installed: {e}");
+                self.say(Msg::Installed { pkg: pkg.to_string(), ok: false, msg: e });
+            }
+        }
+    }
+
+    fn remove(&self, pkg: &str) {
+        match self.engine.remove(pkg) {
+            Ok(()) => {
+                let _ = self.send.send(Msg::Removed { pkg: pkg.to_string(), ok: true, msg: String::new() });
+                self.send_installed();
+            }
+            Err(e) => self.say(Msg::Removed { pkg: pkg.to_string(), ok: false, msg: e }),
+        }
+    }
+
+    /// Sends a picture request as the extension made it, following redirects.
+    fn fetch(&self, req: &Request) -> Result<Vec<u8>, String> {
+        let host = req.url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or("the site").to_string();
+        let mut b = ureq::http::Request::builder().method("GET").uri(req.url.as_str());
+        for (k, v) in &req.headers {
+            if !k.eq_ignore_ascii_case("accept-encoding") && !k.eq_ignore_ascii_case("host") {
+                b = b.header(k.as_str(), v.as_str());
+            }
+        }
+        let r = b.body(()).map_err(|e| e.to_string())?;
+        let mut resp = self.pictures.run(r).map_err(|e| match e {
+            ureq::Error::StatusCode(code) => format!("HTTP {code} from {host}"),
+            other => format!("couldn't reach {host}: {other}"),
+        })?;
+        resp.body_mut().with_config().limit(48 << 20).read_to_vec().map_err(|e| format!("the picture from {host} broke off: {e}"))
+    }
+
+    fn page(&self, source: i64, key: String, index: i32, url: String, image_url: String) {
+        let t = Instant::now();
+        let got = self
+            .engine
+            .image_request(source, &PageRef { index, url, image_url })
+            .and_then(|req| self.fetch(&req))
+            .and_then(|b| decode(&b));
+        match got {
+            Ok((w, h, rgba)) => {
+                log::info!("page {index} {w}x{h} in {} ms", t.elapsed().as_millis());
+                self.say(Msg::Page { key, index, w, h, rgba })
+            }
+            Err(err) => {
+                log::info!("page {index}: {err}");
+                self.say(Msg::PageFailed { key, index, err })
+            }
+        }
+    }
+
+    /// The request for a cover: with its source's headers when an installed extension has it
+    /// (asked once in a while, not per cover), else plain.
+    fn cover_request(&self, source: i64, url: &str) -> Request {
+        let plain = Request { method: "GET".into(), url: url.to_string(), ..Default::default() };
+        if !self.engine.installed().iter().any(|d| d.sources.iter().any(|s| s.id == source)) {
+            return plain;
+        }
+        if let Some((at, headers)) = self.cover_headers.lock().unwrap().get(&source) {
+            if at.elapsed() < COVER_HEADERS_FOR {
+                return Request { headers: headers.clone(), ..plain };
+            }
+        }
+        match self.engine.cover_request(source, url) {
+            Ok(r) => {
+                // Cookies belong to one address; the rest is the source's own.
+                let headers: Vec<(String, String)> = r.headers.into_iter().filter(|(k, _)| !k.eq_ignore_ascii_case("cookie")).collect();
+                self.cover_headers.lock().unwrap().insert(source, (Instant::now(), headers.clone()));
+                Request { headers, ..plain }
+            }
+            Err(e) => {
+                log::info!("cover headers for {source}: {e}");
+                plain
+            }
+        }
+    }
+
+    /// A cover from the cache folder, or from the web and then kept there.
+    fn cover(&self, source: i64, key: String, url: &str) -> Msg {
+        let dir = &self.covers;
+        let _ = std::fs::create_dir_all(dir);
+        let file = dir.join(file_name(url));
+        let cached = std::fs::read(&file);
+        let fresh = cached.is_err();
+        let got = cached.or_else(|_| {
+            if !url.starts_with("http") {
+                return Err("no address".to_string());
+            }
+            self.fetch(&self.cover_request(source, url))
+        });
+        match got.and_then(|b| decode(&b)) {
+            Ok((w, h, rgba)) if (w, h) != (COVER_PX, COVER_PX) || fresh => {
+                let sq = manga_draw::shape::fit_cover_square(&rgba, w, h, COVER_PX);
+                save_jpeg(&file, &sq, COVER_PX);
+                Msg::Cover { key, w: COVER_PX, h: COVER_PX, rgba: sq }
+            }
+            Ok((w, h, rgba)) => Msg::Cover { key, w, h, rgba },
+            Err(e) => {
+                log::info!("cover {url}: {e}");
+                Msg::Cover { key, w: 0, h: 0, rgba: Vec::new() }
+            }
+        }
+    }
+}
+
+fn manga_item(source_id: i64, t: &Title) -> MangaItem {
+    MangaItem {
+        source_id,
+        kind: 0,
+        url: t.url.clone(),
+        title: t.title.clone(),
+        author: t.author.clone(),
+        artist: t.artist.clone(),
+        description: t.description.clone(),
+        genre: t.genre.clone(),
+        status: t.status,
+        thumbnail_url: t.thumbnail_url.clone(),
+        ..Default::default()
     }
 }
 
@@ -127,14 +434,6 @@ fn file_name(url: &str) -> String {
     format!("{h:016x}")
 }
 
-fn get(url: &str) -> Result<Vec<u8>, String> {
-    if !url.starts_with("http") {
-        return Err("no address".into());
-    }
-    let mut resp = ureq::get(url).call().map_err(|e| e.to_string())?;
-    resp.body_mut().with_config().limit(32 << 20).read_to_vec().map_err(|e| e.to_string())
-}
-
 fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let img = image::load_from_memory(bytes).map_err(|e| format!("Couldn't read the picture: {e}"))?.to_rgba8();
     Ok((img.width(), img.height(), img.into_raw()))
@@ -150,32 +449,13 @@ fn save_jpeg(file: &Path, rgba: &[u8], size: u32) {
     }
 }
 
-/// A cover from the cache folder, or from the web and then kept there.
-fn cover(dir: &Path, key: String, url: &str) -> Msg {
-    let _ = std::fs::create_dir_all(dir);
-    let file = dir.join(file_name(url));
-    let cached = std::fs::read(&file);
-    let fresh = cached.is_err();
-    match cached.or_else(|_| get(url)).and_then(|b| decode(&b)) {
-        Ok((w, h, rgba)) if (w, h) != (COVER_PX, COVER_PX) || fresh => {
-            let sq = manga_draw::shape::fit_cover_square(&rgba, w, h, COVER_PX);
-            save_jpeg(&file, &sq, COVER_PX);
-            Msg::Cover { key, w: COVER_PX, h: COVER_PX, rgba: sq }
-        }
-        Ok((w, h, rgba)) => Msg::Cover { key, w, h, rgba },
-        Err(e) => {
-            log::info!("cover {url}: {e}");
-            Msg::Cover { key, w: 0, h: 0, rgba: Vec::new() }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use holo_ext_wasm::engine::Options;
+    use holo_ext_wasm::net::{Net, Response};
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::time::Duration;
 
     fn png() -> Vec<u8> {
         let mut out = Vec::new();
@@ -184,21 +464,30 @@ mod tests {
         out
     }
 
-    /// Answers `times` requests with the picture, then stops listening.
-    fn serve(times: usize) -> String {
+    /// Serves [files] by path; every request's head is kept in [heads].
+    fn serve(files: HashMap<String, Vec<u8>>, heads: Arc<Mutex<Vec<String>>>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let body = png();
         std::thread::spawn(move || {
-            for _ in 0..times {
-                let (mut s, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 2048];
-                let _ = s.read(&mut buf);
-                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-                let _ = s.write_all(&body);
+            for s in listener.incoming() {
+                let Ok(mut s) = s else { break };
+                let mut buf = vec![0u8; 8192];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = head.split(' ').nth(1).unwrap_or("/").to_string();
+                heads.lock().unwrap().push(head);
+                match files.get(&path) {
+                    Some(body) => {
+                        let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                        let _ = s.write_all(body);
+                    }
+                    None => {
+                        let _ = write!(s, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    }
+                }
             }
         });
-        format!("http://{addr}/c.png")
+        format!("http://{addr}")
     }
 
     fn dir(name: &str) -> PathBuf {
@@ -207,48 +496,163 @@ mod tests {
         d
     }
 
-    #[test]
-    fn a_cover_is_fetched_squared_and_kept_in_the_cache_folder() {
-        let (d, url) = (dir("cover"), serve(1));
-        let Msg::Cover { w, h, rgba, .. } = cover(&d, "k".into(), &url) else { panic!() };
-        assert_eq!((w, h, rgba.len()), (COVER_PX, COVER_PX, (COVER_PX * COVER_PX * 4) as usize));
-        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
-        // The server has stopped: the second answer comes from the file.
-        std::thread::sleep(Duration::from_millis(100));
-        let Msg::Cover { w, .. } = cover(&d, "k".into(), &url) else { panic!() };
-        assert_eq!(w, COVER_PX);
-        let _ = std::fs::remove_dir_all(&d);
+    /// Plays the extension behind the test module (see holo_ext_wasm::testing).
+    struct Site {
+        pictures: String,
     }
 
-    #[test]
-    fn a_cover_that_cannot_be_had_is_reported_empty() {
-        let d = dir("nocover");
-        let Msg::Cover { w, h, .. } = cover(&d, "k".into(), "http://127.0.0.1:1/none.png") else { panic!() };
-        assert_eq!((w, h), (0, 0));
-        let _ = std::fs::remove_dir_all(&d);
+    impl Net for Site {
+        fn send(&self, req: &Request) -> Result<Response, String> {
+            let cmd = req.url.strip_prefix("fake://").unwrap_or("");
+            let p = &self.pictures;
+            let body = match cmd.split(' ').next().unwrap_or("") {
+                "version" => "OK\n2\n".to_string(),
+                "sources" => "OK\n77\ten\tFake\ttrue\thttps://fake.example\n".to_string(),
+                "popular" => format!("OK\nhasNextPage\tfalse\n/t/1\tFirst\t{p}/c.png\n"),
+                "details" => "OK\ntitle\tFirst\nauthor\tSomeone\nstatus\t1\n".to_string(),
+                "chapters" => "OK\n/c/2\tChapter 2\t2.0\t1700000000000\t\n/c/1\tChapter 1\t1.0\t1690000000000\t\n".to_string(),
+                "pages" => "OK\n0\t\t/p0.png\n1\t\t/missing.png\n".to_string(),
+                "image" => {
+                    let path = cmd.rsplit('\t').next().unwrap_or("");
+                    format!("OK\nurl\t{p}{path}\nheader\tReferer\thttps://fake.example/\n")
+                }
+                "cover" => format!("OK\nurl\t{p}/c.png\nheader\tReferer\thttps://fake.example/\nheader\tCookie\tk=v\n"),
+                _ => "ERROR java.lang.IllegalStateException: unknown command\n".to_string(),
+            };
+            Ok(Response { status: 200, reason: "OK".into(), body: body.into_bytes(), ..Default::default() })
+        }
     }
 
-    #[test]
-    fn cover_requests_go_through_the_host_and_the_cache_can_be_cleared() {
-        let (d, url) = (dir("host"), serve(1));
+    struct Rig {
+        host: Host,
+        paths: Paths,
+        woke: Receiver<()>,
+        heads: Arc<Mutex<Vec<String>>>,
+        base: String,
+        d: PathBuf,
+    }
+
+    fn rig(name: &str) -> Rig {
+        let d = dir(name);
+        let module = wat::parse_str(holo_ext_wasm::testing::fake_module_wat(2)).unwrap();
+        let sha: String = {
+            use sha2::Digest;
+            sha2::Sha256::digest(&module).iter().map(|x| format!("{x:02x}")).collect()
+        };
+        let list = format!(
+            r#"{{"format":"holo-wasm-extensions","version":1,"extensions":[{{"name":"Fake","pkg":"test.fake","version":"1.0.3","code":3,"lang":"en","module":"fake.wasm","sha256":"{sha}","size":{},"runtime":2,"sources":[{{"id":"77","lang":"en"}}]}}]}}"#,
+            module.len()
+        );
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let files = HashMap::from([
+            ("/index.json".to_string(), list.into_bytes()),
+            ("/fake.wasm".to_string(), module),
+            ("/c.png".to_string(), png()),
+            ("/p0.png".to_string(), png()),
+        ]);
+        let base = serve(files, heads.clone());
         let paths = Paths { data: d.join("d"), caches: d.join("c"), documents: d.join("f") };
-        let (tx, rx) = channel();
-        let host = Host::new(&paths, Arc::new(move || {
+        let engine = Engine::new(paths.data.join("extensions"), Arc::new(Site { pictures: base.clone() }), Options::default());
+        let (tx, woke) = channel();
+        let host = Host::with_engine(&paths, Arc::new(move || {
             let _ = tx.send(());
-        }));
-        assert!(host.handle(AppCmd::FetchCoverImage { source_id: 1, cover_key: "k".into(), url }).is_none());
-        rx.recv_timeout(Duration::from_secs(10)).expect("an answer");
-        assert!(matches!(host.poll().as_slice(), [Msg::Cover { w, .. }] if *w == COVER_PX));
-        assert!(paths.covers().exists());
-        host.handle(AppCmd::ClearCoverCache);
+        }), engine);
+        Rig { host, paths, woke, heads, base, d }
+    }
+
+    impl Rig {
+        /// The next answers, waiting for at least one.
+        fn answers(&self) -> Vec<Msg> {
+            self.woke.recv_timeout(Duration::from_secs(20)).expect("an answer");
+            std::thread::sleep(Duration::from_millis(50));
+            self.host.poll()
+        }
+
+        fn ask(&self, cmd: AppCmd) -> Vec<Msg> {
+            assert!(self.host.handle(cmd).is_none(), "the host's request");
+            self.answers()
+        }
+    }
+
+    #[test]
+    fn a_converted_extension_installs_from_a_list_and_answers_every_screen() {
+        let r = rig("ext");
+        let url = format!("{}/index.json", r.base);
+        let got = r.ask(AppCmd::FetchRepoIndex { repo_url: url.clone() });
+        let [Msg::Repo(u, Ok(list))] = got.as_slice() else { panic!("a list") };
+        assert_eq!(u, &url);
+        assert_eq!((list[0].pkg.as_str(), list[0].apk.as_str(), list[0].installed_code), ("test.fake", format!("{}/fake.wasm", r.base).as_str(), 0));
+        assert_eq!(list[0].repo_base_url, r.base);
+        assert_eq!(list[0].source_ids, vec![77]);
+
+        let got = r.ask(AppCmd::InstallExtension { apk_url: list[0].apk.clone(), pkg_name: "test.fake".into() });
+        assert!(matches!(&got[0], Msg::Installed { ok: true, msg, .. } if msg == "3"), "installed at its version code");
+        let Some(Msg::Sources(sources)) = got.iter().find(|m| matches!(m, Msg::Sources(_))) else { panic!("the sources") };
+        assert_eq!((sources[0].id, sources[0].pkg_name.as_str(), sources[0].supports_latest, sources[0].base_url.as_str()), (77, "test.fake", true, "https://fake.example"));
+        assert!(got.iter().any(|m| matches!(m, Msg::Versions(c, n) if c["test.fake"] == 3 && n["test.fake"] == "1.0.3")));
+
+        let got = r.ask(AppCmd::FetchSourceFeed { source_id: 77, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() });
+        let [Msg::Feed { items, more: false, err: None, .. }] = got.as_slice() else { panic!("a feed") };
+        assert_eq!((items[0].source_id, items[0].title.as_str()), (77, "First"));
+        let cover = items[0].thumbnail_url.clone();
+        let got = r.ask(AppCmd::FetchCoverImage { source_id: 77, cover_key: "k".into(), url: cover });
+        assert!(matches!(got.as_slice(), [Msg::Cover { w, .. }] if *w == COVER_PX));
+        let heads = r.heads.lock().unwrap().clone();
+        let cover_head = heads.iter().find(|h| h.starts_with("GET /c.png")).unwrap();
+        assert!(cover_head.contains("eferer: https://fake.example/"), "the source's headers: {cover_head}");
+        assert!(!cover_head.contains("k=v"), "a cookie for one address is not reused for others");
+
+        let got = r.ask(AppCmd::FetchMangaDetails { source_id: 77, manga_url: "/t/1".into() });
+        assert!(matches!(got.as_slice(), [Msg::Details { item, err: None }] if item.author == "Someone" && item.url == "/t/1"));
+        let got = r.ask(AppCmd::FetchChapters { source_id: 77, manga_url: "/t/1".into(), background: false });
+        assert!(matches!(got.as_slice(), [Msg::Chapters { chapters, err: None, .. }] if chapters.len() == 2 && chapters[0].chapter_number == 2.0));
+        let got = r.ask(AppCmd::FetchPageList { source_id: 77, chapter_url: "/c/2".into() });
+        let [Msg::PageList { pages, err: None, .. }] = got.as_slice() else { panic!("pages") };
+        assert_eq!(pages.len(), 2);
+        let got = r.ask(AppCmd::FetchPageImage { source_id: 77, page_key: "p0".into(), page_index: 0, page_url: String::new(), image_url: pages[0].image_url.clone() });
+        assert!(matches!(got.as_slice(), [Msg::Page { w: 40, h: 60, .. }]), "the picture's own size");
+        assert!(r.heads.lock().unwrap().iter().any(|h| h.starts_with("GET /p0.png") && h.contains("eferer: https://fake.example/")));
+        let got = r.ask(AppCmd::FetchPageImage { source_id: 77, page_key: "p1".into(), page_index: 1, page_url: String::new(), image_url: pages[1].image_url.clone() });
+        assert!(matches!(got.as_slice(), [Msg::PageFailed { err, .. }] if err.contains("404")), "a missing page says why");
+
+        let got = r.ask(AppCmd::RemoveExtension { pkg_name: "test.fake".into() });
+        assert!(matches!(&got[0], Msg::Removed { ok: true, .. }));
+        assert!(got.iter().any(|m| matches!(m, Msg::Sources(s) if s.is_empty())));
+        let got = r.ask(AppCmd::FetchSourceFeed { source_id: 77, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() });
+        assert!(matches!(got.as_slice(), [Msg::Feed { err: Some(_), .. }]), "a removed source answers with an error line");
+        assert!(r.host.handle(AppCmd::Haptic).is_some(), "other requests are not the host's");
+        let _ = std::fs::remove_dir_all(&r.d);
+    }
+
+    #[test]
+    fn an_extension_from_a_mihon_list_is_not_installed_here() {
+        let r = rig("apk");
+        let got = r.ask(AppCmd::InstallExtension { apk_url: "https://repo.example/apk/x.apk".into(), pkg_name: "x".into() });
+        assert!(matches!(got.as_slice(), [Msg::Installed { ok: false, msg, .. }] if msg == "this extension has no iPhone version"));
+        let _ = std::fs::remove_dir_all(&r.d);
+    }
+
+    #[test]
+    fn a_cover_is_fetched_squared_and_kept_and_the_cache_can_be_cleared() {
+        let r = rig("cover");
+        let url = format!("{}/c.png", r.base);
+        let got = r.ask(AppCmd::FetchCoverImage { source_id: 1, cover_key: "k".into(), url: url.clone() });
+        assert!(matches!(got.as_slice(), [Msg::Cover { w, h, rgba, .. }] if (*w, *h, rgba.len()) == (COVER_PX, COVER_PX, (COVER_PX * COVER_PX * 4) as usize)));
+        assert_eq!(std::fs::read_dir(r.paths.covers()).unwrap().count(), 1);
+        let asked = r.heads.lock().unwrap().len();
+        let got = r.ask(AppCmd::FetchCoverImage { source_id: 1, cover_key: "k".into(), url });
+        assert!(matches!(got.as_slice(), [Msg::Cover { w, .. }] if *w == COVER_PX));
+        assert_eq!(r.heads.lock().unwrap().len(), asked, "the second came from the file");
+        let got = r.ask(AppCmd::FetchCoverImage { source_id: 1, cover_key: "k".into(), url: "http://127.0.0.1:1/none.png".into() });
+        assert!(matches!(got.as_slice(), [Msg::Cover { w: 0, h: 0, .. }]), "one that can't be had is empty");
+        r.host.handle(AppCmd::ClearCoverCache);
         for _ in 0..100 {
-            if !paths.covers().exists() {
+            if !r.paths.covers().exists() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(!paths.covers().exists());
-        assert!(host.handle(AppCmd::Haptic).is_some(), "other requests are not the host's");
-        let _ = std::fs::remove_dir_all(&d);
+        assert!(!r.paths.covers().exists());
+        let _ = std::fs::remove_dir_all(&r.d);
     }
 }

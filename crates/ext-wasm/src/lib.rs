@@ -14,4 +14,6 @@ pub mod index;
 pub mod instance;
 pub mod net;
 pub mod store;
+#[doc(hidden)]
+pub mod testing;
 pub mod vm;

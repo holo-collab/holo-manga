@@ -10,6 +10,7 @@
 //! - `--script="wait:2500;drag:0.5,0.8,0.5,0.3,400;tab:2"`: touch events made by the app itself
 //!   and fed through the same function real touches use. Positions are fractions of the screen;
 //!   `tab:N` taps the Nth bottom-bar tab. `END` is printed when it is done.
+//! - `--log-file=PATH`: also append the log to that file, each line with the seconds since start.
 //! - `--samples`: with a build that has the `samples` feature, the Library filled with sample titles.
 
 mod host;

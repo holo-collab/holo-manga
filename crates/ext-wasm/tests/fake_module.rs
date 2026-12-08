@@ -1,9 +1,5 @@
-//! The engine with a small hand-written module in place of a converted extension. The module
-//! speaks the real protocol (next_cmd, take, http, result) but knows nothing: it sends every
-//! command to the web as `fake://<command>` and answers with whatever comes back, so the test's
-//! network plays the extension. Two endings are its own: a command ending in `!` hits
-//! `unreachable`, and one ending in `+` takes memory a megabyte at a time until refused, then
-//! traps, as a runtime out of memory would.
+//! The engine with a small hand-written module in place of a converted extension (see
+//! `holo_ext_wasm::testing`): the test's network plays the extension.
 
 use holo_ext_wasm::engine::{Engine, Feed, Options, PageRef};
 use holo_ext_wasm::index;
@@ -17,60 +13,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const OFFLINE: &str = "ERROR java.io.IOException: offline";
-
 fn fake_module(pages: u32) -> Vec<u8> {
-    let wat = format!(
-        r#"(module
-  (import "holo" "next_cmd" (func $next (result i32)))
-  (import "holo" "take" (func $take (param i32 i32)))
-  (import "holo" "result" (func $result (param i32 i32)))
-  (import "holo" "http" (func $http (param i32 i32) (result i32)))
-  (memory (export "memory") {pages})
-  (data (i32.const 0) "GET\0afake://")
-  (data (i32.const 2048) "{OFFLINE}")
-  (func (export "_start")
-    (local $n i32) (local $end i32) (local $r i32) (local $i i32) (local $nl i32)
-    (block $done
-      (loop $cmds
-        (local.set $n (call $next))
-        (br_if $done (i32.lt_s (local.get $n) (i32.const 0)))
-        (call $take (i32.const 11) (local.get $n))
-        (local.set $end (i32.add (i32.const 11) (local.get $n)))
-        ;; a command ending in "!" traps
-        (if (i32.eq (i32.load8_u (i32.sub (local.get $end) (i32.const 1))) (i32.const 33)) (then unreachable))
-        ;; one ending in "+" takes memory until refused
-        (if (i32.eq (i32.load8_u (i32.sub (local.get $end) (i32.const 1))) (i32.const 43))
-          (then
-            (loop $g (br_if $g (i32.ne (memory.grow (i32.const 16)) (i32.const -1))))
-            unreachable))
-        ;; the request: "GET\nfake://<command>\n0\n0\n"
-        (i32.store8 (local.get $end) (i32.const 10))
-        (i32.store8 (i32.add (local.get $end) (i32.const 1)) (i32.const 48))
-        (i32.store8 (i32.add (local.get $end) (i32.const 2)) (i32.const 10))
-        (i32.store8 (i32.add (local.get $end) (i32.const 3)) (i32.const 48))
-        (i32.store8 (i32.add (local.get $end) (i32.const 4)) (i32.const 10))
-        (local.set $r (call $http (i32.const 0) (i32.add (local.get $end) (i32.const 5))))
-        (if (i32.lt_s (local.get $r) (i32.const 0))
-          (then (call $result (i32.const 2048) (i32.const {offline_len})))
-          (else
-            (call $take (i32.const 4096) (local.get $r))
-            ;; no headers: the body starts after five line ends
-            (local.set $i (i32.const 4096))
-            (local.set $nl (i32.const 0))
-            (block $found
-              (loop $scan
-                (if (i32.eq (i32.load8_u (local.get $i)) (i32.const 10))
-                  (then (local.set $nl (i32.add (local.get $nl) (i32.const 1)))))
-                (local.set $i (i32.add (local.get $i) (i32.const 1)))
-                (br_if $found (i32.eq (local.get $nl) (i32.const 5)))
-                (br $scan)))
-            (call $result (local.get $i) (i32.sub (i32.add (i32.const 4096) (local.get $r)) (local.get $i)))))
-        (br $cmds)))))
-"#,
-        offline_len = OFFLINE.len()
-    );
-    wat::parse_str(&wat).expect("the test module")
+    wat::parse_str(holo_ext_wasm::testing::fake_module_wat(pages)).expect("the test module")
 }
 
 /// The extension's behaviour: answers by command.
