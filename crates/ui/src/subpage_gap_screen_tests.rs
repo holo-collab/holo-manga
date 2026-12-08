@@ -58,6 +58,23 @@ fn pages() -> Vec<(String, Box<dyn Fn(&mut AppState)>)> {
     v.push(("translate-models".into(), Box::new(|st| st.screen = Screen::TranslateModels)));
     v.push(("languages".into(), Box::new(|st| st.screen = Screen::Languages)));
     v.push(("repos".into(), Box::new(|st| st.screen = Screen::Extensions)));
+    // The Extensions page (Browse's Extensions tab, which a phone opens with a Back button) as it shows with a list added: no paste card, so the first
+    // thing is a summary row (everything installed), the updates row, or the library's missing row.
+    let ext = |name: &str, inst: i64, code: i64| manga_core::model::RepoExtension { name: name.into(), pkg: format!("p.{name}"), lang: "en".into(), code, version: format!("1.4.{code}"), installed_code: inst, repo_base_url: "https://r.example".into(), ..Default::default() };
+    let with_list = move |st: &mut AppState, exts: Vec<manga_core::model::RepoExtension>| {
+        st.repos = vec![manga_core::model::ExtensionRepo { url: "https://r.example/index.min.json".into(), ..Default::default() }];
+        st.repo_extensions = exts;
+        st.ext_lang_filter = "ALL".into();
+        st.screen = Screen::Main(manga_core::ui::MainTab::Browse);
+        st.browse_subtab = manga_core::ui::BrowseSubTab::Extensions;
+    };
+    v.push(("ext-no-list".into(), Box::new(|st| {
+        st.screen = Screen::Main(manga_core::ui::MainTab::Browse);
+        st.browse_subtab = manga_core::ui::BrowseSubTab::Extensions;
+    })));
+    v.push(("ext-summary".into(), Box::new(move |st| with_list(st, vec![ext("Asura", 5, 5), ext("Bato", 3, 3), ext("Dex", 0, 9)]))));
+    v.push(("ext-updates".into(), Box::new(move |st| with_list(st, vec![ext("Asura", 5, 7), ext("Bato", 3, 3), ext("Dex", 0, 9)]))));
+    v.push(("ext-no-installed".into(), Box::new(move |st| with_list(st, vec![ext("Asura", 0, 5), ext("Dex", 0, 9)]))));
     v.push(("migrate-list".into(), Box::new(|st| st.screen = Screen::MigrateList)));
     v.push(("update-errors".into(), Box::new(|st| st.screen = Screen::UpdateErrors)));
     v

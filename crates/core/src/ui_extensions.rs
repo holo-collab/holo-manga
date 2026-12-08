@@ -134,9 +134,12 @@ impl AppState {
     pub fn ext_top_rows(&self) -> Vec<(f32, f32, ExtRow)> {
         let d = self.density;
         let mut out = Vec::new();
+        // The glass page starts like every sub-page: 11 dp under the header row, so its first
+        // card is 16 under the header's buttons.
+        let top = if self.glass_page() { glass_parts::PAGE_TOP_DP } else { 10.0 };
         let mut y = 0.0;
         if !self.side_has_repo() {
-            y += 10.0 * d;
+            y += top * d;
             out.push((y, 42.0 * d, ExtRow::RepoCard));
             y += 48.0 * d;
         }
@@ -161,7 +164,8 @@ impl AppState {
             None
         };
         if let Some(row) = slot {
-            y += 8.0 * d;
+            // Nothing above it (no paste card, no chip row): it is the page's first card.
+            y += if y == 0.0 { top } else { 8.0 } * d;
             out.push((y, h * d, row));
             y += h * d;
         }
