@@ -236,6 +236,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_title_is_a_folder_and_a_loose_archive_at_the_top_is_not_one() {
+        let root = std::env::temp_dir().join(format!("holo-local-rule-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Series A")).unwrap();
+        std::fs::write(root.join("Series A").join("Chapter 1.cbz"), b"zip").unwrap();
+        std::fs::write(root.join("Loose Book.cbz"), b"zip").unwrap();
+        let titles: Vec<String> = scan_local_manga(&root).into_iter().map(|m| m.title).collect();
+        assert_eq!(titles, vec!["Series A".to_string()], "the loose file is not listed");
+        let chapters = scan_local_chapters(&root.join("Series A"));
+        assert_eq!(chapters.len(), 1, "an archive inside a title folder is a chapter");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn normal_pages_fit_in_2400() {
         assert_eq!(fit_page(1000, 1450), (1000, 1450));
         assert_eq!(fit_page(3000, 4350), (1655, 2400));

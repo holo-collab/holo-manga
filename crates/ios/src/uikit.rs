@@ -22,7 +22,7 @@ use std::ffi::{c_char, c_int, c_void};
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Phase {
@@ -57,6 +57,10 @@ static QUEUE: Mutex<VecDeque<Ev>> = Mutex::new(VecDeque::new());
 /// The scene is in the foreground and active: only then is anything drawn.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// `UIStatusBarStyle` the view controller answers with.
+/// The ways the screen may turn (UIInterfaceOrientationMask bits): upright, except while the player is open.
+static ORIENTATIONS: AtomicUsize = AtomicUsize::new(PORTRAIT);
+const PORTRAIT: usize = 2;
+const LANDSCAPE: usize = 24;
 static STATUS_STYLE: AtomicIsize = AtomicIsize::new(0);
 /// The status bar is hidden (the reader with its bars away).
 static STATUS_HIDDEN: AtomicBool = AtomicBool::new(false);
@@ -175,15 +179,16 @@ define_class!(
             UIStatusBarStyle(STATUS_STYLE.load(Ordering::Relaxed))
         }
 
-        /// Portrait only: the screens are laid out for it (the reader may turn later).
+        /// Upright, except while the video player is open (see `Ui::turn_for_player`).
         #[unsafe(method(supportedInterfaceOrientations))]
         fn orientations(&self) -> UIInterfaceOrientationMask {
-            UIInterfaceOrientationMask::Portrait
+            UIInterfaceOrientationMask(ORIENTATIONS.load(Ordering::Relaxed))
         }
 
+        /// Turns with the phone only where landscape is allowed (the player's sideways choice).
         #[unsafe(method(shouldAutorotate))]
         fn should_autorotate(&self) -> bool {
-            false
+            ORIENTATIONS.load(Ordering::Relaxed) != PORTRAIT
         }
 
         #[unsafe(method(prefersStatusBarHidden))]
@@ -546,6 +551,25 @@ impl Ui {
         STATUS_STYLE.store(if light { 1 } else { 3 }, Ordering::Relaxed);
         STATUS_HIDDEN.store(hidden, Ordering::Relaxed);
         self.vc.setNeedsStatusBarAppearanceUpdate();
+    }
+
+    /// Turns the screen for the video player as Android's phones do: the player opens sideways
+    /// (following how the phone is held) and the rotate button holds it upright or sideways;
+    /// `sideways == None` is the player closing (upright again).
+    pub fn turn_for_player(&self, sideways: Option<bool>) {
+        let (mask, want) = if sideways == Some(true) { (LANDSCAPE, LANDSCAPE) } else { (PORTRAIT, PORTRAIT) };
+        ORIENTATIONS.store(mask, Ordering::Relaxed);
+        let _: () = unsafe { msg_send![&*self.vc, setNeedsUpdateOfSupportedInterfaceOrientations] };
+        let window: Option<Retained<AnyObject>> = unsafe { msg_send![&*self.view, window] };
+        let scene: Option<Retained<AnyObject>> = window.and_then(|w| unsafe { msg_send![&*w, windowScene] });
+        let (Some(scene), Some(class)) = (scene, AnyClass::get(c"UIWindowSceneGeometryPreferencesIOS")) else { return };
+        let prefs: Retained<AnyObject> = unsafe {
+            let a: *mut AnyObject = msg_send![class, alloc];
+            let o: *mut AnyObject = msg_send![a, initWithInterfaceOrientations: want];
+            Retained::from_raw(o).expect("preferences")
+        };
+        let handler = block2::RcBlock::new(|e: *mut AnyObject| log::info!("turning the screen was refused: {}", !e.is_null()));
+        let _: () = unsafe { msg_send![&*scene, requestGeometryUpdateWithPreferences: &*prefs, errorHandler: &*handler] };
     }
 
     /// Puts text on the pasteboard.

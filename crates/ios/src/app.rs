@@ -506,8 +506,11 @@ impl App {
                 AppCmd::SeekPlayer { ms } => self.video.as_ref().iter().for_each(|v| v.seek(ms)),
                 AppCmd::SetPlayerSpeed { speed } => self.video.as_ref().iter().for_each(|v| v.speed(speed)),
                 AppCmd::SetVolume { frac } => self.video.as_ref().iter().for_each(|v| v.volume(frac)),
-                // The player stays upright (the app is portrait only); there is no picture-in-picture yet.
-                AppCmd::PlayerScreen { .. } | AppCmd::PlayerOrientation { .. } | AppCmd::SetBrightness { .. } => {}
+                // The player turns sideways on a phone, as on Android; the rotate button holds it either way.
+                AppCmd::PlayerScreen { on } => ui.turn_for_player(on.then_some(true)),
+                AppCmd::PlayerOrientation { upright } => ui.turn_for_player(Some(!upright)),
+                // No picture-in-picture or brightness swipe yet.
+                AppCmd::SetBrightness { .. } => {}
                 AppCmd::PickBackupToCreate { is_private } => {
                     let _ = std::fs::create_dir_all(&self.backups);
                     let file = self.backups.join(crate::backups::name(is_private, now_ms() as i64, self.state.tz_offset_ms));
@@ -803,6 +806,13 @@ impl App {
         }
         if self.state.tick_indicator(now) {
             self.dirty = true;
+        }
+        // The player's own clock: its bars and labels go away when their time is up, a held
+        // finger turns into the fast-forward hold.
+        if self.state.player_wants_tick() {
+            let shown = self.state.player_osd_visible();
+            self.state.player_tick(now);
+            self.dirty |= shown != self.state.player_osd_visible() || self.state.player.as_ref().is_some_and(|p| p.hud.is_some());
         }
         self.run_cmds(ui);
         self.follow_status_bar(ui);

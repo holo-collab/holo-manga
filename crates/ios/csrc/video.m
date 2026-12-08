@@ -110,7 +110,8 @@ void hv_volume(void *h, float vol) {
 static void describe(NSError *e, char *dst, size_t cap) {
     NSString *s = e.localizedDescription ?: @"The video can't be played";
     NSError *under = e.userInfo[NSUnderlyingErrorKey];
-    if (under.localizedDescription.length && ![under.localizedDescription isEqualToString:s]) {
+    // The system's own code words ("OSStatus error -12938") say nothing to a person: left out.
+    if (under.localizedDescription.length && ![under.localizedDescription isEqualToString:s] && [under.localizedDescription rangeOfString:@"OSStatus"].location == NSNotFound) {
         s = [NSString stringWithFormat:@"%@ (%@)", s, under.localizedDescription];
     }
     strlcpy(dst, s.UTF8String, cap);
