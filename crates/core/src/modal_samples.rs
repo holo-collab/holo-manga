@@ -442,6 +442,12 @@ pub fn tracking_sample(s: SampleSetup, kind: ModalKind) -> (MangaDb, AppState) {
                 ..Default::default()
             };
             let _ = holo_track::store::save_link(db.conn(), m.id, &link);
+            // A Kitsu block (every field) and a MangaUpdates block (no dates, no private).
+            for (t, score, status) in [(holo_track::trackers::KITSU, 14.0, 1), (holo_track::trackers::MANGAUPDATES, 7.5, 0)] {
+                st.tracking.usable.push(t);
+                st.tracking.accounts.push(TrackerAccount { tracker: t, name: "Holo Tester".into(), expired: false });
+                let _ = holo_track::store::save_link(db.conn(), m.id, &crate::model::TrackLink { tracker_id: t, score, status, tracking_url: String::new(), ..link.clone() });
+            }
             st.open_manga_detail(m, &db);
             st.detail_loading = false;
             st.open_tracking_sheet(&db);
