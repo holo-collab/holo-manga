@@ -4856,6 +4856,7 @@ impl AppState {
             self.cmds.push(AppCmd::FetchMangaDetails { source_id, manga_url: manga_url.clone() });
             self.cmds.push(AppCmd::FetchChapters { source_id, manga_url, background: false });
         }
+        self.refresh_tracking_count(db);
         self.maybe_show_select_tip(db);
     }
 

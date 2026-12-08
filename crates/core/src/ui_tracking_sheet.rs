@@ -173,7 +173,12 @@ impl AppState {
         store::list_links(db.conn(), m.id).unwrap_or_default().iter().filter(|l| ids.contains(&l.tracker_id)).count()
     }
 
-    /// The words on the title's Tracking row.
+    /// Counts the open title's links again (the number on the Tracking button).
+    pub(crate) fn refresh_tracking_count(&mut self, db: &MangaDb) {
+        self.tracking.more_count = if self.tracking_button_shown() { self.tracking_link_count(db) } else { 0 };
+    }
+
+    /// The words on the title's Tracking button.
     pub(crate) fn tracking_more_label(&self) -> String {
         if self.tracking.more_count > 0 { format!("Tracking \u{b7} {}", self.tracking.more_count) } else { "Tracking".to_string() }
     }
@@ -582,6 +587,7 @@ impl AppState {
             let _ = store::remove_link(db.conn(), m.id, tracker);
         }
         self.rebuild_tracking_sheet(db);
+        self.refresh_tracking_count(db);
     }
 
     /// The words of the pickers a sheet row opens, and what is picked now.

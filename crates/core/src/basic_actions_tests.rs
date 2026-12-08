@@ -383,9 +383,8 @@ mod tracking_walks {
 
     /// More > Tracking, tapped the way a finger does.
     fn open_sheet(w: &mut Walk) {
-        w.st.press_title_button(TitleButton::More, &w.db);
-        let row = w.st.title_menu_rows().into_iter().find(|(_, i)| i.act == TitleAct::Tracking).unwrap_or_else(|| panic!("{}: More has no Tracking row", w.tag)).0;
-        w.tap(row, "the Tracking row");
+        let button = w.st.title_tracking_button().unwrap_or_else(|| panic!("{}: no Tracking button", w.tag));
+        w.tap(button, "the Tracking button");
         assert_eq!(w.st.modal_shape().map(|s| s.0), Some(ModalKind::TrackSheet), "{}: the row opens the sheet", w.tag);
     }
 
@@ -427,6 +426,45 @@ mod tracking_walks {
             assert_eq!(store::get_link(w.db.conn(), id, ANILIST).unwrap().map(|l| l.remote_id), Some(2002), "{tag}: the link is saved");
             assert_eq!(w.st.modal_shape().map(|s| s.0), Some(ModalKind::TrackSheet), "{tag}: back on the sheet");
             assert_eq!(value(&w, "Status").is_empty(), false, "{tag}: the sheet shows the linked entry");
+        }
+    }
+
+    #[test]
+    fn linking_a_part_read_title_brings_the_site_up_to_what_was_read() {
+        for (tag, look, desktop) in LAYOUTS {
+            let mut w = walk(tag, look, desktop);
+            let id = signed_in_title(&mut w, false);
+            let ids: Vec<i64> = w.db.list_chapters(id).unwrap().into_iter().map(|c| c.id).collect();
+            w.db.set_chapters_read(&ids, true).unwrap();
+            open_sheet(&mut w);
+            tap_named(&mut w, "Link");
+            let ticket = jobs(&mut w).into_iter().find_map(|j| if let Job::Search { ticket, .. } = j { Some(ticket) } else { None }).unwrap_or_else(|| panic!("{tag}: no search"));
+            w.st.on_tracking_event(Event::Found { ticket, tracker: ANILIST, results: Ok(vec![found(1)]) }, &w.db);
+            let i = w.st.tracking_panel().unwrap().rows.iter().position(|r| r.name == "Sousou no Frieren 1").unwrap();
+            let r = w.st.tracking_row_rect(i).unwrap();
+            w.tap(r, "a result");
+            // The site has the title at chapter 1 and Plan to read.
+            let entry = holo_track::ListEntry { entry_id: 5, progress: 1, total: 120, status: Some(Status::Planned), ..Default::default() };
+            w.st.on_tracking_event(Event::Looked { manga_id: id, tracker: ANILIST, found: found(1), entry: Some(entry.clone()) }, &w.db);
+            assert_eq!(value(&w, "Chapters"), "3 / 120", "{tag}: the sheet shows what waits");
+            assert_eq!(value(&w, "Status"), "Reading", "{tag}: and the status that follows");
+            // What the worker would send for what is waiting: the site ends at the local progress.
+            let waiting: Vec<_> = store::queue_items(w.db.conn()).unwrap().into_iter().map(|i| i.wish).collect();
+            let link = store::get_link(w.db.conn(), id, ANILIST).unwrap().unwrap();
+            match holo_track::queue::plan(&waiting, &link, Some(&entry), 1_700_000_000_000) {
+                holo_track::queue::Plan::Send(out) => assert_eq!((out.progress, out.status), (Some(3), Some(Status::Reading)), "{tag}"),
+                other => panic!("{tag}: {other:?}"),
+            }
+            // Reading on afterwards raises it again: chapter 4 turns up and is read.
+            let more = ChapterItem { url: "/walk/4".into(), name: "Vol.2 Ch.4".into(), chapter_number: -1.0, ..Default::default() };
+            let mut all = w.db.list_chapters(id).unwrap();
+            all.insert(0, more.clone());
+            w.db.sync_chapters(id, &all, 200).unwrap();
+            let m = w.st.detail_manga.clone().unwrap();
+            let ch = w.db.list_chapters(id).unwrap().into_iter().find(|c| c.url == "/walk/4").unwrap();
+            w.st.tracking_read(&m, AppState::tracking_number(&ch), &w.db);
+            let top = store::queue_items(w.db.conn()).unwrap().into_iter().map(|i| i.wish).filter(|x| x.field == store::Field::Progress).map(|x| x.value).fold(0.0, f64::max);
+            assert_eq!(top, 4.0, "{tag}: reading a name-numbered chapter raises the site");
         }
     }
 

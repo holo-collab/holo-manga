@@ -202,7 +202,10 @@ mod sheet {
         let mut st = AppState::new(3.0);
         st.desktop = desktop;
         st.width = if desktop { 1920.0 } else { 1080.0 };
-        st.height = if desktop { 1200.0 } else { 2400.0 };
+        st.height = 2400.0;
+        if desktop {
+            st.set_window_width(st.width);
+        }
         st.settings.select_tip_seen = true;
         let m = db
             .upsert_manga(&MangaItem { source_id: 5, url: "/m".into(), title: "Frieren".into(), kind, in_library: true, is_private: private, ..Default::default() })
@@ -240,11 +243,10 @@ mod sheet {
     }
 
     pub(super) fn open(st: &mut AppState, db: &MangaDb) {
-        st.press_title_button(TitleButton::More, db);
-        assert!(st.title_menu.is_some());
-        let r = st.title_menu_rows().into_iter().find(|(_, i)| i.act == TitleAct::Tracking).map(|(r, _)| r).unwrap();
-        st.on_touch(0, r.x + r.w * 0.5, r.y + r.h * 0.5, 100, db);
-        st.on_touch(2, r.x + r.w * 0.5, r.y + r.h * 0.5, 130, db);
+        let r = st.title_tracking_button().expect("the Tracking button");
+        let x = r.x + r.w * 0.5 + st.side_frame();
+        st.on_touch(0, x, r.y + r.h * 0.5, 100, db);
+        st.on_touch(2, x, r.y + r.h * 0.5, 130, db);
     }
 
     pub(super) fn rows(st: &AppState) -> Vec<(String, String)> {
@@ -263,33 +265,57 @@ mod sheet {
     }
 
     #[test]
-    fn signed_in_the_more_list_offers_tracking_with_the_link_count() {
+    fn signed_in_the_title_page_has_a_tracking_button_with_the_link_count_and_the_more_list_has_none() {
         let (db, mut st, m) = page(0, false, false);
         sign_in(&mut st, ANILIST);
         sign_in(&mut st, MYANIMELIST);
         assert!(st.tracking_button_shown());
+        assert_eq!(st.title_tracking_words().0, "Tracking");
         st.press_title_button(TitleButton::More, &db);
         let labels: Vec<String> = st.title_menu_items().into_iter().map(|i| i.label).collect();
-        assert!(labels.contains(&"Tracking".to_string()), "{labels:?}");
+        assert!(!labels.iter().any(|l| l.starts_with("Tracking")), "one way in, not two: {labels:?}");
         st.title_menu = None;
         store::save_link(db.conn(), m.id, &link(ANILIST)).unwrap();
         store::save_link(db.conn(), m.id, &link(MYANIMELIST)).unwrap();
-        st.press_title_button(TitleButton::More, &db);
-        let labels: Vec<String> = st.title_menu_items().into_iter().map(|i| i.label).collect();
-        assert!(labels.contains(&"Tracking \u{b7} 2".to_string()), "{labels:?}");
+        st.refresh_tracking_count(&db);
+        assert_eq!(st.title_tracking_words(), ("Tracking \u{b7} 2".to_string(), "2".to_string()));
     }
 
     #[test]
-    fn a_third_button_does_not_fit_a_narrow_phones_row_so_tracking_is_in_the_more_list() {
-        // The row is 360 dp less the two sides; Library and Download already need most of it.
-        let need = |l: &str| AppState::title_button_need(l, 1.0);
-        let row = 360.0 - 2.0 * 16.0;
-        let gaps = 2.0 * 12.0;
-        assert!(need("Add to library") + need("Download") + need("Tracking \u{b7} 2") + gaps > row);
-        let (_db, mut st, _) = page(0, false, false);
-        sign_in(&mut st, ANILIST);
-        let f = st.title_flow();
-        assert!(f.library.w > 0.0 && f.download.w > 0.0);
+    fn the_three_buttons_stand_in_one_row_at_every_width_with_the_word_only_where_it_fits() {
+        // Each need is the words plus the icon and a few dp at each side; the row is the page less its sides.
+        for (width, kind, in_library) in [(360.0, 0, true), (360.0, 0, false), (360.0, 1, false), (390.0, 0, true), (390.0, 0, false), (412.0, 0, false), (600.0, 0, false)] {
+            let (db, mut st, m) = page(kind, false, false);
+            st.density = 1.0;
+            st.width = width;
+            st.height = 800.0;
+            st.top_ins = 24.0;
+            sign_in(&mut st, ANILIST);
+            store::save_link(db.conn(), m.id, &link(ANILIST)).unwrap();
+            if let Some(m) = st.detail_manga.as_mut() {
+                m.in_library = in_library;
+            }
+            st.refresh_tracking_count(&db);
+            let f = st.title_flow();
+            let tag = format!("{width} kind {kind} in_library {in_library}");
+            assert!(f.library.w > 0.0 && f.download.w > 0.0 && f.third.w > 0.0, "{tag}");
+            assert!(f.library.y == f.download.y && f.download.y == f.third.y, "{tag}: one row");
+            assert!(f.library.x + f.library.w + 11.9 <= f.download.x && f.download.x + f.download.w + 11.9 <= f.third.x, "{tag}: the standard gaps");
+            assert!((f.third.x + f.third.w - (width - 16.0)).abs() < 0.5, "{tag}: the row ends at the page's side");
+            let word = |l: &str| AppState::title_word_dp(l);
+            let (full, _) = st.title_tracking_words();
+            assert!(f.library.w >= word(st.title_library_label()) + 26.0 + 8.0 - 0.5, "{tag}: In library is not cut");
+            assert!(f.download.w >= word("Download") + 26.0 + 8.0 - 0.5, "{tag}: Download is not cut");
+            if !f.third_short {
+                assert!(f.third.w >= word(&full) + 26.0 + 16.0 - 0.5, "{tag}: Tracking is not cut");
+            }
+            if width <= 390.0 {
+                assert!(f.third_short, "{tag}: a narrow row shows the count alone");
+            }
+            if width >= 600.0 {
+                assert!(!f.third_short, "{tag}: room enough for the word");
+            }
+        }
     }
 
     #[test]
@@ -700,7 +726,8 @@ mod edit {
         st.top_ins = 72.0;
         st.bot_ins = 48.0;
         st.tracking.sheet = None;
-        open(&mut st, &db);
+        // A window this short puts the page's buttons under its tabs: the sheet is opened directly.
+        st.open_tracking_sheet(&db);
         (db, st)
     }
 
@@ -806,7 +833,7 @@ mod edit {
                 st.bot_ins = 48.0;
                 st.tracking.sheet = None;
                 st.choice_menu = None;
-                open(&mut st, &db);
+                st.open_tracking_sheet(&db);
                 tap_text(&mut st, &db, row);
                 inside_the_sheet(&st, &format!("{look:?} {row}"));
                 let (labels, _) = st.choice_options(st.choice_menu.unwrap().0);

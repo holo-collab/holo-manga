@@ -146,6 +146,7 @@ impl AppState {
             Event::Changed { .. } => self.rebuild_tracking_sheet(db),
             _ => {}
         }
+        self.refresh_tracking_count(db);
         if let Some(e) = for_pages {
             self.tracking_page_event(&e, db);
         }

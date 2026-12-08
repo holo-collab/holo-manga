@@ -11,7 +11,10 @@ fn page(kind: i32, desktop: bool) -> (MangaDb, AppState, MangaItem) {
     let mut st = AppState::new(3.0);
     st.desktop = desktop;
     st.width = if desktop { 1920.0 } else { 1080.0 };
-    st.height = if desktop { 1200.0 } else { 2400.0 };
+    st.height = 2400.0;
+    if desktop {
+        st.set_window_width(st.width);
+    }
     st.settings.select_tip_seen = true;
     let m = db
         .upsert_manga(&MangaItem { source_id: 5, url: "/m".into(), title: "Sousou no Frieren".into(), kind, in_library: true, ..Default::default() })
@@ -33,10 +36,10 @@ fn found(i: i64, on_list: bool) -> Found {
 /// Opens the sheet and taps Link: the search is open and has asked the worker.
 fn searching(kind: i32, desktop: bool) -> (MangaDb, AppState, MangaItem) {
     let (db, mut st, m) = page(kind, desktop);
-    st.open_more_menu(&db);
-    let r = st.title_menu_rows().into_iter().find(|(_, i)| i.act == TitleAct::Tracking).map(|(r, _)| r).unwrap();
-    st.on_touch(0, r.x + 5.0, r.y + r.h * 0.5, 100, &db);
-    st.on_touch(2, r.x + 5.0, r.y + r.h * 0.5, 130, &db);
+    let r = st.title_tracking_button().expect("the Tracking button");
+    let x = r.x + 5.0 + st.side_frame();
+    st.on_touch(0, x, r.y + r.h * 0.5, 100, &db);
+    st.on_touch(2, x, r.y + r.h * 0.5, 130, &db);
     tap_row(&mut st, &db, "Link");
     (db, st, m)
 }

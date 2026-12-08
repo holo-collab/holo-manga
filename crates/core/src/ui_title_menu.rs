@@ -163,9 +163,6 @@ impl AppState {
                     v.push(item("Add to category", None, TitleAct::AddToCategory));
                 }
                 v.push(item(if anime { "Mark all as watched" } else { "Mark all as read" }, None, TitleAct::MarkAllRead));
-                if self.tracking_button_shown() {
-                    v.push(item(&self.tracking_more_label(), None, TitleAct::Tracking));
-                }
                 v.push(item("Open in browser", None, TitleAct::OpenWebsite));
                 v.push(item("Find on other sites", None, TitleAct::FindElsewhere));
                 v.push(item("Move to another source", None, TitleAct::Migrate));
@@ -270,7 +267,7 @@ impl AppState {
 
     /// Opens the More list; its Tracking row counts the title's links when it opens.
     pub(crate) fn open_more_menu(&mut self, db: &MangaDb) {
-        self.tracking.more_count = if self.tracking_button_shown() { self.tracking_link_count(db) } else { 0 };
+        self.refresh_tracking_count(db);
         self.open_title_menu(TitleMenu::More);
     }
 

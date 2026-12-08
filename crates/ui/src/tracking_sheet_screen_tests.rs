@@ -117,10 +117,8 @@ pub(crate) fn open_more(st: &mut AppState, db: &MangaDb) {
 }
 
 pub(crate) fn open_sheet(st: &mut AppState, db: &MangaDb) {
-    open_more(st, db);
-    assert!(st.title_menu.is_some(), "More opened");
-    let row = st.title_menu_rows().into_iter().find(|(_, i)| i.act == manga_core::ui::TitleAct::Tracking).map(|(r, _)| r).expect("the Tracking row");
-    tap(st, db, row);
+    let button = st.title_tracking_button().expect("the Tracking button");
+    tap(st, db, button);
 }
 
 /// Taps the sheet's row with this name (the sheet is scrolled to show it first).
@@ -396,6 +394,62 @@ fn no_row_of_the_sheet_is_partly_under_its_title_bar_at_the_start_or_the_end() {
                     }
                     if !end {
                         assert!(st.tracking_row_rect(0).unwrap().y >= l.list.y - 0.5, "{tag}: the first row starts under the bar");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The title page's button row at the phone widths and on a computer, in both looks, signed in
+/// and out, manga and anime, in the library and not: the words of every button fit whole inside it
+/// (icon, gap and a few dp at each side), the buttons stand in one row with the standard gaps on a
+/// phone, and signed out there are two buttons and nothing else. Pictures go to TRK_SHOTS.
+#[test]
+fn the_title_pages_button_row_fits_its_words_in_one_row_in_both_looks() {
+    use crate::palette::{palette, Role};
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    let sizes = [("p320", 640.0, 1400.0, 2.0, false), SIZES[0], SIZES[1], ("tall", 720.0, 1800.0, 2.0, false), SIZES[2]];
+    for size in sizes {
+        for (look, dark, l) in [(Look::Modern, true, "modern-dark"), (Look::Modern, false, "modern-light"), (Look::Classic, true, "classic")] {
+            for anime in [false, true] {
+                for in_library in [true, false] {
+                    for signed_in in [true, false] {
+                        let tag = format!("{} {l} anime={anime} lib={in_library} in={signed_in}", size.0);
+                        let (db, mut st) = title_state(look, dark, size, anime, signed_in);
+                        if !in_library {
+                            let mut m = st.detail_manga.clone().unwrap();
+                            m.in_library = false;
+                            let _ = db.upsert_manga(&m);
+                            st.detail_manga = Some(m);
+                        }
+                        let (px, sz, _) = shot(&gl, &mut r, &mut pages, &mut st);
+                        save(&format!("buttons-{}-{l}-{}-{}-{}", size.0, if anime { "anime" } else { "manga" }, if in_library { "in" } else { "add" }, if signed_in { "signed-in" } else { "signed-out" }), &px, sz);
+                        let (f, d, pal) = (st.title_flow(), st.density, palette(&st));
+                        let (em, weight) = (pal.px(Role::Button, d), pal.weight(Role::Button));
+                        let mut fits = |rect: manga_draw::Rect, label: &str, what: &str| {
+                            let w = if label.is_empty() { 0.0 } else { r.measure(label, em, 4000.0 * d, weight) };
+                            let need = 2.0 * 4.0 * d + 20.0 * d + if label.is_empty() { 0.0 } else { 6.0 * d + w };
+                            assert!(need <= rect.w + 0.5, "{tag}: {what} \"{label}\" needs {need} in {}", rect.w);
+                        };
+                        fits(f.library, st.title_library_label(), "In library");
+                        fits(f.download, "Download", "Download");
+                        if !signed_in {
+                            assert_eq!(f.third.w, 0.0, "{tag}: signed out there is no third button");
+                            continue;
+                        }
+                        let (full, short) = st.title_tracking_words();
+                        fits(f.third, if f.third_short { &short } else { &full }, "Tracking");
+                        // A 320 dp phone is too narrow for three buttons: Tracking takes a row of its own under the two.
+                        if !size.4 && size.0 != "p320" {
+                            assert!(f.library.y == f.download.y && f.download.y == f.third.y, "{tag}: one row");
+                            assert!(f.library.x + f.library.w + 11.9 * d <= f.download.x && f.download.x + f.download.w + 11.9 * d <= f.third.x, "{tag}: standard gaps");
+                        }
+                        let right = f.third.x + f.third.w;
+                        assert!(right <= st.width - 16.0 * d + 0.5, "{tag}: the row stays inside the page");
                     }
                 }
             }
