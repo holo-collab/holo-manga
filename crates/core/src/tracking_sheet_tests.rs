@@ -738,6 +738,29 @@ mod edit {
     }
 
     #[test]
+    fn a_drag_that_ends_settles_the_sheet_on_whole_rows() {
+        for look in [Look::Modern, Look::Classic] {
+            let (db, mut st) = small_phone(look, 400.0);
+            let l = st.tracking_sheet_layout().unwrap().1;
+            assert!(st.tracking_max_scroll() > 0.0);
+            // A short drag up, as a thumb does, and let go.
+            let x = l.panel.x + l.panel.w * 0.5;
+            let y = l.list.y + l.list.h * 0.5;
+            st.on_touch(0, x, y, 300, &db);
+            st.on_touch(1, x, y - 20.0, 316, &db);
+            st.on_touch(1, x, y - 50.0, 332, &db);
+            st.on_touch(2, x, y - 50.0, 700, &db);
+            let at = st.tracking_scroll() / l.row_h;
+            assert!((at - at.round()).abs() < 0.01, "{look:?}: the sheet rests {at} rows down, a row part under the title bar");
+            // The end of the scroll is whole rows too.
+            st.tracking_scroll_by(10_000.0);
+            let end = st.tracking_scroll() / l.row_h;
+            assert!((end - end.round()).abs() < 0.01, "{look:?}: the end is {end} rows down");
+            assert!(st.tracking_row_rect(0).unwrap().y + l.row_h <= l.list.y + 0.5, "{look:?}: nothing shows half under the bar at the end");
+        }
+    }
+
+    #[test]
     fn a_touch_on_a_scrolled_off_line_does_not_pick_it() {
         let (db, mut st) = small_phone(Look::Classic, 640.0);
         tap_text(&mut st, &db, "Score");

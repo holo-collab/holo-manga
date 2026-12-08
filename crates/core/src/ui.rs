@@ -7097,6 +7097,9 @@ impl AppState {
                     return;
                 }
                 if self.touch.moved && self.modal_open() {
+                    if self.choice_menu.is_none() && self.tracking_panel().is_some() {
+                        self.tracking_settle();
+                    }
                     return;
                 }
                 if self.media_swipe_finish(x, y, db) {

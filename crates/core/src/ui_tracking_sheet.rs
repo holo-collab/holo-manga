@@ -281,7 +281,20 @@ impl AppState {
     /// How far the open panel's rows may scroll.
     pub fn tracking_max_scroll(&self) -> f32 {
         let (Some(p), Some((_, l))) = (self.tracking_panel(), self.tracking_sheet_layout()) else { return 0.0 };
-        (p.rows.len() as f32 * l.row_h - l.list.h).max(0.0)
+        // Whole rows, so at the end no row stands half under the title bar.
+        (((p.rows.len() as f32 * l.row_h - l.list.h) / l.row_h).ceil() * l.row_h).max(0.0)
+    }
+
+    /// A drag ended: the rows come to rest on a whole row, never part of one under the title bar.
+    pub(crate) fn tracking_settle(&mut self) {
+        let Some((_, l)) = self.tracking_sheet_layout() else { return };
+        let max = self.tracking_max_scroll();
+        let snap = |v: f32| ((v / l.row_h).round() * l.row_h).clamp(0.0, max);
+        if let Some(s) = self.tracking.search.as_mut() {
+            s.scroll = snap(s.scroll);
+        } else if let Some(s) = self.tracking.sheet.as_mut() {
+            s.scroll = snap(s.scroll);
+        }
     }
 
     /// The scroll of the open panel's rows.

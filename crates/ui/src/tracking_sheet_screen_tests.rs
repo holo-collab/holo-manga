@@ -359,3 +359,46 @@ fn lists_from_the_sheet_stay_under_its_title_bar_and_cut_no_number_or_date() {
         }
     }
 }
+
+/// Both sites linked, the sheet open: at the start and at the end of its scroll, every row that
+/// shows stands whole inside the list, none partly under the sheet's title bar.
+#[test]
+fn no_row_of_the_sheet_is_partly_under_its_title_bar_at_the_start_or_the_end() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    let sizes = [SIZES[0], SIZES[1], SIZES[2], ("tall", 720.0, 1800.0, 2.0, false), ("short", 720.0, 1280.0, 2.0, false)];
+    for size in sizes {
+        for look in [Look::Modern, Look::Classic] {
+            for anime in [false, true] {
+                let (db, mut st) = title_state(look, true, size, anime, true);
+                let m = st.detail_manga.clone().unwrap();
+                let _ = db.set_tracks(m.id, &[link(2, "Sousou no Frieren"), link(1, "Sousou no Frieren")]);
+                open_sheet(&mut st, &db);
+                let n = st.tracking_panel().unwrap().rows.len();
+                for end in [false, true] {
+                    let tag = format!("{} {look:?} anime={anime} end={end}", size.0);
+                    let l = st.tracking_sheet_layout().unwrap().1;
+                    let by = if end { st.tracking_max_scroll() - st.tracking_scroll() } else { -st.tracking_scroll() };
+                    st.tracking_scroll_by(by);
+                    let (px, sz, _) = shot(&gl, &mut r, &mut pages, &mut st);
+                    save(&format!("sheet2-{}-{look:?}-{}-{}", size.0, if anime { "anime" } else { "manga" }, if end { "end" } else { "start" }), &px, sz);
+                    for i in 0..n {
+                        let rr = st.tracking_row_rect(i).unwrap();
+                        let (top, bottom) = (rr.y, rr.y + rr.h);
+                        let shows = bottom > l.list.y + 0.5 && top < l.list.y + l.list.h - 0.5;
+                        // None may start under the bar, at the start or at the end of the scroll.
+                        assert!(!shows || top >= l.list.y - 0.5, "{tag}: row {i} is partly under the title bar ({top}..{bottom}, the list starts at {})", l.list.y);
+                        if end {
+                            assert!(!shows || bottom <= l.list.y + l.list.h + 0.5, "{tag}: row {i} runs past the end of the list at the end of the scroll");
+                        }
+                    }
+                    if !end {
+                        assert!(st.tracking_row_rect(0).unwrap().y >= l.list.y - 0.5, "{tag}: the first row starts under the bar");
+                    }
+                }
+            }
+        }
+    }
+}
