@@ -1565,3 +1565,20 @@ fn clearing_everything_names_the_real_total() {
     answer_question(&mut st, &db, true);
     assert!(db.list_history(10, 0).unwrap().is_empty() && db.list_history(10, 1).unwrap().is_empty());
 }
+
+#[test]
+fn the_bottom_bar_stays_under_the_keyboard_unless_the_platform_says_the_page_shows_through() {
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    st.settings.look = Look::Modern;
+    st.settings.setup_done = true;
+    st.screen = Screen::Main(MainTab::Library);
+    st.keyboard_h = 800.0;
+    assert!(st.phone_layout() && !st.use_nav_rail(), "a phone shape");
+    assert!(!st.bottom_bar_hidden_by_keyboard(), "the default is what every shipped platform did before");
+    st.keyboard_shows_page = true;
+    assert!(st.bottom_bar_hidden_by_keyboard(), "iPhone's keyboard lets the page show through");
+    st.keyboard_h = 0.0;
+    assert!(!st.bottom_bar_hidden_by_keyboard(), "no keyboard, the bar is there");
+}

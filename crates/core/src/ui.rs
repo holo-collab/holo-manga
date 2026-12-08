@@ -1379,6 +1379,9 @@ pub struct AppState {
     /// What Data and storage shows for the local manga folder instead of its address, when the
     /// address means nothing to the person (empty: show the address).
     pub local_dir_label: String,
+    /// The platform's keyboard lets the page show through it (iPhone's), so the bottom bar and
+    /// the wash behind it are not drawn while it is up. Off: the bar is drawn as always.
+    pub keyboard_shows_page: bool,
 
     // Scrolling & Touch
     pub scroll_y: f32,
@@ -1883,6 +1886,7 @@ impl AppState {
             ext_settings: None,
             video_as_pictures: false,
             local_dir_label: String::new(),
+            keyboard_shows_page: false,
             scroll_y: 0.0,
             max_scroll: 0.0,
             fling_vel: 0.0,
@@ -4560,10 +4564,11 @@ impl AppState {
         (self.width - self.nav_rail_width()).max(1.0)
     }
 
-    /// The bottom tab bar (and the wash behind it) is not drawn while the keyboard is up: a
-    /// keyboard that lets the page show through (iPhone's) must not show the bar through it.
+    /// The bottom tab bar (and the wash behind it) is not drawn while the keyboard is up, on a
+    /// platform whose keyboard lets the page show through (iPhone's: it must not show the bar
+    /// through it). Everywhere else the bar is drawn as always.
     pub fn bottom_bar_hidden_by_keyboard(&self) -> bool {
-        self.keyboard_h > 0.0 && self.phone_layout() && !self.use_nav_rail() && !self.wide_sidebar()
+        self.keyboard_shows_page && self.keyboard_h > 0.0 && self.phone_layout() && !self.use_nav_rail() && !self.wide_sidebar()
     }
 
     /// Modern on the phone: the tab bar floats as a rounded pill over the page.
