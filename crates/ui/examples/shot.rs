@@ -88,6 +88,11 @@ fn dev(size: &str) -> Dev {
         "tall-iphone" => Dev { w: 402.0, h: 2400.0, d: 3.0, top: 59.0, bot: 34.0, desktop: false },
         "tall-desktop" => Dev { w: 1280.0, h: 2400.0, d: 1.0, top: 0.0, bot: 0.0, desktop: true },
         "desktop" => Dev { w: 1280.0, h: 800.0, d: 1.0, top: 0.0, bot: 0.0, desktop: true },
+        // A phone of a chosen density at 1080x2160 pixels (SHOT_DENSITY), to see how rounding falls.
+        "px1080" => {
+            let d: f32 = std::env::var("SHOT_DENSITY").ok().and_then(|v| v.parse().ok()).unwrap_or(3.0);
+            Dev { w: 1080.0 / d, h: 2160.0 / d, d, top: 28.0, bot: 16.0, desktop: false }
+        }
         _ => Dev { w: 360.0, h: 720.0, d: 3.0, top: 28.0, bot: 16.0, desktop: false },
     }
 }
@@ -298,6 +303,10 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
         }
         "repos" => {
             st.repos = vec![ExtensionRepo { id: 1, url: "https://repo.example/index.min.json".into(), name: "Example repo".into() }];
+            // SHOT_REPOS=3: more lists, the others with nothing loaded yet (as the phone shows them).
+            for i in 2..=std::env::var("SHOT_REPOS").ok().and_then(|v| v.parse::<i64>().ok()).unwrap_or(1) {
+                st.repos.push(ExtensionRepo { id: i, url: format!("https://raw.githubusercontent.com/other{i}/extensions/repo/index.min.json"), name: format!("Other {i}") });
+            }
             st.repo_extensions = extensions(&o.ext, kind);
             st.screen = Screen::Main(MainTab::More);
             st.push_screen(Screen::Extensions);
@@ -477,6 +486,10 @@ pub struct PageAudit {
     pub boxed: Option<BoxPads>,
     /// The pixels in a dp on the screen the page was drawn for.
     pub density: f32,
+    /// Buttons inside cards whose drawn edge (read from the picture's pixels) is not where the layout says it is, in pixels.
+    pub edge_misses: Vec<f32>,
+    /// Pixels from each such button's bottom to its card's bottom, read from the picture.
+    pub pixel_feet: Vec<f32>,
 }
 
 /// The spaces inside a question box (an alert, a text question), in dp, read off the ink.
@@ -814,6 +827,11 @@ pub fn flags(all: &[(String, PageAudit)]) -> Vec<(String, &'static str, f32, f32
                 out.push((name.clone(), KINDS[kind], x, m[kind]));
             }
         }
+        for m in &a.edge_misses {
+            if m.abs() > 1.0 {
+                out.push((name.clone(), "button edge drawn off its layout (px)", *m, 0.0));
+            }
+        }
         if let Some(b) = &a.boxed {
             // The words, the field and the buttons start on one line, and the padding is the same on all four sides.
             for (kind, x) in [("box title left", b.title_left), ("box right", b.right), ("box top", b.top), ("box bottom", b.bottom)] {
@@ -849,6 +867,48 @@ pub fn flags(all: &[(String, PageAudit)]) -> Vec<(String, &'static str, f32, f32
 /// The pages that hold cards, drawn whole on a tall window of `size` (tall, tall-iphone,
 /// tall-desktop), with their spaces; the question boxes over a page are read too.
 pub fn audit_all(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, look: Look, size: &str) -> Vec<(String, PageAudit)> {
+    audit_all_in(gl, r, pages, look, size, true)
+}
+
+/// The pill buttons inside cards, found in the drawn picture itself: for each, the row where its fill ends under
+/// its middle, against the row the layout drew it to. Reads the real edge in either theme, whatever the contrast.
+pub fn button_edges(st: &AppState, inst: &[Instance], w: u32, px: &[u8]) -> (Vec<f32>, Vec<f32>) {
+    let d = st.density;
+    let at = |x: i64, y: i64| -> [i32; 3] {
+        let (x, y) = (x.clamp(0, w as i64 - 1) as usize, y.max(0) as usize);
+        let i = (y * w as usize + x) * 4;
+        if i + 2 >= px.len() { return [0; 3]; }
+        [px[i] as i32, px[i + 1] as i32, px[i + 2] as i32]
+    };
+    let diff = |a: [i32; 3], b: [i32; 3]| (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs();
+    let cards: Vec<&Instance> = inst.iter().filter(|i| i.params[3] == KIND_SHAPE && i.params[1] == 0.0 && i.color[3] > 0.95 && i.rect[2] >= 200.0 * d && i.rect[3] >= 80.0 * d && i.rect[3] < st.height - 1.0).collect();
+    let (mut misses, mut feet) = (Vec::new(), Vec::new());
+    for b in inst.iter().filter(|i| i.params[3] == KIND_SHAPE && i.params[1] == 0.0 && i.color[3] > 0.95) {
+        let (h, bw) = (b.rect[3], b.rect[2]);
+        // A pill: its corner radius is half its height (the radius is stored squared in square mode only).
+        if !(32.0 * d..=52.0 * d).contains(&h) || bw > 160.0 * d || (b.params[0] - h * 0.5).abs() > 1.0 {
+            continue;
+        }
+        let Some(c) = cards.iter().filter(|c| c.rect[0] <= b.rect[0] && c.rect[1] <= b.rect[1] && c.rect[0] + c.rect[2] >= b.rect[0] + bw && c.rect[1] + c.rect[3] >= b.rect[1] + h).min_by(|a, c| a.rect[3].total_cmp(&c.rect[3])) else { continue };
+        let x = (b.rect[0] + bw * 0.5) as i64;
+        let card_col = at((c.rect[0] + 4.0 * d) as i64, (b.rect[1] + h * 0.5) as i64);
+        let fill = at((b.rect[0] + 4.0 * d) as i64, (b.rect[1] + h * 0.5) as i64);
+        let want = (b.rect[1] + h) as i64;
+        // Under the middle of the button (clear of its words, which sit higher): rows from 4 px inside to 8 dp below.
+        let ink = |y: i64| diff(at(x, y), fill) < diff(at(x, y), card_col);
+        if diff(fill, card_col) < 6 { continue; }
+        let mut edge = want - 4;
+        while ink(edge) && edge < want + (8.0 * d) as i64 { edge += 1; }
+        misses.push((edge - want) as f32);
+        let mut bottom = edge;
+        let end = (c.rect[1] + c.rect[3]) as i64;
+        while bottom < end + 8 && diff(at(x, bottom), card_col) < 6 { bottom += 1; }
+        feet.push((bottom - edge) as f32);
+    }
+    (misses, feet)
+}
+
+pub fn audit_all_in(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, look: Look, size: &str, dark: bool) -> Vec<(String, PageAudit)> {
     let mut all = Vec::new();
     // Pages whose picture is a sheet, a toast or only buttons: no cards to read.
     const OVER: [&str; 7] = ["reader-settings", "library-filter", "toast", "toast-undo", "video-error", "library-empty", "library"];
@@ -857,10 +917,13 @@ pub fn audit_all(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, look: Look, si
         if std::env::var("AUDIT_ONLY").is_ok_and(|n| n != *p) {
             continue;
         }
-        let o = Opt { page: (*p).into(), size: size.into(), look, ..Opt::default() };
+        let o = Opt { page: (*p).into(), size: size.into(), look, dark, ..Opt::default() };
         let (_db, mut st) = setup(&o);
-        let (_, _, _, inst) = render(gl, r, pages, &mut st, &o);
+        let (pw, _, px, inst) = render(gl, r, pages, &mut st, &o);
         let mut a = if BOXES[..2].contains(p) { PageAudit::default() } else { audit_page(&st, &inst) };
+        if !BOXES.contains(p) {
+            (a.edge_misses, a.pixel_feet) = button_edges(&st, &inst, pw, &px);
+        }
         if BOXES.contains(p) {
             a.boxed = if size.contains("desktop") && *p != "alert" {
                 // A computer's text question is drawn by its window, not by the page: draw it the same way.
@@ -878,10 +941,12 @@ pub fn audit_all(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, look: Look, si
     }
     // The pages with an extension list in its other states.
     for (name, page, ext) in [("extensions-updates", "extensions", "updates"), ("repos-updates", "repos", "updates")] {
-        let o = Opt { page: page.into(), ext: ext.into(), size: size.into(), look, ..Opt::default() };
+        let o = Opt { page: page.into(), ext: ext.into(), size: size.into(), look, dark, ..Opt::default() };
         let (_db, mut st) = setup(&o);
-        let (_, _, _, inst) = render(gl, r, pages, &mut st, &o);
-        all.push((name.to_string(), audit_page(&st, &inst)));
+        let (pw, _, px, inst) = render(gl, r, pages, &mut st, &o);
+        let mut a = audit_page(&st, &inst);
+        (a.edge_misses, a.pixel_feet) = button_edges(&st, &inst, pw, &px);
+        all.push((name.to_string(), a));
     }
     all
 }
@@ -900,6 +965,10 @@ pub fn print_audit(size: &str, all: &[(String, PageAudit)]) {
                 println!("{name}: no cards");
             }
             continue;
+        }
+        if !a.pixel_feet.is_empty() {
+            let d = a.density.max(1.0);
+            println!("{name}: buttons: edge off by [{}] px | button bottom to card bottom, from the picture's pixels [{}] px ({} dp)", a.edge_misses.iter().map(|x| format!("{x:.0}")).collect::<Vec<_>>().join(" "), a.pixel_feet.iter().map(|x| format!("{x:.0}")).collect::<Vec<_>>().join(" "), a.pixel_feet.iter().map(|x| format!("{:.1}", x / d)).collect::<Vec<_>>().join(" "));
         }
         let labels: Vec<String> = a.labels.iter().map(|x| f(*x, 0, a.density.max(1.0))).collect();
         println!("{name}: labels [{}]", labels.join(" "));
@@ -1038,11 +1107,13 @@ fn main() {
         }
         "audit" => {
             let look = if args.iter().any(|a| a == "classic") { Look::Classic } else { Look::Modern };
+            let dark = !args.iter().any(|a| a == "light");
             let mut counts = Vec::new();
             // The same three sizes, under the same names, as the spacing test.
-            for (name, size) in [("tall", "tall"), ("tall-iphone", "tall-iphone"), ("tall-desktop", "tall-desktop")] {
+            let sizes: Vec<(&str, &str)> = if std::env::var("SHOT_DENSITY").is_ok() { vec![("px1080", "px1080")] } else { vec![("tall", "tall"), ("tall-iphone", "tall-iphone"), ("tall-desktop", "tall-desktop")] };
+            for (name, size) in sizes {
                 println!("\n=== {name} ===");
-                let all = audit_all(&gl, &mut r, &mut pages, look, size);
+                let all = audit_all_in(&gl, &mut r, &mut pages, look, size, dark);
                 print_audit(name, &all);
                 counts.push(format!("{name} {}", flags(&all).len()));
             }

@@ -11,19 +11,20 @@ use manga_platform::gpu::Gl;
 use manga_platform::page_pass::PagePass;
 use manga_platform::render::{Renderer, RendererConfig};
 
-fn audit(look: Look, size: &str) -> Option<Vec<(String, shot::PageAudit)>> {
+fn audit(look: Look, size: &str, dark: bool) -> Option<Vec<(String, shot::PageAudit)>> {
     let gl = Gl::headless()?;
     let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
     r.load_fonts();
     let mut pages = PagePass::new(&gl);
-    Some(shot::audit_all(&gl, &mut r, &mut pages, look, size))
+    Some(shot::audit_all_in(&gl, &mut r, &mut pages, look, size, dark))
 }
 
 #[test]
 fn every_section_label_and_card_keeps_the_shared_spaces() {
     for look in [Look::Modern, Look::Classic] {
-        for size in ["tall", "tall-iphone", "tall-desktop"] {
-            let Some(all) = audit(look, size) else { return eprintln!("no graphics card: skipped") };
+        // Classic is dark only; Modern is read in both themes (a button's fill and a card's differ much less in the light one).
+        for (size, dark) in ["tall", "tall-iphone", "tall-desktop"].into_iter().flat_map(|s| [(s, true), (s, false)]).filter(|(_, dark)| *dark || look == Look::Modern) {
+            let Some(all) = audit(look, size, dark) else { return eprintln!("no graphics card: skipped") };
             assert!(all.iter().filter(|(_, a)| !a.cards.is_empty()).count() >= 15, "the pages with cards were read");
             let m = shot::majority(&all);
             if size == "tall" {
@@ -36,7 +37,7 @@ fn every_section_label_and_card_keeps_the_shared_spaces() {
             assert!((m[3] - 16.0).abs() <= 1.0 && (m[4] - 16.0).abs() <= 1.0, "{look:?} {size}: sides {} {}", m[3], m[4]);
             // No page is flagged: every label, card, row mark and question box keeps the shared spaces.
             let flags = shot::flags(&all);
-            assert!(flags.is_empty(), "{look:?} {size}: {flags:?}");
+            assert!(flags.is_empty(), "{look:?} {size} dark {dark}: {flags:?}");
             // The boxes over a page: title, field and buttons on one line, the same padding on four sides.
             for name in ["alert", "text-question", "add-category"] {
                 let (_, a) = all.iter().find(|(n, _)| n == name).unwrap();
@@ -47,6 +48,12 @@ fn every_section_label_and_card_keeps_the_shared_spaces() {
                 let (_, a) = all.iter().find(|(n, _)| n == name).unwrap();
                 let c = &a.cards[0];
                 assert!((c.top.unwrap() - c.bottom.unwrap()).abs() <= 1.0, "{look:?} {size} {name}: {c:?}");
+                // And in the picture's own pixels: from the buttons' drawn bottom edge to the card's bottom edge, 16 dp within 2 px.
+                // (Classic's buttons are square boxes, not pills, and are read by the layout alone.)
+                assert!(look == Look::Classic || !a.pixel_feet.is_empty(), "{look:?} {size} {name}: the buttons were found in the picture");
+                for f in &a.pixel_feet {
+                    assert!((f - 16.0 * a.density).abs() <= 2.0, "{look:?} {size} dark {dark} {name}: button foot {f} px, want {}", 16.0 * a.density);
+                }
             }
         }
     }
