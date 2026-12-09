@@ -141,6 +141,10 @@ impl Runner {
                         return None;
                     }
                 },
+                Step::TapAt(fx, fy) => {
+                    self.ok(n, &format!("tap-at {fx},{fy}"));
+                    Act::Tap(fx * screen.0, fy * screen.1)
+                }
                 Step::LongName { name } => match ui_script::find(shown, name, None) {
                     Ok(t) => {
                         let (x, y) = t.centre();

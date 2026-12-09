@@ -7,7 +7,7 @@ Simulator: put the file in the app's Documents (`xcrun simctl get_app_container 
 and `xcrun simctl launch <udid> dev.holomanga.ios.probe --skip-setup=modern --script-file=@docs/run.txt`.
 Device: copy the file into the app's Documents (Files app, or the signing helper's devctl.sh) and launch with the same argument.
 
-Steps: `tap "words"` (or `back`, `header:1`..) · `tap-nth "words" N` · `long-press "words"` · `swipe up|down|left|right [in "words"]` ·
+Steps: `tap "words"` (or `back`, `header:1`..) · `tap-nth "words" N` · `tap-at 0.5 0.5` (screen fractions) · `long-press "words"` · `swipe up|down|left|right [in "words"]` ·
 `type "text"` / `type-submit "text"` · `wait 500` · `wait-for "words" [secs]` · `wait-idle` · `expect "words"` · `expect-no "words"` ·
 `shot name` · `dump name` · `restore-file name.zip` (a backup in Documents) · `note words`. See crates/ios/src/script.rs.
 A tap that finds nothing, or several things, stops the script and lists what is on screen.

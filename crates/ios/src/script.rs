@@ -9,6 +9,8 @@ pub enum Step {
     /// The steps below come from a script file (`--script-file=`), which acts by name.
     /// A touch on the thing with these words (or fixed name: `back`, `header:1`); `nth` picks among several.
     TapName { name: String, nth: Option<usize> },
+    /// A touch at a place on the screen (fractions 0..1), for what has no words (the reader's tap zones).
+    TapAt(f32, f32),
     LongName { name: String },
     Swipe { dir: Dir, area: Option<String> },
     /// Letters into the open typing line; `submit` presses its return key.
@@ -78,6 +80,7 @@ pub fn parse_file(text: &str) -> Result<Vec<Step>, String> {
         out.push(match w[0].as_str() {
             "wait" => Step::Wait(arg(1)?.parse().map_err(|_| err("wait needs milliseconds"))?),
             "tap" => Step::TapName { name: arg(1)?, nth: None },
+            "tap-at" => Step::TapAt(arg(1)?.parse().map_err(|_| err("tap-at needs x and y as fractions"))?, arg(2)?.parse().map_err(|_| err("tap-at needs x and y as fractions"))?),
             "tap-nth" => Step::TapName { name: arg(1)?, nth: Some(arg(2)?.parse().map_err(|_| err("tap-nth needs a number from 0"))?) },
             "long-press" => Step::LongName { name: arg(1)? },
             "swipe" => {
