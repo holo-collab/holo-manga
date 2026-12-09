@@ -937,3 +937,19 @@ fn about_names_the_drawing_system_the_platform_gives_and_android_keeps_its_own()
     st.graphics_name = "Metal".into();
     assert_eq!(st.renderer_words(), "Metal");
 }
+
+#[test]
+fn more_and_settings_agree_when_only_some_languages_of_the_pack_are_here() {
+    let (_, mut st) = device(false);
+    st.addons_unavailable = vec![Addon::Torrentio];
+    // Four languages are ticked, only Japanese is on the device.
+    st.settings.translate_sources = "ja,ko,zh,latin".into();
+    st.on_translate_pack(vec![holo_translate::lines::Script::Japanese], true);
+    let rows = st.translation_rows();
+    assert_eq!(rows[0].2, crate::ui::RowEnd::Value("Ready".into()), "Settings says the pack is ready");
+    assert_eq!(st.addons_summary(), "1 of 1 downloaded", "so More counts it");
+    // Nothing here at all: both say not downloaded.
+    st.on_translate_pack(vec![], true);
+    assert_eq!(st.addons_summary(), "0 of 1 downloaded");
+    assert!(matches!(st.translation_rows()[0].2, crate::ui::RowEnd::Action(_)));
+}

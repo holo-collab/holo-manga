@@ -155,7 +155,11 @@ impl AppState {
         if going > 0 {
             return format!("{going} downloading");
         }
-        let ready = listed.iter().filter(|a| matches!(self.addon_state(**a), AddonState::Ready { .. })).count();
+        // A pack with some of its languages is what Settings > Translation calls Ready, so it counts here too.
+        let ready = listed
+            .iter()
+            .filter(|a| matches!(self.addon_state(**a), AddonState::Ready { .. }) || (**a == Addon::TranslationPack && !self.translate_pack.is_empty()))
+            .count();
         format!("{ready} of {} downloaded", listed.len())
     }
 
