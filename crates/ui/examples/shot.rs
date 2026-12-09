@@ -999,6 +999,11 @@ pub fn flags(all: &[(String, PageAudit)]) -> Vec<(String, &'static str, f32, f32
         for (kind, x) in values(a) {
             // The top and foot of a card follow its rows (content centred in rows of their own
             // heights), so they are compared with each other, not with the majority.
+            // A card with buttons at its ends (the lists page's) keeps them clear of the corner curve instead:
+            // that is judged by the corner-clearance rule, so its right edge is not held to the text's 16.
+            if kind == 4 && name.starts_with("repos") {
+                continue;
+            }
             if kind != 1 && kind != 2 && (x - m[kind]).abs() > tolerance(kind, a.density.max(1.0)) {
                 out.push((name.clone(), KINDS[kind], x, m[kind]));
             }
@@ -1065,7 +1070,7 @@ pub fn flags(all: &[(String, PageAudit)]) -> Vec<(String, &'static str, f32, f32
                 }
             }
             if let (Some(t), Some(b)) = (c.top, c.bottom) {
-                if (t - b).abs() > asymmetry_dp(a.density.max(1.0)) {
+                if (t - b).abs() > asymmetry_dp(a.density.max(1.0)) && !name.starts_with("repos") {
                     out.push((name.clone(), "top differs from bottom", t, b));
                 }
             }

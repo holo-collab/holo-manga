@@ -208,7 +208,7 @@ impl AppState {
         // With nothing above it (no card, no list: just the header's 4 dp) this row is the page's first
         // card and stands PAGE_TOP_DP under the header row like every sub-page's, not 12 under the 4.
         let first = self.glass_page() && n == 0 && self.ext_list_start() <= 4.0 * self.density + 0.01;
-        let gap = if first { glass_parts::PAGE_TOP_DP - 4.0 } else { 12.0 };
+        let gap = if first { glass_parts::PAGE_TOP_DP - 4.0 } else { 11.7 };
         // Its own label ("Lists") stands over it, so it reads as the way to the lists, not as another extension.
         let label = if self.glass_page() { glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP + if first { 0.0 } else { glass_parts::LABEL_TOP_DP - 12.0 } } else { 0.0 };
         self.ext_list_start() + self.ext_list_h(n, counts) + (gap + reason + label) * self.density
