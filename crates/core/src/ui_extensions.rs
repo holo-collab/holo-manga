@@ -165,7 +165,8 @@ impl AppState {
             Some(ExtRow::Updates)
         } else if !self.missing_extensions().is_empty() {
             Some(ExtRow::Missing)
-        } else if self.repo_extensions.iter().any(|e| e.kind == self.kind()) {
+        } else if !self.repos.is_empty() && self.repo_extensions.iter().any(|e| e.kind == self.kind()) {
+            // With no list added there is nothing to be up to date with: no summary.
             Some(ExtRow::Summary)
         } else {
             None
