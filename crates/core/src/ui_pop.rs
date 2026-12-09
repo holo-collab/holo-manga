@@ -216,7 +216,22 @@ impl AppState {
             let w = (360.0 * d).min(self.width - 2.0 * side);
             let head = (12.0 + gp::SEG_H_DP + 8.0) * d;
             let x_lo = (self.content_left() + 8.0 * d).max(side);
-            let panel = self.place_menu(anchor, anchor.x + anchor.w - w, x_lo, w, head + body + gp::MENU_PAD_Y_DP * d);
+            let mut panel = self.place_menu(anchor, anchor.x + anchor.w - w, x_lo, w, head + body + gp::MENU_PAD_Y_DP * d);
+            // The panel hangs under the filter button, so it must not sit on the chips or the
+            // "Showing..." line that run under the header: it goes below them when it would.
+            if let Some(f) = self.library_flow_layout() {
+                let in_the_way = |r: &Rect| r.h > 0.0 && r.x < panel.x + panel.w && r.x + r.w > panel.x && r.y < panel.y + panel.h && r.y + r.h > panel.y;
+                let mut under = panel.y;
+                for r in f.chips.iter().chain(f.notes.iter().flatten().map(|(_, r)| r)) {
+                    if in_the_way(r) {
+                        under = under.max(r.y + r.h + 6.0 * d);
+                    }
+                }
+                let bottom = if self.floating_bar() { self.bottom_bar_top() } else { self.height - self.bot_ins } - 8.0 * d;
+                if under > panel.y && under + panel.h <= bottom {
+                    panel.y = under;
+                }
+            }
             (panel, None, gp::segmented(panel.x + 12.0 * d, panel.y + 12.0 * d, panel.w - 24.0 * d, 3, d), panel.y + head)
         } else {
             let head = (gp::SEG_H_DP + 8.0) * d;
