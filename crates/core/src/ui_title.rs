@@ -31,6 +31,10 @@ pub const DESK_LEFT_DP: f32 = 280.0;
 const DESK_COLS_GAP_DP: f32 = 32.0;
 pub const DESK_COVER_W_DP: f32 = 280.0;
 pub const DESK_COVER_H_DP: f32 = 420.0;
+/// The cover of a computer's title page shrinks to no less than this high (same proportion) when
+/// the window is too short for the column under it, and the room kept under the last button.
+pub const DESK_COVER_MIN_H_DP: f32 = 120.0;
+const DESK_LEFT_FOOT_DP: f32 = 16.0;
 /// The description folds at three lines in the wide right column.
 pub const DESK_DESC_FOLDED_LINES: usize = 3;
 /// Room left under the chapters for the tray.
@@ -695,21 +699,30 @@ impl AppState {
         let x0 = gp::SIDE_DP * d;
         let ytop = self.header_bottom() + gp::PAGE_TOP_DP * d;
         let lw = DESK_LEFT_DP * d;
-        let cover = Rect::new(x0, ytop, DESK_COVER_W_DP * d, DESK_COVER_H_DP * d);
-        let name = Rect::new(x0, cover.y + cover.h + 16.0 * d, lw, TITLE_NAME_MAX_LINES as f32 * TITLE_NAME_LINE_DP * d);
-        let meta_end = name.y + self.title_name_lines() as f32 * TITLE_NAME_LINE_DP * d + 7.0 * d + 2.0 * gp::ROW_DESC_LINE_DP * d;
-        let mut y = meta_end + 16.0 * d;
-        let (mut main, mut note) = (None, None);
         let view = self.title_rows_view();
-        if view.up_to_date {
-            note = Some(Rect::new(x0, y, lw, gp::BTN_MAIN_DP * d));
-            y += gp::BTN_MAIN_DP * d + 12.0 * d;
-        } else if view.main.is_some() {
-            main = Some(Rect::new(x0, y, lw, gp::BTN_MAIN_DP * d));
-            y += gp::BTN_MAIN_DP * d + 12.0 * d;
-        }
-        let h = gp::BTN_STAND_DP * d;
-        let b = self.title_buttons(x0, y, lw, h, d, 0.0);
+        // The left column: the cover, the name, author and status, then Continue (or the note) and
+        // the buttons. The cover gives way when the window is too short to show all of them.
+        let left = |cover_h: f32| {
+            let cover = Rect::new(x0, ytop, cover_h * DESK_COVER_W_DP / DESK_COVER_H_DP, cover_h);
+            let name = Rect::new(x0, cover.y + cover.h + 16.0 * d, lw, TITLE_NAME_MAX_LINES as f32 * TITLE_NAME_LINE_DP * d);
+            let meta_end = name.y + self.title_name_lines() as f32 * TITLE_NAME_LINE_DP * d + 7.0 * d + 2.0 * gp::ROW_DESC_LINE_DP * d;
+            let mut y = meta_end + 16.0 * d;
+            let (mut main, mut note) = (None, None);
+            if view.up_to_date {
+                note = Some(Rect::new(x0, y, lw, gp::BTN_MAIN_DP * d));
+                y += gp::BTN_MAIN_DP * d + 12.0 * d;
+            } else if view.main.is_some() {
+                main = Some(Rect::new(x0, y, lw, gp::BTN_MAIN_DP * d));
+                y += gp::BTN_MAIN_DP * d + 12.0 * d;
+            }
+            let b = self.title_buttons(x0, y, lw, gp::BTN_STAND_DP * d, d, 0.0);
+            (cover, name, main, note, b)
+        };
+        let full = DESK_COVER_H_DP * d;
+        let (_, _, _, _, b0) = left(full);
+        let over = b0.bottom + DESK_LEFT_FOOT_DP * d - self.page_bottom();
+        let cover_h = if over > 0.0 { (full - over).clamp(DESK_COVER_MIN_H_DP * d, full) } else { full };
+        let (cover, name, main, note, b) = left(cover_h);
         let (library, download, tracking, tracking_short) = (b.library, b.download, b.tracking, b.short);
         // The right column.
         let x1 = x0 + lw + DESK_COLS_GAP_DP * d;

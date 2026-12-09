@@ -486,3 +486,21 @@ fn the_computers_search_box_is_placed_in_page_terms_since_the_window_adds_the_si
     let field = st.search_field_rect().map(|f| f.x).unwrap_or(st.content_left());
     assert!((left_px as f32) < field + 100.0, "the box starts {left_px} px into a page whose field starts at {field}: shifted by the panel twice");
 }
+
+#[test]
+fn the_left_columns_buttons_are_reachable_in_short_windows() {
+    // 800 and 720 are window heights; the title bar of the window takes about 67 of them.
+    for h in [800.0f32, 733.0, 720.0, 653.0, 600.0] {
+        let (_db, st) = title_page(1280.0, h);
+        let f = st.title_flow();
+        let foot = st.page_bottom();
+        let main = f.main.expect("the Continue button");
+        for (what, r) in [("continue", main), ("library", f.library), ("download", f.download)] {
+            assert!(r.y + r.h <= foot, "{what} ends at {} below the page's foot {foot} in a window {h} high", r.y + r.h);
+        }
+        // The cover only gives way as much as it has to, and keeps its proportion.
+        assert!(f.cover.h <= 420.0 && f.cover.h >= 120.0, "{h}: {}", f.cover.h);
+        assert!((f.cover.w * 1.5 - f.cover.h).abs() < 0.5, "{h}: {:?}", f.cover);
+        assert_eq!(f.cover.x, 16.0);
+    }
+}
