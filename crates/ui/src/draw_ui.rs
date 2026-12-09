@@ -6192,7 +6192,7 @@ pub(crate) fn settings_row_grid(r: &mut Renderer, pal: &Palette, d: f32, card: R
     use manga_core::ui::SetRowKind as RowKind;
     let end = match kind {
         RowKind::Toggle(_) => gp::RowEnd::Switch,
-        RowKind::Action(a) if !a.is_empty() => gp::RowEnd::Button((r.measure(a, pal.px(Role::Button, d), 84.0 * d, pal.weight(Role::Button)) + 32.0 * d).max(ACTION_W.with(|c| c.get()))),
+        RowKind::Action(a) if !a.is_empty() => gp::RowEnd::Button((r.measure(a, pal.px(Role::Button, d), 84.0 * d, pal.weight(Role::Button)) + 32.0 * d).max(ACTION_W.with(|c| c.get())).max(gp::ROW_BUTTON_MIN_DP * d)),
         RowKind::Info | RowKind::Heading => gp::RowEnd::None,
         _ => gp::RowEnd::Glyph,
     };

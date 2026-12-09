@@ -175,6 +175,8 @@ pub fn header(kind: HeaderKind, left: f32, width: f32, cy: f32, d: f32, trailing
 
 /// The height of a segmented control's track, and of a chip.
 pub const SEG_H_DP: f32 = 36.0;
+/// A row-end text button is at least this wide on every page, so the room the words get is the same everywhere.
+pub const ROW_BUTTON_MIN_DP: f32 = 84.0;
 /// The track's padding round the thumb.
 pub const SEG_PAD_DP: f32 = 3.0;
 /// Most parts a segmented control has.
@@ -447,6 +449,8 @@ pub fn row_grid(row: Rect, lead: RowLead, end: RowEnd, d: f32) -> RowGrid {
     // to the box's left edge. A switch or a button has no such empty part and keeps the gap.
     let stop = match (end, g.end) {
         (RowEnd::Glyph, Some(e)) => e.x,
+        // A button is a boxed shape the words must not crowd: the row's own side padding is the least gap.
+        (RowEnd::Button(_), Some(e)) => e.x - pad.max(gap),
         (_, Some(e)) => e.x - gap,
         _ => right - pad,
     };

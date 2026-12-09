@@ -126,7 +126,7 @@ impl AppState {
             let card = self.card_row_rect(Rect::new(fx, 0.0, fw, MODERN_ROW_DP * d));
             let (end, value_w) = match kind {
                 SetRowKind::Toggle(_) => (gp::RowEnd::Switch, 0.0),
-                SetRowKind::Action(a) if !a.is_empty() => (gp::RowEnd::Button(self.end_est_px(a, 15.0, 84.0) + 32.0 * d), 0.0),
+                SetRowKind::Action(a) if !a.is_empty() => (gp::RowEnd::Button((self.end_est_px(a, 15.0, 84.0) + 32.0 * d).max(gp::ROW_BUTTON_MIN_DP * d)), 0.0),
                 SetRowKind::Info | SetRowKind::Heading => (gp::RowEnd::None, 0.0),
                 SetRowKind::Action(_) => (gp::RowEnd::Glyph, 0.0),
                 SetRowKind::Value(v) => (gp::RowEnd::Glyph, self.end_est_px(v, 17.0, 132.0)),
