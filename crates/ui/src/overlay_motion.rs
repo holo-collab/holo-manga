@@ -458,4 +458,16 @@ mod tests {
         assert_eq!(b.len(), 1, "the pill is put back while it leaves");
         assert!(b.instances()[0].color[3] > 0.0 && b.instances()[0].color[3] < 1.0);
     }
+
+    #[test]
+    fn classic_skips_overlay_motion_and_cloning() {
+        let mut st = state();
+        st.settings.look = manga_core::model::Look::Classic;
+        let mut b = Batch::new();
+        b.rect(Rect::new(0.0, 0.0, 100.0, 100.0), Rgba::hex(0x181818), 0.0);
+        finish(&mut b, &st, (0, 1), (0, 0));
+        finish_library_pill(&mut b, &st, 0, 1);
+        assert_eq!(b.len(), 1);
+        assert_eq!(b.instances()[0].color, [0x18 as f32 / 255.0, 0x18 as f32 / 255.0, 0x18 as f32 / 255.0, 1.0]);
+    }
 }

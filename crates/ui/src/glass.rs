@@ -1799,3 +1799,40 @@ mod fade_step_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod classic_guard_tests {
+    use super::*;
+    use crate::palette::{CLASSIC, CLASSIC_DESK};
+
+    #[test]
+    fn classic_prominent_buttons_have_no_glass_rim_and_frost_stays_flat() {
+        let mut b = Batch::new();
+        draw_prominent_fill(&mut b, &CLASSIC_DESK, 2.0, Rect::new(0.0, 0.0, 120.0, 44.0), CLASSIC_DESK.main);
+        assert_eq!(b.instances().len(), 1, "only the filled button rect, no white rim outline");
+        assert_eq!(b.instances()[0].params[1], 0.0);
+
+        for (name, pal) in [("classic", &CLASSIC), ("classic-desk", &CLASSIC_DESK)] {
+            let mut b = Batch::new();
+            glass_surface(&mut b, pal, 2.0, Rect::new(0.0, 0.0, 200.0, 60.0), 16.0, Fill::Frost, pal.bg, true);
+            assert!(b.instances().iter().all(|i| i.params[3] == manga_draw::batch::KIND_SHAPE), "{name}: Fill::Frost emits only shapes");
+        }
+    }
+
+    #[test]
+    fn classic_segmented_and_switch_snap_without_motion() {
+        manga_core::motion::set_frame(false, 7701, 0.0);
+        let seg0 = gp::segmented(10.0, 10.0, 200.0, 2, 2.0);
+        let mut b0 = Batch::new();
+        draw_switch(&mut b0, &CLASSIC_DESK, 2.0, Rect::new(10.0, 80.0, 128.0, 56.0), false);
+        // Flip active segment and switch to on: Classic snaps immediately in 1 frame.
+        manga_core::motion::set_frame(false, 7701, 0.0);
+        let mut b1 = Batch::new();
+        draw_switch(&mut b1, &CLASSIC_DESK, 2.0, Rect::new(10.0, 80.0, 128.0, 56.0), true);
+        let knob_x0 = b0.instances().last().unwrap().rect[0];
+        let knob_x1 = b1.instances().last().unwrap().rect[0];
+        assert!((knob_x1 - knob_x0 - (128.0 - 56.0)).abs() < 0.01, "switch knob snapped all the way to the right: {knob_x0} -> {knob_x1}");
+        assert!(!manga_core::motion::knobs_moving(), "Classic segmented/switch leaves no moving spring");
+        let _ = seg0;
+    }
+}

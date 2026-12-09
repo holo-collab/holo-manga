@@ -958,4 +958,11 @@ mod tests {
         assert_eq!(over(0x102030, 1.0, 0xFFFFFF), 0x102030);
         assert_eq!(over(0x102030, 0.0, 0xABCDEF), 0xABCDEF);
     }
+
+    #[test]
+    fn classic_controls_meet_wcag_contrast() {
+        assert!(contrast(CLASSIC_DESK.on_main, CLASSIC_DESK.main) >= 4.5, "tick check on Classic accent");
+        assert!(contrast(CLASSIC_DESK.sub, CLASSIC_DESK.card) >= 4.5, "chevrons and clear cross on Classic card");
+        assert!(contrast(CLASSIC_DESK.row_div, CLASSIC_DESK.card) >= 1.25, "nested quiet button border stands out from Classic card");
+    }
 }

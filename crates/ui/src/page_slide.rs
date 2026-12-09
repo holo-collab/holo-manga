@@ -265,4 +265,14 @@ mod tests {
         assert_eq!(b.len(), 3);
         assert_eq!(b.instances()[1].color[3], 1.0);
     }
+
+    #[test]
+    fn classic_skips_page_slide_cloning() {
+        let mut st = AppState::new(2.0);
+        st.settings.look = manga_core::model::Look::Classic;
+        let mut b = Batch::new();
+        b.rect(Rect::new(0.0, 0.0, 100.0, 100.0), Rgba::hex(0x123456), 0.0);
+        finish(&mut b, &st);
+        assert_eq!(b.len(), 1);
+    }
 }

@@ -233,11 +233,15 @@ fn light_and_dark_tints_differ_and_larger_glass_is_more_solid() {
 #[test]
 fn classic_glass_parts_stay_flat_squares_with_no_glass_shape() {
     use crate::glass::{glass_surface, Fill};
-    let pal = &crate::palette::CLASSIC;
-    for fill in [Fill::Solid, Fill::Tint, Fill::Over] {
-        let mut b = Batch::new();
-        glass_surface(&mut b, pal, 2.0, Rect::new(10.0, 10.0, 200.0, 60.0), 0.0, fill, pal.bg, true);
-        assert!(b.instances().iter().all(|i| i.params[3] == manga_draw::batch::KIND_SHAPE), "{fill:?}: Classic drew a glass shape");
+    for (name, pal) in [("classic", &crate::palette::CLASSIC), ("classic-desk", &crate::palette::CLASSIC_DESK)] {
+        for fill in [Fill::Frost, Fill::Solid, Fill::Tint, Fill::Over] {
+            let mut b = Batch::new();
+            glass_surface(&mut b, pal, 2.0, Rect::new(10.0, 10.0, 200.0, 60.0), 0.0, fill, pal.bg, true);
+            assert!(
+                b.instances().iter().all(|i| i.params[3] == manga_draw::batch::KIND_SHAPE),
+                "{name} {fill:?}: Classic drew a glass or frost shape"
+            );
+        }
     }
 }
 
