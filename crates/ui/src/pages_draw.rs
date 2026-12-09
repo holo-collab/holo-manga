@@ -432,14 +432,14 @@ pub(crate) fn draw_alert_with(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
         // here, both actions remove something). Drawn flat: a lens inside the alert would show
         // the page behind it.
         if let Some(cancel) = cancel {
-            glass::draw_secondary_button(gl, r, batch, pal, d, cancel, "Cancel");
+            crate::parts::draw_secondary_button(gl, r, batch, pal, d, cancel, "Cancel");
         }
-        crate::grow::flat_lenses(|| glass::draw_button(gl, r, batch, pal, d, go, go_label, ButtonKind::Primary, danger));
+        crate::grow::flat_lenses(|| crate::parts::draw_button(gl, r, batch, pal, d, go, go_label, ButtonKind::Primary, danger));
     } else {
         if let Some(cancel) = cancel {
-            glass::draw_button(gl, r, batch, pal, d, cancel, "Cancel", ButtonKind::Quiet, false);
+            crate::parts::draw_button(gl, r, batch, pal, d, cancel, "Cancel", ButtonKind::Quiet, false);
         }
-        glass::draw_button(gl, r, batch, pal, d, go, go_label, ButtonKind::Quiet, danger);
+        crate::parts::draw_button(gl, r, batch, pal, d, go, go_label, ButtonKind::Quiet, danger);
     }
 }
 

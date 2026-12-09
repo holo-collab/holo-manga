@@ -214,24 +214,6 @@ pub(crate) fn draw_search_field(batch: &mut Batch, pal: &Palette, _d: f32, rect:
     batch.rect(rect, Rgba::hex(pal.raised).with_alpha(strength), radius);
 }
 
-/// The field a page shows where an address is pasted: the same shell as the question box's field (a
-/// capsule, `TEXT_FIELD_H_DP` high, the words `TEXT_FIELD_PAD_DP` in at `TEXT_FIELD_EM_DP`), so the
-/// Extensions page, the Repositories page and the box read as one part. Classic's is a flat square.
-/// A long wording that does not fit gives way to a shorter one rather than ending in dots.
-pub(crate) fn draw_paste_field(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, words: &[&str]) {
-    if pal.round && !pal.square {
-        draw_search_field(batch, pal, d, rect, rect.h * 0.5, 1.0);
-    } else {
-        batch.rect(rect, Rgba::hex(pal.card), 0.0);
-    }
-    let (pad, em) = (gp::TEXT_FIELD_PAD_DP * d, gp::TEXT_FIELD_EM_DP * d);
-    // `words` run from the longest wording to the shortest: the first that fits whole is shown.
-    let room = rect.w - 2.0 * pad;
-    let weight = pal.weight(Role::RowTitle);
-    let shown = words.iter().find(|w| r.measure(w, em, f32::MAX, weight) <= room).unwrap_or(&words[words.len() - 1]);
-    r.text(gl, batch, shown, rect.x + pad, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(pal.sub), weight);
-}
-
 /// The kit's clear mark: a round grey disc (18 dp) with a small cross cut out of it in the field's
 /// own grey, centred at (`cx`, `cy`).
 pub(crate) fn draw_clear_disc(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f32) {
@@ -748,6 +730,14 @@ pub(crate) fn draw_nested_body(batch: &mut Batch, pal: &Palette, d: f32, rect: R
     batch.rect(rect, Rgba::hex(fill.unwrap_or_else(|| nested_fill(pal))), rect.h * 0.5);
 }
 
+/// Centres a button label in `rect` at `role`'s size and ink, clipped to its inner width.
+pub(crate) fn draw_button_label(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, role: Role, col: Rgba) {
+    let em = pal.px(role, d);
+    let room = (rect.w - 8.0 * d).max(8.0);
+    let w = r.measure(label, em, room, pal.weight(role));
+    r.text(gl, batch, label, rect.x + (rect.w - w) * 0.5, label_baseline(rect.y, rect.h, em), em, room, col, pal.weight(role));
+}
+
 /// A button inside a row or a card, Modern: see [draw_nested_body]. The words are the normal
 /// ink (red when destructive; the darker error red, which reads on the grey fill).
 #[allow(clippy::too_many_arguments)]
@@ -757,10 +747,7 @@ pub(crate) fn draw_nested_button(gl: &manga_platform::Gl, r: &mut Renderer, batc
     draw_nested_body(batch, pal, d, rect, look.fill);
     let words = if look.fill.is_none() && danger { pal.error_text } else { look.words };
     let role = if kind == ButtonKind::Primary { Role::PrimaryButton } else { Role::Button };
-    let em = pal.px(role, d);
-    let room = (rect.w - 8.0 * d).max(8.0);
-    let w = r.measure(label, em, room, pal.weight(role));
-    r.text(gl, batch, label, rect.x + (rect.w - w) * 0.5, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(words), pal.weight(role));
+    draw_button_label(gl, r, batch, pal, d, rect, label, role, Rgba::hex(words));
 }
 
 /// The body of a pill in a row of choices (the Browse tabs, the extension languages): the same
@@ -780,24 +767,8 @@ pub(crate) fn draw_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
     draw_button_body(batch, pal, d, rect, look.fill);
     // A button of the main size reads at the main size, whatever its kind: two stacked buttons on an
     // empty page (Classic's Primary words are larger than its others) are set alike.
-    let role = if kind == ButtonKind::Primary || rect.h >= manga_core::ui::glass_parts::BTN_MAIN_DP * d - 1.5 * d { Role::PrimaryButton } else { Role::Button };
-    let em = pal.px(role, d);
-    let room = (rect.w - 8.0 * d).max(8.0);
-    let w = r.measure(label, em, room, pal.weight(role));
-    r.text(gl, batch, label, rect.x + (rect.w - w) * 0.5, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(look.words), pal.weight(role));
-}
-
-/// The kit's Secondary button of an alert: a flat capsule in a neutral grey (no glass, no rim)
-/// with the normal words. It sits on the alert's own glass, where a glass button would show the
-/// page behind the alert.
-pub(crate) fn draw_secondary_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str) {
-    batch.rect(rect, Rgba::hex(if is_dark(pal) { 0x363639 } else { 0xE5E5EA }), rect.h * 0.5);
-    // The same size as the action beside it (a button of the main height reads at the main size).
-    let role = if rect.h >= gp::BTN_MAIN_DP * d - 1.5 * d { Role::PrimaryButton } else { Role::Button };
-    let em = pal.px(role, d);
-    let room = (rect.w - 8.0 * d).max(8.0);
-    let w = r.measure(label, em, room, pal.weight(role));
-    r.text(gl, batch, label, rect.x + (rect.w - w) * 0.5, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(pal.text), pal.weight(role));
+    let role = if kind == ButtonKind::Primary || rect.h >= gp::BTN_MAIN_DP * d - 1.5 * d { Role::PrimaryButton } else { Role::Button };
+    draw_button_label(gl, r, batch, pal, d, rect, label, role, Rgba::hex(look.words));
 }
 
 /// The round main-action button (the play button of a row, the kit's accent-filled round

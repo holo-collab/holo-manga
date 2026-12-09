@@ -3,6 +3,7 @@
 //! `manga_core::ui::ui_parts`; text asks for a role. Classic gets square shapes (the
 //! palette's radii are zero there), Modern full pills.
 
+use manga_core::ui::glass_parts as gp;
 use manga_core::ui::ui_parts::{label_baseline, ButtonKind};
 use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};
@@ -229,11 +230,42 @@ pub(crate) fn draw_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
         ButtonKind::Quiet => (Rgba::hex(pal.raised), Rgba::hex(if danger { pal.error_text } else { pal.sub })),
     };
     batch.rect(rect, fill, pill_r(pal, rect.h));
-    let role = if kind == ButtonKind::Primary && rect.h >= 50.0 * d { Role::PrimaryButton } else { Role::Button };
-    let em = pal.px(role, d);
-    let room = (rect.w - 8.0 * d).max(8.0);
-    let lw = r.measure(label, em, room, pal.weight(role));
-    r.text(gl, batch, label, rect.x + (rect.w - lw) * 0.5, label_baseline(rect.y, rect.h, em), em, room, text, pal.weight(role));
+    let role = if kind == ButtonKind::Primary || rect.h >= gp::BTN_MAIN_DP * d - 1.5 * d { Role::PrimaryButton } else { Role::Button };
+    crate::glass::draw_button_label(gl, r, batch, pal, d, rect, label, role, text);
+}
+
+/// The neutral grey secondary button of an alert or question box (no glass, no rim, so nothing behind
+/// the modal panel shows through).
+pub(crate) fn draw_secondary_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str) {
+    batch.rect(rect, Rgba::hex(if crate::glass::is_dark(pal) { 0x363639 } else { 0xE5E5EA }), rect.h * 0.5);
+    let role = if rect.h >= gp::BTN_MAIN_DP * d - 1.5 * d { Role::PrimaryButton } else { Role::Button };
+    crate::glass::draw_button_label(gl, r, batch, pal, d, rect, label, role, Rgba::hex(pal.text));
+}
+
+/// One shared text-field shell: Modern's neutral capsule (or `radius`), Classic's flat well with its
+/// accent underline.
+pub(crate) fn draw_text_field(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, radius: f32, strength: f32) {
+    if !pal.square {
+        crate::glass::draw_search_field(batch, pal, d, rect, radius, strength);
+    } else {
+        batch.rect(rect, Rgba::hex(pal.bg).with_alpha(strength), 0.0);
+        batch.rect(Rect::new(rect.x, rect.y + rect.h - 2.0 * d, rect.w, 2.0 * d), Rgba::hex(pal.accent).with_alpha(strength), 0.0);
+    }
+}
+
+/// The field a page shows where an address is pasted: the shared text-field capsule in Modern, a flat
+/// card box in Classic, with the longest wording from `words` that fits whole.
+pub(crate) fn draw_paste_field(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, words: &[&str]) {
+    if pal.round && !pal.square {
+        draw_text_field(batch, pal, d, rect, rect.h * 0.5, 1.0);
+    } else {
+        batch.rect(rect, Rgba::hex(pal.card), 0.0);
+    }
+    let (pad, em) = (gp::TEXT_FIELD_PAD_DP * d, gp::TEXT_FIELD_EM_DP * d);
+    let room = rect.w - 2.0 * pad;
+    let weight = pal.weight(Role::RowTitle);
+    let shown = words.iter().find(|w| r.measure(w, em, f32::MAX, weight) <= room).unwrap_or(&words[words.len() - 1]);
+    r.text(gl, batch, shown, rect.x + pad, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(pal.sub), weight);
 }
 
 /// A button that sits inside a list row or a card. Modern's is flat (a quiet neutral fill, no

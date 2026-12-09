@@ -634,19 +634,6 @@ pub(crate) fn draw_wait_label(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     r.text(gl, batch, text, x0 + dia + gap, label_baseline(cy - 11.0 * d, 22.0 * d, em), em, tw + 2.0 * d, Rgba::hex(pal.sub), weight);
 }
 
-/// The reader's Retry button, for a failed page or a failed chapter.
-fn draw_retry_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, b: Rect) {
-    if pal.round {
-        // Modern: its own tinted pill (content, so no glass).
-        crate::parts::draw_button(gl, r, batch, pal, d, b, "Retry", ButtonKind::Tinted, false);
-    } else {
-        batch.rect(b, Rgba::hex(pal.accent).with_alpha(0.22), 0.0);
-        batch.outline(b, Rgba::hex(pal.accent), 0.0, 1.5 * d);
-        let lw = r.measure("Retry", pal.px(Role::Button, d), b.w, pal.weight(Role::Button));
-        r.text(gl, batch, "Retry", b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, pal.px(Role::Button, d), b.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
-    }
-}
-
 /// A page that isn't on screen yet: spinner, "Page 3 · 45%" and a bar, or the
 /// error with a Retry button (at `retry`, when given).
 #[allow(clippy::too_many_arguments)]
@@ -673,7 +660,7 @@ fn draw_page_wait(
         let ew = r.measure(err, pal.px(Role::RowDesc, d), wide, pal.weight(Role::RowDesc)).min(wide);
         r.text(gl, batch, err, cx - ew * 0.5, cy + 14.0 * d, pal.px(Role::RowDesc, d), wide, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         if let Some(b) = retry {
-            draw_retry_button(gl, r, batch, pal, d, b);
+            draw_button(gl, r, batch, pal, d, b, "Retry", ButtonKind::Tinted, false);
         }
         return;
     }
@@ -1049,7 +1036,7 @@ fn draw_inline_field(batch: &mut Batch, st: &AppState, m: f32) {
     let live = manga_draw::glass::Live { materialise: sh.materialise, thickness: sh.thickness, ..Default::default() };
     let _ = live;
     // The kit's search field: a plain filled capsule (it still grows out of its button).
-    glass::draw_search_field(batch, pal, d, Rect::new(sh.x, sh.y, sh.w, sh.h), sh.radius, sh.materialise);
+    crate::parts::draw_text_field(batch, pal, d, Rect::new(sh.x, sh.y, sh.w, sh.h), sh.radius, sh.materialise);
     if sh.words > 0.01 {
         let ink = glass::glass_ink(pal, false).with_alpha(sh.words);
         let cy = f.y + f.h * 0.5;
@@ -1094,7 +1081,7 @@ fn draw_inline_search_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
             batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(under), 0.0);
             glass::draw_capsule(batch, pal, d, back, fill, under);
             glass::draw_back_chevron(batch, back.x + back.w * 0.5, cy, d, glass::glass_ink(pal, false));
-            glass::draw_search_field(batch, pal, d, field, field.h * 0.5, 1.0);
+            crate::parts::draw_text_field(batch, pal, d, field, field.h * 0.5, 1.0);
             let ink = glass::glass_ink(pal, false);
             draw_search_icon(batch, field.x + 26.0 * d, field.y + field.h * 0.5, d, ink);
             glass::draw_clear_disc(batch, pal, d, cross.x + cross.w * 0.5 - 4.0 * d, cross.y + cross.h * 0.5);
@@ -1850,7 +1837,7 @@ fn draw_search_header_with_lang(
         let back = h.lead.unwrap_or_default();
         glass::draw_capsule(batch, pal, d, back, fill, under);
         glass::draw_back_chevron(batch, back.x + back.w * 0.5, back.y + back.h * 0.5, d, glass::glass_ink(pal, false));
-        glass::draw_search_field(batch, pal, d, field, field.h * 0.5, 1.0);
+        crate::parts::draw_text_field(batch, pal, d, field, field.h * 0.5, 1.0);
         let ink = glass::glass_ink(pal, false);
         draw_search_icon(batch, field.x + 26.0 * d, field.y + field.h * 0.5, d, ink);
         let em = pal.px(Role::Body, d);
@@ -3714,13 +3701,9 @@ fn draw_source_filters(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     let half = st.width * 0.5;
     let by = bar_top + 10.0 * d;
     let bh = 44.0 * d;
-    batch.outline(Rect::new(16.0 * d, by, half - 24.0 * d, bh), Rgba::hex(pal.accent), pill(pal, bh), 1.5 * d);
-    batch.rect(Rect::new(half + 8.0 * d, by, half - 24.0 * d, bh), Rgba::hex(pal.main), pill(pal, bh));
-    for (label, x0, col) in [("Reset", 16.0 * d, pal.accent), ("Filter", half + 8.0 * d, if pal.round { pal.on_main } else { pal.bar })] {
-        let bw = half - 24.0 * d;
-        let lw = r.measure(label, pal.px(Role::Button, d), bw, pal.weight(Role::Button));
-        r.text(gl, batch, label, x0 + (bw - lw) * 0.5, by + 27.0 * d, pal.px(Role::Button, d), bw, Rgba::hex(col), pal.weight(Role::Button));
-    }
+    let bw = half - 24.0 * d;
+    draw_button(gl, r, batch, pal, d, Rect::new(16.0 * d, by, bw, bh), "Reset", ButtonKind::Tinted, false);
+    draw_button(gl, r, batch, pal, d, Rect::new(half + 8.0 * d, by, bw, bh), "Filter", ButtonKind::Primary, false);
 }
 
 fn draw_migrate_source(
@@ -3791,10 +3774,8 @@ fn draw_migrate_source(
     if picked > 0 {
         batch.rect(Rect::new(0.0, bar_top, st.width, st.height - bar_top), Rgba::hex(bar_fill(st, pal)), 0.0);
         let b = Rect::new(16.0 * d, bar_top + 10.0 * d, st.width - 32.0 * d, 44.0 * d);
-        batch.rect(b, Rgba::hex(pal.accent), pill(pal, b.h));
         let lbl = format!("Migrate {}", manga_core::ui::titles_label(picked));
-        let lw = r.measure(&lbl, pal.px(Role::Button, d), b.w, pal.weight(Role::Button));
-        r.text(gl, batch, &lbl, b.x + (b.w - lw) * 0.5, b.y + 28.0 * d, pal.px(Role::Button, d), b.w, Rgba::hex(pal.bar), pal.weight(Role::Button));
+        draw_button(gl, r, batch, pal, d, b, &lbl, ButtonKind::Primary, false);
     }
 }
 
@@ -3869,12 +3850,8 @@ fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     batch.rect(Rect::new(0.0, bar_top, st.width, d), Rgba::hex(pal.div), 0.0);
     let w = st.width * 0.5 - 24.0 * d;
     let by = bar_top + 10.0 * d;
-    batch.outline(Rect::new(16.0 * d, by, w, 44.0 * d), Rgba::hex(pal.accent), pill(pal, 44.0 * d), 1.5 * d);
-    batch.rect(Rect::new(st.width * 0.5 + 8.0 * d, by, w, 44.0 * d), Rgba::hex(pal.main), pill(pal, 44.0 * d));
-    for (label, x0, col) in [("Copy", 16.0 * d, pal.accent), ("Migrate", st.width * 0.5 + 8.0 * d, if pal.round { pal.on_main } else { pal.bar })] {
-        let lw = r.measure(label, pal.px(Role::Button, d), w, pal.weight(Role::Button));
-        r.text(gl, batch, label, x0 + (w - lw) * 0.5, by + 27.0 * d, pal.px(Role::Button, d), w, Rgba::hex(col), pal.weight(Role::Button));
-    }
+    draw_button(gl, r, batch, pal, d, Rect::new(16.0 * d, by, w, 44.0 * d), "Copy", ButtonKind::Tinted, false);
+    draw_button(gl, r, batch, pal, d, Rect::new(st.width * 0.5 + 8.0 * d, by, w, 44.0 * d), "Migrate", ButtonKind::Primary, false);
 }
 
 fn draw_grouped_search(
@@ -4435,7 +4412,7 @@ fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     let d = st.density;
     let (cx, cw) = (st.content_left(), st.content_width());
     if let Some(p) = st.repo_paste_rect() {
-        glass::draw_paste_field(gl, r, batch, pal, d, p, &[st.paste_field_words(false).as_str()]);
+        crate::parts::draw_paste_field(gl, r, batch, pal, d, p, &[st.paste_field_words(false).as_str()]);
     }
     let list = st.repo_list_rect();
     let label_y = st.repo_label_y();
@@ -4510,7 +4487,7 @@ fn draw_extensions_body(
         let y = y0 + ry;
         match row {
             ExtRow::RepoCard => {
-                glass::draw_paste_field(gl, r, batch, pal, d, Rect::new(cx + 16.0 * d, y, cw - 32.0 * d, rh), &[st.paste_field_words(true).as_str(), st.paste_field_words(false).as_str()]);
+                crate::parts::draw_paste_field(gl, r, batch, pal, d, Rect::new(cx + 16.0 * d, y, cw - 32.0 * d, rh), &[st.paste_field_words(true).as_str(), st.paste_field_words(false).as_str()]);
             }
             ExtRow::Chips => {
                 let chip_w = (cw - 32.0 * d) / EXT_CHIPS.len() as f32;
@@ -5094,11 +5071,9 @@ fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             let bar_top = st.migrate_sources_bar_top();
             batch.rect(Rect::new(cx, bar_top, cw, bottom - bar_top), Rgba::hex(bar_fill(st, pal)), 0.0);
             let b = Rect::new(cx + 16.0 * d, bar_top + 10.0 * d, cw - 32.0 * d, 44.0 * d);
-            batch.rect(b, Rgba::hex(pal.accent), pill(pal, b.h));
             let n = picked.len();
             let lbl = format!("Move {n} source{} · {}", if n == 1 { "" } else { "s" }, manga_core::ui::titles_label(manga));
-            let lw = r.measure(&lbl, pal.px(Role::Button, d), b.w, pal.weight(Role::Button));
-            r.text(gl, batch, &lbl, b.x + (b.w - lw) * 0.5, b.y + 28.0 * d, pal.px(Role::Button, d), b.w, Rgba::hex(pal.bar), pal.weight(Role::Button));
+            draw_button(gl, r, batch, pal, d, b, &lbl, ButtonKind::Primary, false);
         }
     }
 }
@@ -5924,7 +5899,7 @@ fn draw_reader_screen(
             r.text(gl, batch, line, cx - lw * 0.5, first + i as f32 * line_h, em, w, ink, Weight::Regular);
         }
         if fail.retry {
-            draw_retry_button(gl, r, batch, wait_pal, d, st.reader_retry_rect());
+            draw_button(gl, r, batch, wait_pal, d, st.reader_retry_rect(), "Retry", ButtonKind::Tinted, false);
         }
     }
 
@@ -6994,7 +6969,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
         }
         SetupPage::Languages => {
             let s = up(l.search);
-            batch.rect(s, Rgba::hex(pal.card), if pal.round { 14.0 * d } else { 0.0 });
+            crate::parts::draw_text_field(batch, pal, d, s, s.h * 0.5, 1.0);
             draw_search_icon(batch, s.x + 23.0 * d, s.y + s.h * 0.5, d, Rgba::hex(pal.dim));
             let q = st.setup_lang_query.trim();
             if q.is_empty() {
