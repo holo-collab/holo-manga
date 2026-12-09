@@ -7188,7 +7188,7 @@ impl AppState {
                 }
             }
             if r.mode == ReaderMode::Webtoon && r.strip_vel.abs() > 14.0 && !self.touch.active {
-                r.strip_scroll = (r.strip_scroll - r.strip_vel * dt).clamp(0.0, r.strip_max_scroll.max(0.0));
+                r.strip_scroll = (r.strip_scroll - glide_distance(r.strip_vel, dt)).clamp(0.0, r.strip_max_scroll.max(0.0));
                 r.strip_vel = glide_step(r.strip_vel, dt, self.density);
                 if r.strip_scroll <= 0.0 || r.strip_scroll >= r.strip_max_scroll {
                     r.strip_vel = 0.0;
@@ -7199,7 +7199,7 @@ impl AppState {
             return;
         }
         if self.title_left_fling.abs() > 14.0 && !self.touch.active {
-            self.scroll_title_left(self.title_left_fling * dt);
+            self.scroll_title_left(glide_distance(self.title_left_fling, dt));
             self.title_left_fling = glide_step(self.title_left_fling, dt, self.density);
             let (now, max) = (self.title_left_scroll(), self.title_left_max());
             if now <= 0.0 || now >= max {
@@ -7209,7 +7209,7 @@ impl AppState {
             self.title_left_fling = 0.0;
         }
         if self.fling_vel.abs() > 14.0 && !self.touch.active {
-            self.scroll_y = (self.scroll_y - self.fling_vel * dt).clamp(0.0, self.max_scroll.max(0.0));
+            self.scroll_y = (self.scroll_y - glide_distance(self.fling_vel, dt)).clamp(0.0, self.max_scroll.max(0.0));
             self.track_bar_scroll();
             self.fling_vel = glide_step(self.fling_vel, dt, self.density);
             if self.scroll_y <= 0.0 || self.scroll_y >= self.max_scroll {
@@ -10722,10 +10722,25 @@ mod auto_backup_tests;
 /// Android, plus a little steady friction, so it comes to a clean stop instead of crawling a
 /// pixel at a time for a second or two at the end.
 pub fn glide_step(v: f32, dt: f32, density: f32) -> f32 {
-    let decay = if v.abs() > 2400.0 * density { 1.35 } else { 1.65 };
-    let slowed = v * (-decay * dt).exp();
-    let friction = 90.0 * density * dt;
-    if slowed.abs() <= friction { 0.0 } else { slowed - friction * slowed.signum() }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = density;
+        crate::ios_scroll::glide(v, dt).1
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let decay = if v.abs() > 2400.0 * density { 1.35 } else { 1.65 };
+        let slowed = v * (-decay * dt).exp();
+        let friction = 90.0 * density * dt;
+        if slowed.abs() <= friction { 0.0 } else { slowed - friction * slowed.signum() }
+    }
+}
+
+fn glide_distance(v: f32, dt: f32) -> f32 {
+    #[cfg(target_os = "ios")]
+    { crate::ios_scroll::glide(v, dt).0 }
+    #[cfg(not(target_os = "ios"))]
+    { v * dt }
 }
 
 #[cfg(test)]
@@ -10799,15 +10814,24 @@ mod tracking_pages_tests;
 /// (over `CARRY_MIN_DP`) adds 70% of the old glide, and only when the old glide was fast too and
 /// both point the same way. A gentle drag after catching a glide never relaunches it.
 pub(crate) fn fling_after(vel: f32, prev: f32, density: f32) -> f32 {
-    let mut v = vel * 1.15;
-    if v.abs() < MIN_FLING_DP * density {
-        return 0.0;
+    // UIKit's lift velocity has no Android-style boost or accumulated flick carry.
+    #[cfg(target_os = "ios")]
+    {
+        let _ = prev;
+        if vel.abs() < MIN_FLING_DP * density { 0.0 } else { vel.clamp(-28000.0, 28000.0) }
     }
-    let real_flick = CARRY_MIN_DP * density;
-    if v.abs() > real_flick && prev.abs() > real_flick && v * prev > 0.0 {
-        v += prev * 0.70;
+    #[cfg(not(target_os = "ios"))]
+    {
+        let mut v = vel * 1.15;
+        if v.abs() < MIN_FLING_DP * density {
+            return 0.0;
+        }
+        let real_flick = CARRY_MIN_DP * density;
+        if v.abs() > real_flick && prev.abs() > real_flick && v * prev > 0.0 {
+            v += prev * 0.70;
+        }
+        v.clamp(-28000.0, 28000.0)
     }
-    v.clamp(-28000.0, 28000.0)
 }
 
 /// A lift must be at least this fast (dp/s) to carry the old glide's momentum.

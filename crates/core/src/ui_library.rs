@@ -557,9 +557,15 @@ impl AppState {
         true
     }
 
-    /// How far the page is moved down by the pull: half the finger's travel, up to 96 dp.
+    /// How far the page is moved down by the pull, up to 96 dp. iPhone progressively resists
+    /// the pull; the other hosts keep half the finger's travel.
     pub fn pull_offset(&self) -> f32 {
-        (self.lib_pull * PULL_RESIST).min(PULL_CAP_DP * self.density)
+        #[cfg(target_os = "ios")]
+        { crate::ios_scroll::rubber_band(self.lib_pull, self.height).min(PULL_CAP_DP * self.density) }
+        #[cfg(not(target_os = "ios"))]
+        {
+            (self.lib_pull * PULL_RESIST).min(PULL_CAP_DP * self.density)
+        }
     }
 
     /// How far the page must be moved down (72 dp) for letting go to start a check.

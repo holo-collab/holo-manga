@@ -3,6 +3,8 @@ pub mod addons;
 pub mod backup;
 pub mod budget;
 pub mod frame_clock;
+#[cfg(any(target_os = "ios", test))]
+mod ios_scroll;
 pub mod hls_audio;
 pub mod db;
 pub mod local;
