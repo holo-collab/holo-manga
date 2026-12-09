@@ -190,7 +190,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             UpdatesRow::Header(label) => {
                 first_in_day = true;
                 if on_screen {
-                    glass::draw_label(gl, r, batch, pal, d, left, y, cw - 2.0 * gp::LABEL_X_DP * d, label.as_str());
+                    crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, y, cw - 2.0 * gp::LABEL_X_DP * d, label.as_str());
                 }
             }
             UpdatesRow::Item(i) => {
@@ -320,7 +320,7 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             HistoryRow::Header(label) => {
                 first_in_day = true;
                 if on_screen {
-                    glass::draw_label(gl, r, batch, pal, d, left, *y, rw - 2.0 * gp::LABEL_X_DP * d, label);
+                    crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, *y, rw - 2.0 * gp::LABEL_X_DP * d, label);
                 }
             }
             HistoryRow::Item(i) => {
@@ -359,11 +359,7 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
 pub(crate) fn draw_pickups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, d: f32, cull: f32, bottom: f32) {
     let Some(layout) = st.history_pickup_layout() else { return };
     if layout.label.y + layout.label.h >= cull && layout.label.y <= bottom {
-        if pal.round {
-            glass::draw_label(gl, r, batch, pal, d, layout.label.x - gp::SIDE_DP * d, layout.label.y, layout.label.w, "Pick up where you left off");
-        } else {
-            crate::parts::draw_section_label(gl, r, batch, pal, d, "Pick up where you left off", layout.label.x + 16.0 * d, layout.label.y + 25.0 * d, layout.label.w - 32.0 * d);
-        }
+        crate::parts::draw_section_label_box(gl, r, batch, pal, d, layout.label.x - gp::SIDE_DP * d, layout.label.y, layout.label.w, "Pick up where you left off");
     }
     let mut key = std::mem::take(&mut st.key_buf);
     for c in &layout.cards {
@@ -486,18 +482,7 @@ pub(crate) fn draw_message_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch
         st.set_message_lines(key, lines.len());
     }
     let Some((pill, action)) = st.toast_pill_rects() else { return false };
-    let radius = if pal.round { (pill.h * 0.5).min(24.0 * d) } else { 0.0 };
-    glass::glass_surface(batch, pal, d, pill, radius, fill, under, false);
-    let ink = glass::glass_ink(pal, false);
-    let lh = 18.0 * d;
-    let first = pill.y + (pill.h - lines.len() as f32 * lh) * 0.5;
-    for (i, line) in lines.iter().enumerate() {
-        r.text(gl, batch, line, pill.x + 16.0 * d, label_baseline(first + i as f32 * lh, lh, em), em, room, ink, pal.weight(Role::Chip));
-    }
-    if let (Some(a), Some(act)) = (action, act) {
-        let w = r.measure(act.label(), em, a.w, pal.weight(Role::Chip));
-        r.text(gl, batch, act.label(), a.x + (a.w - w) * 0.5, label_baseline(a.y, a.h, em), em, a.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
-    }
+    glass::draw_message_pill_lines(gl, r, batch, pal, d, pill, action, &lines, act.map_or("", |a| a.label()), 0.0, pal.round, fill, under);
     true
 }
 

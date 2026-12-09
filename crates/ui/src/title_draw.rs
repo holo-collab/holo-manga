@@ -217,7 +217,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     } else {
         let _ = write!(buf, "{} {}", view.rows.len(), if view.rows.len() == 1 { unit.trim_end_matches('s') } else { unit });
     }
-    glass::draw_label(gl, r, batch, pal, d, cl, f.label.y, cw - 2.0 * gp::LABEL_X_DP * d - 44.0 * d, &buf);
+    crate::parts::draw_section_label_box(gl, r, batch, pal, d, cl, f.label.y, cw - 2.0 * gp::LABEL_X_DP * d - 44.0 * d, &buf);
     if !picking_now {
         let lit = st.detail_filter_active() || st.title_menu == Some(TitleMenu::Filter);
         let fc = if lit { Rgba::hex(pal.accent) } else { sub };
@@ -561,13 +561,7 @@ pub(crate) fn draw_title_tray(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
 /// What is drawn over the page: the download sheet (both looks, on a phone) or the glass menu.
 pub(crate) fn draw_title_overlays(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let screen = (st.window_w() as i32, st.height as i32);
-    if let Some(sheet) = st.dl_sheet() {
-        // The glass look draws the list as a panel that grows out of its button (see
-        // `draw_dl_panel`); the plain looks keep their sheet.
-        if !st.pop_glass() {
-            draw_dl_sheet(gl, r, batch, st, &sheet, screen);
-        }
-    } else if st.title_flow_on() && (st.title_menu.is_some() || st.menu_ghost.is_some()) {
+    if st.dl_sheet().is_none() && st.title_flow_on() && (st.title_menu.is_some() || st.menu_ghost.is_some()) {
         draw_glass_menu(gl, r, batch, st, screen);
     }
 }
@@ -587,25 +581,6 @@ pub(crate) fn draw_dl_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
         crate::grow::flat_lenses(|| draw_dl_content(gl, r, batch, st, &sh));
     }
     crate::grow::finish(batch, st, &view, from, crate::grow::page_frame(st));
-}
-
-fn draw_dl_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, sh: &manga_core::ui::DlSheet, _screen: (i32, i32)) {
-    let pal = palette(st);
-    let d = st.density;
-    glass::draw_scrim(batch, pal, Rect::new(0.0, 0.0, st.width, st.height));
-    if pal.round {
-        let fill = frost_over_page(st);
-        if sh.bar.is_some() {
-            // The header draws its own grabber.
-            glass::glass_surface(batch, pal, d, sh.sheet, gp::SHEET_R_DP * d, fill, bg(st), true);
-        } else {
-            glass::draw_sheet_frame(batch, pal, d, sh.sheet, fill, bg(st));
-        }
-    } else {
-        batch.rect(sh.sheet, Rgba::hex(pal.menu), 0.0);
-        batch.outline(sh.sheet, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);
-    }
-    draw_dl_content(gl, r, batch, st, sh);
 }
 
 /// The words, rows and Cancel button of the Download list (the glass or the plain box is under

@@ -67,7 +67,7 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
     let label_w = width - 2.0 * gp::LABEL_X_DP * d;
     // Big-screen mode fixes the look: no Look label and no cards then.
     if !st.big_on() {
-        glass::draw_label(gl, r, batch, pal, d, left, top + g.look_label_y, label_w, "Look");
+        crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, top + g.look_label_y, label_w, "Look");
     }
     // The two look cards: a preview of the page in that look, the name and what it is.
     let modern_pal = if st.dark() { &MODERN_DARK } else { &MODERN_LIGHT };
@@ -96,7 +96,7 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
         }
     }
     if st.look_rows_shown() {
-        glass::draw_label(gl, r, batch, pal, d, left, top + g.theme_label_y, label_w, "Theme");
+        crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, top + g.theme_label_y, label_w, "Theme");
         let modes = [("Dark", ThemeMode::Dark), ("Light", ThemeMode::Light), ("System", ThemeMode::System)];
         let opts = st.theme_option_rects();
         let active = modes.iter().position(|(_, m)| st.settings.theme_mode == *m).unwrap_or(0);
@@ -125,7 +125,7 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
             crate::parts::draw_switch(batch, pal, d, e, on);
         }
     }
-    glass::draw_label(gl, r, batch, pal, d, left, top + g.library_label_y, label_w, "Library");
+    crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, top + g.library_label_y, label_w, "Library");
     use manga_core::ui::{AppearanceRow, SettingsSection::Appearance};
     let list = st.appearance_rows();
     let row_at = |i: usize| st.card_row_rect(st.settings_row_rect(Appearance, i));
@@ -135,7 +135,7 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
     crate::parts::draw_card(batch, pal, d, st.card_row_rect(Rect::new(0.0, first.y, width, last.y + last.h - first.y)));
     for (i, kind) in list.iter().enumerate().skip(in_library) {
         let (label, y) = if *kind == AppearanceRow::Size { ("Size", g.size_label_y) } else { ("Big screen", g.big_label_y) };
-        glass::draw_label(gl, r, batch, pal, d, left, top + y, label_w, label);
+        crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, top + y, label_w, label);
         crate::parts::draw_card(batch, pal, d, row_at(i));
     }
     for (i, kind) in list.iter().enumerate() {
@@ -226,7 +226,7 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
         match &at.row {
             DlRow::Note => glass::draw_note(gl, r, batch, pal, d, left, y, cw, &view.note, None),
             DlRow::Header(label) => {
-                glass::draw_label(gl, r, batch, pal, d, left, y, cw - 2.0 * gp::LABEL_X_DP * d, label);
+                crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, y, cw - 2.0 * gp::LABEL_X_DP * d, label);
                 if *label == "Didn't finish" {
                     // Clear unfinished and Retry all, right-aligned on the label's line.
                     // The links are the small meta size, so a clear gap stands between them and the label.
@@ -369,7 +369,6 @@ pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batc
     st.settings_apply_focus();
     st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
     let top = hb - st.scroll_y;
-    let modern = pal.round;
     let bottom = st.page_bottom();
     for b in lay.boxes.iter() {
         let (y0, y1) = (top + b.label.y, top + b.card.y + b.card.h);
@@ -377,12 +376,8 @@ pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batc
             continue;
         }
         let title = b.sec.title();
-        if modern {
-            glass::draw_label(gl, r, batch, pal, d, b.label.x - gp::SIDE_DP * d, top + b.label.y, b.label.w, title);
-            crate::parts::draw_card(batch, pal, d, Rect::new(b.card.x, top + b.card.y, b.card.w, b.card.h));
-        } else {
-            crate::parts::draw_section_label(gl, r, batch, pal, d, title, b.label.x + 16.0 * d, top + b.label.y + 25.0 * d, b.label.w - 32.0 * d);
-        }
+        crate::parts::draw_section_label_box(gl, r, batch, pal, d, b.label.x - gp::SIDE_DP * d, top + b.label.y, b.label.w, title);
+        crate::parts::draw_card(batch, pal, d, Rect::new(b.card.x, top + b.card.y, b.card.w, b.card.h));
         let at = |rc: &Rect| Rect::new(rc.x, rc.y + top, rc.w, rc.h);
         if let Some([c, m]) = b.look {
             draw_wide_look_cards(gl, r, batch, st, pal, d, [at(&c), at(&m)]);
@@ -414,7 +409,7 @@ pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batc
         let rows = st.settings_rows(b.sec);
         let kinds: Vec<manga_core::ui::SetRowKind> = rows.iter().map(|r| r.2.clone()).collect();
         crate::draw_ui::share_action_width(r, pal, d, &kinds);
-        let frame_inset = if modern { gp::SIDE_DP * d } else { 0.0 };
+        let frame_inset = gp::SIDE_DP * d;
         for (k, ((title, sub, kind), rc)) in rows.iter().zip(b.rows.iter()).enumerate() {
             let rr = at(rc);
             if rr.y + rr.h < hb || rr.y > bottom {

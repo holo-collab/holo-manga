@@ -294,6 +294,13 @@ pub(crate) fn draw_section_label(gl: &manga_platform::Gl, r: &mut Renderer, batc
     r.text_spaced(gl, batch, &up, x, baseline, em, 0.7 * d, max_w, Rgba::hex(pal.sub), pal.weight(Role::SectionLabel));
 }
 
+/// A section label placed inside the shared 18 dp label box at `left + LABEL_X_DP`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_section_label_box(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, left: f32, box_top: f32, max_w: f32, text: &str) {
+    let em = pal.px(Role::SectionLabel, d);
+    draw_section_label(gl, r, batch, pal, d, text, left + gp::LABEL_X_DP * d, label_baseline(box_top, gp::LABEL_H_DP * d, em), max_w);
+}
+
 /// Sets `text` on at most two lines in `w_px` with the real font: `(lines, byte offset of
 /// the second line)`. Slices only, nothing is allocated.
 pub(crate) fn wrap_two(r: &mut Renderer, text: &str, em_px: f32, w_px: f32, weight: manga_platform::fonts::Weight) -> (usize, usize) {

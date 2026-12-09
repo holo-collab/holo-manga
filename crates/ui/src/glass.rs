@@ -895,15 +895,6 @@ pub(crate) fn draw_downloaded_mark(batch: &mut Batch, pal: &Palette, d: f32, cx:
 
 // ---- Labels and notes ----
 
-/// A section label over a card: 13 semi-bold grey, on the card's text line (x = 32). The
-/// baseline is that of the 18 dp label box.
-#[allow(clippy::too_many_arguments)]
-#[allow(dead_code)] // built with its tests; the screens that use it come in later tasks
-pub(crate) fn draw_label(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, left: f32, box_top: f32, max_w: f32, text: &str) {
-    let em = pal.px(Role::SectionLabel, d);
-    r.text(gl, batch, text, left + gp::LABEL_X_DP * d, label_baseline(box_top, gp::LABEL_H_DP * d, em), em, max_w, Rgba::hex(pal.sub), pal.weight(Role::SectionLabel));
-}
-
 /// A note line: 13 grey words (with an optional small icon drawn by `icon` in its 14 dp box)
 /// and an optional text button at the end, on the card text line. `top` is the line's top.
 #[allow(clippy::too_many_arguments)]
@@ -966,10 +957,22 @@ pub(crate) fn draw_bar_item(
 /// icon (drawn by the caller); `round` is Modern's full pill, else a square box.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_message_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, pill: Rect, action: Option<Rect>, text: &str, action_label: &str, lead: f32, round: bool, fill: Fill, under: u32) {
-    glass_surface(batch, pal, d, pill, if round { pill.h * 0.5 } else { 0.0 }, fill, under, false);
+    draw_message_pill_lines(gl, r, batch, pal, d, pill, action, &[text], action_label, lead, round, fill, under);
+}
+
+/// Wrapped-line entry point for [draw_message_pill] (1..=3 lines inside `pill`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_message_pill_lines<S: AsRef<str>>(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, pill: Rect, action: Option<Rect>, lines: &[S], action_label: &str, lead: f32, round: bool, fill: Fill, under: u32) {
+    let radius = if round { (pill.h * 0.5).min(24.0 * d) } else { 0.0 };
+    glass_surface(batch, pal, d, pill, radius, fill, under, false);
     let em = pal.px(Role::Chip, d);
     let room = (pill.w - 32.0 * d - lead).max(8.0);
-    r.text(gl, batch, text, pill.x + 16.0 * d + lead, label_baseline(pill.y, pill.h, em), em, room, glass_ink(pal, false), pal.weight(Role::Chip));
+    let ink = glass_ink(pal, false);
+    let lh = 18.0 * d;
+    let first = pill.y + (pill.h - lines.len().max(1) as f32 * lh) * 0.5;
+    for (i, line) in lines.iter().enumerate() {
+        r.text(gl, batch, line.as_ref(), pill.x + 16.0 * d + lead, label_baseline(first + i as f32 * lh, lh, em), em, room, ink, pal.weight(Role::Chip));
+    }
     if let Some(a) = action {
         let w = r.measure(action_label, em, a.w, pal.weight(Role::Chip));
         r.text(gl, batch, action_label, a.x + (a.w - w) * 0.5, label_baseline(a.y, a.h, em), em, a.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
@@ -1610,7 +1613,7 @@ mod board_tests {
                 draw_play_button(batch, pal, d, Rect::new(130.0 * d, 360.0 * d, 36.0 * d, 36.0 * d));
                 parts += 6;
                 // A label, a card of rows: icon lead + switch, a tick row, a downloaded row.
-                draw_label(gl, r, batch, pal, d, 0.0, 400.0 * d, 300.0 * d, "142 chapters");
+                crate::parts::draw_section_label_box(gl, r, batch, pal, d, 0.0, 400.0 * d, 300.0 * d, "142 chapters");
                 draw_note(gl, r, batch, pal, d, 0.0, 424.0 * d, W, "Checking for new chapters", Some(&|b: &mut Batch, rc: Rect, col: Rgba| draw_dots(b, rc.x + rc.w * 0.5, rc.y + rc.h * 0.5, rc.w, col)));
                 let card = Rect::new(16.0 * d, 450.0 * d, W - 32.0 * d, 172.0 * d);
                 batch.rect(card, Rgba::hex(pal.card), pal.r_card * d);
