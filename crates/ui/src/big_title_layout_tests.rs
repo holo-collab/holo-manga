@@ -37,9 +37,14 @@ fn rig() -> Option<Rig> {
 
 fn frame(rig: &mut Rig, st: &mut AppState) -> (Vec<Instance>, Vec<BigLogItem>, Vec<u8>) {
     let mut batch = Batch::new();
-    for _ in 0..8 {
+    // At least eight frames, then as many more as the renderer asks for: it spreads new letters over
+    // frames and says so with `wants_redraw`, so a fixed count can end with words still waiting.
+    for n in 0..400 {
         BIG_LOG.with(|l| l.borrow_mut().clear());
         draw_app(&rig.gl, &mut rig.r, &mut rig.pages, &mut batch, st);
+        if n >= 7 && !rig.r.wants_redraw() {
+            break;
+        }
     }
     let px = rig.gl.capture((st.window_w() as u32, st.height as u32));
     (batch.instances().to_vec(), BIG_LOG.with(|l| l.borrow().clone()), px)
