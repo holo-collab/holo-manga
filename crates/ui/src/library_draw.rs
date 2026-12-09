@@ -241,9 +241,10 @@ fn draw_note_line(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
         LibNote::DownloadedOnly => LineIcon::PhoneDown,
     };
     glass::draw_line_icon(batch, icon, rect.x + 7.0 * d, rect.y + rect.h * 0.5, 14.0 * d, col);
-    let (em, aem) = (pal.px(Role::Meta, d), pal.px(Role::SectionLabel, d));
+    // The word that undoes it is the line's own size and weight, in the link colour.
+    let (em, aem) = (pal.px(Role::Meta, d), pal.px(Role::Meta, d));
     let action = note.action();
-    let aw = st.cached_text_w(action, aem, || r.measure(action, aem, 200.0 * d, pal.weight(Role::SectionLabel)));
+    let aw = st.cached_text_w(action, aem, || r.measure(action, aem, 200.0 * d, pal.weight(Role::Meta)));
     let room = (rect.w - 20.0 * d - aw - 12.0 * d).max(8.0);
     let base = label_baseline(rect.y, rect.h, em);
     match note {
@@ -257,7 +258,7 @@ fn draw_note_line(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
             r.text(gl, batch, "Downloaded only is on", rect.x + 20.0 * d, base, em, room, col, pal.weight(Role::Meta));
         }
     }
-    r.text(gl, batch, action, rect.x + rect.w - aw, label_baseline(rect.y, rect.h, aem), aem, aw + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
+    r.text(gl, batch, action, rect.x + rect.w - aw, label_baseline(rect.y, rect.h, aem), aem, aw + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Meta));
 }
 
 /// The Continue reading card: a row card with the cover, the title, where it carries on and
