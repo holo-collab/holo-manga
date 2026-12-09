@@ -7,10 +7,46 @@ fn main() {
     println!("cargo:rerun-if-changed=csrc/hls.m");
     println!("cargo:rerun-if-changed=csrc/bg.m");
     println!("cargo:rerun-if-changed=csrc/privacy.m");
+    println!("cargo:rerun-if-changed=csrc/mpvplay.m");
+    println!("cargo:rerun-if-changed=csrc/hv_common.h");
+    println!("cargo:rerun-if-env-changed=HOLO_MPV_DIR");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("ios") {
         return;
     }
-    cc::Build::new().file("csrc/video.m").file("csrc/web.m").file("csrc/probe.m").file("csrc/hls.m").file("csrc/bg.m").file("csrc/privacy.m").flag("-fobjc-arc").flag("-fmodules").warnings(false).compile("holo_video");
+    let mut build = cc::Build::new();
+    build.file("csrc/video.m").file("csrc/web.m").file("csrc/probe.m").file("csrc/hls.m").file("csrc/bg.m").file("csrc/privacy.m").file("csrc/mpvplay.m");
+    // The fallback player: with HOLO_MPV_DIR (the folder the MPVKit xcframeworks were unzipped into) libmpv and
+    // what it needs are linked in; without it the fallback is left out and Apple's player is the only one.
+    let mpv = std::env::var("HOLO_MPV_DIR").ok().filter(|d| std::path::Path::new(d).is_dir());
+    if let Some(dir) = &mpv {
+        build.define("HOLO_MPV", "1").include(format!("{dir}/Libmpv.xcframework/ios-arm64/Libmpv.framework/Headers"));
+    }
+    build.flag("-fobjc-arc").flag("-fmodules").warnings(false).compile("holo_video");
+    if let Some(dir) = &mpv {
+        let mut libs = Vec::new();
+        for x in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let slice = x.path().join("ios-arm64");
+            for f in std::fs::read_dir(&slice).into_iter().flatten().flatten() {
+                let p = f.path();
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+                if name.ends_with(".framework") {
+                    libs.push(p.join(name.trim_end_matches(".framework")));
+                } else if name.ends_with(".a") {
+                    libs.push(p);
+                }
+            }
+        }
+        libs.sort();
+        for l in libs {
+            println!("cargo:rustc-link-arg={}", l.display());
+        }
+        for f in ["OpenGLES", "QuartzCore", "CoreGraphics", "IOSurface", "AudioToolbox", "CoreAudio", "CoreFoundation", "CFNetwork", "Security"] {
+            println!("cargo:rustc-link-lib=framework={f}");
+        }
+        for l in ["bz2", "iconv", "expat", "resolv", "xml2", "z", "c++"] {
+            println!("cargo:rustc-link-lib={l}");
+        }
+    }
     for f in ["AVFoundation", "CoreMedia", "CoreVideo", "Foundation", "UIKit", "WebKit", "Metal", "BackgroundTasks", "UserNotifications", "Network", "LocalAuthentication", "Security", "JavaScriptCore", "VideoToolbox"] {
         println!("cargo:rustc-link-lib=framework={f}");
     }

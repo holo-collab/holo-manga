@@ -18,6 +18,7 @@ mod backups;
 mod bars;
 mod cmds;
 mod episodes;
+mod fallback;
 mod bg;
 mod testserve;
 mod privacy;

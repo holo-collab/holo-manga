@@ -28,6 +28,11 @@ unsafe extern "C" {
     fn hv_speed(h: *mut c_void, speed: f32);
     fn hv_volume(h: *mut c_void, vol: f32);
     fn hv_state(h: *mut c_void, out: *mut HvState);
+    fn hm_available() -> c_int;
+    fn hm_open(url: *const c_char, headers: *const c_char, resume_ms: i64, audio: *const c_char) -> *mut c_void;
+    fn hm_tracks_raw(h: *mut c_void, dst: *mut c_char, cap: usize) -> c_int;
+    fn hm_set_track(h: *mut c_void, kind: c_int, mpv_id: c_int);
+    fn hm_stats(h: *mut c_void, dst: *mut c_char, cap: usize) -> c_int;
     fn hv_tracks(h: *mut c_void, dst: *mut c_char, cap: usize) -> c_int;
     fn hv_select(h: *mut c_void, kind: c_int, id: c_int);
     fn hv_cue(h: *mut c_void, dst: *mut c_char, cap: usize) -> c_int;
@@ -62,6 +67,8 @@ pub struct Frame {
 
 pub struct Video {
     h: *mut c_void,
+    /// The fallback player (libmpv) is playing this, not Apple's.
+    mpv: bool,
     /// The buffer pictures are copied into (kept between pictures).
     buf: Vec<u8>,
 }
@@ -87,7 +94,45 @@ impl Video {
         let hs = CString::new(headers.iter().map(|(k, v)| format!("{}: {}", k.replace(['\n', '\r'], " "), v.replace(['\n', '\r'], " "))).collect::<Vec<_>>().join("\n")).ok()?;
         // Safety: called on the main thread with valid strings.
         let h = unsafe { hv_open(u.as_ptr(), hs.as_ptr(), resume_ms, m.as_ptr()) };
-        (!h.is_null()).then_some(Video { h, buf: Vec::new() })
+        (!h.is_null()).then_some(Video { h, mpv: false, buf: Vec::new() })
+    }
+
+    /// True when this build holds the fallback player.
+    pub fn fallback_built() -> bool {
+        unsafe { hm_available() != 0 }
+    }
+
+    /// Starts the fallback player (libmpv) on `url`, with the request headers and any separate sound files.
+    pub fn open_fallback(url: &str, headers: &[(String, String)], resume_ms: i64, audio: &[String]) -> Option<Video> {
+        let u = CString::new(url.replace('\0', "")).ok()?;
+        let hs = CString::new(headers.iter().map(|(k, v)| format!("{}: {}", k.replace(['\n', '\r'], " "), v.replace(['\n', '\r'], " "))).collect::<Vec<_>>().join("\n")).ok()?;
+        let au = CString::new(audio.iter().map(|a| a.replace(['\n', '\r', '\0'], "")).collect::<Vec<_>>().join("\n")).ok()?;
+        // Safety: main thread, valid strings.
+        let h = unsafe { hm_open(u.as_ptr(), hs.as_ptr(), resume_ms, au.as_ptr()) };
+        (!h.is_null()).then_some(Video { h, mpv: true, buf: Vec::new() })
+    }
+
+    /// Whether this is the fallback player.
+    pub fn is_fallback(&self) -> bool {
+        self.mpv
+    }
+
+    /// One line of numbers about the fallback player's work (dropped frames, decoder); None for Apple's.
+    pub fn stats(&self) -> Option<String> {
+        if !self.mpv {
+            return None;
+        }
+        let mut b = vec![0 as c_char; 512];
+        // Safety: the buffer is as long as said.
+        let got = unsafe { hm_stats(self.h, b.as_mut_ptr(), b.len()) };
+        (got != 0).then(|| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned())
+    }
+
+    fn raw_tracks(&self) -> Option<String> {
+        let mut b = vec![0 as c_char; 64 * 1024];
+        // Safety: the buffer is as long as said.
+        let got = unsafe { hm_tracks_raw(self.h, b.as_mut_ptr(), b.len()) };
+        (got != 0).then(|| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned())
     }
 
     pub fn play(&self, on: bool) {
@@ -120,6 +165,9 @@ impl Video {
     /// The sound and subtitle tracks the stream or file holds, as the shared player reads them
     /// (`on_file_tracks_json`); None until the player is ready.
     pub fn tracks_json(&self) -> Option<String> {
+        if self.mpv {
+            return self.raw_tracks().and_then(|r| crate::fallback::tracks_json(&r));
+        }
         let mut b = vec![0 as c_char; 16 * 1024];
         // Safety: the buffer is as long as said.
         let got = unsafe { hv_tracks(self.h, b.as_mut_ptr(), b.len()) };
@@ -128,6 +176,12 @@ impl Video {
 
     /// Chooses a sound track (`subtitles` false) or a subtitle track by the number `tracks_json` gave; no id turns subtitles off.
     pub fn select_track(&self, subtitles: bool, id: Option<i64>) {
+        if self.mpv {
+            let mpv_id = id.and_then(|i| self.raw_tracks().and_then(|r| crate::fallback::mpv_track_id(&r, i))).unwrap_or(-1);
+            // Safety: a valid player.
+            unsafe { hm_set_track(self.h, subtitles as c_int, mpv_id as c_int) };
+            return;
+        }
         unsafe { hv_select(self.h, subtitles as c_int, id.map_or(-1, |i| i as c_int)) }
     }
 

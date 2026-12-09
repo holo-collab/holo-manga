@@ -178,6 +178,7 @@ struct VideoSaid {
     sound: Option<bool>,
     /// The last system error-log line logged for this video.
     note: String,
+    stats_at_ms: u64,
     /// The track list last handed to the shared player (JSON).
     tracks: Option<String>,
     /// The subtitle document the cues below were read from, and the line last handed to the screen.
@@ -239,6 +240,11 @@ struct App {
     always_awake: bool,
     /// A stream being made ready for its separate sound (its address), and the result once it is.
     play_pending: Option<String>,
+    /// The separate sound the video being played lists, and the address and headers it was opened with (so the
+    /// fallback player can start the same video again), and the last position known.
+    play_audio: Vec<String>,
+    play_open: Option<(String, Vec<(String, String)>)>,
+    play_pos: i64,
     play_ready: Option<(String, Option<String>, Vec<(String, String)>, i64)>,
     /// Test aid (`--awake-until-video`): the blanket keep-awake ends once a video
     /// opens, so only the player's own request is in force.
@@ -562,8 +568,15 @@ impl App {
                 continue;
             }
             match &cmd {
-                AppCmd::PlayVideo { url, audio, .. } if !audio.is_empty() && url.starts_with("http") => self.play_pending = Some(url.clone()),
-                AppCmd::PlayVideo { .. } | AppCmd::StopPlayer => self.play_pending = None,
+                AppCmd::PlayVideo { url, audio, .. } if !audio.is_empty() && url.starts_with("http") => {
+                    self.play_pending = Some(url.clone());
+                    self.play_audio = audio.iter().map(|t| t.url.clone()).collect();
+                }
+                AppCmd::PlayVideo { .. } => {
+                    self.play_pending = None;
+                    self.play_audio.clear();
+                }
+                AppCmd::StopPlayer => self.play_pending = None,
                 _ => {}
             }
             let Some(cmd) = self.host.handle(cmd) else { continue };
@@ -682,10 +695,18 @@ impl App {
     fn start_video(&mut self, ui: &Ui, url: &str, master: Option<&str>, headers: &[(String, String)], resume_ms: i64) {
         self.video = None;
         self.video_said = VideoSaid::default();
-        let opened = match master {
-            Some(m) => crate::video::Video::open_master(m, headers, resume_ms),
-            None => crate::video::Video::open(url, headers, resume_ms),
+        let first_fallback = crate::video::Video::fallback_built() && crate::fallback::needs_fallback_from_start(url);
+        let opened = if first_fallback {
+            log::info!("video: the fallback player starts it (a container Apple's player can't open)");
+            crate::video::Video::open_fallback(url, headers, resume_ms, &self.play_audio)
+        } else {
+            match master {
+                Some(m) => crate::video::Video::open_master(m, headers, resume_ms),
+                None => crate::video::Video::open(url, headers, resume_ms),
+            }
         };
+        self.play_open = Some((url.to_string(), headers.to_vec()));
+        self.play_pos = resume_ms;
         match opened {
             Some(v) => {
                 log::info!("video: opened {} (headers: {})", url.chars().take(160).collect::<String>(), headers.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", "));
@@ -714,6 +735,25 @@ impl App {
         let Some(v) = self.video.as_mut() else { return };
         let now = now_ms();
         let st = v.state();
+        if st.pos_ms > 0 {
+            self.play_pos = st.pos_ms;
+        }
+        // Apple's player said it can't play this (AV1 with no decoder, a container it can't open): the fallback
+        // player takes the same video from where it was.
+        if let Some(why) = st.failed.as_deref()
+            && !v.is_fallback()
+            && crate::video::Video::fallback_built()
+            && crate::fallback::retry_with_fallback(why)
+            && let Some((url, headers)) = self.play_open.clone()
+        {
+            log::info!("video: Apple's player said '{why}'; the fallback player takes over at {} ms", self.play_pos);
+            if let Some(nv) = crate::video::Video::open_fallback(&url, &headers, self.play_pos, &self.play_audio) {
+                self.video = Some(nv);
+                self.video_said = VideoSaid::default();
+                self.dirty = true;
+                return;
+            }
+        }
         if let Some(why) = st.failed {
             if !self.video_said.failed {
                 self.video_said.failed = true;
@@ -730,6 +770,12 @@ impl App {
             }
             self.video_said.ended = st.ended;
             self.dirty = true;
+        }
+        if let Some(line) = v.stats()
+            && now >= self.video_said.stats_at_ms + 10_000
+        {
+            self.video_said.stats_at_ms = now;
+            log::info!("video: fallback stats: {line}, memory {:.0} MB, heat {}", crate::probe::footprint_mb(), crate::probe::thermal());
         }
         if !st.note.is_empty() && self.video_said.note != st.note {
             log::info!("video: player log: {}", st.note);
@@ -1606,6 +1652,9 @@ impl App {
             awake_set: false,
             queue_after: None,
             play_pending: None,
+            play_audio: Vec::new(),
+            play_open: None,
+            play_pos: 0,
             play_ready: None,
             awake_until_video: args.iter().any(|a| a == "--awake-until-video"),
             always_awake: args.iter().any(|a| a == "--bench" || a.starts_with("--shot=") || a.starts_with("--play-url=") || a.starts_with("--serve=") || a.starts_with("--script-file=")) && !args.iter().any(|a| a == "--no-keep-awake"),

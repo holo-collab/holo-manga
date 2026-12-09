@@ -11,17 +11,7 @@
 
 static UIView *caption_box = nil;
 
-typedef struct {
-    int playing;    // asked to play (not paused by the person)
-    int buffering;  // waiting for data
-    int64_t pos_ms;
-    int64_t dur_ms; // 0 until known
-    int w, h;       // 0 until known
-    int ended;
-    int failed;
-    int sound;      // 0 not known yet, 1 a sound track is there, 2 none
-    char err[320];
-} HvState;
+#include "hv_common.h"
 
 @interface HoloVideo : NSObject <AVPlayerItemLegibleOutputPushDelegate, AVAssetResourceLoaderDelegate>
 @property(strong) NSData *masterData; // a master playlist made by the app, served for the address holo-master://
@@ -115,6 +105,7 @@ void *hv_open(const char *url, const char *headers, int64_t resume_ms, const cha
 
 void hv_close(void *h) {
     if (!h) return;
+    if (hm_is(h)) return hm_close(h);
     HoloVideo *v = (HoloVideo *)CFBridgingRelease(h);
     caption_box.hidden = YES;
     [v.player pause];
@@ -126,6 +117,7 @@ void hv_close(void *h) {
 }
 
 void hv_play(void *h, int play) {
+    if (hm_is(h)) return hm_play(h, play);
     HoloVideo *v = (__bridge HoloVideo *)h;
     v.paused = !play;
     if (play) {
@@ -140,18 +132,21 @@ void hv_play(void *h, int play) {
 }
 
 void hv_seek(void *h, int64_t ms) {
+    if (hm_is(h)) return hm_seek(h, ms);
     HoloVideo *v = (__bridge HoloVideo *)h;
     v.ended = 0;
     [v.player seekToTime:CMTimeMake(ms < 0 ? 0 : ms, 1000) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
 }
 
 void hv_speed(void *h, float speed) {
+    if (hm_is(h)) return hm_speed(h, speed);
     HoloVideo *v = (__bridge HoloVideo *)h;
     v.player.defaultRate = speed;
     if (!v.paused && !v.ended) v.player.rate = speed;
 }
 
 void hv_volume(void *h, float vol) {
+    if (hm_is(h)) return hm_volume(h, vol);
     HoloVideo *v = (__bridge HoloVideo *)h;
     v.player.volume = vol;
 }
@@ -167,6 +162,7 @@ static void describe(NSError *e, char *dst, size_t cap) {
 }
 
 void hv_state(void *h, HvState *o) {
+    if (hm_is(h)) return hm_state(h, o);
     HoloVideo *v = (__bridge HoloVideo *)h;
     memset(o, 0, sizeof(*o));
     AVPlayerItem *it = v.item;
@@ -219,6 +215,7 @@ void hv_state(void *h, HvState *o) {
 
 // Copies the newest picture, as RGBA, if there is a new one; 1 when it did. `cap` is the room in bytes.
 int hv_frame(void *h, uint8_t *dst, size_t cap, int *w, int *hh) {
+    if (hm_is(h)) return hm_frame(h, dst, cap, w, hh);
     HoloVideo *v = (__bridge HoloVideo *)h;
     CMTime t = [v.out itemTimeForHostTime:CACurrentMediaTime()];
     if (![v.out hasNewPixelBufferForItemTime:t]) return 0;
@@ -311,6 +308,7 @@ void hv_select(void *h, int kind, int id) {
 
 // The subtitle line on screen, when it changed since the last call: 1 and the text (empty when none).
 int hv_cue(void *h, char *dst, size_t cap) {
+    if (hm_is(h)) return hm_cue(h, dst, cap);
     HoloVideo *v = (__bridge HoloVideo *)h;
     if (!v.cueChanged) return 0;
     v.cueChanged = 0;
