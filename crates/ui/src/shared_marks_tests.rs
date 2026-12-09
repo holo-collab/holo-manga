@@ -2,6 +2,8 @@
 //! the dot between the parts of a grey line has one space each side, and a chevron is the shared
 //! chevron (no text glyph, no second drawing of it).
 
+use manga_core::ui::glass_parts as gp;
+
 const DRAWING_SOURCES: [(&str, &str); 8] = [
     ("draw_ui.rs", include_str!("draw_ui.rs")),
     ("pages_draw.rs", include_str!("pages_draw.rs")),
@@ -49,4 +51,13 @@ fn the_player_error_word_takes_the_looks_accent_not_classics_cyan() {
     let at = src.find("let label = st.player_error_words().1;").expect("player error label");
     let next = &src[at..at + 700];
     assert!(next.contains("media_pal(st).accent") && !next.contains("0x33B5E5"), "the error card's action word uses the palette's accent");
+}
+
+#[test]
+fn every_main_tab_sets_its_title_at_the_one_shared_size() {
+    // Library, Updates and History size the title by the switch beside them; More has no switch and
+    // must not fall back to the palette's 34: the title would jump when the tab changes.
+    let src = include_str!("draw_ui.rs");
+    assert!(src.contains("(gp::MAIN_TITLE_DP, h.title_room)"), "a main tab without a switch uses gp::MAIN_TITLE_DP");
+    assert_eq!(gp::MAIN_TITLE_DP, 26.0);
 }

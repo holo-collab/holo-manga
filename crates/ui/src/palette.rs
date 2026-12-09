@@ -935,6 +935,15 @@ mod tests {
     }
 
     #[test]
+    fn row_dividers_are_seen_on_the_card_in_every_look() {
+        // Modern's divider over its card is about 1.4 to 1; Classic's is the same (it was 1.07).
+        for (name, p) in [("classic", CLASSIC), ("dark", MODERN_DARK)] {
+            let c = contrast(p.row_div, p.card);
+            assert!(c >= 1.35, "{name}: the row divider {:06X} on the card {:06X} is {c:.2}", p.row_div, p.card);
+        }
+    }
+
+    #[test]
     fn chip_words_pass_4_5_on_their_own_chip_in_every_look() {
         for (name, p) in [("classic", CLASSIC), ("dark", MODERN_DARK), ("light", MODERN_LIGHT)] {
             let chip = over(p.ctl, p.ctl_alpha, p.bg);
