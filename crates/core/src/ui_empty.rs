@@ -78,18 +78,39 @@ impl EmptyLayout {
     }
 }
 
+impl EmptyLayout {
+    /// The one arrangement of an empty page on every screen and in every look: the symbol, the
+    /// words and the buttons as one block, centred a little above the middle of the room between
+    /// `top` and `bottom`, the main action first and the second under it, both as wide capsules
+    /// (16 in from the column's sides). A button of height 0 is not there.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_centered(left: f32, width: f32, top: f32, bottom: f32, d: f32, lines: usize, first_h_dp: f32, second_h_dp: f32) -> EmptyLayout {
+        let first_h = if first_h_dp > 0.0 { first_h_dp.max(gp::BTN_MAIN_DP) } else { 0.0 };
+        let second_h = if second_h_dp > 0.0 { second_h_dp.max(gp::BTN_MAIN_DP) } else { 0.0 };
+        let icon_s = 56.0 * d;
+        let gap = 14.0;
+        let words = (gap + 21.0 + if lines > 0 { 6.0 } else { 0.0 } + lines as f32 * 21.0) * d;
+        let buttons = (if first_h > 0.0 { 24.0 + first_h } else { 0.0 } + if second_h > 0.0 { 12.0 + second_h } else { 0.0 }) * d;
+        let block = icon_s + words + buttons;
+        let y0 = top + ((bottom - top - block) * 0.42).max(0.0);
+        let icon = Rect::new(left + (width - icon_s) * 0.5, y0, icon_s, icon_s);
+        let title = Rect::new(left + 2.0 * gp::SIDE_DP * d, icon.y + icon.h + gap * d, width - 4.0 * gp::SIDE_DP * d, 21.0 * d);
+        let text = Rect::new(title.x, title.y + title.h + if lines > 0 { 6.0 * d } else { 0.0 }, title.w, lines as f32 * 21.0 * d);
+        let (bx, bw) = (left + gp::SIDE_DP * d, width - 2.0 * gp::SIDE_DP * d);
+        let open = Rect::new(bx, text.y + text.h + 24.0 * d, bw, first_h * d);
+        let second = Rect::new(bx, open.y + open.h + if first_h > 0.0 && second_h > 0.0 { 12.0 * d } else { 0.0 }, bw, second_h * d);
+        EmptyLayout { icon, title, text, lines, open, second }
+    }
+}
+
 impl AppState {
-    /// An empty page's parts: Modern on a touch screen sets them as the kit does (symbol in a
-    /// circle, wide buttons at the bottom of the page); Classic, and a computer, keep the
-    /// buttons under the words.
+    /// An empty page's parts, laid out one way on a phone, a computer and in both looks (see
+    /// `EmptyLayout::build_centered`): `top` is 96 under the page's top, as the callers give it.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn empty_build(&self, left: f32, width: f32, top: f32, lines: usize, first_h_dp: f32, second_h_dp: f32) -> EmptyLayout {
         let d = self.density;
-        if self.modern() && !self.desktop {
-            let bar = if self.floating_bar() { self.bottom_bar_top() } else { self.height - self.bot_ins };
-            return EmptyLayout::build_bottom(left, width, top, bar - 16.0 * d, d, lines, first_h_dp, second_h_dp);
-        }
-        EmptyLayout::build(left, width, top, d, lines, first_h_dp, second_h_dp)
+        let bottom = if self.floating_bar() { self.bottom_bar_top() - 16.0 * d } else { self.height - self.bot_ins };
+        EmptyLayout::build_centered(left, width, top - 96.0 * d, bottom, d, lines, first_h_dp, second_h_dp)
     }
 
     /// A page with one grey button under its words.

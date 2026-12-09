@@ -561,9 +561,9 @@ fn the_empty_library_follows_the_board_and_its_buttons_are_tapped_where_they_are
     assert!(e.text.h == 0.0 && (e.text.y - (e.title.y + e.title.h)).abs() < 0.01, "no sentence under the heading, and no gap kept for one");
     assert_eq!((e.open.h, e.second.h), (48.0 * d, 48.0 * d));
     assert_eq!((e.open.x, e.open.w), (16.0 * d, st.width - 32.0 * d), "16 in from the screen's sides");
-    assert!((e.open.y + e.open.h - (st.bottom_bar_top() - 16.0 * d)).abs() < 0.01, "the main button ends 16 above the bar");
-    assert!(e.text.y + e.text.h < e.second.y, "the words end above the buttons");
-    assert!((e.open.y - (e.second.y + e.second.h + 12.0 * d)).abs() < 0.01);
+    assert!(e.second.y + e.second.h <= st.bottom_bar_top() - 16.0 * d, "the block ends above the bar");
+    assert!(e.text.y + e.text.h < e.open.y, "the words end above the buttons");
+    assert!((e.second.y - (e.open.y + e.open.h + 12.0 * d)).abs() < 0.01, "the main action first, the second under it");
     assert_eq!(EMPTY_TITLE, "Nothing in your library yet");
     assert_eq!(st.empty_library_buttons(), [e.open, e.second], "the same rectangles for taps");
     tap_rect(&mut st, &db, e.open);

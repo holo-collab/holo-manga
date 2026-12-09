@@ -118,21 +118,20 @@ fn every_empty_page_is_laid_out_by_the_same_part() {
             if e.second.h > 0.0 {
                 assert!((e.second.h - want).abs() < 0.01, "{look:?}: a second button is the same size");
             }
-            if modern {
+            {
                 let bar = up.bottom_bar_top();
-                assert!((e.open.y + e.open.h - (bar - 16.0 * d)).abs() < 0.01, "the main button ends 16 above the bar");
+                assert!(e.second.y + e.second.h.max(e.open.h) <= bar, "the block ends above the bar");
                 assert!((e.open.x - (up.content_left() + 16.0 * d)).abs() < 0.01 && (e.open.w - (up.content_width() - 32.0 * d)).abs() < 0.01, "a wide capsule");
                 assert!(e.text.y + e.text.h < e.open.y, "the words are above the buttons");
-            } else {
                 assert!((e.open.y - (e.text.y + e.text.h + 24.0 * d)).abs() < 0.01, "{look:?}: 24 under the words");
             }
         }
         if look == Look::Modern {
-            // The Library's page is the same part with its two buttons: the main one lowest.
+            // The Library's page is the same part with its two buttons: the main one first.
             let l = li.empty_library_layout().expect("an empty library");
             assert!((l.icon.w - 56.0 * d).abs() < 0.01 && (l.title.h - 21.0 * d).abs() < 0.01);
             assert!((l.open.h - gp::BTN_MAIN_DP * d).abs() < 0.01 && (l.second.h - gp::BTN_MAIN_DP * d).abs() < 0.01);
-            assert!((l.open.y - (l.second.y + l.second.h + 12.0 * d)).abs() < 0.01);
+            assert!((l.second.y - (l.open.y + l.open.h + 12.0 * d)).abs() < 0.01, "the main action first");
         }
     }
 }
