@@ -17,21 +17,7 @@ use crate::palette::{palette, Palette, Role};
 /// The boards' cover colours, used for the look previews.
 const TILES: [u32; 6] = [0x2F5F6F, 0x7A5A4A, 0x4A5A8A, 0x6A3A3A, 0x3F6A4A, 0x6B5A2E];
 
-fn card(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect) {
-    batch.rect(rect, Rgba::hex(pal.card), pal.r_card * d);
-}
-
-/// The rule above a card's second and later rows, as Apple draws it: it starts 16 dp in from
-/// the card's left edge and stops 16 dp short of its right edge.
-pub(crate) fn rule(batch: &mut Batch, pal: &Palette, d: f32, card: Rect, y: f32) {
-    rule_from(batch, pal, d, card, y, card.x + gp::ROW_PAD_X_DP * d);
-}
-
-/// The same rule for a row that starts with a picture or an icon: it starts at the words (`x`).
-pub(crate) fn rule_from(batch: &mut Batch, pal: &Palette, d: f32, card: Rect, y: f32, x: f32) {
-    let right = card.x + card.w - gp::ROW_PAD_X_DP * d;
-    batch.rect(Rect::new(x, y, (right - x).max(0.0), d), Rgba::hex(pal.row_div), 0.0);
-}
+// Card and row divider helpers live in `crate::parts` (`draw_card`, `draw_card_divider`, `draw_card_divider_from`).
 
 // ---- More ----
 
@@ -39,7 +25,7 @@ pub(crate) fn rule_from(batch: &mut Batch, pal: &Palette, d: f32, card: Rect, y:
 pub(crate) fn draw_more_app_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, pal: &Palette) {
     let Some(row) = st.more_app_rect() else { return };
     let d = st.density;
-    card(batch, pal, d, row);
+    crate::parts::draw_card(batch, pal, d, row);
     let g = gp::row_grid(row, gp::RowLead::Slot, gp::RowEnd::None, d);
     let tile = g.lead.unwrap_or_default();
     batch.rect(tile, Rgba::hex(pal.on_tint).with_alpha(pal.on_alpha), 8.0 * d);
@@ -91,7 +77,7 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
     let _ = modern_pal;
     for (c, (name, look)) in cards.iter().take(shown_cards).zip(looks) {
         let on = st.settings.look == look;
-        card(batch, pal, d, *c);
+        crate::parts::draw_card(batch, pal, d, *c);
         let round = look == Look::Modern;
         let inner = Rect::new(c.x + 12.0 * d, c.y + 12.0 * d, c.w - 24.0 * d, 100.0 * d);
         // Each tile shows its own look: on Classic's flat page the Modern tile still draws its rounded corners.
@@ -126,11 +112,11 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
     }
     // Both rows are one card (the kit's grouped rows), a rule between them.
     if let (Some(a), Some(b)) = (rows.first(), rows.last()) {
-        card(batch, pal, d, Rect::new(a.0.x, a.0.y, a.0.w, b.0.y + b.0.h - a.0.y));
+        crate::parts::draw_card(batch, pal, d, Rect::new(a.0.x, a.0.y, a.0.w, b.0.y + b.0.h - a.0.y));
     }
     for (n, (f, name, on)) in rows.into_iter().enumerate() {
         if n > 0 {
-            rule(batch, pal, d, f, f.y);
+            crate::parts::draw_card_divider(batch, pal, d, f, f.y);
         }
         let fg = gp::row_grid(f, gp::RowLead::None, gp::RowEnd::Switch, d);
         let (tb, _) = crate::parts::row_base(pal, f.h / d, 0);
@@ -146,11 +132,11 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
     // The Library card holds the rows before Size and Big-screen mode, which have cards of their own.
     let in_library = list.iter().take_while(|r| !matches!(r, AppearanceRow::Size | AppearanceRow::BigScreen)).count();
     let (first, last) = (st.settings_row_rect(Appearance, 0), st.settings_row_rect(Appearance, in_library - 1));
-    card(batch, pal, d, st.card_row_rect(Rect::new(0.0, first.y, width, last.y + last.h - first.y)));
+    crate::parts::draw_card(batch, pal, d, st.card_row_rect(Rect::new(0.0, first.y, width, last.y + last.h - first.y)));
     for (i, kind) in list.iter().enumerate().skip(in_library) {
         let (label, y) = if *kind == AppearanceRow::Size { ("Size", g.size_label_y) } else { ("Big screen", g.big_label_y) };
         glass::draw_label(gl, r, batch, pal, d, left, top + y, label_w, label);
-        card(batch, pal, d, row_at(i));
+        crate::parts::draw_card(batch, pal, d, row_at(i));
     }
     for (i, kind) in list.iter().enumerate() {
         let row = row_at(i);
@@ -161,7 +147,7 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
         let switch = matches!(kind, AppearanceRow::Badges | AppearanceRow::BigScreen);
         let rg = gp::row_grid(row, gp::RowLead::None, if switch { gp::RowEnd::Switch } else { gp::RowEnd::Glyph }, d);
         if i > 0 && i < in_library {
-            rule(batch, pal, d, row, row.y);
+            crate::parts::draw_card_divider(batch, pal, d, row, row.y);
         }
         if value.is_empty() {
             let (tb, _) = crate::parts::row_base(pal, row.h / d, 0);
@@ -212,19 +198,19 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
         if let (DlRow::Job(_), Some((x, w))) = (&at.row, at.cell) {
             // Side by side, each job is a card of its own.
             if top + at.y + at.h >= hb && top + at.y <= st.height {
-                card(batch, pal, d, Rect::new(x, top + at.y, w, at.h));
+                crate::parts::draw_card(batch, pal, d, Rect::new(x, top + at.y, w, at.h));
             }
         } else if matches!(at.row, DlRow::Job(_)) {
             open = Some((open.map_or(at.y, |(a, _)| a), at.y + at.h));
         } else if let Some((a, b)) = open.take() {
             if top + b >= hb && top + a <= st.height {
-                card(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a));
+                crate::parts::draw_card(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a));
             }
         }
     }
     if let Some((a, b)) = open {
         if top + b >= hb && top + a <= st.height {
-            card(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a));
+            crate::parts::draw_card(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a));
         }
     }
     let mut desc = std::mem::take(&mut st.note_buf);
@@ -261,7 +247,7 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 let i = *i;
                 let Some(p) = st.download_job_parts_at(at) else { continue };
                 if after_job && at.cell.is_none() {
-                    rule_from(batch, pal, d, p.row, p.row.y, p.text_x);
+                    crate::parts::draw_card_divider_from(batch, pal, d, p.row, p.row.y, p.text_x);
                 }
                 let rad = 8.0 * d;
                 batch.rect(p.thumb, Rgba::hex(pal.placeholder), rad);
@@ -393,7 +379,7 @@ pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batc
         let title = b.sec.title();
         if modern {
             glass::draw_label(gl, r, batch, pal, d, b.label.x - gp::SIDE_DP * d, top + b.label.y, b.label.w, title);
-            card(batch, pal, d, Rect::new(b.card.x, top + b.card.y, b.card.w, b.card.h));
+            crate::parts::draw_card(batch, pal, d, Rect::new(b.card.x, top + b.card.y, b.card.w, b.card.h));
         } else {
             crate::parts::draw_section_label(gl, r, batch, pal, d, title, b.label.x + 16.0 * d, top + b.label.y + 25.0 * d, b.label.w - 32.0 * d);
         }
@@ -422,7 +408,7 @@ pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batc
             let frame_inset = gp::SIDE_DP * d;
             crate::draw_ui::draw_settings_row(gl, r, batch, st, pal, d, (f.x - frame_inset, f.w + 2.0 * frame_inset), f.y, f.h, k, title, sub, kind, false, false);
             if k + 1 == toggles.len() {
-                rule(batch, pal, d, f, f.y + f.h);
+                crate::parts::draw_card_divider(batch, pal, d, f, f.y + f.h);
             }
         }
         let rows = st.settings_rows(b.sec);
@@ -485,7 +471,7 @@ pub(crate) fn draw_settings_list(gl: &manga_platform::Gl, r: &mut Renderer, batc
         }
         let chosen = open == Some(*sec);
         if chosen {
-            batch.rect(*rc, glass::on_fill(pal), pal.r_card * d);
+            crate::parts::draw_row_highlight(batch, pal, d, *rc, glass::on_fill(pal), gp::CARD_R_DP, None);
         }
         let col = if chosen { Rgba::hex(pal.accent) } else { ink };
         glass::draw_line_icon(batch, section_line_icon(*sec), rc.x + 16.0 * d + 12.0 * d, rc.y + rc.h * 0.5, 24.0 * d, col);

@@ -139,19 +139,13 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
             continue;
         }
         if item.current {
-            // The bar is cut by pixels too: a flat edge where the list cuts it, round elsewhere.
-            let (y0, y1) = (g.hl.y.max(top), (g.hl.y + g.hl.h).min(foot));
-            if y1 > y0 {
-                let round = if pal.round { gp::LIST_HL_R_DP * d } else { 0.0 };
-                let (rt, rb) = (if g.hl.y < top { 0.0 } else { round }, if g.hl.y + g.hl.h > foot { 0.0 } else { round });
-                batch.rect_tb(Rect::new(g.hl.x, y0, g.hl.w, y1 - y0), glass::on_fill(pal), rt, rb);
-            }
+            crate::parts::draw_row_highlight(batch, pal, d, g.hl, glass::on_fill(pal), gp::LIST_HL_R_DP, Some((top, foot)));
         }
         let from = batch.len();
         // The kit hides a separator next to a selection; the first row has none above it.
         let beside = item.current || (i > 0 && ((spec.line)(i - 1).current || (spec.line)(i - 1).heading || (spec.line)(i - 1).quiet));
         if i > 0 && !beside {
-            batch.rect(g.divider, Rgba::hex(pal.row_div), 0.0);
+            crate::parts::draw_divider(batch, pal, d, g.divider.x, g.divider.x + g.divider.w, g.divider.y);
         }
         if item.current {
             glass::draw_tick(batch, pal, d, g.tick.x + g.tick.w * 0.5, g.tick.y + g.tick.h * 0.5, true);

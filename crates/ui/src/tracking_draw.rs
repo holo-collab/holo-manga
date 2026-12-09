@@ -117,7 +117,7 @@ pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batc
             return;
         }
         if pal.round {
-            batch.rect(Rect::new(g.x, y0, g.w, h * rows.len() as f32), Rgba::hex(pal.card), pal.r_card * d);
+            crate::parts::draw_card(batch, pal, d, Rect::new(g.x, y0, g.w, h * rows.len() as f32));
         }
         // Only the rows in view are drawn.
         let first = (((hb - y0) / h).floor().max(0.0) as usize).min(rows.len());
@@ -135,7 +135,7 @@ pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batc
             let (text_x, text_w, name_base, sub_base);
             if pal.round {
                 if i > 0 {
-                    crate::settings_draw::rule(batch, pal, d, Rect::new(g.x, y, g.w, h), y);
+                    crate::parts::draw_card_divider(batch, pal, d, Rect::new(g.x, y, g.w, h), y);
                 }
                 let grid = settings_row_grid(r, pal, d, Rect::new(g.x, y, g.w, h), &kind);
                 let (tb, db) = crate::parts::row_base(pal, h / d, usize::from(has_sub));
@@ -155,7 +155,7 @@ pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batc
                 }
             } else {
                 batch.rect(Rect::new(g.x, y, g.w, h - d), Rgba::hex(bg(st)), 0.0);
-                batch.rect(Rect::new(g.x + 16.0 * d, y + h - d, g.w - 32.0 * d, d), Rgba::hex(pal.row_div), 0.0);
+                crate::parts::draw_card_divider(batch, pal, d, Rect::new(g.x, y, g.w, h), y + h - d);
                 let mut right = g.x + g.w - 18.0 * d;
                 match &row.end {
                     PageEnd::Tick(on) => {

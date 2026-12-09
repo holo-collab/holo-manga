@@ -1035,51 +1035,7 @@ const CARD_INSET: f32 = PAGE_INSET;
 /// Categories); their rows' content sits this much further in than the old inset left it.
 const INSET_SHIFT: f32 = manga_core::ui::ui_parts::OLD_ROW_SHIFT_DP;
 
-/// Modern: draws one rounded card behind each run of consecutive item rows
-/// (the dividers: see [draw_row_divider]). `rows` are `(top, height, is_item)` in screen
-/// positions; a row that is not an item (a heading) ends the run. `x`/`w` is the rows'
-/// full width. Nothing is allocated, and runs wholly off screen are skipped.
-#[allow(clippy::too_many_arguments)]
-fn draw_row_cards(batch: &mut Batch, pal: &Palette, d: f32, x: f32, w: f32, clip: (f32, f32), rows: impl Iterator<Item = (f32, f32, bool)>) {
-    draw_row_cards_at(batch, pal, d, x, w, clip, rows, CARD_INSET, 0.0);
-}
-
-/// As [draw_row_cards] with the card `inset_dp` in from each side (the shared page margin
-/// on the screens that have moved to it).
-#[allow(clippy::too_many_arguments)]
-fn draw_row_cards_at(
-    batch: &mut Batch,
-    pal: &Palette,
-    d: f32,
-    x: f32,
-    w: f32,
-    clip: (f32, f32),
-    rows: impl Iterator<Item = (f32, f32, bool)>,
-    inset_dp: f32,
-    // How much shorter than its rows the card is drawn (px): the More page's rows sit a little high in their boxes.
-    trim: f32,
-) {
-    let (cx, cw) = (x + inset_dp * d, w - 2.0 * inset_dp * d);
-    let mut run: Option<(f32, f32)> = None;
-    let flush = |batch: &mut Batch, run: Option<(f32, f32)>| {
-        if let Some((a, b)) = run {
-            if b >= clip.0 && a <= clip.1 {
-                batch.rect(Rect::new(cx, a, cw, b - a), Rgba::hex(pal.card), pal.r_card * d);
-            }
-        }
-    };
-    for (y, h, item) in rows {
-        if item {
-            run = Some(match run {
-                Some((a, _)) => (a, y + h - trim),
-                None => (y, y + h - trim),
-            });
-        } else {
-            flush(batch, run.take());
-        }
-    }
-    flush(batch, run);
-}
+// Card, divider, and selected-row highlight helpers live in `crate::parts`.
 
 /// A pop-up list's panel: Classic is a square box with an accent edge; Modern a rounded dialog
 /// (`r_sheet`) with a soft shadow and a faint edge.
@@ -1115,31 +1071,7 @@ fn draw_sheet_panel(batch: &mut Batch, pal: &Palette, d: f32, w: f32, top: f32, 
     }
 }
 
-/// Modern: one rounded card behind `n` equal rows that run from `top` (screen position).
-fn draw_list_card(batch: &mut Batch, pal: &Palette, d: f32, w: f32, top: f32, n: usize, row_h: f32) {
-    draw_list_card_at(batch, pal, d, w, top, n, row_h, CARD_INSET);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_list_card_at(batch: &mut Batch, pal: &Palette, d: f32, w: f32, top: f32, n: usize, row_h: f32, inset_dp: f32) {
-    if n > 0 {
-        let inset = inset_dp * d;
-        batch.rect(Rect::new(inset, top, w - 2.0 * inset, n as f32 * row_h - d), Rgba::hex(pal.card), pal.r_card * d);
-    }
-}
-
-/// The thin lines between the rows of a Modern card; call once per item row after the first
-/// of its run, at the row's top `y`.
-fn draw_row_divider(batch: &mut Batch, pal: &Palette, d: f32, x: f32, w: f32, div_x: f32, y: f32) {
-    draw_row_divider_at(batch, pal, d, x, w, div_x, y, CARD_INSET);
-}
-
-/// A divider that starts at the text (`div_x` from the card's edge) and stops 16 dp short of
-/// the card's right edge.
-#[allow(clippy::too_many_arguments)]
-fn draw_row_divider_at(batch: &mut Batch, pal: &Palette, d: f32, x: f32, w: f32, div_x: f32, y: f32, inset_dp: f32) {
-    batch.rect(Rect::new(x + (inset_dp + div_x) * d, y - d, w - (2.0 * inset_dp + div_x + 16.0) * d, d), Rgba::hex(pal.row_div), 0.0);
-}
+// List-card and row-divider helpers live in `crate::parts` (`draw_list_card_at`, `draw_row_divider_at`).
 
 /// Modern's source row on the shared row grid: the tile 16 dp from the card's side, the name
 /// and its second line after a 16 dp gap, the Latest pill (computer) and the pin 16 dp from the
@@ -2924,7 +2856,7 @@ fn draw_main_content(
             if modern {
                 let shift = list_top - st.scroll_y;
                 let rows = cells.iter().map(|c| (shift + c.y, c.h, matches!(c.row, UpdatesRow::Item(_))));
-                draw_row_cards(batch, pal, d, cx, cw, (list_top, st.content_bottom()), rows);
+                crate::parts::draw_card_runs_at(batch, pal, d, cx, cw, (list_top, st.content_bottom()), rows, CARD_INSET);
             }
             let mut prev_item = false;
             for cell in cells {
@@ -2950,10 +2882,10 @@ fn draw_main_content(
                         let row_h = rh;
                         if modern {
                             if after_item {
-                                draw_row_divider(batch, pal, d, cx, cw, 56.0, y);
+                                crate::parts::draw_row_divider_at(batch, pal, d, cx, cw, 56.0, y, CARD_INSET);
                             }
                         } else {
-                            batch.rect(Rect::new(cx, y, cw, row_h - d), Rgba::hex(pal.card), 0.0);
+                            crate::parts::draw_card(batch, pal, d, Rect::new(cx, y, cw, row_h - d));
                         }
                         let sh = if modern { INSET_SHIFT * d } else { 0.0 };
                         let thumb = Rect::new(cx + 14.0 * d + sh, y + 8.0 * d, 36.0 * d, 52.0 * d);
@@ -3026,7 +2958,7 @@ fn draw_main_content(
             let modern = pal.round;
             if modern {
                 let rows = layout.iter().map(|(y, h, row)| (*y, *h, matches!(row, HistoryRow::Item(_))));
-                draw_row_cards(batch, pal, d, cx, rw, (hb, st.content_bottom()), rows);
+                crate::parts::draw_card_runs_at(batch, pal, d, cx, rw, (hb, st.content_bottom()), rows, CARD_INSET);
             }
             let mut prev_item = false;
             for (y, row_h, row) in layout {
@@ -3045,10 +2977,10 @@ fn draw_main_content(
                 let h = &hist[i];
                 if modern {
                     if after_item {
-                        draw_row_divider(batch, pal, d, cx, rw, 57.0, y);
+                        crate::parts::draw_row_divider_at(batch, pal, d, cx, rw, 57.0, y, CARD_INSET);
                     }
                 } else {
-                    batch.rect(Rect::new(cx, y, rw, row_h - d), Rgba::hex(pal.card), 0.0);
+                    crate::parts::draw_card(batch, pal, d, Rect::new(cx, y, rw, row_h - d));
                 }
                 let sh = if modern { INSET_SHIFT * d } else { 0.0 };
                 let thumb = Rect::new(cx + 14.0 * d + sh, y + 9.0 * d, 37.0 * d, 54.0 * d);
@@ -3116,7 +3048,7 @@ fn draw_main_content(
                         let modern = pal.round;
                         if modern && !wide {
                             let it = rows.iter().map(|c| (top + c.y, c.h, matches!(c.row, SourceRow::Site(_))));
-                            draw_row_cards(batch, pal, d, cx, cw, (cull, st.content_bottom()), it);
+                            crate::parts::draw_card_runs_at(batch, pal, d, cx, cw, (cull, st.content_bottom()), it, CARD_INSET);
                         }
                         let mut prev_site = false;
                         for (i, cell) in rows.into_iter().enumerate() {
@@ -3157,12 +3089,12 @@ fn draw_main_content(
                                     if modern {
                                         if wide {
                                             // A tile in a column is its own card.
-                                            batch.rect(Rect::new(cx + CARD_INSET * d, y, cw - 2.0 * CARD_INSET * d, rh), Rgba::hex(pal.card), pal.r_card * d);
+                                            crate::parts::draw_card(batch, pal, d, Rect::new(cx + CARD_INSET * d, y, cw - 2.0 * CARD_INSET * d, rh));
                                         } else if after_site {
-                                            draw_row_divider(batch, pal, d, cx, cw, gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::SLOT_GAP_DP, y);
+                                            crate::parts::draw_row_divider_at(batch, pal, d, cx, cw, gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::SLOT_GAP_DP, y, CARD_INSET);
                                         }
                                     } else {
-                                        batch.rect(Rect::new(cx, y, cw, rh - d), Rgba::hex(pal.card), 0.0);
+                                        crate::parts::draw_card(batch, pal, d, Rect::new(cx, y, cw, rh - d));
                                     }
                                     if modern {
                                         draw_modern_site_row(gl, r, batch, st, pal, d, i, &ids, main_id, &src, y);
@@ -3302,14 +3234,14 @@ fn draw_main_content(
                     end = ry + rh;
                     [gap.then_some((0.0, 0.0, false)), Some((page_top + ry, rh, true))]
                 });
-                draw_row_cards_at(batch, pal, d, cx, cw, (hb, st.content_bottom()), rows.flatten(), PAGE_INSET, 0.0);
+                crate::parts::draw_card_runs_at(batch, pal, d, cx, cw, (hb, st.content_bottom()), rows.flatten(), PAGE_INSET);
             } else if modern {
                 // Wide: the groups are cards side by side; a group is a run of rows in one column.
                 let mut run: Option<(f32, f32, f32, f32)> = None;
                 let flush = |batch: &mut Batch, run: Option<(f32, f32, f32, f32)>| {
                     if let Some((fx, fw, a, b)) = run {
                         if page_top + b >= hb && page_top + a <= st.content_bottom() {
-                            batch.rect(Rect::new(fx + PAGE_INSET * d, page_top + a, fw - 2.0 * PAGE_INSET * d, b - a), Rgba::hex(pal.card), pal.r_card * d);
+                            crate::parts::draw_card(batch, pal, d, Rect::new(fx + PAGE_INSET * d, page_top + a, fw - 2.0 * PAGE_INSET * d, b - a));
                         }
                     }
                 };
@@ -3340,7 +3272,7 @@ fn draw_main_content(
                 if modern && !new_group && ry > top + 0.5 {
                     let card = Rect::new(cx + PAGE_INSET * d, y, cw - 2.0 * PAGE_INSET * d, rh);
                     // From the row's words (after its icon), not from the card's edge.
-                    crate::settings_draw::rule_from(batch, pal, d, card, y, st.more_row_grid(info).text_x);
+                    crate::parts::draw_card_divider_from(batch, pal, d, card, y, st.more_row_grid(info).text_x);
                 }
                 let (title, sub, lines, split) = (info.title, info.desc.as_str(), info.lines, info.split);
                 let toggle = match row {
@@ -3427,8 +3359,7 @@ fn draw_private_settings(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
     let tail = if pal.round { 16.0 * d } else { 0.0 };
     st.max_scroll = (head + rows_h + tail - (st.page_bottom() - hb)).max(0.0);
     if pal.round {
-        let inset = PAGE_INSET * d;
-        batch.rect(Rect::new(inset, hb + head - st.scroll_y, st.width - 2.0 * inset, rows_h), Rgba::hex(pal.card), pal.r_card * d);
+        crate::parts::draw_card(batch, pal, d, Rect::new(PAGE_INSET * d, hb + head - st.scroll_y, st.width - 2.0 * PAGE_INSET * d, rows_h));
     }
     for (i, (title, sub, kind)) in rows.iter().enumerate() {
         let (top, row_h, _) = layout[i];
@@ -3656,8 +3587,7 @@ fn draw_manga_list(
     let modern = pal.round;
     if modern && !items.is_empty() {
         // One rounded card holds the whole list, thin lines between its rows.
-        let inset = CARD_INSET * d;
-        batch.rect(Rect::new(cx + inset, top - st.scroll_y, cw - 2.0 * inset, items.len() as f32 * row_h - d), Rgba::hex(pal.card), pal.r_card * d);
+        crate::parts::draw_list_card_at(batch, pal, d, cx, cw, top - st.scroll_y, items.len(), row_h, CARD_INSET);
     }
     for (i, item) in items.iter().enumerate() {
         let y = top + i as f32 * row_h - st.scroll_y;
@@ -3666,10 +3596,10 @@ fn draw_manga_list(
         }
         if modern {
             if i > 0 {
-                draw_row_divider(batch, pal, d, cx, cw, 56.0, y);
+                crate::parts::draw_row_divider_at(batch, pal, d, cx, cw, 56.0, y, CARD_INSET);
             }
         } else {
-            batch.rect(Rect::new(cx, y, cw, row_h - d), Rgba::hex(pal.card), 0.0);
+            crate::parts::draw_card(batch, pal, d, Rect::new(cx, y, cw, row_h - d));
         }
         let sh = if modern { INSET_SHIFT * d } else { 0.0 };
         let thumb = Rect::new(cx + 14.0 * d + sh, y + 8.0 * d, 36.0 * d, 52.0 * d);
@@ -3847,7 +3777,7 @@ fn draw_migrate_confirm_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
             // The glass look: the words, and a switch at the end of the line.
             let row = Rect::new(px, y, pw, row_h);
             if i > 0 {
-                crate::settings_draw::rule(batch, pal, d, row, y);
+                crate::parts::draw_card_divider(batch, pal, d, row, y);
             }
             let sw = Rect::new(px + pw - 16.0 * d - gp::SWITCH_W_DP * d, y + (row_h - gp::SWITCH_H_DP * d) * 0.5, gp::SWITCH_W_DP * d, gp::SWITCH_H_DP * d);
             r.text(gl, batch, lbl, px + 20.0 * d, label_baseline(row.y, row.h, pal.px(Role::RowTitle, d)), pal.px(Role::RowTitle, d), sw.x - px - 32.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
@@ -4176,7 +4106,7 @@ fn draw_migrate_source(
     }
     let modern = pal.round;
     if modern {
-        draw_list_card(batch, pal, d, st.width, hb + all_h - st.scroll_y, items.len(), row_h);
+        crate::parts::draw_list_card_at(batch, pal, d, 0.0, st.width, hb + all_h - st.scroll_y, items.len(), row_h, CARD_INSET);
     }
     for (i, item) in items.iter().enumerate() {
         let y = hb + all_h + i as f32 * row_h - st.scroll_y;
@@ -4185,10 +4115,10 @@ fn draw_migrate_source(
         }
         if modern {
             if i > 0 {
-                draw_row_divider(batch, pal, d, 0.0, st.width, 56.0, y);
+                crate::parts::draw_row_divider_at(batch, pal, d, 0.0, st.width, 56.0, y, CARD_INSET);
             }
         } else {
-            batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(pal.card), 0.0);
+            crate::parts::draw_card(batch, pal, d, Rect::new(0.0, y, st.width, row_h - d));
         }
         let sh = if modern { INSET_SHIFT * d } else { 0.0 };
         let thumb = Rect::new(14.0 * d + sh, y + 8.0 * d, 36.0 * d, 52.0 * d);
@@ -4237,7 +4167,7 @@ fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let half = (st.width - 72.0 * d - 2.0 * sh) * 0.5;
     let modern = pal.round;
     if modern {
-        draw_list_card(batch, pal, d, st.width, hb - st.scroll_y, bulk.items.len(), row_h);
+        crate::parts::draw_list_card_at(batch, pal, d, 0.0, st.width, hb - st.scroll_y, bulk.items.len(), row_h, CARD_INSET);
     }
     for (i, it) in bulk.items.iter().enumerate() {
         let y = hb + i as f32 * row_h - st.scroll_y;
@@ -4246,10 +4176,10 @@ fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         }
         if modern {
             if i > 0 {
-                draw_row_divider(batch, pal, d, 0.0, st.width, 46.0, y);
+                crate::parts::draw_row_divider_at(batch, pal, d, 0.0, st.width, 46.0, y, CARD_INSET);
             }
         } else {
-            batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(pal.card), 0.0);
+            crate::parts::draw_card(batch, pal, d, Rect::new(0.0, y, st.width, row_h - d));
         }
         let cy = y + row_h * 0.5;
         let can_tick = matches!(it.state, BulkState::Found { .. } | BulkState::Searching | BulkState::Waiting);
@@ -4626,8 +4556,7 @@ fn draw_manga_detail(
     let modern = pal.round;
     if modern && !visible_chs.is_empty() {
         // The chapters sit in one rounded card.
-        let inset = CARD_INSET * d;
-        batch.rect(Rect::new(ch_x + inset, ch_list_top_y, ch_w - 2.0 * inset, visible_chs.len() as f32 * ch_h - d), Rgba::hex(pal.card), pal.r_card * d);
+        crate::parts::draw_list_card_at(batch, pal, d, ch_x, ch_w, ch_list_top_y, visible_chs.len(), ch_h, CARD_INSET);
     }
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     // A computer's right pane flows the rows into columns: row `row` has a cell of its own.
@@ -4641,17 +4570,17 @@ fn draw_manga_detail(
         let picked = st.chapter_is_selected(ch.id);
         if modern {
             if picked {
-                batch.rect(Rect::new(ch_x + 10.0 * d + sh, cy + 2.0 * d, ch_w - 20.0 * d - 2.0 * sh, ch_h - 5.0 * d), Rgba::hex(pal.accent).with_alpha(0.16), 14.0 * d);
+                crate::parts::draw_row_highlight(batch, pal, d, Rect::new(ch_x + 10.0 * d + sh, cy + 2.0 * d, ch_w - 20.0 * d - 2.0 * sh, ch_h - 5.0 * d), Rgba::hex(pal.accent).with_alpha(0.16), 14.0, None);
             }
             if row > 0 {
-                batch.rect(Rect::new(ch_x + 22.0 * d + sh, cy - d, ch_w - 44.0 * d - 2.0 * sh, d), Rgba::hex(pal.row_div), 0.0);
+                crate::parts::draw_divider(batch, pal, d, ch_x + 22.0 * d + sh, ch_x + ch_w - 22.0 * d - sh, cy - d);
             }
         } else {
             batch.rect(Rect::new(ch_x, cy, ch_w, ch_h - d), Rgba::hex(bg(st)), 0.0);
             if picked {
-                batch.rect(Rect::new(ch_x, cy, ch_w, ch_h - d), Rgba::hex(pal.accent).with_alpha(0.16), 0.0);
+                crate::parts::draw_row_highlight(batch, pal, d, Rect::new(ch_x, cy, ch_w, ch_h - d), Rgba::hex(pal.accent).with_alpha(0.16), 0.0, None);
             }
-            batch.rect(Rect::new(ch_x + 16.0 * d, cy + ch_h - d, ch_w - 32.0 * d, d), Rgba::hex(pal.row_div), 0.0);
+            crate::parts::draw_card_divider(batch, pal, d, Rect::new(ch_x, cy, ch_w, ch_h), cy + ch_h - d);
         }
         if !ch.read {
             batch.rect(Rect::new(ch_x + 16.0 * d + sh, cy + 20.0 * d, 6.0 * d, 6.0 * d), Rgba::hex(pal.accent), pill(pal, 6.0 * d));
@@ -4866,11 +4795,11 @@ fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     let list = st.repo_list_rect();
     let label_y = st.repo_label_y();
     if st.repos.is_empty() {
-        batch.rect(list, Rgba::hex(pal.card), pal.r_card * d);
+        crate::parts::draw_card(batch, pal, d, list);
         r.text(gl, batch, "No lists yet", list.x + 16.0 * d, list.y + list.h * 0.5 + 5.5 * d, pal.px(Role::RowDesc, d), list.w - 32.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
     } else {
         glass::draw_label(gl, r, batch, pal, d, cx, label_y, cw - 2.0 * gp::LABEL_X_DP * d, "Your lists");
-        batch.rect(list, Rgba::hex(pal.card), pal.r_card * d);
+        crate::parts::draw_card(batch, pal, d, list);
     }
     for i in 0..st.repos.len() {
         let c = st.repo_card_rect(i);
@@ -4879,7 +4808,7 @@ fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
         }
         let repo = st.repos[i].clone();
         if i > 0 {
-            draw_row_divider(batch, pal, d, cx, cw, 16.0, c.y);
+            crate::parts::draw_row_divider_at(batch, pal, d, cx, cw, 16.0, c.y, CARD_INSET);
         }
         let tw = c.w - 32.0 * d;
         // The name's first baseline is set from its own size, so its tallest letters stand 16 dp under the top in either look.
@@ -4921,7 +4850,7 @@ fn draw_repos_body(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let d = st.density;
     if st.repos.is_empty() {
         let c = st.repo_card_rect(0);
-        batch.rect(Rect::new(c.x, c.y, c.w, 56.0 * d), Rgba::hex(pal.card), pal.r_card * d);
+        crate::parts::draw_card(batch, pal, d, Rect::new(c.x, c.y, c.w, 56.0 * d));
         r.text(gl, batch, &says(st, "No repositories yet"), c.x + 12.0 * d, c.y + 33.0 * d, pal.px(Role::RowDesc, d), c.w - 24.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         st.max_scroll = 0.0;
         return;
@@ -4933,7 +4862,7 @@ fn draw_repos_body(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             continue;
         }
         let repo = st.repos[i].clone();
-        batch.rect(c, Rgba::hex(pal.card), pal.r_card * d);
+        crate::parts::draw_card(batch, pal, d, c);
         let tw = c.w - 24.0 * d;
         r.text(gl, batch, &manga_core::ui::repo_label(&repo.url), c.x + 12.0 * d, c.y + 24.0 * d, pal.px(Role::RowTitle, d), tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         r.text(gl, batch, &repo.url, c.x + 12.0 * d, c.y + 44.0 * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
@@ -5038,7 +4967,7 @@ fn draw_extensions_body(
                     )
                 };
                 let card = Rect::new(cx + PAGE_INSET * d, y, cw - 2.0 * PAGE_INSET * d, rh);
-                batch.rect(card, Rgba::hex(pal.card), pal.r_card * d);
+                crate::parts::draw_card(batch, pal, d, card);
                 // The icon and the words stand where a row's do (the shared row grid).
                 // The puzzle sits in a tile like the list's letter tiles, so the two columns line up.
                 let g = gp::row_grid(card, gp::RowLead::Slot, gp::RowEnd::None, d);
@@ -5150,7 +5079,7 @@ fn draw_extensions_body(
     let modern = pal.round;
     if modern && !glass && !filtered.is_empty() {
         // One rounded card holds the whole list.
-        batch.rect(Rect::new(cx + CARD_INSET * d, y, cw - 2.0 * CARD_INSET * d, filtered.len() as f32 * row_h - d), Rgba::hex(pal.card), pal.r_card * d);
+        crate::parts::draw_list_card_at(batch, pal, d, cx, cw, y, filtered.len(), row_h, CARD_INSET);
     }
     let list_y = y;
     for (k, (ext, need_cnt)) in filtered[first..].iter().enumerate() {
@@ -5165,7 +5094,7 @@ fn draw_extensions_body(
             let sh = if modern { INSET_SHIFT * d } else { 0.0 };
             if modern {
                 if row_no > 0 {
-                    draw_row_divider(batch, pal, d, cx, cw, gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::SLOT_GAP_DP, y);
+                    crate::parts::draw_row_divider_at(batch, pal, d, cx, cw, gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::SLOT_GAP_DP, y, CARD_INSET);
                 }
             } else {
                 let card_bg = if need_cnt > 0 { Rgba::hex(pal.warn_bg) } else { Rgba::hex(pal.card) };
@@ -5246,7 +5175,7 @@ fn draw_extensions_body(
             glass::draw_label(gl, r, batch, pal, d, cx, lab_top, cw - 2.0 * gp::LABEL_X_DP * d, "Lists");
         }
         let card = Rect::new(cx + mm, manage_y, cw - 2.0 * mm, mh);
-        batch.rect(card, Rgba::hex(pal.card), pal.r_card * d);
+        crate::parts::draw_card(batch, pal, d, card);
         // The words and the chevron stand where a row's do (the shared row grid).
         let g = gp::row_grid(card, gp::RowLead::None, gp::RowEnd::Glyph, d);
         r.text(gl, batch, "Extension repositories", g.text_x, manage_y + crate::parts::row_base(pal, mh / d, 1).0 * d, pal.px(Role::RowTitle, d), g.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
@@ -5279,7 +5208,7 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         }
         glass::draw_label(gl, r, batch, pal, d, cx, label_y, cw - 2.0 * gp::LABEL_X_DP * d, manga_core::ui::EXT_GROUPS[g]);
         if !wide {
-            batch.rect(Rect::new(cx + CARD_INSET * d, card_y, cw - 2.0 * CARD_INSET * d, card_h - d), Rgba::hex(pal.card), pal.r_card * d);
+            crate::parts::draw_card(batch, pal, d, Rect::new(cx + CARD_INSET * d, card_y, cw - 2.0 * CARD_INSET * d, card_h - d));
         }
         for (k, (ext, need)) in list[*a..*b].iter().enumerate() {
             // A tile's own frame in a wide window (the page's in one column).
@@ -5290,9 +5219,9 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             }
             let sh = INSET_SHIFT * d;
             if wide {
-                batch.rect(Rect::new(cx + CARD_INSET * d, y, cw - 2.0 * CARD_INSET * d, row_h), Rgba::hex(pal.card), pal.r_card * d);
+                crate::parts::draw_card(batch, pal, d, Rect::new(cx + CARD_INSET * d, y, cw - 2.0 * CARD_INSET * d, row_h));
             } else if k > 0 {
-                draw_row_divider(batch, pal, d, cx, cw, gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::SLOT_GAP_DP, y);
+                crate::parts::draw_row_divider_at(batch, pal, d, cx, cw, gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::SLOT_GAP_DP, y, CARD_INSET);
             }
             let tile = Rect::new(cx + 14.0 * d + sh, y + (row_h - 44.0 * d) * 0.5, 44.0 * d, 44.0 * d);
             batch.rect(tile, Rgba::hex(pal.accent).with_alpha(0.18), gp::INNER_R_DP * d);
@@ -5350,7 +5279,7 @@ fn draw_languages(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
     let wide = st.deep_columns().0 > 1;
     let modern = pal.round;
     if modern && !wide {
-        draw_list_card_at(batch, pal, d, st.width, top - st.scroll_y, rows.len(), row_h, PAGE_INSET);
+        crate::parts::draw_list_card_at(batch, pal, d, 0.0, st.width, top - st.scroll_y, rows.len(), row_h, PAGE_INSET);
     }
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     for (i, row) in rows.iter().enumerate() {
@@ -5360,7 +5289,7 @@ fn draw_languages(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
             continue;
         }
         if modern && wide {
-            batch.rect(Rect::new(fx + PAGE_INSET * d, y, fw - 2.0 * PAGE_INSET * d, row_h), Rgba::hex(pal.card), pal.r_card * d);
+            crate::parts::draw_card(batch, pal, d, Rect::new(fx + PAGE_INSET * d, y, fw - 2.0 * PAGE_INSET * d, row_h));
         }
         let cy = y + row_h * 0.5;
         if modern {
@@ -5383,7 +5312,7 @@ fn draw_languages(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
         r.text(gl, batch, &meta, fx + fw - 14.0 * d - sh - mw, cy + 5.0 * d, pal.px(Role::Meta, d), 120.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Meta));
         if modern {
             if i > 0 && !wide {
-                draw_row_divider_at(batch, pal, d, fx, fw, 48.0 + INSET_SHIFT - PAGE_INSET, y, PAGE_INSET);
+                crate::parts::draw_row_divider_at(batch, pal, d, fx, fw, 48.0 + INSET_SHIFT - PAGE_INSET, y, PAGE_INSET);
             }
         } else {
             batch.rect(Rect::new(fx + 16.0 * d, y + row_h - d, fw - 32.0 * d, d), Rgba::hex(pal.div), 0.0);
@@ -5395,12 +5324,6 @@ fn draw_languages(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
 /// the card, as on Settings, and the chosen row's tint keeps 6 dp clear of the card's edges
 /// and of the rows beside it.
 const PICK_TEXT_DP: f32 = CARD_INSET + 16.0;
-
-/// The tint behind a pick list's chosen row at `y`.
-fn draw_pick_chosen(batch: &mut Batch, pal: &Palette, d: f32, width: f32, y: f32, row_h: f32) {
-    let x = (CARD_INSET + 6.0) * d;
-    batch.rect(Rect::new(x, y + 6.0 * d, width - 2.0 * x, row_h - 12.0 * d), Rgba::hex(pal.accent).with_alpha(0.14), (pal.r_card - 6.0).max(8.0) * d);
-}
 
 fn draw_model_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let pal = palette(st);
@@ -5416,7 +5339,7 @@ fn draw_model_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let w = st.width - 2.0 * tx;
     let chosen = rows.iter().position(|r| matches!(r, ModelRow::Model { current: true, .. }));
     if modern {
-        draw_list_card(batch, pal, d, st.width, top - st.scroll_y, rows.len(), row_h);
+        crate::parts::draw_list_card_at(batch, pal, d, 0.0, st.width, top - st.scroll_y, rows.len(), row_h, CARD_INSET);
     }
     for (i, row) in rows.iter().enumerate() {
         let y = top + i as f32 * row_h - st.scroll_y;
@@ -5426,7 +5349,7 @@ fn draw_model_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         if modern {
             // No line against the chosen row's tint.
             if i > 0 && chosen != Some(i) && chosen != Some(i - 1) {
-                draw_row_divider(batch, pal, d, 0.0, st.width, 16.0, y);
+                crate::parts::draw_row_divider_at(batch, pal, d, 0.0, st.width, 16.0, y, CARD_INSET);
             }
         } else {
             batch.rect(Rect::new(0.0, y + row_h - d, st.width, d), Rgba::hex(pal.div), 0.0);
@@ -5442,7 +5365,8 @@ fn draw_model_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             ModelRow::Model { name, current } => {
                 if *current {
                     if modern {
-                        draw_pick_chosen(batch, pal, d, st.width, y, row_h);
+                        let hx = (CARD_INSET + 6.0) * d;
+                        crate::parts::draw_row_highlight(batch, pal, d, Rect::new(hx, y + 6.0 * d, st.width - 2.0 * hx, row_h - 12.0 * d), Rgba::hex(pal.accent).with_alpha(0.14), (pal.r_card - 6.0).max(8.0), None);
                     } else {
                         batch.rect(Rect::new(0.0, y, 4.0 * d, row_h - d), Rgba::hex(pal.accent), 0.0);
                     }
@@ -5468,7 +5392,7 @@ fn draw_language_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let w = st.width - 2.0 * tx;
     let chosen = rows.iter().position(|(_, c)| *c);
     if modern {
-        draw_list_card(batch, pal, d, st.width, top - st.scroll_y, rows.len(), row_h);
+        crate::parts::draw_list_card_at(batch, pal, d, 0.0, st.width, top - st.scroll_y, rows.len(), row_h, CARD_INSET);
     }
     for (i, (name, current)) in rows.iter().enumerate() {
         let y = top + i as f32 * row_h - st.scroll_y;
@@ -5478,10 +5402,11 @@ fn draw_language_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         if modern {
             // No line against the chosen row's tint.
             if i > 0 && chosen != Some(i) && chosen != Some(i - 1) {
-                draw_row_divider(batch, pal, d, 0.0, st.width, 16.0, y);
+                crate::parts::draw_row_divider_at(batch, pal, d, 0.0, st.width, 16.0, y, CARD_INSET);
             }
             if *current {
-                draw_pick_chosen(batch, pal, d, st.width, y, row_h);
+                let hx = (CARD_INSET + 6.0) * d;
+                crate::parts::draw_row_highlight(batch, pal, d, Rect::new(hx, y + 6.0 * d, st.width - 2.0 * hx, row_h - 12.0 * d), Rgba::hex(pal.accent).with_alpha(0.14), (pal.r_card - 6.0).max(8.0), None);
             }
         } else {
             batch.rect(Rect::new(0.0, y + row_h - d, st.width, d), Rgba::hex(pal.div), 0.0);
@@ -5541,8 +5466,7 @@ fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         );
         let modern = pal.round;
         if modern {
-            let inset = CARD_INSET * d;
-            batch.rect(Rect::new(cx + inset, top + sec_h - st.scroll_y, cw - 2.0 * inset, list.len() as f32 * row_h - d), Rgba::hex(pal.card), pal.r_card * d);
+            crate::parts::draw_list_card_at(batch, pal, d, cx, cw, top + sec_h - st.scroll_y, list.len(), row_h, CARD_INSET);
         }
         let sh = if modern { INSET_SHIFT * d } else { 0.0 };
         for (i, ms) in list.iter().enumerate() {
@@ -5552,10 +5476,10 @@ fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             }
             if modern {
                 if i > 0 {
-                    draw_row_divider(batch, pal, d, cx, cw, 26.0, y);
+                    crate::parts::draw_row_divider_at(batch, pal, d, cx, cw, 26.0, y, CARD_INSET);
                 }
             } else {
-                batch.rect(Rect::new(cx, y, cw, row_h - d), Rgba::hex(pal.card), 0.0);
+                crate::parts::draw_card(batch, pal, d, Rect::new(cx, y, cw, row_h - d));
             }
             let sc = if ms.is_installed { pal.green } else { pal.orange };
             batch.rect(Rect::new(cx + 14.0 * d + sh, y + 26.0 * d, 8.0 * d, 8.0 * d), Rgba::hex(sc), pill(pal, 8.0 * d));
@@ -5705,7 +5629,7 @@ fn draw_translations(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     // The wide touch layout: each run is its own card, in columns.
     let cards = st.tl_run_cols().is_some();
     if modern && !cards {
-        draw_list_card(batch, pal, d, st.width, hb - st.scroll_y, st.translate_runs.len(), row_h);
+        crate::parts::draw_list_card_at(batch, pal, d, 0.0, st.width, hb - st.scroll_y, st.translate_runs.len(), row_h, CARD_INSET);
     }
     for (i, run) in st.translate_runs.iter().enumerate() {
         let row = st.tl_run_rect(i);
@@ -5714,10 +5638,10 @@ fn draw_translations(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             continue;
         }
         if cards {
-            batch.rect(row, Rgba::hex(pal.card), pal.r_card * d);
+            crate::parts::draw_card(batch, pal, d, row);
         } else if modern {
             if i > 0 {
-                draw_row_divider(batch, pal, d, 0.0, st.width, 10.0, y);
+                crate::parts::draw_row_divider_at(batch, pal, d, 0.0, st.width, 10.0, y, CARD_INSET);
             }
         } else {
             batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(bg(st)), 0.0);
@@ -5865,7 +5789,7 @@ fn draw_update_errors(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
             continue;
         }
         let grp = &groups[card.gi];
-        batch.rect(Rect::new(g.x, top, g.w, card.h), Rgba::hex(pal.card), pal.r_card * d);
+        crate::parts::draw_card(batch, pal, d, Rect::new(g.x, top, g.w, card.h));
         // The header: the cause in plain words, the site and the count, an arrow.
         let (wt, wd) = (pal.weight(Role::RowTitle), pal.weight(Role::RowDesc));
         let mut ly = top + g.pad;
@@ -5888,7 +5812,7 @@ fn draw_update_errors(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
         }
         for part in &card.parts {
             let py = hb + part.y - st.scroll_y;
-            let divider = |batch: &mut Batch| batch.rect(Rect::new(g.x + g.pad, py - d * 0.5, g.w - 2.0 * g.pad, d), Rgba::hex(pal.row_div), 0.0);
+            let divider = |batch: &mut Batch| crate::parts::draw_divider(batch, pal, d, g.x + g.pad, g.x + g.w - g.pad, py - d * 0.5);
             match part.kind {
                 UeKind::Hint => {}
                 UeKind::Details => {
@@ -5958,7 +5882,7 @@ fn draw_categories(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let modern = pal.round;
     let wide = st.deep_columns().0 > 1;
     if modern && !wide {
-        draw_list_card_at(batch, pal, d, st.width, top - st.scroll_y, st.categories.len(), row_h, PAGE_INSET);
+        crate::parts::draw_list_card_at(batch, pal, d, 0.0, st.width, top - st.scroll_y, st.categories.len(), row_h, PAGE_INSET);
     }
     for (i, cat) in st.categories.iter().enumerate() {
         let (fx, fw, ry) = st.deep_cell(i, row_h);
@@ -5969,12 +5893,12 @@ fn draw_categories(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         if modern {
             if wide {
                 // A tile in a column is its own card.
-                batch.rect(Rect::new(fx + PAGE_INSET * d, y, fw - 2.0 * PAGE_INSET * d, row_h), Rgba::hex(pal.card), pal.r_card * d);
+                crate::parts::draw_card(batch, pal, d, Rect::new(fx + PAGE_INSET * d, y, fw - 2.0 * PAGE_INSET * d, row_h));
             } else if i > 0 {
-                draw_row_divider_at(batch, pal, d, fx, fw, gp::ROW_PAD_X_DP, y, PAGE_INSET);
+                crate::parts::draw_row_divider_at(batch, pal, d, fx, fw, gp::ROW_PAD_X_DP, y, PAGE_INSET);
             }
         } else {
-            batch.rect(Rect::new(fx, y, fw, row_h - d), Rgba::hex(pal.card), 0.0);
+            crate::parts::draw_card(batch, pal, d, Rect::new(fx, y, fw, row_h - d));
         }
         // The words and the cross stand where every row's do (the shared row grid).
         let row = if modern { Rect::new(fx + PAGE_INSET * d, y, fw - 2.0 * PAGE_INSET * d, row_h) } else { Rect::new(fx, y, fw, row_h - d) };
@@ -6000,18 +5924,18 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     if modern {
         let inset = PAGE_INSET * d;
         let (a, b) = (hub.tops[0], hub.tops[st.hub_sections().len()]);
-        batch.rect(Rect::new(inset, hb - st.scroll_y + a, st.width - 2.0 * inset, b - a), Rgba::hex(pal.card), pal.r_card * d);
+        crate::parts::draw_card(batch, pal, d, Rect::new(inset, hb - st.scroll_y + a, st.width - 2.0 * inset, b - a));
     }
     for (i, sec) in st.hub_sections().iter().enumerate() {
         let (row_h, y) = (hub.tops[i + 1] - hub.tops[i], hb + hub.tops[i] - st.scroll_y);
         if modern {
             if i > 0 {
                 let card = Rect::new(PAGE_INSET * d, y, st.width - 2.0 * PAGE_INSET * d, row_h);
-                crate::settings_draw::rule_from(batch, pal, d, card, y, st.hub_row_grid(i).text_x);
+                crate::parts::draw_card_divider_from(batch, pal, d, card, y, st.hub_row_grid(i).text_x);
             }
         } else {
             batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(bg(st)), 0.0);
-            batch.rect(Rect::new(16.0 * d, y + row_h - d, st.width - 32.0 * d, d), Rgba::hex(pal.row_div), 0.0);
+            crate::parts::draw_card_divider(batch, pal, d, Rect::new(0.0, y, st.width, row_h), y + row_h - d);
         }
         let sh = if modern { INSET_SHIFT * d } else { 0.0 };
         let line = match sec {
@@ -6105,7 +6029,7 @@ fn draw_settings_sub(
                 i += 1;
             }
             let (top, bottom) = (layout[a].0, layout[i - 1].0 + layout[i - 1].1);
-            batch.rect(Rect::new(inset, hb + head + top - st.scroll_y, st.width - 2.0 * inset, bottom - top), Rgba::hex(pal.card), pal.r_card * d);
+            crate::parts::draw_card(batch, pal, d, Rect::new(inset, hb + head + top - st.scroll_y, st.width - 2.0 * inset, bottom - top));
         }
     }
     let kinds: Vec<RowKind> = rows.iter().map(|r| r.2.clone()).collect();
@@ -6202,11 +6126,11 @@ pub(crate) fn draw_settings_row(
     if modern {
         if i > 0 {
             let card = Rect::new(fx + PAGE_INSET * d, y, fw - 2.0 * PAGE_INSET * d, row_h);
-            crate::settings_draw::rule(batch, pal, d, card, y);
+            crate::parts::draw_card_divider(batch, pal, d, card, y);
         }
     } else {
         batch.rect(Rect::new(fx, y, fw, row_h - d), Rgba::hex(bg(st)), 0.0);
-        batch.rect(Rect::new(fx + 16.0 * d, y + row_h - d, fw - 32.0 * d, d), Rgba::hex(pal.row_div), 0.0);
+        crate::parts::draw_card_divider(batch, pal, d, Rect::new(fx, y, fw, row_h), y + row_h - d);
     }
     let (de, dcol, dwt) = (pal.px(Role::RowDesc, d), Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
     if modern {
@@ -7362,9 +7286,9 @@ mod glass_tests {
             let d = 2.0;
             let w = dp * d;
             let mut b = Batch::new();
-            draw_row_cards(&mut b, pal, d, 0.0, w, (0.0, 3000.0), [(100.0, 150.0, true)].into_iter());
-            draw_list_card(&mut b, pal, d, w, 400.0, 3, 100.0);
-            draw_row_divider(&mut b, pal, d, 0.0, w, 52.0, 500.0);
+            crate::parts::draw_card_runs_at(&mut b, pal, d, 0.0, w, (0.0, 3000.0), [(100.0, 150.0, true)].into_iter(), CARD_INSET);
+            crate::parts::draw_list_card_at(&mut b, pal, d, 0.0, w, 400.0, 3, 100.0, CARD_INSET);
+            crate::parts::draw_row_divider_at(&mut b, pal, d, 0.0, w, 52.0, 500.0, CARD_INSET);
             let inst = b.instances();
             assert_eq!(inst.len(), 3);
             for card in &inst[..2] {

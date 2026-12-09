@@ -271,7 +271,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
             // The kit's line starts at the words and stops short of the card's edge; Classic's
             // runs the row's whole width.
             let (x0, x1) = if pal.round { (g.text_x, g.row.x + g.row.w - gp::ROW_PAD_X_DP * d) } else { (g.row.x, g.row.x + g.row.w) };
-            batch.rect(Rect::new(x0, g.row.y, (x1 - x0).max(0.0), d), Rgba::hex(pal.row_div), 0.0);
+            crate::parts::draw_divider(batch, pal, d, x0, x1, g.row.y);
         }
         draw_row_lead_end(batch, st, pal, &g, ch.id, st.chapter_end(ch), picking);
         // The name (grey once read) and the line under it: the date, then the state.
@@ -630,7 +630,7 @@ fn draw_dl_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         if i > 0 {
             if sh.bar.is_some() {
                 // The kit's line: from the words to 16 short of the sheet's edge.
-                crate::settings_draw::rule_from(batch, pal, d, *row, row.y, g.text_x);
+                crate::parts::draw_card_divider_from(batch, pal, d, *row, row.y, g.text_x);
             } else {
                 batch.rect(Rect::new(row.x, row.y, row.w, d), Rgba::hex(pal.text).with_alpha(0.08), 0.0);
             }

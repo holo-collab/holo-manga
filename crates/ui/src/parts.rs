@@ -15,6 +15,97 @@ pub(crate) fn pill_r(pal: &Palette, h: f32) -> f32 {
     if pal.round { h * 0.5 } else { 0.0 }
 }
 
+/// A grouped card / container (`pal.r_card` in Modern, flat square in Classic).
+pub(crate) fn draw_card(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect) {
+    batch.rect(rect, Rgba::hex(pal.card), pal.r_card * d);
+}
+
+/// One rounded card behind `n` equal rows that run from `top` (screen position), inset `inset_dp` each side.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_list_card_at(batch: &mut Batch, pal: &Palette, d: f32, x: f32, w: f32, top: f32, n: usize, row_h: f32, inset_dp: f32) {
+    if n > 0 {
+        let inset = inset_dp * d;
+        draw_card(batch, pal, d, Rect::new(x + inset, top, w - 2.0 * inset, n as f32 * row_h - d));
+    }
+}
+
+/// One card behind each contiguous run of `(top, height, is_item)` rows, inset `inset_dp` each side.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_card_runs_at(
+    batch: &mut Batch,
+    pal: &Palette,
+    d: f32,
+    x: f32,
+    w: f32,
+    clip: (f32, f32),
+    rows: impl Iterator<Item = (f32, f32, bool)>,
+    inset_dp: f32,
+) {
+    let (cx, cw) = (x + inset_dp * d, w - 2.0 * inset_dp * d);
+    let mut run: Option<(f32, f32)> = None;
+    let flush = |batch: &mut Batch, run: Option<(f32, f32)>| {
+        if let Some((a, b)) = run {
+            if b >= clip.0 && a <= clip.1 {
+                draw_card(batch, pal, d, Rect::new(cx, a, cw, b - a));
+            }
+        }
+    };
+    for (y, h, item) in rows {
+        if item {
+            run = Some(match run {
+                Some((a, _)) => (a, y + h),
+                None => (y, y + h),
+            });
+        } else {
+            flush(batch, run.take());
+        }
+    }
+    flush(batch, run);
+}
+
+/// A 1 dp hairline divider from `x0` to `x1` at `y`.
+pub(crate) fn draw_divider(batch: &mut Batch, pal: &Palette, d: f32, x0: f32, x1: f32, y: f32) {
+    if x1 > x0 {
+        batch.rect(Rect::new(x0, y, x1 - x0, d), Rgba::hex(pal.row_div), 0.0);
+    }
+}
+
+/// A divider inside `card` starting at `from_x` and stopping `ROW_PAD_X_DP` short of `card`'s right edge.
+pub(crate) fn draw_card_divider_from(batch: &mut Batch, pal: &Palette, d: f32, card: Rect, y: f32, from_x: f32) {
+    let right = card.x + card.w - manga_core::ui::glass_parts::ROW_PAD_X_DP * d;
+    draw_divider(batch, pal, d, from_x, right, y);
+}
+
+/// A divider inside `card` inset `ROW_PAD_X_DP` from both left and right edges.
+pub(crate) fn draw_card_divider(batch: &mut Batch, pal: &Palette, d: f32, card: Rect, y: f32) {
+    draw_card_divider_from(batch, pal, d, card, y, card.x + manga_core::ui::glass_parts::ROW_PAD_X_DP * d);
+}
+
+/// A card divider above row top `y` (`y - d`), starting `div_x` dp from the card's left edge (`inset_dp` inside `x..x+w`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_row_divider_at(batch: &mut Batch, pal: &Palette, d: f32, x: f32, w: f32, div_x: f32, y: f32, inset_dp: f32) {
+    let card = Rect::new(x + inset_dp * d, y - d, w - 2.0 * inset_dp * d, d);
+    draw_card_divider_from(batch, pal, d, card, y - d, card.x + div_x * d);
+}
+
+/// Selected/chosen row highlight (`radius_dp` in Modern, flat square in Classic), optionally clipped to `(top, foot)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_row_highlight(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, fill: Rgba, radius_dp: f32, clip_y: Option<(f32, f32)>) {
+    let (y0, y1) = match clip_y {
+        Some((top, foot)) => (rect.y.max(top), (rect.y + rect.h).min(foot)),
+        None => (rect.y, rect.y + rect.h),
+    };
+    if y1 <= y0 {
+        return;
+    }
+    let round = if pal.round { radius_dp * d } else { 0.0 };
+    let (rt, rb) = match clip_y {
+        Some((top, foot)) => (if rect.y < top { 0.0 } else { round }, if rect.y + rect.h > foot { 0.0 } else { round }),
+        None => (round, round),
+    };
+    batch.rect_tb(Rect::new(rect.x, y0, rect.w, y1 - y0), fill, rt, rb);
+}
+
 /// A button: Primary is filled with the accent, Tinted is the accent at a low strength,
 /// Quiet is grey (with red words when `danger`). The label is centred in the rectangle, in
 /// the button text size. The words are cut to the room inside the button.

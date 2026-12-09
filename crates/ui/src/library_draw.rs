@@ -184,7 +184,7 @@ fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &
     st.max_scroll = (8.0 * d + n as f32 * manga_core::ui::LIST_ROW_DP * d + 16.0 * d - view_h).max(0.0);
     let Some(first) = st.library_list_row(0) else { return };
     let (cull_top, clip_bot) = (0.0, st.content_bottom());
-    batch.rect(Rect::new(first.row.x, first.row.y, first.row.w, n as f32 * first.row.h), Rgba::hex(pal.card), pal.r_card * d);
+    crate::parts::draw_card(batch, pal, d, Rect::new(first.row.x, first.row.y, first.row.w, n as f32 * first.row.h));
     let _ = top;
     let (nem, sem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
     let picking = st.selecting_titles();
@@ -263,7 +263,7 @@ fn draw_note_line(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
 pub(crate) fn draw_continue_card(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, card: Rect) {
     let d = st.density;
     let Some(play) = st.continue_play_rect() else { return };
-    batch.rect(card, Rgba::hex(pal.card), pal.r_card * d);
+    crate::parts::draw_card(batch, pal, d, card);
     let Some(item) = st.continue_items.first() else { return };
     let thumb = Rect::new(card.x + 16.0 * d, card.y + (card.h - manga_core::ui::CONTINUE_THUMB_H_DP * d) * 0.5, manga_core::ui::CONTINUE_THUMB_W_DP * d, manga_core::ui::CONTINUE_THUMB_H_DP * d);
     batch.rect(thumb, Rgba::hex(pal.placeholder), gp::INNER_R_DP * d);

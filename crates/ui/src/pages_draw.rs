@@ -32,17 +32,7 @@ fn draw_thumb(r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: 
     false
 }
 
-/// A day card: rounded 20, the page's card colour.
-fn draw_card(batch: &mut Batch, pal: &Palette, d: f32, card: Rect) {
-    batch.rect(card, Rgba::hex(pal.card), pal.r_card * d);
-}
-
-/// The rule above the second and later rows of a card: 1 dp, from the row's words to 16 dp
-/// short of the card's right edge (Apple's grouped list).
-fn draw_rule(batch: &mut Batch, pal: &Palette, d: f32, card_x: f32, card_w: f32, text_x: f32, y: f32) {
-    let right = card_x + card_w - gp::ROW_PAD_X_DP * d;
-    batch.rect(Rect::new(text_x, y, (right - text_x).max(0.0), d), Rgba::hex(pal.row_div), 0.0);
-}
+// Card and divider drawing live in `crate::parts` (`draw_card`, `draw_card_divider_from`).
 
 /// A row's name and grey line, centred as a block in the 90 high row. A greyed name is a
 /// row that was read.
@@ -146,7 +136,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     let mut open: Option<(f32, f32)> = None;
     for c in view.cells.iter().filter(|_| wide) {
         if matches!(c.row, UpdatesRow::Item(_)) && top + c.y + c.h >= cull && top + c.y <= bottom {
-            draw_card(batch, pal, d, Rect::new(c.x, top + c.y, c.w, c.h));
+            crate::parts::draw_card(batch, pal, d, Rect::new(c.x, top + c.y, c.w, c.h));
         }
     }
     for (ry, rh, row) in layout.iter().filter(|_| !wide) {
@@ -154,13 +144,13 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             open = Some((open.map_or(*ry, |(a, _)| a), ry + rh));
         } else if let Some((a, b)) = open.take() {
             if top + b >= cull && top + a <= bottom {
-                draw_card(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a));
+                crate::parts::draw_card(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a));
             }
         }
     }
     if let Some((a, b)) = open {
         if top + b >= cull && top + a <= bottom {
-            draw_card(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a));
+            crate::parts::draw_card(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a));
         }
     }
     // The words are built once per minute and lent to this frame; the buffers are lent too.
@@ -223,7 +213,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 let grouped = g.len() > 1;
                 let parts = st.updates_parts_in(cell.x, cell.w, *ry, *rh, grouped);
                 if !was_first && !wide {
-                    draw_rule(batch, pal, d, card_x, card_w, parts.text_x, y);
+                    crate::parts::draw_card_divider_from(batch, pal, d, Rect::new(card_x, y, card_w, 0.0), y, parts.text_x);
                 }
                 let u = &st.updates[*i];
                 key.clear();
@@ -315,7 +305,7 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
         let y = base + ry;
         if matches!(row, HistoryRow::Item(_)) && y + h >= cull && y <= bottom {
             let (fx, fw) = view.frames[n];
-            draw_card(batch, pal, d, Rect::new(fx, y, fw, *h));
+            crate::parts::draw_card(batch, pal, d, Rect::new(fx, y, fw, *h));
         }
     }
     for (ry, h, row) in layout.iter().filter(|_| !wide) {
@@ -324,13 +314,13 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             open = Some((open.map_or(*y, |(a, _)| a), y + h));
         } else if let Some((a, b)) = open.take() {
             if b >= cull && a <= bottom {
-                draw_card(batch, pal, d, Rect::new(card_x, a, card_w, b - a));
+                crate::parts::draw_card(batch, pal, d, Rect::new(card_x, a, card_w, b - a));
             }
         }
     }
     if let Some((a, b)) = open {
         if b >= cull && a <= bottom {
-            draw_card(batch, pal, d, Rect::new(card_x, a, card_w, b - a));
+            crate::parts::draw_card(batch, pal, d, Rect::new(card_x, a, card_w, b - a));
         }
     }
     let (mut key, mut line) = (std::mem::take(&mut st.key_buf), std::mem::take(&mut st.note_buf));
@@ -354,7 +344,7 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 let (fx, fw) = view.frames[n];
                 let parts = if wide { st.history_parts_in(fx, fw, *y, *h) } else { st.history_parts_at(*y, *h) };
                 if !was_first && !wide {
-                    draw_rule(batch, pal, d, card_x, card_w, parts.text_x, *y);
+                    crate::parts::draw_card_divider_from(batch, pal, d, Rect::new(card_x, *y, card_w, 0.0), *y, parts.text_x);
                 }
                 let e = &st.history[*i];
                 key.clear();
@@ -393,11 +383,7 @@ pub(crate) fn draw_pickups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             continue;
         }
         let Some(item) = st.history_pickups.get(c.idx) else { continue };
-        if pal.round {
-            draw_card(batch, pal, d, c.card);
-        } else {
-            batch.rect(c.card, Rgba::hex(pal.card), 0.0);
-        }
+        crate::parts::draw_card(batch, pal, d, c.card);
         key.clear();
         let _ = write!(key, "cov:{}:{}", item.manga.source_id, item.manga.url);
         let missing = !draw_thumb(r, batch, pal, d, c.thumb, &key);
