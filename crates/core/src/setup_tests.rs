@@ -104,6 +104,26 @@ fn a_restore_from_welcome_shows_the_result_then_goes_to_languages() {
 }
 
 #[test]
+fn a_restore_leaves_the_look_as_it_was_and_keeps_it_for_the_next_start() {
+    let dir = std::env::temp_dir().join(format!("holo-setup-restore-look-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("b.tachibk");
+    let (mut st, mut db) = fresh();
+    assert_eq!(st.settings.look, Look::Modern, "a first start is Modern");
+    db.upsert_manga(&MangaItem { source_id: 5, url: "/m".into(), title: "M".into(), in_library: true, ..Default::default() }).unwrap();
+    assert!(st.create_backup(&db, &file, false));
+    // A new profile restores that backup (the backup holds no look).
+    let mut db2 = MangaDb::open_in_memory().unwrap();
+    let mut st2 = AppState::new(3.0);
+    st2.load_from_db(&db2);
+    st2.show_setup_if_needed();
+    st2.restore_backup(&mut db2, &file, false);
+    assert_eq!(st2.settings.look, Look::Modern, "restoring does not turn the look to Classic");
+    assert_eq!(db2.load_settings().look, Look::Modern, "and the next start finds the same look");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_failed_restore_stays_on_welcome() {
     let (mut st, mut db) = fresh();
     st.restore_backup(&mut db, std::path::Path::new("/no/such/file.tachibk"), false);

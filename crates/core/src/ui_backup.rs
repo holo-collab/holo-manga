@@ -40,6 +40,12 @@ impl AppState {
 
     /// Restores a backup into the library (or the private one).
     pub fn restore_backup(&mut self, db: &mut MangaDb, path: &Path, to_private: bool) {
+        // A first start has saved nothing yet: its look (Modern) and its guide state exist only in
+        // memory. Once titles are in the database it reads as an old library and loads as Classic,
+        // so they are written first. A backup carries no look, so the look stays as it was.
+        if !self.settings.setup_done {
+            let _ = db.save_settings(&self.settings);
+        }
         match backup::restore_tachibk_file_to(db, path, to_private) {
             Ok(mut stats) => {
                 if !to_private {
