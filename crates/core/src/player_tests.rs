@@ -1484,6 +1484,7 @@ fn the_first_subtitle_is_a_full_one_in_the_language_not_a_forced_or_signs_only_o
     assert_eq!(default_sub_track(&[], false), None);
     // A word that only contains the letters is not a forced track.
     assert_eq!(default_sub_track(&[trk("English (Assigned)"), trk("English")], false), Some(0));
+}
 
 #[test]
 fn a_video_that_never_arrives_says_the_source_is_slow_and_offers_a_retry() {
