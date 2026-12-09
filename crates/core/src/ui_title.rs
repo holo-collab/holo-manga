@@ -25,12 +25,12 @@ const TOP_GAP_DP: f32 = 16.0;
 /// The header row is 44 high with 5 above it inside the header's 54.
 const HEADER_REST_DP: f32 = 5.0;
 pub const GENRE_ROW_DP: f32 = 44.0;
-/// A computer's two columns: the left (cover, name, buttons) is 280 wide with a 200 by 300
+/// A computer's two columns: the left (cover, name, buttons) is 280 wide with a cover as wide as it (280 by 420)
 /// cover; the right (description, chapters) starts 32 past it.
 pub const DESK_LEFT_DP: f32 = 280.0;
 const DESK_COLS_GAP_DP: f32 = 32.0;
-pub const DESK_COVER_W_DP: f32 = 200.0;
-pub const DESK_COVER_H_DP: f32 = 300.0;
+pub const DESK_COVER_W_DP: f32 = 280.0;
+pub const DESK_COVER_H_DP: f32 = 420.0;
 /// The description folds at three lines in the wide right column.
 pub const DESK_DESC_FOLDED_LINES: usize = 3;
 /// Room left under the chapters for the tray.
@@ -809,7 +809,7 @@ impl AppState {
         let hb = self.header_bottom();
         let ytop = hb - HEADER_REST_DP * d + TOP_GAP_DP * d;
         let ly = ytop - left_scroll;
-        let cw = (lw * 0.6).clamp(150.0 * d, DESK_COVER_W_DP * d);
+        let cw = (lw * 0.6).clamp(150.0 * d, 200.0 * d);
         let cover = Rect::new(x0, ly, cw, cw * 1.5);
         let name = Rect::new(x0, cover.y + cover.h + 16.0 * d, lw, TITLE_NAME_MAX_LINES as f32 * TITLE_NAME_LINE_DP * d);
         let meta_end = name.y + self.title_name_lines() as f32 * TITLE_NAME_LINE_DP * d + 7.0 * d + 2.0 * gp::ROW_DESC_LINE_DP * d;
