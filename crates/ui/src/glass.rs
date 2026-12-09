@@ -801,19 +801,21 @@ pub(crate) fn draw_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on
     let mix = |k: usize| off_c.0[k] + (on_c.0[k] - off_c.0[k]) * t.clamp(0.0, 1.0);
     let track_c = Rgba([mix(0), mix(1), mix(2), mix(3)]);
     if pal.square {
-        // Classic's switch in the box Modern's has: a flat track with a thin edge, and a square
-        // half-width knob that sits at the free end (accent when on, grey when off).
+        // Classic's switch in the box Modern's has: flat and square, read at once as a switch. Off is a dark
+        // track with a grey edge and a grey square knob at the left; on is the track filled with the accent
+        // and a dark square knob at the right. The off edge and knob are the grey of the rows' own words, so
+        // they stand well clear of the track, and the two states differ in the fill as much as in the knob.
         let on_t = t.clamp(0.0, 1.0);
-        batch.rect(sw, Rgba::hex(pal.placeholder), 0.0);
-        let edge = Rgba::hex(pal.switch_off);
-        let acc = Rgba::hex(pal.accent);
-        let line = Rgba([edge.0[0] + (acc.0[0] - edge.0[0]) * on_t, edge.0[1] + (acc.0[1] - edge.0[1]) * on_t, edge.0[2] + (acc.0[2] - edge.0[2]) * on_t, 1.0]);
-        batch.outline(sw, line, 0.0, 1.2 * d);
-        let (kw, pad) = (sw.w * 0.5 - 2.0 * d, 2.0 * d);
+        let mixc = |a: u32, b: u32| {
+            let (a, b) = (Rgba::hex(a), Rgba::hex(b));
+            Rgba([a.0[0] + (b.0[0] - a.0[0]) * on_t, a.0[1] + (b.0[1] - a.0[1]) * on_t, a.0[2] + (b.0[2] - a.0[2]) * on_t, 1.0])
+        };
+        batch.rect(sw, mixc(pal.placeholder, pal.accent), 0.0);
+        batch.outline(sw, mixc(pal.sub, pal.accent), 0.0, 1.5 * d);
+        let pad = 3.0 * d;
+        let kw = sw.h - 2.0 * pad;
         let kx = sw.x + pad + (sw.w - kw - 2.0 * pad) * on_t;
-        let knob_off = Rgba::hex(pal.switch_off_knob);
-        let kc = Rgba([knob_off.0[0] + (acc.0[0] - knob_off.0[0]) * on_t, knob_off.0[1] + (acc.0[1] - knob_off.0[1]) * on_t, knob_off.0[2] + (acc.0[2] - knob_off.0[2]) * on_t, 1.0]);
-        batch.rect(Rect::new(kx, sw.y + pad, kw, sw.h - 2.0 * pad), kc, 0.0);
+        batch.rect(Rect::new(kx, sw.y + pad, kw, kw), mixc(pal.sub, pal.on_accent), 0.0);
         return;
     }
     if pal.round {
