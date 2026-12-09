@@ -5348,6 +5348,12 @@ impl AppState {
                         self.private_count = db.count_private_library(self.kind());
                         self.toast(format!("Migrated \"{}\" ({} chapters)", migrated.title, chapters.len()));
                         self.handle_back(db);
+                        // The page behind the search was the old title's: it shows the one that is there now.
+                        if self.screen == Screen::MangaDetail && self.detail_manga.as_ref().is_some_and(|d| d.id == mc.old_manga.id) {
+                            self.detail_chapters = db.list_chapters(migrated.id).unwrap_or_default();
+                            self.detail_manga = Some(migrated.clone());
+                            self.chapter_selection = None;
+                        }
                     }
                     Err(e) => self.toast(format!("Migration error: {e}")),
                 }

@@ -193,6 +193,25 @@ mod repo_tests {
         let asked: Vec<i64> = st.cmds.iter().filter_map(|c| if let crate::ui::AppCmd::FetchGlobalSearch { source_id, .. } = c { Some(*source_id) } else { None }).collect();
         assert_eq!(asked, vec![11]);
     }
+
+    #[test]
+    fn after_a_move_the_page_shows_the_title_that_is_there_now() {
+        use crate::model::{ChapterItem, MangaItem};
+        use crate::ui::{MigrateConfirmState, Screen};
+        let setup = SampleSetup { look: crate::model::Look::Modern, frosted: true, width: 1170.0, height: 2532.0, density: 3.0, desktop: false };
+        let (db, mut st) = library(setup, 1);
+        let old = st.library[0].clone();
+        st.open_manga_detail(old.clone(), &db);
+        st.push_screen(Screen::MigrateSearch);
+        let new = MangaItem { source_id: 6, url: "/n/1".into(), title: "Moved".into(), ..Default::default() };
+        st.migrate_confirm = Some(MigrateConfirmState { old_manga: old.clone(), new_manga: new.clone(), migrating: true, migrate_chapters: true, migrate_categories: true, delete_old: true, ..Default::default() });
+        let ch = ChapterItem { url: "/n/1/c1".into(), name: "Chapter 1".into(), chapter_number: 1.0, ..Default::default() };
+        st.on_chapters_loaded(6, "/n/1", vec![ch], None, 1000, &db);
+        assert_eq!(st.library.iter().map(|m| m.title.as_str()).collect::<Vec<_>>(), vec!["Moved"], "the old entry is gone");
+        assert_eq!(st.screen, Screen::MangaDetail);
+        assert_eq!(st.detail_manga.as_ref().map(|m| m.title.as_str()), Some("Moved"), "the page shows the new title, not the removed one");
+        assert_eq!(st.detail_chapters.len(), 1);
+    }
 }
 
 #[cfg(test)]
