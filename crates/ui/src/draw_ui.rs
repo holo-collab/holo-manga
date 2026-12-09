@@ -1206,9 +1206,13 @@ fn draw_holo_checkbox(batch: &mut Batch, pal: &Palette, x: f32, y: f32, d: f32, 
         glass::draw_tick(batch, pal, d, x + s * 0.5, y + s * 0.5, checked);
         return;
     }
-    batch.outline(Rect::new(x, y, s, s), Rgba::hex(if checked { pal.accent } else { pal.sub }), 0.0, 1.8 * d);
+    // Classic keeps its square: a chosen one is the accent filled right through with the shared white
+    // check, so it reads as chosen at a glance; an empty one is the grey outline.
     if checked {
-        batch.rect(Rect::new(x + 4.0 * d, y + 4.0 * d, s - 8.0 * d, s - 8.0 * d), Rgba::hex(pal.accent), 1.0 * d);
+        batch.rect(Rect::new(x, y, s, s), Rgba::hex(pal.accent), 0.0);
+        glass::draw_check(batch, x + s * 0.5, y + s * 0.5, 14.0 * d, 2.1 * d, Rgba::hex(0xFFFFFF));
+    } else {
+        batch.outline(Rect::new(x, y, s, s), Rgba::hex(pal.sub), 0.0, 1.8 * d);
     }
 }
 
@@ -6890,7 +6894,7 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         };
         let text_w = p.w - 2.0 * pad - 60.0 * d;
         if row == SheetRow::MakeDefault {
-            r.text(gl, batch, &title, p.x + pad, rect.y + rect.h * 0.5 + 5.0 * d, 13.5 * d, text_w, accent, Weight::Bold);
+            r.text(gl, batch, &title, p.x + pad, rect.y + rect.h * 0.5 + 5.0 * d, 13.5 * d, text_w, accent, palette(st).weight(Role::RowTitle));
             continue;
         }
         let is_mode = matches!(row, SheetRow::Mode(_));
@@ -6899,7 +6903,7 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             batch.rect(Rect::new(p.x + 6.0 * d, rect.y + 3.0 * d, p.w - 12.0 * d, rect.h - 6.0 * d), if modern { glass::on_fill(rpal) } else { accent.with_alpha(0.14) }, if modern { 20.0 * d } else { 0.0 });
         }
         let col = if picked { accent } else { ink };
-        r.text(gl, batch, &title, p.x + pad, rect.y + rect.h * 0.5 + 5.5 * d, 15.0 * d, text_w, col, Weight::Bold);
+        r.text(gl, batch, &title, p.x + pad, rect.y + rect.h * 0.5 + 5.5 * d, 15.0 * d, text_w, col, palette(st).weight(Role::RowTitle));
         let cx = p.x + p.w - pad - 12.0 * d;
         let cy = rect.y + rect.h * 0.5;
         if modern {
@@ -6910,12 +6914,8 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
                 glass::draw_switch(batch, rpal, d, sw, on == Some(true));
             }
         } else if is_mode {
-            if picked {
-                draw_check_circle_icon(batch, cx, cy, d, Rgba::hex(0x33B5E5));
-            } else {
-                let b = Rect::new(cx - 10.5 * d, cy - 10.5 * d, 21.0 * d, 21.0 * d);
-                batch.outline(b, Rgba::hex(0x9A9A9A), 10.5 * d, 1.6 * d);
-            }
+            // Classic's chosen mode: the shared square, filled with a white check.
+            draw_holo_checkbox(batch, &CLASSIC, cx - 10.0 * d, cy - 10.0 * d, d, picked);
         } else {
             draw_holo_switch(batch, &CLASSIC, p.x + p.w - pad - 44.0 * d, cy - 11.0 * d, d, on == Some(true));
         }

@@ -703,7 +703,7 @@ pub(crate) struct ButtonLook {
 pub(crate) fn button_look(pal: &Palette, kind: manga_core::ui::ui_parts::ButtonKind, danger: bool) -> ButtonLook {
     use manga_core::ui::ui_parts::ButtonKind;
     match kind {
-        ButtonKind::Primary => ButtonLook { fill: Some(if danger { pal.red } else { pal.main }), words: pal.on_main },
+        ButtonKind::Primary => ButtonLook { fill: Some(if danger { pal.red } else { pal.main }), words: if danger { 0xFFFFFF } else { pal.on_main } },
         ButtonKind::Tinted | ButtonKind::Quiet => ButtonLook { fill: None, words: if danger { pal.red } else { pal.text } },
     }
 }
@@ -906,7 +906,8 @@ pub(crate) fn draw_tick(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f
     let rect = Rect::new(cx - s * 0.5, cy - s * 0.5, s, s);
     if selected {
         batch.rect(rect, Rgba::hex(pal.main), s * 0.5);
-        draw_check(batch, cx, cy, 14.0 * d, 2.1 * d, Rgba::hex(pal.on_main));
+        // White in every look (Classic's main colour carries black words, but a chosen mark is white).
+        draw_check(batch, cx, cy, 14.0 * d, 2.1 * d, Rgba::hex(0xFFFFFF));
     } else {
         batch.outline(rect, Rgba::hex(pal.ring).with_alpha(pal.ring_alpha), s * 0.5, 1.5 * d);
     }
