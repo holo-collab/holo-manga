@@ -400,7 +400,9 @@ pub(crate) fn draw_cover_overlay_name(gl: &manga_platform::Gl, r: &mut Renderer,
         // full shade, and above it thin strips ease out to nothing over the fade's height. The strips
         // meet on whole pixels (no gap, no double edge), so there are no bands to see.
         let fade = band + COMPACT_FADE_DP * d;
-        let foot = (2.0 * pal.r_cover * d).min(rect.h);
+        // (The foot's top edge is on a whole pixel too, or at one pixel to the dp a bright line shows where it meets the strips.)
+        let foot_top = (bottom - (2.0 * pal.r_cover * d).min(rect.h)).round();
+        let foot = bottom - foot_top;
         batch.rect_tb(Rect::new(rect.x, bottom - foot, rect.w, foot), Rgba::hex(0x000000).with_alpha(COMPACT_FADE_ALPHA), 0.0, pal.r_cover * d);
         let reach = (fade - foot).max(1.0);
         let mut upper = bottom - foot;
