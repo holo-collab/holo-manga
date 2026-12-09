@@ -254,6 +254,9 @@ struct App {
     /// Test aid `--queue-translate`: a chapter to queue once the pack and the key are known.
     queue_after: Option<(manga_core::model::ChapterItem, manga_core::model::MangaItem)>,
     always_awake: bool,
+    /// Test aid (`--awake-until-video`): the blanket keep-awake ends once a video
+    /// opens, so only the player's own request is in force.
+    awake_until_video: bool,
     /// Test aid `--shot=3,9`: seconds after the first frame at which the screen is saved to Documents/shots, and where.
     shots: Vec<(u64, bool)>,
     shots_dir: std::path::PathBuf,
@@ -1140,6 +1143,9 @@ impl App {
         }
         // Long work (downloads, sharpening, translation, a library check) keeps the screen awake: a locked screen
         // sends the app to the background, where it may not use the graphics chip. A test run, or a video, too.
+        if self.awake_until_video && self.video.is_some() {
+            self.always_awake = false;
+        }
         let want_awake = self.always_awake || self.video.is_some() || self.state.long_work_running();
         // The request is made again whenever the system's own flag does not match it (it can be reset when the
         // app was inactive), not only when what is wanted changes.
@@ -1529,6 +1535,7 @@ impl App {
             end_at: None,
             awake_set: false,
             queue_after: None,
+            awake_until_video: args.iter().any(|a| a == "--awake-until-video"),
             always_awake: args.iter().any(|a| a == "--bench" || a.starts_with("--shot=") || a.starts_with("--play-url=") || a.starts_with("--serve=") || a.starts_with("--script-file=")) && !args.iter().any(|a| a == "--no-keep-awake"),
             shots: arg("--shot=").map(|v| v.split(',').filter_map(|n| n.parse().ok()).map(|n| (n, false)).collect()).unwrap_or_default(),
             shots_dir: paths.documents.join("shots"),
