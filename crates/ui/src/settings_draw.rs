@@ -584,7 +584,7 @@ pub(crate) fn draw_more_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
                     match on {
                         Some(on) => glass::draw_switch(batch, pal, d, e, on),
                         // Small and grey, as Apple's: the pages the rows open.
-                        None => crate::draw_ui::draw_chevron_small(batch, e.x + e.w * 0.5, e.y + e.h * 0.5, d, Rgba::hex(pal.sub).with_alpha(0.75)),
+                        None => crate::draw_ui::draw_row_chevron(batch, pal, d, e),
                     }
                 }
                 let (title, note) = st.more_row_text(m);

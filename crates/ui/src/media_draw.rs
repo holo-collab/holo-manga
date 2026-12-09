@@ -373,13 +373,6 @@ pub(crate) fn draw_unlock_hint(batch: &mut Batch, st: &AppState) {
     glass::draw_line_icon(batch, LineIcon::Lock, cx, cy, 20.0 * d, Rgba::hex(if flat { media_pal(st).on_main } else { 0xFFFFFF }));
 }
 
-/// A small chevron pointing right, `size` tall.
-fn chevron(batch: &mut Batch, cx: f32, cy: f32, size: f32, w: f32, col: Rgba) {
-    let h = size * 0.5;
-    batch.stroke(cx - h * 0.4, cy - h, cx + h * 0.4, cy, w, col);
-    batch.stroke(cx + h * 0.4, cy, cx - h * 0.4, cy + h, w, col);
-}
-
 /// The player's side panel in Modern: a glass panel 16 in from the edges. A line with no action
 /// is a section label; the rest are 44 dp rows with their end glyph (a tick for the current
 /// pick, a value and a chevron for a list that opens, an icon for an action).
@@ -424,7 +417,7 @@ pub(crate) fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batc
             right -= 32.0 * d;
         }
         if chev {
-            chevron(batch, right - 4.0 * d, row.y + row.h * 0.5, 14.0 * d, 1.8 * d, soft);
+            crate::draw_ui::draw_chevron_right(batch, right - 4.0 * d, row.y + row.h * 0.5, d, soft);
             right -= 20.0 * d;
         }
         if let Some(g) = glyph {

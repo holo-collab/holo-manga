@@ -757,16 +757,15 @@ pub(crate) fn draw_search_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col:
     batch.stroke(gx + a * k, gy + a * k, gx + b * k, gy + b * k, 2.4 * d, col);
 }
 
-/// A small ">" pointing right, centred on (cx, cy).
-pub(crate) fn draw_chevron_right(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
-    batch.stroke(cx - 2.5 * d, cy - 5.5 * d, cx + 3.0 * d, cy, 2.2 * d, col);
-    batch.stroke(cx + 3.0 * d, cy, cx - 2.5 * d, cy + 5.5 * d, 2.2 * d, col);
+/// The one chevron of the app: a thin `>` 6.5 wide and 11.5 tall whose tip is at `tip_x`.
+pub(crate) fn draw_chevron_tip(batch: &mut Batch, tip_x: f32, cy: f32, d: f32, col: Rgba) {
+    batch.stroke(tip_x - 6.5 * d + 0.9 * d, cy - 5.75 * d + 0.9 * d, tip_x - 0.9 * d, cy, 1.8 * d, col);
+    batch.stroke(tip_x - 0.9 * d, cy, tip_x - 6.5 * d + 0.9 * d, cy + 5.75 * d - 0.9 * d, 1.8 * d, col);
 }
 
-/// A small chevron for a row that opens a page, thinner and shorter than the heavy one.
-pub(crate) fn draw_chevron_small(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
-    batch.stroke(cx - 1.8 * d, cy - 4.2 * d, cx + 2.2 * d, cy, 1.6 * d, col);
-    batch.stroke(cx + 2.2 * d, cy, cx - 1.8 * d, cy + 4.2 * d, 1.6 * d, col);
+/// The same chevron centred on (cx, cy) (the places that have no row grid).
+pub(crate) fn draw_chevron_right(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
+    draw_chevron_tip(batch, cx + 3.25 * d, cy, d, col);
 }
 
 /// The grey of the end marks of a row (`>` and the pop-up arrows): Apple's `#5A5A5E` on a dark
@@ -779,11 +778,12 @@ pub(crate) fn row_mark_colour(pal: &Palette) -> Rgba {
 /// 11.5 tall in grey, its tip 16 dp from the card's edge. `end` is the row grid's end box
 /// (its right side is 4 dp inside the card).
 pub(crate) fn draw_row_chevron(batch: &mut Batch, pal: &Palette, d: f32, end: Rect) {
-    let tip = end.x + end.w - 12.0 * d;
-    let cy = end.y + end.h * 0.5;
-    let col = row_mark_colour(pal);
-    batch.stroke(tip - 6.5 * d + 0.9 * d, cy - 5.75 * d + 0.9 * d, tip - 0.9 * d, cy, 1.8 * d, col);
-    batch.stroke(tip - 0.9 * d, cy, tip - 6.5 * d + 0.9 * d, cy + 5.75 * d - 0.9 * d, 1.8 * d, col);
+    draw_row_chevron_in(batch, d, end, row_mark_colour(pal));
+}
+
+/// The same mark in a colour of the caller's (Classic's rows use their own grey).
+pub(crate) fn draw_row_chevron_in(batch: &mut Batch, d: f32, end: Rect, col: Rgba) {
+    draw_chevron_tip(batch, end.x + end.w - 12.0 * d, end.y + end.h * 0.5, d, col);
 }
 
 /// The mark at the end of a row that opens a pick list: a small chevron up over one down
@@ -3518,7 +3518,7 @@ pub(crate) fn draw_grid_ends(batch: &mut Batch, pal: &Palette, d: f32, g: &gp::R
     match switch {
         Some(on) => glass::draw_switch(batch, pal, d, e, on),
         None if pal.round => draw_row_chevron(batch, pal, d, e),
-        None => draw_chevron_right(batch, e.x + e.w * 0.5, e.y + e.h * 0.5, d, Rgba::hex(pal.sub)),
+        None => draw_row_chevron_in(batch, d, e, Rgba::hex(pal.sub)),
     }
 }
 
@@ -5301,12 +5301,17 @@ fn draw_extensions_body(
         let mh = manga_core::ui::EXT_MANAGE_H * d;
         let mm = if pal.round { PAGE_INSET } else { 14.0 } * d;
         let (cx, cw) = st.ext_manage_frame();
-        batch.rect(Rect::new(cx + mm, manage_y, cw - 2.0 * mm, mh), Rgba::hex(pal.card), pal.r_card * d);
-        r.text(gl, batch, "Extension repositories", cx + mm + 16.0 * d, manage_y + crate::parts::row_base(pal, mh / d, 1).0 * d, pal.px(Role::RowTitle, d), cw - 80.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        let card = Rect::new(cx + mm, manage_y, cw - 2.0 * mm, mh);
+        batch.rect(card, Rgba::hex(pal.card), pal.r_card * d);
+        // The words and the chevron stand where a row's do (the shared row grid).
+        let g = gp::row_grid(card, gp::RowLead::None, gp::RowEnd::Glyph, d);
+        r.text(gl, batch, "Extension repositories", g.text_x, manage_y + crate::parts::row_base(pal, mh / d, 1).0 * d, pal.px(Role::RowTitle, d), g.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         let n = st.repos.len();
         let sub = format!("{n} list{}", if n == 1 { "" } else { "s" });
-        r.text(gl, batch, &sub, cx + mm + 16.0 * d, manage_y + crate::parts::row_base(pal, mh / d, 1).1 * d, pal.px(Role::RowDesc, d), cw - 80.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-        r.text(gl, batch, "›", cx + cw - mm - 26.0 * d, manage_y + mh * 0.5 + 6.0 * d, pal.px(Role::Heading, d), 20.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Heading));
+        r.text(gl, batch, &sub, g.text_x, manage_y + crate::parts::row_base(pal, mh / d, 1).1 * d, pal.px(Role::RowDesc, d), g.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        if let Some(e) = g.end {
+            if pal.round { draw_row_chevron(batch, pal, d, e) } else { draw_row_chevron_in(batch, d, e, Rgba::hex(pal.sub)) }
+        }
     }
 }
 
@@ -5971,7 +5976,7 @@ fn draw_update_errors(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
                         r.text(gl, batch, &line, g.x + g.pad, y + em * 0.82, em, bw, Rgba::hex(pal.text), wt);
                         y += 19.0 * d;
                     }
-                    draw_chevron_small(batch, g.x + g.w - g.pad - 4.0 * d, py + part.h * 0.5, d, grey);
+                    draw_chevron_right(batch, g.x + g.w - g.pad - 4.0 * d, py + part.h * 0.5, d, grey);
                 }
                 UeKind::ShowAll => {
                     divider(batch);
