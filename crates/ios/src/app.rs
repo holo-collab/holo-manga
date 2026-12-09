@@ -869,7 +869,6 @@ impl App {
                     }
                 }
                 Msg::Sharpened(holo_sharpen::Done::Page { key, index, w, h, rgba }) => {
-                    log::info!("sharpened page {index}: now {w}x{h}");
                     let wanted = self.state.settings.npu_upscale && self.state.reader.as_ref().is_some_and(|r| r.requested_pages.contains(&key));
                     log::info!("sharpened page {index}: {w}x{h}{}", if wanted { "" } else { " (not used: the page is no longer wanted)" });
                     if wanted {
