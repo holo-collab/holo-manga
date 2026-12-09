@@ -201,8 +201,15 @@ impl AppState {
         }
         let d = self.density;
         let row_h = gp::MENU_ITEM_H_DP * d;
-        // Room for the longest tab (Sort), so the sheet does not change size.
-        let body = LibrarySort::ALL.len() as f32 * row_h;
+        // The sheet is as high as the tab it shows: its lines and no empty room under them. On Display the
+        // first slot holds the three modes: a little taller.
+        let n = match self.lib_sheet_tab {
+            LibSheetTab::Filter => 4,
+            LibSheetTab::Sort => LibrarySort::ALL.len(),
+            LibSheetTab::Display => 4,
+        };
+        let first_extra = if self.lib_sheet_tab == LibSheetTab::Display { 8.0 * d } else { 0.0 };
+        let body = n as f32 * row_h + first_extra;
         let (panel, bar, tabs, top) = if self.desk_title() {
             let anchor = self.lib_anchor();
             let side = gp::SIDE_DP * d;
@@ -216,11 +223,6 @@ impl AppState {
             let panel = gp::bottom_sheet(self.width, self.sheet_bottom(), head + body + 12.0 * d, 520.0, d);
             let tabs = gp::segmented(panel.x + 16.0 * d, panel.y + gp::SHEET_BAR_DP * d, panel.w - 32.0 * d, 3, d);
             (panel, Some(gp::sheet_bar(panel, d)), tabs, panel.y + gp::SHEET_BAR_DP * d + head)
-        };
-        let n = match self.lib_sheet_tab {
-            LibSheetTab::Filter => 4,
-            LibSheetTab::Sort => LibrarySort::ALL.len(),
-            LibSheetTab::Display => 4,
         };
         let mut rows: Vec<Rect> = Vec::with_capacity(n);
         let mut y = top;
