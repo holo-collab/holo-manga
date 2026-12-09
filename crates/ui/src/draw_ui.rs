@@ -6796,8 +6796,13 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     } else {
         r.text(gl, batch, "Reading mode for this series", p.x + pad, p.y + 28.0 * d, 13.0 * d, p.w - 2.0 * pad, soft, Weight::Bold);
     }
+    let (list_top, list_foot) = st.reader_sheet_list_bounds();
     let rows = st.reader_sheet_rows();
     for (rect, row) in rows {
+        if rect.y + rect.h < list_top || rect.y > list_foot {
+            continue;
+        }
+        let from = batch.len();
         if st.reader_sheet_gap_before(row) {
             batch.rect(Rect::new(p.x + pad, rect.y - 6.0 * d, p.w - 2.0 * pad, d), if modern { Rgba::hex(0xFFFFFF).with_alpha(0.1) } else { Rgba::hex(0x262626) }, 0.0);
         }
@@ -6810,6 +6815,7 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let text_w = p.w - 2.0 * pad - 60.0 * d;
         if row == SheetRow::MakeDefault {
             r.text(gl, batch, &title, p.x + pad, rect.y + rect.h * 0.5 + 5.0 * d, 13.5 * d, text_w, accent, palette(st).weight(Role::RowTitle));
+            batch.clip_y(from, list_top, list_foot);
             continue;
         }
         let is_mode = matches!(row, SheetRow::Mode(_));
@@ -6834,6 +6840,7 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         } else {
             draw_holo_switch(batch, &CLASSIC, p.x + p.w - pad - 44.0 * d, cy - 11.0 * d, d, on == Some(true));
         }
+        batch.clip_y(from, list_top, list_foot);
     }
 }
 

@@ -55,20 +55,39 @@ impl AppState {
         bar
     }
 
-    pub fn reader_sheet_rect(&self) -> Rect {
+    fn reader_sheet_natural_h(&self) -> f32 {
         let d = self.density;
         let rows = self.reader_sheet_rows_list();
-        let h = self.reader_sheet_head() + rows.iter().map(|&r| self.sheet_row_h(r)).sum::<f32>() + 12.0 * d + 8.0 * d;
+        self.reader_sheet_head() + rows.iter().map(|&r| self.sheet_row_h(r)).sum::<f32>() + 12.0 * d + 8.0 * d
+    }
+
+    pub fn reader_sheet_rect(&self) -> Rect {
+        let d = self.density;
+        let nat_h = self.reader_sheet_natural_h();
         let avail = (self.width - self.left_ins - self.right_ins).max(1.0);
         let w = (avail - 16.0 * d).min(440.0 * d);
         if self.desktop {
             // A computer's panel hangs from the settings button, its right edge on the button's.
             let b = self.reader_settings_button();
             let x = (b.x + b.w - w).clamp(8.0 * d, (self.width - w - 8.0 * d).max(8.0 * d));
-            return Rect::new(x, b.y + b.h + 8.0 * d, w, h);
+            let y = b.y + b.h + 8.0 * d;
+            let max_h = (self.height - self.bot_ins - 8.0 * d - y).max(self.reader_sheet_head() + 44.0 * d);
+            return Rect::new(x, y, w, nat_h.min(max_h));
         }
         let bottom = self.height - self.bot_ins - 8.0 * d;
+        let max_h = (bottom - (self.top_ins + 8.0 * d)).max(self.reader_sheet_head() + 44.0 * d);
+        let h = nat_h.min(max_h);
         Rect::new(self.left_ins + (avail - w) * 0.5, bottom - h, w, h)
+    }
+
+    pub fn reader_sheet_max_scroll(&self) -> f32 {
+        (self.reader_sheet_natural_h() - self.reader_sheet_rect().h).max(0.0)
+    }
+
+    pub fn reader_sheet_list_bounds(&self) -> (f32, f32) {
+        let p = self.reader_sheet_rect();
+        let d = self.density;
+        (p.y + self.reader_sheet_head(), p.y + p.h - 8.0 * d)
     }
 
     /// The first of the switches (after the modes) has a gap and a rule above it: Sharpen, or
@@ -85,7 +104,8 @@ impl AppState {
     pub fn reader_sheet_rows(&self) -> Vec<(Rect, SheetRow)> {
         let d = self.density;
         let p = self.reader_sheet_rect();
-        let mut y = p.y + self.reader_sheet_head();
+        let scroll = self.reader_sheet_scroll.clamp(0.0, self.reader_sheet_max_scroll());
+        let mut y = p.y + self.reader_sheet_head() - scroll;
         let mut out = Vec::new();
         for row in self.reader_sheet_rows_list() {
             if self.reader_sheet_gap_before(row) {
@@ -100,12 +120,17 @@ impl AppState {
 
     pub fn open_reader_settings(&mut self) {
         self.reader_sheet_open = true;
+        self.reader_sheet_scroll = 0.0;
     }
 
     /// A tap anywhere while the list is open: a line does its thing, outside closes it.
     pub(crate) fn reader_sheet_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
         if !self.reader_sheet_rect().contains(x, y) || (self.modern() && self.reader_sheet_bar().close.contains(x, y)) {
             self.reader_sheet_open = false;
+            return;
+        }
+        let (top, foot) = self.reader_sheet_list_bounds();
+        if y < top || y > foot {
             return;
         }
         let Some(row) = self.reader_sheet_rows().into_iter().find(|(r, _)| r.contains(x, y)).map(|(_, r)| r) else {

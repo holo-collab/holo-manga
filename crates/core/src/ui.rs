@@ -1498,6 +1498,7 @@ pub struct AppState {
     pub shift_down: bool,
     /// The reader's settings list is open.
     pub reader_sheet_open: bool,
+    pub reader_sheet_scroll: f32,
     /// The chapter (or episode) list of the reader (or player) is open: what it lists, how far
     /// it is scrolled, the glide after a flick, and the finger on it.
     pub jump_open: bool,
@@ -1982,6 +1983,7 @@ impl AppState {
             chapter_selection: None,
             shift_down: false,
             reader_sheet_open: false,
+            reader_sheet_scroll: 0.0,
             jump_open: false,
             jump_list: None,
             pre_pick: None,
@@ -7506,6 +7508,14 @@ impl AppState {
                     }
                     self.touch.last_y = y;
                 }
+                // A short screen's reader settings sheet follows the finger.
+                if self.touch.active && self.reader_sheet_open && self.screen == Screen::Reader {
+                    let dy = y - self.touch.last_y;
+                    if self.touch.moved {
+                        self.reader_sheet_scroll = (self.reader_sheet_scroll - dy).clamp(0.0, self.reader_sheet_max_scroll());
+                    }
+                    self.touch.last_y = y;
+                }
             }
             1 => {
                 if !self.touch.active || self.pinching {
@@ -10885,3 +10895,6 @@ mod updates_read_state_tests;
 #[cfg(test)]
 #[path = "question_window_tests.rs"]
 mod question_window_tests;
+#[cfg(all(test, feature = "samples"))]
+#[path = "screen_shape_tests.rs"]
+mod screen_shape_tests;

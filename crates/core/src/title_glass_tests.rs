@@ -916,11 +916,11 @@ fn the_download_sheet_floats_8_dp_from_the_sides_and_the_bottom() {
     let sh = st.dl_sheet().unwrap().sheet;
     assert_eq!(sh.x, 8.0 * d);
     assert_eq!(sh.x + sh.w, st.width - 8.0 * d);
-    assert!((sh.y + sh.h - (st.height - 8.0 * d)).abs() < 0.01, "8 dp above the screen's bottom edge, not above the bar: {}", st.height - (sh.y + sh.h));
-    // A gesture bar (24 dp) is under the sheet's 8 dp margin: nothing lifts.
+    assert!((sh.y + sh.h - (st.height - st.bot_ins - 8.0 * d)).abs() < 0.01, "8 dp above the bottom safe area: {}", st.height - (sh.y + sh.h));
+    // A gesture bar (24 dp) is cleared too: the sheet lifts by the bottom inset.
     st.bot_ins = 24.0 * d;
     let sh = st.dl_sheet().unwrap().sheet;
-    assert!((st.height - (sh.y + sh.h) - 8.0 * d).abs() < 0.01, "a gesture bar does not lift the sheet");
+    assert!((st.height - (sh.y + sh.h) - (24.0 + 8.0) * d).abs() < 0.01, "sheet bottom is inset + 8 dp from the edge");
     // A three-button bar (48 dp) is cleared in full: the sheet's bottom, with its Cancel
     // button, is 8 dp above the bar's top edge.
     st.bot_ins = 48.0 * d;
