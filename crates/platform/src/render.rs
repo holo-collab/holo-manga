@@ -42,6 +42,24 @@ struct GlyphSlot {
     h: f32,
     left: f32,
     top: f32,
+    /// The size it was made at (to make it again when the atlas is repacked) and the frame it
+    /// was last drawn in.
+    px: f32,
+    last: u64,
+}
+
+/// The tallest the letter atlas grows, however much the chip allows.
+const GLYPH_ATLAS_MAX_H: u32 = 8192;
+
+/// How full the letter atlas is, for measuring and for tests.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlyphAtlasStats {
+    pub size: (u32, u32),
+    /// Letters held (not counting spaces).
+    pub letters: usize,
+    /// The area of the letters' pictures, in pixels, and their share of the atlas (0..1).
+    pub used_px: u64,
+    pub fill: f32,
 }
 
 struct Atlas {
@@ -87,6 +105,12 @@ pub struct Renderer {
     cfg: RendererConfig,
     glyphs: Atlas,
     glyph_keys: HashMap<(char, u32, Weight), Option<GlyphSlot>>,
+    /// The tallest the letter atlas may grow (the chip's limit, or `GLYPH_ATLAS_MAX_H`).
+    glyph_max_h: u32,
+    /// Counts frames, to know which letters were drawn lately.
+    frame: u64,
+    /// The atlas filled up at its tallest last frame: make room before this frame's first letter.
+    evict_pending: bool,
     /// One set per weight, loaded the first time that weight is drawn.
     fonts: [Option<FontSet>; 4],
     last_log: Instant,
@@ -166,6 +190,9 @@ impl Renderer {
             icon_h: cfg.image_atlas.1,
             icon_asked: (0, 0),
             icon_asked_last: (0, 0),
+            glyph_max_h: GLYPH_ATLAS_MAX_H.min(gpu::max_texture_size(gl)).max(cfg.glyph_atlas.1),
+            frame: 0,
+            evict_pending: false,
             cfg,
             glyph_keys: HashMap::new(),
             // Regular is needed by every screen (and for line heights): load it now.
@@ -211,12 +238,41 @@ impl Renderer {
         if let Some(slots) = self.icon_slots.as_mut() {
             slots.begin_frame();
         }
-        if self.glyphs.full {
-            log::info!("glyph atlas full, reset");
-            self.glyphs.packer.reset();
-            self.glyphs.full = false;
-            self.glyph_keys.clear();
+        self.frame += 1;
+        // Only at the tallest size: the first letter of this frame makes room (it needs the chip).
+        self.evict_pending = self.glyphs.full;
+    }
+
+    /// The letter atlas is as tall as it may be and full: keep the letters drawn in the last frame
+    /// and as many of the next most recent as fill half the atlas, and pack them again from the top.
+    /// The rest are made again when they are next needed.
+    fn evict_glyphs(&mut self, gl: &Gl) {
+        let (w, h) = self.glyphs.packer.size();
+        let room = (w as u64 * h as u64) / 2;
+        let mut all: Vec<((char, u32, Weight), Option<GlyphSlot>)> = self.glyph_keys.drain().collect();
+        all.sort_by_key(|(_, s)| std::cmp::Reverse(s.map_or(u64::MAX, |g| g.last)));
+        self.glyphs.packer.reset();
+        self.glyphs.full = false;
+        let (mut area, mut kept, total) = (0u64, 0usize, all.len());
+        for (key, slot) in all {
+            let Some(old) = slot else {
+                self.glyph_keys.insert(key, None);
+                continue;
+            };
+            let a = (old.w as u64 + 1) * (old.h as u64 + 1);
+            if old.last + 1 < self.frame && area + a > room {
+                continue;
+            }
+            let Some(fonts) = self.fonts[key.2 as usize].as_ref() else { continue };
+            let Some(g) = fonts.raster(key.0, old.px) else { continue };
+            let Some(uv) = self.glyphs.put(gl, g.w, g.h, &g.coverage) else { continue };
+            area += a;
+            kept += 1;
+            self.glyph_keys.insert(key, Some(GlyphSlot { uv, last: old.last, ..old }));
         }
+        self.glyphs.full = false;
+        self.evict_pending = false;
+        log::info!("glyph atlas full at {w}x{h}: kept {kept} of {total} letters");
     }
 
     /// True when something was skipped this frame and another frame is needed.
@@ -403,21 +459,24 @@ impl Renderer {
             self.redraw = true;
             return width;
         }
+        if self.evict_pending {
+            self.evict_glyphs(gl);
+        }
         for (n, &(c, gx)) in line.glyphs.iter().enumerate() {
             let key = (c, size_key, weight);
-            let slot = match self.glyph_keys.get(&key) {
-                Some(slot) => *slot,
+            let frame = self.frame;
+            let slot = match self.glyph_keys.get_mut(&key) {
+                Some(slot) => {
+                    if let Some(g) = slot {
+                        g.last = frame;
+                    }
+                    *slot
+                }
                 None => {
                     let t = Instant::now();
-                    let fonts = self.fonts[weight as usize].as_ref().expect("loaded above");
-                    let slot = match fonts.raster(c, px) {
-                        None => Some(None),
-                        Some(g) => self.glyphs.put(gl, g.w, g.h, &g.coverage).map(|uv| {
-                            Some(GlyphSlot { uv, w: g.w as f32, h: g.h as f32, left: g.left, top: g.top })
-                        }),
-                    };
+                    let made = self.make_glyph(gl, batch, c, px, weight);
                     self.spent_glyphs += t.elapsed();
-                    match slot {
+                    match made {
                         Some(slot) => {
                             self.glyph_keys.insert(key, slot);
                             slot
@@ -435,6 +494,61 @@ impl Renderer {
             }
         }
         line.width + spacing_px * line.glyphs.len().saturating_sub(1) as f32
+    }
+
+    /// A letter's picture in the atlas. `Some(None)` is a letter with nothing to draw (a space, or
+    /// one too big for the atlas); `None` is no room even at the tallest size (this frame only: the
+    /// next frame's first letter makes room).
+    fn make_glyph(&mut self, gl: &Gl, batch: &mut Batch, c: char, px: f32, weight: Weight) -> Option<Option<GlyphSlot>> {
+        let fonts = self.fonts[weight as usize].as_ref().expect("loaded above");
+        let Some(g) = fonts.raster(c, px) else { return Some(None) };
+        let (aw, _) = self.glyphs.packer.size();
+        if g.w > aw || g.h > self.glyph_max_h {
+            return Some(None);
+        }
+        let mut uv = self.glyphs.put(gl, g.w, g.h, &g.coverage);
+        while uv.is_none() && self.grow_glyphs(gl, batch) {
+            uv = self.glyphs.put(gl, g.w, g.h, &g.coverage);
+        }
+        uv.map(|uv| Some(GlyphSlot { uv, w: g.w as f32, h: g.h as f32, left: g.left, top: g.top, px, last: self.frame }))
+    }
+
+    /// The letter atlas is full and may still grow: twice as tall (up to its limit), what it holds
+    /// kept where it is. The letters already queued in `batch` and those remembered are re-pointed at
+    /// the same pixels in the taller picture, so nothing on screen changes or goes missing.
+    fn grow_glyphs(&mut self, gl: &Gl, batch: &mut Batch) -> bool {
+        let (w, old_h) = self.glyphs.packer.size();
+        if old_h >= self.glyph_max_h {
+            return false;
+        }
+        let new_h = (old_h * 2).min(self.glyph_max_h);
+        gpu::grow(gl, &mut self.glyphs.tex, Format::R8, w, old_h, new_h);
+        self.glyphs.packer.grow(new_h);
+        self.glyphs.full = false;
+        let k = old_h as f32 / new_h as f32;
+        for g in self.glyph_keys.values_mut().flatten() {
+            g.uv[1] *= k;
+            g.uv[3] *= k;
+        }
+        batch.rescale_glyph_uv(1.0, k);
+        log::info!("glyph atlas grown {w}x{old_h} -> {w}x{new_h}");
+        true
+    }
+
+    /// How full the letter atlas is.
+    pub fn glyph_atlas_stats(&self) -> GlyphAtlasStats {
+        let size = self.glyphs.packer.size();
+        let (mut used, mut n) = (0u64, 0usize);
+        for g in self.glyph_keys.values().flatten() {
+            used += g.w as u64 * g.h as u64;
+            n += 1;
+        }
+        GlyphAtlasStats { size, letters: n, used_px: used, fill: used as f32 / (size.0 as f32 * size.1 as f32) }
+    }
+
+    /// Tests only: the tallest the letter atlas may grow.
+    pub fn set_glyph_atlas_max_h(&mut self, h: u32) {
+        self.glyph_max_h = h.max(self.glyphs.packer.size().1);
     }
 
     pub fn draw(&mut self, gl: &Gl, batch: &Batch, screen: (i32, i32)) {

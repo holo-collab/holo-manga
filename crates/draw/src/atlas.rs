@@ -32,6 +32,11 @@ impl ShelfPacker {
         self.next_y = 0;
     }
 
+    /// Makes the packer `height` tall (never shorter): what is packed stays where it is.
+    pub fn grow(&mut self, height: u32) {
+        self.height = self.height.max(height);
+    }
+
     /// Top-left corner of a free `w`×`h` slot, or `None` if it doesn't fit.
     pub fn alloc(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
         if w == 0 || h == 0 || w > self.width || h > self.height {
@@ -57,6 +62,20 @@ impl ShelfPacker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn growing_makes_room_below_and_keeps_what_is_placed() {
+        let mut p = ShelfPacker::new(64, 32);
+        let a = p.alloc(60, 30).unwrap();
+        assert!(p.alloc(60, 30).is_none(), "the atlas is full");
+        p.grow(64);
+        assert_eq!(p.size(), (64, 64));
+        let b = p.alloc(60, 30).expect("room after growing");
+        assert_ne!(a, b);
+        p.grow(16);
+        assert_eq!(p.size(), (64, 64), "it never gets shorter");
+    }
+
 
     #[test]
     fn fills_a_shelf_left_to_right_then_opens_a_new_one() {

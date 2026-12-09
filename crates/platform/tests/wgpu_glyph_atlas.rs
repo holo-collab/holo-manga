@@ -92,3 +92,62 @@ fn text_on_screen_does_not_vanish_when_the_atlas_fills() {
         assert_eq!(got, want, "frame {n} after the atlas filled: the line on screen lost letters");
     }
 }
+
+/// At the tallest size the least recently drawn letters make room, not all of them: a line drawn in
+/// the last frame is still there (with no time to make letters) after the atlas has been repacked,
+/// and every frame's own letters all arrive.
+#[test]
+fn at_the_tallest_size_the_oldest_letters_go_and_the_recent_ones_stay() {
+    let Some((gl, mut r)) = renderer((256, 256)) else { return };
+    r.set_glyph_atlas_max_h(512);
+    let pinned = [("Library Updates History", 24.0)];
+    let want_pinned = letters(&pinned);
+    let mut made_ever = 0;
+    for (i, sizes) in [[40.0, 30.0], [42.0, 32.0], [44.0, 34.0], [36.0, 46.0], [38.0, 28.0], [41.0, 33.0]].iter().enumerate() {
+        let mut lines: Vec<(&str, f32)> = pinned.to_vec();
+        lines.extend(sizes.iter().map(|em| (ALPHABET, *em)));
+        let want = letters(&lines);
+        made_ever += letters(&lines[1..]);
+        let mut got = 0;
+        for _ in 0..30 {
+            got = glyphs_in(&frame(&gl, &mut r, &lines));
+            if !r.wants_redraw() {
+                break;
+            }
+        }
+        assert_eq!(got, want, "set {i}: every letter arrives");
+        // The line drawn in the last frame needs no new letter, however the atlas was repacked.
+        let old = r.set_glyph_budget(Duration::ZERO);
+        assert_eq!(glyphs_in(&frame(&gl, &mut r, &pinned)), want_pinned, "set {i}: the recent line stays");
+        r.set_glyph_budget(old);
+    }
+    let stats = r.glyph_atlas_stats();
+    assert_eq!(stats.size.1, 512, "grown to its limit");
+    assert!(stats.letters < made_ever, "the oldest letters were let go ({} held of {made_ever} made)", stats.letters);
+}
+
+/// Growing the atlas changes no picture: a line looks the same before and after.
+#[test]
+fn growing_the_atlas_does_not_change_how_a_line_looks() {
+    let Some((gl, mut r)) = renderer((256, 256)) else { return };
+    let line = [("Hello atlas 123", 40.0)];
+    let draw = |gl: &Gl, r: &mut Renderer, lines: &[(&str, f32)]| {
+        let mut b = Batch::new();
+        r.begin_frame();
+        let mut y = 10.0;
+        for (s, em) in lines {
+            y += em * 1.2;
+            r.text(gl, &mut b, s, 10.0, y, *em, 1.0e6, Rgba::hex(0xFFFFFF), Weight::Regular);
+        }
+        r.draw(gl, &b, (400, 200));
+        gl.capture((400, 200))
+    };
+    let before = draw(&gl, &mut r, &line);
+    assert!(before.iter().any(|&p| p > 200), "the line is drawn");
+    let h0 = r.glyph_atlas_stats().size.1;
+    let filler: Vec<(&str, f32)> = line.iter().copied().chain([90.0, 110.0, 130.0].iter().map(|em| (ALPHABET, *em))).collect();
+    draw(&gl, &mut r, &filler);
+    assert!(r.glyph_atlas_stats().size.1 > h0, "the atlas grew");
+    let after = draw(&gl, &mut r, &line);
+    assert_eq!(before, after, "the same pixels after the atlas grew");
+}
