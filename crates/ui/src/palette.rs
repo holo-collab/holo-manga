@@ -266,7 +266,7 @@ pub const CLASSIC: Palette = Palette {
     placeholder: 0x222222,
     menu: 0x1A1A1A,
     surface_lo: 0x111111,
-    row_div: 0x1E1E1E,
+    row_div: 0x333333,
     info_bg: 0x132229,
     warn_bg: 0x1E1A12,
     toast: 0x202020,
