@@ -10,6 +10,8 @@ use crate::player::PlayerPanel;
 pub enum PanelAct {
     /// Modern settings list: the subtitle list (subtitles and spoken languages).
     OpenSubtitles,
+    /// The sound tracks of the file: the same list, which holds them under "Spoken language".
+    OpenAudio,
     Speed(f32),
     /// Modern settings list: the episode list panel (the same one the bar's list button opens).
     OpenEpisodes,
@@ -89,6 +91,9 @@ impl AppState {
                 out.push(("Picture".to_string(), false, Some(PanelAct::Open(PlayerPanel::Look))));
                 if self.modern() && !self.player_shows_subs_button() {
                     out.push(("Subtitles".to_string(), false, Some(PanelAct::OpenSubtitles)));
+                }
+                if p.file_tracks.iter().filter(|t| t.kind == crate::player::TrackKind::Audio).count() >= 2 {
+                    out.push(("Audio".to_string(), false, Some(PanelAct::OpenAudio)));
                 }
                 if p.episodes.len() > 1 {
                     out.push(("Episodes".to_string(), false, Some(PanelAct::OpenEpisodes)));
@@ -306,7 +311,7 @@ impl AppState {
                 self.toggle_rtx_hdr(db);
                 self.player_look_changed();
             }
-            Some(PanelAct::OpenSubtitles) => self.open_subtitles_list(),
+            Some(PanelAct::OpenSubtitles | PanelAct::OpenAudio) => self.open_subtitles_list(),
             Some(PanelAct::Speed(s)) => {
                 if let Some(p) = self.player.as_mut() {
                     p.speed = s;

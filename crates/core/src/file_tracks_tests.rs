@@ -547,3 +547,16 @@ fn a_subtitle_setting_on_starts_a_full_track_in_the_language_before_a_forced_one
     st.on_file_tracks(forced_first, Some(1), Some(1));
     assert_eq!(st.player.as_ref().unwrap().file_sub, None);
 }
+
+#[test]
+fn the_player_menu_has_an_audio_row_when_the_file_has_two_or_more_sound_tracks() {
+    let (_db, mut st) = fresh();
+    let has = |st: &mut AppState| {
+        st.player.as_mut().unwrap().panel = crate::player::PlayerPanel::Menu;
+        st.player_panel_items().iter().any(|(n, _, _)| n == "Audio")
+    };
+    st.on_file_tracks(vec![track(1, TrackKind::Audio, "jpn", "")], None, None);
+    assert!(!has(&mut st), "one sound track is no choice");
+    st.on_file_tracks(mkv(), None, None);
+    assert!(has(&mut st));
+}
