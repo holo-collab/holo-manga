@@ -38,14 +38,10 @@ pub fn draw_text_dialog_at(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     let pal = palette(st);
     let d = st.density;
     glass::draw_scrim(batch, pal, Rect::new(0.0, 0.0, st.window_w(), st.height));
-    if !pal.square {
-        // This layer is drawn over the finished window, with nothing captured behind it: the panel
-        // is the glass colour, solid, with Frosted glass on or off.
-        glass::draw_dialog_frame(batch, pal, d, t.panel, glass::Fill::Solid, crate::draw_ui::bg(st));
-    } else {
-        batch.rect(t.panel, Rgba::hex(pal.menu), 0.0);
-        batch.outline(t.panel, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);
-    }
+    // This layer is drawn over the finished window, with nothing captured behind it: the panel is
+    // the glass colour, solid, with Frosted glass on or off. Classic's is the alert's own square flat
+    // panel with its plain edge (no accent outline: the alert has none).
+    glass::draw_dialog_frame(batch, pal, d, t.panel, glass::Fill::Solid, crate::draw_ui::bg(st));
     let pad = gp::DIALOG_PAD_DP * d;
     let room = t.panel.w - 2.0 * pad;
     let (tem, bem) = (pal.px(Role::Heading, d), pal.px(Role::Body, d));
@@ -60,32 +56,19 @@ pub fn draw_text_dialog_at(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             r.text(gl, batch, line, t.panel.x + pad, label_baseline(y, gp::ALERT_LINE_DP * d, bem), bem, room, Rgba::hex(ink), pal.weight(Role::Body));
         }
     }
+    // The field: Modern's filled capsule; Classic's a flat dark well with the accent line under it.
     if !pal.square {
         glass::draw_search_field(batch, pal, d, t.field, t.field.h * 0.5, 1.0);
-        glass::draw_secondary_button(gl, r, batch, pal, d, t.cancel, "Cancel");
-        // In big-screen mode a button is plain until the highlight is on it (the window draws that).
-        if st.big_on() {
-            glass::draw_secondary_button(gl, r, batch, pal, d, t.ok, "OK");
-        } else {
-            crate::grow::flat_lenses(|| glass::draw_button(gl, r, batch, pal, d, t.ok, "OK", manga_core::ui::ui_parts::ButtonKind::Primary, false));
-        }
     } else {
-        // A dark well with the accent line under it; Cancel a flat lighter square.
         batch.rect(t.field, Rgba::hex(pal.bg), 0.0);
         batch.rect(Rect::new(t.field.x, t.field.y + t.field.h - 2.0 * d, t.field.w, 2.0 * d), Rgba::hex(pal.accent), 0.0);
-        batch.rect(t.cancel, Rgba::hex(pal.div), 0.0);
-        let em = pal.px(Role::Button, d);
-        let lw = r.measure("Cancel", em, t.cancel.w, pal.weight(Role::Button));
-        r.text(gl, batch, "Cancel", t.cancel.x + (t.cancel.w - lw) * 0.5, label_baseline(t.cancel.y, t.cancel.h, em), em, t.cancel.w, Rgba::hex(pal.text), pal.weight(Role::Button));
-        if st.big_on() {
-            batch.rect(t.ok, Rgba::hex(pal.div), 0.0);
-            let ow = r.measure("OK", em, t.ok.w, pal.weight(Role::Button));
-            r.text(gl, batch, "OK", t.ok.x + (t.ok.w - ow) * 0.5, label_baseline(t.ok.y, t.ok.h, em), em, t.ok.w, Rgba::hex(pal.text), pal.weight(Role::Button));
-        } else {
-            // Square like Cancel (this window is drawn outside the page's square mode) and the same size of words.
-            batch.rect(t.ok, Rgba::hex(pal.accent), 0.0);
-            let ow = r.measure("OK", em, t.ok.w, pal.weight(Role::Button));
-            r.text(gl, batch, "OK", t.ok.x + (t.ok.w - ow) * 0.5, label_baseline(t.ok.y, t.ok.h, em), em, t.ok.w, Rgba::hex(pal.on_accent), pal.weight(Role::Button));
-        }
+    }
+    // The buttons are the alert's own in every look (Classic's square flat ones included).
+    glass::draw_secondary_button(gl, r, batch, pal, d, t.cancel, "Cancel");
+    // In big-screen mode a button is plain until the highlight is on it (the window draws that).
+    if st.big_on() {
+        glass::draw_secondary_button(gl, r, batch, pal, d, t.ok, "OK");
+    } else {
+        crate::grow::flat_lenses(|| glass::draw_button(gl, r, batch, pal, d, t.ok, "OK", manga_core::ui::ui_parts::ButtonKind::Primary, false));
     }
 }

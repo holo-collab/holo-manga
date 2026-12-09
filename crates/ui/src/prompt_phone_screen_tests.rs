@@ -147,7 +147,7 @@ fn modern_is_rounded_and_classic_is_square_and_flat() {
     let t = st.phone_prompt_rects().unwrap();
     let pal = palette(&st);
     let hex = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8];
-    assert_eq!(at(&px, t.panel.x + 6.0, t.panel.y + 6.0), hex(pal.menu), "Classic's panel is square: plain colour to its corners");
+    assert_eq!(at(&px, t.panel.x + 6.0, t.panel.y + 6.0), hex(pal.glass), "Classic's panel is square, the alert's plain colour to its corners");
     assert_eq!(at(&px, t.field.x + 2.0, t.field.y + 2.0), hex(pal.bg), "a flat square field");
     assert_ne!(at(&px, t.field.x + 20.0, t.field.y + t.field.h - 1.0), hex(pal.bg), "with the accent line under it");
     // No shadow: just outside the panel is the dimmed page, the same on both sides (the page is
@@ -201,7 +201,7 @@ fn classics_ok_is_the_accent_filled_square_and_cancel_a_flat_grey_one() {
     let pal = palette(&st);
     let hex = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8];
     assert_eq!(at(&px, t.ok.x + 4.0, t.ok.y + 4.0), hex(pal.accent), "OK is filled to its square corner");
-    assert_eq!(at(&px, t.cancel.x + 4.0, t.cancel.y + 4.0), hex(pal.div), "Cancel is flat grey to its square corner");
+    assert_eq!(at(&px, t.cancel.x + 4.0, t.cancel.y + 4.0), hex(0x363639), "Cancel is the alert's flat grey to its square corner");
 }
 
 /// Classic is the light look: its question box has no glass, frost, shadow or rounded part, and
