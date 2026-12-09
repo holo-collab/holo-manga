@@ -105,7 +105,7 @@ fn modern_more_stands_as_the_board_the_app_row_then_cards_twelve_apart() {
     let (_db, st) = phone(Look::Modern);
     let (d, hb) = (st.density, st.header_bottom());
     let app = st.more_app_rect().expect("the app row");
-    assert_eq!((app.y, app.h), (hb + 11.0 * d, 60.0 * d), "16 under the header's controls, one two-line row");
+    assert_eq!((app.y, app.h), (hb + 11.0 * d, gp::TILE_ROW_DP * d), "16 under the header's controls, one tile row");
     assert_eq!((app.x, app.w), (16.0 * d, W - 32.0 * d));
     let top = |r: MoreRow| st.more_row_y(r).0;
     assert_eq!(top(DownloadedOnly), app.y + app.h + 12.0 * d);

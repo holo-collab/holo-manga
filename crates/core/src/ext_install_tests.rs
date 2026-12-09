@@ -152,7 +152,7 @@ fn every_installed_extension_has_a_reachable_remove_behind_its_more_button_in_bo
             let (row, main, more) = tap_more(&mut st, &pkg, &db);
             seen += 1;
             let d = st.density;
-            assert!((main.x - (more.x + more.w) - 8.0 * d).abs() < 0.5, "{tag}: gap between the buttons");
+            assert!((main.x - (more.x + more.w) - crate::ui::EXT_ROW_MORE_GAP_DP * d).abs() < 0.5, "{tag}: gap between the buttons");
             let card = st.ext_row_card(row.x, row.w, row.y);
             assert!(main.x + main.w <= card.x + card.w - 8.0 * d, "{tag}: the text button sits inside its card");
             assert!(main.x + main.w <= card.x + card.w, "{tag}");

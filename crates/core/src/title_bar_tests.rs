@@ -47,7 +47,7 @@ fn the_name_has_room_to_breathe_in_its_capsule() {
     assert_eq!(t.back.h, 56.0 * d, "and Back is as high as the capsule");
     assert_eq!(t.title_x - cap.x, 20.0 * d, "the name starts 20 in");
     let list = t.list.expect("two chapters: a list button");
-    assert_eq!(list.x - (t.title_x + t.title_w), 12.0 * d, "and keeps 12 from the first button");
+    assert_eq!(list.x - (t.title_x + t.title_w), MEDIA_NAME_GAP_DP * d, "and keeps the name gap from the first button (the icon's own empty edge makes it 12 to the ink)");
 }
 
 #[test]
@@ -70,7 +70,7 @@ fn a_long_name_stops_short_of_the_buttons_at_every_size() {
             sized(&mut st, w, h, d);
             let t = st.reader_top_buttons(translate);
             let first = t.translate.or(t.list).unwrap_or(t.settings);
-            assert!(t.title_x + t.title_w + 12.0 * d <= first.x + 0.01, "{w}: the name keeps 12 dp from the first button");
+            assert!(t.title_x + t.title_w + MEDIA_NAME_GAP_DP * d <= first.x + 0.01, "{w}: the name keeps its gap from the first button");
             assert!(t.title_w > 40.0 * d, "{w} translate={translate}: the name has room");
         }
         if w / d < 360.0 {
@@ -80,7 +80,7 @@ fn a_long_name_stops_short_of_the_buttons_at_every_size() {
         sized(&mut st, w, h, d);
         let (x, room) = st.player_title_room();
         let stop = st.player_list_rect().x;
-        assert!(x + room + 12.0 * d <= stop + 0.01, "{w}: the player's name keeps 12 dp from the list button");
+        assert!(x + room + MEDIA_NAME_GAP_DP * d <= stop + 0.01, "{w}: the player's name keeps its gap from the list button");
         assert_eq!(x, st.player_top_capsule().x + 20.0 * d);
     }
 }

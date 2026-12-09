@@ -513,6 +513,10 @@ pub struct CardPads {
     pub clear_tl: Option<f32>,
     pub clear_br: Option<f32>,
     pub line_gap: Option<f32>,
+    /// How far each divider's start is from the words of the row under it (dp, nearest letter within 12 dp).
+    pub divider_offsets: Vec<f32>,
+    /// The distance from each divider to the next (dp): the pitch of the card's rows.
+    pub pitches: Vec<f32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -788,7 +792,28 @@ pub fn audit_page(st: &AppState, inst: &[Instance]) -> PageAudit {
             }
         }
         let line_gap = bands.windows(2).filter(|w| !rules.iter().any(|y| *y > w[0][1] - 1.0 && *y < w[1][0] + 1.0)).map(|w| w[1][0] - w[0][1]).fold(None, |m: Option<f32>, g| Some(m.map_or(g, |m| m.max(g))));
+        // The dividers (thin rules shorter than the card): each starts where the words of the row under it start,
+        // and rows of one line are one height.
+        let mut div_rules: Vec<[f32; 4]> = inst
+            .iter()
+            .filter(|i| i.params[3] == KIND_SHAPE && i.params[2] == 0.0)
+            .map(dp)
+            .filter(|r| r[3] < 2.5 && r[2] > 0.4 * c[2] && r[2] < c[2] - 2.0 && inside(r, c))
+            .collect();
+        div_rules.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        let letters: Vec<[f32; 4]> = inst.iter().filter(|i| i.params[3] == KIND_GLYPH).map(dp).filter(|r| inside(r, c)).collect();
+        let mut divider_offsets = Vec::new();
+        for (k, rl) in div_rules.iter().enumerate() {
+            let next = div_rules.get(k + 1).map_or(rl[1] + 100.0, |n| n[1]);
+            let near = letters.iter().filter(|g| g[1] >= rl[1] && g[1] < next && (g[0] - rl[0]).abs() < 12.0).map(|g| (g[0] - rl[0]).abs()).fold(f32::MAX, f32::min);
+            if near < f32::MAX {
+                divider_offsets.push(near);
+            }
+        }
+        let pitches: Vec<f32> = div_rules.windows(2).map(|w| w[1][1] - w[0][1]).filter(|p| *p < 100.0).collect();
         out.cards.push(CardPads {
+            divider_offsets,
+            pitches,
             top: (!cut_top).then_some(top - c[1]),
             bottom: (!cut_bottom).then_some(c[1] + c[3] - bottom),
             left: left - c[0],
@@ -868,6 +893,10 @@ pub fn tolerance(kind: usize, d: f32) -> f32 {
 /// pixels (a line's place is rounded to a pixel, a dp is one pixel on a computer's screen).
 pub fn asymmetry_dp(d: f32) -> f32 {
     ASYMMETRY_DP.max(2.0 / d)
+}
+
+fn gp_one_line() -> f32 {
+    manga_core::ui::glass_parts::ROW_MIN_ONE_DP
 }
 
 /// The kinds of number the audit compares across pages.
@@ -960,6 +989,18 @@ pub fn flags(all: &[(String, PageAudit)]) -> Vec<(String, &'static str, f32, f32
             }
         }
         for c in &a.cards {
+            // A divider starts where its row's words start (letters' own side bearing is under a dp).
+            for o in &c.divider_offsets {
+                if *o > 2.0_f32.max(2.5 / a.density.max(1.0)) {
+                    out.push((name.clone(), "divider starts off its row's words", *o, 0.0));
+                }
+            }
+            // One-line rows (50 to 59 dp: a two-line row is 60) are all the shared one-line height.
+            for p in &c.pitches {
+                if (50.0..59.5).contains(p) && (p - gp_one_line()).abs() > 0.6 {
+                    out.push((name.clone(), "one-line row height", *p, gp_one_line()));
+                }
+            }
             if let (Some(t), Some(b)) = (c.top, c.bottom) {
                 if (t - b).abs() > asymmetry_dp(a.density.max(1.0)) {
                     out.push((name.clone(), "top differs from bottom", t, b));

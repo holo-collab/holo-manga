@@ -1104,8 +1104,8 @@ mod tests {
                 let card_right = card.x + card.w;
                 assert!(near(e.x + e.w * 0.5, card_right - 26.0 * d), "centre 26 from the card edge");
                 assert!(near(e.y + 22.0 * d, card.y + 30.0 * d));
-                // The words stop 12 before the box.
-                assert!(near(g.text_x + g.text_w, e.x - 12.0 * d));
+                // The words run to the box's own left edge: its empty 12 dp (the glyph's ink stands at its right end) is the gap.
+                assert!(near(g.text_x + g.text_w, e.x));
             }
         }
     }

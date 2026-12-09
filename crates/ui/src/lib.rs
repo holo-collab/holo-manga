@@ -17,6 +17,8 @@ mod big_keyboard_draw;
 pub(crate) mod loading;
 #[cfg(test)]
 mod loading_tests;
+#[cfg(test)]
+mod shared_marks_tests;
 mod round_icons;
 mod sheet_bar;
 mod list_part;

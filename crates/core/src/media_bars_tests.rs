@@ -109,10 +109,10 @@ fn the_top_bar_holds_back_the_words_translate_and_settings() {
     assert_eq!(list.x + list.w, t.settings.x, "the list button beside settings");
     assert_eq!(translate.x + translate.w, list.x, "translate beside the list button");
     assert_eq!(t.title_x, cap.x + 20.0 * D, "the name starts 20 inside the capsule");
-    assert_eq!(t.title_x + t.title_w + 12.0 * D, translate.x, "and stops 12 before translate begins");
+    assert_eq!(t.title_x + t.title_w + MEDIA_NAME_GAP_DP * D, translate.x, "and stops its gap before translate begins");
     let plain = st.reader_top_buttons(false);
     assert!(plain.translate.is_none());
-    assert_eq!(plain.title_x + plain.title_w + 12.0 * D, list.x, "without translate the name runs to the list button");
+    assert_eq!(plain.title_x + plain.title_w + MEDIA_NAME_GAP_DP * D, list.x, "without translate the name runs to the list button");
     assert_eq!(st.reader_settings_button(), t.settings);
 }
 

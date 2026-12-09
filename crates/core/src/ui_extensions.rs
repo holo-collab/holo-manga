@@ -377,7 +377,7 @@ impl AppState {
         let h = if self.modern_look() { 36.0 } else { 30.0 } * d;
         let main = Rect::new(x, row_top + (row_h - h) * 0.5, w, h);
         // The more button is only its three dots (a plain glyph); its touch area is larger.
-        let more = installed.then(|| Rect::new(x - EXT_MORE_GAP_DP * d - EXT_MORE_W_DP * d, main.y, EXT_MORE_W_DP * d, h));
+        let more = installed.then(|| Rect::new(x - EXT_ROW_MORE_GAP_DP * d - EXT_MORE_W_DP * d, main.y, EXT_MORE_W_DP * d, h));
         (main, more)
     }
 
@@ -386,7 +386,7 @@ impl AppState {
     pub fn ext_menu_right(&self, dots: Rect) -> f32 {
         let d = self.density;
         let w = if self.glass_page() { 68.0 } else { 80.0 } * d;
-        dots.x + dots.w + EXT_MORE_GAP_DP * d + w
+        dots.x + dots.w + EXT_ROW_MORE_GAP_DP * d + w
     }
 
     /// The card an extension row sits in, as the drawing puts it.
@@ -406,7 +406,7 @@ impl AppState {
         if !installed {
             return 0.0;
         }
-        (EXT_MORE_GAP_DP + (EXT_MORE_W_DP + EXT_MORE_INK_DP) * 0.5) * self.density
+        (EXT_ROW_MORE_GAP_DP + (EXT_MORE_W_DP + EXT_MORE_INK_DP) * 0.5) * self.density
     }
 
     /// The button at the right of the updates strip and the needed banner.
@@ -446,9 +446,11 @@ impl AppState {
     }
 }
 
-/// The gap between an installed row's more button and its text button: with the empty edge of the
-/// dots' box (2.65 dp each side) the dots stand 7.7 dp from the button, near the 8 dp the words keep from the dots.
-pub const EXT_MORE_GAP_DP: f32 = 5.0;
+/// The gap between an installed row's more button and its text button (the add-on rows keep their own, `EXT_MORE_GAP_DP`).
+pub const EXT_MORE_GAP_DP: f32 = 8.0;
+/// The same on the extension rows: with the empty edge of the dots' box (2.65 dp each side) the dots stand 7.7 dp
+/// from the button, near the 8 dp the words keep from the dots.
+pub const EXT_ROW_MORE_GAP_DP: f32 = 5.0;
 /// The width of the three dots themselves (the touch area round them is 44 dp).
 pub const EXT_MORE_W_DP: f32 = 20.0;
 
