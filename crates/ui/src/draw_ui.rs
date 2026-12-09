@@ -5114,9 +5114,12 @@ fn draw_extensions_body(
                 let card = Rect::new(cx + PAGE_INSET * d, y, cw - 2.0 * PAGE_INSET * d, rh);
                 batch.rect(card, Rgba::hex(pal.card), pal.r_card * d);
                 // The icon and the words stand where a row's do (the shared row grid).
-                let g = gp::row_grid(card, gp::RowLead::Icon, gp::RowEnd::None, d);
+                // The puzzle sits in a tile like the list's letter tiles, so the two columns line up.
+                let g = gp::row_grid(card, gp::RowLead::Slot, gp::RowEnd::None, d);
                 let lead = g.lead.unwrap_or_default();
-                glass::draw_lead_icon(batch, LineIcon::Puzzle, lead.x, lead.y + lead.h * 0.5, 22.0 * d, glass::glass_ink(pal, false));
+                let tile = Rect::new(lead.x, y + (rh - 44.0 * d) * 0.5, 44.0 * d, 44.0 * d);
+                batch.rect(tile, Rgba::hex(pal.accent).with_alpha(0.18), gp::INNER_R_DP * d);
+                glass::draw_lead_icon(batch, LineIcon::Puzzle, tile.x + tile.w * 0.5 - 11.0 * d, tile.y + tile.h * 0.5, 22.0 * d, Rgba::hex(pal.accent));
                 let b = st.ext_banner_button(y);
                 let tx = g.text_x;
                 let tw = b.x - tx - 10.0 * d;
