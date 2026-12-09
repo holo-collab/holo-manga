@@ -25,6 +25,7 @@ int hm_stats(void *h, char *dst, size_t cap) { return 0; }
 
 #import <AVFoundation/AVFoundation.h>
 #import <OpenGLES/EAGL.h>
+#import <QuartzCore/QuartzCore.h>
 #import <OpenGLES/ES3/gl.h>
 #include <dlfcn.h>
 #include <mpv/client.h>
@@ -52,6 +53,7 @@ int hm_stats(void *h, char *dst, size_t cap) { return 0; }
     int cue_changed;
     NSThread *events;
     int64_t frames_drawn;
+    double render_ms_sum;   // time spent drawing and reading back, summed over frames_drawn
 }
 @end
 
@@ -64,6 +66,7 @@ static void render_now(HoloMpv *s) {
     if (s->closing || !s->rc) return;
     [EAGLContext setCurrentContext:s->gl];
     uint64_t fl = mpv_render_context_update(s->rc);
+    CFTimeInterval t0 = CACurrentMediaTime();
     if (!(fl & MPV_RENDER_UPDATE_FRAME)) return;
     int64_t dw = 0, dh = 0;
     mpv_get_property(s->m, "dwidth", MPV_FORMAT_INT64, &dw);
@@ -109,6 +112,7 @@ static void render_now(HoloMpv *s) {
         s->frames_drawn++;
     }
     [s->lock unlock];
+    s->render_ms_sum += (CACurrentMediaTime() - t0) * 1000.0;
     mpv_render_context_report_swap(s->rc);
 }
 
@@ -396,6 +400,8 @@ int hm_stats(void *h, char *dst, size_t cap) {
     mpv_get_property(s->m, "decoder-frame-drop-count", MPV_FORMAT_INT64, &dec);
     mpv_get_property(s->m, "dwidth", MPV_FORMAT_INT64, &dw);
     mpv_get_property(s->m, "dheight", MPV_FORMAT_INT64, &dh);
+    int64_t delayed = 0;
+    mpv_get_property(s->m, "vo-delayed-frame-count", MPV_FORMAT_INT64, &delayed);
     // The average brightness of a sample of the newest picture (0 to 255): tells a black picture from a real one.
     long long sum = 0, cnt = 0;
     [s->lock lock];
@@ -406,7 +412,7 @@ int hm_stats(void *h, char *dst, size_t cap) {
     [s->lock unlock];
     char *codec = mpv_get_property_string(s->m, "video-codec");
     char *hw = mpv_get_property_string(s->m, "hwdec-current");
-    snprintf(dst, cap, "brightness %lld, %lldx%lld, dropped by the screen %lld, by the decoder %lld, drawn %lld, fps %.1f, decoder %s, hwdec %s", cnt ? sum / cnt : -1, (long long)dw, (long long)dh, (long long)vo, (long long)dec, (long long)s->frames_drawn, get_d(s, "estimated-vf-fps", 0), codec ?: "?", hw ?: "no");
+    snprintf(dst, cap, "brightness %lld, %lldx%lld, dropped by the screen %lld, by the decoder %lld, delayed %lld, drawn %lld (%.1f ms each), fps %.1f, decoder %s, hwdec %s", cnt ? sum / cnt : -1, (long long)dw, (long long)dh, (long long)vo, (long long)dec, (long long)delayed, (long long)s->frames_drawn, s->frames_drawn ? s->render_ms_sum / s->frames_drawn : 0.0, get_d(s, "estimated-vf-fps", 0), codec ?: "?", hw ?: "no");
     if (codec) mpv_free(codec);
     if (hw) mpv_free(hw);
     return 1;
