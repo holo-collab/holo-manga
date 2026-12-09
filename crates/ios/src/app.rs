@@ -1848,10 +1848,16 @@ pub fn start() {
     }
     // `--hls-cancel-all` stops every stream download the system has running for the app, and forgets them.
     if args.iter().any(|a| a == "--hls-cancel-all") {
-        for j in crate::hls::parse_list(&crate::hls::list()) {
-            crate::hls::cancel(j.n);
-            log::info!("hls-cancel-all: job {} cancelled", j.n);
-        }
+        // The system reports its tasks a moment after the app starts: asked again a few times.
+        let _ = std::thread::Builder::new().name("hls-cancel-all".into()).spawn(|| {
+            for _ in 0..6 {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                for j in crate::hls::parse_list(&crate::hls::list()).into_iter().filter(|j| !j.done) {
+                    crate::hls::cancel(j.n);
+                    log::info!("hls-cancel-all: job {} cancelled", j.n);
+                }
+            }
+        });
     }
     if args.iter().any(|a| a == "--hls-delete") {
         app.state.cmds.push(AppCmd::DeleteDownloadedChapter { downloaded_path: paths.downloads().join("test/hls/c1").display().to_string() });
