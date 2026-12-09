@@ -43,6 +43,8 @@ int hm_stats(void *h, char *dst, size_t cap) { return 0; }
     dispatch_queue_t q;
     GLuint fbo, tex;
     int fw, fh;
+    GLuint pbo[2];     // the picture is read back through two buffers, so the graphics chip is not waited for
+    int pbo_cur, pbo_valid[2], pbo_w[2], pbo_h[2];
     NSLock *lock;
     uint8_t *pub;      // the newest picture (RGBA), guarded by `lock`
     size_t pub_cap;
@@ -87,6 +89,13 @@ static void render_now(HoloMpv *s) {
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s->tex, 0);
         s->fw = tw;
         s->fh = th;
+        if (!s->pbo[0]) glGenBuffers(2, s->pbo);
+        for (int i = 0; i < 2; i++) {
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, s->pbo[i]);
+            glBufferData(GL_PIXEL_PACK_BUFFER, (GLsizeiptr)tw * th * 4, NULL, GL_STREAM_READ);
+            s->pbo_valid[i] = 0;
+        }
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
     mpv_opengl_fbo f = {.fbo = (int)s->fbo, .w = tw, .h = th, .internal_format = 0};
@@ -96,22 +105,39 @@ static void render_now(HoloMpv *s) {
     // mpv leaves its own state bound: the picture is read from our surface again.
     glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
     glReadBuffer(GL_COLOR_ATTACHMENT0);
-    size_t need = (size_t)tw * th * 4;
-    [s->lock lock];
-    if (s->pub_cap < need) {
-        free(s->pub);
-        s->pub = malloc(need);
-        s->pub_cap = s->pub ? need : 0;
+    // Ask for this picture's pixels into one buffer, and take the previous picture's out of the other.
+    int cur = s->pbo_cur, prev = 1 - cur;
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, s->pbo[cur]);
+    glReadPixels(0, 0, tw, th, GL_RGBA, GL_UNSIGNED_BYTE, 0);
+    s->pbo_w[cur] = tw;
+    s->pbo_h[cur] = th;
+    s->pbo_valid[cur] = 1;
+    if (s->pbo_valid[prev]) {
+        int pw = s->pbo_w[prev], ph = s->pbo_h[prev];
+        size_t need = (size_t)pw * ph * 4;
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, s->pbo[prev]);
+        const void *src = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, (GLsizeiptr)need, GL_MAP_READ_BIT);
+        if (src) {
+            [s->lock lock];
+            if (s->pub_cap < need) {
+                free(s->pub);
+                s->pub = malloc(need);
+                s->pub_cap = s->pub ? need : 0;
+            }
+            if (s->pub) {
+                memcpy(s->pub, src, need);
+                s->pub_w = pw;
+                s->pub_h = ph;
+                s->pub_new = 1;
+                s->frames_drawn++;
+            }
+            [s->lock unlock];
+            glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+        }
     }
-    if (s->pub) {
-        glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        glReadPixels(0, 0, tw, th, GL_RGBA, GL_UNSIGNED_BYTE, s->pub);
-        s->pub_w = tw;
-        s->pub_h = th;
-        s->pub_new = 1;
-        s->frames_drawn++;
-    }
-    [s->lock unlock];
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    s->pbo_cur = prev;
     s->render_ms_sum += (CACurrentMediaTime() - t0) * 1000.0;
     mpv_render_context_report_swap(s->rc);
 }
@@ -201,6 +227,14 @@ void *hm_open(const char *url, const char *headers, int64_t resume_ms, const cha
         set_str(s, "demuxer-max-bytes", "64MiB");
         set_str(s, "demuxer-max-back-bytes", "16MiB");
         set_str(s, "cache", "yes");
+        // The cheapest drawing: no extra filtering, dithering or debanding (the picture is drawn at its own size).
+        set_str(s, "scale", "bilinear");
+        set_str(s, "dscale", "bilinear");
+        set_str(s, "cscale", "bilinear");
+        set_str(s, "dither", "no");
+        set_str(s, "deband", "no");
+        set_str(s, "correct-downscaling", "no");
+        set_str(s, "blend-subtitles", "no");
         set_str(s, "network-timeout", "30");
         set_str(s, "tls-verify", "yes");
         if (resume_ms > 0) {
