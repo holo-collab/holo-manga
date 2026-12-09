@@ -1573,20 +1573,6 @@ pub(crate) fn draw_edge_fade(batch: &mut Batch, width: f32, from: f32, to: f32, 
     }
 }
 
-/// The wash behind the bar at the bottom of a page: the page colour growing to its strength
-/// over `height`, in even steps (the mockup's `.fade`).
-pub(crate) fn draw_bottom_fade(batch: &mut Batch, pal: &Palette, d: f32, width: f32, bottom: f32, height: f32, page: u32) {
-    if pal.fade_alpha <= 0.0 {
-        return;
-    }
-    const STEPS: usize = 26;
-    let h = height / STEPS as f32;
-    for i in 0..STEPS {
-        let a = pal.fade_alpha * (i as f32 + 0.5) / STEPS as f32;
-        batch.rect(Rect::new(0.0, bottom - height + i as f32 * h, width, h + 0.5 * d.min(1.0)), Rgba::hex(page).with_alpha(a), 0.0);
-    }
-}
-
 #[cfg(all(test, feature = "wgpu"))]
 mod board_tests {
     //! Every glass part drawn once on a phone-sized page, so the parts nothing uses yet are

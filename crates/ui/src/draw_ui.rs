@@ -266,9 +266,7 @@ fn draw_app_frame(
             crate::library_draw::measure_words(r, st);
             if st.floating_bar() && !st.bottom_bar_hidden_by_keyboard() {
                 batch.mark_controls();
-                // The page colour washed up behind the bar (it is part of what the bar blurs).
-                let (w, h, fade_h) = (st.width, st.height, 130.0 * st.density);
-                glass::draw_bottom_fade(batch, pal, st.density, w, h, fade_h, bg(st));
+                // (No wash behind the bar: the page simply passes under it, as under the kit's.)
             }
             draw_main_header(gl, r, batch, st, tab);
             if tab == MainTab::Library && !st.library_flow() {
@@ -2220,9 +2218,6 @@ pub(crate) fn draw_subpage_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch:
     batch.mark_controls();
     let pal = palette(st);
     crate::library_draw::measure_words(r, st);
-    if !st.bottom_bar_hidden_by_keyboard() {
-        glass::draw_bottom_fade(batch, pal, st.density, st.width, st.height, 130.0 * st.density, bg(st));
-    }
     draw_navigation(gl, r, batch, st, tab);
 }
 
