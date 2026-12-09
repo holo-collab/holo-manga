@@ -7255,7 +7255,8 @@ mod desktop_tests {
         let mut st = AppState::new(1.0);
         assert_eq!(bg(&st), 0x0C0C0C);
         st.desktop = true;
-        assert_eq!(bg(&st), 0x000000);
+        // Classic keeps one page value on every device; Modern's desktop window is pure black.
+        assert_eq!(bg(&st), 0x0C0C0C);
     }
 }
 

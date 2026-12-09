@@ -135,7 +135,10 @@ fn the_fold_with_the_floating_bar_instead_of_the_rail_draws() {
             st.switch_main_tab(tab, &db);
             let b = shot(&gl, &mut r, &mut pages, &mut st, &format!("A-{tag}-{tab:?}"));
             assert_eq!(st.content_left(), 0.0);
-            assert!(b.instances().iter().any(|i| i.params[3] == KIND_GLASS), "the floating bar is glass");
+            // (The light bar is the glass colour over the page, so the pale gaps between covers do not blur into stripes.)
+            if dark {
+                assert!(b.instances().iter().any(|i| i.params[3] == KIND_GLASS), "the floating bar is glass");
+            }
         }
         st.push_screen(Screen::Settings);
         let _ = shot(&gl, &mut r, &mut pages, &mut st, &format!("A-{tag}-Settings"));

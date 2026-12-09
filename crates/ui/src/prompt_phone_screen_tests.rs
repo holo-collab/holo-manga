@@ -188,7 +188,8 @@ fn without_a_keyboard_the_box_is_where_the_computers_is() {
     let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
     let (st, px) = picture(&gl, &mut r, &mut pages, Look::Modern, true, true, category(), "", "", false);
     let t = st.phone_prompt_rects().unwrap();
-    assert_eq!(t, manga_core::ui::glass_parts::text_dialog(W as f32, H as f32, false, D));
+    let (top, free) = st.question_area();
+    assert_eq!(t, manga_core::ui::glass_parts::text_dialog(W as f32, free, false, D).moved(top));
     save("modern-dark-nokeyboard", &px);
     let _ = Rect::new(0.0, 0.0, 1.0, 1.0);
 }

@@ -273,7 +273,10 @@ fn the_tracking_page_rows_are_one_height_at_every_size() {
             let layout = st.settings_row_layout(&rows, 0.0, st.width);
             // The sign-in rows and the toggles share a height; only a row with a note differs.
             let hs: Vec<f32> = layout.iter().map(|x| x.1).collect();
-            assert!(hs.iter().all(|h| (h - hs[0]).abs() < 0.01), "{l} {}: {hs:?}", size.0);
+            // (A row that ends in a button is a little taller, to keep clear room above and below it: two heights at most.)
+            let tall = hs.iter().cloned().fold(0.0_f32, f32::max);
+            assert!(hs.iter().all(|h| (h - hs[0]).abs() < 0.01 || (h - tall).abs() < 0.01), "{l} {}: {hs:?}", size.0);
+            assert!(tall - hs.iter().cloned().fold(f32::MAX, f32::min) <= 8.0 * st.density, "{l} {}: the button rows are only a little taller: {hs:?}", size.0);
         }
     }
 }

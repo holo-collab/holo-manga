@@ -808,7 +808,9 @@ mod tests {
                 [px[i], px[i + 1], px[i + 2]]
             };
             let near = |c: [u8; 3], hex: u32| (0..3).all(|k| (c[k] as i32 - ((hex >> (16 - 8 * k)) & 0xFF) as i32).abs() <= 3);
-            let t = gp::text_dialog(w as f32, h as f32, false, 1.0);
+            // Centred in the free area, as the drawing is.
+            let (top, free) = st.question_area();
+            let t = gp::text_dialog(w as f32, free, false, 1.0).moved(top);
             // The panel's corner is round: the very corner of the box shows the dimmed page, the
             // middle of its left edge the panel.
             assert!(!near(at(t.panel.x + 1.0, t.panel.y + 1.0), pal.glass), "{mode:?}: round corners");

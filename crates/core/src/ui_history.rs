@@ -636,7 +636,9 @@ impl AppState {
     /// The area a question box is centred in: `(top, height)`, from under the top safe area to above the bottom one.
     pub fn question_area(&self) -> (f32, f32) {
         let top = self.top_ins.max(0.0);
-        (top, (self.height - top - self.bot_ins.max(0.0)).max(1.0))
+        // An open keyboard takes the foot of the screen (it covers the bottom safe area too).
+        let foot = if self.keyboard_h > 0.0 { self.keyboard_h } else { self.bot_ins.max(0.0) };
+        (top, (self.height - top - foot).max(1.0))
     }
 
     /// An alert's box and its two buttons, Cancel then the action, centred in the free area.
