@@ -263,6 +263,23 @@ impl Batch {
         }
     }
 
+    /// Scales everything drawn since `from` by `k` about the point (`cx`, `cy`): sizes, places and corner radii.
+    pub fn scale_about(&mut self, from: usize, cx: f32, cy: f32, k: f32) {
+        let from = from.min(self.items.len());
+        for i in &mut self.items[from..] {
+            i.rect = [cx + (i.rect[0] - cx) * k, cy + (i.rect[1] - cy) * k, i.rect[2] * k, i.rect[3] * k];
+            i.params[0] *= k;
+        }
+    }
+
+    /// Moves everything drawn since `from` down by `dy`.
+    pub fn shift_y(&mut self, from: usize, dy: f32) {
+        let from = from.min(self.items.len());
+        for i in &mut self.items[from..] {
+            i.rect[1] += dy;
+        }
+    }
+
     pub fn rect(&mut self, r: Rect, color: Rgba, radius: f32) {
         self.push(r, color.premul(), [0.0; 4], [sq(radius), 0.0, 0.0, KIND_SHAPE], [0.0; 4]);
     }

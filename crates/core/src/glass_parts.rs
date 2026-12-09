@@ -263,7 +263,12 @@ pub const ROW_PAD_X_DP: f32 = 16.0;
 pub const ROW_PAD_Y_DP: f32 = 8.0;
 pub const ROW_GAP_DP: f32 = 12.0;
 pub const ROW_MIN_ONE_DP: f32 = 56.0;
-pub const ROW_MIN_TWO_DP: f32 = 56.0;
+/// A two-line row's words (a 39 dp block, centred) have 11.6 dp of clear space to the row's edge in
+/// Modern and 13.3 in Classic (its words are smaller) when the row is 56 high; a one-line row with
+/// a switch has 14.0. At 59 the two looks have 13.1 and 14.8: both within 1 dp of the switch's,
+/// so a card that starts with one kind of row and ends with the other has the same space at its
+/// top and at its foot.
+pub const ROW_MIN_TWO_DP: f32 = 59.0;
 /// A second line (13 dp text on an 18 dp line) after the first.
 pub const ROW_DESC_LINE_DP: f32 = 18.0;
 pub const LEAD_ICON_DP: f32 = 24.0;
@@ -344,7 +349,7 @@ pub const SUMMARY_SUB_BASE_DP: f32 = SUMMARY_TITLE_BASE_DP + TEXT_CARD_LINE_DP;
 /// How far under its baseline the 13 dp grey line's ink is taken to hang: a line of digits and
 /// short letters ends 0.4 under it, one with tails (g, p, y) 2.7; halfway puts both within 1.1 dp
 /// of the 16 dp at the top.
-pub const SUMMARY_DESC_DP: f32 = 1.5;
+pub const SUMMARY_DESC_DP: f32 = 0.0;
 /// The card's height: the two lines, then the same 16 dp under the grey line's lowest letters.
 pub const SUMMARY_H_DP: f32 = SUMMARY_SUB_BASE_DP + SUMMARY_DESC_DP + TEXT_CARD_PAD_DP;
 
@@ -753,6 +758,14 @@ pub const DIALOG_TOP_DP: f32 = DIALOG_PAD_DP - 4.1;
 pub const DIALOG_BTN_GAP_DP: f32 = 8.0;
 /// A line of an alert's message (15 dp grey words).
 pub const ALERT_LINE_DP: f32 = 20.0;
+/// How far under a message line's box its tails end: the box is 20 high, the 15 dp words stand in
+/// it by their capitals and the tails of g, p and y reach 0.2 em under the baseline, 1.6 short of
+/// the box's foot.
+pub const ALERT_TAIL_DP: f32 = 1.6;
+/// The gap under a line of words (or a field) before the next part of an alert, taken from the
+/// box: the repositories card's clear space under the tails (`TEXT_GAP_DP`), less what the line's
+/// box already holds under its tails.
+pub const DIALOG_GAP_DP: f32 = TEXT_GAP_DP - ALERT_TAIL_DP;
 
 /// How many lines an alert's message takes in `room_dp`, from the letters (the draw side wraps
 /// to the same number). 15 dp words run 7.3 to 7.6 dp a letter; 8.0 is used so a line that wraps once more than the guess never sits against the buttons.
@@ -781,7 +794,8 @@ pub fn alert_lines_at(text: &str, room_dp: f32, max: usize, letter_dp: f32) -> u
 /// the bottom. Returns `(box, [left button, right button])`.
 pub fn dialog(width: f32, height: f32, desc_lines: usize, d: f32) -> (Rect, [Rect; 2]) {
     let btn = BTN_MAIN_DP;
-    let h = (DIALOG_TOP_DP + 22.0 + 6.0 + desc_lines as f32 * ALERT_LINE_DP + 22.0 + btn + DIALOG_BTN_PAD_DP) * d;
+    let msg = if desc_lines > 0 { 6.0 + desc_lines as f32 * ALERT_LINE_DP } else { 0.0 };
+    let h = (DIALOG_TOP_DP + 22.0 + msg + DIALOG_GAP_DP + btn + DIALOG_BTN_PAD_DP) * d;
     let w = (width - 2.0 * DIALOG_SIDE_DP * d).max(1.0);
     let b = Rect::new(DIALOG_SIDE_DP * d, height * 0.45 - h * 0.5, w, h);
     let (pad, gap) = (DIALOG_BTN_PAD_DP * d, DIALOG_BTN_GAP_DP * d);
@@ -821,10 +835,10 @@ pub fn text_dialog(width: f32, height: f32, message: bool, d: f32) -> TextDialog
     text_dialog_lines(width, height, message as usize, d)
 }
 
-/// The gap above the field: 14 under a message; under the title alone 10, so the title's baseline
+/// The gap above the field: the shared gap under a message; under the title alone 10, so the title's baseline
 /// stands as far over the field (14.5) as it stands over a message's first line.
 pub fn text_dialog_gap_dp(lines: usize) -> f32 {
-    if lines > 0 { 14.0 } else { 10.0 }
+    if lines > 0 { DIALOG_GAP_DP } else { 10.0 }
 }
 
 /// The same with `lines` lines of message (a phone's narrow box wraps a long one to two).
@@ -832,7 +846,7 @@ pub fn text_dialog_lines(width: f32, height: f32, lines: usize, d: f32) -> TextD
     let btn = BTN_MAIN_DP;
     let msg = if lines > 0 { 6.0 + lines as f32 * ALERT_LINE_DP } else { 0.0 };
     let to_field = text_dialog_gap_dp(lines);
-    let h = (DIALOG_TOP_DP + 22.0 + msg + to_field + TEXT_FIELD_H_DP + 18.0 + btn + DIALOG_BTN_PAD_DP) * d;
+    let h = (DIALOG_TOP_DP + 22.0 + msg + to_field + TEXT_FIELD_H_DP + TEXT_GAP_DP + btn + DIALOG_BTN_PAD_DP) * d;
     let w = (width - 2.0 * DIALOG_SIDE_DP * d).min(TEXT_DIALOG_W_DP * d).max(1.0);
     let panel = Rect::new((width - w) * 0.5, height * 0.45 - h * 0.5, w, h);
     let (pad, gap) = (DIALOG_BTN_PAD_DP * d, DIALOG_BTN_GAP_DP * d);
@@ -1052,7 +1066,7 @@ mod tests {
 
     #[test]
     fn rows_are_56_for_a_name_and_for_a_name_with_a_grey_line() {
-        assert_eq!([row_min_dp(0), row_min_dp(1), row_min_dp(2), row_min_dp(3)], [56.0, 56.0, 73.0, 91.0]);
+        assert_eq!([row_min_dp(0), row_min_dp(1), row_min_dp(2), row_min_dp(3)], [56.0, ROW_MIN_TWO_DP, 73.0, 91.0]);
         // The text block is centred: the same place for a name and one line, and a name and two.
         let (t1, d1) = row_baselines_dp(60.0, 1);
         assert!((t1 - 26.6).abs() < 0.1 && (d1 - 45.2).abs() < 0.1, "{t1} {d1}");
@@ -1187,7 +1201,7 @@ mod tests {
             assert!(near(r.x - (l.x + l.w), 8.0 * d));
             assert!(near(l.x - b.x, 14.0 * d) && near(b.x + b.w - (r.x + r.w), 14.0 * d));
             assert!(near(b.y + b.h - (l.y + l.h), 14.0 * d));
-            assert!(near(b.h, (DIALOG_TOP_DP + 22.0 + 6.0 + 40.0 + 22.0 + 48.0 + 14.0) * d));
+            assert!(near(b.h, (DIALOG_TOP_DP + 22.0 + 6.0 + 40.0 + DIALOG_GAP_DP + 48.0 + 14.0) * d));
         }
         assert_eq!(alert_lines("Short.", 252.0), 1);
         // Real 15 dp words of 34 letters do not fit 252 dp: the box must already have two lines.

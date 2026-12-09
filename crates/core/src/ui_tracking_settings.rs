@@ -214,7 +214,7 @@ impl AppState {
         let d = self.density;
         let w = self.width.min(460.0 * d);
         let room = (w - 2.0 * gp::DIALOG_SIDE_DP * d) / d - 2.0 * gp::DIALOG_PAD_DP;
-        let lines = if a.text.is_empty() { 0 } else { gp::alert_lines_max(&a.text, room, 2) };
+        let lines = if a.text.is_empty() { 0 } else { self.dialog_lines(&a.text, room, 2) };
         let (b, [c, x]) = gp::dialog(w, self.height, lines, d);
         let dx = (self.width - w) * 0.5;
         let shift = |r: Rect| Rect::new(r.x + dx, r.y, r.w, r.h);

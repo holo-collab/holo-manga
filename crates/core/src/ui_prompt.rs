@@ -312,7 +312,7 @@ impl AppState {
         let w = self.window_w();
         let msg = p.message();
         let room_dp = (w - 2.0 * gp::DIALOG_SIDE_DP * d).min(gp::TEXT_DIALOG_W_DP * d) / d - 2.0 * gp::DIALOG_PAD_DP;
-        let lines = if msg.is_empty() { 0 } else { gp::alert_lines(msg, room_dp).min(2) };
+        let lines = if msg.is_empty() { 0 } else { self.dialog_lines(msg, room_dp, 2) };
         let kb = self.keyboard_h.max(0.0);
         // The box is centred in what is left above the keyboard.
         let above = self.height - kb;

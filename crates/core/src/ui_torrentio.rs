@@ -216,7 +216,7 @@ impl AppState {
         let d = self.density;
         let w = self.width.min(460.0 * d);
         let room = (w - 2.0 * gp::DIALOG_SIDE_DP * d) / d - 2.0 * gp::DIALOG_PAD_DP;
-        let (b, ok) = gp::dialog_one(w, self.height, gp::alert_lines_at(TORRENTIO_NOTICE_TEXT, room, NOTICE_MAX_LINES, NOTICE_LETTER_DP), d);
+        let (b, ok) = gp::dialog_one(w, self.height, self.dialog_lines_at(TORRENTIO_NOTICE_TEXT, room, NOTICE_MAX_LINES, NOTICE_LETTER_DP), d);
         let dx = (self.width - w) * 0.5;
         Some((Rect::new(b.x + dx, b.y, b.w, b.h), Rect::new(ok.x + dx, ok.y, ok.w, ok.h)))
     }

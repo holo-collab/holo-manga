@@ -636,7 +636,7 @@ impl AppState {
         let d = self.density;
         let w = self.width.min(460.0 * d);
         let room = (w - 2.0 * gp::DIALOG_SIDE_DP * d) / d - 2.0 * gp::DIALOG_PAD_DP;
-        let (b, [c, x]) = gp::dialog(w, self.height, gp::alert_lines(text, room), d);
+        let (b, [c, x]) = gp::dialog(w, self.height, self.dialog_lines(text, room, 4), d);
         let dx = (self.width - w) * 0.5;
         let shift = |r: Rect| Rect::new(r.x + dx, r.y, r.w, r.h);
         Some((shift(b), [shift(c), shift(x)]))

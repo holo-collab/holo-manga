@@ -238,7 +238,7 @@ fn no_settings_note_is_cut_on_a_phone() {
                     bad.push(format!("{name}: the row was made for {} name lines, {} drawn", st.settings_name_lines(title, name_room), nlines.len()));
                 }
                 // The row is as tall as the lines drawn.
-                let want = st.settings_row_h2_px(nlines.len().max(1), lines.len());
+                let want = st.settings_row_h_for(kind, nlines.len().max(1), lines.len());
                 if layout[i].2 != lines.len() || (layout[i].1 - want).abs() > 0.5 {
                     bad.push(format!("{name}: row is {:.0} dp for {} note lines; {} name + {} note lines drawn want {:.0} dp", layout[i].1 / d, layout[i].2, nlines.len(), lines.len(), want / d));
                 }

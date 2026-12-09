@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::addons::*;
+use super::glass_parts as gp;
 
 fn device(desktop: bool, look: Look) -> (MangaDb, AppState) {
     let db = MangaDb::open_in_memory().unwrap();
@@ -283,8 +284,12 @@ fn the_page_measures_the_same_as_the_other_settings_pages() {
             let tio = one_line(&st, SettingsSection::Torrentio);
             println!("MEASURE desktop={desktop} {look:?}: browse first ({:.1},{:.1},{:.1}) torrentio first ({:.1},{:.1},{:.1}); one-line rows browse {:?} torrentio {:?}", b0.x, b0.y, b0.w, t0.x, t0.y, t0.w, browse.first().map(|r| r.1.h), tio.first().map(|r| r.1.h));
             assert_eq!((t0.x, t0.y, t0.w), (b0.x, b0.y, b0.w), "{desktop} {look:?}");
-            if let (Some(a), Some(b)) = (browse.first(), tio.first()) {
-                assert_eq!(a.1.h, b.1.h, "{desktop} {look:?} a one-line row is as high as the other pages'");
+            // A row is as high as the shared height for its lines of note (one with none, one with a line).
+            for (sec, row) in [(SettingsSection::Browse, browse.first()), (SettingsSection::Torrentio, tio.first())] {
+                if let Some((i, r)) = row {
+                    let want = if st.settings_rows(sec)[*i].1.is_empty() { gp::ROW_MIN_ONE_DP } else { gp::ROW_MIN_TWO_DP };
+                    assert_eq!(r.h, want * st.density, "{desktop} {look:?} {sec:?}: a row is as high as the other pages'");
+                }
             }
         }
     }

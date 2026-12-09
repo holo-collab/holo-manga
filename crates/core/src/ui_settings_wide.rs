@@ -207,6 +207,15 @@ impl AppState {
         dp * self.density
     }
 
+    /// A row's height (pixels): by its lines, but a row with a button and no more than a line of each
+    /// stays 56 high, its 36 dp button (10 dp clear over and under) being its tallest part.
+    pub fn settings_row_h_for(&self, kind: &SetRowKind, name_lines: usize, lines: usize) -> f32 {
+        if self.modern() && name_lines <= 1 && lines <= 1 && matches!(kind, SetRowKind::Action(a) if !a.is_empty()) {
+            return gp::ROW_MIN_ONE_DP * self.density;
+        }
+        self.settings_row_h2_px(name_lines, lines)
+    }
+
     /// The room a heading takes over its group: its label and the gap to the card, and above it
     /// the gap to the group before (none for the first).
     pub fn settings_heading_h_px(&self, after_rows: bool) -> f32 {
@@ -233,7 +242,7 @@ impl AppState {
                 }
                 let lines = self.settings_note_lines(note, self.settings_note_room_px(kind, fx, fw));
                 let name_lines = self.settings_name_lines(title, self.settings_name_room_px(kind, fx, fw));
-                let h = self.settings_row_h2_px(name_lines, lines);
+                let h = self.settings_row_h_for(kind, name_lines, lines);
                 let out = (y, h, lines);
                 y += h;
                 out

@@ -326,7 +326,7 @@ fn modern_descriptions_are_one_line_unless_the_row_is_marked_two() {
     let d = st.density;
     // Whatever the text and the room, no More row grows past 60 dp, and none is measured.
     for info in st.more_infos().iter() {
-        let want = 56.0;
+        let want = if info.desc.is_empty() { gp::ROW_MIN_ONE_DP } else { gp::ROW_MIN_TWO_DP };
         assert_eq!(info.lines, usize::from(!info.desc.is_empty()), "{}", info.title);
         assert_eq!(info.split, 0);
         assert!(near(info.h, want * d), "{}: {} px", info.title, info.h);
@@ -343,5 +343,5 @@ fn modern_descriptions_are_one_line_unless_the_row_is_marked_two() {
     // Classic has the same one-line rows.
     let mut cl = phone(Look::Classic);
     cl.screen = Screen::Main(MainTab::More);
-    assert!(cl.more_infos().iter().all(|i| near(i.h, 56.0 * d)), "Classic has Modern\'s rows");
+    assert!(cl.more_infos().iter().all(|i| near(i.h, (if i.desc.is_empty() { gp::ROW_MIN_ONE_DP } else { gp::ROW_MIN_TWO_DP }) * d)), "Classic has Modern\'s rows");
 }

@@ -572,12 +572,51 @@ impl AppState {
         self.history_dialog = Some(HistoryDialog { count: 0, title, text, go: go.into(), ext_pkg: None, library_id: None, category_id: None, confirm: Some(confirm) });
     }
 
+    fn dialog_key(text: &str, room_dp: f32) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (text, room_dp.round() as i32).hash(&mut h);
+        h.finish()
+    }
+
+    /// How many lines a question's words take in `room_dp`: what the drawing found when it last
+    /// laid them out, else the guess from their letters.
+    pub fn dialog_lines_at(&self, text: &str, room_dp: f32, max: usize, letter_dp: f32) -> usize {
+        if text.trim().is_empty() {
+            return 0;
+        }
+        let key = Self::dialog_key(text, room_dp);
+        match self.dialog_fit.borrow().iter().find(|(k, _)| *k == key) {
+            Some((_, n)) => (*n).clamp(1, max),
+            None => gp::alert_lines_at(text, room_dp, max, letter_dp),
+        }
+    }
+
+    pub fn dialog_lines(&self, text: &str, room_dp: f32, max: usize) -> usize {
+        self.dialog_lines_at(text, room_dp, max, 8.0)
+    }
+
+    /// The drawing laid the words out in `n` lines.
+    pub fn note_dialog_lines(&self, text: &str, room_dp: f32, n: usize) {
+        let key = Self::dialog_key(text, room_dp);
+        let mut fit = self.dialog_fit.borrow_mut();
+        match fit.iter_mut().find(|(k, _)| *k == key) {
+            Some(e) => e.1 = n,
+            None => {
+                if fit.len() >= 16 {
+                    fit.remove(0);
+                }
+                fit.push((key, n));
+            }
+        }
+    }
+
     /// Where the question's box and its two buttons are: Cancel, then Clear.
     pub fn history_dialog_rects(&self) -> Option<(Rect, [Rect; 2])> {
         self.history_dialog.as_ref()?;
         let text = &self.history_dialog.as_ref()?.text;
         let room = (self.width - 2.0 * gp::DIALOG_SIDE_DP * self.density) / self.density - 2.0 * gp::DIALOG_PAD_DP;
-        Some(gp::dialog(self.width, self.height, gp::alert_lines(text, room), self.density))
+        Some(gp::dialog(self.width, self.height, self.dialog_lines(text, room, 4), self.density))
     }
 
     /// A tap while the question is up: Clear clears this side, Cancel or outside the box only

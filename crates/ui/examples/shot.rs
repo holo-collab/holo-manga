@@ -29,6 +29,14 @@ pub const PAGES: [&str; 24] = [
     "alert", "text-question", "reader-settings", "library-filter", "toast", "toast-undo", "video-error",
 ];
 
+/// The words of a question box: SHOT_LINES=1|2|3 picks a short, medium or long one.
+fn shot_words(by_length: &[&str; 3], usual: &str) -> String {
+    match std::env::var("SHOT_LINES").ok().and_then(|v| v.parse::<usize>().ok()) {
+        Some(n @ 1..=3) => by_length[n - 1].to_string(),
+        _ => usual.to_string(),
+    }
+}
+
 fn cover_pixels(i: usize) -> Vec<u8> {
     let (w, h) = (256usize, 256usize);
     let (base, band, block) = COLS[i % COLS.len()];
@@ -348,12 +356,12 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
         "alert" => {
             fill_library(&db, &mut st, o, 30);
             st.screen = Screen::Main(MainTab::Library);
-            st.history_dialog = Some(HistoryDialog { count: 1, title: "Delete this download?".into(), text: "Lantern Harbor, Chapter 106 comes off this phone. You can download it again later.".into(), go: "Delete".into(), ext_pkg: None, library_id: None, category_id: None, confirm: None });
+            st.history_dialog = Some(HistoryDialog { count: 1, title: "Delete this download?".into(), text: shot_words(&["This chapter comes off the phone.", "Lantern Harbor, Chapter 106 comes off this phone. You can download it again.", "Lantern Harbor, Chapter 106 comes off this phone. You can download it again later from the list of chapters, whenever you want it back."], "Lantern Harbor, Chapter 106 comes off this phone. You can download it again later."), go: "Delete".into(), ext_pkg: None, library_id: None, category_id: None, confirm: None });
         }
         "text-question" => {
             st.screen = Screen::Main(MainTab::More);
             st.set_keyboard_height(if o.keyboard { 300.0 * dv.d } else { 0.0 });
-            st.cmds.push(AppCmd::PromptPrivateSetup { error: "The two passwords didn't match. Try again.".into() });
+            st.cmds.push(AppCmd::PromptPrivateSetup { error: shot_words(&["Passwords did not match.", "The two passwords did not match. Try again with the same one twice.", "The two passwords did not match. Try again, and type the very same words twice so that they match each time."], "The two passwords didn't match. Try again.").into() });
             st.sync_prompt();
         }
         "library-filter" => {
@@ -467,6 +475,8 @@ pub struct PageAudit {
     pub cards: Vec<CardPads>,
     /// The question box over the page, when there is one.
     pub boxed: Option<BoxPads>,
+    /// The pixels in a dp on the screen the page was drawn for.
+    pub density: f32,
 }
 
 /// The spaces inside a question box (an alert, a text question), in dp, read off the ink.
@@ -482,6 +492,9 @@ pub struct BoxPads {
     /// From the title's baseline to the top of the next thing under it, and the gap between the buttons.
     pub title_gap: f32,
     pub button_gap: Option<f32>,
+    /// The clear space from the lowest ink of the message to the next part (the field, or the buttons), and from the field to the buttons.
+    pub message_gap: Option<f32>,
+    pub field_gap: Option<f32>,
 }
 
 /// Reads a question box off a frame: the box is the biggest shape drawn after the scrim, its
@@ -528,7 +541,19 @@ pub fn audit_box(st: &AppState, inst: &[Instance]) -> Option<BoxPads> {
     row.sort_by(|a, b| a[0].total_cmp(&b[0]));
     row.dedup_by(|a, b| (a[0] - b[0]).abs() < 0.5);
     let button_gap = (row.len() == 2).then(|| row[1][0] - (row[0][0] + row[0][2]));
-    Some(BoxPads { title_left, left, right, top, bottom, title_gap: below - base, button_gap })
+    let buttons_top = row.iter().map(|b| b[1]).fold(f32::MAX, f32::min);
+    let field = shapes.iter().filter(|s| s[2] >= 0.8 * panel[2] && s[3] < 46.0 && s[1] + s[3] < buttons_top).max_by(|a, b| a[1].total_cmp(&b[1]));
+    let stop = field.map_or(buttons_top, |f| f[1]);
+    // The last line's foot is its baseline (the middle foot of its letters) and the 3 dp (0.2 em of 15) its tails would hang.
+    let mut feet: Vec<(f32, f32)> = glyphs.iter().filter(|g| g[1] > base && g[1] + g[3] < stop + 1.0).map(|g| (g[1] + g[3] * 0.5, g[1] + g[3])).collect();
+    let low = feet.iter().map(|f| f.0).fold(f32::MIN, f32::max);
+    feet.retain(|f| low - f.0 < 6.0);
+    let mut bl: Vec<f32> = feet.iter().map(|f| f.1).collect();
+    bl.sort_by(f32::total_cmp);
+    let message_foot = if bl.is_empty() { f32::MIN } else { bl[bl.len() / 2] + 3.0 };
+    let message_gap = (message_foot > f32::MIN).then(|| stop - message_foot);
+    let field_gap = field.map(|f| buttons_top - (f[1] + f[3]));
+    Some(BoxPads { title_left, left, right, top, bottom, title_gap: below - base, button_gap, message_gap, field_gap })
 }
 
 struct Line {
@@ -592,7 +617,7 @@ pub fn audit_page(st: &AppState, inst: &[Instance]) -> PageAudit {
         cx >= c[0] && cx <= c[0] + c[2] && cy >= c[1] && cy <= c[1] + c[3]
     };
     // What is drawn inside each card: letters, pictures, small shapes (no rules, no backgrounds).
-    let mut out = PageAudit::default();
+    let mut out = PageAudit { density: d, ..Default::default() };
     let _ = side;
     for c in &cards {
         let (mut lefts, mut rights): (Vec<[f32; 3]>, Vec<[f32; 3]>) = (Vec::new(), Vec::new());
@@ -728,15 +753,21 @@ pub fn audit_page(st: &AppState, inst: &[Instance]) -> PageAudit {
     out
 }
 
-/// How far a card's top and bottom ink may differ: rows centre their words on the capitals, and a
-/// tall letter (l, d, k) rises half a dp above them while the foot is the baseline.
-pub const ASYMMETRY_DP: f32 = 1.5;
+/// How far a card's top and bottom ink may differ (dp): one.
+pub const ASYMMETRY_DP: f32 = 1.0;
 
 /// How far a value may be from its kind's majority: the gaps around a label come from shared
 /// constants, so more than one dp is a real difference; a mark's or card's sides
 /// may differ by a pixel and a bit.
-pub fn tolerance(kind: usize) -> f32 {
-    if kind == 0 || kind == 5 { 1.0 } else { 1.25 }
+pub fn tolerance(kind: usize, d: f32) -> f32 {
+    // A label's place is rounded to a pixel: on a computer's screen (a dp is one pixel) two of them.
+    if kind == 0 || kind == 5 { 1.0_f32.max(2.0 / d) } else { 1.25 }
+}
+
+/// How far a card's top and bottom may differ at a pixel density: 1 dp, but never less than two
+/// pixels (a line's place is rounded to a pixel, a dp is one pixel on a computer's screen).
+pub fn asymmetry_dp(d: f32) -> f32 {
+    ASYMMETRY_DP.max(2.0 / d)
 }
 
 /// The kinds of number the audit compares across pages.
@@ -779,7 +810,7 @@ pub fn flags(all: &[(String, PageAudit)]) -> Vec<(String, &'static str, f32, f32
         for (kind, x) in values(a) {
             // The top and foot of a card follow its rows (content centred in rows of their own
             // heights), so they are compared with each other, not with the majority.
-            if kind != 1 && kind != 2 && (x - m[kind]).abs() > tolerance(kind) {
+            if kind != 1 && kind != 2 && (x - m[kind]).abs() > tolerance(kind, a.density.max(1.0)) {
                 out.push((name.clone(), KINDS[kind], x, m[kind]));
             }
         }
@@ -790,6 +821,14 @@ pub fn flags(all: &[(String, PageAudit)]) -> Vec<(String, &'static str, f32, f32
                     out.push((name.clone(), kind, x, b.left));
                 }
             }
+            // One clear space under the words and the field: the repositories card's.
+            for (kind, g) in [("box message gap", b.message_gap), ("box field gap", b.field_gap)] {
+                if let Some(g) = g {
+                    if (g - 16.0).abs() > 1.25 {
+                        out.push((name.clone(), kind, g, 16.0));
+                    }
+                }
+            }
             if let Some(g) = b.button_gap {
                 if (g - 8.0).abs() > 1.25 {
                     out.push((name.clone(), "box button gap", g, 8.0));
@@ -798,7 +837,7 @@ pub fn flags(all: &[(String, PageAudit)]) -> Vec<(String, &'static str, f32, f32
         }
         for c in &a.cards {
             if let (Some(t), Some(b)) = (c.top, c.bottom) {
-                if (t - b).abs() > ASYMMETRY_DP {
+                if (t - b).abs() > asymmetry_dp(a.density.max(1.0)) {
                     out.push((name.clone(), "top differs from bottom", t, b));
                 }
             }
@@ -825,11 +864,11 @@ pub fn audit_all(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, look: Look, si
         if BOXES.contains(p) {
             a.boxed = if size.contains("desktop") && *p != "alert" {
                 // A computer's text question is drawn by its window, not by the page: draw it the same way.
-                let (title, msg) = if *p == "add-category" { ("Add Category", "") } else { ("Choose a password", "The two passwords didn't match. Try again.") };
+                let (title, msg): (&str, String) = if *p == "add-category" { ("Add Category", String::new()) } else { ("Choose a password", shot_words(&["Passwords did not match.", "The two passwords did not match. Try again with the same one twice.", "The two passwords did not match. Try again, and type the very same words twice so that they match each time."], "The two passwords didn't match. Try again.")) };
                 let mut b = Batch::new();
                 let scrim = manga_draw::Rect::new(0.0, 0.0, st.width, st.height);
                 b.rect(scrim, manga_draw::Rgba::hex(0x000000).with_alpha(0.4), 0.0);
-                manga_ui::text_dialog::draw_text_dialog(gl, r, &mut b, &st, title, msg);
+                manga_ui::text_dialog::draw_text_dialog(gl, r, &mut b, &st, title, &msg);
                 audit_box(&st, b.instances())
             } else {
                 audit_box(&st, &inst)
@@ -849,12 +888,12 @@ pub fn audit_all(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, look: Look, si
 
 pub fn print_audit(size: &str, all: &[(String, PageAudit)]) {
     let m = majority(all);
-    let f = |x: f32, kind: usize| if kind != 1 && kind != 2 && (x - m[kind]).abs() > tolerance(kind) { format!("{x:.1}*") } else { format!("{x:.1}") };
+    let f = |x: f32, kind: usize, d: f32| if kind != 1 && kind != 2 && (x - m[kind]).abs() > tolerance(kind, d) { format!("{x:.1}*") } else { format!("{x:.1}") };
     println!("majority (dp): label baseline to card {:.1} | card top {:.1} | card bottom {:.1} | left {:.1} | right {:.1} | card to next label baseline {:.1}", m[0], m[1], m[2], m[3], m[4], m[5]);
     println!("a * marks a value more than 1 dp from its kind's majority, or a card whose top and bottom differ by more than 1 dp (top and bottom follow the rows, so they are only compared with each other)\n");
     for (name, a) in all {
         if let Some(b) = &a.boxed {
-            println!("{name}: box title left {:.1} | field and buttons left {:.1} | right {:.1} | top {:.1} | bottom {:.1} | title baseline to next {:.1} | button gap {}", b.title_left, b.left, b.right, b.top, b.bottom, b.title_gap, b.button_gap.map_or("-".into(), |g| format!("{g:.1}")));
+            println!("{name}: box title left {:.1} | field and buttons left {:.1} | right {:.1} | top {:.1} | bottom {:.1} | title baseline to next {:.1} | button gap {} | message gap {} | field gap {}", b.title_left, b.left, b.right, b.top, b.bottom, b.title_gap, b.button_gap.map_or("-".into(), |g| format!("{g:.1}")), b.message_gap.map_or("-".into(), |g| format!("{g:.1}")), b.field_gap.map_or("-".into(), |g| format!("{g:.1}")));
         }
         if a.labels.is_empty() && a.cards.is_empty() {
             if a.boxed.is_none() {
@@ -862,12 +901,12 @@ pub fn print_audit(size: &str, all: &[(String, PageAudit)]) {
             }
             continue;
         }
-        let labels: Vec<String> = a.labels.iter().map(|x| f(*x, 0)).collect();
+        let labels: Vec<String> = a.labels.iter().map(|x| f(*x, 0, a.density.max(1.0))).collect();
         println!("{name}: labels [{}]", labels.join(" "));
         for (i, c) in a.cards.iter().enumerate() {
-            let opt = |v: Option<f32>, k: usize| v.map_or("-".to_string(), |x| f(x, k));
-            let asym = c.top.zip(c.bottom).is_some_and(|(t, b)| (t - b).abs() > ASYMMETRY_DP);
-            let rows = |v: &[f32], k: usize| v.iter().map(|x| f(*x, k)).collect::<Vec<_>>().join(" ");
+            let opt = |v: Option<f32>, k: usize| v.map_or("-".to_string(), |x| f(x, k, a.density.max(1.0)));
+            let asym = c.top.zip(c.bottom).is_some_and(|(t, b)| (t - b).abs() > asymmetry_dp(a.density.max(1.0)));
+            let rows = |v: &[f32], k: usize| v.iter().map(|x| f(*x, k, a.density.max(1.0))).collect::<Vec<_>>().join(" ");
             println!("  card {i}: top {} bottom {}{} | row marks left [{}] right [{}] | to next label {}", opt(c.top, 1), opt(c.bottom, 2), if asym { "*" } else { "" }, rows(&c.lefts, 3), rows(&c.rights, 4), opt(c.to_next_label, 5));
         }
     }

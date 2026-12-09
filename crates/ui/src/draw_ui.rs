@@ -1029,7 +1029,7 @@ const INSET_SHIFT: f32 = manga_core::ui::ui_parts::OLD_ROW_SHIFT_DP;
 /// full width. Nothing is allocated, and runs wholly off screen are skipped.
 #[allow(clippy::too_many_arguments)]
 fn draw_row_cards(batch: &mut Batch, pal: &Palette, d: f32, x: f32, w: f32, clip: (f32, f32), rows: impl Iterator<Item = (f32, f32, bool)>) {
-    draw_row_cards_at(batch, pal, d, x, w, clip, rows, CARD_INSET);
+    draw_row_cards_at(batch, pal, d, x, w, clip, rows, CARD_INSET, 0.0);
 }
 
 /// As [draw_row_cards] with the card `inset_dp` in from each side (the shared page margin
@@ -1044,6 +1044,8 @@ fn draw_row_cards_at(
     clip: (f32, f32),
     rows: impl Iterator<Item = (f32, f32, bool)>,
     inset_dp: f32,
+    // How much shorter than its rows the card is drawn (px): the More page's rows sit a little high in their boxes.
+    trim: f32,
 ) {
     let (cx, cw) = (x + inset_dp * d, w - 2.0 * inset_dp * d);
     let mut run: Option<(f32, f32)> = None;
@@ -1057,8 +1059,8 @@ fn draw_row_cards_at(
     for (y, h, item) in rows {
         if item {
             run = Some(match run {
-                Some((a, _)) => (a, y + h - d),
-                None => (y, y + h - d),
+                Some((a, _)) => (a, y + h - trim),
+                None => (y, y + h - trim),
             });
         } else {
             flush(batch, run.take());
@@ -3287,7 +3289,7 @@ fn draw_main_content(
                     end = ry + rh;
                     [gap.then_some((0.0, 0.0, false)), Some((page_top + ry, rh, true))]
                 });
-                draw_row_cards_at(batch, pal, d, cx, cw, (hb, st.content_bottom()), rows.flatten(), PAGE_INSET);
+                draw_row_cards_at(batch, pal, d, cx, cw, (hb, st.content_bottom()), rows.flatten(), PAGE_INSET, d);
             } else if modern {
                 // Wide: the groups are cards side by side; a group is a run of rows in one column.
                 let mut run: Option<(f32, f32, f32, f32)> = None;
@@ -5063,7 +5065,8 @@ fn draw_extensions_body(
                 let tx = g.text_x;
                 let tw = b.x - tx - 10.0 * d;
                 // A card with one line has it centred beside the icon.
-                let title_y = if sub.is_empty() { label_baseline(y, rh, pal.px(Role::RowTitle, d)) } else { y + gp::SUMMARY_TITLE_BASE_DP * d };
+                // The name's tallest letters stand 16 dp under the top in either look (its size sets the baseline).
+                let title_y = if sub.is_empty() { label_baseline(y, rh, pal.px(Role::RowTitle, d)) } else { y + gp::TEXT_CARD_PAD_DP * d + gp::TALL_LETTER_EM * pal.px(Role::RowTitle, d) };
                 r.text(gl, batch, &title, tx, title_y, pal.px(Role::RowTitle, d), tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
                 if !sub.is_empty() {
                     // One line, cut with "…" when the names are many: a second line would not fit the card.
@@ -5254,11 +5257,11 @@ fn draw_extensions_body(
         let mm = if pal.round { PAGE_INSET } else { 14.0 } * d;
         let (cx, cw) = st.ext_manage_frame();
         batch.rect(Rect::new(cx + mm, manage_y, cw - 2.0 * mm, mh), Rgba::hex(pal.card), pal.r_card * d);
-        r.text(gl, batch, "Extension repositories", cx + mm + 16.0 * d, manage_y + 24.0 * d, pal.px(Role::RowTitle, d), cw - 80.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        r.text(gl, batch, "Extension repositories", cx + mm + 16.0 * d, manage_y + gp::row_baselines_dp(mh / d, 1).0 * d, pal.px(Role::RowTitle, d), cw - 80.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         let n = st.repos.len();
         let sub = format!("{n} list{}", if n == 1 { "" } else { "s" });
-        r.text(gl, batch, &sub, cx + mm + 16.0 * d, manage_y + 43.0 * d, pal.px(Role::RowDesc, d), cw - 80.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-        r.text(gl, batch, "›", cx + cw - mm - 26.0 * d, manage_y + 34.0 * d, pal.px(Role::Heading, d), 20.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Heading));
+        r.text(gl, batch, &sub, cx + mm + 16.0 * d, manage_y + gp::row_baselines_dp(mh / d, 1).1 * d, pal.px(Role::RowDesc, d), cw - 80.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        r.text(gl, batch, "›", cx + cw - mm - 26.0 * d, manage_y + mh * 0.5 + 6.0 * d, pal.px(Role::Heading, d), 20.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Heading));
     }
 }
 

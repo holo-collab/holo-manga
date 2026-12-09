@@ -4,6 +4,7 @@
 
 use super::*;
 use super::ui_settings_wide::QUALCOMM_ROW;
+use super::glass_parts as gp;
 
 const D: f32 = 3.0;
 
@@ -37,7 +38,7 @@ fn dp(px: f32) -> f32 {
 fn a_row_grows_by_a_line_for_each_extra_note_line_in_both_looks() {
     let sec = SettingsSection::Library;
     // 56 with one line of note, then 73 and 91 with two and three (Classic has the same layout).
-    for (look, one, two, three) in [(Look::Modern, 56.0, 73.0, 91.0), (Look::Classic, 56.0, 73.0, 91.0)] {
+    for (look, one, two, three) in [(Look::Modern, gp::ROW_MIN_TWO_DP, 73.0, 91.0), (Look::Classic, gp::ROW_MIN_TWO_DP, 73.0, 91.0)] {
         let (_db, st) = phone(look, sec);
         let h = |st: &AppState, i: usize| dp(st.settings_sub_layout(sec)[i].1);
         // Categories (row 0) keeps its count as a note: measured as one line, it is the usual height.
@@ -160,8 +161,8 @@ fn a_two_line_name_makes_its_row_taller_in_both_looks() {
         let top1 = st.settings_sub_layout(sec)[1].0;
         wrap_name(&st, sec, 0, 2);
         let two = dp(st.settings_sub_layout(sec)[0].1);
-        assert_eq!(two - one, 19.0, "{look:?}");
-        assert_eq!(dp(st.settings_sub_layout(sec)[1].0 - top1), 19.0, "the next row moves down ({look:?})");
+        assert_eq!(two - one, 75.0 - gp::ROW_MIN_TWO_DP, "{look:?}");
+        assert_eq!(dp(st.settings_sub_layout(sec)[1].0 - top1), 75.0 - gp::ROW_MIN_TWO_DP, "the next row moves down ({look:?})");
         // More lines than two are not given.
         wrap_name(&st, sec, 0, 4);
         assert_eq!(dp(st.settings_sub_layout(sec)[0].1), two, "{look:?}");

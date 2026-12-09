@@ -176,7 +176,10 @@ pub(crate) fn draw_row_text(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
         // A row with no grey line (52 high) centres its name alone.
         let n = if desc.is_empty() { 0 } else { lines.max(1) };
         let (t, ds) = manga_core::ui::glass_parts::row_baselines_dp(manga_core::ui::glass_parts::row_min_dp(n), n);
-        (top + t * d, top + ds * d, manga_core::ui::glass_parts::ROW_DESC_LINE_DP * d)
+        // The block is placed for the 17 dp name; a smaller name (Classic's) puts its capitals lower,
+        // so the block moves up by 0.3 of the difference: the clear space over and under its ink stays within a dp in a card of two-line rows and in one that ends in a switch.
+        let shift = if n == 0 { 0.0 } else { manga_core::ui::glass_parts::TALL_LETTER_EM * (te / d - 17.0) * 0.3 * d };
+        (top + t * d + shift, top + ds * d + shift, manga_core::ui::glass_parts::ROW_DESC_LINE_DP * d)
     } else if desc.is_empty() {
         // No grey line: the name stands alone, in the middle of the row.
         (top + 34.0 * d, top + 44.0 * d, de * 1.3)

@@ -114,7 +114,7 @@ fn modern_more_stands_as_the_board_the_app_row_then_cards_twelve_apart() {
     assert_eq!(h(DownloadedOnly), 56.0 * d);
     assert_eq!(top(Incognito), top(DownloadedOnly) + 56.0 * d);
     assert_eq!(top(PrivateLibrary), top(Incognito) + 56.0 * d + 12.0 * d);
-    assert_eq!(top(Settings), top(Translations) + 56.0 * d + 12.0 * d);
+    assert_eq!(top(Settings), top(Translations) + gp::ROW_MIN_TWO_DP * d + 12.0 * d);
     // Settings and About have no second line: 56 high like the rest.
     assert_eq!(h(Settings), 56.0 * d);
     assert_eq!(h(About), 56.0 * d);
@@ -306,7 +306,7 @@ fn the_library_rows_follow_the_board_and_still_change_their_settings() {
     let d = st.density;
     let first = st.settings_row_rect(SettingsSection::Appearance, 0);
     let third = st.settings_row_rect(SettingsSection::Appearance, 2);
-    assert_eq!((first.h, third.h), (56.0 * d, 56.0 * d), "Display and Columns have a second line; Unread badges has none; both rows are 56");
+    assert_eq!((first.h, third.h), (gp::ROW_MIN_TWO_DP * d, gp::ROW_MIN_ONE_DP * d), "Display and Columns have a second line (the two-line row); Unread badges has none");
     assert_eq!(st.appearance_row_words(0), ("Display", "Compact grid".to_string()));
     assert_eq!(st.appearance_row_words(1), ("Columns", "3".to_string()));
     st.settings.show_unread_badges = true;

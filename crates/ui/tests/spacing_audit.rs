@@ -19,19 +19,6 @@ fn audit(look: Look, size: &str) -> Option<Vec<(String, shot::PageAudit)>> {
     Some(shot::audit_all(&gl, &mut r, &mut pages, look, size))
 }
 
-/// What the audit still flags, each with its reason, per look and size (page, kind):
-/// - Modern "appearance" (phone, iPhone): the card's first row is two lines of words (ink 11.6 from the top) and its last a one-line row ending in a switch (14.0 from the foot): rows of one height hold different things.
-/// - Modern, on a computer: the same mixed first and last rows in the side lists.
-/// - Classic "browse": its group headers are Classic's own bars, not the shared label.
-fn known(look: Look, size: &str) -> &'static [(&'static str, &'static str)] {
-    match (look, size) {
-        (Look::Modern, "tall") | (Look::Modern, "tall-iphone") => &[("appearance", "top differs from bottom")],
-        (Look::Modern, _) => &[("extensions", "top differs from bottom"), ("more", "top differs from bottom"), ("settings", "top differs from bottom"), ("appearance", "top differs from bottom"), ("extensions-empty", "top differs from bottom"), ("extensions-updates", "top differs from bottom")],
-        (Look::Classic, "tall-desktop") => &[("browse", "label to card"), ("browse", "card to label"), ("extensions", "label to card"), ("extensions", "card to label"), ("extensions-updates", "label to card"), ("extensions-updates", "card to label")],
-        (Look::Classic, _) => &[("browse", "card to label")],
-    }
-}
-
 #[test]
 fn every_section_label_and_card_keeps_the_shared_spaces() {
     for look in [Look::Modern, Look::Classic] {
@@ -47,9 +34,9 @@ fn every_section_label_and_card_keeps_the_shared_spaces() {
             }
             // The marks start and end on the card's 16 dp inset.
             assert!((m[3] - 16.0).abs() <= 1.0 && (m[4] - 16.0).abs() <= 1.0, "{look:?} {size}: sides {} {}", m[3], m[4]);
-            for (page, kind, x, majority) in shot::flags(&all) {
-                assert!(known(look, size).contains(&(page.as_str(), kind)), "{look:?} {size} {page}: {kind} is {x}, the others {majority}");
-            }
+            // No page is flagged: every label, card, row mark and question box keeps the shared spaces.
+            let flags = shot::flags(&all);
+            assert!(flags.is_empty(), "{look:?} {size}: {flags:?}");
             // The boxes over a page: title, field and buttons on one line, the same padding on four sides.
             for name in ["alert", "text-question", "add-category"] {
                 let (_, a) = all.iter().find(|(n, _)| n == name).unwrap();

@@ -1117,6 +1117,18 @@ pub(crate) fn snap_ink_left(batch: &mut Batch, from: usize, x: f32) {
     }
 }
 
+/// Moves what was drawn since `from` up or down so the middle of its ink is at `y`.
+pub(crate) fn snap_ink_centre_y(batch: &mut Batch, from: usize, y: f32) {
+    let mut span: Option<(f32, f32)> = None;
+    for i in &batch.instances()[from.min(batch.len())..] {
+        let (t, b) = (i.rect[1], i.rect[1] + i.rect[3]);
+        span = Some(span.map_or((t, b), |(a, c)| (a.min(t), c.max(b))));
+    }
+    if let Some((t, b)) = span {
+        batch.shift_y(from, y - (t + b) * 0.5);
+    }
+}
+
 /// Moves what was drawn since `from` so its ink ends at `x`.
 pub(crate) fn snap_ink_right(batch: &mut Batch, from: usize, x: f32) {
     if let Some((_, r)) = ink_span(batch, from) {
@@ -1125,12 +1137,33 @@ pub(crate) fn snap_ink_right(batch: &mut Batch, from: usize, x: f32) {
 }
 
 /// A row's lead icon: its ink starts at `left` (the row's inset), whatever the icon's width, so
-/// the icons of a list start on one line.
+/// the icons of a list start on one line, and its ink is centred on `cy` whatever its height.
 pub(crate) fn draw_lead_icon(batch: &mut Batch, icon: LineIcon, left: f32, cy: f32, size: f32, col: Rgba) {
     let from = batch.len();
     draw_line_icon(batch, icon, left + size * 0.5, cy, size, col);
+    // Icons stand 18 dp tall in their ink (a gear and a tag are drawn 2 dp apart in height), so
+    // the first and the last row of a card leave the same space.
+    if let Some((t, b)) = ink_rows(batch, from) {
+        let k = (LEAD_INK_H_DP * size / LEAD_ICON_PX_DP / (b - t)).clamp(0.8, 1.25);
+        batch.scale_about(from, left, (t + b) * 0.5, k);
+    }
     snap_ink_left(batch, from, left);
+    snap_ink_centre_y(batch, from, cy);
 }
+
+/// The top and bottom of the ink drawn since `from`.
+fn ink_rows(batch: &Batch, from: usize) -> Option<(f32, f32)> {
+    let mut span: Option<(f32, f32)> = None;
+    for i in &batch.instances()[from.min(batch.len())..] {
+        let (t, b) = (i.rect[1], i.rect[1] + i.rect[3]);
+        span = Some(span.map_or((t, b), |(a, c)| (a.min(t), c.max(b))));
+    }
+    span
+}
+
+/// What a lead icon's ink measures tall (dp) when drawn in its 22 dp box.
+const LEAD_INK_H_DP: f32 = 18.0;
+const LEAD_ICON_PX_DP: f32 = 22.0;
 
 /// A row's end icon: its ink ends at `right` (the card's inset), whatever the icon's width, so
 /// the marks at the end of a list end on one line, the one the dividers end on.

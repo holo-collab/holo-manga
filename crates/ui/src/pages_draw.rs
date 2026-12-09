@@ -417,6 +417,7 @@ pub(crate) fn draw_alert_with(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     let (tem, bem) = (pal.px(Role::Heading, d), pal.px(Role::Body, d));
     r.text(gl, batch, title, b.x + pad, label_baseline(b.y + gp::DIALOG_TOP_DP * d, 22.0 * d, tem), tem, room, Rgba::hex(pal.text), pal.weight(Role::Heading));
     let wrapped = crate::draw_ui::wrap_lines(r, text, bem, room, lines, pal.weight(Role::Body));
+    st.note_dialog_lines(text, room / d, wrapped.len());
     for (i, line) in wrapped.iter().enumerate() {
         let top = b.y + (gp::DIALOG_TOP_DP + 22.0 + 6.0) * d + i as f32 * gp::ALERT_LINE_DP * d;
         r.text(gl, batch, line, b.x + pad, label_baseline(top, gp::ALERT_LINE_DP * d, bem), bem, room, ink, pal.weight(Role::Body));

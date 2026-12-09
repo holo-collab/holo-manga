@@ -1586,6 +1586,8 @@ pub struct AppState {
     pub main_title_widest: (u64, f32),
     /// How many lines the player's error reason takes, as last measured by the drawing.
     pub(crate) player_error_fit: std::cell::Cell<usize>,
+    /// How many lines each question's words really took when drawn (keyed by the words and the room), so the box is as tall as its words.
+    pub(crate) dialog_fit: std::cell::RefCell<Vec<(u64, usize)>>,
     /// Measured descriptions, and the rows' layout built from them (see ui_more.rs).
     pub desc_measured: std::cell::RefCell<HashMap<u64, (usize, usize)>>,
     /// What the measured descriptions were measured at (width, density, look): when it
@@ -2002,6 +2004,7 @@ impl AppState {
             header_title_width: (0, 0.0),
             main_title_widest: (0, 0.0),
             player_error_fit: std::cell::Cell::new(1),
+            dialog_fit: std::cell::RefCell::new(Vec::new()),
             desc_measured: Default::default(),
             desc_epoch: Default::default(),
             header_text: Default::default(),
