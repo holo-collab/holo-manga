@@ -595,3 +595,24 @@ fn the_repository_buttons_end_on_the_cards_one_trailing_edge() {
     assert_eq!(card.x + card.w - (remove.x + remove.w), 16.0 * st.density, "16 dp from the card's edge, like every trailing control");
     assert!(card.y + card.h - (remove.y + remove.h) >= 16.0 * st.density, "and clear of the foot's corner");
 }
+
+#[test]
+fn an_installed_extension_is_listed_whatever_the_language_choice() {
+    let (_db, mut st) = browse(Look::Modern);
+    // One English, one multi-language ("all"), one in a language that is not ticked: all installed.
+    let mut multi = ext("Comick", 2, 2);
+    multi.lang = "all".into();
+    let mut fr = ext("Lelscan", 4, 4);
+    fr.lang = "fr".into();
+    st.repo_extensions = vec![ext("MangaDex", 5, 5), multi, fr, { let mut e = ext("Other", 0, 7); e.lang = "de".into(); e }];
+    st.settings.source_langs = vec!["en".into()];
+    st.open_extensions_tab();
+    let installed = st.repo_extensions.iter().filter(|e| e.installed_code > 0).count();
+    let (inst_in_list, total) = {
+        let l = st.filtered_repo_extensions();
+        (l.iter().filter(|e| e.installed_code > 0).count(), l.len())
+    };
+    assert_eq!(inst_in_list, installed, "every installed extension is in the list");
+    assert_eq!(total, 3, "the not-installed German one stays out");
+    assert_eq!(AppState::ext_group_counts(&st.filtered_repo_extensions_counted()).0, installed);
+}

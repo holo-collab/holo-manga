@@ -3059,7 +3059,8 @@ impl AppState {
                 "NEED" => idx.count(e) > 0,
                 "ALL" => true,
                 "INST" => e.installed_code > 0,
-                "LANG" => self.lang_ok(&e.lang) || idx.count(e) > 0,
+                // What is installed is always there, whatever its language: the page counts it.
+                "LANG" => self.lang_ok(&e.lang) || idx.count(e) > 0 || e.installed_code > 0,
                 other => e.lang.eq_ignore_ascii_case(other),
             })
             .filter(|e| {
