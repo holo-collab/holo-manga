@@ -238,7 +238,10 @@ struct ReadPage {
     n: usize,
     path: PathBuf,
     bytes: Vec<u8>,
+    /// The page as it was read: enlarged first when it came in small (see `img::small_page_factor`).
     im: image::RgbImage,
+    /// The size the page came in at; the lettered page is brought back to it.
+    size: (u32, u32),
     text: PageText,
 }
 
@@ -347,7 +350,7 @@ fn letter(out: &Path, pages: &[ReadPage], replies: &BTreeMap<(usize, usize), Str
             continue;
         }
         translated += lines.len();
-        let done = render::render(&p.im, &p.text, &lines, font);
+        let done = img::shrunk_to(&render::render(&p.im, &p.text, &lines, font), p.size.0, p.size.1);
         write_page(out, &name, &encode(&done, &p.bytes)?)?;
         report.log(format!("Lettered page {}: {} text boxes", p.n, lines.len()));
     }
@@ -413,10 +416,13 @@ fn run(
                     let n = g * group + k + 1;
                     let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
                     let im = img::load(path)?;
+                    let size = im.dimensions();
+                    let k = img::small_page_factor(size.0, size.1);
+                    let im = if k > 1 { img::enlarged(&im, k) } else { im };
                     let text = page::read_page(models, &im, opts.script)?;
                     boxes += text.boxes.len();
                     report.log(format!("Page {n} of {total}: {} text boxes", text.boxes.len()));
-                    read.push(ReadPage { n, path: path.clone(), bytes, im, text });
+                    read.push(ReadPage { n, path: path.clone(), bytes, im, size, text });
                     report.progress(n, total);
                 }
                 let with_text: Vec<(usize, &PageText)> = read.iter().filter(|r| !r.text.boxes.is_empty()).map(|r| (r.n, &r.text)).collect();

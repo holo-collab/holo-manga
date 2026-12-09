@@ -402,3 +402,42 @@ fn no_pictures_unless_asked() {
     assert!(ask.labels.iter().all(|l| l.is_empty()));
     assert!(ask.systems.iter().all(|s| !s.contains("Pictures:")));
 }
+
+/// A small page (a web strip's width) is read at a larger size and lettered back at the size it came in.
+#[test]
+fn a_small_page_is_read_enlarged_and_comes_back_at_its_own_size() {
+    let a = holo_translate::assets();
+    let src = a.join("data/ja/001ebedc");
+    if !a.join("pack/sorter.onnx").is_file() || !src.join("p01.jpg").is_file() {
+        eprintln!("assets missing — skipping");
+        return;
+    }
+    let mut m = holo_translate::pack::open_models(&a.join("pack"), Script::Japanese).unwrap();
+    let ja = Options { language: "English".into(), script: Script::Japanese, pages_per_request: 4, pictures: false };
+    let tmp = |name: &str| {
+        let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("small-{name}"));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    };
+    let go = |d: &Path, m: &mut Models| chapter::translate(d, m, &mut FakeAsk::default(), ("x", "fake"), &ja, &mut |_, _| {}, &AtomicBool::new(false)).unwrap();
+
+    // Big pages are untouched by the rule: the same boxes as before it existed (3 pages: 20).
+    let big = tmp("big");
+    for p in ["p00.jpg", "p01.jpg", "p02.jpg"] {
+        std::fs::copy(src.join(p), big.join(p)).unwrap();
+    }
+    assert_eq!(go(&big, &mut m).boxes, 20, "no big page lost a box");
+
+    // The same page as a web strip's 800 pixels.
+    let small = tmp("small");
+    let page = holo_translate::img::load(&src.join("p01.jpg")).unwrap();
+    let h = (page.height() as f32 * 800.0 / page.width() as f32) as u32;
+    image::imageops::resize(&page, 800, h, image::imageops::FilterType::Lanczos3).save(small.join("p01.png")).unwrap();
+    let t = std::time::Instant::now();
+    let note = go(&small, &mut m);
+    eprintln!("small page: {} boxes in {:.1} s", note.boxes, t.elapsed().as_secs_f32());
+    assert!(note.boxes >= 7, "the 800-pixel copy of a page with 10 boxes finds most of them: {}", note.boxes);
+    let out = image::open(chapter::translated_dir(&small).join("p01.png")).unwrap();
+    assert_eq!((out.width(), out.height()), (800, h), "lettered back at the original size");
+}

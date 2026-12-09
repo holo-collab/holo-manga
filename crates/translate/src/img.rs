@@ -6,6 +6,36 @@ use std::path::Path;
 
 /// Read a page, whatever its name claims: chapters come with WebP pages named
 /// `.png` and the other way about, so the bytes decide.
+/// Pages narrower than this are read (and lettered) at a larger size: the detector finds almost
+/// nothing on a small page (an 800-pixel strip gave 2 boxes where the same page at twice the size
+/// gave 13), because its text is too few pixels tall.
+pub const SMALL_PAGE_WIDTH: u32 = 1200;
+
+/// What a page is enlarged by before it is read: 1 (not at all) for a page at least `SMALL_PAGE_WIDTH`
+/// wide, else the whole number that brings it to about 1600 pixels across, at least 2 and at most 3.
+pub fn small_page_factor(width: u32, height: u32) -> u32 {
+    if width == 0 || height == 0 || width >= SMALL_PAGE_WIDTH {
+        return 1;
+    }
+    1600u32.div_ceil(width).clamp(2, 3)
+}
+
+/// The page `k` times as large (smooth), for reading and lettering.
+pub fn enlarged(im: &RgbImage, k: u32) -> RgbImage {
+    if k <= 1 {
+        return im.clone();
+    }
+    image::imageops::resize(im, im.width() * k, im.height() * k, image::imageops::FilterType::Lanczos3)
+}
+
+/// A lettered page brought back to the size the page came in.
+pub fn shrunk_to(im: &RgbImage, width: u32, height: u32) -> RgbImage {
+    if im.dimensions() == (width, height) {
+        return im.clone();
+    }
+    image::imageops::resize(im, width, height, image::imageops::FilterType::Lanczos3)
+}
+
 pub fn load(path: &Path) -> Result<RgbImage> {
     let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
     let img = image::load_from_memory(&bytes).with_context(|| format!("cannot read {}", path.display()))?;
@@ -113,4 +143,30 @@ pub fn gray(img: &RgbImage) -> Vec<u8> {
     img.pixels()
         .map(|p| ((p[0] as u32 * 4899 + p[1] as u32 * 9617 + p[2] as u32 * 1868 + (1 << 13)) >> 14) as u8)
         .collect()
+}
+
+#[cfg(test)]
+mod small_page_tests {
+    use super::*;
+
+    #[test]
+    fn only_pages_under_twelve_hundred_pixels_wide_are_enlarged() {
+        assert_eq!(small_page_factor(800, 1127), 2, "a web strip: 1600 across");
+        assert_eq!(small_page_factor(1000, 1400), 2);
+        assert_eq!(small_page_factor(1199, 1700), 2);
+        assert_eq!(small_page_factor(540, 760), 3, "very small: three times, not more");
+        assert_eq!(small_page_factor(300, 400), 3);
+        assert_eq!(small_page_factor(1200, 1700), 1, "a phone-sized page at its edge is left as it is");
+        assert_eq!(small_page_factor(2894, 4093), 1, "a scanned page");
+        assert_eq!(small_page_factor(0, 0), 1);
+    }
+
+    #[test]
+    fn enlarged_and_back_is_the_same_size() {
+        let im = RgbImage::from_pixel(80, 120, image::Rgb([200, 100, 50]));
+        let big = enlarged(&im, 2);
+        assert_eq!(big.dimensions(), (160, 240));
+        assert_eq!(shrunk_to(&big, 80, 120).dimensions(), (80, 120));
+        assert_eq!(enlarged(&im, 1).dimensions(), (80, 120));
+    }
 }
