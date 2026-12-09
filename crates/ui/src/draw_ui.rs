@@ -5280,6 +5280,10 @@ fn draw_extensions_body(
         let mh = manga_core::ui::EXT_MANAGE_H * d;
         let mm = if pal.round { PAGE_INSET } else { 14.0 } * d;
         let (cx, cw) = st.ext_manage_frame();
+        if pal.round {
+            let lab_top = manage_y - (gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d;
+            glass::draw_label(gl, r, batch, pal, d, cx, lab_top, cw - 2.0 * gp::LABEL_X_DP * d, "Lists");
+        }
         let card = Rect::new(cx + mm, manage_y, cw - 2.0 * mm, mh);
         batch.rect(card, Rgba::hex(pal.card), pal.r_card * d);
         // The words and the chevron stand where a row's do (the shared row grid).

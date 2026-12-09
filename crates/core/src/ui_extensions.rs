@@ -209,7 +209,9 @@ impl AppState {
         // card and stands PAGE_TOP_DP under the header row like every sub-page's, not 12 under the 4.
         let first = self.glass_page() && n == 0 && self.ext_list_start() <= 4.0 * self.density + 0.01;
         let gap = if first { glass_parts::PAGE_TOP_DP - 4.0 } else { 12.0 };
-        self.ext_list_start() + self.ext_list_h(n, counts) + (gap + reason) * self.density
+        // Its own label ("Lists") stands over it, so it reads as the way to the lists, not as another extension.
+        let label = if self.glass_page() { glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP + if first { 0.0 } else { glass_parts::LABEL_TOP_DP - 12.0 } } else { 0.0 };
+        self.ext_list_start() + self.ext_list_h(n, counts) + (gap + reason + label) * self.density
     }
 
     /// Why the extension list is empty, so it never just looks broken. None when it has rows
@@ -345,11 +347,8 @@ impl AppState {
 
     /// The "Extension repositories" row: the page's width, or one tile's in a wide window.
     pub fn ext_manage_frame(&self) -> (f32, f32) {
-        let (cols, col_w) = self.ext_columns();
-        if cols < 2 {
-            return (self.content_left(), self.content_width());
-        }
-        (self.content_left(), col_w + 2.0 * ui_parts::card_inset_dp(self.modern()) * self.density)
+        // A row of its own, the page's width, whatever the columns of the extensions above it.
+        (self.content_left(), self.content_width())
     }
 
     /// Height of the whole grouped list.
