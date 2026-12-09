@@ -93,7 +93,7 @@ impl AppState {
     }
 
     /// The same line and the shorter forms it takes, longest first. The language is the least
-    /// useful part, so it goes before anything is cut in the middle of a word; an update's old
+    /// useful part: it is shortened first (a word or its code), and goes only when even that does not fit, before anything is cut in the middle of a word; an update's old
     /// version goes after it.
     fn ext_row_subtitle_steps(ext: &RepoExtension, need: usize) -> Vec<String> {
         // What it is needed for replaces the language and version.
@@ -103,11 +103,18 @@ impl AppState {
         }
         // The version comes first, so a cut never falls on it; an update waiting shows both.
         let lang = language_name(&ext.lang);
+        // A short form of the language (a word or its code) keeps it on a row with little room.
+        let short = if ext.lang == "all" { "Multiple".to_string() } else { ext.lang.to_uppercase() };
         match Self::installed_version_name(ext) {
             Some(old) if ext.installed_code > 0 && ext.code > ext.installed_code => {
-                vec![format!("v{old} \u{2192} v{} \u{b7} {lang}", ext.version), format!("v{old} \u{2192} v{}", ext.version), format!("v{}", ext.version)]
+                vec![
+                    format!("v{old} \u{2192} v{} \u{b7} {lang}", ext.version),
+                    format!("v{old} \u{2192} v{} \u{b7} {short}", ext.version),
+                    format!("v{old} \u{2192} v{}", ext.version),
+                    format!("v{}", ext.version),
+                ]
             }
-            _ => vec![format!("v{} \u{b7} {lang}", ext.version), format!("v{}", ext.version)],
+            _ => vec![format!("v{} \u{b7} {lang}", ext.version), format!("v{} \u{b7} {short}", ext.version), format!("v{}", ext.version)],
         }
     }
 
