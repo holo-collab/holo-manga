@@ -270,6 +270,8 @@ struct App {
     video_said: VideoSaid,
     /// The system's background task being run now (`bg::UPDATE` or `bg::BACKUP`).
     bg_running: Option<i32>,
+    /// When the system's notification question may come (see `bg::AskGate`).
+    ask_gate: crate::bg::AskGate,
     secure_test: bool,
     bio_test: u8,
     /// The library file (the backup job reads it on its own).
@@ -1337,15 +1339,17 @@ impl App {
     fn announce_schedules(&mut self) {
         let s = &self.state.settings;
         let (uh, uw, uc) = (s.auto_update_hours, s.auto_update_wifi_only, s.auto_update_charging);
+        self.ask_gate.announcing();
         self.state.cmds.push(AppCmd::ScheduleAutoUpdate { hours: uh, wifi_only: uw, charging: uc });
         self.state.announce_auto_backup();
     }
 
     /// Asks to show notifications the first time something worth one starts.
     fn note_cmd(&mut self, cmd: &AppCmd) {
+        if self.ask_gate.wants(cmd) {
+            crate::bg::ask_once();
+        }
         match cmd {
-            AppCmd::LibraryUpdateProgress { done: 0, .. } | AppCmd::DownloadChapter { .. } | AppCmd::DownloadEpisode { .. } | AppCmd::TranslateChapter { .. } => crate::bg::ask_once(),
-            AppCmd::ScheduleAutoUpdate { hours, .. } | AppCmd::ScheduleAutoBackup { hours, .. } if *hours > 0 => crate::bg::ask_once(),
             // A translation's result is a notification of its own; the running one is the progress on screen.
             AppCmd::TranslateNotice { chapter_id, title, text, active: false, .. } => crate::bg::post(&format!("translate-{chapter_id}"), title, text),
             AppCmd::TranslateNoticeGone { chapter_id } => crate::bg::remove(&format!("translate-{chapter_id}")),
@@ -1404,6 +1408,9 @@ impl App {
                 return;
             }
             let n = self.state.start_auto_update(crate::bg::now_s(), &self.db);
+            if n > 0 {
+                self.ask_gate.check_by_itself();
+            }
             log::info!("background update: {n} titles queued");
             start_headless_loop();
             // Nothing to wait for (an empty library): the answer is already in the queue.
@@ -1456,6 +1463,9 @@ impl App {
         let s = &self.state.settings;
         if self.state.auto_update_due(now) && self.state.lib_sync.is_none() && !(s.auto_update_wifi_only && crate::bg::metered() == 1) {
             let n = self.state.start_auto_update(now, &self.db);
+            if n > 0 {
+                self.ask_gate.check_by_itself();
+            }
             log::info!("automatic update came due: {n} titles queued");
         }
         let s = &self.state.settings;
@@ -1572,6 +1582,7 @@ impl App {
             video: None,
             video_said: VideoSaid::default(),
             bg_running: None,
+            ask_gate: Default::default(),
             secure_test: args.iter().any(|a| a == "--secure-test"),
             bio_test: u8::from(args.iter().any(|a| a == "--bio-selftest")),
             db_path: paths.db(),

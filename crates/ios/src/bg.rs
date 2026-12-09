@@ -112,6 +112,44 @@ pub fn ask_once() {
     }
 }
 
+/// Decides when the system's notification question may come. It comes the first time the person starts
+/// something that needs it (a download, a translation, a library check, a schedule switched on), never
+/// because of what the app does by itself: the schedules it announces at start, or a check that came due.
+#[derive(Default)]
+pub struct AskGate {
+    /// Schedule announcements at start still to let pass without asking.
+    quiet_schedules: u8,
+    /// The next library check began by itself.
+    quiet_check: bool,
+}
+
+impl AskGate {
+    /// The app is about to announce its two schedules (update, backup) as it starts.
+    pub fn announcing(&mut self) {
+        self.quiet_schedules = 2;
+    }
+
+    /// A check is about to begin without the person asking (it came due, or the system woke the app).
+    pub fn check_by_itself(&mut self) {
+        self.quiet_check = true;
+    }
+
+    /// True when `cmd` is a reason to show the system's question.
+    pub fn wants(&mut self, cmd: &manga_core::ui::AppCmd) -> bool {
+        use manga_core::ui::AppCmd as C;
+        match cmd {
+            C::LibraryUpdateProgress { done: 0, .. } => !std::mem::take(&mut self.quiet_check),
+            C::DownloadChapter { .. } | C::DownloadEpisode { .. } | C::TranslateChapter { .. } => true,
+            C::ScheduleAutoUpdate { hours, .. } | C::ScheduleAutoBackup { hours, .. } => {
+                let quiet = self.quiet_schedules > 0;
+                self.quiet_schedules = self.quiet_schedules.saturating_sub(1);
+                *hours > 0 && !quiet
+            }
+            _ => false,
+        }
+    }
+}
+
 pub fn now_s() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
@@ -210,5 +248,21 @@ mod tests {
     fn local_time_is_a_real_date() {
         let (y, m, d, h, mi) = local_time(1_800_000_000);
         assert!((2027..=2027).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) && h < 24 && mi < 60);
+    }
+
+    #[test]
+    fn the_question_waits_for_the_person_not_for_the_start() {
+        use manga_core::ui::AppCmd as C;
+        let mut g = AskGate::default();
+        g.announcing();
+        let upd = || C::ScheduleAutoUpdate { hours: 24, wifi_only: true, charging: false };
+        let bak = || C::ScheduleAutoBackup { hours: 24, folder: "x".into(), keep: 5 };
+        assert!(!g.wants(&upd()) && !g.wants(&bak()), "a schedule that was already on at start does not ask");
+        assert!(g.wants(&upd()), "the person switching one on does");
+        assert!(!g.wants(&C::ScheduleAutoUpdate { hours: 0, wifi_only: true, charging: false }), "switching one off does not");
+        g.check_by_itself();
+        let first = || C::LibraryUpdateProgress { done: 0, total: 3, title: String::new(), anime: false };
+        assert!(!g.wants(&first()), "a check that began by itself does not ask");
+        assert!(g.wants(&first()), "the next one, started by the person, does");
     }
 }
