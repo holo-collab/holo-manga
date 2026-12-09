@@ -150,7 +150,7 @@ impl AppState {
     /// The Extensions page with no list added: "No extension lists yet" and one button, Add a list.
     /// With a list added but nothing installed the page keeps its rows.
     pub fn extensions_empty_page(&self) -> Option<EmptyPage> {
-        if self.screen != Screen::Main(MainTab::Browse) || self.browse_subtab != BrowseSubTab::Extensions || !self.repos.is_empty() {
+        if self.screen != Screen::Main(MainTab::Browse) || self.browse_subtab != BrowseSubTab::Extensions || !self.repos.is_empty() || !self.repo_extensions.is_empty() {
             return None;
         }
         Some(self.one_button_page(EmptyIcon::Compass, "No extension lists yet", "", Some("Add a list")))

@@ -164,11 +164,10 @@ fn a_person_can_add_an_extension_repository_and_remove_it_again() {
         let mut w = walk(tag, look, desktop);
         extensions_page(&mut w, vec![]);
         w.st.repos.clear();
-        // Browse > Extensions > the "Extension repositories" row opens the lists page.
-        let y = w.st.ext_body_top() + w.st.ext_manage_row_y(0) + 20.0 * w.st.density;
-        let (mx, mw) = w.st.ext_manage_frame();
-        w.tap(Rect::new(mx, y - 2.0, mw, 4.0), "the Extension repositories row");
-        assert_eq!(w.st.screen, Screen::Extensions, "{tag}: the row opens the lists page");
+        // Browse > Extensions > with no list the empty page's Add a list button opens the lists page.
+        let b = w.st.extensions_empty_page().expect("no list: the empty page").layout.open;
+        w.tap(b, "Add a list");
+        assert_eq!(w.st.screen, Screen::Extensions, "{tag}: the button opens the lists page");
         w.st.cmds.clear();
         // Modern has a field at the top of the page; Classic an Add repo button in the header.
         let add = w.st.repo_paste_rect().unwrap_or_else(|| {

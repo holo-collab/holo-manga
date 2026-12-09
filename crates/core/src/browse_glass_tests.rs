@@ -265,15 +265,16 @@ fn the_repository_row_and_the_paste_box_stay_reachable() {
     st.on_touch(0, x, y, 1000, &db);
     st.on_touch(2, x, y, 1030, &db);
     assert_eq!(st.screen, Screen::Extensions, "the repository page");
-    // With no list at all, the first row asks for one.
+    // With no list at all, the page is the empty page and its button goes to the lists page.
     let (db, mut st) = browse(Look::Modern);
     st.repos.clear();
+    st.repo_extensions.clear();
     st.open_extensions_tab();
-    let (ry, rh, _) = st.ext_top_rows().into_iter().find(|(_, _, r)| *r == ExtRow::RepoCard).unwrap();
-    let (x, y) = (st.width * 0.5, st.ext_body_top() + ry + rh * 0.5);
+    let b = st.extensions_empty_page().expect("no list: the empty page").layout.open;
+    let (x, y) = (b.x + b.w * 0.5, b.y + b.h * 0.5);
     st.on_touch(0, x, y, 1000, &db);
     st.on_touch(2, x, y, 1030, &db);
-    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ShowTextPrompt { .. })));
+    assert_eq!(st.screen, Screen::Extensions);
 }
 
 // ---- a source's page ----
