@@ -312,7 +312,7 @@ void main() {
         return;
     }
     if (kind > 1.5) {                                   // glyph
-        o = v_color * texture(u_glyphs, v_uv).r;
+        o = v_color * texture(u_glyphs, v_uv / vec2(textureSize(u_glyphs, 0))).r;
         return;
     }
     if (kind > 0.5) {                                   // image

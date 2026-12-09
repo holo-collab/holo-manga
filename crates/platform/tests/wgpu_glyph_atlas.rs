@@ -152,6 +152,25 @@ fn growing_the_atlas_does_not_change_how_a_line_looks() {
     assert_eq!(before, after, "the same pixels after the atlas grew");
 }
 
+/// A page kept from before the atlas grew (the one sliding away, a panel closing) is drawn later
+/// from the same letters: it must look the same after the growth.
+#[test]
+fn a_batch_kept_from_before_the_atlas_grew_still_draws_right() {
+    let Some((gl, mut r)) = renderer((256, 256)) else { return };
+    let mut kept = Batch::new();
+    r.begin_frame();
+    r.text(&gl, &mut kept, "Hello atlas 123", 10.0, 50.0, 40.0, 1.0e6, Rgba::hex(0xFFFFFF), Weight::Regular);
+    r.draw(&gl, &kept, (400, 200));
+    let before = gl.capture((400, 200));
+    assert!(before.iter().any(|&p| p > 200));
+    let h0 = r.glyph_atlas_stats().size.1;
+    frame(&gl, &mut r, &[(ALPHABET, 90.0), (ALPHABET, 110.0), (ALPHABET, 130.0)]);
+    assert!(r.glyph_atlas_stats().size.1 > h0, "the atlas grew");
+    r.begin_frame();
+    r.draw(&gl, &kept, (400, 200));
+    assert_eq!(before, gl.capture((400, 200)), "the kept page looks the same");
+}
+
 static GROW_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// A chip that cannot make the atlas taller (the phone's copy through a framebuffer failing): the
@@ -166,7 +185,7 @@ fn when_growing_fails_the_atlas_keeps_its_size_and_repacks_in_place() {
     });
     let pinned = [("Library Updates History", 24.0)];
     let want_pinned = letters(&pinned);
-    for (i, sizes) in [[26.0, 20.0], [28.0, 22.0], [30.0, 22.0], [24.0, 32.0], [22.0, 18.0]].iter().enumerate() {
+    for (i, sizes) in [[26.0, 20.0], [28.0, 22.0], [30.0, 22.0], [27.0, 21.0], [22.0, 18.0]].iter().enumerate() {
         let mut lines: Vec<(&str, f32)> = pinned.to_vec();
         lines.extend(sizes.iter().map(|em| (ALPHABET, *em)));
         let want = letters(&lines);

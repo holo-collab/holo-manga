@@ -381,7 +381,7 @@ fn fs(v: VOut) -> @location(0) vec4<f32> {
         return vec4<f32>(page * wash + back.rgb * (1.0 - wash), 1.0) * m;
     }
     if (kind > 1.5) {                                   // glyph
-        return v.color * textureSampleLevel(glyphs, samp, v.uv, 0.0).r;
+        return v.color * textureSampleLevel(glyphs, samp, v.uv / vec2<f32>(textureDimensions(glyphs)), 0.0).r;
     }
     if (kind > 0.5) {                                   // image
         var c = textureSampleLevel(icons, samp, v.uv, 0.0) * v.color.a;

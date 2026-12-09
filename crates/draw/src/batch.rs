@@ -282,14 +282,6 @@ impl Batch {
         self.items.is_empty()
     }
 
-    /// The letter atlas got `sy` times as tall (a number under 1) and `sx` as wide: every letter
-    /// queued so far points at the same pixels in the bigger picture.
-    pub fn rescale_glyph_uv(&mut self, sx: f32, sy: f32) {
-        for i in self.items.iter_mut().filter(|i| i.params[3] == KIND_GLYPH) {
-            i.uv = [i.uv[0] * sx, i.uv[1] * sy, i.uv[2] * sx, i.uv[3] * sy];
-        }
-    }
-
     /// Moves everything drawn since `from` right by `dx`: a page laid out in a narrower
     /// window, placed beside the desktop's sidebar.
     pub fn shift_x(&mut self, from: usize, dx: f32) {

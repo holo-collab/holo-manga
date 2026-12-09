@@ -118,7 +118,7 @@ impl Atlas {
         Atlas { tex: gpu::texture(gl, format, (w, h)), format, packer: ShelfPacker::new(w, h), full: false }
     }
 
-    /// Copy `pixels` in; returns normalised uv, or `None` (and marks full).
+    /// Copy `pixels` in; returns the letter's texel box, or `None` (and marks full).
     fn put(&mut self, gl: &Gl, w: u32, h: u32, pixels: &[u8]) -> Option<[f32; 4]> {
         if self.full {
             return None;
@@ -128,9 +128,9 @@ impl Atlas {
             return None;
         };
         gpu::write(gl, &self.tex, self.format, x, y, w, h, pixels);
-        let (sw, sh) = self.packer.size();
-        let (sw, sh) = (sw as f32, sh as f32);
-        Some([x as f32 / sw, y as f32 / sh, (x + w) as f32 / sw, (y + h) as f32 / sh])
+        // In texels, not fractions: the shader divides by the picture's size, so a taller atlas
+        // changes no letter already queued or kept (a page sliding away, a panel closing).
+        Some([x as f32, y as f32, (x + w) as f32, (y + h) as f32])
     }
 }
 
@@ -526,7 +526,7 @@ impl Renderer {
                 }
                 None => {
                     let t = Instant::now();
-                    let made = self.make_glyph(gl, batch, c, px, weight);
+                    let made = self.make_glyph(gl, c, px, weight);
                     self.spent_glyphs += t.elapsed();
                     match made {
                         Some(slot) => {
@@ -551,7 +551,7 @@ impl Renderer {
     /// A letter's picture in the atlas. `Some(None)` is a letter with nothing to draw (a space, or
     /// one too big for the atlas); `None` is no room even at the tallest size (this frame only: the
     /// next frame's first letter makes room).
-    fn make_glyph(&mut self, gl: &Gl, batch: &mut Batch, c: char, px: f32, weight: Weight) -> Option<Option<GlyphSlot>> {
+    fn make_glyph(&mut self, gl: &Gl, c: char, px: f32, weight: Weight) -> Option<Option<GlyphSlot>> {
         let fonts = self.fonts[weight as usize].as_ref().expect("loaded above");
         let Some(g) = fonts.raster(c, px) else { return Some(None) };
         let (aw, _) = self.glyphs.packer.size();
@@ -559,16 +559,16 @@ impl Renderer {
             return Some(None);
         }
         let mut uv = self.glyphs.put(gl, g.w, g.h, &g.coverage);
-        while uv.is_none() && self.grow_glyphs(gl, batch) {
+        while uv.is_none() && self.grow_glyphs(gl) {
             uv = self.glyphs.put(gl, g.w, g.h, &g.coverage);
         }
         uv.map(|uv| Some(GlyphSlot { uv, w: g.w as f32, h: g.h as f32, left: g.left, top: g.top, px, last: self.frame }))
     }
 
     /// The letter atlas is full and may still grow: twice as tall (up to its limit), what it holds
-    /// kept where it is. The letters already queued in `batch` and those remembered are re-pointed at
-    /// the same pixels in the taller picture, so nothing on screen changes or goes missing.
-    fn grow_glyphs(&mut self, gl: &Gl, batch: &mut Batch) -> bool {
+    /// kept where it is. Letters point at texels, so none already queued, remembered or held by a page
+    /// that is sliding away needs touching.
+    fn grow_glyphs(&mut self, gl: &Gl) -> bool {
         let (w, old_h) = self.glyphs.packer.size();
         if old_h >= self.glyph_max_h {
             return false;
@@ -583,12 +583,6 @@ impl Renderer {
         }
         self.glyphs.packer.grow(new_h);
         self.glyphs.full = false;
-        let k = old_h as f32 / new_h as f32;
-        for g in self.glyph_keys.values_mut().flatten() {
-            g.uv[1] *= k;
-            g.uv[3] *= k;
-        }
-        batch.rescale_glyph_uv(1.0, k);
         log::info!("glyph atlas grown {w}x{old_h} -> {w}x{new_h}");
         true
     }
