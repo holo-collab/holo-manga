@@ -863,11 +863,13 @@ impl App {
                     // Sharpening while reading, pages near the one shown first.
                     if self.state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !self.state.reader_chapter_presharpened() {
                         let near = self.state.reader.as_ref().is_some_and(|r| (index - r.current_page as i32).abs() <= 2);
+                        log::info!("sharpening page {index} ({w}x{h}){}", if near { ", near the one shown" } else { "" });
                         let model = self.sharpen_model(self.state.settings.npu_model_realesrgan);
                         self.host.sharpen(holo_sharpen::Job::Page { key, index, w, h, rgba, model }, near);
                     }
                 }
                 Msg::Sharpened(holo_sharpen::Done::Page { key, index, w, h, rgba }) => {
+                    log::info!("sharpened page {index}: now {w}x{h}");
                     let wanted = self.state.settings.npu_upscale && self.state.reader.as_ref().is_some_and(|r| r.requested_pages.contains(&key));
                     log::info!("sharpened page {index}: {w}x{h}{}", if wanted { "" } else { " (not used: the page is no longer wanted)" });
                     if wanted {
