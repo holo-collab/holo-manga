@@ -396,12 +396,22 @@ pub(crate) fn draw_cover_overlay_name(gl: &manga_platform::Gl, r: &mut Renderer,
     if pal.square {
         batch.rect(Rect::new(rect.x, bottom - band, rect.w, band), Rgba::hex(0x000000).with_alpha(0.62), 0.0);
     } else {
+        // A smooth fade: the foot (as high as two corners, so it keeps the cover's rounded foot) is the
+        // full shade, and above it thin strips ease out to nothing over the fade's height. The strips
+        // meet on whole pixels (no gap, no double edge), so there are no bands to see.
         let fade = band + COMPACT_FADE_DP * d;
+        let foot = (2.0 * pal.r_cover * d).min(rect.h);
+        batch.rect_tb(Rect::new(rect.x, bottom - foot, rect.w, foot), Rgba::hex(0x000000).with_alpha(COMPACT_FADE_ALPHA), 0.0, pal.r_cover * d);
+        let reach = (fade - foot).max(1.0);
+        let mut upper = bottom - foot;
         for k in 0..COMPACT_FADE_STEPS {
-            // A layer shorter than two corners could not keep the cover's own corner curve (it would
-            // poke out of the picture's rounded foot), so the lowest layers are no shorter than that.
-            let h = (fade * (COMPACT_FADE_STEPS - k) as f32 / COMPACT_FADE_STEPS as f32).max(2.0 * pal.r_cover * d).min(rect.h);
-            batch.rect_tb(Rect::new(rect.x, bottom - h, rect.w, h), Rgba::hex(0x000000).with_alpha(COMPACT_FADE_ALPHA), 0.0, pal.r_cover * d);
+            let top_edge = (bottom - foot - reach * (k + 1) as f32 / COMPACT_FADE_STEPS as f32).round().max(rect.y.round());
+            let t = (k as f32 + 0.5) / COMPACT_FADE_STEPS as f32;
+            let ease = 1.0 - t * t * (3.0 - 2.0 * t);
+            if upper - top_edge >= 0.5 {
+                batch.rect(Rect::new(rect.x, top_edge, rect.w, upper - top_edge), Rgba::hex(0x000000).with_alpha(COMPACT_FADE_ALPHA * ease), 0.0);
+            }
+            upper = top_edge;
         }
     }
     let (top, col) = (bottom - inset - text_h, Rgba::hex(0xFFFFFF));
@@ -416,10 +426,11 @@ pub(crate) fn draw_cover_overlay_name(gl: &manga_platform::Gl, r: &mut Renderer,
 
 /// Compact's name sits this far (dp) in from the cover's sides and foot.
 pub(crate) const COMPACT_INSET_DP: f32 = 8.0;
-/// The fade climbs this far (dp) above the words, in this many layers of this alpha each.
+/// The fade climbs this far (dp) above the words, in this many strips, from this alpha at the foot.
 pub(crate) const COMPACT_FADE_DP: f32 = 16.0;
-pub(crate) const COMPACT_FADE_STEPS: usize = 5;
-pub(crate) const COMPACT_FADE_ALPHA: f32 = 0.15;
+pub(crate) const COMPACT_FADE_STEPS: usize = 20;
+/// The shade's strength at the foot (it was five layers of 0.15, 0.56 together).
+pub(crate) const COMPACT_FADE_ALPHA: f32 = 0.56;
 
 /// The unread badge: a neutral dark pill, 6 in from the corner, 20 high, "99+" past 99.
 pub(crate) fn draw_cover_badge(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, count: i32) {
