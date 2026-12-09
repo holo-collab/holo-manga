@@ -62,19 +62,19 @@ pub const TABLE: &[(&str, f32)] = &[
     // Large glass also frosts much harder: the blurred page is averaged again over a disc
     // this many dp across its radius, so text under a panel melts instead of being painted over.
     ("G_BIG_FROST", 26.0),
-    // The light theme's bars (about 60 dp tall, over the page's covers) take that wide frost too, at this share, from the first
-    // height to the second (dp): the pale gaps between covers would otherwise show as bright bands through a narrow blur.
-    ("G_LIGHT_FROST", 1.0),
-    // ... and its tint comes this share of the way toward the large glass's.
+    // The light theme's bars (the tab bar, over the page's covers) take that wide frost too (see `Batch::glass_frosted`), and
+    // their tint comes this share of the way toward the large glass's: the pale gaps between covers would otherwise show as
+    // bright bands through a narrow blur.
     ("G_LIGHT_TINT_SHARE", 0.55),
-    ("G_LIGHT_FROST_FROM", 40.0),
-    ("G_LIGHT_FROST_FULL", 60.0),
     // The fade under a scrolled header (the mockup's `edge`): full to FADE_START_DP from the top
     // of the screen, easing to nothing at FADE_END_DP; at full it is this share of the page
     // mixed this far toward the page colour from the blurred page.
     ("G_FADE_STRENGTH", FADE_STRENGTH),
     ("G_FADE_PAGE_MIX", FADE_PAGE_MIX),
 ];
+
+/// How much of the wide frost a light bar takes (0..1).
+pub const LIGHT_BAR_FROST: f32 = 1.0;
 
 pub const FADE_START_DP: f32 = 40.0;
 pub const FADE_END_DP: f32 = 118.0;

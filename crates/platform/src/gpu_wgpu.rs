@@ -278,9 +278,8 @@ fn glass(v: VOut, p: vec2<f32>, half_size: vec2<f32>) -> vec4<f32> {
     let big = clamp(h_dp / G_BIG_H, 0.0, 1.0);
     // Large glass (not a lens) is near-opaque: see G_BIG_FROM in the shared table.
     let bigx = smoothstep(G_BIG_FROM, G_BIG_FULL, h_dp) * select(1.0, 0.0, v.params.z > 0.5);
-    // The light theme's bars (the tab bar) frost wider too: the pale gaps between covers are near white, and through a
-    // narrow blur they would stand out as bright bands against the coloured covers.
-    let fx = max(bigx, G_LIGHT_FROST * smoothstep(G_LIGHT_FROST_FROM, G_LIGHT_FROST_FULL, h_dp) * select(1.0, 0.0, v.params.z > 0.5) * select(1.0, 0.0, dark));
+    // Light bars (the tab bar) ask for the wide frost too, as a negative extra.z (see `Batch::glass_frosted`).
+    let fx = max(bigx, select(max(-v.extra.z, 0.0), 0.0, v.params.z > 0.5));
     let bevel = clamp(G_BEVEL_FRAC * min(v.size.x, v.size.y) / dens, G_BEVEL_MIN, G_BEVEL_MAX) * thick * dens;
     let t = clamp(-d / bevel, 0.0, 1.0);
     let hh = sqrt(2.0 * t - t * t);

@@ -393,6 +393,19 @@ impl Batch {
         );
     }
 
+    /// `glass` that also takes `frost` (0..1) of the wide frost large glass has: a light bar over covers and pale gaps.
+    #[allow(clippy::too_many_arguments)]
+    pub fn glass_frosted(&mut self, r: Rect, radius: f32, tint: [f32; 4], dark: bool, density: f32, live: crate::glass::Live, frost: f32) {
+        self.push(
+            r,
+            tint,
+            [live.thickness, live.materialise, live.press, if dark { 1.0 } else { 0.0 }],
+            [sq(radius), 0.0, 0.0, KIND_GLASS],
+            // extra.z: 1 is flat glass, a negative one the share of wide frost to take (a pane's params.y is its forming).
+            [live.touch.0, live.touch.1, -frost.clamp(0.0, 1.0), density],
+        );
+    }
+
     /// Real glass for a small moving piece in the page (a control's thumb or knob): the same
     /// glass, marked as a lens so the renderer paints it after the whole page and does not split
     /// its capture for it.

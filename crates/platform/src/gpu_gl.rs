@@ -205,9 +205,8 @@ vec4 glass(vec2 p, vec2 half_size) {
     float big = clamp(h_dp / G_BIG_H, 0.0, 1.0);
     // Large glass (not a lens) is near-opaque: see G_BIG_FROM in the shared table.
     float bigx = smoothstep(G_BIG_FROM, G_BIG_FULL, h_dp) * ((v_params.z > 0.5) ? 0.0 : 1.0);
-    // The light theme's bars (the tab bar) frost wider too: the pale gaps between covers are near white, and through a
-    // narrow blur they would stand out as bright bands against the coloured covers.
-    float fx = max(bigx, G_LIGHT_FROST * smoothstep(G_LIGHT_FROST_FROM, G_LIGHT_FROST_FULL, h_dp) * ((v_params.z > 0.5) ? 0.0 : 1.0) * (dark ? 0.0 : 1.0));
+    // Light bars (the tab bar) ask for the wide frost too, as a negative v_extra.z (see `Batch::glass_frosted`).
+    float fx = max(bigx, (v_params.z > 0.5) ? 0.0 : max(-v_extra.z, 0.0));
     float bevel = clamp(G_BEVEL_FRAC * min(v_size.x, v_size.y) / dens, G_BEVEL_MIN, G_BEVEL_MAX) * thick * dens;
     float t = clamp(-d / bevel, 0.0, 1.0);
     float hh = sqrt(2.0 * t - t * t);

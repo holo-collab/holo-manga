@@ -150,7 +150,8 @@ pub(crate) fn glass_surface_live(batch: &mut Batch, pal: &Palette, d: f32, rect:
     match fill {
         Fill::Frost => {
             let t = manga_draw::glass::tint(dark);
-            batch.glass(rect, radius, t, dark, d, live);
+            // A big piece in the light theme (the tab bar) frosts wide, so pale gaps between covers do not show as bands.
+            batch.glass_frosted(rect, radius, t, dark, d, live, if big && !dark { manga_draw::glass::LIGHT_BAR_FROST } else { 0.0 });
         }
         Fill::Tint => {
             batch.rect(rect, Rgba::hex(under), radius);
