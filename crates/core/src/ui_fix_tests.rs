@@ -1593,3 +1593,47 @@ fn the_bottom_bar_stays_under_the_keyboard_unless_the_platform_says_the_page_sho
     st.keyboard_h = 0.0;
     assert!(!st.bottom_bar_hidden_by_keyboard(), "no keyboard, the bar is there");
 }
+
+#[test]
+fn closing_web_view_while_the_first_page_is_still_loading_asks_again() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.open_source(SourceInfo { id: 7, name: "Src".into(), ..Default::default() });
+    assert!(st.browse_loading);
+    st.cmds.clear();
+    st.on_webview_done();
+    assert_eq!(fetch_feed_pages(&st), vec![1], "the person passed the check in the web view: ask again with what it left");
+    assert!(st.browse_loading);
+    // The answer of the first, older request fails after the person passed the check: it must not
+    // replace the page that is being loaded again.
+    st.on_source_feed_loaded(7, 1, vec![], false, Some("Cloudflare protection (403)".into()), &db);
+    assert!(st.browse_loading, "still waiting for the second answer");
+    assert!(st.browse_error.is_none());
+    st.on_source_feed_loaded(7, 1, vec![MangaItem { source_id: 7, url: "/a".into(), ..Default::default() }], false, None, &db);
+    assert_eq!(st.browse_items.len(), 1);
+    assert!(st.browse_error.is_none());
+}
+
+#[test]
+fn an_older_failure_arriving_after_the_new_answer_is_ignored_once() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.open_source(SourceInfo { id: 7, name: "Src".into(), ..Default::default() });
+    st.on_webview_done();
+    st.on_source_feed_loaded(7, 1, vec![MangaItem { source_id: 7, url: "/a".into(), ..Default::default() }], false, None, &db);
+    st.on_source_feed_loaded(7, 1, vec![], false, Some("Cloudflare protection (403)".into()), &db);
+    assert_eq!(st.browse_items.len(), 1, "the titles stay");
+    assert!(st.browse_error.is_none());
+    // A later real failure is shown again.
+    st.set_browse_feed(BrowseFeed::Popular, String::new());
+    st.on_source_feed_loaded(7, 1, vec![], false, Some("Cloudflare protection (403)".into()), &db);
+    assert!(st.browse_error.is_some());
+}
+
+#[test]
+fn closing_web_view_on_a_page_that_is_not_loading_and_not_failed_does_nothing_more() {
+    let (_db, mut st) = browse_state();
+    st.on_webview_done();
+    assert!(fetch_feed_pages(&st).is_empty());
+    assert!(!st.browse_loading);
+}

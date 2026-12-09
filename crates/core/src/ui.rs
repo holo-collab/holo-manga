@@ -1141,6 +1141,9 @@ pub struct AppState {
     /// The text filter a typed value is for.
     pub filter_prompt: Option<(usize, Option<usize>)>,
     pub browse_loading: bool,
+    /// First-page requests still in flight that were asked again (a web view was closed while the
+    /// page was loading): the next failure of the first page is theirs and is not shown.
+    pub browse_stale: u8,
     pub browse_items: Vec<MangaItem>,
     pub browse_error: Option<String>,
 
@@ -1772,6 +1775,7 @@ impl AppState {
             filters_open: HashSet::new(),
             filter_prompt: None,
             browse_loading: false,
+            browse_stale: 0,
             browse_items: Vec::new(),
             browse_error: None,
             global_query: String::new(),
@@ -4992,6 +4996,7 @@ impl AppState {
         self.browse_error = None;
         self.browse_error_details_open = false;
         self.browse_loading = true;
+        self.browse_stale = 0;
         if self.browse_filters_source != sid {
             self.browse_filters.clear();
             self.browse_filters_default.clear();
@@ -5027,6 +5032,7 @@ impl AppState {
         self.browse_items.clear();
         self.browse_error = None;
         self.browse_loading = true;
+        self.browse_stale = 0;
         self.scroll_y = 0.0;
         if feed != BrowseFeed::Search {
             self.browse_filters_applied = false;
@@ -5072,6 +5078,19 @@ impl AppState {
     pub fn retry_browse(&mut self) {
         self.browse_error = None;
         self.load_more_browse();
+    }
+
+    /// The phone's web view was closed (DONE). Same as [on_webview_closed], and when the first page of
+    /// a list is still on its spinner it is asked for again too: the check the person just passed
+    /// was not there for the request that is waiting, and that request's answer is dropped quietly.
+    pub fn on_webview_done(&mut self) {
+        if self.screen == Screen::SourceBrowse && self.browse_loading && self.browse_items.is_empty() && self.browse_page <= 1 {
+            let (feed, query) = (self.browse_feed, self.browse_query.clone());
+            self.set_browse_feed(feed, query);
+            self.browse_stale = 1;
+        } else {
+            self.on_webview_closed();
+        }
     }
 
     /// The web view was closed. People open it to get past a site check (Cloudflare,
@@ -5128,6 +5147,10 @@ impl AppState {
     ) {
         items.iter_mut().for_each(MangaItem::decode_site_text);
         if self.active_source.as_ref().map(|s| s.id) != Some(source_id) {
+            return;
+        }
+        if error.is_some() && page <= 1 && self.browse_stale > 0 {
+            self.browse_stale -= 1;
             return;
         }
         self.browse_loading = false;

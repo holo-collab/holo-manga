@@ -819,7 +819,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     dirty = true;
                 }
                 Msg::WebViewClosed => {
-                    state.on_webview_closed();
+                    state.on_webview_done();
                     dirty = true;
                 }
                 Msg::OpenTranslations => {

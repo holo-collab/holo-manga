@@ -26,12 +26,16 @@ import java.util.concurrent.TimeUnit
  * WebView with the same User-Agent; Cloudflare's script runs there and sets a
  * `cf_clearance` cookie in the shared cookie store, and the request is sent again.
  * Only one check runs per site at a time; a check that needs a person (a tick box)
- * times out and the caller is told to tap WEB.
+ * times out and the caller is told to tap WEB. A hidden page that is still a check after a few
+ * seconds, or that shows a tick box or a refusal, is given up on at once; the other requests for
+ * that site then fail the same way for a minute instead of each waiting their own turn.
  */
 class CloudflareInterceptor(
     private val context: Context,
     private val cookieJar: AndroidCookieJar,
     private val defaultUserAgentProvider: () -> String,
+    /** True where the check page is shown to the person (the desktop window); false for the hidden page on the phone. */
+    private val personCanTick: Boolean = false,
 ) : Interceptor {
     private val main = Handler(Looper.getMainLooper())
 
@@ -43,21 +47,34 @@ class CloudflareInterceptor(
         response.close()
         // Never block the main thread waiting on a WebView that needs that same thread.
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            throw IOException("Cloudflare protection ($code) — tap WEB to verify")
+            throw IOException(CheckRules.error(code))
         }
         val host = request.url.host
+        // A check on this site just failed: the others waiting on it fail the same way, at once.
+        if (!personCanTick && failedChecks.recent(host, System.currentTimeMillis())) throw IOException(CheckRules.error(code))
         val lock = synchronized(hostLocks) { hostLocks.getOrPut(host) { Any() } }
         synchronized(lock) {
             // Another request may have solved this site while we waited.
             val retry = chain.proceed(request)
             if (!isChallenge(retry)) return retry
             retry.close()
+            if (!personCanTick && failedChecks.recent(host, System.currentTimeMillis())) throw IOException(CheckRules.error(code))
             val old = clearance(request)
             if (!solveInWebView(request, old)) {
-                throw IOException("Cloudflare protection ($code) — tap WEB to verify")
+                if (!personCanTick) failedChecks.failed(host, System.currentTimeMillis())
+                throw IOException(CheckRules.error(code))
             }
+            failedChecks.passed(host)
         }
-        return chain.proceed(request)
+        val again = chain.proceed(request)
+        if (!personCanTick && isChallenge(again)) {
+            // Still refused after the page was let in: say so now, and answer the waiting requests the same way.
+            val c = again.code
+            again.close()
+            failedChecks.failed(host, System.currentTimeMillis())
+            throw IOException(CheckRules.error(c))
+        }
+        return again
     }
 
     private fun isChallenge(r: Response): Boolean {
@@ -74,6 +91,8 @@ class CloudflareInterceptor(
         val latch = CountDownLatch(1)
         var solved = false
         var webView: WebView? = null
+        val pageTitle = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val pageText = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val url = request.url.toString()
         val headers = request.headers.toMultimap()
             .filterKeys { !it.equals("cookie", true) && !it.equals("user-agent", true) }
@@ -107,11 +126,30 @@ class CloudflareInterceptor(
             }
         }
         // Poll the cookie too: some check pages set it without another page load.
-        val deadline = System.currentTimeMillis() + TIMEOUT_MS
+        val started = System.currentTimeMillis()
+        val deadline = started + TIMEOUT_MS
+        var verdict = CheckRules.Verdict.WAIT
         while (!solved && System.currentTimeMillis() < deadline) {
             if (latch.await(500, TimeUnit.MILLISECONDS)) break
             val now = clearance(request)
             if (now != null && now != old) solved = true
+            if (!solved && !personCanTick) {
+                // A hidden page cannot be ticked: when it says it needs a person (or that the site
+                // refused it) there is nothing left to wait for.
+                main.post {
+                    webView?.let { w ->
+                        pageTitle.set(w.title)
+                        w.evaluateJavascript("(function(){return document.body?document.body.innerText:''})()") { pageText.set(CheckRules.fromScript(it)) }
+                    }
+                }
+                verdict = CheckRules.verdict(pageTitle.get(), pageText.get(), System.currentTimeMillis() - started)
+                if (verdict == CheckRules.Verdict.LOADED) {
+                    // The page opened without a check: the request is sent again below with any cookies it left.
+                    solved = true
+                    break
+                }
+                if (verdict != CheckRules.Verdict.WAIT) break
+            }
         }
         main.post {
             webView?.run {
@@ -119,7 +157,7 @@ class CloudflareInterceptor(
                 destroy()
             }
         }
-        Log.i(TAG, "Cloudflare check for ${request.url.host}: ${if (solved) "passed" else "not passed"}")
+        Log.i(TAG, "Cloudflare check for ${request.url.host}: ${if (solved) "passed" else "not passed"}${if (verdict != CheckRules.Verdict.WAIT) " ($verdict after ${System.currentTimeMillis() - started} ms)" else ""}")
         return solved
     }
 
@@ -127,5 +165,6 @@ class CloudflareInterceptor(
         private const val TAG = "HoloMangaExt"
         private const val TIMEOUT_MS = 30_000L
         private val hostLocks = HashMap<String, Any>()
+        private val failedChecks = FailedChecks()
     }
 }
