@@ -831,6 +831,8 @@ struct Player<'a> {
     told_stages: Option<(Option<(u32, u32)>, u32, bool)>,
     /// The file's tracks as last told to the app.
     tracks: Vec<TrackInfo>,
+    /// The subtitle the app wants, held until mpv has the file open (see `subqueue`).
+    subs: crate::subqueue::SubQueue,
     /// Formats the player library can't decode (see unplayable_formats).
     missing: Vec<&'static str>,
     /// Smooth motion: how often the screen refreshes, and when the last picture went out.
@@ -1017,6 +1019,7 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
         log_stats: std::env::var_os("HOLO_FRAME_LOG").is_some(),
         told_stages: None,
         tracks: Vec::new(),
+        subs: Default::default(),
         redraw: false,
     };
     p.pace = screen_pace(&p.opts.set);
@@ -1056,8 +1059,11 @@ impl Player<'_> {
             Ctl::Seek(ms) => m.command(&["seek", &format!("{}", ms as f64 / 1000.0), "absolute"]),
             Ctl::Speed(s) => m.command(&["set", "speed", &format!("{s}")]),
             Ctl::Volume(v) => m.command(&["set", "volume", &format!("{}", (v.clamp(0.0, 1.0) * 100.0).round())]),
-            Ctl::Subtitle(Some(f)) => m.command(&["sub-add", &f.to_string_lossy(), "select"]),
-            Ctl::Subtitle(None) => m.command(&["set", "sid", "no"]),
+            // A subtitle asked for before the file is open waits for it (mpv refuses it until then).
+            Ctl::Subtitle(w) => match self.subs.ask(w) {
+                Some(w) => self.show_subtitle(w),
+                None => Ok(()),
+            },
             Ctl::Track(kind, id) => {
                 let (prop, value) = (if kind == TrackKind::Sub { "sid" } else { "aid" }, id.map_or("no".to_string(), |i| i.to_string()));
                 (self.note)(Note::Said(format!("track: set {prop} {value}")));
@@ -1092,6 +1098,18 @@ impl Player<'_> {
             (self.note)(Note::Said(e));
         }
         Ok(())
+    }
+
+    /// Asks mpv to show `wish` (a file, or none). A refusal is kept for the next restart of playback.
+    fn show_subtitle(&mut self, wish: crate::subqueue::Wish) -> Result<(), String> {
+        let r = match &wish {
+            Some(f) => self.mpv.command(&["sub-add", &f.to_string_lossy(), "select"]),
+            None => self.mpv.command(&["set", "sid", "no"]),
+        };
+        if r.is_err() {
+            self.subs.refused(wish);
+        }
+        r
     }
 
     /// Applies new picture settings to the video playing: mpv's own options now, the NVIDIA
@@ -1179,9 +1197,23 @@ impl Player<'_> {
                     }
                     _ => {}
                 },
+                Event::FileLoaded => {
+                    if let Some(w) = self.subs.file_loaded() {
+                        if let Err(e) = self.show_subtitle(w) {
+                            (self.note)(Note::Said(e));
+                        }
+                    }
+                }
                 Event::Seek | Event::Restart => {
                     if let Some(f) = &mut self.frames {
                         f.have_prev = false;
+                    }
+                    if matches!(e, Event::Restart) {
+                        if let Some(w) = self.subs.retry() {
+                            if let Err(e) = self.show_subtitle(w) {
+                                (self.note)(Note::Said(e));
+                            }
+                        }
                     }
                     // The first time playback has really started the decoders are up: a picture
                     // track that is still not in use is one this computer cannot decode. (Asked at

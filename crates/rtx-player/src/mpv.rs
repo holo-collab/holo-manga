@@ -69,6 +69,8 @@ pub enum Event {
     Shutdown,
     /// A jump in the video: the frame before is no neighbour of the next.
     Seek,
+    /// The file is open: its tracks are known and a subtitle can be added.
+    FileLoaded,
     /// Playback (re)started: the first one is when the picture and sound decoders are up.
     Restart,
     Property(String, Value),
@@ -262,6 +264,7 @@ impl Mpv {
                 // Reason 4 is an error; the others are the end, a stop, a quit or a redirect.
                 Some(Event::Ended((end.reason == 4).then(|| unsafe { CStr::from_ptr((self.calls.error_string)(end.error)) }.to_string_lossy().into_owned())))
             }
+            8 => Some(Event::FileLoaded),
             20 => Some(Event::Seek),
             21 => Some(Event::Restart),
             22 => {

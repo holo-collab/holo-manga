@@ -7,4 +7,5 @@ pub mod engine;
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub mod mpv;
 pub mod page;
+pub mod subqueue;
 pub mod vfx;
