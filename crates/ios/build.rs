@@ -19,13 +19,16 @@ fn main() {
     // what it needs are linked in; without it the fallback is left out and Apple's player is the only one.
     let mpv = std::env::var("HOLO_MPV_DIR").ok().filter(|d| std::path::Path::new(d).is_dir());
     if let Some(dir) = &mpv {
-        build.define("HOLO_MPV", "1").include(format!("{dir}/Libmpv.xcframework/ios-arm64/Libmpv.framework/Headers"));
+        let hs = if std::env::var("CARGO_CFG_TARGET_ABI").as_deref() == Ok("sim") { "ios-arm64_x86_64-simulator" } else { "ios-arm64" };
+        build.define("HOLO_MPV", "1").include(format!("{dir}/Libmpv.xcframework/{hs}/Libmpv.framework/Headers"));
     }
     build.flag("-fobjc-arc").flag("-fmodules").warnings(false).compile("holo_video");
     if let Some(dir) = &mpv {
         let mut libs = Vec::new();
+        // The Simulator takes the other slice of each xcframework.
+        let slice_name = if std::env::var("CARGO_CFG_TARGET_ABI").as_deref() == Ok("sim") { "ios-arm64_x86_64-simulator" } else { "ios-arm64" };
         for x in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let slice = x.path().join("ios-arm64");
+            let slice = x.path().join(slice_name);
             for f in std::fs::read_dir(&slice).into_iter().flatten().flatten() {
                 let p = f.path();
                 let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
