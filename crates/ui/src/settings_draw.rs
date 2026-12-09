@@ -95,7 +95,9 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
         let round = look == Look::Modern;
         let inner = Rect::new(c.x + 12.0 * d, c.y + 12.0 * d, c.w - 24.0 * d, 100.0 * d);
         // Each tile shows its own look: on Classic's flat page the Modern tile still draws its rounded corners.
-        draw_look_picture(batch, Rgba::hex(bg(st)), inner, round, d);
+        // Classic is dark only: its tile previews the dark page whatever the theme is.
+        let fill = if round { Rgba::hex(bg(st)) } else { Rgba::hex(crate::palette::CLASSIC.bg) };
+        draw_look_picture(batch, fill, inner, round, d);
         let y0 = c.y + 122.0 * d;
         let tb = gp::ROW_NAME_LINE_DP * 0.5 + 0.36 * 17.0;
         r.text(gl, batch, name, c.x + 12.0 * d, y0 + tb * d, pal.px(Role::RowTitle, d), c.w - 24.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
@@ -324,7 +326,8 @@ fn draw_wide_look_cards(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
             let round = look == Look::Modern;
             batch.rect(*c, Rgba::hex(bg(st)), pal.r_card * d);
             let inner = Rect::new(c.x + 12.0 * d, c.y + 12.0 * d, c.w - 24.0 * d, 100.0 * d);
-            draw_look_picture(batch, Rgba::hex(pal.card), inner, round, d);
+            let fill = if round { Rgba::hex(pal.card) } else { Rgba::hex(CLASSIC.bg) };
+            draw_look_picture(batch, fill, inner, round, d);
             let y0 = c.y + 122.0 * d;
             let tb = gp::ROW_NAME_LINE_DP * 0.5 + 0.36 * 17.0;
             r.text(gl, batch, name, c.x + 12.0 * d, y0 + tb * d, pal.px(Role::RowTitle, d), c.w - 24.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
