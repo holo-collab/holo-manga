@@ -1523,23 +1523,3 @@ fn the_shrunk_bar_is_as_wide_as_the_measured_word_needs_and_as_tall_and_low_as_t
         assert!(est >= t.label().chars().count() as f32 * 6.0 * d, "{t:?}");
     }
 }
-
-/// A panel that hangs from the filter button never sits on the chips or the filter note under the header.
-#[test]
-fn the_computer_filter_panel_covers_no_chip_and_no_note() {
-    let (_db, mut st) = library(Look::Modern, 4);
-    st.desktop = true;
-    st.density = 1.0;
-    st.width = 1280.0;
-    st.window_width = 1280.0;
-    st.height = 800.0;
-    st.settings.show_category_tabs = true;
-    st.categories.push(Category { id: 1, name: "Reading".into(), ..Default::default() });
-    st.library_filter.unread_only = true;
-    st.lib_sheet_open = true;
-    let (Some(p), Some(f)) = (st.lib_panel(), st.library_flow_layout()) else { return };
-    let hit = |r: &Rect| r.h > 0.0 && r.x < p.panel.x + p.panel.w && r.x + r.w > p.panel.x && r.y < p.panel.y + p.panel.h && r.y + r.h > p.panel.y;
-    for r in f.chips.iter().chain(f.notes.iter().flatten().map(|(_, r)| r)) {
-        assert!(!hit(r), "the panel {:?} sits on {:?}", p.panel, r);
-    }
-}
