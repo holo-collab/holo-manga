@@ -20,8 +20,10 @@ mod host;
 mod local_files;
 mod paths;
 mod script;
-mod tracking;
 mod start;
+mod tl_pack;
+mod tracking;
+mod translator;
 
 #[cfg(target_os = "ios")]
 mod app;

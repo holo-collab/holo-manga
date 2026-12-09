@@ -1941,6 +1941,7 @@ dependencies = [
  "cc",
  "holo-ext-wasm",
  "holo-track",
+ "holo-translate",
  "image",
  "log",
  "manga-core",

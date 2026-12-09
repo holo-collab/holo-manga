@@ -22,6 +22,9 @@ manga-ext-host = { path = "../ext-host", default-features = false }
 # Converted extensions, run inside the app.
 holo-ext-wasm = { path = "../ext-wasm" }
 holo-track = { path = "../track" }
+# Translating chapters: the shared worker, the models run on the graphics chip (as on the desktop).
+holo-translate = { path = "../translate", features = ["card"] }
+sha2 = "0.10"
 log = "0.4"
 serde_json = "1"
 # Web requests: rustls with the Mozilla root list built in (ureq's default), no system store.
@@ -33,7 +36,6 @@ cc = "1"
 
 [dev-dependencies]
 wat = "1"
-sha2 = "0.10"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "metal", "wgsl"] }

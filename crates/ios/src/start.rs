@@ -39,12 +39,13 @@ pub fn new_state(db: &MangaDb, data_dir: &Path, downloads: &Path, local: &Path) 
 /// What this platform lacks or does differently, as the shared screens are told (the defaults are
 /// the other platforms').
 pub fn apply_platform(st: &mut AppState) {
-    // Neither the translation models nor the torrent program run on iPhone: nothing about them shows.
-    st.addons_unavailable = vec![manga_core::addons::Addon::TranslationPack, manga_core::addons::Addon::Torrentio];
-    // Nothing wakes the app to back up on a timer, nothing here sharpens or translates pages,
-    // and the screen does not unfold.
+    // The torrent program does not run on iPhone: nothing about it shows. The translation pack
+    // does (its models run on the graphics chip, see translator.rs).
+    st.addons_unavailable = vec![manga_core::addons::Addon::Torrentio];
+    // Nothing wakes the app to back up on a timer, nothing here sharpens pages, and the screen
+    // does not unfold.
     use manga_core::ui::Lacks;
-    st.platform_lacks = vec![Lacks::BackgroundBackup, Lacks::PageSharpening, Lacks::Translation, Lacks::Unfolding];
+    st.platform_lacks = vec![Lacks::BackgroundBackup, Lacks::PageSharpening, Lacks::Unfolding];
     // Each video picture is handed to the app to draw under its own controls.
     st.video_as_pictures = true;
     // The keyboard lets the page show through it, so the bottom bar is not drawn behind it.
@@ -123,20 +124,21 @@ mod tests {
         let reader = words(SettingsSection::Reader);
         assert!(!reader.contains("Qualcomm") && !reader.contains("Sharpen"), "{reader}");
         assert!(!reader.contains("unfolded"), "{reader}");
-        // The Settings list has no Translation page and More no translation queue.
-        assert!(!st.hub_sections().contains(&SettingsSection::Translation));
-        assert!(st.more_infos().iter().all(|i| i.title != "Translation queue"));
+        // Translation is here: its Settings page and the queue on More.
+        assert!(st.hub_sections().contains(&SettingsSection::Translation));
+        assert!(st.more_infos().iter().any(|i| i.title == "Translation queue"));
         assert_eq!(st.setup_steps().len(), 4);
         assert_eq!(st.settings.local_dir, dir.join("Local").display().to_string(), "the local source reads the app's own folder");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn the_add_ons_page_has_nothing_to_list_on_iphone() {
+    fn the_add_ons_page_lists_the_translation_pack_and_nothing_else_on_iphone() {
+        use manga_core::addons::Addon;
         let db = MangaDb::open_in_memory().unwrap();
         let st = new_state(&db, &std::env::temp_dir(), &std::env::temp_dir().join("downloads"), &std::env::temp_dir().join("Local"));
-        assert!(st.addons_listed().is_empty() && st.addon_source_row().is_none() && st.addons_empty());
-        assert_eq!(st.addons_summary(), "None");
+        assert_eq!(st.addons_listed(), vec![Addon::TranslationPack]);
+        assert!(st.addon_source_row().is_none());
     }
 
     #[test]

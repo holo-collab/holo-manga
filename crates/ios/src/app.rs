@@ -475,6 +475,9 @@ impl App {
             if crate::tracking::handle(&cmd) {
                 continue;
             }
+            if self.host.translate(&cmd, &self.state) {
+                continue;
+            }
             let Some(cmd) = self.host.handle(cmd) else { continue };
             match cmd {
                 AppCmd::ShowInlineSearch { show: false, .. } => ui.hide_search(),
@@ -648,6 +651,33 @@ impl App {
                 Msg::Resolved { token, json, err } => self.state.on_video_resolved_for(&token, &json, &err),
                 Msg::Subtitle { url, text, err } => self.state.on_subtitle_loaded(&url, &text, &err),
                 Msg::Toast(t) => self.state.toast(t),
+                Msg::TranslatePackChanged => self.host.pack_changed(),
+                Msg::Addon(news) => {
+                    use crate::host::AddonNews::*;
+                    match news {
+                        Progress { addon, done, total } => {
+                            self.dirty |= self.state.on_addon_progress(addon, done, total);
+                        }
+                        Failed(a, why) => self.state.on_addon_failed(a, why),
+                        Cancelled(a) => self.state.on_addon_cancelled(a),
+                        Done(a) => self.state.on_addon_done(a),
+                        Deleted(a) => self.state.on_addon_deleted(a),
+                        Disk(a, bytes) => self.state.on_addon_disk(a, bytes),
+                    }
+                    self.dirty = true;
+                }
+                Msg::Translate(e) => {
+                    use holo_translate::worker::Event;
+                    match e {
+                        Event::Progress { chapter_id, done, total } => self.state.on_chapter_translate_progress(chapter_id, done, total),
+                        Event::Translated { chapter_id, error, translated } => self.state.on_chapter_translated(chapter_id, error, translated, &self.db),
+                        Event::Log { chapter_id, line } => self.state.on_chapter_translate_log(chapter_id, line, &self.db),
+                        Event::Checked { ok, message } => self.state.on_translate_checked(ok, message, &self.db),
+                        Event::Models { models } => self.state.on_translate_models(models),
+                        Event::Pack { installed, key_set } => self.state.on_translate_pack(installed, key_set),
+                    }
+                    self.dirty = true;
+                }
                 Msg::DownloadProgress { chapter_id, done, total } => {
                     let _ = self.state.on_chapter_download_progress(chapter_id, done, total);
                 }
@@ -944,6 +974,7 @@ pub fn start() {
     }
     // The installed extensions' sources, from what was kept at install (no extension starts).
     app.state.cmds.push(AppCmd::ReloadExtensions);
+    app.host.start_translation(&app.state);
     APP.with(|a| *a.borrow_mut() = Some(app));
     uikit::with_ui(|ui| ui.kick());
 }

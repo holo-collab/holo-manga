@@ -53,6 +53,23 @@ pub enum Msg {
     Resolved { token: String, json: String, err: String },
     /// A subtitle file's text.
     Subtitle { url: String, text: String, err: String },
+    /// The translation worker's report.
+    Translate(holo_translate::worker::Event),
+    /// The model pack arrived or was deleted: the worker looks at it again.
+    TranslatePackChanged,
+    /// A add-on download's news (the translation pack).
+    Addon(AddonNews),
+}
+
+/// How a download of the translation pack goes.
+pub enum AddonNews {
+    Progress { addon: manga_core::addons::Addon, done: u64, total: u64 },
+    Failed(manga_core::addons::Addon, String),
+    Cancelled(manga_core::addons::Addon),
+    Done(manga_core::addons::Addon),
+    Deleted(manga_core::addons::Addon),
+    /// What the files take on disk.
+    Disk(manga_core::addons::Addon, u64),
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -112,6 +129,7 @@ pub struct Host {
     images: Pool,
     downloads: Pool,
     got: Receiver<Msg>,
+    translator: crate::translator::Translator,
 }
 
 impl Host {
@@ -134,7 +152,28 @@ impl Host {
                 s.engine.stop_idle();
             }
         });
-        Host { shared, lists: Pool::new(3, "lists"), images: Pool::new(4, "images"), downloads: Pool::new(2, "downloads"), got }
+        let (tx, woken) = (shared.send.clone(), shared.wake.clone());
+        let say: crate::translator::Say = Arc::new(move |m| {
+            let _ = tx.send(m);
+            woken();
+        });
+        let translator = crate::translator::Translator::new(&paths.data, &paths.downloads(), say);
+        Host { shared, lists: Pool::new(3, "lists"), images: Pool::new(4, "images"), downloads: Pool::new(2, "downloads"), got, translator }
+    }
+
+    /// Once the settings are known: the translation service is looked up and the pack reported.
+    pub fn start_translation(&self, state: &manga_core::ui::AppState) {
+        self.translator.start(state);
+    }
+
+    /// The pack changed: the worker looks at it again.
+    pub fn pack_changed(&self) {
+        self.translator.pack_changed();
+    }
+
+    /// Handles a translation command (it needs the settings, so it is not part of `handle`).
+    pub fn translate(&self, cmd: &AppCmd, state: &manga_core::ui::AppState) -> bool {
+        self.translator.handle(cmd, state)
     }
 
     /// Takes the requests that are the phone's; gives back the rest.
@@ -795,6 +834,32 @@ mod tests {
             assert!(self.host.handle(cmd).is_none(), "the host's request");
             self.answers()
         }
+    }
+
+    #[test]
+    fn translation_commands_are_the_translators_and_a_chapter_without_a_service_says_what_to_set_up() {
+        use holo_translate::worker::Event;
+        let r = rig("translate");
+        let state = manga_core::ui::AppState::new(3.0);
+        assert!(!r.host.translate(&AppCmd::ReloadExtensions, &state), "other commands are not its");
+        let chapter = AppCmd::TranslateChapter { chapter_id: 5, dir: r.paths.downloads().join("s1").display().to_string(), script: holo_translate::lines::Script::Japanese, language: "English".into(), pages: 4, pictures: false };
+        assert!(r.host.translate(&chapter, &state));
+        let got = r.answers();
+        let said = got.iter().find_map(|m| match m {
+            Msg::Translate(Event::Translated { chapter_id: 5, error, .. }) => error.clone(),
+            _ => None,
+        });
+        assert_eq!(said.as_deref(), Some("Set up a translation service in Settings"), "{}", got.len());
+        // The pack is reported, with nothing in it yet.
+        r.host.start_translation(&state);
+        let mut seen = false;
+        for _ in 0..3 {
+            seen |= r.answers().iter().any(|m| matches!(m, Msg::Translate(Event::Pack { installed, .. }) if installed.is_empty()));
+            if seen {
+                break;
+            }
+        }
+        assert!(seen, "the pack is reported");
     }
 
     #[test]
