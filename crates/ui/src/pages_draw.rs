@@ -85,7 +85,22 @@ fn draw_two_lines_time(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
             tail_w = r.measure(tail, em, parts.text_w * 4.0, weight);
         }
     }
-    let drawn = r.text(gl, batch, head, parts.text_x, base, em, (parts.text_w - tail_w).max(0.0), col, weight);
+    // The name is cut by this rule in both looks: the most letters that fit with the dots, no space before them.
+    let room = (parts.text_w - tail_w).max(0.0);
+    let cut: String;
+    let head = if r.measure(head, em, room * 4.0, weight) <= room {
+        head
+    } else {
+        let ends: Vec<usize> = head.char_indices().map(|(i, _)| i).collect();
+        let (mut lo, mut hi) = (0, ends.len());
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if r.measure(&format!("{}…", &head[..ends[mid - 1]]), em, room * 4.0, weight) <= room { lo = mid } else { hi = mid - 1 }
+        }
+        cut = format!("{}…", head[..ends.get(lo.wrapping_sub(1)).copied().unwrap_or(0)].trim_end());
+        &cut
+    };
+    let drawn = r.text(gl, batch, head, parts.text_x, base, em, room + 2.0 * d, col, weight);
     r.text(gl, batch, tail, parts.text_x + drawn, base, em, tail_w + 2.0 * d, col, weight);
 }
 
