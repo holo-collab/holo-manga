@@ -829,7 +829,7 @@ mod tests {
         );
         assert_eq!(
             [c.placeholder, c.menu, c.surface_lo, c.row_div, c.info_bg, c.warn_bg, c.toast, c.tooltip, c.switch_off, c.switch_off_knob, c.nav_idle, c.error_text, c.warn_text, c.track],
-            [0x222222, 0x1A1A1A, 0x111111, 0x1E1E1E, 0x132229, 0x1E1A12, 0x202020, 0x2A2A2A, 0x444444, 0x555555, 0xC8C8C8, 0xE57373, 0xE0A040, 0xFFFFFF]
+            [0x222222, 0x1A1A1A, 0x111111, 0x333333, 0x132229, 0x1E1A12, 0x202020, 0x2A2A2A, 0x444444, 0x555555, 0xC8C8C8, 0xE57373, 0xE0A040, 0xFFFFFF]
         );
         assert_eq!([c.r_cover, c.r_card, c.r_button, c.r_sheet], [0.0; 4]);
         assert!(!c.round);
