@@ -238,6 +238,8 @@ struct App {
     /// `--script-file=`: steps that act by name (runner.rs), what the page drew last, and where the results go.
     runner: Option<Runner>,
     shown: Vec<Shown>,
+    /// Words under the open sheet or the tab bar: not reachable by name, but shown in a dump.
+    covered: Vec<Shown>,
     drawn: bool,
     /// Which typing line is open now: Some(true) the question box, Some(false) the search line.
     field_prompt: Option<bool>,
@@ -968,7 +970,9 @@ impl App {
         let (w, h) = self.px();
         v.retain(|s| s.x + s.w * 0.5 >= 0.0 && s.x + s.w * 0.5 <= w as f32 && s.y + s.h * 0.5 >= 0.0 && s.y + s.h * 0.5 <= h as f32);
         v.extend(self.state.script_targets());
-        self.shown = v;
+        let (reach, covered) = self.state.script_split(v);
+        self.shown = reach;
+        self.covered = covered;
         self.drawn = true;
     }
 
@@ -1498,6 +1502,7 @@ impl App {
                 }
             }),
             shown: Vec::new(),
+            covered: Vec::new(),
             drawn: false,
             field_prompt: None,
             docs: paths.documents.clone(),

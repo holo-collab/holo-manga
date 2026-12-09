@@ -67,6 +67,25 @@ impl AppState {
         }
         v
     }
+
+    /// Splits what the page drew into what a script can reach and what is covered: with a sheet,
+    /// menu or question open only its own words count; otherwise words under the tab bar do not
+    /// (the bar's own labels stay). Returns `(reachable, covered)`.
+    pub fn script_split(&self, shown: Vec<Shown>) -> (Vec<Shown>, Vec<Shown>) {
+        const TABS: [&str; 5] = ["library", "updates", "history", "browse", "more"];
+        let inside = |r: Rect, s: &Shown| {
+            let (cx, cy) = s.centre();
+            r.contains(cx, cy)
+        };
+        let modal = self.modal_rect();
+        let bar = (modal.is_none() && self.bar_tab().is_some()).then(|| self.nav_bar_rect());
+        let fixed = |s: &Shown| s.text == "back" || s.text.starts_with("header:");
+        shown.into_iter().partition(|s| match (modal, bar) {
+            (Some(m), _) => inside(m, s),
+            (None, Some(b)) => !inside(b, s) || TABS.contains(&norm(&s.text).as_str()) || fixed(s),
+            (None, None) => true,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -99,6 +118,26 @@ mod tests {
         assert!(e.contains("matches 2 things") && e.contains("tap-nth"), "{e}");
         assert_eq!(find(&on, "Ch.1", Some(1)).unwrap().x, 50.0);
         assert!(find(&on, "Ch.1", Some(2)).unwrap_err().contains("no number 2"));
+    }
+
+    #[test]
+    fn words_under_the_bar_or_behind_a_sheet_are_not_reachable() {
+        use crate::ui::modal_samples::{library, modal_sample, SampleSetup};
+        use crate::ui::ModalKind;
+        let setup = SampleSetup { look: crate::model::Look::Modern, frosted: true, width: 1170.0, height: 2532.0, density: 3.0, desktop: false };
+        let (_db, st) = library(setup, 5);
+        let bar = st.nav_bar_rect();
+        let at = |t: &str, r: Rect| Shown { text: t.to_string(), x: r.x + 5.0, y: r.y + 5.0, w: 20.0, h: 20.0 };
+        let on = vec![at("Library", bar), at("A row under the bar", bar), at("A row above", Rect::new(100.0, 400.0, 10.0, 10.0))];
+        let (ok, hid) = st.script_split(on);
+        assert_eq!(ok.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), vec!["Library", "A row above"]);
+        assert_eq!(hid.len(), 1);
+        let (_db, st) = modal_sample(ModalKind::LibraryPanel, setup);
+        let m = st.modal_rect().expect("a panel is open");
+        let on = vec![at("In the panel", m), Shown { text: "Behind".into(), x: 10.0, y: 10.0, w: 20.0, h: 20.0 }];
+        let (ok, hid) = st.script_split(on);
+        assert_eq!((ok.len(), hid.len()), (1, 1));
+        assert_eq!(ok[0].text, "In the panel");
     }
 
     #[test]
