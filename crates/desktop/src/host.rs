@@ -995,6 +995,15 @@ impl Host {
                     s.send(Msg::Feed { source_id: LOCAL_SOURCE_ID, page, items, more: false, err: None });
                 })
             }
+            // The search across all sources, and the migrate match: the folder's names, with no extension.
+            AppCmd::FetchGlobalSearch { source_id: LOCAL_SOURCE_ID, query } | AppCmd::FetchMigrateMatch { source_id: LOCAL_SOURCE_ID, query } => {
+                let (root, q) = (PathBuf::from(root), query.trim().to_lowercase());
+                self.lists.run(move || {
+                    let mut items = local::scan_local_manga(&root);
+                    items.retain(|m| q.is_empty() || m.title.to_lowercase().contains(&q));
+                    s.send(Msg::GlobalSearch { source_id: LOCAL_SOURCE_ID, query, items, err: None });
+                })
+            }
             // The folder's name is all there is to know; the phone asks nothing more either.
             AppCmd::FetchMangaDetails { source_id: LOCAL_SOURCE_ID, .. } => {}
             AppCmd::FetchChapters { source_id: LOCAL_SOURCE_ID, manga_url, .. } => self.lists.run(move || {
@@ -1314,6 +1323,19 @@ mod tests {
         assert!(host.handle_local(cmd, &root_s).is_none());
         let Msg::PageList { pages, err, .. } = next_not_sources(&rx) else { panic!("no pages") };
         assert_eq!((pages.len(), err), (3, None));
+        // The search across all sources, and the migrate match, ask the folder too (the helper knows no such source).
+        for migrate in [false, true] {
+            let ask = |q: &str| {
+                let query = q.to_string();
+                if migrate { AppCmd::FetchMigrateMatch { source_id: local, query } } else { AppCmd::FetchGlobalSearch { source_id: local, query } }
+            };
+            assert!(host.handle_local(ask("some"), &root_s).is_none());
+            let Msg::GlobalSearch { source_id, items, err, .. } = next_not_sources(&rx) else { panic!("no search answer") };
+            assert_eq!((source_id, items.len(), err), (local, 1, None), "the folder is searched by its names");
+            assert!(host.handle_local(ask("zzz"), &root_s).is_none());
+            let Msg::GlobalSearch { items, err, .. } = next_not_sources(&rx) else { panic!("no search answer") };
+            assert_eq!((items.len(), err), (0, None));
+        }
         let other = AppCmd::FetchChapters { source_id: 9, manga_url: "/t/1".into(), background: false };
         assert!(host.handle_local(other, &root_s).is_some(), "other sources go on to the helper");
         let _ = std::fs::remove_dir_all(&d);
