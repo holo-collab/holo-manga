@@ -118,3 +118,23 @@ fn card_buttons_light_up_under_the_pointer() {
         assert!(spots.contains(&b), "{b:?} has no hover spot");
     }
 }
+
+#[test]
+fn a_card_counts_only_what_is_still_unread_and_greys_when_all_are_read() {
+    let (_db, mut st) = updates();
+    // Ch 5 (the oldest of the card) is read, as the reader does it.
+    let ch5 = st.updates[2].chapter_id;
+    st.mark_update_rows_read(ch5);
+    assert_eq!(st.updates_summary(0), "2 new chapters · Ch 6 to Ch 7");
+    assert!(!st.updates_row_read(0), "two are still new: the name stays");
+    // One left: the card reads like a plain row of that chapter.
+    let ch6 = st.updates[1].chapter_id;
+    st.mark_update_rows_read(ch6);
+    assert_eq!(st.updates_summary(0), "Ch 7 · New");
+    assert!(!st.updates_row_read(0));
+    // All read: no "new" any more, the name is greyed, the range stays.
+    let ch7 = st.updates[0].chapter_id;
+    st.mark_update_rows_read(ch7);
+    assert_eq!(st.updates_summary(0), "3 chapters · Ch 5 to Ch 7");
+    assert!(st.updates_row_read(0));
+}

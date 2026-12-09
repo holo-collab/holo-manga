@@ -458,9 +458,14 @@ impl AppState {
     pub fn updates_summary_into(&self, g: &[usize], buf: &mut String) {
         use std::fmt::Write;
         buf.clear();
-        let (Some(&newest), Some(&oldest)) = (g.first(), g.last()) else { return };
-        if g.len() == 1 {
-            let u = &self.updates[newest];
+        if g.is_empty() {
+            return;
+        }
+        // A card counts what is still new: a chapter read anywhere (the reader, the player, a
+        // title's page) leaves the count and the range, the same source the row's grey follows.
+        let unread: Vec<usize> = g.iter().copied().filter(|&j| self.updates.get(j).is_some_and(|u| !u.read)).collect();
+        let single = |j: usize, buf: &mut String| {
+            let u = &self.updates[j];
             if self.glass_page() {
                 // The boards' second line: the chapter, then where it stands.
                 let state = if u.downloaded {
@@ -474,6 +479,13 @@ impl AppState {
             } else {
                 buf.push_str(&u.chapter_name);
             }
+        };
+        if g.len() == 1 {
+            single(g[0], buf);
+            return;
+        }
+        if unread.len() == 1 {
+            single(unread[0], buf);
             return;
         }
         let what = if self.kind() == 1 { "episodes" } else { "chapters" };
@@ -481,7 +493,11 @@ impl AppState {
             let n = &self.updates[j].chapter_name;
             n.split(" - ").next().unwrap_or(n).trim().to_string()
         };
-        let _ = write!(buf, "{} new {what} · {} to {}", g.len(), short(oldest), short(newest));
+        if unread.is_empty() {
+            let _ = write!(buf, "{} {what} · {} to {}", g.len(), short(g[g.len() - 1]), short(g[0]));
+        } else {
+            let _ = write!(buf, "{} new {what} · {} to {}", unread.len(), short(unread[unread.len() - 1]), short(unread[0]));
+        }
     }
 
     /// The button line of a card that holds several chapters (none on a plain row), on screen.
