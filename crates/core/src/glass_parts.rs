@@ -818,9 +818,9 @@ pub const DIALOG_CLEAR_DP: f32 = 26.5;
 /// Around a text field the kit's alert is tighter: its alert with one field is 71 pt taller than the
 /// plain one (300x255 against 184), the field itself 52, so the two gaps share 26.5 + 19: 22.75 each.
 pub const DIALOG_FIELD_CLEAR_DP: f32 = 22.75;
-/// Under a title that has no message the field follows at the distance a label stands over its card
-/// in Settings (14.5 from the title's baseline), taken from the title line's foot.
-pub const DIALOG_TITLE_TO_FIELD_DP: f32 = 10.0;
+/// Under a title that has no message the field follows at the same distance as under a message, so the field
+/// stands with equal room above and below it in every box that has one.
+pub const DIALOG_TITLE_TO_FIELD_DP: f32 = DIALOG_FIELD_CLEAR_DP - ALERT_TAIL_DP;
 /// The same taken from the box of a line of words: less what the line's box already holds under its tails.
 pub const DIALOG_GAP_DP: f32 = DIALOG_CLEAR_DP - ALERT_TAIL_DP;
 
