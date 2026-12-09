@@ -1234,6 +1234,20 @@ fn leaving_a_strip_saves_the_page_it_was_scrolled_to() {
 }
 
 #[test]
+fn choosing_the_long_strip_mid_chapter_stays_on_the_page_being_read() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_with_pages(&db);
+    st.reader.as_mut().unwrap().current_page = 2;
+    st.set_reader_mode(ReaderMode::Webtoon, &db);
+    let r = st.reader.as_ref().unwrap();
+    assert_eq!(r.strip_anchor, Some(2), "the strip opens at the page that was open");
+    // Going back to pages leaves no anchor behind.
+    st.set_reader_mode(ReaderMode::Rtl, &db);
+    assert_eq!(st.reader.as_ref().unwrap().strip_anchor, None);
+    assert_eq!(st.reader.as_ref().unwrap().current_page, 2);
+}
+
+#[test]
 fn closing_the_app_keeps_the_page_being_read() {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = reader_with_pages(&db);
