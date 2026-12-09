@@ -188,7 +188,8 @@ fn on_a_computer_the_library_sheet_hangs_under_the_filter_button() {
         let (p, a) = (st.lib_panel().expect("the panel"), st.lib_anchor());
         assert!(p.bar.is_none(), "frosted {frosted}: no phone header with a grabber");
         assert!(p.panel.y >= a.y + a.h - 0.5 && p.panel.y <= a.y + a.h + 16.0 * d, "frosted {frosted}: just under the button: {:?} against {:?}", p.panel, a);
-        assert!(p.panel.x + p.panel.w <= a.x + a.w + 16.0 * d && p.panel.x + p.panel.w >= a.x, "frosted {frosted}: ending at the button's side");
+        let cap = st.header_rects().trailing.expect("the header capsule");
+        assert!((p.panel.x + p.panel.w - (cap.x + cap.w)).abs() < 1.0 && p.panel.x + p.panel.w >= a.x, "frosted {frosted}: ending at the header capsule's right edge");
         assert!(p.panel.w <= 400.0 * d, "frosted {frosted}: a small panel, not the window's width: {}", p.panel.w);
         assert!(p.panel.y + p.panel.h < st.height * 0.75, "frosted {frosted}: not along the bottom");
     }
