@@ -35,15 +35,15 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     let labels: Vec<&str> = LibSheetTab::ALL.iter().map(|t| t.label()).collect();
     crate::parts::draw_segmented(gl, r, batch, pal, d, &p.tabs.taps[..p.tabs.n], &labels, active);
 
-    let pad = 16.0 * d;
-    // The lines between rows start at the words and stop 16 short of the sheet's edge.
+    let pad = gp::SHEET_CONTENT_DP * d;
+    // The lines between rows start at the words and stop the content inset short of the sheet's edge.
     let rule = |batch: &mut Batch, row: Rect| batch.rect(Rect::new(row.x + pad, row.y, row.w - 2.0 * pad, d), Rgba::hex(pal.row_div), 0.0);
     let label = |r: &mut Renderer, batch: &mut Batch, row: Rect, text: &str, col: Rgba, room: f32| {
         r.text(gl, batch, text, row.x + pad, label_baseline_of(row.y, row.h, em), em, room, col, weight);
     };
     let tick = |batch: &mut Batch, row: Rect, on: bool| {
         if on {
-            glass::draw_check(batch, row.x + row.w - pad - 9.0 * d, row.y + row.h * 0.5, 18.0 * d, 2.0 * d, accent);
+            glass::draw_check(batch, row.x + row.w - pad - 6.5 * d, row.y + row.h * 0.5, 18.0 * d, 2.0 * d, accent);
         }
     };
     let room = p.panel.w - 2.0 * pad - 30.0 * d;
@@ -62,7 +62,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
                         label(r, batch, row, text, ink, room);
                         tick(batch, row, *on);
                     }
-                    None => label(r, batch, row, text, Rgba::hex(pal.orange), room),
+                    None => label(r, batch, row, text, accent, room),
                 }
             }
         }

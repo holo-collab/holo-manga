@@ -3783,7 +3783,7 @@ fn draw_lib_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
                 r.text(gl, batch, lbl, 54.0 * d, y + 30.0 * d, pal.px(Role::RowTitle, d), st.width - 74.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
             }
             let ry = body_top + 3.0 * row_h;
-            r.text(gl, batch, "Reset filters", 20.0 * d, ry + 30.0 * d, pal.px(Role::Button, d), st.width - 40.0 * d, Rgba::hex(pal.orange), pal.weight(Role::Button));
+            r.text(gl, batch, "Reset filters", 20.0 * d, ry + 30.0 * d, pal.px(Role::Button, d), st.width - 40.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Button));
         }
         LibSheetTab::Sort => {
             for (i, s) in LibrarySort::ALL.iter().enumerate() {
