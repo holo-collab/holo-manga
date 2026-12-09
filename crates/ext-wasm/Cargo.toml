@@ -19,6 +19,12 @@ log = "0.4"
 # The system's secure random bytes (SecRandomCopyBytes on iOS, getentropy on a Mac, the kernel's on Linux).
 getrandom = "0.2"
 
+# A script engine for Linux and desktop and for the tests (the iPhone uses the system's JavaScriptCore).
+rquickjs = { version = "0.15.0", optional = true }
+
+[features]
+quickjs = ["dep:rquickjs"]
+
 [build-dependencies]
 cc = "1"
 

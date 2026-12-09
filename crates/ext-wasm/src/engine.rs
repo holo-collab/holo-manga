@@ -107,6 +107,9 @@ pub struct Options {
     /// How long an instance may stay unused before [Engine::stop_idle] ends it.
     pub idle_limit: Duration,
     pub max_sleep: Duration,
+    /// The script engine for modules that ask for one; None: their scripts fail with a clear text.
+    pub js: Option<Arc<dyn crate::js::JsEngine>>,
+    pub js_limits: crate::js::JsLimits,
 }
 
 impl Default for Options {
@@ -117,6 +120,8 @@ impl Default for Options {
             ask_limit: Duration::from_secs(120),
             idle_limit: Duration::from_secs(5 * 60),
             max_sleep: Duration::from_secs(10),
+            js: None,
+            js_limits: crate::js::JsLimits::default(),
         }
     }
 }
@@ -289,6 +294,12 @@ impl Engine {
         Engine::new(dir, Arc::new(Web::default()), Options::default())
     }
 
+    /// The same engine with a script engine for the modules that need one.
+    pub fn with_js(mut self, js: Arc<dyn crate::js::JsEngine>) -> Engine {
+        self.opts.js = Some(js);
+        self
+    }
+
     pub fn store(&self) -> &Store {
         &self.store
     }
@@ -324,6 +335,8 @@ impl Engine {
             prefs: Prefs::load(self.store.prefs(pkg)),
             thread_stack: self.opts.thread_stack,
             max_sleep: self.opts.max_sleep,
+            js: self.opts.js.clone(),
+            js_limits: self.opts.js_limits,
         }
     }
 

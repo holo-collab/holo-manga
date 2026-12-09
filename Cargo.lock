@@ -1919,6 +1919,7 @@ dependencies = [
  "holo-securedns",
  "log",
  "memmap2",
+ "rquickjs",
  "serde",
  "serde_json",
  "sha2 0.10.9",

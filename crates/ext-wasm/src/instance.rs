@@ -98,6 +98,9 @@ pub struct Setup {
     pub thread_stack: usize,
     /// The longest a single wait inside the extension (its rate limiter) may last.
     pub max_sleep: Duration,
+    /// Runs the scripts a module sends through `holo.js_eval`; None: every script is an error.
+    pub js: Option<Arc<dyn crate::js::JsEngine>>,
+    pub js_limits: crate::js::JsLimits,
 }
 
 type Reply = Sender<Result<String, String>>;
@@ -212,6 +215,14 @@ impl Imports for Ctx<'_> {
                 -1
             }
         }
+    }
+
+    fn js_eval(&mut self, req: &[u8]) -> i32 {
+        if self.status.abandoned.load(Ordering::SeqCst) {
+            return -1;
+        }
+        self.pending = crate::js::answer(self.setup.js.as_deref(), req, &self.setup.js_limits);
+        self.pending.len().try_into().unwrap_or(-1)
     }
 
     fn take(&mut self, dst: &mut [u8]) -> bool {

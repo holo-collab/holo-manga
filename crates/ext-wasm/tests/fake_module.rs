@@ -219,6 +219,8 @@ fn commands_waiting_behind_a_trap_fail_with_its_reason() {
         prefs: Prefs::default(),
         thread_stack: 16 << 20,
         max_sleep: Duration::from_secs(1),
+        js: None,
+        js_limits: Default::default(),
     };
     let inst = Instance::start(setup).unwrap();
     assert_eq!(inst.ask("version", Duration::from_secs(20)).unwrap(), "2\n");
@@ -237,6 +239,8 @@ fn instance_with(limits: Limits) -> holo_ext_wasm::instance::Instance {
         prefs: Prefs::default(),
         thread_stack: 16 << 20,
         max_sleep: Duration::from_secs(1),
+        js: None,
+        js_limits: Default::default(),
     })
     .unwrap()
 }

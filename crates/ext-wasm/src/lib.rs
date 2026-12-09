@@ -4,6 +4,7 @@
 //!
 //! - `vm`: the interpreter and the module's imports.
 //! - `net`: the module's web requests, sent with the app's web code.
+//! - `js`: scripts for extensions (the `holo.js_eval` import), run by an engine the app supplies.
 //! - `jar`: cookies earned in the app's web view, added to those requests.
 //! - `instance`: one module running on its own thread, one command at a time.
 //! - `index`: the list format extensions are installed from.
@@ -13,6 +14,7 @@
 pub mod engine;
 pub mod index;
 pub mod jar;
+pub mod js;
 pub mod instance;
 pub mod net;
 pub mod store;

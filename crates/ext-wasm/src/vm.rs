@@ -14,6 +14,11 @@ pub trait Imports {
     fn pref_get(&mut self, key: &[u8]) -> i32;
     /// Saves a setting; None removes it.
     fn pref_set(&mut self, key: &[u8], value: Option<&[u8]>);
+    /// Runs a script for the module (see `js`); the answer's length (taken with [take]). A host that
+    /// has no engine answers with an error object, never -1, so the module sees a script error.
+    fn js_eval(&mut self, _req: &[u8]) -> i32 {
+        -1
+    }
     fn log(&mut self, msg: &[u8]);
     fn now_ms(&mut self) -> i64;
     fn sleep_ms(&mut self, ms: i32);
@@ -103,6 +108,11 @@ unsafe fn bytes<'a>(p: *const u8, len: u32) -> &'a [u8] {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn holo_rs_http(user: *mut c_void, req: *const u8, len: u32) -> i32 {
     unsafe { imports(user).http(bytes(req, len)) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn holo_rs_js_eval(user: *mut c_void, req: *const u8, len: u32) -> i32 {
+    unsafe { imports(user).js_eval(bytes(req, len)) }
 }
 
 #[unsafe(no_mangle)]

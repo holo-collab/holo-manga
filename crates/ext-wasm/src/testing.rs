@@ -76,3 +76,28 @@ pub fn fake_module_wat(pages: u32) -> String {
         offline_len = OFFLINE.len()
     )
 }
+
+/// A module that hands every command to the app's script call (`holo.js_eval`) as the request and
+/// answers with what comes back, so a test sees exactly what a module would.
+pub fn js_module_wat() -> &'static str {
+    r#"(module
+  (import "holo" "next_cmd" (func $next (result i32)))
+  (import "holo" "take" (func $take (param i32 i32)))
+  (import "holo" "result" (func $result (param i32 i32)))
+  (import "holo" "http" (func (param i32 i32) (result i32)))
+  (import "holo" "js_eval" (func $js (param i32 i32) (result i32)))
+  (memory (export "memory") 40)
+  (data (i32.const 0) "OK\0a")
+  (func (export "_start")
+    (local $n i32) (local $r i32)
+    (block $done
+      (loop $cmds
+        (local.set $n (call $next))
+        (br_if $done (i32.lt_s (local.get $n) (i32.const 0)))
+        (call $take (i32.const 1024) (local.get $n))
+        (local.set $r (call $js (i32.const 1024) (local.get $n)))
+        (call $take (i32.const 3) (local.get $r))
+        (call $result (i32.const 0) (i32.add (local.get $r) (i32.const 3)))
+        (br $cmds)))))
+"#
+}
