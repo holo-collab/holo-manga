@@ -96,21 +96,54 @@ void hp_bg_end(void) {
     [UIApplication.sharedApplication endBackgroundTask:t];
 }
 
-// The player's brightness gesture: the screen's brightness is the phone's own setting, so the one the person had
-// is put back when the player closes or the app leaves the front. `f` < 0 puts it back.
+// The player's brightness gesture: the screen's brightness is the phone's own setting, so the level the person had is
+// kept (in memory and in a small file, so an app that is ended mid-gesture can still put it back on the next launch)
+// and put back when the player closes, the app leaves the front, or the app starts and finds the file.
+// `f` < 0 puts it back.
 static float g_bright_orig = -1;
+
+static NSString *bright_file(void) {
+    NSString *dir = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    return [dir stringByAppendingPathComponent:@"brightness-saved.txt"];
+}
+
+static void bright_put_back(void) {
+    if (g_bright_orig >= 0) UIScreen.mainScreen.brightness = g_bright_orig;
+    g_bright_orig = -1;
+    [[NSFileManager defaultManager] removeItemAtPath:bright_file() error:nil];
+}
 
 void hp_brightness(float f) {
     dispatch_async(dispatch_get_main_queue(), ^{
         UIScreen *s = UIScreen.mainScreen;
         if (f < 0) {
-            if (g_bright_orig >= 0) s.brightness = g_bright_orig;
-            g_bright_orig = -1;
+            bright_put_back();
             return;
         }
-        if (g_bright_orig < 0) g_bright_orig = s.brightness;
+        if (g_bright_orig < 0) {
+            g_bright_orig = s.brightness;
+            [[NSString stringWithFormat:@"%f", g_bright_orig] writeToFile:bright_file() atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        }
         s.brightness = f > 1 ? 1 : (f < 0.02 ? 0.02 : f);
     });
+}
+
+// At start: a level saved by an earlier run that was ended before it could put it back is put back now. Returns it,
+// or -1 when nothing was saved (then nothing is touched). Main thread.
+float hp_brightness_restore_saved(void) {
+    if (![NSThread isMainThread]) {
+        __block float r = -1;
+        dispatch_sync(dispatch_get_main_queue(), ^{ r = hp_brightness_restore_saved(); });
+        return r;
+    }
+    NSString *t = [NSString stringWithContentsOfFile:bright_file() encoding:NSUTF8StringEncoding error:nil];
+    if (!t.length) return -1;
+    float v = t.floatValue;
+    [[NSFileManager defaultManager] removeItemAtPath:bright_file() error:nil];
+    if (v <= 0 || v > 1) return -1;
+    UIScreen.mainScreen.brightness = v;
+    return v;
 }
 
 // A sheet with text the person can select and copy (title, body), over the app's window.

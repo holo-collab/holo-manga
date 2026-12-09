@@ -1463,6 +1463,10 @@ pub fn start() {
         app.state.save_settings_if_changed(&app.db);
     }
     app.announce_schedules();
+    // A brightness level an earlier run saved and could not put back (it was ended mid-gesture) goes back now.
+    if let Some(v) = crate::probe::restore_saved_brightness() {
+        log::info!("brightness put back to the saved level {v:.2}");
+    }
     // Test aid: `--serve=@docs/folder:PORT` serves a folder on the device's own loopback (see testserve.rs).
     if let Some(v) = arg("--serve=") {
         if let Some((d, port)) = v.rsplit_once(':').and_then(|(d, p)| Some((d.to_string(), p.parse::<u16>().ok()?))) {

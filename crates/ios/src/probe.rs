@@ -15,6 +15,7 @@ unsafe extern "C" {
     fn hp_screenshot(path: *const c_char) -> c_int;
     fn hp_brightness(f: f32);
     fn hp_brightness_now() -> f32;
+    fn hp_brightness_restore_saved() -> f32;
     fn hp_https_get(url: *const c_char, accept: *const c_char, out: *mut u8, cap: isize) -> isize;
     fn hp_show_text(title: *const c_char, body: *const c_char);
 }
@@ -97,4 +98,10 @@ pub fn https_get_dns(url: &str) -> Result<Vec<u8>, String> {
 /// The screen's brightness now, for the log.
 pub fn brightness_now() -> f32 {
     unsafe { hp_brightness_now() }
+}
+
+/// Puts back a brightness level an earlier run saved and was ended before restoring (none: nothing is touched).
+pub fn restore_saved_brightness() -> Option<f32> {
+    let v = unsafe { hp_brightness_restore_saved() };
+    (v > 0.0).then_some(v)
 }
