@@ -302,6 +302,9 @@ impl Renderer {
         all.sort_by_key(|(_, s)| std::cmp::Reverse(s.map_or(u64::MAX, |g| g.last)));
         self.glyphs.packer.reset();
         self.glyphs.full = false;
+        // Blank the picture first: what the old letters left between the new ones would be
+        // sampled at the edges of the new letters (faint boxes, cut tails).
+        gpu::write(gl, &self.glyphs.tex, Format::R8, 0, 0, w, h, &vec![0u8; w as usize * h as usize]);
         let (mut area, mut kept, total) = (0u64, 0usize, all.len());
         for (key, slot) in all {
             let Some(old) = slot else {
