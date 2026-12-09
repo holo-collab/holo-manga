@@ -836,7 +836,7 @@ struct App {
     /// set up with, and whether its player has NVIDIA's libraries.
     video_src: Option<(String, String)>,
     /// The relayed separate sound of the video playing (given again when the player restarts).
-    video_audio: Vec<String>,
+    video_audio: Vec<(String, String)>,
     video_look: Option<manga_core::model::VideoLook>,
     video_rtx: bool,
     /// NVIDIA's files just arrived: a video waiting for them starts again.
@@ -1106,7 +1106,7 @@ impl App {
 
     /// Plays a video in the window, replacing any playing. `hold` keeps its relay up.
     #[cfg(video)]
-    fn play(&mut self, url: String, title: String, resume_ms: i64, hold: Option<host::Hold>, audio: Vec<String>) {
+    fn play(&mut self, url: String, title: String, resume_ms: i64, hold: Option<host::Hold>, audio: Vec<(String, String)>) {
         use holo_rtx_player::engine::{Engine, GlHost, Options};
         self.stop_video();
         let Some(g) = self.gfx.as_ref() else { return };
@@ -1146,7 +1146,7 @@ impl App {
         let (set, mut lists) = holo_rtx_player::engine::mpv_options(&look);
         // Separate sound the source lists: mpv plays it next to the picture and lists each as an audio track.
         let audio_for_restart = audio.clone();
-        lists.extend(audio.into_iter().map(|a| ("audio-files".to_string(), "append".to_string(), a)));
+        lists.extend(audio.into_iter().map(|(a, _)| ("audio-files".to_string(), "append".to_string(), a)));
         let send = self.send.clone();
         let app_scales = app_up.is_some();
         log::info!("video: upscaler {:?} in the app, {mpv_up:?} in mpv, HDR {hdr:?}", app_up);
@@ -1867,7 +1867,21 @@ impl App {
                         let kind = |k| if k == Kind::Sub { manga_core::player::TrackKind::Sub } else { manga_core::player::TrackKind::Audio };
                         let selected = |want| list.iter().find(|t| t.kind == want && t.selected).map(|t| t.id);
                         let (sub, audio) = (selected(Kind::Sub), selected(Kind::Audio));
-                        let tracks = list.iter().map(|t| manga_core::player::FileTrack { id: t.id, kind: kind(t.kind), lang: t.lang.clone(), label: t.title.clone(), can_show: true }).collect();
+                        // The separate sound playlists carry no tags in mpv: the source's own list says which language each is.
+                        let mut nth_added = 0;
+                        let tracks = list
+                            .iter()
+                            .map(|t| {
+                                let mut lang = t.lang.clone();
+                                if t.external && t.kind == Kind::Audio {
+                                    if lang.is_empty() && let Some((_, l)) = self.video_audio.get(nth_added) {
+                                        lang = l.clone();
+                                    }
+                                    nth_added += 1;
+                                }
+                                manga_core::player::FileTrack { id: t.id, kind: kind(t.kind), lang, label: t.title.clone(), can_show: true }
+                            })
+                            .collect();
                         st.on_file_tracks(tracks, sub, audio);
                     }
                     Note::Lowered(t) => {

@@ -560,3 +560,19 @@ fn the_player_menu_has_an_audio_row_when_the_file_has_two_or_more_sound_tracks()
     st.on_file_tracks(mkv(), None, None);
     assert!(has(&mut st));
 }
+
+#[test]
+fn separate_sound_the_source_lists_shows_in_the_audio_row_by_the_words_it_gave() {
+    let (_db, mut st) = fresh();
+    // Two sound playlists the app added, named by the source in words; the first one plays.
+    st.on_file_tracks(vec![track(1, TrackKind::Audio, "Japanese", ""), track(2, TrackKind::Audio, "English", "")], None, Some(1));
+    st.player.as_mut().unwrap().panel = crate::player::PlayerPanel::Menu;
+    assert!(st.player_panel_items().iter().any(|(n, _, _)| n == "Audio"), "the two sound tracks make an Audio row");
+    let rows = st.subtitle_rows();
+    assert!(rows.iter().any(|r| r.name == "Japanese"), "{rows:?}");
+    // Choosing the English one (the last row of that name) sends that track to the player.
+    let idx = rows.iter().rposition(|r| r.name == "English").expect("English row");
+    st.cmds.clear();
+    st.pick_subtitle_row(idx);
+    assert_eq!(sent(&st), vec![(TrackKind::Audio, Some(2))], "{rows:?}");
+}

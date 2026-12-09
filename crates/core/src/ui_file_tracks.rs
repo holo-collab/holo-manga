@@ -73,6 +73,10 @@ fn language_name(code: &str) -> Option<String> {
         "heb" | "he" => "Hebrew",
         "rum" | "ron" | "ro" => "Romanian",
         "hun" | "hu" => "Hungarian",
+        // A source that names the language in words ("Japanese") is shown as it wrote it.
+        _ if c.len() > 3 && c.chars().all(|ch| ch.is_ascii_alphabetic() || ch == ' ') => {
+            return Some(code.trim().chars().next().map(|f| f.to_uppercase().collect::<String>() + &code.trim()[f.len_utf8()..]).unwrap_or_default());
+        }
         other => return Some(other.to_ascii_uppercase()),
     };
     Some(name.to_string())

@@ -53,7 +53,7 @@ pub enum Msg {
     /// The add-on's stats answer for the version `hash` (asked for), whole.
     TorrentStats { hash: String, json: String },
     /// A video's address ready to play, and the hold that keeps its relay up.
-    PlayAt { url: String, title: String, resume_ms: i64, hold: Option<Hold>, audio: Vec<String> },
+    PlayAt { url: String, title: String, resume_ms: i64, hold: Option<Hold>, audio: Vec<(String, String)> },
     PlayFailed(String),
     /// News from the video playing in the window.
     #[cfg(video)]
@@ -1241,9 +1241,11 @@ impl Host {
                 // The picture and the source's separate sound playlists go through the relay as one group (a failed
                 // sound one is left out: the picture still plays).
                 let sound_urls: Vec<String> = audio.iter().filter(|t| t.url.starts_with("http")).map(|t| t.url.clone()).collect();
-                let mut audio: Vec<String> = Vec::new();
+                let sound_langs: Vec<String> = audio.iter().filter(|t| t.url.starts_with("http")).map(|t| t.lang.clone()).collect();
+                let mut audio: Vec<(String, String)> = Vec::new();
                 let relayed = s.ext().and_then(|e| e.relay_group(&json!({"url": url, "headers": headers}), &sound_urls).map(|(local, sound)| {
-                    audio = sound;
+                    // Each sound playlist keeps the language the source gave it (when every one was prepared, in the source's order).
+                    audio = if sound.len() == sound_langs.len() { sound.into_iter().zip(sound_langs).collect() } else { sound.into_iter().map(|u| (u, String::new())).collect() };
                     s.busy.fetch_add(1, Ordering::SeqCst);
                     (local, Hold(s.clone()))
                 }));

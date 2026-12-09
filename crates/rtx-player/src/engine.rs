@@ -95,11 +95,14 @@ pub struct TrackInfo {
     /// The title the file gives it; empty when it has none.
     pub title: String,
     pub selected: bool,
+    /// A track the app added next to the picture (a separate sound playlist the source lists), not one inside the file.
+    pub external: bool,
 }
 
 /// The file's own subtitle and sound tracks from mpv's `track-list` (as JSON text). The video
-/// track and subtitles the app added itself (`external`) are left out. Empty for anything that
-/// is not a track list.
+/// track and subtitles the app added itself (`external`) are left out; the separate sound playlists
+/// the app added are kept (marked `external`: the source's list says what each one is). Empty for
+/// anything that is not a track list.
 pub fn parse_track_list(json: &str) -> Vec<TrackInfo> {
     let Ok(serde_json::Value::Array(all)) = serde_json::from_str::<serde_json::Value>(json) else { return Vec::new() };
     all.iter()
@@ -109,11 +112,12 @@ pub fn parse_track_list(json: &str) -> Vec<TrackInfo> {
                 "audio" => TrackKind::Audio,
                 _ => return None,
             };
-            if t.get("external").and_then(|v| v.as_bool()).unwrap_or(false) {
+            let external = t.get("external").and_then(|v| v.as_bool()).unwrap_or(false);
+            if external && kind == TrackKind::Sub {
                 return None;
             }
             let text = |k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
-            Some(TrackInfo { id: t.get("id")?.as_i64()?, kind, lang: text("lang"), title: text("title"), selected: t.get("selected").and_then(|v| v.as_bool()).unwrap_or(false) })
+            Some(TrackInfo { id: t.get("id")?.as_i64()?, kind, lang: text("lang"), title: text("title"), selected: t.get("selected").and_then(|v| v.as_bool()).unwrap_or(false), external })
         })
         .collect()
 }
@@ -1665,15 +1669,33 @@ mod tests {
     const TRACKS_MKV: &str = r#"[{"id":1,"type":"video","src-id":1,"image":false,"albumart":false,"default":false,"forced":false,"dependent":false,"visual-impaired":false,"hearing-impaired":false,"external":false,"selected":true,"main-selection":0,"ff-index":0,"decoder":"h264","decoder-desc":"H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10","codec":"h264","codec-desc":"H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10","codec-profile":"High","demux-w":1280,"demux-h":720,"demux-fps":24.000000,"demux-par":1.000000,"metadata":{"ENCODER":"Lavc61.19.101 libx264","DURATION":"00:00:10.000000000"}},{"id":1,"type":"audio","src-id":2,"lang":"jpn","audio-channels":1,"image":false,"albumart":false,"default":true,"forced":false,"dependent":false,"visual-impaired":false,"hearing-impaired":false,"external":false,"selected":true,"main-selection":0,"ff-index":1,"decoder":"aac","decoder-desc":"AAC (Advanced Audio Coding)","codec":"aac","codec-desc":"AAC (Advanced Audio Coding)","codec-profile":"LC","demux-channel-count":1,"demux-channels":"mono","demux-samplerate":48000,"metadata":{"ENCODER":"Lavc61.19.101 aac","DURATION":"00:00:10.021000000"}},{"id":2,"type":"audio","src-id":3,"lang":"eng","audio-channels":1,"image":false,"albumart":false,"default":false,"forced":false,"dependent":false,"visual-impaired":false,"hearing-impaired":false,"external":false,"selected":false,"ff-index":2,"codec":"aac","demux-channel-count":1,"demux-channels":"unknown1","demux-samplerate":48000,"metadata":{"ENCODER":"Lavc61.19.101 aac","DURATION":"00:00:10.021000000"}},{"id":1,"type":"sub","src-id":4,"lang":"eng","image":false,"albumart":false,"default":false,"forced":false,"dependent":false,"visual-impaired":false,"hearing-impaired":false,"external":false,"selected":false,"ff-index":3,"codec":"ass","metadata":{"ENCODER":"Lavc61.19.101 ass","DURATION":"00:00:09.000000000"}}]"#;
 
     #[test]
+    fn separate_sound_playlists_the_app_added_are_listed_and_its_own_subtitles_are_not() {
+        use super::{TrackInfo, TrackKind, parse_track_list};
+        // A picture with muxed-in nothing, two sound playlists added by the app (mpv: external, no tags) and a subtitle file added by the app.
+        let json = r#"[{"id":1,"type":"video","external":false,"selected":true},
+            {"id":1,"type":"audio","external":true,"selected":true,"external-filename":"http://127.0.0.1:1/a/b/index.m3u8"},
+            {"id":2,"type":"audio","external":true,"selected":false,"external-filename":"http://127.0.0.1:1/c/d/index.m3u8"},
+            {"id":1,"type":"sub","external":true,"selected":true}]"#;
+        let t = parse_track_list(json);
+        assert_eq!(
+            t,
+            vec![
+                TrackInfo { id: 1, kind: TrackKind::Audio, lang: String::new(), title: String::new(), selected: true, external: true },
+                TrackInfo { id: 2, kind: TrackKind::Audio, lang: String::new(), title: String::new(), selected: false, external: true },
+            ]
+        );
+    }
+
+    #[test]
     fn mpvs_track_list_gives_the_files_sound_and_subtitle_tracks() {
         use super::{TrackInfo, TrackKind, parse_track_list};
         let t = parse_track_list(TRACKS_MKV);
         assert_eq!(
             t,
             vec![
-                TrackInfo { id: 1, kind: TrackKind::Audio, lang: "jpn".into(), title: String::new(), selected: true },
-                TrackInfo { id: 2, kind: TrackKind::Audio, lang: "eng".into(), title: String::new(), selected: false },
-                TrackInfo { id: 1, kind: TrackKind::Sub, lang: "eng".into(), title: String::new(), selected: false },
+                TrackInfo { id: 1, kind: TrackKind::Audio, lang: "jpn".into(), title: String::new(), selected: true, external: false },
+                TrackInfo { id: 2, kind: TrackKind::Audio, lang: "eng".into(), title: String::new(), selected: false, external: false },
+                TrackInfo { id: 1, kind: TrackKind::Sub, lang: "eng".into(), title: String::new(), selected: false, external: false },
             ],
             "the video track is not one of them"
         );
