@@ -504,3 +504,46 @@ fn a_video_with_only_pictures_lists_them_and_says_none_can_be_shown() {
     assert_eq!(l.count, "None can be shown");
     assert_eq!(l.rows.len(), 3);
 }
+
+#[test]
+fn a_subtitle_setting_on_starts_a_full_track_in_the_language_before_a_forced_one() {
+    // The player itself picked the forced track (mpv does when the file marks it so).
+    let forced_first = vec![track(1, TrackKind::Sub, "eng", "Forced"), track(2, TrackKind::Sub, "eng", "Full"), track(1, TrackKind::Audio, "jpn", "")];
+    let (_db, mut st) = player(Look::Modern);
+    st.settings.player_subs_on = true;
+    st.player.as_mut().unwrap().sub_track = None;
+    st.cmds.clear();
+    st.on_file_tracks(forced_first.clone(), Some(1), Some(1));
+    assert_eq!(st.player.as_ref().unwrap().file_sub, Some(2), "the full one, not the signs");
+    assert_eq!(sent(&st), vec![(TrackKind::Sub, Some(2))]);
+    // Signs and songs by title.
+    let (_db, mut st) = player(Look::Modern);
+    st.settings.player_subs_on = true;
+    st.player.as_mut().unwrap().sub_track = None;
+    st.cmds.clear();
+    st.on_file_tracks(vec![track(1, TrackKind::Sub, "eng", "Signs & Songs"), track(2, TrackKind::Sub, "eng", ""), track(1, TrackKind::Audio, "jpn", "")], None, Some(1));
+    assert_eq!(st.player.as_ref().unwrap().file_sub, Some(2));
+    // The sound already English: the forced track stands.
+    let (_db, mut st) = player(Look::Modern);
+    st.settings.player_subs_on = true;
+    st.player.as_mut().unwrap().sub_track = None;
+    st.cmds.clear();
+    st.on_file_tracks(vec![track(1, TrackKind::Sub, "eng", "Forced"), track(2, TrackKind::Sub, "eng", "Full"), track(1, TrackKind::Audio, "eng", "")], Some(1), Some(1));
+    assert_eq!(st.player.as_ref().unwrap().file_sub, Some(1));
+    // Only a forced one: it is what there is.
+    let (_db, mut st) = player(Look::Modern);
+    st.settings.player_subs_on = true;
+    st.player.as_mut().unwrap().sub_track = None;
+    st.cmds.clear();
+    st.on_file_tracks(vec![track(1, TrackKind::Sub, "eng", "Forced"), track(1, TrackKind::Audio, "jpn", "")], Some(1), Some(1));
+    assert_eq!(st.player.as_ref().unwrap().file_sub, Some(1));
+    // A choice made by hand is never undone.
+    let (_db, mut st) = player(Look::Modern);
+    st.settings.player_subs_on = true;
+    st.player.as_mut().unwrap().sub_track = None;
+    st.on_file_tracks(forced_first.clone(), Some(1), Some(1));
+    st.pick_subtitle_row(0);
+    st.cmds.clear();
+    st.on_file_tracks(forced_first, Some(1), Some(1));
+    assert_eq!(st.player.as_ref().unwrap().file_sub, None);
+}

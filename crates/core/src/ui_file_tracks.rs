@@ -297,16 +297,20 @@ impl AppState {
                 p.file_sub = id;
             }
         }
-        // The setting "Subtitles by default": the file's first track, once.
-        if setting_on
-            && !p.file_sub_decided
-            && p.sub_track.is_none()
-            && p.file_sub.is_none()
-            && let Some(first) = p.file_tracks.iter().find(|t| t.kind == TrackKind::Sub && t.can_show)
-        {
-            p.file_sub = Some(first.id);
-            p.file_sub_decided = true;
-            cmds.push(AppCmd::SetFileTrack { kind: TrackKind::Sub, id: Some(first.id) });
+        // The setting "Subtitles by default": a full track in the language before a forced (signs
+        // only) one, once. The player's own pick stands unless it is none or a signs-only track.
+        if setting_on && !p.file_sub_decided && p.sub_track.is_none() {
+            let signs = |p: &crate::player::PlayerState, id: Option<i64>| id.is_none_or(|id| p.file_tracks.iter().any(|t| t.kind == TrackKind::Sub && t.id == id && crate::player::is_signs_only(&format!("{} {}", t.label, t.lang))));
+            let audio_lang = p.file_audio.and_then(|id| p.file_tracks.iter().find(|t| t.kind == TrackKind::Audio && t.id == id)).map(|t| t.lang.clone());
+            let wanted = if want_subs == "off" { String::new() } else { want_subs.clone() };
+            if signs(p, p.file_sub)
+                && let Some(pick) = crate::player::default_file_sub(&p.file_tracks, &wanted, audio_lang.as_deref())
+                && p.file_sub != Some(pick)
+            {
+                p.file_sub = Some(pick);
+                p.file_sub_decided = true;
+                cmds.push(AppCmd::SetFileTrack { kind: TrackKind::Sub, id: Some(pick) });
+            }
         }
         // A player that started again (another picture setting) comes back with its own picks:
         // what the person chose is put back. The same call is harmless when it is already so.

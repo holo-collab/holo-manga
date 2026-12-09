@@ -386,16 +386,48 @@ impl PlayerState {
     }
 }
 
-/// The subtitle track to show first: English if there is one, else the first.
-pub fn default_sub_track(tracks: &[Track]) -> Option<usize> {
-    if tracks.is_empty() {
-        return None;
-    }
-    let english = tracks.iter().position(|t| {
-        let l = t.lang.trim().to_ascii_lowercase();
-        l.starts_with("english") || l == "en" || l.starts_with("en-") || l.starts_with("en_")
-    });
-    Some(english.unwrap_or(0))
+/// A subtitle that carries only signs, songs or the lines of a foreign tongue the sound already
+/// leaves unexplained, not the dialogue: the file's forced flag, or "Forced", "Signs",
+/// "Songs", "Signs & Songs" in its name. Whole words only ("Assigned" is not one).
+pub fn is_signs_only(name: &str) -> bool {
+    name.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|w| matches!(w, "forced" | "sign" | "signs" | "song" | "songs"))
+}
+
+fn is_english_name(lang: &str) -> bool {
+    let l = lang.trim().to_ascii_lowercase();
+    l.starts_with("english") || l == "en" || l.starts_with("en-") || l.starts_with("en_") || l == "eng"
+}
+
+/// Picks one of `n` tracks by the rule for what to show first: a full track in the language before
+/// a forced (signs only) one; the forced one first only when the sound is already in the
+/// language; a forced one when it is all there is in the language; else the first full track.
+fn pick_first(n: usize, in_lang: impl Fn(usize) -> bool, signs: impl Fn(usize) -> bool, audio_in_lang: bool) -> Option<usize> {
+    let full = (0..n).find(|&i| in_lang(i) && !signs(i));
+    let forced = (0..n).find(|&i| in_lang(i) && signs(i));
+    let pick = if audio_in_lang { forced.or(full) } else { full.or(forced) };
+    pick.or_else(|| (0..n).find(|&i| !signs(i))).or(if n > 0 { Some(0) } else { None })
+}
+
+/// The subtitle track to show first, among the source's own files: English, a full track before a
+/// forced one (see [`pick_first`]); `audio_is_english` says the sound is already English.
+pub fn default_sub_track(tracks: &[Track], audio_is_english: bool) -> Option<usize> {
+    pick_first(tracks.len(), |i| is_english_name(&tracks[i].lang), |i| is_signs_only(&tracks[i].lang), audio_is_english)
+}
+
+/// The same for the file's own subtitle tracks (`wanted` is a language code or empty for
+/// English; `audio` the language of the sound track playing).
+pub fn default_file_sub(tracks: &[FileTrack], wanted: &str, audio: Option<&str>) -> Option<i64> {
+    let subs: Vec<&FileTrack> = tracks.iter().filter(|t| t.kind == TrackKind::Sub && t.can_show).collect();
+    let want = if wanted.trim().is_empty() { "en" } else { wanted.trim() };
+    let code = |l: &str| crate::ui::track_language_code_pub(l);
+    let w = code(want);
+    let in_lang = |i: usize| match w {
+        Some(w) => code(&subs[i].lang) == Some(w) || (subs[i].lang.is_empty() && w == "en" && is_english_name(&subs[i].label)),
+        None => is_english_name(&subs[i].lang),
+    };
+    let audio_in = audio.is_some_and(|a| w.is_some() && code(a) == w);
+    let signs = |i: usize| is_signs_only(&subs[i].label) || is_signs_only(&subs[i].lang);
+    pick_first(subs.len(), in_lang, signs, audio_in).map(|i| subs[i].id)
 }
 
 /// The video to start with: the one the extension marks preferred, else the first

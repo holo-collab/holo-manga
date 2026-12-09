@@ -1459,3 +1459,29 @@ fn a_video_that_cannot_play_hands_over_to_the_next_one_by_itself() {
     assert_eq!(p.error.as_deref(), Some("This site sent a web page, not a video."), "nothing left to try: the plain sentence stays");
     assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::ResolveVideo { .. })));
 }
+
+fn trk(lang: &str) -> crate::player::Track {
+    crate::player::Track { url: format!("https://v/{lang}.vtt"), lang: lang.into() }
+}
+
+#[test]
+fn the_first_subtitle_is_a_full_one_in_the_language_not_a_forced_or_signs_only_one() {
+    use crate::player::default_sub_track;
+    // The source lists the forced one first (as AniZone does).
+    let tracks = [trk("English - Forced"), trk("English")];
+    assert_eq!(default_sub_track(&tracks, false), Some(1));
+    for signs in ["English (Signs)", "English - Signs & Songs", "English [Forced]", "english signs and songs", "Forced"] {
+        let t = [trk(signs), trk("Japanese"), trk("English")];
+        assert_eq!(default_sub_track(&t, false), Some(2), "{signs}");
+    }
+    // Only a forced one in the language: it is all there is.
+    assert_eq!(default_sub_track(&[trk("Japanese"), trk("English - Forced")], false), Some(1));
+    // The sound is already in the language: the forced one (signs only) is the right default.
+    assert_eq!(default_sub_track(&tracks, true), Some(0));
+    // With no forced one nothing changes: English first, else the first.
+    assert_eq!(default_sub_track(&[trk("French"), trk("English")], false), Some(1));
+    assert_eq!(default_sub_track(&[trk("French"), trk("German")], false), Some(0));
+    assert_eq!(default_sub_track(&[], false), None);
+    // A word that only contains the letters is not a forced track.
+    assert_eq!(default_sub_track(&[trk("English (Assigned)"), trk("English")], false), Some(0));
+}

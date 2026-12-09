@@ -5963,7 +5963,7 @@ impl AppState {
         p.started = true;
         let title = format!("{} · {}", p.manga.title, p.episode().name);
         // Subtitles: the setting decides whether a track starts on; English first.
-        p.sub_track = if self.settings.player_subs_on { crate::player::default_sub_track(&video.subtitles) } else { None };
+        p.sub_track = if self.settings.player_subs_on { crate::player::default_sub_track(&video.subtitles, false) } else { None };
         p.sub_text = None;
         p.sub_gen += 1;
         // What the last file held is not what this one holds: its player will say.
@@ -10351,6 +10351,7 @@ mod ui_versions;
 mod ui_file_tracks;
 #[path = "ui_tio_lang.rs"]
 mod ui_tio_lang;
+pub use ui_tio_lang::track_language_code as track_language_code_pub;
 pub use ui_tio_lang::{ROW_SHOW, place_language, row_language_text, start_track, version_hidden};
 #[cfg(test)]
 #[path = "tio_lang_tests.rs"]
