@@ -200,3 +200,15 @@ mod tests {
         assert_eq!(scrub("a lab about abc"), "a lab about abc");
     }
 }
+
+#[cfg(test)]
+mod video_tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_address_with_a_token_in_its_query_is_masked_in_the_log() {
+        let out = scrub("video: opened https://srv23.host.example/DDL/ANIME/X/X_Ep_01_SUB_ITA.mp4?token=y-mXcefOfMFZyhc1JwJn8g&expires=1796879895 (headers: )");
+        assert!(!out.contains("y-mXcef"), "{out}");
+        assert!(out.contains("srv23.host.example") && out.contains("(headers: )"), "{out}");
+    }
+}
