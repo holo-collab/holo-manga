@@ -243,16 +243,16 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 glass::draw_label(gl, r, batch, pal, d, left, y, cw - 2.0 * gp::LABEL_X_DP * d, label);
                 if *label == "Didn't finish" {
                     // Clear unfinished and Retry all, right-aligned on the label's line.
-                    let em = pal.px(Role::Button, d);
+                    let em = pal.px(Role::SectionLabel, d);
                     let (clear, retry) = ("Clear unfinished", "Retry all");
-                    let cwid = st.cached_text_w(clear, em, || r.measure(clear, em, 400.0 * d, pal.weight(Role::Button)));
-                    let rwid = st.cached_text_w(retry, em, || r.measure(retry, em, 400.0 * d, pal.weight(Role::Button)));
+                    let cwid = st.cached_text_w(clear, em, || r.measure(clear, em, 400.0 * d, pal.weight(Role::Meta)));
+                    let rwid = st.cached_text_w(retry, em, || r.measure(retry, em, 400.0 * d, pal.weight(Role::Meta)));
                     st.set_dl_action_widths(cwid, rwid);
                     if let Some((c, rt)) = st.downloads_header_actions() {
                         let base = label_baseline(y, gp::LABEL_H_DP * d, em);
                         let (rx, cx) = (rt.x + rt.w - 8.0 * d - rwid, c.x + c.w - 8.0 * d - cwid);
-                        r.text(gl, batch, clear, cx, base, em, cwid + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Button));
-                        r.text(gl, batch, retry, rx, base, em, rwid + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Button));
+                        r.text(gl, batch, clear, cx, base, em, cwid + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Meta));
+                        r.text(gl, batch, retry, rx, base, em, rwid + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Meta));
                     }
                 }
             }

@@ -5664,13 +5664,13 @@ fn draw_downloads(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
                     // Clear unfinished and Retry all, as words on the heading's right.
                     let em = pal.px(Role::SectionLabel, d);
                     let (clear, retry) = ("Clear unfinished", "Retry all");
-                    let cwid = st.cached_text_w(clear, em, || r.measure(clear, em, 400.0 * d, pal.weight(Role::SectionLabel)));
-                    let rwid = st.cached_text_w(retry, em, || r.measure(retry, em, 400.0 * d, pal.weight(Role::SectionLabel)));
+                    let cwid = st.cached_text_w(clear, em, || r.measure(clear, em, 400.0 * d, pal.weight(Role::Meta)));
+                    let rwid = st.cached_text_w(retry, em, || r.measure(retry, em, 400.0 * d, pal.weight(Role::Meta)));
                     st.set_dl_action_widths(cwid, rwid);
                     if let Some((c, rt)) = st.downloads_header_actions() {
                         let (rx, clx) = (rt.x + rt.w - 8.0 * d - rwid, c.x + c.w - 8.0 * d - cwid);
-                        r.text(gl, batch, clear, clx, y + 25.0 * d, em, cwid + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
-                        r.text(gl, batch, retry, rx, y + 25.0 * d, em, rwid + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
+                        r.text(gl, batch, clear, clx, y + 25.0 * d, em, cwid + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Meta));
+                        r.text(gl, batch, retry, rx, y + 25.0 * d, em, rwid + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Meta));
                     }
                 }
                 continue;
