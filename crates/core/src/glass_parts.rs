@@ -794,10 +794,13 @@ pub const ALERT_LINE_DP: f32 = 20.0;
 /// it by their capitals and the tails of g, p and y reach 0.2 em under the baseline, 1.6 short of
 /// the box's foot.
 pub const ALERT_TAIL_DP: f32 = 1.6;
-/// The gap under a line of words (or a field) before the next part of an alert, taken from the
-/// box: the repositories card's clear space under the tails (`TEXT_GAP_DP`), less what the line's
-/// box already holds under its tails.
-pub const DIALOG_GAP_DP: f32 = TEXT_GAP_DP - ALERT_TAIL_DP;
+/// The clear space from the lowest ink of the words (the tails of the last line) or from a field's
+/// foot to the next part of an alert, as the kit sets it: its message's last line stands 26.5 pt
+/// over the buttons (read off the kit's alert picture). One value after the title, after the
+/// message and around a field.
+pub const DIALOG_CLEAR_DP: f32 = 26.5;
+/// The same taken from the box of a line of words: less what the line's box already holds under its tails.
+pub const DIALOG_GAP_DP: f32 = DIALOG_CLEAR_DP - ALERT_TAIL_DP;
 
 /// How many lines an alert's message takes in `room_dp`, from the letters (the draw side wraps
 /// to the same number). 15 dp words run 7.3 to 7.6 dp a letter; 8.0 is used so a line that wraps once more than the guess never sits against the buttons.
@@ -881,10 +884,10 @@ pub fn text_dialog_in(width: f32, height: f32, message: bool, d: f32, bp: f32) -
     text_dialog_lines_in(width, height, message as usize, d, bp)
 }
 
-/// The gap above the field: the shared gap under a message; under the title alone 10, so the title's baseline
-/// stands as far over the field (14.5) as it stands over a message's first line.
+/// The gap above the field: the shared gap, whether a message or only the title is above it.
 pub fn text_dialog_gap_dp(lines: usize) -> f32 {
-    if lines > 0 { DIALOG_GAP_DP } else { 10.0 }
+    let _ = lines;
+    DIALOG_GAP_DP
 }
 
 /// The same with `lines` lines of message (a phone's narrow box wraps a long one to two).
@@ -896,7 +899,7 @@ pub fn text_dialog_lines_in(width: f32, height: f32, lines: usize, d: f32, bp: f
     let btn = BTN_MAIN_DP;
     let msg = if lines > 0 { 6.0 + lines as f32 * ALERT_LINE_DP } else { 0.0 };
     let to_field = text_dialog_gap_dp(lines);
-    let h = (DIALOG_TOP_DP + 22.0 + msg + to_field + TEXT_FIELD_H_DP + TEXT_GAP_DP + btn + bp) * d;
+    let h = (DIALOG_TOP_DP + 22.0 + msg + to_field + TEXT_FIELD_H_DP + DIALOG_CLEAR_DP + btn + bp) * d;
     let w = (width - 2.0 * DIALOG_SIDE_DP * d).min(TEXT_DIALOG_W_DP * d).max(1.0);
     let panel = Rect::new((width - w) * 0.5, height * 0.45 - h * 0.5, w, h);
     let (pad, gap) = (bp * d, DIALOG_BTN_GAP_DP * d);
@@ -1274,7 +1277,7 @@ mod tests {
         assert!(clear(pad + 1.5, pad) >= 0.8 * pad, "the title's first letter: {}", clear(pad + 1.5, pad));
         let arc = pad + BTN_MAIN_DP * 0.5 * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
         assert!(clear(arc, DIALOG_BTN_PAD_DP + BTN_MAIN_DP * 0.5 * (1.0 - std::f32::consts::FRAC_1_SQRT_2)) >= 0.8 * pad);
-        assert!(pad >= DIALOG_GAP_DP && pad >= DIALOG_BTN_GAP_DP && pad >= TEXT_GAP_DP);
+        assert!(pad >= DIALOG_BTN_GAP_DP, "the words stand no nearer the edge than the buttons stand to each other (the gap to the buttons is the kit's 26.5, larger than the padding, as there)");
         assert!(DIALOG_BTN_PAD_DP >= DIALOG_BTN_GAP_DP, "the buttons stand no nearer the edge than each other");
         assert!(pad >= 0.3 * r, "the geometric minimum");
     }

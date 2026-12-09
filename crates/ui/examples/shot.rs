@@ -924,11 +924,11 @@ pub fn flags(all: &[(String, PageAudit)]) -> Vec<(String, &'static str, f32, f32
                     out.push((name.clone(), kind, x, want));
                 }
             }
-            // One clear space under the words and the field: the repositories card's.
+            // One clear space under the words and the field: the kit's (26.5).
             for (kind, g) in [("box message gap", b.message_gap), ("box field gap", b.field_gap)] {
                 if let Some(g) = g {
-                    if (g - 16.0).abs() > 1.25 {
-                        out.push((name.clone(), kind, g, 16.0));
+                    if (g - manga_core::ui::glass_parts::DIALOG_CLEAR_DP).abs() > 1.25 {
+                        out.push((name.clone(), kind, g, manga_core::ui::glass_parts::DIALOG_CLEAR_DP));
                     }
                 }
             }
@@ -948,7 +948,8 @@ pub fn flags(all: &[(String, PageAudit)]) -> Vec<(String, &'static str, f32, f32
                 }
             }
             // Content never sits closer to the edge than its own parts sit to each other.
-            let widest = [b.message_gap, b.field_gap, b.button_gap].into_iter().flatten().fold(0.0_f32, f32::max);
+            // (The gap to the buttons is the kit's 26.5, larger than the padding there too: only the gap between the buttons counts.)
+            let widest = b.button_gap.unwrap_or(0.0);
             if b.title_left + PAD_VS_GAP_MARGIN < widest {
                 out.push((name.clone(), "box padding less than its own gaps", b.left, widest));
             }
