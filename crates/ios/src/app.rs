@@ -243,6 +243,8 @@ struct App {
     always_awake: bool,
     /// A stream being made ready for its separate sound (its address), and the result once it is.
     play_pending: Option<String>,
+    /// Test aid (`--no-fallback`): Apple's player only, to see what it says about a file.
+    no_fallback: bool,
     /// The separate sound the video being played lists, and the address and headers it was opened with (so the
     /// fallback player can start the same video again), and the last position known.
     play_audio: Vec<String>,
@@ -698,7 +700,7 @@ impl App {
     fn start_video(&mut self, ui: &Ui, url: &str, master: Option<&str>, headers: &[(String, String)], resume_ms: i64) {
         self.video = None;
         self.video_said = VideoSaid::default();
-        let first_fallback = crate::video::Video::fallback_built() && crate::fallback::needs_fallback_from_start(url);
+        let first_fallback = !self.no_fallback && crate::video::Video::fallback_built() && crate::fallback::needs_fallback_from_start(url);
         let opened = if first_fallback {
             log::info!("video: the fallback player starts it (a container Apple's player can't open)");
             crate::video::Video::open_fallback(url, headers, resume_ms, &self.play_audio)
@@ -746,6 +748,7 @@ impl App {
         // player takes the same video from where it was.
         if let Some(why) = st.failed.as_deref()
             && !v.is_fallback()
+            && !self.no_fallback
             && crate::video::Video::fallback_built()
             && crate::fallback::retry_with_fallback(why)
             && let Some((url, headers)) = self.play_open.clone()
@@ -1660,6 +1663,7 @@ impl App {
             awake_set: false,
             queue_after: None,
             play_pending: None,
+            no_fallback: args.iter().any(|a| a == "--no-fallback"),
             play_audio: Vec::new(),
             play_open: None,
             play_pos: 0,
