@@ -466,6 +466,20 @@ fn size_i32(s: (u32, u32)) -> (i32, i32) {
     (s.0 as i32, s.1 as i32)
 }
 
+/// What the platform lays over a question box's field (the phone's own typing line, the window's on a computer): the
+/// field is focused when the box opens, so it shows its hint in the secondary colour with the caret at the start.
+/// Drawn here so the pictures show the whole box; `hint` is what the question asks for.
+fn typing_stand_in(gl: &Gl, r: &mut Renderer, b: &mut Batch, st: &AppState, field: manga_draw::Rect, hint: &str) {
+    use manga_core::ui::glass_parts as gp;
+    let pal = manga_ui::palette::palette(st);
+    let d = st.density;
+    let (x, em) = (field.x + gp::TEXT_FIELD_PAD_DP * d, gp::TEXT_FIELD_EM_DP * d);
+    let base = manga_core::ui::ui_parts::label_baseline(field.y, field.h, em);
+    let caret_h = em * 1.3;
+    b.rect(manga_draw::Rect::new(x, field.y + (field.h - caret_h) * 0.5, 2.0 * d, caret_h), manga_draw::Rgba::hex(pal.accent), 0.0);
+    r.text(gl, b, hint, x + 4.0 * d, base, em, field.w - 2.0 * gp::TEXT_FIELD_PAD_DP * d, manga_draw::Rgba::hex(pal.sub), pal.weight(manga_ui::palette::Role::RowTitle));
+}
+
 fn render(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, o: &Opt) -> (u32, u32, Vec<u8>, Vec<Instance>) {
     let size = (st.window_w() as u32, st.height as u32);
     let d = st.density;
@@ -513,7 +527,16 @@ fn render(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, o:
         let (title, msg): (&str, String) = if o.page == "add-category" { ("Add category", String::new()) } else { ("Choose a password", shot_words(&["Passwords did not match.", "The two passwords did not match. Try again with the same one twice.", "The two passwords did not match. Try again, and type the very same words twice so that they match each time."], "The two passwords didn't match. Try again.")) };
         let mut b = Batch::new();
         manga_draw::batch::set_square(st.classic_flat());
-        manga_ui::text_dialog::draw_text_dialog(gl, r, &mut b, st, title, &msg);
+        let t = manga_ui::text_dialog::draw_text_dialog(gl, r, &mut b, st, title, &msg);
+        typing_stand_in(gl, r, &mut b, st, t.field, if o.page == "add-category" { "Name" } else { "Password" });
+        manga_draw::batch::set_square(false);
+        r.draw_layer(gl, &mut b, size_i32(size), false);
+    } else if let (Some(t), Some(p)) = (st.phone_prompt_rects(), st.phone_prompt.as_ref()) {
+        // The phone's own typing line is laid over its question box by the platform.
+        let mut b = Batch::new();
+        manga_draw::batch::set_square(st.classic_flat());
+        let hint = p.hint.clone();
+        typing_stand_in(gl, r, &mut b, st, t.field, &hint);
         manga_draw::batch::set_square(false);
         r.draw_layer(gl, &mut b, size_i32(size), false);
     }
