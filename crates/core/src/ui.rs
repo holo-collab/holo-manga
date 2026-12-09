@@ -2927,6 +2927,7 @@ impl AppState {
                 name: src.name.clone(),
                 pkg: src.pkg_name.clone(),
                 lang: src.lang.clone(),
+                version: self.installed_version_names.get(&src.pkg_name).cloned().unwrap_or_default(),
                 nsfw: i32::from(src.is_nsfw),
                 installed_code: 1,
                 source_ids: vec![src.id],
