@@ -132,18 +132,7 @@ pub(crate) fn draw(pen: &mut Pen, icon: LineIcon) -> bool {
             pen.line(&[(12.0, 7.5), (12.0, 13.5)]);
             pen.line(&[(9.5, 11.0), (12.0, 13.5), (14.5, 11.0)]);
         }
-        LineIcon::Puzzle => {
-            let mut pts: Vec<(f32, f32)> = vec![(10.0, 6.0), (10.0, 4.0)];
-            pts.extend(arc_pts(12.0, 4.0, 2.0, PI, 2.0 * PI, 10));
-            pts.extend([(14.0, 6.0), (18.0, 6.0), (18.0, 10.0), (16.0, 10.0)]);
-            pts.extend(arc_pts(16.0, 12.0, 2.0, -FRAC_PI_2, FRAC_PI_2, 10));
-            pts.extend([(18.0, 14.0), (18.0, 18.0), (14.0, 18.0), (14.0, 16.0)]);
-            pts.extend(arc_pts(12.0, 16.0, 2.0, 0.0, PI, 10));
-            pts.extend([(10.0, 18.0), (6.0, 18.0), (6.0, 14.0), (8.0, 14.0)]);
-            pts.extend(arc_pts(8.0, 12.0, 2.0, FRAC_PI_2, 3.0 * FRAC_PI_2, 10));
-            pts.extend([(6.0, 10.0), (6.0, 6.0)]);
-            pen.line(&round_path(&pts, 1.2, true));
-        }
+        LineIcon::Puzzle => pen.line(&round_path(&crate::glass::puzzle_points(), 1.2, true)),
         LineIcon::Pin | LineIcon::PinFilled => {
             let outline = [(9.0, 3.0), (15.0, 3.0), (14.0, 9.0), (17.0, 12.0), (17.0, 14.0), (7.0, 14.0), (7.0, 12.0), (10.0, 9.0)];
             if icon == LineIcon::PinFilled {

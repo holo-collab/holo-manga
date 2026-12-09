@@ -1131,6 +1131,23 @@ pub(crate) fn round_icons() -> bool {
 
 /// Points along an arc of the 24 grid: centre, radius, from and to (radians, clockwise from
 /// the right), in `n` steps.
+/// The puzzle piece's outline on the 24 grid, one clean shape for both looks: a square with a round knob out of its top and right sides
+/// and a round socket into its bottom and left, about as big as the other icons (the ink runs 4 to 20 across, 5 to 21 down).
+pub(crate) fn puzzle_points() -> Vec<(f32, f32)> {
+    use std::f32::consts::PI;
+    let (x0, x1, y0, y1, r) = (4.0_f32, 18.0, 7.0, 21.0, 2.5);
+    let mut p = vec![(x0, y0), (10.0 - r + 1.0, y0)];
+    p.extend(arc_pts(11.0, y0, r, PI, 2.0 * PI, 12));
+    p.extend([(x1, y0), (x1, 14.0 - r)]);
+    p.extend(arc_pts(x1, 14.0, r, -PI / 2.0, PI / 2.0, 12));
+    p.extend([(x1, y1), (11.0 + r, y1)]);
+    p.extend(arc_pts(11.0, y1, r, 0.0, -PI, 12));
+    p.extend([(x0, y1), (x0, 14.0 + r)]);
+    p.extend(arc_pts(x0, 14.0, r, PI / 2.0, -PI / 2.0, 12));
+    p.extend([(x0, y0)]);
+    p
+}
+
 pub(crate) fn arc_pts(cx: f32, cy: f32, r: f32, a0: f32, a1: f32, n: usize) -> Vec<(f32, f32)> {
     (0..=n).map(|i| {
         let a = a0 + (a1 - a0) * i as f32 / n as f32;
@@ -1296,19 +1313,7 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
             let mer: Vec<(f32, f32)> = arc_pts(12.0, 12.0, 1.0, 0.0, 2.0 * PI, 28).into_iter().map(|(x, y)| (12.0 + (x - 12.0) * 3.7, 12.0 + (y - 12.0) * 9.0)).collect();
             line(batch, &mer);
         }
-        LineIcon::Puzzle => {
-            // M10 4a2 2 0 1 1 4 0v2h4v4h-2a2 2 0 1 0 0 4h2v4h-4v-2a2 2 0 1 0-4 0v2H6v-4h2a2 2 0 1 0 0-4H6V6h4z
-            let mut pts: Vec<(f32, f32)> = vec![(10.0, 6.0), (10.0, 4.0)];
-            pts.extend(arc_pts(12.0, 4.0, 2.0, PI, 2.0 * PI, 10));
-            pts.extend([(14.0, 6.0), (18.0, 6.0), (18.0, 10.0), (16.0, 10.0)]);
-            pts.extend(arc_pts(16.0, 12.0, 2.0, -FRAC_PI_2, FRAC_PI_2, 10));
-            pts.extend([(18.0, 14.0), (18.0, 18.0), (14.0, 18.0), (14.0, 16.0)]);
-            pts.extend(arc_pts(12.0, 16.0, 2.0, 0.0, PI, 10));
-            pts.extend([(10.0, 18.0), (6.0, 18.0), (6.0, 14.0), (8.0, 14.0)]);
-            pts.extend(arc_pts(8.0, 12.0, 2.0, FRAC_PI_2, 3.0 * FRAC_PI_2, 10));
-            pts.extend([(6.0, 10.0), (6.0, 6.0), (10.0, 6.0)]);
-            line(batch, &pts);
-        }
+        LineIcon::Puzzle => line(batch, &puzzle_points()),
         LineIcon::Pin | LineIcon::PinFilled => {
             // M9 3h6l-1 6 3 3v2H7v-2l3-3zM12 14v7
             let outline = [(9.0, 3.0), (15.0, 3.0), (14.0, 9.0), (17.0, 12.0), (17.0, 14.0), (7.0, 14.0), (7.0, 12.0), (10.0, 9.0), (9.0, 3.0)];

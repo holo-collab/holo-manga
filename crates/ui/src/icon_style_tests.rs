@@ -115,7 +115,7 @@ fn classic_icons_are_drawn_exactly_as_before() {
         (LineIcon::Filter, 0xf7e846a797ae70f9),
         (LineIcon::Arc, 0x42a8503aad78f704),
         (LineIcon::Clock, 0xdce4c611118fb347),
-        (LineIcon::Puzzle, 0xd379b6de3a82b3c6),
+        (LineIcon::Puzzle, 0xe53c8ac4d0fc38e9),
         (LineIcon::Globe, 0x90494dee0f0f62f3),
         (LineIcon::Pin, 0xd184757a49ca12aa),
         (LineIcon::PinFilled, 0xcbbbbe133600bc82),
