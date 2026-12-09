@@ -17,6 +17,7 @@ mod anime;
 mod backups;
 mod bars;
 mod cmds;
+mod episodes;
 mod host;
 mod local_files;
 mod paths;

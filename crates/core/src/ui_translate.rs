@@ -395,6 +395,11 @@ impl AppState {
         self.press_translate(ch, &manga, db, now_ms, false);
     }
 
+    /// Queues one chapter for translation as the chapter row's button does (for the phone's self-test).
+    pub fn queue_translation(&mut self, ch: &ChapterItem, manga: &MangaItem, db: &MangaDb, now_ms: u64) {
+        self.press_translate(ch, manga, db, now_ms, false);
+    }
+
     /// `force` translates again without asking, as "Try again" on a log page does.
     pub(super) fn press_translate(&mut self, ch: &ChapterItem, manga: &MangaItem, db: &MangaDb, now_ms: u64, force: bool) {
         let armed = force || self.translate_armed.is_some_and(|(id, t)| id == ch.id && now_ms.saturating_sub(t) <= 4_000);

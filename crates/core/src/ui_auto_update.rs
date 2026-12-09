@@ -29,6 +29,7 @@ impl AppState {
             || !self.sharpening_chapters.is_empty()
             || !self.translating.is_empty()
             || !self.translate_after.is_empty()
+            || !self.translate_jobs.is_empty()
             || self.translate_pack_busy
             || self.lib_sync.is_some()
     }

@@ -236,6 +236,8 @@ struct App {
     end_at: Option<Instant>,
     /// The screen is kept awake now (for long work, a video or a test run), and a test run always wants it.
     awake_set: bool,
+    /// Test aid `--queue-translate`: a chapter to queue once the pack and the key are known.
+    queue_after: Option<(manga_core::model::ChapterItem, manga_core::model::MangaItem)>,
     always_awake: bool,
     /// Test aid `--shot=3,9`: seconds after the first frame at which the screen is saved to Documents/shots, and where.
     shots: Vec<(u64, bool)>,
@@ -793,8 +795,14 @@ impl App {
                 Msg::Translate(e) => {
                     use holo_translate::worker::Event;
                     match e {
-                        Event::Progress { chapter_id, done, total } => self.state.on_chapter_translate_progress(chapter_id, done, total),
-                        Event::Translated { chapter_id, error, translated } => self.state.on_chapter_translated(chapter_id, error, translated, &self.db),
+                        Event::Progress { chapter_id, done, total } => {
+                            log::info!("translate: page {done} of {total}");
+                            self.state.on_chapter_translate_progress(chapter_id, done, total)
+                        }
+                        Event::Translated { chapter_id, error, translated } => {
+                            log::info!("translate: finished, {translated} lettered, {}", if error.is_some() { "with an error" } else { "no error" });
+                            self.state.on_chapter_translated(chapter_id, error, translated, &self.db)
+                        }
                         Event::Log { chapter_id, line } => self.state.on_chapter_translate_log(chapter_id, line, &self.db),
                         Event::Checked { ok, message } => self.state.on_translate_checked(ok, message, &self.db),
                         Event::Models { models } => self.state.on_translate_models(models),
@@ -923,6 +931,12 @@ impl App {
             self.event(e);
         }
         self.follow_system(ui);
+        if self.queue_after.is_some() && !self.state.translate_pack.is_empty() && self.state.translate_key_set && self.state.settings.translate_checked {
+            if let Some((ch, m)) = self.queue_after.take() {
+                log::info!("queue test: queued");
+                self.state.queue_translation(&ch, &m, &self.db, now_ms());
+            }
+        }
         // Long work (downloads, sharpening, translation, a library check) keeps the screen awake: a locked screen
         // sends the app to the background, where it may not use the graphics chip. A test run, or a video, too.
         let want_awake = self.always_awake || self.video.is_some() || self.state.long_work_running();
@@ -1116,6 +1130,7 @@ pub fn start() {
         drag: None,
         end_at: None,
         awake_set: false,
+        queue_after: None,
         always_awake: args.iter().any(|a| a == "--bench" || a.starts_with("--shot=") || a.starts_with("--play-url=")) && !args.iter().any(|a| a == "--no-keep-awake"),
         shots: arg("--shot=").map(|v| v.split(',').filter_map(|n| n.parse().ok()).map(|n| (n, false)).collect()).unwrap_or_default(),
         shots_dir: paths.documents.join("shots"),
@@ -1128,6 +1143,57 @@ pub fn start() {
     let mut app = app;
     if let Some(url) = arg("--probe-cover=") {
         app.state.cmds.push(AppCmd::FetchCoverImage { source_id: 0, cover_key: "probe".into(), url });
+    }
+    // Test aid: `--tl-env` takes the translation service from the environment (HOLO_TL_ADDR, HOLO_TL_KEY,
+    // HOLO_TL_MODEL) and keeps it; `--tl-forget` takes it away again (key file and settings).
+    if args.iter().any(|a| a == "--tl-env") {
+        let get = |k: &str| std::env::var(k).unwrap_or_default();
+        let (addr, key, model) = (get("HOLO_TL_ADDR"), get("HOLO_TL_KEY"), get("HOLO_TL_MODEL"));
+        if !addr.is_empty() && !key.is_empty() {
+            app.state.settings.translate_kind = "openai".into();
+            app.state.settings.translate_address = addr;
+            app.state.settings.translate_model = model;
+            let _ = holo_translate::worker::save_key(&paths.data, &key);
+            app.state.save_settings_if_changed(&app.db);
+            app.host.start_translation(&app.state);
+            app.state.settings.translate_checked = false;
+            app.state.cmds.push(AppCmd::CheckTranslateProvider);
+            log::info!("translation service set from the environment");
+        }
+    }
+    if args.iter().any(|a| a == "--tl-forget") {
+        let _ = std::fs::remove_file(holo_translate::worker::key_path(&paths.data));
+        app.state.settings.translate_kind = String::new();
+        app.state.settings.translate_address = String::new();
+        app.state.settings.translate_model = String::new();
+        app.state.save_settings_if_changed(&app.db);
+        log::info!("translation service forgotten");
+    }
+    // Test aid: `--queue-translate` puts the first chapter of the first Local manga in the translation queue.
+    if args.iter().any(|a| a == "--queue-translate") {
+        let mut local = manga_core::local::scan_local_manga(&paths.local());
+        if let Some(m) = local.drain(..).next() {
+            match app.db.upsert_manga(&m) {
+                Ok(m) => {
+                    let chs = manga_core::local::scan_local_chapters(std::path::Path::new(&m.url));
+                    let _ = app.db.sync_chapters(m.id, &chs, 0);
+                    if let Some(ch) = app.db.list_chapters(m.id).ok().and_then(|v| v.into_iter().next()) {
+                        log::info!("queue test: {} pages folder, waiting for the pack and the key to be known", ch.downloaded_path.rsplit('/').next().unwrap_or(""));
+                        app.queue_after = Some((ch, m));
+                    }
+                }
+                Err(e) => log::info!("queue test: {e}"),
+            }
+        } else {
+            log::info!("queue test: no Local manga");
+        }
+    }
+    // Test aid: `--mem-log` writes the app's memory to the log every 2 seconds.
+    if args.iter().any(|a| a == "--mem-log") {
+        let _ = std::thread::spawn(|| loop {
+            log::info!("mem: {:.0} MB", crate::probe::footprint_mb());
+            std::thread::sleep(Duration::from_secs(2));
+        });
     }
     // Test aid: `--player-upscaler=metalfx|fsr|nis` picks the video upscaler for this run (not saved).
     if let Some(u) = arg("--player-upscaler=") {
