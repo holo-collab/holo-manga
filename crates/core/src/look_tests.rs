@@ -196,15 +196,11 @@ fn a_tap_beside_the_floating_bar_reaches_the_page() {
     // Under the pill, in the gap to the screen bottom.
     tap(&mut st, &db, bar.x + bar.w * 0.9, bar.y + bar.h + 6.0);
     assert_eq!(st.screen, Screen::Main(MainTab::Library));
-    // Classic has the same bar in the same place: the same spots are not a tab there either.
-    let mut c = phone(Look::Classic);
-    c.screen = Screen::Main(MainTab::Library);
+    // Classic's bar is flat: edge to edge, resting on the bottom edge, the page ending above it.
+    let c = phone(Look::Classic);
     let cb = c.nav_bar_rect();
-    assert_eq!(cb, bar);
-    tap(&mut c, &db, 4.0, cb.y + cb.h * 0.5);
-    assert_eq!(c.screen, Screen::Main(MainTab::Library));
-    tap(&mut c, &db, cb.x + cb.w * 0.9, cb.y + cb.h + 6.0);
-    assert_eq!(c.screen, Screen::Main(MainTab::Library));
+    assert_eq!((cb.x, cb.w), (0.0, c.width));
+    assert_eq!(cb.y + cb.h, c.height - c.bot_ins);
 }
 
 #[test]
@@ -216,10 +212,10 @@ fn the_last_row_scrolls_clear_of_the_floating_bar() {
     assert_eq!(m.content_bottom(), m.height);
     assert!(m.bottom_bar_top() <= bar.y);
     assert!(m.height - m.bottom_bar_top() >= (62.0 + 21.0) * d);
-    // Classic has the same, and the wide layouts are unchanged.
+    // Classic's bar is flat: the page ends at its top, and the wide layouts are unchanged.
     let c = phone(Look::Classic);
-    assert_eq!(c.bottom_bar_top(), m.bottom_bar_top());
-    assert_eq!(c.content_bottom(), m.content_bottom());
+    assert_eq!(c.bottom_bar_top(), c.nav_bar_rect().y);
+    assert_eq!(c.content_bottom(), c.bottom_bar_top());
     let mut wide = phone(Look::Modern);
     // The old 600 dp case again: the unfolded phone keeps its rail (`UNFOLDED_RAIL`), so there
     // is no floating bar to clear.
@@ -313,10 +309,10 @@ fn messages_sit_above_the_floating_bar() {
     m.toast_with("Removed", ToastAction::UndoHistory);
     let (box_rect, _) = m.toast_action_rects().unwrap();
     assert!(box_rect.y + box_rect.h <= bar.y, "a message with a button clears the pill");
-    // Classic has the same places.
+    // Classic's flat bar is lower: its message clears it too.
     let mut c = phone(Look::Classic);
     c.screen = Screen::Main(MainTab::More);
-    assert_eq!(c.toast_bottom(), m.toast_bottom());
+    assert!(c.toast_bottom() <= c.nav_bar_rect().y);
 }
 
 #[test]

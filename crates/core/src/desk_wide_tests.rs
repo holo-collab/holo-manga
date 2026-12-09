@@ -176,7 +176,8 @@ fn every_page_opened_from_them_ends_its_top_row_at_the_same_place() {
     for w in SIZES {
         for screen in &screens {
             let (_db, st) = room(w, Look::Modern, screen.clone());
-            assert!((header_right(&st) - (w - 32.0)).abs() < 0.01, "{w} {screen:?}: the top row ends at {} not {}", header_right(&st), w - 32.0);
+            // The top row ends where the page's own column ends (a capped list page's header does not run on past its rows).
+            assert!((header_right(&st) - st.frame_shift() - st.width).abs() <= 16.01 && header_right(&st) <= w - 32.0 + 0.01, "{w} {screen:?}: the top row ends at {}, the page's column at {}", header_right(&st), st.frame_shift() + st.width);
             assert_eq!(st.frame_shift(), 264.0, "{w} {screen:?}: starts beside the panel");
         }
     }
@@ -190,7 +191,10 @@ fn flowing_pages() -> Vec<(&'static str, AppState)> {
     let (_db, mut st) = room(1280.0, Look::Modern, Screen::Main(MainTab::Browse));
     st.browse_subtab = BrowseSubTab::Sources;
     out.push(("Sources", st));
-    for (name, s) in [("Extensions", Screen::Extensions), ("Categories", Screen::Categories), ("Languages", Screen::Languages), ("Downloads", Screen::Downloads)] {
+    let (_db, mut st) = room(1280.0, Look::Modern, Screen::Main(MainTab::Browse));
+    st.browse_subtab = BrowseSubTab::Extensions;
+    out.push(("Extensions", st));
+    for (name, s) in [("Categories", Screen::Categories), ("Languages", Screen::Languages), ("Downloads", Screen::Downloads)] {
         let (_db, st) = room(1280.0, Look::Modern, s);
         out.push((name, st));
     }

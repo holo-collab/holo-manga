@@ -1,5 +1,5 @@
 //! The title page's chapter list on a wide computer window: it flows into columns (each at
-//! least 520 dp, at most 3, 12 apart), reading across then down, newest first. One column
+//! least 520 dp, at most 3, 12 apart), reading down then across, newest first. One column
 //! below 1040 dp of room; narrow windows and the phone are unchanged.
 
 use super::desk_room_tests::room;
@@ -36,16 +36,17 @@ fn the_chapter_list_flows_into_columns_across_then_down() {
             assert_eq!(cols, want, "{tag}");
             let rects: Vec<Rect> = (0..N).map(|i| st.detail_row_rect(i).unwrap_or_else(|| panic!("{tag}: row {i}"))).collect();
             let d = st.density;
+            // Reading down: the first column holds the newest chapters, then the next column goes on.
+            let lines = N.div_ceil(cols);
             for i in 0..N {
-                let (line, col) = (i / cols, i % cols);
-                // Reading across: the first line holds the newest `cols` chapters.
-                assert!((rects[i].y - rects[line * cols].y).abs() < 0.01, "{tag}: row {i} on its line");
+                let (line, col) = (i % lines, i / lines);
+                assert!((rects[i].y - rects[line].y).abs() < 0.01, "{tag}: row {i} on its line");
                 assert!(rects[i].y >= rects[0].y - 0.01);
-                if col > 0 {
-                    assert!(rects[i].x > rects[i - 1].x, "{tag}: row {i} right of the one before");
-                }
                 if line > 0 {
-                    assert!(rects[i].y > rects[i - cols].y + rects[i].h - 0.01, "{tag}: row {i} under row {}", i - cols);
+                    assert!(rects[i].y > rects[i - 1].y + rects[i].h - 0.01, "{tag}: row {i} under row {}", i - 1);
+                }
+                if col > 0 {
+                    assert!(rects[i].x > rects[i - lines].x, "{tag}: row {i} right of row {}", i - lines);
                 }
                 if cols > 1 {
                     assert!(rects[i].w / d >= 520.0 - 0.01, "{tag}: a column is at least 520 dp: {}", rects[i].w / d);
@@ -61,7 +62,7 @@ fn the_chapter_list_flows_into_columns_across_then_down() {
                 }
             }
             if cols > 1 {
-                assert!((rects[1].x - (rects[0].x + rects[0].w) - 12.0 * d).abs() < 0.5, "{tag}: 12 dp between columns");
+                assert!((rects[lines].x - (rects[0].x + rects[0].w) - 12.0 * d).abs() < 0.5, "{tag}: 12 dp between columns");
             }
         }
     }
@@ -79,7 +80,8 @@ fn a_click_on_a_row_in_any_column_reaches_that_row() {
             assert_eq!(st.detail_row_at(r.x + r.w * 0.5, r.y + r.h * 0.5), Some(i), "{look:?} row {i} (shift {fx})");
         }
         // A point between two columns is no row.
-        let (a, b) = (st.detail_row_rect(0).unwrap(), st.detail_row_rect(1).unwrap());
+        let lines = N.div_ceil(st.title_cols().0);
+        let (a, b) = (st.detail_row_rect(0).unwrap(), st.detail_row_rect(lines).unwrap());
         let gap_x = (a.x + a.w + b.x) * 0.5;
         assert_eq!(st.detail_row_at(gap_x, a.y + a.h * 0.5), None, "{look:?}: the gap");
     }

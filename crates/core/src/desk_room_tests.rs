@@ -120,11 +120,6 @@ fn a_page_of_columns_starts_beside_the_panel_and_takes_the_room_up_to_1560() {
     for look in [Look::Modern] {
         for screen in [Screen::UpdateErrors, Screen::TranslationLog, Screen::SourceFilters, Screen::Extensions, Screen::SettingsSub(SettingsSection::AiService)] {
             let (_db, st) = room(2560.0, look, screen.clone());
-            // Modern's Extensions page flows into columns across the whole room now.
-            if modern_layout(look) && screen == Screen::Extensions {
-                assert_eq!(st.width, 2560.0 - 264.0 - 16.0);
-                continue;
-            }
             let cards = st.width - if modern_layout(look) { 32.0 } else { 0.0 };
             // Modern's AI service form shows beside the two-column page's list (720 of cards).
             let two_col = modern_layout(look) && screen == Screen::SettingsSub(SettingsSection::AiService);

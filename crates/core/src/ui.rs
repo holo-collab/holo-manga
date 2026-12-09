@@ -4390,7 +4390,9 @@ impl AppState {
     /// even where its rows are kept to a list at the left, so the buttons are always in the same
     /// place.
     pub fn desk_wide_top(&self) -> bool {
-        self.desktop && self.modern() && self.side_frame() > 0.0 && self.column_screen() && !self.more_two_col() && !matches!(self.screen, Screen::TrackingLog | Screen::TrackingLinkLibrary)
+        // Off: a page's header, banners and rows share the page's one width (a list page's column is capped, and
+        // its header ends where the column ends, not at the window's far edge).
+        false
     }
 
     /// How wide the header's row is: the page, or the whole room when the page's rows are kept
@@ -4404,7 +4406,7 @@ impl AppState {
         matches!(
             self.screen,
             Screen::Main(MainTab::Updates | MainTab::History | MainTab::Browse | MainTab::More) | Screen::Settings | Screen::Categories | Screen::Languages | Screen::Downloads
-        ) || (self.modern() && self.screen == Screen::Extensions)
+        )
     }
 
     /// The page's width beside the sidebar: the room, up to `desk_page_cap_dp`.

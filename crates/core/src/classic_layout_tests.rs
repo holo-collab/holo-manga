@@ -32,17 +32,16 @@ fn layout(st: &AppState) -> String {
     use std::fmt::Write;
     let _ = write!(
         out,
-        "frame {:?} | col {:?} | top {:?} | header {:?} {:?} | panel {:?} rows {:?} | back {:?} | gap {:?} | scrollable {:?}",
+        "frame {:?} | col {:?} | top {:?} | header {:?} {:?} | panel {:?} rows {:?} | back {:?} | gap {:?}",
         (st.side_frame(), st.frame_shift(), st.col_inset(), st.pane_left()),
         (st.width, st.content_left(), st.content_width()),
-        (st.top_ins, st.header_bottom(), st.page_top(), st.page_bottom()),
+        (st.top_ins, st.header_bottom(), st.page_top()), // (the foot differs: Classic's bar is flat and attached, Modern's floats)
         st.header_rects(),
         st.header_span(),
         st.sidebar_rect(),
         (0..5).map(|i| st.side_row(i)).collect::<Vec<_>>(),
         st.back_rect(),
         st.desk_right_gap(),
-        st.max_scroll,
     );
     let _ = write!(out, " | grid {:?} {:?}", st.grid_cols(), st.grid_metrics(false));
     let _ = write!(out, " | cards {:?}", (0..14).map(|i| st.grid_card_rect(i, st.library_grid_top(), false)).collect::<Vec<_>>());
@@ -319,15 +318,18 @@ fn classic_has_modern_pop_ups_messages_and_setup_pages_at_every_size() {
             s.lib_sheet_open = true;
             s.advance_motion_ms(1000.0);
         }
-        assert_eq!(format!("{:?}", m.lib_panel().map(|p| (p.rows, p.tabs.taps))), format!("{:?}", c.lib_panel().map(|p| (p.rows, p.tabs.taps))), "filter sheet at {w}");
-        assert_eq!(m.pop_view().map(|v| v.rect), c.pop_view().map(|v| v.rect), "pop-up at {w}");
+        assert_eq!(format!("{:?}", m.lib_panel().map(|p| (p.rows.iter().map(|r| (r.x, r.w, r.h)).collect::<Vec<_>>(), p.tabs.taps.iter().map(|r| (r.x, r.w, r.h)).collect::<Vec<_>>()))), format!("{:?}", c.lib_panel().map(|p| (p.rows.iter().map(|r| (r.x, r.w, r.h)).collect::<Vec<_>>(), p.tabs.taps.iter().map(|r| (r.x, r.w, r.h)).collect::<Vec<_>>()))), "filter sheet at {w}");
+        assert_eq!(m.pop_view().map(|v| (v.rect.x, v.rect.w)), c.pop_view().map(|v| (v.rect.x, v.rect.w)), "pop-up at {w}");
         // A message with a button, and the migrate question.
         let (mut m, mut c) = (make(Look::Modern), make(Look::Classic));
         for s in [&mut m, &mut c] {
             s.toast_with("Removed", ToastAction::UndoHistory);
         }
-        assert_eq!((m.toast_action_rects(), m.toast_bottom(), m.toast_is_pill()), (c.toast_action_rects(), c.toast_bottom(), c.toast_is_pill()), "message at {w}");
-        assert_eq!(m.migrate_panel(), c.migrate_panel(), "migrate panel at {w}");
+        // (A message stands above the bar and a sheet's foot covers it: Classic's bar is flat and lower, so only the widths agree.)
+        let across = |s: &AppState| (s.toast_action_rects().map(|(a, b)| (a.w, a.h, b.w, b.h)), s.toast_is_pill());
+        assert_eq!(across(&m), across(&c), "message at {w}");
+        let (mp, cp) = (m.migrate_panel(), c.migrate_panel());
+        assert_eq!((mp.x, mp.w, mp.h), (cp.x, cp.w, cp.h), "migrate panel at {w}");
         // Every page of the first-start guide.
         for page in [SetupPage::Welcome, SetupPage::Storage, SetupPage::Lists, SetupPage::Languages, SetupPage::Done, SetupPage::Restored] {
             let (mut m, mut c) = (make(Look::Modern), make(Look::Classic));

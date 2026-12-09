@@ -224,8 +224,8 @@ fn the_title_page_has_two_columns_the_cover_name_and_buttons_left_and_the_chapte
     assert!(st.desk_title() && st.title_flow_on());
     let f = st.title_flow();
     let hb = st.header_bottom();
-    // The left column: a 200 by 300 cover 11 under the header, the name under it, the buttons.
-    assert_eq!((f.cover.x, f.cover.y, f.cover.w, f.cover.h), (16.0, hb + 11.0, 200.0, 300.0));
+    // The left column: a cover as wide as the column (280 by 420) 11 under the header, the name under it, the buttons.
+    assert_eq!((f.cover.x, f.cover.y, f.cover.w, f.cover.h), (16.0, hb + 11.0, 280.0, 420.0));
     assert_eq!((f.name.x, f.name.w), (16.0, 280.0));
     assert!(f.name.y > f.cover.y + f.cover.h);
     let main = f.main.expect("the Continue button");

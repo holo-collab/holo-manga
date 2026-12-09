@@ -74,7 +74,9 @@ fn the_library_sheet_grows_out_of_the_filter_button_and_shrinks_back() {
         assert!(v.rect.x >= side - 0.5 && v.rect.x + v.rect.w <= st.width - side + 0.5, "inside the margins: {:?}", v.rect);
         if phone {
             // The kit's sheet: floating 8 above the bottom of the screen.
-            assert!((v.rect.y + v.rect.h - (st.height - st.bot_ins - 8.0 * st.density)).abs() < 0.5, "floating along the bottom: {:?}", v.rect);
+            // Down to the bar's foot (the sheet covers the bar), never below the 8 dp above the screen's bottom edge by more than the bar's own foot.
+            let foot = v.rect.y + v.rect.h;
+            assert!(foot >= st.height - st.bot_ins - 8.0 * st.density - 0.5 && foot <= st.nav_bar_rect().y + st.nav_bar_rect().h + st.density, "along the bottom, covering the bar: {:?}", v.rect);
         } else {
             // On a computer it hangs from its button, like the Download list on a title's page.
             assert!(v.rect.y >= button.y + button.h - 0.5 && v.rect.y - (button.y + button.h) < 16.0 * st.density, "just under the button: {:?} against {button:?}", v.rect);
@@ -217,7 +219,8 @@ fn the_migrate_question_grows_out_of_the_tapped_result_and_shrinks_back() {
     assert_eq!([s.x, s.y, s.w, s.h], box_of(from), "first frame: the result");
     let side = gp::SHEET_SIDE_DP * st.density;
     assert!(v.rect.x >= side - 0.5 && v.rect.x + v.rect.w <= st.width - side + 0.5, "inset from the sides: {:?}", v.rect);
-    assert!((v.rect.y + v.rect.h - (st.height - st.bot_ins - 8.0 * st.density)).abs() < 0.5, "the kit's sheet, floating 8 above the bottom: {:?}", v.rect);
+    let foot = v.rect.y + v.rect.h;
+    assert!(foot >= st.height - st.bot_ins - 8.0 * st.density - 0.5 && foot <= st.nav_bar_rect().y + st.nav_bar_rect().h + st.density, "the kit's sheet, at the bottom and covering the bar: {:?}", v.rect);
     run_to_rest(&mut st);
     assert_eq!(shape_box(&st.pop_shape(&v)), box_of(v.rect));
     st.handle_back(&db);

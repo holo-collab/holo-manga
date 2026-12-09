@@ -224,7 +224,8 @@ fn the_extensions_page_with_no_lists_says_so_and_offers_to_add_one_in_both_looks
 fn the_extensions_page_keeps_its_rows_when_a_list_exists_or_it_is_not_the_page_shown() {
     let (_db, mut st) = extensions_page(Look::Modern);
     st.repos = vec![ExtensionRepo { id: 1, url: "https://repo.example/index.min.json".into(), name: "Example".into() }];
-    assert!(st.extensions_empty_page().is_none(), "a list exists but nothing is installed: the page stays as it is");
+    let p = st.extensions_empty_page().expect("a list exists but nothing is loaded: the empty block, with Refresh and the lists");
+    assert_eq!((p.title.as_str(), p.button.as_deref(), p.second_button.as_deref()), ("No extensions found", Some("Refresh"), Some("Extension repositories")));
     st.repos.clear();
     st.browse_subtab = BrowseSubTab::Sources;
     assert!(st.extensions_empty_page().is_none(), "the sources page has its own");

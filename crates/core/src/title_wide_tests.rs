@@ -67,8 +67,9 @@ fn a_tablet_grows_the_left_pane_to_340_dp_and_the_chapters_to_two_columns() {
     let f = st.title_flow();
     assert!((f.name.w / D - 340.0).abs() < 1.0, "left pane {} dp", f.name.w / D);
     assert_eq!(f.cols, 2, "two columns of chapters");
-    let (a, b) = (st.title_row_rect(0).unwrap(), st.title_row_rect(1).unwrap());
-    assert!(b.x > a.x + a.w && (a.y - b.y).abs() < 0.5, "the second chapter sits right of the first");
+    let lines = 30usize.div_ceil(2);
+    let (a, b) = (st.title_row_rect(0).unwrap(), st.title_row_rect(lines).unwrap());
+    assert!(b.x > a.x + a.w && (a.y - b.y).abs() < 0.5, "the second column starts after the first one's last row, level with its top");
     assert!(a.w / D >= 520.0 - 0.5, "a column is as wide as the computer's: {}", a.w / D);
 }
 

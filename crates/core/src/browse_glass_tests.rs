@@ -584,5 +584,5 @@ fn with_nothing_loaded_the_repositories_row_stands_where_every_sub_pages_first_c
     st.repo_extensions.clear();
     st.open_extensions_tab();
     assert!(st.glass_page());
-    assert_eq!(st.ext_manage_row_y(0), gp::PAGE_TOP_DP * 3.0, "the first card is PAGE_TOP_DP under the header row");
+    assert_eq!(st.ext_manage_row_y(0), (gp::PAGE_TOP_DP + gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * 3.0, "its label is PAGE_TOP_DP under the header row, the card right under the label");
 }
