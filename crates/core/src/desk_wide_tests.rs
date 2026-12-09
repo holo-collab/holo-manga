@@ -346,3 +346,25 @@ fn a_tap_on_a_row_picks_that_tab_and_one_in_the_margin_does_not() {
         assert_eq!(st.screen, Screen::Main(MainTab::Updates), "row {i}: the margin does nothing");
     }
 }
+
+#[test]
+fn on_a_very_wide_window_the_header_and_the_rows_share_one_width_and_left_edge() {
+    for w in [1280.0f32, 2560.0, 3840.0] {
+        for screen in [Screen::Categories, Screen::Downloads, Screen::Languages, Screen::Settings] {
+            let (_db, st) = room(w, Look::Modern, screen.clone());
+            let h = st.header_rects();
+            let right = h.trailing.map_or(h.title_x + h.title_room, |t| t.x + t.w);
+            assert!(right <= st.width + 0.01, "{w} {screen:?}: the header runs past the page column ({right} against {})", st.width);
+            assert_eq!(st.header_span(), st.content_width(), "{w} {screen:?}: header and content share one width");
+            assert_eq!(h.lead.map_or(0.0, |l| l.x.min(st.content_left() + 1.0e6)) >= st.content_left() - 0.01, true, "{w} {screen:?}: the header starts at the content's left edge");
+        }
+    }
+}
+
+#[test]
+fn a_computers_reader_settings_has_no_drag_handle_and_hangs_below_its_button() {
+    let (_db, st) = room(1280.0, Look::Modern, Screen::Reader);
+    let (r, b) = (st.reader_sheet_rect(), st.reader_settings_button());
+    assert!(r.y >= b.y + b.h, "below the button");
+    assert_eq!(st.reader_sheet_bar().grab.w, 0.0, "no handle");
+}
