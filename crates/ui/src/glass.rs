@@ -950,6 +950,12 @@ pub(crate) fn draw_note(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
 
 /// The bar itself: glass, radius 32, the big shadow.
 pub(crate) fn draw_bar(batch: &mut Batch, pal: &Palette, d: f32, bar: Rect, fill: Fill, under: u32) {
+    if !pal.round && bar.x.abs() < 1.0 {
+        // Classic's bar: one solid strip to the screen's bottom (under the safe area too), a line along its top.
+        batch.rect(Rect::new(bar.x, bar.y, bar.w, bar.h + 400.0 * d), Rgba::hex(pal.glass), 0.0);
+        batch.rect(Rect::new(bar.x, bar.y, bar.w, d), Rgba::hex(pal.glass_edge).with_alpha(pal.glass_edge_alpha.max(0.6)), 0.0);
+        return;
+    }
     glass_surface(batch, pal, d, bar, bar.h * 0.5, fill, under, true);
 }
 

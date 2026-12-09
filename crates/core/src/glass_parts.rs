@@ -524,6 +524,13 @@ pub const BAR_WORD_H_DP: f32 = 13.0;
 
 /// The floating bar (and the selection tray, which is the same bar). It sits 16 from the
 /// sides and 22 above the bottom edge; a phone whose gesture area is taller lifts it clear.
+/// Classic's bar: flat and square, edge to edge, resting on the safe area's top edge (what is under it is the
+/// drawing's to fill).
+pub fn flat_tab_bar(width: f32, height: f32, bot_ins: f32, d: f32) -> Rect {
+    let h = BAR_H_DP * d;
+    Rect::new(0.0, height - bot_ins - h, width.max(1.0), h)
+}
+
 pub fn tab_bar(width: f32, height: f32, bot_ins: f32, d: f32) -> Rect {
     let h = BAR_H_DP * d;
     let bottom = (BAR_BOTTOM_DP * d).max(bot_ins + 6.0 * d);

@@ -722,12 +722,18 @@ impl AppState {
 
     /// The tab bar is shrunk to the current tab.
     pub fn bar_is_mini(&self) -> bool {
-        self.bar_mini && self.library_scrolled() && self.floating_bar() && !self.selecting_titles()
+        self.bar_mini && self.library_scrolled() && self.floating_bar() && self.modern_look() && !self.selecting_titles()
     }
 
     /// The whole bar's place (its scroll range never changes with the shrinking).
     pub fn full_bar_rect(&self) -> Rect {
         // Beside a side rail the bar (or the picking tray) is the page's width, not the screen's.
+        if !self.modern_look() && !self.desktop {
+            // Classic's bar is flat: edge to edge on the bottom, the page ends above it.
+            let mut bar = glass_parts::flat_tab_bar(self.content_width(), self.height, self.bot_ins, self.density);
+            bar.x += self.content_left();
+            return bar;
+        }
         let mut bar = glass_parts::tab_bar(self.content_width(), self.height, self.bot_ins, self.density);
         bar.x += self.content_left();
         if self.desktop {

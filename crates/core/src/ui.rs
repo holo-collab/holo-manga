@@ -4663,7 +4663,7 @@ impl AppState {
     /// How far down the page's rows are drawn: under the floating pill, to the screen's
     /// bottom; otherwise the bar's top.
     pub fn content_bottom(&self) -> f32 {
-        if self.floating_bar() { self.height } else { self.bottom_bar_top() }
+        if self.floating_bar() && self.modern_look() { self.height } else { self.bottom_bar_top() }
     }
 
     /// Height of the category chips strip.
