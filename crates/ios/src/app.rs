@@ -1188,7 +1188,10 @@ impl App {
                     self.reschedule(crate::bg::UPDATE);
                 }
             }
-            AppCmd::SetSecureDns { .. } => {}
+            AppCmd::SetSecureDns { mode, provider } => {
+                let _ = holo_securedns::GET.set(crate::probe::https_get_dns);
+                holo_securedns::set(mode, provider);
+            }
             AppCmd::ScheduleAutoUpdate { .. } => self.reschedule(crate::bg::UPDATE),
             AppCmd::ScheduleAutoBackup { .. } => self.reschedule(crate::bg::BACKUP),
             _ => {}

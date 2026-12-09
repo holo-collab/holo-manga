@@ -141,3 +141,27 @@ void hp_show_text(const char *title, const char *body) {
         [root presentViewController:nav animated:YES completion:nil];
     });
 }
+
+// One HTTPS GET with the system's own client (it speaks HTTP/2, which some secure lookup services need).
+// Fills `out` (up to `cap` bytes) and returns the length, or -1 on any failure.
+long hp_https_get(const char *url, const char *accept, unsigned char *out, long cap) {
+    NSURL *u = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
+    if (!u) return -1;
+    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:u cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:6];
+    [r setValue:[NSString stringWithUTF8String:accept] forHTTPHeaderField:@"accept"];
+    __block long n = -1;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    NSURLSessionConfiguration *c = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    NSURLSession *s = [NSURLSession sessionWithConfiguration:c];
+    [[s dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *resp, NSError *e) {
+        NSHTTPURLResponse *h = (NSHTTPURLResponse *)resp;
+        if (!e && d && [h isKindOfClass:[NSHTTPURLResponse class]] && h.statusCode == 200 && (long)d.length <= cap) {
+            memcpy(out, d.bytes, d.length);
+            n = (long)d.length;
+        }
+        dispatch_semaphore_signal(sem);
+    }] resume];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC));
+    [s finishTasksAndInvalidate];
+    return n;
+}

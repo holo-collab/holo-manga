@@ -13,6 +13,7 @@ path = "src/main.rs"
 samples = ["manga-core/samples"]
 
 [dependencies]
+holo-securedns = { path = "../securedns" }
 holo-logsafe = { path = "../logsafe" }
 manga-core = { path = "../core" }
 manga-draw = { path = "../draw" }

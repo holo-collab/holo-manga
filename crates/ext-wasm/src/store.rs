@@ -151,7 +151,7 @@ impl Store {
         let r = (|| {
             // https only, also after a redirect (the list may be served from this device, for tests).
             let https_only = e.module.starts_with("https://");
-            let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(180))).https_only(https_only).build().into();
+            let agent: ureq::Agent = holo_securedns::with_lookup(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(180))).https_only(https_only));
             let mut resp = agent.get(&e.module).call().map_err(|err| match err {
                 ureq::Error::StatusCode(code) => format!("HTTP {code} from {host}"),
                 other => format!("couldn't download from {host}: {other}"),

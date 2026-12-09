@@ -155,10 +155,10 @@ impl Host {
 
     fn with_jar(paths: &Paths, wake: Arc<dyn Fn() + Send + Sync>, engine: Engine, jar: Arc<holo_ext_wasm::jar::Jar>) -> Host {
         let (send, got) = channel();
-        let pictures: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).build().into();
+        let pictures: ureq::Agent = holo_securedns::with_lookup(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))));
         // Chapters that were still coming in when the app last closed are not complete.
         remove_half_downloads(&paths.downloads());
-        let video: ureq::Agent = ureq::Agent::config_builder().timeout_global(None).timeout_connect(Some(Duration::from_secs(30))).timeout_recv_response(Some(Duration::from_secs(60))).build().into();
+        let video: ureq::Agent = holo_securedns::with_lookup(ureq::Agent::config_builder().timeout_global(None).timeout_connect(Some(Duration::from_secs(30))).timeout_recv_response(Some(Duration::from_secs(60))));
         let shared = Arc::new(Shared { engine, covers: paths.covers(), send, wake, cover_headers: Mutex::default(), pictures, video, hls_watching: Default::default(), downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local(), jar });
         // Stream downloads that went on while the app was closed are picked up (and finished).
         shared.watch_hls();

@@ -14,6 +14,7 @@ unsafe extern "C" {
     fn hp_bg_end();
     fn hp_screenshot(path: *const c_char) -> c_int;
     fn hp_brightness(f: f32);
+    fn hp_https_get(url: *const c_char, accept: *const c_char, out: *mut u8, cap: isize) -> isize;
     fn hp_show_text(title: *const c_char, body: *const c_char);
 }
 
@@ -77,4 +78,17 @@ pub fn brightness(frac: f32) {
 pub fn show_text(title: &str, body: &str) {
     let c = |s: &str| std::ffi::CString::new(s.replace('\0', "")).unwrap_or_default();
     unsafe { hp_show_text(c(title).as_ptr(), c(body).as_ptr()) }
+}
+
+/// One HTTPS fetch with the system's own client (HTTP/2), for the secure address lookup.
+pub fn https_get_dns(url: &str) -> Result<Vec<u8>, String> {
+    let u = std::ffi::CString::new(url).map_err(|e| e.to_string())?;
+    let a = std::ffi::CString::new("application/dns-message").unwrap();
+    let mut buf = vec![0u8; 8192];
+    let n = unsafe { hp_https_get(u.as_ptr(), a.as_ptr(), buf.as_mut_ptr(), buf.len() as isize) };
+    if n < 0 {
+        return Err("the system's web client got no answer".into());
+    }
+    buf.truncate(n as usize);
+    Ok(buf)
 }

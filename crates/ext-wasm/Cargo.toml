@@ -8,6 +8,7 @@ description = "Runs Mihon extensions converted ahead of time to WebAssembly, ins
 # WASI and libc import files (csrc/holo_vm.c answers the few WASI calls itself, with no files).
 
 [dependencies]
+holo-securedns = { path = "../securedns" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The extension's web requests, with the same library and certificate list as the rest of the app.

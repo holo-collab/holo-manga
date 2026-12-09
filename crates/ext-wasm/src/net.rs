@@ -109,15 +109,16 @@ const MAX_BODY: u64 = 48 << 20;
 
 impl Web {
     pub fn new(timeout: Duration) -> Web {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(timeout))
-            // The module follows redirects itself (it must see each answer's cookies).
-            .max_redirects(0)
-            .max_redirects_will_error(false)
-            // An error status is an answer like any other: the extension decides.
-            .http_status_as_error(false)
-            .build()
-            .into();
+        // Address lookups follow the person's secure lookup setting (holo-securedns).
+        let agent: ureq::Agent = holo_securedns::with_lookup(
+            ureq::Agent::config_builder()
+                .timeout_global(Some(timeout))
+                // The module follows redirects itself (it must see each answer's cookies).
+                .max_redirects(0)
+                .max_redirects_will_error(false)
+                // An error status is an answer like any other: the extension decides.
+                .http_status_as_error(false),
+        );
         Web { agent }
     }
 }

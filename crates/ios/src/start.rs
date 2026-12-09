@@ -49,7 +49,7 @@ pub fn apply_platform(st: &mut AppState) {
     st.addons_unavailable = vec![manga_core::addons::Addon::Torrentio];
     // The screen does not unfold. (Timed checks and backups are asked of the system, bg.rs.)
     use manga_core::ui::Lacks;
-    st.platform_lacks = vec![Lacks::SetupStorage, Lacks::QualcommChip, Lacks::Unfolding, Lacks::SecureDns, Lacks::PhoneVideoShaders, Lacks::SmoothMotion];
+    st.platform_lacks = vec![Lacks::SetupStorage, Lacks::QualcommChip, Lacks::Unfolding, Lacks::PhoneVideoShaders, Lacks::SmoothMotion];
     // Each video picture is handed to the app to draw under its own controls.
     st.video_as_pictures = true;
     // Apple's upscaler is on the phone, not in the simulator (whose system has no MetalFX): the
@@ -185,10 +185,7 @@ mod tests {
         let db = MangaDb::open_in_memory().unwrap();
         let mut st = new_state(&db, &std::env::temp_dir(), &std::env::temp_dir().join("downloads"), &std::env::temp_dir().join("Local"));
         let names: Vec<String> = st.settings_rows(SettingsSection::Library).into_iter().map(|r| r.0).collect();
-        for gone in ["Secure address lookup", "Secure lookup service"] {
-            assert!(!names.contains(&gone.to_string()), "{gone} is left out");
-        }
-        for kept in ["Check for updates automatically", "Automatic updates: Wi-Fi only", "Automatic updates: charging only"] {
+        for kept in ["Secure address lookup", "Secure lookup service", "Check for updates automatically", "Automatic updates: Wi-Fi only", "Automatic updates: charging only"] {
             assert!(names.contains(&kept.to_string()), "{kept} is there");
         }
         assert!(names.contains(&"Update: skip completed manga".to_string()), "the manual update choices stay");

@@ -195,7 +195,7 @@ pub fn parse(bytes: &[u8], list_url: &str) -> Result<Vec<Entry>, String> {
 /// some other kind of file (a Mihon repo's list, say).
 pub fn fetch(url: &str) -> Result<Option<Vec<Entry>>, String> {
     secure(url)?;
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(30))).https_only(url.starts_with("https://")).build().into();
+    let agent: ureq::Agent = holo_securedns::with_lookup(ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(30))).https_only(url.starts_with("https://")));
     let mut resp = agent.get(url).call().map_err(|e| format!("{url}: {e}"))?;
     let bytes = resp.body_mut().with_config().limit(16 << 20).read_to_vec().map_err(|e| format!("{url}: {e}"))?;
     if !is_index(&bytes) {
