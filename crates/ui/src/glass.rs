@@ -829,7 +829,7 @@ pub(crate) fn draw_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on
     if pal.square {
         // Classic's switch in the box Modern's has: flat and square, read at once as a switch. Off is a dark
         // track with a grey edge and a grey square knob at the left; on is the track filled with the accent
-        // and a dark square knob at the right. The off edge and knob are the grey of the rows' own words, so
+        // and a light square knob at the right, with the same grey edge as off (so the two are one size). The off edge and knob are the grey of the rows' own words, so
         // they stand well clear of the track, and the two states differ in the fill as much as in the knob.
         let on_t = t.clamp(0.0, 1.0);
         let mixc = |a: u32, b: u32| {
@@ -837,11 +837,11 @@ pub(crate) fn draw_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on
             Rgba([a.0[0] + (b.0[0] - a.0[0]) * on_t, a.0[1] + (b.0[1] - a.0[1]) * on_t, a.0[2] + (b.0[2] - a.0[2]) * on_t, 1.0])
         };
         batch.rect(sw, mixc(pal.placeholder, pal.accent), 0.0);
-        batch.outline(sw, mixc(pal.sub, pal.accent), 0.0, 1.5 * d);
+        batch.outline(sw, Rgba::hex(pal.sub), 0.0, 1.5 * d);
         let pad = 3.0 * d;
         let kw = sw.h - 2.0 * pad;
         let kx = sw.x + pad + (sw.w - kw - 2.0 * pad) * on_t;
-        batch.rect(Rect::new(kx, sw.y + pad, kw, kw), mixc(pal.sub, pal.on_accent), 0.0);
+        batch.rect(Rect::new(kx, sw.y + pad, kw, kw), mixc(pal.sub, pal.text), 0.0);
         return;
     }
     if pal.round {
