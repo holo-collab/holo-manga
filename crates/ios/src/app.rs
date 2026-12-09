@@ -294,6 +294,7 @@ pub fn activity(on: bool) {
 pub fn background() {
     with_app(|app| {
         log::info!("BACKGROUND frames={}", app.frames);
+        crate::probe::brightness(-1.0);
         // As on Android, leaving the app locks the private library again.
         if app.state.private_unlocked {
             app.state.lock_private_library(&app.db);
@@ -565,7 +566,10 @@ impl App {
                 AppCmd::ClearPrivateBiometric => crate::privacy::clear(),
                 AppCmd::SetSecureScreen(on) => crate::privacy::secure(on),
                 AppCmd::PlayVideo { url, headers, resume_ms, .. } => self.start_video(ui, &url, &headers, resume_ms),
-                AppCmd::StopPlayer => self.stop_video(ui),
+                AppCmd::StopPlayer => {
+                    crate::probe::brightness(-1.0);
+                    self.stop_video(ui)
+                }
                 AppCmd::PausePlayer => self.video.as_ref().iter().for_each(|v| v.play(false)),
                 AppCmd::ResumePlayer => self.video.as_ref().iter().for_each(|v| v.play(true)),
                 AppCmd::SetFileTrack { kind, id } => {
@@ -577,10 +581,16 @@ impl App {
                 AppCmd::SetPlayerSpeed { speed } => self.video.as_ref().iter().for_each(|v| v.speed(speed)),
                 AppCmd::SetVolume { frac } => self.video.as_ref().iter().for_each(|v| v.volume(frac)),
                 // The player turns sideways on a phone, as on Android; the rotate button holds it either way.
-                AppCmd::PlayerScreen { on } => ui.turn_for_player(on.then_some(true)),
+                AppCmd::PlayerScreen { on } => {
+                    if !on {
+                        crate::probe::brightness(-1.0);
+                    }
+                    ui.turn_for_player(on.then_some(true))
+                }
                 AppCmd::PlayerOrientation { upright } => ui.turn_for_player(Some(!upright)),
                 // No picture-in-picture or brightness swipe yet.
-                AppCmd::SetBrightness { .. } => {}
+                AppCmd::SetBrightness { frac } => crate::probe::brightness(frac),
+                AppCmd::ShowSelectableText { title, body } => crate::probe::show_text(&title, &body),
                 // The upscaler setting is read again at every frame (poll_video).
                 AppCmd::PlayerLookChanged => {}
                 AppCmd::PickBackupToCreate { is_private } => {

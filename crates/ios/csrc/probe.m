@@ -95,3 +95,49 @@ void hp_bg_end(void) {
     bg_task = 0;
     [UIApplication.sharedApplication endBackgroundTask:t];
 }
+
+// The player's brightness gesture: the screen's brightness is the phone's own setting, so the one the person had
+// is put back when the player closes or the app leaves the front. `f` < 0 puts it back.
+static float g_bright_orig = -1;
+
+void hp_brightness(float f) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIScreen *s = UIScreen.mainScreen;
+        if (f < 0) {
+            if (g_bright_orig >= 0) s.brightness = g_bright_orig;
+            g_bright_orig = -1;
+            return;
+        }
+        if (g_bright_orig < 0) g_bright_orig = s.brightness;
+        s.brightness = f > 1 ? 1 : (f < 0.02 ? 0.02 : f);
+    });
+}
+
+// A sheet with text the person can select and copy (title, body), over the app's window.
+void hp_show_text(const char *title, const char *body) {
+    NSString *t = [NSString stringWithUTF8String:title], *b = [NSString stringWithUTF8String:body];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *win = nil;
+        for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+            if ([sc isKindOfClass:[UIWindowScene class]]) { win = ((UIWindowScene *)sc).windows.firstObject; if (win) break; }
+        }
+        UIViewController *root = win.rootViewController;
+        while (root.presentedViewController) root = root.presentedViewController;
+        if (!root) return;
+        UIViewController *vc = [UIViewController new];
+        vc.title = t;
+        vc.view.backgroundColor = UIColor.systemBackgroundColor;
+        UITextView *tv = [[UITextView alloc] initWithFrame:vc.view.bounds];
+        tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        tv.editable = NO;
+        tv.selectable = YES;
+        tv.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+        tv.textContainerInset = UIEdgeInsetsMake(16, 16, 16, 16);
+        tv.text = b;
+        [vc.view addSubview:tv];
+        UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+        vc.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:nil action:nil];
+        vc.navigationItem.rightBarButtonItem.primaryAction = [UIAction actionWithHandler:^(UIAction *a) { [nav dismissViewControllerAnimated:YES completion:nil]; }];
+        [root presentViewController:nav animated:YES completion:nil];
+    });
+}

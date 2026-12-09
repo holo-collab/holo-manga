@@ -13,6 +13,8 @@ unsafe extern "C" {
     fn hp_bg_begin();
     fn hp_bg_end();
     fn hp_screenshot(path: *const c_char) -> c_int;
+    fn hp_brightness(f: f32);
+    fn hp_show_text(title: *const c_char, body: *const c_char);
 }
 
 /// What the app holds, in megabytes, as the system counts it against the limit.
@@ -64,4 +66,15 @@ pub fn screenshot(path: &std::path::Path) -> bool {
 /// Asks the system for extra time to finish what runs (downloads, a library check) after the app left the front.
 pub fn background_time(on: bool) {
     unsafe { if on { hp_bg_begin() } else { hp_bg_end() } }
+}
+
+/// Sets the screen's brightness (0..1) for the player; a negative number gives back the person's own.
+pub fn brightness(frac: f32) {
+    unsafe { hp_brightness(frac) }
+}
+
+/// Shows a sheet with text to select and copy.
+pub fn show_text(title: &str, body: &str) {
+    let c = |s: &str| std::ffi::CString::new(s.replace('\0', "")).unwrap_or_default();
+    unsafe { hp_show_text(c(title).as_ptr(), c(body).as_ptr()) }
 }

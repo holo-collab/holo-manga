@@ -65,6 +65,8 @@ pub fn handled(cmd: &AppCmd) -> bool {
             | PlayerOrientation { .. }
             | SharpenChapter { .. }
             | PlayerLookChanged
+            | SetBrightness { .. }
+            | ShowSelectableText { .. }
             // Automatic checks and backups, and the notifications about them (bg.rs).
             | LibraryUpdateProgress { .. }
             | LibraryUpdateDone { .. }
