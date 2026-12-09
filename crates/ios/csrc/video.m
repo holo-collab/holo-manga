@@ -19,6 +19,7 @@ typedef struct {
     int w, h;       // 0 until known
     int ended;
     int failed;
+    int sound;      // 0 not known yet, 1 a sound track is there, 2 none
     char err[320];
 } HvState;
 
@@ -161,6 +162,12 @@ void hv_state(void *h, HvState *o) {
                     strlcpy(o->err, "This iPhone can't play AV1 video. Try another server or quality", sizeof(o->err));
                 }
             }
+        }
+    }
+    if (it.status == AVPlayerItemStatusReadyToPlay && it.tracks.count > 0) {
+        o->sound = 2;
+        for (AVPlayerItemTrack *tr in it.tracks) {
+            if ([tr.assetTrack.mediaType isEqualToString:AVMediaTypeAudio]) o->sound = 1;
         }
     }
     CMTime t = it.currentTime;

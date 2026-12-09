@@ -195,6 +195,8 @@ struct VideoSaid {
     ended: bool,
     at_ms: u64,
     tracks_at_ms: u64,
+    /// Whether a sound track was last logged for this video.
+    sound: Option<bool>,
     /// The track list last handed to the shared player (JSON).
     tracks: Option<String>,
     /// The subtitle document the cues below were read from, and the line last handed to the screen.
@@ -702,6 +704,10 @@ impl App {
             }
             self.video_said.ended = st.ended;
             self.dirty = true;
+        }
+        if st.sound.is_some() && self.video_said.sound != st.sound {
+            self.video_said.sound = st.sound;
+            log::info!("video: {}", if st.sound == Some(true) { "the stream holds a sound track" } else { "the stream holds NO sound track" });
         }
         // What the stream holds (sound and subtitle tracks) once the player knows; again when it changes.
         if now >= self.video_said.tracks_at_ms + 500 {

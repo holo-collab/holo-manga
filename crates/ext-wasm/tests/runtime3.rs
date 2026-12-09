@@ -276,3 +276,50 @@ fn animegg_answers_the_whole_anime_chain() {
 fn kickassanime_answers_the_whole_anime_chain() {
     anime_chain("eu.kanade.tachiyomi.animeextension.en.kickassanime", "eu.kanade.tachiyomi.animeextension.en.kickassanime", "kaa");
 }
+
+/// Does the source list a separate audio file next to a video? (live; one title, two episodes per source)
+fn audio_census(file_start: &str, tag: &str) -> (usize, usize) {
+    let Some(dir) = anime_dir() else { return (0, 0) };
+    if !live() {
+        return (0, 0);
+    }
+    let Some(s) = install_from(dir, file_start, file_start, tag) else { return (0, 0) };
+    let e = &s.engine;
+    let src = e.installed()[0].sources[0].id;
+    let (items, _) = e.feed(src, Feed::Popular, 1).unwrap();
+    let eps = e.chapters(src, &items[0].url).unwrap();
+    let (mut videos, mut with_audio) = (0, 0);
+    for ep in eps.iter().take(2) {
+        let servers: Value = serde_json::from_str(&e.videos(src, &ep.url).unwrap()).unwrap();
+        for sv in servers.as_array().unwrap() {
+            let mut vids = sv["videos"].clone();
+            if sv["lazy"] == true {
+                vids = serde_json::from_str(&e.hoster(src, sv["token"].as_str().unwrap()).unwrap()).unwrap_or(Value::Null);
+            }
+            for v in vids.as_array().into_iter().flatten() {
+                videos += 1;
+                if v["audio"].as_array().is_some_and(|a| !a.is_empty()) {
+                    with_audio += 1;
+                    if with_audio == 1 {
+                        eprintln!("AUDIO-SAMPLE {tag}: {} (video {})", v["audio"], v["title"]);
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("AUDIO-CENSUS {tag}: {videos} videos, {with_audio} list a separate audio file");
+    let _ = std::fs::remove_dir_all(&s.dir);
+    (videos, with_audio)
+}
+
+#[test]
+fn which_sample_sources_list_a_separate_audio_file() {
+    for (f, t) in [
+        ("eu.kanade.tachiyomi.animeextension.en.animeparadise", "animeparadise"),
+        ("eu.kanade.tachiyomi.animeextension.it.animeunity", "animeunity"),
+        ("eu.kanade.tachiyomi.animeextension.it.animesaturn", "animesaturn"),
+        ("eu.kanade.tachiyomi.animeextension.en.kickassanime", "kickassanime"),
+    ] {
+        audio_census(f, t);
+    }
+}

@@ -15,6 +15,8 @@ struct HvState {
     h: c_int,
     ended: c_int,
     failed: c_int,
+    // 0 not known yet, 1 the stream holds a sound track, 2 it holds none
+    sound: c_int,
     err: [c_char; 320],
 }
 
@@ -45,6 +47,8 @@ pub struct State {
     pub ended: bool,
     /// Why it cannot play, when it cannot.
     pub failed: Option<String>,
+    /// Whether the stream or file holds a sound track (None until known).
+    pub sound: Option<bool>,
 }
 
 /// One picture, as RGBA.
@@ -97,7 +101,7 @@ impl Video {
             o.assume_init()
         };
         let err = unsafe { std::ffi::CStr::from_ptr(o.err.as_ptr()) }.to_string_lossy().into_owned();
-        State { playing: o.playing != 0, buffering: o.buffering != 0, pos_ms: o.pos_ms, dur_ms: o.dur_ms, w: o.w, h: o.h, ended: o.ended != 0, failed: (o.failed != 0).then_some(err) }
+        State { playing: o.playing != 0, buffering: o.buffering != 0, pos_ms: o.pos_ms, dur_ms: o.dur_ms, w: o.w, h: o.h, ended: o.ended != 0, failed: (o.failed != 0).then_some(err), sound: match o.sound { 1 => Some(true), 2 => Some(false), _ => None } }
     }
 
     /// The sound and subtitle tracks the stream or file holds, as the shared player reads them
