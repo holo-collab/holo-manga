@@ -677,7 +677,7 @@ fn a_private_backup_from_the_plain_restore_says_why_it_needs_the_password() {
 }
 
 #[test]
-fn apples_metalfx_is_a_video_upscaler_on_a_mac_only() {
+fn apples_metalfx_is_a_video_upscaler_on_a_mac_or_an_iphone() {
     let db = MangaDb::open_in_memory().unwrap();
     let offered = |st: &mut AppState| {
         let mut out = Vec::new();
@@ -695,7 +695,9 @@ fn apples_metalfx_is_a_video_upscaler_on_a_mac_only() {
     assert_eq!(crate::model::player_upscaler_name("metalfx"), "Apple MetalFX");
     let mut phone = library(false, 1080.0);
     phone.metalfx = true;
-    assert!(!offered(&mut phone).contains(&"metalfx".to_string()), "the phone's player has its own list");
+    assert!(offered(&mut phone).contains(&"metalfx".to_string()), "an iPhone's player offers it where the app says it can");
+    phone.metalfx = false;
+    assert!(!offered(&mut phone).contains(&"metalfx".to_string()), "and not where it can't");
 }
 
 /// A computer window `win` points wide showing `screen` (a tab, or a page opened from one).

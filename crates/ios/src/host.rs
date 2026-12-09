@@ -59,6 +59,8 @@ pub enum Msg {
     TranslatePackChanged,
     /// A add-on download's news (the translation pack).
     Addon(AddonNews),
+    /// A sharpened page or chapter.
+    Sharpened(holo_sharpen::Done),
 }
 
 /// How a download of the translation pack goes.
@@ -130,6 +132,7 @@ pub struct Host {
     downloads: Pool,
     got: Receiver<Msg>,
     translator: crate::translator::Translator,
+    sharpen: holo_sharpen::Worker,
 }
 
 impl Host {
@@ -157,13 +160,20 @@ impl Host {
             let _ = tx.send(m);
             woken();
         });
+        let sharp_say = say.clone();
         let translator = crate::translator::Translator::new(&paths.data, &paths.downloads(), say);
-        Host { shared, lists: Pool::new(3, "lists"), images: Pool::new(4, "images"), downloads: Pool::new(2, "downloads"), got, translator }
+        let sharpen = holo_sharpen::Worker::start(move |d| sharp_say(Msg::Sharpened(d)));
+        Host { shared, lists: Pool::new(3, "lists"), images: Pool::new(4, "images"), downloads: Pool::new(2, "downloads"), got, translator, sharpen }
     }
 
     /// Once the settings are known: the translation service is looked up and the pack reported.
     pub fn start_translation(&self, state: &manga_core::ui::AppState) {
         self.translator.start(state);
+    }
+
+    /// Hands a page or a chapter to the sharpener (`first` puts it ahead of the others).
+    pub fn sharpen(&self, job: holo_sharpen::Job, first: bool) {
+        self.sharpen.add(job, first);
     }
 
     /// The pack changed: the worker looks at it again.

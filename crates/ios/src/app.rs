@@ -478,6 +478,11 @@ impl App {
             if self.host.translate(&cmd, &self.state) {
                 continue;
             }
+            if let AppCmd::SharpenChapter { chapter_id, downloaded_path, realesrgan } = cmd {
+                let model = self.sharpen_model(realesrgan);
+                self.host.sharpen(holo_sharpen::Job::Chapter { chapter_id, dir: downloaded_path, model }, false);
+                continue;
+            }
             let Some(cmd) = self.host.handle(cmd) else { continue };
             match cmd {
                 AppCmd::ShowInlineSearch { show: false, .. } => ui.hide_search(),
@@ -514,6 +519,8 @@ impl App {
                 AppCmd::PlayerOrientation { upright } => ui.turn_for_player(Some(!upright)),
                 // No picture-in-picture or brightness swipe yet.
                 AppCmd::SetBrightness { .. } => {}
+                // The upscaler setting is read again at every frame (poll_video).
+                AppCmd::PlayerLookChanged => {}
                 AppCmd::PickBackupToCreate { is_private } => {
                     let _ = std::fs::create_dir_all(&self.backups);
                     let file = self.backups.join(crate::backups::name(is_private, now_ms() as i64, self.state.tz_offset_ms));
@@ -531,6 +538,11 @@ impl App {
             }
             self.dirty = true;
         }
+    }
+
+    /// Which of the two page upscalers sharpens (both run on the graphics chip).
+    fn sharpen_model(&self, realesrgan: bool) -> holo_sharpen::Model {
+        if realesrgan { holo_sharpen::Model::RealEsrgan } else { holo_sharpen::Model::Xlsr }
     }
 
     /// Opens the video the shared player asked for (the one before it is let go).
@@ -580,6 +592,14 @@ impl App {
             }
             self.video_said.ended = st.ended;
             self.dirty = true;
+        }
+        if let Some(g) = self.gfx.as_mut() {
+            g.pages.set_video_upscaler(match self.state.settings.player_upscaler.as_str() {
+                "metalfx" => Some(manga_platform::gpu::Upscaler::MetalFx),
+                "fsr" => Some(manga_platform::gpu::Upscaler::Fsr),
+                "nis" => Some(manga_platform::gpu::Upscaler::Nis),
+                _ => None,
+            });
         }
         if let (Some(f), Some(g)) = (v.frame(), self.gfx.as_mut()) {
             g.pages.video_frame(&g.gl, draw_ui::VIDEO_FRAME, f.w, f.h, &f.rgba);
@@ -638,7 +658,29 @@ impl App {
                         }
                     }
                     self.state.on_page_size(&key, index, w, h, &self.db);
+                    // Sharpening while reading, pages near the one shown first.
+                    if self.state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !self.state.reader_chapter_presharpened() {
+                        let near = self.state.reader.as_ref().is_some_and(|r| (index - r.current_page as i32).abs() <= 2);
+                        let model = self.sharpen_model(self.state.settings.npu_model_realesrgan);
+                        self.host.sharpen(holo_sharpen::Job::Page { key, index, w, h, rgba, model }, near);
+                    }
                 }
+                Msg::Sharpened(holo_sharpen::Done::Page { key, index, w, h, rgba }) => {
+                    let wanted = self.state.settings.npu_upscale && self.state.reader.as_ref().is_some_and(|r| r.requested_pages.contains(&key));
+                    if wanted {
+                        if let Some(g) = self.gfx.as_mut() {
+                            g.pages.upload_rgba(&g.gl, key, w, h, &rgba);
+                        }
+                        if let Some(r) = self.state.reader.as_mut() {
+                            r.page_sizes.insert(index as usize, (w, h));
+                        }
+                    }
+                }
+                Msg::Sharpened(holo_sharpen::Done::Device(name)) => self.state.sharpen_device = Some(name),
+                Msg::Sharpened(holo_sharpen::Done::Chapter { chapter_id, result }) => match result {
+                    Ok(pages) => self.state.on_chapter_sharpened(chapter_id, pages, None),
+                    Err(e) => self.state.on_chapter_sharpened(chapter_id, 0, Some(e)),
+                },
                 Msg::PageFailed { key, index, err } => self.state.on_page_failed(&key, index, err),
                 Msg::Filters { source_id, json } => self.state.on_source_filters_loaded(source_id, &json),
                 Msg::Settings { source_id, json, err } => {
@@ -974,6 +1016,15 @@ pub fn start() {
     let mut app = app;
     if let Some(url) = arg("--probe-cover=") {
         app.state.cmds.push(AppCmd::FetchCoverImage { source_id: 0, cover_key: "probe".into(), url });
+    }
+    // Test aid: `--play-url=URL` opens the player on one video address (no extension involved).
+    if let Some(url) = arg("--play-url=") {
+        let manga = manga_core::model::MangaItem { title: "Test video".into(), ..Default::default() };
+        let episode = manga_core::model::ChapterItem { name: "Episode 1".into(), url: "test".into(), ..Default::default() };
+        app.state.open_player(manga, vec![episode], 0);
+        app.state.cmds.clear();
+        let json = serde_json::json!([{"name": "Test", "lazy": false, "token": "", "videos": [{"token": format!("{}0|0", manga_core::player::LOCAL_TOKEN), "title": "Test", "url": url, "preferred": true, "headers": {}, "subtitles": [], "audio": []}]}]);
+        app.state.on_videos_loaded(&json.to_string(), "");
     }
     // The installed extensions' sources, from what was kept at install (no extension starts).
     app.state.cmds.push(AppCmd::ReloadExtensions);

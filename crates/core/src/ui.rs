@@ -263,6 +263,12 @@ pub enum Lacks {
     SecureDns,
     /// Unlocking the private library with the device's face or fingerprint.
     Biometric,
+    /// A Qualcomm AI chip: the Reader's row for it says where sharpening runs instead.
+    QualcommChip,
+    /// The Android phone's own video shaders (Anime4K and Snapdragon GSR).
+    PhoneVideoShaders,
+    /// Frames drawn in between the video's own (smooth motion).
+    SmoothMotion,
 }
 
 #[derive(Clone, Debug)]
@@ -4224,16 +4230,23 @@ impl AppState {
 
     /// The player settings' next upscaler. The desktop has no Snapdragon GSR. A greyed NVIDIA RTX
     /// (its files missing) is stepped over; stepping never opens Add-ons.
+    /// Whether this device has the video upscaler `key`.
+    pub(crate) fn upscaler_offered(&self, key: &str) -> bool {
+        let phone_shaders = !self.platform_lacks.contains(&Lacks::PhoneVideoShaders);
+        match key {
+            "anime4k" => phone_shaders,
+            "gsr" => !self.desktop && phone_shaders,
+            "rtx" => self.desktop && self.rtx_video,
+            "metalfx" => self.metalfx,
+            _ => true,
+        }
+    }
+
     pub fn cycle_player_upscaler(&mut self, _db: &MangaDb) {
         let all: Vec<&str> = crate::model::PLAYER_UPSCALERS
             .iter()
             .map(|(k, _)| *k)
-            .filter(|k| match *k {
-                "gsr" => !self.desktop,
-                "rtx" => self.desktop && self.rtx_video,
-                "metalfx" => self.desktop && self.metalfx,
-                _ => true,
-            })
+            .filter(|k| self.upscaler_offered(k))
             .filter(|k| Self::upscaler_feature(k).and_then(|f| self.feature_blocked(f)).is_none())
             .collect();
         if all.is_empty() {

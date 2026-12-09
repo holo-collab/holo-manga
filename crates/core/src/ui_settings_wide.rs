@@ -270,7 +270,7 @@ impl AppState {
         match sec {
             SettingsSection::About => idx >= 3,
             SettingsSection::Extension => self.ext_settings_row_acts(idx),
-            SettingsSection::Reader if !self.desktop && idx == QUALCOMM_ROW => !self.qualcomm_row().1.is_empty(),
+            SettingsSection::Reader if !self.desktop && !self.platform_lacks.contains(&crate::ui::Lacks::QualcommChip) && idx == QUALCOMM_ROW => !self.qualcomm_row().1.is_empty(),
             _ => true,
         }
     }
@@ -321,6 +321,7 @@ impl AppState {
                 }
                 gone
             }
+            SettingsSection::Player if self.platform_lacks.contains(&Lacks::SmoothMotion) => vec![5],
             _ => Vec::new(),
         }
     }
@@ -440,7 +441,7 @@ impl AppState {
                     self.feature_note(Feature::RtxPages).filter(|_| self.sharpen_with_rtx()).unwrap_or_default(),
                     SetRowKind::Value(self.page_upscaler_name().into()),
                 ),
-                if self.desktop {
+                if self.desktop || self.platform_lacks.contains(&crate::ui::Lacks::QualcommChip) {
                     {
                         let (short, long) = self.sharpen_where();
                         ("Where sharpening runs", long, SetRowKind::Value(short))
@@ -600,7 +601,7 @@ impl AppState {
             SettingsSection::Appearance => self.appearance_rows().len(),
             SettingsSection::Library => if self.desktop { 8 } else { 12 - self.hidden_settings_rows(sec).len() },
             SettingsSection::Reader => 8 - self.hidden_settings_rows(sec).len(),
-            SettingsSection::Player => 6 + usize::from(self.player_method_row().is_some()) + usize::from(self.player_gives_way_row().is_some()) + usize::from(self.desktop && self.rtx_hdr),
+            SettingsSection::Player => 6 + usize::from(self.player_method_row().is_some()) + usize::from(self.player_gives_way_row().is_some()) + usize::from(self.desktop && self.rtx_hdr) - self.hidden_settings_rows(sec).len(),
             SettingsSection::Browse => 4,
             SettingsSection::DataStorage => DataRow::ALL.len() - self.hidden_settings_rows(sec).len(),
             SettingsSection::Translation => TR_COUNT,

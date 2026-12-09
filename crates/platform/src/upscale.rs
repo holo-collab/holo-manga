@@ -56,7 +56,7 @@ pub struct VideoUpscale {
     luma: Option<Target>,
     edges: Option<Target>,
     out: Option<(Target, PageTile)>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim"))))]
     mfx: Option<super::MetalFx>,
 }
 
@@ -126,7 +126,7 @@ impl VideoUpscale {
             luma: None,
             edges: None,
             out: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim"))))]
             mfx: None,
         }
     }
@@ -136,7 +136,7 @@ impl VideoUpscale {
     /// the rest). The work is sent to the chip now, ahead of the frame that draws it.
     pub fn run(&mut self, gl: &Gl, src: &PageTile, size: (u32, u32), to: (u32, u32), how: Upscaler) -> &PageTile {
         let out_size = match how {
-            Upscaler::MetalFx if cfg!(target_os = "macos") => (to.0.min(size.0 * METALFX_MAX_SCALE).max(1), to.1.min(size.1 * METALFX_MAX_SCALE).max(1)),
+            Upscaler::MetalFx if cfg!(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim")))) => (to.0.min(size.0 * METALFX_MAX_SCALE).max(1), to.1.min(size.1 * METALFX_MAX_SCALE).max(1)),
             Upscaler::Fsr | Upscaler::MetalFx => (to.0.min(size.0 * FSR_MAX_SCALE).max(1), to.1.min(size.1 * FSR_MAX_SCALE).max(1)),
             Upscaler::Nis => (to.0.max(1), to.1.max(1)),
         };
@@ -166,7 +166,7 @@ impl VideoUpscale {
             self.out = Some((Target { tex, size: out_size }, tile));
         }
         let Some(src_tex) = src.tex.as_ref() else { return &self.out.as_ref().unwrap().1 };
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim"))))]
         if how == Upscaler::MetalFx {
             if self.mfx.as_ref().is_none_or(|m| (m.from, m.to) != (size, out_size)) {
                 self.mfx = super::MetalFx::new(gl, size, out_size);

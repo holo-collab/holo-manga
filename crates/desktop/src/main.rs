@@ -37,7 +37,7 @@ mod prompt;
 mod reduce_motion;
 mod script;
 mod settings_panel;
-mod sharpen;
+use holo_sharpen as sharpen;
 mod source_list;
 
 /// Asks NVIDIA's Windows driver for the NVIDIA card on laptops with two graphics chips

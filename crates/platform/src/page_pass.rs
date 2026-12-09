@@ -76,6 +76,9 @@ impl PagePass {
     /// Enlarges video frames with `how` from now on (None: plain smoothing).
     #[cfg(feature = "wgpu")]
     pub fn set_video_upscaler(&mut self, how: Option<gpu::Upscaler>) {
+        if self.video.how == how {
+            return;
+        }
         self.video.how = how;
         self.video.made = None;
     }

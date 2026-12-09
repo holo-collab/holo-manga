@@ -106,7 +106,9 @@ impl AppState {
             PlayerPanel::Look => {
                 out.push(("Picture".to_string(), false, None));
                 out.push(("Upscaler".to_string(), false, Some(PanelAct::Open(PlayerPanel::Upscaler))));
-                out.push(("Smooth motion".to_string(), false, Some(PanelAct::Open(PlayerPanel::Smooth))));
+                if !self.platform_lacks.contains(&crate::ui::Lacks::SmoothMotion) {
+                    out.push(("Smooth motion".to_string(), false, Some(PanelAct::Open(PlayerPanel::Smooth))));
+                }
                 if self.player_method_row().is_some() {
                     out.push(("Motion method".to_string(), false, Some(PanelAct::Open(PlayerPanel::SmoothMethod))));
                 }

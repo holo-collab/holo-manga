@@ -25,7 +25,7 @@ ndk-sys = "0.6"
 khronos-egl = { version = "6", features = ["static", "no-pkg-config"] }
 libc = "0.2"
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim"))))'.dependencies]
 # Apple's MetalFX upscaler, reached through wgpu's own Metal objects.
 objc2 = "0.6"
 objc2-metal = { version = "0.3", default-features = false, features = ["std", "MTLCommandQueue", "MTLCommandBuffer", "MTLDevice", "MTLPixelFormat", "MTLTexture", "MTLResource"] }

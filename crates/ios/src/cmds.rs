@@ -60,6 +60,8 @@ pub fn handled(cmd: &AppCmd) -> bool {
             | SetVolume { .. }
             | PlayerScreen { .. }
             | PlayerOrientation { .. }
+            | SharpenChapter { .. }
+            | PlayerLookChanged
             // Questions the shared state turns into the typing line itself (sync_prompt).
             | ShowTextPrompt { .. }
             | PromptPrivateSetup { .. }

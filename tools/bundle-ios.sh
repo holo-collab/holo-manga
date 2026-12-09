@@ -4,7 +4,7 @@
 #   tools/bundle-ios.sh sim [samples]     -> target/ios/sim/HoloManga.app  (for the Simulator)
 #   tools/bundle-ios.sh device [samples]  -> target/ios/device/HoloManga.app (links only; not signed for a phone)
 #
-# IOS_MIN        the lowest iOS version the app says it runs on (default 15.0); also the target
+# IOS_MIN        the lowest iOS version the app says it runs on (default 15.0, 16.0 for the phone build); also the target
 #                the Rust code and the linker are built for.
 # IOS_FONTS      a folder with Roboto-{Light,Regular,Medium,Bold}.ttf (and any wide-coverage font,
 #                for Japanese) to pack beside the program: an app can't read the system's font files.
@@ -15,7 +15,8 @@ set -euo pipefail
 kind=${1:-sim}
 features=()
 [ "${2:-}" = samples ] && features=(--features samples)
-min=${IOS_MIN:-15.0}
+# The phone build uses MetalFX (iOS 16 and later); the Simulator build stays at 15.
+case $kind in device) min=${IOS_MIN:-16.0} ;; *) min=${IOS_MIN:-15.0} ;; esac
 id=${IOS_BUNDLE_ID:-dev.holomanga.ios.probe}
 root=$(cd "$(dirname "$0")/.." && pwd)
 case $kind in

@@ -271,8 +271,8 @@ fn text(b: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    const XLSR: &[u8] = include_bytes!("../../desktop/assets/xlsr.onnx");
-    const ESRGAN: &[u8] = include_bytes!("../../desktop/assets/real_esrgan_general_x4v3.onnx");
+    const XLSR: &[u8] = include_bytes!("../../sharpen/assets/xlsr.onnx");
+    const ESRGAN: &[u8] = include_bytes!("../../sharpen/assets/real_esrgan_general_x4v3.onnx");
 
     #[test]
     fn the_small_sharpener_reads_as_onnx_lists_it() {

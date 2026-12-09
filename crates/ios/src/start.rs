@@ -45,9 +45,12 @@ pub fn apply_platform(st: &mut AppState) {
     // Nothing wakes the app to back up on a timer, nothing here sharpens pages, and the screen
     // does not unfold.
     use manga_core::ui::Lacks;
-    st.platform_lacks = vec![Lacks::BackgroundBackup, Lacks::PageSharpening, Lacks::Unfolding, Lacks::AutoUpdate, Lacks::SecureDns, Lacks::Biometric];
+    st.platform_lacks = vec![Lacks::BackgroundBackup, Lacks::QualcommChip, Lacks::Unfolding, Lacks::AutoUpdate, Lacks::SecureDns, Lacks::Biometric, Lacks::PhoneVideoShaders, Lacks::SmoothMotion];
     // Each video picture is handed to the app to draw under its own controls.
     st.video_as_pictures = true;
+    // Apple's upscaler is on the phone, not in the simulator (whose system has no MetalFX): the
+    // simulator offers FSR and NIS only. A chip that lacks it falls back to FSR.
+    st.metalfx = cfg!(all(target_os = "ios", not(target_abi = "sim")));
     // The keyboard lets the page show through it, so the bottom bar is not drawn behind it.
     st.keyboard_shows_page = true;
     // The tall status area and the home indicator are washed to the screen's edges.
@@ -122,7 +125,7 @@ mod tests {
             assert!(data.contains(kept), "{kept}");
         }
         let reader = words(SettingsSection::Reader);
-        assert!(!reader.contains("Qualcomm") && !reader.contains("Sharpen"), "{reader}");
+        assert!(!reader.contains("Qualcomm"), "{reader}");
         assert!(!reader.contains("unfolded"), "{reader}");
         // Translation is here: its Settings page and the queue on More.
         assert!(st.hub_sections().contains(&SettingsSection::Translation));
@@ -189,5 +192,37 @@ mod tests {
         st.private_vault_exists = true;
         st.private_unlocked = true;
         assert!(!st.private_row_kinds().contains(&manga_core::ui::PrivateRow::Fingerprint));
+    }
+
+    #[test]
+    fn page_sharpening_rows_are_there_and_say_where_it_runs() {
+        use manga_core::ui::SettingsSection;
+        let db = MangaDb::open_in_memory().unwrap();
+        let st = new_state(&db, &std::env::temp_dir(), &std::env::temp_dir().join("downloads"), &std::env::temp_dir().join("Local"));
+        let names: Vec<String> = st.settings_rows(SettingsSection::Reader).into_iter().map(|r| r.0).collect();
+        for shown in ["Sharpen pages", "Sharpening model", "Where sharpening runs", "Sharpen downloaded chapters"] {
+            assert!(names.contains(&shown.to_string()), "{shown} shows: {names:?}");
+        }
+        assert!(!names.iter().any(|n| n.contains("Qualcomm")), "no Qualcomm chip row on iPhone");
+        assert!(!names.iter().any(|n| n.starts_with("Two pages")), "iPhone does not unfold");
+    }
+
+    #[test]
+    fn the_video_player_offers_only_upscalers_this_phone_runs_and_no_smooth_motion() {
+        use manga_core::ui::{Choice, SettingsSection};
+        let db = MangaDb::open_in_memory().unwrap();
+        let st = new_state(&db, &std::env::temp_dir(), &std::env::temp_dir().join("downloads"), &std::env::temp_dir().join("Local"));
+        let (names, _) = st.choice_options(Choice::PlayerUpscaler);
+        for gone in ["Anime4K", "Snapdragon GSR", "NVIDIA RTX"] {
+            assert!(!names.contains(&gone.to_string()), "{gone} is left out: {names:?}");
+        }
+        for kept in ["Off", "AMD FSR", "NVIDIA NIS"] {
+            assert!(names.contains(&kept.to_string()), "{kept} stays: {names:?}");
+        }
+        // Apple's upscaler is offered on the phone only (the simulator's system has none).
+        assert_eq!(names.contains(&"Apple MetalFX".to_string()), cfg!(all(target_os = "ios", not(target_abi = "sim"))));
+        let rows: Vec<String> = st.settings_rows(SettingsSection::Player).into_iter().map(|r| r.0).collect();
+        assert!(!rows.iter().any(|r| r.contains("Smooth motion")), "{rows:?}");
+        assert!(rows.contains(&"Video upscaler".to_string()), "{rows:?}");
     }
 }

@@ -479,12 +479,7 @@ impl AppState {
         crate::model::PLAYER_UPSCALERS
             .iter()
             .copied()
-            .filter(|(k, _)| match *k {
-                "gsr" => !self.desktop,
-                "rtx" => self.desktop && self.rtx_video,
-                "metalfx" => self.desktop && self.metalfx,
-                _ => true,
-            })
+            .filter(|(k, _)| self.upscaler_offered(k))
             .collect()
     }
 

@@ -1880,6 +1880,7 @@ dependencies = [
  "holo-infer",
  "holo-packfile",
  "holo-rtx-player",
+ "holo-sharpen",
  "holo-track",
  "holo-translate",
  "image",
@@ -1942,6 +1943,7 @@ dependencies = [
  "cc",
  "holo-ext-wasm",
  "holo-packfile",
+ "holo-sharpen",
  "holo-track",
  "holo-translate",
  "image",
@@ -1990,6 +1992,19 @@ dependencies = [
  "libloading 0.8.9",
  "raw-window-handle",
  "serde_json",
+]
+
+[[package]]
+name = "holo-sharpen"
+version = "0.6.1"
+dependencies = [
+ "anyhow",
+ "holo-infer",
+ "holo-rtx-player",
+ "holo-translate",
+ "image",
+ "log",
+ "manga-core",
 ]
 
 [[package]]

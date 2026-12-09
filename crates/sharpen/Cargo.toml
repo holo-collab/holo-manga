@@ -1,0 +1,19 @@
+[package]
+name = "holo-sharpen"
+version.workspace = true
+edition.workspace = true
+description = "Page sharpening: the 4x XLSR and Real-ESRGAN models run on the graphics chip through holo-infer (desktop and iPhone apps)"
+
+[dependencies]
+holo-infer = { path = "../infer" }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
+log = "0.4"
+anyhow = "1"
+manga-core = { path = "../core" }
+
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+holo-rtx-player = { path = "../rtx-player" }
+
+[dev-dependencies]
+manga-core = { path = "../core", features = ["samples"] }
+holo-translate = { path = "../translate" }

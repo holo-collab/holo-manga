@@ -43,8 +43,8 @@ fn biggest_gap(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
 }
 
-const XLSR: &[u8] = include_bytes!("../../desktop/assets/xlsr.onnx");
-const ESRGAN: &[u8] = include_bytes!("../../desktop/assets/real_esrgan_general_x4v3.onnx");
+const XLSR: &[u8] = include_bytes!("../../sharpen/assets/xlsr.onnx");
+const ESRGAN: &[u8] = include_bytes!("../../sharpen/assets/real_esrgan_general_x4v3.onnx");
 
 #[cfg(not(any(windows, target_os = "android")))]
 fn matches_onnx_runtime(model: &[u8], shape: [usize; 3]) {

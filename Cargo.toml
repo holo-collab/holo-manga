@@ -15,6 +15,7 @@ members = [
     "crates/rtx-player",
     "crates/track",
     "crates/packfile",
+    "crates/sharpen",
 ]
 resolver = "2"
 

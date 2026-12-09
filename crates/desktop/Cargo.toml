@@ -17,6 +17,7 @@ manga-ui = { path = "../ui", features = ["wgpu"] }
 manga-ext-host = { path = "../ext-host" }
 holo-translate = { path = "../translate", features = ["card"] }
 holo-packfile = { path = "../packfile" }
+holo-sharpen = { path = "../sharpen" }
 holo-track = { path = "../track" }
 holo-infer = { path = "../infer" }
 winit = "0.30"
