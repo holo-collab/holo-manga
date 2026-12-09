@@ -163,9 +163,38 @@ impl AppState {
     /// title again for one tap.
     pub(crate) fn reload_library_after_marks(&mut self, db: &MangaDb) {
         if self.check_writes_elsewhere {
-            self.ask_library_read(false);
+            self.ask_library_read(true);
         } else {
             self.reload_library(db);
+            self.reload_updates_marks(db);
+        }
+    }
+
+    /// The Updates rows take what the database now says: a chapter read or watched anywhere (the
+    /// reader, the player, a title page) shows as such the moment the list is seen again, with no
+    /// check, look change or restart in between. Only the marks change, so the rows stay put.
+    pub(crate) fn reload_updates_marks(&mut self, db: &MangaDb) {
+        if self.check_writes_elsewhere {
+            self.ask_library_read(true);
+            return;
+        }
+        let fresh = db.list_updates(120, self.kind()).unwrap_or_default();
+        let mut changed = fresh.len() != self.updates.len();
+        for u in self.updates.iter_mut() {
+            if let Some(f) = fresh.iter().find(|f| f.chapter_id == u.chapter_id) {
+                if f.read != u.read || f.downloaded != u.downloaded {
+                    u.read = f.read;
+                    u.downloaded = f.downloaded;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            // New rows (or fewer) mean the list itself moved: take it whole.
+            if fresh.len() != self.updates.len() {
+                self.updates = fresh;
+            }
+            self.updates_generation += 1;
         }
     }
 

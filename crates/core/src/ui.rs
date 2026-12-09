@@ -6600,6 +6600,7 @@ impl AppState {
         let cur = r.current_page as i32;
         let mark_read = total > 0 && cur >= total - 1;
         let mut finished: Option<(MangaItem, f32)> = None;
+        let mut read_id: Option<i64> = None;
         if let Some(ch) = r.chapters.get_mut(r.chapter_idx) {
             ch.last_page_read = cur;
             if total > 0 {
@@ -6611,11 +6612,28 @@ impl AppState {
                     finished = Some((r.manga.clone(), Self::tracking_number(ch)));
                 }
                 ch.read = true;
+                read_id = Some(ch.id);
             }
             let _ = db.update_chapter_progress(ch.id, r.manga.id, cur, total, mark_read, now_ms, record_history);
         }
         if let Some((m, number)) = finished {
             self.tracking_read(&m, number, db);
+        }
+        if let Some(id) = read_id {
+            self.mark_update_rows_read(id);
+        }
+    }
+
+    /// The Updates rows of chapter `id` turn read at once (the host's own read of the lists, when it
+    /// has one, follows later and agrees).
+    pub(crate) fn mark_update_rows_read(&mut self, id: i64) {
+        let mut any = false;
+        for u in self.updates.iter_mut().filter(|u| u.chapter_id == id && !u.read) {
+            u.read = true;
+            any = true;
+        }
+        if any {
+            self.updates_generation += 1;
         }
     }
 
@@ -6863,6 +6881,7 @@ impl AppState {
                 self.reload_private_library(db);
             }
             self.private_count = db.count_private_library(self.kind());
+            self.reload_updates_marks(db);
             self.reload_history(db, self.kind());
         }
         // The two-column page, with only the tab under it: Back leaves the tab.
@@ -10685,3 +10704,6 @@ mod tab_places_tests;
 #[cfg(test)]
 #[path = "late_rows_tests.rs"]
 mod late_rows_tests;
+#[cfg(test)]
+#[path = "updates_read_state_tests.rs"]
+mod updates_read_state_tests;

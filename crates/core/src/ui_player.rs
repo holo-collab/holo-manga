@@ -941,9 +941,13 @@ impl AppState {
         let _ = db.set_episode_position(ep.id, pos, dur);
         let _ = db.update_chapter_progress(ep.id, p.manga.id, ep.last_page_read, 0, crossed, wall_ms(), record_history);
         p.saved_pos = pos;
+        let watched_id = ep.id;
         if crossed && tracking {
             let (m, number) = (p.manga.clone(), Self::tracking_number(ep));
             self.tracking_read(&m, number, db);
+        }
+        if crossed {
+            self.mark_update_rows_read(watched_id);
         }
     }
 
@@ -972,6 +976,7 @@ impl AppState {
             self.detail_chapters = db.list_chapters(m.id).unwrap_or_default();
         }
         self.reload_library(db);
+        self.reload_updates_marks(db);
         self.reload_history(db, self.kind());
     }
 
