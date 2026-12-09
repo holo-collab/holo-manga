@@ -1346,7 +1346,7 @@ impl App {
             end_at: None,
             awake_set: false,
             queue_after: None,
-            always_awake: args.iter().any(|a| a == "--bench" || a.starts_with("--shot=") || a.starts_with("--play-url=")) && !args.iter().any(|a| a == "--no-keep-awake"),
+            always_awake: args.iter().any(|a| a == "--bench" || a.starts_with("--shot=") || a.starts_with("--play-url=") || a.starts_with("--serve=")) && !args.iter().any(|a| a == "--no-keep-awake"),
             shots: arg("--shot=").map(|v| v.split(',').filter_map(|n| n.parse().ok()).map(|n| (n, false)).collect()).unwrap_or_default(),
             shots_dir: paths.documents.join("shots"),
             video: None,
@@ -1438,6 +1438,34 @@ pub fn start() {
         app.state.save_settings_if_changed(&app.db);
     }
     app.announce_schedules();
+    // Test aid: `--serve=@docs/folder:PORT` serves a folder on the device's own loopback (see testserve.rs).
+    if let Some(v) = arg("--serve=") {
+        if let Some((d, port)) = v.rsplit_once(':').and_then(|(d, p)| Some((d.to_string(), p.parse::<u16>().ok()?))) {
+            let dir = match d.strip_prefix("@docs/") { Some(n) => paths.documents.join(n), None => std::path::PathBuf::from(d) };
+            crate::testserve::start(dir, port);
+        }
+    }
+    // Test aid: `--langs=en,it` sets the source languages shown.
+    if let Some(l) = arg("--langs=") {
+        app.state.settings.source_langs = l.split(',').map(str::to_string).collect();
+        app.state.save_settings_if_changed(&app.db);
+    }
+    // Test aid: `--net-probe=host:port` says which addresses the name gives and how a connection to each goes.
+    if let Some(hp) = arg("--net-probe=") {
+        let _ = std::thread::spawn(move || {
+            use std::net::ToSocketAddrs;
+            match hp.to_socket_addrs() {
+                Ok(it) => {
+                    for a in it {
+                        let t = Instant::now();
+                        let r = std::net::TcpStream::connect_timeout(&a, Duration::from_secs(6));
+                        log::info!("net-probe {a}: {} in {} ms", match &r { Ok(_) => "connected".to_string(), Err(e) => e.to_string() }, t.elapsed().as_millis());
+                    }
+                }
+                Err(e) => log::info!("net-probe {hp}: lookup failed: {e}"),
+            }
+        });
+    }
     // Face ID: whether the phone can check a face, and whether a key is kept for the private library.
     {
         let (can, why) = crate::privacy::can();

@@ -19,6 +19,7 @@ mod bars;
 mod cmds;
 mod episodes;
 mod bg;
+mod testserve;
 mod privacy;
 mod hls;
 mod host;

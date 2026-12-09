@@ -134,6 +134,10 @@ pub fn episode_json(rel: &str, note: &Value) -> String {
 
 /// The size to show for a running stream, in KB: what has come, and a guess at the whole (negative means a guess).
 pub fn progress_kb(pct: f64, bytes: i64) -> (i32, i32) {
+    // The system gives no byte count for these downloads: the percent is shown as thousandths of a whole.
+    if bytes == 0 && pct > 0.0 {
+        return ((pct * 1000.0) as i32, 1000);
+    }
     let done = (bytes / 1024) as i32;
     if pct > 0.01 && bytes > 0 { (done, -((bytes as f64 / pct / 1024.0) as i32).max(1)) } else { (done, 0) }
 }
@@ -161,5 +165,6 @@ mod tests {
     fn progress_shows_bytes_and_a_guessed_total() {
         assert_eq!(progress_kb(0.5, 10 * 1024 * 1024), (10240, -20480));
         assert_eq!(progress_kb(0.0, 0), (0, 0));
+        assert_eq!(progress_kb(0.25, 0), (250, 1000));
     }
 }
