@@ -469,6 +469,8 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
             } else {
                 let list = (0..20).map(|i| PageInfo { index: i, url: format!("/p{i}"), image_url: format!("https://x/{i}.jpg") }).collect();
                 st.on_page_list_loaded(9, "/c5", list, None, 0, &db);
+                // The settings are opened from the top bar's button, so the bar is up in the picture too.
+                st.reader.as_mut().unwrap().hud_visible = true;
                 st.open_reader_settings();
             }
             apply(&mut st, o);
