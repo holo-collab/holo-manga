@@ -47,6 +47,21 @@ const LANDSCAPE_SHAPES: &[Shape] = &[
     Shape { name: "android-std-land", w: 720.0, h: 360.0, d: 3.0, top: 0.0, bot: 16.0, left: 28.0, right: 0.0, desktop: false, iphone: false, landscape: true },
 ];
 
+const ALL_IPHONE_SHAPES: &[Shape] = &[
+    Shape { name: "iphone-se", w: 375.0, h: 667.0, d: 2.0, top: 20.0, bot: 0.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
+    Shape { name: "iphone-13-mini", w: 375.0, h: 812.0, d: 3.0, top: 50.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
+    Shape { name: "iphone-13-pro", w: 390.0, h: 844.0, d: 3.0, top: 47.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
+    Shape { name: "iphone-15", w: 393.0, h: 852.0, d: 3.0, top: 59.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
+    Shape { name: "iphone-16-pro", w: 402.0, h: 874.0, d: 3.0, top: 62.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
+    Shape { name: "iphone-11", w: 414.0, h: 896.0, d: 2.0, top: 48.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
+    Shape { name: "iphone-14-plus", w: 428.0, h: 926.0, d: 3.0, top: 47.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
+    Shape { name: "iphone-15-pro-max", w: 430.0, h: 932.0, d: 3.0, top: 59.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
+    Shape { name: "iphone-16-pro-max", w: 440.0, h: 956.0, d: 3.0, top: 62.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: false },
+    Shape { name: "iphone-se-land", w: 667.0, h: 375.0, d: 2.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: false, iphone: true, landscape: true },
+    Shape { name: "iphone-13-pro-land", w: 844.0, h: 390.0, d: 3.0, top: 0.0, bot: 21.0, left: 47.0, right: 47.0, desktop: false, iphone: true, landscape: true },
+    Shape { name: "iphone-16-pro-max-land", w: 956.0, h: 440.0, d: 3.0, top: 0.0, bot: 21.0, left: 62.0, right: 62.0, desktop: false, iphone: true, landscape: true },
+];
+
 fn configure(st: &mut AppState, s: &Shape, look: Look, dark: bool) {
     st.set_base_density(s.d);
     st.width = s.w * s.d;
@@ -105,7 +120,7 @@ fn check_glyphs_in_rect(errs: &mut Vec<String>, ctx: &str, inst: &[Instance], wi
     }
 }
 
-fn check_shapes_in_bounds(errs: &mut Vec<String>, ctx: &str, inst: &[Instance], win_w: f32, win_h: f32, check_bottom: bool) {
+fn check_shapes_in_bounds(errs: &mut Vec<String>, ctx: &str, inst: &[Instance], win_w: f32, win_h: f32, check_top: bool, check_bottom: bool) {
     let eps = 2.0;
     for i in inst {
         if i.color[3] <= 0.01 || i.rect[2] <= 0.0 || i.rect[3] <= 0.0 {
@@ -119,8 +134,9 @@ fn check_shapes_in_bounds(errs: &mut Vec<String>, ctx: &str, inst: &[Instance], 
             continue;
         }
         let [x, y, w, h] = i.rect;
+        let bad_top = check_top && y < -eps;
         let bad_bottom = check_bottom && y + h > win_h + eps;
-        if x < -eps || x + w > win_w + eps || y < -eps || bad_bottom {
+        if x < -eps || x + w > win_w + eps || bad_top || bad_bottom {
             errs.push(format!("{ctx}: shape ({x:.1},{y:.1},{w:.1},{h:.1}) off-screen {win_w:.1}x{win_h:.1}"));
             break;
         }
@@ -159,7 +175,7 @@ fn rendered_setup_and_media_clear_safe_areas_across_shapes() {
                 st.screen = Screen::Setup(page);
                 let inst = render_settled(&gl, &mut r, &mut pages, &mut st);
                 let ctx = format!("{} {:?} dark={} setup {:?}", s.name, look, dark, page);
-                check_shapes_in_bounds(&mut errs, &ctx, &inst, st.window_w(), st.height, true);
+                check_shapes_in_bounds(&mut errs, &ctx, &inst, st.window_w(), st.height, true, true);
                 check_glyphs_in_rect(&mut errs, &ctx, &inst, st.window_w(), st.height, st.left_ins, st.right_ins, st.top_ins, st.bot_ins);
                 let _ = db;
             }
@@ -173,7 +189,7 @@ fn rendered_setup_and_media_clear_safe_areas_across_shapes() {
                 st.reader_sheet_open = sheet;
                 let inst = render_settled(&gl, &mut r, &mut pages, &mut st);
                 let ctx = format!("{} {:?} dark={} reader(sheet={sheet})", s.name, look, dark);
-                check_shapes_in_bounds(&mut errs, &ctx, &inst, st.window_w(), st.height, true);
+                check_shapes_in_bounds(&mut errs, &ctx, &inst, st.window_w(), st.height, true, true);
                 check_glyphs_in_rect(&mut errs, &ctx, &inst, st.window_w(), st.height, st.left_ins, st.right_ins, st.top_ins, st.bot_ins);
             }
             // Player HUD
@@ -183,7 +199,7 @@ fn rendered_setup_and_media_clear_safe_areas_across_shapes() {
                 st.jump_open = false;
                 let inst = render_settled(&gl, &mut r, &mut pages, &mut st);
                 let ctx = format!("{} {:?} dark={} player", s.name, look, dark);
-                check_shapes_in_bounds(&mut errs, &ctx, &inst, st.window_w(), st.height, true);
+                check_shapes_in_bounds(&mut errs, &ctx, &inst, st.window_w(), st.height, true, true);
                 check_glyphs_in_rect(&mut errs, &ctx, &inst, st.window_w(), st.height, st.left_ins, st.right_ins, st.top_ins, st.bot_ins);
             }
         }
@@ -207,7 +223,7 @@ fn rendered_pages_and_modals_keep_bars_and_buttons_clear_across_shapes() {
                 st.toast_with("Marked 4 chapters as read", ToastAction::UndoMarkRead);
                 let inst = render_settled(&gl, &mut r, &mut pages, &mut st);
                 let ctx = format!("{} {:?} dark={} {:?}", s.name, look, dark, tab);
-                check_shapes_in_bounds(&mut errs, &ctx, &inst, st.window_w(), st.height, false);
+                check_shapes_in_bounds(&mut errs, &ctx, &inst, st.window_w(), st.height, true, false);
                 if st.floating_bar() || (!st.desktop && st.bar_tab().is_some() && !st.use_nav_rail()) {
                     let bar = st.nav_bar_rect();
                     if bar.y + bar.h > st.height - st.bot_ins + 0.5 {
@@ -221,7 +237,7 @@ fn rendered_pages_and_modals_keep_bars_and_buttons_clear_across_shapes() {
                 configure(&mut st, s, look, dark);
                 let inst = render_settled(&gl, &mut r, &mut pages, &mut st);
                 let ctx = format!("{} {:?} dark={} {:?}", s.name, look, dark, kind);
-                check_shapes_in_bounds(&mut errs, &ctx, &inst, st.window_w(), st.height, false);
+                check_shapes_in_bounds(&mut errs, &ctx, &inst, st.window_w(), st.height, true, false);
                 check_modal_safe(&mut errs, &ctx, &st);
             }
             // Settings & Appearance
@@ -237,9 +253,158 @@ fn rendered_pages_and_modals_keep_bars_and_buttons_clear_across_shapes() {
                 st.fit_frame();
                 let inst = render_settled(&gl, &mut r, &mut pages, &mut st);
                 let ctx = format!("{} {:?} dark={} {:?}", s.name, look, dark, scr);
-                check_shapes_in_bounds(&mut errs, &ctx, &inst, st.window_w(), st.height, false);
+                check_shapes_in_bounds(&mut errs, &ctx, &inst, st.window_w(), st.height, true, false);
             }
         }
     }
     assert!(errs.is_empty(), "rendered page/modal violations ({}):\n{}", errs.len(), errs.join("\n"));
+}
+
+#[test]
+fn rendered_step2_pages_on_every_iphone_shape() {
+    use manga_core::addons::Addon;
+    use manga_core::model::ExtensionRepo;
+    use manga_core::player::PlayerPanel;
+    use manga_core::ui::{BrowseSubTab, TitleMenu};
+    use manga_core::ui::modal_samples::file_tracks_player;
+
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    let mut errs = Vec::new();
+    for (look, dark) in [(Look::Modern, true), (Look::Modern, false), (Look::Classic, true)] {
+        for s in ALL_IPHONE_SHAPES {
+            let setup = SampleSetup { look, frosted: true, width: s.w * s.d, height: s.h * s.d, density: s.d, desktop: false };
+
+            // 1. Player failure card & slow-source card
+            for (tag, err_text) in [
+                ("player-error", "This computer's video player can't show this video's format."),
+                ("player-slow", manga_core::player::STALL_TEXT),
+            ] {
+                let (_db, mut st) = modal_sample(ModalKind::Versions, setup);
+                st.jump_open = false;
+                configure(&mut st, s, look, dark);
+                if let Some(p) = st.player.as_mut() {
+                    p.loading = false;
+                    p.buffering = false;
+                    p.playing = false;
+                    p.osd_visible = true;
+                    p.osd_until = u64::MAX;
+                    p.error = Some(err_text.to_string());
+                }
+                let inst = render_settled(&gl, &mut r, &mut pages, &mut st);
+                let ctx = format!("{} {:?} dark={} {tag}", s.name, look, dark);
+                check_shapes_in_bounds(&mut errs, &ctx, &inst, st.window_w(), st.height, true, true);
+                check_glyphs_in_rect(&mut errs, &ctx, &inst, st.window_w(), st.height, st.left_ins, st.right_ins, st.top_ins, st.bot_ins);
+            }
+
+            // 2. Player Audio row (PlayerPanel) & "Subtitles and sound" list (Subtitles)
+            {
+                let (_db, mut st) = file_tracks_player(setup);
+                configure(&mut st, s, look, dark);
+                if let Some(p) = st.player.as_mut() {
+                    p.drawer_open = true;
+                    p.panel = PlayerPanel::Menu;
+                }
+                let inst = render_settled(&gl, &mut r, &mut pages, &mut st);
+                let ctx = format!("{} {:?} dark={} player-audio-row", s.name, look, dark);
+                check_shapes_in_bounds(&mut errs, &ctx, &inst, st.window_w(), st.height, true, true);
+                check_glyphs_in_rect(&mut errs, &ctx, &inst, st.window_w(), st.height, st.left_ins, st.right_ins, st.top_ins, st.bot_ins);
+                check_modal_safe(&mut errs, &ctx, &st);
+            }
+            {
+                let (_db, mut st) = file_tracks_player(setup);
+                configure(&mut st, s, look, dark);
+                st.open_subtitles_list();
+                let inst = render_settled(&gl, &mut r, &mut pages, &mut st);
+                let ctx = format!("{} {:?} dark={} subtitles-and-sound", s.name, look, dark);
+                check_shapes_in_bounds(&mut errs, &ctx, &inst, st.window_w(), st.height, true, true);
+                check_glyphs_in_rect(&mut errs, &ctx, &inst, st.window_w(), st.height, st.left_ins, st.right_ins, st.top_ins, st.bot_ins);
+                check_modal_safe(&mut errs, &ctx, &st);
+                if let (Some(l), Some(list)) = (st.jump_layout(), st.jump_rows()) {
+                    if let Some(bar) = l.bar {
+                        let pal = crate::media_draw::media_pal(&st);
+                        let cem = pal.px(crate::palette::Role::RowDesc, s.d);
+                        let cw = r.measure(&list.count, cem, l.panel.w * 0.5, pal.weight(crate::palette::Role::RowDesc));
+                        let count_x = l.panel.x + l.panel.w - manga_core::ui::glass_parts::SIDE_DP * s.d - cw;
+                        let title_right = inst.iter()
+                            .filter(|i| i.params[3] == KIND_GLYPH && i.color[3] > 0.01 && i.rect[1] >= bar.close.y && i.rect[1] + i.rect[3] <= bar.close.y + bar.close.h && i.rect[0] >= bar.title_x - 1.0 && i.rect[0] < count_x - 2.0)
+                            .map(|i| i.rect[0] + i.rect[2])
+                            .fold(0.0_f32, f32::max);
+                        if title_right > count_x - 2.0 * s.d {
+                            errs.push(format!("{ctx}: sheet title right {title_right:.1} collides with count_x {count_x:.1}"));
+                        }
+                    }
+                }
+            }
+
+            if s.landscape {
+                continue;
+            }
+
+            // 3. Per-title "Translate from" menu
+            {
+                let (_db, mut st) = modal_sample(ModalKind::TitleMenu, setup);
+                configure(&mut st, s, look, dark);
+                st.open_title_menu(TitleMenu::TranslateFrom);
+                let inst = render_settled(&gl, &mut r, &mut pages, &mut st);
+                let ctx = format!("{} {:?} dark={} title-translate-from", s.name, look, dark);
+                check_shapes_in_bounds(&mut errs, &ctx, &inst, st.window_w(), st.height, true, false);
+                check_modal_safe(&mut errs, &ctx, &st);
+            }
+
+            // 4. Secure address lookup settings rows (Settings -> Library, scrolled to bottom)
+            {
+                let db = MangaDb::open_in_memory().unwrap();
+                let mut st = AppState::new(s.d);
+                configure(&mut st, s, look, dark);
+                st.settings.setup_done = true;
+                st.screen = Screen::SettingsSub(SettingsSection::Library);
+                st.scroll_y = 9999.0;
+                st.fit_frame();
+                let inst = render_settled(&gl, &mut r, &mut pages, &mut st);
+                let ctx = format!("{} {:?} dark={} settings-secure-dns", s.name, look, dark);
+                check_shapes_in_bounds(&mut errs, &ctx, &inst, st.window_w(), st.height, false, false);
+                let bar = st.nav_bar_rect();
+                if bar.y + bar.h > st.height - st.bot_ins + 0.5 {
+                    errs.push(format!("{ctx}: nav_bar bottom {:.1} > {:.1}", bar.y + bar.h, st.height - st.bot_ins));
+                }
+                let _ = db;
+            }
+
+            // 5. Extensions page with no network
+            {
+                let db = MangaDb::open_in_memory().unwrap();
+                let mut st = AppState::new(s.d);
+                configure(&mut st, s, look, dark);
+                st.settings.setup_done = true;
+                st.screen = Screen::Main(MainTab::Browse);
+                st.browse_subtab = BrowseSubTab::Extensions;
+                st.repos = vec![ExtensionRepo { id: 1, url: "https://repo.example/index.min.json".into(), name: "Repo".into() }];
+                st.repo_extensions.clear();
+                st.sources = vec![SourceInfo { id: 7, name: "Site A".into(), lang: "en".into(), pkg_name: "pkg.a".into(), ..Default::default() }];
+                st.sync_installed_flags();
+                st.fit_frame();
+                let inst = render_settled(&gl, &mut r, &mut pages, &mut st);
+                let ctx = format!("{} {:?} dark={} extensions-offline", s.name, look, dark);
+                check_shapes_in_bounds(&mut errs, &ctx, &inst, st.window_w(), st.height, true, false);
+                let _ = db;
+            }
+
+            // 6. Add-ons page (TranslationPack on iPhone)
+            {
+                let db = MangaDb::open_in_memory().unwrap();
+                let mut st = AppState::new(s.d);
+                configure(&mut st, s, look, dark);
+                st.settings.setup_done = true;
+                st.addons_unavailable = vec![Addon::Torrentio];
+                st.screen = Screen::Main(MainTab::More);
+                st.open_addons();
+                st.fit_frame();
+                let inst = render_settled(&gl, &mut r, &mut pages, &mut st);
+                let ctx = format!("{} {:?} dark={} addons", s.name, look, dark);
+                check_shapes_in_bounds(&mut errs, &ctx, &inst, st.window_w(), st.height, true, false);
+                let _ = db;
+            }
+        }
+    }
+    assert!(errs.is_empty(), "rendered step2 iPhone violations ({}):\n{}", errs.len(), errs.join("\n"));
 }

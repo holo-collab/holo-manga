@@ -308,3 +308,165 @@ fn modals_stay_inside_safe_areas_on_every_shape() {
     }
     assert!(errs.is_empty(), "modal shape violations ({}):\n{}", errs.len(), errs.join("\n"));
 }
+
+#[test]
+fn step2_new_pages_and_states_stay_inside_safe_areas_on_iphones() {
+    use super::modal_samples::{file_tracks_player, library};
+    let mut errs = Vec::new();
+    for s in SHAPES.iter().filter(|s| s.iphone) {
+        for look in [Look::Modern, Look::Classic] {
+            let setup = SampleSetup { look, frosted: true, width: s.w * s.d, height: s.h * s.d, density: s.d, desktop: false };
+
+            // 1. Player failure card & slow-source card (with OSD controls visible)
+            for (tag, err_text) in [
+                ("player-error", "This computer's video player can't show this video's format."),
+                ("player-slow", crate::player::STALL_TEXT),
+            ] {
+                let (_db, mut st) = modal_sample(ModalKind::Versions, setup);
+                st.jump_open = false;
+                configure(&mut st, s, look);
+                let d = st.density;
+                if let Some(p) = st.player.as_mut() {
+                    p.loading = false;
+                    p.buffering = false;
+                    p.playing = false;
+                    p.osd_visible = true;
+                    p.osd_until = u64::MAX;
+                    p.error = Some(err_text.to_string());
+                }
+                let lines = ((err_text.len() as f32 * 6.5 * d) / ((st.player_error_rect().w - 2.0 * st.player_error_pad()).max(1.0))).ceil() as usize;
+                st.note_player_error_lines(lines.max(1));
+                let ctx = format!("{} {:?} {tag}", s.name, look);
+                let card = st.player_error_rect();
+                let btn = st.player_error_button_rect();
+                check_safe_rect(&mut errs, &ctx, "player_error_card", card, &st);
+                check_safe_rect(&mut errs, &ctx, "player_error_button", btn, &st);
+                if btn.y + btn.h > card.y + card.h - st.player_error_pad() + 0.5 {
+                    errs.push(format!("{ctx}: error button bottom exceeds padded card bottom"));
+                }
+            }
+
+            // 2. Player Audio row (PlayerPanel) & "Subtitles and sound" list (Subtitles)
+            {
+                let (_db, mut st) = file_tracks_player(setup);
+                configure(&mut st, s, look);
+                if let Some(p) = st.player.as_mut() {
+                    p.drawer_open = true;
+                    p.panel = crate::player::PlayerPanel::Menu;
+                }
+                let ctx = format!("{} {:?} player-audio-row", s.name, look);
+                assert!(st.player_panel_items().iter().any(|(n, _, _)| n == "Audio"), "{ctx}: Audio row missing");
+                if let Some((_, r)) = st.modal_shape() {
+                    check_safe_rect(&mut errs, &ctx, "player_panel", r, &st);
+                }
+            }
+            {
+                let (_db, mut st) = file_tracks_player(setup);
+                configure(&mut st, s, look);
+                st.open_subtitles_list();
+                let ctx = format!("{} {:?} subtitles-and-sound", s.name, look);
+                assert_eq!(st.jump_rows().unwrap().title, "Subtitles and sound", "{ctx}");
+                if let Some((_, r)) = st.modal_shape() {
+                    check_safe_rect(&mut errs, &ctx, "subtitles_modal", r, &st);
+                }
+            }
+
+            if s.landscape {
+                continue;
+            }
+
+            // 3. Per-title "Translate from" menu
+            {
+                let (_db, mut st) = modal_sample(ModalKind::TitleMenu, setup);
+                configure(&mut st, s, look);
+                st.open_title_menu(TitleMenu::TranslateFrom);
+                let ctx = format!("{} {:?} title-translate-from", s.name, look);
+                if let Some(r) = st.title_menu_rect() {
+                    check_safe_rect(&mut errs, &ctx, "translate_from_menu", r, &st);
+                } else {
+                    errs.push(format!("{ctx}: title_menu_rect missing"));
+                }
+            }
+
+            // 4. Secure address lookup settings rows (Settings -> Library)
+            {
+                let (_db, mut st) = library(setup, 1);
+                configure(&mut st, s, look);
+                st.screen = Screen::SettingsSub(SettingsSection::Library);
+                st.fit_frame();
+                let ctx = format!("{} {:?} settings-secure-dns", s.name, look);
+                let rows = st.settings_rows(SettingsSection::Library);
+                let mut found = 0;
+                for (i, (name, _, _)) in rows.iter().enumerate() {
+                    if name == "Secure address lookup" || name == "Secure lookup service" {
+                        found += 1;
+                        let r = st.settings_row_rect(SettingsSection::Library, i);
+                        if r.x < st.left_ins - 0.5 || r.x + r.w > st.width - st.right_ins + 0.5 {
+                            errs.push(format!("{ctx}: row {name:?} rect {r:?} violates horizontal safe area"));
+                        }
+                    }
+                }
+                assert_eq!(found, 2, "{ctx}: expected both secure DNS rows");
+            }
+
+            // 5. Extensions page with no network (installed stand-ins only, with and without repos)
+            for has_repo in [true, false] {
+                let (_db, mut st) = library(setup, 1);
+                configure(&mut st, s, look);
+                st.screen = Screen::Main(MainTab::Browse);
+                st.browse_subtab = BrowseSubTab::Extensions;
+                st.repo_extensions.clear();
+                if !has_repo {
+                    st.repos.clear();
+                } else {
+                    st.repos = vec![ExtensionRepo { id: 1, url: "https://repo.example/index.min.json".into(), name: "Repo".into() }];
+                }
+                st.sources = vec![SourceInfo { id: 7, name: "Site A".into(), lang: "en".into(), pkg_name: "pkg.a".into(), ..Default::default() }];
+                st.sync_installed_flags();
+                st.fit_frame();
+                let ctx = format!("{} {:?} extensions-offline(repo={has_repo})", s.name, look);
+                let h = st.header_rects();
+                if let Some(tr) = h.trailing {
+                    check_safe_rect(&mut errs, &ctx, "header.trailing", tr, &st);
+                }
+                if !st.use_nav_rail() {
+                    check_safe_rect(&mut errs, &ctx, "nav_bar", st.nav_bar_rect(), &st);
+                }
+                assert!(st.repo_extensions.iter().any(|e| e.pkg == "pkg.a" && e.stand_in), "{ctx}: stand-in missing");
+            }
+
+            // 6. Add-ons page (TranslationPack on iPhone, plus empty state)
+            for empty in [false, true] {
+                let (_db, mut st) = library(setup, 1);
+                configure(&mut st, s, look);
+                st.addons_unavailable = if empty {
+                    vec![crate::addons::Addon::TranslationPack, crate::addons::Addon::Torrentio]
+                } else {
+                    vec![crate::addons::Addon::Torrentio]
+                };
+                st.screen = Screen::Main(MainTab::More);
+                st.open_addons();
+                st.fit_frame();
+                let ctx = format!("{} {:?} addons(empty={empty})", s.name, look);
+                let h = st.header_rects();
+                if let Some(lead) = h.lead {
+                    check_safe_rect(&mut errs, &ctx, "header.lead", lead, &st);
+                }
+                for row in st.addon_rows() {
+                    if row.card.x < st.left_ins - 0.5 || row.card.x + row.card.w > st.width - st.right_ins + 0.5 {
+                        errs.push(format!("{ctx}: addon card {:?} violates horizontal safe area", row.card));
+                    }
+                    if row.card.y < st.header_bottom() - 0.5 {
+                        errs.push(format!("{ctx}: addon card y={:.1} < header_bottom={:.1}", row.card.y, st.header_bottom()));
+                    }
+                    for (b, _) in &row.buttons {
+                        if b.x < row.card.x - 0.5 || b.x + b.w > row.card.x + row.card.w + 0.5 {
+                            errs.push(format!("{ctx}: addon button {b:?} outside card {:?}", row.card));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(errs.is_empty(), "step2 iPhone shape violations ({}):\n{}", errs.len(), errs.join("\n"));
+}

@@ -84,6 +84,95 @@ pub fn extra_setup(name: &str, o: &Opt) -> (MangaDb, AppState) {
             }
             (db, st)
         }
+        "player-error" => {
+            let (db, mut st) = setup(&o_with(o, "video-error"));
+            if let Some(p) = st.player.as_mut() {
+                p.error = Some("This video player can't show this video's format.".into());
+            }
+            (db, st)
+        }
+        "player-slow" => {
+            let (db, mut st) = setup(&o_with(o, "video-error"));
+            if let Some(p) = st.player.as_mut() {
+                p.error = Some(manga_core::player::STALL_TEXT.into());
+            }
+            (db, st)
+        }
+        "player-panel-audio" => {
+            let dv = dev(&o.size);
+            let setup = manga_core::ui::modal_samples::SampleSetup { look: o.look, frosted: o.glass, width: dv.w * dv.d, height: dv.h * dv.d, density: dv.d, desktop: dv.desktop };
+            let (db, mut st) = manga_core::ui::modal_samples::file_tracks_player(setup);
+            let (_, mut cfg) = base(o, &dv);
+            let _ = &mut cfg;
+            st.top_ins = dv.top * dv.d;
+            st.bot_ins = dv.bot * dv.d;
+            st.left_ins = dv.left * dv.d;
+            st.right_ins = dv.right * dv.d;
+            if dv.iphone {
+                st.keyboard_shows_page = true;
+                st.bands_to_screen_edges = true;
+            }
+            apply(&mut st, o);
+            if let Some(p) = st.player.as_mut() {
+                p.drawer_open = true;
+                p.panel = manga_core::player::PlayerPanel::Menu;
+            }
+            st.cmds.clear();
+            (db, st)
+        }
+        "subtitles-sound" => {
+            let dv = dev(&o.size);
+            let setup = manga_core::ui::modal_samples::SampleSetup { look: o.look, frosted: o.glass, width: dv.w * dv.d, height: dv.h * dv.d, density: dv.d, desktop: dv.desktop };
+            let (db, mut st) = manga_core::ui::modal_samples::modal_sample(manga_core::ui::ModalKind::Subtitles, setup);
+            st.top_ins = dv.top * dv.d;
+            st.bot_ins = dv.bot * dv.d;
+            st.left_ins = dv.left * dv.d;
+            st.right_ins = dv.right * dv.d;
+            if dv.iphone {
+                st.keyboard_shows_page = true;
+                st.bands_to_screen_edges = true;
+            }
+            apply(&mut st, o);
+            st.cmds.clear();
+            (db, st)
+        }
+        "title-translate-from" => {
+            let (db, mut st) = setup(&o_with(o, "title"));
+            st.open_title_menu(TitleMenu::TranslateFrom);
+            (db, st)
+        }
+        "settings-secure-dns" => {
+            let (db, mut st) = setup(&o_with(o, "settings"));
+            st.push_screen(Screen::SettingsSub(SettingsSection::Library));
+            st.scroll_y = 9999.0;
+            (db, st)
+        }
+        "extensions-offline" => {
+            let (db, mut st) = setup(&o_with(o, "extensions-empty"));
+            st.sources = vec![
+                SourceInfo { id: 1, name: "Northwind Reader".into(), lang: "en".into(), pkg_name: "p.0.0".into(), ..Default::default() },
+                SourceInfo { id: 2, name: "Lantern Scans".into(), lang: "en".into(), pkg_name: "p.0.1".into(), ..Default::default() },
+                SourceInfo { id: 3, name: "Paper Moon".into(), lang: "all".into(), pkg_name: "p.0.2".into(), ..Default::default() },
+            ];
+            st.sync_installed_flags();
+            (db, st)
+        }
+        "addons" => {
+            let dv = dev(&o.size);
+            let (db, mut st) = base(o, &dv);
+            if dv.iphone {
+                st.addons_unavailable = vec![manga_core::addons::Addon::Torrentio];
+            } else {
+                st.addons.qualcomm_chip = true;
+                st.torrentio_ready = true;
+                st.addons.tio_update.offer = Some("1.2.0".into());
+                st.on_addon_disk(manga_core::addons::Addon::Torrentio, 42_000_000);
+            }
+            st.screen = Screen::Main(MainTab::More);
+            st.open_addons();
+            st.cmds.clear();
+            (db, st)
+        }
         "reader" => {
             let (db, mut st) = setup(&o_with(o, "reader-settings"));
             st.reader_sheet_open = false;

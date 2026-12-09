@@ -90,7 +90,10 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let cw = r.measure(spec.count, cem, f.panel.w * 0.5, pal.weight(Role::RowDesc));
     // The heading, and the count at the other end, both the corner gap from the panel's side.
     let count_x = f.panel.x + f.panel.w - gp::SIDE_DP * d - cw;
-    if let Some(bar) = f.bar {
+    if let Some(mut bar) = f.bar {
+        if !spec.count.is_empty() {
+            bar.title_w = bar.title_w.min((count_x - bar.title_x - 8.0 * d).max(1.0));
+        }
         crate::sheet_bar::draw_sheet_bar_with(gl, r, batch, st, pal, &bar, spec.title, spec.bar_fill, spec.bar_under, spec.ends);
         r.text(gl, batch, spec.count, count_x, label_baseline(bar.close.y, bar.close.h, cem), cem, cw + 2.0, soft, pal.weight(Role::RowDesc));
     } else {
