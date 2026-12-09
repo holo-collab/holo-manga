@@ -68,10 +68,7 @@ fn pages() -> Vec<(String, Box<dyn Fn(&mut AppState)>)> {
         st.screen = Screen::Main(manga_core::ui::MainTab::Browse);
         st.browse_subtab = manga_core::ui::BrowseSubTab::Extensions;
     };
-    v.push(("ext-no-list".into(), Box::new(|st| {
-        st.screen = Screen::Main(manga_core::ui::MainTab::Browse);
-        st.browse_subtab = manga_core::ui::BrowseSubTab::Extensions;
-    })));
+    // With no list added the page is the empty page (its picture is centred, like Library's), so it has no first-card gap to read.
     v.push(("ext-summary".into(), Box::new(move |st| with_list(st, vec![ext("Asura", 5, 5), ext("Bato", 3, 3), ext("Dex", 0, 9)]))));
     v.push(("ext-updates".into(), Box::new(move |st| with_list(st, vec![ext("Asura", 5, 7), ext("Bato", 3, 3), ext("Dex", 0, 9)]))));
     v.push(("ext-no-installed".into(), Box::new(move |st| with_list(st, vec![ext("Asura", 0, 5), ext("Dex", 0, 9)]))));
