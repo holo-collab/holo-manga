@@ -126,6 +126,20 @@ fn board_player_error() {
     }
 }
 
+/// The card for a stream that never answers: the plain sentence, Try again, and the way back showing.
+#[test]
+fn board_slow_source() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for size in SIZES {
+        let (_db, mut st) = error_player(size, Look::Modern, true, false);
+        st.player.as_mut().unwrap().error = Some(manga_core::player::STALL_TEXT.to_string());
+        let (px, dims) = shot(&gl, &mut r, &mut pages, &mut st);
+        assert_eq!(st.player_error_words().0, manga_core::player::STALL_TEXT);
+        assert!(st.player_osd_visible(), "the way back shows with the card");
+        save(&format!("n4-slow-{}", size.0), &px, dims);
+    }
+}
+
 #[test]
 fn board_sentences() {
     let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
