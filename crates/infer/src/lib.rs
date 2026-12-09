@@ -15,6 +15,26 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use wgpu::util::DeviceExt;
 
+static PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How many times the app was sent to the background (a run that straddles one may have been cut short).
+static BACKGROUNDED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The phone app says it left the front (`true`) or came back (`false`). While paused, no work is
+/// sent to the card: the system does not let a background app use it, and work sent anyway never
+/// finishes. Work in flight when the app leaves is made again once it is back.
+pub fn pause(on: bool) {
+    if on {
+        BACKGROUNDED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    PAUSED.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn wait_foreground() {
+    while PAUSED.load(std::sync::atomic::Ordering::SeqCst) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 /// The graphics card the models run on.
 pub struct Gpu {
     device: wgpu::Device,
@@ -461,6 +481,24 @@ impl Model {
         let tick = self.tick;
         let plan = &mut self.plans.get_mut(key).unwrap();
         plan.1 = tick;
+        // On a phone the card is not the app's while it is in the background: work waits there, and
+        // a run the system cut short by the app leaving the front is made again when it is back.
+        let mut again = 0;
+        loop {
+            let seen = BACKGROUNDED.load(std::sync::atomic::Ordering::SeqCst);
+            wait_foreground();
+            match self.go_once(key, inputs) {
+                Err(_) if again < 5 && BACKGROUNDED.load(std::sync::atomic::Ordering::SeqCst) != seen => {
+                    again += 1;
+                    wait_foreground();
+                }
+                r => return r,
+            }
+        }
+    }
+
+    /// One run of the plan: the inputs in, the card's work, the answers read back.
+    fn go_once(&self, key: &Key, inputs: &[&[u8]]) -> Result<Vec<Vec<u8>>, String> {
         let plan = &self.plans[key].0;
         for (buf, data) in plan.inputs.iter().zip(inputs) {
             self.queue.write_buffer(buf, 0, data);

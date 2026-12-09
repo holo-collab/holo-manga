@@ -21,6 +21,18 @@ pub fn auto_update_label(hours: u32) -> &'static str {
 }
 
 impl AppState {
+    /// Work that goes on for minutes and stops if the phone's screen locks: chapter downloads, pages being
+    /// sharpened, a translation (running or waiting for its download), a pack download, a library check.
+    /// The phone app keeps its screen awake while this is true.
+    pub fn long_work_running(&self) -> bool {
+        !self.downloading_chapters.is_empty()
+            || !self.sharpening_chapters.is_empty()
+            || !self.translating.is_empty()
+            || !self.translate_after.is_empty()
+            || self.translate_pack_busy
+            || self.lib_sync.is_some()
+    }
+
     /// The interval has passed since the last automatic check (`now_s` in seconds).
     pub fn auto_update_due(&self, now_s: i64) -> bool {
         let h = self.settings.auto_update_hours;
@@ -139,4 +151,28 @@ fn oldest_checked_first(mut items: Vec<MangaItem>, db: &MangaDb) -> Vec<MangaIte
     let when = db.last_checked();
     items.sort_by_key(|m| when.get(&m.id).copied().unwrap_or(0));
     items
+}
+
+#[cfg(test)]
+mod long_work_tests {
+    use super::*;
+
+    #[test]
+    fn the_screen_is_wanted_awake_only_while_long_work_runs() {
+        let mut st = AppState::new(2.0);
+        assert!(!st.long_work_running());
+        st.translating.insert(5, (0, 3));
+        assert!(st.long_work_running());
+        st.translating.clear();
+        st.downloading_chapters.insert(7, (1, 20));
+        assert!(st.long_work_running());
+        st.downloading_chapters.clear();
+        st.sharpening_chapters.insert(7);
+        assert!(st.long_work_running());
+        st.sharpening_chapters.clear();
+        st.translate_pack_busy = true;
+        assert!(st.long_work_running());
+        st.translate_pack_busy = false;
+        assert!(!st.long_work_running());
+    }
 }

@@ -26,6 +26,8 @@ holo-track = { path = "../track" }
 holo-translate = { path = "../translate", features = ["card"] }
 holo-packfile = { path = "../packfile" }
 holo-sharpen = { path = "../sharpen" }
+# Told when the app leaves the front, so no work is sent to the graphics chip meanwhile.
+holo-infer = { path = "../infer" }
 log = "0.4"
 serde_json = "1"
 # Web requests: rustls with the Mozilla root list built in (ureq's default), no system store.

@@ -234,6 +234,9 @@ struct App {
     next_step: Instant,
     drag: Option<Dragging>,
     end_at: Option<Instant>,
+    /// The screen is kept awake now (for long work, a video or a test run), and a test run always wants it.
+    awake_set: bool,
+    always_awake: bool,
     /// Test aid `--shot=3,9`: seconds after the first frame at which the screen is saved to Documents/shots, and where.
     shots: Vec<(u64, bool)>,
     shots_dir: std::path::PathBuf,
@@ -271,6 +274,8 @@ pub fn tick() {
 pub fn activity(on: bool) {
     with_app(|app| {
         log::info!("{} frames={}", if on { "ACTIVE" } else { "INACTIVE" }, app.frames);
+        // The graphics chip is not the app's once it is not in front: translation and sharpening wait.
+        holo_infer::pause(!on);
         if on {
             app.dirty = true;
         }
@@ -278,12 +283,19 @@ pub fn activity(on: bool) {
 }
 
 pub fn background() {
-    with_app(|app| log::info!("BACKGROUND frames={}", app.frames));
+    with_app(|app| {
+        log::info!("BACKGROUND frames={}", app.frames);
+        // Downloads and a library check go on for the few seconds the system allows.
+        if app.state.long_work_running() {
+            crate::probe::background_time(true);
+        }
+    });
 }
 
 pub fn foreground() {
     with_app(|app| {
         log::info!("FOREGROUND frames={}", app.frames);
+        crate::probe::background_time(false);
         app.log_next_draw = true;
         app.dirty = true;
     });
@@ -911,6 +923,14 @@ impl App {
             self.event(e);
         }
         self.follow_system(ui);
+        // Long work (downloads, sharpening, translation, a library check) keeps the screen awake: a locked screen
+        // sends the app to the background, where it may not use the graphics chip. A test run, or a video, too.
+        let want_awake = self.always_awake || self.video.is_some() || self.state.long_work_running();
+        if want_awake != self.awake_set {
+            self.awake_set = want_awake;
+            ui.keep_awake(want_awake);
+            log::info!("screen kept awake: {want_awake}");
+        }
         if self.gfx.is_none() {
             match Gfx::new(ui.layer(), self.px()) {
                 Ok(g) => {
@@ -1095,6 +1115,8 @@ pub fn start() {
         next_step: Instant::now() + Duration::from_millis(1500),
         drag: None,
         end_at: None,
+        awake_set: false,
+        always_awake: args.iter().any(|a| a == "--bench" || a.starts_with("--shot=") || a.starts_with("--play-url=")) && !args.iter().any(|a| a == "--no-keep-awake"),
         shots: arg("--shot=").map(|v| v.split(',').filter_map(|n| n.parse().ok()).map(|n| (n, false)).collect()).unwrap_or_default(),
         shots_dir: paths.documents.join("shots"),
         video: None,
@@ -1135,9 +1157,5 @@ pub fn start() {
     app.state.cmds.push(AppCmd::ReloadExtensions);
     app.host.start_translation(&app.state);
     APP.with(|a| *a.borrow_mut() = Some(app));
-    // A test run keeps the screen on: the phone's graphics work stops when the screen locks.
-    if args.iter().any(|a| a == "--bench" || a.starts_with("--shot=") || a.starts_with("--play-url=")) {
-        uikit::with_ui(|ui| ui.keep_awake(true));
-    }
     uikit::with_ui(|ui| ui.kick());
 }

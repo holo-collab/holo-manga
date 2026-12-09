@@ -10,6 +10,8 @@ unsafe extern "C" {
     fn hp_age_s() -> f64;
     fn hp_info(dst: *mut c_char, cap: usize);
     fn hp_metalfx_supported() -> c_int;
+    fn hp_bg_begin();
+    fn hp_bg_end();
     fn hp_screenshot(path: *const c_char) -> c_int;
 }
 
@@ -57,4 +59,9 @@ pub fn screenshot(path: &std::path::Path) -> bool {
         let _ = std::fs::create_dir_all(d);
     }
     CString::new(path.to_string_lossy().as_bytes()).map(|p| unsafe { hp_screenshot(p.as_ptr()) } != 0).unwrap_or(false)
+}
+
+/// Asks the system for extra time to finish what runs (downloads, a library check) after the app left the front.
+pub fn background_time(on: bool) {
+    unsafe { if on { hp_bg_begin() } else { hp_bg_end() } }
 }

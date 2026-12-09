@@ -75,3 +75,23 @@ int hp_screenshot(const char *path) {
     NSData *d = UIImagePNGRepresentation(img);
     return d && [d writeToFile:[NSString stringWithUTF8String:path] atomically:YES] ? 1 : 0;
 }
+
+// Extra time to finish a download or a library check when the app is sent to the background
+// (the system gives some seconds; the graphics chip is NOT usable meanwhile).
+static UIBackgroundTaskIdentifier bg_task = 0;
+
+void hp_bg_begin(void) {
+    if (bg_task != 0) return;
+    bg_task = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"holo-work" expirationHandler:^{
+        UIBackgroundTaskIdentifier t = bg_task;
+        bg_task = 0;
+        [UIApplication.sharedApplication endBackgroundTask:t];
+    }];
+}
+
+void hp_bg_end(void) {
+    if (bg_task == 0) return;
+    UIBackgroundTaskIdentifier t = bg_task;
+    bg_task = 0;
+    [UIApplication.sharedApplication endBackgroundTask:t];
+}
