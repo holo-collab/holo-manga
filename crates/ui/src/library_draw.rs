@@ -90,7 +90,7 @@ pub(crate) fn draw_pinned(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
 /// How far the frosted wash under the pinned block fades out below its last part (dp).
 pub(crate) const PINNED_FADE_DP: f32 = 24.0;
 /// The page colour's share over the frosted wash under the block, and the steps it eases out in.
-const PINNED_TINT: f32 = 0.7;
+const PINNED_TINT: f32 = 1.0;
 const PINNED_TAIL_STEPS: usize = 24;
 
 /// The words the frame's bars need measured before the frosted strips are captured: the

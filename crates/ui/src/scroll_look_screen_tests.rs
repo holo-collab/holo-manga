@@ -92,3 +92,32 @@ fn a_sub_page_left_past_its_end_is_drawn_at_its_end() {
         }
     }
 }
+
+/// behind it (the page's own colour all along the title's row, right of the words).
+#[test]
+fn nothing_scrolls_into_view_behind_a_pinned_main_tab_title() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for dark in [true, false] {
+        let mut cases = Vec::new();
+        let (_db, mut more) = crate::settings_screen_tests::more_state(dark, Look::Modern);
+        more.scroll_y = 0.0;
+        cases.push(("more", more));
+        let (_db, up) = crate::pages_screen_tests::updates_state(dark, Look::Modern);
+        cases.push(("updates", up));
+        for (name, mut st) in cases {
+            crate::pages_screen_tests::paint(&gl, &mut r, &st);
+            draw(&gl, &mut r, &mut pages, &mut st, 3);
+            st.max_scroll = st.max_scroll.max(9000.0);
+            st.scroll_y = 200.0 * st.density;
+            let px = draw(&gl, &mut r, &mut pages, &mut st, 5);
+            assert!(st.scroll_y > 20.0 * st.density, "{name}: it did scroll ({})", st.scroll_y);
+            let d = st.density;
+            let w = st.window_w() as u32;
+            // Right of the word ("More", "Updates") and left of the buttons at the right.
+            let (x0, x1) = (0.45 * st.width, 0.62 * st.width);
+            let (y0, y1) = (st.top_ins + 4.0 * d, st.header_bottom() - 4.0 * d);
+            let s = spread(&px, w, x0, y0, x1, y1);
+            assert!(s <= 3, "{name} dark={dark}: something shows behind the title row (spread {s})");
+        }
+    }
+}
