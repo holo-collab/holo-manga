@@ -242,7 +242,17 @@ impl AppState {
 
     /// Where a sheet's foot rests: 8 dp above the bottom of the screen, above the system buttons.
     pub fn sheet_bottom(&self) -> f32 {
-        self.height - self.bot_ins - gp::SHEET_BOTTOM_DP * self.density
+        let rest = self.height - self.bot_ins - gp::SHEET_BOTTOM_DP * self.density;
+        // A sheet covers the tab bar completely: no edge of the bar shows under its foot.
+        if self.floating_bar() && self.screen_has_bar_under_sheet() {
+            let bar = self.nav_bar_rect();
+            return rest.max(bar.y + bar.h + 0.5 * self.density);
+        }
+        rest
+    }
+
+    fn screen_has_bar_under_sheet(&self) -> bool {
+        matches!(self.screen, Screen::Main(_))
     }
 
     /// A tap while the Library's glass panel is open.
