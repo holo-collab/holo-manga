@@ -13,6 +13,10 @@ mod sys {
         fn hs_control(n: i64, what: c_int);
         fn hs_forget(n: i64);
         fn hs_home(dst: *mut c_char, cap: usize) -> c_int;
+        fn hs_handle_events(block: *mut std::ffi::c_void);
+        fn hs_events_ready() -> c_int;
+        fn hs_events_waiting() -> c_int;
+        fn hs_events_finish();
     }
     fn c(s: &str) -> CString {
         CString::new(s.replace('\0', "")).unwrap_or_default()
@@ -32,6 +36,18 @@ mod sys {
     pub fn forget(n: i64) {
         unsafe { hs_forget(n) }
     }
+    pub fn handle_events(block: *mut std::ffi::c_void) {
+        unsafe { hs_handle_events(block) }
+    }
+    pub fn events_ready() -> bool {
+        unsafe { hs_events_ready() != 0 }
+    }
+    pub fn events_waiting() -> bool {
+        unsafe { hs_events_waiting() != 0 }
+    }
+    pub fn events_finish() {
+        unsafe { hs_events_finish() }
+    }
     pub fn home() -> String {
         let mut b = vec![0 as c_char; 1024];
         unsafe { hs_home(b.as_mut_ptr(), b.len()) };
@@ -49,12 +65,20 @@ mod sys {
     }
     pub fn control(_: i64, _: i32) {}
     pub fn forget(_: i64) {}
+    pub fn handle_events(_: *mut std::ffi::c_void) {}
+    pub fn events_ready() -> bool {
+        false
+    }
+    pub fn events_waiting() -> bool {
+        false
+    }
+    pub fn events_finish() {}
     pub fn home() -> String {
         std::env::var("HOME").unwrap_or_default()
     }
 }
 
-pub use sys::{forget, home, list, start};
+pub use sys::{events_finish, events_ready, events_waiting, forget, handle_events, home, list, start};
 
 pub fn pause(n: i64) {
     sys::control(n, 0)

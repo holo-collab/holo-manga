@@ -13,6 +13,8 @@
 @end
 
 static HoloHls *hls = nil;
+static void (^g_events_block)(void) = nil;
+static BOOL g_events_done = NO;
 
 @implementation HoloHls
 - (NSMutableDictionary *)entry:(NSURLSessionTask *)t {
@@ -50,6 +52,11 @@ static HoloHls *hls = nil;
         if (slash.location != NSNotFound) rel = [tail substringFromIndex:slash.location + 1];
     }
     [self entry:t][@"rel"] = rel;
+}
+
+// The system has handed over everything that happened while the app was closed.
+- (void)URLSessionDidFinishEventsForBackgroundURLSession:(NSURLSession *)session {
+    g_events_done = YES;
 }
 
 - (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t didCompleteWithError:(NSError *)err {
@@ -165,4 +172,34 @@ void hs_forget(int64_t n) {
 int hs_home(char *dst, size_t cap) {
     strlcpy(dst, NSHomeDirectory().UTF8String, cap);
     return 1;
+}
+
+// The system relaunched the app for the background session: keep its completion block, make the session
+// (which delivers what happened while the app was closed).
+void hs_handle_events(void *block) {
+    on_main(^{
+        g_events_block = (__bridge void (^)(void))block;
+        g_events_block = [g_events_block copy];
+        g_events_done = NO;
+        ensure();
+    });
+}
+
+// 1 when a relaunch is being served and the system has finished handing over.
+int hs_events_ready(void) {
+    return g_events_block != nil && g_events_done ? 1 : 0;
+}
+
+// 1 when a relaunch is being served at all.
+int hs_events_waiting(void) {
+    return g_events_block != nil ? 1 : 0;
+}
+
+// Tells the system the app has taken everything in (it may suspend the app now).
+void hs_events_finish(void) {
+    on_main(^{
+        void (^b)(void) = g_events_block;
+        g_events_block = nil;
+        if (b) b();
+    });
 }

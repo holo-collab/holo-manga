@@ -281,6 +281,12 @@ define_class!(
             crate::bg::register();
             true
         }
+
+        /// The system woke the app because a download in its background session has news.
+        #[unsafe(method(application:handleEventsForBackgroundURLSession:completionHandler:))]
+        fn handle_background_session(&self, _app: &UIApplication, _id: &NSString, done: &block2::DynBlock<dyn Fn()>) {
+            crate::app::hls_relaunch(done as *const _ as *mut std::ffi::c_void);
+        }
     }
 );
 

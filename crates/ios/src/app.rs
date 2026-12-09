@@ -1100,7 +1100,12 @@ pub fn background_task(kind: i32) {
         with_app(|a| a.bg_end(false));
         return;
     }
-    // A task can launch the app with no screen: the app is then made without one.
+    ensure_app(kind);
+    with_app(|a| a.bg_begin(kind));
+}
+
+/// The app made with no screen, when the system started it for background work.
+fn ensure_app(why: i32) {
     let has = APP.with(|a| a.try_borrow().map(|a| a.is_some()).unwrap_or(true));
     if !has {
         let paths = Paths::from_env(&|k| std::env::var_os(k));
@@ -1112,10 +1117,21 @@ pub fn background_task(kind: i32) {
         crate::tracking::init(&paths.data, Arc::new(uikit::wake));
         let app = App::new(st, db, &paths, &[]);
         APP.with(|a| *a.borrow_mut() = Some(app));
-        log::info!("background task {kind}: the app started with no screen");
+        log::info!("background task {why}: the app started with no screen");
     }
-    with_app(|a| a.bg_begin(kind));
 }
+
+/// The system relaunched the app for a download that went on while it was closed. `done` is its completion block.
+pub fn hls_relaunch(done: *mut std::ffi::c_void) {
+    log::info!("background session: the system woke the app for a download");
+    ensure_app(2);
+    crate::hls::handle_events(done);
+    with_app(|a| a.bg_running = Some(HLS_EVENTS));
+    start_headless_loop();
+}
+
+/// The "task" number of serving the system's relaunch for the stream downloads (not a scheduled task).
+const HLS_EVENTS: i32 = 2;
 
 /// A background task is running.
 fn bg_active() -> bool {
@@ -1204,6 +1220,9 @@ impl App {
     /// The task is over: ask for the next one, then tell the system.
     fn bg_end(&mut self, ok: bool) {
         if let Some(kind) = self.bg_running.take() {
+            if kind == HLS_EVENTS {
+                return;
+            }
             self.reschedule(kind);
             crate::bg::finish(kind, ok);
             log::info!("background task {kind}: ends ({})", if ok { "done" } else { "not finished" });
@@ -1213,6 +1232,12 @@ impl App {
     /// One round of work with no screen: the workers' answers go in, the requests go out.
     fn headless_step(&mut self) {
         self.deliver();
+        // The system's relaunch for stream downloads: once everything is taken in, say so.
+        if self.bg_running == Some(HLS_EVENTS) && crate::hls::events_ready() && crate::hls::parse_list(&crate::hls::list()).is_empty() {
+            log::info!("background session: everything taken in");
+            crate::hls::events_finish();
+            self.bg_running = None;
+        }
         for cmd in self.state.take_cmds() {
             self.note_cmd(&cmd);
             if crate::tracking::handle(&cmd) || self.host.translate(&cmd, &self.state) {
@@ -1520,6 +1545,16 @@ pub fn start() {
     // Test aids: `--hls-save=URL` saves a stream with the system's downloader; `--hls-play` plays what it saved.
     if let Some(url) = arg("--hls-save=") {
         log::info!("hls-save started: {}", app.host.test_hls_save(&url));
+    }
+    if let Some(url) = arg("--plain-save=") {
+        app.host.test_plain_save(&url);
+    }
+    if args.iter().any(|a| a == "--plain-play") {
+        let manga = manga_core::model::MangaItem { title: "Saved file".into(), ..Default::default() };
+        let episode = manga_core::model::ChapterItem { name: "Episode 1".into(), url: "test".into(), ..Default::default() };
+        app.state.open_player(manga, vec![episode], 0);
+        app.state.cmds.clear();
+        app.state.cmds.push(AppCmd::LoadDownloadedEpisode { path: paths.downloads().join("s0/m0/plain1").display().to_string() });
     }
     if args.iter().any(|a| a == "--hls-play") {
         let manga = manga_core::model::MangaItem { title: "Saved stream".into(), ..Default::default() };

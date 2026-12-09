@@ -188,6 +188,36 @@ impl Host {
         self.shared.test_hls(url)
     }
 
+    /// Test aid (`--plain-save=URL`): saves a plain video file the way an episode is (downloads/test/plain/c1), and logs how it went.
+    pub fn test_plain_save(&self, url: &str) {
+        let s = self.shared.clone();
+        let url = url.to_string();
+        let _ = std::thread::Builder::new().name("plain-test".into()).spawn(move || {
+            use crate::episodes as ep;
+            let (done, part) = ep::dir_for(&s.downloads, 0, 0, 1);
+            let (done, part) = (done.with_file_name("plain1"), part.with_file_name("plain1.part"));
+            let _ = std::fs::create_dir_all(&part);
+            let ch = ep::Chosen { title: "Plain test".into(), url, headers: vec![], subtitles: vec![] };
+            let t0 = std::time::Instant::now();
+            let last = std::sync::atomic::AtomicI32::new(-1);
+            let progress = |d: i32, t: i32| {
+                if d / 10240 != last.swap(d / 10240, std::sync::atomic::Ordering::Relaxed) {
+                    log::info!("plain download: {} MB of {}", d / 1024, if t > 0 { format!("{} MB", t / 1024) } else { "?".into() });
+                }
+            };
+            let r = ep::download_file(&s.video, &ch, &part, &progress, &|| false).and_then(|file| if file { ep::finish(&s.video, &ch, &part) } else { Err("a playlist, not a file".into()) });
+            match r {
+                Ok(()) => {
+                    let _ = std::fs::remove_dir_all(&done);
+                    let moved = std::fs::rename(&part, &done);
+                    let size = std::fs::metadata(done.join("video.mp4")).map(|m| m.len()).unwrap_or(0);
+                    log::info!("plain download: done {:?}, {} bytes in {:.1} s", moved.is_ok(), size, t0.elapsed().as_secs_f32());
+                }
+                Err(e) => log::info!("plain download: failed: {e}"),
+            }
+        });
+    }
+
     pub fn start_translation(&self, state: &manga_core::ui::AppState) {
         self.translator.start(state);
     }
@@ -751,12 +781,14 @@ impl Shared {
                             Err(e) => (String::new(), Some(e.to_string())),
                         }
                     };
-                    crate::hls::forget(j.n);
                     s.cancelled.lock().unwrap().remove(&j.n);
+                    // Said before it is forgotten: an empty list then means every answer is already on its way.
                     s.say(Msg::DownloadDone { chapter_id: j.n, dir, err });
+                    crate::hls::forget(j.n);
                 }
                 // A download from before the app was closed shows up a moment after the system is asked.
-                if jobs.is_empty() {
+                // A relaunch from the system is being served: stay until it has been answered.
+                if jobs.is_empty() && !crate::hls::events_waiting() {
                     quiet += 1;
                     if quiet >= 5 {
                         // Asked again just before, in case a download was started in the last moment.
