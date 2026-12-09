@@ -245,8 +245,31 @@ fn big_library(n: usize, eps: usize, dir: &std::path::Path) -> (MangaDb, AppStat
     (db, st)
 }
 
-/// The interface thread's own work for a tab switch (the draw after it is measured in the ui crate).
-const SWITCH_BUDGET_MS: f64 = 100.0;
+/// What a tab switch may cost the interface thread: its own CPU time (not the wall clock, which
+/// a busy machine stretches) and the read and write calls it makes. The wall clock is only a
+/// generous backstop against a hang.
+const SWITCH_CPU_BUDGET_MS: f64 = 100.0;
+const SWITCH_WALL_BACKSTOP_MS: f64 = 5_000.0;
+/// Read and write calls, and bytes moved, by the interface thread during the whole sequence of
+/// six switches. The database's own few small reads are inside these; a file read or a library-wide
+/// query added to the switch is not.
+const SWITCH_IO_CALLS_MAX: u64 = 60;
+const SWITCH_IO_BYTES_MAX: u64 = 256 * 1024;
+
+/// This thread's CPU time in milliseconds.
+fn thread_cpu_ms() -> f64 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // Safety: a valid pointer to a timespec.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    ts.tv_sec as f64 * 1000.0 + ts.tv_nsec as f64 / 1.0e6
+}
+
+/// (Read and write system calls, bytes read and written) this thread has made, from the kernel's per-thread counters.
+fn thread_io() -> (u64, u64) {
+    let text = std::fs::read_to_string("/proc/thread-self/io").unwrap_or_default();
+    let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
+    (get("syscr:") + get("syscw:"), get("rchar:") + get("wchar:"))
+}
 
 #[test]
 fn switching_between_manga_and_anime_does_no_slow_disk_work_and_asks_for_nothing() {
@@ -254,28 +277,27 @@ fn switching_between_manga_and_anime_does_no_slow_disk_work_and_asks_for_nothing
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let (db, mut st) = big_library(500, 12, &dir);
-    // Best of three runs of the sequence, so one stall from other work on the machine does not decide it.
-    let mut best = (f64::MAX, "");
-    for _ in 0..3 {
-        let mut worst = (0.0f64, "");
-        for (name, delta) in [("manga->anime", 1), ("anime->manga", -1), ("manga->anime", 1), ("anime->updates", 1), ("updates->anime", -1), ("anime->manga", -1)] {
-            let t = std::time::Instant::now();
-            assert!(st.big_switch_tab(delta, &db));
-            let ms = t.elapsed().as_secs_f64() * 1000.0;
-            if ms > worst.0 {
-                worst = (ms, name);
-            }
-            // Nothing goes out to the network or the extensions while the page changes.
-            assert!(st.cmds.is_empty(), "{name}: the switch sent {:?}", st.cmds);
+    let (mut worst_cpu, mut worst_wall, mut name_cpu) = (0.0f64, 0.0f64, "");
+    let io0 = thread_io();
+    for (name, delta) in [("manga->anime", 1), ("anime->manga", -1), ("manga->anime", 1), ("anime->updates", 1), ("updates->anime", -1), ("anime->manga", -1)] {
+        let (c0, t) = (thread_cpu_ms(), std::time::Instant::now());
+        assert!(st.big_switch_tab(delta, &db));
+        let (cpu, wall) = (thread_cpu_ms() - c0, t.elapsed().as_secs_f64() * 1000.0);
+        if cpu > worst_cpu {
+            (worst_cpu, name_cpu) = (cpu, name);
         }
-        if worst.0 < best.0 {
-            best = worst;
-        }
+        worst_wall = worst_wall.max(wall);
+        // Nothing goes out to the network or the extensions while the page changes.
+        assert!(st.cmds.is_empty(), "{name}: the switch sent {:?}", st.cmds);
     }
-    let worst = best;
+    let io1 = thread_io();
+    let (io, bytes) = (io1.0 - io0.0, io1.1 - io0.1);
     let _ = std::fs::remove_dir_all(&dir);
-    eprintln!("SWITCH worst {:.1} ms ({})", worst.0, worst.1);
-    assert!(worst.0 < SWITCH_BUDGET_MS, "{} took {:.1} ms on the interface thread (budget {SWITCH_BUDGET_MS} ms)", worst.1, worst.0);
+    eprintln!("SWITCH worst cpu {worst_cpu:.1} ms ({name_cpu}), wall {worst_wall:.1} ms, io calls {io}, bytes {bytes}");
+    assert!(io <= SWITCH_IO_CALLS_MAX, "the switches made {io} read/write calls on the interface thread (allowed {SWITCH_IO_CALLS_MAX})");
+    assert!(bytes <= SWITCH_IO_BYTES_MAX, "the switches moved {bytes} bytes through read/write calls on the interface thread (allowed {SWITCH_IO_BYTES_MAX})");
+    assert!(worst_cpu < SWITCH_CPU_BUDGET_MS, "{name_cpu} used {worst_cpu:.1} ms of the interface thread's CPU (budget {SWITCH_CPU_BUDGET_MS} ms)");
+    assert!(worst_wall < SWITCH_WALL_BACKSTOP_MS, "a switch took {worst_wall:.0} ms of wall time (backstop {SWITCH_WALL_BACKSTOP_MS} ms)");
 }
 
 #[test]
