@@ -174,3 +174,20 @@ mod repo_tests {
         assert_eq!(st.repo_load_failure(&repo), None, "an answer clears it");
     }
 }
+
+#[cfg(test)]
+mod sample_backup {
+    use crate::ui::modal_samples::{library, SampleSetup};
+
+    /// Not a test: writes a backup of the sample library (what a computer's Create backup writes, from the same
+    /// shared code) to the file named in HOLO_SAMPLE_BACKUP, for trying "restore a backup from another app" on a phone.
+    #[test]
+    #[ignore]
+    fn write_a_sample_backup_for_the_restore_sweep() {
+        let Ok(path) = std::env::var("HOLO_SAMPLE_BACKUP") else { return };
+        let setup = SampleSetup { look: crate::model::Look::Modern, frosted: true, width: 1170.0, height: 2532.0, density: 3.0, desktop: true };
+        let (db, _st) = library(setup, 5);
+        let stats = crate::backup::create_tachibk_file(&db, std::path::Path::new(&path)).expect("backup written");
+        eprintln!("wrote {path}: {stats:?}");
+    }
+}

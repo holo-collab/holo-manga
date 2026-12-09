@@ -283,6 +283,13 @@ impl Host {
                 let items = items.iter().map(|t| manga_item(source_id, anime, t)).collect();
                 s.say(Msg::Feed { source_id, page, items, more, err });
             }),
+            // The person's own files are searched by folder name, with no extension.
+            AppCmd::FetchGlobalSearch { source_id: LOCAL_SOURCE_ID, query } | AppCmd::FetchMigrateMatch { source_id: LOCAL_SOURCE_ID, query } => self.lists.run(move || {
+                let q = query.trim().to_lowercase();
+                let mut items = manga_core::local::scan_local_manga(&s.local);
+                items.retain(|m| q.is_empty() || m.title.to_lowercase().contains(&q));
+                s.say(Msg::GlobalSearch { source_id: LOCAL_SOURCE_ID, query, items, err: None });
+            }),
             AppCmd::FetchGlobalSearch { source_id, query } | AppCmd::FetchMigrateMatch { source_id, query } => self.lists.run(move || {
                 let anime = s.engine.is_anime(source_id);
                 let got = s.engine.feed(source_id, Feed::Search(&query), 1);
@@ -1305,6 +1312,11 @@ mod tests {
         assert_eq!((items.len(), items[0].title.as_str()), (1, "Berserk"));
         let found = r.ask(AppCmd::FetchSourceFeed { source_id: LOCAL_SOURCE_ID, feed: BrowseFeed::Search, query: "zzz".into(), page: 1, filters: String::new() });
         assert!(matches!(found.as_slice(), [Msg::Feed { items, .. }] if items.is_empty()), "the search narrows the list");
+        // The search across all sources asks the folder too, not an extension.
+        let all = r.ask(AppCmd::FetchGlobalSearch { source_id: LOCAL_SOURCE_ID, query: "berserk".into() });
+        assert!(matches!(all.as_slice(), [Msg::GlobalSearch { items, err: None, .. }] if items.len() == 1), "the folder is searched");
+        let none = r.ask(AppCmd::FetchGlobalSearch { source_id: LOCAL_SOURCE_ID, query: "zzz".into() });
+        assert!(matches!(none.as_slice(), [Msg::GlobalSearch { items, err: None, .. }] if items.is_empty()));
 
         let got = r.ask(AppCmd::FetchCoverImage { source_id: LOCAL_SOURCE_ID, cover_key: "k".into(), url: items[0].thumbnail_url.clone() });
         assert!(matches!(got.as_slice(), [Msg::Cover { w, .. }] if *w == COVER_PX), "the folder's cover.png is read from the file");
