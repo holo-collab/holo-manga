@@ -1060,6 +1060,9 @@ pub struct AppState {
     pub system_lang: String,
     /// The setup guide's pasted lists: which box, what was pasted, how loading went.
     pub setup_lists: Vec<(MediaKind, String, ListStatus)>,
+    /// Lists saved before the app was opened again in the middle of the guide, asked once more
+    /// so the last page can count them (an address and how loading went).
+    pub setup_resumed: Vec<(String, ListStatus)>,
     /// Lines the guide's title, paragraph and notes take at their real width (set by drawing).
     pub setup_lines: [u8; 4],
     /// Bytes free where the guide's last page says storage is; asked once as that page opens.
@@ -1726,6 +1729,7 @@ impl AppState {
             system_dark: true,
             system_lang: "en".into(),
             setup_lists: Vec::new(),
+            setup_resumed: Vec::new(),
             setup_lines: [2, 3, 2, 1],
             setup_free_bytes: None,
             setup_restored: None,

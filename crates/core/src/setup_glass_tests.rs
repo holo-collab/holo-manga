@@ -547,3 +547,44 @@ fn done_without_a_list_also_offers_read_my_own_files() {
     assert!(st.setup_layout().tertiary.is_none());
     assert_eq!(st.setup_tertiary_label(SetupPage::Done), None);
 }
+
+/// The app opened again in the middle of the guide: the lists added before are saved but their
+/// extensions are not kept between runs, so the last page used to say "None yet".
+fn reopened_at_the_last_page(urls: &[&str]) -> (AppState, MangaDb) {
+    let db = MangaDb::open_in_memory().unwrap();
+    for (i, u) in urls.iter().enumerate() {
+        db.add_repo(u, &format!("List {i}")).unwrap();
+    }
+    db.save_settings(&AppSettings { setup_page: SetupPage::Done.index(), setup_done: false, ..AppSettings::default() }).unwrap();
+    let mut st = AppState::new(D);
+    st.width = W;
+    st.height = H;
+    st.load_from_db(&db);
+    st.settings.look = Look::Modern;
+    st.show_setup_if_needed();
+    (st, db)
+}
+
+#[test]
+fn done_counts_the_saved_lists_after_the_app_was_opened_again_in_the_guide() {
+    let (mut st, _db) = reopened_at_the_last_page(&["https://m.example/index.min.json", "https://a.example/index.min.json"]);
+    assert_eq!(st.screen, Screen::Setup(SetupPage::Done));
+    let asked: Vec<String> = st.cmds.iter().filter_map(|c| if let AppCmd::FetchRepoIndex { repo_url } = c { Some(repo_url.clone()) } else { None }).collect();
+    assert_eq!(asked.len(), 2, "each saved list is asked again: {asked:?}");
+    assert_eq!(st.setup_done_rows()[1].desc, "2 still loading", "not 'None yet' while they come");
+    st.on_setup_repo_loaded("https://m.example/index.min.json", None);
+    assert_eq!(st.setup_done_rows()[1].desc, "1 added · 1 still loading");
+    st.on_setup_repo_loaded("https://a.example/index.min.json", None);
+    let row = st.setup_done_rows()[1].clone();
+    assert_eq!(row.desc, "2 added");
+    assert_eq!(row.mark, DoneMark::Check);
+    assert!(st.setup_done_note().is_none());
+}
+
+#[test]
+fn a_saved_list_that_cannot_load_is_said_so_after_the_app_was_opened_again() {
+    let (mut st, _db) = reopened_at_the_last_page(&["https://m.example/index.min.json", "https://a.example/index.min.json"]);
+    st.on_setup_repo_loaded("https://m.example/index.min.json", None);
+    st.on_setup_repo_loaded("https://a.example/index.min.json", Some("timeout".into()));
+    assert_eq!(st.setup_done_rows()[1].desc, "1 added · 1 couldn't load");
+}

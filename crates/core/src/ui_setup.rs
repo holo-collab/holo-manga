@@ -250,6 +250,18 @@ impl AppState {
             // A page this platform has no steps for (left on it by another platform's guide) opens the next.
             let page = if page == SetupPage::Storage && !self.setup_steps().contains(&page) { SetupPage::Lists } else { page };
             self.open_setup(page);
+            self.setup_resume_lists();
+        }
+    }
+
+    /// The guide was left and the app opened again: the lists saved meanwhile are in the
+    /// database, but their extensions are not kept between runs. They are asked once more, and
+    /// the last page counts them as the answers come (the guide's own boxes are not touched).
+    fn setup_resume_lists(&mut self) {
+        self.setup_resumed.clear();
+        for repo in self.repos.clone() {
+            self.setup_resumed.push((repo.url.clone(), ListStatus::Loading));
+            self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
         }
     }
 
@@ -369,6 +381,7 @@ impl AppState {
     /// Settings > About > Run setup again.
     pub fn rerun_setup(&mut self, db: &MangaDb) {
         self.setup_lists.clear();
+        self.setup_resumed.clear();
         self.setup_added.clear();
         self.setup_lang_query.clear();
         self.open_setup(SetupPage::Welcome);
@@ -605,7 +618,9 @@ impl AppState {
     /// The extension lists: added (loaded, or already there before the guide), still loading, failed.
     pub fn setup_list_counts(&self) -> ListCounts {
         let mut c = ListCounts::default();
-        for (_, _, status) in &self.setup_lists {
+        let own: Vec<String> = self.setup_lists.iter().map(|(_, u, _)| norm_repo_url(u)).collect();
+        let resumed = self.setup_resumed.iter().filter(|(u, _)| !own.contains(&norm_repo_url(u))).map(|(_, s)| s);
+        for status in self.setup_lists.iter().map(|(_, _, s)| s).chain(resumed) {
             match status {
                 ListStatus::Loaded => c.added += 1,
                 ListStatus::Loading => c.loading += 1,
@@ -613,7 +628,7 @@ impl AppState {
                 ListStatus::Empty => {}
             }
         }
-        let mine: Vec<String> = self.setup_lists.iter().map(|(_, u, _)| norm_repo_url(u)).collect();
+        let mine: Vec<String> = own.iter().cloned().chain(self.setup_resumed.iter().map(|(u, _)| norm_repo_url(u))).collect();
         // A list from before the guide counts once it has really loaded: its extensions are here.
         c.added += self.repos.iter().filter(|r| !mine.contains(&norm_repo_url(&r.url)) && self.repo_extension_count(r) > 0).count();
         c
@@ -742,14 +757,19 @@ impl AppState {
     pub fn on_setup_repo_loaded(&mut self, url: &str, err: Option<String>) {
         let big = self.big_on();
         let norm = norm_repo_url(url);
-        let Some(entry) = self.setup_lists.iter_mut().find(|(_, u, s)| *s == ListStatus::Loading && norm_repo_url(u) == norm) else { return };
-        entry.2 = match err {
+        let answer = match err {
             None => ListStatus::Loaded,
             Some(e) => {
                 let e: String = e.trim().chars().take(70).collect();
                 ListStatus::Failed(format!("Couldn't load that list ({e})"))
             }
         };
+        if let Some(entry) = self.setup_resumed.iter_mut().find(|(u, s)| *s == ListStatus::Loading && norm_repo_url(u) == norm) {
+            entry.1 = answer.clone();
+            self.needs_redraw = true;
+        }
+        let Some(entry) = self.setup_lists.iter_mut().find(|(_, u, s)| *s == ListStatus::Loading && norm_repo_url(u) == norm) else { return };
+        entry.2 = answer;
         self.needs_redraw = true;
     }
 
