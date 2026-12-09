@@ -10,6 +10,9 @@ use manga_platform::page_pass::PagePass;
 use manga_platform::render::{Renderer, RendererConfig};
 use manga_ui::draw_ui::draw_app;
 
+#[path = "shot_parts/mod.rs"]
+mod shot_parts;
+
 const DAY: i64 = 86_400_000;
 const NOW: i64 = 20_000 * DAY + 13 * 3_600_000;
 
@@ -463,7 +466,7 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
             apply(&mut st, o);
             st.cmds.clear();
         }
-        other => panic!("no such page: {other}"),
+        other => return shot_parts::extra_setup(other, o),
     }
     (db, st)
 }
@@ -1377,6 +1380,14 @@ fn main() {
                 let (_, w, h, px) = run(&gl, &mut r, &mut pages, &o);
                 save_png(&format!("{dir}/{name}.png"), w, h, &px);
             }
+        }
+        "parts" => {
+            let dir = args.get(1).expect("shot parts <outdir>");
+            shot_parts::run(&gl, &mut r, &mut pages, dir);
+        }
+        "dump" => {
+            let o = parse(&args[1..]);
+            shot_parts::dump(&gl, &mut r, &mut pages, &o);
         }
         "atlas" => {
             // shot atlas <page> <phone|iphone|desktop|wide|big> [steps]: draws the page, then scrolls it a

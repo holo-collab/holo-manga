@@ -3,6 +3,7 @@
 #   tools/shot.sh library /path/out.png --theme light --look classic
 #   tools/shot.sh all /path/outdir      every page and variant
 #   tools/shot.sh gaps                  gap under the header buttons, per sub-page
+#   tools/shot.sh parts <outdir>        every part of the app side by side, per look (sheets + numbers)
 set -e
 cd "$(dirname "$0")/.."
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
@@ -21,4 +22,6 @@ if ! cargo build -q --profile shot -p manga-ui --features wgpu --example shot 2>
   grep -v '^warning' target/shot-build.log | tail -40; rm -f target/shot-build.log; exit 1
 fi
 rm -f target/shot-build.log
-exec timeout 120 target/shot/examples/shot "$@"
+# The parts sweep draws a few hundred states: it gets longer.
+[ "$1" = parts ] && SHOT_TIMEOUT="${SHOT_TIMEOUT:-3000}"
+exec timeout "${SHOT_TIMEOUT:-120}" target/shot/examples/shot "$@"
