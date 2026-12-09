@@ -1,2 +1,0 @@
-            f, r|f, r| write!(f, "{}", holo_logsafe::scrub(&r.args().to_string()))),
-            f, r|f, r| write!(f, "{}", holo_logsafe::scrub(&r.args().to_string()))),
