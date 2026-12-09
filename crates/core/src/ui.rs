@@ -5426,7 +5426,7 @@ impl AppState {
         // From the title's line (16 in) to the switch, less the 12 dp gap.
         let room = (self.main_title_slot() - 28.0 * d).max(0.0);
         if w26 <= room {
-            26.0
+            glass_parts::MAIN_TITLE_DP
         } else if w26 * 22.0 / 26.0 <= room {
             22.0
         } else {

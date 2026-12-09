@@ -22,6 +22,8 @@ pub const CAPSULE_PAD_DP: f32 = 2.0;
 pub const TEXT_CAPSULE_PAD_DP: f32 = 16.0;
 /// The headers' row is this high: the controls are centred in it (5 dp above and below).
 pub const HEADER_ROW_DP: f32 = 54.0;
+/// A main tab's big title, on every tab (it shrinks to 22 or 20 only when the switch beside it leaves no room).
+pub const MAIN_TITLE_DP: f32 = 26.0;
 /// The row the Manga | Anime switch has under a tab header on a phone: 12 under the controls
 /// (their row has 5 spare below), the 36 track, and 6 so the chips under it sit 12 away
 /// (the chip strip has 6 of its own).

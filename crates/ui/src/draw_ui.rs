@@ -1450,6 +1450,10 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             st.main_title_widest = (widest_key, widest);
         }
         (st.header_title_dp(st.header_title_width.1), (st.main_title_slot() - 28.0 * d).max(20.0 * d))
+    } else if matches!(st.screen, Screen::Main(_)) && !st.ext_page_open() {
+        // A main tab with no switch (More) sets its title at the size the others have (26 unless it is
+        // squeezed), so the title does not change when the tab does.
+        (gp::MAIN_TITLE_DP, h.title_room)
     } else {
         (pal.ty.size(Role::PageTitle), h.title_room)
     };
