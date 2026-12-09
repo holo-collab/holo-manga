@@ -1347,6 +1347,7 @@ impl App {
     /// Asks to show notifications the first time something worth one starts.
     fn note_cmd(&mut self, cmd: &AppCmd) {
         if self.ask_gate.wants(cmd) {
+            log::info!("asking to show notifications, because of {}", format!("{cmd:?}").split([' ', '{', '(']).next().unwrap_or(""));
             crate::bg::ask_once();
         }
         match cmd {

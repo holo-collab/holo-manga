@@ -1,0 +1,8 @@
+tap "More"
+tap "Settings"
+tap-nth "Library" 0
+wait 600
+shot before-switch
+tap "Check for updates automatically"
+wait 1500
+shot after-switch
