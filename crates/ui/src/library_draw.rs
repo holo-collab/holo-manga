@@ -170,7 +170,9 @@ pub(crate) fn draw_flow(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     } else if items.is_empty() {
         st.max_scroll = 0.0;
         let (cx, cw) = (st.content_left(), st.content_width());
-        draw_filtered_empty_state(gl, r, batch, pal, cx, cw, top, view_h, d, total, if st.private_view() { "Private Library" } else { "Library" });
+        // A sheet along the bottom hides the foot of the page: the words and the button stand in the part still showing.
+        let room = st.lib_panel().and_then(|p| p.bar.map(|_| p.panel.y)).map_or(view_h, |y| (y - 12.0 * d - top).clamp(1.0, view_h));
+        draw_filtered_empty_state(gl, r, batch, pal, cx, cw, top, room, d, total, if st.private_view() { "Private Library" } else { "Library" });
     } else if st.library_is_list() {
         draw_list(gl, r, batch, st, pal, &items, top, view_h);
     } else {
