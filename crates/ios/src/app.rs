@@ -217,6 +217,8 @@ struct App {
     /// Say so when the first picture after coming back is drawn.
     log_next_draw: bool,
     stats: FrameStats,
+    /// A flick being watched: where the list was at the release and the release speed.
+    flick: Option<(f32, f32)>,
     script: VecDeque<Step>,
     /// `--script-file=`: steps that act by name (runner.rs), what the page drew last, and where the results go.
     runner: Option<Runner>,
@@ -356,7 +358,14 @@ impl App {
 
     fn touch_up_at(&mut self, x: f32, y: f32, now: u64) {
         let (vx, vy) = self.vel.get(now);
+        let before = self.state.scroll_y;
         self.state.on_touch_up_with_vel(x, y, vx, vy, now, &self.db);
+        // The flick's release speed (pixels a second, the unit Android hands over too) and, when the glide
+        // is over, how far it went.
+        if vy.abs() > 100.0 {
+            log::info!("flick: release speed {vy:.0} px/s (density {:.2})", self.scale());
+            self.flick = Some((before, vy));
+        }
         self.state.hover = None;
         self.dirty = true;
     }
@@ -1272,6 +1281,13 @@ impl App {
             self.stepped = false;
             self.run_cmds(ui);
         }
+        if let Some((from, vy)) = self.flick
+            && !self.state.needs_scroll_frame()
+            && self.finger.is_none()
+        {
+            self.flick = None;
+            log::info!("flick: speed {vy:.0}, travelled {:.0} px", (self.state.scroll_y - from).abs());
+        }
         let moving = self.dirty || animating || self.state.needs_scroll_frame() || self.drag.is_some() || !self.script.is_empty() || self.runner.is_some() || self.end_at.is_some() || self.video.is_some();
         ui.set_running(moving);
         if self.stats.on && self.frames != frames_before && tick_started.elapsed().as_secs_f64() > 1.0 / 120.0 {
@@ -1561,6 +1577,7 @@ impl App {
             look_read: false,
             frames: 0,
             log_next_draw: false,
+            flick: None,
             stats: FrameStats { measuring: false, on: args.iter().any(|a| a == "--frame-log" || a == "--bench"), window_start: None, last_start: None, work_ms: Vec::new(), gap_ms: Vec::new() },
             script: arg("--script=").map(|s| script::parse(&s).into()).unwrap_or_default(),
             runner: arg("--script-file=").map(|p| match p.strip_prefix("@docs/") {
