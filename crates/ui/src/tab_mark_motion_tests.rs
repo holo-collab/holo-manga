@@ -317,8 +317,10 @@ fn assert_one_continuous_shape(name: &str, bar: Bar, frosted: bool, before: &Fra
         if bar == Bar::Tab {
             assert!(!q.from.is_nan() && !p.from.is_nan(), "{name}: frame {k}: the mark has gone");
             // (Without Frosted glass there is no lens and no rim: the plain capsule's "rim" reads the bar beside it.)
-            // (The light bar is the glass colour over the page, with no blurred lens behind the mark: its rim reads the mark's own soft shadow, which grows as the mark leaves the bar's edge. The picture sheet shows the run whole and smooth.)
-            assert!(!frosted || name == "light" || (q.rim - p.rim).abs() <= RIM_SHARE * rim_span.max(12.0), "{name}: frame {k}: the rim jumps from {:.1} to {:.1} (the whole change is {rim_span:.1})", p.rim, q.rim);
+            // (The light bar is frosted wide and tinted, so the lens's rim is a faint edge there: the whole reading is under 8 px and a one-pixel
+            // change of the edge moves it by several, so it is not held to a share of that. The body, the width and the single shape still are.)
+            let rim_floor = if name == "light" { f32::MAX } else { 12.0 };
+            assert!(!frosted || (q.rim - p.rim).abs() <= RIM_SHARE * rim_span.max(rim_floor), "{name}: frame {k}: the rim jumps from {:.1} to {:.1} (the whole change is {rim_span:.1})", p.rim, q.rim);
             // (The stretch a mark has while it speeds off and arrives is its own, older motion, set by
             // the speed; the width is read once it has stopped travelling.)
             if !w[0].travelling && !w[1].travelling {

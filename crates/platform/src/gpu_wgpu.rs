@@ -278,6 +278,9 @@ fn glass(v: VOut, p: vec2<f32>, half_size: vec2<f32>) -> vec4<f32> {
     let big = clamp(h_dp / G_BIG_H, 0.0, 1.0);
     // Large glass (not a lens) is near-opaque: see G_BIG_FROM in the shared table.
     let bigx = smoothstep(G_BIG_FROM, G_BIG_FULL, h_dp) * select(1.0, 0.0, v.params.z > 0.5);
+    // The light theme's bars (the tab bar) frost wider too: the pale gaps between covers are near white, and through a
+    // narrow blur they would stand out as bright bands against the coloured covers.
+    let fx = max(bigx, G_LIGHT_FROST * smoothstep(G_LIGHT_FROST_FROM, G_LIGHT_FROST_FULL, h_dp) * select(1.0, 0.0, v.params.z > 0.5) * select(1.0, 0.0, dark));
     let bevel = clamp(G_BEVEL_FRAC * min(v.size.x, v.size.y) / dens, G_BEVEL_MIN, G_BEVEL_MAX) * thick * dens;
     let t = clamp(-d / bevel, 0.0, 1.0);
     let hh = sqrt(2.0 * t - t * t);
@@ -289,7 +292,7 @@ fn glass(v: VOut, p: vec2<f32>, half_size: vec2<f32>) -> vec4<f32> {
         let at = (v.pos.xy - n * bend * G_BEND * thick * mat * dens) / screen.size;
         let sharp = textureSampleLevel(grab, samp, at, 0.0).rgb;
         var soft = textureSampleLevel(backdrop, samp, at, 0.0).rgb;
-        if (bigx > 0.003) {
+        if (fx > 0.003) {
             // Large glass: the blurred page averaged again over a wide disc (inside the glass).
             var wide = soft;
             let reach = G_BIG_FROST * dens;
@@ -299,13 +302,13 @@ fn glass(v: VOut, p: vec2<f32>, half_size: vec2<f32>) -> vec4<f32> {
                 let q = clamp(p + vec2<f32>(cos(an), sin(an)) * reach * sqrt(fk / 16.0), -half_size, half_size) - p;
                 wide += textureSampleLevel(backdrop, samp, at + q / screen.size, 0.0).rgb;
             }
-            soft = mix(soft, wide / 17.0, bigx);
+            soft = mix(soft, wide / 17.0, fx);
         }
         // A lens (v.params.z) keeps what is under it readable: its own, smaller share of blur (v.params.y).
-        g = mix(sharp, soft, mix((G_BLUR_MIX - G_BLUR_RIM * bend) * select(1.0, v.params.y, v.params.z > 0.5), 1.0, bigx));
+        g = mix(sharp, soft, mix((G_BLUR_MIX - G_BLUR_RIM * bend) * select(1.0, v.params.y, v.params.z > 0.5), 1.0, fx));
         let page_c = g;
         g = sat(g, G_SAT);
-        let tint_k = mix(min(v.color.a * (1.0 + G_TINT_BIG * big), G_TINT_CAP), G_BIG_TINT, bigx) * (1.0 - G_TINT_RIM * bend);
+        let tint_k = mix(min(v.color.a * (1.0 + G_TINT_BIG * big), G_TINT_CAP), G_BIG_TINT, max(bigx, G_LIGHT_TINT_SHARE * fx)) * (1.0 - G_TINT_RIM * bend);
         if (mark) {
             // A tab mark is its resting capsule (the page under it, tinted by the capsule's own
             // colour at its own strength) where it is not a lens, and the lens as it becomes one:

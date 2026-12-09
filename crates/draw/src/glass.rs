@@ -62,6 +62,13 @@ pub const TABLE: &[(&str, f32)] = &[
     // Large glass also frosts much harder: the blurred page is averaged again over a disc
     // this many dp across its radius, so text under a panel melts instead of being painted over.
     ("G_BIG_FROST", 26.0),
+    // The light theme's bars (about 60 dp tall, over the page's covers) take that wide frost too, at this share, from the first
+    // height to the second (dp): the pale gaps between covers would otherwise show as bright bands through a narrow blur.
+    ("G_LIGHT_FROST", 1.0),
+    // ... and its tint comes this share of the way toward the large glass's.
+    ("G_LIGHT_TINT_SHARE", 0.55),
+    ("G_LIGHT_FROST_FROM", 40.0),
+    ("G_LIGHT_FROST_FULL", 60.0),
     // The fade under a scrolled header (the mockup's `edge`): full to FADE_START_DP from the top
     // of the screen, easing to nothing at FADE_END_DP; at full it is this share of the page
     // mixed this far toward the page colour from the blurred page.
