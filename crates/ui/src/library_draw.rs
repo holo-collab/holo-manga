@@ -57,7 +57,8 @@ pub(crate) fn draw_pinned(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
     let amount = st.edge_amount();
     if amount > 0.0 {
         let (x, w, pb) = (st.content_left(), st.content_width(), st.pinned_bottom());
-        let page = Rgba::hex(bg(st));
+        let page_hex = bg(st);
+        let page = Rgba::hex(page_hex);
         if glass_on(st) {
             // Solid down to the block's end, then 24 dp of fade.
             let h = pb + PINNED_FADE_DP * st.density;
@@ -70,11 +71,7 @@ pub(crate) fn draw_pinned(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
             let tint = PINNED_TINT * amount.clamp(0.0, 1.0);
             batch.rect(Rect::new(x, 0.0, w, pb), page.with_alpha(tint), 0.0);
             let tail = PINNED_FADE_DP * st.density;
-            for i in 0..PINNED_TAIL_STEPS {
-                let u = (i as f32 + 0.5) / PINNED_TAIL_STEPS as f32;
-                let ease = 1.0 - u * u * (3.0 - 2.0 * u);
-                batch.rect(Rect::new(x, pb + tail * i as f32 / PINNED_TAIL_STEPS as f32, w, tail / PINNED_TAIL_STEPS as f32 + 0.5), page.with_alpha(tint * ease), 0.0);
-            }
+            glass::draw_edge_fade_at(batch, x, w, pb, pb + tail, page_hex, tint);
         } else {
             batch.rect(Rect::new(x, 0.0, w, pb), page, 0.0);
         }
@@ -89,9 +86,8 @@ pub(crate) fn draw_pinned(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
 
 /// How far the frosted wash under the pinned block fades out below its last part (dp).
 pub(crate) const PINNED_FADE_DP: f32 = 24.0;
-/// The page colour's share over the frosted wash under the block, and the steps it eases out in.
+/// The page colour's share over the frosted wash under the block.
 const PINNED_TINT: f32 = 1.0;
-const PINNED_TAIL_STEPS: usize = 24;
 
 /// The words the frame's bars need measured before the frosted strips are captured: the
 /// shrunk bar's word and the pill's widest words. Each is measured once per change.

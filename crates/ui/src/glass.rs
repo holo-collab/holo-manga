@@ -1520,12 +1520,7 @@ pub(crate) fn draw_header_edge(batch: &mut Batch, _pal: &Palette, rect: Rect, so
         if row_bottom > status && status > 0.0 {
             let a = amount.clamp(0.02, 1.0);
             batch.rect(Rect::new(rect.x, rect.y, rect.w, row_bottom), Rgba::hex(page).with_alpha(a), 0.0);
-            const STEPS: usize = 8;
-            let h = ease / STEPS as f32;
-            for i in 0..STEPS {
-                let fade = a * (1.0 - (i as f32 + 0.5) / STEPS as f32);
-                batch.rect(Rect::new(rect.x, rect.y + row_bottom + i as f32 * h, rect.w, h + 0.5), Rgba::hex(page).with_alpha(fade), 0.0);
-            }
+            draw_edge_fade_at(batch, rect.x, rect.w, rect.y + row_bottom, rect.y + row_bottom + ease, page, a);
         }
     } else {
         batch.rect(Rect::new(rect.x, rect.y, rect.w, row_bottom), Rgba::hex(page), 0.0);
@@ -1539,12 +1534,7 @@ pub(crate) fn draw_header_edge(batch: &mut Batch, _pal: &Palette, rect: Rect, so
 pub(crate) fn draw_header_row_solid(batch: &mut Batch, rect: Rect, row_bottom: f32, ease: f32, page: u32, amount: f32) {
     let a = amount.clamp(0.02, 1.0);
     batch.rect(Rect::new(rect.x, rect.y, rect.w, row_bottom), Rgba::hex(page).with_alpha(a), 0.0);
-    const STEPS: usize = 8;
-    let h = ease / STEPS as f32;
-    for i in 0..STEPS {
-        let fade = a * (1.0 - (i as f32 + 0.5) / STEPS as f32);
-        batch.rect(Rect::new(rect.x, rect.y + row_bottom + i as f32 * h, rect.w, h + 0.5), Rgba::hex(page).with_alpha(fade), 0.0);
-    }
+    draw_edge_fade_at(batch, rect.x, rect.w, rect.y + row_bottom, rect.y + row_bottom + ease, page, a);
 }
 
 /// How far content fades out before a header's lower edge and before the tab bar (dp), on every page.
@@ -1554,20 +1544,26 @@ pub(crate) const EDGE_FADE_DP: f32 = 24.0;
 /// (`from`) easing out to nothing `len` away (`to`), in strips that meet on whole pixels, so there are
 /// no bands and no half-cut row at the edge. Drawn once; nothing moves at rest.
 pub(crate) fn draw_edge_fade(batch: &mut Batch, width: f32, from: f32, to: f32, page: u32) {
+    draw_edge_fade_at(batch, 0.0, width, from, to, page, 1.0);
+}
+
+/// `draw_edge_fade` over the width `w` from `x`, at `strength` (0..1) of the page colour at the bar's side. The strips are a pixel
+/// or two each, so neighbouring rows differ by a level or two, never a visible band.
+pub(crate) fn draw_edge_fade_at(batch: &mut Batch, x: f32, w: f32, from: f32, to: f32, page: u32, strength: f32) {
     let len = (to - from).abs();
     if len < 1.0 {
         return;
     }
-    let steps = (len.round() as usize / 2).clamp(4, 40);
+    let steps = (len.round() as usize).clamp(4, 120);
     let dir = if to > from { 1.0 } else { -1.0 };
     let mut at = from.round();
     for i in 0..steps {
         let next = (from + dir * len * (i + 1) as f32 / steps as f32).round();
         let u = (i as f32 + 0.5) / steps as f32;
-        let a = 1.0 - u * u * (3.0 - 2.0 * u);
+        let a = (1.0 - u * u * (3.0 - 2.0 * u)) * strength;
         let (y0, y1) = if dir > 0.0 { (at, next) } else { (next, at) };
         if y1 - y0 >= 0.5 {
-            batch.rect(Rect::new(0.0, y0, width, y1 - y0), Rgba::hex(page).with_alpha(a), 0.0);
+            batch.rect(Rect::new(x, y0, w, y1 - y0), Rgba::hex(page).with_alpha(a), 0.0);
         }
         at = next;
     }
