@@ -1135,10 +1135,12 @@ impl App {
         // Long work (downloads, sharpening, translation, a library check) keeps the screen awake: a locked screen
         // sends the app to the background, where it may not use the graphics chip. A test run, or a video, too.
         let want_awake = self.always_awake || self.video.is_some() || self.state.long_work_running();
-        if want_awake != self.awake_set {
+        // The request is made again whenever the system's own flag does not match it (it can be reset when the
+        // app was inactive), not only when what is wanted changes.
+        if want_awake != self.awake_set || ui.keeps_awake() != want_awake {
             self.awake_set = want_awake;
             ui.keep_awake(want_awake);
-            log::info!("screen kept awake: {want_awake}");
+            log::info!("screen kept awake: {want_awake} (system flag now {})", ui.keeps_awake());
         }
         if self.gfx.is_none() {
             match Gfx::new(ui.layer(), self.px()) {
@@ -1521,7 +1523,7 @@ impl App {
             end_at: None,
             awake_set: false,
             queue_after: None,
-            always_awake: args.iter().any(|a| a == "--bench" || a.starts_with("--shot=") || a.starts_with("--play-url=") || a.starts_with("--serve=")) && !args.iter().any(|a| a == "--no-keep-awake"),
+            always_awake: args.iter().any(|a| a == "--bench" || a.starts_with("--shot=") || a.starts_with("--play-url=") || a.starts_with("--serve=") || a.starts_with("--script-file=")) && !args.iter().any(|a| a == "--no-keep-awake"),
             shots: arg("--shot=").map(|v| v.split(',').filter_map(|n| n.parse().ok()).map(|n| (n, false)).collect()).unwrap_or_default(),
             shots_dir: paths.documents.join("shots"),
             video: None,

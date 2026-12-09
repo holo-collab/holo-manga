@@ -612,6 +612,11 @@ impl Ui {
         UIApplication::sharedApplication(MainThreadMarker::new().expect("main thread")).setIdleTimerDisabled(on);
     }
 
+    /// What the system says the idle timer is (true: the screen is kept awake).
+    pub fn keeps_awake(&self) -> bool {
+        UIApplication::sharedApplication(MainThreadMarker::new().expect("main thread")).isIdleTimerDisabled()
+    }
+
     /// Lays the search line over the app's box (pixels from the view's edges) and shows it; `focus`
     /// brings the keyboard up into it, otherwise the keyboard goes down and the line stays.
     pub fn show_search(&self, scale: f32, (left, top, right, height): (i32, i32, i32, i32), initial: &str, hint: &str, focus: bool) {
