@@ -400,12 +400,13 @@ impl AppState {
         }
     }
 
-    /// How much narrower an installed row's words are than another row's: the dots and their gap.
+    /// How much narrower an installed row's words are than another row's: the dots' ink and the gap before it
+    /// (the dots stand in the middle of their box, so the box's empty edge is not reserved).
     pub fn ext_more_cut(&self, installed: bool) -> f32 {
         if !installed {
             return 0.0;
         }
-        (EXT_MORE_W_DP + EXT_MORE_GAP_DP) * self.density
+        (EXT_MORE_GAP_DP + (EXT_MORE_W_DP + EXT_MORE_INK_DP) * 0.5) * self.density
     }
 
     /// The button at the right of the updates strip and the needed banner.
@@ -445,10 +446,14 @@ impl AppState {
     }
 }
 
-/// The gap between an installed row's more button and its text button.
-pub const EXT_MORE_GAP_DP: f32 = 8.0;
+/// The gap between an installed row's more button and its text button: with the empty edge of the
+/// dots' box (2.65 dp each side) the dots stand 7.7 dp from the button, near the 8 dp the words keep from the dots.
+pub const EXT_MORE_GAP_DP: f32 = 5.0;
 /// The width of the three dots themselves (the touch area round them is 44 dp).
 pub const EXT_MORE_W_DP: f32 = 20.0;
+
+/// The ink of the three dots (their circles' outer edges): 14 dp between the outer centres and 3 for the circles.
+pub const EXT_MORE_INK_DP: f32 = 14.7;
 
 /// Height of one extension row.
 pub const EXT_ROW_H: f32 = 64.0;

@@ -440,7 +440,14 @@ pub fn row_grid(row: Rect, lead: RowLead, end: RowEnd, d: f32) -> RowGrid {
             Some(Rect::new(right - pad - w, cy - h * 0.5, w, h))
         }
     };
-    let stop = g.end.map_or(right - pad, |e| e.x - gap);
+    // A glyph's box is 44 wide but its ink (the cross's circle is the widest, 20) stands at the
+    // box's right end, so the box's own empty left part is the gap before it: the words may run
+    // to the box's left edge. A switch or a button has no such empty part and keeps the gap.
+    let stop = match (end, g.end) {
+        (RowEnd::Glyph, Some(e)) => e.x,
+        (_, Some(e)) => e.x - gap,
+        _ => right - pad,
+    };
     g.text_w = (stop - g.text_x).max(0.0);
     g
 }
