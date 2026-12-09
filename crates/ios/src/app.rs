@@ -1561,6 +1561,14 @@ pub fn start() {
         Some(n) => paths.documents.join(n).to_string_lossy().into_owned(),
         None => p,
     };
+    // Test aid: `--remove-docs=@docs/a,@docs/b` deletes those files or folders of the app's own Documents
+    // (a phone has no other way to clean up test leftovers); other paths are ignored.
+    if let Some(list) = arg("--remove-docs=") {
+        for p in list.split(',').filter(|p| p.starts_with("@docs/") && !p.contains("..")) {
+            let full = std::path::PathBuf::from(docs_path(p.to_string()));
+            let _ = if full.is_dir() { std::fs::remove_dir_all(&full) } else { std::fs::remove_file(&full) };
+        }
+    }
     if let Some(f) = arg("--log-file=").map(docs_path).and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()) {
         *LOG_FILE.lock().unwrap() = Some((f, Instant::now()));
     }
