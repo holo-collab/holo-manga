@@ -935,6 +935,15 @@ mod tests {
     }
 
     #[test]
+    fn chip_words_pass_4_5_on_their_own_chip_in_every_look() {
+        for (name, p) in [("classic", CLASSIC), ("dark", MODERN_DARK), ("light", MODERN_LIGHT)] {
+            let chip = over(p.ctl, p.ctl_alpha, p.bg);
+            let c = contrast(crate::glass::chip_rest_ink(&p), chip);
+            assert!(c >= 4.5, "{name}: chip words {:06X} on {chip:06X} are {c:.2}", crate::glass::chip_rest_ink(&p));
+        }
+    }
+
+    #[test]
     fn over_mixes_like_glass_over_the_page() {
         assert_eq!(over(0x000000, 0.5, 0xFFFFFF), 0x808080);
         assert_eq!(over(0x102030, 1.0, 0xFFFFFF), 0x102030);

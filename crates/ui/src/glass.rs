@@ -557,10 +557,16 @@ pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, ba
 
 /// A chip: grey on its track fill, or tinted with the chosen colour and words.
 #[allow(clippy::too_many_arguments)]
+/// The words of a chip at rest: the soft grey, but on the light page a step darker, so they pass
+/// 4.5 to 1 on the chip's own grey (the soft grey is 2.7 there).
+pub(crate) fn chip_rest_ink(pal: &Palette) -> u32 {
+    if is_dark(pal) || !pal.round { pal.sub } else { 0x636366 }
+}
+
 pub(crate) fn draw_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool) {
     batch.rect(rect, if chosen { on_fill(pal) } else { ctl_fill(pal) }, rect.h * 0.5);
     let em = pal.px(Role::Chip, d);
-    let col = Rgba::hex(if chosen { pal.accent } else { pal.sub });
+    let col = Rgba::hex(if chosen { pal.accent } else { chip_rest_ink(pal) });
     let room = (rect.w - 2.0 * gp::CHIP_PAD_DP * d).max(8.0);
     r.text(gl, batch, label, rect.x + gp::CHIP_PAD_DP * d, label_baseline(rect.y, rect.h, em), em, room, col, pal.weight(Role::Chip));
 }
