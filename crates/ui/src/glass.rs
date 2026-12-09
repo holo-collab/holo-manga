@@ -753,7 +753,9 @@ pub(crate) fn draw_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
     use manga_core::ui::ui_parts::ButtonKind;
     let look = button_look(pal, kind, danger);
     draw_button_body(batch, pal, d, rect, look.fill);
-    let role = if kind == ButtonKind::Primary { Role::PrimaryButton } else { Role::Button };
+    // A button of the main size reads at the main size, whatever its kind: two stacked buttons on an
+    // empty page (Classic's Primary words are larger than its others) are set alike.
+    let role = if kind == ButtonKind::Primary || rect.h >= manga_core::ui::glass_parts::BTN_MAIN_DP * d - 0.5 { Role::PrimaryButton } else { Role::Button };
     let em = pal.px(role, d);
     let room = (rect.w - 8.0 * d).max(8.0);
     let w = r.measure(label, em, room, pal.weight(role));
