@@ -194,10 +194,10 @@ impl AppState {
         glass_parts::row_min_dp(0)
     }
 
-    /// Where the Reduce motion row starts (dp from the top of the page): a card of its own
-    /// under Frosted glass, as tall as it.
+    /// Where the Reduce motion row starts (dp from the top of the page): the second row of the
+    /// card it shares with Frosted glass, as tall as it.
     fn reduce_row_y(&self) -> f32 {
-        FROSTED_Y + if self.frosted_row_shown() { self.frosted_row_h() + 12.0 } else { 0.0 }
+        FROSTED_Y + if self.frosted_row_shown() { self.frosted_row_h() } else { 0.0 }
     }
 
     /// Where Appearance's Library label sits (dp from the top of the page).

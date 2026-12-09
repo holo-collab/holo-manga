@@ -114,8 +114,7 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
         let active = modes.iter().position(|(_, m)| st.settings.theme_mode == *m).unwrap_or(0);
         crate::parts::draw_segmented(gl, r, batch, pal, d, &opts, &[modes[0].0, modes[1].0, modes[2].0], active);
     }
-    // Frosted glass and Reduce motion: a card of their own each; on a phone the words use two
-    // lines.
+    // Frosted glass and Reduce motion: the rows of one card.
     let mut rows: Vec<(Rect, &str, bool)> = Vec::with_capacity(2);
     if st.frosted_row_shown() {
         rows.push((st.frosted_row_rect(), "Frosted glass", st.settings.frosted_glass));
@@ -123,8 +122,14 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
     if st.look_rows_shown() {
         rows.push((st.reduce_row_rect(), "Reduce motion", st.reduced_motion()));
     }
-    for (f, name, on) in rows {
-        card(batch, pal, d, f);
+    // Both rows are one card (the kit's grouped rows), a rule between them.
+    if let (Some(a), Some(b)) = (rows.first(), rows.last()) {
+        card(batch, pal, d, Rect::new(a.0.x, a.0.y, a.0.w, b.0.y + b.0.h - a.0.y));
+    }
+    for (n, (f, name, on)) in rows.into_iter().enumerate() {
+        if n > 0 {
+            rule(batch, pal, d, f, f.y);
+        }
         let fg = gp::row_grid(f, gp::RowLead::None, gp::RowEnd::Switch, d);
         let (tb, _) = crate::parts::row_base(pal, f.h / d, 0);
         r.text(gl, batch, name, fg.text_x, f.y + tb * d, pal.px(Role::RowTitle, d), fg.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
