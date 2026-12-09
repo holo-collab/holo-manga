@@ -328,7 +328,7 @@ impl AppState {
     /// The button a glass title menu hangs from.
     fn title_menu_anchor_glass(&self) -> Option<Rect> {
         match self.title_menu? {
-            TitleMenu::More => {
+            TitleMenu::More | TitleMenu::TranslateFrom => {
                 let hr = self.header_rects();
                 // The whole capsule (Refresh and More on a computer) turns into the menu.
                 hr.trailing

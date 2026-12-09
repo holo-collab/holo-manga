@@ -1570,7 +1570,7 @@ impl AppState {
         let d = self.density;
         let w = (276.0 * d).min(self.width - 2.0 * gp::SIDE_DP * d);
         match self.title_menu? {
-            TitleMenu::More => {
+            TitleMenu::More | TitleMenu::TranslateFrom => {
                 // A computer's capsule is Refresh and More: the list hangs from the last.
                 // The finished menu covers the capsule it grew from: their top right corners
                 // are together (the capsule turns into the menu).

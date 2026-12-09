@@ -41,6 +41,10 @@ const SOURCES: [(&str, Script, &str); 4] = [
     ("latin", Script::Latin, "English, Indonesian and more"),
 ];
 
+/// The scripts a title's pages can be read as, for its "Translate from" list.
+pub const FROM_CHOICES: [(&str, Script, &str); 4] =
+    [("ja", Script::Japanese, "Japanese"), ("ko", Script::Korean, "Korean"), ("zh", Script::Chinese, "Chinese"), ("latin", Script::Latin, "Latin script")];
+
 /// What the right-hand side of a settings row shows.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RowEnd {
@@ -308,7 +312,11 @@ impl AppState {
     /// Which reader a manga needs, from its source's language. A local folder
     /// says nothing about its language, so it gets the only reader there is.
     pub fn script_for_manga(&self, m: &MangaItem) -> Result<Script, String> {
-        let from_source = if m.source_id == LOCAL_SOURCE_ID {
+        // A choice made for this title wins over the source's tag.
+        let chosen = self.settings.translate_from.get(&m.id).and_then(|c| SOURCES.iter().find(|(k, _, _)| k == c).map(|(_, s, _)| *s));
+        let from_source = if chosen.is_some() {
+            chosen
+        } else if m.source_id == LOCAL_SOURCE_ID {
             None
         } else {
             self.resolve_source_info(m.source_id).and_then(|s| Script::from_lang(&s.lang))
@@ -322,6 +330,19 @@ impl AppState {
             None if self.translate_pack.len() == 1 => Ok(self.translate_pack[0]),
             None => Err("Translation works on Japanese, Korean, Chinese and Latin-letter sources such as English and Indonesian".into()),
         }
+    }
+
+    /// Remembers which script this title's pages are read as (None: follow the source again).
+    pub fn set_translate_from(&mut self, manga_id: i64, script: Option<Script>, db: &MangaDb) {
+        match script.and_then(|s| SOURCES.iter().find(|(_, k, _)| *k == s).map(|(c, _, _)| c.to_string())) {
+            Some(code) => {
+                self.settings.translate_from.insert(manga_id, code);
+            }
+            None => {
+                self.settings.translate_from.remove(&manga_id);
+            }
+        }
+        let _ = db.save_settings(&self.settings);
     }
 
     /// The app finished Check connection.

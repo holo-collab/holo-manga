@@ -661,3 +661,56 @@ fn the_ai_service_rows_have_labels_and_values_but_no_explaining_sentence() {
     st.settings.translate_kind = "anthropic".into();
     assert_eq!(st.ai_service_rows()[1].1, "", "the address row of a service with its own address says nothing");
 }
+
+#[test]
+fn translate_from_per_title_overrides_the_source_tag_and_is_remembered() {
+    let (db, mut st) = ready_state();
+    st.sources = vec![SourceInfo { id: 6, name: "E".into(), lang: "en".into(), ..Default::default() }];
+    st.on_translate_pack(vec![Script::Japanese, Script::Latin], true);
+    let m = MangaItem { id: 9, source_id: 6, url: "/m".into(), title: "T".into(), ..Default::default() };
+    // Automatic: the source's tag, as before.
+    assert_eq!(st.script_for_manga(&m), Ok(Script::Latin));
+    // The person says the pages are Japanese.
+    st.set_translate_from(9, Some(Script::Japanese), &db);
+    assert_eq!(st.script_for_manga(&m), Ok(Script::Japanese));
+    // Another title is not touched.
+    let other = MangaItem { id: 10, ..m.clone() };
+    assert_eq!(st.script_for_manga(&other), Ok(Script::Latin));
+    // Remembered through a restart.
+    let loaded = db.load_settings();
+    assert_eq!(loaded.translate_from.get(&9).map(String::as_str), Some("ja"));
+    // A chosen reader that is not downloaded says so by name.
+    st.on_translate_pack(vec![Script::Latin], true);
+    assert!(st.script_for_manga(&m).unwrap_err().contains("Read Japanese"));
+    // Automatic again forgets the choice.
+    st.set_translate_from(9, None, &db);
+    assert_eq!(st.script_for_manga(&m), Ok(Script::Latin));
+    assert!(!db.load_settings().translate_from.contains_key(&9));
+}
+
+#[test]
+fn a_local_title_can_say_what_its_pages_are() {
+    let (db, mut st) = ready_state();
+    let m = MangaItem { id: 3, source_id: LOCAL_SOURCE_ID, url: "/l".into(), title: "L".into(), ..Default::default() };
+    // Two readers installed and no language: asked to choose, as before.
+    assert!(st.script_for_manga(&m).is_err());
+    st.set_translate_from(3, Some(Script::Korean), &db);
+    assert_eq!(st.script_for_manga(&m), Ok(Script::Korean));
+}
+
+#[test]
+fn the_more_list_offers_translate_from_and_its_list_ticks_the_choice() {
+    let (db, mut st) = ready_state();
+    st.detail_manga = Some(MangaItem { id: 9, source_id: 6, url: "/m".into(), title: "T".into(), ..Default::default() });
+    st.open_more_menu(&db);
+    let items = st.title_menu_items();
+    assert!(items.iter().any(|i| i.label == "Translate from" && i.act == TitleAct::TranslateFrom), "{:?}", items.iter().map(|i| &i.label).collect::<Vec<_>>());
+    st.title_menu = Some(TitleMenu::TranslateFrom);
+    let labels: Vec<_> = st.title_menu_items().into_iter().map(|i| (i.label, i.tick)).collect();
+    assert_eq!(labels[0], ("Automatic".to_string(), Some(true)), "{labels:?}");
+    assert_eq!(labels.len(), 5, "{labels:?}");
+    st.set_translate_from(9, Some(Script::Chinese), &db);
+    let labels: Vec<_> = st.title_menu_items().into_iter().map(|i| (i.label, i.tick)).collect();
+    assert_eq!(labels[0].1, Some(false));
+    assert!(labels.iter().any(|(l, t)| l == "Chinese" && *t == Some(true)), "{labels:?}");
+}

@@ -716,6 +716,9 @@ pub struct AppSettings {
     pub player_rtx_hdr: bool,
     /// Translation: the language to translate into ("English" or "Indonesian").
     pub translate_language: String,
+    /// Translation: titles whose pages are read as a chosen script ("ja", "ko", "zh", "latin"), by title id.
+    /// A title not listed follows its source's language.
+    pub translate_from: std::collections::BTreeMap<i64, String>,
     /// Translation: source languages whose readers to download, e.g. "ja,ko,zh".
     pub translate_sources: String,
     /// Torrentio add-on: how much kept videos may take, in GB (0 = the device's own default:
@@ -852,6 +855,7 @@ impl Default for AppSettings {
             sharpen_rtx: false,
             download_sharpen: false,
             translate_language: "English".into(),
+            translate_from: Default::default(),
             translate_sources: "ja,ko,zh".into(),
             torrentio_store_gb: 0,
             torrentio_up_kbps: 500,

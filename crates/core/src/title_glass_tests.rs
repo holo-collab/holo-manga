@@ -630,6 +630,7 @@ fn the_menu_has_the_boards_items_and_keeps_every_old_action() {
             "Move to the private library",
             "Copy title",
             "Select text to copy",
+            "Translate from",
             "Remove from library"
         ]
     );

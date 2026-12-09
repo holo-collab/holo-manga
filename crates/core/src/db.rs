@@ -1327,6 +1327,15 @@ impl MangaDb {
                         "sharpen_rtx" => s.sharpen_rtx = row.1 == "1",
                         "download_sharpen" => s.download_sharpen = row.1 == "1",
                         "translate_language" => s.translate_language = row.1.clone(),
+                        "translate_from" => {
+                            s.translate_from = row
+                                .1
+                                .split(',')
+                                .filter_map(|p| p.split_once(':'))
+                                .filter_map(|(id, c)| Some((id.parse::<i64>().ok()?, c.to_string())))
+                                .filter(|(_, c)| matches!(c.as_str(), "ja" | "ko" | "zh" | "latin"))
+                                .collect()
+                        }
                         "translate_sources" => s.translate_sources = row.1.clone(),
                         "torrentio_store_gb" => s.torrentio_store_gb = row.1.parse().unwrap_or(0),
                         "torrentio_up_kbps" => s.torrentio_up_kbps = row.1.parse().unwrap_or(500),
@@ -1434,6 +1443,7 @@ impl MangaDb {
             ("sharpen_rtx", if s.sharpen_rtx { "1" } else { "0" }.to_string()),
             ("download_sharpen", if s.download_sharpen { "1" } else { "0" }.to_string()),
             ("translate_language", s.translate_language.clone()),
+            ("translate_from", s.translate_from.iter().map(|(id, c)| format!("{id}:{c}")).collect::<Vec<_>>().join(",")),
             ("translate_sources", s.translate_sources.clone()),
             ("torrentio_store_gb", s.torrentio_store_gb.to_string()),
             ("torrentio_up_kbps", s.torrentio_up_kbps.to_string()),
@@ -1498,6 +1508,33 @@ fn row_to_manga(r: &rusqlite::Row<'_>) -> rusqlite::Result<MangaItem> {
 
 #[cfg(test)]
 mod tests {
+    /// Every "seen once" or "chosen" flag must survive a restart, or its note comes back every launch.
+    #[test]
+    fn every_seen_once_flag_is_saved_and_loaded() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let mut s = crate::model::AppSettings::default();
+        s.new_look_note_seen = true;
+        s.reader_hint_seen = true;
+        s.select_tip_seen = true;
+        s.torrentio_notice_seen = true;
+        s.glass_chosen = true;
+        s.big_screen_chosen = true;
+        s.reduce_chosen = true;
+        s.setup_done = true;
+        s.setup_langs_seeded = true;
+        db.save_settings(&s).unwrap();
+        let l = db.load_settings();
+        assert!(l.new_look_note_seen && l.reader_hint_seen && l.select_tip_seen && l.torrentio_notice_seen, "a note comes back");
+        assert!(l.glass_chosen && l.big_screen_chosen && l.reduce_chosen && l.setup_done && l.setup_langs_seeded);
+        // The other way round: switched off stays off.
+        let mut off = crate::model::AppSettings::default();
+        off.reader_hint_seen = false;
+        off.setup_done = false;
+        db.save_settings(&off).unwrap();
+        let l = db.load_settings();
+        assert!(!l.reader_hint_seen && !l.setup_done);
+    }
+
     use super::*;
 
     #[test]

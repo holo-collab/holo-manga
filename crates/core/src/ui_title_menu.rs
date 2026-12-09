@@ -19,6 +19,8 @@ pub enum TitleMenu {
     Filter,
     /// "Search for this", from a tag or an author's name (ui_title_search.rs).
     Search,
+    /// Which script this title's pages are read as when translated.
+    TranslateFrom,
 }
 
 /// What a line in one of those lists does.
@@ -35,6 +37,10 @@ pub enum TitleAct {
     TogglePrivate,
     CopyTitle,
     SelectText,
+    /// Opens the list that says which script this title's pages are read as.
+    TranslateFrom,
+    /// A line of that list: the script (None: follow the source).
+    PickTranslateFrom(Option<holo_translate::lines::Script>),
     /// The tracking sheet (only while a list site is signed in).
     Tracking,
     HideRepeats,
@@ -169,12 +175,23 @@ impl AppState {
                 v.push(item(private, None, TitleAct::TogglePrivate));
                 v.push(item("Copy title", None, TitleAct::CopyTitle));
                 v.push(item("Select text to copy", None, TitleAct::SelectText));
+                if !anime {
+                    v.push(item("Translate from", None, TitleAct::TranslateFrom));
+                }
                 if m.in_library {
                     v.push(TitleMenuItem { danger: true, rule_before: true, ..item("Remove from library", None, TitleAct::RemoveFromLibrary) });
                 }
                 v
             }
             TitleMenu::Search => Vec::new(),
+            TitleMenu::TranslateFrom => {
+                let cur = self.settings.translate_from.get(&m.id).map(String::as_str);
+                let mut v = vec![item("Automatic", Some(cur.is_none()), TitleAct::PickTranslateFrom(None))];
+                for (code, script, name) in super::ui_translate::FROM_CHOICES {
+                    v.push(item(name, Some(cur == Some(code)), TitleAct::PickTranslateFrom(Some(script))));
+                }
+                v
+            }
             TitleMenu::Filter => vec![
                 item("Hide repeats", Some(self.settings.dedup_chapters), TitleAct::HideRepeats),
                 item(if anime { "Unwatched only" } else { "Unread only" }, Some(self.detail_unread_only), TitleAct::UnreadOnly),
@@ -188,7 +205,7 @@ impl AppState {
     fn title_menu_anchor(&self) -> Option<Rect> {
         let want = match self.title_menu? {
             TitleMenu::Download => TitleButton::Download,
-            TitleMenu::More => TitleButton::More,
+            TitleMenu::More | TitleMenu::TranslateFrom => TitleButton::More,
             TitleMenu::Filter => return self.detail_filter_button(),
             TitleMenu::Search => return self.title_search.as_ref().map(|s| s.anchor),
         };
@@ -308,6 +325,12 @@ impl AppState {
                 }
             }
             TitleAct::SelectText => self.open_detail_select_text(),
+            TitleAct::TranslateFrom => self.open_title_menu(TitleMenu::TranslateFrom),
+            TitleAct::PickTranslateFrom(s) => {
+                if let Some(id) = self.detail_manga.as_ref().map(|m| m.id) {
+                    self.set_translate_from(id, s, db);
+                }
+            }
             TitleAct::HideRepeats => self.toggle_detail_dedup(db),
             TitleAct::UnreadOnly => {
                 self.detail_unread_only = !self.detail_unread_only;
