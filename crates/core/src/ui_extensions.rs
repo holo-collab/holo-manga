@@ -140,8 +140,8 @@ impl AppState {
         let mut y = 0.0;
         if !self.side_has_repo() {
             y += top * d;
-            out.push((y, 42.0 * d, ExtRow::RepoCard));
-            y += 48.0 * d;
+            out.push((y, glass_parts::TEXT_FIELD_H_DP * d, ExtRow::RepoCard));
+            y += (glass_parts::TEXT_FIELD_H_DP + 6.0) * d;
         }
         // The glass page has no chip row: the Languages button in the header is the filter.
         if !self.glass_page() {

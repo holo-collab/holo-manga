@@ -213,6 +213,24 @@ pub(crate) fn draw_search_field(batch: &mut Batch, pal: &Palette, _d: f32, rect:
     batch.rect(rect, Rgba::hex(pal.raised).with_alpha(strength), radius);
 }
 
+/// The field a page shows where an address is pasted: the same shell as the question box's field (a
+/// capsule, `TEXT_FIELD_H_DP` high, the words `TEXT_FIELD_PAD_DP` in at `TEXT_FIELD_EM_DP`), so the
+/// Extensions page, the Repositories page and the box read as one part. Classic's is a flat square.
+/// A long wording that does not fit gives way to a shorter one rather than ending in dots.
+pub(crate) fn draw_paste_field(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, words: &[&str]) {
+    if pal.round && !pal.square {
+        draw_search_field(batch, pal, d, rect, rect.h * 0.5, 1.0);
+    } else {
+        batch.rect(rect, Rgba::hex(pal.card), 0.0);
+    }
+    let (pad, em) = (gp::TEXT_FIELD_PAD_DP * d, gp::TEXT_FIELD_EM_DP * d);
+    // `words` run from the longest wording to the shortest: the first that fits whole is shown.
+    let room = rect.w - 2.0 * pad;
+    let weight = pal.weight(Role::RowTitle);
+    let shown = words.iter().find(|w| r.measure(w, em, f32::MAX, weight) <= room).unwrap_or(&words[words.len() - 1]);
+    r.text(gl, batch, shown, rect.x + pad, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(pal.sub), weight);
+}
+
 /// The kit's clear mark: a round grey disc (18 dp) with a small cross cut out of it in the field's
 /// own grey, centred at (`cx`, `cy`).
 pub(crate) fn draw_clear_disc(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f32) {

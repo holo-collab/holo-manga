@@ -4930,8 +4930,7 @@ fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     let d = st.density;
     let (cx, cw) = (st.content_left(), st.content_width());
     if let Some(p) = st.repo_paste_rect() {
-        batch.rect(p, glass::ctl_fill(pal), pal.r_card * d);
-        r.text(gl, batch, &st.paste_field_words(false), p.x + 16.0 * d, p.y + p.h * 0.5 + 5.5 * d, pal.px(Role::RowDesc, d), p.w - 32.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        glass::draw_paste_field(gl, r, batch, pal, d, p, &[st.paste_field_words(false).as_str()]);
     }
     let list = st.repo_list_rect();
     let label_y = st.repo_label_y();
@@ -5057,8 +5056,7 @@ fn draw_extensions_body(
         let y = y0 + ry;
         match row {
             ExtRow::RepoCard => {
-                batch.rect(Rect::new(cx + 16.0 * d, y, cw - 32.0 * d, rh), Rgba::hex(pal.card), pal.r_card.min(rh / d * 0.5) * d);
-                r.text(gl, batch, &st.paste_field_words(true), cx + 26.0 * d, y + 26.0 * d, pal.px(Role::RowDesc, d), cw - 52.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+                glass::draw_paste_field(gl, r, batch, pal, d, Rect::new(cx + 16.0 * d, y, cw - 32.0 * d, rh), &[st.paste_field_words(true).as_str(), st.paste_field_words(false).as_str()]);
             }
             ExtRow::Chips => {
                 let chip_w = (cw - 32.0 * d) / EXT_CHIPS.len() as f32;

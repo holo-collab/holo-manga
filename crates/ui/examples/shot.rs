@@ -486,7 +486,9 @@ fn render(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, o:
         // A computer's text question is drawn by its window over the finished page, dimming all of it.
         let (title, msg): (&str, String) = if o.page == "add-category" { ("Add category", String::new()) } else { ("Choose a password", shot_words(&["Passwords did not match.", "The two passwords did not match. Try again with the same one twice.", "The two passwords did not match. Try again, and type the very same words twice so that they match each time."], "The two passwords didn't match. Try again.")) };
         let mut b = Batch::new();
+        manga_draw::batch::set_square(st.classic_flat());
         manga_ui::text_dialog::draw_text_dialog(gl, r, &mut b, st, title, &msg);
+        manga_draw::batch::set_square(false);
         r.draw_layer(gl, &mut b, size_i32(size), false);
     }
     let px = gl.capture(size);
@@ -606,7 +608,7 @@ pub fn audit_box(st: &AppState, inst: &[Instance]) -> Option<BoxPads> {
     row.dedup_by(|a, b| (a[0] - b[0]).abs() < 0.5);
     let button_gap = (row.len() == 2).then(|| row[1][0] - (row[0][0] + row[0][2]));
     let buttons_top = row.iter().map(|b| b[1]).fold(f32::MAX, f32::min);
-    let field = shapes.iter().filter(|s| s[2] >= 0.8 * panel[2] && s[3] < 46.0 && s[1] + s[3] < buttons_top).max_by(|a, b| a[1].total_cmp(&b[1]));
+    let field = shapes.iter().filter(|s| s[2] >= 0.8 * panel[2] && s[3] < 56.0 && s[1] + s[3] < buttons_top).max_by(|a, b| a[1].total_cmp(&b[1]));
     let stop = field.map_or(buttons_top, |f| f[1]);
     // The last line's foot is its baseline (the middle foot of its letters) and the 3 dp (0.2 em of 15) its tails would hang.
     let mut feet: Vec<(f32, f32)> = glyphs.iter().filter(|g| g[1] > base && g[1] + g[3] < stop + 1.0).map(|g| (g[1] + g[3] * 0.5, g[1] + g[3])).collect();
@@ -1124,7 +1126,9 @@ pub fn audit_all_in(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, look: Look,
                 let mut b = Batch::new();
                 let scrim = manga_draw::Rect::new(0.0, 0.0, st.width, st.height);
                 b.rect(scrim, manga_draw::Rgba::hex(0x000000).with_alpha(0.4), 0.0);
+                manga_draw::batch::set_square(st.classic_flat());
                 manga_ui::text_dialog::draw_text_dialog(gl, r, &mut b, &st, title, &msg);
+                manga_draw::batch::set_square(false);
                 audit_box(&st, b.instances())
             } else {
                 audit_box(&st, &inst)

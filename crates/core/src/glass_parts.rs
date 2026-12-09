@@ -881,9 +881,12 @@ pub struct TextDialog {
 
 /// The widest a text box gets (dp).
 pub const TEXT_DIALOG_W_DP: f32 = 480.0;
-/// The field's height (dp) and the words' inset inside it.
-pub const TEXT_FIELD_H_DP: f32 = 44.0;
+/// One text field everywhere (a question box, the paste-a-list rows): the kit's list-row field is 52 high,
+/// a capsule, the words 16 in.
+pub const TEXT_FIELD_H_DP: f32 = 52.0;
 pub const TEXT_FIELD_PAD_DP: f32 = 16.0;
+/// The size of the typing and of a field's placeholder (dp).
+pub const TEXT_FIELD_EM_DP: f32 = 16.0;
 
 /// The text box in a window `width` by `height`, centred a little above the middle: a 22 dp
 /// padding, the title (22 high), a line of message (20 high, 6 below) when `message`, 14, the
@@ -1316,7 +1319,7 @@ mod tests {
                 assert!(near(t.panel.x + t.panel.w * 0.5, 640.0 * d), "centred");
                 assert!(t.field.y >= t.panel.y + (DIALOG_TOP_DP + 22.0) * d, "the field is under the title");
                 assert!(t.field.y + t.field.h < t.cancel.y, "and above the buttons");
-                assert!(near(t.field.h, 44.0 * d) && near(t.cancel.h, BTN_MAIN_DP * d));
+                assert!(near(t.field.h, TEXT_FIELD_H_DP * d) && near(t.cancel.h, BTN_MAIN_DP * d));
                 assert!(near(t.cancel.y, t.ok.y) && t.cancel.x + t.cancel.w < t.ok.x, "Cancel, then OK, in one row");
                 assert!(near(t.cancel.x, t.field.x) && near(t.ok.x + t.ok.w, t.field.x + t.field.w), "the buttons and the field are as wide as one another");
                 assert!(near(t.cancel.y + t.cancel.h + DIALOG_BTN_PAD_DP * d, t.panel.y + t.panel.h), "the padding above the bottom");

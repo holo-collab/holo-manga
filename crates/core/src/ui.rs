@@ -779,7 +779,7 @@ pub const REPO_CARD_H: f32 = 124.0;
 /// label over the card.
 pub const REPO_ROW_H: f32 = glass_parts::TEXT_CARD_H_DP;
 pub const REPO_BUTTON_H: f32 = glass_parts::TEXT_CARD_BUTTON_DP;
-pub const REPO_PASTE_H: f32 = 52.0;
+pub const REPO_PASTE_H: f32 = glass_parts::TEXT_FIELD_H_DP;
 /// The label over the card: its own box and the room under it (the shared label's).
 pub const REPO_LABEL_H: f32 = glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP;
 

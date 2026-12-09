@@ -443,11 +443,11 @@ impl Prompt {
             return;
         }
         match self.inline_rect(st.window_w(), st.frame_shift()) {
-            Some(rect) => self.field(gl, r, batch, rect, 16.0 * d, d, self.ink(st)),
+            Some(rect) => self.field(gl, r, batch, rect, manga_core::ui::glass_parts::TEXT_FIELD_EM_DP * d, d, self.ink(st)),
             None if st.modern() => {
                 manga_ui::text_dialog::draw_text_dialog(gl, r, batch, st, &self.title, &self.error);
                 let field = self.field_rect(st);
-                self.field(gl, r, batch, field, 16.0 * d, d, self.ink(st));
+                self.field(gl, r, batch, field, manga_core::ui::glass_parts::TEXT_FIELD_EM_DP * d, d, self.ink(st));
             }
             None => {
                 batch.rect(Rect::new(0.0, 0.0, st.window_w(), st.height), Rgba::hex(0x000000).with_alpha(0.6), 0.0);
