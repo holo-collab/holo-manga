@@ -93,7 +93,8 @@ pub(crate) fn draw_tracking_alert(gl: &manga_platform::Gl, r: &mut Renderer, bat
 /// Settings pages, a primary button where the page has one, a tick circle at a review row's end.
 /// Every place comes from core (`tracking_page_geo`); the rows are built once and kept.
 pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
-    use crate::draw_ui::{draw_row_chevron, row_value_right, settings_row_grid, settings_value_w};
+    use crate::draw_ui::{row_value_right, settings_row_grid, settings_value_w};
+    use crate::parts::draw_row_chevron;
     use crate::palette::Role;
     use manga_core::ui::{PageEnd, SetRowKind};
     let pal = palette(st);

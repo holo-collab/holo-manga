@@ -641,7 +641,7 @@ fn draw_dl_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         }
         if let Some(e) = g.end {
             if sh.bar.is_some() {
-                crate::draw_ui::draw_row_chevron(batch, pal, d, e);
+                crate::parts::draw_row_chevron(batch, pal, d, e);
             } else {
                 glass::draw_end_icon(batch, LineIcon::Chev, e.x + e.w - gp::END_BOX_OVER_DP * d, e.y + e.h * 0.5, 18.0 * d, gink);
             }

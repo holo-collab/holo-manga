@@ -206,7 +206,7 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         }
         if let Some(e) = end_box {
             match item.end {
-                ListEnd::Chevron => crate::draw_ui::draw_row_chevron(batch, pal, d, e),
+                ListEnd::Chevron => crate::parts::draw_row_chevron(batch, pal, d, e),
                 ListEnd::Button(w) => crate::parts::draw_nested_button(gl, r, batch, pal, d, e, w, manga_core::ui::ui_parts::ButtonKind::Tinted, false),
                 ListEnd::None => {}
             }

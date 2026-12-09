@@ -419,7 +419,7 @@ pub(crate) fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batc
             right -= 32.0 * d;
         }
         if chev {
-            crate::draw_ui::draw_chevron_right(batch, right - 4.0 * d, row.y + row.h * 0.5, d, soft);
+            crate::parts::draw_chevron_right(batch, right - 4.0 * d, row.y + row.h * 0.5, d, soft);
             right -= 20.0 * d;
         }
         if let Some(g) = glyph {

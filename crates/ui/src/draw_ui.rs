@@ -348,11 +348,7 @@ fn draw_app_frame(
             draw_subpage_bar(gl, r, batch, st, screen);
         }
         Screen::Downloads => {
-            if palette(st).round {
-                crate::settings_draw::draw_downloads_glass(gl, r, batch, st);
-            } else {
-                draw_downloads(gl, r, batch, st);
-            }
+            crate::settings_draw::draw_downloads_glass(gl, r, batch, st);
             draw_sub_header(gl, r, batch, st, "Downloads", &[]);
             draw_more_col_list(gl, r, batch, st);
             draw_subpage_bar(gl, r, batch, st, screen);
@@ -402,7 +398,7 @@ fn draw_app_frame(
         Screen::Extensions => {
             let hb = st.header_bottom();
             let view_h = (st.page_bottom() - hb).max(1.0);
-            draw_repos_body(gl, r, batch, st, hb, view_h);
+            draw_repos_glass(gl, r, batch, st, hb, view_h);
             draw_sub_header(gl, r, batch, st, "Extension repositories", &["Add repo"]);
             draw_subpage_bar(gl, r, batch, st, screen);
         }
@@ -719,13 +715,7 @@ fn draw_page_wait(
     draw_progress_bar(batch, pal, cx - bw * 0.5, cy + 32.0 * d, bw, crate::loading::CLASSIC_BAR_DP * d, progress.unwrap_or(0) as f32 / 100.0);
 }
 
-/// A left arrow drawn with three smooth strokes: a shaft and a two-armed head.
-fn draw_back_arrow(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
-    let w = 2.2 * d;
-    batch.stroke(cx - 6.5 * d, cy, cx + 7.5 * d, cy, w, col);
-    batch.stroke(cx - 6.5 * d, cy, cx - 0.5 * d, cy - 6.0 * d, w, col);
-    batch.stroke(cx - 6.5 * d, cy, cx - 0.5 * d, cy + 6.0 * d, w, col);
-}
+// Back chevron lives in `glass::draw_back_chevron`.
 
 fn draw_close_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
     for step in -4..=4 {
@@ -755,41 +745,14 @@ pub(crate) fn draw_search_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col:
     batch.stroke(gx + a * k, gy + a * k, gx + b * k, gy + b * k, 2.4 * d, col);
 }
 
-/// The one chevron of the app: a thin `>` 6.5 wide and 11.5 tall whose tip is at `tip_x`.
-pub(crate) fn draw_chevron_tip(batch: &mut Batch, tip_x: f32, cy: f32, d: f32, col: Rgba) {
-    batch.stroke(tip_x - 6.5 * d + 0.9 * d, cy - 5.75 * d + 0.9 * d, tip_x - 0.9 * d, cy, 1.8 * d, col);
-    batch.stroke(tip_x - 0.9 * d, cy, tip_x - 6.5 * d + 0.9 * d, cy + 5.75 * d - 0.9 * d, 1.8 * d, col);
-}
-
-/// The same chevron centred on (cx, cy) (the places that have no row grid).
-pub(crate) fn draw_chevron_right(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
-    draw_chevron_tip(batch, cx + 3.25 * d, cy, d, col);
-}
-
-/// The grey of the end marks of a row (`>` and the pop-up arrows): Apple's `#5A5A5E` on a dark
-/// page and `#C4C4C6` on a light one.
-pub(crate) fn row_mark_colour(pal: &Palette) -> Rgba {
-    Rgba::hex(if glass::is_dark(pal) { 0x5A5A5E } else { 0xC4C4C6 })
-}
-
-/// The mark at the end of a row that opens a page, as Apple draws it: a thin `>` 6.5 wide and
-/// 11.5 tall in grey, its tip 16 dp from the card's edge. `end` is the row grid's end box
-/// (its right side is 4 dp inside the card).
-pub(crate) fn draw_row_chevron(batch: &mut Batch, pal: &Palette, d: f32, end: Rect) {
-    draw_row_chevron_in(batch, d, end, row_mark_colour(pal));
-}
-
-/// The same mark in a colour of the caller's (Classic's rows use their own grey).
-pub(crate) fn draw_row_chevron_in(batch: &mut Batch, d: f32, end: Rect, col: Rgba) {
-    draw_chevron_tip(batch, end.x + end.w - 12.0 * d, end.y + end.h * 0.5, d, col);
-}
+// Row chevrons and mark colour live in `crate::parts` (`draw_chevron_tip`, `draw_chevron_right`, `row_mark_colour`, `draw_row_chevron`, `draw_row_chevron_in`).
 
 /// The mark at the end of a row that opens a pick list: a small chevron up over one down
 /// (9 wide, 14 tall), grey, its right side 16 dp from the card's edge.
 pub(crate) fn draw_row_updown(batch: &mut Batch, pal: &Palette, d: f32, end: Rect) {
     let right = end.x + end.w - 12.0 * d;
     let (cx, cy) = (right - 4.5 * d, end.y + end.h * 0.5);
-    let col = row_mark_colour(pal);
+    let col = crate::parts::row_mark_colour(pal);
     for s in [-1.0f32, 1.0] {
         let (tip_y, base_y) = (cy + s * 6.2 * d, cy + s * 2.0 * d);
         batch.stroke(cx - 3.6 * d, base_y, cx, tip_y, 1.8 * d, col);
@@ -1216,7 +1179,7 @@ fn draw_inline_search_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
         return;
     }
     batch.rect(Rect::new(cx, hb - 2.0 * d, cw, 2.0 * d), Rgba::hex(pal.accent), 0.0);
-    draw_back_arrow(batch, cx + 24.0 * d, cy, d, Rgba::hex(pal.accent));
+    glass::draw_back_chevron(batch, cx + 24.0 * d, cy, d, Rgba::hex(pal.accent));
     // Subtle Holo text-field underline where native Android EditText sits cleanly
     batch.rect(Rect::new(cx + 48.0 * d, hb - 8.0 * d, (cw - 96.0 * d).max(20.0), 1.5 * d), Rgba::hex(pal.accent).with_alpha(0.6), 0.0);
     draw_close_icon(batch, st.width - 26.0 * d, cy, d, Rgba::hex(pal.sub));
@@ -1249,7 +1212,7 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     let title_max = if st.shows_media_switch() { st.main_title_slot() - 24.0 * d } else { (cw - 180.0 * d).max(60.0) };
     if st.ext_page_open() {
         // The Extensions page is an opened page: Back, then its name, like every other.
-        draw_back_arrow(batch, cx + 24.0 * d, st.top_ins + 27.0 * d, d, Rgba::hex(pal.accent));
+        glass::draw_back_chevron(batch, cx + 24.0 * d, st.top_ins + 27.0 * d, d, Rgba::hex(pal.accent));
         let room = (cw - 52.0 * d - 190.0 * d).max(60.0);
         let em = sub_title_px(r, st, pal, title, room);
         r.text(gl, batch, title, cx + 52.0 * d, ty, em, room, Rgba::hex(pal.text), pal.weight(Role::SubTitle));
@@ -1886,7 +1849,7 @@ fn draw_sub_header(
     batch.rect(Rect::new(0.0, hb - 2.0 * d, st.width, 2.0 * d), Rgba::hex(pal.accent), 0.0);
 
     let ty = st.top_ins + 34.0 * d;
-    draw_back_arrow(batch, 24.0 * d, st.top_ins + 27.0 * d, d, Rgba::hex(pal.accent));
+    glass::draw_back_chevron(batch, 24.0 * d, st.top_ins + 27.0 * d, d, Rgba::hex(pal.accent));
     let right_pad = (actions.len() as f32) * 68.0 * d + 16.0 * d;
     let room = crate::palette::sub_title_room(st.width, d, right_pad);
     let em = sub_title_px(r, st, pal, title, room);
@@ -1956,7 +1919,7 @@ fn draw_sub_header_with_search(
     batch.rect(Rect::new(0.0, 0.0, st.width, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
     batch.rect(Rect::new(0.0, hb - 2.0 * d, st.width, 2.0 * d), Rgba::hex(pal.accent), 0.0);
     let ty = st.top_ins + 34.0 * d;
-    draw_back_arrow(batch, 24.0 * d, st.top_ins + 27.0 * d, d, Rgba::hex(pal.accent));
+    glass::draw_back_chevron(batch, 24.0 * d, st.top_ins + 27.0 * d, d, Rgba::hex(pal.accent));
     let rpad = (if show_web { 64.0 } else { 0.0 } + if show_search { 56.0 } else { 0.0 } + 16.0) * d;
     let room = crate::palette::sub_title_room(st.width, d, rpad);
     let em = sub_title_px(r, st, pal, title, room);
@@ -2022,7 +1985,7 @@ fn draw_search_header_with_lang(
     let ty = st.top_ins + 34.0 * d;
     let icy = st.top_ins + 27.0 * d;
     batch.rect(Rect::new(0.0, hb - 2.0 * d, st.width, 2.0 * d), Rgba::hex(pal.accent), 0.0);
-    draw_back_arrow(batch, 24.0 * d, icy, d, Rgba::hex(pal.accent));
+    glass::draw_back_chevron(batch, 24.0 * d, icy, d, Rgba::hex(pal.accent));
     let em = pal.px(Role::Chip, d);
     let lw = r.measure(&lbl, em, st.width * 0.5, pal.weight(Role::Chip));
     let cw = lw + 16.0 * d;
@@ -3280,16 +3243,6 @@ fn draw_main_content(
                     MoreRow::Incognito => Some(st.settings.incognito_mode),
                     _ => None,
                 };
-                let icon = match row {
-                    MoreRow::DownloadedOnly | MoreRow::Downloads => MenuIcon::Download,
-                    MoreRow::Addons => MenuIcon::Storage,
-                    MoreRow::Incognito => MenuIcon::Incognito,
-                    MoreRow::PrivateLibrary => MenuIcon::Lock,
-                    MoreRow::Categories => MenuIcon::Categories,
-                    MoreRow::Translations => MenuIcon::Translate,
-                    MoreRow::Settings => MenuIcon::Settings,
-                    MoreRow::About => MenuIcon::About,
-                };
                 // The glass look draws the board's outline icons; Downloaded only has its own.
                 let line = match row {
                     MoreRow::DownloadedOnly => LineIcon::PhoneDown,
@@ -3302,12 +3255,10 @@ fn draw_main_content(
                     MoreRow::Settings => LineIcon::Gear,
                     MoreRow::About => LineIcon::Info,
                 };
-                let sh = if modern { INSET_SHIFT * d } else { 0.0 };
-                let grid = modern.then(|| {
-                    let g = st.more_row_grid(info);
-                    gp::RowGrid { lead: g.lead.map(|l| shifted(l, page_top)), end: g.end.map(|e| shifted(e, page_top)), ..g }
-                });
-                draw_more_row(gl, r, batch, pal, cx + sh, cw - 2.0 * sh, y, rh, d, (icon, line), title, sub, (lines, split), toggle, grid);
+                let g = st.more_row_grid(info);
+                let g = gp::RowGrid { lead: g.lead.map(|l| shifted(l, page_top)), end: g.end.map(|e| shifted(e, page_top)), ..g };
+                crate::parts::draw_grid_ends(batch, pal, d, &g, Some(line), 22.0, None, toggle);
+                crate::parts::draw_row_text(gl, r, batch, pal, d, g.text_x, y, g.text_w, title, sub, lines, split);
             }
         }
     }
@@ -3373,57 +3324,7 @@ fn shifted(r: Rect, dy: f32) -> Rect {
     Rect::new(r.x, r.y + dy, r.w, r.h)
 }
 
-/// Draws the parts of a Modern row that the grid places: the icon in its 24 dp box, then,
-/// in the end part, a switch (`switch` is its state) or a chevron. The words are the
-/// caller's (they start at `g.text_x` and are `g.text_w` wide). Taps use the same grid.
-pub(crate) fn draw_grid_ends(batch: &mut Batch, pal: &Palette, d: f32, g: &gp::RowGrid, icon: Option<LineIcon>, switch: Option<bool>) {
-    if let (Some(l), Some(icon)) = (g.lead, icon) {
-        // Classic's rows keep their old colours: accent icons, grey for a switch that is off.
-        let ink = if !pal.square { pal.text } else if switch == Some(false) { pal.sub } else { pal.accent };
-        glass::draw_lead_icon(batch, icon, l.x, l.y + l.h * 0.5, 22.0 * d, Rgba::hex(ink));
-    }
-    let Some(e) = g.end else { return };
-    match switch {
-        Some(on) => glass::draw_switch(batch, pal, d, e, on),
-        None if pal.round => draw_row_chevron(batch, pal, d, e),
-        None => draw_row_chevron_in(batch, d, e, Rgba::hex(pal.sub)),
-    }
-}
-
-/// One row of the More page: icon, name, a description on up to two lines, and a switch
-/// when `toggle` is set. The row's height already follows the description's lines.
-#[allow(clippy::too_many_arguments)]
-fn draw_more_row(
-    gl: &manga_platform::Gl,
-    r: &mut Renderer,
-    batch: &mut Batch,
-    pal: &Palette,
-    x0: f32,
-    width: f32,
-    y: f32,
-    h: f32,
-    d: f32,
-    (icon, line): (MenuIcon, LineIcon),
-    title: &str,
-    sub: &str,
-    lines: (usize, usize),
-    toggle: Option<bool>,
-    grid: Option<gp::RowGrid>,
-) {
-    if let Some(g) = grid {
-        // Modern: the row grid places the icon, the words and the end part.
-        draw_grid_ends(batch, pal, d, &g, Some(line), toggle);
-        crate::parts::draw_row_text(gl, r, batch, pal, d, g.text_x, y, g.text_w, title, sub, lines.0, lines.1);
-        return;
-    }
-    let on = toggle == Some(true);
-    draw_menu_icon(batch, pal, x0 + if pal.round { 34.0 } else { 30.0 } * d, y + h * 0.5, d, icon, Rgba::hex(if pal.round { pal.text } else if toggle.is_some() && !on { pal.sub } else { pal.accent }));
-    let tw = width - if toggle.is_some() { 130.0 } else { 92.0 } * d;
-    crate::parts::draw_row_text(gl, r, batch, pal, d, x0 + 58.0 * d, y, tw, title, sub, lines.0, lines.1);
-    if let Some(on) = toggle {
-        draw_holo_switch(batch, pal, x0 + width - 62.0 * d, y + (h - 22.0 * d) * 0.5, d, on);
-    }
-}
+// `draw_grid_ends` and More-row drawing live in `crate::parts`.
 
 // --- Library Grid & List Renderers ---
 
@@ -4191,7 +4092,7 @@ fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         r.text(gl, batch, &it.old.title, lx, cy - 4.0 * d, pal.px(Role::RowTitle, d), half - 8.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         let from = st.source_display_name(it.old.source_id);
         r.text(gl, batch, &from, lx, cy + 16.0 * d, pal.px(Role::Meta, d), half - 8.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Meta));
-        draw_chevron_right(batch, lx + half + 4.0 * d, cy, d, Rgba::hex(pal.sub));
+        crate::parts::draw_chevron_right(batch, lx + half + 4.0 * d, cy, d, Rgba::hex(pal.sub));
         let rx = lx + half + 20.0 * d;
         let rw = st.width - rx - 12.0 * d - sh;
         let (top, bottom, col) = match &it.state {
@@ -4283,7 +4184,7 @@ fn draw_grouped_search(
                 let Some(g) = groups.get(i) else { continue };
                 r.text(gl, batch, &g.name, 16.0 * d, y + 26.0 * d, pal.px(Role::RowTitle, d), st.width - 80.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
                 if !is_migrate {
-                    draw_chevron_right(batch, st.width - 24.0 * d, y + 20.0 * d, d, Rgba::hex(pal.sub));
+                    crate::parts::draw_chevron_right(batch, st.width - 24.0 * d, y + 20.0 * d, d, Rgba::hex(pal.sub));
                 }
             }
             SearchRow::Carousel(i) => {
@@ -4840,60 +4741,7 @@ fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     }
 }
 
-/// Settings > Browse > Extension repositories: one card per repo with its address,
-/// how many extensions it lists, and Refresh / Remove (Remove needs a second tap).
-fn draw_repos_body(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, top: f32, view_h: f32) {
-    if st.repos_glass() {
-        return draw_repos_glass(gl, r, batch, st, top, view_h);
-    }
-    let pal = palette(st);
-    let d = st.density;
-    if st.repos.is_empty() {
-        let c = st.repo_card_rect(0);
-        crate::parts::draw_card(batch, pal, d, Rect::new(c.x, c.y, c.w, 56.0 * d));
-        r.text(gl, batch, &says(st, "No repositories yet"), c.x + 12.0 * d, c.y + 33.0 * d, pal.px(Role::RowDesc, d), c.w - 24.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-        st.max_scroll = 0.0;
-        return;
-    }
-    let n = st.repos.len();
-    for i in 0..n {
-        let c = st.repo_card_rect(i);
-        if c.y + c.h < top || c.y > top + view_h {
-            continue;
-        }
-        let repo = st.repos[i].clone();
-        crate::parts::draw_card(batch, pal, d, c);
-        let tw = c.w - 24.0 * d;
-        r.text(gl, batch, &manga_core::ui::repo_label(&repo.url), c.x + 12.0 * d, c.y + 24.0 * d, pal.px(Role::RowTitle, d), tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-        r.text(gl, batch, &repo.url, c.x + 12.0 * d, c.y + 44.0 * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
-        let count = st.repo_extension_count(&repo);
-        let kind = st.repo_kind_label(&repo);
-        let failure = st.repo_load_failure(&repo);
-        let info = if let Some(f) = failure.clone() { f } else if count == 0 { "Loading extensions...".to_string() } else { format!("{kind}{SEP}{count} extensions") };
-        let rf = st.repo_refresh_rect(i);
-        // The status has the whole width of the card, on its own line.
-        let mut ix = c.x + 12.0 * d;
-        if count == 0 && failure.is_none() {
-            let ph = st.spin_phase();
-            ix += draw_wait_mark(batch, pal, &mut st.indicator_drawn, ph, d, ix, c.y + 61.0 * d);
-        }
-        r.text(gl, batch, &info, ix, c.y + 66.0 * d, pal.px(Role::Chip, d), (tw - (ix - c.x - 12.0 * d)).max(20.0 * d), Rgba::hex(pal.sub), pal.weight(Role::Chip));
-        let rm = st.repo_remove_rect(i);
-        let pending = st.repo_remove_pending(repo.id);
-        let again = says(st, "Tap again");
-        crate::parts::draw_nested_button(gl, r, batch, pal, d, rf, "Refresh", ButtonKind::Tinted, false);
-        crate::parts::draw_nested_button(gl, r, batch, pal, d, rm, if pending { again.as_str() } else { "Remove" }, ButtonKind::Quiet, true);
-        if pending {
-            batch.outline(rm, Rgba::hex(pal.error_text), pill(pal, rm.h), 1.5 * d);
-        }
-    }
-    let last = st.repo_card_rect(n - 1);
-    let content_h = last.y + last.h + st.scroll_y - top + 16.0 * d;
-    st.max_scroll = (content_h - view_h).max(0.0);
-    if st.repo_remove_armed.is_some_and(|(id, _)| st.repo_remove_pending(id)) {
-        st.spinner_drawn = true; // keep redrawing so "TAP AGAIN" times out on screen
-    }
-}
+// Dead legacy !repos_glass() drawer removed; `draw_repos_glass` is the single implementation.
 
 fn draw_extensions_body(
     gl: &manga_platform::Gl,
@@ -5183,7 +5031,7 @@ fn draw_extensions_body(
         let sub = format!("{n} list{}", if n == 1 { "" } else { "s" });
         r.text(gl, batch, &sub, g.text_x, manage_y + crate::parts::row_base(pal, mh / d, 1).1 * d, pal.px(Role::RowDesc, d), g.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         if let Some(e) = g.end {
-            if pal.round { draw_row_chevron(batch, pal, d, e) } else { draw_row_chevron_in(batch, d, e, Rgba::hex(pal.sub)) }
+            crate::parts::draw_row_chevron(batch, pal, d, e);
         }
     }
 }
@@ -5511,104 +5359,7 @@ fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     }
 }
 
-/// The Downloads page in Classic: Now, Didn't finish (with Clear unfinished and Retry all)
-/// and Waiting. (The glass look has its own, in `settings_draw`.)
-fn draw_downloads(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
-    let pal = palette(st);
-    let d = st.density;
-    let hb = st.header_bottom();
-    let (cx, cw) = (st.content_left(), st.content_width());
-    let view_h = (st.height - st.bot_ins - hb).max(1.0);
-    if st.downloads_empty() {
-        st.max_scroll = 0.0;
-        let (msg, sub) = st.downloads_empty_words();
-        let mw = r.measure(msg, pal.px(Role::Heading, d), cw, pal.weight(Role::Heading));
-        r.text(gl, batch, msg, cx + (cw - mw) * 0.5, hb + view_h * 0.42, pal.px(Role::Heading, d), cw, Rgba::hex(pal.text), pal.weight(Role::Heading));
-        // The grey line (when there is one) is centred under the heading, line by line.
-        let (em, w) = (pal.px(Role::RowDesc, d), cw - 64.0 * d);
-        let lines = if sub.is_empty() { Vec::new() } else { crate::parts::wrap_note(r, sub, em, w, pal.weight(Role::RowDesc), 3) };
-        for (k, &(a, b)) in lines.iter().enumerate() {
-            let line = sub[a..b].trim_end();
-            let lw = r.measure(line, em, w, pal.weight(Role::RowDesc)).min(w);
-            r.text(gl, batch, line, cx + (cw - lw) * 0.5, hb + view_h * 0.42 + 28.0 * d + k as f32 * 18.0 * d, em, w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-        }
-        return;
-    }
-    st.max_scroll = st.downloads_max_scroll();
-    let layout = st.downloads_layout();
-    let rw = st.history_row_w();
-    let jobs = st.download_jobs.clone();
-    let view = st.downloads_view();
-    for (n, (y, row_h, row)) in layout.into_iter().enumerate() {
-        // Side by side, a job's card is its own column cell.
-        let (cx, rw) = view.rows.get(n).and_then(|a| a.cell).unwrap_or((cx, rw));
-        if y + row_h < hb || y > st.height {
-            continue;
-        }
-        let i = match row {
-            DlRow::Note => continue,
-            DlRow::Header(label) => {
-                draw_section_label(gl, r, batch, pal, d, label, cx + 16.0 * d, y + 25.0 * d, rw - 32.0 * d);
-                if label == "Didn't finish" {
-                    // Clear unfinished and Retry all, as words on the heading's right.
-                    // The links are the small meta size, so a clear gap stands between them and the label.
-                    let em = pal.px(Role::Meta, d);
-                    let (clear, retry) = ("Clear unfinished", "Retry all");
-                    let cwid = st.cached_text_w(clear, em, || r.measure(clear, em, 400.0 * d, pal.weight(Role::Meta)));
-                    let rwid = st.cached_text_w(retry, em, || r.measure(retry, em, 400.0 * d, pal.weight(Role::Meta)));
-                    st.set_dl_action_widths(cwid, rwid);
-                    if let Some((c, rt)) = st.downloads_header_actions() {
-                        let (rx, clx) = (rt.x + rt.w - 8.0 * d - rwid, c.x + c.w - 8.0 * d - cwid);
-                        r.text(gl, batch, clear, clx, y + 25.0 * d, em, cwid + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Meta));
-                        r.text(gl, batch, retry, rx, y + 25.0 * d, em, rwid + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Meta));
-                    }
-                }
-                continue;
-            }
-            DlRow::Job(i) => i,
-        };
-        let j = &jobs[i];
-        batch.rect(Rect::new(cx, y, rw, row_h - d), Rgba::hex(pal.card), 0.0);
-        let thumb = Rect::new(cx + 14.0 * d, y + 8.0 * d, 36.0 * d, 52.0 * d);
-        batch.rect(thumb, Rgba::hex(pal.placeholder), 0.0);
-        let key = j.manga.cover_key();
-        if let Some(uv) = r.icon_uv(&key) {
-            batch.image(thumb, uv, 0.0, 1.0);
-        } else {
-            st.request_cover_if_needed(j.manga.source_id, &key, &j.manga.thumbnail_url);
-        }
-        let buttons = st.download_job_buttons(i);
-        let text_right = buttons.iter().map(|(b, _)| b.x).fold(cx + rw - 12.0 * d, f32::min);
-        let tx = cx + 62.0 * d;
-        let tw = (text_right - tx - 8.0 * d).max(60.0);
-        let line1 = format!("{} · {}", j.manga.title, j.chapter.name);
-        r.text(gl, batch, &line1, tx, y + 27.0 * d, pal.px(Role::RowTitle, d), tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-        let status = st.download_job_status(i);
-        let col = match j.state {
-            DlState::Failed(_) => Rgba::hex(pal.red),
-            DlState::Finished => Rgba::hex(pal.green),
-            DlState::Running => Rgba::hex(pal.accent),
-        };
-        r.text(gl, batch, &status, tx, y + 49.0 * d, pal.px(Role::RowDesc, d), tw, col, pal.weight(Role::RowDesc));
-        if j.state == DlState::Running {
-            if let Some(&(done, total)) = st.downloading_chapters.get(&j.chapter.id).filter(|p| p.1 > 0) {
-                let bar = Rect::new(tx, y + row_h - 8.0 * d, tw, 3.0 * d);
-                batch.rect(bar, Rgba::hex(pal.track).with_alpha(pal.track_alpha), 1.5 * d);
-                batch.rect(Rect::new(bar.x, bar.y, bar.w * (done as f32 / total as f32).clamp(0.02, 1.0), bar.h), Rgba::hex(pal.accent), 1.5 * d);
-            }
-        }
-        for (b, kind) in buttons {
-            match kind {
-                DlButton::Cancel | DlButton::Dismiss => draw_close_icon(batch, b.x + b.w * 0.5, b.y + b.h * 0.5, d, Rgba::hex(pal.sub)),
-                DlButton::Retry => {
-                    batch.rect(b, Rgba::hex(pal.accent).with_alpha(0.18), pill(pal, b.h));
-                    let lw = r.measure("Retry", pal.px(Role::Button, d), b.w, pal.weight(Role::Button));
-                    r.text(gl, batch, "Retry", b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 4.5 * d, pal.px(Role::Button, d), b.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
-                }
-            }
-        }
-    }
-}
+// Dead legacy draw_downloads removed; `settings_draw::draw_downloads_glass` is the single implementation.
 
 fn draw_translations(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let pal = palette(st);
@@ -5781,7 +5532,7 @@ fn draw_update_errors(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
     let cards = st.update_error_cards();
     st.max_scroll = (st.update_error_content_h() - view_h).max(0.0);
     let accent = Rgba::hex(if pal.round { pal.main } else { pal.accent });
-    let grey = row_mark_colour(pal);
+    let grey = crate::parts::row_mark_colour(pal);
     let (tw, bw) = (g.head_text_w, g.body_text_w);
     for card in &cards {
         let top = hb + card.y - st.scroll_y;
@@ -5848,7 +5599,7 @@ fn draw_update_errors(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
                         r.text(gl, batch, &line, g.x + g.pad, y + em * 0.82, em, bw, Rgba::hex(pal.text), wt);
                         y += 19.0 * d;
                     }
-                    draw_chevron_right(batch, g.x + g.w - g.pad - 4.0 * d, py + part.h * 0.5, d, grey);
+                    crate::parts::draw_chevron_right(batch, g.x + g.w - g.pad - 4.0 * d, py + part.h * 0.5, d, grey);
                 }
                 UeKind::ShowAll => {
                     divider(batch);
@@ -5918,26 +5669,18 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let d = st.density;
     let hb = st.header_bottom();
     let hub = st.hub_info();
-    st.max_scroll = (hub.tops[st.hub_sections().len()] + if pal.round { 16.0 * d } else { 0.0 } - (st.page_bottom() - hb)).max(0.0);
+    st.max_scroll = (hub.tops[st.hub_sections().len()] + 16.0 * d - (st.page_bottom() - hb)).max(0.0);
 
-    let modern = pal.round;
-    if modern {
-        let inset = PAGE_INSET * d;
-        let (a, b) = (hub.tops[0], hub.tops[st.hub_sections().len()]);
-        crate::parts::draw_card(batch, pal, d, Rect::new(inset, hb - st.scroll_y + a, st.width - 2.0 * inset, b - a));
-    }
+    let inset = PAGE_INSET * d;
+    let (a, b) = (hub.tops[0], hub.tops[st.hub_sections().len()]);
+    crate::parts::draw_card(batch, pal, d, Rect::new(inset, hb - st.scroll_y + a, st.width - 2.0 * inset, b - a));
+    let dy = hb - st.scroll_y;
     for (i, sec) in st.hub_sections().iter().enumerate() {
         let (row_h, y) = (hub.tops[i + 1] - hub.tops[i], hb + hub.tops[i] - st.scroll_y);
-        if modern {
-            if i > 0 {
-                let card = Rect::new(PAGE_INSET * d, y, st.width - 2.0 * PAGE_INSET * d, row_h);
-                crate::parts::draw_card_divider_from(batch, pal, d, card, y, st.hub_row_grid(i).text_x);
-            }
-        } else {
-            batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(bg(st)), 0.0);
-            crate::parts::draw_card_divider(batch, pal, d, Rect::new(0.0, y, st.width, row_h), y + row_h - d);
+        if i > 0 {
+            let card = Rect::new(PAGE_INSET * d, y, st.width - 2.0 * PAGE_INSET * d, row_h);
+            crate::parts::draw_card_divider_from(batch, pal, d, card, y, st.hub_row_grid(i).text_x);
         }
-        let sh = if modern { INSET_SHIFT * d } else { 0.0 };
         let line = match sec {
             SettingsSection::Appearance => LineIcon::Palette,
             SettingsSection::Library => LineIcon::Book,
@@ -5951,29 +5694,10 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             SettingsSection::Torrentio | SettingsSection::Extension => LineIcon::Player,
             SettingsSection::About => LineIcon::Info,
         };
-        let icon = match sec {
-            SettingsSection::Appearance => MenuIcon::Appearance,
-            SettingsSection::Library => MenuIcon::Library,
-            SettingsSection::Reader => MenuIcon::Reader,
-            SettingsSection::Player => MenuIcon::Player,
-            SettingsSection::Browse => MenuIcon::Browse,
-            SettingsSection::DataStorage => MenuIcon::Storage,
-            SettingsSection::Translation | SettingsSection::AiService => MenuIcon::Translate,
-            SettingsSection::Tracking => MenuIcon::Tracking,
-            SettingsSection::Torrentio | SettingsSection::Extension => MenuIcon::Player,
-            SettingsSection::About => MenuIcon::About,
-        };
-        if modern {
-            // The row grid: icon, words, then the chevron's 44 dp box.
-            let g = st.hub_row_grid(i);
-            let dy = hb - st.scroll_y;
-            let g = gp::RowGrid { lead: g.lead.map(|l| shifted(l, dy)), end: g.end.map(|e| shifted(e, dy)), ..g };
-            draw_grid_ends(batch, pal, d, &g, Some(line), None);
-            crate::parts::draw_row_text(gl, r, batch, pal, d, g.text_x, y, g.text_w, sec.title(), "", 0, 0);
-            continue;
-        }
-        draw_menu_icon(batch, pal, 30.0 * d + sh, y + row_h * 0.5, d, icon, Rgba::hex(pal.accent));
-        crate::parts::draw_row_text(gl, r, batch, pal, d, 58.0 * d + sh, y, st.width - 82.0 * d - 2.0 * sh, sec.title(), "", 0, 0);
+        let g = st.hub_row_grid(i);
+        let g = gp::RowGrid { lead: g.lead.map(|l| shifted(l, dy)), end: g.end.map(|e| shifted(e, dy)), ..g };
+        crate::parts::draw_grid_ends(batch, pal, d, &g, Some(line), 22.0, None, None);
+        crate::parts::draw_row_text(gl, r, batch, pal, d, g.text_x, y, g.text_w, sec.title(), "", 0, 0);
     }
 }
 
@@ -6113,91 +5837,46 @@ pub(crate) fn draw_settings_row(
     pick: bool,
 ) {
     use manga_core::ui::SetRowKind as RowKind;
-    let modern = pal.round;
     let tcol = if blocked { Rgba::hex(pal.sub) } else { Rgba::hex(pal.text) };
-    let sh = if modern { INSET_SHIFT * d } else { 0.0 };
-    // The room the note has before the end part: the same number the layout used to count
-    // its lines, and the drawing wraps in.
     let room = st.settings_note_room_px(kind, fx, fw);
     let lines = crate::parts::wrap_note(r, sub, pal.px(Role::RowDesc, d), room, pal.weight(Role::RowDesc), manga_core::ui::NOTE_MAX_LINES);
     let name_room = st.settings_name_room_px(kind, fx, fw);
     let names = crate::parts::wrap_note(r, title, pal.px(Role::RowTitle, d), name_room, pal.weight(Role::RowTitle), manga_core::ui::NAME_MAX_LINES);
     let step = st.settings_row_h_px(3) - st.settings_row_h_px(2);
-    if modern {
-        if i > 0 {
-            let card = Rect::new(fx + PAGE_INSET * d, y, fw - 2.0 * PAGE_INSET * d, row_h);
-            crate::parts::draw_card_divider(batch, pal, d, card, y);
-        }
-    } else {
-        batch.rect(Rect::new(fx, y, fw, row_h - d), Rgba::hex(bg(st)), 0.0);
-        crate::parts::draw_card_divider(batch, pal, d, Rect::new(fx, y, fw, row_h), y + row_h - d);
+    if i > 0 {
+        let card = Rect::new(fx + PAGE_INSET * d, y, fw - 2.0 * PAGE_INSET * d, row_h);
+        crate::parts::draw_card_divider(batch, pal, d, card, y);
     }
     let (de, dcol, dwt) = (pal.px(Role::RowDesc, d), Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-    if modern {
-        // The row grid: the words from 16 in from the card, the grey lines, and the end
-        // part (switch, chevron or a 36 dp button) in its own box; the words stop before it.
-        let card = st.card_row_rect(Rect::new(fx, y, fw, row_h));
-        let g = settings_row_grid(r, pal, d, card, kind);
-        // The block of name lines and note lines is centred in the row.
-        let (nn, nl) = (names.len().max(1) as f32, lines.len() as f32);
-        let block = nn * gp::ROW_NAME_LINE_DP + if nl > 0.0 { 1.0 + nl * gp::ROW_DESC_LINE_DP } else { 0.0 };
-        let off = (row_h / d - block) * 0.5;
-        let tb = off + gp::ROW_NAME_LINE_DP * 0.5 + 0.36 * 17.0;
-        let db = off + nn * gp::ROW_NAME_LINE_DP + 1.0 + gp::ROW_DESC_LINE_DP * 0.5 + 0.36 * 13.0;
-        for (k, &(a, b)) in names.iter().enumerate() {
-            r.text(gl, batch, title[a..b].trim_end(), g.text_x, y + (tb + k as f32 * gp::ROW_NAME_LINE_DP) * d, pal.px(Role::RowTitle, d), name_room, tcol, pal.weight(Role::RowTitle));
-        }
-        for (k, &(a, b)) in lines.iter().enumerate() {
-            r.text(gl, batch, sub[a..b].trim_end(), g.text_x, y + db * d + k as f32 * step, de, room, dcol, dwt);
-        }
-        if let Some(e) = g.end {
-            let value_w = settings_value_w(r, pal, d, kind);
-            match kind {
-                RowKind::Toggle(on) => glass::draw_switch(batch, pal, d, e, *on),
-                RowKind::Value(v) => {
-                    // A pick list ends in the pop-up arrows, a page in `>`; the value is grey.
-                    if pick {
-                        draw_row_updown(batch, pal, d, e);
-                    } else {
-                        draw_row_chevron(batch, pal, d, e);
-                    }
-                    r.text(gl, batch, v, row_value_right(e, d, pick) - value_w, y + row_h * 0.5 + 0.36 * pal.px(Role::RowValue, d), pal.px(Role::RowValue, d), 132.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowValue));
-                }
-                RowKind::Action(a) if !a.is_empty() => crate::parts::draw_nested_button(gl, r, batch, pal, d, e, a, ButtonKind::Tinted, false),
-                RowKind::Action(_) => draw_row_chevron(batch, pal, d, e),
-                RowKind::Info | RowKind::Heading => {}
-            }
-        }
-        return;
-    }
-    // The text on the left stops short of a long value on the right.
-    let value_w = settings_value_w(r, pal, d, kind);
-    let name_step = manga_core::ui::CLASSIC_NAME_LINE_DP * d;
-    // With no grey note the name block stands in the middle of the row.
-    let first_name = if lines.is_empty() {
-        y + (row_h - names.len().max(1) as f32 * name_step) * 0.5 + name_step * 0.5 + 0.36 * pal.px(Role::RowTitle, d)
-    } else {
-        y + 28.0 * d
-    };
+    let card = st.card_row_rect(Rect::new(fx, y, fw, row_h));
+    let g = settings_row_grid(r, pal, d, card, kind);
+    let (nn, nl) = (names.len().max(1) as f32, lines.len() as f32);
+    let block = nn * gp::ROW_NAME_LINE_DP + if nl > 0.0 { 1.0 + nl * gp::ROW_DESC_LINE_DP } else { 0.0 };
+    let off = (row_h / d - block) * 0.5;
+    let tb = off + gp::ROW_NAME_LINE_DP * 0.5 + 0.36 * 17.0;
+    let db = off + nn * gp::ROW_NAME_LINE_DP + 1.0 + gp::ROW_DESC_LINE_DP * 0.5 + 0.36 * 13.0;
     for (k, &(a, b)) in names.iter().enumerate() {
-        r.text(gl, batch, title[a..b].trim_end(), fx + 18.0 * d + sh, first_name + k as f32 * name_step, pal.px(Role::RowTitle, d), name_room, tcol, pal.weight(Role::RowTitle));
+        r.text(gl, batch, title[a..b].trim_end(), g.text_x, y + (tb + k as f32 * gp::ROW_NAME_LINE_DP) * d, pal.px(Role::RowTitle, d), name_room, tcol, pal.weight(Role::RowTitle));
     }
-    let note_top = y + 49.0 * d + names.len().saturating_sub(1) as f32 * name_step;
     for (k, &(a, b)) in lines.iter().enumerate() {
-        r.text(gl, batch, sub[a..b].trim_end(), fx + 18.0 * d + sh, note_top + k as f32 * step, de, room, dcol, dwt);
+        r.text(gl, batch, sub[a..b].trim_end(), g.text_x, y + db * d + k as f32 * step, de, room, dcol, dwt);
     }
-    // The end part sits in the middle of the row, however tall it is.
-    let mid = y + row_h * 0.5 + 4.0 * d;
-    match kind {
-        RowKind::Toggle(on) => draw_holo_switch(batch, pal, fx + fw - 62.0 * d - sh, y + (row_h - 22.0 * d) * 0.5, d, *on),
-        RowKind::Value(v) => {
-            r.text(gl, batch, v, fx + fw - value_w - 18.0 * d - sh, mid, pal.px(Role::RowValue, d), 132.0 * d, Rgba::hex(pal.accent), pal.weight(Role::RowValue));
+    if let Some(e) = g.end {
+        let value_w = settings_value_w(r, pal, d, kind);
+        match kind {
+            RowKind::Toggle(on) => glass::draw_switch(batch, pal, d, e, *on),
+            RowKind::Value(v) => {
+                if pick {
+                    draw_row_updown(batch, pal, d, e);
+                } else {
+                    crate::parts::draw_row_chevron(batch, pal, d, e);
+                }
+                r.text(gl, batch, v, row_value_right(e, d, pick) - value_w, y + row_h * 0.5 + 0.36 * pal.px(Role::RowValue, d), pal.px(Role::RowValue, d), 132.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowValue));
+            }
+            RowKind::Action(a) if !a.is_empty() => crate::parts::draw_nested_button(gl, r, batch, pal, d, e, a, ButtonKind::Tinted, false),
+            RowKind::Action(_) => crate::parts::draw_row_chevron(batch, pal, d, e),
+            RowKind::Info | RowKind::Heading => {}
         }
-        RowKind::Action(a) if !a.is_empty() => {
-            let aw = r.measure(a, pal.px(Role::RowValue, d), 84.0 * d, pal.weight(Role::RowValue));
-            r.text(gl, batch, a, fx + fw - aw - 18.0 * d, mid, pal.px(Role::RowValue, d), 84.0 * d, Rgba::hex(pal.accent), pal.weight(Role::RowValue));
-        }
-        _ => {}
     }
 }
 
@@ -6531,7 +6210,7 @@ fn draw_reader_screen(
             batch.rect(Rect::new(0.0, 0.0, w, top_h), Rgba::hex(0x141414), 0.0);
             batch.rect(Rect::new(0.0, top_h - 2.0 * d, w, 2.0 * d), Rgba::hex(0x33B5E5), 0.0);
             let ty = st.top_ins + 34.0 * d;
-            draw_back_arrow(batch, 24.0 * d, st.top_ins + 27.0 * d, d, Rgba::hex(0x33B5E5));
+            glass::draw_back_chevron(batch, 24.0 * d, st.top_ins + 27.0 * d, d, Rgba::hex(0x33B5E5));
             let ch_title = reader.chapter().map(|c| c.name.as_str()).unwrap_or(&reader.manga.title);
             // One settings button (a gear) at the right: modes, sharpening, screen on.
             let gear = st.reader_settings_button();
@@ -6897,7 +6576,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     } else if osd {
         let top = st.top_ins;
         batch.rect(Rect::new(0.0, 0.0, w, top + 64.0 * d), Rgba::hex(0x000000).with_alpha(0.55), 0.0);
-        draw_back_arrow(batch, 28.0 * d, top + 32.0 * d, d, Rgba::hex(0xF5F5F5));
+        glass::draw_back_chevron(batch, 28.0 * d, top + 32.0 * d, d, Rgba::hex(0xF5F5F5));
         let subs_shown = st.player_shows_subs_button();
         let right_edge = if st.player_shows_rotate() { st.player_rotate_rect().x } else { st.player_look_rect().x };
         let tw = (right_edge - 72.0 * d).max(60.0 * d);

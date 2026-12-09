@@ -106,6 +106,58 @@ pub(crate) fn draw_row_highlight(batch: &mut Batch, pal: &Palette, d: f32, rect:
     batch.rect_tb(Rect::new(rect.x, y0, rect.w, y1 - y0), fill, rt, rb);
 }
 
+/// Grey of trailing row marks (`>` and up/down pick arrows).
+pub(crate) fn row_mark_colour(pal: &Palette) -> Rgba {
+    Rgba::hex(if crate::glass::is_dark(pal) { 0x5A5A5E } else { 0xC4C4C6 })
+}
+
+/// Thin `>` chevron 6.5 wide x 11.5 tall whose tip is at `tip_x`.
+pub(crate) fn draw_chevron_tip(batch: &mut Batch, tip_x: f32, cy: f32, d: f32, col: Rgba) {
+    batch.stroke(tip_x - 6.5 * d + 0.9 * d, cy - 5.75 * d + 0.9 * d, tip_x - 0.9 * d, cy, 1.8 * d, col);
+    batch.stroke(tip_x - 0.9 * d, cy, tip_x - 6.5 * d + 0.9 * d, cy + 5.75 * d - 0.9 * d, 1.8 * d, col);
+}
+
+/// Chevron centred on `(cx, cy)` for rows without a row grid.
+pub(crate) fn draw_chevron_right(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
+    draw_chevron_tip(batch, cx + 3.25 * d, cy, d, col);
+}
+
+/// Trailing row chevron in `row_mark_colour(pal)` inside `end`.
+pub(crate) fn draw_row_chevron(batch: &mut Batch, pal: &Palette, d: f32, end: Rect) {
+    draw_row_chevron_in(batch, d, end, row_mark_colour(pal));
+}
+
+/// Trailing row chevron in an explicit colour inside `end`.
+pub(crate) fn draw_row_chevron_in(batch: &mut Batch, d: f32, end: Rect, col: Rgba) {
+    draw_chevron_tip(batch, end.x + end.w - 12.0 * d, end.y + end.h * 0.5, d, col);
+}
+
+/// Draws the leading icon and trailing switch/chevron of a grid row.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_grid_ends(
+    batch: &mut Batch,
+    pal: &Palette,
+    d: f32,
+    g: &manga_core::ui::glass_parts::RowGrid,
+    icon: Option<crate::glass::LineIcon>,
+    icon_size_dp: f32,
+    icon_col: Option<Rgba>,
+    switch: Option<bool>,
+) {
+    if let (Some(l), Some(icon)) = (g.lead, icon) {
+        let col = icon_col.unwrap_or_else(|| {
+            let ink = if !pal.square { pal.text } else if switch == Some(false) { pal.sub } else { pal.accent };
+            Rgba::hex(ink)
+        });
+        crate::glass::draw_lead_icon(batch, icon, l.x, l.y + l.h * 0.5, icon_size_dp * d, col);
+    }
+    let Some(e) = g.end else { return };
+    match switch {
+        Some(on) => crate::glass::draw_switch(batch, pal, d, e, on),
+        None => draw_row_chevron(batch, pal, d, e),
+    }
+}
+
 /// A button: Primary is filled with the accent, Tinted is the accent at a low strength,
 /// Quiet is grey (with red words when `danger`). The label is centred in the rectangle, in
 /// the button text size. The words are cut to the room inside the button.

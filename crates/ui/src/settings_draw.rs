@@ -160,7 +160,7 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
                 AppearanceRow::Badges => glass::draw_switch(batch, pal, d, e, st.settings.show_unread_badges),
                 AppearanceRow::BigScreen => glass::draw_switch(batch, pal, d, e, st.big.on),
                 _ if st.setting_choice_at(Appearance, i).is_some() => crate::draw_ui::draw_row_updown(batch, pal, d, e),
-                _ => crate::draw_ui::draw_row_chevron(batch, pal, d, e),
+                _ => crate::parts::draw_row_chevron(batch, pal, d, e),
             }
         }
     }
@@ -579,16 +579,7 @@ pub(crate) fn draw_more_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
                 };
                 let end = if on.is_some() { gp::RowEnd::Switch } else { gp::RowEnd::Glyph };
                 let g = AppState::more_list_grid(rc, end, d);
-                if let Some(l) = g.lead {
-                    glass::draw_lead_icon(batch, more_row_line_icon(m), l.x, l.y + l.h * 0.5, 22.0 * d, accent);
-                }
-                if let Some(e) = g.end {
-                    match on {
-                        Some(on) => glass::draw_switch(batch, pal, d, e, on),
-                        // Small and grey, as Apple's: the pages the rows open.
-                        None => crate::draw_ui::draw_row_chevron(batch, pal, d, e),
-                    }
-                }
+                crate::parts::draw_grid_ends(batch, pal, d, &g, Some(more_row_line_icon(m)), 22.0, Some(accent), on);
                 let (title, note) = st.more_row_text(m);
                 crate::parts::draw_row_text(gl, r, batch, pal, d, g.text_x, rc.y, g.text_w, title, &note, 1, 0);
             }
