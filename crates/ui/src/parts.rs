@@ -109,7 +109,11 @@ pub(crate) fn draw_row_highlight(batch: &mut Batch, pal: &Palette, d: f32, rect:
 
 /// Grey of trailing row marks (`>` and up/down pick arrows).
 pub(crate) fn row_mark_colour(pal: &Palette) -> Rgba {
-    Rgba::hex(if crate::glass::is_dark(pal) { 0x5A5A5E } else { 0xC4C4C6 })
+    if pal.round && !pal.square {
+        Rgba::hex(if crate::glass::is_dark(pal) { 0x5A5A5E } else { 0xC4C4C6 })
+    } else {
+        Rgba::hex(pal.sub)
+    }
 }
 
 /// Thin `>` chevron 6.5 wide x 11.5 tall whose tip is at `tip_x`.
@@ -178,7 +182,7 @@ pub(crate) fn draw_tick(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f
     let rect = Rect::new(cx - s * 0.5, cy - s * 0.5, s, s);
     if selected {
         batch.rect(rect, Rgba::hex(pal.accent), 0.0);
-        crate::glass::draw_check(batch, cx, cy, 14.0 * d, 2.1 * d, Rgba::hex(0xFFFFFF));
+        crate::glass::draw_check(batch, cx, cy, 14.0 * d, 2.1 * d, Rgba::hex(pal.on_main));
     } else {
         batch.outline(rect, Rgba::hex(pal.sub), 0.0, 1.8 * d);
     }
@@ -211,12 +215,12 @@ pub(crate) fn draw_tri_tick(batch: &mut Batch, pal: &Palette, x: f32, cy: f32, d
     match state {
         1 => {
             batch.rect(b, Rgba::hex(pal.accent), rad);
-            crate::glass::draw_check(batch, x + 9.0 * d, cy, 13.0 * d, 2.2 * d, Rgba::hex(0xFFFFFF));
+            crate::glass::draw_check(batch, x + 9.0 * d, cy, 13.0 * d, 2.2 * d, Rgba::hex(pal.on_main));
         }
         2 => {
             batch.rect(b, Rgba::hex(pal.error_text), rad);
-            batch.stroke(x + 5.0 * d, cy - 4.0 * d, x + 13.0 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(0xFFFFFF));
-            batch.stroke(x + 13.0 * d, cy - 4.0 * d, x + 5.0 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(0xFFFFFF));
+            batch.stroke(x + 5.0 * d, cy - 4.0 * d, x + 13.0 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(pal.on_main));
+            batch.stroke(x + 13.0 * d, cy - 4.0 * d, x + 5.0 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(pal.on_main));
         }
         _ => batch.outline(b, Rgba::hex(pal.sub), rad, 1.8 * d),
     }

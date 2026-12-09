@@ -208,8 +208,11 @@ pub(crate) fn draw_capsule_formed(batch: &mut Batch, pal: &Palette, d: f32, rect
 /// The kit's search field: a plain capsule in the neutral field grey (no glass, no rim, no
 /// shadow), `strength` 0..1 while it grows out of its button. Its words and magnifier are laid
 /// over it by the caller.
-pub(crate) fn draw_search_field(batch: &mut Batch, pal: &Palette, _d: f32, rect: Rect, radius: f32, strength: f32) {
+pub(crate) fn draw_search_field(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, radius: f32, strength: f32) {
     batch.rect(rect, Rgba::hex(pal.raised).with_alpha(strength), radius);
+    if !pal.round || pal.square {
+        batch.outline(rect, Rgba::hex(pal.row_div).with_alpha(strength), 0.0, d);
+    }
 }
 
 /// The kit's clear mark: a round grey disc (18 dp) with a small cross cut out of it in the field's
@@ -353,7 +356,7 @@ pub(crate) fn lens_body_on_glass(pal: &Palette) -> Rgba {
 /// (the kit's `#38383A`), a shade off the white bar in light. Never tinted with the accent: the
 /// icon and word carry the accent, the capsule only lifts them.
 pub(crate) fn chosen_capsule(pal: &Palette) -> Rgba {
-    Rgba::hex(if is_dark(pal) { 0x38383A } else { 0xE9E9EE })
+    Rgba::hex(if pal.square { 0x282828 } else if is_dark(pal) { 0x38383A } else { 0xE9E9EE })
 }
 
 /// The tab bar's chosen mark. Modern with Frosted glass on: the same small lens as the
@@ -481,7 +484,7 @@ pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, ba
     let em = pal.px(Role::TabLabel, d);
     // The raised thumb is one piece that slides to the chosen part with the tab mark's spring
     // (Modern only; it is already there the first time the control is seen).
-    let place = if pal.round { manga_core::motion::knob_at(seg.track.x, seg.track.y, active as f32) } else { active as f32 };
+    let place = if pal.round && !pal.square { manga_core::motion::knob_at(seg.track.x, seg.track.y, active as f32) } else { active as f32 };
     let t0 = seg.thumbs[0];
     let thumb = Rect::new(t0.x + place * t0.w, t0.y, t0.w, t0.h);
     let mut lens_lift = -1.0f32;
@@ -542,6 +545,12 @@ pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, ba
 /// 4.5 to 1 on the chip's own grey (the soft grey is 2.7 there).
 pub(crate) fn chip_rest_ink(pal: &Palette) -> u32 {
     if is_dark(pal) || !pal.round { pal.sub } else { 0x636366 }
+}
+
+/// Hint / placeholder words inside filled neutral fields (paste, search, setup, sidebar footer):
+/// `0x636366` on the light page (4.79:1 on `raised`, 4.52:1 on `side_tone`), `pal.sub` in dark and Classic.
+pub(crate) fn field_hint_ink(pal: &Palette) -> u32 {
+    if !is_dark(pal) { 0x636366 } else { pal.sub }
 }
 
 pub(crate) fn draw_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool) {
@@ -726,8 +735,14 @@ pub(crate) fn nested_fill(pal: &Palette) -> u32 {
 /// accent, or red, when it is the main action), no shadow, no glass, no rim. Shadows and glass
 /// stay on things that float over the page. Classic keeps its own flat boxes.
 pub(crate) fn draw_nested_body(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, fill: Option<u32>) {
-    if pal.square {
-        return draw_button_body(batch, pal, d, rect, fill);
+    if !pal.round || pal.square {
+        if let Some(fill) = fill {
+            batch.rect(rect, Rgba::hex(fill), 0.0);
+        } else {
+            batch.rect(rect, Rgba::hex(0x242424), 0.0);
+            batch.outline(rect, Rgba::hex(pal.row_div), 0.0, d);
+        }
+        return;
     }
     batch.rect(rect, Rgba::hex(fill.unwrap_or_else(|| nested_fill(pal))), rect.h * 0.5);
 }
@@ -796,7 +811,7 @@ pub(crate) fn draw_play_button(batch: &mut Batch, pal: &Palette, d: f32, rect: R
 pub(crate) fn draw_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on: bool) {
     // Modern's knob slides from one end to the other with the tab mark's spring, the track
     // changing colour on the way (it is already at rest the first time the switch is seen).
-    let (t, _) = if pal.round { manga_core::motion::knob_state(sw.x, sw.y, if on { 1.0 } else { 0.0 }) } else { (if on { 1.0 } else { 0.0 }, false) };
+    let (t, _) = if pal.round && !pal.square { manga_core::motion::knob_state(sw.x, sw.y, if on { 1.0 } else { 0.0 }) } else { (if on { 1.0 } else { 0.0 }, false) };
     let (on_c, off_c) = (Rgba::hex(pal.switch_on), Rgba::hex(pal.off).with_alpha(pal.off_alpha));
     let mix = |k: usize| off_c.0[k] + (on_c.0[k] - off_c.0[k]) * t.clamp(0.0, 1.0);
     let track_c = Rgba([mix(0), mix(1), mix(2), mix(3)]);
@@ -880,8 +895,7 @@ pub(crate) fn draw_tick(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f
     let rect = Rect::new(cx - s * 0.5, cy - s * 0.5, s, s);
     if selected {
         batch.rect(rect, Rgba::hex(pal.main), s * 0.5);
-        // White in every look (Classic's main colour carries black words, but a chosen mark is white).
-        draw_check(batch, cx, cy, 14.0 * d, 2.1 * d, Rgba::hex(0xFFFFFF));
+        draw_check(batch, cx, cy, 14.0 * d, 2.1 * d, Rgba::hex(pal.on_main));
     } else {
         batch.outline(rect, Rgba::hex(pal.ring).with_alpha(pal.ring_alpha), s * 0.5, 1.5 * d);
     }

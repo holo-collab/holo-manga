@@ -572,9 +572,13 @@ fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
             st.hover_left = None;
         }
     } else if let Some((spot, _)) = st.hover {
-        let (top, bottom) = st.hover_wash_corners(spot.rect);
-        let rr = wash_r(pal, d, spot.rect);
-        batch.rect_tb(spot.rect, Rgba::hex(pal.text).with_alpha(0.08), if top { rr } else { 0.0 }, if bottom { rr } else { 0.0 });
+        if st.hover_light_allowed(spot.rect) {
+            let (top, bottom) = st.hover_wash_corners(spot.rect);
+            let rr = wash_r(pal, d, spot.rect);
+            let in_list = st.is_more_list_spot(spot.rect) || st.is_side_row_spot(spot.rect);
+            let strength = if in_list { 0.05 } else { 0.08 };
+            batch.rect_tb(spot.rect, Rgba::hex(pal.text).with_alpha(strength), if top { rr } else { 0.0 }, if bottom { rr } else { 0.0 });
+        }
     }
     if st.hover.is_none() {
         return;
@@ -697,12 +701,18 @@ fn draw_close_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
 /// The mark that removes or clears one thing in Modern, as the kit draws it: a round grey disc
 /// (20 dp) with a small cross cut out of it. Classic keeps its bare cross.
 pub(crate) fn draw_clear_mark(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f32) {
-    let r = 10.0 * d;
-    batch.rect(Rect::new(cx - r, cy - r, 2.0 * r, 2.0 * r), Rgba::hex(pal.sub).with_alpha(0.5), r);
-    let k = 3.2 * d;
-    let col = Rgba::hex(pal.card);
-    batch.stroke(cx - k, cy - k, cx + k, cy + k, 1.7 * d, col);
-    batch.stroke(cx + k, cy - k, cx - k, cy + k, 1.7 * d, col);
+    if pal.round && !pal.square {
+        let r = 10.0 * d;
+        batch.rect(Rect::new(cx - r, cy - r, 2.0 * r, 2.0 * r), Rgba::hex(pal.sub).with_alpha(0.5), r);
+        let k = 3.2 * d;
+        let col = Rgba::hex(pal.card);
+        batch.stroke(cx - k, cy - k, cx + k, cy + k, 1.7 * d, col);
+        batch.stroke(cx + k, cy - k, cx - k, cy + k, 1.7 * d, col);
+    } else {
+        let from = batch.len();
+        glass::draw_cross(batch, cx, cy, d, Rgba::hex(pal.sub));
+        glass::snap_ink_right(batch, from, cx + 10.0 * d);
+    }
 }
 
 /// A magnifier: a ring with a straight handle running down to the right.
@@ -1418,38 +1428,14 @@ pub(crate) fn draw_media_switch(gl: &manga_platform::Gl, r: &mut Renderer, batch
 /// The Library's one Continue reading item: Modern's small card at the right of the chip row
 /// (cover, "Continue reading", where it carries on, a round play button), or Classic's flat
 /// strip under the tabs. `top` and `bottom` are the strip's band (Classic only).
-fn draw_continue_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, top: f32, bottom: f32) {
+fn draw_continue_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, _top: f32, _bottom: f32) {
     let pal = palette(st);
     let d = st.density;
-    let classic = st.shown_look() == Look::Classic;
     let Some(card) = st.continue_card() else { return };
-    let Some(item) = st.continue_items.first() else { return };
-    let hovered = st.hover.is_some_and(|(h, _)| h.rect == Rect::new(card.x + st.frame_shift(), card.y, card.w, card.h));
-    if classic {
-        // The board's flat strip: a lighter band, a line under it, "CONTINUE" in accent, the
-        // title and place in one line, and a bare play mark at the right.
-        batch.rect(Rect::new(st.content_left(), top, st.content_width(), bottom - top), Rgba::hex(pal.card), 0.0);
-        batch.rect(Rect::new(st.content_left(), bottom - d, st.content_width(), d), Rgba::hex(pal.div), 0.0);
-        if hovered {
-            batch.rect(card, Rgba::hex(pal.text).with_alpha(0.05), 0.0);
-        }
-        let cy = card.y + card.h * 0.5;
-        let lead = pal.px(Role::SectionLabel, d);
-        let tx = card.x + 20.0 * d;
-        let head = "CONTINUE";
-        if st.continue_head_w.0 != d {
-            st.continue_head_w = (d, r.measure(head, lead, 200.0 * d, pal.weight(Role::SectionLabel)));
-        }
-        let hw = st.continue_head_w.1;
-        r.text(gl, batch, head, tx, cy + 4.5 * d, lead, hw + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
-        let lx = tx + hw + 14.0 * d;
-        let room = (card.x + card.w - 64.0 * d - lx).max(40.0);
-        r.text(gl, batch, &item.line, lx, cy + 5.0 * d, pal.px(Role::Body, d), room, Rgba::hex(pal.text), pal.weight(Role::Body));
-        draw_play_triangle(batch, card.x + card.w - 32.0 * d, cy, d * 1.5, Rgba::hex(pal.accent));
+    if st.continue_items.is_empty() {
         return;
     }
-    // Modern: the same card as the phone's (cover, name, where it carries on, a round play
-    // button), a computer's hover outlined.
+    let hovered = st.hover.is_some_and(|(h, _)| h.rect == Rect::new(card.x + st.frame_shift(), card.y, card.w, card.h));
     crate::library_draw::draw_continue_card(gl, r, batch, st, pal, card);
     if hovered {
         batch.outline(card, Rgba::hex(pal.accent).with_alpha(0.6), pal.r_card * d, 1.0 * d);
@@ -1958,7 +1944,9 @@ fn draw_navigation(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             batch.mark_controls();
             crate::library_draw::draw_tray(gl, r, batch, st);
         }
-    } else if !st.bottom_bar_hidden_by_keyboard() {
+    } else if !st.bottom_bar_hidden_by_keyboard()
+        && !(st.classic_flat() && st.pop_view().is_some_and(|v| v.panel.is_some() && v.rect.x <= 16.0 * st.density && v.rect.y + v.rect.h >= st.nav_bar_rect().y))
+    {
         draw_bottom_tabs(gl, r, batch, st, active);
     }
 }
@@ -1999,16 +1987,12 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     // across, 16 in from the panel's edge; the name 12 past it).
     let (lx, ly) = if modern { (panel.x + ui_parts_side_inset(d), panel.y + 20.0 * d) } else { (20.0 * d, 22.0 * d) };
     if modern {
-        if !square {
-            batch.rect(Rect::new(lx, ly, 44.0 * d, 44.0 * d), Rgba::hex(pal.accent).with_alpha(0.16), 12.0 * d);
-        }
+        batch.rect(Rect::new(lx, ly, 44.0 * d, 44.0 * d), Rgba::hex(pal.accent).with_alpha(0.16), 12.0 * d);
         let (mx, my) = (lx + 9.0 * d, ly + 8.0 * d);
         batch.outline(Rect::new(mx + 3.0 * d, my + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0, 2.0 * d);
         batch.rect(Rect::new(mx + 15.0 * d, my + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0);
         let wem = pal.px(Role::Wordmark, d);
-        // (Classic has no tile round its mark, so its name sits closer.)
-        let name_x = if square { lx + 49.0 * d } else { lx + 56.0 * d };
-        r.text(gl, batch, "Holo Manga", name_x, label_baseline(ly, 44.0 * d, wem), wem, panel.w - 88.0 * d, Rgba::hex(pal.text), pal.weight(Role::Wordmark));
+        r.text(gl, batch, "Holo Manga", lx + 56.0 * d, label_baseline(ly, 44.0 * d, wem), wem, panel.w - 88.0 * d, Rgba::hex(pal.text), pal.weight(Role::Wordmark));
     } else {
         batch.outline(Rect::new(lx + 3.0 * d, ly + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0, 2.0 * d);
         batch.rect(Rect::new(lx + 15.0 * d, ly + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0);
@@ -6501,7 +6485,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     let centred = page == SetupPage::Welcome;
     let band = matches!(page, SetupPage::Storage | SetupPage::Lists | SetupPage::Languages);
     let (text_c, sub_c, accent, on_accent) = (Rgba::hex(pal.text), Rgba::hex(pal.sub), Rgba::hex(pal.accent), Rgba::hex(pal.on_accent));
-    let ok_c = Rgba::hex(if pal.round && st.dark() { 0x6FD39A } else { pal.green });
+    let ok_c = Rgba::hex(if pal.round && !pal.square && st.dark() { 0x6FD39A } else { pal.green });
 
     // Every paragraph is split once; its line count decides where the next thing sits.
     let title_em = 28.0 * d;
@@ -6688,7 +6672,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
                 let url = st.setup_list_url(kind);
                 if url.is_empty() {
                     let hint = if i == 0 { "Paste a manga list address" } else { "Paste an anime list address" };
-                    setup_line(gl, r, batch, hint, f.x + 14.0 * d, f.y, f.h, pal.px(Role::Body, d), tw, Rgba::hex(pal.dim), pal.weight(Role::Body));
+                    setup_line(gl, r, batch, hint, f.x + 14.0 * d, f.y, f.h, pal.px(Role::Body, d), tw, Rgba::hex(glass::field_hint_ink(pal)), pal.weight(Role::Body));
                 } else {
                     setup_line(gl, r, batch, url, f.x + 14.0 * d, f.y, f.h, pal.px(Role::Body, d), tw, text_c, pal.weight(Role::Body));
                 }
@@ -6735,10 +6719,10 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
         SetupPage::Languages => {
             let s = up(l.search);
             crate::parts::draw_text_field(batch, pal, d, s, s.h * 0.5, 1.0);
-            draw_search_icon(batch, s.x + 23.0 * d, s.y + s.h * 0.5, d, Rgba::hex(pal.dim));
+            draw_search_icon(batch, s.x + 23.0 * d, s.y + s.h * 0.5, d, Rgba::hex(glass::field_hint_ink(pal)));
             let q = st.setup_lang_query.trim();
             if q.is_empty() {
-                setup_line(gl, r, batch, "Find a language", s.x + 42.0 * d, s.y, s.h, pal.px(Role::Body, d), s.w - 56.0 * d, Rgba::hex(pal.dim), pal.weight(Role::Body));
+                setup_line(gl, r, batch, "Find a language", s.x + 42.0 * d, s.y, s.h, pal.px(Role::Body, d), s.w - 56.0 * d, Rgba::hex(glass::field_hint_ink(pal)), pal.weight(Role::Body));
             } else {
                 setup_line(gl, r, batch, q, s.x + 42.0 * d, s.y, s.h, pal.px(Role::Body, d), s.w - 56.0 * d, text_c, pal.weight(Role::Body));
             }

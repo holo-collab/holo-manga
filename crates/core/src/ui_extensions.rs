@@ -382,10 +382,10 @@ impl AppState {
         let d = self.density;
         let row_h = self.ext_row_dp() * d;
         // The glass groups (both looks) and Modern's rows sit inside their card by the same shift.
-        let sh = if self.modern_look() || self.glass_page() { ui_parts::OLD_ROW_SHIFT_DP * d } else { 0.0 };
+        let sh = if self.modern() || self.glass_page() { ui_parts::OLD_ROW_SHIFT_DP * d } else { 0.0 };
         let w = if self.glass_page() { 68.0 } else { 80.0 } * d;
         let x = cx + cw - 14.0 * d - sh - w;
-        let h = if self.modern_look() { 36.0 } else { 30.0 } * d;
+        let h = 36.0 * d;
         let main = Rect::new(x, row_top + (row_h - h) * 0.5, w, h);
         // The more button is only its three dots (a plain glyph); its touch area is larger.
         let more = installed.then(|| Rect::new(x - EXT_ROW_MORE_GAP_DP * d - EXT_MORE_W_DP * d, main.y, EXT_MORE_W_DP * d, h));

@@ -116,7 +116,8 @@ fn bar_change(batch: &mut Batch, old: &(Option<Rect>, Vec<Instance>), now: Optio
 /// no slide is on, keeps this frame's page as the one a later slide will start from.
 pub(crate) fn finish(batch: &mut Batch, st: &AppState) {
     batch.mark_controls();
-    if !palette(st).round {
+    let pal = palette(st);
+    if !pal.round || pal.square {
         return;
     }
     OLD_PAGE.with(|old| match st.page_slide_now(st.width) {
