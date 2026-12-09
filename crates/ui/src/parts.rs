@@ -153,8 +153,64 @@ pub(crate) fn draw_grid_ends(
     }
     let Some(e) = g.end else { return };
     match switch {
-        Some(on) => crate::glass::draw_switch(batch, pal, d, e, on),
+        Some(on) => draw_switch(batch, pal, d, e, on),
         None => draw_row_chevron(batch, pal, d, e),
+    }
+}
+
+/// One switch drawing: Modern's animated capsule or Classic's flat square in `sw`.
+pub(crate) fn draw_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on: bool) {
+    if pal.round {
+        crate::glass::draw_switch(batch, pal, d, sw, on);
+    } else {
+        crate::glass::draw_square_switch(batch, pal, d, sw, if on { 1.0 } else { 0.0 });
+    }
+}
+
+/// One tick mark centred on `(cx, cy)`: Modern's 24 dp circle tick, or Classic's 20 dp square checkbox.
+pub(crate) fn draw_tick(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f32, selected: bool) {
+    if pal.round {
+        crate::glass::draw_tick(batch, pal, d, cx, cy, selected);
+        return;
+    }
+    let s = 20.0 * d;
+    let rect = Rect::new(cx - s * 0.5, cy - s * 0.5, s, s);
+    if selected {
+        batch.rect(rect, Rgba::hex(pal.accent), 0.0);
+        crate::glass::draw_check(batch, cx, cy, 14.0 * d, 2.1 * d, Rgba::hex(0xFFFFFF));
+    } else {
+        batch.outline(rect, Rgba::hex(pal.sub), 0.0, 1.8 * d);
+    }
+}
+
+/// A rectangular checkbox (rounded by `round_dp` in Modern, square in Classic), filled with the accent
+/// when checked or outlined in the muted grey when empty.
+pub(crate) fn draw_checkbox(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, checked: bool, round_dp: f32) {
+    let rad = if pal.round { round_dp * d } else { 0.0 };
+    if checked {
+        batch.rect(rect, Rgba::hex(pal.accent), rad);
+        crate::glass::draw_check(batch, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5, rect.h * 0.82, 2.2 * d, Rgba::hex(pal.on_accent));
+    } else {
+        batch.outline(rect, Rgba::hex(pal.sub), rad, 1.8 * d);
+    }
+}
+
+/// A tri-state or filter tick box at left edge `x` centred vertically on `cy`: empty (`0`), ticked (`1`),
+/// or excluded red cross (`2`).
+pub(crate) fn draw_tri_tick(batch: &mut Batch, pal: &Palette, x: f32, cy: f32, d: f32, state: i32) {
+    let b = Rect::new(x, cy - 9.0 * d, 18.0 * d, 18.0 * d);
+    let rad = if pal.round { 9.0 * d } else { 0.0 };
+    match state {
+        1 => {
+            batch.rect(b, Rgba::hex(pal.accent), rad);
+            crate::glass::draw_check(batch, x + 9.0 * d, cy, 13.0 * d, 2.2 * d, Rgba::hex(0xFFFFFF));
+        }
+        2 => {
+            batch.rect(b, Rgba::hex(pal.error_text), rad);
+            batch.stroke(x + 5.0 * d, cy - 4.0 * d, x + 13.0 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(0xFFFFFF));
+            batch.stroke(x + 13.0 * d, cy - 4.0 * d, x + 5.0 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(0xFFFFFF));
+        }
+        _ => batch.outline(b, Rgba::hex(pal.sub), rad, 1.8 * d),
     }
 }
 

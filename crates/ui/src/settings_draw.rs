@@ -122,7 +122,7 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
         let (tb, _) = crate::parts::row_base(pal, f.h / d, 0);
         r.text(gl, batch, name, fg.text_x, f.y + tb * d, pal.px(Role::RowTitle, d), fg.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         if let Some(e) = fg.end {
-            glass::draw_switch(batch, pal, d, e, on);
+            crate::parts::draw_switch(batch, pal, d, e, on);
         }
     }
     glass::draw_label(gl, r, batch, pal, d, left, top + g.library_label_y, label_w, "Library");
@@ -157,8 +157,8 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
         }
         if let Some(e) = rg.end {
             match kind {
-                AppearanceRow::Badges => glass::draw_switch(batch, pal, d, e, st.settings.show_unread_badges),
-                AppearanceRow::BigScreen => glass::draw_switch(batch, pal, d, e, st.big.on),
+                AppearanceRow::Badges => crate::parts::draw_switch(batch, pal, d, e, st.settings.show_unread_badges),
+                AppearanceRow::BigScreen => crate::parts::draw_switch(batch, pal, d, e, st.big.on),
                 _ if st.setting_choice_at(Appearance, i).is_some() => crate::draw_ui::draw_row_updown(batch, pal, d, e),
                 _ => crate::parts::draw_row_chevron(batch, pal, d, e),
             }

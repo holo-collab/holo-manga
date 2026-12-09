@@ -1032,46 +1032,6 @@ fn draw_modern_site_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let _ = main_id;
 }
 
-/// A switch. `x`, `y` are the top left of the 44 by 22 box Classic draws in. Modern draws
-/// its 51 by 31 switch on the same centre line with its right edge 4 dp inside that box's
-/// (the callers' boxes end 18 dp from the card's content edge, the board has 16 from the
-/// card, so this lands 16 from the card).
-fn draw_holo_switch(batch: &mut Batch, pal: &Palette, x: f32, y: f32, d: f32, on: bool) {
-    if pal.round {
-        let (w, h) = (gp::SWITCH_W_DP * d, gp::SWITCH_H_DP * d);
-        glass::draw_switch(batch, pal, d, Rect::new(x + 40.0 * d - w, y + 11.0 * d - h * 0.5, w, h), on);
-        return;
-    }
-    let w = 44.0 * d;
-    let h = 22.0 * d;
-    batch.rect(Rect::new(x, y, w, h), Rgba::hex(pal.placeholder), 0.0);
-    batch.outline(Rect::new(x, y, w, h), Rgba::hex(if on { pal.accent } else { pal.switch_off }), 0.0, 1.2 * d);
-    let tx = if on { x + w * 0.5 } else { x + 2.0 * d };
-    batch.rect(
-        Rect::new(tx, y + 2.0 * d, w * 0.5 - 2.0 * d, h - 4.0 * d),
-        Rgba::hex(if on { pal.accent } else { pal.switch_off_knob }),
-        0.0,
-    );
-}
-
-fn draw_holo_checkbox(batch: &mut Batch, pal: &Palette, x: f32, y: f32, d: f32, checked: bool) {
-    let s = 20.0 * d;
-    if pal.round {
-        // Modern: the 24 dp tick, on the same centre. Selected is the main fill with a
-        // white check, empty is a ring.
-        glass::draw_tick(batch, pal, d, x + s * 0.5, y + s * 0.5, checked);
-        return;
-    }
-    // Classic keeps its square: a chosen one is the accent filled right through with the shared white
-    // check, so it reads as chosen at a glance; an empty one is the grey outline.
-    if checked {
-        batch.rect(Rect::new(x, y, s, s), Rgba::hex(pal.accent), 0.0);
-        glass::draw_check(batch, x + s * 0.5, y + s * 0.5, 14.0 * d, 2.1 * d, Rgba::hex(0xFFFFFF));
-    } else {
-        batch.outline(Rect::new(x, y, s, s), Rgba::hex(pal.sub), 0.0, 1.8 * d);
-    }
-}
-
 /// Modern with Frosted glass on: the inline search's one glass field from Back to the cross,
 /// `m` of the way open (1 is whole). It grows out of the search button it was opened from
 /// (`motion::menu_shape`: place, size and corner move together, the glass forming in the first
@@ -1614,7 +1574,7 @@ fn draw_title_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         let ink = if item.act == manga_core::ui::TitleAct::Header { Rgba::hex(pal.sub) } else { Rgba::hex(pal.text) };
         r.text(gl, batch, &item.label, text_x, row.y + row.h * 0.5 + 5.0 * d, pal.px(Role::RowTitle, d), room, ink, pal.weight(Role::RowTitle));
         if let Some(on) = item.tick {
-            draw_holo_checkbox(batch, pal, row.x + row.w - 36.0 * d, row.y + (row.h - 20.0 * d) * 0.5, d, on);
+            crate::parts::draw_tick(batch, pal, d, row.x + row.w - 26.0 * d, row.y + row.h * 0.5, on);
         }
     }
 }
@@ -3506,7 +3466,7 @@ fn draw_migrate_confirm_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
         }
         let sw = Rect::new(px + pw - 16.0 * d - gp::SWITCH_W_DP * d, y + (row_h - gp::SWITCH_H_DP * d) * 0.5, gp::SWITCH_W_DP * d, gp::SWITCH_H_DP * d);
         r.text(gl, batch, lbl, px + 20.0 * d, label_baseline(row.y, row.h, pal.px(Role::RowTitle, d)), pal.px(Role::RowTitle, d), sw.x - px - 32.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-        glass::draw_switch(batch, pal, d, sw, *on);
+        crate::parts::draw_switch(batch, pal, d, sw, *on);
     }
 }
 
@@ -3603,26 +3563,6 @@ fn draw_source_browse(
     r.text(gl, batch, "Filter", fx + 20.0 * d, filter.y + filter.h * 0.5 + 5.0 * d, pal.px(Role::Chip, d), filter.w, fcol, pal.weight(Role::Chip));
 }
 
-/// A tick box: empty, ticked, or (for a genre left out) crossed in red.
-fn draw_filter_box(batch: &mut Batch, pal: &Palette, x: f32, cy: f32, d: f32, state: i32) {
-    let b = Rect::new(x, cy - 9.0 * d, 18.0 * d, 18.0 * d);
-    // One tick style: a circle in Modern, a square in Classic (no rounding at all).
-    let rad = if pal.round { 9.0 * d } else { 0.0 };
-    match state {
-        1 => {
-            batch.rect(b, Rgba::hex(pal.accent), rad);
-            batch.stroke(x + 4.0 * d, cy, x + 7.5 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(pal.bar));
-            batch.stroke(x + 7.5 * d, cy + 4.0 * d, x + 14.0 * d, cy - 4.5 * d, 2.2 * d, Rgba::hex(pal.bar));
-        }
-        2 => {
-            batch.rect(b, Rgba::hex(pal.error_text), rad);
-            batch.stroke(x + 5.0 * d, cy - 4.0 * d, x + 13.0 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(pal.bar));
-            batch.stroke(x + 13.0 * d, cy - 4.0 * d, x + 5.0 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(pal.bar));
-        }
-        _ => batch.outline(b, Rgba::hex(pal.sub), rad, 1.8 * d),
-    }
-}
-
 /// One filter's line: its name, and its tick box or value.
 fn draw_filter_line(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, f: &SourceFilter, x: f32, y: f32, h: f32, open: bool) {
     let pal = palette(st);
@@ -3638,11 +3578,11 @@ fn draw_filter_line(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
             batch.rect(Rect::new(x, cy, w, d), Rgba::hex(pal.div), 0.0);
         }
         SourceFilter::Checkbox { name, state } => {
-            draw_filter_box(batch, pal, x, cy, d, *state as i32);
+            crate::parts::draw_tri_tick(batch, pal, x, cy, d, *state as i32);
             r.text(gl, batch, name, x + 32.0 * d, base, pal.px(Role::RowTitle, d), w - 32.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         }
         SourceFilter::Tristate { name, state } => {
-            draw_filter_box(batch, pal, x, cy, d, *state);
+            crate::parts::draw_tri_tick(batch, pal, x, cy, d, *state);
             r.text(gl, batch, name, x + 32.0 * d, base, pal.px(Role::RowTitle, d), w - 32.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         }
         SourceFilter::Text { name, state } => {
@@ -3804,7 +3744,7 @@ fn draw_migrate_source(
     let y = hb - st.scroll_y;
     if y + all_h >= hb {
         let all = !items.is_empty() && items.iter().all(|m| st.migrate_selected.contains(&m.id));
-        draw_filter_box(batch, pal, st.width - 57.0 * d, y + all_h * 0.5, d, all as i32);
+        crate::parts::draw_tri_tick(batch, pal, st.width - 57.0 * d, y + all_h * 0.5, d, all as i32);
         let lbl = if picked > 0 { format!("{picked} of {} ticked", items.len()) } else { format!("Select all ({})", items.len()) };
         r.text(gl, batch, &lbl, 16.0 * d, y + all_h * 0.5 + 5.0 * d, pal.px(Role::SectionLabel, d), st.width - 120.0 * d, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
         r.text(gl, batch, "Tick manga to migrate many at once", 16.0 * d, y + all_h - 6.0 * d, pal.px(Role::RowDesc, d), st.width - 120.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
@@ -3846,7 +3786,7 @@ fn draw_migrate_source(
         };
         r.text(gl, batch, &sub, 62.0 * d + sh, y + 50.0 * d, pal.px(Role::RowDesc, d), st.width - 140.0 * d - 2.0 * sh, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         let ticked = st.migrate_selected.contains(&item.id);
-        draw_filter_box(batch, pal, st.width - 57.0 * d - sh, y + row_h * 0.5, d, ticked as i32);
+        crate::parts::draw_tri_tick(batch, pal, st.width - 57.0 * d - sh, y + row_h * 0.5, d, ticked as i32);
     }
     if picked > 0 {
         batch.rect(Rect::new(0.0, bar_top, st.width, st.height - bar_top), Rgba::hex(bar_fill(st, pal)), 0.0);
@@ -3889,7 +3829,7 @@ fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let cy = y + row_h * 0.5;
         let can_tick = matches!(it.state, BulkState::Found { .. } | BulkState::Searching | BulkState::Waiting);
         if can_tick {
-            draw_filter_box(batch, pal, 18.0 * d + sh, cy, d, it.include as i32);
+            crate::parts::draw_tri_tick(batch, pal, 18.0 * d + sh, cy, d, it.include as i32);
         }
         // Old title on the left, what it becomes on the right.
         let lx = 50.0 * d + sh;
@@ -5146,7 +5086,7 @@ fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             let tw = r.measure(&cnt, pal.px(Role::Chip, d), cnt_w, pal.weight(Role::Chip));
             r.text(gl, batch, &cnt, cnt_x + (cnt_w - tw) * 0.5, y + 36.0 * d, pal.px(Role::Chip, d), cnt_w, Rgba::hex(pal.accent), pal.weight(Role::Chip));
             let ticked = st.migrate_sources_selected.contains(&ms.source_id);
-            draw_filter_box(batch, pal, st.width - 47.0 * d - sh, y + 31.0 * d, d, ticked as i32);
+            crate::parts::draw_tri_tick(batch, pal, st.width - 47.0 * d - sh, y + 31.0 * d, d, ticked as i32);
         }
         let picked: Vec<_> = list.iter().filter(|m| st.migrate_sources_selected.contains(&m.source_id)).collect();
         if !picked.is_empty() {
@@ -5668,7 +5608,7 @@ pub(crate) fn draw_settings_row(
     if let Some(e) = g.end {
         let value_w = settings_value_w(r, pal, d, kind);
         match kind {
-            RowKind::Toggle(on) => glass::draw_switch(batch, pal, d, e, *on),
+            RowKind::Toggle(on) => crate::parts::draw_switch(batch, pal, d, e, *on),
             RowKind::Value(v) => {
                 if pick {
                     draw_row_updown(batch, pal, d, e);
@@ -5763,7 +5703,7 @@ fn draw_appearance_head(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let (tb, _) = crate::parts::row_base(pal, g.h / d, 0);
     r.text(gl, batch, "Frosted glass", grid.text_x, g.y + tb * d, pal.px(Role::RowTitle, d), grid.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
     if let Some(e) = grid.end {
-        glass::draw_switch(batch, pal, d, e, st.settings.frosted_glass);
+        crate::parts::draw_switch(batch, pal, d, e, st.settings.frosted_glass);
     }
 }
 
@@ -6234,18 +6174,11 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         r.text(gl, batch, &title, p.x + pad, rect.y + rect.h * 0.5 + 5.5 * d, 15.0 * d, text_w, col, palette(st).weight(Role::RowTitle));
         let cx = p.x + p.w - pad - 12.0 * d;
         let cy = rect.y + rect.h * 0.5;
-        if modern {
-            if is_mode {
-                glass::draw_tick(batch, rpal, d, cx, cy, picked);
-            } else {
-                let sw = Rect::new(p.x + p.w - pad - gp::SWITCH_W_DP * d, cy - gp::SWITCH_H_DP * d * 0.5, gp::SWITCH_W_DP * d, gp::SWITCH_H_DP * d);
-                glass::draw_switch(batch, rpal, d, sw, on == Some(true));
-            }
-        } else if is_mode {
-            // Classic's chosen mode: the shared square, filled with a white check.
-            draw_holo_checkbox(batch, &CLASSIC, cx - 10.0 * d, cy - 10.0 * d, d, picked);
+        if is_mode {
+            crate::parts::draw_tick(batch, rpal, d, cx, cy, picked);
         } else {
-            draw_holo_switch(batch, &CLASSIC, p.x + p.w - pad - 44.0 * d, cy - 11.0 * d, d, on == Some(true));
+            let sw = Rect::new(p.x + p.w - pad - gp::SWITCH_W_DP * d, cy - gp::SWITCH_H_DP * d * 0.5, gp::SWITCH_W_DP * d, gp::SWITCH_H_DP * d);
+            crate::parts::draw_switch(batch, rpal, d, sw, on == Some(true));
         }
         batch.clip_y(from, list_top, list_foot);
     }
@@ -6810,11 +6743,6 @@ fn setup_centered(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
     r.text(gl, batch, text, b.x + (b.w - tw) * 0.5, b.y + b.h * 0.5 + em * 0.36, em, b.w, col, weight);
 }
 
-fn setup_tick(batch: &mut Batch, cx: f32, cy: f32, size: f32, width: f32, col: Rgba) {
-    batch.stroke(cx - 0.32 * size, cy + 0.02 * size, cx - 0.08 * size, cy + 0.26 * size, width, col);
-    batch.stroke(cx - 0.08 * size, cy + 0.26 * size, cx + 0.36 * size, cy - 0.24 * size, width, col);
-}
-
 /// A round-cornered box in Modern, a square one in Classic.
 fn setup_box(batch: &mut Batch, pal: &Palette, d: f32, r: Rect, fill: Rgba, radius_dp: f32) {
     batch.rect(r, fill, if pal.round { radius_dp * d } else { 0.0 });
@@ -6928,7 +6856,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
                 match info.mark {
                     DoneMark::Check => {
                         batch.outline(Rect::new(mx - 10.0 * d, my - 10.0 * d, 20.0 * d, 20.0 * d), sub_c, 10.0 * d, 1.8 * d);
-                        setup_tick(batch, mx, my, 14.0 * d, 1.8 * d, sub_c);
+                        crate::glass::draw_check(batch, mx, my, 12.0 * d, 1.8 * d, sub_c);
                     }
                     DoneMark::Spinner => {
                         let ph = st.spin_phase();
@@ -6970,7 +6898,8 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
             let r1 = up(l.row_auto);
             setup_line(gl, r, batch, "Automatic backups", r1.x + 16.0 * d, r1.y, r1.h, pal.px(Role::RowTitle, d), w - 100.0 * d, text_c, pal.weight(Role::RowTitle));
             let tg = up(l.toggle);
-            draw_holo_switch(batch, pal, tg.x + if pal.round { d } else { 0.0 }, tg.y + 3.0 * d, d, on);
+            let (sw_w, sw_h) = (gp::SWITCH_W_DP * d, gp::SWITCH_H_DP * d);
+            crate::parts::draw_switch(batch, pal, d, Rect::new(tg.x + 41.0 * d - sw_w, tg.y + 14.0 * d - sw_h * 0.5, sw_w, sw_h), on);
             let r2 = up(l.row_often);
             batch.rect(Rect::new(card2.x, r1.y + r1.h, card2.w, d), Rgba::hex(pal.div), 0.0);
             setup_line(gl, r, batch, "How often", r2.x + 16.0 * d, r2.y + 14.0 * d, 18.0 * d, pal.px(Role::RowTitle, d), w - 32.0 * d, text_c, pal.weight(Role::RowTitle));
@@ -7039,7 +6968,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
                         };
                         batch.circle(cx, cy, 18.0 * d, tone.with_alpha(0.16));
                         match status {
-                            ListStatus::Loaded => setup_tick(batch, cx, cy, 20.0 * d, 2.6 * d, tone),
+                            ListStatus::Loaded => crate::glass::draw_check(batch, cx, cy, 18.0 * d, 2.6 * d, tone),
                             ListStatus::Failed(_) => {
                                 batch.stroke(cx, cy - 6.0 * d, cx, cy + 1.5 * d, 2.4 * d, tone);
                                 batch.circle(cx, cy + 6.0 * d, 1.5 * d, tone);
@@ -7090,12 +7019,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
                     batch.rect(Rect::new(row.x, row.y - d, row.w, d), Rgba::hex(pal.div), 0.0);
                 }
                 let b = Rect::new(row.x + 16.0 * d, row.y + 11.0 * d, 22.0 * d, 22.0 * d);
-                if o.selected {
-                    batch.rect(b, accent, if pal.round { 6.0 * d } else { 0.0 });
-                    setup_tick(batch, b.x + 11.0 * d, b.y + 11.0 * d, 18.0 * d, 2.2 * d, on_accent);
-                } else {
-                    batch.outline(b, sub_c, if pal.round { 6.0 * d } else { 0.0 }, 1.8 * d);
-                }
+                crate::parts::draw_checkbox(batch, pal, d, b, o.selected, 6.0);
                 let hw = if o.hint { r.measure(hint, pal.px(Role::RowDesc, d), 200.0 * d, pal.weight(Role::RowDesc)) } else { 0.0 };
                 setup_line(gl, r, batch, &o.name, row.x + 50.0 * d, row.y, row.h, pal.px(Role::RowTitle, d), w - 50.0 * d - 16.0 * d - hw - 12.0 * d, text_c, pal.weight(Role::RowTitle));
                 if o.hint {

@@ -95,7 +95,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
                 rule(batch, row);
                 label(r, batch, row, text, ink, room - gp::SWITCH_W_DP * d);
                 let sw = Rect::new(row.x + row.w - pad - gp::SWITCH_W_DP * d, row.y + (row.h - gp::SWITCH_H_DP * d) * 0.5, gp::SWITCH_W_DP * d, gp::SWITCH_H_DP * d);
-                glass::draw_switch(batch, pal, d, sw, on);
+                crate::parts::draw_switch(batch, pal, d, sw, on);
             }
         }
     }

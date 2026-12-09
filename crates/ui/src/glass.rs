@@ -828,21 +828,7 @@ pub(crate) fn draw_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on
     let mix = |k: usize| off_c.0[k] + (on_c.0[k] - off_c.0[k]) * t.clamp(0.0, 1.0);
     let track_c = Rgba([mix(0), mix(1), mix(2), mix(3)]);
     if pal.square {
-        // Classic's switch in the box Modern's has: flat and square, read at once as a switch. Off is a dark
-        // track with a grey edge and a grey square knob at the left; on is the track filled with the accent
-        // and a light square knob at the right, with the same grey edge as off (so the two are one size). The off edge and knob are the grey of the rows' own words, so
-        // they stand well clear of the track, and the two states differ in the fill as much as in the knob.
-        let on_t = t.clamp(0.0, 1.0);
-        let mixc = |a: u32, b: u32| {
-            let (a, b) = (Rgba::hex(a), Rgba::hex(b));
-            Rgba([a.0[0] + (b.0[0] - a.0[0]) * on_t, a.0[1] + (b.0[1] - a.0[1]) * on_t, a.0[2] + (b.0[2] - a.0[2]) * on_t, 1.0])
-        };
-        batch.rect(sw, mixc(pal.placeholder, pal.accent), 0.0);
-        batch.outline(sw, Rgba::hex(pal.sub), 0.0, 1.5 * d);
-        let pad = 3.0 * d;
-        let kw = sw.h - 2.0 * pad;
-        let kx = sw.x + pad + (sw.w - kw - 2.0 * pad) * on_t;
-        batch.rect(Rect::new(kx, sw.y + pad, kw, kw), mixc(pal.sub, pal.text), 0.0);
+        draw_square_switch(batch, pal, d, sw, t.clamp(0.0, 1.0));
         return;
     }
     if pal.round {
@@ -855,6 +841,20 @@ pub(crate) fn draw_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on
     let kx = ox + (nx - ox) * t;
     batch.glow(Rect::new(kx - kr, ky - kr + 2.0 * d, kr * 2.0, kr * 2.0), Rgba::hex(0x000000).with_alpha(0.25), kr, 4.0 * d);
     batch.circle(kx, ky, kr, Rgba::hex(0xFFFFFF));
+}
+
+/// Classic's flat square switch in `sw`, at `on_t` between off (0) and on (1).
+pub(crate) fn draw_square_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on_t: f32) {
+    let mixc = |a: u32, b: u32| {
+        let (a, b) = (Rgba::hex(a), Rgba::hex(b));
+        Rgba([a.0[0] + (b.0[0] - a.0[0]) * on_t, a.0[1] + (b.0[1] - a.0[1]) * on_t, a.0[2] + (b.0[2] - a.0[2]) * on_t, 1.0])
+    };
+    batch.rect(sw, mixc(pal.placeholder, pal.accent), 0.0);
+    batch.outline(sw, Rgba::hex(pal.sub), 0.0, 1.5 * d);
+    let pad = 3.0 * d;
+    let kw = sw.h - 2.0 * pad;
+    let kx = sw.x + pad + (sw.w - kw - 2.0 * pad) * on_t;
+    batch.rect(Rect::new(kx, sw.y + pad, kw, kw), mixc(pal.sub, pal.text), 0.0);
 }
 
 /// Modern's switch: a wide track with a white capsule knob, wider than tall, filling the track's
