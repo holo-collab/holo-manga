@@ -5,6 +5,7 @@
 #import <UIKit/UIKit.h>
 #import <CoreVideo/CoreVideo.h>
 #import <CoreMedia/CoreMedia.h>
+#import <VideoToolbox/VideoToolbox.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -149,6 +150,18 @@ void hv_state(void *h, HvState *o) {
     if (it.status == AVPlayerItemStatusFailed || v.player.status == AVPlayerStatusFailed) {
         o->failed = 1;
         describe(it.error ?: v.player.error, o->err, sizeof(o->err));
+    }
+    // AV1 on a chip with no AV1 decoder plays as black with no error: said plainly instead.
+    if (!o->failed && it.status == AVPlayerItemStatusReadyToPlay && !VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)) {
+        for (AVPlayerItemTrack *tr in it.tracks) {
+            if (![tr.assetTrack.mediaType isEqualToString:AVMediaTypeVideo]) continue;
+            for (id fd in tr.assetTrack.formatDescriptions) {
+                if (CMFormatDescriptionGetMediaSubType((__bridge CMFormatDescriptionRef)fd) == kCMVideoCodecType_AV1) {
+                    o->failed = 1;
+                    strlcpy(o->err, "This iPhone can't play AV1 video. Try another server or quality", sizeof(o->err));
+                }
+            }
+        }
     }
     CMTime t = it.currentTime;
     o->pos_ms = CMTIME_IS_NUMERIC(t) ? (int64_t)(CMTimeGetSeconds(t) * 1000.0) : 0;
