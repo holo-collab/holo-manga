@@ -62,6 +62,16 @@ const ALL_IPHONE_SHAPES: &[Shape] = &[
     Shape { name: "iphone-16-pro-max-land", w: 956.0, h: 440.0, d: 3.0, top: 0.0, bot: 21.0, left: 62.0, right: 62.0, desktop: false, iphone: true, landscape: true },
 ];
 
+const ALL_ANDROID_SHAPES: &[Shape] = &[
+    Shape { name: "android-small", w: 320.0, h: 568.0, d: 2.0, top: 24.0, bot: 48.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false },
+    Shape { name: "phone", w: 360.0, h: 720.0, d: 3.0, top: 28.0, bot: 16.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false },
+    Shape { name: "android-frac", w: 412.0, h: 915.0, d: 2.625, top: 32.0, bot: 24.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false },
+    Shape { name: "android-tall", w: 360.0, h: 880.0, d: 3.0, top: 36.0, bot: 24.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false },
+    Shape { name: "android-fold", w: 691.2, h: 829.44, d: 1.5625, top: 28.0, bot: 20.0, left: 0.0, right: 0.0, desktop: false, iphone: false, landscape: false },
+    Shape { name: "android-small-land", w: 568.0, h: 320.0, d: 2.0, top: 0.0, bot: 0.0, left: 24.0, right: 48.0, desktop: false, iphone: false, landscape: true },
+    Shape { name: "android-std-land", w: 720.0, h: 360.0, d: 3.0, top: 0.0, bot: 16.0, left: 28.0, right: 0.0, desktop: false, iphone: false, landscape: true },
+];
+
 fn configure(st: &mut AppState, s: &Shape, look: Look, dark: bool) {
     st.set_base_density(s.d);
     st.width = s.w * s.d;
@@ -260,18 +270,20 @@ fn rendered_pages_and_modals_keep_bars_and_buttons_clear_across_shapes() {
     assert!(errs.is_empty(), "rendered page/modal violations ({}):\n{}", errs.len(), errs.join("\n"));
 }
 
-#[test]
-fn rendered_step2_pages_on_every_iphone_shape() {
+fn check_rendered_step2_shapes(shapes: &[Shape]) -> Vec<String> {
     use manga_core::addons::Addon;
     use manga_core::model::ExtensionRepo;
     use manga_core::player::PlayerPanel;
     use manga_core::ui::{BrowseSubTab, TitleMenu};
     use manga_core::ui::modal_samples::file_tracks_player;
 
-    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    let Some((gl, mut r, mut pages)) = gpu() else {
+        eprintln!("no graphics card: skipped");
+        return Vec::new();
+    };
     let mut errs = Vec::new();
     for (look, dark) in [(Look::Modern, true), (Look::Modern, false), (Look::Classic, true)] {
-        for s in ALL_IPHONE_SHAPES {
+        for s in shapes {
             let setup = SampleSetup { look, frosted: true, width: s.w * s.d, height: s.h * s.d, density: s.d, desktop: false };
 
             // 1. Player failure card & slow-source card
@@ -363,9 +375,11 @@ fn rendered_step2_pages_on_every_iphone_shape() {
                 let inst = render_settled(&gl, &mut r, &mut pages, &mut st);
                 let ctx = format!("{} {:?} dark={} settings-secure-dns", s.name, look, dark);
                 check_shapes_in_bounds(&mut errs, &ctx, &inst, st.window_w(), st.height, false, false);
-                let bar = st.nav_bar_rect();
-                if bar.y + bar.h > st.height - st.bot_ins + 0.5 {
-                    errs.push(format!("{ctx}: nav_bar bottom {:.1} > {:.1}", bar.y + bar.h, st.height - st.bot_ins));
+                if st.floating_bar() || (!st.desktop && st.bar_tab().is_some() && !st.use_nav_rail()) {
+                    let bar = st.nav_bar_rect();
+                    if bar.y + bar.h > st.height - st.bot_ins + 0.5 {
+                        errs.push(format!("{ctx}: nav_bar bottom {:.1} > {:.1}", bar.y + bar.h, st.height - st.bot_ins));
+                    }
                 }
                 let _ = db;
             }
@@ -389,13 +403,20 @@ fn rendered_step2_pages_on_every_iphone_shape() {
                 let _ = db;
             }
 
-            // 6. Add-ons page (TranslationPack on iPhone)
+            // 6. Add-ons page
             {
                 let db = MangaDb::open_in_memory().unwrap();
                 let mut st = AppState::new(s.d);
                 configure(&mut st, s, look, dark);
                 st.settings.setup_done = true;
-                st.addons_unavailable = vec![Addon::Torrentio];
+                if s.iphone {
+                    st.addons_unavailable = vec![Addon::Torrentio];
+                } else {
+                    st.addons.qualcomm_chip = true;
+                    st.torrentio_ready = true;
+                    st.addons.tio_update.offer = Some("1.2.0".into());
+                    st.on_addon_disk(Addon::Torrentio, 42_000_000);
+                }
                 st.screen = Screen::Main(MainTab::More);
                 st.open_addons();
                 st.fit_frame();
@@ -406,5 +427,17 @@ fn rendered_step2_pages_on_every_iphone_shape() {
             }
         }
     }
+    errs
+}
+
+#[test]
+fn rendered_step2_pages_on_every_iphone_shape() {
+    let errs = check_rendered_step2_shapes(ALL_IPHONE_SHAPES);
     assert!(errs.is_empty(), "rendered step2 iPhone violations ({}):\n{}", errs.len(), errs.join("\n"));
+}
+
+#[test]
+fn rendered_step2_pages_on_every_android_shape() {
+    let errs = check_rendered_step2_shapes(ALL_ANDROID_SHAPES);
+    assert!(errs.is_empty(), "rendered step2 Android violations ({}):\n{}", errs.len(), errs.join("\n"));
 }

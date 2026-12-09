@@ -309,11 +309,10 @@ fn modals_stay_inside_safe_areas_on_every_shape() {
     assert!(errs.is_empty(), "modal shape violations ({}):\n{}", errs.len(), errs.join("\n"));
 }
 
-#[test]
-fn step2_new_pages_and_states_stay_inside_safe_areas_on_iphones() {
+fn check_step2_shapes<'a>(shapes: impl Iterator<Item = &'a Shape>) -> Vec<String> {
     use super::modal_samples::{file_tracks_player, library};
     let mut errs = Vec::new();
-    for s in SHAPES.iter().filter(|s| s.iphone) {
+    for s in shapes {
         for look in [Look::Modern, Look::Classic] {
             let setup = SampleSetup { look, frosted: true, width: s.w * s.d, height: s.h * s.d, density: s.d, desktop: false };
 
@@ -435,15 +434,20 @@ fn step2_new_pages_and_states_stay_inside_safe_areas_on_iphones() {
                 assert!(st.repo_extensions.iter().any(|e| e.pkg == "pkg.a" && e.stand_in), "{ctx}: stand-in missing");
             }
 
-            // 6. Add-ons page (TranslationPack on iPhone, plus empty state)
+            // 6. Add-ons page (TranslationPack on iPhone; all phone add-ons on Android, plus empty state)
             for empty in [false, true] {
                 let (_db, mut st) = library(setup, 1);
                 configure(&mut st, s, look);
-                st.addons_unavailable = if empty {
-                    vec![crate::addons::Addon::TranslationPack, crate::addons::Addon::Torrentio]
+                if empty {
+                    st.addons_unavailable = vec![crate::addons::Addon::TranslationPack, crate::addons::Addon::Torrentio];
+                } else if s.iphone {
+                    st.addons_unavailable = vec![crate::addons::Addon::Torrentio];
                 } else {
-                    vec![crate::addons::Addon::Torrentio]
-                };
+                    st.addons.qualcomm_chip = true;
+                    st.torrentio_ready = true;
+                    st.addons.tio_update.offer = Some("1.2.0".into());
+                    st.on_addon_disk(crate::addons::Addon::Torrentio, 42_000_000);
+                }
                 st.screen = Screen::Main(MainTab::More);
                 st.open_addons();
                 st.fit_frame();
@@ -468,5 +472,17 @@ fn step2_new_pages_and_states_stay_inside_safe_areas_on_iphones() {
             }
         }
     }
+    errs
+}
+
+#[test]
+fn step2_new_pages_and_states_stay_inside_safe_areas_on_iphones() {
+    let errs = check_step2_shapes(SHAPES.iter().filter(|s| s.iphone));
     assert!(errs.is_empty(), "step2 iPhone shape violations ({}):\n{}", errs.len(), errs.join("\n"));
+}
+
+#[test]
+fn step2_new_pages_and_states_stay_inside_safe_areas_on_android_phones() {
+    let errs = check_step2_shapes(SHAPES.iter().filter(|s| !s.iphone && !s.desktop));
+    assert!(errs.is_empty(), "step2 Android shape violations ({}):\n{}", errs.len(), errs.join("\n"));
 }
