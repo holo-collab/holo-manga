@@ -345,3 +345,22 @@ fn modern_descriptions_are_one_line_unless_the_row_is_marked_two() {
     cl.screen = Screen::Main(MainTab::More);
     assert!(cl.more_infos().iter().all(|i| near(i.h, (if i.desc.is_empty() { gp::ROW_MIN_ONE_DP } else { gp::ROW_MIN_TWO_DP }) * d)), "Classic has Modern\'s rows");
 }
+
+#[test]
+fn a_chosen_rows_words_sit_the_usual_inset_inside_its_highlight_and_sheets_share_one_content_inset() {
+    // The highlight stands HILITE from the sheet's edge and the words CONTENT from it: the words are the row's usual 16 inside.
+    assert_eq!(gp::SHEET_CONTENT_DP - gp::SHEET_HILITE_INSET_DP, gp::ROW_PAD_X_DP);
+    let d = 3.0;
+    let sheet = Rect::new(24.0, 1000.0, 1032.0, 800.0);
+    let bar = gp::sheet_bar(sheet, d);
+    assert_eq!(bar.close.x, sheet.x + gp::SHEET_CONTENT_DP * d, "the round X is on the content's left edge");
+}
+
+#[test]
+fn a_row_end_button_keeps_the_rows_side_padding_clear_of_the_words() {
+    let d = 3.0;
+    let row = Rect::new(0.0, 0.0, 1000.0, 168.0);
+    let g = gp::row_grid(row, gp::RowLead::None, gp::RowEnd::Button(250.0), d);
+    let end = g.end.unwrap();
+    assert!(end.x - (g.text_x + g.text_w) >= gp::ROW_PAD_X_DP * d - 0.01, "the words stop at least 16 dp before the button");
+}

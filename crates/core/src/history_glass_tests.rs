@@ -383,3 +383,13 @@ fn the_magnifier_opens_the_search_box_and_typing_filters_the_rows() {
     assert_eq!(items(&mut st), 1, "the chapter's name counts too");
     assert_eq!(st.history.len(), 3, "the entries themselves stay");
 }
+
+#[test]
+fn a_question_box_is_centred_in_the_free_area_between_the_safe_areas() {
+    let (db, mut st) = phone(Look::Modern);
+    let hb = st.header_rects().boxes[1];
+    tap_rect(&mut st, &db, hb, 1000);
+    let (b, _) = st.history_dialog_rects().expect("the question is up");
+    let (top, free) = st.question_area();
+    assert!((b.y + b.h * 0.5 - (top + free * 0.5)).abs() < 0.51, "centre {} against the middle {}", b.y + b.h * 0.5, top + free * 0.5);
+}

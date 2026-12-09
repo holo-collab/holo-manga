@@ -586,3 +586,12 @@ fn with_nothing_loaded_the_repositories_row_stands_where_every_sub_pages_first_c
     assert!(st.glass_page());
     assert_eq!(st.ext_manage_row_y(0), (gp::PAGE_TOP_DP + gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * 3.0, "its label is PAGE_TOP_DP under the header row, the card right under the label");
 }
+
+#[test]
+fn the_repository_buttons_end_on_the_cards_one_trailing_edge() {
+    let (_db, mut st) = browse(Look::Modern);
+    st.repos = vec![ExtensionRepo { id: 1, url: "https://repo.example/index.min.json".into(), name: "Example".into() }];
+    let (card, remove) = (st.repo_card_rect(0), st.repo_remove_rect(0));
+    assert_eq!(card.x + card.w - (remove.x + remove.w), 16.0 * st.density, "16 dp from the card's edge, like every trailing control");
+    assert!(card.y + card.h - (remove.y + remove.h) >= 16.0 * st.density, "and clear of the foot's corner");
+}
