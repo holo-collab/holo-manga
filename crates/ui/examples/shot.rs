@@ -1325,6 +1325,52 @@ pub fn print_audit(size: &str, all: &[(String, PageAudit)]) {
     }
 }
 
+fn audit_matrix_shapes(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, look: Look, dark: bool) -> usize {
+    let mut flags = 0usize;
+    let eps = 1.0f32;
+    for &size in &MATRIX_DEVICES {
+        let land = size.ends_with("-land");
+        let pages_to_check: &[&str] = if land {
+            &["reader", "reader-settings", "player", "video-error"]
+        } else {
+            &["setup-welcome", "setup-lists", "setup-languages", "setup-done", "library", "toast-undo", "alert", "library-filter", "modal-DownloadSheet"]
+        };
+        for &page in pages_to_check {
+            let o = Opt { page: page.into(), size: size.into(), look, dark, ..Opt::default() };
+            let (_db, mut st) = setup(&o);
+            let (_w, _h, _px, inst) = render(gl, r, pages, &mut st, &o);
+            if st.floating_bar() || (!st.desktop && st.bar_tab().is_some() && !st.use_nav_rail()) {
+                let bar = st.nav_bar_rect();
+                if bar.y + bar.h > st.height - st.bot_ins + eps {
+                    println!("flag shape {size} {page}: nav_bar bottom {:.1} > {:.1}", bar.y + bar.h, st.height - st.bot_ins);
+                    flags += 1;
+                }
+            }
+            if let Some((_k, mut m)) = st.modal_shape() {
+                m.x += st.frame_shift();
+                if m.x < st.left_ins - eps || m.x + m.w > st.window_w() - st.right_ins + eps || m.y < st.top_ins - eps || m.y + m.h > st.height - st.bot_ins + eps {
+                    println!("flag shape {size} {page}: modal ({:.1},{:.1},{:.1},{:.1}) violates safe area", m.x, m.y, m.w, m.h);
+                    flags += 1;
+                }
+            }
+            if page.starts_with("setup-") || land {
+                for i in &inst {
+                    if i.color[3] > 0.01 && i.params[3] == KIND_GLYPH && i.rect[2] > 0.0 && i.rect[3] > 0.0 {
+                        let [x, y, w, h] = i.rect;
+                        if x < st.left_ins - 2.0 || x + w > st.window_w() - st.right_ins + 2.0 || y < st.top_ins - 2.0 || y + h > st.height - st.bot_ins + 2.0 {
+                            println!("flag shape {size} {page}: glyph ({x:.1},{y:.1},{w:.1},{h:.1}) outside safe area");
+                            flags += 1;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("\nmatrix shapes {}: {} flagged", MATRIX_DEVICES.len(), flags);
+    flags
+}
+
 fn save_png(path: &str, w: u32, h: u32, px: &[u8]) {
     assert!(px.iter().any(|&b| b != 0), "{path}: drew nothing");
     if let Some(p) = std::path::Path::new(path).parent() {
@@ -1500,14 +1546,16 @@ fn main() {
             let look = if args.iter().any(|a| a == "classic") { Look::Classic } else { Look::Modern };
             let dark = !args.iter().any(|a| a == "light");
             let mut counts = Vec::new();
-            // The same three sizes, under the same names, as the spacing test.
-            let sizes: Vec<(&str, &str)> = if std::env::var("SHOT_DENSITY").is_ok() { vec![("px1080", "px1080")] } else { vec![("tall", "tall"), ("tall-iphone", "tall-iphone"), ("tall-desktop", "tall-desktop")] };
+            // The same three sizes, under the same names, as the spacing test, plus small phone.
+            let sizes: Vec<(&str, &str)> = if std::env::var("SHOT_DENSITY").is_ok() { vec![("px1080", "px1080")] } else { vec![("tall", "tall"), ("tall-small", "tall-small"), ("tall-iphone", "tall-iphone"), ("tall-desktop", "tall-desktop")] };
             for (name, size) in sizes {
                 println!("\n=== {name} ===");
                 let all = audit_all_in(&gl, &mut r, &mut pages, look, size, dark);
                 print_audit(name, &all);
                 counts.push(format!("{name} {}", flags(&all).len()));
             }
+            let shape_flags = audit_matrix_shapes(&gl, &mut r, &mut pages, look, dark);
+            counts.push(format!("shapes {}", shape_flags));
             println!("\nflags: {}", counts.join(" | "));
         }
         "gaps" => {
