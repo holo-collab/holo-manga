@@ -1523,3 +1523,24 @@ fn the_shrunk_bar_is_as_wide_as_the_measured_word_needs_and_as_tall_and_low_as_t
         assert!(est >= t.label().chars().count() as f32 * 6.0 * d, "{t:?}");
     }
 }
+
+/// The computer's filter panel hangs from its button, its right edge in line with the header capsule's, and
+/// stays inside the window, at a wide and at a narrow width.
+#[test]
+fn the_computer_filter_panel_is_right_aligned_with_the_header_capsule_and_fits() {
+    for w in [1280.0, 760.0] {
+        let (_db, mut st) = library(Look::Modern, 4);
+        st.desktop = true;
+        st.density = 1.0;
+        st.width = w;
+        st.window_width = w;
+        st.height = 800.0;
+        st.lib_sheet_open = true;
+        let Some(p) = st.lib_panel().filter(|p| p.bar.is_none()) else { continue };
+        let cap = st.header_rects().trailing.expect("capsule");
+        let a = st.lib_anchor();
+        assert!((p.panel.x + p.panel.w - (cap.x + cap.w)).abs() < 1.0, "{w}: right edges in line");
+        assert!(p.panel.y - (a.y + a.h) < 16.0, "{w}: close to its button");
+        assert!(p.panel.x >= 0.0 && p.panel.x + p.panel.w <= w, "{w}: inside the window");
+    }
+}

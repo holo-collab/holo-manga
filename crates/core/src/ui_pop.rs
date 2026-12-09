@@ -216,7 +216,10 @@ impl AppState {
             let w = (360.0 * d).min(self.width - 2.0 * side);
             let head = (12.0 + gp::SEG_H_DP + 8.0) * d;
             let x_lo = (self.content_left() + 8.0 * d).max(side);
-            let panel = self.place_menu(anchor, anchor.x + anchor.w - w, x_lo, w, head + body + gp::MENU_PAD_Y_DP * d);
+            // Right edge in line with the right edge of the header's button capsule (the page's inset edge), so
+            // the panel stays under its button and never reaches the chips on the left.
+            let right = self.header_rects().trailing.map_or(anchor.x + anchor.w, |t| t.x + t.w);
+            let panel = self.place_menu(anchor, right - w, x_lo, w, head + body + gp::MENU_PAD_Y_DP * d);
             (panel, None, gp::segmented(panel.x + 12.0 * d, panel.y + 12.0 * d, panel.w - 24.0 * d, 3, d), panel.y + head)
         } else {
             let head = (gp::SEG_H_DP + 8.0) * d;
