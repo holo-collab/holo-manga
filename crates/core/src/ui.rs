@@ -10722,25 +10722,16 @@ mod auto_backup_tests;
 /// Android, plus a little steady friction, so it comes to a clean stop instead of crawling a
 /// pixel at a time for a second or two at the end.
 pub fn glide_step(v: f32, dt: f32, density: f32) -> f32 {
-    #[cfg(target_os = "ios")]
-    {
-        let _ = density;
-        crate::ios_scroll::glide(v, dt).1
-    }
-    #[cfg(not(target_os = "ios"))]
-    {
-        let decay = if v.abs() > 2400.0 * density { 1.35 } else { 1.65 };
-        let slowed = v * (-decay * dt).exp();
-        let friction = 90.0 * density * dt;
-        if slowed.abs() <= friction { 0.0 } else { slowed - friction * slowed.signum() }
-    }
+    let decay = if v.abs() > 2400.0 * density { 1.35 } else { 1.65 };
+    let slowed = v * (-decay * dt).exp();
+    let friction = 90.0 * density * dt;
+    if slowed.abs() <= friction { 0.0 } else { slowed - friction * slowed.signum() }
 }
 
+/// The iPhone glides as far as every other platform: a flick must carry the list the same
+/// distance on both phones.
 fn glide_distance(v: f32, dt: f32) -> f32 {
-    #[cfg(target_os = "ios")]
-    { crate::ios_scroll::glide(v, dt).0 }
-    #[cfg(not(target_os = "ios"))]
-    { v * dt }
+    v * dt
 }
 
 #[cfg(test)]

@@ -20,7 +20,11 @@ impl Velocity {
     }
 
     pub fn get(&self, now: u64) -> (f32, f32) {
-        let (Some(a), Some(b)) = (self.samples.front(), self.samples.back()) else { return (0.0, 0.0) };
+        // The speed at the moment of release: a flick speeds up as the finger leaves, so the
+        // average over the whole kept stretch comes out too slow and the list travels less
+        // than the same flick on Android. Only the last few samples count.
+        let Some(b) = self.samples.back() else { return (0.0, 0.0) };
+        let Some(a) = self.samples.iter().find(|s| b.0 - s.0 <= 40) else { return (0.0, 0.0) };
         if now.saturating_sub(b.0) > 50 || a.0 == b.0 { return (0.0, 0.0); }
         let seconds = (b.0 - a.0) as f32 / 1000.0;
         ((b.1 - a.1) / seconds, (b.2 - a.2) / seconds)
@@ -47,6 +51,16 @@ mod tests {
         assert_eq!(v.get(1200), (0.0, 0.0));
         v.clear();
         assert_eq!(v.get(1200), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_flick_that_speeds_up_reports_its_release_speed() {
+        let mut v = Velocity::default();
+        // Slow start, fast end: the last stretch moves three points a millisecond.
+        for ms in (1000..=1056).step_by(8) { v.add(ms, 0.0, (ms - 1000) as f32 * 0.5); }
+        for ms in (1064..=1096).step_by(8) { v.add(ms, 0.0, 28.0 + (ms - 1056) as f32 * 3.0); }
+        let speed = v.get(1100).1;
+        assert!(speed > 2900.0, "{speed}");
     }
 
     #[test]
