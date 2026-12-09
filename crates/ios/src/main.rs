@@ -26,6 +26,8 @@ mod host;
 mod js;
 mod local_files;
 mod paths;
+#[cfg(any(target_os = "ios", test))]
+mod pacing;
 mod runner;
 mod script;
 mod subs;

@@ -56,6 +56,7 @@ cat > "$app/Info.plist" <<PLIST
 <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
 <key>UIStatusBarStyle</key><string>UIStatusBarStyleDefault</string>
 <key>UIApplicationSupportsIndirectInputEvents</key><true/>
+<key>CADisableMinimumFrameDurationOnPhone</key><true/>
 <key>UIFileSharingEnabled</key><true/>
 <key>UIBackgroundModes</key><array><string>processing</string></array>
 <key>BGTaskSchedulerPermittedIdentifiers</key><array><string>$id.update</string><string>$id.backup</string></array>

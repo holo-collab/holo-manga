@@ -10,7 +10,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, ProtocolObject};
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes, NSSet, NSString, NSTimer, NSValue, ns_string};
-use objc2_quartz_core::{CADisplayLink, CAMetalLayer};
+use objc2_quartz_core::{CADisplayLink, CAMetalLayer, CAFrameRateRange, CACurrentMediaTime};
 use objc2_ui_kit::{
     UIAccessibilityIsReduceMotionEnabled, UIApplication, UIApplicationDelegate, UIColor, UIControlEvents, UIEvent, UIFont, UIKeyboardFrameEndUserInfoKey, UIKeyboardType, UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UIInterfaceOrientationMask, UIKeyboardAppearance, UIKeyboardWillChangeFrameNotification, UIGestureRecognizerState, UIOpenURLContext, UIPasteboard, UIPinchGestureRecognizer, UIRectEdge, UIResponder, UIScreenEdgePanGestureRecognizer, UIReturnKeyType, UIScene,
     UISceneConnectionOptions, UISceneSession, UIScreen, UIStatusBarStyle, UITextAutocapitalizationType, UITextAutocorrectionType, UITextBorderStyle, UITextField, UITextFieldDelegate, UITextSpellCheckingType, UITouch, UITraitCollection,
@@ -36,7 +36,7 @@ pub enum Phase {
 #[derive(Debug)]
 pub enum Ev {
     /// A finger, in points.
-    Touch { phase: Phase, id: usize, x: f32, y: f32 },
+    Touch { phase: Phase, id: usize, x: f32, y: f32, ms: u64 },
     /// How far the keyboard rises from the bottom of the screen, in points (0 when it is down).
     Keyboard(f32),
     /// A text field's letters changed (`submit`: the return key was pressed).
@@ -124,8 +124,17 @@ define_class!(
         }
 
         #[unsafe(method(touchesMoved:withEvent:))]
-        fn touches_moved(&self, touches: &NSSet<UITouch>, _e: Option<&UIEvent>) {
-            self.touches(touches, Phase::Move);
+        fn touches_moved(&self, touches: &NSSet<UITouch>, e: Option<&UIEvent>) {
+            for touch in touches.iter() {
+                let id = Retained::as_ptr(&touch) as usize;
+                if let Some(samples) = e.and_then(|e| e.coalescedTouchesForTouch(&touch)).filter(|s| s.count() > 0) {
+                    for sample in samples.iter() {
+                        self.touch(&sample, Phase::Move, id);
+                    }
+                } else {
+                    self.touch(&touch, Phase::Move, id);
+                }
+            }
         }
 
         #[unsafe(method(touchesEnded:withEvent:))]
@@ -163,9 +172,17 @@ define_class!(
 impl HoloView {
     fn touches(&self, touches: &NSSet<UITouch>, phase: Phase) {
         for t in touches.iter() {
-            let p = t.locationInView(Some(self));
-            post(Ev::Touch { phase, id: Retained::as_ptr(&t) as usize, x: p.x as f32, y: p.y as f32 });
+            self.touch(&t, phase, Retained::as_ptr(&t) as usize);
         }
+    }
+
+    fn touch(&self, t: &UITouch, phase: Phase, id: usize) {
+        let p = t.locationInView(Some(self));
+        // UIKit stamps samples in uptime seconds. Preserve their spacing when queued events
+        // are drained together; the core's timers use epoch milliseconds.
+        let age_ms = ((CACurrentMediaTime() - t.timestamp()).max(0.0) * 1000.0).round() as u64;
+        let ms = crate::app::now_ms().saturating_sub(age_ms);
+        post(Ev::Touch { phase, id, x: p.x as f32, y: p.y as f32, ms });
     }
 }
 
@@ -210,8 +227,16 @@ define_class!(
 
     impl Ticker {
         #[unsafe(method(tick:))]
-        fn tick(&self, _link: &AnyObject) {
-            crate::app::tick();
+        fn tick(&self, link: &CADisplayLink) {
+            let target = link.targetTimestamp();
+            let period = target - link.timestamp();
+            with_ui(|ui| {
+                let hz = if period > 0.0 { (1.0 / period).round() as u32 } else { 0 };
+                if ui.link_hz.replace(hz) != hz {
+                    log::info!("DISPLAY_LINK actual_hz={hz} period_ms={:.3} preferred_hz=120", period * 1000.0);
+                }
+            });
+            crate::app::tick_frame((target * 1e9) as i64, period as f32);
         }
 
         /// Two fingers pinching.
@@ -368,6 +393,7 @@ pub struct Ui {
     hints: RefCell<(String, String)>,
     ticker: Retained<Ticker>,
     link: Retained<CADisplayLink>,
+    link_hz: std::cell::Cell<u32>,
     #[allow(dead_code)]
     window: Retained<UIWindow>,
     #[allow(dead_code)]
@@ -462,9 +488,13 @@ fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
 
     // The frame clock. It runs only while something moves; the timer looks in a few times a second.
     let link = unsafe { CADisplayLink::displayLinkWithTarget_selector(&ticker, sel!(tick:)) };
+    link.setPreferredFrameRateRange(CAFrameRateRange::new(30.0, 120.0, 120.0));
     unsafe { link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes) };
     link.setPaused(true);
-    let block = block2::RcBlock::new(|_t: NonNull<NSTimer>| crate::app::tick());
+    let block = block2::RcBlock::new(|_t: NonNull<NSTimer>| {
+        // The display link owns active frames. This fallback only wakes idle work.
+        with_ui(|ui| { if ui.link.isPaused() { crate::app::tick(); } });
+    });
     let timer = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.25, true, &block) };
 
     // The keyboard rises and falls: tell the app how far.
@@ -482,9 +512,10 @@ fn connect(mtm: MainThreadMarker, scene: &UIWindowScene) {
     observers.push(unsafe { center.addObserverForName_object_queue_usingBlock(Some(UIKeyboardWillChangeFrameNotification), None, None, &on_keyboard) });
 
     // Light on dark until the app says otherwise (the first pages are dark).
-    let ui = Rc::new(Ui { view, vc, search, prompt, ink: std::cell::Cell::new((0xF5F5F5, 0x7A7A7A)), hints: RefCell::default(), ticker, link, window, timer, observers });
+    let ui = Rc::new(Ui { view, vc, search, prompt, ink: std::cell::Cell::new((0xF5F5F5, 0x7A7A7A)), hints: RefCell::default(), ticker, link, link_hz: std::cell::Cell::new(0), window, timer, observers });
     UI.with(|u| *u.borrow_mut() = Some(ui));
     crate::app::start();
+    log::info!("DISPLAY_LINK requested min_hz=30 max_hz=120 preferred_hz=120 idle=paused");
 }
 
 impl Ui {

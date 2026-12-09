@@ -2,6 +2,7 @@
 
 use crate::host::{Host, Msg};
 use crate::paths::Paths;
+use crate::pacing::Velocity;
 use crate::runner::{Act, Runner};
 use crate::script::{self, Step};
 use crate::uikit::{self, Ev, Geometry, Phase, Ui};
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const RENDERER: RendererConfig = RendererConfig { image_atlas: (3200, 1280), image_atlas_max_h: 8192, glyph_atlas: (2048, 1024) };
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
@@ -48,32 +49,6 @@ impl log::Log for Logger {
         }
     }
     fn flush(&self) {}
-}
-
-/// One finger's speed from its last tenth of a second, as the desktop app does for a mouse drag.
-#[derive(Default)]
-struct Velocity {
-    samples: VecDeque<(u64, f32, f32)>,
-}
-
-impl Velocity {
-    fn clear(&mut self) {
-        self.samples.clear();
-    }
-    fn add(&mut self, now: u64, x: f32, y: f32) {
-        self.samples.push_back((now, x, y));
-        while self.samples.front().is_some_and(|s| now.saturating_sub(s.0) > 100) {
-            self.samples.pop_front();
-        }
-    }
-    fn get(&self, now: u64) -> (f32, f32) {
-        let (Some(a), Some(b)) = (self.samples.front(), self.samples.back()) else { return (0.0, 0.0) };
-        if now.saturating_sub(b.0) > 50 || a.0 == b.0 {
-            return (0.0, 0.0);
-        }
-        let s = (b.0 - a.0) as f32 / 1000.0;
-        ((b.1 - a.1) / s, (b.2 - a.2) / s)
-    }
 }
 
 /// Drawing times, printed every few seconds while frames are drawn (`--frame-log`).
@@ -126,13 +101,14 @@ impl FrameStats {
         }
         let n = self.work_ms.len();
         let over = |v: &[f32], t: f32| v.iter().filter(|x| **x > t).count();
+        let over_budget = over(&self.work_ms, 1000.0 / 120.0);
         let (gap_over_20, gap_over_34) = (over(&self.gap_ms, 20.0), over(&self.gap_ms, 34.0));
         let on_time = self.gap_ms.iter().filter(|g| **g <= 20.0).count();
         let (wa, wp, wm) = stats(&mut self.work_ms);
         let (ga, gp, gm) = stats(&mut self.gap_ms);
         let median = self.gap_ms.get(self.gap_ms.len() / 2).copied().unwrap_or(0.0);
-        eprintln!(
-            "FRAMES n={n} work_ms avg={wa:.2} p95={wp:.2} max={wm:.2} | start_gap_ms avg={ga:.2} p95={gp:.2} max={gm:.2} median={median:.2} gaps<=20ms={on_time} gaps>20ms={gap_over_20} gaps>34ms={gap_over_34}"
+        log::info!(
+            "FRAMES n={n} work_ms avg={wa:.2} p95={wp:.2} max={wm:.2} work>8.33ms={over_budget} | start_gap_ms avg={ga:.2} p95={gp:.2} max={gm:.2} median={median:.2} gaps<=20ms={on_time} gaps>20ms={gap_over_20} gaps>34ms={gap_over_34}"
         );
         self.work_ms.clear();
         self.gap_ms.clear();
@@ -171,8 +147,11 @@ impl Gfx {
         config.format = [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm].into_iter().find(|f| formats.contains(f)).unwrap_or(config.format.remove_srgb_suffix());
         config.present_mode = wgpu::PresentMode::Fifo;
         config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
+        // FIFO follows ProMotion vsync; the display link paces submissions. Keep the
+        // backend's supported drawable queue rather than disabling display synchronization.
         config.desired_maximum_frame_latency = 2;
         surface.configure(&device, &config);
+        log::info!("SURFACE present_mode={:?} frame_latency={} pacing=display_link", config.present_mode, config.desired_maximum_frame_latency);
         let gl = Gl::new(device, queue, config.format);
         let renderer = Renderer::new(&gl, RENDERER);
         let pages = PagePass::new(&gl);
@@ -299,8 +278,13 @@ fn with_app(f: impl FnOnce(&mut App)) {
 /// One frame (from the display link or the timer that looks in while it is stopped).
 pub fn tick() {
     with_app(|app| {
-        uikit::with_ui(|ui| app.tick(ui));
+        uikit::with_ui(|ui| app.tick(ui, None));
     });
+}
+
+/// A display-paced frame; target time is the deadline for this picture, not callback wall time.
+pub fn tick_frame(target_ns: i64, period: f32) {
+    with_app(|app| { uikit::with_ui(|ui| app.tick(ui, Some((target_ns, period)))); });
 }
 
 /// The scene became active (`true`) or is about to stop being (`false`).
@@ -344,22 +328,33 @@ impl App {
     // The one entrance for finger events. Real touches and the script's made-up ones both come
     // through these four.
     fn touch_down(&mut self, x: f32, y: f32) {
+        self.touch_down_at(x, y, now_ms());
+    }
+
+    fn touch_down_at(&mut self, x: f32, y: f32, now: u64) {
         self.vel.clear();
-        self.vel.add(now_ms(), x, y);
+        self.vel.add(now, x, y);
         self.last_pos = (x, y);
-        self.state.on_touch(0, x, y, now_ms(), &self.db);
+        self.state.on_touch(0, x, y, now, &self.db);
         self.dirty = true;
     }
 
     fn touch_move(&mut self, x: f32, y: f32) {
-        self.vel.add(now_ms(), x, y);
+        self.touch_move_at(x, y, now_ms());
+    }
+
+    fn touch_move_at(&mut self, x: f32, y: f32, now: u64) {
+        self.vel.add(now, x, y);
         self.last_pos = (x, y);
-        self.state.on_touch(1, x, y, now_ms(), &self.db);
+        self.state.on_touch(1, x, y, now, &self.db);
         self.dirty = true;
     }
 
     fn touch_up(&mut self, x: f32, y: f32) {
-        let now = now_ms();
+        self.touch_up_at(x, y, now_ms());
+    }
+
+    fn touch_up_at(&mut self, x: f32, y: f32, now: u64) {
         let (vx, vy) = self.vel.get(now);
         self.state.on_touch_up_with_vel(x, y, vx, vy, now, &self.db);
         self.state.hover = None;
@@ -379,17 +374,17 @@ impl App {
     fn event(&mut self, e: Ev) {
         let s = self.scale();
         match e {
-            Ev::Touch { phase, id, x, y } => {
+            Ev::Touch { phase, id, x, y, ms } => {
                 let (x, y) = (x * s, y * s);
                 match phase {
                     Phase::Down if self.finger.is_none() => {
                         self.finger = Some(id);
-                        self.touch_down(x, y);
+                        self.touch_down_at(x, y, ms);
                     }
-                    Phase::Move if self.finger == Some(id) => self.touch_move(x, y),
+                    Phase::Move if self.finger == Some(id) => self.touch_move_at(x, y, ms),
                     Phase::Up if self.finger == Some(id) => {
                         self.finger = None;
-                        self.touch_up(x, y);
+                        self.touch_up_at(x, y, ms);
                     }
                     Phase::Cancel if self.finger == Some(id) => {
                         self.finger = None;
@@ -980,6 +975,7 @@ impl App {
                 return;
             }
         };
+        let acquired = Instant::now();
         g.gl.begin_frame();
         #[cfg(feature = "samples")]
         if !self.covers_painted {
@@ -987,17 +983,25 @@ impl App {
             self.covers_painted = true;
         }
         draw_ui::draw_app(&g.gl, &mut g.renderer, &mut g.pages, &mut self.batch, &mut self.state);
+        let drawn = Instant::now();
         let view = frame.texture.create_view(&Default::default());
         g.gl.finish(&view, (w, h));
         let _ = g.pages.hdr_shown();
         g.gl.queue.present(frame);
+        let work = started.elapsed();
+        if self.stats.on && work.as_secs_f64() > 1.0 / 120.0 {
+            log::info!("FRAME_OVER_BUDGET screen={:?} work_ms={:.3} acquire_ms={:.3} draw_ms={:.3} submit_ms={:.3} glyph_ms={:.3} font_ms={:.3}", self.state.screen,
+                work.as_secs_f64() * 1000.0, (acquired - started).as_secs_f64() * 1000.0,
+                (drawn - acquired).as_secs_f64() * 1000.0, drawn.elapsed().as_secs_f64() * 1000.0,
+                g.renderer.spent_glyphs.as_secs_f64() * 1000.0, g.renderer.spent_fonts.as_secs_f64() * 1000.0);
+        }
         self.frames += 1;
         if std::mem::take(&mut self.log_next_draw) {
             log::info!("DRAWN after return, frames={}", self.frames);
         }
         // The first pictures after start-up are drawn again: layout and fonts settle in them.
         self.dirty = g.renderer.wants_redraw() || self.frames < 4;
-        self.stats.record(started, started.elapsed());
+        self.stats.record(started, work);
         if self.runner.is_some() {
             self.collect_shown();
         }
@@ -1160,10 +1164,12 @@ impl App {
         }
     }
 
-    fn tick(&mut self, ui: &Ui) {
+    fn tick(&mut self, ui: &Ui, frame_time: Option<(i64, f32)>) {
         if !uikit::is_active() {
             return;
         }
+        let tick_started = Instant::now();
+        let frames_before = self.frames;
         for e in uikit::drain() {
             self.event(e);
         }
@@ -1238,10 +1244,13 @@ impl App {
             self.state.tick_taps(now);
             self.dirty = true;
         }
-        if self.state.needs_scroll_frame() && !self.stepped {
-            self.state.step_scroll_locked(self.clock0.elapsed().as_nanos() as i64);
-            self.stepped = true;
-            self.dirty = true;
+        if let Some((target_ns, period)) = frame_time {
+            self.state.frame_clock.set_period(period);
+            if self.state.needs_scroll_frame() && !self.stepped {
+                self.state.step_frame(target_ns);
+                self.stepped = true;
+                self.dirty = true;
+            }
         }
         if self.state.tick_indicator(now) {
             self.dirty = true;
@@ -1263,8 +1272,11 @@ impl App {
             self.stepped = false;
             self.run_cmds(ui);
         }
-        let moving = self.dirty || animating || self.state.needs_scroll_frame() || self.drag.is_some() || !self.script.is_empty() || self.runner.is_some() || self.end_at.is_some() || self.finger.is_some() || self.video.is_some();
+        let moving = self.dirty || animating || self.state.needs_scroll_frame() || self.drag.is_some() || !self.script.is_empty() || self.runner.is_some() || self.end_at.is_some() || self.video.is_some();
         ui.set_running(moving);
+        if self.stats.on && self.frames != frames_before && tick_started.elapsed().as_secs_f64() > 1.0 / 120.0 {
+            log::info!("FRAME_TICK_OVER_BUDGET screen={:?} total_ms={:.3} budget_ms=8.333", self.state.screen, tick_started.elapsed().as_secs_f64() * 1000.0);
+        }
     }
 }
 
@@ -1549,7 +1561,7 @@ impl App {
             look_read: false,
             frames: 0,
             log_next_draw: false,
-            stats: FrameStats { measuring: false, on: args.iter().any(|a| a == "--frame-log"), window_start: None, last_start: None, work_ms: Vec::new(), gap_ms: Vec::new() },
+            stats: FrameStats { measuring: false, on: args.iter().any(|a| a == "--frame-log" || a == "--bench"), window_start: None, last_start: None, work_ms: Vec::new(), gap_ms: Vec::new() },
             script: arg("--script=").map(|s| script::parse(&s).into()).unwrap_or_default(),
             runner: arg("--script-file=").map(|p| match p.strip_prefix("@docs/") {
                 Some(n) => paths.documents.join(n).to_string_lossy().into_owned(),
