@@ -65,10 +65,11 @@ fn the_bars_of_the_reader_and_the_player_carry_a_whole_blue_frame() {
                 let name = format!("{}_bars_{step}_{}x{}", if player { "player" } else { "reader" }, w as u32, h as u32);
                 let (_db, mut st) = bars_state(player, w, h, step);
                 let mut batch = Batch::new();
-                for _ in 0..30 {
+                manga_platform::render::settle_frames(30, |_| {
                     st.advance_motion_ms(100.0);
                     draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
-                }
+ r.wants_redraw()
+});
                 let px = gl.capture((w as u32, h as u32));
                 assert!(px.iter().any(|&b| b != 0), "{name} drew nothing");
                 if let Ok(dir) = std::env::var("BIG_SHOTS") {
@@ -122,10 +123,11 @@ fn the_failed_player_boards() {
             }
             st.fit_frame();
             let mut batch = Batch::new();
-            for _ in 0..30 {
+            manga_platform::render::settle_frames(30, |_| {
                 st.advance_motion_ms(100.0);
                 draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
-            }
+ r.wants_redraw()
+});
             let px = gl.capture((w as u32, h as u32));
             std::fs::create_dir_all(&dir).unwrap();
             let name = format!("{}_{}", if look == Look::Classic { "classic" } else { "modern" }, if big { "big" } else { "normal" });
@@ -157,9 +159,10 @@ fn the_first_frame_after_a_tab_switch_asks_only_for_the_covers_it_shows() {
     st.settings.big_screen = true;
     st.big.on = true;
     let mut batch = Batch::new();
-    for _ in 0..5 {
+    manga_platform::render::settle_frames(5, |_| {
         draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
-    }
+ r.wants_redraw()
+});
     st.cmds.clear();
     for (name, delta) in [("manga->anime", 1), ("anime->manga", -1)] {
         let t = std::time::Instant::now();
@@ -201,10 +204,11 @@ fn the_episode_list_opened_by_the_pad_shows_with_the_highlight_inside_it() {
             assert!(st.jump_open, "A opened the episode list");
             let name = format!("player_episode_list_{}x{}_{:?}", w as u32, h as u32, look);
             let mut batch = Batch::new();
-            for _ in 0..30 {
+            manga_platform::render::settle_frames(30, |_| {
                 st.advance_motion_ms(100.0);
                 draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
-            }
+ r.wants_redraw()
+});
             let px = gl.capture((w as u32, h as u32));
             if let Ok(dir) = std::env::var("BIG_SHOTS") {
                 std::fs::create_dir_all(&dir).unwrap();

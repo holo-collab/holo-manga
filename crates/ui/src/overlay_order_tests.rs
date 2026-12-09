@@ -14,8 +14,13 @@ use manga_platform::render::{is_lens, Renderer, RendererConfig};
 use crate::draw_ui::{draw_app, OVER_FROM};
 
 fn frame(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> Batch {
+    // Letters are made a few at a time: draw again, without moving time, until none are waiting.
     let mut batch = Batch::new();
-    draw_app(gl, r, pages, &mut batch, st);
+    manga_platform::render::settle_frames(1, |_| {
+        batch = Batch::new();
+        draw_app(gl, r, pages, &mut batch, st);
+        r.wants_redraw()
+    });
     batch
 }
 
@@ -41,10 +46,11 @@ fn glass_thumbs_and_knobs_are_painted_under_every_kind_of_overlay() {
     // The thumb is a flat capsule at rest and turns to the lens while it is touched: hold a finger on it.
     let sw = st.media_switch_rect();
     st.on_touch(0, sw.x + sw.w * 0.5, sw.y + sw.h * 0.5, 1_000, &db);
-    for _ in 0..30 {
+    manga_platform::render::settle_frames(30, |_| {
         st.advance_motion_ms(16.0);
         let _ = frame(&gl, &mut r, &mut pages, &mut st);
-    }
+        r.wants_redraw()
+    });
     let b = frame(&gl, &mut r, &mut pages, &mut st);
     check("the Library alone", &b, true);
     st.lib_sheet_open = true;

@@ -62,10 +62,11 @@ fn fold_at(dark: bool, look: Look, titles: usize, cats: usize, d: f32, w: f32, h
 fn shot(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, name: &str) -> Batch {
     let mut batch = Batch::new();
     // Long enough for every slide and spring to have settled.
-    for _ in 0..30 {
+    manga_platform::render::settle_frames(30, |_| {
         st.advance_motion_ms(100.0);
         draw_app(gl, r, pages, &mut batch, st);
-    }
+ r.wants_redraw()
+});
     if let Ok(prefix) = std::env::var("FOLD_SHOTS") {
         std::fs::write(format!("{prefix}-{name}.rgba"), gl.capture((W, H))).unwrap();
     }
@@ -166,11 +167,12 @@ fn the_rail_stays_still_while_the_page_beside_it_moves() {
     let (db, mut st) = fold(true, Look::Modern, 12, 0);
     st.motion.slow = 1.0;
     st.switch_main_tab(MainTab::More, &db);
-    for _ in 0..30 {
+    manga_platform::render::settle_frames(30, |_| {
         st.advance_motion_ms(100.0);
         let mut b = Batch::new();
         draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
-    }
+ r.wants_redraw()
+});
     let panel = st.rail_panel_rect();
     let panel_seen = |b: &Batch| b.instances().iter().any(|i| i.params[3] == KIND_GLASS && (i.rect[0] - panel.x).abs() < 0.5 && (i.rect[1] - panel.y).abs() < 0.5 && (i.rect[2] - panel.w).abs() < 0.5 && (i.rect[3] - panel.h).abs() < 0.5);
     let mut moving_frames = 0;
@@ -180,7 +182,7 @@ fn the_rail_stays_still_while_the_page_beside_it_moves() {
             1 => st.handle_back(&db),
             _ => st.switch_main_tab(MainTab::Browse, &db),
         }
-        for _ in 0..14 {
+        manga_platform::render::settle_frames(14, |_| {
             st.advance_motion_ms(16.0);
             let mut b = Batch::new();
             draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
@@ -188,7 +190,8 @@ fn the_rail_stays_still_while_the_page_beside_it_moves() {
             if st.motion.moving() {
                 moving_frames += 1;
             }
-        }
+ r.wants_redraw()
+});
     }
     assert!(moving_frames > 5, "the pages really were moving: {moving_frames}");
 }
@@ -204,10 +207,11 @@ fn no_hairline_runs_down_the_rails_edge_on_the_phones_own_shape() {
         let (db, mut st) = fold_at(dark, Look::Modern, 12, 0, dd, w as f32, h as f32);
         st.switch_main_tab(MainTab::More, &db);
         let mut b = Batch::new();
-        for _ in 0..30 {
+        manga_platform::render::settle_frames(30, |_| {
             st.advance_motion_ms(100.0);
             draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
-        }
+ r.wants_redraw()
+});
         let img = gl.capture((w, h));
         let px = |x: u32, y: u32| -> i32 { let i = ((y * w + x) * 4) as usize; img[i] as i32 + img[i + 1] as i32 + img[i + 2] as i32 };
         let edge = st.side_frame();
@@ -230,10 +234,11 @@ fn the_rails_shadow_in_light_is_faint_but_there() {
         let (db, mut st) = fold_at(dark, Look::Modern, 12, 0, D, W as f32, H as f32);
         st.switch_main_tab(MainTab::More, &db);
         let mut b = Batch::new();
-        for _ in 0..30 {
+        manga_platform::render::settle_frames(30, |_| {
             st.advance_motion_ms(100.0);
             draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
-        }
+ r.wants_redraw()
+});
         let img = gl.capture((W, H));
         let lum = |x: u32, y: u32| -> f32 { let i = ((y * W + x) * 4) as usize; (img[i] as f32 + img[i + 1] as f32 + img[i + 2] as f32) / 3.0 };
         let p = st.rail_panel_rect();
@@ -258,10 +263,11 @@ fn the_rail_on_a_light_page_is_flat_white_glass() {
         let (db, mut st) = fold_at(false, Look::Modern, 12, 0, D, W as f32, H as f32);
         st.switch_main_tab(tab, &db);
         let mut b = Batch::new();
-        for _ in 0..30 {
+        manga_platform::render::settle_frames(30, |_| {
             st.advance_motion_ms(100.0);
             draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
-        }
+ r.wants_redraw()
+});
         let img = gl.capture((W, H));
         let lum = |x: f32, y: f32| -> f32 { let i = ((y as u32 * W + x as u32) * 4) as usize; (img[i] as f32 + img[i + 1] as f32 + img[i + 2] as f32) / 3.0 };
         let p = st.rail_panel_rect();
@@ -284,10 +290,11 @@ fn above_and_below_the_rails_panel_is_only_the_page() {
         let (db, mut st) = fold_at(dark, Look::Modern, 12, 0, D, W as f32, H as f32);
         st.switch_main_tab(MainTab::More, &db);
         let mut b = Batch::new();
-        for _ in 0..30 {
+        manga_platform::render::settle_frames(30, |_| {
             st.advance_motion_ms(100.0);
             draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
-        }
+ r.wants_redraw()
+});
         let img = gl.capture((W, H));
         let px = |x: u32, y: u32| -> [u8; 3] { let i = ((y * W + x) * 4) as usize; [img[i], img[i + 1], img[i + 2]] };
         let p = st.rail_panel_rect();

@@ -1933,12 +1933,13 @@ impl App {
                 // computer whose screen is locked or off (a locked Mac shows the window nothing).
                 if let Some(file) = self.shot.take() {
                     // Letters and covers new to a frame show from a later one.
-                    for _ in 0..3 {
+                    manga_platform::render::settle_frames(3, |_| {
                         g.gl.begin_frame();
                         draw_ui::draw_app(&g.gl, &mut g.renderer, &mut g.pages, &mut self.batch, &mut self.state);
                         big_host_focus::draw_over(&g.gl, &mut g.renderer, &mut self.batch, &self.state, self.settings.as_ref(), self.prompt.as_ref(), self.host_focus);
                         let _ = g.gl.capture((1, 1));
-                    }
+ g.renderer.wants_redraw()
+});
                     save_shot(&g.gl, (w, h), &file);
                 }
                 // Try again in a while, not at once: a hidden window would spin the processor.

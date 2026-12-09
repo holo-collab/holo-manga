@@ -219,10 +219,11 @@ fn classics_box_has_no_glass_shadow_or_rounding_and_needs_no_backdrop() {
         st.sync_prompt();
         assert!(st.phone_prompt.is_some());
         let mut batch = Batch::new();
-        for _ in 0..30 {
+        manga_platform::render::settle_frames(30, |_| {
             st.advance_motion_ms(100.0);
             draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
-        }
+ r.wants_redraw()
+});
         let shapes = batch.instances().to_vec();
         let bad = crate::classic_layout_screen_tests::bad_shapes(&shapes, st.density);
         assert!(bad.is_empty(), "Classic's box draws parts it must not: {:?}", &bad[..bad.len().min(6)]);

@@ -13,8 +13,13 @@ use crate::draw_ui::draw_app;
 use crate::settings_screen_tests::base;
 
 fn frame(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> Batch {
+    // Letters are made a few at a time: draw again, without moving time, until none are waiting.
     let mut batch = Batch::new();
-    draw_app(gl, r, pages, &mut batch, st);
+    manga_platform::render::settle_frames(1, |_| {
+        batch = Batch::new();
+        draw_app(gl, r, pages, &mut batch, st);
+        r.wants_redraw()
+    });
     batch
 }
 
@@ -103,9 +108,10 @@ fn the_old_title_fades_out_as_the_field_grows_and_back_in_as_it_shrinks_so_no_tw
         st.settings.reduce_motion = reduced;
         st.motion.slow = 1.0;
         // The letters of a new size come a few at a time, a frame each: warm them up first.
-        for _ in 0..8 {
+        manga_platform::render::settle_frames(8, |_| {
             let _ = frame(&gl, &mut r, &mut pages, &mut st);
-        }
+            r.wants_redraw()
+        });
         st.advance_motion_ms(1000.0);
         let hb = st.header_bottom();
         // The strongest header word, at the strength the ordinary header draws it.

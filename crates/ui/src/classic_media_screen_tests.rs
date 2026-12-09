@@ -27,7 +27,7 @@ pub(crate) fn rest(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut App
     let size = (st.width as u32, st.height as u32);
     let mut batch = Batch::new();
     let mut px = Vec::new();
-    for _ in 0..30 {
+    manga_platform::render::settle_frames(30, |_| {
         st.advance_motion_ms(100.0);
         if player {
             let mut scene = Batch::new();
@@ -39,7 +39,8 @@ pub(crate) fn rest(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut App
         }
         draw_app(gl, r, pages, &mut batch, st);
         px = gl.capture(size);
-    }
+ r.wants_redraw()
+});
     (px, batch.instances().to_vec())
 }
 

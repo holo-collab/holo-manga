@@ -13,8 +13,13 @@ use crate::draw_ui::draw_app;
 use crate::library_screen_tests::state;
 
 fn frame(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> Batch {
+    // Letters are made a few at a time: draw again, without moving time, until none are waiting.
     let mut batch = Batch::new();
-    draw_app(gl, r, pages, &mut batch, st);
+    manga_platform::render::settle_frames(1, |_| {
+        batch = Batch::new();
+        draw_app(gl, r, pages, &mut batch, st);
+        r.wants_redraw()
+    });
     batch
 }
 

@@ -166,11 +166,12 @@ fn the_fold_with_its_rail_pins_the_same_block() {
     let mut b = Batch::new();
     let mut draw = |st: &mut AppState| -> Vec<u8> {
         let mut px = Vec::new();
-        for _ in 0..30 {
+        manga_platform::render::settle_frames(30, |_| {
             st.advance_motion_ms(100.0);
             draw_app(&gl, &mut r, &mut pages, &mut b, st);
             px = gl.capture(size);
-        }
+ r.wants_redraw()
+});
         px
     };
     let rest = draw(&mut st);

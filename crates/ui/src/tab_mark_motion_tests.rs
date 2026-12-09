@@ -183,10 +183,11 @@ pub(crate) fn tab_change(bar: Bar, dark: bool, frosted: bool, reduced: bool, fro
     let size = (w as u32, h as u32);
     let mut b = Batch::new();
     st.switch_main_tab(from, &db);
-    for _ in 0..40 {
+    manga_platform::render::settle_frames(40, |_| {
         st.advance_motion_ms(100.0);
         draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
-    }
+ r.wants_redraw()
+});
     let shot = |gl: &Gl, r: &mut Renderer, st: &AppState| {
         let img = gl.capture(size);
         let mark = mark_rect(bar, st);
@@ -199,15 +200,17 @@ pub(crate) fn tab_change(bar: Bar, dark: bool, frosted: bool, reduced: bool, fro
     let before = shot(&gl, &mut r, &st);
     st.switch_main_tab(to, &db);
     let mut out = Vec::new();
-    for _ in 0..n {
+    manga_platform::render::settle_frames(n, |_| {
         st.advance_motion_ms(1000.0 / 60.0);
         draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
         out.push(shot(&gl, &mut r, &st));
-    }
-    for _ in 0..60 {
+ r.wants_redraw()
+});
+    manga_platform::render::settle_frames(60, |_| {
         st.advance_motion_ms(100.0);
         draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
-    }
+ r.wants_redraw()
+});
     let rest = shot(&gl, &mut r, &st);
     Some((before, out, rest))
 }

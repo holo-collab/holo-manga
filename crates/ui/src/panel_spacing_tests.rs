@@ -66,10 +66,11 @@ fn setup(look: Look, size: (&str, f32, f32, f32, bool)) -> SampleSetup {
 
 fn draw_rest(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> Vec<Instance> {
     let mut batch = Batch::new();
-    for _ in 0..30 {
+    manga_platform::render::settle_frames(30, |_| {
         st.advance_motion_ms(100.0);
         draw_app(gl, r, pages, &mut batch, st);
-    }
+ r.wants_redraw()
+});
     batch.instances().to_vec()
 }
 

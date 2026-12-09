@@ -112,9 +112,10 @@ fn chips_scrolled_out_of_the_row_are_not_drawn() {
     let (_db, mut st) = state(21, true, Look::Modern);
     st.categories = (0..40).map(|i| Category { id: 100 + i, name: format!("Shelf number {i}"), sort_order: i as i32 }).collect();
     let mut b = Batch::new();
-    for _ in 0..4 {
+    manga_platform::render::settle_frames(4, |_| {
         draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
-    }
+ r.wants_redraw()
+});
     let d = st.density;
     let chips = glass_pieces(&b, gp::SEG_H_DP * d);
     assert!(chips.len() >= 2, "the row shows glass chips: {}", chips.len());
@@ -123,9 +124,10 @@ fn chips_scrolled_out_of_the_row_are_not_drawn() {
         assert!(c.x + c.w > 0.0 && c.x < st.width, "{c:?} is in view");
     }
     st.cat_scroll = 3000.0;
-    for _ in 0..4 {
+    manga_platform::render::settle_frames(4, |_| {
         draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
-    }
+ r.wants_redraw()
+});
     let later = glass_pieces(&b, gp::SEG_H_DP * d);
     assert!(!later.is_empty() && later.len() < 12, "{}", later.len());
 }
@@ -153,9 +155,10 @@ fn chip_row_pictures() {
             let mut covers_state = st;
             crate::library_screen_tests::paint_covers(&gl, &mut r, &covers_state);
             let mut b = Batch::new();
-            for _ in 0..8 {
+            manga_platform::render::settle_frames(8, |_| {
                 draw_app(&gl, &mut r, &mut pages, &mut b, &mut covers_state);
-            }
+ r.wants_redraw()
+});
             let px = gl.capture((covers_state.width as u32, covers_state.height as u32));
             std::fs::write(format!("{prefix}-{}-{name}.rgba", if dark { "dark" } else { "light" }), px).unwrap();
         }

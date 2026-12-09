@@ -58,10 +58,11 @@ pub(crate) fn page_look(dark: bool, w_dp: f32, h_dp: f32, d: f32, sec: SettingsS
 
 fn shot(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, name: &str) -> Vec<u8> {
     let mut batch = Batch::new();
-    for _ in 0..30 {
+    manga_platform::render::settle_frames(30, |_| {
         st.advance_motion_ms(100.0);
         draw_app(gl, r, pages, &mut batch, st);
-    }
+ r.wants_redraw()
+});
     let size = (st.window_w() as u32, st.height as u32);
     let px = gl.capture(size);
     assert!(px.iter().any(|&b| b != 0), "{name} drew nothing");

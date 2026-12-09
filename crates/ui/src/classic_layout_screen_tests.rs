@@ -184,10 +184,11 @@ pub(crate) fn column_pages_for(look: Look, dark: bool, w: f32, h: f32) -> Vec<(&
 /// Moves the pop-ups' motion to its end, drawing as it goes.
 fn settle(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> Vec<u8> {
     let mut batch = Batch::new();
-    for _ in 0..24 {
+    manga_platform::render::settle_frames(24, |_| {
         st.advance_motion_ms(100.0);
         draw_app(gl, r, pages, &mut batch, st);
-    }
+ r.wants_redraw()
+});
     shot(gl, r, pages, st)
 }
 
@@ -286,10 +287,11 @@ fn pictures_of_every_page_in_both_looks() {
 /// The shapes of the last frame drawn for `st`, once its motion has ended.
 fn frame_shapes(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> Vec<manga_draw::batch::Instance> {
     let mut batch = Batch::new();
-    for _ in 0..30 {
+    manga_platform::render::settle_frames(30, |_| {
         st.advance_motion_ms(100.0);
         draw_app(gl, r, pages, &mut batch, st);
-    }
+ r.wants_redraw()
+});
     batch.instances().to_vec()
 }
 

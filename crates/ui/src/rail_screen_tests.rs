@@ -54,10 +54,11 @@ fn gpu() -> Option<(Gl, Renderer, PagePass)> {
 /// Draws until every spring has settled and returns the picture.
 fn picture(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, size: (u32, u32), name: &str) -> Vec<u8> {
     let mut b = Batch::new();
-    for _ in 0..30 {
+    manga_platform::render::settle_frames(30, |_| {
         st.advance_motion_ms(100.0);
         draw_app(gl, r, pages, &mut b, st);
-    }
+ r.wants_redraw()
+});
     let img = gl.capture(size);
     if let Ok(prefix) = std::env::var("RAIL_SHOTS") {
         std::fs::write(format!("{prefix}-{name}.rgba"), &img).unwrap();

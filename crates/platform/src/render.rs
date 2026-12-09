@@ -87,6 +87,24 @@ struct GlyphSlot {
     last: u64,
 }
 
+/// For tests that draw frames and then read a picture or a log. Letters are made under a time
+/// budget per frame, so a fixed count of frames can end with words still waiting on a busy
+/// machine. Draws at least `min` frames, then more until `frame` (which draws one frame and says
+/// whether the renderer still wants another, `Renderer::wants_redraw`) says no. Fails loudly,
+/// naming the test, if it never settles. Returns the number of frames drawn.
+#[doc(hidden)]
+pub fn settle_frames(min: usize, mut frame: impl FnMut(usize) -> bool) -> usize {
+    const EXTRA: usize = 600;
+    for n in 0..min + EXTRA {
+        let more = frame(n);
+        if n + 1 >= min && !more {
+            return n + 1;
+        }
+    }
+    let t = std::thread::current();
+    panic!("test {}: the renderer still asked for another frame after {} frames", t.name().unwrap_or("?"), min + EXTRA);
+}
+
 /// What makes a texture taller; it gives the reason when it cannot.
 pub type GrowFn = fn(&Gl, &mut gpu::Texture, Format, u32, u32, u32) -> Result<(), String>;
 

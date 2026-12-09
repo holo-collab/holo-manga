@@ -19,10 +19,11 @@ const SIZES: [(f32, f32); 3] = [(1280.0, 720.0), (1920.0, 1080.0), (1280.0, 800.
 
 fn frame(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, name: &str) -> Vec<BigLogItem> {
     let mut batch = Batch::new();
-    for _ in 0..8 {
+    manga_platform::render::settle_frames(8, |_| {
         BIG_LOG.with(|l| l.borrow_mut().clear());
         draw_app(gl, r, pages, &mut batch, st);
-    }
+ r.wants_redraw()
+});
     if let Ok(dir) = std::env::var("BIG_SHOTS") {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(format!("{dir}/{name}.rgba"), gl.capture((st.window_w() as u32, st.height as u32))).unwrap();

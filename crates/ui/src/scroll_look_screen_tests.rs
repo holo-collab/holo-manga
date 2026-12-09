@@ -21,10 +21,11 @@ fn gpu() -> Option<(Gl, Renderer, PagePass)> {
 /// Draws `n` frames, settling the springs between them, and returns the last picture.
 fn draw(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, n: usize) -> Vec<u8> {
     let mut b = Batch::new();
-    for _ in 0..n {
+    manga_platform::render::settle_frames(n, |_| {
         st.advance_motion_ms(100.0);
         draw_app(gl, r, pages, &mut b, st);
-    }
+ r.wants_redraw()
+});
     gl.capture((st.window_w() as u32, st.height as u32))
 }
 
@@ -181,11 +182,12 @@ fn the_more_tabs_pane_settles_into_place() {
     st.switch_main_tab(MainTab::More, &db);
     let mut b = Batch::new();
     let mut slid = false;
-    for _ in 0..60 {
+    manga_platform::render::settle_frames(60, |_| {
         st.advance_motion_ms(100.0);
         draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
         slid |= st.page_slide_now(st.width).is_some();
-    }
+ r.wants_redraw()
+});
     assert!(!st.motion.moving(), "after six seconds nothing moves");
     assert!(st.page_slide_now(st.width).is_none());
     let _ = slid;

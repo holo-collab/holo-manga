@@ -84,9 +84,10 @@ fn shown(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> 
 fn a_page_with_more_covers_than_the_store_holds_settles() {
     let Some((gl, mut r, mut pages)) = setup(1280) else { return eprintln!("no graphics card: skipped") };
     let mut st = library(60);
-    for _ in 0..30 {
+    manga_platform::render::settle_frames(30, |_| {
         frame(&gl, &mut r, &mut pages, &mut st, true);
-    }
+        r.wants_redraw()
+    });
     let later: usize = (0..10).map(|_| frame(&gl, &mut r, &mut pages, &mut st, true)).sum();
     assert_eq!(later, 0, "the page kept asking for covers while nothing moved");
 }
@@ -95,9 +96,10 @@ fn a_page_with_more_covers_than_the_store_holds_settles() {
 fn the_store_grows_to_hold_a_wide_page_of_sixty_titles() {
     let Some((gl, mut r, mut pages)) = setup(6400) else { return eprintln!("no graphics card: skipped") };
     let mut st = library(60);
-    for _ in 0..30 {
+    manga_platform::render::settle_frames(30, |_| {
         frame(&gl, &mut r, &mut pages, &mut st, true);
-    }
+        r.wants_redraw()
+    });
     let (n, missing) = shown(&gl, &mut r, &mut pages, &mut st);
     assert!(n + missing > 27, "the test page must show more covers than the small store holds, shows {}", n + missing);
     assert_eq!(missing, 0, "{missing} of {} covers on the page are still placeholders", n + missing);
@@ -109,9 +111,10 @@ fn the_store_grows_to_hold_a_wide_page_of_sixty_titles() {
 fn a_store_that_cannot_grow_shows_what_fits_and_does_not_ask_again() {
     let Some((gl, mut r, mut pages)) = setup(1280) else { return eprintln!("no graphics card: skipped") };
     let mut st = library(60);
-    for _ in 0..30 {
+    manga_platform::render::settle_frames(30, |_| {
         frame(&gl, &mut r, &mut pages, &mut st, true);
-    }
+        r.wants_redraw()
+    });
     let (n, missing) = shown(&gl, &mut r, &mut pages, &mut st);
     assert!(n > 0 && missing > 0, "{n} show, {missing} are placeholders: some covers show, the rest are placeholders");
     assert!(n as usize + 6 >= r.icon_capacity().min((n + missing) as usize), "covers that fit are shown: {n} of room for {}", r.icon_capacity());

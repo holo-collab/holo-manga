@@ -439,12 +439,13 @@ mod tests {
                 st.big.host_owns = owner(&st, prompt.as_ref(), panel.as_ref()).is_some();
                 let mut batch = Batch::new();
                 let mut px = Vec::new();
-                for _ in 0..30 {
+                manga_platform::render::settle_frames(30, |_| {
                     st.advance_motion_ms(100.0);
                     manga_ui::draw_ui::draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
                     draw_over(&gl, &mut r, &mut batch, &st, panel.as_ref(), prompt.as_ref(), focus);
                     px = gl.capture(size);
-                }
+ r.wants_redraw()
+});
                 save(&format!("host_{what}_{}x{}", w as u32, h as u32), &px);
                 let strip = hints_geom(w, h).strip;
                 let bar = manga_core::ui::big_parts::top_bar_geom(w, h).bar;
@@ -528,12 +529,13 @@ mod tests {
                 st.big.host_owns = true;
                 let mut batch = Batch::new();
                 let mut px = Vec::new();
-                for _ in 0..30 {
+                manga_platform::render::settle_frames(30, |_| {
                     st.advance_motion_ms(100.0);
                     manga_ui::draw_ui::draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
                     draw_over(&gl, &mut r, &mut batch, &st, None, Some(&p), HostFocus { index });
                     px = gl.capture(size);
-                }
+ r.wants_redraw()
+});
                 let (ok, cancel) = p.buttons(&st).unwrap();
                 // Just inside the left edge (the frame's place) and in the body, clear of the label.
                 let edge = |b: Rect| lit(&px, size.0, b.x + 1.0, b.y + b.h / 2.0);

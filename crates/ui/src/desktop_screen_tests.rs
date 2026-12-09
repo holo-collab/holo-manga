@@ -325,9 +325,10 @@ fn a_title_with_no_name_does_not_ask_for_another_frame() {
         assert!(st.desk_title(), "the computer's title page");
         let mut batch = Batch::new();
         // Settle: the first frames may measure the name and ask for one more.
-        for _ in 0..5 {
+        manga_platform::render::settle_frames(5, |_| {
             draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
-        }
+ r.wants_redraw()
+});
         draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
         assert!(!st.spinner_drawn, "a nameless title ({title:?}) keeps redrawing with nothing changing");
     }

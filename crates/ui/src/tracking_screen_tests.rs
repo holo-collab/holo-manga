@@ -117,10 +117,11 @@ fn state_at(look: Look, dark: bool, desktop: bool, scene: Scene, narrow: bool) -
 fn shot(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> (Vec<u8>, (u32, u32), Vec<Instance>) {
     let mut batch = Batch::new();
     let size = (st.window_w().max(st.width) as u32, st.height as u32);
-    for _ in 0..30 {
+    manga_platform::render::settle_frames(30, |_| {
         st.advance_motion_ms(100.0);
         draw_app(gl, r, pages, &mut batch, st);
-    }
+ r.wants_redraw()
+});
     (gl.capture(size), size, batch.instances().to_vec())
 }
 
@@ -235,10 +236,11 @@ fn nothing_is_built_again_at_rest() {
             let _ = shot(&gl, &mut r, &mut pages, &mut st);
             let built = st.tracking.rows_built.get();
             let mut batch = Batch::new();
-            for _ in 0..10 {
+            manga_platform::render::settle_frames(10, |_| {
                 st.advance_motion_ms(100.0);
                 draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
-            }
+ r.wants_redraw()
+});
             assert_eq!(st.tracking.rows_built.get(), built, "{look:?} {scene:?}");
             assert!(!st.needs_scroll_frame(), "{look:?} {scene:?}: the page rests");
         }

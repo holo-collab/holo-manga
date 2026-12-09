@@ -163,11 +163,12 @@ fn pixel(px: &[u8], w: usize, x: f32, y: f32) -> [u8; 4] {
 fn settle(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, size: (u32, u32)) -> Vec<u8> {
     let mut batch = Batch::new();
     let mut px = Vec::new();
-    for _ in 0..14 {
+    manga_platform::render::settle_frames(14, |_| {
         st.advance_motion_ms(100.0);
         draw_app(gl, r, pages, &mut batch, st);
         px = gl.capture(size);
-    }
+ r.wants_redraw()
+});
     px
 }
 

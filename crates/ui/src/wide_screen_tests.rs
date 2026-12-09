@@ -55,10 +55,11 @@ fn gpu() -> Option<(Gl, Renderer, PagePass)> {
 /// Draws until every slide and spring has settled; returns the frame's pixels.
 fn shot(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, name: &str) -> Vec<u8> {
     let mut batch = Batch::new();
-    for _ in 0..30 {
+    manga_platform::render::settle_frames(30, |_| {
         st.advance_motion_ms(100.0);
         draw_app(gl, r, pages, &mut batch, st);
-    }
+ r.wants_redraw()
+});
     let px = gl.capture((W, H));
     if let Ok(prefix) = std::env::var("WIDE_SHOTS") {
         std::fs::write(format!("{prefix}-{name}.rgba"), &px).unwrap();
@@ -137,10 +138,11 @@ fn no_hairline_between_the_settings_list_and_the_open_section() {
     let (_db, mut st) = fold_at(false, d, w, h);
     st.push_screen(Screen::Settings);
     let mut batch = Batch::new();
-    for _ in 0..30 {
+    manga_platform::render::settle_frames(30, |_| {
         st.advance_motion_ms(100.0);
         draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
-    }
+ r.wants_redraw()
+});
     let px = gl.capture((w, h));
     let at = |x: u32, y: u32| -> [u8; 3] {
         let i = ((y * w + x) * 4) as usize;

@@ -79,10 +79,11 @@ pub(crate) fn state(look: Look, dark: bool, size: (&str, f32, f32, f32, bool), s
 fn shot(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> (Vec<u8>, (u32, u32), Vec<Instance>) {
     let mut batch = Batch::new();
     let size = (st.window_w().max(st.width) as u32, st.height as u32);
-    for _ in 0..30 {
+    manga_platform::render::settle_frames(30, |_| {
         st.advance_motion_ms(100.0);
         draw_app(gl, r, pages, &mut batch, st);
-    }
+ r.wants_redraw()
+});
     (gl.capture(size), size, batch.instances().to_vec())
 }
 
@@ -245,10 +246,11 @@ fn a_page_at_rest_builds_nothing_and_asks_for_no_frame() {
             let _ = shot(&gl, &mut r, &mut pages, &mut st);
             let built = st.tracking.rows_built.get();
             let mut batch = Batch::new();
-            for _ in 0..10 {
+            manga_platform::render::settle_frames(10, |_| {
                 st.advance_motion_ms(100.0);
                 draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
-            }
+ r.wants_redraw()
+});
             assert_eq!(st.tracking.rows_built.get(), built, "{look:?} {scene:?}");
             assert!(!st.needs_scroll_frame(), "{look:?} {scene:?}: the page rests");
             assert!(st.indicator_wake_ms().is_none(), "{look:?} {scene:?}: no indicator wants a step");

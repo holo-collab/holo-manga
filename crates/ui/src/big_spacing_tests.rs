@@ -225,15 +225,14 @@ fn save_rgba(name: &str, px: &[u8]) {
 fn draw_rest(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, shot: Option<&str>) -> Frame {
     let mut batch = Batch::new();
     let size = (st.window_w() as u32, st.height as u32);
-    for n in 0..30 {
+    manga_platform::render::settle_frames(30, |_| {
         st.advance_motion_ms(100.0);
         BIG_LOG.with(|l| l.borrow_mut().clear());
         draw_app(gl, r, pages, &mut batch, st);
-        if n == 29 {
-            if let (Some(name), Ok(_)) = (shot, std::env::var("BIG_SHOTS")) {
-                save_rgba(name, &gl.capture(size));
-            }
-        }
+        r.wants_redraw()
+    });
+    if let (Some(name), Ok(_)) = (shot, std::env::var("BIG_SHOTS")) {
+        save_rgba(name, &gl.capture(size));
     }
     Frame { instances: batch.instances().to_vec(), log: BIG_LOG.with(|l| l.borrow().clone()) }
 }
@@ -641,7 +640,7 @@ fn every_part_draws_inside_its_rect() {
         let l = list_geom(w, h);
         BIG_LOG.with(|g| g.borrow_mut().clear());
         // A frame has a time budget for new letters: go round until they are all in the atlas.
-        for pass in 0..8 {
+        manga_platform::render::settle_frames(8, |_| {
         r.begin_frame();
         BIG_LOG.with(|g| g.borrow_mut().clear());
         let t = title_geom(w, h, 1, 3, true);
@@ -708,11 +707,10 @@ fn every_part_draws_inside_its_rect() {
         let mut b = Batch::new();
         parts::dim(&mut b, &st, Rect::new(0.0, 0.0, w, hs.strip.y));
         only_inside("dim", &b, Rect::new(0.0, 0.0, w, hs.strip.y));
-        if pass == 7 {
-            let words = BIG_LOG.with(|g| g.borrow().iter().filter(|i| matches!(i, BigLogItem::Text { .. })).count());
-            assert!(words >= 40, "the parts drew only {words} lines of words, so the checks above saw little");
-        }
-        }
+        r.wants_redraw()
+        });
+        let words = BIG_LOG.with(|g| g.borrow().iter().filter(|i| matches!(i, BigLogItem::Text { .. })).count());
+        assert!(words >= 40, "the parts drew only {words} lines of words, so the checks above saw little");
     }
 }
 
@@ -738,13 +736,14 @@ fn top_bar_and_hints_match_the_mockup() {
     // The strip: rings of 36, 12 to the word, groups 44 apart, the first at 48.
     // (A frame has a time budget for new letters: go round until they are all in the atlas.)
     let mut hf = Frame { instances: vec![], log: vec![] };
-    for _ in 0..8 {
+    manga_platform::render::settle_frames(8, |_| {
         let mut b = Batch::new();
         BIG_LOG.with(|g| g.borrow_mut().clear());
         r.begin_frame();
         parts::hints_list(&gl, &mut r, &mut b, &st, &mock_hints());
         hf = Frame { instances: b.instances().to_vec(), log: BIG_LOG.with(|g| g.borrow().clone()) };
-    }
+ r.wants_redraw()
+});
     let rings = parts_named(&hf, "hint_ring");
     assert_eq!(rings.len(), 5);
     assert!(near(rings[0].x, 48.0), "first ring at {}", rings[0].x);
@@ -850,10 +849,11 @@ fn the_frame_on_kept_pages_and_panels_is_whole_and_exactly_on_the_control() {
             st.fit_frame();
             let size = (w as u32, h as u32);
             let mut batch = Batch::new();
-            for _ in 0..30 {
+            manga_platform::render::settle_frames(30, |_| {
                 st.advance_motion_ms(100.0);
                 draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
-            }
+ r.wants_redraw()
+});
             let px = gl.capture(size);
             save_rgba(&format!("frame_{name}_{w}x{h}"), &px);
             let rect = st.big_focus_rect().unwrap_or_else(|| panic!("{name}: nothing is highlighted"));
@@ -937,11 +937,12 @@ fn a_dialogs_keyboard_has_a_plain_black_page_with_the_question_above_the_field()
         let (_db, mut st) = big_sample(BigKind::SearchPassword, big_setup(w, h)).unwrap();
         let mut batch = Batch::new();
         let mut px = Vec::new();
-        for _ in 0..30 {
+        manga_platform::render::settle_frames(30, |_| {
             st.advance_motion_ms(100.0);
             draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
             px = gl.capture((w as u32, h as u32));
-        }
+ r.wants_redraw()
+});
         let g = keyboard_geom(w, h);
         // Between the field and the keyboard, and under the top band, nothing but black.
         let (y0, y1) = ((g.field.y + g.field.h + 6.0) as u32, (g.panel.y - 6.0) as u32);
@@ -997,12 +998,13 @@ fn rest_pixels(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppStat
     let mut batch = Batch::new();
     let size = (st.window_w() as u32, st.height as u32);
     let mut px = Vec::new();
-    for _ in 0..30 {
+    manga_platform::render::settle_frames(30, |_| {
         st.advance_motion_ms(100.0);
         BIG_LOG.with(|l| l.borrow_mut().clear());
         draw_app(gl, r, pages, &mut batch, st);
         px = gl.capture(size);
-    }
+ r.wants_redraw()
+});
     (px, Frame { instances: batch.instances().to_vec(), log: BIG_LOG.with(|l| l.borrow().clone()) })
 }
 

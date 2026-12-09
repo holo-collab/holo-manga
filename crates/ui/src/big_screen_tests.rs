@@ -43,11 +43,12 @@ fn shot(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> (
     let size = (st.window_w() as u32, st.height as u32);
     let mut batch = Batch::new();
     let mut px = Vec::new();
-    for _ in 0..30 {
+    manga_platform::render::settle_frames(30, |_| {
         st.advance_motion_ms(100.0);
         draw_app(gl, r, pages, &mut batch, st);
         px = gl.capture(size);
-    }
+ r.wants_redraw()
+});
     (px, batch.instances().to_vec())
 }
 
@@ -176,10 +177,11 @@ mod grid {
     /// frame's instances and what the parts logged in it.
     fn frame(rig: &mut Rig, st: &mut AppState, n: usize) -> (Vec<Instance>, Vec<BigLogItem>) {
         let mut batch = Batch::new();
-        for _ in 0..n {
+        manga_platform::render::settle_frames(n, |_| {
             BIG_LOG.with(|l| l.borrow_mut().clear());
             draw_app(&rig.gl, &mut rig.r, &mut rig.pages, &mut batch, st);
-        }
+ rig.r.wants_redraw()
+});
         (batch.instances().to_vec(), BIG_LOG.with(|l| l.borrow().clone()))
     }
 

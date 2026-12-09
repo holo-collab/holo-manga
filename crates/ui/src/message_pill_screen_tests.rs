@@ -21,9 +21,10 @@ fn glass_pills(look: Look, frosted: bool, build: impl Fn(&mut manga_core::ui::Ap
     st.screen = Screen::Main(manga_core::ui::MainTab::More);
     build(&mut st);
     let mut batch = Batch::new();
-    for _ in 0..4 {
+    manga_platform::render::settle_frames(4, |_| {
         draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
-    }
+ r.wants_redraw()
+});
     let bar_top = st.nav_bar_rect().y;
     // The glass shapes that sit just above the tab bar, where messages go.
     Some(batch.instances().iter().filter(|i| i.params[3] == KIND_GLASS && i.rect[1] + i.rect[3] <= bar_top && i.rect[1] > bar_top - 400.0).map(|i| i.rect).collect())
@@ -71,9 +72,10 @@ fn hint_instances(look: Look) -> Option<Vec<manga_draw::batch::Instance>> {
     st.screen = Screen::Reader;
     st.reader.as_mut().unwrap().hint = true;
     let mut batch = Batch::new();
-    for _ in 0..4 {
+    manga_platform::render::settle_frames(4, |_| {
         draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
-    }
+ r.wants_redraw()
+});
     Some(batch.instances().to_vec())
 }
 

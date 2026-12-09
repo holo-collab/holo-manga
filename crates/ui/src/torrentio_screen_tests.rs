@@ -39,10 +39,11 @@ fn shot(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> (
     let mut px = Vec::new();
     let size = (st.window_w().max(st.width) as u32, st.height as u32);
     // The page slides in and the glass settles on the frame clock: step it to rest.
-    for _ in 0..30 {
+    manga_platform::render::settle_frames(30, |_| {
         st.advance_motion_ms(100.0);
         draw_app(gl, r, pages, &mut batch, st);
-    }
+ r.wants_redraw()
+});
     px = gl.capture(size);
     (px, size)
 }
@@ -58,10 +59,11 @@ fn rest_shapes(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppStat
     let mut batch = Batch::new();
     draw_app(gl, r, pages, &mut batch, st);
     let wants_after_one = st.needs_scroll_frame();
-    for _ in 0..10 {
+    manga_platform::render::settle_frames(10, |_| {
         st.advance_motion_ms(100.0);
         draw_app(gl, r, pages, &mut batch, st);
-    }
+ r.wants_redraw()
+});
     (batch.instances().to_vec(), wants_after_one)
 }
 
