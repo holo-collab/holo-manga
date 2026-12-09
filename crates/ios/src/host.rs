@@ -552,6 +552,7 @@ impl Shared {
                         installed_version: String::new(),
                         source_ids: e.sources.iter().map(|s| s.id).collect(),
                         kind: i32::from(e.kind == "anime"),
+                        stand_in: false,
                     })
                     .collect();
                 self.say(Msg::Repo(url.to_string(), Ok(list)));
@@ -926,6 +927,7 @@ fn repo_extension(e: &repo::RepoEntry) -> RepoExtension {
         installed_version: String::new(),
         source_ids: e.source_ids.clone(),
         kind: e.kind,
+        stand_in: false,
     }
 }
 

@@ -75,6 +75,7 @@ pub fn repo_extension(e: &RepoEntry, installed: &HashMap<String, i64>) -> RepoEx
         installed_version: String::new(),
         source_ids: e.source_ids.clone(),
         kind: e.kind,
+        stand_in: false,
     }
 }
 
