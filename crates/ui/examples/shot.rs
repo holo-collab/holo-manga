@@ -209,7 +209,12 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
     let (db, mut st) = base(o, &dv);
     let kind = o.anime as i32;
     let side_word = if o.anime { "Episode" } else { "Chapter" };
-    let src = |id: i64, n: &str, lang: &str| SourceInfo { id, name: n.into(), lang: lang.into(), base_url: format!("https://{}.example", n.to_lowercase().replace(' ', "")), kind, ..Default::default() };
+    // A source belongs to the extension of the same name in `extensions()`, so the sidebar's count of
+    // what is installed and the Extensions page agree.
+    let src = |id: i64, n: &str, lang: &str| {
+        let index = ["Northwind Reader", "Lantern Scans", "Paper Moon", "Quill and Ink", "Harbor Light", "Copper Page", "Fable Shelf"].iter().position(|x| *x == n);
+        SourceInfo { id, name: n.into(), lang: lang.into(), base_url: format!("https://{}.example", n.to_lowercase().replace(' ', "")), kind, pkg_name: index.map(|i| format!("p.{kind}.{i}")).unwrap_or_default(), ..Default::default() }
+    };
     match o.page.as_str() {
         "library" => {
             fill_library(&db, &mut st, o, 30);
