@@ -47,7 +47,7 @@ fn the_name_has_room_to_breathe_in_its_capsule() {
     assert_eq!(t.back.h, 56.0 * d, "and Back is as high as the capsule");
     assert_eq!(t.title_x - cap.x, 20.0 * d, "the name starts 20 in");
     let list = t.list.expect("two chapters: a list button");
-    assert_eq!(list.x - (t.title_x + t.title_w), MEDIA_NAME_GAP_DP * d, "and keeps the name gap from the first button (the icon's own empty edge makes it 12 to the ink)");
+    assert_eq!(list.x - (t.title_x + t.title_w), MEDIA_NAME_GAP_DP * d, "and keeps the name gap from the first button (the icon's own empty edge leaves 6 to the ink)");
 }
 
 #[test]

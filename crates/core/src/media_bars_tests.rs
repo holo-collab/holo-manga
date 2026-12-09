@@ -345,7 +345,7 @@ fn the_top_bar_is_back_title_subtitles_and_settings_as_on_the_board() {
     assert_eq!(set.x + set.w, bar.x + bar.w - 6.0 * D, "settings is last");
     assert_eq!(subs.x + subs.w, set.x, "subtitles sits just before settings");
     let (tx, room) = st.player_title_room();
-    assert!(tx >= back.x + back.w && tx + room <= st.player_list_rect().x, "the title fits between back and the icons");
+    assert!(tx >= back.x + back.w && tx + room + MEDIA_NAME_GAP_DP * D <= st.player_list_rect().x + 0.01, "the title fits between back and the icons (it may use part of the first box's empty edge)");
 }
 
 #[test]

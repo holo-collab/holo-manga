@@ -27,9 +27,10 @@ pub const MEDIA_SUB_LINE_DP: f32 = 18.0;
 /// Where the name starts inside the capsule: 20 dp, the capsule's curve is 28 dp, so the first
 /// letter is as far from the curve as from the top and bottom.
 pub const MEDIA_NAME_PAD_DP: f32 = 20.0;
-/// The room kept between the name and the first button's box. The 20 dp icon stands in the middle of its 44 dp box,
-/// so the box's own empty edge (12 dp) already is the room between the words and the ink.
-pub const MEDIA_NAME_GAP_DP: f32 = 0.0;
+/// How far the name runs past the first button's box (negative: into it). The 20 dp icon stands in the
+/// middle of its 44 dp box, so the box has 12 dp of empty edge; the name may use 6 dp of it and
+/// still keeps 6 dp from the icon's ink.
+pub const MEDIA_NAME_GAP_DP: f32 = -6.0;
 /// The slider's handle is 20 dp across, so it reaches this far past each end of the track;
 /// the track keeps that much, and this much more, from what is beside it.
 pub const MEDIA_KNOB_R_DP: f32 = 10.0;
