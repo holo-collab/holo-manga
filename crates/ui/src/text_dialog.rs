@@ -16,7 +16,7 @@ use crate::palette::{palette, Role};
 /// under it when there is one (why the last try failed), the field, Cancel and OK. Returns where
 /// they are.
 pub fn draw_text_dialog(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, title: &str, message: &str) -> gp::TextDialog {
-    let t = gp::text_dialog_in(st.window_w(), (st.height - st.keyboard_h).max(1.0), !message.is_empty(), st.density, st.box_btn_pad_dp());
+    let t = st.text_box_rects(message, (st.height - st.keyboard_h).max(1.0));
     draw_text_dialog_at(gl, r, batch, st, t, title, message, true);
     t
 }
@@ -53,7 +53,7 @@ pub fn draw_text_dialog_at(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     if !message.is_empty() {
         let top = t.panel.y + (gp::DIALOG_TOP_DP + 22.0 + 6.0) * d;
         let ink = if error { pal.error_text } else { pal.sub };
-        let lines = crate::draw_ui::wrap_lines(r, message, bem, room, 2, pal.weight(Role::Body));
+        let lines = crate::draw_ui::wrap_lines(r, message, bem, room, AppState::TEXT_BOX_MAX_LINES, pal.weight(Role::Body));
         st.note_dialog_lines(message, room / d, lines.len());
         for (i, line) in lines.iter().enumerate() {
             let y = top + i as f32 * gp::ALERT_LINE_DP * d;

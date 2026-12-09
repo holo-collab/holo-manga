@@ -304,19 +304,30 @@ impl AppState {
         self.cmds.push(cmd);
     }
 
+    /// The most lines of message a text box gives room for (the alert's).
+    pub const TEXT_BOX_MAX_LINES: usize = 4;
+
+    /// The text box for `message` in a window `height` high: it grows with its message as the alert
+    /// does (the drawing reports how many lines the words really took), so no sentence is cut.
+    pub fn text_box_rects(&self, message: &str, height: f32) -> gp::TextDialog {
+        let d = self.density;
+        let w = self.window_w();
+        let room_dp = (w - 2.0 * gp::DIALOG_SIDE_DP * d).min(gp::TEXT_DIALOG_W_DP * d) / d - 2.0 * gp::DIALOG_PAD_DP;
+        let lines = if message.is_empty() { 0 } else { self.dialog_lines(message, room_dp, Self::TEXT_BOX_MAX_LINES) };
+        gp::text_dialog_lines_in(w, height, lines, d, self.box_btn_pad_dp())
+    }
+
     /// Where the box and its parts are: the alert's own places, kept clear of the status bar
     /// and always above the keyboard (the box moves up when the keyboard opens).
     pub fn phone_prompt_rects(&self) -> Option<gp::TextDialog> {
         let p = self.phone_prompt.as_ref()?;
         let d = self.density;
         let w = self.window_w();
-        let msg = p.message();
-        let room_dp = (w - 2.0 * gp::DIALOG_SIDE_DP * d).min(gp::TEXT_DIALOG_W_DP * d) / d - 2.0 * gp::DIALOG_PAD_DP;
-        let lines = if msg.is_empty() { 0 } else { self.dialog_lines(msg, room_dp, 2) };
+        let _ = w;
         let kb = self.keyboard_h.max(0.0);
         // The box is centred in what is left above the keyboard.
         let above = self.height - kb;
-        let t = gp::text_dialog_lines_in(w, above, lines, d, self.box_btn_pad_dp());
+        let t = self.text_box_rects(p.message(), above);
         let mut dy = 0.0;
         let top_min = self.top_ins + 8.0 * d;
         if t.panel.y < top_min {
