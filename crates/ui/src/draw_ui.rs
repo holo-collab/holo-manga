@@ -6848,7 +6848,7 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let is_mode = matches!(row, SheetRow::Mode(_));
         let picked = is_mode && on == Some(true);
         if picked {
-            batch.rect(Rect::new(p.x + 6.0 * d, rect.y + 3.0 * d, p.w - 12.0 * d, rect.h - 6.0 * d), if modern { glass::on_fill(rpal) } else { accent.with_alpha(0.14) }, if modern { 20.0 * d } else { 0.0 });
+            batch.rect(Rect::new(p.x + 12.0 * d, rect.y + 3.0 * d, p.w - 24.0 * d, rect.h - 6.0 * d), if modern { glass::on_fill(rpal) } else { accent.with_alpha(0.14) }, if modern { 20.0 * d } else { 0.0 });
         }
         let col = if picked { accent } else { ink };
         r.text(gl, batch, &title, p.x + pad, rect.y + rect.h * 0.5 + 5.5 * d, 15.0 * d, text_w, col, palette(st).weight(Role::RowTitle));
