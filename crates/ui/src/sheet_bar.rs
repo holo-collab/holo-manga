@@ -26,7 +26,7 @@ pub(crate) fn draw_sheet_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
 /// One of the header's round controls: the kit's disc a shade lighter than the sheet (Modern),
 /// or the look's own capsule.
 fn round_control(batch: &mut Batch, pal: &Palette, d: f32, rect: manga_draw::Rect, fill: Fill, under: u32) {
-    if pal.round {
+    if pal.round && !pal.square {
         // The kit's X: a disc a shade lighter than the sheet (a soft grey one on a white sheet)
         // with the thin rim, not glass of its own, which reads as a hole in the sheet.
         let dark = glass::is_dark(pal);

@@ -430,7 +430,7 @@ fn draw_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st:
     let d = st.density;
     let desk = st.desk_title();
     let scrolled = st.title_scrolled() && !desk;
-    let frosted = if st.bands_to_screen_edges { crate::draw_ui::glass_on(st) } else { st.settings.frosted_glass };
+    let frosted = crate::draw_ui::glass_on(st);
     // A computer's right part (the description, the tags, the chapters) scrolls under the header
     // like the phone's page: its edge washes and blurs it where the right capsule is. The left
     // column (cover, name, buttons) stays put and has nothing passing under it, so the wash

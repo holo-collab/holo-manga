@@ -507,7 +507,10 @@ pub(crate) fn draw_torrent_status(gl: &manga_platform::Gl, r: &mut Renderer, bat
     if st.player_torrent_message() {
         let card = st.player_torrent_card();
         let radius = if pal.round { gp::CARD_R_DP * d } else { 0.0 };
-        batch.rect(card, Rgba::hex(pal.glass).with_alpha(0.92), radius);
+        batch.rect(card, Rgba::hex(pal.glass).with_alpha(if st.classic_flat() { 1.0 } else { 0.92 }), radius);
+        if st.classic_flat() {
+            batch.outline(card, Rgba::hex(pal.div), 0.0, d);
+        }
         let (em, w) = (pal.px(Role::RowTitle, d), pal.weight(Role::RowTitle));
         let pad = gp::CORNER_G_DP * d;
         let words = Rect::new(card.x + pad, card.y + pad, card.w - 2.0 * pad, gp::ROW_NAME_LINE_DP * d);

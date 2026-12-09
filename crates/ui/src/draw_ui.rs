@@ -592,7 +592,8 @@ fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     let avoid = st.tip_avoid_rects();
     let tb = manga_core::ui::tip_box(at, (bw, bh), (ww, st.height), d, &avoid);
     let (bx, by) = (tb.x, tb.y);
-    batch.rect(Rect::new(bx, by, bw, bh), Rgba::hex(pal.tooltip).with_alpha(0.97), pill(pal, bh));
+    let tip_a = if pal.square || !pal.round { 1.0 } else { 0.97 };
+    batch.rect(Rect::new(bx, by, bw, bh), Rgba::hex(pal.tooltip).with_alpha(tip_a), pill(pal, bh));
     batch.outline(Rect::new(bx, by, bw, bh), Rgba::hex(pal.div), pill(pal, bh), 1.0 * d);
     r.text(gl, batch, tip, bx + 10.0 * d, by + 18.5 * d, em, tw + 4.0 * d, Rgba::hex(pal.text), pal.weight(Role::Meta));
 }
@@ -3545,10 +3546,11 @@ fn draw_source_filters(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
                     Some(SourceFilter::Select { values, state, .. }) => {
                         let on = *state == k;
                         if on {
-                            batch.circle(x + 8.0 * d, cy, 8.0 * d, Rgba::hex(pal.accent));
-                            batch.circle(x + 8.0 * d, cy, 3.5 * d, Rgba::hex(pal.bar));
+                            batch.rect(Rect::new(x, cy - 8.0 * d, 16.0 * d, 16.0 * d), Rgba::hex(pal.accent), 8.0 * d);
+                            batch.rect(Rect::new(x + 4.5 * d, cy - 3.5 * d, 7.0 * d, 7.0 * d), Rgba::hex(pal.on_main), 3.5 * d);
                         } else {
-                            batch.outline(Rect::new(x, cy - 8.0 * d, 16.0 * d, 16.0 * d), Rgba::hex(pal.sub), 0.0, 1.8 * d);
+                            let r = if pal.round && !pal.square { 8.0 * d } else { 0.0 };
+                            batch.outline(Rect::new(x, cy - 8.0 * d, 16.0 * d, 16.0 * d), Rgba::hex(pal.sub), r, 1.8 * d);
                         }
                         let v = values.get(k).map(String::as_str).unwrap_or("");
                         let col = if on { pal.accent } else { pal.text };
@@ -5404,7 +5406,8 @@ pub(crate) fn draw_settings_row(
 pub(crate) fn draw_look_preview(batch: &mut Batch, p: &Palette, c: Rect, d: f32, outer_r_px: f32) {
     let pv = Rect::new(c.x, c.y, c.w, c.h - 34.0 * d);
     let rad = if p.round { outer_r_px.max(p.r_card * 0.5 * d) } else { 0.0 };
-    batch.rect(pv, Rgba::hex(p.bg), rad);
+    let rect = |batch: &mut Batch, r: Rect, col: Rgba, radius: f32| if p.round { batch.rect_raw(r, col, radius) } else { batch.rect(r, col, 0.0) };
+    rect(batch, pv, Rgba::hex(p.bg), rad);
     let pad = 10.0 * d;
     // Top tabs.
     let (tw, th) = ((pv.w - pad * 2.0 - 12.0 * d) / 3.0, 12.0 * d);
@@ -5414,7 +5417,7 @@ pub(crate) fn draw_look_preview(batch: &mut Batch, p: &Palette, c: Rect, d: f32,
     }
     for i in 0..3 {
         let col = if i == 0 { p.accent } else { p.div };
-        batch.rect(Rect::new(pv.x + pad + i as f32 * (tw + 6.0 * d), pv.y + pad * 0.5 + if p.round { pad * 0.5 } else { 0.0 }, tw, th), Rgba::hex(col), tab_r);
+        rect(batch, Rect::new(pv.x + pad + i as f32 * (tw + 6.0 * d), pv.y + pad * 0.5 + if p.round { pad * 0.5 } else { 0.0 }, tw, th), Rgba::hex(col), tab_r);
     }
     // A 3 by 2 grid of tiles.
     let gy = pv.y + pad + th + pad * 1.3;
@@ -5425,12 +5428,12 @@ pub(crate) fn draw_look_preview(batch: &mut Batch, p: &Palette, c: Rect, d: f32,
     let tile_r = if p.round { p.r_cover * 0.35 * d } else { 0.0 };
     for row in 0..2 {
         for col in 0..3 {
-            batch.rect(Rect::new(pv.x + pad + col as f32 * (gw + gap), gy + row as f32 * (tile_h + gap), gw, tile_h), Rgba::hex(p.placeholder), tile_r);
+            rect(batch, Rect::new(pv.x + pad + col as f32 * (gw + gap), gy + row as f32 * (tile_h + gap), gw, tile_h), Rgba::hex(p.placeholder), tile_r);
         }
     }
     // Bottom bar: full width in Classic, a floating pill in Modern.
     if p.round {
-        batch.rect(Rect::new(pv.x + pad * 1.5, pv.y + pv.h - bar_h - pad * 0.8, pv.w - pad * 3.0, bar_h), Rgba::hex(p.raised), bar_h * 0.5);
+        rect(batch, Rect::new(pv.x + pad * 1.5, pv.y + pv.h - bar_h - pad * 0.8, pv.w - pad * 3.0, bar_h), Rgba::hex(p.raised), bar_h * 0.5);
     } else {
         batch.rect(Rect::new(pv.x, pv.y + pv.h - bar_h, pv.w, bar_h), Rgba::hex(p.bar), 0.0);
     }
@@ -6210,8 +6213,11 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         st.note_player_error_lines(reason_lines.len().max(1));
         let c = st.player_error_rect();
         let (bx, by, bw) = (c.x, c.y, c.w);
-        let card = if modern { Rgba::hex(crate::media_draw::media_pal(st).glass).with_alpha(0.92) } else { Rgba::hex(0x181818).with_alpha(0.92) };
+        let card = if modern { Rgba::hex(crate::media_draw::media_pal(st).glass).with_alpha(0.92) } else { Rgba::hex(crate::palette::CLASSIC_DESK.card) };
         batch.rect(c, card, if modern { 24.0 * d } else { 0.0 });
+        if !modern {
+            batch.outline(c, Rgba::hex(crate::palette::CLASSIC_DESK.div), 0.0, d);
+        }
         r.text(gl, batch, "Can't play this video", bx + pad, by + pad + 12.0 * d, 15.0 * d, bw - 2.0 * pad, Rgba::hex(0xF5F5F5), Weight::Bold);
         for (i, line) in reason_lines.iter().enumerate() {
             r.text(gl, batch, line, bx + pad, by + pad + (38.0 + manga_core::ui::PLAYER_ERROR_LINE_DP * i as f32) * d, 12.5 * d, bw - 2.0 * pad, Rgba::hex(0xFF4444), Weight::Regular);
@@ -6220,7 +6226,12 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         // drawn by the page's own focus frame.
         let b = st.player_error_button_rect();
         let label = st.player_error_words().1;
-        batch.rect(b, Rgba::hex(0xFFFFFF).with_alpha(0.10), if modern { 22.0 * d } else { 0.0 });
+        if modern {
+            batch.rect(b, Rgba::hex(0xFFFFFF).with_alpha(0.10), 22.0 * d);
+        } else {
+            batch.rect(b, Rgba::hex(0x242424), 0.0);
+            batch.outline(b, Rgba::hex(crate::palette::CLASSIC_DESK.row_div), 0.0, d);
+        }
         let lw = r.measure(&label, 14.0 * d, b.w - 16.0 * d, Weight::Bold);
         r.text(gl, batch, &label, b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, 14.0 * d, b.w - 16.0 * d, Rgba::hex(crate::media_draw::media_pal(st).accent), Weight::Bold);
     }
@@ -6695,7 +6706,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
                             ListStatus::Failed(_) => Rgba::hex(pal.error_text),
                             _ => sub_c,
                         };
-                        batch.circle(cx, cy, 18.0 * d, tone.with_alpha(0.16));
+                        batch.rect(Rect::new(cx - 18.0 * d, cy - 18.0 * d, 36.0 * d, 36.0 * d), tone.with_alpha(0.16), 18.0 * d);
                         match status {
                             ListStatus::Loaded => crate::glass::draw_check(batch, cx, cy, 18.0 * d, 2.6 * d, tone),
                             ListStatus::Failed(_) => {

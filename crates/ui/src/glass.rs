@@ -133,9 +133,7 @@ pub(crate) fn glass_surface_live(batch: &mut Batch, pal: &Palette, d: f32, rect:
     if !pal.round || pal.square {
         // Classic (on a phone and in a computer's window): square and flat, as it always was.
         match fill {
-            // (Classic in a computer's window has no glass to see through: plain colour.)
-            Fill::Frost if pal.square => batch.rect(rect, Rgba::hex(pal.glass), radius),
-            Fill::Frost => batch.frost(rect, radius, glass_rgba(pal)),
+            Fill::Frost => batch.rect(rect, Rgba::hex(pal.glass), radius),
             Fill::Tint => {
                 batch.rect(rect, Rgba::hex(under), radius);
                 batch.rect(rect, glass_rgba(pal), radius);
@@ -217,7 +215,7 @@ pub(crate) fn draw_search_field(batch: &mut Batch, pal: &Palette, _d: f32, rect:
 /// The kit's clear mark: a round grey disc (18 dp) with a small cross cut out of it in the field's
 /// own grey, centred at (`cx`, `cy`).
 pub(crate) fn draw_clear_disc(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f32) {
-    if pal.square {
+    if !pal.round || pal.square {
         batch.rect(Rect::new(cx - 9.0 * d, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(pal.sub), 0.0);
     } else {
         batch.circle(cx, cy, 9.0 * d, Rgba::hex(pal.sub));
@@ -364,7 +362,7 @@ pub(crate) fn chosen_capsule(pal: &Palette) -> Rgba {
 /// shader's own materialise (the shrunk bar uses it). Otherwise the flat tinted pill it always
 /// was. The icons and words are laid over it afterwards, crisp.
 pub(crate) fn draw_tab_mark(batch: &mut Batch, pal: &Palette, d: f32, mark: Rect, zone: Rect, fade: f32, moving: bool) {
-    if pal.round && manga_core::motion::lens_on() {
+    if pal.round && !pal.square && manga_core::motion::lens_on() {
         if fade <= 0.002 {
             return;
         }
@@ -601,7 +599,7 @@ pub(crate) fn draw_row_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
 /// The colour of a chip's words: what `draw_row_chip` writes them in.
 fn chip_ink(pal: &Palette, chosen: bool) -> Rgba {
     // Modern's chip is the same piece with Frosted glass on or off; only Classic's is flat.
-    if !pal.round || pal.square {
+    if pal.square {
         return Rgba::hex(if chosen { pal.accent } else { pal.sub });
     }
     if !chosen {
@@ -693,9 +691,11 @@ pub(crate) fn button_look(pal: &Palette, kind: manga_core::ui::ui_parts::ButtonK
 
 /// Glass Prominent's body: the solid colour with the glass's own light rim kept round it (the
 /// fill covers the glass, so the rim is drawn again on top).
-pub(crate) fn draw_prominent_fill(batch: &mut Batch, _pal: &Palette, d: f32, rect: Rect, colour: u32) {
+pub(crate) fn draw_prominent_fill(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, colour: u32) {
     batch.rect(rect, Rgba::hex(colour), rect.h * 0.5);
-    batch.outline(rect, Rgba::hex(0xFFFFFF).with_alpha(0.30), rect.h * 0.5, d);
+    if pal.round && !pal.square {
+        batch.outline(rect, Rgba::hex(0xFFFFFF).with_alpha(0.30), rect.h * 0.5, d);
+    }
 }
 
 /// How a button's glass is filled: the real glass over the page when Frosted glass is on, the
@@ -708,7 +708,9 @@ fn button_fill() -> Fill {
 /// The body of a Modern button whose words and icon the caller draws itself: a glass capsule with
 /// the light rim, filled with `fill` (the accent, or red) when it is the main action.
 pub(crate) fn draw_button_body(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, fill: Option<u32>) {
-    draw_capsule(batch, pal, d, rect, button_fill(), pal.bg);
+    if !(fill.is_some() && (!pal.round || pal.square)) {
+        draw_capsule(batch, pal, d, rect, button_fill(), pal.bg);
+    }
     if let Some(fill) = fill {
         draw_prominent_fill(batch, pal, d, rect, fill);
     }
@@ -724,7 +726,7 @@ pub(crate) fn nested_fill(pal: &Palette) -> u32 {
 /// accent, or red, when it is the main action), no shadow, no glass, no rim. Shadows and glass
 /// stay on things that float over the page. Classic keeps its own flat boxes.
 pub(crate) fn draw_nested_body(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, fill: Option<u32>) {
-    if !pal.round || pal.square {
+    if pal.square {
         return draw_button_body(batch, pal, d, rect, fill);
     }
     batch.rect(rect, Rgba::hex(fill.unwrap_or_else(|| nested_fill(pal))), rect.h * 0.5);
