@@ -1942,6 +1942,7 @@ dependencies = [
  "block2 0.6.2",
  "cc",
  "holo-ext-wasm",
+ "holo-infer",
  "holo-packfile",
  "holo-sharpen",
  "holo-track",
