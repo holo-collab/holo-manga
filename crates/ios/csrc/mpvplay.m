@@ -26,6 +26,8 @@ int hm_stats(void *h, char *dst, size_t cap) { return 0; }
 #import <AVFoundation/AVFoundation.h>
 #import <OpenGLES/EAGL.h>
 #import <QuartzCore/QuartzCore.h>
+#import <CoreVideo/CoreVideo.h>
+#import <OpenGLES/ES2/glext.h>
 #import <OpenGLES/ES3/gl.h>
 #include <dlfcn.h>
 #include <mpv/client.h>
@@ -41,10 +43,13 @@ int hm_stats(void *h, char *dst, size_t cap) { return 0; }
     mpv_render_context *rc;
     EAGLContext *gl;
     dispatch_queue_t q;
-    GLuint fbo, tex;
+    CVOpenGLESTextureCacheRef cache;
+    CVPixelBufferRef slot_pb[3];     // the pictures are drawn straight into these (shared with the CPU), no read-back through GL
+    CVOpenGLESTextureRef slot_tex[3];
+    GLuint slot_fbo[3];
+    GLsync slot_fence[3];
+    int slot_next, slot_unread[3], unread_n;   // the slot drawn next; the slots drawn and not taken yet, oldest first
     int fw, fh;
-    GLuint pbo[2];     // the picture is read back through two buffers, so the graphics chip is not waited for
-    int pbo_cur, pbo_valid[2], pbo_w[2], pbo_h[2];
     NSLock *lock;
     uint8_t *pub;      // the newest picture (RGBA), guarded by `lock`
     size_t pub_cap;
@@ -55,6 +60,7 @@ int hm_stats(void *h, char *dst, size_t cap) { return 0; }
     int cue_changed;
     NSThread *events;
     int64_t frames_drawn;
+    int64_t render_count;
     double mpv_ms_sum;      // of which in mpv's own drawing
     double render_ms_sum;   // time spent drawing and reading back, summed over frames_drawn
 }
@@ -64,6 +70,89 @@ int hm_stats(void *h, char *dst, size_t cap) { return 0; }
 @end
 
 static void *gl_proc(void *ctx, const char *name) { return dlsym(RTLD_DEFAULT, name); }
+
+static void free_slots(HoloMpv *s) {
+    for (int i = 0; i < 3; i++) {
+        if (s->slot_fence[i]) { glDeleteSync(s->slot_fence[i]); s->slot_fence[i] = NULL; }
+        if (s->slot_fbo[i]) { glDeleteFramebuffers(1, &s->slot_fbo[i]); s->slot_fbo[i] = 0; }
+        if (s->slot_tex[i]) { CFRelease(s->slot_tex[i]); s->slot_tex[i] = NULL; }
+        if (s->slot_pb[i]) { CVPixelBufferRelease(s->slot_pb[i]); s->slot_pb[i] = NULL; }
+    }
+    s->unread_n = 0;
+    s->slot_next = 0;
+    if (s->cache) CVOpenGLESTextureCacheFlush(s->cache, 0);
+}
+
+static int make_slots(HoloMpv *s, int tw, int th) {
+    free_slots(s);
+    if (!s->cache && CVOpenGLESTextureCacheCreate(kCFAllocatorDefault, NULL, s->gl, NULL, &s->cache) != kCVReturnSuccess) return 0;
+    NSDictionary *attrs = @{(id)kCVPixelBufferIOSurfacePropertiesKey : @{}, (id)kCVPixelBufferOpenGLESCompatibilityKey : @YES};
+    for (int i = 0; i < 3; i++) {
+        if (CVPixelBufferCreate(kCFAllocatorDefault, tw, th, kCVPixelFormatType_32BGRA, (__bridge CFDictionaryRef)attrs, &s->slot_pb[i]) != kCVReturnSuccess) return 0;
+        if (CVOpenGLESTextureCacheCreateTextureFromImage(kCFAllocatorDefault, s->cache, s->slot_pb[i], NULL, GL_TEXTURE_2D, GL_RGBA, tw, th, GL_BGRA_EXT, GL_UNSIGNED_BYTE, 0, &s->slot_tex[i]) != kCVReturnSuccess) return 0;
+        glBindTexture(CVOpenGLESTextureGetTarget(s->slot_tex[i]), CVOpenGLESTextureGetName(s->slot_tex[i]));
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glGenFramebuffers(1, &s->slot_fbo[i]);
+        glBindFramebuffer(GL_FRAMEBUFFER, s->slot_fbo[i]);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, CVOpenGLESTextureGetName(s->slot_tex[i]), 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return 0;
+    }
+    s->fw = tw;
+    s->fh = th;
+    return 1;
+}
+
+// Takes the oldest drawn picture whose drawing the graphics chip has finished (the CPU copy: BGRA to RGBA).
+static void take_finished(HoloMpv *s) {
+    while (s->unread_n > 0) {
+        int k = s->slot_unread[0];
+        GLenum r = glClientWaitSync(s->slot_fence[k], 0, 0);
+        if (r != GL_ALREADY_SIGNALED && r != GL_CONDITION_SATISFIED) {
+            // More than two waiting: the oldest is waited for, so the queue does not grow.
+            if (s->unread_n < 3) return;
+            glClientWaitSync(s->slot_fence[k], GL_SYNC_FLUSH_COMMANDS_BIT, 20000000);
+        }
+        glDeleteSync(s->slot_fence[k]);
+        s->slot_fence[k] = NULL;
+        s->unread_n--;
+        s->slot_unread[0] = s->slot_unread[1];
+        s->slot_unread[1] = s->slot_unread[2];
+        CVPixelBufferRef pb = s->slot_pb[k];
+        CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+        size_t pw = CVPixelBufferGetWidth(pb), ph = CVPixelBufferGetHeight(pb), stride = CVPixelBufferGetBytesPerRow(pb);
+        const uint8_t *src = CVPixelBufferGetBaseAddress(pb);
+        size_t need = pw * ph * 4;
+        if (src) {
+            [s->lock lock];
+            if (s->pub_cap < need) {
+                free(s->pub);
+                s->pub = malloc(need);
+                s->pub_cap = s->pub ? need : 0;
+            }
+            if (s->pub) {
+                for (size_t y = 0; y < ph; y++) {
+                    const uint8_t *sp = src + y * stride;
+                    uint8_t *dp = s->pub + y * pw * 4;
+                    for (size_t x = 0; x < pw; x++, sp += 4, dp += 4) {
+                        dp[0] = sp[2];
+                        dp[1] = sp[1];
+                        dp[2] = sp[0];
+                        dp[3] = 255;
+                    }
+                }
+                s->pub_w = (int)pw;
+                s->pub_h = (int)ph;
+                s->pub_new = 1;
+                s->frames_drawn++;
+            }
+            [s->lock unlock];
+        }
+        CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+    }
+}
 
 static void render_now(HoloMpv *s) {
     if (s->closing || !s->rc) return;
@@ -78,70 +167,26 @@ static void render_now(HoloMpv *s) {
     int tw = (int)dw, th = (int)dh;
     if (tw > MAX_W) { th = th * MAX_W / tw; tw = MAX_W; }
     if (tw != s->fw || th != s->fh) {
-        if (s->tex) glDeleteTextures(1, &s->tex);
-        if (s->fbo) glDeleteFramebuffers(1, &s->fbo);
-        glGenTextures(1, &s->tex);
-        glBindTexture(GL_TEXTURE_2D, s->tex);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glGenFramebuffers(1, &s->fbo);
-        glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s->tex, 0);
-        s->fw = tw;
-        s->fh = th;
-        if (!s->pbo[0]) glGenBuffers(2, s->pbo);
-        for (int i = 0; i < 2; i++) {
-            glBindBuffer(GL_PIXEL_PACK_BUFFER, s->pbo[i]);
-            glBufferData(GL_PIXEL_PACK_BUFFER, (GLsizeiptr)tw * th * 4, NULL, GL_STREAM_READ);
-            s->pbo_valid[i] = 0;
-        }
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        if (!make_slots(s, tw, th)) { free_slots(s); return; }
     }
-    glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
-    mpv_opengl_fbo f = {.fbo = (int)s->fbo, .w = tw, .h = th, .internal_format = 0};
+    // A slot still waiting to be taken is not drawn over: take what is finished first.
+    take_finished(s);
+    if (s->unread_n >= 3) return;
+    int k = s->slot_next;
+    s->slot_next = (k + 1) % 3;
+    glBindFramebuffer(GL_FRAMEBUFFER, s->slot_fbo[k]);
+    mpv_opengl_fbo f = {.fbo = (int)s->slot_fbo[k], .w = tw, .h = th, .internal_format = 0};
     int flip = 0;
     mpv_render_param p[] = {{MPV_RENDER_PARAM_OPENGL_FBO, &f}, {MPV_RENDER_PARAM_FLIP_Y, &flip}, {0}};
     CFTimeInterval t1 = CACurrentMediaTime();
     mpv_render_context_render(s->rc, p);
     s->mpv_ms_sum += (CACurrentMediaTime() - t1) * 1000.0;
-    // mpv leaves its own state bound: the picture is read from our surface again.
-    glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
-    glReadBuffer(GL_COLOR_ATTACHMENT0);
-    // Ask for this picture's pixels into one buffer, and take the previous picture's out of the other.
-    int cur = s->pbo_cur, prev = 1 - cur;
-    glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, s->pbo[cur]);
-    glReadPixels(0, 0, tw, th, GL_RGBA, GL_UNSIGNED_BYTE, 0);
-    s->pbo_w[cur] = tw;
-    s->pbo_h[cur] = th;
-    s->pbo_valid[cur] = 1;
-    if (s->pbo_valid[prev]) {
-        int pw = s->pbo_w[prev], ph = s->pbo_h[prev];
-        size_t need = (size_t)pw * ph * 4;
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, s->pbo[prev]);
-        const void *src = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, (GLsizeiptr)need, GL_MAP_READ_BIT);
-        if (src) {
-            [s->lock lock];
-            if (s->pub_cap < need) {
-                free(s->pub);
-                s->pub = malloc(need);
-                s->pub_cap = s->pub ? need : 0;
-            }
-            if (s->pub) {
-                memcpy(s->pub, src, need);
-                s->pub_w = pw;
-                s->pub_h = ph;
-                s->pub_new = 1;
-                s->frames_drawn++;
-            }
-            [s->lock unlock];
-            glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
-        }
-    }
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-    s->pbo_cur = prev;
+    s->slot_fence[k] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    glFlush();
+    s->slot_unread[s->unread_n++] = k;
+    take_finished(s);
     s->render_ms_sum += (CACurrentMediaTime() - t0) * 1000.0;
+    s->render_count++;
     mpv_render_context_report_swap(s->rc);
 }
 
@@ -294,8 +339,8 @@ void hm_close(void *h) {
         [EAGLContext setCurrentContext:s->gl];
         mpv_render_context_free(s->rc);
         s->rc = NULL;
-        if (s->tex) glDeleteTextures(1, &s->tex);
-        if (s->fbo) glDeleteFramebuffers(1, &s->fbo);
+        free_slots(s);
+        if (s->cache) { CFRelease(s->cache); s->cache = NULL; }
         [EAGLContext setCurrentContext:nil];
     });
     mpv_terminate_destroy(s->m);
@@ -449,7 +494,7 @@ int hm_stats(void *h, char *dst, size_t cap) {
     [s->lock unlock];
     char *codec = mpv_get_property_string(s->m, "video-codec");
     char *hw = mpv_get_property_string(s->m, "hwdec-current");
-    snprintf(dst, cap, "brightness %lld, %lldx%lld, dropped by the screen %lld, by the decoder %lld, delayed %lld, drawn %lld (%.1f ms each, %.1f of it in mpv), fps %.1f, decoder %s, hwdec %s", cnt ? sum / cnt : -1, (long long)dw, (long long)dh, (long long)vo, (long long)dec, (long long)delayed, (long long)s->frames_drawn, s->frames_drawn ? s->render_ms_sum / s->frames_drawn : 0.0, s->frames_drawn ? s->mpv_ms_sum / s->frames_drawn : 0.0, get_d(s, "estimated-vf-fps", 0), codec ?: "?", hw ?: "no");
+    snprintf(dst, cap, "brightness %lld, %lldx%lld, dropped by the screen %lld, by the decoder %lld, delayed %lld, drawn %lld (%.1f ms each, %.1f of it in mpv), fps %.1f, decoder %s, hwdec %s", cnt ? sum / cnt : -1, (long long)dw, (long long)dh, (long long)vo, (long long)dec, (long long)delayed, (long long)s->frames_drawn, s->render_count ? s->render_ms_sum / s->render_count : 0.0, s->render_count ? s->mpv_ms_sum / s->render_count : 0.0, get_d(s, "estimated-vf-fps", 0), codec ?: "?", hw ?: "no");
     if (codec) mpv_free(codec);
     if (hw) mpv_free(hw);
     return 1;
