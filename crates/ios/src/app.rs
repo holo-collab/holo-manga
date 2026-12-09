@@ -1846,6 +1846,13 @@ pub fn start() {
             crate::hls::cancel(1);
         });
     }
+    // `--hls-cancel-all` stops every stream download the system has running for the app, and forgets them.
+    if args.iter().any(|a| a == "--hls-cancel-all") {
+        for j in crate::hls::parse_list(&crate::hls::list()) {
+            crate::hls::cancel(j.n);
+            log::info!("hls-cancel-all: job {} cancelled", j.n);
+        }
+    }
     if args.iter().any(|a| a == "--hls-delete") {
         app.state.cmds.push(AppCmd::DeleteDownloadedChapter { downloaded_path: paths.downloads().join("test/hls/c1").display().to_string() });
     }
