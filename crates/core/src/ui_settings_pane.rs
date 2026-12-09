@@ -10,7 +10,7 @@ use super::*;
 /// The list of sections, with its margin, in dp.
 pub const SETTINGS_PANE_W_DP: f32 = 230.0;
 /// A row of the list: 56 dp tall (over the 44 dp a finger needs), 4 dp apart.
-pub const SETTINGS_LIST_ROW_DP: f32 = 56.0;
+pub const SETTINGS_LIST_ROW_DP: f32 = gp::ROW_MIN_ONE_DP;
 const LIST_GAP_DP: f32 = 4.0;
 /// The list's own room: from the strip's left edge, and short of the section's page.
 const LIST_LEFT_DP: f32 = 16.0;

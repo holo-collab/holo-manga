@@ -5,7 +5,8 @@
 use super::*;
 
 /// Height of one line on the language page.
-pub const LANG_ROW_H: f32 = 52.0;
+/// A one-line row: the same height on every list (`ROW_MIN_ONE_DP`).
+pub const LANG_ROW_H: f32 = super::glass_parts::ROW_MIN_ONE_DP;
 
 /// One line of the language page. `code` is None for "All languages".
 #[derive(Clone, Debug, PartialEq)]

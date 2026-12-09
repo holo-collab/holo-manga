@@ -8179,7 +8179,7 @@ impl AppState {
                 self.settings_row_tap(sec, idx, db);
             }
             Screen::Categories => {
-                let row_h = 58.0 * d;
+                let row_h = glass_parts::ROW_MIN_ONE_DP * d;
                 let rel_y = y - self.subpage_list_top() + self.scroll_y;
                 if rel_y >= 0.0 {
                     let hit = self.deep_hit(x, rel_y, self.categories.len(), row_h);
@@ -9004,7 +9004,7 @@ impl AppState {
     /// Where the three dots of category row `i` are, on the page as it is scrolled now.
     pub fn category_dots(&self, i: usize) -> Rect {
         let d = self.density;
-        let row_h = 58.0 * d;
+        let row_h = glass_parts::ROW_MIN_ONE_DP * d;
         let sh = if self.modern() { ui_parts::OLD_ROW_SHIFT_DP * d } else { 0.0 };
         let (fx, fw, ry) = self.deep_cell(i, row_h);
         let y = self.header_bottom() + ry - self.scroll_y;

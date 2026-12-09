@@ -36,7 +36,7 @@ impl MoreRow {
 }
 
 const HEADER_H: f32 = 92.0;
-const ROW_H: f32 = 58.0;
+const ROW_H: f32 = super::glass_parts::ROW_MIN_ONE_DP;
 /// What each further line of a description adds to a row.
 pub const DESC_LINE_DP: f32 = 17.0;
 

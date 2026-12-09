@@ -4,7 +4,7 @@
 use super::*;
 
 /// Height of one row on the model page.
-pub const TL_MODEL_ROW_H: f32 = 56.0;
+pub const TL_MODEL_ROW_H: f32 = super::glass_parts::ROW_MIN_ONE_DP;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ModelRow {

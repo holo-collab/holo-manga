@@ -6005,7 +6005,7 @@ fn draw_categories(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         r.text(gl, batch, sub, (st.width - sw) * 0.5, hb + view_h * 0.40 + 26.0 * d, pal.px(Role::RowDesc, d), st.width - 36.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         return;
     }
-    let row_h = 58.0 * d;
+    let row_h = gp::ROW_MIN_ONE_DP * d;
     st.max_scroll = (st.deep_total_h(st.categories.len(), row_h) + (top - hb) - view_h).max(0.0);
     let modern = pal.round;
     let wide = st.deep_columns().0 > 1;
