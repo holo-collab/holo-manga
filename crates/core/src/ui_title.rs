@@ -1097,14 +1097,22 @@ impl AppState {
         let ch_h = 60.0 * d;
         let ch_x = self.detail_left_pane_w() + d;
         let (cols, col_w) = self.title_cols();
-        let (line, col) = (i / cols.max(1), i % cols.max(1));
+        // Down the first column, then the second.
+        let lines = self.visible_detail_chapters().len().div_ceil(cols.max(1)).max(1);
+        let (line, col) = (i % lines, i / lines);
         let gap = if cols > 1 { ui_flow::GAP_DP * d } else { 0.0 };
         (ch_x + col as f32 * (col_w + gap), col_w, line as f32 * ch_h)
     }
 
-    /// Row `i`'s cell: across then down, newest first.
+    /// How many rows stand in each column of the flow's card (the rows fill down a column, then the next).
+    pub fn title_col_lines(f: &TitleFlow) -> usize {
+        ((f.card.h / f.row_h.max(1.0)).round() as usize).max(1)
+    }
+
+    /// Row `i`'s cell: down the first column, then the next, newest first.
     pub fn title_cell_in(f: &TitleFlow, i: usize) -> Rect {
-        let (line, col) = (i / f.cols.max(1), i % f.cols.max(1));
+        let lines = Self::title_col_lines(f);
+        let (line, col) = (i % lines, i / lines);
         Rect::new(f.card.x + col as f32 * (f.col_w + f.gap), f.card.y + line as f32 * f.row_h, f.col_w, f.row_h)
     }
 
@@ -1116,13 +1124,14 @@ impl AppState {
             return None;
         }
         let line = ((y - first.y) / first.h) as usize;
+        let lines = Self::title_col_lines(&f);
         // Which column: none in the gap between two.
         let col = ((x - f.card.x) / (f.col_w + f.gap)) as usize;
         if f.cols > 1 && (col >= f.cols || x - f.card.x - col as f32 * (f.col_w + f.gap) >= f.col_w) {
             return None;
         }
-        let row = line * f.cols + col.min(f.cols - 1);
-        (row < self.title_rows().len()).then_some(row)
+        let row = col.min(f.cols - 1) * lines + line;
+        (line < lines && row < self.title_rows().len()).then_some(row)
     }
 
     // ---- loading and failing ----

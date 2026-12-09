@@ -231,8 +231,9 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     // The card and its rows.
     if f.cols > 1 && !view.rows.is_empty() {
         // Side by side, each column is a card of its own, as tall as its rows.
+        let per_col = AppState::title_col_lines(&f);
         for c in 0..f.cols {
-            let lines = (view.rows.len() + f.cols - 1 - c) / f.cols;
+            let lines = view.rows.len().saturating_sub(c * per_col).min(per_col);
             if lines > 0 {
                 let x = f.card.x + c as f32 * (f.col_w + f.gap);
                 batch.rect(Rect::new(x, f.card.y, f.col_w, lines as f32 * f.row_h), Rgba::hex(pal.card), pal.r_card * d);
@@ -256,14 +257,17 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     let (t_off, d_off) = crate::parts::row_base(pal, gp::ROW_MIN_TWO_DP, 1);
     // On a computer the rows go up under the header (it washes them), so they are drawn to the top.
     let cull_top = if st.desk_under_glass() || st.title_two_pane() { 0.0 } else { hb };
-    let first = (((cull_top - f.card.y) / f.row_h).floor().max(0.0)) as usize * f.cols;
-    for i in first..view.rows.len() {
+    let per_col = AppState::title_col_lines(&f);
+    let first = (((cull_top - f.card.y) / f.row_h).floor().max(0.0)) as usize;
+    // Down the first column, then the next: the visible lines of each column in turn.
+    let order = (0..f.cols).flat_map(|c| (first..per_col).map(move |line| c * per_col + line)).filter(|i| *i < view.rows.len());
+    for i in order {
         let g = st.title_row_geom_in(&f, i);
         if g.row.y > bottom {
-            break;
+            continue;
         }
         let ch = &view.rows[i];
-        if i >= f.cols {
+        if i % per_col != 0 {
             // The kit's line starts at the words and stops short of the card's edge; Classic's
             // runs the row's whole width.
             let (x0, x1) = if pal.round { (g.text_x, g.row.x + g.row.w - gp::ROW_PAD_X_DP * d) } else { (g.row.x, g.row.x + g.row.w) };
