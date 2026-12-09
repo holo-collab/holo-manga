@@ -405,6 +405,9 @@ pub struct RepoExtension {
     /// 0 manga, 1 anime.
     #[serde(default)]
     pub kind: i32,
+    /// Not from a list: made from an installed extension while its list entry is not known (no network).
+    #[serde(default, skip)]
+    pub stand_in: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

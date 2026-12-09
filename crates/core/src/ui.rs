@@ -2918,7 +2918,7 @@ impl AppState {
         // A stand-in has no list address and no file to fetch; it goes when its extension does or when
         // the real entry comes.
         let have_sources: HashSet<String> = self.sources.iter().filter(|s| !s.is_local && !s.pkg_name.is_empty()).map(|s| s.pkg_name.clone()).collect();
-        self.repo_extensions.retain(|e| !(e.repo_base_url.is_empty() && e.apk.is_empty()) || have_sources.contains(&e.pkg));
+        self.repo_extensions.retain(|e| !e.stand_in || have_sources.contains(&e.pkg));
         for src in self.sources.iter().filter(|s| !s.is_local && !s.pkg_name.is_empty()) {
             if self.repo_extensions.iter().any(|e| e.pkg == src.pkg_name) {
                 continue;
@@ -2932,6 +2932,7 @@ impl AppState {
                 installed_code: 1,
                 source_ids: vec![src.id],
                 kind: src.kind,
+                stand_in: true,
                 ..Default::default()
             });
         }
@@ -2965,7 +2966,7 @@ impl AppState {
         let mut all_ages = self.settings.all_ages_pkgs.clone();
         for e in &self.repo_extensions {
             // A stand-in row (no list address, no file) says nothing about the list's verdict.
-            if e.repo_base_url.is_empty() && e.apk.is_empty() {
+            if e.stand_in {
                 continue;
             }
             let flagged = self.sources.iter().any(|s| s.pkg_name == e.pkg && s.is_nsfw);

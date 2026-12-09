@@ -205,7 +205,7 @@ mod offline_extensions {
         st.sources = vec![SourceInfo { id: 7, name: "Site A".into(), lang: "en".into(), pkg_name: "pkg.a".into(), ..Default::default() }];
         st.sync_installed_flags();
         let e = st.repo_extensions.iter().find(|e| e.pkg == "pkg.a").expect("the installed extension is listed with no list loaded");
-        assert!(e.installed_code > 0 && e.name == "Site A" && e.apk.is_empty());
+        assert!(e.installed_code > 0 && e.name == "Site A" && e.stand_in);
         // A list that does load brings the real entry in its place.
         st.merge_repo_extensions(vec![crate::model::RepoExtension { name: "Site A".into(), pkg: "pkg.a".into(), apk: "a.apk".into(), code: 3, repo_base_url: "https://r.example".into(), ..Default::default() }]);
         assert_eq!(st.repo_extensions.iter().filter(|e| e.pkg == "pkg.a").count(), 1);
