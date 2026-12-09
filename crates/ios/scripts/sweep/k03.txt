@@ -1,0 +1,6 @@
+tap "Browse"
+tap "Manga"
+tap "MangaDex"
+wait 20000
+dump k03-offline-source
+shot k03-offline-source

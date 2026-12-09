@@ -1,0 +1,11 @@
+tap "Browse"
+tap "Anime"
+tap "header:2"
+wait-for "Extension repositories" 15
+tap "Extension repositories"
+wait-idle
+tap "Refresh"
+wait 5000
+back
+wait-for "Available" 10
+dump i01-ext

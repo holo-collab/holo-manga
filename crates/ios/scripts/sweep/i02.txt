@@ -1,0 +1,12 @@
+tap "Browse"
+tap "Anime"
+tap "header:2"
+wait-for "Available" 10
+tap-nth "Install" 1
+wait-for "installed" 60
+back
+wait-idle
+tap "AnimeParadise"
+wait 25000
+dump i02-list
+shot i02-list

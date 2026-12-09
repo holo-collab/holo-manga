@@ -1,0 +1,5 @@
+dump k02-before
+restore-file desktop-sample.tachibk
+wait 4000
+dump k02-after
+shot k02-after

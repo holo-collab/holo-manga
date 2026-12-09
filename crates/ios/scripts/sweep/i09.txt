@@ -1,0 +1,13 @@
+tap "History"
+tap "Anime"
+tap-nth "Fullmetal" 0
+wait 12000
+tap-at 0.5 0.5
+wait 1000
+tap-at 0.737 0.115
+wait 1500
+tap "Ep. 2 - The First Day"
+wait 15000
+tap-at 0.5 0.5
+wait 1000
+dump i09-ep2

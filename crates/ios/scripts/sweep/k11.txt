@@ -1,0 +1,9 @@
+tap "Browse"
+tap "Manga"
+tap "Local source"
+wait 4000
+dump k11-local
+tap "Sample Book"
+wait 3000
+dump k11-title
+shot k11-title

@@ -1,0 +1,11 @@
+tap "Browse"
+tap "Manga"
+tap "header:2"
+wait-for "Installed" 10
+tap "Extension repositories"
+wait-idle
+tap "Refresh"
+wait 5000
+back
+wait-idle
+dump j12-update

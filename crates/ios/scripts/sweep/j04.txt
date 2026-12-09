@@ -1,0 +1,9 @@
+tap "More"
+tap "Settings"
+tap "Data and storage"
+swipe up in "Create backup"
+wait 1000
+tap-nth "Clear" 2
+wait 2500
+dump j04-after
+shot j04-after

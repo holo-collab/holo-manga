@@ -1,0 +1,12 @@
+tap "History"
+tap "Anime"
+tap-nth "Fullmetal" 0
+wait 30000
+tap-at 0.5 0.5
+wait 1200
+dump i07-resume
+tap-at 0.5 0.5
+wait 600
+tap-at 0.5 0.5
+wait 1000
+shot i07-paused

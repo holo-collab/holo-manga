@@ -1,0 +1,7 @@
+tap "Browse"
+tap "Manga"
+long-press "MangaDex"
+wait 1500
+tap "Data saver"
+wait 2500
+shot j15-toggled

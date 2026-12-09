@@ -1,0 +1,15 @@
+tap "Browse"
+tap "Anime"
+tap "AnimeSaturn"
+wait 15000
+tap "A Returner"
+wait-for "Start watching" 60
+tap "Download"
+wait-for "Next episode"
+tap "Next episode"
+wait 40000
+shot i20-title
+tap "More"
+tap "Downloads"
+wait-idle
+dump i20-downloads

@@ -1,0 +1,5 @@
+tap "History"
+tap "Manga"
+tap "header:2"
+wait 1000
+dump m02-clear

@@ -1,0 +1,6 @@
+swipe down in "The Discarded"
+wait 6000
+tap "Updates"
+wait-idle
+dump k01-updates
+shot k01-updates

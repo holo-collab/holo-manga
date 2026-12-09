@@ -1,0 +1,11 @@
+tap "Browse"
+tap "Manga"
+tap "Local source"
+wait 3000
+tap "Sample Book"
+wait-for "Start reading" 10
+tap "Start reading"
+wait 5000
+tap-at 0.5 0.5
+wait 1000
+dump k12-reader

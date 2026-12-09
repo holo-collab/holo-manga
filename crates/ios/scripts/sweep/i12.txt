@@ -1,0 +1,16 @@
+tap "Browse"
+tap "Anime"
+tap "KickAssAnime"
+wait 15000
+tap "Mashle"
+wait-for "Start watching" 60
+tap "Start watching"
+wait 40000
+tap-at 0.5 0.5
+wait 1200
+dump i12-controls
+shot i12-controls
+tap-at 0.833 0.115
+wait 2000
+dump i12-subs
+shot i12-subs

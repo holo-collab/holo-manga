@@ -1,0 +1,6 @@
+tap "Browse"
+tap "Anime"
+tap "AnimeSaturn"
+wait 20000
+dump i18-list
+shot i18-list

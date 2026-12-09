@@ -1,0 +1,14 @@
+tap "Browse"
+tap "Anime"
+tap "AnimeParadise"
+wait 15000
+tap "Fullmetal"
+wait-for "Start watching" 60
+dump i03-title
+shot i03-title
+tap "Start watching"
+wait 40000
+tap-at 0.5 0.5
+wait 1500
+dump i03-player
+shot i03-player

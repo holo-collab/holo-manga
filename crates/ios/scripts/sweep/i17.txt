@@ -1,0 +1,11 @@
+tap "Browse"
+tap "Anime"
+tap "header:2"
+wait-for "Available" 10
+tap-nth "Install" 0
+wait-for "installed" 60
+back
+wait-idle
+tap "Anime Saturn"
+wait 20000
+dump i17-list

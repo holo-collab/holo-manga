@@ -1,0 +1,7 @@
+tap "Browse"
+tap "Manga"
+tap "header:2"
+wait-for "Install all" 10
+tap "Install all"
+wait 25000
+dump j11-reinstalled

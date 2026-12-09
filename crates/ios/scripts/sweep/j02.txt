@@ -1,0 +1,17 @@
+tap "Browse"
+tap "Manga"
+tap "MangaDex"
+wait-gone "Loading" 40
+tap "The Discarded"
+wait-for "Download" 20
+tap "Download"
+wait-for "Next chapter"
+tap "Next chapter"
+wait 30000
+tap "More"
+tap "Settings"
+tap "Data and storage"
+dump j02-before
+tap-nth "Clear" 2
+wait 2500
+dump j02-after

@@ -1,0 +1,14 @@
+tap "More"
+tap "Settings"
+tap-nth "Browse" 0
+tap "Languages"
+tap "All languages"
+wait-idle
+back
+back
+back
+tap "Browse"
+tap "Anime"
+tap "header:2"
+wait-for "Available" 10
+dump i16-ext

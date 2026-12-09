@@ -1,0 +1,7 @@
+tap "History"
+tap "Manga"
+tap "header:2"
+wait 1000
+tap "Clear"
+wait 1000
+expect "Nothing read yet"

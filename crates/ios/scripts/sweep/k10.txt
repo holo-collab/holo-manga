@@ -1,0 +1,6 @@
+tap "More"
+tap "Settings"
+tap-nth "Browse" 0
+tap "Languages"
+wait 1500
+shot k10-lang

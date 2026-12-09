@@ -1,0 +1,18 @@
+tap "Browse"
+tap "Anime"
+tap "AnimeParadise"
+wait 12000
+tap "Fullmetal"
+wait-for "Start watching" 60
+tap "Start watching"
+wait 22000
+tap-at 0.5 0.5
+wait 1200
+dump i04-a
+tap-nth "10" 1
+wait 2000
+dump i04-seeked
+tap-at 0.1 0.107
+wait 3000
+dump i04-after-back
+shot i04-after-back

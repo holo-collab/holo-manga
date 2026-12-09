@@ -1,0 +1,5 @@
+tap "History"
+tap "Anime"
+wait-idle
+dump i05-hist
+shot i05-hist

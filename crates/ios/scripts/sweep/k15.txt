@@ -1,0 +1,16 @@
+tap "Browse"
+tap "Manga"
+tap "Local source"
+wait 3000
+tap "Sample Book"
+wait-for "Start reading" 10
+tap "Start reading"
+wait 5000
+tap-at 0.5 0.5
+wait 1000
+tap-at 0.93 0.09
+wait-for "Reading mode" 5
+tap "Sharpen pages"
+wait 20000
+dump k15-sharp
+shot k15-sharp

@@ -1,0 +1,14 @@
+tap "Browse"
+tap "Anime"
+tap "AnimeParadise"
+wait 15000
+dump k13-anime-offline
+tap "back"
+wait 1000
+tap "header:2"
+wait-for "Installed" 10
+tap "Extension repositories"
+wait-idle
+tap "Refresh"
+wait 8000
+dump k13-refresh-offline

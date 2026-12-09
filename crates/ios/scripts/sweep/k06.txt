@@ -1,0 +1,5 @@
+tap "Browse"
+tap "Manga"
+tap "header:2"
+wait-for "Available" 10
+dump k06-ext

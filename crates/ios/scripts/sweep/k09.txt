@@ -1,0 +1,9 @@
+tap "More"
+tap "Settings"
+tap-nth "Browse" 0
+tap "Languages"
+wait-idle
+dump k09-before
+tap "All languages"
+wait 1500
+dump k09-after

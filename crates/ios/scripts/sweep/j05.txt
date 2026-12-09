@@ -1,0 +1,10 @@
+tap "More"
+tap "Settings"
+tap "Data and storage"
+swipe up in "Create backup"
+wait 1000
+tap-nth "Clear" 2
+wait 1500
+tap "Delete"
+wait 3000
+dump j05-after

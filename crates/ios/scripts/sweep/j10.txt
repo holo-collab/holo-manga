@@ -1,0 +1,15 @@
+tap "Browse"
+tap "Manga"
+tap "header:2"
+wait-for "Installed" 10
+tap-at 0.735 0.327
+wait 1000
+tap "Remove"
+wait 1000
+tap "Remove"
+wait 3000
+dump j10-after
+shot j10-after
+tap "back"
+wait 1500
+dump j10-browse

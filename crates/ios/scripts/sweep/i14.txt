@@ -1,0 +1,5 @@
+tap "More"
+tap "Settings"
+tap-nth "Browse" 0
+wait-idle
+dump i14-browse-settings

@@ -1,0 +1,6 @@
+tap "Browse"
+tap "header:1"
+wait-idle
+type-submit "naruto"
+wait 10000
+dump k05-search

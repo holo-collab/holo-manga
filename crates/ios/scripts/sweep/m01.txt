@@ -1,0 +1,21 @@
+tap "More"
+tap "Incognito mode"
+wait 1000
+tap "Browse"
+tap "Manga"
+tap "Local source"
+wait 3000
+tap "Sample Book"
+wait-for "Start reading" 10
+tap "Start reading"
+wait 5000
+tap-at 0.5 0.5
+tap-at 0.1 0.09
+wait 1500
+tap "History"
+tap "Manga"
+wait-idle
+dump m01-hist-incognito
+tap "More"
+tap "Incognito mode"
+wait 1000

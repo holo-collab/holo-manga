@@ -1,0 +1,8 @@
+tap "Browse"
+tap "Manga"
+wait-idle
+dump j14-sources
+long-press "MangaDex"
+wait 1500
+dump j14-long
+shot j14-long

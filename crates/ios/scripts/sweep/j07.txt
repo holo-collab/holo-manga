@@ -1,0 +1,6 @@
+tap "Browse"
+tap "Manga"
+tap "header:2"
+wait-for "Installed" 10
+dump j07-ext
+shot j07-ext

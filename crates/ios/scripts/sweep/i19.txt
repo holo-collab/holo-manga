@@ -1,0 +1,11 @@
+tap "Browse"
+tap "Anime"
+tap "AnimeSaturn"
+wait 15000
+tap "A Returner"
+wait-for "Start watching" 60
+dump i19-title
+tap "Download"
+wait-idle
+dump i19-dl-menu
+shot i19-dl-menu

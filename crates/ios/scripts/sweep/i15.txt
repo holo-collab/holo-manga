@@ -1,0 +1,6 @@
+tap "More"
+tap "Settings"
+tap-nth "Browse" 0
+tap "Languages"
+wait-idle
+dump i15-lang

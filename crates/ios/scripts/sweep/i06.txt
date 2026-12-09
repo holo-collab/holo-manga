@@ -1,0 +1,4 @@
+tap "More"
+tap "Incognito mode"
+wait 1500
+dump i06-more

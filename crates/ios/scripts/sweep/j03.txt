@@ -1,0 +1,7 @@
+tap "More"
+tap "Settings"
+tap "Data and storage"
+swipe up in "Create backup"
+wait 1000
+dump j03-before
+shot j03-before

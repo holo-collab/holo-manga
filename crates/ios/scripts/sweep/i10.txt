@@ -1,0 +1,12 @@
+tap "Browse"
+tap "Anime"
+tap "header:2"
+wait-for "Available" 10
+tap-nth "Install" 0
+wait-for "installed" 60
+back
+wait-idle
+tap "KickAssAnime"
+wait 20000
+dump i10-list
+shot i10-list

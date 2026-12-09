@@ -1,0 +1,8 @@
+tap "History"
+tap "Manga"
+wait-idle
+dump j06-before
+tap-at 0.92 0.263
+wait 1500
+dump j06-after
+shot j06-after

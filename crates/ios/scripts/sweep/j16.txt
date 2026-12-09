@@ -1,0 +1,5 @@
+tap "Browse"
+tap "Manga"
+long-press "MangaDex"
+wait 1500
+shot j16-after-relaunch

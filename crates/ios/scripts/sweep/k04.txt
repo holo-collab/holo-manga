@@ -1,0 +1,20 @@
+# every page with no network: message, no hang
+tap-nth "The Discarded" 0
+wait 6000
+dump k04-title
+tap "Start reading"
+wait 15000
+dump k04-reader
+shot k04-reader
+tap-at 0.5 0.5
+tap-at 0.1 0.09
+wait 1500
+tap "back"
+wait 1000
+tap "Browse"
+tap "header:1"
+wait-idle
+type-submit "naruto"
+wait 12000
+dump k04-search
+shot k04-search

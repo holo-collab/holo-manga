@@ -1,0 +1,6 @@
+tap "The Discarded"
+wait-for "In library" 20
+tap "header:1"
+wait 1500
+dump k07-menu
+shot k07-menu

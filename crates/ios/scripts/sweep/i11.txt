@@ -1,0 +1,5 @@
+tap "Browse"
+tap "Anime"
+tap "header:2"
+wait-for "Available" 10
+dump i11-ext

@@ -1,0 +1,8 @@
+tap "More"
+tap "Settings"
+tap "Data and storage"
+dump j01-before
+tap-nth "Clear" 2
+wait 1500
+dump j01-ask
+shot j01-ask

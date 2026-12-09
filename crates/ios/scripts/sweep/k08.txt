@@ -1,0 +1,8 @@
+tap "The Discarded"
+wait-for "In library" 20
+tap "header:1"
+wait 1000
+tap "Move to another source"
+wait 15000
+dump k08-migrate
+shot k08-migrate

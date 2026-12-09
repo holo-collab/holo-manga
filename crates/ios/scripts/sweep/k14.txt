@@ -1,0 +1,6 @@
+tap "Browse"
+tap "Manga"
+tap "header:2"
+wait 6000
+dump k14-ext
+shot k14-ext

@@ -1,0 +1,21 @@
+tap "Browse"
+tap "Anime"
+tap "KickAssAnime"
+wait 15000
+tap "Mashle"
+wait-for "Continue" 60
+tap "Continue"
+wait 30000
+tap-at 0.5 0.5
+wait 1200
+tap-at 0.833 0.115
+wait 2000
+tap "English (eng)"
+wait 8000
+shot i13-sub-on
+dump i13-after
+tap-at 0.5 0.5
+wait 800
+tap-at 0.833 0.115
+wait 1500
+dump i13-menu-again

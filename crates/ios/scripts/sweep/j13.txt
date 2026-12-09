@@ -1,0 +1,7 @@
+tap "Browse"
+tap "Manga"
+tap "header:2"
+wait-for "Update all" 10
+tap "Update"
+wait 20000
+dump j13-updated
