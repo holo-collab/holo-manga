@@ -712,7 +712,7 @@ fn draw_page_wait(
     }
     draw_spinner(batch, pal, animating, phase, cx, cy - 22.0 * d, crate::loading::LARGE_DP * d);
     let lbl = match progress {
-        Some(p) if p > 0 => format!("Page {page_no}  \u{00B7}  {p}%"),
+        Some(p) if p > 0 => format!("Page {page_no}{SEP}{p}%"),
         _ => format!("Page {page_no}"),
     };
     let lw = r.measure(&lbl, pal.px(Role::Body, d), wide, pal.weight(Role::Body));
@@ -1030,6 +1030,7 @@ fn thumb_r(pal: &Palette, d: f32, w: f32) -> f32 {
 }
 
 /// How far in from the page's sides Modern's grouped row cards sit.
+use manga_core::ui::ui_parts::SEP;
 const PAGE_INSET: f32 = manga_core::ui::ui_parts::MARGIN_DP;
 const CARD_INSET: f32 = PAGE_INSET;
 /// The page margin of the screens that have moved to the shared value (More, Settings,
@@ -3104,7 +3105,7 @@ fn draw_main_content(
                 let tw_time = r.measure(&time, pal.px(Role::RowDesc, d), 60.0 * d, pal.weight(Role::RowDesc));
                 let text_w = (rw - 63.0 * d - 64.0 * d - tw_time - 12.0 * d - 2.0 * sh).max(60.0);
                 r.text(gl, batch, &h.manga_title, cx + 63.0 * d + sh, y + 29.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-                let sub = if st.kind() == 1 { h.chapter_name.clone() } else { format!("{}  ·  Page {}", h.chapter_name, h.last_page_read + 1) };
+                let sub = if st.kind() == 1 { h.chapter_name.clone() } else { format!("{}{SEP}Page {}", h.chapter_name, h.last_page_read + 1) };
                 r.text(gl, batch, &sub, cx + 63.0 * d + sh, y + 51.0 * d, pal.px(Role::RowDesc, d), text_w, Rgba::hex(pal.accent), pal.weight(Role::RowDesc));
                 if let Some(xr) = st.history_remove_rect(i) {
                     r.text(gl, batch, &time, xr.x - tw_time - 4.0 * d, y + 40.0 * d, pal.px(Role::RowDesc, d), 60.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
@@ -3694,7 +3695,7 @@ pub(crate) fn draw_manga_grid(
             let ph = st.spin_phase();
             draw_spinner(batch, pal, &mut st.indicator_drawn, ph, cx, fy + 28.0 * d, crate::loading::REGULAR_DP * d);
         } else if st.browse_error.is_some() {
-            let lbl = &says(st, "Couldn't load more  \u{00B7}  Tap to retry");
+            let lbl = &says(st, &format!("Couldn't load more{SEP}Tap to retry"));
             let lw = r.measure(lbl, pal.px(Role::Button, d), st.width, pal.weight(Role::Button));
             r.text(gl, batch, lbl, cx - lw * 0.5, fy + 33.0 * d, pal.px(Role::Button, d), st.width, Rgba::hex(pal.accent), pal.weight(Role::Button));
         }
@@ -3748,7 +3749,7 @@ fn draw_manga_list(
             st.request_cover_if_needed(item.source_id, &key, &item.thumbnail_url);
         }
         r.text(gl, batch, &item.title, cx + 62.0 * d + sh, y + 29.0 * d, pal.px(Role::RowTitle, d), cw - 120.0 * d - 2.0 * sh, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-        let sub = format!("{}  ·  {} ch", st.source_display_name(item.source_id), item.total_chapters);
+        let sub = format!("{}{SEP}{} ch", st.source_display_name(item.source_id), item.total_chapters);
         r.text(gl, batch, &sub, cx + 62.0 * d + sh, y + 50.0 * d, pal.px(Role::RowDesc, d), cw - 120.0 * d - 2.0 * sh, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         if st.settings.show_unread_badges && item.unread_count > 0 {
             let badge = item.unread_count.to_string();
@@ -3883,7 +3884,7 @@ fn draw_migrate_confirm_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     let top = panel.y;
 
     let (hy, body_top, row_h, btn_y, btn_h) = st.migrate_confirm_layout();
-    let sub = format!("To {}  ·  {}", mc.new_source_name, mc.new_manga.title);
+    let sub = format!("To {}{SEP}{}", mc.new_source_name, mc.new_manga.title);
     if grown {
         // The kit's sheet: grabber, round X (Cancel), the title, Migrate at the top right, then
         // the line saying where to.
@@ -4268,9 +4269,9 @@ fn draw_migrate_source(
         }
         r.text(gl, batch, &item.title, 62.0 * d + sh, y + 29.0 * d, pal.px(Role::RowTitle, d), st.width - 140.0 * d - 2.0 * sh, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         let sub = if item.kind == 1 {
-            format!("{}  ·  {} unwatched", counted(item.total_chapters as i64, "episode"), item.unread_count)
+            format!("{}{SEP}{} unwatched", counted(item.total_chapters as i64, "episode"), item.unread_count)
         } else {
-            format!("{}  ·  {} unread", counted(item.total_chapters as i64, "chapter"), item.unread_count)
+            format!("{}{SEP}{} unread", counted(item.total_chapters as i64, "chapter"), item.unread_count)
         };
         r.text(gl, batch, &sub, 62.0 * d + sh, y + 50.0 * d, pal.px(Role::RowDesc, d), st.width - 140.0 * d - 2.0 * sh, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         let ticked = st.migrate_selected.contains(&item.id);
@@ -4537,7 +4538,7 @@ fn draw_manga_detail(
         meta_y += 20.0 * d;
     }
     let src_name = st.source_display_name(m.source_id);
-    let status = m.status_line(&src_name, "  ·  ");
+    let status = m.status_line(&src_name, SEP);
     r.text(gl, batch, &status, tx, meta_y, pal.px(Role::Chip, d), tw, Rgba::hex(pal.accent), pal.weight(Role::Chip));
     let _ = meta_y;
 
@@ -4740,27 +4741,27 @@ fn draw_manga_detail(
         let tl_text = if tl_circle { st.chapter_translate_text(ch) } else { None };
         if let Some(t) = tl_text.as_deref() {
             if !sub.is_empty() {
-                sub.push_str(" · ");
+                sub.push_str(SEP);
             }
             sub.push_str(t);
         }
         let group = manga_core::ui::shown_scanlator(&ch.scanlator);
         if !group.is_empty() {
             if !sub.is_empty() {
-                sub.push_str("  ·  ");
+                sub.push_str(SEP);
             }
             sub.push_str(group);
         }
         if ch.last_page_read > 0 && !ch.read {
             if !sub.is_empty() {
-                sub.push_str("  ·  ");
+                sub.push_str(SEP);
             }
             sub.push_str(&format!("Page {}", ch.last_page_read + 1));
         }
         let watched_frac = AppState::episode_progress(ch);
         if watched_frac.is_some() {
             if !sub.is_empty() {
-                sub.push_str("  ·  ");
+                sub.push_str(SEP);
             }
             sub.push_str(&format!("Stopped at {} of {}", fmt_ms(ch.position_ms), fmt_ms(ch.duration_ms)));
         }
@@ -4952,7 +4953,7 @@ fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
         r.text(gl, batch, &repo.url, c.x + 16.0 * d, c.y + (gp::TEXT_CARD_BASELINE_DP + gp::TEXT_CARD_LINE_DP) * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
         let count = st.repo_extension_count(&repo);
         let kind = st.repo_kind_label(&repo);
-        let info = if count == 0 { "Loading extensions...".to_string() } else { format!("{kind}  ·  {count} extensions") };
+        let info = if count == 0 { "Loading extensions...".to_string() } else { format!("{kind}{SEP}{count} extensions") };
         let mut ix = c.x + 16.0 * d;
         if count == 0 {
             let ph = st.spin_phase();
@@ -5002,7 +5003,7 @@ fn draw_repos_body(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         r.text(gl, batch, &repo.url, c.x + 12.0 * d, c.y + 44.0 * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
         let count = st.repo_extension_count(&repo);
         let kind = st.repo_kind_label(&repo);
-        let info = if count == 0 { "Loading extensions...".to_string() } else { format!("{kind}  ·  {count} extensions") };
+        let info = if count == 0 { "Loading extensions...".to_string() } else { format!("{kind}{SEP}{count} extensions") };
         let rf = st.repo_refresh_rect(i);
         // The status has the whole width of the card, on its own line.
         let mut ix = c.x + 12.0 * d;
@@ -5429,7 +5430,7 @@ fn draw_languages(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
         let weight = pal.weight(if row.code.is_none() { Role::RowTitle } else { Role::Body });
         r.text(gl, batch, &row.name, fx + 48.0 * d + sh, cy + 5.5 * d, pal.px(Role::RowTitle, d), fw - 150.0 * d - 2.0 * sh, Rgba::hex(pal.text), weight);
         let meta = match &row.code {
-            Some(c) => format!("{}  ·  {}", c.to_ascii_uppercase(), row.count),
+            Some(c) => format!("{}{SEP}{}", c.to_ascii_uppercase(), row.count),
             None => String::new(),
         };
         let mw = r.measure(&meta, pal.px(Role::Meta, d), 120.0 * d, pal.weight(Role::Meta));

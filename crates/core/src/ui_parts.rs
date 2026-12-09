@@ -5,6 +5,9 @@
 
 use manga_draw::Rect;
 
+/// The dot between the parts of a grey line ("Manga · 11 extensions"): one space each side, everywhere.
+pub const SEP: &str = " \u{b7} ";
+
 /// The side margin of titles, chips, cards and grids on a phone.
 pub const MARGIN_DP: f32 = 16.0;
 /// How far inside its card a row's content sits (the kit's 16, the same at the right edge).
