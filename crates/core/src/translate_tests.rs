@@ -714,3 +714,13 @@ fn the_more_list_offers_translate_from_and_its_list_ticks_the_choice() {
     assert_eq!(labels[0].1, Some(false));
     assert!(labels.iter().any(|(l, t)| l == "Chinese" && *t == Some(true)), "{labels:?}");
 }
+
+#[test]
+fn the_translate_from_list_opens_as_a_glass_menu_like_the_more_list() {
+    let (db, mut st) = ready_state();
+    st.detail_manga = Some(MangaItem { id: 9, source_id: 6, url: "/m".into(), title: "T".into(), ..Default::default() });
+    st.open_more_menu(&db);
+    st.open_title_menu(TitleMenu::TranslateFrom);
+    assert_eq!(st.menu_goal(), if st.title_flow_on() { 1.0 } else { 0.0 });
+    assert!(st.title_menu_view().is_some(), "a list to draw");
+}

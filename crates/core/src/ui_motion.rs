@@ -105,8 +105,8 @@ impl AppState {
 
     /// Where the glass menu is heading: open (1) or not (0). Only Modern's glass menus move; in
     /// Classic the spring is put on this at once (`aim_motion`), so its menu stands open.
-    fn menu_goal(&self) -> f32 {
-        let open = self.title_flow_on() && matches!(self.title_menu, Some(TitleMenu::More | TitleMenu::Filter | TitleMenu::Search));
+    pub(crate) fn menu_goal(&self) -> f32 {
+        let open = self.title_flow_on() && matches!(self.title_menu, Some(TitleMenu::More | TitleMenu::TranslateFrom | TitleMenu::Filter | TitleMenu::Search));
         if open { 1.0 } else { 0.0 }
     }
 
@@ -415,13 +415,13 @@ impl AppState {
             return false;
         }
         let Some(v) = self.title_menu_view() else { return false };
-        v.kind == TitleMenu::More && self.title_menu_shape(&v).materialise >= MENU_DRAWN_FROM
+        matches!(v.kind, TitleMenu::More | TitleMenu::TranslateFrom) && self.title_menu_shape(&v).materialise >= MENU_DRAWN_FROM
     }
 
     /// How visible the header's More button (its dots) is: it gives way to the menu growing out
     /// of it, over the first third of the growth.
     pub fn more_button_ink(&self) -> f32 {
-        let from_more = self.title_menu == Some(TitleMenu::More) || self.menu_ghost.as_ref().is_some_and(|g| g.kind == TitleMenu::More);
+        let from_more = matches!(self.title_menu, Some(TitleMenu::More | TitleMenu::TranslateFrom)) || self.menu_ghost.as_ref().is_some_and(|g| matches!(g.kind, TitleMenu::More | TitleMenu::TranslateFrom));
         if !self.modern_look() || !from_more {
             return 1.0;
         }
