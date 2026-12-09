@@ -457,6 +457,7 @@ pub(crate) fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batc
                     };
                     line(row, &label, false, Some(v), None, false, true, false);
                 }
+                PanelAct::OpenSubtitles | PanelAct::OpenAudio => line(row, &label, false, Some("".into()), None, false, true, false),
                 PanelAct::OpenEpisodes => {
                     let v: Cow<'static, str> = format!("{} of {}", p.episode_idx + 1, p.episodes.len()).into();
                     line(row, &label, false, Some(v), None, false, true, false);
