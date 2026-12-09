@@ -139,14 +139,15 @@ impl AppState {
     /// the left, and one capsule beside it holding the title and the icons. `bar` is the whole
     /// row; this is the round Back button.
     pub(crate) fn media_top_back(&self, bar: Rect) -> Rect {
-        let c = MEDIA_TOP_H_DP * self.density;
+        // The shared back button's size, centred in the row.
+        let c = glass_parts::CONTROL_DP * self.density;
         Rect::new(bar.x, bar.y + (bar.h - c) * 0.5, c, c)
     }
 
     /// The capsule beside Back, from 8 dp after it to the row's end, as high as Back.
     pub(crate) fn media_top_capsule(&self, bar: Rect) -> Rect {
         let (d, c) = (self.density, MEDIA_TOP_H_DP * self.density);
-        let x = bar.x + c + 8.0 * d;
+        let x = bar.x + glass_parts::CONTROL_DP * d + glass_parts::HEADER_GAP_DP * d;
         Rect::new(x, bar.y + (bar.h - c) * 0.5, (bar.x + bar.w - x).max(1.0), c)
     }
 
