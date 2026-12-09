@@ -211,7 +211,8 @@ impl AppState {
     /// stays 56 high, its 36 dp button (10 dp clear over and under) being its tallest part.
     pub fn settings_row_h_for(&self, kind: &SetRowKind, name_lines: usize, lines: usize) -> f32 {
         if self.modern() && name_lines <= 1 && lines <= 1 && matches!(kind, SetRowKind::Action(a) if !a.is_empty()) {
-            return gp::ROW_MIN_ONE_DP * self.density;
+            // The button is 36 dp with 13 dp clear over and under, so the first one in a card stands clear of its rounded corner.
+            return (gp::SEG_H_DP + 2.0 * gp::BUTTON_ROW_CLEAR_DP) * self.density;
         }
         self.settings_row_h2_px(name_lines, lines)
     }

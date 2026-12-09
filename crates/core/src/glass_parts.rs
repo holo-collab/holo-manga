@@ -177,6 +177,8 @@ pub fn header(kind: HeaderKind, left: f32, width: f32, cy: f32, d: f32, trailing
 pub const SEG_H_DP: f32 = 36.0;
 /// A row-end text button is at least this wide on every page, so the room the words get is the same everywhere.
 pub const ROW_BUTTON_MIN_DP: f32 = 84.0;
+/// The room over and under a row-end button in a row of its own.
+pub const BUTTON_ROW_CLEAR_DP: f32 = 13.0;
 /// The track's padding round the thumb.
 pub const SEG_PAD_DP: f32 = 3.0;
 /// Most parts a segmented control has.
