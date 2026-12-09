@@ -13,6 +13,7 @@ pub enum EmptyIcon {
     Retry,
     Clock,
     Compass,
+    Filter,
 }
 
 /// What an empty page says, and where its parts are.
@@ -111,6 +112,24 @@ impl AppState {
         let d = self.density;
         let bottom = if self.floating_bar() { self.bottom_bar_top() - 16.0 * d } else { self.height - self.bot_ins };
         EmptyLayout::build_centered(left, width, top - 96.0 * d, bottom, d, lines, first_h_dp, second_h_dp)
+    }
+
+    /// The Library when the search or the filters hide every title: the same empty page as an empty library, with one button
+    /// ("Show all") that clears them.
+    pub fn library_filtered_empty_page(&self) -> Option<EmptyPage> {
+        let total = self.lib_titles().len();
+        if total == 0 || self.visible_library_count() != 0 {
+            return None;
+        }
+        let d = self.density;
+        let area = if self.private_view() { "Private Library" } else { "Library" };
+        let (title, text) = (format!("No matching manga in {area}"), format!("{total} manga hidden by active search or filters"));
+        let (left, width) = self.empty_column();
+        let lines = empty_text_lines(&text, width - 4.0 * gp::SIDE_DP * d, d);
+        let top = self.library_flow_layout().map_or_else(|| self.library_grid_top(), |f| f.grid_top);
+        let btn_h = button_h_dp(ButtonSize::Main, self.modern());
+        let layout = self.empty_build(left, width, top + 96.0 * d, lines, btn_h, 0.0);
+        Some(EmptyPage { icon: EmptyIcon::Filter, title, text, button: Some("Show all".into()), second_button: None, layout })
     }
 
     /// A page with one grey button under its words.

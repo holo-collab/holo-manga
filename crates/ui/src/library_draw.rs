@@ -15,7 +15,7 @@ use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};
 use manga_platform::render::Renderer;
 
-use crate::draw_ui::{bar_glass, bg, control_glass, draw_category_strip, draw_filtered_empty_state, draw_media_switch, draw_manga_grid, draw_tab_icon_filled, glass_on};
+use crate::draw_ui::{bar_glass, bg, control_glass, draw_category_strip, draw_media_switch, draw_manga_grid, draw_tab_icon_filled, glass_on};
 use crate::glass::{self, Fill, LineIcon};
 use crate::palette::{palette, Palette, Role};
 use crate::parts::{draw_book_mark, wrap_two};
@@ -165,10 +165,9 @@ pub(crate) fn draw_flow(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         draw_empty(gl, r, batch, st, pal);
     } else if items.is_empty() {
         st.max_scroll = 0.0;
-        let (cx, cw) = (st.content_left(), st.content_width());
-        // A sheet along the bottom hides the foot of the page: the words and the button stand in the part still showing.
-        let room = st.lib_panel().and_then(|p| p.bar.map(|_| p.panel.y)).map_or(view_h, |y| (y - 12.0 * d - top).clamp(1.0, view_h));
-        draw_filtered_empty_state(gl, r, batch, pal, cx, cw, top, room, d, total, if st.private_view() { "Private Library" } else { "Library" });
+        if let Some(p) = st.library_filtered_empty_page() {
+            draw_empty_view(gl, r, batch, st, pal, &p);
+        }
     } else if st.library_is_list() {
         draw_list(gl, r, batch, st, pal, &items, top, view_h);
     } else {
@@ -305,6 +304,7 @@ pub(crate) fn draw_empty_view(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
         EmptyIcon::Retry => LineIcon::Retry,
         EmptyIcon::Clock => LineIcon::Clock,
         EmptyIcon::Compass => LineIcon::Compass,
+        EmptyIcon::Filter => LineIcon::Filter,
     };
     // The page's one main action is the kit's wide accent capsule in Modern.
     let button = p.button.as_deref().map(|b| (b, if pal.round { ButtonKind::Primary } else { ButtonKind::Quiet }));

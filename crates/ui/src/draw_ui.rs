@@ -2882,7 +2882,9 @@ fn draw_main_content(
                 crate::library_draw::draw_empty(gl, r, batch, st, pal);
             } else if items.is_empty() {
                 st.max_scroll = 0.0;
-                draw_filtered_empty_state(gl, r, batch, pal, cx, cw, content_top, content_h, d, total, area);
+                if let Some(p) = st.library_filtered_empty_page() {
+                    crate::library_draw::draw_empty_view(gl, r, batch, st, pal, &p);
+                }
             } else if st.settings.library_display == LibraryDisplay::List {
                 draw_manga_list(gl, r, batch, st, &items, content_top, content_h);
             } else {
@@ -3417,37 +3419,6 @@ fn draw_library_filter_banner(
     let lbl = "Show all";
     let lw = r.measure(lbl, pal.px(Role::Chip, d), bw, pal.weight(Role::Chip));
     r.text(gl, batch, lbl, bx + (bw - lw) * 0.5, y + 20.0 * d, pal.px(Role::Chip, d), bw, Rgba::hex(pal.accent), pal.weight(Role::Chip));
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_filtered_empty_state(
-    gl: &manga_platform::Gl,
-    r: &mut Renderer,
-    batch: &mut Batch,
-    pal: &Palette,
-    x0: f32,
-    w: f32,
-    top: f32,
-    view_h: f32,
-    d: f32,
-    total: usize,
-    area: &str,
-) {
-    let cy = top + view_h * 0.42;
-    let msg = format!("No matching manga in {area}");
-    let sub = format!("{total} manga hidden by active search or filters");
-    let mw = r.measure(&msg, pal.px(Role::Heading, d), w - 24.0 * d, pal.weight(Role::Heading));
-    let sw = r.measure(&sub, pal.px(Role::RowDesc, d), w - 32.0 * d, pal.weight(Role::RowDesc));
-    r.text(gl, batch, &msg, x0 + (w - mw) * 0.5, cy, pal.px(Role::Heading, d), w - 24.0 * d, Rgba::hex(pal.text), pal.weight(Role::Heading));
-    r.text(gl, batch, &sub, x0 + (w - sw) * 0.5, cy + 22.0 * d, pal.px(Role::RowDesc, d), w - 32.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-    let bw = 148.0 * d;
-    let bx = x0 + (w - bw) * 0.5;
-    let by = cy + 44.0 * d;
-    batch.rect(Rect::new(bx, by, bw, 40.0 * d), Rgba::hex(pal.accent).with_alpha(0.20), pill(pal, 40.0 * d));
-    batch.outline(Rect::new(bx, by, bw, 40.0 * d), Rgba::hex(pal.accent), pill(pal, 40.0 * d), 1.4 * d);
-    let lbl = "Show all";
-    let lw = r.measure(lbl, pal.px(Role::Button, d), bw, pal.weight(Role::Button));
-    r.text(gl, batch, lbl, bx + (bw - lw) * 0.5, by + 25.0 * d, pal.px(Role::Button, d), bw, Rgba::hex(pal.accent), pal.weight(Role::Button));
 }
 
 /// More > Private library: the settings of the private library as rows, like another Settings

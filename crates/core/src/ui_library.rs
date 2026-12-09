@@ -1381,7 +1381,7 @@ impl AppState {
             return;
         }
         if self.visible_library_count() == 0 {
-            self.filtered_empty_tap(y, db);
+            self.filtered_empty_tap(x, y, db);
             return;
         }
         if let Some(i) = self.library_cover_at(x, y) {
@@ -1418,12 +1418,9 @@ impl AppState {
     }
 
     /// The "Show all" button when filters or the search hide every title.
-    fn filtered_empty_tap(&mut self, y: f32, db: &MangaDb) {
-        let d = self.density;
-        let top = self.library_grid_top();
-        let view_h = (self.bottom_bar_top() - top).max(1.0);
-        let btn_y = top + view_h * 0.42 + 44.0 * d;
-        if y >= btn_y && y <= btn_y + 42.0 * d {
+    fn filtered_empty_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        let Some(p) = self.library_filtered_empty_page() else { return };
+        if p.layout.open.contains(x, y) {
             self.library_query.clear();
             self.close_inline_search();
             self.clear_library_filters(db);
