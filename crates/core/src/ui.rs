@@ -10730,3 +10730,6 @@ mod late_rows_tests;
 #[cfg(test)]
 #[path = "updates_read_state_tests.rs"]
 mod updates_read_state_tests;
+#[cfg(test)]
+#[path = "question_window_tests.rs"]
+mod question_window_tests;

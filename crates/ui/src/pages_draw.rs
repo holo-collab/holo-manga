@@ -404,7 +404,9 @@ pub(crate) fn draw_alert(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
 pub(crate) fn draw_alert_with(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, b: Rect, cancel: Option<Rect>, go: Rect, title: &str, text: &str, go_label: &str, lines: usize, danger: bool) {
     let pal = palette(st);
     let d = st.density;
-    glass::draw_scrim(batch, pal, Rect::new(0.0, 0.0, st.width, st.height));
+    // The dim covers the whole window (the page sits beside the side panel, left of 0 here).
+    let (x0, ww) = st.question_window();
+    glass::draw_scrim(batch, pal, Rect::new(x0, 0.0, ww, st.height));
     if pal.round {
         glass::draw_dialog_frame(batch, pal, d, b, control_glass(st), bg(st));
     } else {

@@ -193,6 +193,34 @@ impl Batch {
         }
     }
 
+    /// What was drawn from `from` up to `to` is painted last, after everything drawn since (a
+    /// question over the page that was drawn before the side panel).
+    pub fn move_to_end(&mut self, from: usize, to: usize) {
+        let to = to.min(self.items.len());
+        let from = from.min(to);
+        let n = to - from;
+        if n == 0 || to == self.items.len() {
+            return;
+        }
+        let moved: Vec<Instance> = self.items.drain(from..to).collect();
+        let tail = self.items.len();
+        self.items.extend(moved);
+        let after = |k: usize| if k >= to { k - n } else if k >= from { k - from + tail } else { k };
+        if let Some(c) = self.controls.as_mut() {
+            if *c >= to {
+                *c -= n;
+            }
+        }
+        for r in &mut self.late {
+            let (a, b) = (r.0, r.1);
+            if a >= from && b <= to {
+                *r = (after(a), after(a) + (b - a));
+            } else if a >= to {
+                *r = (a - n, b - n);
+            }
+        }
+    }
+
     /// Puts `items` in at `at`, as if they had been drawn there (a closing overlay's last
     /// picture).
     pub fn insert_at(&mut self, at: usize, items: impl Iterator<Item = Instance>) {
@@ -640,5 +668,24 @@ mod tests {
         b.glass_lens(Rect::new(1.0, 1.0, 4.0, 4.0), 2.0, [1.0; 4], false, 1.0, crate::glass::Live::default());
         b.defer(a);
         assert!(b.in_draw_order().is_none(), "a lens drawn in the header is not moved out of it");
+    }
+
+    #[test]
+    fn what_was_drawn_in_a_range_can_be_moved_to_be_painted_last() {
+        let mut b = Batch::new();
+        let w = |n: f32| Rect::new(0.0, 0.0, n, 1.0);
+        b.rect(w(1.0), Rgba::hex(0xff0000), 0.0);
+        b.mark_controls();
+        b.controls_no_later_than(1);
+        b.rect(w(2.0), Rgba::hex(0xff0000), 0.0);
+        b.rect(w(3.0), Rgba::hex(0xff0000), 0.0);
+        b.rect(w(4.0), Rgba::hex(0xff0000), 0.0);
+        b.move_to_end(1, 3);
+        let widths: Vec<f32> = b.instances().iter().map(|i| i.rect[2]).collect();
+        assert_eq!(widths, vec![1.0, 4.0, 2.0, 3.0], "the two came last, in their order");
+        assert_eq!(b.controls_from(), 1, "the page's controls begin where they did");
+        let before = b.len();
+        b.move_to_end(1, before);
+        assert_eq!(b.len(), before, "a range already at the end changes nothing");
     }
 }

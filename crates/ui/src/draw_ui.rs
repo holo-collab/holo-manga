@@ -465,7 +465,9 @@ fn draw_app_frame(
         draw_inline_field(batch, st, st.search_morph());
     }
 
+    let over = batch.len();
     draw_overlay_pass(gl, r, batch, st);
+    let over_to = batch.len();
     let side = st.side_frame();
     if side > 0.0 {
         // Everything above was laid out beside the sidebar, in the column: move it there,
@@ -478,6 +480,10 @@ fn draw_app_frame(
         } else {
             draw_glass_rail(gl, r, batch, st, st.bar_tab().unwrap_or_else(|| st.home_tab()));
         }
+        // The sheets, questions and lists go over the sidebar and the gutters too (a question
+        // dims and is centred in the whole window): they were drawn with the page, in its own
+        // positions, and are painted last.
+        batch.move_to_end(over, over_to);
     }
     draw_hover(gl, r, batch, st);
     // Phone: a light over whatever the finger is on.

@@ -109,6 +109,8 @@ mod settings_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod addons_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
+mod question_dim_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
 mod torrentio_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod pop_screen_tests;

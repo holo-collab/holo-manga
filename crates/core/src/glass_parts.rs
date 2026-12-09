@@ -813,8 +813,9 @@ pub fn dialog(width: f32, height: f32, desc_lines: usize, d: f32) -> (Rect, [Rec
     let btn = BTN_MAIN_DP;
     let msg = if desc_lines > 0 { 6.0 + desc_lines as f32 * ALERT_LINE_DP } else { 0.0 };
     let h = (DIALOG_TOP_DP + 22.0 + msg + DIALOG_GAP_DP + btn + DIALOG_BTN_PAD_DP) * d;
-    let w = (width - 2.0 * DIALOG_SIDE_DP * d).max(1.0);
-    let b = Rect::new(DIALOG_SIDE_DP * d, height * 0.45 - h * 0.5, w, h);
+    // On a wide window the box stops at the text question's width and stays in the middle.
+    let w = (width - 2.0 * DIALOG_SIDE_DP * d).min(TEXT_DIALOG_W_DP * d).max(1.0);
+    let b = Rect::new((width - w) * 0.5, height * 0.45 - h * 0.5, w, h);
     let (pad, gap) = (DIALOG_BTN_PAD_DP * d, DIALOG_BTN_GAP_DP * d);
     let bw = (w - 2.0 * pad - gap) * 0.5;
     let by = b.y + b.h - pad - btn * d;

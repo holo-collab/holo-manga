@@ -611,12 +611,36 @@ impl AppState {
         }
     }
 
+    /// The window a question is laid out in, in the page's own positions: where the window's left
+    /// edge is (the page sits beside the side panel, so it is left of 0) and how wide it is. A
+    /// question is one box centred in the whole window with the dim over all of it, never
+    /// centred in the pane the page happens to use.
+    pub fn question_window(&self) -> (f32, f32) {
+        (-self.frame_shift(), self.window_w())
+    }
+
+    /// The room (dp) a question's words have: the box is the window less 32 dp at each side, at
+    /// most the shared width of a computer's question box (the text question's).
+    pub fn question_room_dp(&self) -> f32 {
+        let d = self.density;
+        let (_, w) = self.question_window();
+        ((w - 2.0 * gp::DIALOG_SIDE_DP * d).min(gp::TEXT_DIALOG_W_DP * d)) / d - 2.0 * gp::DIALOG_PAD_DP
+    }
+
+    /// An alert's box and its two buttons, Cancel then the action, centred in the window.
+    pub(crate) fn alert_rects(&self, text: &str, max_lines: usize) -> (Rect, [Rect; 2]) {
+        let d = self.density;
+        let (x0, w) = self.question_window();
+        let lines = self.dialog_lines(text, self.question_room_dp(), max_lines);
+        let (b, [c, a]) = gp::dialog(w, self.height, lines, d);
+        let shift = |r: Rect| Rect::new(r.x + x0, r.y, r.w, r.h);
+        (shift(b), [shift(c), shift(a)])
+    }
+
     /// Where the question's box and its two buttons are: Cancel, then Clear.
     pub fn history_dialog_rects(&self) -> Option<(Rect, [Rect; 2])> {
-        self.history_dialog.as_ref()?;
         let text = &self.history_dialog.as_ref()?.text;
-        let room = (self.width - 2.0 * gp::DIALOG_SIDE_DP * self.density) / self.density - 2.0 * gp::DIALOG_PAD_DP;
-        Some(gp::dialog(self.width, self.height, self.dialog_lines(text, room, 4), self.density))
+        Some(self.alert_rects(text, 4))
     }
 
     /// A tap while the question is up: Clear clears this side, Cancel or outside the box only

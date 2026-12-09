@@ -24,9 +24,9 @@ const COLS: [(u32, u32, u32); 6] =
     [(0x2F5F6F, 0x24495A, 0x6FA8B8), (0x7A5A4A, 0x5E4538, 0xC9A48C), (0x4A5A8A, 0x3A476E, 0x9AA8D8), (0x6A3A3A, 0x522D2D, 0xC98A7A), (0x3F6A4A, 0x30523A, 0x94C4A0), (0x6B5A2E, 0x524523, 0xD2B872)];
 const CATS: [&str; 5] = ["Reading", "Plan to read", "Finished", "On hold", "Favourites"];
 
-pub const PAGES: [&str; 24] = [
+pub const PAGES: [&str; 25] = [
     "library", "updates", "history", "browse", "extensions", "more", "settings", "appearance", "categories", "repos", "languages", "data-and-storage", "title", "add-category", "downloads", "library-empty", "extensions-empty",
-    "alert", "text-question", "reader-settings", "library-filter", "toast", "toast-undo", "video-error",
+    "alert", "alert-category", "text-question", "reader-settings", "library-filter", "toast", "toast-undo", "video-error",
 ];
 
 /// The words of a question box: SHOT_LINES=1|2|3 picks a short, medium or long one.
@@ -88,6 +88,10 @@ fn dev(size: &str) -> Dev {
         "tall-iphone" => Dev { w: 402.0, h: 2400.0, d: 3.0, top: 59.0, bot: 34.0, desktop: false },
         "tall-desktop" => Dev { w: 1280.0, h: 2400.0, d: 1.0, top: 0.0, bot: 0.0, desktop: true },
         "desktop" => Dev { w: 1280.0, h: 800.0, d: 1.0, top: 0.0, bot: 0.0, desktop: true },
+        // A maximised 3840x2160 window at 200% (the size a Mac or a 4K screen gives).
+        "wide" => Dev { w: 1920.0, h: 1080.0, d: 2.0, top: 0.0, bot: 0.0, desktop: true },
+        // The same window at 100%.
+        "wide1" => Dev { w: 3840.0, h: 2160.0, d: 1.0, top: 0.0, bot: 0.0, desktop: true },
         // A phone of a chosen density at 1080x2160 pixels (SHOT_DENSITY), to see how rounding falls.
         "px1080" => {
             let d: f32 = std::env::var("SHOT_DENSITY").ok().and_then(|v| v.parse().ok()).unwrap_or(3.0);
@@ -371,6 +375,13 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
             st.screen = Screen::Main(MainTab::Library);
             st.history_dialog = Some(HistoryDialog { count: 1, title: "Delete this download?".into(), text: shot_words(&["This chapter comes off the phone.", "Lantern Harbor, Chapter 106 comes off this phone. You can download it again.", "Lantern Harbor, Chapter 106 comes off this phone. You can download it again later from the list of chapters, whenever you want it back."], "Lantern Harbor, Chapter 106 comes off this phone. You can download it again later."), go: "Delete".into(), ext_pkg: None, library_id: None, category_id: None, confirm: None });
         }
+        "alert-category" => {
+            // More > Categories > the three dots > Delete: the shared question over the page.
+            st.categories = CATS.iter().enumerate().map(|(i, n)| manga_core::model::Category { id: 11 + i as i64, name: (*n).into(), sort_order: i as i32 }).collect();
+            st.screen = Screen::Main(MainTab::More);
+            st.push_screen(Screen::Categories);
+            st.history_dialog = Some(HistoryDialog { count: 0, title: "Delete \"Favourites\"?".into(), text: String::new(), go: "Delete".into(), ext_pkg: None, library_id: None, category_id: Some(15), confirm: None });
+        }
         "text-question" => {
             st.screen = Screen::Main(MainTab::More);
             st.set_keyboard_height(if o.keyboard { 300.0 * dv.d } else { 0.0 });
@@ -424,6 +435,10 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
     (db, st)
 }
 
+fn size_i32(s: (u32, u32)) -> (i32, i32) {
+    (s.0 as i32, s.1 as i32)
+}
+
 fn render(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, o: &Opt) -> (u32, u32, Vec<u8>, Vec<Instance>) {
     let size = (st.window_w() as u32, st.height as u32);
     let d = st.density;
@@ -459,6 +474,13 @@ fn render(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, o:
         manga_platform::gpu::clear(gl, (st.window_w() as i32, st.height as i32));
     }
     draw_app(gl, r, pages, &mut batch, st);
+    if st.desktop && matches!(o.page.as_str(), "add-category" | "text-question") {
+        // A computer's text question is drawn by its window over the finished page, dimming all of it.
+        let (title, msg): (&str, String) = if o.page == "add-category" { ("Add Category", String::new()) } else { ("Choose a password", shot_words(&["Passwords did not match.", "The two passwords did not match. Try again with the same one twice.", "The two passwords did not match. Try again, and type the very same words twice so that they match each time."], "The two passwords didn't match. Try again.")) };
+        let mut b = Batch::new();
+        manga_ui::text_dialog::draw_text_dialog(gl, r, &mut b, st, title, &msg);
+        r.draw_layer(gl, &mut b, size_i32(size), false);
+    }
     let px = gl.capture(size);
     (size.0, size.1, px, batch.instances().to_vec())
 }
@@ -923,7 +945,7 @@ pub fn button_edges(st: &AppState, inst: &[Instance], w: u32, px: &[u8]) -> (Vec
 pub fn audit_all_in(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, look: Look, size: &str, dark: bool) -> Vec<(String, PageAudit)> {
     let mut all = Vec::new();
     // Pages whose picture is a sheet, a toast or only buttons: no cards to read.
-    const OVER: [&str; 7] = ["reader-settings", "library-filter", "toast", "toast-undo", "video-error", "library-empty", "library"];
+    const OVER: [&str; 8] = ["alert-category", "reader-settings", "library-filter", "toast", "toast-undo", "video-error", "library-empty", "library"];
     const BOXES: [&str; 3] = ["alert", "text-question", "add-category"];
     for p in PAGES.iter().filter(|p| !OVER.contains(p)) {
         if std::env::var("AUDIT_ONLY").is_ok_and(|n| n != *p) {

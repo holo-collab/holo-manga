@@ -2,7 +2,6 @@
 //! signed in the switches and the waiting count appear below. This page and its row in
 //! Settings are the only trace of tracking while nothing is signed in.
 
-use super::glass_parts as gp;
 use super::*;
 use holo_track::{store, trackers, Job};
 
@@ -211,14 +210,7 @@ impl AppState {
     /// Where the alert's box and its two buttons stand, Cancel then the action.
     pub fn tracking_alert_rects(&self) -> Option<(Rect, [Rect; 2])> {
         let a = self.tracking_alert()?;
-        let d = self.density;
-        let w = self.width.min(460.0 * d);
-        let room = (w - 2.0 * gp::DIALOG_SIDE_DP * d) / d - 2.0 * gp::DIALOG_PAD_DP;
-        let lines = if a.text.is_empty() { 0 } else { self.dialog_lines(&a.text, room, 2) };
-        let (b, [c, x]) = gp::dialog(w, self.height, lines, d);
-        let dx = (self.width - w) * 0.5;
-        let shift = |r: Rect| Rect::new(r.x + dx, r.y, r.w, r.h);
-        Some((shift(b), [shift(c), shift(x)]))
+        Some(self.alert_rects(&a.text, 2))
     }
 
     /// A tap while the alert is up: the action does it, Cancel or a touch outside closes it.
