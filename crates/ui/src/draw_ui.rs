@@ -6167,6 +6167,8 @@ fn draw_settings_sub(
             batch.rect(Rect::new(inset, hb + head + top - st.scroll_y, st.width - 2.0 * inset, bottom - top), Rgba::hex(pal.card), pal.r_card * d);
         }
     }
+    let kinds: Vec<RowKind> = rows.iter().map(|r| r.2.clone()).collect();
+    share_action_width(r, pal, d, &kinds);
     for (i, (title, sub, kind)) in rows.iter().enumerate() {
         let (top, row_h, _) = layout[i];
         let y = hb + head + top - st.scroll_y;
@@ -6193,13 +6195,30 @@ pub(crate) fn settings_value_w(r: &mut Renderer, pal: &Palette, d: f32, kind: &m
     }
 }
 
+thread_local! {
+    /// The width every row-end text button of the page being drawn shares (0: each is as wide as its word).
+    static ACTION_W: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+}
+
+/// Sets the shared width of a page's row-end text buttons from the widest of `rows`' labels (0 for none).
+pub(crate) fn share_action_width(r: &mut Renderer, pal: &Palette, d: f32, rows: &[manga_core::ui::SetRowKind]) {
+    let w = rows
+        .iter()
+        .filter_map(|k| match k {
+            manga_core::ui::SetRowKind::Action(a) if !a.is_empty() => Some(r.measure(a, pal.px(Role::Button, d), 84.0 * d, pal.weight(Role::Button)) + 32.0 * d),
+            _ => None,
+        })
+        .fold(0.0, f32::max);
+    ACTION_W.with(|c| c.set(w));
+}
+
 /// A Modern row's grid: the words from 16 in, the end part (switch, chevron or a button as
 /// wide as its word) in its own box. A words-only row has no end part.
 pub(crate) fn settings_row_grid(r: &mut Renderer, pal: &Palette, d: f32, card: Rect, kind: &manga_core::ui::SetRowKind) -> gp::RowGrid {
     use manga_core::ui::SetRowKind as RowKind;
     let end = match kind {
         RowKind::Toggle(_) => gp::RowEnd::Switch,
-        RowKind::Action(a) if !a.is_empty() => gp::RowEnd::Button(r.measure(a, pal.px(Role::Button, d), 84.0 * d, pal.weight(Role::Button)) + 32.0 * d),
+        RowKind::Action(a) if !a.is_empty() => gp::RowEnd::Button((r.measure(a, pal.px(Role::Button, d), 84.0 * d, pal.weight(Role::Button)) + 32.0 * d).max(ACTION_W.with(|c| c.get()))),
         RowKind::Info | RowKind::Heading => gp::RowEnd::None,
         _ => gp::RowEnd::Glyph,
     };

@@ -422,6 +422,8 @@ pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batc
             }
         }
         let rows = st.settings_rows(b.sec);
+        let kinds: Vec<manga_core::ui::SetRowKind> = rows.iter().map(|r| r.2.clone()).collect();
+        crate::draw_ui::share_action_width(r, pal, d, &kinds);
         let frame_inset = if modern { gp::SIDE_DP * d } else { 0.0 };
         for (k, ((title, sub, kind), rc)) in rows.iter().zip(b.rows.iter()).enumerate() {
             let rr = at(rc);
