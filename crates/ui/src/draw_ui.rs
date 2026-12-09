@@ -5430,12 +5430,15 @@ fn draw_languages(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
             batch.rect(Rect::new(fx + PAGE_INSET * d, y, fw - 2.0 * PAGE_INSET * d, row_h), Rgba::hex(pal.card), pal.r_card * d);
         }
         let cy = y + row_h * 0.5;
-        if row.selected {
-            batch.rect(Rect::new(fx + 14.0 * d + sh, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(pal.accent), if pal.round { 9.0 * d } else { 0.0 });
+        if modern {
+            // The shared tick: the main colour's circle with a white check, or the ring.
+            glass::draw_tick(batch, pal, d, fx + 23.0 * d + sh, cy, row.selected);
+        } else if row.selected {
+            batch.rect(Rect::new(fx + 14.0 * d + sh, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(pal.accent), 0.0);
             batch.stroke(fx + 18.0 * d + sh, cy, fx + 21.5 * d + sh, cy + 4.0 * d, 2.2 * d, Rgba::hex(pal.bar));
             batch.stroke(fx + 21.5 * d + sh, cy + 4.0 * d, fx + 28.0 * d + sh, cy - 4.5 * d, 2.2 * d, Rgba::hex(pal.bar));
         } else {
-            batch.outline(Rect::new(fx + 14.0 * d + sh, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(pal.sub), if pal.round { 9.0 * d } else { 0.0 }, 1.8 * d);
+            batch.outline(Rect::new(fx + 14.0 * d + sh, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(pal.sub), 0.0, 1.8 * d);
         }
         let weight = pal.weight(if row.code.is_none() { Role::RowTitle } else { Role::Body });
         r.text(gl, batch, &row.name, fx + 48.0 * d + sh, cy + 5.5 * d, pal.px(Role::RowTitle, d), fw - 150.0 * d - 2.0 * sh, Rgba::hex(pal.text), weight);

@@ -32,3 +32,21 @@ fn a_chevron_is_the_shared_one() {
         }
     }
 }
+
+#[test]
+fn a_chosen_row_in_modern_is_marked_by_the_shared_tick() {
+    // The Languages rows, Appearance and the reader sheet all draw the same white check on the
+    // main colour; a page that strokes its own check in the bar's ink gets a black tick on blue.
+    let src = include_str!("draw_ui.rs");
+    let from = src.find("fn draw_languages").expect("draw_languages");
+    let body = &src[from..from + 6000];
+    assert!(body.contains("glass::draw_tick("), "Languages marks its chosen rows with glass::draw_tick in Modern");
+}
+
+#[test]
+fn the_player_error_word_takes_the_looks_accent_not_classics_cyan() {
+    let src = include_str!("draw_ui.rs");
+    let at = src.find("let label = st.player_error_words().1;").expect("player error label");
+    let next = &src[at..at + 700];
+    assert!(next.contains("media_pal(st).accent") && !next.contains("0x33B5E5"), "the error card's action word uses the palette's accent");
+}
