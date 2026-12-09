@@ -269,7 +269,6 @@ fn draw_app_frame(
                 // The page colour washed up behind the bar (it is part of what the bar blurs).
                 let (w, h, fade_h) = (st.width, st.height, 130.0 * st.density);
                 glass::draw_bottom_fade(batch, pal, st.density, w, h, fade_h, bg(st));
-                draw_strip_under_bar(batch, st);
             }
             draw_main_header(gl, r, batch, st, tab);
             if tab == MainTab::Library && !st.library_flow() {
@@ -2219,56 +2218,6 @@ pub(crate) fn draw_tab_icon_filled(batch: &mut Batch, t: MainTab, cx: f32, cy: f
     crate::filled_icons::draw(batch, t, cx, cy, size_dp * d, col);
 }
 
-/// The floating bar on the pages under Browse and More (the glass phone): the page colour washed
-/// up behind it, the page frosted into it, then the bar itself with the page's tab lit.
-/// The page colour under the floating bar, down to the screen's edge, on every page that has the bar.
-fn draw_strip_under_bar(batch: &mut Batch, st: &AppState) {
-    if !st.floating_bar() || st.bottom_bar_hidden_by_keyboard() {
-        return;
-    }
-    let bar = st.nav_bar_rect();
-    // Content fades out over a short distance before the bar (the same on every page and both phone
-    // sizes), so the last row is never cut flat at the bar's top; the bar then lies on page colour.
-    glass::draw_edge_fade(batch, st.width, bar.y, bar.y - glass::EDGE_FADE_DP * st.density, bg(st));
-    batch.rect(Rect::new(0.0, bar.y, st.width, st.height - bar.y), Rgba::hex(bg(st)), 0.0);
-    if !st.bands_to_screen_edges {
-        return;
-    }
-    // The wash grows over the bar's whole height (and a little above it), so the row of covers
-    // behind the bar's rounded ends fades out with the bar instead of ending in a hard edge.
-    glass::draw_bottom_strip(batch, st.width, bar.y + bar.h, st.height, bar.h + 20.0 * st.density, bg(st));
-    // Beside the bar's ends nothing may show (a cover sticking out as a sliver): the page colour
-    // is full there, from the bar's top, easing in over the 8 dp above it; the bar's round ends
-    // get the same in the corners the capsule leaves empty.
-    let (ease, page) = (8.0 * st.density, Rgba::hex(bg(st)));
-    const STEPS: usize = 4;
-    for (x, w) in [(0.0, bar.x), (bar.x + bar.w, st.width - bar.x - bar.w)] {
-        if w <= 0.5 {
-            continue;
-        }
-        for i in 0..STEPS {
-            let a = (i as f32 + 0.5) / STEPS as f32;
-            batch.rect(Rect::new(x, bar.y - ease + i as f32 * ease / STEPS as f32, w, ease / STEPS as f32 + 0.5), page.with_alpha(a), 0.0);
-        }
-        batch.rect(Rect::new(x, bar.y, w, bar.h), page, 0.0);
-    }
-    let pal = palette(st);
-    if pal.round && !pal.square {
-        let (r, cy) = (bar.h * 0.5, bar.y + bar.h * 0.5);
-        const SLICES: usize = 48;
-        let sw = r / SLICES as f32;
-        for i in 0..SLICES {
-            // The slice's distance from the cap's tip, taken at its inner side so the capsule's rim covers the rest.
-            let dx = (i as f32 + 1.0) * sw;
-            let hh = (r * r - (r - dx) * (r - dx)).max(0.0).sqrt();
-            for x in [bar.x + i as f32 * sw, bar.x + bar.w - (i as f32 + 1.0) * sw] {
-                batch.rect(Rect::new(x, bar.y, sw + 0.5, cy - hh - bar.y), page, 0.0);
-                batch.rect(Rect::new(x, cy + hh, sw + 0.5, bar.y + bar.h - cy - hh), page, 0.0);
-            }
-        }
-    }
-}
-
 pub(crate) fn draw_subpage_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, _screen: (i32, i32)) {
     let Some(tab) = st.bar_tab().filter(|_| st.subpage_bar() && st.floating_bar()) else { return };
     batch.mark_controls();
@@ -2276,7 +2225,6 @@ pub(crate) fn draw_subpage_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch:
     crate::library_draw::measure_words(r, st);
     if !st.bottom_bar_hidden_by_keyboard() {
         glass::draw_bottom_fade(batch, pal, st.density, st.width, st.height, 130.0 * st.density, bg(st));
-        draw_strip_under_bar(batch, st);
     }
     draw_navigation(gl, r, batch, st, tab);
 }
