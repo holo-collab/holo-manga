@@ -270,7 +270,8 @@ void *hm_open(const char *url, const char *headers, int64_t resume_ms, const cha
         set_str(s, "hwdec", "videotoolbox-copy");
         set_str(s, "keep-open", "yes");
         set_str(s, "idle", "yes");
-        set_str(s, "sub-visibility", "no");
+        set_str(s, "sub-visibility", "yes");
+        set_str(s, "sub-scale", "0.01");
         set_str(s, "save-position-on-quit", "no");
         set_str(s, "demuxer-max-bytes", "64MiB");
         set_str(s, "demuxer-max-back-bytes", "16MiB");
@@ -463,11 +464,17 @@ void hm_set_track(void *h, int kind, int mpv_id) {
 
 int hm_cue(void *h, char *dst, size_t cap) {
     HoloMpv *s = (__bridge HoloMpv *)h;
+    // The text mpv has decoded for the moment (the app draws it itself; mpv draws none).
+    char *t = mpv_get_property_string(s->m, "sub-text");
+    NSString *now = t ? [NSString stringWithUTF8String:t] : @"";
+    if (t) mpv_free(t);
     int r = 0;
     [s->lock lock];
-    if (s->cue_changed) {
+    if (!now) now = @"";
+    if (![now isEqualToString:s->cue ?: @""] || s->cue_changed) {
+        s->cue = now;
         s->cue_changed = 0;
-        strlcpy(dst, (s->cue ?: @"").UTF8String, cap);
+        strlcpy(dst, now.UTF8String, cap);
         r = 1;
     }
     [s->lock unlock];
@@ -492,9 +499,13 @@ int hm_stats(void *h, char *dst, size_t cap) {
         for (size_t i = 0; i < n; i += 997) { sum += s->pub[i * 4] + s->pub[i * 4 + 1] + s->pub[i * 4 + 2]; cnt += 3; }
     }
     [s->lock unlock];
+    char *sidv = mpv_get_property_string(s->m, "sid");
+    char *stext = mpv_get_property_string(s->m, "sub-text");
     char *codec = mpv_get_property_string(s->m, "video-codec");
     char *hw = mpv_get_property_string(s->m, "hwdec-current");
-    snprintf(dst, cap, "brightness %lld, %lldx%lld, dropped by the screen %lld, by the decoder %lld, delayed %lld, drawn %lld (%.1f ms each, %.1f of it in mpv), fps %.1f, decoder %s, hwdec %s", cnt ? sum / cnt : -1, (long long)dw, (long long)dh, (long long)vo, (long long)dec, (long long)delayed, (long long)s->frames_drawn, s->render_count ? s->render_ms_sum / s->render_count : 0.0, s->render_count ? s->mpv_ms_sum / s->render_count : 0.0, get_d(s, "estimated-vf-fps", 0), codec ?: "?", hw ?: "no");
+    snprintf(dst, cap, "brightness %lld, %lldx%lld, dropped by the screen %lld, by the decoder %lld, delayed %lld, drawn %lld (%.1f ms each, %.1f of it in mpv), fps %.1f, decoder %s, hwdec %s, sid %s, sub-text [%s]", cnt ? sum / cnt : -1, (long long)dw, (long long)dh, (long long)vo, (long long)dec, (long long)delayed, (long long)s->frames_drawn, s->render_count ? s->render_ms_sum / s->render_count : 0.0, s->render_count ? s->mpv_ms_sum / s->render_count : 0.0, get_d(s, "estimated-vf-fps", 0), codec ?: "?", hw ?: "no", sidv ?: "-", stext ?: "-");
+    if (sidv) mpv_free(sidv);
+    if (stext) mpv_free(stext);
     if (codec) mpv_free(codec);
     if (hw) mpv_free(hw);
     return 1;
