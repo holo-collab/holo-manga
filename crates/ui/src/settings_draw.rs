@@ -90,7 +90,7 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
         if on {
             batch.outline(*c, Rgba::hex(pal.main), pal.r_card * d, 2.0 * d);
             // The mark stands 12 in from the card's right and foot (clear of its corner curve), below the picture.
-            glass::draw_tick(batch, pal, d, c.x + c.w - 24.0 * d, c.y + c.h - 24.0 * d, true);
+            crate::parts::draw_tick(batch, pal, d, c.x + c.w - 24.0 * d, c.y + c.h - 24.0 * d, true);
         } else {
             batch.outline(*c, Rgba::hex(pal.row_div), pal.r_card * d, 1.0 * d);
         }

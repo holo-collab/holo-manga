@@ -415,7 +415,7 @@ pub(crate) fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batc
         }
         let mut right = end_x;
         if tick {
-            glass::draw_tick(batch, pal, d, right - 12.0 * d, row.y + row.h * 0.5, on);
+            crate::parts::draw_tick(batch, pal, d, right - 12.0 * d, row.y + row.h * 0.5, on);
             right -= 32.0 * d;
         }
         if chev {

@@ -215,11 +215,7 @@ fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &
         }
         if picking {
             let (cx, cy) = (l.tick.x + l.tick.w * 0.5, l.tick.y + l.tick.h * 0.5);
-            if st.title_selected(item.id) {
-                glass::draw_tick(batch, pal, d, cx, cy, true);
-            } else {
-                batch.outline(l.tick, Rgba::hex(pal.sub), l.tick.h * 0.5, 1.5 * d);
-            }
+            crate::parts::draw_tick(batch, pal, d, cx, cy, st.title_selected(item.id));
         }
     }
 }
@@ -442,7 +438,7 @@ pub(crate) fn draw_cover_tick(batch: &mut Batch, st: &AppState, pal: &Palette, c
     let t = st.title_tick_rect(cover);
     let (cx, cy) = (t.x + t.w * 0.5, t.y + t.h * 0.5);
     if picked {
-        glass::draw_tick(batch, pal, d, cx, cy, true);
+        crate::parts::draw_tick(batch, pal, d, cx, cy, true);
     } else {
         batch.rect(t, Rgba::hex(0x000000).with_alpha(0.35), t.h * 0.5);
         batch.outline(t, Rgba::hex(0xFFFFFF), t.h * 0.5, 1.5 * d);

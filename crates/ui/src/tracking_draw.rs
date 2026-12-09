@@ -143,7 +143,7 @@ pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batc
                 (text_x, text_w, name_base, sub_base) = (grid.text_x, grid.text_w, y + tb * d, y + db * d);
                 if let Some(e) = grid.end {
                     match &row.end {
-                        PageEnd::Tick(on) => crate::glass::draw_tick(batch, pal, d, e.x + e.w * 0.5, e.y + e.h * 0.5, *on),
+                        PageEnd::Tick(on) => crate::parts::draw_tick(batch, pal, d, e.x + e.w * 0.5, e.y + e.h * 0.5, *on),
                         PageEnd::Chevron => draw_row_chevron(batch, pal, d, e),
                         PageEnd::Value(val) => {
                             draw_row_chevron(batch, pal, d, e);
@@ -160,7 +160,7 @@ pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batc
                 let mut right = g.x + g.w - 18.0 * d;
                 match &row.end {
                     PageEnd::Tick(on) => {
-                        crate::glass::draw_tick(batch, pal, d, g.x + g.w - tick_zone(d) * 0.5, y + h * 0.5, *on);
+                        crate::parts::draw_tick(batch, pal, d, g.x + g.w - tick_zone(d) * 0.5, y + h * 0.5, *on);
                         right = g.x + g.w - tick_zone(d);
                     }
                     _ => {}

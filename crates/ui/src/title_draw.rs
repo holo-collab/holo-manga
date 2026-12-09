@@ -305,7 +305,7 @@ fn draw_row_lead_end(batch: &mut Batch, st: &AppState, pal: &Palette, g: &TitleR
     let d = st.density;
     if picking {
         if let Some(l) = g.lead {
-            glass::draw_tick(batch, pal, d, l.x + l.w * 0.5, l.y + l.h * 0.5, st.chapter_is_selected(id));
+            crate::parts::draw_tick(batch, pal, d, l.x + l.w * 0.5, l.y + l.h * 0.5, st.chapter_is_selected(id));
         }
         return;
     }

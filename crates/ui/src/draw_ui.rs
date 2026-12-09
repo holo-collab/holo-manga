@@ -992,7 +992,7 @@ fn draw_modern_site_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     r.text(gl, batch, &meta, p.text_x, cy + 19.0 * d, pal.px(Role::Meta, d), p.text_w, Rgba::hex(pal.sub), pal.weight(Role::Meta));
     if let Some(b) = p.latest.map(off) {
         // The same rimmed capsule with Frosted glass on or off.
-        glass::draw_button(gl, r, batch, pal, d, b, "Latest", ButtonKind::Tinted, false);
+        crate::parts::draw_nested_button(gl, r, batch, pal, d, b, "Latest", ButtonKind::Tinted, false);
     }
     if let Some(b) = p.pin.map(off) {
         let pinned = st.site_pinned(ids);
@@ -1504,21 +1504,11 @@ fn draw_chapter_card(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         r.text(gl, batch, gap, x.max((w - col_w) * 0.5), y, pal.px(Role::RowDesc, d), col_w, Rgba::hex(pal.warn_text), pal.weight(Role::RowDesc));
     }
     for (b, kind) in st.chapter_card_buttons() {
-        if pal.round {
-            let (lbl, k) = match kind {
-                CardButton::ReadNext => ("Read next chapter", ButtonKind::Primary),
-                CardButton::AddToLibrary => ("Add this series to my library", ButtonKind::Tinted),
-            };
-            crate::parts::draw_button(gl, r, batch, pal, d, b, lbl, k, false);
-            continue;
-        }
-        let (lbl, fill, fg) = match kind {
-            CardButton::ReadNext => ("Read next chapter", Rgba::hex(pal.main), Rgba::hex(pal.on_main)),
-            CardButton::AddToLibrary => ("Add this series to my library", Rgba::hex(pal.accent).with_alpha(0.16), Rgba::hex(pal.accent)),
+        let (lbl, k) = match kind {
+            CardButton::ReadNext => ("Read next chapter", ButtonKind::Primary),
+            CardButton::AddToLibrary => ("Add this series to my library", ButtonKind::Tinted),
         };
-        batch.rect(b, fill, 0.0);
-        let lw = r.measure(lbl, pal.px(Role::Button, d), b.w - 16.0 * d, pal.weight(Role::Button));
-        r.text(gl, batch, lbl, b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, pal.px(Role::Button, d), b.w - 16.0 * d, fg, pal.weight(Role::Button));
+        crate::parts::draw_button(gl, r, batch, pal, d, b, lbl, k, false);
     }
     let hint = if card.next.is_some() { format!("or keep {}", if st.desktop { "turning pages" } else { "swiping" }) } else { String::new() };
     if let Some((last, _)) = st.chapter_card_buttons().last() {
@@ -1860,11 +1850,7 @@ fn draw_person_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
     batch.rect(Rect::new(cx - 4.2 * d, cy + 1.0 * d, 8.4 * d, 3.6 * d), col, 2.0 * d);
 }
 
-pub(crate) fn draw_check_circle_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
-    batch.rect(Rect::new(cx - 10.5 * d, cy - 10.5 * d, 21.0 * d, 21.0 * d), col.with_alpha(0.18), 10.5 * d);
-    batch.outline_raw(Rect::new(cx - 10.5 * d, cy - 10.5 * d, 21.0 * d, 21.0 * d), col, 10.5 * d, 1.6 * d);
-    crate::glass::draw_check(batch, cx, cy, 12.0 * d, 1.8 * d, col);
-}
+pub(crate) use crate::parts::draw_check_circle as draw_check_circle_icon;
 
 /// A tab's icon, drawn as the boards draw it: a 22 dp outline icon (stroke 1.9 on a 24 grid,
 /// round ends), the three dots of More filled. `iy` is the top of the icon's old 16 dp
@@ -2855,13 +2841,7 @@ fn draw_main_content(
                                     let m = if modern { PAGE_INSET } else { 14.0 } * d;
                                     let b = Rect::new(cx + m, y + 8.0 * d, cw - 2.0 * m, rh - 16.0 * d);
                                     let lbl = if st.kind() == 1 { "Add more anime sites" } else { "Add more sources" };
-                                    if modern {
-                                        glass::draw_button(gl, r, batch, pal, d, b, lbl, ButtonKind::Tinted, false);
-                                    } else {
-                                        batch.outline(b, Rgba::hex(pal.accent).with_alpha(0.5), pill(pal, b.h), d);
-                                        let lw = r.measure(lbl, pal.px(Role::Button, d), b.w, pal.weight(Role::Button));
-                                        r.text(gl, batch, lbl, b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, pal.px(Role::Button, d), b.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
-                                    }
+                                    crate::parts::draw_button(gl, r, batch, pal, d, b, lbl, ButtonKind::Tinted, false);
                                 }
                                 SourceRow::Site(ids) => {
                                     let main_id = st.site_main(&ids);
@@ -2920,14 +2900,9 @@ fn draw_main_content(
                                     for (b, kind) in buttons {
                                         let (bx, by) = (b.x + b.w * 0.5, b.y + b.h * 0.5);
                                         match kind {
-                                            SourceButton::Latest if modern => {
+                                            SourceButton::Latest => {
                                                 // The kit's plain glass button (a plain-colour one with Frosted glass off).
                                                 crate::parts::draw_nested_button(gl, r, batch, pal, d, b, "Latest", ButtonKind::Tinted, false);
-                                            }
-                                            SourceButton::Latest => {
-                                                batch.rect(b, Rgba::hex(pal.accent).with_alpha(0.14), pill(pal, b.h));
-                                                let lw = r.measure("Latest", pal.px(Role::Button, d), b.w, pal.weight(Role::Button));
-                                                r.text(gl, batch, "Latest", bx - lw * 0.5, by + 5.0 * d, pal.px(Role::Button, d), b.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
                                             }
                                             SourceButton::Settings => draw_cog(batch, bx, by, d, Rgba::hex(pal.sub)),
                                             SourceButton::Pin => {
@@ -4190,7 +4165,7 @@ fn draw_manga_detail(
         if selecting {
             // A tick box in place of the download button.
             if picked {
-                draw_check_circle_icon(batch, btn_cx, btn_cy, d, Rgba::hex(pal.accent));
+                crate::parts::draw_check_circle(batch, btn_cx, btn_cy, d, Rgba::hex(pal.accent));
             } else {
                 let b = Rect::new(btn_cx - 10.5 * d, btn_cy - 10.5 * d, 21.0 * d, 21.0 * d);
                 batch.outline(b, Rgba::hex(pal.sub), 10.5 * d, 1.6 * d);
@@ -4507,9 +4482,7 @@ fn draw_extensions_body(
                 r.text(gl, batch, &format!("Updates ready ({n})"), bx + 14.0 * d, y + 23.0 * d, pal.px(Role::RowTitle, d), bw - 132.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
                 r.text(gl, batch, &format!("{}{more}", names.join(", ")), bx + 14.0 * d, y + 43.0 * d, pal.px(Role::RowDesc, d), bw - 132.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
                 let b = st.ext_banner_button(y);
-                if pal.round { glass::draw_nested_body(batch, pal, d, b, Some(pal.main)) } else { batch.rect(b, Rgba::hex(pal.main), pill(pal, b.h)) }
-                let lw = r.measure("Update all", pal.px(Role::Chip, d), b.w - 6.0 * d, pal.weight(Role::Chip));
-                r.text(gl, batch, "Update all", b.x + (b.w - lw) * 0.5, b.y + 20.0 * d, pal.px(Role::Chip, d), b.w - 6.0 * d, Rgba::hex(pal.on_main), pal.weight(Role::Chip));
+                crate::parts::draw_nested_button(gl, r, batch, pal, d, b, "Update all", ButtonKind::Primary, false);
             }
             ExtRow::Missing => {
                 let total_manga: usize = missing.iter().map(|(_, c)| *c).sum();
@@ -4525,9 +4498,7 @@ fn draw_extensions_body(
                 r.text(gl, batch, &title, bx + 14.0 * d, y + 23.0 * d, pal.px(Role::RowTitle, d), bw - 132.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
                 r.text(gl, batch, &sub, bx + 14.0 * d, y + 43.0 * d, pal.px(Role::RowDesc, d), bw - 132.0 * d, Rgba::hex(pal.orange), pal.weight(Role::RowDesc));
                 let b = st.ext_banner_button(y);
-                if pal.round { glass::draw_nested_body(batch, pal, d, b, Some(pal.main)) } else { batch.rect(b, Rgba::hex(pal.main), pill(pal, b.h)) }
-                let lw = r.measure("Install all", pal.px(Role::Chip, d), b.w - 6.0 * d, pal.weight(Role::Chip));
-                r.text(gl, batch, "Install all", b.x + (b.w - lw) * 0.5, b.y + 20.0 * d, pal.px(Role::Chip, d), b.w - 6.0 * d, Rgba::hex(pal.on_main), pal.weight(Role::Chip));
+                crate::parts::draw_nested_button(gl, r, batch, pal, d, b, "Install all", ButtonKind::Primary, false);
             }
             ExtRow::Header => hdr_y = y,
         }
@@ -4625,7 +4596,7 @@ fn draw_extensions_body(
             r.text(gl, batch, &sub, cx + (if modern { 74.0 } else { 66.0 }) * d + sh, y + row_h * 0.5 + 16.0 * d, pal.px(Role::Meta, d), cw - if modern { 180.0 } else { 168.0 } * d - 2.0 * sh - st.ext_more_cut(ext.installed_code > 0), sub_col, pal.weight(if need_cnt > 0 { Role::Chip } else { Role::Meta }));
 
             let installed = ext.installed_code > 0;
-            let (lbl, col) = if st.ext_removing.contains(&ext.pkg) {
+            let (lbl, _) = if st.ext_removing.contains(&ext.pkg) {
                 ("Removing", pal.sub)
             } else if st.ext_installing.contains(&ext.pkg) {
                 ("Installing", pal.sub)
@@ -4637,22 +4608,9 @@ fn draw_extensions_body(
                 ("Install", pal.accent)
             };
             let (main_b, more_b) = st.ext_row_buttons(cx, cw, y, installed);
-            if modern {
-                // Grey buttons: Update, Install and Open all read the same, as on the board.
-                crate::parts::draw_nested_button(gl, r, batch, pal, d, main_b, lbl, ButtonKind::Quiet, false);
-                if let Some(mb) = more_b {
-                    draw_ext_more(batch, pal, d, mb);
-                }
-            } else {
-                let mut one = |b: Rect, lbl: &str, col: u32| {
-                    batch.rect(b, Rgba::hex(col).with_alpha(0.20), pill(pal, b.h));
-                    let lw = r.measure(lbl, pal.px(Role::Chip, d), b.w - 4.0 * d, pal.weight(Role::Chip));
-                    r.text(gl, batch, lbl, b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, pal.px(Role::Chip, d), b.w - 4.0 * d, Rgba::hex(col), pal.weight(Role::Chip));
-                };
-                one(main_b, lbl, col);
-                if let Some(mb) = more_b {
-                    draw_ext_more(batch, pal, d, mb);
-                }
+            crate::parts::draw_nested_button(gl, r, batch, pal, d, main_b, lbl, ButtonKind::Quiet, false);
+            if let Some(mb) = more_b {
+                draw_ext_more(batch, pal, d, mb);
             }
         }
     }
@@ -4784,16 +4742,7 @@ fn draw_languages(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
             crate::parts::draw_card(batch, pal, d, Rect::new(fx + PAGE_INSET * d, y, fw - 2.0 * PAGE_INSET * d, row_h));
         }
         let cy = y + row_h * 0.5;
-        if modern {
-            // The shared tick: the main colour's circle with a white check, or the ring.
-            glass::draw_tick(batch, pal, d, fx + 26.0 * d + sh, cy, row.selected);
-        } else if row.selected {
-            batch.rect(Rect::new(fx + 14.0 * d + sh, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(pal.accent), 0.0);
-            batch.stroke(fx + 18.0 * d + sh, cy, fx + 21.5 * d + sh, cy + 4.0 * d, 2.2 * d, Rgba::hex(pal.bar));
-            batch.stroke(fx + 21.5 * d + sh, cy + 4.0 * d, fx + 28.0 * d + sh, cy - 4.5 * d, 2.2 * d, Rgba::hex(pal.bar));
-        } else {
-            batch.outline(Rect::new(fx + 14.0 * d + sh, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(pal.sub), 0.0, 1.8 * d);
-        }
+        crate::parts::draw_tick(batch, pal, d, fx + 26.0 * d + sh, cy, row.selected);
         let weight = pal.weight(if row.code.is_none() { Role::RowTitle } else { Role::Body });
         r.text(gl, batch, &row.name, fx + 48.0 * d + sh, cy + 5.5 * d, pal.px(Role::RowTitle, d), fw - 150.0 * d - 2.0 * sh, Rgba::hex(pal.text), weight);
         let meta = match &row.code {
@@ -5054,9 +5003,7 @@ fn draw_translation_log(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let view_h = (st.height - st.bot_ins - hb).max(1.0);
     let Some(run) = st.translate_log_run.clone() else { return };
     for (rect, _, label) in st.translate_log_buttons() {
-        batch.rect(rect, Rgba::hex(pal.accent).with_alpha(0.16), pill(pal, rect.h));
-        let lw = r.measure(label, pal.px(Role::Button, d), rect.w, pal.weight(Role::Button));
-        r.text(gl, batch, label, rect.x + (rect.w - lw) * 0.5, rect.y + rect.h * 0.5 + 5.0 * d, pal.px(Role::Button, d), rect.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
+        crate::parts::draw_button(gl, r, batch, pal, d, rect, label, ButtonKind::Tinted, false);
     }
     let w = st.width - 32.0 * d;
     let mut y = hb + 64.0 * d - st.scroll_y;
@@ -5558,7 +5505,7 @@ fn draw_appearance_head(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         r.text(gl, batch, name, c.x + 14.0 * d, c.y + c.h - 14.0 * d, pal.px(Role::RowTitle, d), c.w - 56.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         if on {
             batch.outline(*c, Rgba::hex(pal.accent), rad, 2.0 * d);
-            draw_check_circle_icon(batch, c.x + c.w - 22.0 * d, c.y + c.h - 21.0 * d, d, Rgba::hex(pal.accent));
+            crate::parts::draw_check_circle(batch, c.x + c.w - 22.0 * d, c.y + c.h - 21.0 * d, d, Rgba::hex(pal.accent));
         } else {
             batch.outline(*c, Rgba::hex(pal.div), rad, 1.0 * d);
         }
@@ -6656,7 +6603,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
             r.text(gl, batch, name, c.x + 12.0 * d, c.y + c.h - 10.0 * d, pal.px(Role::RowDesc, d), c.w - 44.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
             if on {
                 batch.outline(c, accent, rad, 2.0 * d);
-                draw_check_circle_icon(batch, c.x + c.w - 16.0 * d, c.y + c.h - 15.0 * d, d * 0.8, accent);
+                crate::parts::draw_check_circle(batch, c.x + c.w - 16.0 * d, c.y + c.h - 15.0 * d, d * 0.8, accent);
             } else {
                 batch.outline(c, Rgba::hex(pal.div), rad, d);
             }

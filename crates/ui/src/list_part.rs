@@ -151,7 +151,7 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
             crate::parts::draw_divider(batch, pal, d, g.divider.x, g.divider.x + g.divider.w, g.divider.y);
         }
         if item.current {
-            glass::draw_tick(batch, pal, d, g.tick.x + g.tick.w * 0.5, g.tick.y + g.tick.h * 0.5, true);
+            crate::parts::draw_tick(batch, pal, d, g.tick.x + g.tick.w * 0.5, g.tick.y + g.tick.h * 0.5, true);
         }
         if item.downloaded {
             glass::draw_downloaded_mark(batch, pal, d, g.mark.x + g.mark.w * 0.5, g.mark.y + g.mark.h * 0.5);

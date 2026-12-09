@@ -42,7 +42,7 @@ fn a_chosen_row_in_modern_is_marked_by_the_shared_tick() {
     let src = include_str!("draw_ui.rs");
     let from = src.find("fn draw_languages").expect("draw_languages");
     let body = &src[from..from + 6000];
-    assert!(body.contains("glass::draw_tick("), "Languages marks its chosen rows with glass::draw_tick in Modern");
+    assert!(body.contains("parts::draw_tick("), "Languages marks its chosen rows with parts::draw_tick in Modern");
 }
 
 #[test]
