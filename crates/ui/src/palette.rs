@@ -250,7 +250,7 @@ pub const CLASSIC_TYPE: TypeScale = TypeScale {
 
 pub const CLASSIC: Palette = Palette {
     bg: 0x0C0C0C,
-    bg_desktop: 0x000000,
+    bg_desktop: 0x0C0C0C,
     bar: 0x141414,
     card: 0x181818,
     raised: 0x181818,
