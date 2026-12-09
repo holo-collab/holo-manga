@@ -45,7 +45,7 @@ pub fn apply_platform(st: &mut AppState) {
     // Nothing wakes the app to back up on a timer, nothing here sharpens pages, and the screen
     // does not unfold.
     use manga_core::ui::Lacks;
-    st.platform_lacks = vec![Lacks::BackgroundBackup, Lacks::PageSharpening, Lacks::Unfolding];
+    st.platform_lacks = vec![Lacks::BackgroundBackup, Lacks::PageSharpening, Lacks::Unfolding, Lacks::AutoUpdate, Lacks::SecureDns, Lacks::Biometric];
     // Each video picture is handed to the app to draw under its own controls.
     st.video_as_pictures = true;
     // The keyboard lets the page show through it, so the bottom bar is not drawn behind it.
@@ -150,5 +150,44 @@ mod tests {
         rehome_downloads(&db, now);
         let got: String = db.conn().query_row("SELECT downloaded_path FROM chapters WHERE id = 7", [], |r| r.get(0)).unwrap();
         assert_eq!(got, "/new/Documents/downloads/s2/m1/c7");
+    }
+
+    #[test]
+    fn no_settings_row_on_iphone_leads_to_a_request_the_app_drops() {
+        use manga_core::ui::SettingsSection;
+        let db = MangaDb::open_in_memory().unwrap();
+        let mut st = new_state(&db, &std::env::temp_dir(), &std::env::temp_dir().join("downloads"), &std::env::temp_dir().join("Local"));
+        let mut seen = 0;
+        let mut dropped = Vec::new();
+        let mut pages = st.hub_sections();
+        pages.push(SettingsSection::AiService);
+        for sec in pages {
+            for idx in 0..st.settings_rows(sec).len() {
+                for cmd in st.settings_row_commands(sec, idx, &db) {
+                    seen += 1;
+                    if !crate::cmds::handled(&cmd) {
+                        dropped.push(format!("{sec:?} row {idx}: {}", format!("{cmd:?}").chars().take(50).collect::<String>()));
+                    }
+                }
+            }
+        }
+        assert!(seen > 5, "the taps asked for something: {seen}");
+        assert!(dropped.is_empty(), "rows that lead nowhere: {dropped:#?}");
+    }
+
+    #[test]
+    fn rows_for_what_iphone_does_not_do_yet_are_left_out() {
+        use manga_core::ui::SettingsSection;
+        let db = MangaDb::open_in_memory().unwrap();
+        let mut st = new_state(&db, &std::env::temp_dir(), &std::env::temp_dir().join("downloads"), &std::env::temp_dir().join("Local"));
+        let names: Vec<String> = st.settings_rows(SettingsSection::Library).into_iter().map(|r| r.0).collect();
+        for gone in ["Check for updates automatically", "Automatic updates: Wi-Fi only", "Automatic updates: charging only", "Secure address lookup", "Secure lookup service"] {
+            assert!(!names.contains(&gone.to_string()), "{gone} is left out");
+        }
+        assert!(names.contains(&"Update: skip completed manga".to_string()), "the manual update choices stay");
+        // An unlocked private library has no fingerprint row.
+        st.private_vault_exists = true;
+        st.private_unlocked = true;
+        assert!(!st.private_row_kinds().contains(&manga_core::ui::PrivateRow::Fingerprint));
     }
 }

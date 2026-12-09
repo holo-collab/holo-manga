@@ -1878,6 +1878,7 @@ dependencies = [
  "arboard",
  "gilrs",
  "holo-infer",
+ "holo-packfile",
  "holo-rtx-player",
  "holo-track",
  "holo-translate",
@@ -1940,6 +1941,7 @@ dependencies = [
  "block2 0.6.2",
  "cc",
  "holo-ext-wasm",
+ "holo-packfile",
  "holo-track",
  "holo-translate",
  "image",
@@ -1956,7 +1958,7 @@ dependencies = [
  "objc2-uniform-type-identifiers 0.3.2",
  "pollster 0.4.0",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "ureq",
  "wat",
  "wgpu",
@@ -1969,6 +1971,13 @@ source = "git+https://github.com/adiirfan/holo-player?tag=v0.4.0#1f2b4dccf8cc43e
 dependencies = [
  "ab_glyph",
  "ureq",
+]
+
+[[package]]
+name = "holo-packfile"
+version = "0.6.1"
+dependencies = [
+ "sha2 0.11.3",
 ]
 
 [[package]]

@@ -16,12 +16,12 @@
 mod anime;
 mod backups;
 mod bars;
+mod cmds;
 mod host;
 mod local_files;
 mod paths;
 mod script;
 mod start;
-mod tl_pack;
 mod tracking;
 mod translator;
 

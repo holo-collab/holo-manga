@@ -1,0 +1,8 @@
+[package]
+name = "holo-packfile"
+version.workspace = true
+edition.workspace = true
+description = "Downloaded files with a size and a SHA-256: the translation pack and what other add-ons fetch (shared by the desktop and iPhone apps)"
+
+[dependencies]
+sha2 = "0.11"

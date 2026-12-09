@@ -4,68 +4,9 @@
 use crate::host::{AddonNews, Msg, Sender};
 use manga_core::addons::{Addon, PackPart};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-/// The reason a download stopped because the person pressed Cancel.
-pub const CANCELLED: &str = "cancelled";
-
-/// How often a download says how far it is.
-const EVERY: Duration = Duration::from_millis(120);
-
-/// Lets a download report bytes no more than a few times a second, and the last count always.
-pub struct Throttle {
-    last: Option<Instant>,
-}
-
-impl Throttle {
-    pub fn new() -> Throttle {
-        Throttle { last: None }
-    }
-
-    /// True when it is time to report (the first count, then every 120 ms), or when `done`
-    /// is the whole.
-    pub fn due(&mut self, done: u64, total: u64) -> bool {
-        let now = Instant::now();
-        let end = total > 0 && done >= total;
-        if end || self.last.is_none_or(|t| now.duration_since(t) >= EVERY) {
-            self.last = Some(now);
-            return true;
-        }
-        false
-    }
-}
-
-/// A stop button for one download.
-#[derive(Default)]
-pub struct Stop(AtomicBool);
-
-impl Stop {
-    pub fn press(&self) {
-        self.0.store(true, Ordering::SeqCst);
-    }
-
-    pub fn clear(&self) {
-        self.0.store(false, Ordering::SeqCst);
-    }
-
-    pub fn pressed(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
-    }
-}
-
-/// What a folder takes, in bytes (0 if it isn't there).
-pub fn dir_bytes(path: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(path) else { return 0 };
-    entries
-        .flatten()
-        .map(|e| match e.metadata() {
-            Ok(m) if m.is_dir() => dir_bytes(&e.path()),
-            Ok(m) => m.len(),
-            Err(_) => 0,
-        })
-        .sum()
-}
+pub use holo_packfile::{CANCELLED, EVERY, Stop, Throttle, dir_bytes};
 
 /// Says what each add-on takes on disk (on a thread: a folder of hundreds of MB is walked).
 pub fn report_disk(data: &Path, send: &Sender) {

@@ -25,7 +25,11 @@ impl AppState {
         } else if !self.private_unlocked {
             vec![PrivateRow::State]
         } else {
-            vec![PrivateRow::State, PrivateRow::Password, PrivateRow::Fingerprint, PrivateRow::Backup, PrivateRow::Restore, PrivateRow::Lock]
+            let mut rows = vec![PrivateRow::State, PrivateRow::Password, PrivateRow::Fingerprint, PrivateRow::Backup, PrivateRow::Restore, PrivateRow::Lock];
+            if self.platform_lacks.contains(&crate::ui::Lacks::Biometric) {
+                rows.retain(|r| *r != PrivateRow::Fingerprint);
+            }
+            rows
         }
     }
 

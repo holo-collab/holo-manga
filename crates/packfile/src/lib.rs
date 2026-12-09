@@ -1,4 +1,4 @@
-//! The translation pack (the desktop's, which the iPhone runs the same way on its graphics chip): the ONNX models that find and read the text on a page,
+//! Downloaded files that are checked before they are kept, shared by the desktop and iPhone apps. The translation pack (the ONNX models that find and read the text on a page,
 //! downloaded from the project's Hugging Face repository when someone asks for a language.
 //! Each file is checked against its size and SHA-256 sum before it is kept.
 
@@ -26,6 +26,9 @@ impl Stop {
     }
 }
 
+/// How often a download says how far it is.
+pub const EVERY: Duration = Duration::from_millis(120);
+
 /// Lets a download report bytes no more than a few times a second, and the last count always.
 pub struct Throttle {
     last: Option<Instant>,
@@ -39,7 +42,7 @@ impl Throttle {
     pub fn due(&mut self, done: u64, total: u64) -> bool {
         let now = Instant::now();
         let end = total > 0 && done >= total;
-        if end || self.last.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(120)) {
+        if end || self.last.is_none_or(|t| now.duration_since(t) >= EVERY) {
             self.last = Some(now);
             return true;
         }
@@ -149,7 +152,7 @@ pub fn download(
     download_files(dir, &files_for(langs), fetch, progress, stop)
 }
 
-pub(crate) fn download_files(
+pub fn download_files(
     dir: &Path,
     files: &[PackFile],
     fetch: &dyn Fn(&str) -> Result<Box<dyn Read>, String>,

@@ -257,6 +257,12 @@ pub enum Lacks {
     Translation,
     /// A screen that unfolds into two pages (the "Two pages when unfolded" row).
     Unfolding,
+    /// Library updates started by the system on a timer (the automatic update rows).
+    AutoUpdate,
+    /// The secure address lookup rows (the app's own lookup through a chosen service).
+    SecureDns,
+    /// Unlocking the private library with the device's face or fingerprint.
+    Biometric,
 }
 
 #[derive(Clone, Debug)]

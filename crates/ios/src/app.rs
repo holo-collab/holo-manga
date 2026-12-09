@@ -524,7 +524,10 @@ impl App {
                     self.restore_private = preset_private;
                     crate::picker::pick(crate::picker::Purpose::Restore);
                 }
-                other => log::info!("not handled on iOS yet: {}", format!("{other:?}").chars().take(60).collect::<String>()),
+                other => {
+                    debug_assert!(!crate::cmds::handled(&other), "cmds::handled lists a request that run_cmds drops: {other:?}");
+                    log::info!("not handled on iOS yet: {}", format!("{other:?}").chars().take(60).collect::<String>())
+                }
             }
             self.dirty = true;
         }

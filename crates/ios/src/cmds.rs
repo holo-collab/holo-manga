@@ -1,0 +1,83 @@
+//! Which of the shared app's requests the iPhone app answers. The shared state asks its host
+//! for things (`AppCmd`); a request nobody answers is dropped with a log line, so a settings
+//! row that leads to one would do nothing. `handled` is the list the tests check every visible
+//! row against; `run_cmds` in app.rs asserts (in debug builds) that nothing on this list reaches
+//! its drop-everything arm.
+
+use manga_core::ui::AppCmd;
+
+/// True when the iPhone app does what `cmd` asks (not a log line and nothing).
+pub fn handled(cmd: &AppCmd) -> bool {
+    use AppCmd::*;
+    matches!(
+        cmd,
+        // The host's lists, pictures, downloads and extension work (host.rs).
+        FetchSourceFeed { .. }
+            | FetchSourceFilters { .. }
+            | FetchMigrateMatch { .. }
+            | FetchGlobalSearch { .. }
+            | FetchMangaDetails { .. }
+            | FetchChapters { .. }
+            | FetchPageList { .. }
+            | LoadDownloadedPages { .. }
+            | DownloadChapter { .. }
+            | DeleteDownloadedChapter { .. }
+            | CancelDownload { .. }
+            | ClearAllDownloads
+            | FetchPageImage { .. }
+            | FetchCoverImage { .. }
+            | ClearCoverCache
+            | FetchRepoIndex { .. }
+            | InstallExtension { .. }
+            | RemoveExtension { .. }
+            | ReloadExtensions
+            | CheckExtensions
+            | OpenSourceSettings { .. }
+            | SetSourceSetting { .. }
+            | FetchVideos { .. }
+            | LoadHoster { .. }
+            | ResolveVideo { .. }
+            | FetchSubtitle { .. }
+            // The app's own: typing lines, bars, clipboard, links, pickers, the player (app.rs).
+            | ShowInlineSearch { .. }
+            | ShowPromptInput { .. }
+            | SearchBoxInk { .. }
+            | SystemBars { .. }
+            | SetKeepScreenOn(_)
+            | CopyToClipboard { .. }
+            | OpenInBrowser { .. }
+            | OpenWebView { .. }
+            | PickLocalFolder
+            | PickBackupToCreate { .. }
+            | PickBackupToRestore { .. }
+            | Haptic
+            | PlayVideo { .. }
+            | StopPlayer
+            | PausePlayer
+            | ResumePlayer
+            | SeekPlayer { .. }
+            | SetPlayerSpeed { .. }
+            | SetVolume { .. }
+            | PlayerScreen { .. }
+            | PlayerOrientation { .. }
+            // Questions the shared state turns into the typing line itself (sync_prompt).
+            | ShowTextPrompt { .. }
+            | PromptPrivateSetup { .. }
+            | PromptPrivateUnlock { .. }
+            | PromptPrivateChangePwd { .. }
+            | PromptTrackerSignIn { .. }
+            // Tracking (tracking.rs) and translation (translator.rs).
+            | Tracking(_)
+            | ScheduleTrackingJob { .. }
+            | SetTranslateKey { .. }
+            | CheckTranslateProvider
+            | ListTranslateModels
+            | TranslateChapter { .. }
+            | CancelTranslate { .. }
+            | TranslateNotice { .. }
+            | TranslateNoticeGone { .. }
+            | DownloadTranslatePack { .. }
+            | DeleteTranslatePack
+            | CancelAddon(manga_core::addons::Addon::TranslationPack)
+    )
+}

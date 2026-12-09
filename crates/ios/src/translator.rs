@@ -5,7 +5,7 @@
 //! graphics chip is not the app's to use in the background.
 
 use crate::host::{AddonNews, Msg};
-use crate::tl_pack::{self, Stop};
+use holo_packfile::{self as tl_pack, Stop};
 use holo_translate::worker::{self, Job, Real, Service, TranslateJob, Worker};
 use manga_core::addons::Addon;
 use manga_core::ui::{AppCmd, AppState};

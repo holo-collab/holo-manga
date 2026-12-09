@@ -297,6 +297,18 @@ impl AppState {
             SettingsSection::DataStorage if self.platform_lacks.contains(&Lacks::BackgroundBackup) => {
                 vec![DataRow::AutoBackup.index(), DataRow::BackupFolder.index(), DataRow::BackupKeep.index()]
             }
+            SettingsSection::Library => {
+                let mut gone = Vec::new();
+                // Check for updates automatically, Wi-Fi only, charging only.
+                if self.platform_lacks.contains(&Lacks::AutoUpdate) {
+                    gone.extend([7, 8, 9]);
+                }
+                // Secure address lookup and its service.
+                if self.platform_lacks.contains(&Lacks::SecureDns) {
+                    gone.extend([10, 11]);
+                }
+                gone
+            }
             SettingsSection::Reader => {
                 let mut gone = Vec::new();
                 // The two-pages row (1) is only for a screen that unfolds.
@@ -311,6 +323,20 @@ impl AppState {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// For host tests: taps the settings row listed at `idx` of `sec`, and where that opens a list
+    /// of values picks each of them in turn. Gives every command the taps asked the host for.
+    pub fn settings_row_commands(&mut self, sec: SettingsSection, idx: usize, db: &MangaDb) -> Vec<crate::ui::AppCmd> {
+        self.settings_row_tap(sec, idx, db);
+        let mut out = self.take_cmds();
+        if let Some((choice, _)) = self.choice_menu.take() {
+            for i in 0..self.choice_options(choice).0.len() {
+                self.apply_choice(choice, i, db);
+                out.extend(self.take_cmds());
+            }
+        }
+        out
     }
 
     /// The place in the full page of the row listed at `idx` (the same when nothing is left out).
@@ -572,7 +598,7 @@ impl AppState {
     fn settings_row_total(&self, sec: SettingsSection) -> usize {
         match sec {
             SettingsSection::Appearance => self.appearance_rows().len(),
-            SettingsSection::Library => if self.desktop { 8 } else { 10 },
+            SettingsSection::Library => if self.desktop { 8 } else { 12 - self.hidden_settings_rows(sec).len() },
             SettingsSection::Reader => 8 - self.hidden_settings_rows(sec).len(),
             SettingsSection::Player => 6 + usize::from(self.player_method_row().is_some()) + usize::from(self.player_gives_way_row().is_some()) + usize::from(self.desktop && self.rtx_hdr),
             SettingsSection::Browse => 4,

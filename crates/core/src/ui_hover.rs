@@ -679,7 +679,7 @@ impl AppState {
         match sec {
             SettingsSection::Appearance if self.modern() => self.appearance_geom().n_rows,
             SettingsSection::Appearance => self.appearance_rows().len(),
-            SettingsSection::Library => if self.desktop { 8 } else { 10 },
+            SettingsSection::Library => if self.desktop { 8 } else { 12 - self.hidden_settings_rows(sec).len() },
             SettingsSection::Reader => 8 - self.hidden_settings_rows(sec).len(),
             SettingsSection::Player => 6 + usize::from(self.desktop && self.rtx_hdr),
             SettingsSection::Browse => 4,
