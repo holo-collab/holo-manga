@@ -86,7 +86,7 @@ fn unlock() -> AppCmd {
 }
 
 fn category() -> AppCmd {
-    AppCmd::ShowTextPrompt { kind: PROMPT_ADD_CATEGORY, title: "Add Category".into(), hint: "Category name (e.g. Reading)...".into(), initial: String::new() }
+    AppCmd::ShowTextPrompt { kind: PROMPT_ADD_CATEGORY, title: "Add category".into(), hint: "Category name (e.g. Reading)...".into(), initial: String::new() }
 }
 
 fn repo() -> AppCmd {

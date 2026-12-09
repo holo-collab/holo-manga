@@ -132,9 +132,9 @@ impl PhonePrompt {
     /// steps and the words for a mismatch are the computer's.
     fn password_question(kind: i32, error: &str, turn: u32) -> PhonePrompt {
         let steps: Vec<(&'static str, &'static str)> = match kind {
-            1 => vec![("Choose a password", "For your Private Library"), ("Type it again", "The same password once more")],
-            3 => vec![("Current password", "For your Private Library"), ("New password", "At least 4 characters"), ("Type it again", "The new password once more")],
-            _ => vec![("Private Library", "Type your password")],
+            1 => vec![("Choose a password", "For your private library"), ("Type it again", "The same password once more")],
+            3 => vec![("Current password", "For your private library"), ("New password", "At least 4 characters"), ("Type it again", "The new password once more")],
+            _ => vec![("Private library", "Type your password")],
         };
         PhonePrompt {
             kind,
@@ -316,7 +316,7 @@ impl AppState {
         let kb = self.keyboard_h.max(0.0);
         // The box is centred in what is left above the keyboard.
         let above = self.height - kb;
-        let t = gp::text_dialog_lines(w, above, lines, d);
+        let t = gp::text_dialog_lines_in(w, above, lines, d, self.box_btn_pad_dp());
         let mut dy = 0.0;
         let top_min = self.top_ins + 8.0 * d;
         if t.panel.y < top_min {

@@ -762,14 +762,29 @@ pub fn list_row_grid(row: Rect, current: bool, marked: bool, d: f32) -> ListRowG
 
 // ---- Dialog ----
 
+/// How far inside a rounded corner of radius `r` the point (`x`, `y`) is, measured along the
+/// line from the corner's centre outwards: the distance to the curve. Points past the curve's
+/// straight parts (`x` or `y` at least `r`) are as far from the edge as the nearer side.
+pub fn corner_clearance(r: f32, x: f32, y: f32) -> f32 {
+    if x >= r || y >= r {
+        return x.min(y);
+    }
+    r - ((r - x).powi(2) + (r - y).powi(2)).sqrt()
+}
+
 pub const DIALOG_SIDE_DP: f32 = 32.0;
-/// Apple's alert corner: the buttons' radius (24) plus the 14 dp between a button and the edge.
-pub const DIALOG_R_DP: f32 = 38.0;
-/// The words, the field and the buttons of an alert start on one line, 14 dp in from the box's
-/// side, and the buttons end 14 above its foot; the buttons are 48 high, 8 apart.
-pub const DIALOG_PAD_DP: f32 = 14.0;
-pub const DIALOG_BTN_PAD_DP: f32 = DIALOG_PAD_DP;
-/// The title's 22 high line starts this far down, so its capitals stand the same 14 dp from the
+/// The kit's alert corner (it measures 28 to 32; the menu's 32 is the same family).
+pub const DIALOG_R_DP: f32 = 32.0;
+/// The words, the field and the buttons of an alert start on one line, 22 dp in from the box's
+/// side (the kit's words stand 21 in, its buttons 12: one edge, a little in from the words'),
+/// and the buttons end 22 above its foot; the buttons are 48 high, 8 apart. 22 keeps the first
+/// letter's distance to the curve at 0.86 of the padding (the kit's own is 0.84).
+pub const DIALOG_PAD_DP: f32 = 22.0;
+/// Modern: the kit's alert sets its buttons in 13.5 from the sides and the foot, nearer the edge than
+/// its words (the buttons' own curve follows the box's). Classic keeps one edge, `DIALOG_PAD_DP`
+/// (see `AppState::box_btn_pad_dp`).
+pub const DIALOG_BTN_PAD_DP: f32 = 13.5;
+/// The title's 22 high line starts this far down, so its capitals stand the same padding from the
 /// top as the buttons stand from the foot (a 17 dp title's tallest letters begin 4.1 dp into its line).
 pub const DIALOG_TOP_DP: f32 = DIALOG_PAD_DP - 4.1;
 pub const DIALOG_BTN_GAP_DP: f32 = 8.0;
@@ -806,17 +821,22 @@ pub fn alert_lines_at(text: &str, room_dp: f32, max: usize, letter_dp: f32) -> u
 }
 
 /// A confirmation box as Apple draws an alert, centred a little above the middle: 32 in from
-/// the sides; a 14 dp padding, the 17 dp title (22 high), 6, `desc_lines` lines of message
-/// (20 each), 22, then two 48 dp capsule buttons 8 apart, 14 in from the edges and 14 above
+/// the sides; the padding, the 17 dp title (22 high), 6, `desc_lines` lines of message
+/// (20 each), 22, then two 48 dp capsule buttons 8 apart, the padding in from the edges and above
 /// the bottom. Returns `(box, [left button, right button])`.
 pub fn dialog(width: f32, height: f32, desc_lines: usize, d: f32) -> (Rect, [Rect; 2]) {
+    dialog_in(width, height, desc_lines, d, DIALOG_BTN_PAD_DP)
+}
+
+/// The same with the buttons' inset from the sides and the foot given (`bp` dp).
+pub fn dialog_in(width: f32, height: f32, desc_lines: usize, d: f32, bp: f32) -> (Rect, [Rect; 2]) {
     let btn = BTN_MAIN_DP;
     let msg = if desc_lines > 0 { 6.0 + desc_lines as f32 * ALERT_LINE_DP } else { 0.0 };
-    let h = (DIALOG_TOP_DP + 22.0 + msg + DIALOG_GAP_DP + btn + DIALOG_BTN_PAD_DP) * d;
+    let h = (DIALOG_TOP_DP + 22.0 + msg + DIALOG_GAP_DP + btn + bp) * d;
     // On a wide window the box stops at the text question's width and stays in the middle.
     let w = (width - 2.0 * DIALOG_SIDE_DP * d).min(TEXT_DIALOG_W_DP * d).max(1.0);
     let b = Rect::new((width - w) * 0.5, height * 0.45 - h * 0.5, w, h);
-    let (pad, gap) = (DIALOG_BTN_PAD_DP * d, DIALOG_BTN_GAP_DP * d);
+    let (pad, gap) = (bp * d, DIALOG_BTN_GAP_DP * d);
     let bw = (w - 2.0 * pad - gap) * 0.5;
     let by = b.y + b.h - pad - btn * d;
     (b, [Rect::new(b.x + pad, by, bw, btn * d), Rect::new(b.x + pad + bw + gap, by, bw, btn * d)])
@@ -824,7 +844,11 @@ pub fn dialog(width: f32, height: f32, desc_lines: usize, d: f32) -> (Rect, [Rec
 
 /// An alert with one button (a notice): the same box, the one capsule as wide as both would be.
 pub fn dialog_one(width: f32, height: f32, desc_lines: usize, d: f32) -> (Rect, Rect) {
-    let (b, [l, r]) = dialog(width, height, desc_lines, d);
+    dialog_one_in(width, height, desc_lines, d, DIALOG_BTN_PAD_DP)
+}
+
+pub fn dialog_one_in(width: f32, height: f32, desc_lines: usize, d: f32, bp: f32) -> (Rect, Rect) {
+    let (b, [l, r]) = dialog_in(width, height, desc_lines, d, bp);
     (b, Rect::new(l.x, l.y, r.x + r.w - l.x, l.h))
 }
 
@@ -847,10 +871,14 @@ pub const TEXT_FIELD_PAD_DP: f32 = 16.0;
 
 /// The text box in a window `width` by `height`, centred a little above the middle: a 22 dp
 /// padding, the title (22 high), a line of message (20 high, 6 below) when `message`, 14, the
-/// 44 dp field, 18, then the two 48 dp buttons side by side, 14 in from the edges and 14 above
+/// 44 dp field, 18, then the two 48 dp buttons side by side, the padding in from the edges and above
 /// the bottom (the alert's own places).
 pub fn text_dialog(width: f32, height: f32, message: bool, d: f32) -> TextDialog {
     text_dialog_lines(width, height, message as usize, d)
+}
+
+pub fn text_dialog_in(width: f32, height: f32, message: bool, d: f32, bp: f32) -> TextDialog {
+    text_dialog_lines_in(width, height, message as usize, d, bp)
 }
 
 /// The gap above the field: the shared gap under a message; under the title alone 10, so the title's baseline
@@ -861,13 +889,17 @@ pub fn text_dialog_gap_dp(lines: usize) -> f32 {
 
 /// The same with `lines` lines of message (a phone's narrow box wraps a long one to two).
 pub fn text_dialog_lines(width: f32, height: f32, lines: usize, d: f32) -> TextDialog {
+    text_dialog_lines_in(width, height, lines, d, DIALOG_BTN_PAD_DP)
+}
+
+pub fn text_dialog_lines_in(width: f32, height: f32, lines: usize, d: f32, bp: f32) -> TextDialog {
     let btn = BTN_MAIN_DP;
     let msg = if lines > 0 { 6.0 + lines as f32 * ALERT_LINE_DP } else { 0.0 };
     let to_field = text_dialog_gap_dp(lines);
-    let h = (DIALOG_TOP_DP + 22.0 + msg + to_field + TEXT_FIELD_H_DP + TEXT_GAP_DP + btn + DIALOG_BTN_PAD_DP) * d;
+    let h = (DIALOG_TOP_DP + 22.0 + msg + to_field + TEXT_FIELD_H_DP + TEXT_GAP_DP + btn + bp) * d;
     let w = (width - 2.0 * DIALOG_SIDE_DP * d).min(TEXT_DIALOG_W_DP * d).max(1.0);
     let panel = Rect::new((width - w) * 0.5, height * 0.45 - h * 0.5, w, h);
-    let (pad, gap) = (DIALOG_BTN_PAD_DP * d, DIALOG_BTN_GAP_DP * d);
+    let (pad, gap) = (bp * d, DIALOG_BTN_GAP_DP * d);
     let field = Rect::new(panel.x + pad, panel.y + (DIALOG_TOP_DP + 22.0 + msg + to_field) * d, w - 2.0 * pad, TEXT_FIELD_H_DP * d);
     let bw = (w - 2.0 * pad - gap) * 0.5;
     let by = panel.y + panel.h - pad - btn * d;
@@ -1219,15 +1251,32 @@ mod tests {
             assert!(near(b.x, 32.0 * d) && near(b.w, 296.0 * d));
             assert!(near(l.h, 48.0 * d) && near(r.h, 48.0 * d) && near(l.w, r.w));
             assert!(near(r.x - (l.x + l.w), 8.0 * d));
-            assert!(near(l.x - b.x, 14.0 * d) && near(b.x + b.w - (r.x + r.w), 14.0 * d));
-            assert!(near(b.y + b.h - (l.y + l.h), 14.0 * d));
-            assert!(near(b.h, (DIALOG_TOP_DP + 22.0 + 6.0 + 40.0 + DIALOG_GAP_DP + 48.0 + 14.0) * d));
+            assert!(near(l.x - b.x, DIALOG_BTN_PAD_DP * d) && near(b.x + b.w - (r.x + r.w), DIALOG_BTN_PAD_DP * d), "the buttons stand 13.5 in, as the kit's");
+            let (cb, [cl, cr]) = dialog_in(360.0 * d, 720.0 * d, 2, d, DIALOG_PAD_DP);
+            assert!(near(cl.x - cb.x, DIALOG_PAD_DP * d) && near(cb.x + cb.w - (cr.x + cr.w), DIALOG_PAD_DP * d), "Classic keeps one edge");
+            assert!(near(b.y + b.h - (l.y + l.h), DIALOG_BTN_PAD_DP * d));
+            assert!(near(b.h, (DIALOG_TOP_DP + 22.0 + 6.0 + 40.0 + DIALOG_GAP_DP + 48.0 + DIALOG_BTN_PAD_DP) * d));
         }
         assert_eq!(alert_lines("Short.", 252.0), 1);
         // Real 15 dp words of 34 letters do not fit 252 dp: the box must already have two lines.
         assert_eq!(alert_lines("3 waiting updates will be dropped.", 252.0), 2);
         assert_eq!(alert_lines(&"x".repeat(90), 252.0), 3);
         assert_eq!(alert_lines(&"x".repeat(900), 252.0), 4, "never more than four");
+    }
+
+    /// The padding suits the corner: the words' first letter (its ink starts about 1.5 dp in and
+    /// its capitals at the padding from the top) stands well inside the curve, the buttons' arcs
+    /// are clear of it, and the padding is not less than the gaps between the box's own parts.
+    #[test]
+    fn the_dialogs_padding_clears_its_corner_and_is_not_less_than_its_own_gaps() {
+        let (r, pad) = (DIALOG_R_DP, DIALOG_PAD_DP);
+        let clear = |x: f32, y: f32| corner_clearance(r, x, y);
+        assert!(clear(pad + 1.5, pad) >= 0.8 * pad, "the title's first letter: {}", clear(pad + 1.5, pad));
+        let arc = pad + BTN_MAIN_DP * 0.5 * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+        assert!(clear(arc, DIALOG_BTN_PAD_DP + BTN_MAIN_DP * 0.5 * (1.0 - std::f32::consts::FRAC_1_SQRT_2)) >= 0.8 * pad);
+        assert!(pad >= DIALOG_GAP_DP && pad >= DIALOG_BTN_GAP_DP && pad >= TEXT_GAP_DP);
+        assert!(DIALOG_BTN_PAD_DP >= DIALOG_BTN_GAP_DP, "the buttons stand no nearer the edge than each other");
+        assert!(pad >= 0.3 * r, "the geometric minimum");
     }
 
     #[test]
@@ -1255,7 +1304,7 @@ mod tests {
                 assert!(near(t.field.h, 44.0 * d) && near(t.cancel.h, BTN_MAIN_DP * d));
                 assert!(near(t.cancel.y, t.ok.y) && t.cancel.x + t.cancel.w < t.ok.x, "Cancel, then OK, in one row");
                 assert!(near(t.cancel.x, t.field.x) && near(t.ok.x + t.ok.w, t.field.x + t.field.w), "the buttons and the field are as wide as one another");
-                assert!(near(t.cancel.y + t.cancel.h + DIALOG_BTN_PAD_DP * d, t.panel.y + t.panel.h), "14 above the bottom");
+                assert!(near(t.cancel.y + t.cancel.h + DIALOG_BTN_PAD_DP * d, t.panel.y + t.panel.h), "the padding above the bottom");
             }
             let (a, b) = (text_dialog(1280.0 * d, 800.0 * d, false, d), text_dialog(1280.0 * d, 800.0 * d, true, d));
             assert!(near(b.panel.h - a.panel.h, (6.0 + ALERT_LINE_DP + text_dialog_gap_dp(1) - text_dialog_gap_dp(0)) * d), "a message line adds its room");

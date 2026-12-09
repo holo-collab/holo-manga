@@ -981,8 +981,10 @@ pub(crate) fn draw_sheet_frame(batch: &mut Batch, pal: &Palette, d: f32, sheet: 
 
 /// The glass of a confirmation box.
 #[allow(dead_code)] // built with its tests; the screens that use it come in later tasks
-pub(crate) fn draw_dialog_frame(batch: &mut Batch, pal: &Palette, d: f32, b: Rect, fill: Fill, under: u32) {
-    glass_surface(batch, pal, d, b, gp::DIALOG_R_DP * d, fill, under, true);
+pub(crate) fn draw_dialog_frame(batch: &mut Batch, pal: &Palette, d: f32, b: Rect, _fill: Fill, under: u32) {
+    // The kit's alert reads as solid: the page behind never shows through it, whatever Frosted glass says
+    // (the light rim stays).
+    glass_surface(batch, pal, d, b, gp::DIALOG_R_DP * d, Fill::Solid, under, true);
 }
 
 /// The glass of a menu.
