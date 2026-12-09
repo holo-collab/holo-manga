@@ -165,12 +165,26 @@ fn apply(st: &mut AppState, o: &Opt) {
 }
 
 /// A library of 30 titles in five categories (anime side: 12), with unread badges.
+/// Titles in Japanese for measuring the letter atlas: SHOT_CJK_CHARS names a file of the characters
+/// to draw from (kanji and kana), SHOT_COUNT how many titles (300), each 6 to 14 characters.
+fn cjk_titles() -> Option<Vec<String>> {
+    let chars: Vec<char> = std::fs::read_to_string(std::env::var("SHOT_CJK_CHARS").ok()?).ok()?.chars().collect();
+    let n: usize = std::env::var("SHOT_COUNT").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+    let mut x: u64 = 12345;
+    let mut next = move || {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (x >> 33) as usize
+    };
+    Some((0..n).map(|_| (0..6 + next() % 9).map(|_| chars[next() % chars.len()]).collect()).collect())
+}
+
 fn fill_library(db: &MangaDb, st: &mut AppState, o: &Opt, n: usize) {
     let kind = o.anime as i32;
     let cats: Vec<i64> = CATS.iter().map(|c| db.add_category(c).unwrap()).collect();
     let n = if o.anime { n.min(12) } else { n };
-    for (i, name) in NAMES.iter().enumerate().take(n) {
-        let m = db.upsert_manga(&MangaItem { source_id: 5, url: format!("/m/{i}"), title: (*name).into(), in_library: true, kind, ..Default::default() }).unwrap();
+    let names: Vec<String> = cjk_titles().unwrap_or_else(|| NAMES.iter().map(|s| s.to_string()).collect());
+    for (i, name) in names.iter().enumerate().take(if cjk_titles().is_some() { usize::MAX } else { n }) {
+        let m = db.upsert_manga(&MangaItem { source_id: 5, url: format!("/m/{i}"), title: name.clone(), in_library: true, kind, ..Default::default() }).unwrap();
         db.set_manga_category(m.id, cats[i % cats.len()]).unwrap();
         let unread = [3, 0, 14, 1, 0, 21, 0, 4, 0, 197][i % 10];
         let total = unread.max(1);
@@ -1321,6 +1335,49 @@ fn main() {
             for (name, o) in jobs {
                 let (_, w, h, px) = run(&gl, &mut r, &mut pages, &o);
                 save_png(&format!("{dir}/{name}.png"), w, h, &px);
+            }
+        }
+        "atlas" => {
+            // shot atlas <page> <phone|iphone|desktop|wide|big> [steps]: draws the page, then scrolls it a
+            // screen at a time in one renderer, and prints how much of the letter atlas is in use.
+            // SHOT_CJK_CHARS / SHOT_COUNT give the library Japanese titles (see `cjk_titles`).
+            let (page, size) = (args.get(1).expect("page").clone(), args.get(2).expect("size").clone());
+            let steps: usize = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(20);
+            let big = size == "big";
+            let o = Opt { page: page.clone(), size: if big { "wide".into() } else { size.clone() }, ..Opt::default() };
+            let (_db, mut st) = if big {
+                use manga_core::ui::big_kept_samples::{kept_sample, kept_setup, KeptPage};
+                let (db, mut st) = kept_sample(KeptPage::History, kept_setup(3840.0, 2160.0));
+                if page == "library" {
+                    st.screen = Screen::Main(MainTab::Library);
+                    if let Some(t) = cjk_titles() {
+                        st.library = t.iter().enumerate().map(|(i, t)| MangaItem { source_id: 5, url: format!("/m/{i}"), title: t.clone(), in_library: true, unread_count: 2, ..Default::default() }).collect();
+                    } else {
+                        st.library = (0..300).map(|i| MangaItem { source_id: 5, url: format!("/m/{i}"), title: format!("{} {i}", NAMES[i % NAMES.len()]), in_library: true, unread_count: 2, ..Default::default() }).collect();
+                    }
+                }
+                (db, st)
+            } else {
+                setup(&o)
+            };
+            let mut batch = Batch::new();
+            let d = st.density;
+            println!("{page} {size}: {}x{} px, density {d}", st.window_w() as u32, st.height as u32);
+            for step in 0..=steps {
+                if step > 0 {
+                    st.scroll_y += 0.8 * (st.height - st.header_bottom());
+                    st.max_scroll = st.max_scroll.max(st.scroll_y + 9000.0);
+                }
+                paint(&gl, &mut r, &st);
+                for i in 0..60 {
+                    st.advance_motion_ms(100.0);
+                    draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+                    if i >= 3 && !r.wants_redraw() && !st.motion.moving() {
+                        break;
+                    }
+                }
+                let a = r.glyph_atlas_stats();
+                println!("step {step:>2} scroll {:>6.0} dp | atlas {}x{} | {:>5} letters | {:>9} px2 = {:>5.1}% of 1024x1024, {:>5.1}% of 2048x1024 | fill {:>5.1}%", st.scroll_y / d, a.size.0, a.size.1, a.letters, a.used_px, a.used_px as f32 / 10485.76, a.used_px as f32 / 20971.52, a.fill * 100.0);
             }
         }
         "audit" => {
