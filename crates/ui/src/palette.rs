@@ -965,4 +965,17 @@ mod tests {
         assert!(contrast(CLASSIC_DESK.sub, CLASSIC_DESK.card) >= 4.5, "chevrons and clear cross on Classic card");
         assert!(contrast(CLASSIC_DESK.row_div, CLASSIC_DESK.card) >= 1.25, "nested quiet button border stands out from Classic card");
     }
+
+    #[test]
+    fn modern_light_text_and_glass_controls_meet_wcag_contrast() {
+        let hint = crate::glass::field_hint_ink(&MODERN_LIGHT);
+        assert!(contrast(hint, MODERN_LIGHT.bg) >= 4.5, "light field hint {hint:06X} on bg");
+        assert!(contrast(hint, MODERN_LIGHT.card) >= 4.5, "light field hint {hint:06X} on card");
+        assert!(contrast(MODERN_LIGHT.error_text, MODERN_LIGHT.card) >= 4.5, "light error_text on card");
+        assert!(contrast(MODERN_LIGHT.warn_text, MODERN_LIGHT.warn_bg) >= 4.5, "light warn_text on warn_bg");
+        let frosted_dark = over(0xF8F8FA, 0.72, 0x000000);
+        let g = crate::glass::glass_ink(&MODERN_LIGHT, false);
+        let g_rgb = (((g.0[0] * 255.0).round() as u32) << 16) | (((g.0[1] * 255.0).round() as u32) << 8) | ((g.0[2] * 255.0).round() as u32);
+        assert!(contrast(g_rgb, frosted_dark) >= 4.5, "glass_ink on light glass over black is {g_rgb:06X} on {frosted_dark:06X}");
+    }
 }

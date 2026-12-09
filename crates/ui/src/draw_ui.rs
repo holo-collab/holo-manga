@@ -3441,7 +3441,7 @@ fn draw_filter_line(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     let w = st.width - x - 16.0 * d;
     match f {
         SourceFilter::Header { name } => {
-            r.text(gl, batch, name, x, base, pal.px(Role::SectionLabel, d), w, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
+            r.text(gl, batch, name, x, base, pal.px(Role::SectionLabel, d), w, Rgba::hex(if pal.round && !pal.square { pal.sub } else { pal.accent }), pal.weight(Role::SectionLabel));
         }
         SourceFilter::Separator { .. } => {
             batch.rect(Rect::new(x, cy, w, d), Rgba::hex(pal.div), 0.0);
@@ -3468,7 +3468,7 @@ fn draw_filter_line(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
             draw_open_chevron(batch, pal, x + w - 8.0 * d, cy, d, open);
         }
         SourceFilter::Sort { name, .. } => {
-            r.text(gl, batch, name, x, base, pal.px(Role::SectionLabel, d), w, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
+            r.text(gl, batch, name, x, base, pal.px(Role::SectionLabel, d), w, Rgba::hex(if pal.round && !pal.square { pal.sub } else { pal.accent }), pal.weight(Role::SectionLabel));
         }
         SourceFilter::Group { name, filters } => {
             r.text(gl, batch, name, x, base, pal.px(Role::RowTitle, d), w * 0.6, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
@@ -4845,7 +4845,7 @@ fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             sec_y + 23.0 * d,
             pal.px(Role::SectionLabel, d),
             cw - 32.0 * d,
-            Rgba::hex(pal.accent),
+            Rgba::hex(if pal.round && !pal.square { pal.sub } else { pal.accent }),
             pal.weight(Role::SectionLabel),
         );
         let modern = pal.round;
@@ -6178,8 +6178,11 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         };
         let tw = r.measure(&text, 16.0 * d, w, Weight::Bold) + 32.0 * d;
         let hr = Rect::new((w - tw) * 0.5, h * 0.22, tw, 44.0 * d);
-        batch.rect(hr, Rgba::hex(0x000000).with_alpha(0.65), if modern { 22.0 * d } else { 0.0 });
-        r.text(gl, batch, &text, hr.x + 16.0 * d, hr.y + 29.0 * d, 16.0 * d, tw, Rgba::hex(0xF5F5F5), Weight::Bold);
+        let rpal = crate::media_draw::media_pal(st);
+        let pill_fill = if modern { Rgba::hex(rpal.glass).with_alpha(rpal.glass_alpha) } else { Rgba::hex(0x000000).with_alpha(0.65) };
+        let pill_ink = Rgba::hex(if modern { crate::palette::READER_INK } else { 0xF5F5F5 });
+        batch.rect(hr, pill_fill, if modern { 22.0 * d } else { 0.0 });
+        r.text(gl, batch, &text, hr.x + 16.0 * d, hr.y + 29.0 * d, 16.0 * d, tw, pill_ink, Weight::Bold);
     }
 
     if let Some(text) = note {
@@ -6187,8 +6190,11 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         let room = w * 0.9;
         let tw = (r.measure(&text, 15.0 * d, room, Weight::Bold) + 32.0 * d).min(room);
         let nr = st.player_note_rect(tw);
-        batch.rect(nr, Rgba::hex(0x000000).with_alpha(0.65), if modern { 20.0 * d } else { 0.0 });
-        r.text(gl, batch, &text, nr.x + 16.0 * d, nr.y + 26.0 * d, 15.0 * d, tw - 24.0 * d, Rgba::hex(0xF5F5F5), Weight::Bold);
+        let rpal = crate::media_draw::media_pal(st);
+        let note_fill = if modern { Rgba::hex(rpal.glass).with_alpha(rpal.glass_alpha) } else { Rgba::hex(0x000000).with_alpha(0.65) };
+        let note_ink = Rgba::hex(if modern { crate::palette::READER_INK } else { 0xF5F5F5 });
+        batch.rect(nr, note_fill, if modern { 20.0 * d } else { 0.0 });
+        r.text(gl, batch, &text, nr.x + 16.0 * d, nr.y + 26.0 * d, 15.0 * d, tw - 24.0 * d, note_ink, Weight::Bold);
     }
 
     if busy {
@@ -6207,21 +6213,24 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         st.note_player_error_lines(reason_lines.len().max(1));
         let c = st.player_error_rect();
         let (bx, by, bw) = (c.x, c.y, c.w);
-        let card = if modern { Rgba::hex(crate::media_draw::media_pal(st).glass).with_alpha(0.92) } else { Rgba::hex(crate::palette::CLASSIC_DESK.card) };
+        let rpal = crate::media_draw::media_pal(st);
+        let card = if modern { Rgba::hex(rpal.glass).with_alpha(0.92) } else { Rgba::hex(crate::palette::CLASSIC_DESK.card) };
         batch.rect(c, card, if modern { 24.0 * d } else { 0.0 });
         if !modern {
             batch.outline(c, Rgba::hex(crate::palette::CLASSIC_DESK.div), 0.0, d);
         }
-        r.text(gl, batch, "Can't play this video", bx + pad, by + pad + 12.0 * d, 15.0 * d, bw - 2.0 * pad, Rgba::hex(0xF5F5F5), Weight::Bold);
+        let head_ink = Rgba::hex(if modern { crate::palette::READER_INK } else { 0xF5F5F5 });
+        let err_ink = Rgba::hex(if modern { rpal.error_text } else { 0xFF4444 });
+        r.text(gl, batch, "Can't play this video", bx + pad, by + pad + 12.0 * d, 15.0 * d, bw - 2.0 * pad, head_ink, Weight::Bold);
         for (i, line) in reason_lines.iter().enumerate() {
-            r.text(gl, batch, line, bx + pad, by + pad + (38.0 + manga_core::ui::PLAYER_ERROR_LINE_DP * i as f32) * d, 12.5 * d, bw - 2.0 * pad, Rgba::hex(0xFF4444), Weight::Regular);
+            r.text(gl, batch, line, bx + pad, by + pad + (38.0 + manga_core::ui::PLAYER_ERROR_LINE_DP * i as f32) * d, 12.5 * d, bw - 2.0 * pad, err_ink, Weight::Regular);
         }
         // The one action is a real button with its own label; the highlight (big-screen mode) is
         // drawn by the page's own focus frame.
         let b = st.player_error_button_rect();
         let label = st.player_error_words().1;
         if modern {
-            batch.rect(b, Rgba::hex(0xFFFFFF).with_alpha(0.10), 22.0 * d);
+            batch.rect(b, glass::ctl_fill(rpal), 22.0 * d);
         } else {
             batch.rect(b, Rgba::hex(0x242424), 0.0);
             batch.outline(b, Rgba::hex(crate::palette::CLASSIC_DESK.row_div), 0.0, d);
