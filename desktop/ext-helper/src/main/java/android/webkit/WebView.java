@@ -33,6 +33,8 @@ public class WebView extends android.view.View {
         holo.Host.runScript(script, result -> { if (done != null) new android.os.Handler().post(() -> done.onReceiveValue(result)); });
     }
     public String getUrl() { return url; }
+    /** There is no page title in the helper; only the phone reads it, and only for a hidden check page. */
+    public String getTitle() { return null; }
     public void stopLoading() {}
     public void destroy() { destroyed = true; }
     public void clearCache(boolean all) {}

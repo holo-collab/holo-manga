@@ -29,7 +29,7 @@ class NetworkHelper(private val context: Context) {
             .dns(EncryptedDns.dns)
             .addInterceptor(UncaughtExceptionInterceptor())
             .addInterceptor(UserAgentInterceptor(::defaultUserAgentProvider))
-            .addInterceptor(CloudflareInterceptor(context, cookieJar, ::defaultUserAgentProvider))
+            .addInterceptor(CloudflareInterceptor(context, cookieJar, ::defaultUserAgentProvider, personCanTick = true))
             .addInterceptor(TooManyRequestsInterceptor())
         holo.Net.build(builder)
     }
