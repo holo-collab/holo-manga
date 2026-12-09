@@ -1,0 +1,286 @@
+//! Saving an anime episode for offline viewing: which of its videos to take, the file itself
+//! (resumed from what an earlier try left), its subtitle files, and `episode.json` beside them,
+//! in `downloads/s<source>/m<anime>/c<episode>/` (the same layout the Android app writes). The
+//! shared player reads the folder back through `manga_core::player::downloaded_servers_json`.
+//!
+//! Only plain files are saved. A stream made of pieces (HLS) is not: the phone's player cannot
+//! play the pieces joined into one file, so an episode that only streams says so.
+
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Candidate {
+    pub title: String,
+    pub url: String,
+    pub preferred: bool,
+    pub token: String,
+}
+
+pub fn looks_hls(title: &str, url: &str) -> bool {
+    url.split('?').next().unwrap_or("").to_lowercase().ends_with(".m3u8") || title.to_lowercase().contains("hls")
+}
+
+/// The order to try an episode's videos: those matching the quality setting first, then plain
+/// files before streams, then the extension's preferred one, then its own order.
+pub fn download_order(videos: &[Candidate], quality: &str) -> Vec<usize> {
+    let q = quality.trim().to_lowercase();
+    let mut idx: Vec<usize> = (0..videos.len()).collect();
+    idx.sort_by_key(|&i| {
+        let v = &videos[i];
+        (!(!q.is_empty() && v.title.to_lowercase().contains(&q)), looks_hls(&v.title, &v.url), !v.preferred)
+    });
+    idx
+}
+
+pub fn subtitle_ext(url: &str, text: &str) -> &'static str {
+    let ext = url.split('?').next().unwrap_or("").rsplit('/').next().unwrap_or("").rsplit_once('.').map(|p| p.1.to_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "vtt" => return "vtt",
+        "ass" => return "ass",
+        "ssa" => return "ssa",
+        "srt" => return "srt",
+        _ => {}
+    }
+    let head = text.trim_start_matches(['\u{feff}', ' ', '\n', '\r']);
+    if head.starts_with("WEBVTT") {
+        "vtt"
+    } else if head.starts_with("[Script Info]") {
+        "ass"
+    } else {
+        "srt"
+    }
+}
+
+/// The candidates of a module's `videos` answer (servers with videos, lazy servers left for `hoster`).
+pub fn candidates(servers_json: &str) -> (Vec<Candidate>, Vec<String>) {
+    let Ok(Value::Array(servers)) = serde_json::from_str::<Value>(servers_json) else { return (Vec::new(), Vec::new()) };
+    let (mut out, mut lazy) = (Vec::new(), Vec::new());
+    for s in &servers {
+        if s["lazy"].as_bool().unwrap_or(false) {
+            lazy.push(s["token"].as_str().unwrap_or("").to_string());
+        } else {
+            out.extend(videos_of(&s["videos"]));
+        }
+    }
+    (out, lazy)
+}
+
+pub fn videos_of(arr: &Value) -> Vec<Candidate> {
+    arr.as_array()
+        .map(|a| {
+            a.iter()
+                .map(|v| Candidate {
+                    title: v["title"].as_str().unwrap_or("").to_string(),
+                    url: v["url"].as_str().unwrap_or("").to_string(),
+                    preferred: v["preferred"].as_bool().unwrap_or(false),
+                    token: v["token"].as_str().unwrap_or("").to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// What a resolved video asks for.
+pub struct Chosen {
+    pub title: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub subtitles: Vec<(String, String)>,
+}
+
+pub fn chosen_from(resolved_json: &str) -> Option<Chosen> {
+    let v: Value = serde_json::from_str(resolved_json).ok()?;
+    let url = v["url"].as_str().filter(|u| !u.is_empty())?.to_string();
+    Some(Chosen {
+        title: v["title"].as_str().unwrap_or("").to_string(),
+        url,
+        headers: v["headers"].as_object().map(|h| h.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect()).unwrap_or_default(),
+        subtitles: v["subtitles"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|t| Some((t["url"].as_str().filter(|u| !u.is_empty())?.to_string(), t["lang"].as_str().unwrap_or("").to_string()))).collect())
+            .unwrap_or_default(),
+    })
+}
+
+/// A plain file into `part/video.mp4`, resumed from what is there. `agent` has no overall time limit.
+/// `progress(done_kb, total_kb)`; `cancelled()` is asked between pieces. Returns Ok(false) when the
+/// address turns out to be a playlist (a stream, not a file).
+pub fn download_file(
+    agent: &ureq::Agent,
+    c: &Chosen,
+    part: &Path,
+    progress: &dyn Fn(i32, i32),
+    cancelled: &dyn Fn() -> bool,
+) -> Result<bool, String> {
+    let out = part.join("video.mp4");
+    let state = part.join("size");
+    let mut expected: i64 = std::fs::read_to_string(&state).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(-1);
+    if expected < 0 {
+        let _ = std::fs::remove_file(&out);
+    }
+    let mut tries = 0;
+    loop {
+        let have = std::fs::metadata(&out).map(|m| m.len() as i64).unwrap_or(0);
+        if expected > 0 && have >= expected {
+            return Ok(true);
+        }
+        let mut b = ureq::http::Request::builder().method("GET").uri(c.url.as_str());
+        for (k, v) in &c.headers {
+            if !k.eq_ignore_ascii_case("range") && !k.eq_ignore_ascii_case("accept-encoding") && !k.eq_ignore_ascii_case("host") {
+                b = b.header(k.as_str(), v.as_str());
+            }
+        }
+        if have > 0 {
+            b = b.header("Range", format!("bytes={have}-"));
+        }
+        let req = b.body(()).map_err(|e| e.to_string())?;
+        let step = (|| -> Result<(), String> {
+            let resp = agent.run(req).map_err(|e| format!("couldn't reach the video: {e}"))?;
+            let code = resp.status().as_u16();
+            if !(200..300).contains(&code) {
+                return Err(format!("HTTP {code} from the video's address"));
+            }
+            if resp.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.to_lowercase().contains("mpegurl")) {
+                return Err("PLAYLIST".into());
+            }
+            let resumed = code == 206 && have > 0;
+            let total: i64 = if resumed {
+                resp.headers().get("content-range").and_then(|v| v.to_str().ok()).and_then(|s| s.rsplit('/').next()).and_then(|s| s.parse().ok()).unwrap_or(-1)
+            } else {
+                resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|s| s.parse().ok()).unwrap_or(-1)
+            };
+            if expected > 0 && total > 0 && total != expected {
+                // A different file than last time: start over.
+                let _ = std::fs::remove_file(&out);
+                expected = -1;
+                let _ = std::fs::remove_file(&state);
+                return Ok(());
+            }
+            if total > 0 {
+                expected = total;
+                let _ = std::fs::write(&state, total.to_string());
+            }
+            let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(!resumed).open(&out).map_err(|e| e.to_string())?;
+            if resumed {
+                use std::io::Seek;
+                f.seek(std::io::SeekFrom::Start(have as u64)).map_err(|e| e.to_string())?;
+            }
+            let mut written = if resumed { have } else { 0 };
+            let mut last = written;
+            let mut buf = vec![0u8; 256 * 1024];
+            let mut first = !resumed;
+            let mut body = resp.into_body().into_reader();
+            loop {
+                let n = body.read(&mut buf).map_err(|e| format!("the video broke off: {e}"))?;
+                if n == 0 {
+                    break;
+                }
+                if cancelled() {
+                    return Err("Cancelled".into());
+                }
+                if first {
+                    first = false;
+                    if buf[..n.min(7)] == *b"#EXTM3U" {
+                        return Err("PLAYLIST".into());
+                    }
+                }
+                f.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+                written += n as i64;
+                if written - last >= 1 << 20 {
+                    last = written;
+                    progress((written / 1024) as i32, (expected.max(0) / 1024) as i32);
+                }
+            }
+            if expected <= 0 {
+                expected = written;
+            }
+            progress((written / 1024) as i32, (expected.max(0) / 1024) as i32);
+            Ok(())
+        })();
+        match step {
+            Ok(()) => {}
+            Err(e) if e == "PLAYLIST" => return Ok(false),
+            Err(e) if e == "Cancelled" => return Err(e),
+            Err(e) => {
+                tries += 1;
+                if tries >= 5 {
+                    return Err(e);
+                }
+            }
+        }
+    }
+}
+
+/// The subtitle files into `part`, and `episode.json` naming everything.
+pub fn finish(agent: &ureq::Agent, c: &Chosen, part: &Path) -> Result<(), String> {
+    let mut subs = Vec::new();
+    for (i, (url, lang)) in c.subtitles.iter().enumerate() {
+        let mut b = ureq::http::Request::builder().method("GET").uri(url.as_str());
+        for (k, v) in &c.headers {
+            if !k.eq_ignore_ascii_case("range") && !k.eq_ignore_ascii_case("host") {
+                b = b.header(k.as_str(), v.as_str());
+            }
+        }
+        let got = b.body(()).map_err(|e| e.to_string()).and_then(|r| agent.run(r).map_err(|e| e.to_string())).and_then(|mut r| {
+            if !r.status().is_success() {
+                return Err(format!("HTTP {}", r.status().as_u16()));
+            }
+            r.body_mut().with_config().limit(8 << 20).read_to_string().map_err(|e| e.to_string())
+        });
+        match got {
+            Ok(text) => {
+                let name = format!("sub{i}.{}", subtitle_ext(url, &text));
+                if std::fs::write(part.join(&name), text).is_ok() {
+                    subs.push(json!({"file": name, "lang": lang}));
+                }
+            }
+            Err(e) => log::info!("subtitle {lang} not saved: {e}"),
+        }
+    }
+    let doc = json!({"video": "video.mp4", "title": c.title, "subtitles": subs});
+    std::fs::write(part.join("episode.json"), doc.to_string()).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(part.join("size"));
+    Ok(())
+}
+
+/// The folder an episode ends up in.
+pub fn dir_for(downloads: &Path, source: i64, manga: i64, chapter: i64) -> (PathBuf, PathBuf) {
+    let parent = downloads.join(format!("s{source}")).join(format!("m{manga}"));
+    (parent.join(format!("c{chapter}")), parent.join(format!("c{chapter}.part")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c(title: &str, url: &str, preferred: bool) -> Candidate {
+        Candidate { title: title.into(), url: url.into(), preferred, token: String::new() }
+    }
+
+    #[test]
+    fn the_quality_asked_for_comes_first_then_files_before_streams_then_the_preferred() {
+        let v = [c("HLS auto", "https://x/a.m3u8", true), c("720p", "https://x/b.mp4", false), c("1080p", "https://x/c.mp4", true), c("480p", "https://x/d.mp4", false)];
+        assert_eq!(download_order(&v, "720"), vec![1, 2, 3, 0]);
+        assert_eq!(download_order(&v, ""), vec![2, 1, 3, 0]);
+        assert!(looks_hls("x", "https://x/a.m3u8?t=1") && !looks_hls("720p", "https://x/b.mp4"));
+    }
+
+    #[test]
+    fn subtitle_files_get_the_extension_their_text_says() {
+        assert_eq!(subtitle_ext("https://x/s.VTT?a=1", ""), "vtt");
+        assert_eq!(subtitle_ext("https://x/sub", "\u{feff}WEBVTT\n"), "vtt");
+        assert_eq!(subtitle_ext("https://x/sub", "[Script Info]\n"), "ass");
+        assert_eq!(subtitle_ext("https://x/sub", "1\n00:00"), "srt");
+    }
+
+    #[test]
+    fn servers_and_a_resolved_video_are_read() {
+        let (v, lazy) = candidates(r#"[{"name":"A","token":"h","lazy":false,"videos":[{"token":"t1","title":"720p","url":"u1","preferred":true}]},{"name":"B","token":"h2","lazy":true,"videos":[]}]"#);
+        assert_eq!((v.len(), v[0].token.as_str(), lazy), (1, "t1", vec!["h2".to_string()]));
+        let ch = chosen_from(r#"{"title":"720p","url":"https://x/v.mp4","headers":{"Referer":"https://s/"},"subtitles":[{"url":"https://x/e.vtt","lang":"en"},{"url":"","lang":"x"}]}"#).unwrap();
+        assert_eq!((ch.headers.len(), ch.subtitles.len()), (1, 1));
+        assert!(chosen_from(r#"{"url":""}"#).is_none());
+    }
+}

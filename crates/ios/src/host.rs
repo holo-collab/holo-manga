@@ -117,6 +117,8 @@ struct Shared {
     /// The headers a source sends with a cover request, and when they were asked for.
     cover_headers: Mutex<HashMap<i64, (Instant, Vec<(String, String)>)>>,
     pictures: ureq::Agent,
+    /// For whole video files: no overall time limit.
+    video: ureq::Agent,
     /// Where downloaded chapters go (Documents, so they show in the Files app).
     downloads: PathBuf,
     /// Chapters whose download was cancelled.
@@ -154,7 +156,8 @@ impl Host {
         let pictures: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).build().into();
         // Chapters that were still coming in when the app last closed are not complete.
         remove_half_downloads(&paths.downloads());
-        let shared = Arc::new(Shared { engine, covers: paths.covers(), send, wake, cover_headers: Mutex::default(), pictures, downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local(), jar });
+        let video: ureq::Agent = ureq::Agent::config_builder().timeout_global(None).timeout_connect(Some(Duration::from_secs(30))).timeout_recv_response(Some(Duration::from_secs(60))).build().into();
+        let shared = Arc::new(Shared { engine, covers: paths.covers(), send, wake, cover_headers: Mutex::default(), pictures, video, downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local(), jar });
         // Extensions left unused give their memory back.
         let weak = Arc::downgrade(&shared);
         let _ = std::thread::Builder::new().name("ext-idle".into()).spawn(move || {
@@ -295,6 +298,28 @@ impl Host {
                     s.say(Msg::DownloadDone { chapter_id, dir, err });
                 })
             }
+            AppCmd::DownloadEpisode { source_id, manga_id, chapter_id, episode_url, quality, .. } => {
+                s.cancelled.lock().unwrap().remove(&chapter_id);
+                self.downloads.run(move || {
+                    let (dir, err) = match s.download_episode(source_id, manga_id, chapter_id, &episode_url, &quality) {
+                        Ok(d) => (d.display().to_string(), None),
+                        Err(e) => (String::new(), Some(e)),
+                    };
+                    s.cancelled.lock().unwrap().remove(&chapter_id);
+                    s.say(Msg::DownloadDone { chapter_id, dir, err });
+                })
+            }
+            // A saved episode: its folder says which file and which subtitles; answered like `FetchVideos`.
+            AppCmd::LoadDownloadedEpisode { path } => self.lists.run(move || {
+                let dir = crate::paths::rebase_download(&path, &s.downloads);
+                let got = std::fs::read_to_string(dir.join("episode.json"))
+                    .map_err(|_| "The downloaded episode is missing".to_string())
+                    .and_then(|j| manga_core::player::downloaded_servers_json(&dir.display().to_string(), &j).ok_or_else(|| "The downloaded episode can't be read".to_string()));
+                s.say(match got {
+                    Ok(json) => Msg::Videos { json, err: String::new() },
+                    Err(err) => Msg::Videos { json: "[]".into(), err },
+                });
+            }),
             AppCmd::CancelDownload { chapter_id } => {
                 s.cancelled.lock().unwrap().insert(chapter_id);
             }
@@ -357,6 +382,14 @@ impl Host {
                 s.say(match got {
                     Ok(json) => Msg::Resolved { token, json, err: String::new() },
                     Err(err) => Msg::Resolved { token, json: String::new(), err },
+                });
+            }),
+            // A saved episode's subtitle file.
+            AppCmd::FetchSubtitle { url, .. } if url.starts_with("file://") => self.images.run(move || {
+                let path = crate::paths::rebase_download(url.trim_start_matches("file://"), &s.downloads);
+                s.say(match std::fs::read_to_string(&path) {
+                    Ok(text) => Msg::Subtitle { url, text, err: String::new() },
+                    Err(e) => Msg::Subtitle { url, text: String::new(), err: e.to_string() },
                 });
             }),
             AppCmd::FetchSubtitle { url, headers } => self.images.run(move || {
@@ -583,6 +616,53 @@ impl Shared {
         r.map(|_| done)
     }
 
+    /// Saves one episode's video file and subtitles into `downloads/s<source>/m<anime>/c<episode>`
+    /// (see `episodes.rs`), through a `.part` folder kept after a failure so the next try resumes.
+    fn download_episode(&self, source: i64, manga: i64, chapter: i64, url: &str, quality: &str) -> Result<PathBuf, String> {
+        use crate::episodes as ep;
+        let (done, part) = ep::dir_for(&self.downloads, source, manga, chapter);
+        std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
+        let cancelled = || self.cancelled.lock().unwrap().contains(&chapter);
+        let r = (|| {
+            self.say(Msg::DownloadProgress { chapter_id: chapter, done: 0, total: 0 });
+            let (mut cands, lazy) = ep::candidates(&self.engine.videos(source, url)?);
+            if cands.is_empty() {
+                for tok in lazy {
+                    if let Ok(j) = self.engine.hoster(source, &tok) {
+                        cands.extend(ep::videos_of(&serde_json::from_str(&j).unwrap_or_default()));
+                    }
+                }
+            }
+            let mut streams_only = false;
+            for i in ep::download_order(&cands, quality) {
+                if cancelled() {
+                    return Err("Cancelled".to_string());
+                }
+                let Some(ch) = self.engine.resolve(source, &cands[i].token).ok().and_then(|j| ep::chosen_from(&j)) else { continue };
+                if ep::looks_hls(&ch.title, &ch.url) {
+                    streams_only = true;
+                    continue;
+                }
+                let progress = |d: i32, t: i32| self.say(Msg::DownloadProgress { chapter_id: chapter, done: d, total: t });
+                if ep::download_file(&self.video, &ch, &part, &progress, &cancelled)? {
+                    ep::finish(&self.video, &ch, &part)?;
+                    let _ = std::fs::remove_dir_all(&done);
+                    return std::fs::rename(&part, &done).map_err(|e| e.to_string());
+                }
+                let _ = std::fs::remove_file(part.join("video.mp4"));
+                streams_only = true;
+            }
+            Err(if streams_only { "This episode only streams in pieces (HLS); an offline copy isn't made on iPhone yet".to_string() } else { "No downloadable video for this episode".to_string() })
+        })();
+        match &r {
+            Err(e) if e == "Cancelled" => {
+                let _ = std::fs::remove_dir_all(&part);
+            }
+            Err(_) | Ok(_) => {}
+        }
+        r.map(|_| done)
+    }
+
     /// The request for a cover: with its source's headers when an installed extension has it
     /// (asked once in a while, not per cover), else plain.
     fn cover_request(&self, source: i64, url: &str) -> Request {
@@ -785,7 +865,7 @@ mod tests {
                 "episodes" if self.anime => "OK\n/e/2\tEpisode 2\t2.0\t1700000000000\t\n/e/1\tEpisode 1\t1.0\t1690000000000\t\n".to_string(),
                 "videos" => format!("OK\n[{{\"name\":\"Direct\",\"token\":\"h|0\",\"lazy\":false,\"videos\":[{{\"token\":\"v|0\",\"title\":\"1080p\",\"url\":\"{p}/a.mp4\",\"headers\":{{}},\"subtitles\":[{{\"url\":\"{p}/en.vtt\",\"lang\":\"en\"}}]}}]}},{{\"name\":\"Later\",\"token\":\"h|1\",\"lazy\":true,\"videos\":[]}}]\n"),
                 "hoster" => "OK\n[{\"token\":\"v|1\",\"title\":\"720p\",\"url\":\"\"}]\n".to_string(),
-                "resolve" => format!("OK\n{{\"token\":\"v|1\",\"title\":\"720p\",\"url\":\"{p}/b.mp4\",\"headers\":{{\"Referer\":\"https://fake.example/\"}}}}\n"),
+                "resolve" => format!("OK\n{{\"token\":\"v|1\",\"title\":\"720p\",\"url\":\"{p}/b.mp4\",\"headers\":{{\"Referer\":\"https://fake.example/\"}},\"subtitles\":[{{\"url\":\"{p}/en.vtt\",\"lang\":\"en\"}}]}}\n"),
                 "popular" => format!("OK\nhasNextPage\tfalse\n/t/1\tFirst\t{p}/c.png\n"),
                 "details" => "OK\ntitle\tFirst\nauthor\tSomeone\nstatus\t1\n".to_string(),
                 "chapters" => "OK\n/c/2\tChapter 2\t2.0\t1700000000000\t\n/c/1\tChapter 1\t1.0\t1690000000000\t\n".to_string(),
@@ -837,6 +917,7 @@ mod tests {
             ("/c.png".to_string(), png()),
             ("/p0.png".to_string(), png()),
             ("/en.vtt".to_string(), b"WEBVTT\n\n00:00.000 --> 00:01.000\nHello\n".to_vec()),
+            ("/b.mp4".to_string(), (0..3000u32).flat_map(|i| i.to_le_bytes()).collect()),
         ]);
         let base = serve(files, heads.clone());
         let paths = Paths { data: d.join("d"), caches: d.join("c"), documents: d.join("f") };
@@ -854,6 +935,11 @@ mod tests {
             self.woke.recv_timeout(Duration::from_secs(20)).expect("an answer");
             std::thread::sleep(Duration::from_millis(50));
             self.host.poll()
+        }
+
+        fn ask_none(&self, cmd: AppCmd) {
+            assert!(self.host.handle(cmd).is_none(), "the host's request");
+            std::thread::sleep(Duration::from_millis(300));
         }
 
         fn ask(&self, cmd: AppCmd) -> Vec<Msg> {
@@ -1009,6 +1095,49 @@ mod tests {
         let got = r.ask(AppCmd::FetchSubtitle { url: format!("{}/en.vtt", r.base), headers: vec![("Referer".into(), "https://fake.example/".into())] });
         assert!(matches!(got.as_slice(), [Msg::Subtitle { text, err, .. }] if text.contains("Hello") && err.is_empty()));
         assert!(r.heads.lock().unwrap().iter().any(|h| h.starts_with("GET /en.vtt") && h.contains("eferer: https://fake.example/")));
+        let _ = std::fs::remove_dir_all(&r.d);
+    }
+
+    #[test]
+    fn an_episode_is_saved_with_its_subtitles_read_back_for_the_player_and_deleted() {
+        let r = rig_with("epdl", true);
+        let got = r.ask(AppCmd::FetchRepoIndex { repo_url: format!("{}/index.json", r.base) });
+        let [Msg::Repo(_, Ok(list))] = got.as_slice() else { panic!("a list") };
+        r.ask(AppCmd::InstallExtension { apk_url: list[0].apk.clone(), pkg_name: "test.fake".into() });
+        let dl = AppCmd::DownloadEpisode { source_id: 77, manga_id: 4, chapter_id: 9, episode_url: "/e/1".into(), episode_name: "Episode 1".into(), quality: "720".into() };
+        assert!(r.host.handle(dl).is_none());
+        let mut done = None;
+        for _ in 0..8 {
+            for m in r.answers() {
+                if let Msg::DownloadDone { chapter_id: 9, dir, err } = m {
+                    done = Some((dir, err));
+                }
+            }
+            if done.is_some() {
+                break;
+            }
+        }
+        let (dir, err) = done.expect("the download ends");
+        assert_eq!(err, None);
+        let dir = PathBuf::from(dir);
+        assert!(dir.ends_with("s77/m4/c9") && !dir.with_file_name("c9.part").exists());
+        let file = std::fs::read(dir.join("video.mp4")).unwrap();
+        assert_eq!(file.len(), 12000, "the whole file");
+        assert!(r.heads.lock().unwrap().iter().any(|h| h.starts_with("GET /b.mp4") && h.contains("eferer: https://fake.example/")), "with the source's headers");
+        assert!(std::fs::read_to_string(dir.join("sub0.vtt")).unwrap().contains("Hello"));
+        // The player reads the folder back: one server, the saved file, the saved subtitle.
+        let got = r.ask(AppCmd::LoadDownloadedEpisode { path: dir.display().to_string() });
+        let [Msg::Videos { json, err }] = got.as_slice() else { panic!("videos") };
+        assert!(err.is_empty(), "{err}");
+        let v: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(v[0]["videos"][0]["url"], format!("file://{}/video.mp4", dir.display()));
+        let sub = v[0]["videos"][0]["subtitles"][0]["url"].as_str().unwrap().to_string();
+        let got = r.ask(AppCmd::FetchSubtitle { url: sub, headers: vec![] });
+        assert!(matches!(got.as_slice(), [Msg::Subtitle { text, err, .. }] if text.contains("Hello") && err.is_empty()), "a saved subtitle file is read from disk");
+        // A folder with nothing in it says so.
+        let got = r.ask(AppCmd::LoadDownloadedEpisode { path: r.paths.downloads().join("s77/m4/c1").display().to_string() });
+        assert!(matches!(got.as_slice(), [Msg::Videos { err, .. }] if !err.is_empty()));
+        r.ask_none(AppCmd::DeleteDownloadedChapter { downloaded_path: dir.display().to_string() });
         let _ = std::fs::remove_dir_all(&r.d);
     }
 

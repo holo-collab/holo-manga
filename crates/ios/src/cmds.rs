@@ -21,6 +21,8 @@ pub fn handled(cmd: &AppCmd) -> bool {
             | FetchPageList { .. }
             | LoadDownloadedPages { .. }
             | DownloadChapter { .. }
+            | DownloadEpisode { .. }
+            | LoadDownloadedEpisode { .. }
             | DeleteDownloadedChapter { .. }
             | CancelDownload { .. }
             | ClearAllDownloads
