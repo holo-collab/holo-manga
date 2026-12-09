@@ -82,7 +82,10 @@ pub fn draw_text_dialog_at(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             let ow = r.measure("OK", em, t.ok.w, pal.weight(Role::Button));
             r.text(gl, batch, "OK", t.ok.x + (t.ok.w - ow) * 0.5, label_baseline(t.ok.y, t.ok.h, em), em, t.ok.w, Rgba::hex(pal.text), pal.weight(Role::Button));
         } else {
-            crate::parts::draw_button(gl, r, batch, pal, d, t.ok, "OK", manga_core::ui::ui_parts::ButtonKind::Primary, false);
+            // Square like Cancel (this window is drawn outside the page's square mode) and the same size of words.
+            batch.rect(t.ok, Rgba::hex(pal.accent), 0.0);
+            let ow = r.measure("OK", em, t.ok.w, pal.weight(Role::Button));
+            r.text(gl, batch, "OK", t.ok.x + (t.ok.w - ow) * 0.5, label_baseline(t.ok.y, t.ok.h, em), em, t.ok.w, Rgba::hex(pal.on_accent), pal.weight(Role::Button));
         }
     }
 }

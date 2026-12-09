@@ -755,7 +755,7 @@ pub(crate) fn draw_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
     draw_button_body(batch, pal, d, rect, look.fill);
     // A button of the main size reads at the main size, whatever its kind: two stacked buttons on an
     // empty page (Classic's Primary words are larger than its others) are set alike.
-    let role = if kind == ButtonKind::Primary || rect.h >= manga_core::ui::glass_parts::BTN_MAIN_DP * d - 0.5 { Role::PrimaryButton } else { Role::Button };
+    let role = if kind == ButtonKind::Primary || rect.h >= manga_core::ui::glass_parts::BTN_MAIN_DP * d - 1.5 * d { Role::PrimaryButton } else { Role::Button };
     let em = pal.px(role, d);
     let room = (rect.w - 8.0 * d).max(8.0);
     let w = r.measure(label, em, room, pal.weight(role));
@@ -767,10 +767,12 @@ pub(crate) fn draw_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
 /// page behind the alert.
 pub(crate) fn draw_secondary_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str) {
     batch.rect(rect, Rgba::hex(if is_dark(pal) { 0x363639 } else { 0xE5E5EA }), rect.h * 0.5);
-    let em = pal.px(Role::Button, d);
+    // The same size as the action beside it (a button of the main height reads at the main size).
+    let role = if rect.h >= gp::BTN_MAIN_DP * d - 1.5 * d { Role::PrimaryButton } else { Role::Button };
+    let em = pal.px(role, d);
     let room = (rect.w - 8.0 * d).max(8.0);
-    let w = r.measure(label, em, room, pal.weight(Role::Button));
-    r.text(gl, batch, label, rect.x + (rect.w - w) * 0.5, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(pal.text), pal.weight(Role::Button));
+    let w = r.measure(label, em, room, pal.weight(role));
+    r.text(gl, batch, label, rect.x + (rect.w - w) * 0.5, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(pal.text), pal.weight(role));
 }
 
 /// The round main-action button (the play button of a row, the kit's accent-filled round
