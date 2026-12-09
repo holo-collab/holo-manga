@@ -8,7 +8,7 @@ use serde_json::Value;
 mod sys {
     use std::ffi::{CString, c_char, c_int};
     unsafe extern "C" {
-        fn hs_start(n: i64, url: *const c_char, headers: *const c_char, title: *const c_char, info: *const c_char) -> c_int;
+        fn hs_start(n: i64, url: *const c_char, headers: *const c_char, title: *const c_char, info: *const c_char, min_bps: i64) -> c_int;
         fn hs_list(dst: *mut c_char, cap: usize) -> c_int;
         fn hs_control(n: i64, what: c_int);
         fn hs_forget(n: i64);
@@ -21,9 +21,9 @@ mod sys {
     fn c(s: &str) -> CString {
         CString::new(s.replace('\0', "")).unwrap_or_default()
     }
-    pub fn start(n: i64, url: &str, headers: &[(String, String)], title: &str, info: &str) -> i32 {
+    pub fn start(n: i64, url: &str, headers: &[(String, String)], title: &str, info: &str, min_bps: i64) -> i32 {
         let hs = headers.iter().map(|(k, v)| format!("{}: {}", k.replace(['\n', '\r'], " "), v.replace(['\n', '\r'], " "))).collect::<Vec<_>>().join("\n");
-        unsafe { hs_start(n, c(url).as_ptr(), c(&hs).as_ptr(), c(title).as_ptr(), c(info).as_ptr()) }
+        unsafe { hs_start(n, c(url).as_ptr(), c(&hs).as_ptr(), c(title).as_ptr(), c(info).as_ptr(), min_bps) }
     }
     pub fn list() -> String {
         let mut b = vec![0 as c_char; 256 * 1024];
@@ -57,7 +57,7 @@ mod sys {
 
 #[cfg(not(target_os = "ios"))]
 mod sys {
-    pub fn start(_: i64, _: &str, _: &[(String, String)], _: &str, _: &str) -> i32 {
+    pub fn start(_: i64, _: &str, _: &[(String, String)], _: &str, _: &str, _: i64) -> i32 {
         0
     }
     pub fn list() -> String {

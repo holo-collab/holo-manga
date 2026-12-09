@@ -106,10 +106,13 @@ pub fn schedule(kind: i32, hours: u32, charging: bool) -> i32 {
 static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Asks to show notifications, once a run (the system itself asks only the first time).
-pub fn ask_once() {
-    if !ASKED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+/// True when this call is the one that asked.
+pub fn ask_once() -> bool {
+    let first = !ASKED.swap(true, std::sync::atomic::Ordering::SeqCst);
+    if first {
         sys::ask();
     }
+    first
 }
 
 /// Decides when the system's notification question may come. It comes the first time the person starts

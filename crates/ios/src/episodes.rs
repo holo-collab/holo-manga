@@ -34,6 +34,33 @@ pub fn download_order(videos: &[Candidate], quality: &str) -> Vec<usize> {
     idx
 }
 
+/// The bitrate to hand the system's downloader so a stream is saved at the quality the person chose for
+/// playback: the BANDWIDTH of the largest variant whose height does not pass the quality (the smallest
+/// variant when all are taller). 0 leaves the choice to the system (the largest), for a quality that is not
+/// a number, a playlist with no variants, or one that already is a single stream.
+pub fn hls_min_bitrate(master: &str, quality: &str) -> i64 {
+    let digits: String = quality.trim().chars().take_while(|c| c.is_ascii_digit()).collect();
+    let Ok(want) = digits.parse::<i64>() else { return 0 };
+    let mut variants: Vec<(i64, i64)> = Vec::new();
+    for line in master.lines() {
+        let Some(attrs) = line.trim().strip_prefix("#EXT-X-STREAM-INF:") else { continue };
+        let get = |key: &str| {
+            let at = attrs.find(&format!("{key}="))?;
+            if at > 0 && !attrs[..at].ends_with(',') {
+                return None;
+            }
+            Some(attrs[at + key.len() + 1..].split(',').next().unwrap_or("").to_string())
+        };
+        let bw = get("BANDWIDTH").and_then(|b| b.parse::<i64>().ok()).unwrap_or(0);
+        let height = get("RESOLUTION").and_then(|r| r.split('x').nth(1).and_then(|h| h.parse::<i64>().ok())).unwrap_or(0);
+        if bw > 0 && height > 0 {
+            variants.push((height, bw));
+        }
+    }
+    let fit = variants.iter().filter(|v| v.0 <= want).max_by_key(|v| v.0);
+    fit.or_else(|| variants.iter().min_by_key(|v| v.0)).map_or(0, |v| v.1)
+}
+
 pub fn subtitle_ext(url: &str, text: &str) -> &'static str {
     let ext = url.split('?').next().unwrap_or("").rsplit('/').next().unwrap_or("").rsplit_once('.').map(|p| p.1.to_lowercase()).unwrap_or_default();
     match ext.as_str() {
@@ -214,6 +241,21 @@ pub fn download_file(
 }
 
 /// The subtitle files into `part`; what was saved, as `[{"file","lang"}]`.
+/// A small text file (a playlist) fetched with the video's headers; None when it can't be had.
+pub fn fetch_text(agent: &ureq::Agent, url: &str, headers: &[(String, String)]) -> Option<String> {
+    let mut b = ureq::http::Request::builder().method("GET").uri(url);
+    for (k, v) in headers {
+        if !k.eq_ignore_ascii_case("range") && !k.eq_ignore_ascii_case("host") {
+            b = b.header(k.as_str(), v.as_str());
+        }
+    }
+    let mut r = agent.run(b.body(()).ok()?).ok()?;
+    if !r.status().is_success() {
+        return None;
+    }
+    r.body_mut().with_config().limit(2 << 20).read_to_string().ok()
+}
+
 pub fn save_subtitles(agent: &ureq::Agent, c: &Chosen, part: &Path) -> Value {
     let mut subs = Vec::new();
     for (i, (url, lang)) in c.subtitles.iter().enumerate() {
@@ -373,5 +415,18 @@ mod tests {
         let ch = chosen_from(r#"{"title":"720p","url":"https://x/v.mp4","headers":{"Referer":"https://s/"},"subtitles":[{"url":"https://x/e.vtt","lang":"en"},{"url":"","lang":"x"}]}"#).unwrap();
         assert_eq!((ch.headers.len(), ch.subtitles.len()), (1, 1));
         assert!(chosen_from(r#"{"url":""}"#).is_none());
+    }
+
+    #[test]
+    fn a_stream_is_saved_at_the_quality_chosen_not_always_the_largest() {
+        let m = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3080000,RESOLUTION=1920x1080\nh.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1500000,AVERAGE-BANDWIDTH=1400000,RESOLUTION=1280x720\nm.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=600000,RESOLUTION=640x360\nl.m3u8\n";
+        assert_eq!(hls_min_bitrate(m, "720"), 1_500_000);
+        assert_eq!(hls_min_bitrate(m, "720p"), 1_500_000);
+        assert_eq!(hls_min_bitrate(m, "1080"), 3_080_000);
+        assert_eq!(hls_min_bitrate(m, "480"), 600_000, "the largest that does not pass it");
+        assert_eq!(hls_min_bitrate(m, "240"), 600_000, "all taller: the smallest");
+        assert_eq!(hls_min_bitrate(m, ""), 0, "no choice: the system takes the largest as before");
+        assert_eq!(hls_min_bitrate(m, "best"), 0);
+        assert_eq!(hls_min_bitrate("#EXTM3U\n#EXTINF:4,\na.ts\n", "720"), 0, "not a master playlist");
     }
 }

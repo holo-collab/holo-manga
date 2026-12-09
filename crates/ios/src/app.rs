@@ -1349,9 +1349,8 @@ impl App {
 
     /// Asks to show notifications the first time something worth one starts.
     fn note_cmd(&mut self, cmd: &AppCmd) {
-        if self.ask_gate.wants(cmd) {
-            log::info!("asking to show notifications, because of {}", format!("{cmd:?}").split([' ', '{', '(']).next().unwrap_or(""));
-            crate::bg::ask_once();
+        if self.ask_gate.wants(cmd) && crate::bg::ask_once() {
+            log::info!("asked to show notifications, because of {}", format!("{cmd:?}").split([' ', '{', '(']).next().unwrap_or(""));
         }
         match cmd {
             // A translation's result is a notification of its own; the running one is the progress on screen.

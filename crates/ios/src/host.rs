@@ -494,7 +494,7 @@ impl Shared {
     pub fn test_hls(self: &Arc<Self>, url: &str) -> i32 {
         let _ = std::fs::create_dir_all(self.downloads.join("test/hls/c1.part"));
         let _ = std::fs::write(self.downloads.join("test/hls/c1.part/stream"), "");
-        let ok = crate::hls::start(1, url, &[], "Test stream", &crate::hls::episode_note("test/hls/c1", "Test stream", &serde_json::json!([])));
+        let ok = crate::hls::start(1, url, &[], "Test stream", &crate::hls::episode_note("test/hls/c1", "Test stream", &serde_json::json!([])), 0);
         self.watch_hls();
         ok
     }
@@ -735,7 +735,10 @@ impl Shared {
             let subs = ep::save_subtitles(&self.video, &ch, &part);
             let rel = format!("s{source}/m{manga}/c{chapter}");
             let note = crate::hls::episode_note(&rel, &ch.title, &subs);
-            let started = crate::hls::start(chapter, &ch.url, &ch.headers, &ch.title, &note);
+            // The quality chosen for playback decides which stream of the playlist is saved.
+            let min_bps = ep::fetch_text(&self.video, &ch.url, &ch.headers).map_or(0, |m| ep::hls_min_bitrate(&m, quality));
+            log::info!("saving a stream: quality '{quality}', minimum bitrate {min_bps}");
+            let started = crate::hls::start(chapter, &ch.url, &ch.headers, &ch.title, &note, min_bps);
             if started <= 0 {
                 return Err(format!("The system couldn't start saving this stream ({started})"));
             }

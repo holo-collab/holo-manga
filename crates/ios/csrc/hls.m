@@ -92,7 +92,7 @@ static void ensure(void) {
 }
 
 // Starts saving `url` as episode `n`; `headers` are "Name: value" lines; `info` is the app's own note about it (kept with the task).
-static int start_main(int64_t n, const char *url, const char *headers, const char *title, const char *info) {
+static int start_main(int64_t n, const char *url, const char *headers, const char *title, const char *info, int64_t min_bps) {
     ensure();
     if (!NSClassFromString(@"AVAssetDownloadURLSession")) return -4;
     if (!hls.session) return -3;
@@ -105,7 +105,7 @@ static int start_main(int64_t n, const char *url, const char *headers, const cha
         hdr[[line substringToIndex:r.location]] = [line substringFromIndex:r.location + 2];
     }
     AVURLAsset *a = [AVURLAsset URLAssetWithURL:u options:hdr.count ? @{@"AVURLAssetHTTPHeaderFieldsKey" : hdr} : nil];
-    AVAssetDownloadTask *t = [hls.session assetDownloadTaskWithURLAsset:a assetTitle:[NSString stringWithUTF8String:title] assetArtworkData:nil options:nil];
+    AVAssetDownloadTask *t = [hls.session assetDownloadTaskWithURLAsset:a assetTitle:[NSString stringWithUTF8String:title] assetArtworkData:nil options:min_bps > 0 ? @{AVAssetDownloadTaskMinimumRequiredMediaBitrateKey : @(min_bps)} : nil];
     if (!t) return -2;
     t.taskDescription = [NSString stringWithFormat:@"%lld\n%s", n, info];
     hls.st[@(n)] = [NSMutableDictionary dictionaryWithDictionary:@{@"task" : t, @"pct" : @0.0, @"info" : [NSString stringWithUTF8String:info]}];
@@ -113,9 +113,9 @@ static int start_main(int64_t n, const char *url, const char *headers, const cha
     return 1;
 }
 
-int hs_start(int64_t n, const char *url, const char *headers, const char *title, const char *info) {
+int hs_start(int64_t n, const char *url, const char *headers, const char *title, const char *info, int64_t min_bps) {
     __block int r = 0;
-    on_main(^{ r = start_main(n, url, headers, title, info); });
+    on_main(^{ r = start_main(n, url, headers, title, info, min_bps); });
     return r;
 }
 
