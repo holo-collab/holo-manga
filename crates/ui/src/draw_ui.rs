@@ -5663,7 +5663,8 @@ fn draw_downloads(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
                 draw_section_label(gl, r, batch, pal, d, label, cx + 16.0 * d, y + 25.0 * d, rw - 32.0 * d);
                 if label == "Didn't finish" {
                     // Clear unfinished and Retry all, as words on the heading's right.
-                    let em = pal.px(Role::SectionLabel, d);
+                    // The links are the small meta size, so a clear gap stands between them and the label.
+                    let em = pal.px(Role::Meta, d);
                     let (clear, retry) = ("Clear unfinished", "Retry all");
                     let cwid = st.cached_text_w(clear, em, || r.measure(clear, em, 400.0 * d, pal.weight(Role::Meta)));
                     let rwid = st.cached_text_w(retry, em, || r.measure(retry, em, 400.0 * d, pal.weight(Role::Meta)));
