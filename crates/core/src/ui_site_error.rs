@@ -20,6 +20,36 @@ pub const EMPTY_ANSWER: &str = "Empty list";
 const TRY_AGAIN_W_DP: f32 = 180.0;
 const MORE_W_DP: f32 = 44.0;
 
+/// The words (lower case) a failed request carries when the site could not be reached at all:
+/// the name does not resolve (each system words it its own way), the connection is refused,
+/// reset or times out, or there is no route. One list for every page that says "can't reach".
+pub(super) fn is_unreachable(low: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "failed to connect",
+        "connect",
+        "timeout",
+        "timed out",
+        "resolve",
+        "unknownhost",
+        "unknown host",
+        "no address associated",
+        "name or service not known",
+        "nodename nor servname",
+        "no such host",
+        "nxdomain",
+        "name resolution",
+        "refused",
+        "connection reset",
+        "connection abort",
+        "network is unreachable",
+        "unreachable",
+        "no route to host",
+        "network",
+        "dns",
+    ];
+    WORDS.iter().any(|w| low.contains(w))
+}
+
 impl AppState {
     /// The failure in a few plain words: a headline and the reason in one short line.
     pub fn browse_error_words(&self) -> Option<(String, String)> {
@@ -38,18 +68,7 @@ impl AppState {
             ("Too many requests".into(), "Site asked to slow down")
         } else if has(&["http 403", "http 503", "cloudflare", "captcha", "(403)", "(503)"]) {
             ("Site is blocking the app".into(), "Site refused the request")
-        } else if has(&[
-            "failed to connect",
-            "timeout",
-            "timed out",
-            "unable to resolve",
-            "unknownhost",
-            "no address associated",
-            "connection refused",
-            "connection reset",
-            "network is unreachable",
-            "dns",
-        ]) {
+        } else if is_unreachable(&e) {
             ("Site is not answering".into(), "No connection")
         } else {
             ("Site did not load".into(), "Unexpected answer")

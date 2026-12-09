@@ -63,7 +63,7 @@ fn sort_groups(groups: &mut [SearchGroup]) {
 pub fn search_failure_words(error: &str) -> String {
     let e = error.trim();
     let low = e.to_lowercase();
-    if ["connect", "timed out", "timeout", "resolve", "unknown host", "network"].iter().any(|w| low.contains(w)) {
+    if super::ui_site_error::is_unreachable(&low) {
         return "Couldn't reach this site".into();
     }
     // "Failed to read the page" reads on as "Couldn't read the page".

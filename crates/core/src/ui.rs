@@ -10710,7 +10710,7 @@ pub struct ChapterFailure {
 pub fn chapter_failure_words(error: &str) -> String {
     let e = error.trim();
     let low = e.to_lowercase();
-    if ["connect", "timed out", "timeout", "resolve", "unknown host", "network", "unreachable"].iter().any(|w| low.contains(w)) {
+    if ui_site_error::is_unreachable(&low) {
         return "Couldn't reach this site. Check your connection, then try again.".into();
     }
     if let Some(rest) = e.strip_prefix("Failed to ") {
