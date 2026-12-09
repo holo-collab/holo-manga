@@ -160,3 +160,52 @@ fn marking_a_title_read_from_its_page_opened_from_updates_shows_when_back() {
     assert_eq!(st.screen, Screen::Main(MainTab::Updates));
     assert!(row(&st, "Sample Title").read, "the row is read after Mark all read on its page");
 }
+
+/// The library badge of "Sample Title" and whether History has it.
+fn badge_and_history(st: &AppState) -> (i32, bool) {
+    let badge = st.library.iter().find(|m| m.title == "Sample Title").map_or(-1, |m| m.unread_count);
+    (badge, st.history.iter().any(|h| h.manga_title == "Sample Title"))
+}
+
+#[test]
+fn history_and_the_library_badge_follow_a_chapter_read_too_even_during_a_check() {
+    for check in [false, true] {
+        let (db, mut st) = updates_page(Look::Modern, 0);
+        assert_eq!(badge_and_history(&st), (1, false), "before");
+        if check {
+            st.queue_library_sync();
+            assert!(st.lib_sync.is_some());
+        }
+        read_to_the_end(&mut st, &db, "Sample Title");
+        st.handle_back(&db);
+        assert_eq!(badge_and_history(&st), (0, true), "check running {check}: badge gone, History has it");
+    }
+}
+
+#[test]
+fn a_host_read_asked_before_the_chapter_was_read_does_not_bring_the_old_marks_back() {
+    let (db, mut st) = updates_page(Look::Modern, 0);
+    st.check_writes_elsewhere = true;
+    st.queue_library_sync();
+    // A read of the lists goes out (the check's own), then the chapter is read, then the old answer arrives.
+    st.ask_library_read(true);
+    let old = st.cmds.iter().find_map(|c| match c {
+        AppCmd::ReadLibrary(a) => Some(a.clone()),
+        _ => None,
+    });
+    let stale = crate::ui::read_library(&db, &old.expect("a read was asked"));
+    read_to_the_end(&mut st, &db, "Sample Title");
+    st.handle_back(&db);
+    st.on_library_read(stale);
+    assert!(row(&st, "Sample Title").read, "the answer that predates the reading does not undo it");
+    // And the read asked again meanwhile settles on the real marks.
+    let again = st.cmds.iter().rev().find_map(|c| match c {
+        AppCmd::ReadLibrary(a) => Some(a.clone()),
+        _ => None,
+    });
+    if let Some(a) = again {
+        st.on_library_read(crate::ui::read_library(&db, &a));
+    }
+    assert!(row(&st, "Sample Title").read);
+    assert_eq!(badge_and_history(&st).0, 0);
+}
