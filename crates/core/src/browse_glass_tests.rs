@@ -577,3 +577,12 @@ fn a_cover_under_where_the_control_was_takes_the_tap_once_it_has_gone_up() {
     assert_eq!(st.screen, Screen::MangaDetail, "that cover opened");
 }
 
+
+#[test]
+fn with_nothing_loaded_the_repositories_row_stands_where_every_sub_pages_first_card_does() {
+    let (_db, mut st) = browse(Look::Modern);
+    st.repo_extensions.clear();
+    st.open_extensions_tab();
+    assert!(st.glass_page());
+    assert_eq!(st.ext_manage_row_y(0), gp::PAGE_TOP_DP * 3.0, "the first card is PAGE_TOP_DP under the header row");
+}
