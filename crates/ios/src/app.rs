@@ -197,6 +197,8 @@ struct VideoSaid {
     tracks_at_ms: u64,
     /// Whether a sound track was last logged for this video.
     sound: Option<bool>,
+    /// The last system error-log line logged for this video.
+    note: String,
     /// The track list last handed to the shared player (JSON).
     tracks: Option<String>,
     /// The subtitle document the cues below were read from, and the line last handed to the screen.
@@ -256,7 +258,7 @@ struct App {
     always_awake: bool,
     /// A stream being made ready for its separate sound (its address), and the result once it is.
     play_pending: Option<String>,
-    play_ready: Option<(String, Vec<(String, String)>, i64)>,
+    play_ready: Option<(String, Option<String>, Vec<(String, String)>, i64)>,
     /// Test aid (`--awake-until-video`): the blanket keep-awake ends once a video
     /// opens, so only the player's own request is in force.
     awake_until_video: bool,
@@ -536,8 +538,8 @@ impl App {
         // Android's loop does; without it the search line kept the system's ink).
         self.state.note_bars();
         self.state.note_search_ink();
-        if let Some((target, headers, resume_ms)) = self.play_ready.take() {
-            self.start_video(ui, &target, &headers, resume_ms);
+        if let Some((url, master, headers, resume_ms)) = self.play_ready.take() {
+            self.start_video(ui, &url, master.as_deref(), &headers, resume_ms);
         }
         let cmds = self.state.take_cmds();
         for cmd in cmds {
@@ -608,7 +610,7 @@ impl App {
                 AppCmd::UnlockPrivateBiometric => crate::privacy::unlock(),
                 AppCmd::ClearPrivateBiometric => crate::privacy::clear(),
                 AppCmd::SetSecureScreen(on) => crate::privacy::secure(on),
-                AppCmd::PlayVideo { url, headers, resume_ms, .. } => self.start_video(ui, &url, &headers, resume_ms),
+                AppCmd::PlayVideo { url, headers, resume_ms, .. } => self.start_video(ui, &url, None, &headers, resume_ms),
                 AppCmd::StopPlayer => {
                     crate::probe::brightness(-1.0);
                     self.stop_video(ui)
@@ -671,10 +673,14 @@ impl App {
     }
 
     /// Opens the video the shared player asked for (the one before it is let go).
-    fn start_video(&mut self, ui: &Ui, url: &str, headers: &[(String, String)], resume_ms: i64) {
+    fn start_video(&mut self, ui: &Ui, url: &str, master: Option<&str>, headers: &[(String, String)], resume_ms: i64) {
         self.video = None;
         self.video_said = VideoSaid::default();
-        match crate::video::Video::open(url, headers, resume_ms) {
+        let opened = match master {
+            Some(m) => crate::video::Video::open_master(m, headers, resume_ms),
+            None => crate::video::Video::open(url, headers, resume_ms),
+        };
+        match opened {
             Some(v) => {
                 log::info!("video: opened {} (headers: {})", url.chars().take(160).collect::<String>(), headers.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", "));
                 self.video = Some(v);
@@ -718,6 +724,10 @@ impl App {
             }
             self.video_said.ended = st.ended;
             self.dirty = true;
+        }
+        if !st.note.is_empty() && self.video_said.note != st.note {
+            log::info!("video: player log: {}", st.note);
+            self.video_said.note = st.note.clone();
         }
         if st.sound.is_some() && self.video_said.sound != st.sound {
             self.video_said.sound = st.sound;
@@ -883,10 +893,10 @@ impl App {
                 Msg::Videos { json, err } => self.state.on_videos_loaded(&json, &err),
                 Msg::Hoster { token, json, err } => self.state.on_hoster_loaded(&token, &json, &err),
                 Msg::Resolved { token, json, err } => self.state.on_video_resolved_for(&token, &json, &err),
-                Msg::StreamReady { url, path, headers, resume_ms } => {
+                Msg::StreamReady { url, master, headers, resume_ms } => {
                     if self.play_pending.as_deref() == Some(url.as_str()) {
                         self.play_pending = None;
-                        self.play_ready = Some((path.unwrap_or(url), headers, resume_ms));
+                        self.play_ready = Some((url, master, headers, resume_ms));
                         self.dirty = true;
                     }
                 }

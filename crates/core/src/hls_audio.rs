@@ -106,7 +106,7 @@ pub fn with_audio(playlist: &str, base: &str, audio: &[Track]) -> Option<String>
     } else if playlist.contains("#EXTINF") {
         // The picture's own playlist is one stream: it becomes the one variant.
         out.push_str(&media);
-        out.push_str(&format!("#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO=\"{GROUP}\"\n{}\n", base.trim()));
+        out.push_str(&format!("#EXT-X-STREAM-INF:BANDWIDTH=10000000,AUDIO=\"{GROUP}\"\n{}\n", base.trim()));
     } else {
         return None;
     }

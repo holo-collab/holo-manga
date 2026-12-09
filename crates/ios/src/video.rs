@@ -21,7 +21,7 @@ struct HvState {
 }
 
 unsafe extern "C" {
-    fn hv_open(url: *const c_char, headers: *const c_char, resume_ms: i64) -> *mut c_void;
+    fn hv_open(url: *const c_char, headers: *const c_char, resume_ms: i64, master: *const c_char) -> *mut c_void;
     fn hv_close(h: *mut c_void);
     fn hv_play(h: *mut c_void, play: c_int);
     fn hv_seek(h: *mut c_void, ms: i64);
@@ -49,6 +49,8 @@ pub struct State {
     pub failed: Option<String>,
     /// Whether the stream or file holds a sound track (None until known).
     pub sound: Option<bool>,
+    /// The newest line of the system's error log for this stream (empty when none).
+    pub note: String,
 }
 
 /// One picture, as RGBA.
@@ -70,10 +72,21 @@ const MAX_FRAME: usize = 3840 * 2160 * 4;
 impl Video {
     /// Starts playing `url` (an address or a file's path) with the request headers the source asked for.
     pub fn open(url: &str, headers: &[(String, String)], resume_ms: i64) -> Option<Video> {
+        Self::open_with(url, headers, resume_ms, None)
+    }
+
+    /// Starts playing a master playlist the app made (`master` is its text): it names the picture and the
+    /// separate sound together, and every address in it is complete.
+    pub fn open_master(master: &str, headers: &[(String, String)], resume_ms: i64) -> Option<Video> {
+        Self::open_with("holo-master://stream/master.m3u8", headers, resume_ms, Some(master))
+    }
+
+    fn open_with(url: &str, headers: &[(String, String)], resume_ms: i64, master: Option<&str>) -> Option<Video> {
+        let m = CString::new(master.unwrap_or("").replace('\0', "")).ok()?;
         let u = CString::new(url.replace('\0', "")).ok()?;
         let hs = CString::new(headers.iter().map(|(k, v)| format!("{}: {}", k.replace(['\n', '\r'], " "), v.replace(['\n', '\r'], " "))).collect::<Vec<_>>().join("\n")).ok()?;
         // Safety: called on the main thread with valid strings.
-        let h = unsafe { hv_open(u.as_ptr(), hs.as_ptr(), resume_ms) };
+        let h = unsafe { hv_open(u.as_ptr(), hs.as_ptr(), resume_ms, m.as_ptr()) };
         (!h.is_null()).then_some(Video { h, buf: Vec::new() })
     }
 
@@ -101,7 +114,7 @@ impl Video {
             o.assume_init()
         };
         let err = unsafe { std::ffi::CStr::from_ptr(o.err.as_ptr()) }.to_string_lossy().into_owned();
-        State { playing: o.playing != 0, buffering: o.buffering != 0, pos_ms: o.pos_ms, dur_ms: o.dur_ms, w: o.w, h: o.h, ended: o.ended != 0, failed: (o.failed != 0).then_some(err), sound: match o.sound { 1 => Some(true), 2 => Some(false), _ => None } }
+        State { playing: o.playing != 0, buffering: o.buffering != 0, pos_ms: o.pos_ms, dur_ms: o.dur_ms, w: o.w, h: o.h, ended: o.ended != 0, failed: (o.failed != 0).then(|| err.clone()), note: if o.failed == 0 { err } else { String::new() }, sound: match o.sound { 1 => Some(true), 2 => Some(false), _ => None } }
     }
 
     /// The sound and subtitle tracks the stream or file holds, as the shared player reads them

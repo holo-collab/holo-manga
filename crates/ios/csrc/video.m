@@ -23,7 +23,8 @@ typedef struct {
     char err[320];
 } HvState;
 
-@interface HoloVideo : NSObject <AVPlayerItemLegibleOutputPushDelegate>
+@interface HoloVideo : NSObject <AVPlayerItemLegibleOutputPushDelegate, AVAssetResourceLoaderDelegate>
+@property(strong) NSData *masterData; // a master playlist made by the app, served for the address holo-master://
 @property(strong) AVPlayer *player;
 @property(strong) AVPlayerItem *item;
 @property(strong) AVPlayerItemVideoOutput *out;
@@ -36,6 +37,23 @@ typedef struct {
 @end
 
 @implementation HoloVideo
+// The app's own master playlist (picture and separate sound named together), handed to the player in place of a download.
+- (BOOL)resourceLoader:(AVAssetResourceLoader *)loader shouldWaitForLoadingOfRequestedResource:(AVAssetResourceLoadingRequest *)req {
+    if (![req.request.URL.scheme isEqualToString:@"holo-master"] || !self.masterData) return NO;
+    NSData *d = self.masterData;
+    if (req.contentInformationRequest) {
+        req.contentInformationRequest.contentType = @"application/vnd.apple.mpegurl";
+        req.contentInformationRequest.contentLength = (long long)d.length;
+        req.contentInformationRequest.byteRangeAccessSupported = NO;
+    }
+    if (req.dataRequest) {
+        NSUInteger off = (NSUInteger)req.dataRequest.requestedOffset;
+        if (off > d.length) off = d.length;
+        [req.dataRequest respondWithData:[d subdataWithRange:NSMakeRange(off, d.length - off)]];
+    }
+    [req finishLoading];
+    return YES;
+}
 // Subtitle lines of the chosen text track, as plain text; an empty list means the line ended.
 - (void)legibleOutput:(AVPlayerItemLegibleOutput *)output didOutputAttributedStrings:(NSArray<NSAttributedString *> *)strings nativeSampleBuffers:(NSArray *)buffers forItemTime:(CMTime)time {
     NSMutableArray *lines = [NSMutableArray array];
@@ -50,7 +68,7 @@ typedef struct {
 }
 @end
 
-void *hv_open(const char *url, const char *headers, int64_t resume_ms) {
+void *hv_open(const char *url, const char *headers, int64_t resume_ms, const char *master) {
     @autoreleasepool {
         NSString *u = [NSString stringWithUTF8String:url];
         NSURL *nsurl = [u hasPrefix:@"/"] ? [NSURL fileURLWithPath:u] : [NSURL URLWithString:u];
@@ -64,6 +82,10 @@ void *hv_open(const char *url, const char *headers, int64_t resume_ms) {
         NSDictionary *opts = hdr.count ? @{@"AVURLAssetHTTPHeaderFieldsKey" : hdr} : nil;
         AVURLAsset *asset = [AVURLAsset URLAssetWithURL:nsurl options:opts];
         HoloVideo *v = [HoloVideo new];
+        if (master && master[0]) {
+            v.masterData = [NSData dataWithBytes:master length:strlen(master)];
+            [asset.resourceLoader setDelegate:v queue:dispatch_get_main_queue()];
+        }
         v.item = [AVPlayerItem playerItemWithAsset:asset];
         NSDictionary *attrs = @{(id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA)};
         v.out = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:attrs];
@@ -166,6 +188,17 @@ void hv_state(void *h, HvState *o) {
     }
     // Said only once playback is under way (3 s in, rate running): a stream's tracks are not all known at
     // the first frame. Present = an enabled sound track is being played.
+    // While nothing has failed outright, the newest line of the system's error log is passed on (what a stream's
+    // requests were answered with), so a stream that never starts can be told apart from a slow one.
+    if (!o->failed) {
+        AVPlayerItemErrorLogEvent *ev = it.errorLog.events.lastObject;
+        if (ev) {
+            NSString *u = ev.URI.lastPathComponent ?: @"";
+            strlcpy(o->err, [NSString stringWithFormat:@"%ld %@ %@ (%@)", (long)ev.errorStatusCode, ev.errorDomain ?: @"", ev.errorComment ?: @"", u].UTF8String, sizeof(o->err));
+        } else if (it.status != AVPlayerItemStatusReadyToPlay && o->pos_ms == 0) {
+            strlcpy(o->err, [NSString stringWithFormat:@"not ready: item status %ld, waiting for %@", (long)it.status, v.player.reasonForWaitingToPlay ?: @"nothing"].UTF8String, sizeof(o->err));
+        }
+    }
     if (it.status == AVPlayerItemStatusReadyToPlay && it.tracks.count > 0 && v.player.rate > 0 && CMTimeGetSeconds(it.currentTime) > 3.0) {
         o->sound = 2;
         for (AVPlayerItemTrack *tr in it.tracks) {
