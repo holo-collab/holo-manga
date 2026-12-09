@@ -5431,7 +5431,7 @@ fn draw_languages(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
         r.text(gl, batch, &meta, fx + fw - 14.0 * d - sh - mw, cy + 5.0 * d, pal.px(Role::Meta, d), 120.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Meta));
         if modern {
             if i > 0 && !wide {
-                draw_row_divider_at(batch, pal, d, fx, fw, 44.0, y, PAGE_INSET);
+                draw_row_divider_at(batch, pal, d, fx, fw, 48.0 + INSET_SHIFT - PAGE_INSET, y, PAGE_INSET);
             }
         } else {
             batch.rect(Rect::new(fx + 16.0 * d, y + row_h - d, fw - 32.0 * d, d), Rgba::hex(pal.div), 0.0);
