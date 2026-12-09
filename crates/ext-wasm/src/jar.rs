@@ -1,0 +1,277 @@
+//! Cookies the person earned in the app's own web view (a sign-in, a site's browser check) and
+//! the identity of that web view, handed to the extension's requests.
+//!
+//! The extension builds its requests itself, with the cookies of its own jar. Cookies a person got
+//! by passing a check or signing in inside the app's web view live in the system's web store, a
+//! different place. When the web view closes, the app copies that site's cookies here; every
+//! later request for the site (list, details, pages, covers) carries them, merged into the
+//! `Cookie` line the extension made, and takes the web view's `User-Agent` (a check's cookie is
+//! only good for the browser that passed it). Nothing here solves or skips a check: the person
+//! passed it, in the view, and this only keeps what that gave.
+
+use crate::net::{Net, Request, Response};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+/// One cookie as the web store held it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cookie {
+    /// The store's domain: a leading dot means the site and every address under it, none means that address only.
+    pub domain: String,
+    pub path: String,
+    pub name: String,
+    pub value: String,
+    #[serde(default)]
+    pub secure: bool,
+    /// When it expires, in milliseconds since 1970; 0 for one that lasts while the app is open.
+    #[serde(default)]
+    pub expires_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Group {
+    /// The address the web view was opened on.
+    site: String,
+    /// The web view's own `User-Agent`.
+    ua: String,
+    cookies: Vec<Cookie>,
+}
+
+/// The cookies and identities kept, one group per site the person opened.
+pub struct Jar {
+    groups: Mutex<Vec<Group>>,
+    file: Option<PathBuf>,
+}
+
+/// The address's host, in lower case, without port or sign-in part.
+pub fn host_of(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let auth = rest.split(['/', '?', '#']).next()?;
+    let host = auth.rsplit('@').next()?.split(':').next()?;
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+fn path_of(url: &str) -> String {
+    let rest = url.split_once("://").map_or("", |p| p.1);
+    let p = rest.find(['/', '?', '#']).map_or("", |i| &rest[i..]);
+    let p = p.split(['?', '#']).next().unwrap_or("");
+    if p.is_empty() { "/".into() } else { p.to_string() }
+}
+
+fn domain_matches(cookie_domain: &str, host: &str) -> bool {
+    match cookie_domain.strip_prefix('.') {
+        Some(d) => host == d || host.ends_with(&format!(".{d}")),
+        None => host == cookie_domain,
+    }
+}
+
+fn path_matches(cookie_path: &str, path: &str) -> bool {
+    let c = if cookie_path.is_empty() { "/" } else { cookie_path };
+    path == c || (path.starts_with(c) && (c.ends_with('/') || path[c.len()..].starts_with('/')))
+}
+
+/// Whether a cookie of the web store belongs to the site the view was opened on (the site itself,
+/// its parent domain, or a part of it): the store holds every site the person ever opened.
+fn belongs_to(c: &Cookie, site_host: &str) -> bool {
+    let d = c.domain.trim_start_matches('.').to_ascii_lowercase();
+    site_host == d || site_host.ends_with(&format!(".{d}")) || d.ends_with(&format!(".{site_host}"))
+}
+
+impl Jar {
+    pub fn new(file: Option<PathBuf>) -> Jar {
+        let groups = file
+            .as_ref()
+            .and_then(|f| std::fs::read(f).ok())
+            .and_then(|b| serde_json::from_slice::<Vec<Group>>(&b).ok())
+            .unwrap_or_default();
+        Jar { groups: Mutex::new(groups), file }
+    }
+
+    fn save(&self, groups: &[Group]) {
+        let Some(f) = &self.file else { return };
+        if let Some(dir) = f.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let part = f.with_extension("part");
+        if let Ok(b) = serde_json::to_vec(groups)
+            && std::fs::write(&part, b).is_ok()
+        {
+            let _ = std::fs::rename(&part, f);
+        }
+    }
+
+    /// The web view opened on `site_url` closed: what it holds for that site replaces what was kept.
+    /// Nothing at all for the site (the person signed out) clears it.
+    pub fn replace_for_site(&self, site_url: &str, ua: &str, store: Vec<Cookie>) {
+        let Some(host) = host_of(site_url) else { return };
+        let mut g = self.groups.lock().unwrap();
+        g.retain(|x| host_of(&x.site).as_deref() != Some(host.as_str()));
+        let mine: Vec<Cookie> = store.into_iter().filter(|c| !c.name.is_empty() && belongs_to(c, &host)).collect();
+        if !mine.is_empty() {
+            g.push(Group { site: site_url.to_string(), ua: ua.to_string(), cookies: mine });
+        }
+        self.save(&g);
+    }
+
+    /// Adds what is kept for `url` to the request's headers: its cookies merged into the `Cookie`
+    /// line (a cookie of the same name replaces the extension's: the person just earned it), and
+    /// the web view's `User-Agent`. Returns whether anything was added.
+    pub fn apply(&self, url: &str, headers: &mut Vec<(String, String)>, now_ms: i64) -> bool {
+        let (Some(host), https) = (host_of(url), url.starts_with("https://")) else { return false };
+        let path = path_of(url);
+        let g = self.groups.lock().unwrap();
+        let mut add: Vec<(&str, &str)> = Vec::new();
+        let mut ua: Option<&str> = None;
+        for grp in g.iter() {
+            let mut used = false;
+            for c in &grp.cookies {
+                let alive = c.expires_ms == 0 || c.expires_ms > now_ms;
+                if alive && (https || !c.secure) && domain_matches(&c.domain, &host) && path_matches(&c.path, &path) {
+                    add.push((&c.name, &c.value));
+                    used = true;
+                }
+            }
+            if used && !grp.ua.is_empty() {
+                ua = Some(&grp.ua);
+            }
+        }
+        if add.is_empty() {
+            return false;
+        }
+        let existing = headers.iter().position(|(k, _)| k.eq_ignore_ascii_case("cookie"));
+        let mut pairs: Vec<(String, String)> = existing
+            .map(|i| headers[i].1.split(';').filter_map(|p| p.trim().split_once('=')).map(|(a, b)| (a.to_string(), b.to_string())).collect())
+            .unwrap_or_default();
+        for (n, v) in add {
+            match pairs.iter_mut().find(|(a, _)| a == n) {
+                Some(p) => p.1 = v.to_string(),
+                None => pairs.push((n.to_string(), v.to_string())),
+            }
+        }
+        let line = pairs.iter().map(|(a, b)| format!("{a}={b}")).collect::<Vec<_>>().join("; ");
+        match existing {
+            Some(i) => headers[i].1 = line,
+            None => headers.push(("Cookie".into(), line)),
+        }
+        if let Some(ua) = ua {
+            match headers.iter().position(|(k, _)| k.eq_ignore_ascii_case("user-agent")) {
+                Some(i) => headers[i].1 = ua.to_string(),
+                None => headers.push(("User-Agent".into(), ua.to_string())),
+            }
+        }
+        true
+    }
+
+    /// How many sites have something kept (for the log, never the values).
+    pub fn sites(&self) -> usize {
+        self.groups.lock().unwrap().len()
+    }
+}
+
+/// The extension's web requests with the person's cookies added.
+pub struct JarNet<N> {
+    pub inner: N,
+    pub jar: Arc<Jar>,
+}
+
+impl<N: Net> Net for JarNet<N> {
+    fn send(&self, req: &Request) -> Result<Response, String> {
+        let mut r = req.clone();
+        self.jar.apply(&req.url, &mut r.headers, crate::net::now_ms());
+        self.inner.send(&r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c(domain: &str, name: &str, value: &str) -> Cookie {
+        Cookie { domain: domain.into(), path: "/".into(), name: name.into(), value: value.into(), secure: false, expires_ms: 0 }
+    }
+
+    fn hdr(h: &[(String, String)], k: &str) -> Option<String> {
+        h.iter().find(|(a, _)| a.eq_ignore_ascii_case(k)).map(|p| p.1.clone())
+    }
+
+    #[test]
+    fn the_cookies_of_the_site_the_person_opened_go_with_its_requests() {
+        let j = Jar::new(None);
+        j.replace_for_site("https://site.example/", "WebView/1", vec![c(".site.example", "cf", "1"), c(".other.example", "x", "2"), c("api.site.example", "s", "3")]);
+        let mut h = vec![("Cookie".to_string(), "a=b; cf=old".to_string()), ("User-Agent".to_string(), "Own/1".to_string())];
+        assert!(j.apply("https://site.example/list?p=1", &mut h, 1));
+        assert_eq!(hdr(&h, "cookie").unwrap(), "a=b; cf=1", "merged, and the earned cookie replaces the old one of that name");
+        assert_eq!(hdr(&h, "user-agent").unwrap(), "WebView/1", "the identity that passed the check");
+        // A part of the site gets the host-only cookie too; another site gets nothing.
+        let mut h2 = Vec::new();
+        assert!(j.apply("https://api.site.example/x", &mut h2, 1));
+        assert_eq!(hdr(&h2, "cookie").unwrap(), "cf=1; s=3");
+        let mut h3 = Vec::new();
+        assert!(!j.apply("https://elsewhere.example/", &mut h3, 1));
+        assert!(h3.is_empty(), "nothing is added for a site the person never opened");
+        let mut h4 = Vec::new();
+        assert!(j.apply("https://site.example/", &mut h4, 1));
+        assert!(!hdr(&h4, "cookie").unwrap().contains("x=2"), "cookies of other sites in the web store are not taken");
+    }
+
+    #[test]
+    fn expired_secure_and_path_rules_hold() {
+        let j = Jar::new(None);
+        let mut a = c(".s.example", "old", "1");
+        a.expires_ms = 100;
+        let mut b = c(".s.example", "sec", "2");
+        b.secure = true;
+        let mut p = c(".s.example", "deep", "3");
+        p.path = "/app".into();
+        j.replace_for_site("https://s.example/", "", vec![a, b, p, c(".s.example", "ok", "4")]);
+        let mut h = Vec::new();
+        j.apply("http://s.example/app/x", &mut h, 500);
+        assert_eq!(hdr(&h, "cookie").unwrap(), "deep=3; ok=4", "not the expired one, not the secure one over http");
+        let mut h = Vec::new();
+        j.apply("https://s.example/application", &mut h, 500);
+        assert_eq!(hdr(&h, "cookie").unwrap(), "sec=2; ok=4", "/app is not /application");
+        assert!(hdr(&h, "user-agent").is_none(), "no identity was given, none is set");
+    }
+
+    #[test]
+    fn opening_the_site_again_replaces_what_was_kept_and_nothing_left_clears_it() {
+        let j = Jar::new(None);
+        j.replace_for_site("https://s.example/", "A", vec![c(".s.example", "k", "1")]);
+        j.replace_for_site("https://s.example/login", "B", vec![c(".s.example", "k", "2")]);
+        assert_eq!(j.sites(), 1);
+        let mut h = Vec::new();
+        j.apply("https://s.example/", &mut h, 1);
+        assert_eq!((hdr(&h, "cookie").unwrap().as_str(), hdr(&h, "user-agent").unwrap().as_str()), ("k=2", "B"));
+        j.replace_for_site("https://s.example/", "B", vec![]);
+        assert_eq!(j.sites(), 0, "signed out in the view");
+    }
+
+    #[test]
+    fn what_was_kept_is_there_after_the_app_starts_again() {
+        let d = std::env::temp_dir().join(format!("holo-jar-{}", std::process::id()));
+        let f = d.join("sub/jar.json");
+        Jar::new(Some(f.clone())).replace_for_site("https://s.example/", "A", vec![c(".s.example", "k", "1")]);
+        let again = Jar::new(Some(f));
+        let mut h = Vec::new();
+        assert!(again.apply("https://s.example/", &mut h, 1));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_request_the_extension_sends_carries_them() {
+        struct Echo(Mutex<Vec<(String, String)>>);
+        impl Net for Echo {
+            fn send(&self, r: &Request) -> Result<Response, String> {
+                *self.0.lock().unwrap() = r.headers.clone();
+                Ok(Response::default())
+            }
+        }
+        let jar = Arc::new(Jar::new(None));
+        jar.replace_for_site("https://s.example/", "V/1", vec![c(".s.example", "cf", "9")]);
+        let net = JarNet { inner: Echo(Mutex::default()), jar };
+        net.send(&Request { method: "GET".into(), url: "https://s.example/a".into(), ..Default::default() }).unwrap();
+        let seen = net.inner.0.lock().unwrap().clone();
+        assert_eq!(hdr(&seen, "cookie").unwrap(), "cf=9");
+    }
+}

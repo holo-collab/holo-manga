@@ -49,6 +49,8 @@ pub enum Ev {
     Picked { purpose: crate::picker::Purpose, paths: Vec<String> },
     /// The app was opened with a link (a sign-in coming back).
     Url(String),
+    /// The web view was closed with Done: the cookies and identity it holds (JSON, see `web::read_closed`).
+    WebClosed(String),
     /// Something that asks for a frame (a look change, an answer from the web).
     Wake,
 }

@@ -123,6 +123,8 @@ struct Shared {
     cancelled: Mutex<HashSet<i64>>,
     /// The person's own manga files (Documents/Local), which the local source lists.
     local: PathBuf,
+    /// Cookies and the identity from the app's web view, for the pictures (the extension's other requests get them in its own web code).
+    jar: Arc<holo_ext_wasm::jar::Jar>,
 }
 
 pub struct Host {
@@ -137,15 +139,22 @@ pub struct Host {
 
 impl Host {
     pub fn new(paths: &Paths, wake: Arc<dyn Fn() + Send + Sync>) -> Host {
-        Host::with_engine(paths, wake, Engine::with_web(paths.data.join("extensions")))
+        // The extensions' requests carry the cookies the person earned in the app's web view.
+        let jar = Arc::new(holo_ext_wasm::jar::Jar::new(Some(paths.data.join("site-cookies.json"))));
+        let net = holo_ext_wasm::jar::JarNet { inner: holo_ext_wasm::net::Web::default(), jar: jar.clone() };
+        Host::with_jar(paths, wake, Engine::new(paths.data.join("extensions"), Arc::new(net), holo_ext_wasm::engine::Options::default()), jar)
     }
 
     pub fn with_engine(paths: &Paths, wake: Arc<dyn Fn() + Send + Sync>, engine: Engine) -> Host {
+        Host::with_jar(paths, wake, engine, Arc::new(holo_ext_wasm::jar::Jar::new(None)))
+    }
+
+    fn with_jar(paths: &Paths, wake: Arc<dyn Fn() + Send + Sync>, engine: Engine, jar: Arc<holo_ext_wasm::jar::Jar>) -> Host {
         let (send, got) = channel();
         let pictures: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).build().into();
         // Chapters that were still coming in when the app last closed are not complete.
         remove_half_downloads(&paths.downloads());
-        let shared = Arc::new(Shared { engine, covers: paths.covers(), send, wake, cover_headers: Mutex::default(), pictures, downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local() });
+        let shared = Arc::new(Shared { engine, covers: paths.covers(), send, wake, cover_headers: Mutex::default(), pictures, downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local(), jar });
         // Extensions left unused give their memory back.
         let weak = Arc::downgrade(&shared);
         let _ = std::thread::Builder::new().name("ext-idle".into()).spawn(move || {
@@ -169,6 +178,11 @@ impl Host {
     /// Once the settings are known: the translation service is looked up and the pack reported.
     pub fn start_translation(&self, state: &manga_core::ui::AppState) {
         self.translator.start(state);
+    }
+
+    /// The cookies from the app's web view.
+    pub fn site_cookies(&self) -> Arc<holo_ext_wasm::jar::Jar> {
+        self.shared.jar.clone()
     }
 
     /// Hands a page or a chapter to the sharpener (`first` puts it ahead of the others).
@@ -492,7 +506,9 @@ impl Shared {
     fn fetch(&self, req: &Request) -> Result<Vec<u8>, String> {
         let host = req.url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or("the site").to_string();
         let mut b = ureq::http::Request::builder().method("GET").uri(req.url.as_str());
-        for (k, v) in &req.headers {
+        let mut headers = req.headers.clone();
+        self.jar.apply(&req.url, &mut headers, holo_ext_wasm::net::now_ms());
+        for (k, v) in &headers {
             if !k.eq_ignore_ascii_case("accept-encoding") && !k.eq_ignore_ascii_case("host") {
                 b = b.header(k.as_str(), v.as_str());
             }
@@ -910,6 +926,18 @@ mod tests {
         let got = r.ask(AppCmd::FetchPageImage { source_id: 77, page_key: "p0".into(), page_index: 0, page_url: String::new(), image_url: pages[0].image_url.clone() });
         assert!(matches!(got.as_slice(), [Msg::Page { w: 40, h: 60, .. }]), "the picture's own size");
         assert!(r.heads.lock().unwrap().iter().any(|h| h.starts_with("GET /p0.png") && h.contains("eferer: https://fake.example/")));
+        // A cookie the person earned in the web view goes with the extension's picture request, with the view's identity.
+        let jar = r.host.site_cookies();
+        let ck = |name: &str, value: &str| holo_ext_wasm::jar::Cookie { domain: "127.0.0.1".into(), path: "/".into(), name: name.into(), value: value.into(), secure: false, expires_ms: 0 };
+        jar.replace_for_site(&r.base, "WebView/9", vec![ck("cf", "earned")]);
+        let n = r.heads.lock().unwrap().len();
+        let got = r.ask(AppCmd::FetchPageImage { source_id: 77, page_key: "p0b".into(), page_index: 0, page_url: String::new(), image_url: pages[0].image_url.clone() });
+        assert!(matches!(got.as_slice(), [Msg::Page { .. }]));
+        let heads = r.heads.lock().unwrap().clone();
+        let sent = heads[n..].iter().find(|h| h.starts_with("GET /p0.png")).expect("the request");
+        let low = sent.to_lowercase();
+        assert!(low.contains("cookie: cf=earned") && low.contains("user-agent: webview/9"), "the web view's cookie and identity: {sent}");
+        jar.replace_for_site(&r.base, "", vec![]);
         let got = r.ask(AppCmd::FetchPageImage { source_id: 77, page_key: "p1".into(), page_index: 1, page_url: String::new(), image_url: pages[1].image_url.clone() });
         assert!(matches!(got.as_slice(), [Msg::PageFailed { err, .. }] if err.contains("404")), "a missing page says why");
 

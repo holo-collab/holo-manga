@@ -30,6 +30,8 @@ if [ -n "${HOLO_TRACKER_SECRETS:-}" ] && [ -f "$HOLO_TRACKER_SECRETS" ]; then ec
 app=$root/target/ios/$kind/HoloManga.app
 rm -rf "$app" && mkdir -p "$app"
 cp "$root/target/$triple/release/holo-ios" "$app/holo-ios"
+# The open-source licences page, shown in the app's web view.
+cp "$root/android/app/src/main/assets/licenses.html" "$app/licenses.html"
 if [ -n "${IOS_FONTS:-}" ]; then
     mkdir -p "$app/fonts"
     cp "$IOS_FONTS"/*.ttf "$IOS_FONTS"/*.otf "$app/fonts/" 2>/dev/null || true

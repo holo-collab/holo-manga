@@ -56,6 +56,7 @@ pub fn handled(cmd: &AppCmd) -> bool {
             | PausePlayer
             | ResumePlayer
             | SeekPlayer { .. }
+            | SetFileTrack { .. }
             | SetPlayerSpeed { .. }
             | SetVolume { .. }
             | PlayerScreen { .. }

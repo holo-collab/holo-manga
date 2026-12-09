@@ -26,6 +26,10 @@ unsafe extern "C" {
     fn hv_speed(h: *mut c_void, speed: f32);
     fn hv_volume(h: *mut c_void, vol: f32);
     fn hv_state(h: *mut c_void, out: *mut HvState);
+    fn hv_tracks(h: *mut c_void, dst: *mut c_char, cap: usize) -> c_int;
+    fn hv_select(h: *mut c_void, kind: c_int, id: c_int);
+    fn hv_cue(h: *mut c_void, dst: *mut c_char, cap: usize) -> c_int;
+    fn hv_caption(text: *const c_char, bottom: f64, width: f64);
     fn hv_frame(h: *mut c_void, dst: *mut u8, cap: usize, w: *mut c_int, h: *mut c_int) -> c_int;
 }
 
@@ -96,6 +100,28 @@ impl Video {
         State { playing: o.playing != 0, buffering: o.buffering != 0, pos_ms: o.pos_ms, dur_ms: o.dur_ms, w: o.w, h: o.h, ended: o.ended != 0, failed: (o.failed != 0).then_some(err) }
     }
 
+    /// The sound and subtitle tracks the stream or file holds, as the shared player reads them
+    /// (`on_file_tracks_json`); None until the player is ready.
+    pub fn tracks_json(&self) -> Option<String> {
+        let mut b = vec![0 as c_char; 16 * 1024];
+        // Safety: the buffer is as long as said.
+        let got = unsafe { hv_tracks(self.h, b.as_mut_ptr(), b.len()) };
+        (got != 0).then(|| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned())
+    }
+
+    /// Chooses a sound track (`subtitles` false) or a subtitle track by the number `tracks_json` gave; no id turns subtitles off.
+    pub fn select_track(&self, subtitles: bool, id: Option<i64>) {
+        unsafe { hv_select(self.h, subtitles as c_int, id.map_or(-1, |i| i as c_int)) }
+    }
+
+    /// The subtitle line on screen when it changed since the last call (`Some("")`: none now).
+    pub fn cue(&self) -> Option<String> {
+        let mut b = vec![0 as c_char; 4096];
+        // Safety: the buffer is as long as said.
+        let got = unsafe { hv_cue(self.h, b.as_mut_ptr(), b.len()) };
+        (got != 0).then(|| unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned())
+    }
+
     /// The newest picture, if there is one that was not taken yet.
     pub fn frame(&mut self) -> Option<Frame> {
         if self.buf.len() < MAX_FRAME {
@@ -111,5 +137,13 @@ impl Video {
 impl Drop for Video {
     fn drop(&mut self) {
         unsafe { hv_close(self.h) }
+    }
+}
+
+/// Shows the subtitle line with its bottom edge `bottom` points from the top of the screen (empty takes it away).
+pub fn caption(text: &str, bottom: f64, width: f64) {
+    if let Ok(t) = CString::new(text.replace('\0', "")) {
+        // Safety: main thread, valid string.
+        unsafe { hv_caption(t.as_ptr(), bottom, width) }
     }
 }

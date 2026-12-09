@@ -190,6 +190,13 @@ struct VideoSaid {
     failed: bool,
     ended: bool,
     at_ms: u64,
+    tracks_at_ms: u64,
+    /// The track list last handed to the shared player (JSON).
+    tracks: Option<String>,
+    /// The subtitle document the cues below were read from, and the line last handed to the screen.
+    sub_doc: Option<String>,
+    cues: Vec<crate::subs::Cue>,
+    caption: String,
 }
 
 struct App {
@@ -388,6 +395,15 @@ impl App {
                     self.dirty = true;
                 }
             }
+            Ev::WebClosed(json) => {
+                // The person pressed Done: what the view holds for that site goes to the extension's requests.
+                if let Some(c) = crate::web::read_closed(&json) {
+                    self.host.site_cookies().replace_for_site(&c.url, &c.ua, c.cookies);
+                    log::info!("web view closed: {} site(s) with cookies kept", self.host.site_cookies().sites());
+                }
+                self.state.on_webview_closed();
+                self.dirty = true;
+            }
             Ev::Wake => {}
         }
     }
@@ -500,8 +516,14 @@ impl App {
                     self.state.toast("Copied".to_string());
                 }
                 AppCmd::OpenInBrowser { url } => ui.open_url(&url.0),
-                // No in-app web view yet: the page opens in the browser.
-                AppCmd::OpenWebView { url, .. } => ui.open_url(&url),
+                // The app's own web view: a sign-in or a browser check is done there, by the person.
+                AppCmd::OpenWebView { url, title } => {
+                    let res = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_default();
+                    match crate::web::page_for(&url, &res) {
+                        Some(page) if crate::web::open(&page, &title) => {}
+                        _ => self.state.toast("Can't open this page".to_string()),
+                    }
+                }
                 // The person's own manga: archives picked in the Files sheet are kept in the app's folder.
                 AppCmd::PickLocalFolder => crate::picker::pick(crate::picker::Purpose::Local),
                 // Timed backups are left out of the iPhone's Settings, so nothing asks for a folder.
@@ -511,6 +533,11 @@ impl App {
                 AppCmd::StopPlayer => self.stop_video(ui),
                 AppCmd::PausePlayer => self.video.as_ref().iter().for_each(|v| v.play(false)),
                 AppCmd::ResumePlayer => self.video.as_ref().iter().for_each(|v| v.play(true)),
+                AppCmd::SetFileTrack { kind, id } => {
+                    if let Some(v) = self.video.as_ref() {
+                        v.select_track(kind == manga_core::player::TrackKind::Sub, id);
+                    }
+                }
                 AppCmd::SeekPlayer { ms } => self.video.as_ref().iter().for_each(|v| v.seek(ms)),
                 AppCmd::SetPlayerSpeed { speed } => self.video.as_ref().iter().for_each(|v| v.speed(speed)),
                 AppCmd::SetVolume { frac } => self.video.as_ref().iter().for_each(|v| v.volume(frac)),
@@ -563,6 +590,7 @@ impl App {
     fn stop_video(&mut self, ui: &Ui) {
         if self.video.take().is_some() {
             log::info!("video: closed");
+            crate::video::caption("", 0.0, 0.0);
             if let Some(g) = self.gfx.as_mut() {
                 g.pages.remove(&g.gl, draw_ui::VIDEO_FRAME);
             }
@@ -591,6 +619,42 @@ impl App {
                 self.state.on_playback_completed(&self.db);
             }
             self.video_said.ended = st.ended;
+            self.dirty = true;
+        }
+        // What the stream holds (sound and subtitle tracks) once the player knows; again when it changes.
+        if now >= self.video_said.tracks_at_ms + 500 {
+            self.video_said.tracks_at_ms = now;
+            if let Some(j) = v.tracks_json()
+                && self.video_said.tracks.as_deref() != Some(j.as_str())
+            {
+                log::info!("video: tracks {j}");
+                self.state.on_file_tracks_json(&j);
+                self.video_said.tracks = Some(j);
+                self.dirty = true;
+            }
+        }
+        // The subtitle for the playing position, drawn by the phone just above the picture's bottom edge.
+        let sub_doc = self.state.player.as_ref().and_then(|p| p.sub_text.clone());
+        if sub_doc != self.video_said.sub_doc {
+            self.video_said.cues = sub_doc.as_deref().map(crate::subs::parse).unwrap_or_default();
+            self.video_said.sub_doc = sub_doc;
+            self.video_said.caption = String::from("\u{0}");
+        }
+        let line = crate::subs::at(&self.video_said.cues, st.pos_ms);
+        if let Some(g) = crate::uikit::with_ui(|ui| ui.geometry()) {
+            let (w, h) = (g.w as f64, g.h as f64);
+            // The picture is fitted inside the screen and centred: the line sits just above its bottom edge.
+            let shown_h = if st.w > 0 && st.h > 0 { (st.h as f64 * (w / st.w as f64).min(h / st.h as f64)).min(h) } else { h };
+            let bottom = (h + shown_h) / 2.0 - 12.0;
+            let key = format!("{line}|{bottom:.0}|{w:.0}");
+            if key != self.video_said.caption {
+                crate::video::caption(&line, bottom, w);
+                self.video_said.caption = key;
+            }
+        }
+        if let Some(line) = v.cue() {
+            log::info!("video: subtitle line {} characters", line.chars().count());
+            self.state.on_cue_text((!line.is_empty()).then_some(line));
             self.dirty = true;
         }
         if let Some(g) = self.gfx.as_mut() {
@@ -1017,13 +1081,24 @@ pub fn start() {
     if let Some(url) = arg("--probe-cover=") {
         app.state.cmds.push(AppCmd::FetchCoverImage { source_id: 0, cover_key: "probe".into(), url });
     }
+    // Test aid: `--open-web=URL` opens the web view on that address (as a source's page would be).
+    if let Some(url) = arg("--open-web=") {
+        app.state.cmds.push(AppCmd::OpenWebView { url, title: "Test site".into() });
+    }
     // Test aid: `--play-url=URL` opens the player on one video address (no extension involved).
     if let Some(url) = arg("--play-url=") {
         let manga = manga_core::model::MangaItem { title: "Test video".into(), ..Default::default() };
         let episode = manga_core::model::ChapterItem { name: "Episode 1".into(), url: "test".into(), ..Default::default() };
         app.state.open_player(manga, vec![episode], 0);
         app.state.cmds.clear();
-        let json = serde_json::json!([{"name": "Test", "lazy": false, "token": "", "videos": [{"token": format!("{}0|0", manga_core::player::LOCAL_TOKEN), "title": "Test", "url": url, "preferred": true, "headers": {}, "subtitles": [], "audio": []}]}]);
+        // `--play-header=Name:value` is sent with the video's requests, as a source's headers would be.
+        let mut headers = serde_json::Map::new();
+        if let Some(h) = arg("--play-header=")
+            && let Some((k, v)) = h.split_once(':')
+        {
+            headers.insert(k.trim().to_string(), v.trim().into());
+        }
+        let json = serde_json::json!([{"name": "Test", "lazy": false, "token": "", "videos": [{"token": format!("{}0|0", manga_core::player::LOCAL_TOKEN), "title": "Test", "url": url, "preferred": true, "headers": headers, "subtitles": [], "audio": []}]}]);
         app.state.on_videos_loaded(&json.to_string(), "");
     }
     // The installed extensions' sources, from what was kept at install (no extension starts).

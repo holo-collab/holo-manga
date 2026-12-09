@@ -21,9 +21,11 @@ mod host;
 mod local_files;
 mod paths;
 mod script;
+mod subs;
 mod start;
 mod tracking;
 mod translator;
+mod web;
 
 #[cfg(target_os = "ios")]
 mod app;

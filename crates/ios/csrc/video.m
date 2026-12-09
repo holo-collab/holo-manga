@@ -2,10 +2,13 @@
 // taken out of it as BGRA frames for the app to draw itself, under its own controls. Every call
 // is made on the main thread. C interface for video.rs.
 #import <AVFoundation/AVFoundation.h>
+#import <UIKit/UIKit.h>
 #import <CoreVideo/CoreVideo.h>
 #import <CoreMedia/CoreMedia.h>
 #include <stdint.h>
 #include <string.h>
+
+static UIView *caption_box = nil;
 
 typedef struct {
     int playing;    // asked to play (not paused by the person)
@@ -18,16 +21,31 @@ typedef struct {
     char err[320];
 } HvState;
 
-@interface HoloVideo : NSObject
+@interface HoloVideo : NSObject <AVPlayerItemLegibleOutputPushDelegate>
 @property(strong) AVPlayer *player;
 @property(strong) AVPlayerItem *item;
 @property(strong) AVPlayerItemVideoOutput *out;
 @property(assign) int ended;
 @property(assign) int paused;
 @property(strong) id endObs;
+@property(strong) AVPlayerItemLegibleOutput *legible;
+@property(copy) NSString *cue;     // the subtitle line on screen now ("" when none)
+@property(assign) int cueChanged;  // the line changed since hv_cue last looked
 @end
 
 @implementation HoloVideo
+// Subtitle lines of the chosen text track, as plain text; an empty list means the line ended.
+- (void)legibleOutput:(AVPlayerItemLegibleOutput *)output didOutputAttributedStrings:(NSArray<NSAttributedString *> *)strings nativeSampleBuffers:(NSArray *)buffers forItemTime:(CMTime)time {
+    NSMutableArray *lines = [NSMutableArray array];
+    for (NSAttributedString *a in strings) {
+        if (a.string.length) [lines addObject:a.string];
+    }
+    NSString *now = [lines componentsJoinedByString:@"\n"];
+    if (![now isEqualToString:self.cue ?: @""]) {
+        self.cue = now;
+        self.cueChanged = 1;
+    }
+}
 @end
 
 void *hv_open(const char *url, const char *headers, int64_t resume_ms) {
@@ -48,6 +66,11 @@ void *hv_open(const char *url, const char *headers, int64_t resume_ms) {
         NSDictionary *attrs = @{(id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA)};
         v.out = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:attrs];
         [v.item addOutput:v.out];
+        // Subtitle lines come out as text for the app to draw itself (the player draws none).
+        v.legible = [[AVPlayerItemLegibleOutput alloc] init];
+        v.legible.suppressesPlayerRendering = YES;
+        [v.legible setDelegate:v queue:dispatch_get_main_queue()];
+        [v.item addOutput:v.legible];
         v.player = [AVPlayer playerWithPlayerItem:v.item];
         v.player.automaticallyWaitsToMinimizeStalling = YES;
         __weak HoloVideo *weak = v;
@@ -69,9 +92,11 @@ void *hv_open(const char *url, const char *headers, int64_t resume_ms) {
 void hv_close(void *h) {
     if (!h) return;
     HoloVideo *v = (HoloVideo *)CFBridgingRelease(h);
+    caption_box.hidden = YES;
     [v.player pause];
     if (v.endObs) [[NSNotificationCenter defaultCenter] removeObserver:v.endObs];
     [v.item removeOutput:v.out];
+    if (v.legible) [v.item removeOutput:v.legible];
     [v.player replaceCurrentItemWithPlayerItem:nil];
     [[AVAudioSession sharedInstance] setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
 }
@@ -166,4 +191,120 @@ int hv_frame(void *h, uint8_t *dst, size_t cap, int *w, int *hh) {
     CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
     CVPixelBufferRelease(pb);
     return ok;
+}
+
+// ---- Tracks inside the file or stream (sound and subtitles), as the player lists them ----
+// Numbers handed out: sound 1000 + position, subtitles 2000 + position, in the group's option list.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+static AVMediaSelectionGroup *group_for(HoloVideo *v, AVMediaCharacteristic c) {
+    return [v.item.asset mediaSelectionGroupForMediaCharacteristic:c];
+}
+
+static NSArray<AVMediaSelectionOption *> *options_of(AVMediaSelectionGroup *g, int legible) {
+    if (!g) return @[];
+    // Subtitles that only show the foreign words of a spoken line ("forced") are not offered as a choice.
+    return legible ? [AVMediaSelectionGroup mediaSelectionOptionsFromArray:g.options withoutMediaCharacteristics:@[ AVMediaCharacteristicContainsOnlyForcedSubtitles ]] : g.options;
+}
+
+// JSON for the app: {"sub":id|null,"audio":id|null,"tracks":[{"id","kind","lang","label"}]}; "" until the player is ready.
+int hv_tracks(void *h, char *dst, size_t cap) {
+    HoloVideo *v = (__bridge HoloVideo *)h;
+    if (v.item.status != AVPlayerItemStatusReadyToPlay) return 0;
+    AVMediaSelectionGroup *ga = group_for(v, AVMediaCharacteristicAudible);
+    AVMediaSelectionGroup *gs = group_for(v, AVMediaCharacteristicLegible);
+    AVMediaSelection *cur = v.item.currentMediaSelection;
+    NSMutableArray *tracks = [NSMutableArray array];
+    id audio = [NSNull null], sub = [NSNull null];
+    int i = 0;
+    for (AVMediaSelectionOption *o in options_of(ga, 0)) {
+        [tracks addObject:@{@"id" : @(1000 + i), @"kind" : @"audio", @"lang" : o.extendedLanguageTag ?: @"", @"label" : o.displayName ?: @""}];
+        if (ga && [[cur selectedMediaOptionInMediaSelectionGroup:ga] isEqual:o]) audio = @(1000 + i);
+        i++;
+    }
+    i = 0;
+    for (AVMediaSelectionOption *o in options_of(gs, 1)) {
+        [tracks addObject:@{@"id" : @(2000 + i), @"kind" : @"sub", @"lang" : o.extendedLanguageTag ?: @"", @"label" : o.displayName ?: @""}];
+        if (gs && [[cur selectedMediaOptionInMediaSelectionGroup:gs] isEqual:o]) sub = @(2000 + i);
+        i++;
+    }
+    NSData *d = [NSJSONSerialization dataWithJSONObject:@{@"sub" : sub, @"audio" : audio, @"tracks" : tracks} options:0 error:nil];
+    if (!d) return 0;
+    NSString *str = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+    strlcpy(dst, str.UTF8String, cap);
+    return 1;
+}
+
+// Chooses a track by the number hv_tracks gave; kind 0 = sound, 1 = subtitles; -1 turns the subtitles off.
+void hv_select(void *h, int kind, int id) {
+    HoloVideo *v = (__bridge HoloVideo *)h;
+    AVMediaSelectionGroup *g = group_for(v, kind ? AVMediaCharacteristicLegible : AVMediaCharacteristicAudible);
+    if (!g) return;
+    if (id < 0) {
+        if (kind) [v.item selectMediaOption:nil inMediaSelectionGroup:g];
+        return;
+    }
+    NSArray *opts = options_of(g, kind);
+    int idx = id - (kind ? 2000 : 1000);
+    if (idx >= 0 && idx < (int)opts.count) [v.item selectMediaOption:opts[idx] inMediaSelectionGroup:g];
+    if (kind) {
+        v.cue = @"";
+        v.cueChanged = 1;
+    }
+}
+#pragma clang diagnostic pop
+
+// The subtitle line on screen, when it changed since the last call: 1 and the text (empty when none).
+int hv_cue(void *h, char *dst, size_t cap) {
+    HoloVideo *v = (__bridge HoloVideo *)h;
+    if (!v.cueChanged) return 0;
+    v.cueChanged = 0;
+    strlcpy(dst, (v.cue ?: @"").UTF8String, cap);
+    return 1;
+}
+
+// ---- The subtitle line, drawn by the phone over the picture ----
+static UILabel *caption_label = nil;
+
+static UIView *root_view(void) {
+    for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+        if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+            if (w.rootViewController.view) return w.rootViewController.view;
+        }
+    }
+    return nil;
+}
+
+// Shows `text` with its bottom edge at `bottom` points from the top of the screen, as wide as `width`
+// at most; empty text takes it away. Main thread only.
+void hv_caption(const char *text, double bottom, double width) {
+    NSString *t = [NSString stringWithUTF8String:text];
+    if (!t.length) {
+        caption_box.hidden = YES;
+        return;
+    }
+    UIView *root = root_view();
+    if (!root) return;
+    if (!caption_box) {
+        caption_box = [UIView new];
+        caption_box.backgroundColor = [UIColor colorWithWhite:0 alpha:0.6];
+        caption_box.layer.cornerRadius = 6;
+        caption_box.userInteractionEnabled = NO;
+        caption_box.accessibilityIdentifier = @"subtitle";
+        caption_label = [UILabel new];
+        caption_label.numberOfLines = 0;
+        caption_label.textAlignment = NSTextAlignmentCenter;
+        caption_label.textColor = [UIColor whiteColor];
+        caption_label.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+        [caption_box addSubview:caption_label];
+    }
+    if (caption_box.superview != root) [root addSubview:caption_box];
+    caption_label.text = t;
+    CGFloat maxw = MAX(80, width - 32 - 16);
+    CGSize sz = [caption_label sizeThatFits:CGSizeMake(maxw, CGFLOAT_MAX)];
+    CGFloat w = MIN(sz.width, maxw) + 16, h = sz.height + 8;
+    caption_label.frame = CGRectMake(8, 4, w - 16, sz.height);
+    caption_box.frame = CGRectMake((width - w) / 2, bottom - h, w, h);
+    caption_box.hidden = NO;
 }
