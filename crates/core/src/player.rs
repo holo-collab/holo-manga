@@ -167,6 +167,11 @@ pub enum PlayerPanel {
     Menu,
 }
 
+/// How long a video may stay loading or buffering with no progress before the player says the source is slow.
+pub const STALL_MS: u64 = 30_000;
+/// What the player says then.
+pub const STALL_TEXT: &str = "The source is slow or not answering";
+
 #[derive(Clone, Debug)]
 pub struct PlayerState {
     pub manga: MangaItem,
@@ -178,6 +183,8 @@ pub struct PlayerState {
     /// (server, video) now playing or being resolved.
     pub current: Option<(usize, usize)>,
     pub loading: bool,
+    /// Since when the player has waited with nothing new (loading, or buffering at one place), and where it was.
+    pub wait_since: Option<(u64, i64)>,
     pub error: Option<String>,
     pub playing: bool,
     pub buffering: bool,
@@ -305,6 +312,7 @@ impl PlayerState {
             speed: 1.0,
             boosted: false,
             started: false,
+            wait_since: None,
             saved_pos: resume_ms,
             watched_marked: read,
             sub_track: None,
