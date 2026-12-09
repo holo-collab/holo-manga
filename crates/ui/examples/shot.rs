@@ -469,6 +469,13 @@ fn size_i32(s: (u32, u32)) -> (i32, i32) {
 fn render(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, o: &Opt) -> (u32, u32, Vec<u8>, Vec<Instance>) {
     let size = (st.window_w() as u32, st.height as u32);
     let d = st.density;
+    if std::env::var("SHOT_PLAYER_NUMBERS").is_ok() && st.player.is_some() {
+        let (tx, room) = st.player_title_room();
+        let name = "Lantern Harbor".to_string();
+        let pal = manga_ui::palette::palette(st);
+        let w = r.measure(&name, pal.px(manga_ui::palette::Role::RowTitle, d), f32::MAX, pal.weight(manga_ui::palette::Role::RowTitle));
+        eprintln!("player title {name:?}: width {:.1} dp, room {:.1} dp, starts {:.1} dp", w / d, room / d, tx / d);
+    }
     // The cover store is made big enough for every title first, as the app does while it scrolls.
     paint(gl, r, st);
     r.reserve_icons(gl, 96, 256);
