@@ -704,7 +704,12 @@ impl Gl {
 
     /// A chip with no window, drawing RGBA pictures (tests, screenshots); None without one.
     pub fn headless() -> Option<Gl> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        // No debug names on objects: with many headless devices made at once (the test suite runs a
+        // dozen threads), the Vulkan loader's vkSetDebugUtilsObjectNameEXT crashed inside
+        // create_device (SIGSEGV in libvulkan.so.1, seen under gdb). Nothing here reads the names.
+        desc.flags.remove(wgpu::InstanceFlags::DEBUG);
+        let instance = wgpu::Instance::new(desc);
         let (_, device, queue) = pollster::block_on(adapter(&instance, None)).ok()?;
         Some(Gl::new(device, queue, wgpu::TextureFormat::Rgba8Unorm))
     }
