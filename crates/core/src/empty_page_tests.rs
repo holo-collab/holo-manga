@@ -201,3 +201,43 @@ fn the_empty_library_is_the_same_part_in_classic_and_on_a_wide_desktop() {
     let e = st.empty_library_layout().expect("desktop too");
     assert!(e.open.w <= 440.0 * 3.0 + 0.01, "a column, not the whole window: {}", e.open.w / 3.0);
 }
+
+fn extensions_page(look: Look) -> (MangaDb, AppState) {
+    let (db, mut st) = phone(look, MainTab::Browse);
+    st.browse_subtab = BrowseSubTab::Extensions;
+    st.repos.clear();
+    (db, st)
+}
+
+#[test]
+fn the_extensions_page_with_no_lists_says_so_and_offers_to_add_one_in_both_looks() {
+    for look in [Look::Modern, Look::Classic] {
+        let (_db, st) = extensions_page(look);
+        let p = st.extensions_empty_page().expect("no lists: the empty page");
+        assert_eq!(p.title, "No extension lists yet");
+        assert!(p.text.is_empty() && p.layout.text.h == 0.0, "a heading and a button; no sentence");
+        assert_eq!(p.button.as_deref(), Some("Add a list"));
+        assert!(p.second_button.is_none());
+    }
+}
+
+#[test]
+fn the_extensions_page_keeps_its_rows_when_a_list_exists_or_it_is_not_the_page_shown() {
+    let (_db, mut st) = extensions_page(Look::Modern);
+    st.repos = vec![ExtensionRepo { id: 1, url: "https://repo.example/index.min.json".into(), name: "Example".into() }];
+    assert!(st.extensions_empty_page().is_none(), "a list exists but nothing is installed: the page stays as it is");
+    st.repos.clear();
+    st.browse_subtab = BrowseSubTab::Sources;
+    assert!(st.extensions_empty_page().is_none(), "the sources page has its own");
+    let (_db, mut st) = phone(Look::Modern, MainTab::Library);
+    st.browse_subtab = BrowseSubTab::Extensions;
+    assert!(st.extensions_empty_page().is_none(), "only on Browse");
+}
+
+#[test]
+fn the_add_a_list_button_opens_the_repositories_page() {
+    let (db, mut st) = extensions_page(Look::Modern);
+    let p = st.extensions_empty_page().unwrap();
+    tap_rect(&mut st, &db, p.layout.open);
+    assert_eq!(st.screen, Screen::Extensions);
+}

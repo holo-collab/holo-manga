@@ -8132,6 +8132,9 @@ impl AppState {
                         self.sources_tap(x, y, db);
                     }
                     BrowseSubTab::Extensions => {
+                        if self.extensions_empty_tap(x, y) {
+                            return;
+                        }
                         self.handle_extensions_tap(x, y, content_top);
                     }
                     BrowseSubTab::Migrate => {}

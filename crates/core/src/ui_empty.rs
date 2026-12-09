@@ -147,6 +147,24 @@ impl AppState {
         Some(self.empty_page(EmptyIcon::Compass, "No sources yet", "", Some("Extensions"), Some("Read my own files")))
     }
 
+    /// The Extensions page with no list added: "No extension lists yet" and one button, Add a list.
+    /// With a list added but nothing installed the page keeps its rows.
+    pub fn extensions_empty_page(&self) -> Option<EmptyPage> {
+        if self.screen != Screen::Main(MainTab::Browse) || self.browse_subtab != BrowseSubTab::Extensions || !self.repos.is_empty() {
+            return None;
+        }
+        Some(self.one_button_page(EmptyIcon::Compass, "No extension lists yet", "", Some("Add a list")))
+    }
+
+    /// A tap on the Extensions page's empty state: true when it was on the button (which opens the repositories page).
+    pub(crate) fn extensions_empty_tap(&mut self, x: f32, y: f32) -> bool {
+        let Some(p) = self.extensions_empty_page() else { return false };
+        if p.layout.open.contains(x, y) {
+            self.open_extension_repos();
+        }
+        true
+    }
+
     /// A tap on an empty page's button: true when the page had it and the tap was on it.
     pub(crate) fn empty_page_tap(&mut self, x: f32, y: f32, db: &MangaDb) -> bool {
         let tab = match self.screen {

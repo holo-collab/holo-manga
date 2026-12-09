@@ -24,8 +24,8 @@ const COLS: [(u32, u32, u32); 6] =
     [(0x2F5F6F, 0x24495A, 0x6FA8B8), (0x7A5A4A, 0x5E4538, 0xC9A48C), (0x4A5A8A, 0x3A476E, 0x9AA8D8), (0x6A3A3A, 0x522D2D, 0xC98A7A), (0x3F6A4A, 0x30523A, 0x94C4A0), (0x6B5A2E, 0x524523, 0xD2B872)];
 const CATS: [&str; 5] = ["Reading", "Plan to read", "Finished", "On hold", "Favourites"];
 
-pub const PAGES: [&str; 26] = [
-    "library", "updates", "history", "browse", "extensions", "more", "settings", "appearance", "categories", "repos", "languages", "data-and-storage", "title", "add-category", "downloads", "library-empty", "extensions-empty",
+pub const PAGES: [&str; 27] = [
+    "library", "updates", "history", "browse", "extensions", "extensions-nolists", "more", "settings", "appearance", "categories", "repos", "languages", "data-and-storage", "title", "add-category", "downloads", "library-empty", "extensions-empty",
     "alert", "alert-category", "text-question", "reader-settings", "library-filter", "library-filter-on", "toast", "toast-undo", "video-error",
 ];
 
@@ -275,11 +275,14 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
                 st.screen = Screen::Main(MainTab::History);
             }
         }
-        "browse" | "browse-ext" | "extensions" | "extensions-empty" => {
+        "browse" | "browse-ext" | "extensions" | "extensions-empty" | "extensions-nolists" => {
             st.sources = vec![src(1, "Northwind Reader", "en"), src(2, "Lantern Scans", "en"), src(3, "Paper Moon", "all"), src(4, "Quill and Ink", "es"), src(6, "Harbor Light", "ja"), src(7, "Copper Page", "en"), src(8, "Fable Shelf", "fr")];
             st.settings.pinned_sources = vec![1, 2];
             st.repos = vec![ExtensionRepo { id: 1, url: "https://repo.example/index.min.json".into(), name: "Example repo".into() }];
             st.repo_extensions = extensions(if o.page == "extensions-empty" { "none" } else { &o.ext }, kind);
+            if o.page == "extensions-nolists" {
+                st.repos.clear();
+            }
             st.ext_lang_filter = "ALL".into();
             st.screen = Screen::Main(MainTab::Browse);
             st.browse_subtab = if o.page == "browse" { BrowseSubTab::Sources } else { BrowseSubTab::Extensions };
@@ -1098,7 +1101,7 @@ pub fn button_edges(st: &AppState, inst: &[Instance], w: u32, px: &[u8]) -> (Vec
 pub fn audit_all_in(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, look: Look, size: &str, dark: bool) -> Vec<(String, PageAudit)> {
     let mut all = Vec::new();
     // Pages whose picture is a sheet, a toast or only buttons: no cards to read.
-    const OVER: [&str; 9] = ["alert-category", "reader-settings", "library-filter", "library-filter-on", "toast", "toast-undo", "video-error", "library-empty", "library"];
+    const OVER: [&str; 10] = ["extensions-nolists", "alert-category", "reader-settings", "library-filter", "library-filter-on", "toast", "toast-undo", "video-error", "library-empty", "library"];
     const BOXES: [&str; 3] = ["alert", "text-question", "add-category"];
     for p in PAGES.iter().filter(|p| !OVER.contains(p)) {
         if std::env::var("AUDIT_ONLY").is_ok_and(|n| n != *p) {

@@ -3275,7 +3275,12 @@ fn draw_main_content(
                     }
                 }
                 BrowseSubTab::Extensions => {
-                    draw_extensions_body(gl, r, batch, st, content_top, sub_view_h);
+                    if let Some(p) = st.extensions_empty_page() {
+                        st.max_scroll = 0.0;
+                        crate::library_draw::draw_empty_view(gl, r, batch, st, pal, &p);
+                    } else {
+                        draw_extensions_body(gl, r, batch, st, content_top, sub_view_h);
+                    }
                 }
                 BrowseSubTab::Migrate => {}
             }
