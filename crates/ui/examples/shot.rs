@@ -305,7 +305,7 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
             st.push_screen(Screen::Categories);
             if o.page == "add-category" {
                 st.set_keyboard_height(if o.keyboard { 300.0 * dv.d } else { 0.0 });
-                st.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_ADD_CATEGORY, title: "Add Category".into(), hint: "Name".into(), initial: String::new() });
+                st.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_ADD_CATEGORY, title: "Add category".into(), hint: "Name".into(), initial: String::new() });
                 st.sync_prompt();
             }
         }
@@ -476,7 +476,7 @@ fn render(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, o:
     draw_app(gl, r, pages, &mut batch, st);
     if st.desktop && matches!(o.page.as_str(), "add-category" | "text-question") {
         // A computer's text question is drawn by its window over the finished page, dimming all of it.
-        let (title, msg): (&str, String) = if o.page == "add-category" { ("Add Category", String::new()) } else { ("Choose a password", shot_words(&["Passwords did not match.", "The two passwords did not match. Try again with the same one twice.", "The two passwords did not match. Try again, and type the very same words twice so that they match each time."], "The two passwords didn't match. Try again.")) };
+        let (title, msg): (&str, String) = if o.page == "add-category" { ("Add category", String::new()) } else { ("Choose a password", shot_words(&["Passwords did not match.", "The two passwords did not match. Try again with the same one twice.", "The two passwords did not match. Try again, and type the very same words twice so that they match each time."], "The two passwords didn't match. Try again.")) };
         let mut b = Batch::new();
         manga_ui::text_dialog::draw_text_dialog(gl, r, &mut b, st, title, &msg);
         r.draw_layer(gl, &mut b, size_i32(size), false);
@@ -501,6 +501,13 @@ pub struct CardPads {
     pub rights: Vec<f32>,
     /// From the card's foot to the baseline of the next section label.
     pub to_next_label: Option<f32>,
+    /// The card's corner radius, how far inside the curve its first ink (top left) and last ink
+    /// (bottom right) stand along the diagonal, and the widest clear gap between two lines of
+    /// ink in it that no divider separates.
+    pub radius: f32,
+    pub clear_tl: Option<f32>,
+    pub clear_br: Option<f32>,
+    pub line_gap: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -534,6 +541,11 @@ pub struct BoxPads {
     /// The clear space from the lowest ink of the message to the next part (the field, or the buttons), and from the field to the buttons.
     pub message_gap: Option<f32>,
     pub field_gap: Option<f32>,
+    /// The box's corner radius, and how far inside the curve the title's first letter (its ink's
+    /// top left) and the lower left button's arc stand, along the diagonal.
+    pub radius: f32,
+    pub title_clear: f32,
+    pub button_clear: Option<f32>,
 }
 
 /// Reads a question box off a frame: the box is the biggest shape drawn after the scrim, its
@@ -562,6 +574,7 @@ pub fn audit_box(st: &AppState, inst: &[Instance]) -> Option<BoxPads> {
             shapes.push(r);
         }
     }
+    let radius = after[pi].params[0] / d;
     glyphs.sort_by(|a, b| a[1].total_cmp(&b[1]));
     let first = glyphs.first()?;
     let title: Vec<&[f32; 4]> = glyphs.iter().filter(|g| (g[1] + g[3] * 0.5 - (first[1] + first[3] * 0.5)).abs() < 8.0).collect();
@@ -592,7 +605,12 @@ pub fn audit_box(st: &AppState, inst: &[Instance]) -> Option<BoxPads> {
     let message_foot = if bl.is_empty() { f32::MIN } else { bl[bl.len() / 2] + 3.0 };
     let message_gap = (message_foot > f32::MIN).then(|| stop - message_foot);
     let field_gap = field.map(|f| buttons_top - (f[1] + f[3]));
-    Some(BoxPads { title_left, left, right, top, bottom, title_gap: below - base, button_gap, message_gap, field_gap })
+    let title_clear = manga_core::ui::glass_parts::corner_clearance(radius, title_left, top);
+    let button_clear = row.first().map(|b| {
+        let k = 1.0 - std::f32::consts::FRAC_1_SQRT_2;
+        manga_core::ui::glass_parts::corner_clearance(radius, left + b[3] * 0.5 * k, bottom + b[3] * 0.5 * k)
+    });
+    Some(BoxPads { title_left, left, right, top, bottom, title_gap: below - base, button_gap, message_gap, field_gap, radius, title_clear, button_clear })
 }
 
 struct Line {
@@ -648,6 +666,8 @@ pub fn audit_page(st: &AppState, inst: &[Instance]) -> PageAudit {
     if let Some((&w, _)) = widths.iter().max_by_key(|(w, n)| (**n, **w)) {
         cards.retain(|c| ((c[2] * 2.0).round() as i32 - w).abs() <= 1);
     }
+    let radii: Vec<([f32; 4], f32)> = cands.iter().map(|(i, r)| (*r, i.params[0] / d)).collect();
+    let cand_radius = |c: &[f32; 4]| radii.iter().find(|(r, _)| (0..4).all(|k| (r[k] - c[k]).abs() < 0.05)).map_or(0.0, |x| x.1);
     let side = cards.first().map_or(16.0, |c| c[0]);
     cards.sort_by(|a, b| a[1].total_cmp(&b[1]).then(a[3].total_cmp(&b[3])));
     cards.dedup_by(|a, b| (a[1] - b[1]).abs() < 0.2 && (a[3] - b[3]).abs() < 0.2);
@@ -737,6 +757,32 @@ pub fn audit_page(st: &AppState, inst: &[Instance]) -> PageAudit {
         if lefts.len() == 1 && rights.len() == 1 && (lefts[0] - rights[0]).abs() < 1.0 && lefts[0] > 20.0 {
             (lefts, rights) = (Vec::new(), Vec::new());
         }
+        let radius = cand_radius(c);
+        // Lines of ink (letters and shapes) in the card, and the dividers across it; the gaps
+        // between neighbouring lines that no divider sits in.
+        let mut ink: Vec<[f32; 2]> = Vec::new();
+        let mut rules: Vec<f32> = Vec::new();
+        for i in inst {
+            let r = dp(i);
+            let kind = i.params[3];
+            if !(kind == KIND_GLYPH || (kind == KIND_SHAPE && i.params[2] == 0.0)) || r[2] * r[3] == 0.0 || !inside(&r, c) {
+                continue;
+            }
+            if r[3] < 2.5 && r[2] > 0.4 * c[2] {
+                rules.push(r[1]);
+            } else if r[2] < c[2] - 2.0 {
+                ink.push([r[1], r[1] + r[3]]);
+            }
+        }
+        ink.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut bands: Vec<[f32; 2]> = Vec::new();
+        for r in ink {
+            match bands.last_mut() {
+                Some(b) if r[0] <= b[1] => b[1] = b[1].max(r[1]),
+                _ => bands.push(r),
+            }
+        }
+        let line_gap = bands.windows(2).filter(|w| !rules.iter().any(|y| *y > w[0][1] - 1.0 && *y < w[1][0] + 1.0)).map(|w| w[1][0] - w[0][1]).fold(None, |m: Option<f32>, g| Some(m.map_or(g, |m| m.max(g))));
         out.cards.push(CardPads {
             top: (!cut_top).then_some(top - c[1]),
             bottom: (!cut_bottom).then_some(c[1] + c[3] - bottom),
@@ -746,6 +792,10 @@ pub fn audit_page(st: &AppState, inst: &[Instance]) -> PageAudit {
             lefts,
             rights: rights.into_iter().chain(div_right).collect(),
             to_next_label: None,
+            radius,
+            clear_tl: (!cut_top).then(|| manga_core::ui::glass_parts::corner_clearance(radius, left - c[0], top - c[1])),
+            clear_br: (!cut_bottom && right > f32::MIN).then(|| manga_core::ui::glass_parts::corner_clearance(radius, c[0] + c[2] - right, c[1] + c[3] - bottom)),
+            line_gap,
         });
     }
     // Lines of letters outside the cards, between the header and the bar.
@@ -791,6 +841,12 @@ pub fn audit_page(st: &AppState, inst: &[Instance]) -> PageAudit {
     }
     out
 }
+
+/// How far inside its corner curve the first ink must stand, as a share of the padding: the
+/// kit's alert stands at 0.84, so 0.8.
+pub const CLEAR_OF_PAD: f32 = 0.8;
+/// How much less than the gaps between its parts a box's padding may be (dp).
+pub const PAD_VS_GAP_MARGIN: f32 = 2.0;
 
 /// How far a card's top and bottom ink may differ (dp): one.
 pub const ASYMMETRY_DP: f32 = 1.0;
@@ -859,10 +915,13 @@ pub fn flags(all: &[(String, PageAudit)]) -> Vec<(String, &'static str, f32, f32
             }
         }
         if let Some(b) = &a.boxed {
-            // The words, the field and the buttons start on one line, and the padding is the same on all four sides.
-            for (kind, x) in [("box title left", b.title_left), ("box right", b.right), ("box top", b.top), ("box bottom", b.bottom)] {
-                if (x - b.left).abs() > 1.5 {
-                    out.push((name.clone(), kind, x, b.left));
+            // The words stand the same distance from the left and the top; the field and the buttons the
+            // same from the left, the right and the foot. Modern: the words 22 in and the controls 13.5
+            // (the kit's); Classic: one edge for both.
+            let (words, controls) = if b.radius > 0.5 { (manga_core::ui::glass_parts::DIALOG_PAD_DP, manga_core::ui::glass_parts::DIALOG_BTN_PAD_DP) } else { (manga_core::ui::glass_parts::DIALOG_PAD_DP, manga_core::ui::glass_parts::DIALOG_PAD_DP) };
+            for (kind, x, want) in [("box title left", b.title_left, words), ("box top", b.top, words), ("box field and buttons left", b.left, controls), ("box right", b.right, controls), ("box bottom", b.bottom, controls)] {
+                if (x - want).abs() > 1.5 {
+                    out.push((name.clone(), kind, x, want));
                 }
             }
             // One clear space under the words and the field: the repositories card's.
@@ -878,11 +937,58 @@ pub fn flags(all: &[(String, PageAudit)]) -> Vec<(String, &'static str, f32, f32
                     out.push((name.clone(), "box button gap", g, 8.0));
                 }
             }
+            // The padding suits the corner: the title's first letter and the button's arc stand
+            // well inside the curve (the kit's own letter stands 0.84 of its padding in).
+            if b.title_clear < CLEAR_OF_PAD * b.title_left.min(b.top) {
+                out.push((name.clone(), "box title too near the corner", b.title_clear, CLEAR_OF_PAD * b.title_left.min(b.top)));
+            }
+            if let Some(c) = b.button_clear {
+                if c < CLEAR_OF_PAD * b.left {
+                    out.push((name.clone(), "box button too near the corner", c, CLEAR_OF_PAD * b.left));
+                }
+            }
+            // Content never sits closer to the edge than its own parts sit to each other.
+            let widest = [b.message_gap, b.field_gap, b.button_gap].into_iter().flatten().fold(0.0_f32, f32::max);
+            if b.title_left + PAD_VS_GAP_MARGIN < widest {
+                out.push((name.clone(), "box padding less than its own gaps", b.left, widest));
+            }
         }
         for c in &a.cards {
             if let (Some(t), Some(b)) = (c.top, c.bottom) {
                 if (t - b).abs() > asymmetry_dp(a.density.max(1.0)) {
                     out.push((name.clone(), "top differs from bottom", t, b));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Proportions of the rounded containers, listed apart from the equality flags (they are for a
+/// person to decide on): ink too near a corner curve for its padding, and padding smaller than
+/// the clear gap between the card's own lines of ink.
+pub fn proportions(all: &[(String, PageAudit)]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (name, a) in all {
+        for (k, c) in a.cards.iter().enumerate() {
+            if c.radius > 0.5 {
+                if let (Some(cl), Some(t)) = (c.clear_tl, c.top) {
+                    let pad = c.left.min(t);
+                    if cl < CLEAR_OF_PAD * pad {
+                        out.push((name.clone(), format!("{k}|first ink {cl:.1} dp inside the corner curve (radius {:.0}), padding {pad:.1}: needs {:.1}", c.radius, CLEAR_OF_PAD * pad)));
+                    }
+                }
+                if let (Some(cl), Some(b), Some(r)) = (c.clear_br, c.bottom, c.right) {
+                    let pad = b.min(r);
+                    if cl < CLEAR_OF_PAD * pad {
+                        out.push((name.clone(), format!("{k}|last ink {cl:.1} dp inside the corner curve (radius {:.0}), padding {pad:.1}: needs {:.1}", c.radius, CLEAR_OF_PAD * pad)));
+                    }
+                }
+            }
+            if let (Some(g), Some(t), Some(b)) = (c.line_gap, c.top, c.bottom) {
+                let pad = t.min(b);
+                if pad + PAD_VS_GAP_MARGIN < g {
+                    out.push((name.clone(), format!("{k}|padding {pad:.1} dp is less than the {g:.1} dp gap between its own lines")));
                 }
             }
         }
@@ -961,7 +1067,7 @@ pub fn audit_all_in(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, look: Look,
         if BOXES.contains(p) {
             a.boxed = if size.contains("desktop") && *p != "alert" {
                 // A computer's text question is drawn by its window, not by the page: draw it the same way.
-                let (title, msg): (&str, String) = if *p == "add-category" { ("Add Category", String::new()) } else { ("Choose a password", shot_words(&["Passwords did not match.", "The two passwords did not match. Try again with the same one twice.", "The two passwords did not match. Try again, and type the very same words twice so that they match each time."], "The two passwords didn't match. Try again.")) };
+                let (title, msg): (&str, String) = if *p == "add-category" { ("Add category", String::new()) } else { ("Choose a password", shot_words(&["Passwords did not match.", "The two passwords did not match. Try again with the same one twice.", "The two passwords did not match. Try again, and type the very same words twice so that they match each time."], "The two passwords didn't match. Try again.")) };
                 let mut b = Batch::new();
                 let scrim = manga_draw::Rect::new(0.0, 0.0, st.width, st.height);
                 b.rect(scrim, manga_draw::Rgba::hex(0x000000).with_alpha(0.4), 0.0);
@@ -992,7 +1098,7 @@ pub fn print_audit(size: &str, all: &[(String, PageAudit)]) {
     println!("a * marks a value more than 1 dp from its kind's majority, or a card whose top and bottom differ by more than 1 dp (top and bottom follow the rows, so they are only compared with each other)\n");
     for (name, a) in all {
         if let Some(b) = &a.boxed {
-            println!("{name}: box title left {:.1} | field and buttons left {:.1} | right {:.1} | top {:.1} | bottom {:.1} | title baseline to next {:.1} | button gap {} | message gap {} | field gap {}", b.title_left, b.left, b.right, b.top, b.bottom, b.title_gap, b.button_gap.map_or("-".into(), |g| format!("{g:.1}")), b.message_gap.map_or("-".into(), |g| format!("{g:.1}")), b.field_gap.map_or("-".into(), |g| format!("{g:.1}")));
+            println!("{name}: box title left {:.1} | field and buttons left {:.1} | right {:.1} | top {:.1} | bottom {:.1} | title baseline to next {:.1} | button gap {} | message gap {} | field gap {} | radius {:.1} | corner clearance: title {:.1} button {}", b.title_left, b.left, b.right, b.top, b.bottom, b.title_gap, b.button_gap.map_or("-".into(), |g| format!("{g:.1}")), b.message_gap.map_or("-".into(), |g| format!("{g:.1}")), b.field_gap.map_or("-".into(), |g| format!("{g:.1}")), b.radius, b.title_clear, b.button_clear.map_or("-".into(), |g| format!("{g:.1}")));
         }
         if a.labels.is_empty() && a.cards.is_empty() {
             if a.boxed.is_none() {
@@ -1010,13 +1116,25 @@ pub fn print_audit(size: &str, all: &[(String, PageAudit)]) {
             let opt = |v: Option<f32>, k: usize| v.map_or("-".to_string(), |x| f(x, k, a.density.max(1.0)));
             let asym = c.top.zip(c.bottom).is_some_and(|(t, b)| (t - b).abs() > asymmetry_dp(a.density.max(1.0)));
             let rows = |v: &[f32], k: usize| v.iter().map(|x| f(*x, k, a.density.max(1.0))).collect::<Vec<_>>().join(" ");
-            println!("  card {i}: top {} bottom {}{} | row marks left [{}] right [{}] | to next label {}", opt(c.top, 1), opt(c.bottom, 2), if asym { "*" } else { "" }, rows(&c.lefts, 3), rows(&c.rights, 4), opt(c.to_next_label, 5));
+            println!("  card {i}: top {} bottom {}{} | row marks left [{}] right [{}] | to next label {} | radius {:.0} corner clearance {}/{} | widest line gap {}", opt(c.top, 1), opt(c.bottom, 2), if asym { "*" } else { "" }, rows(&c.lefts, 3), rows(&c.rights, 4), opt(c.to_next_label, 5), c.radius, c.clear_tl.map_or("-".into(), |v| format!("{v:.1}")), c.clear_br.map_or("-".into(), |v| format!("{v:.1}")), c.line_gap.map_or("-".into(), |v| format!("{v:.1}")));
         }
     }
     for (page, kind, x, maj) in flags(all).iter() {
         println!("flag {page}: {kind} {x:.1} (others {maj:.1})");
     }
     println!("\n{size} {}: {} flagged", all.len(), flags(all).len());
+    // Cards with the same finding on a page are one line.
+    let mut grouped: Vec<(String, String, Vec<String>)> = Vec::new();
+    for (page, what) in proportions(all) {
+        let (k, text) = what.split_once('|').unwrap_or(("", &what));
+        match grouped.iter_mut().find(|g| g.0 == page && g.1 == text) {
+            Some(g) => g.2.push(k.to_string()),
+            None => grouped.push((page, text.to_string(), vec![k.to_string()])),
+        }
+    }
+    for (page, text, ks) in grouped {
+        println!("proportion {page}: card{} {}: {text}", if ks.len() > 1 { "s" } else { "" }, ks.join(","));
+    }
 }
 
 fn save_png(path: &str, w: u32, h: u32, px: &[u8]) {
