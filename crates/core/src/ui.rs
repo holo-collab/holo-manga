@@ -2913,6 +2913,27 @@ impl AppState {
     }
 
     pub fn sync_installed_flags(&mut self) {
+        // The page lists installed extensions from the lists' entries; with no list loaded (no network)
+        // each installed one stands in for its own entry, so it can still be opened, set up or removed.
+        // A stand-in has no list address and no file to fetch; it goes when its extension does or when
+        // the real entry comes.
+        let have_sources: HashSet<String> = self.sources.iter().filter(|s| !s.is_local && !s.pkg_name.is_empty()).map(|s| s.pkg_name.clone()).collect();
+        self.repo_extensions.retain(|e| !(e.repo_base_url.is_empty() && e.apk.is_empty()) || have_sources.contains(&e.pkg));
+        for src in self.sources.iter().filter(|s| !s.is_local && !s.pkg_name.is_empty()) {
+            if self.repo_extensions.iter().any(|e| e.pkg == src.pkg_name) {
+                continue;
+            }
+            self.repo_extensions.push(RepoExtension {
+                name: src.name.clone(),
+                pkg: src.pkg_name.clone(),
+                lang: src.lang.clone(),
+                nsfw: i32::from(src.is_nsfw),
+                installed_code: 1,
+                source_ids: vec![src.id],
+                kind: src.kind,
+                ..Default::default()
+            });
+        }
         let installed_pkgs: HashSet<&str> = self.sources.iter().map(|s| s.pkg_name.as_str()).collect();
         let installed_sids: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
         let real = self.installed_versions.as_ref();

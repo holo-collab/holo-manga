@@ -191,3 +191,32 @@ mod sample_backup {
         eprintln!("wrote {path}: {stats:?}");
     }
 }
+
+#[cfg(test)]
+mod offline_extensions {
+    use crate::model::SourceInfo;
+    use crate::ui::modal_samples::{library, SampleSetup};
+
+    #[test]
+    fn installed_extensions_are_listed_even_when_no_list_could_be_loaded_and_leave_with_their_source() {
+        let setup = SampleSetup { look: crate::model::Look::Modern, frosted: true, width: 1170.0, height: 2532.0, density: 3.0, desktop: false };
+        let (_db, mut st) = library(setup, 1);
+        st.repo_extensions.clear();
+        st.sources = vec![SourceInfo { id: 7, name: "Site A".into(), lang: "en".into(), pkg_name: "pkg.a".into(), ..Default::default() }];
+        st.sync_installed_flags();
+        let e = st.repo_extensions.iter().find(|e| e.pkg == "pkg.a").expect("the installed extension is listed with no list loaded");
+        assert!(e.installed_code > 0 && e.name == "Site A" && e.apk.is_empty());
+        // A list that does load brings the real entry in its place.
+        st.merge_repo_extensions(vec![crate::model::RepoExtension { name: "Site A".into(), pkg: "pkg.a".into(), apk: "a.apk".into(), code: 3, repo_base_url: "https://r.example".into(), ..Default::default() }]);
+        assert_eq!(st.repo_extensions.iter().filter(|e| e.pkg == "pkg.a").count(), 1);
+        assert_eq!(st.repo_extensions[0].apk, "a.apk");
+        // A removed extension that was only a stand-in is not offered as installable.
+        let (_db, mut st) = library(setup, 1);
+        st.repo_extensions.clear();
+        st.sources = vec![SourceInfo { id: 7, name: "Site A".into(), lang: "en".into(), pkg_name: "pkg.a".into(), ..Default::default() }];
+        st.sync_installed_flags();
+        st.sources.clear();
+        st.sync_installed_flags();
+        assert!(st.repo_extensions.is_empty(), "{:?}", st.repo_extensions.len());
+    }
+}
