@@ -855,7 +855,7 @@ pub fn alert_lines_at(text: &str, room_dp: f32, max: usize, letter_dp: f32) -> u
     ((text.chars().count() as f32 * letter_dp / room_dp.max(60.0)).ceil() as usize).clamp(1, max)
 }
 
-/// A confirmation box as Apple draws an alert, centred a little above the middle: 32 in from
+/// A confirmation box as Apple draws an alert, in the middle of the room it is given (the callers give the free area): 32 in from
 /// the sides; the padding, the 17 dp title (22 high), 6, `desc_lines` lines of message
 /// (20 each), 22, then two 48 dp capsule buttons 8 apart, the padding in from the edges and above
 /// the bottom. Returns `(box, [left button, right button])`.
@@ -870,7 +870,7 @@ pub fn dialog_in(width: f32, height: f32, desc_lines: usize, d: f32, bp: f32) ->
     let h = (DIALOG_TOP_DP + 22.0 + msg + DIALOG_GAP_DP + btn + bp) * d;
     // On a wide window the box stops at the text question's width and stays in the middle.
     let w = (width - 2.0 * DIALOG_SIDE_DP * d).min(TEXT_DIALOG_W_DP * d).max(1.0);
-    let b = Rect::new((width - w) * 0.5, height * 0.45 - h * 0.5, w, h);
+    let b = Rect::new((width - w) * 0.5, height * 0.5 - h * 0.5, w, h);
     let (pad, gap) = (bp * d, DIALOG_BTN_GAP_DP * d);
     let bw = (w - 2.0 * pad - gap) * 0.5;
     let by = b.y + b.h - pad - btn * d;
@@ -935,7 +935,7 @@ pub fn text_dialog_lines_in(width: f32, height: f32, lines: usize, d: f32, bp: f
     let to_field = text_dialog_gap_dp(lines);
     let h = (DIALOG_TOP_DP + 22.0 + msg + to_field + TEXT_FIELD_H_DP + DIALOG_FIELD_CLEAR_DP + btn + bp) * d;
     let w = (width - 2.0 * DIALOG_SIDE_DP * d).min(TEXT_DIALOG_W_DP * d).max(1.0);
-    let panel = Rect::new((width - w) * 0.5, height * 0.45 - h * 0.5, w, h);
+    let panel = Rect::new((width - w) * 0.5, height * 0.5 - h * 0.5, w, h);
     let (pad, gap) = (bp * d, DIALOG_BTN_GAP_DP * d);
     let field = Rect::new(panel.x + pad, panel.y + (DIALOG_TOP_DP + 22.0 + msg + to_field) * d, w - 2.0 * pad, TEXT_FIELD_H_DP * d);
     let bw = (w - 2.0 * pad - gap) * 0.5;

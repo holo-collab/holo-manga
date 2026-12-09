@@ -325,16 +325,16 @@ impl AppState {
         let w = self.window_w();
         let _ = w;
         let kb = self.keyboard_h.max(0.0);
-        // The box is centred in what is left above the keyboard.
-        let above = self.height - kb;
-        let t = self.text_box_rects(p.message(), above);
+        // The box is centred in the free area: from under the top safe area down to the keyboard (or the bottom safe area).
+        let (top, bottom) = (self.top_ins.max(0.0), if kb > 0.0 { self.height - kb } else { self.height - self.bot_ins.max(0.0) });
+        let t = self.text_box_rects(p.message(), (bottom - top).max(1.0)).moved(top);
+        // Where the room is too small for the box, it keeps clear of the top and the keyboard wins.
         let mut dy = 0.0;
-        let top_min = self.top_ins + 8.0 * d;
+        let top_min = top + 8.0 * d;
         if t.panel.y < top_min {
             dy = top_min - t.panel.y;
         }
-        // The keyboard wins where the room is too small for both.
-        let bottom_max = if kb > 0.0 { above - 8.0 * d } else { above };
+        let bottom_max = if kb > 0.0 { bottom - 8.0 * d } else { bottom };
         if t.panel.y + t.panel.h + dy > bottom_max {
             dy = bottom_max - (t.panel.y + t.panel.h);
         }

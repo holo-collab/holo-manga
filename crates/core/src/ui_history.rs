@@ -633,13 +633,21 @@ impl AppState {
         if self.modern_look() { gp::DIALOG_BTN_PAD_DP } else { gp::DIALOG_PAD_DP }
     }
 
-    /// An alert's box and its two buttons, Cancel then the action, centred in the window.
+    /// The area a question box is centred in: `(top, height)`, from under the top safe area to above the bottom one.
+    pub fn question_area(&self) -> (f32, f32) {
+        let top = self.top_ins.max(0.0);
+        (top, (self.height - top - self.bot_ins.max(0.0)).max(1.0))
+    }
+
+    /// An alert's box and its two buttons, Cancel then the action, centred in the free area.
     pub(crate) fn alert_rects(&self, text: &str, max_lines: usize) -> (Rect, [Rect; 2]) {
         let d = self.density;
         let (x0, w) = self.question_window();
         let lines = self.dialog_lines(text, self.question_room_dp(), max_lines);
-        let (b, [c, a]) = gp::dialog_in(w, self.height, lines, d, self.box_btn_pad_dp());
-        let shift = |r: Rect| Rect::new(r.x + x0, r.y, r.w, r.h);
+        // In the middle of the free area: between the top and the bottom safe areas.
+        let (top, room) = self.question_area();
+        let (b, [c, a]) = gp::dialog_in(w, room, lines, d, self.box_btn_pad_dp());
+        let shift = |r: Rect| Rect::new(r.x + x0, r.y + top, r.w, r.h);
         (shift(b), [shift(c), shift(a)])
     }
 

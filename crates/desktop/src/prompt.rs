@@ -99,7 +99,11 @@ impl Prompt {
     /// Classic, which keep their own). A line of message is made room for while there is an
     /// error to show.
     fn modern_box(&self, st: &AppState) -> Option<manga_core::ui::glass_parts::TextDialog> {
-        (self.inline.is_none() && st.modern()).then(|| st.text_box_rects(&self.error, Self::room_h(st)))
+        (self.inline.is_none() && st.modern()).then(|| {
+            // Centred in the free area, as the drawing does.
+            let (top, room) = st.question_area();
+            st.text_box_rects(&self.error, room).moved(top)
+        })
     }
 
     /// The text around the caret, with the word being composed between: (before, word, after).

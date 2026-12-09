@@ -16,7 +16,8 @@ use crate::palette::{palette, Role};
 /// under it when there is one (why the last try failed), the field, Cancel and OK. Returns where
 /// they are.
 pub fn draw_text_dialog(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, title: &str, message: &str) -> gp::TextDialog {
-    let t = st.text_box_rects(message, (st.height - st.keyboard_h).max(1.0));
+    let (top, room) = st.question_area();
+    let t = st.text_box_rects(message, room).moved(top);
     draw_text_dialog_at(gl, r, batch, st, t, title, message, true);
     t
 }
