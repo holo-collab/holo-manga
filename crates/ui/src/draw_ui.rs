@@ -33,7 +33,9 @@ pub(crate) fn glass_on(st: &AppState) -> bool {
 /// How a bar the page scrolls under (the tab bar, the desktop's sidebar) is filled: frosted
 /// where the backdrop is captured, else solid in the glass colour.
 pub(crate) fn bar_glass(st: &AppState) -> Fill {
-    if glass_on(st) { Fill::Frost } else { Fill::Solid }
+    // (In the light theme the pale gaps between covers would blur into bright stripes through real glass: the bar is the
+    // glass colour over the page there, a little of the page showing.)
+    if glass_on(st) { if glass::is_dark(palette(st)) { Fill::Frost } else { Fill::Tint } } else { Fill::Solid }
 }
 
 /// How a control that sits on plain page (a header capsule, a sheet, a menu) is filled: the
