@@ -56,7 +56,10 @@ fn draw_two_lines(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
 
 /// As `draw_two_lines`, for a grey line that ends in a time after " · " (History's "Chapter 106 ·
 /// page 3 · 11:48"): when the line does not fit, the chapter's words give way and end in "…"; the
-/// page and the time are always drawn whole.
+/// time is always drawn whole, and the page part too unless it would leave the name under 60% of the line.
+/// The share of a History grey line the chapter's name keeps before the page part gives way.
+const HISTORY_NAME_SHARE: f32 = 0.6;
+
 #[allow(clippy::too_many_arguments)]
 fn draw_two_lines_time(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, parts: &UpdRowParts, title: &str, desc: &str) {
     let (t, ds) = crate::parts::row_base(pal, gp::THUMB_ROW_DP, 1);
@@ -71,6 +74,16 @@ fn draw_two_lines_time(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     if full <= parts.text_w {
         r.text(gl, batch, desc, parts.text_x, base, em, parts.text_w, col, weight);
         return;
+    }
+    // The chapter's name has its fair share first: at least HISTORY_NAME_SHARE of the line. When the
+    // page and time would take more than the rest, the page part goes and only the time stays.
+    let mut tail = tail;
+    let mut tail_w = tail_w;
+    if tail_w > parts.text_w * (1.0 - HISTORY_NAME_SHARE) {
+        if let Some(t) = tail.rfind(" · ").filter(|t| *t > 0) {
+            tail = &tail[t..];
+            tail_w = r.measure(tail, em, parts.text_w * 4.0, weight);
+        }
     }
     let drawn = r.text(gl, batch, head, parts.text_x, base, em, (parts.text_w - tail_w).max(0.0), col, weight);
     r.text(gl, batch, tail, parts.text_x + drawn, base, em, tail_w + 2.0 * d, col, weight);
