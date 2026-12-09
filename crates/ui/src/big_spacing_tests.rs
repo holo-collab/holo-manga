@@ -1213,10 +1213,16 @@ const WALK_SIZES: [(f32, f32); 5] = [(1280.0, 800.0), (1920.0, 1080.0), (1920.0,
 fn draw_few(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> (Frame, Vec<u8>) {
     let mut batch = Batch::new();
     let size = (st.window_w() as u32, st.height as u32);
-    for _ in 0..4 {
+    // At least four frames of motion, then as many more as the renderer asks for: it spreads new
+    // letters over frames (a time budget each) and says so with `wants_redraw`, so on a busy machine
+    // a fixed count of frames can end with words still waiting to be drawn.
+    for n in 0..400 {
         st.advance_motion_ms(100.0);
         BIG_LOG.with(|l| l.borrow_mut().clear());
         draw_app(gl, r, pages, &mut batch, st);
+        if n >= 3 && !r.wants_redraw() {
+            break;
+        }
     }
     // A picture that could not be read back fails here with the reason, not later as "nothing is drawn".
     let px = gl.capture_checked(size).unwrap_or_else(|why| panic!("the render could not be captured: {why}"));
@@ -1298,9 +1304,25 @@ fn the_extensions_paste_field_is_lit_on_the_drawn_card_with_no_click_words() {
 /// and the buttons there is a clean black gap (nothing of the content shows through or under).
 #[test]
 fn the_first_start_guide_has_its_step_line_in_view_skip_room_and_a_clean_gap() {
+    first_start_guide_check(None);
+}
+
+/// The same check with a letter budget so small that every frame draws only a few words: the
+/// words still arrive (the picture is taken once the renderer wants no more frames), which is what
+/// a full run on a busy machine does by itself. With a fixed four frames this failed with
+/// "Skip's word is not drawn" and "the step line is not drawn".
+#[test]
+fn the_first_start_guide_words_arrive_however_slowly_the_letters_are_made() {
+    first_start_guide_check(Some(std::time::Duration::from_micros(300)));
+}
+
+fn first_start_guide_check(budget: Option<std::time::Duration>) {
     use manga_core::ui::big_kept_samples::{kept_sample, kept_setup, KeptPage};
     use manga_core::ui::SetupPage;
     let Some((gl, mut r, mut pages)) = renderer() else { return eprintln!("no graphics card: skipped") };
+    if let Some(b) = budget {
+        r.set_glyph_budget(b);
+    }
     let ink = |c: &[u8]| c[0] as i32 + c[1] as i32 + c[2] as i32 > 150;
     for (w, h) in WALK_SIZES {
         let t = 6.0 * h / 800.0;
