@@ -121,3 +121,31 @@ fn nothing_scrolls_into_view_behind_a_pinned_main_tab_title() {
         }
     }
 }
+
+/// not to be seen between its controls (the name is short, so its right part is empty).
+#[test]
+fn nothing_shows_through_the_title_pages_header_when_scrolled() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for dark in [true, false] {
+        for look in [Look::Modern, Look::Classic] {
+            let (_db, mut st) = crate::title_screen_tests::title_state(dark, look);
+            st.detail_manga.as_mut().unwrap().title = "Dandadan".into();
+            crate::title_screen_tests::paint(&gl, &mut r, &st);
+            draw(&gl, &mut r, &mut pages, &mut st, 3);
+            let f = st.title_flow();
+            let h = st.header_rects();
+            // The library and download buttons go up to the middle of the header.
+            st.scroll_y = (f.library.y + f.library.h * 0.5 - h.cy).max(60.0 * st.density);
+            let px = draw(&gl, &mut r, &mut pages, &mut st, 5);
+            assert!(st.scroll_y > f.library.y - h.cy - 1.0 || st.max_scroll > 0.0);
+            let (lead, tr) = (h.lead.unwrap(), h.trailing.unwrap());
+            let x0 = h.title_x + h.title_room * 0.75;
+            let x1 = tr.x - 4.0;
+            assert!(x1 > x0 + 10.0, "the gap exists");
+            let (y0, y1) = (lead.y + 2.0 * st.density, lead.y + lead.h - 2.0 * st.density);
+            let s = spread(&px, st.window_w() as u32, x0, y0, x1, y1);
+            // (A light page's capsule casts a soft shadow into the box: a few levels, never words.)
+            assert!(s <= 28, "dark={dark} {look:?}: something shows through the header (spread {s}, scrolled {})", st.scroll_y);
+        }
+    }
+}

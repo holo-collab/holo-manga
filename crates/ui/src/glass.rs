@@ -1486,6 +1486,21 @@ pub(crate) fn draw_header_edge(batch: &mut Batch, _pal: &Palette, rect: Rect, so
     }
 }
 
+/// The title row of a scrolled header on a phone with no tall status area: the page colour, full
+/// down to the row's bottom and easing out over `ease` below it, over the blurred wash, so nothing
+/// that scrolled up under the row can be read through it. (Where the status area is tall,
+/// `draw_header_edge` already does this.)
+pub(crate) fn draw_header_row_solid(batch: &mut Batch, rect: Rect, row_bottom: f32, ease: f32, page: u32, amount: f32) {
+    let a = amount.clamp(0.02, 1.0);
+    batch.rect(Rect::new(rect.x, rect.y, rect.w, row_bottom), Rgba::hex(page).with_alpha(a), 0.0);
+    const STEPS: usize = 8;
+    let h = ease / STEPS as f32;
+    for i in 0..STEPS {
+        let fade = a * (1.0 - (i as f32 + 0.5) / STEPS as f32);
+        batch.rect(Rect::new(rect.x, rect.y + row_bottom + i as f32 * h, rect.w, h + 0.5), Rgba::hex(page).with_alpha(fade), 0.0);
+    }
+}
+
 /// The strip under the floating bar, down to the screen's edge (over the home indicator or a
 /// gesture bar): the page colour, no rows showing, easing in over the last `ease` px of the bar.
 pub(crate) fn draw_bottom_strip(batch: &mut Batch, width: f32, bar_bottom: f32, bottom: f32, ease: f32, page: u32) {

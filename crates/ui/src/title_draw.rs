@@ -436,6 +436,10 @@ fn draw_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st:
     if scrolled {
         // The rows passing under the header are blurred and washed with the page colour.
         glass::draw_header_edge(batch, pal, crate::library_draw::edge_rect(st), crate::library_draw::edge_solid(st), st.header_bottom(), 24.0 * st.density, crate::library_draw::status_area(st), frosted, bg(st), st.fade_ramp());
+        if frosted && crate::library_draw::status_area(st) <= 0.0 {
+            // No tall status area to be solid over: the title row is solid all the same.
+            glass::draw_header_row_solid(batch, crate::library_draw::edge_rect(st), st.header_bottom(), 24.0 * st.density, bg(st), st.fade_ramp());
+        }
     } else if desk_scrolled {
         let from = st.title_flow().card.x - gp::SIDE_DP * d;
         let e = crate::library_draw::edge_rect(st);
