@@ -1504,9 +1504,12 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             let (x, y) = mid(h.boxes[1]);
             draw_filter_icon(batch, x, y, d, ink(st.library_filter.any_active()));
             if st.filter_dot() {
-                // Something is hiding titles: a dot, 9 from the corner, 8 across.
+                // Something is hiding titles: a dot on the box's corner, with a ring of the capsule's colour round it so it never
+                // runs into the icon's lines (a badge on an icon, as in the kit).
                 let b = h.boxes[1];
-                batch.circle(b.x + b.w - 13.0 * d, b.y + 13.0 * d, 4.0 * d, Rgba::hex(pal.main));
+                let (dx, dy) = (b.x + b.w - 10.0 * d, b.y + 10.0 * d);
+                batch.circle(dx, dy, 5.0 * d, Rgba::hex(glass_bg));
+                batch.circle(dx, dy, 4.0 * d, Rgba::hex(pal.main));
             }
             if h.n_boxes > 2 {
                 let (x, y) = mid(h.boxes[2]);
