@@ -531,11 +531,13 @@ const SKIP_BIG_H_DP: f32 = 42.0;
 pub const LOOK_CARD_DP: f32 = 92.0;
 
 impl AppState {
-    /// The column the pages are laid in: 24 in from each edge on a phone, a centred strip on a computer.
+    /// The column the pages are laid in: 24 in from each edge on a phone (clearing side safe areas),
+    /// a centred strip on a computer.
     pub fn setup_column(&self) -> (f32, f32) {
         let d = self.density;
-        let w = (self.width - 2.0 * SETUP_SIDE_DP * d).clamp(1.0, 440.0 * d);
-        ((self.width - w) * 0.5, w)
+        let avail = (self.width - self.left_ins - self.right_ins).max(1.0);
+        let w = (avail - 2.0 * SETUP_SIDE_DP * d).clamp(1.0, 440.0 * d);
+        (self.left_ins + (avail - w) * 0.5, w)
     }
 
     pub fn setup_title(page: SetupPage) -> &'static str {
@@ -857,17 +859,6 @@ impl AppState {
     /// Everything on the current page. The text sizes that decide how tall a paragraph is come
     /// from `setup_lines`, which the drawing keeps up to date from the real text widths.
     pub fn setup_layout(&self) -> SetupLayout {
-        let roomy = self.setup_layout_with(false);
-        if roomy.content_bottom <= roomy.view_bottom {
-            return roomy;
-        }
-        // A short window: the gaps between things shrink so that as much as possible shows
-        // without scrolling.
-        self.setup_layout_with(true)
-    }
-
-    fn setup_layout_with(&self, tight: bool) -> SetupLayout {
-        let g = |v: f32| if tight { v * 0.3 } else { v };
         let page = self.setup_page().unwrap_or(SetupPage::Welcome);
         let d = self.density;
         let (x, w) = self.setup_column();
@@ -931,40 +922,94 @@ impl AppState {
             l.view_top = l.dots.y + l.dots.h + 16.0 * d;
         }
 
-        // Content, from the top.
-        let mut y = l.view_top;
+        // Smooth vertical spacing from available height and safe areas (never a sudden cliff).
+        let avail_h = (l.view_bottom - l.view_top).max(1.0);
         let title_h = lines(0) * LINE_TITLE * d;
         let body_h = if has_body { lines(1) * LINE_BODY * d } else { 0.0 };
-        let body_gap = |gap: f32| if has_body { gap * d } else { 0.0 };
+        let body_gap = |gap: f32| if has_body { gap } else { 0.0 };
+
+        let mut y = l.view_top;
+        let mut foot_pad = 8.0 * d;
         match page {
             SetupPage::Welcome => {
-                y += g(if head { 24.0 } else { 100.0 }) * d;
-                // A short window (big-screen mode) gets a smaller logo, so Welcome fits whole.
                 let lg = if head { 40.0 } else { 88.0 };
-                l.logo = Rect::new(centre - lg * 0.5 * d, y, lg * d, lg * d);
-                y += l.logo.h + g(28.0) * d;
-                l.title = Rect::new(x, y, w, title_h);
-                y += title_h + body_gap(12.0);
-                l.body = Rect::new(x, y, w, body_h);
-                y += body_h + g(20.0) * d;
-                // Two small look cards side by side; tapping one switches the look at once.
-                let cw = (w - 12.0 * d) * 0.5;
-                l.looks = [Rect::new(x, y, cw, LOOK_CARD_DP * d), Rect::new(x + cw + 12.0 * d, y, cw, LOOK_CARD_DP * d)];
-                y += LOOK_CARD_DP * d;
-                if !head {
-                    y += g(20.0) * d;
+                let fixed_h = lg * d + title_h + body_h + LOOK_CARD_DP * d + if head { 0.0 } else { 28.0 * d };
+                let gaps_dp = if head {
+                    24.0 + 28.0 + body_gap(12.0) + 20.0
+                } else {
+                    28.0 + body_gap(12.0) + 20.0 + 20.0
+                };
+                if head {
+                    let roomy = fixed_h + gaps_dp * d + foot_pad;
+                    let s = if roomy <= avail_h { 1.0 } else { ((avail_h - fixed_h - foot_pad) / (gaps_dp * d)).clamp(0.3, 1.0) };
+                    y += 24.0 * s * d;
+                    l.logo = Rect::new(centre - lg * 0.5 * d, y, lg * d, lg * d);
+                    y += l.logo.h + 28.0 * s * d;
+                    l.title = Rect::new(x, y, w, title_h);
+                    y += title_h + body_gap(12.0) * s * d;
+                    l.body = Rect::new(x, y, w, body_h);
+                    y += body_h + 20.0 * s * d;
+                    let cw = (w - 12.0 * d) * 0.5;
+                    l.looks = [Rect::new(x, y, cw, LOOK_CARD_DP * d), Rect::new(x + cw + 12.0 * d, y, cw, LOOK_CARD_DP * d)];
+                    y += LOOK_CARD_DP * d;
+                } else {
+                    let natural_h = fixed_h + gaps_dp * d;
+                    let min_top = (avail_h * 0.04).clamp(6.0 * d, 16.0 * d);
+                    let spare = (avail_h - natural_h - foot_pad).max(0.0);
+                    let s = if natural_h + foot_pad + 8.0 * d <= avail_h {
+                        1.0
+                    } else {
+                        ((avail_h - fixed_h - min_top - 4.0 * d) / (gaps_dp * d)).clamp(0.3, 1.0)
+                    };
+                    let top_gap = if s >= 1.0 {
+                        (spare * 0.42).clamp(8.0 * d, 140.0 * d).min(spare)
+                    } else {
+                        min_top
+                    };
+                    if s < 1.0 {
+                        foot_pad = 4.0 * d;
+                    }
+                    y += top_gap;
+                    l.logo = Rect::new(centre - lg * 0.5 * d, y, lg * d, lg * d);
+                    y += l.logo.h + 28.0 * s * d;
+                    l.title = Rect::new(x, y, w, title_h);
+                    y += title_h + body_gap(12.0) * s * d;
+                    l.body = Rect::new(x, y, w, body_h);
+                    y += body_h + 20.0 * s * d;
+                    let cw = (w - 12.0 * d) * 0.5;
+                    l.looks = [Rect::new(x, y, cw, LOOK_CARD_DP * d), Rect::new(x + cw + 12.0 * d, y, cw, LOOK_CARD_DP * d)];
+                    y += LOOK_CARD_DP * d + 20.0 * s * d;
                     l.counter = Rect::new(x, y, w, 16.0 * d);
                     l.dots = Rect::new(centre - dots_w * 0.5, y + 22.0 * d, dots_w, 6.0 * d);
                     y = l.dots.y + l.dots.h;
                 }
             }
             SetupPage::Done => {
-                y += g(if head { 16.0 } else { 40.0 }) * d;
+                let note_h = if self.setup_done_note().is_some() { 12.0 * d + lines(2) * 16.0 * d } else { 0.0 };
+                let card_h = 3.0 * DONE_ROW_DP * d + 2.0 * d;
+                let fixed_h = title_h + body_h + card_h + note_h + if head { 0.0 } else { 28.0 * d };
+                let gaps_dp = if head { 16.0 + body_gap(8.0) + 24.0 } else { body_gap(8.0) + 24.0 + 24.0 };
+                let (top_gap, s) = if head {
+                    let roomy = fixed_h + gaps_dp * d + foot_pad;
+                    let s = if roomy <= avail_h { 1.0 } else { ((avail_h - fixed_h - foot_pad) / (gaps_dp * d)).clamp(0.3, 1.0) };
+                    (16.0 * s * d, s)
+                } else {
+                    let natural_h = fixed_h + gaps_dp * d;
+                    let spare = (avail_h - natural_h - foot_pad).max(0.0);
+                    if natural_h + foot_pad + 16.0 * d <= avail_h {
+                        ((spare * 0.25).clamp(16.0 * d, 56.0 * d).min(spare), 1.0)
+                    } else {
+                        let min_top = 12.0 * d;
+                        foot_pad = 4.0 * d;
+                        (min_top, ((avail_h - fixed_h - min_top - foot_pad) / (gaps_dp * d)).clamp(0.3, 1.0))
+                    }
+                };
+                y += top_gap;
                 l.title = Rect::new(x, y, w, title_h);
-                y += title_h + body_gap(8.0);
+                y += title_h + body_gap(8.0) * s * d;
                 l.body = Rect::new(x, y, w, body_h);
-                y += body_h + g(24.0) * d;
-                l.done_card = Rect::new(x, y, w, 3.0 * DONE_ROW_DP * d + 2.0 * d);
+                y += body_h + 24.0 * s * d;
+                l.done_card = Rect::new(x, y, w, card_h);
                 for (i, row) in l.done_rows.iter_mut().enumerate() {
                     *row = Rect::new(x, y + i as f32 * (DONE_ROW_DP + 1.0) * d, w, DONE_ROW_DP * d);
                 }
@@ -975,46 +1020,63 @@ impl AppState {
                     y += l.done_note.h;
                 }
                 if !head {
-                    y += g(24.0) * d;
+                    y += 24.0 * s * d;
                     l.counter = Rect::new(x, y, w, 16.0 * d);
                     l.dots = Rect::new(centre - dots_w * 0.5, y + 22.0 * d, dots_w, 6.0 * d);
                     y = l.dots.y + l.dots.h;
                 }
             }
             SetupPage::Restored => {
-                y += g(40.0) * d;
+                let fixed_h = title_h + body_h;
+                let natural_h = fixed_h + 8.0 * d;
+                let spare = (avail_h - natural_h).max(0.0);
+                let top_gap = if natural_h + 24.0 * d <= avail_h {
+                    (spare * 0.28).clamp(20.0 * d, 64.0 * d)
+                } else {
+                    16.0 * d
+                };
+                y += top_gap;
                 l.title = Rect::new(x, y, w, title_h);
                 y += title_h + 8.0 * d;
                 l.body = Rect::new(x, y, w, body_h);
                 y += body_h;
             }
             _ => {
-                y += g(24.0) * d;
+                let top_gap = if avail_h >= 460.0 * d { 24.0 * d } else { (12.0 + 12.0 * ((avail_h / d - 340.0) / 120.0).clamp(0.0, 1.0)) * d };
+                y += top_gap;
                 l.title = Rect::new(x, y, w, title_h);
-                y += title_h + body_gap(10.0);
+                y += title_h + body_gap(10.0) * d;
                 l.body = Rect::new(x, y, w, body_h);
                 y += body_h;
             }
         }
+        let sub_gap = |v: f32| if avail_h >= 460.0 * d { v * d } else { (v * (0.55 + 0.45 * ((avail_h / d - 320.0) / 140.0).clamp(0.0, 1.0))) * d };
         match page {
             SetupPage::Welcome | SetupPage::Done | SetupPage::Restored => {}
             SetupPage::Storage => {
-                y += g(24.0) * d;
+                y += sub_gap(24.0);
                 l.folder_row = Rect::new(x, y, w, 68.0 * d);
                 l.folder_card = Rect::new(x, y, w, 68.0 * d);
-                y += l.folder_card.h + g(14.0) * d;
+                y += l.folder_card.h + sub_gap(14.0);
                 let c0 = y;
                 l.row_auto = Rect::new(x, y, w, 66.0 * d);
                 l.toggle = Rect::new(x + w - 16.0 * d - 46.0 * d, y + 19.0 * d, 46.0 * d, 28.0 * d);
                 y += 67.0 * d;
-                l.row_often = Rect::new(x, y, w, 88.0 * d);
                 let mut cx = x + 16.0 * d;
+                let mut cy = y + 42.0 * d;
+                let max_cx = x + w - 16.0 * d;
                 for (i, hours) in SETUP_EVERY.iter().enumerate() {
                     let cw = auto_backup_label(*hours).chars().count() as f32 * 6.7 * d + 28.0 * d;
-                    l.chips[i] = Rect::new(cx, y + 42.0 * d, cw, 32.0 * d);
+                    if i > 0 && cx + cw > max_cx {
+                        cx = x + 16.0 * d;
+                        cy += 40.0 * d;
+                    }
+                    l.chips[i] = Rect::new(cx, cy, cw, 32.0 * d);
                     cx += cw + 8.0 * d;
                 }
-                y += 89.0 * d;
+                let often_h = (cy - y) + 32.0 * d + 14.0 * d;
+                l.row_often = Rect::new(x, y, w, often_h);
+                y += often_h + d;
                 l.row_keep = Rect::new(x, y, w, 66.0 * d);
                 let by = y + 16.0 * d;
                 l.keep_more = Rect::new(x + w - 16.0 * d - 34.0 * d, by, 34.0 * d, 34.0 * d);
@@ -1023,7 +1085,7 @@ impl AppState {
                 l.backup_card = Rect::new(x, c0, w, y - c0);
             }
             SetupPage::Lists => {
-                y += g(26.0) * d;
+                y += sub_gap(26.0);
                 for i in 0..2 {
                     l.labels[i] = Rect::new(x, y, w, 17.0 * d);
                     y += 17.0 * d + 8.0 * d;
@@ -1036,14 +1098,14 @@ impl AppState {
                     } else {
                         l.notes[i] = Rect::new(x, y, w, 0.0);
                     }
-                    y += g(22.0) * d;
+                    y += sub_gap(22.0);
                 }
-                y -= g(22.0) * d;
+                y -= sub_gap(22.0);
             }
             SetupPage::Languages => {
-                y += g(20.0) * d;
+                y += sub_gap(20.0);
                 l.search = Rect::new(x, y, w, 40.0 * d);
-                y += 40.0 * d + g(14.0) * d;
+                y += 40.0 * d + sub_gap(14.0);
                 let rows = self.setup_language_options().len().max(1);
                 let c0 = y;
                 for i in 0..rows {
@@ -1053,7 +1115,7 @@ impl AppState {
                 l.lang_card = Rect::new(x, c0, w, y - c0);
             }
         }
-        l.content_bottom = y + if tight { 0.0 } else { 8.0 * d };
+        l.content_bottom = y + foot_pad;
         l
     }
 

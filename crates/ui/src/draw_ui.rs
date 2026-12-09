@@ -2132,15 +2132,7 @@ fn draw_person_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
 pub(crate) fn draw_check_circle_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
     batch.rect(Rect::new(cx - 10.5 * d, cy - 10.5 * d, 21.0 * d, 21.0 * d), col.with_alpha(0.18), 10.5 * d);
     batch.outline_raw(Rect::new(cx - 10.5 * d, cy - 10.5 * d, 21.0 * d, 21.0 * d), col, 10.5 * d, 1.6 * d);
-    // Crisp Dark Holo checkmark
-    for step in 0..4 {
-        let s = step as f32 * 1.1 * d;
-        batch.rect(Rect::new(cx - 5.2 * d + s, cy - 0.3 * d + s, 2.1 * d, 2.1 * d), col, 0.5 * d);
-    }
-    for step in 0..7 {
-        let s = step as f32 * 1.15 * d;
-        batch.rect(Rect::new(cx - 2.0 * d + s, cy + 2.8 * d - s, 2.1 * d, 2.1 * d), col, 0.5 * d);
-    }
+    crate::glass::draw_check(batch, cx, cy, 12.0 * d, 1.8 * d, col);
 }
 
 /// A tab's icon, drawn as the boards draw it: a 22 dp outline icon (stroke 1.9 on a 24 grid,
@@ -6286,9 +6278,9 @@ pub(crate) fn draw_settings_row(
 }
 
 /// A small picture of one look inside `c`, drawn with that look's own colours.
-pub(crate) fn draw_look_preview(batch: &mut Batch, p: &Palette, c: Rect, d: f32) {
+pub(crate) fn draw_look_preview(batch: &mut Batch, p: &Palette, c: Rect, d: f32, outer_r_px: f32) {
     let pv = Rect::new(c.x, c.y, c.w, c.h - 34.0 * d);
-    let rad = p.r_card * 0.5 * d;
+    let rad = if p.round { outer_r_px.max(p.r_card * 0.5 * d) } else { 0.0 };
     batch.rect(pv, Rgba::hex(p.bg), rad);
     let pad = 10.0 * d;
     // Top tabs.
@@ -6336,8 +6328,9 @@ fn draw_appearance_head(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         // Classic stays square; only the miniature inside shows Modern's corners.
         let rad = pal.r_card * d;
         batch.rect(*c, Rgba::hex(pal.card), rad);
-        let inner = Rect::new(c.x + 8.0 * d, c.y + 8.0 * d, c.w - 16.0 * d, c.h - 16.0 * d);
-        draw_look_preview(batch, p, inner, d);
+        let pad = if pal.round { 12.0 * d } else { 8.0 * d };
+        let inner = Rect::new(c.x + pad, c.y + pad, c.w - 2.0 * pad, c.h - pad - 8.0 * d);
+        draw_look_preview(batch, p, inner, d, (rad - pad).max(0.0));
         r.text(gl, batch, name, c.x + 14.0 * d, c.y + c.h - 14.0 * d, pal.px(Role::RowTitle, d), c.w - 56.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         if on {
             batch.outline(*c, Rgba::hex(pal.accent), rad, 2.0 * d);
@@ -7554,9 +7547,12 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
             let on = st.settings.look == look;
             let rad = pal.r_card * d;
             batch.rect(c, Rgba::hex(pal.card), rad);
-            // The Appearance card, scaled down: the miniature on top, the name under it.
-            draw_look_preview(batch, p, Rect::new(c.x + 6.0 * d, c.y + 6.0 * d, c.w - 12.0 * d, c.h - 12.0 * d - 2.0 * d), d * 0.62);
-            r.text(gl, batch, name, c.x + 10.0 * d, c.y + c.h - 10.0 * d, pal.px(Role::RowDesc, d), c.w - 44.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+            // The Appearance card, scaled down: inset far enough from the card's corner curve so
+            // even Classic's square miniature clears it cleanly.
+            let pad = if pal.round { 12.0 * d } else { 8.0 * d };
+            let pv_h = c.h - pad - 2.0 * d;
+            draw_look_preview(batch, p, Rect::new(c.x + pad, c.y + pad, c.w - 2.0 * pad, pv_h), d * 0.62, (rad - pad).max(0.0));
+            r.text(gl, batch, name, c.x + 12.0 * d, c.y + c.h - 10.0 * d, pal.px(Role::RowDesc, d), c.w - 44.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
             if on {
                 batch.outline(c, accent, rad, 2.0 * d);
                 draw_check_circle_icon(batch, c.x + c.w - 16.0 * d, c.y + c.h - 15.0 * d, d * 0.8, accent);
@@ -7624,10 +7620,10 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
                 (last, place, "Change")
             };
             let aw = r.measure(action, pal.px(Role::Button, d), 100.0 * d, pal.weight(Role::Button));
-            let tw = w - 68.0 * d - 16.0 * d - aw - 18.0 * d;
+            let tw = w - 68.0 * d - 12.0 * d - aw - 16.0 * d;
             setup_line(gl, r, batch, &name, row.x + 68.0 * d, row.y + 15.0 * d, 18.0 * d, pal.px(Role::RowTitle, d), tw, text_c, pal.weight(Role::RowTitle));
             setup_line(gl, r, batch, &place, row.x + 68.0 * d, row.y + 35.0 * d, 18.0 * d, pal.px(Role::RowDesc, d), tw, sub_c, pal.weight(Role::RowDesc));
-            setup_line(gl, r, batch, action, row.x + w - 18.0 * d - aw, row.y, 68.0 * d, pal.px(Role::Button, d), aw + 4.0 * d, accent, pal.weight(Role::Button));
+            setup_line(gl, r, batch, action, row.x + w - 16.0 * d - aw, row.y, 68.0 * d, pal.px(Role::Button, d), aw + 4.0 * d, accent, pal.weight(Role::Button));
 
             let card2 = up(l.backup_card);
             batch.rect(card2, Rgba::hex(pal.card), card_r);

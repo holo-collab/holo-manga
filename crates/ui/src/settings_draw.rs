@@ -348,7 +348,7 @@ fn draw_wide_look_cards(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         let on = st.settings.look == look;
         batch.rect(*c, Rgba::hex(pal.bg), 0.0);
         let inner = Rect::new(c.x + 8.0 * d, c.y + 8.0 * d, c.w - 16.0 * d, c.h - 16.0 * d);
-        crate::draw_ui::draw_look_preview(batch, p, inner, d);
+        crate::draw_ui::draw_look_preview(batch, p, inner, d, 0.0);
         r.text(gl, batch, name, c.x + 14.0 * d, c.y + c.h - 14.0 * d, pal.px(Role::RowTitle, d), c.w - 56.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         if on {
             batch.outline(*c, Rgba::hex(pal.accent), 0.0, 2.0 * d);
