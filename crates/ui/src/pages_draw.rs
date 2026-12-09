@@ -139,8 +139,8 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     st.updates_note();
     let note = std::mem::take(&mut st.updates_note_cache.2);
     let (mut key, mut line) = (std::mem::take(&mut st.key_buf), std::mem::take(&mut st.note_buf));
-    let (see_why, aem) = ("See why", pal.px(Role::SectionLabel, d));
-    let see_why_w = st.cached_text_w(see_why, aem, || r.measure(see_why, aem, 200.0 * d, pal.weight(Role::SectionLabel)));
+    let (see_why, aem) = ("See why", pal.px(Role::Meta, d));
+    let see_why_w = st.cached_text_w(see_why, aem, || r.measure(see_why, aem, 200.0 * d, pal.weight(Role::Meta)));
     let mut next_group = groups.iter().flat_map(|(_, g)| g.iter());
     let mut first_in_day = true;
     for cell in view.cells.iter() {
@@ -247,10 +247,10 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
 /// "3 failed to update" with "See why" at the end, as a note line.
 #[allow(clippy::too_many_arguments)]
 fn draw_errors_note(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, words: &str, action: &str, action_w: f32) {
-    let (em, aem) = (pal.px(Role::Meta, d), pal.px(Role::SectionLabel, d));
+    let (em, aem) = (pal.px(Role::Meta, d), pal.px(Role::Meta, d));
     let room = (rect.w - action_w - 12.0 * d).max(8.0);
     r.text(gl, batch, words, rect.x, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(pal.red), pal.weight(Role::Meta));
-    r.text(gl, batch, action, rect.x + rect.w - action_w, label_baseline(rect.y, rect.h, aem), aem, action_w + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
+    r.text(gl, batch, action, rect.x + rect.w - action_w, label_baseline(rect.y, rect.h, aem), aem, action_w + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Meta));
 }
 
 // ---- History ----
