@@ -701,17 +701,8 @@ fn draw_page_wait(
         }
         return;
     }
-    // Modern's loading page is quiet, as the kit's are: the large indicator in the middle of the
-    // screen and, once the download's progress is known, the thin bar under it. The page's
-    // number is in the corner count already, so no words. Classic keeps its words and a flat bar.
-    if pal.round && !pal.square {
-        draw_spinner(batch, pal, animating, phase, cx, cy, crate::loading::LARGE_DP * d);
-        if let Some(p) = progress.filter(|p| *p > 0) {
-            let bw = 140.0 * d;
-            draw_progress_bar(batch, pal, cx - bw * 0.5, cy + (crate::loading::LARGE_DP * 0.5 + 20.0) * d, bw, crate::loading::BAR_DP * d, p as f32 / 100.0);
-        }
-        return;
-    }
+    // Both looks say which page is loading ("Page 3", with the percentage once known) under the indicator; Modern's bar is
+    // the round one, Classic's flat.
     draw_spinner(batch, pal, animating, phase, cx, cy - 22.0 * d, crate::loading::LARGE_DP * d);
     let lbl = match progress {
         Some(p) if p > 0 => format!("Page {page_no}{SEP}{p}%"),
@@ -720,6 +711,12 @@ fn draw_page_wait(
     let lw = r.measure(&lbl, pal.px(Role::Body, d), wide, pal.weight(Role::Body));
     r.text(gl, batch, &lbl, cx - lw * 0.5, cy + 20.0 * d, pal.px(Role::Body, d), wide, Rgba::hex(pal.sub), pal.weight(Role::Body));
     let bw = 160.0 * d;
+    if pal.round && !pal.square {
+        if let Some(p) = progress.filter(|p| *p > 0) {
+            draw_progress_bar(batch, pal, cx - bw * 0.5, cy + 32.0 * d, bw, crate::loading::BAR_DP * d, p as f32 / 100.0);
+        }
+        return;
+    }
     draw_progress_bar(batch, pal, cx - bw * 0.5, cy + 32.0 * d, bw, crate::loading::CLASSIC_BAR_DP * d, progress.unwrap_or(0) as f32 / 100.0);
 }
 

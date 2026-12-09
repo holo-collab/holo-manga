@@ -47,7 +47,12 @@ impl AppState {
 
     /// The header's parts in Modern (the round X closes the sheet).
     pub fn reader_sheet_bar(&self) -> glass_parts::SheetBar {
-        glass_parts::sheet_bar(self.reader_sheet_rect(), self.density)
+        let mut bar = glass_parts::sheet_bar(self.reader_sheet_rect(), self.density);
+        if self.desktop {
+            // No drag handle on a computer: nothing there drags.
+            bar.grab.w = 0.0;
+        }
+        bar
     }
 
     pub fn reader_sheet_rect(&self) -> Rect {
@@ -55,6 +60,12 @@ impl AppState {
         let rows = self.reader_sheet_rows_list();
         let h = self.reader_sheet_head() + rows.iter().map(|&r| self.sheet_row_h(r)).sum::<f32>() + 12.0 * d + 8.0 * d;
         let w = (self.width - 16.0 * d).min(440.0 * d);
+        if self.desktop {
+            // A computer's panel hangs from the settings button, its right edge on the button's.
+            let b = self.reader_settings_button();
+            let x = (b.x + b.w - w).clamp(8.0 * d, (self.width - w - 8.0 * d).max(8.0 * d));
+            return Rect::new(x, b.y + b.h + 8.0 * d, w, h);
+        }
         let bottom = self.height - self.bot_ins - 8.0 * d;
         Rect::new((self.width - w) * 0.5, bottom - h, w, h)
     }
