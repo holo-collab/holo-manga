@@ -312,6 +312,12 @@ impl Batch {
         self.push(r, color.premul(), [0.0; 4], [sq(radius), 0.0, 0.0, KIND_SHAPE], [0.0; 4]);
     }
 
+    /// A rounded rectangle that square mode leaves alone: a miniature of the other look inside a picture
+    /// (Appearance's Modern tile on Classic's flat page).
+    pub fn rect_raw(&mut self, r: Rect, color: Rgba, radius: f32) {
+        self.push(r, color.premul(), [0.0; 4], [radius, 0.0, 0.0, KIND_SHAPE], [0.0, 0.0, radius, 1.0]);
+    }
+
     /// A rectangle with one radius on its top corners and another on its bottom ones: a row
     /// in the middle of a card is square, the first and last carry the card's corners.
     pub fn rect_tb(&mut self, r: Rect, color: Rgba, top: f32, bottom: f32) {

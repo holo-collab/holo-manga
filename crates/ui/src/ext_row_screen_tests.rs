@@ -74,7 +74,7 @@ fn check_rows(r: &mut Renderer, st: &AppState, name: &str) {
         match more {
             Some(m) => {
                 assert!(e.installed_code > 0);
-                assert!((main.x - (m.x + m.w) - 8.0 * d).abs() < 0.5, "{name} {}: 8 dp between the two buttons", e.name);
+                assert!((main.x - (m.x + m.w) - manga_core::ui::EXT_ROW_MORE_GAP_DP * d).abs() < 0.5, "{name} {}: the shared gap between the two buttons", e.name);
                 assert!(m.y == main.y && m.h == main.h, "{name} {}: level with the text button", e.name);
                 // The words end before the more button, with the gap.
                 let words_right = fx + fw - (if st.glass_page() { 164.0 } else { 168.0 }) * d - 0.0;

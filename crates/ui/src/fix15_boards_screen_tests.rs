@@ -311,7 +311,7 @@ fn long_lists_under_more_scroll_clear_of_the_bar() {
         st.push_screen(Screen::Categories);
         let _ = shot(&gl, &mut r, &mut pages, &mut st);
         let d = st.density;
-        let need = st.deep_total_h(st.categories.len(), 58.0 * d) - (st.page_bottom() - st.header_bottom());
+        let need = st.deep_total_h(st.categories.len(), manga_core::ui::glass_parts::ROW_MIN_ONE_DP * d) - (st.page_bottom() - st.header_bottom());
         assert!(st.max_scroll >= need - 0.5, "{v} categories: the list can be scrolled {} px, to clear the bar it needs {need}", st.max_scroll);
 
         let (_db, mut st) = blank(size, look, dark);
