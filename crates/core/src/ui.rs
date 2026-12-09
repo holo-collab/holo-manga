@@ -4616,6 +4616,8 @@ impl AppState {
             Screen::PrivateLibrary if self.glass_page() && self.phone_layout() => Some(MainTab::More),
             // Every page the More list opens (and every page in Settings): More stays lit.
             Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads | Screen::Addons | Screen::Categories | Screen::Translations | Screen::TrackingLog | Screen::TrackingLinkLibrary if self.glass_page() && self.phone_layout() => Some(MainTab::More),
+            // The pages a main tab opens (its lists, its languages, what went wrong): the tab they came from stays lit.
+            Screen::Extensions | Screen::Languages | Screen::UpdateErrors if self.glass_page() && self.phone_layout() => Some(self.home_tab()),
             // The tab the title was opened from stays lit.
             Screen::MangaDetail if self.glass_page() && self.phone_layout() => Some(self.home_tab()),
             _ => None,

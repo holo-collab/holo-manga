@@ -388,6 +388,7 @@ fn draw_app_frame(
         Screen::Languages => {
             draw_languages(gl, r, batch, st);
             draw_sub_header_with_search(gl, r, batch, st, "Languages", false, true);
+            draw_subpage_bar(gl, r, batch, st, screen);
         }
         Screen::SourceFilters => {
             draw_source_filters(gl, r, batch, st);
@@ -398,12 +399,14 @@ fn draw_app_frame(
             draw_update_errors(gl, r, batch, st);
             let title = format!("Update errors ({})", st.update_errors.len());
             draw_sub_header(gl, r, batch, st, &title, &[]);
+            draw_subpage_bar(gl, r, batch, st, screen);
         }
         Screen::Extensions => {
             let hb = st.header_bottom();
-            let view_h = (st.height - st.bot_ins - hb).max(1.0);
+            let view_h = (st.page_bottom() - hb).max(1.0);
             draw_repos_body(gl, r, batch, st, hb, view_h);
             draw_sub_header(gl, r, batch, st, "Extension repositories", &["Add repo"]);
+            draw_subpage_bar(gl, r, batch, st, screen);
         }
         Screen::Categories => {
             draw_categories(gl, r, batch, st);
