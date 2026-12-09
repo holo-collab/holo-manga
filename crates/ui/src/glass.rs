@@ -998,8 +998,10 @@ pub(crate) fn draw_scrim(batch: &mut Batch, pal: &Palette, screen: Rect) {
 
 /// The glass of a bottom sheet with its grab handle. Words inside it are the ink colour.
 #[allow(dead_code)] // built with its tests; the screens that use it come in later tasks
-pub(crate) fn draw_sheet_frame(batch: &mut Batch, pal: &Palette, d: f32, sheet: Rect, fill: Fill, under: u32) {
-    glass_surface(batch, pal, d, sheet, gp::SHEET_R_DP * d, fill, under, true);
+pub(crate) fn draw_sheet_frame(batch: &mut Batch, pal: &Palette, d: f32, sheet: Rect, _fill: Fill, under: u32) {
+    // Like the question box, a sheet reads as solid: the blurred covers behind it never show through its rows, whatever
+    // Frosted glass says (the light rim stays).
+    glass_surface(batch, pal, d, sheet, gp::SHEET_R_DP * d, Fill::Solid, under, true);
     batch.rect(gp::sheet_grab(sheet, d), Rgba::hex(pal.off).with_alpha(pal.off_alpha), 2.5 * d);
 }
 

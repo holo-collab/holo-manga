@@ -131,7 +131,10 @@ pub(crate) fn finish(batch: &mut Batch, st: &AppState, view: &PopView, from: usi
         }));
     }
     let mut t = Batch::new();
-    glass::draw_menu_frame_live(&mut t, frame.pal, d, m, shape.radius, frame.fill, frame.under, live_of(&shape));
+    // A sheet or panel reads as solid, like the question box: the blurred covers behind it never show through its
+    // rows (a menu keeps the glass).
+    let fill = if view.panel.is_some() && frame.fill != Fill::Over { Fill::Solid } else { frame.fill };
+    glass::draw_menu_frame_live(&mut t, frame.pal, d, m, shape.radius, fill, frame.under, live_of(&shape));
     before.extend_from_slice(t.range(0, t.len()));
 
     let words = shape.words;
