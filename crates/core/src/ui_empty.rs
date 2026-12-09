@@ -170,18 +170,31 @@ impl AppState {
 
     /// The Extensions page with no list added: "No extension lists yet" and one button, Add a list.
     /// With a list added but nothing installed the page keeps its rows.
+    /// With a list added and nothing loaded from it: "No extensions found", Refresh, and a way to the lists.
     pub fn extensions_empty_page(&self) -> Option<EmptyPage> {
-        if self.screen != Screen::Main(MainTab::Browse) || self.browse_subtab != BrowseSubTab::Extensions || !self.repos.is_empty() || !self.repo_extensions.is_empty() {
+        if self.screen != Screen::Main(MainTab::Browse) || self.browse_subtab != BrowseSubTab::Extensions || !self.repo_extensions.is_empty() {
             return None;
         }
-        Some(self.one_button_page(EmptyIcon::Compass, "No extension lists yet", "", Some("Add a list")))
+        if self.repos.is_empty() {
+            return Some(self.one_button_page(EmptyIcon::Compass, "No extension lists yet", "", Some("Add a list")));
+        }
+        Some(self.empty_page(EmptyIcon::Compass, "No extensions found", "", Some("Refresh"), Some("Extension repositories")))
     }
 
     /// A tap on the Extensions page's empty state: true when it was on the button (which opens the repositories page).
     pub(crate) fn extensions_empty_tap(&mut self, x: f32, y: f32) -> bool {
         let Some(p) = self.extensions_empty_page() else { return false };
-        if p.layout.open.contains(x, y) {
+        if p.layout.second.contains(x, y) {
             self.open_extension_repos();
+        } else if p.layout.open.contains(x, y) {
+            if self.repos.is_empty() {
+                self.open_extension_repos();
+            } else {
+                // Refresh: ask each list again.
+                for repo in self.repos.clone() {
+                    self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
+                }
+            }
         }
         true
     }

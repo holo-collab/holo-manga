@@ -302,6 +302,12 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
             if o.page == "extensions-nolists" {
                 st.repos.clear();
             }
+            if o.page == "extensions-empty" {
+                // Nothing loaded, so nothing is known to be installed either: the side panel agrees with the page.
+                for s in st.sources.iter_mut() {
+                    s.pkg_name.clear();
+                }
+            }
             st.ext_lang_filter = "ALL".into();
             st.screen = Screen::Main(MainTab::Browse);
             st.browse_subtab = if o.page == "browse" { BrowseSubTab::Sources } else { BrowseSubTab::Extensions };
