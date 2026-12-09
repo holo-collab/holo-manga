@@ -103,8 +103,8 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
         r.text(gl, batch, name, c.x + 12.0 * d, y0 + tb * d, pal.px(Role::RowTitle, d), c.w - 24.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         if on {
             batch.outline(*c, Rgba::hex(pal.main), pal.r_card * d, 2.0 * d);
-            // The mark stands in the name's line, at the card's right, clear of the picture.
-            glass::draw_tick(batch, pal, d, c.x + c.w - 24.0 * d, y0 + 10.0 * d, true);
+            // The mark stands 12 in from the card's right and foot (clear of its corner curve), below the picture.
+            glass::draw_tick(batch, pal, d, c.x + c.w - 24.0 * d, c.y + c.h - 24.0 * d, true);
         } else {
             batch.outline(*c, Rgba::hex(pal.row_div), pal.r_card * d, 1.0 * d);
         }
@@ -333,8 +333,8 @@ fn draw_wide_look_cards(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
             r.text(gl, batch, name, c.x + 12.0 * d, y0 + tb * d, pal.px(Role::RowTitle, d), c.w - 24.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
             if on {
                 batch.outline(*c, Rgba::hex(pal.main), pal.r_card * d, 2.0 * d);
-                // The mark stands in the name's line, at the card's right, clear of the picture.
-                glass::draw_tick(batch, pal, d, c.x + c.w - 24.0 * d, y0 + 10.0 * d, true);
+                // The mark stands 12 in from the card's right and foot (clear of its corner curve), below the picture.
+                glass::draw_tick(batch, pal, d, c.x + c.w - 24.0 * d, c.y + c.h - 24.0 * d, true);
             } else {
                 batch.outline(*c, Rgba::hex(pal.row_div), pal.r_card * d, 1.0 * d);
             }
