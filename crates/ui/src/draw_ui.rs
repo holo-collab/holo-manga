@@ -4147,13 +4147,9 @@ fn draw_source_filters(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     let half = st.width * 0.5;
     let by = bar_top + 10.0 * d;
     let bh = 44.0 * d;
-    batch.outline(Rect::new(16.0 * d, by, half - 24.0 * d, bh), Rgba::hex(pal.accent), pill(pal, bh), 1.5 * d);
-    batch.rect(Rect::new(half + 8.0 * d, by, half - 24.0 * d, bh), Rgba::hex(pal.main), pill(pal, bh));
-    for (label, x0, col) in [("Reset", 16.0 * d, pal.accent), ("Filter", half + 8.0 * d, if pal.round { pal.on_main } else { pal.bar })] {
-        let bw = half - 24.0 * d;
-        let lw = r.measure(label, pal.px(Role::Button, d), bw, pal.weight(Role::Button));
-        r.text(gl, batch, label, x0 + (bw - lw) * 0.5, by + 27.0 * d, pal.px(Role::Button, d), bw, Rgba::hex(col), pal.weight(Role::Button));
-    }
+    let bw = half - 24.0 * d;
+    draw_button(gl, r, batch, pal, d, Rect::new(16.0 * d, by, bw, bh), "Reset", ButtonKind::Quiet, false);
+    draw_button(gl, r, batch, pal, d, Rect::new(half + 8.0 * d, by, bw, bh), "Filter", ButtonKind::Primary, false);
 }
 
 fn draw_migrate_source(

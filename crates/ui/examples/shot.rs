@@ -368,7 +368,7 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
         "languages" => {
             st.sources = vec![src(1, "Northwind Reader", "en"), src(3, "Paper Moon", "all"), src(4, "Quill and Ink", "es"), src(6, "Harbor Light", "ja"), src(8, "Fable Shelf", "fr")];
             st.repo_extensions = extensions("current", kind);
-            st.screen = Screen::Main(MainTab::More);
+            st.screen = Screen::Main(MainTab::Browse);
             st.push_screen(Screen::Languages);
         }
         "downloads" => {
