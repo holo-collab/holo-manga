@@ -7203,7 +7203,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         let label = st.player_error_words().1;
         batch.rect(b, Rgba::hex(0xFFFFFF).with_alpha(0.10), if modern { 22.0 * d } else { 0.0 });
         let lw = r.measure(&label, 14.0 * d, b.w - 16.0 * d, Weight::Bold);
-        r.text(gl, batch, &label, b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, 14.0 * d, b.w - 16.0 * d, Rgba::hex(0x33B5E5), Weight::Bold);
+        r.text(gl, batch, &label, b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, 14.0 * d, b.w - 16.0 * d, Rgba::hex(crate::media_draw::media_pal(st).accent), Weight::Bold);
     }
 
     if st.pop_glass() {
