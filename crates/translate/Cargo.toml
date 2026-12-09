@@ -8,6 +8,7 @@ description = "Reads the text on downloaded comic pages, has an online model of 
 name = "holo_translate"
 
 [dependencies]
+holo-logsafe = { path = "../logsafe" }
 anyhow = "1"
 log = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }

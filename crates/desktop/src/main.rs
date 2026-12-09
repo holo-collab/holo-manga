@@ -2834,7 +2834,7 @@ fn main() {
         _ => log::LevelFilter::Info,
     };
     let file = logfile::open(&data_dir()).map(Mutex::new);
-    let _ = log::set_logger(Box::leak(Box::new(Logger { level, file, terminal: !cfg!(windows) }))).map(|_| log::set_max_level(level));
+    let _ = log::set_logger(Box::leak(Box::new(holo_logsafe::Scrubbed(Logger { level, file, terminal: !cfg!(windows) })))).map(|_| log::set_max_level(level));
 
     let data = data_dir();
     if let Err(e) = std::fs::create_dir_all(&data) {

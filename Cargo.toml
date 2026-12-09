@@ -16,6 +16,7 @@ members = [
     "crates/track",
     "crates/packfile",
     "crates/sharpen",
+    "crates/logsafe",
 ]
 resolver = "2"
 

@@ -2331,7 +2331,8 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInit(
     android_logger::init_once(
         android_logger::Config::default()
             .with_max_level(log::LevelFilter::Info)
-            .with_tag("HoloManga"),
+            .with_tag("HoloManga")
+            .format(|f, r| std::fmt::Write::write_str(f, &holo_logsafe::scrub(&r.args().to_string()))),
     );
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         let vm = env.get_java_vm()?;
@@ -2360,7 +2361,8 @@ pub extern "system" fn Java_dev_mangareader_app_BackgroundHost_nativeStartBackgr
     android_logger::init_once(
         android_logger::Config::default()
             .with_max_level(log::LevelFilter::Info)
-            .with_tag("HoloManga"),
+            .with_tag("HoloManga")
+            .format(|f, r| std::fmt::Write::write_str(f, &holo_logsafe::scrub(&r.args().to_string()))),
     );
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         let vm = env.get_java_vm()?;

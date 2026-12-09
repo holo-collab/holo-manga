@@ -9,6 +9,7 @@ name = "holo-desktop"
 path = "src/main.rs"
 
 [dependencies]
+holo-logsafe = { path = "../logsafe" }
 zeroize = "1.8"
 manga-core = { path = "../core" }
 manga-draw = { path = "../draw" }

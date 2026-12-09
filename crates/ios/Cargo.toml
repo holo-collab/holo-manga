@@ -13,6 +13,7 @@ path = "src/main.rs"
 samples = ["manga-core/samples"]
 
 [dependencies]
+holo-logsafe = { path = "../logsafe" }
 manga-core = { path = "../core" }
 manga-draw = { path = "../draw" }
 manga-platform = { path = "../platform", features = ["wgpu"] }

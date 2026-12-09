@@ -1878,6 +1878,7 @@ dependencies = [
  "arboard",
  "gilrs",
  "holo-infer",
+ "holo-logsafe",
  "holo-packfile",
  "holo-rtx-player",
  "holo-sharpen",
@@ -1943,6 +1944,7 @@ dependencies = [
  "cc",
  "holo-ext-wasm",
  "holo-infer",
+ "holo-logsafe",
  "holo-packfile",
  "holo-sharpen",
  "holo-track",
@@ -1965,6 +1967,13 @@ dependencies = [
  "ureq",
  "wat",
  "wgpu",
+]
+
+[[package]]
+name = "holo-logsafe"
+version = "0.6.1"
+dependencies = [
+ "log",
 ]
 
 [[package]]
@@ -2031,6 +2040,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "holo-infer",
+ "holo-logsafe",
  "image",
  "libloading 0.8.9",
  "log",
@@ -2530,6 +2540,7 @@ dependencies = [
  "android_logger",
  "glow 0.18.0",
  "holo-av1",
+ "holo-logsafe",
  "holo-media",
  "holo-track",
  "holo-translate",

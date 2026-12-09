@@ -132,6 +132,9 @@ fn provider(data_dir: &Path, s: &Service) -> Result<Provider, String> {
     };
     let key = load_key(data_dir).ok_or("Set the service key in Settings")?;
     let effort = Some(s.effort.trim().to_string()).filter(|e| !e.is_empty());
+    // From here on no log line may carry the service's address or key.
+    holo_logsafe::secret_address(&s.address);
+    holo_logsafe::secret(&key);
     Ok(Provider { kind, address: s.address.trim().to_string(), key, model: s.model.trim().to_string(), effort })
 }
 
@@ -525,5 +528,24 @@ mod tests {
         j.service.kind = String::new();
         w.send(Job::Translate(j));
         assert_eq!(next(&rx), Event::Translated { chapter_id: 1, error: Some("Set up a translation service in Settings".into()), translated: 0 });
+    }
+}
+
+#[cfg(test)]
+mod logsafe_tests {
+    use super::*;
+
+    #[test]
+    fn the_log_line_for_a_job_and_its_failure_carry_no_host_or_key() {
+        let s = Service { kind: "openai".into(), address: "https://svc-host.logtest.example/v1".into(), model: "m".into(), effort: String::new() };
+        let dir = std::env::temp_dir().join(format!("holo-logsafe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        save_key(&dir, "sk-logtest-777999").unwrap();
+        let p = provider(&dir, &s).unwrap();
+        let job = TranslateJob { chapter_id: 1, dir: dir.clone(), script: Script::Japanese, language: "English".into(), pages: 4, pictures: false, service: s.clone() };
+        let line = format!("{} / POST {}/chat/completions failed (key {})", describe(&job, &p), p.address, p.key);
+        let out = holo_logsafe::scrub(&line);
+        assert!(!out.contains("svc-host.logtest.example") && !out.contains("sk-logtest-777999"), "{out}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

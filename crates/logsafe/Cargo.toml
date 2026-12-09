@@ -1,0 +1,11 @@
+[package]
+name = "holo-logsafe"
+version.workspace = true
+edition.workspace = true
+description = "Keeps secrets (a service's address and key, tokens, cookies, sign-in addresses) out of the app's log."
+
+[lib]
+name = "holo_logsafe"
+
+[dependencies]
+log = "0.4"

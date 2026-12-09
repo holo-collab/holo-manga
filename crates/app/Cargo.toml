@@ -4,6 +4,7 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+holo-logsafe = { path = "../logsafe" }
 libc = "0.2"
 
 [features]
