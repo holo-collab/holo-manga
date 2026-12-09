@@ -250,7 +250,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     let picking = st.selecting_chapters();
     let (tem, dem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
     let (tw, dw) = (pal.weight(Role::RowTitle), pal.weight(Role::RowDesc));
-    let (t_off, d_off) = gp::row_baselines_dp(gp::ROW_MIN_TWO_DP, 1);
+    let (t_off, d_off) = crate::parts::row_base(pal, gp::ROW_MIN_TWO_DP, 1);
     // On a computer the rows go up under the header (it washes them), so they are drawn to the top.
     let cull_top = if st.desk_under_glass() || st.title_two_pane() { 0.0 } else { hb };
     let first = (((cull_top - f.card.y) / f.row_h).floor().max(0.0)) as usize * f.cols;
@@ -636,10 +636,10 @@ fn draw_dl_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             }
         }
         if c.sub.is_empty() {
-            let (t, _) = gp::row_baselines_dp(gp::ROW_MIN_TWO_DP, 0);
+            let (t, _) = crate::parts::row_base(pal, gp::ROW_MIN_TWO_DP, 0);
             r.text(gl, batch, &c.title, g.text_x, row.y + t * d, tem, g.text_w, ink.with_alpha(alpha), pal.weight(Role::RowTitle));
         } else {
-            let (t, ds) = gp::row_baselines_dp(gp::ROW_MIN_TWO_DP, 1);
+            let (t, ds) = crate::parts::row_base(pal, gp::ROW_MIN_TWO_DP, 1);
             r.text(gl, batch, &c.title, g.text_x, row.y + t * d, tem, g.text_w, ink.with_alpha(alpha), pal.weight(Role::RowTitle));
             r.text(gl, batch, &c.sub, g.text_x, row.y + ds * d, dem, g.text_w, gink.with_alpha(alpha), pal.weight(Role::RowDesc));
         }

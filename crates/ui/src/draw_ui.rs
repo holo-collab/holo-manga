@@ -3289,7 +3289,7 @@ fn draw_main_content(
                     end = ry + rh;
                     [gap.then_some((0.0, 0.0, false)), Some((page_top + ry, rh, true))]
                 });
-                draw_row_cards_at(batch, pal, d, cx, cw, (hb, st.content_bottom()), rows.flatten(), PAGE_INSET, d);
+                draw_row_cards_at(batch, pal, d, cx, cw, (hb, st.content_bottom()), rows.flatten(), PAGE_INSET, 0.0);
             } else if modern {
                 // Wide: the groups are cards side by side; a group is a run of rows in one column.
                 let mut run: Option<(f32, f32, f32, f32)> = None;
@@ -5257,10 +5257,10 @@ fn draw_extensions_body(
         let mm = if pal.round { PAGE_INSET } else { 14.0 } * d;
         let (cx, cw) = st.ext_manage_frame();
         batch.rect(Rect::new(cx + mm, manage_y, cw - 2.0 * mm, mh), Rgba::hex(pal.card), pal.r_card * d);
-        r.text(gl, batch, "Extension repositories", cx + mm + 16.0 * d, manage_y + gp::row_baselines_dp(mh / d, 1).0 * d, pal.px(Role::RowTitle, d), cw - 80.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        r.text(gl, batch, "Extension repositories", cx + mm + 16.0 * d, manage_y + crate::parts::row_base(pal, mh / d, 1).0 * d, pal.px(Role::RowTitle, d), cw - 80.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         let n = st.repos.len();
         let sub = format!("{n} list{}", if n == 1 { "" } else { "s" });
-        r.text(gl, batch, &sub, cx + mm + 16.0 * d, manage_y + gp::row_baselines_dp(mh / d, 1).1 * d, pal.px(Role::RowDesc, d), cw - 80.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        r.text(gl, batch, &sub, cx + mm + 16.0 * d, manage_y + crate::parts::row_base(pal, mh / d, 1).1 * d, pal.px(Role::RowDesc, d), cw - 80.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         r.text(gl, batch, "›", cx + cw - mm - 26.0 * d, manage_y + mh * 0.5 + 6.0 * d, pal.px(Role::Heading, d), 20.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Heading));
     }
 }
@@ -6335,7 +6335,7 @@ fn draw_appearance_head(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     // to the room before the switch.
     let g = st.frosted_row_rect();
     let grid = gp::row_grid(st.card_row_rect(g), gp::RowLead::None, gp::RowEnd::Switch, d);
-    let (tb, _) = gp::row_baselines_dp(g.h / d, 0);
+    let (tb, _) = crate::parts::row_base(pal, g.h / d, 0);
     r.text(gl, batch, "Frosted glass", grid.text_x, g.y + tb * d, pal.px(Role::RowTitle, d), grid.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
     if let Some(e) = grid.end {
         glass::draw_switch(batch, pal, d, e, st.settings.frosted_glass);

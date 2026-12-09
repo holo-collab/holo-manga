@@ -45,7 +45,7 @@ pub(crate) fn draw_more_app_row(gl: &manga_platform::Gl, r: &mut Renderer, batch
     batch.rect(tile, Rgba::hex(pal.on_tint).with_alpha(pal.on_alpha), 8.0 * d);
     glass::draw_line_icon(batch, LineIcon::Book, tile.x + tile.w * 0.5, tile.y + tile.h * 0.5, 24.0 * d, Rgba::hex(pal.accent));
     let words = st.library_summary_words();
-    let (tb, db) = gp::row_baselines_dp(row.h / d, 1);
+    let (tb, db) = crate::parts::row_base(pal, row.h / d, 1);
     r.text(gl, batch, "Holo Manga", g.text_x, row.y + tb * d, pal.px(Role::RowTitle, d), g.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
     r.text(gl, batch, &words, g.text_x, row.y + db * d, pal.px(Role::RowDesc, d), g.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
 }
@@ -117,7 +117,7 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
     for (f, name, on) in rows {
         card(batch, pal, d, f);
         let fg = gp::row_grid(f, gp::RowLead::None, gp::RowEnd::Switch, d);
-        let (tb, _) = gp::row_baselines_dp(f.h / d, 0);
+        let (tb, _) = crate::parts::row_base(pal, f.h / d, 0);
         r.text(gl, batch, name, fg.text_x, f.y + tb * d, pal.px(Role::RowTitle, d), fg.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         if let Some(e) = fg.end {
             glass::draw_switch(batch, pal, d, e, on);
@@ -148,7 +148,7 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
             rule(batch, pal, d, row, row.y);
         }
         if value.is_empty() {
-            let (tb, _) = gp::row_baselines_dp(row.h / d, 0);
+            let (tb, _) = crate::parts::row_base(pal, row.h / d, 0);
             r.text(gl, batch, title, rg.text_x, row.y + tb * d, pal.px(Role::RowTitle, d), rg.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         } else {
             crate::parts::draw_row_text(gl, r, batch, pal, d, rg.text_x, row.y, rg.text_w, title, &value, 1, 0);
@@ -270,7 +270,7 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 };
                 let j = &st.download_jobs[i];
                 let bar_shift = if progress.is_some() { 5.0 } else { 0.0 };
-                let (tb, db) = gp::row_baselines_dp(p.row.h / d, lines);
+                let (tb, db) = crate::parts::row_base(pal, p.row.h / d, lines);
                 let (te, de) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
                 r.text(gl, batch, &j.manga.title, p.text_x, p.row.y + (tb - bar_shift) * d, te, p.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
                 let col = Rgba::hex(pal.sub);

@@ -101,7 +101,7 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
 
     let (tem, dem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
     let (tw, dw) = (pal.weight(Role::RowTitle), pal.weight(Role::RowDesc));
-    let (t_off, d_off) = gp::row_baselines_dp(spec.row_h / d, 1);
+    let (t_off, d_off) = crate::parts::row_base(pal, spec.row_h / d, 1);
     let (top, foot) = (f.list.y, f.list.y + f.list.h);
     let range = visible(spec);
     for i in range {

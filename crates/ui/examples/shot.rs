@@ -1039,7 +1039,8 @@ fn main() {
         "audit" => {
             let look = if args.iter().any(|a| a == "classic") { Look::Classic } else { Look::Modern };
             let mut counts = Vec::new();
-            for (name, size) in [("phone", "tall"), ("iphone", "tall-iphone"), ("desktop", "tall-desktop")] {
+            // The same three sizes, under the same names, as the spacing test.
+            for (name, size) in [("tall", "tall"), ("tall-iphone", "tall-iphone"), ("tall-desktop", "tall-desktop")] {
                 println!("\n=== {name} ===");
                 let all = audit_all(&gl, &mut r, &mut pages, look, size);
                 print_audit(name, &all);

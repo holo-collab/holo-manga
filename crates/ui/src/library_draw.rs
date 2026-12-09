@@ -280,7 +280,7 @@ pub(crate) fn draw_continue_card(gl: &manga_platform::Gl, r: &mut Renderer, batc
     let Some(item) = st.continue_items.first() else { return };
     let tx = thumb.x + thumb.w + 12.0 * d;
     let room = (play.x - 12.0 * d - tx).max(8.0);
-    let (tb, db) = gp::row_baselines_dp(card.h / d, 1);
+    let (tb, db) = crate::parts::row_base(pal, card.h / d, 1);
     r.text(gl, batch, &item.title, tx, card.y + tb * d, pal.px(Role::RowTitle, d), room, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
     r.text(gl, batch, &item.label, tx, card.y + db * d, pal.px(Role::RowDesc, d), room, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
     glass::draw_play_button(batch, pal, d, play);

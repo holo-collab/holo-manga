@@ -138,7 +138,7 @@ pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batc
                     crate::settings_draw::rule(batch, pal, d, Rect::new(g.x, y, g.w, h), y);
                 }
                 let grid = settings_row_grid(r, pal, d, Rect::new(g.x, y, g.w, h), &kind);
-                let (tb, db) = gp::row_baselines_dp(h / d, usize::from(has_sub));
+                let (tb, db) = crate::parts::row_base(pal, h / d, usize::from(has_sub));
                 (text_x, text_w, name_base, sub_base) = (grid.text_x, grid.text_w, y + tb * d, y + db * d);
                 if let Some(e) = grid.end {
                     match &row.end {

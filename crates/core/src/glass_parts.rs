@@ -263,12 +263,16 @@ pub const ROW_PAD_X_DP: f32 = 16.0;
 pub const ROW_PAD_Y_DP: f32 = 8.0;
 pub const ROW_GAP_DP: f32 = 12.0;
 pub const ROW_MIN_ONE_DP: f32 = 56.0;
-/// A two-line row's words (a 39 dp block, centred) have 11.6 dp of clear space to the row's edge in
-/// Modern and 13.3 in Classic (its words are smaller) when the row is 56 high; a one-line row with
-/// a switch has 14.0. At 59 the two looks have 13.1 and 14.8: both within 1 dp of the switch's,
-/// so a card that starts with one kind of row and ends with the other has the same space at its
-/// top and at its foot.
-pub const ROW_MIN_TWO_DP: f32 = 59.0;
+/// The clear space a switch leaves over and under it in a one-line row (14 dp).
+pub const SWITCH_CLEAR_DP: f32 = (ROW_MIN_ONE_DP - SWITCH_H_DP) * 0.5;
+/// From a name's baseline to the baseline of the grey line under it.
+pub const NAME_TO_DESC_DP: f32 = ROW_NAME_LINE_DP + 1.0 + ROW_DESC_LINE_DP * 0.5 + 0.36 * 13.0 - (ROW_NAME_LINE_DP * 0.5 + 0.36 * 17.0);
+/// The height of a two-line row's ink: the name's tallest letters down to the grey line's baseline.
+pub const TWO_LINE_INK_DP: f32 = TALL_LETTER_EM * 17.0 + NAME_TO_DESC_DP;
+/// A two-line row is as high as its ink and the same clear space over and under it as a switch
+/// has in a one-line row, so a card that begins with one kind of row and ends with the other has
+/// the same space at its top and at its foot, at every size (60, within a fifth of a dp of its parts; a test holds it).
+pub const ROW_MIN_TWO_DP: f32 = 60.0;
 /// A second line (13 dp text on an 18 dp line) after the first.
 pub const ROW_DESC_LINE_DP: f32 = 18.0;
 pub const LEAD_ICON_DP: f32 = 24.0;
@@ -309,11 +313,24 @@ pub fn row_min_dp(desc_lines: usize) -> f32 {
 }
 
 /// Where the name's and the first grey line's baselines go in a row `h` high with
-/// `desc_lines` grey lines, measured from the row's top (dp): the text block is centred.
+/// `desc_lines` grey lines, measured from the row's top (dp): the block of words is centred by its
+/// ink (the name's tallest letters down to the last baseline), so the clear space over it is the
+/// clear space under it.
 pub fn row_baselines_dp(h: f32, desc_lines: usize) -> (f32, f32) {
-    let block = ROW_NAME_LINE_DP + if desc_lines > 0 { 1.0 + desc_lines as f32 * ROW_DESC_LINE_DP } else { 0.0 };
-    let off = (h - block) * 0.5;
-    (off + ROW_NAME_LINE_DP * 0.5 + 0.36 * 17.0, off + ROW_NAME_LINE_DP + 1.0 + ROW_DESC_LINE_DP * 0.5 + 0.36 * 13.0)
+    row_baselines_for_em_dp(h, desc_lines, 17.0, 13.0)
+}
+
+/// The same for a name `name_em` and grey lines `desc_em` dp high (Classic's are smaller).
+pub fn row_baselines_for_em_dp(h: f32, desc_lines: usize, name_em: f32, desc_em: f32) -> (f32, f32) {
+    let n2d = ROW_NAME_LINE_DP + 1.0 + ROW_DESC_LINE_DP * 0.5 + 0.36 * desc_em - (ROW_NAME_LINE_DP * 0.5 + 0.36 * name_em);
+    if desc_lines == 0 {
+        // A name alone is centred by its capitals.
+        return (h * 0.5 + 0.36 * name_em, h * 0.5 + 0.36 * name_em + n2d);
+    }
+    let tall = TALL_LETTER_EM * name_em;
+    let ink = tall + n2d + (desc_lines - 1) as f32 * ROW_DESC_LINE_DP;
+    let name = (h - ink) * 0.5 + tall;
+    (name, name + n2d)
 }
 
 // ---- A list card with a text block over a row of buttons (the repositories page) ----
@@ -1068,10 +1085,12 @@ mod tests {
     fn rows_are_56_for_a_name_and_for_a_name_with_a_grey_line() {
         assert_eq!([row_min_dp(0), row_min_dp(1), row_min_dp(2), row_min_dp(3)], [56.0, ROW_MIN_TWO_DP, 73.0, 91.0]);
         // The text block is centred: the same place for a name and one line, and a name and two.
-        let (t1, d1) = row_baselines_dp(60.0, 1);
-        assert!((t1 - 26.6).abs() < 0.1 && (d1 - 45.2).abs() < 0.1, "{t1} {d1}");
+        assert!((ROW_MIN_TWO_DP - (TWO_LINE_INK_DP + 2.0 * SWITCH_CLEAR_DP)).abs() < 0.5, "{ROW_MIN_TWO_DP}");
+        // Centred by ink: the same clear space over the name's tallest letters as under the grey baseline.
+        let (t1, d1) = row_baselines_dp(ROW_MIN_TWO_DP, 1);
+        assert!(((t1 - TALL_LETTER_EM * 17.0) - (ROW_MIN_TWO_DP - d1)).abs() < 0.01 && (t1 - TALL_LETTER_EM * 17.0 - SWITCH_CLEAR_DP).abs() < 0.5, "{t1} {d1}");
         let (t2, d2) = row_baselines_dp(73.0, 2);
-        assert!((t2 - 24.1).abs() < 0.1 && (d2 - 42.7).abs() < 0.1, "{t2} {d2}");
+        assert!((t2 - 24.7).abs() < 0.1 && (d2 - 43.3).abs() < 0.1, "{t2} {d2}");
         let (t0, _) = row_baselines_dp(52.0, 0);
         assert!((t0 - 32.1).abs() < 0.1, "a name alone sits in the middle (26 plus half a cap): {t0}");
     }
