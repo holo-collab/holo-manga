@@ -18,6 +18,9 @@ android {
         ndk { abiFilters += "arm64-v8a" }
     }
 
+    // Unit tests may call Log and SystemClock: they answer with defaults instead of failing.
+    testOptions { unitTests.isReturnDefaultValues = true }
+
     buildTypes {
         release {
             // Keep extension-host ABI intact for dynamically loaded Mihon/Tachiyomi APKs!

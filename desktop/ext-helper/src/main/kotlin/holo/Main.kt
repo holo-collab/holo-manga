@@ -63,6 +63,12 @@ private val streams by lazy { dev.mangareader.app.StreamProxy(network.client, Fi
  */
 internal fun relay(url: String, headers: Map<String, String>): String = streams.register(url, headers)
 
+/** The picture and its separate sound playlists, opened together as one playback: {"url", "audio": [...]}. */
+internal fun relayGroup(url: String, audio: List<String>, headers: Map<String, String>): JSONObject {
+    val g = streams.prepareGroup(url, audio, headers)
+    return JSONObject().put("url", g.picture.target).put("audio", org.json.JSONArray(g.sound.map { it.target }))
+}
+
 @OptIn(ExperimentalSerializationApi::class)
 private fun setUp() {
     val app: Application = Host.APP
@@ -132,6 +138,11 @@ private fun handle(m: JSONObject): Any = when (val op = m.getString("op")) {
     "episode" -> downloadEpisode(m)
     "cancel_episode" -> episodeStops[m.getLong("chapter")]?.set(true) ?: false
     "relay" -> relay(m.getString("url"), m.optJSONObject("headers")?.let { h -> h.keySet().associateWith { h.getString(it) } } ?: emptyMap())
+    "relay_group" -> relayGroup(
+        m.getString("url"),
+        m.optJSONArray("audio")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
+        m.optJSONObject("headers")?.let { h -> h.keySet().associateWith { h.getString(it) } } ?: emptyMap(),
+    )
     "settings" -> settingsScreen(m.getLong("source")).describeAll()
     "track_request" -> JSONObject(trackRequest((sources[m.getLong("source")]?.manga as? HttpSource)?.client, m))
     "track_setting" -> trackSetting(sources[m.getLong("source")]?.let { l -> { k: String -> Host.APP.getSharedPreferences(TrackerGateCore.prefsName(m.getLong("source")), Context.MODE_PRIVATE).getString(k, null) } }, m)

@@ -188,6 +188,17 @@ impl Extensions {
         local.as_str().map(String::from).ok_or_else(|| "unexpected answer from the relay".into())
     }
 
+    /// As `relay`, for one playback: the picture and its separate sound playlists are opened together
+    /// (opening them one by one would let each wipe the ones before). Gives the picture's local address and
+    /// the sound playlists' that could be prepared.
+    pub fn relay_group(&self, video: &Value, audio: &[String]) -> Result<(String, Vec<String>), String> {
+        let url = video["url"].as_str().filter(|u| !u.is_empty()).ok_or("the video has no address")?;
+        let got = self.ask("relay_group", json!({"url": url, "audio": audio, "headers": video["headers"]}))?;
+        let local = got["url"].as_str().map(String::from).ok_or("unexpected answer from the relay")?;
+        let sound = got["audio"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+        Ok((local, sound))
+    }
+
     /// The source's settings screen, as a list of entries to draw.
     pub fn settings(&self, source: i64) -> Result<Value, String> {
         self.ask("settings", json!({"source": source}))

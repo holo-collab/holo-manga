@@ -1062,12 +1062,13 @@ class MainActivity : Activity() {
             // The relay looks at what the site answers first (this waits on the network): off the main thread.
             val gen = playGen.incrementAndGet()
             openPool.execute {
-                val prepared = streamProxy.prepare(url, headers)
+                // One group: the picture and its sound playlists are opened together, so none wipes another.
+                // A sound playlist the proxy can't prepare is left out: the picture still plays.
+                val group = streamProxy.prepareGroup(url, audioList, headers)
+                val prepared = group.picture
                 if (playGen.get() != gen) return@execute // the player was left meanwhile
                 if (prepared.problem != null) { nativePlaybackError(prepared.problem); return@execute }
-                // A sound playlist the proxy can't prepare is left out: the picture still plays.
-                val sound = audioList.mapNotNull { a -> streamProxy.prepare(a, headers).takeIf { it.problem == null }?.target }
-                playerHost.play(prepared.target, resumeMs, sound)
+                playerHost.play(prepared.target, resumeMs, group.sound.map { it.target })
             }
         }
         reportPlayerLevels()

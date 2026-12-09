@@ -1,0 +1,81 @@
+package dev.mangareader.app
+
+import java.net.ServerSocket
+import okhttp3.OkHttpClient
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.URL
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** One playback is one group of streams: the picture and its separate sound playlists answer together. */
+class StreamProxyGroupTest {
+    private lateinit var upstream: ServerSocket
+    private val seen = CopyOnWriteArrayList<Pair<String, String?>>() // path, Referer
+    private lateinit var base: String
+    private val proxy by lazy { StreamProxy(OkHttpClient()) }
+
+    @Before
+    fun start() {
+        upstream = ServerSocket(0, 16, java.net.InetAddress.getByName("127.0.0.1"))
+        Thread({
+            while (!upstream.isClosed) {
+                val sock = try { upstream.accept() } catch (_: Exception) { break }
+                Thread {
+                    sock.use {
+                        val r = it.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                        val path = (r.readLine() ?: return@use).split(" ")[1]
+                        var referer: String? = null
+                        while (true) {
+                            val l = r.readLine() ?: break
+                            if (l.isEmpty()) break
+                            if (l.startsWith("Referer:", ignoreCase = true)) referer = l.substringAfter(":").trim()
+                        }
+                        seen += path to referer
+                        val body = if (path.endsWith(".m3u8")) "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n${path.removeSuffix(".m3u8")}-0.ts\n#EXT-X-ENDLIST\n".toByteArray() else ByteArray(16) { 1 }
+                        val o = it.getOutputStream()
+                        o.write("HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                        o.write(body); o.flush()
+                    }
+                }.start()
+            }
+        }, "test-upstream").apply { isDaemon = true }.start()
+        base = "http://127.0.0.1:${upstream.localPort}"
+    }
+
+    @After
+    fun shutDown() { upstream.close(); proxy.clear() }
+
+    private fun get(url: String): Pair<Int, String> {
+        val c = URL(url).openConnection() as HttpURLConnection
+        return try {
+            val code = c.responseCode
+            code to (if (code == 200) c.inputStream.readBytes().toString(Charsets.ISO_8859_1) else "")
+        } finally { c.disconnect() }
+    }
+
+    @Test
+    fun the_picture_and_two_sound_streams_all_answer_and_the_next_video_clears_the_whole_group() {
+        val h = mapOf("Referer" to "https://site.example/")
+        val g = proxy.prepareGroup("$base/pic.m3u8", listOf("$base/ja.m3u8", "$base/en.m3u8"), h)
+        assertEquals(2, g.sound.size)
+        assertEquals(3, proxy.openStreams())
+        for (p in listOf(g.picture) + g.sound) {
+            val (code, text) = get(p.target)
+            assertEquals(p.target, 200, code)
+            assertTrue(text, text.contains("#EXTINF"))
+            // The piece named in the playlist goes through the relay too, with the stream's headers.
+            val piece = text.lines().first { it.startsWith("http") }
+            assertEquals(200, get(piece).first)
+        }
+        assertTrue(seen.all { it.second == "https://site.example/" })
+        val next = proxy.prepareGroup("$base/next.m3u8", emptyList(), h)
+        assertEquals(1, proxy.openStreams())
+        for (old in listOf(g.picture) + g.sound) assertEquals(404, get(old.target).first)
+        assertEquals(200, get(next.picture.target).first)
+    }
+}

@@ -1,6 +1,5 @@
 package dev.mangareader.app
 
-import android.util.Base64
 import android.util.Log
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -57,8 +56,31 @@ class StreamProxy(
      * call it off the main thread.
      */
     fun prepare(url: String, headers: Map<String, String>): Prepared {
-        val port = ensureServer()
         clear() // one video at a time
+        return prepareKeeping(url, headers)
+    }
+
+    /** One playback: the picture and its separate sound playlists. */
+    class Group(val picture: Prepared, val sound: List<Prepared>)
+
+    /**
+     * Opens the way for a picture and its separate sound playlists together. Whatever an earlier playback
+     * registered goes first, once; the picture and each sound stream then stay side by side (each one
+     * clearing the others made the player's later requests for the sound playlist fail). A sound stream
+     * that cannot be prepared is left out.
+     */
+    fun prepareGroup(url: String, sound: List<String>, headers: Map<String, String>): Group {
+        clear()
+        val picture = prepareKeeping(url, headers)
+        if (picture.problem != null) return Group(picture, emptyList())
+        return Group(picture, sound.map { prepareKeeping(it, headers) }.filter { it.problem == null })
+    }
+
+    /** How many streams are open now (for tests). */
+    internal fun openStreams(): Int = sessions.size
+
+    private fun prepareKeeping(url: String, headers: Map<String, String>): Prepared {
+        val port = ensureServer()
         val id = UUID.randomUUID().toString().replace("-", "")
         val session = Session(Headers.Builder().apply { headers.forEach { (k, v) -> add(k, v) } }.build())
         sessions[id] = session
@@ -169,8 +191,8 @@ class StreamProxy(
         return true
     }
 
-    private fun b64(v: String) = Base64.encodeToString(v.toByteArray(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-    private fun unb64(v: String) = String(Base64.decode(v, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING))
+    private fun b64(v: String) = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(v.toByteArray())
+    private fun unb64(v: String) = String(java.util.Base64.getUrlDecoder().decode(v))
 
     private fun localUrl(port: Int, id: String, upstream: String, key: Key? = null): String {
         // MediaPlayer picks its HLS reader from ".m3u8" in the address.

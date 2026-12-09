@@ -1238,14 +1238,12 @@ impl Host {
                     return s.send(Msg::PlayAt { url, title, resume_ms, hold: None, audio: Vec::new() });
                 }
                 let headers: serde_json::Map<String, Value> = headers.into_iter().map(|(k, v)| (k, json!(v))).collect();
-                // The source's separate sound playlists go through the relay the same way and are given to mpv next
-                // to the picture (a failed one is left out: the picture still plays).
-                let audio: Vec<String> = audio
-                    .iter()
-                    .filter(|t| t.url.starts_with("http"))
-                    .filter_map(|t| s.ext().and_then(|e| e.relay(&json!({"url": t.url, "headers": headers}))).ok())
-                    .collect();
-                let relayed = s.ext().and_then(|e| e.relay(&json!({"url": url, "headers": headers})).map(|local| {
+                // The picture and the source's separate sound playlists go through the relay as one group (a failed
+                // sound one is left out: the picture still plays).
+                let sound_urls: Vec<String> = audio.iter().filter(|t| t.url.starts_with("http")).map(|t| t.url.clone()).collect();
+                let mut audio: Vec<String> = Vec::new();
+                let relayed = s.ext().and_then(|e| e.relay_group(&json!({"url": url, "headers": headers}), &sound_urls).map(|(local, sound)| {
+                    audio = sound;
                     s.busy.fetch_add(1, Ordering::SeqCst);
                     (local, Hold(s.clone()))
                 }));
