@@ -1,0 +1,5 @@
+# Taps three named things and writes a dump of what is on screen (Documents/script/demo-screen.txt).
+tap "Browse"
+wait-for "Local source"
+tap "Updates"
+dump demo-screen
