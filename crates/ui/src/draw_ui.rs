@@ -4922,17 +4922,17 @@ fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
         let tw = c.w - 32.0 * d;
         // The name's first baseline is set from its own size, so its tallest letters stand 16 dp under the top in either look.
         let name_em = pal.px(Role::RowTitle, d);
-        r.text(gl, batch, &manga_core::ui::repo_label(&repo.url), c.x + 16.0 * d, c.y + (gp::TEXT_CARD_PAD_DP * d + gp::TALL_LETTER_EM * name_em), name_em, tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-        r.text(gl, batch, &repo.url, c.x + 16.0 * d, c.y + (gp::TEXT_CARD_BASELINE_DP + gp::TEXT_CARD_LINE_DP) * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+        r.text(gl, batch, &manga_core::ui::repo_label(&repo.url), c.x + 16.0 * d, c.y + manga_core::ui::REPO_TEXT_DROP_DP * d + (gp::TEXT_CARD_PAD_DP * d + gp::TALL_LETTER_EM * name_em), name_em, tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        r.text(gl, batch, &repo.url, c.x + 16.0 * d, c.y + manga_core::ui::REPO_TEXT_DROP_DP * d + (gp::TEXT_CARD_BASELINE_DP + gp::TEXT_CARD_LINE_DP) * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
         let count = st.repo_extension_count(&repo);
         let kind = st.repo_kind_label(&repo);
         let info = if count == 0 { "Loading extensions...".to_string() } else { format!("{kind}{SEP}{count} extensions") };
         let mut ix = c.x + 16.0 * d;
         if count == 0 {
             let ph = st.spin_phase();
-            ix += draw_wait_mark(batch, pal, &mut st.indicator_drawn, ph, d, ix, c.y + (gp::TEXT_CARD_BASELINE_DP + 2.0 * gp::TEXT_CARD_LINE_DP - 5.0) * d);
+            ix += draw_wait_mark(batch, pal, &mut st.indicator_drawn, ph, d, ix, c.y + manga_core::ui::REPO_TEXT_DROP_DP * d + (gp::TEXT_CARD_BASELINE_DP + 2.0 * gp::TEXT_CARD_LINE_DP - 5.0) * d);
         }
-        r.text(gl, batch, &info, ix, c.y + (gp::TEXT_CARD_BASELINE_DP + 2.0 * gp::TEXT_CARD_LINE_DP) * d, pal.px(Role::Meta, d), (tw - (ix - c.x - 16.0 * d)).max(20.0 * d), Rgba::hex(pal.sub), pal.weight(Role::Meta));
+        r.text(gl, batch, &info, ix, c.y + manga_core::ui::REPO_TEXT_DROP_DP * d + (gp::TEXT_CARD_BASELINE_DP + 2.0 * gp::TEXT_CARD_LINE_DP) * d, pal.px(Role::Meta, d), (tw - (ix - c.x - 16.0 * d)).max(20.0 * d), Rgba::hex(pal.sub), pal.weight(Role::Meta));
         let (rf, rm) = (st.repo_refresh_rect(i), st.repo_remove_rect(i));
         let pending = st.repo_remove_pending(repo.id);
         let again = says(st, "Tap again");

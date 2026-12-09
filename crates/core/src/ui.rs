@@ -780,6 +780,8 @@ pub const REPO_CARD_H: f32 = 124.0;
 /// A list's row: the text card's height and 4 more, so its buttons can stand 20 from the card's right and foot (the card's corner curve is 25).
 pub const REPO_ROW_H: f32 = glass_parts::TEXT_CARD_H_DP + 4.0;
 pub const REPO_BUTTON_INSET_DP: f32 = 20.0;
+/// The words stand this far lower than in a plain text card, so the card's top padding matches its foot's.
+pub const REPO_TEXT_DROP_DP: f32 = REPO_ROW_H - glass_parts::TEXT_CARD_H_DP;
 pub const REPO_BUTTON_H: f32 = glass_parts::TEXT_CARD_BUTTON_DP;
 pub const REPO_PASTE_H: f32 = glass_parts::TEXT_FIELD_H_DP;
 /// The label over the card: its own box and the room under it (the shared label's).

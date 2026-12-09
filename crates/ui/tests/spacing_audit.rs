@@ -48,11 +48,11 @@ fn every_section_label_and_card_keeps_the_shared_spaces() {
                 let (_, a) = all.iter().find(|(n, _)| n == name).unwrap();
                 let c = &a.cards[0];
                 assert!((c.top.unwrap() - c.bottom.unwrap()).abs() <= 1.0, "{look:?} {size} {name}: {c:?}");
-                // And in the picture's own pixels: from the buttons' drawn bottom edge to the card's bottom edge, 16 dp within 2 px.
+                // And in the picture's own pixels: from the buttons' drawn bottom edge to the card's bottom edge, the button inset (clear of the corner curve) within 2 px.
                 // (Classic's buttons are square boxes, not pills, and are read by the layout alone.)
                 assert!(look == Look::Classic || !a.pixel_feet.is_empty(), "{look:?} {size} {name}: the buttons were found in the picture");
                 for f in &a.pixel_feet {
-                    assert!((f - 16.0 * a.density).abs() <= 2.0, "{look:?} {size} dark {dark} {name}: button foot {f} px, want {}", 16.0 * a.density);
+                    assert!((f - manga_core::ui::REPO_BUTTON_INSET_DP * a.density).abs() <= 2.0, "{look:?} {size} dark {dark} {name}: button foot {f} px, want {}", manga_core::ui::REPO_BUTTON_INSET_DP * a.density);
                 }
             }
         }
@@ -67,6 +67,6 @@ fn the_text_card_constants_make_equal_padding() {
     assert!((h - gp::TEXT_CARD_H_DP).abs() < 0.001);
     assert_eq!(gp::TEXT_CARD_PAD_DP, gp::THUMB_PAD_Y_DP, "the same padding as a picture row");
     assert_eq!(gp::TEXT_TO_BUTTONS_DP, gp::TEXT_GAP_DP + gp::TEXT_HANG_DP);
-    assert_eq!(manga_core::ui::REPO_ROW_H, gp::TEXT_CARD_H_DP);
+    assert_eq!(manga_core::ui::REPO_ROW_H, gp::TEXT_CARD_H_DP + manga_core::ui::REPO_TEXT_DROP_DP, "the row is a text card plus the drop that keeps the foot's padding");
     assert_eq!(manga_core::ui::REPO_LABEL_H, gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP, "the shared label's box");
 }
