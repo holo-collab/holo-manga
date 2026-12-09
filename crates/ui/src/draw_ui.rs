@@ -4485,7 +4485,7 @@ fn draw_extensions_body(
             ExtRow::Summary => {
                 let bx = cx + 14.0 * d;
                 let bw = cw - 28.0 * d;
-                batch.rect(Rect::new(bx, y, bw, rh), Rgba::hex(pal.card), pal.r_card.min(rh / d * 0.5) * d);
+                crate::parts::draw_card(batch, pal, d, Rect::new(bx, y, bw, rh));
                 let n = st.repo_extensions.iter().filter(|e| e.kind == st.kind() && e.installed_code > 0).count();
                 let (title, sub) = if n == 0 { ("None installed".to_string(), String::new()) } else { ("Up to date".to_string(), format!("{n} installed")) };
                 let title_y = if sub.is_empty() { label_baseline(y, rh, pal.px(Role::RowTitle, d)) } else { y + 23.0 * d };
@@ -4807,7 +4807,7 @@ fn draw_languages(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
                 crate::parts::draw_row_divider_at(batch, pal, d, fx, fw, 48.0 + INSET_SHIFT - PAGE_INSET, y, PAGE_INSET);
             }
         } else {
-            batch.rect(Rect::new(fx + 16.0 * d, y + row_h - d, fw - 32.0 * d, d), Rgba::hex(pal.div), 0.0);
+            crate::parts::draw_divider(batch, pal, d, fx + 16.0 * d, fx + fw - 16.0 * d, y + row_h - d);
         }
     }
 }
@@ -4844,7 +4844,7 @@ fn draw_model_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
                 crate::parts::draw_row_divider_at(batch, pal, d, 0.0, st.width, 16.0, y, CARD_INSET);
             }
         } else {
-            batch.rect(Rect::new(0.0, y + row_h - d, st.width, d), Rgba::hex(pal.div), 0.0);
+            crate::parts::draw_divider(batch, pal, d, 0.0, st.width, y + row_h - d);
         }
         let mid = y + row_h * 0.5 + 5.0 * d;
         match row {
@@ -4901,7 +4901,7 @@ fn draw_language_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
                 crate::parts::draw_row_highlight(batch, pal, d, Rect::new(hx, y + 6.0 * d, st.width - 2.0 * hx, row_h - 12.0 * d), Rgba::hex(pal.accent).with_alpha(0.14), (pal.r_card - 6.0).max(8.0), None);
             }
         } else {
-            batch.rect(Rect::new(0.0, y + row_h - d, st.width, d), Rgba::hex(pal.div), 0.0);
+            crate::parts::draw_divider(batch, pal, d, 0.0, st.width, y + row_h - d);
             if *current {
                 batch.rect(Rect::new(0.0, y, 4.0 * d, row_h - d), Rgba::hex(pal.accent), 0.0);
             }
@@ -5066,7 +5066,7 @@ fn draw_translation_log(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let line = run_status_line(&run, st.translating.get(&run.chapter_id).copied());
     let n = draw_wrapped_text(gl, r, batch, &line, 16.0 * d, y + 14.0 * d, pal.px(Role::Chip, d), 18.0 * d, w, 8, Rgba::hex(tl_status_colour(pal, &run.status)), pal.weight(Role::Chip));
     y += n as f32 * 18.0 * d + 14.0 * d;
-    batch.rect(Rect::new(16.0 * d, y, w, d), Rgba::hex(pal.div), 0.0);
+    crate::parts::draw_divider(batch, pal, d, 16.0 * d, 16.0 * d + w, y);
     y += 10.0 * d;
     if run.log.trim().is_empty() {
         r.text(gl, batch, "Nothing has happened yet.", 16.0 * d, y + 16.0 * d, pal.px(Role::RowDesc, d), w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
@@ -5551,7 +5551,7 @@ fn draw_appearance_head(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         let on = st.settings.look == look;
         // Classic stays square; only the miniature inside shows Modern's corners.
         let rad = pal.r_card * d;
-        batch.rect(*c, Rgba::hex(pal.card), rad);
+        crate::parts::draw_card(batch, pal, d, *c);
         let pad = if pal.round { 12.0 * d } else { 8.0 * d };
         let inner = Rect::new(c.x + pad, c.y + pad, c.w - 2.0 * pad, c.h - pad - 8.0 * d);
         draw_look_preview(batch, p, inner, d, (rad - pad).max(0.0));
@@ -5567,7 +5567,7 @@ fn draw_appearance_head(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         return;
     }
     let row = st.theme_row_rect();
-    batch.rect(Rect::new(16.0 * d, row.y + row.h - d, st.width - 32.0 * d, d), Rgba::hex(pal.row_div), 0.0);
+    crate::parts::draw_divider(batch, pal, d, 16.0 * d, st.width - 16.0 * d, row.y + row.h - d);
     r.text(gl, batch, "Theme", gp::LABEL_X_DP * d, row.y + 28.0 * d, pal.px(Role::RowTitle, d), st.width - 110.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
     let modes = [("Dark", ThemeMode::Dark), ("Light", ThemeMode::Light), ("System", ThemeMode::System)];
     let opts = st.theme_option_rects();
@@ -6629,7 +6629,6 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
     let dy = -st.scroll_y;
     let up = |b: Rect| Rect::new(b.x, b.y + dy, b.w, b.h);
-    let card_r = pal.r_card * d;
 
     // The page's content.
     let title = up(l.title);
@@ -6648,7 +6647,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
             let c = up(*c);
             let on = st.settings.look == look;
             let rad = pal.r_card * d;
-            batch.rect(c, Rgba::hex(pal.card), rad);
+            crate::parts::draw_card(batch, pal, d, c);
             // The Appearance card, scaled down: inset far enough from the card's corner curve so
             // even Classic's square miniature clears it cleanly.
             let pad = if pal.round { 12.0 * d } else { 8.0 * d };
@@ -6675,12 +6674,12 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
         SetupPage::Welcome | SetupPage::Restored => {}
         SetupPage::Done => {
             let card = up(l.done_card);
-            batch.rect(card, Rgba::hex(pal.card), card_r);
+            crate::parts::draw_card(batch, pal, d, card);
             let icons = [LineIcon::Globe, LineIcon::Puzzle, LineIcon::Data];
             for (i, (row, info)) in l.done_rows.iter().zip(st.setup_done_rows()).enumerate() {
                 let row = up(*row);
                 if i > 0 {
-                    batch.rect(Rect::new(row.x, row.y - d, row.w, d), Rgba::hex(pal.div), 0.0);
+                    crate::parts::draw_divider(batch, pal, d, row.x, row.x + row.w, row.y - d);
                 }
                 let cy = row.y + row.h * 0.5;
                 glass::draw_line_icon(batch, icons[i], row.x + 16.0 * d + 11.0 * d, cy, 22.0 * d, text_c);
@@ -6705,7 +6704,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
         }
         SetupPage::Storage => {
             let card = up(l.folder_card);
-            batch.rect(card, Rgba::hex(pal.card), card_r);
+            crate::parts::draw_card(batch, pal, d, card);
             let row = up(l.folder_row);
             let icon = Rect::new(row.x + 16.0 * d, row.y + 14.0 * d, 40.0 * d, 40.0 * d);
             setup_box(batch, pal, d, icon, accent.with_alpha(0.14), 12.0);
@@ -6728,7 +6727,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
             setup_line(gl, r, batch, action, row.x + w - 16.0 * d - aw, row.y, 68.0 * d, pal.px(Role::Button, d), aw + 4.0 * d, accent, pal.weight(Role::Button));
 
             let card2 = up(l.backup_card);
-            batch.rect(card2, Rgba::hex(pal.card), card_r);
+            crate::parts::draw_card(batch, pal, d, card2);
             let on = st.settings.auto_backup_hours > 0;
             let r1 = up(l.row_auto);
             setup_line(gl, r, batch, "Automatic backups", r1.x + 16.0 * d, r1.y, r1.h, pal.px(Role::RowTitle, d), w - 100.0 * d, text_c, pal.weight(Role::RowTitle));
@@ -6736,7 +6735,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
             let (sw_w, sw_h) = (gp::SWITCH_W_DP * d, gp::SWITCH_H_DP * d);
             crate::parts::draw_switch(batch, pal, d, Rect::new(tg.x + 41.0 * d - sw_w, tg.y + 14.0 * d - sw_h * 0.5, sw_w, sw_h), on);
             let r2 = up(l.row_often);
-            batch.rect(Rect::new(card2.x, r1.y + r1.h, card2.w, d), Rgba::hex(pal.div), 0.0);
+            crate::parts::draw_divider(batch, pal, d, card2.x, card2.x + card2.w, r1.y + r1.h);
             setup_line(gl, r, batch, "How often", r2.x + 16.0 * d, r2.y + 14.0 * d, 18.0 * d, pal.px(Role::RowTitle, d), w - 32.0 * d, text_c, pal.weight(Role::RowTitle));
             let current = if on { st.settings.auto_backup_hours } else { 24 };
             for (c, hours) in l.chips.iter().zip(SETUP_EVERY) {
@@ -6748,7 +6747,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
                 setup_centered(gl, r, batch, manga_core::ui::auto_backup_label(hours), c, pal.px(Role::Chip, d), col, pal.weight(Role::Chip));
             }
             let r3 = up(l.row_keep);
-            batch.rect(Rect::new(card2.x, r2.y + r2.h, card2.w, d), Rgba::hex(pal.div), 0.0);
+            crate::parts::draw_divider(batch, pal, d, card2.x, card2.x + card2.w, r2.y + r2.h);
             // The label, and the number between the two steppers.
             setup_line(gl, r, batch, "Keep", r3.x + 16.0 * d, r3.y, r3.h, pal.px(Role::RowTitle, d), w - 140.0 * d, text_c, pal.weight(Role::RowTitle));
             let keep = st.settings.auto_backup_keep;
@@ -6838,7 +6837,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
                 setup_line(gl, r, batch, q, s.x + 42.0 * d, s.y, s.h, pal.px(Role::Body, d), s.w - 56.0 * d, text_c, pal.weight(Role::Body));
             }
             let card = up(l.lang_card);
-            batch.rect(card, Rgba::hex(pal.card), card_r);
+            crate::parts::draw_card(batch, pal, d, card);
             let options = st.setup_language_options();
             if options.is_empty() {
                 let row = up(l.lang_rows[0]);
@@ -6851,7 +6850,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
                     continue;
                 }
                 if i > 0 {
-                    batch.rect(Rect::new(row.x, row.y - d, row.w, d), Rgba::hex(pal.div), 0.0);
+                    crate::parts::draw_divider(batch, pal, d, row.x, row.x + row.w, row.y - d);
                 }
                 let b = Rect::new(row.x + 16.0 * d, row.y + 11.0 * d, 22.0 * d, 22.0 * d);
                 crate::parts::draw_checkbox(batch, pal, d, b, o.selected, 6.0);

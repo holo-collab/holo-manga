@@ -232,11 +232,11 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
             let lines = view.rows.len().saturating_sub(c * per_col).min(per_col);
             if lines > 0 {
                 let x = f.card.x + c as f32 * (f.col_w + f.gap);
-                batch.rect(Rect::new(x, f.card.y, f.col_w, lines as f32 * f.row_h), Rgba::hex(pal.card), pal.r_card * d);
+                crate::parts::draw_card(batch, pal, d, Rect::new(x, f.card.y, f.col_w, lines as f32 * f.row_h));
             }
         }
     } else {
-        batch.rect(f.card, Rgba::hex(pal.card), pal.r_card * d);
+        crate::parts::draw_card(batch, pal, d, f.card);
     }
     if view.rows.is_empty() {
         let msg = st.title_empty_words();
@@ -392,10 +392,10 @@ fn draw_skeleton(batch: &mut Batch, st: &AppState, pal: &Palette) {
     for (rect, rad) in sk.iter().zip(radii) {
         batch.rect(*rect, t, rad * d);
     }
-    batch.rect(sk[10], Rgba::hex(pal.card), pal.r_card * d);
+    crate::parts::draw_card(batch, pal, d, sk[10]);
     let row_h = gp::ROW_MIN_TWO_DP * d;
     for k in 1..4 {
-        batch.rect(Rect::new(sk[10].x, sk[10].y + k as f32 * row_h, sk[10].w, d), Rgba::hex(pal.row_div), 0.0);
+        crate::parts::draw_divider(batch, pal, d, sk[10].x, sk[10].x + sk[10].w, sk[10].y + k as f32 * row_h);
     }
     for (k, rect) in sk[11..].iter().enumerate() {
         batch.rect(*rect, t, if k % 2 == 0 { 7.0 } else { 6.0 } * d);

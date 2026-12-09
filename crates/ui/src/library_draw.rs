@@ -194,7 +194,7 @@ fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &
             continue;
         }
         if i > 0 {
-            batch.rect(Rect::new(l.text_x, l.row.y, l.row.w - (l.text_x - l.row.x) - 16.0 * d, d), Rgba::hex(pal.div), 0.0);
+            crate::parts::draw_card_divider_from(batch, pal, d, l.row, l.row.y, l.text_x);
         }
         let key = item.cover_key();
         if !draw_cover_thumb(r, batch, pal, l.cover, 6.0 * d, &key) {
