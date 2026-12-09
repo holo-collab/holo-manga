@@ -455,7 +455,7 @@ fn render(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, o:
                 manga_platform::gpu::clear(gl, (st.window_w() as i32, st.height as i32));
             }
             draw_app(gl, r, pages, batch, st);
-            if i >= 3 && !r.wants_redraw() && !st.spinner_drawn {
+            if i >= 3 && !r.wants_redraw() && !st.spinner_drawn && !st.motion.moving() {
                 break;
             }
         }

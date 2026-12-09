@@ -84,6 +84,8 @@ mod pages_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod pinned_header_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
+mod scroll_look_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
 mod mini_bar_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod subpage_gap_screen_tests;
