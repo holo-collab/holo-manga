@@ -760,6 +760,8 @@ impl App {
             // The picture is fitted inside the screen and centred: the line sits just above its bottom edge.
             let shown_h = if st.w > 0 && st.h > 0 { (st.h as f64 * (w / st.w as f64).min(h / st.h as f64)).min(h) } else { h };
             let bottom = (h + shown_h) / 2.0 - 12.0;
+            let bar_top = self.state.player_seekbar_rect().y as f64 / g.scale as f64;
+            let bottom = crate::subs::caption_bottom(bottom, self.state.player_osd_visible(), bar_top);
             let key = format!("{line}|{bottom:.0}|{w:.0}");
             if key != self.video_said.caption {
                 crate::video::caption(&line, bottom, w);

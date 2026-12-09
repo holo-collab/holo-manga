@@ -1,0 +1,5 @@
+wait 3000
+shot loading
+wait 33000
+shot slow
+dump slow

@@ -89,6 +89,12 @@ pub fn at(cues: &[Cue], ms: i64) -> String {
     cues.iter().filter(|c| c.start_ms <= ms && ms < c.end_ms).map(|c| c.text.as_str()).collect::<Vec<_>>().join("\n")
 }
 
+/// Where the line's bottom edge goes (points from the top): just above the picture's bottom edge, and above
+/// the seek bar while the controls are showing, so the line is never drawn over them.
+pub fn caption_bottom(picture_bottom: f64, controls_showing: bool, bar_top: f64) -> f64 {
+    if controls_showing { picture_bottom.min(bar_top - 8.0) } else { picture_bottom }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,5 +124,12 @@ mod tests {
         let live = parse("1\n00:00:00,000 --> 99:59:59,000\nENGLISH LINE ONE\n");
         assert_eq!(at(&live, 7_200_000), "ENGLISH LINE ONE");
         assert!(parse("").is_empty() && parse("nothing here").is_empty());
+    }
+
+    #[test]
+    fn the_line_clears_the_controls_while_they_show() {
+        assert_eq!(caption_bottom(380.0, false, 300.0), 380.0, "no controls: just above the picture's edge");
+        assert_eq!(caption_bottom(380.0, true, 300.0), 292.0, "controls: above the seek bar");
+        assert_eq!(caption_bottom(280.0, true, 300.0), 280.0, "a picture that ends higher stays where it is");
     }
 }
