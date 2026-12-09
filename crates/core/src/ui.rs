@@ -2928,7 +2928,7 @@ impl AppState {
                 pkg: src.pkg_name.clone(),
                 lang: src.lang.clone(),
                 version: self.installed_version_names.get(&src.pkg_name).cloned().unwrap_or_default(),
-                nsfw: i32::from(src.is_nsfw),
+                nsfw: i32::from(src.is_nsfw && !self.settings.all_ages_pkgs.contains(&src.pkg_name)),
                 installed_code: 1,
                 source_ids: vec![src.id],
                 kind: src.kind,
@@ -2964,6 +2964,10 @@ impl AppState {
     fn remember_list_ratings(&mut self) {
         let mut all_ages = self.settings.all_ages_pkgs.clone();
         for e in &self.repo_extensions {
+            // A stand-in row (no list address, no file) says nothing about the list's verdict.
+            if e.repo_base_url.is_empty() && e.apk.is_empty() {
+                continue;
+            }
             let flagged = self.sources.iter().any(|s| s.pkg_name == e.pkg && s.is_nsfw);
             all_ages.retain(|p| *p != e.pkg);
             if flagged && e.nsfw == 0 {
