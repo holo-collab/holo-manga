@@ -119,6 +119,8 @@ struct Shared {
     pictures: ureq::Agent,
     /// For whole video files: no overall time limit.
     video: ureq::Agent,
+    /// The watcher of the system's stream downloads is running.
+    hls_watching: std::sync::atomic::AtomicBool,
     /// Where downloaded chapters go (Documents, so they show in the Files app).
     downloads: PathBuf,
     /// Chapters whose download was cancelled.
@@ -157,7 +159,9 @@ impl Host {
         // Chapters that were still coming in when the app last closed are not complete.
         remove_half_downloads(&paths.downloads());
         let video: ureq::Agent = ureq::Agent::config_builder().timeout_global(None).timeout_connect(Some(Duration::from_secs(30))).timeout_recv_response(Some(Duration::from_secs(60))).build().into();
-        let shared = Arc::new(Shared { engine, covers: paths.covers(), send, wake, cover_headers: Mutex::default(), pictures, video, downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local(), jar });
+        let shared = Arc::new(Shared { engine, covers: paths.covers(), send, wake, cover_headers: Mutex::default(), pictures, video, hls_watching: Default::default(), downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local(), jar });
+        // Stream downloads that went on while the app was closed are picked up (and finished).
+        shared.watch_hls();
         // Extensions left unused give their memory back.
         let weak = Arc::downgrade(&shared);
         let _ = std::thread::Builder::new().name("ext-idle".into()).spawn(move || {
@@ -179,6 +183,11 @@ impl Host {
     }
 
     /// Once the settings are known: the translation service is looked up and the pack reported.
+    /// Test aid (`--hls-save=URL`): saves a stream with the system's downloader, as an episode would be.
+    pub fn test_hls_save(&self, url: &str) -> i32 {
+        self.shared.test_hls(url)
+    }
+
     pub fn start_translation(&self, state: &manga_core::ui::AppState) {
         self.translator.start(state);
     }
@@ -302,7 +311,9 @@ impl Host {
                 s.cancelled.lock().unwrap().remove(&chapter_id);
                 self.downloads.run(move || {
                     let (dir, err) = match s.download_episode(source_id, manga_id, chapter_id, &episode_url, &quality) {
-                        Ok(d) => (d.display().to_string(), None),
+                        Ok(Some(d)) => (d.display().to_string(), None),
+                        // Handed to the system's downloader: the watcher says when it is done.
+                        Ok(None) => return,
                         Err(e) => (String::new(), Some(e)),
                     };
                     s.cancelled.lock().unwrap().remove(&chapter_id);
@@ -314,7 +325,11 @@ impl Host {
                 let dir = crate::paths::rebase_download(&path, &s.downloads);
                 let got = std::fs::read_to_string(dir.join("episode.json"))
                     .map_err(|_| "The downloaded episode is missing".to_string())
-                    .and_then(|j| manga_core::player::downloaded_servers_json(&dir.display().to_string(), &j).ok_or_else(|| "The downloaded episode can't be read".to_string()));
+                    .and_then(|j| {
+                        crate::episodes::hls_servers_json(&crate::hls::home(), &dir.display().to_string(), &j)
+                            .or_else(|| manga_core::player::downloaded_servers_json(&dir.display().to_string(), &j))
+                            .ok_or_else(|| "The downloaded episode can't be read".to_string())
+                    });
                 s.say(match got {
                     Ok(json) => Msg::Videos { json, err: String::new() },
                     Err(err) => Msg::Videos { json: "[]".into(), err },
@@ -322,11 +337,16 @@ impl Host {
             }),
             AppCmd::CancelDownload { chapter_id } => {
                 s.cancelled.lock().unwrap().insert(chapter_id);
+                crate::hls::cancel(chapter_id);
             }
             AppCmd::DeleteDownloadedChapter { downloaded_path } => self.lists.run(move || {
                 // Only ever inside the downloads folder.
                 let p = crate::paths::rebase_download(&downloaded_path, &s.downloads);
                 if p.starts_with(&s.downloads) {
+                    // A saved stream is a package the system keeps elsewhere in the app's folders.
+                    if let Some(pkg) = crate::episodes::hls_package(&p, &crate::hls::home()) {
+                        let _ = std::fs::remove_dir_all(pkg);
+                    }
                     let _ = std::fs::remove_dir_all(&p);
                 }
             }),
@@ -423,6 +443,14 @@ impl Host {
 }
 
 impl Shared {
+    pub fn test_hls(self: &Arc<Self>, url: &str) -> i32 {
+        let _ = std::fs::create_dir_all(self.downloads.join("test/hls/c1.part"));
+        let _ = std::fs::write(self.downloads.join("test/hls/c1.part/stream"), "");
+        let ok = crate::hls::start(1, url, &[], "Test stream", &crate::hls::episode_note("test/hls/c1", "Test stream", &serde_json::json!([])));
+        self.watch_hls();
+        ok
+    }
+
     fn say(&self, m: Msg) {
         let _ = self.send.send(m);
         (self.wake)();
@@ -618,7 +646,7 @@ impl Shared {
 
     /// Saves one episode's video file and subtitles into `downloads/s<source>/m<anime>/c<episode>`
     /// (see `episodes.rs`), through a `.part` folder kept after a failure so the next try resumes.
-    fn download_episode(&self, source: i64, manga: i64, chapter: i64, url: &str, quality: &str) -> Result<PathBuf, String> {
+    fn download_episode(self: &Arc<Self>, source: i64, manga: i64, chapter: i64, url: &str, quality: &str) -> Result<Option<PathBuf>, String> {
         use crate::episodes as ep;
         let (done, part) = ep::dir_for(&self.downloads, source, manga, chapter);
         std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
@@ -633,26 +661,37 @@ impl Shared {
                     }
                 }
             }
-            let mut streams_only = false;
+            let mut stream: Option<ep::Chosen> = None;
             for i in ep::download_order(&cands, quality) {
                 if cancelled() {
                     return Err("Cancelled".to_string());
                 }
                 let Some(ch) = self.engine.resolve(source, &cands[i].token).ok().and_then(|j| ep::chosen_from(&j)) else { continue };
                 if ep::looks_hls(&ch.title, &ch.url) {
-                    streams_only = true;
+                    stream.get_or_insert(ch);
                     continue;
                 }
                 let progress = |d: i32, t: i32| self.say(Msg::DownloadProgress { chapter_id: chapter, done: d, total: t });
                 if ep::download_file(&self.video, &ch, &part, &progress, &cancelled)? {
                     ep::finish(&self.video, &ch, &part)?;
                     let _ = std::fs::remove_dir_all(&done);
-                    return std::fs::rename(&part, &done).map_err(|e| e.to_string());
+                    return std::fs::rename(&part, &done).map(|_| Some(done.clone())).map_err(|e| e.to_string());
                 }
                 let _ = std::fs::remove_file(part.join("video.mp4"));
-                streams_only = true;
+                stream.get_or_insert(ch);
             }
-            Err(if streams_only { "This episode only streams in pieces (HLS); an offline copy isn't made on iPhone yet".to_string() } else { "No downloadable video for this episode".to_string() })
+            // Only streams made of pieces: the system's downloader takes it from here.
+            let Some(ch) = stream else { return Err("No downloadable video for this episode".to_string()) };
+            let _ = std::fs::write(part.join("stream"), "");
+            let subs = ep::save_subtitles(&self.video, &ch, &part);
+            let rel = format!("s{source}/m{manga}/c{chapter}");
+            let note = crate::hls::episode_note(&rel, &ch.title, &subs);
+            let started = crate::hls::start(chapter, &ch.url, &ch.headers, &ch.title, &note);
+            if started <= 0 {
+                return Err(format!("The system couldn't start saving this stream ({started})"));
+            }
+            self.watch_hls();
+            Ok(None)
         })();
         match &r {
             Err(e) if e == "Cancelled" => {
@@ -660,7 +699,80 @@ impl Shared {
             }
             Err(_) | Ok(_) => {}
         }
-        r.map(|_| done)
+        r
+    }
+
+    /// Watches the system's stream downloads: tells their progress, and when one ends writes its
+    /// `episode.json` (where the package is) and says it is done. Also picks up downloads that went on
+    /// while the app was closed. Stops when nothing is left.
+    fn watch_hls(self: &Arc<Self>) {
+        if self.hls_watching.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let s = self.clone();
+        let _ = std::thread::Builder::new().name("hls-watch".into()).spawn(move || {
+            let mut quiet = 0;
+            let mut ticks = 0u32;
+            loop {
+                ticks += 1;
+                let jobs = crate::hls::parse_list(&crate::hls::list());
+                for j in &jobs {
+                    if j.done || ticks % 5 == 0 {
+                        log::info!("hls job {}: secs {:.1} pct {:.3} bytes {} done {} err '{}' rel '{}'", j.n, j.secs, j.pct, j.bytes, j.done, j.err, j.rel);
+                    }
+                    if !j.done {
+                        let (d, t) = crate::hls::progress_kb(j.pct, j.bytes);
+                        s.say(Msg::DownloadProgress { chapter_id: j.n, done: d, total: t });
+                        continue;
+                    }
+                    let note: serde_json::Value = serde_json::from_str(&j.info).unwrap_or_default();
+                    let rel = note["dir"].as_str().unwrap_or("");
+                    let (done, part) = if rel.is_empty() { (PathBuf::new(), PathBuf::new()) } else {
+                        let d = s.downloads.join(rel);
+                        let p = d.with_file_name(format!("{}.part", d.file_name().and_then(|n| n.to_str()).unwrap_or("c")));
+                        (d, p)
+                    };
+                    let (dir, err) = if !j.err.is_empty() {
+                        let _ = std::fs::remove_dir_all(&part);
+                        (String::new(), Some(j.err.clone()))
+                    } else if rel.is_empty() || j.rel.is_empty() {
+                        (String::new(), Some("The saved stream can't be found".to_string()))
+                    } else {
+                        let _ = std::fs::create_dir_all(&part);
+                        let _ = std::fs::remove_file(part.join("stream"));
+                        match std::fs::write(part.join("episode.json"), crate::hls::episode_json(&j.rel, &note)) {
+                            Ok(()) => {
+                                let _ = std::fs::remove_dir_all(&done);
+                                match std::fs::rename(&part, &done) {
+                                    Ok(()) => (done.display().to_string(), None),
+                                    Err(e) => (String::new(), Some(e.to_string())),
+                                }
+                            }
+                            Err(e) => (String::new(), Some(e.to_string())),
+                        }
+                    };
+                    crate::hls::forget(j.n);
+                    s.cancelled.lock().unwrap().remove(&j.n);
+                    s.say(Msg::DownloadDone { chapter_id: j.n, dir, err });
+                }
+                // A download from before the app was closed shows up a moment after the system is asked.
+                if jobs.is_empty() {
+                    quiet += 1;
+                    if quiet >= 5 {
+                        // Asked again just before, in case a download was started in the last moment.
+                        let n = if crate::hls::parse_list(&crate::hls::list()).is_empty() { crate::episodes::sweep_packages(&crate::hls::home(), &s.downloads) } else { 0 };
+                        if n > 0 {
+                            log::info!("hls: {n} unused saved stream(s) removed");
+                        }
+                        break;
+                    }
+                } else {
+                    quiet = 0;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            s.hls_watching.store(false, std::sync::atomic::Ordering::SeqCst);
+        });
     }
 
     /// The request for a cover: with its source's headers when an installed extension has it
@@ -736,7 +848,8 @@ fn remove_half_downloads(downloads: &Path) {
     for source in dirs(downloads) {
         for manga in dirs(&source) {
             for ch in dirs(&manga) {
-                if ch.extension().is_some_and(|e| e == "part") {
+                // A stream being saved by the system keeps its folder (its subtitles wait there).
+                if ch.extension().is_some_and(|e| e == "part") && !ch.join("stream").exists() {
                     let _ = std::fs::remove_dir_all(&ch);
                 }
             }
@@ -1267,8 +1380,12 @@ mod tests {
         let kept = d.join("downloads/s9/m4/c7");
         std::fs::create_dir_all(&left).unwrap();
         std::fs::create_dir_all(&kept).unwrap();
+        let stream = d.join("downloads/s9/m4/c8.part");
+        std::fs::create_dir_all(&stream).unwrap();
+        std::fs::write(stream.join("stream"), "").unwrap();
         remove_half_downloads(&d.join("downloads"));
         assert!(!left.exists() && kept.exists());
+        assert!(stream.exists(), "a stream the system is still saving keeps its folder");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

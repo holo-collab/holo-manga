@@ -1219,6 +1219,29 @@ pub fn start() {
         let json = serde_json::json!([{"name": "Test", "lazy": false, "token": "", "videos": [{"token": format!("{}0|0", manga_core::player::LOCAL_TOKEN), "title": "Test", "url": url, "preferred": true, "headers": headers, "subtitles": [], "audio": []}]}]);
         app.state.on_videos_loaded(&json.to_string(), "");
     }
+    // Test aids: `--hls-save=URL` saves a stream with the system's downloader; `--hls-play` plays what it saved.
+    if let Some(url) = arg("--hls-save=") {
+        log::info!("hls-save started: {}", app.host.test_hls_save(&url));
+    }
+    if args.iter().any(|a| a == "--hls-play") {
+        let manga = manga_core::model::MangaItem { title: "Saved stream".into(), ..Default::default() };
+        let episode = manga_core::model::ChapterItem { name: "Episode 1".into(), url: "test".into(), ..Default::default() };
+        app.state.open_player(manga, vec![episode], 0);
+        app.state.cmds.clear();
+        // The same command a downloaded episode's play button sends.
+        app.state.cmds.push(AppCmd::LoadDownloadedEpisode { path: paths.downloads().join("test/hls/c1").display().to_string() });
+    }
+    // `--hls-cancel` stops the test stream's download after a few seconds; `--hls-delete` deletes what it saved.
+    if args.iter().any(|a| a == "--hls-cancel") {
+        let _ = std::thread::Builder::new().name("hls-test-cancel".into()).spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(8));
+            log::info!("hls-cancel: asked");
+            crate::hls::cancel(1);
+        });
+    }
+    if args.iter().any(|a| a == "--hls-delete") {
+        app.state.cmds.push(AppCmd::DeleteDownloadedChapter { downloaded_path: paths.downloads().join("test/hls/c1").display().to_string() });
+    }
     // The installed extensions' sources, from what was kept at install (no extension starts).
     app.state.cmds.push(AppCmd::ReloadExtensions);
     app.host.start_translation(&app.state);

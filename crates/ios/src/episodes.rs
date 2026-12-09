@@ -213,8 +213,8 @@ pub fn download_file(
     }
 }
 
-/// The subtitle files into `part`, and `episode.json` naming everything.
-pub fn finish(agent: &ureq::Agent, c: &Chosen, part: &Path) -> Result<(), String> {
+/// The subtitle files into `part`; what was saved, as `[{"file","lang"}]`.
+pub fn save_subtitles(agent: &ureq::Agent, c: &Chosen, part: &Path) -> Value {
     let mut subs = Vec::new();
     for (i, (url, lang)) in c.subtitles.iter().enumerate() {
         let mut b = ureq::http::Request::builder().method("GET").uri(url.as_str());
@@ -239,10 +239,72 @@ pub fn finish(agent: &ureq::Agent, c: &Chosen, part: &Path) -> Result<(), String
             Err(e) => log::info!("subtitle {lang} not saved: {e}"),
         }
     }
+    Value::Array(subs)
+}
+
+/// The subtitle files into `part`, and `episode.json` naming everything.
+pub fn finish(agent: &ureq::Agent, c: &Chosen, part: &Path) -> Result<(), String> {
+    let subs = save_subtitles(agent, c, part);
     let doc = json!({"video": "video.mp4", "title": c.title, "subtitles": subs});
     std::fs::write(part.join("episode.json"), doc.to_string()).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(part.join("size"));
     Ok(())
+}
+
+/// The system's saved package for a downloaded stream (named in the folder's `episode.json`), if there is one.
+pub fn hls_package(dir: &Path, home: &str) -> Option<PathBuf> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("episode.json")).ok()?).ok()?;
+    let rel = v["hls"].as_str().filter(|r| !r.is_empty() && !r.contains(".."))?;
+    Some(Path::new(home).join(rel))
+}
+
+/// Removes saved-stream packages that no episode names any more (what a failed or killed download left behind).
+/// Call only when the system has no download running. Returns how many were removed.
+pub fn sweep_packages(home: &str, downloads: &Path) -> usize {
+    let mut kept = std::collections::HashSet::new();
+    let dirs = |p: &Path| std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect::<Vec<_>>();
+    for source in dirs(downloads) {
+        for manga in dirs(&source) {
+            for ch in dirs(&manga) {
+                if let Some(pkg) = hls_package(&ch, home) {
+                    kept.insert(pkg);
+                }
+            }
+        }
+    }
+    let mut removed = 0;
+    for area in dirs(&Path::new(home).join("Library")) {
+        if !area.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("com.apple.UserManagedAssets")) {
+            continue;
+        }
+        for pkg in dirs(&area) {
+            if pkg.extension().is_some_and(|e| e == "movpkg") && !kept.contains(&pkg) && std::fs::remove_dir_all(&pkg).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
+/// A path as it goes into a `file://` address (the system names packages with a literal `%20`, so the `%` must be escaped).
+fn file_url_path(p: &str) -> String {
+    let mut o = String::new();
+    for b in p.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) { o.push(b as char) } else { o.push_str(&format!("%{b:02X}")) }
+    }
+    o
+}
+
+/// What the player is given for a downloaded stream: the same shape as for a downloaded file, with the package's place as the video.
+/// None when `episode.json` is not for a stream.
+pub fn hls_servers_json(home: &str, dir: &str, episode_json: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(episode_json).ok()?;
+    let rel = v["hls"].as_str().filter(|r| !r.is_empty() && !r.contains(".."))?;
+    let mut doc = v.clone();
+    doc["video"] = json!("video");
+    let mut out: Value = serde_json::from_str(&manga_core::player::downloaded_servers_json(dir, &doc.to_string())?).ok()?;
+    out[0]["videos"][0]["url"] = json!(format!("file://{}/{}", file_url_path(home.trim_end_matches('/')), file_url_path(rel)));
+    Some(out.to_string())
 }
 
 /// The folder an episode ends up in.
@@ -254,6 +316,35 @@ pub fn dir_for(downloads: &Path, source: i64, manga: i64, chapter: i64) -> (Path
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packages_nobody_names_are_swept() {
+        let t = std::env::temp_dir().join(format!("sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let area = t.join("Library/com.apple.UserManagedAssets.x");
+        for n in ["a.movpkg", "b.movpkg"] {
+            std::fs::create_dir_all(area.join(n)).unwrap();
+        }
+        let ch = t.join("Documents/downloads/s1/m2/c3");
+        std::fs::create_dir_all(&ch).unwrap();
+        std::fs::write(ch.join("episode.json"), r#"{"hls":"Library/com.apple.UserManagedAssets.x/a.movpkg"}"#).unwrap();
+        assert_eq!(sweep_packages(&t.display().to_string(), &t.join("Documents/downloads")), 1);
+        assert!(area.join("a.movpkg").exists() && !area.join("b.movpkg").exists());
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn a_saved_stream_opens_from_its_package() {
+        let esc: Value = serde_json::from_str(&hls_servers_json("/h", "/d", r#"{"hls":"L/Test%20stream_1.movpkg"}"#).unwrap()).unwrap();
+        assert_eq!(esc[0]["videos"][0]["url"], "file:///h/L/Test%2520stream_1.movpkg");
+        let doc = r#"{"hls":"Library/a.movpkg","title":"720p","subtitles":[{"file":"sub0.vtt","lang":"en"}]}"#;
+        let out: Value = serde_json::from_str(&hls_servers_json("/home/x/", "/d/s1/m2/c3", doc).unwrap()).unwrap();
+        let v = &out[0]["videos"][0];
+        assert_eq!(v["url"], "file:///home/x/Library/a.movpkg");
+        assert_eq!(v["subtitles"][0]["url"], "file:///d/s1/m2/c3/sub0.vtt");
+        assert!(hls_servers_json("/h", "/d", r#"{"video":"video.mp4"}"#).is_none());
+        assert!(hls_servers_json("/h", "/d", r#"{"hls":"../x"}"#).is_none());
+    }
 
     fn c(title: &str, url: &str, preferred: bool) -> Candidate {
         Candidate { title: title.into(), url: url.into(), preferred, token: String::new() }
