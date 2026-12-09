@@ -13,6 +13,36 @@ use manga_draw::slots::SlotPool;
 use manga_draw::text::{layout_line, shorten_keeping_end};
 use manga_draw::{Rect, Rgba};
 
+/// One line of writing as drawn this frame (pixels): the words, where they start, the baseline,
+/// the size and the laid-out width. Collected only between `text_log_start` and `text_log_stop`
+/// (the iPhone test script's "tap by name" reads it); otherwise nothing is kept.
+#[derive(Clone, Debug)]
+pub struct DrawnText {
+    pub text: String,
+    pub x: f32,
+    pub baseline: f32,
+    pub em_px: f32,
+    pub width: f32,
+}
+
+thread_local! {
+    static TEXT_LOG: std::cell::RefCell<Option<Vec<DrawnText>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Starts (or restarts, emptied) collecting the lines drawn from now on.
+pub fn text_log_start() {
+    TEXT_LOG.with(|l| *l.borrow_mut() = Some(Vec::new()));
+}
+
+/// The lines collected so far; collecting goes on, emptied. Empty when it was never started.
+pub fn text_log_take() -> Vec<DrawnText> {
+    TEXT_LOG.with(|l| l.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
+}
+
+pub fn text_log_stop() {
+    TEXT_LOG.with(|l| *l.borrow_mut() = None);
+}
+
 /// Switches for testing the letter atlas on a real phone. Built in only with the `debug-props`
 /// feature (never in a normal build), and only on Android: they are system properties, read once
 /// when the renderer is made. `debug.holo.atlas_start` is the starting side of the letter atlas in
@@ -525,6 +555,11 @@ impl Renderer {
         let line = layout_line(s, px, max_w, fonts);
         let size_key = (px * 2.0).round() as u32;
         let width = line.width + spacing_px * line.glyphs.len().saturating_sub(1) as f32;
+        TEXT_LOG.with(|l| {
+            if let Some(v) = l.borrow_mut().as_mut() {
+                v.push(DrawnText { text: s.to_string(), x, baseline, em_px, width });
+            }
+        });
         // Out of time this frame and this line needs new letters: next frame.
         if self.spent_glyphs >= self.glyph_budget
             && line.glyphs.iter().any(|&(c, _)| !self.glyph_keys.contains_key(&(c, size_key, weight)))
@@ -824,5 +859,30 @@ mod press_tests {
         let b = glass_batch();
         let press = GlassPress { scale: 1.0, ..GlassPress::default() };
         assert!(press_patch(b.instances(), [20.0, 20.0, 120.0, 60.0], &press).is_none());
+    }
+}
+
+#[cfg(all(test, feature = "wgpu"))]
+mod text_log_tests {
+    use super::*;
+
+    #[test]
+    fn a_normal_run_records_no_words_and_a_logged_run_records_them_with_their_places() {
+        let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+        let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+        r.load_fonts();
+        let mut b = Batch::new();
+        text_log_stop();
+        r.text(&gl, &mut b, "Library", 10.0, 40.0, 16.0, 300.0, Rgba::hex(0xffffff), Weight::Regular);
+        assert!(text_log_take().is_empty(), "nothing is kept unless asked");
+        text_log_start();
+        let w = r.text(&gl, &mut b, "Library", 10.0, 40.0, 16.0, 300.0, Rgba::hex(0xffffff), Weight::Regular);
+        let got = text_log_take();
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].text.as_str(), got[0].x, got[0].baseline, got[0].width), ("Library", 10.0, 40.0, w));
+        assert!(text_log_take().is_empty(), "taking empties it");
+        text_log_stop();
+        r.text(&gl, &mut b, "More", 10.0, 40.0, 16.0, 300.0, Rgba::hex(0xffffff), Weight::Regular);
+        assert!(text_log_take().is_empty(), "stopped means nothing is kept");
     }
 }
