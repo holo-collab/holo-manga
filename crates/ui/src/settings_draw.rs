@@ -79,21 +79,31 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
         card(batch, pal, d, *c);
         let round = look == Look::Modern;
         let inner = Rect::new(c.x + 12.0 * d, c.y + 12.0 * d, c.w - 24.0 * d, 100.0 * d);
+        // Each tile shows its own look: on Classic's flat page the Modern tile still draws its rounded corners.
+        if round {
+            manga_draw::batch::set_square(false);
+        }
         batch.rect(inner, Rgba::hex(bg(st)), if round { 12.0 * d } else { 0.0 });
-        // Six covers' worth of tiles, 3 by 2, square or rounded as that look draws them.
-        let (pad, gap, th) = (8.0 * d, 5.0 * d, 30.0 * d);
+        // Six covers' worth of tiles, 3 by 2, square or rounded as that look draws them, filling the
+        // picture evenly: the same space above, below and at the sides.
+        let (pad, gap) = (8.0 * d, 5.0 * d);
+        let th = (inner.h - 2.0 * pad - gap) * 0.5;
         let tw = (inner.w - 2.0 * pad - 2.0 * gap) / 3.0;
         for (k, col) in TILES.iter().enumerate() {
             let (cx, cy) = ((k % 3) as f32, (k / 3) as f32);
             let t = Rect::new(inner.x + pad + cx * (tw + gap), inner.y + pad + cy * (th + gap), tw, th);
             batch.rect(t, Rgba::hex(*col), if round { 6.0 * d } else { 0.0 });
         }
+        if round {
+            manga_draw::batch::set_square(pal.square);
+        }
         let y0 = c.y + 122.0 * d;
         let tb = gp::ROW_NAME_LINE_DP * 0.5 + 0.36 * 17.0;
         r.text(gl, batch, name, c.x + 12.0 * d, y0 + tb * d, pal.px(Role::RowTitle, d), c.w - 24.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         if on {
             batch.outline(*c, Rgba::hex(pal.main), pal.r_card * d, 2.0 * d);
-            glass::draw_tick(batch, pal, d, c.x + c.w - 22.0 * d, c.y + 22.0 * d, true);
+            // The mark stands in the name's line, at the card's right, clear of the picture.
+            glass::draw_tick(batch, pal, d, c.x + c.w - 24.0 * d, y0 + 10.0 * d, true);
         } else {
             batch.outline(*c, Rgba::hex(pal.row_div), pal.r_card * d, 1.0 * d);
         }
@@ -322,7 +332,8 @@ fn draw_wide_look_cards(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
             r.text(gl, batch, name, c.x + 12.0 * d, y0 + tb * d, pal.px(Role::RowTitle, d), c.w - 24.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
             if on {
                 batch.outline(*c, Rgba::hex(pal.main), pal.r_card * d, 2.0 * d);
-                glass::draw_tick(batch, pal, d, c.x + c.w - 22.0 * d, c.y + 22.0 * d, true);
+                // The mark stands in the name's line, at the card's right, clear of the picture.
+            glass::draw_tick(batch, pal, d, c.x + c.w - 24.0 * d, y0 + 10.0 * d, true);
             } else {
                 batch.outline(*c, Rgba::hex(pal.row_div), pal.r_card * d, 1.0 * d);
             }
