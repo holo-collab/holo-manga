@@ -234,6 +234,9 @@ struct App {
     next_step: Instant,
     drag: Option<Dragging>,
     end_at: Option<Instant>,
+    /// Test aid `--shot=3,9`: seconds after the first frame at which the screen is saved to Documents/shots, and where.
+    shots: Vec<(u64, bool)>,
+    shots_dir: std::path::PathBuf,
     /// The video that is playing, and what was last said about it to the screens.
     video: Option<crate::video::Video>,
     video_said: VideoSaid,
@@ -914,6 +917,7 @@ impl App {
                     self.state.graphics_name = "Metal".to_string();
                     self.gfx = Some(g);
                     self.clock0 = Instant::now();
+                    log::info!("first frame: process age {:.2} s, memory {:.0} MB, heat {}", crate::probe::age_s(), crate::probe::footprint_mb(), crate::probe::thermal());
                     self.dirty = true;
                 }
                 Err(e) => {
@@ -926,6 +930,16 @@ impl App {
         let now = now_ms();
         self.state.clock_ms = now;
         self.run_script();
+        if !self.shots.is_empty() && self.gfx.is_some() {
+            let secs = self.clock0.elapsed().as_secs();
+            for (at, done) in self.shots.iter_mut() {
+                if !*done && secs >= *at {
+                    *done = true;
+                    let ok = crate::probe::screenshot(&self.shots_dir.join(format!("shot-{at:03}s.png")));
+                    log::info!("screenshot at {at} s: {}", if ok { "saved" } else { "failed" });
+                }
+            }
+        }
         if self.end_at.is_some_and(|t| Instant::now() >= t) {
             if self.stats.on {
                 self.stats.report();
@@ -990,12 +1004,22 @@ fn paint_sample_covers(gl: &Gl, r: &mut Renderer, st: &AppState) {
 pub fn start() {
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| args.iter().find_map(|a| a.strip_prefix(name)).map(str::to_string);
-    if let Some(f) = arg("--log-file=").and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()) {
+    let paths = Paths::from_env(&|k| std::env::var_os(k));
+    paths.create();
+    // `@docs/name` is a file in the app's Documents folder (the real path moves with each install).
+    let docs_path = |p: String| match p.strip_prefix("@docs/") {
+        Some(n) => paths.documents.join(n).to_string_lossy().into_owned(),
+        None => p,
+    };
+    if let Some(f) = arg("--log-file=").map(docs_path).and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()) {
         *LOG_FILE.lock().unwrap() = Some((f, Instant::now()));
     }
     let _ = log::set_logger(&Logger).map(|_| log::set_max_level(log::LevelFilter::Info));
-    let paths = Paths::from_env(&|k| std::env::var_os(k));
-    paths.create();
+    log::info!("process age at start: {:.2} s", crate::probe::age_s());
+    // Test aid: `--bench` runs the heavy jobs once and writes Documents/bench.txt (see bench.rs).
+    if args.iter().any(|a| a == "--bench") {
+        crate::bench::start(paths.documents.clone(), paths.data.clone(), crate::probe::age_s());
+    }
     log::info!("data {} | caches {} | files {}", paths.data.display(), paths.caches.display(), paths.documents.display());
 
     #[cfg(feature = "samples")]
@@ -1071,6 +1095,8 @@ pub fn start() {
         next_step: Instant::now() + Duration::from_millis(1500),
         drag: None,
         end_at: None,
+        shots: arg("--shot=").map(|v| v.split(',').filter_map(|n| n.parse().ok()).map(|n| (n, false)).collect()).unwrap_or_default(),
+        shots_dir: paths.documents.join("shots"),
         video: None,
         video_said: VideoSaid::default(),
         #[cfg(feature = "samples")]
@@ -1080,6 +1106,10 @@ pub fn start() {
     let mut app = app;
     if let Some(url) = arg("--probe-cover=") {
         app.state.cmds.push(AppCmd::FetchCoverImage { source_id: 0, cover_key: "probe".into(), url });
+    }
+    // Test aid: `--player-upscaler=metalfx|fsr|nis` picks the video upscaler for this run (not saved).
+    if let Some(u) = arg("--player-upscaler=") {
+        app.state.settings.player_upscaler = u;
     }
     // Test aid: `--open-web=URL` opens the web view on that address (as a source's page would be).
     if let Some(url) = arg("--open-web=") {
@@ -1105,5 +1135,9 @@ pub fn start() {
     app.state.cmds.push(AppCmd::ReloadExtensions);
     app.host.start_translation(&app.state);
     APP.with(|a| *a.borrow_mut() = Some(app));
+    // A test run keeps the screen on: the phone's graphics work stops when the screen locks.
+    if args.iter().any(|a| a == "--bench" || a.starts_with("--shot=") || a.starts_with("--play-url=")) {
+        uikit::with_ui(|ui| ui.keep_awake(true));
+    }
     uikit::with_ui(|ui| ui.kick());
 }

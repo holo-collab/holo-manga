@@ -1,0 +1,60 @@
+//! What the running app can say about itself (see `csrc/probe.m`): memory, heat, device, MetalFX,
+//! and a picture of the screen. Used by the self-test flags `--bench` and `--shot`.
+
+use std::ffi::{CStr, CString, c_char, c_int};
+
+unsafe extern "C" {
+    fn hp_footprint() -> u64;
+    fn hp_available() -> u64;
+    fn hp_thermal() -> c_int;
+    fn hp_age_s() -> f64;
+    fn hp_info(dst: *mut c_char, cap: usize);
+    fn hp_metalfx_supported() -> c_int;
+    fn hp_screenshot(path: *const c_char) -> c_int;
+}
+
+/// What the app holds, in megabytes, as the system counts it against the limit.
+pub fn footprint_mb() -> f64 {
+    unsafe { hp_footprint() as f64 / 1048576.0 }
+}
+
+/// Megabytes the app may still take before the system ends it.
+pub fn available_mb() -> f64 {
+    unsafe { hp_available() as f64 / 1048576.0 }
+}
+
+pub fn thermal() -> &'static str {
+    match unsafe { hp_thermal() } {
+        0 => "nominal",
+        1 => "fair",
+        2 => "serious",
+        _ => "critical",
+    }
+}
+
+pub fn age_s() -> f64 {
+    unsafe { hp_age_s() }
+}
+
+pub fn info() -> String {
+    let mut b = vec![0 as c_char; 256];
+    unsafe { hp_info(b.as_mut_ptr(), b.len()) };
+    unsafe { CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned()
+}
+
+/// Some(true/false) when MetalFX answers, None when the system has none.
+pub fn metalfx_supported() -> Option<bool> {
+    match unsafe { hp_metalfx_supported() } {
+        -1 => None,
+        0 => Some(false),
+        _ => Some(true),
+    }
+}
+
+/// Saves the screen as a PNG (main thread).
+pub fn screenshot(path: &std::path::Path) -> bool {
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    CString::new(path.to_string_lossy().as_bytes()).map(|p| unsafe { hp_screenshot(p.as_ptr()) } != 0).unwrap_or(false)
+}

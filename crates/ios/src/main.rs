@@ -30,6 +30,10 @@ mod web;
 #[cfg(target_os = "ios")]
 mod app;
 #[cfg(target_os = "ios")]
+mod bench;
+#[cfg(target_os = "ios")]
+mod probe;
+#[cfg(target_os = "ios")]
 mod picker;
 #[cfg(target_os = "ios")]
 mod sheets;
