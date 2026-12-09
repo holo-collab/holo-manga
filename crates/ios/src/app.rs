@@ -962,15 +962,24 @@ impl App {
 
     /// The words the last picture drew (and the fixed names of controls without words), for the script runner.
     fn collect_shown(&mut self) {
-        let mut v: Vec<Shown> = manga_platform::render::text_log_take()
-            .into_iter()
-            .filter(|t| !t.text.trim().is_empty())
-            .map(|t| Shown { text: t.text, x: t.x, y: t.baseline - t.em_px * 0.8, w: t.width, h: t.em_px })
-            .collect();
+        let from = manga_platform::render::text_log_overlay_from();
         let (w, h) = self.px();
-        v.retain(|s| s.x + s.w * 0.5 >= 0.0 && s.x + s.w * 0.5 <= w as f32 && s.y + s.h * 0.5 >= 0.0 && s.y + s.h * 0.5 <= h as f32);
+        let mut v: Vec<Shown> = Vec::new();
+        let mut overlay_from = None;
+        for (i, t) in manga_platform::render::text_log_take().into_iter().enumerate() {
+            if overlay_from.is_none() && from.is_some_and(|f| i >= f) {
+                overlay_from = Some(v.len());
+            }
+            let sh = Shown { text: t.text, x: t.x, y: t.baseline - t.em_px * 0.8, w: t.width, h: t.em_px };
+            let (cx, cy) = sh.centre();
+            if !sh.text.trim().is_empty() && cx >= 0.0 && cx <= w as f32 && cy >= 0.0 && cy <= h as f32 {
+                v.push(sh);
+            }
+        }
+        // (A mark with no line after it counts as the end.)
+        let overlay_from = overlay_from.or(from.map(|_| v.len()));
         v.extend(self.state.script_targets());
-        let (reach, covered) = self.state.script_split(v);
+        let (reach, covered) = self.state.script_split(v, overlay_from);
         self.shown = reach;
         self.covered = covered;
         self.drawn = true;

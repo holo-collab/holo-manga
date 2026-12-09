@@ -71,7 +71,7 @@ impl AppState {
     /// Splits what the page drew into what a script can reach and what is covered: with a sheet,
     /// menu or question open only its own words count; otherwise words under the tab bar do not
     /// (the bar's own labels stay). Returns `(reachable, covered)`.
-    pub fn script_split(&self, shown: Vec<Shown>) -> (Vec<Shown>, Vec<Shown>) {
+    pub fn script_split(&self, shown: Vec<Shown>, overlay_from: Option<usize>) -> (Vec<Shown>, Vec<Shown>) {
         const TABS: [&str; 5] = ["library", "updates", "history", "browse", "more"];
         let inside = |r: Rect, s: &Shown| {
             let (cx, cy) = s.centre();
@@ -80,11 +80,14 @@ impl AppState {
         let modal = self.modal_rect();
         let bar = (modal.is_none() && self.bar_tab().is_some()).then(|| self.nav_bar_rect());
         let fixed = |s: &Shown| s.text == "back" || s.text.starts_with("header:");
-        shown.into_iter().partition(|s| match (modal, bar) {
-            (Some(m), _) => inside(m, s),
+        // `overlay_from`: the place in `shown` where the sheets and menus began to be drawn, when the
+        // host knows it. Words before it are the page behind, even where the sheet lies over them.
+        let mut i = 0usize;
+        shown.into_iter().partition(|s| { i += 1; let idx = i - 1; match (modal, bar) {
+            (Some(m), _) => inside(m, s) && overlay_from.is_none_or(|o| idx >= o),
             (None, Some(b)) => !inside(b, s) || TABS.contains(&norm(&s.text).as_str()) || fixed(s),
             (None, None) => true,
-        })
+        } })
     }
 }
 
@@ -129,15 +132,19 @@ mod tests {
         let bar = st.nav_bar_rect();
         let at = |t: &str, r: Rect| Shown { text: t.to_string(), x: r.x + 5.0, y: r.y + 5.0, w: 20.0, h: 20.0 };
         let on = vec![at("Library", bar), at("A row under the bar", bar), at("A row above", Rect::new(100.0, 400.0, 10.0, 10.0))];
-        let (ok, hid) = st.script_split(on);
+        let (ok, hid) = st.script_split(on, None);
         assert_eq!(ok.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), vec!["Library", "A row above"]);
         assert_eq!(hid.len(), 1);
         let (_db, st) = modal_sample(ModalKind::LibraryPanel, setup);
         let m = st.modal_rect().expect("a panel is open");
         let on = vec![at("In the panel", m), Shown { text: "Behind".into(), x: 10.0, y: 10.0, w: 20.0, h: 20.0 }];
-        let (ok, hid) = st.script_split(on);
+        let (ok, hid) = st.script_split(on, None);
         assert_eq!((ok.len(), hid.len()), (1, 1));
         assert_eq!(ok[0].text, "In the panel");
+        // A page word that lies under the panel is behind it when the host says the overlay began later.
+        let on = vec![at("Page word under the panel", m), at("In the panel", m)];
+        let (ok, _) = st.script_split(on, Some(1));
+        assert_eq!(ok.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), vec!["In the panel"]);
     }
 
     #[test]

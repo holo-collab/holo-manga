@@ -125,6 +125,7 @@ pub fn draw_app(
 /// toast; split out so a big-screen page can have them drawn over it too.
 pub(crate) fn draw_overlay_pass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let pal = palette(st);
+    manga_platform::render::text_log_mark();
     let over_from = batch.len();
     #[cfg(test)]
     OVER_FROM.with(|c| c.set(over_from));

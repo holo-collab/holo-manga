@@ -27,6 +27,17 @@ pub struct DrawnText {
 
 thread_local! {
     static TEXT_LOG: std::cell::RefCell<Option<Vec<DrawnText>>> = const { std::cell::RefCell::new(None) };
+    /// How many lines were logged when the overlays (sheets, menus, questions) began to be drawn.
+    static TEXT_MARK: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// The overlays start here: lines logged from now on stand over the page.
+pub fn text_log_mark() {
+    TEXT_LOG.with(|l| {
+        if let Some(v) = l.borrow().as_ref() {
+            TEXT_MARK.with(|m| m.set(Some(v.len())));
+        }
+    });
 }
 
 /// Starts (or restarts, emptied) collecting the lines drawn from now on.
@@ -36,7 +47,13 @@ pub fn text_log_start() {
 
 /// The lines collected so far; collecting goes on, emptied. Empty when it was never started.
 pub fn text_log_take() -> Vec<DrawnText> {
+    TEXT_MARK.with(|m| m.set(None));
     TEXT_LOG.with(|l| l.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default())
+}
+
+/// Where the overlays began in the lines last taken (None: no overlay pass this frame). Read before `text_log_take`.
+pub fn text_log_overlay_from() -> Option<usize> {
+    TEXT_MARK.with(|m| m.get())
 }
 
 pub fn text_log_stop() {
@@ -877,8 +894,12 @@ mod text_log_tests {
         assert!(text_log_take().is_empty(), "nothing is kept unless asked");
         text_log_start();
         let w = r.text(&gl, &mut b, "Library", 10.0, 40.0, 16.0, 300.0, Rgba::hex(0xffffff), Weight::Regular);
+        text_log_mark();
+        r.text(&gl, &mut b, "Sheet", 10.0, 80.0, 16.0, 300.0, Rgba::hex(0xffffff), Weight::Regular);
+        assert_eq!(text_log_overlay_from(), Some(1), "lines after the mark are the overlay's");
         let got = text_log_take();
-        assert_eq!(got.len(), 1);
+        assert_eq!(got.len(), 2);
+        assert_eq!(text_log_overlay_from(), None);
         assert_eq!((got[0].text.as_str(), got[0].x, got[0].baseline, got[0].width), ("Library", 10.0, 40.0, w));
         assert!(text_log_take().is_empty(), "taking empties it");
         text_log_stop();
