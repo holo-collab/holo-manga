@@ -630,8 +630,8 @@ pub(crate) fn draw_more_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
     batch.mark_controls();
     batch.rect(Rect::new(x0, 0.0, -x0 - line_w, hb), Rgba::hex(tone), 0.0);
     let title = st.more_list_title();
-    let em = crate::draw_ui::sub_title_px(r, st, pal, title, h.title_room);
-    glass::draw_header_title(gl, r, batch, pal, d, &h, title, Role::SubTitle, em, Rgba::hex(pal.text));
+    // More is a main tab: it has the main tabs' large title, as Library and Updates do.
+    glass::draw_header_title(gl, r, batch, pal, d, &h, title, Role::PageTitle, gp::MAIN_TITLE_DP * d, Rgba::hex(pal.text));
 }
 
 #[cfg(test)]
