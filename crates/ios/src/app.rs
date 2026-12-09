@@ -2,9 +2,11 @@
 
 use crate::host::{Host, Msg};
 use crate::paths::Paths;
+use crate::runner::{Act, Runner};
 use crate::script::{self, Step};
 use crate::uikit::{self, Ev, Geometry, Phase, Ui};
 use manga_core::db::MangaDb;
+use manga_core::ui::ui_script::Shown;
 use manga_core::ui::{AppCmd, AppState};
 use manga_core::ui::Screen;
 #[cfg(feature = "samples")]
@@ -233,6 +235,13 @@ struct App {
     log_next_draw: bool,
     stats: FrameStats,
     script: VecDeque<Step>,
+    /// `--script-file=`: steps that act by name (runner.rs), what the page drew last, and where the results go.
+    runner: Option<Runner>,
+    shown: Vec<Shown>,
+    drawn: bool,
+    /// Which typing line is open now: Some(true) the question box, Some(false) the search line.
+    field_prompt: Option<bool>,
+    docs: std::path::PathBuf,
     next_step: Instant,
     drag: Option<Dragging>,
     end_at: Option<Instant>,
@@ -533,10 +542,24 @@ impl App {
             }
             let Some(cmd) = self.host.handle(cmd) else { continue };
             match cmd {
-                AppCmd::ShowInlineSearch { show: false, .. } => ui.hide_search(),
-                AppCmd::ShowInlineSearch { focus, initial, hint, top_px, height_px, left_px, right_px, .. } => ui.show_search(s, (left_px, top_px, right_px, height_px), &initial, &hint, focus),
-                AppCmd::ShowPromptInput { show: false, .. } => ui.hide_prompt(),
+                AppCmd::ShowInlineSearch { show: false, .. } => {
+                    ui.hide_search();
+                    if self.field_prompt == Some(false) {
+                        self.field_prompt = None;
+                    }
+                }
+                AppCmd::ShowInlineSearch { focus, initial, hint, top_px, height_px, left_px, right_px, .. } => {
+                    self.field_prompt = Some(false);
+                    ui.show_search(s, (left_px, top_px, right_px, height_px), &initial, &hint, focus);
+                }
+                AppCmd::ShowPromptInput { show: false, .. } => {
+                    ui.hide_prompt();
+                    if self.field_prompt == Some(true) {
+                        self.field_prompt = None;
+                    }
+                }
                 AppCmd::ShowPromptInput { focus, reset, class, initial, hint, x, y, w, h, text, .. } => {
+                    self.field_prompt = Some(true);
                     ui.show_prompt(s, (x, y, w, h), class, reset, &initial, &hint, focus);
                     ui.set_prompt_ink(text);
                 }
@@ -930,6 +953,93 @@ impl App {
         // The first pictures after start-up are drawn again: layout and fonts settle in them.
         self.dirty = g.renderer.wants_redraw() || self.frames < 4;
         self.stats.record(started, started.elapsed());
+        if self.runner.is_some() {
+            self.collect_shown();
+        }
+    }
+
+    /// The words the last picture drew (and the fixed names of controls without words), for the script runner.
+    fn collect_shown(&mut self) {
+        let mut v: Vec<Shown> = manga_platform::render::text_log_take()
+            .into_iter()
+            .filter(|t| !t.text.trim().is_empty())
+            .map(|t| Shown { text: t.text, x: t.x, y: t.baseline - t.em_px * 0.8, w: t.width, h: t.em_px })
+            .collect();
+        let (w, h) = self.px();
+        v.retain(|s| s.x + s.w * 0.5 >= 0.0 && s.x + s.w * 0.5 <= w as f32 && s.y + s.h * 0.5 >= 0.0 && s.y + s.h * 0.5 <= h as f32);
+        v.extend(self.state.script_targets());
+        self.shown = v;
+        self.drawn = true;
+    }
+
+    fn write_result(&self, lines: &[String]) {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(self.docs.join("script-result.txt")) {
+            for l in lines {
+                let _ = writeln!(f, "{l}");
+            }
+        }
+    }
+
+    /// One step of the script file: reads what is on screen and does the next thing by name.
+    fn run_runner(&mut self) {
+        let (w, h) = self.px();
+        let Some(r) = self.runner.as_mut() else { return };
+        let act = r.next(Instant::now(), &self.shown, (w as f32, h as f32), self.drawn);
+        let lines = std::mem::take(&mut r.out);
+        let done = r.finished;
+        self.write_result(&lines);
+        if let Some(a) = act {
+            self.drawn = false;
+            self.dirty = true;
+            match a {
+                Act::Tap(x, y) => {
+                    self.touch_down(x, y);
+                    self.touch_up(x, y);
+                }
+                Act::Long(x, y) => {
+                    self.touch_down(x, y);
+                    self.drag = Some(Dragging { from: (x, y), to: (x, y), started: Instant::now(), ms: 1300 });
+                }
+                Act::Swipe { from, to } => {
+                    self.touch_down(from.0, from.1);
+                    self.drag = Some(Dragging { from, to, started: Instant::now(), ms: 350 });
+                }
+                Act::Type { text, submit } => match self.field_prompt {
+                    Some(prompt) => {
+                        self.event(Ev::Field { prompt, text: text.clone(), submit: false });
+                        if submit {
+                            self.event(Ev::Field { prompt, text, submit: true });
+                        }
+                    }
+                    None => self.write_result(&["FAIL type: no typing line is open".to_string()]),
+                },
+                Act::Back => {
+                    self.state.handle_back(&self.db);
+                }
+                Act::Shot(name) => {
+                    let ok = crate::probe::screenshot(&self.docs.join("shots").join(format!("{name}.png")));
+                    if !ok {
+                        self.write_result(&[format!("FAIL shot {name}: the screen could not be saved")]);
+                    }
+                }
+                Act::Dump(name, listing) => {
+                    let _ = std::fs::create_dir_all(self.docs.join("script"));
+                    let _ = std::fs::write(self.docs.join("script").join(format!("{name}.txt")), format!("screen {:?}\n{listing}", self.state.screen));
+                }
+                Act::Restore(name) => {
+                    let found = [self.docs.join(&name), self.backups.join(&name)].into_iter().find(|p| p.exists());
+                    match found {
+                        Some(p) => self.event(Ev::Picked { purpose: crate::picker::Purpose::Restore, paths: vec![p.to_string_lossy().into_owned()] }),
+                        None => self.write_result(&[format!("FAIL restore-file {name}: no such file in Documents")]),
+                    }
+                }
+            }
+        }
+        if done {
+            eprintln!("END script finished");
+            self.runner = None;
+        }
     }
 
     /// The screen-fraction point as pixels of the whole view.
@@ -948,6 +1058,10 @@ impl App {
             } else {
                 self.touch_move(x, y);
             }
+            return;
+        }
+        if self.runner.is_some() && self.gfx.is_some() {
+            self.run_runner();
             return;
         }
         if Instant::now() < self.next_step || self.gfx.is_none() {
@@ -981,6 +1095,8 @@ impl App {
                 self.touch_down(x, y);
                 self.drag = Some(Dragging { from: (x, y), to, started: Instant::now(), ms });
             }
+            // The file runner's steps are carried out by `run_runner`, not here.
+            _ => {}
         }
         if self.script.is_empty() && self.drag.is_none() {
             // Let the last step's drawing finish before saying so.
@@ -1086,7 +1202,7 @@ impl App {
             self.stepped = false;
             self.run_cmds(ui);
         }
-        let moving = self.dirty || animating || self.state.needs_scroll_frame() || self.drag.is_some() || !self.script.is_empty() || self.end_at.is_some() || self.finger.is_some() || self.video.is_some();
+        let moving = self.dirty || animating || self.state.needs_scroll_frame() || self.drag.is_some() || !self.script.is_empty() || self.runner.is_some() || self.end_at.is_some() || self.finger.is_some() || self.video.is_some();
         ui.set_running(moving);
     }
 }
@@ -1366,6 +1482,25 @@ impl App {
             log_next_draw: false,
             stats: FrameStats { measuring: false, on: args.iter().any(|a| a == "--frame-log"), window_start: None, last_start: None, work_ms: Vec::new(), gap_ms: Vec::new() },
             script: arg("--script=").map(|s| script::parse(&s).into()).unwrap_or_default(),
+            runner: arg("--script-file=").map(|p| match p.strip_prefix("@docs/") {
+                Some(n) => paths.documents.join(n).to_string_lossy().into_owned(),
+                None => p,
+            }).and_then(|p| match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| script::parse_file(&t)) {
+                Ok(steps) => {
+                    manga_platform::render::text_log_start();
+                    let _ = std::fs::remove_file(paths.documents.join("script-result.txt"));
+                    Some(Runner::new(steps, Instant::now()))
+                }
+                Err(e) => {
+                    log::error!("script file {p}: {e}");
+                    let _ = std::fs::write(paths.documents.join("script-result.txt"), format!("FAIL script file {p}: {e}\nSCRIPT DONE pass=0 fail=1\n"));
+                    None
+                }
+            }),
+            shown: Vec::new(),
+            drawn: false,
+            field_prompt: None,
+            docs: paths.documents.clone(),
             next_step: Instant::now() + Duration::from_millis(1500),
             drag: None,
             end_at: None,

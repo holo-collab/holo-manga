@@ -26,6 +26,7 @@ mod host;
 mod js;
 mod local_files;
 mod paths;
+mod runner;
 mod script;
 mod subs;
 mod start;
