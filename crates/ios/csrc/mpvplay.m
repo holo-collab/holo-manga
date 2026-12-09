@@ -55,6 +55,7 @@ int hm_stats(void *h, char *dst, size_t cap) { return 0; }
     int cue_changed;
     NSThread *events;
     int64_t frames_drawn;
+    double mpv_ms_sum;      // of which in mpv's own drawing
     double render_ms_sum;   // time spent drawing and reading back, summed over frames_drawn
 }
 @end
@@ -101,7 +102,9 @@ static void render_now(HoloMpv *s) {
     mpv_opengl_fbo f = {.fbo = (int)s->fbo, .w = tw, .h = th, .internal_format = 0};
     int flip = 0;
     mpv_render_param p[] = {{MPV_RENDER_PARAM_OPENGL_FBO, &f}, {MPV_RENDER_PARAM_FLIP_Y, &flip}, {0}};
+    CFTimeInterval t1 = CACurrentMediaTime();
     mpv_render_context_render(s->rc, p);
+    s->mpv_ms_sum += (CACurrentMediaTime() - t1) * 1000.0;
     // mpv leaves its own state bound: the picture is read from our surface again.
     glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
     glReadBuffer(GL_COLOR_ATTACHMENT0);
@@ -446,7 +449,7 @@ int hm_stats(void *h, char *dst, size_t cap) {
     [s->lock unlock];
     char *codec = mpv_get_property_string(s->m, "video-codec");
     char *hw = mpv_get_property_string(s->m, "hwdec-current");
-    snprintf(dst, cap, "brightness %lld, %lldx%lld, dropped by the screen %lld, by the decoder %lld, delayed %lld, drawn %lld (%.1f ms each), fps %.1f, decoder %s, hwdec %s", cnt ? sum / cnt : -1, (long long)dw, (long long)dh, (long long)vo, (long long)dec, (long long)delayed, (long long)s->frames_drawn, s->frames_drawn ? s->render_ms_sum / s->frames_drawn : 0.0, get_d(s, "estimated-vf-fps", 0), codec ?: "?", hw ?: "no");
+    snprintf(dst, cap, "brightness %lld, %lldx%lld, dropped by the screen %lld, by the decoder %lld, delayed %lld, drawn %lld (%.1f ms each, %.1f of it in mpv), fps %.1f, decoder %s, hwdec %s", cnt ? sum / cnt : -1, (long long)dw, (long long)dh, (long long)vo, (long long)dec, (long long)delayed, (long long)s->frames_drawn, s->frames_drawn ? s->render_ms_sum / s->frames_drawn : 0.0, s->frames_drawn ? s->mpv_ms_sum / s->frames_drawn : 0.0, get_d(s, "estimated-vf-fps", 0), codec ?: "?", hw ?: "no");
     if (codec) mpv_free(codec);
     if (hw) mpv_free(hw);
     return 1;
