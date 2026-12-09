@@ -586,6 +586,9 @@ impl App {
                 AppCmd::PlayerScreen { on } => {
                     if !on {
                         crate::probe::brightness(-1.0);
+                    } else {
+                        // The brightness drag starts from where the screen is, not from a guess.
+                        self.state.on_player_levels(1.0, crate::probe::brightness_now());
                     }
                     ui.turn_for_player(on.then_some(true))
                 }
