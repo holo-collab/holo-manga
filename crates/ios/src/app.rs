@@ -660,7 +660,7 @@ impl App {
         self.video_said = VideoSaid::default();
         match crate::video::Video::open(url, headers, resume_ms) {
             Some(v) => {
-                log::info!("video: opened");
+                log::info!("video: opened {} (headers: {})", url.chars().take(160).collect::<String>(), headers.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", "));
                 self.video = Some(v);
                 ui.keep_awake(true);
             }

@@ -109,6 +109,20 @@ impl Runner {
                     }
                     return None;
                 }
+                Step::WaitGone { name, secs } => {
+                    if !shown.iter().any(|s| s.text.to_lowercase().contains(&name.to_lowercase())) {
+                        self.steps.pop_front();
+                        self.wait_since = None;
+                        self.ok(n, &format!("wait-gone {name:?}"));
+                        continue;
+                    }
+                    let since = *self.wait_since.get_or_insert(now);
+                    if now.duration_since(since) >= Duration::from_secs(*secs) {
+                        self.bad(n, &format!("wait-gone {name:?}"), &format!("still on screen after {secs} s"));
+                        self.abort();
+                    }
+                    return None;
+                }
                 Step::Expect(name) => {
                     let there = shown.iter().any(|s| s.text.to_lowercase().contains(&name.to_lowercase()));
                     self.steps.pop_front();

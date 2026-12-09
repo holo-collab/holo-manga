@@ -20,6 +20,8 @@ pub enum Step {
     WaitFor { name: String, secs: u64 },
     /// Waits until nothing has changed on screen for a moment.
     WaitIdle,
+    /// Waits until the words are gone from the screen (seconds, default 20) or fails ("Loading...").
+    WaitGone { name: String, secs: u64 },
     Expect(String),
     ExpectNo(String),
     Shot(String),
@@ -99,6 +101,7 @@ pub fn parse_file(text: &str) -> Result<Vec<Step>, String> {
             "back" => Step::Back,
             "wait-for" => Step::WaitFor { name: arg(1)?, secs: w.get(2).and_then(|s| s.parse().ok()).unwrap_or(10) },
             "wait-idle" => Step::WaitIdle,
+            "wait-gone" => Step::WaitGone { name: arg(1)?, secs: w.get(2).and_then(|s| s.parse().ok()).unwrap_or(20) },
             "expect" => Step::Expect(arg(1)?),
             "expect-no" => Step::ExpectNo(arg(1)?),
             "shot" => Step::Shot(arg(1)?),
