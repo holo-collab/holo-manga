@@ -123,7 +123,9 @@ fn the_library_sheet_on_a_computer_hangs_under_the_filter_button_frosted_or_not(
             let a = st.lib_anchor();
             let d = st.density;
             assert!(p.panel.y >= a.y + a.h, "under the button");
-            assert!(p.panel.y - (a.y + a.h) < 16.0 * d, "close to it");
+            // Close to it, or just under the chips and the filter note when those would be covered.
+            let clear_of = st.library_flow_layout().map_or(0.0, |f| f.chips.iter().chain(f.notes.iter().flatten().map(|(_, r)| r)).map(|r| r.y + r.h).fold(0.0, f32::max));
+            assert!(p.panel.y - (a.y + a.h) < 16.0 * d || (p.panel.y - clear_of).abs() < 7.0 * d, "close to it");
             assert!((p.panel.x + p.panel.w - (a.x + a.w)).abs() < 1.0, "right edge in line with the button");
             assert!(p.panel.w < 400.0 * d, "a panel, not a sheet");
             // Opaque inside, no dim outside.

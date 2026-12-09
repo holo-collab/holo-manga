@@ -674,10 +674,10 @@ fn reduce_motion_is_a_card_under_frosted_glass_and_a_tap_flips_it_and_keeps_it()
     let (db, mut st) = appearance(Look::Modern, false);
     let d = st.density;
     let (f, r) = (st.frosted_row_rect(), st.reduce_row_rect());
-    assert_eq!(r.y, f.y + f.h + 12.0 * d, "12 dp under Frosted glass, as that is under Theme");
+    assert_eq!(r.y, f.y + f.h, "the second row of the card Frosted glass starts");
     assert_eq!((r.x, r.w, r.h), (f.x, f.w, f.h));
     let geom = st.appearance_geom();
-    assert_eq!(geom.library_label_y, (r.y - st.header_bottom() + st.scroll_y) + r.h + 28.0 * d, "the Library label moved down by the new card");
+    assert_eq!(geom.library_label_y, (r.y - st.header_bottom() + st.scroll_y) + r.h + 28.0 * d, "the Library label sits under the card");
     assert!(!st.reduced_motion());
     tap_rect(&mut st, &db, r);
     assert!(st.reduced_motion() && st.settings.reduce_chosen);
