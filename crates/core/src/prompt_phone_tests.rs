@@ -361,7 +361,9 @@ fn the_phone_layout_is_the_alerts_own_width_and_centres_without_a_keyboard() {
     st.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_ADD_CATEGORY, title: "t".into(), hint: "h".into(), initial: String::new() });
     st.sync_prompt();
     let t = st.phone_prompt_rects().unwrap();
-    let alert = gp::text_dialog(W, H, false, 3.0);
+    // (Centred in the free area between the safe areas, as the alert is.)
+    let (top, free) = st.question_area();
+    let alert = gp::text_dialog(W, free, false, 3.0).moved(top);
     assert_eq!(t, alert, "no keyboard: exactly the desktop's box");
     assert!((t.panel.w - (W - 2.0 * gp::DIALOG_SIDE_DP * 3.0)).abs() < 0.5);
 }

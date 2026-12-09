@@ -97,13 +97,13 @@ fn the_top_bar_holds_back_the_words_translate_and_settings() {
         assert_eq!((b.w, b.h), (44.0 * D, 44.0 * D));
         assert_eq!(b.y + b.h * 0.5, bar.y + bar.h * 0.5, "centred in the bar");
     }
-    assert_eq!((t.back.w, t.back.h), (56.0 * D, 56.0 * D), "Back is as high as the capsule");
+    assert_eq!((t.back.w, t.back.h), (44.0 * D, 44.0 * D), "Back is the shared header button, centred beside the capsule");
     // The kit's top bar: Back is a round button of its own, and one capsule beside it holds the
     // name and the icons.
     let cap = st.reader_top_capsule();
     assert_eq!(t.back.x, bar.x, "back is its own round button at the left");
-    assert_eq!(cap.x, t.back.x + t.back.w + 8.0 * D, "the capsule starts 8 after it");
-    assert_eq!((cap.h, t.back.h), (56.0 * D, 56.0 * D));
+    assert_eq!(cap.x, t.back.x + t.back.w + 12.0 * D, "the capsule starts the header's 12 dp gap after it");
+    assert_eq!((cap.h, t.back.h), (56.0 * D, 44.0 * D));
     assert_eq!(cap.x + cap.w, bar.x + bar.w, "and runs to the row's end");
     assert_eq!(t.settings.x + t.settings.w, cap.x + cap.w - 6.0 * D, "settings at the capsule's right, 6 in");
     assert_eq!(list.x + list.w, t.settings.x, "the list button beside settings");
@@ -337,7 +337,7 @@ fn the_top_bar_is_back_title_subtitles_and_settings_as_on_the_board() {
     let (back, subs, set) = (st.player_back_rect(), st.player_subs_rect(), st.player_settings_rect());
     assert!(st.player_shows_subs_button(), "the subtitles icon is always on the bar");
     for (name, r) in [("back", back), ("subtitles", subs), ("settings", set)] {
-        assert_eq!(r.h, if name == "back" { 56.0 } else { 44.0 } * D, "{name}'s height");
+        assert_eq!(r.h, 44.0 * D, "{name}'s height");
         assert_eq!(r.y + r.h * 0.5, bar.y + bar.h * 0.5, "{name} is centred in the bar");
         assert!(r.x >= bar.x && r.x + r.w <= bar.x + bar.w, "{name} is inside the bar");
     }

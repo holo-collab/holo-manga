@@ -44,7 +44,7 @@ fn the_name_has_room_to_breathe_in_its_capsule() {
     let cap = st.reader_top_capsule();
     let t = st.reader_top_buttons(false);
     assert_eq!(cap.h, 56.0 * d, "the capsule is as high as a bar");
-    assert_eq!(t.back.h, 56.0 * d, "and Back is as high as the capsule");
+    assert_eq!(t.back.h, 44.0 * d, "and Back is the shared 44 dp button");
     assert_eq!(t.title_x - cap.x, 20.0 * d, "the name starts 20 in");
     let list = t.list.expect("two chapters: a list button");
     assert_eq!(list.x - (t.title_x + t.title_w), MEDIA_NAME_GAP_DP * d, "and keeps the name gap from the first button (the icon's own empty edge leaves 6 to the ink)");
@@ -93,7 +93,7 @@ fn the_player_top_row_is_as_high_as_the_reader_s() {
     let _ = d;
     let d = st.density;
     assert_eq!(st.player_top_capsule().h, 56.0 * d);
-    assert_eq!(st.player_top_back().h, 56.0 * d);
+    assert_eq!(st.player_top_back().h, 44.0 * d, "Back is the shared 44 dp button");
 }
 
 #[test]

@@ -252,7 +252,11 @@ fn the_box_is_the_confirm_boards_dialog() {
     // The box is as tall as its message needs (the words are counted from their letters).
     let text = st.history_dialog.as_ref().unwrap().text.clone();
     let room = (st.width - 2.0 * gp::DIALOG_SIDE_DP * d) / d - 2.0 * gp::DIALOG_PAD_DP;
-    let (b, [l, r]) = gp::dialog(st.width, st.height, gp::alert_lines(&text, room), d);
+    // (Centred in the free area, between the safe areas.)
+    let (top, free) = st.question_area();
+    let (b, [l, r]) = gp::dialog(st.width, free, gp::alert_lines(&text, room), d);
+    let down = |q: Rect| Rect::new(q.x, q.y + top, q.w, q.h);
+    let (b, l, r) = (down(b), down(l), down(r));
     assert_eq!(st.history_dialog_rects(), Some((b, [l, r])));
     assert_eq!(l.h, 48.0 * d, "Apple's alert buttons are 48 high");
 }
