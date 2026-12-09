@@ -42,7 +42,7 @@ pub fn draw_text_dialog_at(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     // This layer is drawn over the finished window, with nothing captured behind it: the panel is
     // the glass colour, solid, with Frosted glass on or off. Classic's is the alert's own square flat
     // panel with its plain edge (no accent outline: the alert has none).
-    glass::draw_dialog_frame(batch, pal, d, t.panel, glass::Fill::Solid, crate::draw_ui::bg(st));
+    crate::parts::draw_dialog_frame(batch, pal, d, t.panel, glass::Fill::Solid, crate::draw_ui::bg(st));
     let pad = gp::DIALOG_PAD_DP * d;
     let room = t.panel.w - 2.0 * pad;
     let (tem, bem) = (pal.px(Role::Heading, d), pal.px(Role::Body, d));

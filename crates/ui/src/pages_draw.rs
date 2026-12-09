@@ -393,7 +393,7 @@ pub(crate) fn draw_alert_with(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     let (x0, ww) = st.question_window();
     glass::draw_scrim(batch, pal, Rect::new(x0, 0.0, ww, st.height));
     if pal.round {
-        glass::draw_dialog_frame(batch, pal, d, b, control_glass(st), bg(st));
+        crate::parts::draw_dialog_frame(batch, pal, d, b, control_glass(st), bg(st));
     } else {
         batch.rect(b, Rgba::hex(pal.menu), 0.0);
         batch.outline(b, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);

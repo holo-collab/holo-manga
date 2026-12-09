@@ -686,7 +686,7 @@ pub(crate) fn draw_glass_lines(gl: &manga_platform::Gl, r: &mut Renderer, batch:
     }
     let m = Rect::new(shape.x, shape.y, shape.w, shape.h);
     let live = manga_draw::glass::Live { materialise: shape.materialise, thickness: shape.thickness, ..Default::default() };
-    glass::draw_menu_frame_live(batch, pal, d, m, shape.radius, frost_over_page(st), bg(st), live);
+    crate::parts::draw_menu_frame_live(batch, pal, d, m, shape.radius, frost_over_page(st), bg(st), live);
     draw_lines_only(gl, r, batch, st, from, shape, lines, 1.0);
 }
 
@@ -710,10 +710,10 @@ pub(crate) fn draw_lines_only(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
             continue;
         }
         if line.rule_before {
-            glass::draw_menu_rule(batch, pal, d, m, rect.y - gp::MENU_RULE_DP * d, a);
+            crate::parts::draw_menu_rule(batch, pal, d, m, rect.y - gp::MENU_RULE_DP * d, a);
         }
         if line.rule_tight {
-            glass::draw_menu_rule(batch, pal, d, m, rect.y - 4.0 * d, a * 0.6);
+            crate::parts::draw_menu_rule(batch, pal, d, m, rect.y - 4.0 * d, a * 0.6);
         }
         if let Some(note) = &line.note {
             let item_h = gp::MENU_ITEM_H_DP * d;
@@ -821,7 +821,7 @@ fn draw_glass_lines_faded(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
     let pal = palette(st);
     let m = Rect::new(shape.x, shape.y, shape.w, shape.h);
     let live = manga_draw::glass::Live { materialise: shape.materialise, thickness: shape.thickness, ..Default::default() };
-    glass::draw_menu_frame_live(batch, pal, st.density, m, shape.radius, frost_over_page(st), bg(st), live);
+    crate::parts::draw_menu_frame_live(batch, pal, st.density, m, shape.radius, frost_over_page(st), bg(st), live);
     draw_lines_only(gl, r, batch, st, from, shape, lines, fade);
 }
 

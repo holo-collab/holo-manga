@@ -968,7 +968,7 @@ const INSET_SHIFT: f32 = manga_core::ui::ui_parts::OLD_ROW_SHIFT_DP;
 
 // Card, divider, and selected-row highlight helpers live in `crate::parts`.
 
-// Bottom sheets live in `crate::glass::draw_sheet_frame` + `crate::sheet_bar`.
+// Bottom sheets live in `crate::parts::draw_sheet_frame` + `crate::sheet_bar`.
 
 // List-card and row-divider helpers live in `crate::parts` (`draw_list_card_at`, `draw_row_divider_at`).
 
@@ -1526,7 +1526,7 @@ fn draw_title_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let pal = palette(st);
     let Some(b) = st.title_menu_rect() else { return };
     let d = st.density;
-    glass::draw_menu_frame(batch, pal, d, b, control_glass(st), bg(st));
+    crate::parts::draw_menu_frame(batch, pal, d, b, control_glass(st), bg(st));
     for (row, item) in st.title_menu_rows() {
         let text_x = row.x + 16.0 * d;
         let room = row.w - 32.0 * d - if item.tick.is_some() { 28.0 * d } else { 0.0 };

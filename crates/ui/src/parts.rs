@@ -516,6 +516,32 @@ pub(crate) fn draw_card_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
     crate::glass::draw_button_label(gl, r, batch, pal, d, rect, label, Role::Chip, ink);
 }
 
+/// Shared bottom sheet frame with grab handle (delegating to `glass::draw_sheet_frame`).
+pub(crate) fn draw_sheet_frame(batch: &mut Batch, pal: &Palette, d: f32, sheet: Rect, fill: crate::glass::Fill, under: u32) {
+    crate::glass::draw_sheet_frame(batch, pal, d, sheet, fill, under);
+}
+
+/// Shared modal dialog frame (delegating to `glass::draw_dialog_frame`).
+pub(crate) fn draw_dialog_frame(batch: &mut Batch, pal: &Palette, d: f32, b: Rect, fill: crate::glass::Fill, under: u32) {
+    crate::glass::draw_dialog_frame(batch, pal, d, b, fill, under);
+}
+
+/// Shared pop-up menu frame (delegating to `glass::draw_menu_frame`).
+pub(crate) fn draw_menu_frame(batch: &mut Batch, pal: &Palette, d: f32, m: Rect, fill: crate::glass::Fill, under: u32) {
+    crate::glass::draw_menu_frame(batch, pal, d, m, fill, under);
+}
+
+/// Shared live/morphing pop-up menu or panel frame (delegating to `glass::draw_menu_frame_live`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_menu_frame_live(batch: &mut Batch, pal: &Palette, d: f32, m: Rect, radius: f32, fill: crate::glass::Fill, under: u32, live: manga_draw::glass::Live) {
+    crate::glass::draw_menu_frame_live(batch, pal, d, m, radius, fill, under, live);
+}
+
+/// Shared inset rule between pop-up menu groups (delegating to `glass::draw_menu_rule`).
+pub(crate) fn draw_menu_rule(batch: &mut Batch, pal: &Palette, d: f32, menu: Rect, y: f32, alpha: f32) {
+    crate::glass::draw_menu_rule(batch, pal, d, menu, y, alpha);
+}
+
 /// Centred heading (and optional muted sub-line) for simple empty states inside `area`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_empty_message(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, area: Rect, msg: &str, sub: &str) {

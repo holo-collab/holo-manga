@@ -23,9 +23,9 @@ pub(crate) fn draw_tracking_panel(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let hung = l.hung;
     if pal.round {
         if hung {
-            glass::draw_dialog_frame(batch, pal, d, l.panel, control_glass(st), bg(st));
+            crate::parts::draw_dialog_frame(batch, pal, d, l.panel, control_glass(st), bg(st));
         } else {
-            glass::draw_sheet_frame(batch, pal, d, l.panel, control_glass(st), bg(st));
+            crate::parts::draw_sheet_frame(batch, pal, d, l.panel, control_glass(st), bg(st));
         }
     } else {
         batch.rect(l.panel, Rgba::hex(pal.menu), 0.0);
