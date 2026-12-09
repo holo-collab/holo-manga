@@ -1535,6 +1535,32 @@ pub(crate) fn draw_header_row_solid(batch: &mut Batch, rect: Rect, row_bottom: f
     }
 }
 
+/// How far content fades out before a header's lower edge and before the tab bar (dp), on every page.
+pub(crate) const EDGE_FADE_DP: f32 = 24.0;
+
+/// A soft edge for content passing under a bar: the page colour at full strength on the bar's side
+/// (`from`) easing out to nothing `len` away (`to`), in strips that meet on whole pixels, so there are
+/// no bands and no half-cut row at the edge. Drawn once; nothing moves at rest.
+pub(crate) fn draw_edge_fade(batch: &mut Batch, width: f32, from: f32, to: f32, page: u32) {
+    let len = (to - from).abs();
+    if len < 1.0 {
+        return;
+    }
+    let steps = (len.round() as usize / 2).clamp(4, 40);
+    let dir = if to > from { 1.0 } else { -1.0 };
+    let mut at = from.round();
+    for i in 0..steps {
+        let next = (from + dir * len * (i + 1) as f32 / steps as f32).round();
+        let u = (i as f32 + 0.5) / steps as f32;
+        let a = 1.0 - u * u * (3.0 - 2.0 * u);
+        let (y0, y1) = if dir > 0.0 { (at, next) } else { (next, at) };
+        if y1 - y0 >= 0.5 {
+            batch.rect(Rect::new(0.0, y0, width, y1 - y0), Rgba::hex(page).with_alpha(a), 0.0);
+        }
+        at = next;
+    }
+}
+
 /// The strip under the floating bar, down to the screen's edge (over the home indicator or a
 /// gesture bar): the page colour, no rows showing, easing in over the last `ease` px of the bar.
 pub(crate) fn draw_bottom_strip(batch: &mut Batch, width: f32, bar_bottom: f32, bottom: f32, ease: f32, page: u32) {

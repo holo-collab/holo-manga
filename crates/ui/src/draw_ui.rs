@@ -1888,7 +1888,13 @@ fn draw_opened_chrome(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
             }
         }
     } else {
-        batch.rect(Rect::new(0.0, 0.0, st.width, st.header_bottom()), Rgba::hex(under), 0.0);
+        let hb = st.header_bottom();
+        // Rows that have scrolled under the header fade out over a short distance below it, so a
+        // card is never cut flat with a lone divider at the cut (Modern; Classic's header is solid).
+        if pal.round && !pal.square && st.scroll_y > 0.5 {
+            glass::draw_edge_fade(batch, st.width, hb, hb + glass::EDGE_FADE_DP * d, under);
+        }
+        batch.rect(Rect::new(0.0, 0.0, st.width, hb), Rgba::hex(under), 0.0);
     }
     if !words.is_empty() {
         let w = glass::text_capsule_words(r, pal, d, words);
@@ -2213,10 +2219,17 @@ pub(crate) fn draw_tab_icon_filled(batch: &mut Batch, t: MainTab, cx: f32, cy: f
 /// up behind it, the page frosted into it, then the bar itself with the page's tab lit.
 /// The page colour under the floating bar, down to the screen's edge, on every page that has the bar.
 fn draw_strip_under_bar(batch: &mut Batch, st: &AppState) {
-    if !st.bands_to_screen_edges || !st.floating_bar() || st.bottom_bar_hidden_by_keyboard() {
+    if !st.floating_bar() || st.bottom_bar_hidden_by_keyboard() {
         return;
     }
     let bar = st.nav_bar_rect();
+    // Content fades out over a short distance before the bar (the same on every page and both phone
+    // sizes), so the last row is never cut flat at the bar's top; the bar then lies on page colour.
+    glass::draw_edge_fade(batch, st.width, bar.y, bar.y - glass::EDGE_FADE_DP * st.density, bg(st));
+    batch.rect(Rect::new(0.0, bar.y, st.width, st.height - bar.y), Rgba::hex(bg(st)), 0.0);
+    if !st.bands_to_screen_edges {
+        return;
+    }
     // The wash grows over the bar's whole height (and a little above it), so the row of covers
     // behind the bar's rounded ends fades out with the bar instead of ending in a hard edge.
     glass::draw_bottom_strip(batch, st.width, bar.y + bar.h, st.height, bar.h + 20.0 * st.density, bg(st));
@@ -5435,7 +5448,7 @@ fn draw_languages(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
         let cy = y + row_h * 0.5;
         if modern {
             // The shared tick: the main colour's circle with a white check, or the ring.
-            glass::draw_tick(batch, pal, d, fx + 23.0 * d + sh, cy, row.selected);
+            glass::draw_tick(batch, pal, d, fx + 26.0 * d + sh, cy, row.selected);
         } else if row.selected {
             batch.rect(Rect::new(fx + 14.0 * d + sh, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(pal.accent), 0.0);
             batch.stroke(fx + 18.0 * d + sh, cy, fx + 21.5 * d + sh, cy + 4.0 * d, 2.2 * d, Rgba::hex(pal.bar));

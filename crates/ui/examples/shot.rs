@@ -1085,6 +1085,10 @@ pub fn button_edges(st: &AppState, inst: &[Instance], w: u32, px: &[u8]) -> (Vec
     let (mut misses, mut feet) = (Vec::new(), Vec::new());
     for b in inst.iter().filter(|i| i.params[3] == KIND_SHAPE && i.params[1] == 0.0 && i.color[3] > 0.95) {
         let (h, bw) = (b.rect[3], b.rect[2]);
+        // The tab bar's own pills lie on page colour (rows fade out before the bar), not on a card.
+        if st.floating_bar() && b.rect[1] >= st.nav_bar_rect().y - 1.0 {
+            continue;
+        }
         // A pill: its corner radius is half its height (the radius is stored squared in square mode only).
         if !(32.0 * d..=52.0 * d).contains(&h) || bw > 160.0 * d || (b.params[0] - h * 0.5).abs() > 1.0 {
             continue;
