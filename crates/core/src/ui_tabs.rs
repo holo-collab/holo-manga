@@ -200,6 +200,17 @@ impl AppState {
         self.tab_stash.push((key, stash));
     }
 
+    /// A page that is not a main tab was just drawn with its place past its own end (it got
+    /// shorter under a remembered place: a stashed tab put back, a window made smaller, a list
+    /// that emptied). The main tabs have their own check; the finger's own moves are held inside
+    /// the range as they happen.
+    pub fn past_end_of_subpage(&self) -> bool {
+        !matches!(self.screen, Screen::Main(_) | Screen::Reader | Screen::Player | Screen::Setup(_))
+            && !self.big_on()
+            && !self.touch.active
+            && self.scroll_y > self.max_scroll.max(0.0) + 0.5
+    }
+
     /// Puts back what `tab` had open, if it had anything. True when it did.
     pub(crate) fn tab_unstash(&mut self, tab: MainTab) -> bool {
         let key = self.tab_place_key(tab);

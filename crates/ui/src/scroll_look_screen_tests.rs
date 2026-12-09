@@ -65,3 +65,30 @@ fn the_more_tabs_pane_settles_into_place() {
     let _ = slid;
     assert!(st.more_two_col());
 }
+
+/// page that has got shorter), is put back at its end and drawn again, not left blank.
+#[test]
+fn a_sub_page_left_past_its_end_is_drawn_at_its_end() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for dark in [true, false] {
+        for look in [Look::Modern, Look::Classic] {
+            let states = [
+                ("data", crate::settings_screen_tests::settings_state(dark, look, Some(SettingsSection::DataStorage)).1, true),
+                ("appearance", crate::settings_screen_tests::settings_state(dark, look, Some(SettingsSection::Appearance)).1, false),
+                ("downloads", crate::settings_screen_tests::downloads_state(dark, look).1, false),
+                ("title", crate::title_screen_tests::title_state(dark, look).1, false),
+            ];
+            for (name, mut st, must_scroll) in states {
+                crate::title_screen_tests::paint(&gl, &mut r, &st);
+                draw(&gl, &mut r, &mut pages, &mut st, 3);
+                st.scroll_y = 100_000.0;
+                st.max_scroll = 200_000.0;
+                draw(&gl, &mut r, &mut pages, &mut st, 3);
+                assert!(st.scroll_y <= st.max_scroll.max(0.0) + 0.5, "{name} dark={dark} {look:?}: left at {} past its end {}", st.scroll_y, st.max_scroll);
+                if must_scroll {
+                    assert!(st.max_scroll > 0.0, "{name}: the page has more than a screenful");
+                }
+            }
+        }
+    }
+}

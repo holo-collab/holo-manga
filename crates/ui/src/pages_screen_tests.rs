@@ -320,7 +320,9 @@ fn the_tab_pages_scroll_their_top_away() {
     let top = shot(&gl, &mut r, &mut pages, &mut pv);
     pv.scroll_y = 150.0 * D;
     let scrolled = shot(&gl, &mut r, &mut pages, &mut pv);
-    assert!(top != scrolled);
+    // The page is a short list of rows that fits: a place forced past its end is put back at the top.
+    assert_eq!(pv.max_scroll, 0.0, "the private library's page fits the screen");
+    assert_eq!(top, scrolled);
     save("private-scrolled-dark", &scrolled);
     let (_db, mut e) = browse_state(true, Look::Modern, true);
     // The page lost its Manga | Anime row when it gained a Back button, and six extensions

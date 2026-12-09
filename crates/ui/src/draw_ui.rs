@@ -107,6 +107,13 @@ pub fn draw_app(
     st.settle_instantly();
     st.page_change_seen();
     draw_app_frame(gl, r, page_pass, batch, st);
+    if st.past_end_of_subpage() {
+        // The page got shorter under a remembered place (a window made smaller, a list that
+        // emptied): drawn again at its end rather than left as a blank page until the next touch.
+        st.scroll_y = st.max_scroll.max(0.0);
+        st.fling_vel = 0.0;
+        draw_app_frame(gl, r, page_pass, batch, st);
+    }
     manga_draw::batch::set_square(false);
     crate::grow::idle(st);
     // The tab mark slides only if the bar was already on screen (not after the reader, say).
