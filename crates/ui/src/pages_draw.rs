@@ -15,24 +15,11 @@ use manga_platform::render::Renderer;
 use crate::draw_ui::{bg, control_glass};
 use crate::glass::{self, LineIcon};
 use crate::palette::{palette, Palette, Role};
-use crate::parts::draw_book_mark;
+use crate::parts::draw_cover_thumb;
 
 // ---- shared pieces of a glass row ----
 
-/// The cover (or tile) of a row: placeholder, the book mark, then the picture once it is in.
-/// Returns true when the picture is drawn (else the caller asks for it).
-fn draw_thumb(r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, key: &str) -> bool {
-    let rad = gp::INNER_R_DP * d;
-    batch.rect(rect, Rgba::hex(pal.placeholder), rad);
-    if let Some(uv) = r.icon_uv(key) {
-        batch.image(rect, uv, rad, 1.0);
-        return true;
-    }
-    draw_book_mark(batch, pal, rect);
-    false
-}
-
-// Card and divider drawing live in `crate::parts` (`draw_card`, `draw_card_divider_from`).
+// Card, divider, and cover-thumb drawing live in `crate::parts`.
 
 /// A row's name and grey line, centred as a block in the 90 high row. A greyed name is a
 /// row that was read. When `shorten_time` is set and `desc` ends with a time after `" · "`
@@ -210,7 +197,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 let greyed = g.iter().all(|&j| st.updates[j].read);
                 let all_saved = g.iter().all(|&j| st.updates[j].downloaded);
                 let u = &st.updates[*i];
-                let missing = !draw_thumb(r, batch, pal, d, parts.thumb, &key);
+                let missing = !draw_cover_thumb(r, batch, pal, parts.thumb, gp::INNER_R_DP * d, &key);
                 draw_two_lines(gl, r, batch, pal, d, &parts, &u.manga_title, &line, greyed, false);
                 let ask = missing.then(|| (u.source_id, u.thumbnail_url.clone()));
                 let (cx, cy) = end_centre(parts.end);
@@ -338,7 +325,7 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 key.clear();
                 let _ = write!(key, "cov:{}:{}", e.source_id, e.manga_url);
                 st.history_line_into(*i, &mut line);
-                let missing = !draw_thumb(r, batch, pal, d, parts.thumb, &key);
+                let missing = !draw_cover_thumb(r, batch, pal, parts.thumb, gp::INNER_R_DP * d, &key);
                 draw_two_lines(gl, r, batch, pal, d, &parts, &e.manga_title, &line, false, true);
                 let ask = missing.then(|| (e.source_id, e.thumbnail_url.clone()));
                 let (cx, cy) = end_centre(parts.end);
@@ -370,7 +357,7 @@ pub(crate) fn draw_pickups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
         crate::parts::draw_card(batch, pal, d, c.card);
         key.clear();
         let _ = write!(key, "cov:{}:{}", item.manga.source_id, item.manga.url);
-        let missing = !draw_thumb(r, batch, pal, d, c.thumb, &key);
+        let missing = !draw_cover_thumb(r, batch, pal, c.thumb, gp::INNER_R_DP * d, &key);
         let (tem, dem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
         r.text(gl, batch, &item.title, c.text_x, label_baseline(c.card.y + 12.0 * d, 22.0 * d, tem), tem, c.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         r.text(gl, batch, &item.label, c.text_x, label_baseline(c.card.y + 34.0 * d, 18.0 * d, dem), dem, c.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));

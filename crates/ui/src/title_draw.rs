@@ -16,7 +16,7 @@ use manga_platform::render::Renderer;
 use crate::draw_ui::{bar_glass, bg, control_glass, wrap_lines};
 use crate::glass::{self, Fill, LineIcon};
 use crate::palette::{palette, Palette, Role};
-use crate::parts::draw_book_mark;
+use crate::parts::draw_cover_thumb;
 
 const FILTER_LIT: f32 = 1.0;
 
@@ -51,13 +51,9 @@ pub(crate) fn draw_title_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch:
 /// The cover: placeholder, the book mark, then the picture once it is in.
 fn draw_cover(r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, key: &str) {
     let d = st.density;
-    let rad = pal.r_cover * d;
-    batch.rect(rect, Rgba::hex(pal.placeholder), rad);
-    if let Some(uv) = r.icon_uv(key) {
-        batch.image(rect, uv, rad, 1.0);
+    if draw_cover_thumb(r, batch, pal, rect, pal.r_cover * d, key) {
         return;
     }
-    draw_book_mark(batch, pal, rect);
     let ask = st.detail_manga.as_ref().map(|m| (m.source_id, m.thumbnail_url.clone()));
     if let Some((sid, url)) = ask {
         st.request_cover_if_needed(sid, key, &url);

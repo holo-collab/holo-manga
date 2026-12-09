@@ -1552,36 +1552,10 @@ fn draw_title_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
 /// The title page's header while chapters are being picked: a cross to stop, how many
 /// are picked, and "Select all".
 fn draw_selection_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
-    batch.mark_controls();
-    let pal = palette(st);
-    let d = st.density;
     let hb = st.header_bottom();
-    batch.rect(Rect::new(0.0, 0.0, st.width, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
+    batch.rect(Rect::new(0.0, 0.0, st.width, hb), Rgba::hex(bar_fill(st, palette(st))), 0.0);
     let title = st.selected_words();
-    if pal.round {
-        // The same skeleton as every opened page: Close in the round button, the title, and
-        // "Select all" in a text capsule.
-        let (fill, under) = (control_glass(st), bg(st));
-        let w = glass::text_capsule_words(r, pal, d, "Select all");
-        st.set_header_words_w(w);
-        let h = st.header_rects();
-        let close = h.lead.unwrap_or_default();
-        glass::draw_capsule(batch, pal, d, close, fill, under);
-        glass::draw_cross(batch, close.x + close.w * 0.5, close.y + close.h * 0.5, d, glass::glass_ink(pal, false));
-        glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], "Select all", fill, under, glass::glass_ink(pal, false));
-        glass::draw_header_title(gl, r, batch, pal, d, &h, &title, Role::SubTitle, pal.px(Role::SubTitle, d), Rgba::hex(pal.text));
-        return;
-    }
-    batch.rect(Rect::new(0.0, hb - 2.0 * d, st.width, 2.0 * d), Rgba::hex(pal.accent), 0.0);
-    let (close, all) = st.selection_header_rects();
-    draw_close_icon(batch, close.x + close.w * 0.5, close.y + close.h * 0.5, d, Rgba::hex(pal.accent));
-    let ty = st.top_ins + 34.0 * d;
-    r.text(gl, batch, &title, 52.0 * d, ty, pal.px(Role::SubTitle, d), (all.x - 60.0 * d).max(60.0), Rgba::hex(pal.text), pal.weight(Role::SubTitle));
-    let lbl = "Select all";
-    let w = r.measure(lbl, pal.px(Role::Button, d), all.w, pal.weight(Role::Button));
-    let right = all.x + all.w - 4.0 * d;
-    batch.rect(Rect::new(right - w - 7.0 * d, st.top_ins + 9.0 * d, w + 14.0 * d, 36.0 * d), Rgba::hex(pal.accent).with_alpha(0.14), 0.0);
-    r.text(gl, batch, lbl, right - w, ty, pal.px(Role::Button, d), all.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
+    crate::library_draw::draw_selection_bar_header(gl, r, batch, st, &title, false);
 }
 
 /// The bar along the bottom while chapters are picked: one button per action. A label
@@ -2513,7 +2487,7 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
                 let chip = Rect::new(x, chip_y, w, gp::SEG_H_DP * d);
                 match lock {
                     Some(open) => glass::draw_row_chip_lock(gl, r, batch, pal, d, chip, &label, act, chip_glass, open),
-                    None => glass::draw_row_chip(gl, r, batch, pal, d, chip, &label, act, chip_glass),
+                    None => crate::parts::draw_row_chip(gl, r, batch, pal, d, chip, &label, act, chip_glass),
                 }
             }
             hits[ti] = Rect::new(x, hb, w, cat_h);
@@ -2714,15 +2688,8 @@ fn draw_main_content(
                         }
                         let sh = if modern { INSET_SHIFT * d } else { 0.0 };
                         let thumb = Rect::new(cx + 14.0 * d + sh, y + 8.0 * d, 36.0 * d, 52.0 * d);
-                        let thumb_r = thumb_r(pal, d, thumb.w);
-                        batch.rect(thumb, Rgba::hex(pal.placeholder), thumb_r);
-        if pal.round {
-            crate::parts::draw_book_mark(batch, pal, thumb);
-        }
                         let key = format!("cov:{}:{}", u.source_id, u.manga_url);
-                        if let Some(uv) = r.icon_uv(&key) {
-                            batch.image(thumb, uv, thumb_r, 1.0);
-                        } else {
+                        if !crate::parts::draw_cover_thumb(r, batch, pal, thumb, thumb_r(pal, d, thumb.w), &key) {
                             st.request_cover_if_needed(u.source_id, &key, &u.thumbnail_url);
                         }
                         let unread = st.updates_group(i).iter().any(|&j| !updates[j].read);
@@ -2809,15 +2776,8 @@ fn draw_main_content(
                 }
                 let sh = if modern { INSET_SHIFT * d } else { 0.0 };
                 let thumb = Rect::new(cx + 14.0 * d + sh, y + 9.0 * d, 37.0 * d, 54.0 * d);
-                let thumb_r = thumb_r(pal, d, thumb.w);
-                batch.rect(thumb, Rgba::hex(pal.placeholder), thumb_r);
-        if pal.round {
-            crate::parts::draw_book_mark(batch, pal, thumb);
-        }
                 let key = format!("cov:{}:{}", h.source_id, h.manga_url);
-                if let Some(uv) = r.icon_uv(&key) {
-                    batch.image(thumb, uv, thumb_r, 1.0);
-                } else {
+                if !crate::parts::draw_cover_thumb(r, batch, pal, thumb, thumb_r(pal, d, thumb.w), &key) {
                     st.request_cover_if_needed(h.source_id, &key, &h.thumbnail_url);
                 }
                 let time = st.history_time(i);
@@ -3361,15 +3321,8 @@ fn draw_manga_list(
         }
         let sh = if modern { INSET_SHIFT * d } else { 0.0 };
         let thumb = Rect::new(cx + 14.0 * d + sh, y + 8.0 * d, 36.0 * d, 52.0 * d);
-        let thumb_r = thumb_r(pal, d, thumb.w);
-        batch.rect(thumb, Rgba::hex(pal.placeholder), thumb_r);
-        if pal.round {
-            crate::parts::draw_book_mark(batch, pal, thumb);
-        }
         let key = item.cover_key();
-        if let Some(uv) = r.icon_uv(&key) {
-            batch.image(thumb, uv, thumb_r, 1.0);
-        } else {
+        if !crate::parts::draw_cover_thumb(r, batch, pal, thumb, thumb_r(pal, d, thumb.w), &key) {
             st.request_cover_if_needed(item.source_id, &key, &item.thumbnail_url);
         }
         r.text(gl, batch, &item.title, cx + 62.0 * d + sh, y + 29.0 * d, pal.px(Role::RowTitle, d), cw - 120.0 * d - 2.0 * sh, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
@@ -3728,15 +3681,8 @@ fn draw_migrate_source(
         }
         let sh = if modern { INSET_SHIFT * d } else { 0.0 };
         let thumb = Rect::new(14.0 * d + sh, y + 8.0 * d, 36.0 * d, 52.0 * d);
-        let thumb_r = thumb_r(pal, d, thumb.w);
-        batch.rect(thumb, Rgba::hex(pal.placeholder), thumb_r);
-        if pal.round {
-            crate::parts::draw_book_mark(batch, pal, thumb);
-        }
         let key = item.cover_key();
-        if let Some(uv) = r.icon_uv(&key) {
-            batch.image(thumb, uv, thumb_r, 1.0);
-        } else {
+        if !crate::parts::draw_cover_thumb(r, batch, pal, thumb, thumb_r(pal, d, thumb.w), &key) {
             st.request_cover_if_needed(item.source_id, &key, &item.thumbnail_url);
         }
         r.text(gl, batch, &item.title, 62.0 * d + sh, y + 29.0 * d, pal.px(Role::RowTitle, d), st.width - 140.0 * d - 2.0 * sh, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
@@ -3862,7 +3808,7 @@ fn draw_grouped_search(
                 let labels = ["All sources".to_string(), "Pinned".to_string(), st.lang_chip_text()];
                 let chosen = [!st.search_pinned_only, st.search_pinned_only, false];
                 for (i, chip) in st.search_scope_chips().into_iter().enumerate() {
-                    glass::draw_row_chip(gl, r, batch, pal, d, chip, &labels[i], chosen[i], st.settings.frosted_glass);
+                    crate::parts::draw_row_chip(gl, r, batch, pal, d, chip, &labels[i], chosen[i], st.settings.frosted_glass);
                 }
             }
             SearchRow::Chips => {
@@ -3871,8 +3817,7 @@ fn draw_grouped_search(
                 let em = pal.px(Role::Chip, d);
                 let lw = r.measure(&lbl, em, st.width * 0.5, pal.weight(Role::Chip));
                 let chip = Rect::new(16.0 * d, y + 8.0 * d, lw + 24.0 * d, 28.0 * d);
-                batch.rect(chip, Rgba::hex(pal.accent).with_alpha(0.18), pill(pal, chip.h));
-                r.text(gl, batch, &lbl, chip.x + 12.0 * d, y + 26.5 * d, em, lw + d, Rgba::hex(pal.accent), pal.weight(Role::Chip));
+                crate::parts::draw_row_chip(gl, r, batch, pal, d, chip, &lbl, true, false);
                 if !groups.is_empty() {
                     let sum = st.search_summary(is_migrate);
                     let sx = chip.x + chip.w + 12.0 * d;
@@ -4992,12 +4937,7 @@ fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let row_h = 64.0 * d;
     st.max_scroll = (sec_h + list.len() as f32 * row_h - view_h).max(0.0);
     if list.is_empty() {
-        let msg = "Nothing in your library to move";
-        let sub = "Add titles or restore a backup first";
-        let mw = r.measure(msg, pal.px(Role::Heading, d), cw, pal.weight(Role::Heading));
-        let sw = r.measure(sub, pal.px(Role::RowDesc, d), cw - 36.0 * d, pal.weight(Role::RowDesc));
-        r.text(gl, batch, msg, cx + (cw - mw) * 0.5, top + view_h * 0.40, pal.px(Role::Heading, d), cw, Rgba::hex(pal.text), pal.weight(Role::Heading));
-        r.text(gl, batch, sub, cx + (cw - sw) * 0.5, top + view_h * 0.40 + 24.0 * d, pal.px(Role::RowDesc, d), cw - 36.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        crate::parts::draw_empty_message(gl, r, batch, pal, d, Rect::new(cx, top, cw, view_h), "Nothing in your library to move", "Add titles or restore a backup first");
     } else {
         let sec_y = top - st.scroll_y;
         r.text(
@@ -5065,9 +5005,7 @@ fn draw_translations(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let view_h = (st.page_bottom() - hb).max(1.0);
     if st.translate_runs.is_empty() {
         st.max_scroll = 0.0;
-        let msg = "No translations yet";
-        let mw = r.measure(msg, pal.px(Role::Heading, d), st.width, pal.weight(Role::Heading));
-        r.text(gl, batch, msg, (st.width - mw) * 0.5, hb + view_h * 0.40, pal.px(Role::Heading, d), st.width, Rgba::hex(pal.text), pal.weight(Role::Heading));
+        crate::parts::draw_empty_message(gl, r, batch, pal, d, Rect::new(0.0, hb, st.width, view_h), "No translations yet", "");
         return;
     }
     let row_h = TL_RUN_ROW_H * d;
@@ -5215,12 +5153,7 @@ fn draw_update_errors(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
     let view_h = (st.height - st.bot_ins - hb).max(1.0);
     if st.update_errors.is_empty() {
         st.max_scroll = 0.0;
-        let msg = "No update errors";
-        let sub = "Everything was checked in the last update";
-        let mw = r.measure(msg, pal.px(Role::Heading, d), st.width, pal.weight(Role::Heading));
-        let sw = r.measure(sub, pal.px(Role::RowDesc, d), st.width - 36.0 * d, pal.weight(Role::RowDesc));
-        r.text(gl, batch, msg, (st.width - mw) * 0.5, hb + view_h * 0.40, pal.px(Role::Heading, d), st.width, Rgba::hex(pal.text), pal.weight(Role::Heading));
-        r.text(gl, batch, sub, (st.width - sw) * 0.5, hb + view_h * 0.40 + 26.0 * d, pal.px(Role::RowDesc, d), st.width - 36.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        crate::parts::draw_empty_message(gl, r, batch, pal, d, Rect::new(0.0, hb, st.width, view_h), "No update errors", "Everything was checked in the last update");
         return;
     }
     measure_update_errors(r, st, pal);
@@ -5317,12 +5250,8 @@ fn draw_categories(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let view_h = (st.page_bottom() - hb).max(1.0);
     if st.categories.is_empty() {
         st.max_scroll = 0.0;
-        let msg = "No custom categories yet";
         let sub = &st.categories_empty_words();
-        let mw = r.measure(msg, pal.px(Role::Heading, d), st.width, pal.weight(Role::Heading));
-        let sw = r.measure(sub, pal.px(Role::RowDesc, d), st.width - 36.0 * d, pal.weight(Role::RowDesc));
-        r.text(gl, batch, msg, (st.width - mw) * 0.5, hb + view_h * 0.40, pal.px(Role::Heading, d), st.width, Rgba::hex(pal.text), pal.weight(Role::Heading));
-        r.text(gl, batch, sub, (st.width - sw) * 0.5, hb + view_h * 0.40 + 26.0 * d, pal.px(Role::RowDesc, d), st.width - 36.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        crate::parts::draw_empty_message(gl, r, batch, pal, d, Rect::new(0.0, hb, st.width, view_h), "No custom categories yet", sub);
         return;
     }
     let row_h = gp::ROW_MIN_ONE_DP * d;

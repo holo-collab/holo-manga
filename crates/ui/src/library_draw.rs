@@ -18,7 +18,7 @@ use manga_platform::render::Renderer;
 use crate::draw_ui::{bar_glass, bg, control_glass, draw_category_strip, draw_media_switch, draw_manga_grid, draw_tab_icon_filled, glass_on};
 use crate::glass::{self, Fill, LineIcon};
 use crate::palette::{palette, Palette, Role};
-use crate::parts::{draw_book_mark, wrap_two};
+use crate::parts::{draw_book_mark, draw_cover_thumb, wrap_two};
 
 /// The shrunk bar's word is the board's 13 dp medium (the full bar's own words are 11).
 pub(crate) const MINI_ROLE: Role = Role::Chip;
@@ -196,12 +196,8 @@ fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &
         if i > 0 {
             batch.rect(Rect::new(l.text_x, l.row.y, l.row.w - (l.text_x - l.row.x) - 16.0 * d, d), Rgba::hex(pal.div), 0.0);
         }
-        batch.rect(l.cover, Rgba::hex(pal.placeholder), 6.0 * d);
-        draw_book_mark(batch, pal, l.cover);
         let key = item.cover_key();
-        if let Some(uv) = r.icon_uv(&key) {
-            batch.image(l.cover, uv, 6.0 * d, 1.0);
-        } else {
+        if !draw_cover_thumb(r, batch, pal, l.cover, 6.0 * d, &key) {
             st.request_cover_if_needed(item.source_id, &key, &item.thumbnail_url);
         }
         let ty = l.row.y + l.row.h * 0.5;
@@ -266,12 +262,8 @@ pub(crate) fn draw_continue_card(gl: &manga_platform::Gl, r: &mut Renderer, batc
     crate::parts::draw_card(batch, pal, d, card);
     let Some(item) = st.continue_items.first() else { return };
     let thumb = Rect::new(card.x + 16.0 * d, card.y + (card.h - manga_core::ui::CONTINUE_THUMB_H_DP * d) * 0.5, manga_core::ui::CONTINUE_THUMB_W_DP * d, manga_core::ui::CONTINUE_THUMB_H_DP * d);
-    batch.rect(thumb, Rgba::hex(pal.placeholder), gp::INNER_R_DP * d);
-    draw_book_mark(batch, pal, thumb);
     let key = item.manga.cover_key();
-    if let Some(uv) = r.icon_uv(&key) {
-        batch.image(thumb, uv, gp::INNER_R_DP * d, 1.0);
-    } else {
+    if !draw_cover_thumb(r, batch, pal, thumb, gp::INNER_R_DP * d, &key) {
         let (sid, url) = (item.manga.source_id, item.manga.thumbnail_url.clone());
         st.request_cover_if_needed(sid, &key, &url);
     }
@@ -459,8 +451,8 @@ pub(crate) fn draw_cover_tick(batch: &mut Batch, st: &AppState, pal: &Palette, c
 
 // ---- the header while picking ----
 
-/// Close, "N selected" and "Select all": the skeleton of every opened page.
-pub(crate) fn draw_selection_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, scrolled: bool) {
+/// Close, title, and "Select all": the shared selection header skeleton for Library and Title.
+pub(crate) fn draw_selection_bar_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, title: &str, scrolled: bool) {
     batch.mark_controls();
     let pal = palette(st);
     let d = st.density;
@@ -478,10 +470,15 @@ pub(crate) fn draw_selection_header(gl: &manga_platform::Gl, r: &mut Renderer, b
     glass::draw_capsule(batch, pal, d, close, fill, under);
     glass::draw_cross(batch, close.x + close.w * 0.5, close.y + close.h * 0.5, d, glass::glass_ink(pal, false));
     glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], "Select all", fill, under, glass::glass_ink(pal, false));
+    glass::draw_header_title(gl, r, batch, pal, d, &h, title, Role::SubTitle, pal.px(Role::SubTitle, d), Rgba::hex(pal.text));
+}
+
+/// Close, "N selected" and "Select all": the skeleton of every opened page.
+pub(crate) fn draw_selection_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, scrolled: bool) {
     let n = st.selected_titles_count();
     st.note_buf.clear();
     let _ = write!(st.note_buf, "{n} selected");
-    glass::draw_header_title(gl, r, batch, pal, d, &h, &st.note_buf, Role::SubTitle, pal.px(Role::SubTitle, d), Rgba::hex(pal.text));
+    draw_selection_bar_header(gl, r, batch, st, &st.note_buf, scrolled);
 }
 
 // ---- the bars ----

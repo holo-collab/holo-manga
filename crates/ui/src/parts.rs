@@ -446,6 +446,38 @@ pub(crate) fn draw_book_mark(batch: &mut Batch, pal: &Palette, rect: Rect) {
     batch.rect(Rect::new(x + bw * 0.24, y + bh * 0.26, bw * 0.52, stroke), col, 0.0);
 }
 
+/// Draws a cover or thumbnail: placeholder, book mark when the art is not in the atlas yet,
+/// and the image itself at `rad` (square in Classic). Returns `true` if `key` was drawn.
+pub(crate) fn draw_cover_thumb(r: &mut Renderer, batch: &mut Batch, pal: &Palette, rect: Rect, rad: f32, key: &str) -> bool {
+    let rad = if pal.square || !pal.round { 0.0 } else { rad };
+    batch.rect(rect, Rgba::hex(pal.placeholder), rad);
+    if let Some(uv) = r.icon_uv(key) {
+        batch.image(rect, uv, rad, 1.0);
+        return true;
+    }
+    draw_book_mark(batch, pal, rect);
+    false
+}
+
+/// One shared chip entry point (delegating to glass row chip or flat Classic chip).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_row_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool, frosted: bool) {
+    crate::glass::draw_row_chip(gl, r, batch, pal, d, rect, label, chosen, frosted);
+}
+
+/// Centred heading (and optional muted sub-line) for simple empty states inside `area`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_empty_message(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, area: Rect, msg: &str, sub: &str) {
+    let y = area.y + area.h * 0.40;
+    let mw = r.measure(msg, pal.px(Role::Heading, d), area.w, pal.weight(Role::Heading));
+    r.text(gl, batch, msg, area.x + (area.w - mw) * 0.5, y, pal.px(Role::Heading, d), area.w, Rgba::hex(pal.text), pal.weight(Role::Heading));
+    if !sub.is_empty() {
+        let sub_max = (area.w - 36.0 * d).max(20.0);
+        let sw = r.measure(sub, pal.px(Role::RowDesc, d), sub_max, pal.weight(Role::RowDesc)).min(sub_max);
+        r.text(gl, batch, sub, area.x + (area.w - sw) * 0.5, y + 26.0 * d, pal.px(Role::RowDesc, d), sub_max, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+    }
+}
+
 /// One choice out of a few. Modern: a segmented control on a plain track with the chosen
 /// part a raised thumb (see [crate::glass]); Classic: an outlined box with the chosen half
 /// filled. `opts` are the options' rectangles, left to right (the same ones taps use); the

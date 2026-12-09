@@ -181,12 +181,7 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
         st.max_scroll = 0.0;
         let (msg, sub) = st.downloads_empty_words();
         let view_h = (st.page_bottom() - hb).max(1.0);
-        let mw = r.measure(msg, pal.px(Role::Heading, d), cw, pal.weight(Role::Heading));
-        r.text(gl, batch, msg, left + (cw - mw) * 0.5, hb + view_h * 0.40, pal.px(Role::Heading, d), cw, Rgba::hex(pal.text), pal.weight(Role::Heading));
-        if !sub.is_empty() {
-            let sw = r.measure(sub, pal.px(Role::RowDesc, d), cw - 64.0 * d, pal.weight(Role::RowDesc));
-            r.text(gl, batch, sub, left + (cw - sw.min(cw - 64.0 * d)) * 0.5, hb + view_h * 0.40 + 26.0 * d, pal.px(Role::RowDesc, d), cw - 64.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-        }
+        crate::parts::draw_empty_message(gl, r, batch, pal, d, Rect::new(left, hb, cw, view_h), msg, sub);
         return;
     }
     st.max_scroll = st.downloads_max_scroll_of(&view);
@@ -249,13 +244,8 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 if after_job && at.cell.is_none() {
                     crate::parts::draw_card_divider_from(batch, pal, d, p.row, p.row.y, p.text_x);
                 }
-                let rad = 8.0 * d;
-                batch.rect(p.thumb, Rgba::hex(pal.placeholder), rad);
                 let thumb_key = view.cover_keys.get(&i).map_or("", String::as_str);
-                if let Some(uv) = r.icon_uv(thumb_key) {
-                    batch.image(p.thumb, uv, rad, 1.0);
-                } else {
-                    crate::parts::draw_book_mark(batch, pal, p.thumb);
+                if !crate::parts::draw_cover_thumb(r, batch, pal, p.thumb, 8.0 * d, thumb_key) {
                     // Only a cover not shown yet reads the job's address (the host call clones it).
                     let (sid, url) = (st.download_jobs[i].manga.source_id, st.download_jobs[i].manga.thumbnail_url.clone());
                     st.request_cover_if_needed(sid, thumb_key, &url);

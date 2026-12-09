@@ -26,8 +26,7 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
         let msg = st.addons_empty_words();
         let (cx, cw) = (st.content_left(), st.content_width());
         let view_h = (st.height - st.bot_ins - hb).max(1.0);
-        let mw = r.measure(msg, pal.px(Role::Heading, d), cw, pal.weight(Role::Heading));
-        r.text(gl, batch, msg, cx + (cw - mw) * 0.5, hb + view_h * 0.42, pal.px(Role::Heading, d), cw, Rgba::hex(pal.text), pal.weight(Role::Heading));
+        crate::parts::draw_empty_message(gl, r, batch, pal, d, Rect::new(cx, hb, cw, view_h), msg, "");
         return;
     }
     measure_statuses(r, st);
