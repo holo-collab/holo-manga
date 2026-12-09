@@ -1218,7 +1218,8 @@ fn draw_few(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) 
         BIG_LOG.with(|l| l.borrow_mut().clear());
         draw_app(gl, r, pages, &mut batch, st);
     }
-    let px = gl.capture(size);
+    // A picture that could not be read back fails here with the reason, not later as "nothing is drawn".
+    let px = gl.capture_checked(size).unwrap_or_else(|why| panic!("the render could not be captured: {why}"));
     (Frame { instances: batch.instances().to_vec(), log: BIG_LOG.with(|l| l.borrow().clone()) }, px)
 }
 

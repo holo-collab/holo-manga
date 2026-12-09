@@ -851,7 +851,23 @@ impl Gl {
 
     /// Draws this frame's work into a picture of its own and reads it back: RGBA, top row
     /// first (tests and screenshots).
-    pub fn capture(&self, (w, h): (u32, u32)) -> Vec<u8> {
+    pub fn capture(&self, size: (u32, u32)) -> Vec<u8> {
+        match self.capture_checked(size) {
+            Ok(px) => px,
+            Err(why) => {
+                eprintln!("capture failed: {why}");
+                vec![0; (size.0 * size.1 * 4) as usize]
+            }
+        }
+    }
+
+    /// `capture`, but a render whose picture could not be read back says so instead of coming back
+    /// as a black picture: it is tried once more, then the reason is returned.
+    pub fn capture_checked(&self, size: (u32, u32)) -> Result<Vec<u8>, String> {
+        self.try_capture(size).or_else(|first| self.try_capture(size).map_err(|second| format!("{first}; again: {second}")))
+    }
+
+    fn try_capture(&self, (w, h): (u32, u32)) -> Result<Vec<u8>, String> {
         let tex = self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -878,11 +894,18 @@ impl Gl {
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         self.queue.submit([draw, enc.finish()]);
-        buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        let mapped = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let tell = mapped.clone();
+        buf.slice(..).map_async(wgpu::MapMode::Read, move |r| *tell.lock().unwrap() = Some(r.map_err(|e| e.to_string())));
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        let data = buf.slice(..).get_mapped_range().map(|v| v.to_vec()).unwrap_or_default();
+        match mapped.lock().unwrap().take() {
+            Some(Ok(())) => {}
+            Some(Err(e)) => return Err(format!("{w}x{h}: the picture could not be read back ({e})")),
+            None => return Err(format!("{w}x{h}: the read-back never finished")),
+        }
+        let data = buf.slice(..).get_mapped_range().map(|v| v.to_vec()).map_err(|e| format!("{w}x{h}: {e}"))?;
         if data.len() < (row * h) as usize {
-            return vec![0; (w * h * 4) as usize];
+            return Err(format!("{w}x{h}: the read-back was short ({} of {} bytes)", data.len(), row * h));
         }
         let bgra = matches!(self.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
         let mut out = Vec::with_capacity((w * h * 4) as usize);
@@ -891,7 +914,7 @@ impl Gl {
                 out.extend_from_slice(&if bgra { [px[2], px[1], px[0], px[3]] } else { [px[0], px[1], px[2], px[3]] });
             }
         }
-        out
+        Ok(out)
     }
 }
 
