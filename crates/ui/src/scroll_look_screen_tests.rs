@@ -152,7 +152,8 @@ fn the_page_runs_on_under_modern_s_glass_bar_and_classics_bar_is_solid() {
             let px = draw(&gl, &mut r, &mut pages, &mut st, 8);
             let bar = st.nav_bar_rect();
             let w = st.window_w() as u32;
-            assert!(bar.x > 4.0 * d, "the bar is inset from the screen's sides");
+            // (Modern's bar floats inset from the sides; Classic's is flat and runs edge to edge.)
+            assert!(if look == Look::Modern { bar.x > 4.0 * d } else { bar.x == 0.0 && bar.w == st.width }, "{look:?}: the bar's place on the screen");
             let (y0, y1) = (bar.y + 4.0, bar.y + bar.h - 4.0);
             let l = spread(&px, w, 1.0, y0, bar.x - 2.0, y1);
             let rr = spread(&px, w, bar.x + bar.w + 2.0, y0, st.width - 1.0, y1);

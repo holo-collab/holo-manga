@@ -306,7 +306,7 @@ fn rgb_at(px: &[u8], w: u32, x: u32, y: u32) -> [u8; 3] {
 }
 
 /// The kit's loading page in the reader: the large indicator centred, the thin bar only once the
-/// download's progress is known, no words in Modern; Classic keeps its words and a flat bar.
+/// download's progress is known; both looks say which page it is; Classic's bar is flat and always there.
 #[test]
 fn the_reader_loading_page_follows_the_kit_in_modern_and_stays_flat_in_classic() {
     let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
@@ -332,9 +332,11 @@ fn the_reader_loading_page_follows_the_kit_in_modern_and_stays_flat_in_classic()
             assert!(near, "{name}: an indicator in the middle");
             let modern = look == Look::Modern;
             if modern {
-                // No words anywhere under the indicator but the bar: sample rows from 30 dp to 60 dp below the middle.
-                let bar_y = cy + 75;
-                for y in (cy + 40..cy + 140).filter(|y| progress.is_none() || *y < bar_y - 2 || *y > bar_y + 10) {
+                // The page's words stand under the indicator, as in Classic; then nothing but the bar.
+                let words = (cx - 80..cx + 80).any(|x| (cy + 36..cy + 48).any(|y| differs(x, y)));
+                assert!(words, "{name}: Modern says which page too");
+                let bar_y = cy + 64;
+                for y in (cy + 52..cy + 140).filter(|y| progress.is_none() || *y < bar_y - 2 || *y > bar_y + 10) {
                     for x in (cx - 200..cx + 200).step_by(3) {
                         assert!(!differs(x, y), "{name} {progress:?}: nothing but the bar under the indicator, found ink at ({x}, {y})");
                     }
