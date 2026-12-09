@@ -983,12 +983,13 @@ pub fn write(gl: &Gl, t: &Texture, format: Format, x: u32, y: u32, w: u32, h: u3
 }
 
 /// Makes the texture `new_h` tall, keeping its top `old_h` rows.
-pub fn grow(gl: &Gl, t: &mut Texture, format: Format, w: u32, old_h: u32, new_h: u32) {
+pub fn grow(gl: &Gl, t: &mut Texture, format: Format, w: u32, old_h: u32, new_h: u32) -> Result<(), String> {
     let new = texture(gl, format, (w, new_h));
     let mut enc = gl.device.create_command_encoder(&Default::default());
     enc.copy_texture_to_texture(t.tex.as_image_copy(), new.tex.as_image_copy(), wgpu::Extent3d { width: w, height: old_h.min(new_h), depth_or_array_layers: 1 });
     gl.queue.submit([enc.finish()]);
     *t = new;
+    Ok(())
 }
 
 /// Every shape, icon and letter, in one instanced draw per call.

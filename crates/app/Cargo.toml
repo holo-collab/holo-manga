@@ -6,6 +6,9 @@ version.workspace = true
 [dependencies]
 libc = "0.2"
 
+[features]
+debug-props = ["manga-platform/debug-props"]
+
 [lib]
 name = "mangareader"
 crate-type = ["cdylib"]

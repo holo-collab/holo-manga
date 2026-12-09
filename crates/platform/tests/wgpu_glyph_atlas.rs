@@ -151,3 +151,37 @@ fn growing_the_atlas_does_not_change_how_a_line_looks() {
     let after = draw(&gl, &mut r, &line);
     assert_eq!(before, after, "the same pixels after the atlas grew");
 }
+
+static GROW_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A chip that cannot make the atlas taller (the phone's copy through a framebuffer failing): the
+/// renderer tries once, then stays at its size for good and repacks in place, so letters are still
+/// all drawn and the line drawn last frame stays on screen.
+#[test]
+fn when_growing_fails_the_atlas_keeps_its_size_and_repacks_in_place() {
+    let Some((gl, mut r)) = renderer((256, 256)) else { return };
+    r.set_atlas_grower(|_, _, _, _, _, _| {
+        GROW_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err("framebuffer status 0x8cdd".to_string())
+    });
+    let pinned = [("Library Updates History", 24.0)];
+    let want_pinned = letters(&pinned);
+    for (i, sizes) in [[26.0, 20.0], [28.0, 22.0], [30.0, 22.0], [24.0, 32.0], [22.0, 18.0]].iter().enumerate() {
+        let mut lines: Vec<(&str, f32)> = pinned.to_vec();
+        lines.extend(sizes.iter().map(|em| (ALPHABET, *em)));
+        let want = letters(&lines);
+        let mut got = 0;
+        for _ in 0..30 {
+            got = glyphs_in(&frame(&gl, &mut r, &lines));
+            if !r.wants_redraw() {
+                break;
+            }
+        }
+        assert_eq!(got, want, "set {i}: every letter still arrives");
+        let old = r.set_glyph_budget(Duration::ZERO);
+        assert_eq!(glyphs_in(&frame(&gl, &mut r, &pinned)), want_pinned, "set {i}: the recent line stays");
+        r.set_glyph_budget(old);
+    }
+    assert_eq!(r.glyph_atlas_stats().size, (256, 256), "it never got taller");
+    assert_eq!(GROW_CALLS.load(std::sync::atomic::Ordering::SeqCst), 1, "growing was tried once and never again");
+}

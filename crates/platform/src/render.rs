@@ -13,6 +13,45 @@ use manga_draw::slots::SlotPool;
 use manga_draw::text::{layout_line, shorten_keeping_end};
 use manga_draw::{Rect, Rgba};
 
+/// Switches for testing the letter atlas on a real phone. Built in only with the `debug-props`
+/// feature (never in a normal build), and only on Android: they are system properties, read once
+/// when the renderer is made. `debug.holo.atlas_start` is the starting side of the letter atlas in
+/// pixels (256 makes ordinary pages grow it), `debug.holo.atlas_cap` the tallest it may grow, and
+/// `debug.holo.atlas_fail` = 1 makes every growth report a failure.
+mod debug_props {
+    #[derive(Default)]
+    pub struct Props {
+        pub atlas_start: Option<u32>,
+        pub atlas_cap: Option<u32>,
+        pub atlas_fail: bool,
+    }
+
+    #[cfg(all(feature = "debug-props", target_os = "android"))]
+    fn prop(name: &str) -> Option<String> {
+        let key = std::ffi::CString::new(name).ok()?;
+        let mut buf = [0 as std::os::raw::c_char; 92];
+        let n = unsafe { libc::__system_property_get(key.as_ptr(), buf.as_mut_ptr()) };
+        if n <= 0 {
+            return None;
+        }
+        let s = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned();
+        Some(s).filter(|s| !s.is_empty())
+    }
+
+    #[cfg(all(feature = "debug-props", target_os = "android"))]
+    pub fn read() -> Props {
+        let num = |n: &str| prop(n).and_then(|v| v.parse::<u32>().ok()).filter(|v| *v >= 64);
+        let p = Props { atlas_start: num("debug.holo.atlas_start"), atlas_cap: num("debug.holo.atlas_cap"), atlas_fail: prop("debug.holo.atlas_fail").is_some_and(|v| v == "1") };
+        log::warn!("debug props: atlas_start {:?} atlas_cap {:?} atlas_fail {}", p.atlas_start, p.atlas_cap, p.atlas_fail);
+        p
+    }
+
+    #[cfg(not(all(feature = "debug-props", target_os = "android")))]
+    pub fn read() -> Props {
+        Props::default()
+    }
+}
+
 /// Texture sizes, set by each app.
 #[derive(Clone, Copy, Debug)]
 pub struct RendererConfig {
@@ -47,6 +86,9 @@ struct GlyphSlot {
     px: f32,
     last: u64,
 }
+
+/// What makes a texture taller; it gives the reason when it cannot.
+pub type GrowFn = fn(&Gl, &mut gpu::Texture, Format, u32, u32, u32) -> Result<(), String>;
 
 /// The tallest the letter atlas grows, however much the chip allows.
 const GLYPH_ATLAS_MAX_H: u32 = 8192;
@@ -107,6 +149,8 @@ pub struct Renderer {
     glyph_keys: HashMap<(char, u32, Weight), Option<GlyphSlot>>,
     /// The tallest the letter atlas may grow (the chip's limit, or `GLYPH_ATLAS_MAX_H`).
     glyph_max_h: u32,
+    /// Makes a texture taller (replaceable so a test can report a failure).
+    grower: GrowFn,
     /// Counts frames, to know which letters were drawn lately.
     frame: u64,
     /// The atlas filled up at its tallest last frame: make room before this frame's first letter.
@@ -180,6 +224,10 @@ pub fn press_patch(items: &[manga_draw::batch::Instance], rect: [f32; 4], press:
 
 impl Renderer {
     pub fn new(gl: &Gl, mut cfg: RendererConfig) -> Renderer {
+        let debug = debug_props::read();
+        if let Some(n) = debug.atlas_start {
+            cfg.glyph_atlas = (n, n);
+        }
         // The store never grows past what this graphics chip can hold in one picture.
         cfg.image_atlas_max_h = cfg.image_atlas_max_h.min(gpu::max_texture_size(gl)).max(cfg.image_atlas.1);
         Renderer {
@@ -190,7 +238,8 @@ impl Renderer {
             icon_h: cfg.image_atlas.1,
             icon_asked: (0, 0),
             icon_asked_last: (0, 0),
-            glyph_max_h: GLYPH_ATLAS_MAX_H.min(gpu::max_texture_size(gl)).max(cfg.glyph_atlas.1),
+            glyph_max_h: debug.atlas_cap.unwrap_or(GLYPH_ATLAS_MAX_H).min(gpu::max_texture_size(gl)).max(cfg.glyph_atlas.1),
+            grower: if debug.atlas_fail { |_, _, _, _, _, _| Err("forced by debug.holo.atlas_fail".to_string()) } else { gpu::grow },
             frame: 0,
             evict_pending: false,
             cfg,
@@ -317,7 +366,10 @@ impl Renderer {
         if need <= self.icon_h {
             return;
         }
-        gpu::grow(gl, &mut self.icons.tex, Format::Rgba8, self.cfg.image_atlas.0, self.icon_h, need);
+        if let Err(why) = gpu::grow(gl, &mut self.icons.tex, Format::Rgba8, self.cfg.image_atlas.0, self.icon_h, need) {
+            log::warn!("icon atlas could not grow ({why}); it stays {}x{}", self.cfg.image_atlas.0, self.icon_h);
+            return;
+        }
         log::info!("icon atlas grown {}x{} -> {}x{need} for {count} icons", self.cfg.image_atlas.0, self.icon_h, self.cfg.image_atlas.0);
         self.icon_h = need;
         if let Some(p) = self.icon_slots.as_mut() {
@@ -522,7 +574,13 @@ impl Renderer {
             return false;
         }
         let new_h = (old_h * 2).min(self.glyph_max_h);
-        gpu::grow(gl, &mut self.glyphs.tex, Format::R8, w, old_h, new_h);
+        if let Err(why) = (self.grower)(gl, &mut self.glyphs.tex, Format::R8, w, old_h, new_h) {
+            // The old texture is untouched: stay at this size for good, and repack in place when it fills
+            // (the same path as at the tallest size), so no letter is ever drawn from a blank picture.
+            log::warn!("glyph atlas could not grow {w}x{old_h} -> {w}x{new_h} ({why}); it stays {w}x{old_h} and repacks in place");
+            self.glyph_max_h = old_h;
+            return false;
+        }
         self.glyphs.packer.grow(new_h);
         self.glyphs.full = false;
         let k = old_h as f32 / new_h as f32;
@@ -544,6 +602,11 @@ impl Renderer {
             n += 1;
         }
         GlyphAtlasStats { size, letters: n, used_px: used, fill: used as f32 / (size.0 as f32 * size.1 as f32) }
+    }
+
+    /// Tests only: how the letter atlas is made taller (a double that reports a failure).
+    pub fn set_atlas_grower(&mut self, f: GrowFn) {
+        self.grower = f;
     }
 
     /// Tests only: the tallest the letter atlas may grow.

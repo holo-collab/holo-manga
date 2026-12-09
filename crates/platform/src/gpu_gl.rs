@@ -61,21 +61,38 @@ pub fn write(gl: &Gl, t: &Texture, format: Format, x: u32, y: u32, w: u32, h: u3
     }
 }
 
-/// Makes the texture `new_h` tall, keeping its top `old_h` rows.
-pub fn grow(gl: &Gl, t: &mut Texture, format: Format, w: u32, old_h: u32, new_h: u32) {
+/// Makes the texture `new_h` tall, keeping its top `old_h` rows. When the copy cannot be made (the
+/// framebuffer that reads the old texture is not complete, or the chip reports an error) the old
+/// texture is left as it was and the reason comes back.
+pub fn grow(gl: &Gl, t: &mut Texture, format: Format, w: u32, old_h: u32, new_h: u32) -> Result<(), String> {
     unsafe {
+        while gl.get_error() != glow::NO_ERROR {}
         let old = t.0;
         let new = texture(gl, format, (w, new_h)).0;
         // Copy the old pixels across through a framebuffer that reads the old texture.
         let fbo = gl.create_framebuffer().expect("framebuffer");
         gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fbo));
         gl.framebuffer_texture_2d(glow::READ_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(old), 0);
-        gl.bind_texture(glow::TEXTURE_2D, Some(new));
-        gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 0, 0, w as i32, old_h as i32);
+        let status = gl.check_framebuffer_status(glow::READ_FRAMEBUFFER);
+        let mut failed = if status != glow::FRAMEBUFFER_COMPLETE { Some(format!("framebuffer status {status:#x}")) } else { None };
+        if failed.is_none() {
+            gl.bind_texture(glow::TEXTURE_2D, Some(new));
+            gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 0, 0, w as i32, old_h as i32);
+            let e = gl.get_error();
+            if e != glow::NO_ERROR {
+                failed = Some(format!("GL error {e:#x}"));
+            }
+        }
         gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
         gl.delete_framebuffer(fbo);
+        if let Some(why) = failed {
+            gl.delete_texture(new);
+            while gl.get_error() != glow::NO_ERROR {}
+            return Err(why);
+        }
         gl.delete_texture(old);
         t.0 = new;
+        Ok(())
     }
 }
 
