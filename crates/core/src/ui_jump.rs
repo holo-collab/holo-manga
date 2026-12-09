@@ -243,9 +243,10 @@ impl AppState {
         let body = if self.pick_waits() { 1.0e6 * d } else { body };
         let anchor = self.jump_anchor();
         let hung = self.desktop || self.is_unfolded_wide();
+        let avail = (self.width - self.left_ins - self.right_ins).max(1.0);
         let (panel, sheet) = if hung {
             let side = gp::SIDE_DP * d;
-            let w = (gp::LIST_W_DP * d).min(self.width - 2.0 * side);
+            let w = (gp::LIST_W_DP * d).min((avail - 2.0 * side).max(1.0));
             let chrome = gp::list_chrome_dp(false) * d;
             let top = self.jump_capsule().y + self.jump_capsule().h + gp::HANG_GAP_DP * d;
             // Down to the window's foot with the same margin the other menus keep (it may
@@ -254,16 +255,18 @@ impl AppState {
             let h = (chrome + body).min((stop - top).max(chrome + 2.0 * row_h));
             let full = (chrome + 1.0e6 * d).min((stop - top).max(chrome + 2.0 * row_h));
             let h = self.pick_h.map_or(h, |e| e.max(h).min(full));
-            let x = (anchor.x + anchor.w - w).clamp(side, (self.width - w - side).max(side));
+            let min_x = self.left_ins + side;
+            let max_x = (self.width - self.right_ins - w - side).max(min_x);
+            let x = (anchor.x + anchor.w - w).clamp(min_x, max_x);
             (Rect::new(x, top, w, h), false)
         } else {
             let natural = gp::list_chrome_dp(true) * d + body;
             let max = self.height * JUMP_SHEET_MAX;
-            let w = (self.width - 2.0 * gp::SHEET_SIDE_DP * d).min(520.0 * d).max(1.0);
+            let w = (avail - 2.0 * gp::SHEET_SIDE_DP * d).min(520.0 * d).max(1.0);
             let h = natural.min(max);
             let full = (gp::list_chrome_dp(true) * d + 1.0e6 * d).min(max);
             let h = self.pick_h.map_or(h, |e| e.max(h).min(full));
-            (Rect::new((self.width - w) * 0.5, self.sheet_bottom() - h, w, h), true)
+            (Rect::new(self.left_ins + (avail - w) * 0.5, self.sheet_bottom() - h, w, h), true)
         };
         let f = gp::list_frame(panel, sheet, d);
         Some(JumpLayout { panel, bar: f.bar, head: f.head, list: f.list, row_h, hung, anchor })

@@ -3,7 +3,7 @@
 
 use manga_core::db::MangaDb;
 use manga_core::model::{PageInfo, ChapterItem, ExtensionRepo, HistoryEntry, Look, MangaItem, MediaKind, RepoExtension, SourceInfo, ThemeMode, UpdateEntry};
-use manga_core::ui::{HistoryDialog, LibSheetTab, ToastAction, AppCmd, AppState, BrowseSubTab, DlState, DownloadJob, MainTab, Screen, SettingsSection, PROMPT_ADD_CATEGORY};
+use manga_core::ui::{HistoryDialog, Lacks, LibSheetTab, SetupPage, ToastAction, AppCmd, AppState, BrowseSubTab, DlState, DownloadJob, MainTab, Screen, SettingsSection, PROMPT_ADD_CATEGORY};
 use manga_draw::batch::{Batch, Instance, KIND_GLYPH, KIND_SHAPE};
 use manga_platform::gpu::Gl;
 use manga_platform::page_pass::PagePass;
@@ -74,33 +74,66 @@ impl Default for Opt {
     }
 }
 
+pub const SETUP_PAGES: [&str; 6] = [
+    "setup-welcome", "setup-storage", "setup-lists", "setup-languages", "setup-done", "setup-restored",
+];
+
+#[derive(Clone, Copy)]
 struct Dev {
     w: f32,
     h: f32,
     d: f32,
     top: f32,
     bot: f32,
+    left: f32,
+    right: f32,
     desktop: bool,
+    iphone: bool,
 }
+
+pub const MATRIX_DEVICES: [&str; 19] = [
+    "android-small", "iphone-se", "iphone-13-mini", "phone", "iphone-13-pro", "iphone-15", "iphone-16-pro",
+    "iphone-11", "android-frac", "android-tall", "iphone-14-plus", "iphone-15-pro-max", "iphone-16-pro-max",
+    "android-fold", "iphone-se-land", "iphone-13-pro-land", "iphone-16-pro-max-land", "android-small-land", "android-std-land",
+];
 
 fn dev(size: &str) -> Dev {
     match size {
-        "iphone" => Dev { w: 402.0, h: 874.0, d: 3.0, top: 59.0, bot: 34.0, desktop: false },
-        // A phone as wide as ever but tall enough to lay a whole page out with no scrolling (for the audit).
-        "tall" => Dev { w: 360.0, h: 2400.0, d: 3.0, top: 28.0, bot: 16.0, desktop: false },
-        "tall-iphone" => Dev { w: 402.0, h: 2400.0, d: 3.0, top: 59.0, bot: 34.0, desktop: false },
-        "tall-desktop" => Dev { w: 1280.0, h: 2400.0, d: 1.0, top: 0.0, bot: 0.0, desktop: true },
-        "desktop" => Dev { w: 1280.0, h: 800.0, d: 1.0, top: 0.0, bot: 0.0, desktop: true },
-        // A maximised 3840x2160 window at 200% (the size a Mac or a 4K screen gives).
-        "wide" => Dev { w: 1920.0, h: 1080.0, d: 2.0, top: 0.0, bot: 0.0, desktop: true },
-        // The same window at 100%.
-        "wide1" => Dev { w: 3840.0, h: 2160.0, d: 1.0, top: 0.0, bot: 0.0, desktop: true },
-        // A phone of a chosen density at 1080x2160 pixels (SHOT_DENSITY), to see how rounding falls.
+        // Legacy / audit presets (kept exact)
+        "iphone" => Dev { w: 402.0, h: 874.0, d: 3.0, top: 59.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true },
+        "tall" => Dev { w: 360.0, h: 2400.0, d: 3.0, top: 28.0, bot: 16.0, left: 0.0, right: 0.0, desktop: false, iphone: false },
+        "tall-small" => Dev { w: 320.0, h: 2400.0, d: 2.0, top: 24.0, bot: 48.0, left: 0.0, right: 0.0, desktop: false, iphone: false },
+        "tall-iphone" => Dev { w: 402.0, h: 2400.0, d: 3.0, top: 59.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true },
+        "tall-desktop" => Dev { w: 1280.0, h: 2400.0, d: 1.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: true, iphone: false },
+        "desktop" => Dev { w: 1280.0, h: 800.0, d: 1.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: true, iphone: false },
+        "wide" => Dev { w: 1920.0, h: 1080.0, d: 2.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: true, iphone: false },
+        "wide1" => Dev { w: 3840.0, h: 2160.0, d: 1.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: true, iphone: false },
         "px1080" => {
             let d: f32 = std::env::var("SHOT_DENSITY").ok().and_then(|v| v.parse().ok()).unwrap_or(3.0);
-            Dev { w: 1080.0 / d, h: 2160.0 / d, d, top: 28.0, bot: 16.0, desktop: false }
+            Dev { w: 1080.0 / d, h: 2160.0 / d, d, top: 28.0, bot: 16.0, left: 0.0, right: 0.0, desktop: false, iphone: false }
         }
-        _ => Dev { w: 360.0, h: 720.0, d: 3.0, top: 28.0, bot: 16.0, desktop: false },
+        // iOS 16+ iPhone portrait classes (Apple documented points, scales & safe-area insets)
+        "iphone-se" => Dev { w: 375.0, h: 667.0, d: 2.0, top: 20.0, bot: 0.0, left: 0.0, right: 0.0, desktop: false, iphone: true },
+        "iphone-13-mini" => Dev { w: 375.0, h: 812.0, d: 3.0, top: 50.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true },
+        "iphone-13-pro" => Dev { w: 390.0, h: 844.0, d: 3.0, top: 47.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true },
+        "iphone-15" => Dev { w: 393.0, h: 852.0, d: 3.0, top: 59.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true },
+        "iphone-16-pro" => Dev { w: 402.0, h: 874.0, d: 3.0, top: 62.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true },
+        "iphone-11" => Dev { w: 414.0, h: 896.0, d: 2.0, top: 48.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true },
+        "iphone-14-plus" => Dev { w: 428.0, h: 926.0, d: 3.0, top: 47.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true },
+        "iphone-15-pro-max" => Dev { w: 430.0, h: 932.0, d: 3.0, top: 59.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true },
+        "iphone-16-pro-max" => Dev { w: 440.0, h: 956.0, d: 3.0, top: 62.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true },
+        // iPhone landscape (reader/player)
+        "iphone-se-land" => Dev { w: 667.0, h: 375.0, d: 2.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: false, iphone: true },
+        "iphone-13-pro-land" => Dev { w: 844.0, h: 390.0, d: 3.0, top: 0.0, bot: 21.0, left: 47.0, right: 47.0, desktop: false, iphone: true },
+        "iphone-16-pro-max-land" => Dev { w: 956.0, h: 440.0, d: 3.0, top: 0.0, bot: 21.0, left: 62.0, right: 62.0, desktop: false, iphone: true },
+        // Android shapes (small + 3-button nav, standard, fractional density, very tall, foldable inner, landscape)
+        "android-small" => Dev { w: 320.0, h: 568.0, d: 2.0, top: 24.0, bot: 48.0, left: 0.0, right: 0.0, desktop: false, iphone: false },
+        "android-frac" => Dev { w: 412.0, h: 915.0, d: 2.625, top: 32.0, bot: 24.0, left: 0.0, right: 0.0, desktop: false, iphone: false },
+        "android-tall" => Dev { w: 360.0, h: 880.0, d: 3.0, top: 36.0, bot: 24.0, left: 0.0, right: 0.0, desktop: false, iphone: false },
+        "android-fold" => Dev { w: 691.2, h: 829.44, d: 1.5625, top: 28.0, bot: 20.0, left: 0.0, right: 0.0, desktop: false, iphone: false },
+        "android-std-land" => Dev { w: 720.0, h: 360.0, d: 3.0, top: 0.0, bot: 16.0, left: 28.0, right: 0.0, desktop: false, iphone: false },
+        "android-small-land" => Dev { w: 568.0, h: 320.0, d: 2.0, top: 0.0, bot: 0.0, left: 24.0, right: 48.0, desktop: false, iphone: false },
+        _ => Dev { w: 360.0, h: 720.0, d: 3.0, top: 28.0, bot: 16.0, left: 0.0, right: 0.0, desktop: false, iphone: false },
     }
 }
 
@@ -135,19 +168,21 @@ fn extensions(mode: &str, kind: i32) -> Vec<RepoExtension> {
 fn base(o: &Opt, dv: &Dev) -> (MangaDb, AppState) {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = AppState::new(dv.d);
+    st.set_base_density(dv.d);
     st.width = dv.w * dv.d;
     st.height = dv.h * dv.d;
     st.top_ins = dv.top * dv.d;
     st.bot_ins = dv.bot * dv.d;
+    st.left_ins = dv.left * dv.d;
+    st.right_ins = dv.right * dv.d;
     st.desktop = dv.desktop;
-    if o.size.contains("iphone") {
+    if dv.iphone {
         // What the iPhone start sets (crates/ios/src/start.rs) and the pictures depend on.
         st.keyboard_shows_page = true;
         st.bands_to_screen_edges = true;
+        st.platform_lacks.push(Lacks::BackgroundBackup);
     }
-    if dv.desktop {
-        st.set_window_width(dv.w * dv.d);
-    }
+    st.set_window_width(dv.w * dv.d);
     st.clock_ms = NOW as u64;
     st.tz_offset_ms = 0;
     apply(&mut st, o);
@@ -474,6 +509,30 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
                 st.open_reader_settings();
             }
             apply(&mut st, o);
+            st.cmds.clear();
+        }
+        "setup-welcome" | "setup-storage" | "setup-lists" | "setup-languages" | "setup-done" | "setup-restored" => {
+            let page = match o.page.as_str() {
+                "setup-welcome" => SetupPage::Welcome,
+                "setup-storage" => SetupPage::Storage,
+                "setup-lists" => SetupPage::Lists,
+                "setup-languages" => SetupPage::Languages,
+                "setup-done" => SetupPage::Done,
+                _ => SetupPage::Restored,
+            };
+            st.settings.setup_done = false;
+            st.settings.setup_langs_seeded = true;
+            st.settings.source_langs = vec!["en".into(), "ja".into()];
+            st.setup_free_bytes = Some(48_000_000_000);
+            if page == SetupPage::Restored {
+                st.setup_restored = Some(manga_core::ui::SetupRestored { manga: 386, anime: 2, categories: 4, sites: 2, ..Default::default() });
+            }
+            if page == SetupPage::Done {
+                st.on_prompt_result(manga_core::ui::PROMPT_SETUP_MANGA_LIST, "https://m.example/index.min.json".into(), &db);
+                st.toast_until = None;
+                st.on_setup_repo_loaded("https://m.example/index.min.json", None);
+            }
+            st.screen = Screen::Setup(page);
             st.cmds.clear();
         }
         other => return shot_parts::extra_setup(other, o),

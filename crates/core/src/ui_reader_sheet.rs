@@ -59,7 +59,8 @@ impl AppState {
         let d = self.density;
         let rows = self.reader_sheet_rows_list();
         let h = self.reader_sheet_head() + rows.iter().map(|&r| self.sheet_row_h(r)).sum::<f32>() + 12.0 * d + 8.0 * d;
-        let w = (self.width - 16.0 * d).min(440.0 * d);
+        let avail = (self.width - self.left_ins - self.right_ins).max(1.0);
+        let w = (avail - 16.0 * d).min(440.0 * d);
         if self.desktop {
             // A computer's panel hangs from the settings button, its right edge on the button's.
             let b = self.reader_settings_button();
@@ -67,7 +68,7 @@ impl AppState {
             return Rect::new(x, b.y + b.h + 8.0 * d, w, h);
         }
         let bottom = self.height - self.bot_ins - 8.0 * d;
-        Rect::new((self.width - w) * 0.5, bottom - h, w, h)
+        Rect::new(self.left_ins + (avail - w) * 0.5, bottom - h, w, h)
     }
 
     /// The first of the switches (after the modes) has a gap and a rule above it: Sharpen, or

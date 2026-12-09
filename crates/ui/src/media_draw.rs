@@ -207,7 +207,9 @@ pub(crate) fn draw_reader_hud(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
         let lw = r.measure(text, em, st.width, pal.weight(Role::Button));
         let (bw, bh) = ((lw + 24.0 * d).max(44.0 * d), 36.0 * d);
         let knob_x = if rtl { s.x + s.w * (1.0 - frac) } else { s.x + s.w * frac };
-        let bubble = Rect::new((knob_x - bw * 0.5).clamp(4.0 * d, st.width - bw - 4.0 * d), bb.y - 12.0 * d - bh, bw, bh);
+        let min_x = st.left_ins + 4.0 * d;
+        let max_x = (st.width - st.right_ins - bw - 4.0 * d).max(min_x);
+        let bubble = Rect::new((knob_x - bw * 0.5).clamp(min_x, max_x), bb.y - 12.0 * d - bh, bw, bh);
         glass::draw_capsule(batch, pal, d, bubble, fill, 0);
         r.text(gl, batch, text, bubble.x + (bw - lw) * 0.5, label_baseline(bubble.y, bh, em), em, bw, ink, pal.weight(Role::Button));
     }
@@ -226,7 +228,7 @@ pub(crate) fn draw_reader_corner_count(gl: &manga_platform::Gl, r: &mut Renderer
     let lw = r.measure(text, em, st.width, pal.weight(Role::Chip));
     let (bw, bh) = (lw + 20.0 * d, 28.0 * d);
     let bar = st.reader_bottom_bar();
-    let pill = Rect::new(st.width - bw - 16.0 * d, bar.y + bar.h - bh, bw, bh);
+    let pill = Rect::new(st.width - st.right_ins - bw - 16.0 * d, bar.y + bar.h - bh, bw, bh);
     batch.rect(pill, Rgba::hex(pal.glass).with_alpha(pal.glass_alpha), bh * 0.5);
     r.text(gl, batch, text, pill.x + 10.0 * d, label_baseline(pill.y, bh, em), em, bw, soft, pal.weight(Role::Chip));
 }

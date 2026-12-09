@@ -102,11 +102,12 @@ fn digits(mut n: usize) -> usize {
 
 impl AppState {
     /// Where Modern's floating bars start and how wide they are: the window less 16 dp each
-    /// side, but never wider than 720 dp, and centred when the window is wider than that.
+    /// side (keeping clear of side safe-area insets), never wider than 720 dp, and centred.
     pub fn media_bar_span(&self) -> (f32, f32) {
         let d = self.density;
-        let w = (self.width - 2.0 * MEDIA_BAR_SIDE_DP * d).max(1.0).min(MEDIA_BAR_MAX_DP * d);
-        ((self.width - w) * 0.5, w)
+        let avail = (self.width - self.left_ins - self.right_ins).max(1.0);
+        let w = (avail - 2.0 * MEDIA_BAR_SIDE_DP * d).max(1.0).min(MEDIA_BAR_MAX_DP * d);
+        (self.left_ins + (avail - w) * 0.5, w)
     }
 
     // ---- The reader ----
@@ -198,16 +199,18 @@ impl AppState {
             let _ = bar;
             ReaderTop { back, translate, settings, list, title_x, title_w: (right - MEDIA_NAME_GAP_DP * d - title_x).max(0.0) }
         } else {
-            let settings = Rect::new(self.width - 56.0 * d, self.top_ins + 5.0 * d, 50.0 * d, 44.0 * d);
-            let translate = with_translate.then(|| Rect::new(self.width - 150.0 * d, self.top_ins + 9.0 * d, 84.0 * d, 36.0 * d));
+            let right_edge = self.width - self.right_ins;
+            let settings = Rect::new(right_edge - 56.0 * d, self.top_ins + 5.0 * d, 50.0 * d, 44.0 * d);
+            let translate = with_translate.then(|| Rect::new(right_edge - 150.0 * d, self.top_ins + 9.0 * d, 84.0 * d, 36.0 * d));
             let right = translate.map_or(settings.x - 8.0 * d, |t| t.x);
+            let title_x = self.left_ins + 52.0 * d;
             ReaderTop {
-                back: Rect::new(0.0, self.top_ins, 56.0 * d, 54.0 * d),
+                back: Rect::new(self.left_ins, self.top_ins, 56.0 * d, 54.0 * d),
                 translate,
                 settings,
                 list: None,
-                title_x: 52.0 * d,
-                title_w: (right - 60.0 * d).max(40.0 * d),
+                title_x,
+                title_w: (right - (self.left_ins + 60.0 * d)).max(40.0 * d),
             }
         }
     }
@@ -238,7 +241,7 @@ impl AppState {
             Rect::new(x, bar.y + (bar.h - c) * 0.5, c, c)
         } else {
             let top = bar.y + 10.0 * d;
-            Rect::new(if left { 0.0 } else { self.width - 56.0 * d }, top, 56.0 * d, 32.0 * d)
+            Rect::new(if left { self.left_ins } else { self.width - self.right_ins - 56.0 * d }, top, 56.0 * d, 32.0 * d)
         }
     }
 
