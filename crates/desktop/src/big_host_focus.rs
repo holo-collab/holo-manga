@@ -466,7 +466,7 @@ mod tests {
                 if let Some(o) = owner(&st, prompt.as_ref(), panel.as_ref()) {
                     // One flat layer covers the page: no colour from the page (its highlight, its covers) outside the dialog or panel.
                     let host = match o {
-                        Owner::Dialog => manga_core::ui::glass_parts::text_dialog(w, h - st.keyboard_h, false, st.density).panel,
+                        Owner::Dialog => manga_core::ui::glass_parts::text_dialog_in(w, h - st.keyboard_h, false, st.density, st.box_btn_pad_dp()).panel,
                         Owner::Panel => panel.as_ref().unwrap().frame(w, crate::settings_panel::room_h(&st), st.density),
                     };
                     let host = Rect::new(host.x - 4.0, host.y - 4.0, host.w + 8.0, host.h + 8.0);

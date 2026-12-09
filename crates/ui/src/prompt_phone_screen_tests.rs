@@ -86,7 +86,7 @@ fn unlock() -> AppCmd {
 }
 
 fn category() -> AppCmd {
-    AppCmd::ShowTextPrompt { kind: PROMPT_ADD_CATEGORY, title: "Add Category".into(), hint: "Category name (e.g. Reading)...".into(), initial: String::new() }
+    AppCmd::ShowTextPrompt { kind: PROMPT_ADD_CATEGORY, title: "Add category".into(), hint: "Category name (e.g. Reading)...".into(), initial: String::new() }
 }
 
 fn repo() -> AppCmd {
@@ -150,10 +150,12 @@ fn modern_is_rounded_and_classic_is_square_and_flat() {
     assert_eq!(at(&px, t.panel.x + 6.0, t.panel.y + 6.0), hex(pal.menu), "Classic's panel is square: plain colour to its corners");
     assert_eq!(at(&px, t.field.x + 2.0, t.field.y + 2.0), hex(pal.bg), "a flat square field");
     assert_ne!(at(&px, t.field.x + 20.0, t.field.y + t.field.h - 1.0), hex(pal.bg), "with the accent line under it");
-    // No shadow: just outside the panel is the dimmed page, the same all round.
-    let above = at(&px, t.panel.x + t.panel.w * 0.5, t.panel.y - 6.0);
-    let below = at(&px, t.panel.x + t.panel.w * 0.5, t.panel.y + t.panel.h + 6.0);
-    assert_eq!(above, below, "nothing soft round Classic's box");
+    // No shadow: just outside the panel is the dimmed page, the same on both sides (the page is
+    // the same there; above and below it is not, rows of the list lie there).
+    let mid = t.panel.y + t.panel.h * 0.5;
+    let left = at(&px, t.panel.x - 6.0, mid);
+    let right = at(&px, t.panel.x + t.panel.w + 6.0, mid);
+    assert_eq!(left, right, "nothing soft round Classic's box");
 }
 
 #[test]

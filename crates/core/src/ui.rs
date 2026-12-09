@@ -7948,7 +7948,7 @@ impl AppState {
                     if self.header_box_hit(0, x, y, x > self.width - 80.0 * d) {
                         self.cmds.push(AppCmd::ShowTextPrompt {
                             kind: PROMPT_ADD_CATEGORY,
-                            title: "Add Category".into(),
+                            title: "Add category".into(),
                             hint: "Category name (e.g. Reading)...".into(),
                             initial: String::new(),
                         });

@@ -627,12 +627,18 @@ impl AppState {
         ((w - 2.0 * gp::DIALOG_SIDE_DP * d).min(gp::TEXT_DIALOG_W_DP * d)) / d - 2.0 * gp::DIALOG_PAD_DP
     }
 
+    /// How far in from the sides and the foot a question box sets its buttons: the kit's 13.5 in
+    /// Modern, the words' own edge in Classic (one left edge).
+    pub fn box_btn_pad_dp(&self) -> f32 {
+        if self.modern_look() { gp::DIALOG_BTN_PAD_DP } else { gp::DIALOG_PAD_DP }
+    }
+
     /// An alert's box and its two buttons, Cancel then the action, centred in the window.
     pub(crate) fn alert_rects(&self, text: &str, max_lines: usize) -> (Rect, [Rect; 2]) {
         let d = self.density;
         let (x0, w) = self.question_window();
         let lines = self.dialog_lines(text, self.question_room_dp(), max_lines);
-        let (b, [c, a]) = gp::dialog(w, self.height, lines, d);
+        let (b, [c, a]) = gp::dialog_in(w, self.height, lines, d, self.box_btn_pad_dp());
         let shift = |r: Rect| Rect::new(r.x + x0, r.y, r.w, r.h);
         (shift(b), [shift(c), shift(a)])
     }

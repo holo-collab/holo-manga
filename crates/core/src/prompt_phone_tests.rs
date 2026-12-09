@@ -60,7 +60,7 @@ fn last_input(st: &AppState) -> AppCmd {
 fn every_question_the_phone_asks_opens_the_apps_box() {
     let questions: Vec<(&str, AppCmd)> = vec![
         ("repo", AppCmd::ShowTextPrompt { kind: PROMPT_ADD_REPO, title: "Add Extension Repo".into(), hint: "https://x".into(), initial: String::new() }),
-        ("category", AppCmd::ShowTextPrompt { kind: PROMPT_ADD_CATEGORY, title: "Add Category".into(), hint: "Name".into(), initial: String::new() }),
+        ("category", AppCmd::ShowTextPrompt { kind: PROMPT_ADD_CATEGORY, title: "Add category".into(), hint: "Name".into(), initial: String::new() }),
         ("address", AppCmd::ShowTextPrompt { kind: PROMPT_TRANSLATE_ADDRESS, title: "Service address".into(), hint: "https://x".into(), initial: String::new() }),
         ("key", AppCmd::ShowTextPrompt { kind: PROMPT_TRANSLATE_KEY, title: "Service key".into(), hint: "Paste".into(), initial: String::new() }),
         ("model", AppCmd::ShowTextPrompt { kind: PROMPT_TRANSLATE_MODEL, title: "Model".into(), hint: "name".into(), initial: "m".into() }),
@@ -90,7 +90,7 @@ fn the_real_taps_that_ask_open_the_box_too() {
     st.choose_chip(st.chip_count() - 1);
     st.sync_prompt();
     assert!(!system_dialog_asked(&st));
-    assert_eq!(st.phone_prompt.as_ref().map(|p| p.title().to_string()), Some("Private Library".to_string()));
+    assert_eq!(st.phone_prompt.as_ref().map(|p| p.title().to_string()), Some("Private library".to_string()));
     // Adding a category from its page.
     let (db2, mut st2) = phone(Look::Modern);
     st2.push_screen(Screen::Categories);
@@ -98,7 +98,7 @@ fn the_real_taps_that_ask_open_the_box_too() {
     tap_rect(&mut st2, &db2, b);
     st2.sync_prompt();
     assert!(!system_dialog_asked(&st2));
-    assert_eq!(st2.phone_prompt.as_ref().map(|p| p.title().to_string()), Some("Add Category".to_string()));
+    assert_eq!(st2.phone_prompt.as_ref().map(|p| p.title().to_string()), Some("Add category".to_string()));
     let _ = db;
 }
 
@@ -135,7 +135,7 @@ fn each_question_gets_its_own_keyboard() {
 #[test]
 fn typing_then_done_answers_the_question() {
     let (db, mut st) = phone(Look::Modern);
-    st.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_ADD_CATEGORY, title: "Add Category".into(), hint: "Name".into(), initial: String::new() });
+    st.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_ADD_CATEGORY, title: "Add category".into(), hint: "Name".into(), initial: String::new() });
     st.sync_prompt();
     st.on_prompt_text("Rea".into());
     st.on_prompt_text("Reading".into());
@@ -149,7 +149,7 @@ fn typing_then_done_answers_the_question() {
 #[test]
 fn back_cancels_and_changes_nothing() {
     let (db, mut st) = phone(Look::Modern);
-    st.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_ADD_CATEGORY, title: "Add Category".into(), hint: "Name".into(), initial: String::new() });
+    st.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_ADD_CATEGORY, title: "Add category".into(), hint: "Name".into(), initial: String::new() });
     st.sync_prompt();
     st.on_prompt_text("Reading".into());
     st.handle_back(&db);
@@ -161,7 +161,7 @@ fn back_cancels_and_changes_nothing() {
 #[test]
 fn the_boxs_buttons_answer_and_a_tap_outside_does_nothing() {
     let (db, mut st) = phone(Look::Modern);
-    st.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_ADD_CATEGORY, title: "Add Category".into(), hint: "Name".into(), initial: String::new() });
+    st.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_ADD_CATEGORY, title: "Add category".into(), hint: "Name".into(), initial: String::new() });
     st.sync_prompt();
     st.on_prompt_text("Later".into());
     // Outside the box (as on a computer): nothing happens.
@@ -175,7 +175,7 @@ fn the_boxs_buttons_answer_and_a_tap_outside_does_nothing() {
     assert!(st.phone_prompt.is_none());
     assert!(db.list_categories().unwrap().iter().all(|c| c.name != "Later"));
     // OK.
-    st.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_ADD_CATEGORY, title: "Add Category".into(), hint: "Name".into(), initial: String::new() });
+    st.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_ADD_CATEGORY, title: "Add category".into(), hint: "Name".into(), initial: String::new() });
     st.sync_prompt();
     st.on_prompt_text("Later".into());
     let t = st.phone_prompt_rects().unwrap();

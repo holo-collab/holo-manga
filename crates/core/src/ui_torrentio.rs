@@ -216,7 +216,7 @@ impl AppState {
         let d = self.density;
         let (x0, w) = self.question_window();
         let lines = self.dialog_lines_at(TORRENTIO_NOTICE_TEXT, self.question_room_dp(), NOTICE_MAX_LINES, NOTICE_LETTER_DP);
-        let (b, ok) = gp::dialog_one(w, self.height, lines, d);
+        let (b, ok) = gp::dialog_one_in(w, self.height, lines, d, self.box_btn_pad_dp());
         Some((Rect::new(b.x + x0, b.y, b.w, b.h), Rect::new(ok.x + x0, ok.y, ok.w, ok.h)))
     }
 

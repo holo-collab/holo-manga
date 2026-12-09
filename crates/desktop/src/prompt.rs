@@ -99,7 +99,7 @@ impl Prompt {
     /// Classic, which keep their own). A line of message is made room for while there is an
     /// error to show.
     fn modern_box(&self, st: &AppState) -> Option<manga_core::ui::glass_parts::TextDialog> {
-        (self.inline.is_none() && st.modern()).then(|| manga_core::ui::glass_parts::text_dialog(st.window_w(), Self::room_h(st), !self.error.is_empty(), st.density))
+        (self.inline.is_none() && st.modern()).then(|| manga_core::ui::glass_parts::text_dialog_in(st.window_w(), Self::room_h(st), !self.error.is_empty(), st.density, st.box_btn_pad_dp()))
     }
 
     /// The text around the caret, with the word being composed between: (before, word, after).
@@ -247,9 +247,9 @@ impl Prompt {
     /// The private library's password questions: 1 choose one, 2 unlock, 3 change it.
     pub fn password(kind: i32, error: &str) -> Prompt {
         let steps = match kind {
-            1 => vec!["Choose a password for your Private Library", "Type the same password again"],
+            1 => vec!["Choose a password for your private library", "Type the same password again"],
             3 => vec!["Your current password", "Your new password", "Type the new password again"],
-            _ => vec!["Private Library password"],
+            _ => vec!["Private library password"],
         };
         let mut p = Prompt::dialog(kind, String::new(), "Password".into(), String::new());
         p.secret = true;
@@ -757,7 +757,10 @@ mod tests {
         // A click lands where it is drawn: the middle of each button is inside its rect, and the
         // old Classic places are not the new ones.
         assert!(ok.contains(ok.x + ok.w * 0.5, ok.y + ok.h * 0.5) && !cancel.contains(ok.x + ok.w * 0.5, ok.y + ok.h * 0.5));
-        assert_eq!(old, ((ok, cancel), f), "Classic has the alert's places too");
+        // Classic keeps one left edge: its buttons and field stand as far in as the words.
+        let c = gp::text_dialog_in(2560.0, 1600.0, false, 2.0, gp::DIALOG_PAD_DP);
+        assert_eq!(old.0, (c.ok, c.cancel), "Classic has the alert's places with one edge");
+        assert!(old.1.x > c.field.x && old.1.x + old.1.w < c.field.x + c.field.w && old.1.h == c.field.h);
         // An error makes room for its line, and the field moves down with the panel.
         let e = Prompt::password(1, "The two passwords didn't match. Try again.");
         assert!(e.field_rect(&st).y != f.y || e.buttons(&st).unwrap().0.y != ok.y, "a message line changes the places");
