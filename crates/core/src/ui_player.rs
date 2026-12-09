@@ -473,7 +473,7 @@ impl AppState {
         {
             p.hud = None;
         }
-        if p.osd_visible && p.playing && !p.drawer_open && !jump && p.down.is_none() && now >= p.osd_until {
+        if p.osd_visible && p.playing && p.error.is_none() && !p.drawer_open && !jump && p.down.is_none() && now >= p.osd_until {
             p.osd_visible = false;
         }
         if let Some((_, _, at)) = p.down

@@ -1527,7 +1527,10 @@ fn a_failed_video_shows_the_way_back_at_once() {
     let p = st.player.as_ref().unwrap();
     assert!(p.error.is_some());
     assert!(p.osd_visible, "the back button shows with the failure card");
-    let _ = db;
+    // The phone's player may go on saying it is "playing" while it waits: the controls still stay.
+    st.on_playback_state(true, false, 0, 1_440_000, 1920, 1080, &db);
+    st.player_tick(60_000);
+    assert!(st.player.as_ref().unwrap().osd_visible, "the way back stays for as long as the card does");
 }
 
 #[test]
