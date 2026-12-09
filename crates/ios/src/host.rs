@@ -187,8 +187,8 @@ impl Host {
 
     /// Once the settings are known: the translation service is looked up and the pack reported.
     /// Test aid (`--hls-save=URL`): saves a stream with the system's downloader, as an episode would be.
-    pub fn test_hls_save(&self, url: &str) -> i32 {
-        self.shared.test_hls(url)
+    pub fn test_hls_save(&self, url: &str, quality: &str) -> i32 {
+        self.shared.test_hls(url, quality)
     }
 
     /// Test aid (`--plain-save=URL`): saves a plain video file the way an episode is (downloads/test/plain/c1), and logs how it went.
@@ -491,10 +491,18 @@ impl Host {
 }
 
 impl Shared {
-    pub fn test_hls(self: &Arc<Self>, url: &str) -> i32 {
+    /// The bitrate to ask the system's downloader for (see `hls_min_bitrate`), logged.
+    fn stream_min_bitrate(&self, url: &str, headers: &[(String, String)], quality: &str) -> i64 {
+        use crate::episodes as ep;
+        let min_bps = ep::fetch_text(&self.video, url, headers).map_or(0, |m| ep::hls_min_bitrate(&m, quality));
+        log::info!("saving a stream: quality '{quality}', minimum bitrate {min_bps}");
+        min_bps
+    }
+
+    pub fn test_hls(self: &Arc<Self>, url: &str, quality: &str) -> i32 {
         let _ = std::fs::create_dir_all(self.downloads.join("test/hls/c1.part"));
         let _ = std::fs::write(self.downloads.join("test/hls/c1.part/stream"), "");
-        let ok = crate::hls::start(1, url, &[], "Test stream", &crate::hls::episode_note("test/hls/c1", "Test stream", &serde_json::json!([])), 0);
+        let ok = crate::hls::start(1, url, &[], "Test stream", &crate::hls::episode_note("test/hls/c1", "Test stream", &serde_json::json!([])), self.stream_min_bitrate(url, &[], quality));
         self.watch_hls();
         ok
     }
@@ -736,8 +744,7 @@ impl Shared {
             let rel = format!("s{source}/m{manga}/c{chapter}");
             let note = crate::hls::episode_note(&rel, &ch.title, &subs);
             // The quality chosen for playback decides which stream of the playlist is saved.
-            let min_bps = ep::fetch_text(&self.video, &ch.url, &ch.headers).map_or(0, |m| ep::hls_min_bitrate(&m, quality));
-            log::info!("saving a stream: quality '{quality}', minimum bitrate {min_bps}");
+            let min_bps = self.stream_min_bitrate(&ch.url, &ch.headers, quality);
             let started = crate::hls::start(chapter, &ch.url, &ch.headers, &ch.title, &note, min_bps);
             if started <= 0 {
                 return Err(format!("The system couldn't start saving this stream ({started})"));

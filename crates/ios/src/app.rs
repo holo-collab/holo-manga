@@ -1816,9 +1816,9 @@ pub fn start() {
         let json = serde_json::json!([{"name": "Test", "lazy": false, "token": "", "videos": [{"token": format!("{}0|0", manga_core::player::LOCAL_TOKEN), "title": "Test", "url": url, "preferred": true, "headers": headers, "subtitles": [], "audio": []}]}]);
         app.state.on_videos_loaded(&json.to_string(), "");
     }
-    // Test aids: `--hls-save=URL` saves a stream with the system's downloader; `--hls-play` plays what it saved.
+    // Test aids: `--hls-save=URL` (with `--hls-quality=480p`) saves a stream with the system's downloader; `--hls-play` plays what it saved.
     if let Some(url) = arg("--hls-save=") {
-        log::info!("hls-save started: {}", app.host.test_hls_save(&url));
+        log::info!("hls-save started: {}", app.host.test_hls_save(&url, &arg("--hls-quality=").unwrap_or_default()));
     }
     if let Some(url) = arg("--plain-save=") {
         app.host.test_plain_save(&url);
