@@ -10443,6 +10443,8 @@ pub mod glass_parts;
 mod glass_tests;
 #[path = "ui_header.rs"]
 mod ui_header;
+#[path = "ui_script.rs"]
+pub mod ui_script;
 pub use ui_header::header_words_key;
 #[path = "ui_strip.rs"]
 mod ui_strip;
