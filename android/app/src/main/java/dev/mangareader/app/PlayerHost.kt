@@ -106,14 +106,14 @@ class PlayerHost(
         }
     }
 
-    fun play(url: String, resumeMs: Long) {
-        main.post { start(url, resumeMs) }
+    fun play(url: String, resumeMs: Long, sound: List<String> = emptyList()) {
+        main.post { start(url, resumeMs, sound) }
     }
 
-    private fun start(url: String, resumeMs: Long) {
+    private fun start(url: String, resumeMs: Long, sound: List<String> = emptyList()) {
         synchronized(texLock) {
             if (surface == null) {
-                pending = { start(url, resumeMs) }
+                pending = { start(url, resumeMs, sound) }
                 return
             }
         }
@@ -198,7 +198,14 @@ class PlayerHost(
         val item = MediaItem.Builder().setUri(url).apply {
             if (url.substringBefore('?').endsWith(".m3u8")) setMimeType(MimeTypes.APPLICATION_M3U8)
         }.build()
-        p.setMediaItem(item, resumeMs.coerceAtLeast(0))
+        if (sound.isEmpty()) {
+            p.setMediaItem(item, resumeMs.coerceAtLeast(0))
+        } else {
+            // The source lists its sound as separate playlists: they play together with the picture, in step.
+            val factory = DefaultMediaSourceFactory(context)
+            val sources = listOf(factory.createMediaSource(item)) + sound.map { factory.createMediaSource(MediaItem.fromUri(it)) }
+            p.setMediaSource(androidx.media3.exoplayer.source.MergingMediaSource(*sources.toTypedArray()), resumeMs.coerceAtLeast(0))
+        }
         p.playWhenReady = true
         p.prepare()
         main.removeCallbacks(ticker)

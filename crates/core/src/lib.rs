@@ -3,6 +3,7 @@ pub mod addons;
 pub mod backup;
 pub mod budget;
 pub mod frame_clock;
+pub mod hls_audio;
 pub mod db;
 pub mod local;
 pub mod motion;

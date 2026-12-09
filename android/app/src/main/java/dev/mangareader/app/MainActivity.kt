@@ -1042,7 +1042,7 @@ class MainActivity : Activity() {
         )
     }
 
-    fun onPlayVideo(url: String, headersJson: String, resumeMs: Long, title: String) {
+    fun onPlayVideo(url: String, headersJson: String, resumeMs: Long, title: String, audioJson: String) {
         main.post { window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
         val headers = HashMap<String, String>()
         try {
@@ -1054,12 +1054,20 @@ class MainActivity : Activity() {
             // The add-on's own address (this phone, no relay needed) is played as it is.
             playerHost.play(url, resumeMs)
         } else {
+            // The separate sound playlists the source lists: each goes through the proxy with the same headers.
+            val audioList = try {
+                val a = org.json.JSONArray(audioJson)
+                (0 until a.length()).map { a.getJSONObject(it).getString("url") }.filter { it.startsWith("http://") || it.startsWith("https://") }
+            } catch (_: Exception) { emptyList() }
             // The relay looks at what the site answers first (this waits on the network): off the main thread.
             val gen = playGen.incrementAndGet()
             openPool.execute {
                 val prepared = streamProxy.prepare(url, headers)
                 if (playGen.get() != gen) return@execute // the player was left meanwhile
-                if (prepared.problem != null) nativePlaybackError(prepared.problem) else playerHost.play(prepared.target, resumeMs)
+                if (prepared.problem != null) { nativePlaybackError(prepared.problem); return@execute }
+                // A sound playlist the proxy can't prepare is left out: the picture still plays.
+                val sound = audioList.mapNotNull { a -> streamProxy.prepare(a, headers).takeIf { it.problem == null }?.target }
+                playerHost.play(prepared.target, resumeMs, sound)
             }
         }
         reportPlayerLevels()

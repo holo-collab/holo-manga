@@ -51,6 +51,9 @@ pub enum Msg {
     Hoster { token: String, json: String, err: String },
     /// One video made playable (its address and headers), or why not.
     Resolved { token: String, json: String, err: String },
+    /// A stream with separate sound playlists, made ready to play: the master playlist's file (None when it
+    /// couldn't be made: the stream plays as it is).
+    StreamReady { url: String, path: Option<String>, headers: Vec<(String, String)>, resume_ms: i64 },
     /// A subtitle file's text.
     Subtitle { url: String, text: String, err: String },
     /// The translation worker's report.
@@ -111,6 +114,8 @@ const COVER_HEADERS_FOR: Duration = Duration::from_secs(10 * 60);
 struct Shared {
     engine: Engine,
     covers: PathBuf,
+    /// The app's cache folder, for files made on the way to playing something.
+    scratch: PathBuf,
     send: Sender<Msg>,
     /// Called from a worker thread when an answer is waiting.
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -159,7 +164,7 @@ impl Host {
         // Chapters that were still coming in when the app last closed are not complete.
         remove_half_downloads(&paths.downloads());
         let video: ureq::Agent = holo_securedns::with_lookup(ureq::Agent::config_builder().timeout_global(None).timeout_connect(Some(Duration::from_secs(30))).timeout_recv_response(Some(Duration::from_secs(60))));
-        let shared = Arc::new(Shared { engine, covers: paths.covers(), send, wake, cover_headers: Mutex::default(), pictures, video, hls_watching: Default::default(), downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local(), jar });
+        let shared = Arc::new(Shared { engine, covers: paths.covers(), scratch: paths.caches.clone(), send, wake, cover_headers: Mutex::default(), pictures, video, hls_watching: Default::default(), downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local(), jar });
         // Stream downloads that went on while the app was closed are picked up (and finished).
         shared.watch_hls();
         // Extensions left unused give their memory back.
@@ -455,6 +460,19 @@ impl Host {
                     Ok(b) => Msg::Subtitle { url, text: String::from_utf8_lossy(&b).into_owned(), err: String::new() },
                     Err(err) => Msg::Subtitle { url, text: String::new(), err },
                 });
+            }),
+            // A stream that names its sound as separate playlists: one master playlist is made that names the picture
+            // and the sound together, so the system's player plays the sound and lists each language.
+            AppCmd::PlayVideo { url, headers, resume_ms, audio, .. } if !audio.is_empty() && url.starts_with("http") => self.images.run(move || {
+                let req = Request { method: "GET".into(), url: url.clone(), headers: headers.clone(), body: Vec::new() };
+                let made = s.fetch(&req).ok().and_then(|b| manga_core::hls_audio::with_audio(&String::from_utf8_lossy(&b), &url, &audio));
+                let path = made.and_then(|text| {
+                    let _ = std::fs::create_dir_all(&s.scratch);
+                    let p = s.scratch.join("stream-master.m3u8");
+                    std::fs::write(&p, text).ok().map(|_| p.to_string_lossy().into_owned())
+                });
+                log::info!("video: separate sound ({} lists): {}", audio.len(), if path.is_some() { "master playlist made" } else { "no master playlist, playing the stream as it is" });
+                s.say(Msg::StreamReady { url, path, headers, resume_ms });
             }),
             AppCmd::OpenSourceSettings { source_id } => self.lists.run(move || s.send_settings(source_id)),
             AppCmd::SetSourceSetting { source_id, key, value_json } => self.set_source_setting(source_id, key, value_json),
@@ -1070,6 +1088,7 @@ mod tests {
             ("/fake.wasm".to_string(), module),
             ("/c.png".to_string(), png()),
             ("/p0.png".to_string(), png()),
+            ("/v.m3u8".to_string(), b"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nseg0.ts\n#EXT-X-ENDLIST\n".to_vec()),
             ("/en.vtt".to_string(), b"WEBVTT\n\n00:00.000 --> 00:01.000\nHello\n".to_vec()),
             ("/b.mp4".to_string(), (0..3000u32).flat_map(|i| i.to_le_bytes()).collect()),
         ]);
@@ -1249,6 +1268,25 @@ mod tests {
         let got = r.ask(AppCmd::FetchSubtitle { url: format!("{}/en.vtt", r.base), headers: vec![("Referer".into(), "https://fake.example/".into())] });
         assert!(matches!(got.as_slice(), [Msg::Subtitle { text, err, .. }] if text.contains("Hello") && err.is_empty()));
         assert!(r.heads.lock().unwrap().iter().any(|h| h.starts_with("GET /en.vtt") && h.contains("eferer: https://fake.example/")));
+        let _ = std::fs::remove_dir_all(&r.d);
+    }
+
+    #[test]
+    fn a_stream_with_separate_sound_gets_a_master_playlist_made_with_the_streams_headers() {
+        let r = rig_with("sndmaster", true);
+        let audio = vec![manga_core::player::Track { url: format!("{}/ja.m3u8", r.base), lang: "Japanese".into() }, manga_core::player::Track { url: format!("{}/en.m3u8", r.base), lang: "English".into() }];
+        let url = format!("{}/v.m3u8", r.base);
+        let got = r.ask(AppCmd::PlayVideo { url: url.clone(), headers: vec![("Referer".into(), "https://fake.example/".into())], resume_ms: 7, title: "Ep".into(), audio: audio.clone() });
+        let [Msg::StreamReady { url: u, path: Some(path), headers, resume_ms }] = got.as_slice() else { panic!("a master playlist is made, got {} messages", got.len()) };
+        assert_eq!((u, *resume_ms, headers.len()), (&url, 7, 1));
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.contains("NAME=\"Japanese\"") && text.contains("NAME=\"English\"") && text.contains(&format!("AUDIO=\"holo-audio\"\n{url}")), "{text}");
+        assert!(r.heads.lock().unwrap().iter().any(|h| h.starts_with("GET /v.m3u8") && h.contains("eferer: https://fake.example/")));
+        // A page that is no playlist leaves the stream to play as it is.
+        let got = r.ask(AppCmd::PlayVideo { url: format!("{}/en.vtt", r.base), headers: vec![], resume_ms: 0, title: "Ep".into(), audio });
+        assert!(matches!(got.as_slice(), [Msg::StreamReady { path: None, .. }]));
+        // No separate sound: the host leaves it to the app.
+        assert!(r.host.handle(AppCmd::PlayVideo { url, headers: vec![], resume_ms: 0, title: "Ep".into(), audio: vec![] }).is_some());
         let _ = std::fs::remove_dir_all(&r.d);
     }
 

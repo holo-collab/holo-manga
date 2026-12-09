@@ -1771,17 +1771,19 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::CloseTorrent => {
                 env.call_method(obj, jni_str!("onCloseTorrent"), jni_sig!("()V"), &[])?;
             }
-            AppCmd::PlayVideo { url, headers, resume_ms, title } => {
+            AppCmd::PlayVideo { url, headers, resume_ms, title, audio } => {
                 let map: serde_json::Map<String, serde_json::Value> =
                     headers.into_iter().map(|(k, v)| (k, serde_json::Value::String(v))).collect();
                 let ju = env.new_string(&url)?;
                 let jh = env.new_string(serde_json::Value::Object(map).to_string())?;
                 let jt = env.new_string(&title)?;
+                // The separate sound the source lists, as [{"url","lang"}].
+                let ja = env.new_string(serde_json::Value::Array(audio.iter().map(|t| serde_json::json!({"url": t.url, "lang": t.lang})).collect()).to_string())?;
                 env.call_method(
                     obj,
                     jni_str!("onPlayVideo"),
-                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;)V"),
-                    &[JValue::Object(&ju), JValue::Object(&jh), JValue::Long(resume_ms), JValue::Object(&jt)],
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;)V"),
+                    &[JValue::Object(&ju), JValue::Object(&jh), JValue::Long(resume_ms), JValue::Object(&jt), JValue::Object(&ja)],
                 )?;
             }
             AppCmd::PlayerScreen { on } => {

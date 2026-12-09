@@ -456,8 +456,10 @@ pub enum AppCmd {
     LoadHoster { token: String },
     /// Makes a listed video playable (its final address and headers).
     ResolveVideo { token: String },
-    /// Starts Android's player on an address with the extension's request headers.
-    PlayVideo { url: String, headers: Vec<(String, String)>, resume_ms: i64, title: String },
+    /// Starts Android's player on an address with the extension's request headers. `audio` lists the
+    /// separate sound playlists or files the source names for this video (often none); a player that
+    /// can play them next to the picture does.
+    PlayVideo { url: String, headers: Vec<(String, String)>, resume_ms: i64, title: String, audio: Vec<crate::player::Track> },
     /// The player screen opened (true) or closed (false): Android turns landscape
     /// on a folded phone and allows picture-in-picture only while it is open.
     PlayerScreen { on: bool },
@@ -6026,7 +6028,7 @@ impl AppState {
             self.video_links.insert(key, crate::player::SavedLinks { servers, current, video: video.clone(), saved_at });
         }
         let Some(p) = self.player.as_ref() else { return };
-        self.cmds.push(AppCmd::PlayVideo { url: video.url, headers: video.headers, resume_ms: p.resume_ms, title });
+        self.cmds.push(AppCmd::PlayVideo { url: video.url, headers: video.headers, resume_ms: p.resume_ms, title, audio: video.audio });
     }
 
     /// Android's player reporting its clock and picture size.

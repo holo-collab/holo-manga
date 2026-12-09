@@ -93,6 +93,20 @@ fn resolved_video_starts_playback_with_headers_and_resume() {
 }
 
 #[test]
+fn a_videos_separate_sound_playlists_go_to_the_player_with_it() {
+    let (db, mut st, m) = anime_state();
+    open_episode(&mut st, &db, &m, 1);
+    st.on_videos_loaded(SERVERS, "");
+    st.cmds.clear();
+    st.on_video_resolved(
+        r#"{"token":"9|0|0","title":"1080p","url":"https://v/1080.m3u8","headers":{},"audio":[{"url":"https://v/ja.m3u8","lang":"Japanese"},{"url":"https://v/en.m3u8","lang":"English"}]}"#,
+        "",
+    );
+    let audio = st.cmds.iter().find_map(|c| match c { AppCmd::PlayVideo { audio, .. } => Some(audio.clone()), _ => None }).expect("PlayVideo sent");
+    assert_eq!(audio.iter().map(|t| (t.lang.as_str(), t.url.as_str())).collect::<Vec<_>>(), [("Japanese", "https://v/ja.m3u8"), ("English", "https://v/en.m3u8")]);
+}
+
+#[test]
 fn server_error_shows_message_and_keeps_player_open() {
     let (db, mut st, m) = anime_state();
     open_episode(&mut st, &db, &m, 0);

@@ -53,7 +53,7 @@ pub enum Msg {
     /// The add-on's stats answer for the version `hash` (asked for), whole.
     TorrentStats { hash: String, json: String },
     /// A video's address ready to play, and the hold that keeps its relay up.
-    PlayAt { url: String, title: String, resume_ms: i64, hold: Option<Hold> },
+    PlayAt { url: String, title: String, resume_ms: i64, hold: Option<Hold>, audio: Vec<String> },
     PlayFailed(String),
     /// News from the video playing in the window.
     #[cfg(video)]
@@ -1218,23 +1218,30 @@ impl Host {
                     let _ = t.close();
                 }
             }),
-            AppCmd::PlayVideo { url, headers, resume_ms, title } => self.lists.run(move || {
+            AppCmd::PlayVideo { url, headers, resume_ms, title, audio } => self.lists.run(move || {
                 // Saved files play as they are; anything online goes through the relay, which
                 // adds the extension's headers and cookies for the player.
                 if url.starts_with("file://") || url.starts_with('/') {
-                    return s.send(Msg::PlayAt { url, title, resume_ms, hold: None });
+                    return s.send(Msg::PlayAt { url, title, resume_ms, hold: None, audio: Vec::new() });
                 }
                 // The add-on's own stream address plays as it is: it already answers a player.
                 if s.tio_running().is_some_and(|t| t.owns_url(&url)) {
-                    return s.send(Msg::PlayAt { url, title, resume_ms, hold: None });
+                    return s.send(Msg::PlayAt { url, title, resume_ms, hold: None, audio: Vec::new() });
                 }
                 let headers: serde_json::Map<String, Value> = headers.into_iter().map(|(k, v)| (k, json!(v))).collect();
+                // The source's separate sound playlists go through the relay the same way and are given to mpv next
+                // to the picture (a failed one is left out: the picture still plays).
+                let audio: Vec<String> = audio
+                    .iter()
+                    .filter(|t| t.url.starts_with("http"))
+                    .filter_map(|t| s.ext().and_then(|e| e.relay(&json!({"url": t.url, "headers": headers}))).ok())
+                    .collect();
                 let relayed = s.ext().and_then(|e| e.relay(&json!({"url": url, "headers": headers})).map(|local| {
                     s.busy.fetch_add(1, Ordering::SeqCst);
                     (local, Hold(s.clone()))
                 }));
                 match relayed {
-                    Ok((local, hold)) => s.send(Msg::PlayAt { url: local, title, resume_ms, hold: Some(hold) }),
+                    Ok((local, hold)) => s.send(Msg::PlayAt { url: local, title, resume_ms, hold: Some(hold), audio }),
                     Err(e) => s.send(Msg::PlayFailed(e)),
                 }
             }),
@@ -1718,7 +1725,7 @@ mod tests {
         host.handle(AppCmd::ResolveVideo { token: format!("tio|{}|3", "a".repeat(40)) });
         let Msg::Resolved { json, .. } = next_not_sources(&rx) else { panic!("not resolved") };
         let url = serde_json::from_str::<Value>(&json).unwrap()["url"].as_str().unwrap().to_string();
-        host.handle(AppCmd::PlayVideo { url: url.clone(), headers: Vec::new(), resume_ms: 5, title: "Ep".into() });
+        host.handle(AppCmd::PlayVideo { url: url.clone(), headers: Vec::new(), resume_ms: 5, title: "Ep".into(), audio: Vec::new() });
         let Msg::PlayAt { url: played, hold, resume_ms, .. } = next_not_sources(&rx) else { panic!("not playing") };
         assert_eq!((played, resume_ms), (url, 5), "the player gets the add-on's own address");
         assert!(hold.is_none(), "nothing of the extension helper is held");

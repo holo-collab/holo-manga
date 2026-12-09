@@ -835,6 +835,8 @@ struct App {
     /// The video playing: where it came from (address, title), the picture settings it was
     /// set up with, and whether its player has NVIDIA's libraries.
     video_src: Option<(String, String)>,
+    /// The relayed separate sound of the video playing (given again when the player restarts).
+    video_audio: Vec<String>,
     video_look: Option<manga_core::model::VideoLook>,
     video_rtx: bool,
     /// NVIDIA's files just arrived: a video waiting for them starts again.
@@ -1104,7 +1106,7 @@ impl App {
 
     /// Plays a video in the window, replacing any playing. `hold` keeps its relay up.
     #[cfg(video)]
-    fn play(&mut self, url: String, title: String, resume_ms: i64, hold: Option<host::Hold>) {
+    fn play(&mut self, url: String, title: String, resume_ms: i64, hold: Option<host::Hold>, audio: Vec<String>) {
         use holo_rtx_player::engine::{Engine, GlHost, Options};
         self.stop_video();
         let Some(g) = self.gfx.as_ref() else { return };
@@ -1141,12 +1143,16 @@ impl App {
             log::warn!("couldn't write the player's shaders: {e}");
         }
         let look = player::look_args(mpv_up, s.player_smooth, &dir, frames > 0, refresh, s.player_subs_on);
-        let (set, lists) = holo_rtx_player::engine::mpv_options(&look);
+        let (set, mut lists) = holo_rtx_player::engine::mpv_options(&look);
+        // Separate sound the source lists: mpv plays it next to the picture and lists each as an audio track.
+        let audio_for_restart = audio.clone();
+        lists.extend(audio.into_iter().map(|a| ("audio-files".to_string(), "append".to_string(), a)));
         let send = self.send.clone();
         let app_scales = app_up.is_some();
         log::info!("video: upscaler {:?} in the app, {mpv_up:?} in mpv, HDR {hdr:?}", app_up);
         let vsr = s.player_upscaler == "rtx";
         self.video_src = Some((url.clone(), title.clone()));
+        self.video_audio = audio_for_restart;
         self.video_look = Some(self.current_look());
         self.video_rtx = rtx.is_some();
         let opts = Options { url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, vsr, hdr, frames, mpv_lib: self.mpv_lib.clone(), size: (w, h), host, app_scales, give_way: engine_give_way(s.player_gives_way) };
@@ -1280,7 +1286,8 @@ impl App {
             std::thread::spawn(move || drop(engine));
             hold
         });
-        self.play(url, title, pos, hold);
+        let audio = self.video_audio.clone();
+        self.play(url, title, pos, hold, audio);
         if !playing {
             self.video_ctl(holo_rtx_player::engine::Ctl::Pause(true));
         }
@@ -1841,7 +1848,7 @@ impl App {
             Msg::Resolved { token, json, err } => st.on_video_resolved_for(&token, &json, &err),
             Msg::TorrentStats { hash, json } => st.on_torrent_stats_for(&hash, &json),
             #[cfg(video)]
-            Msg::PlayAt { url, title, resume_ms, hold } => self.play(url, title, resume_ms, hold),
+            Msg::PlayAt { url, title, resume_ms, hold, audio } => self.play(url, title, resume_ms, hold, audio),
             #[cfg(not(video))]
             Msg::PlayAt { .. } => st.on_playback_error("Videos don't play on this computer yet"),
             Msg::PlayFailed(e) => st.on_playback_error(&e),
@@ -3001,6 +3008,7 @@ fn main() {
         video: None,
         video_subs: 0,
         video_src: None,
+        video_audio: Vec::new(),
         video_look: None,
         video_rtx: false,
         rtx_files_arrived: false,

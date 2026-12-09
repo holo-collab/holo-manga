@@ -254,6 +254,9 @@ struct App {
     /// Test aid `--queue-translate`: a chapter to queue once the pack and the key are known.
     queue_after: Option<(manga_core::model::ChapterItem, manga_core::model::MangaItem)>,
     always_awake: bool,
+    /// A stream being made ready for its separate sound (its address), and the result once it is.
+    play_pending: Option<String>,
+    play_ready: Option<(String, Vec<(String, String)>, i64)>,
     /// Test aid (`--awake-until-video`): the blanket keep-awake ends once a video
     /// opens, so only the player's own request is in force.
     awake_until_video: bool,
@@ -533,6 +536,9 @@ impl App {
         // Android's loop does; without it the search line kept the system's ink).
         self.state.note_bars();
         self.state.note_search_ink();
+        if let Some((target, headers, resume_ms)) = self.play_ready.take() {
+            self.start_video(ui, &target, &headers, resume_ms);
+        }
         let cmds = self.state.take_cmds();
         for cmd in cmds {
             self.note_cmd(&cmd);
@@ -546,6 +552,11 @@ impl App {
                 let model = self.sharpen_model(realesrgan);
                 self.host.sharpen(holo_sharpen::Job::Chapter { chapter_id, dir: downloaded_path, model }, false);
                 continue;
+            }
+            match &cmd {
+                AppCmd::PlayVideo { url, audio, .. } if !audio.is_empty() && url.starts_with("http") => self.play_pending = Some(url.clone()),
+                AppCmd::PlayVideo { .. } | AppCmd::StopPlayer => self.play_pending = None,
+                _ => {}
             }
             let Some(cmd) = self.host.handle(cmd) else { continue };
             match cmd {
@@ -872,6 +883,13 @@ impl App {
                 Msg::Videos { json, err } => self.state.on_videos_loaded(&json, &err),
                 Msg::Hoster { token, json, err } => self.state.on_hoster_loaded(&token, &json, &err),
                 Msg::Resolved { token, json, err } => self.state.on_video_resolved_for(&token, &json, &err),
+                Msg::StreamReady { url, path, headers, resume_ms } => {
+                    if self.play_pending.as_deref() == Some(url.as_str()) {
+                        self.play_pending = None;
+                        self.play_ready = Some((path.unwrap_or(url), headers, resume_ms));
+                        self.dirty = true;
+                    }
+                }
                 Msg::Subtitle { url, text, err } => self.state.on_subtitle_loaded(&url, &text, &err),
                 Msg::Toast(t) => self.state.toast(t),
                 Msg::TranslatePackChanged => self.host.pack_changed(),
@@ -1535,6 +1553,8 @@ impl App {
             end_at: None,
             awake_set: false,
             queue_after: None,
+            play_pending: None,
+            play_ready: None,
             awake_until_video: args.iter().any(|a| a == "--awake-until-video"),
             always_awake: args.iter().any(|a| a == "--bench" || a.starts_with("--shot=") || a.starts_with("--play-url=") || a.starts_with("--serve=") || a.starts_with("--script-file=")) && !args.iter().any(|a| a == "--no-keep-awake"),
             shots: arg("--shot=").map(|v| v.split(',').filter_map(|n| n.parse().ok()).map(|n| (n, false)).collect()).unwrap_or_default(),
