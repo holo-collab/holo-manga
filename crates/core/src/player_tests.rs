@@ -1513,6 +1513,21 @@ fn a_video_that_never_arrives_says_the_source_is_slow_and_offers_a_retry() {
     let p = st.player.as_ref().unwrap();
     assert_eq!(p.error.as_deref(), Some(crate::player::STALL_TEXT));
     assert!(!p.loading);
+    assert!(p.osd_visible, "the way back is already on screen beside the card, not behind a tap");
+}
+
+#[test]
+fn a_failed_video_shows_the_way_back_at_once() {
+    let (db, mut st) = playing_state();
+    // The other version is tried first; when it fails too the card shows.
+    st.on_playback_error("HTTP 403");
+    st.on_video_resolved(r#"{"token":"9|0|1","url":"https://v/720.m3u8"}"#, "");
+    st.player.as_mut().unwrap().osd_visible = false;
+    st.on_playback_error("HTTP 403");
+    let p = st.player.as_ref().unwrap();
+    assert!(p.error.is_some());
+    assert!(p.osd_visible, "the back button shows with the failure card");
+    let _ = db;
 }
 
 #[test]

@@ -5857,6 +5857,7 @@ impl AppState {
         p.loading = false;
         if !err.is_empty() {
             p.error = Some(err.to_string());
+            p.osd_visible = true;
             return;
         }
         self.play_or_look_further();
@@ -5910,6 +5911,7 @@ impl AppState {
         }
         p.loading = false;
         p.error = Some("The site sent no video for this episode. It may be busy.".into());
+        p.osd_visible = true;
     }
 
     /// Asks for the open episode's videos: from disk when downloaded, else from the extension.
@@ -5954,6 +5956,7 @@ impl AppState {
         p.loading = false;
         if !err.is_empty() {
             p.error = Some(err.to_string());
+            p.osd_visible = true;
             p.buffering = false;
             return;
         }
@@ -5973,6 +5976,7 @@ impl AppState {
         p.loading = false;
         if video.url.is_empty() {
             p.error = Some("The server gave no video address".into());
+            p.osd_visible = true;
             return;
         }
         let pos = p.servers.iter().enumerate().find_map(|(si, s)| {
@@ -6106,6 +6110,8 @@ impl AppState {
         p.playing = false;
         p.buffering = false;
         p.loading = false;
+        // The card comes with the way back showing, not behind a tap.
+        p.osd_visible = true;
     }
 
     /// Leaves the player, saving where it stopped, and stops playback.
@@ -7060,6 +7066,7 @@ impl AppState {
             return false;
         }
         p.error = Some(crate::player::STALL_TEXT.to_string());
+        p.osd_visible = true;
         p.loading = false;
         p.buffering = false;
         p.playing = false;
