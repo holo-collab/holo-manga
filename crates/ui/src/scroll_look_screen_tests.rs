@@ -45,27 +45,7 @@ fn spread(px: &[u8], w: u32, x0: f32, y0: f32, x1: f32, y1: f32) -> i32 {
     worst
 }
 
-
-/// slides shows the cards shifted right and cut by the window's edge.)
-#[test]
-fn the_more_tabs_pane_settles_into_place() {
-    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
-    let (db, mut st) = crate::more_two_screen_tests::page_look(true, 1280.0, 800.0, 1.0, SettingsSection::Appearance, Look::Modern);
-    st.screen = Screen::Main(MainTab::Library);
-    st.switch_main_tab(MainTab::More, &db);
-    let mut b = Batch::new();
-    let mut slid = false;
-    for _ in 0..60 {
-        st.advance_motion_ms(100.0);
-        draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
-        slid |= st.page_slide_now(st.width).is_some();
-    }
-    assert!(!st.motion.moving(), "after six seconds nothing moves");
-    assert!(st.page_slide_now(st.width).is_none());
-    let _ = slid;
-    assert!(st.more_two_col());
-}
-
+/// A page that is not a main tab, drawn with its place far past its end (a remembered place on a
 /// page that has got shorter), is put back at its end and drawn again, not left blank.
 #[test]
 fn a_sub_page_left_past_its_end_is_drawn_at_its_end() {
@@ -93,6 +73,7 @@ fn a_sub_page_left_past_its_end_is_drawn_at_its_end() {
     }
 }
 
+/// The big title of a main tab, pinned while the list passes under it, has nothing readable
 /// behind it (the page's own colour all along the title's row, right of the words).
 #[test]
 fn nothing_scrolls_into_view_behind_a_pinned_main_tab_title() {
@@ -122,6 +103,7 @@ fn nothing_scrolls_into_view_behind_a_pinned_main_tab_title() {
     }
 }
 
+/// The title page scrolled: the page's buttons and text that have gone up under the header are
 /// not to be seen between its controls (the name is short, so its right part is empty).
 #[test]
 fn nothing_shows_through_the_title_pages_header_when_scrolled() {
@@ -148,4 +130,59 @@ fn nothing_shows_through_the_title_pages_header_when_scrolled() {
             assert!(s <= 28, "dark={dark} {look:?}: something shows through the header (spread {s}, scrolled {})", st.scroll_y);
         }
     }
+}
+
+/// An iPhone-sized Library: beside the floating tab bar's two ends, and under it, only the page's
+/// own colour (no cover sticking out as a sliver or ending in a hard edge).
+#[test]
+fn the_floating_bar_has_no_cover_slivers_at_its_ends() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for dark in [true, false] {
+        for look in [Look::Modern, Look::Classic] {
+            let d = 3.0;
+            let (_db, mut st) = crate::rail_screen_tests::state(dark, true, 402.0 * d, 874.0 * d, d);
+            st.top_ins = 59.0 * d;
+            st.bot_ins = 34.0 * d;
+            st.keyboard_shows_page = true;
+            st.bands_to_screen_edges = true;
+            st.settings.look = look;
+            st.settings.theme_mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
+            st.screen = Screen::Main(MainTab::Library);
+            crate::library_screen_tests::paint_covers(&gl, &mut r, &st);
+            let px = draw(&gl, &mut r, &mut pages, &mut st, 8);
+            let bar = st.nav_bar_rect();
+            let w = st.window_w() as u32;
+            assert!(bar.x > 4.0 * d, "the bar is inset from the screen's sides");
+            let (y0, y1) = (bar.y + 4.0, bar.y + bar.h - 4.0);
+            let l = spread(&px, w, 1.0, y0, bar.x - 2.0, y1);
+            let rr = spread(&px, w, bar.x + bar.w + 2.0, y0, st.width - 1.0, y1);
+            let under = spread(&px, w, 1.0, bar.y + bar.h + 2.0, st.width - 1.0, st.height - 2.0);
+            // (The light bar casts a soft shadow: a few levels; a cover is far more.)
+            let tol = if dark { 6 } else { 30 };
+            assert!(l <= tol && rr <= tol, "dark={dark} {look:?}: a cover shows beside the bar (left {l}, right {rr})");
+            assert!(under <= tol, "dark={dark} {look:?}: something shows under the bar ({under})");
+        }
+    }
+}
+
+/// A computer's More tab opens its right pane with a slide; once the spring has settled the pane
+/// is where the Appearance page puts it and nothing is still moving. (A picture taken while it
+/// slides shows the cards shifted right and cut by the window's edge.)
+#[test]
+fn the_more_tabs_pane_settles_into_place() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    let (db, mut st) = crate::more_two_screen_tests::page_look(true, 1280.0, 800.0, 1.0, SettingsSection::Appearance, Look::Modern);
+    st.screen = Screen::Main(MainTab::Library);
+    st.switch_main_tab(MainTab::More, &db);
+    let mut b = Batch::new();
+    let mut slid = false;
+    for _ in 0..60 {
+        st.advance_motion_ms(100.0);
+        draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+        slid |= st.page_slide_now(st.width).is_some();
+    }
+    assert!(!st.motion.moving(), "after six seconds nothing moves");
+    assert!(st.page_slide_now(st.width).is_none());
+    let _ = slid;
+    assert!(st.more_two_col());
 }
