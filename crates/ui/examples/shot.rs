@@ -90,11 +90,22 @@ fn dev(size: &str) -> Dev {
         "tall" => Dev { w: 360.0, h: 2400.0, d: 3.0, top: 28.0, bot: 16.0, desktop: false },
         "tall-iphone" => Dev { w: 402.0, h: 2400.0, d: 3.0, top: 59.0, bot: 34.0, desktop: false },
         "tall-desktop" => Dev { w: 1280.0, h: 2400.0, d: 1.0, top: 0.0, bot: 0.0, desktop: true },
+        "desk-720" => Dev { w: 1280.0, h: 720.0, d: 1.0, top: 0.0, bot: 0.0, desktop: true },
         "desktop" => Dev { w: 1280.0, h: 800.0, d: 1.0, top: 0.0, bot: 0.0, desktop: true },
+        "desk-768" => Dev { w: 1366.0, h: 768.0, d: 1.0, top: 0.0, bot: 0.0, desktop: true },
+        "desk-1080" => Dev { w: 1920.0, h: 1080.0, d: 1.0, top: 0.0, bot: 0.0, desktop: true },
+        "desk-1080-2x" => Dev { w: 960.0, h: 540.0, d: 2.0, top: 0.0, bot: 0.0, desktop: true },
+        "desk-1440" => Dev { w: 2560.0, h: 1440.0, d: 1.0, top: 0.0, bot: 0.0, desktop: true },
+        "desk-1440-2x" => Dev { w: 1280.0, h: 720.0, d: 2.0, top: 0.0, bot: 0.0, desktop: true },
         // A maximised 3840x2160 window at 200% (the size a Mac or a 4K screen gives).
         "wide" => Dev { w: 1920.0, h: 1080.0, d: 2.0, top: 0.0, bot: 0.0, desktop: true },
         // The same window at 100%.
         "wide1" => Dev { w: 3840.0, h: 2160.0, d: 1.0, top: 0.0, bot: 0.0, desktop: true },
+        "desk-narrow" => Dev { w: 700.0, h: 800.0, d: 1.0, top: 0.0, bot: 0.0, desktop: true },
+        "desk-tall-narrow" => Dev { w: 520.0, h: 1100.0, d: 1.0, top: 0.0, bot: 0.0, desktop: true },
+        "ipad-port" => Dev { w: 768.0, h: 1024.0, d: 2.0, top: 24.0, bot: 20.0, desktop: false },
+        "ipad-land" => Dev { w: 1024.0, h: 768.0, d: 2.0, top: 24.0, bot: 20.0, desktop: false },
+        "fold-sq" => Dev { w: 720.0, h: 720.0, d: 2.0, top: 24.0, bot: 16.0, desktop: false },
         // A phone of a chosen density at 1080x2160 pixels (SHOT_DENSITY), to see how rounding falls.
         "px1080" => {
             let d: f32 = std::env::var("SHOT_DENSITY").ok().and_then(|v| v.parse().ok()).unwrap_or(3.0);
@@ -145,8 +156,9 @@ fn base(o: &Opt, dv: &Dev) -> (MangaDb, AppState) {
         st.keyboard_shows_page = true;
         st.bands_to_screen_edges = true;
     }
-    if dv.desktop {
+    if dv.desktop || dv.w >= 580.0 {
         st.set_window_width(dv.w * dv.d);
+        st.fit_frame();
     }
     st.clock_ms = NOW as u64;
     st.tz_offset_ms = 0;
@@ -218,6 +230,9 @@ fn paint(gl: &Gl, r: &mut Renderer, st: &AppState) {
     }
     for h in &st.history {
         r.icon(gl, &format!("cov:{}:{}", h.source_id, h.manga_url), &cover_pixels(idx(&h.manga_title)), 256, 256);
+    }
+    for b in &st.browse_items {
+        r.icon(gl, &b.cover_key(), &cover_pixels(idx(&b.title)), 256, 256);
     }
 }
 
@@ -474,10 +489,12 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
                 st.open_reader_settings();
             }
             apply(&mut st, o);
+            st.fit_frame();
             st.cmds.clear();
         }
         other => return shot_parts::extra_setup(other, o),
     }
+    st.fit_frame();
     (db, st)
 }
 
@@ -1389,6 +1406,9 @@ fn main() {
         "parts" => {
             let dir = args.get(1).expect("shot parts <outdir>");
             shot_parts::run(&gl, &mut r, &mut pages, dir);
+        }
+        "desk-batch" => {
+            shot_parts::desk::run_desk_batch(&gl, &mut r, &mut pages, &args);
         }
         "dump" => {
             let o = parse(&args[1..]);
