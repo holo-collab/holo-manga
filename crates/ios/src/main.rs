@@ -23,6 +23,7 @@ mod testserve;
 mod privacy;
 mod hls;
 mod host;
+mod js;
 mod local_files;
 mod paths;
 mod script;
