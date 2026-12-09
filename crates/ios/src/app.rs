@@ -250,6 +250,7 @@ struct App {
     /// The separate sound the video being played lists, and the address and headers it was opened with (so the
     /// fallback player can start the same video again), and the last position known.
     play_audio: Vec<String>,
+    play_audio_names: Vec<String>,
     play_open: Option<(String, Vec<(String, String)>)>,
     play_pos: i64,
     play_ready: Option<(String, Option<String>, Vec<(String, String)>, i64)>,
@@ -578,10 +579,12 @@ impl App {
                 AppCmd::PlayVideo { url, audio, .. } if !audio.is_empty() && url.starts_with("http") => {
                     self.play_pending = Some(url.clone());
                     self.play_audio = audio.iter().map(|t| t.url.clone()).collect();
+                    self.play_audio_names = audio.iter().map(|t| t.lang.clone()).collect();
                 }
                 AppCmd::PlayVideo { .. } => {
                     self.play_pending = None;
                     self.play_audio.clear();
+                    self.play_audio_names.clear();
                 }
                 AppCmd::StopPlayer => self.play_pending = None,
                 _ => {}
@@ -705,7 +708,10 @@ impl App {
         let first_fallback = !self.no_fallback && crate::video::Video::fallback_built() && (self.force_fallback || crate::fallback::needs_fallback_from_start(url));
         let opened = if first_fallback {
             log::info!("video: the fallback player starts it (a container Apple's player can't open)");
-            crate::video::Video::open_fallback(url, headers, resume_ms, &self.play_audio)
+            crate::video::Video::open_fallback(url, headers, resume_ms, &self.play_audio).map(|mut v| {
+                v.set_audio_names(self.play_audio_names.clone());
+                v
+            })
         } else {
             match master {
                 Some(m) => crate::video::Video::open_master(m, headers, resume_ms),
@@ -756,7 +762,8 @@ impl App {
             && let Some((url, headers)) = self.play_open.clone()
         {
             log::info!("video: Apple's player said '{why}'; the fallback player takes over at {} ms", self.play_pos);
-            if let Some(nv) = crate::video::Video::open_fallback(&url, &headers, self.play_pos, &self.play_audio) {
+            if let Some(mut nv) = crate::video::Video::open_fallback(&url, &headers, self.play_pos, &self.play_audio) {
+                nv.set_audio_names(self.play_audio_names.clone());
                 self.video = Some(nv);
                 self.video_said = VideoSaid { opened_ms: now, ..VideoSaid::default() };
                 self.dirty = true;
@@ -1668,6 +1675,7 @@ impl App {
             no_fallback: args.iter().any(|a| a == "--no-fallback"),
             force_fallback: args.iter().any(|a| a == "--force-fallback"),
             play_audio: Vec::new(),
+            play_audio_names: Vec::new(),
             play_open: None,
             play_pos: 0,
             play_ready: None,

@@ -226,7 +226,7 @@ static void event_loop(HoloMpv *s) {
                 mpv_event_end_file *ef = e->data;
                 if (ef->reason == MPV_END_FILE_REASON_ERROR) {
                     s->failed = 1;
-                    snprintf(s->err, sizeof(s->err), "This video can't be played (%s)", mpv_error_string(ef->error));
+                    snprintf(s->err, sizeof(s->err), "This video can't be played (%s; %s)", mpv_error_string(ef->error), s->note);
                 }
             } else if (e->event_id == MPV_EVENT_LOG_MESSAGE) {
                 mpv_event_log_message *lm = e->data;
@@ -286,6 +286,8 @@ void *hm_open(const char *url, const char *headers, int64_t resume_ms, const cha
         set_str(s, "blend-subtitles", "no");
         set_str(s, "network-timeout", "30");
         set_str(s, "tls-verify", "yes");
+        NSString *ca = [[NSBundle mainBundle] pathForResource:@"cacert" ofType:@"pem"];
+        if (ca) set_str(s, "tls-ca-file", ca.UTF8String);
         if (resume_ms > 0) {
             char b[32];
             snprintf(b, sizeof b, "%.3f", resume_ms / 1000.0);

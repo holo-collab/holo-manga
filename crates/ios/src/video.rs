@@ -69,6 +69,7 @@ pub struct Video {
     h: *mut c_void,
     /// The fallback player (libmpv) is playing this, not Apple's.
     mpv: bool,
+    audio_names: Vec<String>,
     /// The buffer pictures are copied into (kept between pictures).
     buf: Vec<u8>,
 }
@@ -94,7 +95,7 @@ impl Video {
         let hs = CString::new(headers.iter().map(|(k, v)| format!("{}: {}", k.replace(['\n', '\r'], " "), v.replace(['\n', '\r'], " "))).collect::<Vec<_>>().join("\n")).ok()?;
         // Safety: called on the main thread with valid strings.
         let h = unsafe { hv_open(u.as_ptr(), hs.as_ptr(), resume_ms, m.as_ptr()) };
-        (!h.is_null()).then_some(Video { h, mpv: false, buf: Vec::new() })
+        (!h.is_null()).then_some(Video { h, mpv: false, buf: Vec::new(), audio_names: Vec::new() })
     }
 
     /// True when this build holds the fallback player.
@@ -109,7 +110,12 @@ impl Video {
         let au = CString::new(audio.iter().map(|a| a.replace(['\n', '\r', '\0'], "")).collect::<Vec<_>>().join("\n")).ok()?;
         // Safety: main thread, valid strings.
         let h = unsafe { hm_open(u.as_ptr(), hs.as_ptr(), resume_ms, au.as_ptr()) };
-        (!h.is_null()).then_some(Video { h, mpv: true, buf: Vec::new() })
+        (!h.is_null()).then_some(Video { h, mpv: true, buf: Vec::new(), audio_names: Vec::new() })
+    }
+
+    /// The names of the separate sound lists, in the order they were given, for the sound rows.
+    pub fn set_audio_names(&mut self, names: Vec<String>) {
+        self.audio_names = names;
     }
 
     /// Whether this is the fallback player.
@@ -166,7 +172,7 @@ impl Video {
     /// (`on_file_tracks_json`); None until the player is ready.
     pub fn tracks_json(&self) -> Option<String> {
         if self.mpv {
-            return self.raw_tracks().and_then(|r| crate::fallback::tracks_json(&r));
+            return self.raw_tracks().and_then(|r| crate::fallback::tracks_json(&r, &self.audio_names));
         }
         let mut b = vec![0 as c_char; 16 * 1024];
         // Safety: the buffer is as long as said.

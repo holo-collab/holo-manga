@@ -35,11 +35,11 @@ pub fn retry_with_fallback(error: &str) -> bool {
 /// mpv's track list (its JSON) as the app's: `{"sub":id|null,"audio":id|null,"tracks":[{"id","kind","lang","label"}]}`
 /// with sound numbered 1000 + position and subtitles 2000 + position (the same numbers Apple's player gives), the
 /// forced-only subtitles left out and the track the player has selected marked.
-pub fn tracks_json(raw: &str) -> Option<String> {
+pub fn tracks_json(raw: &str, external_names: &[String]) -> Option<String> {
     let v: Value = serde_json::from_str(raw).ok()?;
     let list = v.as_array()?;
     let (mut tracks, mut audio, mut sub) = (Vec::new(), Value::Null, Value::Null);
-    let (mut ai, mut si) = (0, 0);
+    let (mut ai, mut si, mut ext) = (0, 0, 0);
     for t in list {
         let kind = t["type"].as_str().unwrap_or("");
         let selected = t["selected"].as_bool().unwrap_or(false);
@@ -57,18 +57,36 @@ pub fn tracks_json(raw: &str) -> Option<String> {
             }
             _ => continue,
         };
-        let lang = t["lang"].as_str().unwrap_or("");
-        let label = match (t["title"].as_str().filter(|s| !s.is_empty()), language_name(lang)) {
+        let mut lang = t["lang"].as_str().unwrap_or("").to_string();
+        // Sound the app added from separate lists (the stream's own names for them are just "m3u8").
+        let named = (k == "audio" && t["external"].as_bool().unwrap_or(false)).then(|| {
+            ext += 1;
+            external_names.get(ext - 1).filter(|n| !n.is_empty()).cloned()
+        });
+        let label = if let Some(Some(n)) = named {
+            if lang.is_empty() {
+                lang = code_for_name(&n).to_string();
+            }
+            n
+        } else { match (t["title"].as_str().filter(|s| !s.is_empty()), language_name(&lang)) {
             (Some(title), _) => title.to_string(),
             (None, Some(name)) => name.to_string(),
             (None, None) => format!("Track {}", if k == "audio" { ai } else { si }),
-        };
+        } };
         if selected {
             if k == "audio" { audio = json!(id) } else { sub = json!(id) }
         }
-        tracks.push(json!({"id": id, "kind": k, "lang": lang, "label": label}));
+        tracks.push(json!({"id": id, "kind": k, "lang": lang.as_str(), "label": label}));
     }
     Some(json!({"sub": sub, "audio": audio, "tracks": tracks}).to_string())
+}
+
+/// The two-letter code for a language's English name ("" when not one of the usual).
+fn code_for_name(name: &str) -> &'static str {
+    ["ja", "en", "es", "pt", "fr", "de", "it", "ru", "ar", "ko", "zh", "id", "th", "vi", "tr", "pl"]
+        .into_iter()
+        .find(|c| language_name(c).is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        .unwrap_or("")
 }
 
 /// mpv's own track number for the app's `id` (1000 + position for sound, 2000 + position for subtitles).
@@ -136,8 +154,17 @@ mod tests {
         {"id":3,"type":"sub","selected":true}]"#;
 
     #[test]
+    fn sound_from_separate_lists_is_named_after_the_source_languages() {
+        let raw = r#"[{"id":1,"type":"audio","external":true,"title":"m3u8"},{"id":2,"type":"audio","external":true,"title":"m3u8"}]"#;
+        let j: Value = serde_json::from_str(&tracks_json(raw, &["Japanese".into(), "English".into()]).unwrap()).unwrap();
+        let t = j["tracks"].as_array().unwrap();
+        assert_eq!((t[0]["label"].as_str(), t[0]["lang"].as_str()), (Some("Japanese"), Some("ja")));
+        assert_eq!((t[1]["label"].as_str(), t[1]["lang"].as_str()), (Some("English"), Some("en")));
+    }
+
+    #[test]
     fn mpv_tracks_get_the_apple_numbers_names_and_the_selection() {
-        let j: Value = serde_json::from_str(&tracks_json(RAW).unwrap()).unwrap();
+        let j: Value = serde_json::from_str(&tracks_json(RAW, &[]).unwrap()).unwrap();
         assert_eq!((j["audio"].as_i64(), j["sub"].as_i64()), (Some(1000), Some(2001)));
         let t = j["tracks"].as_array().unwrap();
         assert_eq!(t.len(), 4, "the video and the forced subtitle are left out");
@@ -145,7 +172,7 @@ mod tests {
         assert_eq!(t[1]["label"].as_str(), Some("English 5.1"));
         assert_eq!((t[2]["id"].as_i64(), t[2]["label"].as_str()), (Some(2000), Some("English")));
         assert_eq!(t[3]["label"].as_str(), Some("Track 2"));
-        assert!(tracks_json("not json").is_none());
+        assert!(tracks_json("not json", &[]).is_none());
     }
 
     #[test]
