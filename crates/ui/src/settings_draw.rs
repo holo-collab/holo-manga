@@ -534,7 +534,8 @@ pub(crate) fn side_tone(pal: &crate::palette::Palette, page: u32) -> u32 {
 
 /// The chosen row's neutral capsule on the panel's tone (and the same capsule on a list).
 pub(crate) fn side_capsule(pal: &crate::palette::Palette, base: u32) -> u32 {
-    let k = if glass::is_dark(pal) { 0.05 } else { 0.07 };
+    // As visible as the side panel's own chosen row (#171717 on the dark page).
+    let k = if glass::is_dark(pal) { 0.09 } else { 0.07 };
     mix_rgb(base, pal.text, k)
 }
 
@@ -631,4 +632,19 @@ pub(crate) fn draw_more_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
     let title = st.more_list_title();
     let em = crate::draw_ui::sub_title_px(r, st, pal, title, h.title_room);
     glass::draw_header_title(gl, r, batch, pal, d, &h, title, Role::SubTitle, em, Rgba::hex(pal.text));
+}
+
+#[cfg(test)]
+mod capsule_tests {
+    use super::*;
+
+    /// The chosen row of the two-column More page can be told from its page: the capsule is at least as far from the
+    /// page's colour as the side panel's own chosen row is from its panel.
+    #[test]
+    fn the_chosen_row_capsule_shows_on_the_dark_page() {
+        let pal = &crate::palette::MODERN_DARK;
+        let (page, cap) = (0x000000u32, side_capsule(pal, 0x000000));
+        let lum = |c: u32| ((c >> 16) & 0xFF) as i32;
+        assert!(lum(cap) - lum(page) >= 0x15, "capsule {cap:06X} on {page:06X}");
+    }
 }
