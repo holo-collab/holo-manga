@@ -179,6 +179,9 @@ struct VideoSaid {
     /// The last system error-log line logged for this video.
     note: String,
     stats_at_ms: u64,
+    /// When the video was opened (this player), and whether its first picture was logged.
+    opened_ms: u64,
+    first_picture: bool,
     /// The track list last handed to the shared player (JSON).
     tracks: Option<String>,
     /// The subtitle document the cues below were read from, and the line last handed to the screen.
@@ -711,6 +714,7 @@ impl App {
             Some(v) => {
                 log::info!("video: opened {} (headers: {})", url.chars().take(160).collect::<String>(), headers.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", "));
                 self.video = Some(v);
+                self.video_said.opened_ms = now_ms();
                 ui.keep_awake(true);
             }
             None => self.state.on_playback_error("The video address isn't valid"),
@@ -749,7 +753,7 @@ impl App {
             log::info!("video: Apple's player said '{why}'; the fallback player takes over at {} ms", self.play_pos);
             if let Some(nv) = crate::video::Video::open_fallback(&url, &headers, self.play_pos, &self.play_audio) {
                 self.video = Some(nv);
-                self.video_said = VideoSaid::default();
+                self.video_said = VideoSaid { opened_ms: now, ..VideoSaid::default() };
                 self.dirty = true;
                 return;
             }
@@ -834,6 +838,10 @@ impl App {
         if let (Some(f), Some(g)) = (v.frame(), self.gfx.as_mut()) {
             g.pages.video_frame(&g.gl, draw_ui::VIDEO_FRAME, f.w, f.h, &f.rgba);
             self.dirty = true;
+            if !self.video_said.first_picture {
+                self.video_said.first_picture = true;
+                log::info!("video: first picture {}x{} after {} ms ({})", f.w, f.h, now.saturating_sub(self.video_said.opened_ms), if v.is_fallback() { "fallback player" } else { "Apple's player" });
+            }
         }
     }
 
