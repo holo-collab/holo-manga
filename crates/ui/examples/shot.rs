@@ -238,6 +238,10 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
                     })
                     .collect();
                 st.updates_checked_ms = NOW - 2 * 3_600_000;
+                // The last check left three titles that failed (the line and "See why" show on Updates).
+                st.update_errors = (0..3)
+                    .map(|k| manga_core::ui::UpdateError { manga_id: k + 20, source_id: 5, title: NAMES[k as usize + 4].into(), source: "Example Source (EN)".into(), reason: "timeout".into(), anime: o.anime })
+                    .collect();
                 st.screen = Screen::Main(MainTab::Updates);
             } else {
                 let day0 = (NOW / DAY) * DAY;
@@ -866,6 +870,14 @@ pub fn flags(all: &[(String, PageAudit)]) -> Vec<(String, &'static str, f32, f32
 
 /// The pages that hold cards, drawn whole on a tall window of `size` (tall, tall-iphone,
 /// tall-desktop), with their spaces; the question boxes over a page are read too.
+/// The Updates page of the sample data (read and unread rows, three failed titles) drawn once, tall enough to show every row.
+pub fn updates_frame(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, look: Look, dark: bool) -> (AppState, Vec<Instance>) {
+    let o = Opt { page: "updates".into(), size: "tall".into(), look, dark, ..Opt::default() };
+    let (_db, mut st) = setup(&o);
+    let (_, _, _, inst) = render(gl, r, pages, &mut st, &o);
+    (st, inst)
+}
+
 pub fn audit_all(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, look: Look, size: &str) -> Vec<(String, PageAudit)> {
     audit_all_in(gl, r, pages, look, size, true)
 }
