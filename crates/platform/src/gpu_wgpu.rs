@@ -704,6 +704,10 @@ impl Gl {
 
     /// A chip with no window, drawing RGBA pictures (tests, screenshots); None without one.
     pub fn headless() -> Option<Gl> {
+        // One at a time: this machine's Vulkan loader and its two drivers (Mesa and NVIDIA) crash or
+        // hang when several threads open an instance and a device together, as the test suite does.
+        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         // No debug names on objects: with many headless devices made at once (the test suite runs a
         // dozen threads), the Vulkan loader's vkSetDebugUtilsObjectNameEXT crashed inside
