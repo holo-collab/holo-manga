@@ -378,7 +378,7 @@ fn draw_genre(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     let less = layout.less.as_ref().filter(|_| st.detail_desc_expanded);
     for c in chips.iter().chain(plus.map(|(c, _)| c)).chain(less) {
         let rect = Rect::new(area.x + c.rel.x, area.y + c.rel.y, c.rel.w, c.rel.h);
-        glass::draw_chip(gl, r, batch, pal, d, rect, &c.tag, false);
+        crate::parts::draw_chip(gl, r, batch, pal, d, rect, &c.tag, false);
     }
 }
 

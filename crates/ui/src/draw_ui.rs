@@ -2472,7 +2472,7 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
                 // 36 high, grey on its track fill or tinted when chosen.
                 let chip = Rect::new(x, chip_y, w, gp::SEG_H_DP * d);
                 match lock {
-                    Some(open) => glass::draw_row_chip_lock(gl, r, batch, pal, d, chip, &label, act, chip_glass, open),
+                    Some(open) => crate::parts::draw_row_chip_lock(gl, r, batch, pal, d, chip, &label, act, chip_glass, open),
                     None => crate::parts::draw_row_chip(gl, r, batch, pal, d, chip, &label, act, chip_glass),
                 }
             }
@@ -2494,7 +2494,7 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
     }
     if pal.round && st.cat_scroll < (total - cw).max(0.0) - 0.5 {
         // More chips lie off to the right: the row fades out over its last 40 dp.
-        glass::draw_chip_fade(batch, d, cx + cw, chip_y, gp::SEG_H_DP * d, bg(st));
+        crate::parts::draw_chip_fade(batch, d, cx + cw, chip_y, gp::SEG_H_DP * d, bg(st));
     }
     if overflow {
         // ‹ and › scroll the tabs; dimmed at either end.
@@ -3432,15 +3432,8 @@ fn draw_source_browse(
     let (popular, latest, filter) = st.browse_bar_parts();
     for (tab, feed, label) in [(popular, BrowseFeed::Popular, "Popular"), (latest, BrowseFeed::Latest, "Latest")] {
         let act = st.browse_feed == feed;
-        let mut pill_ink = None;
-        if pal.round {
-            // Modern: each tab a small glass pill, the open one filled with the accent.
-            let chip = Rect::new(tab.x + 4.0 * d, tab.y + 5.0 * d, tab.w - 8.0 * d, tab.h - 10.0 * d);
-            pill_ink = Some(glass::draw_choice_pill(batch, pal, d, chip, act));
-        } else if act {
-            batch.rect(Rect::new(tab.x + 8.0 * d, tab.y + tab.h - 3.0 * d, tab.w - 16.0 * d, 3.0 * d), Rgba::hex(pal.accent), 0.0);
-        }
-        let col = pill_ink.unwrap_or(if act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) });
+        let chip = Rect::new(tab.x + 4.0 * d, tab.y + 5.0 * d, tab.w - 8.0 * d, tab.h - 10.0 * d);
+        let col = crate::parts::draw_choice_pill(batch, pal, d, chip, tab, act, false, 3.0);
         let lw = r.measure(label, pal.px(Role::TabLabel, d), tab.w - 12.0 * d, pal.weight(Role::TabLabel));
         r.text(gl, batch, label, tab.x + (tab.w - lw).max(6.0 * d) * 0.5, tab.y + 27.0 * d, pal.px(Role::TabLabel, d), tab.w - 12.0 * d, col, pal.weight(Role::TabLabel));
     }
@@ -4392,21 +4385,11 @@ fn draw_extensions_body(
                 for (ci, chip) in EXT_CHIPS.iter().enumerate() {
                     let chip_x = cx + 16.0 * d + ci as f32 * chip_w;
                     let active = st.ext_lang_filter == *chip;
-                    let mut pill_ink = None;
-                    if pal.round {
-                        // Modern: a pill each, the chosen one filled.
-                        let c = Rect::new(chip_x + 2.0 * d, y + 2.0 * d, chip_w - 4.0 * d, 32.0 * d);
-                        pill_ink = Some(glass::draw_choice_pill(batch, pal, d, c, active));
-                    } else {
-                        let bg = if active { Rgba::hex(pal.accent).with_alpha(0.24) } else { Rgba::hex(pal.card) };
-                        batch.rect(Rect::new(chip_x + 2.0 * d, y, chip_w - 4.0 * d, 36.0 * d), bg, 0.0);
-                        if active {
-                            batch.rect(Rect::new(chip_x + 2.0 * d, y + 34.0 * d, chip_w - 4.0 * d, 2.0 * d), Rgba::hex(pal.accent), 0.0);
-                        }
-                    }
+                    let c = Rect::new(chip_x + 2.0 * d, y + 2.0 * d, chip_w - 4.0 * d, 32.0 * d);
+                    let flat = Rect::new(chip_x + 2.0 * d, y, chip_w - 4.0 * d, 36.0 * d);
+                    let col = crate::parts::draw_choice_pill(batch, pal, d, c, flat, active, true, 2.0);
                     let lbl = st.ext_chip_label(chip);
                     let lbl_w = r.measure(&lbl, pal.px(Role::Chip, d), chip_w - 6.0 * d, pal.weight(Role::Chip));
-                    let col = pill_ink.unwrap_or(if active { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) });
                     r.text(gl, batch, &lbl, chip_x + (chip_w - lbl_w).max(2.0 * d) * 0.5, y + 22.5 * d, pal.px(Role::Chip, d), chip_w - 6.0 * d, col, pal.weight(Role::Chip));
                 }
             }
@@ -6687,11 +6670,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
             let current = if on { st.settings.auto_backup_hours } else { 24 };
             for (c, hours) in l.chips.iter().zip(SETUP_EVERY) {
                 let c = up(*c);
-                let sel = hours == current;
-                let fade = if on { 1.0 } else { 0.5 };
-                batch.rect(c, if sel { accent.with_alpha(fade) } else { Rgba::hex(pal.placeholder) }, pill(pal, c.h));
-                let col = if sel { on_accent } else { Rgba::hex(pal.nav_idle) };
-                setup_centered(gl, r, batch, manga_core::ui::auto_backup_label(hours), c, pal.px(Role::Chip, d), col, pal.weight(Role::Chip));
+                crate::parts::draw_card_chip(gl, r, batch, pal, d, c, manga_core::ui::auto_backup_label(hours), hours == current, on);
             }
             let r3 = up(l.row_keep);
             crate::parts::draw_divider(batch, pal, d, card2.x, card2.x + card2.w, r2.y + r2.h);

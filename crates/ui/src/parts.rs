@@ -466,10 +466,54 @@ pub(crate) fn draw_cover_thumb(r: &mut Renderer, batch: &mut Batch, pal: &Palett
     false
 }
 
+/// A flat genre/tag chip (delegates to `glass::draw_chip`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool) {
+    crate::glass::draw_chip(gl, r, batch, pal, d, rect, label, chosen);
+}
+
 /// One shared chip entry point (delegating to glass row chip or flat Classic chip).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_row_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool, frosted: bool) {
     crate::glass::draw_row_chip(gl, r, batch, pal, d, rect, label, chosen, frosted);
+}
+
+/// One shared locked chip entry point (a padlock before the label, delegating to `glass::draw_row_chip_lock`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_row_chip_lock(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool, glass: bool, open: bool) {
+    crate::glass::draw_row_chip_lock(gl, r, batch, pal, d, rect, label, chosen, glass, open);
+}
+
+/// Horizontal overflow fade at the right edge of a scrollable chip strip.
+pub(crate) fn draw_chip_fade(batch: &mut Batch, d: f32, right: f32, top: f32, h: f32, page: u32) {
+    crate::glass::draw_chip_fade(batch, d, right, top, h, page);
+}
+
+/// Choice-pill background and ink color: Modern's glass pill, or Classic's flat underlined tab when `!pal.round`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_choice_pill(batch: &mut Batch, pal: &Palette, d: f32, glass_rect: Rect, flat_rect: Rect, chosen: bool, flat_bg: bool, flat_bar_h_dp: f32) -> Rgba {
+    if pal.round {
+        return crate::glass::draw_choice_pill(batch, pal, d, glass_rect, chosen);
+    }
+    if flat_bg {
+        let bg = if chosen { Rgba::hex(pal.accent).with_alpha(0.24) } else { Rgba::hex(pal.card) };
+        batch.rect(flat_rect, bg, 0.0);
+    }
+    if chosen {
+        let bh = flat_bar_h_dp * d;
+        batch.rect(Rect::new(flat_rect.x, flat_rect.y + flat_rect.h - bh, flat_rect.w, bh), Rgba::hex(pal.accent), 0.0);
+    }
+    Rgba::hex(if chosen { pal.accent } else { pal.sub })
+}
+
+/// A flat choice chip inside a card (no glass rim): accent-filled when `chosen` (dimmed when disabled).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_card_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool, enabled: bool) {
+    let fade = if enabled { 1.0 } else { 0.5 };
+    let fill = if chosen { Rgba::hex(pal.accent).with_alpha(fade) } else { Rgba::hex(pal.placeholder) };
+    batch.rect(rect, fill, pill_r(pal, rect.h));
+    let ink = Rgba::hex(if chosen { pal.on_accent } else { pal.nav_idle });
+    crate::glass::draw_button_label(gl, r, batch, pal, d, rect, label, Role::Chip, ink);
 }
 
 /// Centred heading (and optional muted sub-line) for simple empty states inside `area`.
