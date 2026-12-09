@@ -1,0 +1,41 @@
+tap "Browse"
+tap "header:2"
+wait-for "No extension lists yet"
+tap "Add a list"
+tap "Tap here and paste"
+type-submit "http://127.0.0.1:8765/index.json"
+wait-for "extensions" 20
+back
+wait-for "Available"
+back
+wait-idle
+tap "Anime"
+wait 800
+tap "header:2"
+wait-for "Available" 10
+tap-nth "Install" 2
+wait-for "installed" 60
+back
+wait-idle
+tap "KickAssAnime"
+wait 12000
+tap-at 0.672 0.0877
+wait 1000
+type-submit "Mashle"
+wait 8000
+tap-nth "Mashle" 0
+wait-for "Start watching" 60
+dump o-mashle
+shot o-mashle
+swipe up
+swipe up
+wait 800
+long-press "Ep. 6.5"
+wait 800
+tap-at 0.5 0.916
+wait 3000
+shot d-started
+dump d-started
+wait 60000
+shot d-60
+dump d-60

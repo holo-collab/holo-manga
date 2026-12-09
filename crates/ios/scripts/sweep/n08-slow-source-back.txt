@@ -1,0 +1,5 @@
+wait-for "slow or not answering" 50
+back
+wait 1500
+dump left
+shot left

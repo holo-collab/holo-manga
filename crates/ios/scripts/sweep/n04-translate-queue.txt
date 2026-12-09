@@ -1,0 +1,43 @@
+tap "More"
+tap "Settings"
+tap "Translation"
+tap "AI service"
+tap "1. Service"
+expect "OpenAI-compatible"
+tap "2. Address"
+wait 500
+type-submit "http://127.0.0.1:8793/v1"
+wait 600
+tap "3. Key"
+wait 500
+type-submit "fake-key-for-test"
+wait 600
+tap "4. Model"
+wait 800
+tap "fake-model"
+wait 800
+tap "6. Check connection"
+wait 3000
+expect "Works"
+back
+back
+back
+back
+tap "Browse"
+tap "Local source"
+wait 1500
+tap "Test Manga"
+wait-for "Chapter 1" 20
+dump t-chapters
+tap-nth "TL" 0
+wait 600
+tap-nth "TL" 0
+wait 1500
+dump t-queued
+shot t-queued
+wait 15000
+dump t-done
+shot t-done
+tap "Start reading"
+wait 5000
+shot t-reader

@@ -1,0 +1,18 @@
+tap "More"
+tap "Settings"
+tap "Reader"
+tap "Sharpen pages"
+wait 800
+shot s-on
+back
+back
+back
+tap "Browse"
+tap "Local source"
+wait 1500
+tap "Test Manga"
+wait-for "Chapter 1" 20
+tap "Start reading"
+wait 75000
+shot s-reading
+dump s-reading

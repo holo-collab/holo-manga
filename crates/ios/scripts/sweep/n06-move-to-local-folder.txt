@@ -1,0 +1,43 @@
+tap "Browse"
+tap "header:2"
+wait-for "No extension lists yet"
+tap "Add a list"
+tap "Tap here and paste"
+type-submit "http://127.0.0.1:8765/index.json"
+wait-for "extensions" 20
+back
+wait-for "Available"
+tap-nth "Install" 1
+wait-for "MangaDex installed" 40
+tap "Browse"
+tap "MangaDex"
+wait-for "Popular" 20
+wait-idle
+tap "The Discarded"
+wait-for "Add to library" 20
+tap "Add to library"
+wait-for "In library"
+tap "header:1"
+wait 800
+tap "Move to another source"
+wait 4000
+dump m-search
+shot m-search
+tap "header:1"
+wait 800
+type-submit "Test Manga Reprint"
+wait 5000
+dump m-search2
+shot m-search2
+tap "Reprint"
+wait 3000
+dump m-confirm
+shot m-confirm
+tap "Migrate"
+wait 6000
+dump m-done
+shot m-done
+tap "Library"
+wait 1500
+dump m-library
+shot m-library
