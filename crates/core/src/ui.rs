@@ -1112,6 +1112,9 @@ pub struct AppState {
     pub backup_source_names: HashMap<i64, String>,
     pub repos: Vec<ExtensionRepo>,
     pub repo_extensions: Vec<RepoExtension>,
+    /// An extension's Open was pressed before the list of installed sites had it (right after an
+    /// install): its package, the page it was pressed on and when. The list opens it when it comes, within a few seconds.
+    pub open_when_listed: Option<(String, Screen, u64)>,
     pub ext_query: String,
     pub ext_lang_filter: String,
     pub browse_subtab: BrowseSubTab,
@@ -1759,6 +1762,7 @@ impl AppState {
             backup_source_names: HashMap::new(),
             repos: Vec::new(),
             repo_extensions: Vec::new(),
+            open_when_listed: None,
             ext_query: String::new(),
             ext_lang_filter: "LANG".into(),
             browse_subtab: BrowseSubTab::Sources,
@@ -8916,7 +8920,9 @@ impl AppState {
         let mine: Vec<SourceInfo> = self.sources.iter().filter(|s| s.pkg_name == ext.pkg).cloned().collect();
         match self.pick_language_source(&mine) {
             Some(src) => self.open_source(src.clone()),
-            None => self.toast(format!("{} is up to date", ext.name)),
+            // Just installed: the list of installed sites comes a moment after the row turns to
+            // Open. It opens the site when it arrives.
+            None => self.open_when_listed = Some((ext.pkg.clone(), self.screen.clone(), self.clock_ms)),
         }
     }
 
@@ -9617,6 +9623,14 @@ impl AppState {
             self.add_local_source();
         }
         self.sync_installed_flags();
+        // An Open pressed before the sites were here: once, and only if the person is still on that page.
+        if let Some((pkg, screen, at)) = self.open_when_listed.take() {
+            if self.screen == screen && self.clock_ms.saturating_sub(at) <= 10_000 {
+                if let Some(ext) = self.repo_extensions.iter().find(|e| e.pkg == pkg).cloned() {
+                    self.tap_open_extension(ext);
+                }
+            }
+        }
     }
 
     fn add_local_source(&mut self) {

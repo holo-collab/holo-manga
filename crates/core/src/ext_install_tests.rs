@@ -27,7 +27,7 @@ fn an_up_to_date_extension_is_not_downloaded_again() {
     st.repo_extensions = vec![ext(27, 27)];
     st.tap_repo_extension(ext(27, 27));
     assert_eq!(installs(&st), 0);
-    assert_eq!(st.toast_msg, "Weeb Central is up to date");
+    assert_ne!(st.toast_msg, "Weeb Central is up to date", "no false answer: its sites are not known yet");
 }
 
 #[test]
@@ -309,4 +309,50 @@ fn a_source_whose_extension_is_gone_says_it_is_not_installed() {
     let (head, why) = st.browse_error_words().unwrap();
     assert_eq!(head, "Cannot open");
     assert_eq!(why, "Extension is not installed");
+}
+
+fn source_of(e: &RepoExtension) -> SourceInfo {
+    SourceInfo { id: 5, name: "Weeb Central".into(), pkg_name: e.pkg.clone(), lang: "en".into(), ..Default::default() }
+}
+
+#[test]
+fn open_right_after_an_install_goes_to_the_site_as_soon_as_the_list_of_sites_has_it() {
+    let mut st = AppState::new(3.0);
+    st.repo_extensions = vec![ext(0, 27)];
+    st.tap_repo_extension(ext(0, 27));
+    st.on_extension_installed(PKG, true, "27");
+    // The row says Open now, but the list of installed sites has not come yet.
+    let screen = st.screen.clone();
+    st.tap_repo_extension(st.repo_extensions[0].clone());
+    assert_eq!(st.screen, screen, "stays where it is, no search and no wrong message");
+    assert_ne!(st.toast_msg, "Weeb Central is up to date");
+    assert!(st.active_source.is_none());
+    st.on_sources_loaded(vec![source_of(&ext(27, 27))]);
+    assert_eq!(st.active_source.as_ref().map(|s| s.id), Some(5), "its list opens when the sites arrive");
+    assert_eq!(st.screen, Screen::SourceBrowse);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchSourceFeed { source_id: 5, .. })));
+}
+
+#[test]
+fn a_list_of_sites_that_arrives_without_the_extension_says_it_has_no_site() {
+    let mut st = AppState::new(3.0);
+    st.repo_extensions = vec![ext(27, 27)];
+    st.tap_repo_extension(ext(27, 27));
+    st.on_sources_loaded(Vec::new());
+    assert_eq!(st.toast_msg, "Weeb Central has no site to open");
+    assert_ne!(st.screen, Screen::SourceBrowse);
+    // And it is a one-time wait: a later list does not open anything by itself.
+    st.on_sources_loaded(vec![source_of(&ext(27, 27))]);
+    assert!(st.active_source.is_none());
+}
+
+#[test]
+fn a_page_left_before_the_list_arrives_is_not_followed() {
+    let mut st = AppState::new(3.0);
+    st.repo_extensions = vec![ext(27, 27)];
+    st.screen = Screen::Main(MainTab::Browse);
+    st.tap_repo_extension(ext(27, 27));
+    st.screen = Screen::Main(MainTab::Library);
+    st.on_sources_loaded(vec![source_of(&ext(27, 27))]);
+    assert!(st.active_source.is_none(), "the person went elsewhere");
 }
