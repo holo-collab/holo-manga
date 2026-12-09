@@ -806,6 +806,12 @@ pub const ALERT_TAIL_DP: f32 = 1.6;
 /// over the buttons (read off the kit's alert picture). One value after the title, after the
 /// message and around a field.
 pub const DIALOG_CLEAR_DP: f32 = 26.5;
+/// Around a text field the kit's alert is tighter: its alert with one field is 71 pt taller than the
+/// plain one (300x255 against 184), the field itself 52, so the two gaps share 26.5 + 19: 22.75 each.
+pub const DIALOG_FIELD_CLEAR_DP: f32 = 22.75;
+/// Under a title that has no message the field follows at the distance a label stands over its card
+/// in Settings (14.5 from the title's baseline), taken from the title line's foot.
+pub const DIALOG_TITLE_TO_FIELD_DP: f32 = 10.0;
 /// The same taken from the box of a line of words: less what the line's box already holds under its tails.
 pub const DIALOG_GAP_DP: f32 = DIALOG_CLEAR_DP - ALERT_TAIL_DP;
 
@@ -891,10 +897,9 @@ pub fn text_dialog_in(width: f32, height: f32, message: bool, d: f32, bp: f32) -
     text_dialog_lines_in(width, height, message as usize, d, bp)
 }
 
-/// The gap above the field: the shared gap, whether a message or only the title is above it.
+/// The gap above the field: the field gap under a message, the title-to-field distance under the title alone.
 pub fn text_dialog_gap_dp(lines: usize) -> f32 {
-    let _ = lines;
-    DIALOG_GAP_DP
+    if lines > 0 { DIALOG_FIELD_CLEAR_DP - ALERT_TAIL_DP } else { DIALOG_TITLE_TO_FIELD_DP }
 }
 
 /// The same with `lines` lines of message (a phone's narrow box wraps a long one to two).
@@ -906,7 +911,7 @@ pub fn text_dialog_lines_in(width: f32, height: f32, lines: usize, d: f32, bp: f
     let btn = BTN_MAIN_DP;
     let msg = if lines > 0 { 6.0 + lines as f32 * ALERT_LINE_DP } else { 0.0 };
     let to_field = text_dialog_gap_dp(lines);
-    let h = (DIALOG_TOP_DP + 22.0 + msg + to_field + TEXT_FIELD_H_DP + DIALOG_CLEAR_DP + btn + bp) * d;
+    let h = (DIALOG_TOP_DP + 22.0 + msg + to_field + TEXT_FIELD_H_DP + DIALOG_FIELD_CLEAR_DP + btn + bp) * d;
     let w = (width - 2.0 * DIALOG_SIDE_DP * d).min(TEXT_DIALOG_W_DP * d).max(1.0);
     let panel = Rect::new((width - w) * 0.5, height * 0.45 - h * 0.5, w, h);
     let (pad, gap) = (bp * d, DIALOG_BTN_GAP_DP * d);

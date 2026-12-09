@@ -962,10 +962,13 @@ pub fn flags(all: &[(String, PageAudit)]) -> Vec<(String, &'static str, f32, f32
                 }
             }
             // One clear space under the words and the field: the kit's (26.5).
-            for (kind, g) in [("box message gap", b.message_gap), ("box field gap", b.field_gap)] {
+            let has_field = b.field_gap.is_some();
+            let (to_buttons, around_field) = (manga_core::ui::glass_parts::DIALOG_CLEAR_DP, manga_core::ui::glass_parts::DIALOG_FIELD_CLEAR_DP);
+            // With a field the same gap lies above and below it (the kit's); without, the words stand the kit's distance over the buttons.
+            for (kind, g, want) in [("box message gap", b.message_gap, if has_field { around_field } else { to_buttons }), ("box field gap", b.field_gap, around_field)] {
                 if let Some(g) = g {
-                    if (g - manga_core::ui::glass_parts::DIALOG_CLEAR_DP).abs() > 1.25 {
-                        out.push((name.clone(), kind, g, manga_core::ui::glass_parts::DIALOG_CLEAR_DP));
+                    if (g - want).abs() > 1.25 {
+                        out.push((name.clone(), kind, g, want));
                     }
                 }
             }
