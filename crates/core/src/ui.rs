@@ -1132,6 +1132,9 @@ pub struct AppState {
     pub backup_source_names: HashMap<i64, String>,
     pub repos: Vec<ExtensionRepo>,
     pub repo_extensions: Vec<RepoExtension>,
+    /// Lists whose last fetch failed (their address as the guide normalises it), with the reason: the
+    /// repositories page says so instead of showing "Loading" for ever. A refresh or an answer clears it.
+    pub repo_failed: HashMap<String, String>,
     /// An extension's Open was pressed before the list of installed sites had it (right after an
     /// install): its package, the page it was pressed on and when. The list opens it when it comes, within a few seconds.
     pub open_when_listed: Option<(String, Screen, u64)>,
@@ -1782,6 +1785,7 @@ impl AppState {
             backup_source_names: HashMap::new(),
             repos: Vec::new(),
             repo_extensions: Vec::new(),
+            repo_failed: HashMap::new(),
             open_when_listed: None,
             ext_query: String::new(),
             ext_lang_filter: "LANG".into(),
@@ -9158,6 +9162,15 @@ impl AppState {
         self.toast(format!("{name} removed"));
     }
 
+    /// What the list's card says when its fetch failed and nothing of it is known: the words, else `None`
+    /// (still loading, or loaded).
+    pub fn repo_load_failure(&self, repo: &ExtensionRepo) -> Option<String> {
+        if self.repo_extension_count(repo) > 0 {
+            return None;
+        }
+        self.repo_failed.get(&ui_setup::norm_repo_url(&repo.url)).map(|why| format!("Couldn't load this list ({why}). Tap Refresh to try again"))
+    }
+
     pub fn repo_extension_count(&self, repo: &ExtensionRepo) -> usize {
         let base = repo_base(&repo.url);
         self.repo_extensions.iter().filter(|e| repo_base(&e.repo_base_url) == base).count()
@@ -9279,6 +9292,7 @@ impl AppState {
                 return;
             }
             if self.repo_refresh_rect(i).contains(x, y) {
+                self.repo_failed.remove(&ui_setup::norm_repo_url(&repo.url));
                 self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url.clone() });
                 self.toast(format!("Refreshing {}...", repo_label(&repo.url)));
                 return;

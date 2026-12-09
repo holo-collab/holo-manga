@@ -154,3 +154,23 @@ mod tests {
         assert!(e.contains("\"Library\"") && e.contains("\"Browse\""), "{e}");
     }
 }
+
+#[cfg(test)]
+mod repo_tests {
+    use crate::model::ExtensionRepo;
+    use crate::ui::modal_samples::{library, SampleSetup};
+
+    #[test]
+    fn a_list_that_could_not_be_reached_says_so_instead_of_loading_for_ever() {
+        let setup = SampleSetup { look: crate::model::Look::Modern, frosted: true, width: 1170.0, height: 2532.0, density: 3.0, desktop: false };
+        let (_db, mut st) = library(setup, 1);
+        let repo = ExtensionRepo { id: 1, url: "http://127.0.0.1:8765/index.json".into(), name: String::new() };
+        st.repos = vec![repo.clone()];
+        assert_eq!(st.repo_load_failure(&repo), None, "still loading: nothing to say yet");
+        st.on_setup_repo_loaded(&repo.url, Some("io: Connection refused".into()));
+        let said = st.repo_load_failure(&repo).expect("a failure is shown");
+        assert!(said.contains("Connection refused") && said.contains("Refresh"), "{said}");
+        st.on_setup_repo_loaded(&repo.url, None);
+        assert_eq!(st.repo_load_failure(&repo), None, "an answer clears it");
+    }
+}

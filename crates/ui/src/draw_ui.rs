@@ -4896,9 +4896,10 @@ fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
         r.text(gl, batch, &repo.url, c.x + 16.0 * d, c.y + manga_core::ui::REPO_TEXT_DROP_DP * d + (gp::TEXT_CARD_BASELINE_DP + gp::TEXT_CARD_LINE_DP) * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
         let count = st.repo_extension_count(&repo);
         let kind = st.repo_kind_label(&repo);
-        let info = if count == 0 { "Loading extensions...".to_string() } else { format!("{kind}{SEP}{count} extensions") };
+        let failure = st.repo_load_failure(&repo);
+        let info = if let Some(f) = failure.clone() { f } else if count == 0 { "Loading extensions...".to_string() } else { format!("{kind}{SEP}{count} extensions") };
         let mut ix = c.x + 16.0 * d;
-        if count == 0 {
+        if count == 0 && failure.is_none() {
             let ph = st.spin_phase();
             ix += draw_wait_mark(batch, pal, &mut st.indicator_drawn, ph, d, ix, c.y + manga_core::ui::REPO_TEXT_DROP_DP * d + (gp::TEXT_CARD_BASELINE_DP + 2.0 * gp::TEXT_CARD_LINE_DP - 5.0) * d);
         }
@@ -4946,11 +4947,12 @@ fn draw_repos_body(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         r.text(gl, batch, &repo.url, c.x + 12.0 * d, c.y + 44.0 * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
         let count = st.repo_extension_count(&repo);
         let kind = st.repo_kind_label(&repo);
-        let info = if count == 0 { "Loading extensions...".to_string() } else { format!("{kind}{SEP}{count} extensions") };
+        let failure = st.repo_load_failure(&repo);
+        let info = if let Some(f) = failure.clone() { f } else if count == 0 { "Loading extensions...".to_string() } else { format!("{kind}{SEP}{count} extensions") };
         let rf = st.repo_refresh_rect(i);
         // The status has the whole width of the card, on its own line.
         let mut ix = c.x + 12.0 * d;
-        if count == 0 {
+        if count == 0 && failure.is_none() {
             let ph = st.spin_phase();
             ix += draw_wait_mark(batch, pal, &mut st.indicator_drawn, ph, d, ix, c.y + 61.0 * d);
         }

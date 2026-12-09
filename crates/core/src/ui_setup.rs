@@ -135,7 +135,7 @@ const MORE_LANGS: [&str; 22] = [
 ];
 
 /// An address as `add_repo` keeps it: no spaces around, no closing slash.
-fn norm_repo_url(url: &str) -> String {
+pub(super) fn norm_repo_url(url: &str) -> String {
     url.trim().trim_end_matches('/').to_string()
 }
 
@@ -757,6 +757,15 @@ impl AppState {
     pub fn on_setup_repo_loaded(&mut self, url: &str, err: Option<String>) {
         let big = self.big_on();
         let norm = norm_repo_url(url);
+        match &err {
+            None => {
+                self.repo_failed.remove(&norm);
+            }
+            Some(e) => {
+                self.repo_failed.insert(norm.clone(), e.trim().chars().take(60).collect());
+                self.needs_redraw = true;
+            }
+        }
         let answer = match err {
             None => ListStatus::Loaded,
             Some(e) => {
