@@ -61,6 +61,8 @@ pub enum AskError {
     Service(u16, String),
     /// A reply that could not be read.
     Garbled(String),
+    /// The service answered, with no words in it.
+    Empty,
 }
 
 impl AskError {
@@ -91,6 +93,7 @@ impl std::fmt::Display for AskError {
             }
             AskError::Service(s, m) => write!(f, "the service answered {s}: {m}"),
             AskError::Garbled(m) => write!(f, "could not read the service's answer: {m}"),
+            AskError::Empty => write!(f, "the service's answer had no text"),
         }
     }
 }
@@ -307,7 +310,7 @@ pub fn parse_ask(kind: Kind, status: u16, body: &str) -> Result<String, AskError
     };
     match text {
         Some(t) if !t.trim().is_empty() => Ok(t),
-        _ => Err(AskError::Garbled("the answer had no text".into())),
+        _ => Err(AskError::Empty),
     }
 }
 

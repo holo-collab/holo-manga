@@ -441,3 +441,54 @@ fn a_small_page_is_read_enlarged_and_comes_back_at_its_own_size() {
     let out = image::open(chapter::translated_dir(&small).join("p01.png")).unwrap();
     assert_eq!((out.width(), out.height()), (800, h), "lettered back at the original size");
 }
+
+/// Answers like FakeAsk, except the listed requests (counting from 1) come back with no text at all.
+struct EmptyFor {
+    inner: FakeAsk,
+    empty: Vec<usize>,
+    calls: usize,
+}
+
+impl Ask for EmptyFor {
+    fn ask(&mut self, system: &str, user: &str) -> Result<String, AskError> {
+        self.calls += 1;
+        if self.empty.contains(&self.calls) {
+            return Err(AskError::Empty);
+        }
+        self.inner.ask(system, user)
+    }
+}
+
+#[test]
+fn an_empty_answer_for_some_pages_does_not_stop_the_chapter() {
+    let Some(mut m) = models() else { return };
+    let dir = chapter_copy("empty-some", 5);
+    // Pages 1-2 fine; pages 3-4 come back empty twice (the retry too); page 5 fine.
+    let mut ask = EmptyFor { inner: FakeAsk::default(), empty: vec![2, 3], calls: 0 };
+    let (r, log) = run_logged(&dir, &mut m, &mut ask);
+    let note = r.unwrap_or_else(|e| panic!("{e:#}\n{log}"));
+    assert!(note.translated > 0, "{log}");
+    assert!(log.contains("2 pages had no text"), "{log}");
+    assert!(log.contains("Lettered page 1"), "{log}");
+    assert_eq!(std::fs::read_dir(chapter::translated_dir(&dir)).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".jpg")).count(), 5, "every page is written");
+}
+
+#[test]
+fn one_empty_answer_is_tried_again_first() {
+    let Some(mut m) = models() else { return };
+    let dir = chapter_copy("empty-once", 2);
+    let mut ask = EmptyFor { inner: FakeAsk::default(), empty: vec![1], calls: 0 };
+    let (r, log) = run_logged(&dir, &mut m, &mut ask);
+    r.unwrap_or_else(|e| panic!("{e:#}\n{log}"));
+    assert_eq!(ask.calls, 2, "{log}");
+    assert!(!log.contains("pages had no text") && !log.contains("left as they were"), "{log}");
+}
+
+#[test]
+fn only_empty_answers_end_in_an_error_naming_it() {
+    let Some(mut m) = models() else { return };
+    let dir = chapter_copy("empty-all", 2);
+    let mut ask = EmptyFor { inner: FakeAsk::default(), empty: vec![1, 2, 3, 4], calls: 0 };
+    let (r, _log) = run_logged(&dir, &mut m, &mut ask);
+    assert!(format!("{:#}", r.unwrap_err()).contains("no text"));
+}

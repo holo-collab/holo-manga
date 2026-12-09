@@ -8,7 +8,7 @@
 use crate::font::Font;
 use crate::lines::Script;
 use crate::page::{self, Models, PageText};
-use crate::provider::Ask;
+use crate::provider::{Ask, AskError};
 use crate::{img, prompt, render};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -269,6 +269,8 @@ struct AskTally {
     answered: usize,
     /// The last reply that had no numbered lines, for the error.
     empty_reply: Option<String>,
+    /// Pages whose answer came back with no text at all, even after a second try.
+    no_text_pages: usize,
 }
 
 /// Ask about each batch in turn, carrying the chapter so far. Runs beside the
@@ -297,8 +299,25 @@ fn ask_batches(
         };
         say(format!("Asked about pages {}-{}: {} text boxes, {} characters{pics}{context}", b.first, b.last, b.sent, b.user.chars().count()));
         let t = std::time::Instant::now();
-        let reply = match ask.ask_seeing(system, &earlier, &b.user, &b.pictures) {
+        let mut answer = ask.ask_seeing(system, &earlier, &b.user, &b.pictures);
+        if matches!(answer, Err(AskError::Empty)) {
+            // The reader found text on these pages, so an empty answer is odd: one more try.
+            say(format!("Pages {}-{}: the answer had no text, asking again", b.first, b.last));
+            answer = ask.ask_seeing(system, &earlier, &b.user, &b.pictures);
+        }
+        let reply = match answer {
             Ok(r) => r,
+            Err(AskError::Empty) => {
+                // Not the end of the chapter: these pages go across as they were and the rest is lettered.
+                let n = b.last + 1 - b.first;
+                tally.no_text_pages += n;
+                tally.asked += 1;
+                say(format!("Pages {}-{}: still no text from the service, left as they were", b.first, b.last));
+                if back.send(FromAsker::Answer { idx: b.idx, lines: BTreeMap::new() }).is_err() {
+                    return tally;
+                }
+                continue;
+            }
             Err(e) => {
                 say(format!("No reply after {} s: {e}", t.elapsed().as_secs()));
                 let _ = back.send(FromAsker::Failed(anyhow::anyhow!("{e}")));
@@ -472,6 +491,12 @@ fn run(
             report.log(line);
         }
         result?;
+        if tally.no_text_pages > 0 {
+            report.log(format!("{} pages had no text", tally.no_text_pages));
+        }
+        if tally.asked > 0 && tally.answered == 0 && tally.no_text_pages > 0 && tally.empty_reply.is_none() {
+            bail!("the service's answers had no text; check the model in the translation settings");
+        }
         if tally.asked > 0 && tally.answered == 0 {
             // Marking this done would leave a chapter that looks translated and is not.
             if let Some(r) = tally.empty_reply.filter(|r| sounds_like_refusal(r)) {
