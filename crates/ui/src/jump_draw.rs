@@ -41,7 +41,7 @@ pub(crate) fn draw_pick_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     let mut waiting = false;
     if st.jump_open {
         let pal = palette(st);
-        let (ink, soft) = (Rgba::hex(pal.text), glass::glass_ink(pal, false));
+        let (ink, soft) = (Rgba::hex(pal.text), if pal.round { Rgba::hex(pal.sub) } else { glass::glass_ink(pal, false) });
         crate::grow::flat_lenses(|| draw_jump_content(gl, r, batch, st, pal, ink, soft, control_glass(st), bg(st), &mut waiting));
     }
     crate::grow::finish(batch, st, &view, from, crate::grow::page_frame(st));

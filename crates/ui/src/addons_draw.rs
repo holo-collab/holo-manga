@@ -48,7 +48,7 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
         // The bottom line: the state's words on the left, the button on the right.
         let (_, bad) = st.addon_state_line(a);
         let (lines, room) = state_lines(r, st, &row);
-        let col = if bad { Rgba::hex(pal.red) } else { Rgba::hex(pal.sub) };
+        let col = if bad { Rgba::hex(pal.error_text) } else { Rgba::hex(pal.sub) };
         for (i, line) in lines.iter().enumerate() {
             let top = row.status.y + i as f32 * gp::ROW_DESC_LINE_DP * d;
             r.text(gl, batch, line, row.text_x, label_baseline(top, gp::ROW_DESC_LINE_DP * d, em_d), em_d, room, col, pal.weight(Role::RowDesc));

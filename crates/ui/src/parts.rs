@@ -276,7 +276,7 @@ pub(crate) fn draw_paste_field(gl: &manga_platform::Gl, r: &mut Renderer, batch:
     let room = rect.w - 2.0 * pad;
     let weight = pal.weight(Role::RowTitle);
     let shown = words.iter().find(|w| r.measure(w, em, f32::MAX, weight) <= room).unwrap_or(&words[words.len() - 1]);
-    r.text(gl, batch, shown, rect.x + pad, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(pal.sub), weight);
+    r.text(gl, batch, shown, rect.x + pad, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(crate::glass::field_hint_ink(pal)), weight);
 }
 
 /// A nested or bare button body with glass rim (delegating to `glass::draw_button_body`).

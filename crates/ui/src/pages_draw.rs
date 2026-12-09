@@ -242,7 +242,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
 fn draw_errors_note(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, words: &str, action: &str, action_w: f32) {
     let (em, aem) = (pal.px(Role::Meta, d), pal.px(Role::Meta, d));
     let room = (rect.w - action_w - 12.0 * d).max(8.0);
-    r.text(gl, batch, words, rect.x, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(pal.red), pal.weight(Role::Meta));
+    r.text(gl, batch, words, rect.x, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(pal.error_text), pal.weight(Role::Meta));
     r.text(gl, batch, action, rect.x + rect.w - action_w, label_baseline(rect.y, rect.h, aem), aem, action_w + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Meta));
 }
 

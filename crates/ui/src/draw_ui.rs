@@ -703,7 +703,7 @@ fn draw_close_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
 pub(crate) fn draw_clear_mark(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f32) {
     if pal.round && !pal.square {
         let r = 10.0 * d;
-        batch.rect(Rect::new(cx - r, cy - r, 2.0 * r, 2.0 * r), Rgba::hex(pal.sub).with_alpha(0.5), r);
+        batch.rect(Rect::new(cx - r, cy - r, 2.0 * r, 2.0 * r), Rgba::hex(pal.sub).with_alpha(if glass::is_dark(pal) { 0.5 } else { 1.0 }), r);
         let k = 3.2 * d;
         let col = Rgba::hex(pal.card);
         batch.stroke(cx - k, cy - k, cx + k, cy + k, 1.7 * d, col);
@@ -1358,7 +1358,7 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             glass::draw_line_icon(batch, LineIcon::Trash, x, y, 20.0 * d, ink(false));
         }
         MainTab::History => {
-            glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], "Clear", fill, under, Rgba::hex(pal.red));
+            glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], "Clear", fill, under, Rgba::hex(if glass::is_dark(pal) { pal.red } else { pal.error_text }));
         }
         MainTab::Browse => {
             if st.browse_subtab != BrowseSubTab::Migrate {
@@ -2048,7 +2048,7 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         1 => "1 extension installed".to_string(),
         n => format!("{n} extensions installed"),
     };
-    r.text(gl, batch, &note, panel.x + if modern { 28.0 } else { 20.0 } * d, foot + 32.0 * d, pal.px(Role::Meta, d), w - 40.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+    r.text(gl, batch, &note, panel.x + if modern { 28.0 } else { 20.0 } * d, foot + 32.0 * d, pal.px(Role::Meta, d), w - 40.0 * d, Rgba::hex(glass::field_hint_ink(pal)), pal.weight(Role::Meta));
 }
 
 /// Modern's rail on an unfolded phone: Apple's upright tab bar. One capsule (glass with Frosted
@@ -3059,10 +3059,15 @@ fn draw_library_filter_banner(
     r.text(gl, batch, &msg, x0 + 12.0 * d, y + 21.0 * d, pal.px(Role::Chip, d), w - 104.0 * d, Rgba::hex(pal.text), pal.weight(Role::Chip));
     let bw = 78.0 * d;
     let bx = x0 + w - bw - 10.0 * d;
-    batch.rect(Rect::new(bx, y + 5.0 * d, bw, 22.0 * d), Rgba::hex(pal.accent).with_alpha(0.22), pill(pal, 22.0 * d));
+    let (btn_fill, btn_ink) = if pal.round && !pal.square {
+        (Rgba::hex(pal.main), Rgba::hex(pal.on_main))
+    } else {
+        (Rgba::hex(pal.accent).with_alpha(0.22), Rgba::hex(pal.accent))
+    };
+    batch.rect(Rect::new(bx, y + 5.0 * d, bw, 22.0 * d), btn_fill, pill(pal, 22.0 * d));
     let lbl = "Show all";
     let lw = r.measure(lbl, pal.px(Role::Chip, d), bw, pal.weight(Role::Chip));
-    r.text(gl, batch, lbl, bx + (bw - lw) * 0.5, y + 20.0 * d, pal.px(Role::Chip, d), bw, Rgba::hex(pal.accent), pal.weight(Role::Chip));
+    r.text(gl, batch, lbl, bx + (bw - lw) * 0.5, y + 20.0 * d, pal.px(Role::Chip, d), bw, btn_ink, pal.weight(Role::Chip));
 }
 
 /// More > Private library: the settings of the private library as rows, like another Settings
@@ -3451,7 +3456,7 @@ fn draw_filter_line(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
         }
         SourceFilter::Text { name, state } => {
             r.text(gl, batch, name, x, base, pal.px(Role::RowTitle, d), w * 0.45, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-            let (v, col) = if state.is_empty() { (if st.big_on() { "Press A to type" } else if st.desktop { "Click to type" } else { "Tap to type" }, pal.dim) } else { (state.as_str(), pal.accent) };
+            let (v, col) = if state.is_empty() { (if st.big_on() { "Press A to type" } else if st.desktop { "Click to type" } else { "Tap to type" }, glass::field_hint_ink(pal)) } else { (state.as_str(), pal.accent) };
             let vw = r.measure(v, pal.px(Role::RowValue, d), w * 0.5, pal.weight(Role::RowValue));
             r.text(gl, batch, v, x + w - vw, base, pal.px(Role::RowValue, d), w * 0.5, Rgba::hex(col), pal.weight(Role::RowValue));
         }
@@ -4041,7 +4046,7 @@ fn draw_manga_detail(
 
     if let Some(err) = st.detail_error.as_ref() {
         if st.detail_chapters.is_empty() {
-            r.text(gl, batch, err, ch_x + 16.0 * d, ch_list_top_y + 24.0 * d, pal.px(Role::RowDesc, d), ch_w - 32.0 * d, Rgba::hex(pal.red), pal.weight(Role::RowDesc));
+            r.text(gl, batch, err, ch_x + 16.0 * d, ch_list_top_y + 24.0 * d, pal.px(Role::RowDesc, d), ch_w - 32.0 * d, Rgba::hex(pal.error_text), pal.weight(Role::RowDesc));
         }
     }
 
@@ -4450,7 +4455,12 @@ fn draw_extensions_body(
                 let total_manga: usize = missing.iter().map(|(_, c)| *c).sum();
                 let bx = cx + 14.0 * d;
                 let bw = cw - 28.0 * d;
-                batch.rect(Rect::new(bx, y, bw, rh), Rgba::hex(pal.orange).with_alpha(0.14), pal.r_card.min(rh / d * 0.5) * d);
+                let (miss_fill, miss_ink) = if pal.round && !pal.square {
+                    (Rgba::hex(pal.warn_bg), pal.warn_text)
+                } else {
+                    (Rgba::hex(pal.orange).with_alpha(0.14), pal.orange)
+                };
+                batch.rect(Rect::new(bx, y, bw, rh), miss_fill, pal.r_card.min(rh / d * 0.5) * d);
                 if !pal.round {
                     batch.rect(Rect::new(bx, y, 4.0 * d, rh), Rgba::hex(pal.orange), 0.0);
                 }
@@ -4458,7 +4468,7 @@ fn draw_extensions_body(
                 let title = format!("{n} site{} to install", if n == 1 { "" } else { "s" });
                 let sub = format!("{} can't open yet", manga_core::ui::titles_label(total_manga));
                 r.text(gl, batch, &title, bx + 14.0 * d, y + 23.0 * d, pal.px(Role::RowTitle, d), bw - 132.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-                r.text(gl, batch, &sub, bx + 14.0 * d, y + 43.0 * d, pal.px(Role::RowDesc, d), bw - 132.0 * d, Rgba::hex(pal.orange), pal.weight(Role::RowDesc));
+                r.text(gl, batch, &sub, bx + 14.0 * d, y + 43.0 * d, pal.px(Role::RowDesc, d), bw - 132.0 * d, Rgba::hex(miss_ink), pal.weight(Role::RowDesc));
                 let b = st.ext_banner_button(y);
                 crate::parts::draw_nested_button(gl, r, batch, pal, d, b, "Install all", ButtonKind::Primary, false);
             }
@@ -4804,7 +4814,7 @@ fn tl_status_colour(pal: &Palette, status: &str) -> u32 {
         "done" => pal.green,
         "running" => pal.accent,
         "waiting" | "cancelled" => pal.sub,
-        _ => pal.red,
+        _ => pal.error_text,
     }
 }
 
@@ -4859,7 +4869,7 @@ fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             batch.rect(Rect::new(cx + 14.0 * d + sh, y + 26.0 * d, 8.0 * d, 8.0 * d), Rgba::hex(sc), pill(pal, 8.0 * d));
             r.text(gl, batch, &ms.name, cx + 32.0 * d + sh, y + 29.0 * d, pal.px(Role::RowTitle, d), cw - 110.0 * d - 2.0 * sh, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
             let sub = if ms.is_installed { "Installed" } else { "Not installed" };
-            r.text(gl, batch, sub, cx + 32.0 * d + sh, y + 49.0 * d, pal.px(Role::RowDesc, d), cw - 110.0 * d - 2.0 * sh, Rgba::hex(if ms.is_installed { pal.sub } else { pal.orange }), pal.weight(Role::RowDesc));
+            r.text(gl, batch, sub, cx + 32.0 * d + sh, y + 49.0 * d, pal.px(Role::RowDesc, d), cw - 110.0 * d - 2.0 * sh, Rgba::hex(if ms.is_installed { pal.sub } else { pal.warn_text }), pal.weight(Role::RowDesc));
 
             let cnt = ms.manga_count.to_string();
             let cnt_w = (r.measure(&cnt, pal.px(Role::Chip, d), 64.0 * d, pal.weight(Role::Chip)) + 18.0 * d).max(34.0 * d);
@@ -4960,7 +4970,7 @@ fn draw_translation_log(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     for entry in run.log.lines().filter(|l| !l.trim().is_empty()) {
         let (stamp, text) = entry.split_once("  ").unwrap_or(("", entry));
         let sw = 62.0 * d;
-        let col = if text.starts_with("Failed") || text.contains("refus") || text.starts_with("No reply") { pal.red } else { pal.sub };
+        let col = if text.starts_with("Failed") || text.contains("refus") || text.starts_with("No reply") { pal.error_text } else { pal.sub };
         r.text(gl, batch, stamp, 16.0 * d, y + 15.0 * d, pal.px(Role::Meta, d), sw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
         let n = draw_wrapped_text(gl, r, batch, text, 16.0 * d + sw, y + 15.0 * d, pal.px(Role::RowDesc, d), 17.0 * d, w - sw, 40, Rgba::hex(col), pal.weight(Role::RowDesc));
         y += n.max(1) as f32 * 17.0 * d + 6.0 * d;

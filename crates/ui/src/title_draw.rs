@@ -534,7 +534,7 @@ pub(crate) fn draw_title_tray(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     for (item, act) in st.selection_bar() {
         let on = st.selection_enabled(act);
         let danger = act == SelAction::DeleteDownloads;
-        let ink = if danger { Rgba::hex(pal.red) } else { glass::glass_ink(pal, false) };
+        let ink = if danger { Rgba::hex(if glass::is_dark(pal) { pal.red } else { pal.error_text }) } else { glass::glass_ink(pal, false) };
         let ink = if on { ink } else { ink.with_alpha(0.38) };
         let label = act.tray_label_for(st.desk_title(), st.detail_manga.as_ref().is_some_and(|m| m.kind == 1));
         let room = (item.w - 4.0 * d).max(8.0);
@@ -586,6 +586,7 @@ fn draw_dl_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let d = st.density;
     let ink = Rgba::hex(pal.text);
     let gink = glass::glass_ink(pal, false);
+    let sub_ink = if pal.round { Rgba::hex(pal.sub) } else { gink };
     let em = pal.px(Role::SubTitle, d);
     if let Some(bar) = &sh.bar {
         crate::sheet_bar::draw_sheet_bar(gl, r, batch, st, pal, bar, "Download", control_glass(st), bg(st));
@@ -614,7 +615,7 @@ fn draw_dl_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             if sh.bar.is_some() {
                 crate::parts::draw_row_chevron(batch, pal, d, e);
             } else {
-                glass::draw_end_icon(batch, LineIcon::Chev, e.x + e.w - gp::END_BOX_OVER_DP * d, e.y + e.h * 0.5, 18.0 * d, gink);
+                glass::draw_end_icon(batch, LineIcon::Chev, e.x + e.w - gp::END_BOX_OVER_DP * d, e.y + e.h * 0.5, 18.0 * d, sub_ink);
             }
         }
         if c.sub.is_empty() {
@@ -623,7 +624,7 @@ fn draw_dl_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         } else {
             let (t, ds) = crate::parts::row_base(pal, gp::ROW_MIN_TWO_DP, 1);
             r.text(gl, batch, &c.title, g.text_x, row.y + t * d, tem, g.text_w, ink.with_alpha(alpha), pal.weight(Role::RowTitle));
-            r.text(gl, batch, &c.sub, g.text_x, row.y + ds * d, dem, g.text_w, gink.with_alpha(alpha), pal.weight(Role::RowDesc));
+            r.text(gl, batch, &c.sub, g.text_x, row.y + ds * d, dem, g.text_w, sub_ink.with_alpha(alpha), pal.weight(Role::RowDesc));
         }
     }
     if sh.bar.is_none() {
@@ -717,7 +718,7 @@ pub(crate) fn draw_lines_only(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
         }
         if let Some(note) = &line.note {
             let item_h = gp::MENU_ITEM_H_DP * d;
-            let grey = Rgba::hex(pal.sub);
+            let grey = Rgba::hex(glass::field_hint_ink(pal));
             r.text(gl, batch, &line.label, rect.x + 16.0 * d, label_baseline(rect.y, item_h, em), em, rect.w - 32.0 * d, grey.with_alpha(grey.0[3] * 0.7 * a), pal.weight(Role::RowTitle));
             let wrapped = crate::draw_ui::wrap_lines(r, note, mem, rect.w - 32.0 * d, 2, pal.weight(Role::Meta));
             for (k, l) in wrapped.iter().enumerate() {
@@ -725,7 +726,7 @@ pub(crate) fn draw_lines_only(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
             }
             continue;
         }
-        let ink = if line.danger { Rgba::hex(pal.red) } else if line.heading { glass::glass_ink(pal, false) } else { Rgba::hex(pal.text) };
+        let ink = if line.danger { Rgba::hex(if glass::is_dark(pal) { pal.red } else { pal.error_text }) } else if line.heading { Rgba::hex(if pal.round { pal.sub } else { pal.glass_ink }) } else { Rgba::hex(pal.text) };
         let col = ink.with_alpha(ink.0[3] * a);
         let mut x = rect.x + 16.0 * d;
         if let Some(icon) = line.icon {

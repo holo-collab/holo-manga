@@ -549,7 +549,7 @@ pub(crate) fn chip_rest_ink(pal: &Palette) -> u32 {
 
 /// Hint / placeholder words inside filled neutral fields (paste, search, setup, sidebar footer):
 /// `0x636366` on the light page (4.79:1 on `raised`, 4.52:1 on `side_tone`), `pal.sub` in dark and Classic.
-pub(crate) fn field_hint_ink(pal: &Palette) -> u32 {
+pub fn field_hint_ink(pal: &Palette) -> u32 {
     if !is_dark(pal) { 0x636366 } else { pal.sub }
 }
 
@@ -956,7 +956,7 @@ pub(crate) fn draw_bar_item(
     if chosen {
         batch.rect(item, if pal.round { chosen_capsule(pal) } else { on_fill(pal) }, item.h * 0.5);
     }
-    let col = if danger { Rgba::hex(pal.red) } else { glass_ink(pal, chosen) };
+    let col = if danger { Rgba::hex(if is_dark(pal) { pal.red } else { pal.error_text }) } else { glass_ink(pal, chosen) };
     let (icy, wtop) = gp::bar_item_content(item, d);
     let cx = item.x + item.w * 0.5;
     icon(batch, cx, icy, col);
@@ -980,7 +980,7 @@ pub(crate) fn draw_message_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_message_pill_lines<S: AsRef<str>>(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, pill: Rect, action: Option<Rect>, lines: &[S], action_label: &str, lead: f32, round: bool, fill: Fill, under: u32) {
     let radius = if round { (pill.h * 0.5).min(24.0 * d) } else { 0.0 };
-    glass_surface(batch, pal, d, pill, radius, fill, under, false);
+    glass_surface(batch, pal, d, pill, radius, fill, under, true);
     let em = pal.px(Role::Chip, d);
     let room = (pill.w - 32.0 * d - lead).max(8.0);
     let ink = glass_ink(pal, false);
@@ -990,6 +990,9 @@ pub(crate) fn draw_message_pill_lines<S: AsRef<str>>(gl: &manga_platform::Gl, r:
         r.text(gl, batch, line.as_ref(), pill.x + 16.0 * d + lead, label_baseline(first + i as f32 * lh, lh, em), em, room, ink, pal.weight(Role::Chip));
     }
     if let Some(a) = action {
+        if pal.round && !pal.square && !is_dark(pal) {
+            batch.rect(a, chosen_capsule(pal), a.h * 0.5);
+        }
         let w = r.measure(action_label, em, a.w, pal.weight(Role::Chip));
         r.text(gl, batch, action_label, a.x + (a.w - w) * 0.5, label_baseline(a.y, a.h, em), em, a.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
     }
