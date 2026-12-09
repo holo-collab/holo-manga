@@ -595,38 +595,7 @@ pub(crate) fn draw_lifted_cover(gl: &manga_platform::Gl, r: &mut Renderer, batch
     r.text(gl, batch, &m.title, l.x, label_baseline(l.y, l.h, em), em, l.w, ink.with_alpha(ink.0[3] * words), pal.weight(Role::RowTitle));
 }
 
-/// A held cover lifted over a dim page with its menu under it (or the category list over the
-/// tray).
-pub(crate) fn draw_cover_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
-    let pal = palette(st);
-    let d = st.density;
-    // Taken out while it is drawn (the badge needs the state), put back at the end.
-    let Some(menu) = st.cover_menu.take() else { return };
-    glass::draw_scrim(batch, pal, Rect::new(0.0, 0.0, st.width, st.height));
-    let l = &menu.layout;
-    if let MenuFor::Title(m) = &menu.target {
-        draw_lifted_cover(gl, r, batch, st, &m.clone(), l.cover, l.name, 1.0, 1.0);
-    }
-    let fill = control_glass(st);
-    glass::draw_menu_frame(batch, pal, d, l.menu, fill, bg(st));
-    let em = pal.px(Role::RowTitle, d);
-    for ((rect, act), entry) in l.items.iter().zip(&menu.entries) {
-        if entry.rule_before {
-            glass::draw_menu_rule(batch, pal, d, l.menu, rect.y - gp::MENU_RULE_DP * d, 1.0);
-        }
-        let col = if entry.danger { Rgba::hex(pal.red) } else { Rgba::hex(pal.text) };
-        let mut x = rect.x + 16.0 * d;
-        if let Some(icon) = menu_icon(*act) {
-            glass::draw_line_icon(batch, icon, x + 10.0 * d, rect.y + rect.h * 0.5, 20.0 * d, col);
-            x += 32.0 * d;
-        }
-        r.text(gl, batch, &entry.label, x, label_baseline(rect.y, rect.h, em), em, (rect.x + rect.w - 16.0 * d - x).max(8.0), col, pal.weight(Role::RowTitle));
-        if entry.tick {
-            glass::draw_check(batch, rect.x + rect.w - 16.0 * d - 9.0 * d, rect.y + rect.h * 0.5, 18.0 * d, 2.0 * d, Rgba::hex(pal.accent));
-        }
-    }
-    st.cover_menu = Some(menu);
-}
+// Cover long-press menu is drawn through `crate::title_draw::draw_pop_menu`.
 
 #[cfg(test)]
 mod edge_tests {
