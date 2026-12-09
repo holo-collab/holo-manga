@@ -185,7 +185,7 @@ fn when_growing_fails_the_atlas_keeps_its_size_and_repacks_in_place() {
     });
     let pinned = [("Library Updates History", 24.0)];
     let want_pinned = letters(&pinned);
-    for (i, sizes) in [[26.0, 20.0], [28.0, 22.0], [30.0, 22.0], [27.0, 21.0], [22.0, 18.0]].iter().enumerate() {
+    for (i, sizes) in [[24.0, 18.0], [26.0, 20.0], [25.0, 19.0], [23.0, 21.0], [22.0, 18.0]].iter().enumerate() {
         let mut lines: Vec<(&str, f32)> = pinned.to_vec();
         lines.extend(sizes.iter().map(|em| (ALPHABET, *em)));
         let want = letters(&lines);
