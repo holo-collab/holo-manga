@@ -14,7 +14,7 @@ pub const EXT_CHIPS: [&str; 3] = ["LANG", "ALL", "INST"];
 /// Height of the "Updates ready" strip and the "needed" banner.
 pub const EXT_BANNER_H: f32 = 56.0;
 /// Height of the glass page's one summary row.
-pub const EXT_SUMMARY_H: f32 = 71.0;
+pub const EXT_SUMMARY_H: f32 = super::glass_parts::SUMMARY_H_DP;
 /// Height of the "Extension repositories" row after the list.
 pub const EXT_MANAGE_H: f32 = 56.0;
 

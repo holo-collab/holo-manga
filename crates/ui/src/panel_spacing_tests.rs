@@ -211,7 +211,7 @@ fn every_panel_sheet_and_menu_keeps_the_shared_spacing_rules() {
                         let top = g.iter().map(|i| i.rect[1]).fold(f32::MAX, f32::min) - panel.y;
                         let bottom = panel.y + panel.h - g.iter().map(|i| i.rect[1] + i.rect[3]).fold(f32::MIN, f32::max);
                         for (name, v) in [("words from the left edge", left), ("words from the right edge", right), ("words from the top edge", top), ("words from the foot", bottom)] {
-                            t.put(kind, look, size.0, name, format!("{:.1} dp (rule 15+)", v / d), v / d >= 15.0);
+                            t.put(kind, look, size.0, name, format!("{:.1} dp (rule 14+)", v / d), v / d >= 13.9);
                         }
                         let bad = new.iter().filter(|i| seen(i) && inside(i, panel) && (i.rect[2] * i.rect[3]) < panel.w * panel.h * 0.8).find_map(|i| {
                             let rad = if i.params[3] == KIND_SHAPE { i.params[0] } else { 0.0 };

@@ -1152,7 +1152,7 @@ fn draw_modern_site_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     if let Some(b) = p.pin.map(off) {
         let pinned = st.site_pinned(ids);
         let (icon, col) = if pinned { (LineIcon::PinFilled, glass::glass_ink(pal, false)) } else { (LineIcon::Pin, Rgba::hex(pal.sub)) };
-        glass::draw_line_icon(batch, icon, b.x + b.w * 0.5, b.y + b.h * 0.5, 20.0 * d, col);
+        glass::draw_end_icon(batch, icon, b.x + b.w - gp::END_BOX_OVER_DP * d, b.y + b.h * 0.5, 20.0 * d, col);
     }
     let _ = main_id;
 }
@@ -3465,7 +3465,7 @@ pub(crate) fn draw_grid_ends(batch: &mut Batch, pal: &Palette, d: f32, g: &gp::R
     if let (Some(l), Some(icon)) = (g.lead, icon) {
         // Classic's rows keep their old colours: accent icons, grey for a switch that is off.
         let ink = if !pal.square { pal.text } else if switch == Some(false) { pal.sub } else { pal.accent };
-        glass::draw_line_icon(batch, icon, l.x + l.w * 0.5, l.y + l.h * 0.5, 22.0 * d, Rgba::hex(ink));
+        glass::draw_lead_icon(batch, icon, l.x, l.y + l.h * 0.5, 22.0 * d, Rgba::hex(ink));
     }
     let Some(e) = g.end else { return };
     match switch {
@@ -4899,7 +4899,9 @@ fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
             draw_row_divider(batch, pal, d, cx, cw, 16.0, c.y);
         }
         let tw = c.w - 32.0 * d;
-        r.text(gl, batch, &manga_core::ui::repo_label(&repo.url), c.x + 16.0 * d, c.y + gp::TEXT_CARD_BASELINE_DP * d, pal.px(Role::RowTitle, d), tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        // The name's first baseline is set from its own size, so its tallest letters stand 16 dp under the top in either look.
+        let name_em = pal.px(Role::RowTitle, d);
+        r.text(gl, batch, &manga_core::ui::repo_label(&repo.url), c.x + 16.0 * d, c.y + (gp::TEXT_CARD_PAD_DP * d + gp::TALL_LETTER_EM * name_em), name_em, tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         r.text(gl, batch, &repo.url, c.x + 16.0 * d, c.y + (gp::TEXT_CARD_BASELINE_DP + gp::TEXT_CARD_LINE_DP) * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
         let count = st.repo_extension_count(&repo);
         let kind = st.repo_kind_label(&repo);
@@ -5056,7 +5058,7 @@ fn draw_extensions_body(
                 // The icon and the words stand where a row's do (the shared row grid).
                 let g = gp::row_grid(card, gp::RowLead::Icon, gp::RowEnd::None, d);
                 let lead = g.lead.unwrap_or_default();
-                glass::draw_line_icon(batch, LineIcon::Puzzle, lead.x + lead.w * 0.5, lead.y + lead.h * 0.5, 22.0 * d, glass::glass_ink(pal, false));
+                glass::draw_lead_icon(batch, LineIcon::Puzzle, lead.x, lead.y + lead.h * 0.5, 22.0 * d, glass::glass_ink(pal, false));
                 let b = st.ext_banner_button(y);
                 let tx = g.text_x;
                 let tw = b.x - tx - 10.0 * d;

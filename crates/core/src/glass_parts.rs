@@ -271,6 +271,9 @@ pub const SLOT_DP: f32 = 44.0;
 /// A thumbnail in a picture slot (44 wide); a tile is 44 square.
 pub const THUMB_H_DP: f32 = 62.0;
 pub const END_BOX_DP: f32 = 44.0;
+/// How far an end glyph's box reaches into the row's padding: a mark's ink ends at the box's right
+/// less this, which is the card's inset (16 dp), the line the dividers end on.
+pub const END_BOX_OVER_DP: f32 = 12.0;
 /// Modern's switch is Apple's: a track 64 wide and 28 high (the box a row gives it) with a white
 /// capsule knob 36 by 24, 2 in from the ends.
 pub const SWITCH_W_DP: f32 = 64.0;
@@ -313,12 +316,20 @@ pub fn row_baselines_dp(h: f32, desc_lines: usize) -> (f32, f32) {
 /// The card's inner padding, the same at the top (to the first line's capitals) and the foot (to
 /// the buttons): a picture row's own.
 pub const TEXT_CARD_PAD_DP: f32 = THUMB_PAD_Y_DP;
+/// The clear space between the last text line's ink and the top of the button row.
+pub const TEXT_GAP_DP: f32 = 16.0;
+/// How far the tails of g, p and y hang under a 13 dp line's baseline (0.2 em): the eye sees the
+/// tails, so the gap is measured to them, not to the baseline.
+pub const TEXT_HANG_DP: f32 = 2.6;
 /// The gap from the last text line's baseline to the top of the button row.
-pub const TEXT_TO_BUTTONS_DP: f32 = 16.0;
+pub const TEXT_TO_BUTTONS_DP: f32 = TEXT_GAP_DP + TEXT_HANG_DP;
+/// The height of a look's tallest letters (l, d, k, capitals) in ems: a name's first baseline is
+/// this far under the padding.
+pub const TALL_LETTER_EM: f32 = 0.767;
 /// The pitch of the card's text lines (name, address, status).
 pub const TEXT_CARD_LINE_DP: f32 = ROW_NAME_LINE_DP;
 /// The first line's baseline, from the card's top: the padding and the height of the 17 px name's tallest letters (0.767 em).
-pub const TEXT_CARD_BASELINE_DP: f32 = TEXT_CARD_PAD_DP + 0.767 * 17.0;
+pub const TEXT_CARD_BASELINE_DP: f32 = TEXT_CARD_PAD_DP + TALL_LETTER_EM * 17.0;
 /// The height of the buttons in such a card.
 pub const TEXT_CARD_BUTTON_DP: f32 = BTN_ROW_DP;
 /// The card's height: padding, three lines, the gap, the buttons, padding.
@@ -327,8 +338,15 @@ pub const TEXT_CARD_H_DP: f32 = TEXT_CARD_BASELINE_DP + 2.0 * TEXT_CARD_LINE_DP 
 /// The Extensions summary card (updates, what is needed, the count): its name's and its grey
 /// line's baselines from the card's top, set so the two lines sit centred in the card, as the rows'
 /// text does.
-pub const SUMMARY_TITLE_BASE_DP: f32 = 32.0;
-pub const SUMMARY_SUB_BASE_DP: f32 = SUMMARY_TITLE_BASE_DP + 20.0;
+/// It is a text card like the repositories page's: the same 16 dp from the top to the name's capitals.
+pub const SUMMARY_TITLE_BASE_DP: f32 = TEXT_CARD_BASELINE_DP;
+pub const SUMMARY_SUB_BASE_DP: f32 = SUMMARY_TITLE_BASE_DP + TEXT_CARD_LINE_DP;
+/// How far under its baseline the 13 dp grey line's ink is taken to hang: a line of digits and
+/// short letters ends 0.4 under it, one with tails (g, p, y) 2.7; halfway puts both within 1.1 dp
+/// of the 16 dp at the top.
+pub const SUMMARY_DESC_DP: f32 = 1.5;
+/// The card's height: the two lines, then the same 16 dp under the grey line's lowest letters.
+pub const SUMMARY_H_DP: f32 = SUMMARY_SUB_BASE_DP + SUMMARY_DESC_DP + TEXT_CARD_PAD_DP;
 
 /// Where the thin progress bar of a download row starts, from the row's top (dp). The name, the
 /// grey line and the bar (6 under the line, 4 high) are one block centred in the row; the bar's
@@ -389,7 +407,7 @@ pub fn row_grid(row: Rect, lead: RowLead, end: RowEnd, d: f32) -> RowGrid {
         RowEnd::Glyph => {
             // The box is pulled 12 dp into the padding: its centre is 26 dp from the edge.
             let b = END_BOX_DP * d;
-            Some(Rect::new(right - pad + 12.0 * d - b, cy - b * 0.5, b, b))
+            Some(Rect::new(right - pad + END_BOX_OVER_DP * d - b, cy - b * 0.5, b, b))
         }
         RowEnd::Switch => {
             let (w, h) = (SWITCH_W_DP * d, SWITCH_H_DP * d);
@@ -725,9 +743,13 @@ pub fn list_row_grid(row: Rect, current: bool, marked: bool, d: f32) -> ListRowG
 pub const DIALOG_SIDE_DP: f32 = 32.0;
 /// Apple's alert corner: the buttons' radius (24) plus the 14 dp between a button and the edge.
 pub const DIALOG_R_DP: f32 = 38.0;
-/// The words of an alert start 22 dp in; its buttons 14 dp in, 48 high, 8 apart.
-pub const DIALOG_PAD_DP: f32 = 22.0;
-pub const DIALOG_BTN_PAD_DP: f32 = 14.0;
+/// The words, the field and the buttons of an alert start on one line, 14 dp in from the box's
+/// side, and the buttons end 14 above its foot; the buttons are 48 high, 8 apart.
+pub const DIALOG_PAD_DP: f32 = 14.0;
+pub const DIALOG_BTN_PAD_DP: f32 = DIALOG_PAD_DP;
+/// The title's 22 high line starts this far down, so its capitals stand the same 14 dp from the
+/// top as the buttons stand from the foot (a 17 dp title's tallest letters begin 4.1 dp into its line).
+pub const DIALOG_TOP_DP: f32 = DIALOG_PAD_DP - 4.1;
 pub const DIALOG_BTN_GAP_DP: f32 = 8.0;
 /// A line of an alert's message (15 dp grey words).
 pub const ALERT_LINE_DP: f32 = 20.0;
@@ -754,12 +776,12 @@ pub fn alert_lines_at(text: &str, room_dp: f32, max: usize, letter_dp: f32) -> u
 }
 
 /// A confirmation box as Apple draws an alert, centred a little above the middle: 32 in from
-/// the sides; a 22 dp padding, the 17 dp title (22 high), 6, `desc_lines` lines of message
+/// the sides; a 14 dp padding, the 17 dp title (22 high), 6, `desc_lines` lines of message
 /// (20 each), 22, then two 48 dp capsule buttons 8 apart, 14 in from the edges and 14 above
 /// the bottom. Returns `(box, [left button, right button])`.
 pub fn dialog(width: f32, height: f32, desc_lines: usize, d: f32) -> (Rect, [Rect; 2]) {
     let btn = BTN_MAIN_DP;
-    let h = (DIALOG_PAD_DP + 22.0 + 6.0 + desc_lines as f32 * ALERT_LINE_DP + 22.0 + btn + DIALOG_BTN_PAD_DP) * d;
+    let h = (DIALOG_TOP_DP + 22.0 + 6.0 + desc_lines as f32 * ALERT_LINE_DP + 22.0 + btn + DIALOG_BTN_PAD_DP) * d;
     let w = (width - 2.0 * DIALOG_SIDE_DP * d).max(1.0);
     let b = Rect::new(DIALOG_SIDE_DP * d, height * 0.45 - h * 0.5, w, h);
     let (pad, gap) = (DIALOG_BTN_PAD_DP * d, DIALOG_BTN_GAP_DP * d);
@@ -799,15 +821,22 @@ pub fn text_dialog(width: f32, height: f32, message: bool, d: f32) -> TextDialog
     text_dialog_lines(width, height, message as usize, d)
 }
 
+/// The gap above the field: 14 under a message; under the title alone 10, so the title's baseline
+/// stands as far over the field (14.5) as it stands over a message's first line.
+pub fn text_dialog_gap_dp(lines: usize) -> f32 {
+    if lines > 0 { 14.0 } else { 10.0 }
+}
+
 /// The same with `lines` lines of message (a phone's narrow box wraps a long one to two).
 pub fn text_dialog_lines(width: f32, height: f32, lines: usize, d: f32) -> TextDialog {
     let btn = BTN_MAIN_DP;
     let msg = if lines > 0 { 6.0 + lines as f32 * ALERT_LINE_DP } else { 0.0 };
-    let h = (DIALOG_PAD_DP + 22.0 + msg + 14.0 + TEXT_FIELD_H_DP + 18.0 + btn + DIALOG_BTN_PAD_DP) * d;
+    let to_field = text_dialog_gap_dp(lines);
+    let h = (DIALOG_TOP_DP + 22.0 + msg + to_field + TEXT_FIELD_H_DP + 18.0 + btn + DIALOG_BTN_PAD_DP) * d;
     let w = (width - 2.0 * DIALOG_SIDE_DP * d).min(TEXT_DIALOG_W_DP * d).max(1.0);
     let panel = Rect::new((width - w) * 0.5, height * 0.45 - h * 0.5, w, h);
     let (pad, gap) = (DIALOG_BTN_PAD_DP * d, DIALOG_BTN_GAP_DP * d);
-    let field = Rect::new(panel.x + pad, panel.y + (DIALOG_PAD_DP + 22.0 + msg + 14.0) * d, w - 2.0 * pad, TEXT_FIELD_H_DP * d);
+    let field = Rect::new(panel.x + pad, panel.y + (DIALOG_TOP_DP + 22.0 + msg + to_field) * d, w - 2.0 * pad, TEXT_FIELD_H_DP * d);
     let bw = (w - 2.0 * pad - gap) * 0.5;
     let by = panel.y + panel.h - pad - btn * d;
     TextDialog { panel, field, cancel: Rect::new(panel.x + pad, by, bw, btn * d), ok: Rect::new(panel.x + pad + bw + gap, by, bw, btn * d) }
@@ -1158,7 +1187,7 @@ mod tests {
             assert!(near(r.x - (l.x + l.w), 8.0 * d));
             assert!(near(l.x - b.x, 14.0 * d) && near(b.x + b.w - (r.x + r.w), 14.0 * d));
             assert!(near(b.y + b.h - (l.y + l.h), 14.0 * d));
-            assert!(near(b.h, (22.0 + 22.0 + 6.0 + 40.0 + 22.0 + 48.0 + 14.0) * d));
+            assert!(near(b.h, (DIALOG_TOP_DP + 22.0 + 6.0 + 40.0 + 22.0 + 48.0 + 14.0) * d));
         }
         assert_eq!(alert_lines("Short.", 252.0), 1);
         // Real 15 dp words of 34 letters do not fit 252 dp: the box must already have two lines.
@@ -1187,7 +1216,7 @@ mod tests {
                 let t = text_dialog(1280.0 * d, 800.0 * d, message, d);
                 assert!(near(t.panel.w, TEXT_DIALOG_W_DP * d), "480 wide on a wide window");
                 assert!(near(t.panel.x + t.panel.w * 0.5, 640.0 * d), "centred");
-                assert!(t.field.y >= t.panel.y + (DIALOG_PAD_DP + 22.0) * d, "the field is under the title");
+                assert!(t.field.y >= t.panel.y + (DIALOG_TOP_DP + 22.0) * d, "the field is under the title");
                 assert!(t.field.y + t.field.h < t.cancel.y, "and above the buttons");
                 assert!(near(t.field.h, 44.0 * d) && near(t.cancel.h, BTN_MAIN_DP * d));
                 assert!(near(t.cancel.y, t.ok.y) && t.cancel.x + t.cancel.w < t.ok.x, "Cancel, then OK, in one row");
@@ -1195,7 +1224,7 @@ mod tests {
                 assert!(near(t.cancel.y + t.cancel.h + DIALOG_BTN_PAD_DP * d, t.panel.y + t.panel.h), "14 above the bottom");
             }
             let (a, b) = (text_dialog(1280.0 * d, 800.0 * d, false, d), text_dialog(1280.0 * d, 800.0 * d, true, d));
-            assert!(near(b.panel.h - a.panel.h, (6.0 + ALERT_LINE_DP) * d), "a message line adds its room");
+            assert!(near(b.panel.h - a.panel.h, (6.0 + ALERT_LINE_DP + text_dialog_gap_dp(1) - text_dialog_gap_dp(0)) * d), "a message line adds its room");
             let narrow = text_dialog(300.0 * d, 800.0 * d, false, d);
             assert!(near(narrow.panel.w, (300.0 - 2.0 * DIALOG_SIDE_DP) * d), "32 in from the sides of a narrow window");
         }

@@ -214,7 +214,7 @@ fn the_player_error_reason_wraps_and_the_card_grows_to_hold_it() {
             let full = r.measure(reason, 12.5 * d, 100_000.0, Weight::Regular);
             let need = (full / (card.w - 2.0 * pad)).ceil().max(1.0);
             assert!(need >= 2.0 || big, "{} {v}: the sample reason is meant to be longer than one line", size.0);
-            assert!(card.h >= (156.0 + 17.0 * (need - 1.0)) * d - 0.5, "{} {v}: {need} lines of reason but the card is {} dp high", size.0, card.h / d);
+            assert!(card.h >= (140.0 + 17.0 * (need - 1.0)) * d - 0.5, "{} {v}: {need} lines of reason but the card is {} dp high", size.0, card.h / d);
             // The last line ends above the button, and the card is on the screen.
             let last_line_bottom = card.y + pad + (38.0 + 17.0 * (need - 1.0) + 4.0) * d;
             assert!(last_line_bottom <= button.y, "{} {v}: the words run into the button", size.0);

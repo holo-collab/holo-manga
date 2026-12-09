@@ -215,8 +215,8 @@ fn an_alerts_words_never_take_more_lines_than_its_box_has() {
             let pal = crate::palette::palette(&st);
             let room = b.w - 2.0 * manga_core::ui::glass_parts::DIALOG_PAD_DP * d;
             let real = crate::draw_ui::wrap_lines(&mut r, &a.text, pal.px(crate::palette::Role::Body, d), room, 4, pal.weight(crate::palette::Role::Body)).len();
-            // The box is the fixed 134 dp of title, padding and buttons plus a 20 dp line each.
-            let given = ((b.h / d - 134.0) / 20.0).round() as usize;
+            // The box is the fixed 112 dp plus the title top of title, padding and buttons plus a 20 dp line each.
+            let given = ((b.h / d - (manga_core::ui::glass_parts::DIALOG_TOP_DP + 112.0)) / 20.0).round() as usize;
             assert!(real <= given, "{look:?} {:?}: {:?} wraps to {real} lines but the box has room for {given}", a.title, a.text);
         }
     }

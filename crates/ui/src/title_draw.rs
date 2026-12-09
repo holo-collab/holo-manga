@@ -307,7 +307,9 @@ fn draw_row_lead_end(batch: &mut Batch, st: &AppState, pal: &Palette, g: &TitleR
         return;
     }
     let Some(b) = g.end else { return };
+    let from = batch.len();
     draw_end_glyph(batch, pal, d, end, b.x + b.w * 0.5, b.y + b.h * 0.5);
+    glass::snap_ink_right(batch, from, b.x + b.w - gp::END_BOX_OVER_DP * d);
 }
 
 /// One end glyph, 20 across, centred at (cx, cy).
@@ -624,13 +626,13 @@ fn draw_dl_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         }
         if let Some(l) = g.lead {
             let icon = if pick { LineIcon::Select } else { LineIcon::Down };
-            glass::draw_line_icon(batch, icon, l.x + l.w * 0.5, l.y + l.h * 0.5, 22.0 * d, ink.with_alpha(alpha));
+            glass::draw_lead_icon(batch, icon, l.x, l.y + l.h * 0.5, 22.0 * d, ink.with_alpha(alpha));
         }
         if let Some(e) = g.end {
             if sh.bar.is_some() {
                 crate::draw_ui::draw_row_chevron(batch, pal, d, e);
             } else {
-                glass::draw_line_icon(batch, LineIcon::Chev, e.x + e.w * 0.5, e.y + e.h * 0.5, 18.0 * d, gink);
+                glass::draw_end_icon(batch, LineIcon::Chev, e.x + e.w - gp::END_BOX_OVER_DP * d, e.y + e.h * 0.5, 18.0 * d, gink);
             }
         }
         if c.sub.is_empty() {

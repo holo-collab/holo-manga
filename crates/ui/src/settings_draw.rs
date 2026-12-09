@@ -287,7 +287,7 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 }
                 let (ex, ey) = (p.end.x + p.end.w * 0.5, p.end.y + p.end.h * 0.5);
                 if matches!(j.state, DlState::Failed(_)) {
-                    glass::draw_line_icon(batch, LineIcon::Retry, ex, ey, 20.0 * d, Rgba::hex(pal.red));
+                    glass::draw_end_icon(batch, LineIcon::Retry, p.end.x + p.end.w - gp::END_BOX_OVER_DP * d, ey, 20.0 * d, Rgba::hex(pal.red));
                 } else {
                     crate::draw_ui::draw_clear_mark(batch, pal, d, ex, ey);
                 }
@@ -578,7 +578,7 @@ pub(crate) fn draw_more_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
                 let end = if on.is_some() { gp::RowEnd::Switch } else { gp::RowEnd::Glyph };
                 let g = AppState::more_list_grid(rc, end, d);
                 if let Some(l) = g.lead {
-                    glass::draw_line_icon(batch, more_row_line_icon(m), l.x + l.w * 0.5, l.y + l.h * 0.5, 22.0 * d, accent);
+                    glass::draw_lead_icon(batch, more_row_line_icon(m), l.x, l.y + l.h * 0.5, 22.0 * d, accent);
                 }
                 if let Some(e) = g.end {
                     match on {
@@ -596,7 +596,7 @@ pub(crate) fn draw_more_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
                 }
                 let g = AppState::more_list_grid(rc, gp::RowEnd::None, d);
                 if let Some(l) = g.lead {
-                    glass::draw_line_icon(batch, section_line_icon(sec), l.x + l.w * 0.5, l.y + l.h * 0.5, 24.0 * d, accent);
+                    glass::draw_lead_icon(batch, section_line_icon(sec), l.x, l.y + l.h * 0.5, 24.0 * d, accent);
                 }
                 let em = pal.px(Role::RowTitle, d);
                 r.text(gl, batch, sec.title(), g.text_x, label_baseline(rc.y, rc.h, em), em, g.text_w, ink, pal.weight(Role::RowTitle));

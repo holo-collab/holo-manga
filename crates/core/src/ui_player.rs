@@ -403,7 +403,7 @@ impl AppState {
         let d = self.density;
         let bw = (self.width - 32.0 * d).min(320.0 * d);
         // The reason wraps; the card has a line's room more for each line after the first.
-        let h = (156.0 + PLAYER_ERROR_LINE_DP * (self.player_error_lines() - 1) as f32) * d;
+        let h = (140.0 + PLAYER_ERROR_LINE_DP * (self.player_error_lines() - 1) as f32) * d;
         Rect::new((self.width - bw) * 0.5, self.height * 0.5 - h * 0.5, bw, h)
     }
 

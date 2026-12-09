@@ -49,9 +49,9 @@ pub fn draw_text_dialog_at(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     let pad = gp::DIALOG_PAD_DP * d;
     let room = t.panel.w - 2.0 * pad;
     let (tem, bem) = (pal.px(Role::Heading, d), pal.px(Role::Body, d));
-    r.text(gl, batch, title, t.panel.x + pad, label_baseline(t.panel.y + pad, 22.0 * d, tem), tem, room, Rgba::hex(pal.text), pal.weight(Role::Heading));
+    r.text(gl, batch, title, t.panel.x + pad, label_baseline(t.panel.y + gp::DIALOG_TOP_DP * d, 22.0 * d, tem), tem, room, Rgba::hex(pal.text), pal.weight(Role::Heading));
     if !message.is_empty() {
-        let top = t.panel.y + (gp::DIALOG_PAD_DP + 22.0 + 6.0) * d;
+        let top = t.panel.y + (gp::DIALOG_TOP_DP + 22.0 + 6.0) * d;
         let ink = if error { pal.error_text } else { pal.sub };
         let lines = crate::draw_ui::wrap_lines(r, message, bem, room, 2, pal.weight(Role::Body));
         for (i, line) in lines.iter().enumerate() {

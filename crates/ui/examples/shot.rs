@@ -77,6 +77,8 @@ fn dev(size: &str) -> Dev {
         "iphone" => Dev { w: 402.0, h: 874.0, d: 3.0, top: 59.0, bot: 34.0, desktop: false },
         // A phone as wide as ever but tall enough to lay a whole page out with no scrolling (for the audit).
         "tall" => Dev { w: 360.0, h: 2400.0, d: 3.0, top: 28.0, bot: 16.0, desktop: false },
+        "tall-iphone" => Dev { w: 402.0, h: 2400.0, d: 3.0, top: 59.0, bot: 34.0, desktop: false },
+        "tall-desktop" => Dev { w: 1280.0, h: 2400.0, d: 1.0, top: 0.0, bot: 0.0, desktop: true },
         "desktop" => Dev { w: 1280.0, h: 800.0, d: 1.0, top: 0.0, bot: 0.0, desktop: true },
         _ => Dev { w: 360.0, h: 720.0, d: 3.0, top: 28.0, bot: 16.0, desktop: false },
     }
@@ -118,7 +120,7 @@ fn base(o: &Opt, dv: &Dev) -> (MangaDb, AppState) {
     st.top_ins = dv.top * dv.d;
     st.bot_ins = dv.bot * dv.d;
     st.desktop = dv.desktop;
-    if o.size == "iphone" {
+    if o.size.contains("iphone") {
         // What the iPhone start sets (crates/ios/src/start.rs) and the pictures depend on.
         st.keyboard_shows_page = true;
         st.bands_to_screen_edges = true;
@@ -450,6 +452,10 @@ pub struct CardPads {
     pub bottom: Option<f32>,
     pub left: f32,
     pub right: Option<f32>,
+    /// The left space of each row's lead mark (an icon, a picture) and the right space of each
+    /// row's end mark (a chevron, a switch, a button) or divider: the ink, one value per row.
+    pub lefts: Vec<f32>,
+    pub rights: Vec<f32>,
     /// From the card's foot to the baseline of the next section label.
     pub to_next_label: Option<f32>,
 }
@@ -459,6 +465,70 @@ pub struct PageAudit {
     /// Label baseline to the card under it, one per section label.
     pub labels: Vec<f32>,
     pub cards: Vec<CardPads>,
+    /// The question box over the page, when there is one.
+    pub boxed: Option<BoxPads>,
+}
+
+/// The spaces inside a question box (an alert, a text question), in dp, read off the ink.
+#[derive(Clone, Debug, Default)]
+pub struct BoxPads {
+    /// The title's left, the field's and buttons' left, the buttons' right.
+    pub title_left: f32,
+    pub left: f32,
+    pub right: f32,
+    /// The title's top to the box's top, and the last button's foot to the box's foot.
+    pub top: f32,
+    pub bottom: f32,
+    /// From the title's baseline to the top of the next thing under it, and the gap between the buttons.
+    pub title_gap: f32,
+    pub button_gap: Option<f32>,
+}
+
+/// Reads a question box off a frame: the box is the biggest shape drawn after the scrim, its
+/// words are the letters in it and its field and buttons the shapes in it.
+pub fn audit_box(st: &AppState, inst: &[Instance]) -> Option<BoxPads> {
+    let d = st.density;
+    let dp = |i: &Instance| [i.rect[0] / d, i.rect[1] / d, i.rect[2] / d, i.rect[3] / d];
+    let (win_w, win_h) = (st.width / d, st.height / d);
+    let scrim = inst.iter().rposition(|i| i.params[3] == KIND_SHAPE && { let r = dp(i); r[2] >= win_w - 1.0 && r[3] >= win_h - 1.0 })?;
+    let after = &inst[scrim + 1..];
+    // On a computer the side panel and the pages are drawn after the box: stop at the first full-height shape.
+    let end = after.iter().position(|i| i.params[3] == KIND_SHAPE && dp(i)[3] >= win_h - 1.0).unwrap_or(after.len());
+    let after = &after[..end];
+    let (pi, panel) = after.iter().enumerate().filter(|(_, i)| i.params[3] == KIND_SHAPE && i.params[2] == 0.0).map(|(k, i)| (k, dp(i))).max_by(|a, b| (a.1[2] * a.1[3]).total_cmp(&(b.1[2] * b.1[3])))?;
+    let inside = |r: &[f32; 4]| r[0] >= panel[0] - 0.5 && r[1] >= panel[1] - 0.5 && r[0] + r[2] <= panel[0] + panel[2] + 0.5 && r[1] + r[3] <= panel[1] + panel[3] + 0.5;
+    let mut glyphs: Vec<[f32; 4]> = Vec::new();
+    let mut shapes: Vec<[f32; 4]> = Vec::new();
+    for i in &after[pi..] {
+        let r = dp(i);
+        if r[2] * r[3] == 0.0 || !inside(&r) || r[2] >= panel[2] - 2.0 {
+            continue;
+        }
+        if i.params[3] == KIND_GLYPH {
+            glyphs.push(r);
+        } else if i.params[3] == KIND_SHAPE && i.params[2] == 0.0 && r[3] >= 8.0 {
+            shapes.push(r);
+        }
+    }
+    glyphs.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    let first = glyphs.first()?;
+    let title: Vec<&[f32; 4]> = glyphs.iter().filter(|g| (g[1] + g[3] * 0.5 - (first[1] + first[3] * 0.5)).abs() < 8.0).collect();
+    let title_left = title.iter().map(|g| g[0]).fold(f32::MAX, f32::min) - panel[0];
+    let top = title.iter().map(|g| g[1]).fold(f32::MAX, f32::min) - panel[1];
+    let mut bottoms: Vec<f32> = title.iter().map(|g| g[1] + g[3]).collect();
+    bottoms.sort_by(f32::total_cmp);
+    let base = bottoms[bottoms.len() / 2];
+    let below = glyphs.iter().filter(|g| g[1] > first[1] + first[3] * 0.5 + 4.0).map(|g| g[1]).chain(shapes.iter().filter(|s| s[1] > base).map(|s| s[1])).fold(f32::MAX, f32::min);
+    let left = shapes.iter().map(|s| s[0]).fold(f32::MAX, f32::min) - panel[0];
+    let right = panel[0] + panel[2] - shapes.iter().map(|s| s[0] + s[2]).fold(f32::MIN, f32::max);
+    let bottom = panel[1] + panel[3] - shapes.iter().map(|s| s[1] + s[3]).fold(f32::MIN, f32::max);
+    // The buttons are the shapes of the lowest row; the gap is between the two nearest.
+    let low = shapes.iter().map(|s| s[1] + s[3]).fold(f32::MIN, f32::max);
+    let mut row: Vec<&[f32; 4]> = shapes.iter().filter(|s| (s[1] + s[3] - low).abs() < 1.0 && s[3] >= 30.0).collect();
+    row.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    row.dedup_by(|a, b| (a[0] - b[0]).abs() < 0.5);
+    let button_gap = (row.len() == 2).then(|| row[1][0] - (row[0][0] + row[0][2]));
+    Some(BoxPads { title_left, left, right, top, bottom, title_gap: below - base, button_gap })
 }
 
 struct Line {
@@ -467,20 +537,37 @@ struct Line {
     base: f32,
 }
 
+/// One space per row from the marks' ink: marks that overlap in height are one row's; the value
+/// is the nearest to the edge (`f` = min of the gaps).
+fn row_marks(mut v: Vec<[f32; 3]>, f: fn(f32, f32) -> f32) -> Vec<f32> {
+    v.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    let mut rows: Vec<(f32, f32)> = Vec::new();
+    for m in v {
+        match rows.last_mut() {
+            Some((gap, bottom)) if m[1] <= *bottom + 8.0 => {
+                *gap = f(*gap, m[0]);
+                *bottom = bottom.max(m[2]);
+            }
+            _ => rows.push((m[0], m[2])),
+        }
+    }
+    rows.into_iter().map(|r| r.0).collect()
+}
+
 /// Reads the spaces off what a frame drew: the cards (filled rounded boxes the width of the page
 /// less its two margins, in the colour that covers most area), the letters in and out of them, and
 /// the labels (letters outside the cards that start at the card text line, 32 in).
 pub fn audit_page(st: &AppState, inst: &[Instance]) -> PageAudit {
     let d = st.density;
-    let side = 16.0;
-    let (win_w, hb, bar) = (st.width / d, st.header_bottom() / d, st.bottom_bar_top() / d);
+    let (win_w, win_h, hb, bar) = (st.width / d, st.height / d, st.header_bottom() / d, st.bottom_bar_top() / d);
     let dp = |i: &Instance| [i.rect[0] / d, i.rect[1] / d, i.rect[2] / d, i.rect[3] / d];
     let shape = |i: &Instance| i.params[3] == KIND_SHAPE;
+    // A card is a filled box with room for rows: not the whole window, not a pane the full height.
     let cands: Vec<(&Instance, [f32; 4])> = inst
         .iter()
         .filter(|i| shape(i) && i.params[1] == 0.0 && i.color[3] > 0.95)
         .map(|i| (i, dp(i)))
-        .filter(|(_, r)| (r[2] - (win_w - 2.0 * side)).abs() < 1.0 && (r[0] - side).abs() < 1.0 && r[3] >= 40.0)
+        .filter(|(_, r)| r[2] >= 200.0 && r[2] < win_w - 1.0 && r[3] >= 40.0 && r[3] < win_h - 1.0 && r[0] >= 8.0)
         .collect();
     let key = |c: &[f32; 4]| ((c[0] * 255.0) as i32, (c[1] * 255.0) as i32, (c[2] * 255.0) as i32);
     let mut area: std::collections::HashMap<(i32, i32, i32), f32> = Default::default();
@@ -489,6 +576,15 @@ pub fn audit_page(st: &AppState, inst: &[Instance]) -> PageAudit {
     }
     let Some((&best, _)) = area.iter().max_by(|a, b| a.1.total_cmp(b.1)) else { return PageAudit::default() };
     let mut cards: Vec<[f32; 4]> = cands.iter().filter(|(i, _)| key(&i.color) == best).map(|(_, r)| *r).collect();
+    // The cards of the page are the boxes of its commonest width.
+    let mut widths: std::collections::HashMap<i32, usize> = Default::default();
+    for c in &cards {
+        *widths.entry((c[2] * 2.0).round() as i32).or_default() += 1;
+    }
+    if let Some((&w, _)) = widths.iter().max_by_key(|(w, n)| (**n, **w)) {
+        cards.retain(|c| ((c[2] * 2.0).round() as i32 - w).abs() <= 1);
+    }
+    let side = cards.first().map_or(16.0, |c| c[0]);
     cards.sort_by(|a, b| a[1].total_cmp(&b[1]).then(a[3].total_cmp(&b[3])));
     cards.dedup_by(|a, b| (a[1] - b[1]).abs() < 0.2 && (a[3] - b[3]).abs() < 0.2);
     let inside = |r: &[f32; 4], c: &[f32; 4]| {
@@ -497,7 +593,11 @@ pub fn audit_page(st: &AppState, inst: &[Instance]) -> PageAudit {
     };
     // What is drawn inside each card: letters, pictures, small shapes (no rules, no backgrounds).
     let mut out = PageAudit::default();
+    let _ = side;
     for c in &cards {
+        let (mut lefts, mut rights): (Vec<[f32; 3]>, Vec<[f32; 3]>) = (Vec::new(), Vec::new());
+        let mut div_right: Option<f32> = None;
+        let mut text_feet: Vec<(f32, f32)> = Vec::new();
         let mut top = f32::MAX;
         let (mut bottom, mut left, mut right) = (f32::MIN, f32::MAX, f32::MIN);
         for i in inst {
@@ -505,30 +605,82 @@ pub fn audit_page(st: &AppState, inst: &[Instance]) -> PageAudit {
             let kind = i.params[3];
             // Shadows and glows (a switch knob's) are not content.
             let ok = kind == KIND_GLYPH || (kind == KIND_SHAPE && i.params[2] == 0.0) || kind == 1.0;
-            let big = r[2] >= c[2] - 2.0 || (r[3] < 2.5 && r[2] > 0.4 * c[2]);
+            let rule = r[3] < 2.5 && r[2] > 0.4 * c[2];
+            let big = r[2] >= c[2] - 2.0 || rule;
+            if ok && rule && kind == KIND_SHAPE && r[2] < c[2] - 2.0 && inside(&r, c) {
+                // A divider ends where the rows' end marks end.
+                let g = c[0] + c[2] - r[0] - r[2];
+                div_right = Some(div_right.map_or(g, |v: f32| v.min(g)));
+            }
             if !ok || big || r[2] * r[3] == 0.0 || !inside(&r, c) {
                 continue;
             }
             top = top.min(r[1]);
-            bottom = bottom.max(r[1] + r[3]);
+            if kind == KIND_GLYPH {
+                text_feet.push((r[1] + r[3] * 0.5, r[1] + r[3]));
+            } else {
+                bottom = bottom.max(r[1] + r[3]);
+            }
             left = left.min(r[0]);
             // The right space is the end control's (a mark, a switch, a button), not the length of a text.
             if kind != KIND_GLYPH {
                 right = right.max(r[0] + r[2]);
+                if r[0] - c[0] < 40.0 {
+                    lefts.push([r[0] - c[0], r[1], r[1] + r[3]]);
+                }
+                if c[0] + c[2] - (r[0] + r[2]) < 40.0 && r[0] > c[0] + c[2] * 0.5 {
+                    rights.push([c[0] + c[2] - (r[0] + r[2]), r[1], r[1] + r[3]]);
+                }
             }
         }
         if top == f32::MAX {
             continue;
         }
+        if std::env::var("AUDIT_LINES").is_ok() {
+            let mut gl: Vec<[f32; 4]> = inst.iter().filter(|i| i.params[3] == KIND_GLYPH).map(dp).filter(|r| inside(r, c)).collect();
+            gl.sort_by(|a, b| (a[1] + a[3] * 0.5).total_cmp(&(b[1] + b[3] * 0.5)));
+            let mut lines: Vec<Vec<[f32; 4]>> = Vec::new();
+            for g in gl {
+                match lines.last_mut() {
+                    Some(l) if (g[1] + g[3] * 0.5) - (l[0][1] + l[0][3] * 0.5) < 6.0 => l.push(g),
+                    _ => lines.push(vec![g]),
+                }
+            }
+            for l in &lines {
+                let mut feet: Vec<f32> = l.iter().map(|g| g[1] + g[3]).collect();
+                feet.sort_by(f32::total_cmp);
+                eprintln!("card@{:.0} h {:.1} line: ink top {:.1} baseline {:.1} ink bottom {:.1} (from card top)", c[1], c[3], l.iter().map(|g| g[1]).fold(f32::MAX, f32::min) - c[1], feet[feet.len() / 2] - c[1], feet[feet.len() - 1] - c[1]);
+            }
+            for i in inst.iter().filter(|i| i.params[3] == KIND_SHAPE && i.params[2] == 0.0) {
+                let r = dp(i);
+                if inside(&r, c) && r[2] < c[2] - 2.0 && r[3] >= 20.0 {
+                    eprintln!("card@{:.0} shape top {:.1} bottom {:.1} left {:.1} w {:.1}", c[1], r[1] - c[1], r[1] + r[3] - c[1], r[0] - c[0], r[2]);
+                }
+            }
+        }
+        // Letters end at their baseline: the tails of g, p and y hang into the padding and are not
+        // counted (the baseline is the middle foot of the lowest line of letters).
+        if let Some(low) = text_feet.iter().map(|f| f.0).fold(None, |m: Option<f32>, v| Some(m.map_or(v, |m| m.max(v)))) {
+            let mut feet: Vec<f32> = text_feet.iter().filter(|f| low - f.0 < 8.0).map(|f| f.1).collect();
+            feet.sort_by(f32::total_cmp);
+            bottom = bottom.max(feet[feet.len() / 2]);
+        }
         // A card cut by the header or the bar has no true top or foot.
         let cut_top = c[1] < hb - 0.5;
         let cut_bottom = c[1] + c[3] > bar + 0.5;
+        let (mut lefts, mut rights) = (row_marks(lefts, f32::min), row_marks(rights, f32::min));
+        // A card whose one mark is centred in it (an empty state's picture) has no row edges to keep.
+        if lefts.len() == 1 && rights.len() == 1 && (lefts[0] - rights[0]).abs() < 1.0 && lefts[0] > 20.0 {
+            (lefts, rights) = (Vec::new(), Vec::new());
+        }
         out.cards.push(CardPads {
             top: (!cut_top).then_some(top - c[1]),
             bottom: (!cut_bottom).then_some(c[1] + c[3] - bottom),
             left: left - c[0],
             // An end control sits within a short way of the edge; a lone shape at the left is not one.
             right: (right > f32::MIN).then_some(c[0] + c[2] - right).filter(|r| *r < 40.0),
+            lefts,
+            rights: rights.into_iter().chain(div_right).collect(),
             to_next_label: None,
         });
     }
@@ -560,7 +712,7 @@ pub fn audit_page(st: &AppState, inst: &[Instance]) -> PageAudit {
     for (k, l) in lines.iter().enumerate() {
         let Some(ci) = cards.iter().position(|c| c[1] > l.base) else { continue };
         let next_line = lines.get(k + 1).map(|n| n.top);
-        if next_line.is_some_and(|t| t < cards[ci][1]) || !(31.0..=36.0).contains(&l.x0) {
+        if next_line.is_some_and(|t| t < cards[ci][1]) || !(15.0..=20.0).contains(&(l.x0 - cards[ci][0])) {
             continue;
         }
         out.labels.push(cards[ci][1] - l.base);
@@ -576,6 +728,17 @@ pub fn audit_page(st: &AppState, inst: &[Instance]) -> PageAudit {
     out
 }
 
+/// How far a card's top and bottom ink may differ: rows centre their words on the capitals, and a
+/// tall letter (l, d, k) rises half a dp above them while the foot is the baseline.
+pub const ASYMMETRY_DP: f32 = 1.5;
+
+/// How far a value may be from its kind's majority: the gaps around a label come from shared
+/// constants, so more than one dp is a real difference; a mark's or card's sides
+/// may differ by a pixel and a bit.
+pub fn tolerance(kind: usize) -> f32 {
+    if kind == 0 || kind == 5 { 1.0 } else { 1.25 }
+}
+
 /// The kinds of number the audit compares across pages.
 const KINDS: [&str; 6] = ["label to card", "top", "bottom", "left", "right", "card to label"];
 
@@ -584,8 +747,8 @@ fn values(a: &PageAudit) -> Vec<(usize, f32)> {
     for c in &a.cards {
         v.extend(c.top.map(|x| (1, x)));
         v.extend(c.bottom.map(|x| (2, x)));
-        v.push((3, c.left));
-        v.extend(c.right.map(|x| (4, x)));
+        v.extend(c.lefts.iter().map(|x| (3, *x)));
+        v.extend(c.rights.iter().map(|x| (4, *x)));
         v.extend(c.to_next_label.map(|x| (5, x)));
     }
     v
@@ -616,13 +779,26 @@ pub fn flags(all: &[(String, PageAudit)]) -> Vec<(String, &'static str, f32, f32
         for (kind, x) in values(a) {
             // The top and foot of a card follow its rows (content centred in rows of their own
             // heights), so they are compared with each other, not with the majority.
-            if kind != 1 && kind != 2 && (x - m[kind]).abs() > 1.25 {
+            if kind != 1 && kind != 2 && (x - m[kind]).abs() > tolerance(kind) {
                 out.push((name.clone(), KINDS[kind], x, m[kind]));
+            }
+        }
+        if let Some(b) = &a.boxed {
+            // The words, the field and the buttons start on one line, and the padding is the same on all four sides.
+            for (kind, x) in [("box title left", b.title_left), ("box right", b.right), ("box top", b.top), ("box bottom", b.bottom)] {
+                if (x - b.left).abs() > 1.5 {
+                    out.push((name.clone(), kind, x, b.left));
+                }
+            }
+            if let Some(g) = b.button_gap {
+                if (g - 8.0).abs() > 1.25 {
+                    out.push((name.clone(), "box button gap", g, 8.0));
+                }
             }
         }
         for c in &a.cards {
             if let (Some(t), Some(b)) = (c.top, c.bottom) {
-                if (t - b).abs() > 1.25 {
+                if (t - b).abs() > ASYMMETRY_DP {
                     out.push((name.clone(), "top differs from bottom", t, b));
                 }
             }
@@ -631,24 +807,39 @@ pub fn flags(all: &[(String, PageAudit)]) -> Vec<(String, &'static str, f32, f32
     out
 }
 
-/// The pages that hold cards, drawn whole on a tall phone, with their spaces.
-pub fn audit_all(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, look: Look) -> Vec<(String, PageAudit)> {
+/// The pages that hold cards, drawn whole on a tall window of `size` (tall, tall-iphone,
+/// tall-desktop), with their spaces; the question boxes over a page are read too.
+pub fn audit_all(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, look: Look, size: &str) -> Vec<(String, PageAudit)> {
     let mut all = Vec::new();
-    // Pages whose picture is a sheet, a question or a message over another page, or only buttons.
-    const OVER: [&str; 9] = ["alert", "text-question", "reader-settings", "library-filter", "toast", "toast-undo", "video-error", "library-empty", "library"];
+    // Pages whose picture is a sheet, a toast or only buttons: no cards to read.
+    const OVER: [&str; 7] = ["reader-settings", "library-filter", "toast", "toast-undo", "video-error", "library-empty", "library"];
+    const BOXES: [&str; 3] = ["alert", "text-question", "add-category"];
     for p in PAGES.iter().filter(|p| !OVER.contains(p)) {
-        for (suffix, o) in [("", Opt { page: (*p).into(), size: "tall".into(), look, ..Opt::default() })] {
-            let (mut st, _) = {
-                let (_db, st) = setup(&o);
-                (st, ())
-            };
-            let (_, _, _, inst) = render(gl, r, pages, &mut st, &o);
-            all.push((format!("{p}{suffix}"), audit_page(&st, &inst)));
+        if std::env::var("AUDIT_ONLY").is_ok_and(|n| n != *p) {
+            continue;
         }
+        let o = Opt { page: (*p).into(), size: size.into(), look, ..Opt::default() };
+        let (_db, mut st) = setup(&o);
+        let (_, _, _, inst) = render(gl, r, pages, &mut st, &o);
+        let mut a = if BOXES[..2].contains(p) { PageAudit::default() } else { audit_page(&st, &inst) };
+        if BOXES.contains(p) {
+            a.boxed = if size.contains("desktop") && *p != "alert" {
+                // A computer's text question is drawn by its window, not by the page: draw it the same way.
+                let (title, msg) = if *p == "add-category" { ("Add Category", "") } else { ("Choose a password", "The two passwords didn't match. Try again.") };
+                let mut b = Batch::new();
+                let scrim = manga_draw::Rect::new(0.0, 0.0, st.width, st.height);
+                b.rect(scrim, manga_draw::Rgba::hex(0x000000).with_alpha(0.4), 0.0);
+                manga_ui::text_dialog::draw_text_dialog(gl, r, &mut b, &st, title, msg);
+                audit_box(&st, b.instances())
+            } else {
+                audit_box(&st, &inst)
+            };
+        }
+        all.push((p.to_string(), a));
     }
     // The pages with an extension list in its other states.
     for (name, page, ext) in [("extensions-updates", "extensions", "updates"), ("repos-updates", "repos", "updates")] {
-        let o = Opt { page: page.into(), ext: ext.into(), size: "tall".into(), look, ..Opt::default() };
+        let o = Opt { page: page.into(), ext: ext.into(), size: size.into(), look, ..Opt::default() };
         let (_db, mut st) = setup(&o);
         let (_, _, _, inst) = render(gl, r, pages, &mut st, &o);
         all.push((name.to_string(), audit_page(&st, &inst)));
@@ -656,25 +847,34 @@ pub fn audit_all(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, look: Look) ->
     all
 }
 
-fn print_audit(all: &[(String, PageAudit)]) {
+pub fn print_audit(size: &str, all: &[(String, PageAudit)]) {
     let m = majority(all);
-    let f = |x: f32, kind: usize| if kind != 1 && kind != 2 && (x - m[kind]).abs() > 1.25 { format!("{x:.1}*") } else { format!("{x:.1}") };
+    let f = |x: f32, kind: usize| if kind != 1 && kind != 2 && (x - m[kind]).abs() > tolerance(kind) { format!("{x:.1}*") } else { format!("{x:.1}") };
     println!("majority (dp): label baseline to card {:.1} | card top {:.1} | card bottom {:.1} | left {:.1} | right {:.1} | card to next label baseline {:.1}", m[0], m[1], m[2], m[3], m[4], m[5]);
     println!("a * marks a value more than 1 dp from its kind's majority, or a card whose top and bottom differ by more than 1 dp (top and bottom follow the rows, so they are only compared with each other)\n");
     for (name, a) in all {
+        if let Some(b) = &a.boxed {
+            println!("{name}: box title left {:.1} | field and buttons left {:.1} | right {:.1} | top {:.1} | bottom {:.1} | title baseline to next {:.1} | button gap {}", b.title_left, b.left, b.right, b.top, b.bottom, b.title_gap, b.button_gap.map_or("-".into(), |g| format!("{g:.1}")));
+        }
         if a.labels.is_empty() && a.cards.is_empty() {
-            println!("{name}: no cards");
+            if a.boxed.is_none() {
+                println!("{name}: no cards");
+            }
             continue;
         }
         let labels: Vec<String> = a.labels.iter().map(|x| f(*x, 0)).collect();
         println!("{name}: labels [{}]", labels.join(" "));
         for (i, c) in a.cards.iter().enumerate() {
             let opt = |v: Option<f32>, k: usize| v.map_or("-".to_string(), |x| f(x, k));
-            let asym = c.top.zip(c.bottom).is_some_and(|(t, b)| (t - b).abs() > 1.25);
-            println!("  card {i}: top {} bottom {}{} left {} right {} to next label {}", opt(c.top, 1), opt(c.bottom, 2), if asym { "*" } else { "" }, f(c.left, 3), opt(c.right, 4), opt(c.to_next_label, 5));
+            let asym = c.top.zip(c.bottom).is_some_and(|(t, b)| (t - b).abs() > ASYMMETRY_DP);
+            let rows = |v: &[f32], k: usize| v.iter().map(|x| f(*x, k)).collect::<Vec<_>>().join(" ");
+            println!("  card {i}: top {} bottom {}{} | row marks left [{}] right [{}] | to next label {}", opt(c.top, 1), opt(c.bottom, 2), if asym { "*" } else { "" }, rows(&c.lefts, 3), rows(&c.rights, 4), opt(c.to_next_label, 5));
         }
     }
-    println!("\n{} flagged", flags(all).len());
+    for (page, kind, x, maj) in flags(all).iter() {
+        println!("flag {page}: {kind} {x:.1} (others {maj:.1})");
+    }
+    println!("\n{size} {}: {} flagged", all.len(), flags(all).len());
 }
 
 fn save_png(path: &str, w: u32, h: u32, px: &[u8]) {
@@ -799,8 +999,14 @@ fn main() {
         }
         "audit" => {
             let look = if args.iter().any(|a| a == "classic") { Look::Classic } else { Look::Modern };
-            let all = audit_all(&gl, &mut r, &mut pages, look);
-            print_audit(&all);
+            let mut counts = Vec::new();
+            for (name, size) in [("phone", "tall"), ("iphone", "tall-iphone"), ("desktop", "tall-desktop")] {
+                println!("\n=== {name} ===");
+                let all = audit_all(&gl, &mut r, &mut pages, look, size);
+                print_audit(name, &all);
+                counts.push(format!("{name} {}", flags(&all).len()));
+            }
+            println!("\nflags: {}", counts.join(" | "));
         }
         "gaps" => {
             println!("| page | light dp | dark dp |");

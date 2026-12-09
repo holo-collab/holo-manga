@@ -1100,6 +1100,46 @@ pub(crate) fn arc_pts(cx: f32, cy: f32, r: f32, a0: f32, a1: f32, n: usize) -> V
 /// Draws `icon` centred at (`cx`, `cy`), `size` wide, in `col`. The strokes are 1.9 on the
 /// 24 grid (2.4 for the arc), as in the mockup. These are Classic's drawings; Modern swaps in
 /// its rounded ones (`round_icons`) for the icons that have one.
+/// The left and right of the ink drawn since `from` (what the eye sees, not the box it was drawn in).
+fn ink_span(batch: &Batch, from: usize) -> Option<(f32, f32)> {
+    let mut span: Option<(f32, f32)> = None;
+    for i in &batch.instances()[from.min(batch.len())..] {
+        let (l, r) = (i.rect[0], i.rect[0] + i.rect[2]);
+        span = Some(span.map_or((l, r), |(a, b)| (a.min(l), b.max(r))));
+    }
+    span
+}
+
+/// Moves what was drawn since `from` so its ink starts at `x`.
+pub(crate) fn snap_ink_left(batch: &mut Batch, from: usize, x: f32) {
+    if let Some((l, _)) = ink_span(batch, from) {
+        batch.shift_x(from, x - l);
+    }
+}
+
+/// Moves what was drawn since `from` so its ink ends at `x`.
+pub(crate) fn snap_ink_right(batch: &mut Batch, from: usize, x: f32) {
+    if let Some((_, r)) = ink_span(batch, from) {
+        batch.shift_x(from, x - r);
+    }
+}
+
+/// A row's lead icon: its ink starts at `left` (the row's inset), whatever the icon's width, so
+/// the icons of a list start on one line.
+pub(crate) fn draw_lead_icon(batch: &mut Batch, icon: LineIcon, left: f32, cy: f32, size: f32, col: Rgba) {
+    let from = batch.len();
+    draw_line_icon(batch, icon, left + size * 0.5, cy, size, col);
+    snap_ink_left(batch, from, left);
+}
+
+/// A row's end icon: its ink ends at `right` (the card's inset), whatever the icon's width, so
+/// the marks at the end of a list end on one line, the one the dividers end on.
+pub(crate) fn draw_end_icon(batch: &mut Batch, icon: LineIcon, right: f32, cy: f32, size: f32, col: Rgba) {
+    let from = batch.len();
+    draw_line_icon(batch, icon, right - size * 0.5, cy, size, col);
+    snap_ink_right(batch, from, right);
+}
+
 pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32, size: f32, col: Rgba) {
     let k = size / 24.0;
     let w = if icon == LineIcon::Arc { 2.4 * k } else { 1.9 * k };

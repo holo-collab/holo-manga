@@ -209,7 +209,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 let ask = missing.then(|| (u.source_id, u.thumbnail_url.clone()));
                 let (cx, cy) = end_centre(parts.end);
                 if st.updates_end_glyph(*i) != manga_core::ui::UpdGlyph::None {
-                    glass::draw_line_icon(batch, if all_saved { LineIcon::Select } else { LineIcon::Down }, cx, cy, 20.0 * d, Rgba::hex(pal.sub));
+                    glass::draw_end_icon(batch, if all_saved { LineIcon::Select } else { LineIcon::Down }, parts.end.x + parts.end.w - gp::END_BOX_OVER_DP * d, cy, 20.0 * d, Rgba::hex(pal.sub));
                 }
                 // A card of several chapters has its two buttons under the words.
                 if grouped {
@@ -415,10 +415,10 @@ pub(crate) fn draw_alert_with(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     let pad = gp::DIALOG_PAD_DP * d;
     let room = b.w - 2.0 * pad;
     let (tem, bem) = (pal.px(Role::Heading, d), pal.px(Role::Body, d));
-    r.text(gl, batch, title, b.x + pad, label_baseline(b.y + pad, 22.0 * d, tem), tem, room, Rgba::hex(pal.text), pal.weight(Role::Heading));
+    r.text(gl, batch, title, b.x + pad, label_baseline(b.y + gp::DIALOG_TOP_DP * d, 22.0 * d, tem), tem, room, Rgba::hex(pal.text), pal.weight(Role::Heading));
     let wrapped = crate::draw_ui::wrap_lines(r, text, bem, room, lines, pal.weight(Role::Body));
     for (i, line) in wrapped.iter().enumerate() {
-        let top = b.y + (gp::DIALOG_PAD_DP + 22.0 + 6.0) * d + i as f32 * gp::ALERT_LINE_DP * d;
+        let top = b.y + (gp::DIALOG_TOP_DP + 22.0 + 6.0) * d + i as f32 * gp::ALERT_LINE_DP * d;
         r.text(gl, batch, line, b.x + pad, label_baseline(top, gp::ALERT_LINE_DP * d, bem), bem, room, ink, pal.weight(Role::Body));
     }
     use manga_core::ui::ui_parts::ButtonKind;
