@@ -221,7 +221,10 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     if !picking_now {
         let lit = st.detail_filter_active() || st.title_menu == Some(TitleMenu::Filter);
         let fc = if lit { Rgba::hex(pal.accent) } else { sub };
+        let from = batch.len();
         glass::draw_line_icon(batch, LineIcon::Filter, f.filter.x + f.filter.w * 0.5, f.filter.y + f.filter.h * 0.5, 20.0 * d, fc);
+        // The ink's right edge stands where the rows' end glyphs' does (the same rule as the chevrons).
+        glass::snap_ink_right(batch, from, f.filter.x + f.filter.w - gp::END_BOX_OVER_DP * d);
     }
     let _ = FILTER_LIT;
 
