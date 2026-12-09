@@ -1,0 +1,7 @@
+tap "History"
+wait-idle
+dump f17-hist
+shot f17-hist
+tap-nth "header:1" 0
+wait-idle
+dump f17-hist-search

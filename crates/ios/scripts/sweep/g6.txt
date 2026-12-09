@@ -1,0 +1,14 @@
+launch --skip-setup=modern
+wait 3
+tap 0.68 0.919
+wait 2
+tap 0.9 0.09
+wait 2
+tap 0.5 0.514
+wait 2
+tap 0.5 0.165
+wait 2
+typef http://127.0.0.1:8765/index.json
+return
+wait 6
+shot g6-b

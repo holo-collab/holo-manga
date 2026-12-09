@@ -1,0 +1,14 @@
+# download a chapter, see it in Downloads, read it
+tap-nth "Discarded" 1
+wait-for "Download" 20
+tap "Download"
+wait-for "Next chapter"
+tap "Next chapter"
+wait 25000
+shot f08-title
+tap "back"
+tap "More"
+tap "Downloads"
+wait-idle
+dump f08-downloads
+shot f08-downloads

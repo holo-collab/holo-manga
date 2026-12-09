@@ -1,0 +1,33 @@
+# reader: page turn, menu, mode change keeps the page
+tap-nth "Discarded" 1
+wait-for "Start reading" 20
+tap "Start reading"
+wait 6000
+tap-at 0.5 0.5
+wait-idle
+shot f06-0
+expect "1 / 34"
+tap-at 0.15 0.5
+wait-idle
+tap-at 0.15 0.5
+wait-idle
+expect "3 / 34"
+shot f06-3
+tap-at 0.85 0.5
+wait-idle
+expect "2 / 34"
+tap-at 0.15 0.5
+wait-idle
+expect "3 / 34"
+tap-at 0.5 0.5
+wait-idle
+dump f06-menu
+shot f06-menu
+tap-at 0.93 0.09
+wait-for "Reading mode" 5
+dump f06-sheet
+shot f06-sheet
+tap "Long strip"
+wait-idle
+shot f06-strip
+dump f06-strip

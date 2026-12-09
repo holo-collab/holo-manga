@@ -1,0 +1,6 @@
+tap "Browse"
+tap "Anime"
+tap "AnimeGG"
+wait 20000
+dump f20-list
+shot f20-list

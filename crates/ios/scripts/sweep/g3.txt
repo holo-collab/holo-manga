@@ -1,0 +1,10 @@
+launch
+wait 5
+tap 0.5 0.846
+wait 2
+tap 0.3 0.297
+wait 1
+typef http://127.0.0.1:8765/index.json
+return
+wait 8
+shot g3-a

@@ -1,0 +1,19 @@
+wait 3000
+tap-at 0.5 0.5
+wait 800
+dump f24-a
+tap-nth "10" 1
+wait 1500
+dump f24-fwd
+tap-nth "10" 0
+wait 1500
+dump f24-back
+tap-at 0.5 0.45
+wait 1500
+dump f24-pause1
+wait 3000
+dump f24-pause2
+tap-at 0.5 0.45
+wait 3000
+dump f24-resume
+shot f24-end

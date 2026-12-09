@@ -1,0 +1,18 @@
+# first-start guide on a fresh install
+expect "Welcome to Holo Manga"
+shot f01-1
+tap "Get started"
+expect "Add your sources"
+shot f01-2
+tap "Back"
+expect "Welcome"
+tap "Get started"
+tap "Next"
+expect "Which languages"
+shot f01-3
+tap "Next"
+expect "what you set up"
+shot f01-4
+tap "Go to Library"
+wait-for "Library"
+shot f01-5

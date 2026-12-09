@@ -1,0 +1,6 @@
+tap "Browse"
+tap "MangaDex"
+wait-for "Popular" 20
+wait-idle
+dump f03-popular
+shot f03-popular

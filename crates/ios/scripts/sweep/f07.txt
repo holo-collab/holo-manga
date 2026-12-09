@@ -1,0 +1,6 @@
+tap-nth "Discarded" 1
+wait-for "Download" 20
+tap "Download"
+wait-idle
+dump f07-dlmenu
+shot f07-dlmenu

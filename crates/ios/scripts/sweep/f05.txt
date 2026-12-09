@@ -1,0 +1,8 @@
+tap-nth "Discarded" 1
+wait-for "Start reading" 20
+tap "Start reading"
+wait 25000
+shot f05-reader-25s
+dump f05-reader
+wait 25000
+shot f05-reader-50s

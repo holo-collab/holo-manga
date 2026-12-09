@@ -1,0 +1,23 @@
+tap-nth "Discarded" 1
+wait-for "Start reading" 20
+tap "Start reading"
+wait 7000
+tap-at 0.5 0.5
+wait 1500
+tap-at 0.93 0.09
+wait-for "Reading mode" 5
+tap "Right to left"
+wait 800
+tap-at 0.5 0.12
+wait 1500
+tap-at 0.15 0.5
+wait 1500
+tap-at 0.15 0.5
+wait 1500
+dump h01-b
+tap-at 0.93 0.09
+wait-for "Reading mode" 5
+tap "Long strip"
+wait 2500
+dump h01-strip
+shot h01-strip

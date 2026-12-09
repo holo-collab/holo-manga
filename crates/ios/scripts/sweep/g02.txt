@@ -1,0 +1,6 @@
+# settings survive relaunch: set Library > ... then check after relaunch
+tap "More"
+tap "Settings"
+tap "Reader"
+wait-idle
+dump g02-reader

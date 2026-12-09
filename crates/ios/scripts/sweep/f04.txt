@@ -1,0 +1,20 @@
+# open title, add to library, read
+tap "Browse"
+tap "MangaDex"
+wait-for "Popular" 20
+wait-idle
+tap "The Discarded"
+wait-for "Add to library" 20
+expect "Start reading"
+shot f04-title
+tap "Add to library"
+wait-for "In library"
+shot f04-added
+tap "Start reading"
+wait-for "/ 34" 60
+shot f04-reader
+swipe right
+wait-idle
+shot f04-swipe1
+tap-at 0.5 0.5
+wait-for "Reading mode" 5

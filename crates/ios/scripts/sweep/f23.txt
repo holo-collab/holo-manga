@@ -1,0 +1,5 @@
+wait 5000
+tap-at 0.5 0.5
+wait 1500
+dump f23-controls
+shot f23-controls

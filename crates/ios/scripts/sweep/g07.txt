@@ -1,0 +1,16 @@
+tap "Browse"
+tap "header:1"
+wait-idle
+dump g07-global-open
+type-submit "one punch"
+wait 12000
+dump g07-global
+shot g07-global
+back
+wait-idle
+tap "MangaDex"
+wait-gone "Loading" 40
+tap "header:2"
+wait-idle
+dump g07-filter
+shot g07-filter

@@ -1,0 +1,9 @@
+tap "Browse"
+tap "header:2"
+wait-for "Extension" 10
+tap "Extension repositories"
+wait-idle
+tap "Refresh"
+wait 5000
+dump g11-offline-list
+shot g11-offline-list

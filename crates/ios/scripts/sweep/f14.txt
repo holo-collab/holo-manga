@@ -1,0 +1,4 @@
+long-press "The Discarded"
+wait-idle
+dump f14-long
+shot f14-long

@@ -1,0 +1,7 @@
+tap "Browse"
+tap "MangaDex"
+wait-gone "Loading" 40
+tap "The Discarded"
+wait-for "Add to library" 20
+tap "Add to library"
+wait-for "In library"

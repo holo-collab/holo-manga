@@ -1,0 +1,14 @@
+tap "Browse"
+tap "Anime"
+tap "AnimeGG"
+wait 20000
+tap "One Piece"
+wait-for "Start watching" 40
+dump f21-title
+shot f21-title
+tap "Start watching"
+wait 25000
+dump f21-player
+shot f21-player-a
+wait 6000
+shot f21-player-b

@@ -1,0 +1,7 @@
+tap "MangaDex"
+wait-gone "Loading" 40
+tap "header:2"
+wait-for "Status"
+tap "Status"
+wait-idle
+dump g08-status

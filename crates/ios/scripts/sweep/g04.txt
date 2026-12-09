@@ -1,0 +1,6 @@
+tap "More"
+tap "Settings"
+tap "Reader"
+wait-idle
+expect "Long strip"
+dump g04-relaunch

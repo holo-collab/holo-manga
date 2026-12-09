@@ -1,0 +1,10 @@
+launch --skip-setup=modern
+wait 3
+tap 0.68 0.919
+wait 2
+tap 0.4 0.425
+wait 12
+shot g9-a
+tap 0.17 0.30
+wait 8
+shot g9-b

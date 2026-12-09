@@ -1,0 +1,8 @@
+tap "More"
+tap "Settings"
+wait-idle
+dump f10-settings
+tap "Data and storage"
+wait-idle
+dump f10-data
+shot f10-data

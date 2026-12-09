@@ -1,0 +1,8 @@
+tap "More"
+tap "Incognito mode"
+wait-idle
+shot g10-incog
+tap "Private library"
+wait-idle
+dump g10-private
+shot g10-private

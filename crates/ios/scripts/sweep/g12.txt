@@ -1,0 +1,20 @@
+launch --skip-setup=modern
+wait 3
+tap 0.12 0.919
+wait 3
+shot j-0-lib
+tap 0.17 0.30
+wait 3
+shot j-1-title
+tap 0.5 0.919
+wait 2
+tap 0.4 0.255
+wait 20
+tap 0.15 0.5
+wait 4
+tap 0.15 0.5
+wait 4
+shot j-2-resumed
+tap 0.5 0.5
+wait 2
+shot j-3-menu

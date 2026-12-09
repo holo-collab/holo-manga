@@ -1,0 +1,7 @@
+tap "More"
+tap "Settings"
+tap "Data and storage"
+tap-nth "Save" 0
+wait-idle
+dump f11-after-save
+shot f11-after-save

@@ -1,0 +1,16 @@
+tap "More"
+tap "Settings"
+tap "Tracking"
+wait-idle
+dump g05-tracking
+tap "back"
+tap "Translation"
+wait-idle
+dump g05-translation
+tap "back"
+tap "Appearance"
+wait-idle
+dump g05-appearance
+tap "back"
+tap "Browse"
+wait-idle

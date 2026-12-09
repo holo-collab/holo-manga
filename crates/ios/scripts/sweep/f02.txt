@@ -1,0 +1,15 @@
+# add list, install, relaunch persistence
+tap "Browse"
+tap "header:2"
+wait-for "No extension lists yet"
+tap "Add a list"
+tap "Tap here and paste"
+type-submit "http://127.0.0.1:8765/index.json"
+wait-for "5 extensions" 20
+shot f02-list
+back
+wait-for "Available"
+tap-nth "Install" 1
+wait-for "MangaDex installed" 40
+shot f02-installed
+expect "Installed"

@@ -1,0 +1,12 @@
+launch --skip-setup=modern
+wait 3
+tap 0.1 0.42
+wait 3
+tap 0.95 0.706
+wait 12
+shot o-0-downloaded
+tap 0.88 0.919
+wait 2
+tap 0.5 0.56
+wait 3
+shot o-1-downloads-page

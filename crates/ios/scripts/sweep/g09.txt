@@ -1,0 +1,7 @@
+tap "Browse"
+tap "header:2"
+wait-for "Installed"
+long-press "MangaDex"
+wait-idle
+dump g09-extmenu
+shot g09-extmenu

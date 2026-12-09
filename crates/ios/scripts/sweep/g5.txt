@@ -1,0 +1,7 @@
+launch --skip-setup=modern
+wait 3
+tap 0.68 0.919
+wait 2
+tap 0.9 0.09
+wait 3
+shot g5-a

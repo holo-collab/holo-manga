@@ -1,0 +1,11 @@
+tap "More"
+tap "Categories"
+wait-idle
+dump f13-cat0
+tap "header:1"
+wait-idle
+dump f13-cat1
+type-submit "Favourites"
+wait-idle
+dump f13-cat2
+shot f13-cat2

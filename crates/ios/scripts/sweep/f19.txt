@@ -1,0 +1,13 @@
+tap "Browse"
+tap "Anime"
+tap "header:2"
+wait-for "AnimeGG"
+tap-nth "Install" 0
+wait-for "AnimeGG installed" 60
+back
+wait-idle
+tap "AnimeGG"
+wait-for "Popular" 40
+wait-idle
+dump f19-anime-list
+shot f19-anime-list

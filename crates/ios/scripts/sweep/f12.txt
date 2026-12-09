@@ -1,0 +1,14 @@
+tap-nth "Discarded" 1
+wait-for "In library" 20
+tap "In library"
+wait-idle
+dump f12-removed
+shot f12-removed
+tap "back"
+wait-idle
+expect "Nothing in your library yet"
+shot f12-empty
+restore-file restore.tachibk
+wait 4000
+shot f12-restored
+dump f12-restored

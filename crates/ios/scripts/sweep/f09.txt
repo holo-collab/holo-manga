@@ -1,0 +1,8 @@
+tap-nth "Discarded" 1
+wait-for "Continue" 20
+tap "Continue"
+wait 6000
+tap-at 0.5 0.5
+wait-idle
+expect "3 / 34"
+shot f09-offline-read

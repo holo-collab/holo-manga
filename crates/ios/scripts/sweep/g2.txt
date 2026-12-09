@@ -1,0 +1,11 @@
+launch
+wait 5
+tap 0.5 0.846
+wait 2
+shot g2-step2
+tap 0.5 0.846
+wait 2
+shot g2-step3
+tap 0.5 0.846
+wait 2
+shot g2-step4

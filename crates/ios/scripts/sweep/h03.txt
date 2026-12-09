@@ -1,0 +1,6 @@
+swipe down in "Manga"
+wait 9000
+tap "Updates"
+wait-idle
+dump h03-updates
+shot h03-updates

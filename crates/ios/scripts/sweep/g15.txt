@@ -1,0 +1,20 @@
+launch --skip-setup=modern
+wait 3
+tap 0.12 0.919
+wait 2
+tap 0.78 0.247
+wait 15
+tap 0.5 0.5
+wait 2
+tap 0.93 0.09
+wait 2
+tap 0.5 0.69
+wait 3
+tap 0.1 0.435
+wait 2
+shot m-0-closed
+drag 0.5 0.8 0.5 0.2 0.2
+wait 2
+drag 0.5 0.8 0.5 0.2 0.2
+wait 3
+shot m-1-scrolled

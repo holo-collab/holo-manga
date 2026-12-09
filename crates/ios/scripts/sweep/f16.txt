@@ -1,0 +1,20 @@
+tap "Favourites"
+wait-idle
+expect "Discarded"
+shot f16-cat-fav
+tap "Default"
+wait-idle
+expect-no "Former Knight"
+shot f16-cat-default
+tap "All"
+tap "header:1"
+wait-idle
+dump f16-search-open
+type "zzzqq"
+wait-idle
+expect-no "Former Knight"
+shot f16-search-none
+type "Discarded"
+wait-idle
+expect "Former Knight"
+shot f16-search-hit

@@ -1,0 +1,7 @@
+tap "Browse"
+tap "Anime"
+wait-idle
+tap "header:2"
+wait-idle
+dump f18-ext
+shot f18-ext

@@ -1,0 +1,6 @@
+tap "Updates"
+wait-idle
+swipe down in "Today"
+wait 10000
+dump h04-updates
+shot h04-updates

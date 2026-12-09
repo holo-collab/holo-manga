@@ -1,0 +1,14 @@
+tap "Browse"
+tap "Anime"
+tap "AnimeGG"
+wait 20000
+tap "One Piece"
+wait-for "Start watching" 40
+tap "Start watching"
+wait 40000
+tap-at 0.5 0.5
+wait 1500
+dump f22-controls
+shot f22-controls
+wait 5000
+shot f22-later

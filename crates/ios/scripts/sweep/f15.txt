@@ -1,0 +1,8 @@
+long-press "The Discarded"
+tap "Move to category"
+wait-idle
+dump f15-pick
+tap "Favourites"
+wait-idle
+dump f15-after
+shot f15-after

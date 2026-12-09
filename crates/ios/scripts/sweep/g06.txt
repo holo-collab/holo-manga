@@ -1,0 +1,7 @@
+tap "More"
+tap "Settings"
+tap "Tracking"
+tap-nth "Sign in" 0
+wait 4000
+shot g06-after-signin
+dump g06-after

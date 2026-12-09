@@ -1,0 +1,3 @@
+launch
+wait 6
+shot g1-a

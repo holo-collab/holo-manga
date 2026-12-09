@@ -1,0 +1,11 @@
+tap "More"
+tap "Settings"
+tap "Reader"
+tap "Right to left"
+wait-idle
+tap "Long strip"
+wait-idle
+expect "Long strip"
+tap "Keep screen on"
+wait-idle
+dump g03-after
