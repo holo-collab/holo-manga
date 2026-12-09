@@ -3821,7 +3821,7 @@ impl AppState {
         let targets: Vec<SourceInfo> = self
             .all_searchable_sources()
             .into_iter()
-            .filter(|s| s.id != old_sid && !s.is_local && !is_torrentio_source(s.id))
+            .filter(|s| s.id != old_sid && !is_torrentio_source(s.id))
             .collect();
         if targets.is_empty() {
             self.toast("No matching target extensions");

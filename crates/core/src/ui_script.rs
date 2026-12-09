@@ -173,6 +173,26 @@ mod repo_tests {
         st.on_setup_repo_loaded(&repo.url, None);
         assert_eq!(st.repo_load_failure(&repo), None, "an answer clears it");
     }
+
+    #[test]
+    fn moving_a_title_to_another_source_also_searches_the_persons_own_folders() {
+        let setup = SampleSetup { look: crate::model::Look::Modern, frosted: true, width: 1170.0, height: 2532.0, density: 3.0, desktop: false };
+        let (_db, mut st) = library(setup, 1);
+        st.settings.local_dir = "/folders".into();
+        st.on_sources_loaded(vec![crate::model::SourceInfo { id: 11, name: "Site".into(), lang: "en".into(), ..Default::default() }]);
+        assert!(st.sources.iter().any(|s| s.is_local), "the folders are a source");
+        st.migrate_manga = Some(crate::model::MangaItem { source_id: 11, ..Default::default() });
+        st.run_migrate_search("berserk".into());
+        let asked: Vec<i64> = st.cmds.iter().filter_map(|c| if let crate::ui::AppCmd::FetchGlobalSearch { source_id, .. } = c { Some(*source_id) } else { None }).collect();
+        assert!(asked.contains(&crate::model::LOCAL_SOURCE_ID), "the folders are searched: {asked:?}");
+        assert!(!asked.contains(&11), "the title's own source is not");
+        // A title that lives in the folders goes to the other sources, not back to itself.
+        st.cmds.clear();
+        st.migrate_manga = Some(crate::model::MangaItem { source_id: crate::model::LOCAL_SOURCE_ID, ..Default::default() });
+        st.run_migrate_search("berserk".into());
+        let asked: Vec<i64> = st.cmds.iter().filter_map(|c| if let crate::ui::AppCmd::FetchGlobalSearch { source_id, .. } = c { Some(*source_id) } else { None }).collect();
+        assert_eq!(asked, vec![11]);
+    }
 }
 
 #[cfg(test)]
