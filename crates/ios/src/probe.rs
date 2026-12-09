@@ -14,6 +14,7 @@ unsafe extern "C" {
     fn hp_bg_end();
     fn hp_screenshot(path: *const c_char) -> c_int;
     fn hp_brightness(f: f32);
+    fn hp_brightness_now() -> f32;
     fn hp_https_get(url: *const c_char, accept: *const c_char, out: *mut u8, cap: isize) -> isize;
     fn hp_show_text(title: *const c_char, body: *const c_char);
 }
@@ -91,4 +92,9 @@ pub fn https_get_dns(url: &str) -> Result<Vec<u8>, String> {
     }
     buf.truncate(n as usize);
     Ok(buf)
+}
+
+/// The screen's brightness now, for the log.
+pub fn brightness_now() -> f32 {
+    unsafe { hp_brightness_now() }
 }

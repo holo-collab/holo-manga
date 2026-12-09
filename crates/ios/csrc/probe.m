@@ -165,3 +165,8 @@ long hp_https_get(const char *url, const char *accept, unsigned char *out, long 
     [s finishTasksAndInvalidate];
     return n;
 }
+
+// What the screen's brightness is now (0..1): for the self-test's log.
+float hp_brightness_now(void) {
+    return (float)UIScreen.mainScreen.brightness;
+}

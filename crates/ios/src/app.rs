@@ -591,7 +591,14 @@ impl App {
                 }
                 AppCmd::PlayerOrientation { upright } => ui.turn_for_player(Some(!upright)),
                 // No picture-in-picture or brightness swipe yet.
-                AppCmd::SetBrightness { frac } => crate::probe::brightness(frac),
+                AppCmd::SetBrightness { frac } => {
+                    crate::probe::brightness(frac);
+                    // The change is made on the main thread a moment later; the log says what the screen ended at.
+                    let _ = std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(300));
+                        log::info!("brightness asked {frac:.2}, screen now {:.2}", crate::probe::brightness_now());
+                    });
+                }
                 AppCmd::ShowSelectableText { title, body } => crate::probe::show_text(&title, &body),
                 // The upscaler setting is read again at every frame (poll_video).
                 AppCmd::PlayerLookChanged => {}
