@@ -18,6 +18,8 @@ mod backups;
 mod bars;
 mod cmds;
 mod episodes;
+mod bg;
+mod privacy;
 mod hls;
 mod host;
 mod local_files;

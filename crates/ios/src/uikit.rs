@@ -274,7 +274,14 @@ define_class!(
 
     unsafe impl NSObjectProtocol for AppDelegate {}
 
-    unsafe impl UIApplicationDelegate for AppDelegate {}
+    unsafe impl UIApplicationDelegate for AppDelegate {
+        /// The system's background tasks are named here, before the launch ends.
+        #[unsafe(method(application:didFinishLaunchingWithOptions:))]
+        fn did_finish_launching(&self, _app: &UIApplication, _options: *const objc2::runtime::AnyObject) -> bool {
+            crate::bg::register();
+            true
+        }
+    }
 );
 
 define_class!(

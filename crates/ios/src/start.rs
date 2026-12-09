@@ -31,6 +31,11 @@ pub fn new_state(db: &MangaDb, data_dir: &Path, downloads: &Path, local: &Path) 
         let _ = db.save_settings(&st.settings);
     }
     st.local_dir_label = "Files > Holo Manga > Local".into();
+    // Automatic backups go to the app's own backups folder (seen in the Files app); nothing for the person to pick.
+    if st.settings.auto_backup_folder.is_empty() {
+        st.settings.auto_backup_folder = "Documents/backups".into();
+        let _ = db.save_settings(&st.settings);
+    }
     apply_platform(&mut st);
     st.on_tracking_start(data_dir, holo_track::clients::usable(holo_track::Platform::Phone), db);
     st
@@ -42,10 +47,9 @@ pub fn apply_platform(st: &mut AppState) {
     // The torrent program does not run on iPhone: nothing about it shows. The translation pack
     // does (its models run on the graphics chip, see translator.rs).
     st.addons_unavailable = vec![manga_core::addons::Addon::Torrentio];
-    // Nothing wakes the app to back up on a timer, nothing here sharpens pages, and the screen
-    // does not unfold.
+    // The screen does not unfold. (Timed checks and backups are asked of the system, bg.rs.)
     use manga_core::ui::Lacks;
-    st.platform_lacks = vec![Lacks::BackgroundBackup, Lacks::QualcommChip, Lacks::Unfolding, Lacks::AutoUpdate, Lacks::SecureDns, Lacks::Biometric, Lacks::PhoneVideoShaders, Lacks::SmoothMotion];
+    st.platform_lacks = vec![Lacks::SetupStorage, Lacks::QualcommChip, Lacks::Unfolding, Lacks::SecureDns, Lacks::PhoneVideoShaders, Lacks::SmoothMotion];
     // Each video picture is handed to the app to draw under its own controls.
     st.video_as_pictures = true;
     // Apple's upscaler is on the phone, not in the simulator (whose system has no MetalFX): the
@@ -118,10 +122,7 @@ mod tests {
         let st = new_state(&db, &dir, &dir.join("downloads"), &dir.join("Local"));
         let words = |sec| st.settings_rows(sec).into_iter().map(|r| r.0).collect::<Vec<_>>().join("|");
         let data = words(SettingsSection::DataStorage);
-        for gone in ["Automatic backups", "Backup folder", "Backups to keep"] {
-            assert!(!data.contains(gone), "{gone}");
-        }
-        for kept in ["Create backup", "Restore backup", "Local manga folder"] {
+        for kept in ["Create backup", "Restore backup", "Local manga folder", "Automatic backups", "Backup folder", "Backups to keep"] {
             assert!(data.contains(kept), "{kept}");
         }
         let reader = words(SettingsSection::Reader);
@@ -184,14 +185,17 @@ mod tests {
         let db = MangaDb::open_in_memory().unwrap();
         let mut st = new_state(&db, &std::env::temp_dir(), &std::env::temp_dir().join("downloads"), &std::env::temp_dir().join("Local"));
         let names: Vec<String> = st.settings_rows(SettingsSection::Library).into_iter().map(|r| r.0).collect();
-        for gone in ["Check for updates automatically", "Automatic updates: Wi-Fi only", "Automatic updates: charging only", "Secure address lookup", "Secure lookup service"] {
+        for gone in ["Secure address lookup", "Secure lookup service"] {
             assert!(!names.contains(&gone.to_string()), "{gone} is left out");
         }
+        for kept in ["Check for updates automatically", "Automatic updates: Wi-Fi only", "Automatic updates: charging only"] {
+            assert!(names.contains(&kept.to_string()), "{kept} is there");
+        }
         assert!(names.contains(&"Update: skip completed manga".to_string()), "the manual update choices stay");
-        // An unlocked private library has no fingerprint row.
+        // An unlocked private library has the Face ID row.
         st.private_vault_exists = true;
         st.private_unlocked = true;
-        assert!(!st.private_row_kinds().contains(&manga_core::ui::PrivateRow::Fingerprint));
+        assert!(st.private_row_kinds().contains(&manga_core::ui::PrivateRow::Fingerprint));
     }
 
     #[test]

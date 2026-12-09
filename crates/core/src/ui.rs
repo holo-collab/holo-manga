@@ -251,6 +251,8 @@ impl CategoryStrip {
 pub enum Lacks {
     /// Running by itself on a timer (automatic backups to a chosen folder).
     BackgroundBackup,
+    /// The first-run guide has no Storage step (the platform's folders are fixed).
+    SetupStorage,
     /// Sharpening pages (and the files and chip that do it).
     PageSharpening,
     /// Translating pages (the queue, the Translation settings): needs the translation pack.

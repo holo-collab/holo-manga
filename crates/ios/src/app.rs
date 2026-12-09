@@ -245,6 +245,12 @@ struct App {
     /// The video that is playing, and what was last said about it to the screens.
     video: Option<crate::video::Video>,
     video_said: VideoSaid,
+    /// The system's background task being run now (`bg::UPDATE` or `bg::BACKUP`).
+    bg_running: Option<i32>,
+    secure_test: bool,
+    bio_test: u8,
+    /// The library file (the backup job reads it on its own).
+    db_path: std::path::PathBuf,
     /// The keyboard's letters go to the app's own question box or the search line.
     #[cfg(feature = "samples")]
     covers_painted: bool,
@@ -280,6 +286,7 @@ pub fn activity(on: bool) {
         holo_infer::pause(!on);
         if on {
             app.dirty = true;
+            app.catch_up();
         }
     });
 }
@@ -287,6 +294,10 @@ pub fn activity(on: bool) {
 pub fn background() {
     with_app(|app| {
         log::info!("BACKGROUND frames={}", app.frames);
+        // As on Android, leaving the app locks the private library again.
+        if app.state.private_unlocked {
+            app.state.lock_private_library(&app.db);
+        }
         // Downloads and a library check go on for the few seconds the system allows.
         if app.state.long_work_running() {
             crate::probe::background_time(true);
@@ -505,6 +516,7 @@ impl App {
         self.state.note_search_ink();
         let cmds = self.state.take_cmds();
         for cmd in cmds {
+            self.note_cmd(&cmd);
             if crate::tracking::handle(&cmd) {
                 continue;
             }
@@ -543,9 +555,15 @@ impl App {
                 }
                 // The person's own manga: archives picked in the Files sheet are kept in the app's folder.
                 AppCmd::PickLocalFolder => crate::picker::pick(crate::picker::Purpose::Local),
-                // Timed backups are left out of the iPhone's Settings, so nothing asks for a folder.
-                AppCmd::PickAutoBackupFolder => self.state.toast("No backup folder here".to_string()),
+                // Automatic backups go to the app's own backups folder (seen in the Files app); nothing to pick.
+                AppCmd::PickAutoBackupFolder => self.state.on_auto_backup_folder(AUTO_BACKUP_FOLDER.to_string(), &self.db),
+                AppCmd::LibraryUpdateProgress { .. } | AppCmd::LibraryUpdateDone { .. } | AppCmd::AutoUpdateFinished { .. } | AppCmd::ScheduleAutoUpdate { .. } | AppCmd::ScheduleAutoBackup { .. } | AppCmd::SetSecureDns { .. } => self.bg_cmd(cmd),
                 AppCmd::Haptic => ui.haptic(),
+                // The private library's lock: Face ID, and the cover in the task switcher (privacy.rs).
+                AppCmd::EnrollPrivateBiometric { master_key } => crate::privacy::enroll(&master_key),
+                AppCmd::UnlockPrivateBiometric => crate::privacy::unlock(),
+                AppCmd::ClearPrivateBiometric => crate::privacy::clear(),
+                AppCmd::SetSecureScreen(on) => crate::privacy::secure(on),
                 AppCmd::PlayVideo { url, headers, resume_ms, .. } => self.start_video(ui, &url, &headers, resume_ms),
                 AppCmd::StopPlayer => self.stop_video(ui),
                 AppCmd::PausePlayer => self.video.as_ref().iter().for_each(|v| v.play(false)),
@@ -694,6 +712,28 @@ impl App {
             self.state.on_tracking_event(ev, &self.db);
             self.dirty = true;
         }
+        for (kind, key, err) in crate::privacy::take() {
+            // Test aid (`--bio-selftest`): keep a test key behind the face, then ask for it back.
+            if self.bio_test > 0 {
+                log::info!("face id self-test: answer {kind} {}", if key.is_some() { "with a key".to_string() } else { err.clone() });
+                match (self.bio_test, kind) {
+                    (1, 1) => {
+                        self.bio_test = 2;
+                        crate::privacy::unlock();
+                    }
+                    (2, 2) => {
+                        log::info!("face id self-test: the key came back {}", if key.as_deref() == Some(&[7u8; 32][..]) { "unchanged" } else { "DIFFERENT" });
+                        crate::privacy::clear();
+                        log::info!("face id self-test: key removed, kept now {}", crate::privacy::has());
+                        self.bio_test = 0;
+                    }
+                    _ => self.bio_test = 0,
+                }
+                continue;
+            }
+            self.state.on_private_bio_result(kind, key, err, &self.db);
+            self.dirty = true;
+        }
         for m in self.host.poll() {
             match m {
                 Msg::Cover { key, w, h, .. } if key == "probe" => log::info!("COVER PROBE {w}x{h}"),
@@ -814,6 +854,9 @@ impl App {
                     let _ = self.state.on_chapter_download_progress(chapter_id, done, total);
                 }
                 Msg::DownloadDone { chapter_id, dir, err } => {
+                    if err.is_none() {
+                        crate::bg::post(&format!("download-{chapter_id}"), "Download finished", "It is saved for offline reading or watching.");
+                    }
                     let _ = self.state.on_chapter_download_done(chapter_id, dir, err, &self.db);
                 }
             }
@@ -964,6 +1007,16 @@ impl App {
         let now = now_ms();
         self.state.clock_ms = now;
         self.run_script();
+        // Test aid (`--secure-test`): puts the task switcher's cover on, takes a picture of it, takes it off.
+        if self.secure_test && self.gfx.is_some() && self.clock0.elapsed().as_secs() >= 4 {
+            self.secure_test = false;
+            crate::privacy::secure(true);
+            let on = crate::privacy::test_cover(true);
+            let ok = crate::probe::screenshot(&self.shots_dir.join("secure-cover.png"));
+            crate::privacy::test_cover(false);
+            crate::privacy::secure(false);
+            log::info!("secure cover: put on {on}, picture {}", if ok { "saved" } else { "failed" });
+        }
         if !self.shots.is_empty() && self.gfx.is_some() {
             let secs = self.clock0.elapsed().as_secs();
             for (at, done) in self.shots.iter_mut() {
@@ -1016,6 +1069,204 @@ impl App {
     }
 }
 
+/// Where automatic backups go: the app's backups folder, seen in the Files app (the app's own, nothing to pick).
+const AUTO_BACKUP_FOLDER: &str = "Documents/backups";
+
+/// The headless run's clock: while a background task works with no screen, nothing draws, so this asks the
+/// app to take in what the workers say a few times a second.
+static HEADLESS_LOOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn headless_step() {
+    with_app(|app| app.headless_step());
+}
+
+fn start_headless_loop() {
+    use std::sync::atomic::Ordering;
+    if HEADLESS_LOOP.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("bg-loop".into()).spawn(|| {
+        while bg_active() {
+            crate::bg::main_async(headless_step);
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        HEADLESS_LOOP.store(false, Ordering::SeqCst);
+    });
+}
+
+/// The system started a background task (`kind` 0 or 1), or is about to end it (10 or 11). On the main thread.
+pub fn background_task(kind: i32) {
+    if kind >= 10 {
+        with_app(|a| a.bg_end(false));
+        return;
+    }
+    // A task can launch the app with no screen: the app is then made without one.
+    let has = APP.with(|a| a.try_borrow().map(|a| a.is_some()).unwrap_or(true));
+    if !has {
+        let paths = Paths::from_env(&|k| std::env::var_os(k));
+        paths.create();
+        let _ = log::set_logger(&Logger).map(|_| log::set_max_level(log::LevelFilter::Info));
+        let (db, _) = crate::start::open_library(&paths.db());
+        let mut st = crate::start::new_state(&db, &paths.data, &paths.downloads(), &paths.local());
+        st.cmds.clear();
+        crate::tracking::init(&paths.data, Arc::new(uikit::wake));
+        let app = App::new(st, db, &paths, &[]);
+        APP.with(|a| *a.borrow_mut() = Some(app));
+        log::info!("background task {kind}: the app started with no screen");
+    }
+    with_app(|a| a.bg_begin(kind));
+}
+
+/// A background task is running.
+fn bg_active() -> bool {
+    APP.with(|a| a.try_borrow().ok().and_then(|a| a.as_ref().map(|app| app.bg_running.is_some())).unwrap_or(false))
+}
+
+impl App {
+    /// Tells the system the automatic schedules the person set (at start, like the other platforms).
+    fn announce_schedules(&mut self) {
+        let s = &self.state.settings;
+        let (uh, uw, uc) = (s.auto_update_hours, s.auto_update_wifi_only, s.auto_update_charging);
+        self.state.cmds.push(AppCmd::ScheduleAutoUpdate { hours: uh, wifi_only: uw, charging: uc });
+        self.state.announce_auto_backup();
+    }
+
+    /// Asks to show notifications the first time something worth one starts.
+    fn note_cmd(&mut self, cmd: &AppCmd) {
+        match cmd {
+            AppCmd::LibraryUpdateProgress { done: 0, .. } | AppCmd::DownloadChapter { .. } | AppCmd::DownloadEpisode { .. } | AppCmd::TranslateChapter { .. } => crate::bg::ask_once(),
+            AppCmd::ScheduleAutoUpdate { hours, .. } | AppCmd::ScheduleAutoBackup { hours, .. } if *hours > 0 => crate::bg::ask_once(),
+            // A translation's result is a notification of its own; the running one is the progress on screen.
+            AppCmd::TranslateNotice { chapter_id, title, text, active: false, .. } => crate::bg::post(&format!("translate-{chapter_id}"), title, text),
+            AppCmd::TranslateNoticeGone { chapter_id } => crate::bg::remove(&format!("translate-{chapter_id}")),
+            _ => {}
+        }
+    }
+
+    /// What the library check and the schedules ask of the host.
+    fn bg_cmd(&mut self, cmd: AppCmd) {
+        match cmd {
+            AppCmd::LibraryUpdateProgress { .. } => {}
+            AppCmd::LibraryUpdateDone { new_chapters, updated_manga, failed, titles, anime, no_connection, unreached, total, stopped, checked } => {
+                if let Some((head, body)) = crate::bg::update_text(new_chapters, updated_manga, failed, &titles, anime, no_connection, unreached, total, stopped, checked) {
+                    crate::bg::post(if anime { "library-update-anime" } else { "library-update-manga" }, &head, &body);
+                }
+            }
+            AppCmd::AutoUpdateFinished { retry } => {
+                if self.bg_running == Some(crate::bg::UPDATE) {
+                    self.bg_end(!retry);
+                } else if retry {
+                    // No network when it came due: asked again later.
+                    self.reschedule(crate::bg::UPDATE);
+                }
+            }
+            AppCmd::SetSecureDns { .. } => {}
+            AppCmd::ScheduleAutoUpdate { .. } => self.reschedule(crate::bg::UPDATE),
+            AppCmd::ScheduleAutoBackup { .. } => self.reschedule(crate::bg::BACKUP),
+            _ => {}
+        }
+    }
+
+    /// Asks the system for the next run of a task (or takes the request back when the setting is off).
+    fn reschedule(&mut self, kind: i32) {
+        let s = &self.state.settings;
+        let (hours, charging, on) = if kind == crate::bg::UPDATE { (s.auto_update_hours, s.auto_update_charging, s.auto_update_hours > 0) } else { (s.auto_backup_hours, false, s.auto_backup_hours > 0 && !s.auto_backup_folder.is_empty()) };
+        if !on {
+            crate::bg::cancel(kind);
+            return;
+        }
+        let r = crate::bg::schedule(kind, hours, charging);
+        log::info!("background task {kind}: asked to run in {hours} h: {}", if r == 0 { "taken".to_string() } else { format!("refused ({r})") });
+    }
+
+    /// A background task starts (the system's, or a test's).
+    fn bg_begin(&mut self, kind: i32) {
+        log::info!("background task {kind}: begins");
+        self.bg_running = Some(kind);
+        if kind == crate::bg::UPDATE {
+            let s = &self.state.settings;
+            if s.auto_update_hours == 0 || (s.auto_update_wifi_only && crate::bg::metered() == 1) {
+                log::info!("background update: skipped ({})", if s.auto_update_hours == 0 { "off" } else { "mobile data" });
+                self.bg_end(true);
+                return;
+            }
+            let n = self.state.start_auto_update(crate::bg::now_s(), &self.db);
+            log::info!("background update: {n} titles queued");
+            start_headless_loop();
+            // Nothing to wait for (an empty library): the answer is already in the queue.
+            self.headless_step();
+        } else {
+            let ok = self.auto_backup_now();
+            self.bg_end(ok);
+        }
+    }
+
+    /// The task is over: ask for the next one, then tell the system.
+    fn bg_end(&mut self, ok: bool) {
+        if let Some(kind) = self.bg_running.take() {
+            self.reschedule(kind);
+            crate::bg::finish(kind, ok);
+            log::info!("background task {kind}: ends ({})", if ok { "done" } else { "not finished" });
+        }
+    }
+
+    /// One round of work with no screen: the workers' answers go in, the requests go out.
+    fn headless_step(&mut self) {
+        self.deliver();
+        for cmd in self.state.take_cmds() {
+            self.note_cmd(&cmd);
+            if crate::tracking::handle(&cmd) || self.host.translate(&cmd, &self.state) {
+                continue;
+            }
+            if let Some(cmd) = self.host.handle(cmd) {
+                self.bg_cmd(cmd);
+            }
+        }
+    }
+
+    /// The app came to the front: a check or a backup that came due while it was away runs now (the system
+    /// may not have woken the app for it).
+    fn catch_up(&mut self) {
+        if self.always_awake || !self.state.settings.setup_done {
+            return;
+        }
+        let now = crate::bg::now_s();
+        let s = &self.state.settings;
+        if self.state.auto_update_due(now) && self.state.lib_sync.is_none() && !(s.auto_update_wifi_only && crate::bg::metered() == 1) {
+            let n = self.state.start_auto_update(now, &self.db);
+            log::info!("automatic update came due: {n} titles queued");
+        }
+        let s = &self.state.settings;
+        if s.auto_backup_hours > 0 && !s.auto_backup_folder.is_empty() && now - s.last_auto_backup >= s.auto_backup_hours as i64 * 3600 {
+            self.auto_backup_now();
+        }
+    }
+
+    /// Writes one automatic backup into the backups folder and removes the oldest beyond the limit.
+    fn auto_backup_now(&mut self) -> bool {
+        let now = crate::bg::now_s();
+        let keep = self.state.settings.auto_backup_keep.max(1) as usize;
+        let _ = std::fs::create_dir_all(&self.backups);
+        let out = self.backups.join(manga_core::ui::auto_backup_name(crate::bg::local_time(now)));
+        match manga_core::backup::write_auto_backup(&self.db_path, &out) {
+            Ok(stats) => {
+                let names: Vec<String> = std::fs::read_dir(&self.backups).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+                for old in manga_core::ui::old_auto_backups(&names, keep) {
+                    let _ = std::fs::remove_file(self.backups.join(old));
+                }
+                self.state.settings.last_auto_backup = now;
+                let _ = self.db.save_settings(&self.state.settings);
+                log::info!("automatic backup: {} titles saved", stats.manga_count + stats.anime_count);
+                true
+            }
+            Err(e) => {
+                log::info!("automatic backup failed: {e}");
+                false
+            }
+        }
+    }
+}
+
 #[cfg(feature = "samples")]
 fn paint_sample_covers(gl: &Gl, r: &mut Renderer, st: &AppState) {
     const COLS: [(u32, u32, u32); 6] = [(0x2F5F6F, 0x24495A, 0x6FA8B8), (0x7A5A4A, 0x5E4538, 0xC9A48C), (0x4A5A8A, 0x3A476E, 0x9AA8D8), (0x6A3A3A, 0x522D2D, 0xC98A7A), (0x3F6A4A, 0x30523A, 0x94C4A0), (0x6B5A2E, 0x524523, 0xD2B872)];
@@ -1035,6 +1286,56 @@ fn paint_sample_covers(gl: &Gl, r: &mut Renderer, st: &AppState) {
 }
 
 /// Called once the scene has connected.
+impl App {
+    /// The app around an opened library. `args` are the launch flags (test aids read them).
+    fn new(state: AppState, db: MangaDb, paths: &Paths, args: &[String]) -> App {
+        let arg = |name: &str| args.iter().find_map(|a| a.strip_prefix(name)).map(str::to_string);
+        App {
+            state,
+            db,
+            host: Host::new(&paths, Arc::new(uikit::wake)),
+            gfx: None,
+            geo: None,
+            batch: Batch::new(),
+            dirty: true,
+            finger: None,
+            last_pos: (0.0, 0.0),
+            vel: Velocity::default(),
+            stepped: false,
+            clock0: Instant::now(),
+            scale_override: arg("--scale=").and_then(|s| s.parse().ok()),
+            dp_width: arg("--dp-width=").and_then(|s| s.parse().ok()),
+            reduced: None,
+            backups: paths.backups(),
+            local: paths.local(),
+            restore_private: false,
+            bars_dark: true,
+            status: None,
+            look_read: false,
+            frames: 0,
+            log_next_draw: false,
+            stats: FrameStats { measuring: false, on: args.iter().any(|a| a == "--frame-log"), window_start: None, last_start: None, work_ms: Vec::new(), gap_ms: Vec::new() },
+            script: arg("--script=").map(|s| script::parse(&s).into()).unwrap_or_default(),
+            next_step: Instant::now() + Duration::from_millis(1500),
+            drag: None,
+            end_at: None,
+            awake_set: false,
+            queue_after: None,
+            always_awake: args.iter().any(|a| a == "--bench" || a.starts_with("--shot=") || a.starts_with("--play-url=")) && !args.iter().any(|a| a == "--no-keep-awake"),
+            shots: arg("--shot=").map(|v| v.split(',').filter_map(|n| n.parse().ok()).map(|n| (n, false)).collect()).unwrap_or_default(),
+            shots_dir: paths.documents.join("shots"),
+            video: None,
+            video_said: VideoSaid::default(),
+            bg_running: None,
+            secure_test: args.iter().any(|a| a == "--secure-test"),
+            bio_test: u8::from(args.iter().any(|a| a == "--bio-selftest")),
+            db_path: paths.db(),
+            #[cfg(feature = "samples")]
+            covers_painted: false,
+        }
+    }
+}
+
 pub fn start() {
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| args.iter().find_map(|a| a.strip_prefix(name)).map(str::to_string);
@@ -1100,47 +1401,44 @@ pub fn start() {
     state.cmds.clear();
 
     crate::tracking::init(&paths.data, Arc::new(uikit::wake));
-    let app = App {
-        state,
-        db,
-        host: Host::new(&paths, Arc::new(uikit::wake)),
-        gfx: None,
-        geo: None,
-        batch: Batch::new(),
-        dirty: true,
-        finger: None,
-        last_pos: (0.0, 0.0),
-        vel: Velocity::default(),
-        stepped: false,
-        clock0: Instant::now(),
-        scale_override: arg("--scale=").and_then(|s| s.parse().ok()),
-        dp_width: arg("--dp-width=").and_then(|s| s.parse().ok()),
-        reduced: None,
-        backups: paths.backups(),
-        local: paths.local(),
-        restore_private: false,
-        bars_dark: true,
-        status: None,
-        look_read: false,
-        frames: 0,
-        log_next_draw: false,
-        stats: FrameStats { measuring: false, on: args.iter().any(|a| a == "--frame-log"), window_start: None, last_start: None, work_ms: Vec::new(), gap_ms: Vec::new() },
-        script: arg("--script=").map(|s| script::parse(&s).into()).unwrap_or_default(),
-        next_step: Instant::now() + Duration::from_millis(1500),
-        drag: None,
-        end_at: None,
-        awake_set: false,
-        queue_after: None,
-        always_awake: args.iter().any(|a| a == "--bench" || a.starts_with("--shot=") || a.starts_with("--play-url=")) && !args.iter().any(|a| a == "--no-keep-awake"),
-        shots: arg("--shot=").map(|v| v.split(',').filter_map(|n| n.parse().ok()).map(|n| (n, false)).collect()).unwrap_or_default(),
-        shots_dir: paths.documents.join("shots"),
-        video: None,
-        video_said: VideoSaid::default(),
-        #[cfg(feature = "samples")]
-        covers_painted: false,
-    };
-    // Test aid: `--probe-cover=URL` fetches one picture through the cover path and says what came.
+    let app = App::new(state, db, &paths, &args);
     let mut app = app;
+    // Test aids: `--auto-update-hours=N` and `--auto-backup-hours=N` set the schedules for this and later runs.
+    if let Some(h) = arg("--auto-update-hours=").and_then(|v| v.parse().ok()) {
+        app.state.settings.auto_update_hours = h;
+        app.state.save_settings_if_changed(&app.db);
+    }
+    if let Some(h) = arg("--auto-backup-hours=").and_then(|v| v.parse().ok()) {
+        app.state.settings.auto_backup_hours = h;
+        app.state.save_settings_if_changed(&app.db);
+    }
+    app.announce_schedules();
+    // Face ID: whether the phone can check a face, and whether a key is kept for the private library.
+    {
+        let (can, why) = crate::privacy::can();
+        app.state.private_can_bio = can;
+        app.state.private_has_bio = crate::privacy::has();
+        if args.iter().any(|a| a == "--bio-status") {
+            log::info!("face id: can {can} ({why}), key kept {}", app.state.private_has_bio);
+        }
+    }
+    // Test aids: `--bg-run=update|backup` runs what the system's background task would run (the system's own timing cannot be tried here).
+    match arg("--bg-run=").as_deref() {
+        Some("update") => app.bg_begin(crate::bg::UPDATE),
+        Some("backup") => app.bg_begin(crate::bg::BACKUP),
+        _ => {}
+    }
+    if app.bio_test == 1 {
+        crate::privacy::enroll(&[7u8; 32]);
+    }
+    if args.iter().any(|a| a == "--notify-test") {
+        log::info!("notifications: status {}", crate::bg::status());
+        crate::bg::post("test", "Holo Manga", "A test notification");
+    }
+    if args.iter().any(|a| a == "--bg-status") {
+        log::info!("notifications: status {}, background requests pending {}", crate::bg::status(), crate::bg::pending());
+    }
+    // Test aid: `--probe-cover=URL` fetches one picture through the cover path and says what came.
     if let Some(url) = arg("--probe-cover=") {
         app.state.cmds.push(AppCmd::FetchCoverImage { source_id: 0, cover_key: "probe".into(), url });
     }

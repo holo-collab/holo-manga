@@ -65,6 +65,20 @@ pub fn handled(cmd: &AppCmd) -> bool {
             | PlayerOrientation { .. }
             | SharpenChapter { .. }
             | PlayerLookChanged
+            // Automatic checks and backups, and the notifications about them (bg.rs).
+            | LibraryUpdateProgress { .. }
+            | LibraryUpdateDone { .. }
+            | AutoUpdateFinished { .. }
+            | ScheduleAutoUpdate { .. }
+            | ScheduleAutoBackup { .. }
+            | PickAutoBackupFolder
+            // The private library's lock (privacy.rs).
+            | EnrollPrivateBiometric { .. }
+            | UnlockPrivateBiometric
+            | ClearPrivateBiometric
+            | SetSecureScreen(_)
+            // The auto-update rows send it first; there is no secure lookup here, so it is taken and left.
+            | SetSecureDns { .. }
             // Questions the shared state turns into the typing line itself (sync_prompt).
             | ShowTextPrompt { .. }
             | PromptPrivateSetup { .. }

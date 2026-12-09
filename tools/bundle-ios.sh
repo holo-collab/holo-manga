@@ -57,6 +57,9 @@ cat > "$app/Info.plist" <<PLIST
 <key>UIStatusBarStyle</key><string>UIStatusBarStyleDefault</string>
 <key>UIApplicationSupportsIndirectInputEvents</key><true/>
 <key>UIFileSharingEnabled</key><true/>
+<key>UIBackgroundModes</key><array><string>processing</string></array>
+<key>BGTaskSchedulerPermittedIdentifiers</key><array><string>$id.update</string><string>$id.backup</string></array>
+<key>NSFaceIDUsageDescription</key><string>Unlock your private library with Face ID.</string>
 <key>LSSupportsOpeningDocumentsInPlace</key><true/>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoadsForMedia</key><true/></dict>
 <key>CFBundleURLTypes</key><array>

@@ -304,7 +304,7 @@ impl AppState {
     /// timed backups to set up.
     pub fn setup_steps(&self) -> Vec<SetupPage> {
         let mut v = vec![SetupPage::Welcome];
-        if !self.platform_lacks.contains(&crate::ui::Lacks::BackgroundBackup) {
+        if !self.platform_lacks.contains(&crate::ui::Lacks::BackgroundBackup) && !self.platform_lacks.contains(&crate::ui::Lacks::SetupStorage) {
             v.push(SetupPage::Storage);
         }
         v.extend([SetupPage::Lists, SetupPage::Languages, SetupPage::Done]);

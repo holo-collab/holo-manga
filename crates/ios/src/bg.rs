@@ -1,0 +1,214 @@
+//! Notifications, and the system's background tasks for the automatic library update and the
+//! automatic backup (`csrc/bg.m`). The system decides when a task runs; this side only asks.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Which background task.
+pub const UPDATE: i32 = 0;
+pub const BACKUP: i32 = 1;
+
+#[cfg(target_os = "ios")]
+mod sys {
+    use std::ffi::{CString, c_char, c_int};
+    unsafe extern "C" {
+        fn hb_register(cb: extern "C" fn(c_int));
+        fn hb_schedule(kind: c_int, secs: f64, power: c_int) -> c_int;
+        fn hb_cancel(kind: c_int);
+        fn hb_pending() -> c_int;
+        fn hb_finish(kind: c_int, ok: c_int);
+        fn hb_metered() -> c_int;
+        fn hb_main_async(f: extern "C" fn());
+        fn hn_status() -> c_int;
+        fn hn_ask();
+        fn hn_post(id: *const c_char, title: *const c_char, body: *const c_char);
+        fn hn_remove(id: *const c_char);
+    }
+    fn c(s: &str) -> CString {
+        CString::new(s.replace('\0', "")).unwrap_or_default()
+    }
+    pub fn register(cb: extern "C" fn(i32)) {
+        unsafe { hb_register(cb) }
+    }
+    pub fn schedule(kind: i32, secs: f64, power: bool) -> i32 {
+        unsafe { hb_schedule(kind, secs, power as c_int) }
+    }
+    pub fn cancel(kind: i32) {
+        unsafe { hb_cancel(kind) }
+    }
+    pub fn pending() -> i32 {
+        unsafe { hb_pending() }
+    }
+    pub fn finish(kind: i32, ok: bool) {
+        unsafe { hb_finish(kind, ok as c_int) }
+    }
+    pub fn metered() -> i32 {
+        unsafe { hb_metered() }
+    }
+    pub fn main_async(f: extern "C" fn()) {
+        unsafe { hb_main_async(f) }
+    }
+    pub fn status() -> i32 {
+        unsafe { hn_status() }
+    }
+    pub fn ask() {
+        unsafe { hn_ask() }
+    }
+    pub fn post(id: &str, title: &str, body: &str) {
+        unsafe { hn_post(c(id).as_ptr(), c(title).as_ptr(), c(body).as_ptr()) }
+    }
+    pub fn remove(id: &str) {
+        unsafe { hn_remove(c(id).as_ptr()) }
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+mod sys {
+    pub fn schedule(_: i32, _: f64, _: bool) -> i32 {
+        0
+    }
+    pub fn cancel(_: i32) {}
+    pub fn pending() -> i32 {
+        0
+    }
+    pub fn finish(_: i32, _: bool) {}
+    pub fn metered() -> i32 {
+        -1
+    }
+    pub fn main_async(f: extern "C" fn()) {
+        f()
+    }
+    pub fn status() -> i32 {
+        -1
+    }
+    pub fn ask() {}
+    pub fn post(_: &str, _: &str, _: &str) {}
+    pub fn remove(_: &str) {}
+}
+
+pub use sys::{cancel, finish, main_async, metered, pending, post, remove, status};
+
+#[cfg(target_os = "ios")]
+extern "C" fn on_task(kind: i32) {
+    crate::app::background_task(kind);
+}
+
+/// Registers the task names (the system needs this before the app has finished launching).
+#[cfg(target_os = "ios")]
+pub fn register() {
+    sys::register(on_task);
+}
+
+/// Asks the system to run `kind` after `hours`. Returns 0 when it was taken, or the system's error code.
+pub fn schedule(kind: i32, hours: u32, charging: bool) -> i32 {
+    sys::schedule(kind, hours as f64 * 3600.0, charging)
+}
+
+static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Asks to show notifications, once a run (the system itself asks only the first time).
+pub fn ask_once() {
+    if !ASKED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        sys::ask();
+    }
+}
+
+pub fn now_s() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// Local time (year, month, day, hour, minute) of `unix_s`, for naming a backup file.
+#[allow(non_camel_case_types)]
+pub fn local_time(unix_s: i64) -> (i32, u32, u32, u32, u32) {
+    #[repr(C)]
+    struct Tm {
+        sec: i32,
+        min: i32,
+        hour: i32,
+        mday: i32,
+        mon: i32,
+        year: i32,
+        wday: i32,
+        yday: i32,
+        isdst: i32,
+        gmtoff: i64,
+        zone: *const std::ffi::c_char,
+    }
+    unsafe extern "C" {
+        fn localtime_r(t: *const i64, out: *mut Tm) -> *mut Tm;
+    }
+    let mut tm = Tm { sec: 0, min: 0, hour: 0, mday: 0, mon: 0, year: 0, wday: 0, yday: 0, isdst: 0, gmtoff: 0, zone: std::ptr::null() };
+    unsafe { localtime_r(&unix_s, &mut tm) };
+    (tm.year + 1900, (tm.mon + 1) as u32, tm.mday as u32, tm.hour as u32, tm.min as u32)
+}
+
+/// The finished library check as a notification (title, text), or None when there is nothing to say.
+/// Same words as the Android notification.
+pub fn update_text(new_items: usize, updated_titles: usize, failed: usize, titles: &[(String, usize)], anime: bool, no_connection: bool, unreached: usize, total: usize, stopped: bool, checked: usize) -> Option<(String, String)> {
+    let (one, what) = if anime { ("episode", "anime") } else { ("chapter", "manga") };
+    let summary = match new_items {
+        0 => format!("No new {one}s"),
+        1 => format!("1 new {one}"),
+        n if updated_titles > 1 => format!("{n} new {one}s in {updated_titles} {what}"),
+        n => format!("{n} new {one}s"),
+    };
+    let line = |(t, n): &(String, usize)| if *n > 0 { format!("{n} new · {t}") } else { t.clone() };
+    if no_connection {
+        return Some(("Couldn't check for updates".into(), "No connection".into()));
+    }
+    if !stopped && new_items == 0 && failed == 0 && unreached == 0 {
+        return None;
+    }
+    let head = if stopped {
+        format!("Stopped · checked {checked} of {total}")
+    } else if unreached > 0 {
+        format!("Checked {} of {total} · connection lost", total.saturating_sub(unreached))
+    } else {
+        summary.clone()
+    };
+    let mut lines = Vec::new();
+    if (stopped || unreached > 0) && new_items > 0 {
+        lines.push(summary);
+    }
+    let room = 6usize.saturating_sub(usize::from(failed > 0)).saturating_sub(if unreached > 0 { if new_items > 0 { 2 } else { 1 } } else { 0 }).max(1);
+    if titles.len() <= room {
+        lines.extend(titles.iter().map(line));
+    } else {
+        lines.extend(titles.iter().take(room).map(line));
+        lines.push(format!("+{} more", titles.len() - room));
+    }
+    if failed > 0 {
+        lines.push(format!("{failed} couldn't be checked"));
+    }
+    if unreached > 0 {
+        lines.push("The rest were not checked".into());
+    }
+    if lines.is_empty() {
+        lines.push(head.clone());
+    }
+    Some((head, lines.join("\n")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_update_summary_reads_like_androids() {
+        let t = vec![("One Piece".to_string(), 2), ("Bleach".to_string(), 1)];
+        let (head, body) = update_text(3, 2, 0, &t, false, false, 0, 10, false, 10).unwrap();
+        assert_eq!(head, "3 new chapters in 2 manga");
+        assert_eq!(body, "2 new · One Piece\n1 new · Bleach");
+        assert!(update_text(0, 0, 0, &[], true, false, 0, 4, false, 4).is_none(), "nothing new, nothing to say");
+        assert_eq!(update_text(0, 0, 2, &[], true, false, 0, 4, false, 4).unwrap().1, "2 couldn't be checked");
+        assert_eq!(update_text(0, 0, 0, &[], false, true, 0, 0, false, 0).unwrap().1, "No connection");
+        assert_eq!(update_text(1, 1, 0, &t[..1], true, false, 0, 4, false, 4).unwrap().0, "1 new episode");
+        let many: Vec<(String, usize)> = (0..9).map(|i| (format!("T{i}"), 1)).collect();
+        assert!(update_text(9, 9, 0, &many, false, false, 0, 9, false, 9).unwrap().1.ends_with("+3 more"));
+    }
+
+    #[test]
+    fn local_time_is_a_real_date() {
+        let (y, m, d, h, mi) = local_time(1_800_000_000);
+        assert!((2027..=2027).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) && h < 24 && mi < 60);
+    }
+}
