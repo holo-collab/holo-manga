@@ -762,7 +762,9 @@ impl AppState {
                 self.repo_failed.remove(&norm);
             }
             Some(e) => {
-                self.repo_failed.insert(norm.clone(), e.trim().chars().take(60).collect());
+                // The host's words start with the address, which the card already shows.
+                let why = e.trim().strip_prefix(url).map_or(e.trim(), |r| r.trim_start_matches(':').trim());
+                self.repo_failed.insert(norm.clone(), why.chars().take(60).collect());
                 self.needs_redraw = true;
             }
         }

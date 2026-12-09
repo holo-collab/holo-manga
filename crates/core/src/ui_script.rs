@@ -167,9 +167,9 @@ mod repo_tests {
         let repo = ExtensionRepo { id: 1, url: "http://127.0.0.1:8765/index.json".into(), name: String::new() };
         st.repos = vec![repo.clone()];
         assert_eq!(st.repo_load_failure(&repo), None, "still loading: nothing to say yet");
-        st.on_setup_repo_loaded(&repo.url, Some("io: Connection refused".into()));
+        st.on_setup_repo_loaded(&repo.url, Some("http://127.0.0.1:8765/index.json: io: Connection refused (os error 61)".into()));
         let said = st.repo_load_failure(&repo).expect("a failure is shown");
-        assert!(said.contains("Connection refused") && said.contains("Refresh"), "{said}");
+        assert!(said.contains("Connection refused") && said.contains("Refresh") && !said.contains("127.0.0.1"), "{said}");
         st.on_setup_repo_loaded(&repo.url, None);
         assert_eq!(st.repo_load_failure(&repo), None, "an answer clears it");
     }
