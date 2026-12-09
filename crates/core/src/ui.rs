@@ -4958,6 +4958,9 @@ impl AppState {
                 self.set_media_kind(k, db);
             }
             restored = self.tab_unstash(tab);
+            if restored {
+                self.refresh_kept_title(db);
+            }
         }
         if !restored {
             // The Extensions page is a page of Browse: the tab itself brings the sources back.

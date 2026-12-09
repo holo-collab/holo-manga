@@ -211,6 +211,20 @@ impl AppState {
             && self.scroll_y > self.max_scroll.max(0.0) + 0.5
     }
 
+    /// A title's page that came back from a hidden tab: its chapters take what the database says
+    /// now (a chapter read or watched meanwhile, from another tab or the same title opened there),
+    /// not what they said when the tab was left. Nothing is asked of the network.
+    pub(crate) fn refresh_kept_title(&mut self, db: &MangaDb) {
+        let Some(id) = self.detail_manga.as_ref().map(|m| m.id) else { return };
+        if let Ok(chapters) = db.list_chapters(id) {
+            self.detail_chapters = chapters;
+        }
+        // Added to the library (or taken out) from another tab meanwhile.
+        if let Ok(Some(fresh)) = db.get_manga_by_id(id) {
+            self.detail_manga = Some(fresh);
+        }
+    }
+
     /// Puts back what `tab` had open, if it had anything. True when it did.
     pub(crate) fn tab_unstash(&mut self, tab: MainTab) -> bool {
         let key = self.tab_place_key(tab);

@@ -288,3 +288,22 @@ fn more_keeps_one_place_whichever_side_is_showing() {
     assert_eq!(st.screen, Screen::Main(MainTab::More), "left on the top page, comes back on the top page");
     assert!(st.tab_stash.iter().all(|((t, _), _)| *t != MainTab::More), "nothing stale is left behind");
 }
+
+#[test]
+fn a_title_kept_in_a_hidden_tab_shows_what_was_read_meanwhile() {
+    let (db, mut st) = browse_site_title();
+    let m = st.detail_manga.clone().unwrap();
+    let (first, second) = (st.detail_chapters[0].clone(), st.detail_chapters[1].clone());
+    // The person goes to another tab, reads a chapter to its end and a second one part way
+    // (the same title, opened from there), and then presses Browse again.
+    st.switch_main_tab(MainTab::Library, &db);
+    db.update_chapter_progress(first.id, m.id, 9, 10, true, 5_000, true).unwrap();
+    db.update_chapter_progress(second.id, m.id, 4, 10, false, 5_000, true).unwrap();
+    st.switch_main_tab(MainTab::Browse, &db);
+    assert_eq!(st.screen, Screen::MangaDetail, "the page that was open comes back");
+    let a = st.detail_chapters.iter().find(|c| c.id == first.id).unwrap();
+    let b = st.detail_chapters.iter().find(|c| c.id == second.id).unwrap();
+    assert!(a.read, "the chapter read meanwhile is marked read");
+    assert_eq!(b.last_page_read, 4, "the other keeps its page");
+    assert!(!asked(&st), "nothing is asked of the network for it");
+}
