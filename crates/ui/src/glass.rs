@@ -1012,9 +1012,13 @@ pub(crate) fn draw_menu_frame_live(batch: &mut Batch, pal: &Palette, d: f32, m: 
     glass_surface_live(batch, pal, d, m, radius, fill, under, true, live);
 }
 
-/// A rule between groups of a menu.
+/// A rule between groups of a menu, inset from the menu edges so it stays clear of the rounded rim.
 pub(crate) fn draw_menu_rule(batch: &mut Batch, pal: &Palette, d: f32, menu: Rect, y: f32, alpha: f32) {
-    batch.rect(Rect::new(menu.x, y + 4.0 * d, menu.w, d), Rgba::hex(pal.text).with_alpha(0.08 * alpha), 0.0);
+    let inset = gp::ROW_PAD_X_DP * d;
+    let w = (menu.w - 2.0 * inset).max(0.0);
+    if w > 0.0 {
+        batch.rect(Rect::new(menu.x + inset, y + 4.0 * d, w, d), Rgba::hex(pal.text).with_alpha(0.08 * alpha), 0.0);
+    }
 }
 
 // ---- Line icons (the mockup's 24 grid, drawn at any size) ----

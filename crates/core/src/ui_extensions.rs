@@ -424,7 +424,7 @@ impl AppState {
     pub fn ext_banner_button(&self, y: f32) -> Rect {
         let d = self.density;
         if self.glass_page() {
-            // Centred in the 71 dp summary row, 16 dp inside the card.
+            // Centred in the 76 dp summary row, 16 dp inside the card.
             let (w, h) = (104.0, 36.0);
             return Rect::new(self.width - (32.0 + w) * d, y + (EXT_SUMMARY_H - h) * 0.5 * d, w * d, h * d);
         }

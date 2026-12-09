@@ -4470,13 +4470,13 @@ fn draw_extensions_body(
                 let b = st.ext_banner_button(y);
                 let tx = g.text_x;
                 let tw = b.x - tx - 10.0 * d;
-                // A card with one line has it centred beside the icon.
-                // The name's tallest letters stand 16 dp under the top in either look (its size sets the baseline).
-                let title_y = if sub.is_empty() { label_baseline(y, rh, pal.px(Role::RowTitle, d)) } else { y + gp::TEXT_CARD_PAD_DP * d + gp::TALL_LETTER_EM * pal.px(Role::RowTitle, d) };
+                // A card with one line has it centred beside the icon; two lines follow the shared 76 dp row baselines.
+                let (title_b, sub_b) = gp::row_baselines_for_em_dp(gp::SUMMARY_H_DP, 1, pal.px(Role::RowTitle, 1.0), pal.px(Role::Meta, 1.0));
+                let title_y = if sub.is_empty() { label_baseline(y, rh, pal.px(Role::RowTitle, d)) } else { y + title_b * d };
                 r.text(gl, batch, &title, tx, title_y, pal.px(Role::RowTitle, d), tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
                 if !sub.is_empty() {
                     // One line, cut with "…" when the names are many: a second line would not fit the card.
-                    r.text(gl, batch, &sub, tx, y + gp::SUMMARY_SUB_BASE_DP * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+                    r.text(gl, batch, &sub, tx, y + sub_b * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
                 }
                 if !label.is_empty() {
                     crate::parts::draw_nested_button(gl, r, batch, pal, d, b, label, ButtonKind::Tinted, false);
