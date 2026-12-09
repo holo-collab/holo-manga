@@ -390,6 +390,8 @@ pub(crate) fn draw_cover_overlay_name(gl: &manga_platform::Gl, r: &mut Renderer,
     let bottom = rect.y + rect.h;
     let band = text_h + 2.0 * inset;
     if pal.square {
+        // One band height for every cover (room for two lines), so the bands of a row start on one line however long the names are.
+        let band = 2.0 * line + 2.0 * inset;
         batch.rect(Rect::new(rect.x, bottom - band, rect.w, band), Rgba::hex(0x000000).with_alpha(0.62), 0.0);
     } else {
         // A smooth fade: the foot (as high as two corners, so it keeps the cover's rounded foot) is the
