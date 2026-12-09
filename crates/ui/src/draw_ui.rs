@@ -6822,7 +6822,7 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         batch.rect(p, Rgba::hex(0x141414), 0.0);
         batch.outline(p, Rgba::hex(0x33B5E5).with_alpha(0.5), 0.0, 1.0 * d);
     }
-    let pad = 18.0 * d;
+    let pad = gp::SHEET_CONTENT_DP * d;
     if modern {
         // The kit's header: grabber, round X and the title beside it (solid glass like the bars).
         let bar = st.reader_sheet_bar();
@@ -6849,7 +6849,7 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let is_mode = matches!(row, SheetRow::Mode(_));
         let picked = is_mode && on == Some(true);
         if picked {
-            batch.rect(Rect::new(p.x + 12.0 * d, rect.y + 3.0 * d, p.w - 24.0 * d, rect.h - 6.0 * d), if modern { glass::on_fill(rpal) } else { accent.with_alpha(0.14) }, if modern { 20.0 * d } else { 0.0 });
+            batch.rect(Rect::new(p.x + gp::SHEET_HILITE_INSET_DP * d, rect.y + 3.0 * d, p.w - 2.0 * gp::SHEET_HILITE_INSET_DP * d, rect.h - 6.0 * d), if modern { glass::on_fill(rpal) } else { accent.with_alpha(0.14) }, if modern { 20.0 * d } else { 0.0 });
         }
         let col = if picked { accent } else { ink };
         r.text(gl, batch, &title, p.x + pad, rect.y + rect.h * 0.5 + 5.5 * d, 15.0 * d, text_w, col, palette(st).weight(Role::RowTitle));

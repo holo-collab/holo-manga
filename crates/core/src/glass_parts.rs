@@ -619,6 +619,10 @@ pub const SHEET_SIDE_DP: f32 = 8.0;
 pub const SHEET_BOTTOM_DP: f32 = 8.0;
 pub const SHEET_R_DP: f32 = 32.0;
 pub const GRAB_W_DP: f32 = 36.0;
+/// The one inset of a sheet's content (words, ticks, switches, rules, the round X) from the sheet's edge.
+pub const SHEET_CONTENT_DP: f32 = 20.0;
+/// A chosen row's highlight stands this far from the sheet's edge, so the words in it sit the usual 16 dp inside.
+pub const SHEET_HILITE_INSET_DP: f32 = 4.0;
 pub const GRAB_H_DP: f32 = 5.0;
 /// Top padding 8, grab 5, 8 under it, then the title block (4 + 21 + 8).
 pub const SHEET_HEAD_DP: f32 = 8.0 + GRAB_H_DP + 8.0 + 33.0;
@@ -668,7 +672,7 @@ pub fn sheet_bar(sheet: Rect, d: f32) -> SheetBar {
     let (w, h) = (GRAB_W_DP * d, GRAB_H_DP * d);
     let grab = Rect::new(sheet.x + (sheet.w - w) * 0.5, sheet.y + 6.0 * d, w, h);
     let s = CONTROL_DP * d;
-    let close = Rect::new(sheet.x + 12.0 * d, sheet.y + 14.0 * d, s, s);
+    let close = Rect::new(sheet.x + SHEET_CONTENT_DP * d, sheet.y + 14.0 * d, s, s);
     let title_x = close.x + close.w + 12.0 * d;
     SheetBar { grab, close, title_x, title_w: (sheet.x + sheet.w - 16.0 * d - title_x).max(1.0), cy: close.y + close.h * 0.5 }
 }
