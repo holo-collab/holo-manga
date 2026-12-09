@@ -503,7 +503,7 @@ int hm_stats(void *h, char *dst, size_t cap) {
     char *stext = mpv_get_property_string(s->m, "sub-text");
     char *codec = mpv_get_property_string(s->m, "video-codec");
     char *hw = mpv_get_property_string(s->m, "hwdec-current");
-    snprintf(dst, cap, "brightness %lld, %lldx%lld, dropped by the screen %lld, by the decoder %lld, delayed %lld, drawn %lld (%.1f ms each, %.1f of it in mpv), fps %.1f, decoder %s, hwdec %s, sid %s, sub-text [%s]", cnt ? sum / cnt : -1, (long long)dw, (long long)dh, (long long)vo, (long long)dec, (long long)delayed, (long long)s->frames_drawn, s->render_count ? s->render_ms_sum / s->render_count : 0.0, s->render_count ? s->mpv_ms_sum / s->render_count : 0.0, get_d(s, "estimated-vf-fps", 0), codec ?: "?", hw ?: "no", sidv ?: "-", stext ?: "-");
+    snprintf(dst, cap, "at %.1f s, brightness %lld, %lldx%lld, dropped by the screen %lld, by the decoder %lld, delayed %lld, drawn %lld (%.1f ms each, %.1f of it in mpv), fps %.1f, decoder %s, hwdec %s, sid %s, sub-text [%s]", get_d(s, "time-pos", 0), cnt ? sum / cnt : -1, (long long)dw, (long long)dh, (long long)vo, (long long)dec, (long long)delayed, (long long)s->frames_drawn, s->render_count ? s->render_ms_sum / s->render_count : 0.0, s->render_count ? s->mpv_ms_sum / s->render_count : 0.0, get_d(s, "estimated-vf-fps", 0), codec ?: "?", hw ?: "no", sidv ?: "-", stext ?: "-");
     if (sidv) mpv_free(sidv);
     if (stext) mpv_free(stext);
     if (codec) mpv_free(codec);

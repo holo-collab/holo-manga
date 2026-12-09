@@ -245,6 +245,8 @@ struct App {
     play_pending: Option<String>,
     /// Test aid (`--no-fallback`): Apple's player only, to see what it says about a file.
     no_fallback: bool,
+    /// Test aid (`--force-fallback`): the fallback player plays everything.
+    force_fallback: bool,
     /// The separate sound the video being played lists, and the address and headers it was opened with (so the
     /// fallback player can start the same video again), and the last position known.
     play_audio: Vec<String>,
@@ -700,7 +702,7 @@ impl App {
     fn start_video(&mut self, ui: &Ui, url: &str, master: Option<&str>, headers: &[(String, String)], resume_ms: i64) {
         self.video = None;
         self.video_said = VideoSaid::default();
-        let first_fallback = !self.no_fallback && crate::video::Video::fallback_built() && crate::fallback::needs_fallback_from_start(url);
+        let first_fallback = !self.no_fallback && crate::video::Video::fallback_built() && (self.force_fallback || crate::fallback::needs_fallback_from_start(url));
         let opened = if first_fallback {
             log::info!("video: the fallback player starts it (a container Apple's player can't open)");
             crate::video::Video::open_fallback(url, headers, resume_ms, &self.play_audio)
@@ -1664,6 +1666,7 @@ impl App {
             queue_after: None,
             play_pending: None,
             no_fallback: args.iter().any(|a| a == "--no-fallback"),
+            force_fallback: args.iter().any(|a| a == "--force-fallback"),
             play_audio: Vec::new(),
             play_open: None,
             play_pos: 0,
@@ -1896,6 +1899,10 @@ pub fn start() {
         let episode = manga_core::model::ChapterItem { name: "Episode 1".into(), url: "test".into(), ..Default::default() };
         app.state.open_player(manga, vec![episode], 0);
         app.state.cmds.clear();
+        // `--play-resume=MS` starts where an earlier watching stopped.
+        if let (Some(p), Some(ms)) = (app.state.player.as_mut(), arg("--play-resume=").and_then(|v| v.parse::<i64>().ok())) {
+            p.resume_ms = ms;
+        }
         // `--play-header=Name:value` is sent with the video's requests, as a source's headers would be.
         let mut headers = serde_json::Map::new();
         if let Some(h) = arg("--play-header=")
