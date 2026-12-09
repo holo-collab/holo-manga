@@ -710,7 +710,7 @@ impl App {
         }
         if st.sound.is_some() && self.video_said.sound != st.sound {
             self.video_said.sound = st.sound;
-            log::info!("video: {}", if st.sound == Some(true) { "the stream holds a sound track" } else { "the stream holds NO sound track" });
+            log::info!("video: {}", if st.sound == Some(true) { "sound: present" } else { "sound: absent" });
         }
         // What the stream holds (sound and subtitle tracks) once the player knows; again when it changes.
         if now >= self.video_said.tracks_at_ms + 500 {

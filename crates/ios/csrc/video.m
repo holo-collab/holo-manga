@@ -164,10 +164,12 @@ void hv_state(void *h, HvState *o) {
             }
         }
     }
-    if (it.status == AVPlayerItemStatusReadyToPlay && it.tracks.count > 0) {
+    // Said only once playback is under way (3 s in, rate running): a stream's tracks are not all known at
+    // the first frame. Present = an enabled sound track is being played.
+    if (it.status == AVPlayerItemStatusReadyToPlay && it.tracks.count > 0 && v.player.rate > 0 && CMTimeGetSeconds(it.currentTime) > 3.0) {
         o->sound = 2;
         for (AVPlayerItemTrack *tr in it.tracks) {
-            if ([tr.assetTrack.mediaType isEqualToString:AVMediaTypeAudio]) o->sound = 1;
+            if (tr.enabled && [tr.assetTrack.mediaType isEqualToString:AVMediaTypeAudio]) o->sound = 1;
         }
     }
     CMTime t = it.currentTime;
