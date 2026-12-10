@@ -550,6 +550,7 @@ impl Shared {
     /// A list of converted extensions, or else a Mihon repo's list (shown, but its extensions
     /// cannot be installed here).
     fn repo(&self, url: &str) {
+        if url == manga_core::ui::OFFICIAL_LIST { log::info!("extensions: fetching published list"); }
         let ours = if url.trim_end_matches('/').ends_with(".json") { index::fetch(url) } else { Ok(None) };
         match ours {
             Ok(Some(entries)) => {

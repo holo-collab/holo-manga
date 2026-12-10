@@ -4302,7 +4302,9 @@ fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     let label_y = st.repo_label_y();
     if st.repos.is_empty() {
         crate::parts::draw_card(batch, pal, d, list);
-        r.text(gl, batch, "No lists yet", list.x + 16.0 * d, list.y + list.h * 0.5 + 5.5 * d, pal.px(Role::RowDesc, d), list.w - 32.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        // The one-tap suggestion reads as an action (accent colour), the empty words as plain grey.
+        let suggest = st.official_repo_rect().is_some();
+        r.text(gl, batch, if suggest { manga_core::ui::OFFICIAL_LIST_LABEL } else { "No lists yet" }, list.x + 16.0 * d, list.y + list.h * 0.5 + 5.5 * d, pal.px(if suggest { Role::Button } else { Role::RowDesc }, d), list.w - 32.0 * d, Rgba::hex(if suggest { pal.accent } else { pal.sub }), pal.weight(if suggest { Role::Button } else { Role::RowDesc }));
     } else {
         crate::parts::draw_section_label_box(gl, r, batch, pal, d, cx, label_y, cw - 2.0 * gp::LABEL_X_DP * d, "Your lists");
         crate::parts::draw_card(batch, pal, d, list);
@@ -6659,6 +6661,11 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
             setup_centered(gl, r, batch, &keep.to_string(), Rect::new(kl.x + 34.0 * d + 6.0 * d, kl.y, 22.0 * d, kl.h), pal.px(Role::RowTitle, d), text_c, pal.weight(Role::RowTitle));
         }
         SetupPage::Lists => {
+            if let Some(b) = l.official_list {
+                let b = up(b);
+                setup_box(batch, pal, d, b, accent, 12.0);
+                setup_centered(gl, r, batch, manga_core::ui::OFFICIAL_LIST_LABEL, b, pal.px(Role::Button, d), on_accent, pal.weight(Role::Button));
+            }
             for (i, kind) in [MediaKind::Manga, MediaKind::Anime].into_iter().enumerate() {
                 let lab = up(l.labels[i]);
                 setup_line(gl, r, batch, if i == 0 { "Manga list" } else { "Anime list" }, lab.x + 2.0 * d, lab.y, lab.h, pal.px(Role::RowTitle, d), w, text_c, pal.weight(Role::RowTitle));

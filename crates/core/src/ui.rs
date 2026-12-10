@@ -754,7 +754,7 @@ mod ui_empty;
 pub use ui_empty::{empty_text_lines, EmptyIcon, EmptyPage};
 #[path = "ui_setup.rs"]
 mod ui_setup;
-pub use ui_setup::{disk_free_bytes, free_text, tree_uri_to_path, DoneMark, ListCounts, ListStatus, SetupDoneRow, SetupHit, SetupLang, SetupLayout, SetupPage, SetupRestored, SETUP_EVERY, SETUP_STEPS};
+pub use ui_setup::{OFFICIAL_LIST, OFFICIAL_LIST_LABEL, disk_free_bytes, free_text, tree_uri_to_path, DoneMark, ListCounts, ListStatus, SetupDoneRow, SetupHit, SetupLang, SetupLayout, SetupPage, SetupRestored, SETUP_EVERY, SETUP_STEPS};
 #[path = "ui_scale.rs"]
 mod ui_scale;
 pub use ui_scale::{ui_scale_label, UI_SCALES, UI_SCALE_MAX, UI_SCALE_MIN};
@@ -1408,6 +1408,8 @@ pub struct AppState {
     pub addons_unavailable: Vec<crate::addons::Addon>,
     /// Things this platform cannot do (it says so at start-up): the Settings rows for them are not listed.
     pub platform_lacks: Vec<Lacks>,
+    /// This platform installs the published converted extension format.
+    pub converted_extensions: bool,
     /// The open page of an extension's own settings (iPhone, where extensions run in the app).
     pub ext_settings: Option<ExtSettings>,
     /// The platform hands each video picture over to draw (as the computer does) instead of
@@ -1933,6 +1935,7 @@ impl AppState {
             addons: AddonsState::default(),
             addons_unavailable: Vec::new(),
             platform_lacks: Vec::new(),
+            converted_extensions: false,
             ext_settings: None,
             video_as_pictures: false,
             local_dir_label: String::new(),
@@ -9283,6 +9286,15 @@ impl AppState {
         Some(Rect::new(self.content_left() + 16.0 * d, self.repos_top() + glass_parts::PAGE_TOP_DP * d, self.content_width() - 32.0 * d, REPO_PASTE_H * d))
     }
 
+    /// A one-tap list suggestion on platforms using converted extensions.
+    pub fn official_repo_rect(&self) -> Option<Rect> {
+        if !self.converted_extensions || !self.repos.is_empty() {
+            return None;
+        }
+        let r = if self.repos_glass() { self.repo_list_rect() } else { self.repo_card_rect(0) };
+        Some(Rect::new(r.x, r.y, r.w, 56.0 * self.density))
+    }
+
     /// Top of the label above the glass page's card of lists.
     pub fn repo_label_y(&self) -> f32 {
         let d = self.density;
@@ -9350,6 +9362,10 @@ impl AppState {
     }
 
     fn handle_repos_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        if self.official_repo_rect().is_some_and(|r| r.contains(x, y)) {
+            self.on_prompt_result(PROMPT_ADD_REPO, ui_setup::OFFICIAL_LIST.into(), db);
+            return;
+        }
         if self.repo_paste_rect().is_some_and(|p| p.contains(x, y)) {
             self.cmds.push(AppCmd::ShowTextPrompt {
                 kind: PROMPT_ADD_REPO,

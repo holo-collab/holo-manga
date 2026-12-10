@@ -4,6 +4,9 @@
 use super::ui_auto_backup::percent_decode;
 use super::*;
 
+pub const OFFICIAL_LIST: &str = "https://raw.githubusercontent.com/holo-collab/holo-ext-convert/repo/index.json";
+pub const OFFICIAL_LIST_LABEL: &str = "Add official list";
+
 /// How a pasted extension list is getting on.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ListStatus {
@@ -38,6 +41,7 @@ pub enum SetupHit {
     KeepLess,
     KeepMore,
     ListBox(MediaKind),
+    OfficialList,
     SearchLang,
     Language(usize),
 }
@@ -193,6 +197,7 @@ pub struct SetupLayout {
     pub keep_more: Rect,
     pub labels: [Rect; 2],
     pub fields: [Rect; 2],
+    pub official_list: Option<Rect>,
     pub notes: [Rect; 2],
     pub search: Rect,
     pub lang_card: Rect,
@@ -1086,6 +1091,10 @@ impl AppState {
             }
             SetupPage::Lists => {
                 y += sub_gap(26.0);
+                if self.converted_extensions && self.repos.is_empty() {
+                    l.official_list = Some(Rect::new(x, y, w, 50.0 * d));
+                    y += 50.0 * d + sub_gap(16.0);
+                }
                 for i in 0..2 {
                     l.labels[i] = Rect::new(x, y, w, 17.0 * d);
                     y += 17.0 * d + 8.0 * d;
@@ -1165,6 +1174,9 @@ impl AppState {
                 put(l.keep_more, SetupHit::KeepMore);
             }
             SetupPage::Lists => {
+                if let Some(r) = l.official_list {
+                    put(r, SetupHit::OfficialList);
+                }
                 put(l.fields[0], SetupHit::ListBox(MediaKind::Manga));
                 put(l.fields[1], SetupHit::ListBox(MediaKind::Anime));
             }
@@ -1214,6 +1226,11 @@ impl AppState {
                 self.settings.auto_backup_keep = AUTO_BACKUP_KEEP[next];
                 let _ = db.save_settings(&self.settings);
                 self.announce_auto_backup();
+            }
+            SetupHit::OfficialList => {
+                if self.converted_extensions && self.repos.is_empty() {
+                    self.setup_add_list(MediaKind::Manga, OFFICIAL_LIST.into(), db);
+                }
             }
             SetupHit::ListBox(kind) => {
                 let (code, title, hint) = match kind {

@@ -52,6 +52,7 @@ pub fn apply_platform(st: &mut AppState) {
     st.platform_lacks = vec![Lacks::SetupStorage, Lacks::QualcommChip, Lacks::Unfolding, Lacks::PhoneVideoShaders, Lacks::SmoothMotion];
     // Each video picture is handed to the app to draw under its own controls.
     st.video_as_pictures = true;
+    st.converted_extensions = true;
     // Apple's upscaler is on the phone, not in the simulator (whose system has no MetalFX): the
     // simulator offers FSR and NIS only. A chip that lacks it falls back to FSR.
     st.metalfx = cfg!(all(target_os = "ios", not(target_abi = "sim")));
@@ -132,6 +133,7 @@ mod tests {
         assert!(st.hub_sections().contains(&SettingsSection::Translation));
         assert!(st.more_infos().iter().any(|i| i.title == "Translation queue"));
         assert_eq!(st.setup_steps().len(), 4);
+        assert!(st.converted_extensions);
         assert_eq!(st.settings.local_dir, dir.join("Local").display().to_string(), "the local source reads the app's own folder");
         let _ = std::fs::remove_dir_all(&dir);
     }

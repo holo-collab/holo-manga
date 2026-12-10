@@ -494,3 +494,35 @@ fn a_rerun_starts_with_empty_boxes() {
     assert_eq!(st.setup_list_url(MediaKind::Manga), "");
     assert_eq!(st.setup_lang_query, "");
 }
+
+#[test]
+fn official_list_is_opt_in_and_uses_the_normal_fetch_path() {
+    let (mut st, db) = fresh();
+    into_the_guide_at(&mut st, &db, SetupPage::Lists);
+    assert!(!st.setup_hits().iter().any(|(_, h)| *h == SetupHit::OfficialList));
+    assert!(st.official_repo_rect().is_none());
+    st.converted_extensions = true;
+    tap_hit(&mut st, &db, SetupHit::OfficialList);
+    assert_eq!(db.list_repos().unwrap()[0].url, ui_setup::OFFICIAL_LIST);
+    assert_eq!(st.setup_list_status(MediaKind::Manga), ListStatus::Loading);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchRepoIndex { repo_url } if repo_url == ui_setup::OFFICIAL_LIST)));
+    assert!(!st.setup_hits().iter().any(|(_, h)| *h == SetupHit::OfficialList));
+    assert!(st.setup_hits().iter().any(|(_, h)| *h == SetupHit::ListBox(MediaKind::Anime)));
+}
+
+#[test]
+fn empty_lists_offer_the_official_list_in_both_looks() {
+    for look in [Look::Classic, Look::Modern] {
+        let (mut st, db) = fresh();
+        st.settings.look = look;
+        st.converted_extensions = true;
+        st.width = 1080.0;
+        st.height = 2400.0;
+        st.screen = Screen::Extensions;
+        let r = st.official_repo_rect().unwrap();
+        st.on_touch(0, r.x + r.w / 2.0, r.y + r.h / 2.0, 1000, &db);
+        st.on_touch(2, r.x + r.w / 2.0, r.y + r.h / 2.0, 1030, &db);
+        assert_eq!(db.list_repos().unwrap().len(), 1);
+        assert!(st.official_repo_rect().is_none());
+    }
+}

@@ -893,6 +893,7 @@ impl App {
                     None => self.state.on_cover_result(&key, false),
                 },
                 Msg::Repo(url, Ok(list)) => {
+                    if url == manga_core::ui::OFFICIAL_LIST { log::info!("extensions: published list loaded"); }
                     self.state.merge_repo_extensions(list);
                     self.state.remember_repo_sides(&self.db);
                     self.state.save_settings_if_changed(&self.db);
