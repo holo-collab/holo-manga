@@ -72,7 +72,7 @@ impl AppState {
                 }
                 Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Extensions => {
                     for repo in self.repos.clone() {
-                        self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
+                        self.request_repo_list(repo.url);
                     }
                     true
                 }

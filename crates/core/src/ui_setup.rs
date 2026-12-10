@@ -266,7 +266,7 @@ impl AppState {
         self.setup_resumed.clear();
         for repo in self.repos.clone() {
             self.setup_resumed.push((repo.url.clone(), ListStatus::Loading));
-            self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
+            self.request_repo_list(repo.url);
         }
     }
 
@@ -770,6 +770,9 @@ impl AppState {
     /// The list at `url` arrived (`None`) or could not be fetched (`Some(reason)`): the box
     /// holding that address takes the answer; other addresses are none of the guide's business.
     pub fn on_setup_repo_loaded(&mut self, url: &str, err: Option<String>) {
+        if let Some((_, busy)) = self.repo_refresh.get_mut(url) {
+            *busy = false;
+        }
         let big = self.big_on();
         let norm = norm_repo_url(url);
         match &err {

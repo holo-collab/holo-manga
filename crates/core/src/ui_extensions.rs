@@ -38,6 +38,53 @@ pub enum ExtRow {
 }
 
 impl AppState {
+    pub fn repo_now() -> i64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64
+    }
+
+    /// Show cached rows while the host refreshes lists. A session always checks each list once.
+    pub fn refresh_repo_lists(&mut self, now: i64, force: bool) {
+        if !force && self.settings.incognito_mode {
+            return;
+        }
+        let interval = if self.settings.auto_update_hours == 0 { 24 } else { self.settings.auto_update_hours } as i64 * 3600;
+        for repo in self.repos.clone() {
+            let previous = self.repo_refresh.get(&repo.url).copied();
+            if previous.is_some_and(|(_, busy)| busy) {
+                continue;
+            }
+            if !force && previous.is_some_and(|(attempt, _)| now.saturating_sub(attempt) < 3600) {
+                continue;
+            }
+            let fresh = self.repo_fetched_at.get(&repo.url).is_some_and(|at| now.saturating_sub(*at) < interval);
+            if !force && previous.is_some() && fresh {
+                continue;
+            }
+            self.request_repo_list_at(repo.url, now);
+        }
+    }
+
+    pub fn request_repo_list(&mut self, url: String) {
+        self.request_repo_list_at(url, Self::repo_now());
+    }
+
+    fn request_repo_list_at(&mut self, url: String, now: i64) {
+        if self.repo_refresh.get(&url).is_some_and(|(_, busy)| *busy) {
+            return;
+        }
+        self.repo_refresh.insert(url.clone(), (now, true));
+        self.cmds.push(AppCmd::FetchRepoIndex { repo_url: url });
+    }
+
+    pub fn on_repo_list_loaded(&mut self, url: &str, rows: Vec<RepoExtension>, db: &MangaDb, now: i64) {
+        let _ = db.save_repo_list(url, &rows, now);
+        self.repo_fetched_at.insert(url.to_string(), now);
+        let base = crate::model::repo_base(url);
+        self.repo_extensions.retain(|e| crate::model::repo_base(&e.repo_base_url) != base);
+        self.merge_repo_extensions(rows);
+        self.needs_redraw = true;
+    }
+
     /// Installed extensions of this side with a newer version or converted build in the repo.
     pub fn extension_updates(&self) -> Vec<RepoExtension> {
         self.repo_extensions
@@ -467,7 +514,7 @@ impl AppState {
     pub(crate) fn open_extension_repos(&mut self) {
         self.push_screen(Screen::Extensions);
         for repo in self.repos.clone() {
-            self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
+            self.request_repo_list(repo.url);
         }
     }
 }

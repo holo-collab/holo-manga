@@ -67,7 +67,7 @@ impl AppState {
                 self.requested_covers.clear();
                 self.repo_extensions.clear();
                 for repo in self.repos.clone() {
-                    self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
+                    self.request_repo_list(repo.url);
                 }
                 if to_private {
                     // The titles show under the Library's Private chip (or on its empty page).

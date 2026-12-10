@@ -1147,6 +1147,8 @@ pub struct AppState {
     pub backup_source_names: HashMap<i64, String>,
     pub repos: Vec<ExtensionRepo>,
     pub repo_extensions: Vec<RepoExtension>,
+    pub(crate) repo_refresh: HashMap<String, (i64, bool)>,
+    pub(crate) repo_fetched_at: HashMap<String, i64>,
     /// Lists whose last fetch failed (their address as the guide normalises it), with the reason: the
     /// repositories page says so instead of showing "Loading" for ever. A refresh or an answer clears it.
     pub repo_failed: HashMap<String, String>,
@@ -1808,6 +1810,8 @@ impl AppState {
             backup_source_names: HashMap::new(),
             repos: Vec::new(),
             repo_extensions: Vec::new(),
+            repo_refresh: HashMap::new(),
+            repo_fetched_at: HashMap::new(),
             repo_failed: HashMap::new(),
             open_when_listed: None,
             ext_query: String::new(),
@@ -2185,6 +2189,12 @@ impl AppState {
         self.refresh_checked_ms(db);
         self.reload_history(db, self.kind());
         self.repos = db.list_repos().unwrap_or_default();
+        for repo in self.repos.clone() {
+            if let Some((at, rows)) = db.load_repo_list(&repo.url) {
+                self.repo_fetched_at.insert(repo.url, at);
+                self.merge_repo_extensions(rows);
+            }
+        }
         self.backup_source_names = db.list_source_names();
         self.downloaded_manga_ids = db.list_downloaded_manga_ids();
         self.private_vault_exists = security::has_vault(db);
@@ -5081,10 +5091,8 @@ impl AppState {
                 self.reload_history(db, self.kind());
             }
             MainTab::Browse => {
-                if self.browse_subtab == BrowseSubTab::Extensions && self.repo_extensions.is_empty() {
-                    for repo in self.repos.clone() {
-                        self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
-                    }
+                if self.browse_subtab == BrowseSubTab::Extensions {
+                    self.refresh_repo_lists(Self::repo_now(), false);
                 }
             }
             MainTab::More => {
@@ -7265,6 +7273,9 @@ impl AppState {
     }
 
     pub fn tick_indicator(&mut self, now_ms: u64) -> bool {
+        if self.screen == Screen::Main(MainTab::Browse) && self.browse_subtab == BrowseSubTab::Extensions {
+            self.refresh_repo_lists(Self::repo_now(), false);
+        }
         let pages_changed = self.reader_page_watch(now_ms);
         let stalled = self.player_watch(now_ms);
         if stalled || pages_changed {
@@ -9578,7 +9589,7 @@ impl AppState {
                     self.repos = db.list_repos().unwrap_or_default();
                     self.repo_extensions.clear();
                     for r in self.repos.clone() {
-                        self.cmds.push(AppCmd::FetchRepoIndex { repo_url: r.url });
+                        self.request_repo_list(r.url);
                     }
                     self.toast(format!("Removed {name}"));
                 } else {
@@ -9589,7 +9600,7 @@ impl AppState {
             }
             if self.repo_refresh_rect(i).contains(x, y) {
                 self.repo_failed.remove(&ui_setup::norm_repo_url(&repo.url));
-                self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url.clone() });
+                self.request_repo_list(repo.url.clone());
                 self.toast(format!("Refreshing {}...", repo_label(&repo.url)));
                 return;
             }
@@ -9928,7 +9939,7 @@ impl AppState {
                 let name = repo_label(&trimmed);
                 let _ = db.add_repo(&trimmed, &name);
                 self.repos = db.list_repos().unwrap_or_default();
-                self.cmds.push(AppCmd::FetchRepoIndex { repo_url: trimmed });
+                self.request_repo_list(trimmed);
                 self.toast("Repo added — fetching index...");
             }
             PROMPT_SETUP_MANGA_LIST => self.setup_add_list(MediaKind::Manga, trimmed, db),
@@ -11138,3 +11149,7 @@ mod screen_shape_tests;
 #[cfg(test)]
 #[path = "bar_clearance_tests.rs"]
 mod bar_clearance_tests;
+
+#[cfg(test)]
+#[path = "list_refresh_tests.rs"]
+mod list_refresh_tests;

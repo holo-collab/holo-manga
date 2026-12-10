@@ -1774,7 +1774,7 @@ impl App {
                 }
             }
             Msg::Repo(url, Ok(list)) => {
-                st.merge_repo_extensions(list);
+                st.on_repo_list_loaded(&url, list, db, AppState::repo_now());
                 st.remember_repo_sides(db);
                 st.save_settings_if_changed(db);
                 st.on_setup_repo_loaded(&url, None);
@@ -2977,9 +2977,7 @@ fn main() {
     }
     state.cmds.push(AppCmd::ReloadExtensions);
     if !state.library.is_empty() {
-        for repo in state.repos.clone() {
-            state.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
-        }
+        state.refresh_repo_lists(AppState::repo_now(), false);
     }
     let script = match std::env::var_os("HOLO_SCRIPT") {
         Some(f) => match std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| script::parse(&t)) {

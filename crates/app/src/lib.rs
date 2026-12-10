@@ -679,9 +679,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     state.show_setup_if_needed();
                     // Pre-fetch configured repo indexes in background if Library exists so missing extensions highlight immediately
                     if !background && !state.library.is_empty() {
-                        for repo in state.repos.clone() {
-                            state.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
-                        }
+                        state.refresh_repo_lists(AppState::repo_now(), false);
                     }
                     db = Some(opened);
                     if !background {
@@ -1027,8 +1025,20 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         state.on_setup_repo_loaded(&repo_url, Some(error.clone()));
                         state.toast(format!("Repo error: {error}"));
                     } else {
-                        let list: Vec<RepoExtension> = serde_json::from_str(&json).unwrap_or_default();
-                        state.merge_repo_extensions(list);
+                        let list: Vec<RepoExtension> = match serde_json::from_str(&json) {
+                            Ok(list) => list,
+                            Err(e) => {
+                                state.on_setup_repo_loaded(&repo_url, Some(e.to_string()));
+                                state.toast(format!("Repo error: {e}"));
+                                dirty = true;
+                                continue;
+                            }
+                        };
+                        if let Some(d) = db.as_ref() {
+                            state.on_repo_list_loaded(&repo_url, list, d, AppState::repo_now());
+                        } else {
+                            state.merge_repo_extensions(list);
+                        }
                         if let Some(d) = db.as_ref() {
                             state.remember_repo_sides(d);
                             state.save_settings_if_changed(d);

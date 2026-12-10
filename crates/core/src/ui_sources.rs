@@ -469,11 +469,7 @@ impl AppState {
         self.fling_vel = 0.0;
         // An extension removed or updated outside the app is noticed now.
         self.cmds.push(AppCmd::CheckExtensions);
-        if self.repo_extensions.is_empty() {
-            for repo in self.repos.clone() {
-                self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
-            }
-        }
+        self.refresh_repo_lists(Self::repo_now(), false);
     }
 
     /// A Modern one-language row's second line: the language in words, then the site's address.

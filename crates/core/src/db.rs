@@ -6,7 +6,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::{
-    AppSettings, Look, ThemeMode, Category, ChapterItem, ExtensionRepo, HistoryEntry, LibraryDisplay, LibrarySort,
+    AppSettings, Look, ThemeMode, Category, ChapterItem, ExtensionRepo, RepoExtension, HistoryEntry, LibraryDisplay, LibrarySort,
     MangaItem, MediaKind, ReaderMode, TranslateRun, UpdateEntry,
 };
 
@@ -122,6 +122,12 @@ impl MangaDb {
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 url TEXT NOT NULL UNIQUE,
                 name TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS repo_lists (
+                url TEXT PRIMARY KEY,
+                fetched_at INTEGER NOT NULL,
+                entries TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS repo_meta (
@@ -1138,6 +1144,21 @@ impl MangaDb {
         )
     }
 
+    /// Published rows only; installed state is supplied by the host after launch.
+    pub fn save_repo_list(&self, url: &str, entries: &[RepoExtension], fetched_at: i64) -> rusqlite::Result<()> {
+        let json = serde_json::to_string(entries).expect("serializable list");
+        self.conn.execute("INSERT OR REPLACE INTO repo_lists (url, fetched_at, entries) VALUES (?1, ?2, ?3)",
+            params![url, fetched_at, json])?;
+        Ok(())
+    }
+
+    pub fn load_repo_list(&self, url: &str) -> Option<(i64, Vec<RepoExtension>)> {
+        let (at, json): (i64, String) = self.conn.query_row(
+            "SELECT fetched_at, entries FROM repo_lists WHERE url = ?1", [url],
+            |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
+        Some((at, serde_json::from_str(&json).ok()?))
+    }
+
     pub fn list_repos(&self) -> rusqlite::Result<Vec<ExtensionRepo>> {
         let mut stmt = self.conn.prepare("SELECT id, url, name FROM repos ORDER BY id ASC")?;
         let rows = stmt.query_map([], |r| {
@@ -1204,6 +1225,7 @@ impl MangaDb {
     }
 
     pub fn remove_repo(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM repo_lists WHERE url IN (SELECT url FROM repos WHERE id = ?1)", params![id])?;
         self.conn.execute("DELETE FROM repos WHERE id = ?1", params![id])?;
         Ok(())
     }

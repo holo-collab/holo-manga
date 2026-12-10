@@ -211,7 +211,7 @@ impl AppState {
             } else {
                 // Refresh: ask each list again.
                 for repo in self.repos.clone() {
-                    self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
+                    self.request_repo_list(repo.url);
                 }
             }
         }

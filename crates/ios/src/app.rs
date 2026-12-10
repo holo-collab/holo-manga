@@ -954,7 +954,7 @@ impl App {
                 },
                 Msg::Repo(url, Ok(list)) => {
                     if url == manga_core::ui::OFFICIAL_LIST { log::info!("extensions: published list loaded"); }
-                    self.state.merge_repo_extensions(list);
+                    self.state.on_repo_list_loaded(&url, list, &self.db, AppState::repo_now());
                     self.state.remember_repo_sides(&self.db);
                     self.state.save_settings_if_changed(&self.db);
                     self.state.on_setup_repo_loaded(&url, None);
