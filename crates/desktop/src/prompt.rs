@@ -103,7 +103,7 @@ impl Prompt {
         (self.inline.is_none() && st.modern()).then(|| {
             // Centred in the free area, as the drawing does.
             let (top, room) = st.question_area();
-            st.text_box_rects(&self.error, room).moved(top)
+            st.text_box_rects_titled(&self.title, &self.error, room).moved(top)
         })
     }
 

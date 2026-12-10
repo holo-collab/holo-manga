@@ -334,15 +334,27 @@ fn check_rendered_step2_shapes(shapes: &[Shape]) -> Vec<String> {
                 if let (Some(l), Some(list)) = (st.jump_layout(), st.jump_rows()) {
                     if let Some(bar) = l.bar {
                         let pal = crate::media_draw::media_pal(&st);
+                        let em = pal.px(crate::palette::Role::Heading, s.d);
                         let cem = pal.px(crate::palette::Role::RowDesc, s.d);
+                        let title_full = r.measure(&list.title, em, f32::MAX, pal.weight(crate::palette::Role::Heading));
                         let cw = r.measure(&list.count, cem, l.panel.w * 0.5, pal.weight(crate::palette::Role::RowDesc));
                         let count_x = l.panel.x + l.panel.w - manga_core::ui::glass_parts::SIDE_DP * s.d - cw;
-                        let title_right = inst.iter()
-                            .filter(|i| i.params[3] == KIND_GLYPH && i.color[3] > 0.01 && i.rect[1] >= bar.close.y && i.rect[1] + i.rect[3] <= bar.close.y + bar.close.h && i.rect[0] >= bar.title_x - 1.0 && i.rect[0] < count_x - 2.0)
-                            .map(|i| i.rect[0] + i.rect[2])
-                            .fold(0.0_f32, f32::max);
-                        if title_right > count_x - 2.0 * s.d {
-                            errs.push(format!("{ctx}: sheet title right {title_right:.1} collides with count_x {count_x:.1}"));
+                        if bar.title_x + title_full + 10.0 * s.d <= count_x {
+                            let title_right = inst.iter()
+                                .filter(|i| i.params[3] == KIND_GLYPH && i.color[3] > 0.01 && i.rect[1] >= bar.close.y && i.rect[1] + i.rect[3] <= bar.close.y + bar.close.h && i.rect[0] >= bar.title_x - 1.0 && i.rect[0] < count_x - 2.0)
+                                .map(|i| i.rect[0] + i.rect[2])
+                                .fold(0.0_f32, f32::max);
+                            if title_right > count_x - 2.0 * s.d {
+                                errs.push(format!("{ctx}: sheet title right {title_right:.1} collides with count_x {count_x:.1}"));
+                            }
+                        } else if title_full <= bar.title_w {
+                            let title_right = inst.iter()
+                                .filter(|i| i.params[3] == KIND_GLYPH && i.color[3] > 0.01 && i.rect[1] >= bar.close.y && i.rect[1] + i.rect[3] <= bar.close.y + 24.0 * s.d && i.rect[0] >= bar.title_x - 1.0)
+                                .map(|i| i.rect[0] + i.rect[2])
+                                .fold(0.0_f32, f32::max);
+                            if title_right > bar.title_x + bar.title_w + 1.0 {
+                                errs.push(format!("{ctx}: stacked sheet title right {title_right:.1} exceeds bar.title_w {:.1}", bar.title_x + bar.title_w));
+                            }
                         }
                     }
                 }

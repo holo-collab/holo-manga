@@ -145,8 +145,9 @@ fn measure_statuses(r: &mut Renderer, st: &AppState) {
 /// The box that asks before an add-on is deleted: the title and what will stop working, then
 /// Cancel and Delete (the red one), drawn as every alert is.
 pub(crate) fn draw_addon_dialog(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
-    let Some((b, buttons)) = st.addon_dialog_rects() else { return };
     let Some((title, text, go)) = st.addon_dialog_words() else { return };
+    crate::pages_draw::note_alert_title(r, st, &title);
+    let Some((b, buttons)) = st.addon_dialog_rects() else { return };
     // Delete is the red one; Add is an ordinary choice.
     if st.addons.asking_source.is_some() {
         crate::pages_draw::draw_alert_with(gl, r, batch, st, b, Some(buttons[0]), buttons[1], &title, &text, go, 4, false);

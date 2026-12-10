@@ -857,9 +857,15 @@ pub fn dialog(width: f32, height: f32, desc_lines: usize, d: f32) -> (Rect, [Rec
 
 /// The same with the buttons' inset from the sides and the foot given (`bp` dp).
 pub fn dialog_in(width: f32, height: f32, desc_lines: usize, d: f32, bp: f32) -> (Rect, [Rect; 2]) {
+    dialog_in_titled(width, height, 1, desc_lines, d, bp)
+}
+
+/// The same with a 1- or 2-line title (`title_lines`), `desc_lines` body lines, and button inset `bp` dp.
+pub fn dialog_in_titled(width: f32, height: f32, title_lines: usize, desc_lines: usize, d: f32, bp: f32) -> (Rect, [Rect; 2]) {
     let btn = BTN_MAIN_DP;
+    let title_h = 22.0 + title_lines.clamp(1, 2).saturating_sub(1) as f32 * ALERT_LINE_DP;
     let msg = if desc_lines > 0 { 6.0 + desc_lines as f32 * ALERT_LINE_DP } else { 0.0 };
-    let h = (DIALOG_TOP_DP + 22.0 + msg + DIALOG_GAP_DP + btn + bp) * d;
+    let h = (DIALOG_TOP_DP + title_h + msg + DIALOG_GAP_DP + btn + bp) * d;
     // On a wide window the box stops at the text question's width and stays in the middle.
     let w = (width - 2.0 * DIALOG_SIDE_DP * d).min(TEXT_DIALOG_W_DP * d).max(1.0);
     let b = Rect::new((width - w) * 0.5, height * 0.5 - h * 0.5, w, h);
@@ -922,14 +928,19 @@ pub fn text_dialog_lines(width: f32, height: f32, lines: usize, d: f32) -> TextD
 }
 
 pub fn text_dialog_lines_in(width: f32, height: f32, lines: usize, d: f32, bp: f32) -> TextDialog {
+    text_dialog_lines_in_titled(width, height, 1, lines, d, bp)
+}
+
+pub fn text_dialog_lines_in_titled(width: f32, height: f32, title_lines: usize, lines: usize, d: f32, bp: f32) -> TextDialog {
     let btn = BTN_MAIN_DP;
+    let title_h = 22.0 + title_lines.clamp(1, 2).saturating_sub(1) as f32 * ALERT_LINE_DP;
     let msg = if lines > 0 { 6.0 + lines as f32 * ALERT_LINE_DP } else { 0.0 };
     let to_field = text_dialog_gap_dp(lines);
-    let h = (DIALOG_TOP_DP + 22.0 + msg + to_field + TEXT_FIELD_H_DP + DIALOG_FIELD_CLEAR_DP + btn + bp) * d;
+    let h = (DIALOG_TOP_DP + title_h + msg + to_field + TEXT_FIELD_H_DP + DIALOG_FIELD_CLEAR_DP + btn + bp) * d;
     let w = (width - 2.0 * DIALOG_SIDE_DP * d).min(TEXT_DIALOG_W_DP * d).max(1.0);
     let panel = Rect::new((width - w) * 0.5, height * 0.5 - h * 0.5, w, h);
     let (pad, gap) = (bp * d, DIALOG_BTN_GAP_DP * d);
-    let field = Rect::new(panel.x + pad, panel.y + (DIALOG_TOP_DP + 22.0 + msg + to_field) * d, w - 2.0 * pad, TEXT_FIELD_H_DP * d);
+    let field = Rect::new(panel.x + pad, panel.y + (DIALOG_TOP_DP + title_h + msg + to_field) * d, w - 2.0 * pad, TEXT_FIELD_H_DP * d);
     let bw = (w - 2.0 * pad - gap) * 0.5;
     let by = panel.y + panel.h - pad - btn * d;
     TextDialog { panel, field, cancel: Rect::new(panel.x + pad, by, bw, btn * d), ok: Rect::new(panel.x + pad + bw + gap, by, bw, btn * d) }

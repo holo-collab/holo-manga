@@ -83,7 +83,9 @@ pub(crate) fn draw_tracking_panel(gl: &manga_platform::Gl, r: &mut Renderer, bat
 /// The sign-out and remove-link questions: the shared alert (title, at most one short line,
 /// Cancel and the red action side by side), over the page and over the sheet.
 pub(crate) fn draw_tracking_alert(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
-    let (Some(a), Some((b, [cancel, go]))) = (st.tracking_alert(), st.tracking_alert_rects()) else { return };
+    let Some(a) = st.tracking_alert() else { return };
+    crate::pages_draw::note_alert_title(r, st, &a.title);
+    let Some((b, [cancel, go])) = st.tracking_alert_rects() else { return };
     crate::pages_draw::draw_alert_with(gl, r, batch, st, b, Some(cancel), go, &a.title, &a.text, a.go, 2, true);
 }
 

@@ -379,11 +379,17 @@ impl AppState {
     /// and for an installed row the small round more button left of it. Measured from the top
     /// of the row at `row_top`. Drawing and taps both use this.
     pub fn ext_row_buttons(&self, cx: f32, cw: f32, row_top: f32, installed: bool) -> (Rect, Option<Rect>) {
+        self.ext_row_buttons_for_w(cx, cw, row_top, installed, 0.0)
+    }
+
+    /// The extension row's action and optional more buttons, widening the main button to `min_w_dp` when needed.
+    pub fn ext_row_buttons_for_w(&self, cx: f32, cw: f32, row_top: f32, installed: bool, min_w_dp: f32) -> (Rect, Option<Rect>) {
         let d = self.density;
         let row_h = self.ext_row_dp() * d;
         // The glass groups (both looks) and Modern's rows sit inside their card by the same shift.
         let sh = if self.modern() || self.glass_page() { ui_parts::OLD_ROW_SHIFT_DP * d } else { 0.0 };
-        let w = if self.glass_page() { 68.0 } else { 80.0 } * d;
+        let base_w: f32 = if self.glass_page() { 68.0 } else { 80.0 };
+        let w = base_w.max(min_w_dp) * d;
         let x = cx + cw - 14.0 * d - sh - w;
         let h = 36.0 * d;
         let main = Rect::new(x, row_top + (row_h - h) * 0.5, w, h);

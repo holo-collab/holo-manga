@@ -596,6 +596,24 @@ impl AppState {
         self.dialog_lines_at(text, room_dp, max, 8.0)
     }
 
+    /// How many lines a dialog title takes in `room_dp` (1 or 2).
+    pub fn dialog_title_lines(&self, title: &str, room_dp: f32) -> usize {
+        if title.trim().is_empty() {
+            return 1;
+        }
+        let key = Self::dialog_key(&format!("T\0{title}"), room_dp);
+        match self.dialog_fit.borrow().iter().find(|(k, _)| *k == key) {
+            Some((_, n)) => (*n).clamp(1, 2),
+            None => gp::alert_lines_at(title, room_dp, 2, 9.5).clamp(1, 2),
+        }
+    }
+
+    /// The drawing laid a dialog title out in `n` lines.
+    pub fn note_dialog_title_lines(&self, title: &str, room_dp: f32, n: usize) {
+        let key = format!("T\0{title}");
+        self.note_dialog_lines(&key, room_dp, n.clamp(1, 2));
+    }
+
     /// The drawing laid the words out in `n` lines.
     pub fn note_dialog_lines(&self, text: &str, room_dp: f32, n: usize) {
         let key = Self::dialog_key(text, room_dp);
@@ -643,20 +661,27 @@ impl AppState {
 
     /// An alert's box and its two buttons, Cancel then the action, centred in the free area.
     pub(crate) fn alert_rects(&self, text: &str, max_lines: usize) -> (Rect, [Rect; 2]) {
+        self.alert_rects_titled("", text, max_lines)
+    }
+
+    /// The same, sized for a 1- or 2-line `title`.
+    pub(crate) fn alert_rects_titled(&self, title: &str, text: &str, max_lines: usize) -> (Rect, [Rect; 2]) {
         let d = self.density;
         let (x0, w) = self.question_window();
-        let lines = self.dialog_lines(text, self.question_room_dp(), max_lines);
+        let room_dp = self.question_room_dp();
+        let title_lines = self.dialog_title_lines(title, room_dp);
+        let lines = self.dialog_lines(text, room_dp, max_lines);
         // In the middle of the free area: between the top and the bottom safe areas.
         let (top, room) = self.question_area();
-        let (b, [c, a]) = gp::dialog_in(w, room, lines, d, self.box_btn_pad_dp());
+        let (b, [c, a]) = gp::dialog_in_titled(w, room, title_lines, lines, d, self.box_btn_pad_dp());
         let shift = |r: Rect| Rect::new(r.x + x0, r.y + top, r.w, r.h);
         (shift(b), [shift(c), shift(a)])
     }
 
     /// Where the question's box and its two buttons are: Cancel, then Clear.
     pub fn history_dialog_rects(&self) -> Option<(Rect, [Rect; 2])> {
-        let text = &self.history_dialog.as_ref()?.text;
-        Some(self.alert_rects(text, 4))
+        let dlg = self.history_dialog.as_ref()?;
+        Some(self.alert_rects_titled(&dlg.title, &dlg.text, 4))
     }
 
     /// A tap while the question is up: Clear clears this side, Cancel or outside the box only
