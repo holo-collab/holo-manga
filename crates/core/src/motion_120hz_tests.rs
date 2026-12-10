@@ -93,7 +93,17 @@ fn near(a: f32, b: f32, tol: f32) -> bool {
 
 #[test]
 fn page_slide_matches_at_60_and_120_hz() {
-    for reduced in [false, true] {
+    // With Reduce motion on no page transition starts at all, so only the moving case is compared.
+    {
+        let (db, mut st) = library(Look::Modern);
+        st.settings.reduce_chosen = true;
+        st.settings.reduce_motion = true;
+        assert!(st.page_change_seen().is_none());
+        let m = st.library[0].clone();
+        st.open_manga_detail(m, &db);
+        assert!(st.page_change_seen().is_none(), "Reduce motion: no page transition starts");
+    }
+    for reduced in [false] {
         let setup = |hz: usize| {
             let (db, mut st) = library(Look::Modern);
             st.settings.reduce_motion = reduced;
