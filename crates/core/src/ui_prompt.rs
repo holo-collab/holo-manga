@@ -310,11 +310,17 @@ impl AppState {
     /// The text box for `message` in a window `height` high: it grows with its message as the alert
     /// does (the drawing reports how many lines the words really took), so no sentence is cut.
     pub fn text_box_rects(&self, message: &str, height: f32) -> gp::TextDialog {
+        self.text_box_rects_titled("", message, height)
+    }
+
+    /// The same, sized for a 1- or 2-line `title`.
+    pub fn text_box_rects_titled(&self, title: &str, message: &str, height: f32) -> gp::TextDialog {
         let d = self.density;
         let w = self.window_w();
         let room_dp = (w - 2.0 * gp::DIALOG_SIDE_DP * d).min(gp::TEXT_DIALOG_W_DP * d) / d - 2.0 * gp::DIALOG_PAD_DP;
+        let title_lines = self.dialog_title_lines(title, room_dp);
         let lines = if message.is_empty() { 0 } else { self.dialog_lines(message, room_dp, Self::TEXT_BOX_MAX_LINES) };
-        gp::text_dialog_lines_in(w, height, lines, d, self.box_btn_pad_dp())
+        gp::text_dialog_lines_in_titled(w, height, title_lines, lines, d, self.box_btn_pad_dp())
     }
 
     /// Where the box and its parts are: the alert's own places, kept clear of the status bar
@@ -327,7 +333,7 @@ impl AppState {
         let kb = self.keyboard_h.max(0.0);
         // The box is centred in the free area: from under the top safe area down to the keyboard (or the bottom safe area).
         let (top, bottom) = (self.top_ins.max(0.0), if kb > 0.0 { self.height - kb } else { self.height - self.bot_ins.max(0.0) });
-        let t = self.text_box_rects(p.message(), (bottom - top).max(1.0)).moved(top);
+        let t = self.text_box_rects_titled(p.title(), p.message(), (bottom - top).max(1.0)).moved(top);
         // Where the room is too small for the box, it keeps clear of the top and the keyboard wins.
         let mut dy = 0.0;
         let top_min = top + 8.0 * d;

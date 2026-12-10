@@ -535,3 +535,72 @@ fn classics_library_is_far_cheaper_to_draw_than_moderns() {
     }
     assert!(counts[0] * 2 < counts[1], "Classic's library draws {} shapes, Modern's {}", counts[0], counts[1]);
 }
+
+#[test]
+fn classic_scrolled_title_modals_setup_and_source_filters_have_no_glass_frost_or_rounding() {
+    use manga_core::ui::modal_samples::{modal_sample, SampleSetup};
+    use manga_core::ui::{ModalKind, SetupPage};
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+
+    for (wname, w, h, d, desktop) in [("phone", 360.0, 720.0, 3.0, false), ("desktop", 1280.0, 800.0, 2.0, true)] {
+        // Scrolled Title page with frosted_glass = true (both bands_to_screen_edges false and true).
+        for bands in [false, true] {
+            let (_db, mut st) = title_state(true, Look::Classic);
+            desk(&mut st, w, h);
+            st.settings.frosted_glass = true;
+            st.bands_to_screen_edges = bands;
+            st.scroll_y = 420.0 * st.density;
+            st.max_scroll = 4000.0;
+            paint(&gl, &mut r, &st);
+            let shapes = frame_shapes(&gl, &mut r, &mut pages, &mut st);
+            let bad = bad_shapes(&shapes, st.density);
+            assert!(bad.is_empty(), "scrolled title {wname} bands={bands}: {bad:?}");
+            assert!(!shapes.iter().any(manga_platform::render::needs_backdrop), "scrolled title {wname} bands={bands} asked for backdrop");
+        }
+
+        // All 20 modals from ModalKind::ALL.
+        for kind in ModalKind::ALL {
+            let s = SampleSetup { look: Look::Classic, frosted: true, width: w * d, height: h * d, density: d, desktop };
+            let (_db, mut st) = modal_sample(kind, s);
+            st.settings.frosted_glass = true;
+            let shapes = frame_shapes(&gl, &mut r, &mut pages, &mut st);
+            let bad = bad_shapes(&shapes, st.density);
+            assert!(bad.is_empty(), "modal {kind:?} at {wname}: {bad:?}");
+            assert!(!shapes.iter().any(manga_platform::render::needs_backdrop), "modal {kind:?} at {wname} asked for backdrop");
+        }
+
+        // Setup pages (Welcome, Lists, Languages).
+        for page in [SetupPage::Welcome, SetupPage::Lists, SetupPage::Languages] {
+            let (_db, mut st) = state(0, true, Look::Classic);
+            desk(&mut st, w, h);
+            st.settings.setup_done = false;
+            st.settings.frosted_glass = true;
+            st.screen = Screen::Setup(page);
+            let shapes = frame_shapes(&gl, &mut r, &mut pages, &mut st);
+            let bad = bad_shapes(&shapes, st.density);
+            assert!(bad.is_empty(), "setup {page:?} at {wname}: {bad:?}");
+            assert!(!shapes.iter().any(manga_platform::render::needs_backdrop), "setup {page:?} at {wname} asked for backdrop");
+        }
+
+        // SourceFilters with Check, Tristate, Text, Select, and Group filters.
+        let (_db, mut st) = pg::browse_state(true, Look::Classic, false);
+        desk(&mut st, w, h);
+        st.settings.frosted_glass = true;
+        st.browse_filters = vec![
+            manga_core::ui::SourceFilter::Header { name: "Status".into() },
+            manga_core::ui::SourceFilter::Checkbox { name: "Ongoing".into(), state: true },
+            manga_core::ui::SourceFilter::Tristate { name: "Completed".into(), state: 2 },
+            manga_core::ui::SourceFilter::Text { name: "Author".into(), state: String::new() },
+            manga_core::ui::SourceFilter::Select { name: "Order".into(), values: vec!["Popular".into(), "Latest".into()], state: 0 },
+        ];
+        st.filters_open.insert(4);
+        st.screen = Screen::SourceFilters;
+        let shapes = frame_shapes(&gl, &mut r, &mut pages, &mut st);
+        let bad = bad_shapes(&shapes, st.density);
+        assert!(bad.is_empty(), "source filters at {wname}: {bad:?}");
+        assert!(!shapes.iter().any(manga_platform::render::needs_backdrop), "source filters at {wname} asked for backdrop");
+    }
+}

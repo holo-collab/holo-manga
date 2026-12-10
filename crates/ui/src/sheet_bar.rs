@@ -26,7 +26,7 @@ pub(crate) fn draw_sheet_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
 /// One of the header's round controls: the kit's disc a shade lighter than the sheet (Modern),
 /// or the look's own capsule.
 fn round_control(batch: &mut Batch, pal: &Palette, d: f32, rect: manga_draw::Rect, fill: Fill, under: u32) {
-    if pal.round {
+    if pal.round && !pal.square {
         // The kit's X: a disc a shade lighter than the sheet (a soft grey one on a white sheet)
         // with the thin rim, not glass of its own, which reads as a hole in the sheet.
         let dark = glass::is_dark(pal);
@@ -39,9 +39,8 @@ fn round_control(batch: &mut Batch, pal: &Palette, d: f32, rect: manga_draw::Rec
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_sheet_bar_with(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, pal: &Palette, bar: &gp::SheetBar, title: &str, fill: Fill, under: u32, ends: BarEnds) {
-    let d = st.density;
+/// Draws the sheet bar's grabber handle, close/back button, and optional trailing dots button.
+pub(crate) fn draw_sheet_bar_chrome(batch: &mut Batch, pal: &Palette, d: f32, bar: &gp::SheetBar, fill: Fill, under: u32, ends: BarEnds) {
     if bar.grab.w > 0.0 {
         batch.rect(bar.grab, Rgba::hex(pal.off).with_alpha(pal.off_alpha), 2.5 * d);
     }
@@ -57,6 +56,22 @@ pub(crate) fn draw_sheet_bar_with(gl: &manga_platform::Gl, r: &mut Renderer, bat
         round_control(batch, pal, d, dots, fill, under);
         glass::draw_dots(batch, dots.x + dots.w * 0.5, dots.y + dots.h * 0.5, 24.0 * d, ink);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_sheet_bar_with(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, pal: &Palette, bar: &gp::SheetBar, title: &str, fill: Fill, under: u32, ends: BarEnds) {
+    let d = st.density;
+    draw_sheet_bar_chrome(batch, pal, d, bar, fill, under, ends);
     let em = pal.px(Role::Heading, d);
-    r.text(gl, batch, title, bar.title_x, label_baseline(bar.close.y, bar.close.h, em), em, bar.title_w, Rgba::hex(pal.text), pal.weight(Role::Heading));
+    let w = pal.weight(Role::Heading);
+    if r.measure(title, em, f32::MAX, w) <= bar.title_w {
+        r.text(gl, batch, title, bar.title_x, label_baseline(bar.close.y, bar.close.h, em), em, bar.title_w, Rgba::hex(pal.text), w);
+    } else {
+        let lines = crate::draw_ui::wrap_lines(r, title, em, bar.title_w, 2, w);
+        let pitch = 20.0 * d;
+        let top = bar.close.y + (bar.close.h - lines.len() as f32 * pitch) * 0.5;
+        for (i, line) in lines.iter().enumerate() {
+            r.text(gl, batch, line, bar.title_x, label_baseline(top + i as f32 * pitch, pitch, em), em, bar.title_w, Rgba::hex(pal.text), w);
+        }
+    }
 }

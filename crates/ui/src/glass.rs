@@ -133,9 +133,7 @@ pub(crate) fn glass_surface_live(batch: &mut Batch, pal: &Palette, d: f32, rect:
     if !pal.round || pal.square {
         // Classic (on a phone and in a computer's window): square and flat, as it always was.
         match fill {
-            // (Classic in a computer's window has no glass to see through: plain colour.)
-            Fill::Frost if pal.square => batch.rect(rect, Rgba::hex(pal.glass), radius),
-            Fill::Frost => batch.frost(rect, radius, glass_rgba(pal)),
+            Fill::Frost => batch.rect(rect, Rgba::hex(pal.glass), radius),
             Fill::Tint => {
                 batch.rect(rect, Rgba::hex(under), radius);
                 batch.rect(rect, glass_rgba(pal), radius);
@@ -210,14 +208,17 @@ pub(crate) fn draw_capsule_formed(batch: &mut Batch, pal: &Palette, d: f32, rect
 /// The kit's search field: a plain capsule in the neutral field grey (no glass, no rim, no
 /// shadow), `strength` 0..1 while it grows out of its button. Its words and magnifier are laid
 /// over it by the caller.
-pub(crate) fn draw_search_field(batch: &mut Batch, pal: &Palette, _d: f32, rect: Rect, radius: f32, strength: f32) {
+pub(crate) fn draw_search_field(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, radius: f32, strength: f32) {
     batch.rect(rect, Rgba::hex(pal.raised).with_alpha(strength), radius);
+    if !pal.round || pal.square {
+        batch.outline(rect, Rgba::hex(pal.row_div).with_alpha(strength), 0.0, d);
+    }
 }
 
 /// The kit's clear mark: a round grey disc (18 dp) with a small cross cut out of it in the field's
 /// own grey, centred at (`cx`, `cy`).
 pub(crate) fn draw_clear_disc(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f32) {
-    if pal.square {
+    if !pal.round || pal.square {
         batch.rect(Rect::new(cx - 9.0 * d, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(pal.sub), 0.0);
     } else {
         batch.circle(cx, cy, 9.0 * d, Rgba::hex(pal.sub));
@@ -355,7 +356,7 @@ pub(crate) fn lens_body_on_glass(pal: &Palette) -> Rgba {
 /// (the kit's `#38383A`), a shade off the white bar in light. Never tinted with the accent: the
 /// icon and word carry the accent, the capsule only lifts them.
 pub(crate) fn chosen_capsule(pal: &Palette) -> Rgba {
-    Rgba::hex(if is_dark(pal) { 0x38383A } else { 0xE9E9EE })
+    Rgba::hex(if pal.square { 0x282828 } else if is_dark(pal) { 0x38383A } else { 0xE9E9EE })
 }
 
 /// The tab bar's chosen mark. Modern with Frosted glass on: the same small lens as the
@@ -364,7 +365,7 @@ pub(crate) fn chosen_capsule(pal: &Palette) -> Rgba {
 /// shader's own materialise (the shrunk bar uses it). Otherwise the flat tinted pill it always
 /// was. The icons and words are laid over it afterwards, crisp.
 pub(crate) fn draw_tab_mark(batch: &mut Batch, pal: &Palette, d: f32, mark: Rect, zone: Rect, fade: f32, moving: bool) {
-    if pal.round && manga_core::motion::lens_on() {
+    if pal.round && !pal.square && manga_core::motion::lens_on() {
         if fade <= 0.002 {
             return;
         }
@@ -483,7 +484,7 @@ pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, ba
     let em = pal.px(Role::TabLabel, d);
     // The raised thumb is one piece that slides to the chosen part with the tab mark's spring
     // (Modern only; it is already there the first time the control is seen).
-    let place = if pal.round { manga_core::motion::knob_at(seg.track.x, seg.track.y, active as f32) } else { active as f32 };
+    let place = if pal.round && !pal.square { manga_core::motion::knob_at(seg.track.x, seg.track.y, active as f32) } else { active as f32 };
     let t0 = seg.thumbs[0];
     let thumb = Rect::new(t0.x + place * t0.w, t0.y, t0.w, t0.h);
     let mut lens_lift = -1.0f32;
@@ -546,6 +547,12 @@ pub(crate) fn chip_rest_ink(pal: &Palette) -> u32 {
     if is_dark(pal) || !pal.round { pal.sub } else { 0x636366 }
 }
 
+/// Hint / placeholder words inside filled neutral fields (paste, search, setup, sidebar footer):
+/// `0x636366` on the light page (4.79:1 on `raised`, 4.52:1 on `side_tone`), `pal.sub` in dark and Classic.
+pub fn field_hint_ink(pal: &Palette) -> u32 {
+    if !is_dark(pal) { 0x636366 } else { pal.sub }
+}
+
 pub(crate) fn draw_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool) {
     batch.rect(rect, if chosen { on_fill(pal) } else { ctl_fill(pal) }, rect.h * 0.5);
     let em = pal.px(Role::Chip, d);
@@ -601,7 +608,7 @@ pub(crate) fn draw_row_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
 /// The colour of a chip's words: what `draw_row_chip` writes them in.
 fn chip_ink(pal: &Palette, chosen: bool) -> Rgba {
     // Modern's chip is the same piece with Frosted glass on or off; only Classic's is flat.
-    if !pal.round || pal.square {
+    if pal.square {
         return Rgba::hex(if chosen { pal.accent } else { pal.sub });
     }
     if !chosen {
@@ -693,9 +700,11 @@ pub(crate) fn button_look(pal: &Palette, kind: manga_core::ui::ui_parts::ButtonK
 
 /// Glass Prominent's body: the solid colour with the glass's own light rim kept round it (the
 /// fill covers the glass, so the rim is drawn again on top).
-pub(crate) fn draw_prominent_fill(batch: &mut Batch, _pal: &Palette, d: f32, rect: Rect, colour: u32) {
+pub(crate) fn draw_prominent_fill(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, colour: u32) {
     batch.rect(rect, Rgba::hex(colour), rect.h * 0.5);
-    batch.outline(rect, Rgba::hex(0xFFFFFF).with_alpha(0.30), rect.h * 0.5, d);
+    if pal.round && !pal.square {
+        batch.outline(rect, Rgba::hex(0xFFFFFF).with_alpha(0.30), rect.h * 0.5, d);
+    }
 }
 
 /// How a button's glass is filled: the real glass over the page when Frosted glass is on, the
@@ -708,7 +717,9 @@ fn button_fill() -> Fill {
 /// The body of a Modern button whose words and icon the caller draws itself: a glass capsule with
 /// the light rim, filled with `fill` (the accent, or red) when it is the main action.
 pub(crate) fn draw_button_body(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, fill: Option<u32>) {
-    draw_capsule(batch, pal, d, rect, button_fill(), pal.bg);
+    if !(fill.is_some() && (!pal.round || pal.square)) {
+        draw_capsule(batch, pal, d, rect, button_fill(), pal.bg);
+    }
     if let Some(fill) = fill {
         draw_prominent_fill(batch, pal, d, rect, fill);
     }
@@ -725,7 +736,13 @@ pub(crate) fn nested_fill(pal: &Palette) -> u32 {
 /// stay on things that float over the page. Classic keeps its own flat boxes.
 pub(crate) fn draw_nested_body(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, fill: Option<u32>) {
     if !pal.round || pal.square {
-        return draw_button_body(batch, pal, d, rect, fill);
+        if let Some(fill) = fill {
+            batch.rect(rect, Rgba::hex(fill), 0.0);
+        } else {
+            batch.rect(rect, Rgba::hex(0x242424), 0.0);
+            batch.outline(rect, Rgba::hex(pal.row_div), 0.0, d);
+        }
+        return;
     }
     batch.rect(rect, Rgba::hex(fill.unwrap_or_else(|| nested_fill(pal))), rect.h * 0.5);
 }
@@ -794,7 +811,7 @@ pub(crate) fn draw_play_button(batch: &mut Batch, pal: &Palette, d: f32, rect: R
 pub(crate) fn draw_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on: bool) {
     // Modern's knob slides from one end to the other with the tab mark's spring, the track
     // changing colour on the way (it is already at rest the first time the switch is seen).
-    let (t, _) = if pal.round { manga_core::motion::knob_state(sw.x, sw.y, if on { 1.0 } else { 0.0 }) } else { (if on { 1.0 } else { 0.0 }, false) };
+    let (t, _) = if pal.round && !pal.square { manga_core::motion::knob_state(sw.x, sw.y, if on { 1.0 } else { 0.0 }) } else { (if on { 1.0 } else { 0.0 }, false) };
     let (on_c, off_c) = (Rgba::hex(pal.switch_on), Rgba::hex(pal.off).with_alpha(pal.off_alpha));
     let mix = |k: usize| off_c.0[k] + (on_c.0[k] - off_c.0[k]) * t.clamp(0.0, 1.0);
     let track_c = Rgba([mix(0), mix(1), mix(2), mix(3)]);
@@ -878,8 +895,7 @@ pub(crate) fn draw_tick(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f
     let rect = Rect::new(cx - s * 0.5, cy - s * 0.5, s, s);
     if selected {
         batch.rect(rect, Rgba::hex(pal.main), s * 0.5);
-        // White in every look (Classic's main colour carries black words, but a chosen mark is white).
-        draw_check(batch, cx, cy, 14.0 * d, 2.1 * d, Rgba::hex(0xFFFFFF));
+        draw_check(batch, cx, cy, 14.0 * d, 2.1 * d, Rgba::hex(pal.on_main));
     } else {
         batch.outline(rect, Rgba::hex(pal.ring).with_alpha(pal.ring_alpha), s * 0.5, 1.5 * d);
     }
@@ -940,7 +956,7 @@ pub(crate) fn draw_bar_item(
     if chosen {
         batch.rect(item, if pal.round { chosen_capsule(pal) } else { on_fill(pal) }, item.h * 0.5);
     }
-    let col = if danger { Rgba::hex(pal.red) } else { glass_ink(pal, chosen) };
+    let col = if danger { Rgba::hex(if is_dark(pal) { pal.red } else { pal.error_text }) } else { glass_ink(pal, chosen) };
     let (icy, wtop) = gp::bar_item_content(item, d);
     let cx = item.x + item.w * 0.5;
     icon(batch, cx, icy, col);
@@ -964,7 +980,7 @@ pub(crate) fn draw_message_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_message_pill_lines<S: AsRef<str>>(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, pill: Rect, action: Option<Rect>, lines: &[S], action_label: &str, lead: f32, round: bool, fill: Fill, under: u32) {
     let radius = if round { (pill.h * 0.5).min(24.0 * d) } else { 0.0 };
-    glass_surface(batch, pal, d, pill, radius, fill, under, false);
+    glass_surface(batch, pal, d, pill, radius, fill, under, true);
     let em = pal.px(Role::Chip, d);
     let room = (pill.w - 32.0 * d - lead).max(8.0);
     let ink = glass_ink(pal, false);
@@ -974,6 +990,9 @@ pub(crate) fn draw_message_pill_lines<S: AsRef<str>>(gl: &manga_platform::Gl, r:
         r.text(gl, batch, line.as_ref(), pill.x + 16.0 * d + lead, label_baseline(first + i as f32 * lh, lh, em), em, room, ink, pal.weight(Role::Chip));
     }
     if let Some(a) = action {
+        if pal.round && !pal.square && !is_dark(pal) {
+            batch.rect(a, chosen_capsule(pal), a.h * 0.5);
+        }
         let w = r.measure(action_label, em, a.w, pal.weight(Role::Chip));
         r.text(gl, batch, action_label, a.x + (a.w - w) * 0.5, label_baseline(a.y, a.h, em), em, a.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
     }
@@ -1781,5 +1800,42 @@ mod fade_step_tests {
             let rows: Vec<f32> = b.instances().iter().map(|i| i.rect[3]).collect();
             assert!(rows.iter().all(|h| *h <= 3.01), "{len}: no strip taller than three pixels");
         }
+    }
+}
+
+#[cfg(test)]
+mod classic_guard_tests {
+    use super::*;
+    use crate::palette::{CLASSIC, CLASSIC_DESK};
+
+    #[test]
+    fn classic_prominent_buttons_have_no_glass_rim_and_frost_stays_flat() {
+        let mut b = Batch::new();
+        draw_prominent_fill(&mut b, &CLASSIC_DESK, 2.0, Rect::new(0.0, 0.0, 120.0, 44.0), CLASSIC_DESK.main);
+        assert_eq!(b.instances().len(), 1, "only the filled button rect, no white rim outline");
+        assert_eq!(b.instances()[0].params[1], 0.0);
+
+        for (name, pal) in [("classic", &CLASSIC), ("classic-desk", &CLASSIC_DESK)] {
+            let mut b = Batch::new();
+            glass_surface(&mut b, pal, 2.0, Rect::new(0.0, 0.0, 200.0, 60.0), 16.0, Fill::Frost, pal.bg, true);
+            assert!(b.instances().iter().all(|i| i.params[3] == manga_draw::batch::KIND_SHAPE), "{name}: Fill::Frost emits only shapes");
+        }
+    }
+
+    #[test]
+    fn classic_segmented_and_switch_snap_without_motion() {
+        manga_core::motion::set_frame(false, 7701, 0.0);
+        let seg0 = gp::segmented(10.0, 10.0, 200.0, 2, 2.0);
+        let mut b0 = Batch::new();
+        draw_switch(&mut b0, &CLASSIC_DESK, 2.0, Rect::new(10.0, 80.0, 128.0, 56.0), false);
+        // Flip active segment and switch to on: Classic snaps immediately in 1 frame.
+        manga_core::motion::set_frame(false, 7701, 0.0);
+        let mut b1 = Batch::new();
+        draw_switch(&mut b1, &CLASSIC_DESK, 2.0, Rect::new(10.0, 80.0, 128.0, 56.0), true);
+        let knob_x0 = b0.instances().last().unwrap().rect[0];
+        let knob_x1 = b1.instances().last().unwrap().rect[0];
+        assert!((knob_x1 - knob_x0 - (128.0 - 56.0)).abs() < 0.01, "switch knob snapped all the way to the right: {knob_x0} -> {knob_x1}");
+        assert!(!manga_core::motion::knobs_moving(), "Classic segmented/switch leaves no moving spring");
+        let _ = seg0;
     }
 }

@@ -109,7 +109,11 @@ pub(crate) fn draw_row_highlight(batch: &mut Batch, pal: &Palette, d: f32, rect:
 
 /// Grey of trailing row marks (`>` and up/down pick arrows).
 pub(crate) fn row_mark_colour(pal: &Palette) -> Rgba {
-    Rgba::hex(if crate::glass::is_dark(pal) { 0x5A5A5E } else { 0xC4C4C6 })
+    if pal.round && !pal.square {
+        Rgba::hex(if crate::glass::is_dark(pal) { 0x5A5A5E } else { 0xC4C4C6 })
+    } else {
+        Rgba::hex(pal.sub)
+    }
 }
 
 /// Thin `>` chevron 6.5 wide x 11.5 tall whose tip is at `tip_x`.
@@ -178,7 +182,7 @@ pub(crate) fn draw_tick(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f
     let rect = Rect::new(cx - s * 0.5, cy - s * 0.5, s, s);
     if selected {
         batch.rect(rect, Rgba::hex(pal.accent), 0.0);
-        crate::glass::draw_check(batch, cx, cy, 14.0 * d, 2.1 * d, Rgba::hex(0xFFFFFF));
+        crate::glass::draw_check(batch, cx, cy, 14.0 * d, 2.1 * d, Rgba::hex(pal.on_main));
     } else {
         batch.outline(rect, Rgba::hex(pal.sub), 0.0, 1.8 * d);
     }
@@ -187,7 +191,7 @@ pub(crate) fn draw_tick(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f
 /// A 21 dp circular check badge with a subtle tinted fill and outline around `(cx, cy)`.
 pub(crate) fn draw_check_circle(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
     batch.rect(Rect::new(cx - 10.5 * d, cy - 10.5 * d, 21.0 * d, 21.0 * d), col.with_alpha(0.18), 10.5 * d);
-    batch.outline_raw(Rect::new(cx - 10.5 * d, cy - 10.5 * d, 21.0 * d, 21.0 * d), col, 10.5 * d, 1.6 * d);
+    batch.outline(Rect::new(cx - 10.5 * d, cy - 10.5 * d, 21.0 * d, 21.0 * d), col, 10.5 * d, 1.6 * d);
     crate::glass::draw_check(batch, cx, cy, 12.0 * d, 1.8 * d, col);
 }
 
@@ -211,12 +215,12 @@ pub(crate) fn draw_tri_tick(batch: &mut Batch, pal: &Palette, x: f32, cy: f32, d
     match state {
         1 => {
             batch.rect(b, Rgba::hex(pal.accent), rad);
-            crate::glass::draw_check(batch, x + 9.0 * d, cy, 13.0 * d, 2.2 * d, Rgba::hex(0xFFFFFF));
+            crate::glass::draw_check(batch, x + 9.0 * d, cy, 13.0 * d, 2.2 * d, Rgba::hex(pal.on_main));
         }
         2 => {
             batch.rect(b, Rgba::hex(pal.error_text), rad);
-            batch.stroke(x + 5.0 * d, cy - 4.0 * d, x + 13.0 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(0xFFFFFF));
-            batch.stroke(x + 13.0 * d, cy - 4.0 * d, x + 5.0 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(0xFFFFFF));
+            batch.stroke(x + 5.0 * d, cy - 4.0 * d, x + 13.0 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(pal.on_main));
+            batch.stroke(x + 13.0 * d, cy - 4.0 * d, x + 5.0 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(pal.on_main));
         }
         _ => batch.outline(b, Rgba::hex(pal.sub), rad, 1.8 * d),
     }
@@ -272,7 +276,7 @@ pub(crate) fn draw_paste_field(gl: &manga_platform::Gl, r: &mut Renderer, batch:
     let room = rect.w - 2.0 * pad;
     let weight = pal.weight(Role::RowTitle);
     let shown = words.iter().find(|w| r.measure(w, em, f32::MAX, weight) <= room).unwrap_or(&words[words.len() - 1]);
-    r.text(gl, batch, shown, rect.x + pad, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(pal.sub), weight);
+    r.text(gl, batch, shown, rect.x + pad, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(crate::glass::field_hint_ink(pal)), weight);
 }
 
 /// A nested or bare button body with glass rim (delegating to `glass::draw_button_body`).
@@ -514,10 +518,14 @@ pub(crate) fn draw_choice_pill(batch: &mut Batch, pal: &Palette, d: f32, glass_r
 /// A flat choice chip inside a card (no glass rim): accent-filled when `chosen` (dimmed when disabled).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_card_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool, enabled: bool) {
-    let fade = if enabled { 1.0 } else { 0.5 };
-    let fill = if chosen { Rgba::hex(pal.accent).with_alpha(fade) } else { Rgba::hex(pal.placeholder) };
+    let (fill, ink) = if chosen && enabled {
+        (Rgba::hex(pal.main), Rgba::hex(pal.on_main))
+    } else if chosen {
+        (Rgba::hex(pal.placeholder), Rgba::hex(pal.text).with_alpha(0.65))
+    } else {
+        (Rgba::hex(pal.placeholder), Rgba::hex(if enabled { pal.nav_idle } else { pal.sub }))
+    };
     batch.rect(rect, fill, pill_r(pal, rect.h));
-    let ink = Rgba::hex(if chosen { pal.on_accent } else { pal.nav_idle });
     crate::glass::draw_button_label(gl, r, batch, pal, d, rect, label, Role::Chip, ink);
 }
 

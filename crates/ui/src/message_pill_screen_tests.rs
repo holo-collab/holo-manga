@@ -99,3 +99,33 @@ fn the_first_open_hint_zones_use_modern_shapes_and_colours_not_classic_blue_and_
     let rounded: Vec<_> = classic.iter().filter(|i| i.params[3] == manga_draw::batch::KIND_SHAPE && i.rect[3] > 20.0 && i.rect[2] > 40.0 && i.params[0] > 0.01).map(|i| i.rect).collect();
     assert!(rounded.is_empty(), "Classic's zones are square: {rounded:?}");
 }
+
+#[test]
+fn modern_light_message_pill_uses_wide_frost_and_action_capsule() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    let (_db, mut st) = crate::pages_screen_tests::base(false, Look::Modern);
+    st.settings.frosted_glass = true;
+    st.screen = Screen::Main(manga_core::ui::MainTab::More);
+    st.toast_with("Needs a setup first", ToastAction::TranslateSettings);
+    let mut batch = Batch::new();
+    manga_platform::render::settle_frames(16, |_| {
+        st.advance_motion_ms(50.0);
+        draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+        r.wants_redraw()
+    });
+    let bar_top = st.nav_bar_rect().y;
+    let glass: Vec<_> = batch.instances().iter().filter(|i| i.params[3] == KIND_GLASS && i.rect[1] + i.rect[3] <= bar_top && i.rect[1] > bar_top - 400.0).collect();
+    assert_eq!(glass.len(), 1, "one message pill glass piece");
+    assert!((glass[0].extra[2] + manga_draw::glass::LIGHT_BAR_FROST).abs() < 0.01, "expected LIGHT_BAR_FROST encoding, got {}", glass[0].extra[2]);
+    let action = st.toast_pill_rects().and_then(|(_, a)| a).expect("action pill rect");
+    let has_cap = batch.instances().iter().any(|i| {
+        i.params[3] == manga_draw::batch::KIND_SHAPE
+            && (i.rect[0] - action.x).abs() < 1.0
+            && (i.rect[1] - action.y).abs() < 1.0
+            && (i.rect[2] - action.w).abs() < 1.0
+    });
+    assert!(has_cap, "Modern Light message pill draws action capsule behind button text");
+}

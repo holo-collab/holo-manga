@@ -23,6 +23,8 @@ pub struct DrawnText {
     pub baseline: f32,
     pub em_px: f32,
     pub width: f32,
+    pub max_w: f32,
+    pub truncated: bool,
 }
 
 thread_local! {
@@ -574,7 +576,15 @@ impl Renderer {
         let width = line.width + spacing_px * line.glyphs.len().saturating_sub(1) as f32;
         TEXT_LOG.with(|l| {
             if let Some(v) = l.borrow_mut().as_mut() {
-                v.push(DrawnText { text: s.to_string(), x, baseline, em_px, width });
+                v.push(DrawnText {
+                    text: s.to_string(),
+                    x,
+                    baseline,
+                    em_px,
+                    width,
+                    max_w,
+                    truncated: line.truncated,
+                });
             }
         });
         // Out of time this frame and this line needs new letters: next frame.

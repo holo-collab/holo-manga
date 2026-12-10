@@ -90,16 +90,42 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let cw = r.measure(spec.count, cem, f.panel.w * 0.5, pal.weight(Role::RowDesc));
     // The heading, and the count at the other end, both the corner gap from the panel's side.
     let count_x = f.panel.x + f.panel.w - gp::SIDE_DP * d - cw;
+    let title_w = pal.weight(Role::Heading);
+    let title_full = r.measure(spec.title, em, f32::MAX, title_w);
     if let Some(mut bar) = f.bar {
-        if !spec.count.is_empty() {
+        if spec.count.is_empty() {
+            crate::sheet_bar::draw_sheet_bar_with(gl, r, batch, st, pal, &bar, spec.title, spec.bar_fill, spec.bar_under, spec.ends);
+        } else if bar.title_x + title_full + 10.0 * d <= count_x {
             bar.title_w = bar.title_w.min((count_x - bar.title_x - 8.0 * d).max(1.0));
+            crate::sheet_bar::draw_sheet_bar_with(gl, r, batch, st, pal, &bar, spec.title, spec.bar_fill, spec.bar_under, spec.ends);
+            r.text(gl, batch, spec.count, count_x, label_baseline(bar.close.y, bar.close.h, cem), cem, cw + 2.0, soft, pal.weight(Role::RowDesc));
+        } else if title_full <= bar.title_w {
+            crate::sheet_bar::draw_sheet_bar_chrome(batch, pal, d, &bar, spec.bar_fill, spec.bar_under, spec.ends);
+            r.text(gl, batch, spec.title, bar.title_x, label_baseline(bar.close.y + 2.0 * d, 22.0 * d, em), em, bar.title_w, Rgba::hex(pal.text), title_w);
+            r.text(gl, batch, spec.count, bar.title_x, label_baseline(bar.close.y + 24.0 * d, 18.0 * d, cem), cem, bar.title_w, soft, pal.weight(Role::RowDesc));
+        } else {
+            crate::sheet_bar::draw_sheet_bar_with(gl, r, batch, st, pal, &bar, spec.title, spec.bar_fill, spec.bar_under, spec.ends);
         }
-        crate::sheet_bar::draw_sheet_bar_with(gl, r, batch, st, pal, &bar, spec.title, spec.bar_fill, spec.bar_under, spec.ends);
-        r.text(gl, batch, spec.count, count_x, label_baseline(bar.close.y, bar.close.h, cem), cem, cw + 2.0, soft, pal.weight(Role::RowDesc));
     } else {
         let x = f.head.x;
-        r.text(gl, batch, spec.title, x, label_baseline(f.head.y, f.head.h, em), em, count_x - x - 8.0 * d, Rgba::hex(pal.text), pal.weight(Role::Heading));
-        r.text(gl, batch, spec.count, count_x, label_baseline(f.head.y, f.head.h, cem), cem, cw + 2.0, soft, pal.weight(Role::RowDesc));
+        let same_line_w = count_x - x - 10.0 * d;
+        if spec.count.is_empty() || title_full <= same_line_w {
+            let max_w = if spec.count.is_empty() { f.head.w } else { count_x - x - 8.0 * d };
+            r.text(gl, batch, spec.title, x, label_baseline(f.head.y, f.head.h, em), em, max_w, Rgba::hex(pal.text), title_w);
+            if !spec.count.is_empty() {
+                r.text(gl, batch, spec.count, count_x, label_baseline(f.head.y, f.head.h, cem), cem, cw + 2.0, soft, pal.weight(Role::RowDesc));
+            }
+        } else if title_full <= f.head.w {
+            r.text(gl, batch, spec.title, x, label_baseline(f.head.y - 3.0 * d, 20.0 * d, em), em, f.head.w, Rgba::hex(pal.text), title_w);
+            r.text(gl, batch, spec.count, x, label_baseline(f.head.y + 17.0 * d, 15.0 * d, cem), cem, f.head.w, soft, pal.weight(Role::RowDesc));
+        } else {
+            let lines = crate::draw_ui::wrap_lines(r, spec.title, em, f.head.w, 2, title_w);
+            let pitch = 20.0 * d;
+            let top = f.head.y + (f.head.h - lines.len() as f32 * pitch) * 0.5;
+            for (i, line) in lines.iter().enumerate() {
+                r.text(gl, batch, line, x, label_baseline(top + i as f32 * pitch, pitch, em), em, f.head.w, Rgba::hex(pal.text), title_w);
+            }
+        }
     }
 
     let (tem, dem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
@@ -161,7 +187,7 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
             ListEnd::None => None,
             ListEnd::Chevron => gp::row_grid(row, gp::RowLead::None, gp::RowEnd::Glyph, d).end,
             ListEnd::Button(w) => {
-                let wd = r.measure(w, pal.px(Role::Button, d), 84.0 * d, pal.weight(Role::Button)) + 32.0 * d;
+                let wd = r.measure(w, pal.px(Role::Button, d), 180.0 * d, pal.weight(Role::Button)) + 32.0 * d;
                 gp::row_grid(row, gp::RowLead::None, gp::RowEnd::Button(wd), d).end
             }
         };

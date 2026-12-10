@@ -105,6 +105,9 @@ impl AppState {
         let lang = language_name(&ext.lang);
         // A short form of the language (a word or its code) keeps it on a row with little room.
         let short = if ext.lang == "all" { "Multiple".to_string() } else { ext.lang.to_uppercase() };
+        if ext.version.trim().is_empty() {
+            return vec![lang.to_string(), short];
+        }
         match Self::installed_version_name(ext) {
             Some(old) if ext.installed_code > 0 && ext.code > ext.installed_code => {
                 vec![
@@ -379,13 +382,19 @@ impl AppState {
     /// and for an installed row the small round more button left of it. Measured from the top
     /// of the row at `row_top`. Drawing and taps both use this.
     pub fn ext_row_buttons(&self, cx: f32, cw: f32, row_top: f32, installed: bool) -> (Rect, Option<Rect>) {
+        self.ext_row_buttons_for_w(cx, cw, row_top, installed, 0.0)
+    }
+
+    /// The extension row's action and optional more buttons, widening the main button to `min_w_dp` when needed.
+    pub fn ext_row_buttons_for_w(&self, cx: f32, cw: f32, row_top: f32, installed: bool, min_w_dp: f32) -> (Rect, Option<Rect>) {
         let d = self.density;
         let row_h = self.ext_row_dp() * d;
         // The glass groups (both looks) and Modern's rows sit inside their card by the same shift.
-        let sh = if self.modern_look() || self.glass_page() { ui_parts::OLD_ROW_SHIFT_DP * d } else { 0.0 };
-        let w = if self.glass_page() { 68.0 } else { 80.0 } * d;
+        let sh = if self.modern() || self.glass_page() { ui_parts::OLD_ROW_SHIFT_DP * d } else { 0.0 };
+        let base_w: f32 = if self.glass_page() { 68.0 } else { 80.0 };
+        let w = base_w.max(min_w_dp) * d;
         let x = cx + cw - 14.0 * d - sh - w;
-        let h = if self.modern_look() { 36.0 } else { 30.0 } * d;
+        let h = 36.0 * d;
         let main = Rect::new(x, row_top + (row_h - h) * 0.5, w, h);
         // The more button is only its three dots (a plain glyph); its touch area is larger.
         let more = installed.then(|| Rect::new(x - EXT_ROW_MORE_GAP_DP * d - EXT_MORE_W_DP * d, main.y, EXT_MORE_W_DP * d, h));
@@ -487,5 +496,30 @@ impl AppState {
         } else {
             format!("{} here and paste the address of {what}", if self.desktop { "Click" } else { "Tap" })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_version_omits_v_prefix_in_ext_row_subtitle() {
+        let ext = RepoExtension {
+            name: "Northwind Reader".into(),
+            pkg: "p.0.0".into(),
+            apk: String::new(),
+            lang: "en".into(),
+            code: 1,
+            version: String::new(),
+            nsfw: 0,
+            repo_base_url: String::new(),
+            installed_code: 1,
+            installed_version: String::new(),
+            source_ids: Vec::new(),
+            kind: 0,
+            stand_in: false,
+        };
+        assert_eq!(AppState::ext_row_subtitle(&ext, 0), "English");
     }
 }

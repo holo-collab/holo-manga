@@ -90,7 +90,8 @@ impl Prompt {
         if st.modern() {
             // Modern's text box is the app's own alert with a field: the page's colours.
             let pal = manga_ui::palette::palette(st);
-            return Ink { text: pal.text, hint: pal.sub, caret: pal.accent, select: Rgba::hex(pal.accent).with_alpha(0.35) };
+            let hint = if !st.dark() { 0x636366 } else { pal.sub };
+            return Ink { text: pal.text, hint, caret: pal.accent, select: Rgba::hex(pal.accent).with_alpha(0.35) };
         }
         Ink { text: TEXT, hint: MUTED, caret: ACCENT, select: Rgba::hex(ACCENT).with_alpha(0.35) }
     }
@@ -102,7 +103,7 @@ impl Prompt {
         (self.inline.is_none() && st.modern()).then(|| {
             // Centred in the free area, as the drawing does.
             let (top, room) = st.question_area();
-            st.text_box_rects(&self.error, room).moved(top)
+            st.text_box_rects_titled(&self.title, &self.error, room).moved(top)
         })
     }
 
@@ -697,7 +698,7 @@ mod tests {
         for mode in [ThemeMode::Dark, ThemeMode::Light] {
             st.settings.theme_mode = mode;
             let pal = palette(&st);
-            assert_eq!((d.ink(&st).text, d.ink(&st).hint, d.ink(&st).caret), (pal.text, pal.sub, pal.accent), "{mode:?}");
+            assert_eq!((d.ink(&st).text, d.ink(&st).hint, d.ink(&st).caret), (pal.text, st.search_ink().1, pal.accent), "{mode:?}");
         }
     }
 

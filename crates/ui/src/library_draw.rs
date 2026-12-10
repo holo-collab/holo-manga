@@ -514,6 +514,11 @@ pub(crate) fn draw_mini_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
     let pal = palette(st);
     let d = st.density;
     glass::draw_bar(batch, pal, d, bar, bar_glass(st), bg(st));
+    if pal.round && !pal.square && !glass::is_dark(pal) {
+        let pad = manga_core::ui::glass_parts::BAR_PAD_DP * d;
+        let inset = Rect::new(bar.x + pad, bar.y + pad, (bar.w - 2.0 * pad).max(0.0), (bar.h - 2.0 * pad).max(0.0));
+        batch.rect(inset, glass::chosen_capsule(pal), inset.h * 0.5);
+    }
     let col = glass::glass_ink(pal, true);
     draw_tab_icon_filled(batch, active, bar.x + manga_core::ui::mini_icon_cx(d), bar.y + bar.h * 0.5, d, crate::draw_ui::BAR_ICON_FILLED_DP, col);
     let em = pal.px(MINI_ROLE, d);

@@ -9,6 +9,20 @@ use manga_platform::fonts::Weight;
 use manga_platform::render::Renderer;
 use serde_json::{Value, json};
 
+struct PanelStyle {
+    scrim: Rgba,
+    panel: Rgba,
+    border: Rgba,
+    row_div: Rgba,
+    text: Rgba,
+    disabled: Rgba,
+    sub: Rgba,
+    heading: Rgba,
+    accent: Rgba,
+    panel_r: f32,
+    box_r: f32,
+}
+
 const ROW_H: f32 = 60.0;
 const HEADING_H: f32 = 40.0;
 const TOP_H: f32 = 56.0;
@@ -303,29 +317,63 @@ impl SettingsPanel {
         Hit::Panel
     }
 
+    fn style(st: &AppState) -> PanelStyle {
+        let pal = manga_ui::palette::palette(st);
+        if !pal.round || pal.square {
+            return PanelStyle {
+                scrim: Rgba::hex(0x000000).with_alpha(0.6),
+                panel: Rgba::hex(0x141414),
+                border: Rgba::hex(0x262626),
+                row_div: Rgba::hex(0x1C1C1C),
+                text: Rgba::hex(0xF5F5F5),
+                disabled: Rgba::hex(0x626262),
+                sub: Rgba::hex(0x9A9A9A),
+                heading: Rgba::hex(0x33B5E5),
+                accent: Rgba::hex(0x33B5E5),
+                panel_r: 0.0,
+                box_r: 0.0,
+            };
+        }
+        let dark = st.dark();
+        PanelStyle {
+            scrim: Rgba::hex(pal.scrim).with_alpha(pal.scrim_alpha),
+            panel: Rgba::hex(pal.menu),
+            border: Rgba::hex(pal.div),
+            row_div: Rgba::hex(pal.row_div),
+            text: Rgba::hex(pal.text),
+            disabled: Rgba::hex(if !dark { 0x636366 } else { pal.dim }).with_alpha(0.55),
+            sub: Rgba::hex(pal.sub),
+            heading: Rgba::hex(pal.sub),
+            accent: Rgba::hex(pal.accent),
+            panel_r: pal.r_card,
+            box_r: 4.0,
+        }
+    }
+
     pub fn draw(&self, gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
         let d = st.density;
+        let sty = Self::style(st);
         batch.clear();
-        batch.rect(Rect::new(0.0, 0.0, st.window_w(), st.height), Rgba::hex(0x000000).with_alpha(0.6), 0.0);
+        batch.rect(Rect::new(0.0, 0.0, st.window_w(), st.height), sty.scrim, 0.0);
         let f = self.frame(st.window_w(), room_h(st), d);
-        batch.rect(f, Rgba::hex(0x141414), 0.0);
-        batch.outline(f, Rgba::hex(0x262626), 0.0, 1.0 * d);
+        batch.rect(f, sty.panel, sty.panel_r * d);
+        batch.outline(f, sty.border, sty.panel_r * d, 1.0 * d);
         let pad = 20.0 * d;
         let heading = match self.choosing.and_then(|i| self.rows.get(i)) {
             Some(row) => row.title.clone(),
             None => format!("{} settings", self.title),
         };
-        r.text(gl, batch, &heading, f.x + pad, f.y + 35.0 * d, 18.0 * d, f.w - 2.0 * pad - TOP_H * d, Rgba::hex(0xF5F5F5), Weight::Regular);
+        r.text(gl, batch, &heading, f.x + pad, f.y + 35.0 * d, 18.0 * d, f.w - 2.0 * pad - TOP_H * d, sty.text, Weight::Regular);
         // The close cross.
         let cw = r.measure("✕", 18.0 * d, 40.0 * d, Weight::Regular);
-        r.text(gl, batch, "✕", f.x + f.w - (TOP_H * d + cw) / 2.0, f.y + 35.0 * d, 18.0 * d, 40.0 * d, Rgba::hex(0xC8C8C8), Weight::Regular);
-        batch.rect(Rect::new(f.x, f.y + TOP_H * d - d, f.w, d), Rgba::hex(0x262626), 0.0);
+        r.text(gl, batch, "✕", f.x + f.w - (TOP_H * d + cw) / 2.0, f.y + 35.0 * d, 18.0 * d, 40.0 * d, sty.sub, Weight::Regular);
+        batch.rect(Rect::new(f.x, f.y + TOP_H * d - d, f.w, d), sty.border, 0.0);
         let list_top = f.y + TOP_H * d;
         let list_bottom = f.y + f.h - 8.0 * d;
         let shown = self.shown();
         if shown.is_empty() {
             let note = if self.error.is_empty() { "This source has no settings." } else { self.error.as_str() };
-            r.text(gl, batch, note, f.x + pad, list_top + 34.0 * d, 14.0 * d, f.w - 2.0 * pad, Rgba::hex(0x9A9A9A), Weight::Regular);
+            r.text(gl, batch, note, f.x + pad, list_top + 34.0 * d, 14.0 * d, f.w - 2.0 * pad, sty.sub, Weight::Regular);
         }
         let mut top = list_top - self.scroll;
         for (i, (title, summary, mark)) in shown.iter().enumerate() {
@@ -333,26 +381,26 @@ impl SettingsPanel {
             // Only whole lines: nothing spills past the panel's edges.
             if top >= list_top - 0.5 && top + lh <= list_bottom + 0.5 {
                 let enabled = self.choosing.is_some() || self.rows.get(i).is_none_or(|r| r.enabled);
-                let ink = if enabled { 0xF5F5F5 } else { 0x626262 };
+                let ink = if enabled { sty.text } else { sty.disabled };
                 if self.is_heading(i) {
-                    r.text(gl, batch, &title.to_uppercase(), f.x + pad, top + 26.0 * d, 12.0 * d, f.w - 2.0 * pad, Rgba::hex(0x33B5E5), Weight::Bold);
+                    r.text(gl, batch, &title.to_uppercase(), f.x + pad, top + 26.0 * d, 12.0 * d, f.w - 2.0 * pad, sty.heading, Weight::Bold);
                 } else {
                     let right = if mark.is_some() { 56.0 * d } else { 0.0 };
                     let one_line = summary.is_empty();
                     let ty = if one_line { top + lh / 2.0 + 5.0 * d } else { top + 25.0 * d };
-                    r.text(gl, batch, title, f.x + pad, ty, 15.0 * d, f.w - 2.0 * pad - right, Rgba::hex(ink), Weight::Regular);
+                    r.text(gl, batch, title, f.x + pad, ty, 15.0 * d, f.w - 2.0 * pad - right, ink, Weight::Regular);
                     if !one_line {
-                        r.text(gl, batch, summary, f.x + pad, top + 45.0 * d, 12.5 * d, f.w - 2.0 * pad - right, Rgba::hex(0x9A9A9A), Weight::Regular);
+                        r.text(gl, batch, summary, f.x + pad, top + 45.0 * d, 12.5 * d, f.w - 2.0 * pad - right, sty.sub, Weight::Regular);
                     }
                     if let Some(on) = mark {
                         let b = Rect::new(f.x + f.w - pad - 20.0 * d, top + lh / 2.0 - 10.0 * d, 20.0 * d, 20.0 * d);
                         if *on {
-                            batch.rect(b, Rgba::hex(0x33B5E5), 0.0);
+                            batch.rect(b, sty.accent, sty.box_r * d);
                         } else {
-                            batch.outline(b, Rgba::hex(0x9A9A9A), 0.0, 1.5 * d);
+                            batch.outline(b, sty.sub, sty.box_r * d, 1.5 * d);
                         }
                     }
-                    batch.rect(Rect::new(f.x + pad, top + lh - d, f.w - 2.0 * pad, d), Rgba::hex(0x1C1C1C), 0.0);
+                    batch.rect(Rect::new(f.x + pad, top + lh - d, f.w - 2.0 * pad, d), sty.row_div, 0.0);
                 }
             }
             top += lh;
@@ -487,5 +535,25 @@ mod shape_tests {
         assert!(f.h < h - 64.0 * d, "cut to the lines that fit");
         p.big = false;
         assert_eq!(p.frame(w, h, d).h, h - 64.0 * d);
+    }
+
+    #[test]
+    fn settings_panel_style_follows_look_and_light_mode() {
+        use manga_core::model::{Look, ThemeMode};
+        let mut st = AppState::new(1.0);
+        st.settings.look = Look::Modern;
+        st.settings.theme_mode = ThemeMode::Light;
+        let light = SettingsPanel::style(&st);
+        let lum = |c: Rgba| 0.299 * c.0[0] + 0.587 * c.0[1] + 0.114 * c.0[2];
+        assert!(lum(light.panel) > 0.7, "Modern Light panel must be bright");
+        assert!(lum(light.text) < 0.2, "Modern Light text must be dark");
+        assert!(lum(light.border) > 0.5, "Modern Light border must not leak dark chrome");
+        assert!(light.panel_r > 0.0 && light.box_r > 0.0, "Modern Light panel is rounded");
+
+        st.settings.look = Look::Classic;
+        let classic = SettingsPanel::style(&st);
+        assert!(lum(classic.panel) < 0.2, "Classic panel stays dark");
+        assert_eq!(classic.panel_r, 0.0, "Classic panel stays square");
+        assert_eq!(classic.box_r, 0.0, "Classic checkboxes stay square");
     }
 }

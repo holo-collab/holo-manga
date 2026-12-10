@@ -214,4 +214,6 @@ fn about_names_the_graphics_system_a_computer_really_uses() {
     let mut phone = AppState::new(3.0);
     phone.width = 1080.0;
     assert_eq!(renderer(&phone), "OpenGL ES 3.0", "the phone is unchanged");
+    let rows = phone.settings_rows(SettingsSection::About);
+    assert!(rows[..3].iter().all(|r| matches!(r.2, SetRowKind::Info)), "About info rows should not show disclosure chevrons");
 }

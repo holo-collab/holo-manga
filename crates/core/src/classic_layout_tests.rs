@@ -342,3 +342,17 @@ fn classic_has_modern_pop_ups_messages_and_setup_pages_at_every_size() {
         }
     }
 }
+
+#[test]
+fn classic_ext_row_buttons_match_modern_at_phone_and_desktop() {
+    for w in [390.0, 1280.0] {
+        let (m, c) = pair(w, Screen::Extensions);
+        for installed in [false, true] {
+            assert_eq!(
+                m.ext_row_buttons(0.0, m.content_width(), 100.0, installed),
+                c.ext_row_buttons(0.0, c.content_width(), 100.0, installed),
+                "ext_row_buttons at {w} installed={installed}"
+            );
+        }
+    }
+}
