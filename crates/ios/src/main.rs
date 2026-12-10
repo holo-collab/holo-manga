@@ -18,6 +18,7 @@ mod backups;
 mod bars;
 mod cmds;
 mod episodes;
+mod download_net;
 mod fallback;
 mod playback;
 mod bg;

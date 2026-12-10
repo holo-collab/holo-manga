@@ -121,7 +121,7 @@ struct Shared {
     cover_headers: Mutex<HashMap<i64, (Instant, Vec<(String, String)>)>>,
     pictures: ureq::Agent,
     /// For whole video files: no overall time limit.
-    video: ureq::Agent,
+    video: crate::download_net::Downloads,
     /// The watcher of the system's stream downloads is running.
     hls_watching: std::sync::atomic::AtomicBool,
     /// Where downloaded chapters go (Documents, so they show in the Files app).
@@ -150,8 +150,8 @@ impl Host {
     pub fn new(paths: &Paths, wake: Arc<dyn Fn() + Send + Sync>) -> Host {
         // The extensions' requests carry the cookies the person earned in the app's web view.
         let jar = Arc::new(holo_ext_wasm::jar::Jar::new(Some(paths.data.join("site-cookies.json"))));
-        // The default client is the app's own web code; a site the person has passed a browser check for goes through the phone's own stack.
-        let native: Option<Arc<dyn holo_ext_wasm::net::Net>> = cfg!(target_os = "ios").then(|| Arc::new(crate::native_net::Native { proxy_port: crate::web::lookup_proxy_port }) as Arc<dyn holo_ext_wasm::net::Net>);
+        // The phone client is the default; the launch flag selects the bundled client.
+        let native: Option<Arc<dyn holo_ext_wasm::net::Net>> = (cfg!(target_os = "ios") && !std::env::args().any(|a| a == "--rust-client")).then(|| Arc::new(crate::native_net::Native { proxy_port: crate::web::lookup_proxy_port }) as Arc<dyn holo_ext_wasm::net::Net>);
         let net = Arc::new(holo_ext_wasm::jar::RoutedNet { web: Arc::new(holo_ext_wasm::net::Web::default()), native, jar: jar.clone(), prefer_native: !std::env::args().any(|a| a == "--rust-client") });
         let engine = Engine::new(paths.data.join("extensions"), net.clone(), holo_ext_wasm::engine::Options::default()).with_js(Arc::new(crate::js::Jsc));
         Host::with_jar(paths, wake, engine, jar, Some(net))
@@ -161,12 +161,18 @@ impl Host {
         Host::with_jar(paths, wake, engine, Arc::new(holo_ext_wasm::jar::Jar::new(None)), None)
     }
 
-    fn with_jar(paths: &Paths, wake: Arc<dyn Fn() + Send + Sync>, engine: Engine, jar: Arc<holo_ext_wasm::jar::Jar>, pnet: Option<Arc<dyn holo_ext_wasm::net::Net>>) -> Host {
+    fn with_jar(paths: &Paths, wake: Arc<dyn Fn() + Send + Sync>, engine: Engine, jar: Arc<holo_ext_wasm::jar::Jar>, pnet: Option<Arc<holo_ext_wasm::jar::RoutedNet>>) -> Host {
         let (send, got) = channel();
         let pictures: ureq::Agent = holo_securedns::with_lookup(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).http_status_as_error(false));
         // Chapters that were still coming in when the app last closed are not complete.
         remove_half_downloads(&paths.downloads());
-        let video: ureq::Agent = holo_securedns::with_lookup(ureq::Agent::config_builder().timeout_global(None).timeout_connect(Some(Duration::from_secs(30))).timeout_recv_response(Some(Duration::from_secs(60))));
+        let video: ureq::Agent = holo_securedns::with_lookup(ureq::Agent::config_builder().timeout_global(None).timeout_connect(Some(Duration::from_secs(30))).timeout_recv_response(Some(Duration::from_secs(60))).max_redirects(0).http_status_as_error(false));
+        let route = pnet.clone().unwrap_or_else(|| Arc::new(holo_ext_wasm::jar::RoutedNet {
+            web: Arc::new(holo_ext_wasm::net::Web::default()), native: None, jar: jar.clone(), prefer_native: true,
+        }));
+        let native = route.native.as_ref().map(|_| Arc::new(crate::native_net::Native { proxy_port: crate::web::lookup_proxy_port }) as Arc<dyn crate::download_net::Client>);
+        let video = crate::download_net::Downloads { route, web: Arc::new(crate::download_net::RustClient(video)), native };
+        let pnet = pnet.map(|n| n as Arc<dyn holo_ext_wasm::net::Net>);
         let shared = Arc::new(Shared { engine, covers: paths.covers(), send, wake, cover_headers: Mutex::default(), pictures, video, hls_watching: Default::default(), downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local(), jar, pnet });
         // Stream downloads that went on while the app was closed are picked up (and finished).
         shared.watch_hls();
@@ -670,6 +676,37 @@ impl Shared {
         }
     }
 
+    fn save_page(&self, req: &Request, part: &Path, index: usize, cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+        use crate::download_net::Client;
+        use std::io::{Read, Write};
+        let mut response = self.video.open(req, 48 << 20)?;
+        let mut prefix = Vec::new();
+        response.body.by_ref().take(65536).read_to_end(&mut prefix).map_err(|e| e.to_string())?;
+        let answer = holo_ext_wasm::net::Response { status: response.status, headers: response.headers, body: prefix, ..Default::default() };
+        if let Some(failure) = holo_ext_wasm::challenge::detect(&req.url, &answer) { return Err(failure.wire()); }
+        if answer.status >= 400 {
+            return Err(format!("HTTP {} from {}", answer.status, holo_ext_wasm::jar::host_of(&req.url).unwrap_or_else(|| "the site".into())));
+        }
+        let ext = match image::guess_format(&answer.body) {
+            Ok(image::ImageFormat::Png) => "png",
+            Ok(image::ImageFormat::WebP) => "webp",
+            Ok(image::ImageFormat::Gif) => "gif",
+            Ok(image::ImageFormat::Jpeg) => "jpg",
+            _ => return Err("isn't a picture this app reads".into()),
+        };
+        let mut file = std::fs::File::create(part.join(format!("{index:04}.{ext}"))).map_err(|e| e.to_string())?;
+        if cancelled() { return Err("Cancelled".into()); }
+        file.write_all(&answer.body).map_err(|e| e.to_string())?;
+        let mut buf = [0; 64 * 1024];
+        loop {
+            if cancelled() { return Err("Cancelled".into()); }
+            let n = response.body.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 { break; }
+            file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     /// Saves a chapter's pages one by one into `downloads/s<source>/m<manga>/c<chapter>`, through
     /// a `.part` folder that only becomes the chapter when every page is in.
     fn download(&self, source: i64, manga: i64, chapter: i64, url: &str) -> Result<PathBuf, String> {
@@ -689,19 +726,10 @@ impl Shared {
                 if self.cancelled.lock().unwrap().contains(&chapter) {
                     return Err("Cancelled".to_string());
                 }
-                let bytes = self
-                    .engine
-                    .image_request(source, &PageRef { index: p.index, url: p.url, image_url: p.image_url })
-                    .and_then(|req| self.fetch(&req))
+                let req = self.engine.image_request(source, &PageRef { index: p.index, url: p.url, image_url: p.image_url })
                     .map_err(|e| format!("page {}: {e}", i + 1))?;
-                let ext = match image::guess_format(&bytes) {
-                    Ok(image::ImageFormat::Png) => "png",
-                    Ok(image::ImageFormat::WebP) => "webp",
-                    Ok(image::ImageFormat::Gif) => "gif",
-                    Ok(image::ImageFormat::Jpeg) => "jpg",
-                    _ => return Err(format!("page {} isn't a picture this app reads", i + 1)),
-                };
-                std::fs::write(part.join(format!("{i:04}.{ext}")), &bytes).map_err(|e| e.to_string())?;
+                self.save_page(&req, &part, i, &|| self.cancelled.lock().unwrap().contains(&chapter))
+                    .map_err(|e| format!("page {}: {e}", i + 1))?;
                 self.say(Msg::DownloadProgress { chapter_id: chapter, done: i as i32 + 1, total });
             }
             let _ = std::fs::remove_dir_all(&done);
@@ -1513,7 +1541,7 @@ pub fn fetch_through(net: &dyn holo_ext_wasm::net::Net, req: &Request) -> Result
     Err(format!("too many redirects from {host}"))
 }
 
-fn resolve_location(base: &str, loc: &str) -> String {
+pub(crate) fn resolve_location(base: &str, loc: &str) -> String {
     if loc.starts_with("http://") || loc.starts_with("https://") {
         return loc.to_string();
     }

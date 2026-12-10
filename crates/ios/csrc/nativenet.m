@@ -6,6 +6,7 @@
 // Called from a worker thread; waits for the answer.
 #import <Foundation/Foundation.h>
 #include <stdint.h>
+#include <float.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -125,3 +126,169 @@ void hn_free(hn_result *r) {
     if (r->handle) CFRelease(r->handle);
     free(r->error);
 }
+
+// A pull stream: the delegate hands over one bounded piece and waits until Rust consumes it.
+// Closing wakes both sides; the session retains the delegate until completion, so no callback
+// can refer to Rust-owned memory after the caller drops the stream.
+@interface HoloStream : NSObject <NSURLSessionDataDelegate>
+@property(strong) NSCondition *condition;
+@property(strong) NSData *piece;
+@property(assign) NSUInteger offset;
+@property(assign) uint64_t received;
+@property(assign) uint64_t limit;
+@property(assign) BOOL closed;
+@property(assign) BOOL complete;
+@property(strong) NSString *failure;
+@property(strong) NSHTTPURLResponse *response;
+@property(strong) NSURLSession *session;
+@property(strong) NSURLSessionDataTask *task;
+@property(assign) int timeout;
+@end
+
+@implementation HoloStream
+- (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t willPerformHTTPRedirection:(NSHTTPURLResponse *)r newRequest:(NSURLRequest *)n completionHandler:(void (^)(NSURLRequest *))h {
+    h(nil);
+}
+- (void)URLSession:(NSURLSession *)s dataTask:(NSURLSessionDataTask *)t didReceiveResponse:(NSURLResponse *)r completionHandler:(void (^)(NSURLSessionResponseDisposition))h {
+    [self.condition lock];
+    self.response = [r isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)r : nil;
+    if (!self.response) self.failure = @"no answer";
+    [self.condition broadcast];
+    BOOL stop = self.closed || !self.response;
+    [self.condition unlock];
+    h(stop ? NSURLSessionResponseCancel : NSURLSessionResponseAllow);
+}
+- (void)URLSession:(NSURLSession *)s dataTask:(NSURLSessionDataTask *)t didReceiveData:(NSData *)d {
+    [t suspend];
+    [self.condition lock];
+    if ((uint64_t)d.length > self.limit - self.received) {
+        self.failure = @"the answer is too large";
+        [self.condition broadcast];
+        [self.condition unlock];
+        [t cancel];
+        return;
+    }
+    self.received += d.length;
+    NSUInteger at = 0;
+    while (at < d.length && !self.closed) {
+        NSUInteger count = MIN((NSUInteger)(64 * 1024), d.length - at);
+        self.piece = [d subdataWithRange:NSMakeRange(at, count)];
+        self.offset = 0;
+        [self.condition broadcast];
+        while (self.piece && !self.closed) {
+            if (![self.condition waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:self.timeout]]) {
+                self.failure = @"timed out";
+                self.closed = YES;
+            }
+        }
+        at += count;
+    }
+    BOOL stop = self.closed;
+    [self.condition unlock];
+    if (stop) [t cancel];
+    else [t resume];
+}
+- (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t didCompleteWithError:(NSError *)e {
+    [self.condition lock];
+    if (e && !self.failure && !self.closed) self.failure = e.localizedDescription;
+    self.complete = YES;
+    [self.condition broadcast];
+    [self.condition unlock];
+    [s finishTasksAndInvalidate];
+    self.task = nil;
+    self.session = nil;
+}
+@end
+
+void *hn_stream_open(const char *url, const char *hdrs, int timeout_s, uint64_t limit, int proxy_port, hn_result *out) {
+    memset(out, 0, sizeof(*out));
+    @autoreleasepool {
+        NSURL *u = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
+        if (!u) { out->error = dupstr(@"bad address"); return NULL; }
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u];
+        req.HTTPShouldHandleCookies = NO;
+        NSArray<NSString *> *parts = [[NSString stringWithUTF8String:hdrs] componentsSeparatedByString:@"\n"];
+        for (NSUInteger i = 0; i + 1 < parts.count; i += 2) {
+            if (parts[i].length) [req setValue:parts[i + 1] forHTTPHeaderField:parts[i]];
+        }
+        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg.HTTPShouldSetCookies = NO;
+        cfg.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
+        cfg.timeoutIntervalForRequest = timeout_s;
+        cfg.timeoutIntervalForResource = DBL_MAX;
+        cfg.URLCache = nil;
+        if (proxy_port > 0) cfg.connectionProxyDictionary = @{@"HTTPSEnable" : @1, @"HTTPSProxy" : @"127.0.0.1", @"HTTPSPort" : @(proxy_port)};
+        HoloStream *h = [HoloStream new];
+        h.condition = [NSCondition new];
+        h.limit = limit;
+        h.timeout = timeout_s;
+        NSOperationQueue *q = [NSOperationQueue new];
+        q.maxConcurrentOperationCount = 1;
+        h.session = [NSURLSession sessionWithConfiguration:cfg delegate:h delegateQueue:q];
+        h.task = [h.session dataTaskWithRequest:req];
+        [h.condition lock];
+        [h.task resume];
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout_s];
+        while (!h.response && !h.failure && !h.complete) {
+            if (![h.condition waitUntilDate:deadline]) { h.failure = @"timed out"; break; }
+        }
+        if (h.failure || !h.response) {
+            out->error = dupstr(h.failure ?: @"no answer");
+            h.closed = YES;
+            [h.condition broadcast];
+            [h.condition unlock];
+            [h.session invalidateAndCancel];
+            return NULL;
+        }
+        out->status = (int)h.response.statusCode;
+        NSMutableString *hs = [NSMutableString string];
+        [h.response.allHeaderFields enumerateKeysAndObjectsUsingBlock:^(id k, id v, BOOL *stop) {
+            NSString *vs = [[NSString stringWithFormat:@"%@", v] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+            [hs appendFormat:@"%@\n%@\n", k, [vs stringByReplacingOccurrencesOfString:@"\r" withString:@" "]];
+        }];
+        out->headers = dupstr(hs);
+        [h.condition unlock];
+        return (void *)CFBridgingRetain(h);
+    }
+}
+
+// Returns a piece, EOF, or an owned plain error. No pointer into a delegate's buffer escapes.
+intptr_t hn_stream_read(void *handle, uint8_t *dst, size_t cap, char **error) {
+    @autoreleasepool {
+        HoloStream *h = (__bridge HoloStream *)handle;
+        *error = NULL;
+        if (!cap) return 0;
+        [h.condition lock];
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:h.timeout];
+        while (!h.piece && !h.failure && !h.complete && !h.closed) {
+            if (![h.condition waitUntilDate:deadline]) { h.failure = @"timed out"; break; }
+        }
+        intptr_t n = 0;
+        if (h.failure) {
+            *error = dupstr(h.failure);
+            n = -1;
+        } else if (h.piece) {
+            n = (intptr_t)MIN(cap, h.piece.length - h.offset);
+            memcpy(dst, (const uint8_t *)h.piece.bytes + h.offset, (size_t)n);
+            h.offset += (NSUInteger)n;
+            if (h.offset == h.piece.length) h.piece = nil;
+            [h.condition broadcast];
+        }
+        [h.condition unlock];
+        return n;
+    }
+}
+
+void hn_stream_close(void *handle) {
+    @autoreleasepool {
+        HoloStream *h = (__bridge HoloStream *)handle;
+        [h.condition lock];
+        h.closed = YES;
+        h.piece = nil;
+        [h.condition broadcast];
+        [h.condition unlock];
+        [h.session invalidateAndCancel];
+        CFRelease(handle);
+    }
+}
+void hn_stream_error_free(char *error) { free(error); }

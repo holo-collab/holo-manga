@@ -22,6 +22,46 @@ mod ffi {
         fn hn_free(r: *mut Result_);
     }
 
+    unsafe extern "C" {
+        fn hn_stream_open(url: *const c_char, hdrs: *const c_char, timeout_s: c_int, limit: u64, proxy_port: c_int, out: *mut Result_) -> *mut std::ffi::c_void;
+        fn hn_stream_read(handle: *mut std::ffi::c_void, dst: *mut u8, cap: usize, error: *mut *mut c_char) -> isize;
+        fn hn_stream_close(handle: *mut std::ffi::c_void);
+        fn hn_stream_error_free(error: *mut c_char);
+    }
+
+    struct Stream(*mut std::ffi::c_void);
+    impl std::io::Read for Stream {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let mut error = std::ptr::null_mut();
+            // The handle remains owned until Drop; the native side copies into this slice.
+            let n = unsafe { hn_stream_read(self.0, buf.as_mut_ptr(), buf.len(), &mut error) };
+            if n < 0 {
+                let message = if error.is_null() { "the video broke off".into() } else { unsafe { CStr::from_ptr(error) }.to_string_lossy().into_owned() };
+                unsafe { hn_stream_error_free(error) };
+                return Err(std::io::Error::other(message));
+            }
+            Ok(n as usize)
+        }
+    }
+    impl Drop for Stream {
+        fn drop(&mut self) { unsafe { hn_stream_close(self.0) }; }
+    }
+
+    pub fn open(url: &str, headers: &str, limit: u64, proxy_port: i32) -> Result<crate::download_net::Response, String> {
+        let url = CString::new(url).map_err(|_| "bad address")?;
+        let headers = CString::new(headers).map_err(|_| "bad request")?;
+        let mut out = Result_ { status: 0, headers: std::ptr::null_mut(), body: std::ptr::null_mut(), body_len: 0, handle: std::ptr::null_mut(), error: std::ptr::null_mut() };
+        let handle = unsafe { hn_stream_open(url.as_ptr(), headers.as_ptr(), 60, limit, proxy_port, &mut out) };
+        let result = if handle.is_null() {
+            Err(if out.error.is_null() { "no answer".into() } else { unsafe { CStr::from_ptr(out.error) }.to_string_lossy().into_owned() })
+        } else {
+            let text = if out.headers.is_null() { String::new() } else { unsafe { CStr::from_ptr(out.headers) }.to_string_lossy().into_owned() };
+            Ok(crate::download_net::Response { status: out.status as u16, headers: super::split_headers(&text), body: Box::new(Stream(handle)) })
+        };
+        unsafe { hn_free(&mut out) };
+        result
+    }
+
     pub fn send(method: &str, url: &str, hdrs: &str, body: &[u8], timeout_s: i32, max_body: usize, proxy_port: i32) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
         let (Ok(m), Ok(u), Ok(h)) = (CString::new(method.replace('\0', "")), CString::new(url.replace('\0', "")), CString::new(hdrs.replace('\0', ""))) else { return Err("bad request".into()) };
         let mut out = Result_ { status: 0, headers: std::ptr::null_mut(), body: std::ptr::null_mut(), body_len: 0, handle: std::ptr::null_mut(), error: std::ptr::null_mut() };
@@ -147,5 +187,20 @@ mod tests {
         assert_eq!(h.iter().filter(|(k, _)| k == "Set-Cookie").count(), 3);
         assert_eq!(split_set_cookie("only=1"), vec!["only=1"]);
         assert_eq!(split_set_cookie("x=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT"), vec!["x=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT"]);
+    }
+}
+
+impl crate::download_net::Client for Native {
+    fn open(&self, req: &Request, limit: u64) -> Result<crate::download_net::Response, String> {
+        let mut headers = String::new();
+        for (k, v) in &req.headers {
+            if ["content-length", "host", "connection", "accept-encoding"].iter().any(|n| k.eq_ignore_ascii_case(n)) { continue; }
+            headers.push_str(&format!("{}\n{}\n", k.replace(['\r', '\n', '\0'], " "), v.replace(['\r', '\n', '\0'], " ")));
+        }
+        headers.push_str("Accept-Encoding\nidentity\n");
+        #[cfg(target_os = "ios")]
+        { ffi::open(&req.url, &headers, limit, (self.proxy_port)()) }
+        #[cfg(not(target_os = "ios"))]
+        { let _ = (headers, limit); Err("the phone's own network stack is only on the phone".into()) }
     }
 }

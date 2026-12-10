@@ -3,12 +3,13 @@
 //! in `downloads/s<source>/m<anime>/c<episode>/` (the same layout the Android app writes). The
 //! shared player reads the folder back through `manga_core::player::downloaded_servers_json`.
 //!
-//! Only plain files are saved. A stream made of pieces (HLS) is not: the phone's player cannot
-//! play the pieces joined into one file, so an episode that only streams says so.
-
 use serde_json::{Value, json};
 use std::io::{Read, Write};
+use crate::download_net::Client;
+use holo_ext_wasm::net::Request;
 use std::path::{Path, PathBuf};
+
+const MAX_VIDEO_BYTES: u64 = 64 << 30;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Candidate {
@@ -131,11 +132,11 @@ pub fn chosen_from(resolved_json: &str) -> Option<Chosen> {
     })
 }
 
-/// A plain file into `part/video.mp4`, resumed from what is there. `agent` has no overall time limit.
+/// A plain file into `part/video.mp4`, resumed from what is there. Reads have an idle timeout.
 /// `progress(done_kb, total_kb)`; `cancelled()` is asked between pieces. Returns Ok(false) when the
 /// address turns out to be a playlist (a stream, not a file).
 pub fn download_file(
-    agent: &ureq::Agent,
+    agent: &dyn Client,
     c: &Chosen,
     part: &Path,
     progress: &dyn Fn(i32, i32),
@@ -153,31 +154,30 @@ pub fn download_file(
         if expected > 0 && have >= expected {
             return Ok(true);
         }
-        let mut b = ureq::http::Request::builder().method("GET").uri(c.url.as_str());
-        for (k, v) in &c.headers {
-            if !k.eq_ignore_ascii_case("range") && !k.eq_ignore_ascii_case("accept-encoding") && !k.eq_ignore_ascii_case("host") {
-                b = b.header(k.as_str(), v.as_str());
-            }
-        }
-        if have > 0 {
-            b = b.header("Range", format!("bytes={have}-"));
-        }
-        let req = b.body(()).map_err(|e| e.to_string())?;
+        if cancelled() { return Err("Cancelled".into()); }
+        let mut headers: Vec<_> = c.headers.iter().filter(|(k, _)| !["range", "accept-encoding", "host"].iter().any(|n| k.eq_ignore_ascii_case(n))).cloned().collect();
+        if have > 0 { headers.push(("Range".into(), format!("bytes={have}-"))); }
+        let req = Request { method: "GET".into(), url: c.url.clone(), headers, ..Default::default() };
         let step = (|| -> Result<(), String> {
-            let resp = agent.run(req).map_err(|e| format!("couldn't reach the video: {e}"))?;
-            let code = resp.status().as_u16();
+            let resp = agent.open(&req, MAX_VIDEO_BYTES)?;
+            let code = resp.status;
             if !(200..300).contains(&code) {
                 return Err(format!("HTTP {code} from the video's address"));
             }
-            if resp.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.to_lowercase().contains("mpegurl")) {
+            if resp.header("content-type").is_some_and(|t| t.to_lowercase().contains("mpegurl")) {
                 return Err("PLAYLIST".into());
             }
             let resumed = code == 206 && have > 0;
+            if code == 206 {
+                let start = resp.header("content-range").and_then(|s| s.strip_prefix("bytes ")).and_then(|s| s.split_once('-')).and_then(|(s, _)| s.parse::<i64>().ok());
+                if start != Some(have) { return Err("the video returned a different range".into()); }
+            }
             let total: i64 = if resumed {
-                resp.headers().get("content-range").and_then(|v| v.to_str().ok()).and_then(|s| s.rsplit('/').next()).and_then(|s| s.parse().ok()).unwrap_or(-1)
+                resp.header("content-range").and_then(|s| s.rsplit('/').next()).and_then(|s| s.parse().ok()).unwrap_or(-1)
             } else {
-                resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|s| s.parse().ok()).unwrap_or(-1)
+                resp.header("content-length").and_then(|s| s.parse().ok()).unwrap_or(-1)
             };
+            if total > MAX_VIDEO_BYTES as i64 { return Err("the answer is too large".into()); }
             if expected > 0 && total > 0 && total != expected {
                 // A different file than last time: start over.
                 let _ = std::fs::remove_file(&out);
@@ -197,29 +197,42 @@ pub fn download_file(
             let mut written = if resumed { have } else { 0 };
             let mut last = written;
             let mut buf = vec![0u8; 256 * 1024];
+            let mut prefix = Vec::new();
             let mut first = !resumed;
-            let mut body = resp.into_body().into_reader();
+            let mut body = resp.body;
             loop {
-                let n = body.read(&mut buf).map_err(|e| format!("the video broke off: {e}"))?;
+                let n = body.read(&mut buf).map_err(|e| {
+                    if e.to_string() == "the answer is too large" { e.to_string() } else { format!("the video broke off: {e}") }
+                })?;
                 if n == 0 {
                     break;
                 }
                 if cancelled() {
                     return Err("Cancelled".into());
                 }
+                if written as u64 + prefix.len() as u64 + n as u64 > MAX_VIDEO_BYTES { return Err("the answer is too large".into()); }
                 if first {
+                    prefix.extend_from_slice(&buf[..n]);
+                    if prefix.len() < b"#EXTM3U".len() { continue; }
                     first = false;
-                    if buf[..n.min(7)] == *b"#EXTM3U" {
-                        return Err("PLAYLIST".into());
-                    }
+                    if prefix.starts_with(b"#EXTM3U") { return Err("PLAYLIST".into()); }
+                    f.write_all(&prefix).map_err(|e| e.to_string())?;
+                    written += prefix.len() as i64;
+                    prefix.clear();
+                } else {
+                    f.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+                    written += n as i64;
                 }
-                f.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-                written += n as i64;
                 if written - last >= 1 << 20 {
                     last = written;
                     progress((written / 1024) as i32, (expected.max(0) / 1024) as i32);
                 }
             }
+            if !prefix.is_empty() {
+                f.write_all(&prefix).map_err(|e| e.to_string())?;
+                written += prefix.len() as i64;
+            }
+            if expected > 0 && written < expected { return Err("the video broke off".into()); }
             if expected <= 0 {
                 expected = written;
             }
@@ -227,9 +240,10 @@ pub fn download_file(
             Ok(())
         })();
         match step {
+            Ok(()) if expected == 0 => return Ok(true),
             Ok(()) => {}
             Err(e) if e == "PLAYLIST" => return Ok(false),
-            Err(e) if e == "Cancelled" => return Err(e),
+            Err(e) if e == "Cancelled" || e == "the answer is too large" => return Err(e),
             Err(e) => {
                 tries += 1;
                 if tries >= 5 {
@@ -240,37 +254,27 @@ pub fn download_file(
     }
 }
 
-/// The subtitle files into `part`; what was saved, as `[{"file","lang"}]`.
 /// A small text file (a playlist) fetched with the video's headers; None when it can't be had.
-pub fn fetch_text(agent: &ureq::Agent, url: &str, headers: &[(String, String)]) -> Option<String> {
-    let mut b = ureq::http::Request::builder().method("GET").uri(url);
-    for (k, v) in headers {
-        if !k.eq_ignore_ascii_case("range") && !k.eq_ignore_ascii_case("host") {
-            b = b.header(k.as_str(), v.as_str());
-        }
-    }
-    let mut r = agent.run(b.body(()).ok()?).ok()?;
-    if !r.status().is_success() {
-        return None;
-    }
-    r.body_mut().with_config().limit(2 << 20).read_to_string().ok()
+pub fn fetch_text(agent: &dyn Client, url: &str, headers: &[(String, String)]) -> Option<String> {
+    fetch_limited(agent, url, headers, 2 << 20).ok()
 }
 
-pub fn save_subtitles(agent: &ureq::Agent, c: &Chosen, part: &Path) -> Value {
+fn fetch_limited(agent: &dyn Client, url: &str, headers: &[(String, String)], limit: u64) -> Result<String, String> {
+    let headers = headers.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("range") && !k.eq_ignore_ascii_case("host")).cloned().collect();
+    let req = Request { method: "GET".into(), url: url.into(), headers, ..Default::default() };
+    let mut r = agent.open(&req, limit)?;
+    if !(200..300).contains(&r.status) { return Err(format!("HTTP {}", r.status)); }
+    let mut text = String::new();
+    r.body.by_ref().take(limit + 1).read_to_string(&mut text).map_err(|e| e.to_string())?;
+    if text.len() as u64 > limit { return Err("the answer is too large".into()); }
+    Ok(text)
+}
+
+/// The subtitle files into `part`; what was saved, as `[{"file","lang"}]`.
+pub fn save_subtitles(agent: &dyn Client, c: &Chosen, part: &Path) -> Value {
     let mut subs = Vec::new();
     for (i, (url, lang)) in c.subtitles.iter().enumerate() {
-        let mut b = ureq::http::Request::builder().method("GET").uri(url.as_str());
-        for (k, v) in &c.headers {
-            if !k.eq_ignore_ascii_case("range") && !k.eq_ignore_ascii_case("host") {
-                b = b.header(k.as_str(), v.as_str());
-            }
-        }
-        let got = b.body(()).map_err(|e| e.to_string()).and_then(|r| agent.run(r).map_err(|e| e.to_string())).and_then(|mut r| {
-            if !r.status().is_success() {
-                return Err(format!("HTTP {}", r.status().as_u16()));
-            }
-            r.body_mut().with_config().limit(8 << 20).read_to_string().map_err(|e| e.to_string())
-        });
+        let got = fetch_limited(agent, url, &c.headers, 8 << 20);
         match got {
             Ok(text) => {
                 let name = format!("sub{i}.{}", subtitle_ext(url, &text));
@@ -278,14 +282,14 @@ pub fn save_subtitles(agent: &ureq::Agent, c: &Chosen, part: &Path) -> Value {
                     subs.push(json!({"file": name, "lang": lang}));
                 }
             }
-            Err(e) => log::info!("subtitle {lang} not saved: {e}"),
+            Err(_) => log::info!("download subtitle status failed"),
         }
     }
     Value::Array(subs)
 }
 
 /// The subtitle files into `part`, and `episode.json` naming everything.
-pub fn finish(agent: &ureq::Agent, c: &Chosen, part: &Path) -> Result<(), String> {
+pub fn finish(agent: &dyn Client, c: &Chosen, part: &Path) -> Result<(), String> {
     let subs = save_subtitles(agent, c, part);
     let doc = json!({"video": "video.mp4", "title": c.title, "subtitles": subs});
     std::fs::write(part.join("episode.json"), doc.to_string()).map_err(|e| e.to_string())?;
@@ -428,5 +432,136 @@ mod tests {
         assert_eq!(hls_min_bitrate(m, ""), 0, "no choice: the system takes the largest as before");
         assert_eq!(hls_min_bitrate(m, "best"), 0);
         assert_eq!(hls_min_bitrate("#EXTM3U\n#EXTINF:4,\na.ts\n", "720"), 0, "not a master playlist");
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+    use crate::download_net::Response;
+    use std::sync::Mutex;
+
+    struct Fake {
+        calls: Mutex<Vec<Request>>,
+        status: u16,
+        headers: Vec<(String, String)>,
+        bytes: Vec<u8>,
+    }
+    struct Pieces(std::io::Cursor<Vec<u8>>);
+    impl Read for Pieces {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            let len = b.len().min(1);
+            self.0.read(&mut b[..len])
+        }
+    }
+    impl Client for Fake {
+        fn open(&self, req: &Request, _: u64) -> Result<Response, String> {
+            self.calls.lock().unwrap().push(req.clone());
+            Ok(Response { status: self.status, headers: self.headers.clone(), body: Box::new(Pieces(std::io::Cursor::new(self.bytes.clone()))) })
+        }
+    }
+    struct Folder(PathBuf);
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let p = std::env::temp_dir().join(format!("episode-stream-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for Folder { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    fn chosen() -> Chosen {
+        Chosen { title: String::new(), url: "https://site.example/video".into(), headers: vec![], subtitles: vec![] }
+    }
+    fn fake(status: u16, bytes: &[u8], headers: &[(&str, &str)]) -> Fake {
+        Fake { calls: Mutex::default(), status, bytes: bytes.to_vec(), headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }
+    }
+    #[test]
+    fn partial_files_append_only_for_the_requested_range() {
+        let dir = Folder::new("resume");
+        std::fs::write(dir.0.join("video.mp4"), b"abc").unwrap();
+        std::fs::write(dir.0.join("size"), "6").unwrap();
+        let net = fake(206, b"def", &[("Content-Range", "bytes 3-5/6")]);
+        assert!(download_file(&net, &chosen(), &dir.0, &|_, _| {}, &|| false).unwrap());
+        assert_eq!(std::fs::read(dir.0.join("video.mp4")).unwrap(), b"abcdef");
+        assert!(net.calls.lock().unwrap()[0].headers.contains(&("Range".into(), "bytes=3-".into())));
+    }
+    #[test]
+    fn ignored_ranges_restart_the_file_and_report_progress() {
+        let dir = Folder::new("restart");
+        std::fs::write(dir.0.join("video.mp4"), b"old").unwrap();
+        std::fs::write(dir.0.join("size"), "6").unwrap();
+        let net = fake(200, b"abcdef", &[("Content-Length", "6")]);
+        let progress = Mutex::new(Vec::new());
+        assert!(download_file(&net, &chosen(), &dir.0, &|d, t| progress.lock().unwrap().push((d, t)), &|| false).unwrap());
+        assert_eq!(std::fs::read(dir.0.join("video.mp4")).unwrap(), b"abcdef");
+        assert!(!progress.lock().unwrap().is_empty());
+    }
+    #[test]
+    fn a_changed_total_discards_the_old_file_before_retrying() {
+        let dir = Folder::new("changed");
+        std::fs::write(dir.0.join("video.mp4"), b"old").unwrap();
+        std::fs::write(dir.0.join("size"), "6").unwrap();
+        let net = fake(200, b"new-file", &[("Content-Length", "8")]);
+        assert!(download_file(&net, &chosen(), &dir.0, &|_, _| {}, &|| false).unwrap());
+        assert_eq!(std::fs::read(dir.0.join("video.mp4")).unwrap(), b"new-file");
+        let calls = net.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(!calls[1].headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("range")));
+    }
+    #[test]
+    fn wrong_ranges_never_append_and_cancellation_never_opens() {
+        let dir = Folder::new("wrong-range");
+        std::fs::write(dir.0.join("video.mp4"), b"abc").unwrap();
+        std::fs::write(dir.0.join("size"), "6").unwrap();
+        let net = fake(206, b"bad", &[("Content-Range", "bytes 0-2/6")]);
+        assert_eq!(download_file(&net, &chosen(), &dir.0, &|_, _| {}, &|| false).unwrap_err(), "the video returned a different range");
+        assert_eq!(std::fs::read(dir.0.join("video.mp4")).unwrap(), b"abc");
+        net.calls.lock().unwrap().clear();
+        assert_eq!(download_file(&net, &chosen(), &dir.0, &|_, _| {}, &|| true).unwrap_err(), "Cancelled");
+        assert!(net.calls.lock().unwrap().is_empty());
+    }
+    #[test]
+    fn playlist_detection_handles_fragmented_signatures() {
+        let dir = Folder::new("playlist");
+        let net = fake(200, b"#EXTM3U\n", &[]);
+        assert!(!download_file(&net, &chosen(), &dir.0, &|_, _| {}, &|| false).unwrap());
+        assert!(std::fs::read(dir.0.join("video.mp4")).unwrap().is_empty());
+    }
+    #[test]
+    fn cancellation_between_chunks_drops_the_response() {
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        struct Body { cancel: Arc<AtomicBool>, dropped: Arc<AtomicBool> }
+        impl Read for Body {
+            fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+                b[0] = b'x';
+                self.cancel.store(true, Ordering::Relaxed);
+                Ok(1)
+            }
+        }
+        impl Drop for Body { fn drop(&mut self) { self.dropped.store(true, Ordering::Relaxed); } }
+        struct Cancelling { cancel: Arc<AtomicBool>, dropped: Arc<AtomicBool> }
+        impl Client for Cancelling {
+            fn open(&self, _: &Request, _: u64) -> Result<Response, String> {
+                Ok(Response { status: 200, headers: vec![], body: Box::new(Body { cancel: self.cancel.clone(), dropped: self.dropped.clone() }) })
+            }
+        }
+        let dir = Folder::new("cancel-chunk");
+        let net = Cancelling { cancel: Arc::new(AtomicBool::new(false)), dropped: Arc::new(AtomicBool::new(false)) };
+        assert_eq!(download_file(&net, &chosen(), &dir.0, &|_, _| {}, &|| net.cancel.load(Ordering::Relaxed)).unwrap_err(), "Cancelled");
+        assert!(net.dropped.load(Ordering::Relaxed));
+    }
+    #[test]
+    fn advertised_sizes_over_the_cap_are_rejected_before_writing() {
+        let dir = Folder::new("cap");
+        let mut net = fake(200, b"", &[]);
+        net.headers.push(("Content-Length".into(), (MAX_VIDEO_BYTES + 1).to_string()));
+        assert_eq!(download_file(&net, &chosen(), &dir.0, &|_, _| {}, &|| false).unwrap_err(), "the answer is too large");
+        assert!(!dir.0.join("video.mp4").exists());
+    }
+    #[test]
+    fn text_fetches_reject_oversized_answers_from_test_clients_too() {
+        let net = fake(200, b"text", &[]);
+        assert_eq!(fetch_limited(&net, &chosen().url, &[], 3).unwrap_err(), "the answer is too large");
     }
 }
