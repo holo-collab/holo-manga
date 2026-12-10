@@ -59,7 +59,23 @@ mod show {
     use std::ffi::{CStr, CString, c_char, c_int};
 
     unsafe extern "C" {
-        fn hw_open(url: *const c_char, title: *const c_char, done: extern "C" fn(*const c_char)) -> c_int;
+        fn hw_open(url: *const c_char, title: *const c_char, proxy_port: c_int, done: extern "C" fn(*const c_char)) -> c_int;
+        fn hw_set_log(cb: extern "C" fn(*const c_char));
+    }
+
+    extern "C" fn said(line: *const c_char) {
+        if !line.is_null() {
+            log::info!("{}", unsafe { CStr::from_ptr(line) }.to_string_lossy());
+        }
+    }
+
+    /// The loopback port of the lookup proxy (started on first use); 0 when the setting is Off or it cannot start.
+    fn proxy_port() -> c_int {
+        static PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+        if holo_securedns::mode() == holo_securedns::Mode::Off {
+            return 0;
+        }
+        *PORT.get_or_init(|| holo_securedns::start_proxy().map_err(|e| log::warn!("web view proxy did not start: {e}")).unwrap_or(0)) as c_int
     }
 
     extern "C" fn done(json: *const c_char) {
@@ -72,7 +88,10 @@ mod show {
     pub fn open(url: &str, title: &str) -> bool {
         let (Ok(u), Ok(t)) = (CString::new(url.replace('\0', "")), CString::new(title.replace('\0', ""))) else { return false };
         // Safety: called on the main thread with valid strings; the callback is a plain function.
-        unsafe { hw_open(u.as_ptr(), t.as_ptr(), done) != 0 }
+        unsafe {
+            hw_set_log(said);
+            hw_open(u.as_ptr(), t.as_ptr(), proxy_port(), done) != 0
+        }
     }
 }
 

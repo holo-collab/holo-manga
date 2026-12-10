@@ -3,9 +3,30 @@
 // app only reads the cookies and the view's identity back when Done is pressed. Main thread only.
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
+#import <Network/Network.h>
 #include <stdint.h>
 
 typedef void (*hw_done_cb)(const char *json);
+typedef void (*hw_log_cb)(const char *line);
+
+static hw_log_cb log_cb = NULL;
+static void wlog(NSString *line) {
+    if (log_cb) log_cb(line.UTF8String);
+}
+
+// The people-facing words for a page that could not load (the raw code goes to the log).
+static NSString *plain_reason(NSError *e) {
+    if (![e.domain isEqualToString:NSURLErrorDomain]) return @"The page could not be opened.";
+    switch (e.code) {
+        case NSURLErrorCannotFindHost: case NSURLErrorDNSLookupFailed: return @"The address of this site could not be found.";
+        case NSURLErrorCannotConnectToHost: return @"The site refused the connection.";
+        case NSURLErrorTimedOut: return @"The site did not answer in time.";
+        case NSURLErrorNotConnectedToInternet: case NSURLErrorNetworkConnectionLost: return @"There is no connection to the internet.";
+        case NSURLErrorSecureConnectionFailed: case NSURLErrorServerCertificateUntrusted: case NSURLErrorServerCertificateHasBadDate:
+        case NSURLErrorServerCertificateHasUnknownRoot: case NSURLErrorServerCertificateNotYetValid: return @"A secure connection to the site could not be made.";
+        default: return @"The page could not be opened.";
+    }
+}
 
 @interface HoloWeb : UIViewController <WKNavigationDelegate>
 @property(strong) WKWebView *web;
@@ -13,6 +34,9 @@ typedef void (*hw_done_cb)(const char *json);
 @property(copy) NSString *startUrl;
 @property(copy) NSString *shownTitle;
 @property(assign) hw_done_cb done;
+@property(assign) int proxyPort;
+@property(strong) UIView *failView;
+@property(strong) UILabel *failLabel;
 @end
 
 static HoloWeb *current = nil;
@@ -41,6 +65,19 @@ static HoloWeb *current = nil;
     WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
     // The default store: a sign-in stays after the app is closed, as in a browser.
     cfg.websiteDataStore = [WKWebsiteDataStore defaultDataStore];
+    // When the app's secure address lookup is on, the view's connections go through the app's own loopback
+    // proxy (it only resolves the name and passes the bytes through; the page's encryption is untouched).
+    if (@available(iOS 17.0, *)) {
+        if (self.proxyPort > 0) {
+            nw_endpoint_t ep = nw_endpoint_create_host("127.0.0.1", [[NSString stringWithFormat:@"%d", self.proxyPort] UTF8String]);
+            nw_proxy_config_t pc = nw_proxy_config_create_http_connect(ep, NULL);
+            cfg.websiteDataStore.proxyConfigurations = @[ pc ];
+            wlog([NSString stringWithFormat:@"web view: using the app's address lookup through its loopback proxy (port %d)", self.proxyPort]);
+        } else {
+            cfg.websiteDataStore.proxyConfigurations = @[];
+            wlog(@"web view: using the system's address lookup");
+        }
+    }
     self.web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:cfg];
     self.web.navigationDelegate = self;
     self.web.translatesAutoresizingMaskIntoConstraints = NO;
@@ -64,6 +101,43 @@ static HoloWeb *current = nil;
         [self.web.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [self.web.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
     ]];
+    UIView *fv = [UIView new];
+    fv.backgroundColor = [UIColor colorWithWhite:0.97 alpha:1];
+    fv.translatesAutoresizingMaskIntoConstraints = NO;
+    fv.hidden = YES;
+    UILabel *fl = [UILabel new];
+    fl.numberOfLines = 0;
+    fl.textAlignment = NSTextAlignmentCenter;
+    fl.textColor = [UIColor colorWithWhite:0.15 alpha:1];
+    fl.font = [UIFont systemFontOfSize:17];
+    fl.translatesAutoresizingMaskIntoConstraints = NO;
+    fl.accessibilityIdentifier = @"web-failed";
+    UIButton *fb = [UIButton buttonWithType:UIButtonTypeSystem];
+    [fb setTitle:@"Try again" forState:UIControlStateNormal];
+    fb.titleLabel.font = [UIFont boldSystemFontOfSize:17];
+    fb.translatesAutoresizingMaskIntoConstraints = NO;
+    fb.accessibilityIdentifier = @"web-retry";
+    [fb addTarget:self action:@selector(retry) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:fv];
+    [fv addSubview:fl];
+    [fv addSubview:fb];
+    [NSLayoutConstraint activateConstraints:@[
+        [fv.topAnchor constraintEqualToAnchor:bar.bottomAnchor],
+        [fv.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [fv.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [fv.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [fl.centerYAnchor constraintEqualToAnchor:fv.centerYAnchor constant:-40],
+        [fl.leadingAnchor constraintEqualToAnchor:fv.leadingAnchor constant:32],
+        [fl.trailingAnchor constraintEqualToAnchor:fv.trailingAnchor constant:-32],
+        [fb.topAnchor constraintEqualToAnchor:fl.bottomAnchor constant:20],
+        [fb.centerXAnchor constraintEqualToAnchor:fv.centerXAnchor],
+    ]];
+    self.failView = fv;
+    self.failLabel = fl;
+    [self load];
+}
+
+- (void)load {
     NSURL *u = [self.startUrl hasPrefix:@"/"] ? [NSURL fileURLWithPath:self.startUrl] : [NSURL URLWithString:self.startUrl];
     if (!u) return;
     if (u.isFileURL) {
@@ -73,8 +147,28 @@ static HoloWeb *current = nil;
     }
 }
 
+- (void)retry {
+    self.failView.hidden = YES;
+    [self load];
+}
+
+- (void)failed:(NSError *)e {
+    if ([e.domain isEqualToString:NSURLErrorDomain] && e.code == NSURLErrorCancelled) return;
+    wlog([NSString stringWithFormat:@"web view: load failed, %@ %ld: %@", e.domain, (long)e.code, e.localizedDescription]);
+    self.failLabel.text = [NSString stringWithFormat:@"This page could not be loaded.\n%@", plain_reason(e)];
+    self.failView.hidden = NO;
+}
+
+- (void)webView:(WKWebView *)w didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e { [self failed:e]; }
+- (void)webView:(WKWebView *)w didFailNavigation:(WKNavigation *)n withError:(NSError *)e { [self failed:e]; }
+
+- (void)webView:(WKWebView *)w didCommitNavigation:(WKNavigation *)n {
+    wlog([NSString stringWithFormat:@"web view: page started loading, %@", w.URL.host ?: @""]);
+}
+
 - (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)n {
     if (w.title.length) self.titleLabel.text = w.title;
+    wlog([NSString stringWithFormat:@"web view: loaded, host %@, title \"%@\"", w.URL.host ?: @"", w.title ?: @""]);
 }
 
 - (void)finish {
@@ -115,7 +209,9 @@ static UIViewController *top_controller(void) {
 
 // Shows `url` (an address, or the path of a page in the app's own folder). `done` is called with the
 // cookies and identity as JSON when the person presses Done. Returns 0 when it cannot be shown.
-int hw_open(const char *url, const char *title, hw_done_cb done) {
+void hw_set_log(hw_log_cb cb) { log_cb = cb; }
+
+int hw_open(const char *url, const char *title, int proxy_port, hw_done_cb done) {
     if (current) return 0;
     UIViewController *top = top_controller();
     if (!top) return 0;
@@ -123,6 +219,7 @@ int hw_open(const char *url, const char *title, hw_done_cb done) {
     w.startUrl = [NSString stringWithUTF8String:url];
     w.shownTitle = [NSString stringWithUTF8String:title];
     w.done = done;
+    w.proxyPort = proxy_port;
     w.modalPresentationStyle = UIModalPresentationFullScreen;
     current = w;
     [top presentViewController:w animated:YES completion:nil];
