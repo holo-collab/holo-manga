@@ -992,7 +992,7 @@ fn draw_modern_site_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     r.text(gl, batch, &meta, p.text_x, cy + 19.0 * d, pal.px(Role::Meta, d), p.text_w, Rgba::hex(pal.sub), pal.weight(Role::Meta));
     if let Some(b) = p.latest.map(off) {
         // The same rimmed capsule with Frosted glass on or off.
-        crate::parts::draw_nested_button(gl, r, batch, pal, d, b, "Latest", ButtonKind::Tinted, false);
+        crate::parts::draw_button(gl, r, batch, pal, d, b, "Latest", ButtonKind::Tinted, false);
     }
     if let Some(b) = p.pin.map(off) {
         let pinned = st.site_pinned(ids);
