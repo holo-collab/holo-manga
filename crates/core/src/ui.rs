@@ -5487,8 +5487,9 @@ impl AppState {
         self.private_count = db.count_private_library(self.kind());
         self.scroll_y = 0.0;
         self.ext_view_cache = None;
-        // A search typed on one side's extensions means nothing on the other's.
-        if !self.ext_query.is_empty() {
+        // A search typed on one side's extensions means nothing on the other's, unless the side is
+        // switched on the Extensions page itself (its tabs): there the typed text stays.
+        if !self.ext_query.is_empty() && !self.ext_page_open() {
             self.ext_query.clear();
             self.close_inline_search();
         }
@@ -8309,7 +8310,7 @@ impl AppState {
                         if self.extensions_empty_tap(x, y) {
                             return;
                         }
-                        self.handle_extensions_tap(x, y, content_top);
+                        self.handle_extensions_tap(x, y, content_top, db);
                     }
                     BrowseSubTab::Migrate => {}
                 }
@@ -8761,7 +8762,7 @@ impl AppState {
         }
     }
 
-    fn handle_extensions_tap(&mut self, x: f32, y: f32, top: f32) {
+    fn handle_extensions_tap(&mut self, x: f32, y: f32, top: f32, db: &MangaDb) {
         let d = self.density;
         let rel_y = y - top + self.scroll_y;
         for (ry, rh, row) in self.ext_top_rows() {
@@ -8769,6 +8770,13 @@ impl AppState {
                 continue;
             }
             match row {
+                ExtRow::KindTabs => {
+                    let (cx, cw) = (self.content_left() + 16.0 * d, self.content_width() - 32.0 * d);
+                    let kind = if x < cx + cw * 0.5 { MediaKind::Manga } else { MediaKind::Anime };
+                    if kind != self.media_kind() {
+                        self.set_media_kind(kind, db);
+                    }
+                }
                 ExtRow::RepoCard => self.cmds.push(AppCmd::ShowTextPrompt {
                     kind: PROMPT_ADD_REPO,
                     title: "Add Extension Repo".into(),
@@ -10787,6 +10795,9 @@ mod site_error_fix_tests;
 #[cfg(test)]
 #[path = "ext_tab_tests.rs"]
 mod ext_tab_tests;
+#[cfg(test)]
+#[path = "ext_kind_tabs_tests.rs"]
+mod ext_kind_tabs_tests;
 
 #[cfg(test)]
 #[path = "ui_scale_tests.rs"]

@@ -1069,6 +1069,7 @@ impl AppState {
         for (ry, rh, row) in self.ext_top_rows() {
             let y = top + ry - self.scroll_y;
             match row {
+                ExtRow::KindTabs => self.push_clipped(out, Rect::new(cx + 16.0 * d, y, cw - 32.0 * d, rh), ""),
                 ExtRow::RepoCard => self.push_clipped(out, Rect::new(cx, y, cw, rh), ""),
                 ExtRow::Chips => {
                     let chip_w = (cw - 32.0 * d) / EXT_CHIPS.len() as f32;

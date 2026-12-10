@@ -584,7 +584,9 @@ fn with_nothing_loaded_the_repositories_row_stands_where_every_sub_pages_first_c
     st.repo_extensions.clear();
     st.open_extensions_tab();
     assert!(st.glass_page());
-    assert_eq!(st.ext_manage_row_y(0), (gp::PAGE_TOP_DP + gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * 3.0, "its label is PAGE_TOP_DP under the header row, the card right under the label");
+    // The Manga | Anime tabs are the page's first row (PAGE_TOP_DP under the header row); the row's label stands under them.
+    let want = (gp::PAGE_TOP_DP + gp::SEG_H_DP + 10.0 + 4.0 + 11.7 + gp::LABEL_TOP_DP - 12.0 + gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * 3.0;
+    assert!((st.ext_manage_row_y(0) - want).abs() < 0.01, "{} vs {want}: the label stands under the tabs, the card right under the label", st.ext_manage_row_y(0));
 }
 
 #[test]

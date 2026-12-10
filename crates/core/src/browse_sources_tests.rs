@@ -267,8 +267,10 @@ fn the_extensions_pages_first_card_starts_11_dp_under_the_header() {
     st.settings.frosted_glass = true;
     st.browse_subtab = BrowseSubTab::Extensions;
     assert!(st.glass_page());
-    let want = glass_parts::PAGE_TOP_DP * st.density;
-    let first = |st: &AppState| st.ext_top_rows()[0];
+    // The Manga | Anime tabs are the page's first row (11 dp under the header row); the first card follows them.
+    assert_eq!(st.ext_top_rows()[0], (glass_parts::PAGE_TOP_DP * st.density, glass_parts::SEG_H_DP * st.density, ExtRow::KindTabs));
+    let want = (glass_parts::PAGE_TOP_DP + glass_parts::SEG_H_DP + 10.0) * st.density;
+    let first = |st: &AppState| st.ext_top_rows().into_iter().find(|r| r.2 != ExtRow::KindTabs).unwrap();
     assert_eq!(first(&st).2, ExtRow::RepoCard, "no list yet: the paste card");
     assert_eq!(first(&st).0, want);
     st.repos = vec![ExtensionRepo { id: 1, url: "https://k/repo/index.min.json".into(), name: "k".into() }];

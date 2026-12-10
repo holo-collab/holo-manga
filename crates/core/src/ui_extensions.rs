@@ -20,6 +20,8 @@ pub const EXT_MANAGE_H: f32 = super::glass_parts::ROW_MIN_TWO_DP;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ExtRow {
+    /// The Manga | Anime tabs: the page's first row, there while searching too.
+    KindTabs,
     /// With no repo yet: a card that asks for one.
     RepoCard,
     Chips,
@@ -145,8 +147,12 @@ impl AppState {
         // card is 16 under the header's buttons.
         let top = if self.glass_page() { glass_parts::PAGE_TOP_DP } else { 10.0 };
         let mut y = 0.0;
+        // The side is chosen right here: the same control as the app's own Manga | Anime switch.
+        y += top * d;
+        out.push((y, glass_parts::SEG_H_DP * d, ExtRow::KindTabs));
+        y += (glass_parts::SEG_H_DP + 10.0) * d;
+        let tabs_end = y;
         if !self.side_has_repo() {
-            y += top * d;
             out.push((y, glass_parts::TEXT_FIELD_H_DP * d, ExtRow::RepoCard));
             y += (glass_parts::TEXT_FIELD_H_DP + 6.0) * d;
         }
@@ -173,7 +179,7 @@ impl AppState {
         };
         if let Some(row) = slot {
             // Nothing above it (no paste card, no chip row): it is the page's first card.
-            y += if y == 0.0 { top } else { 8.0 } * d;
+            y += if y == tabs_end { 0.0 } else { 8.0 } * d;
             out.push((y, h * d, row));
             y += h * d;
         }
@@ -181,7 +187,7 @@ impl AppState {
         // Under a card the first label stands the shared label gap below it (the 12 dp the label
         // adds itself, and these); with no card above, a little under the strip.
         let header_h = if self.glass_page() && self.ext_query.is_empty() {
-            if y > 0.0 { glass_parts::LABEL_TOP_DP - 12.0 } else { 4.0 }
+            if y > tabs_end { glass_parts::LABEL_TOP_DP - 12.0 } else { 4.0 }
         } else {
             32.0
         };

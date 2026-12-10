@@ -1413,15 +1413,19 @@ fn header_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, s
 /// The Manga | Anime switch. Modern: a segmented control on a plain track with a raised
 /// thumb; Classic: the outlined box with the chosen half filled Holo blue.
 pub(crate) fn draw_media_switch(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    draw_media_switch_in(gl, r, batch, st, st.media_switch_rect(), st.top_fade().switch);
+}
+
+/// The same control in another place (the Extensions page's first row).
+pub(crate) fn draw_media_switch_in(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, p: Rect, fade: f32) {
     let pal = palette(st);
     let d = st.density;
-    let p = st.media_switch_rect();
     let anime = st.media_kind() == manga_core::model::MediaKind::Anime;
     if pal.round {
         let seg = gp::segmented(p.x, p.y, p.w, 2, d);
         // Going up under the header it fades away as a whole (track, thumb, its shadow and the
         // words), so nothing is left on the page.
-        glass::draw_segmented_faded(gl, r, batch, pal, d, &seg, &["Manga", "Anime"], anime as usize, st.top_fade().switch);
+        glass::draw_segmented_faded(gl, r, batch, pal, d, &seg, &["Manga", "Anime"], anime as usize, fade);
         return;
     }
     let half = p.w * 0.5;
@@ -4394,6 +4398,7 @@ fn draw_extensions_body(
     for (ry, rh, row) in st.ext_top_rows() {
         let y = y0 + ry;
         match row {
+            ExtRow::KindTabs => draw_media_switch_in(gl, r, batch, st, Rect::new(cx + 16.0 * d, y, cw - 32.0 * d, rh), 1.0),
             ExtRow::RepoCard => {
                 crate::parts::draw_paste_field(gl, r, batch, pal, d, Rect::new(cx + 16.0 * d, y, cw - 32.0 * d, rh), &[st.paste_field_words(true).as_str(), st.paste_field_words(false).as_str()]);
             }
