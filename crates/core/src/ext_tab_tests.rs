@@ -158,3 +158,17 @@ fn an_update_starts_only_from_its_button_not_from_the_rest_of_the_row() {
         assert!(installs(&st).is_empty(), "width {w}");
     }
 }
+
+#[test]
+fn a_converted_build_uses_the_updates_strip_and_the_existing_row_button() {
+    let mut st = state();
+    let mut e = ext("Site", "en", 5, 5);
+    e.installed_sha256 = Some("old".into());
+    e.unpacked_sha256 = Some("current".into());
+    st.repo_extensions = vec![e];
+    st.fit_frame();
+    assert!(st.ext_top_rows().iter().any(|(_, _, row)| *row == ExtRow::Updates));
+    tap_row(&mut st, "Site", true);
+    assert_eq!(installs(&st), vec![st.repo_extensions[0].pkg.clone()]);
+    assert!(st.ext_updating.contains(&st.repo_extensions[0].pkg));
+}

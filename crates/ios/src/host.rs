@@ -28,8 +28,8 @@ pub enum Msg {
     /// A cover's pixels; 0 x 0 when it couldn't be had.
     Cover { key: String, w: u32, h: u32, rgba: Vec<u8> },
     Sources(Vec<SourceInfo>),
-    /// The installed extensions' version codes and names, by package.
-    Versions(HashMap<String, i64>, HashMap<String, String>),
+    /// The installed extensions' version codes, names and module checksums, by package.
+    Versions(HashMap<String, i64>, HashMap<String, String>, HashMap<String, String>),
     Installed { pkg: String, ok: bool, msg: String },
     Removed { pkg: String, ok: bool, msg: String },
     Feed { source_id: i64, page: i32, items: Vec<MangaItem>, more: bool, err: Option<String> },
@@ -534,7 +534,7 @@ impl Shared {
     /// The installed extensions' sources and versions, from what was kept at install (no module
     /// is started for this).
     fn send_installed(&self) {
-        let installed = self.engine.installed();
+        let installed = self.engine.installed_with_checksums();
         let sources: Vec<SourceInfo> = installed
             .iter()
             .flat_map(|d| {
@@ -555,7 +555,8 @@ impl Shared {
         let codes = installed.iter().map(|d| (d.pkg.clone(), d.code)).collect();
         let names = installed.iter().map(|d| (d.pkg.clone(), d.version.clone())).collect();
         let _ = self.send.send(Msg::Sources(sources));
-        self.say(Msg::Versions(codes, names));
+        let checksums = installed.iter().filter_map(|d| d.module_sha256.clone().map(|sha| (d.pkg.clone(), sha))).collect();
+        self.say(Msg::Versions(codes, names, checksums));
     }
 
     /// A list of converted extensions, or else a Mihon repo's list (shown, but its extensions
@@ -581,6 +582,8 @@ impl Shared {
                         repo_base_url: base.clone(),
                         installed_code: installed.get(&e.pkg).copied().unwrap_or(0),
                         installed_version: String::new(),
+                        unpacked_sha256: (!e.unpacked_sha256.is_empty()).then(|| e.unpacked_sha256.clone()),
+                        installed_sha256: None,
                         source_ids: e.sources.iter().map(|s| s.id).collect(),
                         kind: i32::from(e.kind == "anime"),
                         stand_in: false,
@@ -986,6 +989,8 @@ fn repo_extension(e: &repo::RepoEntry) -> RepoExtension {
         repo_base_url: e.repo_base_url.clone(),
         installed_code: 0,
         installed_version: String::new(),
+        unpacked_sha256: None,
+        installed_sha256: None,
         source_ids: e.source_ids.clone(),
         kind: e.kind,
         stand_in: false,
@@ -1122,7 +1127,7 @@ mod tests {
             sha2::Sha256::digest(&module).iter().map(|x| format!("{x:02x}")).collect()
         };
         let list = format!(
-            r#"{{"format":"holo-wasm-extensions","version":1,"extensions":[{{"name":"Fake","pkg":"test.fake","version":"1.0.3","code":3,"lang":"en","module":"fake.wasm","sha256":"{sha}","size":{},"runtime":2,"sources":[{{"id":"77","lang":"en"}}]}}]}}"#,
+            r#"{{"format":"holo-wasm-extensions","version":1,"extensions":[{{"name":"Fake","pkg":"test.fake","version":"1.0.3","code":3,"lang":"en","module":"fake.wasm","sha256":"{sha}","unpacked_sha256":"{sha}","size":{},"runtime":2,"sources":[{{"id":"77","lang":"en"}}]}}]}}"#,
             module.len()
         );
         let heads = Arc::new(Mutex::new(Vec::new()));
@@ -1198,6 +1203,8 @@ mod tests {
         let [Msg::Repo(u, Ok(list))] = got.as_slice() else { panic!("a list") };
         assert_eq!(u, &url);
         assert_eq!((list[0].pkg.as_str(), list[0].apk.as_str(), list[0].installed_code), ("test.fake", format!("{}/fake.wasm", r.base).as_str(), 0));
+        assert!(list[0].unpacked_sha256.is_some());
+        assert!(list[0].installed_sha256.is_none());
         assert_eq!(list[0].repo_base_url, r.base);
         assert_eq!(list[0].source_ids, vec![77]);
 
@@ -1205,7 +1212,7 @@ mod tests {
         assert!(matches!(&got[0], Msg::Installed { ok: true, msg, .. } if msg == "3"), "installed at its version code");
         let Some(Msg::Sources(sources)) = got.iter().find(|m| matches!(m, Msg::Sources(_))) else { panic!("the sources") };
         assert_eq!((sources[0].id, sources[0].pkg_name.as_str(), sources[0].supports_latest, sources[0].base_url.as_str()), (77, "test.fake", true, "https://fake.example"));
-        assert!(got.iter().any(|m| matches!(m, Msg::Versions(c, n) if c["test.fake"] == 3 && n["test.fake"] == "1.0.3")));
+        assert!(got.iter().any(|m| matches!(m, Msg::Versions(c, n, checksums) if c["test.fake"] == 3 && n["test.fake"] == "1.0.3" && Some(&checksums["test.fake"]) == list[0].unpacked_sha256.as_ref())));
 
         let got = r.ask(AppCmd::FetchSourceFeed { source_id: 77, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() });
         let [Msg::Feed { items, more: false, err: None, .. }] = got.as_slice() else { panic!("a feed") };

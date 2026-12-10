@@ -969,9 +969,10 @@ impl App {
                     self.state.on_sources_loaded(list);
                     self.state.save_settings_if_changed(&self.db);
                 }
-                Msg::Versions(codes, names) => {
+                Msg::Versions(codes, names, checksums) => {
                     self.state.on_installed_versions(codes);
                     self.state.on_installed_version_names(names);
+                    self.state.on_installed_checksums(checksums);
                 }
                 Msg::Installed { pkg, ok, msg } => self.state.on_extension_installed(&pkg, ok, &msg),
                 Msg::Removed { pkg, ok, msg } => self.state.on_extension_removed(&pkg, ok, &msg),

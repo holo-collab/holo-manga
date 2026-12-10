@@ -40,6 +40,9 @@ pub struct Description {
     #[serde(default)]
     pub nsfw: i32,
     pub sha256: String,
+    /// The installed module's own checksum; never the checksum of its packed download.
+    #[serde(skip)]
+    pub module_sha256: Option<String>,
     pub size: u64,
     #[serde(default)]
     pub icon: String,
@@ -61,6 +64,7 @@ impl Description {
             lang: e.lang.clone(),
             nsfw: e.nsfw,
             sha256: e.sha256.clone(),
+            module_sha256: None,
             size: e.size,
             icon: e.icon.clone(),
             module_url: e.module.clone(),
@@ -81,8 +85,15 @@ fn host_of(url: &str) -> String {
     url.split("://").nth(1).and_then(|r| r.split(['/', '?', '#']).next()).unwrap_or("the list").to_string()
 }
 
+struct ModuleChecksum {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    sha256: Option<String>,
+}
+
 pub struct Store {
     dir: PathBuf,
+    checksums: std::sync::Mutex<std::collections::HashMap<String, ModuleChecksum>>,
 }
 
 /// Makes each download's file name its own, so two installs of one package never write to the same file.
@@ -138,7 +149,7 @@ fn unpack_if_packed(part: &Path, e: &Entry) -> Result<(), String> {
 
 impl Store {
     pub fn new(dir: impl Into<PathBuf>) -> Store {
-        Store { dir: dir.into() }
+        Store { dir: dir.into(), checksums: Default::default() }
     }
 
     pub fn dir(&self) -> &Path {
@@ -157,6 +168,35 @@ impl Store {
         self.dir.join(format!("{}.prefs.json", safe(pkg)))
     }
 
+    // Host workers call this when reporting installed modules. Cache legacy installs too;
+    // refreshing a list only checks metadata, while put/remove invalidate replacements.
+    fn module_checksum(&self, pkg: &str) -> Option<String> {
+        let path = self.module(pkg);
+        let metadata = std::fs::metadata(&path).ok()?;
+        let mut cache = self.checksums.lock().unwrap();
+        let modified = metadata.modified().ok();
+        if let Some(known) = cache.get(pkg) {
+            if known.len == metadata.len() && known.modified == modified {
+                return known.sha256.clone();
+            }
+        }
+        let sha256 = (|| {
+            let mut file = std::fs::File::open(&path).ok()?;
+            let mut sha = Sha256::new();
+            let mut buf = vec![0u8; 64 << 10];
+            loop {
+                let n = file.read(&mut buf).ok()?;
+                if n == 0 {
+                    break;
+                }
+                sha.update(&buf[..n]);
+            }
+            Some(sha.finalize().iter().map(|b| format!("{b:02x}")).collect())
+        })();
+        cache.insert(pkg.to_string(), ModuleChecksum { len: metadata.len(), modified, sha256: sha256.clone() });
+        sha256
+    }
+
     /// The installed extensions, by package name. A description without its module is skipped.
     pub fn installed(&self) -> Vec<Description> {
         let mut out: Vec<Description> = std::fs::read_dir(&self.dir)
@@ -169,6 +209,16 @@ impl Store {
             .filter(|d| self.module(&d.pkg).exists())
             .collect();
         out.sort_by(|a, b| a.pkg.cmp(&b.pkg));
+        out
+    }
+
+    /// The installed extensions with each module's own checksum, for the report to the app only. Per-request
+    /// lookups use `installed()`, which touches no module file.
+    pub fn installed_with_checksums(&self) -> Vec<Description> {
+        let mut out = self.installed();
+        for d in &mut out {
+            d.module_sha256 = self.module_checksum(&d.pkg);
+        }
         out
     }
 
@@ -245,12 +295,16 @@ impl Store {
         let text = serde_json::to_vec_pretty(d).map_err(|e| e.to_string())?;
         let tmp = self.dir.join(format!("{}.{}.json.tmp", safe(&d.pkg), DOWNLOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+        let mut cache = self.checksums.lock().unwrap();
+        cache.remove(&d.pkg);
         std::fs::rename(part, self.module(&d.pkg)).map_err(|e| format!("couldn't replace the old copy: {e}"))?;
         std::fs::rename(&tmp, self.description(&d.pkg)).map_err(|e| e.to_string())
     }
 
     /// Removes an extension: its module, description and saved settings.
     pub fn remove(&self, pkg: &str) -> Result<(), String> {
+        let mut cache = self.checksums.lock().unwrap();
+        cache.remove(pkg);
         // The description goes first: without it the extension no longer counts as installed.
         for p in [self.description(pkg), self.module(pkg), self.prefs(pkg)] {
             match std::fs::remove_file(&p) {
@@ -323,6 +377,32 @@ mod download_tests {
 
     fn entry(served: &[u8], url: String) -> Entry {
         Entry { pkg: "x.y".into(), module: url, sha256: sha(served), size: served.len() as u64, ..Default::default() }
+    }
+
+    #[test]
+    fn installed_checksum_comes_from_module_and_refreshes_after_replacement() {
+        let (s, dir) = store();
+        std::fs::create_dir_all(&dir).unwrap();
+        let packed = gz(b"installed module");
+        let e = entry(&packed, String::new());
+        let d = Description::from_entry(&e, Vec::new());
+        let part = dir.join("download.part");
+        std::fs::write(&part, packed).unwrap();
+        unpack_if_packed(&part, &e).unwrap();
+        s.put(&part, &d).unwrap();
+        assert_eq!(s.installed_with_checksums()[0].module_sha256, Some(sha(b"installed module")));
+        assert_eq!(s.installed_with_checksums()[0].module_sha256, Some(sha(b"installed module")));
+        assert_eq!(s.checksums.lock().unwrap().len(), 1);
+        // Older descriptions also get the installed file's checksum.
+        let reopened = Store::new(&dir);
+        assert_eq!(reopened.installed_with_checksums()[0].module_sha256, Some(sha(b"installed module")));
+        std::fs::write(&part, b"corrected module").unwrap();
+        s.put(&part, &d).unwrap();
+        assert_eq!(s.installed_with_checksums()[0].module_sha256, Some(sha(b"corrected module")));
+        s.remove(&e.pkg).unwrap();
+        assert!(s.installed().is_empty());
+        assert!(s.checksums.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -4664,7 +4664,7 @@ fn draw_ext_row_body(
         "Removing"
     } else if st.ext_installing.contains(&ext.pkg) {
         "Installing"
-    } else if ext.installed_code >= ext.code && installed {
+    } else if installed && !ext.has_update() {
         "Open"
     } else if installed {
         "Update"

@@ -494,7 +494,7 @@ impl AppState {
     /// the Extensions button.
     pub fn extensions_dot(&self) -> bool {
         let kind = self.kind();
-        self.repo_extensions.iter().any(|e| e.kind == kind && e.installed_code > 0 && e.code > e.installed_code)
+        self.repo_extensions.iter().any(|e| e.kind == kind && e.has_update())
     }
 
     /// A finger resting on a Modern source row whose site has settings.
@@ -655,7 +655,7 @@ impl AppState {
     pub fn browse_tab_label(&self, tab: BrowseSubTab) -> String {
         let n = if tab == BrowseSubTab::Extensions {
             let kind = self.kind();
-            self.repo_extensions.iter().filter(|e| e.kind == kind && e.installed_code > 0 && e.code > e.installed_code).count()
+            self.repo_extensions.iter().filter(|e| e.kind == kind && e.has_update()).count()
         } else {
             0
         };

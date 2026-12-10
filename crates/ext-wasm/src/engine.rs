@@ -326,6 +326,11 @@ impl Engine {
         self.store.installed()
     }
 
+    /// Like `installed`, with each module's checksum (cached by file size and time): for the app's report.
+    pub fn installed_with_checksums(&self) -> Vec<Description> {
+        self.store.installed_with_checksums()
+    }
+
     fn setup(&self, pkg: &str, code: Code) -> Setup {
         Setup {
             name: pkg.rsplit('.').next().unwrap_or(pkg).to_string(),

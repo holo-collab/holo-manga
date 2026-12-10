@@ -400,6 +400,12 @@ pub struct RepoExtension {
     /// The installed file's own version name, when the app could read it (the computer does).
     #[serde(default)]
     pub installed_version: String,
+    /// Current converted module checksum, after unpacking. Package hosts leave this absent.
+    #[serde(default)]
+    pub unpacked_sha256: Option<String>,
+    /// Checksum read from the installed converted module, supplied by its host.
+    #[serde(default, skip)]
+    pub installed_sha256: Option<String>,
     #[serde(default)]
     pub source_ids: Vec<i64>,
     /// 0 manga, 1 anime.
@@ -408,6 +414,16 @@ pub struct RepoExtension {
     /// Not from a list: made from an installed extension while its list entry is not known (no network).
     #[serde(default, skip)]
     pub stand_in: bool,
+}
+
+impl RepoExtension {
+    pub fn has_update(&self) -> bool {
+        self.installed_code > 0
+            && (self.code > self.installed_code
+                || (self.code == self.installed_code
+                    && matches!((&self.installed_sha256, &self.unpacked_sha256),
+                        (Some(own), Some(listed)) if !own.is_empty() && !listed.is_empty() && !own.eq_ignore_ascii_case(listed))))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1674,6 +1674,7 @@ pub struct AppState {
     /// The extension versions really loaded right now, as the phone or computer last reported them; None until then.
     pub installed_versions: Option<HashMap<String, i64>>,
     pub installed_version_names: HashMap<String, String>,
+    pub installed_checksums: HashMap<String, String>,
     /// The screen's own scale; `density` is this times the interface size.
     pub base_density: f32,
     /// The phone's text size setting, 1.0 when it is the default.
@@ -2084,6 +2085,7 @@ impl AppState {
             ext_removing: HashSet::new(),
             installed_versions: None,
             installed_version_names: HashMap::new(),
+            installed_checksums: HashMap::new(),
             base_density: density,
             system_text_scale: 1.0,
             settings_unsaved: false,
@@ -2930,6 +2932,14 @@ impl AppState {
         self.note_banner_appeared(had_updates);
     }
 
+    /// Installed converted module checksums, read and cached by the host outside drawing.
+    pub fn on_installed_checksums(&mut self, checksums: HashMap<String, String>) {
+        let had_updates = !self.extension_updates().is_empty();
+        self.installed_checksums = checksums;
+        self.sync_installed_flags();
+        self.note_banner_appeared(had_updates);
+    }
+
     /// The computer reads each installed file's own version name: kept for the rows.
     pub fn on_installed_version_names(&mut self, names: HashMap<String, String>) {
         for e in &mut self.repo_extensions {
@@ -2966,6 +2976,7 @@ impl AppState {
         let installed_sids: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
         let real = self.installed_versions.as_ref();
         for ext in &mut self.repo_extensions {
+            ext.installed_sha256 = self.installed_checksums.get(&ext.pkg).cloned();
             ext.installed_version = self.installed_version_names.get(&ext.pkg).cloned().unwrap_or_default();
             let pkg_match = installed_pkgs.contains(ext.pkg.as_str());
             let sid_match = !ext.source_ids.is_empty() && ext.source_ids.iter().any(|id| installed_sids.contains(id));
@@ -3081,7 +3092,7 @@ impl AppState {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (&self.ext_query, &self.ext_lang_filter, &self.settings.source_langs, self.settings.show_nsfw_sources, self.kind(), self.glass_page(), self.big_on()).hash(&mut h);
         for e in &self.repo_extensions {
-            (&e.pkg, e.code, e.installed_code).hash(&mut h);
+            (&e.pkg, e.code, e.installed_code, &e.unpacked_sha256, &e.installed_sha256).hash(&mut h);
         }
         for s in &self.sources {
             s.id.hash(&mut h);
@@ -3130,7 +3141,7 @@ impl AppState {
             .map(|e| (e.clone(), idx.count(e)))
             .collect();
         // Updates first, then extensions your library needs, then installed, then by name.
-        let has_update = |e: &RepoExtension| e.installed_code > 0 && e.code > e.installed_code;
+        let has_update = |e: &RepoExtension| e.has_update();
         out.sort_by(|(a, a_need), (b, b_need)| {
             has_update(b)
                 .cmp(&has_update(a))
@@ -8983,7 +8994,7 @@ impl AppState {
             }
             // A row with an update pending updates from its button only; the rest of the row
             // does what it does on a current row.
-            if ext.installed_code > 0 && ext.installed_code < ext.code {
+            if ext.has_update() {
                 let room = |b: Rect| {
                     let (px, py) = (((44.0 * self.density - b.w) * 0.5).max(0.0), ((44.0 * self.density - b.h) * 0.5).max(0.0));
                     Rect::new(b.x - px, b.y - py, b.w + 2.0 * px, b.h + 2.0 * py)
@@ -9233,7 +9244,7 @@ impl AppState {
 
     /// The button on an extension's row: install or update it, once.
     pub fn tap_repo_extension(&mut self, ext: RepoExtension) {
-        if ext.installed_code > 0 && ext.installed_code >= ext.code {
+        if ext.installed_code > 0 && !ext.has_update() {
             self.open_repo_extension(&ext);
             return;
         }
@@ -9420,7 +9431,9 @@ impl AppState {
         }
         for e in self.repo_extensions.iter_mut().filter(|e| e.pkg == pkg) {
             e.installed_code = 0;
+            e.installed_sha256 = None;
         }
+        self.installed_checksums.remove(pkg);
         self.sources.retain(|s| s.pkg_name != pkg);
         self.toast(format!("{name} removed"));
     }

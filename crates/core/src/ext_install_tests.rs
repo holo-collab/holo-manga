@@ -356,3 +356,74 @@ fn a_page_left_before_the_list_arrives_is_not_followed() {
     st.on_sources_loaded(vec![source_of(&ext(27, 27))]);
     assert!(st.active_source.is_none(), "the person went elsewhere");
 }
+
+#[test]
+fn converted_build_updates_follow_checksums_only_at_equal_codes() {
+    for (installed, code, own, listed, update) in [
+        (5, 5, Some("old"), Some("new"), true),
+        (5, 5, Some("same"), Some("same"), false),
+        (5, 5, None, Some("new"), false),
+        (5, 5, Some("old"), None, false),
+        (5, 5, Some(""), Some("new"), false),
+        (5, 5, Some("old"), Some(""), false),
+        (5, 6, None, None, true),
+        (6, 5, Some("old"), Some("new"), false),
+    ] {
+        let mut st = AppState::new(1.0);
+        let mut e = ext(installed, code);
+        e.installed_sha256 = own.map(str::to_string);
+        e.unpacked_sha256 = listed.map(str::to_string);
+        st.repo_extensions = vec![e.clone()];
+        assert_eq!(e.has_update(), update);
+        assert_eq!(st.extension_updates().len(), usize::from(update));
+        assert_eq!(st.extensions_dot(), update);
+        assert_eq!(st.browse_tab_label(BrowseSubTab::Extensions), if update { "Extensions 1" } else { "Extensions" });
+        st.tap_repo_extension(e);
+        assert_eq!(installs(&st), usize::from(update));
+    }
+}
+
+#[test]
+fn converted_build_is_updated_by_update_all_and_cleared_by_installed_file_report() {
+    let mut st = AppState::new(1.0);
+    let mut e = ext(5, 5);
+    e.installed_version = e.version.clone();
+    e.unpacked_sha256 = Some("new".into());
+    st.repo_extensions = vec![e.clone()];
+    st.on_installed_checksums([(PKG.to_string(), "old".to_string())].into_iter().collect());
+    let view = st.extensions_view();
+    assert!(view[0].0.has_update());
+    assert_eq!(AppState::ext_row_subtitle(&st.repo_extensions[0], 0), format!("v{} · English", e.version));
+    st.update_all_extensions();
+    assert_eq!(installs(&st), 1);
+    st.on_extension_installed(PKG, false, "network");
+    assert_eq!(st.extension_updates().len(), 1);
+    st.update_all_extensions();
+    st.on_extension_installed(PKG, true, "5");
+    // Only the installed file report can confirm which build took effect.
+    st.on_installed_checksums([(PKG.to_string(), "new".to_string())].into_iter().collect());
+    assert!(st.extension_updates().is_empty());
+    assert!(!st.extensions_view()[0].0.has_update());
+    st.merge_repo_extensions(vec![e]);
+    assert!(st.extension_updates().is_empty());
+    st.on_installed_checksums(Default::default());
+    assert!(st.repo_extensions[0].installed_sha256.is_none());
+}
+
+#[test]
+fn package_host_reports_leave_converted_checksums_absent() {
+    let e: RepoExtension = serde_json::from_str(r#"{
+        "name":"Site", "pkg":"p.site", "apk":"site.apk", "lang":"en",
+        "code":5, "version":"1.5", "nsfw":0, "repo_base_url":"https://repo.example",
+        "installed_code":5
+    }"#).unwrap();
+    assert!(e.installed_sha256.is_none());
+    assert!(e.unpacked_sha256.is_none());
+    assert!(!e.has_update());
+    let mut st = AppState::new(1.0);
+    st.repo_extensions = vec![e];
+    st.on_installed_versions([("p.site".to_string(), 4)].into_iter().collect());
+    assert_eq!(st.extension_updates().len(), 1);
+    st.on_installed_versions([("p.site".to_string(), 5)].into_iter().collect());
+    assert!(st.extension_updates().is_empty());
+}

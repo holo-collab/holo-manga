@@ -38,11 +38,11 @@ pub enum ExtRow {
 }
 
 impl AppState {
-    /// Installed extensions of this side with a newer version in the repo.
+    /// Installed extensions of this side with a newer version or converted build in the repo.
     pub fn extension_updates(&self) -> Vec<RepoExtension> {
         self.repo_extensions
             .iter()
-            .filter(|e| e.kind == self.kind() && e.installed_code > 0 && e.code > e.installed_code)
+            .filter(|e| e.kind == self.kind() && e.has_update())
             .cloned()
             .collect()
     }
@@ -111,7 +111,7 @@ impl AppState {
             return vec![lang.to_string(), short];
         }
         match Self::installed_version_name(ext) {
-            Some(old) if ext.installed_code > 0 && ext.code > ext.installed_code => {
+            Some(old) if ext.has_update() && ext.code > ext.installed_code => {
                 vec![
                     format!("v{old} \u{2192} v{} \u{b7} {lang}", ext.version),
                     format!("v{old} \u{2192} v{} \u{b7} {short}", ext.version),
@@ -522,6 +522,8 @@ mod tests {
             repo_base_url: String::new(),
             installed_code: 1,
             installed_version: String::new(),
+            unpacked_sha256: None,
+            installed_sha256: None,
             source_ids: Vec::new(),
             kind: 0,
             stand_in: false,

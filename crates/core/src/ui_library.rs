@@ -1127,7 +1127,7 @@ impl AppState {
             vec![item("Rename", CoverAct::RenameCategory), CoverMenuItem { danger: true, rule_before: true, ..item("Delete", CoverAct::DeleteCategory) }]
         } else if let MenuFor::Extension(ext) = &menu.target {
             // Open is the row's own button, except while that button says Update.
-            let update = ext.installed_code > 0 && ext.code > ext.installed_code;
+            let update = ext.has_update();
             let mut v = Vec::new();
             if update {
                 v.push(item("Open", CoverAct::Open));
