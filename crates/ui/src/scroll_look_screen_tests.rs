@@ -82,6 +82,9 @@ fn nothing_scrolls_into_view_behind_a_pinned_main_tab_title() {
     for dark in [true, false] {
         let mut cases = Vec::new();
         let (_db, mut more) = crate::settings_screen_tests::more_state(dark, Look::Modern);
+        // With the shorter bottom bar and shared 16 dp bottom gap, More fits within 844 dp without scrolling;
+        // use an iPhone SE screen height so More overflows and scrolls behind the pinned title.
+        more.height = 568.0 * more.density;
         more.scroll_y = 0.0;
         cases.push(("more", more));
         let (_db, up) = crate::pages_screen_tests::updates_state(dark, Look::Modern);
