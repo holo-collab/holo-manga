@@ -3,7 +3,10 @@
 use super::*;
 use std::collections::BTreeMap;
 
-const KIT: &str = "/home/debian/manga-reader-rs-docs/apple-kit";
+/// Folder of reference pictures to put beside the shots; set `HOLO_KIT_DIR` to use one.
+fn kit_dir() -> String {
+    std::env::var("HOLO_KIT_DIR").unwrap_or_default()
+}
 const SHEET_W: usize = 2600;
 const GAP: usize = 18;
 
@@ -27,7 +30,7 @@ fn kit_files(part: &str, dark: bool) -> Vec<String> {
         _ => vec![],
     };
     let _ = t;
-    v.into_iter().map(|f| format!("{KIT}/{f}")).filter(|p| std::path::Path::new(p).exists()).collect()
+    v.into_iter().map(|f| format!("{}/{f}", kit_dir())).filter(|p| std::path::Path::new(p).exists()).collect()
 }
 
 struct Cell {
