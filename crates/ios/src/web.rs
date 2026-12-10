@@ -72,7 +72,8 @@ mod show {
     /// The loopback port of the lookup proxy (started on first use); 0 when the setting is Off or it cannot start.
     fn proxy_port() -> c_int {
         static PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
-        if holo_securedns::mode() == holo_securedns::Mode::Off {
+        // (`--no-web-proxy` is a test aid: the view then uses the system's lookup, to see what that gives on a network.)
+        if holo_securedns::mode() == holo_securedns::Mode::Off || std::env::args().any(|a| a == "--no-web-proxy") {
             return 0;
         }
         *PORT.get_or_init(|| holo_securedns::start_proxy().map_err(|e| log::warn!("web view proxy did not start: {e}")).unwrap_or(0)) as c_int

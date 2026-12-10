@@ -122,14 +122,19 @@ pub fn draw_app(
 }
 
 /// A site that asks for a browser check: the page's place holds one card with one action, drawn
-/// as part of the page (before the overlays, so the sheets' own motion never hides it).
+/// as part of the page (before the overlays, so the sheets' own motion never hides it). On the
+/// reader and the player, whose pages are black, the card is dark.
 fn draw_browser_check(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let dark = matches!(st.screen, Screen::Reader | Screen::Player);
     if let Some(e) = st.browser_check_layout() {
         let pal = palette(st);
         let d = st.density;
-        batch.rect(Rect::new(st.content_left(), st.header_bottom(), st.content_width(), (st.page_bottom() - st.header_bottom()).max(0.0)), Rgba::hex(bg(st)), 0.0);
-        setup_centered(gl, r, batch, "Site needs a browser check", e.title, pal.px(Role::RowTitle, d), Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-        setup_centered(gl, r, batch, "Continue on the site's page", e.text, pal.px(Role::Body, d), Rgba::hex(pal.sub), pal.weight(Role::Body));
+        let (fill, text, sub) = if dark { (0x101010, 0xF2F2F2, 0xA8A8A8) } else { (bg(st), pal.text, pal.sub) };
+        let top = if dark { 0.0 } else { st.header_bottom() };
+        let bottom = if dark { st.height } else { st.page_bottom() };
+        batch.rect(Rect::new(st.content_left(), top, st.content_width(), (bottom - top).max(0.0)), Rgba::hex(fill), 0.0);
+        setup_centered(gl, r, batch, "Site needs a browser check", e.title, pal.px(Role::RowTitle, d), Rgba::hex(text), pal.weight(Role::RowTitle));
+        setup_centered(gl, r, batch, "Continue on the site's page", e.text, pal.px(Role::Body, d), Rgba::hex(sub), pal.weight(Role::Body));
         draw_button(gl, r, batch, pal, d, e.open, "Open site", ButtonKind::Primary, false);
     }
 }
@@ -227,6 +232,7 @@ fn draw_app_frame(
         }
         draw_player_overlay(gl, r, batch, st);
         draw_hover(gl, r, batch, st);
+        draw_browser_check(gl, r, batch, st);
         crate::big_draw::draw_over(gl, r, batch, st);
         r.draw_layer(gl, batch, screen, false);
         return;
@@ -235,6 +241,7 @@ fn draw_app_frame(
         // The video itself was drawn by lib.rs; this adds the controls on top.
         draw_player_overlay(gl, r, batch, st);
         draw_hover(gl, r, batch, st);
+        draw_browser_check(gl, r, batch, st);
         crate::big_draw::draw_over(gl, r, batch, st);
         r.draw_layer(gl, batch, screen, false);
         return;
@@ -5884,6 +5891,7 @@ fn draw_reader_screen(
     let pill_to = batch.len();
     crate::overlay_motion::finish(batch, st, (pill_from, pill_from), (pill_from, pill_to));
     crate::big_draw::draw_over(gl, r, batch, st);
+    draw_browser_check(gl, r, batch, st);
     r.draw_layer(gl, batch, screen, false);
 }
 

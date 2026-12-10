@@ -15,8 +15,13 @@ fn site_key(url: &str) -> Option<String> {
 }
 
 impl SiteFailure {
+    /// The tagged text may come bare (the app's own detection) or inside a module's exception text
+    /// (a module that needs its site's page opened throws one carrying the tag).
     pub fn parse(raw: &str) -> Option<Self> {
-        let url: String = serde_json::from_str(raw.strip_prefix("HOLO_BROWSER_CHALLENGE ")?).ok()?;
+        const TAG: &str = "HOLO_BROWSER_CHALLENGE ";
+        let after = &raw[raw.find(TAG)? + TAG.len()..];
+        let mut de = serde_json::Deserializer::from_str(after).into_iter::<String>();
+        let url = de.next()?.ok()?;
         site_key(&url)?;
         Some(Self::BrowserChallenge { url })
     }
@@ -181,5 +186,58 @@ mod tests {
             st.on_browser_check_done("https://site.example/list");
             assert!(!st.take_cmds().iter().any(|c| matches!(c, AppCmd::FetchPageList { .. } | AppCmd::FetchMangaDetails { .. } | AppCmd::FetchSourceFeed { .. })), "leaving the page cancels retry");
         }
+    }
+}
+
+#[cfg(test)]
+mod module_raised_tests {
+    use super::*;
+
+    #[test]
+    fn a_module_can_raise_the_check_inside_its_own_exception_text() {
+        for raw in [
+            "HOLO_BROWSER_CHALLENGE \"https://site.example/x\"",
+            "java.lang.IllegalStateException: HOLO_BROWSER_CHALLENGE \"https://site.example/x\"",
+            "java.io.IOException: java.lang.IllegalStateException: HOLO_BROWSER_CHALLENGE \"https://site.example/x\" and more",
+        ] {
+            assert_eq!(SiteFailure::parse(raw), Some(SiteFailure::BrowserChallenge { url: "https://site.example/x".into() }), "{raw}");
+        }
+        for raw in ["HOLO_BROWSER_CHALLENGE \"javascript:alert(1)\"", "HOLO_BROWSER_CHALLENGE nonsense", "plain failure"] {
+            assert!(SiteFailure::parse(raw).is_none(), "{raw}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod reader_and_player_tests {
+    use super::*;
+    use crate::model::{ChapterItem, MangaItem};
+
+    #[test]
+    fn a_video_request_that_hits_a_check_shows_the_card_on_the_player_page() {
+        let mut st = AppState::new(1.0);
+        st.converted_extensions = true;
+        let m = MangaItem { title: "T".into(), source_id: 5, url: "/m".into(), ..Default::default() };
+        st.open_player(m, vec![ChapterItem { name: "E1".into(), url: "/e".into(), ..Default::default() }], 0);
+        st.screen = Screen::Player;
+        st.on_videos_loaded("[]", "java.lang.IllegalStateException: HOLO_BROWSER_CHALLENGE \"https://site.example/watch\"");
+        assert!(st.browser_check_layout().is_some(), "the card is laid out on the player page");
+        assert_eq!(st.player.as_ref().unwrap().error.as_deref(), Some("Site needs a browser check"));
+    }
+
+    #[test]
+    fn a_page_list_request_that_hits_a_check_shows_the_card_on_the_reader_page() {
+        let mut st = AppState::new(1.0);
+        st.converted_extensions = true;
+        let m = MangaItem { title: "T".into(), source_id: 5, url: "/m".into(), ..Default::default() };
+        st.open_reader(m, vec![ChapterItem { name: "C1".into(), url: "/c".into(), ..Default::default() }], 0);
+        st.screen = Screen::Reader;
+        let db = crate::db::MangaDb::open_in_memory().unwrap();
+        st.on_page_list_loaded(5, "/c", vec![], Some(holo_card_text()), 0, &db);
+        assert!(st.browser_check_layout().is_some(), "the card is laid out on the reader page");
+    }
+
+    fn holo_card_text() -> String {
+        "HOLO_BROWSER_CHALLENGE \"https://site.example/read\"".into()
     }
 }
