@@ -1154,6 +1154,7 @@ pub struct AppState {
     // Active Source Browse state
     pub active_source: Option<SourceInfo>,
     pub browse_feed: BrowseFeed,
+    browse_row_focus: Option<usize>,
     pub browse_query: String,
     pub browse_page: i32,
     pub browse_has_next: bool,
@@ -1805,6 +1806,7 @@ impl AppState {
             source_query: String::new(),
             active_source: None,
             browse_feed: BrowseFeed::Popular,
+            browse_row_focus: None,
             browse_query: String::new(),
             browse_page: 1,
             browse_has_next: false,
@@ -5075,6 +5077,7 @@ impl AppState {
         let sid = source.id;
         self.maybe_show_torrentio_notice(sid);
         self.active_source = Some(source);
+        self.browse_row_focus = None;
         self.browse_feed = feed;
         self.browse_query.clear();
         self.browse_page = 1;
@@ -5104,6 +5107,7 @@ impl AppState {
         self.maybe_show_torrentio_notice(source.id);
         self.close_inline_search();
         self.active_source = Some(source);
+        self.browse_row_focus = None;
         self.push_screen(Screen::SourceBrowse);
         self.set_browse_feed(BrowseFeed::Search, query);
         self.sync_inline_search();
@@ -5123,6 +5127,8 @@ impl AppState {
         self.scroll_y = 0.0;
         if feed != BrowseFeed::Search {
             self.browse_filters_applied = false;
+            self.search_text.clear();
+            self.close_inline_search();
         }
         let filters = self.filters_for(feed);
         self.cmds.push(AppCmd::FetchSourceFeed { source_id: sid, feed, query, page: 1, filters });
@@ -7771,6 +7777,7 @@ impl AppState {
     }
 
     fn handle_tap(&mut self, x: f32, y: f32, now_ms: u64, db: &MangaDb) {
+        self.browse_row_focus = None;
         if let Some(layout) = self.browser_check_layout() {
             if y < self.header_bottom() && x < self.back_zone_right() { self.handle_back(db); }
             else if layout.open.contains(x, y) { self.open_browser_check(); }
@@ -8024,8 +8031,6 @@ impl AppState {
                         let cur = self.browse_query.clone();
                         self.open_inline_search(cur, "Search source...");
                     } else if h.boxes[1].contains(x, y) {
-                        self.open_source_filters();
-                    } else if h.boxes[2].contains(x, y) {
                         if let Some(src) = self.active_source.as_ref() {
                             if !src.base_url.is_empty() {
                                 self.cmds.push(AppCmd::OpenWebView { url: src.base_url.clone(), title: src.name.clone() });
@@ -8403,9 +8408,9 @@ impl AppState {
             Screen::GlobalSearch => self.search_page_tap(x, y, false, db),
             Screen::SourceBrowse => {
                 let bar_h = self.browse_bar_h();
-                // On the glass pages the bar goes up with the page: only what is left of it
+                // The bar goes up with the page: only what is left of it
                 // takes taps, and the covers that come up under it take theirs.
-                let bar_bottom = if self.glass_page() { hb + (bar_h - self.scroll_y.max(0.0)).max(0.0) } else { hb + bar_h };
+                let bar_bottom = hb + (bar_h - self.scroll_y.max(0.0)).max(0.0);
                 if y < bar_bottom.max(hb) {
                     let (popular, latest, filter) = self.browse_bar_parts();
                     if popular.contains(x, y) {
@@ -8413,8 +8418,6 @@ impl AppState {
                     } else if latest.contains(x, y) {
                         if self.active_source.as_ref().is_some_and(|s| s.supports_latest) {
                             self.set_browse_feed(BrowseFeed::Latest, String::new());
-                        } else {
-                            self.toast("This site has no Latest list");
                         }
                     } else if filter.contains(x, y) {
                         self.open_source_filters();
@@ -10626,7 +10629,7 @@ mod ui_more;
 pub use ui_more::{desc_key, HubInfo, MoreRow, MoreRowInfo, DESC_LINE_DP as MORE_DESC_LINE_DP};
 #[path = "ui_sources.rs"]
 mod ui_sources;
-pub use ui_sources::{SourceButton, SourceRow, SrcCell};
+pub use ui_sources::{FeedRowKey, SourceButton, SourceRow, SrcCell};
 #[path = "ui_updates.rs"]
 mod ui_updates;
 pub use ui_updates::{ago_words, UpdButton, UpdCell, UpdGlyph, UpdRowParts};

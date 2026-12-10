@@ -204,11 +204,11 @@ fn a_source_on_a_computer_has_the_glass_header_and_bar_and_keeps_its_cover_grid(
         let (db, mut st) = desk_source(w);
         assert!(st.glass_page(), "a source on a Modern computer is a glass page");
         let h = st.header_rects();
-        assert_eq!(h.n_boxes, 3, "search, filter, the site: one capsule");
-        // The Popular | Latest control sits on the page's 16 dp margin, as everything does.
-        let (pop, lat, _) = st.browse_bar_parts();
+        assert_eq!(h.n_boxes, 2, "search and the site: one capsule");
+        // The feed and Filter track fills the page between its side margins.
+        let (pop, lat, filter) = st.browse_bar_parts();
         assert_eq!(pop.x, st.content_left() + 16.0, "on the margin at {w}");
-        assert!(lat.x > pop.x && lat.x + lat.w - pop.x <= 360.0 + 0.01, "a short control, not the page's width, at {w}");
+        assert!((filter.x + filter.w - (st.content_left() + st.content_width() - 16.0)).abs() < 0.01, "full width at {w}");
         // The cover grid grows with the window: 150 to 235 dp covers at these sizes.
         let g = st.grid_metrics(true);
         assert!(g.card_w >= 150.0 && g.card_w <= 235.0, "cover {} at {w}", g.card_w);

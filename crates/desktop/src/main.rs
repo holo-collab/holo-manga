@@ -992,6 +992,25 @@ impl App {
     }
 
     fn key_inner(&mut self, key: &Key, text: Option<&str>) {
+        if self.prompt.as_ref().is_some_and(|p| p.focused) {
+            self.state.clear_source_feed_focus();
+        }
+        if self.settings.is_none() && self.prompt.as_ref().is_none_or(|p| p.inline.is_some()) {
+            use manga_core::ui::FeedRowKey;
+            let row_key = match key {
+                Key::Named(NamedKey::Tab) => Some(if self.mods.shift_key() { FeedRowKey::Previous } else { FeedRowKey::Next }),
+                Key::Named(NamedKey::Enter | NamedKey::Space) if self.state.source_feed_focus_rect().is_some() => Some(FeedRowKey::Activate),
+                Key::Character(c) if c.as_str() == " " && self.state.source_feed_focus_rect().is_some() => Some(FeedRowKey::Activate),
+                _ => None,
+            };
+            if row_key.is_some_and(|k| self.state.source_feed_key(k, &self.db)) {
+                if let Some(p) = self.prompt.as_mut().filter(|p| p.inline.is_some()) {
+                    p.focused = self.state.screen == manga_core::ui::Screen::SourceBrowse && self.state.source_feed_focus_rect().is_none();
+                }
+                self.dirty = true;
+                return;
+            }
+        }
         if self.prompt_key(key, text) {
             return;
         }

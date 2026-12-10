@@ -419,18 +419,18 @@ fn every_lit_pill_in_modern_side_panel_is_round_all_the_way_round() {
 }
 
 #[test]
-fn a_cover_scrolled_under_the_browse_bar_is_lit_only_below_it() {
+fn source_covers_scroll_under_the_header_with_the_feed_row() {
     for (look_name, w, look) in LAYOUTS {
         let (_db, mut st) = scene(Scene::Source, w, look);
         let one = st.browse_items[0].clone();
         st.browse_items = vec![one; 60];
-        let grid_top = st.header_bottom() + st.browse_bar_h();
+        let header = st.header_bottom();
         for scroll in [0.0, 40.0, 130.0, 400.0] {
             st.scroll_y = scroll;
             let fs = st.frame_shift();
             for s in st.hover_spots() {
                 let r = Rect::new(s.rect.x + fs, s.rect.y, s.rect.w, s.rect.h);
-                assert!(!(r.y < grid_top - 1.0 && r.y + r.h > grid_top + 1.0), "{look_name} scrolled {scroll}: a light {r:?} crosses the line {grid_top} where the covers go under the bar");
+                assert!(!(r.y < header - 1.0 && r.y + r.h > header + 1.0), "{look_name} scrolled {scroll}: a light {r:?} crosses the header");
             }
         }
     }

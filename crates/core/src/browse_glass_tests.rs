@@ -287,15 +287,16 @@ fn open_dex(st: &mut AppState) {
 }
 
 #[test]
-fn a_source_header_has_search_filter_and_website_buttons() {
+fn a_source_header_has_search_and_website_buttons() {
     let (db, mut st) = browse(Look::Modern);
     open_dex(&mut st);
     let h = st.header_rects();
-    assert_eq!(h.n_boxes, 3, "search, filter, website");
+    assert_eq!(h.n_boxes, 2, "search, website");
     assert!(h.lead.is_some(), "Back");
-    tap(&mut st, &db, h.boxes[2]);
-    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::OpenWebView { .. })), "Website opens the site");
     tap(&mut st, &db, h.boxes[1]);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::OpenWebView { .. })), "Website opens the site");
+    let filters = st.browse_bar_parts().2;
+    tap(&mut st, &db, filters);
     assert_eq!(st.screen, Screen::SourceFilters, "Filter opens the filters");
     st.handle_back(&db);
     tap(&mut st, &db, h.boxes[0]);
@@ -303,7 +304,7 @@ fn a_source_header_has_search_filter_and_website_buttons() {
 }
 
 #[test]
-fn popular_and_latest_are_a_segmented_control_under_the_header() {
+fn feeds_and_filter_share_a_segmented_control_under_the_header() {
     let (db, mut st) = browse(Look::Modern);
     open_dex(&mut st);
     let (popular, latest, filter) = st.browse_bar_parts();
@@ -311,7 +312,7 @@ fn popular_and_latest_are_a_segmented_control_under_the_header() {
     assert!(popular.y >= hb && popular.h >= 36.0 * 3.0, "{popular:?}");
     assert_eq!(popular.y, latest.y);
     assert!(popular.x + popular.w <= latest.x + 0.5);
-    assert_eq!(filter.w, 0.0, "Filter lives in the header now");
+    assert!(filter.w > 0.0 && filter.x >= latest.x + latest.w, "Filter shares the track");
     assert!(st.browse_bar_h() >= popular.y + popular.h - hb, "the grid starts below the control");
     tap(&mut st, &db, latest);
     assert_eq!(st.browse_feed, BrowseFeed::Latest);
@@ -545,21 +546,23 @@ fn dex_with_covers(look: Look) -> (MangaDb, AppState) {
 
 #[test]
 fn the_popular_latest_control_goes_up_with_the_page_and_is_back_at_the_top() {
-    let (db, mut st) = dex_with_covers(Look::Modern);
-    let d = st.density;
-    let (p0, l0, _) = st.browse_bar_parts();
-    st.scroll_y = 20.0 * d;
-    let (p1, _, _) = st.browse_bar_parts();
-    assert_eq!(p1.y, p0.y - 20.0 * d, "it moves with the page");
-    // Wholly above the header: nothing there, so a tap on its old place is not a tap on it.
-    st.scroll_y = 120.0 * d;
-    let (p2, l2, _) = st.browse_bar_parts();
-    assert!(p2.y + p2.h < st.header_bottom() && l2.y + l2.h < st.header_bottom());
-    st.scroll_y = 120.0 * d;
-    tap(&mut st, &db, Rect::new(l0.x, l0.y, l0.w, l0.h));
-    assert_eq!(st.browse_feed, BrowseFeed::Popular, "the old place is a cover now, not Latest");
-    st.scroll_y = 0.0;
-    assert_eq!(st.browse_bar_parts().0, p0);
+    for look in [Look::Classic, Look::Modern] {
+        let (db, mut st) = dex_with_covers(look);
+        let d = st.density;
+        let (p0, l0, _) = st.browse_bar_parts();
+        st.scroll_y = 20.0 * d;
+        let (p1, _, _) = st.browse_bar_parts();
+        assert_eq!(p1.y, p0.y - 20.0 * d, "it moves with the page");
+        // Wholly above the header: nothing there, so a tap on its old place is not a tap on it.
+        st.scroll_y = 120.0 * d;
+        let (p2, l2, _) = st.browse_bar_parts();
+        assert!(p2.y + p2.h < st.header_bottom() && l2.y + l2.h < st.header_bottom());
+        st.scroll_y = 120.0 * d;
+        tap(&mut st, &db, Rect::new(l0.x, l0.y, l0.w, l0.h));
+        assert_eq!(st.browse_feed, BrowseFeed::Popular, "the old place is a cover now, not Latest");
+        st.scroll_y = 0.0;
+        assert_eq!(st.browse_bar_parts().0, p0);
+    }
 }
 
 #[test]

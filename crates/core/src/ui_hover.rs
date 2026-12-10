@@ -143,9 +143,9 @@ impl AppState {
             // The search pages keep their field in use all the time, and what they list under
             // it is clickable the whole while.
             self.search_page_spots(&mut out);
-            // Big-screen mode: with the box open over a page that lists things under it
-            // (Extensions), everything the page lists is still pressed with the highlight.
-            if self.big_on() && !matches!(self.screen, Screen::GlobalSearch | Screen::MigrateSearch) {
+            // Source results and their feed row remain reachable while searching.
+            // Big-screen kept pages also retain their body targets.
+            if self.screen == Screen::SourceBrowse || (self.big_on() && !matches!(self.screen, Screen::GlobalSearch | Screen::MigrateSearch)) {
                 self.body_spots(&mut out, probe);
             }
             return out;
@@ -576,7 +576,7 @@ impl AppState {
             Screen::Main(MainTab::History) => vec![""],
             Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Extensions => vec![find_tip!("Search extensions"), "Languages"],
             Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Sources => vec![find_tip!("Search all sources"), "Extensions"],
-            Screen::SourceBrowse if self.glass_page() => vec![find_tip!("Search this source"), "Filters", "Open the website"],
+            Screen::SourceBrowse if self.glass_page() => vec![find_tip!("Search this source"), "Open the website"],
             Screen::SourceBrowse => vec!["", find_tip!("Search this source")],
             Screen::GlobalSearch | Screen::MigrateSearch if !self.glass_page() => vec!["Language", find_tip!("Search")],
             Screen::Languages => vec![find_tip!("Find a language")],
@@ -739,8 +739,10 @@ impl AppState {
                 let hb = self.header_bottom();
                 let bar_h = self.browse_bar_h();
                 let (popular, latest, filter) = self.browse_bar_parts();
-                for r in [popular, latest, filter] {
-                    self.push_clipped(out, r, "");
+                for (r, tip) in [(popular, "Popular"), (latest, "Latest"), (filter, "Filter")] {
+                    if r.w > 0.0 {
+                        self.push_clipped(out, r, tip);
+                    }
                 }
                 let grid_top = hb + bar_h;
                 let comfortable = self.browse_comfortable();
@@ -831,6 +833,7 @@ impl AppState {
         if count == 0 {
             return;
         }
+        let cull_top = if self.screen == Screen::SourceBrowse { self.header_bottom() } else { grid_top };
         let g = self.grid_metrics(comfortable);
         let cols = self.grid_cols().max(1);
         let first = self.grid_card_rect(0, grid_top, comfortable);
@@ -849,11 +852,11 @@ impl AppState {
                     break;
                 }
                 let r = self.grid_card_rect(i, grid_top, comfortable);
-                if r.y + r.h + g.below < grid_top {
+                if r.y + r.h + g.below < cull_top {
                     continue;
                 }
                 // A cover scrolled under the bar above the grid is lit only where it shows.
-                let top = r.y.max(grid_top);
+                let top = r.y.max(cull_top);
                 let bottom = r.y + r.h + g.below;
                 if bottom > top {
                     self.push_clipped(out, Rect::new(r.x, top, r.w, bottom - top), "");

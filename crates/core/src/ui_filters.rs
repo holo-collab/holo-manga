@@ -123,11 +123,11 @@ impl AppState {
             if let Some((prev, _)) = self.back_stack.pop() {
                 self.screen = prev;
                 self.refresh_secure_screen();
-                self.sync_inline_search();
             }
         }
         let q = self.browse_query.clone();
         self.set_browse_feed(BrowseFeed::Search, q);
+        self.sync_inline_search();
     }
 
     /// "Reset": back to what the source started with.

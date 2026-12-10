@@ -574,23 +574,34 @@ pub(crate) fn draw_empty_message(gl: &manga_platform::Gl, r: &mut Renderer, batc
 /// track runs from the first to the last. The labels are centred in their options.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_segmented(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, opts: &[Rect], labels: &[&str], active: usize) {
+    draw_segmented_with_role(gl, r, batch, pal, d, opts, labels, Some(active), Role::Chip);
+}
+
+/// A segmented track whose feed thumb can be hidden while searching.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_segmented_optional(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, opts: &[Rect], labels: &[&str], active: Option<usize>) {
+    draw_segmented_with_role(gl, r, batch, pal, d, opts, labels, active, Role::TabLabel);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_segmented_with_role(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, opts: &[Rect], labels: &[&str], active: Option<usize>, role: Role) {
     let (Some(first), Some(last)) = (opts.first(), opts.last()) else { return };
     let track = Rect::new(first.x, first.y, last.x + last.w - first.x, first.h);
     if pal.round {
         let seg = manga_core::ui::glass_parts::segmented(track.x, track.y, track.w, opts.len(), d);
-        crate::glass::draw_segmented(gl, r, batch, pal, d, &seg, labels, active);
+        crate::glass::draw_segmented_optional(gl, r, batch, pal, d, &seg, labels, active, 1.0);
         return;
     }
     batch.outline(track, Rgba::hex(pal.accent), 0.0, d);
-    let em = pal.px(Role::Chip, d);
+    let em = pal.px(role, d);
     for (i, (o, label)) in opts.iter().zip(labels).enumerate() {
-        let on = i == active;
+        let on = Some(i) == active;
         if on {
             batch.rect(*o, Rgba::hex(pal.accent), 0.0);
         }
-        let tw = r.measure(label, em, o.w - 8.0 * d, pal.weight(Role::Chip));
+        let tw = r.measure(label, em, o.w - 8.0 * d, pal.weight(role));
         let col = if on { Rgba::hex(pal.on_accent) } else { Rgba::hex(pal.sub) };
-        r.text(gl, batch, label, o.x + (o.w - tw) * 0.5, label_baseline(o.y, o.h, em), em, o.w - 8.0 * d, col, pal.weight(Role::Chip));
+        r.text(gl, batch, label, o.x + (o.w - tw) * 0.5, label_baseline(o.y, o.h, em), em, o.w - 8.0 * d, col, pal.weight(role));
     }
 }
 

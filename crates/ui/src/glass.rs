@@ -476,6 +476,12 @@ pub(crate) fn draw_segmented(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
 /// with its shadow and the words all fade together, so no ghost is left on the page.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, seg: &gp::Segmented, labels: &[&str], active: usize, fade: f32) {
+    draw_segmented_optional(gl, r, batch, pal, d, seg, labels, Some(active), fade);
+}
+
+/// The shared track with an optional feed selection; actions never receive the thumb.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_segmented_optional(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, seg: &gp::Segmented, labels: &[&str], active: Option<usize>, fade: f32) {
     if fade <= 0.0 {
         return;
     }
@@ -484,19 +490,21 @@ pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, ba
     let em = pal.px(Role::TabLabel, d);
     // The raised thumb is one piece that slides to the chosen part with the tab mark's spring
     // (Modern only; it is already there the first time the control is seen).
-    let place = if pal.round && !pal.square { manga_core::motion::knob_at(seg.track.x, seg.track.y, active as f32) } else { active as f32 };
+    let place = active.map(|active| {
+        if pal.round && !pal.square { manga_core::motion::knob_at(seg.track.x, seg.track.y, active as f32) } else { active as f32 }
+    }).unwrap_or(0.0);
     let t0 = seg.thumbs[0];
     let thumb = Rect::new(t0.x + place * t0.w, t0.y, t0.w, t0.h);
     let mut lens_lift = -1.0f32;
     // The kit's chosen segment: a lighter round capsule on the dark track. Flat at rest, with its
     // small shadow; while the pointer is on the control and while it travels it turns to the glass
     // lens (the same piece as the tab bar's mark), the flat capsule giving way as the lens lifts.
-    let lift = if pal.round && !pal.square && manga_core::motion::lens_on() {
+    let lift = if active.is_some() && pal.round && !pal.square && manga_core::motion::lens_on() {
         manga_core::motion::lift_mark_follow((seg.track.x, seg.track.y, seg.track.w, seg.track.h), Some((seg.track.x, seg.track.y)), false)
     } else {
         0.0
     };
-    if fade > 0.003 {
+    if active.is_some() && fade > 0.003 {
         // The thumb has a small shadow of its own (the mockup's lift2). White glass on the light
         // page; on the dark page a lighter veil, so the words stay readable. It is one shape:
         // the same capsule swelling into the lens and settling back (see `draw_mark`).
@@ -512,7 +520,7 @@ pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, ba
     for (i, label) in labels.iter().enumerate().take(seg.n) {
         let t = seg.thumbs[i];
         // The words take the chosen colour as the thumb arrives under them.
-        let near = (1.0 - (place - i as f32).abs()).clamp(0.0, 1.0);
+        let near = if active.is_some() { (1.0 - (place - i as f32).abs()).clamp(0.0, 1.0) } else { 0.0 };
         // The kit: every label is in the normal text colour; the thumb alone marks the chosen one.
         let (on_c, off_c) = (Rgba::hex(pal.text), Rgba::hex(if pal.round { pal.text } else { pal.sub }));
         let mix = |k: usize| off_c.0[k] + (on_c.0[k] - off_c.0[k]) * near;

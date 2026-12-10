@@ -275,6 +275,7 @@ impl AppState {
                     dirty = true;
                 }
                 PadAction::Press(b) if self.big.on => dirty |= self.big_press(b, now_ms, db),
+                PadAction::Press(b) => dirty |= self.source_feed_pad(b, db),
                 PadAction::Pan(x, y) if self.big.on => {
                     if self.big.pan != (x, y) {
                         self.big.pan = (x, y);

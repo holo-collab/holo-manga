@@ -184,3 +184,92 @@ fn the_old_title_fades_out_as_the_field_grows_and_back_in_as_it_shrinks_so_no_tw
         assert!(title_strength(&frame(&gl, &mut r, &mut pages, &mut st)) > 0.5, "the title is back at rest");
     }
 }
+
+#[test]
+fn source_browse_filter_row_draws_below_search_in_both_looks() {
+    use manga_core::model::SourceInfo;
+    use manga_core::ui::BrowseFeed;
+    use manga_platform::render::{text_log_start, text_log_stop, text_log_take};
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for (look, dark) in [(Look::Classic, true), (Look::Modern, true), (Look::Modern, false)] {
+        for (width, desktop) in [(320.0, false), (390.0, false), (1280.0, true)] {
+            for supported in [false, true] {
+                let (_db, mut st) = base(dark, look);
+                st.desktop = desktop;
+                st.set_window_width(width * st.density);
+                st.bot_ins = 34.0 * st.density;
+                st.open_source_with_feed(SourceInfo { id: 5, name: "Source".into(), supports_latest: supported, ..Default::default() }, BrowseFeed::Popular);
+                st.browse_loading = false;
+                st.open_inline_search(String::new(), "Search source...");
+                st.on_inline_search_changed("adventure".into());
+                let _ = frame(&gl, &mut r, &mut pages, &mut st);
+                st.advance_motion_ms(1500.0);
+                let batch = frame(&gl, &mut r, &mut pages, &mut st);
+                text_log_start();
+                let _ = frame(&gl, &mut r, &mut pages, &mut st);
+                let text = text_log_take();
+                text_log_stop();
+                let (popular, latest, filters) = st.browse_bar_parts();
+                let pal = crate::palette::palette(&st);
+                let d = st.density;
+                let n = if supported { 3 } else { 2 };
+                let seg = manga_core::ui::glass_parts::segmented(popular.x, popular.y, filters.x + filters.w - popular.x, n, d);
+                let shift = st.frame_shift();
+                let same_rect = |actual: &[f32; 4], expected: manga_draw::Rect| {
+                    actual.iter().zip([expected.x + shift, expected.y, expected.w, expected.h]).all(|(a, b)| (a - b).abs() < 0.01)
+                };
+                for i in 0..n {
+                    let rect = if pal.round { seg.thumbs[i] } else { seg.taps[i] };
+                    assert!(!batch.instances().iter().any(|i| same_rect(&i.rect, rect) && i.params[1] == 0.0), "search has no selected segment");
+                }
+                for marked in [false, true] {
+                    st.browse_filters_default = vec![manga_core::ui::SourceFilter::Checkbox { name: "Only free".into(), state: false }];
+                    st.browse_filters = vec![manga_core::ui::SourceFilter::Checkbox { name: "Only free".into(), state: marked }];
+                    st.browse_filters_applied = true;
+                    let marked_batch = frame(&gl, &mut r, &mut pages, &mut st);
+                    let dot = manga_draw::Rect::new(filters.x + filters.w - 12.5 * d, filters.y + 7.5 * d, 5.0 * d, 5.0 * d);
+                    let accent = manga_draw::Rgba::hex(pal.accent).premul();
+                    assert_eq!(marked_batch.instances().iter().any(|i| same_rect(&i.rect, dot) && i.color == accent), marked, "{look:?}, dark={dark}, width={width}, latest={supported}");
+                }
+                for (rect, label) in [(popular, "Popular"), (latest, "Latest"), (filters, "Filter")] {
+                    let drawn = text.iter().find(|t| t.text == label && t.baseline >= st.header_bottom());
+                    if rect.w == 0.0 {
+                        assert!(drawn.is_none());
+                        continue;
+                    }
+                    let drawn = drawn.expect("the feed row label is drawn while searching");
+                    assert!(!drawn.truncated);
+                    assert!(drawn.x >= rect.x && drawn.x + drawn.width <= rect.x + rect.w);
+                    assert!(rect.contains(drawn.x, drawn.baseline));
+                    if look == Look::Classic {
+                        assert!(batch.instances().iter().filter(|i| i.rect[1] >= rect.y && i.rect[1] < rect.y + rect.h).all(|i| i.params[3] != KIND_GLASS));
+                    }
+                }
+                for reduced in [false, true] {
+                    st.set_system_reduced(reduced);
+                    st.set_browse_feed(BrowseFeed::Popular, String::new());
+                    let _ = frame(&gl, &mut r, &mut pages, &mut st);
+                    st.advance_motion_ms(1500.0);
+                    let selected = frame(&gl, &mut r, &mut pages, &mut st);
+                    let (feed_popular, _, feed_filter) = st.browse_bar_parts();
+                    let feed_seg = manga_core::ui::glass_parts::segmented(feed_popular.x, feed_popular.y, feed_filter.x + feed_filter.w - feed_popular.x, n, d);
+                    let thumb_rect = |i| if pal.round { feed_seg.thumbs[i] } else { feed_seg.taps[i] };
+                    assert!(selected.instances().iter().any(|i| same_rect(&i.rect, thumb_rect(0)) && i.params[1] == 0.0), "{look:?}, dark={dark}, width={width}, latest={supported}, reduced={reduced}");
+                    if supported {
+                        st.set_browse_feed(BrowseFeed::Latest, String::new());
+                        let switched = frame(&gl, &mut r, &mut pages, &mut st);
+                        if reduced || look == Look::Classic {
+                            assert!(switched.instances().iter().any(|i| same_rect(&i.rect, thumb_rect(1)) && i.params[1] == 0.0), "reduced motion and Classic snap to the feed");
+                        }
+                        st.advance_motion_ms(1500.0);
+                        let settled = frame(&gl, &mut r, &mut pages, &mut st);
+                        assert!(settled.instances().iter().any(|i| same_rect(&i.rect, thumb_rect(1)) && i.params[1] == 0.0));
+                    }
+                }
+            }
+        }
+    }
+}

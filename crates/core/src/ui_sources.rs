@@ -4,6 +4,14 @@
 use super::*;
 use glass_parts as gp;
 
+/// Keyboard traversal of the source feed row on a desktop.
+#[derive(Clone, Copy, Debug)]
+pub enum FeedRowKey {
+    Next,
+    Previous,
+    Activate,
+}
+
 /// A line in the Sources list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SourceRow {
@@ -546,27 +554,88 @@ impl AppState {
         self.settings.library_display == LibraryDisplay::ComfortableGrid
     }
 
-    /// The Popular / Latest bar over site results.
+    /// The feed controls scroll with the source's results.
     pub fn browse_bar_h(&self) -> f32 {
-        // The glass phone's segmented control: 36 dp, 7 under the header and 6 above the grid.
-        if self.glass_page() { 49.0 * self.density } else { 42.0 * self.density }
+        (2.0 * super::glass_parts::PAGE_TOP_DP + super::glass_parts::SEG_H_DP) * self.density
     }
 
-    /// The bar over site results: the Popular and Latest tabs, then the Filter button apart.
+    /// One full-width segmented track for feeds and the Filter action.
     pub fn browse_bar_parts(&self) -> (Rect, Rect, Rect) {
         let d = self.density;
-        let (y, h) = (self.header_bottom(), self.browse_bar_h());
-        if self.glass_page() {
-            // One segmented control: Popular | Latest. The filter is a button in the header.
-            let d = self.density;
-            // It goes up with the page, as the Manga | Anime control does.
-            let seg = super::glass_parts::segmented(self.content_left() + super::glass_parts::SIDE_DP * d, y + 7.0 * d - self.scroll_y.max(0.0), (self.content_width() - 2.0 * super::glass_parts::SIDE_DP * d).max(1.0).min(if self.desktop { 360.0 * d } else { f32::MAX }), 2, d);
-            return (seg.taps[0], seg.taps[1], Rect::new(0.0, 0.0, 0.0, 0.0));
+        let latest = self.active_source.as_ref().is_some_and(|s| s.supports_latest);
+        let count = if latest { 3 } else { 2 };
+        let width = (self.content_width() - 2.0 * super::glass_parts::SIDE_DP * d).max(1.0);
+        let x = self.content_left() + super::glass_parts::SIDE_DP * d;
+        let y = self.header_bottom() + super::glass_parts::PAGE_TOP_DP * d - self.scroll_y.max(0.0);
+        let seg = super::glass_parts::segmented(x, y, width, count, d);
+        (seg.taps[0], if latest { seg.taps[1] } else { Rect::default() }, seg.taps[count - 1])
+    }
+
+    /// An open search has no selected feed tab, even before it is submitted.
+    pub fn browse_feed_selected(&self, feed: BrowseFeed) -> bool {
+        !self.search_active && self.browse_feed != BrowseFeed::Search && self.browse_feed == feed
+    }
+
+    /// The row's keyboard highlight, separate from its selected feed.
+    pub fn source_feed_focus_rect(&self) -> Option<Rect> {
+        if self.screen != Screen::SourceBrowse || self.big_on() {
+            return None;
         }
-        let fw = 104.0 * d;
-        let filter = Rect::new(self.width - fw - 8.0 * d, y + 5.0 * d, fw, h - 10.0 * d);
-        let tab_w = ((filter.x - 8.0 * d) / 2.0).min(200.0 * d);
-        (Rect::new(0.0, y, tab_w, h), Rect::new(tab_w, y, tab_w, h), filter)
+        let (popular, latest, filters) = self.browse_bar_parts();
+        [popular, latest, filters].get(self.browse_row_focus?).copied().filter(|r| r.w > 0.0)
+    }
+
+    /// Native search takes focus back after a click in its field.
+    pub fn clear_source_feed_focus(&mut self) {
+        self.browse_row_focus = None;
+    }
+
+    /// Tab visits the visible feed choices, then returns to the search field.
+    pub fn source_feed_key(&mut self, key: FeedRowKey, db: &MangaDb) -> bool {
+        if !self.desktop || self.big_on() || self.screen != Screen::SourceBrowse || self.modal_open() || self.torrentio_notice || self.choice_menu.is_some() {
+            return false;
+        }
+        let supported = self.active_source.as_ref().is_some_and(|s| s.supports_latest);
+        let order: &[usize] = if supported { &[0, 1, 2] } else { &[0, 2] };
+        if matches!(key, FeedRowKey::Activate) {
+            if self.browse_row_focus.is_none() {
+                return false;
+            }
+            self.scroll_y = 0.0;
+            let Some(rect) = self.source_feed_focus_rect() else { return false };
+            let focus = self.browse_row_focus;
+            self.handle_tap(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5, 0, db);
+            if self.screen == Screen::SourceBrowse {
+                self.browse_row_focus = focus;
+            }
+            return true;
+        }
+        let current = order.iter().position(|i| Some(*i) == self.browse_row_focus);
+        self.browse_row_focus = match (key, current) {
+            (FeedRowKey::Next, Some(i)) => order.get(i + 1).copied(),
+            (FeedRowKey::Previous, Some(i)) => i.checked_sub(1).map(|i| order[i]),
+            (FeedRowKey::Next, None) => order.first().copied(),
+            (FeedRowKey::Previous, None) => order.last().copied(),
+            _ => None,
+        };
+        if self.browse_row_focus.is_some() {
+            self.scroll_y = 0.0;
+        }
+        true
+    }
+
+    /// Desktop controllers traverse the same feed segments as the keyboard.
+    pub(super) fn source_feed_pad(&mut self, button: PadButton, db: &MangaDb) -> bool {
+        if self.big.host_owns {
+            return false;
+        }
+        let key = match button {
+            PadButton::Pad(Dir::Left | Dir::Up) => FeedRowKey::Previous,
+            PadButton::Pad(Dir::Right | Dir::Down) => FeedRowKey::Next,
+            PadButton::A => FeedRowKey::Activate,
+            _ => return false,
+        };
+        self.source_feed_key(key, db)
     }
 
     /// A Browse tab's name; Extensions carries how many updates wait on this side.

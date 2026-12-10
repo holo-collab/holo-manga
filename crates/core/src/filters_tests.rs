@@ -143,3 +143,149 @@ fn reset_asks_the_source_again_for_late_genre_lists() {
     st.reset_source_filters();
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchSourceFilters { source_id: 5 })));
 }
+
+#[test]
+fn source_feed_row_stays_reachable_during_search() {
+    for look in [Look::Classic, Look::Modern] {
+        for (width, desktop, top, bottom) in [(320.0, false, 0.0, 0.0), (390.0, false, 47.0, 34.0), (1280.0, true, 0.0, 0.0), (1920.0, true, 0.0, 0.0)] {
+            for (kind, reduced, submitted) in [(0, false, false), (1, false, true), (0, true, true), (1, true, false)] {
+                let (db, mut st) = browsing();
+                st.density = 1.0;
+                st.width = width;
+                st.height = 844.0;
+                st.desktop = desktop;
+                st.top_ins = top;
+                st.bot_ins = bottom;
+                st.settings.look = look;
+                st.set_system_reduced(reduced);
+                st.active_source.as_mut().unwrap().kind = kind;
+                st.active_source.as_mut().unwrap().supports_latest = true;
+                st.fit_frame();
+                st.open_inline_search(String::new(), "Search source...");
+                st.on_inline_search_changed("adventure".into());
+                if submitted {
+                    st.on_inline_search_submit("adventure".into());
+                }
+                assert!(!st.browse_feed_selected(BrowseFeed::Popular));
+                assert!(!st.browse_feed_selected(BrowseFeed::Latest));
+                let (popular, latest, filters) = st.browse_bar_parts();
+                let field = st.inline_field_rect().unwrap_or(Rect::new(st.content_left(), top + 4.0, st.content_width(), 46.0));
+                for rect in [popular, latest, filters] {
+                    assert!(rect.w > 0.0 && rect.y >= field.y + field.h);
+                    assert!(rect.y + rect.h <= st.header_bottom() + st.browse_bar_h());
+                    assert!(st.hover_spots().iter().any(|s| s.rect == rect), "the row is focusable while typing");
+                }
+                let spots = st.hover_spots();
+                let order: Vec<_> = [popular, latest, filters].into_iter().map(|r| spots.iter().position(|s| s.rect == r).unwrap()).collect();
+                assert!(order.windows(2).all(|pair| pair[0] < pair[1]));
+                assert_eq!(popular.x, st.content_left() + 16.0);
+                assert!((filters.x + filters.w - (st.content_left() + st.content_width() - 16.0)).abs() < 0.001);
+                assert_eq!(popular.w, latest.w);
+                assert_eq!(popular.w, filters.w);
+                assert!((popular.x + popular.w - latest.x).abs() < 0.001);
+                assert!((latest.x + latest.w - filters.x).abs() < 0.001);
+                st.handle_tap(filters.x + filters.w * 0.5, filters.y + filters.h * 0.5, 0, &db);
+                assert_eq!(st.screen, Screen::SourceFilters);
+                st.on_source_filters_loaded(5, FILTERS);
+                tap_row(&mut st, &db, |r| matches!(r, FilterRow::Choice(2, 1)));
+                st.apply_source_filters();
+                assert_eq!(st.screen, Screen::SourceBrowse);
+                assert_eq!(st.browse_query, "adventure");
+                assert!(st.search_active);
+                assert!(!st.browse_feed_selected(BrowseFeed::Popular));
+                assert!(!st.browse_feed_selected(BrowseFeed::Latest));
+                assert!(st.filters_changed());
+                let (feed, query, filters, _) = last_feed(&st).unwrap();
+                assert_eq!((feed, query.as_str()), (BrowseFeed::Search, "adventure"));
+                let sent: Vec<SourceFilter> = serde_json::from_str(&filters).unwrap();
+                assert!(matches!(sent[2], SourceFilter::Sort { index: Some(1), .. }));
+                for (rect, feed) in [(latest, BrowseFeed::Latest), (popular, BrowseFeed::Popular)] {
+                    st.cmds.clear();
+                    st.handle_tap(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5, 0, &db);
+                    assert_eq!(st.browse_feed, feed);
+                    assert!(st.browse_feed_selected(feed));
+                    assert!(st.browse_query.is_empty());
+                    assert!(!st.search_active);
+                    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::FetchSourceFilters { .. })));
+                    assert_eq!(st.cmds.iter().filter(|c| matches!(c, AppCmd::FetchSourceFeed { .. })).count(), 1);
+                }
+                st.active_source.as_mut().unwrap().supports_latest = false;
+                let (popular, latest, filter) = st.browse_bar_parts();
+                assert_eq!(latest.w, 0.0);
+                assert_eq!(popular.w, filter.w);
+                assert_eq!(popular.x + popular.w, filter.x);
+                assert!(!st.hover_spots().iter().any(|s| s.tip == "Latest"));
+            }
+        }
+    }
+}
+
+#[test]
+fn source_filter_mark_compares_applied_values_with_source_defaults() {
+    let (db, mut st) = with_sheet();
+    st.apply_source_filters();
+    assert!(!st.filters_changed());
+    st.open_source_filters();
+    tap_row(&mut st, &db, |r| matches!(r, FilterRow::Choice(2, 1)));
+    st.apply_source_filters();
+    assert!(st.filters_changed());
+    st.open_source_filters();
+    st.reset_source_filters();
+    st.apply_source_filters();
+    assert!(!st.filters_changed());
+}
+
+#[test]
+fn desktop_feed_row_keyboard_focus_reaches_filters_with_the_query_kept() {
+    for look in [Look::Classic, Look::Modern] {
+        for supported in [false, true] {
+            let (db, mut st) = browsing();
+            st.desktop = true;
+            st.settings.look = look;
+            st.active_source.as_mut().unwrap().supports_latest = supported;
+            st.open_inline_search(String::new(), "Search source...");
+            st.on_inline_search_changed("adventure".into());
+            assert!(st.source_feed_key(FeedRowKey::Previous, &db));
+            assert_eq!(st.source_feed_focus_rect(), Some(st.browse_bar_parts().2));
+            assert!(st.source_feed_key(FeedRowKey::Activate, &db));
+            assert_eq!(st.screen, Screen::SourceFilters);
+            st.on_source_filters_loaded(5, FILTERS);
+            st.apply_source_filters();
+            assert_eq!(st.browse_query, "adventure");
+            let (popular, latest, filters) = st.browse_bar_parts();
+            for rect in [Some(popular), supported.then_some(latest), Some(filters)].into_iter().flatten() {
+                assert!(st.source_feed_key(FeedRowKey::Next, &db));
+                assert_eq!(st.source_feed_focus_rect(), Some(rect));
+            }
+            assert!(st.source_feed_key(FeedRowKey::Next, &db));
+            assert_eq!(st.source_feed_focus_rect(), None);
+        }
+    }
+}
+
+#[test]
+fn desktop_controller_reaches_each_feed_segment_during_search() {
+    for look in [Look::Classic, Look::Modern] {
+        for supported in [false, true] {
+            let (db, mut st) = browsing();
+            st.desktop = true;
+            st.settings.look = look;
+            st.active_source.as_mut().unwrap().supports_latest = supported;
+            st.big_note_input(false, &db);
+            st.open_inline_search(String::new(), "Search source...");
+            st.on_inline_search_changed("adventure".into());
+            let (popular, latest, filter) = st.browse_bar_parts();
+            for rect in [Some(popular), supported.then_some(latest), Some(filter)].into_iter().flatten() {
+                let button = PadButton::Pad(Dir::Right);
+                assert!(st.big_input(PadEvent::Down(button), 0, &db));
+                st.big_input(PadEvent::Up(button), 0, &db);
+                assert_eq!(st.source_feed_focus_rect(), Some(rect));
+            }
+            assert!(st.big_input(PadEvent::Down(PadButton::A), 0, &db));
+            assert_eq!(st.screen, Screen::SourceFilters);
+            st.on_source_filters_loaded(5, FILTERS);
+            st.apply_source_filters();
+            assert_eq!(st.browse_query, "adventure");
+        }
+    }
+}

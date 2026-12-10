@@ -1727,16 +1727,13 @@ fn draw_sub_header_with_search(
     let d = st.density;
     if pal.round {
         if show_web && st.glass_page() {
-            // A source on the glass phone: search, filter and the site's own page, in one capsule.
+            // A source: search and the site's own page, in one capsule.
             let h = draw_opened_chrome(gl, r, batch, st, title, "");
             let ink = glass::glass_ink(pal, false);
             let mid = |b: Rect| (b.x + b.w * 0.5, b.y + b.h * 0.5);
             let (x, y) = mid(h.boxes[0]);
             draw_search_icon(batch, x, y, d, glass::glass_ink(pal, st.browse_feed == BrowseFeed::Search && !st.browse_query.is_empty()));
-            let filtering = st.browse_feed == BrowseFeed::Search && st.filters_changed();
             let (x, y) = mid(h.boxes[1]);
-            draw_filter_icon(batch, x, y, d, glass::glass_ink(pal, filtering));
-            let (x, y) = mid(h.boxes[2]);
             glass::draw_line_icon(batch, LineIcon::Globe, x, y, 20.0 * d, ink);
             return;
         }
@@ -3180,7 +3177,7 @@ pub(crate) fn draw_manga_grid(
     // edge), so they are drawn to the top of the screen.
     let flow = st.library_flow();
     // The Private library's covers go up under the scrolled header too.
-    let cull_top = if flow || st.rows_under_header() || (st.screen == Screen::SourceBrowse && st.glass_page()) { 0.0 } else { grid_top };
+    let cull_top = if flow || st.rows_under_header() || st.screen == Screen::SourceBrowse { 0.0 } else { grid_top };
     // Modern's phone grid: names 13 on two lines in a fixed box under the cover; the badge a
     // neutral dark pill; a tick on every cover while several are being picked.
     let phone_modern = pal.round;
@@ -3449,41 +3446,23 @@ fn draw_source_browse(
         draw_manga_grid(gl, r, batch, st, &items, grid_top, view_h, true, comfortable);
     }
 
-    // Pinned Popular / Latest / Search sub-bar
-    if st.glass_page() {
-        // One segmented control under the header; the filter is a button in the header.
-        // No band behind it: it goes up with the page and the covers pass under it and the header.
-        let (popular, latest, _) = st.browse_bar_parts();
-        if popular.y + popular.h < hb {
-            return;
-        }
-        let seg = gp::segmented(popular.x, popular.y, latest.x + latest.w - popular.x, 2, d);
-        glass::draw_segmented(gl, r, batch, pal, d, &seg, &["Popular", "Latest"], if st.browse_feed == BrowseFeed::Latest { 1 } else { 0 });
+    let (popular, latest, filters) = st.browse_bar_parts();
+    if popular.y + popular.h <= hb {
         return;
     }
-    batch.rect(Rect::new(0.0, hb, st.width, bar_h), Rgba::hex(bar_fill(st, pal)), 0.0);
-    if !pal.round {
-        batch.rect(Rect::new(0.0, hb + bar_h - d, st.width, d), Rgba::hex(pal.div), 0.0);
+    let supported = latest.w > 0.0;
+    let opts = if supported { vec![popular, latest, filters] } else { vec![popular, filters] };
+    let labels: &[&str] = if supported { &["Popular", "Latest", "Filter"] } else { &["Popular", "Filter"] };
+    let active = if st.browse_feed_selected(BrowseFeed::Popular) { Some(0) }
+        else if supported && st.browse_feed_selected(BrowseFeed::Latest) { Some(1) }
+        else { None };
+    crate::parts::draw_segmented_optional(gl, r, batch, pal, d, &opts, labels, active);
+    if st.filters_changed() {
+        batch.circle(filters.x + filters.w - 10.0 * d, filters.y + 10.0 * d, 2.5 * d, Rgba::hex(pal.accent));
     }
-    let filtering = st.browse_feed == BrowseFeed::Search && st.filters_changed();
-    let (popular, latest, filter) = st.browse_bar_parts();
-    for (tab, feed, label) in [(popular, BrowseFeed::Popular, "Popular"), (latest, BrowseFeed::Latest, "Latest")] {
-        let act = st.browse_feed == feed;
-        let chip = Rect::new(tab.x + 4.0 * d, tab.y + 5.0 * d, tab.w - 8.0 * d, tab.h - 10.0 * d);
-        let col = crate::parts::draw_choice_pill(batch, pal, d, chip, tab, act, false, 3.0);
-        let lw = r.measure(label, pal.px(Role::TabLabel, d), tab.w - 12.0 * d, pal.weight(Role::TabLabel));
-        r.text(gl, batch, label, tab.x + (tab.w - lw).max(6.0 * d) * 0.5, tab.y + 27.0 * d, pal.px(Role::TabLabel, d), tab.w - 12.0 * d, col, pal.weight(Role::TabLabel));
+    if let Some(rect) = st.source_feed_focus_rect() {
+        crate::big_parts_draw::focus_frame_inside(batch, st, rect);
     }
-    // Filter is a button, not a third tab: it opens choices instead of switching lists.
-    let fcol = if filtering { Rgba::hex(pal.accent) } else { Rgba::hex(pal.text) };
-    if filtering {
-        batch.rect(filter, Rgba::hex(pal.accent).with_alpha(0.18), pill(pal, filter.h));
-    }
-    batch.outline(filter, if filtering { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub).with_alpha(0.5) }, pill(pal, filter.h), 1.2 * d);
-    let lw = r.measure("Filter", pal.px(Role::Chip, d), filter.w, pal.weight(Role::Chip));
-    let fx = filter.x + (filter.w - lw - 20.0 * d) * 0.5;
-    draw_filter_icon(batch, fx + 6.0 * d, filter.y + filter.h * 0.5, d * 0.8, fcol);
-    r.text(gl, batch, "Filter", fx + 20.0 * d, filter.y + filter.h * 0.5 + 5.0 * d, pal.px(Role::Chip, d), filter.w, fcol, pal.weight(Role::Chip));
 }
 
 /// One filter's line: its name, and its tick box or value.
