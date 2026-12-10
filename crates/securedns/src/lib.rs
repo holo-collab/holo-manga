@@ -6,7 +6,10 @@
 
 mod dns;
 mod fallback;
+mod proxy;
 mod wire;
+
+pub use proxy::{serve as serve_proxy, start as start_proxy};
 
 pub use fallback::{Fallback, Mode, Provider};
 
