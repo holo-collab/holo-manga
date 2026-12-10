@@ -616,3 +616,20 @@ fn an_installed_extension_is_listed_whatever_the_language_choice() {
     assert_eq!(total, 3, "the not-installed German one stays out");
     assert_eq!(AppState::ext_group_counts(&st.filtered_repo_extensions_counted()).0, installed);
 }
+
+#[test]
+fn a_multi_language_extension_shows_whenever_a_language_is_ticked() {
+    let (_db, mut st) = browse(Look::Modern);
+    // Not installed: an English one, one that covers many languages ("all"), a German one.
+    let mut multi = ext("Comick", 0, 2);
+    multi.lang = "all".into();
+    let mut de = ext("Other", 0, 7);
+    de.lang = "de".into();
+    st.repo_extensions = vec![ext("MangaDex", 0, 5), multi, de];
+    st.settings.source_langs = vec!["en".into(), "id".into()];
+    st.open_extensions_tab();
+    let names: Vec<String> = st.filtered_repo_extensions().iter().map(|e| e.name.clone()).collect();
+    assert!(names.contains(&"Comick".to_string()), "a source that covers many languages covers the ticked ones: {names:?}");
+    assert!(names.contains(&"MangaDex".to_string()));
+    assert!(!names.contains(&"Other".to_string()), "a language that is not ticked stays out: {names:?}");
+}

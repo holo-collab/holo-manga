@@ -3104,7 +3104,8 @@ impl AppState {
                 "ALL" => true,
                 "INST" => e.installed_code > 0,
                 // What is installed is always there, whatever its language: the page counts it.
-                "LANG" => self.lang_ok(&e.lang) || idx.count(e) > 0 || e.installed_code > 0,
+                // A source that covers many languages covers the ticked ones too.
+                "LANG" => self.lang_ok(&e.lang) || e.lang.eq_ignore_ascii_case("all") || idx.count(e) > 0 || e.installed_code > 0,
                 other => e.lang.eq_ignore_ascii_case(other),
             })
             .filter(|e| {
