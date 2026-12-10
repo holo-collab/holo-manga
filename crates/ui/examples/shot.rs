@@ -75,8 +75,8 @@ impl Default for Opt {
     }
 }
 
-pub const SETUP_PAGES: [&str; 6] = [
-    "setup-welcome", "setup-storage", "setup-lists", "setup-languages", "setup-done", "setup-restored",
+pub const SETUP_PAGES: [&str; 7] = [
+    "setup-welcome", "setup-storage", "setup-lists", "setup-lists-added", "setup-languages", "setup-done", "setup-restored",
 ];
 
 #[derive(Clone, Copy)]
@@ -553,11 +553,11 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
             apply(&mut st, o);
             st.cmds.clear();
         }
-        "setup-welcome" | "setup-storage" | "setup-lists" | "setup-languages" | "setup-done" | "setup-restored" => {
+        "setup-welcome" | "setup-storage" | "setup-lists" | "setup-lists-added" | "setup-languages" | "setup-done" | "setup-restored" => {
             let page = match o.page.as_str() {
                 "setup-welcome" => SetupPage::Welcome,
                 "setup-storage" => SetupPage::Storage,
-                "setup-lists" => SetupPage::Lists,
+                "setup-lists" | "setup-lists-added" => SetupPage::Lists,
                 "setup-languages" => SetupPage::Languages,
                 "setup-done" => SetupPage::Done,
                 _ => SetupPage::Restored,
@@ -568,6 +568,18 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
             st.setup_free_bytes = Some(48_000_000_000);
             if page == SetupPage::Restored {
                 st.setup_restored = Some(manga_core::ui::SetupRestored { manga: 386, anime: 2, categories: 4, sites: 2, ..Default::default() });
+            }
+            if o.page == "setup-lists-added" {
+                let url = manga_core::ui::OFFICIAL_LIST;
+                let _ = db.add_repo(url, "Official");
+                st.repos = db.list_repos().unwrap_or_default();
+                let base = manga_core::model::repo_base(url).to_string();
+                st.merge_repo_extensions(
+                    (1..=14).map(|k| manga_core::model::RepoExtension { name: format!("Ext {k}"), pkg: format!("p.ext{k}"), repo_base_url: base.clone(), ..Default::default() }).collect(),
+                );
+                st.setup_lists.push((manga_core::model::MediaKind::Manga, url.into(), manga_core::ui::ListStatus::Loaded));
+                st.on_setup_repo_loaded(url, None);
+                st.toast_until = None;
             }
             if page == SetupPage::Done {
                 st.on_prompt_result(manga_core::ui::PROMPT_SETUP_MANGA_LIST, "https://m.example/index.min.json".into(), &db);

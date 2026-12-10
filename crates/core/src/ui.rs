@@ -9329,9 +9329,16 @@ impl AppState {
         self.repo_failed.get(&ui_setup::norm_repo_url(&repo.url)).map(|why| format!("Couldn't load this list ({why}). Tap Refresh to try again"))
     }
 
-    pub fn repo_extension_count(&self, repo: &ExtensionRepo) -> usize {
-        let base = repo_base(&repo.url);
+    pub fn repo_extension_count_for_url(&self, url: &str) -> usize {
+        let base = repo_base(url);
+        if base.is_empty() {
+            return 0;
+        }
         self.repo_extensions.iter().filter(|e| repo_base(&e.repo_base_url) == base).count()
+    }
+
+    pub fn repo_extension_count(&self, repo: &ExtensionRepo) -> usize {
+        self.repo_extension_count_for_url(&repo.url)
     }
 
     /// Modern's repositories page: the board's rows, sections and grey buttons (Classic keeps

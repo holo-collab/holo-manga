@@ -6776,8 +6776,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
         SetupPage::Lists => {
             if let Some(b) = l.official_list {
                 let b = up(b);
-                setup_box(batch, pal, d, b, accent, 12.0);
-                setup_centered(gl, r, batch, manga_core::ui::OFFICIAL_LIST_LABEL, b, pal.px(Role::Button, d), on_accent, pal.weight(Role::Button));
+                draw_button(gl, r, batch, pal, d, b, manga_core::ui::OFFICIAL_LIST_LABEL, ButtonKind::Primary, false);
             }
             for (i, kind) in [MediaKind::Manga, MediaKind::Anime].into_iter().enumerate() {
                 let lab = up(l.labels[i]);
@@ -6809,8 +6808,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
                 match status {
                     ListStatus::Empty => {
                         let b = Rect::new(sx, sy, slot, 38.0 * d);
-                        setup_box(batch, pal, d, b, accent, 12.0);
-                        setup_centered(gl, r, batch, "Paste", b, pal.px(Role::Button, d), on_accent, pal.weight(Role::Button));
+                        crate::parts::draw_nested_button(gl, r, batch, pal, d, b, "Paste", ButtonKind::Primary, false);
                     }
                     _ => {
                         let (cx, cy) = (sx + 18.0 * d, sy + 19.0 * d);
