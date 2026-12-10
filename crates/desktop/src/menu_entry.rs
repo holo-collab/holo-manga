@@ -78,7 +78,7 @@ pub fn package_files(root: &Path) -> Result<(), String> {
                 Exec=holo-manga\nIcon=holo-manga\nTerminal=false\nCategories=Graphics;Viewer;\nStartupWMClass=holo-manga\n";
     std::fs::write(&entry, text).map_err(|e| e.to_string())?;
     // What software centres show for the package: name, summary, description and icon.
-    let info = share.join("metainfo/io.github.adiirfan.HoloManga.metainfo.xml");
+    let info = share.join("metainfo/io.github.holo_collab.HoloManga.metainfo.xml");
     std::fs::create_dir_all(info.parent().unwrap()).map_err(|e| e.to_string())?;
     std::fs::write(&info, metainfo()).map_err(|e| e.to_string())
 }
@@ -87,11 +87,11 @@ fn metainfo() -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.adiirfan.HoloManga</id>
+  <id>io.github.holo_collab.HoloManga</id>
   <name>Holo Manga</name>
   <summary>Read manga and watch anime from Mihon and Aniyomi extensions</summary>
   <metadata_license>CC0-1.0</metadata_license>
-  <developer id="io.github.adiirfan">
+  <developer id="io.github.holo_collab">
     <name>holo-collab</name>
   </developer>
   <description>
@@ -175,7 +175,7 @@ mod tests {
             assert_eq!(image::image_dimensions(&png).unwrap(), (size, size));
         }
         // Software centres (GNOME Software, Discover) show the name, summary and icon from this.
-        let info = std::fs::read_to_string(root.join("usr/share/metainfo/io.github.adiirfan.HoloManga.metainfo.xml")).unwrap();
+        let info = std::fs::read_to_string(root.join("usr/share/metainfo/io.github.holo_collab.HoloManga.metainfo.xml")).unwrap();
         assert!(info.contains("<name>Holo Manga</name>"), "{info}");
         assert!(info.contains("<launchable type=\"desktop-id\">holo-manga.desktop</launchable>"), "{info}");
         assert!(info.contains("<icon type=\"stock\">holo-manga</icon>"), "{info}");

@@ -3178,7 +3178,7 @@ mod tests {
         let plain = [("HOME", "/home/a"), ("XDG_DATA_HOME", "/home/a/.local/share")];
         assert_eq!(super::data_dir_from(&env(&plain)), PathBuf::from("/home/a/.local/share/holo-manga"));
         // Flatpak points XDG_DATA_HOME at the app's own folder; the library stays where it was.
-        let flatpak = [("HOME", "/home/a"), ("FLATPAK_ID", "io.github.adiirfan.HoloManga"), ("XDG_DATA_HOME", "/home/a/.var/app/io.github.adiirfan.HoloManga/data")];
+        let flatpak = [("HOME", "/home/a"), ("FLATPAK_ID", "io.github.holo_collab.HoloManga"), ("XDG_DATA_HOME", "/home/a/.var/app/io.github.holo_collab.HoloManga/data")];
         assert_eq!(super::data_dir_from(&env(&flatpak)), PathBuf::from("/home/a/.local/share/holo-manga"));
         let moved = [("HOME", "/home/a"), ("FLATPAK_ID", "x"), ("XDG_DATA_HOME", "/home/a/.var/app/x/data"), ("HOST_XDG_DATA_HOME", "/data/a")];
         assert_eq!(super::data_dir_from(&env(&moved)), PathBuf::from("/data/a/holo-manga"));
@@ -3188,7 +3188,7 @@ mod tests {
     #[test]
     fn the_window_is_named_after_the_flatpak_so_the_task_bar_finds_its_icon() {
         assert_eq!(super::window_app_id(&env(&[])), "holo-manga");
-        assert_eq!(super::window_app_id(&env(&[("FLATPAK_ID", "io.github.adiirfan.HoloManga")])), "io.github.adiirfan.HoloManga");
+        assert_eq!(super::window_app_id(&env(&[("FLATPAK_ID", "io.github.holo_collab.HoloManga")])), "io.github.holo_collab.HoloManga");
     }
 
     #[test]

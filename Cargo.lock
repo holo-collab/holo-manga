@@ -1855,7 +1855,7 @@ checksum = "1ad320b3b96fb2a455a0726d16efe0a5afdbd34b71dea5bc53b05ea057714d4e"
 [[package]]
 name = "holo-av1"
 version = "0.4.0"
-source = "git+https://github.com/adiirfan/holo-player?tag=v0.4.0#1f2b4dccf8cc43e2153055ab8d676908e5b12b33"
+source = "git+https://github.com/holo-collab/holo-player?tag=v0.4.0#4f71124744e9c74e550f9738d7de1085739f8c0b"
 dependencies = [
  "libc",
  "log",
@@ -1983,7 +1983,7 @@ dependencies = [
 [[package]]
 name = "holo-media"
 version = "0.4.0"
-source = "git+https://github.com/adiirfan/holo-player?tag=v0.4.0#1f2b4dccf8cc43e2153055ab8d676908e5b12b33"
+source = "git+https://github.com/holo-collab/holo-player?tag=v0.4.0#4f71124744e9c74e550f9738d7de1085739f8c0b"
 dependencies = [
  "ab_glyph",
  "ureq",
@@ -2066,7 +2066,7 @@ dependencies = [
 [[package]]
 name = "holo-video-gl"
 version = "0.4.0"
-source = "git+https://github.com/adiirfan/holo-player?tag=v0.4.0#1f2b4dccf8cc43e2153055ab8d676908e5b12b33"
+source = "git+https://github.com/holo-collab/holo-player?tag=v0.4.0#4f71124744e9c74e550f9738d7de1085739f8c0b"
 dependencies = [
  "glow 0.18.0",
  "log",
@@ -3528,7 +3528,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.45.0",
 ]
 
 [[package]]
@@ -3896,7 +3896,7 @@ checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
 [[package]]
 name = "rav1d"
 version = "1.1.1"
-source = "git+https://github.com/adiirfan/holo-player?tag=v0.4.0#1f2b4dccf8cc43e2153055ab8d676908e5b12b33"
+source = "git+https://github.com/holo-collab/holo-player?tag=v0.4.0#4f71124744e9c74e550f9738d7de1085739f8c0b"
 dependencies = [
  "assert_matches",
  "atomig",
