@@ -38,6 +38,7 @@ pub fn handover(closed: Closed, jar: &holo_ext_wasm::jar::Jar, state: &mut manga
         state.browser_check_open_failed();
         return Err("Couldn't read the web view identity. Open the site again");
     }
+    let names: Vec<String> = closed.cookies.iter().map(|c| format!("{}@{}", c.name, c.domain)).collect();
     jar.replace_for_site(&closed.url, &closed.ua, closed.cookies);
     log::info!("web view: site cookies and browser identity imported");
     Ok(state.on_browser_check_done(&closed.url))

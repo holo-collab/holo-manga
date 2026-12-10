@@ -178,7 +178,7 @@ pub fn plain_module_error(raw: &str) -> String {
     } else if has(&["failed to connect", "timeout", "timed out", "unable to resolve", "unknownhost", "no address associated", "connection refused", "connection reset", "network is unreachable", "dns"]) {
         "The site didn't answer. Check your connection, or try again in a minute.".into()
     } else if has(&["web view", "webview"]) {
-        "This source needs a web page check that the app can't do by itself yet.".into()
+        "The site keeps asking for a browser check that the app can't pass on its own. Try again later, or use another source.".into()
     } else {
         "This source couldn't do that. Try again later.".into()
     }
@@ -202,6 +202,12 @@ mod plain_error_tests {
             }
             assert!(shown.chars().count() < 140);
         }
+    }
+
+    #[test]
+    fn a_web_view_refusal_after_the_check_reads_plainly() {
+        let shown = plain_module_error("java.lang.IllegalStateException: web view is not available: the app does not provide one for modules yet");
+        assert!(shown.contains("browser check") && !shown.contains("does not provide") && !shown.contains("java"));
     }
 
     #[test]

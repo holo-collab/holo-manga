@@ -178,8 +178,21 @@ pub struct JarNet<N> {
 impl<N: Net> Net for JarNet<N> {
     fn send(&self, req: &Request) -> Result<Response, String> {
         let mut r = req.clone();
-        self.jar.apply(&req.url, &mut r.headers, crate::net::now_ms());
-        self.inner.send(&r)
+        let added = self.jar.apply(&req.url, &mut r.headers, crate::net::now_ms());
+        let out = self.inner.send(&r);
+        if added {
+            // Names only, never values.
+            let names: Vec<String> = r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("cookie")).map(|(_, v)| v.split(';').filter_map(|p| p.trim().split_once('=').map(|(n, _)| n.to_string())).collect()).unwrap_or_default();
+            let what = out.as_ref().map_or("failed".to_string(), |x| {
+                let h = |n: &str| x.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.clone()).unwrap_or_default();
+                let body = String::from_utf8_lossy(&x.body[..x.body.len().min(65536)]).to_ascii_lowercase();
+                format!("{} (server {:?}, cf-mitigated {:?}, type {:?}, {} bytes, challenge page markers: {})", x.status, h("server"), h("cf-mitigated"), h("content-type"), x.body.len(), body.contains("just a moment") || body.contains("cf-chl") || body.contains("challenge-platform"))
+            });
+            log::info!("site request {}: sent kept cookies {:?} with the web view's identity, answer {}", host_of(&req.url).unwrap_or_default(), names, what);
+        } else if self.jar.sites() > 0 {
+            log::info!("site request {}: nothing kept for this address (kept sites: {})", host_of(&req.url).unwrap_or_default(), self.jar.sites());
+        }
+        out
     }
 }
 
