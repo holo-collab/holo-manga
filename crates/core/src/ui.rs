@@ -2219,7 +2219,7 @@ impl AppState {
     /// whole story, whatever the helper said.
     pub fn site_error(&self, source_id: i64, err: String) -> String {
         if source_id == LOCAL_SOURCE_ID || self.resolve_source_info(source_id).is_some() {
-            return err;
+            return plain_module_error(&err);
         }
         // One of the add-on's sources while the add-on is not here: Torrentio is what is needed.
         if crate::addons::is_torrentio_source(source_id) {
@@ -5319,7 +5319,7 @@ impl AppState {
                 let retry = AppCmd::FetchMangaDetails { source_id: m.source_id, manga_url: m.url.clone() };
                 if self.capture_browser_check(&err, retry) { return; }
             }
-            self.detail_error = Some(err);
+            self.detail_error = Some(plain_module_error(&err));
             return;
         }
         if let Ok(saved) = db.upsert_manga(&manga) {
@@ -5396,7 +5396,7 @@ impl AppState {
         if let Some(err) = error {
             if is_detail {
                 self.detail_loading = false;
-                self.detail_error = Some(err.clone());
+                self.detail_error = Some(plain_module_error(&err));
             }
             let (id, title) =
                 db.get_manga_by_source_url(source_id, manga_url).ok().flatten().map(|m| (m.id, m.title)).unwrap_or_default();
@@ -5892,7 +5892,7 @@ impl AppState {
         p.servers = crate::player::parse_servers(json);
         p.loading = false;
         if !err.is_empty() {
-            p.error = Some(err.to_string());
+            p.error = Some(plain_module_error(err));
             p.osd_visible = true;
             return;
         }
@@ -5994,7 +5994,7 @@ impl AppState {
         let Some(p) = self.player.as_mut() else { return };
         p.loading = false;
         if !err.is_empty() {
-            p.error = Some(err.to_string());
+            p.error = Some(plain_module_error(err));
             p.osd_visible = true;
             p.buffering = false;
             return;
@@ -6145,7 +6145,7 @@ impl AppState {
             }
         }
         let Some(p) = self.player.as_mut() else { return };
-        p.error = Some(msg.to_string());
+        p.error = Some(plain_module_error(msg));
         p.playing = false;
         p.buffering = false;
         p.loading = false;
@@ -10549,7 +10549,7 @@ mod ui_site_error;
 #[path = "ui_browser_check.rs"]
 mod ui_browser_check;
 pub use ui_browser_check::SiteFailure;
-pub use ui_site_error::{ErrButton, EMPTY_ANSWER};
+pub use ui_site_error::{plain_module_error, ErrButton, EMPTY_ANSWER};
 /// A computer's Manga | Anime switch, and the gap above it when it has a row of its own.
 pub const DESK_SWITCH_W_DP: f32 = 220.0;
 /// The room the title of a main tab gets before the Manga | Anime switch on a computer: the same

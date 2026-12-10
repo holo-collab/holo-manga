@@ -156,3 +156,59 @@ impl AppState {
         true
     }
 }
+
+/// A module's failure text reaches the person only in plain words: a text that looks technical
+/// (a Java or Kotlin exception, a host-call note, a code marker) becomes one short line, and the
+/// raw text goes to the log. Texts the app wrote itself pass through unchanged.
+pub fn plain_module_error(raw: &str) -> String {
+    let low = raw.to_ascii_lowercase();
+    let technical = ["java.", "javax.", "kotlin.", "exception", "needs host call", "host call", "\tat ", "stacktrace", "holo_", "wasm", "trap:", "null pointer", "nullpointer", "illegalstate", "illegalargument", "classcast", "indexoutof", "okhttp3.", "org.jsoup", "unreachable executed"]
+        .iter()
+        .any(|w| low.contains(w))
+        || raw.chars().count() > 240;
+    if !technical {
+        return raw.to_string();
+    }
+    log::info!("module error shown in plain words; raw text: {raw}");
+    let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
+    if has(&["http 429", "too many requests", "rate limit"]) {
+        "The site asked the app to slow down. Wait a few seconds, then try again.".into()
+    } else if has(&["http 403", "http 503", "cloudflare", "captcha", "browser check", "(403)", "(503)"]) {
+        "The site is blocking the app right now. Open it in the browser once to get past its check, then try again.".into()
+    } else if has(&["failed to connect", "timeout", "timed out", "unable to resolve", "unknownhost", "no address associated", "connection refused", "connection reset", "network is unreachable", "dns"]) {
+        "The site didn't answer. Check your connection, or try again in a minute.".into()
+    } else if has(&["web view", "webview"]) {
+        "This source needs a web page check that the app can't do by itself yet.".into()
+    } else {
+        "This source couldn't do that. Try again later.".into()
+    }
+}
+
+#[cfg(test)]
+mod plain_error_tests {
+    use super::plain_module_error;
+
+    #[test]
+    fn a_java_exception_never_reaches_the_person() {
+        for raw in [
+            "NEEDS host call webview: java.lang.IllegalStateException: web view is not available: the app does not provide one for modules yet",
+            "java.io.IOException: unexpected end of stream",
+            "kotlin.KotlinNullPointerException",
+            "wasm trap: unreachable executed",
+        ] {
+            let shown = plain_module_error(raw);
+            for bad in ["java", "kotlin", "Exception", "host call", "wasm", "trap"] {
+                assert!(!shown.contains(bad), "{raw:?} became {shown:?}");
+            }
+            assert!(shown.chars().count() < 140);
+        }
+    }
+
+    #[test]
+    fn known_kinds_get_their_own_words_and_the_apps_own_texts_pass_through() {
+        assert!(plain_module_error("java.net.SocketTimeoutException: timeout").contains("didn't answer"));
+        assert!(plain_module_error("java.io.IOException: HTTP 403").contains("blocking"));
+        assert_eq!(plain_module_error("Weeb Central isn't installed. Install it in Browse > Extensions to read this"), "Weeb Central isn't installed. Install it in Browse > Extensions to read this");
+        assert_eq!(plain_module_error("No titles"), "No titles");
+    }
+}
