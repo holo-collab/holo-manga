@@ -52,11 +52,13 @@ fn the_tabs_are_the_pages_first_row() {
 #[test]
 fn switching_the_tab_changes_the_list_and_keeps_what_was_typed() {
     let (mut st, db) = state();
-    st.ext_query = "pahe".into();
+    st.open_inline_search(String::new(), "Search extensions...");
+    st.on_inline_search_changed("pahe".into());
     assert_eq!(names(&st), vec!["MangaPahe"], "the Manga side: one match");
     tap_tab(&mut st, &db, true);
     assert_eq!(st.media_kind(), MediaKind::Anime);
     assert_eq!(st.ext_query, "pahe", "the typed text is kept");
+    assert!(st.search_active);
     let got = names(&st);
     assert!(got.contains(&"AnimePahe".to_string()) && got.contains(&"Paheless".to_string()) && !got.contains(&"MangaPahe".to_string()), "{got:?}");
     tap_tab(&mut st, &db, false);
@@ -88,4 +90,75 @@ fn leaving_the_extensions_page_still_clears_a_search_typed_for_the_other_side() 
     st.browse_subtab = BrowseSubTab::Sources;
     st.set_media_kind(MediaKind::Anime, &db);
     assert!(st.ext_query.is_empty());
+}
+
+#[test]
+fn repositories_hide_the_extensions_search_and_back_restores_it() {
+    for desktop in [false, true] {
+        for look in [Look::Classic, Look::Modern] {
+            let (mut st, db) = state();
+            st.desktop = desktop;
+            st.settings.look = look;
+            st.open_inline_search(String::new(), "Search extensions...");
+            st.on_inline_search_changed("pahe".into());
+            st.cmds.clear();
+
+            st.open_extension_repos();
+
+            assert_eq!(st.screen, Screen::Extensions);
+            assert_eq!(st.ext_query, "pahe");
+            assert_eq!(st.screen_search(), None);
+            assert!(!st.search_active);
+            assert!(!st.search_whole() && !st.search_morphing());
+            assert!(st.search_wait.is_none());
+            assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ShowInlineSearch { show: false, .. })));
+            assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::ShowInlineSearch { show: true, .. })));
+
+            st.cmds.clear();
+            st.handle_back(&db);
+
+            assert!(st.ext_page_open());
+            assert_eq!(st.ext_query, "pahe");
+            assert!(st.search_active);
+            assert_eq!(st.search_text, "pahe");
+            assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ShowInlineSearch { show: true, focus: false, initial, .. } if initial == "pahe")));
+        }
+    }
+}
+
+#[test]
+fn extensions_search_stays_with_the_list_when_opening_languages_or_a_source() {
+    for desktop in [false, true] {
+        for languages in [false, true] {
+            let (mut st, db) = state();
+            st.desktop = desktop;
+            st.open_inline_search(String::new(), "Search extensions...");
+            st.on_inline_search_changed("pahe".into());
+            st.cmds.clear();
+
+            if languages {
+                st.open_language_picker();
+                assert_eq!(st.screen, Screen::Languages);
+                assert_eq!(st.screen_search(), Some((String::new(), "Find a language...")));
+            } else {
+                let extension = st.repo_extensions.first().unwrap().clone();
+                st.sources.push(SourceInfo { pkg_name: extension.pkg.clone(), ..Default::default() });
+                st.open_repo_extension(&extension);
+                assert_eq!(st.screen, Screen::SourceBrowse);
+                assert_eq!(st.screen_search(), Some((String::new(), "Search source...")));
+            }
+
+            assert_eq!(st.ext_query, "pahe");
+            assert!(!st.search_active);
+            assert!(!st.search_whole() && !st.search_morphing());
+            assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::ShowInlineSearch { show: true, .. })));
+
+            st.handle_back(&db);
+
+            assert!(st.ext_page_open());
+            assert!(st.search_active);
+            assert_eq!(st.search_text, "pahe");
+            assert_eq!(st.ext_query, "pahe");
+        }
+    }
 }

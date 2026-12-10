@@ -12,6 +12,37 @@ use manga_platform::render::{Renderer, RendererConfig};
 use crate::draw_ui::draw_app;
 use crate::settings_screen_tests::base;
 
+#[test]
+fn repositories_draw_their_own_header_after_an_extensions_search() {
+    use manga_core::ui::{BrowseSubTab, Screen, MainTab};
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for desktop in [false, true] {
+        for look in [Look::Classic, Look::Modern] {
+            let (_db, mut st) = base(true, look);
+            st.desktop = desktop;
+            st.screen = Screen::Main(MainTab::Browse);
+            st.browse_subtab = BrowseSubTab::Extensions;
+            st.open_inline_search(String::new(), "Search extensions...");
+            st.on_inline_search_changed("pahe".into());
+            st.push_screen(Screen::Extensions);
+
+            assert!(!st.search_active, "no host input may overlay the repositories title");
+            let _ = frame(&gl, &mut r, &mut pages, &mut st);
+            let size = (st.width as u32, st.height as u32);
+            let searched = gl.capture(size);
+            assert_eq!(st.ext_query, "pahe");
+
+            st.ext_query.clear();
+            st.sync_inline_search();
+            let _ = frame(&gl, &mut r, &mut pages, &mut st);
+            assert!(searched == gl.capture(size), "the saved query must not affect the repositories picture");
+        }
+    }
+}
+
 fn frame(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> Batch {
     // Letters are made a few at a time: draw again, without moving time, until none are waiting.
     let mut batch = Batch::new();

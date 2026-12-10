@@ -3223,7 +3223,6 @@ impl AppState {
             Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Extensions => {
                 Some((self.ext_query.clone(), "Search extensions..."))
             }
-            Screen::Extensions => Some((self.ext_query.clone(), "Search extensions...")),
             Screen::SourceBrowse => {
                 let q = if self.browse_feed == BrowseFeed::Search { self.browse_query.clone() } else { String::new() };
                 Some((q, "Search source..."))
@@ -3394,10 +3393,6 @@ impl AppState {
                 }
                 BrowseSubTab::Migrate => {}
             },
-            Screen::Extensions => {
-                self.ext_query = text;
-                self.scroll_y = 0.0;
-            }
             Screen::SourceBrowse => {
                 self.browse_query = text;
             }
