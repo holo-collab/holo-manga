@@ -485,12 +485,12 @@ impl AppState {
         let bar = self.nav_bar_rect();
         if self.floating_bar() {
             if self.bar_is_mini() {
-                out.push(HoverSpot { rect: bar, tip: "" });
+                out.push(HoverSpot { rect: bar, tip: if self.icon_only_tabs() { self.home_tab().label() } else { "" } });
                 return;
             }
             let n = MainTab::ALL.len();
             for i in 0..n {
-                out.push(HoverSpot { rect: glass_parts::bar_item(bar, i, n, d), tip: "" });
+                out.push(HoverSpot { rect: if self.icon_only_tabs() { glass_parts::bar_column(bar, i, n, d) } else { glass_parts::bar_item(bar, i, n, d) }, tip: if self.icon_only_tabs() { MainTab::ALL[i].label() } else { "" } });
             }
         } else {
             let w = bar.w / MainTab::ALL.len() as f32;

@@ -147,14 +147,16 @@ fn the_floating_bar_follows_the_glass_geometry_and_a_tap_lands_in_its_column() {
     st.screen = Screen::Main(MainTab::Library);
     let d = st.density;
     let bar = st.nav_bar_rect();
-    assert_eq!(bar, gp::tab_bar(st.width, st.height, st.bot_ins, d));
+    let labeled = gp::tab_bar(st.width, st.height, st.bot_ins, d);
+    assert_eq!((bar.x, bar.w, bar.y + bar.h), (labeled.x, labeled.w, labeled.y + labeled.h));
+    assert_eq!(bar.h, gp::ICON_BAR_H_DP * d);
     for (i, tab) in MainTab::ALL.iter().enumerate() {
         st.screen = Screen::Main(MainTab::Library);
-        let item = gp::bar_item(bar, i, 5, d);
+        let item = st.tab_item_rect(bar, i);
         let (x, y) = centre(item);
         tap(&mut st, &db, x, y);
         assert_eq!(st.screen, Screen::Main(*tab), "tab {i}");
-        // The whole 52-high item answers, to its very edges.
+        // The whole item answers, to its very edges.
         st.screen = Screen::Main(MainTab::Library);
         tap(&mut st, &db, item.x + 1.0, item.y + 1.0);
         assert_eq!(st.screen, Screen::Main(*tab), "tab {i} corner");

@@ -726,6 +726,23 @@ impl AppState {
 
     // ---- the tab bar ----
 
+    pub fn icon_only_tabs(&self) -> bool {
+        self.modern_look() && !self.desktop && self.floating_bar() && !self.tray_on()
+    }
+
+    pub fn drawn_tab_label(&self, tab: MainTab) -> Option<&'static str> {
+        (!self.icon_only_tabs()).then(|| tab.label())
+    }
+
+    pub fn tab_item_rect(&self, bar: Rect, i: usize) -> Rect {
+        let mut item = gp::bar_item(bar, i, MainTab::ALL.len(), self.density);
+        if self.icon_only_tabs() {
+            item.h = bar.h - 2.0 * gp::BAR_PAD_DP * self.density;
+            item.y = bar.y + (bar.h - item.h) * 0.5;
+        }
+        item
+    }
+
     /// The tab bar is shrunk to the current tab.
     pub fn bar_is_mini(&self) -> bool {
         self.bar_mini && self.library_scrolled() && self.floating_bar() && self.modern_look() && !self.selecting_titles()
@@ -741,6 +758,11 @@ impl AppState {
             return bar;
         }
         let mut bar = glass_parts::tab_bar(self.content_width(), self.height, self.bot_ins, self.density);
+        if self.icon_only_tabs() {
+            let h = glass_parts::ICON_BAR_H_DP * self.density;
+            bar.y += bar.h - h;
+            bar.h = h;
+        }
         bar.x += self.content_left();
         if self.desktop {
             // A computer's selection tray is a bar in the middle of the page, not edge to edge.
@@ -750,12 +772,12 @@ impl AppState {
         bar
     }
 
-    /// The shrunk bar: 52 high on the bar's bottom edge, as wide as its icon and word.
+    /// The shrunk bar on the full bar's bottom edge.
     pub(crate) fn mini_bar_rect(&self) -> Rect {
         let d = self.density;
         let full = self.full_bar_rect();
-        let h = MINI_BAR_H_DP * d;
-        let w = mini_bar_w(self.mini_words_w(), d);
+        let h = if self.icon_only_tabs() { gp::ICON_BAR_H_DP } else { MINI_BAR_H_DP } * d;
+        let w = if self.icon_only_tabs() { h } else { mini_bar_w(self.mini_words_w(), d) };
         Rect::new(full.x, full.y + full.h - h, w, h)
     }
 

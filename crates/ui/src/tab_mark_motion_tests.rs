@@ -123,7 +123,7 @@ fn mark_rect(bar: Bar, st: &AppState) -> Rect {
     let d = st.density;
     if bar == Bar::Tab {
         let b = st.nav_bar_drawn_rect();
-        let it0 = manga_core::ui::glass_parts::bar_item(b, 0, MainTab::ALL.len(), d);
+        let it0 = st.tab_item_rect(b, 0);
         let stretch = st.tab_mark_stretch_dp(it0.w / d) * d;
         Rect::new(it0.x + st.tab_mark_place() * it0.w - stretch * 0.5, it0.y, it0.w + stretch, it0.h)
     } else {

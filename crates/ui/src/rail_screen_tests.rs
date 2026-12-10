@@ -188,7 +188,7 @@ fn with_frosted_glass_off_the_bar_is_the_same_shape_in_the_plain_card() {
 }
 
 #[test]
-fn the_phones_bottom_bar_has_filled_icons_with_its_words_and_the_chosen_one_in_the_accent() {
+fn the_phones_bottom_bar_has_only_filled_icons_and_the_chosen_one_in_the_accent() {
     let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
     for (dark, tag) in [(true, "dark"), (false, "light")] {
         let (db, mut st) = state(dark, true, PHONE.0, PHONE.1, PHONE.2);
@@ -200,11 +200,73 @@ fn the_phones_bottom_bar_has_filled_icons_with_its_words_and_the_chosen_one_in_t
             let s = Shot { img: &img, w: PHONE.0 as u32 };
             let bar = st.nav_bar_rect();
             for i in 0..5 {
-                let item = manga_core::ui::glass_parts::bar_item(bar, i, 5, d);
-                let (icy, _) = manga_core::ui::glass_parts::bar_item_content(item, d);
+                let item = st.tab_item_rect(bar, i);
+                let icy = item.y + item.h * 0.5;
                 let (x, y) = on_icon(item.x + item.w * 0.5, icy, 24.0, d, SOLID[i].0, SOLID[i].1);
                 assert_eq!(s.is_accent(x, y), i == n, "{tag}: tab {i} with {tab:?} chosen at ({x}, {y}): {:?}", s.px(x, y));
             }
+        }
+    }
+}
+
+#[test]
+fn bottom_tab_text_and_script_names_follow_the_look_and_host() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for desktop in [false, true] {
+        for look in [Look::Modern, Look::Classic] {
+            for dark in [false, true] {
+                let (db, mut st) = state(dark, true, PHONE.0, PHONE.1, PHONE.2);
+                st.desktop = desktop;
+                st.settings.look = look;
+                st.updates = vec![manga_core::model::UpdateEntry::default()];
+                st.fit_frame();
+                for mini in [false, true] {
+                    st.bar_mini = mini;
+                    st.scroll_y = if mini { 400.0 * st.density } else { 0.0 };
+                    manga_platform::render::text_log_start();
+                    picture(&gl, &mut r, &mut pages, &mut st, (PHONE.0 as u32, PHONE.1 as u32), "tab-text");
+                    let text = manga_platform::render::text_log_take();
+                    manga_platform::render::text_log_stop();
+                    let bar = st.nav_bar_rect();
+                    let labels: Vec<_> = text.iter().filter(|t| MainTab::ALL.iter().any(|tab| tab.label() == t.text) && bar.contains(t.x + t.width * 0.5, t.baseline - t.em_px * 0.5)).collect();
+                    if look == Look::Modern && !desktop {
+                        assert!(labels.is_empty());
+                        if !mini {
+                            let count = st.updates.iter().filter(|u| !u.read).count();
+                            assert!(count > 0);
+                            {
+                                let badge = manga_core::ui::badge_text(count as i32);
+                                assert!(text.iter().any(|t| t.text == badge && bar.contains(t.x + t.width * 0.5, t.baseline - t.em_px * 0.5)));
+                            }
+                        }
+                        let names = st.script_targets();
+                        for tab in MainTab::ALL {
+                            assert!(manga_core::ui::ui_script::find(&names, tab.label(), None).is_ok());
+                        }
+                    } else {
+                        assert!(!labels.is_empty());
+                    }
+                }
+                drop(db);
+            }
+        }
+    }
+}
+
+#[test]
+fn phone_list_scroll_padding_tracks_the_actual_bar() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for look in [Look::Modern, Look::Classic] {
+        for bottom in [0.0, 16.0, 34.0, 40.0] {
+            let (_db, mut st) = state(true, true, PHONE.0, PHONE.1, PHONE.2);
+            st.settings.look = look;
+            st.settings.library_display = manga_core::model::LibraryDisplay::List;
+            st.bot_ins = bottom * st.density;
+            picture(&gl, &mut r, &mut pages, &mut st, (PHONE.0 as u32, PHONE.1 as u32), "tab-padding");
+            let top = st.library_flow_layout().unwrap().grid_top;
+            let rows = st.visible_library_shared().len() as f32 * manga_core::ui::LIST_ROW_DP * st.density;
+            let expected = (rows + 24.0 * st.density - (st.full_bar_rect().y - top)).max(0.0);
+            assert!((st.max_scroll - expected).abs() < 0.01);
         }
     }
 }

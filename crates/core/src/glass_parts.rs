@@ -513,6 +513,7 @@ pub const BTN_MAIN_DP: f32 = 48.0;
 pub const BAR_SIDE_DP: f32 = 21.0;
 pub const BAR_BOTTOM_DP: f32 = 21.0;
 pub const BAR_H_DP: f32 = 62.0;
+pub const ICON_BAR_H_DP: f32 = super::RAIL_BAR_W_DP;
 pub const BAR_PAD_DP: f32 = 5.0;
 pub const BAR_ITEM_H_DP: f32 = 52.0;
 pub const BAR_ICON_DP: f32 = 22.0;

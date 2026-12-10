@@ -2216,10 +2216,9 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     // selected mark sliding to the current tab as one piece.
     let bar = st.nav_bar_drawn_rect();
     glass::draw_bar(batch, pal, d, bar, bar_glass(st), bg(st));
-    let n = MainTab::ALL.len();
     let parts = manga_core::motion::bar_parts(mn);
     let sel = st.tab_mark_place();
-    let it0 = gp::bar_item(bar, 0, n, d);
+    let it0 = st.tab_item_rect(bar, 0);
     if parts.others > 0.0 || mn < 0.999 {
         let stretch = st.tab_mark_stretch_dp(it0.w / d) * d;
         let (mx, mw) = (it0.x + sel * it0.w - stretch * 0.5, it0.w + stretch);
@@ -2234,34 +2233,53 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     }
     let em = pal.px(Role::NavLabel, d);
     for (i, t) in MainTab::ALL.iter().enumerate() {
-        let item = gp::bar_item(bar, i, n, d);
+        let item = st.tab_item_rect(bar, i);
         let is_active = *t == active;
         let near = (1.0 - (sel - i as f32).abs()).clamp(0.0, 1.0);
         let (ink, chosen) = (glass::tab_ink(pal, false), glass::tab_ink(pal, true));
         let mix = |a: f32, b: f32| a + (b - a) * near;
         let col = Rgba([mix(ink.0[0], chosen.0[0]), mix(ink.0[1], chosen.0[1]), mix(ink.0[2], chosen.0[2]), 1.0]);
         let alpha = if is_active { 1.0 } else { parts.others };
-        let (icy, wtop) = gp::bar_item_content(item, d);
+        let (icy, wtop) = if st.icon_only_tabs() { (item.y + item.h * 0.5, 0.0) } else { gp::bar_item_content(item, d) };
         let (fx, fy) = (item.x + item.w * 0.5, icy - 8.0 * d);
-        let (tx, ty) = (bar.x + manga_core::ui::mini_icon_cx(d), bar.y + bar.h * 0.5 - 8.0 * d);
+        let mini_cx = if st.icon_only_tabs() { bar.w * 0.5 } else { manga_core::ui::mini_icon_cx(d) };
+        let (tx, ty) = (bar.x + mini_cx, bar.y + bar.h * 0.5 - 8.0 * d);
         let m = mn.clamp(0.0, 1.0);
         let (cx, cy) = if is_active { (manga_core::motion::lerp(fx, tx, m), manga_core::motion::lerp(fy, ty, m)) } else { (fx, fy) };
         if alpha > 0.003 {
             draw_tab_icon_filled(batch, *t, cx, cy + 8.0 * d, d, BAR_ICON_FILLED_DP, col.with_alpha(alpha));
+            if st.icon_only_tabs() && *t == MainTab::Updates {
+                draw_tab_badge(gl, r, batch, st, cx, cy + 8.0 * d, alpha);
+            }
         }
-        if parts.labels > 0.003 {
+        if let Some(label) = st.drawn_tab_label(*t).filter(|_| parts.labels > 0.003) {
             let room = (item.w - 4.0 * d).max(8.0);
-            let label = t.label();
             let tw = r.measure(label, em, room, pal.weight(Role::NavLabel));
             r.text(gl, batch, label, item.x + item.w * 0.5 - tw * 0.5, label_baseline(wtop, gp::BAR_WORD_H_DP * d, em), em, room, col.with_alpha(parts.labels), pal.weight(Role::NavLabel));
         }
     }
-    if parts.word > 0.003 {
+    if let Some(label) = st.drawn_tab_label(active).filter(|_| parts.word > 0.003) {
         // The shrunk bar's own word arrives last.
         let em = pal.px(crate::library_draw::MINI_ROLE, d);
         let col = glass::glass_ink(pal, true).with_alpha(parts.word);
-        r.text(gl, batch, active.label(), bar.x + manga_core::ui::mini_word_x(d), label_baseline(bar.y, bar.h, em), em, bar.w, col, pal.weight(crate::library_draw::MINI_ROLE));
+        r.text(gl, batch, label, bar.x + manga_core::ui::mini_word_x(d), label_baseline(bar.y, bar.h, em), em, bar.w, col, pal.weight(crate::library_draw::MINI_ROLE));
     }
+}
+
+pub(crate) fn draw_tab_badge(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, cx: f32, cy: f32, alpha: f32) {
+    let count = st.updates.iter().filter(|u| !u.read).count();
+    if count == 0 { return; }
+    let pal = palette(st);
+    let d = st.density;
+    let mut buf = [0; 4];
+    let text = manga_core::ui::badge_str(count.min(i32::MAX as usize) as i32, &mut buf);
+    let em = pal.px(Role::Badge, d);
+    let weight = pal.weight(Role::Badge);
+    let tw = r.measure(text, em, 40.0 * d, weight);
+    let h = 18.0 * d;
+    let badge = Rect::new(cx + 4.0 * d, cy - 20.0 * d, (tw + 8.0 * d).max(h), h);
+    batch.rect(badge, Rgba::hex(pal.accent).with_alpha(alpha), h * 0.5);
+    r.text(gl, batch, text, badge.x + (badge.w - tw) * 0.5, label_baseline(badge.y, h, em), em, badge.w, Rgba::hex(pal.on_main).with_alpha(alpha), weight);
 }
 
 #[allow(clippy::too_many_arguments)]

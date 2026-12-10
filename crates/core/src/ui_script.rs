@@ -65,6 +65,13 @@ impl AppState {
                 add(format!("header:{}", i + 1), h.boxes[i]);
             }
         }
+        if self.icon_only_tabs() && !self.tab_switch_blocked() {
+            let bar = self.nav_bar_rect();
+            for (i, tab) in MainTab::ALL.iter().enumerate() {
+                let rect = if self.bar_is_mini() { bar } else { glass_parts::bar_column(bar, i, MainTab::ALL.len(), self.density) };
+                add(tab.label().to_string(), rect);
+            }
+        }
         v
     }
 

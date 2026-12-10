@@ -173,7 +173,7 @@ fn a_tap_on_the_floating_bar_picks_the_tab_under_it() {
     let bar = st.nav_bar_rect();
     let d = st.density;
     assert!((bar.x - 21.0 * d).abs() < 0.5 && (bar.w - (st.width - 42.0 * d)).abs() < 0.5);
-    assert!((bar.h - 62.0 * d).abs() < 0.5);
+    assert!((bar.h - 48.0 * d).abs() < 0.5);
     // 6 dp above the phone's gesture area, which is taller than the 21 dp Apple's bar floats at.
     assert!((bar.y + bar.h - (st.height - 22.0 * d)).abs() < 0.5);
     let tab_w = bar.w / MainTab::ALL.len() as f32;
@@ -211,7 +211,7 @@ fn the_last_row_scrolls_clear_of_the_floating_bar() {
     // The content runs to the bottom of the screen, but its scroll range ends at the pill.
     assert_eq!(m.content_bottom(), m.height);
     assert!(m.bottom_bar_top() <= bar.y);
-    assert!(m.height - m.bottom_bar_top() >= (62.0 + 21.0) * d);
+    assert!(m.height - m.bottom_bar_top() >= (48.0 + 21.0) * d);
     // Classic's bar is flat: the page ends at its top, and the wide layouts are unchanged.
     let c = phone(Look::Classic);
     assert_eq!(c.bottom_bar_top(), c.nav_bar_rect().y);
@@ -749,4 +749,80 @@ fn the_theme_choice_changes_nothing_in_classic_and_its_row_is_hidden() {
     st.set_theme_mode(ThemeMode::Light, &db);
     st.set_look(Look::Modern, &db);
     assert!(!st.dark() && st.theme_row_rect().h > 0.0, "the kept Light choice applies again in Modern");
+}
+
+#[test]
+fn modern_phone_tabs_keep_names_and_share_their_compact_geometry() {
+    for d in [1.0, 2.0, 3.0] {
+        for bottom in [0.0, 16.0, 34.0, 40.0] {
+            for dark in [false, true] {
+                let mut st = phone(Look::Modern);
+                st.density = d;
+                st.width = 320.0 * d;
+                st.height = 800.0 * d;
+                st.bot_ins = bottom * d;
+                st.system_dark = dark;
+                st.screen = Screen::Main(MainTab::Library);
+                let bar = st.full_bar_rect();
+                assert_eq!(bar.h, 48.0 * d);
+                assert!(bar.y + bar.h <= st.height - st.bot_ins);
+                assert_eq!(st.bottom_bar_top(), bar.y);
+                assert_eq!(st.content_bottom() - st.bottom_bar_top(), st.height - bar.y);
+                assert_eq!(st.toast_bottom(), bar.y - 12.0 * d);
+                st.lib_sync = Some(LibrarySync { total: 2, done: 1, ..Default::default() });
+                let (pill, _) = st.library_pill_rects().unwrap();
+                assert_eq!(pill.y + pill.h, bar.y - 12.0 * d);
+                st.lib_sync = None;
+                let (targets, covered) = st.script_split(st.script_targets(), None);
+                assert!(covered.is_empty());
+                let db = MangaDb::open_in_memory().unwrap();
+                for tab in MainTab::ALL {
+                    let target = ui_script::find(&targets, tab.label(), None).unwrap();
+                    assert!(target.w >= 44.0 * d && target.h >= 44.0 * d);
+                    let (x, y) = target.centre();
+                    assert!(bar.contains(x, y));
+                    assert_eq!(st.drawn_tab_label(tab), None);
+                    let item = st.tab_item_rect(bar, tab as usize);
+                    assert_eq!(item.y + item.h * 0.5, bar.y + bar.h * 0.5);
+                    assert_eq!(glass_parts::bar_column_at(bar, x, MainTab::ALL.len(), d), tab as usize);
+                    tap(&mut st, &db, x, y);
+                    assert_eq!(st.screen, Screen::Main(tab));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn icon_only_tabs_leave_other_navigation_and_trays_unchanged() {
+    let mut st = phone(Look::Classic);
+    for tab in MainTab::ALL { assert_eq!(st.drawn_tab_label(tab), Some(tab.label())); }
+    assert_eq!(st.full_bar_rect().h, 62.0 * st.density);
+    for w in [390.0, 880.0, 1280.0] {
+        st.settings.look = Look::Modern;
+        st.desktop = true;
+        st.set_window_width(w * st.density);
+        st.fit_frame();
+        assert!(!st.icon_only_tabs());
+        assert_eq!(st.full_bar_rect().h, 62.0 * st.density);
+        for h in [52.0, 57.0, 62.0] {
+            let bar = Rect::new(0.0, 0.0, 350.0 * st.density, h * st.density);
+            assert_eq!(st.tab_item_rect(bar, 0), glass_parts::bar_item(bar, 0, MainTab::ALL.len(), st.density));
+        }
+        for tab in MainTab::ALL { assert_eq!(st.drawn_tab_label(tab), Some(tab.label())); }
+    }
+    st.desktop = false;
+    st.set_window_width(1000.0 * st.density);
+    st.fit_frame();
+    assert!(st.use_nav_rail());
+    assert!(!st.icon_only_tabs());
+    assert_eq!(st.full_bar_rect().h, 62.0 * st.density);
+    st = phone(Look::Modern);
+    st.big.on = true;
+    assert!(!st.icon_only_tabs());
+    assert!(st.script_targets().iter().all(|t| !MainTab::ALL.iter().any(|tab| tab.label() == t.text)));
+    st.big.on = false;
+    st.lib_selection = Some([1].into_iter().collect());
+    assert!(!st.icon_only_tabs());
+    assert_eq!(st.full_bar_rect().h, 62.0 * st.density);
 }
