@@ -2688,20 +2688,13 @@ fn draw_main_content(
                         }
                         // A card of several chapters: Read the oldest new one, or download them all.
                         for (b, kind) in st.updates_buttons(i) {
-                            let (fill, fg) = match kind {
-                                UpdButton::Read => (Rgba::hex(pal.main), Rgba::hex(pal.on_main)),
-                                UpdButton::Download if pal.round => (Rgba::hex(pal.main), Rgba::hex(pal.text)),
-                                UpdButton::Download => (Rgba::hex(pal.accent).with_alpha(0.16), Rgba::hex(pal.accent)),
-                            };
                             let lbl = st.updates_button_label(i, kind);
-                            if pal.round {
-                                // Glass capsules with the light rim: Read is the main action (filled), Download is plain glass.
-                                glass::draw_nested_body(batch, pal, d, b, (kind == UpdButton::Read).then_some(pal.main));
-                            } else {
-                                batch.rect(b, fill, pill(pal, b.h));
-                            }
-                            let lw = r.measure(&lbl, pal.px(Role::Button, d), b.w - 12.0 * d, pal.weight(Role::Button));
-                            r.text(gl, batch, &lbl, b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, pal.px(Role::Button, d), b.w - 12.0 * d, fg, pal.weight(Role::Button));
+                            let btn_kind = match kind {
+                                UpdButton::Read => ButtonKind::Primary,
+                                UpdButton::Download if pal.round => ButtonKind::Quiet,
+                                UpdButton::Download => ButtonKind::Tinted,
+                            };
+                            crate::parts::draw_nested_button(gl, r, batch, pal, d, b, &lbl, btn_kind, false);
                         }
                     }
                 }

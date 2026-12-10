@@ -64,7 +64,7 @@ fn draw_cover(r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Pale
 #[allow(clippy::too_many_arguments)]
 fn draw_icon_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, label: &str, ink: Rgba, icon: impl FnOnce(&mut Batch, f32, f32)) {
     let d = st.density;
-    glass::draw_button_body(batch, pal, d, rect, None);
+    crate::parts::draw_button_body(batch, pal, d, rect, None);
     let (em, weight) = (pal.px(Role::Button, d), pal.weight(Role::Button));
     // The words get everything but the icon, its gap and a few dp at each side.
     let room = (rect.w - 2.0 * 4.0 * d - 26.0 * d).max(8.0);
@@ -125,7 +125,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
 
     // Continue (the page's one main action), or "You're up to date".
     if let (Some(main), Some((start, end))) = (f.main, view.main.as_ref()) {
-        glass::draw_button_body(batch, pal, d, main, Some(pal.main));
+        crate::parts::draw_button_body(batch, pal, d, main, Some(pal.main));
         let (em, weight) = (pal.px(Role::PrimaryButton, d), pal.weight(Role::PrimaryButton));
         let room = (main.w - 2.0 * 20.0 * d - 26.0 * d).max(8.0);
         let key = st.title_text_key(3, room, em);

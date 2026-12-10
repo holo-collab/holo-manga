@@ -275,6 +275,11 @@ pub(crate) fn draw_paste_field(gl: &manga_platform::Gl, r: &mut Renderer, batch:
     r.text(gl, batch, shown, rect.x + pad, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(pal.sub), weight);
 }
 
+/// A nested or bare button body with glass rim (delegating to `glass::draw_button_body`).
+pub(crate) fn draw_button_body(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, fill: Option<u32>) {
+    crate::glass::draw_button_body(batch, pal, d, rect, fill);
+}
+
 /// A button that sits inside a list row or a card. Modern's is flat (a quiet neutral fill, no
 /// shadow, no glass, no rim: [crate::glass::draw_nested_button]); Classic's is the same box as
 /// any button. Every nested button goes through here so the two cannot drift apart.
