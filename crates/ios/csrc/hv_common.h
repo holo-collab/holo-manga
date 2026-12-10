@@ -20,6 +20,7 @@ int hm_is(void *h);
 void *hm_open(const char *url, const char *headers, int64_t resume_ms, const char *audio_urls);
 void hm_close(void *h);
 void hm_play(void *h, int play);
+void hm_set_background(void *h, int bg);
 void hm_seek(void *h, int64_t ms);
 void hm_speed(void *h, float speed);
 void hm_volume(void *h, float vol);
