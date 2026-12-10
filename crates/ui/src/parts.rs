@@ -518,10 +518,14 @@ pub(crate) fn draw_choice_pill(batch: &mut Batch, pal: &Palette, d: f32, glass_r
 /// A flat choice chip inside a card (no glass rim): accent-filled when `chosen` (dimmed when disabled).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_card_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool, enabled: bool) {
-    let fade = if enabled { 1.0 } else { 0.5 };
-    let fill = if chosen { Rgba::hex(pal.accent).with_alpha(fade) } else { Rgba::hex(pal.placeholder) };
+    let (fill, ink) = if chosen && enabled {
+        (Rgba::hex(pal.main), Rgba::hex(pal.on_main))
+    } else if chosen {
+        (Rgba::hex(pal.placeholder), Rgba::hex(pal.text).with_alpha(0.65))
+    } else {
+        (Rgba::hex(pal.placeholder), Rgba::hex(if enabled { pal.nav_idle } else { pal.sub }))
+    };
     batch.rect(rect, fill, pill_r(pal, rect.h));
-    let ink = Rgba::hex(if chosen { pal.on_accent } else { pal.nav_idle });
     crate::glass::draw_button_label(gl, r, batch, pal, d, rect, label, Role::Chip, ink);
 }
 

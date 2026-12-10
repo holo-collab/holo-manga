@@ -1568,7 +1568,7 @@ impl AppState {
     pub(crate) fn title_glass_menu_rect(&self, n: usize, rules: usize) -> Option<Rect> {
         let d = self.density;
         let menu = self.title_menu?;
-        let base_w = if matches!(menu, TitleMenu::More | TitleMenu::TranslateFrom) { 332.0 } else { 276.0 };
+        let base_w = if menu == TitleMenu::More { 332.0 } else { 276.0 };
         let w = (base_w * d).min(self.width - 2.0 * gp::SIDE_DP * d);
         match menu {
             TitleMenu::More | TitleMenu::TranslateFrom => {

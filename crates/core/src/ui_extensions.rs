@@ -105,6 +105,9 @@ impl AppState {
         let lang = language_name(&ext.lang);
         // A short form of the language (a word or its code) keeps it on a row with little room.
         let short = if ext.lang == "all" { "Multiple".to_string() } else { ext.lang.to_uppercase() };
+        if ext.version.trim().is_empty() {
+            return vec![lang.to_string(), short];
+        }
         match Self::installed_version_name(ext) {
             Some(old) if ext.installed_code > 0 && ext.code > ext.installed_code => {
                 vec![
@@ -493,5 +496,30 @@ impl AppState {
         } else {
             format!("{} here and paste the address of {what}", if self.desktop { "Click" } else { "Tap" })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_version_omits_v_prefix_in_ext_row_subtitle() {
+        let ext = RepoExtension {
+            name: "Northwind Reader".into(),
+            pkg: "p.0.0".into(),
+            apk: String::new(),
+            lang: "en".into(),
+            code: 1,
+            version: String::new(),
+            nsfw: 0,
+            repo_base_url: String::new(),
+            installed_code: 1,
+            installed_version: String::new(),
+            source_ids: Vec::new(),
+            kind: 0,
+            stand_in: false,
+        };
+        assert_eq!(AppState::ext_row_subtitle(&ext, 0), "English");
     }
 }
