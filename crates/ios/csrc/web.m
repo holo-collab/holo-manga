@@ -62,6 +62,11 @@ static HoloWeb *current = nil;
     b.translatesAutoresizingMaskIntoConstraints = NO;
     b.accessibilityIdentifier = @"web-done";
     [b addTarget:self action:@selector(finish) forControlEvents:UIControlEventTouchUpInside];
+    // A long page title gives way; the Done button always keeps its full width.
+    [b setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [b setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [t setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    [t setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
     // The default store: a sign-in stays after the app is closed, as in a browser.
     cfg.websiteDataStore = [WKWebsiteDataStore defaultDataStore];
