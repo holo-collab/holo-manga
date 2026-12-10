@@ -2717,6 +2717,8 @@ impl ApplicationHandler<Msg> for App {
             self.state.step_scroll_locked(self.clock0.elapsed().as_nanos() as i64);
             self.stepped = true;
             self.dirty = true;
+        } else if !self.state.needs_scroll_frame() {
+            self.state.frame_clock.note_idle();
         }
         // A shown indicator turns a step at a time when nothing else moves.
         if self.state.tick_indicator(now) {

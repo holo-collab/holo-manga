@@ -16,10 +16,11 @@ pub fn sstep(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// A step is never longer than this; a longer frame is split so the spring stays stable.
-const MAX_STEP: f32 = 1.0 / 60.0;
-#[cfg(any(target_os = "ios", test))]
-const IOS_MAX_STEP: f32 = 1.0 / 240.0;
+/// A step is never longer than this; a longer frame is split so the spring stays stable and
+/// follows the same curve at 60 Hz and 120 Hz.
+const MAX_STEP: f32 = 1.0 / 240.0;
+/// `Motion::advance` steps real-time test spans in 60 Hz frames.
+const ADVANCE_STEP: f32 = 1.0 / 60.0;
 
 /// `(stiffness, damping at full strength)` of each kind of motion.
 pub mod preset {
@@ -68,25 +69,20 @@ impl Spring {
     /// Moves on by `dt` seconds. Returns whether it is still moving (false once it has settled
     /// on its target). The mockup's own step, repeated for long frames.
     pub fn step(&mut self, dt: f32, reduced: bool) -> bool {
-        #[cfg(target_os = "ios")]
-        let max_step = IOS_MAX_STEP;
-        #[cfg(not(target_os = "ios"))]
-        let max_step = MAX_STEP;
-        self.step_with_limit(dt, reduced, max_step)
-    }
-
-    fn step_with_limit(&mut self, dt: f32, reduced: bool, max_step: f32) -> bool {
-        let n = (dt / max_step).ceil().max(1.0) as u32;
+        if dt <= 0.0 {
+            return self.is_moving();
+        }
+        let n = (dt / MAX_STEP - 1e-3).ceil().max(1.0) as u32;
         let h = dt / n as f32;
         let c = self.damping(reduced);
         for _ in 0..n {
             self.v += (-self.k * (self.x - self.to) - c * self.v) * h;
             self.x += self.v * h;
-        }
-        if (self.x - self.to).abs() < 0.0008 && self.v.abs() < 0.01 {
-            self.x = self.to;
-            self.v = 0.0;
-            return false;
+            if (self.x - self.to).abs() < 0.0008 && self.v.abs() < 0.01 {
+                self.x = self.to;
+                self.v = 0.0;
+                return false;
+            }
         }
         true
     }
@@ -107,15 +103,21 @@ mod ios_timing_tests {
 
     #[test]
     fn iphone_page_and_tab_springs_follow_elapsed_time_at_both_rates() {
-        for preset in [preset::PAGE, preset::TAB_X, preset::MENU, preset::MINI] {
-            let run = |hz: u32| {
-                let mut spring = Spring::new(0.0, preset);
-                spring.go(1.0);
-                for _ in 0..hz / 4 { spring.step_with_limit(1.0 / hz as f32, false, IOS_MAX_STEP); }
-                (spring.x, spring.v)
-            };
-            let (a, b) = (run(60), run(120));
-            assert!((a.0 - b.0).abs() < 0.0001 && (a.1 - b.1).abs() < 0.0001, "{preset:?}: {a:?} {b:?}");
+        for preset in [preset::PAGE, preset::TAB_X, preset::MENU, preset::SHEET, preset::TOAST, preset::HUD, preset::MINI, preset::PRESS, preset::SCALE, preset::HOVER, preset::MARK_LIFT] {
+            for reduced in [false, true] {
+                let run = |dt: f32, steps: usize| {
+                    let mut spring = Spring::new(0.0, preset);
+                    spring.go(1.0);
+                    for _ in 0..steps {
+                        spring.step(dt, reduced);
+                    }
+                    (spring.x, spring.v)
+                };
+                let (a, b) = (run(1.0 / 60.0, 15), run(1.0 / 120.0, 30));
+                assert!((a.0 - b.0).abs() < 0.0001 && (a.1 - b.1).abs() < 0.0001, "{preset:?} reduced={reduced}: {a:?} {b:?}");
+                let jitter = run(1.0 / 120.0 + 1e-6, 30);
+                assert!((a.0 - jitter.0).abs() < 0.001 && (a.1 - jitter.1).abs() < 0.01, "{preset:?} reduced={reduced} jitter: {a:?} {jitter:?}");
+            }
         }
     }
 }
@@ -260,7 +262,7 @@ impl Motion {
     pub fn advance(&mut self, ms: f32) {
         let mut left = ms / 1000.0;
         while left > 1e-6 {
-            let h = left.min(MAX_STEP);
+            let h = left.min(ADVANCE_STEP);
             self.step_exact(h);
             left -= h;
         }
@@ -610,12 +612,13 @@ mod tests {
                 s.go(1.0);
                 let (mut x, mut v) = (0.0f32, 0.0f32);
                 for i in 0..400 {
-                    // iPhone uses finer integration at either display rate, with the same
-                    // spring equation and presets. Other hosts retain the mockup's step.
-                    let steps = if cfg!(target_os = "ios") { 4 } else { 1 };
+                    // All hosts use the 1/240 s sub-step so 60 Hz and 120 Hz follow the same curve.
                     let mut a = false;
-                    for _ in 0..steps {
-                        a = mockup_step(&mut x, &mut v, 1.0, k, c, 1.0 / 60.0 / steps as f32, reduced);
+                    for _ in 0..4 {
+                        a = mockup_step(&mut x, &mut v, 1.0, k, c, 1.0 / 240.0, reduced);
+                        if !a {
+                            break;
+                        }
                     }
                     let b = s.step(1.0 / 60.0, reduced);
                     assert_eq!(a, b, "k={k} step {i}");

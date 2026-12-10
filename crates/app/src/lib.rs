@@ -1320,6 +1320,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 state.step_scroll_locked(clock.elapsed().as_nanos() as i64);
                 dirty = true;
             }
+        } else {
+            state.frame_clock.note_idle();
         }
         perf.phase(perf::Phase::Step);
         let mut drew = false;

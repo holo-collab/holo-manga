@@ -10787,6 +10787,9 @@ mod glide_tests;
 #[path = "fling_frames_tests.rs"]
 mod fling_frames_tests;
 #[cfg(test)]
+#[path = "motion_120hz_tests.rs"]
+mod motion_120hz_tests;
+#[cfg(test)]
 #[path = "other_side_tests.rs"]
 mod other_side_tests;
 #[cfg(test)]

@@ -1332,7 +1332,11 @@ impl App {
                 self.state.step_frame(target_ns);
                 self.stepped = true;
                 self.dirty = true;
+            } else if !self.state.needs_scroll_frame() {
+                self.state.frame_clock.note_idle();
             }
+        } else if !self.state.needs_scroll_frame() {
+            self.state.frame_clock.note_idle();
         }
         if self.state.tick_indicator(now) {
             self.dirty = true;
@@ -1360,6 +1364,9 @@ impl App {
         {
             self.flick = None;
             log::info!("flick: speed {vy:.0}, travelled {:.0} px", (self.state.scroll_y - from).abs());
+        }
+        if !self.state.needs_scroll_frame() {
+            self.state.frame_clock.note_idle();
         }
         let moving = self.dirty || animating || self.state.needs_scroll_frame() || self.drag.is_some() || !self.script.is_empty() || self.runner.is_some() || self.end_at.is_some() || self.video.is_some();
         ui.set_running(moving);

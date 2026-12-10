@@ -47,6 +47,13 @@ impl FrameClock {
         }
     }
 
+    /// Marks a rest between active animations without forgetting the screen's refresh period,
+    /// so the next animation starts with one refresh rather than the idle gap.
+    pub fn note_idle(&mut self) {
+        self.prev_ns = None;
+        self.virt_ns = None;
+    }
+
     /// The step for a frame the display stamped `ns` (nanoseconds, any fixed origin): the
     /// difference to the frame before. A skipped refresh gives two periods, a normal frame one,
     /// the first frame after a rest exactly one.
@@ -151,5 +158,21 @@ mod tests {
         }
         let real = now as f32 * 1e-9;
         assert!((sum - real).abs() < 0.05 * real, "stepped {sum} s in {real} s");
+    }
+
+    #[test]
+    fn note_idle_resets_short_pause_without_forgetting_refresh_period() {
+        let mut c = FrameClock::default();
+        c.set_period(1.0 / 120.0);
+        let p = 8_333_333i64;
+        c.dt_from_frame_time(1_000_000_000);
+        c.dt_from_frame_time(1_000_000_000 + p);
+        // Without note_idle, a skipped refresh returns 2 periods.
+        let skipped = c.dt_from_frame_time(1_000_000_000 + 3 * p);
+        assert!((skipped - 2.0 / 120.0).abs() < 2e-4, "{skipped}");
+        // After note_idle, a 50 ms pause (< REST_NS) starts cleanly at 1 period, not 0.033.
+        c.note_idle();
+        let resumed = c.dt_from_frame_time(1_000_000_000 + 3 * p + 50_000_000);
+        assert!((resumed - 1.0 / 120.0).abs() < 2e-4, "{resumed}");
     }
 }
