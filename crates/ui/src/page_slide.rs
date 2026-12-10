@@ -116,7 +116,8 @@ fn bar_change(batch: &mut Batch, old: &(Option<Rect>, Vec<Instance>), now: Optio
 /// no slide is on, keeps this frame's page as the one a later slide will start from.
 pub(crate) fn finish(batch: &mut Batch, st: &AppState) {
     batch.mark_controls();
-    if !palette(st).round {
+    let pal = palette(st);
+    if !pal.round || pal.square {
         return;
     }
     OLD_PAGE.with(|old| match st.page_slide_now(st.width) {
@@ -263,5 +264,15 @@ mod tests {
         bar_change(&mut b, &old, Some(z), 0.25);
         assert_eq!(b.len(), 3);
         assert_eq!(b.instances()[1].color[3], 1.0);
+    }
+
+    #[test]
+    fn classic_skips_page_slide_cloning() {
+        let mut st = AppState::new(2.0);
+        st.settings.look = manga_core::model::Look::Classic;
+        let mut b = Batch::new();
+        b.rect(Rect::new(0.0, 0.0, 100.0, 100.0), Rgba::hex(0x123456), 0.0);
+        finish(&mut b, &st);
+        assert_eq!(b.len(), 1);
     }
 }

@@ -242,7 +242,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
 fn draw_errors_note(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, words: &str, action: &str, action_w: f32) {
     let (em, aem) = (pal.px(Role::Meta, d), pal.px(Role::Meta, d));
     let room = (rect.w - action_w - 12.0 * d).max(8.0);
-    r.text(gl, batch, words, rect.x, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(pal.red), pal.weight(Role::Meta));
+    r.text(gl, batch, words, rect.x, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(pal.error_text), pal.weight(Role::Meta));
     r.text(gl, batch, action, rect.x + rect.w - action_w, label_baseline(rect.y, rect.h, aem), aem, action_w + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Meta));
 }
 
@@ -402,11 +402,18 @@ pub(crate) fn draw_alert_with(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     let pad = gp::DIALOG_PAD_DP * d;
     let room = b.w - 2.0 * pad;
     let (tem, bem) = (pal.px(Role::Heading, d), pal.px(Role::Body, d));
-    r.text(gl, batch, title, b.x + pad, label_baseline(b.y + gp::DIALOG_TOP_DP * d, 22.0 * d, tem), tem, room, Rgba::hex(pal.text), pal.weight(Role::Heading));
+    let title_lines = crate::draw_ui::wrap_lines(r, title, tem, room, 2, pal.weight(Role::Heading));
+    st.note_dialog_title_lines(title, room / d, title_lines.len().max(1));
+    for (i, tline) in title_lines.iter().enumerate() {
+        let h = if title_lines.len() > 1 { gp::ALERT_LINE_DP } else { 22.0 };
+        let ty = b.y + (gp::DIALOG_TOP_DP + i as f32 * gp::ALERT_LINE_DP) * d;
+        r.text(gl, batch, tline, b.x + pad, label_baseline(ty, h * d, tem), tem, room, Rgba::hex(pal.text), pal.weight(Role::Heading));
+    }
+    let extra_title_dp = title_lines.len().saturating_sub(1) as f32 * gp::ALERT_LINE_DP;
     let wrapped = crate::draw_ui::wrap_lines(r, text, bem, room, lines, pal.weight(Role::Body));
     st.note_dialog_lines(text, room / d, wrapped.len());
     for (i, line) in wrapped.iter().enumerate() {
-        let top = b.y + (gp::DIALOG_TOP_DP + 22.0 + 6.0) * d + i as f32 * gp::ALERT_LINE_DP * d;
+        let top = b.y + (gp::DIALOG_TOP_DP + 22.0 + extra_title_dp + 6.0) * d + i as f32 * gp::ALERT_LINE_DP * d;
         r.text(gl, batch, line, b.x + pad, label_baseline(top, gp::ALERT_LINE_DP * d, bem), bem, room, ink, pal.weight(Role::Body));
     }
     use manga_core::ui::ui_parts::ButtonKind;
@@ -426,10 +433,23 @@ pub(crate) fn draw_alert_with(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     }
 }
 
+/// Measures `title` lines before sizing an alert or text dialog so frame 1 matches frame 2.
+pub(crate) fn note_alert_title(r: &mut Renderer, st: &AppState, title: &str) {
+    let d = st.density;
+    let room_dp = st.question_room_dp().max(1.0);
+    let pal = palette(st);
+    let room = room_dp * d;
+    if !title.trim().is_empty() {
+        let t_lines = crate::draw_ui::wrap_lines(r, title, pal.px(Role::Heading, d), room, 2, pal.weight(Role::Heading));
+        st.note_dialog_title_lines(title, room_dp, t_lines.len().max(1));
+    }
+}
+
 /// The box that asks before History clears.
 pub(crate) fn draw_history_dialog(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
-    let Some((b, buttons)) = st.history_dialog_rects() else { return };
     let Some(dlg) = st.history_dialog.as_ref() else { return };
+    note_alert_title(r, st, &dlg.title);
+    let Some((b, buttons)) = st.history_dialog_rects() else { return };
     draw_alert(gl, r, batch, st, b, buttons, &dlg.title, &dlg.text, &dlg.go);
 }
 

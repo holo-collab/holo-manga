@@ -16,8 +16,9 @@ use crate::palette::{palette, Role};
 /// under it when there is one (why the last try failed), the field, Cancel and OK. Returns where
 /// they are.
 pub fn draw_text_dialog(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, title: &str, message: &str) -> gp::TextDialog {
+    crate::pages_draw::note_alert_title(r, st, title);
     let (top, room) = st.question_area();
-    let t = st.text_box_rects(message, room).moved(top);
+    let t = st.text_box_rects_titled(title, message, room).moved(top);
     draw_text_dialog_at(gl, r, batch, st, t, title, message, true);
     t
 }
@@ -26,7 +27,9 @@ pub fn draw_text_dialog(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
 /// parts as the computer's, placed above the keyboard. The letters are the phone's own typing
 /// line laid over the field, so none are drawn here.
 pub fn draw_phone_prompt(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
-    let (Some(p), Some(t)) = (st.phone_prompt.as_ref(), st.phone_prompt_rects()) else { return };
+    let Some(p) = st.phone_prompt.as_ref() else { return };
+    crate::pages_draw::note_alert_title(r, st, p.title());
+    let Some(t) = st.phone_prompt_rects() else { return };
     draw_text_dialog_at(gl, r, batch, st, t, p.title(), p.message(), p.is_error());
 }
 
@@ -46,9 +49,16 @@ pub fn draw_text_dialog_at(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     let pad = gp::DIALOG_PAD_DP * d;
     let room = t.panel.w - 2.0 * pad;
     let (tem, bem) = (pal.px(Role::Heading, d), pal.px(Role::Body, d));
-    r.text(gl, batch, title, t.panel.x + pad, label_baseline(t.panel.y + gp::DIALOG_TOP_DP * d, 22.0 * d, tem), tem, room, Rgba::hex(pal.text), pal.weight(Role::Heading));
+    let title_lines = crate::draw_ui::wrap_lines(r, title, tem, room, 2, pal.weight(Role::Heading));
+    st.note_dialog_title_lines(title, room / d, title_lines.len().max(1));
+    for (i, tline) in title_lines.iter().enumerate() {
+        let h = if title_lines.len() > 1 { gp::ALERT_LINE_DP } else { 22.0 };
+        let ty = t.panel.y + (gp::DIALOG_TOP_DP + i as f32 * gp::ALERT_LINE_DP) * d;
+        r.text(gl, batch, tline, t.panel.x + pad, label_baseline(ty, h * d, tem), tem, room, Rgba::hex(pal.text), pal.weight(Role::Heading));
+    }
+    let extra_title_dp = title_lines.len().saturating_sub(1) as f32 * gp::ALERT_LINE_DP;
     if !message.is_empty() {
-        let top = t.panel.y + (gp::DIALOG_TOP_DP + 22.0 + 6.0) * d;
+        let top = t.panel.y + (gp::DIALOG_TOP_DP + 22.0 + extra_title_dp + 6.0) * d;
         let ink = if error { pal.error_text } else { pal.sub };
         let lines = crate::draw_ui::wrap_lines(r, message, bem, room, AppState::TEXT_BOX_MAX_LINES, pal.weight(Role::Body));
         st.note_dialog_lines(message, room / d, lines.len());

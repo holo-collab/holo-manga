@@ -210,7 +210,7 @@ impl AppState {
     /// Where the alert's box and its two buttons stand, Cancel then the action.
     pub fn tracking_alert_rects(&self) -> Option<(Rect, [Rect; 2])> {
         let a = self.tracking_alert()?;
-        Some(self.alert_rects(&a.text, 2))
+        Some(self.alert_rects_titled(&a.title, &a.text, 2))
     }
 
     /// A tap while the alert is up: the action does it, Cancel or a touch outside closes it.

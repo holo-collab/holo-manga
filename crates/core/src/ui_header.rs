@@ -78,7 +78,7 @@ impl AppState {
             Screen::Main(MainTab::History) if !self.glass_page() => "Clear",
             Screen::SourceBrowse if !self.glass_page() => "Website",
             Screen::MangaDetail => "Select all",
-            Screen::Extensions => "Add repo",
+            Screen::Extensions if !self.repos_glass() => "Add repo",
             Screen::Categories => "Add",
             Screen::TrackingLinkLibrary => self.library_header_word(),
             _ => "",

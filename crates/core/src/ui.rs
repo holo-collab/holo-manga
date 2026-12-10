@@ -2146,7 +2146,7 @@ impl AppState {
         match (self.shown_look(), self.dark()) {
             (Look::Classic, _) => (0xF5F5F5, 0x7A7A7A),
             (_, true) => (0xFFFFFF, 0x98989F),
-            (_, false) => (0x000000, 0x8A8A8E),
+            (_, false) => (0x000000, 0x636366),
         }
     }
 

@@ -147,6 +147,54 @@ pub fn extra_setup(name: &str, o: &Opt) -> (MangaDb, AppState) {
             st.scroll_y = 9999.0;
             (db, st)
         }
+        "settings-library" | "settings-reader" | "settings-player" | "settings-browse" | "settings-translation" | "settings-ai" | "settings-tracking" | "settings-about" => {
+            let sec = match name {
+                "settings-library" => SettingsSection::Library,
+                "settings-reader" => SettingsSection::Reader,
+                "settings-player" => SettingsSection::Player,
+                "settings-browse" => SettingsSection::Browse,
+                "settings-translation" => SettingsSection::Translation,
+                "settings-ai" => SettingsSection::AiService,
+                "settings-tracking" => SettingsSection::Tracking,
+                _ => SettingsSection::About,
+            };
+            let (db, mut st) = setup(&o_with(o, "settings"));
+            st.push_screen(Screen::SettingsSub(sec));
+            (db, st)
+        }
+        "tracking-log" => {
+            let dv = dev(&o.size);
+            let setup = manga_core::ui::modal_samples::SampleSetup { look: o.look, frosted: o.glass, width: dv.w * dv.d, height: dv.h * dv.d, density: dv.d, desktop: dv.desktop };
+            let (db, mut st) = manga_core::ui::modal_samples::tracking_page_scene(setup, Screen::TrackingLog, 0);
+            st.top_ins = dv.top * dv.d;
+            st.bot_ins = dv.bot * dv.d;
+            st.left_ins = dv.left * dv.d;
+            st.right_ins = dv.right * dv.d;
+            if dv.iphone {
+                st.keyboard_shows_page = true;
+                st.bands_to_screen_edges = true;
+            }
+            apply(&mut st, o);
+            st.cmds.clear();
+            (db, st)
+        }
+        "private-library" => {
+            let (db, mut st) = setup(&o_with(o, "library"));
+            st.private_vault_exists = true;
+            st.private_unlocked = true;
+            st.private_chip = true;
+            st.private_library = st.library.iter().take(4).cloned().map(|mut m| { m.is_private = true; m }).collect();
+            st.private_count = st.private_library.len();
+            (db, st)
+        }
+        "private-settings" => {
+            let (db, mut st) = setup(&o_with(o, "more"));
+            st.private_vault_exists = true;
+            st.private_unlocked = true;
+            st.private_can_bio = true;
+            st.push_screen(Screen::PrivateLibrary);
+            (db, st)
+        }
         "extensions-offline" => {
             let (db, mut st) = setup(&o_with(o, "extensions-empty"));
             st.sources = vec![

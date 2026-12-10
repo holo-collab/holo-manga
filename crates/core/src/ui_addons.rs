@@ -635,8 +635,8 @@ impl AppState {
 
     /// Where the delete question's box and its two buttons are: Cancel, then Delete.
     pub fn addon_dialog_rects(&self) -> Option<(Rect, [Rect; 2])> {
-        let (_, text, _) = self.addon_dialog_words()?;
-        Some(self.alert_rects(text.as_str(), 4))
+        let (title, text, _) = self.addon_dialog_words()?;
+        Some(self.alert_rects_titled(title.as_str(), text.as_str(), 4))
     }
 
     /// The open question's title, words and the name of its second button.
