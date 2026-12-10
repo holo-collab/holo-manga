@@ -62,6 +62,7 @@ struct Opt {
     dark: bool,
     glass: bool,
     scroll: f32,
+    scroll_end: bool,
     anime: bool,
     pill: bool,
     ext: String,
@@ -70,7 +71,7 @@ struct Opt {
 
 impl Default for Opt {
     fn default() -> Self {
-        Opt { page: "library".into(), size: "phone".into(), look: Look::Modern, dark: true, glass: true, scroll: 0.0, anime: false, pill: false, ext: "current".into(), keyboard: false }
+        Opt { page: "library".into(), size: "phone".into(), look: Look::Modern, dark: true, glass: true, scroll: 0.0, scroll_end: false, anime: false, pill: false, ext: "current".into(), keyboard: false }
     }
 }
 
@@ -180,6 +181,7 @@ fn base(o: &Opt, dv: &Dev) -> (MangaDb, AppState) {
         // What the iPhone start sets (crates/ios/src/start.rs) and the pictures depend on.
         st.keyboard_shows_page = true;
         st.bands_to_screen_edges = true;
+        st.converted_extensions = true;
         st.platform_lacks.push(Lacks::BackgroundBackup);
     }
     st.set_window_width(dv.w * dv.d);
@@ -277,25 +279,33 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
             st.screen = Screen::Main(MainTab::Library);
         }
         "updates" | "history" => {
+            let long = std::env::var("SHOT_LONG").is_ok();
             st.sources = vec![SourceInfo { id: 5, name: "Example Source".into(), lang: "en".into(), ..Default::default() }];
             if o.page == "updates" {
                 let specs: [(usize, &str, i64, bool, bool); 14] = [
                     (0, "107", 1, false, false), (2, "112", 2, false, false), (3, "34", 3, false, true), (5, "190", 4, false, false), (7, "118", 26, true, false), (8, "402", 27, false, false), (9, "12", 28, false, false),
                     (10, "55", 50, true, false), (11, "9", 51, false, false), (12, "76", 52, false, true), (13, "40", 75, false, false), (14, "3", 76, false, false), (15, "88", 77, true, false), (16, "21", 100, false, false),
                 ];
-                st.updates = specs
-                    .iter()
-                    .map(|&(i, ch, ago, read, dl)| UpdateEntry {
-                        manga_id: i as i64 + 1,
+                let count = if long { 28 } else { specs.len() };
+                st.updates = (0..count)
+                    .map(|idx| {
+                        let (i, ch, ago, read, dl) = if idx < specs.len() {
+                            specs[idx]
+                        } else {
+                            (idx % NAMES.len(), "12", 101 + (idx as i64) * 24, idx % 3 == 0, idx % 4 == 0)
+                        };
+                        UpdateEntry {
+                        manga_id: idx as i64 + 1,
                         source_id: 5,
                         manga_url: format!("/m/{i}"),
                         manga_title: NAMES[i].into(),
-                        chapter_id: 100 + i as i64,
+                        chapter_id: 100 + idx as i64,
                         chapter_name: format!("{side_word} {ch}"),
                         date_fetch_ms: NOW - ago * 3_600_000,
                         read,
                         downloaded: dl,
                         ..Default::default()
+                    }
                     })
                     .collect();
                 st.updates_checked_ms = NOW - 2 * 3_600_000;
@@ -310,14 +320,20 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
                     (0, "106", 2, 0, 11, 48), (1, "290", 11, 0, 10, 25), (2, "117", 19, 1, 17, 39), (3, "160", 0, 1, 16, 22), (4, "78", 29, 1, 9, 5), (5, "32", 6, 3, 8, 0),
                     (6, "14", 4, 3, 7, 10), (7, "61", 9, 4, 21, 30), (8, "5", 1, 5, 18, 2), (9, "73", 12, 6, 12, 12), (10, "40", 3, 8, 9, 9), (11, "22", 20, 9, 20, 50),
                 ];
-                st.history = specs
-                    .iter()
-                    .map(|&(i, ch, page, days, h, m)| HistoryEntry {
-                        manga_id: i as i64 + 1,
+                let count = if long { 26 } else { specs.len() };
+                st.history = (0..count)
+                    .map(|idx| {
+                        let (i, ch, page, days, h, m) = if idx < specs.len() {
+                            specs[idx]
+                        } else {
+                            (idx % NAMES.len(), "45", (idx % 20) as i32, (idx as i64) + 1, 14, 15)
+                        };
+                        HistoryEntry {
+                        manga_id: idx as i64 + 1,
                         source_id: 5,
                         manga_url: format!("/m/{i}"),
                         manga_title: NAMES[i].into(),
-                        chapter_id: 200 + i as i64,
+                        chapter_id: 200 + idx as i64,
                         // A few chapters carry a name after the number, as many sources give them.
                         chapter_name: match ch {
                             "290" => format!("{side_word} {ch}: The Night Ferry Home"),
@@ -327,16 +343,28 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
                         last_page_read: page,
                         last_read_ms: day0 - days * DAY + h * 3_600_000 + m * 60_000,
                         ..Default::default()
+                    }
                     })
                     .collect();
                 st.screen = Screen::Main(MainTab::History);
             }
         }
         "browse" | "browse-ext" | "extensions" | "extensions-empty" | "extensions-nolists" => {
+            let long = std::env::var("SHOT_LONG").is_ok();
             st.sources = vec![src(1, "Northwind Reader", "en"), src(2, "Lantern Scans", "en"), src(3, "Paper Moon", "all"), src(4, "Quill and Ink", "es"), src(6, "Harbor Light", "ja"), src(7, "Copper Page", "en"), src(8, "Fable Shelf", "fr")];
+            if long {
+                for i in 9..=24 {
+                    st.sources.push(src(i, NAMES[i as usize % NAMES.len()], if i % 2 == 0 { "en" } else { "ja" }));
+                }
+            }
             st.settings.pinned_sources = vec![1, 2];
             st.repos = vec![ExtensionRepo { id: 1, url: "https://repo.example/index.min.json".into(), name: "Example repo".into() }];
             st.repo_extensions = extensions(if o.page == "extensions-empty" { "none" } else { &o.ext }, kind);
+            if long && o.page != "extensions-empty" {
+                for i in 12..28 {
+                    st.repo_extensions.push(ext(NAMES[i % NAMES.len()], &format!("p.{kind}.{i}"), "en", 0, (i % 9 + 1) as i64, kind));
+                }
+            }
             if o.page == "extensions-nolists" {
                 st.repos.clear();
             }
@@ -367,6 +395,11 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
         }
         "categories" | "add-category" => {
             st.categories = CATS.iter().chain(["Weekend reads", "Short stories", "Re-read"].iter()).enumerate().map(|(i, n)| manga_core::model::Category { id: 11 + i as i64, name: (*n).into(), sort_order: i as i32 }).collect();
+            if std::env::var("SHOT_LONG").is_ok() {
+                for i in 8..28 {
+                    st.categories.push(manga_core::model::Category { id: 11 + i as i64, name: format!("Category {i}"), sort_order: i as i32 });
+                }
+            }
             st.screen = Screen::Main(MainTab::More);
             st.push_screen(Screen::Categories);
             if o.page == "add-category" {
@@ -388,6 +421,11 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
         "languages" => {
             st.sources = vec![src(1, "Northwind Reader", "en"), src(3, "Paper Moon", "all"), src(4, "Quill and Ink", "es"), src(6, "Harbor Light", "ja"), src(8, "Fable Shelf", "fr")];
             st.repo_extensions = extensions("current", kind);
+            if std::env::var("SHOT_LONG").is_ok() {
+                for (i, l) in ["de", "it", "pt", "ru", "ko", "zh", "id", "th", "vi", "tr", "pl", "ar", "nl", "sv", "no", "da", "fi", "cs", "ro", "hu"].iter().enumerate() {
+                    st.repo_extensions.push(ext(&format!("Lang Ext {i}"), &format!("p.lang.{i}"), l, 0, 1, kind));
+                }
+            }
             st.screen = Screen::Main(MainTab::More);
             st.push_screen(Screen::Languages);
         }
@@ -424,7 +462,11 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
                     ..Default::default()
                 })
                 .unwrap();
-            let spec: [(i64, i64); 9] = [(107, 0), (106, 3), (105, 10), (104, 17), (103, 24), (102, 40), (101, 41), (100, 60), (99, 80)];
+            let spec: Vec<(i64, i64)> = if std::env::var("SHOT_LONG").is_ok() {
+                (78..=107).rev().enumerate().map(|(k, n)| (n, k as i64 * 3)).collect()
+            } else {
+                vec![(107, 0), (106, 3), (105, 10), (104, 17), (103, 24), (102, 40), (101, 41), (100, 60), (99, 80)]
+            };
             let chs: Vec<ChapterItem> = spec.iter().map(|&(n, days)| ChapterItem { url: format!("/c{n}"), name: format!("{side_word} {n}"), chapter_number: n as f32, date_upload: NOW - days * DAY, ..Default::default() }).collect();
             db.sync_chapters(m.id, &chs, 100).unwrap();
             let all = db.list_chapters(m.id).unwrap();
@@ -587,7 +629,15 @@ fn render(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, o:
         }
     };
     go(st, r, pages, &mut batch, 40);
-    if o.scroll > 0.0 || o.pill {
+    if o.scroll_end {
+        let end = if st.screen == Screen::MangaDetail { st.title_max_scroll() } else { st.max_scroll };
+        st.scroll_y = end.max(0.0);
+        st.settings_list_scroll = st.scroll_y;
+        if o.pill {
+            st.bar_mini = true;
+        }
+        go(st, r, pages, &mut batch, 40);
+    } else if o.scroll > 0.0 || o.pill {
         st.scroll_y = o.scroll.max(if o.pill { 400.0 } else { 0.0 }) * d;
         st.max_scroll = st.max_scroll.max(st.scroll_y + 9000.0);
         st.settings_list_scroll = st.scroll_y;
@@ -1431,7 +1481,14 @@ fn parse(args: &[String]) -> Opt {
             "--look" => o.look = if val() == "classic" { Look::Classic } else { Look::Modern },
             "--theme" => o.dark = val() == "dark",
             "--glass" => o.glass = val() != "off",
-            "--scroll" => o.scroll = val().parse().expect("--scroll takes dp"),
+            "--scroll" => {
+                let v = val();
+                if v == "end" {
+                    o.scroll_end = true;
+                } else {
+                    o.scroll = v.parse().expect("--scroll takes dp or end");
+                }
+            }
             "--side" => o.anime = val() == "anime",
             "--bar" => o.pill = val() == "pill",
             "--ext" => o.ext = val(),
