@@ -553,3 +553,36 @@ fn an_episode_is_watched_where_a_chapter_is_read() {
     assert_eq!(SelAction::MarkRead.tray_label_for(false, false), "Mark read");
     assert_eq!(SelAction::MarkUnread.tray_label_for(true, false), "Mark unread");
 }
+
+#[test]
+fn details_that_leave_fields_empty_keep_what_the_app_already_has() {
+    // An extension may answer details with only the fields it fills in (no title, no cover, no description).
+    let db = MangaDb::open_in_memory().unwrap();
+    let have = db
+        .upsert_manga(&MangaItem {
+            source_id: 9,
+            url: "/a/1".into(),
+            title: "From the list".into(),
+            thumbnail_url: "https://x/cover.jpg".into(),
+            description: "Earlier text".into(),
+            kind: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut st = AppState::new(3.0);
+    st.detail_manga = Some(have.clone());
+    st.on_manga_details_loaded(
+        MangaItem { source_id: 9, url: "/a/1".into(), author: "Someone".into(), kind: 1, ..Default::default() },
+        None,
+        &db,
+    );
+    let now = st.detail_manga.clone().unwrap();
+    assert_eq!(now.title, "From the list", "an empty title leaves the title alone");
+    assert_eq!(now.thumbnail_url, "https://x/cover.jpg", "an unset cover is kept");
+    assert_eq!(now.description, "Earlier text", "an unset description is kept");
+    assert_eq!(now.author, "Someone", "what the details do say is taken");
+    // the same when it is stored without the page open
+    st.on_manga_details_loaded(MangaItem { source_id: 9, url: "/a/1".into(), description: "New".into(), kind: 1, ..Default::default() }, None, &db);
+    let row = db.get_manga_by_source_url(9, "/a/1").unwrap().unwrap();
+    assert_eq!((row.title.as_str(), row.description.as_str()), ("From the list", "New"));
+}
