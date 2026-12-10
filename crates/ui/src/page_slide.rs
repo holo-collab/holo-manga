@@ -124,9 +124,11 @@ pub(crate) fn finish(batch: &mut Batch, st: &AppState) {
         Some(s) => {
             let old = old.borrow();
             batch.slide_page(&old, s.old_dx, s.old_a, s.new_dx, s.new_a);
-            trailing_change(batch, st, st.header_rects().trailing.filter(|_| header_on(st)), st.page_change_progress());
-            let old_bar = OLD_BAR.with(|o| o.borrow().clone());
-            bar_change(batch, &old_bar, bar_zone(st), st.motion.page.x.clamp(0.0, 1.0));
+            if !st.motion.tab_enter.is_moving() {
+                trailing_change(batch, st, st.header_rects().trailing.filter(|_| header_on(st)), st.page_change_progress());
+                let old_bar = OLD_BAR.with(|o| o.borrow().clone());
+                bar_change(batch, &old_bar, bar_zone(st), st.motion.page.x.clamp(0.0, 1.0));
+            }
             // Under both pages: their own colour fading must not show the window behind.
             let under = Rgba::hex(crate::draw_ui::bg(st));
             batch.rect_first(Rect::new(0.0, 0.0, st.width, st.height), under, 0.0);
@@ -172,6 +174,44 @@ mod tests {
     fn capsule(b: &mut Batch, r: Rect) {
         b.rect(r, Rgba::hex(0xffffff), r.h * 0.5);
         b.circle(r.x + r.w * 0.5, r.y + r.h * 0.5, 4.0, Rgba::hex(0x000000));
+    }
+
+    #[test]
+    fn every_tab_draws_incoming_content_on_its_first_frame_and_leaves_controls_still() {
+        use manga_core::db::MangaDb;
+        use manga_core::model::Look;
+        use manga_core::ui::{MainTab, Screen};
+        let db = MangaDb::open_in_memory().unwrap();
+        let mut st = AppState::new(1.0);
+        st.settings.look = Look::Modern;
+        st.width = 360.0;
+        st.height = 800.0;
+        st.screen = Screen::Main(MainTab::More);
+        st.page_change_seen();
+        let content = Rect::new(20.0, 200.0, 30.0, 40.0);
+        let control = Rect::new(250.0, 20.0, 40.0, 40.0);
+        let draw = || {
+            let mut b = Batch::new();
+            b.rect(content, Rgba::hex(0xffffff), 0.0);
+            b.mark_controls();
+            b.rect(control, Rgba::hex(0xffffff), 0.0);
+            b
+        };
+        finish(&mut draw(), &st);
+        for to in MainTab::ALL {
+            st.switch_main_tab(to, &db);
+            st.page_change_seen();
+            let mut b = draw();
+            finish(&mut b, &st);
+            let incoming = b.instances().iter().rev().find(|i| i.rect == [content.x, content.y, content.w, content.h]).unwrap();
+            assert!(incoming.color[3] > 0.0 && incoming.color[3] < 1.0, "{to:?}: incoming content is already drawn");
+            let fixed = b.instances().iter().find(|i| i.rect == [control.x, control.y, control.w, control.h]).unwrap();
+            assert_eq!(fixed.color[3], 1.0, "the header and bar stay still");
+            st.advance_motion_ms(1000.0);
+            let mut rest = draw();
+            finish(&mut rest, &st);
+            assert_eq!(rest.len(), 2, "no outgoing page or animation drawing remains");
+        }
     }
 
     #[test]

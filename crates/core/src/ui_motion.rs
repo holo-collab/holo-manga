@@ -30,16 +30,46 @@ pub struct PageGo {
 }
 
 impl AppState {
+    fn finish_page_motion(&mut self) {
+        self.motion.page.x = self.motion.page.to;
+        self.motion.page.v = 0.0;
+        self.motion.tab_enter.finish();
+    }
+
+    /// A phone tab press has already restored its content. Record that page now so a kept
+    /// subpage does not also start the ordinary navigation slide on the next draw.
+    pub(crate) fn enter_tab_motion(&mut self, tab: MainTab) {
+        if self.desktop || self.is_unfolded_wide() || self.big_on() {
+            return;
+        }
+        let seen = self.page_seen.is_some();
+        let main = matches!(self.screen, Screen::Main(_));
+        self.page_seen = Some((page_key(&self.screen), main, false));
+        self.finish_page_motion();
+        if seen && self.modern_look() && !self.reduced_motion() {
+            self.motion.tab_enter.start();
+            log::debug!("tab enter motion started: {} dissolve", tab.label());
+        }
+    }
+
     /// Told by the drawing at the start of every frame: has the page changed since the last
-    /// one? If a slide is due, starts it and says which way. Not for tab switches (the bar's own
-    /// mark moves), the reader, the player or the first-start pages, and never in Classic.
+    /// one? If a slide is due, starts it and says which way. Tab presses start their own
+    /// dissolve after restoring content (`enter_tab_motion`). Not for the reader, the player
+    /// or the first-start pages, and never in Classic or with Reduce motion.
     pub fn page_change_seen(&mut self) -> Option<PageGo> {
+        let reduced = self.reduced_motion();
+        if reduced {
+            self.finish_page_motion();
+        }
         let key = page_key(&self.screen);
         let main = matches!(self.screen, Screen::Main(_));
         let plain = matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_));
         let hint = std::mem::take(&mut self.page_back_hint);
         let prev = self.page_seen.replace((key, main, plain))?;
-        if prev.0 == key || !self.modern_look() || prev.2 || plain || (prev.1 && main) {
+        if prev.0 != key {
+            self.motion.tab_enter.finish();
+        }
+        if prev.0 == key || !self.modern_look() || reduced || prev.2 || plain || (prev.1 && main) {
             return None;
         }
         let back = if main { true } else if prev.1 { false } else { hint };
@@ -54,7 +84,13 @@ impl AppState {
     /// Where the two pages are while one replaces the other, for a page `w` wide; None when no
     /// slide is under way.
     pub fn page_slide_now(&self, w: f32) -> Option<motion::PageSlide> {
-        if !self.modern_look() || !self.motion.page.is_moving() {
+        if !self.modern_look() || self.reduced_motion() {
+            return None;
+        }
+        if self.motion.tab_enter.is_moving() {
+            return Some(self.motion.tab_enter.frame());
+        }
+        if !self.motion.page.is_moving() {
             return None;
         }
         Some(motion::page_slide(self.motion.page.x, self.page_going.back, self.motion.reduced, w))
@@ -63,7 +99,7 @@ impl AppState {
     /// How far the page change has come (0 just begun, 1 done), for what moves with it; 1 when
     /// no change is under way or Reduce motion asks for a plain swap.
     pub fn page_change_progress(&self) -> f32 {
-        if !self.modern_look() || !self.motion.page.is_moving() || self.motion.reduced {
+        if !self.modern_look() || !self.motion.page.is_moving() || self.reduced_motion() {
             return 1.0;
         }
         self.motion.page.x.clamp(0.0, 1.0)
@@ -72,7 +108,7 @@ impl AppState {
     /// How formed the header's Back button is: it forms in place as a page opens from a main
     /// page and dissolves as it goes back to one (the page keeps its own button otherwise).
     pub fn back_form(&self) -> f32 {
-        if !self.modern_look() || !self.motion.page.is_moving() {
+        if !self.modern_look() || self.reduced_motion() || !self.motion.page.is_moving() {
             return 1.0;
         }
         let q = self.motion.page.x.clamp(0.0, 1.0);
@@ -95,12 +131,18 @@ impl AppState {
     pub fn toggle_reduce_motion(&mut self, db: &MangaDb) {
         self.settings.reduce_motion = !self.reduced_motion();
         self.settings.reduce_chosen = true;
+        if self.reduced_motion() {
+            self.finish_page_motion();
+        }
         let _ = db.save_settings(&self.settings);
     }
 
     /// The device's own reduce-motion setting changed.
     pub fn set_system_reduced(&mut self, on: bool) {
         self.system_reduced = on;
+        if self.reduced_motion() {
+            self.finish_page_motion();
+        }
     }
 
     /// Where the glass menu is heading: open (1) or not (0). Only Modern's glass menus move; in
@@ -198,6 +240,12 @@ impl AppState {
     pub(crate) fn aim_motion(&mut self) {
         self.motion.reduced = self.reduced_motion();
         let live = self.modern_look();
+        if self.motion.reduced {
+            self.finish_page_motion();
+        }
+        if !live || self.motion.reduced || self.desktop || self.is_unfolded_wide() || self.big_on() {
+            self.motion.tab_enter.finish();
+        }
         if live {
             self.keep_pop_ghost();
         }

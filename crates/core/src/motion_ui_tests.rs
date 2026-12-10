@@ -462,6 +462,93 @@ fn library_seen(look: Look) -> (MangaDb, AppState) {
 }
 
 #[test]
+fn page_changes_start_motion_only_when_reduce_motion_is_off() {
+    let routes = [
+        (Screen::Main(MainTab::Library), Screen::Main(MainTab::History), false),
+        (Screen::Main(MainTab::More), Screen::Settings, false),
+        (Screen::Settings, Screen::SettingsSub(SettingsSection::Appearance), false),
+        (Screen::Main(MainTab::Browse), Screen::SourceBrowse, false),
+        (Screen::SourceBrowse, Screen::MangaDetail, false),
+        (Screen::SettingsSub(SettingsSection::Appearance), Screen::Settings, true),
+        (Screen::Settings, Screen::Main(MainTab::More), true),
+        (Screen::MangaDetail, Screen::SourceBrowse, true),
+        (Screen::SourceBrowse, Screen::Main(MainTab::Browse), true),
+    ];
+    for reduced in [true, false] {
+        for (from, to, back) in routes.iter().cloned() {
+            let (db, mut st) = library(Look::Modern);
+            st.settings.reduce_chosen = true;
+            st.settings.reduce_motion = reduced;
+            // Keep unrelated bar motion out of the page transition's idle check.
+            st.bar_seen = false;
+            st.screen = from.clone();
+            st.page_change_seen();
+            run_to_rest(&mut st);
+            let tab = match to { Screen::Main(tab) if matches!(from, Screen::Main(_)) => Some(tab), _ => None };
+            if let Some(tab) = tab {
+                st.switch_main_tab(tab, &db);
+            } else {
+                st.screen = to.clone();
+            }
+            st.page_back_hint = back;
+            st.aim_motion();
+            let go = st.page_change_seen();
+            if reduced {
+                assert!(go.is_none(), "{from:?} to {to:?}");
+                assert!(!st.motion.page.is_moving());
+                assert!(!st.motion.tab_enter.is_moving());
+                assert!(st.page_slide_now(W).is_none());
+                assert_eq!(st.page_change_progress(), 1.0);
+                assert_eq!(st.back_form(), 1.0);
+                assert!(!st.needs_scroll_frame(), "{from:?} to {to:?} is idle immediately");
+            } else {
+                if tab.is_none() {
+                    assert_eq!(go.expect("navigation starts").back, back);
+                    assert!(st.motion.page.is_moving());
+                } else {
+                    assert!(st.motion.tab_enter.is_moving());
+                }
+                assert!(st.page_slide_now(W).is_some());
+                assert!(st.needs_scroll_frame());
+            }
+        }
+    }
+}
+
+#[test]
+fn enabling_reduce_motion_stops_an_active_page_transition() {
+    for system in [false, true] {
+        let (db, mut st) = library_seen(Look::Modern);
+        st.screen = Screen::Settings;
+        // Settle the tab mark before testing cancellation of the page alone.
+        run_to_rest(&mut st);
+        st.page_change_seen().expect("page transition starts");
+        st.advance_motion_ms(60.0);
+        if system {
+            st.set_system_reduced(true);
+        } else {
+            st.toggle_reduce_motion(&db);
+        }
+        assert!(st.page_slide_now(W).is_none());
+        assert_eq!(st.back_form(), 1.0);
+        assert_eq!(st.page_change_progress(), 1.0);
+        assert!(!st.motion.page.is_moving());
+        assert!(!st.needs_scroll_frame());
+        st.screen = Screen::SettingsSub(SettingsSection::Appearance);
+        assert!(st.page_change_seen().is_none());
+        assert!(!st.needs_scroll_frame());
+        if system {
+            st.set_system_reduced(false);
+        } else {
+            st.toggle_reduce_motion(&db);
+        }
+        assert!(st.page_slide_now(W).is_none(), "old motion does not resume");
+        st.screen = Screen::Settings;
+        assert!(st.page_change_seen().is_some(), "new navigation animates again");
+    }
+}
+
+#[test]
 fn opening_a_title_starts_a_slide_forward_and_going_back_one_the_other_way() {
     let (db, mut st) = library_seen(Look::Modern);
     let m = st.library[0].clone();
@@ -493,10 +580,8 @@ fn a_tap_while_a_page_is_sliding_acts_at_once_on_the_new_page() {
 }
 
 #[test]
-fn the_reader_the_player_a_tab_switch_and_classic_do_not_slide() {
+fn the_reader_the_player_and_classic_do_not_slide() {
     let (db, mut st) = library_seen(Look::Modern);
-    st.screen = Screen::Main(MainTab::History);
-    assert!(st.page_change_seen().is_none(), "switching tabs has the bar's own mark");
     st.screen = Screen::Reader;
     assert!(st.page_change_seen().is_none());
     st.screen = Screen::Main(MainTab::Library);
@@ -508,6 +593,148 @@ fn the_reader_the_player_a_tab_switch_and_classic_do_not_slide() {
     let m = st.library[0].clone();
     st.open_manga_detail(m, &db);
     assert!(st.page_change_seen().is_none(), "Classic has no motion");
+}
+
+#[test]
+fn phone_tabs_share_an_enter_curve_and_keep_content_and_scroll_ready() {
+    let (db, mut st) = library_seen(Look::Modern);
+    let mut reference = None;
+    for from in MainTab::ALL {
+        for to in MainTab::ALL.into_iter().filter(|t| *t != from) {
+            st.switch_main_tab(from, &db);
+            st.page_change_seen();
+            run_to_rest(&mut st);
+            st.scroll_y = 300.0;
+            st.switch_main_tab(to, &db);
+            st.page_change_seen();
+            let first = st.page_slide_now(W).expect("tab enter starts on the first frame");
+            assert!(first.new_a > 0.0, "content is visible immediately");
+            assert_eq!((first.old_dx, first.new_dx), (0.0, 0.0));
+            assert_eq!(st.back_form(), 1.0);
+            let mut curve = Vec::new();
+            while let Some(frame) = st.page_slide_now(W) {
+                curve.push((frame.new_a, frame.old_a));
+                st.advance_motion_ms(16.0);
+                assert!(curve.len() < 600);
+            }
+            assert_eq!(reference.get_or_insert_with(|| curve.clone()), &curve);
+            run_to_rest(&mut st);
+            assert!(!st.needs_scroll_frame());
+            st.switch_main_tab(from, &db);
+            st.page_change_seen();
+            assert_eq!(st.scroll_y, 300.0, "{from:?} keeps its place before motion advances");
+            assert!(!st.library.is_empty(), "loaded content stays available");
+            run_to_rest(&mut st);
+        }
+    }
+}
+
+#[test]
+fn every_phone_tab_is_instant_in_classic_or_with_reduce_motion() {
+    for (look, reduced) in [(Look::Classic, false), (Look::Modern, true)] {
+        let (db, mut st) = library_seen(look);
+        st.settings.reduce_chosen = true;
+        st.settings.reduce_motion = reduced;
+        for to in MainTab::ALL.into_iter().cycle().skip(1).take(MainTab::ALL.len()) {
+            st.switch_main_tab(to, &db);
+            st.page_change_seen();
+            assert!(st.page_slide_now(W).is_none(), "{look:?} {to:?}");
+            run_to_rest(&mut st);
+            assert!(!st.needs_scroll_frame());
+        }
+    }
+}
+
+#[test]
+fn phone_tab_enter_uses_elapsed_time_at_both_refresh_rates() {
+    for to in MainTab::ALL {
+        let sample = |hz: u32| {
+            let (db, mut st) = library_seen(Look::Modern);
+            let from = if to == MainTab::Library { MainTab::More } else { MainTab::Library };
+            st.switch_main_tab(from, &db);
+            st.page_change_seen();
+            run_to_rest(&mut st);
+            st.switch_main_tab(to, &db);
+            st.page_change_seen();
+            let mut samples = Vec::new();
+            for frame in 1..=hz {
+                st.advance_motion_ms(1000.0 / hz as f32);
+                if frame % (hz / 20) == 0 {
+                    samples.push(st.page_slide_now(W).map(|s| s.new_a));
+                }
+            }
+            assert!(!st.needs_scroll_frame());
+            samples
+        };
+        let (a, b) = (sample(60), sample(120));
+        for (a, b) in a.into_iter().zip(b) {
+            match (a, b) {
+                (Some(a), Some(b)) => assert!((a - b).abs() < 0.00001),
+                (None, None) => {},
+                other => panic!("{to:?} has a different duration: {other:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_kept_phone_tab_enters_with_its_loaded_page_and_no_navigation_slide() {
+    let (db, mut st) = library_seen(Look::Modern);
+    let m = st.library[0].clone();
+    st.open_manga_detail(m, &db);
+    st.page_change_seen();
+    st.detail_loading = false;
+    st.scroll_y = 310.0;
+    let chapters: Vec<_> = st.detail_chapters.iter().map(|c| (c.id, c.url.clone())).collect();
+    st.switch_main_tab(MainTab::More, &db);
+    st.page_change_seen();
+    st.cmds.clear();
+    st.switch_main_tab(MainTab::Library, &db);
+    assert!(st.page_change_seen().is_none(), "the tab entrance replaces the navigation slide");
+    assert_eq!(st.screen, Screen::MangaDetail);
+    assert_eq!(st.scroll_y, 310.0);
+    assert_eq!(st.detail_chapters.iter().map(|c| (c.id, c.url.clone())).collect::<Vec<_>>(), chapters);
+    assert!(!st.detail_loading);
+    assert!(st.page_slide_now(W).unwrap().new_a > 0.0);
+    assert!(!st.motion.page.is_moving());
+    assert!(st.cmds.is_empty(), "entering asks for nothing");
+    run_to_rest(&mut st);
+    assert_eq!(st.scroll_y, 310.0);
+    assert!(st.cmds.is_empty(), "animation asks for nothing");
+}
+
+#[test]
+fn phone_tab_motion_restarts_on_another_tab_and_stops_for_reduce_motion() {
+    let (db, mut st) = library_seen(Look::Modern);
+    st.switch_main_tab(MainTab::Browse, &db);
+    let first = st.page_slide_now(W).unwrap().new_a;
+    st.advance_motion_ms(80.0);
+    assert!(st.page_slide_now(W).unwrap().new_a > first);
+    st.switch_main_tab(MainTab::More, &db);
+    assert_eq!(st.page_slide_now(W).unwrap().new_a, first);
+    st.set_system_reduced(true);
+    assert!(st.page_slide_now(W).is_none());
+    st.advance_motion_ms(0.0);
+    assert!(!st.motion.tab_enter.is_moving());
+    run_to_rest(&mut st);
+    assert!(!st.needs_scroll_frame());
+}
+
+#[test]
+fn tab_entry_does_not_change_desktop_wide_or_big_navigation() {
+    for mode in 0..3 {
+        let (db, mut st) = library_seen(Look::Modern);
+        match mode {
+            0 => st.desktop = true,
+            1 => st.set_window_width(700.0 * st.density),
+            _ => st.big.on = true,
+        }
+        for to in MainTab::ALL.into_iter().skip(1) {
+            st.switch_main_tab(to, &db);
+            st.page_change_seen();
+            assert!(st.page_slide_now(W).is_none());
+        }
+    }
 }
 
 #[test]

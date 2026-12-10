@@ -1,5 +1,5 @@
-//! Modern's motion: every moving thing is one spring, stepped by real elapsed time, so the whole
-//! app moves the same way (the approved "Subtle" glass mockup's `Spring` and `S` table).
+//! Modern's motion: springs stepped by real elapsed time (the approved "Subtle" glass
+//! mockup's `Spring` and `S` table), and the tab content's timed dissolve.
 //! Classic has no motion. The hosts keep drawing frames only while `Motion::moving` says so and
 //! stop when everything has settled, so an idle app costs nothing.
 
@@ -120,7 +120,38 @@ mod ios_timing_tests {
     }
 }
 
-/// The springs of the whole app, and the one answer the hosts ask: is anything moving?
+/// A tab's content dissolves in place, using elapsed time and the same smoothstep as page
+/// fades. The incoming page is already visible at the start; loading never waits on motion.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TabEnter {
+    elapsed: f32,
+}
+
+impl TabEnter {
+    pub const DURATION: f32 = 0.25;
+
+    pub fn start(&mut self) { self.elapsed = 0.0; }
+    pub fn finish(&mut self) { self.elapsed = Self::DURATION; }
+    pub fn is_moving(&self) -> bool { self.elapsed < Self::DURATION }
+
+    fn step(&mut self, dt: f32) {
+        self.elapsed = (self.elapsed + dt.max(0.0)).min(Self::DURATION);
+        if Self::DURATION - self.elapsed < 1e-6 {
+            self.finish();
+        }
+    }
+
+    pub fn frame(&self) -> PageSlide {
+        let q = sstep(0.0, Self::DURATION, self.elapsed);
+        PageSlide { old_dx: 0.0, old_a: 1.0 - q, new_dx: 0.0, new_a: lerp(0.5, 1.0, q) }
+    }
+}
+
+impl Default for TabEnter {
+    fn default() -> Self { Self { elapsed: Self::DURATION } }
+}
+
+/// The app's motion, and the one answer the hosts ask: is anything moving?
 #[derive(Clone, Debug, PartialEq)]
 pub struct Motion {
     pub menu: Spring,
@@ -129,6 +160,7 @@ pub struct Motion {
     /// One list inside a grown panel giving way to another (0 the old, 1 the new).
     pub swap: Spring,
     pub page: Spring,
+    pub tab_enter: TabEnter,
     /// A sheet or dialog opening (1) or closing (0), and the message pill.
     pub sheet: Spring,
     pub toast: Spring,
@@ -165,6 +197,7 @@ impl Default for Motion {
             pop: Spring::new(0.0, preset::MENU),
             swap: Spring::new(1.0, preset::HOVER),
             page: Spring::new(0.0, preset::PAGE),
+            tab_enter: TabEnter::default(),
             sheet: Spring::new(0.0, preset::SHEET),
             toast: Spring::new(0.0, preset::TOAST),
             bars: Spring::new(0.0, preset::HUD),
@@ -217,6 +250,8 @@ impl Motion {
                 any |= s.step(dt, reduced);
             }
         }
+        self.tab_enter.step(dt);
+        any |= self.tab_enter.is_moving();
         any |= step_knobs(dt, reduced);
         any
     }
@@ -231,9 +266,9 @@ impl Motion {
         }
     }
 
-    /// True while any spring has not settled: the hosts keep drawing frames while this is so.
+    /// True while any motion has not settled: the hosts keep drawing frames while this is so.
     pub fn moving(&self) -> bool {
-        [&self.menu, &self.pop, &self.swap, &self.page, &self.sheet, &self.toast, &self.bars, &self.lib_pill, &self.tab_x, &self.mini, &self.search, &self.pick, &self.hover_in, &self.hover_out].into_iter().chain(self.press.iter()).chain(self.scale.iter()).any(Spring::is_moving) || knobs_moving()
+        [&self.menu, &self.pop, &self.swap, &self.page, &self.sheet, &self.toast, &self.bars, &self.lib_pill, &self.tab_x, &self.mini, &self.search, &self.pick, &self.hover_in, &self.hover_out].into_iter().chain(self.press.iter()).chain(self.scale.iter()).any(Spring::is_moving) || self.tab_enter.is_moving() || knobs_moving()
     }
 }
 
@@ -281,8 +316,8 @@ pub fn menu_shape(m: f32, reduced: bool, from: [f32; 4], r_from: f32, to: [f32; 
 /// Where the two pages are while one is replacing the other (`q` 0 to 1, the spring's place).
 /// The mockup's numbers: the page that comes in slides from the right and fades in over the
 /// first 60%; the one it covers drifts 28% of the width to the left and fades out between 10%
-/// and 90%. Going back plays the same motion the other way. Reduced motion has no slide: one
-/// page fades into the other.
+/// and 90%. Going back plays the same motion the other way. Reduced motion shows the new
+/// page immediately.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PageSlide {
     pub old_dx: f32,
@@ -294,7 +329,7 @@ pub struct PageSlide {
 pub fn page_slide(q: f32, back: bool, reduced: bool, w: f32) -> PageSlide {
     let q = q.clamp(0.0, 1.0);
     if reduced {
-        return PageSlide { old_dx: 0.0, old_a: 1.0 - q, new_dx: 0.0, new_a: q };
+        return PageSlide { old_dx: 0.0, old_a: 0.0, new_dx: 0.0, new_a: 1.0 };
     }
     // `p` is how far the upper page is in: 0 off to the right, 1 fully in.
     let p = if back { 1.0 - q } else { q };
@@ -960,10 +995,14 @@ mod tests {
     }
 
     #[test]
-    fn reduced_motion_only_fades_one_page_into_the_other() {
-        let s = page_slide(0.4, false, true, 1000.0);
-        assert_eq!((s.old_dx, s.new_dx), (0.0, 0.0));
-        assert!((s.old_a - 0.6).abs() < 1e-6 && (s.new_a - 0.4).abs() < 1e-6);
+    fn reduced_motion_shows_the_new_page_immediately() {
+        for back in [false, true] {
+            for q in [0.0, 0.4, 1.0] {
+                let s = page_slide(q, back, true, 1000.0);
+                assert_eq!((s.old_dx, s.new_dx), (0.0, 0.0));
+                assert_eq!((s.old_a, s.new_a), (0.0, 1.0));
+            }
+        }
     }
 }
 

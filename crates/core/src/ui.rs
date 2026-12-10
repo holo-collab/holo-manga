@@ -5062,6 +5062,9 @@ impl AppState {
         self.settings_pane_sync();
         self.refresh_secure_screen();
         self.sync_inline_search();
+        if !same_tab {
+            self.enter_tab_motion(tab);
+        }
     }
 
     fn tab_scroll_key(&self, tab: MainTab) -> (MainTab, i32, BrowseSubTab) {
