@@ -500,7 +500,7 @@ pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, ba
         // The thumb has a small shadow of its own (the mockup's lift2). White glass on the light
         // page; on the dark page a lighter veil, so the words stay readable. It is one shape:
         // the same capsule swelling into the lens and settling back (see `draw_mark`).
-        let shadow = (if pal.shadow_small > 0.2 { 0.30 } else { 0.14 }, 2.0, 8.0);
+        let shadow = (if pal.shadow_small > 0.2 { 0.30 } else { 0.14 }, 3.5, 8.0);
         // Classic on a computer is square and flat: no shadow under the thumb.
         let shadow = if pal.square { None } else { Some(shadow) };
         let rest = MarkRest { colour: Rgba::hex(pal.thumb).with_alpha(pal.thumb_alpha * fade), dark: 0.0, alpha: pal.thumb_alpha, blur: manga_draw::batch::LENS_BLUR, shadow };

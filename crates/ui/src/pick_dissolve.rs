@@ -15,8 +15,9 @@ const BAR_NORMAL: usize = 2;
 const BAR_PICK: usize = 3;
 
 thread_local! {
-    /// What each band drew the last time it was at rest in each state.
-    static SNAP: RefCell<[Vec<Instance>; 4]> = const { RefCell::new([Vec::new(), Vec::new(), Vec::new(), Vec::new()]) };
+    /// What each band drew the last time it was at rest in each state, with the band it was drawn in
+/// (the tab bar and the tray need not be the same height: icons only below the tab bar's words).
+    static SNAP: RefCell<[(Rect, Vec<Instance>); 4]> = RefCell::new(Default::default());
 }
 
 fn centre_in(i: &Instance, r: Rect) -> bool {
@@ -53,15 +54,17 @@ pub(crate) fn finish(batch: &mut Batch, st: &AppState) {
             // buffers have grown).
             SNAP.with(|s| {
                 let mut s = s.borrow_mut();
-                s[cur_k].clear();
-                s[cur_k].extend(batch.range(cf, batch.len()).iter().filter(|i| centre_in(i, band)).copied());
+                s[cur_k].0 = band;
+                s[cur_k].1.clear();
+                s[cur_k].1.extend(batch.range(cf, batch.len()).iter().filter(|i| centre_in(i, band)).copied());
             });
             continue;
         }
         let cur_a = if picking { p } else { 1.0 - p };
         let other_a = 1.0 - cur_a;
-        let other: Vec<Instance> = SNAP.with(|s| s.borrow()[other_k].clone());
-        let has_body = other.iter().any(|i| is_body(i, band));
+        let (other_band, other): (Rect, Vec<Instance>) = SNAP.with(|s| s.borrow()[other_k].clone());
+        // The old state's own glass is told from what was drawn on it by the band it was drawn in.
+        let has_body = other.iter().any(|i| is_body(i, other_band));
         let n = batch.len();
         batch.map_range(cf, n, |i| {
             if !centre_in(&i, band) {
@@ -72,6 +75,6 @@ pub(crate) fn finish(batch: &mut Batch, st: &AppState) {
                 faded(i, cur_a)
             }
         });
-        batch.insert_at(usize::MAX, other.iter().filter(|i| !is_body(i, band)).map(|i| faded(*i, other_a)));
+        batch.insert_at(usize::MAX, other.iter().filter(|i| !is_body(i, other_band)).map(|i| faded(*i, other_a)));
     }
 }
