@@ -34,6 +34,9 @@ pub struct PagePass {
     pages: HashMap<String, PageTex>,
     tick: u64,
     tile_rows: u32,
+    reader_page: Option<String>,
+    max_pages: usize,
+    max_bytes: usize,
     #[cfg(feature = "wgpu")]
     video: VideoUp,
     /// The video's frame when it is HDR, by key: drawn as a hole the HDR window fills.
@@ -59,11 +62,19 @@ struct VideoUp {
 
 impl PagePass {
     pub fn new(gl: &Gl) -> Self {
+        Self::with_budget(gl, MAX_CACHED_PAGES, MAX_CACHED_BYTES)
+    }
+
+    /// A bounded cache; the reader's current page is allowed to exceed these targets.
+    pub fn with_budget(gl: &Gl, max_pages: usize, max_bytes: usize) -> Self {
         Self {
             pass: gpu::PageDraw::new(gl),
             pages: HashMap::new(),
             tick: 0,
             tile_rows: TILE_ROWS.min(gpu::max_texture_size(gl)),
+            reader_page: None,
+            max_pages: max_pages.max(1),
+            max_bytes,
             #[cfg(feature = "wgpu")]
             video: VideoUp::default(),
             #[cfg(feature = "wgpu")]
@@ -81,6 +92,11 @@ impl PagePass {
         }
         self.video.how = how;
         self.video.made = None;
+    }
+
+    /// Protect the reading position before handling uploads, including between frames.
+    pub fn set_reader_page(&mut self, key: Option<String>) {
+        self.reader_page = key;
     }
 
     pub fn has(&self, key: &str) -> bool {
@@ -128,17 +144,23 @@ impl PagePass {
         if w == 0 || h == 0 || rgba.len() < (w * h * 4) as usize {
             return;
         }
+        let need = w as usize * h as usize * 4;
+        if self.reader_page.as_ref().is_some_and(|current| current != &key
+            && self.pages.get(current).is_some_and(|page|
+                self.max_pages < 2 || page.bytes().saturating_add(need) > self.max_bytes))
+        {
+            return;
+        }
         self.tick += 1;
         if let Some(old) = self.pages.remove(&key) {
             Self::delete(gl, old);
         }
-        // Make room: at most MAX_CACHED_PAGES pages and MAX_CACHED_BYTES, oldest out first.
-        let need = w as usize * h as usize * 4;
+        // Evict only unprotected pages. An oversized current page may stand alone.
         while !self.pages.is_empty()
-            && (self.pages.len() >= MAX_CACHED_PAGES
-                || self.pages.values().map(PageTex::bytes).sum::<usize>() + need > MAX_CACHED_BYTES)
+            && (self.pages.len() >= self.max_pages
+                || self.pages.values().map(PageTex::bytes).sum::<usize>().saturating_add(need) > self.max_bytes)
         {
-            let Some(oldest) = self.pages.iter().min_by_key(|(_, p)| p.last_used).map(|(k, _)| k.clone()) else {
+            let Some(oldest) = self.pages.iter().filter(|(k, _)| self.reader_page.as_ref() != Some(*k)).min_by_key(|(_, p)| p.last_used).map(|(k, _)| k.clone()) else {
                 break;
             };
             if let Some(evicted) = self.pages.remove(&oldest) {

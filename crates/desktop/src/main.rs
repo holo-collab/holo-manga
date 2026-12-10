@@ -1730,12 +1730,11 @@ impl App {
             Msg::Page { key, index, w, h, rgba } => {
                 st.on_page_arrived(&key, index);
                 match self.gfx.as_mut() {
-                    Some(g) => g.pages.upload_rgba(&g.gl, key.clone(), w, h, &rgba),
-                    None => {
-                        if let Some(r) = st.reader.as_mut() {
-                            r.requested_pages.remove(&key);
-                        }
+                    Some(g) => {
+                        g.pages.set_reader_page(st.reader.as_ref().map(|r| r.page_key(r.current_page)));
+                        g.pages.upload_rgba(&g.gl, key.clone(), w, h, &rgba);
                     }
+                    None => {} // Reconcile missing uploads when drawing resumes.
                 }
                 st.on_page_size(&key, index, w, h, db);
                 // Sharpening while reading, pages near the one shown first.
@@ -1749,6 +1748,7 @@ impl App {
                 let wanted = st.settings.npu_upscale && st.reader.as_ref().is_some_and(|r| r.requested_pages.contains(&key));
                 if wanted {
                     if let Some(g) = self.gfx.as_mut() {
+                        g.pages.set_reader_page(st.reader.as_ref().map(|r| r.page_key(r.current_page)));
                         g.pages.upload_rgba(&g.gl, key, w, h, &rgba);
                     }
                     if let Some(r) = st.reader.as_mut() {

@@ -571,6 +571,19 @@ impl AppState {
         (seg.taps[0], if latest { seg.taps[1] } else { Rect::default() }, seg.taps[count - 1])
     }
 
+    /// Centre the complete Filter label and its optional accent mark in the segment.
+    pub fn browse_filter_label(&self, text_width: f32, em: f32, marked: bool) -> (Rect, Option<Rect>) {
+        let segment = self.browse_bar_parts().2;
+        let diameter = 5.0 * self.density;
+        let gap = 5.0 * self.density;
+        let extra = if marked { gap + diameter } else { 0.0 };
+        let x = segment.x + (segment.w - text_width - extra) * 0.5;
+        let cy = segment.y + segment.h * 0.5;
+        let label = Rect::new(x, cy - em * 0.5, text_width, em);
+        let dot = marked.then(|| Rect::new(x + text_width + gap, cy - diameter * 0.5, diameter, diameter));
+        (label, dot)
+    }
+
     /// An open search has no selected feed tab, even before it is submitted.
     pub fn browse_feed_selected(&self, feed: BrowseFeed) -> bool {
         !self.search_active && self.browse_feed != BrowseFeed::Search && self.browse_feed == feed

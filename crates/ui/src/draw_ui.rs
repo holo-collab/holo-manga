@@ -3452,13 +3452,19 @@ fn draw_source_browse(
     }
     let supported = latest.w > 0.0;
     let opts = if supported { vec![popular, latest, filters] } else { vec![popular, filters] };
-    let labels: &[&str] = if supported { &["Popular", "Latest", "Filter"] } else { &["Popular", "Filter"] };
+    let labels: &[&str] = if supported { &["Popular", "Latest", ""] } else { &["Popular", ""] };
     let active = if st.browse_feed_selected(BrowseFeed::Popular) { Some(0) }
         else if supported && st.browse_feed_selected(BrowseFeed::Latest) { Some(1) }
         else { None };
     crate::parts::draw_segmented_optional(gl, r, batch, pal, d, &opts, labels, active);
-    if st.filters_changed() {
-        batch.circle(filters.x + filters.w - 10.0 * d, filters.y + 10.0 * d, 2.5 * d, Rgba::hex(pal.accent));
+    let em = pal.px(Role::TabLabel, d);
+    let weight = pal.weight(Role::TabLabel);
+    let tw = r.measure("Filter", em, f32::MAX, weight);
+    let (label, dot) = st.browse_filter_label(tw, em, st.filters_changed());
+    let ink = if pal.round { pal.text } else { pal.sub };
+    r.text(gl, batch, "Filter", label.x, manga_core::ui::ui_parts::label_baseline(filters.y, filters.h, em), em, tw + d, Rgba::hex(ink), weight);
+    if let Some(dot) = dot {
+        batch.circle(dot.x + dot.w * 0.5, dot.y + dot.h * 0.5, dot.w * 0.5, Rgba::hex(pal.accent));
     }
     if let Some(rect) = st.source_feed_focus_rect() {
         crate::big_parts_draw::focus_frame_inside(batch, st, rect);
@@ -5560,6 +5566,7 @@ fn draw_reader_screen(
     let w = st.width;
     let h = st.height;
 
+    page_pass.set_reader_page(st.reader.as_ref().map(|r| r.page_key(r.current_page)));
     st.reconcile_reader_pictures(|key| page_pass.has(key));
     let dual_active = st.is_dual_page_active();
     st.refresh_reader_texts();

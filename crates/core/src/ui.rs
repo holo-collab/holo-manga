@@ -16,6 +16,7 @@ use crate::model::{
 use crate::security::{self, VaultKey};
 
 const PAGE_REQUEST_TIMEOUT_MS: u64 = 150_000;
+const PAGE_PICTURE_RELOAD_INTERVAL_MS: u64 = 1_000;
 const PAGE_MAX_ATTEMPTS: u8 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -982,6 +983,7 @@ pub struct ReaderState {
     page_pending: HashMap<usize, u64>,
     page_retry_at: HashMap<usize, u64>,
     page_attempts: HashMap<usize, u8>,
+    page_reload_after: HashMap<usize, u64>,
     /// Download progress in percent for pages still on their way.
     pub page_progress: HashMap<usize, u8>,
     /// Pages whose download failed, with the reason; shown with a Retry button.
@@ -6266,6 +6268,7 @@ impl AppState {
             page_pending: HashMap::new(),
             page_retry_at: HashMap::new(),
             page_attempts: HashMap::new(),
+            page_reload_after: HashMap::new(),
             page_progress: HashMap::new(),
             page_errors: HashMap::new(),
             auto_webtoon: auto && mode != ReaderMode::Webtoon,
@@ -6607,6 +6610,7 @@ impl AppState {
         r.page_pending.clear();
         r.page_retry_at.clear();
         r.page_attempts.clear();
+        r.page_reload_after.clear();
         r.page_sizes.clear();
         r.page_progress.clear();
         r.page_errors.clear();
@@ -6646,12 +6650,18 @@ impl AppState {
     /// Reconcile remembered successes with the renderer's bounded picture cache.
     pub fn reconcile_reader_pictures(&mut self, mut has: impl FnMut(&str) -> bool) {
         let Some(r) = self.reader.as_mut() else { return };
-        // Reload missing pictures at the reading position. Re-fetching every evicted
-        // preload can churn forever when the preload window exceeds the byte budget.
-        let visible: HashSet<_> = (r.current_page..=(r.current_page + 1).min(r.pages.len().saturating_sub(1)))
-            .filter(|idx| !r.page_pending.contains_key(idx))
-            .map(|idx| r.page_key(idx)).collect();
-        r.requested_pages.retain(|key| !visible.contains(key) || has(key));
+        // Only the current page may recover an evicted success. A rejected neighbour
+        // stays requested until navigation makes it current.
+        let idx = r.current_page;
+        if idx < r.pages.len() && !r.page_pending.contains_key(&idx)
+            && r.page_reload_after.get(&idx).is_none_or(|at| self.clock_ms >= *at)
+        {
+            let key = r.page_key(idx);
+            if r.requested_pages.contains(&key) && !has(&key) {
+                r.requested_pages.remove(&key);
+                r.page_reload_after.insert(idx, self.clock_ms.saturating_add(PAGE_PICTURE_RELOAD_INTERVAL_MS));
+            }
+        }
         self.queue_reader_preloads();
     }
 
@@ -6667,6 +6677,9 @@ impl AppState {
             .filter(|(_, since)| now.saturating_sub(**since) >= PAGE_REQUEST_TIMEOUT_MS)
             .map(|(idx, _)| (*idx, r.page_key(*idx))).collect();
         let mut changed = !expired.is_empty();
+        let reloads = r.page_reload_after.len();
+        r.page_reload_after.retain(|_, at| now < *at);
+        changed |= reloads != r.page_reload_after.len();
         for (idx, key) in expired {
             self.page_failed_outcome(&key, idx as i32, "The page took too long to load".into(), "timeout", now);
         }
@@ -6962,6 +6975,7 @@ impl AppState {
             r.page_pending.clear();
             r.page_retry_at.clear();
             r.page_attempts.clear();
+            r.page_reload_after.clear();
             r.zoom = 1.0;
             r.pan_x = 0.0;
             r.pan_y = 0.0;
@@ -7179,6 +7193,7 @@ impl AppState {
         let pages = self.reader.as_ref().and_then(|r| {
             r.page_pending.values().map(|at| at.saturating_add(PAGE_REQUEST_TIMEOUT_MS))
                 .chain(r.page_retry_at.values().copied())
+                .chain(r.page_reload_after.values().copied())
                 .chain(r.page_list_since.filter(|_| r.loading_pages).map(|at| at.saturating_add(PAGE_REQUEST_TIMEOUT_MS))).min()
         });
         let spin = (self.indicator_drawn && !self.needs_scroll_frame())
@@ -9552,6 +9567,7 @@ impl AppState {
             r.page_pending.clear();
             r.page_retry_at.clear();
             r.page_attempts.clear();
+            r.page_reload_after.clear();
             self.queue_reader_preloads();
         }
         if self.settings.npu_upscale {

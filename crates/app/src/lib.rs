@@ -985,11 +985,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::PageImageLoaded { page_key, page_index, w, h, rgba } => {
                     state.on_page_arrived(&page_key, page_index);
                     if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
+                        pp.set_reader_page(state.reader.as_ref().map(|r| r.page_key(r.current_page)));
                         pp.upload_rgba(g.gl(), page_key.clone(), w, h, &rgba);
-                    } else if let Some(r) = state.reader.as_mut() {
-                        // Nowhere to put it: forget it was asked for, so it is fetched again.
-                        r.requested_pages.remove(&page_key);
                     }
+                    // Missing uploads recover through the reader's rate-limited reconciliation.
                     let cur_pg = state.reader.as_ref().map(|r| r.current_page as i32).unwrap_or(0);
                     if let Some(d) = db.as_ref() {
                         // Records the size; may switch a long-strip manga to webtoon mode.
@@ -1245,6 +1244,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             .is_some_and(|r| r.requested_pages.contains(&page_key));
                     if still_wanted {
                         if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
+                            pp.set_reader_page(state.reader.as_ref().map(|r| r.page_key(r.current_page)));
                             pp.upload_rgba(g.gl(), page_key, w, h, &rgba);
                         }
                         if let Some(r) = state.reader.as_mut() {

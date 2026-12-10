@@ -289,3 +289,23 @@ fn desktop_controller_reaches_each_feed_segment_during_search() {
         }
     }
 }
+
+#[test]
+fn source_filter_label_and_mark_are_centred_together() {
+    let (_db, mut st) = browsing();
+    for latest in [false, true] {
+        st.active_source.as_mut().unwrap().supports_latest = latest;
+        for width in [240.0, 320.0, 480.0] {
+            st.density = 1.0;
+            st.width = width;
+            let segment = st.browse_bar_parts().2;
+            let (label, dot) = st.browse_filter_label(30.0, 14.0, true);
+            let dot = dot.unwrap();
+            assert!(dot.x > label.x + label.w);
+            assert!((label.x + (dot.x + dot.w - label.x) * 0.5 - (segment.x + segment.w * 0.5)).abs() < 0.01);
+            assert!((dot.y + dot.h * 0.5 - (segment.y + segment.h * 0.5)).abs() < 0.01);
+            assert_eq!(label.w, 30.0);
+            assert!(label.x >= segment.x && dot.x + dot.w <= segment.x + segment.w);
+        }
+    }
+}

@@ -180,3 +180,47 @@ fn the_reader_fetches_a_picture_again_after_the_texture_cache_evicts_it() {
         manga_core::ui::AppCmd::FetchPageImage { page_index: 0, .. }
     )));
 }
+
+#[test]
+fn constrained_picture_caches_keep_the_current_page_without_fetch_ping_pong() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    for (count, bytes) in [(1, 16), (16, 4), (16, 12), (16, 64)] {
+        let mut pictures = PagePass::with_budget(&gl, count, bytes);
+        let (db, mut st) = crate::pages_screen_tests::base(true, Look::Modern);
+        st.open_reader(
+            MangaItem { source_id: 5, url: "/m".into(), ..Default::default() },
+            vec![ChapterItem { url: "/c".into(), ..Default::default() }], 0,
+        );
+        st.on_page_list_loaded(5, "/c", (0..2).map(|index| manga_core::model::PageInfo {
+            index, url: format!("/page/{index}"), image_url: String::new(),
+        }).collect(), None, 0, &db);
+        let current = st.reader.as_ref().unwrap().page_key(0);
+        pictures.set_reader_page(Some(current.clone()));
+        let mut fetched = Vec::new();
+        for _ in 0..100 {
+            for cmd in std::mem::take(&mut st.cmds) {
+                if let manga_core::ui::AppCmd::FetchPageImage { page_key, page_index, .. } = cmd {
+                    fetched.push(page_index);
+                    st.on_page_arrived(&page_key, page_index);
+                    pictures.upload_rgba(&gl, page_key, 1, 2, &[255; 8]);
+                }
+            }
+            st.reconcile_reader_pictures(|key| pictures.has(key));
+            st.clock_ms += 1000;
+        }
+        assert_eq!(fetched, vec![0, 1], "neighbours are fetched once even when they cannot fit");
+        assert!(pictures.has(&current), "the visible page survives every neighbour upload");
+        let next = st.reader.as_ref().unwrap().page_key(1);
+        assert_eq!(pictures.has(&next), count > 1 && bytes >= 16);
+        st.reader.as_mut().unwrap().current_page = 1;
+        pictures.set_reader_page(Some(next.clone()));
+        st.reconcile_reader_pictures(|key| pictures.has(key));
+        for cmd in std::mem::take(&mut st.cmds) {
+            if let manga_core::ui::AppCmd::FetchPageImage { page_key, page_index, .. } = cmd {
+                st.on_page_arrived(&page_key, page_index);
+                pictures.upload_rgba(&gl, page_key, 1, 2, &[255; 8]);
+            }
+        }
+        assert!(pictures.has(&next), "navigation admits an oversized current page");
+    }
+}

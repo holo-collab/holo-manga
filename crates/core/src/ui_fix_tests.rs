@@ -1780,3 +1780,29 @@ fn a_small_picture_cache_does_not_refetch_evicted_preloads_forever() {
     st.reconcile_reader_pictures(|key| key != keys[2]);
     assert!(st.cmds.iter().any(|cmd| matches!(cmd, AppCmd::FetchPageImage { page_index: 2, .. })));
 }
+
+#[test]
+fn missing_neighbours_wait_for_navigation_and_current_reloads_are_rate_limited() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_with_pages(&db);
+    let keys: Vec<_> = (0..3).map(|idx| st.reader.as_ref().unwrap().page_key(idx)).collect();
+    for (idx, key) in keys.iter().enumerate() { st.on_page_arrived(key, idx as i32); }
+    for _ in 0..100 {
+        st.reconcile_reader_pictures(|key| key == keys[0]);
+    }
+    assert!(st.cmds.is_empty(), "a rejected neighbour must not be requested again");
+    st.reader.as_mut().unwrap().current_page = 1;
+    st.reconcile_reader_pictures(|key| key == keys[0]);
+    assert_eq!(st.cmds.iter().filter(|cmd| matches!(cmd, AppCmd::FetchPageImage { .. })).count(), 1);
+    st.cmds.clear();
+    st.on_page_arrived(&keys[1], 1);
+    for _ in 0..100 {
+        st.reconcile_reader_pictures(|_| false);
+    }
+    assert!(st.cmds.is_empty(), "success without retention must not bypass the reload interval");
+    assert_eq!(st.indicator_wake_ms(), Some(st.clock_ms + PAGE_PICTURE_RELOAD_INTERVAL_MS));
+    st.clock_ms += PAGE_PICTURE_RELOAD_INTERVAL_MS;
+    st.tick_indicator(st.clock_ms);
+    st.reconcile_reader_pictures(|_| false);
+    assert_eq!(st.cmds.iter().filter(|cmd| matches!(cmd, AppCmd::FetchPageImage { page_index: 1, .. })).count(), 1);
+}

@@ -927,12 +927,11 @@ impl App {
                 Msg::Page { key, index, w, h, rgba } => {
                     self.state.on_page_arrived(&key, index);
                     match self.gfx.as_mut() {
-                        Some(g) => g.pages.upload_rgba(&g.gl, key.clone(), w, h, &rgba),
-                        None => {
-                            if let Some(r) = self.state.reader.as_mut() {
-                                r.requested_pages.remove(&key);
-                            }
+                        Some(g) => {
+                            g.pages.set_reader_page(self.state.reader.as_ref().map(|r| r.page_key(r.current_page)));
+                            g.pages.upload_rgba(&g.gl, key.clone(), w, h, &rgba);
                         }
+                        None => {} // Reconcile missing uploads when drawing resumes.
                     }
                     self.state.on_page_size(&key, index, w, h, &self.db);
                     // Sharpening while reading, pages near the one shown first.
@@ -948,6 +947,7 @@ impl App {
                     log::info!("sharpened page {index}: {w}x{h}{}", if wanted { "" } else { " (not used: the page is no longer wanted)" });
                     if wanted {
                         if let Some(g) = self.gfx.as_mut() {
+                            g.pages.set_reader_page(self.state.reader.as_ref().map(|r| r.page_key(r.current_page)));
                             g.pages.upload_rgba(&g.gl, key, w, h, &rgba);
                         }
                         if let Some(r) = self.state.reader.as_mut() {

@@ -229,8 +229,18 @@ fn source_browse_filter_row_draws_below_search_in_both_looks() {
                     st.browse_filters_default = vec![manga_core::ui::SourceFilter::Checkbox { name: "Only free".into(), state: false }];
                     st.browse_filters = vec![manga_core::ui::SourceFilter::Checkbox { name: "Only free".into(), state: marked }];
                     st.browse_filters_applied = true;
+                    text_log_start();
                     let marked_batch = frame(&gl, &mut r, &mut pages, &mut st);
-                    let dot = manga_draw::Rect::new(filters.x + filters.w - 12.5 * d, filters.y + 7.5 * d, 5.0 * d, 5.0 * d);
+                    let marked_text = text_log_take();
+                    text_log_stop();
+                    let em = pal.px(crate::palette::Role::TabLabel, d);
+                    let tw = r.measure("Filter", em, filters.w, pal.weight(crate::palette::Role::TabLabel));
+                    let dot = manga_draw::Rect::new(filters.x + (filters.w + tw) * 0.5, filters.y + (filters.h - 5.0 * d) * 0.5, 5.0 * d, 5.0 * d);
+                    let label = marked_text.iter().find(|t| t.text == "Filter" && t.baseline >= st.header_bottom()).unwrap();
+                    assert!(!label.truncated);
+                    let right = if marked { dot.x + dot.w } else { label.x + label.width };
+                    assert!((label.x + (right - label.x) * 0.5 - (filters.x + filters.w * 0.5)).abs() < d);
+                    assert!(label.x >= filters.x && right <= filters.x + filters.w);
                     let accent = manga_draw::Rgba::hex(pal.accent).premul();
                     assert_eq!(marked_batch.instances().iter().any(|i| same_rect(&i.rect, dot) && i.color == accent), marked, "{look:?}, dark={dark}, width={width}, latest={supported}");
                 }
