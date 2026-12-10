@@ -11,6 +11,7 @@
 //! - `store`: installed modules on disk.
 //! - `engine`: all of it together, as the app uses it.
 
+pub mod challenge;
 pub mod engine;
 pub mod index;
 pub mod jar;

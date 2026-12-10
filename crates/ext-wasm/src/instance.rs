@@ -148,6 +148,7 @@ struct Ctx<'a> {
     jobs: Receiver<Job>,
     current: Option<Reply>,
     pending: Vec<u8>,
+    challenge: Option<String>,
     /// The command running: its first word, when it started, and its time on the network.
     timing: Option<(String, Instant, Duration)>,
     /// When loading began, until the module first asks for a command.
@@ -157,6 +158,7 @@ struct Ctx<'a> {
 impl Ctx<'_> {
     fn answer(&mut self, r: Result<String, String>) {
         if let Some(reply) = self.current.take() {
+            let r = self.challenge.take().map_or(r, Err);
             let _ = reply.send(r);
         }
     }
@@ -192,7 +194,7 @@ fn plain_error(e: &str) -> String {
 
 impl Imports for Ctx<'_> {
     fn http(&mut self, req: &[u8]) -> i32 {
-        if self.status.abandoned.load(Ordering::SeqCst) {
+        if self.status.abandoned.load(Ordering::SeqCst) || self.challenge.is_some() {
             return -1;
         }
         let Some(r) = net::decode_request(req) else {
@@ -206,6 +208,11 @@ impl Imports for Ctx<'_> {
         }
         match sent {
             Ok(resp) => {
+                if let Some(failure) = crate::challenge::detect(&r.url, &resp) {
+                    self.challenge = Some(failure.wire());
+                    log::info!("extension: browser challenge; waiting for the person");
+                    return -1;
+                }
                 log::debug!("{}: {} {} -> {}", self.setup.name, r.method, r.url, resp.status);
                 self.pending = net::encode_response(&resp);
                 self.pending.len().try_into().unwrap_or(-1)
@@ -316,7 +323,7 @@ impl Instance {
             .name(format!("ext-{}", setup.name))
             .stack_size(setup.thread_stack)
             .spawn(move || {
-                let mut ctx = Ctx { setup: &setup, status: st.clone(), jobs: rx, current: None, pending: Vec::new(), timing: None, loading: Some(Instant::now()) };
+                let mut ctx = Ctx { setup: &setup, status: st.clone(), jobs: rx, current: None, pending: Vec::new(), challenge: None, timing: None, loading: Some(Instant::now()) };
                 let t0 = Instant::now();
                 let why = match vm::run(setup.code.bytes(), setup.limits, &mut ctx) {
                     Ok(vm::Ended { error: None, gas_peak, .. }) => {
@@ -393,6 +400,31 @@ impl Drop for Instance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn challenge_kind_overrides_module_errors_and_blocks_its_followup_requests() {
+        use std::sync::atomic::AtomicUsize;
+        struct Fake(AtomicUsize);
+        impl Net for Fake {
+            fn send(&self, _: &net::Request) -> Result<net::Response, String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(net::Response { status: 403, headers: vec![("cf-mitigated".into(), "challenge".into())], ..Default::default() })
+            }
+        }
+        let net = Arc::new(Fake(AtomicUsize::new(0)));
+        let setup = Setup { name: "test".into(), code: Arc::new(Code::Owned(vec![])), limits: Limits::default(), net: net.clone(), prefs: Prefs::default(), thread_stack: 16 << 20, max_sleep: Duration::ZERO, js: None, js_limits: Default::default() };
+        let (_, jobs) = channel();
+        let (reply, got) = channel();
+        let mut ctx = Ctx { setup: &setup, status: Arc::new(Status::default()), jobs, current: Some(reply), pending: vec![], challenge: None, timing: None, loading: None };
+        let req = b"GET\nhttps://site.example/list\n0\n0\n";
+        assert_eq!(ctx.http(req), -1);
+        assert_eq!(ctx.http(req), -1);
+        assert_eq!(net.0.load(Ordering::SeqCst), 1, "no retry against a challenge");
+        ctx.result(b"ERROR java.io.IOException: offline");
+        let error = got.recv().unwrap().unwrap_err();
+        assert_eq!(error, crate::challenge::Failure::BrowserChallenge { url: "https://site.example/list".into() }.wire());
+        assert!(ctx.challenge.is_none(), "the next explicit command starts fresh");
+    }
 
     #[test]
     fn answers_are_read_past_the_timing_lines() {

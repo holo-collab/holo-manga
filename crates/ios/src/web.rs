@@ -32,6 +32,17 @@ pub fn read_closed(json: &str) -> Option<Closed> {
     Some(Closed { url: v["url"].as_str()?.to_string(), ua: v["ua"].as_str().unwrap_or("").to_string(), cookies })
 }
 
+/// Import the visible web view's result before releasing a pending site request.
+pub fn handover(closed: Closed, jar: &holo_ext_wasm::jar::Jar, state: &mut manga_core::ui::AppState) -> Result<bool, &'static str> {
+    if closed.ua.trim().is_empty() {
+        state.browser_check_open_failed();
+        return Err("Couldn't read the web view identity. Open the site again");
+    }
+    jar.replace_for_site(&closed.url, &closed.ua, closed.cookies);
+    log::info!("web view: site cookies and browser identity imported");
+    Ok(state.on_browser_check_done(&closed.url))
+}
+
 /// The page to show for a request of the shared app: a web address as it is, the licence page
 /// (the phone app asks for its bundled copy by the name the Android build uses) from the app's own
 /// folder. None for anything else.
@@ -71,6 +82,34 @@ pub use show::open;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn done_imports_cookies_and_identity_before_releasing_one_retry() {
+        use manga_core::{db::MangaDb, model::SourceInfo, ui::{AppCmd, AppState, Screen}};
+        let db = MangaDb::open_in_memory().unwrap();
+        let mut st = AppState::new(1.0);
+        st.converted_extensions = true;
+        st.screen = Screen::SourceBrowse;
+        st.active_source = Some(SourceInfo { id: 9, ..Default::default() });
+        let error = holo_ext_wasm::challenge::Failure::BrowserChallenge { url: "https://site.example/list".into() }.wire();
+        st.on_source_feed_loaded(9, 1, vec![], false, Some(error), &db);
+        st.open_browser_check();
+        st.take_cmds();
+        let jar = holo_ext_wasm::jar::Jar::new(None);
+        let json = r#"{"url":"https://site.example/list","ua":"WebView/earned","cookies":[{"domain":"site.example","path":"/","name":"clearance","value":"earned","secure":true,"expires_ms":5000},{"domain":"other.example","path":"/","name":"private","value":"other"}]}"#;
+        assert!(handover(read_closed(json).unwrap(), &jar, &mut st).unwrap());
+        assert!(matches!(st.take_cmds().as_slice(), [AppCmd::FetchSourceFeed { source_id: 9, .. }]));
+        let mut headers = vec![("User-Agent".into(), "Extension/old".into())];
+        assert!(jar.apply("https://site.example/list", &mut headers, 1000));
+        assert!(headers.contains(&("User-Agent".into(), "WebView/earned".into())));
+        assert!(headers.contains(&("Cookie".into(), "clearance=earned".into())));
+        assert!(!handover(read_closed(json).unwrap(), &jar, &mut st).unwrap());
+        assert!(st.take_cmds().is_empty(), "Done cannot retry twice");
+        let mut expired = vec![];
+        assert!(!jar.apply("https://site.example/list", &mut expired, 5000));
+        assert!(expired.is_empty(), "expired cookies stop pinning the browser identity");
+        assert!(handover(read_closed(r#"{"url":"https://site.example/list","ua":"","cookies":[]}"#).unwrap(), &jar, &mut st).is_err());
+    }
 
     #[test]
     fn the_views_answer_is_read_with_its_cookies() {

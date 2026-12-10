@@ -384,6 +384,8 @@ impl AppState {
 
     /// Kotlin's answer to `LoadHoster`: the videos of a lazily listed server.
     pub fn on_hoster_loaded(&mut self, token: &str, json: &str, err: &str) {
+        if self.player.as_ref().is_some_and(|p| p.servers.iter().any(|s| s.token == token))
+            && self.capture_browser_check(err, AppCmd::LoadHoster { token: token.into() }) { return; }
         let Some(p) = self.player.as_mut() else { return };
         // Loaded by us while nothing was playing yet: keep looking from here.
         let searching = p.current.is_none() && p.error.is_none() && p.tried_hosters.iter().any(|t| t == token);

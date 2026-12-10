@@ -1410,6 +1410,7 @@ pub struct AppState {
     pub platform_lacks: Vec<Lacks>,
     /// This platform installs the published converted extension format.
     pub converted_extensions: bool,
+    pub browser_check: Option<ui_browser_check::BrowserCheck>,
     /// The open page of an extension's own settings (iPhone, where extensions run in the app).
     pub ext_settings: Option<ExtSettings>,
     /// The platform hands each video picture over to draw (as the computer does) instead of
@@ -1936,6 +1937,7 @@ impl AppState {
             addons_unavailable: Vec::new(),
             platform_lacks: Vec::new(),
             converted_extensions: false,
+            browser_check: None,
             ext_settings: None,
             video_as_pictures: false,
             local_dir_label: String::new(),
@@ -4902,6 +4904,7 @@ impl AppState {
     }
 
     pub fn push_screen(&mut self, next: Screen) {
+        self.browser_check = None;
         // A computer's window has one Settings page of every section: a link to a section's
         // page scrolls there. (The AI service form is its own page.)
         // The two-column More page shows every section itself: a link to one chooses it there
@@ -5181,6 +5184,7 @@ impl AppState {
     /// The web view was closed. People open it to get past a site check (Cloudflare,
     /// a login), so whatever failed to load on the screen underneath is asked for again.
     pub fn on_webview_closed(&mut self) {
+        if self.browser_check.is_some() { return; }
         match self.screen {
             Screen::SourceBrowse if self.browse_error.is_some() && !self.browse_loading => {
                 if self.browse_items.is_empty() {
@@ -5237,6 +5241,10 @@ impl AppState {
         if error.is_some() && page <= 1 && self.browse_stale > 0 {
             self.browse_stale -= 1;
             return;
+        }
+        if let Some(raw) = error.as_deref() {
+            let retry = AppCmd::FetchSourceFeed { source_id, feed: self.browse_feed, query: self.browse_query.clone(), page, filters: self.filters_for(self.browse_feed) };
+            if self.capture_browser_check(raw, retry) { return; }
         }
         self.browse_loading = false;
         self.browse_has_next = has_next;
@@ -5307,6 +5315,10 @@ impl AppState {
     pub fn on_manga_details_loaded(&mut self, mut manga: MangaItem, error: Option<String>, db: &MangaDb) {
         manga.decode_site_text();
         if let Some(err) = error {
+            if let Some(m) = self.detail_manga.as_ref() {
+                let retry = AppCmd::FetchMangaDetails { source_id: m.source_id, manga_url: m.url.clone() };
+                if self.capture_browser_check(&err, retry) { return; }
+            }
             self.detail_error = Some(err);
             return;
         }
@@ -5327,6 +5339,11 @@ impl AppState {
         now_ms: i64,
         db: &MangaDb,
     ) {
+        if self.screen == Screen::MangaDetail && self.detail_manga.as_ref().is_some_and(|m| m.source_id == source_id && m.url == manga_url) {
+            if let Some(raw) = error.as_deref() {
+                if self.capture_browser_check(raw, AppCmd::FetchChapters { source_id, manga_url: manga_url.into(), background: false }) { return; }
+            }
+        }
         chapters.iter_mut().for_each(ChapterItem::decode_site_text);
         if self.bulk_on_chapters(source_id, manga_url, &chapters, &error, now_ms, db) {
             return;
@@ -5864,6 +5881,10 @@ impl AppState {
 
     /// Kotlin's answer to `FetchVideos`: pick a video and resolve it.
     pub fn on_videos_loaded(&mut self, json: &str, err: &str) {
+        if let Some(p) = self.player.as_ref() {
+            let retry = AppCmd::FetchVideos { source_id: p.manga.source_id, episode_url: p.episode().url.clone() };
+            if self.capture_browser_check(err, retry) { return; }
+        }
         if self.on_pre_pick_answer(json, err) {
             return;
         }
@@ -5963,6 +5984,9 @@ impl AppState {
 
     /// Kotlin's answer to `ResolveVideo`: start playing it.
     pub fn on_video_resolved(&mut self, json: &str, err: &str) {
+        if let Some(token) = self.player.as_ref().and_then(|p| p.current_video()).map(|v| v.token.clone()) {
+            if self.capture_browser_check(err, AppCmd::ResolveVideo { token }) { return; }
+        }
         if !err.is_empty() && self.player.as_ref().is_some_and(|p| p.from_saved_links) {
             self.replace_saved_links();
             return;
@@ -6541,6 +6565,10 @@ impl AppState {
         if r.manga.source_id != source_id || r.chapter().map(|c| c.url.as_str()) != Some(chapter_url) {
             return;
         }
+        if let Some(raw) = error.as_deref() {
+            if self.capture_browser_check(raw, AppCmd::FetchPageList { source_id, chapter_url: chapter_url.into() }) { return; }
+        }
+        let Some(r) = self.reader.as_mut() else { return };
         r.loading_pages = false;
         r.pages = pages;
         let error = error.map(|e| self.site_error(source_id, e));
@@ -6640,6 +6668,12 @@ impl AppState {
     }
 
     pub fn on_page_failed(&mut self, page_key: &str, page_index: i32, error: String) {
+        if let Some((r, idx)) = self.reader_page_for(page_key, page_index) {
+            if let Some(page) = r.pages.get(idx) {
+                let retry = AppCmd::FetchPageImage { source_id: r.manga.source_id, page_key: page_key.into(), page_index, page_url: page.url.clone(), image_url: page.image_url.clone() };
+                if self.capture_browser_check(&error, retry) { return; }
+            }
+        }
         if let Some((r, idx)) = self.reader_page_for(page_key, page_index) {
             r.page_progress.remove(&idx);
             r.requested_pages.remove(page_key);
@@ -6902,6 +6936,7 @@ impl AppState {
     }
 
     pub fn handle_back(&mut self, db: &MangaDb) {
+        self.browser_check = None;
         // Back closes a question box first (the keyboard itself goes with the first Back).
         if self.phone_prompt.is_some() {
             self.prompt_cancel();
@@ -7736,6 +7771,11 @@ impl AppState {
     }
 
     fn handle_tap(&mut self, x: f32, y: f32, now_ms: u64, db: &MangaDb) {
+        if let Some(layout) = self.browser_check_layout() {
+            if y < self.header_bottom() && x < self.back_zone_right() { self.handle_back(db); }
+            else if layout.open.contains(x, y) { self.open_browser_check(); }
+            return;
+        }
         // The empty strips either side of a list page's column are not part of the page.
         if self.side_frame() > 0.0 && self.column_screen() && (x < 0.0 || x >= self.width) && !self.touch_on_settings_list(x) {
             return;
@@ -10506,6 +10546,9 @@ mod ui_choices;
 pub use ui_choices::{AppearanceRow, Choice, DataRow, BIG_ROW_NAME, BIG_ROW_NOTE, CATEGORIES_ADD_WORD};
 #[path = "ui_site_error.rs"]
 mod ui_site_error;
+#[path = "ui_browser_check.rs"]
+mod ui_browser_check;
+pub use ui_browser_check::SiteFailure;
 pub use ui_site_error::{ErrButton, EMPTY_ANSWER};
 /// A computer's Manga | Anime switch, and the gap above it when it has a row of its own.
 pub const DESK_SWITCH_W_DP: f32 = 220.0;

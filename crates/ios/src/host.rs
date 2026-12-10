@@ -158,7 +158,7 @@ impl Host {
 
     fn with_jar(paths: &Paths, wake: Arc<dyn Fn() + Send + Sync>, engine: Engine, jar: Arc<holo_ext_wasm::jar::Jar>) -> Host {
         let (send, got) = channel();
-        let pictures: ureq::Agent = holo_securedns::with_lookup(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))));
+        let pictures: ureq::Agent = holo_securedns::with_lookup(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).http_status_as_error(false));
         // Chapters that were still coming in when the app last closed are not complete.
         remove_half_downloads(&paths.downloads());
         let video: ureq::Agent = holo_securedns::with_lookup(ureq::Agent::config_builder().timeout_global(None).timeout_connect(Some(Duration::from_secs(30))).timeout_recv_response(Some(Duration::from_secs(60))));
@@ -637,7 +637,13 @@ impl Shared {
             ureq::Error::StatusCode(code) => format!("HTTP {code} from {host}"),
             other => format!("couldn't reach {host}: {other}"),
         })?;
-        resp.body_mut().with_config().limit(48 << 20).read_to_vec().map_err(|e| format!("the picture from {host} broke off: {e}"))
+        let status = resp.status().as_u16();
+        let response_headers = resp.headers().iter().map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
+        let body = resp.body_mut().with_config().limit(48 << 20).read_to_vec().map_err(|e| format!("the picture from {host} broke off: {e}"))?;
+        let response = holo_ext_wasm::net::Response { status, headers: response_headers, body, ..Default::default() };
+        if let Some(failure) = holo_ext_wasm::challenge::detect(&req.url, &response) { return Err(failure.wire()); }
+        if status >= 400 { return Err(format!("HTTP {status} from {host}")); }
+        Ok(response.body)
     }
 
     fn page(&self, source: i64, key: String, index: i32, url: String, image_url: String) {

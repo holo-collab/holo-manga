@@ -474,8 +474,11 @@ impl App {
             Ev::WebClosed(json) => {
                 // The person pressed Done: what the view holds for that site goes to the extension's requests.
                 if let Some(c) = crate::web::read_closed(&json) {
-                    self.host.site_cookies().replace_for_site(&c.url, &c.ua, c.cookies);
-                    log::info!("web view closed: {} site(s) with cookies kept", self.host.site_cookies().sites());
+                    match crate::web::handover(c, &self.host.site_cookies(), &mut self.state) {
+                        Ok(true) => { self.dirty = true; return; }
+                        Ok(false) => log::info!("web view closed: {} site(s) with cookies kept", self.host.site_cookies().sites()),
+                        Err(why) => { self.state.toast(why); self.dirty = true; return; }
+                    }
                 }
                 self.state.on_webview_closed();
                 self.dirty = true;
@@ -629,7 +632,10 @@ impl App {
                     let res = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_default();
                     match crate::web::page_for(&url, &res) {
                         Some(page) if crate::web::open(&page, &title) => {}
-                        _ => self.state.toast("Can't open this page".to_string()),
+                        _ => {
+                            self.state.browser_check_open_failed();
+                            self.state.toast("Can't open this page".to_string());
+                        }
                     }
                 }
                 // The person's own manga: archives picked in the Files sheet are kept in the app's folder.

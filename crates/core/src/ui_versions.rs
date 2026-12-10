@@ -160,6 +160,8 @@ impl AppState {
         if Self::is_addon_token(token) && self.player.as_ref().is_none_or(|p| p.current_video().is_none_or(|c| c.token != token)) {
             return;
         }
+        if self.player.as_ref().is_some_and(|p| p.current_video().is_some_and(|v| v.token == token))
+            && self.capture_browser_check(err, AppCmd::ResolveVideo { token: token.into() }) { return; }
         self.on_video_resolved(json, err);
     }
 

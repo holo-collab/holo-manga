@@ -1,0 +1,185 @@
+//! A browser check the person passes in the visible web view.
+use super::*;
+
+/// The tagged kind survives the extension's existing string-based command protocol.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SiteFailure {
+    BrowserChallenge { url: String },
+}
+fn site_key(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    if !matches!(scheme, "https" | "http") || url.contains(char::is_whitespace) || url.contains(char::is_control) { return None; }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') { return None; }
+    Some(format!("{scheme}://{}", authority.to_ascii_lowercase()))
+}
+
+impl SiteFailure {
+    pub fn parse(raw: &str) -> Option<Self> {
+        let url: String = serde_json::from_str(raw.strip_prefix("HOLO_BROWSER_CHALLENGE ")?).ok()?;
+        site_key(&url)?;
+        Some(Self::BrowserChallenge { url })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct BrowserCheck {
+    url: String,
+    screen: Screen,
+    requests: Vec<AppCmd>,
+    opened: bool,
+}
+
+impl AppState {
+    pub fn browser_check_layout(&self) -> Option<EmptyLayout> {
+        let check = self.browser_check.as_ref()?;
+        if check.screen != self.screen { return None; }
+        let d = self.density;
+        Some(EmptyLayout::build(self.content_left(), self.content_width(), self.header_bottom() + 64.0 * d, d, 2, glass_parts::BTN_MAIN_DP, 0.0))
+    }
+
+    pub(super) fn capture_browser_check(&mut self, raw: &str, retry: AppCmd) -> bool {
+        if !self.converted_extensions { return false; }
+        let Some(SiteFailure::BrowserChallenge { url }) = SiteFailure::parse(raw) else { return false; };
+        let on_page = matches!((&self.screen, &retry),
+            (Screen::SourceBrowse, AppCmd::FetchSourceFeed { .. }) |
+            (Screen::MangaDetail, AppCmd::FetchMangaDetails { .. } | AppCmd::FetchChapters { .. }) |
+            (Screen::Reader, AppCmd::FetchPageList { .. } | AppCmd::FetchPageImage { .. }) |
+            (Screen::Player, AppCmd::FetchVideos { .. } | AppCmd::LoadHoster { .. } | AppCmd::ResolveVideo { .. }));
+        if !on_page { return false; }
+        if let Some(check) = self.browser_check.as_mut().filter(|c| c.screen == self.screen && site_key(&c.url) == site_key(&url)) {
+            // Details and chapters can fail together. Keep each failed command once.
+            if !check.requests.iter().any(|r| format!("{r:?}") == format!("{retry:?}")) { check.requests.push(retry); }
+        } else {
+            self.browser_check = Some(BrowserCheck { url, screen: self.screen.clone(), requests: vec![retry], opened: false });
+        }
+        match self.screen {
+            Screen::SourceBrowse => { self.browse_loading = false; self.browse_error = Some("Site needs a browser check".into()); }
+            Screen::MangaDetail => { self.detail_loading = false; self.detail_error = Some("Site needs a browser check".into()); }
+            Screen::Reader => if let Some(r) = self.reader.as_mut() { r.loading_pages = false; r.error = Some("Site needs a browser check".into()); },
+            Screen::Player => if let Some(p) = self.player.as_mut() { p.loading = false; p.buffering = false; p.error = Some("Site needs a browser check".into()); },
+            _ => {}
+        }
+        log::info!("site: browser check needs a visible web view");
+        self.needs_redraw = true;
+        true
+    }
+
+    pub fn open_browser_check(&mut self) {
+        let Some(check) = self.browser_check.as_mut().filter(|c| c.screen == self.screen && !c.opened) else { return };
+        check.opened = true;
+        self.cmds.push(AppCmd::OpenWebView { url: check.url.clone(), title: "Site browser check".into() });
+    }
+
+    pub fn browser_check_open_failed(&mut self) {
+        if let Some(check) = self.browser_check.as_mut() { check.opened = false; }
+    }
+
+    /// Called only after this site's cookies and web view identity have been imported.
+    pub fn on_browser_check_done(&mut self, url: &str) -> bool {
+        let Some(check) = self.browser_check.as_ref() else { return false; };
+        if check.screen != self.screen { self.browser_check = None; return true; }
+        if !check.opened || check.url != url { return false; }
+        let check = self.browser_check.take().unwrap();
+        match self.screen {
+            Screen::SourceBrowse => { self.browse_error = None; self.browse_loading = true; }
+            Screen::MangaDetail => { self.detail_error = None; self.detail_loading = true; }
+            Screen::Reader => if let Some(r) = self.reader.as_mut() { r.error = None; r.loading_pages = true; },
+            Screen::Player => if let Some(p) = self.player.as_mut() { p.error = None; p.loading = true; },
+            _ => {}
+        }
+        log::info!("site: web view done; retrying each failed command once");
+        self.cmds.extend(check.requests);
+        self.needs_redraw = true;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn error() -> String { "HOLO_BROWSER_CHALLENGE \"https://site.example/list\"".into() }
+    #[test]
+    fn ordinary_errors_never_offer_a_browser_check() {
+        for raw in ["HTTP error 403", "Cloudflare: forbidden", "HTTP 503 maintenance", "HOLO_BROWSER_CHALLENGE invalid", "HOLO_BROWSER_CHALLENGE \"javascript:alert(1)\"", "HOLO_BROWSER_CHALLENGE \"https:///missing-host\""] {
+            assert!(SiteFailure::parse(raw).is_none(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn parallel_failures_for_the_same_site_are_retried_together_once() {
+        let mut st = AppState::new(1.0);
+        st.converted_extensions = true;
+        st.screen = Screen::MangaDetail;
+        let details = AppCmd::FetchMangaDetails { source_id: 9, manga_url: "/show".into() };
+        let chapters = AppCmd::FetchChapters { source_id: 9, manga_url: "/show".into(), background: false };
+        st.capture_browser_check(&error(), details.clone());
+        st.capture_browser_check("HOLO_BROWSER_CHALLENGE \"https://site.example/chapters\"", chapters.clone());
+        st.capture_browser_check(&error(), details);
+        st.open_browser_check();
+        st.take_cmds();
+        assert!(st.on_browser_check_done("https://site.example/list"));
+        assert_eq!(st.take_cmds().len(), 2);
+        st.on_browser_check_done("https://site.example/list");
+        assert!(st.cmds.is_empty());
+    }
+
+    #[test]
+    fn tagged_failure_has_one_visible_action_and_retries_only_after_done_once() {
+        let mut st = AppState::new(1.0);
+        st.width = 390.0;
+        st.height = 844.0;
+        st.screen = Screen::SourceBrowse;
+        let cmd = AppCmd::FetchSourceFeed { source_id: 9, feed: BrowseFeed::Popular, query: String::new(), page: 2, filters: String::new() };
+        assert!(!st.capture_browser_check(&error(), cmd.clone()));
+        st.converted_extensions = true;
+        assert!(st.capture_browser_check(&error(), cmd));
+        assert!(st.browser_check_layout().is_some());
+        assert!(st.cmds.is_empty(), "no automatic browser or request");
+        st.on_webview_closed();
+        assert!(st.cmds.is_empty(), "unrelated Done cannot retry it");
+        st.open_browser_check();
+        assert!(matches!(st.take_cmds().as_slice(), [AppCmd::OpenWebView { url, .. }] if url == "https://site.example/list"));
+        st.on_browser_check_done("https://other.example/");
+        assert!(st.cmds.is_empty());
+        st.on_browser_check_done("https://site.example/list");
+        assert!(matches!(st.take_cmds().as_slice(), [AppCmd::FetchSourceFeed { page: 2, .. }]));
+        st.on_browser_check_done("https://site.example/list");
+        assert!(st.cmds.is_empty());
+    }
+    #[test]
+    fn tagged_failures_reach_each_iphone_page_without_automatic_player_fallbacks() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let (db2, mut player, m) = super::super::player_tests::anime_state();
+        player.converted_extensions = true;
+        super::super::player_tests::open_episode(&mut player, &db2, &m, 1);
+        player.cmds.clear();
+        player.on_videos_loaded("[]", &error());
+        assert!(player.browser_check_layout().is_some());
+        assert!(player.cmds.is_empty());
+        for screen in [Screen::SourceBrowse, Screen::MangaDetail, Screen::Reader] {
+            let mut st = AppState::new(1.0);
+            st.converted_extensions = true;
+            st.width = 390.0;
+            st.height = 844.0;
+            st.screen = screen;
+            st.active_source = Some(SourceInfo { id: 9, ..Default::default() });
+            let manga = MangaItem { id: 1, source_id: 9, url: "/title".into(), ..Default::default() };
+            st.detail_manga = Some(manga.clone());
+            if st.screen == Screen::Reader {
+                st.open_reader(manga, vec![ChapterItem { url: "/chapter".into(), ..Default::default() }], 0);
+                st.on_page_list_loaded(9, "/chapter", vec![], Some(error()), 0, &db);
+            } else if st.screen == Screen::MangaDetail {
+                st.on_manga_details_loaded(MangaItem::default(), Some(error()), &db);
+            } else {
+                st.on_source_feed_loaded(9, 1, vec![], false, Some(error()), &db);
+            }
+            assert!(st.browser_check_layout().is_some(), "{:?}", st.screen);
+            st.open_browser_check();
+            st.take_cmds();
+            st.handle_back(&db);
+            st.on_browser_check_done("https://site.example/list");
+            assert!(!st.take_cmds().iter().any(|c| matches!(c, AppCmd::FetchPageList { .. } | AppCmd::FetchMangaDetails { .. } | AppCmd::FetchSourceFeed { .. })), "leaving the page cancels retry");
+        }
+    }
+}

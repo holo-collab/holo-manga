@@ -121,6 +121,19 @@ pub fn draw_app(
     st.press_over = if modern { r.pressed_glass() } else { None };
 }
 
+/// A site that asks for a browser check: the page's place holds one card with one action, drawn
+/// as part of the page (before the overlays, so the sheets' own motion never hides it).
+fn draw_browser_check(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    if let Some(e) = st.browser_check_layout() {
+        let pal = palette(st);
+        let d = st.density;
+        batch.rect(Rect::new(st.content_left(), st.header_bottom(), st.content_width(), (st.page_bottom() - st.header_bottom()).max(0.0)), Rgba::hex(bg(st)), 0.0);
+        setup_centered(gl, r, batch, "Site needs a browser check", e.title, pal.px(Role::RowTitle, d), Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        setup_centered(gl, r, batch, "Continue on the site's page", e.text, pal.px(Role::Body, d), Rgba::hex(pal.sub), pal.weight(Role::Body));
+        draw_button(gl, r, batch, pal, d, e.open, "Open site", ButtonKind::Primary, false);
+    }
+}
+
 /// The sheets, questions, lists and notices of the normal interface over the page, and the
 /// toast; split out so a big-screen page can have them drawn over it too.
 pub(crate) fn draw_overlay_pass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
@@ -450,6 +463,8 @@ fn draw_app_frame(
         draw_inline_field(batch, st, st.search_morph());
     }
 
+    begin_overlays(batch);
+    draw_browser_check(gl, r, batch, st);
     let over = batch.len();
     draw_overlay_pass(gl, r, batch, st);
     let over_to = batch.len();
