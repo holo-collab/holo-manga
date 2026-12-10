@@ -201,6 +201,7 @@ pub fn parse(bytes: &[u8], list_url: &str) -> Result<Vec<Entry>, String> {
             continue;
         }
         e.sha256 = e.sha256.to_ascii_lowercase();
+        e.unpacked_sha256 = e.unpacked_sha256.to_ascii_lowercase();
         e.module = absolute(&base, &e.module);
         e.icon = absolute(&base, &e.icon);
         e.list = list_url.to_string();
