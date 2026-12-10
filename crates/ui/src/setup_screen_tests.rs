@@ -214,3 +214,63 @@ fn the_empty_pages_are_drawn_by_one_part() {
         }
     }
 }
+
+#[test]
+fn official_list_button_and_note_follow_apple_kit() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    for (w_dp, h_dp, tag) in [(320.0_f32, 568.0_f32, "se"), (390.0_f32, 844.0_f32, "15")] {
+        for dark in [true, false] {
+            let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+            r.load_fonts();
+            let mut pages = PagePass::new(&gl);
+            let (db, mut st) = guide(dark, Look::Modern, SetupPage::Lists);
+            st.converted_extensions = true;
+            st.width = w_dp * D;
+            st.height = h_dp * D;
+            let mut batch = Batch::new();
+            let size = (st.width as u32, st.height as u32);
+            let mut px = Vec::new();
+            for _ in 0..40 {
+                draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+                px = gl.capture_checked(size).expect("capture");
+                if !r.wants_redraw() && !st.spinner_drawn {
+                    break;
+                }
+            }
+            let l = st.setup_layout();
+            let b = l.official_list.expect("official list button");
+            assert!((b.h - manga_core::ui::glass_parts::BTN_MAIN_DP * D).abs() < 0.5, "height mismatch on {tag}");
+            // Verify capsule shape: rounded-rect fill near BTN_MAIN_DP height and corner radius ~ h/2, tinted pal.main.
+            let pal = palette(&st);
+            let row = b.y + b.h * 0.5;
+            let col = b.x + b.h;
+            let i = ((row as usize) * st.width as usize + col as usize) * 4;
+            let got = [px[i], px[i + 1], px[i + 2]];
+            let want = hex3(pal.main);
+            assert!(got.iter().zip(want).all(|(x, y)| (*x as i32 - y as i32).abs() <= 24), "{tag} dark={dark}: button fill {got:?} != {want:?}");
+            // Top-left corner outside the capsule radius must NOT have the accent fill.
+            let corner_i = ((b.y as usize + 1) * st.width as usize + b.x as usize + 1) * 4;
+            let corner = [px[corner_i], px[corner_i + 1], px[corner_i + 2]];
+            assert!(!corner.iter().zip(want).all(|(x, y)| (*x as i32 - y as i32).abs() <= 24), "{tag} dark={dark}: expected capsule corner rounding, got accent {corner:?}");
+
+            // Text width check: label fits inside horizontal padding without truncation.
+            let label_w = r.measure(manga_core::ui::OFFICIAL_LIST_LABEL, pal.px(crate::palette::Role::Button, D), f32::MAX, pal.weight(crate::palette::Role::Button));
+            assert!(label_w + 24.0 * D <= b.w, "{tag}: label overflows button ({label_w} > {})", b.w);
+
+            // Loaded state shows the extension count and does not truncate.
+            let url = manga_core::ui::OFFICIAL_LIST;
+            st.on_touch(0, b.x + b.w * 0.5, b.y + b.h * 0.5, 100, &db);
+            st.on_touch(2, b.x + b.w * 0.5, b.y + b.h * 0.5, 120, &db);
+            st.toast_until = None;
+            let base = manga_core::model::repo_base(url).to_string();
+            st.merge_repo_extensions(
+                (0..12).map(|k| manga_core::model::RepoExtension { name: format!("Ext {k}"), pkg: format!("p.{k}"), repo_base_url: base.clone(), ..Default::default() }).collect(),
+            );
+            st.on_setup_repo_loaded(url, None);
+            let (note, ok) = st.setup_list_note(MediaKind::Manga).expect("note after load");
+            assert!(ok && note.contains("12 extensions"), "{tag}: note={note}");
+            let note_w = r.measure(&note, pal.px(crate::palette::Role::RowDesc, D), f32::MAX, pal.weight(crate::palette::Role::RowDesc));
+            assert!(note_w <= l.primary.w, "{tag}: note overflows page width ({note_w} > {})", l.primary.w);
+        }
+    }
+}

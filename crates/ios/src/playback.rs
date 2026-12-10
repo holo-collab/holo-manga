@@ -25,7 +25,146 @@ pub trait Screen {
     fn restore_brightness(&self);
 }
 
+pub trait PlayerOps {
+    fn play(&mut self, play: bool);
+    fn seek(&mut self, ms: i64);
+    fn set_background(&mut self, bg: bool);
+}
+
+#[derive(Default)]
+pub struct Housekeeping {
+    video_playing: bool,
+    reader_awake: bool,
+    in_background: bool,
+    was_playing_before_bg: bool,
+    interrupted_playing: bool,
+    saved_pos_ms: i64,
+}
+
+impl Housekeeping {
+    pub fn on_reader_awake(&mut self, on: bool) {
+        self.reader_awake = on;
+    }
+
+    pub fn in_background(&self) -> bool {
+        self.in_background
+    }
+
+    pub fn on_opened(&mut self, screen: &dyn Screen) {
+        self.video_playing = true;
+        self.was_playing_before_bg = false;
+        self.interrupted_playing = false;
+        self.saved_pos_ms = 0;
+        if !self.in_background {
+            screen.awake(true);
+        }
+    }
+
+    pub fn on_exited(&mut self, screen: &dyn Screen) {
+        self.video_playing = false;
+        self.was_playing_before_bg = false;
+        self.interrupted_playing = false;
+        self.saved_pos_ms = 0;
+        screen.restore_brightness();
+        screen.awake(false);
+    }
+
+    pub fn on_state(&mut self, st: &State) {
+        self.video_playing = st.playing && !st.ended && st.failed.is_none();
+    }
+
+    pub fn on_user_play(&mut self, play: bool, ops: &mut dyn PlayerOps) {
+        self.video_playing = play;
+        if !play {
+            self.was_playing_before_bg = false;
+            self.interrupted_playing = false;
+        }
+        ops.play(play);
+    }
+
+    pub fn want_awake(&self, always_awake: bool, long_work: bool) -> bool {
+        always_awake || long_work || self.reader_awake || (!self.in_background && self.video_playing)
+    }
+
+    pub fn on_background(&mut self, state: Option<&State>, ops: Option<&mut dyn PlayerOps>, screen: &dyn Screen) -> Option<i64> {
+        self.in_background = true;
+        self.video_playing = false;
+        let saved = if let (Some(st), Some(ops)) = (state, ops) {
+            if st.pos_ms > 0 {
+                self.saved_pos_ms = st.pos_ms;
+            }
+            let active = st.playing && !st.ended && st.failed.is_none();
+            self.was_playing_before_bg = self.was_playing_before_bg || active;
+            ops.play(false);
+            ops.set_background(true);
+            Some(self.saved_pos_ms)
+        } else {
+            None
+        };
+        screen.restore_brightness();
+        screen.awake(false);
+        saved
+    }
+
+    pub fn on_foreground(&mut self, ops: Option<&mut dyn PlayerOps>) -> bool {
+        if !self.in_background {
+            return false;
+        }
+        self.in_background = false;
+        let Some(ops) = ops else { return false };
+        ops.set_background(false);
+        if self.was_playing_before_bg && !self.interrupted_playing {
+            self.was_playing_before_bg = false;
+            let pos = std::mem::take(&mut self.saved_pos_ms);
+            if pos > 0 {
+                ops.seek(pos);
+            }
+            ops.play(true);
+            self.video_playing = true;
+            return true;
+        }
+        false
+    }
+
+    pub fn on_interruption_began(&mut self, state: Option<&State>, ops: Option<&mut dyn PlayerOps>, screen: &dyn Screen) -> Option<i64> {
+        let (Some(st), Some(ops)) = (state, ops) else { return None };
+        if st.pos_ms > 0 {
+            self.saved_pos_ms = st.pos_ms;
+        }
+        let active = st.playing && !st.ended && st.failed.is_none();
+        self.interrupted_playing = self.interrupted_playing || active;
+        self.video_playing = false;
+        ops.play(false);
+        screen.awake(false);
+        Some(self.saved_pos_ms)
+    }
+
+    pub fn on_interruption_ended(&mut self, should_resume: bool, ops: Option<&mut dyn PlayerOps>) -> bool {
+        let was_playing = std::mem::take(&mut self.interrupted_playing);
+        if !(was_playing && should_resume) {
+            if !should_resume {
+                self.was_playing_before_bg = false;
+            }
+            return false;
+        }
+        if self.in_background {
+            self.was_playing_before_bg = true;
+            return false;
+        }
+        let Some(ops) = ops else { return false };
+        let pos = std::mem::take(&mut self.saved_pos_ms);
+        if pos > 0 {
+            ops.seek(pos);
+        }
+        ops.play(true);
+        self.video_playing = true;
+        true
+    }
+}
+
+#[cfg(test)]
 pub fn opened(screen: &impl Screen) { screen.awake(true); }
+#[cfg(test)]
 pub fn exited(screen: &impl Screen) {
     screen.restore_brightness();
     screen.awake(false);
@@ -216,6 +355,145 @@ mod screen_tests {
             let failed = FakeScreen::default();
             exited(&failed);
             assert_eq!(*failed.0.borrow(), ["restore", "sleep"]);
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeOps {
+        log: Vec<String>,
+    }
+
+    impl PlayerOps for FakeOps {
+        fn play(&mut self, play: bool) {
+            self.log.push(if play { "play".into() } else { "pause".into() });
+        }
+        fn seek(&mut self, ms: i64) {
+            self.log.push(format!("seek:{ms}"));
+        }
+        fn set_background(&mut self, bg: bool) {
+            self.log.push(if bg { "bg:1".into() } else { "bg:0".into() });
+        }
+    }
+
+    #[test]
+    fn screen_stays_awake_only_while_playing_for_both_engines() {
+        for _engine in ["Apple", "fallback"] {
+            let screen = FakeScreen::default();
+            let mut hk = Housekeeping::default();
+            assert!(!hk.want_awake(false, false));
+
+            hk.on_opened(&screen);
+            assert!(hk.want_awake(false, false));
+
+            hk.on_state(&State { playing: true, pos_ms: 5_000, dur_ms: 60_000, ..Default::default() });
+            assert!(hk.want_awake(false, false));
+
+            // Paused -> released.
+            hk.on_state(&State { playing: false, pos_ms: 5_000, dur_ms: 60_000, ..Default::default() });
+            assert!(!hk.want_awake(false, false));
+
+            // Resumed -> awake again.
+            hk.on_user_play(true, &mut FakeOps::default());
+            assert!(hk.want_awake(false, false));
+
+            // Ended -> released.
+            hk.on_state(&State { playing: false, ended: true, pos_ms: 60_000, dur_ms: 60_000, ..Default::default() });
+            assert!(!hk.want_awake(false, false));
+
+            // Failed (even if a stale engine left playing=true) -> released.
+            hk.on_state(&State { playing: true, failed: Some("decode error".into()), ..Default::default() });
+            assert!(!hk.want_awake(false, false));
+
+            // Exit -> releases and restores brightness.
+            hk.on_opened(&screen);
+            hk.on_exited(&screen);
+            assert!(!hk.want_awake(false, false));
+            assert!(screen.0.borrow().ends_with(&["restore", "sleep"]));
+        }
+    }
+
+    #[test]
+    fn background_saves_pauses_and_foreground_resumes_at_saved_position() {
+        for _engine in ["Apple", "fallback"] {
+            let screen = FakeScreen::default();
+            let mut hk = Housekeeping::default();
+            let mut ops = FakeOps::default();
+            hk.on_opened(&screen);
+            let playing = State { playing: true, pos_ms: 42_500, dur_ms: 120_000, ..Default::default() };
+            hk.on_state(&playing);
+
+            let saved = hk.on_background(Some(&playing), Some(&mut ops), &screen);
+            assert_eq!(saved, Some(42_500));
+            assert!(!hk.want_awake(false, false));
+            assert_eq!(ops.log, ["pause", "bg:1"]);
+            assert!(screen.0.borrow().ends_with(&["restore", "sleep"]));
+
+            ops.log.clear();
+            let resumed = hk.on_foreground(Some(&mut ops));
+            assert!(resumed);
+            assert!(hk.want_awake(false, false));
+            assert_eq!(ops.log, ["bg:0", "seek:42500", "play"]);
+
+            // Manual pause before background stays paused on foreground.
+            ops.log.clear();
+            let paused = State { playing: false, pos_ms: 50_000, dur_ms: 120_000, ..Default::default() };
+            hk.on_user_play(false, &mut ops);
+            ops.log.clear();
+            let saved = hk.on_background(Some(&paused), Some(&mut ops), &screen);
+            assert_eq!(saved, Some(50_000));
+            assert_eq!(ops.log, ["pause", "bg:1"]);
+
+            ops.log.clear();
+            let resumed = hk.on_foreground(Some(&mut ops));
+            assert!(!resumed);
+            assert!(!hk.want_awake(false, false));
+            assert_eq!(ops.log, ["bg:0"]);
+        }
+    }
+
+    #[test]
+    fn audio_interruptions_pause_save_and_resume_appropriately_even_across_background() {
+        for _engine in ["Apple", "fallback"] {
+            let screen = FakeScreen::default();
+            let mut hk = Housekeeping::default();
+            let mut ops = FakeOps::default();
+            hk.on_opened(&screen);
+            let playing = State { playing: true, pos_ms: 19_000, dur_ms: 90_000, ..Default::default() };
+            hk.on_state(&playing);
+
+            // Phone call begins -> pauses, saves, releases awake.
+            assert_eq!(hk.on_interruption_began(Some(&playing), Some(&mut ops), &screen), Some(19_000));
+            assert!(!hk.want_awake(false, false));
+            assert_eq!(ops.log, ["pause"]);
+            assert_eq!(*screen.0.borrow(), ["awake", "sleep"]);
+
+            // Call ends with should_resume=true -> seeks to saved pos and resumes.
+            ops.log.clear();
+            assert!(hk.on_interruption_ended(true, Some(&mut ops)));
+            assert!(hk.want_awake(false, false));
+            assert_eq!(ops.log, ["seek:19000", "play"]);
+
+            // Call ends with should_resume=false -> stays paused.
+            ops.log.clear();
+            let playing2 = State { playing: true, pos_ms: 25_000, dur_ms: 90_000, ..Default::default() };
+            hk.on_interruption_began(Some(&playing2), Some(&mut ops), &screen);
+            ops.log.clear();
+            assert!(!hk.on_interruption_ended(false, Some(&mut ops)));
+            assert!(!hk.want_awake(false, false));
+            assert!(ops.log.is_empty());
+
+            // Call begins -> app backgrounds -> call ends in background -> does NOT play in background, resumes on foreground.
+            ops.log.clear();
+            let playing3 = State { playing: true, pos_ms: 33_000, dur_ms: 90_000, ..Default::default() };
+            hk.on_user_play(true, &mut ops);
+            ops.log.clear();
+            hk.on_interruption_began(Some(&playing3), Some(&mut ops), &screen);
+            hk.on_background(Some(&State { playing: false, pos_ms: 33_000, ..Default::default() }), Some(&mut ops), &screen);
+            ops.log.clear();
+            assert!(!hk.on_interruption_ended(true, Some(&mut ops)));
+            assert!(ops.log.is_empty(), "must not start playing while backgrounded");
+            assert!(hk.on_foreground(Some(&mut ops)));
+            assert_eq!(ops.log, ["bg:0", "seek:33000", "play"]);
         }
     }
 }

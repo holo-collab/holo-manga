@@ -261,6 +261,7 @@ struct App {
     /// The video that is playing, and what was last said about it to the screens.
     video: Option<crate::video::Video>,
     video_said: VideoSaid,
+    housekeeping: crate::playback::Housekeeping,
     /// The system's background task being run now (`bg::UPDATE` or `bg::BACKUP`).
     bg_running: Option<i32>,
     /// When the system's notification question may come (see `bg::AskGate`).
@@ -301,6 +302,35 @@ pub fn tick_frame(target_ns: i64, period: f32) {
     with_app(|app| { uikit::with_ui(|ui| app.tick(ui, Some((target_ns, period)))); });
 }
 
+extern "C" fn on_audio_interruption(began: std::ffi::c_int, should_resume: std::ffi::c_int) {
+    with_app(|app| {
+        if began != 0 {
+            let st = app.video.as_ref().map(|v| crate::playback::Engine::snapshot(v));
+            let saved = uikit::with_ui(|ui| {
+                app.housekeeping.on_interruption_began(
+                    st.as_ref(),
+                    app.video.as_mut().map(|v| v as &mut dyn crate::playback::PlayerOps),
+                    ui,
+                )
+            })
+            .flatten();
+            if let (Some(st), Some(pos_ms)) = (st, saved) {
+                app.state.on_playback_state(false, st.buffering, pos_ms, st.dur_ms, st.w, st.h, &app.db);
+                app.state.on_closing(&app.db);
+                app.awake_set = false;
+            }
+            log::info!("video: audio interruption began (saved pos={saved:?})");
+        } else {
+            let resumed = app.housekeeping.on_interruption_ended(
+                should_resume != 0,
+                app.video.as_mut().map(|v| v as &mut dyn crate::playback::PlayerOps),
+            );
+            log::info!("video: audio interruption ended (should_resume={}, resumed={resumed})", should_resume != 0);
+        }
+        app.dirty = true;
+    });
+}
+
 /// The scene became active (`true`) or is about to stop being (`false`).
 pub fn activity(on: bool) {
     with_app(|app| {
@@ -308,6 +338,14 @@ pub fn activity(on: bool) {
         // The graphics chip is not the app's once it is not in front: translation and sharpening wait.
         holo_infer::pause(!on);
         if on {
+            if app.housekeeping.in_background() {
+                let resumed = app.housekeeping.on_foreground(
+                    app.video.as_mut().map(|v| v as &mut dyn crate::playback::PlayerOps),
+                );
+                if resumed {
+                    log::info!("video: foreground resumed playback");
+                }
+            }
             app.dirty = true;
             app.catch_up();
         }
@@ -317,12 +355,20 @@ pub fn activity(on: bool) {
 pub fn background() {
     with_app(|app| {
         log::info!("BACKGROUND frames={}", app.frames);
-        if let Some(v) = app.video.as_ref() {
-            let st = crate::playback::Engine::snapshot(v);
-            app.state.on_playback_state(st.playing, st.buffering, st.pos_ms, st.dur_ms, st.w, st.h, &app.db);
+        let st = app.video.as_ref().map(|v| crate::playback::Engine::snapshot(v));
+        let saved = uikit::with_ui(|ui| {
+            app.housekeeping.on_background(
+                st.as_ref(),
+                app.video.as_mut().map(|v| v as &mut dyn crate::playback::PlayerOps),
+                ui,
+            )
+        })
+        .flatten();
+        if let (Some(st), Some(pos_ms)) = (st, saved) {
+            app.state.on_playback_state(false, st.buffering, pos_ms, st.dur_ms, st.w, st.h, &app.db);
         }
         app.state.on_closing(&app.db);
-        crate::probe::brightness(-1.0);
+        app.awake_set = false;
         log::info!("video: background progress saved and brightness restored");
         // As on Android, leaving the app locks the private library again.
         if app.state.private_unlocked {
@@ -621,7 +667,7 @@ impl App {
                 }
                 AppCmd::SearchBoxInk { text, hint } => ui.set_ink(text, hint),
                 AppCmd::SystemBars { dark } => self.bars_dark = dark,
-                AppCmd::SetKeepScreenOn(on) => ui.keep_awake(on),
+                AppCmd::SetKeepScreenOn(on) => self.housekeeping.on_reader_awake(on),
                 AppCmd::CopyToClipboard { text, .. } => {
                     ui.copy(&text);
                     self.state.toast("Copied".to_string());
@@ -654,8 +700,16 @@ impl App {
                     crate::probe::brightness(-1.0);
                     self.stop_video(ui)
                 }
-                AppCmd::PausePlayer => self.video.as_ref().iter().for_each(|v| v.play(false)),
-                AppCmd::ResumePlayer => self.video.as_ref().iter().for_each(|v| v.play(true)),
+                AppCmd::PausePlayer => {
+                    if let Some(v) = self.video.as_mut() {
+                        self.housekeeping.on_user_play(false, v);
+                    }
+                }
+                AppCmd::ResumePlayer => {
+                    if let Some(v) = self.video.as_mut() {
+                        self.housekeeping.on_user_play(true, v);
+                    }
+                }
                 AppCmd::SetFileTrack { kind, id } => {
                     if let Some(v) = self.video.as_ref() {
                         v.select_track(kind == manga_core::player::TrackKind::Sub, id);
@@ -735,10 +789,10 @@ impl App {
                 log::info!("video: opened {} (headers: {})", url.chars().take(160).collect::<String>(), headers.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", "));
                 self.video = Some(v);
                 self.video_said.opened_ms = now_ms();
-                crate::playback::opened(ui);
+                self.housekeeping.on_opened(ui);
             }
             None => {
-                crate::playback::exited(ui);
+                self.housekeeping.on_exited(ui);
                 self.state.on_playback_error("The video address isn't valid");
             }
         }
@@ -746,7 +800,7 @@ impl App {
     }
 
     fn stop_video(&mut self, ui: &Ui) {
-        crate::playback::exited(ui);
+        self.housekeeping.on_exited(ui);
         if self.video.take().is_some() {
             log::info!("video: closed");
             crate::video::caption("", 0.0, 0.0);
@@ -782,13 +836,15 @@ impl App {
                 nv.set_audio_names(self.play_audio_names.clone());
                 self.video = Some(nv);
                 self.video_said = VideoSaid { opened_ms: now, ..VideoSaid::default() };
+                crate::uikit::with_ui(|ui| self.housekeeping.on_opened(ui));
             } else {
-                crate::uikit::with_ui(|ui| crate::playback::exited(ui));
+                crate::uikit::with_ui(|ui| self.housekeeping.on_exited(ui));
                 self.state.on_playback_error("The fallback player couldn't start this video");
             }
             self.dirty = true;
             return;
         }
+        self.housekeeping.on_state(&st);
         self.video_said.events.report_state(&st, now, &mut self.state, &self.db);
         self.dirty = true;
         if let Some(line) = v.stats()
@@ -1267,7 +1323,7 @@ impl App {
         if self.awake_until_video && self.video.is_some() {
             self.always_awake = false;
         }
-        let want_awake = self.always_awake || self.video.is_some() || self.state.long_work_running();
+        let want_awake = self.housekeeping.want_awake(self.always_awake, self.state.long_work_running());
         // The request is made again whenever the system's own flag does not match it (it can be reset when the
         // app was inactive), not only when what is wanted changes.
         if want_awake != self.awake_set || ui.keeps_awake() != want_awake {
@@ -1423,7 +1479,8 @@ fn ensure_app(why: i32) {
         st.cmds.clear();
         crate::tracking::init(&paths.data, Arc::new(uikit::wake));
         let app = App::new(st, db, &paths, &[]);
-        APP.with(|a| *a.borrow_mut() = Some(app));
+        crate::video::register_interruptions(on_audio_interruption);
+    APP.with(|a| *a.borrow_mut() = Some(app));
         log::info!("background task {why}: the app started with no screen");
     }
 }
@@ -1699,6 +1756,7 @@ impl App {
             shots_dir: paths.documents.join("shots"),
             video: None,
             video_said: VideoSaid::default(),
+            housekeeping: crate::playback::Housekeeping::default(),
             bg_running: None,
             ask_gate: Default::default(),
             secure_test: args.iter().any(|a| a == "--secure-test"),
@@ -2005,6 +2063,7 @@ pub fn start() {
     // The installed extensions' sources, from what was kept at install (no extension starts).
     app.state.cmds.push(AppCmd::ReloadExtensions);
     app.host.start_translation(&app.state);
+    crate::video::register_interruptions(on_audio_interruption);
     APP.with(|a| *a.borrow_mut() = Some(app));
     uikit::with_ui(|ui| ui.kick());
 }

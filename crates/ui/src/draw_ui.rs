@@ -2833,7 +2833,7 @@ fn draw_main_content(
                         let rows = st.source_cells();
                         let wide = st.source_columns().0 > 1;
                         let list_h = rows.iter().map(|c| c.y + c.h).fold(0.0, f32::max);
-                        st.max_scroll = (y_off + list_h + 16.0 * d - sub_view_h).max(0.0);
+                        st.max_scroll = (y_off + list_h + st.scroll_bottom_gap() - sub_view_h).max(0.0);
                         let top = st.sources_list_top();
                         let modern = pal.round;
                         if modern && !wide {
@@ -2962,7 +2962,7 @@ fn draw_main_content(
                 }
             }
             let more = st.more_infos();
-            let total_h = more.iter().map(|i| i.y + i.h).fold(0.0, f32::max).max(if more.is_empty() { header_h } else { 0.0 }) + 60.0 * d;
+            let total_h = more.iter().map(|i| i.y + i.h).fold(0.0, f32::max).max(if more.is_empty() { header_h } else { 0.0 }) + if pal.round { st.scroll_bottom_gap() } else { 60.0 * d };
             st.max_scroll = (total_h - view_h).max(0.0);
 
             let y = hb - st.scroll_y;
@@ -3164,9 +3164,9 @@ pub(crate) fn draw_manga_grid(
     let rows = items.len().div_ceil(cols);
     let browse = st.screen == Screen::SourceBrowse;
     let footer = browse && (st.browse_has_next || st.browse_loading || st.browse_error.is_some());
-    let extra_bot = if footer { 70.0 * d } else { 16.0 * d };
-    let total_h = g.pad_top * 2.0 + rows as f32 * (cell_h + g.gap_y) + extra_bot;
-    st.max_scroll = (total_h - view_h).max(0.0);
+    let content_h = if rows == 0 { 0.0 } else { g.pad_top + rows as f32 * (cell_h + g.gap_y) - g.gap_y };
+    let extra_bot = if footer { 70.0 * d } else { st.scroll_bottom_gap() };
+    st.max_scroll = (content_h + extra_bot - view_h).max(0.0);
     if browse {
         // Endless scrolling: the next page is asked for before you reach the end.
         st.maybe_load_more_browse(view_h);
@@ -3300,7 +3300,7 @@ fn draw_manga_list(
     let cx = st.content_left();
     let cw = st.content_width();
     let row_h = 68.0 * d;
-    st.max_scroll = (items.len() as f32 * row_h - view_h).max(0.0);
+    st.max_scroll = (items.len() as f32 * row_h + if pal.round { st.scroll_bottom_gap() } else { 0.0 } - view_h).max(0.0);
     let modern = pal.round;
     if modern && !items.is_empty() {
         // One rounded card holds the whole list, thin lines between its rows.
@@ -3883,7 +3883,7 @@ fn draw_grouped_search(
         let mw = r.measure(msg, pal.px(Role::Body, d), st.width, pal.weight(Role::Body));
         r.text(gl, batch, msg, (st.width - mw) * 0.5, hb + view_h * 0.4, pal.px(Role::Body, d), st.width, Rgba::hex(pal.sub), pal.weight(Role::Body));
     }
-    st.max_scroll = (bottom + 24.0 * d - view_h).max(0.0);
+    st.max_scroll = (bottom + st.scroll_bottom_gap() - view_h).max(0.0);
 }
 
 fn draw_manga_detail(
@@ -3895,7 +3895,7 @@ fn draw_manga_detail(
     let pal = palette(st);
     let d = st.density;
     let hb = st.header_bottom();
-    let view_h = (st.height - st.bot_ins - hb).max(1.0);
+    let view_h = (st.page_bottom() - hb).max(1.0);
     let Some(m) = st.detail_manga.clone() else { return };
     let visible_chs = st.visible_detail_chapters();
     let two_pane = st.detail_is_two_pane();
@@ -4560,7 +4560,7 @@ fn draw_extensions_body(
 
     let row_h = st.ext_row_dp() * d;
     let manage_y = y0 + st.ext_manage_row_y(filtered.len());
-    let total_h = (manage_y - y0) + manga_core::ui::EXT_MANAGE_H * d + 24.0 * d;
+    let total_h = (manage_y - y0) + manga_core::ui::EXT_MANAGE_H * d + st.scroll_bottom_gap();
     st.max_scroll = (total_h - view_h).max(0.0);
     // Never a silently empty list: say why, and where the rest are.
     if let Some(why) = st.ext_empty_reason() {
@@ -4751,10 +4751,10 @@ fn draw_languages(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
     let d = st.density;
     let hb = st.header_bottom();
     let top = st.subpage_list_top();
-    let view_h = (st.height - st.bot_ins - hb).max(1.0);
+    let view_h = (st.page_bottom() - hb).max(1.0);
     let row_h = manga_core::ui::LANG_ROW_H * d;
     let rows = st.language_rows();
-    st.max_scroll = (st.deep_total_h(rows.len(), row_h) + (top - hb) + 16.0 * d - view_h).max(0.0);
+    st.max_scroll = (st.deep_total_h(rows.len(), row_h) + (top - hb) + st.scroll_bottom_gap() - view_h).max(0.0);
     let wide = st.deep_columns().0 > 1;
     let modern = pal.round;
     if modern && !wide {
@@ -5014,7 +5014,7 @@ fn draw_translation_log(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let pal = palette(st);
     let d = st.density;
     let hb = st.header_bottom();
-    let view_h = (st.height - st.bot_ins - hb).max(1.0);
+    let view_h = (st.page_bottom() - hb).max(1.0);
     let Some(run) = st.translate_log_run.clone() else { return };
     for (rect, _, label) in st.translate_log_buttons() {
         crate::parts::draw_button(gl, r, batch, pal, d, rect, label, ButtonKind::Tinted, false);
@@ -5111,7 +5111,7 @@ fn draw_update_errors(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
     let pal = palette(st);
     let d = st.density;
     let hb = st.header_bottom();
-    let view_h = (st.height - st.bot_ins - hb).max(1.0);
+    let view_h = (st.page_bottom() - hb).max(1.0);
     if st.update_errors.is_empty() {
         st.max_scroll = 0.0;
         crate::parts::draw_empty_message(gl, r, batch, pal, d, Rect::new(0.0, hb, st.width, view_h), "No update errors", "Everything was checked in the last update");
@@ -5216,7 +5216,7 @@ fn draw_categories(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         return;
     }
     let row_h = gp::ROW_MIN_ONE_DP * d;
-    st.max_scroll = (st.deep_total_h(st.categories.len(), row_h) + (top - hb) - view_h).max(0.0);
+    st.max_scroll = (st.deep_total_h(st.categories.len(), row_h) + (top - hb) + st.scroll_bottom_gap() - view_h).max(0.0);
     let modern = pal.round;
     let wide = st.deep_columns().0 > 1;
     if modern && !wide {
@@ -6763,8 +6763,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
         SetupPage::Lists => {
             if let Some(b) = l.official_list {
                 let b = up(b);
-                setup_box(batch, pal, d, b, accent, 12.0);
-                setup_centered(gl, r, batch, manga_core::ui::OFFICIAL_LIST_LABEL, b, pal.px(Role::Button, d), on_accent, pal.weight(Role::Button));
+                draw_button(gl, r, batch, pal, d, b, manga_core::ui::OFFICIAL_LIST_LABEL, ButtonKind::Primary, false);
             }
             for (i, kind) in [MediaKind::Manga, MediaKind::Anime].into_iter().enumerate() {
                 let lab = up(l.labels[i]);
@@ -6796,8 +6795,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
                 match status {
                     ListStatus::Empty => {
                         let b = Rect::new(sx, sy, slot, 38.0 * d);
-                        setup_box(batch, pal, d, b, accent, 12.0);
-                        setup_centered(gl, r, batch, "Paste", b, pal.px(Role::Button, d), on_accent, pal.weight(Role::Button));
+                        crate::parts::draw_nested_button(gl, r, batch, pal, d, b, "Paste", ButtonKind::Primary, false);
                     }
                     _ => {
                         let (cx, cy) = (sx + 18.0 * d, sy + 19.0 * d);

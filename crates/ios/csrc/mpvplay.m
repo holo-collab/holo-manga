@@ -12,6 +12,7 @@ int hm_is(void *h) { return 0; }
 void *hm_open(const char *url, const char *headers, int64_t resume_ms, const char *audio_urls) { return NULL; }
 void hm_close(void *h) {}
 void hm_play(void *h, int play) {}
+void hm_set_background(void *h, int bg) {}
 void hm_seek(void *h, int64_t ms) {}
 void hm_speed(void *h, float speed) {}
 void hm_volume(void *h, float vol) {}
@@ -54,7 +55,7 @@ int hm_stats(void *h, char *dst, size_t cap) { return 0; }
     uint8_t *pub;      // the newest picture (RGBA), guarded by `lock`
     size_t pub_cap;
     int pub_w, pub_h, pub_new;
-    int failed, ended_flag, paused, closing;
+    int failed, ended_flag, paused, closing, backgrounded;
     char err[320], note[320];
     NSString *cue;
     int cue_changed;
@@ -155,7 +156,7 @@ static void take_finished(HoloMpv *s) {
 }
 
 static void render_now(HoloMpv *s) {
-    if (s->closing || !s->rc) return;
+    if (s->closing || s->backgrounded || !s->rc) return;
     [EAGLContext setCurrentContext:s->gl];
     uint64_t fl = mpv_render_context_update(s->rc);
     CFTimeInterval t0 = CACurrentMediaTime();
@@ -375,12 +376,35 @@ static int get_f(HoloMpv *s, const char *k) {
 
 void hm_play(void *h, int play) {
     HoloMpv *s = (__bridge HoloMpv *)h;
-    if (play && get_f(s, "eof-reached")) {
-        const char *c[] = {"seek", "0", "absolute", NULL};
-        mpv_command(s->m, c);
+    if (play) {
+        NSError *err = nil;
+        [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback error:&err];
+        [[AVAudioSession sharedInstance] setActive:YES error:&err];
+        if (get_f(s, "eof-reached")) {
+            const char *c[] = {"seek", "0", "absolute", NULL};
+            mpv_command(s->m, c);
+        }
     }
     int pause = !play;
+    s->paused = pause;
     mpv_set_property(s->m, "pause", MPV_FORMAT_FLAG, &pause);
+}
+
+void hm_set_background(void *h, int bg) {
+    if (!h) return;
+    HoloMpv *s = (__bridge HoloMpv *)h;
+    s->backgrounded = bg;
+    if (bg) {
+        dispatch_sync(s->q, ^{
+            if (s->gl) {
+                [EAGLContext setCurrentContext:s->gl];
+                glFinish();
+                [EAGLContext setCurrentContext:nil];
+            }
+        });
+    } else if (!s->closing && s->rc) {
+        dispatch_async(s->q, ^{ render_now(s); });
+    }
 }
 
 void hm_seek(void *h, int64_t ms) {

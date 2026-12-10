@@ -226,11 +226,78 @@ pub fn extra_setup(name: &str, o: &Opt) -> (MangaDb, AppState) {
             st.reader_sheet_open = false;
             (db, st)
         }
-        "selection" => {
+        "selection" | "library-tray" => {
             let (db, mut st) = setup(&o_with(o, "library"));
             let id = st.library[0].id;
             let id2 = st.library[2].id;
             st.lib_selection = Some(std::collections::BTreeSet::from([id, id2]));
+            (db, st)
+        }
+        "library-list" => {
+            let (db, mut st) = setup(&o_with(o, "library"));
+            st.settings.library_display = manga_core::model::LibraryDisplay::List;
+            (db, st)
+        }
+        "library-pill" => {
+            let (db, mut st) = setup(&o_with(o, "library"));
+            st.start_library_check();
+            if let Some(s) = st.lib_sync.as_mut() {
+                s.total = 386;
+                s.done = 120;
+            }
+            (db, st)
+        }
+        "title-tray" => {
+            let (db, mut st) = setup(&o_with(o, "title"));
+            let ids: std::collections::BTreeSet<i64> = st.detail_chapters.iter().take(2).map(|c| c.id).collect();
+            let first = ids.iter().next().copied();
+            st.chapter_selection = Some(manga_core::ui::ChapterSelection { ids, anchor: first, ..Default::default() });
+            (db, st)
+        }
+        "source-browse" => {
+            let (db, mut st) = setup(&o_with(o, "library"));
+            let items = st.library.clone();
+            let src = st.sources[0].clone();
+            st.screen = Screen::Main(MainTab::Browse);
+            st.open_source_with_feed(src, manga_core::ui::BrowseFeed::Popular);
+            st.browse_items = items;
+            st.browse_loading = false;
+            st.browse_has_next = false;
+            (db, st)
+        }
+        "global-search" => {
+            let (db, mut st) = setup(&o_with(o, "library"));
+            let items = st.library.clone();
+            st.screen = Screen::Main(MainTab::Browse);
+            st.push_screen(Screen::GlobalSearch);
+            st.global_query = "lantern".into();
+            st.global_results = (1..=6)
+                .map(|sid| manga_core::ui::SearchGroup {
+                    source_id: sid,
+                    name: format!("Source {sid}"),
+                    loading: false,
+                    items: items.iter().take(8).cloned().collect(),
+                    error: None,
+                })
+                .collect();
+            (db, st)
+        }
+        "update-errors" => {
+            let (db, mut st) = setup(&o_with(o, "updates"));
+            st.update_errors = (0..24)
+                .map(|k| manga_core::ui::UpdateError {
+                    manga_id: k + 1,
+                    source_id: (k % 12) + 1,
+                    title: NAMES[k as usize % NAMES.len()].into(),
+                    source: format!("Example Source {} (EN)", (k % 12) + 1),
+                    reason: match k % 2 {
+                        0 => "The request timed out".into(),
+                        _ => "HTTP 503".into(),
+                    },
+                    anime: o.anime,
+                })
+                .collect();
+            st.push_screen(Screen::UpdateErrors);
             (db, st)
         }
         other if other.starts_with("modal-") => {

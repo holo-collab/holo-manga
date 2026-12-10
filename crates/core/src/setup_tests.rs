@@ -526,3 +526,44 @@ fn empty_lists_offer_the_official_list_in_both_looks() {
         assert!(st.official_repo_rect().is_none());
     }
 }
+
+#[test]
+fn official_list_loaded_reports_count_and_populates_extensions_tab() {
+    let (mut st, db) = fresh();
+    st.converted_extensions = true;
+    into_the_guide_at(&mut st, &db, SetupPage::Lists);
+    assert!(st.setup_hits().iter().any(|(_, h)| *h == SetupHit::OfficialList));
+    let l = st.setup_layout();
+    let btn = l.official_list.expect("official list button");
+    assert!((btn.h - glass_parts::BTN_MAIN_DP * st.density).abs() < 0.5);
+
+    tap_hit(&mut st, &db, SetupHit::OfficialList);
+    assert_eq!(st.setup_list_status(MediaKind::Manga), ListStatus::Loading);
+    assert_eq!(
+        st.cmds.iter().filter(|c| matches!(c, AppCmd::FetchRepoIndex { .. })).count(),
+        1,
+    );
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchRepoIndex { repo_url } if repo_url == ui_setup::OFFICIAL_LIST)));
+
+    let base = repo_base(ui_setup::OFFICIAL_LIST).to_string();
+    st.merge_repo_extensions(vec![
+        RepoExtension { name: "Ext One".into(), pkg: "p.one".into(), repo_base_url: base.clone(), ..Default::default() },
+        RepoExtension { name: "Ext Two".into(), pkg: "p.two".into(), repo_base_url: base.clone(), ..Default::default() },
+        RepoExtension { name: "Ext Three".into(), pkg: "p.three".into(), repo_base_url: base, ..Default::default() },
+    ]);
+    st.on_setup_repo_loaded(ui_setup::OFFICIAL_LIST, None);
+    let (note, ok) = st.setup_list_note(MediaKind::Manga).expect("list note");
+    assert!(ok, "note should be success: {note}");
+    assert!(note.contains("List added") && note.contains("3 extensions"), "unexpected note: {note}");
+
+    st.setup_next(&db);
+    assert_eq!(page(&st), SetupPage::Languages);
+    st.setup_next(&db);
+    assert_eq!(page(&st), SetupPage::Done);
+    st.setup_finish(&db);
+    assert!(st.settings.setup_done);
+    st.screen = Screen::Main(MainTab::Browse);
+    st.browse_subtab = BrowseSubTab::Extensions;
+    assert_eq!(st.repo_extension_count_for_url(ui_setup::OFFICIAL_LIST), 3);
+    assert_eq!(st.repo_extensions.len(), 3);
+}

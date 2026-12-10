@@ -714,7 +714,15 @@ impl AppState {
         match self.setup_list_status(kind) {
             ListStatus::Empty => None,
             ListStatus::Loading => Some(("Checking the list...".into(), true)),
-            ListStatus::Loaded => Some(("List added".into(), true)),
+            ListStatus::Loaded => {
+                let n = self.repo_extension_count_for_url(self.setup_list_url(kind));
+                let msg = if n > 0 {
+                    format!("List added · {n} extension{}", if n == 1 { "" } else { "s" })
+                } else {
+                    "List added".into()
+                };
+                Some((msg, true))
+            }
             ListStatus::Failed(why) => Some((why, false)),
         }
     }
@@ -1092,8 +1100,9 @@ impl AppState {
             SetupPage::Lists => {
                 y += sub_gap(26.0);
                 if self.converted_extensions && self.repos.is_empty() {
-                    l.official_list = Some(Rect::new(x, y, w, 50.0 * d));
-                    y += 50.0 * d + sub_gap(16.0);
+                    let bh = glass_parts::BTN_MAIN_DP * d;
+                    l.official_list = Some(Rect::new(x, y, w, bh));
+                    y += bh + sub_gap(16.0);
                 }
                 for i in 0..2 {
                     l.labels[i] = Rect::new(x, y, w, 17.0 * d);

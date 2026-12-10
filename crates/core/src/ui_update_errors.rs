@@ -276,7 +276,7 @@ impl AppState {
 
     /// Total height of the list (for scrolling).
     pub fn update_error_content_h(&self) -> f32 {
-        self.update_error_cards().last().map_or(0.0, |c| c.y + c.h + 12.0 * self.density)
+        self.update_error_cards().last().map_or(0.0, |c| c.y + c.h + self.scroll_bottom_gap())
     }
 
     /// The part of a card that holds the Try again button, and the Copy button when shown.

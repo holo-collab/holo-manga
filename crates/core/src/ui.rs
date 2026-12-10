@@ -756,6 +756,8 @@ pub use ui_private::PrivateRow;
 #[path = "ui_empty.rs"]
 mod ui_empty;
 pub use ui_empty::{empty_text_lines, EmptyIcon, EmptyPage};
+pub const SCROLL_BOTTOM_GAP_DP: f32 = glass_parts::SIDE_DP;
+
 #[path = "ui_setup.rs"]
 mod ui_setup;
 pub use ui_setup::{OFFICIAL_LIST, OFFICIAL_LIST_LABEL, disk_free_bytes, free_text, tree_uri_to_path, DoneMark, ListCounts, ListStatus, SetupDoneRow, SetupHit, SetupLang, SetupLayout, SetupPage, SetupRestored, SETUP_EVERY, SETUP_STEPS};
@@ -4713,6 +4715,21 @@ impl AppState {
     /// Where a page's rows must end: above the bar on the pages that show one.
     pub fn page_bottom(&self) -> f32 {
         if self.subpage_bar() { self.bottom_bar_top() } else { self.height - self.bot_ins }
+    }
+
+    /// Bottom gap kept between the last row/card of a scrolling page and the bottom bar.
+    pub fn scroll_bottom_gap(&self) -> f32 {
+        SCROLL_BOTTOM_GAP_DP * self.density
+    }
+
+    /// Bottom edge of the scrollable viewport: the bar's top when a bar is shown, else the safe-area foot.
+    pub fn scroll_view_bottom(&self) -> f32 {
+        if self.bar_tab().is_some() { self.bottom_bar_top() } else { self.height - self.bot_ins }
+    }
+
+    /// Maximum vertical scroll so `content_end` (measured from `top`) stops `scroll_bottom_gap()` above `scroll_view_bottom()`.
+    pub fn scroll_max_from(&self, content_end: f32, top: f32) -> f32 {
+        (content_end + self.scroll_bottom_gap() - (self.scroll_view_bottom() - top)).max(0.0)
     }
 
     /// The bar with the main tabs: the floating pill (Modern, phone), else the full-width
@@ -9417,9 +9434,16 @@ impl AppState {
         self.repo_failed.get(&ui_setup::norm_repo_url(&repo.url)).map(|why| format!("Couldn't load this list ({why}). Tap Refresh to try again"))
     }
 
-    pub fn repo_extension_count(&self, repo: &ExtensionRepo) -> usize {
-        let base = repo_base(&repo.url);
+    pub fn repo_extension_count_for_url(&self, url: &str) -> usize {
+        let base = repo_base(url);
+        if base.is_empty() {
+            return 0;
+        }
         self.repo_extensions.iter().filter(|e| repo_base(&e.repo_base_url) == base).count()
+    }
+
+    pub fn repo_extension_count(&self, repo: &ExtensionRepo) -> usize {
+        self.repo_extension_count_for_url(&repo.url)
     }
 
     /// Modern's repositories page: the board's rows, sections and grey buttons (Classic keeps
@@ -11098,3 +11122,6 @@ mod question_window_tests;
 #[cfg(all(test, feature = "samples"))]
 #[path = "screen_shape_tests.rs"]
 mod screen_shape_tests;
+#[cfg(test)]
+#[path = "bar_clearance_tests.rs"]
+mod bar_clearance_tests;

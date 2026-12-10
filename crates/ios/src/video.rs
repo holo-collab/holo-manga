@@ -38,6 +38,8 @@ unsafe extern "C" {
     fn hv_cue(h: *mut c_void, dst: *mut c_char, cap: usize) -> c_int;
     fn hv_caption(text: *const c_char, bottom: f64, width: f64);
     fn hv_frame(h: *mut c_void, dst: *mut u8, cap: usize, w: *mut c_int, h: *mut c_int) -> c_int;
+    fn hv_set_background(h: *mut c_void, bg: c_int);
+    fn hv_register_interruptions(cb: extern "C" fn(c_int, c_int));
 }
 
 pub use crate::playback::State;
@@ -129,6 +131,10 @@ impl Video {
         unsafe { hv_play(self.h, on as c_int) }
     }
 
+    pub fn set_background(&self, bg: bool) {
+        unsafe { hv_set_background(self.h, bg as c_int) }
+    }
+
     pub fn seek(&self, ms: i64) {
         unsafe { hv_seek(self.h, ms) }
     }
@@ -211,4 +217,14 @@ pub fn caption(text: &str, bottom: f64, width: f64) {
 
 impl crate::playback::Engine for Video {
     fn snapshot(&self) -> State { self.state() }
+}
+
+impl crate::playback::PlayerOps for Video {
+    fn play(&mut self, play: bool) { Video::play(self, play); }
+    fn seek(&mut self, ms: i64) { Video::seek(self, ms); }
+    fn set_background(&mut self, bg: bool) { Video::set_background(self, bg); }
+}
+
+pub fn register_interruptions(cb: extern "C" fn(c_int, c_int)) {
+    unsafe { hv_register_interruptions(cb) }
 }

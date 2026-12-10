@@ -105,9 +105,9 @@ void *hv_open(const char *url, const char *headers, int64_t resume_ms, const cha
 
 void hv_close(void *h) {
     if (!h) return;
+    caption_box.hidden = YES;
     if (hm_is(h)) return hm_close(h);
     HoloVideo *v = (HoloVideo *)CFBridgingRelease(h);
-    caption_box.hidden = YES;
     [v.player pause];
     if (v.endObs) [[NSNotificationCenter defaultCenter] removeObserver:v.endObs];
     [v.item removeOutput:v.out];
@@ -121,6 +121,9 @@ void hv_play(void *h, int play) {
     HoloVideo *v = (__bridge HoloVideo *)h;
     v.paused = !play;
     if (play) {
+        NSError *err = nil;
+        [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback error:&err];
+        [[AVAudioSession sharedInstance] setActive:YES error:&err];
         if (v.ended) {
             v.ended = 0;
             [v.player seekToTime:kCMTimeZero];
@@ -129,6 +132,32 @@ void hv_play(void *h, int play) {
     } else {
         [v.player pause];
     }
+}
+
+void hv_set_background(void *h, int bg) {
+    if (!h) return;
+    if (hm_is(h)) return hm_set_background(h, bg);
+}
+
+void hv_register_interruptions(void (*cb)(int began, int should_resume)) {
+    static id interObs = nil;
+    if (interObs || !cb) return;
+    interObs = [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionInterruptionNotification
+        object:[AVAudioSession sharedInstance]
+        queue:nil
+        usingBlock:^(NSNotification *note) {
+            NSDictionary *info = note.userInfo;
+            NSNumber *kind = info[AVAudioSessionInterruptionTypeKey];
+            if (!kind) return;
+            NSUInteger t = kind.unsignedIntegerValue;
+            if (t == AVAudioSessionInterruptionTypeBegan) {
+                dispatch_async(dispatch_get_main_queue(), ^{ cb(1, 0); });
+            } else if (t == AVAudioSessionInterruptionTypeEnded) {
+                NSUInteger opts = [info[AVAudioSessionInterruptionOptionKey] unsignedIntegerValue];
+                int resume = (opts & AVAudioSessionInterruptionOptionShouldResume) != 0;
+                dispatch_async(dispatch_get_main_queue(), ^{ cb(0, resume); });
+            }
+        }];
 }
 
 void hv_seek(void *h, int64_t ms) {
@@ -209,7 +238,7 @@ void hv_state(void *h, HvState *o) {
     o->w = (int)s.width;
     o->h = (int)s.height;
     o->ended = v.ended;
-    o->playing = !v.paused && !v.ended;
+    o->playing = !v.paused && !v.ended && !o->failed;
     o->buffering = !v.paused && !v.ended && !o->failed && (v.player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate || it.status == AVPlayerItemStatusUnknown);
 }
 
