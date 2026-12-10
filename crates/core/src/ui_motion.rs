@@ -78,6 +78,7 @@ impl AppState {
         self.motion.page.x = 0.0;
         self.motion.page.v = 0.0;
         self.motion.page.go(1.0);
+        log::debug!("page motion started: {}", if self.page_going.back { "back" } else { "forward" });
         Some(self.page_going)
     }
 

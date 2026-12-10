@@ -37,7 +37,7 @@ static LOG_FILE: std::sync::Mutex<Option<(std::fs::File, Instant)>> = std::sync:
 
 impl log::Log for Logger {
     fn enabled(&self, m: &log::Metadata) -> bool {
-        m.level() <= log::Level::Info
+        m.level() <= log::max_level().min(log::LevelFilter::Debug)
     }
     fn log(&self, r: &log::Record) {
         if self.enabled(r.metadata()) && !r.target().starts_with("wgpu") && !r.target().starts_with("naga") {
@@ -1724,7 +1724,9 @@ pub fn start() {
     if let Some(f) = arg("--log-file=").map(docs_path).and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()) {
         *LOG_FILE.lock().unwrap() = Some((f, Instant::now()));
     }
-    let _ = log::set_logger(&SCRUBBED).map(|_| log::set_max_level(log::LevelFilter::Info));
+    // Test aid: `--debug-log` also writes the debug lines (kept out of the file otherwise).
+    let level = if args.iter().any(|a| a == "--debug-log") { log::LevelFilter::Debug } else { log::LevelFilter::Info };
+    let _ = log::set_logger(&SCRUBBED).map(|_| log::set_max_level(level));
     log::info!("process age at start: {:.2} s", crate::probe::age_s());
     // Test aid: `--bench` runs the heavy jobs once and writes Documents/bench.txt (see bench.rs).
     if args.iter().any(|a| a == "--bench") {
