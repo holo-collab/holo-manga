@@ -14,6 +14,7 @@ typedef struct {
     char *headers; // "name\nvalue\n" pairs
     uint8_t *body;
     size_t body_len;
+    void *handle; // keeps the body alive until hn_free (one copy only, made by the caller)
     char *error;
 } hn_result;
 
@@ -78,9 +79,8 @@ void hn_send(const char *method, const char *url, const char *hdrs, const uint8_
         cfg.timeoutIntervalForResource = timeout_s;
         cfg.URLCache = nil;
         if (proxy_port > 0) {
-            // The lookup proxy on the loopback (it only resolves the name and passes the bytes through).
-            cfg.connectionProxyDictionary = @{@"HTTPEnable" : @1, @"HTTPProxy" : @"127.0.0.1", @"HTTPPort" : @(proxy_port),
-                                              @"HTTPSEnable" : @1, @"HTTPSProxy" : @"127.0.0.1", @"HTTPSPort" : @(proxy_port)};
+            // The lookup proxy on the loopback (it handles CONNECT, so only secure addresses use it; a plain http address is looked up by the system).
+            cfg.connectionProxyDictionary = @{@"HTTPSEnable" : @1, @"HTTPSProxy" : @"127.0.0.1", @"HTTPSPort" : @(proxy_port)};
         }
         HoloNet *h = [HoloNet new];
         h.data = [NSMutableData data];
@@ -113,8 +113,8 @@ void hn_send(const char *method, const char *url, const char *hdrs, const uint8_
         }];
         out->headers = dupstr(hs);
         if (![req.HTTPMethod isEqualToString:@"HEAD"] && h.data.length) {
-            out->body = malloc(h.data.length);
-            memcpy(out->body, h.data.bytes, h.data.length);
+            out->handle = (void *)CFBridgingRetain(h.data);
+            out->body = (uint8_t *)h.data.bytes;
             out->body_len = h.data.length;
         }
     }
@@ -122,6 +122,6 @@ void hn_send(const char *method, const char *url, const char *hdrs, const uint8_
 
 void hn_free(hn_result *r) {
     free(r->headers);
-    free(r->body);
+    if (r->handle) CFRelease(r->handle);
     free(r->error);
 }

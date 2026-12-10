@@ -40,6 +40,10 @@ fn one(mut c: TcpStream, dir: &Path) {
             return;
         }
     }
+    if path.starts_with("redir/") {
+        let _ = c.write_all(b"HTTP/1.1 302 Found\r\nLocation: /t_h264.mp4\r\nSet-Cookie: a=1; Expires=Wed, 21 Oct 2037 07:28:00 GMT; Path=/\r\nSet-Cookie: b=2; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return;
+    }
     if path.starts_with("slow/") {
         std::thread::sleep(std::time::Duration::from_secs(40));
     }

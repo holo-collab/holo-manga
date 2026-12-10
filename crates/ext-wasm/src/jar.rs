@@ -204,12 +204,15 @@ pub struct RoutedNet {
     pub web: Arc<dyn Net>,
     pub native: Option<Arc<dyn Net>>,
     pub jar: Arc<Jar>,
+    /// The phone's own client is the default for every site; the app's own web code is the fallback when there is no native client.
+    /// With this off, only a site the person has passed a check for uses the native client.
+    pub prefer_native: bool,
 }
 
 impl RoutedNet {
     /// The phone's own stack is used only when the person has kept a pass for this address.
     pub fn uses_native(&self, url: &str, now_ms: i64) -> bool {
-        self.native.is_some() && self.jar.apply(url, &mut Vec::new(), now_ms)
+        self.native.is_some() && (self.prefer_native || self.jar.apply(url, &mut Vec::new(), now_ms))
     }
 }
 
@@ -344,7 +347,7 @@ mod tests {
 
     fn routed(native: bool) -> (RoutedNet, Arc<Said>, Arc<Said>) {
         let (web, nat) = (Arc::new(Said("web", Default::default())), Arc::new(Said("native", Default::default())));
-        let r = RoutedNet { web: web.clone(), native: native.then(|| nat.clone() as Arc<dyn Net>), jar: Arc::new(Jar::new(None)) };
+        let r = RoutedNet { web: web.clone(), native: native.then(|| nat.clone() as Arc<dyn Net>), jar: Arc::new(Jar::new(None)), prefer_native: false };
         (r, web, nat)
     }
 
@@ -366,6 +369,17 @@ mod tests {
         // Done with nothing for the site (signed out) clears the pass: back to the default.
         r.jar.replace_for_site("https://site.example/", "WebView/1", vec![]);
         assert_eq!(r.send(&get("https://site.example/c")).unwrap().reason, "web");
+    }
+
+    #[test]
+    fn with_the_native_client_preferred_every_site_uses_it_and_without_one_the_default_serves() {
+        let (mut r, web, nat) = routed(true);
+        r.prefer_native = true;
+        assert_eq!(r.send(&get("https://any.example/")).unwrap().reason, "native");
+        assert_eq!(web.1.lock().unwrap().len() + nat.1.lock().unwrap().len(), 1);
+        let (mut r, _web, _nat) = routed(false);
+        r.prefer_native = true;
+        assert_eq!(r.send(&get("https://any.example/")).unwrap().reason, "web", "no native client: the fallback");
     }
 
     #[test]

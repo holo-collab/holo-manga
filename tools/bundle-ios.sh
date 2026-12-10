@@ -66,7 +66,7 @@ cat > "$app/Info.plist" <<PLIST
 <key>BGTaskSchedulerPermittedIdentifiers</key><array><string>$id.update</string><string>$id.backup</string></array>
 <key>NSFaceIDUsageDescription</key><string>Unlock your private library with Face ID.</string>
 <key>LSSupportsOpeningDocumentsInPlace</key><true/>
-<key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoadsForMedia</key><true/></dict>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/><key>NSAllowsArbitraryLoadsForMedia</key><true/></dict>
 <key>CFBundleURLTypes</key><array>
 <dict><key>CFBundleURLName</key><string>Tracker sign-in</string><key>CFBundleURLSchemes</key><array><string>holomanga</string></array></dict>
 <dict><key>CFBundleURLName</key><string>Comick sign-in</string><key>CFBundleURLSchemes</key><array><string>dev.mangareader.app</string></array></dict>

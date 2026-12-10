@@ -1930,6 +1930,23 @@ pub fn start() {
         let json = serde_json::json!([{"name": "Test", "lazy": false, "token": "", "videos": [{"token": format!("{}0|0", manga_core::player::LOCAL_TOKEN), "title": "Test", "url": url, "preferred": true, "headers": headers, "subtitles": [], "audio": []}]}]);
         app.state.on_videos_loaded(&json.to_string(), "");
     }
+    // Test aid: `--native-probe=URL` sends one GET through the phone's own client and logs what came back (never contents);
+    // `--probe-dns=N` first sets the secure lookup to mode N for this run only (nothing is saved).
+    if let Some(url) = arg("--native-probe=") {
+        if let Some(m) = arg("--probe-dns=").and_then(|v| v.parse::<u8>().ok()) {
+            holo_securedns::set(m, 0);
+        }
+        std::thread::spawn(move || {
+            use holo_ext_wasm::net::Net;
+            let n = crate::native_net::Native { proxy_port: crate::web::lookup_proxy_port };
+            let t = std::time::Instant::now();
+            let r = holo_ext_wasm::net::Request { method: "GET".into(), url: url.clone(), headers: vec![("X-Test".into(), "abc".into())], body: vec![] };
+            match n.send(&r) {
+                Ok(x) => log::info!("native probe: {} headers {} set-cookie lines {} body {} bytes in {} ms (lookup proxy port {})", x.status, x.headers.len(), x.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie")).count(), x.body.len(), t.elapsed().as_millis(), crate::web::lookup_proxy_port()),
+                Err(e) => log::info!("native probe: failed after {} ms: {e}", t.elapsed().as_millis()),
+            }
+        });
+    }
     // Test aids: `--hls-save=URL` (with `--hls-quality=480p`) saves a stream with the system's downloader; `--hls-play` plays what it saved.
     if let Some(url) = arg("--hls-save=") {
         log::info!("hls-save started: {}", app.host.test_hls_save(&url, &arg("--hls-quality=").unwrap_or_default()));

@@ -132,6 +132,8 @@ struct Shared {
     local: PathBuf,
     /// Cookies and the identity from the app's web view, for the pictures (the extension's other requests get them in its own web code).
     jar: Arc<holo_ext_wasm::jar::Jar>,
+    /// The extensions' own client (phone stack by default): pictures go through it too. None in tests (the pictures agent serves).
+    pnet: Option<Arc<dyn holo_ext_wasm::net::Net>>,
 }
 
 pub struct Host {
@@ -150,21 +152,22 @@ impl Host {
         let jar = Arc::new(holo_ext_wasm::jar::Jar::new(Some(paths.data.join("site-cookies.json"))));
         // The default client is the app's own web code; a site the person has passed a browser check for goes through the phone's own stack.
         let native: Option<Arc<dyn holo_ext_wasm::net::Net>> = cfg!(target_os = "ios").then(|| Arc::new(crate::native_net::Native { proxy_port: crate::web::lookup_proxy_port }) as Arc<dyn holo_ext_wasm::net::Net>);
-        let net = holo_ext_wasm::jar::RoutedNet { web: Arc::new(holo_ext_wasm::net::Web::default()), native, jar: jar.clone() };
-        Host::with_jar(paths, wake, Engine::new(paths.data.join("extensions"), Arc::new(net), holo_ext_wasm::engine::Options::default()).with_js(Arc::new(crate::js::Jsc)), jar)
+        let net = Arc::new(holo_ext_wasm::jar::RoutedNet { web: Arc::new(holo_ext_wasm::net::Web::default()), native, jar: jar.clone(), prefer_native: !std::env::args().any(|a| a == "--rust-client") });
+        let engine = Engine::new(paths.data.join("extensions"), net.clone(), holo_ext_wasm::engine::Options::default()).with_js(Arc::new(crate::js::Jsc));
+        Host::with_jar(paths, wake, engine, jar, Some(net))
     }
 
     pub fn with_engine(paths: &Paths, wake: Arc<dyn Fn() + Send + Sync>, engine: Engine) -> Host {
-        Host::with_jar(paths, wake, engine, Arc::new(holo_ext_wasm::jar::Jar::new(None)))
+        Host::with_jar(paths, wake, engine, Arc::new(holo_ext_wasm::jar::Jar::new(None)), None)
     }
 
-    fn with_jar(paths: &Paths, wake: Arc<dyn Fn() + Send + Sync>, engine: Engine, jar: Arc<holo_ext_wasm::jar::Jar>) -> Host {
+    fn with_jar(paths: &Paths, wake: Arc<dyn Fn() + Send + Sync>, engine: Engine, jar: Arc<holo_ext_wasm::jar::Jar>, pnet: Option<Arc<dyn holo_ext_wasm::net::Net>>) -> Host {
         let (send, got) = channel();
         let pictures: ureq::Agent = holo_securedns::with_lookup(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).http_status_as_error(false));
         // Chapters that were still coming in when the app last closed are not complete.
         remove_half_downloads(&paths.downloads());
         let video: ureq::Agent = holo_securedns::with_lookup(ureq::Agent::config_builder().timeout_global(None).timeout_connect(Some(Duration::from_secs(30))).timeout_recv_response(Some(Duration::from_secs(60))));
-        let shared = Arc::new(Shared { engine, covers: paths.covers(), send, wake, cover_headers: Mutex::default(), pictures, video, hls_watching: Default::default(), downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local(), jar });
+        let shared = Arc::new(Shared { engine, covers: paths.covers(), send, wake, cover_headers: Mutex::default(), pictures, video, hls_watching: Default::default(), downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local(), jar, pnet });
         // Stream downloads that went on while the app was closed are picked up (and finished).
         shared.watch_hls();
         // Extensions left unused give their memory back.
@@ -625,6 +628,9 @@ impl Shared {
 
     /// Sends a picture request as the extension made it, following redirects.
     fn fetch(&self, req: &Request) -> Result<Vec<u8>, String> {
+        if let Some(net) = &self.pnet {
+            return fetch_through(net.as_ref(), req);
+        }
         let host = req.url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or("the site").to_string();
         let mut b = ureq::http::Request::builder().method("GET").uri(req.url.as_str());
         let mut headers = req.headers.clone();
@@ -1482,5 +1488,96 @@ mod tests {
         assert!(!left.exists() && kept.exists());
         assert!(stream.exists(), "a stream the system is still saving keeps its folder");
         let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+
+/// A picture request through the extensions' own client, following redirects here (each hop is sent, and given its cookies, on its own).
+pub fn fetch_through(net: &dyn holo_ext_wasm::net::Net, req: &Request) -> Result<Vec<u8>, String> {
+    let host = holo_ext_wasm::jar::host_of(&req.url).unwrap_or_else(|| "the site".into());
+    let mut url = req.url.clone();
+    for _ in 0..6 {
+        let r = holo_ext_wasm::net::Request { method: "GET".into(), url: url.clone(), headers: req.headers.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("accept-encoding") && !k.eq_ignore_ascii_case("host")).cloned().collect(), body: Vec::new() };
+        let response = net.send(&r)?;
+        if matches!(response.status, 301 | 302 | 303 | 307 | 308)
+            && let Some((_, loc)) = response.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("location"))
+        {
+            url = resolve_location(&url, loc);
+            continue;
+        }
+        if let Some(failure) = holo_ext_wasm::challenge::detect(&url, &response) {
+            return Err(failure.wire());
+        }
+        if response.status >= 400 {
+            return Err(format!("HTTP {} from {host}", response.status));
+        }
+        return Ok(response.body);
+    }
+    Err(format!("too many redirects from {host}"))
+}
+
+fn resolve_location(base: &str, loc: &str) -> String {
+    if loc.starts_with("http://") || loc.starts_with("https://") {
+        return loc.to_string();
+    }
+    let (scheme, rest) = base.split_once("://").unwrap_or(("https", base));
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    if let Some(p) = loc.strip_prefix("//") {
+        return format!("{scheme}://{p}");
+    }
+    if loc.starts_with('/') {
+        return format!("{scheme}://{auth}{loc}");
+    }
+    let dir = rest[auth.len()..].split(['?', '#']).next().unwrap_or("");
+    let dir = dir.rsplit_once('/').map_or("", |(d, _)| d);
+    let mut parts: Vec<&str> = dir.split('/').filter(|x| !x.is_empty()).collect();
+    let (path, tail) = loc.split_once(['?', '#']).map_or((loc, ""), |(p, _)| (p, &loc[p.len()..]));
+    let mut file = "";
+    for seg in path.split('/') {
+        match seg {
+            ".." => {
+                parts.pop();
+            }
+            "." | "" => {}
+            x => {
+                file = x;
+                parts.push(x);
+            }
+        }
+    }
+    let _ = file;
+    format!("{scheme}://{auth}/{}{tail}", parts.join("/"))
+}
+
+#[cfg(test)]
+mod fetch_through_tests {
+    use super::*;
+    use holo_ext_wasm::net::{Net, Request as NetRequest, Response};
+    use std::sync::Mutex;
+
+    struct Hops(Mutex<Vec<String>>);
+    impl Net for Hops {
+        fn send(&self, r: &NetRequest) -> Result<Response, String> {
+            self.0.lock().unwrap().push(r.url.clone());
+            Ok(match r.url.as_str() {
+                "https://a.example/x/p.jpg" => Response { status: 302, headers: vec![("Location".into(), "../y/q.jpg".into())], ..Default::default() },
+                "https://a.example/y/q.jpg" => Response { status: 302, headers: vec![("location".into(), "https://cdn.example/z.jpg".into())], ..Default::default() },
+                "https://cdn.example/z.jpg" => Response { status: 200, body: b"pic".to_vec(), ..Default::default() },
+                _ => Response { status: 404, ..Default::default() },
+            })
+        }
+    }
+
+    #[test]
+    fn a_picture_follows_redirects_hop_by_hop_through_the_extensions_client() {
+        let net = Hops(Mutex::default());
+        let req = Request { url: "https://a.example/x/p.jpg".into(), headers: vec![("Referer".into(), "https://a.example/".into())], ..Default::default() };
+        assert_eq!(fetch_through(&net, &req).unwrap(), b"pic");
+        assert_eq!(net.0.lock().unwrap().len(), 3, "each hop is its own request (and so gets its own cookies)");
+        let missing = Request { url: "https://a.example/none".into(), ..Default::default() };
+        assert_eq!(fetch_through(&net, &missing).unwrap_err(), "HTTP 404 from a.example");
+        assert_eq!(resolve_location("https://a.example/x/y?q=1", "z.jpg"), "https://a.example/x/z.jpg");
+        assert_eq!(resolve_location("https://a.example/x/y", "/r"), "https://a.example/r");
+        assert_eq!(resolve_location("https://a.example/x/y", "//c.example/r"), "https://c.example/r");
     }
 }
