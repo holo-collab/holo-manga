@@ -170,9 +170,7 @@ impl Gfx {
 /// What the player screens were last told about the video (so each is said once).
 #[derive(Default)]
 struct VideoSaid {
-    failed: bool,
-    ended: bool,
-    at_ms: u64,
+    events: crate::playback::Events,
     tracks_at_ms: u64,
     /// Whether a sound track was last logged for this video.
     sound: Option<bool>,
@@ -319,7 +317,13 @@ pub fn activity(on: bool) {
 pub fn background() {
     with_app(|app| {
         log::info!("BACKGROUND frames={}", app.frames);
+        if let Some(v) = app.video.as_ref() {
+            let st = crate::playback::Engine::snapshot(v);
+            app.state.on_playback_state(st.playing, st.buffering, st.pos_ms, st.dur_ms, st.w, st.h, &app.db);
+        }
+        app.state.on_closing(&app.db);
         crate::probe::brightness(-1.0);
+        log::info!("video: background progress saved and brightness restored");
         // As on Android, leaving the app locks the private library again.
         if app.state.private_unlocked {
             app.state.lock_private_library(&app.db);
@@ -725,21 +729,24 @@ impl App {
                 log::info!("video: opened {} (headers: {})", url.chars().take(160).collect::<String>(), headers.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", "));
                 self.video = Some(v);
                 self.video_said.opened_ms = now_ms();
-                ui.keep_awake(true);
+                crate::playback::opened(ui);
             }
-            None => self.state.on_playback_error("The video address isn't valid"),
+            None => {
+                crate::playback::exited(ui);
+                self.state.on_playback_error("The video address isn't valid");
+            }
         }
         self.dirty = true;
     }
 
     fn stop_video(&mut self, ui: &Ui) {
+        crate::playback::exited(ui);
         if self.video.take().is_some() {
             log::info!("video: closed");
             crate::video::caption("", 0.0, 0.0);
             if let Some(g) = self.gfx.as_mut() {
                 g.pages.remove(&g.gl, draw_ui::VIDEO_FRAME);
             }
-            ui.keep_awake(false);
         }
         self.dirty = true;
     }
@@ -748,7 +755,7 @@ impl App {
     fn poll_video(&mut self) {
         let Some(v) = self.video.as_mut() else { return };
         let now = now_ms();
-        let st = v.state();
+        let st = crate::playback::Engine::snapshot(v);
         if st.pos_ms > 0 {
             self.play_pos = st.pos_ms;
         }
@@ -762,31 +769,22 @@ impl App {
             && let Some((url, headers)) = self.play_open.clone()
         {
             log::info!("video: Apple's player said '{why}'; the fallback player takes over at {} ms", self.play_pos);
+            // Closing the old engine deactivates its audio session. Do that before
+            // the fallback opens and activates the replacement session.
+            self.video = None;
             if let Some(mut nv) = crate::video::Video::open_fallback(&url, &headers, self.play_pos, &self.play_audio) {
                 nv.set_audio_names(self.play_audio_names.clone());
                 self.video = Some(nv);
                 self.video_said = VideoSaid { opened_ms: now, ..VideoSaid::default() };
-                self.dirty = true;
-                return;
+            } else {
+                crate::uikit::with_ui(|ui| crate::playback::exited(ui));
+                self.state.on_playback_error("The fallback player couldn't start this video");
             }
-        }
-        if let Some(why) = st.failed {
-            if !self.video_said.failed {
-                self.video_said.failed = true;
-                log::info!("video: failed: {why}");
-                self.state.on_playback_error(&why);
-                self.dirty = true;
-            }
-        } else if st.ended || now >= self.video_said.at_ms + 250 || self.video_said.ended != st.ended {
-            self.video_said.at_ms = now;
-            self.state.on_playback_state(st.playing, st.buffering, st.pos_ms, st.dur_ms, st.w, st.h, &self.db);
-            if st.ended && !self.video_said.ended {
-                self.video_said.ended = true;
-                self.state.on_playback_completed(&self.db);
-            }
-            self.video_said.ended = st.ended;
             self.dirty = true;
+            return;
         }
+        self.video_said.events.report_state(&st, now, &mut self.state, &self.db);
+        self.dirty = true;
         if let Some(line) = v.stats()
             && now >= self.video_said.stats_at_ms + 10_000
         {
@@ -1907,8 +1905,10 @@ pub fn start() {
     // Test aid: `--play-url=URL` opens the player on one video address (no extension involved).
     if let Some(url) = arg("--play-url=") {
         let manga = manga_core::model::MangaItem { title: "Test video".into(), ..Default::default() };
-        let episode = manga_core::model::ChapterItem { name: "Episode 1".into(), url: "test".into(), ..Default::default() };
-        app.state.open_player(manga, vec![episode], 0);
+        // `--play-episodes=N` gives the title N episodes (each plays the same address), to reach "next episode".
+        let count = arg("--play-episodes=").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).max(1);
+        let episodes: Vec<_> = (1..=count).map(|n| manga_core::model::ChapterItem { name: format!("Episode {n}"), url: format!("test{n}"), chapter_number: n as f32, ..Default::default() }).collect();
+        app.state.open_player(manga, episodes, 0);
         app.state.cmds.clear();
         // `--play-resume=MS` starts where an earlier watching stopped.
         if let (Some(p), Some(ms)) = (app.state.player.as_mut(), arg("--play-resume=").and_then(|v| v.parse::<i64>().ok())) {
@@ -1975,4 +1975,12 @@ pub fn start() {
     app.host.start_translation(&app.state);
     APP.with(|a| *a.borrow_mut() = Some(app));
     uikit::with_ui(|ui| ui.kick());
+}
+
+impl crate::playback::Screen for Ui {
+    fn awake(&self, on: bool) { self.keep_awake(on); }
+    fn restore_brightness(&self) {
+        crate::probe::brightness(-1.0);
+        log::info!("video: brightness restored");
+    }
 }

@@ -273,7 +273,7 @@ fn thread_io() -> (u64, u64) {
 
 #[test]
 fn switching_between_manga_and_anime_does_no_slow_disk_work_and_asks_for_nothing() {
-    let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(".cache/bs3-probe");
+    let dir = std::env::temp_dir().join(format!("holo-bs3-probe-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let (db, mut st) = big_library(500, 12, &dir);

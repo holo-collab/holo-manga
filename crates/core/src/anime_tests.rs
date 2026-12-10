@@ -432,6 +432,7 @@ fn a_chapter_being_sharpened_is_read_online_meanwhile() {
 #[test]
 fn a_sharpened_chapter_is_not_upscaled_again_while_reading() {
     let dir = std::env::temp_dir().join(format!("sharpened-read-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let (db, mut st, ch) = downloaded_manga_chapter(true, 0);
     st.on_chapter_download_done(ch.id, dir.to_string_lossy().into_owned(), None, &db);
@@ -440,6 +441,7 @@ fn a_sharpened_chapter_is_not_upscaled_again_while_reading() {
     assert!(!st.reader_chapter_presharpened(), "no marker yet");
     std::fs::write(dir.join(crate::sharpen::MARKER), "2x").unwrap();
     assert!(st.reader_chapter_presharpened());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

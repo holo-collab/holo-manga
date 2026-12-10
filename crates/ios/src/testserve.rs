@@ -29,7 +29,28 @@ fn one(mut c: TcpStream, dir: &Path) {
         let _ = c.write_all(b"HTTP/1.1 400 Bad\r\nContent-Length: 0\r\n\r\n");
         return;
     }
-    match std::fs::read(dir.join(&path)) {
+    // Test behaviours by folder: `guard/` refuses a request that lacks the header a source would send (and logs what
+    // it saw); `slow/` answers only after 40 s; `stall/` sends half of the file, then nothing.
+    let header = |name: &str| head.lines().skip(1).find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()));
+    if path.starts_with("guard/") {
+        let ok = header("x-test").as_deref() == Some("abc");
+        log::info!("serve: {path} range={} x-test={} -> {}", header("range").is_some(), header("x-test").is_some(), if ok { 200 } else { 403 });
+        if !ok {
+            let _ = c.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            return;
+        }
+    }
+    if path.starts_with("slow/") {
+        std::thread::sleep(std::time::Duration::from_secs(40));
+    }
+    let file = path.strip_prefix("guard/").or_else(|| path.strip_prefix("slow/")).or_else(|| path.strip_prefix("stall/")).unwrap_or(&path).to_string();
+    match std::fs::read(dir.join(&file)) {
+        Ok(b) if path.starts_with("stall/") => {
+            let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", b.len()).as_bytes());
+            let _ = c.write_all(&b[..b.len() / 2]);
+            let _ = c.flush();
+            std::thread::sleep(std::time::Duration::from_secs(90));
+        }
         Ok(b) => {
             // A player asks for pieces of a file (and seeks) with Range: answered as a real server does.
             let range = head

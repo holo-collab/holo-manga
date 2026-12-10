@@ -295,7 +295,14 @@ void *hm_open(const char *url, const char *headers, int64_t resume_ms, const cha
         }
         NSMutableArray *hs = [NSMutableArray array];
         for (NSString *line in [[NSString stringWithUTF8String:headers] componentsSeparatedByString:@"\n"]) {
-            if ([line rangeOfString:@": "].location != NSNotFound) [hs addObject:line];
+            NSRange sep = [line rangeOfString:@": "];
+            if (sep.location == NSNotFound) continue;
+            NSString *key = [[line substringToIndex:sep.location] lowercaseString];
+            NSString *value = [line substringFromIndex:sep.location + sep.length];
+            // libavformat's nested HLS requests also use these network options.
+            if ([key isEqualToString:@"user-agent"]) set_str(s, "user-agent", value.UTF8String);
+            else if ([key isEqualToString:@"referer"]) set_str(s, "referrer", value.UTF8String);
+            else [hs addObject:line];
         }
         set_list(s, "http-header-fields", hs);
         NSMutableArray *as = [NSMutableArray array];
@@ -303,11 +310,11 @@ void *hm_open(const char *url, const char *headers, int64_t resume_ms, const cha
             if (u.length) [as addObject:u];
         }
         set_list(s, "audio-files", as);
-        if (mpv_initialize(s->m) < 0) return NULL;
+        if (mpv_initialize(s->m) < 0) { mpv_terminate_destroy(s->m); return NULL; }
         mpv_request_log_messages(s->m, "warn");
         mpv_observe_property(s->m, 0, "sub-text", MPV_FORMAT_STRING);
         s->gl = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
-        if (!s->gl) return NULL;
+        if (!s->gl) { mpv_terminate_destroy(s->m); return NULL; }
         __block int rcok = -1;
         dispatch_sync(s->q, ^{
             [EAGLContext setCurrentContext:s->gl];
@@ -315,7 +322,7 @@ void *hm_open(const char *url, const char *headers, int64_t resume_ms, const cha
             mpv_render_param p[] = {{MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_API_TYPE_OPENGL}, {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &init}, {0}};
             rcok = mpv_render_context_create(&s->rc, s->m, p);
         });
-        if (rcok < 0) return NULL;
+        if (rcok < 0) { mpv_terminate_destroy(s->m); return NULL; }
         void *retained = (void *)CFBridgingRetain(s);
         mpv_render_context_set_update_callback(s->rc, on_update, retained);
         s->events = [[NSThread alloc] initWithBlock:^{ event_loop(s); }];
@@ -337,6 +344,9 @@ void hm_close(void *h) {
     if (!h) return;
     HoloMpv *s = (HoloMpv *)CFBridgingRelease(h);
     s->closing = 1;
+    // The event reader must leave mpv before its handle is destroyed.
+    mpv_wakeup(s->m);
+    while (s->events && !s->events.isFinished) [NSThread sleepForTimeInterval:0.001];
     mpv_render_context_set_update_callback(s->rc, NULL, NULL);
     dispatch_sync(s->q, ^{
         [EAGLContext setCurrentContext:s->gl];
@@ -412,7 +422,7 @@ void hm_state(void *h, HvState *o) {
     o->h = (int)hh;
     o->ended = get_f(s, "eof-reached");
     int paused = get_f(s, "pause");
-    o->playing = !paused && !o->ended;
+    o->playing = !paused && !o->ended && !o->failed;
     o->buffering = o->playing && !o->failed && (get_f(s, "paused-for-cache") || get_f(s, "core-idle"));
     if (o->playing && pos > 3.0) {
         char *a = mpv_get_property_string(s->m, "current-tracks/audio/id");

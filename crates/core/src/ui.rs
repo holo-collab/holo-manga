@@ -6171,6 +6171,7 @@ impl AppState {
         self.close_jump_list();
         self.torrent_close();
         self.player_progress(db, true);
+        if self.converted_extensions { log::info!("video: progress saved before leaving player"); }
         if let Some(p) = self.player.take() {
             self.screen = p.return_to;
         }
@@ -7086,6 +7087,9 @@ impl AppState {
         p.buffering = false;
         p.playing = false;
         p.wait_since = None;
+        if self.converted_extensions {
+            log::info!("video: source wait expired; slow-source card shown");
+        }
         self.needs_redraw = true;
         true
     }

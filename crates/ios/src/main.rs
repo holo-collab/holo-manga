@@ -19,6 +19,7 @@ mod bars;
 mod cmds;
 mod episodes;
 mod fallback;
+mod playback;
 mod bg;
 mod testserve;
 mod privacy;

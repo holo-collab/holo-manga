@@ -40,23 +40,7 @@ unsafe extern "C" {
     fn hv_frame(h: *mut c_void, dst: *mut u8, cap: usize, w: *mut c_int, h: *mut c_int) -> c_int;
 }
 
-/// Where the player is.
-#[derive(Clone, Debug, PartialEq)]
-pub struct State {
-    pub playing: bool,
-    pub buffering: bool,
-    pub pos_ms: i64,
-    pub dur_ms: i64,
-    pub w: i32,
-    pub h: i32,
-    pub ended: bool,
-    /// Why it cannot play, when it cannot.
-    pub failed: Option<String>,
-    /// Whether the stream or file holds a sound track (None until known).
-    pub sound: Option<bool>,
-    /// The newest line of the system's error log for this stream (empty when none).
-    pub note: String,
-}
+pub use crate::playback::State;
 
 /// One picture, as RGBA.
 pub struct Frame {
@@ -92,7 +76,7 @@ impl Video {
     fn open_with(url: &str, headers: &[(String, String)], resume_ms: i64, master: Option<&str>) -> Option<Video> {
         let m = CString::new(master.unwrap_or("").replace('\0', "")).ok()?;
         let u = CString::new(url.replace('\0', "")).ok()?;
-        let hs = CString::new(headers.iter().map(|(k, v)| format!("{}: {}", k.replace(['\n', '\r'], " "), v.replace(['\n', '\r'], " "))).collect::<Vec<_>>().join("\n")).ok()?;
+        let hs = CString::new(crate::playback::header_lines(headers)).ok()?;
         // Safety: called on the main thread with valid strings.
         let h = unsafe { hv_open(u.as_ptr(), hs.as_ptr(), resume_ms, m.as_ptr()) };
         (!h.is_null()).then_some(Video { h, mpv: false, buf: Vec::new(), audio_names: Vec::new() })
@@ -106,7 +90,7 @@ impl Video {
     /// Starts the fallback player (libmpv) on `url`, with the request headers and any separate sound files.
     pub fn open_fallback(url: &str, headers: &[(String, String)], resume_ms: i64, audio: &[String]) -> Option<Video> {
         let u = CString::new(url.replace('\0', "")).ok()?;
-        let hs = CString::new(headers.iter().map(|(k, v)| format!("{}: {}", k.replace(['\n', '\r'], " "), v.replace(['\n', '\r'], " "))).collect::<Vec<_>>().join("\n")).ok()?;
+        let hs = CString::new(crate::playback::header_lines(headers)).ok()?;
         let au = CString::new(audio.iter().map(|a| a.replace(['\n', '\r', '\0'], "")).collect::<Vec<_>>().join("\n")).ok()?;
         // Safety: main thread, valid strings.
         let h = unsafe { hm_open(u.as_ptr(), hs.as_ptr(), resume_ms, au.as_ptr()) };
@@ -223,4 +207,8 @@ pub fn caption(text: &str, bottom: f64, width: f64) {
         // Safety: main thread, valid string.
         unsafe { hv_caption(t.as_ptr(), bottom, width) }
     }
+}
+
+impl crate::playback::Engine for Video {
+    fn snapshot(&self) -> State { self.state() }
 }

@@ -894,6 +894,7 @@ impl AppState {
         self.player_progress(db, true);
         let Some(p) = self.player.as_ref() else { return };
         let Some(i) = p.next_episode_index() else { return };
+        if self.converted_extensions { log::info!("video: next episode requested"); }
         let (m, eps) = (p.manga.clone(), p.episodes.clone());
         self.open_player(m, eps, i);
     }
