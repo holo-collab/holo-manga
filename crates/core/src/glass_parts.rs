@@ -363,18 +363,10 @@ pub const TEXT_CARD_BUTTON_DP: f32 = BTN_ROW_DP;
 /// The card's height: padding, three lines, the gap, the buttons, padding.
 pub const TEXT_CARD_H_DP: f32 = TEXT_CARD_BASELINE_DP + 2.0 * TEXT_CARD_LINE_DP + TEXT_TO_BUTTONS_DP + TEXT_CARD_BUTTON_DP + TEXT_CARD_PAD_DP;
 
-/// The Extensions summary card (updates, what is needed, the count): its name's and its grey
-/// line's baselines from the card's top, set so the two lines sit centred in the card, as the rows'
-/// text does.
-/// It is a text card like the repositories page's: the same 16 dp from the top to the name's capitals.
-pub const SUMMARY_TITLE_BASE_DP: f32 = TEXT_CARD_BASELINE_DP;
-pub const SUMMARY_SUB_BASE_DP: f32 = SUMMARY_TITLE_BASE_DP + TEXT_CARD_LINE_DP;
-/// How far under its baseline the 13 dp grey line's ink is taken to hang: a line of digits and
-/// short letters ends 0.4 under it, one with tails (g, p, y) 2.7; halfway puts both within 1.1 dp
-/// of the 16 dp at the top.
-pub const SUMMARY_DESC_DP: f32 = 0.0;
-/// The card's height: the two lines, then the same 16 dp under the grey line's lowest letters.
-pub const SUMMARY_H_DP: f32 = SUMMARY_SUB_BASE_DP + SUMMARY_DESC_DP + TEXT_CARD_PAD_DP;
+/// The Extensions summary card (updates, what is needed, the count): the same 76 dp tile row
+/// as a Browse site row so its 44 dp puzzle tile keeps the shared 16 dp corner clearance inside the
+/// 26 dp rounded card.
+pub const SUMMARY_H_DP: f32 = TILE_ROW_DP;
 
 /// Where the thin progress bar of a download row starts, from the row's top (dp). The name, the
 /// grey line and the bar (6 under the line, 4 high) are one block centred in the row; the bar's

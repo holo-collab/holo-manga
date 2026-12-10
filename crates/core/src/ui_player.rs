@@ -84,7 +84,7 @@ impl AppState {
         if self.modern() {
             return self.player_top_back();
         }
-        Rect::new(0.0, self.top_ins, 64.0 * d, 64.0 * d)
+        Rect::new(self.left_ins, self.top_ins, 64.0 * d, 64.0 * d)
     }
 
     /// The padlock that stops stray touches; a computer's mouse doesn't need it.
@@ -98,7 +98,7 @@ impl AppState {
             let bar = self.player_top_bar();
             return self.player_top_box(bar.x + bar.w - MEDIA_PAD_DP * d - MEDIA_BTN_DP * d, MEDIA_BTN_DP * d);
         }
-        Rect::new(self.width - 60.0 * d, self.top_ins + 8.0 * d, 48.0 * d, 48.0 * d)
+        Rect::new(self.width - self.right_ins - 60.0 * d, self.top_ins + 8.0 * d, 48.0 * d, 48.0 * d)
     }
 
     /// A computer's full-screen button, last in the top bar (Classic: where the padlock sits
@@ -118,7 +118,7 @@ impl AppState {
 
     /// Folded phones get a narrower quality button showing only "1080p".
     pub fn player_narrow_bar(&self) -> bool {
-        self.width / self.density.max(0.1) < 480.0
+        (self.width - self.left_ins - self.right_ins) / self.density.max(0.1) < 480.0
     }
 
     pub fn player_quality_rect(&self) -> Rect {
@@ -127,7 +127,7 @@ impl AppState {
         if self.modern() {
             return Rect::new(0.0, 0.0, 0.0, 0.0); // Modern: quality lives in the settings list
         }
-        Rect::new(self.width - 70.0 * d - w, self.top_ins + 12.0 * d, w, 40.0 * d)
+        Rect::new(self.width - self.right_ins - 70.0 * d - w, self.top_ins + 12.0 * d, w, 40.0 * d)
     }
 
     /// Modern: the settings button, last in the top bar. It opens the list that holds quality,
@@ -245,14 +245,16 @@ impl AppState {
             return self.player_seekbar_modern();
         }
         let d = self.density;
-        Rect::new(24.0 * d, self.height - self.bot_ins - 64.0 * d, self.width - 48.0 * d, 40.0 * d)
+        let left_x = self.left_ins + 24.0 * d;
+        let right_x = self.width - self.right_ins - 24.0 * d;
+        Rect::new(left_x, self.height - self.bot_ins - 64.0 * d, (right_x - left_x).max(40.0), 40.0 * d)
     }
 
     /// Episode buttons sit above the seek bar's time labels (Classic; Modern has them in the
     /// settings list).
     pub fn player_next_rect(&self) -> Rect {
         let d = self.density;
-        Rect::new(self.width - 24.0 * d - 128.0 * d, self.height - self.bot_ins - 140.0 * d, 128.0 * d, 40.0 * d)
+        Rect::new(self.width - self.right_ins - 24.0 * d - 128.0 * d, self.height - self.bot_ins - 140.0 * d, 128.0 * d, 40.0 * d)
     }
 
     /// How far the subtitle picture is lifted while the controls show, so its bottom stands
@@ -330,19 +332,20 @@ impl AppState {
 
     pub fn player_prev_rect(&self) -> Rect {
         let d = self.density;
-        Rect::new(24.0 * d, self.height - self.bot_ins - 140.0 * d, 128.0 * d, 40.0 * d)
+        Rect::new(self.left_ins + 24.0 * d, self.height - self.bot_ins - 140.0 * d, 128.0 * d, 40.0 * d)
     }
 
     pub fn player_drawer_rect(&self) -> Rect {
         let d = self.density;
-        let w = (360.0 * d).min(self.width * 0.85);
+        let avail = (self.width - self.left_ins - self.right_ins).max(1.0);
+        let w = (360.0 * d).min(avail * 0.85);
         if self.modern() {
-            // A glass panel 16 in from the edges, like the bars.
-            let (right, top) = (16.0 * d, self.top_ins + 16.0 * d);
-            let w = (360.0 * d).min(self.width - 2.0 * right);
+            // A glass panel 16 in from the edges (clear of side safe areas), like the bars.
+            let (right, top) = (self.right_ins + 16.0 * d, self.top_ins + 16.0 * d);
+            let w = (360.0 * d).min((avail - 32.0 * d).max(1.0));
             return Rect::new(self.width - right - w, top, w, (self.height - self.bot_ins - 16.0 * d - top).max(1.0));
         }
-        Rect::new(self.width - w, 0.0, w, self.height)
+        Rect::new(self.width - self.right_ins - w, 0.0, w, self.height)
     }
 
     pub fn player_drawer_row_rect(&self, i: usize) -> Rect {
@@ -399,12 +402,13 @@ impl AppState {
     /// The "can't play" message; a tap on it tries again.
     pub fn player_error_rect(&self) -> Rect {
         // Hugs its content like the shared alert: a comfortable fixed width, never wider than the
-        // screen less the standard margins, centred.
+        // screen less the standard margins and side safe areas, centred.
         let d = self.density;
-        let bw = (self.width - 32.0 * d).min(320.0 * d);
+        let avail = (self.width - self.left_ins - self.right_ins).max(1.0);
+        let bw = (avail - 32.0 * d).min(320.0 * d);
         // The reason wraps; the card has a line's room more for each line after the first.
         let h = (140.0 + PLAYER_ERROR_LINE_DP * (self.player_error_lines() - 1) as f32) * d;
-        Rect::new((self.width - bw) * 0.5, self.height * 0.5 - h * 0.5, bw, h)
+        Rect::new(self.left_ins + (avail - bw) * 0.5, self.height * 0.5 - h * 0.5, bw, h)
     }
 
     /// How many lines the reason takes (the drawing measures it and tells the card).

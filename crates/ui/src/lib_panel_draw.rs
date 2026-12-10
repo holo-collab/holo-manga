@@ -37,7 +37,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
 
     let pad = gp::SHEET_CONTENT_DP * d;
     // The lines between rows start at the words and stop the content inset short of the sheet's edge.
-    let rule = |batch: &mut Batch, row: Rect| batch.rect(Rect::new(row.x + pad, row.y, row.w - 2.0 * pad, d), Rgba::hex(pal.row_div), 0.0);
+    let rule = |batch: &mut Batch, row: Rect| crate::parts::draw_divider(batch, pal, d, row.x + pad, row.x + row.w - pad, row.y);
     let label = |r: &mut Renderer, batch: &mut Batch, row: Rect, text: &str, col: Rgba, room: f32| {
         r.text(gl, batch, text, row.x + pad, label_baseline_of(row.y, row.h, em), em, room, col, weight);
     };
@@ -95,7 +95,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
                 rule(batch, row);
                 label(r, batch, row, text, ink, room - gp::SWITCH_W_DP * d);
                 let sw = Rect::new(row.x + row.w - pad - gp::SWITCH_W_DP * d, row.y + (row.h - gp::SWITCH_H_DP * d) * 0.5, gp::SWITCH_W_DP * d, gp::SWITCH_H_DP * d);
-                glass::draw_switch(batch, pal, d, sw, on);
+                crate::parts::draw_switch(batch, pal, d, sw, on);
             }
         }
     }

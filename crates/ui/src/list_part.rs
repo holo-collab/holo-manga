@@ -90,7 +90,10 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let cw = r.measure(spec.count, cem, f.panel.w * 0.5, pal.weight(Role::RowDesc));
     // The heading, and the count at the other end, both the corner gap from the panel's side.
     let count_x = f.panel.x + f.panel.w - gp::SIDE_DP * d - cw;
-    if let Some(bar) = f.bar {
+    if let Some(mut bar) = f.bar {
+        if !spec.count.is_empty() {
+            bar.title_w = bar.title_w.min((count_x - bar.title_x - 8.0 * d).max(1.0));
+        }
         crate::sheet_bar::draw_sheet_bar_with(gl, r, batch, st, pal, &bar, spec.title, spec.bar_fill, spec.bar_under, spec.ends);
         r.text(gl, batch, spec.count, count_x, label_baseline(bar.close.y, bar.close.h, cem), cem, cw + 2.0, soft, pal.weight(Role::RowDesc));
     } else {
@@ -139,22 +142,16 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
             continue;
         }
         if item.current {
-            // The bar is cut by pixels too: a flat edge where the list cuts it, round elsewhere.
-            let (y0, y1) = (g.hl.y.max(top), (g.hl.y + g.hl.h).min(foot));
-            if y1 > y0 {
-                let round = if pal.round { gp::LIST_HL_R_DP * d } else { 0.0 };
-                let (rt, rb) = (if g.hl.y < top { 0.0 } else { round }, if g.hl.y + g.hl.h > foot { 0.0 } else { round });
-                batch.rect_tb(Rect::new(g.hl.x, y0, g.hl.w, y1 - y0), glass::on_fill(pal), rt, rb);
-            }
+            crate::parts::draw_row_highlight(batch, pal, d, g.hl, glass::on_fill(pal), gp::LIST_HL_R_DP, Some((top, foot)));
         }
         let from = batch.len();
         // The kit hides a separator next to a selection; the first row has none above it.
         let beside = item.current || (i > 0 && ((spec.line)(i - 1).current || (spec.line)(i - 1).heading || (spec.line)(i - 1).quiet));
         if i > 0 && !beside {
-            batch.rect(g.divider, Rgba::hex(pal.row_div), 0.0);
+            crate::parts::draw_divider(batch, pal, d, g.divider.x, g.divider.x + g.divider.w, g.divider.y);
         }
         if item.current {
-            glass::draw_tick(batch, pal, d, g.tick.x + g.tick.w * 0.5, g.tick.y + g.tick.h * 0.5, true);
+            crate::parts::draw_tick(batch, pal, d, g.tick.x + g.tick.w * 0.5, g.tick.y + g.tick.h * 0.5, true);
         }
         if item.downloaded {
             glass::draw_downloaded_mark(batch, pal, d, g.mark.x + g.mark.w * 0.5, g.mark.y + g.mark.h * 0.5);
@@ -212,7 +209,7 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         }
         if let Some(e) = end_box {
             match item.end {
-                ListEnd::Chevron => crate::draw_ui::draw_row_chevron(batch, pal, d, e),
+                ListEnd::Chevron => crate::parts::draw_row_chevron(batch, pal, d, e),
                 ListEnd::Button(w) => crate::parts::draw_nested_button(gl, r, batch, pal, d, e, w, manga_core::ui::ui_parts::ButtonKind::Tinted, false),
                 ListEnd::None => {}
             }

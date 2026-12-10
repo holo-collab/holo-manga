@@ -420,6 +420,8 @@ pub struct Geometry {
     pub scale: f32,
     pub top: f32,
     pub bottom: f32,
+    pub left: f32,
+    pub right: f32,
 }
 
 fn color(rgb: u32) -> Retained<UIColor> {
@@ -533,7 +535,7 @@ impl Ui {
         if self.view.contentScaleFactor() != scale {
             self.view.setContentScaleFactor(scale);
         }
-        Geometry { w: b.size.width as f32, h: b.size.height as f32, scale: scale as f32, top: i.top as f32, bottom: i.bottom as f32 }
+        Geometry { w: b.size.width as f32, h: b.size.height as f32, scale: scale as f32, top: i.top as f32, bottom: i.bottom as f32, left: i.left as f32, right: i.right as f32 }
     }
 
     /// The layer the drawing engine draws into.

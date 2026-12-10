@@ -1060,6 +1060,8 @@ pub struct AppState {
     pub height: f32,
     pub density: f32,
     pub top_ins: f32,
+    pub left_ins: f32,
+    pub right_ins: f32,
     /// The top inset the host set, kept apart from what `fit_frame` wrote over it, and the
     /// value `fit_frame` last wrote, so a changed `top_ins` is known to come from the host.
     host_top_ins: f32,
@@ -1496,6 +1498,7 @@ pub struct AppState {
     pub shift_down: bool,
     /// The reader's settings list is open.
     pub reader_sheet_open: bool,
+    pub reader_sheet_scroll: f32,
     /// The chapter (or episode) list of the reader (or player) is open: what it lists, how far
     /// it is scrolled, the glide after a flick, and the finger on it.
     pub jump_open: bool,
@@ -1743,6 +1746,8 @@ impl AppState {
             height: 2160.0,
             density: density.max(1.0),
             top_ins: 0.0,
+            left_ins: 0.0,
+            right_ins: 0.0,
             host_top_ins: 0.0,
             host_bot_ins: 0.0,
             fit_bot_ins: 0.0,
@@ -1978,6 +1983,7 @@ impl AppState {
             chapter_selection: None,
             shift_down: false,
             reader_sheet_open: false,
+            reader_sheet_scroll: 0.0,
             jump_open: false,
             jump_list: None,
             pre_pick: None,
@@ -7502,6 +7508,14 @@ impl AppState {
                     }
                     self.touch.last_y = y;
                 }
+                // A short screen's reader settings sheet follows the finger.
+                if self.touch.active && self.reader_sheet_open && self.screen == Screen::Reader {
+                    let dy = y - self.touch.last_y;
+                    if self.touch.moved {
+                        self.reader_sheet_scroll = (self.reader_sheet_scroll - dy).clamp(0.0, self.reader_sheet_max_scroll());
+                    }
+                    self.touch.last_y = y;
+                }
             }
             1 => {
                 if !self.touch.active || self.pinching {
@@ -9507,7 +9521,9 @@ impl AppState {
         }
         let d = self.density;
         let top = self.height - self.bot_ins - 74.0 * d;
-        Rect::new(60.0 * d, top + 10.0 * d, (self.width - 120.0 * d).max(40.0), 32.0 * d)
+        let left_x = self.left_ins + 60.0 * d;
+        let right_x = self.width - self.right_ins - 60.0 * d;
+        Rect::new(left_x, top + 10.0 * d, (right_x - left_x).max(40.0), 32.0 * d)
     }
 
     /// The page under a finger at `x` along the bar, following the reading direction.
@@ -10894,3 +10910,6 @@ mod updates_read_state_tests;
 #[cfg(test)]
 #[path = "question_window_tests.rs"]
 mod question_window_tests;
+#[cfg(all(test, feature = "samples"))]
+#[path = "screen_shape_tests.rs"]
+mod screen_shape_tests;

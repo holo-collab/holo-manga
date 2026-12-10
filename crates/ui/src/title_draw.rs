@@ -16,7 +16,7 @@ use manga_platform::render::Renderer;
 use crate::draw_ui::{bar_glass, bg, control_glass, wrap_lines};
 use crate::glass::{self, Fill, LineIcon};
 use crate::palette::{palette, Palette, Role};
-use crate::parts::draw_book_mark;
+use crate::parts::draw_cover_thumb;
 
 const FILTER_LIT: f32 = 1.0;
 
@@ -51,13 +51,9 @@ pub(crate) fn draw_title_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch:
 /// The cover: placeholder, the book mark, then the picture once it is in.
 fn draw_cover(r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, key: &str) {
     let d = st.density;
-    let rad = pal.r_cover * d;
-    batch.rect(rect, Rgba::hex(pal.placeholder), rad);
-    if let Some(uv) = r.icon_uv(key) {
-        batch.image(rect, uv, rad, 1.0);
+    if draw_cover_thumb(r, batch, pal, rect, pal.r_cover * d, key) {
         return;
     }
-    draw_book_mark(batch, pal, rect);
     let ask = st.detail_manga.as_ref().map(|m| (m.source_id, m.thumbnail_url.clone()));
     if let Some((sid, url)) = ask {
         st.request_cover_if_needed(sid, key, &url);
@@ -68,7 +64,7 @@ fn draw_cover(r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Pale
 #[allow(clippy::too_many_arguments)]
 fn draw_icon_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, label: &str, ink: Rgba, icon: impl FnOnce(&mut Batch, f32, f32)) {
     let d = st.density;
-    glass::draw_button_body(batch, pal, d, rect, None);
+    crate::parts::draw_button_body(batch, pal, d, rect, None);
     let (em, weight) = (pal.px(Role::Button, d), pal.weight(Role::Button));
     // The words get everything but the icon, its gap and a few dp at each side.
     let room = (rect.w - 2.0 * 4.0 * d - 26.0 * d).max(8.0);
@@ -129,7 +125,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
 
     // Continue (the page's one main action), or "You're up to date".
     if let (Some(main), Some((start, end))) = (f.main, view.main.as_ref()) {
-        glass::draw_button_body(batch, pal, d, main, Some(pal.main));
+        crate::parts::draw_button_body(batch, pal, d, main, Some(pal.main));
         let (em, weight) = (pal.px(Role::PrimaryButton, d), pal.weight(Role::PrimaryButton));
         let room = (main.w - 2.0 * 20.0 * d - 26.0 * d).max(8.0);
         let key = st.title_text_key(3, room, em);
@@ -217,7 +213,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     } else {
         let _ = write!(buf, "{} {}", view.rows.len(), if view.rows.len() == 1 { unit.trim_end_matches('s') } else { unit });
     }
-    glass::draw_label(gl, r, batch, pal, d, cl, f.label.y, cw - 2.0 * gp::LABEL_X_DP * d - 44.0 * d, &buf);
+    crate::parts::draw_section_label_box(gl, r, batch, pal, d, cl, f.label.y, cw - 2.0 * gp::LABEL_X_DP * d - 44.0 * d, &buf);
     if !picking_now {
         let lit = st.detail_filter_active() || st.title_menu == Some(TitleMenu::Filter);
         let fc = if lit { Rgba::hex(pal.accent) } else { sub };
@@ -236,11 +232,11 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
             let lines = view.rows.len().saturating_sub(c * per_col).min(per_col);
             if lines > 0 {
                 let x = f.card.x + c as f32 * (f.col_w + f.gap);
-                batch.rect(Rect::new(x, f.card.y, f.col_w, lines as f32 * f.row_h), Rgba::hex(pal.card), pal.r_card * d);
+                crate::parts::draw_card(batch, pal, d, Rect::new(x, f.card.y, f.col_w, lines as f32 * f.row_h));
             }
         }
     } else {
-        batch.rect(f.card, Rgba::hex(pal.card), pal.r_card * d);
+        crate::parts::draw_card(batch, pal, d, f.card);
     }
     if view.rows.is_empty() {
         let msg = st.title_empty_words();
@@ -271,7 +267,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
             // The kit's line starts at the words and stops short of the card's edge; Classic's
             // runs the row's whole width.
             let (x0, x1) = if pal.round { (g.text_x, g.row.x + g.row.w - gp::ROW_PAD_X_DP * d) } else { (g.row.x, g.row.x + g.row.w) };
-            batch.rect(Rect::new(x0, g.row.y, (x1 - x0).max(0.0), d), Rgba::hex(pal.row_div), 0.0);
+            crate::parts::draw_divider(batch, pal, d, x0, x1, g.row.y);
         }
         draw_row_lead_end(batch, st, pal, &g, ch.id, st.chapter_end(ch), picking);
         // The name (grey once read) and the line under it: the date, then the state.
@@ -309,7 +305,7 @@ fn draw_row_lead_end(batch: &mut Batch, st: &AppState, pal: &Palette, g: &TitleR
     let d = st.density;
     if picking {
         if let Some(l) = g.lead {
-            glass::draw_tick(batch, pal, d, l.x + l.w * 0.5, l.y + l.h * 0.5, st.chapter_is_selected(id));
+            crate::parts::draw_tick(batch, pal, d, l.x + l.w * 0.5, l.y + l.h * 0.5, st.chapter_is_selected(id));
         }
         return;
     }
@@ -382,7 +378,7 @@ fn draw_genre(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     let less = layout.less.as_ref().filter(|_| st.detail_desc_expanded);
     for c in chips.iter().chain(plus.map(|(c, _)| c)).chain(less) {
         let rect = Rect::new(area.x + c.rel.x, area.y + c.rel.y, c.rel.w, c.rel.h);
-        glass::draw_chip(gl, r, batch, pal, d, rect, &c.tag, false);
+        crate::parts::draw_chip(gl, r, batch, pal, d, rect, &c.tag, false);
     }
 }
 
@@ -396,10 +392,10 @@ fn draw_skeleton(batch: &mut Batch, st: &AppState, pal: &Palette) {
     for (rect, rad) in sk.iter().zip(radii) {
         batch.rect(*rect, t, rad * d);
     }
-    batch.rect(sk[10], Rgba::hex(pal.card), pal.r_card * d);
+    crate::parts::draw_card(batch, pal, d, sk[10]);
     let row_h = gp::ROW_MIN_TWO_DP * d;
     for k in 1..4 {
-        batch.rect(Rect::new(sk[10].x, sk[10].y + k as f32 * row_h, sk[10].w, d), Rgba::hex(pal.row_div), 0.0);
+        crate::parts::draw_divider(batch, pal, d, sk[10].x, sk[10].x + sk[10].w, sk[10].y + k as f32 * row_h);
     }
     for (k, rect) in sk[11..].iter().enumerate() {
         batch.rect(*rect, t, if k % 2 == 0 { 7.0 } else { 6.0 } * d);
@@ -561,13 +557,7 @@ pub(crate) fn draw_title_tray(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
 /// What is drawn over the page: the download sheet (both looks, on a phone) or the glass menu.
 pub(crate) fn draw_title_overlays(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let screen = (st.window_w() as i32, st.height as i32);
-    if let Some(sheet) = st.dl_sheet() {
-        // The glass look draws the list as a panel that grows out of its button (see
-        // `draw_dl_panel`); the plain looks keep their sheet.
-        if !st.pop_glass() {
-            draw_dl_sheet(gl, r, batch, st, &sheet, screen);
-        }
-    } else if st.title_flow_on() && (st.title_menu.is_some() || st.menu_ghost.is_some()) {
+    if st.dl_sheet().is_none() && st.title_flow_on() && (st.title_menu.is_some() || st.menu_ghost.is_some()) {
         draw_glass_menu(gl, r, batch, st, screen);
     }
 }
@@ -587,25 +577,6 @@ pub(crate) fn draw_dl_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
         crate::grow::flat_lenses(|| draw_dl_content(gl, r, batch, st, &sh));
     }
     crate::grow::finish(batch, st, &view, from, crate::grow::page_frame(st));
-}
-
-fn draw_dl_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, sh: &manga_core::ui::DlSheet, _screen: (i32, i32)) {
-    let pal = palette(st);
-    let d = st.density;
-    glass::draw_scrim(batch, pal, Rect::new(0.0, 0.0, st.width, st.height));
-    if pal.round {
-        let fill = frost_over_page(st);
-        if sh.bar.is_some() {
-            // The header draws its own grabber.
-            glass::glass_surface(batch, pal, d, sh.sheet, gp::SHEET_R_DP * d, fill, bg(st), true);
-        } else {
-            glass::draw_sheet_frame(batch, pal, d, sh.sheet, fill, bg(st));
-        }
-    } else {
-        batch.rect(sh.sheet, Rgba::hex(pal.menu), 0.0);
-        batch.outline(sh.sheet, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);
-    }
-    draw_dl_content(gl, r, batch, st, sh);
 }
 
 /// The words, rows and Cancel button of the Download list (the glass or the plain box is under
@@ -630,7 +601,7 @@ fn draw_dl_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         if i > 0 {
             if sh.bar.is_some() {
                 // The kit's line: from the words to 16 short of the sheet's edge.
-                crate::settings_draw::rule_from(batch, pal, d, *row, row.y, g.text_x);
+                crate::parts::draw_card_divider_from(batch, pal, d, *row, row.y, g.text_x);
             } else {
                 batch.rect(Rect::new(row.x, row.y, row.w, d), Rgba::hex(pal.text).with_alpha(0.08), 0.0);
             }
@@ -641,7 +612,7 @@ fn draw_dl_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         }
         if let Some(e) = g.end {
             if sh.bar.is_some() {
-                crate::draw_ui::draw_row_chevron(batch, pal, d, e);
+                crate::parts::draw_row_chevron(batch, pal, d, e);
             } else {
                 glass::draw_end_icon(batch, LineIcon::Chev, e.x + e.w - gp::END_BOX_OVER_DP * d, e.y + e.h * 0.5, 18.0 * d, gink);
             }
@@ -715,7 +686,7 @@ pub(crate) fn draw_glass_lines(gl: &manga_platform::Gl, r: &mut Renderer, batch:
     }
     let m = Rect::new(shape.x, shape.y, shape.w, shape.h);
     let live = manga_draw::glass::Live { materialise: shape.materialise, thickness: shape.thickness, ..Default::default() };
-    glass::draw_menu_frame_live(batch, pal, d, m, shape.radius, frost_over_page(st), bg(st), live);
+    crate::parts::draw_menu_frame_live(batch, pal, d, m, shape.radius, frost_over_page(st), bg(st), live);
     draw_lines_only(gl, r, batch, st, from, shape, lines, 1.0);
 }
 
@@ -739,10 +710,10 @@ pub(crate) fn draw_lines_only(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
             continue;
         }
         if line.rule_before {
-            glass::draw_menu_rule(batch, pal, d, m, rect.y - gp::MENU_RULE_DP * d, a);
+            crate::parts::draw_menu_rule(batch, pal, d, m, rect.y - gp::MENU_RULE_DP * d, a);
         }
         if line.rule_tight {
-            glass::draw_menu_rule(batch, pal, d, m, rect.y - 4.0 * d, a * 0.6);
+            crate::parts::draw_menu_rule(batch, pal, d, m, rect.y - 4.0 * d, a * 0.6);
         }
         if let Some(note) = &line.note {
             let item_h = gp::MENU_ITEM_H_DP * d;
@@ -850,7 +821,7 @@ fn draw_glass_lines_faded(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
     let pal = palette(st);
     let m = Rect::new(shape.x, shape.y, shape.w, shape.h);
     let live = manga_draw::glass::Live { materialise: shape.materialise, thickness: shape.thickness, ..Default::default() };
-    glass::draw_menu_frame_live(batch, pal, st.density, m, shape.radius, frost_over_page(st), bg(st), live);
+    crate::parts::draw_menu_frame_live(batch, pal, st.density, m, shape.radius, frost_over_page(st), bg(st), live);
     draw_lines_only(gl, r, batch, st, from, shape, lines, fade);
 }
 

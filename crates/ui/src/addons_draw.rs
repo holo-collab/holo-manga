@@ -26,8 +26,7 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
         let msg = st.addons_empty_words();
         let (cx, cw) = (st.content_left(), st.content_width());
         let view_h = (st.height - st.bot_ins - hb).max(1.0);
-        let mw = r.measure(msg, pal.px(Role::Heading, d), cw, pal.weight(Role::Heading));
-        r.text(gl, batch, msg, cx + (cw - mw) * 0.5, hb + view_h * 0.42, pal.px(Role::Heading, d), cw, Rgba::hex(pal.text), pal.weight(Role::Heading));
+        crate::parts::draw_empty_message(gl, r, batch, pal, d, Rect::new(cx, hb, cw, view_h), msg, "");
         return;
     }
     measure_statuses(r, st);
@@ -37,7 +36,7 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
         if card.y + card.h < hb || card.y > st.height {
             continue;
         }
-        batch.rect(card, Rgba::hex(pal.card), pal.r_card * d);
+        crate::parts::draw_card(batch, pal, d, card);
         let a = row.addon;
         // The name; the state and the buttons are on the line below.
         r.text(gl, batch, a.name(), row.text_x, label_baseline(card.y + 12.0 * d, 22.0 * d, em_t), em_t, row.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
@@ -79,7 +78,7 @@ fn draw_source_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         return;
     }
     let (em_t, em_d) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
-    batch.rect(row.card, Rgba::hex(pal.card), pal.r_card * d);
+    crate::parts::draw_card(batch, pal, d, row.card);
     r.text(gl, batch, manga_core::ui::SOURCE_TITLE, row.text_x, label_baseline(row.card.y + 12.0 * d, 22.0 * d, em_t), em_t, row.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
     let words = st.addon_source_words();
     let words = middle_cut(r, &words, em_d, row.status.w, pal.weight(Role::RowDesc));

@@ -23,9 +23,9 @@ pub(crate) fn draw_tracking_panel(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let hung = l.hung;
     if pal.round {
         if hung {
-            glass::draw_dialog_frame(batch, pal, d, l.panel, control_glass(st), bg(st));
+            crate::parts::draw_dialog_frame(batch, pal, d, l.panel, control_glass(st), bg(st));
         } else {
-            glass::draw_sheet_frame(batch, pal, d, l.panel, control_glass(st), bg(st));
+            crate::parts::draw_sheet_frame(batch, pal, d, l.panel, control_glass(st), bg(st));
         }
     } else {
         batch.rect(l.panel, Rgba::hex(pal.menu), 0.0);
@@ -93,7 +93,8 @@ pub(crate) fn draw_tracking_alert(gl: &manga_platform::Gl, r: &mut Renderer, bat
 /// Settings pages, a primary button where the page has one, a tick circle at a review row's end.
 /// Every place comes from core (`tracking_page_geo`); the rows are built once and kept.
 pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
-    use crate::draw_ui::{draw_row_chevron, row_value_right, settings_row_grid, settings_value_w};
+    use crate::draw_ui::{row_value_right, settings_row_grid, settings_value_w};
+    use crate::parts::draw_row_chevron;
     use crate::palette::Role;
     use manga_core::ui::{PageEnd, SetRowKind};
     let pal = palette(st);
@@ -117,7 +118,7 @@ pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batc
             return;
         }
         if pal.round {
-            batch.rect(Rect::new(g.x, y0, g.w, h * rows.len() as f32), Rgba::hex(pal.card), pal.r_card * d);
+            crate::parts::draw_card(batch, pal, d, Rect::new(g.x, y0, g.w, h * rows.len() as f32));
         }
         // Only the rows in view are drawn.
         let first = (((hb - y0) / h).floor().max(0.0) as usize).min(rows.len());
@@ -135,14 +136,14 @@ pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batc
             let (text_x, text_w, name_base, sub_base);
             if pal.round {
                 if i > 0 {
-                    crate::settings_draw::rule(batch, pal, d, Rect::new(g.x, y, g.w, h), y);
+                    crate::parts::draw_card_divider(batch, pal, d, Rect::new(g.x, y, g.w, h), y);
                 }
                 let grid = settings_row_grid(r, pal, d, Rect::new(g.x, y, g.w, h), &kind);
                 let (tb, db) = crate::parts::row_base(pal, h / d, usize::from(has_sub));
                 (text_x, text_w, name_base, sub_base) = (grid.text_x, grid.text_w, y + tb * d, y + db * d);
                 if let Some(e) = grid.end {
                     match &row.end {
-                        PageEnd::Tick(on) => crate::glass::draw_tick(batch, pal, d, e.x + e.w * 0.5, e.y + e.h * 0.5, *on),
+                        PageEnd::Tick(on) => crate::parts::draw_tick(batch, pal, d, e.x + e.w * 0.5, e.y + e.h * 0.5, *on),
                         PageEnd::Chevron => draw_row_chevron(batch, pal, d, e),
                         PageEnd::Value(val) => {
                             draw_row_chevron(batch, pal, d, e);
@@ -155,11 +156,11 @@ pub(crate) fn draw_tracking_page(gl: &manga_platform::Gl, r: &mut Renderer, batc
                 }
             } else {
                 batch.rect(Rect::new(g.x, y, g.w, h - d), Rgba::hex(bg(st)), 0.0);
-                batch.rect(Rect::new(g.x + 16.0 * d, y + h - d, g.w - 32.0 * d, d), Rgba::hex(pal.row_div), 0.0);
+                crate::parts::draw_card_divider(batch, pal, d, Rect::new(g.x, y, g.w, h), y + h - d);
                 let mut right = g.x + g.w - 18.0 * d;
                 match &row.end {
                     PageEnd::Tick(on) => {
-                        crate::glass::draw_tick(batch, pal, d, g.x + g.w - tick_zone(d) * 0.5, y + h * 0.5, *on);
+                        crate::parts::draw_tick(batch, pal, d, g.x + g.w - tick_zone(d) * 0.5, y + h * 0.5, *on);
                         right = g.x + g.w - tick_zone(d);
                     }
                     _ => {}

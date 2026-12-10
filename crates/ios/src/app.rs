@@ -1031,11 +1031,13 @@ impl App {
         }
         let started = Instant::now();
         let (w, h) = self.px();
-        let (top, bottom) = self.geo.map_or((0.0, 0.0), |g| (g.top * g.scale, g.bottom * g.scale));
+        let (top, bottom, left, right) = self.geo.map_or((0.0, 0.0, 0.0, 0.0), |g| (g.top * g.scale, g.bottom * g.scale, g.left * g.scale, g.right * g.scale));
         let Some(g) = self.gfx.as_mut() else { return };
         g.resize((w, h));
         self.state.top_ins = top;
         self.state.bot_ins = bottom;
+        self.state.left_ins = left;
+        self.state.right_ins = right;
         self.state.set_window_width(w as f32);
         self.state.height = h as f32;
         let frame = match g.surface.get_current_texture() {

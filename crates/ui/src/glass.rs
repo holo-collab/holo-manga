@@ -214,24 +214,6 @@ pub(crate) fn draw_search_field(batch: &mut Batch, pal: &Palette, _d: f32, rect:
     batch.rect(rect, Rgba::hex(pal.raised).with_alpha(strength), radius);
 }
 
-/// The field a page shows where an address is pasted: the same shell as the question box's field (a
-/// capsule, `TEXT_FIELD_H_DP` high, the words `TEXT_FIELD_PAD_DP` in at `TEXT_FIELD_EM_DP`), so the
-/// Extensions page, the Repositories page and the box read as one part. Classic's is a flat square.
-/// A long wording that does not fit gives way to a shorter one rather than ending in dots.
-pub(crate) fn draw_paste_field(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, words: &[&str]) {
-    if pal.round && !pal.square {
-        draw_search_field(batch, pal, d, rect, rect.h * 0.5, 1.0);
-    } else {
-        batch.rect(rect, Rgba::hex(pal.card), 0.0);
-    }
-    let (pad, em) = (gp::TEXT_FIELD_PAD_DP * d, gp::TEXT_FIELD_EM_DP * d);
-    // `words` run from the longest wording to the shortest: the first that fits whole is shown.
-    let room = rect.w - 2.0 * pad;
-    let weight = pal.weight(Role::RowTitle);
-    let shown = words.iter().find(|w| r.measure(w, em, f32::MAX, weight) <= room).unwrap_or(&words[words.len() - 1]);
-    r.text(gl, batch, shown, rect.x + pad, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(pal.sub), weight);
-}
-
 /// The kit's clear mark: a round grey disc (18 dp) with a small cross cut out of it in the field's
 /// own grey, centred at (`cx`, `cy`).
 pub(crate) fn draw_clear_disc(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f32) {
@@ -748,6 +730,14 @@ pub(crate) fn draw_nested_body(batch: &mut Batch, pal: &Palette, d: f32, rect: R
     batch.rect(rect, Rgba::hex(fill.unwrap_or_else(|| nested_fill(pal))), rect.h * 0.5);
 }
 
+/// Centres a button label in `rect` at `role`'s size and ink, clipped to its inner width.
+pub(crate) fn draw_button_label(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, role: Role, col: Rgba) {
+    let em = pal.px(role, d);
+    let room = (rect.w - 8.0 * d).max(8.0);
+    let w = r.measure(label, em, room, pal.weight(role));
+    r.text(gl, batch, label, rect.x + (rect.w - w) * 0.5, label_baseline(rect.y, rect.h, em), em, room, col, pal.weight(role));
+}
+
 /// A button inside a row or a card, Modern: see [draw_nested_body]. The words are the normal
 /// ink (red when destructive; the darker error red, which reads on the grey fill).
 #[allow(clippy::too_many_arguments)]
@@ -757,10 +747,7 @@ pub(crate) fn draw_nested_button(gl: &manga_platform::Gl, r: &mut Renderer, batc
     draw_nested_body(batch, pal, d, rect, look.fill);
     let words = if look.fill.is_none() && danger { pal.error_text } else { look.words };
     let role = if kind == ButtonKind::Primary { Role::PrimaryButton } else { Role::Button };
-    let em = pal.px(role, d);
-    let room = (rect.w - 8.0 * d).max(8.0);
-    let w = r.measure(label, em, room, pal.weight(role));
-    r.text(gl, batch, label, rect.x + (rect.w - w) * 0.5, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(words), pal.weight(role));
+    draw_button_label(gl, r, batch, pal, d, rect, label, role, Rgba::hex(words));
 }
 
 /// The body of a pill in a row of choices (the Browse tabs, the extension languages): the same
@@ -780,24 +767,8 @@ pub(crate) fn draw_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
     draw_button_body(batch, pal, d, rect, look.fill);
     // A button of the main size reads at the main size, whatever its kind: two stacked buttons on an
     // empty page (Classic's Primary words are larger than its others) are set alike.
-    let role = if kind == ButtonKind::Primary || rect.h >= manga_core::ui::glass_parts::BTN_MAIN_DP * d - 1.5 * d { Role::PrimaryButton } else { Role::Button };
-    let em = pal.px(role, d);
-    let room = (rect.w - 8.0 * d).max(8.0);
-    let w = r.measure(label, em, room, pal.weight(role));
-    r.text(gl, batch, label, rect.x + (rect.w - w) * 0.5, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(look.words), pal.weight(role));
-}
-
-/// The kit's Secondary button of an alert: a flat capsule in a neutral grey (no glass, no rim)
-/// with the normal words. It sits on the alert's own glass, where a glass button would show the
-/// page behind the alert.
-pub(crate) fn draw_secondary_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str) {
-    batch.rect(rect, Rgba::hex(if is_dark(pal) { 0x363639 } else { 0xE5E5EA }), rect.h * 0.5);
-    // The same size as the action beside it (a button of the main height reads at the main size).
-    let role = if rect.h >= gp::BTN_MAIN_DP * d - 1.5 * d { Role::PrimaryButton } else { Role::Button };
-    let em = pal.px(role, d);
-    let room = (rect.w - 8.0 * d).max(8.0);
-    let w = r.measure(label, em, room, pal.weight(role));
-    r.text(gl, batch, label, rect.x + (rect.w - w) * 0.5, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(pal.text), pal.weight(role));
+    let role = if kind == ButtonKind::Primary || rect.h >= gp::BTN_MAIN_DP * d - 1.5 * d { Role::PrimaryButton } else { Role::Button };
+    draw_button_label(gl, r, batch, pal, d, rect, label, role, Rgba::hex(look.words));
 }
 
 /// The round main-action button (the play button of a row, the kit's accent-filled round
@@ -828,21 +799,7 @@ pub(crate) fn draw_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on
     let mix = |k: usize| off_c.0[k] + (on_c.0[k] - off_c.0[k]) * t.clamp(0.0, 1.0);
     let track_c = Rgba([mix(0), mix(1), mix(2), mix(3)]);
     if pal.square {
-        // Classic's switch in the box Modern's has: flat and square, read at once as a switch. Off is a dark
-        // track with a grey edge and a grey square knob at the left; on is the track filled with the accent
-        // and a light square knob at the right, with the same grey edge as off (so the two are one size). The off edge and knob are the grey of the rows' own words, so
-        // they stand well clear of the track, and the two states differ in the fill as much as in the knob.
-        let on_t = t.clamp(0.0, 1.0);
-        let mixc = |a: u32, b: u32| {
-            let (a, b) = (Rgba::hex(a), Rgba::hex(b));
-            Rgba([a.0[0] + (b.0[0] - a.0[0]) * on_t, a.0[1] + (b.0[1] - a.0[1]) * on_t, a.0[2] + (b.0[2] - a.0[2]) * on_t, 1.0])
-        };
-        batch.rect(sw, mixc(pal.placeholder, pal.accent), 0.0);
-        batch.outline(sw, Rgba::hex(pal.sub), 0.0, 1.5 * d);
-        let pad = 3.0 * d;
-        let kw = sw.h - 2.0 * pad;
-        let kx = sw.x + pad + (sw.w - kw - 2.0 * pad) * on_t;
-        batch.rect(Rect::new(kx, sw.y + pad, kw, kw), mixc(pal.sub, pal.text), 0.0);
+        draw_square_switch(batch, pal, d, sw, t.clamp(0.0, 1.0));
         return;
     }
     if pal.round {
@@ -855,6 +812,20 @@ pub(crate) fn draw_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on
     let kx = ox + (nx - ox) * t;
     batch.glow(Rect::new(kx - kr, ky - kr + 2.0 * d, kr * 2.0, kr * 2.0), Rgba::hex(0x000000).with_alpha(0.25), kr, 4.0 * d);
     batch.circle(kx, ky, kr, Rgba::hex(0xFFFFFF));
+}
+
+/// Classic's flat square switch in `sw`, at `on_t` between off (0) and on (1).
+pub(crate) fn draw_square_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on_t: f32) {
+    let mixc = |a: u32, b: u32| {
+        let (a, b) = (Rgba::hex(a), Rgba::hex(b));
+        Rgba([a.0[0] + (b.0[0] - a.0[0]) * on_t, a.0[1] + (b.0[1] - a.0[1]) * on_t, a.0[2] + (b.0[2] - a.0[2]) * on_t, 1.0])
+    };
+    batch.rect(sw, mixc(pal.placeholder, pal.accent), 0.0);
+    batch.outline(sw, Rgba::hex(pal.sub), 0.0, 1.5 * d);
+    let pad = 3.0 * d;
+    let kw = sw.h - 2.0 * pad;
+    let kx = sw.x + pad + (sw.w - kw - 2.0 * pad) * on_t;
+    batch.rect(Rect::new(kx, sw.y + pad, kw, kw), mixc(pal.sub, pal.text), 0.0);
 }
 
 /// Modern's switch: a wide track with a white capsule knob, wider than tall, filling the track's
@@ -924,15 +895,6 @@ pub(crate) fn draw_downloaded_mark(batch: &mut Batch, pal: &Palette, d: f32, cx:
 
 // ---- Labels and notes ----
 
-/// A section label over a card: 13 semi-bold grey, on the card's text line (x = 32). The
-/// baseline is that of the 18 dp label box.
-#[allow(clippy::too_many_arguments)]
-#[allow(dead_code)] // built with its tests; the screens that use it come in later tasks
-pub(crate) fn draw_label(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, left: f32, box_top: f32, max_w: f32, text: &str) {
-    let em = pal.px(Role::SectionLabel, d);
-    r.text(gl, batch, text, left + gp::LABEL_X_DP * d, label_baseline(box_top, gp::LABEL_H_DP * d, em), em, max_w, Rgba::hex(pal.sub), pal.weight(Role::SectionLabel));
-}
-
 /// A note line: 13 grey words (with an optional small icon drawn by `icon` in its 14 dp box)
 /// and an optional text button at the end, on the card text line. `top` is the line's top.
 #[allow(clippy::too_many_arguments)]
@@ -995,10 +957,22 @@ pub(crate) fn draw_bar_item(
 /// icon (drawn by the caller); `round` is Modern's full pill, else a square box.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_message_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, pill: Rect, action: Option<Rect>, text: &str, action_label: &str, lead: f32, round: bool, fill: Fill, under: u32) {
-    glass_surface(batch, pal, d, pill, if round { pill.h * 0.5 } else { 0.0 }, fill, under, false);
+    draw_message_pill_lines(gl, r, batch, pal, d, pill, action, &[text], action_label, lead, round, fill, under);
+}
+
+/// Wrapped-line entry point for [draw_message_pill] (1..=3 lines inside `pill`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_message_pill_lines<S: AsRef<str>>(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, pill: Rect, action: Option<Rect>, lines: &[S], action_label: &str, lead: f32, round: bool, fill: Fill, under: u32) {
+    let radius = if round { (pill.h * 0.5).min(24.0 * d) } else { 0.0 };
+    glass_surface(batch, pal, d, pill, radius, fill, under, false);
     let em = pal.px(Role::Chip, d);
     let room = (pill.w - 32.0 * d - lead).max(8.0);
-    r.text(gl, batch, text, pill.x + 16.0 * d + lead, label_baseline(pill.y, pill.h, em), em, room, glass_ink(pal, false), pal.weight(Role::Chip));
+    let ink = glass_ink(pal, false);
+    let lh = 18.0 * d;
+    let first = pill.y + (pill.h - lines.len().max(1) as f32 * lh) * 0.5;
+    for (i, line) in lines.iter().enumerate() {
+        r.text(gl, batch, line.as_ref(), pill.x + 16.0 * d + lead, label_baseline(first + i as f32 * lh, lh, em), em, room, ink, pal.weight(Role::Chip));
+    }
     if let Some(a) = action {
         let w = r.measure(action_label, em, a.w, pal.weight(Role::Chip));
         r.text(gl, batch, action_label, a.x + (a.w - w) * 0.5, label_baseline(a.y, a.h, em), em, a.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
@@ -1038,9 +1012,13 @@ pub(crate) fn draw_menu_frame_live(batch: &mut Batch, pal: &Palette, d: f32, m: 
     glass_surface_live(batch, pal, d, m, radius, fill, under, true, live);
 }
 
-/// A rule between groups of a menu.
+/// A rule between groups of a menu, inset from the menu edges so it stays clear of the rounded rim.
 pub(crate) fn draw_menu_rule(batch: &mut Batch, pal: &Palette, d: f32, menu: Rect, y: f32, alpha: f32) {
-    batch.rect(Rect::new(menu.x, y + 4.0 * d, menu.w, d), Rgba::hex(pal.text).with_alpha(0.08 * alpha), 0.0);
+    let inset = gp::ROW_PAD_X_DP * d;
+    let w = (menu.w - 2.0 * inset).max(0.0);
+    if w > 0.0 {
+        batch.rect(Rect::new(menu.x + inset, y + 4.0 * d, w, d), Rgba::hex(pal.text).with_alpha(0.08 * alpha), 0.0);
+    }
 }
 
 // ---- Line icons (the mockup's 24 grid, drawn at any size) ----
@@ -1639,7 +1617,7 @@ mod board_tests {
                 draw_play_button(batch, pal, d, Rect::new(130.0 * d, 360.0 * d, 36.0 * d, 36.0 * d));
                 parts += 6;
                 // A label, a card of rows: icon lead + switch, a tick row, a downloaded row.
-                draw_label(gl, r, batch, pal, d, 0.0, 400.0 * d, 300.0 * d, "142 chapters");
+                crate::parts::draw_section_label_box(gl, r, batch, pal, d, 0.0, 400.0 * d, 300.0 * d, "142 chapters");
                 draw_note(gl, r, batch, pal, d, 0.0, 424.0 * d, W, "Checking for new chapters", Some(&|b: &mut Batch, rc: Rect, col: Rgba| draw_dots(b, rc.x + rc.w * 0.5, rc.y + rc.h * 0.5, rc.w, col)));
                 let card = Rect::new(16.0 * d, 450.0 * d, W - 32.0 * d, 172.0 * d);
                 batch.rect(card, Rgba::hex(pal.card), pal.r_card * d);

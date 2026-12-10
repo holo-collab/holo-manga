@@ -15,57 +15,25 @@ use manga_platform::render::Renderer;
 use crate::draw_ui::{bg, control_glass};
 use crate::glass::{self, LineIcon};
 use crate::palette::{palette, Palette, Role};
-use crate::parts::draw_book_mark;
+use crate::parts::draw_cover_thumb;
 
 // ---- shared pieces of a glass row ----
 
-/// The cover (or tile) of a row: placeholder, the book mark, then the picture once it is in.
-/// Returns true when the picture is drawn (else the caller asks for it).
-fn draw_thumb(r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, key: &str) -> bool {
-    let rad = gp::INNER_R_DP * d;
-    batch.rect(rect, Rgba::hex(pal.placeholder), rad);
-    if let Some(uv) = r.icon_uv(key) {
-        batch.image(rect, uv, rad, 1.0);
-        return true;
-    }
-    draw_book_mark(batch, pal, rect);
-    false
-}
-
-/// A day card: rounded 20, the page's card colour.
-fn draw_card(batch: &mut Batch, pal: &Palette, d: f32, card: Rect) {
-    batch.rect(card, Rgba::hex(pal.card), pal.r_card * d);
-}
-
-/// The rule above the second and later rows of a card: 1 dp, from the row's words to 16 dp
-/// short of the card's right edge (Apple's grouped list).
-fn draw_rule(batch: &mut Batch, pal: &Palette, d: f32, card_x: f32, card_w: f32, text_x: f32, y: f32) {
-    let right = card_x + card_w - gp::ROW_PAD_X_DP * d;
-    batch.rect(Rect::new(text_x, y, (right - text_x).max(0.0), d), Rgba::hex(pal.row_div), 0.0);
-}
+// Card, divider, and cover-thumb drawing live in `crate::parts`.
 
 /// A row's name and grey line, centred as a block in the 90 high row. A greyed name is a
-/// row that was read.
-#[allow(clippy::too_many_arguments)]
-fn draw_two_lines(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, parts: &UpdRowParts, title: &str, desc: &str, greyed: bool) {
-    let (t, ds) = crate::parts::row_base(pal, gp::THUMB_ROW_DP, 1);
-    let ink = Rgba::hex(if greyed { pal.sub } else { pal.text });
-    r.text(gl, batch, title, parts.text_x, parts.row.y + t * d, pal.px(Role::RowTitle, d), parts.text_w, ink, pal.weight(Role::RowTitle));
-    r.text(gl, batch, desc, parts.text_x, parts.row.y + ds * d, pal.px(Role::RowDesc, d), parts.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-}
-
-/// As `draw_two_lines`, for a grey line that ends in a time after " · " (History's "Chapter 106 ·
-/// page 3 · 11:48"): when the line does not fit, the chapter's words give way and end in "…"; the
-/// time is always drawn whole, and the page part too unless it would leave the name under 60% of the line.
-/// The share of a History grey line the chapter's name keeps before the page part gives way.
+/// row that was read. When `shorten_time` is set and `desc` ends with a time after `" · "`
+/// (`"Chapter 106 · page 3 · 11:48"`), the chapter name shrinks first with an ellipsis so the
+/// time stays whole.
 const HISTORY_NAME_SHARE: f32 = 0.6;
 
 #[allow(clippy::too_many_arguments)]
-fn draw_two_lines_time(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, parts: &UpdRowParts, title: &str, desc: &str) {
+fn draw_two_lines(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, parts: &UpdRowParts, title: &str, desc: &str, greyed: bool, shorten_time: bool) {
     let (t, ds) = crate::parts::row_base(pal, gp::THUMB_ROW_DP, 1);
-    r.text(gl, batch, title, parts.text_x, parts.row.y + t * d, pal.px(Role::RowTitle, d), parts.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+    let ink = Rgba::hex(if greyed { pal.sub } else { pal.text });
+    r.text(gl, batch, title, parts.text_x, parts.row.y + t * d, pal.px(Role::RowTitle, d), parts.text_w, ink, pal.weight(Role::RowTitle));
     let (em, weight, col, base) = (pal.px(Role::RowDesc, d), pal.weight(Role::RowDesc), Rgba::hex(pal.sub), parts.row.y + ds * d);
-    let Some(at) = time_tail_start(desc) else {
+    let Some(at) = shorten_time.then(|| time_tail_start(desc)).flatten() else {
         r.text(gl, batch, desc, parts.text_x, base, em, parts.text_w, col, weight);
         return;
     };
@@ -75,8 +43,6 @@ fn draw_two_lines_time(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         r.text(gl, batch, desc, parts.text_x, base, em, parts.text_w, col, weight);
         return;
     }
-    // The chapter's name has its fair share first: at least HISTORY_NAME_SHARE of the line. When the
-    // page and time would take more than the rest, the page part goes and only the time stays.
     let mut tail = tail;
     let mut tail_w = tail_w;
     if tail_w > parts.text_w * (1.0 - HISTORY_NAME_SHARE) {
@@ -85,7 +51,6 @@ fn draw_two_lines_time(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
             tail_w = r.measure(tail, em, parts.text_w * 4.0, weight);
         }
     }
-    // The name is cut by this rule in both looks: the most letters that fit with the dots, no space before them.
     let room = (parts.text_w - tail_w).max(0.0);
     let cut: String;
     let head = if r.measure(head, em, room * 4.0, weight) <= room {
@@ -146,7 +111,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     let mut open: Option<(f32, f32)> = None;
     for c in view.cells.iter().filter(|_| wide) {
         if matches!(c.row, UpdatesRow::Item(_)) && top + c.y + c.h >= cull && top + c.y <= bottom {
-            draw_card(batch, pal, d, Rect::new(c.x, top + c.y, c.w, c.h));
+            crate::parts::draw_card(batch, pal, d, Rect::new(c.x, top + c.y, c.w, c.h));
         }
     }
     for (ry, rh, row) in layout.iter().filter(|_| !wide) {
@@ -154,13 +119,13 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             open = Some((open.map_or(*ry, |(a, _)| a), ry + rh));
         } else if let Some((a, b)) = open.take() {
             if top + b >= cull && top + a <= bottom {
-                draw_card(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a));
+                crate::parts::draw_card(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a));
             }
         }
     }
     if let Some((a, b)) = open {
         if top + b >= cull && top + a <= bottom {
-            draw_card(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a));
+            crate::parts::draw_card(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a));
         }
     }
     // The words are built once per minute and lent to this frame; the buffers are lent too.
@@ -212,7 +177,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             UpdatesRow::Header(label) => {
                 first_in_day = true;
                 if on_screen {
-                    glass::draw_label(gl, r, batch, pal, d, left, y, cw - 2.0 * gp::LABEL_X_DP * d, label.as_str());
+                    crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, y, cw - 2.0 * gp::LABEL_X_DP * d, label.as_str());
                 }
             }
             UpdatesRow::Item(i) => {
@@ -223,7 +188,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 let grouped = g.len() > 1;
                 let parts = st.updates_parts_in(cell.x, cell.w, *ry, *rh, grouped);
                 if !was_first && !wide {
-                    draw_rule(batch, pal, d, card_x, card_w, parts.text_x, y);
+                    crate::parts::draw_card_divider_from(batch, pal, d, Rect::new(card_x, y, card_w, 0.0), y, parts.text_x);
                 }
                 let u = &st.updates[*i];
                 key.clear();
@@ -232,8 +197,8 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 let greyed = g.iter().all(|&j| st.updates[j].read);
                 let all_saved = g.iter().all(|&j| st.updates[j].downloaded);
                 let u = &st.updates[*i];
-                let missing = !draw_thumb(r, batch, pal, d, parts.thumb, &key);
-                draw_two_lines(gl, r, batch, pal, d, &parts, &u.manga_title, &line, greyed);
+                let missing = !draw_cover_thumb(r, batch, pal, parts.thumb, gp::INNER_R_DP * d, &key);
+                draw_two_lines(gl, r, batch, pal, d, &parts, &u.manga_title, &line, greyed, false);
                 let ask = missing.then(|| (u.source_id, u.thumbnail_url.clone()));
                 let (cx, cy) = end_centre(parts.end);
                 if st.updates_end_glyph(*i) != manga_core::ui::UpdGlyph::None {
@@ -315,7 +280,7 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
         let y = base + ry;
         if matches!(row, HistoryRow::Item(_)) && y + h >= cull && y <= bottom {
             let (fx, fw) = view.frames[n];
-            draw_card(batch, pal, d, Rect::new(fx, y, fw, *h));
+            crate::parts::draw_card(batch, pal, d, Rect::new(fx, y, fw, *h));
         }
     }
     for (ry, h, row) in layout.iter().filter(|_| !wide) {
@@ -324,13 +289,13 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             open = Some((open.map_or(*y, |(a, _)| a), y + h));
         } else if let Some((a, b)) = open.take() {
             if b >= cull && a <= bottom {
-                draw_card(batch, pal, d, Rect::new(card_x, a, card_w, b - a));
+                crate::parts::draw_card(batch, pal, d, Rect::new(card_x, a, card_w, b - a));
             }
         }
     }
     if let Some((a, b)) = open {
         if b >= cull && a <= bottom {
-            draw_card(batch, pal, d, Rect::new(card_x, a, card_w, b - a));
+            crate::parts::draw_card(batch, pal, d, Rect::new(card_x, a, card_w, b - a));
         }
     }
     let (mut key, mut line) = (std::mem::take(&mut st.key_buf), std::mem::take(&mut st.note_buf));
@@ -342,7 +307,7 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             HistoryRow::Header(label) => {
                 first_in_day = true;
                 if on_screen {
-                    glass::draw_label(gl, r, batch, pal, d, left, *y, rw - 2.0 * gp::LABEL_X_DP * d, label);
+                    crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, *y, rw - 2.0 * gp::LABEL_X_DP * d, label);
                 }
             }
             HistoryRow::Item(i) => {
@@ -354,14 +319,14 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 let (fx, fw) = view.frames[n];
                 let parts = if wide { st.history_parts_in(fx, fw, *y, *h) } else { st.history_parts_at(*y, *h) };
                 if !was_first && !wide {
-                    draw_rule(batch, pal, d, card_x, card_w, parts.text_x, *y);
+                    crate::parts::draw_card_divider_from(batch, pal, d, Rect::new(card_x, *y, card_w, 0.0), *y, parts.text_x);
                 }
                 let e = &st.history[*i];
                 key.clear();
                 let _ = write!(key, "cov:{}:{}", e.source_id, e.manga_url);
                 st.history_line_into(*i, &mut line);
-                let missing = !draw_thumb(r, batch, pal, d, parts.thumb, &key);
-                draw_two_lines_time(gl, r, batch, pal, d, &parts, &e.manga_title, &line);
+                let missing = !draw_cover_thumb(r, batch, pal, parts.thumb, gp::INNER_R_DP * d, &key);
+                draw_two_lines(gl, r, batch, pal, d, &parts, &e.manga_title, &line, false, true);
                 let ask = missing.then(|| (e.source_id, e.thumbnail_url.clone()));
                 let (cx, cy) = end_centre(parts.end);
                 crate::draw_ui::draw_clear_mark(batch, pal, d, cx, cy);
@@ -381,11 +346,7 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
 pub(crate) fn draw_pickups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, d: f32, cull: f32, bottom: f32) {
     let Some(layout) = st.history_pickup_layout() else { return };
     if layout.label.y + layout.label.h >= cull && layout.label.y <= bottom {
-        if pal.round {
-            glass::draw_label(gl, r, batch, pal, d, layout.label.x - gp::SIDE_DP * d, layout.label.y, layout.label.w, "Pick up where you left off");
-        } else {
-            crate::parts::draw_section_label(gl, r, batch, pal, d, "Pick up where you left off", layout.label.x + 16.0 * d, layout.label.y + 25.0 * d, layout.label.w - 32.0 * d);
-        }
+        crate::parts::draw_section_label_box(gl, r, batch, pal, d, layout.label.x - gp::SIDE_DP * d, layout.label.y, layout.label.w, "Pick up where you left off");
     }
     let mut key = std::mem::take(&mut st.key_buf);
     for c in &layout.cards {
@@ -393,14 +354,10 @@ pub(crate) fn draw_pickups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             continue;
         }
         let Some(item) = st.history_pickups.get(c.idx) else { continue };
-        if pal.round {
-            draw_card(batch, pal, d, c.card);
-        } else {
-            batch.rect(c.card, Rgba::hex(pal.card), 0.0);
-        }
+        crate::parts::draw_card(batch, pal, d, c.card);
         key.clear();
         let _ = write!(key, "cov:{}:{}", item.manga.source_id, item.manga.url);
-        let missing = !draw_thumb(r, batch, pal, d, c.thumb, &key);
+        let missing = !draw_cover_thumb(r, batch, pal, c.thumb, gp::INNER_R_DP * d, &key);
         let (tem, dem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
         r.text(gl, batch, &item.title, c.text_x, label_baseline(c.card.y + 12.0 * d, 22.0 * d, tem), tem, c.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         r.text(gl, batch, &item.label, c.text_x, label_baseline(c.card.y + 34.0 * d, 18.0 * d, dem), dem, c.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
@@ -436,7 +393,7 @@ pub(crate) fn draw_alert_with(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     let (x0, ww) = st.question_window();
     glass::draw_scrim(batch, pal, Rect::new(x0, 0.0, ww, st.height));
     if pal.round {
-        glass::draw_dialog_frame(batch, pal, d, b, control_glass(st), bg(st));
+        crate::parts::draw_dialog_frame(batch, pal, d, b, control_glass(st), bg(st));
     } else {
         batch.rect(b, Rgba::hex(pal.menu), 0.0);
         batch.outline(b, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);
@@ -458,14 +415,14 @@ pub(crate) fn draw_alert_with(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
         // here, both actions remove something). Drawn flat: a lens inside the alert would show
         // the page behind it.
         if let Some(cancel) = cancel {
-            glass::draw_secondary_button(gl, r, batch, pal, d, cancel, "Cancel");
+            crate::parts::draw_secondary_button(gl, r, batch, pal, d, cancel, "Cancel");
         }
-        crate::grow::flat_lenses(|| glass::draw_button(gl, r, batch, pal, d, go, go_label, ButtonKind::Primary, danger));
+        crate::grow::flat_lenses(|| crate::parts::draw_button(gl, r, batch, pal, d, go, go_label, ButtonKind::Primary, danger));
     } else {
         if let Some(cancel) = cancel {
-            glass::draw_button(gl, r, batch, pal, d, cancel, "Cancel", ButtonKind::Quiet, false);
+            crate::parts::draw_button(gl, r, batch, pal, d, cancel, "Cancel", ButtonKind::Quiet, false);
         }
-        glass::draw_button(gl, r, batch, pal, d, go, go_label, ButtonKind::Quiet, danger);
+        crate::parts::draw_button(gl, r, batch, pal, d, go, go_label, ButtonKind::Quiet, danger);
     }
 }
 
@@ -512,18 +469,7 @@ pub(crate) fn draw_message_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch
         st.set_message_lines(key, lines.len());
     }
     let Some((pill, action)) = st.toast_pill_rects() else { return false };
-    let radius = if pal.round { (pill.h * 0.5).min(24.0 * d) } else { 0.0 };
-    glass::glass_surface(batch, pal, d, pill, radius, fill, under, false);
-    let ink = glass::glass_ink(pal, false);
-    let lh = 18.0 * d;
-    let first = pill.y + (pill.h - lines.len() as f32 * lh) * 0.5;
-    for (i, line) in lines.iter().enumerate() {
-        r.text(gl, batch, line, pill.x + 16.0 * d, label_baseline(first + i as f32 * lh, lh, em), em, room, ink, pal.weight(Role::Chip));
-    }
-    if let (Some(a), Some(act)) = (action, act) {
-        let w = r.measure(act.label(), em, a.w, pal.weight(Role::Chip));
-        r.text(gl, batch, act.label(), a.x + (a.w - w) * 0.5, label_baseline(a.y, a.h, em), em, a.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
-    }
+    glass::draw_message_pill_lines(gl, r, batch, pal, d, pill, action, &lines, act.map_or("", |a| a.label()), 0.0, pal.round, fill, under);
     true
 }
 

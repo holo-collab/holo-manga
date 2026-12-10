@@ -18,7 +18,7 @@ use manga_platform::render::Renderer;
 use crate::draw_ui::{bar_glass, bg, control_glass, draw_category_strip, draw_media_switch, draw_manga_grid, draw_tab_icon_filled, glass_on};
 use crate::glass::{self, Fill, LineIcon};
 use crate::palette::{palette, Palette, Role};
-use crate::parts::{draw_book_mark, wrap_two};
+use crate::parts::{draw_book_mark, draw_cover_thumb, wrap_two};
 
 /// The shrunk bar's word is the board's 13 dp medium (the full bar's own words are 11).
 pub(crate) const MINI_ROLE: Role = Role::Chip;
@@ -184,7 +184,7 @@ fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &
     st.max_scroll = (8.0 * d + n as f32 * manga_core::ui::LIST_ROW_DP * d + 16.0 * d - view_h).max(0.0);
     let Some(first) = st.library_list_row(0) else { return };
     let (cull_top, clip_bot) = (0.0, st.content_bottom());
-    batch.rect(Rect::new(first.row.x, first.row.y, first.row.w, n as f32 * first.row.h), Rgba::hex(pal.card), pal.r_card * d);
+    crate::parts::draw_card(batch, pal, d, Rect::new(first.row.x, first.row.y, first.row.w, n as f32 * first.row.h));
     let _ = top;
     let (nem, sem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
     let picking = st.selecting_titles();
@@ -194,14 +194,10 @@ fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &
             continue;
         }
         if i > 0 {
-            batch.rect(Rect::new(l.text_x, l.row.y, l.row.w - (l.text_x - l.row.x) - 16.0 * d, d), Rgba::hex(pal.div), 0.0);
+            crate::parts::draw_card_divider_from(batch, pal, d, l.row, l.row.y, l.text_x);
         }
-        batch.rect(l.cover, Rgba::hex(pal.placeholder), 6.0 * d);
-        draw_book_mark(batch, pal, l.cover);
         let key = item.cover_key();
-        if let Some(uv) = r.icon_uv(&key) {
-            batch.image(l.cover, uv, 6.0 * d, 1.0);
-        } else {
+        if !draw_cover_thumb(r, batch, pal, l.cover, 6.0 * d, &key) {
             st.request_cover_if_needed(item.source_id, &key, &item.thumbnail_url);
         }
         let ty = l.row.y + l.row.h * 0.5;
@@ -219,11 +215,7 @@ fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &
         }
         if picking {
             let (cx, cy) = (l.tick.x + l.tick.w * 0.5, l.tick.y + l.tick.h * 0.5);
-            if st.title_selected(item.id) {
-                glass::draw_tick(batch, pal, d, cx, cy, true);
-            } else {
-                batch.outline(l.tick, Rgba::hex(pal.sub), l.tick.h * 0.5, 1.5 * d);
-            }
+            crate::parts::draw_tick(batch, pal, d, cx, cy, st.title_selected(item.id));
         }
     }
 }
@@ -263,15 +255,11 @@ fn draw_note_line(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
 pub(crate) fn draw_continue_card(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, card: Rect) {
     let d = st.density;
     let Some(play) = st.continue_play_rect() else { return };
-    batch.rect(card, Rgba::hex(pal.card), pal.r_card * d);
+    crate::parts::draw_card(batch, pal, d, card);
     let Some(item) = st.continue_items.first() else { return };
     let thumb = Rect::new(card.x + 16.0 * d, card.y + (card.h - manga_core::ui::CONTINUE_THUMB_H_DP * d) * 0.5, manga_core::ui::CONTINUE_THUMB_W_DP * d, manga_core::ui::CONTINUE_THUMB_H_DP * d);
-    batch.rect(thumb, Rgba::hex(pal.placeholder), gp::INNER_R_DP * d);
-    draw_book_mark(batch, pal, thumb);
     let key = item.manga.cover_key();
-    if let Some(uv) = r.icon_uv(&key) {
-        batch.image(thumb, uv, gp::INNER_R_DP * d, 1.0);
-    } else {
+    if !draw_cover_thumb(r, batch, pal, thumb, gp::INNER_R_DP * d, &key) {
         let (sid, url) = (item.manga.source_id, item.manga.thumbnail_url.clone());
         st.request_cover_if_needed(sid, &key, &url);
     }
@@ -450,7 +438,7 @@ pub(crate) fn draw_cover_tick(batch: &mut Batch, st: &AppState, pal: &Palette, c
     let t = st.title_tick_rect(cover);
     let (cx, cy) = (t.x + t.w * 0.5, t.y + t.h * 0.5);
     if picked {
-        glass::draw_tick(batch, pal, d, cx, cy, true);
+        crate::parts::draw_tick(batch, pal, d, cx, cy, true);
     } else {
         batch.rect(t, Rgba::hex(0x000000).with_alpha(0.35), t.h * 0.5);
         batch.outline(t, Rgba::hex(0xFFFFFF), t.h * 0.5, 1.5 * d);
@@ -459,8 +447,8 @@ pub(crate) fn draw_cover_tick(batch: &mut Batch, st: &AppState, pal: &Palette, c
 
 // ---- the header while picking ----
 
-/// Close, "N selected" and "Select all": the skeleton of every opened page.
-pub(crate) fn draw_selection_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, scrolled: bool) {
+/// Close, title, and "Select all": the shared selection header skeleton for Library and Title.
+pub(crate) fn draw_selection_bar_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, title: &str, scrolled: bool) {
     batch.mark_controls();
     let pal = palette(st);
     let d = st.density;
@@ -478,10 +466,15 @@ pub(crate) fn draw_selection_header(gl: &manga_platform::Gl, r: &mut Renderer, b
     glass::draw_capsule(batch, pal, d, close, fill, under);
     glass::draw_cross(batch, close.x + close.w * 0.5, close.y + close.h * 0.5, d, glass::glass_ink(pal, false));
     glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], "Select all", fill, under, glass::glass_ink(pal, false));
+    glass::draw_header_title(gl, r, batch, pal, d, &h, title, Role::SubTitle, pal.px(Role::SubTitle, d), Rgba::hex(pal.text));
+}
+
+/// Close, "N selected" and "Select all": the skeleton of every opened page.
+pub(crate) fn draw_selection_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, scrolled: bool) {
     let n = st.selected_titles_count();
     st.note_buf.clear();
     let _ = write!(st.note_buf, "{n} selected");
-    glass::draw_header_title(gl, r, batch, pal, d, &h, &st.note_buf, Role::SubTitle, pal.px(Role::SubTitle, d), Rgba::hex(pal.text));
+    draw_selection_bar_header(gl, r, batch, st, &st.note_buf, scrolled);
 }
 
 // ---- the bars ----
@@ -595,38 +588,7 @@ pub(crate) fn draw_lifted_cover(gl: &manga_platform::Gl, r: &mut Renderer, batch
     r.text(gl, batch, &m.title, l.x, label_baseline(l.y, l.h, em), em, l.w, ink.with_alpha(ink.0[3] * words), pal.weight(Role::RowTitle));
 }
 
-/// A held cover lifted over a dim page with its menu under it (or the category list over the
-/// tray).
-pub(crate) fn draw_cover_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
-    let pal = palette(st);
-    let d = st.density;
-    // Taken out while it is drawn (the badge needs the state), put back at the end.
-    let Some(menu) = st.cover_menu.take() else { return };
-    glass::draw_scrim(batch, pal, Rect::new(0.0, 0.0, st.width, st.height));
-    let l = &menu.layout;
-    if let MenuFor::Title(m) = &menu.target {
-        draw_lifted_cover(gl, r, batch, st, &m.clone(), l.cover, l.name, 1.0, 1.0);
-    }
-    let fill = control_glass(st);
-    glass::draw_menu_frame(batch, pal, d, l.menu, fill, bg(st));
-    let em = pal.px(Role::RowTitle, d);
-    for ((rect, act), entry) in l.items.iter().zip(&menu.entries) {
-        if entry.rule_before {
-            glass::draw_menu_rule(batch, pal, d, l.menu, rect.y - gp::MENU_RULE_DP * d, 1.0);
-        }
-        let col = if entry.danger { Rgba::hex(pal.red) } else { Rgba::hex(pal.text) };
-        let mut x = rect.x + 16.0 * d;
-        if let Some(icon) = menu_icon(*act) {
-            glass::draw_line_icon(batch, icon, x + 10.0 * d, rect.y + rect.h * 0.5, 20.0 * d, col);
-            x += 32.0 * d;
-        }
-        r.text(gl, batch, &entry.label, x, label_baseline(rect.y, rect.h, em), em, (rect.x + rect.w - 16.0 * d - x).max(8.0), col, pal.weight(Role::RowTitle));
-        if entry.tick {
-            glass::draw_check(batch, rect.x + rect.w - 16.0 * d - 9.0 * d, rect.y + rect.h * 0.5, 18.0 * d, 2.0 * d, Rgba::hex(pal.accent));
-        }
-    }
-    st.cover_menu = Some(menu);
-}
+// Cover long-press menu is drawn through `crate::title_draw::draw_pop_menu`.
 
 #[cfg(test)]
 mod edge_tests {

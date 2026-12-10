@@ -1406,10 +1406,9 @@ impl AppState {
         let d = self.density;
         let row_h = gp::ROW_MIN_TWO_DP * d;
         let rows_h = 5.0 * row_h;
-        // It floats 8 dp above the screen's bottom edge (the board's gap). A tall button bar
-        // (over 32 dp) is cleared in full: the sheet lifts by the whole bar, keeping its 8 dp
-        // margin above it, so the Cancel button is never under the system buttons.
-        let lift = if self.bot_ins > 32.0 * d { self.bot_ins } else { 0.0 };
+        // It floats 8 dp above the bottom safe area so the sheet and its button always clear
+        // gesture bars, home indicators, and 3-button bars alike.
+        let lift = self.bot_ins;
         if self.modern() && !self.desk_title() {
             // Modern on a phone: the kit's sheet, 8 in from the sides with its header on top.
             let sheet = gp::bottom_sheet(self.width, self.height - lift - gp::SHEET_BOTTOM_DP * d, rows_h + 8.0 * d, 520.0, d);
