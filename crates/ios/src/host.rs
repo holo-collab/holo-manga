@@ -655,7 +655,6 @@ impl Shared {
     }
 
     fn page(&self, source: i64, key: String, index: i32, url: String, image_url: String) {
-        let t = Instant::now();
         let got = self
             .engine
             .image_request(source, &PageRef { index, url, image_url })
@@ -663,11 +662,9 @@ impl Shared {
             .and_then(|b| decode(&b));
         match got {
             Ok((w, h, rgba)) => {
-                log::info!("page {index} {w}x{h} in {} ms", t.elapsed().as_millis());
                 self.say(Msg::Page { key, index, w, h, rgba })
             }
             Err(err) => {
-                log::info!("page {index}: {err}");
                 self.say(Msg::PageFailed { key, index, err })
             }
         }

@@ -61,7 +61,7 @@ impl AppState {
         match self.screen {
             Screen::SourceBrowse => { self.browse_loading = false; self.browse_error = Some("Site needs a browser check".into()); }
             Screen::MangaDetail => { self.detail_loading = false; self.detail_error = Some("Site needs a browser check".into()); }
-            Screen::Reader => if let Some(r) = self.reader.as_mut() { r.loading_pages = false; r.error = Some("Site needs a browser check".into()); },
+            Screen::Reader => if let Some(r) = self.reader.as_mut() { r.loading_pages = false; r.page_list_since = None; r.error = Some("Site needs a browser check".into()); },
             Screen::Player => if let Some(p) = self.player.as_mut() { p.loading = false; p.buffering = false; p.error = Some("Site needs a browser check".into()); },
             _ => {}
         }
@@ -89,7 +89,7 @@ impl AppState {
         match self.screen {
             Screen::SourceBrowse => { self.browse_error = None; self.browse_loading = true; }
             Screen::MangaDetail => { self.detail_error = None; self.detail_loading = true; }
-            Screen::Reader => if let Some(r) = self.reader.as_mut() { r.error = None; r.loading_pages = true; },
+            Screen::Reader => if let Some(r) = self.reader.as_mut() { r.error = None; r.loading_pages = true; r.page_list_since = Some(self.clock_ms); },
             Screen::Player => if let Some(p) = self.player.as_mut() { p.error = None; p.loading = true; },
             _ => {}
         }

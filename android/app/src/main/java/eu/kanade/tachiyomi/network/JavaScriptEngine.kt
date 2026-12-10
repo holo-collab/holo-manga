@@ -18,13 +18,20 @@ class JavaScriptEngine(private val context: Context) {
 
     @Suppress("UNCHECKED_CAST")
     suspend fun <T> evaluate(script: String): T = suspendCancellableCoroutine { cont ->
+        var webView: WebView? = null
+        cont.invokeOnCancellation {
+            main.post { webView?.destroy(); webView = null }
+        }
         main.post {
+            if (!cont.isActive) return@post
             try {
                 val wv = WebView(context)
+                webView = wv
                 wv.settings.javaScriptEnabled = true
                 wv.evaluateJavascript("(function(){ return ($script); })()") { raw ->
                     try {
                         wv.destroy()
+                        webView = null
                     } catch (_: Throwable) {}
                     if (!cont.isActive) return@evaluateJavascript
                     try {
@@ -44,6 +51,8 @@ class JavaScriptEngine(private val context: Context) {
                     }
                 }
             } catch (t: Throwable) {
+                try { webView?.destroy() } catch (_: Throwable) { }
+                webView = null
                 if (cont.isActive) cont.resumeWithException(t)
             }
         }

@@ -52,8 +52,9 @@ class CloudflareInterceptor(
         val host = request.url.host
         // A check on this site just failed: the others waiting on it fail the same way, at once.
         if (!personCanTick && failedChecks.recent(host, System.currentTimeMillis())) throw IOException(CheckRules.error(code))
-        val lock = synchronized(hostLocks) { hostLocks.getOrPut(host) { Any() } }
-        synchronized(lock) {
+        val lock = synchronized(hostLocks) { hostLocks.getOrPut(host) { java.util.concurrent.locks.ReentrantLock() } }
+        if (!lock.tryLock(TIMEOUT_MS, TimeUnit.MILLISECONDS)) throw IOException(CheckRules.error(code))
+        try {
             // Another request may have solved this site while we waited.
             val retry = chain.proceed(request)
             if (!isChallenge(retry)) return retry
@@ -65,6 +66,8 @@ class CloudflareInterceptor(
                 throw IOException(CheckRules.error(code))
             }
             failedChecks.passed(host)
+        } finally {
+            lock.unlock()
         }
         val again = chain.proceed(request)
         if (!personCanTick && isChallenge(again)) {
@@ -164,7 +167,7 @@ class CloudflareInterceptor(
     companion object {
         private const val TAG = "HoloMangaExt"
         private const val TIMEOUT_MS = 30_000L
-        private val hostLocks = HashMap<String, Any>()
+        private val hostLocks = HashMap<String, java.util.concurrent.locks.ReentrantLock>()
         private val failedChecks = FailedChecks()
     }
 }

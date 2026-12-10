@@ -5560,6 +5560,7 @@ fn draw_reader_screen(
     let w = st.width;
     let h = st.height;
 
+    st.reconcile_reader_pictures(|key| page_pass.has(key));
     let dual_active = st.is_dual_page_active();
     st.refresh_reader_texts();
     let retry_rect = st.reader_retry_rect();

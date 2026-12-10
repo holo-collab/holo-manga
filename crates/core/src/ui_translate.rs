@@ -391,6 +391,7 @@ impl AppState {
         }
         if let Some(r) = self.reader.as_mut() {
             r.loading_pages = true;
+            r.page_list_since = Some(self.clock_ms);
         }
         let cmd = self.downloaded_pages_cmd(sid, url, dl);
         self.cmds.push(cmd);

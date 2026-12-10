@@ -226,6 +226,17 @@ fn reader_with_pages(db: &MangaDb) -> AppState {
     st
 }
 
+fn fail_reader_page(st: &mut AppState, key: &str, error: &str) {
+    for attempt in 0..3 {
+        st.on_page_failed(key, 0, error.into());
+        if attempt < 2 {
+            st.clock_ms += 10_000;
+            st.tick_indicator(st.clock_ms);
+        }
+    }
+    st.cmds.clear();
+}
+
 #[test]
 fn page_progress_and_failure_are_kept_and_retry_fetches_again() {
     let db = MangaDb::open_in_memory().unwrap();
@@ -233,7 +244,7 @@ fn page_progress_and_failure_are_kept_and_retry_fetches_again() {
     let key = st.reader.as_ref().unwrap().page_key(0);
     st.on_page_progress(&key, 0, 40);
     assert_eq!(st.reader.as_ref().unwrap().page_progress.get(&0), Some(&40));
-    st.on_page_failed(&key, 0, "HTTP 404".into());
+    fail_reader_page(&mut st, &key, "HTTP 404");
     let r = st.reader.as_ref().unwrap();
     assert_eq!(r.page_errors.get(&0).map(String::as_str), Some("HTTP 404"));
     assert!(!r.page_progress.contains_key(&0));
@@ -271,7 +282,7 @@ fn tapping_retry_on_a_failed_page_fetches_it_again() {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = reader_with_pages(&db);
     let key = st.reader.as_ref().unwrap().page_key(0);
-    st.on_page_failed(&key, 0, "HTTP 500".into());
+    fail_reader_page(&mut st, &key, "HTTP 500");
     let b = st.reader_retry_rect();
     let (x, y) = (b.x + b.w * 0.5, b.y + b.h * 0.5);
     st.on_touch(0, x, y, 1000, &db);
@@ -1650,4 +1661,122 @@ fn closing_web_view_on_a_page_that_is_not_loading_and_not_failed_does_nothing_mo
     st.on_webview_done();
     assert!(fetch_feed_pages(&st).is_empty());
     assert!(!st.browse_loading);
+}
+
+#[test]
+fn an_evicted_picture_is_requested_again_but_pending_and_failed_pages_are_not() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_with_pages(&db);
+    let key = st.reader.as_ref().unwrap().page_key(0);
+    st.reconcile_reader_pictures(|_| false);
+    assert!(st.cmds.is_empty());
+    st.on_page_arrived(&key, 0);
+    st.reconcile_reader_pictures(|_| false);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchPageImage { page_index: 0, .. })));
+    st.cmds.clear();
+    st.on_page_failed(&key, 0, "failed".into());
+    st.reconcile_reader_pictures(|_| false);
+    assert!(st.cmds.is_empty());
+}
+
+#[test]
+fn lost_page_requests_retry_with_backoff_then_stop_with_retry_available() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_with_pages(&db);
+    for attempt in 0..3 {
+        st.clock_ms += 180_000;
+        st.tick_indicator(st.clock_ms);
+        assert_eq!(st.reader.as_ref().unwrap().page_errors.contains_key(&0), attempt == 2);
+        st.cmds.clear();
+        st.queue_reader_preloads();
+        assert!(st.cmds.is_empty(), "navigation must respect backoff");
+        st.clock_ms += 10_000;
+        st.tick_indicator(st.clock_ms);
+    }
+    st.cmds.clear();
+    st.clock_ms += 180_000;
+    st.tick_indicator(st.clock_ms);
+    st.queue_reader_preloads();
+    assert!(st.cmds.is_empty(), "retry budget must be finite");
+    assert!(st.reader.as_ref().unwrap().page_errors.contains_key(&0));
+    st.retry_reader_page(0);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchPageImage { page_index: 0, .. })));
+}
+
+#[test]
+fn a_failed_page_retries_without_navigation_and_success_clears_its_timer() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_with_pages(&db);
+    let key = st.reader.as_ref().unwrap().page_key(0);
+    st.on_page_failed(&key, 0, "failed".into());
+    st.clock_ms += 10_000;
+    st.tick_indicator(st.clock_ms);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchPageImage { page_index: 0, .. })));
+    st.on_page_arrived(&key, 0);
+    st.cmds.clear();
+    st.clock_ms += 180_000;
+    st.tick_indicator(st.clock_ms);
+    assert!(!st.reader.as_ref().unwrap().page_errors.contains_key(&0));
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::FetchPageImage { page_index: 0, .. })));
+}
+
+#[test]
+fn a_lost_page_list_finishes_with_a_chapter_error() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_with_pages(&db);
+    st.retry_reader_chapter();
+    st.reader.as_mut().unwrap().pages.clear();
+    st.clock_ms += 180_000;
+    st.tick_indicator(st.clock_ms);
+    assert!(!st.reader.as_ref().unwrap().loading_pages);
+    assert!(st.reader_chapter_failure().is_some());
+}
+
+#[test]
+fn page_retry_timers_wake_even_when_the_error_card_has_no_spinner() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_with_pages(&db);
+    let key = st.reader.as_ref().unwrap().page_key(0);
+    st.on_page_failed(&key, 0, "failed".into());
+    st.indicator_drawn = false;
+    assert!(st.indicator_wake_ms().is_some());
+}
+
+#[test]
+fn a_late_failure_does_not_replace_an_arrived_picture() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_with_pages(&db);
+    let key = st.reader.as_ref().unwrap().page_key(0);
+    st.on_page_arrived(&key, 0);
+    st.on_page_failed(&key, 0, "late failure".into());
+    st.clock_ms += 10_000;
+    st.tick_indicator(st.clock_ms);
+    assert!(!st.reader.as_ref().unwrap().page_errors.contains_key(&0));
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::FetchPageImage { page_index: 0, .. })));
+}
+
+#[test]
+fn jumping_far_requests_the_current_page_before_its_neighbors() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_with_pages(&db);
+    st.on_page_list_loaded(9, "/c", (0..100).map(|index| PageInfo {
+        index, url: format!("/page/{index}"), image_url: String::new(),
+    }).collect(), None, 0, &db);
+    st.cmds.clear();
+    st.reader.as_mut().unwrap().current_page = 80;
+    st.queue_reader_preloads();
+    assert!(matches!(st.cmds.first(), Some(AppCmd::FetchPageImage { page_index: 80, .. })));
+}
+
+#[test]
+fn a_small_picture_cache_does_not_refetch_evicted_preloads_forever() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_with_pages(&db);
+    let keys: Vec<_> = (0..3).map(|idx| st.reader.as_ref().unwrap().page_key(idx)).collect();
+    for (idx, key) in keys.iter().enumerate() { st.on_page_arrived(key, idx as i32); }
+    st.reconcile_reader_pictures(|key| key != keys[2]);
+    assert!(st.cmds.is_empty(), "missing offscreen preloads wait until wanted");
+    st.reader.as_mut().unwrap().current_page = 2;
+    st.reconcile_reader_pictures(|key| key != keys[2]);
+    assert!(st.cmds.iter().any(|cmd| matches!(cmd, AppCmd::FetchPageImage { page_index: 2, .. })));
 }

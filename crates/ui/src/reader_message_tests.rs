@@ -148,3 +148,35 @@ fn a_chapter_that_will_not_load_is_centred_and_offers_retry() {
         assert!(marks > 400, "{look:?}: no Retry button ({marks} marked pixels)");
     }
 }
+
+#[test]
+fn the_reader_fetches_a_picture_again_after_the_texture_cache_evicts_it() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut renderer = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    renderer.load_fonts();
+    let mut pictures = PagePass::new(&gl);
+    let (db, mut st) = crate::pages_screen_tests::base(true, Look::Modern);
+    st.open_reader(
+        MangaItem { source_id: 5, url: "/m".into(), ..Default::default() },
+        vec![ChapterItem { url: "/c".into(), ..Default::default() }],
+        0,
+    );
+    st.on_page_list_loaded(5, "/c", (0..24).map(|index| manga_core::model::PageInfo {
+        index, url: format!("/page/{index}"), image_url: String::new(),
+    }).collect(), None, 0, &db);
+    for index in 0..24 {
+        st.reader.as_mut().unwrap().current_page = index;
+        st.queue_reader_preloads();
+        let key = st.reader.as_ref().unwrap().page_key(index);
+        st.on_page_arrived(&key, index as i32);
+        pictures.upload_rgba(&gl, key, 1, 1, &[255; 4]);
+    }
+    let key = st.reader.as_ref().unwrap().page_key(0);
+    assert!(!pictures.has(&key));
+    st.reader.as_mut().unwrap().current_page = 0;
+    st.cmds.clear();
+    draw_app(&gl, &mut renderer, &mut pictures, &mut Batch::new(), &mut st);
+    assert!(st.cmds.iter().any(|cmd| matches!(cmd,
+        manga_core::ui::AppCmd::FetchPageImage { page_index: 0, .. }
+    )));
+}

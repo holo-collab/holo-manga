@@ -298,14 +298,16 @@ private fun pages(id: Long, url: String, memo: JsonObject): JSONArray = runBlock
 }
 
 /** Downloads one page through the extension (its headers, cookies and unscrambling) into [out]. */
-private fun image(id: Long, page: JSONObject, out: File): JSONObject = runBlocking {
+private fun image(id: Long, page: JSONObject, out: File): JSONObject = dev.mangareader.app.ExtensionCalls.pageOperation {
     val http = source(id).manga as? HttpSource ?: error("This source has no pages to download")
     val p = Page(page.getInt("index"), page.optString("url"), page.optString("image_url").ifEmpty { null })
     if (p.imageUrl.isNullOrEmpty()) p.imageUrl = http.getImageUrl(p)
     http.getImage(p).use { resp ->
         if (!resp.isSuccessful) error("The site answered HTTP ${resp.code}")
         out.parentFile?.mkdirs()
-        out.outputStream().use { resp.body.byteStream().copyTo(it) }
+        kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
+            out.outputStream().use { resp.body.byteStream().copyTo(it) }
+        }
     }
     JSONObject().put("file", out.path).put("bytes", out.length()).put("image_url", p.imageUrl)
 }

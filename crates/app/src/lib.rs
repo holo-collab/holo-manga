@@ -1588,10 +1588,13 @@ fn flush_cmds(state: &mut AppState, activity: Option<&Global<JObject<'static>>>)
             continue;
         }
         if HEADLESS.load(std::sync::atomic::Ordering::Relaxed) && !cmd.needed_in_background() {
+            if let Some(failure) = page_command_failure(&cmd) { send(failure); }
             continue;
         }
         if let Some(act) = activity {
             dispatch_jni_cmd(act, cmd);
+        } else if let Some(failure) = page_command_failure(&cmd) {
+            send(failure);
         }
     }
 }
@@ -1744,9 +1747,27 @@ fn request_vsync(activity: &Global<JObject<'static>>) -> bool {
     .is_ok()
 }
 
+fn page_command_failure(cmd: &AppCmd) -> Option<Msg> {
+    match cmd {
+        AppCmd::FetchPageImage { page_key, page_index, .. } => Some(Msg::PageFailed {
+            page_key: page_key.clone(), page_index: *page_index,
+            error: "Couldn't start loading this page".into(),
+        }),
+        AppCmd::FetchPageList { source_id, chapter_url } => Some(Msg::PageListLoaded {
+            source_id: *source_id, chapter_url: chapter_url.clone(), pages_json: "[]".into(),
+            error: "Couldn't start loading this chapter".into(),
+        }),
+        _ => None,
+    }
+}
+
 fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
-    let Some(vm) = JVM.get() else { return };
-    let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+    let failure = page_command_failure(&cmd);
+    let Some(vm) = JVM.get() else {
+        if let Some(failure) = failure { send(failure); }
+        return;
+    };
+    let result = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
         let obj = activity.as_obj();
         match cmd {
             // Run by the check writer's thread (taken in `flush_cmds`), never sent to Kotlin.
@@ -2271,6 +2292,10 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
         }
         Ok(())
     });
+    if result.is_err() {
+        let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> { env.exception_clear(); Ok(()) });
+        if let Some(failure) = failure { send(failure); }
+    }
 }
 
 fn run_restore_backup(state: &mut AppState, db: &mut MangaDb, path: &str, to_private: bool) {
@@ -2667,7 +2692,20 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePageImageLoad
 ) {
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         let key = jstr(env, &page_key);
-        let bytes = env.convert_byte_array(&rgba)?;
+        let bytes = match env.convert_byte_array(&rgba) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                let _ = env.exception_clear();
+                send(Msg::PageFailed { page_key: key, page_index, error: "Couldn't receive this page".into() });
+                return Ok(());
+            }
+        };
+        let expected = usize::try_from(w).ok().zip(usize::try_from(h).ok())
+            .and_then(|(w, h)| w.checked_mul(h)?.checked_mul(4));
+        if w <= 0 || h <= 0 || expected.is_none_or(|size| size > bytes.len()) {
+            send(Msg::PageFailed { page_key: key, page_index, error: "The image couldn't be decoded".into() });
+            return Ok(());
+        }
         send(Msg::PageImageLoaded {
             page_key: key,
             page_index,

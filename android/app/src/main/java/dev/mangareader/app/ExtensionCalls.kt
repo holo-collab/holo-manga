@@ -11,6 +11,29 @@ import kotlinx.serialization.json.JsonObject
  * One copy, so a fix to what an extension may leave unset reaches both.
  */
 object ExtensionCalls {
+    fun pageExecutor(workers: Int = 4, capacity: Int = 32) = java.util.concurrent.ThreadPoolExecutor(
+        workers, workers, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+        object : java.util.concurrent.LinkedBlockingDeque<Runnable>(capacity) {
+            override fun offer(task: Runnable): Boolean = offerFirst(task)
+        },
+    )
+
+    fun <T> pageOperation(limitMs: Long = 90_000L, block: suspend () -> T): T =
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            kotlinx.coroutines.withTimeout(limitMs) { block() }
+        }
+
+    fun <T> pagePermit(
+        permit: java.util.concurrent.Semaphore,
+        limitMs: Long = 10_000L,
+        block: () -> T,
+    ): T {
+        if (!permit.tryAcquire(limitMs, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+            throw java.util.concurrent.TimeoutException("The page queue took too long")
+        }
+        try { return block() } finally { permit.release() }
+    }
+
     suspend fun mangaDetails(source: Source, url: String, memo: JsonObject? = null): SManga {
         val req = SManga.create().apply {
             this.url = url

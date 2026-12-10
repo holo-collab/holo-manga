@@ -15,6 +15,9 @@ use crate::model::{
 };
 use crate::security::{self, VaultKey};
 
+const PAGE_REQUEST_TIMEOUT_MS: u64 = 150_000;
+const PAGE_MAX_ATTEMPTS: u8 = 3;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MainTab {
     Library,
@@ -964,6 +967,7 @@ pub struct ReaderState {
     /// The one-time guide over the first chapter ever opened.
     pub hint: bool,
     pub loading_pages: bool,
+    page_list_since: Option<u64>,
     pub error: Option<String>,
     pub zoom: f32,
     pub pan_x: f32,
@@ -975,6 +979,9 @@ pub struct ReaderState {
     pub strip_vel: f32,
     pub page_sizes: HashMap<usize, (u32, u32)>,
     pub requested_pages: HashSet<String>,
+    page_pending: HashMap<usize, u64>,
+    page_retry_at: HashMap<usize, u64>,
+    page_attempts: HashMap<usize, u8>,
     /// Download progress in percent for pages still on their way.
     pub page_progress: HashMap<usize, u8>,
     /// Pages whose download failed, with the reason; shown with a Retry button.
@@ -6245,6 +6252,7 @@ impl AppState {
             hud_over: false,
             hint: !self.settings.reader_hint_seen,
             loading_pages: true,
+            page_list_since: Some(self.clock_ms),
             error: None,
             zoom: 1.0,
             pan_x: 0.0,
@@ -6255,6 +6263,9 @@ impl AppState {
             strip_vel: 0.0,
             page_sizes: HashMap::new(),
             requested_pages: HashSet::new(),
+            page_pending: HashMap::new(),
+            page_retry_at: HashMap::new(),
+            page_attempts: HashMap::new(),
             page_progress: HashMap::new(),
             page_errors: HashMap::new(),
             auto_webtoon: auto && mode != ReaderMode::Webtoon,
@@ -6576,6 +6587,7 @@ impl AppState {
         }
         let Some(r) = self.reader.as_mut() else { return };
         r.loading_pages = false;
+        r.page_list_since = None;
         r.pages = pages;
         let error = error.map(|e| self.site_error(source_id, e));
         let Some(r) = self.reader.as_mut() else { return };
@@ -6592,6 +6604,9 @@ impl AppState {
             r.open_at_end = false;
         }
         r.requested_pages.clear();
+        r.page_pending.clear();
+        r.page_retry_at.clear();
+        r.page_attempts.clear();
         r.page_sizes.clear();
         r.page_progress.clear();
         r.page_errors.clear();
@@ -6610,9 +6625,11 @@ impl AppState {
         let hi = (cur + 5).min(r.pages.len() - 1);
         let source_id = r.manga.source_id;
         let mut to_fetch = Vec::new();
-        for idx in lo..=hi {
+        for idx in std::iter::once(cur).chain(lo..=hi).filter(|idx| *idx < r.pages.len()) {
             let key = r.page_key(idx);
-            if r.requested_pages.insert(key.clone()) {
+            if !r.page_errors.contains_key(&idx) && !r.page_retry_at.contains_key(&idx) && r.requested_pages.insert(key.clone()) {
+                r.page_pending.insert(idx, self.clock_ms);
+                *r.page_attempts.entry(idx).or_default() += 1;
                 let p = &r.pages[idx];
                 to_fetch.push(AppCmd::FetchPageImage {
                     source_id,
@@ -6624,6 +6641,45 @@ impl AppState {
             }
         }
         self.cmds.extend(to_fetch);
+    }
+
+    /// Reconcile remembered successes with the renderer's bounded picture cache.
+    pub fn reconcile_reader_pictures(&mut self, mut has: impl FnMut(&str) -> bool) {
+        let Some(r) = self.reader.as_mut() else { return };
+        // Reload missing pictures at the reading position. Re-fetching every evicted
+        // preload can churn forever when the preload window exceeds the byte budget.
+        let visible: HashSet<_> = (r.current_page..=(r.current_page + 1).min(r.pages.len().saturating_sub(1)))
+            .filter(|idx| !r.page_pending.contains_key(idx))
+            .map(|idx| r.page_key(idx)).collect();
+        r.requested_pages.retain(|key| !visible.contains(key) || has(key));
+        self.queue_reader_preloads();
+    }
+
+    fn reader_page_watch(&mut self, now: u64) -> bool {
+        let Some(r) = self.reader.as_mut() else { return false };
+        if r.loading_pages && r.page_list_since.is_some_and(|at| now.saturating_sub(at) >= PAGE_REQUEST_TIMEOUT_MS) {
+            r.loading_pages = false;
+            r.page_list_since = None;
+            r.error = Some("The chapter took too long to load".into());
+            return true;
+        }
+        let expired: Vec<_> = r.page_pending.iter()
+            .filter(|(_, since)| now.saturating_sub(**since) >= PAGE_REQUEST_TIMEOUT_MS)
+            .map(|(idx, _)| (*idx, r.page_key(*idx))).collect();
+        let mut changed = !expired.is_empty();
+        for (idx, key) in expired {
+            self.page_failed_outcome(&key, idx as i32, "The page took too long to load".into(), "timeout", now);
+        }
+        let Some(r) = self.reader.as_mut() else { return changed };
+        let ready: Vec<_> = r.page_retry_at.iter().filter(|(_, at)| now >= **at).map(|(idx, _)| *idx).collect();
+        for idx in ready {
+            r.page_retry_at.remove(&idx);
+            // Keep the budget across automatic retries; only the Retry action resets it.
+            r.page_errors.remove(&idx);
+            changed = true;
+        }
+        if changed { self.queue_reader_preloads(); }
+        changed
     }
 
     /// The open reader's page for `page_key`, if the key is for the chapter shown now.
@@ -6667,13 +6723,26 @@ impl AppState {
 
     /// The page arrived (or was handed to the screen): no more progress to show.
     pub fn on_page_arrived(&mut self, page_key: &str, page_index: i32) {
+        log::info!("page {page_index} success");
         if let Some((r, idx)) = self.reader_page_for(page_key, page_index) {
             r.page_progress.remove(&idx);
             r.page_errors.remove(&idx);
+            r.page_pending.remove(&idx);
+            r.page_retry_at.remove(&idx);
+            r.page_attempts.remove(&idx);
         }
     }
 
     pub fn on_page_failed(&mut self, page_key: &str, page_index: i32, error: String) {
+        self.page_failed_outcome(page_key, page_index, error, "failure", self.clock_ms);
+    }
+
+    fn page_failed_outcome(&mut self, page_key: &str, page_index: i32, error: String, kind: &str, now: u64) {
+        log::info!("page {page_index} {kind}");
+        if let Some((r, idx)) = self.reader_page_for(page_key, page_index) {
+            // A delayed failure must not replace a picture that has already arrived.
+            if !r.page_pending.contains_key(&idx) && r.requested_pages.contains(page_key) { return; }
+        }
         if let Some((r, idx)) = self.reader_page_for(page_key, page_index) {
             if let Some(page) = r.pages.get(idx) {
                 let retry = AppCmd::FetchPageImage { source_id: r.manga.source_id, page_key: page_key.into(), page_index, page_url: page.url.clone(), image_url: page.image_url.clone() };
@@ -6683,7 +6752,13 @@ impl AppState {
         if let Some((r, idx)) = self.reader_page_for(page_key, page_index) {
             r.page_progress.remove(&idx);
             r.requested_pages.remove(page_key);
-            r.page_errors.insert(idx, if error.is_empty() { "Couldn't load this page".into() } else { error });
+            r.page_pending.remove(&idx);
+            let attempts = r.page_attempts.get(&idx).copied().unwrap_or(1);
+            if attempts < PAGE_MAX_ATTEMPTS {
+                r.page_retry_at.insert(idx, now.saturating_add(1_000 << attempts));
+            } else {
+                r.page_errors.insert(idx, if error.is_empty() { "Couldn't load this page".into() } else { error });
+            }
         }
     }
 
@@ -6694,6 +6769,9 @@ impl AppState {
             return;
         }
         r.page_errors.remove(&idx);
+        r.page_retry_at.remove(&idx);
+        r.page_attempts.insert(idx, 1);
+        r.page_pending.insert(idx, self.clock_ms);
         let key = r.page_key(idx);
         r.requested_pages.insert(key.clone());
         let p = &r.pages[idx];
@@ -6739,6 +6817,7 @@ impl AppState {
         if let Some(r) = self.reader.as_mut() {
             r.error = None;
             r.loading_pages = true;
+            r.page_list_since = Some(self.clock_ms);
         }
         self.cmds.push(cmd);
     }
@@ -6880,12 +6959,16 @@ impl AppState {
             r.pages.clear();
             r.page_sizes.clear();
             r.requested_pages.clear();
+            r.page_pending.clear();
+            r.page_retry_at.clear();
+            r.page_attempts.clear();
             r.zoom = 1.0;
             r.pan_x = 0.0;
             r.pan_y = 0.0;
             r.page_drag_x = 0.0;
             r.strip_scroll = 0.0;
             r.loading_pages = true;
+            r.page_list_since = Some(self.clock_ms);
             r.error = None;
             let ch = &r.chapters[r.chapter_idx];
             (r.manga.source_id, ch.url.clone(), ch.name.clone(), ch.downloaded_path.clone(), ch.id)
@@ -7090,14 +7173,17 @@ impl AppState {
         self.spin_t
     }
 
-    /// When the host should next wake to turn a shown indicator (its clock, ms), while nothing
-    /// else moves; `None` when no indicator is shown or frames step it anyway.
+    /// When the host should next wake for an indicator or a reader request deadline.
+    /// Reader retries also wake while the screen has no activity indicator.
     pub fn indicator_wake_ms(&self) -> Option<u64> {
-        if !self.indicator_drawn || self.needs_scroll_frame() {
-            return None;
-        }
-        // Not yet timed: wake at once, and `tick_indicator` times it.
-        Some(self.spin_next_ms.unwrap_or(0))
+        let pages = self.reader.as_ref().and_then(|r| {
+            r.page_pending.values().map(|at| at.saturating_add(PAGE_REQUEST_TIMEOUT_MS))
+                .chain(r.page_retry_at.values().copied())
+                .chain(r.page_list_since.filter(|_| r.loading_pages).map(|at| at.saturating_add(PAGE_REQUEST_TIMEOUT_MS))).min()
+        });
+        let spin = (self.indicator_drawn && !self.needs_scroll_frame())
+            .then_some(self.spin_next_ms.unwrap_or(0));
+        spin.into_iter().chain(pages).min()
     }
 
     /// Turns a shown indicator by one whole step when its time has come and nothing else moves;
@@ -7136,8 +7222,9 @@ impl AppState {
     }
 
     pub fn tick_indicator(&mut self, now_ms: u64) -> bool {
+        let pages_changed = self.reader_page_watch(now_ms);
         let stalled = self.player_watch(now_ms);
-        if stalled {
+        if stalled || pages_changed {
             return true;
         }
         if !self.indicator_drawn || self.needs_scroll_frame() {
@@ -9462,6 +9549,9 @@ impl AppState {
         let _ = db.save_settings(&self.settings);
         if let Some(r) = self.reader.as_mut() {
             r.requested_pages.clear();
+            r.page_pending.clear();
+            r.page_retry_at.clear();
+            r.page_attempts.clear();
             self.queue_reader_preloads();
         }
         if self.settings.npu_upscale {

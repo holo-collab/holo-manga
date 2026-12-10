@@ -19,6 +19,7 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.NetworkHelper
+import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.Source
@@ -388,14 +389,9 @@ class ExtensionHost(private val context: Context) {
         }
     }
 
-    private inline fun <T> withSourcePagePermit(sourceId: Long, block: () -> T): T {
+    private fun <T> withSourcePagePermit(sourceId: Long, block: () -> T): T {
         val sem = sourcePagePermits.computeIfAbsent(sourceId) { java.util.concurrent.Semaphore(3, true) }
-        sem.acquire()
-        try {
-            return block()
-        } finally {
-            sem.release()
-        }
+        return ExtensionCalls.pagePermit(sem) { block() }
     }
 
     private fun fetchAnimeFeed(sourceId: Long, la: LoadedAnime, feedKind: Int, query: String, page: Int, filtersJson: String): Triple<String, Boolean, String> {
@@ -651,7 +647,7 @@ class ExtensionHost(private val context: Context) {
                 url = chapterUrl
                 name = ""
             }
-            val pages = kotlinx.coroutines.runBlocking { loaded.source.getPageList(req) }
+            val pages = ExtensionCalls.pageOperation { loaded.source.getPageList(req) }
             val arr = JSONArray()
             for (p in pages) {
                 arr.put(JSONObject().apply {
@@ -681,33 +677,33 @@ class ExtensionHost(private val context: Context) {
     ): Triple<Int, Int, ByteArray>? {
         val loaded = resolveSource(sourceId)
         val http = loaded?.source as? HttpSource
-        return withSourcePagePermit(sourceId) {
-            try {
-                val p = Page(pageIndex, pageUrl, imageUrl.ifEmpty { null })
-                if (p.imageUrl.isNullOrEmpty() && http != null) {
-                    p.imageUrl = kotlinx.coroutines.runBlocking { http.getImageUrl(p) }
+        return try {
+            withSourcePagePermit(sourceId) {
+                ExtensionCalls.pageOperation {
+                    val p = Page(pageIndex, pageUrl, imageUrl.ifEmpty { null })
+                    val bytes = pageBytes(http, p, onProgress)
+                    kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
+                        decodePageToRgba(bytes)
+                    } ?: throw IllegalStateException("The image couldn't be decoded")
                 }
-                val finalUrl = p.imageUrl ?: return@withSourcePagePermit null
-                val bytes = if (http != null) {
-                    kotlinx.coroutines.runBlocking { http.getImage(p) }.use { resp ->
-                        if (!resp.isSuccessful) throw RuntimeException("The site answered HTTP ${resp.code}")
-                        readWithProgress(resp.body, onProgress)
-                    }
-                } else {
-                    val req = Request.Builder().url(finalUrl).build()
-                    network.client.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) throw RuntimeException("The site answered HTTP ${resp.code}")
-                        readWithProgress(resp.body, onProgress)
-                    }
-                }
-                decodePageToRgba(bytes) ?: run {
-                    onError?.invoke("The image couldn't be decoded")
-                    null
-                }
-            } catch (t: Throwable) {
-                Log.e(TAG, "fetchPageImageRgba($sourceId, #$pageIndex) failed: ${t.message}")
-                onError?.invoke(t.message?.take(120) ?: t.javaClass.simpleName)
-                null
+            }
+        } catch (t: Throwable) {
+            onError?.invoke(friendlyError(t).ifEmpty { "Couldn't load this page" })
+            null
+        }
+    }
+
+    private suspend fun pageBytes(http: HttpSource?, page: Page, onProgress: ((Int) -> Unit)?): ByteArray {
+        if (page.imageUrl.isNullOrEmpty() && http != null) page.imageUrl = http.getImageUrl(page)
+        val address = page.imageUrl?.takeIf { it.isNotEmpty() }
+            ?: throw IllegalStateException("The page has no image address")
+        val response = if (http != null) http.getImage(page) else {
+            network.client.newCall(Request.Builder().url(address).build()).awaitSuccess()
+        }
+        return response.use { resp ->
+            if (!resp.isSuccessful) throw RuntimeException("The site answered HTTP ${resp.code}")
+            kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
+                readWithProgress(resp.body, onProgress)
             }
         }
     }
@@ -748,7 +744,7 @@ class ExtensionHost(private val context: Context) {
                 url = chapterUrl
                 name = ""
             }
-            val pages = kotlinx.coroutines.runBlocking { loaded.source.getPageList(req) }
+            val pages = ExtensionCalls.pageOperation { loaded.source.getPageList(req) }
             if (pages.isEmpty()) {
                 partDir.deleteRecursively()
                 return Pair("", "No pages returned")
@@ -759,22 +755,7 @@ class ExtensionHost(private val context: Context) {
                 if (isCancelled()) throw DownloadCancelled()
                 val p = Page(idx, page.url, page.imageUrl)
                 val rawBytes = withSourcePagePermit(sourceId) {
-                    if (p.imageUrl.isNullOrEmpty() && http != null) {
-                        p.imageUrl = kotlinx.coroutines.runBlocking { http.getImageUrl(p) }
-                    }
-                    val finalUrl = p.imageUrl ?: throw RuntimeException("Missing image URL for page ${idx + 1}")
-                    if (http != null) {
-                        kotlinx.coroutines.runBlocking { http.getImage(p) }.use { resp ->
-                            if (!resp.isSuccessful) throw RuntimeException("HTTP ${resp.code}")
-                            resp.body.bytes()
-                        }
-                    } else {
-                        val imgReq = Request.Builder().url(finalUrl).build()
-                        network.client.newCall(imgReq).execute().use { resp ->
-                            if (!resp.isSuccessful) throw RuntimeException("HTTP ${resp.code}")
-                            resp.body.bytes()
-                        }
-                    }
+                    ExtensionCalls.pageOperation { pageBytes(http, p, null) }
                 }
 
                 val ext = detectImageExt(rawBytes)
@@ -1237,19 +1218,22 @@ class ExtensionHost(private val context: Context) {
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         var bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
-        if (bmp.config != Bitmap.Config.ARGB_8888) {
-            bmp = bmp.copy(Bitmap.Config.ARGB_8888, false).also { bmp.recycle() }
+        try {
+            if (bmp.config != Bitmap.Config.ARGB_8888) {
+                bmp = bmp.copy(Bitmap.Config.ARGB_8888, false).also { bmp.recycle() }
+            }
+            if (bmp.width != tw || bmp.height != th) {
+                val scaled = Bitmap.createScaledBitmap(bmp, tw, th, true)
+                if (scaled !== bmp) bmp.recycle()
+                bmp = scaled
+            }
+            val buf = ByteBuffer.allocate(bmp.width * bmp.height * 4)
+            bmp.copyPixelsToBuffer(buf)
+            val out = Triple(bmp.width, bmp.height, buf.array())
+            return out
+        } finally {
+            bmp.recycle()
         }
-        if (bmp.width != tw || bmp.height != th) {
-            val scaled = Bitmap.createScaledBitmap(bmp, tw, th, true)
-            if (scaled !== bmp) bmp.recycle()
-            bmp = scaled
-        }
-        val buf = ByteBuffer.allocate(bmp.width * bmp.height * 4)
-        bmp.copyPixelsToBuffer(buf)
-        val out = Triple(bmp.width, bmp.height, buf.array())
-        bmp.recycle()
-        return out
     }
 
     /** Same rule as `fit_page` in crates/core/src/local.rs; keep the two in step. */

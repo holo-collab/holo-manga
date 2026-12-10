@@ -98,7 +98,7 @@ class MainActivity : Activity() {
     private val npuCancel = java.util.concurrent.atomic.AtomicBoolean(false)
     private val packCancel = java.util.concurrent.atomic.AtomicBoolean(false)
     private val tioCancel = java.util.concurrent.atomic.AtomicBoolean(false)
-    private val pagePool = Executors.newFixedThreadPool(4)
+    private val pagePool = ExtensionCalls.pageExecutor()
     private val updatePool = Executors.newFixedThreadPool(6)
     /**
      * Covers newest-first: a fast scroll queues a cover for every row it passes,
@@ -791,25 +791,49 @@ class MainActivity : Activity() {
     }
 
     fun onFetchPageList(sourceId: Long, chapterUrl: String) {
-        pagePool.execute {
-            val (json, err) = extHost.fetchPageList(sourceId, chapterUrl)
-            nativePageListLoaded(sourceId, chapterUrl, json, err)
+        val queuedAt = android.os.SystemClock.elapsedRealtime()
+        try {
+            pagePool.execute {
+                try {
+                    if (android.os.SystemClock.elapsedRealtime() - queuedAt >= 30_000L) {
+                        throw java.util.concurrent.TimeoutException("The chapter queue took too long")
+                    }
+                    val (json, err) = extHost.fetchPageList(sourceId, chapterUrl)
+                    nativePageListLoaded(sourceId, chapterUrl, json, err)
+                } catch (_: Throwable) {
+                    nativePageListLoaded(sourceId, chapterUrl, "[]", "Couldn't load this chapter")
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            nativePageListLoaded(sourceId, chapterUrl, "[]", "Couldn't load this chapter")
         }
     }
 
     fun onFetchPageImage(sourceId: Long, pageKey: String, pageIndex: Int, pageUrl: String, imageUrl: String) {
-        pagePool.execute {
-            var error = ""
-            val img = extHost.fetchPageImageRgba(
-                sourceId, pageIndex, pageUrl, imageUrl,
-                onProgress = { pct -> nativePageProgress(pageKey, pageIndex, pct) },
-                onError = { msg -> error = msg },
-            )
-            if (img != null) {
-                nativePageImageLoaded(pageKey, pageIndex, img.first, img.second, img.third)
-            } else {
-                nativePageFailed(pageKey, pageIndex, error.ifEmpty { "Couldn't load this page" })
+        val queuedAt = android.os.SystemClock.elapsedRealtime()
+        try {
+            pagePool.execute {
+                try {
+                    if (android.os.SystemClock.elapsedRealtime() - queuedAt >= 30_000L) {
+                        throw java.util.concurrent.TimeoutException("The page queue took too long")
+                    }
+                    var error = ""
+                    val img = extHost.fetchPageImageRgba(
+                        sourceId, pageIndex, pageUrl, imageUrl,
+                        onProgress = { pct -> nativePageProgress(pageKey, pageIndex, pct) },
+                        onError = { msg -> error = msg },
+                    )
+                    if (img != null) {
+                        nativePageImageLoaded(pageKey, pageIndex, img.first, img.second, img.third)
+                    } else {
+                        nativePageFailed(pageKey, pageIndex, error.ifEmpty { "Couldn't load this page" })
+                    }
+                } catch (_: Throwable) {
+                    nativePageFailed(pageKey, pageIndex, "Couldn't load this page")
+                }
             }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            nativePageFailed(pageKey, pageIndex, "Couldn't load this page")
         }
     }
 

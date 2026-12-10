@@ -25,6 +25,7 @@ type Job = (Value, Sender<Value>);
 /// The engines, all on one thread of their own (QuickJS engines stay on the thread that made them).
 pub struct Engines {
     jobs: Mutex<Sender<Job>>,
+    reply_limit: Duration,
 }
 
 struct Engine {
@@ -124,7 +125,7 @@ impl Engines {
                 }
             })
             .expect("couldn't start the JavaScript thread");
-        Engines { jobs: Mutex::new(tx) }
+        Engines { jobs: Mutex::new(tx), reply_limit: limit.saturating_mul(2) }
     }
 
     /// Answers one request from the helper (see the module notes).
@@ -133,7 +134,7 @@ impl Engines {
         if self.jobs.lock().unwrap().send((msg.clone(), tx)).is_err() {
             return json!({"err": "the JavaScript engine stopped"});
         }
-        rx.recv().unwrap_or_else(|_| json!({"err": "the JavaScript engine stopped"}))
+        rx.recv_timeout(self.reply_limit).unwrap_or_else(|_| json!({"err": "the JavaScript engine did not answer"}))
     }
 }
 
@@ -147,5 +148,17 @@ impl crate::helper::Handlers {
             on_call: std::sync::Arc::new(move |kind, msg| if kind == "js" { engines.handle(msg) } else { others(kind, msg) }),
             ..self
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_javascript_worker_that_does_not_reply_returns_an_error() {
+        let (jobs, _pending) = channel();
+        let engines = Engines { jobs: Mutex::new(jobs), reply_limit: Duration::from_millis(1) };
+        assert!(engines.handle(&json!({"op": "eval", "script": "true"}))["err"].is_string());
     }
 }

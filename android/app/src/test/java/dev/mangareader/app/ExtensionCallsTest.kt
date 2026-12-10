@@ -15,12 +15,100 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.SMangaUpdate
+import tachiyomi.core.common.util.lang.awaitSingle
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /** Details asked of extensions that read the title they are given and answer without an address or title. */
 class ExtensionCallsTest {
+    @Test
+    fun a_page_resolver_that_never_answers_is_cancelled() {
+        var cancelled = false
+        try {
+            ExtensionCalls.pageOperation(1L) {
+                try { kotlinx.coroutines.awaitCancellation() } finally { cancelled = true }
+            }
+            org.junit.Assert.fail("a resolver must finish")
+        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+            org.junit.Assert.assertTrue(cancelled)
+        }
+    }
+
+    @Test
+    fun cancellation_releases_the_page_permit() {
+        val permit = java.util.concurrent.Semaphore(1)
+        try {
+            ExtensionCalls.pagePermit(permit, 1L) {
+                ExtensionCalls.pageOperation(1L) { kotlinx.coroutines.awaitCancellation() }
+            }
+        } catch (_: kotlinx.coroutines.TimeoutCancellationException) { }
+        assertEquals(1, permit.availablePermits())
+    }
+
+    @Test
+    fun an_unavailable_page_permit_times_out_without_releasing_another_call() {
+        val permit = java.util.concurrent.Semaphore(0)
+        try {
+            ExtensionCalls.pagePermit(permit, 1L) { org.junit.Assert.fail("no permit") }
+            org.junit.Assert.fail("must time out")
+        } catch (_: java.util.concurrent.TimeoutException) { }
+        assertEquals(0, permit.availablePermits())
+    }
+
+    @Test
+    fun cancellation_reaches_a_synchronous_rx_subscription_before_subscribe_returns() {
+        val subscribed = java.util.concurrent.CountDownLatch(1)
+        val cancelled = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            val task = executor.submit {
+                try {
+                    ExtensionCalls.pageOperation(500L) {
+                        rx.Observable.create<String> { subscriber ->
+                            subscriber.add(rx.subscriptions.Subscriptions.create { cancelled.countDown() })
+                            subscribed.countDown()
+                            release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                        }.awaitSingle()
+                    }
+                } catch (_: kotlinx.coroutines.TimeoutCancellationException) { }
+            }
+            org.junit.Assert.assertTrue(subscribed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            org.junit.Assert.assertTrue(cancelled.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            release.countDown()
+            task.get(5, java.util.concurrent.TimeUnit.SECONDS)
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun a_new_page_passes_old_queued_pages_and_a_full_queue_rejects_explicitly() {
+        val pool = ExtensionCalls.pageExecutor(workers = 1, capacity = 2)
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val finished = java.util.concurrent.CountDownLatch(2)
+        val order = java.util.Collections.synchronizedList(mutableListOf<String>())
+        try {
+            pool.execute { started.countDown(); release.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+            org.junit.Assert.assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            pool.execute { order.add("old"); finished.countDown() }
+            pool.execute { order.add("new"); finished.countDown() }
+            try {
+                pool.execute { org.junit.Assert.fail("full queue accepted work") }
+                org.junit.Assert.fail("must reject explicitly")
+            } catch (_: java.util.concurrent.RejectedExecutionException) { }
+            release.countDown()
+            org.junit.Assert.assertTrue(finished.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(listOf("new", "old"), order)
+        } finally {
+            release.countDown()
+            pool.shutdownNow()
+        }
+    }
+
     private class FakeManga : Source {
         override val id = 1L
         override val name = "Fake"
