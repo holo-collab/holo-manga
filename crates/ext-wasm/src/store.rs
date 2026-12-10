@@ -88,6 +88,54 @@ pub struct Store {
 /// Makes each download's file name its own, so two installs of one package never write to the same file.
 static DOWNLOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// A module published gzip-packed (first bytes 1f 8b) is unpacked in place after its download checked out: never more
+/// than [MAX_MODULE] bytes, and against the list's unpacked checksum and size when it gives them. Anything else
+/// must be a module as it is (the list's `encoding` claims gzip but the bytes are not: refused).
+fn unpack_if_packed(part: &Path, e: &Entry) -> Result<(), String> {
+    let mut magic = [0u8; 2];
+    let n = std::fs::File::open(part).and_then(|mut f| f.read(&mut magic)).map_err(|err| err.to_string())?;
+    let packed = n == 2 && magic == [0x1f, 0x8b];
+    if !packed {
+        if e.encoding == "gzip" {
+            return Err("the list says the module is gzip-packed but the file is not".to_string());
+        }
+        return Ok(());
+    }
+    let tmp = part.with_extension("unpack");
+    let r = (|| {
+        let mut z = flate2::read::GzDecoder::new(std::fs::File::open(part).map_err(|err| err.to_string())?).take(MAX_MODULE + 1);
+        let mut out = std::fs::File::create(&tmp).map_err(|err| err.to_string())?;
+        let mut sha = Sha256::new();
+        let mut got = 0u64;
+        let mut buf = vec![0u8; 64 << 10];
+        loop {
+            let n = z.read(&mut buf).map_err(|err| format!("the packed module is damaged: {err}"))?;
+            if n == 0 {
+                break;
+            }
+            got += n as u64;
+            if got > MAX_MODULE {
+                return Err(format!("the unpacked module is too big (over {} MB)", MAX_MODULE >> 20));
+            }
+            sha.update(&buf[..n]);
+            out.write_all(&buf[..n]).map_err(|err| err.to_string())?;
+        }
+        out.sync_all().map_err(|err| err.to_string())?;
+        if e.unpacked_size != 0 && got != e.unpacked_size {
+            return Err(format!("the unpacked module is {got} bytes, the list says {}", e.unpacked_size));
+        }
+        let hex: String = sha.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        if !e.unpacked_sha256.is_empty() && hex != e.unpacked_sha256 {
+            return Err("the unpacked module doesn't match the list's checksum".to_string());
+        }
+        std::fs::rename(&tmp, part).map_err(|err| err.to_string())
+    })();
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
 impl Store {
     pub fn new(dir: impl Into<PathBuf>) -> Store {
         Store { dir: dir.into() }
@@ -181,7 +229,7 @@ impl Store {
             if hex != e.sha256 {
                 return Err("the download doesn't match the list's checksum".to_string());
             }
-            Ok(())
+            unpack_if_packed(&part, e)
         })();
         match r {
             Ok(()) => Ok(part),
@@ -227,5 +275,119 @@ impl Store {
                 log::warn!("couldn't keep the extension lists");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+    use flate2::{Compression, write::GzEncoder};
+    use std::net::TcpListener;
+
+    fn module() -> Vec<u8> {
+        let mut m = b"\0asm\x01\0\0\0".to_vec();
+        m.extend((0..5000u32).flat_map(|i| (i % 7).to_le_bytes()));
+        m
+    }
+
+    fn gz(b: &[u8]) -> Vec<u8> {
+        let mut z = GzEncoder::new(Vec::new(), Compression::best());
+        z.write_all(b).unwrap();
+        z.finish().unwrap()
+    }
+
+    fn sha(b: &[u8]) -> String {
+        Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    /// Serves `body` once on a loopback port; the entry points at it.
+    fn serve(body: Vec<u8>) -> String {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut c, _)) = l.accept() {
+                let mut req = [0u8; 2048];
+                let _ = c.read(&mut req);
+                let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                let _ = c.write_all(&body);
+            }
+        });
+        format!("http://127.0.0.1:{port}/m.wasm")
+    }
+
+    fn store() -> (Store, PathBuf) {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let d = std::env::temp_dir().join(format!("holo-store-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        (Store::new(&d), d)
+    }
+
+    fn entry(served: &[u8], url: String) -> Entry {
+        Entry { pkg: "x.y".into(), module: url, sha256: sha(served), size: served.len() as u64, ..Default::default() }
+    }
+
+    #[test]
+    fn a_plain_module_downloads_as_before() {
+        let m = module();
+        let (s, d) = store();
+        let part = s.download(&entry(&m, serve(m.clone()))).unwrap();
+        assert_eq!(std::fs::read(&part).unwrap(), m);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_gzip_module_is_checked_as_packed_then_unpacked_and_checked_again() {
+        let m = module();
+        let g = gz(&m);
+        let (s, d) = store();
+        let mut e = entry(&g, serve(g.clone()));
+        e.encoding = "gzip".into();
+        e.unpacked_sha256 = sha(&m);
+        e.unpacked_size = m.len() as u64;
+        let part = s.download(&e).unwrap();
+        assert_eq!(std::fs::read(&part).unwrap(), m, "the stored file is the module itself");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_packed_module_is_recognised_by_its_bytes_even_without_the_unpacked_fields() {
+        let m = module();
+        let g = gz(&m);
+        let (s, d) = store();
+        let part = s.download(&entry(&g, serve(g.clone()))).unwrap();
+        assert_eq!(std::fs::read(&part).unwrap(), m);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn wrong_checksums_and_lies_about_the_packing_are_refused_and_leave_nothing_behind() {
+        let m = module();
+        let g = gz(&m);
+        let (s, d) = store();
+        let mut e = entry(&g, serve(g.clone()));
+        e.unpacked_sha256 = sha(b"something else");
+        assert!(s.download(&e).unwrap_err().contains("unpacked module doesn't match"));
+        let mut e = entry(&g, serve(g.clone()));
+        e.unpacked_size = 3;
+        assert!(s.download(&e).unwrap_err().contains("the list says 3"));
+        let mut e = entry(&g, serve(g.clone()));
+        e.sha256 = sha(b"nope");
+        assert!(s.download(&e).unwrap_err().contains("list's checksum"));
+        let mut e = entry(&m, serve(m.clone()));
+        e.encoding = "gzip".into();
+        assert!(s.download(&e).unwrap_err().contains("not"));
+        let left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().collect();
+        assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_packed_bomb_is_stopped_at_the_module_size_limit() {
+        let big = vec![0u8; (MAX_MODULE + 1024) as usize];
+        let g = gz(&big);
+        assert!(g.len() < 1 << 20, "a bomb: small packed");
+        let (s, d) = store();
+        let err = s.download(&entry(&g, serve(g.clone()))).unwrap_err();
+        assert!(err.contains("too big"), "{err}");
+        let _ = std::fs::remove_dir_all(d);
     }
 }

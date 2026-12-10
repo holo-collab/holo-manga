@@ -16,12 +16,21 @@
 //!     "sha256": "<64 hex digits of the module file>",
 //!     "size": 9000000,
 //!     "icon": "icon/mangadex.png",
+//!     "encoding": "gzip",
+//!     "unpacked_sha256": "<64 hex digits of the module after unpacking>",
+//!     "unpacked_size": 21000000,
 //!     "runtime": 2,
 //!     "build": "exnref",
 //!     "sources": [{"id": "2499283573021220255", "name": "MangaDex", "lang": "en"}]
 //!   }]
 //! }
 //! ```
+//!
+//! `sha256` and `size` always describe the file at the `module` address exactly as the server sends it (for a
+//! gzip-packed module the packed file), so the download can be checked while it arrives. A packed module is
+//! recognised by its first two bytes (1f 8b; a module itself starts with 00 61 73 6d). The app unpacks it, refuses
+//! more than the module size limit, and when `unpacked_sha256` / `unpacked_size` are given checks the unpacked
+//! module against them too. `encoding` is a note for readers of the list ("gzip"); the bytes decide.
 //!
 //! Required: format, extensions, and for each: name, pkg, version, lang, module, sha256, size.
 //! `module` and `icon` are full addresses or relative to the list file's folder. `runtime` is the
@@ -67,6 +76,14 @@ pub struct Entry {
     pub module: String,
     pub sha256: String,
     pub size: u64,
+    /// "gzip" when the file at `module` is gzip-packed (informational: the file's first bytes decide).
+    #[serde(default)]
+    pub encoding: String,
+    /// Checksum and size of the module after unpacking (empty / 0: not given).
+    #[serde(default)]
+    pub unpacked_sha256: String,
+    #[serde(default)]
+    pub unpacked_size: u64,
     #[serde(default)]
     pub icon: String,
     #[serde(default = "runtime_one")]
