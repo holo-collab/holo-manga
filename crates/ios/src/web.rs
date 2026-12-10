@@ -55,6 +55,17 @@ pub fn page_for(url: &str, resources: &std::path::Path) -> Option<String> {
     (!name.contains("..") && !name.contains('/')).then(|| resources.join(name).to_string_lossy().into_owned())
 }
 
+/// The loopback port of the lookup proxy (started on first use) when the secure lookup setting is not Off; 0 otherwise or when it
+/// cannot start. The web view and the phone's own network stack both go through it, so both follow the setting.
+/// (`--no-web-proxy` is a test aid: they then use the system's lookup, to see what that gives on a network.)
+pub fn lookup_proxy_port() -> i32 {
+    static PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+    if holo_securedns::mode() == holo_securedns::Mode::Off || std::env::args().any(|a| a == "--no-web-proxy") {
+        return 0;
+    }
+    *PORT.get_or_init(|| holo_securedns::start_proxy().map_err(|e| log::warn!("lookup proxy did not start: {e}")).unwrap_or(0)) as i32
+}
+
 #[cfg(target_os = "ios")]
 mod show {
     use std::ffi::{CStr, CString, c_char, c_int};
@@ -70,14 +81,8 @@ mod show {
         }
     }
 
-    /// The loopback port of the lookup proxy (started on first use); 0 when the setting is Off or it cannot start.
     fn proxy_port() -> c_int {
-        static PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
-        // (`--no-web-proxy` is a test aid: the view then uses the system's lookup, to see what that gives on a network.)
-        if holo_securedns::mode() == holo_securedns::Mode::Off || std::env::args().any(|a| a == "--no-web-proxy") {
-            return 0;
-        }
-        *PORT.get_or_init(|| holo_securedns::start_proxy().map_err(|e| log::warn!("web view proxy did not start: {e}")).unwrap_or(0)) as c_int
+        super::lookup_proxy_port()
     }
 
     extern "C" fn done(json: *const c_char) {

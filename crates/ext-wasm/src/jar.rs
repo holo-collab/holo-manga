@@ -196,6 +196,42 @@ impl<N: Net> Net for JarNet<N> {
     }
 }
 
+/// The extension's web requests with the person's cookies added, over one of two clients: the app's own web code
+/// (the default) or the phone's own network stack (`native`), which is used for a site once the person has passed a
+/// browser check for it (a pass earned in the phone's web view does not carry over to another client). The choice is
+/// this one rule; nothing here changes how either client talks.
+pub struct RoutedNet {
+    pub web: Arc<dyn Net>,
+    pub native: Option<Arc<dyn Net>>,
+    pub jar: Arc<Jar>,
+}
+
+impl RoutedNet {
+    /// The phone's own stack is used only when the person has kept a pass for this address.
+    pub fn uses_native(&self, url: &str, now_ms: i64) -> bool {
+        self.native.is_some() && self.jar.apply(url, &mut Vec::new(), now_ms)
+    }
+}
+
+impl Net for RoutedNet {
+    fn send(&self, req: &Request) -> Result<Response, String> {
+        let mut r = req.clone();
+        let now = crate::net::now_ms();
+        let native = self.uses_native(&req.url, now);
+        self.jar.apply(&req.url, &mut r.headers, now);
+        let out = match (&self.native, native) {
+            (Some(n), true) => n.send(&r),
+            _ => self.web.send(&r),
+        };
+        if native {
+            // Names only, never values.
+            let names: Vec<String> = r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("cookie")).map(|(_, v)| v.split(';').filter_map(|p| p.trim().split_once('=').map(|(n, _)| n.to_string())).collect()).unwrap_or_default();
+            log::info!("site request {}: through the phone's own network stack with kept cookies {:?}, answer {}", host_of(&req.url).unwrap_or_default(), names, out.as_ref().map_or("failed".to_string(), |x| x.status.to_string()));
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,4 +323,46 @@ mod tests {
         let seen = net.inner.0.lock().unwrap().clone();
         assert_eq!(hdr(&seen, "cookie").unwrap(), "cf=9");
     }
+    struct Said(&'static str, std::sync::Mutex<Vec<Request>>);
+    impl Net for Said {
+        fn send(&self, r: &Request) -> Result<Response, String> {
+            self.1.lock().unwrap().push(r.clone());
+            Ok(Response { status: 200, reason: self.0.into(), ..Default::default() })
+        }
+    }
+
+    fn routed(native: bool) -> (RoutedNet, Arc<Said>, Arc<Said>) {
+        let (web, nat) = (Arc::new(Said("web", Default::default())), Arc::new(Said("native", Default::default())));
+        let r = RoutedNet { web: web.clone(), native: native.then(|| nat.clone() as Arc<dyn Net>), jar: Arc::new(Jar::new(None)) };
+        (r, web, nat)
+    }
+
+    fn get(url: &str) -> Request {
+        Request { method: "GET".into(), url: url.into(), headers: vec![("User-Agent".into(), "Own/1".into())], body: vec![] }
+    }
+
+    #[test]
+    fn a_site_the_person_passed_goes_through_the_phones_own_stack_with_the_pass_and_everything_else_stays_on_the_default() {
+        let (r, web, nat) = routed(true);
+        assert_eq!(r.send(&get("https://site.example/a")).unwrap().reason, "web", "no pass kept: the default client");
+        r.jar.replace_for_site("https://site.example/", "WebView/1", vec![c(".site.example", "cf", "1")]);
+        let a = r.send(&get("https://site.example/b")).unwrap();
+        assert_eq!(a.reason, "native");
+        let sent = nat.1.lock().unwrap()[0].clone();
+        assert_eq!((hdr(&sent.headers, "cookie").unwrap().as_str(), hdr(&sent.headers, "user-agent").unwrap().as_str()), ("cf=1", "WebView/1"));
+        assert_eq!(r.send(&get("https://elsewhere.example/")).unwrap().reason, "web", "another site stays on the default");
+        assert_eq!(web.1.lock().unwrap().len(), 2);
+        // Done with nothing for the site (signed out) clears the pass: back to the default.
+        r.jar.replace_for_site("https://site.example/", "WebView/1", vec![]);
+        assert_eq!(r.send(&get("https://site.example/c")).unwrap().reason, "web");
+    }
+
+    #[test]
+    fn without_a_native_client_every_site_uses_the_default() {
+        let (r, _web, _nat) = routed(false);
+        r.jar.replace_for_site("https://site.example/", "WebView/1", vec![c(".site.example", "cf", "1")]);
+        assert_eq!(r.send(&get("https://site.example/")).unwrap().reason, "web");
+        assert!(!r.uses_native("https://site.example/", 1));
+    }
+
 }

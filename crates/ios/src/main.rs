@@ -26,6 +26,7 @@ mod privacy;
 mod hls;
 mod host;
 mod js;
+mod native_net;
 mod local_files;
 mod paths;
 #[cfg(any(target_os = "ios", test))]

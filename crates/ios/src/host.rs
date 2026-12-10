@@ -148,7 +148,9 @@ impl Host {
     pub fn new(paths: &Paths, wake: Arc<dyn Fn() + Send + Sync>) -> Host {
         // The extensions' requests carry the cookies the person earned in the app's web view.
         let jar = Arc::new(holo_ext_wasm::jar::Jar::new(Some(paths.data.join("site-cookies.json"))));
-        let net = holo_ext_wasm::jar::JarNet { inner: holo_ext_wasm::net::Web::default(), jar: jar.clone() };
+        // The default client is the app's own web code; a site the person has passed a browser check for goes through the phone's own stack.
+        let native: Option<Arc<dyn holo_ext_wasm::net::Net>> = cfg!(target_os = "ios").then(|| Arc::new(crate::native_net::Native { proxy_port: crate::web::lookup_proxy_port }) as Arc<dyn holo_ext_wasm::net::Net>);
+        let net = holo_ext_wasm::jar::RoutedNet { web: Arc::new(holo_ext_wasm::net::Web::default()), native, jar: jar.clone() };
         Host::with_jar(paths, wake, Engine::new(paths.data.join("extensions"), Arc::new(net), holo_ext_wasm::engine::Options::default()).with_js(Arc::new(crate::js::Jsc)), jar)
     }
 

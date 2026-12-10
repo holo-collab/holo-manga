@@ -3,6 +3,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=csrc/video.m");
     println!("cargo:rerun-if-changed=csrc/web.m");
+    println!("cargo:rerun-if-changed=csrc/nativenet.m");
     println!("cargo:rerun-if-changed=csrc/probe.m");
     println!("cargo:rerun-if-changed=csrc/hls.m");
     println!("cargo:rerun-if-changed=csrc/bg.m");
@@ -14,7 +15,7 @@ fn main() {
         return;
     }
     let mut build = cc::Build::new();
-    build.file("csrc/video.m").file("csrc/web.m").file("csrc/probe.m").file("csrc/hls.m").file("csrc/bg.m").file("csrc/privacy.m").file("csrc/mpvplay.m");
+    build.file("csrc/video.m").file("csrc/web.m").file("csrc/nativenet.m").file("csrc/probe.m").file("csrc/hls.m").file("csrc/bg.m").file("csrc/privacy.m").file("csrc/mpvplay.m");
     // The fallback player: with HOLO_MPV_DIR (the folder the MPVKit xcframeworks were unzipped into) libmpv and
     // what it needs are linked in; without it the fallback is left out and Apple's player is the only one.
     let mpv = std::env::var("HOLO_MPV_DIR").ok().filter(|d| std::path::Path::new(d).is_dir());
