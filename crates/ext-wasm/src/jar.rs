@@ -223,6 +223,17 @@ impl Net for RoutedNet {
             (Some(n), true) => n.send(&r),
             _ => self.web.send(&r),
         };
+        if !native {
+            log::info!("site request {}: through the app's own client, answer {}", host_of(&req.url).unwrap_or_default(), out.as_ref().map_or_else(|e| format!("failed ({e})"), |x| {
+                if x.status == 403 || x.status == 503 {
+                    let h = |n: &str| x.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.clone()).unwrap_or_default();
+                    let body = String::from_utf8_lossy(&x.body[..x.body.len().min(65536)]).to_ascii_lowercase();
+                    format!("{} (server {:?}, cf-mitigated {:?}, type {:?}, {} bytes, challenge page markers: {})", x.status, h("server"), h("cf-mitigated"), h("content-type"), x.body.len(), body.contains("just a moment") || body.contains("cf-chl") || body.contains("challenge-platform"))
+                } else {
+                    x.status.to_string()
+                }
+            }));
+        }
         if native {
             // Names only, never values.
             let names: Vec<String> = r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("cookie")).map(|(_, v)| v.split(';').filter_map(|p| p.trim().split_once('=').map(|(n, _)| n.to_string())).collect()).unwrap_or_default();
