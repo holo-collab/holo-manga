@@ -4537,64 +4537,7 @@ fn draw_extensions_body(
         let (cx, cw) = st.ext_item_frame(row_no, (0, 0));
         let need_cnt = *need_cnt;
         {
-            let sh = if modern { INSET_SHIFT * d } else { 0.0 };
-            if modern {
-                if row_no > 0 {
-                    crate::parts::draw_row_divider_at(batch, pal, d, cx, cw, gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::SLOT_GAP_DP, y, CARD_INSET);
-                }
-            } else {
-                let card_bg = if need_cnt > 0 { Rgba::hex(pal.warn_bg) } else { Rgba::hex(pal.card) };
-                batch.rect(Rect::new(cx, y, cw, row_h - d), card_bg, 0.0);
-                if need_cnt > 0 {
-                    batch.rect(Rect::new(cx, y, 4.0 * d, row_h - d), Rgba::hex(pal.orange), 0.0);
-                }
-            }
-            let lcol = if need_cnt > 0 && !modern { pal.orange } else { pal.accent };
-            if modern {
-                // The first letter of the site on a rounded tile, as on the Sources page.
-                let tile = Rect::new(cx + 14.0 * d + sh, y + (row_h - 44.0 * d) * 0.5, 44.0 * d, 44.0 * d);
-                batch.rect(tile, Rgba::hex(lcol).with_alpha(0.18), gp::INNER_R_DP * d);
-                let letter: String = ext.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                let lw = r.measure(&letter, pal.px(Role::Heading, d), tile.w, pal.weight(Role::Heading));
-                r.text(gl, batch, &letter, tile.x + (tile.w - lw) * 0.5, tile.y + tile.h * 0.5 + 7.0 * d, pal.px(Role::Heading, d), tile.w, Rgba::hex(lcol), pal.weight(Role::Heading));
-            } else {
-                let lang = ext.lang.to_ascii_uppercase();
-                batch.rect(Rect::new(cx + 14.0 * d + sh, y + 18.0 * d, 42.0 * d, 26.0 * d), Rgba::hex(lcol).with_alpha(0.16), pill(pal, 26.0 * d));
-                r.text(gl, batch, &lang, cx + 19.0 * d + sh, y + 36.0 * d, pal.px(Role::Badge, d), 34.0 * d, Rgba::hex(lcol), pal.weight(Role::Badge));
-            }
-
-            let name_max = cw - if modern { 180.0 } else { 168.0 } * d - 2.0 * sh - if ext.nsfw != 0 { 36.0 * d } else { 0.0 } - st.ext_more_cut(ext.installed_code > 0);
-            r.text(gl, batch, &ext.name, cx + (if modern { 74.0 } else { 66.0 }) * d + sh, y + row_h * 0.5 - 5.0 * d, pal.px(Role::RowTitle, d), name_max, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-            if ext.nsfw != 0 {
-                // A quiet grey tag: it says what the site is without shouting.
-                let nw = r.measure(&ext.name, pal.px(Role::RowTitle, d), name_max, pal.weight(Role::RowTitle));
-                let tx = cx + 66.0 * d + sh + nw + 8.0 * d;
-                batch.rect(Rect::new(tx, y + row_h * 0.5 - 19.0 * d, 28.0 * d, 18.0 * d), Rgba::hex(pal.sub).with_alpha(0.16), pill(pal, 18.0 * d));
-                r.text(gl, batch, "18+", tx + 5.0 * d, y + row_h * 0.5 - 5.5 * d, pal.px(Role::Badge, d), 24.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Badge));
-            }
-            let sub_room = cw - if modern { 180.0 } else { 168.0 } * d - 2.0 * sh - st.ext_more_cut(ext.installed_code > 0);
-            let (sub_px, sub_w) = (pal.px(Role::Meta, d), pal.weight(if need_cnt > 0 { Role::Chip } else { Role::Meta }));
-            let sub = AppState::ext_row_subtitle_fit(ext, need_cnt, sub_room, &mut |t| r.measure(t, sub_px, 10_000.0, sub_w));
-            let sub_col = if need_cnt > 0 && !modern { Rgba::hex(pal.orange) } else { Rgba::hex(pal.sub) };
-            r.text(gl, batch, &sub, cx + (if modern { 74.0 } else { 66.0 }) * d + sh, y + row_h * 0.5 + 16.0 * d, pal.px(Role::Meta, d), cw - if modern { 180.0 } else { 168.0 } * d - 2.0 * sh - st.ext_more_cut(ext.installed_code > 0), sub_col, pal.weight(if need_cnt > 0 { Role::Chip } else { Role::Meta }));
-
-            let installed = ext.installed_code > 0;
-            let (lbl, _) = if st.ext_removing.contains(&ext.pkg) {
-                ("Removing", pal.sub)
-            } else if st.ext_installing.contains(&ext.pkg) {
-                ("Installing", pal.sub)
-            } else if ext.installed_code >= ext.code && ext.installed_code > 0 {
-                ("Open", pal.green)
-            } else if ext.installed_code > 0 {
-                ("Update", pal.orange)
-            } else {
-                ("Install", pal.accent)
-            };
-            let (main_b, more_b) = st.ext_row_buttons(cx, cw, y, installed);
-            crate::parts::draw_nested_button(gl, r, batch, pal, d, main_b, lbl, ButtonKind::Quiet, false);
-            if let Some(mb) = more_b {
-                draw_ext_more(batch, pal, d, mb);
-            }
+            draw_ext_row_body(gl, r, batch, st, pal, d, (cx, cw, y, row_h), row_no, ext, need_cnt, false);
         }
     }
 
@@ -4618,6 +4561,92 @@ fn draw_extensions_body(
         if let Some(e) = g.end {
             crate::parts::draw_row_chevron(batch, pal, d, e);
         }
+    }
+}
+
+/// One extension list row (shared by both grouped glass Extensions and flat/non-glass lists).
+#[allow(clippy::too_many_arguments)]
+fn draw_ext_row_body(
+    gl: &manga_platform::Gl,
+    r: &mut Renderer,
+    batch: &mut Batch,
+    st: &AppState,
+    pal: &Palette,
+    d: f32,
+    (cx, cw, y, row_h): (f32, f32, f32, f32),
+    idx_in_card: usize,
+    ext: &manga_core::model::RepoExtension,
+    need_cnt: usize,
+    grouped_glass: bool,
+) {
+    let modern = grouped_glass || pal.round;
+    let sh = if modern { INSET_SHIFT * d } else { 0.0 };
+    if grouped_glass && st.ext_columns().0 > 1 {
+        crate::parts::draw_card(batch, pal, d, Rect::new(cx + CARD_INSET * d, y, cw - 2.0 * CARD_INSET * d, row_h));
+    } else if modern {
+        if idx_in_card > 0 {
+            crate::parts::draw_row_divider_at(batch, pal, d, cx, cw, gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::SLOT_GAP_DP, y, CARD_INSET);
+        }
+    } else {
+        let card_bg = if need_cnt > 0 { Rgba::hex(pal.warn_bg) } else { Rgba::hex(pal.card) };
+        batch.rect(Rect::new(cx, y, cw, row_h - d), card_bg, 0.0);
+        if need_cnt > 0 {
+            batch.rect(Rect::new(cx, y, 4.0 * d, row_h - d), Rgba::hex(pal.orange), 0.0);
+        }
+    }
+    let lcol = if !grouped_glass && need_cnt > 0 && !modern { pal.orange } else { pal.accent };
+    if modern {
+        // The first letter of the site on a rounded tile, as on the Sources page.
+        let tile = Rect::new(cx + 14.0 * d + sh, y + (row_h - 44.0 * d) * 0.5, 44.0 * d, 44.0 * d);
+        batch.rect(tile, Rgba::hex(lcol).with_alpha(0.18), gp::INNER_R_DP * d);
+        let letter: String = ext.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
+        let lw = r.measure(&letter, pal.px(Role::Heading, d), tile.w, pal.weight(Role::Heading));
+        r.text(gl, batch, &letter, tile.x + (tile.w - lw) * 0.5, tile.y + tile.h * 0.5 + 7.0 * d, pal.px(Role::Heading, d), tile.w, Rgba::hex(lcol), pal.weight(Role::Heading));
+    } else {
+        let lang = ext.lang.to_ascii_uppercase();
+        batch.rect(Rect::new(cx + 14.0 * d + sh, y + 18.0 * d, 42.0 * d, 26.0 * d), Rgba::hex(lcol).with_alpha(0.16), pill(pal, 26.0 * d));
+        r.text(gl, batch, &lang, cx + 19.0 * d + sh, y + 36.0 * d, pal.px(Role::Badge, d), 34.0 * d, Rgba::hex(lcol), pal.weight(Role::Badge));
+    }
+
+    let installed = ext.installed_code > 0;
+    let more_cut = st.ext_more_cut(installed);
+    let tx = cx + (if modern { 74.0 } else { 66.0 }) * d + sh;
+    let sub_room = if grouped_glass {
+        cw - 164.0 * d - 2.0 * sh - more_cut
+    } else {
+        cw - if modern { 180.0 } else { 168.0 } * d - 2.0 * sh - more_cut
+    };
+    let nsfw_cut = if ext.nsfw != 0 { 36.0 * d } else { 0.0 };
+    let name_max = sub_room - nsfw_cut;
+    r.text(gl, batch, &ext.name, tx, y + row_h * 0.5 - 5.0 * d, pal.px(Role::RowTitle, d), name_max, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+    if ext.nsfw != 0 {
+        // A quiet grey tag: it says what the site is without shouting.
+        let nw = r.measure(&ext.name, pal.px(Role::RowTitle, d), name_max, pal.weight(Role::RowTitle));
+        let ox = if grouped_glass { tx } else { cx + 66.0 * d + sh } + nw + 8.0 * d;
+        batch.rect(Rect::new(ox, y + row_h * 0.5 - 19.0 * d, 28.0 * d, 18.0 * d), Rgba::hex(pal.sub).with_alpha(0.16), if grouped_glass { 9.0 * d } else { pill(pal, 18.0 * d) });
+        r.text(gl, batch, "18+", ox + 5.0 * d, y + row_h * 0.5 - 5.5 * d, pal.px(Role::Badge, d), 24.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Badge));
+    }
+    let sub_role = if !grouped_glass && need_cnt > 0 { Role::Chip } else { Role::Meta };
+    let (sub_px, sub_w) = (pal.px(Role::Meta, d), pal.weight(sub_role));
+    let sub = AppState::ext_row_subtitle_fit(ext, need_cnt, sub_room, &mut |t| r.measure(t, sub_px, 10_000.0, sub_w));
+    let sub_col = if !grouped_glass && need_cnt > 0 && !modern { Rgba::hex(pal.orange) } else { Rgba::hex(pal.sub) };
+    r.text(gl, batch, &sub, tx, y + row_h * 0.5 + 16.0 * d, sub_px, sub_room, sub_col, sub_w);
+
+    let lbl = if st.ext_removing.contains(&ext.pkg) {
+        "Removing"
+    } else if st.ext_installing.contains(&ext.pkg) {
+        "Installing"
+    } else if ext.installed_code >= ext.code && installed {
+        "Open"
+    } else if installed {
+        "Update"
+    } else {
+        "Install"
+    };
+    let (main_b, more_b) = st.ext_row_buttons(cx, cw, y, installed);
+    crate::parts::draw_nested_button(gl, r, batch, pal, d, main_b, lbl, ButtonKind::Quiet, false);
+    if let Some(mb) = more_b {
+        draw_ext_more(batch, pal, d, mb);
     }
 }
 
@@ -4650,45 +4679,7 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             if y + row_h < cull || y > top + view_h {
                 continue;
             }
-            let sh = INSET_SHIFT * d;
-            if wide {
-                crate::parts::draw_card(batch, pal, d, Rect::new(cx + CARD_INSET * d, y, cw - 2.0 * CARD_INSET * d, row_h));
-            } else if k > 0 {
-                crate::parts::draw_row_divider_at(batch, pal, d, cx, cw, gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::SLOT_GAP_DP, y, CARD_INSET);
-            }
-            let tile = Rect::new(cx + 14.0 * d + sh, y + (row_h - 44.0 * d) * 0.5, 44.0 * d, 44.0 * d);
-            batch.rect(tile, Rgba::hex(pal.accent).with_alpha(0.18), gp::INNER_R_DP * d);
-            let letter: String = ext.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
-            let lw = r.measure(&letter, pal.px(Role::Heading, d), tile.w, pal.weight(Role::Heading));
-            r.text(gl, batch, &letter, tile.x + (tile.w - lw) * 0.5, tile.y + tile.h * 0.5 + 7.0 * d, pal.px(Role::Heading, d), tile.w, Rgba::hex(pal.accent), pal.weight(Role::Heading));
-            let tx = cx + 74.0 * d + sh;
-            let tw = cw - 164.0 * d - 2.0 * sh - st.ext_more_cut(ext.installed_code > 0);
-            r.text(gl, batch, &ext.name, tx, y + row_h * 0.5 - 5.0 * d, pal.px(Role::RowTitle, d), tw - if ext.nsfw != 0 { 36.0 * d } else { 0.0 }, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-            if ext.nsfw != 0 {
-                let nw = r.measure(&ext.name, pal.px(Role::RowTitle, d), tw - 36.0 * d, pal.weight(Role::RowTitle));
-                let ox = tx + nw + 8.0 * d;
-                batch.rect(Rect::new(ox, y + row_h * 0.5 - 19.0 * d, 28.0 * d, 18.0 * d), Rgba::hex(pal.sub).with_alpha(0.16), 9.0 * d);
-                r.text(gl, batch, "18+", ox + 5.0 * d, y + row_h * 0.5 - 5.5 * d, pal.px(Role::Badge, d), 24.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Badge));
-            }
-            let (sub_px, sub_w) = (pal.px(Role::Meta, d), pal.weight(Role::Meta));
-            let sub = AppState::ext_row_subtitle_fit(ext, *need, tw, &mut |t| r.measure(t, sub_px, 10_000.0, sub_w));
-            r.text(gl, batch, &sub, tx, y + row_h * 0.5 + 16.0 * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
-            let lbl = if st.ext_removing.contains(&ext.pkg) {
-                "Removing"
-            } else if st.ext_installing.contains(&ext.pkg) {
-                "Installing"
-            } else if ext.installed_code >= ext.code && ext.installed_code > 0 {
-                "Open"
-            } else if ext.installed_code > 0 {
-                "Update"
-            } else {
-                "Install"
-            };
-            let (main_b, more_b) = st.ext_row_buttons(cx, cw, y, ext.installed_code > 0);
-            crate::parts::draw_nested_button(gl, r, batch, pal, d, main_b, lbl, ButtonKind::Quiet, false);
-            if let Some(mb) = more_b {
-                draw_ext_more(batch, pal, d, mb);
-            }
+            draw_ext_row_body(gl, r, batch, st, pal, d, (cx, cw, y, row_h), k, ext, *need, true);
         }
     }
 }
@@ -4749,35 +4740,52 @@ fn draw_languages(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
 /// and of the rows beside it.
 const PICK_TEXT_DP: f32 = CARD_INSET + 16.0;
 
-fn draw_model_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
-    let pal = palette(st);
+/// Shared pick-list chrome and row backdrop (model & language pickers).
+fn draw_pick_row_frame(batch: &mut Batch, pal: &Palette, d: f32, width: f32, y: f32, row_h: f32, i: usize, chosen: Option<usize>, selected: bool) {
+    if pal.round {
+        // No line against the chosen row's tint.
+        if i > 0 && chosen != Some(i) && chosen != Some(i - 1) {
+            crate::parts::draw_row_divider_at(batch, pal, d, 0.0, width, 16.0, y, CARD_INSET);
+        }
+        if selected {
+            let hx = (CARD_INSET + 6.0) * d;
+            crate::parts::draw_row_highlight(batch, pal, d, Rect::new(hx, y + 6.0 * d, width - 2.0 * hx, row_h - 12.0 * d), Rgba::hex(pal.accent).with_alpha(0.14), (pal.r_card - 6.0).max(8.0), None);
+        }
+    } else {
+        crate::parts::draw_divider(batch, pal, d, 0.0, width, y + row_h - d);
+        if selected {
+            batch.rect(Rect::new(0.0, y, 4.0 * d, row_h - d), Rgba::hex(pal.accent), 0.0);
+        }
+    }
+}
+
+fn pick_list_init(batch: &mut Batch, pal: &Palette, st: &mut AppState, len: usize, row_h: f32) -> (f32, f32, f32, f32, f32) {
     let d = st.density;
     let hb = st.header_bottom();
     let top = st.subpage_list_top();
     let view_h = (st.height - st.bot_ins - hb).max(1.0);
-    let rows = st.translate_model_rows();
-    let row_h = TL_MODEL_ROW_H * d;
-    st.max_scroll = (rows.len() as f32 * row_h + (top - hb) + 16.0 * d - view_h).max(0.0);
-    let modern = pal.round;
-    let tx = if modern { PICK_TEXT_DP * d } else { 16.0 * d };
+    st.max_scroll = (len as f32 * row_h + (top - hb) + 16.0 * d - view_h).max(0.0);
+    let tx = if pal.round { PICK_TEXT_DP * d } else { 16.0 * d };
     let w = st.width - 2.0 * tx;
-    let chosen = rows.iter().position(|r| matches!(r, ModelRow::Model { current: true, .. }));
-    if modern {
-        crate::parts::draw_list_card_at(batch, pal, d, 0.0, st.width, top - st.scroll_y, rows.len(), row_h, CARD_INSET);
+    if pal.round {
+        crate::parts::draw_list_card_at(batch, pal, d, 0.0, st.width, top - st.scroll_y, len, row_h, CARD_INSET);
     }
+    (d, hb, top, tx, w)
+}
+
+fn draw_model_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let pal = palette(st);
+    let rows = st.translate_model_rows();
+    let row_h = TL_MODEL_ROW_H * st.density;
+    let (d, hb, top, tx, w) = pick_list_init(batch, pal, st, rows.len(), row_h);
+    let chosen = rows.iter().position(|r| matches!(r, ModelRow::Model { current: true, .. }));
     for (i, row) in rows.iter().enumerate() {
         let y = top + i as f32 * row_h - st.scroll_y;
         if y + row_h < hb || y > st.height {
             continue;
         }
-        if modern {
-            // No line against the chosen row's tint.
-            if i > 0 && chosen != Some(i) && chosen != Some(i - 1) {
-                crate::parts::draw_row_divider_at(batch, pal, d, 0.0, st.width, 16.0, y, CARD_INSET);
-            }
-        } else {
-            crate::parts::draw_divider(batch, pal, d, 0.0, st.width, y + row_h - d);
-        }
+        let selected = matches!(row, ModelRow::Model { current: true, .. });
+        draw_pick_row_frame(batch, pal, d, st.width, y, row_h, i, chosen, selected);
         let mid = y + row_h * 0.5 + 5.0 * d;
         match row {
             ModelRow::Typed => {
@@ -4787,14 +4795,6 @@ fn draw_model_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
                 draw_wrapped_text(gl, r, batch, text, tx, y + 22.0 * d, pal.px(Role::RowDesc, d), 16.0 * d, w, 2, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
             }
             ModelRow::Model { name, current } => {
-                if *current {
-                    if modern {
-                        let hx = (CARD_INSET + 6.0) * d;
-                        crate::parts::draw_row_highlight(batch, pal, d, Rect::new(hx, y + 6.0 * d, st.width - 2.0 * hx, row_h - 12.0 * d), Rgba::hex(pal.accent).with_alpha(0.14), (pal.r_card - 6.0).max(8.0), None);
-                    } else {
-                        batch.rect(Rect::new(0.0, y, 4.0 * d, row_h - d), Rgba::hex(pal.accent), 0.0);
-                    }
-                }
                 let col = if *current { pal.accent } else { pal.text };
                 r.text(gl, batch, name, tx, mid, pal.px(Role::RowTitle, d), w, Rgba::hex(col), pal.weight(if *current { Role::RowTitle } else { Role::Body }));
             }
@@ -4804,40 +4804,16 @@ fn draw_model_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
 
 fn draw_language_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let pal = palette(st);
-    let d = st.density;
-    let hb = st.header_bottom();
-    let top = st.subpage_list_top();
-    let view_h = (st.height - st.bot_ins - hb).max(1.0);
     let rows = st.translate_language_rows();
-    let row_h = TL_MODEL_ROW_H * d;
-    st.max_scroll = (rows.len() as f32 * row_h + (top - hb) + 16.0 * d - view_h).max(0.0);
-    let modern = pal.round;
-    let tx = if modern { PICK_TEXT_DP * d } else { 16.0 * d };
-    let w = st.width - 2.0 * tx;
+    let row_h = TL_MODEL_ROW_H * st.density;
+    let (d, hb, top, tx, w) = pick_list_init(batch, pal, st, rows.len(), row_h);
     let chosen = rows.iter().position(|(_, c)| *c);
-    if modern {
-        crate::parts::draw_list_card_at(batch, pal, d, 0.0, st.width, top - st.scroll_y, rows.len(), row_h, CARD_INSET);
-    }
     for (i, (name, current)) in rows.iter().enumerate() {
         let y = top + i as f32 * row_h - st.scroll_y;
         if y + row_h < hb || y > st.height {
             continue;
         }
-        if modern {
-            // No line against the chosen row's tint.
-            if i > 0 && chosen != Some(i) && chosen != Some(i - 1) {
-                crate::parts::draw_row_divider_at(batch, pal, d, 0.0, st.width, 16.0, y, CARD_INSET);
-            }
-            if *current {
-                let hx = (CARD_INSET + 6.0) * d;
-                crate::parts::draw_row_highlight(batch, pal, d, Rect::new(hx, y + 6.0 * d, st.width - 2.0 * hx, row_h - 12.0 * d), Rgba::hex(pal.accent).with_alpha(0.14), (pal.r_card - 6.0).max(8.0), None);
-            }
-        } else {
-            crate::parts::draw_divider(batch, pal, d, 0.0, st.width, y + row_h - d);
-            if *current {
-                batch.rect(Rect::new(0.0, y, 4.0 * d, row_h - d), Rgba::hex(pal.accent), 0.0);
-            }
-        }
+        draw_pick_row_frame(batch, pal, d, st.width, y, row_h, i, chosen, *current);
         let col = if *current { pal.accent } else { pal.text };
         let mid = y + row_h * 0.5 + 5.0 * d;
         r.text(gl, batch, name, tx, mid, pal.px(Role::RowTitle, d), w, Rgba::hex(col), pal.weight(if *current { Role::RowTitle } else { Role::Body }));
