@@ -273,8 +273,8 @@ void *hm_open(const char *url, const char *headers, int64_t resume_ms, const cha
         set_str(s, "sub-visibility", "yes");
         set_str(s, "sub-scale", "0.01");
         set_str(s, "save-position-on-quit", "no");
-        set_str(s, "demuxer-max-bytes", "64MiB");
-        set_str(s, "demuxer-max-back-bytes", "16MiB");
+        set_str(s, "demuxer-max-bytes", "32MiB");
+        set_str(s, "demuxer-max-back-bytes", "4MiB");
         set_str(s, "cache", "yes");
         // The cheapest drawing: no extra filtering, dithering or debanding (the picture is drawn at its own size).
         set_str(s, "scale", "bilinear");

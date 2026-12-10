@@ -82,6 +82,32 @@ cat > "$app/Info.plist" <<PLIST
 </dict>
 </dict></plist>
 PLIST
+# What an LGPL relink needs, kept beside the build output (never in git): the static libraries this build linked,
+# their checksums, the certificate list, and how to build the app again with a changed copy of any of them.
+if [ -n "${HOLO_MPV_DIR:-}" ] && [ -d "$HOLO_MPV_DIR" ]; then
+    kit="$(dirname "$app")/relink-kit"
+    rm -rf "$kit" && mkdir -p "$kit"
+    cp -R "$HOLO_MPV_DIR" "$kit/libraries"
+    [ -f "$HOLO_MPV_DIR/../cacert.pem" ] && cp "$HOLO_MPV_DIR/../cacert.pem" "$kit/cacert.pem"
+    (cd "$kit" && find libraries -type f | sort | xargs shasum -a 256 > checksums.txt)
+    cat > "$kit/HOW-TO-RELINK.txt" <<'HOWTO'
+Relinking the fallback player's libraries (LGPL)
+================================================
+The iPhone app links these libraries statically: mpv 0.41.0, FFmpeg n9.0.2, libplacebo, GnuTLS, Nettle, GMP and the
+others listed in the app's licenses page, all from MPVKit 1.1.0-n9.0.2 (the LGPL variant, https://github.com/mpvkit/MPVKit).
+Their sources are the upstream projects at the versions on that page; MPVKit's build scripts are in its repository.
+
+To build the app with your own changed copy of one of them:
+ 1. Replace the static library inside ./libraries/<Name>.xcframework/ios-arm64/<Name>.framework/<Name> (it is an
+    `ar` archive) with your own build for arm64 iOS. Keep the folder layout.
+ 2. Get the app's source (the same tree this build was made from) and, on a Mac with Xcode and the Rust iOS targets, run
+        HOLO_MPV_DIR=/full/path/to/this/relink-kit/libraries IOS_FONTS=<fonts folder> tools/bundle-ios.sh device
+    The build links the app against that folder.
+ 3. checksums.txt lists the files this build used, so you can see which ones you changed.
+cacert.pem is the certificate list the player trusts for https; replace it with your own and rebuild the same way.
+HOWTO
+    echo "relink kit: $kit"
+fi
 # No signing identity: an ad-hoc signature is all the Simulator needs.
 codesign --force --sign - "$app" >/dev/null 2>&1 || true
 echo "$app"

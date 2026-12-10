@@ -462,6 +462,80 @@ def engine_entries(t):
     ] + engine_part_entries(t)
 
 
+IOS_MPVKIT = "1.1.0-n9.0.2"
+
+# (name, version, SPDX-style licence, upstream URL, what it does, engine texts folder or None, extra standard licence ids)
+IOS_PARTS = [
+    ("libplacebo", "7.360.1", "LGPL-2.1-or-later", "https://code.videolan.org/videolan/libplacebo", "Video scaling and colour.", "libplacebo", []),
+    ("dav1d", "1.5.3", "BSD-2-Clause", "https://code.videolan.org/videolan/dav1d", "Decodes AV1 video in software.", "dav1d", []),
+    ("GnuTLS", "3.8.11", "LGPL-2.1-or-later", "https://www.gnutls.org", "Secure connections (https) for FFmpeg.", None, ["mpv-LGPL-2.1"]),
+    ("Nettle and Hogweed", "as built in gnutls-build 3.8.11", "LGPL-3.0-or-later (also offered under GPL-2.0-or-later; used under the LGPL)", "https://www.lysator.liu.se/~nisse/nettle/", "Encryption used by GnuTLS.", None, ["ffmpeg-LGPL-3.0"]),
+    ("GMP", "as built in gnutls-build 3.8.11", "LGPL-3.0-or-later (also offered under GPL-2.0-or-later; used under the LGPL)", "https://gmplib.org", "Large-number maths used by GnuTLS and FFmpeg.", None, ["ffmpeg-LGPL-3.0"]),
+    ("OpenSSL", "3.3.5", "Apache-2.0", "https://www.openssl.org", "Encryption routines linked beside GnuTLS.", "openssl", []),
+    ("libass", "0.17.5", "ISC", "https://github.com/libass/libass", "Subtitle drawing code linked into the fallback player (the app draws subtitle text itself).", "libass", []),
+    ("FreeType", "as built in libass-build 0.17.5", "FTL OR GPL-2.0-or-later (used under the FreeType License)", "https://freetype.org", "Font rendering used by libass.", "freetype", []),
+    ("HarfBuzz", "as built in libass-build 0.17.5", 'MIT ("Old MIT")', "https://harfbuzz.github.io", "Text shaping used by libass.", "harfbuzz", []),
+    ("FriBidi", "as built in libass-build 0.17.5", "LGPL-2.1-or-later", "https://github.com/fribidi/fribidi", "Right-to-left text used by libass.", "fribidi", []),
+    ("libunibreak", "as built in libass-build 0.17.5", "Zlib", "https://github.com/adah1972/libunibreak", "Line breaking used by libass.", "libunibreak", []),
+    ("uchardet", "0.0.8", "MPL-1.1 OR GPL-2.0-or-later OR LGPL-2.1-or-later (used under MPL-1.1)", "https://www.freedesktop.org/wiki/Software/uchardet/", "Guesses the text encoding of subtitle files.", "uchardet", []),
+    ("Little CMS (lcms2)", "2.17.0", "MIT", "https://www.littlecms.com", "Colour management.", "lcms2", []),
+    ("libbluray", "1.4.0", "LGPL-2.1-or-later", "https://www.videolan.org/developers/libbluray.html", "Reads Blu-ray structures (linked in, not used by the app).", "libbluray", []),
+    ("uavs3d", "1.2.1 (MPVKit fix build)", "BSD-3-Clause", "https://github.com/uavs3/uavs3d", "Decodes AVS3 video.", "uavs3d", []),
+    ("libdovi", "3.3.2", "MIT", "https://github.com/quietvoid/dovi_tool", "Reads Dolby Vision data.", None, ["MIT"]),
+    ("shaderc", "2025.5.0", "Apache-2.0", "https://github.com/google/shaderc", "Compiles shaders for libplacebo.", "shaderc", []),
+    ("MoltenVK", "1.4.2", "Apache-2.0", "https://github.com/KhronosGroup/MoltenVK", "Vulkan on Metal, linked with libplacebo (the app draws with OpenGL ES).", None, ["Apache-2.0"]),
+    ("Mozilla CA certificate list", "Debian ca-certificates bundle of 2026-08-13", "MPL-2.0", "https://wiki.mozilla.org/CA", "The trusted certificate list the fallback player checks https sites against (file cacert.pem in the app).", "subrandr", []),
+]
+
+
+def ios_fallback_entries(t):
+    """The fallback player on iPhone: MPVKit's LGPL build (no GPL parts), linked statically."""
+    mpv_text = open(os.path.join(TEXTS, "extra", "mpv-LGPL-2.1.txt"), encoding="utf-8").read()
+    lgpl3 = open(os.path.join(TEXTS, "extra", "ffmpeg-LGPL-3.0.txt"), encoding="utf-8").read()
+    gpl3 = open(os.path.join(TEXTS, "extra", "ffmpeg-GPL-3.0.txt"), encoding="utf-8").read()
+    where = ("iPhone only, linked into the app (the fallback player for video the system player cannot play, such as AV1 "
+             "on phones without an AV1 chip). The LGPL build: mpv with -Dgpl=false, FFmpeg with --enable-version3 and "
+             "without --enable-gpl, from MPVKit " + IOS_MPVKIT + " (https://github.com/mpvkit/MPVKit, the non-GPL variant). ")
+    out = [
+        entry("mpv (libmpv)", "0.41.0", "LGPL-2.1-or-later", "https://github.com/mpv-player/mpv/tree/v0.41.0",
+              ["Copyright © the mpv developers, and the MPlayer and mplayer2 developers before them"],
+              [t.add("mpv — LICENSE.LGPL", mpv_text)],
+              "The video engine of the fallback player. " + where +
+              "Because it is linked statically, you may relink the app with your own build of this library: the app's "
+              "build keeps the static libraries and a how-to for that."),
+        entry("FFmpeg", "n9.0.2", "LGPL-3.0-or-later", "https://github.com/FFmpeg/FFmpeg/tree/n9.0.2",
+              ["Copyright © the FFmpeg developers"],
+              [t.add("FFmpeg — COPYING.LGPLv3", lgpl3), t.add("FFmpeg — COPYING.GPLv3 (part of the LGPL version 3)", gpl3)],
+              "Reads and decodes the video. " + where),
+    ]
+    for name, version, lic, url, what, folder, extra in IOS_PARTS:
+        texts, ids = [], []
+        if folder:
+            d = os.path.join(ENGINE, folder)
+            for f in sorted(os.listdir(d)):
+                path = os.path.join(d, f)
+                if f == "SOURCE" or f.startswith("crates") or not os.path.isfile(path):
+                    continue
+                text = open(path, encoding="utf-8", errors="replace").read()
+                texts.append(text)
+                ids.append(t.add(f"{name} — {f.replace('__', '/')}", text))
+        for x in extra:
+            path = os.path.join(TEXTS, "extra", x + ".txt")
+            if os.path.exists(path):
+                text = open(path, encoding="utf-8").read()
+                texts.append(text)
+                ids.append(t.add(f"{x} text", text))
+            else:
+                i = t.standard(x)
+                if i is not None:
+                    ids.append(i)
+        e = entry(name, version, lic, url, texts, ids, f"{what} iPhone only, linked into the app's fallback player (MPVKit {IOS_MPVKIT}).")
+        if not e["copyright"]:
+            e["copyright"] = [f"Copyright © the {name} authors and contributors (see its source)"]
+        out.append(e)
+    return out
+
+
 MAC_MPV = "0.36.0"
 MAC_FFMPEG = "6.0"
 
@@ -629,6 +703,7 @@ def main():
         ("Built into the app (Rust)", "", rust),
         ("Android libraries", "", android_open + ffmpeg_android_entries(t)),
         ("Code adapted from other projects", "", copied_entries(t)),
+        ("Fallback video player (iPhone)", "", ios_fallback_entries(t)),
         ("Bundled models", "", model_entries(t)),
         ("Bundled font", "", font_entries(t)),
         ("Translation models, downloaded only if you choose", "", translate_model_entries(t)),
