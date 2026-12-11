@@ -35,6 +35,8 @@ struct FakeSite {
     unknown: Mutex<bool>,
     /// Its sources are anime ones.
     anime: Mutex<bool>,
+    /// Responds to details2/chapters2/episodes2 with echoed title when true.
+    v2_titles: Mutex<bool>,
 }
 
 impl Net for FakeSite {
@@ -45,10 +47,24 @@ impl Net for FakeSite {
             return Err("offline".into());
         }
         let word = cmd.split(' ').next().unwrap_or("");
+        let v2 = *self.v2_titles.lock().unwrap();
         let body = match word {
             "version" => "OK\n2\n".to_string(),
             "sources" if *self.anime.lock().unwrap() => "OK\n77\ten\tFake\ttrue\thttps://fake.example\tfalse\tanime\n78\tja\tFake\tfalse\thttps://fake.example\tfalse\tanime\n".to_string(),
             "sources" => "OK\n77\ten\tFake\ttrue\thttps://fake.example\n78\tja\tFake\tfalse\thttps://fake.example\n".to_string(),
+            "details2" if v2 => {
+                let title = cmd.split('\t').nth(1).unwrap_or("");
+                format!("OK\ntitle\tEcho:{title}\nauthor\tSomeone\nstatus\t1\ndescription\ttwo\\nlines\n")
+            }
+            "chapters2" if v2 && !*self.anime.lock().unwrap() => {
+                let title = cmd.split('\t').nth(1).unwrap_or("");
+                format!("OK\n/c/1\t{title}\t1.0\t1700000000000\tTeam\n")
+            }
+            "episodes2" if v2 && *self.anime.lock().unwrap() => {
+                let title = cmd.split('\t').nth(1).unwrap_or("");
+                format!("OK\n/ep/1\t{title}\t1.0\t1700000000000\t\n")
+            }
+            "details2" | "chapters2" | "episodes2" => "OK\nunknown command\n".to_string(),
             "episodes" if !*self.anime.lock().unwrap() => "ERROR java.lang.IllegalStateException: unknown command\n".to_string(),
             "episodes" => "OK\n/ep/2\tEpisode 2\t2.0\t1700000000000\t\n/ep/1\tEpisode 1\t1.0\t1700000000000\t\n".to_string(),
             "videos" | "hoster" | "resolve" if *self.unknown.lock().unwrap() => "ERROR java.lang.IllegalStateException: unknown command\n".to_string(),
@@ -423,6 +439,42 @@ fn a_manga_source_is_asked_for_chapters_and_an_older_module_has_no_videos() {
         assert!(got.unwrap_err().contains("unknown command"));
     }
     let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn details_and_chapters_pass_title_via_v2_and_fall_back_on_unknown_command() {
+    let site = Arc::new(FakeSite::default());
+    let (e, d) = installed("titles-fallback", site.clone(), 64 << 20, fake_module(2));
+    // Old module returns "unknown command" for details2/chapters2 -> seamlessly falls back to v4 commands.
+    let t = e.details_with_title(77, "/t/1", "My Manga").unwrap();
+    assert_eq!(t.title, "First");
+    assert_eq!(e.chapters_with_title(77, "/t/1", "My Manga").unwrap().len(), 300);
+    let asked = site.asked.lock().unwrap().clone();
+    assert!(asked.contains(&"details2 en /t/1\tMy Manga".to_string()), "{asked:?}");
+    assert!(asked.contains(&"details en /t/1".to_string()), "{asked:?}");
+    assert!(asked.contains(&"chapters2 en /t/1\tMy Manga".to_string()), "{asked:?}");
+    assert!(asked.contains(&"chapters en /t/1".to_string()), "{asked:?}");
+
+    // New manga module supporting details2/chapters2 receives the title directly without fallback.
+    site.asked.lock().unwrap().clear();
+    *site.v2_titles.lock().unwrap() = true;
+    assert_eq!(e.details_with_title(77, "/t/1", "My Manga").unwrap().title, "Echo:My Manga");
+    assert_eq!(e.chapters_with_title(77, "/t/1", "My Manga").unwrap()[0].name, "My Manga");
+    let asked = site.asked.lock().unwrap().clone();
+    assert!(!asked.iter().any(|a| a.starts_with("chapters ") || a.starts_with("details ")), "{asked:?}");
+    let _ = std::fs::remove_dir_all(&d);
+
+    // New anime module supporting details2/episodes2 receives the title directly without fallback.
+    let anime_site = Arc::new(FakeSite::default());
+    *anime_site.anime.lock().unwrap() = true;
+    *anime_site.v2_titles.lock().unwrap() = true;
+    let (ae, ad) = installed("titles-anime", anime_site.clone(), 64 << 20, fake_module(2));
+    assert_eq!(ae.details_with_title(77, "/a/6863", "Aristocrat S3").unwrap().title, "Echo:Aristocrat S3");
+    assert_eq!(ae.chapters_with_title(77, "/a/6863", "Aristocrat S3").unwrap()[0].name, "Aristocrat S3");
+    let asked = anime_site.asked.lock().unwrap().clone();
+    assert!(asked.contains(&"episodes2 en /a/6863\tAristocrat S3".to_string()), "{asked:?}");
+    assert!(!asked.iter().any(|a| a.starts_with("episodes ") || a.starts_with("details ")), "{asked:?}");
+    let _ = std::fs::remove_dir_all(&ad);
 }
 
 fn entry_of(pkg: &str, module_url: &str, bytes: &[u8]) -> index::Entry {

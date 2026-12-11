@@ -114,6 +114,9 @@ impl Extensions {
     /// What to send about a title or chapter: its address, and its memo if it has one.
     fn about(source: i64, item: &Value) -> Value {
         let mut body = json!({"source": source, "url": item["url"]});
+        if let Some(title) = item.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()) {
+            body["title"] = json!(title);
+        }
         if let Some(memo) = item.get("memo").filter(|m| !m.is_null()) {
             body["memo"] = memo.clone();
         }

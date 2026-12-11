@@ -352,10 +352,12 @@ pub enum AppCmd {
     FetchMangaDetails {
         source_id: i64,
         manga_url: String,
+        manga_title: String,
     },
     FetchChapters {
         source_id: i64,
         manga_url: String,
+        manga_title: String,
         /// Part of a library update: may wait behind the site's other requests.
         background: bool,
     },
@@ -2888,10 +2890,11 @@ impl AppState {
         let Some(m) = self.detail_manga.as_ref() else { return };
         let sid = m.source_id;
         let url = m.url.clone();
+        let title = m.title.clone();
         self.detail_loading = true;
         self.detail_error = None;
-        self.cmds.push(AppCmd::FetchMangaDetails { source_id: sid, manga_url: url.clone() });
-        self.cmds.push(AppCmd::FetchChapters { source_id: sid, manga_url: url, background: false });
+        self.cmds.push(AppCmd::FetchMangaDetails { source_id: sid, manga_url: url.clone(), manga_title: title.clone() });
+        self.cmds.push(AppCmd::FetchChapters { source_id: sid, manga_url: url, manga_title: title, background: false });
         self.toast("Refreshing details & chapters...");
     }
 
@@ -3673,7 +3676,7 @@ impl AppState {
     /// Starts checking `items` for new chapters, minus what the skip settings leave out.
     pub(crate) fn queue_sync_of(&mut self, items: Vec<MangaItem>, anime: bool) -> usize {
         let installed: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
-        let mut by_source: HashMap<i64, Vec<String>> = HashMap::new();
+        let mut by_source: HashMap<i64, Vec<(String, String)>> = HashMap::new();
         let s = &self.settings;
         let mut skipped = 0usize;
         for m in items {
@@ -3687,7 +3690,7 @@ impl AppState {
                 skipped += 1;
                 continue;
             }
-            by_source.entry(m.source_id).or_default().push(m.url);
+            by_source.entry(m.source_id).or_default().push((m.url, m.title));
         }
         self.lib_sync_skipped = skipped;
         self.update_errors.clear();
@@ -3695,20 +3698,20 @@ impl AppState {
         self.start_sync(by_source, anime)
     }
 
-    /// Queues these titles (by source, their addresses) for a check, one request per title.
-    pub(crate) fn start_sync(&mut self, by_source: HashMap<i64, Vec<String>>, anime: bool) -> usize {
-        let mut queues: Vec<(i64, std::collections::VecDeque<String>)> = by_source
+    /// Queues these titles (by source, their addresses and titles) for a check, one request per title.
+    pub(crate) fn start_sync(&mut self, by_source: HashMap<i64, Vec<(String, String)>>, anime: bool) -> usize {
+        let mut queues: Vec<(i64, std::collections::VecDeque<(String, String)>)> = by_source
             .into_iter()
-            .map(|(sid, urls)| (sid, urls.into()))
+            .map(|(sid, items)| (sid, items.into()))
             .collect();
         let mut count = 0usize;
         let mut pending = HashSet::new();
         loop {
             let mut progressed = false;
             for (sid, q) in &mut queues {
-                if let Some(url) = q.pop_front() {
+                if let Some((url, title)) = q.pop_front() {
                     pending.insert((*sid, url.clone()));
-                    self.cmds.push(AppCmd::FetchChapters { source_id: *sid, manga_url: url, background: true });
+                    self.cmds.push(AppCmd::FetchChapters { source_id: *sid, manga_url: url, manga_title: title, background: true });
                     count += 1;
                     progressed = true;
                 }
@@ -5412,6 +5415,7 @@ impl AppState {
         let is_priv = saved.is_private;
         let source_id = saved.source_id;
         let manga_url = saved.url.clone();
+        let manga_title = saved.title.clone();
         self.detail_manga = Some(saved);
         self.detail_chapters = chapters;
         self.chapter_selection = None;
@@ -5431,8 +5435,8 @@ impl AppState {
                 self.toast("Private manga");
             }
         } else {
-            self.cmds.push(AppCmd::FetchMangaDetails { source_id, manga_url: manga_url.clone() });
-            self.cmds.push(AppCmd::FetchChapters { source_id, manga_url, background: false });
+            self.cmds.push(AppCmd::FetchMangaDetails { source_id, manga_url: manga_url.clone(), manga_title: manga_title.clone() });
+            self.cmds.push(AppCmd::FetchChapters { source_id, manga_url, manga_title, background: false });
         }
         self.refresh_tracking_count(db);
         self.maybe_show_select_tip(db);
@@ -5442,7 +5446,7 @@ impl AppState {
         manga.decode_site_text();
         if let Some(err) = error {
             if let Some(m) = self.detail_manga.as_ref() {
-                let retry = AppCmd::FetchMangaDetails { source_id: m.source_id, manga_url: m.url.clone() };
+                let retry = AppCmd::FetchMangaDetails { source_id: m.source_id, manga_url: m.url.clone(), manga_title: m.title.clone() };
                 if self.capture_browser_check(&err, retry) { return; }
             }
             self.detail_error = Some(plain_module_error(&err));
@@ -5467,7 +5471,8 @@ impl AppState {
     ) {
         if self.screen == Screen::MangaDetail && self.detail_manga.as_ref().is_some_and(|m| m.source_id == source_id && m.url == manga_url) {
             if let Some(raw) = error.as_deref() {
-                if self.capture_browser_check(raw, AppCmd::FetchChapters { source_id, manga_url: manga_url.into(), background: false }) { return; }
+                let title = self.detail_manga.as_ref().map(|m| m.title.clone()).unwrap_or_default();
+                if self.capture_browser_check(raw, AppCmd::FetchChapters { source_id, manga_url: manga_url.into(), manga_title: title, background: false }) { return; }
             }
         }
         chapters.iter_mut().for_each(ChapterItem::decode_site_text);
@@ -5524,6 +5529,12 @@ impl AppState {
                 self.detail_loading = false;
                 self.detail_error = Some(plain_module_error(&err));
             }
+            if let Some(p) = self.player.as_mut().filter(|p| p.waiting_episodes_refresh && p.manga.source_id == source_id && p.manga.url == manga_url) {
+                p.waiting_episodes_refresh = false;
+                p.loading = false;
+                p.error = p.refresh_fallback_error.take().or_else(|| Some(plain_module_error(&err)));
+                p.osd_visible = true;
+            }
             let (id, title) =
                 db.get_manga_by_source_url(source_id, manga_url).ok().flatten().map(|m| (m.id, m.title)).unwrap_or_default();
             self.note_library_sync(source_id, manga_url, id, title, Err(err), db);
@@ -5533,7 +5544,8 @@ impl AppState {
             self.detail_loading = false;
         }
         if let Ok(Some(saved)) = db.get_manga_by_source_url(source_id, manga_url) {
-            let added = db.refresh_chapters(saved.id, &chapters, now_ms).map_err(|e| {
+            let saved_id = saved.id;
+            let added = db.refresh_chapters(saved_id, &chapters, now_ms).map_err(|e| {
                 log::warn!("a title's chapters could not be saved: {e}");
                 format!("Could not save the chapters: {e}")
             });
@@ -5542,13 +5554,56 @@ impl AppState {
                     self.detail_error = Some(reason.clone());
                 }
             }
-            self.note_library_sync(source_id, manga_url, saved.id, saved.title.clone(), added.clone(), db);
-            let added = added.unwrap_or(0);
-            if self.detail_manga.as_ref().is_some_and(|d| d.id == saved.id) {
-                self.detail_chapters = db.list_chapters(saved.id).unwrap_or_default();
-                self.detail_manga = db.get_manga_by_id(saved.id).unwrap_or(Some(saved));
+            self.note_library_sync(source_id, manga_url, saved_id, saved.title.clone(), added, db);
+            let detail_open = self.detail_manga.as_ref().is_some_and(|d| d.id == saved_id);
+            let player_open = self.player.as_ref().is_some_and(|p| p.manga.id == saved_id || (p.manga.source_id == source_id && p.manga.url == manga_url));
+            let fresh_chapters = if detail_open || player_open { Some(db.list_chapters(saved_id).unwrap_or_default()) } else { None };
+            if detail_open {
+                self.detail_chapters = fresh_chapters.clone().unwrap_or_default();
+                self.detail_manga = db.get_manga_by_id(saved_id).unwrap_or(Some(saved));
                 self.refresh_secure_screen();
                 self.maybe_show_select_tip(db);
+            }
+            if player_open {
+                let mut retry_video = false;
+                let mut old_url = String::new();
+                if let (Some(fresh), Some(p)) = (fresh_chapters, self.player.as_mut()) {
+                    let old_ep = p.episode().clone();
+                    let matched = fresh
+                        .iter()
+                        .position(|c| c.id == old_ep.id)
+                        .or_else(|| fresh.iter().position(|c| c.url == old_ep.url))
+                        .or_else(|| (old_ep.chapter_number >= 0.0).then(|| fresh.iter().position(|c| c.chapter_number == old_ep.chapter_number && c.scanlator == old_ep.scanlator)).flatten())
+                        .or_else(|| (old_ep.chapter_number >= 0.0).then(|| fresh.iter().position(|c| c.chapter_number == old_ep.chapter_number)).flatten())
+                        .or_else(|| fresh.iter().position(|c| c.name == old_ep.name));
+                    if let Some(ni) = matched {
+                        p.episodes = fresh;
+                        p.episode_idx = ni;
+                    }
+                    if p.waiting_episodes_refresh {
+                        p.waiting_episodes_refresh = false;
+                        let fallback = p.refresh_fallback_error.take();
+                        if matched.is_some_and(|ni| p.episodes[ni].url != old_ep.url) {
+                            old_url = old_ep.url;
+                            p.servers.clear();
+                            p.current = None;
+                            p.refetched = false;
+                            p.tried_hosters.clear();
+                            p.tried_videos.clear();
+                            p.error = None;
+                            p.loading = true;
+                            retry_video = true;
+                        } else {
+                            p.loading = false;
+                            p.error = fallback.or_else(|| Some("HTTP error 404".into()));
+                            p.osd_visible = true;
+                        }
+                    }
+                }
+                if retry_video {
+                    self.video_links.remove(&(source_id, old_url));
+                    self.request_episode_videos();
+                }
             }
             // A library update answers hundreds of times; rebuilding the whole list for
             // each answer stalls the screen, so do it at most every 1.5 s (and at the end).
@@ -6006,6 +6061,26 @@ impl AppState {
         video_h > 0 && shown_h >= video_h as f32 * 1.2
     }
 
+    fn is_not_found_error(raw: &str) -> bool {
+        let low = raw.to_ascii_lowercase();
+        if low.contains("not found") {
+            return true;
+        }
+        let bytes = low.as_bytes();
+        let mut i = 0;
+        while let Some(pos) = low[i..].find("404") {
+            let start = i + pos;
+            let end = start + 3;
+            let prev_digit = start > 0 && bytes[start - 1].is_ascii_digit();
+            let next_digit = end < bytes.len() && bytes[end].is_ascii_digit();
+            if !prev_digit && !next_digit {
+                return true;
+            }
+            i = end;
+        }
+        false
+    }
+
     /// Kotlin's answer to `FetchVideos`: pick a video and resolve it.
     pub fn on_videos_loaded(&mut self, json: &str, err: &str) {
         if let Some(p) = self.player.as_ref() {
@@ -6014,6 +6089,34 @@ impl AppState {
         }
         if self.on_pre_pick_answer(json, err) {
             return;
+        }
+        if !err.is_empty() {
+            let refresh_cmd = self
+                .player
+                .as_mut()
+                .filter(|p| {
+                    !p.refreshed_episodes
+                        && !crate::addons::is_torrentio_source(p.manga.source_id)
+                        && p.episode().downloaded_path.is_empty()
+                        && Self::is_not_found_error(err)
+                })
+                .map(|p| {
+                    p.refreshed_episodes = true;
+                    p.waiting_episodes_refresh = true;
+                    p.refresh_fallback_error = Some(plain_module_error(err));
+                    p.error = None;
+                    p.loading = true;
+                    AppCmd::FetchChapters {
+                        source_id: p.manga.source_id,
+                        manga_url: p.manga.url.clone(),
+                        manga_title: p.manga.title.clone(),
+                        background: false,
+                    }
+                });
+            if let Some(cmd) = refresh_cmd {
+                self.cmds.push(cmd);
+                return;
+            }
         }
         let Some(p) = self.player.as_mut() else { return };
         p.servers = crate::player::parse_servers(json);
@@ -8973,7 +9076,8 @@ impl AppState {
                     mc.migrating = true;
                     let sid = mc.new_manga.source_id;
                     let url = mc.new_manga.url.clone();
-                    self.cmds.push(AppCmd::FetchChapters { source_id: sid, manga_url: url, background: false });
+                    let title = mc.new_manga.title.clone();
+                    self.cmds.push(AppCmd::FetchChapters { source_id: sid, manga_url: url, manga_title: title, background: false });
                     self.toast("Migrating manga & syncing chapters...");
                 }
             }

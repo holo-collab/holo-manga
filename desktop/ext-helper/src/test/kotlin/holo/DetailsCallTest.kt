@@ -25,7 +25,7 @@ import kotlin.test.assertEquals
  * the answer; reading an unset one throws "lateinit property url has not been initialized").
  */
 class DetailsCallTest {
-    private class FakeManga : Source {
+    private class FakeManga(val onTitle: (String) -> Unit = {}) : Source {
         override val id = 1L
         override val name = "Fake"
         override val supportsLatest = false
@@ -36,12 +36,16 @@ class DetailsCallTest {
         override suspend fun getMangaUpdate(manga: SManga, chapters: List<SChapter>, fetchDetails: Boolean, fetchChapters: Boolean): SMangaUpdate {
             // Throws like Kotlin does when the address was never set.
             assertEquals("/title/1", manga.url)
+            onTitle(manga.title)
             val answer = SManga.create().apply { description = "About it"; author = "Someone"; genre = "A, B"; status = 1 }
             return SMangaUpdate(answer, emptyList())
         }
     }
 
-    private class FakeAnime : AnimeSource {
+    private var lastMangaTitle = ""
+    private var lastAnimeTitle = ""
+
+    private class FakeAnime(val onTitle: (String) -> Unit = {}) : AnimeSource {
         override val id = 2L
         override val name = "Fake"
         override val supportsLatest = false
@@ -53,7 +57,13 @@ class DetailsCallTest {
         override suspend fun getRelatedAnimeList(anime: SAnime) = emptyList<AnimeRelation>()
         override suspend fun getAnimeDetails(anime: SAnime): SAnime {
             assertEquals("/anime/9", anime.url)
+            onTitle(anime.title)
             return SAnime.create().apply { description = "About it"; author = "Studio"; genre = "A, B"; status = 2 }
+        }
+        override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+            assertEquals("/anime/9", anime.url)
+            onTitle(anime.title)
+            return listOf(SEpisode.create().apply { url = "/ep/1"; name = "Ep 1"; episode_number = 1f })
         }
     }
 
@@ -72,5 +82,20 @@ class DetailsCallTest {
         assertEquals("About it", out.getString("description"))
         assertEquals("Studio", out.getString("author"))
         assertEquals("/anime/9", out.getString("url"))
+    }
+
+    @Test
+    fun details_and_chapters_forward_title_when_provided() {
+        detailsOf(Loaded(FakeManga { lastMangaTitle = it }, null, "pkg", false), "/title/1", JsonObject.EMPTY, "My Manga")
+        assertEquals("My Manga", lastMangaTitle)
+        chaptersOf(Loaded(FakeManga { lastMangaTitle = it }, null, "pkg", false), "/title/1", JsonObject.EMPTY, "My Manga Again")
+        assertEquals("My Manga Again", lastMangaTitle)
+
+        lastAnimeTitle = ""
+        detailsOf(Loaded(null, FakeAnime { lastAnimeTitle = it }, "pkg", false), "/anime/9", JsonObject.EMPTY, "Aristocrat S3")
+        assertEquals("Aristocrat S3", lastAnimeTitle)
+        val eps = chaptersOf(Loaded(null, FakeAnime { lastAnimeTitle = it }, "pkg", false), "/anime/9", JsonObject.EMPTY, "Aristocrat S3 Ep")
+        assertEquals("Aristocrat S3 Ep", lastAnimeTitle)
+        assertEquals(1, eps.length())
     }
 }

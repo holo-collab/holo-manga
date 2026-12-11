@@ -206,7 +206,7 @@ fn the_desktop_has_no_wifi_or_charging_rows() {
 #[test]
 fn without_a_window_only_the_update_work_goes_out() {
     let keep = [
-        AppCmd::FetchChapters { source_id: 5, manga_url: "/m".into(), background: true },
+        AppCmd::FetchChapters { source_id: 5, manga_url: "/m".into(), manga_title: String::new(), background: true },
         AppCmd::LibraryUpdateProgress { done: 0, total: 1, title: String::new(), anime: false },
         AppCmd::LibraryUpdateDone { new_chapters: 0, updated_manga: 0, failed: 0, titles: vec![], anime: false, no_connection: false, unreached: 0, total: 0, stopped: false, checked: 0 },
         AppCmd::AutoUpdateFinished { retry: false },

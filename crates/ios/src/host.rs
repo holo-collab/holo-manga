@@ -324,17 +324,17 @@ impl Host {
                 });
                 s.say(Msg::Filters { source_id, json });
             }),
-            AppCmd::FetchMangaDetails { source_id, manga_url } => self.lists.run(move || {
+            AppCmd::FetchMangaDetails { source_id, manga_url, manga_title } => self.lists.run(move || {
                 let t = Instant::now();
                 let anime = s.engine.is_anime(source_id);
-                let got = s.engine.details(source_id, &manga_url);
+                let got = s.engine.details_with_title(source_id, &manga_url, &manga_title);
                 log::info!("details {source_id}: {} in {} ms", if got.is_ok() { "ok" } else { "failed" }, t.elapsed().as_millis());
                 let err = got.as_ref().err().cloned();
                 s.say(Msg::Details { item: Box::new(got.map(|t| manga_item(source_id, anime, &t)).unwrap_or_default()), err });
             }),
-            AppCmd::FetchChapters { source_id, manga_url, .. } => self.lists.run(move || {
+            AppCmd::FetchChapters { source_id, manga_url, manga_title, .. } => self.lists.run(move || {
                 let t = Instant::now();
-                let got = s.engine.chapters(source_id, &manga_url);
+                let got = s.engine.chapters_with_title(source_id, &manga_url, &manga_title);
                 log::info!("chapters {source_id}: {} in {} ms", got.as_ref().map_or_else(|e| e.clone(), |c| c.len().to_string()), t.elapsed().as_millis());
                 let err = got.as_ref().err().cloned();
                 let chapters = got
@@ -1295,9 +1295,9 @@ mod tests {
         assert!(cover_head.contains("eferer: https://fake.example/"), "the source's headers: {cover_head}");
         assert!(!cover_head.contains("k=v"), "a cookie for one address is not reused for others");
 
-        let got = r.ask(AppCmd::FetchMangaDetails { source_id: 77, manga_url: "/t/1".into() });
+        let got = r.ask(AppCmd::FetchMangaDetails { source_id: 77, manga_url: "/t/1".into(), manga_title: String::new() });
         assert!(matches!(got.as_slice(), [Msg::Details { item, err: None }] if item.author == "Someone" && item.url == "/t/1"));
-        let got = r.ask(AppCmd::FetchChapters { source_id: 77, manga_url: "/t/1".into(), background: false });
+        let got = r.ask(AppCmd::FetchChapters { source_id: 77, manga_url: "/t/1".into(), manga_title: String::new(), background: false });
         assert!(matches!(got.as_slice(), [Msg::Chapters { chapters, err: None, .. }] if chapters.len() == 2 && chapters[0].chapter_number == 2.0));
         let got = r.ask(AppCmd::FetchPageList { source_id: 77, chapter_url: "/c/2".into() });
         let [Msg::PageList { pages, err: None, .. }] = got.as_slice() else { panic!("pages") };
@@ -1365,10 +1365,10 @@ mod tests {
         // Its titles are anime titles (the app opens the player for them, not the reader).
         let got = r.ask(AppCmd::FetchSourceFeed { source_id: 77, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() });
         assert!(matches!(got.as_slice(), [Msg::Feed { items, .. }] if items[0].kind == 1));
-        let got = r.ask(AppCmd::FetchMangaDetails { source_id: 77, manga_url: "/t/1".into() });
+        let got = r.ask(AppCmd::FetchMangaDetails { source_id: 77, manga_url: "/t/1".into(), manga_title: String::new() });
         assert!(matches!(got.as_slice(), [Msg::Details { item, .. }] if item.kind == 1));
         // The episodes come as the chapter list does.
-        let got = r.ask(AppCmd::FetchChapters { source_id: 77, manga_url: "/t/1".into(), background: false });
+        let got = r.ask(AppCmd::FetchChapters { source_id: 77, manga_url: "/t/1".into(), manga_title: String::new(), background: false });
         assert!(matches!(got.as_slice(), [Msg::Chapters { chapters, err: None, .. }] if chapters.len() == 2 && chapters[0].name == "Episode 2"));
         // The servers: a ready one and a lazy one; the tokens say which source they came from.
         let got = r.ask(AppCmd::FetchVideos { source_id: 77, episode_url: "/e/1".into() });
@@ -1479,7 +1479,7 @@ mod tests {
 
         let got = r.ask(AppCmd::FetchCoverImage { source_id: LOCAL_SOURCE_ID, cover_key: "k".into(), url: items[0].thumbnail_url.clone() });
         assert!(matches!(got.as_slice(), [Msg::Cover { w, .. }] if *w == COVER_PX), "the folder's cover.png is read from the file");
-        let got = r.ask(AppCmd::FetchChapters { source_id: LOCAL_SOURCE_ID, manga_url: items[0].url.clone(), background: false });
+        let got = r.ask(AppCmd::FetchChapters { source_id: LOCAL_SOURCE_ID, manga_url: items[0].url.clone(), manga_title: String::new(), background: false });
         let [Msg::Chapters { chapters, err: None, .. }] = got.as_slice() else { panic!("chapters") };
         assert_eq!(chapters.len(), 1);
         let got = r.ask(AppCmd::FetchPageList { source_id: LOCAL_SOURCE_ID, chapter_url: chapters[0].url.clone() });

@@ -127,8 +127,8 @@ private fun handle(m: JSONObject): Any = when (val op = m.getString("op")) {
     "load" -> load(m)
     "feed" -> feed(m.getLong("source"), m.getString("kind"), m.optInt("page", 1), m.optString("query"), m.optString("filters"))
     "filters" -> filters(m.getLong("source"))
-    "details" -> details(m.getLong("source"), m.getString("url"), memoFrom(m))
-    "chapters" -> chapters(m.getLong("source"), m.getString("url"), memoFrom(m))
+    "details" -> details(m.getLong("source"), m.getString("url"), memoFrom(m), m.optString("title", ""))
+    "chapters" -> chapters(m.getLong("source"), m.getString("url"), memoFrom(m), m.optString("title", ""))
     "pages" -> pages(m.getLong("source"), m.getString("url"), memoFrom(m))
     "image" -> image(m.getLong("source"), m.getJSONObject("page"), File(m.getString("out")))
     "cover" -> cover(m.getLong("source"), m.getString("url"), File(m.getString("out")))
@@ -263,29 +263,31 @@ private val mangaLocks = ConcurrentHashMap<String, Any>()
 private fun <T> oneAtATime(id: Long, url: String, work: () -> T): T =
     synchronized(mangaLocks.computeIfAbsent("$id|$url") { Any() }) { work() }
 
-private fun details(id: Long, url: String, memo: JsonObject): JSONObject = oneAtATime(id, url) { detailsNow(id, url, memo) }
+private fun details(id: Long, url: String, memo: JsonObject, title: String = ""): JSONObject = oneAtATime(id, url) { detailsNow(id, url, memo, title) }
 
-private fun chapters(id: Long, url: String, memo: JsonObject): JSONArray = oneAtATime(id, url) { chaptersNow(id, url, memo) }
+private fun chapters(id: Long, url: String, memo: JsonObject, title: String = ""): JSONArray = oneAtATime(id, url) { chaptersNow(id, url, memo, title) }
 
-private fun detailsNow(id: Long, url: String, memo: JsonObject): JSONObject = detailsOf(source(id), url, memo)
+private fun detailsNow(id: Long, url: String, memo: JsonObject, title: String = ""): JSONObject = detailsOf(source(id), url, memo, title)
 
-internal fun detailsOf(l: Loaded, url: String, memo: JsonObject): JSONObject = runBlocking {
+internal fun detailsOf(l: Loaded, url: String, memo: JsonObject, title: String = ""): JSONObject = runBlocking {
     l.anime?.let { a ->
-        return@runBlocking animeJson(ExtensionCalls.animeDetails(a, url, memo))
+        return@runBlocking animeJson(ExtensionCalls.animeDetails(a, url, memo, title))
     }
-    mangaJson(ExtensionCalls.mangaDetails(l.manga!!, url, memo))
+    mangaJson(ExtensionCalls.mangaDetails(l.manga!!, url, memo, title))
 }
 
-private fun chaptersNow(id: Long, url: String, memo: JsonObject): JSONArray = runBlocking {
-    val l = source(id)
+private fun chaptersNow(id: Long, url: String, memo: JsonObject, title: String = ""): JSONArray =
+    chaptersOf(source(id), url, memo, title)
+
+internal fun chaptersOf(l: Loaded, url: String, memo: JsonObject, title: String = ""): JSONArray = runBlocking {
     l.anime?.let { a ->
-        val list = a.getEpisodeList(SAnime.create().apply { this.url = url; title = ""; this.memo = memo })
+        val list = a.getEpisodeList(SAnime.create().apply { this.url = url; this.title = title; this.memo = memo })
         return@runBlocking JSONArray(list.map { e ->
             JSONObject().put("url", e.url).put("name", e.name).put("number", e.episode_number.toDouble())
                 .put("scanlator", e.scanlator ?: "").put("date", e.date_upload).putOpt("memo", memoJson(e.memo))
         })
     }
-    val list = l.manga!!.getMangaUpdate(SManga.create().apply { this.url = url; title = ""; this.memo = memo }, emptyList(), fetchDetails = false, fetchChapters = true).chapters
+    val list = l.manga!!.getMangaUpdate(SManga.create().apply { this.url = url; this.title = title; this.memo = memo }, emptyList(), fetchDetails = false, fetchChapters = true).chapters
     JSONArray(list.map { c ->
         JSONObject().put("url", c.url).put("name", c.name).put("number", c.chapter_number.toDouble())
             .put("scanlator", c.scanlator ?: "").put("date", c.date_upload).putOpt("memo", memoJson(c.memo))

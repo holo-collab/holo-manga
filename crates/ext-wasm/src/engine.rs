@@ -12,8 +12,8 @@
 //! - `sources` -> `id lang name latest site settings` (the last is optional: `true` when the
 //!   module answers `settings`)
 //! - `popular|latest <lang> <page>`, `search <lang> <page>\t<query>` -> `hasNextPage <bool>`, then `url title thumbnail`
-//! - `details <lang> <url>` -> `key value` lines (title, author, artist, status, genre, thumbnail, description)
-//! - `chapters <lang> <url>` -> `url name number date scanlator`
+//! - `details <lang> <url>` / `details2 <lang> <url>\t<title>` -> `key value` lines (title, author, artist, status, genre, thumbnail, description)
+//! - `chapters <lang> <url>` / `chapters2 <lang> <url>\t<title>` -> `url name number date scanlator`
 //! - `pages <lang> <url>` -> `index url image_url`
 //! - `image <lang> <index>\t<url>\t<image_url>`, `cover <lang> <url>` -> `url <address>`, `header <name> <value>`
 //!   (the request the extension makes for that picture, with its cookies for the address)
@@ -31,8 +31,8 @@
 //!
 //! Anime (also runtime 3): a module whose sources list anime puts `anime` in the seventh field
 //! of their `sources` line (the sixth is `settings`: `true` or `false`). Such a source is asked
-//! for `episodes <lang> <url>` where a manga source is asked for `chapters` (same answer: `url
-//! name number date scanlator`); `popular`, `latest`, `search`, `details`, `filters`,
+//! for `episodes <lang> <url>` / `episodes2 <lang> <url>\t<title>` where a manga source is asked for `chapters` / `chapters2` (same answer: `url
+//! name number date scanlator`); `popular`, `latest`, `search`, `details`, `details2`, `filters`,
 //! `settings` and `setsetting` are as for manga. The videos of an episode:
 //! - `videos <lang> <episode url>` -> ONE line, a JSON array of servers: `{"name": s, "token": s,
 //!   "lazy": bool, "videos": [video]}`; a `lazy` server lists its videos only when asked
@@ -474,13 +474,39 @@ impl Engine {
     }
 
     pub fn details(&self, source: i64, url: &str) -> Result<Title, String> {
-        Ok(parse_details(url, &self.ask(source, "details", url)?))
+        self.details_with_title(source, url, "")
+    }
+
+    pub fn details_with_title(&self, source: i64, url: &str, title: &str) -> Result<Title, String> {
+        let text = if title.is_empty() {
+            self.ask(source, "details", url)?
+        } else {
+            match self.ask(source, "details2", &format!("{}\t{}", field(url), field(title))) {
+                Ok(got) if got.trim() == "unknown command" => self.ask(source, "details", url)?,
+                Err(e) if e.contains("unknown command") => self.ask(source, "details", url)?,
+                other => other?,
+            }
+        };
+        Ok(parse_details(url, &text))
     }
 
     /// The chapters of a manga, or the episodes of an anime (asked for by its own word).
     pub fn chapters(&self, source: i64, url: &str) -> Result<Vec<Chapter>, String> {
-        let word = if self.is_anime(source) { "episodes" } else { "chapters" };
-        Ok(parse_chapters(&self.ask(source, word, url)?))
+        self.chapters_with_title(source, url, "")
+    }
+
+    pub fn chapters_with_title(&self, source: i64, url: &str, title: &str) -> Result<Vec<Chapter>, String> {
+        let (w2, w1) = if self.is_anime(source) { ("episodes2", "episodes") } else { ("chapters2", "chapters") };
+        let text = if title.is_empty() {
+            self.ask(source, w1, url)?
+        } else {
+            match self.ask(source, w2, &format!("{}\t{}", field(url), field(title))) {
+                Ok(got) if got.trim() == "unknown command" => self.ask(source, w1, url)?,
+                Err(e) if e.contains("unknown command") => self.ask(source, w1, url)?,
+                other => other?,
+            }
+        };
+        Ok(parse_chapters(&text))
     }
 
     /// Whether the source lists anime (as its module said when it was installed).

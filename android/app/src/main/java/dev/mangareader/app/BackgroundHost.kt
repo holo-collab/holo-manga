@@ -44,10 +44,10 @@ class BackgroundHost(private val ctx: Context) {
         ).apply { allowCoreThreadTimeOut(true) }
     }
 
-    fun onFetchChapters(sourceId: Long, mangaUrl: String, background: Boolean) {
+    fun onFetchChapters(sourceId: Long, mangaUrl: String, mangaTitle: String, background: Boolean) {
         val ticket = ext.updateTicket()
         lane(sourceId).execute {
-            val (json, err) = ext.fetchChapters(sourceId, mangaUrl, ticket, background)
+            val (json, err) = ext.fetchChapters(sourceId, mangaUrl, mangaTitle, ticket, background)
             nativeChaptersLoaded(sourceId, mangaUrl, json, err)
         }
     }

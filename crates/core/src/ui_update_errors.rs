@@ -371,13 +371,13 @@ impl AppState {
         let kept: Vec<UpdateError> = self.update_errors.iter().filter(|e| !ids.contains(&e.manga_id)).cloned().collect();
         let anime = group.items.iter().any(|e| e.anime);
         let installed: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
-        let mut by_source: HashMap<i64, Vec<String>> = HashMap::new();
+        let mut by_source: HashMap<i64, Vec<(String, String)>> = HashMap::new();
         for e in &group.items {
             if !installed.contains(&e.source_id) {
                 continue;
             }
             if let Ok(Some(m)) = db.get_manga_by_id(e.manga_id) {
-                by_source.entry(e.source_id).or_default().push(m.url);
+                by_source.entry(e.source_id).or_default().push((m.url, m.title));
             }
         }
         let n = self.start_sync(by_source, anime);

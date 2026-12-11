@@ -588,3 +588,88 @@ fn details_that_leave_fields_empty_keep_what_the_app_already_has() {
     let row = db.get_manga_by_source_url(9, "/a/1").unwrap().unwrap();
     assert_eq!((row.title.as_str(), row.description.as_str()), ("From the list", "New"));
 }
+
+#[test]
+fn details_chapters_and_sync_carry_manga_title() {
+    let (db, mut st) = ui_state();
+    st.sources = vec![SourceInfo { id: 9, name: "AnimePahe".into(), kind: 1, ..Default::default() }];
+    let anime = db
+        .upsert_manga(&MangaItem { source_id: 9, url: "/a/6863".into(), title: "Aristocrat S3".into(), kind: 1, ..Default::default() })
+        .unwrap();
+    db.set_in_library(anime.id, true, 0).unwrap();
+    let anime = db.get_manga_by_id(anime.id).unwrap().unwrap();
+
+    st.open_manga_detail(anime.clone(), &db);
+    let cmds = st.take_cmds();
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::FetchMangaDetails { source_id: 9, manga_url, manga_title } if manga_url == "/a/6863" && manga_title == "Aristocrat S3")), "{cmds:?}");
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::FetchChapters { source_id: 9, manga_url, manga_title, background: false } if manga_url == "/a/6863" && manga_title == "Aristocrat S3")), "{cmds:?}");
+
+    st.refresh_detail_manga();
+    let cmds = st.take_cmds();
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::FetchMangaDetails { source_id: 9, manga_url, manga_title } if manga_url == "/a/6863" && manga_title == "Aristocrat S3")), "{cmds:?}");
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::FetchChapters { source_id: 9, manga_url, manga_title, background: false } if manga_url == "/a/6863" && manga_title == "Aristocrat S3")), "{cmds:?}");
+
+    st.set_media_kind(MediaKind::Anime, &db);
+    st.reload_library(&db);
+    st.take_cmds();
+    assert_eq!(st.queue_library_sync(), 1);
+    let cmds = st.take_cmds();
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::FetchChapters { source_id: 9, manga_url, manga_title, background: true } if manga_url == "/a/6863" && manga_title == "Aristocrat S3")), "{cmds:?}");
+}
+
+#[test]
+fn player_404_refreshes_rotated_episode_url_and_retries() {
+    let (db, mut st) = ui_state();
+    let anime = db
+        .upsert_manga(&MangaItem { source_id: 9, url: "/a/6863".into(), title: "Aristocrat S3".into(), kind: 1, ..Default::default() })
+        .unwrap();
+    let ep11 = ChapterItem { url: "/play/old-uuid/ep11".into(), name: "Episode 11".into(), chapter_number: 11.0, ..Default::default() };
+    db.sync_chapters(anime.id, &[ep11], 1000).unwrap();
+    let episodes = db.list_chapters(anime.id).unwrap();
+
+    st.open_player_now(anime, episodes, 0);
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::FetchVideos { source_id: 9, episode_url } if episode_url == "/play/old-uuid/ep11")));
+
+    // First 404 asks for fresh chapters with manga_title instead of failing immediately.
+    st.on_videos_loaded("[]", "HTTP error 404");
+    let p = st.player.as_ref().unwrap();
+    assert!(p.loading && p.error.is_none() && p.waiting_episodes_refresh && p.refreshed_episodes);
+    let cmds = st.take_cmds();
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::FetchChapters { source_id: 9, manga_url, manga_title, background: false } if manga_url == "/a/6863" && manga_title == "Aristocrat S3")), "{cmds:?}");
+
+    // Updated session UUID arrives: player switches episode URL and retries FetchVideos automatically.
+    let refreshed = vec![ChapterItem { url: "/play/new-uuid/ep11".into(), name: "Episode 11".into(), chapter_number: 11.0, ..Default::default() }];
+    st.on_chapters_loaded(9, "/a/6863", refreshed, None, 2000, &db);
+    let p = st.player.as_ref().unwrap();
+    assert!(!p.waiting_episodes_refresh && p.error.is_none() && p.loading);
+    assert_eq!(p.episode().url, "/play/new-uuid/ep11");
+    let cmds = st.take_cmds();
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::FetchVideos { source_id: 9, episode_url } if episode_url == "/play/new-uuid/ep11")), "{cmds:?}");
+
+    // A second 404 does not loop infinitely and shows the error.
+    st.on_videos_loaded("[]", "HTTP error 404");
+    let p = st.player.as_ref().unwrap();
+    assert!(!p.loading && p.error.is_some());
+    assert!(!st.take_cmds().iter().any(|c| matches!(c, AppCmd::FetchChapters { .. })));
+}
+
+#[test]
+fn player_404_shows_error_when_refresh_keeps_same_url() {
+    let (db, mut st) = ui_state();
+    let anime = db
+        .upsert_manga(&MangaItem { source_id: 9, url: "/a/6863".into(), title: "Aristocrat S3".into(), kind: 1, ..Default::default() })
+        .unwrap();
+    let same = vec![ChapterItem { url: "/play/same-uuid/ep11".into(), name: "Episode 11".into(), chapter_number: 11.0, ..Default::default() }];
+    db.sync_chapters(anime.id, &same, 1000).unwrap();
+    let episodes = db.list_chapters(anime.id).unwrap();
+
+    st.open_player_now(anime, episodes, 0);
+    st.take_cmds();
+    st.on_videos_loaded("[]", "HTTP error 404");
+    st.take_cmds();
+    st.on_chapters_loaded(9, "/a/6863", same, None, 2000, &db);
+    let p = st.player.as_ref().unwrap();
+    assert!(!p.loading && !p.waiting_episodes_refresh);
+    assert!(p.error.is_some());
+    assert!(st.take_cmds().is_empty());
+}

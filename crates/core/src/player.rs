@@ -252,6 +252,12 @@ pub struct PlayerState {
     pub tried_videos: Vec<String>,
     /// Playing a link saved from an earlier viewing; if it fails, fresh ones are fetched.
     pub from_saved_links: bool,
+    /// Already refreshed the episode list once after a 404 while opening this episode.
+    pub refreshed_episodes: bool,
+    /// Waiting for `FetchChapters` to refresh stale episode URLs after a 404.
+    pub waiting_episodes_refresh: bool,
+    /// Fallback error to show if refreshing the episode list doesn't change the episode URL.
+    pub refresh_fallback_error: Option<String>,
     /// Where the opening starts and ends (ms), when the episode's source says. Nothing fills
     /// this in yet, so "Skip intro" shows only once something does.
     pub intro_ms: Option<(i64, i64)>,
@@ -328,6 +334,9 @@ impl PlayerState {
             tried_hosters: Vec::new(),
             tried_videos: Vec::new(),
             from_saved_links: false,
+            refreshed_episodes: false,
+            waiting_episodes_refresh: false,
+            refresh_fallback_error: None,
             intro_ms: None,
             upright_lock: None,
             clock_text: (String::new(), String::new()),

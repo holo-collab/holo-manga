@@ -416,11 +416,11 @@ class ExtensionHost(private val context: Context) {
         }
     }
 
-    private fun fetchAnimeDetails(sourceId: Long, la: LoadedAnime, url: String): Pair<String, String> =
+    private fun fetchAnimeDetails(sourceId: Long, la: LoadedAnime, url: String, title: String = ""): Pair<String, String> =
         withSourceUpdatePermit(sourceId) {
             synchronized(mangaLock(sourceId, url)) {
                 try {
-                    val details = kotlinx.coroutines.runBlocking { ExtensionCalls.animeDetails(la.source, url) }
+                    val details = kotlinx.coroutines.runBlocking { ExtensionCalls.animeDetails(la.source, url, title = title) }
                     Pair(animeToJson(sourceId, details).toString(), "")
                 } catch (t: Throwable) {
                     Log.e(TAG, "fetchAnimeDetails($sourceId) failed", t)
@@ -429,10 +429,10 @@ class ExtensionHost(private val context: Context) {
             }
         }
 
-    private fun fetchEpisodes(sourceId: Long, la: LoadedAnime, url: String, ticket: Long, background: Boolean): Pair<String, String> =
+    private fun fetchEpisodes(sourceId: Long, la: LoadedAnime, url: String, title: String = "", ticket: Long, background: Boolean): Pair<String, String> =
         guarded(sourceId, ticket, background, "fetchEpisodes", "[]") {
             synchronized(mangaLock(sourceId, url)) {
-                val req = SAnime.create().apply { this.url = url; title = "" }
+                val req = SAnime.create().apply { this.url = url; this.title = title }
                 val list = kotlinx.coroutines.runBlocking { la.source.getEpisodeList(req) }
                 val arr = JSONArray()
                 for (e in list) arr.put(episodeToJson(e))
@@ -600,14 +600,14 @@ class ExtensionHost(private val context: Context) {
         }
     }
 
-    fun fetchMangaDetails(sourceId: Long, mangaUrl: String): Pair<String, String> {
+    fun fetchMangaDetails(sourceId: Long, mangaUrl: String, mangaTitle: String = ""): Pair<String, String> {
         if (tio.owns(sourceId)) return tio.details(sourceId, mangaUrl)
-        animeSources[sourceId]?.let { return fetchAnimeDetails(sourceId, it, mangaUrl) }
+        animeSources[sourceId]?.let { return fetchAnimeDetails(sourceId, it, mangaUrl, mangaTitle) }
         val loaded = resolveSource(sourceId) ?: return Pair("{}", "Source not found")
         return withSourceUpdatePermit(sourceId) {
             synchronized(mangaLock(sourceId, mangaUrl)) {
                 try {
-                    val details = kotlinx.coroutines.runBlocking { ExtensionCalls.mangaDetails(loaded.source, mangaUrl) }
+                    val details = kotlinx.coroutines.runBlocking { ExtensionCalls.mangaDetails(loaded.source, mangaUrl, title = mangaTitle) }
                     Pair(mangaToJson(sourceId, details).toString(), "")
                 } catch (t: Throwable) {
                     Log.e(TAG, "fetchMangaDetails($sourceId) failed", t)
@@ -617,15 +617,15 @@ class ExtensionHost(private val context: Context) {
         }
     }
 
-    fun fetchChapters(sourceId: Long, mangaUrl: String, ticket: Long = Long.MAX_VALUE, background: Boolean = false): Pair<String, String> {
+    fun fetchChapters(sourceId: Long, mangaUrl: String, mangaTitle: String = "", ticket: Long = Long.MAX_VALUE, background: Boolean = false): Pair<String, String> {
         if (tio.owns(sourceId)) return tio.chapters(sourceId, mangaUrl)
-        animeSources[sourceId]?.let { return fetchEpisodes(sourceId, it, mangaUrl, ticket, background) }
+        animeSources[sourceId]?.let { return fetchEpisodes(sourceId, it, mangaUrl, mangaTitle, ticket, background) }
         val loaded = resolveSource(sourceId) ?: return Pair("[]", "Source not found")
         return guarded(sourceId, ticket, background, "fetchChapters", "[]") {
             synchronized(mangaLock(sourceId, mangaUrl)) {
                 val req = SManga.create().apply {
                     url = mangaUrl
-                    title = ""
+                    title = mangaTitle
                 }
                 val list = kotlinx.coroutines.runBlocking {
                     loaded.source.getMangaUpdate(req, emptyList(), fetchDetails = false, fetchChapters = true).chapters

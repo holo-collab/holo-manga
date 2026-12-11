@@ -1935,22 +1935,24 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                     &[JValue::Long(source_id), JValue::Object(&jq)],
                 )?;
             }
-            AppCmd::FetchMangaDetails { source_id, manga_url } => {
+            AppCmd::FetchMangaDetails { source_id, manga_url, manga_title } => {
                 let ju = env.new_string(&manga_url)?;
+                let jt = env.new_string(&manga_title)?;
                 env.call_method(
                     obj,
                     jni_str!("onFetchMangaDetails"),
-                    jni_sig!("(JLjava/lang/String;)V"),
-                    &[JValue::Long(source_id), JValue::Object(&ju)],
+                    jni_sig!("(JLjava/lang/String;Ljava/lang/String;)V"),
+                    &[JValue::Long(source_id), JValue::Object(&ju), JValue::Object(&jt)],
                 )?;
             }
-            AppCmd::FetchChapters { source_id, manga_url, background } => {
+            AppCmd::FetchChapters { source_id, manga_url, manga_title, background } => {
                 let ju = env.new_string(&manga_url)?;
+                let jt = env.new_string(&manga_title)?;
                 env.call_method(
                     obj,
                     jni_str!("onFetchChapters"),
-                    jni_sig!("(JLjava/lang/String;Z)V"),
-                    &[JValue::Long(source_id), JValue::Object(&ju), JValue::Bool(background.into())],
+                    jni_sig!("(JLjava/lang/String;Ljava/lang/String;Z)V"),
+                    &[JValue::Long(source_id), JValue::Object(&ju), JValue::Object(&jt), JValue::Bool(background.into())],
                 )?;
             }
             AppCmd::FetchPageList { source_id, chapter_url } => {

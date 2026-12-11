@@ -779,9 +779,9 @@ class MainActivity : Activity() {
         searchPool.execute { nativeSourceFiltersLoaded(sourceId, extHost.sourceFilters(sourceId)) }
     }
 
-    fun onFetchMangaDetails(sourceId: Long, mangaUrl: String) {
+    fun onFetchMangaDetails(sourceId: Long, mangaUrl: String, mangaTitle: String) {
         updatePool.execute {
-            val (json, err) = extHost.fetchMangaDetails(sourceId, mangaUrl)
+            val (json, err) = extHost.fetchMangaDetails(sourceId, mangaUrl, mangaTitle)
             nativeMangaDetailsLoaded(json, err)
         }
     }
@@ -798,11 +798,11 @@ class MainActivity : Activity() {
         ).apply { allowCoreThreadTimeOut(true) }
     }
 
-    fun onFetchChapters(sourceId: Long, mangaUrl: String, background: Boolean) {
+    fun onFetchChapters(sourceId: Long, mangaUrl: String, mangaTitle: String, background: Boolean) {
         // A manga the user opened skips the update queue (the site cap still applies).
         val ticket = extHost.updateTicket()
         (if (background) updateLane(sourceId) else updatePool).execute {
-            val (json, err) = extHost.fetchChapters(sourceId, mangaUrl, ticket, background)
+            val (json, err) = extHost.fetchChapters(sourceId, mangaUrl, mangaTitle, ticket, background)
             nativeChaptersLoaded(sourceId, mangaUrl, json, err)
         }
     }

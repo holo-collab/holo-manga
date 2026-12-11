@@ -582,24 +582,30 @@ impl Shared {
         Ok((items.iter().map(|v| convert::manga_item(source, kind, v)).collect(), answer["more"].as_bool().unwrap_or(false)))
     }
 
-    fn details(&self, source: i64, url: &str) -> Result<MangaItem, String> {
+    fn details(&self, source: i64, url: &str, title: &str) -> Result<MangaItem, String> {
         if is_torrentio_source(source) {
             let v = self.tio()?.details(source, url)?;
             return serde_json::from_value(v).map_err(|e| format!("The add-on's answer couldn't be read: {e}"));
         }
-        let about = self.memos.lock().unwrap().about(source, url);
+        let mut about = self.memos.lock().unwrap().about(source, url);
+        if !title.is_empty() {
+            about["title"] = json!(title);
+        }
         let mut answer = self.ext()?.details(source, &about)?;
         answer["url"] = json!(url);
         self.memos.lock().unwrap().remember(source, std::slice::from_ref(&answer));
         Ok(convert::manga_item(source, self.kind_of(source), &answer))
     }
 
-    fn chapters(&self, source: i64, url: &str) -> Result<Vec<ChapterItem>, String> {
+    fn chapters(&self, source: i64, url: &str, title: &str) -> Result<Vec<ChapterItem>, String> {
         if is_torrentio_source(source) {
             let v = self.tio()?.episodes(source, url)?;
             return serde_json::from_value(v).map_err(|e| format!("The add-on's answer couldn't be read: {e}"));
         }
-        let about = self.memos.lock().unwrap().about(source, url);
+        let mut about = self.memos.lock().unwrap().about(source, url);
+        if !title.is_empty() {
+            about["title"] = json!(title);
+        }
         let answer = self.ext()?.chapters(source, &about)?;
         let list = answer.as_array().cloned().unwrap_or_default();
         let mut memos = self.memos.lock().unwrap();
@@ -1077,13 +1083,13 @@ impl Host {
                 });
                 s.send(Msg::Filters { source_id, json });
             }),
-            AppCmd::FetchMangaDetails { source_id, manga_url } => self.lists.run(move || {
-                let got = s.details(source_id, &manga_url);
+            AppCmd::FetchMangaDetails { source_id, manga_url, manga_title } => self.lists.run(move || {
+                let got = s.details(source_id, &manga_url, &manga_title);
                 let err = some_err(&got);
                 s.send(Msg::Details { item: Box::new(got.unwrap_or_default()), err });
             }),
-            AppCmd::FetchChapters { source_id, manga_url, .. } => self.lists.run(move || {
-                let got = s.chapters(source_id, &manga_url);
+            AppCmd::FetchChapters { source_id, manga_url, manga_title, .. } => self.lists.run(move || {
+                let got = s.chapters(source_id, &manga_url, &manga_title);
                 let err = some_err(&got);
                 s.send(Msg::Chapters { source_id, url: manga_url, chapters: got.unwrap_or_default(), err });
             }),
@@ -1363,7 +1369,7 @@ mod tests {
         let Msg::Feed { source_id, items, more, err, .. } = next_not_sources(&rx) else { panic!("no list") };
         assert_eq!((source_id, items.len(), more, err), (local, 1, false, None));
         assert_eq!(items[0].title, "Some Manga");
-        let cmd = AppCmd::FetchChapters { source_id: local, manga_url: items[0].url.clone(), background: false };
+        let cmd = AppCmd::FetchChapters { source_id: local, manga_url: items[0].url.clone(), manga_title: String::new(), background: false };
         assert!(host.handle_local(cmd, &root_s).is_none());
         let Msg::Chapters { chapters, err, .. } = next_not_sources(&rx) else { panic!("no chapters") };
         assert_eq!((chapters.len(), err), (1, None));
@@ -1384,7 +1390,7 @@ mod tests {
             let Msg::GlobalSearch { items, err, .. } = next_not_sources(&rx) else { panic!("no search answer") };
             assert_eq!((items.len(), err), (0, None));
         }
-        let other = AppCmd::FetchChapters { source_id: 9, manga_url: "/t/1".into(), background: false };
+        let other = AppCmd::FetchChapters { source_id: 9, manga_url: "/t/1".into(), manga_title: String::new(), background: false };
         assert!(host.handle_local(other, &root_s).is_some(), "other sources go on to the helper");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -1665,7 +1671,7 @@ mod tests {
         assert_eq!((source_id, page, more, err), (9, 1, true, None));
         assert_eq!((items[0].source_id, items[0].url.as_str(), items[0].title.as_str()), (9, "/t/1", "One"));
 
-        host.handle(AppCmd::FetchChapters { source_id: 9, manga_url: "/t/1".into(), background: false });
+        host.handle(AppCmd::FetchChapters { source_id: 9, manga_url: "/t/1".into(), manga_title: String::new(), background: false });
         let Msg::Chapters { source_id, url, chapters, err } = next(&rx) else { panic!("not chapters") };
         assert_eq!((source_id, url.as_str(), err), (9, "/t/1", None));
         assert_eq!(chapters[0].name, r#"{"slug": "one"}"#, "the helper got the title's notes");
@@ -1742,10 +1748,10 @@ mod tests {
         host.handle(AppCmd::FetchGlobalSearch { source_id: TIO, query: "frieren".into() });
         let Msg::GlobalSearch { items, err, .. } = next_not_sources(&rx) else { panic!("not a search") };
         assert_eq!((items.len(), err), (1, None));
-        host.handle(AppCmd::FetchMangaDetails { source_id: TIO, manga_url: "kitsu:1".into() });
+        host.handle(AppCmd::FetchMangaDetails { source_id: TIO, manga_url: "kitsu:1".into(), manga_title: String::new() });
         let Msg::Details { item, err } = next_not_sources(&rx) else { panic!("not details") };
         assert_eq!((item.title.as_str(), item.status, err), ("Frieren", 2, None));
-        host.handle(AppCmd::FetchChapters { source_id: TIO, manga_url: "kitsu:1".into(), background: true });
+        host.handle(AppCmd::FetchChapters { source_id: TIO, manga_url: "kitsu:1".into(), manga_title: String::new(), background: true });
         let Msg::Chapters { chapters, err, .. } = next_not_sources(&rx) else { panic!("not chapters") };
         assert_eq!((chapters.len(), chapters[0].url.as_str(), err), (2, "series/kitsu:1:2", None));
         host.handle(AppCmd::FetchVideos { source_id: TIO, episode_url: "series/kitsu:1:1".into() });
@@ -1873,9 +1879,9 @@ mod tests {
             host.handle(AppCmd::FetchSourceFeed { source_id: id, feed: BrowseFeed::Search, query: "big".into(), page: 1, filters: String::new() });
             let Msg::Feed { err, .. } = next_not_sources(&rx) else { panic!("not a feed") };
             assert_eq!(err, None);
-            host.handle(AppCmd::FetchMangaDetails { source_id: id, manga_url: title.into() });
+            host.handle(AppCmd::FetchMangaDetails { source_id: id, manga_url: title.into(), manga_title: String::new() });
             assert!(matches!(next_not_sources(&rx), Msg::Details { err: None, .. }));
-            host.handle(AppCmd::FetchChapters { source_id: id, manga_url: title.into(), background: false });
+            host.handle(AppCmd::FetchChapters { source_id: id, manga_url: title.into(), manga_title: String::new(), background: false });
             assert!(matches!(next_not_sources(&rx), Msg::Chapters { err: None, .. }));
             host.handle(AppCmd::FetchVideos { source_id: id, episode_url: episode.into() });
             let Msg::Videos { json, err } = next_not_sources(&rx) else { panic!("not videos") };

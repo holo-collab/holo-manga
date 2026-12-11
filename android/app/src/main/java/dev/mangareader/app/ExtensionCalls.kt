@@ -34,10 +34,10 @@ object ExtensionCalls {
         try { return block() } finally { permit.release() }
     }
 
-    suspend fun mangaDetails(source: Source, url: String, memo: JsonObject? = null): SManga {
+    suspend fun mangaDetails(source: Source, url: String, memo: JsonObject? = null, title: String = ""): SManga {
         val req = SManga.create().apply {
             this.url = url
-            title = ""
+            this.title = title
             if (memo != null) this.memo = memo
         }
         val details = source.getMangaUpdate(req, emptyList(), fetchDetails = true, fetchChapters = false).manga
@@ -45,10 +45,10 @@ object ExtensionCalls {
         return details
     }
 
-    suspend fun animeDetails(source: AnimeSource, url: String, memo: JsonObject? = null): SAnime {
+    suspend fun animeDetails(source: AnimeSource, url: String, memo: JsonObject? = null, title: String = ""): SAnime {
         val req = SAnime.create().apply {
             this.url = url
-            title = ""
+            this.title = title
             if (memo != null) this.memo = memo
         }
         val details = source.getAnimeDetails(req)

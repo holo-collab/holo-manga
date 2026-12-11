@@ -109,7 +109,7 @@ class ExtensionCallsTest {
         }
     }
 
-    private class FakeManga : Source {
+    private class FakeManga(val onTitle: (String) -> Unit = {}) : Source {
         override val id = 1L
         override val name = "Fake"
         override val supportsLatest = false
@@ -119,11 +119,15 @@ class ExtensionCallsTest {
         override suspend fun getPageList(chapter: SChapter) = emptyList<Page>()
         override suspend fun getMangaUpdate(manga: SManga, chapters: List<SChapter>, fetchDetails: Boolean, fetchChapters: Boolean): SMangaUpdate {
             assertEquals("/title/1", manga.url)
+            onTitle(manga.title)
             return SMangaUpdate(SManga.create().apply { description = "About it" }, emptyList())
         }
     }
 
-    private class FakeAnime : AnimeSource {
+    private var seenMangaTitle = ""
+    private var seenAnimeTitle = ""
+
+    private class FakeAnime(val onTitle: (String) -> Unit = {}) : AnimeSource {
         override val id = 2L
         override val name = "Fake"
         override val supportsLatest = false
@@ -135,6 +139,7 @@ class ExtensionCallsTest {
         override suspend fun getRelatedAnimeList(anime: SAnime) = emptyList<AnimeRelation>()
         override suspend fun getAnimeDetails(anime: SAnime): SAnime {
             assertEquals("/anime/9", anime.url)
+            onTitle(anime.title)
             return SAnime.create().apply { description = "About it" }
         }
     }
@@ -159,5 +164,13 @@ class ExtensionCallsTest {
     fun an_unset_address_reads_as_empty() {
         assertEquals("", SManga.create().urlOrEmpty())
         assertEquals("", SAnime.create().urlOrEmpty())
+    }
+
+    @Test
+    fun details_calls_forward_non_empty_titles() {
+        runBlocking { ExtensionCalls.mangaDetails(FakeManga { seenMangaTitle = it }, "/title/1", title = "My Manga") }
+        assertEquals("My Manga", seenMangaTitle)
+        runBlocking { ExtensionCalls.animeDetails(FakeAnime { seenAnimeTitle = it }, "/anime/9", title = "Aristocrat S3") }
+        assertEquals("Aristocrat S3", seenAnimeTitle)
     }
 }

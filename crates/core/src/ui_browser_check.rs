@@ -116,8 +116,8 @@ mod tests {
         let mut st = AppState::new(1.0);
         st.converted_extensions = true;
         st.screen = Screen::MangaDetail;
-        let details = AppCmd::FetchMangaDetails { source_id: 9, manga_url: "/show".into() };
-        let chapters = AppCmd::FetchChapters { source_id: 9, manga_url: "/show".into(), background: false };
+        let details = AppCmd::FetchMangaDetails { source_id: 9, manga_url: "/show".into(), manga_title: String::new() };
+        let chapters = AppCmd::FetchChapters { source_id: 9, manga_url: "/show".into(), manga_title: String::new(), background: false };
         st.capture_browser_check(&error(), details.clone());
         st.capture_browser_check("HOLO_BROWSER_CHALLENGE \"https://site.example/chapters\"", chapters.clone());
         st.capture_browser_check(&error(), details);

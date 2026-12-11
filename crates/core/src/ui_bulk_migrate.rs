@@ -302,7 +302,7 @@ impl AppState {
         for it in b.items.iter_mut() {
             if let (true, BulkState::Found { new, .. }) = (it.include, &it.state) {
                 let new = new.clone();
-                self.cmds.push(AppCmd::FetchChapters { source_id: new.source_id, manga_url: new.url.clone(), background: false });
+                self.cmds.push(AppCmd::FetchChapters { source_id: new.source_id, manga_url: new.url.clone(), manga_title: new.title.clone(), background: false });
                 it.target = Some(new);
                 it.state = BulkState::Migrating;
                 n += 1;
