@@ -16,6 +16,8 @@ ureq = "3"
 sha2 = "0.10"
 # Modules may be published gzip-packed (see index.rs).
 flate2 = "1"
+# Host-side image decoding/compositing/encoding for extension image interceptors.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 memmap2 = "0.9"
 log = "0.4"
 # The system's secure random bytes (SecRandomCopyBytes on iOS, getentropy on a Mac, the kernel's on Linux).

@@ -103,7 +103,7 @@ pub struct Setup {
     pub js_limits: crate::js::JsLimits,
 }
 
-type Reply = Sender<Result<String, String>>;
+type Reply = Sender<Result<Vec<u8>, String>>;
 
 struct Job {
     cmd: String,
@@ -149,6 +149,7 @@ struct Ctx<'a> {
     current: Option<Reply>,
     pending: Vec<u8>,
     challenge: Option<String>,
+    img: crate::img::ImgPool,
     /// The command running: its first word, when it started, and its time on the network.
     timing: Option<(String, Instant, Duration)>,
     /// When loading began, until the module first asks for a command.
@@ -156,7 +157,7 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    fn answer(&mut self, r: Result<String, String>) {
+    fn answer(&mut self, r: Result<Vec<u8>, String>) {
         if let Some(reply) = self.current.take() {
             let r = self.challenge.take().map_or(r, Err);
             let _ = reply.send(r);
@@ -165,21 +166,29 @@ impl Ctx<'_> {
 }
 
 /// The command loop's answer: a few timing lines, then "OK" and the result, or "ERROR <what>".
-fn read_answer(text: &str) -> Result<String, String> {
-    let mut rest = text;
+fn read_answer_bytes(data: &[u8]) -> Result<Vec<u8>, String> {
+    let mut pos = 0;
     loop {
-        let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
+        let nl = data[pos..].iter().position(|&b| b == b'\n');
+        let line_end = nl.map_or(data.len(), |i| pos + i);
+        let line = String::from_utf8_lossy(&data[pos..line_end]);
         if line == "OK" {
-            return Ok(after.to_string());
+            let after = nl.map_or(data.len(), |i| pos + i + 1);
+            return Ok(data[after..].to_vec());
         }
         if let Some(e) = line.strip_prefix("ERROR ") {
             return Err(plain_error(e));
         }
-        if after.is_empty() {
+        if nl.is_none() {
             return Err("the extension gave no answer".into());
         }
-        rest = after;
+        pos = line_end + 1;
     }
+}
+
+#[cfg(test)]
+fn read_answer(text: &str) -> Result<String, String> {
+    read_answer_bytes(text.as_bytes()).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
 /// "java.io.IOException: HTTP error 503" -> "HTTP error 503": the exception's name only when
@@ -232,6 +241,17 @@ impl Imports for Ctx<'_> {
         self.pending.len().try_into().unwrap_or(-1)
     }
 
+    fn img(&mut self, req: &[u8]) -> i32 {
+        if self.status.abandoned.load(Ordering::SeqCst) {
+            return -1;
+        }
+        let n = self.img.handle(req);
+        if n >= 0 {
+            self.pending = std::mem::take(&mut self.img.pending);
+        }
+        n
+    }
+
     fn take(&mut self, dst: &mut [u8]) -> bool {
         match self.pending.get(..dst.len()) {
             Some(src) => {
@@ -280,6 +300,8 @@ impl Imports for Ctx<'_> {
     }
 
     fn next_cmd(&mut self) -> i32 {
+        // Every command cleans up any temporary decoded bitmaps it kept on the host.
+        self.img.clear();
         // A module that moves on without answering has failed that command.
         self.answer(Err("the extension gave no answer".into()));
         if let Some(t) = self.loading.take() {
@@ -304,10 +326,10 @@ impl Imports for Ctx<'_> {
         if let Some((word, t0, net)) = self.timing.take() {
             let all = t0.elapsed();
             // Picture requests are many and quick: only the lists go to the normal log.
-            let level = if matches!(word.as_str(), "image" | "cover") { log::Level::Debug } else { log::Level::Info };
+            let level = if matches!(word.as_str(), "image" | "image_bytes" | "cover") { log::Level::Debug } else { log::Level::Info };
             log::log!(level, "{}: {word} took {} ms, {} ms of it on the network", self.setup.name, all.as_millis(), net.as_millis());
         }
-        let r = read_answer(&String::from_utf8_lossy(data));
+        let r = read_answer_bytes(data);
         self.answer(r);
     }
 }
@@ -323,7 +345,7 @@ impl Instance {
             .name(format!("ext-{}", setup.name))
             .stack_size(setup.thread_stack)
             .spawn(move || {
-                let mut ctx = Ctx { setup: &setup, status: st.clone(), jobs: rx, current: None, pending: Vec::new(), challenge: None, timing: None, loading: Some(Instant::now()) };
+                let mut ctx = Ctx { setup: &setup, status: st.clone(), jobs: rx, current: None, pending: Vec::new(), challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: Some(Instant::now()) };
                 let t0 = Instant::now();
                 let why = match vm::run(setup.code.bytes(), setup.limits, &mut ctx) {
                     Ok(vm::Ended { error: None, gas_peak, .. }) => {
@@ -363,8 +385,8 @@ impl Instance {
         self.status.ended.load(Ordering::SeqCst)
     }
 
-    /// Sends one command and waits for its answer, at most [limit]. Commands run in order.
-    pub fn ask(&self, cmd: &str, limit: Duration) -> Result<String, String> {
+    /// Sends one command and waits for its binary answer, at most [limit]. Commands run in order.
+    pub fn ask_bytes(&self, cmd: &str, limit: Duration) -> Result<Vec<u8>, String> {
         let (reply, answer) = channel();
         let sent = self.jobs.lock().unwrap().as_ref().map(|j| j.send(Job { cmd: cmd.to_string(), reply }).is_ok()).unwrap_or(false);
         if !sent {
@@ -380,6 +402,11 @@ impl Instance {
             }
             Err(RecvTimeoutError::Disconnected) => Err(self.why()),
         }
+    }
+
+    /// Sends one command and waits for its text answer, at most [limit]. Commands run in order.
+    pub fn ask(&self, cmd: &str, limit: Duration) -> Result<String, String> {
+        self.ask_bytes(cmd, limit).map(|b| String::from_utf8_lossy(&b).into_owned())
     }
 
     fn why(&self) -> String {
@@ -415,7 +442,7 @@ mod tests {
         let setup = Setup { name: "test".into(), code: Arc::new(Code::Owned(vec![])), limits: Limits::default(), net: net.clone(), prefs: Prefs::default(), thread_stack: 16 << 20, max_sleep: Duration::ZERO, js: None, js_limits: Default::default() };
         let (_, jobs) = channel();
         let (reply, got) = channel();
-        let mut ctx = Ctx { setup: &setup, status: Arc::new(Status::default()), jobs, current: Some(reply), pending: vec![], challenge: None, timing: None, loading: None };
+        let mut ctx = Ctx { setup: &setup, status: Arc::new(Status::default()), jobs, current: Some(reply), pending: vec![], challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: None };
         let req = b"GET\nhttps://site.example/list\n0\n0\n";
         assert_eq!(ctx.http(req), -1);
         assert_eq!(ctx.http(req), -1);

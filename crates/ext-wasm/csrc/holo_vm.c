@@ -14,6 +14,7 @@
 
 int32_t holo_rs_http(void* user, const uint8_t* req, uint32_t len);
 int32_t holo_rs_js_eval(void* user, const uint8_t* req, uint32_t len);
+int32_t holo_rs_img(void* user, const uint8_t* req, uint32_t len);
 int32_t holo_rs_take(void* user, uint8_t* dst, uint32_t len);
 int32_t holo_rs_pref_get(void* user, const uint8_t* key, uint32_t len);
 void holo_rs_pref_set(void* user, const uint8_t* key, uint32_t klen, const uint8_t* value, int32_t vlen);
@@ -52,6 +53,15 @@ m3ApiRawFunction(h_js_eval) {
     if (len < 0) m3ApiTrap(m3Err_trapOutOfBoundsMemoryAccess);
     m3ApiCheckMem(req, len);
     m3ApiReturn(holo_rs_js_eval(USER, req, (uint32_t) len));
+}
+
+m3ApiRawFunction(h_img) {
+    m3ApiReturnType(int32_t);
+    m3ApiGetArgMem(uint8_t*, req);
+    m3ApiGetArg(int32_t, len);
+    if (len < 0) m3ApiTrap(m3Err_trapOutOfBoundsMemoryAccess);
+    m3ApiCheckMem(req, len);
+    m3ApiReturn(holo_rs_img(USER, req, (uint32_t) len));
 }
 
 m3ApiRawFunction(h_take) {
@@ -308,6 +318,7 @@ static const link_t LINKS[] = {
     { "holo", "http", "i(ii)", h_http, 1 },
     { "holo", "take", "v(ii)", h_take, 1 },
     { "holo", "js_eval", "i(ii)", h_js_eval, 0 },
+    { "holo", "img", "i(ii)", h_img, 0 },
     { "holo", "pref_get", "i(ii)", h_pref_get, 0 },
     { "holo", "pref_set", "v(iiii)", h_pref_set, 0 },
     { "holo", "log", "v(ii)", h_log, 0 },

@@ -13,6 +13,7 @@
 
 pub mod challenge;
 pub mod engine;
+pub mod img;
 pub mod index;
 pub mod jar;
 pub mod js;

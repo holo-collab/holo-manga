@@ -240,17 +240,23 @@ pub fn parse_pages(text: &str) -> Vec<PageRef> {
         .collect()
 }
 
-pub fn parse_request(text: &str) -> Result<Request, String> {
+pub fn parse_request_info(text: &str) -> Result<(Request, bool), String> {
     let mut r = Request { method: "GET".into(), ..Default::default() };
+    let mut intercept = false;
     for l in lines(text) {
         let f = fields(l);
         match f[0].as_str() {
             "url" => r.url = f.get(1).cloned().unwrap_or_default(),
             "header" if f.len() >= 3 => r.headers.push((f[1].clone(), f[2].clone())),
+            "intercept" if f.get(1).map(String::as_str) == Some("true") => intercept = true,
             _ => {}
         }
     }
-    if r.url.is_empty() { Err("the extension gave no address for the picture".into()) } else { Ok(r) }
+    if r.url.is_empty() { Err("the extension gave no address for the picture".into()) } else { Ok((r, intercept)) }
+}
+
+pub fn parse_request(text: &str) -> Result<Request, String> {
+    parse_request_info(text).map(|(r, _)| r)
 }
 
 /// A field inside a command's tab-separated line: no line breaks, no tabs.
@@ -411,11 +417,12 @@ impl Engine {
         Ok(r)
     }
 
-    /// Asks the extension of [source] one command (its language is put in after the command word).
-    fn ask(&self, source: i64, word: &str, rest: &str) -> Result<String, String> {
+    /// Asks the extension of [source] one command (its language is put in after the command word),
+    /// returning raw payload bytes after the `OK\n` marker.
+    fn ask_bytes(&self, source: i64, word: &str, rest: &str) -> Result<Vec<u8>, String> {
         let (pkg, lang) = self.find(source)?;
         let r = self.running(&pkg)?;
-        let got = r.inst.ask(&format!("{word} {lang} {}", arg(rest)), self.opts.ask_limit);
+        let got = r.inst.ask_bytes(&format!("{word} {lang} {}", arg(rest)), self.opts.ask_limit);
         *r.last_used.lock().unwrap() = Instant::now();
         if got.is_err() && !r.inst.alive() {
             // It stopped: the next request starts a fresh one.
@@ -425,6 +432,11 @@ impl Engine {
             }
         }
         got
+    }
+
+    /// Asks the extension of [source] one command (its language is put in after the command word).
+    fn ask(&self, source: i64, word: &str, rest: &str) -> Result<String, String> {
+        self.ask_bytes(source, word, rest).map(|b| String::from_utf8_lossy(&b).into_owned())
     }
 
     pub fn feed(&self, source: i64, feed: Feed, page: u32) -> Result<(Vec<Title>, bool), String> {
@@ -502,6 +514,16 @@ impl Engine {
         parse_request(&self.ask(source, "image", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)))?)
     }
 
+    /// The request for a page's picture and whether the source runs OkHttp image interceptors.
+    pub fn image_request_info(&self, source: i64, page: &PageRef) -> Result<(Request, bool), String> {
+        parse_request_info(&self.ask(source, "image", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)))?)
+    }
+
+    /// Fetches (and runs interceptors on) a page's picture inside the extension module.
+    pub fn image_bytes(&self, source: i64, page: &PageRef) -> Result<Vec<u8>, String> {
+        self.ask_bytes(source, "image_bytes", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)))
+    }
+
     /// The request for a cover, with the source's headers.
     pub fn cover_request(&self, source: i64, url: &str) -> Result<Request, String> {
         parse_request(&self.ask(source, "cover", url)?)
@@ -544,6 +566,10 @@ mod tests {
         let r = parse_request("url\thttps://i/0.jpg\nheader\tReferer\thttps://site/\nheader\tCookie\ta=b\n").unwrap();
         assert_eq!(r.headers.len(), 2);
         assert!(parse_request("header\tx\ty\n").is_err());
+        let (r2, ic) = parse_request_info("url\thttps://i/0.jpg\nintercept\ttrue\n").unwrap();
+        assert_eq!(r2.url, "https://i/0.jpg");
+        assert!(ic);
+        assert!(!parse_request_info("url\thttps://i/0.jpg\n").unwrap().1);
         let s = parse_sources("6404943692147160087\tall\tMangaDex\ttrue\thttps://mangadex.org\ttrue\n-3\ten\tOld\n");
         assert_eq!((s[0].id, s[0].latest, s[1].latest, s[1].site.as_str()), (6404943692147160087, true, false, ""));
         assert!(s[0].settings && !s[1].settings);

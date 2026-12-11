@@ -44,8 +44,9 @@ pub const FORMAT: &str = "holo-wasm-extensions";
 /// The oldest command set this app runs (a module's `version` must be at least this).
 pub const RUNTIME: u32 = 2;
 /// The newest it knows: 3 adds `filters`, `settings`, `setsetting` and filters in `search`; 4 lets a
-/// module send scripts to the app (`holo.js_eval`, see `js`), so an app without it must not list those.
-pub const MAX_RUNTIME: u32 = 4;
+/// module send scripts to the app (`holo.js_eval`, see `js`); 5 adds host-side `Bitmap` / `Canvas`
+/// image codec (`holo.img`, see `img`).
+pub const MAX_RUNTIME: u32 = 5;
 /// The exception encoding this app's interpreter runs.
 pub const BUILD: &str = "exnref";
 

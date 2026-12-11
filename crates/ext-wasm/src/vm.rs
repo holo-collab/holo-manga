@@ -19,6 +19,10 @@ pub trait Imports {
     fn js_eval(&mut self, _req: &[u8]) -> i32 {
         -1
     }
+    /// Performs a host-side image decode/blit/encode call (see `img`); answer length (taken with [take]), or -1.
+    fn img(&mut self, _req: &[u8]) -> i32 {
+        -1
+    }
     fn log(&mut self, msg: &[u8]);
     fn now_ms(&mut self) -> i64;
     fn sleep_ms(&mut self, ms: i32);
@@ -113,6 +117,11 @@ unsafe extern "C" fn holo_rs_http(user: *mut c_void, req: *const u8, len: u32) -
 #[unsafe(no_mangle)]
 unsafe extern "C" fn holo_rs_js_eval(user: *mut c_void, req: *const u8, len: u32) -> i32 {
     unsafe { imports(user).js_eval(bytes(req, len)) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn holo_rs_img(user: *mut c_void, req: *const u8, len: u32) -> i32 {
+    unsafe { imports(user).img(bytes(req, len)) }
 }
 
 #[unsafe(no_mangle)]

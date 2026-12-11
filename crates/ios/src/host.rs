@@ -664,10 +664,11 @@ impl Shared {
     }
 
     fn page(&self, source: i64, key: String, index: i32, url: String, image_url: String) {
+        let p = PageRef { index, url, image_url };
         let got = self
             .engine
-            .image_request(source, &PageRef { index, url, image_url })
-            .and_then(|req| self.fetch(&req))
+            .image_request_info(source, &p)
+            .and_then(|(req, intercept)| if intercept { self.engine.image_bytes(source, &p) } else { self.fetch(&req) })
             .and_then(|b| decode(&b));
         match got {
             Ok((w, h, rgba)) => {
@@ -677,6 +678,11 @@ impl Shared {
                 self.say(Msg::PageFailed { key, index, err })
             }
         }
+    }
+
+    fn save_bytes(bytes: &[u8], part: &Path, index: usize) -> Result<(), String> {
+        let ext = image_ext(bytes)?;
+        std::fs::write(part.join(format!("{index:04}.{ext}")), bytes).map_err(|e| e.to_string())
     }
 
     fn save_page(&self, req: &Request, part: &Path, index: usize, cancelled: &dyn Fn() -> bool) -> Result<(), String> {
@@ -690,13 +696,7 @@ impl Shared {
         if answer.status >= 400 {
             return Err(format!("HTTP {} from {}", answer.status, holo_ext_wasm::jar::host_of(&req.url).unwrap_or_else(|| "the site".into())));
         }
-        let ext = match image::guess_format(&answer.body) {
-            Ok(image::ImageFormat::Png) => "png",
-            Ok(image::ImageFormat::WebP) => "webp",
-            Ok(image::ImageFormat::Gif) => "gif",
-            Ok(image::ImageFormat::Jpeg) => "jpg",
-            _ => return Err("isn't a picture this app reads".into()),
-        };
+        let ext = image_ext(&answer.body)?;
         let mut file = std::fs::File::create(part.join(format!("{index:04}.{ext}"))).map_err(|e| e.to_string())?;
         if cancelled() { return Err("Cancelled".into()); }
         file.write_all(&answer.body).map_err(|e| e.to_string())?;
@@ -729,10 +729,18 @@ impl Shared {
                 if self.cancelled.lock().unwrap().contains(&chapter) {
                     return Err("Cancelled".to_string());
                 }
-                let req = self.engine.image_request(source, &PageRef { index: p.index, url: p.url, image_url: p.image_url })
+                let pref = PageRef { index: p.index, url: p.url, image_url: p.image_url };
+                let (req, intercept) = self.engine.image_request_info(source, &pref)
                     .map_err(|e| format!("page {}: {e}", i + 1))?;
-                self.save_page(&req, &part, i, &|| self.cancelled.lock().unwrap().contains(&chapter))
-                    .map_err(|e| format!("page {}: {e}", i + 1))?;
+                if intercept {
+                    let bytes = self.engine.image_bytes(source, &pref)
+                        .map_err(|e| format!("page {}: {e}", i + 1))?;
+                    Self::save_bytes(&bytes, &part, i)
+                        .map_err(|e| format!("page {}: {e}", i + 1))?;
+                } else {
+                    self.save_page(&req, &part, i, &|| self.cancelled.lock().unwrap().contains(&chapter))
+                        .map_err(|e| format!("page {}: {e}", i + 1))?;
+                }
                 self.say(Msg::DownloadProgress { chapter_id: chapter, done: i as i32 + 1, total });
             }
             let _ = std::fs::remove_dir_all(&done);
@@ -1006,6 +1014,16 @@ fn file_name(url: &str) -> String {
     format!("{h:016x}")
 }
 
+fn image_ext(bytes: &[u8]) -> Result<&'static str, String> {
+    match image::guess_format(bytes) {
+        Ok(image::ImageFormat::Png) => Ok("png"),
+        Ok(image::ImageFormat::WebP) => Ok("webp"),
+        Ok(image::ImageFormat::Gif) => Ok("gif"),
+        Ok(image::ImageFormat::Jpeg) => Ok("jpg"),
+        _ => Err("isn't a picture this app reads".into()),
+    }
+}
+
 fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let img = image::load_from_memory(bytes).map_err(|e| format!("Couldn't read the picture: {e}"))?.to_rgba8();
     Ok((img.width(), img.height(), img.into_raw()))
@@ -1089,11 +1107,20 @@ mod tests {
                 "popular" => format!("OK\nhasNextPage\tfalse\n/t/1\tFirst\t{p}/c.png\n"),
                 "details" => "OK\ntitle\tFirst\nauthor\tSomeone\nstatus\t1\n".to_string(),
                 "chapters" => "OK\n/c/2\tChapter 2\t2.0\t1700000000000\t\n/c/1\tChapter 1\t1.0\t1690000000000\t\n".to_string(),
+                "pages" if cmd.contains("/c/4") => "OK\n0\t\t/scrambled.png\n".to_string(),
                 "pages" if cmd.contains("/c/3") => "OK\n0\t\t/p0.png\n1\t\t/p0.png\n".to_string(),
                 "pages" => "OK\n0\t\t/p0.png\n1\t\t/missing.png\n".to_string(),
+                "image" if cmd.contains("/scrambled.png") => {
+                    format!("OK\nurl\t{p}/scrambled.png\nintercept\ttrue\n")
+                }
                 "image" => {
                     let path = cmd.rsplit('\t').next().unwrap_or("");
                     format!("OK\nurl\t{p}{path}\nheader\tReferer\thttps://fake.example/\n")
+                }
+                "image_bytes" => {
+                    let mut out = b"OK\n".to_vec();
+                    out.extend_from_slice(&png());
+                    return Ok(Response { status: 200, reason: "OK".into(), body: out, ..Default::default() });
                 }
                 "search" => format!("OK\nhasNextPage\tfalse\n/t/9\tFound {}\t\n", cmd.matches('\t').count()),
                 "filters" => "OK\n[{\"type\":\"checkbox\",\"name\":\"Safe\",\"state\":true}]\n".to_string(),
@@ -1520,6 +1547,29 @@ mod tests {
         assert!(!left.exists() && kept.exists());
         assert!(stream.exists(), "a stream the system is still saving keeps its folder");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn intercepted_pages_fetch_and_download_through_the_extension() {
+        let r = rig("intercept");
+        let url = format!("{}/index.json", r.base);
+        let got = r.ask(AppCmd::FetchRepoIndex { repo_url: url });
+        let [Msg::Repo(_, Ok(list))] = got.as_slice() else { panic!("a list") };
+        r.ask(AppCmd::InstallExtension { apk_url: list[0].apk.clone(), pkg_name: "test.fake".into() });
+        let before = r.heads.lock().unwrap().len();
+        let got = r.ask(AppCmd::FetchPageImage { source_id: 77, page_key: "k0".into(), page_index: 0, page_url: String::new(), image_url: "/scrambled.png".into() });
+        assert!(matches!(got.as_slice(), [Msg::Page { w: 40, h: 60, .. }]));
+        assert_eq!(r.heads.lock().unwrap().len(), before, "intercepted page skips direct HTTP fetch");
+        assert!(r.host.handle(AppCmd::DownloadChapter { source_id: 77, manga_id: 4, chapter_id: 9, chapter_url: "/c/4".into(), chapter_name: "Ch4".into() }).is_none());
+        let dir = loop {
+            if let Some(Msg::DownloadDone { chapter_id: 9, dir, err }) = r.answers().into_iter().find(|m| matches!(m, Msg::DownloadDone { chapter_id: 9, .. })) {
+                assert_eq!(err, None);
+                break dir;
+            }
+        };
+        assert_eq!(r.heads.lock().unwrap().len(), before, "intercepted download skips direct HTTP fetch");
+        assert!(PathBuf::from(&dir).join("0000.png").exists());
+        let _ = std::fs::remove_dir_all(&r.d);
     }
 }
 
