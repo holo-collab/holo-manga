@@ -23,7 +23,7 @@ resolver = "2"
 
 [workspace.package]
 edition = "2024"
-version = "0.6.1"
+version = "0.0.1-beta"
 
 [profile.release]
 opt-level = "s"

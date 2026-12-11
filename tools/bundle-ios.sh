@@ -49,7 +49,7 @@ cat > "$app/Info.plist" <<PLIST
 <key>CFBundleName</key><string>Holo Manga</string>
 <key>CFBundleDisplayName</key><string>Holo Manga</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.6.1</string>
+<key>CFBundleShortVersionString</key><string>0.0.1-beta</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 <key>CFBundleSupportedPlatforms</key><array><string>$platform</string></array>
