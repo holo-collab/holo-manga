@@ -64,6 +64,11 @@ pub enum Msg {
     Addon(AddonNews),
     /// A sharpened page or chapter.
     Sharpened(holo_sharpen::Done),
+    /// GitHub release check result for iOS self-update notifications.
+    AppUpdateChecked {
+        quiet: bool,
+        result: Result<Option<manga_core::app_update::ReleaseInfo>, String>,
+    },
 }
 
 /// How a download of the translation pack goes.
@@ -480,6 +485,44 @@ impl Host {
             }),
             AppCmd::OpenSourceSettings { source_id } => self.lists.run(move || s.send_settings(source_id)),
             AppCmd::SetSourceSetting { source_id, key, value_json } => self.set_source_setting(source_id, key, value_json),
+            AppCmd::CheckAppUpdate { include_prerelease, quiet } => self.lists.run(move || {
+                use std::io::Read;
+                let url = manga_core::app_update::api_url(include_prerelease);
+                let result = match s
+                    .pictures
+                    .get(&url)
+                    .header("User-Agent", concat!("Holo Manga/", env!("CARGO_PKG_VERSION")))
+                    .header("Accept", "application/vnd.github+json")
+                    .call()
+                {
+                    Ok(resp) => {
+                        let status = resp.status().as_u16();
+                        if status == 404 {
+                            Ok(None)
+                        } else if !(200..300).contains(&status) {
+                            Err(format!("Update server returned HTTP {status}"))
+                        } else {
+                            let mut body = String::new();
+                            match resp
+                                .into_body()
+                                .into_reader()
+                                .take(manga_core::app_update::MAX_RELEASE_JSON_BYTES)
+                                .read_to_string(&mut body)
+                            {
+                                Ok(_) => manga_core::app_update::parse_release_json(
+                                    &body,
+                                    include_prerelease,
+                                    manga_core::app_update::UpdateTarget::Ios,
+                                ),
+                                Err(e) => Err(format!("Couldn't read update response: {e}")),
+                            }
+                        }
+                    }
+                    Err(e) => Err(format!("Couldn't check for updates: {e}")),
+                };
+                s.say(Msg::AppUpdateChecked { quiet, result });
+            }),
+            AppCmd::DownloadAppUpdate { .. } | AppCmd::CancelAppUpdate | AppCmd::RestartForAppUpdate => {}
             other => return Some(other),
         }
         None

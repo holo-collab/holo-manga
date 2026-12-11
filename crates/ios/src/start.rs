@@ -49,7 +49,7 @@ pub fn apply_platform(st: &mut AppState) {
     st.addons_unavailable = vec![manga_core::addons::Addon::Torrentio];
     // The screen does not unfold. (Timed checks and backups are asked of the system, bg.rs.)
     use manga_core::ui::Lacks;
-    st.platform_lacks = vec![Lacks::SetupStorage, Lacks::QualcommChip, Lacks::Unfolding, Lacks::PhoneVideoShaders, Lacks::SmoothMotion];
+    st.platform_lacks = vec![Lacks::SetupStorage, Lacks::QualcommChip, Lacks::Unfolding, Lacks::PhoneVideoShaders, Lacks::SmoothMotion, Lacks::AppSelfInstall];
     // Each video picture is handed to the app to draw under its own controls.
     st.video_as_pictures = true;
     st.converted_extensions = true;

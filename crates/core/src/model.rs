@@ -788,6 +788,10 @@ pub struct AppSettings {
     pub recent_sources: Vec<i64>,
     /// Sources pinned to the top of Browse.
     pub pinned_sources: Vec<i64>,
+    /// Check pre-release / preview app builds in addition to stable releases.
+    pub app_update_prerelease: bool,
+    /// Unix epoch seconds when the app last completed an update check.
+    pub app_update_last_check: i64,
 }
 
 /// The player's upscalers, in the order the settings row cycles through them.
@@ -898,6 +902,8 @@ impl Default for AppSettings {
             select_tip_seen: false,
             recent_sources: Vec::new(),
             pinned_sources: Vec::new(),
+            app_update_prerelease: false,
+            app_update_last_check: 0,
         }
     }
 }

@@ -87,6 +87,28 @@ pub enum Msg {
     ReduceMotion(bool),
     /// A controller event, for big-screen mode (see pad.rs).
     Pad(manga_core::ui::PadEvent),
+    /// App self-update check, download, install, or failure news.
+    AppUpdate(AppUpdateNews),
+}
+
+/// What the desktop self-updater reports to the window.
+#[derive(Debug)]
+pub enum AppUpdateNews {
+    Checked {
+        quiet: bool,
+        result: Result<Option<manga_core::app_update::ReleaseInfo>, String>,
+    },
+    Progress {
+        done: u64,
+        total: u64,
+    },
+    Installing,
+    Ready {
+        restart_needed: bool,
+        note: String,
+    },
+    Cancelled,
+    Failed(String),
 }
 
 /// What an add-on's host work reports to the Add-ons page.
@@ -219,6 +241,7 @@ struct Shared {
     tio_stop: crate::addons::Stop,
     /// The add-on's settings as the app last said them: posted when it starts and on change.
     tio_settings: Mutex<Option<Value>>,
+    app_update_stop: crate::addons::Stop,
 }
 
 pub struct Host {
@@ -770,6 +793,7 @@ impl Host {
             tio_base: Mutex::new(torrentio::base_override()),
             tio_stop: crate::addons::Stop::default(),
             tio_settings: Mutex::new(None),
+            app_update_stop: crate::addons::Stop::default(),
         });
         let watch = Arc::downgrade(&shared);
         let _ = std::thread::Builder::new().name("ext-idle".into()).spawn(move || {
@@ -1254,6 +1278,30 @@ impl Host {
                     Err(e) => s.send(Msg::PlayFailed(e)),
                 }
             }),
+            AppCmd::CheckAppUpdate { include_prerelease, quiet } => self.lists.run(move || {
+                let result = crate::app_update::check_release(include_prerelease);
+                s.send(Msg::AppUpdate(AppUpdateNews::Checked { quiet, result }));
+            }),
+            AppCmd::DownloadAppUpdate { version: _, url, asset_name, size, sha256, checksums_url } => {
+                s.app_update_stop.clear();
+                self.downloads.run(move || {
+                    let stage = s.data.join("app-update");
+                    match crate::app_update::download_and_verify(&stage, &url, &asset_name, size, &sha256, &checksums_url, &s.app_update_stop, |done, total| {
+                        s.send(Msg::AppUpdate(AppUpdateNews::Progress { done, total }));
+                    }) {
+                        Ok(path) => {
+                            s.send(Msg::AppUpdate(AppUpdateNews::Installing));
+                            match crate::app_update::apply_update(&path, crate::app_update::detect_target()) {
+                                Ok((restart_needed, note)) => s.send(Msg::AppUpdate(AppUpdateNews::Ready { restart_needed, note })),
+                                Err(e) => s.send(Msg::AppUpdate(AppUpdateNews::Failed(e))),
+                            }
+                        }
+                        Err(e) if e == crate::addons::CANCELLED => s.send(Msg::AppUpdate(AppUpdateNews::Cancelled)),
+                        Err(e) => s.send(Msg::AppUpdate(AppUpdateNews::Failed(e))),
+                    }
+                });
+            }
+            AppCmd::CancelAppUpdate => self.shared.app_update_stop.press(),
             other => return Some(other),
         }
         None

@@ -1381,6 +1381,8 @@ impl MangaDb {
                         "select_tip_seen" => s.select_tip_seen = row.1 == "1",
                         "recent_sources" => s.recent_sources = row.1.split(',').filter_map(|v| v.trim().parse().ok()).collect(),
                         "pinned_sources" => s.pinned_sources = row.1.split(',').filter_map(|v| v.trim().parse().ok()).collect(),
+                        "app_update_prerelease" => s.app_update_prerelease = row.1 == "1",
+                        "app_update_last_check" => s.app_update_last_check = row.1.parse().unwrap_or(0),
                         _ => {}
                     }
                 }
@@ -1489,6 +1491,8 @@ impl MangaDb {
             ("select_tip_seen", if s.select_tip_seen { "1" } else { "0" }.to_string()),
             ("recent_sources", s.recent_sources.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")),
             ("pinned_sources", s.pinned_sources.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")),
+            ("app_update_prerelease", if s.app_update_prerelease { "1" } else { "0" }.to_string()),
+            ("app_update_last_check", s.app_update_last_check.to_string()),
         ] {
             self.conn.execute(
                 "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",

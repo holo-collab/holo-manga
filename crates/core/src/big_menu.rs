@@ -26,6 +26,10 @@ pub enum OptAct {
     OpenBrowser,
     /// A failed site page's list: the raw words of the failure.
     TechDetails,
+    /// Big-screen search filter options.
+    SearchKind(super::big_search::BigSearchKind),
+    SearchTogglePinned,
+    SearchLanguages,
     Close,
 }
 
@@ -199,7 +203,10 @@ impl AppState {
                         }
                         rows.push(("Description".to_string(), OptAct::ShowDescription));
                     }
-                    Some(BigPage::Site) if self.active_source.is_some() => rows.push(("This site".to_string(), OptAct::SiteOptions)),
+                    Some(BigPage::Site) if self.active_source.is_some() => {
+                        rows.push(((if self.filters_changed() { "Filters (active)" } else { "Filters" }).to_string(), OptAct::Filters));
+                        rows.push(("This site".to_string(), OptAct::SiteOptions));
+                    }
                     _ => {}
                 }
                 BigOptions { title: m.title.clone(), rows, text: None, of: Some(of.clone()) }
@@ -244,7 +251,24 @@ impl AppState {
                 let text = if plain.is_empty() { "There is no description.".to_string() } else { plain };
                 BigOptions { title: m.title.clone(), rows: vec![("Close".to_string(), OptAct::Close)], text: Some(text), of: Some(of.clone()) }
             }
+            OptionsFor::SearchFilter => {
+                use super::big_search::BigSearchKind;
+                let mark = |on: bool, s: &str| if on { format!("{s} · active") } else { s.to_string() };
+                let k = self.big.search.kind;
+                let rows = vec![
+                    (mark(k == BigSearchKind::All, "All (Manga & Anime)"), OptAct::SearchKind(BigSearchKind::All)),
+                    (mark(k == BigSearchKind::Manga, "Manga only"), OptAct::SearchKind(BigSearchKind::Manga)),
+                    (mark(k == BigSearchKind::Anime, "Anime only"), OptAct::SearchKind(BigSearchKind::Anime)),
+                    (mark(self.search_pinned_only, "Pinned sources only"), OptAct::SearchTogglePinned),
+                    ("Languages".to_string(), OptAct::SearchLanguages),
+                ];
+                BigOptions { title: "Filter search".into(), rows, text: None, of: Some(of.clone()) }
+            }
         };
+        if self.big.focus_page == self.big_focus_key_for(Some(BigLayer::Options)) {
+            self.big.focus = None;
+            self.big.focus_page = 0;
+        }
         self.big.options = Some(o);
     }
 
@@ -326,11 +350,25 @@ impl AppState {
                 let src = self.active_source.clone();
                 self.big_open_search(src, db);
             }
-            (OptAct::Filters, Some(OptionsFor::Site)) => self.open_source_filters(),
+            (OptAct::Filters, _) => self.open_source_filters(),
             (OptAct::SiteSettings, Some(OptionsFor::Site)) => {
                 if let Some(source_id) = self.active_source.as_ref().map(|s| s.id) {
                     self.cmds.push(AppCmd::OpenSourceSettings { source_id });
                 }
+            }
+            (OptAct::SearchKind(kind), Some(OptionsFor::SearchFilter)) => {
+                if self.big.search.kind != kind {
+                    self.big.search.kind = kind;
+                    if let Some(q) = self.big.search.asked.clone() {
+                        self.start_global_search(q);
+                    }
+                }
+            }
+            (OptAct::SearchTogglePinned, Some(OptionsFor::SearchFilter)) => {
+                self.set_search_pinned_only(!self.search_pinned_only);
+            }
+            (OptAct::SearchLanguages, Some(OptionsFor::SearchFilter)) => {
+                self.open_language_picker();
             }
             _ => {}
         }

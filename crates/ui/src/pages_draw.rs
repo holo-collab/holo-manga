@@ -29,7 +29,12 @@ const HISTORY_NAME_SHARE: f32 = 0.6;
 
 #[allow(clippy::too_many_arguments)]
 fn draw_two_lines(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, parts: &UpdRowParts, title: &str, desc: &str, greyed: bool, shorten_time: bool) {
-    let (t, ds) = crate::parts::row_base(pal, gp::THUMB_ROW_DP, 1);
+    draw_two_lines_in(gl, r, batch, pal, d, parts, title, desc, greyed, shorten_time, gp::THUMB_ROW_DP);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_two_lines_in(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, parts: &UpdRowParts, title: &str, desc: &str, greyed: bool, shorten_time: bool, block_h_dp: f32) {
+    let (t, ds) = crate::parts::row_base(pal, block_h_dp, 1);
     let ink = Rgba::hex(if greyed { pal.sub } else { pal.text });
     r.text(gl, batch, title, parts.text_x, parts.row.y + t * d, pal.px(Role::RowTitle, d), parts.text_w, ink, pal.weight(Role::RowTitle));
     let (em, weight, col, base) = (pal.px(Role::RowDesc, d), pal.weight(Role::RowDesc), Rgba::hex(pal.sub), parts.row.y + ds * d);
@@ -198,10 +203,10 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 let all_saved = g.iter().all(|&j| st.updates[j].downloaded);
                 let u = &st.updates[*i];
                 let missing = !draw_cover_thumb(r, batch, pal, parts.thumb, gp::INNER_R_DP * d, &key);
-                draw_two_lines(gl, r, batch, pal, d, &parts, &u.manga_title, &line, greyed, false);
+                draw_two_lines_in(gl, r, batch, pal, d, &parts, &u.manga_title, &line, greyed, false, st.updates_text_block_dp(grouped));
                 let ask = missing.then(|| (u.source_id, u.thumbnail_url.clone()));
                 let (cx, cy) = end_centre(parts.end);
-                if st.updates_end_glyph(*i) != manga_core::ui::UpdGlyph::None {
+                if parts.end.w > 0.0 && st.updates_end_glyph(*i) != manga_core::ui::UpdGlyph::None {
                     glass::draw_end_icon(batch, if all_saved { LineIcon::Select } else { LineIcon::Down }, parts.end.x + parts.end.w - gp::END_BOX_OVER_DP * d, cy, 20.0 * d, Rgba::hex(pal.sub));
                 }
                 // A card of several chapters has its two buttons under the words.
@@ -445,12 +450,16 @@ pub(crate) fn note_alert_title(r: &mut Renderer, st: &AppState, title: &str) {
     }
 }
 
-/// The box that asks before History clears.
+/// The box that asks before History clears or another confirmation runs.
 pub(crate) fn draw_history_dialog(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let Some(dlg) = st.history_dialog.as_ref() else { return };
     note_alert_title(r, st, &dlg.title);
     let Some((b, buttons)) = st.history_dialog_rects() else { return };
-    draw_alert(gl, r, batch, st, b, buttons, &dlg.title, &dlg.text, &dlg.go);
+    let danger = !matches!(
+        dlg.confirm,
+        Some(manga_core::ui::Confirm::InstallAppUpdate | manga_core::ui::Confirm::OpenAppRelease | manga_core::ui::Confirm::RestartApp)
+    );
+    draw_alert_with(gl, r, batch, st, b, Some(buttons[0]), buttons[1], &dlg.title, &dlg.text, &dlg.go, 4, danger);
 }
 
 // ---- the message pill ----

@@ -102,6 +102,8 @@ pub enum ToastAction {
     UndoHistory,
     /// Marks the chapters just marked read as unread again.
     UndoMarkRead,
+    /// Opens an available app update confirmation or release dialog.
+    AppUpdate,
 }
 
 impl ToastAction {
@@ -111,6 +113,7 @@ impl ToastAction {
             ToastAction::TranslateSettings => "Settings",
             ToastAction::Addons => "Add-ons",
             ToastAction::UndoHistory | ToastAction::UndoMarkRead => "Undo",
+            ToastAction::AppUpdate => "Update",
         }
     }
 }
@@ -275,6 +278,8 @@ pub enum Lacks {
     PhoneVideoShaders,
     /// Frames drawn in between the video's own (smooth motion).
     SmoothMotion,
+    /// In-app self-update download/install (e.g. iOS opens the release page instead).
+    AppSelfInstall,
 }
 
 #[derive(Clone, Debug)]
@@ -643,6 +648,24 @@ pub enum AppCmd {
         title: String,
         body: String,
     },
+    /// Check GitHub Releases (`holo-collab/holo-manga`) for a newer app version.
+    CheckAppUpdate {
+        include_prerelease: bool,
+        quiet: bool,
+    },
+    /// Download and install (or stage) the chosen release asset.
+    DownloadAppUpdate {
+        version: String,
+        url: String,
+        asset_name: String,
+        size: u64,
+        sha256: String,
+        checksums_url: String,
+    },
+    /// Cancel an active app update download.
+    CancelAppUpdate,
+    /// Relaunch the app to switch to an already staged update.
+    RestartForAppUpdate,
     ExitApp,
 }
 
@@ -1417,6 +1440,8 @@ pub struct AppState {
     pub npu_installing: bool,
     /// The Add-ons page's state: downloads going, sizes, the delete question.
     pub addons: AddonsState,
+    /// App self-update check/download/install state.
+    pub app_update: crate::app_update::AppUpdateState,
     /// Add-ons this platform can never run (the platform says so at start-up): not listed, and
     /// nothing that needs them shows.
     pub addons_unavailable: Vec<crate::addons::Addon>,
@@ -1952,6 +1977,7 @@ impl AppState {
             npu_ready: false,
             npu_installing: false,
             addons: AddonsState::default(),
+            app_update: crate::app_update::AppUpdateState::Idle,
             addons_unavailable: Vec::new(),
             platform_lacks: Vec::new(),
             converted_extensions: false,
@@ -2725,6 +2751,17 @@ impl AppState {
                     self.clear_title_selection();
                 }
             }
+            Confirm::InstallAppUpdate => self.start_app_update_download(),
+            Confirm::OpenAppRelease => {
+                if let crate::app_update::AppUpdateState::Available(info) = &self.app_update {
+                    if !info.html_url.is_empty() {
+                        self.cmds.push(AppCmd::OpenInBrowser { url: Secret(info.html_url.clone()) });
+                    }
+                }
+            }
+            Confirm::RestartApp => {
+                self.cmds.push(AppCmd::RestartForAppUpdate);
+            }
         }
     }
 
@@ -3129,8 +3166,8 @@ impl AppState {
         let mut out: Vec<(RepoExtension, usize)> = self
             .repo_extensions
             .iter()
-            // Big-screen mode has no Manga/Anime switch on this page: it lists both sides.
-            .filter(|e| self.big_on() || e.kind == self.kind())
+            // Filter to the active Manga or Anime tab (both in normal and big-screen mode).
+            .filter(|e| e.kind == self.kind())
             .filter(|e| self.settings.show_nsfw_sources || e.nsfw == 0 || idx.count(e) > 0)
             // A search looks through everything; the chips only narrow the plain list.
             .filter(|e| !q.is_empty() || match lang {
@@ -3492,11 +3529,20 @@ impl AppState {
 
     /// Installed sources of this kind in every language, best first.
     pub fn all_searchable_sources_any_lang(&self) -> Vec<SourceInfo> {
+        let kind_filter: Option<i32> = if self.big_on() && self.screen == Screen::GlobalSearch && self.big.search.site.is_none() {
+            match self.big.search.kind {
+                big_search::BigSearchKind::All => None,
+                big_search::BigSearchKind::Manga => Some(0),
+                big_search::BigSearchKind::Anime => Some(1),
+            }
+        } else {
+            Some(self.kind())
+        };
         let mut out: Vec<SourceInfo> = self
             .sources
             .iter()
             .filter(|s| self.source_shown_for_age(s))
-            .filter(|s| s.kind == self.kind())
+            .filter(|s| kind_filter.is_none_or(|k| s.kind == k))
             .cloned()
             .collect();
         out.sort_by(|a, b| {
@@ -4005,6 +4051,7 @@ impl AppState {
                 }
                 Some(ToastAction::UndoHistory) => self.undo_history_removal(db),
                 Some(ToastAction::UndoMarkRead) => self.undo_mark_read(db),
+                Some(ToastAction::AppUpdate) => self.open_app_update_dialog(),
                 None => {}
             }
         }
@@ -9228,17 +9275,241 @@ impl AppState {
             _ => {}
         },
         SettingsSection::Player => self.player_settings_tap(idx, db),
-        SettingsSection::About => {
-            if idx == 3 {
+        SettingsSection::About => match idx {
+            3 => {
                 self.cmds.push(AppCmd::OpenWebView {
                     url: "file:///android_asset/licenses.html".into(),
                     title: "Open-source licenses".into(),
                 });
-            } else if idx == 4 {
-                self.rerun_setup(db);
             }
+            4 => self.rerun_setup(db),
+            5 => self.tap_app_update_row(),
+            6 => {
+                self.settings.app_update_prerelease = !self.settings.app_update_prerelease;
+                if matches!(self.app_update, crate::app_update::AppUpdateState::UpToDate | crate::app_update::AppUpdateState::Failed(_)) {
+                    self.app_update = crate::app_update::AppUpdateState::Idle;
+                }
+                let _ = db.save_settings(&self.settings);
+                self.needs_redraw = true;
+            }
+            _ => {}
+        },
+    }
+    }
+
+    pub(crate) fn app_update_about_row(&self) -> (&'static str, String, SetRowKind) {
+        use crate::app_update::{AppUpdateState, progress_words};
+        let install_btn = if self.platform_lacks.contains(&Lacks::AppSelfInstall) { "View" } else { "Update" };
+        match &self.app_update {
+            AppUpdateState::Idle => ("Check for updates", String::new(), SetRowKind::Action("Check")),
+            AppUpdateState::Checking { .. } => ("Check for updates", "Checking...".into(), SetRowKind::Info),
+            AppUpdateState::UpToDate => ("Check for updates", "You're up to date".into(), SetRowKind::Action("Check")),
+            AppUpdateState::Available(info) => ("Check for updates", format!("Version {} available", info.version), SetRowKind::Action(install_btn)),
+            AppUpdateState::Downloading { done, total, .. } => ("Check for updates", progress_words(*done, *total), SetRowKind::Action("Cancel")),
+            AppUpdateState::Installing(_) => ("Check for updates", "Installing update...".into(), SetRowKind::Info),
+            AppUpdateState::ReadyToRestart(info) => ("Check for updates", format!("Version {} ready", info.version), SetRowKind::Action("Restart")),
+            AppUpdateState::Failed(err) => ("Check for updates", err.clone(), SetRowKind::Action("Retry")),
         }
     }
+
+    /// Quietly checks once per day on startup when setup has finished and incognito is off.
+    pub fn maybe_auto_check_app_update(&mut self, now_s: i64) {
+        if !self.settings.setup_done || self.settings.incognito_mode {
+            return;
+        }
+        if !matches!(self.app_update, crate::app_update::AppUpdateState::Idle) {
+            return;
+        }
+        if now_s.saturating_sub(self.settings.app_update_last_check) < crate::app_update::AUTO_CHECK_INTERVAL_S {
+            return;
+        }
+        self.request_app_update_check(true);
+    }
+
+    pub fn request_app_update_check(&mut self, quiet: bool) {
+        if matches!(
+            self.app_update,
+            crate::app_update::AppUpdateState::Checking { .. }
+                | crate::app_update::AppUpdateState::Downloading { .. }
+                | crate::app_update::AppUpdateState::Installing(_)
+        ) {
+            return;
+        }
+        self.app_update = crate::app_update::AppUpdateState::Checking { quiet };
+        self.cmds.push(AppCmd::CheckAppUpdate {
+            include_prerelease: self.settings.app_update_prerelease,
+            quiet,
+        });
+        self.needs_redraw = true;
+    }
+
+    fn tap_app_update_row(&mut self) {
+        use crate::app_update::AppUpdateState;
+        match &self.app_update {
+            AppUpdateState::Idle | AppUpdateState::UpToDate | AppUpdateState::Failed(_) => self.request_app_update_check(false),
+            AppUpdateState::Available(_) | AppUpdateState::ReadyToRestart(_) => self.open_app_update_dialog(),
+            AppUpdateState::Downloading { .. } => {
+                self.app_update = AppUpdateState::Idle;
+                self.cmds.push(AppCmd::CancelAppUpdate);
+                self.toast("Update cancelled");
+                self.needs_redraw = true;
+            }
+            AppUpdateState::Checking { .. } | AppUpdateState::Installing(_) => {}
+        }
+    }
+
+    pub fn open_app_update_dialog(&mut self) {
+        use crate::app_update::{AppUpdateState, short_notes};
+        match &self.app_update {
+            AppUpdateState::Available(info) => {
+                let text = if info.notes.is_empty() {
+                    format!("Holo Manga {} is ready.", info.version)
+                } else {
+                    short_notes(&info.notes)
+                };
+                let direct = !self.platform_lacks.contains(&Lacks::AppSelfInstall) && info.asset.is_some();
+                let (title, go, confirm) = if direct {
+                    (format!("Update to {}?", info.version), "Update", ui_history::Confirm::InstallAppUpdate)
+                } else {
+                    (format!("Version {} available", info.version), "Open", ui_history::Confirm::OpenAppRelease)
+                };
+                self.history_dialog = Some(ui_history::HistoryDialog {
+                    count: 0,
+                    title,
+                    text,
+                    go: go.into(),
+                    ext_pkg: None,
+                    library_id: None,
+                    category_id: None,
+                    confirm: Some(confirm),
+                });
+                self.needs_redraw = true;
+            }
+            AppUpdateState::ReadyToRestart(info) => {
+                self.history_dialog = Some(ui_history::HistoryDialog {
+                    count: 0,
+                    title: format!("Restart for {}?", info.version),
+                    text: "The update is ready. Restart Holo Manga to finish.".into(),
+                    go: "Restart".into(),
+                    ext_pkg: None,
+                    library_id: None,
+                    category_id: None,
+                    confirm: Some(ui_history::Confirm::RestartApp),
+                });
+                self.needs_redraw = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn start_app_update_download(&mut self) {
+        use crate::app_update::AppUpdateState;
+        let info = match &self.app_update {
+            AppUpdateState::Available(info) => info.clone(),
+            _ => return,
+        };
+        let Some(asset) = info.asset.clone() else {
+            if !info.html_url.is_empty() {
+                self.cmds.push(AppCmd::OpenInBrowser { url: Secret(info.html_url.clone()) });
+            }
+            return;
+        };
+        self.app_update = AppUpdateState::Downloading { info: info.clone(), done: 0, total: asset.size };
+        self.cmds.push(AppCmd::DownloadAppUpdate {
+            version: info.version,
+            url: asset.url,
+            asset_name: asset.name,
+            size: asset.size,
+            sha256: asset.sha256,
+            checksums_url: info.checksums_url,
+        });
+        self.toast("Downloading update...");
+        self.needs_redraw = true;
+    }
+
+    pub fn on_app_update_checked(
+        &mut self,
+        quiet: bool,
+        now_s: i64,
+        res: Result<Option<crate::app_update::ReleaseInfo>, String>,
+        db: &MangaDb,
+    ) {
+        use crate::app_update::AppUpdateState;
+        match res {
+            Ok(Some(info)) => {
+                self.settings.app_update_last_check = now_s;
+                let _ = db.save_settings(&self.settings);
+                let msg = format!("Holo Manga {} is available", info.version);
+                self.app_update = AppUpdateState::Available(info);
+                self.toast_with(msg, ToastAction::AppUpdate);
+            }
+            Ok(None) => {
+                self.settings.app_update_last_check = now_s;
+                let _ = db.save_settings(&self.settings);
+                self.app_update = AppUpdateState::UpToDate;
+                if !quiet {
+                    self.toast("Holo Manga is up to date");
+                }
+            }
+            Err(err) => {
+                if quiet {
+                    self.app_update = AppUpdateState::Idle;
+                } else {
+                    self.app_update = AppUpdateState::Failed(err.clone());
+                    self.toast(err);
+                }
+            }
+        }
+        self.needs_redraw = true;
+    }
+
+    pub fn on_app_update_progress(&mut self, done: u64, total: u64) {
+        if let crate::app_update::AppUpdateState::Downloading { info, .. } = &self.app_update {
+            let info = info.clone();
+            self.app_update = crate::app_update::AppUpdateState::Downloading { info, done, total };
+            self.needs_redraw = true;
+        }
+    }
+
+    pub fn on_app_update_installing(&mut self) {
+        if let crate::app_update::AppUpdateState::Downloading { info, .. } = &self.app_update {
+            self.app_update = crate::app_update::AppUpdateState::Installing(info.clone());
+            self.needs_redraw = true;
+        }
+    }
+
+    pub fn on_app_update_ready(&mut self, restart_needed: bool, note: String) {
+        use crate::app_update::AppUpdateState;
+        let info = match &self.app_update {
+            AppUpdateState::Downloading { info, .. }
+            | AppUpdateState::Installing(info)
+            | AppUpdateState::Available(info) => Some(info.clone()),
+            _ => None,
+        };
+        if restart_needed {
+            if let Some(info) = info {
+                self.app_update = AppUpdateState::ReadyToRestart(info);
+                self.toast_with(note, ToastAction::AppUpdate);
+                self.needs_redraw = true;
+                return;
+            }
+        }
+        self.app_update = AppUpdateState::Idle;
+        self.toast(note);
+        self.needs_redraw = true;
+    }
+
+    pub fn on_app_update_cancelled(&mut self) {
+        if matches!(self.app_update, crate::app_update::AppUpdateState::Downloading { .. } | crate::app_update::AppUpdateState::Installing(_)) {
+            self.app_update = crate::app_update::AppUpdateState::Idle;
+            self.needs_redraw = true;
+        }
+    }
+
+    pub fn on_app_update_failed(&mut self, err: String) {
+        self.app_update = crate::app_update::AppUpdateState::Failed(err.clone());
+        self.toast(err);
+        self.needs_redraw = true;
     }
 
     /// Opens an installed extension. One with several languages opens the one the language
@@ -10636,7 +10907,7 @@ mod history_glass_tests;
 mod browse_glass_tests;
 #[path = "ui_history.rs"]
 mod ui_history;
-pub use ui_history::{HistCell, HistoryDialog, HistoryRow};
+pub use ui_history::{Confirm, HistCell, HistoryDialog, HistoryRow};
 #[path = "ui_downloads.rs"]
 mod ui_downloads;
 #[path = "ui_addons.rs"]

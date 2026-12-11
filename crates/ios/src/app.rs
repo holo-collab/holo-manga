@@ -1081,6 +1081,9 @@ impl App {
                     }
                     let _ = self.state.on_chapter_download_done(chapter_id, dir, err, &self.db);
                 }
+                Msg::AppUpdateChecked { quiet, result } => {
+                    self.state.on_app_update_checked(quiet, manga_core::ui::AppState::repo_now(), result, &self.db);
+                }
             }
             self.dirty = true;
         }
@@ -1856,6 +1859,14 @@ pub fn start() {
         app.state.save_settings_if_changed(&app.db);
     }
     app.announce_schedules();
+    if !cfg!(feature = "samples")
+        && arg("--script=").is_none()
+        && arg("--script-file=").is_none()
+        && arg("--shot=").is_none()
+        && !args.iter().any(|a| a == "--bench")
+    {
+        app.state.maybe_auto_check_app_update(manga_core::ui::AppState::repo_now());
+    }
     // A brightness level an earlier run saved and could not put back (it was ended mid-gesture) goes back now.
     if let Some(v) = crate::probe::restore_saved_brightness() {
         log::info!("brightness put back to the saved level {v:.2}");

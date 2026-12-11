@@ -133,10 +133,10 @@ impl AppState {
         (self.browse_feed == BrowseFeed::Search && !q.is_empty()).then_some(q)
     }
 
-    /// How far the covers sit lower for the query line: the line has the same room under the top
-    /// bar as a section heading on Browse, and the same gap under it.
+    /// How far the covers sit lower for the query/filter line: the line has the same room under
+    /// the top bar as a section heading on Browse, and the same gap under it.
     pub fn bs_site_query_room(&self) -> f32 {
-        if self.bs_site_query().is_none() {
+        if self.bs_site_query_words().is_none() {
             return 0.0;
         }
         let (g, l) = (grid_geom(self.window_w(), self.height), list_geom(self.window_w(), self.height));
@@ -247,6 +247,10 @@ impl AppState {
                 }
                 true
             }
+            PadButton::View => {
+                self.open_source_filters();
+                true
+            }
             _ => false,
         }
     }
@@ -261,12 +265,22 @@ impl AppState {
         vec![(PadButton::A, a), (PadButton::B, "Back"), (PadButton::X, x), (PadButton::Y, "Options"), (PadButton::Menu, "Menu")]
     }
 
-    /// The heading over a search's results: the words, and the site they were asked of.
+    /// The heading over a search's or filter's results: the words, and the site they were asked of.
     pub fn bs_site_query_words(&self) -> Option<String> {
-        let q = self.bs_site_query()?;
-        Some(match self.active_source.as_ref().map(|s| s.name.as_str()).filter(|n| !n.is_empty()) {
-            Some(n) => format!("Results for \u{201c}{q}\u{201d} on {n}"),
-            None => format!("Results for \u{201c}{q}\u{201d}"),
+        let q = self.bs_site_query();
+        let filtered = self.filters_changed();
+        if q.is_none() && !filtered {
+            return None;
+        }
+        let site = self.active_source.as_ref().map(|s| s.name.as_str()).filter(|n| !n.is_empty());
+        Some(match (q, filtered, site) {
+            (Some(q), true, Some(n)) => format!("Results for \u{201c}{q}\u{201d} on {n} · Filtered"),
+            (Some(q), true, None) => format!("Results for \u{201c}{q}\u{201d} · Filtered"),
+            (Some(q), false, Some(n)) => format!("Results for \u{201c}{q}\u{201d} on {n}"),
+            (Some(q), false, None) => format!("Results for \u{201c}{q}\u{201d}"),
+            (None, true, Some(n)) => format!("Filtered results on {n}"),
+            (None, true, None) => "Filtered results".to_string(),
+            (None, false, _) => unreachable!(),
         })
     }
 

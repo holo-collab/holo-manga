@@ -430,7 +430,15 @@ impl AppState {
                 (TRANSLATIONS_TITLE, if running > 0 { format!("{running} running").into() } else { "Nothing waiting".into() })
             }
             Settings => ("Settings", "".into()),
-            About => ("About", if modern { "" } else { "Version 0.6.1" }.into()),
+            About => (
+                "About",
+                match &self.app_update {
+                    crate::app_update::AppUpdateState::Available(info) => format!("Version {} available", info.version).into(),
+                    crate::app_update::AppUpdateState::ReadyToRestart(_) => "Restart to finish update".into(),
+                    _ if modern => "".into(),
+                    _ => concat!("Version ", env!("CARGO_PKG_VERSION")).into(),
+                },
+            ),
         }
     }
 

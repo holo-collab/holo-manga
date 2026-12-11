@@ -34,6 +34,10 @@ pub fn handled(cmd: &AppCmd) -> bool {
             | RemoveExtension { .. }
             | ReloadExtensions
             | CheckExtensions
+            | CheckAppUpdate { .. }
+            | DownloadAppUpdate { .. }
+            | CancelAppUpdate
+            | RestartForAppUpdate
             | OpenSourceSettings { .. }
             | SetSourceSetting { .. }
             | FetchVideos { .. }

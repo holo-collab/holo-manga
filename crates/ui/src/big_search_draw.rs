@@ -72,10 +72,7 @@ pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let px = BsText::ListHead.px(s);
     let base = parts::centred(top.h / 2.0, px);
     parts::text(gl, r, batch, st, BsText::ListHead, "Search", margin, base, w / 2.0 - margin, TEXT);
-    let scope = match &site {
-        Some(src) => src.name.clone(),
-        None => format!("Library and {}", site_count_words(st.big_search_site_count())),
-    };
+    let scope = st.big_search_scope_label();
     let sp = BsText::RowSub.px(s);
     let sw = r.measure(&scope, sp, w / 2.0, manga_platform::fonts::Weight::Regular).min(w / 2.0 - margin);
     parts::text(gl, r, batch, st, BsText::RowSub, &scope, w - margin - sw, parts::centred(top.h / 2.0, sp), w / 2.0 - margin, GREY);

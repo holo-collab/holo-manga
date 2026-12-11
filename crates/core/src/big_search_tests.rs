@@ -552,3 +552,123 @@ fn search_from_the_side_menu_goes_back_to_the_menu() {
     press(&mut st, &db, PadButton::B);
     assert_eq!(st.big.menu, None);
 }
+
+#[test]
+fn search_from_browse_allows_filtering_by_manga_anime_and_pinned_sources() {
+    use super::big_search::BigSearchKind;
+    let (db, mut st) = sample(BigKind::Browse);
+    st.sources = vec![
+        SourceInfo { id: 11, name: "MangaPinned".into(), lang: "en".into(), kind: 0, ..Default::default() },
+        SourceInfo { id: 12, name: "MangaOther".into(), lang: "en".into(), kind: 0, ..Default::default() },
+        SourceInfo { id: 21, name: "AnimePinned".into(), lang: "en".into(), kind: 1, ..Default::default() },
+    ];
+    db.upsert_manga(&MangaItem { source_id: 11, url: "/m1".into(), title: "Star Manga".into(), in_library: true, kind: 0, ..Default::default() }).unwrap();
+    db.upsert_manga(&MangaItem { source_id: 21, url: "/a1".into(), title: "Star Anime".into(), in_library: true, kind: 1, ..Default::default() }).unwrap();
+    st.load_from_db(&db);
+    st.settings.pinned_sources = vec![11, 21];
+    st.settings.big_screen = true;
+    st.big.on = true;
+    st.screen = Screen::Main(MainTab::Browse);
+
+    // Search opened from Browse defaults to All (both manga & anime sources and library titles).
+    press(&mut st, &db, PadButton::X);
+    assert_eq!(st.big.search.kind, BigSearchKind::All);
+    assert!(st.big_search_scope_label().starts_with("All"));
+    press(&mut st, &db, PadButton::Menu);
+    st.on_inline_search_submit("star".into());
+    let asked: Vec<i64> = st
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::FetchGlobalSearch { source_id, .. } => Some(source_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked.len(), 3, "all three manga+anime sources queried: {asked:?}");
+    let lib_titles: Vec<String> = st.big_search_layout(0.0).items.into_iter().map(|m| m.title).collect();
+    assert!(lib_titles.contains(&"Star Manga".into()) && lib_titles.contains(&"Star Anime".into()));
+
+    // Pressing Y opens the search filter panel (Filter hint shown).
+    assert!(st.big_hints().iter().any(|h| h.0 == PadButton::Y && h.1 == "Filter"));
+    press(&mut st, &db, PadButton::Y);
+    assert_eq!(st.big_layer(), Some(BigLayer::Options));
+    // Row 0 = All · active, Row 1 = Manga only. Select Row 1.
+    press(&mut st, &db, PadButton::Pad(Dir::Down));
+    press(&mut st, &db, PadButton::A);
+    assert_eq!(st.big.search.kind, BigSearchKind::Manga);
+    let asked: Vec<i64> = st
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::FetchGlobalSearch { source_id, .. } => Some(source_id),
+            _ => None,
+        })
+        .collect();
+    assert!(asked.contains(&11) && asked.contains(&12) && !asked.contains(&21), "only manga sources queried: {asked:?}");
+    let lib_titles: Vec<String> = st.big_search_layout(0.0).items.into_iter().map(|m| m.title).collect();
+    assert!(lib_titles.contains(&"Star Manga".into()) && !lib_titles.contains(&"Star Anime".into()));
+
+    // Switch to Anime only (row 2) and Pinned only (row 3).
+    press(&mut st, &db, PadButton::Y);
+    press(&mut st, &db, PadButton::Pad(Dir::Down));
+    press(&mut st, &db, PadButton::Pad(Dir::Down));
+    press(&mut st, &db, PadButton::A);
+    assert_eq!(st.big.search.kind, BigSearchKind::Anime);
+    let asked: Vec<i64> = st
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::FetchGlobalSearch { source_id, .. } => Some(source_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, vec![21]);
+
+    // Toggle Pinned sources only (row 3) back on All: skips unpinned source 12.
+    st.big.search.kind = BigSearchKind::All;
+    press(&mut st, &db, PadButton::Y);
+    for _ in 0..3 {
+        press(&mut st, &db, PadButton::Pad(Dir::Down));
+    }
+    press(&mut st, &db, PadButton::A);
+    assert!(st.search_pinned_only);
+    assert!(st.big_search_scope_label().contains("Pinned"));
+    let asked: Vec<i64> = st
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::FetchGlobalSearch { source_id, .. } => Some(source_id),
+            _ => None,
+        })
+        .collect();
+    assert!(asked.contains(&11) && asked.contains(&21) && !asked.contains(&12), "pinned only: {asked:?}");
+}
+
+#[test]
+fn single_site_search_opens_source_filters_on_y_and_applies_to_site_results() {
+    let (db, mut st) = home();
+    let site = SourceInfo { id: 9, name: "Sample site".into(), lang: "en".into(), ..Default::default() };
+    st.sources = vec![site.clone()];
+    st.big_open_search(Some(site), &db);
+    press(&mut st, &db, PadButton::B); // close keyboard so Search page has Y hint
+    assert!(st.big_hints().iter().any(|h| h.0 == PadButton::Y && h.1 == "Filters"));
+    st.global_query = "lantern".into();
+    st.take_cmds();
+
+    press(&mut st, &db, PadButton::Y);
+    assert_eq!(st.screen, Screen::SourceFilters);
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::FetchSourceFilters { source_id: 9 })));
+
+    st.on_source_filters_loaded(9, r#"[{"type":"checkbox","name":"Completed","state":false}]"#);
+    if let SourceFilter::Checkbox { state, .. } = &mut st.browse_filters[0] {
+        *state = true;
+    }
+    st.apply_source_filters();
+
+    assert_eq!(st.screen, Screen::SourceBrowse);
+    assert_eq!(st.big_page(), Some(BigPage::Site));
+    assert_eq!(st.browse_feed, BrowseFeed::Search);
+    assert_eq!(st.browse_query, "lantern");
+    assert!(st.bs_site_query_words().as_deref().unwrap_or("").contains("Filtered"));
+    assert!(st.bs_site_query_room() > 0.0);
+}

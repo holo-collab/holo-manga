@@ -87,6 +87,8 @@ pub enum OptionsFor {
     /// The raw words of the failure, as a text panel.
     SiteErrorDetails,
     Description,
+    /// Filters for big-screen global search (All / Manga / Anime, Pinned, Languages).
+    SearchFilter,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

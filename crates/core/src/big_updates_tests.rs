@@ -336,17 +336,62 @@ fn a_page_that_arrives_with_the_highlight_already_near_the_end_asks_for_the_next
     assert!(feed_pages(&st.take_cmds()).is_empty());
 }
 #[test]
-fn the_extensions_page_lists_both_sides_in_big_screen_mode() {
+fn the_extensions_page_can_switch_between_manga_and_anime_in_big_screen_mode() {
     use crate::model::RepoExtension;
     let (db, mut st) = sample(BigKind::BrowseNoSites);
     // Walking to Browse over the Anime tab leaves the app on the anime side.
     st.set_media_kind(MediaKind::Anime, &db);
     press(&mut st, &db, PadButton::A);
-    let ext = |pkg: &str, kind: i32| RepoExtension { name: pkg.into(), pkg: pkg.into(), apk: "p.apk".into(), lang: "all".into(), code: 1, version: "1".into(), repo_base_url: "http://x".into(), kind, ..Default::default() };
+    assert!(st.ext_page_open());
+    let ext = |pkg: &str, kind: i32| RepoExtension {
+        name: pkg.into(),
+        pkg: pkg.into(),
+        apk: "p.apk".into(),
+        lang: "all".into(),
+        code: 1,
+        version: "1".into(),
+        repo_base_url: "http://x".into(),
+        kind,
+        ..Default::default()
+    };
     st.merge_repo_extensions(vec![ext("p.manga", 0), ext("p.anime", 1)]);
-    assert_eq!(st.filtered_repo_extensions().len(), 2, "a manga extension is not hidden because the anime side was last");
-    st.big.on = false;
-    assert_eq!(st.filtered_repo_extensions().len(), 1, "the normal interface keeps one side at a time");
+    assert_eq!(
+        st.filtered_repo_extensions().iter().map(|e| e.pkg.as_str()).collect::<Vec<_>>(),
+        ["p.anime"],
+        "starts on Anime extensions"
+    );
+
+    // KindTabs exposes the inactive half as a focusable target (Manga left when on Anime, Anime right when on Manga).
+    let kind_target = |st: &AppState| -> Target {
+        let (ry, rh, _) = st.ext_top_rows().into_iter().find(|r| r.2 == ExtRow::KindTabs).expect("KindTabs row");
+        let y0 = st.page_top() + ry - st.scroll_y;
+        st.big_targets()
+            .into_iter()
+            .find(|t| t.rect.y + t.rect.h > y0 && t.rect.y < y0 + rh)
+            .expect("KindTabs target present")
+    };
+    let manga_tab = kind_target(&st);
+
+    // Activating the Manga target switches to Manga extensions cleanly.
+    st.big_focus_on(manga_tab);
+    press(&mut st, &db, PadButton::A);
+    assert_eq!(st.media_kind(), MediaKind::Manga);
+    assert_eq!(
+        st.filtered_repo_extensions().iter().map(|e| e.pkg.as_str()).collect::<Vec<_>>(),
+        ["p.manga"]
+    );
+
+    // Now the inactive half is Anime (to the right of the Manga half); activating it switches back.
+    let anime_tab = kind_target(&st);
+    assert_eq!(manga_tab.rect.y, anime_tab.rect.y);
+    assert!(anime_tab.rect.x > manga_tab.rect.x);
+    st.big_focus_on(anime_tab);
+    press(&mut st, &db, PadButton::A);
+    assert_eq!(st.media_kind(), MediaKind::Anime);
+    assert_eq!(
+        st.filtered_repo_extensions().iter().map(|e| e.pkg.as_str()).collect::<Vec<_>>(),
+        ["p.anime"]
+    );
 }
 
 #[test]

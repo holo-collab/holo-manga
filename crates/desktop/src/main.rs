@@ -5,6 +5,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod addons;
+mod app_update;
 mod awake;
 mod browser;
 mod bundle;
@@ -1582,6 +1583,10 @@ impl App {
                     self.state.on_webview_closed();
                 }
                 AppCmd::ExitApp => self.quit = true,
+                AppCmd::RestartForAppUpdate => match app_update::relaunch_self() {
+                    Ok(()) => self.quit = true,
+                    Err(e) => self.state.on_app_update_failed(e),
+                },
                 AppCmd::GetRtxFiles => self.get_rtx_files(),
                 AppCmd::CancelAddon(manga_core::addons::Addon::NvidiaRtx) => self.rtx_stop.press(),
                 #[cfg(any(target_os = "linux", windows))]
@@ -1850,6 +1855,18 @@ impl App {
                     Event::Models { models } => st.on_translate_models(models),
                     Event::Pack { installed, key_set } => st.on_translate_pack(installed, key_set),
                 }
+            }
+            Msg::AppUpdate(news) => {
+                use host::AppUpdateNews;
+                match news {
+                    AppUpdateNews::Checked { quiet, result } => st.on_app_update_checked(quiet, AppState::repo_now(), result, db),
+                    AppUpdateNews::Progress { done, total } => st.on_app_update_progress(done, total),
+                    AppUpdateNews::Installing => st.on_app_update_installing(),
+                    AppUpdateNews::Ready { restart_needed, note } => st.on_app_update_ready(restart_needed, note),
+                    AppUpdateNews::Cancelled => st.on_app_update_cancelled(),
+                    AppUpdateNews::Failed(err) => st.on_app_update_failed(err),
+                }
+                self.dirty = true;
             }
             Msg::BackupPicked { path, create, private } => st.on_backup_picked(&mut self.db, Path::new(&path), create, private),
             Msg::FolderPicked(path) => st.set_local_dir(path, db),
@@ -2989,6 +3006,13 @@ fn main() {
         },
         None => VecDeque::new(),
     };
+    app_update::cleanup_old_binary(&data);
+    if script.is_empty()
+        && std::env::var_os("HOLO_SHOT").is_none()
+        && !std::env::args().any(|a| a.starts_with("--shot") || a.starts_with("--bench"))
+    {
+        state.maybe_auto_check_app_update(AppState::repo_now());
+    }
     let translator = translator::Translator::start(&data, &state, window_send.clone());
     addons::report_disk(&data, &window_send);
     let rtx_send = window_send.clone();

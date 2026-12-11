@@ -98,6 +98,9 @@ class MainActivity : Activity() {
     private val npuCancel = java.util.concurrent.atomic.AtomicBoolean(false)
     private val packCancel = java.util.concurrent.atomic.AtomicBoolean(false)
     private val tioCancel = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val appUpdateCancel = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile
+    private var pendingInstallApk: java.io.File? = null
     private val pagePool = ExtensionCalls.pageExecutor()
     private val updatePool = Executors.newFixedThreadPool(6)
     /**
@@ -426,6 +429,20 @@ class MainActivity : Activity() {
         onCheckExtensions()
         askForTopRefreshRate()
         (getSystemService(DISPLAY_SERVICE) as? DisplayManager)?.registerDisplayListener(displayListener, main)
+        val pendingApk = pendingInstallApk
+        if (pendingApk != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls())) {
+            pendingInstallApk = null
+            if (pendingApk.isFile) {
+                when (val res = AppUpdater.installApk(this, pendingApk)) {
+                    AppUpdater.InstallResult.Launched ->
+                        nativeAppUpdateNews(3, false, 0L, 0L, "Opened Android installer — confirm to finish updating")
+                    AppUpdater.InstallResult.NeedsPermission ->
+                        pendingInstallApk = pendingApk
+                    is AppUpdater.InstallResult.Error ->
+                        nativeAppUpdateNews(5, false, 0L, 0L, res.message)
+                }
+            }
+        }
     }
 
     override fun onPause() {
@@ -1842,6 +1859,67 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun appUserAgent(): String {
+        val ver = try {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        } catch (_: Exception) {
+            null
+        } ?: "0"
+        return "Holo Manga/$ver"
+    }
+
+    fun onCheckAppUpdate(url: String, quiet: Boolean) {
+        addonPool.execute {
+            AppUpdater.cleanupParts(cacheDir)
+            when (val res = AppUpdater.fetchReleaseJson(AppUpdater.client(), url, appUserAgent())) {
+                is AppUpdater.FetchResult.Body -> nativeAppUpdateNews(0, quiet, 0L, 0L, res.json)
+                AppUpdater.FetchResult.NotFound -> nativeAppUpdateNews(0, quiet, 1L, 0L, "")
+                is AppUpdater.FetchResult.Error -> nativeAppUpdateNews(0, quiet, 2L, 0L, res.message)
+            }
+        }
+    }
+
+    fun onDownloadAppUpdate(url: String, assetName: String, size: Long, sha256: String, checksumsUrl: String) {
+        appUpdateCancel.set(false)
+        pendingInstallApk = null
+        addonPool.execute {
+            val stageDir = java.io.File(cacheDir, "app-update")
+            when (val res = AppUpdater.downloadAndVerify(
+                AppUpdater.client(),
+                stageDir,
+                url,
+                assetName,
+                size,
+                sha256,
+                checksumsUrl,
+                appUserAgent(),
+                appUpdateCancel,
+            ) { done, total -> nativeAppUpdateNews(1, false, done, total, "") }) {
+                is AppUpdater.DownloadResult.Saved -> {
+                    nativeAppUpdateNews(2, false, 0L, 0L, "")
+                    main.post {
+                        when (val installRes = AppUpdater.installApk(this, res.file)) {
+                            AppUpdater.InstallResult.Launched ->
+                                nativeAppUpdateNews(3, false, 0L, 0L, "Opened Android installer — confirm to finish updating")
+                            AppUpdater.InstallResult.NeedsPermission -> {
+                                pendingInstallApk = res.file
+                                nativeAppUpdateNews(3, false, 0L, 0L, "Allow installs from Holo Manga to finish updating")
+                            }
+                            is AppUpdater.InstallResult.Error ->
+                                nativeAppUpdateNews(5, false, 0L, 0L, installRes.message)
+                        }
+                    }
+                }
+                AppUpdater.DownloadResult.Cancelled -> nativeAppUpdateNews(4, false, 0L, 0L, "")
+                is AppUpdater.DownloadResult.Error -> nativeAppUpdateNews(5, false, 0L, 0L, res.message)
+            }
+        }
+    }
+
+    fun onCancelAppUpdate() {
+        appUpdateCancel.set(true)
+    }
+
     /** Delete on the Add-ons page (the translation pack has onDeleteTranslatePack). */
     fun onDeleteAddon(addon: String) {
         if (addon == "torrentio") {
@@ -2183,6 +2261,7 @@ class MainActivity : Activity() {
     )
     private external fun nativeNpuUpdated(status: String, ready: Boolean)
     private external fun nativeAddonNews(kind: Int, addon: String, a: Long, b: Long, text: String)
+    private external fun nativeAppUpdateNews(kind: Int, flag: Boolean, a: Long, b: Long, text: String)
     private external fun nativeSetPackFiles(spec: String)
     private external fun nativeTranslatePackChanged()
     private external fun nativeSurfaceReady(surface: Surface)

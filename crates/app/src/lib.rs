@@ -225,6 +225,8 @@ enum Msg {
     /// News of an add-on's download from the Kotlin side: `kind` 0 progress (`a` bytes of `b`),
     /// 1 failed (`text` says why), 2 cancelled, 3 done, 4 deleted, 5 disk (`a` bytes).
     AddonNews { kind: i32, addon: String, a: i64, b: i64, text: String },
+    /// News of an app self-update check, download, or APK installer handoff.
+    AppUpdateNews { kind: i32, flag: bool, a: i64, b: i64, text: String },
     /// The translation pack's files, as `name,bytes,langs;...`.
     PackFiles(String),
     NpuStatus {
@@ -348,6 +350,7 @@ fn msg_kind(m: &Msg) -> &'static str {
         Msg::ChapterDownloadDone { .. } => "ChapterDownloadDone",
         Msg::InitNpu { .. } => "InitNpu",
         Msg::AddonNews { .. } => "AddonNews",
+        Msg::AppUpdateNews { .. } => "AppUpdateNews",
         Msg::PackFiles { .. } => "PackFiles",
         Msg::NpuStatus { .. } => "NpuStatus",
         Msg::PageUpscaled { .. } => "PageUpscaled",
@@ -687,6 +690,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         // Android forgets nothing between starts, but a reinstall drops the job.
                         state.announce_auto_update();
                         state.announce_auto_backup();
+                        state.maybe_auto_check_app_update(AppState::repo_now());
                     } else {
                         state.announce_secure_dns();
                     }
@@ -1181,6 +1185,33 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             6 if addon == Addon::Torrentio => state.on_torrentio_present(true),
                             _ => {}
                         }
+                    }
+                    dirty = true;
+                }
+                Msg::AppUpdateNews { kind, flag, a, b, text } => {
+                    match kind {
+                        0 => {
+                            if let Some(d) = db.as_ref() {
+                                let res = if a == 1 {
+                                    Ok(None)
+                                } else if a == 0 {
+                                    manga_core::app_update::parse_release_json(
+                                        &text,
+                                        state.settings.app_update_prerelease,
+                                        manga_core::app_update::UpdateTarget::AndroidArm64,
+                                    )
+                                } else {
+                                    Err(text)
+                                };
+                                state.on_app_update_checked(flag, AppState::repo_now(), res, d);
+                            }
+                        }
+                        1 => state.on_app_update_progress(a.max(0) as u64, b.max(0) as u64),
+                        2 => state.on_app_update_installing(),
+                        3 => state.on_app_update_ready(flag, text),
+                        4 => state.on_app_update_cancelled(),
+                        5 => state.on_app_update_failed(text),
+                        _ => {}
                     }
                     dirty = true;
                 }
@@ -2151,6 +2182,23 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                 let jc = env.new_string(a.code())?;
                 env.call_method(obj, jni_str!("onDeleteAddon"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&jc)])?;
             }
+            AppCmd::CheckAppUpdate { include_prerelease, quiet } => {
+                let ju = env.new_string(manga_core::app_update::api_url(include_prerelease))?;
+                env.call_method(obj, jni_str!("onCheckAppUpdate"), jni_sig!("(Ljava/lang/String;Z)V"), &[JValue::Object(&ju), JValue::Bool(quiet)])?;
+            }
+            AppCmd::DownloadAppUpdate { version: _, url, asset_name, size, sha256, checksums_url } => {
+                let (ju, jn, js, jc) = (env.new_string(&url)?, env.new_string(&asset_name)?, env.new_string(&sha256)?, env.new_string(&checksums_url)?);
+                env.call_method(
+                    obj,
+                    jni_str!("onDownloadAppUpdate"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;)V"),
+                    &[JValue::Object(&ju), JValue::Object(&jn), JValue::Long(size as i64), JValue::Object(&js), JValue::Object(&jc)],
+                )?;
+            }
+            AppCmd::CancelAppUpdate => {
+                env.call_method(obj, jni_str!("onCancelAppUpdate"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::RestartForAppUpdate => {}
             AppCmd::EnrollPrivateBiometric { master_key } => {
                 let jarr = env.byte_array_from_slice(&master_key)?;
                 env.call_method(
@@ -3133,6 +3181,22 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeAddonNews(
 ) {
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         send(Msg::AddonNews { kind, addon: jstr(env, &addon), a, b, text: jstr(env, &text) });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeAppUpdateNews(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    kind: i32,
+    flag: bool,
+    a: i64,
+    b: i64,
+    text: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::AppUpdateNews { kind, flag, a, b, text: jstr(env, &text) });
         Ok(())
     });
 }

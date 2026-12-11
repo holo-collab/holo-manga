@@ -689,7 +689,7 @@ impl AppState {
             SettingsSection::AiService => self.ai_service_rows().len(),
             SettingsSection::Torrentio => self.torrentio_rows().len(),
             SettingsSection::Extension => self.ext_settings_rows().len(),
-            SettingsSection::About => 5,
+            SettingsSection::About => 7,
         }
     }
 
@@ -987,7 +987,7 @@ impl AppState {
                     let rect = match self.updates_row_parts(i) {
                         Some(p) => {
                             // The arrow saves the chapters; the cover opens the title.
-                            if self.updates_end_glyph(i) == UpdGlyph::Download {
+                            if p.end.w > 0.0 && self.updates_end_glyph(i) == UpdGlyph::Download {
                                 self.push_clipped(out, p.end, "");
                             }
                             self.push_clipped(out, p.thumb, "");
@@ -1072,7 +1072,18 @@ impl AppState {
         for (ry, rh, row) in self.ext_top_rows() {
             let y = top + ry - self.scroll_y;
             match row {
-                ExtRow::KindTabs => self.push_clipped(out, Rect::new(cx + 16.0 * d, y, cw - 32.0 * d, rh), ""),
+                ExtRow::KindTabs => {
+                    let (x, w) = (cx + 16.0 * d, cw - 32.0 * d);
+                    let anime = self.media_kind() == MediaKind::Anime;
+                    let half_idx = if anime { 0 } else { 1 };
+                    if self.modern() {
+                        self.push_clipped(out, glass_parts::segmented(x, y, w, 2, d).thumbs[half_idx], "");
+                    } else {
+                        let half = w * 0.5;
+                        let rx = if anime { x } else { x + half };
+                        self.push_clipped(out, Rect::new(rx, y, half, rh), "");
+                    }
+                }
                 ExtRow::RepoCard => self.push_clipped(out, Rect::new(cx, y, cw, rh), ""),
                 ExtRow::Chips => {
                     let chip_w = (cw - 32.0 * d) / EXT_CHIPS.len() as f32;

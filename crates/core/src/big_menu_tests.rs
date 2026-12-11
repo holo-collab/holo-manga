@@ -491,3 +491,24 @@ fn the_page_jump_and_the_wheel_leave_the_grid_alone_under_a_layer() {
     st.big_touch(1, 10.0, 10.0, NOW, &db);
     assert_eq!((st.big.scroll, st.big.scroll_to), before);
 }
+
+#[test]
+fn site_cover_options_expose_filters_and_view_opens_source_filters() {
+    let (db, mut st) = big_sample(BigKind::Site, big_setup(1280.0, 800.0)).unwrap();
+    press(&mut st, &db, PadButton::Y);
+    assert_eq!(st.big_layer(), Some(BigLayer::Options));
+    let l = labels(&st);
+    assert!(l.contains(&"Filters".to_string()), "cover options include Filters: {l:?}");
+    let filt_idx = l.iter().position(|s| s == "Filters").unwrap();
+    for _ in 0..filt_idx {
+        press(&mut st, &db, PadButton::Pad(Dir::Down));
+    }
+    press(&mut st, &db, PadButton::A);
+    assert_eq!(st.screen, Screen::SourceFilters);
+
+    // Back to Site, View button is a direct shortcut to SourceFilters too.
+    assert!(st.big_back(&db));
+    assert_eq!(st.big_page(), Some(BigPage::Site));
+    press(&mut st, &db, PadButton::View);
+    assert_eq!(st.screen, Screen::SourceFilters);
+}

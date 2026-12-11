@@ -125,6 +125,17 @@ impl AppState {
                 self.refresh_secure_screen();
             }
         }
+        // Opening filters from big-screen single-site search returns directly to that site's results grid.
+        if self.big_on() && self.screen == Screen::GlobalSearch && self.active_source.is_some() {
+            if self.browse_query.trim().is_empty() && !self.global_query.trim().is_empty() {
+                self.browse_query = self.global_query.trim().to_string();
+            }
+            if self.back_stack.last().is_some_and(|(s, _)| *s == Screen::SourceBrowse) {
+                self.back_stack.pop();
+            }
+            self.screen = Screen::SourceBrowse;
+            self.refresh_secure_screen();
+        }
         let q = self.browse_query.clone();
         self.set_browse_feed(BrowseFeed::Search, q);
         self.sync_inline_search();

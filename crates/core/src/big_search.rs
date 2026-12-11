@@ -4,10 +4,22 @@
 //! site in the order the normal Search page puts them.
 #![allow(dead_code)]
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BigSearchKind {
+    #[default]
+    All,
+    Manga,
+    Anime,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SearchState {
     /// Searching one site (the Site page's Search) instead of the library and every site.
     pub site: Option<SourceInfo>,
+    /// Filter for global search: All (Manga & Anime), Manga only, or Anime only.
+    pub kind: BigSearchKind,
+    /// Library entries from the opposite side (`1 - self.kind()`), loaded on open so All/switched filters match both.
+    pub other_library: Vec<MangaItem>,
     /// The words last searched for: what the library part of the results answers.
     pub asked: Option<String>,
     /// Where the results stood when a title was opened: that tile's id and the scroll.
@@ -123,11 +135,25 @@ impl AppState {
 
     /// Opens Search: a fresh page and box, and the keyboard. With a site the words go to that
     /// site's own Search.
-    pub(crate) fn bs_open_search(&mut self, site: Option<SourceInfo>, _db: &MangaDb) {
+    pub(crate) fn bs_open_search(&mut self, site: Option<SourceInfo>, db: &MangaDb) {
         if !self.big_on() {
             return;
         }
-        self.big.search = SearchState { site, ..Default::default() };
+        let kind = if site.is_some() {
+            BigSearchKind::All
+        } else {
+            match self.big_tab() {
+                Some(BigTab::Manga) => BigSearchKind::Manga,
+                Some(BigTab::Anime) => BigSearchKind::Anime,
+                _ => BigSearchKind::All,
+            }
+        };
+        let other_library = if site.is_none() {
+            library_list(db, 1 - self.kind(), self.settings.dedup_chapters, false)
+        } else {
+            Vec::new()
+        };
+        self.big.search = SearchState { site, kind, other_library, ..Default::default() };
         self.global_query.clear();
         self.global_results.clear();
         self.search_row_offsets.clear();
@@ -168,11 +194,16 @@ impl AppState {
     fn bs_search_sections(&self) -> Vec<(String, bool, Vec<MangaItem>)> {
         let mut out = Vec::new();
         if let Some(q) = self.big.search.asked.as_deref().map(str::to_lowercase).filter(|q| !q.is_empty()) {
-            let kind = self.kind();
+            let kind_filter: Option<i32> = match self.big.search.kind {
+                BigSearchKind::All => None,
+                BigSearchKind::Manga => Some(0),
+                BigSearchKind::Anime => Some(1),
+            };
             let mine: Vec<MangaItem> = self
                 .library
                 .iter()
-                .filter(|m| m.kind == kind && m.title.to_lowercase().contains(&q) && (self.torrentio_ready || !crate::addons::is_torrentio_source(m.source_id)))
+                .chain(self.big.search.other_library.iter())
+                .filter(|m| kind_filter.is_none_or(|k| m.kind == k) && m.title.to_lowercase().contains(&q) && (self.torrentio_ready || !crate::addons::is_torrentio_source(m.source_id)))
                 .cloned()
                 .collect();
             if !mine.is_empty() {
@@ -208,6 +239,23 @@ impl AppState {
     /// would ask. The header and the page's own line read this one number.
     pub fn big_search_site_count(&self) -> usize {
         if self.big.search.asked.is_some() { self.global_results.len() } else { self.global_search_sources().len() }
+    }
+
+    /// Scope subtitle shown in the big-screen Search header.
+    pub fn big_search_scope_label(&self) -> String {
+        if let Some(src) = &self.big.search.site {
+            if self.filters_changed() && self.active_source.as_ref().is_some_and(|a| a.id == src.id) {
+                return format!("{} · Filtered", src.name);
+            }
+            return src.name.clone();
+        }
+        let kind_word = match self.big.search.kind {
+            BigSearchKind::All => "All",
+            BigSearchKind::Manga => "Manga",
+            BigSearchKind::Anime => "Anime",
+        };
+        let pinned = if self.search_pinned_only { " · Pinned" } else { "" };
+        format!("{kind_word}{pinned} · Library and {}", site_count_words(self.big_search_site_count()))
     }
 
     /// The results as sections of covers, with the page scrolled `scroll` pixels.
@@ -296,6 +344,16 @@ impl AppState {
                 }
                 true
             }
+            PadButton::Y | PadButton::View => {
+                self.close_inline_search();
+                if let Some(site) = self.big.search.site.clone() {
+                    self.active_source = Some(site);
+                    self.open_source_filters();
+                } else {
+                    self.big_open_options(OptionsFor::SearchFilter);
+                }
+                true
+            }
             PadButton::Menu => {
                 // The side menu covers the box: its text goes while the menu is open.
                 self.close_inline_search();
@@ -312,7 +370,8 @@ impl AppState {
             Some(BUTTON_ID) => SEARCH_EDIT,
             Some(_) => "Open",
         };
-        vec![(PadButton::A, a), (PadButton::B, "Back"), (PadButton::Menu, "Menu")]
+        let y = if self.big.search.site.is_some() { "Filters" } else { "Filter" };
+        vec![(PadButton::A, a), (PadButton::B, "Back"), (PadButton::Y, y), (PadButton::Menu, "Menu")]
     }
 
     pub(crate) fn bs_search_scroll_room(&self) -> ScrollRoom {

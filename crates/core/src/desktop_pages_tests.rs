@@ -75,7 +75,7 @@ fn updates_on_a_computer_is_the_glass_page_beside_the_panel() {
         let UpdatesRow::Item(first) = layout.iter().find(|(_, _, r)| matches!(r, UpdatesRow::Item(_))).unwrap().2 else { unreachable!() };
         let parts = st.updates_row_parts(first).expect("glass row parts");
         assert_eq!(parts.end.w, 44.0, "the end box");
-        assert_eq!(parts.row.h, 98.0);
+        assert_eq!(parts.row.h, 72.0);
         assert!(parts.row.x >= 16.0 && parts.row.x + parts.row.w <= st.width, "the row stays in the column");
         // The capsule: search, mark all read, refresh.
         let h = st.header_rects();
@@ -105,6 +105,33 @@ fn updates_taps_land_on_the_rects_that_are_drawn_at_1280_and_1920() {
         st.cmds.clear();
         tap_page(&mut st, &db, parts.thumb);
         assert!(matches!(st.screen, Screen::MangaDetail), "the cover opens its title at {w}");
+    }
+}
+
+#[test]
+fn desktop_grouped_updates_card_is_compact_without_duplicate_end_icon() {
+    for w in [900.0f32, 1280.0, 1920.0] {
+        let (db, mut st) = desk(w, 800.0, Screen::Main(MainTab::Updates));
+        let grouped_i = st.updates.iter().position(|u| u.manga_title == "Clover").expect("Clover group");
+        let parts = st.updates_row_parts(grouped_i).expect("grouped card parts");
+        assert_eq!(parts.row.h, 98.0, "compact desktop grouped card height at {w}");
+        assert_eq!(parts.end.w, 0.0, "no duplicate end download glyph on grouped desktop cards at {w}");
+        assert!(parts.text_x >= parts.thumb.x + parts.thumb.w, "text clears cover at {w}");
+        assert!(parts.thumb.y + parts.thumb.h <= parts.row.y + parts.row.h, "cover fits inside card at {w}");
+
+        let btns = st.updates_buttons(grouped_i);
+        assert_eq!(btns.len(), 2, "Read and Download all buttons present at {w}");
+        for (rect, _) in &btns {
+            assert_eq!(rect.h, 28.0, "compact button height at {w}");
+            assert!(rect.x >= parts.text_x - 0.5 && rect.x + rect.w <= parts.row.x + parts.row.w, "button fits in card at {w}");
+            assert!(rect.y >= parts.row.y && rect.y + rect.h <= parts.row.y + parts.row.h, "button fits vertically at {w}");
+        }
+        assert!(btns[1].0.x >= btns[0].0.x + btns[0].0.w, "buttons do not overlap at {w}");
+
+        st.cmds.clear();
+        tap_page(&mut st, &db, btns[1].0);
+        let dl_cmds = st.cmds.iter().filter(|c| matches!(c, AppCmd::DownloadChapter { .. })).count();
+        assert_eq!(dl_cmds, 3, "Download all button downloads all 3 chapters at {w}");
     }
 }
 

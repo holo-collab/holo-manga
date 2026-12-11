@@ -44,6 +44,12 @@ pub enum Confirm {
     DeleteSelectedDownloads(Vec<i64>),
     /// These titles leave the library: a held cover, or the ones picked in the tray.
     RemoveTitles { ids: Vec<i64>, picked: bool },
+    /// Download and install the pending app release.
+    InstallAppUpdate,
+    /// Open the pending app release page in the system browser.
+    OpenAppRelease,
+    /// Restart the app to launch a staged self-update.
+    RestartApp,
 }
 
 /// "Pick up where you left off": how many titles, and a card's size (dp): 12 in, a 52 by 78

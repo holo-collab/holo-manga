@@ -269,7 +269,11 @@ impl AppState {
     pub fn settings_row_acts(&self, sec: SettingsSection, idx: usize) -> bool {
         let idx = self.listed_row_to_real(sec, idx);
         match sec {
-            SettingsSection::About => idx >= 3,
+            SettingsSection::About => match idx {
+                0..=2 => false,
+                5 => !matches!(self.app_update, crate::app_update::AppUpdateState::Checking { .. } | crate::app_update::AppUpdateState::Installing(_)),
+                _ => true,
+            },
             SettingsSection::Extension => self.ext_settings_row_acts(idx),
             SettingsSection::Reader if !self.desktop && !self.platform_lacks.contains(&crate::ui::Lacks::QualcommChip) && idx == QUALCOMM_ROW => !self.qualcomm_row().1.is_empty(),
             _ => true,
@@ -552,11 +556,13 @@ impl AppState {
             SettingsSection::Extension => return self.ext_settings_rows(),
             SettingsSection::Tracking => return self.tracking_rows(),
             SettingsSection::About => vec![
-                ("Holo Manga", "Version 0.6.1".into(), SetRowKind::Info),
+                ("Holo Manga", concat!("Version ", env!("CARGO_PKG_VERSION")).into(), SetRowKind::Info),
                 ("Renderer", self.renderer_words(), SetRowKind::Info),
                 ("Library stats", format!("{} · {}", titles_label(self.library.len()), if self.sources.len() == 1 { "1 source".to_string() } else { format!("{} sources", self.sources.len()) }), SetRowKind::Info),
                 ("Open-source licenses", String::new(), SetRowKind::Action("View")),
                 ("Run setup again", String::new(), SetRowKind::Action("Start")),
+                self.app_update_about_row(),
+                ("Include pre-releases", "Preview and test builds".into(), SetRowKind::Toggle(self.settings.app_update_prerelease)),
             ],
         };
 
@@ -610,7 +616,7 @@ impl AppState {
             SettingsSection::Torrentio => self.torrentio_rows().len(),
             SettingsSection::Extension => self.ext_settings_rows().len(),
             SettingsSection::Tracking => self.tracking_rows().len(),
-            SettingsSection::About => 5,
+            SettingsSection::About => 7,
         }
     }
 

@@ -1,5 +1,6 @@
 pub mod addon_source;
 pub mod addons;
+pub mod app_update;
 pub mod backup;
 pub mod budget;
 pub mod frame_clock;

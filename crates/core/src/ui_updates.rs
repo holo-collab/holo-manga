@@ -26,6 +26,15 @@ const GLASS_ROW_H: f32 = gp::THUMB_ROW_DP;
 const GLASS_GROUP_H: f32 = gp::THUMB_ROW_DP + 44.0;
 const THUMB_W: f32 = 44.0;
 const THUMB_H: f32 = 66.0;
+/// Desktop Updates cards use tighter vertical padding and smaller thumbnails/buttons.
+const DESK_ROW_H: f32 = 72.0;
+const DESK_GROUP_H: f32 = 98.0;
+const DESK_TEXT_BLOCK_GROUP_H: f32 = 58.0;
+const DESK_BTN_H: f32 = 28.0;
+const DESK_THUMB_W: f32 = 38.0;
+const DESK_THUMB_H: f32 = 56.0;
+const DESK_GROUP_THUMB_W: f32 = 52.0;
+const DESK_GROUP_THUMB_H: f32 = 78.0;
 
 /// What the end of a glass row shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +109,25 @@ pub struct UpdCell {
 }
 
 impl AppState {
+    /// Height in dp of a single-chapter glass Updates card/row on this platform.
+    pub fn updates_row_h_dp(&self) -> f32 {
+        if self.desktop { DESK_ROW_H } else { GLASS_ROW_H }
+    }
+
+    /// Height in dp of a multi-chapter grouped glass Updates card on this platform.
+    pub fn updates_group_h_dp(&self) -> f32 {
+        if self.desktop { DESK_GROUP_H } else { GLASS_GROUP_H }
+    }
+
+    /// Vertical box height in dp used to position title/subtitle text in an Updates card.
+    pub fn updates_text_block_dp(&self, grouped: bool) -> f32 {
+        if self.desktop {
+            if grouped { DESK_TEXT_BLOCK_GROUP_H } else { DESK_ROW_H }
+        } else {
+            GLASS_ROW_H
+        }
+    }
+
     /// The view for drawing. Built again only when what it shows changes (an update, its read
     /// or saved marks, the width, the density, the minute or the errors line), so a frame
     /// costs a hash and a clone of one pointer.
@@ -234,8 +262,15 @@ impl AppState {
         let d = self.density;
         let (x0, inner) = self.updates_inner();
         let gap = self.cols_gap();
+        let (note_top, first_gap, day_gap, label_bot) = if self.desktop {
+            (2.0, 8.0, 14.0, 6.0)
+        } else {
+            (6.0, 16.0, gp::LABEL_TOP_DP, gp::LABEL_BOTTOM_DP)
+        };
+        let row_gap = if self.desktop { 8.0 * d } else { gap };
+        let (row_dp, group_dp) = (self.updates_row_h_dp(), self.updates_group_h_dp());
         let mut out = Vec::with_capacity(self.updates.len() + 10);
-        let mut y = top + 6.0 * d;
+        let mut y = top + note_top * d;
         // One line holds the note, or the failures when the last check had some: a check that
         // ends with failures changes this line and moves nothing under it.
         let line = if self.shows_update_errors_strip() { UpdatesRow::Errors } else { UpdatesRow::Note };
@@ -243,20 +278,20 @@ impl AppState {
         y += gp::NOTE_H_DP * d;
         let mut first = true;
         for (label, groups) in day_groups {
-            y += if first { 16.0 } else { gp::LABEL_TOP_DP } * d;
+            y += if first { first_gap } else { day_gap } * d;
             first = false;
             out.push(UpdCell { y, h: gp::LABEL_H_DP * d, row: UpdatesRow::Header(label.clone()), x: x0, w: inner });
-            y += (gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d;
+            y += (gp::LABEL_H_DP + label_bot) * d;
             for line in groups.chunks(cols) {
-                let h_of = |g: &Vec<usize>| (if g.len() > 1 { GLASS_GROUP_H } else { GLASS_ROW_H }) * d;
+                let h_of = |g: &Vec<usize>| (if g.len() > 1 { group_dp } else { row_dp }) * d;
                 // Every card in a row is as tall as the tallest one in it.
                 let line_h = line.iter().map(h_of).fold(0.0, f32::max);
                 for (c, g) in line.iter().enumerate() {
                     out.push(UpdCell { y, h: line_h, row: UpdatesRow::Item(g[0]), x: x0 + ui_flow::col_x(c, col_w, gap), w: col_w });
                 }
-                y += line_h + gap;
+                y += line_h + row_gap;
             }
-            y -= gap;
+            y -= row_gap;
         }
         out
     }
@@ -287,20 +322,26 @@ impl AppState {
 
     fn glass_updates_layout(&self, top: f32, day_groups: &[(String, Vec<Vec<usize>>)]) -> Vec<(f32, f32, UpdatesRow)> {
         let d = self.density;
+        let (note_top, first_gap, day_gap, label_bot) = if self.desktop {
+            (2.0, 8.0, 14.0, 6.0)
+        } else {
+            (6.0, 16.0, gp::LABEL_TOP_DP, gp::LABEL_BOTTOM_DP)
+        };
+        let (row_dp, group_dp) = (self.updates_row_h_dp(), self.updates_group_h_dp());
         let mut out = Vec::with_capacity(self.updates.len() + 10);
         // The switch ends 6 above the header's bottom and the note sits 12 under it.
-        let mut y = top + 6.0 * d;
+        let mut y = top + note_top * d;
         let line = if self.shows_update_errors_strip() { UpdatesRow::Errors } else { UpdatesRow::Note };
         out.push((y, gp::NOTE_H_DP * d, line));
         y += gp::NOTE_H_DP * d;
         let mut first = true;
         for (label, groups) in day_groups {
-            y += if first { 16.0 } else { gp::LABEL_TOP_DP } * d;
+            y += if first { first_gap } else { day_gap } * d;
             first = false;
             out.push((y, gp::LABEL_H_DP * d, UpdatesRow::Header(label.clone())));
-            y += (gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d;
+            y += (gp::LABEL_H_DP + label_bot) * d;
             for (n, g) in groups.iter().enumerate() {
-                let base = if g.len() > 1 { GLASS_GROUP_H } else { GLASS_ROW_H };
+                let base = if g.len() > 1 { group_dp } else { row_dp };
                 let h = (base + if n > 0 { 1.0 } else { 0.0 }) * d;
                 out.push((y, h, UpdatesRow::Item(g[0])));
                 y += h;
@@ -355,6 +396,22 @@ impl AppState {
     /// The same for a card `w` wide with its left edge at `x`.
     pub fn updates_parts_in(&self, x: f32, w: f32, ry: f32, rh: f32, grouped: bool) -> UpdRowParts {
         let d = self.density;
+        if self.desktop && self.glass_page() {
+            let base = if grouped { DESK_GROUP_H } else { DESK_ROW_H } * d;
+            let y_off = if self.updates_columns().0 > 1 { ((rh - base) * 0.5).max(0.0) } else { rh - base };
+            let row = Rect::new(x, self.page_top() + ry - self.scroll_y + y_off, w, base);
+            if grouped {
+                let thumb = Rect::new(row.x + 12.0 * d, row.y + 10.0 * d, DESK_GROUP_THUMB_W * d, DESK_GROUP_THUMB_H * d);
+                let text_x = row.x + (12.0 + DESK_GROUP_THUMB_W + 12.0) * d;
+                let text_w = (row.x + row.w - 12.0 * d - text_x).max(1.0);
+                return UpdRowParts { row, thumb, text_x, text_w, end: Rect::new(row.x + row.w, row.y, 0.0, 0.0) };
+            }
+            let thumb = Rect::new(row.x + 12.0 * d, row.y + (DESK_ROW_H - DESK_THUMB_H) * 0.5 * d, DESK_THUMB_W * d, DESK_THUMB_H * d);
+            let text_x = row.x + (12.0 + DESK_THUMB_W + 12.0) * d;
+            let end = Rect::new(row.x + row.w - (gp::END_BOX_DP + 4.0) * d, row.y + (DESK_ROW_H - gp::END_BOX_DP) * 0.5 * d, gp::END_BOX_DP * d, gp::END_BOX_DP * d);
+            let text_w = (end.x - 8.0 * d - text_x).max(1.0);
+            return UpdRowParts { row, thumb, text_x, text_w, end };
+        }
         let base = if grouped { GLASS_GROUP_H } else { GLASS_ROW_H } * d;
         let row = Rect::new(x, self.page_top() + ry - self.scroll_y + if self.updates_columns().0 > 1 { 0.0 } else { rh - base }, w, base);
         // The grid lays out the top part; a card of several chapters has its buttons under it.
@@ -527,6 +584,22 @@ impl AppState {
     pub fn updates_buttons_pair_in(&self, x: f32, ry: f32, rh: f32) -> Option<[(Rect, UpdButton); 2]> {
         let d = self.density;
         if self.glass_page() {
+            if self.desktop {
+                if rh < DESK_GROUP_H * d - 0.5 {
+                    return None;
+                }
+                let bx = x + (12.0 + DESK_GROUP_THUMB_W + 12.0) * d;
+                let row_top = self.page_top() + ry - self.scroll_y + if self.updates_columns().0 > 1 { 0.0 } else { rh - DESK_GROUP_H * d };
+                let by = row_top + 60.0 * d;
+                let (_, card_w) = self.updates_columns();
+                let room = (x + card_w - 12.0 * d - bx).max(0.0);
+                let (mut read_w, mut dl_w) = (78.0 * d, 132.0 * d);
+                if read_w + 8.0 * d + dl_w > room {
+                    read_w = (room - 8.0 * d) * 0.38;
+                    dl_w = room - 8.0 * d - read_w;
+                }
+                return Some([(Rect::new(bx, by, read_w, DESK_BTN_H * d), UpdButton::Read), (Rect::new(bx + read_w + 8.0 * d, by, dl_w, DESK_BTN_H * d), UpdButton::Download)]);
+            }
             if rh < GLASS_GROUP_H * d {
                 return None;
             }
@@ -595,7 +668,7 @@ impl AppState {
         let parts = self.updates_row_parts(idx);
         if let Some(p) = parts {
             // The arrow saves the chapter (every chapter of a card); a tick is only a state.
-            if self.updates_end_glyph(idx) == UpdGlyph::Download && p.end.contains(x, y) {
+            if p.end.w > 0.0 && self.updates_end_glyph(idx) == UpdGlyph::Download && p.end.contains(x, y) {
                 self.download_update_group(idx, db);
                 return;
             }

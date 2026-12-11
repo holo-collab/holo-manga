@@ -31,7 +31,7 @@ impl AppState {
         self.big_focus_key_for(self.big_layer())
     }
 
-    fn big_focus_key_for(&self, layer: Option<BigLayer>) -> u64 {
+    pub(crate) fn big_focus_key_for(&self, layer: Option<BigLayer>) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         format!("{:?}|{:?}", self.screen, layer).hash(&mut h);
         h.finish()
