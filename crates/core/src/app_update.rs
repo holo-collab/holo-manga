@@ -19,6 +19,7 @@ pub enum UpdateTarget {
     LinuxDeb,
     LinuxRpm,
     LinuxArch,
+    LinuxFlatpak,
     Ios,
 }
 
@@ -272,6 +273,7 @@ fn score_asset(lower: &str, target: UpdateTarget) -> Option<i32> {
         UpdateTarget::LinuxDeb => lower.ends_with(".deb").then(|| if lower.contains("amd64") || lower.contains("x86_64") { 20 } else { 10 }),
         UpdateTarget::LinuxRpm => lower.ends_with(".rpm").then(|| if lower.contains("x86_64") || lower.contains("amd64") { 20 } else { 10 }),
         UpdateTarget::LinuxArch => lower.ends_with(".pkg.tar.zst").then(|| if lower.contains("x86_64") { 20 } else { 10 }),
+        UpdateTarget::LinuxFlatpak => lower.ends_with(".flatpak").then(|| if lower.contains("x86_64") || lower.contains("amd64") { 20 } else { 10 }),
         UpdateTarget::LinuxBin => {
             if lower == "holo-manga-linux-x64" {
                 Some(30)
@@ -395,6 +397,7 @@ mod tests {
           {"tag_name": "v0.7.0-preview.2", "name": "Preview 2", "prerelease": true, "draft": false, "html_url": "https://github.com/holo-collab/holo-manga/releases/tag/v0.7.0-preview.2", "body": "## Changes\n- Unscrambling\n- Updater", "assets": [
             {"name": "holo-manga-linux-x64", "browser_download_url": "https://github.com/holo-collab/holo-manga/releases/download/v0.7.0-preview.2/holo-manga-linux-x64", "size": 50000000, "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
             {"name": "holo-manga_0.7.0-preview.2_amd64.deb", "browser_download_url": "https://github.com/holo-collab/holo-manga/releases/download/v0.7.0-preview.2/holo-manga.deb", "size": 45000000},
+            {"name": "holo-manga-x86_64.flatpak", "browser_download_url": "https://github.com/holo-collab/holo-manga/releases/download/v0.7.0-preview.2/holo-manga-x86_64.flatpak", "size": 78000000},
             {"name": "holo-manga-arm64-v8a.apk", "browser_download_url": "https://github.com/holo-collab/holo-manga/releases/download/v0.7.0-preview.2/holo-manga-arm64-v8a.apk", "size": 30000000},
             {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/holo-collab/holo-manga/releases/download/v0.7.0-preview.2/SHA256SUMS.txt", "size": 512}
           ]},
@@ -411,6 +414,9 @@ mod tests {
         assert_eq!(pre.version, "0.7.0-preview.2");
         assert_eq!(pre.asset.unwrap().name, "holo-manga-arm64-v8a.apk");
         assert!(pre.checksums_url.ends_with("SHA256SUMS.txt"));
+
+        let flatpak = parse_release_json_for(json, true, UpdateTarget::LinuxFlatpak, "0.6.1", false).unwrap().unwrap();
+        assert_eq!(flatpak.asset.unwrap().name, "holo-manga-x86_64.flatpak");
 
         let linux = parse_release_json_for(json, true, UpdateTarget::LinuxBin, "0.6.1", false).unwrap().unwrap();
         assert_eq!(linux.asset.unwrap().sha256, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");

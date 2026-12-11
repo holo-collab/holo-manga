@@ -427,3 +427,50 @@ fn package_host_reports_leave_converted_checksums_absent() {
     st.on_installed_versions([("p.site".to_string(), 5)].into_iter().collect());
     assert!(st.extension_updates().is_empty());
 }
+
+#[test]
+fn converted_extensions_keep_wasm_over_apk_and_surface_ios_reasons() {
+    let wasm = RepoExtension {
+        name: "Asura Scans".into(),
+        pkg: "eu.kanade.tachiyomi.extension.en.asurascans".into(),
+        apk: "https://holo.example/asura.wasm.gz".into(),
+        code: 106072,
+        repo_base_url: "https://holo.example".into(),
+        ..Default::default()
+    };
+    let apk = RepoExtension {
+        name: "Asura Scans".into(),
+        pkg: "eu.kanade.tachiyomi.extension.en.asurascans".into(),
+        apk: "https://keiyoushi.example/asura.apk".into(),
+        code: 106099,
+        repo_base_url: "https://keiyoushi.example".into(),
+        ..Default::default()
+    };
+
+    // On iOS (`converted_extensions = true`), `.apk` must never overwrite `.wasm(.gz)`.
+    let mut ios = AppState::new(3.0);
+    ios.converted_extensions = true;
+    ios.merge_repo_extensions(vec![wasm.clone()]);
+    ios.merge_repo_extensions(vec![apk.clone()]);
+    assert_eq!(ios.repo_extensions.len(), 1);
+    assert_eq!(ios.repo_extensions[0].apk, wasm.apk);
+
+    // Reverse load order: `.wasm.gz` arriving after `.apk` replaces it.
+    let mut ios2 = AppState::new(3.0);
+    ios2.converted_extensions = true;
+    ios2.merge_repo_extensions(vec![apk.clone()]);
+    ios2.merge_repo_extensions(vec![wasm.clone()]);
+    assert_eq!(ios2.repo_extensions[0].apk, wasm.apk);
+
+    // On Android/Desktop (`converted_extensions = false`), `.apk` stays preferred over `.wasm`.
+    let mut desk = AppState::new(1.0);
+    desk.merge_repo_extensions(vec![apk.clone()]);
+    desk.merge_repo_extensions(vec![wasm.clone()]);
+    assert_eq!(desk.repo_extensions[0].apk, apk.apk);
+
+    // Actionable iOS install failure reasons are surfaced in the toast.
+    ios.on_extension_installed("x.apk", false, "this extension has no iPhone version");
+    assert_eq!(ios.toast_msg, "Couldn't install apk: no iPhone version. Nothing changed.");
+    ios.on_extension_installed("x.wasm", false, "it needs a newer version of the app");
+    assert_eq!(ios.toast_msg, "Couldn't install wasm: needs a newer app version. Nothing changed.");
+}

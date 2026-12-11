@@ -13,7 +13,10 @@ use std::time::Duration;
 
 pub const USER_AGENT: &str = concat!("Holo Manga/", env!("CARGO_PKG_VERSION"));
 
-pub fn detect_linux_target(exe: &Path, has_dpkg: bool, has_rpm: bool, has_pacman: bool) -> UpdateTarget {
+pub fn detect_linux_target(exe: &Path, in_flatpak: bool, has_dpkg: bool, has_rpm: bool, has_pacman: bool) -> UpdateTarget {
+    if in_flatpak || exe.starts_with("/app") {
+        return UpdateTarget::LinuxFlatpak;
+    }
     let packaged = exe.starts_with("/usr/bin") || exe.starts_with("/usr/local/bin") || exe.starts_with("/opt");
     if packaged {
         if has_dpkg {
@@ -46,7 +49,7 @@ pub fn detect_target() -> UpdateTarget {
                 .map(|p| std::env::split_paths(&p).any(|dir| dir.join(bin).is_file()))
                 .unwrap_or(false)
         };
-        detect_linux_target(&exe, in_path("dpkg"), in_path("rpm"), in_path("pacman"))
+        detect_linux_target(&exe, std::env::var_os("FLATPAK_ID").is_some(), in_path("dpkg"), in_path("rpm"), in_path("pacman"))
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
@@ -411,6 +414,14 @@ pub fn apply_update(downloaded: &Path, target: UpdateTarget) -> Result<(bool, St
             }
             Ok((false, "Opened package installer — finish installing the update there".into()))
         }
+        UpdateTarget::LinuxFlatpak => {
+            if open_path(downloaded).is_err()
+                && let Some(parent) = downloaded.parent()
+            {
+                open_path(parent)?;
+            }
+            Ok((false, "Opened Flatpak bundle — finish installing the update in Software/Discover".into()))
+        }
         UpdateTarget::WindowsX64 => {
             #[cfg(windows)]
             {
@@ -514,10 +525,12 @@ mod tests {
 
     #[test]
     fn linux_target_detection_picks_package_only_when_installed_in_system_path() {
-        assert_eq!(detect_linux_target(Path::new("/home/user/bin/holo-manga"), true, false, false), UpdateTarget::LinuxBin);
-        assert_eq!(detect_linux_target(Path::new("/usr/bin/holo-manga"), true, false, false), UpdateTarget::LinuxDeb);
-        assert_eq!(detect_linux_target(Path::new("/usr/bin/holo-manga"), false, true, false), UpdateTarget::LinuxRpm);
-        assert_eq!(detect_linux_target(Path::new("/usr/local/bin/holo-manga"), false, false, true), UpdateTarget::LinuxArch);
+        assert_eq!(detect_linux_target(Path::new("/home/user/bin/holo-manga"), false, true, false, false), UpdateTarget::LinuxBin);
+        assert_eq!(detect_linux_target(Path::new("/usr/bin/holo-manga"), false, true, false, false), UpdateTarget::LinuxDeb);
+        assert_eq!(detect_linux_target(Path::new("/usr/bin/holo-manga"), false, false, true, false), UpdateTarget::LinuxRpm);
+        assert_eq!(detect_linux_target(Path::new("/usr/local/bin/holo-manga"), false, false, false, true), UpdateTarget::LinuxArch);
+        assert_eq!(detect_linux_target(Path::new("/app/bin/holo-manga"), false, true, false, false), UpdateTarget::LinuxFlatpak);
+        assert_eq!(detect_linux_target(Path::new("/home/user/bin/holo-manga"), true, false, false, false), UpdateTarget::LinuxFlatpak);
         assert_eq!(
             enclosing_app_bundle(Path::new("/Applications/Holo Manga.app/Contents/MacOS/holo-desktop")),
             Some(PathBuf::from("/Applications/Holo Manga.app"))

@@ -2943,19 +2943,29 @@ impl AppState {
     }
 
     /// Merges extensions from multiple repos (e.g. Keiyoushi + Yuzono) by package name.
+    /// When a platform runs converted modules (`.wasm`), a converted entry always beats an `.apk`
+    /// entry so adding a Mihon/Aniyomi repo alongside the converted list never hides installable
+    /// extensions; otherwise `.apk` beats `.wasm`.
     pub fn merge_repo_extensions(&mut self, incoming: Vec<RepoExtension>) {
         let had_updates = !self.extension_updates().is_empty();
+        let wants_wasm = self.converted_extensions;
+        let is_wasm = |e: &RepoExtension| e.apk.to_ascii_lowercase().contains(".wasm");
         let mut by_pkg: HashMap<String, RepoExtension> = self
             .repo_extensions
             .drain(..)
             .map(|e| (e.pkg.clone(), e))
             .collect();
         for ext in incoming {
-            match by_pkg.get(&ext.pkg) {
-                Some(old) if old.code > ext.code => {}
-                _ => {
-                    by_pkg.insert(ext.pkg.clone(), ext);
+            let ext_ok = is_wasm(&ext) == wants_wasm;
+            let keep_old = match by_pkg.get(&ext.pkg) {
+                Some(old) => {
+                    let old_ok = is_wasm(old) == wants_wasm;
+                    (old_ok && !ext_ok) || (old_ok == ext_ok && old.code > ext.code)
                 }
+                None => false,
+            };
+            if !keep_old {
+                by_pkg.insert(ext.pkg.clone(), ext);
             }
         }
         self.repo_extensions = by_pkg.into_values().collect();
@@ -9592,6 +9602,10 @@ impl AppState {
             Some("no storage space")
         } else if has(&["unable to resolve", "unknownhost", "timeout", "timed out", "failed to connect", "connection", "network", "couldn't download", "broke off"]) {
             Some("no connection")
+        } else if has(&["no iphone version"]) {
+            Some("no iPhone version")
+        } else if has(&["newer version"]) {
+            Some("needs a newer app version")
         } else {
             None
         }
