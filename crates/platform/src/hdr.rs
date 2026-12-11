@@ -193,7 +193,7 @@ impl HdrOut {
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&canvas) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&frame.view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&gl.smooth) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(gl.smooth_sampler()) },
                 wgpu::BindGroupEntry { binding: 3, resource: self.params.as_entire_binding() },
             ],
         });

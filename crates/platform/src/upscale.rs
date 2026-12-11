@@ -14,6 +14,8 @@ pub enum Upscaler {
     Nis,
     /// Apple's MetalFX spatial upscaler, up to 4x per side (Macs); FSR elsewhere.
     MetalFx,
+    /// Apple's VideoToolbox AI low-latency super-resolution (macOS 26+ / iOS 26+); falls back to MetalFX / FSR.
+    AppleAi,
 }
 
 /// FSR's sharpening in stops (0 sharpest), the mpv version's default.
@@ -58,6 +60,8 @@ pub struct VideoUpscale {
     out: Option<(Target, PageTile)>,
     #[cfg(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim"))))]
     mfx: Option<super::MetalFx>,
+    #[cfg(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim"))))]
+    apple_ai: Option<super::AppleAiVideo>,
 }
 
 /// The picture formats: colour; NIS's brightness; NIS's edge weights.
@@ -128,6 +132,8 @@ impl VideoUpscale {
             out: None,
             #[cfg(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim"))))]
             mfx: None,
+            #[cfg(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim"))))]
+            apple_ai: None,
         }
     }
 
@@ -135,9 +141,17 @@ impl VideoUpscale {
     /// to draw (FSR stops at twice the size, MetalFX at four times; drawing it at `to` does
     /// the rest). The work is sent to the chip now, ahead of the frame that draws it.
     pub fn run(&mut self, gl: &Gl, src: &PageTile, size: (u32, u32), to: (u32, u32), how: Upscaler) -> &PageTile {
+        #[cfg(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim"))))]
+        let ai_pick = if how == Upscaler::AppleAi { super::apple_sr::pick_scale(size, to) } else { None };
+        #[cfg(not(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim")))))]
+        let ai_pick: Option<(f32, (u32, u32))> = None;
+
         let out_size = match how {
-            Upscaler::MetalFx if cfg!(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim")))) => (to.0.min(size.0 * METALFX_MAX_SCALE).max(1), to.1.min(size.1 * METALFX_MAX_SCALE).max(1)),
-            Upscaler::Fsr | Upscaler::MetalFx => (to.0.min(size.0 * FSR_MAX_SCALE).max(1), to.1.min(size.1 * FSR_MAX_SCALE).max(1)),
+            Upscaler::AppleAi if ai_pick.is_some() => ai_pick.unwrap().1,
+            Upscaler::MetalFx | Upscaler::AppleAi if cfg!(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim")))) => {
+                (to.0.min(size.0 * METALFX_MAX_SCALE).max(1), to.1.min(size.1 * METALFX_MAX_SCALE).max(1))
+            }
+            Upscaler::Fsr | Upscaler::MetalFx | Upscaler::AppleAi => (to.0.min(size.0 * FSR_MAX_SCALE).max(1), to.1.min(size.1 * FSR_MAX_SCALE).max(1)),
             Upscaler::Nis => (to.0.max(1), to.1.max(1)),
         };
         let nis = nis_strength(NIS_SHARPNESS);
@@ -162,12 +176,23 @@ impl VideoUpscale {
                 multiview_mask: None,
             });
             gl.queue.submit([enc.finish()]);
-            let tile = PageTile { bind: super::frame_bind(gl, &tex), tex: Some(tex.clone()) };
+            let tile = PageTile::from_texture(gl, tex.clone());
             self.out = Some((Target { tex, size: out_size }, tile));
         }
-        let Some(src_tex) = src.tex.as_ref() else { return &self.out.as_ref().unwrap().1 };
+        let Some(src_tex) = src.texture() else { return &self.out.as_ref().unwrap().1 };
         #[cfg(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim"))))]
-        if how == Upscaler::MetalFx {
+        if let Some((sf, _)) = ai_pick {
+            if self.apple_ai.as_ref().is_none_or(|m| m.from != size || (m.scale - sf).abs() > 1e-4 || m.to != out_size) {
+                self.apple_ai = super::AppleAiVideo::new(gl, size, sf);
+            }
+            if let Some(m) = &mut self.apple_ai
+                && m.run(gl, src_tex, &self.out.as_ref().unwrap().0.tex)
+            {
+                return &self.out.as_ref().unwrap().1;
+            }
+        }
+        #[cfg(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim"))))]
+        if matches!(how, Upscaler::MetalFx | Upscaler::AppleAi) {
             if self.mfx.as_ref().is_none_or(|m| (m.from, m.to) != (size, out_size)) {
                 self.mfx = super::MetalFx::new(gl, size, out_size);
             }
@@ -188,8 +213,8 @@ impl VideoUpscale {
                 self.pass(gl, &mut enc, &self.nis_edges, [&src_view, &luma, &src_view], &edges);
                 self.pass(gl, &mut enc, &self.nis, [&src_view, &luma, &edges], &out_view);
             }
-            // MetalFX lands here only away from a Mac, or where it wouldn't start.
-            Upscaler::Fsr | Upscaler::MetalFx => {
+            // MetalFX / AppleAi land here away from Apple hardware or when neither session could start.
+            Upscaler::Fsr | Upscaler::MetalFx | Upscaler::AppleAi => {
                 let mid = keep(&mut self.mid, gl, out_size, COLOUR, "fsr enlarged");
                 self.pass(gl, &mut enc, &self.easu, [&src_view, &src_view, &src_view], &mid);
                 self.pass(gl, &mut enc, &self.rcas, [&mid, &mid, &mid], &out_view);
@@ -211,7 +236,7 @@ impl VideoUpscale {
             layout: &self.layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(from[0]) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&gl.smooth) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(gl.smooth_sampler()) },
                 wgpu::BindGroupEntry { binding: 2, resource: self.params.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: self.coef.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(from[1]) },

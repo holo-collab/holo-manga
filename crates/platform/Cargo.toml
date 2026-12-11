@@ -4,11 +4,10 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+holo-glass-platform = { path = "../../../holo-glass/crates/platform" }
 manga-draw = { path = "../draw" }
 glow = "0.18"
 log = "0.4"
-memmap2 = "0.9"
-ab_glyph = "0.2.32"
 bytemuck = "1"
 wgpu = { version = "30", optional = true, default-features = false, features = ["std", "parking_lot", "vulkan", "dx12", "metal", "wgsl"] }
 pollster = { version = "0.4", optional = true }
@@ -16,9 +15,9 @@ pollster = { version = "0.4", optional = true }
 [features]
 # Android only: system properties that start the letter atlas small, cap it or make its growth fail,
 # to test it on a phone. Never in a normal build.
-debug-props = []
+debug-props = ["holo-glass-platform/debug-props"]
 # Draw with wgpu (Vulkan, DirectX 12, Metal) instead of OpenGL ES: the desktop app.
-wgpu = ["dep:wgpu", "dep:pollster"]
+wgpu = ["dep:wgpu", "dep:pollster", "holo-glass-platform/wgpu"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk-sys = "0.6"
@@ -30,6 +29,9 @@ libc = "0.2"
 objc2 = "0.6"
 objc2-metal = { version = "0.3", default-features = false, features = ["std", "MTLCommandQueue", "MTLCommandBuffer", "MTLDevice", "MTLPixelFormat", "MTLTexture", "MTLResource"] }
 objc2-metal-fx = { version = "0.3", default-features = false, features = ["std", "MTLFXSpatialScaler"] }
+
+[build-dependencies]
+cc = "1"
 
 [dev-dependencies]
 # The upscale_png example reads and writes pictures.

@@ -56,6 +56,8 @@ pub fn apply_platform(st: &mut AppState) {
     // Apple's upscaler is on the phone, not in the simulator (whose system has no MetalFX): the
     // simulator offers FSR and NIS only. A chip that lacks it falls back to FSR.
     st.metalfx = cfg!(all(target_os = "ios", not(target_abi = "sim")));
+    st.apple_ai_video = manga_platform::gpu::apple_ai_video_supported();
+    st.apple_ai_pages = holo_sharpen::apple_ai_image_supported();
     // The keyboard lets the page show through it, so the bottom bar is not drawn behind it.
     st.keyboard_shows_page = true;
     // The tall status area and the home indicator are washed to the screen's edges.

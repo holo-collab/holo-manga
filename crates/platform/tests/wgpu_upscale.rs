@@ -155,10 +155,12 @@ fn the_video_is_drawn_through_the_upscaler_once_one_is_chosen() {
 
 #[test]
 #[cfg(not(target_os = "macos"))]
-fn metalfx_is_fsr_away_from_a_mac() {
+fn metalfx_and_apple_ai_fall_back_to_fsr_away_from_a_mac() {
     let Some(gl) = gl() else { return };
     let src = picture(24, 8, |x, y| [(x * 10) as u8, (y * 30) as u8, 128]);
     let fsr = enlarge(&gl, &src, (24, 8), (48, 16), Some(Upscaler::Fsr));
     let mfx = enlarge(&gl, &src, (24, 8), (48, 16), Some(Upscaler::MetalFx));
+    let ai = enlarge(&gl, &src, (24, 8), (48, 16), Some(Upscaler::AppleAi));
     assert_eq!(fsr, mfx);
+    assert_eq!(fsr, ai);
 }

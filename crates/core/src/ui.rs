@@ -1745,8 +1745,12 @@ pub struct AppState {
     pub rtx_pages: bool,
     /// The video player makes in-between frames with NVIDIA's RTX Video Frame Generation.
     pub rtx_frames: bool,
-    /// The computer can run Apple's MetalFX upscaler (a Mac).
+    /// The computer can run Apple's MetalFX upscaler (a Mac or iPhone).
     pub metalfx: bool,
+    /// Apple (macOS 26+ / iOS 26+): VideoToolbox low-latency AI video upscaler is available.
+    pub apple_ai_video: bool,
+    /// Apple (macOS 26+ / iOS 26+): VideoToolbox 4x AI page upscaler is available.
+    pub apple_ai_pages: bool,
     /// Desktop: the name of the key that leaves big-screen mode, shown on the menu's Leave row
     /// ("" shows none).
     pub big_leave_key: &'static str,
@@ -2138,6 +2142,8 @@ impl AppState {
             rtx_pages: false,
             rtx_frames: false,
             metalfx: false,
+            apple_ai_video: false,
+            apple_ai_pages: false,
             big_leave_key: "",
             sharpen_device: None,
         }
@@ -4325,10 +4331,17 @@ impl AppState {
         self.desktop && self.rtx_pages && self.settings.sharpen_rtx
     }
 
+    /// Whether pages are sharpened by Apple's VideoToolbox AI super-resolution.
+    pub fn sharpen_with_apple(&self) -> bool {
+        self.apple_ai_pages && self.settings.sharpen_apple
+    }
+
     /// The page upscaler's short name.
     pub fn page_upscaler_name(&self) -> &'static str {
         if self.sharpen_with_rtx() {
             "NVIDIA RTX"
+        } else if self.sharpen_with_apple() {
+            "Apple AI"
         } else if self.settings.npu_model_realesrgan {
             "Real-ESRGAN"
         } else {
@@ -4336,29 +4349,34 @@ impl AppState {
         }
     }
 
-    /// Sets the page upscaler by its short name ("XLSR", "Real-ESRGAN" or "NVIDIA RTX"), saves
-    /// it and says which one it is.
+    /// Sets the page upscaler by its short name ("XLSR", "Real-ESRGAN", "NVIDIA RTX" or "Apple AI"),
+    /// saves it and says which one it is.
     pub(crate) fn set_page_upscaler(&mut self, name: &str, db: &MangaDb) {
         let s = &mut self.settings;
         match name {
-            "NVIDIA RTX" => s.sharpen_rtx = true,
-            "Real-ESRGAN" => (s.sharpen_rtx, s.npu_model_realesrgan) = (false, true),
-            _ => (s.sharpen_rtx, s.npu_model_realesrgan) = (false, false),
+            "NVIDIA RTX" => (s.sharpen_rtx, s.sharpen_apple) = (true, false),
+            "Apple AI" => (s.sharpen_apple, s.sharpen_rtx) = (true, false),
+            "Real-ESRGAN" => (s.sharpen_rtx, s.sharpen_apple, s.npu_model_realesrgan) = (false, false, true),
+            _ => (s.sharpen_rtx, s.sharpen_apple, s.npu_model_realesrgan) = (false, false, false),
         }
         let _ = db.save_settings(&self.settings);
         self.toast(match self.page_upscaler_name() {
             "NVIDIA RTX" => "Model: NVIDIA RTX Video Super Resolution",
+            "Apple AI" => "Model: Apple AI Super Resolution",
             "Real-ESRGAN" => "Model: Real-ESRGAN General x4v3",
             _ => "Model: XLSR 4x",
         });
     }
 
-    /// The next page upscaler: XLSR, Real-ESRGAN, and NVIDIA RTX where the computer has it and
-    /// has its files. Stepping steps over a greyed NVIDIA RTX; it never opens Add-ons.
+    /// The next page upscaler: XLSR, Real-ESRGAN, and NVIDIA RTX / Apple AI where supported.
+    /// Stepping steps over a greyed NVIDIA RTX; it never opens Add-ons.
     pub fn cycle_page_upscaler(&mut self, db: &MangaDb) {
         let mut all = vec!["XLSR", "Real-ESRGAN"];
         if self.desktop && self.rtx_pages && self.feature_blocked(Feature::RtxPages).is_none() {
             all.push("NVIDIA RTX");
+        }
+        if self.apple_ai_pages {
+            all.push("Apple AI");
         }
         let cur = all.iter().position(|n| *n == self.page_upscaler_name()).unwrap_or(0);
         self.set_page_upscaler(all[(cur + 1) % all.len()], db);
@@ -4374,6 +4392,7 @@ impl AppState {
             "gsr" => !self.desktop && phone_shaders,
             "rtx" => self.desktop && self.rtx_video,
             "metalfx" => self.metalfx,
+            "apple_ai" => self.apple_ai_video,
             _ => true,
         }
     }

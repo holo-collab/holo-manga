@@ -471,6 +471,9 @@ impl AppState {
         if self.desktop && self.rtx_pages {
             v.push("NVIDIA RTX");
         }
+        if self.apple_ai_pages {
+            v.push("Apple AI");
+        }
         v
     }
 

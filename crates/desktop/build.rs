@@ -45,6 +45,7 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=/EXPORT:NvOptimusEnablement,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:AmdPowerXpressRequestHighPerformance,DATA");
         // The program's own icon, which File Explorer and the taskbar show.
+        println!("cargo:rerun-if-changed=assets/holo-mark.rle");
         let dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
         match icon_resource(&dir) {
             Ok(res) => println!("cargo:rustc-link-arg-bins={}", res.display()),

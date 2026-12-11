@@ -76,6 +76,7 @@ pub fn app_upscaler(upscaler: &str) -> Option<manga_platform::gpu::Upscaler> {
         "fsr" | "gsr" => Some(Upscaler::Fsr),
         "nis" => Some(Upscaler::Nis),
         "metalfx" => Some(Upscaler::MetalFx),
+        "apple_ai" => Some(Upscaler::AppleAi),
         _ => None,
     }
 }
@@ -150,6 +151,8 @@ mod tests {
         assert_eq!(app_upscaler("nis"), Some(Upscaler::Nis));
         assert_eq!(app_upscaler("metalfx"), Some(Upscaler::MetalFx), "Apple's, on a Mac");
         assert_eq!(mpv_upscaler("metalfx"), "off");
+        assert_eq!(app_upscaler("apple_ai"), Some(Upscaler::AppleAi), "Apple VideoToolbox AI");
+        assert_eq!(mpv_upscaler("apple_ai"), "off");
         assert_eq!(app_upscaler("anime4k"), None, "mpv runs Anime4K");
         assert_eq!(app_upscaler("rtx"), None);
         assert_eq!(app_upscaler("off"), None);

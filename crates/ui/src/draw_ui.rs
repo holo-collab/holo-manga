@@ -1862,64 +1862,21 @@ fn draw_person_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
 
 pub(crate) use crate::parts::draw_check_circle as draw_check_circle_icon;
 
+const fn tab_shape(t: MainTab) -> holo_glass::icons::TabShape {
+    match t {
+        MainTab::Library => holo_glass::icons::TabShape::Books,
+        MainTab::Updates => holo_glass::icons::TabShape::Bell,
+        MainTab::History => holo_glass::icons::TabShape::Clock,
+        MainTab::Browse => holo_glass::icons::TabShape::Compass,
+        MainTab::More => holo_glass::icons::TabShape::Dots,
+    }
+}
+
 /// A tab's icon, drawn as the boards draw it: a 22 dp outline icon (stroke 1.9 on a 24 grid,
 /// round ends), the three dots of More filled. `iy` is the top of the icon's old 16 dp
 /// glyph; the 22 dp box is centred on it.
 pub(crate) fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: f32, col: Rgba, modern: bool) {
-    let k = 22.0 * d / 24.0;
-    let (ox, oy) = (cx - 11.0 * d, iy - 3.0 * d);
-    let w = 1.9 * k;
-    // Polyline through points on the 24 grid.
-    let line = |batch: &mut Batch, pts: &[(f32, f32)]| {
-        for p in pts.windows(2) {
-            batch.stroke(ox + p[0].0 * k, oy + p[0].1 * k, ox + p[1].0 * k, oy + p[1].1 * k, w, col);
-        }
-    };
-    // An arc of a circle (angles in degrees, y down), as short strokes.
-    let arc = |batch: &mut Batch, (cx_, cy_, r): (f32, f32, f32), a0: f32, a1: f32| {
-        let n = 10;
-        let mut prev = None;
-        for i in 0..=n {
-            let a = (a0 + (a1 - a0) * i as f32 / n as f32).to_radians();
-            let p = (cx_ + r * a.cos(), cy_ + r * a.sin());
-            if let Some(q) = prev {
-                line(batch, &[q, p]);
-            }
-            prev = Some(p);
-        }
-    };
-    match t {
-        // Modern: books on a shelf, and a bell with a soft rim.
-        MainTab::Library if modern => crate::round_icons::library_tab(&mut crate::round_icons::Pen { batch, ox, oy, k, w, col }),
-        MainTab::Updates if modern => crate::round_icons::bell_tab(&mut crate::round_icons::Pen { batch, ox, oy, k, w, col }),
-        MainTab::Library => {
-            // The book: its page block and the foot of its cover.
-            batch.outline_raw(Rect::new(ox + 4.0 * k, oy + 3.0 * k, 15.0 * k, 16.0 * k), col, 2.0 * k, w);
-            line(batch, &[(4.0, 19.5), (5.0, 21.3), (6.6, 19.2)]);
-            line(batch, &[(8.0, 7.0), (15.0, 7.0)]);
-        }
-        MainTab::Updates => {
-            // The bell: dome, flared sides, rim, and the clapper.
-            arc(batch, (12.0, 8.0, 6.0), 180.0, 360.0);
-            line(batch, &[(18.0, 8.0), (18.6, 11.5), (19.6, 14.8), (21.0, 17.0), (3.0, 17.0), (4.4, 14.8), (5.4, 11.5), (6.0, 8.0)]);
-            arc(batch, (12.0, 19.1, 1.9), 180.0, 0.0);
-        }
-        MainTab::History => {
-            batch.outline_raw(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
-            line(batch, &[(12.0, 7.0), (12.0, 12.0), (15.0, 14.0)]);
-        }
-        MainTab::Browse => {
-            batch.outline_raw(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
-            line(batch, &[(15.5, 8.5), (13.5, 13.5), (8.5, 15.5), (10.5, 10.5), (15.5, 8.5)]);
-        }
-        // Three filled dots. Modern's are the glass icons' (radius 1.8); Classic keeps its 1.7.
-        MainTab::More if modern => glass::draw_dots(batch, cx, iy + 8.0 * d, 22.0 * d, col),
-        MainTab::More => {
-            for x in [5.0, 12.0, 19.0] {
-                batch.circle(ox + x * k, oy + 12.0 * k, 1.7 * k, col);
-            }
-        }
-    }
+    holo_glass::icons::draw_tab_icon(batch, tab_shape(t), cx, iy, d, col, modern);
 }
 
 /// A tab's icon as the glass tab bars draw it: a filled shape (our own drawings, in the manner of
@@ -1927,13 +1884,7 @@ pub(crate) fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: 
 /// compass's needle are cut out of the fill, so the bar's glass shows through them. The labelled
 /// side panel keeps `draw_tab_icon`'s outlines.
 pub(crate) fn draw_tab_icon_filled(batch: &mut Batch, t: MainTab, cx: f32, cy: f32, d: f32, size_dp: f32, col: Rgba) {
-    if !glass::round_icons() {
-        // Classic: its own outline icons (a few strokes each), not the filled drawings.
-        let dd = d * size_dp / BAR_ICON_FILLED_DP;
-        draw_tab_icon(batch, t, cx, cy - 8.0 * dd, dd, col, false);
-        return;
-    }
-    crate::filled_icons::draw(batch, t, cx, cy, size_dp * d, col);
+    holo_glass::icons::draw_tab_icon_filled(batch, tab_shape(t), cx, cy, d, size_dp, col, glass::round_icons());
 }
 
 pub(crate) fn draw_subpage_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, _screen: (i32, i32)) {
@@ -2124,7 +2075,7 @@ fn draw_glass_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
 }
 
 /// How wide the phone's bottom bar draws its filled icons.
-pub(crate) const BAR_ICON_FILLED_DP: f32 = 26.0;
+pub(crate) use holo_glass::icons::BAR_ICON_FILLED_DP;
 
 /// How wide the rail's filled icons are drawn: a round one is about 23 dp across, like Apple's.
 const RAIL_ICON_DP: f32 = 27.0;

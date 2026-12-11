@@ -8,9 +8,7 @@
 
 use super::*;
 
-/// The width of the strip at each side edge that Android keeps for Back when the phone has
-/// not said how wide it is (about what the system's own gesture uses).
-const GESTURE_STRIP_DP: f32 = 24.0;
+use holo_glass::modal::GESTURE_STRIP_DP;
 
 /// Everything the app can open over a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

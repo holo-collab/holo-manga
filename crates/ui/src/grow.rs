@@ -10,7 +10,7 @@
 use crate::draw_ui::bg;
 use crate::glass::{self, Fill};
 use crate::palette::{palette, Palette};
-use manga_core::motion::{MenuShape, MENU_DRAWN_FROM};
+use manga_core::motion::MENU_DRAWN_FROM;
 use manga_core::ui::{AppState, PanelKind, PopView};
 use manga_draw::batch::{Batch, Instance};
 use manga_draw::Rect;
@@ -51,25 +51,8 @@ pub(crate) fn page_frame(st: &AppState) -> Frame<'static> {
     Frame { pal: palette(st), fill: crate::draw_ui::control_glass(st), under: bg(st) }
 }
 
-/// One piece of content at the glass's moment: carried along by (`dx`, `dy`), faded by `a` and
-/// by how far the glass `m` has come over it. None when nothing of it shows.
-pub(crate) fn content_at(mut i: Instance, dx: f32, dy: f32, m: Rect, a: f32) -> Option<Instance> {
-    i.rect[0] += dx;
-    i.rect[1] += dy;
-    let rect = Rect::new(i.rect[0], i.rect[1], i.rect[2], i.rect[3]);
-    let k = a * crate::title_draw::line_covered(m, rect);
-    if k <= 0.004 {
-        return None;
-    }
-    for c in &mut i.color {
-        *c *= k;
-    }
-    Some(i)
-}
-
-fn live_of(shape: &MenuShape) -> manga_draw::glass::Live {
-    manga_draw::glass::Live { materialise: shape.materialise, thickness: shape.thickness, ..Default::default() }
-}
+/// One piece of content at the glass's moment and live state from `holo-glass`.
+pub(crate) use holo_glass::overlays::grow::{content_at, live_of};
 
 /// Puts the grown panel round what the page drew from `from` to now (nothing drawn there means
 /// the panel is closing: its kept content is replayed). Call once a frame while `view` is

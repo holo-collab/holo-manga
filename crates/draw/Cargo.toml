@@ -4,5 +4,4 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
-ab_glyph = "0.2.32"
-bytemuck = { version = "1", features = ["derive"] }
+holo-glass-draw = { path = "../../../holo-glass/crates/draw" }

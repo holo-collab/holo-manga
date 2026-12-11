@@ -172,7 +172,9 @@ fn sharpen_model(st: &manga_core::ui::AppState, realesrgan: bool) -> sharpen::Mo
         let data = data_dir();
         return if rtx_files::ready(&data) { sharpen::Model::Rtx(rtx_files::libs(&data)) } else { sharpen::Model::RealEsrgan };
     }
-    let _ = st;
+    if st.sharpen_with_apple() {
+        return sharpen::Model::AppleAi;
+    }
     if realesrgan { sharpen::Model::RealEsrgan } else { sharpen::Model::Xlsr }
 }
 
@@ -412,25 +414,31 @@ fn hide_from_capture(window: &Window, on: bool) {
     let _ = (window, on);
 }
 
-/// The window's small and big pictures: the program file's own icon at 24 and 48 pixels, the
-/// drawn picture when the file has none.
+/// The window's small and big pictures for the given system theme (`dark`).
 #[cfg(windows)]
-fn windows_icons() -> (Option<winit::window::Icon>, Option<winit::window::Icon>) {
-    use winit::dpi::PhysicalSize;
-    use winit::platform::windows::IconExtWindows;
-    let from_file = |n: u32| winit::window::Icon::from_resource(1, Some(PhysicalSize::new(n, n))).ok();
-    let small = from_file(24).or_else(|| winit::window::Icon::from_rgba(icon::rgba(64), 64, 64).ok());
-    let big = from_file(48).or_else(|| winit::window::Icon::from_rgba(icon::rgba(256), 256, 256).ok());
+fn windows_icons(dark: bool) -> (Option<winit::window::Icon>, Option<winit::window::Icon>) {
+    let small = winit::window::Icon::from_rgba(icon::rgba_themed(dark, 24), 24, 24).ok();
+    let big = winit::window::Icon::from_rgba(icon::rgba_themed(dark, 48), 48, 48).ok();
     (small, big)
 }
 
-/// Gives the window its pictures again, which makes the task bar look at them again.
+/// Gives the window its themed pictures again, which makes the task bar look at them again.
 #[cfg(windows)]
-fn set_window_pictures_again(window: &Window) {
+fn set_window_pictures_again(window: &Window, dark: bool) {
     use winit::platform::windows::WindowExtWindows;
-    let (small, big) = windows_icons();
+    let (small, big) = windows_icons(dark);
     window.set_window_icon(small);
     window.set_taskbar_icon(big);
+}
+
+/// Updates the running window (and taskbar on Windows) icon when the system light/dark theme is known.
+fn apply_themed_window_icons(window: &Window, dark: bool) {
+    #[cfg(windows)]
+    set_window_pictures_again(window, dark);
+    #[cfg(target_os = "linux")]
+    window.set_window_icon(winit::window::Icon::from_rgba(icon::rgba_themed(dark, 64), 64, 64).ok());
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = (window, dark);
 }
 
 /// The desktop's open-source licenses page, made by `tools/gen-licenses.py --desktop`.
@@ -677,7 +685,7 @@ impl Gfx {
         #[cfg(windows)]
         let attrs = {
             use winit::platform::windows::WindowAttributesExtWindows;
-            let (small, big) = windows_icons();
+            let (small, big) = windows_icons(true);
             WindowAttributesExtWindows::with_taskbar_icon(attrs.with_window_icon(small), big)
         };
         // Wayland names the app (for the task bar and a .desktop file) instead of taking an icon.
@@ -1542,6 +1550,9 @@ impl App {
         let dark = theme.map(|t| t == winit::window::Theme::Dark).unwrap_or(self.state.system_dark);
         let lang = sys_locale::get_locale().unwrap_or_else(|| "en".into());
         self.state.on_system_look(dark, &lang);
+        if let Some(g) = self.gfx.as_ref() {
+            apply_themed_window_icons(&g.window, dark);
+        }
         self.dirty = true;
     }
 
@@ -2027,7 +2038,7 @@ impl App {
         #[cfg(windows)]
         if !self.pictures_resent {
             self.pictures_resent = true;
-            set_window_pictures_again(&g.window);
+            set_window_pictures_again(&g.window, self.state.system_dark);
         }
         if let Some(file) = self.shot.take() {
             save_shot(&g.gl, (w, h), &file);
@@ -2972,6 +2983,8 @@ fn main() {
     state.big.input.trace = log::log_enabled!(log::Level::Debug);
     state.desktop = true;
     state.metalfx = cfg!(target_os = "macos");
+    state.apple_ai_video = manga_platform::gpu::apple_ai_video_supported();
+    state.apple_ai_pages = sharpen::apple_ai_image_supported();
     state.big_leave_key = input::leave_key_label(cfg!(target_os = "macos"));
     reduce_motion::ask(&window_send);
     pad::start(window_send.clone());

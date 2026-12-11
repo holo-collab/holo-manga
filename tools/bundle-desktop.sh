@@ -162,7 +162,17 @@ if [ "$os" = macos ]; then
     rm -rf "$app" && mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
     cp "$out" "$app/Contents/MacOS/holo-desktop"
     cp "$mpv_dir"/*.dylib "$app/Contents/Frameworks/"
-    "$out" --write-icns="$app/Contents/Resources/AppIcon.icns"
+    if xcrun --find actool >/dev/null 2>&1 && [ -d "$root/desktop/macos/Assets.xcassets" ]; then
+        xcrun actool "$root/desktop/macos/Assets.xcassets" \
+            --compile "$app/Contents/Resources" \
+            --platform macosx \
+            --minimum-deployment-target 11.0 \
+            --app-icon AppIcon \
+            --output-partial-info-plist "$stage/icon-partial.plist" >/dev/null
+        rm -f "$stage/icon-partial.plist"
+    else
+        "$out" --write-icns="$app/Contents/Resources/AppIcon.icns"
+    fi
     cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -173,6 +183,7 @@ if [ "$os" = macos ]; then
     <key>CFBundleIdentifier</key><string>dev.mangareader.holo</string>
     <key>CFBundleExecutable</key><string>holo-desktop</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundleIconName</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>

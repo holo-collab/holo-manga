@@ -11,6 +11,7 @@ fn main() {
         "fsr" => Some(Upscaler::Fsr),
         "nis" => Some(Upscaler::Nis),
         "metalfx" => Some(Upscaler::MetalFx),
+        "apple_ai" => Some(Upscaler::AppleAi),
         _ => None,
     };
     let img = image::open(&a[2]).expect("a picture").to_rgba8();

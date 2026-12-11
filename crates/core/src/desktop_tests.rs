@@ -689,15 +689,42 @@ fn apples_metalfx_is_a_video_upscaler_on_a_mac_or_an_iphone() {
     };
     let mut pc = library(true, 1280.0);
     assert!(!offered(&mut pc).contains(&"metalfx".to_string()));
+    assert!(!offered(&mut pc).contains(&"apple_ai".to_string()));
     let mut mac = library(true, 1280.0);
     mac.metalfx = true;
-    assert!(offered(&mut mac).contains(&"metalfx".to_string()));
+    mac.apple_ai_video = true;
+    let mac_list = offered(&mut mac);
+    assert!(mac_list.contains(&"metalfx".to_string()));
+    assert!(mac_list.contains(&"apple_ai".to_string()));
     assert_eq!(crate::model::player_upscaler_name("metalfx"), "Apple MetalFX");
+    assert_eq!(crate::model::player_upscaler_name("apple_ai"), "Apple AI");
     let mut phone = library(false, 1080.0);
     phone.metalfx = true;
-    assert!(offered(&mut phone).contains(&"metalfx".to_string()), "an iPhone's player offers it where the app says it can");
+    phone.apple_ai_video = true;
+    let phone_list = offered(&mut phone);
+    assert!(phone_list.contains(&"metalfx".to_string()), "an iPhone's player offers it where the app says it can");
+    assert!(phone_list.contains(&"apple_ai".to_string()), "an iPhone's player offers Apple AI where supported");
     phone.metalfx = false;
-    assert!(!offered(&mut phone).contains(&"metalfx".to_string()), "and not where it can't");
+    phone.apple_ai_video = false;
+    let plain_phone = offered(&mut phone);
+    assert!(!plain_phone.contains(&"metalfx".to_string()), "and not where it can't");
+    assert!(!plain_phone.contains(&"apple_ai".to_string()));
+}
+
+#[test]
+fn apple_ai_is_a_page_upscaler_on_supported_apple_devices_and_persists() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = library(false, 1080.0);
+    st.settings.npu_model_realesrgan = true;
+    st.apple_ai_pages = true;
+    let (opts, _) = st.choice_options(crate::ui::Choice::PageUpscaler);
+    assert_eq!(opts, vec!["XLSR", "Real-ESRGAN", "Apple AI"]);
+    st.cycle_page_upscaler(&db);
+    assert_eq!(st.page_upscaler_name(), "Apple AI");
+    assert!(db.load_settings().sharpen_apple, "saved");
+    st.cycle_page_upscaler(&db);
+    assert_eq!(st.page_upscaler_name(), "XLSR");
+    assert!(!db.load_settings().sharpen_apple, "cleared when switching away");
 }
 
 /// A computer window `win` points wide showing `screen` (a tab, or a page opened from one).

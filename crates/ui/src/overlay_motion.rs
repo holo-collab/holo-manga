@@ -4,17 +4,15 @@
 //! as it is drawn, the closing one from its last frame (its state is already gone).
 
 use crate::palette::palette;
+use holo_glass::overlays::overlay_motion::{
+    at_form, at_form_with, bounds, has_glass_body, style_of, Style,
+};
+#[cfg(test)]
+use holo_glass::overlays::overlay_motion::FORM_FROM;
+pub(crate) use holo_glass::overlays::overlay_motion::{fade, fade_range};
 use manga_core::ui::AppState;
 use manga_draw::batch::{Batch, Instance};
 use std::cell::RefCell;
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Style {
-    /// Rises from the bottom edge.
-    Sheet,
-    /// Forms where it is: grows a little from its middle while it fades in.
-    Form,
-}
 
 #[derive(Default)]
 struct Layer {
@@ -28,137 +26,8 @@ thread_local! {
     static LIBRARY_PILL: RefCell<Layer> = RefCell::new(Layer::default());
 }
 
-/// How far a form-in-place thing starts from its full size.
-const FORM_FROM: f32 = 0.94;
-
-fn is_dim(i: &Instance, w: f32, h: f32) -> bool {
-    i.rect[2] >= w * 0.98 && i.rect[3] >= h * 0.98
-}
-
-/// The box round everything but the dim: (left, top, right, bottom).
-fn bounds(items: &[Instance], w: f32, h: f32) -> Option<[f32; 4]> {
-    let mut b: Option<[f32; 4]> = None;
-    for i in items.iter().filter(|i| !is_dim(i, w, h) && i.rect[2] > 0.0 && i.rect[3] > 0.0) {
-        let r = [i.rect[0], i.rect[1], i.rect[0] + i.rect[2], i.rect[1] + i.rect[3]];
-        b = Some(match b {
-            None => r,
-            Some(o) => [o[0].min(r[0]), o[1].min(r[1]), o[2].max(r[2]), o[3].max(r[3])],
-        });
-    }
-    b
-}
-
-/// A sheet is what reaches the bottom of the screen; the rest forms in place.
-fn style_of(items: &[Instance], st: &AppState, force_form: bool) -> Style {
-    if force_form {
-        return Style::Form;
-    }
-    let (w, h) = (st.width, st.height);
-    match bounds(items, w, h) {
-        Some(b) if b[3] >= h - st.bot_ins - 24.0 * st.density && b[1] > h * 0.25 => Style::Sheet,
-        _ => Style::Form,
-    }
-}
-
-/// How much of the glass body (blur, tint, light edge, shadow) is there at `form`: it forms first.
-fn body_of(form: f32) -> f32 {
-    manga_core::motion::sstep(0.0, 0.6, form)
-}
-
-/// How much of what is written or drawn on the body (words, buttons, icons) is there: it arrives
-/// only once the body is whole, and on leaving goes first. Never a frame of readable words over
-/// a page still showing sharp through half-formed glass.
-fn words_of(form: f32) -> f32 {
-    manga_core::motion::sstep(0.65, 1.0, form)
-}
-
-/// The glass body of the overlay: its big piece of glass (not a button) and the shadow under it.
-fn is_body(i: &Instance, b: [f32; 4]) -> bool {
-    let area = |w: f32, h: f32| w.max(0.0) * h.max(0.0);
-    let glass = i.params[3] == manga_draw::batch::KIND_GLASS && area(i.rect[2], i.rect[3]) >= 0.5 * area(b[2] - b[0], b[3] - b[1]);
-    let shadow = i.params[3] == manga_draw::batch::KIND_SHAPE && i.params[2] > 0.0 && i.params[1] == 0.0;
-    glass || shadow
-}
-
-/// The overlay has a body of real (blurring) glass: the page shows through it.
-fn has_glass_body(items: &[Instance], b: [f32; 4]) -> bool {
-    items.iter().any(|i| is_real_glass(i) && is_body(i, b))
-}
-
-/// `i` as it is at `form` (0 gone, 1 whole), every piece fading together.
-fn at_form(i: Instance, form: f32, style: Style, reduced: bool, b: [f32; 4], w: f32, h: f32) -> Instance {
-    at_form_with(i, form, style, reduced, b, w, h, false)
-}
-
-/// `at_form`; with `stagger` (the overlay's body is real glass, which the page shows through)
-/// the body forms first and the words and buttons come after it.
-#[allow(clippy::too_many_arguments)]
-fn at_form_with(mut i: Instance, form: f32, style: Style, reduced: bool, b: [f32; 4], w: f32, h: f32, stagger: bool) -> Instance {
-    let dim = is_dim(&i, w, h);
-    let mut sheet = false;
-    if !reduced && !dim {
-        match style {
-            Style::Sheet => {
-                // The sheet itself does not fade: it rises (its edge is the first thing seen).
-                i.rect[1] += (1.0 - form) * (h - b[1]);
-                sheet = true;
-            }
-            Style::Form => {
-                let s = FORM_FROM + (1.0 - FORM_FROM) * form;
-                let (cx, cy) = ((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5);
-                i.rect[0] = cx + (i.rect[0] - cx) * s;
-                i.rect[1] = cy + (i.rect[1] - cy) * s;
-                i.rect[2] *= s;
-                i.rect[3] *= s;
-                i.params[0] *= s;
-            }
-        }
-    }
-    let a = if sheet {
-        1.0
-    } else if dim || !stagger {
-        form
-    } else if is_body(&i, b) {
-        body_of(form)
-    } else {
-        words_of(form)
-    };
-    fade(i, a)
-}
-
-/// `i` at `a` (0 gone, 1 whole) where it stands. Real glass forms the way glass does: the shader
-/// eases in its bend, tint and light edge (`materialise`) and, for a pane, the blurred body
-/// itself (`params[1]`, how much of the body is held back), so the pane does not pop in whole
-/// on the first frame. Everything else (and flat glass, which also scales its light edge) fades
-/// by its colour.
-pub(crate) fn fade(mut i: Instance, a: f32) -> Instance {
-    if i.params[3] == manga_draw::batch::KIND_GLASS {
-        // Glass's light edge is added by the shader on top of its colour, so every kind of glass
-        // scales it by `materialise` (flat glass also fades its colour, below).
-        i.uv[1] *= a;
-        if is_real_glass(&i) {
-            if i.params[2] < 0.5 {
-                i.params[1] = 1.0 - a;
-            }
-            return i;
-        }
-    }
-    for c in &mut i.color {
-        *c *= a;
-    }
-    i
-}
-
-/// What was drawn in `from..to` (a page's bars), forming or leaving in place at `a`.
-pub(crate) fn fade_range(batch: &mut Batch, from: usize, to: usize, a: f32) {
-    if a < 0.999 && to > from {
-        batch.map_range(from, to, |i| fade(i, a));
-    }
-}
-
-/// Glass that bends and blurs the page behind it (not the flat twin, which fades by colour).
-fn is_real_glass(i: &Instance) -> bool {
-    i.params[3] == manga_draw::batch::KIND_GLASS && i.extra[2] < 0.5
+fn screen_of(st: &AppState) -> holo_glass::screen::Screen {
+    holo_glass::screen::Screen { w: st.width, h: st.height, d: st.density, top_ins: st.top_ins, bot_ins: st.bot_ins, keyboard_h: 0.0 }
 }
 
 fn run(layer: &'static std::thread::LocalKey<RefCell<Layer>>, batch: &mut Batch, st: &AppState, from: usize, to: usize, form: f32, force_form: bool) {
@@ -169,7 +38,7 @@ fn run(layer: &'static std::thread::LocalKey<RefCell<Layer>>, batch: &mut Batch,
         if live {
             l.last.clear();
             l.last.extend_from_slice(batch.range(from, to));
-            l.style = Some(style_of(&l.last, st, force_form));
+            l.style = Some(style_of(&l.last, &screen_of(st), force_form));
         }
         if live && form >= 0.999 {
             return;
@@ -233,11 +102,12 @@ mod tests {
     #[test]
     fn what_reaches_the_bottom_is_a_sheet_and_the_rest_forms_in_place() {
         let st = state();
+        let sc = screen_of(&st);
         let sheet = drawn(Rect::new(0.0, 1500.0, 1080.0, 900.0));
         let dialog = drawn(Rect::new(100.0, 900.0, 880.0, 500.0));
-        assert_eq!(style_of(sheet.instances(), &st, false), Style::Sheet);
-        assert_eq!(style_of(dialog.instances(), &st, false), Style::Form);
-        assert_eq!(style_of(sheet.instances(), &st, true), Style::Form, "the pill is never a sheet");
+        assert_eq!(style_of(sheet.instances(), &sc, false), Style::Sheet);
+        assert_eq!(style_of(dialog.instances(), &sc, false), Style::Form);
+        assert_eq!(style_of(sheet.instances(), &sc, true), Style::Form, "the pill is never a sheet");
     }
 
     #[test]

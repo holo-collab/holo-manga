@@ -647,13 +647,8 @@ fn menu_icon(act: TitleAct) -> Option<LineIcon> {
     })
 }
 
-/// How much of a line the growing glass `m` has come under, 0 to 1: a line shows once the glass
-/// has grown under it (never words hanging below the glass), and nothing hangs out of its
-/// sides either.
-pub(crate) fn line_covered(m: Rect, rect: Rect) -> f32 {
-    let covered = ((m.y + m.h - (rect.y + rect.h * 0.55)) / (rect.h * 0.45)).clamp(0.0, 1.0);
-    covered * ((m.x + m.w - (rect.x + rect.w * 0.9)) / (rect.w * 0.1)).clamp(0.0, 1.0) * ((rect.x + rect.w * 0.1 - m.x) / (rect.w * 0.1)).clamp(0.0, 1.0)
-}
+/// How much of a line the growing glass `m` has come under, 0 to 1.
+pub(crate) use holo_glass::overlays::grow::line_covered;
 
 /// One line of the shared glass menu, whoever opened it.
 pub(crate) struct GlassLine {

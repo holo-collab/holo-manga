@@ -20,8 +20,8 @@ case $kind in device) min=${IOS_MIN:-16.0} ;; *) min=${IOS_MIN:-15.0} ;; esac
 id=${IOS_BUNDLE_ID:-dev.holomanga.ios.probe}
 root=$(cd "$(dirname "$0")/.." && pwd)
 case $kind in
-sim) triple=aarch64-apple-ios-sim; platform=iPhoneSimulator ;;
-device) triple=aarch64-apple-ios; platform=iPhoneOS ;;
+sim) triple=aarch64-apple-ios-sim; platform=iPhoneSimulator; sdk_platform=iphonesimulator ;;
+device) triple=aarch64-apple-ios; platform=iPhoneOS; sdk_platform=iphoneos ;;
 *) echo "sim or device" >&2; exit 2 ;;
 esac
 export IPHONEOS_DEPLOYMENT_TARGET=$min
@@ -40,6 +40,15 @@ if [ -n "${IOS_FONTS:-}" ]; then
     mkdir -p "$app/fonts"
     cp "$IOS_FONTS"/*.ttf "$IOS_FONTS"/*.otf "$app/fonts/" 2>/dev/null || true
 fi
+if xcrun --find actool >/dev/null 2>&1 && [ -d "$root/ios/Assets.xcassets" ]; then
+    xcrun actool "$root/ios/Assets.xcassets" \
+        --compile "$app" \
+        --platform "$sdk_platform" \
+        --minimum-deployment-target "$min" \
+        --app-icon AppIcon \
+        --output-partial-info-plist "$app/.icon-partial.plist" >/dev/null
+    rm -f "$app/.icon-partial.plist"
+fi
 cat > "$app/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -52,6 +61,8 @@ cat > "$app/Info.plist" <<PLIST
 <key>CFBundleShortVersionString</key><string>0.0.2-beta</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>CFBundleIcons</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>AppIcon60x60</string></array><key>CFBundleIconName</key><string>AppIcon</string></dict></dict>
+<key>CFBundleIcons~ipad</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>AppIcon60x60</string><string>AppIcon76x76</string></array><key>CFBundleIconName</key><string>AppIcon</string></dict></dict>
 <key>CFBundleSupportedPlatforms</key><array><string>$platform</string></array>
 <key>MinimumOSVersion</key><string>$min</string>
 <key>UIDeviceFamily</key><array><integer>1</integer></array>

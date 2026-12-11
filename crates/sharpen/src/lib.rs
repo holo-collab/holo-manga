@@ -2,7 +2,13 @@
 //! General, slower and finer) in ONNX form, run a square at a time on the graphics card
 //! through holo-infer. Without a real card pages aren't sharpened.
 
+mod apple_sr;
 use std::collections::VecDeque;
+
+/// True when Apple VideoToolbox 4x AI image super-resolution is supported on this device.
+pub fn apple_ai_image_supported() -> bool {
+    apple_sr::supported()
+}
 
 /// Squares of this many pixels go through the model, overlapping by `OVERLAP` so the joins
 /// don't show.
@@ -23,6 +29,8 @@ pub enum Model {
     /// NVIDIA's RTX Video Super Resolution, from the libraries in this folder (Linux, Windows).
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     Rtx(std::path::PathBuf),
+    /// Apple VideoToolbox 4x AI image super-resolution (macOS 26+ / iOS 26+); falls back to Real-ESRGAN.
+    AppleAi,
 }
 
 /// Holds the model in use, opened on first use.
@@ -36,6 +44,9 @@ pub struct Sharpener {
     /// NVIDIA's upscaler, once opened; or why it couldn't be.
     #[cfg(any(target_os = "linux", windows))]
     rtx: Option<Result<holo_rtx_player::page::PageUpscaler, String>>,
+    /// Apple VideoToolbox AI upscaler, once opened; or why it couldn't be.
+    #[cfg(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim"))))]
+    apple_sr: Option<Result<apple_sr::AppleSr, String>>,
 }
 
 impl Sharpener {
@@ -48,6 +59,8 @@ impl Sharpener {
             device: None,
             #[cfg(any(target_os = "linux", windows))]
             rtx: None,
+            #[cfg(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim"))))]
+            apple_sr: None,
         }
     }
 
@@ -83,6 +96,12 @@ impl Sharpener {
             Model::RealEsrgan => true,
             Model::Rtx(libs) => {
                 if let Some(page) = self.upscale_rtx(w, h, rgba, libs) {
+                    return Some(page);
+                }
+                true
+            }
+            Model::AppleAi => {
+                if let Some(page) = self.upscale_apple(w, h, rgba) {
                     return Some(page);
                 }
                 true
@@ -148,12 +167,56 @@ impl Sharpener {
         None
     }
 
+    #[cfg(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim"))))]
+    fn upscale_apple(&mut self, w: u32, h: u32, rgba: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+        let small;
+        let (w, h, src) = if w.max(h) > 1536 {
+            let s = 1536.0 / w.max(h) as f32;
+            let (nw, nh) = (((w as f32 * s).round() as u32).max(1), ((h as f32 * s).round() as u32).max(1));
+            let img = image::RgbaImage::from_raw(w, h, rgba[..(w * h * 4) as usize].to_vec())?;
+            small = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
+            (nw, nh, small.as_raw().as_slice())
+        } else {
+            (w, h, rgba)
+        };
+        let sess = match self.apple_sr.get_or_insert_with(|| apple_sr::AppleSr::open(TILE)) {
+            Ok(s) => s,
+            Err(e) => {
+                log::warn!("Apple AI super-resolution unavailable: {e}");
+                return None;
+            }
+        };
+        let t = std::time::Instant::now();
+        let mut run = |tile: &[u8], tw: usize, th: usize| sess.run_tile(tile, tw, th).map_err(anyhow::Error::msg);
+        match upscale_tiled(&mut run, w as usize, h as usize, src, TILE, OVERLAP) {
+            Ok(big) => {
+                log::debug!("Apple AI sharpened a {w}x{h} page in {} ms", t.elapsed().as_millis());
+                self.device = Some("Apple AI Super Resolution".into());
+                Some((w * SCALE as u32, h * SCALE as u32, big))
+            }
+            Err(e) => {
+                log::warn!("Apple AI couldn't enlarge a {w}x{h} page: {e:#}");
+                self.apple_sr = None;
+                None
+            }
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim")))))]
+    fn upscale_apple(&mut self, _: u32, _: u32, _: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+        None
+    }
+
     /// Closes the model to give its memory back.
     pub fn idle(&mut self) {
         self.model = None;
         #[cfg(any(target_os = "linux", windows))]
         if let Some(Ok(up)) = &mut self.rtx {
             up.release();
+        }
+        #[cfg(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim"))))]
+        {
+            self.apple_sr = None;
         }
     }
 }
@@ -428,6 +491,39 @@ pub(crate) mod tests {
         };
         let got = s.upscale(w, h, &rgba, &Model::Rtx("/no/such/folder".into())).expect("sharpened anyway");
         assert_eq!(got, want);
+    }
+
+    /// Away from macOS 26+ / iOS 26+ (or when Apple AI isn't supported), AppleAi falls back
+    /// cleanly to Real-ESRGAN.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn pages_fall_back_to_real_esrgan_when_apple_ai_cant_run() {
+        let (w, h) = (240u32, 160u32);
+        let rgba: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i / 7 % 253) as u8, (i * 3 % 255) as u8, 255]).collect();
+        let mut s = Sharpener::new();
+        let Some(want) = s.upscale(w, h, &rgba, &Model::RealEsrgan) else {
+            eprintln!("no graphics driver here: skipped");
+            return;
+        };
+        let got = s.upscale(w, h, &rgba, &Model::AppleAi).expect("sharpened anyway");
+        assert_eq!(got, want);
+    }
+
+    /// On macOS 26+ / iOS 26+ hardware with Apple AI SR support, Model::AppleAi enlarges 4x.
+    #[cfg(any(target_os = "macos", all(target_os = "ios", not(target_abi = "sim"))))]
+    #[test]
+    fn apple_ai_enlarges_a_page_when_supported() {
+        if !apple_ai_image_supported() {
+            return;
+        }
+        let (w, h) = (240u32, 160u32);
+        let rgba: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i / 7 % 253) as u8, (i * 3 % 255) as u8, 255]).collect();
+        let mut s = Sharpener::new();
+        let (bw, bh, big) = s.upscale(w, h, &rgba, &Model::AppleAi).expect("Apple AI upscaled");
+        assert_eq!((bw, bh, big.len()), (w * 4, h * 4, (w * 4 * h * 4 * 4) as usize));
+        assert_eq!(s.device.as_deref(), Some("Apple AI Super Resolution"));
+        let distinct: std::collections::HashSet<u8> = big.iter().step_by(4).copied().collect();
+        assert!(distinct.len() > 10, "expected non-uniform upscaled image");
     }
 
     /// Repeats each pixel four times across and down, as a perfect join would leave it.

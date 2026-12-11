@@ -1347,6 +1347,7 @@ impl MangaDb {
                         "npu_upscale" => s.npu_upscale = row.1 == "1",
                         "npu_model_realesrgan" => s.npu_model_realesrgan = row.1 == "1",
                         "sharpen_rtx" => s.sharpen_rtx = row.1 == "1",
+                        "sharpen_apple" => s.sharpen_apple = row.1 == "1",
                         "download_sharpen" => s.download_sharpen = row.1 == "1",
                         "translate_language" => s.translate_language = row.1.clone(),
                         "translate_from" => {
@@ -1465,6 +1466,7 @@ impl MangaDb {
             ("npu_upscale", if s.npu_upscale { "1" } else { "0" }.to_string()),
             ("npu_model_realesrgan", if s.npu_model_realesrgan { "1" } else { "0" }.to_string()),
             ("sharpen_rtx", if s.sharpen_rtx { "1" } else { "0" }.to_string()),
+            ("sharpen_apple", if s.sharpen_apple { "1" } else { "0" }.to_string()),
             ("download_sharpen", if s.download_sharpen { "1" } else { "0" }.to_string()),
             ("translate_language", s.translate_language.clone()),
             ("translate_from", s.translate_from.iter().map(|(id, c)| format!("{id}:{c}")).collect::<Vec<_>>().join(",")),

@@ -760,9 +760,15 @@ impl App {
         }
     }
 
-    /// Which of the two page upscalers sharpens (both run on the graphics chip).
+    /// Which page upscaler sharpens (`Apple AI`, `Real-ESRGAN`, or `XLSR`).
     fn sharpen_model(&self, realesrgan: bool) -> holo_sharpen::Model {
-        if realesrgan { holo_sharpen::Model::RealEsrgan } else { holo_sharpen::Model::Xlsr }
+        if self.state.sharpen_with_apple() {
+            holo_sharpen::Model::AppleAi
+        } else if realesrgan {
+            holo_sharpen::Model::RealEsrgan
+        } else {
+            holo_sharpen::Model::Xlsr
+        }
     }
 
     /// Opens the video the shared player asked for (the one before it is let go).
@@ -902,6 +908,7 @@ impl App {
         if let Some(g) = self.gfx.as_mut() {
             g.pages.set_video_upscaler(match self.state.settings.player_upscaler.as_str() {
                 "metalfx" => Some(manga_platform::gpu::Upscaler::MetalFx),
+                "apple_ai" => Some(manga_platform::gpu::Upscaler::AppleAi),
                 "fsr" => Some(manga_platform::gpu::Upscaler::Fsr),
                 "nis" => Some(manga_platform::gpu::Upscaler::Nis),
                 _ => None,

@@ -11,15 +11,21 @@ use manga_platform::render::Renderer;
 
 use crate::palette::{Palette, Role};
 
-/// Fully round in Modern, a plain box in Classic.
-pub(crate) fn pill_r(pal: &Palette, h: f32) -> f32 {
-    if pal.round { h * 0.5 } else { 0.0 }
-}
-
-/// A grouped card / container (`pal.r_card` in Modern, flat square in Classic).
-pub(crate) fn draw_card(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect) {
-    batch.rect(rect, Rgba::hex(pal.card), pal.r_card * d);
-}
+#[allow(unused_imports)]
+pub(crate) use holo_glass::controls::draw_chip_fade;
+#[allow(unused_imports)]
+pub(crate) use holo_glass::glass::{
+    draw_book_mark, draw_card, draw_card_divider, draw_card_divider_from, draw_check_circle,
+    draw_checkbox, draw_chevron_right, draw_chevron_tip, draw_cover_thumb, draw_divider,
+    draw_row_chevron, draw_row_chevron_in, draw_row_highlight, draw_text_field, draw_tri_tick,
+    row_mark_colour,
+};
+#[allow(unused_imports)]
+pub(crate) use holo_glass::text::note_is_cut;
+#[allow(unused_imports)]
+pub(crate) use holo_glass::text::{
+    draw_row_text, draw_section_label, draw_section_label_box, pill_r, wrap_note, wrap_two,
+};
 
 /// One rounded card behind `n` equal rows that run from `top` (screen position), inset `inset_dp` each side.
 #[allow(clippy::too_many_arguments)]
@@ -64,77 +70,11 @@ pub(crate) fn draw_card_runs_at(
     flush(batch, run);
 }
 
-/// A 1 dp hairline divider from `x0` to `x1` at `y`.
-pub(crate) fn draw_divider(batch: &mut Batch, pal: &Palette, d: f32, x0: f32, x1: f32, y: f32) {
-    if x1 > x0 {
-        batch.rect(Rect::new(x0, y, x1 - x0, d), Rgba::hex(pal.row_div), 0.0);
-    }
-}
-
-/// A divider inside `card` starting at `from_x` and stopping `ROW_PAD_X_DP` short of `card`'s right edge.
-pub(crate) fn draw_card_divider_from(batch: &mut Batch, pal: &Palette, d: f32, card: Rect, y: f32, from_x: f32) {
-    let right = card.x + card.w - manga_core::ui::glass_parts::ROW_PAD_X_DP * d;
-    draw_divider(batch, pal, d, from_x, right, y);
-}
-
-/// A divider inside `card` inset `ROW_PAD_X_DP` from both left and right edges.
-pub(crate) fn draw_card_divider(batch: &mut Batch, pal: &Palette, d: f32, card: Rect, y: f32) {
-    draw_card_divider_from(batch, pal, d, card, y, card.x + manga_core::ui::glass_parts::ROW_PAD_X_DP * d);
-}
-
 /// A card divider above row top `y` (`y - d`), starting `div_x` dp from the card's left edge (`inset_dp` inside `x..x+w`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_row_divider_at(batch: &mut Batch, pal: &Palette, d: f32, x: f32, w: f32, div_x: f32, y: f32, inset_dp: f32) {
     let card = Rect::new(x + inset_dp * d, y - d, w - 2.0 * inset_dp * d, d);
     draw_card_divider_from(batch, pal, d, card, y - d, card.x + div_x * d);
-}
-
-/// Selected/chosen row highlight (`radius_dp` in Modern, flat square in Classic), optionally clipped to `(top, foot)`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_row_highlight(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, fill: Rgba, radius_dp: f32, clip_y: Option<(f32, f32)>) {
-    let (y0, y1) = match clip_y {
-        Some((top, foot)) => (rect.y.max(top), (rect.y + rect.h).min(foot)),
-        None => (rect.y, rect.y + rect.h),
-    };
-    if y1 <= y0 {
-        return;
-    }
-    let round = if pal.round { radius_dp * d } else { 0.0 };
-    let (rt, rb) = match clip_y {
-        Some((top, foot)) => (if rect.y < top { 0.0 } else { round }, if rect.y + rect.h > foot { 0.0 } else { round }),
-        None => (round, round),
-    };
-    batch.rect_tb(Rect::new(rect.x, y0, rect.w, y1 - y0), fill, rt, rb);
-}
-
-/// Grey of trailing row marks (`>` and up/down pick arrows).
-pub(crate) fn row_mark_colour(pal: &Palette) -> Rgba {
-    if pal.round && !pal.square {
-        Rgba::hex(if crate::glass::is_dark(pal) { 0x5A5A5E } else { 0xC4C4C6 })
-    } else {
-        Rgba::hex(pal.sub)
-    }
-}
-
-/// Thin `>` chevron 6.5 wide x 11.5 tall whose tip is at `tip_x`.
-pub(crate) fn draw_chevron_tip(batch: &mut Batch, tip_x: f32, cy: f32, d: f32, col: Rgba) {
-    batch.stroke(tip_x - 6.5 * d + 0.9 * d, cy - 5.75 * d + 0.9 * d, tip_x - 0.9 * d, cy, 1.8 * d, col);
-    batch.stroke(tip_x - 0.9 * d, cy, tip_x - 6.5 * d + 0.9 * d, cy + 5.75 * d - 0.9 * d, 1.8 * d, col);
-}
-
-/// Chevron centred on `(cx, cy)` for rows without a row grid.
-pub(crate) fn draw_chevron_right(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
-    draw_chevron_tip(batch, cx + 3.25 * d, cy, d, col);
-}
-
-/// Trailing row chevron in `row_mark_colour(pal)` inside `end`.
-pub(crate) fn draw_row_chevron(batch: &mut Batch, pal: &Palette, d: f32, end: Rect) {
-    draw_row_chevron_in(batch, d, end, row_mark_colour(pal));
-}
-
-/// Trailing row chevron in an explicit colour inside `end`.
-pub(crate) fn draw_row_chevron_in(batch: &mut Batch, d: f32, end: Rect, col: Rgba) {
-    draw_chevron_tip(batch, end.x + end.w - 12.0 * d, end.y + end.h * 0.5, d, col);
 }
 
 /// Draws the leading icon and trailing switch/chevron of a grid row.
@@ -188,44 +128,6 @@ pub(crate) fn draw_tick(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f
     }
 }
 
-/// A 21 dp circular check badge with a subtle tinted fill and outline around `(cx, cy)`.
-pub(crate) fn draw_check_circle(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
-    batch.rect(Rect::new(cx - 10.5 * d, cy - 10.5 * d, 21.0 * d, 21.0 * d), col.with_alpha(0.18), 10.5 * d);
-    batch.outline(Rect::new(cx - 10.5 * d, cy - 10.5 * d, 21.0 * d, 21.0 * d), col, 10.5 * d, 1.6 * d);
-    crate::glass::draw_check(batch, cx, cy, 12.0 * d, 1.8 * d, col);
-}
-
-/// A rectangular checkbox (rounded by `round_dp` in Modern, square in Classic), filled with the accent
-/// when checked or outlined in the muted grey when empty.
-pub(crate) fn draw_checkbox(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, checked: bool, round_dp: f32) {
-    let rad = if pal.round { round_dp * d } else { 0.0 };
-    if checked {
-        batch.rect(rect, Rgba::hex(pal.accent), rad);
-        crate::glass::draw_check(batch, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5, rect.h * 0.82, 2.2 * d, Rgba::hex(pal.on_accent));
-    } else {
-        batch.outline(rect, Rgba::hex(pal.sub), rad, 1.8 * d);
-    }
-}
-
-/// A tri-state or filter tick box at left edge `x` centred vertically on `cy`: empty (`0`), ticked (`1`),
-/// or excluded red cross (`2`).
-pub(crate) fn draw_tri_tick(batch: &mut Batch, pal: &Palette, x: f32, cy: f32, d: f32, state: i32) {
-    let b = Rect::new(x, cy - 9.0 * d, 18.0 * d, 18.0 * d);
-    let rad = if pal.round { 9.0 * d } else { 0.0 };
-    match state {
-        1 => {
-            batch.rect(b, Rgba::hex(pal.accent), rad);
-            crate::glass::draw_check(batch, x + 9.0 * d, cy, 13.0 * d, 2.2 * d, Rgba::hex(pal.on_main));
-        }
-        2 => {
-            batch.rect(b, Rgba::hex(pal.error_text), rad);
-            batch.stroke(x + 5.0 * d, cy - 4.0 * d, x + 13.0 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(pal.on_main));
-            batch.stroke(x + 13.0 * d, cy - 4.0 * d, x + 5.0 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(pal.on_main));
-        }
-        _ => batch.outline(b, Rgba::hex(pal.sub), rad, 1.8 * d),
-    }
-}
-
 /// A button: Primary is filled with the accent, Tinted is the accent at a low strength,
 /// Quiet is grey (with red words when `danger`). The label is centred in the rectangle, in
 /// the button text size. The words are cut to the room inside the button.
@@ -251,17 +153,6 @@ pub(crate) fn draw_secondary_button(gl: &manga_platform::Gl, r: &mut Renderer, b
     batch.rect(rect, Rgba::hex(if crate::glass::is_dark(pal) { 0x363639 } else { 0xE5E5EA }), rect.h * 0.5);
     let role = if rect.h >= gp::BTN_MAIN_DP * d - 1.5 * d { Role::PrimaryButton } else { Role::Button };
     crate::glass::draw_button_label(gl, r, batch, pal, d, rect, label, role, Rgba::hex(pal.text));
-}
-
-/// One shared text-field shell: Modern's neutral capsule (or `radius`), Classic's flat well with its
-/// accent underline.
-pub(crate) fn draw_text_field(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, radius: f32, strength: f32) {
-    if !pal.square {
-        crate::glass::draw_search_field(batch, pal, d, rect, radius, strength);
-    } else {
-        batch.rect(rect, Rgba::hex(pal.bg).with_alpha(strength), 0.0);
-        batch.rect(Rect::new(rect.x, rect.y + rect.h - 2.0 * d, rect.w, 2.0 * d), Rgba::hex(pal.accent).with_alpha(strength), 0.0);
-    }
 }
 
 /// The field a page shows where an address is pasted: the shared text-field capsule in Modern, a flat
@@ -294,91 +185,6 @@ pub(crate) fn draw_nested_button(gl: &manga_platform::Gl, r: &mut Renderer, batc
     } else {
         draw_button(gl, r, batch, pal, d, rect, label, kind, danger);
     }
-}
-
-/// A small grey capital label that opens a group. Not accent: blue means chosen or
-/// tappable, and a label is neither.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_section_label(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, text: &str, x: f32, baseline: f32, max_w: f32) {
-    let em = pal.px(Role::SectionLabel, d);
-    if pal.round {
-        // Modern: 13 semi-bold grey in plain words (the boards' labels are not capitals).
-        r.text(gl, batch, text, x, baseline, em, max_w, Rgba::hex(pal.sub), pal.weight(Role::SectionLabel));
-        return;
-    }
-    let up = text.to_uppercase();
-    r.text_spaced(gl, batch, &up, x, baseline, em, 0.7 * d, max_w, Rgba::hex(pal.sub), pal.weight(Role::SectionLabel));
-}
-
-/// A section label placed inside the shared 18 dp label box at `left + LABEL_X_DP`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_section_label_box(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, left: f32, box_top: f32, max_w: f32, text: &str) {
-    let em = pal.px(Role::SectionLabel, d);
-    draw_section_label(gl, r, batch, pal, d, text, left + gp::LABEL_X_DP * d, label_baseline(box_top, gp::LABEL_H_DP * d, em), max_w);
-}
-
-/// Sets `text` on at most two lines in `w_px` with the real font: `(lines, byte offset of
-/// the second line)`. Slices only, nothing is allocated.
-pub(crate) fn wrap_two(r: &mut Renderer, text: &str, em_px: f32, w_px: f32, weight: manga_platform::fonts::Weight) -> (usize, usize) {
-    if r.measure(text, em_px, w_px * 4.0, weight) <= w_px {
-        return (1, 0);
-    }
-    // The longest run of whole words that fits; at least one word.
-    let mut split = 0;
-    for (i, c) in text.char_indices() {
-        if c == ' ' && i > 0 {
-            if r.measure(&text[..i], em_px, w_px * 4.0, weight) <= w_px {
-                split = i + 1;
-            } else {
-                break;
-            }
-        }
-    }
-    if split == 0 {
-        split = text.find(' ').map_or(text.len(), |i| i + 1);
-    }
-    (2, split.min(text.len()))
-}
-
-/// A Settings note broken into at most `max_lines` lines of whole words: each line's byte
-/// range in `text`. The last line is what is left, and the text drawing cuts it with an
-/// ellipsis if it is still too long. Empty text has no line.
-pub(crate) fn wrap_note(r: &mut Renderer, text: &str, em_px: f32, w_px: f32, weight: manga_platform::fonts::Weight, max_lines: usize) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    let mut start = 0;
-    while start < text.len() {
-        let rest = &text[start..];
-        if out.len() + 1 >= max_lines || r.measure(rest, em_px, w_px * 4.0, weight) <= w_px {
-            out.push((start, text.len()));
-            break;
-        }
-        // The longest run of whole words that fits; at least one word.
-        let mut split = 0;
-        for (i, c) in rest.char_indices() {
-            if c == ' ' && i > 0 {
-                if r.measure(&rest[..i], em_px, w_px * 4.0, weight) <= w_px {
-                    split = i;
-                } else {
-                    break;
-                }
-            }
-        }
-        if split == 0 {
-            split = rest.find(' ').unwrap_or(rest.len());
-        }
-        out.push((start, start + split));
-        start += split;
-        while text[start..].starts_with(' ') {
-            start += 1;
-        }
-    }
-    out
-}
-
-/// True when the last line of a wrapped note is still wider than its room (it will be cut).
-#[cfg(test)]
-pub(crate) fn note_is_cut(r: &mut Renderer, text: &str, lines: &[(usize, usize)], em_px: f32, w_px: f32, weight: manga_platform::fonts::Weight) -> bool {
-    lines.last().is_some_and(|&(a, b)| r.measure(text[a..b].trim_end(), em_px, f32::MAX, weight) > w_px)
 }
 
 /// Measures every note of a page's rows (in the frame `fx`, `fw` wide) once, and remembers
@@ -419,62 +225,6 @@ pub(crate) fn measure_desc(r: &mut Renderer, st: &manga_core::ui::AppState, pal:
     st.set_desc_measured(text, w_px, lines, split);
 }
 
-/// A row's name and its grey line, which may use two lines before it is cut. `lines` and
-/// `split` are the measured answer the row's height was made from.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_row_text(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, x: f32, top: f32, w: f32, title: &str, desc: &str, lines: usize, split: usize) {
-    let (te, de) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
-    // Modern: the glass grid's rows (the name 15, the grey lines 13 on an 18 line, the block
-    // centred in a row 60 high or as tall as its lines); Classic: where it always was.
-    let (title_base, desc_base, line_h) = if pal.round {
-        // A row with no grey line (52 high) centres its name alone.
-        let n = if desc.is_empty() { 0 } else { lines.max(1) };
-        let (t, ds) = manga_core::ui::glass_parts::row_baselines_for_em_dp(manga_core::ui::glass_parts::row_min_dp(n), n, te / d, de / d);
-        (top + t * d, top + ds * d, manga_core::ui::glass_parts::ROW_DESC_LINE_DP * d)
-    } else if desc.is_empty() {
-        // No grey line: the name stands alone, in the middle of the row.
-        (top + 34.0 * d, top + 44.0 * d, de * 1.3)
-    } else {
-        // Classic with no grey line: the name in the middle of its row (Classic uses Modern's 56 dp).
-        let t = if desc.is_empty() { top + 28.0 * d + 0.36 * te } else { top + 25.0 * d };
-        (t, top + 44.0 * d, de * 1.3)
-    };
-    r.text(gl, batch, title, x, title_base, te, w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-    let col = Rgba::hex(pal.sub);
-    if lines <= 1 || split == 0 || split >= desc.len() {
-        r.text(gl, batch, desc, x, desc_base, de, w, col, pal.weight(Role::RowDesc));
-    } else {
-        r.text(gl, batch, desc[..split].trim_end(), x, desc_base, de, w, col, pal.weight(Role::RowDesc));
-        r.text(gl, batch, &desc[split..], x, desc_base + line_h, de, w, col, pal.weight(Role::RowDesc));
-    }
-}
-
-/// The mark on an empty cover or thumbnail: a small closed book, in the placeholder's
-/// own tone. `rect` is the empty picture; the mark is a third of its shorter side.
-pub(crate) fn draw_book_mark(batch: &mut Batch, pal: &Palette, rect: Rect) {
-    let s = (rect.w.min(rect.h) * 0.34).clamp(6.0, 44.0);
-    let (cx, cy) = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
-    let col = Rgba::hex(pal.sub).with_alpha(0.35);
-    let (bw, bh) = (s * 0.74, s);
-    let (x, y) = (cx - bw * 0.5, cy - bh * 0.5);
-    let stroke = (s * 0.09).max(1.0);
-    batch.outline(Rect::new(x, y, bw, bh), col, if pal.round { s * 0.12 } else { 0.0 }, stroke);
-    batch.rect(Rect::new(x + bw * 0.24, y + bh * 0.26, bw * 0.52, stroke), col, 0.0);
-}
-
-/// Draws a cover or thumbnail: placeholder, book mark when the art is not in the atlas yet,
-/// and the image itself at `rad` (square in Classic). Returns `true` if `key` was drawn.
-pub(crate) fn draw_cover_thumb(r: &mut Renderer, batch: &mut Batch, pal: &Palette, rect: Rect, rad: f32, key: &str) -> bool {
-    let rad = if pal.square || !pal.round { 0.0 } else { rad };
-    batch.rect(rect, Rgba::hex(pal.placeholder), rad);
-    if let Some(uv) = r.icon_uv(key) {
-        batch.image(rect, uv, rad, 1.0);
-        return true;
-    }
-    draw_book_mark(batch, pal, rect);
-    false
-}
-
 /// A flat genre/tag chip (delegates to `glass::draw_chip`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool) {
@@ -491,11 +241,6 @@ pub(crate) fn draw_row_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_row_chip_lock(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool, glass: bool, open: bool) {
     crate::glass::draw_row_chip_lock(gl, r, batch, pal, d, rect, label, chosen, glass, open);
-}
-
-/// Horizontal overflow fade at the right edge of a scrollable chip strip.
-pub(crate) fn draw_chip_fade(batch: &mut Batch, d: f32, right: f32, top: f32, h: f32, page: u32) {
-    crate::glass::draw_chip_fade(batch, d, right, top, h, page);
 }
 
 /// Choice-pill background and ink color: Modern's glass pill, or Classic's flat underlined tab when `!pal.round`.

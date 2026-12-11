@@ -709,6 +709,8 @@ pub struct AppSettings {
     pub npu_model_realesrgan: bool,
     /// Desktop: pages are sharpened by NVIDIA's RTX Video Super Resolution instead.
     pub sharpen_rtx: bool,
+    /// Apple (macOS 26+ / iOS 26+): pages are sharpened by Apple's VideoToolbox AI super-resolution.
+    pub sharpen_apple: bool,
     /// Sharpen a chapter's pages once after it downloads, saving them at 2x.
     pub download_sharpen: bool,
     /// The Manga / Anime switch in the main screens.
@@ -795,7 +797,7 @@ pub struct AppSettings {
 }
 
 /// The player's upscalers, in the order the settings row cycles through them.
-pub const PLAYER_UPSCALERS: [(&str, &str); 7] = [
+pub const PLAYER_UPSCALERS: [(&str, &str); 8] = [
     ("off", "Off"),
     ("anime4k", "Anime4K"),
     ("gsr", "Snapdragon GSR"),
@@ -803,6 +805,7 @@ pub const PLAYER_UPSCALERS: [(&str, &str); 7] = [
     ("nis", "NVIDIA NIS"),
     ("rtx", "NVIDIA RTX"),
     ("metalfx", "Apple MetalFX"),
+    ("apple_ai", "Apple AI"),
 ];
 
 /// The name shown for an upscaler key; anything unknown counts as off.
@@ -876,6 +879,7 @@ impl Default for AppSettings {
             npu_upscale: false,
             npu_model_realesrgan: true,
             sharpen_rtx: false,
+            sharpen_apple: false,
             download_sharpen: false,
             translate_language: "English".into(),
             translate_from: Default::default(),

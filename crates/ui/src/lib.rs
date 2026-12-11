@@ -19,7 +19,6 @@ pub(crate) mod loading;
 mod loading_tests;
 #[cfg(test)]
 mod shared_marks_tests;
-mod round_icons;
 mod sheet_bar;
 mod list_part;
 mod tracking_draw;
@@ -138,7 +137,6 @@ mod wide_screen_tests;
 mod icon_style_tests;
 #[cfg(test)]
 mod kit_a_tests;
-mod filled_icons;
 #[cfg(test)]
 mod filled_icon_tests;
 #[cfg(all(test, feature = "wgpu"))]

@@ -1,4 +1,4 @@
-//! The Mac app's icon file (.icns): the launcher picture as a rounded square with the
+//! The Mac app's icon file (.icns): the Holo mark as a rounded square with the
 //! margin the Mac's own icons have, at the sizes Finder and the Dock ask for.
 //! `holo-desktop --write-icns <file>` writes it; tools/bundle-desktop.sh puts it in the app.
 
@@ -6,10 +6,10 @@
 const SIZES: [(&[u8; 4], u32); 6] = [(b"ic07", 128), (b"ic08", 256), (b"ic09", 512), (b"ic10", 1024), (b"ic11", 32), (b"ic12", 64)];
 
 /// The icon, `size` by `size`: the picture in the middle 80%, corners rounded, clear around it.
-pub fn rgba(size: u32) -> Vec<u8> {
+pub fn rgba_themed(dark: bool, size: u32) -> Vec<u8> {
     let inner = (size as f32 * 0.8).round() as u32;
     let off = (size - inner) / 2;
-    let pic = crate::icon::rgba(inner);
+    let pic = crate::icon::rgba_square(dark, inner);
     let radius = inner as f32 * 0.225;
     let mut px = vec![0u8; (size * size * 4) as usize];
     for y in 0..inner {
@@ -28,6 +28,11 @@ pub fn rgba(size: u32) -> Vec<u8> {
         }
     }
     px
+}
+
+/// The default static Mac icon (Dark theme).
+pub fn rgba(size: u32) -> Vec<u8> {
+    rgba_themed(true, size)
 }
 
 /// The whole .icns file.

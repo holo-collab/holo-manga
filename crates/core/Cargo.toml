@@ -8,6 +8,7 @@ version.workspace = true
 samples = []
 
 [dependencies]
+holo-glass = { path = "../../../holo-glass/crates/glass" }
 manga-draw = { path = "../draw" }
 holo-translate = { path = "../translate" }
 holo-track = { path = "../track" }
