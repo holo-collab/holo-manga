@@ -114,6 +114,35 @@ struct HoloFf {
     int eof_input;
     int has_buffered_av_pkt;
     AVPacket* pending_pkt;
+
+#ifdef _WIN32
+#define PKT_Q_CAP 4096
+#define PKT_Q_MAX_BYTES (24 * 1024 * 1024)
+    int pkt_q_init;
+    int use_reader_thread;
+    HANDLE reader_thread;
+    CRITICAL_SECTION pkt_q_cs;
+    CONDITION_VARIABLE pkt_q_not_empty;
+    CONDITION_VARIABLE pkt_q_not_full;
+    CONDITION_VARIABLE pkt_q_cmd_done;
+    AVPacket* pkt_q[PKT_Q_CAP];
+    int pkt_q_head;
+    int pkt_q_tail;
+    int pkt_q_len;
+    size_t pkt_q_bytes;
+    int reader_stop;
+    int reader_eof;
+    int reader_err;
+    char reader_err_msg[320];
+    int seek_req;
+    int64_t seek_target_ms;
+    int seek_rc;
+    uint32_t seek_req_gen;
+    uint32_t seek_done_gen;
+    int audio_discard_req;
+    uint32_t audio_req_gen;
+    uint32_t audio_done_gen;
+#endif
 };
 
 static volatile LONG g_log_init_state = 0;
@@ -201,7 +230,7 @@ static void holo_av_log_cb(void* ptr, int level, const char* fmt, va_list vl) {
             match_idx = i;
             break;
         }
-        if (free_idx < 0 && g_log_slots[i].tid == 0) {
+        if (free_idx < 0 && (g_log_slots[i].tid == 0 || g_log_slots[i].msg[0] == '\0')) {
             free_idx = i;
         }
     }
@@ -575,7 +604,7 @@ static void build_open_opts(AVDictionary** opts, const char* url,
         av_dict_set(opts, "reconnect_delay_max", "5", 0);
         av_dict_set(opts, "rw_timeout", "15000000", 0);
         av_dict_set(opts, "timeout", "15000000", 0);
-        av_dict_set(opts, "http_multiple", "1", 0);
+        av_dict_set(opts, "http_multiple", "0", 0);
         av_dict_set(opts, "http_persistent", "1", 0);
         const char* ua = (user_agent && *user_agent) ? user_agent : DEFAULT_BROWSER_UA;
         av_dict_set(opts, "user_agent", ua, 0);
@@ -600,6 +629,168 @@ static void build_open_opts(AVDictionary** opts, const char* url,
         }
     }
 }
+
+#ifdef _WIN32
+static void pkt_q_flush_locked(HoloFf* ctx) {
+    while (ctx->pkt_q_len > 0) {
+        AVPacket* p = ctx->pkt_q[ctx->pkt_q_head];
+        ctx->pkt_q[ctx->pkt_q_head] = NULL;
+        ctx->pkt_q_head = (ctx->pkt_q_head + 1) % PKT_Q_CAP;
+        ctx->pkt_q_len--;
+        if (p) {
+            av_packet_free(&p);
+        }
+    }
+    ctx->pkt_q_head = 0;
+    ctx->pkt_q_tail = 0;
+    ctx->pkt_q_bytes = 0;
+}
+
+static DWORD WINAPI ff_pkt_reader_proc(LPVOID arg) {
+    HoloFf* ctx = (HoloFf*)arg;
+    AVPacket* rp = av_packet_alloc();
+    if (!rp) {
+        EnterCriticalSection(&ctx->pkt_q_cs);
+        ctx->reader_err = AVERROR(ENOMEM);
+        set_err(ctx->reader_err_msg, sizeof(ctx->reader_err_msg), "out of memory");
+        WakeAllConditionVariable(&ctx->pkt_q_not_empty);
+        LeaveCriticalSection(&ctx->pkt_q_cs);
+        return 0;
+    }
+
+    for (;;) {
+        EnterCriticalSection(&ctx->pkt_q_cs);
+        for (;;) {
+            if (ctx->reader_stop || InterlockedCompareExchange(&ctx->aborted, 0, 0) != 0) {
+                LeaveCriticalSection(&ctx->pkt_q_cs);
+                av_packet_free(&rp);
+                return 0;
+            }
+            if (ctx->seek_req) {
+                int64_t target_ms = ctx->seek_target_ms;
+                pkt_q_flush_locked(ctx);
+                ctx->reader_eof = 0;
+                ctx->reader_err = 0;
+                ctx->reader_err_msg[0] = '\0';
+                LeaveCriticalSection(&ctx->pkt_q_cs);
+
+                clear_last_ff_err();
+                if (target_ms < 0) target_ms = 0;
+                int64_t ts = target_ms * (AV_TIME_BASE / 1000);
+                int sr = av_seek_frame(ctx->fmt, -1, ts, AVSEEK_FLAG_BACKWARD);
+                if (sr < 0) {
+                    sr = av_seek_frame(ctx->fmt, -1, ts, 0);
+                }
+
+                EnterCriticalSection(&ctx->pkt_q_cs);
+                ctx->seek_rc = sr;
+                ctx->seek_req = 0;
+                ctx->seek_done_gen = ctx->seek_req_gen;
+                WakeAllConditionVariable(&ctx->pkt_q_cmd_done);
+                continue;
+            }
+            if (ctx->audio_discard_req) {
+                LeaveCriticalSection(&ctx->pkt_q_cs);
+                apply_audio_discard(ctx);
+                EnterCriticalSection(&ctx->pkt_q_cs);
+                ctx->audio_discard_req = 0;
+                ctx->audio_done_gen = ctx->audio_req_gen;
+                WakeAllConditionVariable(&ctx->pkt_q_cmd_done);
+                continue;
+            }
+            if (ctx->reader_eof || ctx->reader_err < 0 ||
+                ctx->pkt_q_len >= PKT_Q_CAP || ctx->pkt_q_bytes >= PKT_Q_MAX_BYTES) {
+                SleepConditionVariableCS(&ctx->pkt_q_not_full, &ctx->pkt_q_cs, INFINITE);
+                continue;
+            }
+            break;
+        }
+        LeaveCriticalSection(&ctx->pkt_q_cs);
+
+        clear_last_ff_err();
+        int r = av_read_frame(ctx->fmt, rp);
+        if (r == AVERROR_EOF) {
+            EnterCriticalSection(&ctx->pkt_q_cs);
+            ctx->reader_eof = 1;
+            WakeAllConditionVariable(&ctx->pkt_q_not_empty);
+            LeaveCriticalSection(&ctx->pkt_q_cs);
+            continue;
+        } else if (r < 0) {
+            EnterCriticalSection(&ctx->pkt_q_cs);
+            ctx->reader_err = r;
+            set_av_err(ctx->reader_err_msg, sizeof(ctx->reader_err_msg), "read error", r);
+            WakeAllConditionVariable(&ctx->pkt_q_not_empty);
+            LeaveCriticalSection(&ctx->pkt_q_cs);
+            continue;
+        }
+
+        AVPacket* qp = av_packet_alloc();
+        if (!qp) {
+            av_packet_unref(rp);
+            EnterCriticalSection(&ctx->pkt_q_cs);
+            ctx->reader_err = AVERROR(ENOMEM);
+            set_err(ctx->reader_err_msg, sizeof(ctx->reader_err_msg), "out of memory");
+            WakeAllConditionVariable(&ctx->pkt_q_not_empty);
+            LeaveCriticalSection(&ctx->pkt_q_cs);
+            continue;
+        }
+        av_packet_move_ref(qp, rp);
+
+        EnterCriticalSection(&ctx->pkt_q_cs);
+        if (ctx->seek_req || ctx->reader_stop || InterlockedCompareExchange(&ctx->aborted, 0, 0) != 0) {
+            av_packet_free(&qp);
+        } else {
+            size_t sz = (qp->size > 0) ? (size_t)qp->size : 0;
+            ctx->pkt_q[ctx->pkt_q_tail] = qp;
+            ctx->pkt_q_tail = (ctx->pkt_q_tail + 1) % PKT_Q_CAP;
+            ctx->pkt_q_len++;
+            ctx->pkt_q_bytes += sz;
+            WakeAllConditionVariable(&ctx->pkt_q_not_empty);
+        }
+        LeaveCriticalSection(&ctx->pkt_q_cs);
+    }
+}
+
+static int read_next_packet_from_queue(HoloFf* ctx, AVPacket* dst, char* err, int err_len) {
+    EnterCriticalSection(&ctx->pkt_q_cs);
+    while (ctx->pkt_q_len == 0 && !ctx->reader_eof && ctx->reader_err == 0 &&
+           !ctx->reader_stop && InterlockedCompareExchange(&ctx->aborted, 0, 0) == 0) {
+        SleepConditionVariableCS(&ctx->pkt_q_not_empty, &ctx->pkt_q_cs, INFINITE);
+    }
+    if (ctx->reader_stop || InterlockedCompareExchange(&ctx->aborted, 0, 0) != 0) {
+        LeaveCriticalSection(&ctx->pkt_q_cs);
+        set_err(err, err_len, "aborted");
+        return -2;
+    }
+    if (ctx->pkt_q_len > 0) {
+        AVPacket* qp = ctx->pkt_q[ctx->pkt_q_head];
+        ctx->pkt_q[ctx->pkt_q_head] = NULL;
+        ctx->pkt_q_head = (ctx->pkt_q_head + 1) % PKT_Q_CAP;
+        ctx->pkt_q_len--;
+        size_t sz = (qp && qp->size > 0) ? (size_t)qp->size : 0;
+        ctx->pkt_q_bytes = (ctx->pkt_q_bytes >= sz) ? (ctx->pkt_q_bytes - sz) : 0;
+        av_packet_move_ref(dst, qp);
+        av_packet_free(&qp);
+        WakeAllConditionVariable(&ctx->pkt_q_not_full);
+        LeaveCriticalSection(&ctx->pkt_q_cs);
+        return 0;
+    }
+    if (ctx->reader_eof) {
+        LeaveCriticalSection(&ctx->pkt_q_cs);
+        return AVERROR_EOF;
+    }
+    int r = (ctx->reader_err < 0) ? ctx->reader_err : AVERROR(EIO);
+    if (err && err_len > 0) {
+        if (ctx->reader_err_msg[0] != '\0') {
+            snprintf(err, (size_t)err_len, "%s", ctx->reader_err_msg);
+        } else {
+            set_av_err(err, err_len, "read error", r);
+        }
+    }
+    LeaveCriticalSection(&ctx->pkt_q_cs);
+    return -3;
+}
+#endif
 
 HoloFf* holo_ff_open(const char* url, const char* headers_crlf, const char* user_agent,
                      const char* referer, int64_t start_ms, int audio_only,
@@ -670,6 +861,12 @@ HoloFf* holo_ff_open(const char* url, const char* headers_crlf, const char* user
         set_av_err(err, err_len, "open failed", r);
         holo_ff_close(ctx);
         return NULL;
+    }
+
+    int http_open = is_http_url(url);
+    if (http_open) {
+        ctx->fmt->probesize = ctx->audio_only ? (128 * 1024) : (512 * 1024);
+        ctx->fmt->max_analyze_duration = ctx->audio_only ? 500000 : 1500000;
     }
 
     r = avformat_find_stream_info(ctx->fmt, NULL);
@@ -783,6 +980,23 @@ HoloFf* holo_ff_open(const char* url, const char* headers_crlf, const char* user
         holo_ff_seek(ctx, start_ms);
     }
 
+#ifdef _WIN32
+    if (http_open) {
+        InitializeCriticalSection(&ctx->pkt_q_cs);
+        InitializeConditionVariable(&ctx->pkt_q_not_empty);
+        InitializeConditionVariable(&ctx->pkt_q_not_full);
+        InitializeConditionVariable(&ctx->pkt_q_cmd_done);
+        ctx->pkt_q_init = 1;
+        ctx->use_reader_thread = 1;
+        ctx->reader_thread = CreateThread(NULL, 0, ff_pkt_reader_proc, ctx, 0, NULL);
+        if (!ctx->reader_thread) {
+            ctx->use_reader_thread = 0;
+            DeleteCriticalSection(&ctx->pkt_q_cs);
+            ctx->pkt_q_init = 0;
+        }
+    }
+#endif
+
     return ctx;
 }
 
@@ -790,6 +1004,13 @@ void holo_ff_abort(HoloFf* ctx) {
     if (!ctx) return;
 #ifdef _WIN32
     InterlockedExchange(&ctx->aborted, 1);
+    if (ctx->pkt_q_init) {
+        EnterCriticalSection(&ctx->pkt_q_cs);
+        WakeAllConditionVariable(&ctx->pkt_q_not_empty);
+        WakeAllConditionVariable(&ctx->pkt_q_not_full);
+        WakeAllConditionVariable(&ctx->pkt_q_cmd_done);
+        LeaveCriticalSection(&ctx->pkt_q_cs);
+    }
 #else
     __atomic_store_n(&ctx->aborted, 1, __ATOMIC_SEQ_CST);
 #endif
@@ -798,6 +1019,27 @@ void holo_ff_abort(HoloFf* ctx) {
 void holo_ff_close(HoloFf* ctx) {
     if (!ctx) return;
     holo_ff_abort(ctx);
+#ifdef _WIN32
+    if (ctx->pkt_q_init) {
+        EnterCriticalSection(&ctx->pkt_q_cs);
+        ctx->reader_stop = 1;
+        WakeAllConditionVariable(&ctx->pkt_q_not_empty);
+        WakeAllConditionVariable(&ctx->pkt_q_not_full);
+        WakeAllConditionVariable(&ctx->pkt_q_cmd_done);
+        LeaveCriticalSection(&ctx->pkt_q_cs);
+        if (ctx->reader_thread) {
+            WaitForSingleObject(ctx->reader_thread, INFINITE);
+            CloseHandle(ctx->reader_thread);
+            ctx->reader_thread = NULL;
+        }
+        EnterCriticalSection(&ctx->pkt_q_cs);
+        pkt_q_flush_locked(ctx);
+        LeaveCriticalSection(&ctx->pkt_q_cs);
+        DeleteCriticalSection(&ctx->pkt_q_cs);
+        ctx->pkt_q_init = 0;
+        ctx->use_reader_thread = 0;
+    }
+#endif
     free_swr(ctx);
     if (ctx->sws) sws_freeContext(ctx->sws);
     if (ctx->vdec) avcodec_free_context(&ctx->vdec);
@@ -877,6 +1119,24 @@ int holo_ff_attachment(HoloFf* ctx, int idx, const char** name, const uint8_t** 
     return 0;
 }
 
+static void request_audio_discard(HoloFf* ctx) {
+#ifdef _WIN32
+    if (ctx->use_reader_thread && ctx->pkt_q_init) {
+        EnterCriticalSection(&ctx->pkt_q_cs);
+        uint32_t gen = ++ctx->audio_req_gen;
+        ctx->audio_discard_req = 1;
+        WakeAllConditionVariable(&ctx->pkt_q_not_full);
+        while (ctx->audio_done_gen != gen && !ctx->reader_stop &&
+               InterlockedCompareExchange(&ctx->aborted, 0, 0) == 0) {
+            SleepConditionVariableCS(&ctx->pkt_q_cmd_done, &ctx->pkt_q_cs, INFINITE);
+        }
+        LeaveCriticalSection(&ctx->pkt_q_cs);
+        return;
+    }
+#endif
+    apply_audio_discard(ctx);
+}
+
 int holo_ff_select_audio(HoloFf* ctx, int audio_id) {
     if (!ctx || !ctx->fmt) return -1;
     if (ctx->adec) avcodec_free_context(&ctx->adec);
@@ -884,23 +1144,23 @@ int holo_ff_select_audio(HoloFf* ctx, int audio_id) {
     ctx->selected_audio_id = 0;
     ctx->selected_audio_idx = -1;
     if (audio_id <= 0) {
-        apply_audio_discard(ctx);
+        request_audio_discard(ctx);
         return 0;
     }
     for (int i = 0; i < ctx->num_audio; i++) {
         if (ctx->audio_tracks[i].id == audio_id) {
             char err[320];
             if (open_decoder_for_stream(ctx->fmt, ctx->audio_tracks[i].stream_idx, &ctx->adec, err, sizeof(err)) < 0) {
-                apply_audio_discard(ctx);
+                request_audio_discard(ctx);
                 return -1;
             }
             ctx->selected_audio_id = audio_id;
             ctx->selected_audio_idx = ctx->audio_tracks[i].stream_idx;
-            apply_audio_discard(ctx);
+            request_audio_discard(ctx);
             return 0;
         }
     }
-    apply_audio_discard(ctx);
+    request_audio_discard(ctx);
     return -1;
 }
 
@@ -923,10 +1183,29 @@ int holo_ff_seek(HoloFf* ctx, int64_t target_ms) {
     if (!ctx || !ctx->fmt) return -1;
     clear_last_ff_err();
     if (target_ms < 0) target_ms = 0;
-    int64_t ts = target_ms * (AV_TIME_BASE / 1000);
-    int r = av_seek_frame(ctx->fmt, -1, ts, AVSEEK_FLAG_BACKWARD);
-    if (r < 0) {
-        r = av_seek_frame(ctx->fmt, -1, ts, 0);
+    int r = 0;
+#ifdef _WIN32
+    if (ctx->use_reader_thread && ctx->pkt_q_init) {
+        EnterCriticalSection(&ctx->pkt_q_cs);
+        pkt_q_flush_locked(ctx);
+        uint32_t gen = ++ctx->seek_req_gen;
+        ctx->seek_target_ms = target_ms;
+        ctx->seek_req = 1;
+        WakeAllConditionVariable(&ctx->pkt_q_not_full);
+        while (ctx->seek_done_gen != gen && !ctx->reader_stop &&
+               InterlockedCompareExchange(&ctx->aborted, 0, 0) == 0) {
+            SleepConditionVariableCS(&ctx->pkt_q_cmd_done, &ctx->pkt_q_cs, INFINITE);
+        }
+        r = (InterlockedCompareExchange(&ctx->aborted, 0, 0) != 0 || ctx->reader_stop) ? -1 : ctx->seek_rc;
+        LeaveCriticalSection(&ctx->pkt_q_cs);
+    } else
+#endif
+    {
+        int64_t ts = target_ms * (AV_TIME_BASE / 1000);
+        r = av_seek_frame(ctx->fmt, -1, ts, AVSEEK_FLAG_BACKWARD);
+        if (r < 0) {
+            r = av_seek_frame(ctx->fmt, -1, ts, 0);
+        }
     }
     if (r < 0) return -1;
     av_packet_unref(ctx->pkt);
@@ -1514,7 +1793,20 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
 
         // 4. Re-submit buffered packet if decoder previously returned EAGAIN.
         if (!ctx->has_buffered_av_pkt) {
-            int r = av_read_frame(ctx->fmt, ctx->pkt);
+            int r;
+#ifdef _WIN32
+            if (ctx->use_reader_thread && ctx->pkt_q_init) {
+                r = read_next_packet_from_queue(ctx, ctx->pkt, err, err_len);
+                if (r == -2 || r == -3) {
+                    memset(out, 0, sizeof(*out));
+                    out->kind = HOLO_FF_EVENT_ERROR;
+                    return -1;
+                }
+            } else
+#endif
+            {
+                r = av_read_frame(ctx->fmt, ctx->pkt);
+            }
             if (r == AVERROR_EOF) {
                 ctx->eof_input = 1;
                 if (ctx->vdec && !ctx->flushing_v) {

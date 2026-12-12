@@ -63,12 +63,16 @@ if [ ! -f "$ZLIB_PREFIX/lib/libz.a" ]; then
     )
 fi
 
-if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-ok" ]; then
-    echo "== building static LGPL FFmpeg ${FFMPEG_VER} (with D3D11VA) for win64"
-    rm -rf "$WORK/ffmpeg-${FFMPEG_VER}" "$FF_PREFIX" "$WORK/.ffmpeg-${FFMPEG_VER}-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-ok"
+if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-winhttp2-v2-ok" ]; then
+    echo "== building static LGPL FFmpeg ${FFMPEG_VER} (D3D11VA + Schannel TLS 1.3 + WinHTTP HTTP/2 + HLS fMP4 seek) for win64"
+    rm -rf "$WORK/ffmpeg-${FFMPEG_VER}" "$FF_PREFIX" "$WORK/.ffmpeg-${FFMPEG_VER}-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-tls13-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-winhttp2-hlsseek-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-winhttp2-v2-ok"
     tar -xf "$FFMPEG_TXZ" -C "$WORK"
     (
         cd "$WORK/ffmpeg-${FFMPEG_VER}"
+        cp "$ROOT/tools/windows-ffmpeg/winhttp_https.c" libavformat/winhttp_https.c
+        patch -p0 < "$ROOT/tools/windows-ffmpeg/ffmpeg-schannel-tls13.patch"
+        patch -p0 < "$ROOT/tools/windows-ffmpeg/ffmpeg-winhttp-https.patch"
+        patch -p0 < "$ROOT/tools/windows-ffmpeg/ffmpeg-hls-fmp4-seek.patch"
         ./configure \
             --prefix="$FF_PREFIX" \
             --arch=x86_64 \
@@ -115,7 +119,7 @@ if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}
         grep -q "av1_d3d11va2" "$WORK/configure.log" || { echo "av1_d3d11va2 not enabled!" >&2; exit 1; }
         make -j"$(nproc)"
         make install
-        touch "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-ok"
+        touch "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-winhttp2-v2-ok"
     )
 fi
 
@@ -130,7 +134,7 @@ x86_64-w64-mingw32-gcc-win32 -shared -O2 -ffunction-sections -fdata-sections \
     "$FF_PREFIX/lib/libavutil.a" \
     "$ZLIB_PREFIX/lib/libz.a" \
     -static-libgcc -Wl,--gc-sections -Wl,--exclude-libs,ALL -s \
-    -lws2_32 -lsecur32 -lcrypt32 -lbcrypt -lole32 -luuid -ld3d11 -ldxgi \
+    -lws2_32 -lsecur32 -lcrypt32 -lbcrypt -lwinhttp -lole32 -luuid -ld3d11 -ldxgi \
     -o "$OUT"
 
 echo "== verifying DLL imports and markers"

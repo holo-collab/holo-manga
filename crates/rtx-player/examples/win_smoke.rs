@@ -14,9 +14,9 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn check_clip(lib: &FfLibrary, pool: &BufferPool, path: &str) -> Result<(), String> {
     let ff = FfStream::open(lib, path, "", "", "", 0, false)?;
@@ -299,7 +299,7 @@ fn check_hls_self(lib: &FfLibrary, pool: &BufferPool, dir: &Path) -> Result<(), 
     for ep in ["index.m3u8", "stream_no_ext"] {
         let url = format!("http://{addr}/{ep}");
         eprintln!("[hls-self] testing {url}");
-        check_url(lib, pool, &url, "", "https://kwik.cx/", "", None, 120)?;
+        check_url(lib, pool, &url, "", "https://kwik.cx/", "", None, 120, None)?;
         let _ = std::io::stdout().flush();
     }
 
@@ -308,6 +308,7 @@ fn check_hls_self(lib: &FfLibrary, pool: &BufferPool, dir: &Path) -> Result<(), 
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_url(
     lib: &FfLibrary,
     pool: &BufferPool,
@@ -317,11 +318,27 @@ fn check_url(
     headers_crlf: &str,
     ext_audio_url: Option<&str>,
     max_frames: usize,
+    seek_ms: Option<i64>,
 ) -> Result<(), String> {
+    let t0 = Instant::now();
+    let ext_open_thread = ext_audio_url.filter(|s| !s.is_empty()).map(|au| {
+        let lib_c = lib.clone();
+        let au_c = au.to_string();
+        let hdr_c = headers_crlf.to_string();
+        let ua_c = ua.to_string();
+        let ref_c = referer.to_string();
+        std::thread::spawn(move || FfStream::open(&lib_c, &au_c, &hdr_c, &ua_c, &ref_c, 0, true))
+    });
+
     let ff = FfStream::open(lib, url, headers_crlf, ua, referer, 0, false)?;
     let info = ff.info()?;
+    let ext_audio = match ext_open_thread {
+        Some(h) => Some(h.join().map_err(|_| "ext audio open thread panicked".to_string())??),
+        None => None,
+    };
+    let open_ms = t0.elapsed().as_millis();
     println!(
-        "url={url}: {}x{} fps={:.2} dur_ms={} codec={} hw={} av1={} audio={} sub={}",
+        "url={url}: {}x{} fps={:.2} dur_ms={} codec={} hw={} av1={} audio={} sub={} open_ms={open_ms}",
         info.w,
         info.h,
         info.fps,
@@ -336,23 +353,47 @@ fn check_url(
         return Err(format!("{url}: missing video dimensions"));
     }
 
-    let ext_audio = match ext_audio_url {
-        Some(au) if !au.is_empty() => Some(FfStream::open(lib, au, headers_crlf, ua, referer, 0, true)?),
-        _ => None,
+    let ext_samples = Arc::new(AtomicUsize::new(0));
+    let ext_stop = Arc::new(AtomicBool::new(false));
+    let (ext_abort, ext_thread) = if let Some(ea) = ext_audio {
+        let abort = ea.abort_handle();
+        let samples_c = ext_samples.clone();
+        let stop_c = ext_stop.clone();
+        let h = std::thread::spawn(move || -> Result<(), String> {
+            while !stop_c.load(Ordering::Acquire) {
+                match ea.read_event() {
+                    Ok(FfEvent::AudioPcm { samples, .. }) => {
+                        samples_c.fetch_add(samples.len(), Ordering::Relaxed);
+                    }
+                    Ok(FfEvent::Eof) => break,
+                    Ok(_) => {}
+                    Err(e) => {
+                        if stop_c.load(Ordering::Acquire) {
+                            break;
+                        }
+                        return Err(format!("ext audio read error: {e}"));
+                    }
+                }
+            }
+            Ok(())
+        });
+        (Some(abort), Some(h))
+    } else {
+        (None, None)
     };
 
     let mut yuv_frames = 0usize;
     let mut audio_samples = 0usize;
-    for _ in 0..(max_frames.max(10) * 6) {
-        if let Some(ea) = ext_audio.as_ref() && audio_samples < 4096 {
-            if let Ok(FfEvent::AudioPcm { samples, .. }) = ea.read_event() {
-                audio_samples += samples.len();
-            }
-        }
+    let mut first_frame_ms = None;
+    let read_t0 = Instant::now();
+    for _ in 0..(max_frames.max(10) * 8) {
         match ff.read_event_pooled(pool)? {
             FfEvent::VideoYuv { w, h, y, u, v, .. } => {
                 if w == 0 || h == 0 {
                     return Err(format!("{url}: zero frame size"));
+                }
+                if first_frame_ms.is_none() {
+                    first_frame_ms = Some(t0.elapsed().as_millis());
                 }
                 yuv_frames += 1;
                 pool.put(y);
@@ -363,9 +404,15 @@ fn check_url(
                 if w == 0 || h == 0 {
                     return Err(format!("{url}: zero d3d11 frame size"));
                 }
+                if first_frame_ms.is_none() {
+                    first_frame_ms = Some(t0.elapsed().as_millis());
+                }
                 yuv_frames += 1;
             }
             FfEvent::VideoAv1 { .. } => {
+                if first_frame_ms.is_none() {
+                    first_frame_ms = Some(t0.elapsed().as_millis());
+                }
                 yuv_frames += 1;
             }
             FfEvent::AudioPcm { samples, .. } => {
@@ -374,17 +421,61 @@ fn check_url(
             FfEvent::SubPkt { .. } => {}
             FfEvent::Eof => break,
         }
-        if yuv_frames >= max_frames && (info.num_audio == 0 && ext_audio.is_none() || audio_samples > 0) {
+        let cur_ext = ext_samples.load(Ordering::Relaxed);
+        if yuv_frames >= max_frames && ((info.num_audio == 0 && ext_thread.is_none()) || (audio_samples + cur_ext) > 0) {
             break;
         }
     }
+    let read_ms = read_t0.elapsed().as_millis();
+
+    let mut post_seek = 0usize;
+    if let Some(target) = seek_ms {
+        ff.seek(target)?;
+        for _ in 0..400 {
+            match ff.read_event_pooled(pool)? {
+                FfEvent::VideoYuv { y, u, v, .. } => {
+                    pool.put(y);
+                    pool.put(u);
+                    pool.put(v);
+                    post_seek += 1;
+                    break;
+                }
+                FfEvent::VideoD3D11 { .. } | FfEvent::VideoAv1 { .. } => {
+                    post_seek += 1;
+                    break;
+                }
+                FfEvent::Eof => break,
+                _ => {}
+            }
+        }
+        if post_seek == 0 {
+            ext_stop.store(true, Ordering::Release);
+            if let Some(ab) = ext_abort {
+                ab.abort();
+            }
+            return Err(format!("{url}: 0 frames after seek({target})"));
+        }
+    }
+
+    ext_stop.store(true, Ordering::Release);
+    if let Some(ab) = ext_abort {
+        ab.abort();
+    }
+    if let Some(h) = ext_thread {
+        h.join().map_err(|_| "ext audio thread panicked".to_string())??;
+    }
+    let total_audio = audio_samples + ext_samples.load(Ordering::Relaxed);
     if yuv_frames == 0 {
         return Err(format!("{url}: decoded 0 video frames"));
     }
-    if (info.num_audio > 0 || ext_audio.is_some()) && audio_samples == 0 {
+    if (info.num_audio > 0 || ext_audio_url.is_some_and(|s| !s.is_empty())) && total_audio == 0 {
         return Err(format!("{url}: decoded 0 audio samples"));
     }
-    println!("  URL OK: frames={yuv_frames} audio_samples={audio_samples}");
+    println!(
+        "  URL OK: open_ms={open_ms} first_frame_ms={} read_ms={read_ms} hw={} frames={yuv_frames} audio_samples={total_audio} post_seek={post_seek}",
+        first_frame_ms.unwrap_or(0),
+        if info.hwaccel { "d3d11va" } else { "sw" },
+    );
     Ok(())
 }
 
@@ -431,6 +522,7 @@ fn main() -> Result<(), String> {
                 let mut hdrs = String::new();
                 let mut audio: Option<String> = None;
                 let mut max_frames = 12usize;
+                let mut seek_ms: Option<i64> = None;
                 while i < args.len() {
                     match args[i].as_str() {
                         "--ua" => {
@@ -456,10 +548,14 @@ fn main() -> Result<(), String> {
                             max_frames = args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(12);
                             i += 2;
                         }
+                        "--seek" => {
+                            seek_ms = args.get(i + 1).and_then(|s| s.parse().ok());
+                            i += 2;
+                        }
                         _ => break,
                     }
                 }
-                check_url(&lib, &pool, url, &ua, &referer, &hdrs, audio.as_deref(), max_frames)?;
+                check_url(&lib, &pool, url, &ua, &referer, &hdrs, audio.as_deref(), max_frames, seek_ms)?;
             }
             clip => {
                 check_clip(&lib, &pool, clip)?;

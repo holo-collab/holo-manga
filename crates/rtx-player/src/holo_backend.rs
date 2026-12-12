@@ -26,9 +26,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-const MAX_VIDEO_QUEUE: usize = 4;
+const MAX_VIDEO_QUEUE: usize = 6;
 const MAX_VIDEO_QUEUE_HARD: usize = 12;
-const MAX_AUDIO_QUEUE_MS: i64 = 350;
+const MAX_AUDIO_QUEUE_MS: i64 = 2000;
 
 pub(crate) struct ParsedOpts {
     pub user_agent: String,
@@ -284,6 +284,10 @@ impl DemuxPipe {
 
     pub(crate) fn set_aborts(&self, primary: Option<FfAbortHandle>, external: Option<FfAbortHandle>) {
         *self.aborts.lock().unwrap() = (primary, external);
+    }
+
+    pub(crate) fn set_external_abort(&self, external: Option<FfAbortHandle>) {
+        self.aborts.lock().unwrap().1 = external;
     }
 
     pub(crate) fn abort_all(&self) {
@@ -1290,21 +1294,49 @@ pub(crate) fn demux_main(
         pipe.cv.notify_all();
     };
 
+    // Open external audio (e.g. VOE separate audio HLS) in parallel with primary video so slow CDNs don't double open latency.
+    let ext_open_thread = (!audio_files.is_empty()).then(|| {
+        let lib_c = lib.clone();
+        let url_c = audio_files[0].clone();
+        let hdr_c = headers_crlf.clone();
+        let ua_c = user_agent.clone();
+        let ref_c = referer.clone();
+        std::thread::Builder::new()
+            .name("holo-ext-audio-open".into())
+            .spawn(move || FfStream::open(&lib_c, &url_c, &hdr_c, &ua_c, &ref_c, start_ms, true))
+            .ok()
+    }).flatten();
+
     let ff = match FfStream::open(&lib, &url, &headers_crlf, &user_agent, &referer, start_ms, false) {
         Ok(s) => s,
         Err(e) => {
+            if let Some(h) = ext_open_thread {
+                std::thread::spawn(move || drop(h.join()));
+            }
             fail(e);
             return;
         }
     };
+    if pipe.stop.load(Ordering::Acquire) {
+        if let Some(h) = ext_open_thread {
+            std::thread::spawn(move || drop(h.join()));
+        }
+        return;
+    }
     let info = match ff.info() {
         Ok(i) => i,
         Err(e) => {
+            if let Some(h) = ext_open_thread {
+                std::thread::spawn(move || drop(h.join()));
+            }
             fail(e);
             return;
         }
     };
     if info.w == 0 && info.num_audio == 0 && audio_files.is_empty() {
+        if let Some(h) = ext_open_thread {
+            std::thread::spawn(move || drop(h.join()));
+        }
         fail("no playable video or audio track found".into());
         return;
     }
@@ -1317,23 +1349,30 @@ pub(crate) fn demux_main(
         subs_store.lock().unwrap().init_tracks(&sub_tracks);
     }
 
-    let mut ext_audio: Option<FfStream> = None;
+    let mut initial_ext_audio: Option<FfStream> = None;
     let mut selected_audio = info.selected_audio_id;
-    let mut has_ext_audio_only = false;
-    if selected_audio == 0 && !audio_files.is_empty() {
-        match FfStream::open(&lib, &audio_files[0], &headers_crlf, &user_agent, &referer, start_ms, true) {
-            Ok(es) => {
-                ext_audio = Some(es);
-                selected_audio = info.num_audio + 1;
-                has_ext_audio_only = true;
+    let mut has_ext_audio = false;
+    if let Some(h) = ext_open_thread {
+        if selected_audio == 0 {
+            match h.join() {
+                Ok(Ok(es)) => {
+                    selected_audio = info.num_audio + 1;
+                    has_ext_audio = true;
+                    initial_ext_audio = Some(es);
+                }
+                Ok(Err(e)) => {
+                    log::warn!("external audio open failed ({}): {e}", audio_files[0]);
+                }
+                Err(_) => {
+                    log::warn!("external audio open thread panicked");
+                }
             }
-            Err(e) => {
-                log::warn!("external audio open failed ({}): {e}", audio_files[0]);
-            }
+        } else {
+            std::thread::spawn(move || drop(h.join()));
         }
     }
 
-    pipe.set_aborts(Some(ff.abort_handle()), ext_audio.as_ref().map(FfStream::abort_handle));
+    pipe.set_aborts(Some(ff.abort_handle()), initial_ext_audio.as_ref().map(FfStream::abort_handle));
     let mut zero_copy_active = info.hwaccel && zero_copy_flag.load(Ordering::Acquire);
     if zero_copy_active {
         ff.set_d3d11_zero_copy(true);
@@ -1347,6 +1386,129 @@ pub(crate) fn demux_main(
         selected_sub: info.selected_sub_id,
     });
 
+    enum ExtAudioCmd {
+        Attach(FfStream, i64),
+        Seek(i64),
+        Switch(String, i64, i32, Sender<DemuxMeta>),
+        Detach,
+        Stop,
+    }
+
+    let ext_eof_flag = Arc::new(AtomicBool::new(false));
+    let (ext_tx, ext_rx) = channel::<ExtAudioCmd>();
+    if let Some(es) = initial_ext_audio.take() {
+        let _ = ext_tx.send(ExtAudioCmd::Attach(es, start_ms));
+    }
+    let ext_audio_thread = if !audio_files.is_empty() {
+        let e_lib = lib.clone();
+        let e_hdr = headers_crlf.clone();
+        let e_ua = user_agent.clone();
+        let e_ref = referer.clone();
+        let e_pipe = pipe.clone();
+        let e_clock = clock.clone();
+        let e_eof = ext_eof_flag.clone();
+        std::thread::Builder::new()
+            .name("holo-ext-audio".into())
+            .spawn(move || {
+                let mut stream: Option<FfStream> = None;
+                let mut eof = false;
+                let mut discard_until: Option<i64> = if start_ms > 50 { Some(start_ms) } else { None };
+                let handle_cmd = |cmd: ExtAudioCmd, stream: &mut Option<FfStream>, eof: &mut bool, discard_until: &mut Option<i64>| -> bool {
+                    match cmd {
+                        ExtAudioCmd::Attach(es, ms) => {
+                            *stream = Some(es);
+                            *eof = false;
+                            e_eof.store(false, Ordering::Release);
+                            *discard_until = if ms > 50 { Some(ms) } else { None };
+                        }
+                        ExtAudioCmd::Seek(target_ms) => {
+                            *discard_until = Some(target_ms);
+                            if let Some(es) = stream.as_ref() {
+                                let _ = es.seek(target_ms);
+                                *eof = false;
+                                e_eof.store(false, Ordering::Release);
+                            }
+                        }
+                        ExtAudioCmd::Switch(ext_url, cur_pos_ms, ext_id, m_tx) => {
+                            *stream = None;
+                            *eof = false;
+                            e_eof.store(false, Ordering::Release);
+                            e_pipe.set_external_abort(None);
+                            *discard_until = Some(cur_pos_ms);
+                            match FfStream::open(&e_lib, &ext_url, &e_hdr, &e_ua, &e_ref, cur_pos_ms, true) {
+                                Ok(es) => {
+                                    e_pipe.set_external_abort(Some(es.abort_handle()));
+                                    *stream = Some(es);
+                                    let _ = m_tx.send(DemuxMeta::AudioChanged(ext_id));
+                                }
+                                Err(e) => {
+                                    log::warn!("external audio switch failed ({ext_url}): {e}");
+                                    let _ = m_tx.send(DemuxMeta::AudioChanged(0));
+                                }
+                            }
+                        }
+                        ExtAudioCmd::Detach => {
+                            *stream = None;
+                            *eof = false;
+                            e_eof.store(false, Ordering::Release);
+                            e_pipe.set_external_abort(None);
+                        }
+                        ExtAudioCmd::Stop => return true,
+                    }
+                    false
+                };
+                loop {
+                    if e_pipe.stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let mut stop = false;
+                    while let Ok(cmd) = ext_rx.try_recv() {
+                        if handle_cmd(cmd, &mut stream, &mut eof, &mut discard_until) {
+                            stop = true;
+                            break;
+                        }
+                    }
+                    if stop || e_pipe.stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if stream.is_none() || eof || e_clock.queued_ms() >= MAX_AUDIO_QUEUE_MS {
+                        if let Ok(cmd) = ext_rx.recv_timeout(Duration::from_millis(16)) {
+                            if handle_cmd(cmd, &mut stream, &mut eof, &mut discard_until) {
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                    if let Some(es) = stream.as_ref() {
+                        match es.read_event() {
+                            Ok(crate::ff::FfEvent::AudioPcm { pts_ms, samples }) => {
+                                if discard_until.is_none_or(|t| pts_ms + 40 >= t) {
+                                    e_clock.push(pts_ms, samples);
+                                    e_pipe.cv.notify_all();
+                                }
+                            }
+                            Ok(crate::ff::FfEvent::Eof) => {
+                                eof = true;
+                                e_eof.store(true, Ordering::Release);
+                                e_pipe.cv.notify_all();
+                            }
+                            Ok(_) => {}
+                            Err(e) => {
+                                log::warn!("external audio error: {e}");
+                                eof = true;
+                                e_eof.store(true, Ordering::Release);
+                                e_pipe.cv.notify_all();
+                            }
+                        }
+                    }
+                }
+                e_pipe.set_external_abort(None);
+            })
+            .ok()
+    } else {
+        None
+    };
+
     let mut av1_dec: Option<Av1Decoder> = if info.video_is_av1 && info.w > 0 && info.h > 0 {
         Av1Decoder::open(info.w, info.h, true, 7, 4).ok()
     } else {
@@ -1356,36 +1518,31 @@ pub(crate) fn demux_main(
     let mut seek_discard_until: Option<i64> = if start_ms > 50 { Some(start_ms) } else { None };
     let mut pre_seek_frame: Option<DecodedVideo> = None;
     let mut last_video_pts = start_ms;
-    let mut ext_audio_eof = false;
-    let _ = has_ext_audio_only;
 
     #[allow(clippy::too_many_arguments)]
     let apply_demux_cmd = |cmd: DemuxCmd,
                            ff: &FfStream,
-                           lib: &FfLibrary,
                            info: &FfInfo,
                            audio_files: &[String],
-                           headers_crlf: &str,
-                           user_agent: &str,
-                           referer: &str,
                            pipe: &Arc<DemuxPipe>,
                            pool: &BufferPool,
                            meta_tx: &Sender<DemuxMeta>,
                            av1_dec: &mut Option<Av1Decoder>,
-                           ext_audio: &mut Option<FfStream>,
-                           ext_audio_eof: &mut bool,
+                           ext_tx: &Sender<ExtAudioCmd>,
+                           ext_eof_flag: &Arc<AtomicBool>,
+                           has_ext_audio: &mut bool,
                            selected_audio: &mut i32,
                            seek_discard_until: &mut Option<i64>,
                            pre_seek_frame: &mut Option<DecodedVideo>,
                            last_video_pts: &mut i64| {
         match cmd {
             DemuxCmd::Seek(target_ms) => {
+                if *has_ext_audio {
+                    ext_eof_flag.store(false, Ordering::Release);
+                    let _ = ext_tx.send(ExtAudioCmd::Seek(target_ms));
+                }
                 if let Err(e) = ff.seek(target_ms) {
                     log::warn!("seek error: {e}");
-                }
-                if let Some(es) = ext_audio.as_ref() {
-                    let _ = es.seek(target_ms);
-                    *ext_audio_eof = false;
                 }
                 if let Some(dec) = av1_dec.as_mut() {
                     dec.flush();
@@ -1397,16 +1554,18 @@ pub(crate) fn demux_main(
                 *last_video_pts = target_ms;
             }
             DemuxCmd::SelectAudio(opt_id, cur_pos_ms) => {
-                *ext_audio = None;
-                *ext_audio_eof = false;
+                *has_ext_audio = false;
+                ext_eof_flag.store(false, Ordering::Release);
                 match opt_id {
                     None => {
+                        let _ = ext_tx.send(ExtAudioCmd::Detach);
                         let _ = ff.select_audio(0);
                         *selected_audio = 0;
-                        pipe.set_aborts(Some(ff.abort_handle()), None);
+                        pipe.set_external_abort(None);
                         let _ = meta_tx.send(DemuxMeta::AudioChanged(0));
                     }
                     Some(id) if id <= info.num_audio => {
+                        let _ = ext_tx.send(ExtAudioCmd::Detach);
                         let _ = ff.select_audio(id);
                         let _ = ff.seek(cur_pos_ms);
                         if let Some(dec) = av1_dec.as_mut() {
@@ -1417,29 +1576,21 @@ pub(crate) fn demux_main(
                             old.recycle(pool);
                         }
                         *selected_audio = id;
-                        pipe.set_aborts(Some(ff.abort_handle()), None);
+                        pipe.set_external_abort(None);
                         let _ = meta_tx.send(DemuxMeta::AudioChanged(id));
                     }
                     Some(ext_id) => {
                         let _ = ff.select_audio(0);
                         let idx = (ext_id - info.num_audio - 1).max(0) as usize;
-                        *selected_audio = 0;
                         if let Some(ext_url) = audio_files.get(idx) {
-                            match FfStream::open(lib, ext_url, headers_crlf, user_agent, referer, cur_pos_ms, true) {
-                                Ok(es) => {
-                                    *ext_audio = Some(es);
-                                    *selected_audio = ext_id;
-                                    let _ = meta_tx.send(DemuxMeta::AudioChanged(ext_id));
-                                }
-                                Err(e) => {
-                                    log::warn!("external audio switch failed ({ext_url}): {e}");
-                                    let _ = meta_tx.send(DemuxMeta::AudioChanged(0));
-                                }
-                            }
+                            *has_ext_audio = true;
+                            *selected_audio = ext_id;
+                            let _ = ext_tx.send(ExtAudioCmd::Switch(ext_url.clone(), cur_pos_ms, ext_id, meta_tx.clone()));
                         } else {
+                            let _ = ext_tx.send(ExtAudioCmd::Detach);
+                            *selected_audio = 0;
                             let _ = meta_tx.send(DemuxMeta::AudioChanged(0));
                         }
-                        pipe.set_aborts(Some(ff.abort_handle()), ext_audio.as_ref().map(FfStream::abort_handle));
                     }
                 }
             }
@@ -1451,18 +1602,15 @@ pub(crate) fn demux_main(
             apply_demux_cmd(
                 cmd,
                 &ff,
-                &lib,
                 &info,
                 &audio_files,
-                &headers_crlf,
-                &user_agent,
-                &referer,
                 &pipe,
                 &pool,
                 &meta_tx,
                 &mut av1_dec,
-                &mut ext_audio,
-                &mut ext_audio_eof,
+                &ext_tx,
+                &ext_eof_flag,
+                &mut has_ext_audio,
                 &mut selected_audio,
                 &mut seek_discard_until,
                 &mut pre_seek_frame,
@@ -1483,8 +1631,8 @@ pub(crate) fn demux_main(
                     q.frames.len(),
                     clock.queued_ms(),
                     selected_audio > 0,
-                    ext_audio_eof,
-                    ext_audio.is_some(),
+                    ext_eof_flag.load(Ordering::Acquire),
+                    has_ext_audio,
                 )
             {
                 let (guard, _) = pipe.cv.wait_timeout(q, Duration::from_millis(12)).unwrap();
@@ -1494,18 +1642,15 @@ pub(crate) fn demux_main(
                     apply_demux_cmd(
                         cmd,
                         &ff,
-                        &lib,
                         &info,
                         &audio_files,
-                        &headers_crlf,
-                        &user_agent,
-                        &referer,
                         &pipe,
                         &pool,
                         &meta_tx,
                         &mut av1_dec,
-                        &mut ext_audio,
-                        &mut ext_audio_eof,
+                        &ext_tx,
+                        &ext_eof_flag,
+                        &mut has_ext_audio,
                         &mut selected_audio,
                         &mut seek_discard_until,
                         &mut pre_seek_frame,
@@ -1519,35 +1664,13 @@ pub(crate) fn demux_main(
             }
         }
 
-        // Pump external audio up to 8 frames per iteration so audio never starves behind video.
-        if let Some(es) = ext_audio.as_ref() {
-            for _ in 0..8 {
-                if pipe.stop.load(Ordering::Acquire) || ext_audio_eof || clock.queued_ms() >= MAX_AUDIO_QUEUE_MS {
-                    break;
-                }
-                match es.read_event() {
-                    Ok(crate::ff::FfEvent::AudioPcm { pts_ms, samples }) => {
-                        if seek_discard_until.is_none_or(|t| pts_ms + 40 >= t) {
-                            clock.push(pts_ms, samples);
-                        }
-                    }
-                    Ok(crate::ff::FfEvent::Eof) => ext_audio_eof = true,
-                    Ok(_) => {}
-                    Err(e) => {
-                        log::warn!("external audio error: {e}");
-                        ext_audio_eof = true;
-                    }
-                }
-            }
-        }
-
         if zero_copy_active && !zero_copy_flag.load(Ordering::Acquire) {
             ff.set_d3d11_zero_copy(false);
             zero_copy_active = false;
         }
 
         let q_len = pipe.queue.lock().unwrap().frames.len();
-        if !should_read_primary_video(q_len, ext_audio.is_some()) {
+        if !should_read_primary_video(q_len, has_ext_audio) {
             std::thread::sleep(Duration::from_millis(2));
             continue;
         }
@@ -1671,6 +1794,11 @@ pub(crate) fn demux_main(
         let _ = last_video_pts;
     }
 
+    pipe.abort_all();
+    let _ = ext_tx.send(ExtAudioCmd::Stop);
+    if let Some(h) = ext_audio_thread {
+        let _ = h.join();
+    }
     pipe.set_aborts(None, None);
 }
 
