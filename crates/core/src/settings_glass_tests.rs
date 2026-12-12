@@ -59,10 +59,11 @@ fn more_has_the_boards_rows_in_the_boards_order_in_both_looks() {
     use MoreRow::*;
     for look in [Look::Modern, Look::Classic] {
         let (_db, st) = phone(look);
-        assert_eq!(rows(&st), [DownloadedOnly, Incognito, PrivateLibrary, Categories, Downloads, Addons, Translations, Settings, About], "{look:?}");
+        assert_eq!(rows(&st), [DownloadedOnly, Incognito, PrivateLibrary, Categories, SwitchSources, Downloads, Addons, Translations, Settings, About], "{look:?}");
         assert_eq!(st.more_row_text(Downloads).0, "Downloads");
         assert_eq!(st.more_row_text(Translations).0, "Translation queue");
         assert_eq!(st.more_row_text(PrivateLibrary).0, "Private library");
+        assert_eq!(st.more_row_text(SwitchSources).0, "Switch sources");
     }
 }
 
@@ -97,6 +98,17 @@ fn more_says_the_state_of_each_row_in_plain_words() {
     assert_eq!(desc(&st, Translations), "1 running");
     assert_eq!(desc(&st, About), "");
     assert_eq!(desc(&st, Settings), "");
+    assert_eq!(desc(&st, SwitchSources), "No saved titles");
+}
+
+#[test]
+fn switch_sources_summary_tracks_saved_titles_even_after_the_more_rows_were_cached() {
+    let (_db, mut st) = phone(Look::Modern);
+    assert_eq!(desc(&st, MoreRow::SwitchSources), "No saved titles");
+    // Cache the rows, then add one saved title. The summary and layout key must update.
+    let _ = st.more_infos();
+    st.library.push(MangaItem::default());
+    assert_eq!(desc(&st, MoreRow::SwitchSources), "1 title from 1 source");
 }
 
 #[test]
@@ -148,8 +160,12 @@ fn the_switch_rows_still_flip_their_settings() {
 fn every_more_row_still_opens_its_page() {
     for look in [Look::Modern, Look::Classic] {
         let (db, mut st) = phone(look);
-        for (row, want) in [(MoreRow::Categories, Screen::Categories), (MoreRow::Downloads, Screen::Downloads), (MoreRow::Addons, Screen::Addons), (MoreRow::Translations, Screen::Translations), (MoreRow::Settings, Screen::Settings), (MoreRow::About, Screen::SettingsSub(SettingsSection::About))] {
+        for (row, want) in [(MoreRow::Categories, Screen::Categories), (MoreRow::SwitchSources, Screen::MigrateList), (MoreRow::Downloads, Screen::Downloads), (MoreRow::Addons, Screen::Addons), (MoreRow::Translations, Screen::Translations), (MoreRow::Settings, Screen::Settings), (MoreRow::About, Screen::SettingsSub(SettingsSection::About))] {
             st.screen = Screen::Main(MainTab::More);
+            st.back_stack.clear();
+            let (row_y, row_h) = st.more_row_y(row);
+            let safe_bottom = st.height - st.bot_ins - 120.0 * st.density;
+            st.scroll_y = (row_y + row_h * 0.5 - safe_bottom).max(0.0);
             tap_more_row(&mut st, &db, row);
             assert_eq!(st.screen, want, "{row:?} in {look:?}");
         }

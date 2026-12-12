@@ -11,6 +11,7 @@ pub enum SheetRow {
     MakeDefault,
     Sharpen,
     KeepAwake,
+    AllSettings,
 }
 
 const MODES: [ReaderMode; 4] = [ReaderMode::Rtl, ReaderMode::Ltr, ReaderMode::Webtoon, ReaderMode::DualPage];
@@ -31,11 +32,16 @@ impl AppState {
             rows.push(SheetRow::Sharpen);
         }
         rows.push(SheetRow::KeepAwake);
+        rows.push(SheetRow::AllSettings);
         rows
     }
 
     fn sheet_row_h_raw(&self, row: SheetRow) -> f32 {
-        (if row == SheetRow::MakeDefault { 48.0 } else { 56.0 }) * self.density
+        (match row {
+            SheetRow::MakeDefault => 48.0,
+            SheetRow::AllSettings => 52.0,
+            _ => 56.0,
+        }) * self.density
     }
 
     /// On a short computer window, scales row heights slightly so the popover clears the bottom
@@ -118,6 +124,7 @@ impl AppState {
         match row {
             SheetRow::Sharpen => true,
             SheetRow::KeepAwake => self.platform_lacks.contains(&crate::ui::Lacks::PageSharpening),
+            SheetRow::AllSettings => true,
             _ => false,
         }
     }
@@ -171,6 +178,10 @@ impl AppState {
                 self.settings.keep_screen_on = !self.settings.keep_screen_on;
                 let _ = db.save_settings(&self.settings);
                 self.cmds.push(AppCmd::SetKeepScreenOn(self.settings.keep_screen_on));
+            }
+            SheetRow::AllSettings => {
+                self.reader_sheet_open = false;
+                self.push_screen(Screen::SettingsSub(SettingsSection::Reader));
             }
         }
     }

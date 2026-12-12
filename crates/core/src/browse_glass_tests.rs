@@ -455,13 +455,22 @@ fn the_glass_list_is_installed_then_needed_then_available_with_no_chip_row() {
 }
 
 #[test]
-fn a_tap_in_the_needed_section_installs_that_row() {
+fn an_extension_in_the_needed_section_installs_from_its_button_only() {
     let (db, mut st) = sectioned();
     let view = st.extensions_view();
     let counts = AppState::ext_group_counts(&view);
-    let y = st.ext_body_top() + st.ext_list_start() + st.ext_item_y(2, counts) + 30.0 - st.scroll_y;
-    st.on_touch(0, st.width * 0.5, y, 1000, &db);
-    st.on_touch(2, st.width * 0.5, y, 1030, &db);
+    let (fx, fw) = st.ext_item_frame(2, counts);
+    let row_top = st.ext_body_top() + st.ext_list_start() + st.ext_item_y(2, counts);
+    let (main, _) = st.ext_row_buttons(fx, fw, st.ext_list_start() + st.ext_item_y(2, counts), false);
+    let y = row_top + st.ext_row_dp() * 0.5 - st.scroll_y;
+    st.on_touch(0, fx + 60.0, y, 1000, &db);
+    st.on_touch(2, fx + 60.0, y, 1030, &db);
+    assert!(!st.ext_installing.contains("pkg.Bato"));
+    assert!(st.toast_msg.contains("Tap Install"));
+
+    let (x, y) = (main.x + main.w * 0.5, st.ext_body_top() + main.y + main.h * 0.5 - st.scroll_y);
+    st.on_touch(0, x, y, 2000, &db);
+    st.on_touch(2, x, y, 2030, &db);
     assert!(st.ext_installing.contains("pkg.Bato"), "{:?}", st.ext_installing);
     assert!(!st.ext_installing.contains("pkg.Zeta"));
 }

@@ -89,9 +89,9 @@ fn the_list_has_the_switches_the_pages_and_the_sections_in_order() {
         let items: Vec<MoreItem> = rows.iter().map(|r| r.item).collect();
         use MoreItem::*;
         use MoreRow::*;
-        let mut want = vec![Switch(DownloadedOnly), Switch(Incognito), Page(PrivateLibrary), Page(Categories), Page(Downloads), Page(Addons), Page(Translations)];
+        let mut want = vec![Switch(DownloadedOnly), Switch(Incognito), Page(PrivateLibrary), Page(Categories), Page(SwitchSources), Page(Downloads), Page(Addons), Page(Translations)];
         want.extend(WIDE_SECTIONS.iter().map(|s| Section(*s)));
-        assert_eq!(items, want, "{w}x{h}: Downloaded only, Incognito mode | Private library, Categories, Downloads, Add-ons, Translation queue | the nine sections");
+        assert_eq!(items, want, "{w}x{h}: switches, pages including Switch sources, then settings sections");
         assert_eq!(WIDE_SECTIONS.len(), 9);
         let (side, pane, hb) = (st.side_frame(), MORE_PANE_W_DP * d, st.header_bottom());
         assert!(rows[0].rect.y >= hb, "the list starts under the header");
@@ -108,7 +108,7 @@ fn the_list_has_the_switches_the_pages_and_the_sections_in_order() {
             }
         }
         assert_eq!(rows.iter().filter(|r| r.group == 0).count(), 2);
-        assert_eq!(rows.iter().filter(|r| r.group == 1).count(), 5);
+        assert_eq!(rows.iter().filter(|r| r.group == 1).count(), 6);
         assert_eq!(rows.iter().filter(|r| r.group == 2).count(), 9);
         if h >= 1300.0 {
             let last = rows.last().unwrap().rect;
@@ -156,7 +156,7 @@ fn the_switches_toggle_from_the_list() {
     assert_eq!(st.back_stack.len(), 1);
 }
 
-const PAGES: [(MoreRow, Screen); 4] = [(MoreRow::Categories, Screen::Categories), (MoreRow::Downloads, Screen::Downloads), (MoreRow::Addons, Screen::Addons), (MoreRow::Translations, Screen::Translations)];
+const PAGES: [(MoreRow, Screen); 5] = [(MoreRow::Categories, Screen::Categories), (MoreRow::SwitchSources, Screen::MigrateList), (MoreRow::Downloads, Screen::Downloads), (MoreRow::Addons, Screen::Addons), (MoreRow::Translations, Screen::Translations)];
 
 fn unlock(st: &mut AppState) {
     st.private_unlocked = true;

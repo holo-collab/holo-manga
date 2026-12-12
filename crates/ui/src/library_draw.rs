@@ -283,6 +283,10 @@ pub(crate) fn draw_empty(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
     }
     let second = if st.other_side_count > 0 { st.empty_second_label() } else { "Restore a backup".to_string() };
     draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Book, EMPTY_TITLE, "", [Some(("Open Browse", ButtonKind::Primary)), Some((&second, ButtonKind::Quiet))]);
+    if let Some(b) = st.library_import_button(&e) {
+        let label = if cfg!(target_os = "ios") { "Import CBZ or ZIP" } else { "Choose comics folder" };
+        crate::parts::draw_button(gl, r, batch, pal, st.density, b, label, ButtonKind::Quiet, false);
+    }
 }
 
 /// An empty page of Updates, History or Browse, from its words and rectangles.
@@ -559,6 +563,7 @@ pub(crate) fn menu_icon(act: CoverAct) -> Option<LineIcon> {
         CoverAct::MarkRead => LineIcon::Eye,
         CoverAct::DownloadUnread => LineIcon::Down,
         CoverAct::MoveToCategory => LineIcon::Tag,
+        CoverAct::SwitchSource => LineIcon::Globe,
         CoverAct::Remove => LineIcon::Trash,
         CoverAct::Category(_) | CoverAct::OpenBrowser | CoverAct::TechDetails | CoverAct::AddonDo(_) | CoverAct::AddonUseBuiltin | CoverAct::RenameCategory | CoverAct::DeleteCategory => return None,
     })

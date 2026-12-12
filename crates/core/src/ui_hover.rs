@@ -884,6 +884,9 @@ impl AppState {
             if self.lib_titles().is_empty() {
                 if let Some(e) = self.empty_library_layout() {
                     self.push_clipped(out, e.open, "");
+                    if let Some(b) = self.library_import_button(&e) {
+                        self.push_clipped(out, b, "");
+                    }
                     if !self.private_view() {
                         self.push_clipped(out, e.second, "");
                     }
@@ -915,6 +918,9 @@ impl AppState {
         }
         let n = self.visible_library_count();
         if self.lib_titles().is_empty() {
+            if let Some(b) = self.empty_library_layout().and_then(|e| self.library_import_button(&e)) {
+                self.push_clipped(out, b, "");
+            }
             let buttons = self.empty_library_buttons();
             for r in buttons.into_iter().take(if self.private_view() { 1 } else { 2 }) {
                 self.push_clipped(out, r, "");
@@ -1120,6 +1126,11 @@ impl AppState {
             _ => 0..n,
         };
         for i in range {
+            // On a controller the explicit Install target replaces the enclosing
+            // row. Two overlapping targets on the same row trap directional focus.
+            if self.big_on() && filtered[i].installed_code == 0 {
+                continue;
+            }
             let (fx, fw) = self.ext_item_frame(i, counts);
             let (x, w) = if glass { (fx + 16.0 * d, fw - 32.0 * d) } else { (fx, fw) };
             self.push_clipped(out, Rect::new(x, row_y(i), w, pitch), "");

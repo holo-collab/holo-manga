@@ -329,7 +329,7 @@ impl AppState {
                             new_source_name: g.name.clone(),
                             migrate_chapters: true,
                             migrate_categories: true,
-                            delete_old: true,
+                            delete_old: false,
                             migrating: false,
                             from: Rect::new(x - 28.0 * d, y - 28.0 * d, 56.0 * d, 56.0 * d),
                         });

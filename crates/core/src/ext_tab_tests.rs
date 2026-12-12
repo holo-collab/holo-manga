@@ -160,6 +160,27 @@ fn an_update_starts_only_from_its_button_not_from_the_rest_of_the_row() {
 }
 
 #[test]
+fn an_available_extension_installs_only_from_its_button_hit_area() {
+    let mut st = state();
+    let filtered = st.filtered_repo_extensions();
+    let idx = filtered.iter().position(|e| e.name == "Dex").unwrap();
+    let counts = if st.glass_page() { AppState::ext_group_counts(&st.filtered_repo_extensions_counted()) } else { (0, 0) };
+    let (fx, fw) = st.ext_item_frame(idx, counts);
+    let row_top = st.ext_body_top() + st.ext_list_start() + st.ext_item_y(idx, counts);
+    let (main, _) = st.ext_row_buttons(fx, fw, row_top, false);
+
+    // The name/details area gives useful context and never starts a download.
+    st.handle_tap(fx + 60.0 * st.density, row_top + st.ext_row_dp() * st.density * 0.5, 0, &db());
+    assert!(installs(&st).is_empty());
+    assert!(st.toast_msg.contains("Dex") && st.toast_msg.contains("Tap Install"), "{}", st.toast_msg);
+
+    // The button's vertical hit padding matches the update button's 44 dp target.
+    st.toast_msg.clear();
+    st.handle_tap(main.x + main.w * 0.5, main.y - 3.0 * st.density, 0, &db());
+    assert_eq!(installs(&st), vec![filtered[idx].pkg.clone()]);
+}
+
+#[test]
 fn a_converted_build_uses_the_updates_strip_and_the_existing_row_button() {
     let mut st = state();
     let mut e = ext("Site", "en", 5, 5);

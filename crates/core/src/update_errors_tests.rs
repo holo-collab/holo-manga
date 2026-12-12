@@ -417,3 +417,21 @@ fn the_notification_for_a_stopped_check_knows_it_was_stopped() {
     });
     assert_eq!(done, Some(false));
 }
+
+#[test]
+fn switching_after_a_failed_update_only_selects_the_failed_group() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = library_with(&db, 4);
+    run_update(&mut st, &db, &[(0, "HTTP 403"), (1, "HTTP 403"), (2, "timeout")], 4);
+    st.screen = Screen::UpdateErrors;
+    let group = st.update_error_groups().remove(0);
+    assert_eq!(group.items.len(), 2);
+    st.ue_toggle(&group.key);
+    let part = st.update_error_cards()[0].parts.iter().find(|p| p.kind == UeKind::SwitchSource).copied().unwrap();
+    st.cmds.clear();
+    st.handle_tap(st.width * 0.5, st.header_bottom() + part.y + part.h * 0.5, 0, &db);
+    assert_eq!(st.screen, Screen::MigrateSource);
+    assert_eq!(st.migrate_selected, group.items.iter().map(|e| e.manga_id).collect());
+    assert_eq!(st.migrate_source_mangas().len(), 4);
+    assert!(st.cmds.is_empty());
+}

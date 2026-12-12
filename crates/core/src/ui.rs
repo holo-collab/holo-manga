@@ -2443,6 +2443,10 @@ impl AppState {
             let directed = if asc { ord } else { ord.reverse() };
             directed.then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
         });
+        // Keep the chosen order within each group, even for descending sorts.
+        if !q.is_empty() {
+            out.sort_by_cached_key(|m| !m.title.to_ascii_lowercase().contains(&q));
+        }
         out
     }
 
@@ -3241,7 +3245,7 @@ impl AppState {
                 }
             })
             .collect();
-        out.sort_by(|a, b| b.manga_count.cmp(&a.manga_count).then_with(|| a.name.cmp(&b.name)));
+        out.sort_by(|a, b| a.is_installed.cmp(&b.is_installed).then_with(|| b.manga_count.cmp(&a.manga_count)).then_with(|| a.name.cmp(&b.name)));
         out
     }
 
@@ -3930,7 +3934,7 @@ impl AppState {
             .filter(|s| s.id != old_sid && !is_torrentio_source(s.id))
             .collect();
         if targets.is_empty() {
-            self.toast("No matching target extensions");
+            self.toast("Add another source in Browse or change the language filter.");
             return;
         }
         for src in &targets {
@@ -5485,6 +5489,10 @@ impl AppState {
                 self.migrate_confirm = None;
                 if let Some(err) = error {
                     self.toast(format!("Migration failed: {err}"));
+                    return;
+                }
+                if chapters.is_empty() {
+                    self.toast("The new source returned no chapters or episodes. Your library is unchanged.");
                     return;
                 }
                 match db.migrate_manga(
@@ -8278,7 +8286,8 @@ impl AppState {
                         let msg = self.library_sync_message(n);
                         self.toast(msg);
                     } else if self.header_box_hit(1, x, y, x > self.width - filter_from * d) {
-                        // Mihon Filter / Sort / Display sheet
+                        // The funnel always opens Filter, even after visiting Sort or Display.
+                        self.lib_sheet_tab = LibSheetTab::Filter;
                         self.lib_sheet_open = true;
                     } else if self.header_box_hit(0, x, y, x > self.width - search_from * d) {
                         // Live inline Library search!
@@ -8539,23 +8548,8 @@ impl AppState {
 
                 let visible = self.visible_library_shared();
                 if visible.is_empty() && self.lib_titles().is_empty() {
-                    let [browse, second] = self.empty_library_buttons();
-                    if self.private_view() {
-                        if browse.contains(x, y) {
-                            self.cmds.push(AppCmd::PickBackupToRestore { preset_private: true });
-                        }
-                        return;
-                    }
-                    if browse.contains(x, y) {
-                        self.browse_subtab = BrowseSubTab::Sources;
-                        self.open_main_tab_fresh(MainTab::Browse, db);
-                    } else if second.contains(x, y) {
-                        if self.other_side_count > 0 {
-                            let other = if self.kind() == 1 { MediaKind::Manga } else { MediaKind::Anime };
-                            self.set_media_kind(other, db);
-                        } else {
-                            self.cmds.push(AppCmd::PickBackupToRestore { preset_private: false });
-                        }
+                    if let Some(layout) = self.empty_library_layout() {
+                        self.empty_library_tap(layout, x, y, db);
                     }
                     return;
                 }
@@ -8623,6 +8617,9 @@ impl AppState {
                             }
                         }
                         let visible_sources = self.filtered_sources();
+                        if !visible_sources.is_empty() && self.empty_page_tap(x, y, db) {
+                            return;
+                        }
                         if visible_sources.is_empty() {
                             self.empty_page_tap(x, y, db);
                             return;
@@ -8727,6 +8724,9 @@ impl AppState {
             Screen::MigrateSearch => self.search_page_tap(x, y, true, db),
             Screen::GlobalSearch => self.search_page_tap(x, y, false, db),
             Screen::SourceBrowse => {
+                if self.local_empty_tap(x, y) {
+                    return;
+                }
                 let bar_h = self.browse_bar_h();
                 // The bar goes up with the page: only what is left of it
                 // takes taps, and the covers that come up under it take theirs.
@@ -9196,6 +9196,21 @@ impl AppState {
                     self.open_repo_extension(&ext);
                     return;
                 }
+            }
+            // An available extension is installed only from the visible Install button. The
+            // rest of its row is still useful as a detail surface, but must never start a
+            // download from an incidental tap.
+            if ext.installed_code == 0 {
+                let (fx, fw) = self.ext_item_frame(idx, counts);
+                let (main, _) = self.ext_row_buttons(fx, fw, list_start + self.ext_item_y(idx, counts), false);
+                let (px, py) = (((44.0 * self.density - main.w) * 0.5).max(0.0), ((44.0 * self.density - main.h) * 0.5).max(0.0));
+                let hit = Rect::new(main.x - px, main.y - py, main.w + 2.0 * px, main.h + 2.0 * py);
+                if hit.contains(x, rel_y) {
+                    self.tap_repo_extension(ext);
+                } else {
+                    self.toast(format!("{} · v{} · {}. Tap Install to add it.", ext.name, ext.version, language_name(&ext.lang)));
+                }
+                return;
             }
             self.tap_repo_extension(ext);
         }

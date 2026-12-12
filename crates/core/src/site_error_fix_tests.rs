@@ -137,3 +137,23 @@ fn chosen_languages_win_in_the_order_they_were_chosen() {
     // None of them is in the extension: still something opens.
     assert_eq!(opened_lang(&mut st), "all");
 }
+
+#[test]
+fn source_failure_opens_only_its_saved_titles_without_a_migration_request() {
+    for modern in [false, true] {
+        let mut st = blank_page(modern);
+        st.library = vec![
+            MangaItem { id: 2, source_id: 9, ..Default::default() },
+            MangaItem { id: 3, source_id: 10, ..Default::default() },
+        ];
+        st.migrate_selected.insert(3);
+        st.cmds.clear();
+        let (b, _) = st.browse_error_buttons().into_iter().find(|(_, k)| *k == ErrButton::SwitchSource).unwrap();
+        assert!(st.browse_error_details_rect().unwrap().y >= b.y + b.h);
+        assert!(st.browse_error_tap(b.x + b.w / 2.0, b.y + b.h / 2.0));
+        assert_eq!(st.screen, Screen::MigrateSource);
+        assert!(st.migrate_selected.is_empty());
+        assert_eq!(st.migrate_source_mangas().iter().map(|m| m.id).collect::<Vec<_>>(), vec![2]);
+        assert!(st.cmds.is_empty());
+    }
+}

@@ -8,6 +8,7 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrButton {
     TryAgain,
+    SwitchSource,
     More,
 }
 
@@ -108,17 +109,25 @@ impl AppState {
         let more_w = MORE_W_DP * d;
         let try_w = (TRY_AGAIN_W_DP * d).min(e.open.w - more_w - gap);
         let x = e.open.x + (e.open.w - (try_w + gap + more_w)) * 0.5;
-        vec![
+        let mut buttons = vec![
             (Rect::new(x, e.open.y, try_w, e.open.h), ErrButton::TryAgain),
             (Rect::new(x + try_w + gap, e.open.y, more_w, e.open.h), ErrButton::More),
-        ]
+        ];
+        if let Some(src) = self.active_source.as_ref() {
+            if src.id != LOCAL_SOURCE_ID && self.library.iter().any(|m| m.source_id == src.id) {
+                let width = try_w + gap + more_w;
+                buttons.push((Rect::new(x, e.open.y + e.open.h + gap, width, e.open.h), ErrButton::SwitchSource));
+            }
+        }
+        buttons
     }
 
     /// Where the technical details are written: under the buttons, as wide as the page's column.
     pub fn browse_error_details_rect(&self) -> Option<Rect> {
         let e = self.browse_error_layout()?;
         let d = self.density;
-        Some(Rect::new(e.title.x, e.open.y + e.open.h + 20.0 * d, e.title.w, 17.0 * d * 8.0))
+        let bottom = self.browse_error_buttons().last().map_or(e.open.y + e.open.h, |(r, _)| r.y + r.h);
+        Some(Rect::new(e.title.x, bottom + 20.0 * d, e.title.w, 17.0 * d * 8.0))
     }
 
     /// The more button's menu: Open in browser (when the site has an address) and the technical details.
@@ -142,6 +151,15 @@ impl AppState {
         }
     }
 
+    /// Review saved titles even if their extension no longer responds. No requests
+    /// or changes to the library until the user chooses what to move.
+    pub(super) fn review_source_titles(&mut self, id: i64, name: String, selected: HashSet<i64>) {
+        self.migrate_source_id = id;
+        self.migrate_source_name = name;
+        self.migrate_selected = selected;
+        self.push_screen(Screen::MigrateSource);
+    }
+
     /// A tap on the failure page; true when it hit one of its buttons.
     pub(crate) fn browse_error_tap(&mut self, x: f32, y: f32) -> bool {
         let Some((r, b)) = self.browse_error_buttons().into_iter().find(|(r, _)| r.contains(x, y)) else { return false };
@@ -150,6 +168,11 @@ impl AppState {
                 self.browse_error_details_open = false;
                 let (feed, query) = (self.browse_feed, self.browse_query.clone());
                 self.set_browse_feed(feed, query);
+            }
+            ErrButton::SwitchSource => {
+                if let Some(src) = &self.active_source {
+                    self.review_source_titles(src.id, src.name.clone(), HashSet::new());
+                }
             }
             ErrButton::More => self.open_site_error_menu(r),
         }

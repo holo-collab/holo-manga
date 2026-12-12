@@ -625,7 +625,7 @@ impl MangaDb {
     }
 
     /// Migrates read chapter progress, category, reader mode, and date_added from `old_manga_id`
-    /// onto `new_manga` (exact Mihon migration matching by chapter_number with name fallback).
+    /// onto `new_manga` (chapter number with name fallback).
     pub fn migrate_manga(
         &self,
         old_manga_id: i64,
@@ -665,34 +665,38 @@ impl MangaDb {
         self.sync_chapters(saved.id, new_chapters, now_ms)?;
 
         if migrate_chapters && !old_chapters.is_empty() {
-            let mut max_read_num: f32 = -1.0;
-            let mut read_nums: Vec<f32> = Vec::new();
-            let mut read_names: HashMap<String, (bool, i32)> = HashMap::new();
-            for oc in &old_chapters {
-                if oc.read || oc.last_page_read > 0 {
-                    if oc.chapter_number >= 0.0 {
-                        if oc.read {
-                            read_nums.push(oc.chapter_number);
-                            if oc.chapter_number > max_read_num {
-                                max_read_num = oc.chapter_number;
-                            }
-                        }
-                    }
-                    read_names.insert(oc.name.trim().to_lowercase(), (oc.read, oc.last_page_read));
+            // A later read chapter says nothing about skipped chapters. Match actual
+            // progress by number, falling back to a nonempty name for unnumbered items.
+            let mut by_name = HashMap::new();
+            let mut numbered = Vec::new();
+            for old in &old_chapters {
+                if !old.read && old.last_page_read <= 0 && old.position_ms <= 0 {
+                    continue;
+                }
+                if old.chapter_number >= 0.0 {
+                    numbered.push(old);
+                }
+                if !old.name.trim().is_empty() {
+                    by_name.insert(old.name.trim().to_lowercase(), old);
                 }
             }
-            let synced = self.list_chapters(saved.id)?;
-            for nc in &synced {
-                let matched_num = nc.chapter_number >= 0.0
-                    && (read_nums.iter().any(|&n| (n - nc.chapter_number).abs() < 0.005)
-                        || (max_read_num >= 0.0 && nc.chapter_number <= max_read_num));
-                if matched_num {
-                    self.set_chapter_read(nc.id, true)?;
-                } else if let Some(&(r, pg)) = read_names.get(&nc.name.trim().to_lowercase()) {
-                    self.conn.execute(
-                        "UPDATE chapters SET read = ?1, last_page_read = ?2 WHERE id = ?3",
-                        params![if r { 1 } else { 0 }, pg, nc.id],
-                    )?;
+            for next in self.list_chapters(saved.id)? {
+                if next.read {
+                    continue;
+                }
+                let matched = numbered.iter().copied()
+                    .filter(|old| next.chapter_number >= 0.0 && (old.chapter_number - next.chapter_number).abs() < 0.005)
+                    .max_by_key(|old| (old.read, old.last_page_read, old.position_ms))
+                    .or_else(|| by_name.get(&next.name.trim().to_lowercase()).copied()
+                        .filter(|old| old.chapter_number < 0.0 || next.chapter_number < 0.0));
+                let Some(old) = matched else { continue };
+                if old.read {
+                    self.set_chapter_read(next.id, true)?;
+                } else if old.last_page_read > next.last_page_read {
+                    self.update_chapter_progress(next.id, saved.id, old.last_page_read, 0, false, now_ms, false)?;
+                }
+                if old.position_ms > next.position_ms {
+                    self.set_episode_position(next.id, old.position_ms, old.duration_ms)?;
                 }
             }
         }
@@ -1729,6 +1733,31 @@ mod tests {
         assert_eq!(holo_track::store::waiting(db.conn()).unwrap(), 0);
         assert!(holo_track::store::log_rows(db.conn(), 10).unwrap().is_empty());
         assert!(db.list_tracks(1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn migration_keeps_skipped_chapters_unread_and_copies_partial_progress() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let old = linked_title(&db);
+        let chapters = |prefix: &str| (1..=3).map(|n| ChapterItem {
+            name: format!("{prefix} {n}"), url: format!("/{prefix}/{n}"), chapter_number: n as f32, ..Default::default()
+        }).collect::<Vec<_>>();
+        db.sync_chapters(old.id, &chapters("Chapter"), 1).unwrap();
+        for ch in db.list_chapters(old.id).unwrap() {
+            if ch.chapter_number == 3.0 {
+                db.set_chapter_read(ch.id, true).unwrap();
+            } else if ch.chapter_number == 2.0 {
+                db.update_chapter_progress(ch.id, old.id, 7, 12, false, 1, false).unwrap();
+            }
+        }
+        let dest = MangaItem { source_id: 6, url: "/new".into(), title: old.title, ..Default::default() };
+        let saved = db.migrate_manga(old.id, &dest, &chapters("Part"), true, true, false, 2).unwrap();
+        let rows = db.list_chapters(saved.id).unwrap();
+        assert_eq!(rows.len(), 3);
+        for ch in rows {
+            assert_eq!(ch.read, ch.chapter_number == 3.0);
+            assert_eq!(ch.last_page_read, if ch.chapter_number == 2.0 { 7 } else { 0 });
+        }
     }
 
     fn linked_title(db: &MangaDb) -> MangaItem {

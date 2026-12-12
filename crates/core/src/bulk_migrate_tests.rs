@@ -131,7 +131,7 @@ fn migrate_moves_the_ticked_ones_and_leaves_the_rest() {
         })
         .collect();
     assert_eq!(asked, vec![format!("/6/{q0}")]);
-    st.on_chapters_loaded(6, &format!("/6/{q0}"), vec![], None, 2000, &db);
+    st.on_chapters_loaded(6, &format!("/6/{q0}"), destination_chapters(), None, 2000, &db);
     let b = st.bulk.as_ref().unwrap();
     assert_eq!(b.items[0].state, BulkState::Done);
     let lib: Vec<(i64, String)> = db.list_library(None, "", 0).unwrap().into_iter().map(|m| (m.source_id, m.title)).collect();
@@ -149,7 +149,7 @@ fn copy_keeps_the_old_one() {
     st.on_global_search_loaded(7, &q0, vec![], None);
     st.toggle_bulk_include(1);
     st.run_bulk_migrate(false, 1000, &db);
-    st.on_chapters_loaded(6, &format!("/6/{q0}"), vec![], None, 2000, &db);
+    st.on_chapters_loaded(6, &format!("/6/{q0}"), destination_chapters(), None, 2000, &db);
     let lib: Vec<(i64, String)> = db.list_library(None, "", 0).unwrap().into_iter().map(|m| (m.source_id, m.title)).collect();
     assert!(lib.contains(&(6, q0.clone())) && lib.contains(&(5, q0)));
 }
@@ -275,7 +275,7 @@ fn migration_takes_the_links_along_and_sends_nothing() {
     st.cmds.clear();
     st.run_bulk_migrate(true, 1000, &db);
     for t in &titles {
-        st.on_chapters_loaded(6, &format!("/6/{t}"), vec![], None, 2000, &db);
+        st.on_chapters_loaded(6, &format!("/6/{t}"), destination_chapters(), None, 2000, &db);
     }
     let moved: Vec<MangaItem> = db.list_library(None, "", 0).unwrap().into_iter().filter(|m| m.source_id == 6).collect();
     assert_eq!(moved.len(), 2);
@@ -309,7 +309,7 @@ fn migrated_with_links(sources: Vec<SourceInfo>) -> (MangaDb, i64) {
     st.on_global_search_loaded(7, &q, vec![], None);
     st.toggle_bulk_include(1);
     st.run_bulk_migrate(true, 1000, &db);
-    st.on_chapters_loaded(6, &format!("/6/{q}"), vec![], None, 2000, &db);
+    st.on_chapters_loaded(6, &format!("/6/{q}"), destination_chapters(), None, 2000, &db);
     let new = db.list_library(None, "", 0).unwrap().into_iter().find(|m| m.source_id == 6).unwrap();
     (db, new.id)
 }
@@ -331,4 +331,30 @@ fn migrating_away_from_komga_drops_only_that_link() {
     let (db, new_id) = migrated_with_links(vec![komga_source(5, "http://old.test"), src(6, "Six"), src(7, "Seven")]);
     assert!(holo_track::store::get_link(db.conn(), new_id, KOMGA).unwrap().is_none(), "the new source is not Komga");
     assert!(holo_track::store::get_link(db.conn(), new_id, ANILIST).unwrap().is_some(), "the AniList link is kept");
+}
+
+fn destination_chapters() -> Vec<ChapterItem> {
+    vec![ChapterItem { name: "Chapter 1".into(), url: "/read/1".into(), chapter_number: 1.0, ..Default::default() }]
+}
+
+#[test]
+fn a_blank_destination_keeps_the_original_in_bulk_and_single_migration() {
+    let (db, mut st, _) = started();
+    let old = st.bulk.as_ref().unwrap().items[0].old.clone();
+    let dest = hit(6, &old.title);
+    st.on_global_search_loaded(6, &old.title, vec![dest.clone()], None);
+    st.on_global_search_loaded(7, &old.title, vec![], None);
+    st.toggle_bulk_include(1);
+    st.run_bulk_migrate(true, 1000, &db);
+    st.on_chapters_loaded(6, &dest.url, vec![], None, 2000, &db);
+    assert!(matches!(st.bulk.as_ref().unwrap().items[0].state, BulkState::Failed(_)));
+    assert!(db.get_manga_by_id(old.id).unwrap().unwrap().in_library);
+    st.bulk = None;
+    st.migrate_confirm = Some(MigrateConfirmState {
+        old_manga: old.clone(), new_manga: dest.clone(), migrating: true, delete_old: true, ..Default::default()
+    });
+    st.on_chapters_loaded(6, &dest.url, vec![], None, 3000, &db);
+    assert!(st.migrate_confirm.is_none());
+    assert!(db.get_manga_by_id(old.id).unwrap().unwrap().in_library);
+    assert_eq!(db.list_library(None, "", 0).unwrap().len(), 2);
 }

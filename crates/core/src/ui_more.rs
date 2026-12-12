@@ -14,6 +14,7 @@ pub enum MoreRow {
     Incognito,
     PrivateLibrary,
     Categories,
+    SwitchSources,
     Downloads,
     Addons,
     Translations,
@@ -22,11 +23,12 @@ pub enum MoreRow {
 }
 
 impl MoreRow {
-    pub const ALL: [MoreRow; 9] = [
+    pub const ALL: [MoreRow; 10] = [
         MoreRow::DownloadedOnly,
         MoreRow::Incognito,
         MoreRow::PrivateLibrary,
         MoreRow::Categories,
+        MoreRow::SwitchSources,
         MoreRow::Downloads,
         MoreRow::Addons,
         MoreRow::Translations,
@@ -268,6 +270,13 @@ impl AppState {
         (self.private_vault_exists, self.private_unlocked, self.private_has_bio, self.private_library.len()).hash(&mut h);
         (self.categories.len(), self.translating.len(), now, waiting, failed, self.platform_lacks.len()).hash(&mut h);
         self.addons_summary().hash(&mut h);
+        // Keep the More summary cache current when library or installed-source lists change,
+        // without building/sorting the migration summary on every frame.
+        (self.list_generation, self.library.len(), self.other_side_count).hash(&mut h);
+        self.sources.len().hash(&mut h);
+        for source in &self.sources {
+            (source.id, source.kind).hash(&mut h);
+        }
         h.finish()
     }
 
@@ -287,8 +296,8 @@ impl AppState {
         // The board's three cards. Classic keeps the old thin groups: Private library alone.
         let modern = self.modern();
         let lacks_translation = self.platform_lacks.contains(&Lacks::Translation);
-        let all_groups: [&[MoreRow]; 4] = [&[DownloadedOnly, Incognito], &[PrivateLibrary], &[Categories, Downloads, Addons, Translations], &[Settings, About]];
-        let modern_groups: [&[MoreRow]; 3] = [&[DownloadedOnly, Incognito], &[PrivateLibrary, Categories, Downloads, Addons, Translations], &[Settings, About]];
+        let all_groups: [&[MoreRow]; 4] = [&[DownloadedOnly, Incognito], &[PrivateLibrary], &[Categories, SwitchSources, Downloads, Addons, Translations], &[Settings, About]];
+        let modern_groups: [&[MoreRow]; 3] = [&[DownloadedOnly, Incognito], &[PrivateLibrary, Categories, SwitchSources, Downloads, Addons, Translations], &[Settings, About]];
         let (cols, col_w) = self.more_columns();
         let wide = cols > 1;
         // Wide, Classic has the same three groups as Modern, side by side; on a phone it keeps
@@ -423,6 +432,24 @@ impl AppState {
                     n => format!("{n} categories").into(),
                 },
             ),
+            SwitchSources => {
+                let sources = self.migrate_sources();
+                let titles: usize = sources.iter().map(|s| s.manga_count).sum();
+                let missing = sources.iter().filter(|s| !s.is_installed).count();
+                let base = match (sources.len(), titles) {
+                    (0, _) => "No saved titles".to_owned(),
+                    (1, 1) => "1 title from 1 source".to_owned(),
+                    (n, 1) => format!("1 title from {n} sources"),
+                    (1, n) => format!("{n} titles from 1 source"),
+                    (s, n) => format!("{n} titles from {s} sources"),
+                };
+                let desc = match missing {
+                    0 => base,
+                    1 => "1 missing source".to_owned(),
+                    n => format!("{n} missing sources"),
+                };
+                ("Switch sources", desc.into())
+            }
             Downloads => ("Downloads", self.downloads_summary().into()),
             Addons => ("Add-ons", self.addons_summary().into()),
             Translations => {
@@ -572,12 +599,10 @@ impl AppState {
             return;
         }
         let Some(ms) = list.get(((rel_y - sec_h) / row_h) as usize) else { return };
-        if x > self.width - 82.0 * d || !self.migrate_sources_selected.is_empty() {
+        if x > self.content_left() + self.content_width() - 82.0 * d || !self.migrate_sources_selected.is_empty() {
             self.toggle_migrate_source_select(ms.source_id);
         } else {
-            self.migrate_source_id = ms.source_id;
-            self.migrate_source_name = ms.name.clone();
-            self.push_screen(Screen::MigrateSource);
+            self.review_source_titles(ms.source_id, ms.name.clone(), Default::default());
         }
     }
 }

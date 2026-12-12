@@ -290,7 +290,7 @@ fn the_glass_cover_menu_lines_are_the_same_lines_with_a_red_remove_after_its_rul
     hold(&mut st, &db, r);
     let v = st.pop_view().unwrap();
     let labels: Vec<&str> = v.lines.iter().map(|l| l.label.as_str()).collect();
-    assert_eq!(labels, ["Open", "Select", "Mark as read", "Download unread", "Move to category", "Remove from library"]);
+    assert_eq!(labels, ["Open", "Select", "Mark as read", "Download unread", "Move to category", "Switch source", "Remove from library"]);
     assert!(v.lines.last().unwrap().danger && v.lines.last().unwrap().rule_before);
     // A tap on Open opens the title, as before.
     let open = v.lines[0].rect;

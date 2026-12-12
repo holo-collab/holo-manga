@@ -208,20 +208,21 @@ fn an_extension_can_be_installed_with_the_highlight_alone() {
         st.take_cmds();
         (db, st)
     };
-    let (_db, st) = open();
+    let (db, mut st) = open();
     let n = st.big_targets().len();
     assert!(n > 3, "the page has things to reach: {n}");
-    let mut installed = false;
-    for i in 0..n {
-        let (db, mut st) = open();
-        let t = st.big_targets()[i];
-        st.big_focus_on(t);
-        st.big_press(PadButton::A, 0, &db);
-        if st.take_cmds().iter().any(|c| matches!(c, AppCmd::InstallExtension { pkg_name, .. } if pkg_name == "eu.example.placeholder")) {
-            installed = true;
-        }
-    }
-    assert!(installed, "no control on the Extensions page installs the extension");
+    let list = st.filtered_repo_extensions();
+    let counts = if st.glass_page() { AppState::ext_group_counts(&st.filtered_repo_extensions_counted()) } else { (0, 0) };
+    let (fx, fw) = st.ext_item_frame(0, counts);
+    let (button, _) = st.ext_row_buttons(fx, fw, st.ext_list_start() + st.ext_item_y(0, counts), false);
+    let (button_x, button_y) = (button.x + button.w * 0.5, button.y + st.page_top() - st.scroll_y + button.h * 0.5);
+    let button_target = st.big_targets().into_iter().find(|t| {
+        ((t.rect.x + t.rect.w * 0.5) - button_x).abs() < 0.5
+            && ((t.rect.y + t.rect.h * 0.5) - button_y).abs() < 0.5
+    }).expect("the Install button is a controller target");
+    st.big_focus_on(button_target);
+    st.big_press(PadButton::A, 0, &db);
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::InstallExtension { pkg_name, .. } if pkg_name == &list[0].pkg)), "A on the highlighted Install button installs the extension");
     // The highlight gets to every control by moving.
     let (db, mut st) = open();
     let rects: Vec<Rect> = st.big_targets().iter().map(|t| t.rect).collect();

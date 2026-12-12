@@ -337,6 +337,7 @@ impl AppState {
         let mut moved: Option<i64> = None;
         it.state = match error {
             Some(e) => BulkState::Failed(e.clone()),
+            None if chapters.is_empty() => BulkState::Failed("No chapters or episodes found. Original kept.".into()),
             None => match db.migrate_manga(it.old.id, &new, chapters, true, true, delete_old, now_ms) {
                 Ok(saved) => {
                     moved = Some(saved.id);

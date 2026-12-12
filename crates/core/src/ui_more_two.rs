@@ -60,7 +60,7 @@ fn items() -> impl Iterator<Item = (MoreItem, u8)> {
     [DownloadedOnly, Incognito]
         .into_iter()
         .map(|r| (MoreItem::Switch(r), 0))
-        .chain([PrivateLibrary, Categories, Downloads, Addons, Translations].into_iter().map(|r| (MoreItem::Page(r), 1)))
+        .chain([PrivateLibrary, Categories, SwitchSources, Downloads, Addons, Translations].into_iter().map(|r| (MoreItem::Page(r), 1)))
         .chain(WIDE_SECTIONS.into_iter().map(|s| (MoreItem::Section(s), 2)))
 }
 
@@ -90,6 +90,7 @@ impl AppState {
         match screen {
             Screen::PrivateLibrary => Some(MoreRow::PrivateLibrary),
             Screen::Categories => Some(MoreRow::Categories),
+            Screen::MigrateList => Some(MoreRow::SwitchSources),
             Screen::Downloads => Some(MoreRow::Downloads),
             Screen::Addons => Some(MoreRow::Addons),
             Screen::Translations => Some(MoreRow::Translations),
@@ -347,6 +348,7 @@ impl AppState {
                 self.categories = db.list_categories().unwrap_or_default();
                 self.open_in_more_col(|st| st.push_screen(Screen::Categories));
             }
+            MoreRow::SwitchSources => self.open_in_more_col(|st| st.open_migrate_list()),
             MoreRow::Downloads => self.open_in_more_col(|st| st.open_downloads()),
             MoreRow::Addons => self.open_in_more_col(|st| st.open_addons()),
             MoreRow::Translations => self.open_in_more_col(|st| st.open_translations(db)),

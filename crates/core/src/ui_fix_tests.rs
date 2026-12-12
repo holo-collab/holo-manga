@@ -1806,3 +1806,20 @@ fn missing_neighbours_wait_for_navigation_and_current_reloads_are_rate_limited()
     st.reconcile_reader_pictures(|_| false);
     assert_eq!(st.cmds.iter().filter(|cmd| matches!(cmd, AppCmd::FetchPageImage { page_index: 1, .. })).count(), 1);
 }
+
+#[test]
+fn library_search_prioritises_titles_in_both_sort_directions() {
+    let mut st = AppState::new(1.0);
+    st.library_query = "Wind".into();
+    st.library = vec![
+        MangaItem { title: "A".into(), description: "wind".into(), ..Default::default() },
+        MangaItem { title: "Winter wind".into(), ..Default::default() },
+        MangaItem { title: "Z".into(), genre: "Wind".into(), ..Default::default() },
+    ];
+    for asc in [true, false] {
+        st.settings.library_sort_asc = asc;
+        let matches = st.visible_library();
+        assert_eq!(matches.len(), 3);
+        assert_eq!(matches[0].title, "Winter wind");
+    }
+}

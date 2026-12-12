@@ -1047,3 +1047,16 @@ fn the_held_cover_menu_changes_into_the_category_list_with_its_height_following_
     let last = st.pop_shape(&now);
     assert!((last.h - now.rect.h).abs() < 1.0, "it ends at the new height: {} against {}", last.h, now.rect.h);
 }
+
+#[test]
+fn a_failed_saved_title_can_switch_without_refetching_the_broken_source() {
+    let (db, mut st) = phone(Look::Modern);
+    st.detail_chapters.clear();
+    st.detail_error = Some("HTTP 503".into());
+    let e = st.title_error_layout().unwrap();
+    let b = st.title_switch_button(&e).unwrap();
+    st.cmds.clear();
+    tap_rect(&mut st, &db, b);
+    assert_eq!(st.screen, Screen::MigrateSearch);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::FetchChapters { .. })));
+}

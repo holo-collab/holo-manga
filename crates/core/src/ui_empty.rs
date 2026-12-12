@@ -132,6 +132,20 @@ impl AppState {
         Some(EmptyPage { icon: EmptyIcon::Filter, title, text, button: Some("Show all".into()), second_button: None, layout })
     }
 
+    /// A third shortcut when it fits above the navigation controls.
+    pub fn extra_empty_button(&self, layout: &EmptyLayout) -> Option<Rect> {
+        let d = self.density;
+        let after = layout.second;
+        let button = Rect::new(after.x, after.y + after.h + 12.0 * d, after.w, 44.0 * d);
+        let bottom = if self.floating_bar() { self.bottom_bar_top() } else { self.page_bottom() };
+        (button.y + button.h + 8.0 * d <= bottom).then_some(button)
+    }
+
+    pub fn library_import_button(&self, layout: &EmptyLayout) -> Option<Rect> {
+        if self.private_view() || self.kind() != 0 { return None; }
+        self.extra_empty_button(layout)
+    }
+
     /// A page with one grey button under its words.
     fn one_button_page(&self, icon: EmptyIcon, title: &str, text: &str, button: Option<&str>) -> EmptyPage {
         self.empty_page(icon, title, text, button, None)
@@ -161,7 +175,22 @@ impl AppState {
             return None;
         }
         let anime = self.kind() == 1;
-        let title = if anime { "No new episodes" } else { "No new chapters" };
+        if self.library.is_empty() {
+            let title = if anime { "Add anime to see updates" } else { "Add manga to see updates" };
+            return Some(self.one_button_page(EmptyIcon::Compass, title, "", Some("Open Browse")));
+        }
+        if self.update_errors_has_reasons() {
+            return Some(self.one_button_page(EmptyIcon::Retry, "Some updates failed", "", Some("Review failures")));
+        }
+        let title = if self.update_stopped.is_some() {
+            "Update stopped"
+        } else if self.updates_checked_ms <= 0 {
+            if anime { "Check for new episodes" } else { "Check for new chapters" }
+        } else if anime {
+            "No new episodes"
+        } else {
+            "No new chapters"
+        };
         Some(self.one_button_page(EmptyIcon::Retry, title, "", Some("Check now")))
     }
 
@@ -178,13 +207,32 @@ impl AppState {
 
     /// Browse with no sources to show: "No sources yet", with the Extensions button.
     pub fn browse_empty_page(&self) -> Option<EmptyPage> {
-        if self.screen != Screen::Main(MainTab::Browse) || self.browse_subtab != BrowseSubTab::Sources || !self.filtered_sources().is_empty() {
+        if self.screen != Screen::Main(MainTab::Browse) || self.browse_subtab != BrowseSubTab::Sources {
             return None;
         }
+        let visible = self.filtered_sources();
         if !self.source_query.trim().is_empty() {
+            if !visible.is_empty() { return None; }
             return Some(self.one_button_page(EmptyIcon::Compass, "Nothing matches", "", None));
         }
+        if visible.len() == 1 && visible[0].is_local {
+            let import = if cfg!(target_os = "ios") { "Import files" } else { "Choose folder" };
+            return Some(self.empty_page(EmptyIcon::Book, "Import your comics", "Copy CBZ or ZIP comics into your local manga folder, then rescan.", Some(import), Some("Add source")));
+        }
+        if !visible.is_empty() { return None; }
         Some(self.empty_page(EmptyIcon::Compass, "No sources yet", "", Some("Extensions"), Some("Read my own files")))
+    }
+
+    /// Local source with no comics: offer import and a refresh after files were copied manually.
+    pub fn local_empty_page(&self) -> Option<EmptyPage> {
+        if self.screen != Screen::SourceBrowse
+            || self.active_source.as_ref().map(|s| s.id) != Some(LOCAL_SOURCE_ID)
+            || self.browse_loading || self.browse_error.is_some() || !self.browse_items.is_empty()
+        {
+            return None;
+        }
+        let import = if cfg!(target_os = "ios") { "Import files" } else { "Choose folder" };
+        Some(self.empty_page(EmptyIcon::Book, "No comics here yet", "Import CBZ or ZIP files, or copy them into your local manga folder and rescan.", Some(import), Some("Rescan")))
     }
 
     /// The Extensions page with no list added: "No extension lists yet" and one button, Add a list.
@@ -230,7 +278,11 @@ impl AppState {
                 if p.button.is_none() || !p.layout.open.contains(x, y) {
                     return false;
                 }
-                if self.queue_library_sync() == 0 && self.lib_sync.is_none() {
+                if self.library.is_empty() {
+                    self.open_main_tab_fresh(MainTab::Browse, db);
+                } else if self.update_errors_has_reasons() {
+                    self.push_screen(Screen::UpdateErrors);
+                } else if self.queue_library_sync() == 0 && self.lib_sync.is_none() {
                     self.toast("Nothing to check yet");
                 }
                 true
@@ -245,7 +297,17 @@ impl AppState {
             }
             MainTab::Browse => {
                 let Some(p) = self.browse_empty_page() else { return false };
+                let visible = self.filtered_sources();
+                let local_only = visible.len() == 1 && visible[0].is_local;
+                if p.layout.open.contains(x, y) && local_only {
+                    self.cmds.push(AppCmd::PickLocalFolder);
+                    return true;
+                }
                 if p.layout.second.contains(x, y) {
+                    if local_only {
+                        self.open_extensions_tab();
+                        return true;
+                    }
                     self.cmds.push(AppCmd::PickLocalFolder);
                     return true;
                 }
@@ -257,5 +319,18 @@ impl AppState {
             }
             MainTab::Library | MainTab::More => false,
         }
+    }
+
+    pub(crate) fn local_empty_tap(&mut self, x: f32, y: f32) -> bool {
+        let Some(p) = self.local_empty_page() else { return false };
+        if p.layout.open.contains(x, y) {
+            self.cmds.push(AppCmd::PickLocalFolder);
+            return true;
+        }
+        if p.layout.second.contains(x, y) {
+            self.set_browse_feed(BrowseFeed::Popular, String::new());
+            return true;
+        }
+        false
     }
 }

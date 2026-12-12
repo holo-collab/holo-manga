@@ -158,6 +158,7 @@ pub enum CoverAct {
     MarkRead,
     DownloadUnread,
     MoveToCategory,
+    SwitchSource,
     Remove,
     /// A category, by id (0 is Default).
     Category(i64),
@@ -1141,6 +1142,7 @@ impl AppState {
                 item(if anime { "Mark as watched" } else { "Mark as read" }, CoverAct::MarkRead),
                 item(if anime { "Download unwatched" } else { "Download unread" }, CoverAct::DownloadUnread),
                 item("Move to category", CoverAct::MoveToCategory),
+                item("Switch source", CoverAct::SwitchSource),
                 CoverMenuItem { danger: true, rule_before: true, ..item("Remove from library", CoverAct::Remove) },
             ]
         };
@@ -1349,6 +1351,12 @@ impl AppState {
                 self.close_cover_menu();
                 self.download_titles_unread(&titles, db);
             }
+            CoverAct::SwitchSource => {
+                self.close_cover_menu();
+                if let Some(m) = titles.into_iter().next() {
+                    self.start_migrate_for_manga(m);
+                }
+            }
             CoverAct::MoveToCategory => {
                 let mut next = CoverMenu { categories: true, ..menu };
                 self.fill_menu(&mut next);
@@ -1424,7 +1432,11 @@ impl AppState {
     }
 
     /// The empty page's two buttons.
-    fn empty_library_tap(&mut self, e: EmptyLayout, x: f32, y: f32, db: &MangaDb) {
+    pub(super) fn empty_library_tap(&mut self, e: EmptyLayout, x: f32, y: f32, db: &MangaDb) {
+        if self.library_import_button(&e).is_some_and(|b| b.contains(x, y)) {
+            self.cmds.push(AppCmd::PickLocalFolder);
+            return;
+        }
         if self.private_view() {
             // The private page's one button.
             if e.open.contains(x, y) {

@@ -31,7 +31,10 @@ fn tap_rect(st: &mut AppState, db: &MangaDb, r: Rect) {
 
 #[test]
 fn updates_with_nothing_new_says_so_and_offers_a_check() {
-    let (_db, st) = phone(Look::Modern, MainTab::Updates);
+    let (_db, mut st) = phone(Look::Modern, MainTab::Updates);
+    st.library.push(MangaItem::default());
+    assert_eq!(st.updates_empty_page().unwrap().title, "Check for new chapters");
+    st.updates_checked_ms = 1000;
     let p = st.updates_empty_page().expect("no updates: the empty page");
     assert_eq!(p.title, "No new chapters");
     assert!(p.text.is_empty() && p.layout.text.h == 0.0, "a heading and a button; no sentence");
@@ -42,8 +45,11 @@ fn updates_with_nothing_new_says_so_and_offers_a_check() {
 fn the_anime_side_of_updates_talks_about_episodes() {
     let (db, mut st) = phone(Look::Modern, MainTab::Updates);
     st.set_media_kind(MediaKind::Anime, &db);
-    let p = st.updates_empty_page().unwrap();
-    assert_eq!(p.title, "No new episodes");
+    assert_eq!(st.updates_empty_page().unwrap().title, "Add anime to see updates");
+    st.library.push(MangaItem { kind: 1, ..Default::default() });
+    assert_eq!(st.updates_empty_page().unwrap().title, "Check for new episodes");
+    st.updates_checked_ms = 1000;
+    assert_eq!(st.updates_empty_page().unwrap().title, "No new episodes");
 }
 
 #[test]
@@ -82,6 +88,39 @@ fn browse_with_a_source_has_no_empty_page() {
     st.sources = vec![SourceInfo { id: 5, name: "S".into(), lang: "en".into(), ..Default::default() }];
     st.settings.source_langs = vec!["en".into()];
     assert!(st.browse_empty_page().is_none());
+}
+
+#[test]
+fn browse_with_only_local_source_offers_import_and_add_source() {
+    let (db, mut st) = phone(Look::Modern, MainTab::Browse);
+    st.sources = vec![SourceInfo { id: LOCAL_SOURCE_ID, name: "Local source".into(), is_local: true, ..Default::default() }];
+    let p = st.browse_empty_page().expect("the local source row becomes an import call to action");
+    assert_eq!(p.title, "Import your comics");
+    assert_eq!(p.button.as_deref(), Some(if cfg!(target_os = "ios") { "Import files" } else { "Choose folder" }));
+    assert_eq!(p.second_button.as_deref(), Some("Add source"));
+    tap_rect(&mut st, &db, p.layout.open);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PickLocalFolder)));
+    let p = st.browse_empty_page().unwrap();
+    tap_rect(&mut st, &db, p.layout.second);
+    assert_eq!(st.browse_subtab, BrowseSubTab::Extensions);
+}
+
+#[test]
+fn empty_local_source_explains_import_and_manual_rescan() {
+    for look in [Look::Modern, Look::Classic] {
+        let (_db, mut st) = phone(look, MainTab::Browse);
+        st.screen = Screen::SourceBrowse;
+        st.active_source = Some(SourceInfo { id: LOCAL_SOURCE_ID, name: "Local source".into(), is_local: true, ..Default::default() });
+        let p = st.local_empty_page().expect("empty local source has its own page");
+        assert_eq!(p.title, "No comics here yet");
+        assert_eq!(p.button.as_deref(), Some(if cfg!(target_os = "ios") { "Import files" } else { "Choose folder" }));
+        assert_eq!(p.second_button.as_deref(), Some("Rescan"));
+        assert!(st.local_empty_tap(p.layout.open.x + p.layout.open.w * 0.5, p.layout.open.y + p.layout.open.h * 0.5));
+        assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PickLocalFolder)));
+        let p = st.local_empty_page().unwrap();
+        assert!(st.local_empty_tap(p.layout.second.x + p.layout.second.w * 0.5, p.layout.second.y + p.layout.second.h * 0.5));
+        assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchSourceFeed { source_id: LOCAL_SOURCE_ID, .. })));
+    }
 }
 
 #[test]
@@ -152,12 +191,12 @@ fn the_button_taps_on_the_rectangle_it_is_drawn_in() {
     tap_rect(&mut st, &db, r);
     assert_eq!(st.screen, Screen::Main(MainTab::Library));
 
-    // Updates: Check now with nothing in the library says there is nothing to check.
+    // Updates with no saved titles leads to Browse.
     let (db, mut st) = phone(Look::Modern, MainTab::Updates);
     let r = st.updates_empty_page().unwrap().layout.open;
     tap_rect(&mut st, &db, r);
-    assert_eq!(st.screen, Screen::Main(MainTab::Updates));
-    assert_eq!(st.active_toast(), Some("Nothing to check yet"));
+    assert_eq!(st.screen, Screen::Main(MainTab::Browse));
+    assert!(st.lib_sync.is_none());
 }
 
 #[test]
@@ -240,4 +279,18 @@ fn the_add_a_list_button_opens_the_repositories_page() {
     let p = st.extensions_empty_page().unwrap();
     tap_rect(&mut st, &db, p.layout.open);
     assert_eq!(st.screen, Screen::Extensions);
+}
+
+#[test]
+fn import_shortcut_only_appears_in_the_public_manga_library() {
+    for look in [Look::Classic, Look::Modern] {
+        let (db, mut st) = phone(look, MainTab::Library);
+        let e = st.empty_library_layout().unwrap();
+        let b = st.library_import_button(&e).unwrap();
+        assert!(b.y > e.second.y + e.second.h);
+        tap_rect(&mut st, &db, b);
+        assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PickLocalFolder)));
+        st.set_media_kind(MediaKind::Anime, &db);
+        assert!(st.library_import_button(&e).is_none());
+    }
 }

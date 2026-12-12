@@ -422,6 +422,9 @@ pub(crate) fn draw_failed(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
     }
     crate::parts::draw_button(gl, r, batch, pal, d, e.open, "Try again", ButtonKind::Primary, false);
     crate::parts::draw_button(gl, r, batch, pal, d, e.second, "Open in browser", ButtonKind::Quiet, false);
+    if let Some(b) = st.title_switch_button(&e) {
+        crate::parts::draw_button(gl, r, batch, pal, d, b, "Switch source", ButtonKind::Quiet, false);
+    }
 }
 
 // ---- the header ----

@@ -451,7 +451,11 @@ fn a_click_on_an_extension_tile_in_a_later_column_installs_that_one() {
         let top = st.page_top() + st.ext_list_start() + st.ext_item_y(idx, counts) - st.scroll_y;
         let (_d, mut s) = ext_room(1600.0, look, 12);
         tap_page(&mut s, &db, Rect::new(fx, top, fw, 64.0));
-        assert!(s.ext_installing.contains(&ext.pkg), "{look:?}: tile {idx} ({}) starts installing", ext.name);
+        assert!(!s.ext_installing.contains(&ext.pkg), "{look:?}: tapping the tile does not install {}", ext.name);
+        assert!(s.toast_msg.contains("Tap Install"), "{look:?}: the row gives a useful prompt: {}", s.toast_msg);
+        let (main, _) = s.ext_row_buttons(fx, fw, st.ext_list_start() + st.ext_item_y(idx, counts), false);
+        tap_page(&mut s, &db, Rect::new(main.x, main.y + st.page_top() - st.scroll_y, main.w, main.h));
+        assert!(s.ext_installing.contains(&ext.pkg), "{look:?}: the Install button for tile {idx} ({}) starts installing", ext.name);
         assert_eq!(s.ext_installing.len(), 1, "{look:?}: only that one");
     }
 }

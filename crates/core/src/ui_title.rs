@@ -1261,6 +1261,12 @@ impl AppState {
         Some(EmptyLayout::build(self.content_left(), self.content_width(), top + 96.0 * d, d, lines, gp::BTN_MAIN_DP, gp::BTN_STAND_DP))
     }
 
+    pub fn title_switch_button(&self, layout: &EmptyLayout) -> Option<Rect> {
+        let m = self.detail_manga.as_ref()?;
+        if !m.in_library || m.source_id == LOCAL_SOURCE_ID || m.is_private { return None; }
+        self.extra_empty_button(layout)
+    }
+
     /// A tap on the failed page: Try again asks the site again; Open in browser opens the
     /// title's page. True when the tap was one of those.
     pub(crate) fn title_error_tap(&mut self, x: f32, y: f32) -> bool {
@@ -1270,6 +1276,11 @@ impl AppState {
             true
         } else if e.second.contains(x, y) {
             self.open_detail_website();
+            true
+        } else if self.title_switch_button(&e).is_some_and(|b| b.contains(x, y)) {
+            if let Some(m) = self.detail_manga.clone() {
+                self.start_migrate_for_manga(m);
+            }
             true
         } else {
             false

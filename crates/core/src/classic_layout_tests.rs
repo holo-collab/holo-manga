@@ -168,7 +168,7 @@ fn classic_has_the_same_more_page_and_right_column_pages_as_modern() {
                 st.fit_frame();
                 st
             };
-            for r in [MoreRow::PrivateLibrary, MoreRow::Categories, MoreRow::Downloads, MoreRow::Addons, MoreRow::Translations] {
+            for r in [MoreRow::PrivateLibrary, MoreRow::Categories, MoreRow::SwitchSources, MoreRow::Downloads, MoreRow::Addons, MoreRow::Translations] {
                 let (m, c) = (open(Look::Modern, Some(r), SettingsSection::Appearance), open(Look::Classic, Some(r), SettingsSection::Appearance));
                 assert!(c.more_two_col(), "{r:?} at {w}: the page is in the right column");
                 assert_eq!(m.screen, c.screen, "{r:?} at {w}");

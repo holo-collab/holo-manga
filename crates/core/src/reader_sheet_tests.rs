@@ -129,6 +129,25 @@ fn use_for_every_series_sets_the_default() {
 }
 
 #[test]
+fn all_reader_settings_opens_the_reader_section_and_back_returns_to_the_same_page() {
+    let (db, mut st) = reader(ReaderMode::DualPage);
+    open_sheet(&mut st, &db);
+    assert!(st.reader_sheet_rows().iter().any(|(_, row)| *row == SheetRow::AllSettings));
+    tap_row(&mut st, &db, SheetRow::AllSettings, 2000);
+
+    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Reader));
+    assert!(!st.reader_sheet_open);
+    assert_eq!(page(&st), 4);
+    assert_eq!(mode(&st), ReaderMode::DualPage);
+
+    st.handle_back(&db);
+    assert_eq!(st.screen, Screen::Reader);
+    assert_eq!(page(&st), 4);
+    assert_eq!(mode(&st), ReaderMode::DualPage);
+    assert!(!st.reader_sheet_open);
+}
+
+#[test]
 fn sharpen_and_keep_screen_on_are_switches_in_the_list() {
     let (db, mut st) = reader(ReaderMode::Rtl);
     st.settings.npu_upscale = false;

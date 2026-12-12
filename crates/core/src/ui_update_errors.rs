@@ -106,6 +106,7 @@ pub enum UeKind {
     Raw,
     /// The buttons: Try again, and Copy once the details are open.
     Actions,
+    SwitchSource,
     Title(usize),
     /// "Show all N" / "Show fewer".
     ShowAll,
@@ -158,9 +159,9 @@ impl AppState {
             let cause = ErrorCause::classify(&e.reason);
             // "Something else" keeps different messages apart: they are different problems.
             let key = if cause == ErrorCause::Other {
-                format!("{cause:?}|{}|{}", e.source, e.reason)
+                format!("{cause:?}|{}|{}|{}", e.source_id, e.source, e.reason)
             } else {
-                format!("{cause:?}|{}", e.source)
+                format!("{cause:?}|{}|{}", e.source_id, e.source)
             };
             match groups.iter_mut().find(|g| g.key == key) {
                 Some(g) => g.items.push(e.clone()),
@@ -258,6 +259,10 @@ impl AppState {
                     push(UeKind::Raw, self.ue_lines(&grp.raw, UE_EM_RAW * d, g.body_text_w) as f32 * 16.0 * d + 12.0 * d, &mut cy);
                 }
                 push(UeKind::Actions, 60.0 * d, &mut cy);
+                if grp.cause != ErrorCause::NoConnection && grp.items.first().is_some_and(|e| e.source_id != LOCAL_SOURCE_ID
+                    && self.library.iter().any(|m| m.source_id == e.source_id)) {
+                    push(UeKind::SwitchSource, 48.0 * d, &mut cy);
+                }
                 let shown = if self.ue_all { grp.items.len() } else { grp.items.len().min(UE_TITLES_SHOWN) };
                 for (i, e) in grp.items.iter().take(shown).enumerate() {
                     let lines = self.ue_lines(&e.title, UE_EM_ITEM * d, g.body_text_w - 24.0 * d) as f32;
@@ -408,6 +413,14 @@ impl AppState {
             }
             let Some(part) = card.parts.iter().find(|p| rel >= p.y && rel < p.y + p.h) else { return };
             match part.kind {
+                UeKind::SwitchSource => {
+                    let Some(first) = grp.items.first() else { return };
+                    let failed: HashSet<_> = grp.items.iter().map(|e| e.manga_id).collect();
+                    let selected = self.library.iter()
+                        .filter(|m| m.source_id == first.source_id && failed.contains(&m.id))
+                        .map(|m| m.id).collect();
+                    self.review_source_titles(first.source_id, grp.source.clone(), selected);
+                }
                 UeKind::Details => self.ue_details = !self.ue_details,
                 UeKind::Actions => {
                     let (retry, copy) = self.ue_buttons(part);

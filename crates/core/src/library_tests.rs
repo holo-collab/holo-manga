@@ -605,12 +605,12 @@ fn holding_a_cover_opens_the_menu_with_the_boards_items_and_a_rule_before_remove
     hold(&mut st, &db, r);
     let items = st.cover_menu_items();
     let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
-    assert_eq!(labels, ["Open", "Select", "Mark as read", "Download unread", "Move to category", "Remove from library"]);
+    assert_eq!(labels, ["Open", "Select", "Mark as read", "Download unread", "Move to category", "Switch source", "Remove from library"]);
     assert_eq!(items.iter().filter(|i| i.rule_before).count(), 1);
     assert!(items.last().unwrap().danger && items.last().unwrap().rule_before);
     let l = st.cover_menu_layout().unwrap();
-    assert_eq!(l.items.len(), 6);
-    assert_eq!(l.menu.h, (2.0 * 6.0 + 6.0 * 42.0 + 9.0) * d, "6 padding, 42 an item, one 9 rule");
+    assert_eq!(l.items.len(), 7);
+    assert_eq!(l.menu.h, (2.0 * 6.0 + 7.0 * 42.0 + 9.0) * d, "6 padding, 42 an item, one 9 rule");
     for (r, _) in &l.items {
         assert_eq!(r.h, 42.0 * d);
         assert!(r.x >= l.menu.x && r.x + r.w <= l.menu.x + l.menu.w + 0.01);
@@ -1543,4 +1543,19 @@ fn the_computer_filter_panel_is_right_aligned_with_the_header_capsule_and_fits()
         assert!(p.panel.y - (a.y + a.h) < 16.0, "{w}: close to its button");
         assert!(p.panel.x >= 0.0 && p.panel.x + p.panel.w <= w, "{w}: inside the window");
     }
+}
+
+#[test]
+fn cover_menu_switch_source_searches_for_the_selected_title() {
+    let (db, mut st) = library(Look::Modern, 12);
+    let selected = st.visible_library()[1].clone();
+    let r = cover(&st, 1);
+    hold(&mut st, &db, r);
+    let action = menu_item(&st, CoverAct::SwitchSource);
+    tap_rect(&mut st, &db, action);
+    assert!(st.cover_menu.is_none());
+    assert_eq!(st.screen, Screen::MigrateSearch);
+    assert_eq!(st.migrate_query, selected.title);
+    assert_eq!(st.migrate_manga.as_ref().unwrap().id, selected.id);
+    assert!(db.get_manga_by_id(selected.id).unwrap().unwrap().in_library);
 }

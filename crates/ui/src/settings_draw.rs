@@ -483,6 +483,7 @@ fn more_row_line_icon(row: manga_core::ui::MoreRow) -> LineIcon {
         M::Incognito => LineIcon::EyeOff,
         M::PrivateLibrary => LineIcon::Lock,
         M::Categories => LineIcon::Tag,
+        M::SwitchSources => LineIcon::Globe,
         M::Downloads => LineIcon::Down,
         M::Addons => LineIcon::Puzzle,
         M::Translations => LineIcon::Translate,

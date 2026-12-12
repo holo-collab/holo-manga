@@ -175,7 +175,7 @@ pub(crate) fn pages_for(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, look: L
 
 /// The five pages of More's list in the right column, in the look (1280 x 800 dp at 1x).
 pub(crate) fn column_pages_for(look: Look, dark: bool, w: f32, h: f32) -> Vec<(&'static str, AppState)> {
-    [(MoreRow::PrivateLibrary, "col-private"), (MoreRow::Categories, "col-categories"), (MoreRow::Downloads, "col-downloads"), (MoreRow::Addons, "col-addons"), (MoreRow::Translations, "col-translations")]
+    [(MoreRow::PrivateLibrary, "col-private"), (MoreRow::Categories, "col-categories"), (MoreRow::SwitchSources, "col-switch-sources"), (MoreRow::Downloads, "col-downloads"), (MoreRow::Addons, "col-addons"), (MoreRow::Translations, "col-translations")]
         .into_iter()
         .map(|(row, name)| (name, m2::page_in_col_look(dark, w, h, row, look).1))
         .collect()
