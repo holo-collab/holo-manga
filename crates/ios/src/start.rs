@@ -200,10 +200,14 @@ mod tests {
     }
 
     #[test]
-    fn page_sharpening_rows_are_there_and_say_where_it_runs() {
+    fn sharpening_options_appear_only_after_enabling_it_on_iphone() {
         use manga_core::ui::SettingsSection;
         let db = MangaDb::open_in_memory().unwrap();
-        let st = new_state(&db, &std::env::temp_dir(), &std::env::temp_dir().join("downloads"), &std::env::temp_dir().join("Local"));
+        let mut st = new_state(&db, &std::env::temp_dir(), &std::env::temp_dir().join("downloads"), &std::env::temp_dir().join("Local"));
+        let off = st.settings_rows(SettingsSection::Reader);
+        assert!(off.iter().any(|r| r.0 == "Sharpen pages"));
+        assert!(!off.iter().any(|r| r.0 == "Sharpening model" || r.0 == "Where sharpening runs"));
+        st.settings.npu_upscale = true;
         let names: Vec<String> = st.settings_rows(SettingsSection::Reader).into_iter().map(|r| r.0).collect();
         for shown in ["Sharpen pages", "Sharpening model", "Where sharpening runs", "Sharpen downloaded chapters"] {
             assert!(names.contains(&shown.to_string()), "{shown} shows: {names:?}");
