@@ -6152,6 +6152,10 @@ impl AppState {
             if video.token.starts_with(crate::player::LOCAL_TOKEN) {
                 self.start_video(video);
             } else {
+                p.torrent_hash = ui_versions::token_hash(&video.token).map(str::to_string);
+                p.torrent = None;
+                p.torrent_line.clear();
+                p.torrent_poll_at = 0;
                 self.cmds.push(AppCmd::ResolveVideo { token: video.token });
             }
             return;
@@ -6231,6 +6235,20 @@ impl AppState {
         }
         let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return };
         let video = crate::player::parse_video(&v);
+        // An external extension resolved to a magnet: URI (`parse_video` rewrote it to a `tio|`
+        // token with empty URL): hand it to the built-in Torrentio add-on to stream.
+        if Self::is_addon_token(&video.token) && video.url.is_empty() {
+            if let Some((si, vi)) = p.current {
+                p.servers[si].videos[vi].token = video.token.clone();
+            }
+            p.loading = true;
+            p.torrent_hash = ui_versions::token_hash(&video.token).map(str::to_string);
+            p.torrent = None;
+            p.torrent_line.clear();
+            p.torrent_poll_at = 0;
+            self.cmds.push(AppCmd::ResolveVideo { token: video.token });
+            return;
+        }
         // A version that was picked and then left for another: its answer is not wanted.
         if Self::is_addon_token(&video.token) && p.current_video().is_some_and(|c| c.token != video.token) {
             p.loading = true;

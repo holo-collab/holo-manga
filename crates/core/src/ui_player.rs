@@ -754,6 +754,10 @@ impl AppState {
                             p.loading = true;
                             p.error = None;
                             let token = p.servers[si].videos[vi].token.clone();
+                            p.torrent_hash = ui_versions::token_hash(&token).map(str::to_string);
+                            p.torrent = None;
+                            p.torrent_line.clear();
+                            p.torrent_poll_at = 0;
                             self.cmds.push(AppCmd::ResolveVideo { token });
                         }
                     }

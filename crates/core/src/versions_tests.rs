@@ -772,3 +772,82 @@ fn the_phones_mobile_data_sentence_starts_as_the_card_expects() {
     assert!(kt.contains(&format!("\"{OFF_MOBILE}\"")), "TorrentioRoute.kt says another sentence than the tests'");
     assert!(OFF_MOBILE.starts_with(super::ui_versions::OFF_ON_MOBILE_START), "the card looks for another beginning");
 }
+
+#[test]
+fn magnet_links_convert_to_torrentio_tokens_for_hex_and_base32() {
+    use crate::player::magnet_to_tio_token;
+    let hex = "0123456789ABCDEF0123456789abcdef01234567";
+    assert_eq!(
+        magnet_to_tio_token(&format!("magnet:?xt=urn:btih:{hex}&dn=ep1&tr=udp://t.example&index=7")),
+        Some((format!("tio|{}|7", hex.to_ascii_lowercase()), hex.to_ascii_lowercase()))
+    );
+    assert_eq!(
+        magnet_to_tio_token(&format!("magnet:?xt=urn%3Abtih%3A{hex}")),
+        Some((format!("tio|{}|-1", hex.to_ascii_lowercase()), hex.to_ascii_lowercase()))
+    );
+    // 32 'A' chars in RFC 4648 Base32 decode to 20 zero bytes = 40 '0' hex chars.
+    assert_eq!(
+        magnet_to_tio_token("magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&fileIdx=3"),
+        Some((format!("tio|{}|3", "0".repeat(40)), "0".repeat(40)))
+    );
+    assert_eq!(magnet_to_tio_token("https://example.com/video.mp4"), None);
+}
+
+#[test]
+fn external_torrent_extension_magnets_route_through_torrentio_addon_and_poll_stats() {
+    let (db, mut st) = state(7_490_206_640_756_700_883, true);
+    let magnet = format!("magnet:?xt=urn:btih:{H1}&dn=show&tr=udp://t.example&index=4");
+    let json = format!(r#"[{{"name":"Torrentio Anime","lazy":false,"token":"s749|h|0","videos":[{{"token":"s749|v|0","title":"1080p","url":"{magnet}","preferred":false}}]}}]"#);
+    st.on_videos_loaded(&json, "");
+    assert_eq!(resolves(&st), vec![format!("tio|{H1}|4")], "magnet URL is rewritten to a tio| token and resolved through the add-on");
+    assert_eq!(st.player.as_ref().unwrap().torrent_hash.as_deref(), Some(H1));
+    assert!(!st.player_error_picks_version(), "non-built-in source uses the player drawer, not Versions");
+    st.cmds.clear();
+    st.player_tick(10_000);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PollTorrentStats { hash } if hash == H1)));
+    st.cmds.clear();
+    st.close_player(&db);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::CloseTorrent)));
+
+    // Lazy-resolved magnet returned inside on_video_resolved also hands off to the add-on.
+    let (_db, mut st) = state(7_490_206_640_756_700_883, true);
+    st.on_videos_loaded(r#"[{"name":"S","lazy":false,"token":"s749|h|0","videos":[{"token":"s749|v|0","title":"1080p","url":"","preferred":false}]}]"#, "");
+    assert_eq!(resolves(&st), vec!["s749|v|0"]);
+    st.cmds.clear();
+    st.on_video_resolved(&format!(r#"{{"token":"s749|v|0","title":"1080p","url":"magnet:?xt=urn:btih:{H2}&index=2","headers":{{}},"subtitles":[]}}"#), "");
+    assert_eq!(resolves(&st), vec![format!("tio|{H2}|2")]);
+    assert_eq!(st.player.as_ref().unwrap().torrent_hash.as_deref(), Some(H2));
+}
+
+#[test]
+fn long_versions_list_scrolls_on_phone_tablet_and_desktop() {
+    let videos: Vec<String> = (0..492)
+        .map(|i| format!(r#"{{"token":"tio|{:040x}|{i}","title":"4K · 10 GB · {} sharers","detail":"Release.{i}.mkv","url":"","sharers":{}}}"#, i + 1, 500 - i, 500 - i))
+        .collect();
+    let json = format!(r#"[{{"name":"Torrentio","lazy":false,"token":"tio|movie/tt1","videos":[{}]}}]"#, videos.join(","));
+
+    for (desktop, w, h, d) in [(false, 1179.0, 2556.0, 3.0), (false, 2200.0, 1800.0, 2.0), (true, 1600.0, 1000.0, 1.0)] {
+        let (db, mut st) = state(TORRENTIO_ANIME, true);
+        st.desktop = desktop;
+        st.width = w;
+        st.height = h;
+        st.density = d;
+        st.on_videos_loaded(&json, "");
+        assert!(st.versions_open() && st.modal_open());
+        assert!(st.jump_max_scroll() > 1000.0, "492 versions must overflow the panel");
+
+        // Touch drag (mobile & tablet) scrolls down.
+        let l = st.jump_layout().unwrap();
+        let cx = l.list.x + l.list.w * 0.5;
+        let cy = l.list.y + l.list.h * 0.7;
+        st.on_touch(0, cx, cy, 100, &db);
+        st.on_touch(1, cx, cy - 120.0 * d, 130, &db);
+        st.on_touch(2, cx, cy - 240.0 * d, 160, &db);
+        assert!(st.jump_scroll > 100.0 * d, "touch drag scrolled ({desktop}, {})", st.jump_scroll);
+
+        // Mouse wheel (desktop) scrolls even while modal_open() is true.
+        let before = st.jump_scroll;
+        assert!(st.jump_wheel(-180.0 * d));
+        assert!(st.jump_scroll > before, "mouse wheel scrolled further ({desktop})");
+    }
+}

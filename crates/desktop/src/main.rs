@@ -2601,9 +2601,7 @@ impl ApplicationHandler<Msg> for App {
                 _ => {}
             },
             WindowEvent::MouseWheel { delta, .. } => {
-                // Whatever is open over the page (a sheet, a panel, a list, a question) keeps
-                // the wheel: nothing under it scrolls or turns, and it never becomes a click.
-                if self.pressed || self.dialog_open() || (self.settings.is_none() && self.state.modal_open()) {
+                if self.pressed || self.dialog_open() {
                     return;
                 }
                 let (dx, dy) = match delta {
@@ -2615,9 +2613,20 @@ impl ApplicationHandler<Msg> for App {
                     self.dirty = true;
                     return;
                 }
-                // The chapter or episode list, open over the page, scrolls with the wheel.
-                if dy != 0.0 && self.state.jump_wheel(dy) {
+                // Big Picture layers (including BigLayer::Versions) take the wheel before modal/page handlers.
+                if dy != 0.0 && self.state.big_owns_input() {
+                    if self.state.big_wheel(dy) {
+                        self.dirty = true;
+                    }
+                    return;
+                }
+                // Scrollable panels (Versions, Chapters, Episodes, Subtitles, Choice menus, Tracking sheets)
+                // take the wheel; any other modal keeps the wheel so nothing under it scrolls or turns.
+                if dy != 0.0 && (self.state.jump_wheel(dy) || self.state.choice_scroll_by(-dy) || self.state.tracking_scroll_by(-dy)) {
                     self.dirty = true;
+                    return;
+                }
+                if self.state.modal_open() {
                     return;
                 }
                 // Over the video the wheel is the volume.
