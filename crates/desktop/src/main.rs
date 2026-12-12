@@ -1,18 +1,21 @@
-//! Holo Manga on Windows and Linux: the phone app's screens in a window, answered by
-//! Mihon and Aniyomi extensions through `manga-ext-host`.
+//! Holo Manga on Windows, Linux and macOS: the shared app in a desktop window,
+//! running converted Mihon and Aniyomi extensions in-process via WebAssembly.
 
 // A window program on Windows: no console window opens beside it.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod addons;
+mod anime;
 mod app_update;
 mod awake;
 mod browser;
 mod bundle;
 mod convert;
+mod episodes;
 mod hdr_window;
 mod icon;
 mod mac_icon;
+mod native_net;
 mod tl_pack;
 mod torrentio;
 mod tracking;
@@ -27,7 +30,6 @@ mod pad;
 mod host;
 mod clipboard;
 mod input;
-mod memos;
 mod pickers;
 #[cfg(any(target_os = "linux", windows))]
 mod rtx_files;
@@ -39,7 +41,6 @@ mod reduce_motion;
 mod script;
 mod settings_panel;
 use holo_sharpen as sharpen;
-mod source_list;
 
 /// Asks NVIDIA's Windows driver for the NVIDIA card on laptops with two graphics chips
 /// (exported by build.rs).
@@ -59,7 +60,6 @@ use manga_core::db::MangaDb;
 use manga_core::model::MangaItem;
 use manga_core::ui::{AppCmd, AppState, PendingPrivateAction};
 use manga_draw::batch::Batch;
-use manga_ext_host::helper::{Handlers, Launch};
 use manga_platform::page_pass::PagePass;
 use manga_platform::render::{Renderer, RendererConfig};
 use manga_ui::draw_ui;
@@ -305,25 +305,6 @@ fn first_graphics_that_works<T>(tries: &[Option<wgpu::Backends>], mut start: imp
         }
     }
     last
-}
-
-/// How to start the extension helper: Java and the helper's jars, looked for beside the
-/// program first, then where a source checkout builds them.
-fn helper_launch(data: &Path, parts: Option<&Path>) -> Launch {
-    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
-    let libs = std::env::var_os("HOLO_HELPER_DIR")
-        .map(PathBuf::from)
-        .or_else(|| parts.map(|p| p.join("helper")))
-        .or_else(|| Some(exe_dir.join("helper")).filter(|d| d.is_dir()))
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/ext-helper/build/dist"));
-    let java_name = if cfg!(windows) { "java.exe" } else { "java" };
-    let java = std::env::var_os("HOLO_JAVA")
-        .map(PathBuf::from)
-        .or_else(|| parts.map(|p| p.join("jre/bin").join(java_name)))
-        .or_else(|| Some(exe_dir.join("jre/bin").join(java_name)).filter(|p| p.is_file()))
-        .or_else(|| std::env::var_os("JAVA_HOME").map(|h| PathBuf::from(h).join("bin").join(java_name)).filter(|p| p.is_file()))
-        .unwrap_or_else(|| java_name.into());
-    Launch::java(&java, &libs, &data.join("helper"))
 }
 
 /// The bot-check window program: unpacked with the other parts, or beside this one, unless
@@ -780,6 +761,7 @@ impl Gfx {
 
 struct App {
     host: Host,
+    browser: Arc<browser::Browser>,
     translator: translator::Translator,
     /// The list-site worker; made on the first tracking command, never before.
     tracking: tracking::Tracking,
@@ -836,15 +818,17 @@ struct App {
     /// The input method is switched on, and where its word list was last placed.
     ime_on: bool,
     ime_area: Option<(i32, i32)>,
-    /// The video playing in the window, and the hold that keeps its relay up.
+    /// The video playing in the window.
     #[cfg(video)]
-    video: Option<(holo_rtx_player::engine::Engine, Option<host::Hold>)>,
+    video: Option<holo_rtx_player::engine::Engine>,
     /// The subtitle version last handed to the video.
     video_subs: u64,
     /// The video playing: where it came from (address, title), the picture settings it was
     /// set up with, and whether its player has NVIDIA's libraries.
     video_src: Option<(String, String)>,
-    /// The relayed separate sound of the video playing (given again when the player restarts).
+    /// The HTTP headers (and cookies) of the video playing (given again when the player restarts).
+    video_headers: Vec<(String, String)>,
+    /// The separate sound tracks of the video playing (given again when the player restarts).
     video_audio: Vec<(String, String)>,
     video_look: Option<manga_core::model::VideoLook>,
     video_rtx: bool,
@@ -1132,9 +1116,9 @@ impl App {
         }
     }
 
-    /// Plays a video in the window, replacing any playing. `hold` keeps its relay up.
+    /// Plays a video in the window, replacing any playing.
     #[cfg(video)]
-    fn play(&mut self, url: String, title: String, resume_ms: i64, hold: Option<host::Hold>, audio: Vec<(String, String)>) {
+    fn play(&mut self, url: String, title: String, resume_ms: i64, headers: Vec<(String, String)>, audio: Vec<(String, String)>) {
         use holo_rtx_player::engine::{Engine, GlHost, Options};
         self.stop_video();
         let Some(g) = self.gfx.as_ref() else { return };
@@ -1171,7 +1155,17 @@ impl App {
             log::warn!("couldn't write the player's shaders: {e}");
         }
         let look = player::look_args(mpv_up, s.player_smooth, &dir, frames > 0, refresh, s.player_subs_on);
-        let (set, mut lists) = holo_rtx_player::engine::mpv_options(&look);
+        let (mut set, mut lists) = holo_rtx_player::engine::mpv_options(&look);
+        let headers_for_restart = headers.clone();
+        for (k, v) in headers {
+            if k.eq_ignore_ascii_case("user-agent") {
+                set.push(("user-agent".into(), v));
+            } else if k.eq_ignore_ascii_case("referer") || k.eq_ignore_ascii_case("referrer") {
+                set.push(("referrer".into(), v));
+            } else if !["host", "accept-encoding", "connection", "content-length"].iter().any(|n| k.eq_ignore_ascii_case(n)) {
+                lists.push(("http-header-fields".into(), "append".into(), format!("{k}: {v}")));
+            }
+        }
         // Separate sound the source lists: mpv plays it next to the picture and lists each as an audio track.
         let audio_for_restart = audio.clone();
         lists.extend(audio.into_iter().map(|(a, _)| ("audio-files".to_string(), "append".to_string(), a)));
@@ -1180,6 +1174,7 @@ impl App {
         log::info!("video: upscaler {:?} in the app, {mpv_up:?} in mpv, HDR {hdr:?}", app_up);
         let vsr = s.player_upscaler == "rtx";
         self.video_src = Some((url.clone(), title.clone()));
+        self.video_headers = headers_for_restart;
         self.video_audio = audio_for_restart;
         self.video_look = Some(self.current_look());
         self.video_rtx = rtx.is_some();
@@ -1188,7 +1183,7 @@ impl App {
             g.pages.set_video_upscaler(app_up);
         }
         let engine = Engine::start(opts, move |n| send(Msg::Video(n)));
-        self.video = Some((engine, hold));
+        self.video = Some(engine);
         self.video_subs = 0;
         // The volume carries over from the last episode, and the screen stays on while it plays.
         self.state.on_player_levels(self.video_volume, 1.0);
@@ -1309,13 +1304,12 @@ impl App {
         let Some(p) = self.state.player.as_ref() else { return };
         let (pos, playing, speed) = (p.position_ms, p.playing, p.speed);
         log::info!("video: starting again at {pos} ms, playing {playing}, speed {speed}, subtitles {:?}", p.sub_track);
-        // The relay stays up; only the player is replaced.
-        let hold = self.video.take().and_then(|(engine, hold)| {
+        if let Some(engine) = self.video.take() {
             std::thread::spawn(move || drop(engine));
-            hold
-        });
+        }
+        let headers = self.video_headers.clone();
         let audio = self.video_audio.clone();
-        self.play(url, title, pos, hold, audio);
+        self.play(url, title, pos, headers, audio);
         if !playing {
             self.video_ctl(holo_rtx_player::engine::Ctl::Pause(true));
         }
@@ -1340,7 +1334,7 @@ impl App {
 
     #[cfg(video)]
     fn video_ctl(&self, c: holo_rtx_player::engine::Ctl) {
-        if let Some((v, _)) = &self.video {
+        if let Some(v) = &self.video {
             v.send(c);
         }
     }
@@ -1348,7 +1342,7 @@ impl App {
     /// Puts the video's newest picture where the player screen draws it.
     #[cfg(video)]
     fn show_frame(&mut self) {
-        let (Some((v, _)), Some(g)) = (self.video.as_ref(), self.gfx.as_mut()) else { return };
+        let (Some(v), Some(g)) = (self.video.as_ref(), self.gfx.as_mut()) else { return };
         if let Some(f) = v.take_frame() {
             if f.hdr {
                 g.pages.hdr_frame(&g.gl, draw_ui::VIDEO_FRAME, f.w, f.h, &f.rgba);
@@ -1590,8 +1584,31 @@ impl App {
                 // A sign-in address or an entry on a list site: the real browser, never logged.
                 AppCmd::OpenInBrowser { url } => open_in_browser(&url.0),
                 AppCmd::OpenWebView { url, .. } => {
-                    open_in_browser(&desktop_page(&url, &data_dir()));
-                    self.state.on_webview_closed();
+                    if url.starts_with("http://") || url.starts_with("https://") {
+                        let browser = self.browser.clone();
+                        let jar = self.host.site_cookies();
+                        let send = self.send.clone();
+                        let _ = std::thread::Builder::new().name("browser-check".into()).spawn(move || {
+                            let answer = browser.open(&serde_json::json!({"url": url, "headers": {}}));
+                            let err = match browser::parse_answer(&answer, holo_ext_wasm::net::now_ms()) {
+                                Ok(closed) => {
+                                    if closed.ua.trim().is_empty() {
+                                        Some("Couldn't read the browser identity. Open the site again".into())
+                                    } else {
+                                        let site = if closed.url.is_empty() { &url } else { &closed.url };
+                                        jar.replace_for_site(site, &closed.ua, closed.cookies);
+                                        log::info!("browser check: imported site cookies and browser identity");
+                                        None
+                                    }
+                                }
+                                Err(e) => Some(e),
+                            };
+                            send(Msg::WebClosed { url, err });
+                        });
+                    } else {
+                        open_in_browser(&desktop_page(&url, &data_dir()));
+                        self.state.on_webview_closed();
+                    }
                 }
                 AppCmd::ExitApp => self.quit = true,
                 AppCmd::RestartForAppUpdate => match app_update::relaunch_self() {
@@ -1644,8 +1661,6 @@ impl App {
                     self.sync_subtitles();
                     self.video_ctl(Ctl::Track(if kind == manga_core::player::TrackKind::Sub { Kind::Sub } else { Kind::Audio }, id));
                 }
-                #[cfg(video)]
-                AppCmd::FetchSubtitle { url, headers } => video::fetch_subtitle(url, headers, self.send.clone()),
                 AppCmd::ToggleFullscreen => self.toggle_fullscreen(),
                 AppCmd::BigScreen { on } => {
                     self.big_fill(on);
@@ -1801,8 +1816,11 @@ impl App {
             }
             Msg::RepoMeta(url, text) => st.on_repo_meta(&url, &text, db),
             Msg::Installed { pkg, ok, msg } => st.on_extension_installed(&pkg, ok, &msg),
-            Msg::VersionNames(n) => st.on_installed_version_names(n),
-            Msg::Versions(v) => st.on_installed_versions(v),
+            Msg::Versions(codes, names, checksums) => {
+                st.on_installed_versions(codes);
+                st.on_installed_version_names(names);
+                st.on_installed_checksums(checksums);
+            }
             Msg::Removed { pkg, ok, msg } => st.on_extension_removed(&pkg, ok, &msg),
             Msg::Filters { source_id, json } => st.on_source_filters_loaded(source_id, &json),
             Msg::Videos { json, err } => st.on_videos_loaded(&json, &err),
@@ -1895,11 +1913,26 @@ impl App {
             Msg::Resolved { token, json, err } => st.on_video_resolved_for(&token, &json, &err),
             Msg::TorrentStats { hash, json } => st.on_torrent_stats_for(&hash, &json),
             #[cfg(video)]
-            Msg::PlayAt { url, title, resume_ms, hold, audio } => self.play(url, title, resume_ms, hold, audio),
+            Msg::PlayAt { url, title, resume_ms, headers, audio } => self.play(url, title, resume_ms, headers, audio),
             #[cfg(not(video))]
             Msg::PlayAt { .. } => st.on_playback_error("Videos don't play on this computer yet"),
-            Msg::PlayFailed(e) => st.on_playback_error(&e),
             Msg::Subtitle { url, text, err } => st.on_subtitle_loaded(&url, &text, &err),
+            Msg::WebClosed { url, err } => match err {
+                None => {
+                    self.host.reset_extensions();
+                    if !st.on_browser_check_done(&url) {
+                        st.on_webview_closed();
+                    }
+                }
+                Some(e) => {
+                    st.browser_check_open_failed();
+                    if st.browser_check.is_some() {
+                        st.toast(e);
+                    } else {
+                        st.on_webview_closed();
+                    }
+                }
+            },
             #[cfg(video)]
             Msg::Video(n) => {
                 use holo_rtx_player::engine::Note;
@@ -2601,9 +2634,7 @@ impl ApplicationHandler<Msg> for App {
                 _ => {}
             },
             WindowEvent::MouseWheel { delta, .. } => {
-                // Whatever is open over the page (a sheet, a panel, a list, a question) keeps
-                // the wheel: nothing under it scrolls or turns, and it never becomes a click.
-                if self.pressed || self.dialog_open() || (self.settings.is_none() && self.state.modal_open()) {
+                if self.pressed || self.dialog_open() {
                     return;
                 }
                 let (dx, dy) = match delta {
@@ -2615,9 +2646,20 @@ impl ApplicationHandler<Msg> for App {
                     self.dirty = true;
                     return;
                 }
-                // The chapter or episode list, open over the page, scrolls with the wheel.
-                if dy != 0.0 && self.state.jump_wheel(dy) {
+                // Big Picture layers (including BigLayer::Versions) take the wheel before modal/page handlers.
+                if dy != 0.0 && self.state.big_owns_input() {
+                    if self.state.big_wheel(dy) {
+                        self.dirty = true;
+                    }
+                    return;
+                }
+                // Scrollable panels (Versions, Chapters, Episodes, Subtitles, Choice menus, Tracking sheets)
+                // take the wheel; any other modal keeps the wheel so nothing under it scrolls or turns.
+                if dy != 0.0 && (self.state.jump_wheel(dy) || self.state.choice_scroll_by(-dy) || self.state.tracking_scroll_by(-dy)) {
                     self.dirty = true;
+                    return;
+                }
+                if self.state.modal_open() {
                     return;
                 }
                 // Over the video the wheel is the volume.
@@ -2922,10 +2964,8 @@ fn main() {
     let send: host::Sender = Arc::new(move |m| {
         let _ = proxy.lock().unwrap().send_event(m);
     });
-    let notices = send.clone();
     let window_send = send.clone();
-    // The Java runtime, helper and bot-check window, from inside this program (first start
-    // unpacks them).
+    // The bot-check window (and libmpv on Windows), unpacked from inside this program on first start.
     let parts = bundle::ready(&data, bundle::PARTS, bundle::PARTS_ID);
     // The single-file build adds itself to the app menu, so it shows its name and icon.
     // Installed from a package, the package's entry is used and the loose file's goes.
@@ -2943,36 +2983,13 @@ fn main() {
         }
     }
     let browser = Arc::new(browser::Browser::new(browser_program(parts.as_deref()), Vec::new()));
-    // HOLO_IDLE=<seconds> changes how long Java stays up unused (and, if set, the bot-check
-    // window too); the bot-check window otherwise ends a few seconds after its last page.
+    // HOLO_IDLE=<seconds> changes how long idle extension modules stay loaded (and, if set,
+    // the bot-check window too); the bot-check window otherwise ends a few seconds after its last page.
     let idle_env = std::env::var("HOLO_IDLE").ok().and_then(|v| v.parse().ok()).map(Duration::from_secs);
     let idle = idle_env.unwrap_or(host::IDLE_LIMIT);
     browser.watch(idle_env.unwrap_or(browser::LINGER));
-    let handlers = Handlers {
-        on_call: Arc::new(move |kind, msg| match kind {
-            "page" => browser.open(msg),
-            _ => serde_json::json!({"err": format!("{kind} isn't on desktop yet")}),
-        }),
-        on_event: Arc::new(move |e| {
-            if e["event"] == "notice"
-                && let Some(t) = e["text"].as_str()
-            {
-                notices(Msg::Toast(t.to_string()));
-            } else if e["event"] == "episode_progress" {
-                // An episode saving inside the helper; a negative total is an estimate.
-                let n = |k: &str| e[k].as_i64().unwrap_or(0);
-                notices(Msg::DownloadProgress { chapter_id: n("chapter"), done: n("done") as i32, total: n("total") as i32 });
-            }
-        }),
-        on_log: Arc::new(|l| {
-            if l.starts_with("E/") || l.starts_with("W/") {
-                log::warn!(target: "extensions", "{l}");
-            }
-        })
-    };
-    let host = Host::start(helper_launch(&data, parts.as_deref()), handlers, &data, send);
+    let host = Host::start(&data, idle, send);
     let app_gate = host.gate();
-    host.set_idle_limit(idle);
 
     let db = MangaDb::open(&data.join("manga.db")).unwrap_or_else(|e| {
         eprintln!("Holo Manga couldn't open its library ({e}); nothing will be saved this time");
@@ -2982,6 +2999,7 @@ fn main() {
     let mut state = AppState::new(scale);
     state.big.input.trace = log::log_enabled!(log::Level::Debug);
     state.desktop = true;
+    state.converted_extensions = true;
     state.metalfx = cfg!(target_os = "macos");
     state.apple_ai_video = manga_platform::gpu::apple_ai_video_supported();
     state.apple_ai_pages = sharpen::apple_ai_image_supported();
@@ -3037,6 +3055,7 @@ fn main() {
     let sharpen = sharpen::Worker::start(move |d| sharpen_send(Msg::Sharpened(d)));
     let mut app = App {
         host,
+        browser,
         translator,
         tracking: tracking::Tracking::new(&data, window_send.clone(), Some(Arc::new(app_gate))),
         sharpen,
@@ -3078,6 +3097,7 @@ fn main() {
         video: None,
         video_subs: 0,
         video_src: None,
+        video_headers: Vec::new(),
         video_audio: Vec::new(),
         video_look: None,
         video_rtx: false,

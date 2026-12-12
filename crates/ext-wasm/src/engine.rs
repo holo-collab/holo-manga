@@ -568,6 +568,12 @@ impl Engine {
         map.len()
     }
 
+    /// Stops all cached running instances so the next request starts fresh (e.g. after
+    /// earning new site cookies in a browser check, clearing stale in-module state).
+    pub fn stop_all(&self) {
+        self.running.lock().unwrap().clear();
+    }
+
     /// Extensions running now.
     pub fn running_count(&self) -> usize {
         self.running.lock().unwrap().len()

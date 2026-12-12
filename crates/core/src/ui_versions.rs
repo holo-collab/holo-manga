@@ -73,7 +73,7 @@ fn speed_words(bps: u64) -> String {
 pub const OFF_ON_MOBILE_START: &str = "Playing from torrents is off on mobile data";
 
 /// The hash in a `tio|{hash}|{file}` token.
-fn token_hash(token: &str) -> Option<&str> {
+pub(crate) fn token_hash(token: &str) -> Option<&str> {
     token.strip_prefix(TORRENTIO_TOKEN)?.split('|').next().filter(|h| h.len() == 40 && h.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
@@ -239,6 +239,7 @@ impl AppState {
     /// The error belongs to a version of the add-on: the card offers the list instead of a retry.
     pub fn player_error_picks_version(&self) -> bool {
         !self.player_error_opens_settings()
+            && self.versions_first()
             && self.player.as_ref().is_some_and(|p| p.error.is_some() && (p.torrent_hash.is_some() || p.current_video().is_some_and(|v| Self::is_addon_token(&v.token))))
     }
 
@@ -350,7 +351,12 @@ impl AppState {
         if !self.player_torrent_message() || !self.player_torrent_button().contains(x, y) {
             return false;
         }
-        self.open_versions_list();
+        if self.versions_first() {
+            self.open_versions_list();
+        } else if let Some(p) = self.player.as_mut() {
+            p.drawer_open = true;
+            p.panel = crate::player::PlayerPanel::Quality;
+        }
         true
     }
 

@@ -497,12 +497,85 @@ fn json_tracks(v: &serde_json::Value, key: &str) -> Vec<Track> {
         .unwrap_or_default()
 }
 
+/// Decodes a 32-character RFC 4648 Base32 BitTorrent info-hash into 40 lowercase hex characters.
+fn base32_to_hex(s: &str) -> Option<String> {
+    if s.len() != 32 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(20);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in s.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a',
+            b'2'..=b'7' => b - b'2' + 26,
+            _ => return None,
+        };
+        buf = (buf << 5) | u32::from(v);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    if bytes.len() != 20 {
+        return None;
+    }
+    let mut hex = String::with_capacity(40);
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Some(hex)
+}
+
+/// Converts a `magnet:?xt=urn:btih:<hash>...[&index=<n>]` URI returned by an external torrent
+/// extension (e.g. Torrentio Anime, NyaaTorrent) into our built-in Torrentio add-on token
+/// `tio|<40-char-lowercase-hex>|<file_idx>` (with `-1` when no file index is specified).
+pub fn magnet_to_tio_token(url: &str) -> Option<(String, String)> {
+    let trimmed = url.trim();
+    if trimmed.len() < 7 || !trimmed[..7].eq_ignore_ascii_case("magnet:") {
+        return None;
+    }
+    let query = trimmed.split_once('?')?.1;
+    let mut hash: Option<String> = None;
+    let mut index: i64 = -1;
+    for part in query.split('&') {
+        let Some((k, v)) = part.split_once('=') else { continue };
+        if k.eq_ignore_ascii_case("xt") && hash.is_none() {
+            let decoded = v.replace("%3A", ":").replace("%3a", ":");
+            if let Some(rest) = decoded.get(..9).filter(|p| p.eq_ignore_ascii_case("urn:btih:")).map(|_| &decoded[9..]) {
+                let rest = rest.trim();
+                if rest.len() == 40 && rest.chars().all(|c| c.is_ascii_hexdigit()) {
+                    hash = Some(rest.to_ascii_lowercase());
+                } else if let Some(h) = base32_to_hex(rest) {
+                    hash = Some(h);
+                }
+            }
+        } else if (k.eq_ignore_ascii_case("index") || k.eq_ignore_ascii_case("fileidx"))
+            && let Ok(n) = v.trim().parse::<i64>()
+            && n >= 0
+        {
+            index = n;
+        }
+    }
+    let hash = hash?;
+    Some((format!("{}{hash}|{index}", crate::addons::TORRENTIO_TOKEN), hash))
+}
+
 pub fn parse_video(v: &serde_json::Value) -> VideoOption {
     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
+    let mut token = s("token");
+    let mut url = s("url");
+    if let Some((tio_token, _)) = magnet_to_tio_token(&url) {
+        token = tio_token;
+        url.clear();
+    }
     VideoOption {
-        token: s("token"),
+        token,
         title: s("title"),
-        url: s("url"),
+        url,
         preferred: v.get("preferred").and_then(|x| x.as_bool()).unwrap_or(false),
         headers: json_headers(v),
         subtitles: json_tracks(v, "subtitles"),

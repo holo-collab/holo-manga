@@ -1,7 +1,7 @@
-//! The Java runtime, extension helper and bot-check window, carried inside the program so
-//! Holo Manga is one file to download. The first start unpacks them into the data folder
-//! (`runtime/<version>`); later starts find them there. Builds made without them (while
-//! developing) look for the parts beside the program instead.
+//! The bot-check window (and libmpv on Windows), carried inside the program so Holo Manga is
+//! one file to download. The first start unpacks them into the data folder (`runtime/<version>`);
+//! later starts find them there. Builds made without them (while developing) look for the parts
+//! beside the program instead.
 
 use std::fs;
 use std::io::Cursor;

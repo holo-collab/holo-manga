@@ -454,7 +454,11 @@ impl Host {
                 });
             }),
             AppCmd::ResolveVideo { token } => self.lists.run(move || {
-                let got = crate::anime::unwrap(&token).ok_or_else(|| "the video isn't known".to_string()).and_then(|(src, t)| s.engine.resolve(src, t).map(|j| crate::anime::wrap_one(src, &j)));
+                let got = if token.starts_with(manga_core::addons::TORRENTIO_TOKEN) {
+                    Err("Torrent links aren't supported on iOS. Configure a Debrid provider in the extension's settings.".to_string())
+                } else {
+                    crate::anime::unwrap(&token).ok_or_else(|| "the video isn't known".to_string()).and_then(|(src, t)| s.engine.resolve(src, t).map(|j| crate::anime::wrap_one(src, &j)))
+                };
                 s.say(match got {
                     Ok(json) => Msg::Resolved { token, json, err: String::new() },
                     Err(err) => Msg::Resolved { token, json: String::new(), err },

@@ -2,7 +2,7 @@
 name = "holo-desktop"
 edition.workspace = true
 version.workspace = true
-description = "Holo Manga for Windows and Linux: the phone app's screens in a desktop window, with Mihon and Aniyomi extensions"
+description = "Holo Manga for Windows, Linux and macOS: the shared app in a desktop window, running WebAssembly extensions"
 
 [[bin]]
 name = "holo-desktop"
@@ -10,6 +10,8 @@ path = "src/main.rs"
 
 [dependencies]
 holo-logsafe = { path = "../logsafe" }
+holo-securedns = { path = "../securedns" }
+holo-ext-wasm = { path = "../ext-wasm", features = ["quickjs"] }
 zeroize = "1.8"
 manga-core = { path = "../core" }
 manga-draw = { path = "../draw" }
@@ -60,5 +62,9 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 gilrs = "0.11"
 holo-rtx-player = { path = "../rtx-player" }
 
+[build-dependencies]
+cc = "1"
+
 [dev-dependencies]
 manga-core = { path = "../core", features = ["samples"] }
+wat = "1"
