@@ -1,4 +1,4 @@
-//! Guard tests for Check A: shorter icon-only Modern bottom bar (`ICON_BAR_H_DP = 48 dp`)
+//! Guard tests for the labeled floating bottom bar (`BAR_H_DP = 62 dp`) in Modern and Classic,
 //! and consistent `16 dp` bottom clearance across overlays, trays, and scroll geometry.
 
 use super::*;
@@ -44,26 +44,30 @@ fn phone_state(s: &Shape, dark: bool) -> (MangaDb, AppState) {
 }
 
 #[test]
-fn modern_phone_bar_and_mini_bar_share_shorter_height_and_bottom_edge() {
-    for s in SHAPES {
-        for dark in [false, true] {
-            let (_db, mut st) = phone_state(&s, dark);
-            let d = st.density;
-            assert!(st.icon_only_tabs(), "{} dark={dark}", s.name);
-            let full = st.full_bar_rect();
-            assert!((full.h - glass_parts::ICON_BAR_H_DP * d).abs() < 0.01, "{} full bar h", s.name);
+fn modern_and_classic_phone_bar_float_at_labeled_height_and_share_mini_bottom_edge() {
+    for look in [Look::Modern, Look::Classic] {
+        for s in SHAPES {
+            for dark in [false, true] {
+                let (_db, mut st) = phone_state(&s, dark);
+                st.settings.look = look;
+                let d = st.density;
+                assert!(!st.icon_only_tabs(), "{look:?} {} dark={dark}", s.name);
+                let full = st.full_bar_rect();
+                assert!((full.h - glass_parts::BAR_H_DP * d).abs() < 0.01, "{look:?} {} full bar h", s.name);
+                assert!((full.x - glass_parts::BAR_SIDE_DP * d).abs() < 0.01, "{look:?} {} floating x", s.name);
 
-            st.scroll_y = 400.0 * d;
-            st.max_scroll = 4000.0 * d;
-            st.bar_mini = true;
-            assert!(st.bar_is_mini(), "{} mini", s.name);
-            let mini = st.nav_bar_rect();
-            assert_eq!(mini, st.mini_bar_rect());
-            assert!((mini.h - full.h).abs() < 0.01);
-            assert!((mini.w - full.h).abs() < 0.01, "square mini icon pill");
-            assert!((mini.x - full.x).abs() < 0.01);
-            assert!((mini.y + mini.h - (full.y + full.h)).abs() < 0.01);
-            assert!((st.bottom_bar_top() - full.y).abs() < 0.01);
+                st.scroll_y = 400.0 * d;
+                st.max_scroll = 4000.0 * d;
+                st.bar_mini = true;
+                assert!(st.bar_is_mini(), "{look:?} {} mini", s.name);
+                let mini = st.nav_bar_rect();
+                assert_eq!(mini, st.mini_bar_rect());
+                assert!((mini.h - MINI_BAR_H_DP * d).abs() < 0.01);
+                assert!(mini.w > mini.h, "labeled mini pill fits icon and label");
+                assert!((mini.x - full.x).abs() < 0.01);
+                assert!((mini.y + mini.h - (full.y + full.h)).abs() < 0.01);
+                assert!((st.bottom_bar_top() - full.y).abs() < 0.01);
+            }
         }
     }
 }

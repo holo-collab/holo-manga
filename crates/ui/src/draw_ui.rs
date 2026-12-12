@@ -2163,6 +2163,9 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     // The bar as it is this frame: whole, shrunk, or between (it eases with a spring), with the
     // selected mark sliding to the current tab as one piece.
     let bar = st.nav_bar_drawn_rect();
+    if st.classic_flat() {
+        batch.glow(Rect::new(bar.x, bar.y + 8.0 * d, bar.w, bar.h), Rgba::hex(0x000000).with_alpha(0.45), bar.h * 0.5, 22.0 * d);
+    }
     glass::draw_bar(batch, pal, d, bar, bar_glass(st), bg(st));
     let parts = manga_core::motion::bar_parts(mn);
     let sel = st.tab_mark_place();

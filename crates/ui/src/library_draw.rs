@@ -513,6 +513,9 @@ pub(crate) fn draw_mini_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
 pub(crate) fn draw_mini_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab, bar: Rect) {
     let pal = palette(st);
     let d = st.density;
+    if st.classic_flat() {
+        batch.glow(Rect::new(bar.x, bar.y + 8.0 * d, bar.w, bar.h), Rgba::hex(0x000000).with_alpha(0.45), bar.h * 0.5, 22.0 * d);
+    }
     glass::draw_bar(batch, pal, d, bar, bar_glass(st), bg(st));
     if pal.round && !pal.square && !glass::is_dark(pal) {
         let pad = manga_core::ui::glass_parts::BAR_PAD_DP * d;
