@@ -26,6 +26,7 @@ static const GUID HOLO_IID_IDXGIResource1 = {0x30961379, 0x4609, 0x4a41, {0x99,0
 #include <libavutil/hwcontext_d3d11va.h>
 #endif
 #include <libavutil/imgutils.h>
+#include <libavutil/log.h>
 #include <libavutil/mathematics.h>
 #include <libavutil/mem.h>
 #include <libavutil/pixdesc.h>
@@ -115,6 +116,119 @@ struct HoloFf {
     AVPacket* pending_pkt;
 };
 
+static volatile LONG g_log_init_state = 0;
+static volatile LONG g_log_lock = 0;
+#define LOG_ERR_SLOTS 32
+typedef struct {
+    uint64_t tid;
+    char msg[320];
+} LogErrSlot;
+static LogErrSlot g_log_slots[LOG_ERR_SLOTS];
+
+static uint64_t current_tid(void) {
+#ifdef _WIN32
+    return (uint64_t)GetCurrentThreadId();
+#else
+    /* Simple stack-address fallback avoids linking pthreads if not needed; single-demuxer uses main tid */
+    return 1;
+#endif
+}
+
+static void lock_acquire(volatile LONG* lk) {
+#ifdef _WIN32
+    while (InterlockedCompareExchange(lk, 1, 0) != 0) {
+        Sleep(0);
+    }
+#else
+    while (__sync_lock_test_and_set(lk, 1) != 0) {}
+#endif
+}
+
+static void lock_release(volatile LONG* lk) {
+#ifdef _WIN32
+    InterlockedExchange(lk, 0);
+#else
+    __sync_lock_release(lk);
+#endif
+}
+
+static void clear_last_ff_err(void) {
+    uint64_t tid = current_tid();
+    lock_acquire(&g_log_lock);
+    for (int i = 0; i < LOG_ERR_SLOTS; i++) {
+        if (g_log_slots[i].tid == tid) {
+            g_log_slots[i].msg[0] = '\0';
+            break;
+        }
+    }
+    lock_release(&g_log_lock);
+}
+
+static void copy_last_ff_err(char* dst, size_t cap) {
+    if (!dst || cap == 0) return;
+    dst[0] = '\0';
+    uint64_t tid = current_tid();
+    lock_acquire(&g_log_lock);
+    for (int i = 0; i < LOG_ERR_SLOTS; i++) {
+        if (g_log_slots[i].tid == tid && g_log_slots[i].msg[0] != '\0') {
+            snprintf(dst, cap, "%s", g_log_slots[i].msg);
+            break;
+        }
+    }
+    lock_release(&g_log_lock);
+}
+
+static void holo_av_log_cb(void* ptr, int level, const char* fmt, va_list vl) {
+    (void)ptr;
+    if (level > AV_LOG_ERROR || !fmt) return;
+    char line[320];
+    va_list vl_copy;
+    va_copy(vl_copy, vl);
+    int n = vsnprintf(line, sizeof(line), fmt, vl_copy);
+    va_end(vl_copy);
+    if (n <= 0) return;
+    size_t len = strlen(line);
+    while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == '\n' || line[len - 1] == ' ')) {
+        line[--len] = '\0';
+    }
+    if (len == 0) return;
+    uint64_t tid = current_tid();
+    lock_acquire(&g_log_lock);
+    int free_idx = -1;
+    int match_idx = -1;
+    for (int i = 0; i < LOG_ERR_SLOTS; i++) {
+        if (g_log_slots[i].tid == tid) {
+            match_idx = i;
+            break;
+        }
+        if (free_idx < 0 && g_log_slots[i].tid == 0) {
+            free_idx = i;
+        }
+    }
+    int idx = (match_idx >= 0) ? match_idx : ((free_idx >= 0) ? free_idx : 0);
+    g_log_slots[idx].tid = tid;
+    if (g_log_slots[idx].msg[0] == '\0') {
+        snprintf(g_log_slots[idx].msg, sizeof(g_log_slots[idx].msg), "%s", line);
+    } else if (!strstr(g_log_slots[idx].msg, line)) {
+        size_t cur = strlen(g_log_slots[idx].msg);
+        if (cur + 4 < sizeof(g_log_slots[idx].msg)) {
+            snprintf(g_log_slots[idx].msg + cur, sizeof(g_log_slots[idx].msg) - cur, " | %s", line);
+        }
+    }
+    lock_release(&g_log_lock);
+}
+
+static void ensure_av_log_cb(void) {
+#ifdef _WIN32
+    if (InterlockedCompareExchange(&g_log_init_state, 1, 0) == 0) {
+#else
+    if (__sync_bool_compare_and_swap(&g_log_init_state, 0, 1)) {
+#endif
+        av_log_set_level(AV_LOG_ERROR);
+        av_log_set_callback(holo_av_log_cb);
+    }
+}
+
 static void set_err(char* err, int err_len, const char* msg) {
     if (!err || err_len <= 0) return;
     if (!msg) msg = "unknown error";
@@ -124,8 +238,14 @@ static void set_err(char* err, int err_len, const char* msg) {
 static void set_av_err(char* err, int err_len, const char* prefix, int code) {
     if (!err || err_len <= 0) return;
     char buf[256];
+    char last_log[320];
     av_strerror(code, buf, sizeof(buf));
-    snprintf(err, (size_t)err_len, "%s: %s", prefix, buf);
+    copy_last_ff_err(last_log, sizeof(last_log));
+    if (last_log[0] != '\0') {
+        snprintf(err, (size_t)err_len, "%s: %s (%s)", prefix, buf, last_log);
+    } else {
+        snprintf(err, (size_t)err_len, "%s: %s", prefix, buf);
+    }
 }
 
 static void copy_str(char* dst, size_t cap, const char* src) {
@@ -430,7 +550,55 @@ static int64_t ts_to_ms(int64_t ts, AVRational tb) {
 
 static int is_http_url(const char* url) {
     if (!url) return 0;
-    return strncmp(url, "http://", 7) == 0 || strncmp(url, "https://", 8) == 0;
+    return strncmp(url, "http://", 7) == 0 || strncmp(url, "https://", 8) == 0 ||
+           strncmp(url, "hls+http://", 11) == 0 || strncmp(url, "hls+https://", 12) == 0;
+}
+
+static const char* DEFAULT_BROWSER_UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+static void build_open_opts(AVDictionary** opts, const char* url,
+                            const char* user_agent, const char* referer,
+                            const char* headers_crlf) {
+    int http = is_http_url(url);
+    int hls_like = http || ci_contains(url, ".m3u8") || ci_contains(url, ".m3u");
+    if (hls_like) {
+        av_dict_set(opts, "allowed_extensions", "ALL", 0);
+        av_dict_set(opts, "extension_picky", "0", 0);
+        av_dict_set(opts, "seg_max_retry", "3", 0);
+        av_dict_set(opts, "protocol_whitelist", "file,crypto,data,http,https,tcp,tls,pipe,subfile,async,hls", 0);
+    }
+    if (http) {
+        av_dict_set(opts, "reconnect", "1", 0);
+        av_dict_set(opts, "reconnect_streamed", "1", 0);
+        av_dict_set(opts, "reconnect_on_network_error", "1", 0);
+        av_dict_set(opts, "reconnect_delay_max", "5", 0);
+        av_dict_set(opts, "rw_timeout", "15000000", 0);
+        av_dict_set(opts, "timeout", "15000000", 0);
+        av_dict_set(opts, "http_multiple", "1", 0);
+        av_dict_set(opts, "http_persistent", "1", 0);
+        const char* ua = (user_agent && *user_agent) ? user_agent : DEFAULT_BROWSER_UA;
+        av_dict_set(opts, "user_agent", ua, 0);
+        if (referer && *referer) {
+            av_dict_set(opts, "referer", referer, 0);
+        }
+        if (headers_crlf && *headers_crlf) {
+            size_t hl = strlen(headers_crlf);
+            if (hl >= 2 && headers_crlf[hl - 2] == '\r' && headers_crlf[hl - 1] == '\n') {
+                av_dict_set(opts, "headers", headers_crlf, 0);
+            } else {
+                char* hbuf = (char*)malloc(hl + 3);
+                if (hbuf) {
+                    memcpy(hbuf, headers_crlf, hl);
+                    hbuf[hl] = '\r';
+                    hbuf[hl + 1] = '\n';
+                    hbuf[hl + 2] = '\0';
+                    av_dict_set(opts, "headers", hbuf, 0);
+                    free(hbuf);
+                }
+            }
+        }
+    }
 }
 
 HoloFf* holo_ff_open(const char* url, const char* headers_crlf, const char* user_agent,
@@ -441,6 +609,8 @@ HoloFf* holo_ff_open(const char* url, const char* headers_crlf, const char* user
         return NULL;
     }
 
+    ensure_av_log_cb();
+    clear_last_ff_err();
     avformat_network_init();
 
     HoloFf* ctx = (HoloFf*)calloc(1, sizeof(HoloFf));
@@ -474,38 +644,28 @@ HoloFf* holo_ff_open(const char* url, const char* headers_crlf, const char* user
     ctx->fmt->interrupt_callback.opaque = ctx;
 
     AVDictionary* opts = NULL;
-    if (is_http_url(url)) {
-        av_dict_set(&opts, "reconnect", "1", 0);
-        av_dict_set(&opts, "reconnect_streamed", "1", 0);
-        av_dict_set(&opts, "reconnect_delay_max", "5", 0);
-        av_dict_set(&opts, "rw_timeout", "15000000", 0);
-        av_dict_set(&opts, "timeout", "15000000", 0);
-        if (user_agent && *user_agent) {
-            av_dict_set(&opts, "user_agent", user_agent, 0);
-        }
-        if (referer && *referer) {
-            av_dict_set(&opts, "referer", referer, 0);
-        }
-        if (headers_crlf && *headers_crlf) {
-            size_t hl = strlen(headers_crlf);
-            if (hl >= 2 && headers_crlf[hl - 2] == '\r' && headers_crlf[hl - 1] == '\n') {
-                av_dict_set(&opts, "headers", headers_crlf, 0);
-            } else {
-                char* hbuf = (char*)malloc(hl + 3);
-                if (hbuf) {
-                    memcpy(hbuf, headers_crlf, hl);
-                    hbuf[hl] = '\r';
-                    hbuf[hl + 1] = '\n';
-                    hbuf[hl + 2] = '\0';
-                    av_dict_set(&opts, "headers", hbuf, 0);
-                    free(hbuf);
-                }
-            }
-        }
-    }
+    build_open_opts(&opts, url, user_agent, referer, headers_crlf);
 
     int r = avformat_open_input(&ctx->fmt, url, NULL, &opts);
     av_dict_free(&opts);
+    if (r == AVERROR_INVALIDDATA && is_http_url(url)) {
+        const AVInputFormat* hls_fmt = av_find_input_format("hls");
+        if (hls_fmt) {
+            if (ctx->fmt) {
+                avformat_close_input(&ctx->fmt);
+            }
+            ctx->fmt = avformat_alloc_context();
+            if (ctx->fmt) {
+                ctx->fmt->interrupt_callback.callback = interrupt_cb;
+                ctx->fmt->interrupt_callback.opaque = ctx;
+                AVDictionary* hls_opts = NULL;
+                build_open_opts(&hls_opts, url, user_agent, referer, headers_crlf);
+                clear_last_ff_err();
+                r = avformat_open_input(&ctx->fmt, url, hls_fmt, &hls_opts);
+                av_dict_free(&hls_opts);
+            }
+        }
+    }
     if (r < 0) {
         set_av_err(err, err_len, "open failed", r);
         holo_ff_close(ctx);
@@ -761,6 +921,7 @@ int holo_ff_select_sub(HoloFf* ctx, int sub_id) {
 
 int holo_ff_seek(HoloFf* ctx, int64_t target_ms) {
     if (!ctx || !ctx->fmt) return -1;
+    clear_last_ff_err();
     if (target_ms < 0) target_ms = 0;
     int64_t ts = target_ms * (AV_TIME_BASE / 1000);
     int r = av_seek_frame(ctx->fmt, -1, ts, AVSEEK_FLAG_BACKWARD);
@@ -1256,6 +1417,7 @@ static int try_fallback_sw_video(HoloFf* ctx, char* err, int err_len) {
 
 int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
     if (!ctx || !ctx->fmt || !out) return -1;
+    clear_last_ff_err();
     // Release any previous zero-copy video frame whose pointers were valid until this call.
     av_frame_unref(ctx->vframe);
     av_frame_unref(ctx->hw_sw_frame);
