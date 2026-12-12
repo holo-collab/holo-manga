@@ -48,7 +48,7 @@ impl AppState {
             Screen::Main(MainTab::Browse) if self.browse_subtab != BrowseSubTab::Migrate => (HeaderKind::Tab, Trailing::Icons(2)),
             Screen::Main(_) => (HeaderKind::Tab, Trailing::None),
             // A source: search and the site's own page.
-            Screen::SourceBrowse if self.glass_page() => (HeaderKind::Opened, Trailing::Icons(2)),
+            Screen::SourceBrowse if self.glass_page() => (HeaderKind::Opened, Trailing::Icons(if self.active_source_has_saved_titles() { 3 } else { 2 })),
             // The glass phone's search page: Back and a field (drawn and tapped as one piece).
             Screen::GlobalSearch if self.glass_page() => (HeaderKind::Opened, Trailing::None),
             Screen::SourceBrowse | Screen::GlobalSearch | Screen::MigrateSearch => (HeaderKind::Opened, Trailing::TextIcon(text())),

@@ -262,10 +262,7 @@ impl AppState {
         if let Some(b) = self.bulk.as_mut() {
             b.pick = Some(i);
         }
-        self.migrate_manga = Some(old.clone());
-        self.migrate_confirm = None;
-        self.push_screen(Screen::MigrateSearch);
-        self.run_migrate_search(old.title);
+        self.start_migrate_for_manga(old);
     }
 
     /// A cover was tapped on the search page while matching by hand. Returns

@@ -57,7 +57,8 @@ fn the_failure_page_fits_its_room_in_both_looks() {
                     assert!(w <= e.title.w, "{} {tag} {case}: the {what} \"{text}\" is {w} wide in {}", size.0, e.title.w);
                 }
                 let buttons = st.browse_error_buttons();
-                assert_eq!(buttons.len(), 2);
+                assert_eq!(buttons.len(), if raw.is_none() { 3 } else { 2 });
+                assert_eq!(buttons.iter().any(|(_, k)| *k == ErrButton::AllSources), raw.is_none());
                 let (px, _) = rest(&gl, &mut r, &mut pages, &mut st, false);
                 save(&format!("{}-{tag}-{case}", size.0), &px);
                 if case == "noload" || case == "empty" {

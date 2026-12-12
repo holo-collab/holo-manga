@@ -448,7 +448,7 @@ fn a_sharpened_chapter_is_not_upscaled_again_while_reading() {
 fn reader_settings_switch_turns_download_sharpening_on_and_off() {
     let (db, mut st) = ui_state();
     st.screen = Screen::SettingsSub(SettingsSection::Reader);
-    let row = st.settings_row_rect(SettingsSection::Reader, 7);
+    let row = st.settings_row_rect(SettingsSection::Reader, st.real_row_to_listed(SettingsSection::Reader, 7));
     let (x, y) = (row.x + row.w * 0.5, row.y + row.h * 0.5);
     st.on_touch(0, x, y, 10_000, &db);
     st.on_touch(2, x, y, 10_040, &db);

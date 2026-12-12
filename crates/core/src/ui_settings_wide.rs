@@ -323,6 +323,9 @@ impl AppState {
                 // Sharpen pages, its model, the chip row and the sharpened downloads.
                 if self.platform_lacks.contains(&Lacks::PageSharpening) {
                     gone.extend([3, 4, QUALCOMM_ROW, 7]);
+                } else if !self.settings.npu_upscale {
+                    // Model and processor choices only matter while sharpening is enabled.
+                    gone.extend([4, 5]);
                 }
                 gone
             }

@@ -243,7 +243,7 @@ fn the_migrate_questions_options_and_buttons_still_answer_taps() {
     let (_, go) = st.migrate_confirm_buttons();
     let m = Rect::new(go.x + go.w * 0.5, go.y + go.h * 0.5, 4.0, 2.0);
     tap(&mut st, &db, m);
-    assert!(st.migrate_confirm.as_ref().unwrap().migrating, "Migrate");
+    assert!(st.migrate_confirm.as_ref().unwrap().preview.is_none(), "wait for the comparison");
     let (_, mut st) = asking(Rect::new(600.0, 1500.0, 300.0, 440.0));
     let (cancel, _) = st.migrate_confirm_buttons();
     tap(&mut st, &db, Rect::new(cancel.x + cancel.w * 0.5, cancel.y + cancel.h * 0.5, 4.0, 2.0));
@@ -337,9 +337,11 @@ fn the_migrate_questions_buttons_answer_only_where_they_are_drawn() {
         // The gap between the buttons: nothing happens.
         ask(&mut st);
         tap(&mut st, &db, Rect::new((cancel.x + cancel.w + go.x) * 0.5 - 0.5, y - 0.5, 1.0, 1.0));
-        assert!(st.migrate_confirm.as_ref().is_some_and(|m| !m.migrating), "{look:?}: the gap does nothing");
-        // Migrate's own face starts it.
+        assert!(st.migrate_confirm.as_ref().is_some_and(|m| m.preview.is_none()), "{look:?}: the gap does nothing");
+        // A loaded candidate can be copied with the action button.
+        st.on_chapters_loaded(0, "", vec![ChapterItem { url: "/first".into(), ..Default::default() }], None, 1000, &db);
+        assert!(st.migrate_confirm.as_ref().unwrap().preview.is_some());
         tap(&mut st, &db, Rect::new(go.x + go.w * 0.5 - 0.5, y - 0.5, 1.0, 1.0));
-        assert!(st.migrate_confirm.as_ref().is_some_and(|m| m.migrating), "{look:?}: Migrate starts it");
+        assert!(st.migrate_confirm.is_none(), "{look:?}: confirmed");
     }
 }

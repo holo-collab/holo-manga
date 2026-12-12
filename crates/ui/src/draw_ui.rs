@@ -1736,6 +1736,10 @@ fn draw_sub_header_with_search(
             draw_search_icon(batch, x, y, d, glass::glass_ink(pal, st.browse_feed == BrowseFeed::Search && !st.browse_query.is_empty()));
             let (x, y) = mid(h.boxes[1]);
             glass::draw_line_icon(batch, LineIcon::Globe, x, y, 20.0 * d, ink);
+            if h.n_boxes > 2 {
+                let (x, y) = mid(h.boxes[2]);
+                glass::draw_dots(batch, x, y, 20.0 * d, Rgba::hex(pal.text));
+            }
             return;
         }
         // A source: Website then search; Languages and Model: search alone.
@@ -1744,7 +1748,8 @@ fn draw_sub_header_with_search(
         let (fill, under) = (control_glass(st), bg(st));
         let ink = glass::glass_ink(pal, false);
         if show_web {
-            glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], "Website", fill, under, ink);
+            let label = if st.active_source_has_saved_titles() { "More" } else { "Website" };
+            glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], label, fill, under, ink);
             glass::draw_capsule(batch, pal, d, h.boxes[1], fill, under);
             draw_search_icon(batch, h.boxes[1].x + h.boxes[1].w * 0.5, h.cy, d, ink);
         } else if show_search {
@@ -1762,9 +1767,10 @@ fn draw_sub_header_with_search(
     let em = sub_title_px(r, st, pal, title, room);
     r.text(gl, batch, title, 52.0 * d, ty, em, room, Rgba::hex(pal.text), pal.weight(Role::SubTitle));
     if show_web {
-        let w = r.measure("Website", pal.px(Role::Button, d), 120.0 * d, pal.weight(Role::Button));
+        let label = if st.active_source_has_saved_titles() { "More" } else { "Website" };
+        let w = r.measure(label, pal.px(Role::Button, d), 120.0 * d, pal.weight(Role::Button));
         st.set_drawn_ctl(Rect::new(st.width - 66.0 * d - w, st.top_ins + 27.0 * d - 18.0 * d, w + 16.0 * d, 36.0 * d));
-        r.text(gl, batch, "Website", st.width - 58.0 * d - w, ty, pal.px(Role::Button, d), w + 2.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Button));
+        r.text(gl, batch, label, st.width - 58.0 * d - w, ty, pal.px(Role::Button, d), w + 2.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Button));
     }
     if show_search {
         draw_search_icon(batch, st.width - 32.0 * d, st.top_ins + 27.0 * d, d, Rgba::hex(pal.accent));
@@ -3322,14 +3328,24 @@ fn draw_migrate_confirm_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     let top = panel.y;
 
     let (_hy, body_top, row_h, _btn_y, _btn_h) = st.migrate_confirm_layout();
-    let sub = format!("To {}{SEP}{}", mc.new_source_name, mc.new_manga.title);
     let bar = gp::sheet_bar(panel, d);
     crate::sheet_bar::draw_sheet_bar(gl, r, batch, st, pal, &bar, words.title, control_glass(st), bg(st));
     let (_, go) = st.migrate_confirm_buttons();
-    let mlbl = if mc.migrating { "Migrating…" } else { "Migrate" };
-    crate::parts::draw_button(gl, r, batch, pal, d, go, mlbl, ButtonKind::Primary, false);
+    let (label, kind) = if mc.preview.is_none() {
+        ("Checking…", ButtonKind::Quiet)
+    } else if mc.delete_old {
+        ("Move", ButtonKind::Primary)
+    } else {
+        ("Copy", ButtonKind::Primary)
+    };
+    crate::parts::draw_button(gl, r, batch, pal, d, go, label, kind, false);
     let sy = top + (gp::SHEET_BAR_DP + 2.0) * d;
-    r.text(gl, batch, &sub, px + 20.0 * d, label_baseline(sy, 22.0 * d, pal.px(Role::RowDesc, d)), pal.px(Role::RowDesc, d), pw - 40.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+    let em = pal.px(Role::RowDesc, d);
+    for (i, line) in st.migration_comparison().iter().enumerate() {
+        let color = if i == 2 { pal.text } else { pal.sub };
+        let y = label_baseline(sy + i as f32 * 20.0 * d, 20.0 * d, em);
+        r.text(gl, batch, line, px + 20.0 * d, y, em, pw - 40.0 * d, Rgba::hex(color), pal.weight(Role::RowDesc));
+    }
 
     let opts = [
         (words.progress, mc.migrate_chapters),
@@ -3389,7 +3405,8 @@ fn draw_source_browse(
             for (b, k) in st.browse_error_buttons() {
                 match k {
                     ErrButton::TryAgain => crate::parts::draw_button(gl, r, batch, pal, d, b, "Try again", ButtonKind::Quiet, false),
-                    ErrButton::SwitchSource => crate::parts::draw_button(gl, r, batch, pal, d, b, "Switch sources", ButtonKind::Quiet, false),
+                    ErrButton::SwitchSource => crate::parts::draw_button(gl, r, batch, pal, d, b, "Switch source", ButtonKind::Quiet, false),
+                    ErrButton::AllSources => crate::parts::draw_button(gl, r, batch, pal, d, b, "All sources", ButtonKind::Quiet, false),
                     ErrButton::More => {
                         crate::parts::draw_button(gl, r, batch, pal, d, b, "", ButtonKind::Quiet, false);
                         glass::draw_dots(batch, b.x + b.w * 0.5, b.y + b.h * 0.5, 20.0 * d, Rgba::hex(pal.text));
@@ -3841,7 +3858,10 @@ fn draw_grouped_search(
     }
 
     if groups.is_empty() {
-        let msg = if query.trim().is_empty() {
+        let msg = if let Some(button) = st.migrate_add_source_button() {
+            crate::parts::draw_button(gl, r, batch, pal, d, button, "Add source", ButtonKind::Primary, false);
+            "No other sources in this language"
+        } else if query.trim().is_empty() {
             "Search every source"
         } else if !is_migrate && st.search_pinned_only {
             "No pinned sources yet"
@@ -5968,6 +5988,8 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             batch.rect(Rect::new(p.x + pad, rect.y - 6.0 * d, p.w - 2.0 * pad, d), if modern { Rgba::hex(0xFFFFFF).with_alpha(0.1) } else { Rgba::hex(0x262626) }, 0.0);
         }
         let (title, on) = match row {
+            SheetRow::GroupLayout => ("Layout".to_string(), None),
+            SheetRow::GroupDisplay => ("Display".to_string(), None),
             SheetRow::Mode(m) => (m.label().to_string(), Some(reader.mode == m)),
             SheetRow::MakeDefault => (format!("Use {} for every new series", reader.mode.label()), None),
             SheetRow::Sharpen => ("Sharpen pages".to_string(), Some(st.settings.npu_upscale)),
@@ -5975,6 +5997,11 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             SheetRow::AllSettings => ("All reader settings".to_string(), None),
         };
         let text_w = p.w - 2.0 * pad - 60.0 * d;
+        if matches!(row, SheetRow::GroupLayout | SheetRow::GroupDisplay) {
+            r.text(gl, batch, &title, p.x + pad, rect.y + rect.h * 0.5 + 4.0 * d, 11.0 * d, text_w, soft, Weight::Bold);
+            batch.clip_y(from, list_top, list_foot);
+            continue;
+        }
         if matches!(row, SheetRow::MakeDefault | SheetRow::AllSettings) {
             let (em, weight) = (13.5 * d, palette(st).weight(Role::RowTitle));
             let lines = wrap_lines(r, &title, em, text_w, 2, weight);

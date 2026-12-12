@@ -10,6 +10,49 @@ use crate::model::{
     MangaItem, MediaKind, ReaderMode, TranslateRun, UpdateEntry,
 };
 
+/// Only unambiguous matches receive progress. Use the same plan for the
+/// confirmation screen and the transaction, including partial episodes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ProgressMatch {
+    Matched(usize),
+    Uncertain,
+    Missing,
+}
+
+pub(crate) fn progress_plan<'a>(old: &'a [ChapterItem], new: &[ChapterItem]) -> Vec<(&'a ChapterItem, ProgressMatch)> {
+    use ProgressMatch::*;
+    let mut plan = Vec::new();
+    let mut used = HashMap::new();
+    for ch in old.iter().filter(|c| c.read || c.last_page_read > 0 || c.position_ms > 0) {
+        let mut numbers = new.iter().enumerate().filter(|(_, n)| {
+            ch.chapter_number >= 0.0 && n.chapter_number >= 0.0 && (ch.chapter_number - n.chapter_number).abs() < 0.005
+        });
+        let result = if let Some((i, _)) = numbers.next() {
+            if numbers.next().is_some() { Uncertain } else { Matched(i) }
+        } else {
+            let name = ch.name.trim().to_lowercase();
+            let mut names = new.iter().enumerate().filter(|(_, n)| !name.is_empty() && n.name.trim().to_lowercase() == name);
+            match names.next() {
+                None => Missing,
+                Some((i, n)) if (ch.chapter_number < 0.0 || n.chapter_number < 0.0) && names.next().is_none() => Matched(i),
+                Some(_) => Uncertain,
+            }
+        };
+        plan.push((ch, result));
+        if let Matched(i) = result {
+            *used.entry(i).or_insert(0) += 1;
+        }
+    }
+    for (_, result) in &mut plan {
+        if let Matched(i) = *result {
+            if used[&i] > 1 {
+                *result = Uncertain;
+            }
+        }
+    }
+    plan
+}
+
 pub struct MangaDb {
     conn: Connection,
 }
@@ -665,31 +708,10 @@ impl MangaDb {
         self.sync_chapters(saved.id, new_chapters, now_ms)?;
 
         if migrate_chapters && !old_chapters.is_empty() {
-            // A later read chapter says nothing about skipped chapters. Match actual
-            // progress by number, falling back to a nonempty name for unnumbered items.
-            let mut by_name = HashMap::new();
-            let mut numbered = Vec::new();
-            for old in &old_chapters {
-                if !old.read && old.last_page_read <= 0 && old.position_ms <= 0 {
-                    continue;
-                }
-                if old.chapter_number >= 0.0 {
-                    numbered.push(old);
-                }
-                if !old.name.trim().is_empty() {
-                    by_name.insert(old.name.trim().to_lowercase(), old);
-                }
-            }
-            for next in self.list_chapters(saved.id)? {
-                if next.read {
-                    continue;
-                }
-                let matched = numbered.iter().copied()
-                    .filter(|old| next.chapter_number >= 0.0 && (old.chapter_number - next.chapter_number).abs() < 0.005)
-                    .max_by_key(|old| (old.read, old.last_page_read, old.position_ms))
-                    .or_else(|| by_name.get(&next.name.trim().to_lowercase()).copied()
-                        .filter(|old| old.chapter_number < 0.0 || next.chapter_number < 0.0));
-                let Some(old) = matched else { continue };
+            let synced: HashMap<_, _> = self.list_chapters(saved.id)?.into_iter().map(|c| (c.url.clone(), c)).collect();
+            for (old, result) in progress_plan(&old_chapters, new_chapters) {
+                let ProgressMatch::Matched(i) = result else { continue };
+                let Some(next) = synced.get(&new_chapters[i].url).filter(|c| !c.read) else { continue };
                 if old.read {
                     self.set_chapter_read(next.id, true)?;
                 } else if old.last_page_read > next.last_page_read {

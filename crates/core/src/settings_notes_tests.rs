@@ -123,6 +123,7 @@ fn rows_below_a_tall_row_are_hit_where_they_are_drawn() {
 fn the_qualcomm_row_where_the_chip_cannot_be_used_is_not_tappable() {
     for look in [Look::Modern, Look::Classic] {
         let (db, mut st) = phone(look, SettingsSection::Reader);
+        st.settings.npu_upscale = true;
         let rows = st.settings_rows(SettingsSection::Reader);
         assert_eq!(rows[QUALCOMM_ROW].0, "Qualcomm AI chip (optional)");
         assert_eq!(rows[QUALCOMM_ROW].2, SetRowKind::Info, "words only, no chevron ({look:?})");
@@ -269,10 +270,32 @@ fn the_local_manga_folder_row_shows_the_label_a_platform_gives_it_else_the_addre
 }
 
 #[test]
+fn sharpening_choices_are_hidden_until_sharpening_is_enabled() {
+    use super::Lacks;
+    let sec = SettingsSection::Reader;
+    let (_db, mut st) = phone(Look::Modern, sec);
+    st.desktop = true;
+    st.rtx_pages = true;
+    let listed_names = |st: &AppState| names(st, sec);
+    let off = listed_names(&st);
+    assert!(!off.contains(&"Sharpening model".to_string()));
+    assert!(!off.contains(&"Where sharpening runs".to_string()));
+    assert!(off.contains(&"Sharpen pages".to_string()));
+    st.settings.npu_upscale = true;
+    let on = listed_names(&st);
+    assert!(on.contains(&"Sharpening model".to_string()));
+    assert!(on.contains(&"Where sharpening runs".to_string()));
+    st.platform_lacks = vec![Lacks::Unfolding];
+    let no_fold = listed_names(&st);
+    assert!(!no_fold.contains(&"Two pages when unfolded".to_string()));
+}
+
+#[test]
 fn a_platform_that_cannot_sharpen_lists_no_sharpening_rows_and_taps_the_rows_it_lists() {
     use super::Lacks;
     let sec = SettingsSection::Reader;
     let (db, mut st) = phone(Look::Modern, sec);
+    st.settings.npu_upscale = true;
     let full = names(&st, sec);
     st.platform_lacks = vec![Lacks::PageSharpening];
     let now = names(&st, sec);
@@ -367,9 +390,10 @@ fn a_row_with_a_list_after_a_left_out_row_opens_that_list_at_its_own_place() {
     // A computer with the RTX page upscaler has the upscaler's list on row 4 of the full page.
     st.desktop = true;
     st.rtx_pages = true;
+    st.settings.npu_upscale = true;
     st.platform_lacks = vec![Lacks::Unfolding];
     st.height = 2000.0;
-    let listed = st.settings_rows(sec).iter().position(|(n, ..)| n == "Page upscaler" || n.starts_with("Upscal")).unwrap_or(3);
+    let listed = st.settings_rows(sec).iter().position(|(n, ..)| n == "Sharpening model").unwrap();
     assert_eq!(st.listed_row_to_real(sec, listed), 4, "the row after the left-out one");
     // What the page draws for that row: it has a list, and the row beside it does not.
     assert!(st.listed_choice_at(sec, listed).is_some(), "the drawn row shows its list's arrows");

@@ -52,9 +52,11 @@ fn one_button_and_three_dots_on_one_row_in_both_looks() {
     for modern in [true, false] {
         let st = blank_page(modern);
         let bs = st.browse_error_buttons();
-        assert_eq!(bs.len(), 2, "Try again and the dots, modern {modern}");
+        assert_eq!(bs.len(), 3, "Try again, dots and All sources, modern {modern}");
         assert_eq!(bs[0].1, ErrButton::TryAgain);
-        assert_eq!(bs[0].0.y, bs[1].0.y, "one row, modern {modern}");
+        assert_eq!(bs[1].1, ErrButton::More);
+        assert_eq!(bs[2].1, ErrButton::AllSources);
+        assert_eq!(bs[0].0.y, bs[1].0.y, "Retry and dots stay on one row, modern {modern}");
         assert!(bs[0].0.x + bs[0].0.w < bs[1].0.x, "side by side");
     }
 }
@@ -156,4 +158,44 @@ fn source_failure_opens_only_its_saved_titles_without_a_migration_request() {
         assert_eq!(st.migrate_source_mangas().iter().map(|m| m.id).collect::<Vec<_>>(), vec![2]);
         assert!(st.cmds.is_empty());
     }
+}
+
+
+#[test]
+fn source_toolbar_menu_reviews_saved_titles_even_without_an_error() {
+    for modern in [false, true] {
+        let mut st = blank_page(modern);
+        st.browse_error = None;
+        st.library = vec![MangaItem { id: 2, source_id: 9, ..Default::default() }];
+        st.open_site_error_menu(Rect::new(500.0, 20.0, 44.0, 44.0));
+        let labels = st.cover_menu_items().into_iter().map(|i| i.label).collect::<Vec<_>>();
+        assert!(labels.iter().any(|l| l == "Switch source (1)"));
+        let item = st.cover_menu_layout().unwrap().items.iter().find(|(_, a)| *a == CoverAct::SwitchSource).unwrap().0;
+        let db = MangaDb::open_in_memory().unwrap();
+        st.cover_menu_tap(item.x + 2.0, item.y + 2.0, &db);
+        assert_eq!(st.screen, Screen::MigrateSource);
+        assert_eq!(st.migrate_source_mangas().iter().map(|m| m.id).collect::<Vec<_>>(), vec![2]);
+    }
+}
+
+#[test]
+fn an_empty_source_list_has_a_visible_all_sources_action() {
+    let mut st = blank_page(true);
+    st.browse_error = Some(format!("{}: Source · English · Popular · 1", EMPTY_ANSWER));
+    let (r, _) = st.browse_error_buttons().into_iter().find(|(_, b)| *b == ErrButton::AllSources).unwrap();
+    assert!(st.browse_error_tap(r.x + r.w / 2.0, r.y + r.h / 2.0));
+    assert_eq!(st.screen, Screen::Main(MainTab::Browse));
+    assert_eq!(st.browse_subtab, BrowseSubTab::Sources);
+}
+
+
+#[test]
+fn the_modern_source_header_exposes_the_saved_title_overflow() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = blank_page(true);
+    st.browse_error = None;
+    st.library = vec![MangaItem { id: 2, source_id: 9, ..Default::default() }];
+    let more = st.header_rects().boxes[2];
+    st.handle_tap(more.x + more.w * 0.5, more.y + more.h * 0.5, 0, &db);
+    assert!(st.cover_menu_items().iter().any(|i| i.label == "Switch source (1)"));
 }

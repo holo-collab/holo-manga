@@ -9,6 +9,7 @@ use super::*;
 pub enum ErrButton {
     TryAgain,
     SwitchSource,
+    AllSources,
     More,
 }
 
@@ -52,6 +53,10 @@ pub(super) fn is_unreachable(low: &str) -> bool {
 }
 
 impl AppState {
+    pub fn active_source_has_saved_titles(&self) -> bool {
+        self.active_source.as_ref().is_some_and(|src| src.id != LOCAL_SOURCE_ID && self.library.iter().any(|m| m.source_id == src.id))
+    }
+
     /// The failure in a few plain words: a headline and the reason in one short line.
     pub fn browse_error_words(&self) -> Option<(String, String)> {
         let raw = self.browse_error.as_deref()?;
@@ -113,11 +118,14 @@ impl AppState {
             (Rect::new(x, e.open.y, try_w, e.open.h), ErrButton::TryAgain),
             (Rect::new(x + try_w + gap, e.open.y, more_w, e.open.h), ErrButton::More),
         ];
-        if let Some(src) = self.active_source.as_ref() {
-            if src.id != LOCAL_SOURCE_ID && self.library.iter().any(|m| m.source_id == src.id) {
-                let width = try_w + gap + more_w;
-                buttons.push((Rect::new(x, e.open.y + e.open.h + gap, width, e.open.h), ErrButton::SwitchSource));
-            }
+        let mut row_y = e.open.y + e.open.h + gap;
+        let width = try_w + gap + more_w;
+        if self.active_source_has_saved_titles() {
+            buttons.push((Rect::new(x, row_y, width, e.open.h), ErrButton::SwitchSource));
+            row_y += e.open.h + gap;
+        }
+        if self.browse_error.as_deref().is_some_and(|e| e.starts_with(EMPTY_ANSWER)) {
+            buttons.push((Rect::new(x, row_y, width, e.open.h), ErrButton::AllSources));
         }
         buttons
     }
@@ -133,7 +141,8 @@ impl AppState {
     /// The more button's menu: Open in browser (when the site has an address) and the technical details.
     pub(crate) fn open_site_error_menu(&mut self, from: Rect) {
         let has_site = self.active_source.as_ref().is_some_and(|s| !s.base_url.is_empty());
-        let mut menu = CoverMenu { target: MenuFor::SiteError { has_site, details_open: self.browse_error_details_open }, from, categories: false, on_page: true, entries: Vec::new(), layout: CoverMenuLayout::default() };
+        let has_titles = self.active_source_has_saved_titles();
+        let mut menu = CoverMenu { target: MenuFor::SiteError { has_site, has_titles, details_open: self.browse_error_details_open }, from, categories: false, on_page: true, entries: Vec::new(), layout: CoverMenuLayout::default() };
         self.fill_menu(&mut menu);
         self.cover_menu = Some(menu);
     }
@@ -147,6 +156,11 @@ impl AppState {
                 }
             }
             CoverAct::TechDetails => self.browse_error_details_open = !self.browse_error_details_open,
+            CoverAct::SwitchSource => {
+                if let Some(src) = &self.active_source {
+                    self.review_source_titles(src.id, src.name.clone(), HashSet::new());
+                }
+            }
             _ => {}
         }
     }
@@ -173,6 +187,13 @@ impl AppState {
                 if let Some(src) = &self.active_source {
                     self.review_source_titles(src.id, src.name.clone(), HashSet::new());
                 }
+            }
+            ErrButton::AllSources => {
+                self.close_inline_search();
+                self.browse_subtab = BrowseSubTab::Sources;
+                self.back_stack.clear();
+                self.screen = Screen::Main(MainTab::Browse);
+                self.scroll_y = 0.0;
             }
             ErrButton::More => self.open_site_error_menu(r),
         }

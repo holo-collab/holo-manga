@@ -211,9 +211,12 @@ mod repo_tests {
         st.open_manga_detail(old.clone(), &db);
         st.push_screen(Screen::MigrateSearch);
         let new = MangaItem { source_id: 6, url: "/n/1".into(), title: "Moved".into(), ..Default::default() };
-        st.migrate_confirm = Some(MigrateConfirmState { old_manga: old.clone(), new_manga: new.clone(), migrating: true, migrate_chapters: true, migrate_categories: true, delete_old: true, ..Default::default() });
+        st.migrate_confirm = Some(MigrateConfirmState { old_manga: old.clone(), new_manga: new.clone(), migrate_chapters: true, migrate_categories: true, delete_old: true, ..Default::default() });
         let ch = ChapterItem { url: "/n/1/c1".into(), name: "Chapter 1".into(), chapter_number: 1.0, ..Default::default() };
         st.on_chapters_loaded(6, "/n/1", vec![ch], None, 1000, &db);
+        assert!(db.get_manga_by_id(old.id).unwrap().unwrap().in_library);
+        let (_, go) = st.migrate_confirm_buttons();
+        st.handle_tap(go.x + go.w * 0.5, go.y + go.h * 0.5, 1100, &db);
         assert_eq!(st.library.iter().map(|m| m.title.as_str()).collect::<Vec<_>>(), vec!["Moved"], "the old entry is gone");
         assert_eq!(st.screen, Screen::MangaDetail);
         assert_eq!(st.detail_manga.as_ref().map(|m| m.title.as_str()), Some("Moved"), "the page shows the new title, not the removed one");

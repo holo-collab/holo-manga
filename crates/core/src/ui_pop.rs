@@ -91,8 +91,8 @@ pub struct LibWords {
     pub badge: &'static str,
 }
 
-/// The Migrate sheet's line saying where to, and the height of an option line (glass look).
-pub const MIGRATE_SUB_DP: f32 = 28.0;
+/// Room for the original, candidate, progress summary and transfer warning.
+pub const MIGRATE_SUB_DP: f32 = 88.0;
 pub const MIGRATE_ROW_DP: f32 = 52.0;
 
 /// The words of the Migrate question.
@@ -177,6 +177,31 @@ impl AppState {
         }
     }
 
+    pub(super) fn migrate_row_dp(&self) -> f32 {
+        let available = (self.sheet_bottom() - self.top_ins) / self.density;
+        ((available - gp::SHEET_BAR_DP - MIGRATE_SUB_DP - 12.0) / 3.0).clamp(36.0, MIGRATE_ROW_DP)
+    }
+
+    pub fn migration_comparison(&self) -> [String; 4] {
+        let Some(mc) = &self.migrate_confirm else { return Default::default() };
+        let source = self.source_label(mc.old_manga.source_id);
+        let from = format!("From {source} · {}", mc.old_manga.title);
+        let to = format!("To {} · {}", mc.new_source_name, mc.new_manga.title);
+        let Some(p) = &mc.preview else {
+            return [from, to, "Checking saved progress…".into(), "Your library is unchanged.".into()];
+        };
+        let items = if mc.old_manga.kind == 1 { "episodes" } else { "chapters" };
+        let summary = format!("{} matched · {} uncertain · {} missing", p.matched, p.uncertain, p.missing);
+        let note = if !mc.migrate_chapters {
+            "Progress transfer is off.".into()
+        } else if p.uncertain + p.missing > 0 {
+            "Only matched progress will transfer.".into()
+        } else {
+            format!("{} {items} on the new source", p.chapters.len())
+        };
+        [from, to, summary, note]
+    }
+
     /// Where the Migrate question is: along the bottom, full width, in the plain looks; an inset
     /// glass panel in the middle of the page in the glass look.
     pub fn migrate_panel(&self) -> Rect {
@@ -187,7 +212,7 @@ impl AppState {
         }
         // The kit's sheet along the bottom: its header (X, title, Migrate), the line saying where
         // to, then the three options.
-        gp::bottom_sheet(self.width, self.sheet_bottom(), (MIGRATE_SUB_DP + 3.0 * MIGRATE_ROW_DP + 12.0) * d, 520.0, d)
+        gp::bottom_sheet(self.width, self.sheet_bottom(), (MIGRATE_SUB_DP + 3.0 * self.migrate_row_dp() + 12.0) * d, 520.0, d)
     }
 
     /// The Library sheet's places in Modern, with Frosted glass on or off (only what it is made

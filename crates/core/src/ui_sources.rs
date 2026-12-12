@@ -456,6 +456,12 @@ impl AppState {
     /// Leaves the Extensions page for the sources.
     pub(crate) fn close_extensions_page(&mut self) {
         self.browse_subtab = BrowseSubTab::Sources;
+        if matches!(self.back_stack.last(), Some((Screen::MigrateSearch, _))) {
+            self.back_stack.pop();
+            self.screen = Screen::MigrateSearch;
+            self.run_migrate_search(self.migrate_query.clone());
+            self.refresh_secure_screen();
+        }
         self.sync_inline_search();
         self.scroll_y = 0.0;
         self.fling_vel = 0.0;

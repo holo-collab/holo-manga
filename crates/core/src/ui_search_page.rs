@@ -275,8 +275,24 @@ impl AppState {
         true
     }
 
+    pub fn migrate_add_source_button(&self) -> Option<Rect> {
+        if self.screen != Screen::MigrateSearch || !self.migrate_results.is_empty() {
+            return None;
+        }
+        let d = self.density;
+        let width = (self.width - 32.0 * d).min(260.0 * d);
+        let top = self.header_bottom();
+        let y = top + (self.page_bottom() - top) * 0.4 + 18.0 * d;
+        Some(Rect::new((self.width - width) * 0.5, y, width, 46.0 * d))
+    }
+
     /// A tap on the search page.
     pub(super) fn search_page_tap(&mut self, x: f32, y: f32, migrate: bool, db: &MangaDb) {
+        if self.migrate_add_source_button().is_some_and(|b| b.contains(x, y)) {
+            self.push_screen(Screen::Main(MainTab::Browse));
+            self.open_extensions_tab();
+            return;
+        }
         let d = self.density;
         let rel = y - self.header_bottom() + self.scroll_y;
         let Some((_, _, row)) = self.search_page_layout(migrate).into_iter().find(|(ry, rh, _)| rel >= *ry && rel < ry + rh) else {
@@ -323,6 +339,9 @@ impl AppState {
                 }
                 if migrate {
                     if let Some(old) = self.migrate_manga.clone() {
+                        self.cmds.push(AppCmd::FetchChapters {
+                            source_id: m.source_id, manga_url: m.url.clone(), manga_title: m.title.clone(), background: false,
+                        });
                         self.migrate_confirm = Some(MigrateConfirmState {
                             old_manga: old,
                             new_manga: m,
@@ -330,7 +349,7 @@ impl AppState {
                             migrate_chapters: true,
                             migrate_categories: true,
                             delete_old: false,
-                            migrating: false,
+                            preview: None,
                             from: Rect::new(x - 28.0 * d, y - 28.0 * d, 56.0 * d, 56.0 * d),
                         });
                     }

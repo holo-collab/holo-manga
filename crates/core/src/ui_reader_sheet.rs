@@ -7,8 +7,10 @@ use super::*;
 /// One line in the reader's settings list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SheetRow {
+    GroupLayout,
     Mode(ReaderMode),
     MakeDefault,
+    GroupDisplay,
     Sharpen,
     KeepAwake,
     AllSettings,
@@ -24,10 +26,12 @@ impl AppState {
 
     fn reader_sheet_rows_list(&self) -> Vec<SheetRow> {
         let Some(r) = self.reader.as_ref() else { return Vec::new() };
-        let mut rows: Vec<SheetRow> = MODES.iter().map(|&m| SheetRow::Mode(m)).collect();
+        let mut rows: Vec<SheetRow> = vec![SheetRow::GroupLayout];
+        rows.extend(MODES.iter().map(|&m| SheetRow::Mode(m)));
         if r.mode != self.settings.default_reader_mode {
             rows.push(SheetRow::MakeDefault);
         }
+        rows.push(SheetRow::GroupDisplay);
         if !self.platform_lacks.contains(&crate::ui::Lacks::PageSharpening) {
             rows.push(SheetRow::Sharpen);
         }
@@ -38,6 +42,7 @@ impl AppState {
 
     fn sheet_row_h_raw(&self, row: SheetRow) -> f32 {
         (match row {
+            SheetRow::GroupLayout | SheetRow::GroupDisplay => 30.0,
             SheetRow::MakeDefault => 48.0,
             SheetRow::AllSettings => 52.0,
             _ => 56.0,
@@ -118,18 +123,11 @@ impl AppState {
         (p.y + self.reader_sheet_head(), p.y + p.h - 8.0 * d)
     }
 
-    /// The first of the switches (after the modes) has a gap and a rule above it: Sharpen, or
-    /// Keep the screen on where nothing sharpens.
+    /// Group labels separate the controls. Only the settings link needs a divider.
     pub fn reader_sheet_gap_before(&self, row: SheetRow) -> bool {
-        match row {
-            SheetRow::Sharpen => true,
-            SheetRow::KeepAwake => self.platform_lacks.contains(&crate::ui::Lacks::PageSharpening),
-            SheetRow::AllSettings => true,
-            _ => false,
-        }
+        row == SheetRow::AllSettings
     }
 
-    /// Each line of the list and where it is. The switches follow a gap after the modes.
     pub fn reader_sheet_rows(&self) -> Vec<(Rect, SheetRow)> {
         let d = self.density;
         let p = self.reader_sheet_rect();
@@ -166,6 +164,7 @@ impl AppState {
             return;
         };
         match row {
+            SheetRow::GroupLayout | SheetRow::GroupDisplay => {}
             SheetRow::Mode(m) => self.set_reader_mode(m, db),
             SheetRow::MakeDefault => {
                 let Some(m) = self.reader.as_ref().map(|r| r.mode) else { return };

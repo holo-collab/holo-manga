@@ -1037,6 +1037,14 @@ impl ReaderState {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct MigrationPreview {
+    pub chapters: Vec<ChapterItem>,
+    pub matched: usize,
+    pub uncertain: usize,
+    pub missing: usize,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct MigrateConfirmState {
     pub old_manga: MangaItem,
@@ -1045,7 +1053,7 @@ pub struct MigrateConfirmState {
     pub migrate_chapters: bool,
     pub migrate_categories: bool,
     pub delete_old: bool,
-    pub migrating: bool,
+    pub preview: Option<MigrationPreview>,
     /// The search result that was tapped (the glass question grows out of it).
     pub from: Rect,
 }
@@ -3916,6 +3924,7 @@ impl AppState {
     pub fn start_migrate_for_manga(&mut self, manga: MangaItem) {
         self.close_inline_search();
         let q = manga.title.clone();
+        self.migrate_query = q.clone();
         self.migrate_manga = Some(manga);
         self.migrate_confirm = None;
         self.push_screen(Screen::MigrateSearch);
@@ -3934,7 +3943,6 @@ impl AppState {
             .filter(|s| s.id != old_sid && !is_torrentio_source(s.id))
             .collect();
         if targets.is_empty() {
-            self.toast("Add another source in Browse or change the language filter.");
             return;
         }
         for src in &targets {
@@ -5483,47 +5491,37 @@ impl AppState {
         if self.bulk_on_chapters(source_id, manga_url, &chapters, &error, now_ms, db) {
             return;
         }
-        // Check if this chapter fetch was for an active Migration!
-        if let Some(mc) = self.migrate_confirm.clone() {
-            if mc.migrating && mc.new_manga.source_id == source_id && mc.new_manga.url == manga_url {
+        // Fetching a candidate only prepares a preview. Even a late response
+        // cannot commit a migration after the reader dismissed the sheet.
+        if let Some(mc) = self.migrate_confirm.as_mut().filter(|mc| {
+            mc.preview.is_none() && mc.new_manga.source_id == source_id && mc.new_manga.url == manga_url
+        }) {
+            if let Some(err) = error {
                 self.migrate_confirm = None;
-                if let Some(err) = error {
-                    self.toast(format!("Migration failed: {err}"));
-                    return;
-                }
-                if chapters.is_empty() {
-                    self.toast("The new source returned no chapters or episodes. Your library is unchanged.");
-                    return;
-                }
-                match db.migrate_manga(
-                    mc.old_manga.id,
-                    &mc.new_manga,
-                    &chapters,
-                    mc.migrate_chapters,
-                    mc.migrate_categories,
-                    mc.delete_old,
-                    now_ms,
-                ) {
-                    Ok(migrated) => {
-                        self.tracking_after_migration(migrated.id, db);
-                        self.reload_library(db);
-                        if self.private_unlocked {
-                            self.reload_private_library(db);
-                        }
-                        self.private_count = db.count_private_library(self.kind());
-                        self.toast(format!("Migrated \"{}\" ({} chapters)", migrated.title, chapters.len()));
-                        self.handle_back(db);
-                        // The page behind the search was the old title's: it shows the one that is there now.
-                        if self.screen == Screen::MangaDetail && self.detail_manga.as_ref().is_some_and(|d| d.id == mc.old_manga.id) {
-                            self.detail_chapters = db.list_chapters(migrated.id).unwrap_or_default();
-                            self.detail_manga = Some(migrated.clone());
-                            self.chapter_selection = None;
-                        }
-                    }
-                    Err(e) => self.toast(format!("Migration error: {e}")),
-                }
+                self.toast(format!("Could not check the new source. {}", plain_module_error(&err)));
                 return;
             }
+            if chapters.is_empty() {
+                self.migrate_confirm = None;
+                self.toast("The new source returned no chapters or episodes. Your library is unchanged.");
+                return;
+            }
+            let Ok(old) = db.list_chapters(mc.old_manga.id) else {
+                self.migrate_confirm = None;
+                self.toast("Could not check your saved progress. Your library is unchanged.");
+                return;
+            };
+            let mut preview = MigrationPreview { chapters, matched: 0, uncertain: 0, missing: 0 };
+            for (_, result) in crate::db::progress_plan(&old, &preview.chapters) {
+                use crate::db::ProgressMatch::*;
+                match result {
+                    Matched(_) => preview.matched += 1,
+                    Uncertain => preview.uncertain += 1,
+                    Missing => preview.missing += 1,
+                }
+            }
+            mc.preview = Some(preview);
+            return;
         }
 
         let is_detail = self.detail_manga.as_ref().is_some_and(|m| m.source_id == source_id && m.url == manga_url);
@@ -8182,7 +8180,7 @@ impl AppState {
             return;
         }
         if self.migrate_confirm.is_some() {
-            self.handle_migrate_confirm_tap(x, y);
+            self.handle_migrate_confirm_tap(x, y, now_ms as i64, db);
             return;
         }
 
@@ -8365,6 +8363,8 @@ impl AppState {
                                 self.cmds.push(AppCmd::OpenWebView { url: src.base_url.clone(), title: src.name.clone() });
                             }
                         }
+                    } else if h.n_boxes > 2 && h.boxes[2].contains(x, y) {
+                        self.open_site_error_menu(h.boxes[2]);
                     }
                 }
                 Screen::SourceBrowse => {
@@ -8372,12 +8372,11 @@ impl AppState {
                         let cur = self.browse_query.clone();
                         self.open_inline_search(cur, "Search source...");
                     } else if self.header_box_hit(0, x, y, x > self.width - 128.0 * d) {
-                        if let Some(src) = self.active_source.as_ref() {
+                        if self.active_source_has_saved_titles() {
+                            self.open_site_error_menu(Rect::new(self.width - 128.0 * d, self.top_ins, 112.0 * d, 48.0 * d));
+                        } else if let Some(src) = self.active_source.as_ref() {
                             if !src.base_url.is_empty() {
-                                self.cmds.push(AppCmd::OpenWebView {
-                                    url: src.base_url.clone(),
-                                    title: src.name.clone(),
-                                });
+                                self.cmds.push(AppCmd::OpenWebView { url: src.base_url.clone(), title: src.name.clone() });
                             }
                         }
                     }
@@ -8941,7 +8940,7 @@ impl AppState {
             // The glass sheet: the header's buttons are the "buttons" row, the options follow the
             // line that says where to.
             let bar = glass_parts::sheet_bar(self.migrate_panel(), d);
-            return (0.0, top + (glass_parts::SHEET_BAR_DP + ui_pop::MIGRATE_SUB_DP) * d, ui_pop::MIGRATE_ROW_DP * d, bar.close.y, glass_parts::CONTROL_DP * d);
+            return (0.0, top + (glass_parts::SHEET_BAR_DP + ui_pop::MIGRATE_SUB_DP) * d, self.migrate_row_dp() * d, bar.close.y, glass_parts::CONTROL_DP * d);
         }
         let shift = if self.modern() { 12.0 * d } else { 0.0 };
         let body = top + 64.0 * d + shift;
@@ -9045,7 +9044,7 @@ impl AppState {
         self.scroll_y = 0.0;
     }
 
-    fn handle_migrate_confirm_tap(&mut self, x: f32, y: f32) {
+    fn handle_migrate_confirm_tap(&mut self, x: f32, y: f32, now_ms: i64, db: &MangaDb) {
         let panel = self.migrate_panel();
         if y < panel.y || (self.pop_glass() && !panel.contains(x, y)) {
             self.migrate_confirm = None;
@@ -9071,14 +9070,35 @@ impl AppState {
             let on = |b: Rect| b.contains(x, y);
             if on(cancel) {
                 self.migrate_confirm = None;
-            } else if let Some(mc) = self.migrate_confirm.as_mut().filter(|_| on(go)) {
-                if !mc.migrating {
-                    mc.migrating = true;
-                    let sid = mc.new_manga.source_id;
-                    let url = mc.new_manga.url.clone();
-                    let title = mc.new_manga.title.clone();
-                    self.cmds.push(AppCmd::FetchChapters { source_id: sid, manga_url: url, manga_title: title, background: false });
-                    self.toast("Migrating manga & syncing chapters...");
+            } else if on(go) && self.migrate_confirm.as_ref().is_some_and(|mc| mc.preview.is_some()) {
+                let mc = self.migrate_confirm.take().unwrap();
+                let chapters = mc.preview.unwrap().chapters;
+                match db.migrate_manga(
+                    mc.old_manga.id,
+                    &mc.new_manga,
+                    &chapters,
+                    mc.migrate_chapters,
+                    mc.migrate_categories,
+                    mc.delete_old,
+                    now_ms,
+                ) {
+                    Ok(migrated) => {
+                        self.tracking_after_migration(migrated.id, db);
+                        self.reload_library(db);
+                        if self.private_unlocked {
+                            self.reload_private_library(db);
+                        }
+                        self.private_count = db.count_private_library(self.kind());
+                        self.toast(format!("Migrated \"{}\" ({} chapters)", migrated.title, chapters.len()));
+                        self.handle_back(db);
+                        // The page behind the search was the old title's: it shows the one that is there now.
+                        if self.screen == Screen::MangaDetail && self.detail_manga.as_ref().is_some_and(|d| d.id == mc.old_manga.id) {
+                            self.detail_chapters = db.list_chapters(migrated.id).unwrap_or_default();
+                            self.detail_manga = Some(migrated.clone());
+                            self.chapter_selection = None;
+                        }
+                    }
+                    Err(e) => self.toast(format!("Migration error: {e}")),
                 }
             }
         }

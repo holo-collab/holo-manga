@@ -228,7 +228,7 @@ pub enum MenuFor {
     /// An installed extension's more button on the Extensions page.
     Extension(RepoExtension),
     /// The three dots on a site's failure page.
-    SiteError { has_site: bool, details_open: bool },
+    SiteError { has_site: bool, has_titles: bool, details_open: bool },
     /// The three dots on an Add-ons card.
     Addon(crate::addons::AddonMenuOwner),
     /// The three dots on a category's row, by id.
@@ -1100,12 +1100,18 @@ impl AppState {
                 v.push(CoverMenuItem { tick: now == Some(c.id), ..item(&c.name, CoverAct::Category(c.id)) });
             }
             v
-        } else if let MenuFor::SiteError { has_site, details_open } = &menu.target {
+        } else if let MenuFor::SiteError { has_site, has_titles, details_open } = &menu.target {
             let mut v = Vec::new();
+            if *has_titles {
+                let count = self.active_source.as_ref().map_or(0, |src| self.library.iter().filter(|m| m.source_id == src.id).count());
+                v.push(item(&format!("Switch source ({count})"), CoverAct::SwitchSource));
+            }
             if *has_site {
                 v.push(item("Open in browser", CoverAct::OpenBrowser));
             }
-            v.push(item(if *details_open { "Hide technical details" } else { "Technical details" }, CoverAct::TechDetails));
+            if self.browse_error.is_some() {
+                v.push(item(if *details_open { "Hide technical details" } else { "Technical details" }, CoverAct::TechDetails));
+            }
             v
         } else if let MenuFor::Addon(owner) = &menu.target {
             self.addon_menu_items(*owner)
@@ -1139,7 +1145,7 @@ impl AppState {
         let mut layout = CoverMenuLayout::default();
         match &menu.target {
             MenuFor::SiteError { .. } => {
-                // From the three dots on the failure page: the list hangs from the dots, its
+                // From the source toolbar or failure page: the list hangs from the action.
                 // right edge on theirs, wide enough for "Open in browser".
                 let w = (210.0 * d).min(self.width - 48.0 * d);
                 let h = gp::menu(0.0, 0.0, w, n, rules, d).h;

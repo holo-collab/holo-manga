@@ -250,7 +250,17 @@ fn the_download_migrate_and_reader_sheets_wear_the_kits_header() {
         // Migrate.
         let (_db, mut st) = title_state(dark, Look::Modern);
         shot(&gl, &mut r, &mut pages, &mut st);
-        st.migrate_confirm = Some(manga_core::ui::MigrateConfirmState { new_source_name: "MangaDex".into(), ..Default::default() });
+        let mut old = st.detail_manga.clone().unwrap();
+        old.title = "Moon Garden".into();
+        st.migrate_confirm = Some(manga_core::ui::MigrateConfirmState {
+            old_manga: old.clone(), new_manga: old, new_source_name: "MangaDex".into(),
+            migrate_chapters: true, migrate_categories: true,
+            preview: Some(manga_core::ui::MigrationPreview {
+                chapters: vec![Default::default(); 12], matched: 9, uncertain: 1, missing: 2,
+            }),
+            ..Default::default()
+        });
+        assert_eq!(st.migration_comparison()[2], "9 matched · 1 uncertain · 2 missing");
         let px = settled(&gl, &mut r, &mut pages, &mut st);
         save(&format!("migrate-{tag}"), &px);
         let p = st.migrate_panel();

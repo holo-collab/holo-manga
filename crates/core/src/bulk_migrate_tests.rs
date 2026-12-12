@@ -351,10 +351,58 @@ fn a_blank_destination_keeps_the_original_in_bulk_and_single_migration() {
     assert!(db.get_manga_by_id(old.id).unwrap().unwrap().in_library);
     st.bulk = None;
     st.migrate_confirm = Some(MigrateConfirmState {
-        old_manga: old.clone(), new_manga: dest.clone(), migrating: true, delete_old: true, ..Default::default()
+        old_manga: old.clone(), new_manga: dest.clone(), delete_old: true, ..Default::default()
     });
     st.on_chapters_loaded(6, &dest.url, vec![], None, 3000, &db);
     assert!(st.migrate_confirm.is_none());
     assert!(db.get_manga_by_id(old.id).unwrap().unwrap().in_library);
     assert_eq!(db.list_library(None, "", 0).unwrap().len(), 2);
+}
+
+#[test]
+fn preview_checks_saved_progress_without_writing_and_cancel_keeps_the_original() {
+    let (db, mut st, olds) = state();
+    let old = olds[0].clone();
+    let chapter = |n: i32, name: &str| ChapterItem {
+        url: format!("/{name}/{n}"), name: name.into(), chapter_number: n as f32, ..Default::default()
+    };
+    db.sync_chapters(old.id, &[chapter(1, "One"), chapter(2, "Two"), chapter(3, "Three"), chapter(4, "Four")], 1).unwrap();
+    for ch in db.list_chapters(old.id).unwrap() {
+        db.set_chapter_read(ch.id, true).unwrap();
+    }
+    st.start_migrate_for_manga(old.clone());
+    let dest = hit(6, &old.title);
+    st.on_global_search_loaded(6, &old.title, vec![dest.clone()], None);
+    let y = st.header_bottom() + st.search_page_layout(true).into_iter()
+        .find(|r| matches!(r.2, SearchRow::Carousel(_))).map(|r| r.0 + r.1 * 0.5).unwrap();
+    st.handle_tap(st.search_card_x(0) + 20.0, y, 0, &db);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchChapters { source_id: 6, .. })));
+    assert!(!st.migrate_confirm.as_ref().unwrap().delete_old);
+    let chapters = vec![chapter(1, "First"), chapter(12, "Two"), chapter(3, "A"), chapter(3, "B")];
+    st.on_chapters_loaded(6, &dest.url, chapters.clone(), None, 100, &db);
+    let p = st.migrate_confirm.as_ref().unwrap().preview.as_ref().unwrap();
+    assert_eq!((p.matched, p.uncertain, p.missing), (1, 2, 1));
+    assert!(db.get_manga_by_source_url(6, &dest.url).unwrap().is_none());
+    st.handle_back(&db);
+    assert!(st.migrate_confirm.is_none());
+    st.on_chapters_loaded(6, &dest.url, chapters, None, 110, &db);
+    assert!(db.get_manga_by_source_url(6, &dest.url).unwrap().is_none());
+    assert!(db.get_manga_by_id(old.id).unwrap().unwrap().in_library);
+}
+
+#[test]
+fn adding_a_source_returns_to_the_prefilled_migration_search() {
+    let (db, mut st, olds) = state();
+    st.sources.truncate(1);
+    st.start_migrate_for_manga(olds[0].clone());
+    assert_eq!(st.search_text, olds[0].title);
+    let b = st.migrate_add_source_button().unwrap();
+    st.handle_tap(b.x + 5.0, b.y + 5.0, 100, &db);
+    assert!(st.ext_page_open());
+    st.sources.push(src(6, "New"));
+    st.handle_back(&db);
+    assert_eq!(st.screen, Screen::MigrateSearch);
+    assert_eq!(st.search_text, olds[0].title);
+    assert_eq!(st.migrate_results[0].source_id, 6);
+    assert!(st.migrate_add_source_button().is_none());
 }

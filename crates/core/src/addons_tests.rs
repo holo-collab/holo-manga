@@ -32,6 +32,7 @@ fn nvidia(files_here: bool) -> (MangaDb, AppState) {
 
 fn qualcomm_phone() -> (MangaDb, AppState) {
     let (db, mut st) = device(false);
+    st.settings.npu_upscale = true;
     st.addons.qualcomm_chip = true;
     (db, st)
 }
@@ -642,7 +643,8 @@ fn the_qualcomm_row_has_an_add_ons_button_only_when_the_add_ons_page_lists_it() 
     assert!(st.addons_listed().contains(&Addon::QualcommAi));
     assert_eq!(qualcomm_row_of(&st).1, "Add-ons");
     // A phone whose chip only runs in CPU mode (the Xperia): not listed, no button, plain words.
-    let (_db, st) = device(false);
+    let (_db, mut st) = device(false);
+    st.settings.npu_upscale = true;
     assert!(!st.addons_listed().contains(&Addon::QualcommAi));
     assert_eq!(qualcomm_row_of(&st), ("Not available on this phone's chip".to_string(), String::new()));
     // Downloading and ready still show their state.
@@ -660,6 +662,7 @@ fn a_tap_on_the_qualcomm_row_opens_add_ons_only_where_it_is_listed() {
     st.settings_row_tap(SettingsSection::Reader, 5, &db);
     assert_eq!(st.screen, Screen::Addons);
     let (db, mut st) = device(false);
+    st.settings.npu_upscale = true;
     st.settings_row_tap(SettingsSection::Reader, 5, &db);
     assert_ne!(st.screen, Screen::Addons);
 }

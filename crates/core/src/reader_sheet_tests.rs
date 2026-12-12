@@ -98,7 +98,11 @@ fn one_settings_button_opens_a_list_of_every_reading_mode() {
         .collect();
     assert_eq!(modes, [ReaderMode::Rtl, ReaderMode::Ltr, ReaderMode::Webtoon, ReaderMode::DualPage]);
     let rows: Vec<SheetRow> = st.reader_sheet_rows().into_iter().map(|(_, r)| r).collect();
+    assert!(rows.contains(&SheetRow::GroupLayout) && rows.contains(&SheetRow::GroupDisplay));
     assert!(rows.contains(&SheetRow::Sharpen) && rows.contains(&SheetRow::KeepAwake));
+    let mode = rows.iter().position(|r| matches!(r, SheetRow::Mode(_))).unwrap();
+    assert!(rows[..mode].contains(&SheetRow::GroupLayout));
+    assert!(rows[mode..].contains(&SheetRow::GroupDisplay));
     assert!(!rows.contains(&SheetRow::MakeDefault), "already the default");
 }
 
@@ -225,7 +229,6 @@ fn the_reader_settings_grow_out_of_their_button_and_shrink_back() {
     assert!(st.pop_view().is_none());
 }
 
-
 #[test]
 fn a_platform_that_cannot_sharpen_has_no_sharpen_row_in_the_reading_list() {
     use super::Lacks;
@@ -234,8 +237,8 @@ fn a_platform_that_cannot_sharpen_has_no_sharpen_row_in_the_reading_list() {
     open_sheet(&mut st, &db);
     let rows: Vec<SheetRow> = st.reader_sheet_rows().into_iter().map(|(_, r)| r).collect();
     assert!(!rows.contains(&SheetRow::Sharpen) && rows.contains(&SheetRow::KeepAwake), "{rows:?}");
-    // The switches still start after a gap, with Keep the screen on first.
-    assert!(st.reader_sheet_gap_before(SheetRow::KeepAwake) && !st.reader_sheet_gap_before(SheetRow::Mode(ReaderMode::Ltr)));
+    // The display label still groups the remaining switch.
+    assert!(rows.windows(2).any(|pair| pair == [SheetRow::GroupDisplay, SheetRow::KeepAwake]));
     // And the row listed still does what it says.
     let before = st.settings.keep_screen_on;
     tap_row(&mut st, &db, SheetRow::KeepAwake, 2000);
