@@ -145,14 +145,6 @@ pub(crate) fn draw_flow(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let view_h = (st.bottom_bar_top() - top).max(1.0);
     // Pinned, the switch and the chips are drawn with the header (see `draw_pinned`).
     let pinned = st.top_pinned();
-    for (note, rect) in f.notes.iter().flatten() {
-        if rect.y + rect.h > 0.0 {
-            draw_note_line(gl, r, batch, st, pal, *note, *rect);
-        }
-    }
-    if let Some(card) = f.continue_card.filter(|c| c.y + c.h > 0.0) {
-        draw_continue_card(gl, r, batch, st, pal, card);
-    }
     let total = st.lib_titles().len();
     if total == 0 {
         st.max_scroll = 0.0;
@@ -168,8 +160,16 @@ pub(crate) fn draw_flow(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         let comfortable = st.library_comfortable();
         draw_manga_grid(gl, r, batch, st, &items, top, view_h, false, comfortable);
     }
-    // Drawn after covers/list so any frosted category chip does not trigger backdrop capture
-    // before the grid renders (otherwise the floating bottom bar captures plain background).
+    // Drawn after covers/list so notes, Continue's play button, or frosted category chips never
+    // trigger a backdrop capture before the grid renders (otherwise floating bars capture empty bg).
+    for (note, rect) in f.notes.iter().flatten() {
+        if rect.y + rect.h > 0.0 {
+            draw_note_line(gl, r, batch, st, pal, *note, *rect);
+        }
+    }
+    if let Some(card) = f.continue_card.filter(|c| c.y + c.h > 0.0) {
+        draw_continue_card(gl, r, batch, st, pal, card);
+    }
     if !pinned && f.switch.is_some_and(|s| s.y + s.h > 0.0) {
         draw_media_switch(gl, r, batch, st);
     }
@@ -271,7 +271,7 @@ pub(crate) fn draw_continue_card(gl: &manga_platform::Gl, r: &mut Renderer, batc
     let (tb, db) = crate::parts::row_base(pal, card.h / d, 1);
     r.text(gl, batch, &item.title, tx, card.y + tb * d, pal.px(Role::RowTitle, d), room, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
     r.text(gl, batch, &item.label, tx, card.y + db * d, pal.px(Role::RowDesc, d), room, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-    glass::draw_play_button(batch, pal, d, play);
+    crate::grow::flat_lenses(|| glass::draw_play_button(batch, pal, d, play));
 }
 
 /// The empty library: the shared empty page with its two buttons.
