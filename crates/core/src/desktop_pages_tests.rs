@@ -114,24 +114,16 @@ fn desktop_grouped_updates_card_is_compact_without_duplicate_end_icon() {
         let (db, mut st) = desk(w, 800.0, Screen::Main(MainTab::Updates));
         let grouped_i = st.updates.iter().position(|u| u.manga_title == "Clover").expect("Clover group");
         let parts = st.updates_row_parts(grouped_i).expect("grouped card parts");
-        assert_eq!(parts.row.h, 98.0, "compact desktop grouped card height at {w}");
-        assert_eq!(parts.end.w, 0.0, "no duplicate end download glyph on grouped desktop cards at {w}");
+        assert_eq!(parts.row.h, 72.0, "compact desktop grouped card height at {w}");
+        assert!(parts.end.w > 0.0, "end download glyph present on grouped desktop cards at {w}");
         assert!(parts.text_x >= parts.thumb.x + parts.thumb.w, "text clears cover at {w}");
         assert!(parts.thumb.y + parts.thumb.h <= parts.row.y + parts.row.h, "cover fits inside card at {w}");
-
-        let btns = st.updates_buttons(grouped_i);
-        assert_eq!(btns.len(), 2, "Read and Download all buttons present at {w}");
-        for (rect, _) in &btns {
-            assert_eq!(rect.h, 28.0, "compact button height at {w}");
-            assert!(rect.x >= parts.text_x - 0.5 && rect.x + rect.w <= parts.row.x + parts.row.w, "button fits in card at {w}");
-            assert!(rect.y >= parts.row.y && rect.y + rect.h <= parts.row.y + parts.row.h, "button fits vertically at {w}");
-        }
-        assert!(btns[1].0.x >= btns[0].0.x + btns[0].0.w, "buttons do not overlap at {w}");
+        assert!(st.updates_buttons(grouped_i).is_empty(), "no inline Read/Download all buttons at {w}");
 
         st.cmds.clear();
-        tap_page(&mut st, &db, btns[1].0);
+        tap_page(&mut st, &db, parts.end);
         let dl_cmds = st.cmds.iter().filter(|c| matches!(c, AppCmd::DownloadChapter { .. })).count();
-        assert_eq!(dl_cmds, 3, "Download all button downloads all 3 chapters at {w}");
+        assert_eq!(dl_cmds, 3, "download arrow downloads all 3 chapters at {w}");
     }
 }
 
@@ -196,15 +188,20 @@ fn browse_on_a_computer_is_the_glass_page_with_pins_and_taps_on_the_drawn_rects(
         let (db, mut st) = desk_browse(w);
         assert!(st.glass_page(), "Browse on a Modern computer is a glass page");
         let h = st.header_rects();
-        assert_eq!(h.n_boxes, 2, "search and Extensions");
+        assert_eq!(h.n_boxes, 3, "search, Languages, and Extensions");
         // Rows stand on the row grid in the column: the pin is the 44 end box.
         let rows = st.source_rows();
         let site = rows.iter().position(|(_, _, r)| matches!(r, SourceRow::Site(_))).unwrap();
         let rh = rows[site].1;
         assert!(rh >= 64.0, "a source row's height");
         assert_eq!(st.source_buttons(site).iter().filter(|(_, b)| matches!(b, SourceButton::Pin)).count(), 1, "a pin on the row");
-        // The Extensions button opens the page and Back returns.
+        // The Languages button opens the language picker directly.
         tap_page(&mut st, &db, h.boxes[1]);
+        assert_eq!(st.screen, Screen::Languages, "at {w}");
+        st.handle_back(&db);
+        assert_eq!(st.screen, Screen::Main(MainTab::Browse));
+        // The Extensions button opens the page and Back returns.
+        tap_page(&mut st, &db, h.boxes[2]);
         assert_eq!(st.browse_subtab, BrowseSubTab::Extensions, "at {w}");
         st.handle_back(&db);
         assert_eq!(st.browse_subtab, BrowseSubTab::Sources);

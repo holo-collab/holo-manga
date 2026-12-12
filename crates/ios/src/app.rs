@@ -266,6 +266,8 @@ struct App {
     bg_running: Option<i32>,
     /// When the system's notification question may come (see `bg::AskGate`).
     ask_gate: crate::bg::AskGate,
+    /// Throttle for in-place progress notifications so iOS Notification Center updates smoothly.
+    last_progress_note: Option<Instant>,
     secure_test: bool,
     bio_test: u8,
     /// The library file (the backup job reads it on its own).
@@ -1539,8 +1541,20 @@ impl App {
     /// What the library check and the schedules ask of the host.
     fn bg_cmd(&mut self, cmd: AppCmd) {
         match cmd {
-            AppCmd::LibraryUpdateProgress { .. } => {}
+            AppCmd::LibraryUpdateProgress { done, total, title, anime } => {
+                let due = done == 0
+                    || (total > 0 && done >= total)
+                    || self.last_progress_note.is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+                if due {
+                    self.last_progress_note = Some(Instant::now());
+                    let id = if anime { "library-update-progress-anime" } else { "library-update-progress-manga" };
+                    let (head, body) = crate::bg::update_progress_text(done, total, &title, anime);
+                    crate::bg::post_quiet(id, &head, &body);
+                }
+            }
             AppCmd::LibraryUpdateDone { new_chapters, updated_manga, failed, titles, anime, no_connection, unreached, total, stopped, checked } => {
+                self.last_progress_note = None;
+                crate::bg::remove(if anime { "library-update-progress-anime" } else { "library-update-progress-manga" });
                 if let Some((head, body)) = crate::bg::update_text(new_chapters, updated_manga, failed, &titles, anime, no_connection, unreached, total, stopped, checked) {
                     crate::bg::post(if anime { "library-update-anime" } else { "library-update-manga" }, &head, &body);
                 }
@@ -1770,6 +1784,7 @@ impl App {
             housekeeping: crate::playback::Housekeeping::default(),
             bg_running: None,
             ask_gate: Default::default(),
+            last_progress_note: None,
             secure_test: args.iter().any(|a| a == "--secure-test"),
             bio_test: u8::from(args.iter().any(|a| a == "--bio-selftest")),
             db_path: paths.db(),

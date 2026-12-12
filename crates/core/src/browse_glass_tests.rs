@@ -55,13 +55,18 @@ fn there_is_no_sources_extensions_strip_on_any_look() {
 }
 
 #[test]
-fn the_glass_header_is_search_and_an_extensions_button() {
+fn the_glass_header_is_search_languages_and_an_extensions_button() {
     let (db, mut st) = browse(Look::Modern);
     assert!(st.glass_page());
     let h = st.header_rects();
-    assert_eq!(h.n_boxes, 2, "search and Extensions");
-    // The Extensions button opens the page, and Back from it comes back to the sources.
+    assert_eq!(h.n_boxes, 3, "search, Languages, and Extensions");
+    // The Languages button opens the language picker directly from Browse.
     tap(&mut st, &db, h.boxes[1]);
+    assert_eq!(st.screen, Screen::Languages);
+    st.handle_back(&db);
+    assert_eq!(st.screen, Screen::Main(MainTab::Browse));
+    // The Extensions button opens the page, and Back from it comes back to the sources.
+    tap(&mut st, &db, h.boxes[2]);
     assert_eq!(st.browse_subtab, BrowseSubTab::Extensions);
     assert_eq!(st.screen, Screen::Main(MainTab::Browse));
     st.handle_back(&db);
@@ -119,10 +124,14 @@ fn the_browse_tab_returns_from_extensions() {
 }
 
 #[test]
-fn classic_reaches_extensions_from_a_header_button_and_goes_back() {
+fn classic_reaches_languages_and_extensions_from_header_buttons_and_goes_back() {
     let (db, mut st) = browse(Look::Classic);
-    let b = st.header_rects().boxes[1];
-    tap(&mut st, &db, b);
+    let h = st.header_rects();
+    tap(&mut st, &db, h.boxes[1]);
+    assert_eq!(st.screen, Screen::Languages);
+    st.handle_back(&db);
+    assert_eq!(st.screen, Screen::Main(MainTab::Browse));
+    tap(&mut st, &db, h.boxes[2]);
     assert_eq!(st.browse_subtab, BrowseSubTab::Extensions);
     st.handle_back(&db);
     assert_eq!(st.browse_subtab, BrowseSubTab::Sources);

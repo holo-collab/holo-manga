@@ -58,19 +58,11 @@ fn one_card_per_series_per_day() {
 }
 
 #[test]
-fn read_opens_the_oldest_new_chapter() {
+fn grouped_card_has_no_inline_buttons_and_downloads_via_end_icon() {
     let (db, mut st) = updates();
-    let (b, _) = st.updates_buttons(0).into_iter().find(|(_, k)| *k == UpdButton::Read).unwrap();
-    tap(&mut st, &db, b, 1000);
-    assert_eq!(st.screen, Screen::Reader);
-    assert_eq!(st.reader.as_ref().unwrap().chapter().unwrap().name, "Ch 5");
-}
-
-#[test]
-fn download_gets_them_all() {
-    let (db, mut st) = updates();
-    let (b, _) = st.updates_buttons(0).into_iter().find(|(_, k)| *k == UpdButton::Download).unwrap();
-    tap(&mut st, &db, b, 1000);
+    assert!(st.updates_buttons(0).is_empty());
+    let p = st.updates_row_parts(0).expect("a row");
+    tap(&mut st, &db, p.end, 1000);
     let urls: Vec<String> = st
         .cmds
         .iter()

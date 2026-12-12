@@ -42,10 +42,10 @@ impl AppState {
             // The glass page has search and a trash button (it asks before it clears), in one capsule.
             Screen::Main(MainTab::History) if self.glass_page() => (HeaderKind::Tab, Trailing::Icons(2)),
             Screen::Main(MainTab::History) => (HeaderKind::Tab, Trailing::Text(text())),
-            // The sources page: search and the Extensions button. The Extensions page is an
+            // The sources page: search, Languages, and the Extensions button. The Extensions page is an
             // opened page on the glass phone: Back, search and Languages.
             Screen::Main(MainTab::Browse) if self.ext_has_back() => (HeaderKind::Opened, Trailing::Icons(2)),
-            Screen::Main(MainTab::Browse) if self.browse_subtab != BrowseSubTab::Migrate => (HeaderKind::Tab, Trailing::Icons(2)),
+            Screen::Main(MainTab::Browse) if self.browse_subtab != BrowseSubTab::Migrate => (HeaderKind::Tab, Trailing::Icons(if self.ext_page_open() { 2 } else { 3 })),
             Screen::Main(_) => (HeaderKind::Tab, Trailing::None),
             // A source: search and the site's own page.
             Screen::SourceBrowse if self.glass_page() => (HeaderKind::Opened, Trailing::Icons(if self.active_source_has_saved_titles() { 3 } else { 2 })),

@@ -403,22 +403,16 @@ fn the_end_glyph_downloads_that_chapter_and_a_downloaded_row_has_a_tick_that_doe
 }
 
 #[test]
-fn a_card_of_several_chapters_keeps_its_read_and_download_all_buttons() {
+fn a_card_of_several_chapters_stays_compact_and_downloads_via_end_icon() {
     let (db, mut st) = phone(Look::Modern);
     let d = st.density;
     let i = st.updates.iter().position(|u| u.manga_title == "Clover").unwrap();
     let parts = st.updates_row_parts(i).unwrap();
-    assert_eq!(parts.row.h, 142.0 * d, "the 98 of a row, then the buttons' line");
-    let buttons = st.updates_buttons(i);
-    assert_eq!(buttons.len(), 2);
-    for (r, _) in &buttons {
-        assert_eq!(r.h, 36.0 * d);
-        assert!(r.x >= parts.text_x - 0.01, "the buttons sit under the words");
-        assert!(r.y >= parts.row.y + 98.0 * d - 0.01 && r.y + r.h <= parts.row.y + parts.row.h, "inside the row's own height");
-    }
-    tap_rect(&mut st, &db, buttons[1].0);
+    assert_eq!(parts.row.h, 98.0 * d, "same compact height as a single-chapter row");
+    assert!(st.updates_buttons(i).is_empty(), "no inline Read/Watch/Download all buttons");
+    tap_rect(&mut st, &db, parts.end);
     let n = st.cmds.iter().filter(|c| matches!(c, AppCmd::DownloadChapter { .. })).count();
-    assert_eq!(n, 3, "Download all asks for each of the three");
+    assert_eq!(n, 3, "end download arrow asks for each of the three");
 }
 
 #[test]

@@ -310,7 +310,7 @@ fn an_empty_downloads_page_keeps_its_words_in_the_middle_of_the_room() {
 }
 
 #[test]
-fn a_card_of_several_chapters_keeps_both_buttons_inside_a_narrow_column() {
+fn a_card_of_several_chapters_has_no_inline_buttons_in_a_narrow_column() {
     let (db, mut st) = fold(MainTab::Updates);
     let first = st.updates[0].clone();
     let other = db.list_chapters(first.manga_id).unwrap().into_iter().find(|c| c.id != first.chapter_id).unwrap();
@@ -320,12 +320,9 @@ fn a_card_of_several_chapters_keeps_both_buttons_inside_a_narrow_column() {
         if st.updates_group(i).len() < 2 {
             continue;
         }
-        let pair = st.updates_buttons_pair_in(cell.x, cell.y, cell.h).expect("a card of two chapters has buttons");
-        for (r, _) in pair {
-            assert!(r.x >= cell.x && r.x + r.w <= cell.x + cell.w + 0.5, "a button is inside its card: {r:?} in {cell:?}");
-            assert!(r.h >= 36.0 * D - 0.5);
-        }
-        assert!(pair[1].0.x >= pair[0].0.x + pair[0].0.w, "the buttons do not overlap");
+        assert!(st.updates_buttons_pair_in(cell.x, cell.y, cell.h).is_none());
+        let p = st.updates_row_parts(i).expect("row parts");
+        assert!(p.end.x + p.end.w <= cell.x + cell.w + 0.5, "end icon fits inside card");
         return;
     }
     panic!("no card of several chapters");

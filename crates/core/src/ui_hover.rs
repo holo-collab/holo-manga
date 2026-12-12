@@ -578,7 +578,7 @@ impl AppState {
             Screen::Main(MainTab::History) if self.glass_page() => vec![find_tip!("Search history"), "Clear history"],
             Screen::Main(MainTab::History) => vec![""],
             Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Extensions => vec![find_tip!("Search extensions"), "Languages"],
-            Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Sources => vec![find_tip!("Search all sources"), "Extensions"],
+            Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Sources => vec![find_tip!("Search all sources"), "Languages", "Extensions"],
             Screen::SourceBrowse if self.glass_page() && self.active_source_has_saved_titles() => vec![find_tip!("Search this source"), "Open the website", "Move titles from this source"],
             Screen::SourceBrowse if self.glass_page() => vec![find_tip!("Search this source"), "Open the website"],
             Screen::SourceBrowse => vec!["", find_tip!("Search this source")],
@@ -620,14 +620,20 @@ impl AppState {
             }
             Screen::Main(MainTab::Updates) if self.desktop => out.push(icon(28.0, check_new)),
             Screen::Main(MainTab::History) => out.push(text(86.0, 0.0, "")),
-            Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Sources || self.browse_subtab == BrowseSubTab::Extensions => {
-                let ext = self.browse_subtab == BrowseSubTab::Extensions;
-                let (tip, from_right, zone) = if ext { (find_tip!("Search extensions"), 112.0, 84.0) } else { (find_tip!("Search all sources"), 124.0, 110.0) };
-                let button = text(zone, 0.0, "");
-                // The magnifier's box stops where the button starts.
-                let mut s = icon(from_right, tip);
+            Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Extensions => {
+                let button = text(84.0, 0.0, "");
+                let mut s = icon(112.0, find_tip!("Search extensions"));
                 s.rect.w = s.rect.w.min((button.rect.x - 1.0 * d - s.rect.x).max(1.0));
                 out.push(s);
+                out.push(button);
+            }
+            Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Sources => {
+                let button = text(110.0, 0.0, "");
+                let mut g = icon(124.0, "Languages");
+                g.rect.w = g.rect.w.min((button.rect.x - 1.0 * d - g.rect.x).max(1.0));
+                let s = icon(164.0, find_tip!("Search all sources"));
+                out.push(s);
+                out.push(g);
                 out.push(button);
             }
             Screen::SourceBrowse => {
@@ -988,12 +994,6 @@ impl AppState {
             let (ry, rh) = (c.y, c.h);
             match c.row {
                 UpdatesRow::Item(i) => {
-                    for (rect, kind) in self.updates_buttons_pair_in(c.x, ry, rh).filter(|_| self.updates_group(i).len() > 1).into_iter().flatten() {
-                        if kind == UpdButton::Download && self.updates_end_glyph(i) == UpdGlyph::None {
-                            continue;
-                        }
-                        self.push_clipped(out, rect, "");
-                    }
                     let rect = match self.updates_row_parts(i) {
                         Some(p) => {
                             // The arrow saves the chapters; the cover opens the title.

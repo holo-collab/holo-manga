@@ -209,25 +209,6 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 if parts.end.w > 0.0 && st.updates_end_glyph(*i) != manga_core::ui::UpdGlyph::None {
                     glass::draw_end_icon(batch, if all_saved { LineIcon::Select } else { LineIcon::Down }, parts.end.x + parts.end.w - gp::END_BOX_OVER_DP * d, cy, 20.0 * d, Rgba::hex(pal.sub));
                 }
-                // A card of several chapters has its two buttons under the words.
-                if grouped {
-                    for (b, kind) in st.updates_buttons_pair_in(cell.x, *ry, *rh).into_iter().flatten() {
-                        if kind == UpdButton::Download && st.updates_end_glyph(*i) == manga_core::ui::UpdGlyph::None {
-                            continue;
-                        }
-                        let label: &str = match kind {
-                            UpdButton::Read if st.kind() == 1 => "Watch",
-                            UpdButton::Read => "Read",
-                            UpdButton::Download => {
-                                // The words are made in the reused line, not in a new String.
-                                line.clear();
-                                let _ = write!(line, "Download all {}", g.len());
-                                &line
-                            }
-                        };
-                        crate::parts::draw_nested_button(gl, r, batch, pal, d, b, label, manga_core::ui::ui_parts::ButtonKind::Quiet, false);
-                    }
-                }
                 if let Some((sid, url)) = ask {
                     st.request_cover_if_needed(sid, &key, &url);
                 }

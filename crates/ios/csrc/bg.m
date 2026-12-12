@@ -13,6 +13,24 @@ typedef void (*hb_cb)(int kind);
 static hb_cb g_cb = NULL;
 static BGTask *g_task[2] = {nil, nil};
 
+@interface HoloNoteDelegate : NSObject <UNUserNotificationCenterDelegate>
+@end
+
+@implementation HoloNoteDelegate
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
+    BOOL quiet = [notification.request.content.userInfo[@"quiet"] boolValue];
+    if (quiet) {
+        completionHandler(UNNotificationPresentationOptionList);
+    } else {
+        completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList | UNNotificationPresentationOptionSound);
+    }
+}
+@end
+
+static HoloNoteDelegate *g_note_delegate = nil;
+
 static NSString *task_id(int kind) {
     return [NSBundle.mainBundle.bundleIdentifier stringByAppendingString:kind == 0 ? @".update" : @".backup"];
 }
@@ -20,6 +38,10 @@ static NSString *task_id(int kind) {
 // Registers the two task names. Must run before the app finishes launching.
 void hb_register(hb_cb cb) {
     g_cb = cb;
+    if (!g_note_delegate) {
+        g_note_delegate = [HoloNoteDelegate new];
+        UNUserNotificationCenter.currentNotificationCenter.delegate = g_note_delegate;
+    }
     for (int k = 0; k < 2; k++) {
         int kind = k;
         BOOL ok = [BGTaskScheduler.sharedScheduler registerForTaskWithIdentifier:task_id(kind) usingQueue:dispatch_get_main_queue() launchHandler:^(BGTask *t) {
@@ -114,6 +136,20 @@ void hn_post(const char *id, const char *title, const char *body) {
     c.title = [NSString stringWithUTF8String:title];
     c.body = [NSString stringWithUTF8String:body];
     c.sound = UNNotificationSound.defaultSound;
+    UNNotificationRequest *r = [UNNotificationRequest requestWithIdentifier:[NSString stringWithUTF8String:id] content:c trigger:nil];
+    [UNUserNotificationCenter.currentNotificationCenter addNotificationRequest:r withCompletionHandler:nil];
+}
+
+// Posts (or replaces, same `id`) a silent progress notification in Notification Center.
+void hn_post_quiet(const char *id, const char *title, const char *body) {
+    UNMutableNotificationContent *c = [UNMutableNotificationContent new];
+    c.title = [NSString stringWithUTF8String:title];
+    c.body = [NSString stringWithUTF8String:body];
+    c.sound = nil;
+    c.userInfo = @{@"quiet" : @YES};
+    if (@available(iOS 15.0, *)) {
+        c.interruptionLevel = UNNotificationInterruptionLevelPassive;
+    }
     UNNotificationRequest *r = [UNNotificationRequest requestWithIdentifier:[NSString stringWithUTF8String:id] content:c trigger:nil];
     [UNUserNotificationCenter.currentNotificationCenter addNotificationRequest:r withCompletionHandler:nil];
 }

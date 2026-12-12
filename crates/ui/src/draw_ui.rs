@@ -1203,10 +1203,16 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
                 let ext = st.ext_page_open();
                 let q = if ext { &st.ext_query } else { &st.source_query };
                 let scol = if q.is_empty() { Rgba::hex(pal.sub) } else { Rgba::hex(pal.accent) };
-                // Sources: search and the Extensions button. The Extensions page: search and Languages.
-                draw_search_icon(batch, st.width - if ext { 112.0 } else { 124.0 } * d, icy, d, scol);
-                let label = if ext { "Languages".to_string() } else { st.browse_tab_label(BrowseSubTab::Extensions) };
-                header_button(gl, r, batch, st, pal, &label, if ext { 72.0 } else { 92.0 }, ButtonKind::Tinted, false);
+                // Sources: search, Languages, and the Extensions button. The Extensions page: search and Languages.
+                if ext {
+                    draw_search_icon(batch, st.width - 112.0 * d, icy, d, scol);
+                    header_button(gl, r, batch, st, pal, "Languages", 72.0, ButtonKind::Tinted, false);
+                } else {
+                    draw_search_icon(batch, st.width - 164.0 * d, icy, d, scol);
+                    glass::draw_line_icon(batch, LineIcon::Globe, st.width - 124.0 * d, icy, 20.0 * d, Rgba::hex(pal.sub));
+                    let label = st.browse_tab_label(BrowseSubTab::Extensions);
+                    header_button(gl, r, batch, st, pal, &label, 92.0, ButtonKind::Tinted, false);
+                }
             }
             BrowseSubTab::Migrate => {}
         },
@@ -1393,13 +1399,13 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 let (x, y) = mid(h.boxes[0]);
                 draw_search_icon(batch, x, y, d, ink(!q.is_empty()));
                 let (x, y) = mid(h.boxes[1]);
-                if ext {
-                    glass::draw_line_icon(batch, LineIcon::Globe, x, y, 20.0 * d, ink(false));
-                } else {
+                glass::draw_line_icon(batch, LineIcon::Globe, x, y, 20.0 * d, ink(false));
+                if !ext {
+                    let (x, y) = mid(h.boxes[2]);
                     glass::draw_line_icon(batch, LineIcon::Puzzle, x, y, 20.0 * d, ink(false));
                     if st.extensions_dot() {
                         // Updates are waiting: a dot at the corner of the button.
-                        let b = h.boxes[1];
+                        let b = h.boxes[2];
                         batch.circle(b.x + b.w - 13.0 * d, b.y + 13.0 * d, 4.0 * d, Rgba::hex(pal.main));
                     }
                 }
@@ -2672,16 +2678,6 @@ fn draw_main_content(
                         r.text(gl, batch, &summary, cx + 62.0 * d + sh, y + 50.0 * d, pal.px(Role::RowDesc, d), cw - 96.0 * d - 2.0 * sh, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
                         if unread {
                             batch.rect(Rect::new(cx + cw - 24.0 * d - sh, y + 29.0 * d, 8.0 * d, 8.0 * d), Rgba::hex(pal.accent), pill(pal, 8.0 * d));
-                        }
-                        // A card of several chapters: Read the oldest new one, or download them all.
-                        for (b, kind) in st.updates_buttons(i) {
-                            let lbl = st.updates_button_label(i, kind);
-                            let btn_kind = match kind {
-                                UpdButton::Read => ButtonKind::Primary,
-                                UpdButton::Download if pal.round => ButtonKind::Quiet,
-                                UpdButton::Download => ButtonKind::Tinted,
-                            };
-                            crate::parts::draw_nested_button(gl, r, batch, pal, d, b, &lbl, btn_kind, false);
                         }
                     }
                 }

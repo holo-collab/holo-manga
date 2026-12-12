@@ -8347,10 +8347,12 @@ impl AppState {
                 }
                 Screen::Main(MainTab::Browse) => match self.browse_subtab {
                     BrowseSubTab::Sources => {
-                        if self.header_box_hit(1, x, y, x > self.classic_zone_left(110.0)) {
+                        if self.header_box_hit(2, x, y, x > self.classic_zone_left(110.0)) {
                             // The Extensions button opens the page of extensions.
                             self.open_extensions_tab();
-                        } else if self.header_box_hit(0, x, y, x > self.width - 170.0 * d) {
+                        } else if self.header_box_hit(1, x, y, x > self.width - 144.0 * d) {
+                            self.open_language_picker();
+                        } else if self.header_box_hit(0, x, y, x > self.width - 184.0 * d) {
                             // As in Mihon: the magnifier searches every source.
                             self.source_query.clear();
                             self.global_query.clear();

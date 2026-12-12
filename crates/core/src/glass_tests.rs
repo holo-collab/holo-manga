@@ -119,9 +119,10 @@ fn history_has_search_and_a_round_trash_button_and_browse_has_two_round_buttons(
     st.screen = Screen::Main(MainTab::Browse);
     st.browse_subtab = BrowseSubTab::Sources;
     let h = st.header_rects();
-    assert_eq!(h.n_boxes, 2);
+    assert_eq!(h.n_boxes, 3);
     assert_eq!(h.boxes[0].w, 44.0 * st.density, "a round search button");
-    assert_eq!(h.boxes[1].w, 44.0 * st.density, "and a round Extensions button");
+    assert_eq!(h.boxes[1].w, 44.0 * st.density, "a round Languages button");
+    assert_eq!(h.boxes[2].w, 44.0 * st.density, "and a round Extensions button");
     assert_eq!(st.header_words(), "");
 }
 

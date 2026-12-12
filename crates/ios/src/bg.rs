@@ -21,6 +21,7 @@ mod sys {
         fn hn_status() -> c_int;
         fn hn_ask();
         fn hn_post(id: *const c_char, title: *const c_char, body: *const c_char);
+        fn hn_post_quiet(id: *const c_char, title: *const c_char, body: *const c_char);
         fn hn_remove(id: *const c_char);
     }
     fn c(s: &str) -> CString {
@@ -56,6 +57,9 @@ mod sys {
     pub fn post(id: &str, title: &str, body: &str) {
         unsafe { hn_post(c(id).as_ptr(), c(title).as_ptr(), c(body).as_ptr()) }
     }
+    pub fn post_quiet(id: &str, title: &str, body: &str) {
+        unsafe { hn_post_quiet(c(id).as_ptr(), c(title).as_ptr(), c(body).as_ptr()) }
+    }
     pub fn remove(id: &str) {
         unsafe { hn_remove(c(id).as_ptr()) }
     }
@@ -82,10 +86,11 @@ mod sys {
     }
     pub fn ask() {}
     pub fn post(_: &str, _: &str, _: &str) {}
+    pub fn post_quiet(_: &str, _: &str, _: &str) {}
     pub fn remove(_: &str) {}
 }
 
-pub use sys::{cancel, finish, main_async, metered, pending, post, remove, status};
+pub use sys::{cancel, finish, main_async, metered, pending, post, post_quiet, remove, status};
 
 #[cfg(target_os = "ios")]
 extern "C" fn on_task(kind: i32) {
@@ -182,6 +187,19 @@ pub fn local_time(unix_s: i64) -> (i32, u32, u32, u32, u32) {
     (tm.year + 1900, (tm.mon + 1) as u32, tm.mday as u32, tm.hour as u32, tm.min as u32)
 }
 
+/// In-progress library update notification (title, body).
+pub fn update_progress_text(done: usize, total: usize, title: &str, anime: bool) -> (String, String) {
+    let head = if anime { "Updating anime" } else { "Updating library" }.to_string();
+    let body = if total > 0 && !title.is_empty() {
+        format!("{done} of {total} · {title}")
+    } else if total > 0 {
+        format!("{done} of {total}")
+    } else {
+        "Checking...".into()
+    };
+    (head, body)
+}
+
 /// The finished library check as a notification (title, text), or None when there is nothing to say.
 /// Same words as the Android notification.
 pub fn update_text(new_items: usize, updated_titles: usize, failed: usize, titles: &[(String, usize)], anime: bool, no_connection: bool, unreached: usize, total: usize, stopped: bool, checked: usize) -> Option<(String, String)> {
@@ -245,6 +263,9 @@ mod tests {
         assert_eq!(update_text(1, 1, 0, &t[..1], true, false, 0, 4, false, 4).unwrap().0, "1 new episode");
         let many: Vec<(String, usize)> = (0..9).map(|i| (format!("T{i}"), 1)).collect();
         assert!(update_text(9, 9, 0, &many, false, false, 0, 9, false, 9).unwrap().1.ends_with("+3 more"));
+        assert_eq!(update_progress_text(69, 382, "Overgeared", true), ("Updating anime".into(), "69 of 382 · Overgeared".into()));
+        assert_eq!(update_progress_text(0, 10, "", false), ("Updating library".into(), "0 of 10".into()));
+        assert_eq!(update_progress_text(0, 0, "", false), ("Updating library".into(), "Checking...".into()));
     }
 
     #[test]

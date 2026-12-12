@@ -17,24 +17,19 @@ pub enum UpdButton {
     Download,
 }
 
-/// A plain row, and a card with its button line.
+/// A plain row height.
 const ROW_H: f32 = 68.0;
-const CARD_H: f32 = 112.0;
-/// The glass page's row: 12 above, the 66 cover (44 wide, 2:3), 12 below. A card of several
-/// chapters adds a 44 line for its buttons (36 high, 8 under the cover).
+const CARD_H: f32 = ROW_H;
+/// The glass page's row: 12 above, the 66 cover (44 wide, 2:3), 12 below.
 const GLASS_ROW_H: f32 = gp::THUMB_ROW_DP;
-const GLASS_GROUP_H: f32 = gp::THUMB_ROW_DP + 44.0;
+const GLASS_GROUP_H: f32 = GLASS_ROW_H;
 const THUMB_W: f32 = 44.0;
 const THUMB_H: f32 = 66.0;
-/// Desktop Updates cards use tighter vertical padding and smaller thumbnails/buttons.
+/// Desktop Updates cards use tighter vertical padding and smaller thumbnails.
 const DESK_ROW_H: f32 = 72.0;
-const DESK_GROUP_H: f32 = 98.0;
-const DESK_TEXT_BLOCK_GROUP_H: f32 = 58.0;
-const DESK_BTN_H: f32 = 28.0;
+const DESK_GROUP_H: f32 = DESK_ROW_H;
 const DESK_THUMB_W: f32 = 38.0;
 const DESK_THUMB_H: f32 = 56.0;
-const DESK_GROUP_THUMB_W: f32 = 52.0;
-const DESK_GROUP_THUMB_H: f32 = 78.0;
 
 /// What the end of a glass row shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,12 +115,8 @@ impl AppState {
     }
 
     /// Vertical box height in dp used to position title/subtitle text in an Updates card.
-    pub fn updates_text_block_dp(&self, grouped: bool) -> f32 {
-        if self.desktop {
-            if grouped { DESK_TEXT_BLOCK_GROUP_H } else { DESK_ROW_H }
-        } else {
-            GLASS_ROW_H
-        }
+    pub fn updates_text_block_dp(&self, _grouped: bool) -> f32 {
+        if self.desktop { DESK_ROW_H } else { GLASS_ROW_H }
     }
 
     /// The view for drawing. Built again only when what it shows changes (an update, its read
@@ -400,12 +391,6 @@ impl AppState {
             let base = if grouped { DESK_GROUP_H } else { DESK_ROW_H } * d;
             let y_off = if self.updates_columns().0 > 1 { ((rh - base) * 0.5).max(0.0) } else { rh - base };
             let row = Rect::new(x, self.page_top() + ry - self.scroll_y + y_off, w, base);
-            if grouped {
-                let thumb = Rect::new(row.x + 12.0 * d, row.y + 10.0 * d, DESK_GROUP_THUMB_W * d, DESK_GROUP_THUMB_H * d);
-                let text_x = row.x + (12.0 + DESK_GROUP_THUMB_W + 12.0) * d;
-                let text_w = (row.x + row.w - 12.0 * d - text_x).max(1.0);
-                return UpdRowParts { row, thumb, text_x, text_w, end: Rect::new(row.x + row.w, row.y, 0.0, 0.0) };
-            }
             let thumb = Rect::new(row.x + 12.0 * d, row.y + (DESK_ROW_H - DESK_THUMB_H) * 0.5 * d, DESK_THUMB_W * d, DESK_THUMB_H * d);
             let text_x = row.x + (12.0 + DESK_THUMB_W + 12.0) * d;
             let end = Rect::new(row.x + row.w - (gp::END_BOX_DP + 4.0) * d, row.y + (DESK_ROW_H - gp::END_BOX_DP) * 0.5 * d, gp::END_BOX_DP * d, gp::END_BOX_DP * d);
@@ -557,76 +542,24 @@ impl AppState {
         }
     }
 
-    /// The button line of a card that holds several chapters (none on a plain row), on screen.
-    pub fn updates_buttons(&self, i: usize) -> Vec<(Rect, UpdButton)> {
-        self.updates_cells(0.0)
-            .into_iter()
-            .find(|c| c.row == UpdatesRow::Item(i))
-            .filter(|_| self.updates_group(i).len() > 1)
-            .and_then(|c| self.updates_buttons_pair_in(c.x, c.y, c.h))
-            .map_or_else(Vec::new, |p| p.to_vec())
-            .into_iter()
-            .filter(|(_, b)| *b != UpdButton::Download || self.updates.get(i).is_none_or(|u| Self::source_keeps_files(u.source_id)))
-            .collect()
+    /// Updates cards show no inline Read/Watch or Download-all buttons.
+    pub fn updates_buttons(&self, _i: usize) -> Vec<(Rect, UpdButton)> {
+        Vec::new()
     }
 
-    /// The buttons of the row at list position `ry` with height `rh` (none on a plain row).
-    pub fn updates_buttons_at(&self, ry: f32, rh: f32) -> Vec<(Rect, UpdButton)> {
-        self.updates_buttons_pair(ry, rh).map_or_else(Vec::new, |p| p.to_vec())
+    /// Updates cards show no inline Read/Watch or Download-all buttons.
+    pub fn updates_buttons_at(&self, _ry: f32, _rh: f32) -> Vec<(Rect, UpdButton)> {
+        Vec::new()
     }
 
-    /// The same two buttons without a Vec (drawing asks for them every frame).
-    pub fn updates_buttons_pair(&self, ry: f32, rh: f32) -> Option<[(Rect, UpdButton); 2]> {
-        self.updates_buttons_pair_in(self.updates_inner().0, ry, rh)
+    /// Updates cards show no inline Read/Watch or Download-all buttons.
+    pub fn updates_buttons_pair(&self, _ry: f32, _rh: f32) -> Option<[(Rect, UpdButton); 2]> {
+        None
     }
 
-    /// The two buttons of the card whose left edge is at `x`.
-    pub fn updates_buttons_pair_in(&self, x: f32, ry: f32, rh: f32) -> Option<[(Rect, UpdButton); 2]> {
-        let d = self.density;
-        if self.glass_page() {
-            if self.desktop {
-                if rh < DESK_GROUP_H * d - 0.5 {
-                    return None;
-                }
-                let bx = x + (12.0 + DESK_GROUP_THUMB_W + 12.0) * d;
-                let row_top = self.page_top() + ry - self.scroll_y + if self.updates_columns().0 > 1 { 0.0 } else { rh - DESK_GROUP_H * d };
-                let by = row_top + 60.0 * d;
-                let (_, card_w) = self.updates_columns();
-                let room = (x + card_w - 12.0 * d - bx).max(0.0);
-                let (mut read_w, mut dl_w) = (78.0 * d, 132.0 * d);
-                if read_w + 8.0 * d + dl_w > room {
-                    read_w = (room - 8.0 * d) * 0.38;
-                    dl_w = room - 8.0 * d - read_w;
-                }
-                return Some([(Rect::new(bx, by, read_w, DESK_BTN_H * d), UpdButton::Read), (Rect::new(bx + read_w + 8.0 * d, by, dl_w, DESK_BTN_H * d), UpdButton::Download)]);
-            }
-            if rh < GLASS_GROUP_H * d {
-                return None;
-            }
-            // Under the cover, on the words' line: 36 high, 8 apart.
-            let x = x + (gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::SLOT_GAP_DP) * d;
-            let y = self.page_top() + ry - self.scroll_y + (rh - GLASS_GROUP_H * d) + GLASS_ROW_H * d;
-            // In a narrow column the two buttons share what is left of the card (16 dp margin at
-            // its right) instead of running past its edge.
-            let (_, card_w) = self.updates_columns();
-            let card_left = x - (gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::SLOT_GAP_DP) * d;
-            let room = (card_left + card_w - gp::ROW_PAD_X_DP * d - x).max(0.0);
-            let (mut read_w, mut dl_w) = (96.0 * d, 140.0 * d);
-            if read_w + 8.0 * d + dl_w > room {
-                read_w = (room - 8.0 * d) * 0.4;
-                dl_w = room - 8.0 * d - read_w;
-            }
-            return Some([(Rect::new(x, y, read_w, 36.0 * d), UpdButton::Read), (Rect::new(x + read_w + 8.0 * d, y, dl_w, 36.0 * d), UpdButton::Download)]);
-        }
-        if rh < CARD_H * d {
-            return None;
-        }
-        let y = self.page_top() + self.updates_banner_h() + ry - self.scroll_y + 66.0 * d;
-        let x = x + 62.0 * d + self.card_shift_px();
-        Some([
-            (Rect::new(x, y, 104.0 * d, 36.0 * d), UpdButton::Read),
-            (Rect::new(x + 112.0 * d, y, 132.0 * d, 36.0 * d), UpdButton::Download),
-        ])
+    /// Updates cards show no inline Read/Watch or Download-all buttons.
+    pub fn updates_buttons_pair_in(&self, _x: f32, _ry: f32, _rh: f32) -> Option<[(Rect, UpdButton); 2]> {
+        None
     }
 
     /// What a card's button says.
@@ -658,13 +591,6 @@ impl AppState {
         });
         let Some((idx, cell)) = hit else { return };
         let Some(u) = self.updates.get(idx).cloned() else { return };
-        if let Some((_, b)) = self.updates_buttons(idx).into_iter().find(|(r, _)| r.contains(x, y)) {
-            match b {
-                UpdButton::Read => self.read_update_group(idx, db),
-                UpdButton::Download => self.download_update_group(idx, db),
-            }
-            return;
-        }
         let parts = self.updates_row_parts(idx);
         if let Some(p) = parts {
             // The arrow saves the chapter (every chapter of a card); a tick is only a state.
@@ -683,19 +609,6 @@ impl AppState {
             self.open_manga_detail(m, db);
             return;
         }
-        let chapters = db.list_chapters(m.id).unwrap_or_default();
-        match chapters.iter().position(|c| c.id == u.chapter_id) {
-            Some(ci) => self.open_reader(m, chapters, ci),
-            None => self.open_manga_detail(m, db),
-        }
-    }
-
-    /// Opens the oldest unread chapter of the card (the oldest one if all are read).
-    fn read_update_group(&mut self, i: usize, db: &MangaDb) {
-        let g = self.updates_group(i);
-        let pick = g.iter().rev().find(|&&j| !self.updates[j].read).or(g.last()).copied();
-        let Some(u) = pick.map(|j| self.updates[j].clone()) else { return };
-        let Ok(Some(m)) = db.get_manga_by_id(u.manga_id) else { return };
         let chapters = db.list_chapters(m.id).unwrap_or_default();
         match chapters.iter().position(|c| c.id == u.chapter_id) {
             Some(ci) => self.open_reader(m, chapters, ci),

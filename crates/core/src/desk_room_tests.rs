@@ -657,8 +657,7 @@ fn a_short_card_in_a_tall_row_has_no_buttons_and_nothing_to_click_there() {
         let (_db, st) = room(1600.0, look, Screen::Main(MainTab::Updates));
         for c in st.updates_cells(0.0) {
             if let UpdatesRow::Item(i) = c.row {
-                let several = st.updates_group(i).len() > 1;
-                assert_eq!(!st.updates_buttons(i).is_empty(), several, "{look:?} item {i}");
+                assert!(st.updates_buttons(i).is_empty(), "{look:?} item {i}");
             }
         }
     }
