@@ -10879,3 +10879,6 @@ mod updates_read_state_tests;
 #[cfg(test)]
 #[path = "question_window_tests.rs"]
 mod question_window_tests;
+#[cfg(test)]
+#[path = "desk_shape_tests.rs"]
+mod desk_shape_tests;

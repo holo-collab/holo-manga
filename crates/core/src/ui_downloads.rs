@@ -367,17 +367,46 @@ impl AppState {
     /// rectangles (44 high, 8 dp roomier than the words), when anything did not finish.
     pub fn downloads_header_actions(&self) -> Option<(Rect, Rect)> {
         let view = self.downloads_view();
-        let at = view.rows.iter().find(|r| r.row == DlRow::Header("Didn't finish"))?;
+        let hdr_idx = view.rows.iter().position(|r| r.row == DlRow::Header("Didn't finish"))?;
+        let at = &view.rows[hdr_idx];
         let (y, h) = (self.header_bottom() - self.scroll_y + at.y, at.h);
         let d = self.density;
         let (cw, rw) = match self.dl_action_w.get() {
             (c, r) if c > 0.0 && r > 0.0 => (c, r),
             _ => (CLEAR_W_DP * d, RETRY_ALL_W_DP * d),
         };
+        let mut max_card_right: Option<f32> = None;
+        for row in &view.rows[hdr_idx + 1..] {
+            match row.row {
+                DlRow::Header(_) => break,
+                DlRow::Job(_) => {
+                    if let Some((cx, c_w)) = row.cell {
+                        max_card_right = Some(max_card_right.map_or(cx + c_w, |m| m.max(cx + c_w)));
+                    }
+                }
+                DlRow::Note => {}
+            }
+        }
         let (right, cy) = if self.modern() {
-            (self.content_left() + self.content_width() - gp::LABEL_X_DP * d, y + gp::LABEL_H_DP * d * 0.5)
+            let full_right = self.content_left() + self.content_width() - gp::LABEL_X_DP * d;
+            let right = if let Some(card_r) = max_card_right {
+                let aligned = card_r - (gp::LABEL_X_DP - gp::SIDE_DP) * d;
+                let min_right = self.content_left() + gp::LABEL_X_DP * d + 120.0 * d + cw + ACTION_GAP_DP * d + rw;
+                aligned.max(min_right).min(full_right)
+            } else {
+                full_right
+            };
+            (right, y + gp::LABEL_H_DP * d * 0.5)
         } else {
-            (self.content_left() + if self.deep_columns().0 > 1 { self.content_width() } else { self.history_row_w() } - 16.0 * d, y + h * 0.5)
+            let full_right = self.content_left() + if self.deep_columns().0 > 1 { self.content_width() } else { self.history_row_w() } - 16.0 * d;
+            let right = if let Some(card_r) = max_card_right {
+                let aligned = card_r - 16.0 * d;
+                let min_right = self.content_left() + 16.0 * d + 120.0 * d + cw + ACTION_GAP_DP * d + rw;
+                aligned.max(min_right).min(full_right)
+            } else {
+                full_right
+            };
+            (right, y + h * 0.5)
         };
         let (pad, gap, hh) = (ACTION_PAD_DP * d, ACTION_GAP_DP * d, 44.0 * d);
         let retry = Rect::new(right - rw - pad, cy - hh * 0.5, rw + 2.0 * pad, hh);

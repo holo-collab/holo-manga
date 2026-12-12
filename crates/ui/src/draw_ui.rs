@@ -7551,7 +7551,8 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
             let rad = pal.r_card * d;
             batch.rect(c, Rgba::hex(pal.card), rad);
             // The Appearance card, scaled down: the miniature on top, the name under it.
-            draw_look_preview(batch, p, Rect::new(c.x + 6.0 * d, c.y + 6.0 * d, c.w - 12.0 * d, c.h - 12.0 * d - 2.0 * d), d * 0.62);
+            let inset = if pal.round { 10.0 } else { 6.0 } * d;
+            draw_look_preview(batch, p, Rect::new(c.x + inset, c.y + inset, c.w - 2.0 * inset, c.h - inset - 6.0 * d), d * 0.62);
             r.text(gl, batch, name, c.x + 10.0 * d, c.y + c.h - 10.0 * d, pal.px(Role::RowDesc, d), c.w - 44.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
             if on {
                 batch.outline(c, accent, rad, 2.0 * d);
