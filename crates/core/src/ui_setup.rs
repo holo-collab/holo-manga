@@ -896,7 +896,8 @@ impl AppState {
         l.secondary = has_second.then(|| Rect::new(x, foot + bh + FOOT_GAP_DP * d, w, bh2));
         l.tertiary = has_third.then(|| Rect::new(x, foot + bh + bh2 + 2.0 * FOOT_GAP_DP * d, w, bh2));
         l.view_bottom = foot - 8.0 * d;
-        if self.big_on() {
+        let short_desk = self.desktop && (self.height - self.top_ins - self.bot_ins) / d < 620.0;
+        if self.big_on() || short_desk {
             // The window is short, so the buttons share a row: the second one at the left, the
             // main one beside it; a third (Read my own files) goes under them. That leaves the
             // page the room of one button's height instead of two.
