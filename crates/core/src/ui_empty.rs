@@ -235,6 +235,54 @@ impl AppState {
         Some(self.empty_page(EmptyIcon::Book, "No comics here yet", "Import CBZ or ZIP files, or copy them into your local manga folder and rescan.", Some(import), Some("Rescan")))
     }
 
+    /// A non-local source feed (e.g. search or filtered browse) that returned no titles cleanly.
+    pub fn source_empty_page(&self) -> Option<EmptyPage> {
+        if self.screen != Screen::SourceBrowse
+            || self.active_source.as_ref().is_none_or(|s| s.id == LOCAL_SOURCE_ID)
+            || self.browse_loading
+            || self.browse_error.is_some()
+            || !self.browse_items.is_empty()
+        {
+            return None;
+        }
+        let d = self.density;
+        let query = self.browse_query.trim();
+        let filters_on = self.filters_changed() || self.browse_filters_applied;
+        let (icon, title, text, button, second): (EmptyIcon, &str, String, Option<&str>, Option<&str>) = if !query.is_empty() {
+            (
+                EmptyIcon::Compass,
+                "No results",
+                format!("Nothing matched \"{query}\"."),
+                Some("Clear search"),
+                filters_on.then_some("Reset filters"),
+            )
+        } else if filters_on {
+            (
+                EmptyIcon::Filter,
+                "No results",
+                "No titles matched these filters.".into(),
+                Some("Reset filters"),
+                None,
+            )
+        } else {
+            (EmptyIcon::Retry, "No results", String::new(), Some("Try again"), None)
+        };
+        let (left, width) = self.empty_column();
+        let lines = empty_text_lines(&text, width - 4.0 * gp::SIDE_DP * d, d);
+        let btn_h = button_h_dp(ButtonSize::Standard, self.modern());
+        let second_h = if second.is_some() { btn_h } else { 0.0 };
+        let grid_top = self.header_bottom() + self.browse_bar_h();
+        let layout = self.empty_build(left, width, grid_top + 96.0 * d, lines, btn_h, second_h);
+        Some(EmptyPage {
+            icon,
+            title: title.into(),
+            text,
+            button: button.map(str::to_string),
+            second_button: second.map(str::to_string),
+            layout,
+        })
+    }
+
     /// The Extensions page with no list added: "No extension lists yet" and one button, Add a list.
     /// With a list added but nothing installed the page keeps its rows.
     /// With a list added and nothing loaded from it: "No extensions found", Refresh, and a way to the lists.
@@ -329,6 +377,33 @@ impl AppState {
         }
         if p.layout.second.contains(x, y) {
             self.set_browse_feed(BrowseFeed::Popular, String::new());
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn source_empty_tap(&mut self, x: f32, y: f32) -> bool {
+        let Some(p) = self.source_empty_page() else { return false };
+        if p.layout.open.contains(x, y) {
+            if !self.browse_query.trim().is_empty() {
+                self.browse_query.clear();
+                self.close_inline_search();
+                self.set_browse_feed(BrowseFeed::Popular, String::new());
+            } else if self.filters_changed() || self.browse_filters_applied {
+                self.browse_filters = self.browse_filters_default.clone();
+                self.browse_filters_applied = false;
+                self.set_browse_feed(BrowseFeed::Popular, String::new());
+            } else {
+                let (feed, query) = (self.browse_feed, self.browse_query.clone());
+                self.set_browse_feed(feed, query);
+            }
+            return true;
+        }
+        if p.second_button.is_some() && p.layout.second.contains(x, y) {
+            self.browse_filters = self.browse_filters_default.clone();
+            self.browse_filters_applied = false;
+            let q = self.browse_query.clone();
+            self.set_browse_feed(BrowseFeed::Search, q);
             return true;
         }
         false

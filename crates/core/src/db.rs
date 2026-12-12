@@ -20,10 +20,17 @@ pub(crate) enum ProgressMatch {
 }
 
 pub(crate) fn progress_plan<'a>(old: &'a [ChapterItem], new: &[ChapterItem]) -> Vec<(&'a ChapterItem, ProgressMatch)> {
+    chapter_match_plan(old.iter().filter(|c| c.read || c.last_page_read > 0 || c.position_ms > 0), new)
+}
+
+fn chapter_match_plan<'a>(
+    old: impl Iterator<Item = &'a ChapterItem>,
+    new: &[ChapterItem],
+) -> Vec<(&'a ChapterItem, ProgressMatch)> {
     use ProgressMatch::*;
     let mut plan = Vec::new();
     let mut used = HashMap::new();
-    for ch in old.iter().filter(|c| c.read || c.last_page_read > 0 || c.position_ms > 0) {
+    for ch in old {
         let mut numbers = new.iter().enumerate().filter(|(_, n)| {
             ch.chapter_number >= 0.0 && n.chapter_number >= 0.0 && (ch.chapter_number - n.chapter_number).abs() < 0.005
         });
@@ -705,10 +712,27 @@ impl MangaDb {
                 self.conn.execute("UPDATE manga SET date_added = ?1 WHERE id = ?2", params![om.date_added, saved.id])?;
             }
         }
-        self.sync_chapters(saved.id, new_chapters, now_ms)?;
+        let mut old_fetch_dates: HashMap<i64, i64> = HashMap::new();
+        {
+            let mut stmt = self.conn.prepare("SELECT id, date_fetch FROM chapters WHERE manga_id = ?1 AND date_fetch > 0")?;
+            let rows = stmt.query_map(params![old_manga_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+            for r in rows {
+                let (cid, df) = r?;
+                old_fetch_dates.insert(cid, df);
+            }
+        }
+        // Historical chapters of a newly migrated title must not all look newly fetched at `now_ms`,
+        // or they will flood the bounded Updates feed and push real updates out.
+        self.sync_chapters_with_fetch(saved.id, new_chapters, now_ms, 0)?;
+
+        let needs_chapter_map = (migrate_chapters && !old_chapters.is_empty()) || !old_fetch_dates.is_empty();
+        let synced: HashMap<_, _> = if needs_chapter_map {
+            self.list_chapters(saved.id)?.into_iter().map(|c| (c.url.clone(), c)).collect()
+        } else {
+            HashMap::new()
+        };
 
         if migrate_chapters && !old_chapters.is_empty() {
-            let synced: HashMap<_, _> = self.list_chapters(saved.id)?.into_iter().map(|c| (c.url.clone(), c)).collect();
             for (old, result) in progress_plan(&old_chapters, new_chapters) {
                 let ProgressMatch::Matched(i) = result else { continue };
                 let Some(next) = synced.get(&new_chapters[i].url).filter(|c| !c.read) else { continue };
@@ -719,6 +743,19 @@ impl MangaDb {
                 }
                 if old.position_ms > next.position_ms {
                     self.set_episode_position(next.id, old.position_ms, old.duration_ms)?;
+                }
+            }
+        }
+
+        if !old_fetch_dates.is_empty() {
+            for (old, result) in chapter_match_plan(old_chapters.iter().filter(|c| old_fetch_dates.contains_key(&c.id)), new_chapters) {
+                let ProgressMatch::Matched(i) = result else { continue };
+                let Some(next) = synced.get(&new_chapters[i].url) else { continue };
+                if let Some(&df) = old_fetch_dates.get(&old.id) {
+                    self.conn.execute(
+                        "UPDATE chapters SET date_fetch = MAX(date_fetch, ?1) WHERE id = ?2",
+                        params![df, next.id],
+                    )?;
                 }
             }
         }
@@ -843,6 +880,10 @@ impl MangaDb {
     }
 
     fn sync_chapters_inner(&self, manga_id: i64, chapters: &[ChapterItem], now_ms: i64) -> rusqlite::Result<usize> {
+        self.sync_chapters_with_fetch(manga_id, chapters, now_ms, now_ms)
+    }
+
+    fn sync_chapters_with_fetch(&self, manga_id: i64, chapters: &[ChapterItem], now_ms: i64, new_date_fetch: i64) -> rusqlite::Result<usize> {
         let mut inserted = 0usize;
         for (idx, ch) in chapters.iter().enumerate() {
             let exists: Option<i64> = self
@@ -872,7 +913,7 @@ impl MangaDb {
                         ch.scanlator,
                         ch.chapter_number,
                         ch.date_upload,
-                        now_ms,
+                        new_date_fetch,
                         idx as i64,
                         ch.downloaded_path,
                     ],
@@ -1828,6 +1869,38 @@ mod tests {
         assert_eq!(new.id, existing.id);
         let ani = db.list_tracks(new.id).unwrap().into_iter().find(|l| l.tracker_id == 2).unwrap();
         assert_eq!(ani.last_chapter_read, 30.0, "progress never goes down by a move");
+    }
+
+    #[test]
+    fn migration_preserves_existing_updates_and_does_not_flood_with_old_chapters() {
+        let db = MangaDb::open_in_memory().unwrap();
+        // Other library manga with recent real updates.
+        let other = db.upsert_manga(&MangaItem { source_id: 5, url: "/other".into(), title: "Other".into(), in_library: true, ..Default::default() }).unwrap();
+        db.set_in_library(other.id, true, 0).unwrap();
+        db.sync_chapters(other.id, &[ChapterItem { url: "/other/10".into(), name: "Ch. 10".into(), chapter_number: 10.0, ..Default::default() }], 5_000).unwrap();
+
+        // Migrated manga: chapters 1..=199 fetched earlier (date_fetch = 0), chapter 200 fetched at 6_000.
+        let old = db.upsert_manga(&MangaItem { source_id: 5, url: "/old-big".into(), title: "Big Manga".into(), in_library: true, ..Default::default() }).unwrap();
+        db.set_in_library(old.id, true, 0).unwrap();
+        let old_chs: Vec<ChapterItem> = (1..=200)
+            .map(|n| ChapterItem { url: format!("/old/{n}"), name: format!("Ch. {n}"), chapter_number: n as f32, ..Default::default() })
+            .collect();
+        db.sync_chapters_with_fetch(old.id, &old_chs[..199], 1_000, 0).unwrap();
+        db.sync_chapters(old.id, &old_chs, 6_000).unwrap();
+
+        let dest = MangaItem { source_id: 6, url: "/new-big".into(), title: "Big Manga".into(), ..Default::default() };
+        let new_chs: Vec<ChapterItem> = (1..=200)
+            .map(|n| ChapterItem { url: format!("/new/{n}"), name: format!("Chapter {n}"), chapter_number: n as f32, ..Default::default() })
+            .collect();
+        let migrated = db.migrate_manga(old.id, &dest, &new_chs, true, true, true, 9_999).unwrap();
+
+        let updates = db.list_updates(120, 0).unwrap();
+        assert!(updates.iter().any(|u| u.manga_id == other.id && u.chapter_url == "/other/10"), "existing updates stay visible: {updates:?}");
+        assert!(
+            updates.iter().any(|u| u.manga_id == migrated.id && u.chapter_url == "/new/200" && u.date_fetch_ms == 6_000),
+            "genuine recent update on migrated manga keeps its original date_fetch: {updates:?}"
+        );
+        assert_eq!(updates.len(), 2, "old 199 chapters must not flood list_updates: {}", updates.len());
     }
 }
 

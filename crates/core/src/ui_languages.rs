@@ -145,10 +145,24 @@ pub fn language_name(code: &str) -> String {
         "zh-hk" => "Chinese (Hong Kong)",
         "zh-cn" => "Chinese (China)",
         "other" => "Other",
+        "none" => "None",
         "local" => "Local",
         _ => return code.to_ascii_uppercase(),
     };
     name.to_string()
+}
+
+/// Generic/language-neutral codes (`all`, `none`, `other`, `multi`, `und`, empty)
+/// that stay included alongside any chosen languages; only explicit differing
+/// languages (e.g. `es`, `fr`) are excluded.
+pub fn is_generic_lang(lang: &str) -> bool {
+    let l = lang.trim();
+    l.is_empty()
+        || l.eq_ignore_ascii_case("all")
+        || l.eq_ignore_ascii_case("none")
+        || l.eq_ignore_ascii_case("other")
+        || l.eq_ignore_ascii_case("multi")
+        || l.eq_ignore_ascii_case("und")
 }
 
 /// Text size (dp) of the language chip in the search header, and how far (dp) its right
@@ -163,7 +177,9 @@ impl AppState {
     /// Whether something in language `lang` is shown.
     pub fn lang_ok(&self, lang: &str) -> bool {
         let langs = &self.settings.source_langs;
-        langs.is_empty() || langs.iter().any(|l| l.eq_ignore_ascii_case(lang))
+        langs.is_empty()
+            || is_generic_lang(lang)
+            || langs.iter().any(|l| l.eq_ignore_ascii_case(lang))
     }
 
     /// "All", "EN", or "EN +2" for the button that opens the page.

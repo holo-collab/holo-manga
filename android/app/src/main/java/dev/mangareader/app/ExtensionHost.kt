@@ -28,6 +28,7 @@ import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import eu.kanade.tachiyomi.source.online.HttpSource
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
@@ -359,6 +360,11 @@ class ExtensionHost(private val context: Context) {
     }
 
     private val mangaUpdateLocks = ConcurrentHashMap<String, Any>()
+    private val foregroundUpdates = ExtensionCalls.ForegroundUpdateCache()
+
+    fun markMangaDetailsRequested(sourceId: Long, mangaUrl: String) {
+        foregroundUpdates.markDetailsRequested(sourceId, mangaUrl)
+    }
     // Safe per-source rate-limit guards:
     // - Updates: max UPDATES_PER_SOURCE concurrent requests per source + 250ms polite spacing between starts
     // - Reader pages: max 3 concurrent image fetches per source (3x faster dual-page/preload without hitting 429s)
@@ -604,15 +610,23 @@ class ExtensionHost(private val context: Context) {
         if (tio.owns(sourceId)) return tio.details(sourceId, mangaUrl)
         animeSources[sourceId]?.let { return fetchAnimeDetails(sourceId, it, mangaUrl, mangaTitle) }
         val loaded = resolveSource(sourceId) ?: return Pair("{}", "Source not found")
-        return withSourceUpdatePermit(sourceId) {
-            synchronized(mangaLock(sourceId, mangaUrl)) {
-                try {
-                    val details = kotlinx.coroutines.runBlocking { ExtensionCalls.mangaDetails(loaded.source, mangaUrl, title = mangaTitle) }
-                    Pair(mangaToJson(sourceId, details).toString(), "")
-                } catch (t: Throwable) {
-                    Log.e(TAG, "fetchMangaDetails($sourceId) failed", t)
-                    Pair("{}", friendlyError(t))
+        return synchronized(mangaLock(sourceId, mangaUrl)) {
+            try {
+                val upd = foregroundUpdates.getOrFetch(sourceId, mangaUrl, forDetails = true) { both ->
+                    kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                        ExtensionCalls.mangaUpdate(
+                            loaded.source,
+                            mangaUrl,
+                            title = mangaTitle,
+                            fetchDetails = true,
+                            fetchChapters = both,
+                        )
+                    }
                 }
+                Pair(mangaToJson(sourceId, upd.manga).toString(), "")
+            } catch (t: Throwable) {
+                Log.e(TAG, "fetchMangaDetails($sourceId) failed", t)
+                Pair("{}", friendlyError(t))
             }
         }
     }
@@ -621,14 +635,41 @@ class ExtensionHost(private val context: Context) {
         if (tio.owns(sourceId)) return tio.chapters(sourceId, mangaUrl)
         animeSources[sourceId]?.let { return fetchEpisodes(sourceId, it, mangaUrl, mangaTitle, ticket, background) }
         val loaded = resolveSource(sourceId) ?: return Pair("[]", "Source not found")
+        if (!background) {
+            return synchronized(mangaLock(sourceId, mangaUrl)) {
+                try {
+                    val upd = foregroundUpdates.getOrFetch(sourceId, mangaUrl, forDetails = false) { both ->
+                        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                            ExtensionCalls.mangaUpdate(
+                                loaded.source,
+                                mangaUrl,
+                                title = mangaTitle,
+                                fetchDetails = both,
+                                fetchChapters = true,
+                            )
+                        }
+                    }
+                    val arr = JSONArray()
+                    for (ch in upd.chapters) {
+                        arr.put(chapterToJson(ch))
+                    }
+                    Pair(arr.toString(), "")
+                } catch (t: Throwable) {
+                    Log.e(TAG, "fetchChapters($sourceId) failed", t)
+                    Pair("[]", friendlyError(t))
+                }
+            }
+        }
         return guarded(sourceId, ticket, background, "fetchChapters", "[]") {
             synchronized(mangaLock(sourceId, mangaUrl)) {
                 val req = SManga.create().apply {
                     url = mangaUrl
                     title = mangaTitle
                 }
-                val list = kotlinx.coroutines.runBlocking {
-                    loaded.source.getMangaUpdate(req, emptyList(), fetchDetails = false, fetchChapters = true).chapters
+                val list = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    kotlinx.coroutines.withTimeout(ExtensionCalls.BACKGROUND_UPDATE_TIMEOUT_MS) {
+                        loaded.source.getMangaUpdate(req, emptyList(), fetchDetails = false, fetchChapters = true).chapters
+                    }
                 }
                 val arr = JSONArray()
                 for (ch in list) {

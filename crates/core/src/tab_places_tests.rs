@@ -307,3 +307,41 @@ fn a_title_kept_in_a_hidden_tab_shows_what_was_read_meanwhile() {
     assert_eq!(b.last_page_read, 4, "the other keeps its page");
     assert!(!asked(&st), "nothing is asked of the network for it");
 }
+
+#[test]
+fn opening_detail_after_library_search_from_browse_keeps_library_tab_active() {
+    let (db, mut st) = browse_site_title();
+    assert_eq!(st.home_tab(), MainTab::Browse);
+    // From a title opened in Browse, start "Search my library" on a tag, then open a library title.
+    st.run_title_search(TitleAct::SearchLibrary, "Frieren".into(), &db);
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+    let lib_manga = st.library.first().cloned().unwrap();
+    st.open_manga_detail(lib_manga, &db);
+    assert_eq!(st.screen, Screen::MangaDetail);
+    assert_eq!(st.home_tab(), MainTab::Library);
+    assert_eq!(st.bar_tab(), Some(MainTab::Library));
+}
+
+#[test]
+fn locking_private_title_opened_from_browse_clears_back_stack_for_library() {
+    let (db, mut st) = state(false);
+    st.switch_main_tab(MainTab::Browse, &db);
+    let src = st.sources[0].clone();
+    st.open_source(src);
+    let priv_m = db
+        .upsert_manga(&MangaItem { source_id: 5, url: "/secret".into(), title: "Secret".into(), in_library: true, is_private: true, ..Default::default() })
+        .unwrap();
+    db.set_manga_private(priv_m.id, true, true).unwrap();
+    st.private_unlocked = true;
+    st.open_manga_detail(priv_m, &db);
+    assert_eq!(st.home_tab(), MainTab::Browse);
+
+    st.lock_private_library(&db);
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+    assert!(st.back_stack.is_empty());
+
+    let lib_manga = st.library.first().cloned().unwrap();
+    st.open_manga_detail(lib_manga, &db);
+    assert_eq!(st.home_tab(), MainTab::Library);
+    assert_eq!(st.bar_tab(), Some(MainTab::Library));
+}

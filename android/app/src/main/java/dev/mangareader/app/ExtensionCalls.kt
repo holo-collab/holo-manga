@@ -4,13 +4,19 @@ import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import kotlinx.serialization.json.JsonObject
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * How both hosts (the phone's and the desktop helper's) ask an extension for a title's details.
  * One copy, so a fix to what an extension may leave unset reaches both.
  */
 object ExtensionCalls {
+    const val FOREGROUND_UPDATE_TIMEOUT_MS = 45_000L
+    const val BACKGROUND_UPDATE_TIMEOUT_MS = 60_000L
+    private const val PAIRED_UPDATE_TTL_MS = 15_000L
+
     fun pageExecutor(workers: Int = 4, capacity: Int = 32) = java.util.concurrent.ThreadPoolExecutor(
         workers, workers, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
         object : java.util.concurrent.LinkedBlockingDeque<Runnable>(capacity) {
@@ -34,15 +40,89 @@ object ExtensionCalls {
         try { return block() } finally { permit.release() }
     }
 
-    suspend fun mangaDetails(source: Source, url: String, memo: JsonObject? = null, title: String = ""): SManga {
+    suspend fun mangaUpdate(
+        source: Source,
+        url: String,
+        memo: JsonObject? = null,
+        title: String = "",
+        fetchDetails: Boolean = true,
+        fetchChapters: Boolean = true,
+        limitMs: Long = FOREGROUND_UPDATE_TIMEOUT_MS,
+    ): SMangaUpdate {
         val req = SManga.create().apply {
             this.url = url
             this.title = title
             if (memo != null) this.memo = memo
         }
-        val details = source.getMangaUpdate(req, emptyList(), fetchDetails = true, fetchChapters = false).manga
-        if (details.urlOrEmpty().isEmpty()) details.url = url
-        return details
+        val upd = kotlinx.coroutines.withTimeout(limitMs) {
+            source.getMangaUpdate(req, emptyList(), fetchDetails = fetchDetails, fetchChapters = fetchChapters)
+        }
+        if (upd.manga.urlOrEmpty().isEmpty()) upd.manga.url = url
+        return upd
+    }
+
+    suspend fun mangaDetails(source: Source, url: String, memo: JsonObject? = null, title: String = ""): SManga {
+        return mangaUpdate(source, url, memo = memo, title = title, fetchDetails = true, fetchChapters = false).manga
+    }
+
+    /**
+     * Shares one foreground `getMangaUpdate(fetchDetails = true, fetchChapters = true)` call
+     * between paired details and chapters fetches so single-page extensions (e.g. HentaiFox)
+     * are queried once instead of twice sequentially on open/refresh.
+     */
+    class ForegroundUpdateCache(
+        private val now: () -> Long = System::currentTimeMillis,
+        private val ttlMs: Long = PAIRED_UPDATE_TTL_MS,
+    ) {
+        private data class Cached(val atMs: Long, val update: SMangaUpdate?, val error: Throwable?)
+
+        private val cached = ConcurrentHashMap<String, Cached>()
+        private val pendingDetails = ConcurrentHashMap<String, Long>()
+
+        fun markDetailsRequested(sourceId: Long, url: String) {
+            val t = now()
+            if (pendingDetails.size > 32) {
+                pendingDetails.entries.removeIf { t - it.value > ttlMs }
+            }
+            pendingDetails["$sourceId:$url"] = t
+        }
+
+        private fun takePairedDetails(key: String, t: Long): Boolean {
+            val marked = pendingDetails.remove(key) ?: return false
+            return t - marked <= ttlMs
+        }
+
+        fun getOrFetch(
+            sourceId: Long,
+            url: String,
+            forDetails: Boolean,
+            fetch: (both: Boolean) -> SMangaUpdate,
+        ): SMangaUpdate {
+            val key = "$sourceId:$url"
+            val t = now()
+            if (cached.size > 32) {
+                cached.entries.removeIf { t - it.value.atMs > ttlMs }
+            }
+            val existing = cached.remove(key)
+            if (existing != null && t - existing.atMs <= ttlMs) {
+                if (existing.error != null) throw existing.error
+                if (existing.update != null) return existing.update
+            }
+            val both = forDetails || takePairedDetails(key, t)
+            if (forDetails) pendingDetails.remove(key)
+            return try {
+                val upd = fetch(both)
+                if (both) {
+                    cached[key] = Cached(now(), upd, null)
+                }
+                upd
+            } catch (err: Throwable) {
+                if (both) {
+                    cached[key] = Cached(now(), null, err)
+                }
+                throw err
+            }
+        }
     }
 
     suspend fun animeDetails(source: AnimeSource, url: String, memo: JsonObject? = null, title: String = ""): SAnime {

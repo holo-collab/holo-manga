@@ -2842,6 +2842,8 @@ impl AppState {
         {
             self.close_inline_search();
             self.lib_sheet_open = false;
+            self.back_stack.clear();
+            self.detail_return.clear();
             self.screen = Screen::Main(MainTab::Library);
             self.scroll_y = 0.0;
         }
@@ -4679,7 +4681,7 @@ impl AppState {
         if let Screen::Main(t) = self.screen {
             return t;
         }
-        self.back_stack.iter().find_map(|(s, _)| if let Screen::Main(t) = s { Some(*t) } else { None }).unwrap_or(MainTab::Library)
+        self.back_stack.iter().rev().find_map(|(s, _)| if let Screen::Main(t) = s { Some(*t) } else { None }).unwrap_or(MainTab::Library)
     }
 
     /// Where the labelled sidebar's tabs start and how tall each is.
@@ -5122,7 +5124,7 @@ impl AppState {
         // tab you're already on goes to its top.
         let leaving = match &self.screen {
             Screen::Main(t) => Some((*t, self.scroll_y)),
-            _ => self.back_stack.iter().find_map(|(s, y)| if let Screen::Main(t) = s { Some((*t, *y)) } else { None }),
+            _ => self.back_stack.iter().rev().find_map(|(s, y)| if let Screen::Main(t) = s { Some((*t, *y)) } else { None }),
         };
         let from_tab = self.tab_owner().or_else(|| leaving.map(|(t, _)| t));
         let same_tab = self.tab_owner() == Some(tab) && kind.is_none_or(|k| k == self.settings.media_kind);
@@ -8781,6 +8783,9 @@ impl AppState {
                 if self.browse_error_tap(x, y) {
                     return;
                 }
+                if self.source_empty_tap(x, y) {
+                    return;
+                }
                 let grid_top = hb + bar_h;
                 if let Some(idx) = self.hit_manga_grid_from(x, y, grid_top, bar_bottom.max(hb), self.browse_items.len(), self.browse_comfortable()) {
                     let m = self.browse_items[idx].clone();
@@ -9120,6 +9125,8 @@ impl AppState {
                     Ok(migrated) => {
                         self.tracking_after_migration(migrated.id, db);
                         self.reload_library(db);
+                        self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+                        self.updates_generation += 1;
                         if self.private_unlocked {
                             self.reload_private_library(db);
                         }

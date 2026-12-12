@@ -71,8 +71,9 @@ fn all_languages_shows_every_source() {
     assert_eq!(st.all_searchable_sources().len(), 5);
     assert_eq!(st.lang_label(), "All");
     tap_lang(&mut st, &db, Some("ja"));
-    let ids: Vec<i64> = st.all_searchable_sources().iter().map(|s| s.id).collect();
-    assert_eq!(ids, vec![2], "picking one after All keeps just that one");
+    let mut ids: Vec<i64> = st.all_searchable_sources().iter().map(|s| s.id).collect();
+    ids.sort();
+    assert_eq!(ids, vec![2, 5], "picking one after All keeps that language plus generic/multi sources");
 }
 
 #[test]
@@ -250,4 +251,46 @@ fn unticking_all_with_nothing_remembered_goes_back_to_the_first_choice() {
     st.open_language_picker();
     tap_lang(&mut st, &db, None);
     assert_eq!(st.settings.source_langs, vec!["en".to_string(), "all".to_string()]);
+}
+
+#[test]
+fn generic_languages_stay_included_while_conflicting_languages_stay_blocked() {
+    let (_db, mut st) = state();
+    st.settings.source_langs = vec!["en".into(), "ja".into()];
+    st.sources = vec![
+        src(10, "E-Hentai", "en"),
+        src(11, "E-Hentai", "ja"),
+        src(12, "E-Hentai", "none"),
+        src(13, "E-Hentai", "other"),
+        src(14, "E-Hentai", "es"),
+        src(15, "OtherExt", "all"),
+        src(16, "OtherExt", "none"),
+        src(17, "OtherExt", "other"),
+        src(18, "OtherExt", ""),
+        src(19, "OtherExt", "de"),
+        src(20, "OtherExt", "fr"),
+    ];
+    st.repo_extensions = vec![
+        RepoExtension { name: "EH None".into(), pkg: "p.eh.none".into(), lang: "none".into(), code: 1, ..Default::default() },
+        RepoExtension { name: "Other Site".into(), pkg: "p.other".into(), lang: "other".into(), code: 1, ..Default::default() },
+        RepoExtension { name: "Spanish Site".into(), pkg: "p.es".into(), lang: "es".into(), code: 1, ..Default::default() },
+    ];
+
+    let mut search_ids: Vec<i64> = st.all_searchable_sources().into_iter().map(|s| s.id).collect();
+    search_ids.sort();
+    assert_eq!(search_ids, vec![10, 11, 12, 13, 15, 16, 17, 18], "en/ja + none/other/all included; es/de/fr blocked");
+
+    let browse_ids: Vec<i64> = st.filtered_sources().into_iter().map(|s| s.id).collect();
+    for id in [10, 11, 12, 13, 15, 16, 17, 18] {
+        assert!(browse_ids.contains(&id), "source {id} missing from filtered_sources: {browse_ids:?}");
+    }
+    for id in [14, 19, 20] {
+        assert!(!browse_ids.contains(&id), "conflicting source {id} leaked into filtered_sources: {browse_ids:?}");
+    }
+
+    st.ext_lang_filter = "LANG".into();
+    let ext_pkgs: Vec<String> = st.filtered_repo_extensions().into_iter().map(|e| e.pkg).collect();
+    assert!(ext_pkgs.contains(&"p.eh.none".to_string()));
+    assert!(ext_pkgs.contains(&"p.other".to_string()));
+    assert!(!ext_pkgs.contains(&"p.es".to_string()));
 }

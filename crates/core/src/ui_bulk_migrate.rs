@@ -163,17 +163,16 @@ impl AppState {
     /// that covers many languages falls back to the ticked languages.
     fn bulk_targets_for(&self, old_source: i64) -> (Vec<(i64, String)>, String) {
         let lang = self.source_lang(old_source).unwrap_or_else(|| "all".into());
-        let multi_ok = self.settings.source_langs.is_empty() || self.settings.source_langs.iter().any(|l| l == "all");
         let targets = self
             .all_searchable_sources_any_lang()
             .into_iter()
             .filter(|s| s.id != old_source && !s.is_local)
             .filter(|s| {
                 let sl = s.lang.to_ascii_lowercase();
-                if lang == "all" {
+                if ui_languages::is_generic_lang(&lang) {
                     self.lang_ok(&sl)
                 } else {
-                    sl == lang || (sl == "all" && multi_ok)
+                    sl == lang || ui_languages::is_generic_lang(&sl)
                 }
             })
             .map(|s| (s.id, format!("{} ({})", s.name, s.lang.to_ascii_uppercase())))
@@ -349,6 +348,8 @@ impl AppState {
             let verb = if delete_old { "Migrated" } else { "Copied" };
             let msg = if failed > 0 { format!("{verb} {done} manga, {failed} failed") } else { format!("{verb} {done} manga") };
             self.reload_library(db);
+            self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+            self.updates_generation += 1;
             self.toast(msg);
         }
         if let Some(id) = moved {

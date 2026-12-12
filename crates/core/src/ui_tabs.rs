@@ -85,7 +85,7 @@ impl AppState {
     pub(crate) fn tab_owner(&self) -> Option<MainTab> {
         match &self.screen {
             Screen::Main(t) => Some(*t),
-            _ => self.back_stack.iter().find_map(|(s, _)| if let Screen::Main(t) = s { Some(*t) } else { None }),
+            _ => self.back_stack.iter().rev().find_map(|(s, _)| if let Screen::Main(t) = s { Some(*t) } else { None }),
         }
     }
 

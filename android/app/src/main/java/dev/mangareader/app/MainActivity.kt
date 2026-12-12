@@ -780,6 +780,7 @@ class MainActivity : Activity() {
     }
 
     fun onFetchMangaDetails(sourceId: Long, mangaUrl: String, mangaTitle: String) {
+        extHost.markMangaDetailsRequested(sourceId, mangaUrl)
         updatePool.execute {
             val (json, err) = extHost.fetchMangaDetails(sourceId, mangaUrl, mangaTitle)
             nativeMangaDetailsLoaded(json, err)

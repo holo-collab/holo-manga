@@ -3426,6 +3426,9 @@ fn draw_source_browse(
         let msg = if st.kind() == 1 { "Loading anime..." } else { "Loading manga..." };
         let (cx, room) = (st.content_left() + st.content_width() * 0.5, st.content_width() - 32.0 * d);
         draw_wait_label(gl, r, batch, pal, &mut st.indicator_drawn, ph, d, cx, grid_top + view_h * 0.4, msg, room);
+    } else if let Some(p) = st.source_empty_page() {
+        st.max_scroll = 0.0;
+        crate::library_draw::draw_empty_view(gl, r, batch, st, pal, &p);
     } else {
         let items = st.browse_items.clone();
         let comfortable = st.browse_comfortable();

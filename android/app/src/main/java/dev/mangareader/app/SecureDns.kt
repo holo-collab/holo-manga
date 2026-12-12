@@ -72,6 +72,23 @@ class FallbackDns(
         return true
     }
 
+    /**
+     * Rotates the cached address list for [host] so its current leading IP moves to the back.
+     * Used after a read timeout on a multi-address host (like Cloudflare anycast) where TCP/TLS
+     * connected fast to one stalled edge IP and OkHttp would otherwise keep picking it first.
+     */
+    fun demoteFirst(host: String): Boolean {
+        val seen = cache[host] ?: return false
+        if (seen.addrs.size <= 1) return false
+        synchronized(locks.computeIfAbsent(host) { Any() }) {
+            val latest = cache[host] ?: return false
+            if (latest !== seen || latest.addrs.size <= 1) return false
+            val rotated = latest.addrs.drop(1) + latest.addrs.first()
+            cache[host] = Entry(rotated, latest.at, latest.mode, latest.secure)
+            return true
+        }
+    }
+
     override fun lookup(hostname: String): List<InetAddress> {
         val m = mode()
         cache[hostname]?.let { if (it.mode == m && now() - it.at < ttlMs) return it.addrs }
