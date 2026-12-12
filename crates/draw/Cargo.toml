@@ -4,4 +4,4 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
-holo-glass-draw = { path = "../../../holo-glass/crates/draw" }
+holo-glass-draw = { git = "https://github.com/holo-collab/holo-glass", rev = "b8d294ef7b110062341f14e49484d39240a0146b" }

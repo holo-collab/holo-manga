@@ -7,7 +7,7 @@ version.workspace = true
 manga-core = { path = "../core" }
 manga-draw = { path = "../draw" }
 manga-platform = { path = "../platform" }
-holo-glass = { path = "../../../holo-glass/crates/glass" }
+holo-glass = { git = "https://github.com/holo-collab/holo-glass", rev = "b8d294ef7b110062341f14e49484d39240a0146b" }
 glow = "0.18"
 
 [features]
