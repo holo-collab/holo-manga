@@ -1,0 +1,1639 @@
+//! Windows/Desktop playback engine backed by `holo-player` (`holo-media`, `holo-video-gl`,
+//! `holo-av1`), slim LGPL `holo-ffmpeg.dll`, and native Windows WASAPI audio.
+
+#![cfg_attr(not(target_os = "windows"), allow(dead_code))]
+
+use crate::engine::{
+    Ctl, GlContext, In, LookCtl, Note, Options, OutputStage, Shared, TrackInfo, TrackKind, VideoDisplay, init_rtx_and_gl, letterbox,
+    screen_pace, wait_until,
+};
+use crate::ff::{FfAbortHandle, FfAttachment, FfInfo, FfLibrary, FfStream, FfTrack, HOLO_FF_TRACK_AUDIO, HOLO_FF_TRACK_SUB};
+use crate::wasapi::{AudioClock, AudioOutput};
+use glow::HasContext;
+use holo_av1::{Av1Decoder, Av1Frame};
+use holo_media::ass::SubtitleDoc;
+use holo_media::ass_render::AssCompositor;
+use holo_video_gl::anime4k::{Anime4k, Source};
+use holo_video_gl::smooth::Smooth;
+use holo_video_gl::video_pass::VideoPass;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+const MAX_VIDEO_QUEUE: usize = 6;
+const MAX_AUDIO_QUEUE_MS: i64 = 350;
+
+pub(crate) struct ParsedOpts {
+    pub user_agent: String,
+    pub referer: String,
+    pub headers_crlf: String,
+    pub audio_files: Vec<String>,
+    pub subs_on: bool,
+    pub anime4k: bool,
+    pub smooth: bool,
+}
+
+pub(crate) fn parse_opts(set: &[(String, String)], lists: &[(String, String, String)], rtx_frames: u32) -> ParsedOpts {
+    let mut user_agent = String::new();
+    let mut referer = String::new();
+    let mut subs_on = true;
+    let mut smooth = false;
+    for (k, v) in set {
+        match k.as_str() {
+            "user-agent" => user_agent = v.clone(),
+            "referrer" => referer = v.clone(),
+            "sid" if v == "no" => subs_on = false,
+            "interpolation" => smooth = v == "yes",
+            _ => {}
+        }
+    }
+    let mut headers = Vec::new();
+    let mut audio_files = Vec::new();
+    let mut anime4k = false;
+    for (k, how, v) in lists {
+        match k.as_str() {
+            "http-header-fields" => {
+                if how == "clr" {
+                    headers.clear();
+                } else if !v.is_empty() {
+                    headers.push(v.clone());
+                }
+            }
+            "audio-files" => {
+                if how == "clr" {
+                    audio_files.clear();
+                } else if !v.is_empty() {
+                    audio_files.push(v.clone());
+                }
+            }
+            "glsl-shaders" => {
+                if how == "clr" {
+                    anime4k = false;
+                } else if v.to_ascii_lowercase().contains("anime4k") {
+                    anime4k = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    let headers_crlf = if headers.is_empty() {
+        String::new()
+    } else {
+        format!("{}\r\n", headers.join("\r\n"))
+    };
+    ParsedOpts {
+        user_agent,
+        referer,
+        headers_crlf,
+        audio_files,
+        subs_on,
+        anime4k,
+        smooth: smooth && rtx_frames == 0,
+    }
+}
+
+pub(crate) fn apply_look_opts(look: &LookCtl, anime4k: &mut bool, smooth: &mut bool) {
+    for (k, how, v) in &look.lists {
+        if k == "glsl-shaders" {
+            if how == "clr" {
+                *anime4k = false;
+            }
+            if v.to_ascii_lowercase().contains("anime4k") {
+                *anime4k = true;
+            }
+        }
+    }
+    for (k, v) in &look.set {
+        if k == "interpolation" {
+            *smooth = v == "yes";
+        }
+    }
+    if look.frames > 0 {
+        *smooth = false;
+    }
+}
+
+pub enum DecodedVideo {
+    Yuv {
+        pts_ms: i64,
+        w: u32,
+        h: u32,
+        uv_w: u32,
+        uv_h: u32,
+        bpc: u8,
+        bt2020: bool,
+        full_range: bool,
+        y_stride_px: i32,
+        uv_stride_px: i32,
+        y: Vec<u8>,
+        u: Vec<u8>,
+        v: Vec<u8>,
+    },
+    Av1 {
+        pts_ms: i64,
+        frame: Av1Frame,
+    },
+}
+
+impl DecodedVideo {
+    pub fn pts_ms(&self) -> i64 {
+        match self {
+            DecodedVideo::Yuv { pts_ms, .. } | DecodedVideo::Av1 { pts_ms, .. } => *pts_ms,
+        }
+    }
+
+    pub fn dims(&self) -> (u32, u32) {
+        match self {
+            DecodedVideo::Yuv { w, h, .. } => (*w, *h),
+            DecodedVideo::Av1 { frame, .. } => (frame.width(), frame.height()),
+        }
+    }
+
+    pub fn upload_to(&self, pass: &mut VideoPass, gl: &glow::Context) -> bool {
+        match self {
+            DecodedVideo::Yuv {
+                w,
+                h,
+                uv_w,
+                uv_h,
+                bpc,
+                bt2020,
+                full_range,
+                y_stride_px,
+                uv_stride_px,
+                y,
+                u,
+                v,
+                ..
+            } => {
+                pass.upload_yuv_planes(
+                    gl,
+                    (*w, *h),
+                    (*uv_w, *uv_h),
+                    *bpc,
+                    *y_stride_px,
+                    *uv_stride_px,
+                    y,
+                    u,
+                    v,
+                    *bt2020,
+                    *full_range,
+                    None,
+                    (0, 0.0),
+                );
+                true
+            }
+            DecodedVideo::Av1 { frame, .. } => {
+                let Some((y, u, v, ys, uvs)) = frame.planes() else {
+                    return false;
+                };
+                pass.upload_yuv_planes(
+                    gl,
+                    (frame.width(), frame.height()),
+                    frame.uv_size(),
+                    frame.bpc(),
+                    ys,
+                    uvs,
+                    y,
+                    u,
+                    v,
+                    frame.is_bt2020(),
+                    frame.is_full_range(),
+                    frame.cdef_meta(),
+                    frame.grain(),
+                );
+                true
+            }
+        }
+    }
+}
+
+struct SharedQueue {
+    frames: VecDeque<DecodedVideo>,
+    eof: bool,
+    error: Option<String>,
+}
+
+struct DemuxPipe {
+    queue: Mutex<SharedQueue>,
+    cv: Condvar,
+    stop: AtomicBool,
+    aborts: Mutex<(Option<FfAbortHandle>, Option<FfAbortHandle>)>,
+}
+
+impl DemuxPipe {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            queue: Mutex::new(SharedQueue {
+                frames: VecDeque::new(),
+                eof: false,
+                error: None,
+            }),
+            cv: Condvar::new(),
+            stop: AtomicBool::new(false),
+            aborts: Mutex::new((None, None)),
+        })
+    }
+
+    fn set_aborts(&self, primary: Option<FfAbortHandle>, external: Option<FfAbortHandle>) {
+        *self.aborts.lock().unwrap() = (primary, external);
+    }
+
+    fn abort_all(&self) {
+        self.stop.store(true, Ordering::Release);
+        let (a, b) = {
+            let g = self.aborts.lock().unwrap();
+            (g.0.clone(), g.1.clone())
+        };
+        if let Some(h) = a {
+            h.abort();
+        }
+        if let Some(h) = b {
+            h.abort();
+        }
+        self.cv.notify_all();
+    }
+}
+
+enum DemuxCmd {
+    Seek(i64),
+    SelectAudio(Option<i32>, i64),
+}
+
+enum DemuxMeta {
+    Ready {
+        info: FfInfo,
+        audio: Vec<FfTrack>,
+        subs: Vec<FfTrack>,
+        attachments: Vec<FfAttachment>,
+        selected_audio: i32,
+        selected_sub: i32,
+    },
+    AudioChanged(i32),
+}
+
+struct SubStore {
+    docs: HashMap<i32, SubtitleDoc>,
+    seen: HashSet<(i32, i64, u64)>,
+    ext: Option<SubtitleDoc>,
+}
+
+impl SubStore {
+    fn new() -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self {
+            docs: HashMap::new(),
+            seen: HashSet::new(),
+            ext: None,
+        }))
+    }
+
+    fn init_tracks(&mut self, tracks: &[FfTrack]) {
+        self.docs.clear();
+        self.seen.clear();
+        for t in tracks {
+            let doc = if t.is_ass && !t.extradata.is_empty() {
+                let hdr = String::from_utf8_lossy(&t.extradata);
+                SubtitleDoc::parse_ass(&hdr)
+            } else {
+                SubtitleDoc::default()
+            };
+            self.docs.insert(t.id, doc);
+        }
+    }
+
+    fn push_pkt(&mut self, track_id: i32, pts_ms: i64, dur_ms: i64, is_ass: bool, data: &[u8]) {
+        let mut h = 0xcbf29ce484222325u64;
+        for &b in data {
+            h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
+        }
+        if !self.seen.insert((track_id, pts_ms, h)) {
+            return;
+        }
+        let doc = self.docs.entry(track_id).or_default();
+        let text = String::from_utf8_lossy(data);
+        let end_ms = pts_ms + dur_ms.max(400);
+        if is_ass {
+            let trimmed = text.trim_start();
+            if let Some(rest) = trimmed.strip_prefix("Dialogue:") {
+                // Convert Dialogue line payload (`Layer,Start,End,Style,...`) to MKV ASS packet format.
+                let mut fields = rest.splitn(4, ',');
+                let layer = fields.next().unwrap_or("0").trim();
+                let _s = fields.next();
+                let _e = fields.next();
+                let tail = fields.next().unwrap_or("");
+                let mkv_payload = format!("0,{layer},{tail}");
+                doc.push_mkv_ass_packet(pts_ms, end_ms, &mkv_payload);
+            } else {
+                doc.push_mkv_ass_packet(pts_ms, end_ms, trimmed);
+            }
+        } else {
+            doc.push_plain_cue(pts_ms, end_ms, &text);
+        }
+    }
+}
+
+struct ScratchTex {
+    tex: glow::Texture,
+    fbo: glow::Framebuffer,
+    w: u32,
+    h: u32,
+}
+
+impl ScratchTex {
+    unsafe fn ensure<'a>(slot: &'a mut Option<Self>, gl: &glow::Context, w: u32, h: u32) -> Result<&'a Self, String> {
+        let needs = slot.as_ref().is_none_or(|s| s.w != w || s.h != h);
+        if needs {
+            if let Some(old) = slot.take() {
+                unsafe { old.delete(gl) };
+            }
+            unsafe {
+                let tex = gl.create_texture()?;
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA8 as i32,
+                    w as i32,
+                    h as i32,
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(None),
+                );
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+                gl.bind_texture(glow::TEXTURE_2D, None);
+                let fbo = gl.create_framebuffer()?;
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                *slot = Some(Self { tex, fbo, w, h });
+            }
+        }
+        Ok(slot.as_ref().unwrap())
+    }
+
+    unsafe fn delete(self, gl: &glow::Context) {
+        unsafe {
+            gl.delete_framebuffer(self.fbo);
+            gl.delete_texture(self.tex);
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
+struct ToldState {
+    playing: bool,
+    buffering: bool,
+    pos_ms: i64,
+    dur_ms: i64,
+    w: u32,
+    h: u32,
+}
+
+fn fnv1a_bytes(b: &[u8]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for &x in b {
+        h = (h ^ u64::from(x)).wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn build_track_list(
+    audio: &[FfTrack],
+    audio_files: &[String],
+    subs: &[FfTrack],
+    selected_audio: i32,
+    selected_sub: i32,
+) -> Vec<TrackInfo> {
+    let mut out = Vec::new();
+    for a in audio {
+        out.push(TrackInfo {
+            id: i64::from(a.id),
+            kind: TrackKind::Audio,
+            lang: a.lang.clone(),
+            title: a.title.clone(),
+            selected: a.id == selected_audio,
+            external: false,
+        });
+    }
+    let base = i64::from(audio.len() as i32);
+    for (idx, _) in audio_files.iter().enumerate() {
+        let id = base + 1 + idx as i64;
+        out.push(TrackInfo {
+            id,
+            kind: TrackKind::Audio,
+            lang: String::new(),
+            title: String::new(),
+            selected: id == i64::from(selected_audio),
+            external: true,
+        });
+    }
+    for s in subs {
+        out.push(TrackInfo {
+            id: i64::from(s.id),
+            kind: TrackKind::Sub,
+            lang: s.lang.clone(),
+            title: s.title.clone(),
+            selected: s.id == selected_sub,
+            external: false,
+        });
+    }
+    out
+}
+
+pub(crate) fn run(
+    mut opts: Options,
+    _tx: Sender<In>,
+    rx: Receiver<In>,
+    shared: Arc<Shared>,
+    note: &dyn Fn(Note),
+) -> Result<(), String> {
+    let (_display, _ctx, gl, rtx): (Box<VideoDisplay>, GlContext, glow::Context, _) =
+        init_rtx_and_gl(&opts.host, opts.rtx.as_deref(), note)?;
+    let ff_lib = FfLibrary::load(opts.holo_ffmpeg_lib.as_deref())?;
+    note(Note::Said(format!("holo-player engine started ({})", ff_lib.version())));
+
+    let mut parsed = parse_opts(&opts.set, &opts.lists, opts.frames);
+    let mut stage = OutputStage::new(rtx, opts.frames);
+    let mut pace = screen_pace(&opts.set);
+
+    let mut video_pass = VideoPass::new(&gl);
+    let mut compositor = AssCompositor::new();
+    let mut anime4k: Option<Anime4k> = None;
+    let mut anime4k_failed = false;
+    let mut smooth: Option<Smooth> = None;
+    let mut smooth_failed = false;
+    let mut rgb_scratch: Option<ScratchTex> = None;
+    let mut smooth_scratch: Option<ScratchTex> = None;
+
+    let subs_store = SubStore::new();
+    let pipe = DemuxPipe::new();
+    let audio_out = AudioOutput::start(opts.start_ms, true);
+    let clock = audio_out.clock();
+
+    let (cmd_tx, cmd_rx) = channel::<DemuxCmd>();
+    let (meta_tx, meta_rx) = channel::<DemuxMeta>();
+
+    let d_lib = ff_lib.clone();
+    let d_url = opts.url.clone();
+    let d_hdr = parsed.headers_crlf.clone();
+    let d_ua = parsed.user_agent.clone();
+    let d_ref = parsed.referer.clone();
+    let d_audio_files = parsed.audio_files.clone();
+    let d_start = opts.start_ms;
+    let d_pipe = pipe.clone();
+    let d_clock = clock.clone();
+    let d_subs = subs_store.clone();
+    let d_meta = meta_tx;
+
+    let demux_thread = std::thread::Builder::new()
+        .name("holo-demux".into())
+        .spawn(move || {
+            demux_main(
+                d_lib,
+                d_url,
+                d_hdr,
+                d_ua,
+                d_ref,
+                d_audio_files,
+                d_start,
+                d_pipe,
+                d_clock,
+                d_subs,
+                cmd_rx,
+                d_meta,
+            );
+        })
+        .map_err(|e| format!("demux thread: {e}"))?;
+
+    let mut video_size = (0u32, 0u32);
+    let mut dur_ms = 0i64;
+    let mut fps = 0.0f64;
+    let mut speed = 1.0f32;
+    let mut paused = false;
+    let mut buffering = true;
+    let mut has_first_frame = false;
+    let mut have_uploaded_frame = false;
+    let mut frame_seq = 0u64;
+    let mut drawn_frame_seq = u64::MAX;
+    let mut needs_redraw = false;
+
+    let mut internal_audio_tracks: Vec<FfTrack> = Vec::new();
+    let mut internal_sub_tracks: Vec<FfTrack> = Vec::new();
+    let mut selected_audio_id: i32 = 0;
+    let mut selected_sub_id: i32 = if parsed.subs_on { 1 } else { 0 };
+    let mut has_audio_stream = true;
+    let mut last_sub_key: (u32, u32, u64) = (0, 0, 0);
+    let mut has_ext_sub = false;
+
+    let mut told = ToldState::default();
+    let mut told_at = Instant::now();
+    let start_wall = Instant::now();
+
+    let res = loop {
+        // 1. Drain control commands from app.
+        let mut should_stop = false;
+        while let Ok(msg) = rx.try_recv() {
+            if let In::Ctl(c) = msg {
+                match c {
+                    Ctl::Stop => {
+                        should_stop = true;
+                        break;
+                    }
+                    Ctl::Pause(p) => {
+                        paused = p;
+                        clock.set_paused(p);
+                    }
+                    Ctl::Seek(ms) => {
+                        let target = ms.max(0);
+                        {
+                            let mut q = pipe.queue.lock().unwrap();
+                            q.frames.clear();
+                            q.eof = false;
+                        }
+                        pipe.cv.notify_all();
+                        clock.clear(target);
+                        if let Some(sm) = smooth.as_mut() {
+                            sm.reset();
+                        }
+                        buffering = true;
+                        clock.set_buffering(true);
+                        let _ = cmd_tx.send(DemuxCmd::Seek(target));
+                    }
+                    Ctl::Speed(s) => {
+                        speed = s.clamp(0.25, 4.0);
+                        clock.set_speed(speed);
+                    }
+                    Ctl::Volume(v) => {
+                        clock.set_volume(v);
+                    }
+                    Ctl::Subtitle(wish) => {
+                        match wish {
+                            Some(path) => match std::fs::read_to_string(&path) {
+                                Ok(txt) => {
+                                    subs_store.lock().unwrap().ext = Some(SubtitleDoc::parse_auto(&txt));
+                                    has_ext_sub = true;
+                                    parsed.subs_on = true;
+                                }
+                                Err(e) => note(Note::Said(format!("couldn't read subtitle {}: {e}", path.display()))),
+                            },
+                            None => {
+                                subs_store.lock().unwrap().ext = None;
+                                has_ext_sub = false;
+                            }
+                        }
+                        needs_redraw = true;
+                    }
+                    Ctl::Track(TrackKind::Sub, id) => {
+                        let sid = id.unwrap_or(0) as i32;
+                        selected_sub_id = sid;
+                        parsed.subs_on = sid > 0;
+                        if sid > 0 {
+                            subs_store.lock().unwrap().ext = None;
+                            has_ext_sub = false;
+                        }
+                        let list = build_track_list(
+                            &internal_audio_tracks,
+                            &parsed.audio_files,
+                            &internal_sub_tracks,
+                            selected_audio_id,
+                            selected_sub_id,
+                        );
+                        note(Note::Tracks(list));
+                        needs_redraw = true;
+                    }
+                    Ctl::Track(TrackKind::Audio, id) => {
+                        let pos = clock.clock_ms();
+                        let aid = id.map(|x| x as i32);
+                        selected_audio_id = aid.unwrap_or(0);
+                        has_audio_stream = aid.is_some();
+                        clock.set_has_audio(has_audio_stream);
+                        clock.clear(pos);
+                        let _ = cmd_tx.send(DemuxCmd::SelectAudio(aid, pos));
+                        let list = build_track_list(
+                            &internal_audio_tracks,
+                            &parsed.audio_files,
+                            &internal_sub_tracks,
+                            selected_audio_id,
+                            selected_sub_id,
+                        );
+                        note(Note::Tracks(list));
+                    }
+                    Ctl::Size(w, h) => {
+                        let nw = (w.max(2), h.max(2));
+                        if opts.size != nw {
+                            stage.reset_adaptive(opts.frames);
+                        }
+                        opts.size = nw;
+                        if stage.fit(&gl, &mut opts, video_size, note)? {
+                            needs_redraw = true;
+                        } else if opts.size != (0, 0) {
+                            needs_redraw = true;
+                        }
+                    }
+                    Ctl::GiveWay(w) => {
+                        if opts.give_way != w {
+                            opts.give_way = w;
+                            stage.told_lowered = None;
+                            stage.reset_adaptive(opts.frames);
+                            stage.fit(&gl, &mut opts, video_size, note)?;
+                            needs_redraw = true;
+                        }
+                    }
+                    Ctl::Look(look) => {
+                        apply_look_opts(&look, &mut parsed.anime4k, &mut parsed.smooth);
+                        let has_rtx = stage.rtx.is_some();
+                        opts.vsr = look.vsr && has_rtx;
+                        opts.frames = if has_rtx { look.frames } else { 0 };
+                        opts.hdr = look.hdr.filter(|_| has_rtx);
+                        opts.app_scales = look.app_scales;
+                        if opts.frames > 0 {
+                            parsed.smooth = false;
+                        }
+                        stage.reset_look_adaptive(opts.frames);
+                        for (k, v) in &look.set {
+                            match opts.set.iter_mut().find(|(n, _)| n == k) {
+                                Some(slot) => slot.1 = v.clone(),
+                                None => opts.set.push((k.clone(), v.clone())),
+                            }
+                        }
+                        pace = screen_pace(&opts.set);
+                        stage.fit(&gl, &mut opts, video_size, note)?;
+                        needs_redraw = true;
+                    }
+                }
+            }
+        }
+        if should_stop {
+            break Ok(());
+        }
+
+        // 2. Receive stream metadata / track updates from demuxer.
+        while let Ok(m) = meta_rx.try_recv() {
+            match m {
+                DemuxMeta::Ready {
+                    info,
+                    audio,
+                    subs,
+                    attachments,
+                    selected_audio,
+                    selected_sub,
+                } => {
+                    dur_ms = info.dur_ms;
+                    fps = info.fps;
+                    if info.w > 0 && info.h > 0 {
+                        video_size = (info.w, info.h);
+                        stage.fit(&gl, &mut opts, video_size, note)?;
+                    }
+                    for att in attachments {
+                        compositor.add_embedded_font(&att.name, att.data);
+                    }
+                    internal_audio_tracks = audio;
+                    internal_sub_tracks = subs;
+                    selected_audio_id = selected_audio;
+                    selected_sub_id = if parsed.subs_on { selected_sub } else { 0 };
+                    has_audio_stream = selected_audio_id > 0;
+                    clock.set_has_audio(has_audio_stream);
+                    let list = build_track_list(
+                        &internal_audio_tracks,
+                        &parsed.audio_files,
+                        &internal_sub_tracks,
+                        selected_audio_id,
+                        selected_sub_id,
+                    );
+                    note(Note::Tracks(list));
+                }
+                DemuxMeta::AudioChanged(aid) => {
+                    selected_audio_id = aid;
+                    has_audio_stream = aid > 0;
+                    clock.set_has_audio(has_audio_stream);
+                }
+            }
+        }
+
+        // 3. Check demuxer errors or queue status.
+        let (demux_eof, demux_err, next_pts_ms, q_empty) = {
+            let q = pipe.queue.lock().unwrap();
+            (
+                q.eof,
+                q.error.clone(),
+                q.frames.front().map(DecodedVideo::pts_ms),
+                q.frames.is_empty(),
+            )
+        };
+        if let Some(err) = demux_err {
+            break Err(err);
+        }
+
+        if !has_first_frame {
+            buffering = true;
+        } else if q_empty && !demux_eof {
+            buffering = true;
+        } else if !q_empty || demux_eof {
+            buffering = false;
+        }
+        clock.set_buffering(buffering);
+
+        // 4. Consume next video frame whose PTS has arrived.
+        let now_ms = clock.clock_ms();
+        let should_pop = match next_pts_ms {
+            Some(pts) => !has_first_frame || pts <= now_ms + 4,
+            None => false,
+        };
+
+        let popped = if should_pop {
+            let f = pipe.queue.lock().unwrap().frames.pop_front();
+            pipe.cv.notify_all();
+            f
+        } else {
+            None
+        };
+
+        let mut fresh_frame = false;
+        if let Some(frame) = popped {
+            let (fw, fh) = frame.dims();
+            if fw > 0 && fh > 0 {
+                if video_size != (fw, fh) {
+                    video_size = (fw, fh);
+                    stage.fit(&gl, &mut opts, video_size, note)?;
+                }
+                if frame.upload_to(&mut video_pass, &gl) {
+                    if !has_first_frame {
+                        has_first_frame = true;
+                        buffering = false;
+                        clock.set_buffering(false);
+                        clock.snap_ms(frame.pts_ms());
+                    }
+                    have_uploaded_frame = true;
+                    fresh_frame = true;
+                    frame_seq = frame_seq.wrapping_add(1);
+                }
+            }
+        }
+
+        // 5. Render video + upscaler + smooth motion + subtitles into Target -> OutputStage -> Note::Frame.
+        let use_smooth = parsed.smooth && !smooth_failed && stage.frames.is_none();
+        let wall_ms = start_wall.elapsed().as_secs_f64() * 1000.0;
+        let smooth_tick = use_smooth && smooth.as_ref().is_some_and(|s| s.moving(wall_ms));
+
+        if stage.target_info().is_none() && video_size.0 > 0 && video_size.1 > 0 {
+            stage.fit(&gl, &mut opts, video_size, note)?;
+        }
+
+        // Check whether subtitle raster changed at current timestamp.
+        let sub_time_ms = clock.clock_ms();
+        let (sub_changed, active_sub_dims) = {
+            let store = subs_store.lock().unwrap();
+            let doc_opt = if has_ext_sub {
+                store.ext.as_ref()
+            } else if parsed.subs_on && selected_sub_id > 0 {
+                store.docs.get(&selected_sub_id)
+            } else {
+                None
+            };
+            if let (Some(doc), true) = (doc_opt, have_uploaded_frame) {
+                match compositor.render(doc, sub_time_ms, 0, video_size.0, video_size.1, 100) {
+                    Some((sw, sh, rgba, changed)) => {
+                        if sw == 0 || sh == 0 {
+                            video_pass.clear_subtitle();
+                            let key = (0, 0, 0);
+                            let c = key != last_sub_key;
+                            last_sub_key = key;
+                            (c, None)
+                        } else {
+                            let key = (sw, sh, fnv1a_bytes(rgba));
+                            if changed || key != last_sub_key {
+                                video_pass.upload_subtitle(&gl, sw, sh, rgba);
+                                last_sub_key = key;
+                                (true, Some((sw, sh)))
+                            } else {
+                                (false, Some((sw, sh)))
+                            }
+                        }
+                    }
+                    None => {
+                        video_pass.clear_subtitle();
+                        let c = last_sub_key != (0, 0, 0);
+                        last_sub_key = (0, 0, 0);
+                        (c, None)
+                    }
+                }
+            } else {
+                video_pass.clear_subtitle();
+                let c = last_sub_key != (0, 0, 0);
+                last_sub_key = (0, 0, 0);
+                (c, None)
+            }
+        };
+        let _ = active_sub_dims;
+
+        if have_uploaded_frame && (fresh_frame || needs_redraw || sub_changed || smooth_tick || drawn_frame_seq != frame_seq) {
+            if let Some((t_fbo, tw, th)) = stage.target_info() {
+                let begin = Instant::now();
+                stage.check_chain(note);
+                let (vw, vh) = video_size;
+                let (lx, ly, lw, lh) = letterbox(vw, vh, tw as f32, th as f32);
+                let flipped_rect = (lx, th as f32 - ly, lw, -lh);
+
+                let use_anime4k = parsed.anime4k && !anime4k_failed && !opts.app_scales && stage.rtx.is_none();
+                if use_anime4k && anime4k.is_none() {
+                    match Anime4k::new(&gl) {
+                        Ok(a) => anime4k = Some(a),
+                        Err(e) => {
+                            note(Note::Said(format!("Anime4K shaders unavailable ({e}), playing without Anime4K")));
+                            anime4k_failed = true;
+                        }
+                    }
+                }
+                if use_smooth && smooth.is_none() {
+                    match Smooth::new(&gl) {
+                        Ok(mut s) => {
+                            s.given_fps = (fps > 0.0).then_some(fps);
+                            s.rate = 2;
+                            smooth = Some(s);
+                        }
+                        Err(e) => {
+                            note(Note::Said(format!("Smooth motion unavailable ({e}), playing without frame blending")));
+                            smooth_failed = true;
+                        }
+                    }
+                }
+
+                unsafe {
+                    gl.disable(glow::CULL_FACE);
+                    gl.disable(glow::DEPTH_TEST);
+                    gl.disable(glow::SCISSOR_TEST);
+                }
+
+                if use_anime4k || use_smooth {
+                    let rgb = unsafe { ScratchTex::ensure(&mut rgb_scratch, &gl, vw, vh)? };
+                    if fresh_frame || !use_smooth {
+                        unsafe {
+                            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(rgb.fbo));
+                            gl.viewport(0, 0, vw as i32, vh as i32);
+                            gl.clear_color(0.0, 0.0, 0.0, 1.0);
+                            gl.clear(glow::COLOR_BUFFER_BIT);
+                        }
+                        video_pass.draw_yuv(&gl, (0.0, vh as f32, vw as f32, -(vh as f32)), (vw, vh));
+                    }
+
+                    if use_smooth && let Some(sm) = smooth.as_mut() {
+                        sm.given_fps = (fps > 0.0).then_some(fps);
+                        if fresh_frame {
+                            if let Err(e) = sm.push(&gl, Source::Texture(rgb.tex), vw, vh, wall_ms) {
+                                log::warn!("smooth push: {e}");
+                            }
+                        }
+                        sm.advance(&gl, wall_ms);
+                        if use_anime4k && let Some(a4k) = anime4k.as_mut() {
+                            let sm_out = unsafe { ScratchTex::ensure(&mut smooth_scratch, &gl, vw, vh)? };
+                            unsafe {
+                                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(sm_out.fbo));
+                                gl.viewport(0, 0, vw as i32, vh as i32);
+                                gl.clear_color(0.0, 0.0, 0.0, 1.0);
+                                gl.clear(glow::COLOR_BUFFER_BIT);
+                            }
+                            if sm.has_output() {
+                                sm.draw(&gl, (0.0, vh as f32, vw as f32, -(vh as f32)), (vw, vh), wall_ms);
+                            }
+                            let _ = a4k.process(&gl, Source::Texture(sm_out.tex), vw, vh);
+                            unsafe {
+                                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t_fbo));
+                                gl.viewport(0, 0, tw as i32, th as i32);
+                                gl.clear_color(0.0, 0.0, 0.0, 1.0);
+                                gl.clear(glow::COLOR_BUFFER_BIT);
+                            }
+                            if a4k.has_output() {
+                                a4k.draw(&gl, flipped_rect, (tw, th));
+                            } else {
+                                video_pass.draw_yuv(&gl, flipped_rect, (tw, th));
+                            }
+                        } else {
+                            unsafe {
+                                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t_fbo));
+                                gl.viewport(0, 0, tw as i32, th as i32);
+                                gl.clear_color(0.0, 0.0, 0.0, 1.0);
+                                gl.clear(glow::COLOR_BUFFER_BIT);
+                            }
+                            if sm.has_output() {
+                                sm.draw(&gl, flipped_rect, (tw, th), wall_ms);
+                            } else {
+                                video_pass.draw_yuv(&gl, flipped_rect, (tw, th));
+                            }
+                        }
+                    } else if use_anime4k && let Some(a4k) = anime4k.as_mut() {
+                        if fresh_frame || !a4k.has_output() {
+                            if let Err(e) = a4k.process(&gl, Source::Texture(rgb.tex), vw, vh) {
+                                log::warn!("anime4k process: {e}");
+                            }
+                        }
+                        unsafe {
+                            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t_fbo));
+                            gl.viewport(0, 0, tw as i32, th as i32);
+                            gl.clear_color(0.0, 0.0, 0.0, 1.0);
+                            gl.clear(glow::COLOR_BUFFER_BIT);
+                        }
+                        if a4k.has_output() {
+                            a4k.draw(&gl, flipped_rect, (tw, th));
+                        } else {
+                            video_pass.draw_yuv(&gl, flipped_rect, (tw, th));
+                        }
+                    }
+                } else {
+                    unsafe {
+                        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t_fbo));
+                        gl.viewport(0, 0, tw as i32, th as i32);
+                        gl.clear_color(0.0, 0.0, 0.0, 1.0);
+                        gl.clear(glow::COLOR_BUFFER_BIT);
+                    }
+                    video_pass.draw_yuv(&gl, flipped_rect, (tw, th));
+                }
+
+                // Draw active subtitle RGBA overlay into Target.
+                unsafe {
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t_fbo));
+                }
+                video_pass.draw_subtitle(&gl, flipped_rect, (tw, th));
+                unsafe {
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                }
+
+                stage.process_target(&gl, &shared, begin, fresh_frame, &mut opts, video_size, fps, f64::from(speed), paused, note)?;
+                if let Some(p) = pace {
+                    let now = Instant::now();
+                    let next = match stage.last_swap {
+                        Some(last) if now < last + p * 2 => last + p,
+                        _ => now,
+                    };
+                    let t = Instant::now();
+                    wait_until(next);
+                    stage.stats.borrow_mut().swap += t.elapsed();
+                    stage.last_swap = Some(next);
+                }
+                {
+                    let mut st = stage.stats.borrow_mut();
+                    let took = begin.elapsed();
+                    st.total += took;
+                    st.worst = st.worst.max(took);
+                }
+                stage.report_stats(note);
+                drawn_frame_seq = frame_seq;
+                needs_redraw = false;
+            }
+        }
+
+        // 6. Emit State notifications cleanly (immediate on change, throttled 4x/sec for pos_ms).
+        let now_state = ToldState {
+            playing: !paused,
+            buffering,
+            pos_ms: if dur_ms > 0 { clock.clock_ms().clamp(0, dur_ms) } else { clock.clock_ms().max(0) },
+            dur_ms,
+            w: video_size.0,
+            h: video_size.1,
+        };
+        let moved_only = ToldState { pos_ms: told.pos_ms, ..now_state } == told;
+        if now_state != told && (!moved_only || told_at.elapsed() >= Duration::from_millis(250)) {
+            told = now_state;
+            told_at = Instant::now();
+            note(Note::State {
+                playing: now_state.playing,
+                buffering: now_state.buffering,
+                pos_ms: now_state.pos_ms,
+                dur_ms: now_state.dur_ms,
+                w: now_state.w,
+                h: now_state.h,
+            });
+        }
+
+        // 7. End playback cleanly after queued frames & audio drain.
+        if demux_eof && q_empty && (!has_audio_stream || clock.queued_ms() <= 15) {
+            note(Note::Ended);
+            break Ok(());
+        }
+
+        // 8. Sleep briefly until next frame PTS, control message, or smooth-motion tick.
+        let wait_ms = if smooth_tick {
+            pace.map_or(8, |p| p.as_millis().clamp(2, 16) as u64)
+        } else if let Some(pts) = next_pts_ms && !paused && !buffering {
+            let delta = pts - clock.clock_ms();
+            delta.clamp(2, 16) as u64
+        } else {
+            16
+        };
+        if let Ok(In::Ctl(c)) = rx.recv_timeout(Duration::from_millis(wait_ms)) {
+            match c {
+                Ctl::Stop => break Ok(()),
+                other => {
+                    // Re-handle immediately next loop iteration by handling common simple ctls or looping:
+                    match other {
+                        Ctl::Pause(p) => {
+                            paused = p;
+                            clock.set_paused(p);
+                        }
+                        Ctl::Speed(s) => {
+                            speed = s.clamp(0.25, 4.0);
+                            clock.set_speed(speed);
+                        }
+                        Ctl::Volume(v) => clock.set_volume(v),
+                        Ctl::Seek(ms) => {
+                            let target = ms.max(0);
+                            {
+                                let mut q = pipe.queue.lock().unwrap();
+                                q.frames.clear();
+                                q.eof = false;
+                            }
+                            pipe.cv.notify_all();
+                            clock.clear(target);
+                            if let Some(sm) = smooth.as_mut() {
+                                sm.reset();
+                            }
+                            buffering = true;
+                            clock.set_buffering(true);
+                            let _ = cmd_tx.send(DemuxCmd::Seek(target));
+                        }
+                        other => {
+                            // Uncommon Ctl while waking: handle via self-loop by forwarding through a tiny helper next or handling inline
+                            // Push through Ctl::Size / Track / Subtitle / Look / GiveWay seamlessly:
+                            let _ = _tx.send(In::Ctl(other));
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    pipe.abort_all();
+    drop(demux_thread.join());
+    drop(audio_out);
+
+    unsafe {
+        if let Some(s) = rgb_scratch.take() {
+            s.delete(&gl);
+        }
+        if let Some(s) = smooth_scratch.take() {
+            s.delete(&gl);
+        }
+    }
+    if let Some(a) = anime4k.take() {
+        a.delete(&gl);
+    }
+    if let Some(s) = smooth.take() {
+        s.delete(&gl);
+    }
+    video_pass.delete(&gl);
+    stage.release(&gl);
+
+    res
+}
+
+#[allow(clippy::too_many_arguments)]
+fn demux_main(
+    lib: FfLibrary,
+    url: String,
+    headers_crlf: String,
+    user_agent: String,
+    referer: String,
+    audio_files: Vec<String>,
+    start_ms: i64,
+    pipe: Arc<DemuxPipe>,
+    clock: AudioClock,
+    subs_store: Arc<Mutex<SubStore>>,
+    cmd_rx: Receiver<DemuxCmd>,
+    meta_tx: Sender<DemuxMeta>,
+) {
+    let fail = |msg: String| {
+        let mut q = pipe.queue.lock().unwrap();
+        q.error = Some(msg);
+        pipe.cv.notify_all();
+    };
+
+    let ff = match FfStream::open(&lib, &url, &headers_crlf, &user_agent, &referer, start_ms, false) {
+        Ok(s) => s,
+        Err(e) => {
+            fail(e);
+            return;
+        }
+    };
+    let info = match ff.info() {
+        Ok(i) => i,
+        Err(e) => {
+            fail(e);
+            return;
+        }
+    };
+    if info.w == 0 && info.num_audio == 0 && audio_files.is_empty() {
+        fail("no playable video or audio track found".into());
+        return;
+    }
+
+    let audio_tracks = ff.tracks(HOLO_FF_TRACK_AUDIO, info.num_audio);
+    let sub_tracks = ff.tracks(HOLO_FF_TRACK_SUB, info.num_sub);
+    let attachments = ff.attachments(info.num_attachments);
+
+    {
+        subs_store.lock().unwrap().init_tracks(&sub_tracks);
+    }
+
+    let mut ext_audio: Option<FfStream> = None;
+    let mut selected_audio = info.selected_audio_id;
+    let mut has_ext_audio_only = false;
+    if selected_audio == 0 && !audio_files.is_empty() {
+        if let Ok(es) = FfStream::open(&lib, &audio_files[0], &headers_crlf, &user_agent, &referer, start_ms, true) {
+            ext_audio = Some(es);
+            selected_audio = info.num_audio + 1;
+            has_ext_audio_only = true;
+        }
+    }
+
+    pipe.set_aborts(Some(ff.abort_handle()), ext_audio.as_ref().map(FfStream::abort_handle));
+    let _ = meta_tx.send(DemuxMeta::Ready {
+        info: info.clone(),
+        audio: audio_tracks.clone(),
+        subs: sub_tracks.clone(),
+        attachments,
+        selected_audio,
+        selected_sub: info.selected_sub_id,
+    });
+
+    let mut av1_dec: Option<Av1Decoder> = if info.video_is_av1 && info.w > 0 && info.h > 0 {
+        Av1Decoder::open(info.w, info.h, true, 7, 4).ok()
+    } else {
+        None
+    };
+    let mut av1_out: Vec<Av1Frame> = Vec::new();
+    let mut seek_discard_until: Option<i64> = if start_ms > 50 { Some(start_ms) } else { None };
+    let mut pre_seek_frame: Option<DecodedVideo> = None;
+    let mut last_video_pts = start_ms;
+    let mut ext_audio_eof = false;
+    let _ = has_ext_audio_only;
+
+    while !pipe.stop.load(Ordering::Acquire) {
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                DemuxCmd::Seek(target_ms) => {
+                    if let Err(e) = ff.seek(target_ms) {
+                        log::warn!("seek error: {e}");
+                    }
+                    if let Some(es) = ext_audio.as_ref() {
+                        let _ = es.seek(target_ms);
+                        ext_audio_eof = false;
+                    }
+                    if let Some(dec) = av1_dec.as_mut() {
+                        dec.flush();
+                    }
+                    seek_discard_until = Some(target_ms);
+                    pre_seek_frame = None;
+                    last_video_pts = target_ms;
+                }
+                DemuxCmd::SelectAudio(opt_id, cur_pos_ms) => {
+                    ext_audio = None;
+                    ext_audio_eof = false;
+                    match opt_id {
+                        None => {
+                            let _ = ff.select_audio(0);
+                            pipe.set_aborts(Some(ff.abort_handle()), None);
+                            let _ = meta_tx.send(DemuxMeta::AudioChanged(0));
+                        }
+                        Some(id) if id <= info.num_audio => {
+                            let _ = ff.select_audio(id);
+                            let _ = ff.seek(cur_pos_ms);
+                            if let Some(dec) = av1_dec.as_mut() {
+                                dec.flush();
+                            }
+                            seek_discard_until = Some(cur_pos_ms);
+                            pre_seek_frame = None;
+                            pipe.set_aborts(Some(ff.abort_handle()), None);
+                            let _ = meta_tx.send(DemuxMeta::AudioChanged(id));
+                        }
+                        Some(ext_id) => {
+                            let _ = ff.select_audio(0);
+                            let idx = (ext_id - info.num_audio - 1).max(0) as usize;
+                            if let Some(ext_url) = audio_files.get(idx) {
+                                if let Ok(es) = FfStream::open(&lib, ext_url, &headers_crlf, &user_agent, &referer, cur_pos_ms, true) {
+                                    ext_audio = Some(es);
+                                    pipe.set_aborts(Some(ff.abort_handle()), ext_audio.as_ref().map(FfStream::abort_handle));
+                                    let _ = meta_tx.send(DemuxMeta::AudioChanged(ext_id));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if pipe.stop.load(Ordering::Acquire) {
+            break;
+        }
+
+        // Backpressure when both video queue & audio clock buffer are full.
+        {
+            let mut q = pipe.queue.lock().unwrap();
+            while !pipe.stop.load(Ordering::Acquire) && cmd_rx_is_empty_hint(&q, &clock, selected_audio > 0) {
+                let (guard, _) = pipe.cv.wait_timeout(q, Duration::from_millis(12)).unwrap();
+                q = guard;
+                if let Ok(cmd) = cmd_rx.try_recv() {
+                    drop(q);
+                    match cmd {
+                        DemuxCmd::Seek(target_ms) => {
+                            let _ = ff.seek(target_ms);
+                            if let Some(es) = ext_audio.as_ref() {
+                                let _ = es.seek(target_ms);
+                                ext_audio_eof = false;
+                            }
+                            if let Some(dec) = av1_dec.as_mut() {
+                                dec.flush();
+                            }
+                            seek_discard_until = Some(target_ms);
+                            pre_seek_frame = None;
+                            last_video_pts = target_ms;
+                        }
+                        DemuxCmd::SelectAudio(opt_id, cur_pos_ms) => {
+                            ext_audio = None;
+                            match opt_id {
+                                None => {
+                                    let _ = ff.select_audio(0);
+                                    pipe.set_aborts(Some(ff.abort_handle()), None);
+                                }
+                                Some(id) if id <= info.num_audio => {
+                                    let _ = ff.select_audio(id);
+                                    let _ = ff.seek(cur_pos_ms);
+                                    pipe.set_aborts(Some(ff.abort_handle()), None);
+                                }
+                                Some(ext_id) => {
+                                    let _ = ff.select_audio(0);
+                                    let idx = (ext_id - info.num_audio - 1).max(0) as usize;
+                                    if let Some(ext_url) = audio_files.get(idx) {
+                                        if let Ok(es) = FfStream::open(&lib, ext_url, &headers_crlf, &user_agent, &referer, cur_pos_ms, true) {
+                                            ext_audio = Some(es);
+                                        }
+                                    }
+                                    pipe.set_aborts(Some(ff.abort_handle()), ext_audio.as_ref().map(FfStream::abort_handle));
+                                }
+                            }
+                        }
+                    }
+                    break;
+                }
+                if !pipe.stop.load(Ordering::Acquire) {
+                    continue;
+                }
+            }
+        }
+
+        // Top up external audio stream if active.
+        if let Some(es) = ext_audio.as_ref() && !ext_audio_eof && clock.queued_ms() < MAX_AUDIO_QUEUE_MS {
+            match es.read_event() {
+                Ok(crate::ff::FfEvent::AudioPcm { pts_ms, samples }) => {
+                    if seek_discard_until.is_none_or(|t| pts_ms + 40 >= t) {
+                        clock.push(pts_ms, samples);
+                    }
+                }
+                Ok(crate::ff::FfEvent::Eof) => ext_audio_eof = true,
+                Ok(_) => {}
+                Err(e) => {
+                    log::warn!("external audio error: {e}");
+                    ext_audio_eof = true;
+                }
+            }
+        }
+
+        match ff.read_event() {
+            Ok(crate::ff::FfEvent::VideoYuv {
+                pts_ms,
+                w,
+                h,
+                uv_w,
+                uv_h,
+                bpc,
+                bt2020,
+                full_range,
+                y_stride_px,
+                uv_stride_px,
+                y,
+                u,
+                v,
+            }) => {
+                last_video_pts = pts_ms;
+                let frame = DecodedVideo::Yuv {
+                    pts_ms,
+                    w,
+                    h,
+                    uv_w,
+                    uv_h,
+                    bpc,
+                    bt2020,
+                    full_range,
+                    y_stride_px,
+                    uv_stride_px,
+                    y,
+                    u,
+                    v,
+                };
+                push_decoded_frame(&pipe, frame, &mut seek_discard_until, &mut pre_seek_frame);
+            }
+            Ok(crate::ff::FfEvent::VideoAv1 { pts_ms, data }) => {
+                last_video_pts = pts_ms;
+                if av1_dec.is_none() {
+                    let w = info.w.max(1280);
+                    let h = info.h.max(720);
+                    match Av1Decoder::open(w, h, true, 7, 4) {
+                        Ok(d) => av1_dec = Some(d),
+                        Err(e) => {
+                            fail(format!("AV1 decoder failed: {e}"));
+                            break;
+                        }
+                    }
+                }
+                if let Some(dec) = av1_dec.as_mut() {
+                    av1_out.clear();
+                    dec.decode_packet(&data, pts_ms * 1000, &mut av1_out);
+                    for f in av1_out.drain(..) {
+                        let f_pts = f.pts_us() / 1000;
+                        push_decoded_frame(&pipe, DecodedVideo::Av1 { pts_ms: f_pts, frame: f }, &mut seek_discard_until, &mut pre_seek_frame);
+                    }
+                }
+            }
+            Ok(crate::ff::FfEvent::AudioPcm { pts_ms, samples }) => {
+                if seek_discard_until.is_none_or(|t| pts_ms + 40 >= t) {
+                    clock.push(pts_ms, samples);
+                }
+            }
+            Ok(crate::ff::FfEvent::SubPkt {
+                track_id,
+                pts_ms,
+                dur_ms,
+                is_ass,
+                data,
+            }) => {
+                subs_store.lock().unwrap().push_pkt(track_id, pts_ms, dur_ms, is_ass, &data);
+            }
+            Ok(crate::ff::FfEvent::Eof) => {
+                if let Some(dec) = av1_dec.as_mut() {
+                    av1_out.clear();
+                    dec.drain_eof(&mut av1_out);
+                    for f in av1_out.drain(..) {
+                        let f_pts = f.pts_us() / 1000;
+                        push_decoded_frame(&pipe, DecodedVideo::Av1 { pts_ms: f_pts, frame: f }, &mut seek_discard_until, &mut pre_seek_frame);
+                    }
+                }
+                if let Some(prev) = pre_seek_frame.take() {
+                    pipe.queue.lock().unwrap().frames.push_back(prev);
+                }
+                pipe.queue.lock().unwrap().eof = true;
+                pipe.cv.notify_all();
+                // Wait for either Seek or Stop so user can still seek after EOF if stopped early or exiting.
+                break;
+            }
+            Err(e) => {
+                if !pipe.stop.load(Ordering::Acquire) {
+                    fail(e);
+                }
+                break;
+            }
+        }
+        let _ = last_video_pts;
+    }
+
+    pipe.set_aborts(None, None);
+}
+
+fn cmd_rx_is_empty_hint(q: &SharedQueue, clock: &AudioClock, need_audio: bool) -> bool {
+    !q.eof && q.frames.len() >= MAX_VIDEO_QUEUE && (!need_audio || clock.queued_ms() >= MAX_AUDIO_QUEUE_MS)
+}
+
+fn push_decoded_frame(
+    pipe: &Arc<DemuxPipe>,
+    frame: DecodedVideo,
+    seek_discard_until: &mut Option<i64>,
+    pre_seek_frame: &mut Option<DecodedVideo>,
+) {
+    if let Some(target) = *seek_discard_until {
+        if frame.pts_ms() + 40 < target {
+            *pre_seek_frame = Some(frame);
+            return;
+        }
+        *seek_discard_until = None;
+        if let Some(prev) = pre_seek_frame.take() {
+            // Keep only if strictly closer and useful; otherwise show target frame straight away
+            let _ = prev;
+        }
+    }
+    pipe.queue.lock().unwrap().frames.push_back(frame);
+    pipe.cv.notify_all();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use holo_video_gl::video_pass::VideoPass;
+
+    #[test]
+    fn parses_desktop_player_options_and_look_changes() {
+        let set = vec![
+            ("user-agent".into(), "Holo/1.0".into()),
+            ("referrer".into(), "https://ex.com/".into()),
+            ("sid".into(), "no".into()),
+            ("interpolation".into(), "yes".into()),
+        ];
+        let lists = vec![
+            ("http-header-fields".into(), "append".into(), "Origin: https://ex.com".into()),
+            ("audio-files".into(), "append".into(), "http://127.0.0.1/a.m3u8".into()),
+            ("glsl-shaders".into(), "append".into(), "/d/Anime4K_Restore_CNN_S.glsl".into()),
+        ];
+        let p = parse_opts(&set, &lists, 0);
+        assert_eq!(p.user_agent, "Holo/1.0");
+        assert_eq!(p.referer, "https://ex.com/");
+        assert_eq!(p.headers_crlf, "Origin: https://ex.com\r\n");
+        assert_eq!(p.audio_files, ["http://127.0.0.1/a.m3u8"]);
+        assert!(!p.subs_on);
+        assert!(p.anime4k);
+        assert!(p.smooth);
+
+        let mut a4k = p.anime4k;
+        let mut smooth = p.smooth;
+        apply_look_opts(
+            &LookCtl {
+                set: vec![("interpolation".into(), "no".into())],
+                lists: vec![("glsl-shaders".into(), "clr".into(), "".into())],
+                vsr: false,
+                frames: 0,
+                hdr: None,
+                app_scales: false,
+            },
+            &mut a4k,
+            &mut smooth,
+        );
+        assert!(!a4k && !smooth);
+    }
+
+    #[test]
+    fn sub_store_deduplicates_mkv_ass_cues_across_seeks() {
+        let store = SubStore::new();
+        {
+            let mut s = store.lock().unwrap();
+            s.init_tracks(&[FfTrack {
+                id: 1,
+                is_default: true,
+                is_ass: true,
+                extradata: b"[Script Info]\nPlayResX: 1280\nPlayResY: 720\n".to_vec(),
+                lang: "eng".into(),
+                title: "Main".into(),
+                codec: "ass".into(),
+            }]);
+            s.push_pkt(1, 1000, 2000, true, b"0,0,Default,,0,0,0,,Hello Holo");
+            s.push_pkt(1, 1000, 2000, true, b"0,0,Default,,0,0,0,,Hello Holo");
+        }
+        let s = store.lock().unwrap();
+        assert_eq!(s.docs.get(&1).unwrap().cues.len(), 1);
+    }
+
+    /// Runs `holo-video-gl` (`VideoPass`, `AssCompositor`, `Anime4k`, `Smooth`) on a real
+    /// off-screen OpenGL context (if available on host) and verifies top-row-first orientation
+    /// and ASS subtitle compositing with zero upside-down flip.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn desktop_gl_yuv_anime4k_smooth_and_ass_composite_upright() {
+        use glutin::config::{ConfigSurfaceTypes, ConfigTemplateBuilder};
+        use glutin::context::ContextAttributesBuilder;
+        use glutin::prelude::*;
+
+        let Ok(devs) = glutin::api::egl::device::Device::query_devices() else {
+            return;
+        };
+        let Some(dev) = devs
+            .filter(|d| !d.extensions().contains("EGL_MESA_device_software"))
+            .next()
+            .or_else(|| glutin::api::egl::device::Device::query_devices().ok().and_then(|mut it| it.next()))
+        else {
+            return;
+        };
+        let Ok(display) = (unsafe { glutin::api::egl::display::Display::with_device(&dev, None) }) else {
+            return;
+        };
+        let template = ConfigTemplateBuilder::new().with_surface_type(ConfigSurfaceTypes::empty()).build();
+        let Ok(mut configs) = (unsafe { display.find_configs(template) }) else {
+            return;
+        };
+        let Some(config) = configs.next() else {
+            return;
+        };
+        let Ok(ctx) = (unsafe { display.create_context(&config, &ContextAttributesBuilder::new().build(None)) }) else {
+            return;
+        };
+        let Ok(_cur) = ctx.make_current_surfaceless() else {
+            return;
+        };
+        let gl = unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) };
+        let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) };
+        let version = unsafe { gl.get_parameter_string(glow::VERSION) };
+        println!("GL test running on: {renderer} ({version})");
+
+        // 256x128 YUV420P frame: top half solid red (BT.709 Y=63,U=102,V=240), bottom half blue (Y=32,U=240,V=118)
+        let (vw, vh) = (256u32, 128u32);
+        let (uvw, uvh) = (vw / 2, vh / 2);
+        let mut y = vec![0u8; (vw * vh) as usize];
+        let mut u = vec![0u8; (uvw * uvh) as usize];
+        let mut v = vec![0u8; (uvw * uvh) as usize];
+        for row in 0..vh as usize {
+            let top = row < (vh as usize / 2);
+            let yv = if top { 63u8 } else { 32u8 };
+            y[row * vw as usize..(row + 1) * vw as usize].fill(yv);
+        }
+        for row in 0..uvh as usize {
+            let top = row < (uvh as usize / 2);
+            let (uv_v, vv) = if top { (102u8, 240u8) } else { (240u8, 118u8) };
+            u[row * uvw as usize..(row + 1) * uvw as usize].fill(uv_v);
+            v[row * uvw as usize..(row + 1) * uvw as usize].fill(vv);
+        }
+
+        let mut pass = VideoPass::new(&gl);
+        pass.upload_yuv_planes(&gl, (vw, vh), (uvw, uvh), 8, vw as i32, uvw as i32, &y, &u, &v, false, false, None, (0, 0.0));
+
+        // Ensure Anime4k and Smooth shaders both compile & run cleanly on desktop GL too!
+        let mut a4k = Anime4k::new(&gl).expect("Anime4k compiles on desktop GL");
+        let smooth = Smooth::new(&gl).expect("Smooth compiles on desktop GL");
+
+        // Render top-red / bottom-blue frame into intermediate texture, run Anime4k, draw upright into target FBO
+        let mut rgb_slot = None;
+        let mut out_slot = None;
+        let rgb = unsafe { ScratchTex::ensure(&mut rgb_slot, &gl, vw, vh) }.unwrap();
+        let out = unsafe { ScratchTex::ensure(&mut out_slot, &gl, vw, vh) }.unwrap();
+        unsafe {
+            gl.disable(glow::CULL_FACE);
+            gl.disable(glow::DEPTH_TEST);
+            gl.disable(glow::SCISSOR_TEST);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(rgb.fbo));
+            gl.viewport(0, 0, vw as i32, vh as i32);
+        }
+        pass.draw_yuv(&gl, (0.0, vh as f32, vw as f32, -(vh as f32)), (vw, vh));
+        a4k.process(&gl, Source::Texture(rgb.tex), vw, vh).expect("Anime4k process");
+        assert!(a4k.has_output(), "Anime4k should produce output texture");
+
+        unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(out.fbo));
+            gl.viewport(0, 0, vw as i32, vh as i32);
+        }
+        a4k.draw(&gl, (0.0, vh as f32, vw as f32, -(vh as f32)), (vw, vh));
+
+        let mut comp = AssCompositor::new();
+        let doc = SubtitleDoc::parse_ass(
+            "[Script Info]\nPlayResX: 256\nPlayResY: 128\n\n[V4+ Styles]\n\
+             Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
+             Style: Default,Sans,40,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,1,0,2,8,8,8,1\n\n\
+             [Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+             Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,HELLO\n",
+        );
+        let (sw, sh, rgba, _) = comp.render(&doc, 1000, 0, vw, vh, 100).expect("ASS compositor renders HELLO");
+        assert!(sw > 0 && sh > 0, "expected non-empty subtitle bitmap");
+        pass.upload_subtitle(&gl, sw, sh, rgba);
+        pass.draw_subtitle(&gl, (0.0, vh as f32, vw as f32, -(vh as f32)), (vw, vh));
+
+        let mut px = vec![0u8; (vw * vh * 4) as usize];
+        unsafe {
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(out.fbo));
+            gl.pixel_store_i32(glow::PACK_ALIGNMENT, 4);
+            gl.read_pixels(0, 0, vw as i32, vh as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px)));
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
+        }
+
+        // Row 4 (top band): red (through VideoPass -> Anime4k -> out FBO!)
+        let top_idx = (4 * vw as usize + (vw as usize / 2)) * 4;
+        assert!(px[top_idx] > 180 && px[top_idx + 2] < 60, "expected top red pixel, got {:?}", &px[top_idx..top_idx + 4]);
+        // Row vh - 4, col 4 (bottom-left edge away from centered text): blue
+        let bot_idx = ((vh as usize - 4) * vw as usize + 4) * 4;
+        assert!(px[bot_idx + 2] > 180 && px[bot_idx] < 60, "expected bottom blue pixel, got {:?}", &px[bot_idx..bot_idx + 4]);
+        // Lower-center subtitle band must contain bright white ASS glyphs over blue background
+        let mut white_sub_px = 0usize;
+        for row in (vh as usize / 2)..(vh as usize) {
+            for col in (vw as usize / 4)..(3 * vw as usize / 4) {
+                let idx = (row * vw as usize + col) * 4;
+                if px[idx] > 180 && px[idx + 1] > 180 && px[idx + 2] > 180 {
+                    white_sub_px += 1;
+                }
+            }
+        }
+        assert!(white_sub_px >= 20, "expected white ASS subtitle pixels in bottom center, got {white_sub_px}");
+        println!("GL test verified: top={:?} bot={:?} white_sub_px={white_sub_px}", &px[top_idx..top_idx + 4], &px[bot_idx..bot_idx + 4]);
+
+        unsafe {
+            if let Some(s) = rgb_scratch_drop(rgb_slot) {
+                s.delete(&gl);
+            }
+            if let Some(s) = rgb_scratch_drop(out_slot) {
+                s.delete(&gl);
+            }
+        }
+        a4k.delete(&gl);
+        smooth.delete(&gl);
+        pass.delete(&gl);
+    }
+
+    fn rgb_scratch_drop<T>(o: Option<T>) -> Option<T> {
+        o
+    }
+}

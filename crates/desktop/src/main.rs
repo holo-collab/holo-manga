@@ -339,6 +339,19 @@ fn mpv_library(parts: Option<&Path>) -> Option<PathBuf> {
     parts.map(|p| p.join("libmpv-2.dll")).into_iter().chain(beside).find(|p| p.is_file())
 }
 
+/// Slim LGPL FFmpeg helper (`holo-ffmpeg.dll`) on Windows, unpacked beside the parts or next to the program.
+fn holo_ffmpeg_library(parts: Option<&Path>) -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    if let Some(p) = std::env::var_os("HOLO_FFMPEG_LIB") {
+        return Some(p.into());
+    }
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    let beside = exe_dir.map(|d| d.join("holo-ffmpeg.dll"));
+    parts.map(|p| p.join("holo-ffmpeg.dll")).into_iter().chain(beside).find(|p| p.is_file())
+}
+
 /// Saves this frame's picture for a test script.
 fn save_shot(gl: &Gl, (w, h): (u32, u32), file: &Path) {
     let px = gl.capture((w, h));
@@ -860,6 +873,7 @@ struct App {
     sdr_white: f32,
     /// mpv's engine that came with the app (Windows), for the video.
     mpv_lib: Option<PathBuf>,
+    holo_ffmpeg_lib: Option<PathBuf>,
     /// NVIDIA's RTX video files are being downloaded.
     rtx_getting: bool,
     /// A source's settings, open over the app; and the setting being typed, if any.
@@ -1178,7 +1192,7 @@ impl App {
         self.video_audio = audio_for_restart;
         self.video_look = Some(self.current_look());
         self.video_rtx = rtx.is_some();
-        let opts = Options { url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, vsr, hdr, frames, mpv_lib: self.mpv_lib.clone(), size: (w, h), host, app_scales, give_way: engine_give_way(s.player_gives_way) };
+        let opts = Options { url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, vsr, hdr, frames, mpv_lib: self.mpv_lib.clone(), holo_ffmpeg_lib: self.holo_ffmpeg_lib.clone(), size: (w, h), host, app_scales, give_way: engine_give_way(s.player_gives_way) };
         if let Some(g) = self.gfx.as_mut() {
             g.pages.set_video_upscaler(app_up);
         }
@@ -3116,6 +3130,7 @@ fn main() {
         hdr_video: false,
         sdr_white: 203.0,
         mpv_lib: mpv_library(parts.as_deref()),
+        holo_ffmpeg_lib: holo_ffmpeg_library(parts.as_deref()),
         rtx_getting: false,
         settings: None,
         editing_setting: None,

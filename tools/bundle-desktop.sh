@@ -32,20 +32,14 @@ windows)
     triple=x86_64-pc-windows-msvc
     (cd "$root" && cargo xwin build -q --release --target $triple -p holo-browser)
     cp "$root/target/$triple/release/holo-browser.exe" "$stage/"
-    # mpv's engine for the app's own video player: the LGPL build (never the usual GPL
-    # one), kept as its own file so it can be swapped. Source: github.com/mpv-player/mpv
-    # at 6a98198312, built by github.com/zhongfly/mpv-winbuild with its LGPL patch.
-    mpv_7z=mpv-dev-lgpl-x86_64-20261202-git-6a98198312.7z
-    mpv_sha=b975591edd1e6053f525cbe02b48e7b7c2f5f76f68e72ace2b53dc1806e1dd3c
-    if [ ! -f "$cache/$mpv_7z" ]; then
-        curl -fsSL --max-time 900 -o "$cache/$mpv_7z.tmp" \
-            "https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-02-6a98198312/$mpv_7z" \
-            || { echo "couldn't download mpv's engine" >&2; exit 1; }
-        mv -f "$cache/$mpv_7z.tmp" "$cache/$mpv_7z"
+    # Slim LGPL FFmpeg library for Holo Manga's native holo-player backend on Windows
+    # (no GPL, no bundled Java/libmpv). Built from FFmpeg 7.1.1 + static zlib + Schannel TLS.
+    ff_dll=$cache/holo-ffmpeg.dll
+    if [ ! -f "$ff_dll" ] || [ "$root/tools/windows-ffmpeg/holo_ff.c" -nt "$ff_dll" ] || [ "$root/tools/windows-ffmpeg/holo_ff.h" -nt "$ff_dll" ] || [ "$root/tools/build-windows-ffmpeg.sh" -nt "$ff_dll" ]; then
+        bash "$root/tools/build-windows-ffmpeg.sh" "$ff_dll"
     fi
-    echo "$mpv_sha  $cache/$mpv_7z" | sha256sum -c --quiet || { echo "mpv's engine isn't the tested file" >&2; exit 1; }
-    7z e -y -o"$stage" "$cache/$mpv_7z" libmpv-2.dll >/dev/null
-    grep -a -q -- "-Dgpl=false" "$stage/libmpv-2.dll" || { echo "mpv's engine isn't the LGPL build" >&2; exit 1; }
+    grep -a -q -- "-Dgpl=false" "$ff_dll" || { echo "FFmpeg library isn't the LGPL build" >&2; exit 1; }
+    cp "$ff_dll" "$stage/"
     target_dir=$root/target/$triple/release
     build=(cargo xwin build -q --release --target $triple -p holo-desktop)
     out=$root/dist/holo-manga-windows-x64.exe

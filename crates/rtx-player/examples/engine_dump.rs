@@ -58,6 +58,7 @@ fn main() {
             hdr: get("rtx-hdr").and_then(|s| s.parse().ok()),
             frames: get("rtx-frames").and_then(|s| s.parse().ok()).unwrap_or(0),
             mpv_lib: get("mpv-lib").map(Into::into),
+            holo_ffmpeg_lib: get("ffmpeg-lib").map(Into::into),
             size: (w, h),
             app_scales: false,
             give_way: holo_rtx_player::engine::GiveWay::default(),

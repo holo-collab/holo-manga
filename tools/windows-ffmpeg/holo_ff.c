@@ -1,0 +1,849 @@
+#include "holo_ff.h"
+
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/channel_layout.h>
+#include <libavutil/dict.h>
+#include <libavutil/error.h>
+#include <libavutil/frame.h>
+#include <libavutil/imgutils.h>
+#include <libavutil/mathematics.h>
+#include <libavutil/mem.h>
+#include <libavutil/pixdesc.h>
+#include <libswresample/swresample.h>
+#include <libswscale/swscale.h>
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+typedef long LONG;
+#endif
+
+#define MAX_AUDIO_TRACKS 64
+#define MAX_SUB_TRACKS   64
+#define MAX_ATTACHMENTS  128
+
+typedef struct {
+    int32_t stream_idx;
+    int32_t id;
+    int32_t is_default;
+    int32_t is_ass;
+    char lang[16];
+    char title[128];
+    char codec[32];
+} TrackSlot;
+
+typedef struct {
+    char name[256];
+    const uint8_t* data;
+    int32_t len;
+} AttachSlot;
+
+struct HoloFf {
+    volatile LONG aborted;
+    AVFormatContext* fmt;
+    int audio_only;
+
+    int video_idx;
+    int video_is_av1;
+    AVCodecContext* vdec;
+    char video_codec[32];
+
+    TrackSlot audio_tracks[MAX_AUDIO_TRACKS];
+    int num_audio;
+    int selected_audio_id;
+    int selected_audio_idx;
+    AVCodecContext* adec;
+    SwrContext* swr;
+    int swr_rate;
+    int swr_fmt;
+    AVChannelLayout swr_ch;
+    int swr_init;
+
+    TrackSlot sub_tracks[MAX_SUB_TRACKS];
+    int num_sub;
+    int selected_sub_id;
+
+    AttachSlot attachments[MAX_ATTACHMENTS];
+    int num_attachments;
+
+    AVPacket* pkt;
+    AVFrame* vframe;
+    AVFrame* sw_frame;
+    AVFrame* aframe;
+    struct SwsContext* sws;
+    int sws_w, sws_h, sws_src_fmt, sws_dst_fmt;
+
+    float* pcm_buf;
+    int pcm_cap_floats;
+
+    uint8_t* pkt_buf;
+    int pkt_buf_cap;
+
+    int flushing_v;
+    int flushing_a;
+    int eof_input;
+    int has_buffered_av_pkt;
+    AVPacket* pending_pkt;
+};
+
+static void set_err(char* err, int err_len, const char* msg) {
+    if (!err || err_len <= 0) return;
+    if (!msg) msg = "unknown error";
+    snprintf(err, (size_t)err_len, "%s", msg);
+}
+
+static void set_av_err(char* err, int err_len, const char* prefix, int code) {
+    if (!err || err_len <= 0) return;
+    char buf[256];
+    av_strerror(code, buf, sizeof(buf));
+    snprintf(err, (size_t)err_len, "%s: %s", prefix, buf);
+}
+
+static void copy_str(char* dst, size_t cap, const char* src) {
+    if (!dst || cap == 0) return;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    snprintf(dst, cap, "%s", src);
+}
+
+static int ci_ends_with(const char* s, const char* suf) {
+    if (!s || !suf) return 0;
+    size_t sl = strlen(s), xl = strlen(suf);
+    if (sl < xl) return 0;
+    s += sl - xl;
+    for (size_t i = 0; i < xl; i++) {
+        if (tolower((unsigned char)s[i]) != tolower((unsigned char)suf[i])) return 0;
+    }
+    return 1;
+}
+
+static int ci_contains(const char* s, const char* needle) {
+    if (!s || !needle || !*needle) return 0;
+    size_t nl = strlen(needle);
+    for (; *s; s++) {
+        size_t i = 0;
+        while (i < nl && s[i] && tolower((unsigned char)s[i]) == tolower((unsigned char)needle[i])) i++;
+        if (i == nl) return 1;
+    }
+    return 0;
+}
+
+static int interrupt_cb(void* opaque) {
+    HoloFf* ctx = (HoloFf*)opaque;
+    if (!ctx) return 0;
+#ifdef _WIN32
+    return InterlockedCompareExchange(&ctx->aborted, 0, 0) != 0;
+#else
+    return __atomic_load_n(&ctx->aborted, __ATOMIC_SEQ_CST) != 0;
+#endif
+}
+
+const char* holo_ff_version(void) {
+    return "HOLO-FFMPEG-LGPL -Dgpl=false ffmpeg-7.1.1";
+}
+
+static void free_swr(HoloFf* ctx) {
+    if (ctx->swr) {
+        swr_free(&ctx->swr);
+    }
+    if (ctx->swr_init) {
+        av_channel_layout_uninit(&ctx->swr_ch);
+        ctx->swr_init = 0;
+    }
+}
+
+static int open_decoder_for_stream(AVFormatContext* fmt, int idx, AVCodecContext** out_dec, char* err, int err_len) {
+    if (idx < 0 || (unsigned)idx >= fmt->nb_streams) return -1;
+    AVStream* st = fmt->streams[idx];
+    const AVCodec* dec = avcodec_find_decoder(st->codecpar->codec_id);
+    if (!dec) {
+        const char* name = avcodec_get_name(st->codecpar->codec_id);
+        char msg[160];
+        snprintf(msg, sizeof(msg), "no decoder for %s", name ? name : "codec");
+        set_err(err, err_len, msg);
+        return -1;
+    }
+    AVCodecContext* c = avcodec_alloc_context3(dec);
+    if (!c) {
+        set_err(err, err_len, "avcodec_alloc_context3 failed");
+        return -1;
+    }
+    int r = avcodec_parameters_to_context(c, st->codecpar);
+    if (r < 0) {
+        avcodec_free_context(&c);
+        set_av_err(err, err_len, "avcodec_parameters_to_context", r);
+        return -1;
+    }
+    c->pkt_timebase = st->time_base;
+    c->thread_count = 0;
+    if (st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
+        c->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+    }
+    r = avcodec_open2(c, dec, NULL);
+    if (r < 0) {
+        avcodec_free_context(&c);
+        set_av_err(err, err_len, "avcodec_open2", r);
+        return -1;
+    }
+    *out_dec = c;
+    return 0;
+}
+
+static void apply_audio_discard(HoloFf* ctx) {
+    for (int i = 0; i < ctx->num_audio; i++) {
+        int idx = ctx->audio_tracks[i].stream_idx;
+        if (idx >= 0 && (unsigned)idx < ctx->fmt->nb_streams) {
+            ctx->fmt->streams[idx]->discard =
+                (ctx->audio_tracks[i].id == ctx->selected_audio_id) ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
+        }
+    }
+}
+
+static int64_t ts_to_ms(int64_t ts, AVRational tb) {
+    if (ts == AV_NOPTS_VALUE) return 0;
+    return av_rescale_q(ts, tb, (AVRational){1, 1000});
+}
+
+static int is_http_url(const char* url) {
+    if (!url) return 0;
+    return strncmp(url, "http://", 7) == 0 || strncmp(url, "https://", 8) == 0;
+}
+
+HoloFf* holo_ff_open(const char* url, const char* headers_crlf, const char* user_agent,
+                     const char* referer, int64_t start_ms, int audio_only,
+                     char* err, int err_len) {
+    if (!url || !*url) {
+        set_err(err, err_len, "empty url");
+        return NULL;
+    }
+
+    avformat_network_init();
+
+    HoloFf* ctx = (HoloFf*)calloc(1, sizeof(HoloFf));
+    if (!ctx) {
+        set_err(err, err_len, "out of memory");
+        return NULL;
+    }
+    ctx->audio_only = audio_only ? 1 : 0;
+    ctx->video_idx = -1;
+    ctx->selected_audio_idx = -1;
+
+    ctx->pkt = av_packet_alloc();
+    ctx->pending_pkt = av_packet_alloc();
+    ctx->vframe = av_frame_alloc();
+    ctx->sw_frame = av_frame_alloc();
+    ctx->aframe = av_frame_alloc();
+    if (!ctx->pkt || !ctx->pending_pkt || !ctx->vframe || !ctx->sw_frame || !ctx->aframe) {
+        set_err(err, err_len, "frame/packet alloc failed");
+        holo_ff_close(ctx);
+        return NULL;
+    }
+
+    ctx->fmt = avformat_alloc_context();
+    if (!ctx->fmt) {
+        set_err(err, err_len, "avformat_alloc_context failed");
+        holo_ff_close(ctx);
+        return NULL;
+    }
+    ctx->fmt->interrupt_callback.callback = interrupt_cb;
+    ctx->fmt->interrupt_callback.opaque = ctx;
+
+    AVDictionary* opts = NULL;
+    if (is_http_url(url)) {
+        av_dict_set(&opts, "reconnect", "1", 0);
+        av_dict_set(&opts, "reconnect_streamed", "1", 0);
+        av_dict_set(&opts, "reconnect_delay_max", "5", 0);
+        av_dict_set(&opts, "rw_timeout", "15000000", 0);
+        av_dict_set(&opts, "timeout", "15000000", 0);
+        if (user_agent && *user_agent) {
+            av_dict_set(&opts, "user_agent", user_agent, 0);
+        }
+        if (referer && *referer) {
+            av_dict_set(&opts, "referer", referer, 0);
+        }
+        if (headers_crlf && *headers_crlf) {
+            size_t hl = strlen(headers_crlf);
+            if (hl >= 2 && headers_crlf[hl - 2] == '\r' && headers_crlf[hl - 1] == '\n') {
+                av_dict_set(&opts, "headers", headers_crlf, 0);
+            } else {
+                char* hbuf = (char*)malloc(hl + 3);
+                if (hbuf) {
+                    memcpy(hbuf, headers_crlf, hl);
+                    hbuf[hl] = '\r';
+                    hbuf[hl + 1] = '\n';
+                    hbuf[hl + 2] = '\0';
+                    av_dict_set(&opts, "headers", hbuf, 0);
+                    free(hbuf);
+                }
+            }
+        }
+    }
+
+    int r = avformat_open_input(&ctx->fmt, url, NULL, &opts);
+    av_dict_free(&opts);
+    if (r < 0) {
+        set_av_err(err, err_len, "open failed", r);
+        holo_ff_close(ctx);
+        return NULL;
+    }
+
+    r = avformat_find_stream_info(ctx->fmt, NULL);
+    if (r < 0) {
+        set_av_err(err, err_len, "stream info failed", r);
+        holo_ff_close(ctx);
+        return NULL;
+    }
+
+    if (!ctx->audio_only) {
+        int best_v = av_find_best_stream(ctx->fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
+        if (best_v >= 0) {
+            AVStream* vst = ctx->fmt->streams[best_v];
+            if (!(vst->disposition & AV_DISPOSITION_ATTACHED_PIC)) {
+                ctx->video_idx = best_v;
+                const char* cname = avcodec_get_name(vst->codecpar->codec_id);
+                copy_str(ctx->video_codec, sizeof(ctx->video_codec), cname);
+                if (vst->codecpar->codec_id == AV_CODEC_ID_AV1) {
+                    ctx->video_is_av1 = 1;
+                } else {
+                    if (open_decoder_for_stream(ctx->fmt, best_v, &ctx->vdec, err, err_len) < 0) {
+                        holo_ff_close(ctx);
+                        return NULL;
+                    }
+                }
+            }
+        }
+    }
+
+    int def_audio = -1;
+    int first_sub = -1;
+    int def_sub = -1;
+
+    for (unsigned i = 0; i < ctx->fmt->nb_streams; i++) {
+        AVStream* st = ctx->fmt->streams[i];
+        AVDictionaryEntry* lang_e = av_dict_get(st->metadata, "language", NULL, 0);
+        AVDictionaryEntry* title_e = av_dict_get(st->metadata, "title", NULL, 0);
+        AVDictionaryEntry* fname_e = av_dict_get(st->metadata, "filename", NULL, 0);
+        AVDictionaryEntry* mime_e = av_dict_get(st->metadata, "mimetype", NULL, 0);
+
+        if (st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO && ctx->num_audio < MAX_AUDIO_TRACKS) {
+            TrackSlot* t = &ctx->audio_tracks[ctx->num_audio];
+            t->stream_idx = (int32_t)i;
+            t->id = ctx->num_audio + 1;
+            t->is_default = (st->disposition & AV_DISPOSITION_DEFAULT) ? 1 : 0;
+            copy_str(t->lang, sizeof(t->lang), lang_e ? lang_e->value : "");
+            copy_str(t->title, sizeof(t->title), title_e ? title_e->value : "");
+            copy_str(t->codec, sizeof(t->codec), avcodec_get_name(st->codecpar->codec_id));
+            if (def_audio < 0 && t->is_default) def_audio = t->id;
+            ctx->num_audio++;
+        } else if (st->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE && ctx->num_sub < MAX_SUB_TRACKS) {
+            TrackSlot* t = &ctx->sub_tracks[ctx->num_sub];
+            t->stream_idx = (int32_t)i;
+            t->id = ctx->num_sub + 1;
+            t->is_default = (st->disposition & AV_DISPOSITION_DEFAULT) ? 1 : 0;
+            t->is_ass = (st->codecpar->codec_id == AV_CODEC_ID_ASS || st->codecpar->codec_id == AV_CODEC_ID_SSA) ? 1 : 0;
+            copy_str(t->lang, sizeof(t->lang), lang_e ? lang_e->value : "");
+            copy_str(t->title, sizeof(t->title), title_e ? title_e->value : "");
+            copy_str(t->codec, sizeof(t->codec), avcodec_get_name(st->codecpar->codec_id));
+            if (first_sub < 0) first_sub = t->id;
+            if (def_sub < 0 && t->is_default) def_sub = t->id;
+            ctx->num_sub++;
+        } else if (st->codecpar->codec_type == AVMEDIA_TYPE_ATTACHMENT && ctx->num_attachments < MAX_ATTACHMENTS) {
+            const char* fname = fname_e ? fname_e->value : "";
+            const char* mime = mime_e ? mime_e->value : "";
+            int is_font = ci_ends_with(fname, ".ttf") || ci_ends_with(fname, ".otf") || ci_ends_with(fname, ".ttc") ||
+                          ci_contains(mime, "font") || ci_contains(mime, "truetype") || ci_contains(mime, "opentype");
+            if (is_font && st->codecpar->extradata && st->codecpar->extradata_size > 0) {
+                AttachSlot* a = &ctx->attachments[ctx->num_attachments++];
+                copy_str(a->name, sizeof(a->name), *fname ? fname : "embedded.ttf");
+                a->data = st->codecpar->extradata;
+                a->len = st->codecpar->extradata_size;
+            }
+        } else if ((int)i != ctx->video_idx) {
+            st->discard = AVDISCARD_ALL;
+        }
+    }
+
+    if (ctx->num_audio > 0) {
+        int pick = (def_audio > 0) ? def_audio : ctx->audio_tracks[0].id;
+        char aerr[256];
+        if (holo_ff_select_audio(ctx, pick) < 0) {
+            set_err(aerr, sizeof(aerr), "audio open failed");
+            // Keep going cleanly even if an obscure audio track fails to open
+            ctx->selected_audio_id = 0;
+            ctx->selected_audio_idx = -1;
+        }
+    }
+    ctx->selected_sub_id = (def_sub > 0) ? def_sub : ((first_sub > 0) ? first_sub : 0);
+
+    if (start_ms > 0) {
+        holo_ff_seek(ctx, start_ms);
+    }
+
+    return ctx;
+}
+
+void holo_ff_abort(HoloFf* ctx) {
+    if (!ctx) return;
+#ifdef _WIN32
+    InterlockedExchange(&ctx->aborted, 1);
+#else
+    __atomic_store_n(&ctx->aborted, 1, __ATOMIC_SEQ_CST);
+#endif
+}
+
+void holo_ff_close(HoloFf* ctx) {
+    if (!ctx) return;
+    holo_ff_abort(ctx);
+    free_swr(ctx);
+    if (ctx->sws) sws_freeContext(ctx->sws);
+    if (ctx->vdec) avcodec_free_context(&ctx->vdec);
+    if (ctx->adec) avcodec_free_context(&ctx->adec);
+    if (ctx->pkt) av_packet_free(&ctx->pkt);
+    if (ctx->pending_pkt) av_packet_free(&ctx->pending_pkt);
+    if (ctx->vframe) av_frame_free(&ctx->vframe);
+    if (ctx->sw_frame) av_frame_free(&ctx->sw_frame);
+    if (ctx->aframe) av_frame_free(&ctx->aframe);
+    if (ctx->fmt) avformat_close_input(&ctx->fmt);
+    free(ctx->pcm_buf);
+    free(ctx->pkt_buf);
+    free(ctx);
+}
+
+int holo_ff_info(HoloFf* ctx, HoloFfInfo* out) {
+    if (!ctx || !ctx->fmt || !out) return -1;
+    memset(out, 0, sizeof(*out));
+    if (ctx->fmt->duration != AV_NOPTS_VALUE && ctx->fmt->duration > 0) {
+        out->dur_ms = ctx->fmt->duration / (AV_TIME_BASE / 1000);
+    }
+    if (ctx->video_idx >= 0) {
+        AVStream* st = ctx->fmt->streams[ctx->video_idx];
+        out->w = st->codecpar->width;
+        out->h = st->codecpar->height;
+        AVRational r = av_guess_frame_rate(ctx->fmt, st, NULL);
+        if (r.num > 0 && r.den > 0) {
+            out->fps = av_q2d(r);
+        }
+    }
+    out->video_is_av1 = ctx->video_is_av1;
+    out->num_audio = ctx->num_audio;
+    out->num_sub = ctx->num_sub;
+    out->num_attachments = ctx->num_attachments;
+    out->selected_audio_id = ctx->selected_audio_id;
+    out->selected_sub_id = ctx->selected_sub_id;
+    copy_str(out->video_codec, sizeof(out->video_codec), ctx->video_codec);
+    return 0;
+}
+
+int holo_ff_track(HoloFf* ctx, int kind, int idx, HoloFfTrack* out) {
+    if (!ctx || !ctx->fmt || !out) return -1;
+    TrackSlot* list = NULL;
+    int count = 0;
+    if (kind == HOLO_FF_TRACK_AUDIO) {
+        list = ctx->audio_tracks;
+        count = ctx->num_audio;
+    } else if (kind == HOLO_FF_TRACK_SUB) {
+        list = ctx->sub_tracks;
+        count = ctx->num_sub;
+    } else {
+        return -1;
+    }
+    if (idx < 0 || idx >= count) return -1;
+    TrackSlot* t = &list[idx];
+    AVStream* st = ctx->fmt->streams[t->stream_idx];
+    memset(out, 0, sizeof(*out));
+    out->id = t->id;
+    out->is_default = t->is_default;
+    out->is_ass = t->is_ass;
+    out->extradata = st->codecpar->extradata;
+    out->extradata_len = st->codecpar->extradata ? st->codecpar->extradata_size : 0;
+    copy_str(out->lang, sizeof(out->lang), t->lang);
+    copy_str(out->title, sizeof(out->title), t->title);
+    copy_str(out->codec, sizeof(out->codec), t->codec);
+    return 0;
+}
+
+int holo_ff_attachment(HoloFf* ctx, int idx, const char** name, const uint8_t** data, int* len) {
+    if (!ctx || idx < 0 || idx >= ctx->num_attachments) return -1;
+    if (name) *name = ctx->attachments[idx].name;
+    if (data) *data = ctx->attachments[idx].data;
+    if (len) *len = ctx->attachments[idx].len;
+    return 0;
+}
+
+int holo_ff_select_audio(HoloFf* ctx, int audio_id) {
+    if (!ctx || !ctx->fmt) return -1;
+    if (ctx->adec) avcodec_free_context(&ctx->adec);
+    free_swr(ctx);
+    ctx->selected_audio_id = 0;
+    ctx->selected_audio_idx = -1;
+    if (audio_id <= 0) {
+        apply_audio_discard(ctx);
+        return 0;
+    }
+    for (int i = 0; i < ctx->num_audio; i++) {
+        if (ctx->audio_tracks[i].id == audio_id) {
+            char err[128];
+            if (open_decoder_for_stream(ctx->fmt, ctx->audio_tracks[i].stream_idx, &ctx->adec, err, sizeof(err)) < 0) {
+                apply_audio_discard(ctx);
+                return -1;
+            }
+            ctx->selected_audio_id = audio_id;
+            ctx->selected_audio_idx = ctx->audio_tracks[i].stream_idx;
+            apply_audio_discard(ctx);
+            return 0;
+        }
+    }
+    apply_audio_discard(ctx);
+    return -1;
+}
+
+int holo_ff_select_sub(HoloFf* ctx, int sub_id) {
+    if (!ctx) return -1;
+    if (sub_id <= 0) {
+        ctx->selected_sub_id = 0;
+        return 0;
+    }
+    for (int i = 0; i < ctx->num_sub; i++) {
+        if (ctx->sub_tracks[i].id == sub_id) {
+            ctx->selected_sub_id = sub_id;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int holo_ff_seek(HoloFf* ctx, int64_t target_ms) {
+    if (!ctx || !ctx->fmt) return -1;
+    if (target_ms < 0) target_ms = 0;
+    int64_t ts = target_ms * (AV_TIME_BASE / 1000);
+    int r = av_seek_frame(ctx->fmt, -1, ts, AVSEEK_FLAG_BACKWARD);
+    if (r < 0) {
+        r = av_seek_frame(ctx->fmt, -1, ts, 0);
+    }
+    if (r < 0) return -1;
+    av_packet_unref(ctx->pkt);
+    av_packet_unref(ctx->pending_pkt);
+    av_frame_unref(ctx->vframe);
+    av_frame_unref(ctx->aframe);
+    ctx->has_buffered_av_pkt = 0;
+    if (ctx->vdec) avcodec_flush_buffers(ctx->vdec);
+    if (ctx->adec) avcodec_flush_buffers(ctx->adec);
+    free_swr(ctx);
+    ctx->flushing_v = 0;
+    ctx->flushing_a = 0;
+    ctx->eof_input = 0;
+    return 0;
+}
+
+static int ensure_sw_frame(HoloFf* ctx, AVFrame* src, AVFrame** out_frame) {
+    int src_fmt = src->format;
+    if ((src_fmt == AV_PIX_FMT_YUV420P || src_fmt == AV_PIX_FMT_YUVJ420P || src_fmt == AV_PIX_FMT_YUV420P10LE) &&
+        src->linesize[0] > 0 && src->linesize[1] > 0 && src->linesize[2] > 0) {
+        *out_frame = src;
+        return 0;
+    }
+    const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get((enum AVPixelFormat)src_fmt);
+    int is_hi = desc && desc->comp[0].depth > 8;
+    int dst_fmt = is_hi ? AV_PIX_FMT_YUV420P10LE : AV_PIX_FMT_YUV420P;
+
+    if (!ctx->sws || ctx->sws_w != src->width || ctx->sws_h != src->height ||
+        ctx->sws_src_fmt != src_fmt || ctx->sws_dst_fmt != dst_fmt) {
+        if (ctx->sws) sws_freeContext(ctx->sws);
+        ctx->sws = sws_getContext(src->width, src->height, (enum AVPixelFormat)src_fmt,
+                                  src->width, src->height, (enum AVPixelFormat)dst_fmt,
+                                  SWS_BILINEAR, NULL, NULL, NULL);
+        if (!ctx->sws) return -1;
+        ctx->sws_w = src->width;
+        ctx->sws_h = src->height;
+        ctx->sws_src_fmt = src_fmt;
+        ctx->sws_dst_fmt = dst_fmt;
+        av_frame_unref(ctx->sw_frame);
+        ctx->sw_frame->format = dst_fmt;
+        ctx->sw_frame->width = src->width;
+        ctx->sw_frame->height = src->height;
+        if (av_frame_get_buffer(ctx->sw_frame, 32) < 0) return -1;
+    }
+    if (av_frame_make_writable(ctx->sw_frame) < 0) return -1;
+    sws_scale(ctx->sws, (const uint8_t* const*)src->data, src->linesize, 0, src->height,
+              ctx->sw_frame->data, ctx->sw_frame->linesize);
+    ctx->sw_frame->pts = src->pts;
+    ctx->sw_frame->best_effort_timestamp = src->best_effort_timestamp;
+    ctx->sw_frame->colorspace = src->colorspace;
+    ctx->sw_frame->color_range = src->color_range;
+    *out_frame = ctx->sw_frame;
+    return 0;
+}
+
+static void emit_video_frame(HoloFf* ctx, AVFrame* f, HoloFfEvent* out) {
+    memset(out, 0, sizeof(*out));
+    out->kind = HOLO_FF_EVENT_VIDEO_YUV;
+    AVStream* st = ctx->fmt->streams[ctx->video_idx];
+    int64_t pts = (f->best_effort_timestamp != AV_NOPTS_VALUE) ? f->best_effort_timestamp : f->pts;
+    out->pts_ms = ts_to_ms(pts, st->time_base);
+    out->w = f->width;
+    out->h = f->height;
+    out->uv_w = (f->width + 1) / 2;
+    out->uv_h = (f->height + 1) / 2;
+    int is_10 = (f->format == AV_PIX_FMT_YUV420P10LE);
+    out->bpc = is_10 ? 10 : 8;
+    out->bt2020 = (f->colorspace == AVCOL_SPC_BT2020_NCL || f->colorspace == AVCOL_SPC_BT2020_CL) ? 1 : 0;
+    out->full_range = (f->color_range == AVCOL_RANGE_JPEG || f->format == AV_PIX_FMT_YUVJ420P) ? 1 : 0;
+    out->y_stride_px = is_10 ? (f->linesize[0] / 2) : f->linesize[0];
+    out->uv_stride_px = is_10 ? (f->linesize[1] / 2) : f->linesize[1];
+    out->y = f->data[0];
+    out->u = f->data[1];
+    out->v = f->data[2];
+}
+
+static int ensure_swr(HoloFf* ctx, AVFrame* af) {
+    if (ctx->swr && ctx->swr_rate == af->sample_rate && ctx->swr_fmt == af->format &&
+        av_channel_layout_compare(&ctx->swr_ch, &af->ch_layout) == 0) {
+        return 0;
+    }
+    free_swr(ctx);
+    AVChannelLayout out_ch;
+    av_channel_layout_default(&out_ch, 2);
+    AVChannelLayout in_ch = af->ch_layout;
+    AVChannelLayout fallback_ch;
+    int used_fallback = 0;
+    if (in_ch.nb_channels <= 0) {
+        av_channel_layout_default(&fallback_ch, 2);
+        in_ch = fallback_ch;
+        used_fallback = 1;
+    }
+    int r = swr_alloc_set_opts2(&ctx->swr, &out_ch, AV_SAMPLE_FMT_FLT, 48000,
+                                &in_ch, (enum AVSampleFormat)af->format, af->sample_rate > 0 ? af->sample_rate : 48000,
+                                0, NULL);
+    av_channel_layout_uninit(&out_ch);
+    if (used_fallback) av_channel_layout_uninit(&fallback_ch);
+    if (r < 0 || !ctx->swr) return -1;
+    if (swr_init(ctx->swr) < 0) {
+        swr_free(&ctx->swr);
+        return -1;
+    }
+    if (av_channel_layout_copy(&ctx->swr_ch, &af->ch_layout) < 0) {
+        swr_free(&ctx->swr);
+        return -1;
+    }
+    ctx->swr_init = 1;
+    ctx->swr_rate = af->sample_rate;
+    ctx->swr_fmt = af->format;
+    return 0;
+}
+
+static int emit_audio_frame(HoloFf* ctx, AVFrame* af, HoloFfEvent* out) {
+    if (ensure_swr(ctx, af) < 0) return -1;
+    int max_out = swr_get_out_samples(ctx->swr, af->nb_samples);
+    if (max_out < 0) return -1;
+    max_out += 64;
+    int need_floats = max_out * 2;
+    if (need_floats > ctx->pcm_cap_floats) {
+        float* nb = (float*)realloc(ctx->pcm_buf, (size_t)need_floats * sizeof(float));
+        if (!nb) return -1;
+        ctx->pcm_buf = nb;
+        ctx->pcm_cap_floats = need_floats;
+    }
+    uint8_t* dst_ptr = (uint8_t*)ctx->pcm_buf;
+    int converted = swr_convert(ctx->swr, &dst_ptr, max_out,
+                                (const uint8_t* const*)af->extended_data, af->nb_samples);
+    if (converted < 0) return -1;
+    memset(out, 0, sizeof(*out));
+    out->kind = HOLO_FF_EVENT_AUDIO_PCM;
+    AVStream* st = ctx->fmt->streams[ctx->selected_audio_idx];
+    int64_t pts = (af->best_effort_timestamp != AV_NOPTS_VALUE) ? af->best_effort_timestamp : af->pts;
+    out->pts_ms = ts_to_ms(pts, st->time_base);
+    out->data = (const uint8_t*)ctx->pcm_buf;
+    out->data_len = converted * 2 * (int)sizeof(float);
+    out->audio_frames = converted;
+    return 0;
+}
+
+static int copy_pkt_data(HoloFf* ctx, const uint8_t* src, int len) {
+    if (len < 0) return -1;
+    if (len > ctx->pkt_buf_cap) {
+        int cap = len + 256;
+        uint8_t* b = (uint8_t*)realloc(ctx->pkt_buf, (size_t)cap);
+        if (!b) return -1;
+        ctx->pkt_buf = b;
+        ctx->pkt_buf_cap = cap;
+    }
+    if (len > 0) memcpy(ctx->pkt_buf, src, (size_t)len);
+    return 0;
+}
+
+int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
+    if (!ctx || !ctx->fmt || !out) return -1;
+    // Release any previous zero-copy video frame whose pointers were valid until this call.
+    av_frame_unref(ctx->vframe);
+
+    for (;;) {
+        if (interrupt_cb(ctx)) {
+            set_err(err, err_len, "aborted");
+            memset(out, 0, sizeof(*out));
+            out->kind = HOLO_FF_EVENT_ERROR;
+            return -1;
+        }
+
+        // 1. Drain any ready decoded video frames first.
+        if (ctx->vdec) {
+            int r = avcodec_receive_frame(ctx->vdec, ctx->vframe);
+            if (r == 0) {
+                AVFrame* ready = NULL;
+                if (ensure_sw_frame(ctx, ctx->vframe, &ready) < 0) {
+                    av_frame_unref(ctx->vframe);
+                    set_err(err, err_len, "pixel format conversion failed");
+                    out->kind = HOLO_FF_EVENT_ERROR;
+                    return -1;
+                }
+                emit_video_frame(ctx, ready, out);
+                return 0;
+            } else if (r != AVERROR(EAGAIN) && r != AVERROR_EOF) {
+                av_frame_unref(ctx->vframe);
+                set_av_err(err, err_len, "video decode", r);
+                out->kind = HOLO_FF_EVENT_ERROR;
+                return -1;
+            }
+        }
+
+        // 2. Drain any ready decoded audio frames.
+        if (ctx->adec) {
+            int r = avcodec_receive_frame(ctx->adec, ctx->aframe);
+            if (r == 0) {
+                int er = emit_audio_frame(ctx, ctx->aframe, out);
+                av_frame_unref(ctx->aframe);
+                if (er < 0) {
+                    set_err(err, err_len, "audio resample failed");
+                    out->kind = HOLO_FF_EVENT_ERROR;
+                    return -1;
+                }
+                if (out->audio_frames > 0) return 0;
+                continue;
+            } else if (r != AVERROR(EAGAIN) && r != AVERROR_EOF) {
+                av_frame_unref(ctx->aframe);
+                set_av_err(err, err_len, "audio decode", r);
+                out->kind = HOLO_FF_EVENT_ERROR;
+                return -1;
+            }
+        }
+
+        // 3. If EOF was reached and both decoders finished draining, emit EOF.
+        if (ctx->eof_input) {
+            memset(out, 0, sizeof(*out));
+            out->kind = HOLO_FF_EVENT_EOF;
+            return 0;
+        }
+
+        // 4. Re-submit buffered packet if decoder previously returned EAGAIN.
+        if (!ctx->has_buffered_av_pkt) {
+            int r = av_read_frame(ctx->fmt, ctx->pkt);
+            if (r == AVERROR_EOF) {
+                ctx->eof_input = 1;
+                if (ctx->vdec && !ctx->flushing_v) {
+                    avcodec_send_packet(ctx->vdec, NULL);
+                    ctx->flushing_v = 1;
+                }
+                if (ctx->adec && !ctx->flushing_a) {
+                    avcodec_send_packet(ctx->adec, NULL);
+                    ctx->flushing_a = 1;
+                }
+                continue;
+            } else if (r < 0) {
+                set_av_err(err, err_len, "read error", r);
+                out->kind = HOLO_FF_EVENT_ERROR;
+                return -1;
+            }
+        } else {
+            av_packet_move_ref(ctx->pkt, ctx->pending_pkt);
+            ctx->has_buffered_av_pkt = 0;
+        }
+
+        int sidx = ctx->pkt->stream_index;
+
+        if (sidx == ctx->video_idx) {
+            if (ctx->video_is_av1) {
+                if (copy_pkt_data(ctx, ctx->pkt->data, ctx->pkt->size) < 0) {
+                    av_packet_unref(ctx->pkt);
+                    set_err(err, err_len, "oom");
+                    out->kind = HOLO_FF_EVENT_ERROR;
+                    return -1;
+                }
+                AVStream* st = ctx->fmt->streams[ctx->video_idx];
+                memset(out, 0, sizeof(*out));
+                out->kind = HOLO_FF_EVENT_VIDEO_AV1;
+                int64_t pts = (ctx->pkt->pts != AV_NOPTS_VALUE) ? ctx->pkt->pts : ctx->pkt->dts;
+                out->pts_ms = ts_to_ms(pts, st->time_base);
+                out->data = ctx->pkt_buf;
+                out->data_len = ctx->pkt->size;
+                av_packet_unref(ctx->pkt);
+                return 0;
+            } else if (ctx->vdec) {
+                int sr = avcodec_send_packet(ctx->vdec, ctx->pkt);
+                if (sr == AVERROR(EAGAIN)) {
+                    av_packet_move_ref(ctx->pending_pkt, ctx->pkt);
+                    ctx->has_buffered_av_pkt = 1;
+                } else {
+                    av_packet_unref(ctx->pkt);
+                }
+                continue;
+            }
+        } else if (sidx == ctx->selected_audio_idx && ctx->adec) {
+            int sr = avcodec_send_packet(ctx->adec, ctx->pkt);
+            if (sr == AVERROR(EAGAIN)) {
+                av_packet_move_ref(ctx->pending_pkt, ctx->pkt);
+                ctx->has_buffered_av_pkt = 1;
+            } else {
+                av_packet_unref(ctx->pkt);
+            }
+            continue;
+        } else {
+            // Check subtitle streams (keep all sub tracks demuxed for instant switch).
+            TrackSlot* sub = NULL;
+            for (int i = 0; i < ctx->num_sub; i++) {
+                if (ctx->sub_tracks[i].stream_idx == sidx) {
+                    sub = &ctx->sub_tracks[i];
+                    break;
+                }
+            }
+            if (sub && ctx->pkt->data && ctx->pkt->size > 0) {
+                AVStream* st = ctx->fmt->streams[sidx];
+                const uint8_t* ptr = ctx->pkt->data;
+                int len = ctx->pkt->size;
+                if (st->codecpar->codec_id == AV_CODEC_ID_MOV_TEXT && len >= 2) {
+                    int tlen = ((int)ptr[0] << 8) | (int)ptr[1];
+                    if (tlen <= len - 2) {
+                        ptr += 2;
+                        len = tlen;
+                    }
+                }
+                if (copy_pkt_data(ctx, ptr, len) < 0) {
+                    av_packet_unref(ctx->pkt);
+                    set_err(err, err_len, "oom");
+                    out->kind = HOLO_FF_EVENT_ERROR;
+                    return -1;
+                }
+                memset(out, 0, sizeof(*out));
+                out->kind = HOLO_FF_EVENT_SUB_PKT;
+                out->track_id = sub->id;
+                out->is_ass = sub->is_ass;
+                int64_t pts = (ctx->pkt->pts != AV_NOPTS_VALUE) ? ctx->pkt->pts : ctx->pkt->dts;
+                out->pts_ms = ts_to_ms(pts, st->time_base);
+                out->dur_ms = (ctx->pkt->duration > 0) ? ts_to_ms(ctx->pkt->duration, st->time_base) : 3000;
+                out->data = ctx->pkt_buf;
+                out->data_len = len;
+                av_packet_unref(ctx->pkt);
+                return 0;
+            }
+        }
+
+        av_packet_unref(ctx->pkt);
+    }
+}

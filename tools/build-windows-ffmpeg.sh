@@ -1,0 +1,151 @@
+#!/bin/bash
+# Cross-compiles a slim, standalone, decoder-only LGPL holo-ffmpeg.dll for Windows x64
+# using MinGW-w64 (win32 threads, static zlib, Windows Schannel TLS, no mingw runtime DLLs).
+#
+#   tools/build-windows-ffmpeg.sh [out-dll]
+#
+# Default output: ${HOLO_BUNDLE_CACHE:-$HOME/.cache/holo-bundle}/holo-ffmpeg.dll
+set -euo pipefail
+
+ZLIB_VER=1.3.1
+ZLIB_URL="https://github.com/madler/zlib/releases/download/v${ZLIB_VER}/zlib-${ZLIB_VER}.tar.gz"
+ZLIB_SHA256=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
+
+FFMPEG_VER=7.1.1
+FFMPEG_URL="https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VER}.tar.xz"
+FFMPEG_SHA256=733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CACHE="${HOLO_BUNDLE_CACHE:-$HOME/.cache/holo-bundle}"
+SRC_CACHE="$CACHE/src"
+WORK="${HOLO_WIN_FFMPEG_WORK:-$HOME/.cache/holo-win-ffmpeg-build}"
+OUT="${1:-$CACHE/holo-ffmpeg.dll}"
+
+mkdir -p "$SRC_CACHE" "$WORK" "$(dirname "$OUT")"
+
+command -v x86_64-w64-mingw32-gcc-win32 >/dev/null || { echo "missing x86_64-w64-mingw32-gcc-win32" >&2; exit 1; }
+command -v nasm >/dev/null || { echo "missing nasm" >&2; exit 1; }
+
+fetch() {
+    local url=$1 sha=$2 dest=$3
+    if [ ! -f "$dest" ]; then
+        echo "== downloading $(basename "$dest")"
+        curl -fsSL --max-time 600 -o "$dest.tmp" "$url"
+        mv -f "$dest.tmp" "$dest"
+    fi
+    echo "$sha  $dest" | sha256sum -c --quiet
+}
+
+ZLIB_TGZ="$SRC_CACHE/zlib-${ZLIB_VER}.tar.gz"
+FFMPEG_TXZ="$SRC_CACHE/ffmpeg-${FFMPEG_VER}.tar.xz"
+fetch "$ZLIB_URL" "$ZLIB_SHA256" "$ZLIB_TGZ"
+fetch "$FFMPEG_URL" "$FFMPEG_SHA256" "$FFMPEG_TXZ"
+
+ZLIB_PREFIX="$WORK/zlib-prefix"
+FF_PREFIX="$WORK/ffmpeg-prefix"
+
+if [ ! -f "$ZLIB_PREFIX/lib/libz.a" ]; then
+    echo "== building static zlib ${ZLIB_VER} for win64"
+    rm -rf "$WORK/zlib-${ZLIB_VER}" "$ZLIB_PREFIX"
+    tar -xzf "$ZLIB_TGZ" -C "$WORK"
+    (
+        cd "$WORK/zlib-${ZLIB_VER}"
+        make -f win32/Makefile.gcc \
+            PREFIX=x86_64-w64-mingw32- \
+            CC=x86_64-w64-mingw32-gcc-win32 \
+            AR=x86_64-w64-mingw32-ar \
+            RANLIB=x86_64-w64-mingw32-ranlib \
+            RC=x86_64-w64-mingw32-windres \
+            -j"$(nproc)" libz.a
+        mkdir -p "$ZLIB_PREFIX/lib" "$ZLIB_PREFIX/include"
+        cp libz.a "$ZLIB_PREFIX/lib/"
+        cp zlib.h zconf.h "$ZLIB_PREFIX/include/"
+    )
+fi
+
+if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}-ok" ]; then
+    echo "== building static LGPL FFmpeg ${FFMPEG_VER} for win64"
+    rm -rf "$WORK/ffmpeg-${FFMPEG_VER}" "$FF_PREFIX" "$WORK/.ffmpeg-${FFMPEG_VER}-ok"
+    tar -xf "$FFMPEG_TXZ" -C "$WORK"
+    (
+        cd "$WORK/ffmpeg-${FFMPEG_VER}"
+        ./configure \
+            --prefix="$FF_PREFIX" \
+            --arch=x86_64 \
+            --target-os=mingw32 \
+            --cross-prefix=x86_64-w64-mingw32- \
+            --cc=x86_64-w64-mingw32-gcc-win32 \
+            --cxx=x86_64-w64-mingw32-g++-win32 \
+            --enable-static \
+            --disable-shared \
+            --enable-w32threads \
+            --disable-pthreads \
+            --disable-gpl \
+            --disable-nonfree \
+            --disable-doc \
+            --disable-programs \
+            --disable-debug \
+            --disable-everything \
+            --disable-avdevice \
+            --disable-avfilter \
+            --disable-postproc \
+            --enable-avutil \
+            --enable-avcodec \
+            --enable-avformat \
+            --enable-swresample \
+            --enable-swscale \
+            --enable-zlib \
+            --enable-network \
+            --enable-schannel \
+            --enable-protocol=file,http,https,tls,tcp,udp,crypto,hls,data,pipe,subfile,async \
+            --enable-demuxer=matroska,mov,mpegts,hls,ogg,flac,mp3,wav,ass,srt,webvtt,concat,avi,flv,ivf,m4v,h264,hevc,aac,ac3,eac3,dts \
+            --enable-parser=h264,hevc,vp8,vp9,av1,aac,aac_latm,ac3,dca,flac,mpegaudio,opus,vorbis,mlp,mpeg4video,mpegvideo \
+            --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata,av1_frame_split,av1_metadata,vp9_superframe,null \
+            --enable-decoder=h264,hevc,vp8,vp9,mpeg4,mpeg2video,mpeg1video,mjpeg,png,webp,aac,aac_latm,opus,vorbis,mp3,mp3float,mp2,flac,ac3,eac3,dca,truehd,mlp,alac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_f64le,pcm_u8,pcm_alaw,pcm_mulaw,ass,ssa,subrip,srt,text,webvtt,movtext \
+            --extra-cflags="-O2 -ffunction-sections -fdata-sections -I$ZLIB_PREFIX/include" \
+            --extra-ldflags="-L$ZLIB_PREFIX/lib" \
+            | tee "$WORK/configure.log"
+        grep -q "^License: LGPL" "$WORK/configure.log" || { echo "FFmpeg not LGPL!" >&2; exit 1; }
+        grep -q "schannel" "$WORK/configure.log" || { echo "Schannel not enabled!" >&2; exit 1; }
+        make -j"$(nproc)"
+        make install
+        touch "$WORK/.ffmpeg-${FFMPEG_VER}-ok"
+    )
+fi
+
+echo "== linking $(basename "$OUT")"
+x86_64-w64-mingw32-gcc-win32 -shared -O2 -ffunction-sections -fdata-sections \
+    -I"$FF_PREFIX/include" -I"$ZLIB_PREFIX/include" \
+    "$ROOT/tools/windows-ffmpeg/holo_ff.c" \
+    "$FF_PREFIX/lib/libavformat.a" \
+    "$FF_PREFIX/lib/libavcodec.a" \
+    "$FF_PREFIX/lib/libswresample.a" \
+    "$FF_PREFIX/lib/libswscale.a" \
+    "$FF_PREFIX/lib/libavutil.a" \
+    "$ZLIB_PREFIX/lib/libz.a" \
+    -static-libgcc -Wl,--gc-sections -Wl,--exclude-libs,ALL -s \
+    -lws2_32 -lsecur32 -lcrypt32 -lbcrypt -lole32 -luuid \
+    -o "$OUT"
+
+echo "== verifying DLL imports and markers"
+IMPORTS=$(x86_64-w64-mingw32-objdump -p "$OUT" | grep "DLL Name:" || true)
+printf '%s\n' "$IMPORTS"
+if printf '%s\n' "$IMPORTS" | grep -qiE "winpthread|libgcc|libstdc|msvcp"; then
+    echo "ERROR: non-system runtime DLL dependency found!" >&2
+    exit 1
+fi
+grep -a -q "HOLO-FFMPEG-LGPL" "$OUT"
+grep -a -q -- "-Dgpl=false" "$OUT"
+
+RAW_BYTES=$(wc -c < "$OUT")
+ZIP_TMP=$(mktemp /tmp/holo-ff-zip.XXXXXX.zip)
+trap 'rm -f "$ZIP_TMP"' EXIT
+python3 - "$OUT" "$ZIP_TMP" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[2], 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+    z.write(sys.argv[1], 'holo-ffmpeg.dll')
+PY
+ZIP_BYTES=$(wc -c < "$ZIP_TMP")
+printf 'holo-ffmpeg.dll: raw=%s bytes (%.2f MiB), deflate=%s bytes (%.2f MiB)\n' \
+    "$RAW_BYTES" "$(python3 -c "print($RAW_BYTES/1048576)")" \
+    "$ZIP_BYTES" "$(python3 -c "print($ZIP_BYTES/1048576)")"

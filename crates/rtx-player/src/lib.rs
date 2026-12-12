@@ -5,7 +5,12 @@ pub mod cuda;
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub mod engine;
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+pub mod ff;
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+pub mod holo_backend;
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub mod mpv;
 pub mod page;
 pub mod subqueue;
 pub mod vfx;
+pub mod wasapi;

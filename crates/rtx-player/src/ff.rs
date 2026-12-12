@@ -1,0 +1,476 @@
+//! Runtime loader and safe Rust wrapper for our slim LGPL `holo-ffmpeg.dll`.
+//! Struct layouts match `tools/windows-ffmpeg/holo_ff.h`.
+
+use libloading::Library;
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+pub const HOLO_FF_EVENT_ERROR: i32 = -1;
+pub const HOLO_FF_EVENT_VIDEO_YUV: i32 = 1;
+pub const HOLO_FF_EVENT_VIDEO_AV1: i32 = 2;
+pub const HOLO_FF_EVENT_AUDIO_PCM: i32 = 3;
+pub const HOLO_FF_EVENT_SUB_PKT: i32 = 4;
+pub const HOLO_FF_EVENT_EOF: i32 = 5;
+
+pub const HOLO_FF_TRACK_AUDIO: i32 = 0;
+pub const HOLO_FF_TRACK_SUB: i32 = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RawInfo {
+    pub dur_ms: i64,
+    pub w: i32,
+    pub h: i32,
+    pub fps: f64,
+    pub video_is_av1: i32,
+    pub num_audio: i32,
+    pub num_sub: i32,
+    pub num_attachments: i32,
+    pub selected_audio_id: i32,
+    pub selected_sub_id: i32,
+    pub video_codec: [u8; 32],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RawTrack {
+    pub id: i32,
+    pub is_default: i32,
+    pub is_ass: i32,
+    pub extradata_len: i32,
+    pub extradata: *const u8,
+    pub lang: [u8; 16],
+    pub title: [u8; 128],
+    pub codec: [u8; 32],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RawEvent {
+    pub kind: i32,
+    pub track_id: i32,
+    pub pts_ms: i64,
+    pub dur_ms: i64,
+    pub w: i32,
+    pub h: i32,
+    pub uv_w: i32,
+    pub uv_h: i32,
+    pub bpc: i32,
+    pub bt2020: i32,
+    pub full_range: i32,
+    pub y_stride_px: i32,
+    pub uv_stride_px: i32,
+    pub pad0: i32,
+    pub y: *const u8,
+    pub u: *const u8,
+    pub v: *const u8,
+    pub data: *const u8,
+    pub data_len: i32,
+    pub audio_frames: i32,
+    pub is_ass: i32,
+    pub pad1: i32,
+}
+
+#[derive(Clone, Copy)]
+struct Calls {
+    version: unsafe extern "C" fn() -> *const c_char,
+    open: unsafe extern "C" fn(*const c_char, *const c_char, *const c_char, *const c_char, i64, c_int, *mut c_char, c_int) -> *mut c_void,
+    abort: unsafe extern "C" fn(*mut c_void),
+    close: unsafe extern "C" fn(*mut c_void),
+    info: unsafe extern "C" fn(*mut c_void, *mut RawInfo) -> c_int,
+    track: unsafe extern "C" fn(*mut c_void, c_int, c_int, *mut RawTrack) -> c_int,
+    attachment: unsafe extern "C" fn(*mut c_void, c_int, *mut *const c_char, *mut *const u8, *mut c_int) -> c_int,
+    select_audio: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
+    select_sub: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
+    seek: unsafe extern "C" fn(*mut c_void, i64) -> c_int,
+    read: unsafe extern "C" fn(*mut c_void, *mut RawEvent, *mut c_char, c_int) -> c_int,
+}
+
+#[derive(Clone)]
+pub struct FfLibrary {
+    _lib: Arc<Library>,
+    calls: Calls,
+}
+
+impl FfLibrary {
+    pub fn load(at: Option<&Path>) -> Result<Self, String> {
+        let lib = open_library(at).ok_or_else(|| "holo-ffmpeg.dll is missing".to_string())?;
+        fn sym<T: Copy>(lib: &Library, name: &str) -> Result<T, String> {
+            let n = format!("{name}\0");
+            unsafe { lib.get::<T>(n.as_bytes()).map(|s| *s).map_err(|e| format!("{name}: {e}")) }
+        }
+        let calls = Calls {
+            version: sym(&lib, "holo_ff_version")?,
+            open: sym(&lib, "holo_ff_open")?,
+            abort: sym(&lib, "holo_ff_abort")?,
+            close: sym(&lib, "holo_ff_close")?,
+            info: sym(&lib, "holo_ff_info")?,
+            track: sym(&lib, "holo_ff_track")?,
+            attachment: sym(&lib, "holo_ff_attachment")?,
+            select_audio: sym(&lib, "holo_ff_select_audio")?,
+            select_sub: sym(&lib, "holo_ff_select_sub")?,
+            seek: sym(&lib, "holo_ff_seek")?,
+            read: sym(&lib, "holo_ff_read")?,
+        };
+        Ok(Self { _lib: Arc::new(lib), calls })
+    }
+
+    pub fn version(&self) -> String {
+        unsafe { CStr::from_ptr((self.calls.version)()) }.to_string_lossy().into_owned()
+    }
+}
+
+fn open_library(at: Option<&Path>) -> Option<Library> {
+    if let Some(p) = at.filter(|p| p.is_file()) {
+        #[cfg(windows)]
+        let lib = unsafe {
+            use libloading::os::windows::{LOAD_WITH_ALTERED_SEARCH_PATH, Library as WinLib};
+            WinLib::load_with_flags(p, LOAD_WITH_ALTERED_SEARCH_PATH).map(Into::into)
+        };
+        #[cfg(not(windows))]
+        let lib = unsafe { Library::new(p) };
+        if let Ok(l) = lib {
+            return Some(l);
+        }
+    }
+    let names = if cfg!(windows) { &["holo-ffmpeg.dll"][..] } else { &["libholo_ff.so"][..] };
+    names.iter().find_map(|n| unsafe { Library::new(n).ok() })
+}
+
+pub fn available(at: Option<&Path>) -> bool {
+    open_library(at).is_some()
+}
+
+fn c_str_bytes(buf: &[u8]) -> String {
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..len]).into_owned()
+}
+
+fn to_cstring_or_empty(s: &str) -> CString {
+    CString::new(s).unwrap_or_else(|_| CString::new(s.replace('\0', "")).unwrap())
+}
+
+#[derive(Debug, Clone)]
+pub struct FfInfo {
+    pub dur_ms: i64,
+    pub w: u32,
+    pub h: u32,
+    pub fps: f64,
+    pub video_is_av1: bool,
+    pub num_audio: i32,
+    pub num_sub: i32,
+    pub num_attachments: i32,
+    pub selected_audio_id: i32,
+    pub selected_sub_id: i32,
+    pub video_codec: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct FfTrack {
+    pub id: i32,
+    pub is_default: bool,
+    pub is_ass: bool,
+    pub extradata: Vec<u8>,
+    pub lang: String,
+    pub title: String,
+    pub codec: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct FfAttachment {
+    pub name: String,
+    pub data: Vec<u8>,
+}
+
+pub enum FfEvent {
+    VideoYuv {
+        pts_ms: i64,
+        w: u32,
+        h: u32,
+        uv_w: u32,
+        uv_h: u32,
+        bpc: u8,
+        bt2020: bool,
+        full_range: bool,
+        y_stride_px: i32,
+        uv_stride_px: i32,
+        y: Vec<u8>,
+        u: Vec<u8>,
+        v: Vec<u8>,
+    },
+    VideoAv1 {
+        pts_ms: i64,
+        data: Vec<u8>,
+    },
+    AudioPcm {
+        pts_ms: i64,
+        samples: Vec<f32>,
+    },
+    SubPkt {
+        track_id: i32,
+        pts_ms: i64,
+        dur_ms: i64,
+        is_ass: bool,
+        data: Vec<u8>,
+    },
+    Eof,
+}
+
+/// Safe non-owning abort handle that clears cleanly before `HoloFf` is closed.
+#[derive(Clone)]
+pub struct FfAbortHandle {
+    _lib: Arc<Library>,
+    ptr: Arc<Mutex<usize>>,
+    abort_fn: unsafe extern "C" fn(*mut c_void),
+}
+
+impl FfAbortHandle {
+    pub fn abort(&self) {
+        let g = self.ptr.lock().unwrap();
+        if *g != 0 {
+            unsafe { (self.abort_fn)(*g as *mut c_void) };
+        }
+    }
+}
+
+pub struct FfStream {
+    lib: FfLibrary,
+    ptr: *mut c_void,
+    abort_ptr: Arc<Mutex<usize>>,
+}
+
+// SAFETY: `FfStream` is owned and used exclusively by its single demux/decode thread;
+// cross-thread cancellation goes solely through `abort_ptr` and `holo_ff_abort`.
+unsafe impl Send for FfStream {}
+
+impl FfStream {
+    pub fn open(
+        lib: &FfLibrary,
+        url: &str,
+        headers_crlf: &str,
+        user_agent: &str,
+        referer: &str,
+        start_ms: i64,
+        audio_only: bool,
+    ) -> Result<Self, String> {
+        let c_url = to_cstring_or_empty(url);
+        let c_hdr = if headers_crlf.is_empty() { None } else { Some(to_cstring_or_empty(headers_crlf)) };
+        let c_ua = if user_agent.is_empty() { None } else { Some(to_cstring_or_empty(user_agent)) };
+        let c_ref = if referer.is_empty() { None } else { Some(to_cstring_or_empty(referer)) };
+        let mut err = [0 as c_char; 512];
+        let ptr = unsafe {
+            (lib.calls.open)(
+                c_url.as_ptr(),
+                c_hdr.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                c_ua.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                c_ref.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                start_ms,
+                i32::from(audio_only),
+                err.as_mut_ptr(),
+                err.len() as c_int,
+            )
+        };
+        if ptr.is_null() {
+            let msg = unsafe { CStr::from_ptr(err.as_ptr()) }.to_string_lossy().into_owned();
+            return Err(if msg.is_empty() { "failed to open video stream".into() } else { msg });
+        }
+        Ok(Self {
+            lib: lib.clone(),
+            ptr,
+            abort_ptr: Arc::new(Mutex::new(ptr as usize)),
+        })
+    }
+
+    pub fn abort_handle(&self) -> FfAbortHandle {
+        FfAbortHandle {
+            _lib: self.lib._lib.clone(),
+            ptr: self.abort_ptr.clone(),
+            abort_fn: self.lib.calls.abort,
+        }
+    }
+
+    pub fn info(&self) -> Result<FfInfo, String> {
+        let mut raw = unsafe { std::mem::zeroed::<RawInfo>() };
+        if unsafe { (self.lib.calls.info)(self.ptr, &mut raw) } != 0 {
+            return Err("holo_ff_info failed".into());
+        }
+        Ok(FfInfo {
+            dur_ms: raw.dur_ms.max(0),
+            w: raw.w.max(0) as u32,
+            h: raw.h.max(0) as u32,
+            fps: raw.fps,
+            video_is_av1: raw.video_is_av1 != 0,
+            num_audio: raw.num_audio,
+            num_sub: raw.num_sub,
+            num_attachments: raw.num_attachments,
+            selected_audio_id: raw.selected_audio_id,
+            selected_sub_id: raw.selected_sub_id,
+            video_codec: c_str_bytes(&raw.video_codec),
+        })
+    }
+
+    pub fn tracks(&self, kind: i32, count: i32) -> Vec<FfTrack> {
+        let mut out = Vec::with_capacity(count.max(0) as usize);
+        for i in 0..count {
+            let mut raw = unsafe { std::mem::zeroed::<RawTrack>() };
+            if unsafe { (self.lib.calls.track)(self.ptr, kind, i, &mut raw) } == 0 {
+                let extradata = if !raw.extradata.is_null() && raw.extradata_len > 0 {
+                    unsafe { std::slice::from_raw_parts(raw.extradata, raw.extradata_len as usize) }.to_vec()
+                } else {
+                    Vec::new()
+                };
+                out.push(FfTrack {
+                    id: raw.id,
+                    is_default: raw.is_default != 0,
+                    is_ass: raw.is_ass != 0,
+                    extradata,
+                    lang: c_str_bytes(&raw.lang),
+                    title: c_str_bytes(&raw.title),
+                    codec: c_str_bytes(&raw.codec),
+                });
+            }
+        }
+        out
+    }
+
+    pub fn attachments(&self, count: i32) -> Vec<FfAttachment> {
+        let mut out = Vec::with_capacity(count.max(0) as usize);
+        for i in 0..count {
+            let mut name_ptr: *const c_char = std::ptr::null();
+            let mut data_ptr: *const u8 = std::ptr::null();
+            let mut len: c_int = 0;
+            if unsafe { (self.lib.calls.attachment)(self.ptr, i, &mut name_ptr, &mut data_ptr, &mut len) } == 0
+                && !name_ptr.is_null()
+                && !data_ptr.is_null()
+                && len > 0
+            {
+                let name = unsafe { CStr::from_ptr(name_ptr) }.to_string_lossy().into_owned();
+                let data = unsafe { std::slice::from_raw_parts(data_ptr, len as usize) }.to_vec();
+                out.push(FfAttachment { name, data });
+            }
+        }
+        out
+    }
+
+    pub fn select_audio(&self, audio_id: i32) -> Result<(), String> {
+        if unsafe { (self.lib.calls.select_audio)(self.ptr, audio_id) } != 0 {
+            Err(format!("failed to select audio track {audio_id}"))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn select_sub(&self, sub_id: i32) -> Result<(), String> {
+        if unsafe { (self.lib.calls.select_sub)(self.ptr, sub_id) } != 0 {
+            Err(format!("failed to select subtitle track {sub_id}"))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn seek(&self, target_ms: i64) -> Result<(), String> {
+        if unsafe { (self.lib.calls.seek)(self.ptr, target_ms) } != 0 {
+            Err("seek failed".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn read_event(&self) -> Result<FfEvent, String> {
+        let mut raw = unsafe { std::mem::zeroed::<RawEvent>() };
+        let mut err = [0 as c_char; 512];
+        let rc = unsafe { (self.lib.calls.read)(self.ptr, &mut raw, err.as_mut_ptr(), err.len() as c_int) };
+        if rc != 0 || raw.kind == HOLO_FF_EVENT_ERROR {
+            let msg = unsafe { CStr::from_ptr(err.as_ptr()) }.to_string_lossy().into_owned();
+            return Err(if msg.is_empty() { "decode error".into() } else { msg });
+        }
+        match raw.kind {
+            HOLO_FF_EVENT_VIDEO_YUV => {
+                let bpp = if raw.bpc > 8 { 2usize } else { 1usize };
+                let y_len = (raw.y_stride_px.max(0) as usize) * bpp * (raw.h.max(0) as usize);
+                let uv_len = (raw.uv_stride_px.max(0) as usize) * bpp * (raw.uv_h.max(0) as usize);
+                if raw.y.is_null() || raw.u.is_null() || raw.v.is_null() || y_len == 0 || uv_len == 0 {
+                    return Err("invalid video frame planes".into());
+                }
+                let y = unsafe { std::slice::from_raw_parts(raw.y, y_len) }.to_vec();
+                let u = unsafe { std::slice::from_raw_parts(raw.u, uv_len) }.to_vec();
+                let v = unsafe { std::slice::from_raw_parts(raw.v, uv_len) }.to_vec();
+                Ok(FfEvent::VideoYuv {
+                    pts_ms: raw.pts_ms,
+                    w: raw.w.max(0) as u32,
+                    h: raw.h.max(0) as u32,
+                    uv_w: raw.uv_w.max(0) as u32,
+                    uv_h: raw.uv_h.max(0) as u32,
+                    bpc: raw.bpc as u8,
+                    bt2020: raw.bt2020 != 0,
+                    full_range: raw.full_range != 0,
+                    y_stride_px: raw.y_stride_px,
+                    uv_stride_px: raw.uv_stride_px,
+                    y,
+                    u,
+                    v,
+                })
+            }
+            HOLO_FF_EVENT_VIDEO_AV1 => {
+                let data = if !raw.data.is_null() && raw.data_len > 0 {
+                    unsafe { std::slice::from_raw_parts(raw.data, raw.data_len as usize) }.to_vec()
+                } else {
+                    Vec::new()
+                };
+                Ok(FfEvent::VideoAv1 { pts_ms: raw.pts_ms, data })
+            }
+            HOLO_FF_EVENT_AUDIO_PCM => {
+                let count = (raw.audio_frames.max(0) as usize) * 2;
+                let samples = if !raw.data.is_null() && count > 0 {
+                    unsafe { std::slice::from_raw_parts(raw.data as *const f32, count) }.to_vec()
+                } else {
+                    Vec::new()
+                };
+                Ok(FfEvent::AudioPcm { pts_ms: raw.pts_ms, samples })
+            }
+            HOLO_FF_EVENT_SUB_PKT => {
+                let data = if !raw.data.is_null() && raw.data_len > 0 {
+                    unsafe { std::slice::from_raw_parts(raw.data, raw.data_len as usize) }.to_vec()
+                } else {
+                    Vec::new()
+                };
+                Ok(FfEvent::SubPkt {
+                    track_id: raw.track_id,
+                    pts_ms: raw.pts_ms,
+                    dur_ms: raw.dur_ms,
+                    is_ass: raw.is_ass != 0,
+                    data,
+                })
+            }
+            HOLO_FF_EVENT_EOF => Ok(FfEvent::Eof),
+            other => Err(format!("unexpected event {other}")),
+        }
+    }
+}
+
+impl Drop for FfStream {
+    fn drop(&mut self) {
+        let ptr = {
+            let mut g = self.abort_ptr.lock().unwrap();
+            let p = *g;
+            *g = 0;
+            p
+        };
+        if ptr != 0 {
+            unsafe { (self.lib.calls.close)(ptr as *mut c_void) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ffi_structs_have_expected_natural_alignment_and_sizes() {
+        assert_eq!(std::mem::size_of::<RawInfo>(), 80);
+        assert_eq!(std::mem::size_of::<RawTrack>(), 200);
+        assert_eq!(std::mem::size_of::<RawEvent>(), 112);
+    }
+}
