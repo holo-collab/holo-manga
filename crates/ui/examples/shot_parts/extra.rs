@@ -33,7 +33,7 @@ pub fn modal_states() -> Vec<(String, String, bool, f32)> {
     manga_core::ui::ModalKind::ALL.iter().map(|k| (format!("modal-{k:?}"), format!("modal-{k:?}"), false, 0.0)).collect()
 }
 
-fn o_with(o: &Opt, page: &str) -> Opt {
+pub(super) fn o_with(o: &Opt, page: &str) -> Opt {
     let mut n = o.clone();
     n.page = page.into();
     n
@@ -301,14 +301,23 @@ pub fn extra_setup(name: &str, o: &Opt) -> (MangaDb, AppState) {
             (db, st)
         }
         other if other.starts_with("modal-") => {
+            if matches!(other, "modal-JumpReader" | "modal-JumpPlayer" | "modal-PlayerMenu" | "modal-PlayerSubs") {
+                return super::desk::desk_setup(other, o);
+            }
             let dv = dev(&o.size);
             let kind = manga_core::ui::ModalKind::ALL.into_iter().find(|k| format!("modal-{k:?}") == other).expect("a modal kind");
             let setup = manga_core::ui::modal_samples::SampleSetup { look: o.look, frosted: o.glass, width: dv.w * dv.d, height: dv.h * dv.d, density: dv.d, desktop: dv.desktop };
             let (db, mut st) = manga_core::ui::modal_samples::modal_sample(kind, setup);
+            if dv.desktop || dv.w >= 580.0 {
+                st.set_window_width(dv.w * dv.d);
+            }
+            st.top_ins = dv.top * dv.d;
+            st.bot_ins = dv.bot * dv.d;
             apply(&mut st, o);
+            st.fit_frame();
             st.cmds.clear();
             (db, st)
         }
-        other => panic!("no such page: {other}"),
+        other => super::desk::desk_setup(other, o),
     }
 }

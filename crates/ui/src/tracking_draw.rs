@@ -19,7 +19,8 @@ pub(crate) fn draw_tracking_panel(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let (Some(p), Some((_, l))) = (st.tracking_panel(), st.tracking_sheet_layout()) else { return };
     let pal = palette(st);
     let d = st.density;
-    glass::draw_scrim(batch, pal, Rect::new(0.0, 0.0, st.width, st.height));
+    let (x0, ww) = st.question_window();
+    glass::draw_scrim(batch, pal, Rect::new(x0, 0.0, ww, st.height));
     let hung = l.hung;
     if pal.round {
         if hung {

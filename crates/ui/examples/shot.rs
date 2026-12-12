@@ -106,9 +106,20 @@ fn dev(size: &str) -> Dev {
         "tall-small" => Dev { w: 320.0, h: 2400.0, d: 2.0, top: 24.0, bot: 48.0, left: 0.0, right: 0.0, desktop: false, iphone: false },
         "tall-iphone" => Dev { w: 402.0, h: 2400.0, d: 3.0, top: 59.0, bot: 34.0, left: 0.0, right: 0.0, desktop: false, iphone: true },
         "tall-desktop" => Dev { w: 1280.0, h: 2400.0, d: 1.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: true, iphone: false },
+        "desk-720" => Dev { w: 1280.0, h: 720.0, d: 1.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: true, iphone: false },
         "desktop" => Dev { w: 1280.0, h: 800.0, d: 1.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: true, iphone: false },
+        "desk-768" => Dev { w: 1366.0, h: 768.0, d: 1.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: true, iphone: false },
+        "desk-1080" => Dev { w: 1920.0, h: 1080.0, d: 1.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: true, iphone: false },
+        "desk-1080-2x" => Dev { w: 960.0, h: 540.0, d: 2.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: true, iphone: false },
+        "desk-1440" => Dev { w: 2560.0, h: 1440.0, d: 1.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: true, iphone: false },
+        "desk-1440-2x" => Dev { w: 1280.0, h: 720.0, d: 2.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: true, iphone: false },
         "wide" => Dev { w: 1920.0, h: 1080.0, d: 2.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: true, iphone: false },
         "wide1" => Dev { w: 3840.0, h: 2160.0, d: 1.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: true, iphone: false },
+        "desk-narrow" => Dev { w: 700.0, h: 800.0, d: 1.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: true, iphone: false },
+        "desk-tall-narrow" => Dev { w: 520.0, h: 1100.0, d: 1.0, top: 0.0, bot: 0.0, left: 0.0, right: 0.0, desktop: true, iphone: false },
+        "ipad-port" => Dev { w: 768.0, h: 1024.0, d: 2.0, top: 24.0, bot: 20.0, left: 0.0, right: 0.0, desktop: false, iphone: false },
+        "ipad-land" => Dev { w: 1024.0, h: 768.0, d: 2.0, top: 24.0, bot: 20.0, left: 0.0, right: 0.0, desktop: false, iphone: false },
+        "fold-sq" => Dev { w: 720.0, h: 720.0, d: 2.0, top: 24.0, bot: 16.0, left: 0.0, right: 0.0, desktop: false, iphone: false },
         "px1080" => {
             let d: f32 = std::env::var("SHOT_DENSITY").ok().and_then(|v| v.parse().ok()).unwrap_or(3.0);
             Dev { w: 1080.0 / d, h: 2160.0 / d, d, top: 28.0, bot: 16.0, left: 0.0, right: 0.0, desktop: false, iphone: false }
@@ -185,6 +196,9 @@ fn base(o: &Opt, dv: &Dev) -> (MangaDb, AppState) {
         st.platform_lacks.push(Lacks::BackgroundBackup);
     }
     st.set_window_width(dv.w * dv.d);
+    if dv.desktop || dv.w >= 580.0 {
+        st.fit_frame();
+    }
     st.clock_ms = NOW as u64;
     st.tz_offset_ms = 0;
     apply(&mut st, o);
@@ -255,6 +269,9 @@ fn paint(gl: &Gl, r: &mut Renderer, st: &AppState) {
     }
     for h in &st.history {
         r.icon(gl, &format!("cov:{}:{}", h.source_id, h.manga_url), &cover_pixels(idx(&h.manga_title)), 256, 256);
+    }
+    for b in &st.browse_items {
+        r.icon(gl, &b.cover_key(), &cover_pixels(idx(&b.title)), 256, 256);
     }
 }
 
@@ -426,7 +443,7 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
                     st.repo_extensions.push(ext(&format!("Lang Ext {i}"), &format!("p.lang.{i}"), l, 0, 1, kind));
                 }
             }
-            st.screen = Screen::Main(MainTab::More);
+            st.screen = Screen::Main(MainTab::Browse);
             st.push_screen(Screen::Languages);
         }
         "downloads" => {
@@ -551,6 +568,7 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
                 st.open_reader_settings();
             }
             apply(&mut st, o);
+            st.fit_frame();
             st.cmds.clear();
         }
         "setup-welcome" | "setup-storage" | "setup-lists" | "setup-lists-added" | "setup-languages" | "setup-done" | "setup-restored" => {
@@ -591,6 +609,7 @@ fn setup(o: &Opt) -> (MangaDb, AppState) {
         }
         other => return shot_parts::extra_setup(other, o),
     }
+    st.fit_frame();
     (db, st)
 }
 
@@ -1563,6 +1582,9 @@ fn main() {
         "parts" => {
             let dir = args.get(1).expect("shot parts <outdir>");
             shot_parts::run(&gl, &mut r, &mut pages, dir);
+        }
+        "desk-batch" => {
+            shot_parts::desk::run_desk_batch(&gl, &mut r, &mut pages, &args);
         }
         "dump" => {
             let o = parse(&args[1..]);

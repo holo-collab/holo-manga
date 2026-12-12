@@ -11561,3 +11561,6 @@ mod bar_clearance_tests;
 #[cfg(test)]
 #[path = "list_refresh_tests.rs"]
 mod list_refresh_tests;
+#[cfg(test)]
+#[path = "desk_shape_tests.rs"]
+mod desk_shape_tests;

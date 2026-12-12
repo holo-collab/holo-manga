@@ -5,6 +5,7 @@ use super::*;
 use manga_draw::{Rect, Rgba};
 use manga_platform::fonts::Weight;
 
+pub mod desk;
 mod detect;
 mod extra;
 mod sheet;

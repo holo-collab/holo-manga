@@ -34,8 +34,30 @@ impl AppState {
         rows
     }
 
-    fn sheet_row_h(&self, row: SheetRow) -> f32 {
+    fn sheet_row_h_raw(&self, row: SheetRow) -> f32 {
         (if row == SheetRow::MakeDefault { 48.0 } else { 56.0 }) * self.density
+    }
+
+    /// On a short computer window, scales row heights slightly so the popover clears the bottom
+    /// bar with every row visible and reachable.
+    fn reader_sheet_row_scale(&self) -> f32 {
+        if !self.desktop {
+            return 1.0;
+        }
+        let d = self.density;
+        let head = self.reader_sheet_head();
+        let rows_sum: f32 = self.reader_sheet_rows_list().iter().map(|&r| self.sheet_row_h_raw(r)).sum();
+        if rows_sum <= 0.0 {
+            return 1.0;
+        }
+        let b = self.reader_settings_button();
+        let top = b.y + b.h + 8.0 * d;
+        let avail_rows = self.reader_bottom_bar().y - 8.0 * d - top - head - 20.0 * d;
+        if avail_rows >= rows_sum { 1.0 } else { (avail_rows / rows_sum).clamp(0.65, 1.0) }
+    }
+
+    fn sheet_row_h(&self, row: SheetRow) -> f32 {
+        self.sheet_row_h_raw(row) * self.reader_sheet_row_scale()
     }
 
     /// The whole list's panel, title included.
