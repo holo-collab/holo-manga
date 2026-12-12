@@ -541,10 +541,6 @@ impl AppState {
                         if self.local_dir_label.is_empty() { self.settings.local_dir.clone() } else { self.local_dir_label.clone() },
                         SetRowKind::Action("Choose"),
                     ),
-                    DataRow::MoveLibrary => {
-                        let (t, s) = self.data_storage_row_text(row.index());
-                        (t, s.to_string(), SetRowKind::Action(""))
-                    }
                     DataRow::ClearCovers => ("Clear cover cache", String::new(), SetRowKind::Action("Clear")),
                     DataRow::ClearHistory => ("Clear all history", String::new(), SetRowKind::Action("Clear")),
                     DataRow::ClearDownloads => ("Clear downloaded chapters", format!("{} manga downloaded", self.downloaded_manga_ids.len()), SetRowKind::Action("Clear")),

@@ -411,7 +411,7 @@ fn draw_app_frame(
         }
         Screen::MigrateList => {
             draw_migrate_list(gl, r, batch, st);
-            draw_sub_header(gl, r, batch, st, "Move library to another source", &[]);
+            draw_sub_header(gl, r, batch, st, "Switch sources", &[]);
             draw_more_col_list(gl, r, batch, st);
         }
         Screen::MigrateSource => {
@@ -4874,7 +4874,7 @@ fn tl_status_colour(pal: &Palette, status: &str) -> u32 {
 
 /// More > Downloads: a heading per section, then each download with its title, chapter,
 /// how far it got (or why it stopped) and its buttons.
-/// More > "Move library to another source": each source the library uses, with tick boxes
+/// More > "Switch sources": each source the library uses, with tick boxes
 /// to move all of a source's titles at once.
 fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let pal = palette(st);

@@ -1,4 +1,4 @@
-//! Migrate leaves Browse (now two tabs) for More > "Move library to another source".
+//! Migrate leaves Browse (now two tabs) for More > "Switch sources".
 
 use super::*;
 
@@ -31,13 +31,13 @@ fn browse_has_two_tabs() {
 }
 
 #[test]
-fn data_and_storage_opens_the_move_list() {
+fn switch_sources_opens_from_more_and_back_returns_there() {
     let (db, mut st) = library();
-    // It moved from More into Settings > Data and storage.
-    st.push_screen(Screen::SettingsSub(SettingsSection::DataStorage));
-    let r = st.settings_row_rect(SettingsSection::DataStorage, st.data_move_row());
-    tap(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5);
+    let (y, h) = st.more_row_y(MoreRow::SwitchSources);
+    tap(&mut st, &db, 540.0, y + h * 0.5);
     assert_eq!(st.screen, Screen::MigrateList);
+    st.handle_back(&db);
+    assert_eq!(st.screen, Screen::Main(MainTab::More));
 }
 
 #[test]

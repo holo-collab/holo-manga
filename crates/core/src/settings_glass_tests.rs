@@ -172,30 +172,20 @@ fn every_more_row_still_opens_its_page() {
     }
 }
 
-// ---- where the two rows that left More went ----
+// ---- Data and storage ----
 
 #[test]
-fn data_and_storage_is_a_settings_page_and_move_library_is_in_it() {
+fn data_and_storage_does_not_duplicate_source_recovery() {
     for look in [Look::Modern, Look::Classic] {
         let (db, mut st) = phone(look);
         tap_more_row(&mut st, &db, MoreRow::Settings);
         assert_eq!(st.screen, Screen::Settings);
         tap_hub_row(&mut st, &db, SettingsSection::DataStorage);
         assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::DataStorage), "{look:?}");
-        let idx = st.data_move_row();
-        let r = st.settings_row_rect(SettingsSection::DataStorage, idx);
-        tap_rect(&mut st, &db, r);
-        assert_eq!(st.screen, Screen::MigrateList, "Move library to another source opens from Data and storage in {look:?}");
-        // The sources list is reachable and Back goes to Data and storage.
-        st.handle_back(&db);
-        assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::DataStorage));
+        let rows = st.settings_rows(SettingsSection::DataStorage);
+        assert!(!rows.iter().any(|(name, ..)| name.to_lowercase().contains("source")));
+        assert_eq!(rows[DataRow::LocalFolder.index() + 1].0, "Clear cover cache");
     }
-}
-
-#[test]
-fn the_move_library_row_has_its_words() {
-    let (_db, st) = phone(Look::Modern);
-    assert_eq!(st.data_storage_row_text(st.data_move_row()), ("Move library to another source", ""));
 }
 
 // ---- the Settings hub ----
@@ -638,13 +628,8 @@ fn data_rows_are_one_list_with_a_place_each() {
         assert_eq!(DataRow::from_index(i), Some(*r));
     }
     assert_eq!(DataRow::from_index(all.len()), None);
-    assert_eq!(st_move_index(), DataRow::MoveLibrary.index());
     let destructive: Vec<DataRow> = all.iter().copied().filter(|r| r.is_destructive()).collect();
     assert_eq!(destructive, vec![DataRow::ClearCovers, DataRow::ClearHistory, DataRow::ClearDownloads, DataRow::ClearPrivate]);
-}
-
-fn st_move_index() -> usize {
-    phone(Look::Modern).1.data_move_row()
 }
 
 #[test]

@@ -56,7 +56,7 @@ pub enum BrowseSubTab {
 }
 
 impl BrowseSubTab {
-    /// Migrate isn't a tab any more: it lives in More as "Move library to another source".
+    /// Migrate isn't a tab any more: it lives in More as "Switch sources".
     pub const ALL: [BrowseSubTab; 2] = [BrowseSubTab::Sources, BrowseSubTab::Extensions];
 
     pub fn label(self) -> &'static str {
@@ -199,7 +199,7 @@ pub enum Screen {
     Categories,
     MigrateSource,
     MigrateSearch,
-    /// More > "Move library to another source": each source the library uses.
+    /// More > "Switch sources": each source the library uses.
     MigrateList,
     Settings,
     SettingsSub(SettingsSection),
@@ -9429,8 +9429,6 @@ impl AppState {
             Some(DataRow::BackupFolder) => self.cmds.push(AppCmd::PickAutoBackupFolder),
             Some(DataRow::BackupKeep) => self.cycle_auto_backup_keep(db),
             Some(DataRow::LocalFolder) => self.cmds.push(AppCmd::PickLocalFolder),
-            // The sources your library uses, to move titles to another source.
-            Some(DataRow::MoveLibrary) => self.open_migrate_list(),
             Some(DataRow::ClearCovers) => {
                 self.requested_covers.clear();
                 self.cmds.push(AppCmd::ClearCoverCache);

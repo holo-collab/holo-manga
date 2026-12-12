@@ -18,7 +18,6 @@ pub enum DataRow {
     BackupFolder,
     BackupKeep,
     LocalFolder,
-    MoveLibrary,
     ClearCovers,
     ClearHistory,
     ClearDownloads,
@@ -26,7 +25,7 @@ pub enum DataRow {
 }
 
 impl DataRow {
-    pub const ALL: [DataRow; 12] = [
+    pub const ALL: [DataRow; 11] = [
         DataRow::CreateBackup,
         DataRow::PrivateBackup,
         DataRow::RestoreBackup,
@@ -34,7 +33,6 @@ impl DataRow {
         DataRow::BackupFolder,
         DataRow::BackupKeep,
         DataRow::LocalFolder,
-        DataRow::MoveLibrary,
         DataRow::ClearCovers,
         DataRow::ClearHistory,
         DataRow::ClearDownloads,
@@ -746,21 +744,6 @@ impl AppState {
         let head = if sec == SettingsSection::Appearance { self.appearance_head_h() } else { 0.0 };
         let (t, h) = at(&self.settings_sub_layout(sec));
         Rect::new(self.content_left(), self.header_bottom() + head + t - self.scroll_y, self.content_width(), h)
-    }
-
-    /// The row in Data and storage that opens the sources to move titles between.
-    pub fn data_move_row(&self) -> usize {
-        DataRow::MoveLibrary.index()
-    }
-
-    /// The name and grey line of Data and storage's row `idx` where it is not built from
-    /// the page's state.
-    pub fn data_storage_row_text(&self, idx: usize) -> (&'static str, &'static str) {
-        if idx == self.data_move_row() {
-            ("Move library to another source", "")
-        } else {
-            ("", "")
-        }
     }
 
     pub(crate) fn apply_choice(&mut self, c: Choice, i: usize, db: &MangaDb) {

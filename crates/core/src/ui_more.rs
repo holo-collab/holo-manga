@@ -573,7 +573,7 @@ impl AppState {
         self.more_row_act(row, db);
     }
 
-    /// Settings > Data and storage > "Move library to another source": the sources your library uses.
+    /// More > "Switch sources": the sources your library uses.
     pub fn open_migrate_list(&mut self) {
         self.migrate_sources_selected.clear();
         self.push_screen(Screen::MigrateList);
