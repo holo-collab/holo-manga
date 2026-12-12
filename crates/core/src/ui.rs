@@ -5179,12 +5179,20 @@ impl AppState {
         self.fling_vel = 0.0;
         match tab {
             MainTab::Library => {
-                self.categories = db.list_categories().unwrap_or_default();
-                self.reload_library(db);
+                if self.check_writes_elsewhere {
+                    self.ask_library_read(false);
+                } else {
+                    self.categories = db.list_categories().unwrap_or_default();
+                    self.reload_library(db);
+                }
             }
             MainTab::Updates => {
-                self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
-                self.updates_generation += 1;
+                if self.check_writes_elsewhere {
+                    self.ask_library_read(true);
+                } else {
+                    self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+                    self.updates_generation += 1;
+                }
             }
             MainTab::History => {
                 self.reload_history(db, self.kind());
@@ -5620,15 +5628,20 @@ impl AppState {
                 }
             }
             // A library update answers hundreds of times; rebuilding the whole list for
-            // each answer stalls the screen, so do it at most every 1.5 s (and at the end).
+            // each answer stalls the screen, so do it at most every 1.5 s (and on the writer
+            // thread when available so opening a title never freezes the UI thread).
             let throttled = self.lib_sync.is_some() && self.clock_ms.saturating_sub(self.lib_reload_ms) < 1500;
             if !throttled {
                 self.lib_reload_ms = self.clock_ms;
-                self.reload_library(db);
-                if self.private_unlocked {
-                    self.reload_private_library(db);
+                if self.check_writes_elsewhere {
+                    self.ask_library_read(false);
+                } else {
+                    self.reload_library(db);
+                    if self.private_unlocked {
+                        self.reload_private_library(db);
+                    }
+                    self.private_count = db.count_private_library(self.kind());
                 }
-                self.private_count = db.count_private_library(self.kind());
             }
         }
     }
@@ -7382,12 +7395,13 @@ impl AppState {
                 self.detail_chapters = db.list_chapters(m.id).unwrap_or_default();
                 self.detail_manga = db.get_manga_by_id(m.id).unwrap_or_else(|_| self.detail_manga.clone());
             }
-            self.reload_library(db);
-            if self.private_unlocked {
-                self.reload_private_library(db);
+            self.reload_library_after_marks(db);
+            if !self.check_writes_elsewhere {
+                if self.private_unlocked {
+                    self.reload_private_library(db);
+                }
+                self.private_count = db.count_private_library(self.kind());
             }
-            self.private_count = db.count_private_library(self.kind());
-            self.reload_updates_marks(db);
             self.reload_history(db, self.kind());
         }
         // The two-column page, with only the tab under it: Back leaves the tab.

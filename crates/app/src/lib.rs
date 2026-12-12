@@ -753,7 +753,13 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                                 state.set_window_width(state.width);
                             }
                             if renderer.is_none() {
-                                renderer = Some(Renderer::new(g.gl(), RendererConfig::GALLERY));
+                                let max_tex = manga_platform::gpu::max_texture_size(g.gl()).max(2048);
+                                let cfg = RendererConfig {
+                                    image_atlas: (4096.min(max_tex), 4096.min(max_tex)),
+                                    image_atlas_max_h: 8192.min(max_tex),
+                                    ..RendererConfig::GALLERY
+                                };
+                                renderer = Some(Renderer::new(g.gl(), cfg));
                             }
                             if page_pass.is_none() {
                                 page_pass = Some(PagePass::new(g.gl()));
@@ -1340,7 +1346,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 let ok = w > 0 && h > 0;
                 match (ok, gfx.as_ref().filter(|g| g.has_surface()), renderer.as_mut()) {
                     (true, Some(g), Some(rend)) => {
-                        manga_ui::covers::deliver_cover(g.gl(), rend, &mut state, &cover_key, w, h, &rgba, false);
+                        manga_ui::covers::deliver_cover(g.gl(), rend, &mut state, &cover_key, w, h, &rgba, true);
                     }
                     _ => state.on_cover_result(&cover_key, ok),
                 }
@@ -1350,6 +1356,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             }
         }
         perf.phase(perf::Phase::Covers);
+        state.page_change_seen();
         let mut glide_vsync = None;
         if state.needs_scroll_frame() {
             if let Some(ns) = vsync_ns.take() {
@@ -1594,10 +1601,19 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 perf.phase(perf::Phase::Step);
                 draw_ui::draw_app(g.gl(), rend, pp, &mut batch, &mut state);
                 perf.phase(perf::Phase::Draw);
+                // Keep Choreographer armed before swap blocks on vsync so the first animation frame
+                // never stalls an extra refresh waiting for the loop to restart.
+                let moving_now = state.needs_scroll_frame();
+                WANT_VSYNC.store(moving_now, std::sync::atomic::Ordering::Relaxed);
+                if moving_now && !vsync_requested {
+                    if let Some(a) = activity.as_ref() {
+                        vsync_requested = request_vsync(a);
+                    }
+                }
                 let _ = g.swap();
                 perf.phase(perf::Phase::Swap);
                 drew = true;
-                want_more = rend.wants_redraw() || smooth_moving;
+                want_more = rend.wants_redraw() || smooth_moving || (moving_now && !vsync_ok);
             }
             // Dispatch any cover / reader page fetches queued during draw_app immediately!
             flush_cmds(&mut state, activity.as_ref());
@@ -1612,7 +1628,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
 }
 
 /// How long one frame may spend putting arrived covers into the graphics store.
-const COVER_BUDGET: Duration = Duration::from_micros(1500);
+const COVER_BUDGET: Duration = Duration::from_micros(4000);
 
 fn flush_cmds(state: &mut AppState, activity: Option<&Global<JObject<'static>>>) {
     state.sync_prompt();
@@ -2790,8 +2806,14 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeCoverLoaded(
         let key = jstr(env, &cover_key);
         let bytes = env.convert_byte_array(&rgba)?;
         let (w, h) = (w.max(0) as u32, h.max(0) as u32);
-        // Made square here, on the cover pool's thread, not on the drawing thread.
-        let (w, h, bytes) = if w > 0 && h > 0 { (192, 192, manga_draw::shape::fit_cover_square(&bytes, w, h, 192)) } else { (0, 0, Vec::new()) };
+        // Covers pre-sized to 192x192 in Kotlin are uploaded as-is; otherwise fit off the UI thread.
+        let (w, h, bytes) = if w == 192 && h == 192 && bytes.len() == 192 * 192 * 4 {
+            (192, 192, bytes)
+        } else if w > 0 && h > 0 {
+            (192, 192, manga_draw::shape::fit_cover_square(&bytes, w, h, 192))
+        } else {
+            (0, 0, Vec::new())
+        };
         send(Msg::CoverLoaded { cover_key: key, w, h, rgba: bytes });
         Ok(())
     });

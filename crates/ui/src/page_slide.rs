@@ -4,7 +4,7 @@
 //! last frame's picture of it (what was drawn before its controls), kept while no slide is on.
 
 use manga_core::ui::AppState;
-use manga_draw::batch::{Batch, Instance};
+use manga_draw::batch::{Batch, Instance, KIND_FROST, KIND_GLASS, KIND_SHAPE};
 use manga_core::motion::lerp;
 use manga_draw::{Rect, Rgba};
 use crate::palette::palette;
@@ -137,6 +137,16 @@ pub(crate) fn finish(batch: &mut Batch, st: &AppState) {
             let mut old = old.borrow_mut();
             old.clear();
             old.extend_from_slice(batch.page_part());
+            // The sliding-out snapshot sits in front of the incoming page: flatten any glass/frost
+            // in `old` so it keeps its capsule/tint look without triggering backdrop capture
+            // before the incoming page is rendered.
+            for inst in &mut *old {
+                if inst.params[3] == KIND_GLASS && inst.extra[2] < 0.5 {
+                    inst.extra[2] = 1.0;
+                } else if inst.params[3] == KIND_FROST {
+                    inst.params[3] = KIND_SHAPE;
+                }
+            }
             OLD_BAR.with(|o| {
                 let mut o = o.borrow_mut();
                 o.1.clear();
@@ -327,5 +337,38 @@ mod tests {
         b.rect(Rect::new(0.0, 0.0, 100.0, 100.0), Rgba::hex(0x123456), 0.0);
         finish(&mut b, &st);
         assert_eq!(b.len(), 1);
+    }
+
+    #[test]
+    fn old_page_glass_is_flattened_so_back_slide_never_captures_before_new_page() {
+        use manga_core::model::Look;
+        use manga_core::ui::Screen;
+        let mut st = AppState::new(2.0);
+        st.settings.look = Look::Modern;
+        st.settings.frosted_glass = true;
+        st.width = 780.0;
+        st.height = 1688.0;
+        st.screen = Screen::MangaDetail;
+        st.page_change_seen();
+        let mut prev = Batch::new();
+        prev.glass_frosted(Rect::new(20.0, 200.0, 300.0, 88.0), 44.0, [0.1, 0.1, 0.1, 0.5], true, 2.0, Default::default(), 0.0);
+        prev.mark_controls();
+        finish(&mut prev, &st);
+
+        st.screen = manga_core::ui::Screen::Main(manga_core::ui::MainTab::Library);
+        st.page_change_seen();
+        let mut next = Batch::new();
+        next.rect(Rect::new(20.0, 300.0, 200.0, 300.0), Rgba::hex(0x4488cc), 12.0);
+        next.mark_controls();
+        next.glass_frosted(Rect::new(20.0, 1500.0, 740.0, 124.0), 62.0, [0.1, 0.1, 0.1, 0.5], true, 2.0, Default::default(), 0.0);
+        finish(&mut next, &st);
+
+        let items = next.instances();
+        let incoming_cover = items.iter().position(|i| i.rect[3] == 300.0).expect("incoming library cover");
+        let first_backdrop = items.iter().position(manga_platform::render::needs_backdrop).expect("floating navbar needs backdrop");
+        assert!(
+            incoming_cover < first_backdrop,
+            "incoming cover ({incoming_cover}) must draw before first backdrop capture ({first_backdrop})"
+        );
     }
 }

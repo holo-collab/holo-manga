@@ -5,6 +5,9 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import android.os.Build
 import android.util.Log
 import dalvik.system.PathClassLoader
@@ -36,6 +39,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
@@ -722,10 +726,38 @@ class ExtensionHost(private val context: Context) {
             withSourcePagePermit(sourceId) {
                 ExtensionCalls.pageOperation {
                     val p = Page(pageIndex, pageUrl, imageUrl.ifEmpty { null })
-                    val bytes = pageBytes(http, p, onProgress)
-                    kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
+                    if (p.imageUrl.isNullOrEmpty() && http != null) p.imageUrl = http.getImageUrl(p)
+                    val address = p.imageUrl?.takeIf { it.isNotEmpty() }
+                        ?: throw IllegalStateException("The page has no image address")
+                    val cacheFile = if (address.startsWith("http")) {
+                        File(pageCacheDir(), DiskImageCache.pageCacheName(sourceId, address))
+                    } else {
+                        null
+                    }
+                    val cachedBytes = cacheFile?.let { DiskImageCache.readHit(it) }
+                    if (cachedBytes != null) {
+                        val decoded = kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
+                            decodePageToRgba(cachedBytes)
+                        }
+                        if (decoded != null) {
+                            onProgress?.invoke(100)
+                            return@pageOperation decoded
+                        }
+                        cacheFile.delete()
+                    }
+                    val bytes = downloadPageBytes(http, p, address, onProgress)
+                    val decoded = kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
                         decodePageToRgba(bytes)
                     } ?: throw IllegalStateException("The image couldn't be decoded")
+                    if (cacheFile != null) {
+                        kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
+                            val toStore = optimizePageBytes(bytes)
+                            if (DiskImageCache.writeAtomic(cacheFile, toStore)) {
+                                DiskImageCache.trimLru(pageCacheDir())
+                            }
+                        }
+                    }
+                    decoded
                 }
             }
         } catch (t: Throwable) {
@@ -738,6 +770,15 @@ class ExtensionHost(private val context: Context) {
         if (page.imageUrl.isNullOrEmpty() && http != null) page.imageUrl = http.getImageUrl(page)
         val address = page.imageUrl?.takeIf { it.isNotEmpty() }
             ?: throw IllegalStateException("The page has no image address")
+        return downloadPageBytes(http, page, address, onProgress)
+    }
+
+    private suspend fun downloadPageBytes(
+        http: HttpSource?,
+        page: Page,
+        address: String,
+        onProgress: ((Int) -> Unit)?,
+    ): ByteArray {
         val response = if (http != null) http.getImage(page) else {
             network.client.newCall(Request.Builder().url(address).build()).awaitSuccess()
         }
@@ -749,7 +790,11 @@ class ExtensionHost(private val context: Context) {
         }
     }
 
+    private fun coverPersistentDir(): File = File(context.filesDir, "covers").apply { mkdirs() }
+
     private fun coverCacheDir(): File = File(context.cacheDir, "covers").apply { mkdirs() }
+
+    private fun pageCacheDir(): File = File(context.cacheDir, "pages").apply { mkdirs() }
 
     private fun downloadsRootDir(): File = File(context.filesDir, "downloads").apply { mkdirs() }
 
@@ -847,6 +892,8 @@ class ExtensionHost(private val context: Context) {
 
     fun clearCoverCache() {
         coverCacheDir().listFiles()?.forEach { it.delete() }
+        coverPersistentDir().listFiles()?.forEach { it.delete() }
+        pageCacheDir().listFiles()?.forEach { it.delete() }
     }
 
     /** Reads a response body, reporting whole-percent progress when the size is known. */
@@ -873,31 +920,42 @@ class ExtensionHost(private val context: Context) {
         return out.toByteArray()
     }
 
-    fun fetchCoverRgba(sourceId: Long, coverUrl: String): Triple<Int, Int, ByteArray>? {
+    fun fetchCoverRgba(sourceId: Long, coverKey: String, coverUrl: String): Triple<Int, Int, ByteArray>? {
         if (coverUrl.isBlank()) return null
+        val persistent = coverKey.startsWith("cov:")
+        val primaryDir = if (persistent) coverPersistentDir() else coverCacheDir()
+        val urlName = DiskImageCache.coverUrlName(coverUrl)
+        val file = File(primaryDir, urlName)
+        val legacyDirFile = File(coverCacheDir(), urlName)
+        val oldHashFile = File(coverCacheDir(), DiskImageCache.legacyCoverName(coverUrl))
+        val keyFile = if (persistent) File(coverPersistentDir(), DiskImageCache.coverKeyName(coverKey)) else null
         val http = resolveSource(sourceId)?.source as? HttpSource
         val animeHttp = animeSources[sourceId]?.source as? AnimeHttpSource
         return try {
-            val hash = coverUrl.hashCode().toUInt().toString(16) + "_" + coverUrl.length
-            val cacheFile = File(coverCacheDir(), hash)
-            val bytes = if (cacheFile.isFile && cacheFile.length() > 64) {
-                cacheFile.readBytes()
-            } else {
-                val reqBuilder = Request.Builder().url(coverUrl)
-                if (http != null) {
-                    reqBuilder.headers(http.headers)
-                } else if (animeHttp != null) {
-                    reqBuilder.headers(animeHttp.headers)
+            val cached = DiskImageCache.readHit(file)
+                ?: (if (persistent) DiskImageCache.readHit(legacyDirFile) else null)
+                ?: DiskImageCache.readHit(oldHashFile)
+            val fresh = cached == null
+            val bytes = cached ?: run {
+                val downloaded = if (coverUrl.startsWith("http")) {
+                    val reqBuilder = Request.Builder().url(coverUrl)
+                    if (http != null) {
+                        reqBuilder.headers(http.headers)
+                    } else if (animeHttp != null) {
+                        reqBuilder.headers(animeHttp.headers)
+                    }
+                    val client = http?.client ?: animeHttp?.client ?: network.client
+                    runCatching {
+                        client.newCall(reqBuilder.build()).execute().use { resp ->
+                            if (resp.isSuccessful) resp.body.bytes() else null
+                        }
+                    }.getOrNull()
+                } else {
+                    null
                 }
-                val client = http?.client ?: animeHttp?.client ?: network.client
-                val downloaded = client.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (!resp.isSuccessful) return null
-                    resp.body.bytes()
-                }
-                runCatching { cacheFile.writeBytes(downloaded) }
-                downloaded
+                downloaded ?: keyFile?.let { DiskImageCache.readHit(it) } ?: return null
             }
-            decodeBytesToRgba(bytes, 360)
+            decodeAndCacheCover192(bytes, file, keyFile, fresh)
         } catch (t: Throwable) {
             Log.w(TAG, "fetchCoverRgba failed ($coverUrl): ${t.message}")
             null
@@ -1289,33 +1347,94 @@ class ExtensionHost(private val context: Context) {
         return Pair(Math.round(wf * scale).toInt().coerceAtLeast(1), Math.round(hf * scale).toInt().coerceAtLeast(1))
     }
 
-    private fun decodeBytesToRgba(bytes: ByteArray, maxDim: Int): Triple<Int, Int, ByteArray>? {
+    private fun webpLossyFormat(): Bitmap.CompressFormat =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            @Suppress("DEPRECATION")
+            Bitmap.CompressFormat.WEBP
+        }
+
+    /** Re-encodes oversized raw PNG pages (>1.5 MiB) to WebP; passes compact JPEG/WebP/AVIF through untouched. */
+    private fun optimizePageBytes(bytes: ByteArray): ByteArray {
+        if (bytes.size <= 1_500_000 || !DiskImageCache.isPng(bytes)) return bytes
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return bytes
+        return try {
+            val baos = ByteArrayOutputStream()
+            if (bmp.compress(webpLossyFormat(), 88, baos) && baos.size() in 65 until bytes.size) {
+                baos.toByteArray()
+            } else {
+                bytes
+            }
+        } catch (_: Throwable) {
+            bytes
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    /**
+     * Decodes a cover, center-crops it to 1:1.48 and scales to 192x192 (matching `fit_cover_square`),
+     * persists that compact WebP q85 to disk when fresh/unresized, and returns RGBA bytes.
+     */
+    private fun decodeAndCacheCover192(
+        bytes: ByteArray,
+        file: File,
+        keyFile: File?,
+        fresh: Boolean,
+    ): Triple<Int, Int, ByteArray>? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         val rawW = bounds.outWidth
         val rawH = bounds.outHeight
         if (rawW <= 0 || rawH <= 0) return null
-
+        val targetPx = DiskImageCache.COVER_PX
         var sample = 1
-        while (maxDim > 0 && (rawW / sample > maxDim || rawH / sample > maxDim)) {
-            sample *= 2
-        }
+        while (rawW / (sample * 2) >= targetPx && rawH / (sample * 2) >= targetPx) sample *= 2
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
-        val bmp = if (decoded.config != Bitmap.Config.ARGB_8888) {
-            decoded.copy(Bitmap.Config.ARGB_8888, false).also { decoded.recycle() }
+        val outBmp = if (decoded.width == targetPx && decoded.height == targetPx) {
+            if (decoded.config == Bitmap.Config.ARGB_8888) decoded else decoded.copy(Bitmap.Config.ARGB_8888, false).also { decoded.recycle() }
         } else {
-            decoded
+            val targetAspect = 1f / 1.48f
+            val srcAspect = decoded.width.toFloat() / decoded.height.toFloat()
+            val (cropW, cropH) = if (srcAspect > targetAspect) {
+                (decoded.height * targetAspect) to decoded.height.toFloat()
+            } else {
+                decoded.width.toFloat() to (decoded.width / targetAspect)
+            }
+            val ox = ((decoded.width - cropW) * 0.5f).toInt().coerceIn(0, decoded.width - 1)
+            val oy = ((decoded.height - cropH) * 0.5f).toInt().coerceIn(0, decoded.height - 1)
+            val cw = cropW.toInt().coerceIn(1, decoded.width - ox)
+            val ch = cropH.toInt().coerceIn(1, decoded.height - oy)
+            val fitted = Bitmap.createBitmap(targetPx, targetPx, Bitmap.Config.ARGB_8888)
+            Canvas(fitted).drawBitmap(
+                decoded,
+                Rect(ox, oy, ox + cw, oy + ch),
+                Rect(0, 0, targetPx, targetPx),
+                Paint(Paint.FILTER_BITMAP_FLAG),
+            )
+            decoded.recycle()
+            fitted
         }
-        val w = bmp.width
-        val h = bmp.height
-        val buf = ByteBuffer.allocate(w * h * 4)
-        bmp.copyPixelsToBuffer(buf)
-        bmp.recycle()
-        return Triple(w, h, buf.array())
+        return try {
+            if (fresh || rawW != targetPx || rawH != targetPx) {
+                val baos = ByteArrayOutputStream()
+                if (outBmp.compress(webpLossyFormat(), 85, baos) && baos.size() > 64) {
+                    val encoded = baos.toByteArray()
+                    DiskImageCache.writeAtomic(file, encoded)
+                    if (keyFile != null) DiskImageCache.writeAtomic(keyFile, encoded)
+                }
+            }
+            val buf = ByteBuffer.allocate(targetPx * targetPx * 4)
+            outBmp.copyPixelsToBuffer(buf)
+            Triple(targetPx, targetPx, buf.array())
+        } finally {
+            outBmp.recycle()
+        }
     }
 
     private fun mangaToJson(sourceId: Long, m: SManga): JSONObject = JSONObject().apply {

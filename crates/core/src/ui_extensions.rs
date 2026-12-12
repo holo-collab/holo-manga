@@ -486,9 +486,10 @@ impl AppState {
     pub fn ext_banner_button(&self, y: f32) -> Rect {
         let d = self.density;
         if self.glass_page() {
-            // Centred in the 76 dp summary row, 16 dp inside the card.
-            let (w, h) = (104.0, 36.0);
-            return Rect::new(self.width - (32.0 + w) * d, y + (EXT_SUMMARY_H - h) * 0.5 * d, w * d, h * d);
+            // Centred in the 76 dp summary row; narrower pill on tight phones so the two text lines have room.
+            let (w, h) = if self.content_width() < 400.0 * d { (88.0, 36.0) } else { (104.0, 36.0) };
+            let right_pad = if self.content_width() < 400.0 * d { 28.0 } else { 32.0 };
+            return Rect::new(self.width - (right_pad + w) * d, y + (EXT_SUMMARY_H - h) * 0.5 * d, w * d, h * d);
         }
         Rect::new(self.width - 122.0 * d, y + 12.0 * d, 100.0 * d, 32.0 * d)
     }

@@ -242,3 +242,60 @@ fn the_download_sheet_clears_a_three_button_bar() {
         assert!(sheet.cancel.y + sheet.cancel.h + 8.0 * D <= st.height - st.bot_ins + 0.01, "{:?}", sheet.cancel);
     }
 }
+
+#[test]
+fn chapters_draw_before_first_backdrop_capture_so_navbar_blurs_chapters() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    let (db, mut st) = title_state(true, Look::Modern);
+    st.bot_ins = 24.0 * D;
+    let m_id = st.detail_manga.as_ref().unwrap().id;
+    let chs: Vec<ChapterItem> = (1..=250)
+        .rev()
+        .map(|n| ChapterItem {
+            manga_id: m_id,
+            url: format!("/estate/{n}"),
+            name: format!("Chapter {n}: The Greatest Estate Developer"),
+            chapter_number: n as f32,
+            date_upload: NOW - (n as i64) * DAY,
+            ..Default::default()
+        })
+        .collect();
+    db.refresh_chapters(m_id, &chs, NOW).unwrap();
+    st.detail_chapters = db.list_chapters(m_id).unwrap();
+    paint(&gl, &mut r, &st);
+
+    let mut batch = Batch::new();
+    let px = shot(&gl, &mut r, &mut pages, &mut st);
+    batch.clear();
+    draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+    let items = batch.instances();
+    let first_backdrop = items
+        .iter()
+        .position(manga_platform::render::needs_backdrop)
+        .expect("frosted controls/bar need backdrop");
+    let f = st.title_flow();
+    let card_index = items
+        .iter()
+        .position(|i| {
+            (i.rect[0] - f.card.x).abs() < 1.0
+                && (i.rect[1] - f.card.y).abs() < 1.0
+                && (i.rect[2] - f.card.w).abs() < 1.0
+        })
+        .expect("chapter card drawn");
+    assert!(
+        card_index < first_backdrop,
+        "chapter card ({card_index}) must draw before first backdrop capture ({first_backdrop})"
+    );
+    let bar = st.nav_bar_rect();
+    let cx = (bar.x + bar.w * 0.5) as usize;
+    let cy = (bar.y + bar.h * 0.5) as usize;
+    let off = (cy * W as usize + cx) * 4;
+    let rgb = [px[off], px[off + 1], px[off + 2]];
+    assert!(
+        rgb.iter().any(|&c| c > 12),
+        "floating navbar over chapter card must blur card tone, not pure black: {rgb:?}"
+    );
+}

@@ -69,6 +69,8 @@ pub enum Msg {
         quiet: bool,
         result: Result<Option<manga_core::app_update::ReleaseInfo>, String>,
     },
+    /// Background DB save / library read reply.
+    Db(manga_core::db_worker::DbReply),
 }
 
 /// How a download of the translation pack goes.
@@ -119,6 +121,8 @@ const COVER_HEADERS_FOR: Duration = Duration::from_secs(10 * 60);
 struct Shared {
     engine: Engine,
     covers: PathBuf,
+    persistent_covers: PathBuf,
+    pages: PathBuf,
     send: Sender<Msg>,
     /// Called from a worker thread when an answer is waiting.
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -149,6 +153,7 @@ pub struct Host {
     got: Receiver<Msg>,
     translator: crate::translator::Translator,
     sharpen: holo_sharpen::Worker,
+    db_worker: Option<manga_core::db_worker::DbWorker>,
 }
 
 impl Host {
@@ -178,7 +183,7 @@ impl Host {
         let native = route.native.as_ref().map(|_| Arc::new(crate::native_net::Native { proxy_port: crate::web::lookup_proxy_port }) as Arc<dyn crate::download_net::Client>);
         let video = crate::download_net::Downloads { route, web: Arc::new(crate::download_net::RustClient(video)), native };
         let pnet = pnet.map(|n| n as Arc<dyn holo_ext_wasm::net::Net>);
-        let shared = Arc::new(Shared { engine, covers: paths.covers(), send, wake, cover_headers: Mutex::default(), pictures, video, hls_watching: Default::default(), downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local(), jar, pnet });
+        let shared = Arc::new(Shared { engine, covers: paths.covers(), persistent_covers: paths.persistent_covers(), pages: paths.pages(), send, wake, cover_headers: Mutex::default(), pictures, video, hls_watching: Default::default(), downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local(), jar, pnet });
         // Stream downloads that went on while the app was closed are picked up (and finished).
         shared.watch_hls();
         // Extensions left unused give their memory back.
@@ -198,7 +203,17 @@ impl Host {
         let sharp_say = say.clone();
         let translator = crate::translator::Translator::new(&paths.data, &paths.downloads(), say);
         let sharpen = holo_sharpen::Worker::start(move |d| sharp_say(Msg::Sharpened(d)));
-        Host { shared, lists: Pool::new(3, "lists"), images: Pool::new(4, "images"), downloads: Pool::new(2, "downloads"), got, translator, sharpen }
+        Host { shared, lists: Pool::new(3, "lists"), images: Pool::new(4, "images"), downloads: Pool::new(2, "downloads"), got, translator, sharpen, db_worker: None }
+    }
+
+    /// Starts the dedicated SQLite worker thread when the library is on disk.
+    pub fn start_db(&mut self, db_path: &Path) -> bool {
+        if self.db_worker.is_some() {
+            return true;
+        }
+        let s = self.shared.clone();
+        self.db_worker = manga_core::db_worker::DbWorker::start(db_path, move |r| s.say(Msg::Db(r)));
+        self.db_worker.is_some()
     }
 
     /// Once the settings are known: the translation service is looked up and the pack reported.
@@ -270,6 +285,10 @@ impl Host {
     pub fn handle(&self, cmd: AppCmd) -> Option<AppCmd> {
         let s = self.shared.clone();
         match cmd {
+            cmd @ (AppCmd::SaveCheckAnswer(_) | AppCmd::ReadLibrary(_)) => match self.db_worker.as_ref() {
+                Some(w) => return w.take(cmd),
+                None => return Some(cmd),
+            },
             // The person's own files: no extension is asked.
             AppCmd::FetchSourceFeed { source_id: LOCAL_SOURCE_ID, query, page, .. } => self.lists.run(move || {
                 let q = query.trim().to_lowercase();
@@ -437,9 +456,13 @@ impl Host {
                 s.say(m);
             }),
             AppCmd::ClearCoverCache => {
-                let dir = s.covers.clone();
+                let c1 = s.covers.clone();
+                let c2 = s.persistent_covers.clone();
+                let p = s.pages.clone();
                 self.images.run(move || {
-                    let _ = std::fs::remove_dir_all(dir);
+                    let _ = std::fs::remove_dir_all(c1);
+                    let _ = std::fs::remove_dir_all(c2);
+                    let _ = std::fs::remove_dir_all(p);
                 })
             }
             AppCmd::FetchVideos { source_id, episode_url } => self.lists.run(move || {
@@ -717,18 +740,42 @@ impl Shared {
 
     fn page(&self, source: i64, key: String, index: i32, url: String, image_url: String) {
         let p = PageRef { index, url, image_url };
-        let got = self
-            .engine
-            .image_request_info(source, &p)
-            .and_then(|(req, intercept)| if intercept { self.engine.image_bytes(source, &p) } else { self.fetch(&req) })
-            .and_then(|b| decode(&b));
+        let req_info = self.engine.image_request_info(source, &p);
+        let cache_addr = req_info.as_ref().map(|(r, _)| r.url.as_str()).unwrap_or(p.image_url.as_str());
+        let cache_file = cache_addr
+            .starts_with("http")
+            .then(|| self.pages.join(manga_core::disk_cache::page_cache_name(source, cache_addr)));
+        if let Some(cf) = cache_file.as_ref()
+            && let Some(cached) = manga_core::disk_cache::read_hit(cf)
+            && let Ok((w, h, rgba)) = decode(&cached)
+        {
+            self.say(Msg::Page { key, index, w, h, rgba });
+            return;
+        }
+        let fetched = req_info.and_then(|(req, intercept)| {
+            if intercept {
+                self.engine.image_bytes(source, &p)
+            } else {
+                self.fetch(&req)
+            }
+        });
+        let got = fetched.and_then(|b| {
+            let decoded = decode(&b)?;
+            if let Some(cf) = cache_file.as_ref() {
+                let stored = manga_core::disk_cache::optimize_page_bytes(&b);
+                if manga_core::disk_cache::write_atomic(cf, &stored).is_ok() {
+                    manga_core::disk_cache::trim_lru(
+                        &self.pages,
+                        manga_core::disk_cache::PAGE_CACHE_MAX_BYTES,
+                        manga_core::disk_cache::PAGE_CACHE_TRIM_BYTES,
+                    );
+                }
+            }
+            Ok(decoded)
+        });
         match got {
-            Ok((w, h, rgba)) => {
-                self.say(Msg::Page { key, index, w, h, rgba })
-            }
-            Err(err) => {
-                self.say(Msg::PageFailed { key, index, err })
-            }
+            Ok((w, h, rgba)) => self.say(Msg::Page { key, index, w, h, rgba }),
+            Err(err) => self.say(Msg::PageFailed { key, index, err }),
         }
     }
 
@@ -965,13 +1012,15 @@ impl Shared {
         }
     }
 
-    /// A cover from the cache folder, or from the web and then kept there.
+    /// A cover from the persistent folder (falling back to Caches or stable cover_key), or from the web and kept there.
     fn cover(&self, source: i64, key: String, url: &str) -> Msg {
-        let dir = &self.covers;
+        let persistent = key.starts_with("cov:");
+        let dir = if persistent { &self.persistent_covers } else { &self.covers };
         let _ = std::fs::create_dir_all(dir);
-        let file = dir.join(file_name(url));
-        let cached = std::fs::read(&file);
-        let fresh = cached.is_err();
+        let url_name = manga_core::disk_cache::cover_url_name(url);
+        let file = dir.join(&url_name);
+        let legacy = self.covers.join(&url_name);
+        let key_file = persistent.then(|| self.persistent_covers.join(manga_core::disk_cache::cover_key_name(&key)));
         // The person's own files: a picture in a folder or inside an archive, read here.
         if url.starts_with("file://") || url.starts_with("cbz://") {
             return match manga_core::local::decode_local_image(url, COVER_PX * 3) {
@@ -985,16 +1034,34 @@ impl Shared {
                 }
             };
         }
-        let got = cached.or_else(|_| {
-            if !url.starts_with("http") {
-                return Err("no address".to_string());
-            }
-            self.fetch(&self.cover_request(source, url))
-        });
+        let cached = manga_core::disk_cache::read_hit(&file)
+            .or_else(|| if persistent { manga_core::disk_cache::read_hit(&legacy) } else { None });
+        let fresh = cached.is_none();
+        let got = cached
+            .ok_or_else(|| "cache miss".to_string())
+            .or_else(|_| {
+                if !url.starts_with("http") {
+                    return Err("no address".to_string());
+                }
+                self.fetch(&self.cover_request(source, url))
+            })
+            .or_else(|err| {
+                if let Some(kf) = key_file.as_ref()
+                    && let Some(b) = manga_core::disk_cache::read_hit(kf)
+                {
+                    return Ok(b);
+                }
+                Err(err)
+            });
         match got.and_then(|b| decode(&b)) {
             Ok((w, h, rgba)) if (w, h) != (COVER_PX, COVER_PX) || fresh => {
                 let sq = manga_draw::shape::fit_cover_square(&rgba, w, h, COVER_PX);
-                save_jpeg(&file, &sq, COVER_PX);
+                if let Ok(encoded) = manga_core::disk_cache::encode_cover_jpeg(&sq, COVER_PX, 85) {
+                    let _ = manga_core::disk_cache::write_atomic(&file, &encoded);
+                    if let Some(kf) = key_file.as_ref() {
+                        let _ = manga_core::disk_cache::write_atomic(kf, &encoded);
+                    }
+                }
                 Msg::Cover { key, w: COVER_PX, h: COVER_PX, rgba: sq }
             }
             Ok((w, h, rgba)) => Msg::Cover { key, w, h, rgba },
@@ -1057,15 +1124,6 @@ fn repo_extension(e: &repo::RepoEntry) -> RepoExtension {
     }
 }
 
-/// A short, steady name for a cover's address (FNV-1a).
-fn file_name(url: &str) -> String {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in url.bytes() {
-        h = (h ^ b as u64).wrapping_mul(0x100000001b3);
-    }
-    format!("{h:016x}")
-}
-
 fn image_ext(bytes: &[u8]) -> Result<&'static str, String> {
     match image::guess_format(bytes) {
         Ok(image::ImageFormat::Png) => Ok("png"),
@@ -1079,16 +1137,6 @@ fn image_ext(bytes: &[u8]) -> Result<&'static str, String> {
 fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let img = image::load_from_memory(bytes).map_err(|e| format!("Couldn't read the picture: {e}"))?.to_rgba8();
     Ok((img.width(), img.height(), img.into_raw()))
-}
-
-/// Keeps a square RGBA picture as a small JPEG (covers are opaque).
-fn save_jpeg(file: &Path, rgba: &[u8], size: u32) {
-    let rgb: Vec<u8> = rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-    let mut out = Vec::new();
-    let r = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode(&rgb, size, size, image::ExtendedColorType::Rgb8);
-    if let Err(e) = r.map_err(|e| e.to_string()).and_then(|_| std::fs::write(file, &out).map_err(|e| e.to_string())) {
-        log::debug!("couldn't keep cover {}: {e}", file.display());
-    }
 }
 
 #[cfg(test)]
@@ -1314,6 +1362,13 @@ mod tests {
         let got = r.ask(AppCmd::FetchPageImage { source_id: 77, page_key: "p0".into(), page_index: 0, page_url: String::new(), image_url: pages[0].image_url.clone() });
         assert!(matches!(got.as_slice(), [Msg::Page { w: 40, h: 60, .. }]), "the picture's own size");
         assert!(r.heads.lock().unwrap().iter().any(|h| h.starts_with("GET /p0.png") && h.contains("eferer: https://fake.example/")));
+        // Repeated fetch hits the LRU page cache without another HTTP request until cleared.
+        let n_cached = r.heads.lock().unwrap().len();
+        let got = r.ask(AppCmd::FetchPageImage { source_id: 77, page_key: "p0cached".into(), page_index: 0, page_url: String::new(), image_url: pages[0].image_url.clone() });
+        assert!(matches!(got.as_slice(), [Msg::Page { w: 40, h: 60, .. }]));
+        assert_eq!(r.heads.lock().unwrap().len(), n_cached, "cached page did not re-hit network");
+        r.host.handle(AppCmd::ClearCoverCache);
+        std::thread::sleep(Duration::from_millis(50));
         // A cookie the person earned in the web view goes with the extension's picture request, with the view's identity.
         let jar = r.host.site_cookies();
         let ck = |name: &str, value: &str| holo_ext_wasm::jar::Cookie { domain: "127.0.0.1".into(), path: "/".into(), name: name.into(), value: value.into(), secure: false, expires_ms: 0 };

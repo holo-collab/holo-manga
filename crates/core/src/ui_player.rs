@@ -986,8 +986,7 @@ impl AppState {
         if let Some(m) = self.detail_manga.as_ref() {
             self.detail_chapters = db.list_chapters(m.id).unwrap_or_default();
         }
-        self.reload_library(db);
-        self.reload_updates_marks(db);
+        self.reload_library_after_marks(db);
         self.reload_history(db, self.kind());
     }
 

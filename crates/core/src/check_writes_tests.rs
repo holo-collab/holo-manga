@@ -362,3 +362,52 @@ fn marking_chapters_read_does_not_read_the_whole_library_on_the_drawing_thread()
     assert_eq!(shown.unread_count, 59, "the Library's badge counts the chapter as read once the read is back");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn detail_chapters_refresh_reloads_library_off_the_drawing_thread() {
+    let (ui_db, writer, mut st, dir) = big_library("detail_reload", 50, 200);
+    st.check_writes_elsewhere = true;
+    let m = st.library[0].clone();
+    st.open_manga_detail(m.clone(), &ui_db);
+    st.cmds.clear();
+    let before_reads = st.list_generation();
+    st.on_chapters_loaded(m.source_id, &m.url, chapters(0, 220), None, 5_000, &ui_db);
+    assert!(!st.detail_loading);
+    assert_eq!(st.detail_chapters.len(), 220, "open page shows the new chapters at once");
+    assert_eq!(st.list_generation(), before_reads, "opening detail did not rebuild library synchronously");
+    assert!(
+        st.cmds.iter().any(|c| matches!(c, AppCmd::ReadLibrary(_))),
+        "whole-library reload handed to check_writer thread"
+    );
+    let mut reads = 0;
+    host_thread(&mut st, &ui_db, &writer, &mut reads);
+    assert!(reads >= 1, "library refreshed asynchronously after detail chapters saved");
+    drop((ui_db, writer));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn entering_library_or_updates_tab_reads_off_the_drawing_thread() {
+    let (ui_db, writer, mut st, dir) = big_library("tab_switch", 50, 200);
+    st.check_writes_elsewhere = true;
+    st.enter_main_tab(MainTab::Updates, &ui_db, ui_tabs::TabEntry::Press, None);
+    assert!(
+        st.cmds.iter().any(|c| matches!(c, AppCmd::ReadLibrary(a) if a.updates)),
+        "entering Updates queues background read with updates=true"
+    );
+    let mut reads = 0;
+    host_thread(&mut st, &ui_db, &writer, &mut reads);
+    st.cmds.clear();
+    let before_lib = st.list_generation();
+    st.enter_main_tab(MainTab::Library, &ui_db, ui_tabs::TabEntry::Press, None);
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+    assert_eq!(st.list_generation(), before_lib, "entering Library does not rebuild synchronously");
+    assert!(
+        st.cmds.iter().any(|c| matches!(c, AppCmd::ReadLibrary(_))),
+        "entering Library queues background ReadLibrary instead of blocking TouchUp"
+    );
+    host_thread(&mut st, &ui_db, &writer, &mut reads);
+    assert!(reads >= 2, "background ReadLibrary completes and updates Library");
+    drop((ui_db, writer));
+    let _ = std::fs::remove_dir_all(dir);
+}

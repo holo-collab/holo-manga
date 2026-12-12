@@ -31,10 +31,15 @@ pub(crate) fn draw_title_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch:
     let pal = palette(st);
     match st.title_body() {
         TitleBody::Content => draw_content(gl, r, batch, st, pal),
-        TitleBody::Loading => draw_skeleton(batch, st, pal),
-        TitleBody::Failed => draw_failed(gl, r, batch, st, pal),
+        TitleBody::Loading => {
+            draw_skeleton(batch, st, pal);
+            st.max_scroll = 0.0;
+        }
+        TitleBody::Failed => {
+            draw_failed(gl, r, batch, st, pal);
+            st.max_scroll = 0.0;
+        }
     }
-    st.max_scroll = st.title_max_scroll();
     batch.mark_controls();
     // The bar, or the tray in its place; the page passing under it is what it blurs.
     crate::draw_ui::draw_subpage_bar(gl, r, batch, st, screen);
@@ -79,8 +84,8 @@ fn draw_icon_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
 
 fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette) {
     let d = st.density;
-    let f = st.title_flow();
     let view = st.title_rows_view();
+    let f = st.title_flow_with(&view);
     let ts = st.title_static();
     let hb = st.header_bottom();
     let ink = Rgba::hex(pal.text);
@@ -92,114 +97,71 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         // Picking: the hero is gone, the name is one plain line.
         let (nem, nweight) = (pal.px(Role::BigName, d), pal.weight(Role::BigName));
         r.text(gl, batch, &ts.name, f.name.x, label_baseline(f.name.y, f.name.h, nem), nem, f.name.w, ink, nweight);
-    }
-    if !picking_now {
-    draw_cover(r, batch, st, pal, f.cover, &ts.cover_key);
-
-    // The name: top-aligned beside the cover, three lines at most, kept by width.
-    let (nem, nweight) = (pal.px(Role::BigName, d), pal.weight(Role::BigName));
-    let key = st.title_text_key(0, f.name.w, nem);
-    let lines = match st.wrap_get(key) {
-        Some(l) => l,
-        None => {
-            let name = ts.name.clone();
-            let lines = cap_name_lines(wrap_lines(r, &name, nem, f.name.w, TITLE_NAME_MAX_LINES + 1, nweight), TITLE_NAME_MAX_LINES);
-            st.wrap_put(key, lines)
-        }
-    };
-    // A name with nothing in it still takes one line (that is what the layout counts).
-    let name_lines = lines.len().max(1);
-    if st.title_name_lines() != name_lines {
-        // The buttons (on a computer) and the author line (everywhere) sit under the name:
-        // now it is measured, draw once more.
-        st.set_name_lines_measured(name_lines);
-        st.spinner_drawn = true;
-    }
-    for (i, line) in lines.iter().enumerate() {
-        r.text(gl, batch, line, f.name.x, label_baseline(f.name.y + i as f32 * TITLE_NAME_LINE_DP * d, TITLE_NAME_LINE_DP * d, nem), nem, f.name.w, ink, nweight);
-    }
-    let (author, status) = AppState::title_meta_in(&f, lines.len(), d);
-    let mem = pal.px(Role::RowDesc, d);
-    draw_author_names(gl, r, batch, st, pal, author, mem);
-    r.text(gl, batch, &ts.status, status.x, label_baseline(status.y, status.h, mem), mem, status.w, sub, pal.weight(Role::RowDesc));
-
-    // Continue (the page's one main action), or "You're up to date".
-    if let (Some(main), Some((start, end))) = (f.main, view.main.as_ref()) {
-        crate::parts::draw_button_body(batch, pal, d, main, Some(pal.main));
-        let (em, weight) = (pal.px(Role::PrimaryButton, d), pal.weight(Role::PrimaryButton));
-        let room = (main.w - 2.0 * 20.0 * d - 26.0 * d).max(8.0);
-        let key = st.title_text_key(3, room, em);
-        let words = match st.wrap_get(key) {
-            Some(w) => w,
-            None => st.wrap_put(key, vec![r.shorten_keeping_end(start, end, em, room, weight)]),
-        };
-        let tw = st.cached_text_w(&words[0], em, || r.measure(&words[0], em, room, weight)).min(room);
-        let x0 = main.x + (main.w - (26.0 * d + tw)) * 0.5;
-        let on = Rgba::hex(pal.on_main);
-        glass::draw_line_icon(batch, LineIcon::PlayOutline, x0 + 9.0 * d, main.y + main.h * 0.5, 18.0 * d, on);
-        r.text(gl, batch, &words[0], x0 + 26.0 * d, label_baseline(main.y, main.h, em), em, room, on, weight);
-    } else if let Some(n) = f.note {
-        let msg = "You're up to date";
-        let em = pal.px(Role::Body, d);
-        let w = st.cached_text_w(msg, em, || r.measure(msg, em, n.w, pal.weight(Role::Body)));
-        r.text(gl, batch, msg, n.x + (n.w - w) * 0.5, label_baseline(n.y, n.h, em), em, n.w, sub, pal.weight(Role::Body));
-    }
-
-    // In library (tinted when on) and Download.
-    // Both are plain glass buttons (the kit has no flat tinted one): "In library" names a state, not
-    // the page's main action, so it is not filled either; its tick is the only difference.
-    let on = st.title_library_on();
-    if on {
-        draw_icon_button(gl, r, batch, st, pal, f.library, "In library", ink, |b, cx, cy| glass::draw_check(b, cx, cy, 20.0 * d, 2.0 * d, ink));
     } else {
-        draw_icon_button(gl, r, batch, st, pal, f.library, "Add to library", ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Plus, cx, cy, 20.0 * d, ink));
-    }
-    if f.download.w > 0.0 {
-        draw_icon_button(gl, r, batch, st, pal, f.download, "Download", ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Down, cx, cy, 20.0 * d, ink));
-    }
+        draw_cover(r, batch, st, pal, f.cover, &ts.cover_key);
 
-    // Tracking: the third button while a tracker is signed in (the count alone when narrow).
-    if f.third.w > 0.0 {
-        let (full, short) = st.title_tracking_words();
-        let label = if f.third_short { short } else { full };
-        draw_icon_button(gl, r, batch, st, pal, f.third, &label, ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Chapters, cx, cy, 20.0 * d, ink));
-    }
-
-    // The description: two lines folded, all of it open.
-    if let Some(dr) = f.desc {
-        let (em, weight) = (pal.px(Role::Body, d), pal.weight(Role::Body));
-        let (kfull, kfold) = (st.title_text_key(2, dr.w, em), st.title_text_key(1, dr.w, em));
-        let full = match st.wrap_get(kfull) {
+        // The name: top-aligned beside the cover, three lines at most, kept by width.
+        let (nem, nweight) = (pal.px(Role::BigName, d), pal.weight(Role::BigName));
+        let key = st.title_text_key(0, f.name.w, nem);
+        let lines = match st.wrap_get(key) {
             Some(l) => l,
             None => {
-                let text = st.detail_manga.as_ref().map(|m| manga_core::model::plain_description(&m.description).replace('\n', " ")).unwrap_or_default();
-                st.wrap_put(kfull, wrap_lines(r, &text, em, dr.w, manga_core::ui::TITLE_DESC_MAX_LINES, weight))
+                let name = ts.name.clone();
+                let lines = cap_name_lines(wrap_lines(r, &name, nem, f.name.w, TITLE_NAME_MAX_LINES + 1, nweight), TITLE_NAME_MAX_LINES);
+                st.wrap_put(key, lines)
             }
         };
-        let shown = if st.detail_desc_expanded {
-            full.clone()
-        } else {
-            match st.wrap_get(kfold) {
+        // A name with nothing in it still takes one line (that is what the layout counts).
+        let name_lines = lines.len().max(1);
+        if st.title_name_lines() != name_lines {
+            // The buttons (on a computer) and the author line (everywhere) sit under the name:
+            // now it is measured, draw once more.
+            st.set_name_lines_measured(name_lines);
+            st.spinner_drawn = true;
+        }
+        for (i, line) in lines.iter().enumerate() {
+            r.text(gl, batch, line, f.name.x, label_baseline(f.name.y + i as f32 * TITLE_NAME_LINE_DP * d, TITLE_NAME_LINE_DP * d, nem), nem, f.name.w, ink, nweight);
+        }
+        let (author, status) = AppState::title_meta_in(&f, lines.len(), d);
+        let mem = pal.px(Role::RowDesc, d);
+        draw_author_names(gl, r, batch, st, pal, author, mem);
+        r.text(gl, batch, &ts.status, status.x, label_baseline(status.y, status.h, mem), mem, status.w, sub, pal.weight(Role::RowDesc));
+
+        // The description: two lines folded, all of it open.
+        if let Some(dr) = f.desc {
+            let (em, weight) = (pal.px(Role::Body, d), pal.weight(Role::Body));
+            let (kfull, kfold) = (st.title_text_key(2, dr.w, em), st.title_text_key(1, dr.w, em));
+            let full = match st.wrap_get(kfull) {
                 Some(l) => l,
                 None => {
                     let text = st.detail_manga.as_ref().map(|m| manga_core::model::plain_description(&m.description).replace('\n', " ")).unwrap_or_default();
-                    st.wrap_put(kfold, wrap_lines(r, &text, em, dr.w, st.title_desc_folded_lines(), weight))
+                    st.wrap_put(kfull, wrap_lines(r, &text, em, dr.w, manga_core::ui::TITLE_DESC_MAX_LINES, weight))
                 }
+            };
+            let shown = if st.detail_desc_expanded {
+                full.clone()
+            } else {
+                match st.wrap_get(kfold) {
+                    Some(l) => l,
+                    None => {
+                        let text = st.detail_manga.as_ref().map(|m| manga_core::model::plain_description(&m.description).replace('\n', " ")).unwrap_or_default();
+                        st.wrap_put(kfold, wrap_lines(r, &text, em, dr.w, st.title_desc_folded_lines(), weight))
+                    }
+                }
+            };
+            if st.title_desc_total_lines() != full.len() {
+                // The layout was made from a guess: now it is measured, draw once more.
+                st.set_desc_lines_measured(full.len());
+                st.spinner_drawn = true;
             }
-        };
-        if st.title_desc_total_lines() != full.len() {
-            // The layout was made from a guess: now it is measured, draw once more.
-            st.set_desc_lines_measured(full.len());
-            st.spinner_drawn = true;
+            let lh = manga_core::ui::TITLE_DESC_LINE_DP * d;
+            for (i, line) in shown.iter().enumerate() {
+                r.text(gl, batch, line, dr.x, label_baseline(dr.y + i as f32 * lh, lh, em), em, dr.w, sub, weight);
+            }
         }
-        let lh = manga_core::ui::TITLE_DESC_LINE_DP * d;
-        for (i, line) in shown.iter().enumerate() {
-            r.text(gl, batch, line, dr.x, label_baseline(dr.y + i as f32 * lh, lh, em), em, dr.w, sub, weight);
+        if let Some(g) = f.genre {
+            draw_genre(gl, r, batch, st, pal, g);
         }
-    }
-    if let Some(g) = f.genre {
-        draw_genre(gl, r, batch, st, pal, g);
-    }
     }
 
     // "142 chapters" and the filter.
@@ -224,7 +186,8 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     }
     let _ = FILTER_LIT;
 
-    // The card and its rows.
+    // The card and its rows draw BEFORE the glass hero buttons so backdrop captures see all chapters
+    // under both the hero controls and the floating bottom bar instead of an empty black background.
     if f.cols > 1 && !view.rows.is_empty() {
         // Side by side, each column is a card of its own, as tall as its rows.
         let per_col = AppState::title_col_lines(&f);
@@ -243,61 +206,115 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         let em = pal.px(Role::Body, d);
         let w = r.measure(msg, em, f.card.w - 32.0 * d, pal.weight(Role::Body));
         r.text(gl, batch, msg, f.card.x + (f.card.w - w) * 0.5, label_baseline(f.card.y, f.card.h, em), em, f.card.w - 32.0 * d, sub, pal.weight(Role::Body));
-        st.note_buf = buf;
-        return;
-    }
-    let bottom = st.height;
-    let picking = st.selecting_chapters();
-    let (tem, dem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
-    let (tw, dw) = (pal.weight(Role::RowTitle), pal.weight(Role::RowDesc));
-    let (t_off, d_off) = crate::parts::row_base(pal, gp::ROW_MIN_TWO_DP, 1);
-    // On a computer the rows go up under the header (it washes them), so they are drawn to the top.
-    let cull_top = if st.desk_under_glass() || st.title_two_pane() { 0.0 } else { hb };
-    let per_col = AppState::title_col_lines(&f);
-    let first = (((cull_top - f.card.y) / f.row_h).floor().max(0.0)) as usize;
-    // Down the first column, then the next: the visible lines of each column in turn.
-    let order = (0..f.cols).flat_map(|c| (first..per_col).map(move |line| c * per_col + line)).filter(|i| *i < view.rows.len());
-    for i in order {
-        let g = st.title_row_geom_in(&f, i);
-        if g.row.y > bottom {
-            continue;
-        }
-        let ch = &view.rows[i];
-        if i % per_col != 0 {
-            // The kit's line starts at the words and stops short of the card's edge; Classic's
-            // runs the row's whole width.
-            let (x0, x1) = if pal.round { (g.text_x, g.row.x + g.row.w - gp::ROW_PAD_X_DP * d) } else { (g.row.x, g.row.x + g.row.w) };
-            crate::parts::draw_divider(batch, pal, d, x0, x1, g.row.y);
-        }
-        draw_row_lead_end(batch, st, pal, &g, ch.id, st.chapter_end(ch), picking);
-        // The name (grey once read) and the line under it: the date, then the state.
-        let status = st.chapter_status(ch);
-        buf.clear();
-        buf.push_str(&view.subs[i]);
-        if status != RowStatus::None {
-            if !buf.is_empty() {
-                buf.push_str(" · ");
+    } else {
+        let bottom = st.height;
+        let picking = st.selecting_chapters();
+        let (tem, dem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
+        let (tw, dw) = (pal.weight(Role::RowTitle), pal.weight(Role::RowDesc));
+        let (t_off, d_off) = crate::parts::row_base(pal, gp::ROW_MIN_TWO_DP, 1);
+        // On a computer the rows go up under the header (it washes them), so they are drawn to the top.
+        let cull_top = if st.desk_under_glass() || st.title_two_pane() { 0.0 } else { hb };
+        let per_col = AppState::title_col_lines(&f);
+        let first = (((cull_top - f.card.y) / f.row_h).floor().max(0.0)) as usize;
+        let last = ((((bottom - f.card.y) / f.row_h).ceil().max(0.0)) as usize + 1).min(per_col);
+        // Down the first column, then the next: only the visible lines of each column.
+        let order = (0..f.cols).flat_map(|c| (first..last).map(move |line| c * per_col + line)).filter(|i| *i < view.rows.len());
+        for i in order {
+            let g = st.title_row_geom_in(&f, i);
+            if g.row.y > bottom {
+                continue;
             }
-            status.write_words(&mut buf);
-        }
-        if let Some(frac) = AppState::episode_progress(ch) {
-            let _ = frac;
-            if !buf.is_empty() {
-                buf.push_str(" · ");
+            let ch = &view.rows[i];
+            if i % per_col != 0 {
+                // The kit's line starts at the words and stops short of the card's edge; Classic's
+                // runs the row's whole width.
+                let (x0, x1) = if pal.round { (g.text_x, g.row.x + g.row.w - gp::ROW_PAD_X_DP * d) } else { (g.row.x, g.row.x + g.row.w) };
+                crate::parts::draw_divider(batch, pal, d, x0, x1, g.row.y);
             }
-            let _ = write!(buf, "Stopped at {} of {}", crate::draw_ui::fmt_ms(ch.position_ms), crate::draw_ui::fmt_ms(ch.duration_ms));
-        }
-        let name_ink = if ch.read { sub } else { ink };
-        // Alone, the name sits in the middle of the row (the end mark is centred on the same line).
-        let name_y = if buf.is_empty() { label_baseline(g.row.y, g.row.h, tem) } else { g.row.y + t_off * d };
-        r.text(gl, batch, &ch.name, g.text_x, name_y, tem, g.text_w, name_ink, tw);
-        r.text(gl, batch, &buf, g.text_x, g.row.y + d_off * d, dem, g.text_w, sub, dw);
-        if let Some(t) = g.translate {
-            let text = st.chapter_translate_text(ch);
-            crate::draw_ui::draw_translate_circle(gl, r, batch, st, ch, t.x + t.w * 0.5, t.y + t.h * 0.5, d, text.as_deref());
+            draw_row_lead_end(batch, st, pal, &g, ch.id, st.chapter_end(ch), picking);
+            // The name (grey once read) and the line under it: the date, then the state.
+            let status = st.chapter_status(ch);
+            buf.clear();
+            buf.push_str(&view.subs[i]);
+            if status != RowStatus::None {
+                if !buf.is_empty() {
+                    buf.push_str(" · ");
+                }
+                status.write_words(&mut buf);
+            }
+            if let Some(frac) = AppState::episode_progress(ch) {
+                let _ = frac;
+                if !buf.is_empty() {
+                    buf.push_str(" · ");
+                }
+                let _ = write!(buf, "Stopped at {} of {}", crate::draw_ui::fmt_ms(ch.position_ms), crate::draw_ui::fmt_ms(ch.duration_ms));
+            }
+            let name_ink = if ch.read { sub } else { ink };
+            // Alone, the name sits in the middle of the row (the end mark is centred on the same line).
+            let name_y = if buf.is_empty() { label_baseline(g.row.y, g.row.h, tem) } else { g.row.y + t_off * d };
+            r.text(gl, batch, &ch.name, g.text_x, name_y, tem, g.text_w, name_ink, tw);
+            r.text(gl, batch, &buf, g.text_x, g.row.y + d_off * d, dem, g.text_w, sub, dw);
+            if let Some(t) = g.translate {
+                let text = st.chapter_translate_text(ch);
+                crate::draw_ui::draw_translate_circle(gl, r, batch, st, ch, t.x + t.w * 0.5, t.y + t.h * 0.5, d, text.as_deref());
+            }
         }
     }
     st.note_buf = buf;
+
+    if !picking_now {
+        // These buttons sit over the solid hero background (never over scrolling chapters), so
+        // drawing them as flat glass avoids an extra full-screen backdrop capture pass per frame.
+        crate::grow::flat_lenses(|| {
+            // Continue (the page's one main action), or "You're up to date".
+            if let (Some(main), Some((start, end))) = (f.main, view.main.as_ref()) {
+                crate::parts::draw_button_body(batch, pal, d, main, Some(pal.main));
+                let (em, weight) = (pal.px(Role::PrimaryButton, d), pal.weight(Role::PrimaryButton));
+                let room = (main.w - 2.0 * 20.0 * d - 26.0 * d).max(8.0);
+                let key = st.title_text_key(3, room, em);
+                let words = match st.wrap_get(key) {
+                    Some(w) => w,
+                    None => st.wrap_put(key, vec![r.shorten_keeping_end(start, end, em, room, weight)]),
+                };
+                let tw = st.cached_text_w(&words[0], em, || r.measure(&words[0], em, room, weight)).min(room);
+                let x0 = main.x + (main.w - (26.0 * d + tw)) * 0.5;
+                let on = Rgba::hex(pal.on_main);
+                glass::draw_line_icon(batch, LineIcon::PlayOutline, x0 + 9.0 * d, main.y + main.h * 0.5, 18.0 * d, on);
+                r.text(gl, batch, &words[0], x0 + 26.0 * d, label_baseline(main.y, main.h, em), em, room, on, weight);
+            } else if let Some(n) = f.note {
+                let msg = "You're up to date";
+                let em = pal.px(Role::Body, d);
+                let w = st.cached_text_w(msg, em, || r.measure(msg, em, n.w, pal.weight(Role::Body)));
+                r.text(gl, batch, msg, n.x + (n.w - w) * 0.5, label_baseline(n.y, n.h, em), em, n.w, sub, pal.weight(Role::Body));
+            }
+
+            // In library (tinted when on) and Download.
+            // Both are plain glass buttons (the kit has no flat tinted one): "In library" names a state, not
+            // the page's main action, so it is not filled either; its tick is the only difference.
+            let on = st.title_library_on();
+            if on {
+                draw_icon_button(gl, r, batch, st, pal, f.library, "In library", ink, |b, cx, cy| glass::draw_check(b, cx, cy, 20.0 * d, 2.0 * d, ink));
+            } else {
+                draw_icon_button(gl, r, batch, st, pal, f.library, "Add to library", ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Plus, cx, cy, 20.0 * d, ink));
+            }
+            if f.download.w > 0.0 {
+                draw_icon_button(gl, r, batch, st, pal, f.download, "Download", ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Down, cx, cy, 20.0 * d, ink));
+            }
+
+            // Tracking: the third button while a tracker is signed in (the count alone when narrow).
+            if f.third.w > 0.0 {
+                let (full, short) = st.title_tracking_words();
+                let label = if f.third_short { short } else { full };
+                draw_icon_button(gl, r, batch, st, pal, f.third, &label, ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Chapters, cx, cy, 20.0 * d, ink));
+            }
+        });
+    }
+
+    st.max_scroll = if st.spinner_drawn {
+        st.title_max_scroll_from(&st.title_flow_with(&view))
+    } else {
+        st.title_max_scroll_from(&f)
+    };
 }
 
 /// The lead (a tick while picking) and the one end glyph of a row.

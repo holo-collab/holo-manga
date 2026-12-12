@@ -4448,7 +4448,7 @@ fn draw_extensions_body(
                 glass::draw_lead_icon(batch, LineIcon::Puzzle, tile.x + tile.w * 0.5, tile.y + tile.h * 0.5, 22.0 * d, Rgba::hex(pal.accent));
                 let b = st.ext_banner_button(y);
                 let tx = g.text_x;
-                let tw = if label.is_empty() { g.text_w } else { b.x - tx - 10.0 * d };
+                let tw = if label.is_empty() { g.text_w } else { b.x - tx - 8.0 * d };
                 // A card with one line has it centred beside the icon; two lines follow the shared 76 dp row baselines.
                 let tem = pal.px(Role::RowTitle, d);
                 let t_weight = pal.weight(Role::RowTitle);
@@ -4466,12 +4466,12 @@ fn draw_extensions_body(
                         let base = if sub.is_empty() {
                             y + (32.0 + j as f32 * 18.0) * d
                         } else {
-                            y + (29.0 + j as f32 * 16.0) * d
+                            y + (25.0 + j as f32 * 18.0) * d
                         };
                         r.text(gl, batch, line, tx, base, tem, tw, Rgba::hex(pal.text), t_weight);
                     }
                     if !sub.is_empty() {
-                        r.text(gl, batch, &sub, tx, y + 57.5 * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+                        r.text(gl, batch, &sub, tx, y + 61.0 * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
                     }
                 }
                 if !label.is_empty() {

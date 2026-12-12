@@ -22,7 +22,14 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const RENDERER: RendererConfig = RendererConfig { image_atlas: (3200, 1280), image_atlas_max_h: 8192, glyph_atlas: (2048, 1024) };
+fn renderer_config(gl: &Gl) -> RendererConfig {
+    let max_tex = manga_platform::gpu::max_texture_size(gl).max(2048);
+    RendererConfig {
+        image_atlas: (4096.min(max_tex), 6144.min(max_tex)),
+        image_atlas_max_h: 8192.min(max_tex),
+        glyph_atlas: (2048, 1024),
+    }
+}
 
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -153,7 +160,7 @@ impl Gfx {
         surface.configure(&device, &config);
         log::info!("SURFACE present_mode={:?} frame_latency={} pacing=display_link", config.present_mode, config.desired_maximum_frame_latency);
         let gl = Gl::new(device, queue, config.format);
-        let renderer = Renderer::new(&gl, RENDERER);
+        let renderer = Renderer::new(&gl, renderer_config(&gl));
         let pages = PagePass::new(&gl);
         Ok(Gfx { renderer, pages, gl, surface, config })
     }
@@ -964,7 +971,7 @@ impl App {
             match m {
                 Msg::Cover { key, w, h, .. } if key == "probe" => log::info!("COVER PROBE {w}x{h}"),
                 Msg::Cover { key, w, h, rgba } => match self.gfx.as_mut() {
-                    Some(g) => manga_ui::covers::deliver_cover(&g.gl, &mut g.renderer, &mut self.state, &key, w, h, &rgba, false),
+                    Some(g) => manga_ui::covers::deliver_cover(&g.gl, &mut g.renderer, &mut self.state, &key, w, h, &rgba, true),
                     None => self.state.on_cover_result(&key, false),
                 },
                 Msg::Repo(url, Ok(list)) => {
@@ -1099,6 +1106,10 @@ impl App {
                 Msg::AppUpdateChecked { quiet, result } => {
                     self.state.on_app_update_checked(quiet, manga_core::ui::AppState::repo_now(), result, &self.db);
                 }
+                Msg::Db(reply) => match reply {
+                    manga_core::db_worker::DbReply::CheckSaved(s) => self.state.on_check_saved(s, &self.db),
+                    manga_core::db_worker::DbReply::LibraryRead(r) => self.state.on_library_read(r),
+                },
             }
             self.dirty = true;
         }
@@ -1493,11 +1504,14 @@ fn ensure_app(why: i32) {
         let paths = Paths::from_env(&|k| std::env::var_os(k));
         paths.create();
         let _ = log::set_logger(&SCRUBBED).map(|_| log::set_max_level(log::LevelFilter::Info));
-        let (db, _) = crate::start::open_library(&paths.db());
+        let (db, open_failed) = crate::start::open_library(&paths.db());
         let mut st = crate::start::new_state(&db, &paths.data, &paths.downloads(), &paths.local());
         st.cmds.clear();
         crate::tracking::init(&paths.data, Arc::new(uikit::wake));
-        let app = App::new(st, db, &paths, &[]);
+        let mut app = App::new(st, db, &paths, &[]);
+        if open_failed.is_none() {
+            app.state.check_writes_elsewhere = app.host.start_db(&paths.db());
+        }
         crate::video::register_interruptions(on_audio_interruption);
     APP.with(|a| *a.borrow_mut() = Some(app));
         log::info!("background task {why}: the app started with no screen");
@@ -1832,7 +1846,7 @@ pub fn start() {
     log::info!("data {} | caches {} | files {}", paths.data.display(), paths.caches.display(), paths.documents.display());
 
     #[cfg(feature = "samples")]
-    let (db, mut state) = {
+    let (db, mut state, on_file) = {
         use manga_core::model::Look;
         use manga_core::ui::modal_samples::{SampleSetup, library};
         // The size is set again from the real screen before the first frame.
@@ -1846,12 +1860,13 @@ pub fn start() {
         st.settings.theme_mode = manga_core::model::ThemeMode::System;
         // The same platform switches as a real start.
         crate::start::apply_platform(&mut st);
-        (db, st)
+        (db, st, false)
     };
     #[cfg(not(feature = "samples"))]
-    let (db, mut state) = {
+    let (db, mut state, on_file) = {
         let (db, open_failed) = crate::start::open_library(&paths.db());
         let mut st = crate::start::new_state(&db, &paths.data, &paths.downloads(), &paths.local());
+        let on_file = open_failed.is_none();
         if let Some(why) = open_failed {
             log::warn!("library not opened: {why}");
             st.toast("Your library couldn't be opened, so nothing will be kept this time");
@@ -1865,7 +1880,7 @@ pub fn start() {
             st.save_settings_if_changed(&db);
         }
         st.show_setup_if_needed();
-        (db, st)
+        (db, st, on_file)
     };
     // The sample Library skips the first-run guide; a real start goes through it.
     #[cfg(feature = "samples")]
@@ -1875,8 +1890,10 @@ pub fn start() {
     state.cmds.clear();
 
     crate::tracking::init(&paths.data, Arc::new(uikit::wake));
-    let app = App::new(state, db, &paths, &args);
-    let mut app = app;
+    let mut app = App::new(state, db, &paths, &args);
+    if on_file {
+        app.state.check_writes_elsewhere = app.host.start_db(&paths.db());
+    }
     // Test aids: `--auto-update-hours=N` and `--auto-backup-hours=N` set the schedules for this and later runs.
     if let Some(h) = arg("--auto-update-hours=").and_then(|v| v.parse().ok()) {
         app.state.settings.auto_update_hours = h;

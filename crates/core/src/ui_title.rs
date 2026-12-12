@@ -310,7 +310,7 @@ impl AppState {
         if self.desk_title() {
             DESK_DESC_FOLDED_LINES
         } else if self.title_two_pane() {
-            self.wide_desc_folded_lines()
+            self.wide_desc_folded_lines(&self.title_rows_view())
         } else {
             TITLE_DESC_FOLDED_LINES
         }
@@ -630,25 +630,29 @@ impl AppState {
 
     /// The page, laid out for the current scroll.
     pub fn title_flow(&self) -> TitleFlow {
+        self.title_flow_with(&self.title_rows_view())
+    }
+
+    /// The page, laid out for the current scroll from a chapter view already computed this frame.
+    pub fn title_flow_with(&self, view: &TitleRows) -> TitleFlow {
         if self.desk_title() {
-            return self.desk_title_flow();
+            return self.desk_title_flow_with(view);
         }
         if self.title_two_pane() {
-            return self.wide_title_layout().0;
+            return self.wide_title_layout_at_with(self.title_left_scroll(), view).0;
         }
         let d = self.density;
         let x0 = gp::SIDE_DP * d;
         let w = (self.width - 2.0 * x0).max(1.0);
         let top = self.header_bottom() - HEADER_REST_DP * d - self.scroll_y;
         if self.selecting_chapters() {
-            return self.title_picking_flow(top);
+            return self.title_picking_flow_with(top, view.rows.len());
         }
         let cover = Rect::new(x0, top + TOP_GAP_DP * d, TITLE_COVER_W_DP * d, TITLE_COVER_H_DP * d);
         let nx = cover.x + cover.w + 16.0 * d;
         let name = Rect::new(nx, cover.y, (self.width - x0 - nx).max(1.0), TITLE_NAME_MAX_LINES as f32 * TITLE_NAME_LINE_DP * d);
         let mut y = cover.y + cover.h + 16.0 * d;
         let (mut main, mut note) = (None, None);
-        let view = self.title_rows_view();
         if view.up_to_date {
             note = Some(Rect::new(x0, y, w, gp::BTN_MAIN_DP * d));
             y += gp::BTN_MAIN_DP * d + 12.0 * d;
@@ -694,12 +698,11 @@ impl AppState {
 
     /// A computer's title page: the left column (cover, name, the buttons) stays put, the right
     /// (description, "142 chapters", the rows) scrolls. The board's DeskTitle.
-    fn desk_title_flow(&self) -> TitleFlow {
+    fn desk_title_flow_with(&self, view: &TitleRows) -> TitleFlow {
         let d = self.density;
         let x0 = gp::SIDE_DP * d;
         let ytop = self.header_bottom() + gp::PAGE_TOP_DP * d;
         let lw = DESK_LEFT_DP * d;
-        let view = self.title_rows_view();
         // The left column: the cover, the name, author and status, then Continue (or the note) and
         // the buttons. The cover gives way when the window is too short to show all of them.
         let left = |cover_h: f32| {
@@ -787,7 +790,8 @@ impl AppState {
     /// The most the left pane scrolls: what is below the screen's foot.
     pub fn title_left_max(&self) -> f32 {
         let view = (self.page_bottom() - self.header_bottom()).max(1.0);
-        (self.wide_title_layout_at(0.0).1 - view).max(0.0)
+        let rows = self.title_rows_view();
+        (self.wide_title_layout_at_with(0.0, &rows).1 - view).max(0.0)
     }
 
     /// Scrolls the left pane by `dy` (a finger moving down is positive), within its range.
@@ -806,16 +810,8 @@ impl AppState {
         x < gp::SIDE_DP * self.density + lw + gap * 0.5
     }
 
-    fn wide_title_layout(&self) -> (TitleFlow, f32) {
-        self.wide_title_layout_at(self.title_left_scroll())
-    }
-
-    /// The flow with the left pane scrolled by `left_scroll`, and the left pane's height (from
-    /// the header's bottom, with its end margin).
-    /// The left pane's head with the pane scrolled by `left_scroll`: cover, name, the main
-    /// button or the up-to-date note, the library and download buttons, and where they end.
     #[allow(clippy::type_complexity)]
-    fn wide_left_head(&self, left_scroll: f32) -> (Rect, Rect, Option<Rect>, Option<Rect>, Rect, Rect, (Rect, bool), f32) {
+    fn wide_left_head_with(&self, left_scroll: f32, view: &TitleRows) -> (Rect, Rect, Option<Rect>, Option<Rect>, Rect, Rect, (Rect, bool), f32) {
         let d = self.density;
         let x0 = gp::SIDE_DP * d;
         let (lw, _) = self.title_pane_split();
@@ -828,7 +824,6 @@ impl AppState {
         let meta_end = name.y + self.title_name_lines() as f32 * TITLE_NAME_LINE_DP * d + 7.0 * d + 2.0 * gp::ROW_DESC_LINE_DP * d;
         let mut y = meta_end + 16.0 * d;
         let (mut main, mut note) = (None, None);
-        let view = self.title_rows_view();
         if view.up_to_date {
             note = Some(Rect::new(x0, y, lw, gp::BTN_MAIN_DP * d));
             y += gp::BTN_MAIN_DP * d + 12.0 * d;
@@ -841,27 +836,23 @@ impl AppState {
         (cover, name, main, note, b.library, b.download, (b.tracking, b.short), b.bottom)
     }
 
-    /// The folded description in the two-pane page: as many lines as fit between the buttons
-    /// and the pane's foot with the tags under them (never fewer than a phone shows), so the
-    /// room under the buttons is used instead of left empty.
-    fn wide_desc_folded_lines(&self) -> usize {
+    fn wide_desc_folded_lines(&self, view: &TitleRows) -> usize {
         let d = self.density;
-        let end = self.wide_left_head(0.0).7;
+        let end = self.wide_left_head_with(0.0, view).7;
         let tags = if self.title_has_genre() { 12.0 * d + self.title_genre_layout().map_or(1, |l| l.shown(false).2) as f32 * GENRE_ROW_DP * d - 8.0 * d } else { 0.0 };
         let foot = self.page_bottom() - (HEADER_REST_DP + gp::SIDE_DP) * d;
         let fit = ((foot - end - 16.0 * d - tags) / (TITLE_DESC_LINE_DP * d)).floor().max(0.0) as usize;
         fit.clamp(TITLE_DESC_FOLDED_LINES, TITLE_DESC_MAX_LINES)
     }
 
-    fn wide_title_layout_at(&self, left_scroll: f32) -> (TitleFlow, f32) {
+    fn wide_title_layout_at_with(&self, left_scroll: f32, view: &TitleRows) -> (TitleFlow, f32) {
         let d = self.density;
         let x0 = gp::SIDE_DP * d;
         let (lw, gap) = self.title_pane_split();
         let hb = self.header_bottom();
         let ytop = hb - HEADER_REST_DP * d + TOP_GAP_DP * d;
-        let (cover, name, main, note, library, download, (tracking, tracking_short), mut y) = self.wide_left_head(left_scroll);
-        let view = self.title_rows_view();
-        let folded = self.wide_desc_folded_lines();
+        let (cover, name, main, note, library, download, (tracking, tracking_short), mut y) = self.wide_left_head_with(left_scroll, view);
+        let folded = self.wide_desc_folded_lines(view);
         let total = self.title_desc_total_lines();
         let folds = total > folded;
         let mut desc = None;
@@ -901,14 +892,14 @@ impl AppState {
 
     /// While chapters are picked the hero is gone: the name as a plain line, the count, the
     /// rows (the Selection board).
-    fn title_picking_flow(&self, top: f32) -> TitleFlow {
+    fn title_picking_flow_with(&self, top: f32, row_count: usize) -> TitleFlow {
         let d = self.density;
         let x0 = gp::SIDE_DP * d;
         let w = (self.width - 2.0 * x0).max(1.0);
         let name = Rect::new(x0, top + TOP_GAP_DP * d, w, TITLE_NAME_LINE_DP * d);
         let label = Rect::new(gp::LABEL_X_DP * d, name.y + name.h + gp::LABEL_TOP_DP * d, (w - 32.0 * d).max(1.0), gp::LABEL_H_DP * d);
         let row_h = gp::ROW_MIN_TWO_DP * d;
-        let n = self.title_rows().len().max(1) as f32;
+        let n = row_count.max(1) as f32;
         let (cols, col_w) = self.chapter_cols_for(w);
         let card = Rect::new(x0, label.y + label.h + gp::LABEL_BOTTOM_DP * d, w, (n as usize).div_ceil(cols) as f32 * row_h);
         let content_h = card.y + card.h + self.scroll_y - self.header_bottom() + gp::SIDE_DP * d;
@@ -929,13 +920,21 @@ impl AppState {
         self.scroll_y = (self.scroll_y + (after - before)).max(0.0);
     }
 
+    /// Max scroll computed directly from an already laid-out flow.
+    pub fn title_max_scroll_from(&self, flow: &TitleFlow) -> f32 {
+        if self.title_body() != TitleBody::Content {
+            return 0.0;
+        }
+        let view = (self.page_bottom() - self.header_bottom()).max(1.0);
+        (flow.content_h - view).max(0.0)
+    }
+
     /// The most the page scrolls: the last row ends above the tab bar.
     pub fn title_max_scroll(&self) -> f32 {
         if self.title_body() != TitleBody::Content {
             return 0.0;
         }
-        let view = (self.page_bottom() - self.header_bottom()).max(1.0);
-        (self.title_flow().content_h - view).max(0.0)
+        self.title_max_scroll_from(&self.title_flow())
     }
 
     pub fn title_row_rect(&self, i: usize) -> Option<Rect> {

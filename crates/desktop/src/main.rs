@@ -81,9 +81,16 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
-/// The picture store: 40 cover slots to start (10 a row), growing to 100 when a big window
-/// shows more; older covers make way after that. Kept small to keep memory low.
-const RENDERER: RendererConfig = RendererConfig { image_atlas: (3200, 1280), image_atlas_max_h: 8192, glyph_atlas: (2048, 1024) };
+/// The picture store: 80 cover slots to start (10 a row), growing up to 510 slots when a big
+/// library or window needs more; older covers make way after that.
+fn renderer_config(gl: &Gl) -> RendererConfig {
+    let max_tex = manga_platform::gpu::max_texture_size(gl).max(2048);
+    RendererConfig {
+        image_atlas: (3200.min(max_tex), 2560.min(max_tex)),
+        image_atlas_max_h: 16384.min(max_tex),
+        glyph_atlas: (2048, 1024),
+    }
+}
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -717,7 +724,7 @@ impl Gfx {
         config.desired_maximum_frame_latency = 2;
         surface.configure(&device, &config);
         let gl = Gl::new(device, queue, config.format);
-        let renderer = Renderer::new(&gl, RENDERER);
+        let renderer = Renderer::new(&gl, renderer_config(&gl));
         let pages = PagePass::new(&gl);
         let sdr_format = config.format;
         Ok(Gfx { renderer, pages, hdr: None, gl, surface, config, adapter, sdr_format, hdr_format, window })
@@ -1897,6 +1904,10 @@ impl App {
                 }
                 self.dirty = true;
             }
+            Msg::Db(reply) => match reply {
+                manga_core::db_worker::DbReply::CheckSaved(s) => st.on_check_saved(s, db),
+                manga_core::db_worker::DbReply::LibraryRead(r) => st.on_library_read(r),
+            }
             Msg::BackupPicked { path, create, private } => st.on_backup_picked(&mut self.db, Path::new(&path), create, private),
             Msg::FolderPicked(path) => st.set_local_dir(path, db),
             Msg::BackupFolderPicked(path) => st.on_auto_backup_folder(path, db),
@@ -2988,15 +2999,20 @@ fn main() {
     let idle_env = std::env::var("HOLO_IDLE").ok().and_then(|v| v.parse().ok()).map(Duration::from_secs);
     let idle = idle_env.unwrap_or(host::IDLE_LIMIT);
     browser.watch(idle_env.unwrap_or(browser::LINGER));
-    let host = Host::start(&data, idle, send);
+    let mut host = Host::start(&data, idle, send);
     let app_gate = host.gate();
 
-    let db = MangaDb::open(&data.join("manga.db")).unwrap_or_else(|e| {
-        eprintln!("Holo Manga couldn't open its library ({e}); nothing will be saved this time");
-        MangaDb::open_in_memory().expect("a library in memory")
-    });
+    let db_path = data.join("manga.db");
+    let (db, on_file) = match MangaDb::open(&db_path) {
+        Ok(db) => (db, true),
+        Err(e) => {
+            eprintln!("Holo Manga couldn't open its library ({e}); nothing will be saved this time");
+            (MangaDb::open_in_memory().expect("a library in memory"), false)
+        }
+    };
     let scale = std::env::var("HOLO_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0f32);
     let mut state = AppState::new(scale);
+    state.check_writes_elsewhere = on_file && host.start_db(&db_path);
     state.big.input.trace = log::log_enabled!(log::Level::Debug);
     state.desktop = true;
     state.converted_extensions = true;

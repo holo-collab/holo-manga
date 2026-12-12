@@ -32,6 +32,13 @@ impl Paths {
     pub fn covers(&self) -> PathBuf {
         self.caches.join("covers")
     }
+    /// Persistent cover directory in Application Support that survives iOS Caches purges.
+    pub fn persistent_covers(&self) -> PathBuf {
+        self.data.join("covers")
+    }
+    pub fn pages(&self) -> PathBuf {
+        self.caches.join("pages")
+    }
     pub fn downloads(&self) -> PathBuf {
         self.documents.join("downloads")
     }
@@ -46,7 +53,7 @@ impl Paths {
 
     /// Makes the folders the app writes into.
     pub fn create(&self) {
-        for d in [&self.data, &self.caches, &self.documents, &self.local()] {
+        for d in [&self.data, &self.caches, &self.documents, &self.local(), &self.persistent_covers(), &self.pages()] {
             let _ = std::fs::create_dir_all(d);
         }
     }

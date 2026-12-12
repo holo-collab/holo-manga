@@ -117,6 +117,9 @@ impl MangaDb {
         self.conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA cache_size = -16000;
+            PRAGMA temp_store = MEMORY;
             PRAGMA foreign_keys = ON;
 
             CREATE TABLE IF NOT EXISTS categories (
@@ -215,7 +218,12 @@ impl MangaDb {
         // Where an episode was left off, and its length (milliseconds).
         let _ = self.conn.execute("ALTER TABLE chapters ADD COLUMN position_ms INTEGER NOT NULL DEFAULT 0", []);
         let _ = self.conn.execute("ALTER TABLE chapters ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0", []);
-        self.conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_manga_kind ON manga(kind, in_library, is_private);")?;
+        self.conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_manga_kind ON manga(kind, in_library, is_private);
+             CREATE INDEX IF NOT EXISTS idx_chapters_agg ON chapters(manga_id, read, last_page_read, date_upload);
+             CREATE INDEX IF NOT EXISTS idx_chapters_dedup ON chapters(manga_id, chapter_number, read);
+             CREATE INDEX IF NOT EXISTS idx_chapters_updates ON chapters(date_fetch DESC, source_order ASC) WHERE date_fetch > 0;",
+        )?;
         // Tracking links a Mihon backup carried: kept and written back out, shown nowhere.
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS manga_tracks (
@@ -474,7 +482,7 @@ impl MangaDb {
     pub fn dedup_chapter_counts(&self) -> rusqlite::Result<HashMap<i64, (i32, i32)>> {
         let mut out: HashMap<i64, (i32, i32)> = HashMap::new();
         // Numbered chapters: fold in SQL so only one row per manga comes back.
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT manga_id, COUNT(*), SUM(1 - r) FROM (
                  SELECT c.manga_id, CAST(ROUND(c.chapter_number * 100) AS INTEGER) AS k,
                         MAX(CASE WHEN c.read != 0 THEN 1 ELSE 0 END) AS r
@@ -489,7 +497,7 @@ impl MangaDb {
             out.insert(id, (unread, total));
         }
         // Unnumbered chapters are rare: read the number out of the name, as the chapter list does.
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT c.manga_id, c.name, c.read FROM chapters c JOIN manga m ON m.id = c.manga_id
              WHERE m.in_library = 1 AND (c.chapter_number IS NULL OR c.chapter_number < 0)",
         )?;
@@ -563,18 +571,24 @@ impl MangaDb {
         let priv_i = if is_private { 1i32 } else { 0i32 };
         let q = format!("%{}%", query.trim().to_lowercase());
         let sql_with_cat = "
-            WITH ch_agg AS (
+            WITH lib_ids AS (
+                SELECT id FROM manga
+                WHERE in_library = 1 AND is_private = ?1 AND category_id = ?2 AND LOWER(title) LIKE ?3 AND kind = ?4
+            ),
+            ch_agg AS (
                 SELECT manga_id,
                        SUM(CASE WHEN read = 0 THEN 1 ELSE 0 END) AS unread_cnt,
                        COUNT(*) AS total_cnt,
                        MAX(date_upload) AS max_upload,
                        MAX(CASE WHEN read != 0 OR last_page_read > 0 THEN 1 ELSE 0 END) AS started
                 FROM chapters
+                WHERE manga_id IN (SELECT id FROM lib_ids)
                 GROUP BY manga_id
             ),
             h_agg AS (
                 SELECT manga_id, MAX(last_read_ms) AS max_read
                 FROM history
+                WHERE manga_id IN (SELECT id FROM lib_ids)
                 GROUP BY manga_id
             )
             SELECT m.id, m.source_id, m.url, m.title, m.author, m.artist, m.description,
@@ -592,18 +606,24 @@ impl MangaDb {
             WHERE m.in_library = 1 AND m.is_private = ?1 AND m.category_id = ?2 AND LOWER(m.title) LIKE ?3 AND m.kind = ?4
             ORDER BY LOWER(m.title) ASC";
         let sql_all = "
-            WITH ch_agg AS (
+            WITH lib_ids AS (
+                SELECT id FROM manga
+                WHERE in_library = 1 AND is_private = ?1 AND LOWER(title) LIKE ?2 AND kind = ?3
+            ),
+            ch_agg AS (
                 SELECT manga_id,
                        SUM(CASE WHEN read = 0 THEN 1 ELSE 0 END) AS unread_cnt,
                        COUNT(*) AS total_cnt,
                        MAX(date_upload) AS max_upload,
                        MAX(CASE WHEN read != 0 OR last_page_read > 0 THEN 1 ELSE 0 END) AS started
                 FROM chapters
+                WHERE manga_id IN (SELECT id FROM lib_ids)
                 GROUP BY manga_id
             ),
             h_agg AS (
                 SELECT manga_id, MAX(last_read_ms) AS max_read
                 FROM history
+                WHERE manga_id IN (SELECT id FROM lib_ids)
                 GROUP BY manga_id
             )
             SELECT m.id, m.source_id, m.url, m.title, m.author, m.artist, m.description,
@@ -621,9 +641,9 @@ impl MangaDb {
             WHERE m.in_library = 1 AND m.is_private = ?1 AND LOWER(m.title) LIKE ?2 AND m.kind = ?3
             ORDER BY LOWER(m.title) ASC";
         let mut stmt = if category_id.is_some() {
-            self.conn.prepare(sql_with_cat)?
+            self.conn.prepare_cached(sql_with_cat)?
         } else {
-            self.conn.prepare(sql_all)?
+            self.conn.prepare_cached(sql_all)?
         };
         let rows = if let Some(cid) = category_id {
             stmt.query_map(params![priv_i, cid, q, kind], row_to_manga)?
@@ -884,40 +904,37 @@ impl MangaDb {
     }
 
     fn sync_chapters_with_fetch(&self, manga_id: i64, chapters: &[ChapterItem], now_ms: i64, new_date_fetch: i64) -> rusqlite::Result<usize> {
+        let mut existing: HashSet<String> = {
+            let mut stmt = self.conn.prepare_cached("SELECT url FROM chapters WHERE manga_id = ?1")?;
+            let rows = stmt.query_map(params![manga_id], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<HashSet<String>>>()?
+        };
+        let mut update_stmt = self.conn.prepare_cached(
+            "UPDATE chapters SET name = ?1, scanlator = ?2, chapter_number = ?3, date_upload = ?4, source_order = ?5
+             WHERE manga_id = ?6 AND url = ?7
+               AND (name IS NOT ?1 OR scanlator IS NOT ?2 OR chapter_number IS NOT ?3 OR date_upload IS NOT ?4 OR source_order IS NOT ?5)",
+        )?;
+        let mut insert_stmt = self.conn.prepare_cached(
+            "INSERT INTO chapters (manga_id, url, name, scanlator, chapter_number, date_upload, date_fetch, source_order, downloaded_path)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        )?;
         let mut inserted = 0usize;
         for (idx, ch) in chapters.iter().enumerate() {
-            let exists: Option<i64> = self
-                .conn
-                .query_row(
-                    "SELECT id FROM chapters WHERE manga_id = ?1 AND url = ?2",
-                    params![manga_id, ch.url],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if exists.is_some() {
-                self.conn.execute(
-                    // Only a row that differs is written: a check finds nearly all of them as they were.
-                    "UPDATE chapters SET name = ?1, scanlator = ?2, chapter_number = ?3, date_upload = ?4, source_order = ?5
-                     WHERE manga_id = ?6 AND url = ?7
-                       AND (name IS NOT ?1 OR scanlator IS NOT ?2 OR chapter_number IS NOT ?3 OR date_upload IS NOT ?4 OR source_order IS NOT ?5)",
-                    params![ch.name, ch.scanlator, ch.chapter_number, ch.date_upload, idx as i64, manga_id, ch.url],
-                )?;
+            if existing.contains(&ch.url) {
+                update_stmt.execute(params![ch.name, ch.scanlator, ch.chapter_number, ch.date_upload, idx as i64, manga_id, ch.url])?;
             } else {
-                self.conn.execute(
-                    "INSERT INTO chapters (manga_id, url, name, scanlator, chapter_number, date_upload, date_fetch, source_order, downloaded_path)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                    params![
-                        manga_id,
-                        ch.url,
-                        ch.name,
-                        ch.scanlator,
-                        ch.chapter_number,
-                        ch.date_upload,
-                        new_date_fetch,
-                        idx as i64,
-                        ch.downloaded_path,
-                    ],
-                )?;
+                insert_stmt.execute(params![
+                    manga_id,
+                    ch.url,
+                    ch.name,
+                    ch.scanlator,
+                    ch.chapter_number,
+                    ch.date_upload,
+                    new_date_fetch,
+                    idx as i64,
+                    ch.downloaded_path,
+                ])?;
+                existing.insert(ch.url.clone());
                 inserted += 1;
             }
         }
@@ -938,7 +955,7 @@ impl MangaDb {
     }
 
     pub fn list_chapters(&self, manga_id: i64) -> rusqlite::Result<Vec<ChapterItem>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT id, manga_id, url, name, scanlator, chapter_number, date_upload, read, last_page_read, total_pages, downloaded_path,
                     position_ms, duration_ms
              FROM chapters WHERE manga_id = ?1 ORDER BY source_order ASC",
@@ -1049,7 +1066,7 @@ impl MangaDb {
     }
 
     pub fn list_history(&self, limit: usize, kind: i32) -> rusqlite::Result<Vec<HistoryEntry>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT m.id, m.source_id, m.url, m.title, m.thumbnail_url,
                     c.id, c.url, c.name, c.last_page_read, h.last_read_ms
              FROM history h
@@ -1153,7 +1170,7 @@ impl MangaDb {
     }
 
     pub fn list_updates(&self, limit: usize, kind: i32) -> rusqlite::Result<Vec<UpdateEntry>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT m.id, m.source_id, m.url, m.title, m.thumbnail_url,
                     c.id, c.url, c.name, c.date_fetch, c.read, c.downloaded_path <> ''
              FROM chapters c
@@ -1186,7 +1203,7 @@ impl MangaDb {
     pub fn list_categories(&self) -> rusqlite::Result<Vec<Category>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, name, sort_order FROM categories ORDER BY sort_order ASC, id ASC")?;
+            .prepare_cached("SELECT id, name, sort_order FROM categories ORDER BY sort_order ASC, id ASC")?;
         let rows = stmt.query_map([], |r| {
             Ok(Category { id: r.get(0)?, name: r.get(1)?, sort_order: r.get(2)? })
         })?;

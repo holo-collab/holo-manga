@@ -63,6 +63,8 @@ pub enum Msg {
     WebClosed { url: String, err: Option<String> },
     /// A backup file the person chose: to write (`create`) or to restore.
     BackupPicked { path: String, create: bool, private: bool },
+    /// Background DB save / library read reply.
+    Db(manga_core::db_worker::DbReply),
     FolderPicked(String),
     /// Where automatic backups go.
     BackupFolderPicked(String),
@@ -212,25 +214,7 @@ pub struct Host {
     tio_calls: Pool,
     /// The player's close has a place of its own, so a stats call that hangs never holds it back.
     tio_close: Pool,
-}
-
-/// A short, steady name for a cover's address (FNV-1a).
-fn file_name(url: &str) -> String {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in url.bytes() {
-        h = (h ^ b as u64).wrapping_mul(0x100000001b3);
-    }
-    format!("{h:016x}")
-}
-
-/// Keeps a square RGBA picture as a small JPEG (covers are opaque).
-fn save_jpeg(file: &Path, rgba: &[u8], size: u32) {
-    let rgb: Vec<u8> = rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-    let mut out = Vec::new();
-    let r = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode(&rgb, size, size, image::ExtendedColorType::Rgb8);
-    if let Err(e) = r.map_err(|e| e.to_string()).and_then(|_| std::fs::write(file, &out).map_err(|e| e.to_string())) {
-        log::debug!("couldn't keep cover {}: {e}", file.display());
-    }
+    db_worker: Option<manga_core::db_worker::DbWorker>,
 }
 
 fn image_ext(bytes: &[u8]) -> Result<&'static str, String> {
@@ -477,11 +461,40 @@ impl Shared {
 
     fn page(&self, source: i64, key: String, index: i32, page_url: String, image_url: String) {
         let p = PageRef { index, url: page_url, image_url };
-        let got = self
-            .engine
-            .image_request_info(source, &p)
-            .and_then(|(req, intercept)| if intercept { self.engine.image_bytes(source, &p) } else { self.fetch(&req) })
-            .and_then(|b| decode(&b));
+        let req_info = self.engine.image_request_info(source, &p);
+        let cache_addr = req_info.as_ref().map(|(r, _)| r.url.as_str()).unwrap_or(p.image_url.as_str());
+        let pages_dir = self.data.join("pages");
+        let cache_file = cache_addr
+            .starts_with("http")
+            .then(|| pages_dir.join(manga_core::disk_cache::page_cache_name(source, cache_addr)));
+        if let Some(cf) = cache_file.as_ref()
+            && let Some(cached) = manga_core::disk_cache::read_hit(cf)
+            && let Ok((w, h, rgba)) = decode(&cached)
+        {
+            self.send(Msg::Page { key, index, w, h, rgba });
+            return;
+        }
+        let fetched = req_info.and_then(|(req, intercept)| {
+            if intercept {
+                self.engine.image_bytes(source, &p)
+            } else {
+                self.fetch(&req)
+            }
+        });
+        let got = fetched.and_then(|b| {
+            let decoded = decode(&b)?;
+            if let Some(cf) = cache_file.as_ref() {
+                let stored = manga_core::disk_cache::optimize_page_bytes(&b);
+                if manga_core::disk_cache::write_atomic(cf, &stored).is_ok() {
+                    manga_core::disk_cache::trim_lru(
+                        &pages_dir,
+                        manga_core::disk_cache::PAGE_CACHE_MAX_BYTES,
+                        manga_core::disk_cache::PAGE_CACHE_TRIM_BYTES,
+                    );
+                }
+            }
+            Ok(decoded)
+        });
         match got {
             Ok((w, h, rgba)) => self.send(Msg::Page { key, index, w, h, rgba }),
             Err(err) => self.send(Msg::PageFailed { key, index, err }),
@@ -517,20 +530,38 @@ impl Shared {
     fn cover(&self, source: i64, key: String, url: &str) {
         let dir = self.data.join("covers");
         let _ = std::fs::create_dir_all(&dir);
-        let file = dir.join(file_name(url));
-        let cached = std::fs::read(&file);
-        let fresh = cached.is_err();
-        let bytes = cached.or_else(|_| {
-            if !url.starts_with("http") {
-                return Err("no address".into());
-            }
-            self.fetch(&self.cover_request(source, url))
-        });
+        let file = dir.join(manga_core::disk_cache::cover_url_name(url));
+        let key_file = key
+            .starts_with("cov:")
+            .then(|| dir.join(manga_core::disk_cache::cover_key_name(&key)));
+        let cached = manga_core::disk_cache::read_hit(&file);
+        let fresh = cached.is_none();
+        let bytes = cached
+            .ok_or_else(|| "cache miss".to_string())
+            .or_else(|_| {
+                if !url.starts_with("http") {
+                    return Err("no address".into());
+                }
+                self.fetch(&self.cover_request(source, url))
+            })
+            .or_else(|err| {
+                if let Some(kf) = key_file.as_ref()
+                    && let Some(b) = manga_core::disk_cache::read_hit(kf)
+                {
+                    return Ok(b);
+                }
+                Err(err)
+            });
         match bytes.and_then(|b| decode(&b)) {
             Ok((w, h, rgba)) => {
                 if (w, h) != (COVER_PX, COVER_PX) || fresh {
                     let sq = manga_draw::shape::fit_cover_square(&rgba, w, h, COVER_PX);
-                    save_jpeg(&file, &sq, COVER_PX);
+                    if let Ok(encoded) = manga_core::disk_cache::encode_cover_jpeg(&sq, COVER_PX, 85) {
+                        let _ = manga_core::disk_cache::write_atomic(&file, &encoded);
+                        if let Some(kf) = key_file.as_ref() {
+                            let _ = manga_core::disk_cache::write_atomic(kf, &encoded);
+                        }
+                    }
                     self.send(Msg::Cover { key, w: COVER_PX, h: COVER_PX, rgba: sq });
                 } else {
                     self.send(Msg::Cover { key, w, h, rgba });
@@ -744,7 +775,18 @@ impl Host {
             downloads: Pool::new(2, "downloads"),
             tio_calls: Pool::new(1, "tio-calls"),
             tio_close: Pool::new(1, "tio-close"),
+            db_worker: None,
         }
+    }
+
+    /// Starts the dedicated SQLite worker thread when the library is on disk.
+    pub fn start_db(&mut self, db_path: &Path) -> bool {
+        if self.db_worker.is_some() {
+            return true;
+        }
+        let send = self.shared.send.clone();
+        self.db_worker = manga_core::db_worker::DbWorker::start(db_path, move |r| send(Msg::Db(r)));
+        self.db_worker.is_some()
     }
 
     /// The site cookie jar shared by extension requests, downloads, covers, and playback.
@@ -945,6 +987,10 @@ impl Host {
     pub fn handle(&self, cmd: AppCmd) -> Option<AppCmd> {
         let s = self.shared.clone();
         match cmd {
+            cmd @ (AppCmd::SaveCheckAnswer(_) | AppCmd::ReadLibrary(_)) => match self.db_worker.as_ref() {
+                Some(w) => return w.take(cmd),
+                None => return Some(cmd),
+            },
             AppCmd::ReloadExtensions | AppCmd::CheckExtensions => self.lists.run(move || s.send_installed()),
             AppCmd::FetchRepoIndex { repo_url } => self.lists.run(move || s.repo(&repo_url)),
             AppCmd::RemoveExtension { pkg_name } => self.lists.run(move || s.remove(&pkg_name)),
@@ -1066,11 +1112,8 @@ impl Host {
                 s.send(Msg::Videos { json, err });
             }),
             AppCmd::ClearCoverCache => self.lists.run(move || {
-                if let Ok(files) = std::fs::read_dir(s.data.join("covers")) {
-                    for f in files.flatten() {
-                        let _ = std::fs::remove_file(f.path());
-                    }
-                }
+                let _ = std::fs::remove_dir_all(s.data.join("covers"));
+                let _ = std::fs::remove_dir_all(s.data.join("pages"));
             }),
             AppCmd::CancelDownload { chapter_id } => {
                 s.cancelled.lock().unwrap().insert(chapter_id);

@@ -857,7 +857,7 @@ class MainActivity : Activity() {
 
     fun onFetchCoverImage(sourceId: Long, coverKey: String, url: String) {
         coverPool.execute {
-            val img = extHost.fetchCoverRgba(sourceId, url)
+            val img = extHost.fetchCoverRgba(sourceId, coverKey, url)
             if (img != null) {
                 nativeCoverLoaded(coverKey, img.first, img.second, img.third)
             } else {
