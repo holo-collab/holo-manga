@@ -8,7 +8,7 @@ use crate::episodes::{self, Client as _};
 use crate::torrentio::{self, Torrentio};
 use holo_ext_wasm::engine::{Engine, Feed, Options, PageRef};
 use holo_ext_wasm::index;
-use holo_ext_wasm::jar::{Jar, JarNet};
+use holo_ext_wasm::jar::{Jar, RoutedNet};
 use holo_ext_wasm::net::{Net, Request, Web};
 use manga_core::addons::{Addon, TORRENTIO_TOKEN, is_torrentio_source};
 use manga_core::model::{ChapterItem, MangaItem, PageInfo, RepoExtension, SourceInfo};
@@ -179,7 +179,9 @@ pub const COVER_PX: u32 = 320;
 struct Shared {
     engine: Engine,
     jar: Arc<Jar>,
+    #[allow(dead_code)]
     net: Arc<dyn Net>,
+    pnet: Option<Arc<RoutedNet>>,
     pictures: ureq::Agent,
     video: episodes::JarClient,
     cover_headers: Mutex<HashMap<i64, (Instant, Vec<(String, String)>)>>,
@@ -422,6 +424,9 @@ impl Shared {
 
     /// Sends a picture or text request with the extension's headers and jar cookies, following redirects.
     fn fetch(&self, req: &Request) -> Result<Vec<u8>, String> {
+        if let Some(net) = &self.pnet {
+            return fetch_through(net.as_ref(), req);
+        }
         let host = holo_ext_wasm::jar::host_of(&req.url).unwrap_or_else(|| "the site".into());
         let mut url = req.url.clone();
         for _ in 0..6 {
@@ -667,19 +672,27 @@ impl Host {
     /// and stop idle instances after `idle_limit`.
     pub fn start(data: &Path, idle_limit: Duration, send: Sender) -> Host {
         let jar = Arc::new(Jar::new(Some(data.join("site-cookies.json"))));
-        let net: Arc<dyn Net> = Arc::new(JarNet { inner: Web::default(), jar: jar.clone() });
+        let rust_only = std::env::args().any(|a| a == "--rust-client");
+        let native = (!rust_only).then(crate::native_net::Native::available).flatten();
+        let route = Arc::new(RoutedNet {
+            web: Arc::new(Web::default()),
+            native,
+            jar: jar.clone(),
+            prefer_native: !rust_only,
+        });
+        let net: Arc<dyn Net> = route.clone();
         let opts = Options { idle_limit, ..Options::default() };
         let engine = Engine::new(data.join("extensions"), net.clone(), opts)
             .with_js(Arc::new(holo_ext_wasm::js::quickjs::QuickJsEngine));
-        Host::with_parts(data, engine, jar, net, send)
+        Host::with_parts(data, engine, jar, net, Some(route), send)
     }
 
     #[cfg(test)]
     pub fn with_engine(data: &Path, engine: Engine, jar: Arc<Jar>, net: Arc<dyn Net>, send: Sender) -> Host {
-        Host::with_parts(data, engine, jar, net, send)
+        Host::with_parts(data, engine, jar, net, None, send)
     }
 
-    fn with_parts(data: &Path, engine: Engine, jar: Arc<Jar>, net: Arc<dyn Net>, send: Sender) -> Host {
+    fn with_parts(data: &Path, engine: Engine, jar: Arc<Jar>, net: Arc<dyn Net>, pnet: Option<Arc<RoutedNet>>, send: Sender) -> Host {
         let _ = std::fs::create_dir_all(data);
         remove_half_downloads(&data.join("downloads"));
         let pictures: ureq::Agent = holo_securedns::with_lookup(
@@ -701,6 +714,7 @@ impl Host {
             engine,
             jar,
             net,
+            pnet,
             pictures,
             video,
             cover_headers: Mutex::default(),
@@ -736,6 +750,11 @@ impl Host {
     /// The site cookie jar shared by extension requests, downloads, covers, and playback.
     pub fn site_cookies(&self) -> Arc<Jar> {
         self.shared.jar.clone()
+    }
+
+    /// Stops cached WASM instances so the next request starts fresh with newly earned cookies.
+    pub fn reset_extensions(&self) {
+        self.shared.engine.stop_all();
     }
 
     /// Downloads the Torrentio add-on from its release (or the test override), checked against
@@ -1475,4 +1494,33 @@ mod tests {
         assert_eq!(items[0].title, "Berserk");
         let _ = std::fs::remove_dir_all(&r.dir);
     }
+}
+
+/// Sends a picture or text request through the extensions' routed network stack, following up to 6 redirects.
+fn fetch_through(net: &dyn Net, req: &Request) -> Result<Vec<u8>, String> {
+    let host = holo_ext_wasm::jar::host_of(&req.url).unwrap_or_else(|| "the site".into());
+    let mut url = req.url.clone();
+    for _ in 0..6 {
+        let r = Request {
+            method: "GET".into(),
+            url: url.clone(),
+            headers: req.headers.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("accept-encoding") && !k.eq_ignore_ascii_case("host")).cloned().collect(),
+            body: Vec::new(),
+        };
+        let response = net.send(&r)?;
+        if matches!(response.status, 301 | 302 | 303 | 307 | 308)
+            && let Some((_, loc)) = response.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("location"))
+        {
+            url = episodes::resolve_url(&url, loc);
+            continue;
+        }
+        if let Some(failure) = holo_ext_wasm::challenge::detect(&url, &response) {
+            return Err(failure.wire());
+        }
+        if response.status >= 400 {
+            return Err(format!("HTTP {} from {host}", response.status));
+        }
+        return Ok(response.body);
+    }
+    Err(format!("too many redirects from {host}"))
 }

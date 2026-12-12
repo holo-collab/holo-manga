@@ -1876,6 +1876,7 @@ version = "0.0.2-beta"
 dependencies = [
  "anyhow",
  "arboard",
+ "cc",
  "gilrs",
  "holo-ext-wasm",
  "holo-infer",

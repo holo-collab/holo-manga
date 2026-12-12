@@ -15,6 +15,7 @@ mod episodes;
 mod hdr_window;
 mod icon;
 mod mac_icon;
+mod native_net;
 mod tl_pack;
 mod torrentio;
 mod tracking;
@@ -1918,6 +1919,7 @@ impl App {
             Msg::Subtitle { url, text, err } => st.on_subtitle_loaded(&url, &text, &err),
             Msg::WebClosed { url, err } => match err {
                 None => {
+                    self.host.reset_extensions();
                     if !st.on_browser_check_done(&url) {
                         st.on_webview_closed();
                     }

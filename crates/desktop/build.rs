@@ -39,6 +39,25 @@ fn main() {
     if os == "macos" {
         println!("cargo:rustc-link-arg-bins=-Wl,-rpath,@executable_path/../Frameworks");
     }
+    // Native OS HTTP/2 client for WASM extensions (matches the OS browser engine used by holo-browser).
+    println!("cargo:rerun-if-changed=csrc/nativenet_linux.c");
+    println!("cargo:rerun-if-changed=csrc/nativenet_macos.m");
+    println!("cargo:rerun-if-changed=csrc/nativenet_windows.c");
+    match os.as_str() {
+        "linux" => {
+            cc::Build::new().file("csrc/nativenet_linux.c").warnings(false).compile("holo_desktop_net");
+            println!("cargo:rustc-link-lib=dl");
+        }
+        "macos" => {
+            cc::Build::new().file("csrc/nativenet_macos.m").flag("-fobjc-arc").flag("-fmodules").warnings(false).compile("holo_desktop_net");
+            println!("cargo:rustc-link-lib=framework=Foundation");
+        }
+        "windows" => {
+            cc::Build::new().file("csrc/nativenet_windows.c").warnings(false).compile("holo_desktop_net");
+            println!("cargo:rustc-link-lib=winhttp");
+        }
+        _ => {}
+    }
     // Laptops with two graphics chips: NVIDIA's and AMD's Windows drivers give the program
     // the fast chip when it lists these two markers (defined in main.rs) as exports.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
