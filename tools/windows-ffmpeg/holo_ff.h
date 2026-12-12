@@ -23,6 +23,9 @@ extern "C" {
 #define HOLO_FF_TRACK_AUDIO 0
 #define HOLO_FF_TRACK_SUB   1
 
+#define HOLO_FF_PIX_PLANAR     0
+#define HOLO_FF_PIX_SEMIPLANAR 1
+
 typedef struct HoloFf HoloFf;
 
 typedef struct {
@@ -36,6 +39,8 @@ typedef struct {
     int32_t num_attachments;
     int32_t selected_audio_id;
     int32_t selected_sub_id;
+    int32_t hwaccel;
+    int32_t pad0;
     char video_codec[32];
 } HoloFfInfo;
 
@@ -64,7 +69,7 @@ typedef struct {
     int32_t full_range;
     int32_t y_stride_px;
     int32_t uv_stride_px;
-    int32_t pad0;
+    int32_t pixel_fmt;
     const uint8_t* y;
     const uint8_t* u;
     const uint8_t* v;

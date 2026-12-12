@@ -1,11 +1,22 @@
 #include "holo_ff.h"
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define COBJMACROS
+#include <windows.h>
+#include <d3d11.h>
+#endif
+
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/dict.h>
 #include <libavutil/error.h>
 #include <libavutil/frame.h>
+#include <libavutil/hwcontext.h>
+#ifdef _WIN32
+#include <libavutil/hwcontext_d3d11va.h>
+#endif
 #include <libavutil/imgutils.h>
 #include <libavutil/mathematics.h>
 #include <libavutil/mem.h>
@@ -18,10 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
+#ifndef _WIN32
 typedef long LONG;
 #endif
 
@@ -53,6 +61,10 @@ struct HoloFf {
     int video_idx;
     int video_is_av1;
     AVCodecContext* vdec;
+    AVBufferRef* hw_device_ctx;
+    int hwaccel_active;
+    int hw_frames_decoded;
+    int hw_fallback_tried;
     char video_codec[32];
 
     TrackSlot audio_tracks[MAX_AUDIO_TRACKS];
@@ -75,6 +87,7 @@ struct HoloFf {
 
     AVPacket* pkt;
     AVFrame* vframe;
+    AVFrame* hw_sw_frame;
     AVFrame* sw_frame;
     AVFrame* aframe;
     struct SwsContext* sws;
@@ -148,7 +161,11 @@ static int interrupt_cb(void* opaque) {
 }
 
 const char* holo_ff_version(void) {
+#ifdef _WIN32
+    return "HOLO-FFMPEG-LGPL -Dgpl=false ffmpeg-7.1.1 d3d11va";
+#else
     return "HOLO-FFMPEG-LGPL -Dgpl=false ffmpeg-7.1.1";
+#endif
 }
 
 static void free_swr(HoloFf* ctx) {
@@ -159,6 +176,195 @@ static void free_swr(HoloFf* ctx) {
         av_channel_layout_uninit(&ctx->swr_ch);
         ctx->swr_init = 0;
     }
+}
+
+#ifdef _WIN32
+static const GUID HOLO_DXVA2_ModeMPEG2_VLD  = {0xee27417f, 0x5e28, 0x4e65, {0xbe, 0xea, 0x1d, 0x26, 0xb5, 0x08, 0xad, 0xc9}};
+static const GUID HOLO_DXVA2_ModeH264_E     = {0x1b81be68, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}};
+static const GUID HOLO_DXVA2_ModeVC1_D      = {0x1b81bea3, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}};
+static const GUID HOLO_DXVA2_ModeVC1_D2010  = {0x1b81bea4, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}};
+static const GUID HOLO_DXVA2_ModeHEVC_Main  = {0x5b11d51b, 0x2f4c, 0x4452, {0xbc, 0xc3, 0x09, 0xf2, 0xa1, 0x16, 0x0c, 0xc0}};
+static const GUID HOLO_DXVA2_ModeHEVC_Main10= {0x107af0e0, 0xef1a, 0x4d19, {0xab, 0xa8, 0x67, 0xa1, 0x63, 0x07, 0x3d, 0x13}};
+static const GUID HOLO_DXVA2_ModeVP9_Prof0  = {0x463707f8, 0xa1d0, 0x4585, {0x87, 0x6d, 0x83, 0xaa, 0x6d, 0x60, 0xb8, 0x9e}};
+static const GUID HOLO_DXVA2_ModeVP9_Prof2  = {0xa4c749ef, 0x6ecf, 0x48aa, {0x84, 0x48, 0x50, 0xa7, 0xa1, 0x16, 0x5f, 0xf7}};
+static const GUID HOLO_DXVA2_ModeAV1_Prof0  = {0xb8be4ccb, 0xcf53, 0x46ba, {0x8d, 0x59, 0xd6, 0xb8, 0xa6, 0xda, 0x5d, 0x2a}};
+
+static int hwdec_disabled(void) {
+    const char* v = getenv("HOLO_HWDEC");
+    if (!v || !*v) return 0;
+    return strcmp(v, "0") == 0 || strcmp(v, "no") == 0 || strcmp(v, "off") == 0 || strcmp(v, "false") == 0;
+}
+
+static int codecpar_bpc(const AVCodecParameters* par) {
+    if (!par) return 8;
+    const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get((enum AVPixelFormat)par->format);
+    if (desc && desc->nb_components > 0 && desc->comp[0].depth > 8) {
+        return desc->comp[0].depth;
+    }
+    if ((par->codec_id == AV_CODEC_ID_HEVC && par->profile == AV_PROFILE_HEVC_MAIN_10) ||
+        (par->codec_id == AV_CODEC_ID_VP9 && par->profile == AV_PROFILE_VP9_2)) {
+        return 10;
+    }
+    return 8;
+}
+
+static int d3d11_can_decode(AVBufferRef* hw_dev_ref, const AVCodecParameters* par) {
+    if (!hw_dev_ref || !par || par->width <= 0 || par->height <= 0) return 0;
+    int bpc = codecpar_bpc(par);
+    int prof = par->profile;
+    const GUID* want = NULL;
+    const GUID* alt = NULL;
+    DXGI_FORMAT dxgi_fmt = (bpc > 8) ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12;
+
+    switch (par->codec_id) {
+        case AV_CODEC_ID_H264:
+            if (bpc > 8 || prof == AV_PROFILE_H264_HIGH_10 || prof == AV_PROFILE_H264_HIGH_10_INTRA ||
+                prof == AV_PROFILE_H264_HIGH_422 || prof == AV_PROFILE_H264_HIGH_422_INTRA ||
+                prof == AV_PROFILE_H264_HIGH_444 || prof == AV_PROFILE_H264_HIGH_444_PREDICTIVE ||
+                prof == AV_PROFILE_H264_HIGH_444_INTRA || prof == AV_PROFILE_H264_CAVLC_444) {
+                return 0;
+            }
+            want = &HOLO_DXVA2_ModeH264_E;
+            break;
+        case AV_CODEC_ID_HEVC:
+            if (bpc > 10) return 0;
+            if (bpc == 10 || prof == AV_PROFILE_HEVC_MAIN_10) {
+                want = &HOLO_DXVA2_ModeHEVC_Main10;
+                dxgi_fmt = DXGI_FORMAT_P010;
+            } else if (prof == AV_PROFILE_HEVC_MAIN || prof == AV_PROFILE_HEVC_MAIN_STILL_PICTURE || prof == AV_PROFILE_UNKNOWN) {
+                want = &HOLO_DXVA2_ModeHEVC_Main;
+            } else {
+                return 0;
+            }
+            break;
+        case AV_CODEC_ID_VP9:
+            if (bpc > 10) return 0;
+            if (bpc == 10 || prof == AV_PROFILE_VP9_2) {
+                want = &HOLO_DXVA2_ModeVP9_Prof2;
+                dxgi_fmt = DXGI_FORMAT_P010;
+            } else if (prof == AV_PROFILE_VP9_0 || prof == AV_PROFILE_UNKNOWN) {
+                want = &HOLO_DXVA2_ModeVP9_Prof0;
+            } else {
+                return 0;
+            }
+            break;
+        case AV_CODEC_ID_AV1:
+            if (bpc > 10) return 0;
+            if (prof != AV_PROFILE_AV1_MAIN && prof != AV_PROFILE_UNKNOWN) return 0;
+            want = &HOLO_DXVA2_ModeAV1_Prof0;
+            dxgi_fmt = (bpc > 8) ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12;
+            break;
+        case AV_CODEC_ID_MPEG2VIDEO:
+            if (bpc > 8) return 0;
+            want = &HOLO_DXVA2_ModeMPEG2_VLD;
+            break;
+        case AV_CODEC_ID_VC1:
+        case AV_CODEC_ID_WMV3:
+            if (bpc > 8) return 0;
+            want = &HOLO_DXVA2_ModeVC1_D2010;
+            alt = &HOLO_DXVA2_ModeVC1_D;
+            break;
+        default:
+            return 0;
+    }
+
+    AVHWDeviceContext* dev_ctx = (AVHWDeviceContext*)hw_dev_ref->data;
+    if (!dev_ctx || !dev_ctx->hwctx) return 0;
+    AVD3D11VADeviceContext* d3d = (AVD3D11VADeviceContext*)dev_ctx->hwctx;
+    if (!d3d->video_device) return 0;
+
+    UINT count = ID3D11VideoDevice_GetVideoDecoderProfileCount(d3d->video_device);
+    GUID matched = {0};
+    int found = 0;
+    for (UINT i = 0; i < count; i++) {
+        GUID g;
+        if (SUCCEEDED(ID3D11VideoDevice_GetVideoDecoderProfile(d3d->video_device, i, &g))) {
+            if (memcmp(&g, want, sizeof(GUID)) == 0 || (alt && memcmp(&g, alt, sizeof(GUID)) == 0)) {
+                matched = g;
+                found = 1;
+                if (memcmp(&g, want, sizeof(GUID)) == 0) break;
+            }
+        }
+    }
+    if (!found) return 0;
+
+    BOOL fmt_ok = FALSE;
+    if (FAILED(ID3D11VideoDevice_CheckVideoDecoderFormat(d3d->video_device, &matched, dxgi_fmt, &fmt_ok)) || !fmt_ok) {
+        return 0;
+    }
+
+    D3D11_VIDEO_DECODER_DESC desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.Guid = matched;
+    desc.SampleWidth = (UINT)par->width;
+    desc.SampleHeight = (UINT)par->height;
+    desc.OutputFormat = dxgi_fmt;
+    UINT cfg_count = 0;
+    if (FAILED(ID3D11VideoDevice_GetVideoDecoderConfigCount(d3d->video_device, &desc, &cfg_count)) || cfg_count == 0) {
+        return 0;
+    }
+    return 1;
+}
+
+static enum AVPixelFormat select_d3d11_format(AVCodecContext* avctx, const enum AVPixelFormat* pix_fmts) {
+    (void)avctx;
+    const enum AVPixelFormat* p;
+    for (p = pix_fmts; *p != AV_PIX_FMT_NONE; p++) {
+        if (*p == AV_PIX_FMT_D3D11) return *p;
+    }
+    for (p = pix_fmts; *p != AV_PIX_FMT_NONE; p++) {
+        const AVPixFmtDescriptor* d = av_pix_fmt_desc_get(*p);
+        if (!d || !(d->flags & AV_PIX_FMT_FLAG_HWACCEL)) return *p;
+    }
+    return AV_PIX_FMT_NONE;
+}
+#endif
+
+static int open_video_decoder(HoloFf* ctx, int idx, int use_hw, char* err, int err_len) {
+    if (idx < 0 || (unsigned)idx >= ctx->fmt->nb_streams) return -1;
+    AVStream* st = ctx->fmt->streams[idx];
+    const AVCodec* dec = avcodec_find_decoder(st->codecpar->codec_id);
+    if (!dec) {
+        const char* name = avcodec_get_name(st->codecpar->codec_id);
+        char msg[160];
+        snprintf(msg, sizeof(msg), "no decoder for %s", name ? name : "codec");
+        set_err(err, err_len, msg);
+        return -1;
+    }
+    AVCodecContext* c = avcodec_alloc_context3(dec);
+    if (!c) {
+        set_err(err, err_len, "avcodec_alloc_context3 failed");
+        return -1;
+    }
+    int r = avcodec_parameters_to_context(c, st->codecpar);
+    if (r < 0) {
+        avcodec_free_context(&c);
+        set_av_err(err, err_len, "avcodec_parameters_to_context", r);
+        return -1;
+    }
+    c->pkt_timebase = st->time_base;
+#ifdef _WIN32
+    if (use_hw && ctx->hw_device_ctx) {
+        c->hw_device_ctx = av_buffer_ref(ctx->hw_device_ctx);
+        c->get_format = select_d3d11_format;
+        c->extra_hw_frames = 4;
+        c->thread_count = 1;
+    } else
+#else
+    (void)use_hw;
+#endif
+    {
+        c->thread_count = 0;
+        c->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+    }
+    r = avcodec_open2(c, dec, NULL);
+    if (r < 0) {
+        avcodec_free_context(&c);
+        set_av_err(err, err_len, "avcodec_open2", r);
+        return -1;
+    }
+    ctx->vdec = c;
+    return 0;
 }
 
 static int open_decoder_for_stream(AVFormatContext* fmt, int idx, AVCodecContext** out_dec, char* err, int err_len) {
@@ -240,9 +446,10 @@ HoloFf* holo_ff_open(const char* url, const char* headers_crlf, const char* user
     ctx->pkt = av_packet_alloc();
     ctx->pending_pkt = av_packet_alloc();
     ctx->vframe = av_frame_alloc();
+    ctx->hw_sw_frame = av_frame_alloc();
     ctx->sw_frame = av_frame_alloc();
     ctx->aframe = av_frame_alloc();
-    if (!ctx->pkt || !ctx->pending_pkt || !ctx->vframe || !ctx->sw_frame || !ctx->aframe) {
+    if (!ctx->pkt || !ctx->pending_pkt || !ctx->vframe || !ctx->hw_sw_frame || !ctx->sw_frame || !ctx->aframe) {
         set_err(err, err_len, "frame/packet alloc failed");
         holo_ff_close(ctx);
         return NULL;
@@ -311,10 +518,29 @@ HoloFf* holo_ff_open(const char* url, const char* headers_crlf, const char* user
                 ctx->video_idx = best_v;
                 const char* cname = avcodec_get_name(vst->codecpar->codec_id);
                 copy_str(ctx->video_codec, sizeof(ctx->video_codec), cname);
+
+                int want_hw = 0;
+#ifdef _WIN32
+                if (!hwdec_disabled()) {
+                    if (av_hwdevice_ctx_create(&ctx->hw_device_ctx, AV_HWDEVICE_TYPE_D3D11VA, NULL, NULL, 0) >= 0 &&
+                        ctx->hw_device_ctx && d3d11_can_decode(ctx->hw_device_ctx, vst->codecpar)) {
+                        want_hw = 1;
+                    }
+                }
+#endif
                 if (vst->codecpar->codec_id == AV_CODEC_ID_AV1) {
-                    ctx->video_is_av1 = 1;
+                    if (want_hw && open_video_decoder(ctx, best_v, 1, err, err_len) == 0) {
+                        ctx->video_is_av1 = 0;
+                        ctx->hwaccel_active = 1;
+                    } else {
+                        ctx->video_is_av1 = 1;
+                        ctx->hwaccel_active = 0;
+                    }
+                } else if (want_hw && open_video_decoder(ctx, best_v, 1, err, err_len) == 0) {
+                    ctx->hwaccel_active = 1;
                 } else {
-                    if (open_decoder_for_stream(ctx->fmt, best_v, &ctx->vdec, err, err_len) < 0) {
+                    ctx->hwaccel_active = 0;
+                    if (open_video_decoder(ctx, best_v, 0, err, err_len) < 0) {
                         holo_ff_close(ctx);
                         return NULL;
                     }
@@ -406,10 +632,12 @@ void holo_ff_close(HoloFf* ctx) {
     free_swr(ctx);
     if (ctx->sws) sws_freeContext(ctx->sws);
     if (ctx->vdec) avcodec_free_context(&ctx->vdec);
+    if (ctx->hw_device_ctx) av_buffer_unref(&ctx->hw_device_ctx);
     if (ctx->adec) avcodec_free_context(&ctx->adec);
     if (ctx->pkt) av_packet_free(&ctx->pkt);
     if (ctx->pending_pkt) av_packet_free(&ctx->pending_pkt);
     if (ctx->vframe) av_frame_free(&ctx->vframe);
+    if (ctx->hw_sw_frame) av_frame_free(&ctx->hw_sw_frame);
     if (ctx->sw_frame) av_frame_free(&ctx->sw_frame);
     if (ctx->aframe) av_frame_free(&ctx->aframe);
     if (ctx->fmt) avformat_close_input(&ctx->fmt);
@@ -439,6 +667,7 @@ int holo_ff_info(HoloFf* ctx, HoloFfInfo* out) {
     out->num_attachments = ctx->num_attachments;
     out->selected_audio_id = ctx->selected_audio_id;
     out->selected_sub_id = ctx->selected_sub_id;
+    out->hwaccel = ctx->hwaccel_active;
     copy_str(out->video_codec, sizeof(out->video_codec), ctx->video_codec);
     return 0;
 }
@@ -533,6 +762,7 @@ int holo_ff_seek(HoloFf* ctx, int64_t target_ms) {
     av_packet_unref(ctx->pkt);
     av_packet_unref(ctx->pending_pkt);
     av_frame_unref(ctx->vframe);
+    av_frame_unref(ctx->hw_sw_frame);
     av_frame_unref(ctx->aframe);
     ctx->has_buffered_av_pkt = 0;
     if (ctx->vdec) avcodec_flush_buffers(ctx->vdec);
@@ -545,9 +775,26 @@ int holo_ff_seek(HoloFf* ctx, int64_t target_ms) {
 }
 
 static int ensure_sw_frame(HoloFf* ctx, AVFrame* src, AVFrame** out_frame) {
+#ifdef _WIN32
+    if (src->format == AV_PIX_FMT_D3D11) {
+        av_frame_unref(ctx->hw_sw_frame);
+        if (av_hwframe_transfer_data(ctx->hw_sw_frame, src, 0) < 0) return -1;
+        ctx->hw_sw_frame->pts = src->pts;
+        ctx->hw_sw_frame->best_effort_timestamp = src->best_effort_timestamp;
+        ctx->hw_sw_frame->colorspace = src->colorspace;
+        ctx->hw_sw_frame->color_range = src->color_range;
+        src = ctx->hw_sw_frame;
+    }
+#endif
     int src_fmt = src->format;
     if ((src_fmt == AV_PIX_FMT_YUV420P || src_fmt == AV_PIX_FMT_YUVJ420P || src_fmt == AV_PIX_FMT_YUV420P10LE) &&
         src->linesize[0] > 0 && src->linesize[1] > 0 && src->linesize[2] > 0) {
+        *out_frame = src;
+        return 0;
+    }
+    if ((src_fmt == AV_PIX_FMT_NV12 && src->linesize[0] > 0 && src->linesize[1] > 0 && (src->linesize[1] & 1) == 0) ||
+        (src_fmt == AV_PIX_FMT_P010LE && src->linesize[0] > 0 && src->linesize[1] > 0 &&
+         (src->linesize[0] & 1) == 0 && (src->linesize[1] & 3) == 0)) {
         *out_frame = src;
         return 0;
     }
@@ -593,15 +840,24 @@ static void emit_video_frame(HoloFf* ctx, AVFrame* f, HoloFfEvent* out) {
     out->h = f->height;
     out->uv_w = (f->width + 1) / 2;
     out->uv_h = (f->height + 1) / 2;
-    int is_10 = (f->format == AV_PIX_FMT_YUV420P10LE);
+    int is_semi = (f->format == AV_PIX_FMT_NV12 || f->format == AV_PIX_FMT_P010LE);
+    int is_10 = (f->format == AV_PIX_FMT_YUV420P10LE || f->format == AV_PIX_FMT_P010LE);
     out->bpc = is_10 ? 10 : 8;
     out->bt2020 = (f->colorspace == AVCOL_SPC_BT2020_NCL || f->colorspace == AVCOL_SPC_BT2020_CL) ? 1 : 0;
     out->full_range = (f->color_range == AVCOL_RANGE_JPEG || f->format == AV_PIX_FMT_YUVJ420P) ? 1 : 0;
+    out->pixel_fmt = is_semi ? HOLO_FF_PIX_SEMIPLANAR : HOLO_FF_PIX_PLANAR;
     out->y_stride_px = is_10 ? (f->linesize[0] / 2) : f->linesize[0];
-    out->uv_stride_px = is_10 ? (f->linesize[1] / 2) : f->linesize[1];
-    out->y = f->data[0];
-    out->u = f->data[1];
-    out->v = f->data[2];
+    if (is_semi) {
+        out->uv_stride_px = is_10 ? (f->linesize[1] / 4) : (f->linesize[1] / 2);
+        out->y = f->data[0];
+        out->u = f->data[1];
+        out->v = NULL;
+    } else {
+        out->uv_stride_px = is_10 ? (f->linesize[1] / 2) : f->linesize[1];
+        out->y = f->data[0];
+        out->u = f->data[1];
+        out->v = f->data[2];
+    }
 }
 
 static int ensure_swr(HoloFf* ctx, AVFrame* af) {
@@ -680,10 +936,24 @@ static int copy_pkt_data(HoloFf* ctx, const uint8_t* src, int len) {
     return 0;
 }
 
+static int try_fallback_sw_video(HoloFf* ctx, char* err, int err_len) {
+    if (!ctx->hwaccel_active || ctx->hw_frames_decoded > 0 || ctx->hw_fallback_tried) return 0;
+    if (ctx->video_idx < 0 || (unsigned)ctx->video_idx >= ctx->fmt->nb_streams) return 0;
+    AVStream* st = ctx->fmt->streams[ctx->video_idx];
+    if (st->codecpar->codec_id == AV_CODEC_ID_AV1) return 0;
+    ctx->hw_fallback_tried = 1;
+    if (ctx->vdec) avcodec_free_context(&ctx->vdec);
+    ctx->hwaccel_active = 0;
+    if (open_video_decoder(ctx, ctx->video_idx, 0, err, err_len) < 0) return -1;
+    holo_ff_seek(ctx, 0);
+    return 1;
+}
+
 int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
     if (!ctx || !ctx->fmt || !out) return -1;
     // Release any previous zero-copy video frame whose pointers were valid until this call.
     av_frame_unref(ctx->vframe);
+    av_frame_unref(ctx->hw_sw_frame);
 
     for (;;) {
         if (interrupt_cb(ctx)) {
@@ -700,14 +970,20 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
                 AVFrame* ready = NULL;
                 if (ensure_sw_frame(ctx, ctx->vframe, &ready) < 0) {
                     av_frame_unref(ctx->vframe);
+                    av_frame_unref(ctx->hw_sw_frame);
+                    int fb = try_fallback_sw_video(ctx, err, err_len);
+                    if (fb > 0) continue;
                     set_err(err, err_len, "pixel format conversion failed");
                     out->kind = HOLO_FF_EVENT_ERROR;
                     return -1;
                 }
+                ctx->hw_frames_decoded++;
                 emit_video_frame(ctx, ready, out);
                 return 0;
             } else if (r != AVERROR(EAGAIN) && r != AVERROR_EOF) {
                 av_frame_unref(ctx->vframe);
+                int fb = try_fallback_sw_video(ctx, err, err_len);
+                if (fb > 0) continue;
                 set_av_err(err, err_len, "video decode", r);
                 out->kind = HOLO_FF_EVENT_ERROR;
                 return -1;
@@ -792,6 +1068,9 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
                     ctx->has_buffered_av_pkt = 1;
                 } else {
                     av_packet_unref(ctx->pkt);
+                    if (sr < 0 && try_fallback_sw_video(ctx, err, err_len) > 0) {
+                        continue;
+                    }
                 }
                 continue;
             }

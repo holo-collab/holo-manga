@@ -21,9 +21,10 @@ fn check_clip(lib: &FfLibrary, path: &str) -> Result<(), String> {
     let sub_tracks = ff.tracks(HOLO_FF_TRACK_SUB, info.num_sub);
     let attachments = ff.attachments(info.num_attachments);
     println!(
-        "clip={path}: {}x{} fps={:.2} dur_ms={} codec={} av1={} audio={} sub={} fonts={}",
-        info.w, info.h, info.fps, info.dur_ms, info.video_codec, info.video_is_av1,
-        audio_tracks.len(), sub_tracks.len(), attachments.len()
+        "clip={path}: {}x{} fps={:.2} dur_ms={} codec={} hw={} av1={} audio={} sub={} fonts={}",
+        info.w, info.h, info.fps, info.dur_ms, info.video_codec,
+        if info.hwaccel { "d3d11va" } else { "sw" },
+        info.video_is_av1, audio_tracks.len(), sub_tracks.len(), attachments.len()
     );
     if info.w == 0 || info.h == 0 {
         return Err(format!("{path}: missing video dimensions"));
@@ -56,8 +57,8 @@ fn check_clip(lib: &FfLibrary, path: &str) -> Result<(), String> {
 
     loop {
         match ff.read_event()? {
-            FfEvent::VideoYuv { w, h, bpc, y, u, v, .. } => {
-                if w == 0 || h == 0 || y.is_empty() || u.is_empty() || v.is_empty() {
+            FfEvent::VideoYuv { w, h, bpc, semiplanar, y, u, v, .. } => {
+                if w == 0 || h == 0 || y.is_empty() || u.is_empty() || (!semiplanar && v.is_empty()) {
                     return Err(format!("{path}: empty YUV planes"));
                 }
                 bpc_seen = bpc_seen.max(bpc);

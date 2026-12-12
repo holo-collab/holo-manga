@@ -125,6 +125,7 @@ pub enum DecodedVideo {
         bpc: u8,
         bt2020: bool,
         full_range: bool,
+        semiplanar: bool,
         y_stride_px: i32,
         uv_stride_px: i32,
         y: Vec<u8>,
@@ -161,6 +162,7 @@ impl DecodedVideo {
                 bpc,
                 bt2020,
                 full_range,
+                semiplanar,
                 y_stride_px,
                 uv_stride_px,
                 y,
@@ -168,21 +170,36 @@ impl DecodedVideo {
                 v,
                 ..
             } => {
-                pass.upload_yuv_planes(
-                    gl,
-                    (*w, *h),
-                    (*uv_w, *uv_h),
-                    *bpc,
-                    *y_stride_px,
-                    *uv_stride_px,
-                    y,
-                    u,
-                    v,
-                    *bt2020,
-                    *full_range,
-                    None,
-                    (0, 0.0),
-                );
+                if *semiplanar {
+                    pass.upload_nv12_p010(
+                        gl,
+                        (*w, *h),
+                        (*uv_w, *uv_h),
+                        *bpc,
+                        *y_stride_px,
+                        *uv_stride_px,
+                        y,
+                        u,
+                        *bt2020,
+                        *full_range,
+                    );
+                } else {
+                    pass.upload_yuv_planes(
+                        gl,
+                        (*w, *h),
+                        (*uv_w, *uv_h),
+                        *bpc,
+                        *y_stride_px,
+                        *uv_stride_px,
+                        y,
+                        u,
+                        v,
+                        *bt2020,
+                        *full_range,
+                        None,
+                        (0, 0.0),
+                    );
+                }
                 true
             }
             DecodedVideo::Av1 { frame, .. } => {
@@ -686,6 +703,10 @@ pub(crate) fn run(
                 } => {
                     dur_ms = info.dur_ms;
                     fps = info.fps;
+                    log::info!(
+                        "holo-player stream ready: {}x{} codec={} av1_sw={} hwaccel={}",
+                        info.w, info.h, info.video_codec, info.video_is_av1, info.hwaccel
+                    );
                     if info.w > 0 && info.h > 0 {
                         video_size = (info.w, info.h);
                         stage.fit(&gl, &mut opts, video_size, note)?;
@@ -1312,6 +1333,7 @@ fn demux_main(
                 bpc,
                 bt2020,
                 full_range,
+                semiplanar,
                 y_stride_px,
                 uv_stride_px,
                 y,
@@ -1328,6 +1350,7 @@ fn demux_main(
                     bpc,
                     bt2020,
                     full_range,
+                    semiplanar,
                     y_stride_px,
                     uv_stride_px,
                     y,
@@ -1630,6 +1653,128 @@ mod tests {
         }
         a4k.delete(&gl);
         smooth.delete(&gl);
+        pass.delete(&gl);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn desktop_gl_nv12_and_p010_render_accurate_colors_upright() {
+        use glutin::config::{ConfigSurfaceTypes, ConfigTemplateBuilder};
+        use glutin::context::ContextAttributesBuilder;
+        use glutin::prelude::*;
+
+        let Ok(devs) = glutin::api::egl::device::Device::query_devices() else {
+            return;
+        };
+        let Some(dev) = devs
+            .filter(|d| !d.extensions().contains("EGL_MESA_device_software"))
+            .next()
+            .or_else(|| glutin::api::egl::device::Device::query_devices().ok().and_then(|mut it| it.next()))
+        else {
+            return;
+        };
+        let Ok(display) = (unsafe { glutin::api::egl::display::Display::with_device(&dev, None) }) else {
+            return;
+        };
+        let template = ConfigTemplateBuilder::new().with_surface_type(ConfigSurfaceTypes::empty()).build();
+        let Ok(mut configs) = (unsafe { display.find_configs(template) }) else {
+            return;
+        };
+        let Some(config) = configs.next() else {
+            return;
+        };
+        let Ok(ctx) = (unsafe { display.create_context(&config, &ContextAttributesBuilder::new().build(None)) }) else {
+            return;
+        };
+        let Ok(_cur) = ctx.make_current_surfaceless() else {
+            return;
+        };
+        let gl = unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) };
+
+        let (vw, vh) = (128u32, 64u32);
+        let (uvw, uvh) = (vw / 2, vh / 2);
+        let mut out_slot = None;
+        let out = unsafe { ScratchTex::ensure(&mut out_slot, &gl, vw, vh) }.unwrap();
+        let mut pass = VideoPass::new(&gl);
+
+        unsafe {
+            gl.disable(glow::CULL_FACE);
+            gl.disable(glow::DEPTH_TEST);
+            gl.disable(glow::SCISSOR_TEST);
+        }
+
+        // 1. 8-bit NV12: Y plane + interleaved UV plane
+        let mut nv12_y = vec![0u8; (vw * vh) as usize];
+        let mut nv12_uv = vec![0u8; (uvw * uvh * 2) as usize];
+        for row in 0..vh as usize {
+            nv12_y[row * vw as usize..(row + 1) * vw as usize].fill(if row < vh as usize / 2 { 63 } else { 32 });
+        }
+        for row in 0..uvh as usize {
+            let (uv, vv) = if row < uvh as usize / 2 { (102u8, 240u8) } else { (240u8, 118u8) };
+            for col in 0..uvw as usize {
+                let i = (row * uvw as usize + col) * 2;
+                nv12_uv[i] = uv;
+                nv12_uv[i + 1] = vv;
+            }
+        }
+        pass.upload_nv12_p010(&gl, (vw, vh), (uvw, uvh), 8, vw as i32, uvw as i32, &nv12_y, &nv12_uv, false, false);
+        unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(out.fbo));
+            gl.viewport(0, 0, vw as i32, vh as i32);
+        }
+        pass.draw_yuv(&gl, (0.0, vh as f32, vw as f32, -(vh as f32)), (vw, vh));
+        let mut px = vec![0u8; (vw * vh * 4) as usize];
+        unsafe {
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(out.fbo));
+            gl.read_pixels(0, 0, vw as i32, vh as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px)));
+        }
+        let top_idx = (4 * vw as usize + vw as usize / 2) * 4;
+        let bot_idx = ((vh as usize - 4) * vw as usize + vw as usize / 2) * 4;
+        assert!(px[top_idx] > 180 && px[top_idx + 2] < 60, "NV12 expected top red, got {:?}", &px[top_idx..top_idx + 4]);
+        assert!(px[bot_idx + 2] > 180 && px[bot_idx] < 60, "NV12 expected bottom blue, got {:?}", &px[bot_idx..bot_idx + 4]);
+
+        // 2. 10-bit P010LE: upper-10-bit (sample << 6) Y plane + interleaved (U<<6, V<<6) plane
+        let mut p010_y = vec![0u8; (vw * vh * 2) as usize];
+        let mut p010_uv = vec![0u8; (uvw * uvh * 4) as usize];
+        for row in 0..vh as usize {
+            let y10 = if row < vh as usize / 2 { 63u16 * 4 } else { 32u16 * 4 };
+            let bytes = (y10 << 6).to_le_bytes();
+            for col in 0..vw as usize {
+                let i = (row * vw as usize + col) * 2;
+                p010_y[i..i + 2].copy_from_slice(&bytes);
+            }
+        }
+        for row in 0..uvh as usize {
+            let (u10, v10) = if row < uvh as usize / 2 { (102u16 * 4, 240u16 * 4) } else { (240u16 * 4, 118u16 * 4) };
+            let ub = (u10 << 6).to_le_bytes();
+            let vb = (v10 << 6).to_le_bytes();
+            for col in 0..uvw as usize {
+                let i = (row * uvw as usize + col) * 4;
+                p010_uv[i..i + 2].copy_from_slice(&ub);
+                p010_uv[i + 2..i + 4].copy_from_slice(&vb);
+            }
+        }
+        pass.upload_nv12_p010(&gl, (vw, vh), (uvw, uvh), 10, vw as i32, uvw as i32, &p010_y, &p010_uv, false, false);
+        unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(out.fbo));
+            gl.viewport(0, 0, vw as i32, vh as i32);
+        }
+        pass.draw_yuv(&gl, (0.0, vh as f32, vw as f32, -(vh as f32)), (vw, vh));
+        unsafe {
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(out.fbo));
+            gl.read_pixels(0, 0, vw as i32, vh as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px)));
+        }
+        assert!(px[top_idx] > 180 && px[top_idx + 2] < 60, "P010 expected top red, got {:?}", &px[top_idx..top_idx + 4]);
+        assert!(px[bot_idx + 2] > 180 && px[bot_idx] < 60, "P010 expected bottom blue, got {:?}", &px[bot_idx..bot_idx + 4]);
+        println!("NV12/P010 GL test verified: top={:?} bot={:?}", &px[top_idx..top_idx + 4], &px[bot_idx..bot_idx + 4]);
+
+        unsafe {
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            if let Some(s) = rgb_scratch_drop(out_slot) {
+                s.delete(&gl);
+            }
+        }
         pass.delete(&gl);
     }
 

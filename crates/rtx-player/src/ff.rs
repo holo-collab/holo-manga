@@ -16,6 +16,9 @@ pub const HOLO_FF_EVENT_EOF: i32 = 5;
 pub const HOLO_FF_TRACK_AUDIO: i32 = 0;
 pub const HOLO_FF_TRACK_SUB: i32 = 1;
 
+pub const HOLO_FF_PIX_PLANAR: i32 = 0;
+pub const HOLO_FF_PIX_SEMIPLANAR: i32 = 1;
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RawInfo {
@@ -29,6 +32,8 @@ pub struct RawInfo {
     pub num_attachments: i32,
     pub selected_audio_id: i32,
     pub selected_sub_id: i32,
+    pub hwaccel: i32,
+    pub pad0: i32,
     pub video_codec: [u8; 32],
 }
 
@@ -61,7 +66,7 @@ pub struct RawEvent {
     pub full_range: i32,
     pub y_stride_px: i32,
     pub uv_stride_px: i32,
-    pub pad0: i32,
+    pub pixel_fmt: i32,
     pub y: *const u8,
     pub u: *const u8,
     pub v: *const u8,
@@ -163,6 +168,7 @@ pub struct FfInfo {
     pub num_attachments: i32,
     pub selected_audio_id: i32,
     pub selected_sub_id: i32,
+    pub hwaccel: bool,
     pub video_codec: String,
 }
 
@@ -193,6 +199,7 @@ pub enum FfEvent {
         bpc: u8,
         bt2020: bool,
         full_range: bool,
+        semiplanar: bool,
         y_stride_px: i32,
         uv_stride_px: i32,
         y: Vec<u8>,
@@ -306,6 +313,7 @@ impl FfStream {
             num_attachments: raw.num_attachments,
             selected_audio_id: raw.selected_audio_id,
             selected_sub_id: raw.selected_sub_id,
+            hwaccel: raw.hwaccel != 0,
             video_codec: c_str_bytes(&raw.video_codec),
         })
     }
@@ -387,15 +395,21 @@ impl FfStream {
         }
         match raw.kind {
             HOLO_FF_EVENT_VIDEO_YUV => {
+                let semiplanar = raw.pixel_fmt == HOLO_FF_PIX_SEMIPLANAR;
                 let bpp = if raw.bpc > 8 { 2usize } else { 1usize };
                 let y_len = (raw.y_stride_px.max(0) as usize) * bpp * (raw.h.max(0) as usize);
-                let uv_len = (raw.uv_stride_px.max(0) as usize) * bpp * (raw.uv_h.max(0) as usize);
-                if raw.y.is_null() || raw.u.is_null() || raw.v.is_null() || y_len == 0 || uv_len == 0 {
+                let uv_row_bytes = (raw.uv_stride_px.max(0) as usize) * bpp * if semiplanar { 2 } else { 1 };
+                let uv_len = uv_row_bytes * (raw.uv_h.max(0) as usize);
+                if raw.y.is_null() || raw.u.is_null() || (!semiplanar && raw.v.is_null()) || y_len == 0 || uv_len == 0 {
                     return Err("invalid video frame planes".into());
                 }
                 let y = unsafe { std::slice::from_raw_parts(raw.y, y_len) }.to_vec();
                 let u = unsafe { std::slice::from_raw_parts(raw.u, uv_len) }.to_vec();
-                let v = unsafe { std::slice::from_raw_parts(raw.v, uv_len) }.to_vec();
+                let v = if semiplanar {
+                    Vec::new()
+                } else {
+                    unsafe { std::slice::from_raw_parts(raw.v, uv_len) }.to_vec()
+                };
                 Ok(FfEvent::VideoYuv {
                     pts_ms: raw.pts_ms,
                     w: raw.w.max(0) as u32,
@@ -405,6 +419,7 @@ impl FfStream {
                     bpc: raw.bpc as u8,
                     bt2020: raw.bt2020 != 0,
                     full_range: raw.full_range != 0,
+                    semiplanar,
                     y_stride_px: raw.y_stride_px,
                     uv_stride_px: raw.uv_stride_px,
                     y,
@@ -469,7 +484,7 @@ mod tests {
 
     #[test]
     fn ffi_structs_have_expected_natural_alignment_and_sizes() {
-        assert_eq!(std::mem::size_of::<RawInfo>(), 80);
+        assert_eq!(std::mem::size_of::<RawInfo>(), 88);
         assert_eq!(std::mem::size_of::<RawTrack>(), 200);
         assert_eq!(std::mem::size_of::<RawEvent>(), 112);
     }

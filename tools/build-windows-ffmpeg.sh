@@ -63,9 +63,9 @@ if [ ! -f "$ZLIB_PREFIX/lib/libz.a" ]; then
     )
 fi
 
-if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}-ok" ]; then
-    echo "== building static LGPL FFmpeg ${FFMPEG_VER} for win64"
-    rm -rf "$WORK/ffmpeg-${FFMPEG_VER}" "$FF_PREFIX" "$WORK/.ffmpeg-${FFMPEG_VER}-ok"
+if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-ok" ]; then
+    echo "== building static LGPL FFmpeg ${FFMPEG_VER} (with D3D11VA) for win64"
+    rm -rf "$WORK/ffmpeg-${FFMPEG_VER}" "$FF_PREFIX" "$WORK/.ffmpeg-${FFMPEG_VER}-ok" "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-ok"
     tar -xf "$FFMPEG_TXZ" -C "$WORK"
     (
         cd "$WORK/ffmpeg-${FFMPEG_VER}"
@@ -97,19 +97,25 @@ if [ ! -f "$FF_PREFIX/lib/libavcodec.a" ] || [ ! -f "$WORK/.ffmpeg-${FFMPEG_VER}
             --enable-zlib \
             --enable-network \
             --enable-schannel \
+            --enable-d3d11va \
+            --enable-hwaccel=h264_d3d11va,h264_d3d11va2,hevc_d3d11va,hevc_d3d11va2,vp9_d3d11va,vp9_d3d11va2,av1_d3d11va,av1_d3d11va2,mpeg2_d3d11va,mpeg2_d3d11va2,vc1_d3d11va,vc1_d3d11va2,wmv3_d3d11va,wmv3_d3d11va2 \
             --enable-protocol=file,http,https,tls,tcp,udp,crypto,hls,data,pipe,subfile,async \
             --enable-demuxer=matroska,mov,mpegts,hls,ogg,flac,mp3,wav,ass,srt,webvtt,concat,avi,flv,ivf,m4v,h264,hevc,aac,ac3,eac3,dts \
             --enable-parser=h264,hevc,vp8,vp9,av1,aac,aac_latm,ac3,dca,flac,mpegaudio,opus,vorbis,mlp,mpeg4video,mpegvideo \
             --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata,av1_frame_split,av1_metadata,vp9_superframe,null \
-            --enable-decoder=h264,hevc,vp8,vp9,mpeg4,mpeg2video,mpeg1video,mjpeg,png,webp,aac,aac_latm,opus,vorbis,mp3,mp3float,mp2,flac,ac3,eac3,dca,truehd,mlp,alac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_f64le,pcm_u8,pcm_alaw,pcm_mulaw,ass,ssa,subrip,srt,text,webvtt,movtext \
+            --enable-decoder=h264,hevc,vp8,vp9,av1,mpeg4,mpeg2video,mpeg1video,vc1,wmv3,mjpeg,png,webp,aac,aac_latm,opus,vorbis,mp3,mp3float,mp2,flac,ac3,eac3,dca,truehd,mlp,alac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_f64le,pcm_u8,pcm_alaw,pcm_mulaw,ass,ssa,subrip,srt,text,webvtt,movtext \
             --extra-cflags="-O2 -ffunction-sections -fdata-sections -I$ZLIB_PREFIX/include" \
             --extra-ldflags="-L$ZLIB_PREFIX/lib" \
             | tee "$WORK/configure.log"
         grep -q "^License: LGPL" "$WORK/configure.log" || { echo "FFmpeg not LGPL!" >&2; exit 1; }
         grep -q "schannel" "$WORK/configure.log" || { echo "Schannel not enabled!" >&2; exit 1; }
+        grep -q "h264_d3d11va2" "$WORK/configure.log" || { echo "h264_d3d11va2 not enabled!" >&2; exit 1; }
+        grep -q "hevc_d3d11va2" "$WORK/configure.log" || { echo "hevc_d3d11va2 not enabled!" >&2; exit 1; }
+        grep -q "vp9_d3d11va2" "$WORK/configure.log" || { echo "vp9_d3d11va2 not enabled!" >&2; exit 1; }
+        grep -q "av1_d3d11va2" "$WORK/configure.log" || { echo "av1_d3d11va2 not enabled!" >&2; exit 1; }
         make -j"$(nproc)"
         make install
-        touch "$WORK/.ffmpeg-${FFMPEG_VER}-ok"
+        touch "$WORK/.ffmpeg-${FFMPEG_VER}-d3d11va-ok"
     )
 fi
 
@@ -124,7 +130,7 @@ x86_64-w64-mingw32-gcc-win32 -shared -O2 -ffunction-sections -fdata-sections \
     "$FF_PREFIX/lib/libavutil.a" \
     "$ZLIB_PREFIX/lib/libz.a" \
     -static-libgcc -Wl,--gc-sections -Wl,--exclude-libs,ALL -s \
-    -lws2_32 -lsecur32 -lcrypt32 -lbcrypt -lole32 -luuid \
+    -lws2_32 -lsecur32 -lcrypt32 -lbcrypt -lole32 -luuid -ld3d11 -ldxgi \
     -o "$OUT"
 
 echo "== verifying DLL imports and markers"
