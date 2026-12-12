@@ -19,6 +19,7 @@ extern "C" {
 #define HOLO_FF_EVENT_AUDIO_PCM  3
 #define HOLO_FF_EVENT_SUB_PKT    4
 #define HOLO_FF_EVENT_EOF        5
+#define HOLO_FF_EVENT_VIDEO_D3D11 6
 
 #define HOLO_FF_TRACK_AUDIO 0
 #define HOLO_FF_TRACK_SUB   1
@@ -27,6 +28,7 @@ extern "C" {
 #define HOLO_FF_PIX_SEMIPLANAR 1
 
 typedef struct HoloFf HoloFf;
+typedef struct HoloD3D11Blitter HoloD3D11Blitter;
 
 typedef struct {
     int64_t dur_ms;
@@ -78,6 +80,7 @@ typedef struct {
     int32_t audio_frames;
     int32_t is_ass;
     int32_t pad1;
+    void* hw_frame;
 } HoloFfEvent;
 
 HOLO_FF_API const char* holo_ff_version(void);
@@ -93,6 +96,16 @@ HOLO_FF_API int holo_ff_select_audio(HoloFf* ctx, int audio_id);
 HOLO_FF_API int holo_ff_select_sub(HoloFf* ctx, int sub_id);
 HOLO_FF_API int holo_ff_seek(HoloFf* ctx, int64_t target_ms);
 HOLO_FF_API int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len);
+
+HOLO_FF_API void holo_ff_set_d3d11_zero_copy(HoloFf* ctx, int enable);
+HOLO_FF_API void holo_ff_hw_frame_unref(void* hw_frame);
+HOLO_FF_API int holo_ff_hw_frame_copy_yuv(void* hw_frame, HoloFfEvent* out, void** out_sw_frame);
+HOLO_FF_API HoloD3D11Blitter* holo_ff_d3d11_blitter_create(void);
+HOLO_FF_API void holo_ff_d3d11_blitter_destroy(HoloD3D11Blitter* b);
+HOLO_FF_API int holo_ff_d3d11_blitter_blit(HoloD3D11Blitter* b, void* hw_frame,
+                                           int bt2020, int full_range,
+                                           void** out_device, void** out_tex,
+                                           int* out_w, int* out_h);
 
 #ifdef __cplusplus
 }

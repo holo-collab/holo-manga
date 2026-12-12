@@ -14,3 +14,5 @@ pub mod page;
 pub mod subqueue;
 pub mod vfx;
 pub mod wasapi;
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+pub mod wgl_dx;

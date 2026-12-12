@@ -7,14 +7,14 @@ use holo_av1::Av1Decoder;
 use holo_media::ass::SubtitleDoc;
 use holo_media::ass_render::AssCompositor;
 use holo_rtx_player::ff::{
-    FfEvent, FfLibrary, FfStream, HOLO_FF_TRACK_AUDIO, HOLO_FF_TRACK_SUB,
+    BufferPool, FfD3D11Blitter, FfEvent, FfLibrary, FfStream, HOLO_FF_TRACK_AUDIO, HOLO_FF_TRACK_SUB,
 };
 use holo_rtx_player::wasapi::AudioOutput;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-fn check_clip(lib: &FfLibrary, path: &str) -> Result<(), String> {
+fn check_clip(lib: &FfLibrary, pool: &BufferPool, path: &str) -> Result<(), String> {
     let ff = FfStream::open(lib, path, "", "", "", 0, false)?;
     let info = ff.info()?;
     let audio_tracks = ff.tracks(HOLO_FF_TRACK_AUDIO, info.num_audio);
@@ -56,12 +56,18 @@ fn check_clip(lib: &FfLibrary, path: &str) -> Result<(), String> {
     let mut sub_pkts = 0usize;
 
     loop {
-        match ff.read_event()? {
+        match ff.read_event_pooled(pool)? {
             FfEvent::VideoYuv { w, h, bpc, semiplanar, y, u, v, .. } => {
                 if w == 0 || h == 0 || y.is_empty() || u.is_empty() || (!semiplanar && v.is_empty()) {
                     return Err(format!("{path}: empty YUV planes"));
                 }
                 bpc_seen = bpc_seen.max(bpc);
+                yuv_frames += 1;
+                pool.put(y);
+                pool.put(u);
+                pool.put(v);
+            }
+            FfEvent::VideoD3D11 { .. } => {
                 yuv_frames += 1;
             }
             FfEvent::VideoAv1 { pts_ms, data } => {
@@ -130,8 +136,15 @@ fn check_clip(lib: &FfLibrary, path: &str) -> Result<(), String> {
     }
     let mut post_seek_frames = 0usize;
     for _ in 0..400 {
-        match ff.read_event()? {
-            FfEvent::VideoYuv { .. } => {
+        match ff.read_event_pooled(pool)? {
+            FfEvent::VideoYuv { y, u, v, .. } => {
+                pool.put(y);
+                pool.put(u);
+                pool.put(v);
+                post_seek_frames += 1;
+                break;
+            }
+            FfEvent::VideoD3D11 { .. } => {
                 post_seek_frames += 1;
                 break;
             }
@@ -172,6 +185,11 @@ fn main() -> Result<(), String> {
     let lib = FfLibrary::load(Some(&dll))?;
     println!("Loaded: {}", lib.version());
 
+    let blitter = FfD3D11Blitter::new(&lib);
+    println!("D3D11 Blitter handle ready: {}", blitter.is_ok());
+    drop(blitter);
+
+    let pool = BufferPool::default();
     let audio_out = AudioOutput::start(0, false);
     let clock = audio_out.clock();
     clock.set_buffering(false);
@@ -183,7 +201,7 @@ fn main() -> Result<(), String> {
     println!("Clock OK: advanced {elapsed_ms} ms in 25 ms");
 
     for clip in &args[1..] {
-        check_clip(&lib, clip)?;
+        check_clip(&lib, &pool, clip)?;
     }
     println!("ALL CLIPS PASSED");
     Ok(())

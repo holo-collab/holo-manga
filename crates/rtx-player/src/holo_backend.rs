@@ -7,8 +7,12 @@ use crate::engine::{
     Ctl, GlContext, In, LookCtl, Note, Options, OutputStage, Shared, TrackInfo, TrackKind, VideoDisplay, init_rtx_and_gl, letterbox,
     screen_pace, wait_until,
 };
-use crate::ff::{FfAbortHandle, FfAttachment, FfInfo, FfLibrary, FfStream, FfTrack, HOLO_FF_TRACK_AUDIO, HOLO_FF_TRACK_SUB};
+use crate::ff::{
+    BufferPool, FfAbortHandle, FfAttachment, FfD3D11Blitter, FfEvent, FfHwFrame, FfInfo, FfLibrary, FfStream, FfTrack, HOLO_FF_TRACK_AUDIO,
+    HOLO_FF_TRACK_SUB,
+};
 use crate::wasapi::{AudioClock, AudioOutput};
+use crate::wgl_dx::{WglDxInterop, WglDxProcs};
 use glow::HasContext;
 use holo_av1::{Av1Decoder, Av1Frame};
 use holo_media::ass::SubtitleDoc;
@@ -22,7 +26,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-const MAX_VIDEO_QUEUE: usize = 6;
+const MAX_VIDEO_QUEUE: usize = 4;
 const MAX_AUDIO_QUEUE_MS: i64 = 350;
 
 pub(crate) struct ParsedOpts {
@@ -136,23 +140,39 @@ pub enum DecodedVideo {
         pts_ms: i64,
         frame: Av1Frame,
     },
+    D3D11 {
+        pts_ms: i64,
+        w: u32,
+        h: u32,
+        bt2020: bool,
+        full_range: bool,
+        frame: FfHwFrame,
+    },
 }
 
 impl DecodedVideo {
     pub fn pts_ms(&self) -> i64 {
         match self {
-            DecodedVideo::Yuv { pts_ms, .. } | DecodedVideo::Av1 { pts_ms, .. } => *pts_ms,
+            DecodedVideo::Yuv { pts_ms, .. } | DecodedVideo::Av1 { pts_ms, .. } | DecodedVideo::D3D11 { pts_ms, .. } => *pts_ms,
         }
     }
 
     pub fn dims(&self) -> (u32, u32) {
         match self {
-            DecodedVideo::Yuv { w, h, .. } => (*w, *h),
+            DecodedVideo::Yuv { w, h, .. } | DecodedVideo::D3D11 { w, h, .. } => (*w, *h),
             DecodedVideo::Av1 { frame, .. } => (frame.width(), frame.height()),
         }
     }
 
-    pub fn upload_to(&self, pass: &mut VideoPass, gl: &glow::Context) -> bool {
+    pub fn recycle(self, pool: &BufferPool) {
+        if let DecodedVideo::Yuv { y, u, v, .. } = self {
+            pool.put(y);
+            pool.put(u);
+            pool.put(v);
+        }
+    }
+
+    pub fn upload_yuv_to(&self, pass: &mut VideoPass, gl: &glow::Context) -> bool {
         match self {
             DecodedVideo::Yuv {
                 w,
@@ -223,7 +243,14 @@ impl DecodedVideo {
                 );
                 true
             }
+            DecodedVideo::D3D11 { .. } => false,
         }
+    }
+}
+
+fn drain_to_pool(q: &mut SharedQueue, pool: &BufferPool) {
+    while let Some(f) = q.frames.pop_front() {
+        f.recycle(pool);
     }
 }
 
@@ -470,7 +497,7 @@ pub(crate) fn run(
     shared: Arc<Shared>,
     note: &dyn Fn(Note),
 ) -> Result<(), String> {
-    let (_display, _ctx, gl, rtx): (Box<VideoDisplay>, GlContext, glow::Context, _) =
+    let (display, _ctx, gl, rtx): (Box<VideoDisplay>, GlContext, glow::Context, _) =
         init_rtx_and_gl(&opts.host, opts.rtx.as_deref(), note)?;
     let ff_lib = FfLibrary::load(opts.holo_ffmpeg_lib.as_deref())?;
     note(Note::Said(format!("holo-player engine started ({})", ff_lib.version())));
@@ -487,6 +514,12 @@ pub(crate) fn run(
     let mut smooth_failed = false;
     let mut rgb_scratch: Option<ScratchTex> = None;
     let mut smooth_scratch: Option<ScratchTex> = None;
+
+    let mut wgl_interop: Option<WglDxInterop> = WglDxProcs::probe(&display).and_then(|p| WglDxInterop::new(&gl, p).ok());
+    let mut d3d11_blitter: Option<FfD3D11Blitter> = None;
+    let zero_copy_flag = Arc::new(AtomicBool::new(wgl_interop.is_some()));
+    let pool = BufferPool::default();
+    let mut zero_copy_rgba_ready = false;
 
     let subs_store = SubStore::new();
     let pipe = DemuxPipe::new();
@@ -506,6 +539,8 @@ pub(crate) fn run(
     let d_pipe = pipe.clone();
     let d_clock = clock.clone();
     let d_subs = subs_store.clone();
+    let d_zero_copy = zero_copy_flag.clone();
+    let d_pool = pool.clone();
     let d_meta = meta_tx;
 
     let demux_thread = std::thread::Builder::new()
@@ -522,6 +557,8 @@ pub(crate) fn run(
                 d_pipe,
                 d_clock,
                 d_subs,
+                d_zero_copy,
+                d_pool,
                 cmd_rx,
                 d_meta,
             );
@@ -570,7 +607,7 @@ pub(crate) fn run(
                         let target = ms.max(0);
                         {
                             let mut q = pipe.queue.lock().unwrap();
-                            q.frames.clear();
+                            drain_to_pool(&mut q, &pool);
                             q.eof = false;
                         }
                         pipe.cv.notify_all();
@@ -704,8 +741,9 @@ pub(crate) fn run(
                     dur_ms = info.dur_ms;
                     fps = info.fps;
                     log::info!(
-                        "holo-player stream ready: {}x{} codec={} av1_sw={} hwaccel={}",
-                        info.w, info.h, info.video_codec, info.video_is_av1, info.hwaccel
+                        "holo-player stream ready: {}x{} codec={} av1_sw={} hwaccel={} zero_copy_probe={}",
+                        info.w, info.h, info.video_codec, info.video_is_av1, info.hwaccel,
+                        info.hwaccel && zero_copy_flag.load(Ordering::Acquire)
                     );
                     if info.w > 0 && info.h > 0 {
                         video_size = (info.w, info.h);
@@ -778,22 +816,121 @@ pub(crate) fn run(
         let mut fresh_frame = false;
         if let Some(frame) = popped {
             let (fw, fh) = frame.dims();
+            let frame_pts_ms = frame.pts_ms();
             if fw > 0 && fh > 0 {
                 if video_size != (fw, fh) {
                     video_size = (fw, fh);
                     stage.fit(&gl, &mut opts, video_size, note)?;
                 }
-                if frame.upload_to(&mut video_pass, &gl) {
+                let uploaded = match frame {
+                    DecodedVideo::D3D11 {
+                        w,
+                        h,
+                        bt2020,
+                        full_range,
+                        frame: hw_frame,
+                        ..
+                    } => {
+                        let mut interop_ok = false;
+                        if let Some(interop) = wgl_interop.as_mut() {
+                            if d3d11_blitter.is_none() {
+                                d3d11_blitter = FfD3D11Blitter::new(&ff_lib).ok();
+                            }
+                            if let Some(blitter) = d3d11_blitter.as_mut() {
+                                interop.prepare_for_size(w, h);
+                                match blitter.blit(&hw_frame, bt2020, full_range) {
+                                    Ok((dev, tex, bw, bh)) => {
+                                        let rgb = unsafe { ScratchTex::ensure(&mut rgb_scratch, &gl, bw, bh)? };
+                                        let draw_res = interop.with_locked_texture(&gl, dev, tex, bw, bh, |gl_tex| {
+                                            unsafe {
+                                                gl.disable(glow::CULL_FACE);
+                                                gl.disable(glow::DEPTH_TEST);
+                                                gl.disable(glow::SCISSOR_TEST);
+                                                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(rgb.fbo));
+                                            }
+                                            video_pass.draw_rgba_tex(&gl, gl_tex, (0.0, bh as f32, bw as f32, -(bh as f32)), (bw, bh));
+                                            unsafe {
+                                                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                                            }
+                                        });
+                                        if let Err(e) = draw_res {
+                                            log::warn!("WGL_NV_DX_interop2 draw failed ({e}), falling back to d3d11va-copy");
+                                        } else {
+                                            zero_copy_rgba_ready = true;
+                                            interop_ok = true;
+                                        }
+                                    }
+                                    Err(e) => {
+                                        log::warn!("D3D11 VideoProcessorBlt failed ({e}), falling back to d3d11va-copy");
+                                    }
+                                }
+                            }
+                        }
+                        if interop_ok {
+                            true
+                        } else {
+                            // Runtime fallback to d3d11va-copy + pooled PBO upload (order: WGL first, D3D11 second).
+                            zero_copy_flag.store(false, Ordering::Release);
+                            if let Some(wgl) = wgl_interop.take() {
+                                wgl.delete(&gl);
+                            }
+                            drop(d3d11_blitter.take());
+                            zero_copy_rgba_ready = false;
+                            match hw_frame.copy_to_yuv(frame_pts_ms, &pool) {
+                                Ok(FfEvent::VideoYuv {
+                                    w,
+                                    h,
+                                    uv_w,
+                                    uv_h,
+                                    bpc,
+                                    bt2020,
+                                    full_range,
+                                    semiplanar,
+                                    y_stride_px,
+                                    uv_stride_px,
+                                    y,
+                                    u,
+                                    v,
+                                    ..
+                                }) => {
+                                    if semiplanar {
+                                        video_pass.upload_nv12_p010(&gl, (w, h), (uv_w, uv_h), bpc, y_stride_px, uv_stride_px, &y, &u, bt2020, full_range);
+                                    } else {
+                                        video_pass.upload_yuv_planes(&gl, (w, h), (uv_w, uv_h), bpc, y_stride_px, uv_stride_px, &y, &u, &v, bt2020, full_range, None, (0, 0.0));
+                                    }
+                                    pool.put(y);
+                                    pool.put(u);
+                                    pool.put(v);
+                                    true
+                                }
+                                Ok(_) => false,
+                                Err(e) => {
+                                    log::warn!("{e}");
+                                    false
+                                }
+                            }
+                        }
+                    }
+                    other => {
+                        zero_copy_rgba_ready = false;
+                        let ok = other.upload_yuv_to(&mut video_pass, &gl);
+                        other.recycle(&pool);
+                        ok
+                    }
+                };
+                if uploaded {
                     if !has_first_frame {
                         has_first_frame = true;
                         buffering = false;
                         clock.set_buffering(false);
-                        clock.snap_ms(frame.pts_ms());
+                        clock.snap_ms(frame_pts_ms);
                     }
                     have_uploaded_frame = true;
                     fresh_frame = true;
                     frame_seq = frame_seq.wrapping_add(1);
                 }
+            } else {
+                frame.recycle(&pool);
             }
         }
 
@@ -893,7 +1030,7 @@ pub(crate) fn run(
 
                 if use_anime4k || use_smooth {
                     let rgb = unsafe { ScratchTex::ensure(&mut rgb_scratch, &gl, vw, vh)? };
-                    if fresh_frame || !use_smooth {
+                    if !zero_copy_rgba_ready && (fresh_frame || !use_smooth) {
                         unsafe {
                             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(rgb.fbo));
                             gl.viewport(0, 0, vw as i32, vh as i32);
@@ -931,6 +1068,8 @@ pub(crate) fn run(
                             }
                             if a4k.has_output() {
                                 a4k.draw(&gl, flipped_rect, (tw, th));
+                            } else if zero_copy_rgba_ready {
+                                video_pass.draw_rgba_tex(&gl, rgb.tex, flipped_rect, (tw, th));
                             } else {
                                 video_pass.draw_yuv(&gl, flipped_rect, (tw, th));
                             }
@@ -943,6 +1082,8 @@ pub(crate) fn run(
                             }
                             if sm.has_output() {
                                 sm.draw(&gl, flipped_rect, (tw, th), wall_ms);
+                            } else if zero_copy_rgba_ready {
+                                video_pass.draw_rgba_tex(&gl, rgb.tex, flipped_rect, (tw, th));
                             } else {
                                 video_pass.draw_yuv(&gl, flipped_rect, (tw, th));
                             }
@@ -961,6 +1102,8 @@ pub(crate) fn run(
                         }
                         if a4k.has_output() {
                             a4k.draw(&gl, flipped_rect, (tw, th));
+                        } else if zero_copy_rgba_ready {
+                            video_pass.draw_rgba_tex(&gl, rgb.tex, flipped_rect, (tw, th));
                         } else {
                             video_pass.draw_yuv(&gl, flipped_rect, (tw, th));
                         }
@@ -972,7 +1115,11 @@ pub(crate) fn run(
                         gl.clear_color(0.0, 0.0, 0.0, 1.0);
                         gl.clear(glow::COLOR_BUFFER_BIT);
                     }
-                    video_pass.draw_yuv(&gl, flipped_rect, (tw, th));
+                    if zero_copy_rgba_ready && let Some(rgb) = rgb_scratch.as_ref() {
+                        video_pass.draw_rgba_tex(&gl, rgb.tex, flipped_rect, (tw, th));
+                    } else {
+                        video_pass.draw_yuv(&gl, flipped_rect, (tw, th));
+                    }
                 }
 
                 // Draw active subtitle RGBA overlay into Target.
@@ -1065,7 +1212,7 @@ pub(crate) fn run(
                             let target = ms.max(0);
                             {
                                 let mut q = pipe.queue.lock().unwrap();
-                                q.frames.clear();
+                                drain_to_pool(&mut q, &pool);
                                 q.eof = false;
                             }
                             pipe.cv.notify_all();
@@ -1090,7 +1237,14 @@ pub(crate) fn run(
 
     pipe.abort_all();
     drop(demux_thread.join());
+    drain_to_pool(&mut pipe.queue.lock().unwrap(), &pool);
     drop(audio_out);
+
+    // Shutdown order matters: unregister WGL handles before releasing the D3D11 device/blitter.
+    if let Some(w) = wgl_interop.take() {
+        w.delete(&gl);
+    }
+    drop(d3d11_blitter.take());
 
     unsafe {
         if let Some(s) = rgb_scratch.take() {
@@ -1124,6 +1278,8 @@ fn demux_main(
     pipe: Arc<DemuxPipe>,
     clock: AudioClock,
     subs_store: Arc<Mutex<SubStore>>,
+    zero_copy_flag: Arc<AtomicBool>,
+    pool: BufferPool,
     cmd_rx: Receiver<DemuxCmd>,
     meta_tx: Sender<DemuxMeta>,
 ) {
@@ -1172,6 +1328,10 @@ fn demux_main(
     }
 
     pipe.set_aborts(Some(ff.abort_handle()), ext_audio.as_ref().map(FfStream::abort_handle));
+    let mut zero_copy_active = info.hwaccel && zero_copy_flag.load(Ordering::Acquire);
+    if zero_copy_active {
+        ff.set_d3d11_zero_copy(true);
+    }
     let _ = meta_tx.send(DemuxMeta::Ready {
         info: info.clone(),
         audio: audio_tracks.clone(),
@@ -1208,7 +1368,9 @@ fn demux_main(
                         dec.flush();
                     }
                     seek_discard_until = Some(target_ms);
-                    pre_seek_frame = None;
+                    if let Some(old) = pre_seek_frame.take() {
+                        old.recycle(&pool);
+                    }
                     last_video_pts = target_ms;
                 }
                 DemuxCmd::SelectAudio(opt_id, cur_pos_ms) => {
@@ -1227,7 +1389,9 @@ fn demux_main(
                                 dec.flush();
                             }
                             seek_discard_until = Some(cur_pos_ms);
-                            pre_seek_frame = None;
+                            if let Some(old) = pre_seek_frame.take() {
+                                old.recycle(&pool);
+                            }
                             pipe.set_aborts(Some(ff.abort_handle()), None);
                             let _ = meta_tx.send(DemuxMeta::AudioChanged(id));
                         }
@@ -1270,7 +1434,9 @@ fn demux_main(
                                 dec.flush();
                             }
                             seek_discard_until = Some(target_ms);
-                            pre_seek_frame = None;
+                            if let Some(old) = pre_seek_frame.take() {
+                                old.recycle(&pool);
+                            }
                             last_video_pts = target_ms;
                         }
                         DemuxCmd::SelectAudio(opt_id, cur_pos_ms) => {
@@ -1323,7 +1489,12 @@ fn demux_main(
             }
         }
 
-        match ff.read_event() {
+        if zero_copy_active && !zero_copy_flag.load(Ordering::Acquire) {
+            ff.set_d3d11_zero_copy(false);
+            zero_copy_active = false;
+        }
+
+        match ff.read_event_pooled(&pool) {
             Ok(crate::ff::FfEvent::VideoYuv {
                 pts_ms,
                 w,
@@ -1357,7 +1528,27 @@ fn demux_main(
                     u,
                     v,
                 };
-                push_decoded_frame(&pipe, frame, &mut seek_discard_until, &mut pre_seek_frame);
+                push_decoded_frame(&pipe, &pool, frame, &mut seek_discard_until, &mut pre_seek_frame);
+            }
+            Ok(crate::ff::FfEvent::VideoD3D11 {
+                pts_ms,
+                w,
+                h,
+                bt2020,
+                full_range,
+                frame,
+                ..
+            }) => {
+                last_video_pts = pts_ms;
+                let d3d_frame = DecodedVideo::D3D11 {
+                    pts_ms,
+                    w,
+                    h,
+                    bt2020,
+                    full_range,
+                    frame,
+                };
+                push_decoded_frame(&pipe, &pool, d3d_frame, &mut seek_discard_until, &mut pre_seek_frame);
             }
             Ok(crate::ff::FfEvent::VideoAv1 { pts_ms, data }) => {
                 last_video_pts = pts_ms;
@@ -1377,7 +1568,7 @@ fn demux_main(
                     dec.decode_packet(&data, pts_ms * 1000, &mut av1_out);
                     for f in av1_out.drain(..) {
                         let f_pts = f.pts_us() / 1000;
-                        push_decoded_frame(&pipe, DecodedVideo::Av1 { pts_ms: f_pts, frame: f }, &mut seek_discard_until, &mut pre_seek_frame);
+                        push_decoded_frame(&pipe, &pool, DecodedVideo::Av1 { pts_ms: f_pts, frame: f }, &mut seek_discard_until, &mut pre_seek_frame);
                     }
                 }
             }
@@ -1401,7 +1592,7 @@ fn demux_main(
                     dec.drain_eof(&mut av1_out);
                     for f in av1_out.drain(..) {
                         let f_pts = f.pts_us() / 1000;
-                        push_decoded_frame(&pipe, DecodedVideo::Av1 { pts_ms: f_pts, frame: f }, &mut seek_discard_until, &mut pre_seek_frame);
+                        push_decoded_frame(&pipe, &pool, DecodedVideo::Av1 { pts_ms: f_pts, frame: f }, &mut seek_discard_until, &mut pre_seek_frame);
                     }
                 }
                 if let Some(prev) = pre_seek_frame.take() {
@@ -1431,19 +1622,21 @@ fn cmd_rx_is_empty_hint(q: &SharedQueue, clock: &AudioClock, need_audio: bool) -
 
 fn push_decoded_frame(
     pipe: &Arc<DemuxPipe>,
+    pool: &BufferPool,
     frame: DecodedVideo,
     seek_discard_until: &mut Option<i64>,
     pre_seek_frame: &mut Option<DecodedVideo>,
 ) {
     if let Some(target) = *seek_discard_until {
         if frame.pts_ms() + 40 < target {
-            *pre_seek_frame = Some(frame);
+            if let Some(old) = pre_seek_frame.replace(frame) {
+                old.recycle(pool);
+            }
             return;
         }
         *seek_discard_until = None;
         if let Some(prev) = pre_seek_frame.take() {
-            // Keep only if strictly closer and useful; otherwise show target frame straight away
-            let _ = prev;
+            prev.recycle(pool);
         }
     }
     pipe.queue.lock().unwrap().frames.push_back(frame);
@@ -1703,7 +1896,7 @@ mod tests {
             gl.disable(glow::SCISSOR_TEST);
         }
 
-        // 1. 8-bit NV12: Y plane + interleaved UV plane
+        // 1. 8-bit NV12: upload 2 frames so frame #2 exercises the PBO async DMA path
         let mut nv12_y = vec![0u8; (vw * vh) as usize];
         let mut nv12_uv = vec![0u8; (uvw * uvh * 2) as usize];
         for row in 0..vh as usize {
@@ -1718,6 +1911,7 @@ mod tests {
             }
         }
         pass.upload_nv12_p010(&gl, (vw, vh), (uvw, uvh), 8, vw as i32, uvw as i32, &nv12_y, &nv12_uv, false, false);
+        pass.upload_nv12_p010(&gl, (vw, vh), (uvw, uvh), 8, vw as i32, uvw as i32, &nv12_y, &nv12_uv, false, false);
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(out.fbo));
             gl.viewport(0, 0, vw as i32, vh as i32);
@@ -1730,10 +1924,10 @@ mod tests {
         }
         let top_idx = (4 * vw as usize + vw as usize / 2) * 4;
         let bot_idx = ((vh as usize - 4) * vw as usize + vw as usize / 2) * 4;
-        assert!(px[top_idx] > 180 && px[top_idx + 2] < 60, "NV12 expected top red, got {:?}", &px[top_idx..top_idx + 4]);
-        assert!(px[bot_idx + 2] > 180 && px[bot_idx] < 60, "NV12 expected bottom blue, got {:?}", &px[bot_idx..bot_idx + 4]);
+        assert!(px[top_idx] > 180 && px[top_idx + 2] < 60, "NV12 PBO expected top red, got {:?}", &px[top_idx..top_idx + 4]);
+        assert!(px[bot_idx + 2] > 180 && px[bot_idx] < 60, "NV12 PBO expected bottom blue, got {:?}", &px[bot_idx..bot_idx + 4]);
 
-        // 2. 10-bit P010LE: upper-10-bit (sample << 6) Y plane + interleaved (U<<6, V<<6) plane
+        // 2. 10-bit P010LE: upload 2 frames so frame #2 exercises the 16-bit PBO async DMA path
         let mut p010_y = vec![0u8; (vw * vh * 2) as usize];
         let mut p010_uv = vec![0u8; (uvw * uvh * 4) as usize];
         for row in 0..vh as usize {
@@ -1755,6 +1949,7 @@ mod tests {
             }
         }
         pass.upload_nv12_p010(&gl, (vw, vh), (uvw, uvh), 10, vw as i32, uvw as i32, &p010_y, &p010_uv, false, false);
+        pass.upload_nv12_p010(&gl, (vw, vh), (uvw, uvh), 10, vw as i32, uvw as i32, &p010_y, &p010_uv, false, false);
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(out.fbo));
             gl.viewport(0, 0, vw as i32, vh as i32);
@@ -1764,9 +1959,51 @@ mod tests {
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(out.fbo));
             gl.read_pixels(0, 0, vw as i32, vh as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px)));
         }
-        assert!(px[top_idx] > 180 && px[top_idx + 2] < 60, "P010 expected top red, got {:?}", &px[top_idx..top_idx + 4]);
-        assert!(px[bot_idx + 2] > 180 && px[bot_idx] < 60, "P010 expected bottom blue, got {:?}", &px[bot_idx..bot_idx + 4]);
-        println!("NV12/P010 GL test verified: top={:?} bot={:?}", &px[top_idx..top_idx + 4], &px[bot_idx..bot_idx + 4]);
+        assert!(px[top_idx] > 180 && px[top_idx + 2] < 60, "P010 PBO expected top red, got {:?}", &px[top_idx..top_idx + 4]);
+        assert!(px[bot_idx + 2] > 180 && px[bot_idx] < 60, "P010 PBO expected bottom blue, got {:?}", &px[bot_idx..bot_idx + 4]);
+
+        // 3. draw_rgba_tex (used by WGL_NV_DX_interop2): verify alpha=0 input outputs opaque alpha=255 and upright colors
+        let mut rgba_in = vec![0u8; (vw * vh * 4) as usize];
+        for row in 0..vh as usize {
+            let (r, b) = if row < vh as usize / 2 { (250u8, 5u8) } else { (5u8, 250u8) };
+            for col in 0..vw as usize {
+                let i = (row * vw as usize + col) * 4;
+                rgba_in[i] = r;
+                rgba_in[i + 1] = 0;
+                rgba_in[i + 2] = b;
+                rgba_in[i + 3] = 0;
+            }
+        }
+        let rgba_tex = unsafe { gl.create_texture().unwrap() };
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_2D, Some(rgba_tex));
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                vw as i32,
+                vh as i32,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(&rgba_in)),
+            );
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(out.fbo));
+            gl.viewport(0, 0, vw as i32, vh as i32);
+        }
+        pass.draw_rgba_tex(&gl, rgba_tex, (0.0, vh as f32, vw as f32, -(vh as f32)), (vw, vh));
+        unsafe {
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(out.fbo));
+            gl.read_pixels(0, 0, vw as i32, vh as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px)));
+            gl.delete_texture(rgba_tex);
+        }
+        assert_eq!(px[top_idx + 3], 255, "draw_rgba_tex must force alpha=255");
+        assert!(px[top_idx] > 240 && px[top_idx + 2] < 15, "draw_rgba_tex expected top red, got {:?}", &px[top_idx..top_idx + 4]);
+        assert!(px[bot_idx + 2] > 240 && px[bot_idx] < 15, "draw_rgba_tex expected bottom blue, got {:?}", &px[bot_idx..bot_idx + 4]);
+        println!("NV12/P010 PBO + draw_rgba_tex GL test verified: top={:?} bot={:?}", &px[top_idx..top_idx + 4], &px[bot_idx..bot_idx + 4]);
 
         unsafe {
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);

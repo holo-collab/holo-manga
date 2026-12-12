@@ -63,6 +63,7 @@ struct HoloFf {
     AVCodecContext* vdec;
     AVBufferRef* hw_device_ctx;
     int hwaccel_active;
+    volatile LONG d3d11_zero_copy;
     int hw_frames_decoded;
     int hw_fallback_tried;
     char video_codec[32];
@@ -347,7 +348,7 @@ static int open_video_decoder(HoloFf* ctx, int idx, int use_hw, char* err, int e
     if (use_hw && ctx->hw_device_ctx) {
         c->hw_device_ctx = av_buffer_ref(ctx->hw_device_ctx);
         c->get_format = select_d3d11_format;
-        c->extra_hw_frames = 4;
+        c->extra_hw_frames = 8;
         c->thread_count = 1;
     } else
 #else
@@ -720,7 +721,7 @@ int holo_ff_select_audio(HoloFf* ctx, int audio_id) {
     }
     for (int i = 0; i < ctx->num_audio; i++) {
         if (ctx->audio_tracks[i].id == audio_id) {
-            char err[128];
+            char err[320];
             if (open_decoder_for_stream(ctx->fmt, ctx->audio_tracks[i].stream_idx, &ctx->adec, err, sizeof(err)) < 0) {
                 apply_audio_discard(ctx);
                 return -1;
@@ -830,12 +831,10 @@ static int ensure_sw_frame(HoloFf* ctx, AVFrame* src, AVFrame** out_frame) {
     return 0;
 }
 
-static void emit_video_frame(HoloFf* ctx, AVFrame* f, HoloFfEvent* out) {
+static void populate_yuv_event(AVFrame* f, int64_t pts_ms, HoloFfEvent* out) {
     memset(out, 0, sizeof(*out));
     out->kind = HOLO_FF_EVENT_VIDEO_YUV;
-    AVStream* st = ctx->fmt->streams[ctx->video_idx];
-    int64_t pts = (f->best_effort_timestamp != AV_NOPTS_VALUE) ? f->best_effort_timestamp : f->pts;
-    out->pts_ms = ts_to_ms(pts, st->time_base);
+    out->pts_ms = pts_ms;
     out->w = f->width;
     out->h = f->height;
     out->uv_w = (f->width + 1) / 2;
@@ -859,6 +858,256 @@ static void emit_video_frame(HoloFf* ctx, AVFrame* f, HoloFfEvent* out) {
         out->v = f->data[2];
     }
 }
+
+static void emit_video_frame(HoloFf* ctx, AVFrame* f, HoloFfEvent* out) {
+    AVStream* st = ctx->fmt->streams[ctx->video_idx];
+    int64_t pts = (f->best_effort_timestamp != AV_NOPTS_VALUE) ? f->best_effort_timestamp : f->pts;
+    populate_yuv_event(f, ts_to_ms(pts, st->time_base), out);
+}
+
+void holo_ff_set_d3d11_zero_copy(HoloFf* ctx, int enable) {
+    if (!ctx) return;
+#ifdef _WIN32
+    InterlockedExchange(&ctx->d3d11_zero_copy, enable ? 1 : 0);
+#else
+    __atomic_store_n(&ctx->d3d11_zero_copy, enable ? 1 : 0, __ATOMIC_SEQ_CST);
+#endif
+}
+
+void holo_ff_hw_frame_unref(void* hw_frame) {
+    AVFrame* f = (AVFrame*)hw_frame;
+    if (f) av_frame_free(&f);
+}
+
+int holo_ff_hw_frame_copy_yuv(void* hw_frame, HoloFfEvent* out, void** out_sw_frame) {
+    if (!hw_frame || !out || !out_sw_frame) return -1;
+    *out_sw_frame = NULL;
+    AVFrame* src = (AVFrame*)hw_frame;
+    AVFrame* sw = av_frame_alloc();
+    if (!sw) return -1;
+#ifdef _WIN32
+    if (src->format == AV_PIX_FMT_D3D11) {
+        if (av_hwframe_transfer_data(sw, src, 0) < 0) {
+            av_frame_free(&sw);
+            return -1;
+        }
+        sw->pts = src->pts;
+        sw->best_effort_timestamp = src->best_effort_timestamp;
+        sw->colorspace = src->colorspace;
+        sw->color_range = src->color_range;
+    } else
+#endif
+    {
+        if (av_frame_ref(sw, src) < 0) {
+            av_frame_free(&sw);
+            return -1;
+        }
+    }
+    int fmt = sw->format;
+    if (fmt != AV_PIX_FMT_NV12 && fmt != AV_PIX_FMT_P010LE &&
+        fmt != AV_PIX_FMT_YUV420P && fmt != AV_PIX_FMT_YUVJ420P && fmt != AV_PIX_FMT_YUV420P10LE) {
+        av_frame_free(&sw);
+        return -1;
+    }
+    populate_yuv_event(sw, 0, out);
+    *out_sw_frame = sw;
+    return 0;
+}
+
+#ifdef _WIN32
+struct HoloD3D11Blitter {
+    ID3D11Device* dev;
+    ID3D11DeviceContext* dctx;
+    ID3D11VideoDevice* vdev;
+    ID3D11VideoContext* vctx;
+    ID3D11VideoProcessorEnumerator* vpenum;
+    ID3D11VideoProcessor* vp;
+    ID3D11Texture2D* out_tex;
+    ID3D11VideoProcessorOutputView* out_view;
+    int w;
+    int h;
+};
+
+static void blitter_reset(HoloD3D11Blitter* b) {
+    if (!b) return;
+    if (b->out_view) { ID3D11VideoProcessorOutputView_Release(b->out_view); b->out_view = NULL; }
+    if (b->out_tex) { ID3D11Texture2D_Release(b->out_tex); b->out_tex = NULL; }
+    if (b->vp) { ID3D11VideoProcessor_Release(b->vp); b->vp = NULL; }
+    if (b->vpenum) { ID3D11VideoProcessorEnumerator_Release(b->vpenum); b->vpenum = NULL; }
+    if (b->vctx) { ID3D11VideoContext_Release(b->vctx); b->vctx = NULL; }
+    if (b->vdev) { ID3D11VideoDevice_Release(b->vdev); b->vdev = NULL; }
+    if (b->dctx) { ID3D11DeviceContext_Release(b->dctx); b->dctx = NULL; }
+    if (b->dev) { ID3D11Device_Release(b->dev); b->dev = NULL; }
+    b->w = 0;
+    b->h = 0;
+}
+
+HoloD3D11Blitter* holo_ff_d3d11_blitter_create(void) {
+    return (HoloD3D11Blitter*)calloc(1, sizeof(HoloD3D11Blitter));
+}
+
+void holo_ff_d3d11_blitter_destroy(HoloD3D11Blitter* b) {
+    if (!b) return;
+    blitter_reset(b);
+    free(b);
+}
+
+int holo_ff_d3d11_blitter_blit(HoloD3D11Blitter* b, void* hw_frame,
+                               int bt2020, int full_range,
+                               void** out_device, void** out_tex,
+                               int* out_w, int* out_h) {
+    if (!b || !hw_frame || !out_device || !out_tex || !out_w || !out_h) return -1;
+    AVFrame* f = (AVFrame*)hw_frame;
+    if (f->format != AV_PIX_FMT_D3D11 || !f->hw_frames_ctx || !f->data[0] || f->width <= 0 || f->height <= 0) {
+        return -1;
+    }
+    AVHWFramesContext* fctx = (AVHWFramesContext*)f->hw_frames_ctx->data;
+    if (!fctx || !fctx->device_ctx || !fctx->device_ctx->hwctx) return -1;
+    AVD3D11VADeviceContext* d3d = (AVD3D11VADeviceContext*)fctx->device_ctx->hwctx;
+    if (!d3d->device || !d3d->device_context || !d3d->video_device || !d3d->video_context) return -1;
+
+    int w = f->width;
+    int h = f->height;
+    int lock_taken = 0;
+    if (d3d->lock) {
+        d3d->lock(d3d->lock_ctx);
+        lock_taken = 1;
+    }
+
+    int rc = -1;
+    ID3D11VideoProcessorInputView* in_view = NULL;
+
+    if (b->dev != d3d->device || b->w != w || b->h != h) {
+        blitter_reset(b);
+        b->dev = d3d->device;
+        b->dctx = d3d->device_context;
+        b->vdev = d3d->video_device;
+        b->vctx = d3d->video_context;
+        ID3D11Device_AddRef(b->dev);
+        ID3D11DeviceContext_AddRef(b->dctx);
+        ID3D11VideoDevice_AddRef(b->vdev);
+        ID3D11VideoContext_AddRef(b->vctx);
+
+        D3D11_VIDEO_PROCESSOR_CONTENT_DESC cdesc;
+        memset(&cdesc, 0, sizeof(cdesc));
+        cdesc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+        cdesc.InputFrameRate.Numerator = 24000;
+        cdesc.InputFrameRate.Denominator = 1001;
+        cdesc.InputWidth = (UINT)w;
+        cdesc.InputHeight = (UINT)h;
+        cdesc.OutputFrameRate.Numerator = 24000;
+        cdesc.OutputFrameRate.Denominator = 1001;
+        cdesc.OutputWidth = (UINT)w;
+        cdesc.OutputHeight = (UINT)h;
+        cdesc.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+
+        if (FAILED(ID3D11VideoDevice_CreateVideoProcessorEnumerator(b->vdev, &cdesc, &b->vpenum)) || !b->vpenum) {
+            goto fail_cleanup;
+        }
+        if (FAILED(ID3D11VideoDevice_CreateVideoProcessor(b->vdev, b->vpenum, 0, &b->vp)) || !b->vp) {
+            goto fail_cleanup;
+        }
+
+        D3D11_TEXTURE2D_DESC tdesc;
+        memset(&tdesc, 0, sizeof(tdesc));
+        tdesc.Width = (UINT)w;
+        tdesc.Height = (UINT)h;
+        tdesc.MipLevels = 1;
+        tdesc.ArraySize = 1;
+        tdesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        tdesc.SampleDesc.Count = 1;
+        tdesc.Usage = D3D11_USAGE_DEFAULT;
+        tdesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+
+        if (FAILED(ID3D11Device_CreateTexture2D(b->dev, &tdesc, NULL, &b->out_tex)) || !b->out_tex) {
+            goto fail_cleanup;
+        }
+
+        D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ovd;
+        memset(&ovd, 0, sizeof(ovd));
+        ovd.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+        ovd.Texture2D.MipSlice = 0;
+
+        if (FAILED(ID3D11VideoDevice_CreateVideoProcessorOutputView(b->vdev, (ID3D11Resource*)b->out_tex, b->vpenum, &ovd, &b->out_view)) || !b->out_view) {
+            goto fail_cleanup;
+        }
+        b->w = w;
+        b->h = h;
+    }
+
+    RECT rect;
+    rect.left = 0;
+    rect.top = 0;
+    rect.right = w;
+    rect.bottom = h;
+    ID3D11VideoContext_VideoProcessorSetStreamSourceRect(b->vctx, b->vp, 0, TRUE, &rect);
+    ID3D11VideoContext_VideoProcessorSetStreamDestRect(b->vctx, b->vp, 0, TRUE, &rect);
+    ID3D11VideoContext_VideoProcessorSetOutputTargetRect(b->vctx, b->vp, TRUE, &rect);
+    ID3D11VideoContext_VideoProcessorSetStreamAutoProcessingMode(b->vctx, b->vp, 0, FALSE);
+    ID3D11VideoContext_VideoProcessorSetStreamFrameFormat(b->vctx, b->vp, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+
+    D3D11_VIDEO_PROCESSOR_COLOR_SPACE scs;
+    memset(&scs, 0, sizeof(scs));
+    scs.Usage = 0;
+    scs.RGB_Range = 0;
+    scs.YCbCr_Matrix = (bt2020 || w >= 1280 || h >= 720) ? 1 : 0;
+    scs.YCbCr_xvYCC = 0;
+    scs.Nominal_Range = full_range ? 2 : 1;
+    ID3D11VideoContext_VideoProcessorSetStreamColorSpace(b->vctx, b->vp, 0, &scs);
+
+    D3D11_VIDEO_PROCESSOR_COLOR_SPACE ocs;
+    memset(&ocs, 0, sizeof(ocs));
+    ocs.Usage = 0;
+    ocs.RGB_Range = 0;
+    ocs.YCbCr_Matrix = 1;
+    ocs.Nominal_Range = 2; // full 0-255 RGB
+    ID3D11VideoContext_VideoProcessorSetOutputColorSpace(b->vctx, b->vp, &ocs);
+
+    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC ivd;
+    memset(&ivd, 0, sizeof(ivd));
+    ivd.FourCC = 0;
+    ivd.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+    ivd.Texture2D.MipSlice = 0;
+    ivd.Texture2D.ArraySlice = (UINT)(uintptr_t)f->data[1];
+
+    if (FAILED(ID3D11VideoDevice_CreateVideoProcessorInputView(b->vdev, (ID3D11Resource*)f->data[0], b->vpenum, &ivd, &in_view)) || !in_view) {
+        goto fail_cleanup;
+    }
+
+    D3D11_VIDEO_PROCESSOR_STREAM stream;
+    memset(&stream, 0, sizeof(stream));
+    stream.Enable = TRUE;
+    stream.OutputIndex = 0;
+    stream.pInputSurface = in_view;
+
+    if (FAILED(ID3D11VideoContext_VideoProcessorBlt(b->vctx, b->vp, b->out_view, 0, 1, &stream))) {
+        goto fail_cleanup;
+    }
+    ID3D11DeviceContext_Flush(b->dctx);
+
+    *out_device = (void*)b->dev;
+    *out_tex = (void*)b->out_tex;
+    *out_w = b->w;
+    *out_h = b->h;
+    rc = 0;
+
+fail_cleanup:
+    if (in_view) ID3D11VideoProcessorInputView_Release(in_view);
+    if (rc != 0) blitter_reset(b);
+    if (lock_taken && d3d->unlock) d3d->unlock(d3d->lock_ctx);
+    return rc;
+}
+#else
+struct HoloD3D11Blitter { int dummy; };
+HoloD3D11Blitter* holo_ff_d3d11_blitter_create(void) { return NULL; }
+void holo_ff_d3d11_blitter_destroy(HoloD3D11Blitter* b) { (void)b; }
+int holo_ff_d3d11_blitter_blit(HoloD3D11Blitter* b, void* hw_frame, int bt2020, int full_range,
+                               void** out_device, void** out_tex, int* out_w, int* out_h) {
+    (void)b; (void)hw_frame; (void)bt2020; (void)full_range;
+    (void)out_device; (void)out_tex; (void)out_w; (void)out_h;
+    return -1;
+}
+#endif
 
 static int ensure_swr(HoloFf* ctx, AVFrame* af) {
     if (ctx->swr && ctx->swr_rate == af->sample_rate && ctx->swr_fmt == af->format &&
@@ -967,6 +1216,33 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
         if (ctx->vdec) {
             int r = avcodec_receive_frame(ctx->vdec, ctx->vframe);
             if (r == 0) {
+#ifdef _WIN32
+                if (ctx->vframe->format == AV_PIX_FMT_D3D11 &&
+                    InterlockedCompareExchange(&ctx->d3d11_zero_copy, 0, 0) != 0) {
+                    AVFrame* cloned = av_frame_clone(ctx->vframe);
+                    if (cloned) {
+                        AVStream* st = ctx->fmt->streams[ctx->video_idx];
+                        int64_t pts = (cloned->best_effort_timestamp != AV_NOPTS_VALUE) ? cloned->best_effort_timestamp : cloned->pts;
+                        int bpc = 8;
+                        if (cloned->hw_frames_ctx) {
+                            AVHWFramesContext* fc = (AVHWFramesContext*)cloned->hw_frames_ctx->data;
+                            if (fc && fc->sw_format == AV_PIX_FMT_P010LE) bpc = 10;
+                        }
+                        memset(out, 0, sizeof(*out));
+                        out->kind = HOLO_FF_EVENT_VIDEO_D3D11;
+                        out->pts_ms = ts_to_ms(pts, st->time_base);
+                        out->w = cloned->width;
+                        out->h = cloned->height;
+                        out->bpc = bpc;
+                        out->bt2020 = (cloned->colorspace == AVCOL_SPC_BT2020_NCL || cloned->colorspace == AVCOL_SPC_BT2020_CL) ? 1 : 0;
+                        out->full_range = (cloned->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
+                        out->hw_frame = (void*)cloned;
+                        ctx->hw_frames_decoded++;
+                        av_frame_unref(ctx->vframe);
+                        return 0;
+                    }
+                }
+#endif
                 AVFrame* ready = NULL;
                 if (ensure_sw_frame(ctx, ctx->vframe, &ready) < 0) {
                     av_frame_unref(ctx->vframe);

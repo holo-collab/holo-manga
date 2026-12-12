@@ -12,6 +12,7 @@ pub const HOLO_FF_EVENT_VIDEO_AV1: i32 = 2;
 pub const HOLO_FF_EVENT_AUDIO_PCM: i32 = 3;
 pub const HOLO_FF_EVENT_SUB_PKT: i32 = 4;
 pub const HOLO_FF_EVENT_EOF: i32 = 5;
+pub const HOLO_FF_EVENT_VIDEO_D3D11: i32 = 6;
 
 pub const HOLO_FF_TRACK_AUDIO: i32 = 0;
 pub const HOLO_FF_TRACK_SUB: i32 = 1;
@@ -75,6 +76,7 @@ pub struct RawEvent {
     pub audio_frames: i32,
     pub is_ass: i32,
     pub pad1: i32,
+    pub hw_frame: *mut c_void,
 }
 
 #[derive(Clone, Copy)]
@@ -90,6 +92,12 @@ struct Calls {
     select_sub: unsafe extern "C" fn(*mut c_void, c_int) -> c_int,
     seek: unsafe extern "C" fn(*mut c_void, i64) -> c_int,
     read: unsafe extern "C" fn(*mut c_void, *mut RawEvent, *mut c_char, c_int) -> c_int,
+    set_d3d11_zero_copy: unsafe extern "C" fn(*mut c_void, c_int),
+    hw_frame_unref: unsafe extern "C" fn(*mut c_void),
+    hw_frame_copy_yuv: unsafe extern "C" fn(*mut c_void, *mut RawEvent, *mut *mut c_void) -> c_int,
+    d3d11_blitter_create: unsafe extern "C" fn() -> *mut c_void,
+    d3d11_blitter_destroy: unsafe extern "C" fn(*mut c_void),
+    d3d11_blitter_blit: unsafe extern "C" fn(*mut c_void, *mut c_void, c_int, c_int, *mut *mut c_void, *mut *mut c_void, *mut c_int, *mut c_int) -> c_int,
 }
 
 #[derive(Clone)]
@@ -117,6 +125,12 @@ impl FfLibrary {
             select_sub: sym(&lib, "holo_ff_select_sub")?,
             seek: sym(&lib, "holo_ff_seek")?,
             read: sym(&lib, "holo_ff_read")?,
+            set_d3d11_zero_copy: sym(&lib, "holo_ff_set_d3d11_zero_copy")?,
+            hw_frame_unref: sym(&lib, "holo_ff_hw_frame_unref")?,
+            hw_frame_copy_yuv: sym(&lib, "holo_ff_hw_frame_copy_yuv")?,
+            d3d11_blitter_create: sym(&lib, "holo_ff_d3d11_blitter_create")?,
+            d3d11_blitter_destroy: sym(&lib, "holo_ff_d3d11_blitter_destroy")?,
+            d3d11_blitter_blit: sym(&lib, "holo_ff_d3d11_blitter_blit")?,
         };
         Ok(Self { _lib: Arc::new(lib), calls })
     }
@@ -189,6 +203,158 @@ pub struct FfAttachment {
     pub data: Vec<u8>,
 }
 
+#[derive(Clone, Default)]
+pub struct BufferPool(Arc<Mutex<Vec<Vec<u8>>>>);
+
+impl BufferPool {
+    pub fn take(&self, len: usize) -> Vec<u8> {
+        let mut g = self.0.lock().unwrap();
+        let mut buf = g
+            .iter()
+            .position(|b| b.capacity() >= len)
+            .map(|i| g.swap_remove(i))
+            .unwrap_or_else(|| g.pop().unwrap_or_else(|| Vec::with_capacity(len)));
+        buf.resize(len, 0);
+        buf
+    }
+
+    pub fn put(&self, mut buf: Vec<u8>) {
+        if buf.capacity() == 0 {
+            return;
+        }
+        buf.clear();
+        let mut g = self.0.lock().unwrap();
+        if g.len() < 18 {
+            g.push(buf);
+        }
+    }
+}
+
+pub struct FfHwFrame {
+    lib: FfLibrary,
+    ptr: *mut c_void,
+}
+
+// SAFETY: `FfHwFrame` wraps an independent cloned `AVFrame*` whose GPU texture buffers
+// are refcounted in FFmpeg's thread-safe `AVHWFramesContext`.
+unsafe impl Send for FfHwFrame {}
+
+impl FfHwFrame {
+    pub fn copy_to_yuv(&self, pts_ms: i64, pool: &BufferPool) -> Result<FfEvent, String> {
+        let mut raw = unsafe { std::mem::zeroed::<RawEvent>() };
+        let mut sw_frame: *mut c_void = std::ptr::null_mut();
+        let rc = unsafe { (self.lib.calls.hw_frame_copy_yuv)(self.ptr, &mut raw, &mut sw_frame) };
+        struct SwGuard(unsafe extern "C" fn(*mut c_void), *mut c_void);
+        impl Drop for SwGuard {
+            fn drop(&mut self) {
+                if !self.1.is_null() {
+                    unsafe { (self.0)(self.1) };
+                }
+            }
+        }
+        let _guard = SwGuard(self.lib.calls.hw_frame_unref, sw_frame);
+        if rc != 0 {
+            return Err("D3D11 frame fallback copy failed".into());
+        }
+        raw.pts_ms = pts_ms;
+        yuv_event_from_raw(&raw, pool)
+    }
+}
+
+impl Drop for FfHwFrame {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe { (self.lib.calls.hw_frame_unref)(self.ptr) };
+            self.ptr = std::ptr::null_mut();
+        }
+    }
+}
+
+pub struct FfD3D11Blitter {
+    lib: FfLibrary,
+    ptr: *mut c_void,
+}
+
+impl FfD3D11Blitter {
+    pub fn new(lib: &FfLibrary) -> Result<Self, String> {
+        let ptr = unsafe { (lib.calls.d3d11_blitter_create)() };
+        if ptr.is_null() {
+            return Err("D3D11 blitter unavailable".into());
+        }
+        Ok(Self { lib: lib.clone(), ptr })
+    }
+
+    pub fn blit(&mut self, frame: &FfHwFrame, bt2020: bool, full_range: bool) -> Result<(*mut c_void, *mut c_void, u32, u32), String> {
+        let mut dev: *mut c_void = std::ptr::null_mut();
+        let mut tex: *mut c_void = std::ptr::null_mut();
+        let mut w: c_int = 0;
+        let mut h: c_int = 0;
+        let rc = unsafe {
+            (self.lib.calls.d3d11_blitter_blit)(
+                self.ptr,
+                frame.ptr,
+                i32::from(bt2020),
+                i32::from(full_range),
+                &mut dev,
+                &mut tex,
+                &mut w,
+                &mut h,
+            )
+        };
+        if rc != 0 || dev.is_null() || tex.is_null() || w <= 0 || h <= 0 {
+            return Err("D3D11 VideoProcessorBlt failed".into());
+        }
+        Ok((dev, tex, w as u32, h as u32))
+    }
+}
+
+impl Drop for FfD3D11Blitter {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe { (self.lib.calls.d3d11_blitter_destroy)(self.ptr) };
+            self.ptr = std::ptr::null_mut();
+        }
+    }
+}
+
+fn yuv_event_from_raw(raw: &RawEvent, pool: &BufferPool) -> Result<FfEvent, String> {
+    let semiplanar = raw.pixel_fmt == HOLO_FF_PIX_SEMIPLANAR;
+    let bpp = if raw.bpc > 8 { 2usize } else { 1usize };
+    let y_len = (raw.y_stride_px.max(0) as usize) * bpp * (raw.h.max(0) as usize);
+    let uv_row_bytes = (raw.uv_stride_px.max(0) as usize) * bpp * if semiplanar { 2 } else { 1 };
+    let uv_len = uv_row_bytes * (raw.uv_h.max(0) as usize);
+    if raw.y.is_null() || raw.u.is_null() || (!semiplanar && raw.v.is_null()) || y_len == 0 || uv_len == 0 {
+        return Err("invalid video frame planes".into());
+    }
+    let mut y = pool.take(y_len);
+    y.copy_from_slice(unsafe { std::slice::from_raw_parts(raw.y, y_len) });
+    let mut u = pool.take(uv_len);
+    u.copy_from_slice(unsafe { std::slice::from_raw_parts(raw.u, uv_len) });
+    let v = if semiplanar {
+        Vec::new()
+    } else {
+        let mut vb = pool.take(uv_len);
+        vb.copy_from_slice(unsafe { std::slice::from_raw_parts(raw.v, uv_len) });
+        vb
+    };
+    Ok(FfEvent::VideoYuv {
+        pts_ms: raw.pts_ms,
+        w: raw.w.max(0) as u32,
+        h: raw.h.max(0) as u32,
+        uv_w: raw.uv_w.max(0) as u32,
+        uv_h: raw.uv_h.max(0) as u32,
+        bpc: raw.bpc as u8,
+        bt2020: raw.bt2020 != 0,
+        full_range: raw.full_range != 0,
+        semiplanar,
+        y_stride_px: raw.y_stride_px,
+        uv_stride_px: raw.uv_stride_px,
+        y,
+        u,
+        v,
+    })
+}
+
 pub enum FfEvent {
     VideoYuv {
         pts_ms: i64,
@@ -205,6 +371,15 @@ pub enum FfEvent {
         y: Vec<u8>,
         u: Vec<u8>,
         v: Vec<u8>,
+    },
+    VideoD3D11 {
+        pts_ms: i64,
+        w: u32,
+        h: u32,
+        bpc: u8,
+        bt2020: bool,
+        full_range: bool,
+        frame: FfHwFrame,
     },
     VideoAv1 {
         pts_ms: i64,
@@ -385,7 +560,15 @@ impl FfStream {
         }
     }
 
+    pub fn set_d3d11_zero_copy(&self, enable: bool) {
+        unsafe { (self.lib.calls.set_d3d11_zero_copy)(self.ptr, i32::from(enable)) };
+    }
+
     pub fn read_event(&self) -> Result<FfEvent, String> {
+        self.read_event_pooled(&BufferPool::default())
+    }
+
+    pub fn read_event_pooled(&self, pool: &BufferPool) -> Result<FfEvent, String> {
         let mut raw = unsafe { std::mem::zeroed::<RawEvent>() };
         let mut err = [0 as c_char; 512];
         let rc = unsafe { (self.lib.calls.read)(self.ptr, &mut raw, err.as_mut_ptr(), err.len() as c_int) };
@@ -394,37 +577,22 @@ impl FfStream {
             return Err(if msg.is_empty() { "decode error".into() } else { msg });
         }
         match raw.kind {
-            HOLO_FF_EVENT_VIDEO_YUV => {
-                let semiplanar = raw.pixel_fmt == HOLO_FF_PIX_SEMIPLANAR;
-                let bpp = if raw.bpc > 8 { 2usize } else { 1usize };
-                let y_len = (raw.y_stride_px.max(0) as usize) * bpp * (raw.h.max(0) as usize);
-                let uv_row_bytes = (raw.uv_stride_px.max(0) as usize) * bpp * if semiplanar { 2 } else { 1 };
-                let uv_len = uv_row_bytes * (raw.uv_h.max(0) as usize);
-                if raw.y.is_null() || raw.u.is_null() || (!semiplanar && raw.v.is_null()) || y_len == 0 || uv_len == 0 {
-                    return Err("invalid video frame planes".into());
+            HOLO_FF_EVENT_VIDEO_YUV => yuv_event_from_raw(&raw, pool),
+            HOLO_FF_EVENT_VIDEO_D3D11 => {
+                if raw.hw_frame.is_null() {
+                    return Err("missing D3D11 frame pointer".into());
                 }
-                let y = unsafe { std::slice::from_raw_parts(raw.y, y_len) }.to_vec();
-                let u = unsafe { std::slice::from_raw_parts(raw.u, uv_len) }.to_vec();
-                let v = if semiplanar {
-                    Vec::new()
-                } else {
-                    unsafe { std::slice::from_raw_parts(raw.v, uv_len) }.to_vec()
-                };
-                Ok(FfEvent::VideoYuv {
+                Ok(FfEvent::VideoD3D11 {
                     pts_ms: raw.pts_ms,
                     w: raw.w.max(0) as u32,
                     h: raw.h.max(0) as u32,
-                    uv_w: raw.uv_w.max(0) as u32,
-                    uv_h: raw.uv_h.max(0) as u32,
                     bpc: raw.bpc as u8,
                     bt2020: raw.bt2020 != 0,
                     full_range: raw.full_range != 0,
-                    semiplanar,
-                    y_stride_px: raw.y_stride_px,
-                    uv_stride_px: raw.uv_stride_px,
-                    y,
-                    u,
-                    v,
+                    frame: FfHwFrame {
+                        lib: self.lib.clone(),
+                        ptr: raw.hw_frame,
+                    },
                 })
             }
             HOLO_FF_EVENT_VIDEO_AV1 => {
@@ -486,6 +654,18 @@ mod tests {
     fn ffi_structs_have_expected_natural_alignment_and_sizes() {
         assert_eq!(std::mem::size_of::<RawInfo>(), 88);
         assert_eq!(std::mem::size_of::<RawTrack>(), 200);
-        assert_eq!(std::mem::size_of::<RawEvent>(), 112);
+        assert_eq!(std::mem::size_of::<RawEvent>(), 120);
+    }
+
+    #[test]
+    fn buffer_pool_reuses_allocations_without_reallocate() {
+        let pool = BufferPool::default();
+        let a = pool.take(1920 * 1080);
+        let ptr_a = a.as_ptr();
+        let cap_a = a.capacity();
+        pool.put(a);
+        let b = pool.take(1920 * 1080);
+        assert_eq!(b.as_ptr(), ptr_a, "expected pooled Vec pointer reuse");
+        assert_eq!(b.capacity(), cap_a);
     }
 }
