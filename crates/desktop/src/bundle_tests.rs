@@ -22,20 +22,20 @@ fn dir(name: &str) -> PathBuf {
 #[test]
 fn the_parts_are_unpacked_once_and_programs_stay_runnable() {
     let root = dir("once");
-    let zip = zip_of(&[("jre/bin/java", b"#!/bin/sh\n", 0o755), ("helper/a.jar", b"jar", 0o644)]);
+    let zip = zip_of(&[("holo-browser", b"#!/bin/sh\n", 0o755), ("extra/data.bin", b"dat", 0o644)]);
     let at = unpack(&zip, "v1", &root).unwrap();
     assert_eq!(at, root.join("runtime").join("v1"));
-    assert_eq!(std::fs::read(at.join("helper/a.jar")).unwrap(), b"jar");
+    assert_eq!(std::fs::read(at.join("extra/data.bin")).unwrap(), b"dat");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(at.join("jre/bin/java")).unwrap().permissions().mode();
-        assert_eq!(mode & 0o111, 0o111, "java can be started");
+        let mode = std::fs::metadata(at.join("holo-browser")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o111, 0o111, "holo-browser can be started");
     }
     // A second start finds it ready and leaves it alone.
-    std::fs::write(at.join("helper/a.jar"), b"touched").unwrap();
+    std::fs::write(at.join("extra/data.bin"), b"touched").unwrap();
     unpack(&zip, "v1", &root).unwrap();
-    assert_eq!(std::fs::read(at.join("helper/a.jar")).unwrap(), b"touched");
+    assert_eq!(std::fs::read(at.join("extra/data.bin")).unwrap(), b"touched");
     let _ = std::fs::remove_dir_all(&root);
 }
 

@@ -1,6 +1,5 @@
 //! Helpers for the video playing inside the window: subtitle files for mpv's engine.
 
-use crate::host::{Msg, Sender};
 use std::path::{Path, PathBuf};
 
 /// Writes subtitle text for mpv to read, named so mpv knows its kind, one file per version
@@ -26,21 +25,6 @@ pub fn subtitle_file(dir: &Path, text: &str, version: u64) -> std::io::Result<Pa
     let path = dir.join(format!("subtitle-{version}.{ext}"));
     std::fs::write(&path, text)?;
     Ok(path)
-}
-
-/// Downloads a subtitle file with the video's headers, answering with `Msg::Subtitle`.
-pub fn fetch_subtitle(url: String, headers: Vec<(String, String)>, send: Sender) {
-    std::thread::spawn(move || {
-        let mut req = ureq::get(&url);
-        for (k, v) in &headers {
-            req = req.header(k, v);
-        }
-        let (text, err) = match req.call().and_then(|r| r.into_body().read_to_string()) {
-            Ok(t) => (t, String::new()),
-            Err(e) => (String::new(), e.to_string()),
-        };
-        send(Msg::Subtitle { url, text, err });
-    });
 }
 
 #[cfg(test)]

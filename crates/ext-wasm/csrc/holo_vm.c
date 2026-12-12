@@ -11,6 +11,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 int32_t holo_rs_http(void* user, const uint8_t* req, uint32_t len);
 int32_t holo_rs_js_eval(void* user, const uint8_t* req, uint32_t len);
@@ -167,9 +171,29 @@ m3ApiRawFunction(w_clock_time_get) {
     m3ApiGetArg(int64_t, precision);
     m3ApiGetArgMem(uint8_t*, out);
     m3ApiCheckMem(out, 8);
+    uint64_t ns = 0;
+#ifdef _WIN32
+    if (id == 0) {
+        FILETIME ft;
+        GetSystemTimeAsFileTime(&ft);
+        uint64_t t = ((uint64_t) ft.dwHighDateTime << 32) | (uint64_t) ft.dwLowDateTime;
+        const uint64_t EPOCH_DIFF = 116444736000000000ULL;
+        ns = (t > EPOCH_DIFF ? t - EPOCH_DIFF : 0) * 100ULL;
+    } else {
+        LARGE_INTEGER freq, ctr;
+        QueryPerformanceFrequency(&freq);
+        QueryPerformanceCounter(&ctr);
+        if (freq.QuadPart > 0) {
+            uint64_t q = (uint64_t) ctr.QuadPart;
+            uint64_t f = (uint64_t) freq.QuadPart;
+            ns = (q / f) * 1000000000ULL + ((q % f) * 1000000000ULL) / f;
+        }
+    }
+#else
     struct timespec ts;
     clock_gettime(id == 0 ? CLOCK_REALTIME : CLOCK_MONOTONIC, &ts);
-    uint64_t ns = (uint64_t) ts.tv_sec * 1000000000ull + (uint64_t) ts.tv_nsec;
+    ns = (uint64_t) ts.tv_sec * 1000000000ull + (uint64_t) ts.tv_nsec;
+#endif
     memcpy(out, &ns, 8);
     m3ApiReturn(W_OK);
 }

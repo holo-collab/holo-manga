@@ -1,15 +1,13 @@
 #!/bin/bash
-# Builds Holo Manga for the desktop as one file: the app with a trimmed Java runtime, the
-# extension helper and the bot-check window packed inside. The first start unpacks them
-# into the data folder.
+# Builds Holo Manga for the desktop as one file: the app (running converted WebAssembly
+# extensions in-process via holo-ext-wasm + QuickJS) with the bot-check window (and LGPL
+# libmpv on Windows/macOS) packed inside. No bundled Java runtime or ext-helper needed.
 #
 #   tools/bundle-desktop.sh linux      -> dist/holo-manga-linux-x64
 #   tools/bundle-desktop.sh windows    -> dist/holo-manga-windows-x64.exe  (needs cargo-xwin)
 #   tools/bundle-desktop.sh macos      -> dist/Holo Manga.app and dist/holo-manga-macos-arm64.dmg
 #                                         (on a Mac with Apple silicon and Xcode's command
 #                                         line tools)
-#
-# Java comes from Eclipse Temurin 25, downloaded once into ~/.cache/holo-bundle.
 set -euo pipefail
 os=${1:-linux}
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -20,43 +18,11 @@ bash "$root/tools/check-tracker-secrets.sh" || exit 1
 mkdir -p "$cache" "$root/dist"
 rm -rf "$stage" && mkdir -p "$stage"
 
-# The Java modules the helper and extensions use; the languages sites' dates come in.
-modules=java.base,java.logging,java.xml,java.desktop,jdk.unsupported,java.sql,java.naming,java.net.http,jdk.charsets,jdk.localedata,java.management,jdk.crypto.cryptoki,jdk.zipfs
-locales=en,id,ja,ko,zh,es,pt,fr,de,ru,vi,th,tr,it,ar,pl,ms,uk,fil
-
-fetch() { # what (jdk|jre), os, file, [processor, x64 unless named]
-    [ -f "$cache/$3" ] && return
-    curl -fsSL --max-time 900 -o "$cache/$3.tmp" \
-        "https://api.adoptium.net/v3/binary/latest/25/ga/$2/${4:-x64}/$1/hotspot/normal/eclipse" \
-        || { echo "couldn't download Java ($1 for $2)" >&2; exit 1; }
-    mv -f "$cache/$3.tmp" "$cache/$3"
-}
-
-echo "== extension helper"
-# HOLO_HELPER_DIST: a helper already built elsewhere (it is the same on every computer).
-if [ -n "${HOLO_HELPER_DIST:-}" ]; then
-    cp -r "$HOLO_HELPER_DIST" "$stage/helper"
-else
-    (cd "$root/desktop/ext-helper" && ./gradlew -q dist)
-    cp -r "$root/desktop/ext-helper/build/dist" "$stage/helper"
-fi
-
-echo "== bot-check window and Java runtime"
+echo "== bot-check window and platform libraries"
 case $os in
 linux)
     (cd "$root" && cargo build -q --release -p holo-browser)
     cp "$root/target/release/holo-browser" "$stage/"
-    fetch jdk linux jdk25-linux.tar.gz
-    jdk=$(ls -d "$cache"/linux/jdk-25* 2>/dev/null | head -1 || true)
-    if [ -z "$jdk" ]; then
-        mkdir -p "$cache/linux" && tar -xzf "$cache/jdk25-linux.tar.gz" -C "$cache/linux"
-        jdk=$(ls -d "$cache"/linux/jdk-25* | head -1)
-    fi
-    "$jdk/bin/jlink" --add-modules "$modules" --include-locales="$locales" --strip-debug \
-        --no-man-pages --no-header-files --compress=zip-9 --output "$stage/jre"
-    # Extensions are unpacked through Java's zip file system; without it no extension installs.
-    "$stage/jre/bin/java" --list-modules | grep -q '^jdk.zipfs@' || { echo "the Java built for Linux has no jdk.zipfs" >&2; exit 1; }
-    strip --strip-unneeded "$stage"/jre/lib/server/libjvm.so "$stage"/jre/lib/*.so
     target_dir=$root/target/release
     build=(cargo build -q --release -p holo-desktop)
     out=$root/dist/holo-manga-linux-x64
@@ -66,21 +32,6 @@ windows)
     triple=x86_64-pc-windows-msvc
     (cd "$root" && cargo xwin build -q --release --target $triple -p holo-browser)
     cp "$root/target/$triple/release/holo-browser.exe" "$stage/"
-    # A Windows runtime can't be trimmed from Linux; the standard one is used as it is.
-    fetch jre windows jre25-windows.zip
-    python3 - "$cache/jre25-windows.zip" "$stage/jre" <<'EOF'
-import sys, zipfile, os
-z = zipfile.ZipFile(sys.argv[1])
-top = z.namelist()[0].split('/')[0] + '/'
-for info in z.infolist():
-    name = info.filename[len(top):]
-    if not name or info.is_dir():
-        continue
-    dest = os.path.join(sys.argv[2], name)
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    with z.open(info) as src, open(dest, 'wb') as dst:
-        dst.write(src.read())
-EOF
     # mpv's engine for the app's own video player: the LGPL build (never the usual GPL
     # one), kept as its own file so it can be swapped. Source: github.com/mpv-player/mpv
     # at 6a98198312, built by github.com/zhongfly/mpv-winbuild with its LGPL patch.
@@ -103,15 +54,6 @@ EOF
 macos)
     (cd "$root" && cargo build -q --release -p holo-browser)
     cp "$root/target/release/holo-browser" "$stage/"
-    fetch jdk mac jdk25-mac-aarch64.tar.gz aarch64
-    jdk=$(ls -d "$cache"/mac/jdk-25*/Contents/Home 2>/dev/null | head -1 || true)
-    if [ -z "$jdk" ]; then
-        mkdir -p "$cache/mac" && tar -xzf "$cache/jdk25-mac-aarch64.tar.gz" -C "$cache/mac"
-        jdk=$(ls -d "$cache"/mac/jdk-25*/Contents/Home | head -1)
-    fi
-    "$jdk/bin/jlink" --add-modules "$modules" --include-locales="$locales" --strip-debug \
-        --no-man-pages --no-header-files --compress=zip-9 --output "$stage/jre"
-    "$stage/jre/bin/java" --list-modules | grep -q '^jdk.zipfs@' || { echo "the Java built for the Mac has no jdk.zipfs" >&2; exit 1; }
     # mpv's engine for the video player: the LGPL build (never a GPL one), with its
     # libraries, from github.com/media-kit/libmpv-darwin-build (mpv 0.36, FFmpeg 6.0).
     # They go in the app's Frameworks folder, where the program looks for them.

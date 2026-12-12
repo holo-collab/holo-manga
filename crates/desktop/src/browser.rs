@@ -178,6 +178,121 @@ impl Browser {
     }
 }
 
+/// What `holo-browser` handed back after a site check or sign-in: the page URL, the browser's
+/// `User-Agent`, and its parsed cookies ready for `holo_ext_wasm::jar::Jar`.
+#[derive(Debug)]
+pub struct Closed {
+    pub url: String,
+    pub ua: String,
+    pub cookies: Vec<holo_ext_wasm::jar::Cookie>,
+}
+
+/// Parses the JSON answer from `Browser::open` into cookies + identity, or returns the error
+/// message when the check wasn't passed or the window closed.
+pub fn parse_answer(answer: &Value, now_ms: i64) -> Result<Closed, String> {
+    if let Some(err) = answer["err"].as_str().filter(|s| !s.is_empty()) {
+        return Err(err.to_string());
+    }
+    let url = answer["url"].as_str().unwrap_or_default().to_string();
+    let ua = answer["ua"].as_str().unwrap_or_default().to_string();
+    let fallback_host = holo_ext_wasm::jar::host_of(&url).unwrap_or_default();
+    let mut cookies = Vec::new();
+    for item in answer["cookies"].as_array().into_iter().flatten() {
+        if let Some(set) = item["set"].as_str() {
+            let host = item["url"].as_str().and_then(holo_ext_wasm::jar::host_of).unwrap_or_else(|| fallback_host.clone());
+            if let Some(c) = parse_set_cookie(set, &host, now_ms) {
+                cookies.push(c);
+            }
+        } else if let (Some(domain), Some(name)) = (item["domain"].as_str(), item["name"].as_str()) {
+            cookies.push(holo_ext_wasm::jar::Cookie {
+                domain: domain.to_string(),
+                path: item["path"].as_str().unwrap_or("/").to_string(),
+                name: name.to_string(),
+                value: item["value"].as_str().unwrap_or("").to_string(),
+                secure: item["secure"].as_bool().unwrap_or(false),
+                expires_ms: item["expires_ms"].as_i64().unwrap_or(0),
+            });
+        }
+    }
+    Ok(Closed { url, ua, cookies })
+}
+
+fn parse_set_cookie(line: &str, default_host: &str, now_ms: i64) -> Option<holo_ext_wasm::jar::Cookie> {
+    let mut parts = line.split(';');
+    let (name, value) = parts.next()?.trim().split_once('=')?;
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let mut domain = default_host.to_ascii_lowercase();
+    let mut path = "/".to_string();
+    let mut secure = false;
+    let mut expires_ms: i64 = 0;
+    let mut max_age_seen = false;
+    for attr in parts {
+        let attr = attr.trim();
+        if attr.is_empty() {
+            continue;
+        }
+        if attr.eq_ignore_ascii_case("secure") {
+            secure = true;
+            continue;
+        }
+        let Some((k, v)) = attr.split_once('=') else { continue };
+        let k = k.trim();
+        let v = v.trim();
+        if k.eq_ignore_ascii_case("domain") && !v.is_empty() {
+            domain = v.to_ascii_lowercase();
+        } else if k.eq_ignore_ascii_case("path") && !v.is_empty() {
+            path = v.to_string();
+        } else if k.eq_ignore_ascii_case("max-age") {
+            if let Ok(secs) = v.parse::<i64>() {
+                max_age_seen = true;
+                expires_ms = if secs <= 0 { 1 } else { now_ms.saturating_add(secs.saturating_mul(1000)) };
+            }
+        } else if k.eq_ignore_ascii_case("expires") && !max_age_seen {
+            if let Some(ms) = parse_http_date_ms(v) {
+                expires_ms = ms;
+            }
+        }
+    }
+    if domain.is_empty() {
+        return None;
+    }
+    Some(holo_ext_wasm::jar::Cookie { domain, path, name: name.to_string(), value: value.trim().to_string(), secure, expires_ms })
+}
+
+/// Parses an RFC 1123 / RFC 850 HTTP-date (`Wed, 21 Oct 2026 07:28:00 GMT`) into Unix ms.
+fn parse_http_date_ms(s: &str) -> Option<i64> {
+    let rest = s.split_once(',').map_or(s, |(_, r)| r).trim();
+    let tokens: Vec<&str> = rest.split(|c: char| c.is_ascii_whitespace() || c == '-').filter(|t| !t.is_empty()).collect();
+    if tokens.len() < 4 {
+        return None;
+    }
+    let day: i64 = tokens[0].parse().ok()?;
+    let mon: i64 = match tokens[1].to_ascii_lowercase().as_str() {
+        "jan" => 1, "feb" => 2, "mar" => 3, "apr" => 4, "may" => 5, "jun" => 6,
+        "jul" => 7, "aug" => 8, "sep" => 9, "oct" => 10, "nov" => 11, "dec" => 12,
+        _ => return None,
+    };
+    let mut year: i64 = tokens[2].parse().ok()?;
+    if year < 100 {
+        year += if year >= 70 { 1900 } else { 2000 };
+    }
+    let mut hms = tokens[3].split(':');
+    let hour: i64 = hms.next()?.parse().ok()?;
+    let min: i64 = hms.next()?.parse().ok()?;
+    let sec: i64 = hms.next()?.parse().ok()?;
+    // Howard Hinnant's civil-from-days inverse (UTC).
+    let y = year - i64::from(mon <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (mon + if mon > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(((days * 86400) + hour * 3600 + min * 60 + sec) * 1000)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,5 +400,27 @@ mod tests {
         let r = b.open(&json!({"url": "https://a.example/"}));
         assert_eq!(r["url"], "https://a.example/");
         assert!(r["err"].as_str().unwrap().contains("browser window"), "{r}");
+    }
+
+    #[test]
+    fn browser_answers_parse_set_cookie_lines_and_errors() {
+        let ans = json!({
+            "url": "https://site.example/list",
+            "ua": "Mozilla/5.0 Test",
+            "cookies": [
+                {"url": "https://site.example/", "set": "cf_clearance=abc123; Domain=.site.example; Path=/; Secure; HttpOnly; Max-Age=3600"},
+                {"url": "https://site.example/", "set": "dated=ok; Expires=Thu, 01 Jan 2099 00:00:00 GMT"}
+            ]
+        });
+        let closed = parse_answer(&ans, 1_000_000).unwrap();
+        assert_eq!((closed.url.as_str(), closed.ua.as_str(), closed.cookies.len()), ("https://site.example/list", "Mozilla/5.0 Test", 2));
+        assert_eq!(closed.cookies[0].domain, ".site.example");
+        assert_eq!(closed.cookies[0].name, "cf_clearance");
+        assert_eq!(closed.cookies[0].value, "abc123");
+        assert!(closed.cookies[0].secure);
+        assert_eq!(closed.cookies[0].expires_ms, 1_000_000 + 3_600_000);
+        assert_eq!(closed.cookies[1].domain, "site.example");
+        assert!(closed.cookies[1].expires_ms > 4_000_000_000_000);
+        assert_eq!(parse_answer(&json!({"url": "https://a/", "err": "the window was closed"}), 0).unwrap_err(), "the window was closed");
     }
 }
