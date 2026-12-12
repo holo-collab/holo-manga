@@ -11,6 +11,7 @@ holo-video-gl = { git = "https://github.com/holo-collab/holo-player", tag = "v0.
 libloading = "0.8"
 log = "0.4"
 serde_json = "1"
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "vulkan", "dx12", "metal", "wgsl"] }
 
 [target.'cfg(any(target_os = "linux", windows, target_os = "macos"))'.dependencies]
 glow = "0.18"
@@ -25,6 +26,9 @@ raw-window-handle = "0.6"
 [target.'cfg(windows)'.dependencies]
 glutin = { version = "0.32", default-features = false, features = ["wgl"] }
 raw-window-handle = "0.6"
+wgpu = { version = "30", default-features = false, features = ["gles"] }
+windows = { version = "0.62", default-features = false, features = ["Win32_Foundation"] }
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+pollster = "0.4"

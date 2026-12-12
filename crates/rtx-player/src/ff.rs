@@ -98,6 +98,7 @@ struct Calls {
     d3d11_blitter_create: unsafe extern "C" fn() -> *mut c_void,
     d3d11_blitter_destroy: unsafe extern "C" fn(*mut c_void),
     d3d11_blitter_blit: unsafe extern "C" fn(*mut c_void, *mut c_void, c_int, c_int, *mut *mut c_void, *mut *mut c_void, *mut c_int, *mut c_int) -> c_int,
+    d3d11_blitter_shared_handle: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
 }
 
 #[derive(Clone)]
@@ -131,6 +132,7 @@ impl FfLibrary {
             d3d11_blitter_create: sym(&lib, "holo_ff_d3d11_blitter_create")?,
             d3d11_blitter_destroy: sym(&lib, "holo_ff_d3d11_blitter_destroy")?,
             d3d11_blitter_blit: sym(&lib, "holo_ff_d3d11_blitter_blit")?,
+            d3d11_blitter_shared_handle: sym(&lib, "holo_ff_d3d11_blitter_shared_handle").ok(),
         };
         Ok(Self { _lib: Arc::new(lib), calls })
     }
@@ -305,6 +307,12 @@ impl FfD3D11Blitter {
             return Err("D3D11 VideoProcessorBlt failed".into());
         }
         Ok((dev, tex, w as u32, h as u32))
+    }
+
+    pub fn shared_handle(&self) -> Option<*mut c_void> {
+        let f = self.lib.calls.d3d11_blitter_shared_handle?;
+        let h = unsafe { f(self.ptr) };
+        if h.is_null() { None } else { Some(h) }
     }
 }
 

@@ -106,6 +106,7 @@ HOLO_FF_API int holo_ff_d3d11_blitter_blit(HoloD3D11Blitter* b, void* hw_frame,
                                            int bt2020, int full_range,
                                            void** out_device, void** out_tex,
                                            int* out_w, int* out_h);
+HOLO_FF_API void* holo_ff_d3d11_blitter_shared_handle(HoloD3D11Blitter* b);
 
 #ifdef __cplusplus
 }

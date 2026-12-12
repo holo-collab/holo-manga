@@ -248,27 +248,27 @@ impl DecodedVideo {
     }
 }
 
-fn drain_to_pool(q: &mut SharedQueue, pool: &BufferPool) {
+pub(crate) fn drain_to_pool(q: &mut SharedQueue, pool: &BufferPool) {
     while let Some(f) = q.frames.pop_front() {
         f.recycle(pool);
     }
 }
 
-struct SharedQueue {
-    frames: VecDeque<DecodedVideo>,
-    eof: bool,
-    error: Option<String>,
+pub(crate) struct SharedQueue {
+    pub(crate) frames: VecDeque<DecodedVideo>,
+    pub(crate) eof: bool,
+    pub(crate) error: Option<String>,
 }
 
-struct DemuxPipe {
-    queue: Mutex<SharedQueue>,
-    cv: Condvar,
-    stop: AtomicBool,
-    aborts: Mutex<(Option<FfAbortHandle>, Option<FfAbortHandle>)>,
+pub(crate) struct DemuxPipe {
+    pub(crate) queue: Mutex<SharedQueue>,
+    pub(crate) cv: Condvar,
+    pub(crate) stop: AtomicBool,
+    pub(crate) aborts: Mutex<(Option<FfAbortHandle>, Option<FfAbortHandle>)>,
 }
 
 impl DemuxPipe {
-    fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             queue: Mutex::new(SharedQueue {
                 frames: VecDeque::new(),
@@ -281,11 +281,11 @@ impl DemuxPipe {
         })
     }
 
-    fn set_aborts(&self, primary: Option<FfAbortHandle>, external: Option<FfAbortHandle>) {
+    pub(crate) fn set_aborts(&self, primary: Option<FfAbortHandle>, external: Option<FfAbortHandle>) {
         *self.aborts.lock().unwrap() = (primary, external);
     }
 
-    fn abort_all(&self) {
+    pub(crate) fn abort_all(&self) {
         self.stop.store(true, Ordering::Release);
         let (a, b) = {
             let g = self.aborts.lock().unwrap();
@@ -301,12 +301,12 @@ impl DemuxPipe {
     }
 }
 
-enum DemuxCmd {
+pub(crate) enum DemuxCmd {
     Seek(i64),
     SelectAudio(Option<i32>, i64),
 }
 
-enum DemuxMeta {
+pub(crate) enum DemuxMeta {
     Ready {
         info: FfInfo,
         audio: Vec<FfTrack>,
@@ -318,14 +318,14 @@ enum DemuxMeta {
     AudioChanged(i32),
 }
 
-struct SubStore {
-    docs: HashMap<i32, SubtitleDoc>,
-    seen: HashSet<(i32, i64, u64)>,
-    ext: Option<SubtitleDoc>,
+pub(crate) struct SubStore {
+    pub(crate) docs: HashMap<i32, SubtitleDoc>,
+    pub(crate) seen: HashSet<(i32, i64, u64)>,
+    pub(crate) ext: Option<SubtitleDoc>,
 }
 
 impl SubStore {
-    fn new() -> Arc<Mutex<Self>> {
+    pub(crate) fn new() -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Self {
             docs: HashMap::new(),
             seen: HashSet::new(),
@@ -430,16 +430,16 @@ impl ScratchTex {
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
-struct ToldState {
-    playing: bool,
-    buffering: bool,
-    pos_ms: i64,
-    dur_ms: i64,
-    w: u32,
-    h: u32,
+pub(crate) struct ToldState {
+    pub(crate) playing: bool,
+    pub(crate) buffering: bool,
+    pub(crate) pos_ms: i64,
+    pub(crate) dur_ms: i64,
+    pub(crate) w: u32,
+    pub(crate) h: u32,
 }
 
-fn fnv1a_bytes(b: &[u8]) -> u64 {
+pub(crate) fn fnv1a_bytes(b: &[u8]) -> u64 {
     let mut h = 0xcbf29ce484222325u64;
     for &x in b {
         h = (h ^ u64::from(x)).wrapping_mul(0x100000001b3);
@@ -447,7 +447,7 @@ fn fnv1a_bytes(b: &[u8]) -> u64 {
     h
 }
 
-fn build_track_list(
+pub(crate) fn build_track_list(
     audio: &[FfTrack],
     audio_files: &[String],
     subs: &[FfTrack],
@@ -1267,7 +1267,7 @@ pub(crate) fn run(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn demux_main(
+pub(crate) fn demux_main(
     lib: FfLibrary,
     url: String,
     headers_crlf: String,

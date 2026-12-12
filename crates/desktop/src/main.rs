@@ -656,6 +656,37 @@ mod window_tests {
     }
 }
 
+/// Picks the desktop graphics adapter cleanly (matching `manga_platform::gpu::adapter`) while
+/// requesting `VULKAN_EXTERNAL_MEMORY_WIN32` on Windows when supported for zero-copy D3D11VA -> Vulkan video.
+async fn request_desktop_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), String> {
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            force_fallback_adapter: false,
+            compatible_surface: surface,
+            apply_limit_buckets: false,
+        })
+        .await
+        .map_err(|e| format!("no graphics chip found: {e}"))?;
+    let mut required_features = wgpu::Features::empty();
+    if cfg!(windows) && adapter.features().contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_WIN32) {
+        required_features |= wgpu::Features::VULKAN_EXTERNAL_MEMORY_WIN32;
+        log::info!("enabled Vulkan Win32 external memory sharing for zero-copy hardware video");
+    }
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: None,
+            required_features,
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            experimental_features: Default::default(),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            trace: Default::default(),
+        })
+        .await
+        .map_err(|e| format!("the graphics chip wouldn't start: {e}"))?;
+    Ok((adapter, device, queue))
+}
+
 impl Gfx {
     fn new(el: &ActiveEventLoop) -> Result<Gfx, String> {
         let icon = winit::window::Icon::from_rgba(icon::rgba(64), 64, 64).ok();
@@ -702,7 +733,7 @@ impl Gfx {
             }
             let instance = wgpu::Instance::new(desc.with_env());
             let surface = instance.create_surface(window.clone()).map_err(|e| format!("can't draw into the window: {e}"))?;
-            let (a, d, q) = pollster::block_on(manga_platform::gpu::adapter(&instance, Some(&surface)))?;
+            let (a, d, q) = pollster::block_on(request_desktop_adapter(&instance, Some(&surface)))?;
             let size = window.inner_size();
             if surface.get_default_config(&a, size.width.max(1), size.height.max(1)).is_none() {
                 return Err("this graphics chip can't draw into the window".to_string());
@@ -1137,6 +1168,11 @@ impl App {
         self.stop_video();
         let Some(g) = self.gfx.as_ref() else { return };
         let (w, h) = g.size();
+        let wgpu_host = Some(holo_rtx_player::engine::WgpuHost {
+            device: g.gl.device.clone(),
+            queue: g.gl.queue.clone(),
+            backend: g.adapter.get_info().backend,
+        });
         let refresh = g.window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map(|mhz| mhz as f64 / 1000.0);
         #[cfg(windows)]
         let host = {
@@ -1192,7 +1228,7 @@ impl App {
         self.video_audio = audio_for_restart;
         self.video_look = Some(self.current_look());
         self.video_rtx = rtx.is_some();
-        let opts = Options { url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, vsr, hdr, frames, mpv_lib: self.mpv_lib.clone(), holo_ffmpeg_lib: self.holo_ffmpeg_lib.clone(), size: (w, h), host, app_scales, give_way: engine_give_way(s.player_gives_way) };
+        let opts = Options { url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, vsr, hdr, frames, mpv_lib: self.mpv_lib.clone(), holo_ffmpeg_lib: self.holo_ffmpeg_lib.clone(), size: (w, h), app_scales, give_way: engine_give_way(s.player_gives_way), host, wgpu: wgpu_host };
         if let Some(g) = self.gfx.as_mut() {
             g.pages.set_video_upscaler(app_up);
         }
@@ -1358,13 +1394,19 @@ impl App {
     fn show_frame(&mut self) {
         let (Some(v), Some(g)) = (self.video.as_ref(), self.gfx.as_mut()) else { return };
         if let Some(f) = v.take_frame() {
-            if f.hdr {
+            if let Some(tex) = f.texture {
+                g.pages.video_texture(&g.gl, draw_ui::VIDEO_FRAME, f.w, f.h, tex);
+                self.hdr_video = false;
+            } else if f.hdr {
                 g.pages.hdr_frame(&g.gl, draw_ui::VIDEO_FRAME, f.w, f.h, &f.rgba);
+                self.hdr_video = true;
             } else {
                 g.pages.video_frame(&g.gl, draw_ui::VIDEO_FRAME, f.w, f.h, &f.rgba);
+                self.hdr_video = false;
             }
-            self.hdr_video = f.hdr;
-            v.give_back(f.rgba);
+            if !f.rgba.is_empty() {
+                v.give_back(f.rgba);
+            }
             self.dirty = true;
         }
     }

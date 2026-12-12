@@ -208,6 +208,24 @@ impl PagePass {
         }
     }
 
+    /// Shows an already-rendered GPU video texture under `key` with zero CPU copy.
+    #[cfg(feature = "wgpu")]
+    pub fn video_texture(&mut self, gl: &Gl, key: &str, w: u32, h: u32, tex: wgpu::Texture) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        if self.hdr.as_ref().is_some_and(|(k, _)| k == key) {
+            self.hdr = None;
+        }
+        self.tick += 1;
+        if let Some(old) = self.pages.remove(key) {
+            Self::delete(gl, old);
+        }
+        let tile = gpu::PageTile::from_texture(gl, tex);
+        self.pages.insert(key.to_string(), PageTex { tiles: vec![(tile, 0, h)], w, h, last_used: self.tick });
+        self.video.frame += 1;
+    }
+
     /// Lets go of one picture.
     pub fn remove(&mut self, gl: &Gl, key: &str) {
         if let Some(p) = self.pages.remove(key) {

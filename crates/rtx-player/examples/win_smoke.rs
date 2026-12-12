@@ -187,6 +187,9 @@ fn main() -> Result<(), String> {
 
     let blitter = FfD3D11Blitter::new(&lib);
     println!("D3D11 Blitter handle ready: {}", blitter.is_ok());
+    if let Ok(b) = &blitter {
+        println!("D3D11 Blitter initial shared_handle: {:?}", b.shared_handle());
+    }
     drop(blitter);
 
     let pool = BufferPool::default();

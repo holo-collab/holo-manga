@@ -5,6 +5,14 @@
 #define COBJMACROS
 #include <windows.h>
 #include <d3d11.h>
+#include <dxgi1_2.h>
+#ifndef D3D11_RESOURCE_MISC_SHARED_NTHANDLE
+#define D3D11_RESOURCE_MISC_SHARED_NTHANDLE 0x800
+#endif
+#ifndef DXGI_SHARED_RESOURCE_READ
+#define DXGI_SHARED_RESOURCE_READ 0x80000000L
+#endif
+static const GUID HOLO_IID_IDXGIResource1 = {0x30961379, 0x4609, 0x4a41, {0x99,0x8e,0x54,0xfe,0x56,0x7e,0xe0,0xc1}};
 #endif
 
 #include <libavcodec/avcodec.h>
@@ -924,12 +932,16 @@ struct HoloD3D11Blitter {
     ID3D11VideoProcessor* vp;
     ID3D11Texture2D* out_tex;
     ID3D11VideoProcessorOutputView* out_view;
+    HANDLE shared_handle;
+    ID3D11Query* done_query;
     int w;
     int h;
 };
 
 static void blitter_reset(HoloD3D11Blitter* b) {
     if (!b) return;
+    if (b->done_query) { ID3D11Query_Release(b->done_query); b->done_query = NULL; }
+    if (b->shared_handle) { CloseHandle(b->shared_handle); b->shared_handle = NULL; }
     if (b->out_view) { ID3D11VideoProcessorOutputView_Release(b->out_view); b->out_view = NULL; }
     if (b->out_tex) { ID3D11Texture2D_Release(b->out_tex); b->out_tex = NULL; }
     if (b->vp) { ID3D11VideoProcessor_Release(b->vp); b->vp = NULL; }
@@ -1018,9 +1030,37 @@ int holo_ff_d3d11_blitter_blit(HoloD3D11Blitter* b, void* hw_frame,
         tdesc.SampleDesc.Count = 1;
         tdesc.Usage = D3D11_USAGE_DEFAULT;
         tdesc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        tdesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED;
 
         if (FAILED(ID3D11Device_CreateTexture2D(b->dev, &tdesc, NULL, &b->out_tex)) || !b->out_tex) {
-            goto fail_cleanup;
+            tdesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+            if (FAILED(ID3D11Device_CreateTexture2D(b->dev, &tdesc, NULL, &b->out_tex)) || !b->out_tex) {
+                tdesc.MiscFlags = 0;
+                if (FAILED(ID3D11Device_CreateTexture2D(b->dev, &tdesc, NULL, &b->out_tex)) || !b->out_tex) {
+                    goto fail_cleanup;
+                }
+            }
+        }
+
+        if (tdesc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE) {
+            IDXGIResource1* res1 = NULL;
+            if (SUCCEEDED(ID3D11Texture2D_QueryInterface(b->out_tex, &HOLO_IID_IDXGIResource1, (void**)&res1)) && res1) {
+                HANDLE h_shared = NULL;
+                if (SUCCEEDED(IDXGIResource1_CreateSharedHandle(res1, NULL, DXGI_SHARED_RESOURCE_READ, NULL, &h_shared)) && h_shared) {
+                    b->shared_handle = h_shared;
+                }
+                IDXGIResource1_Release(res1);
+            }
+        }
+
+        if (b->shared_handle) {
+            D3D11_QUERY_DESC qd;
+            memset(&qd, 0, sizeof(qd));
+            qd.Query = D3D11_QUERY_EVENT;
+            ID3D11Query* q = NULL;
+            if (SUCCEEDED(ID3D11Device_CreateQuery(b->dev, &qd, &q)) && q) {
+                b->done_query = q;
+            }
         }
 
         D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC ovd;
@@ -1083,7 +1123,18 @@ int holo_ff_d3d11_blitter_blit(HoloD3D11Blitter* b, void* hw_frame,
     if (FAILED(ID3D11VideoContext_VideoProcessorBlt(b->vctx, b->vp, b->out_view, 0, 1, &stream))) {
         goto fail_cleanup;
     }
+    if (b->shared_handle && b->done_query) {
+        ID3D11DeviceContext_End(b->dctx, (ID3D11Asynchronous*)b->done_query);
+    }
     ID3D11DeviceContext_Flush(b->dctx);
+    if (b->shared_handle && b->done_query) {
+        BOOL done = FALSE;
+        ULONGLONG t0 = GetTickCount64();
+        while (ID3D11DeviceContext_GetData(b->dctx, (ID3D11Asynchronous*)b->done_query, &done, sizeof(done), 0) == S_FALSE) {
+            if (GetTickCount64() - t0 >= 50) break;
+            Sleep(0);
+        }
+    }
 
     *out_device = (void*)b->dev;
     *out_tex = (void*)b->out_tex;
@@ -1097,6 +1148,10 @@ fail_cleanup:
     if (lock_taken && d3d->unlock) d3d->unlock(d3d->lock_ctx);
     return rc;
 }
+
+void* holo_ff_d3d11_blitter_shared_handle(HoloD3D11Blitter* b) {
+    return b ? (void*)b->shared_handle : NULL;
+}
 #else
 struct HoloD3D11Blitter { int dummy; };
 HoloD3D11Blitter* holo_ff_d3d11_blitter_create(void) { return NULL; }
@@ -1107,6 +1162,7 @@ int holo_ff_d3d11_blitter_blit(HoloD3D11Blitter* b, void* hw_frame, int bt2020, 
     (void)out_device; (void)out_tex; (void)out_w; (void)out_h;
     return -1;
 }
+void* holo_ff_d3d11_blitter_shared_handle(HoloD3D11Blitter* b) { (void)b; return NULL; }
 #endif
 
 static int ensure_swr(HoloFf* ctx, AVFrame* af) {

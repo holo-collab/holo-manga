@@ -63,6 +63,7 @@ fn main() {
             app_scales: false,
             give_way: holo_rtx_player::engine::GiveWay::default(),
             host: gl_host(),
+            wgpu: None,
         },
         move |n| {
             let _ = tx.send(n);
