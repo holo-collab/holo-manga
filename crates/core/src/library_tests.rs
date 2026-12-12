@@ -303,7 +303,7 @@ fn the_tab_bar_shrinks_on_the_way_down_and_comes_back_on_a_small_scroll_up_or_a_
     let d = st.density;
     st.max_scroll = 8000.0;
     let full = st.nav_bar_rect();
-    assert_eq!(full.h, 48.0 * d);
+    assert_eq!(full.h, 62.0 * d);
     assert!(!st.bar_is_mini());
     // Scroll down by a finger moving up.
     let (x, y0) = (W * 0.5, st.height * 0.7);
@@ -311,7 +311,7 @@ fn the_tab_bar_shrinks_on_the_way_down_and_comes_back_on_a_small_scroll_up_or_a_
     assert!(st.library_scrolled());
     assert!(st.bar_is_mini(), "shrunk to the current tab");
     let mini = st.nav_bar_rect();
-    assert_eq!((mini.x, mini.h), (21.0 * d, 48.0 * d));
+    assert_eq!((mini.x, mini.h), (21.0 * d, MINI_BAR_H_DP * d));
     assert!((mini.y + mini.h - (full.y + full.h)).abs() < 0.01, "the same bottom edge, 22 up");
     assert!(mini.w < full.w * 0.5);
     release(&mut st, &db, x, y0 - 400.0);
@@ -1507,15 +1507,15 @@ fn the_shrunk_bar_has_the_same_padding_at_both_ends_for_any_word() {
 }
 
 #[test]
-fn the_shrunk_phone_bar_is_square_and_keeps_its_bottom_edge() {
+fn the_shrunk_phone_bar_fits_its_label_and_keeps_its_bottom_edge() {
     let (_db, mut st) = library(Look::Modern, 30);
     let d = st.density;
     let full = st.full_bar_rect();
     for words in [30.0 * d, 55.0 * d] {
         st.set_mini_words_w(words);
         let m = st.mini_bar_rect();
-        assert_eq!(m.w, full.h);
-        assert_eq!((m.x, m.y + m.h, m.h), (full.x, full.y + full.h, full.h), "on the bar's bottom edge and left");
+        assert_eq!(m.w, mini_bar_w(words, d));
+        assert_eq!((m.x, m.y + m.h, m.h), (full.x, full.y + full.h, MINI_BAR_H_DP * d), "on the bar's bottom edge and left");
     }
     // Before the word is measured the pill is wider than any of the five words needs.
     for t in MainTab::ALL {

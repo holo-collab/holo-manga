@@ -115,6 +115,36 @@ fn seed_library(db: &MangaDb, st: &mut AppState, n: usize) {
     st.sources = vec![SourceInfo { id: 5, name: "Example Source".into(), lang: "en".into(), ..Default::default() }];
 }
 
+#[test]
+fn floating_navbar_renders_labeled_pill_in_modern_and_classic() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no GPU: skipped") };
+    let dev = &DEVS[2]; // iphone-15: 393x852 @3x
+    let (w, h) = ((dev.w * dev.d) as u32, (dev.h * dev.d) as u32);
+    let shot_dir = std::env::var("HOLO_NAV_SHOTS").ok();
+    for (tag, look, dark) in [
+        ("modern-dark", Look::Modern, true),
+        ("modern-light", Look::Modern, false),
+        ("classic-dark", Look::Classic, true),
+    ] {
+        let (db, mut st) = blank(dev, dark);
+        st.settings.look = look;
+        seed_library(&db, &mut st, 15);
+        st.switch_main_tab(MainTab::Browse, &db);
+        st.fit_frame();
+        settle(&gl, &mut r, &mut pages, &mut st);
+        let d = st.density;
+        let bar = st.nav_bar_rect();
+        assert!((bar.h - glass_parts::BAR_H_DP * d).abs() < 0.5, "{tag}: bar h = {}", bar.h / d);
+        assert!((bar.x - glass_parts::BAR_SIDE_DP * d).abs() < 0.5, "{tag}: bar x = {}", bar.x / d);
+        assert_eq!(st.content_bottom(), st.height, "{tag}: content flows behind floating bar");
+        if let Some(dir) = &shot_dir {
+            let _ = std::fs::create_dir_all(dir);
+            let px = gl.capture((w, h));
+            image::save_buffer(format!("{dir}/{tag}.png"), &px, w, h, image::ColorType::Rgba8).unwrap();
+        }
+    }
+}
+
 fn assert_gap(name: &str, dev: &Dev, dark: bool, bar_top: f32, last_bottom: f32, d: f32) {
     let gap_px = bar_top - last_bottom;
     let want_px = SCROLL_BOTTOM_GAP_DP * d;

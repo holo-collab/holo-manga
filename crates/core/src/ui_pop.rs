@@ -244,7 +244,7 @@ impl AppState {
     pub fn sheet_bottom(&self) -> f32 {
         let rest = self.height - self.bot_ins - gp::SHEET_BOTTOM_DP * self.density;
         // A sheet covers the tab bar completely: no edge of the bar shows under its foot.
-        if self.floating_bar() && self.modern_look() && self.screen_has_bar_under_sheet() {
+        if self.floating_bar() && self.screen_has_bar_under_sheet() {
             let bar = self.nav_bar_rect();
             return rest.max(bar.y + bar.h + 0.5 * self.density);
         }

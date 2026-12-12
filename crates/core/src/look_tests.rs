@@ -173,7 +173,7 @@ fn a_tap_on_the_floating_bar_picks_the_tab_under_it() {
     let bar = st.nav_bar_rect();
     let d = st.density;
     assert!((bar.x - 21.0 * d).abs() < 0.5 && (bar.w - (st.width - 42.0 * d)).abs() < 0.5);
-    assert!((bar.h - 48.0 * d).abs() < 0.5);
+    assert!((bar.h - 62.0 * d).abs() < 0.5);
     // 6 dp above the phone's gesture area, which is taller than the 21 dp Apple's bar floats at.
     assert!((bar.y + bar.h - (st.height - 22.0 * d)).abs() < 0.5);
     let tab_w = bar.w / MainTab::ALL.len() as f32;
@@ -196,11 +196,10 @@ fn a_tap_beside_the_floating_bar_reaches_the_page() {
     // Under the pill, in the gap to the screen bottom.
     tap(&mut st, &db, bar.x + bar.w * 0.9, bar.y + bar.h + 6.0);
     assert_eq!(st.screen, Screen::Main(MainTab::Library));
-    // Classic's bar is flat: edge to edge, resting on the bottom edge, the page ending above it.
+    // Classic's bar also floats on phones with the exact same margins and geometry as Modern.
     let c = phone(Look::Classic);
     let cb = c.nav_bar_rect();
-    assert_eq!((cb.x, cb.w), (0.0, c.width));
-    assert_eq!(cb.y + cb.h, c.height - c.bot_ins);
+    assert_eq!(cb, bar);
 }
 
 #[test]
@@ -211,11 +210,11 @@ fn the_last_row_scrolls_clear_of_the_floating_bar() {
     // The content runs to the bottom of the screen, but its scroll range ends at the pill.
     assert_eq!(m.content_bottom(), m.height);
     assert!(m.bottom_bar_top() <= bar.y);
-    assert!(m.height - m.bottom_bar_top() >= (48.0 + 21.0) * d);
-    // Classic's bar is flat: the page ends at its top, and the wide layouts are unchanged.
+    assert!(m.height - m.bottom_bar_top() >= (62.0 + 21.0) * d);
+    // Classic's bar also floats: content flows behind it while the scroll range ends at its top.
     let c = phone(Look::Classic);
     assert_eq!(c.bottom_bar_top(), c.nav_bar_rect().y);
-    assert_eq!(c.content_bottom(), c.bottom_bar_top());
+    assert_eq!(c.content_bottom(), c.height);
     let mut wide = phone(Look::Modern);
     // The old 600 dp case again: the unfolded phone keeps its rail (`UNFOLDED_RAIL`), so there
     // is no floating bar to clear.
@@ -752,41 +751,40 @@ fn the_theme_choice_changes_nothing_in_classic_and_its_row_is_hidden() {
 }
 
 #[test]
-fn modern_phone_tabs_keep_names_and_share_their_compact_geometry() {
-    for d in [1.0, 2.0, 3.0] {
-        for bottom in [0.0, 16.0, 34.0, 40.0] {
-            for dark in [false, true] {
-                let mut st = phone(Look::Modern);
-                st.density = d;
-                st.width = 320.0 * d;
-                st.height = 800.0 * d;
-                st.bot_ins = bottom * d;
-                st.system_dark = dark;
-                st.screen = Screen::Main(MainTab::Library);
-                let bar = st.full_bar_rect();
-                assert_eq!(bar.h, 48.0 * d);
-                assert!(bar.y + bar.h <= st.height - st.bot_ins);
-                assert_eq!(st.bottom_bar_top(), bar.y);
-                assert_eq!(st.content_bottom() - st.bottom_bar_top(), st.height - bar.y);
-                assert_eq!(st.toast_bottom(), bar.y - 12.0 * d);
-                st.lib_sync = Some(LibrarySync { total: 2, done: 1, ..Default::default() });
-                let (pill, _) = st.library_pill_rects().unwrap();
-                assert_eq!(pill.y + pill.h, bar.y - 12.0 * d);
-                st.lib_sync = None;
-                let (targets, covered) = st.script_split(st.script_targets(), None);
-                assert!(covered.is_empty());
-                let db = MangaDb::open_in_memory().unwrap();
-                for tab in MainTab::ALL {
-                    let target = ui_script::find(&targets, tab.label(), None).unwrap();
-                    assert!(target.w >= 44.0 * d && target.h >= 44.0 * d);
-                    let (x, y) = target.centre();
-                    assert!(bar.contains(x, y));
-                    assert_eq!(st.drawn_tab_label(tab), None);
-                    let item = st.tab_item_rect(bar, tab as usize);
-                    assert_eq!(item.y + item.h * 0.5, bar.y + bar.h * 0.5);
-                    assert_eq!(glass_parts::bar_column_at(bar, x, MainTab::ALL.len(), d), tab as usize);
-                    tap(&mut st, &db, x, y);
-                    assert_eq!(st.screen, Screen::Main(tab));
+fn modern_and_classic_phone_tabs_keep_labels_and_share_floating_geometry() {
+    for look in [Look::Modern, Look::Classic] {
+        for d in [1.0, 2.0, 3.0] {
+            for bottom in [0.0, 16.0, 34.0, 40.0] {
+                for dark in [false, true] {
+                    let mut st = phone(look);
+                    st.density = d;
+                    st.width = 320.0 * d;
+                    st.height = 800.0 * d;
+                    st.bot_ins = bottom * d;
+                    st.system_dark = dark;
+                    st.screen = Screen::Main(MainTab::Library);
+                    let bar = st.full_bar_rect();
+                    assert_eq!(bar.h, 62.0 * d);
+                    assert_eq!(bar.x, 21.0 * d);
+                    assert!(bar.y + bar.h <= st.height - st.bot_ins);
+                    assert_eq!(st.bottom_bar_top(), bar.y);
+                    assert_eq!(st.content_bottom() - st.bottom_bar_top(), st.height - bar.y);
+                    assert_eq!(st.toast_bottom(), bar.y - 12.0 * d);
+                    st.lib_sync = Some(LibrarySync { total: 2, done: 1, ..Default::default() });
+                    let (pill, _) = st.library_pill_rects().unwrap();
+                    assert_eq!(pill.y + pill.h, bar.y - 12.0 * d);
+                    st.lib_sync = None;
+                    let db = MangaDb::open_in_memory().unwrap();
+                    for tab in MainTab::ALL {
+                        assert_eq!(st.drawn_tab_label(tab), Some(tab.label()));
+                        let item = st.tab_item_rect(bar, tab as usize);
+                        assert_eq!(item.y + item.h * 0.5, bar.y + bar.h * 0.5);
+                        let (x, y) = (item.x + item.w * 0.5, item.y + item.h * 0.5);
+                        assert!(bar.contains(x, y));
+                        assert_eq!(glass_parts::bar_column_at(bar, x, MainTab::ALL.len(), d), tab as usize);
+                        tap(&mut st, &db, x, y);
+                        assert_eq!(st.screen, Screen::Main(tab));
+                    }
                 }
             }
         }

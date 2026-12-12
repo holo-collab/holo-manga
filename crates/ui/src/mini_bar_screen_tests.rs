@@ -110,12 +110,10 @@ fn each_of_the_five_words_fits_its_pill_with_the_same_padding_at_both_ends() {
         let ink = if dark { [0x8A, 0xB4, 0xFF] } else { [0, 0, 0] };
         let _ = ink;
         for (t, rect, _) in pills {
+            assert!(rect.h == MINI_BAR_H_DP * D, "{t:?}");
             if look == Look::Modern {
-                assert_eq!(rect.h, manga_core::ui::glass_parts::ICON_BAR_H_DP * D);
-                assert_eq!(rect.w, rect.h);
                 continue;
             }
-            assert!(rect.h == MINI_BAR_H_DP * D, "{t:?}");
             // Classic's pill is flat, so its inside is only the pill: the accent ink (icon and
             // word) starts and ends the same distance from its two ends, to 2 dp (the 'y' of Library hangs past its measured end).
             let (mut lo, mut hi, mut top, mut bot) = (u32::MAX, 0u32, u32::MAX, 0u32);

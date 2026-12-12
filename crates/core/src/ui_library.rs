@@ -728,7 +728,7 @@ impl AppState {
     // ---- the tab bar ----
 
     pub fn icon_only_tabs(&self) -> bool {
-        self.modern_look() && !self.desktop && self.floating_bar() && !self.tray_on()
+        false
     }
 
     pub fn drawn_tab_label(&self, tab: MainTab) -> Option<&'static str> {
@@ -736,34 +736,19 @@ impl AppState {
     }
 
     pub fn tab_item_rect(&self, bar: Rect, i: usize) -> Rect {
-        let mut item = gp::bar_item(bar, i, MainTab::ALL.len(), self.density);
-        if self.icon_only_tabs() {
-            item.h = bar.h - 2.0 * gp::BAR_PAD_DP * self.density;
-            item.y = bar.y + (bar.h - item.h) * 0.5;
-        }
-        item
+        gp::bar_item(bar, i, MainTab::ALL.len(), self.density)
     }
 
     /// The tab bar is shrunk to the current tab.
     pub fn bar_is_mini(&self) -> bool {
-        self.bar_mini && self.library_scrolled() && self.floating_bar() && self.modern_look() && !self.selecting_titles()
+        self.bar_mini && self.library_scrolled() && self.floating_bar() && !self.selecting_titles()
     }
 
     /// The whole bar's place (its scroll range never changes with the shrinking).
     pub fn full_bar_rect(&self) -> Rect {
         // Beside a side rail the bar (or the picking tray) is the page's width, not the screen's.
-        if !self.modern_look() && !self.desktop {
-            // Classic's bar is flat: edge to edge on the bottom, the page ends above it.
-            let mut bar = glass_parts::flat_tab_bar(self.content_width(), self.height, self.bot_ins, self.density);
-            bar.x += self.content_left();
-            return bar;
-        }
+        // Both Modern and Classic float as the same rounded pill over the page on phones.
         let mut bar = glass_parts::tab_bar(self.content_width(), self.height, self.bot_ins, self.density);
-        if self.icon_only_tabs() {
-            let h = glass_parts::ICON_BAR_H_DP * self.density;
-            bar.y += bar.h - h;
-            bar.h = h;
-        }
         bar.x += self.content_left();
         if self.desktop {
             // A computer's selection tray is a bar in the middle of the page, not edge to edge.

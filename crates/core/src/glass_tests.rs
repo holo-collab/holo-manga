@@ -148,8 +148,8 @@ fn the_floating_bar_follows_the_glass_geometry_and_a_tap_lands_in_its_column() {
     let d = st.density;
     let bar = st.nav_bar_rect();
     let labeled = gp::tab_bar(st.width, st.height, st.bot_ins, d);
-    assert_eq!((bar.x, bar.w, bar.y + bar.h), (labeled.x, labeled.w, labeled.y + labeled.h));
-    assert_eq!(bar.h, gp::ICON_BAR_H_DP * d);
+    assert_eq!(bar, labeled);
+    assert_eq!(bar.h, gp::BAR_H_DP * d);
     for (i, tab) in MainTab::ALL.iter().enumerate() {
         st.screen = Screen::Main(MainTab::Library);
         let item = st.tab_item_rect(bar, i);
