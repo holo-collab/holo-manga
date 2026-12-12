@@ -94,7 +94,7 @@ pub(crate) fn draw_grid_ends(
             let ink = if !pal.square { pal.text } else if switch == Some(false) { pal.sub } else { pal.accent };
             Rgba::hex(ink)
         });
-        crate::glass::draw_lead_icon(batch, icon, l.x, l.y + l.h * 0.5, icon_size_dp * d, col);
+        crate::glass::draw_lead_icon(batch, icon, l.x + l.w * 0.5, l.y + l.h * 0.5, icon_size_dp * d, col);
     }
     let Some(e) = g.end else { return };
     match switch {

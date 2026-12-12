@@ -241,6 +241,11 @@ impl Host {
         self.translator.start(state);
     }
 
+    /// Stops all cached extension instances so freshly earned cookies start clean modules.
+    pub fn reset_extensions(&self) {
+        self.shared.engine.stop_all();
+    }
+
     /// The cookies from the app's web view.
     pub fn site_cookies(&self) -> Arc<holo_ext_wasm::jar::Jar> {
         self.shared.jar.clone()

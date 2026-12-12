@@ -426,20 +426,22 @@ fn classic_has_no_motion_anywhere() {
 }
 
 #[test]
-fn a_mouse_press_grows_glass_half_as_much_as_a_finger() {
+fn a_mobile_press_grows_glass_and_a_desktop_press_does_not_animate() {
     let (db, mut st) = base(Look::Modern);
     st.on_touch(0, 300.0, 200.0, 1000, &db);
     st.press_over = Some(false);
     st.desktop = false;
     st.advance_motion_ms(400.0);
     let finger = st.motion.scale[0].x - 1.0;
+    assert!(finger > 0.02, "mobile finger grows glass: {finger}");
     let (db, mut st) = base(Look::Modern);
     st.desktop = true;
     st.on_touch(0, 300.0, 200.0, 1000, &db);
     st.press_over = Some(false);
     st.advance_motion_ms(400.0);
-    let mouse = st.motion.scale[0].x - 1.0;
-    assert!(finger > 0.02 && (mouse - finger * 0.5).abs() < 0.004, "finger {finger}, mouse {mouse}");
+    assert_eq!(st.motion.scale[0].x, 1.0, "desktop has no glass press growth");
+    assert_eq!(st.motion.press[0].x, 0.0, "desktop has no glass press light spring");
+    assert!(!st.needs_scroll_frame());
 }
 
 #[test]
@@ -596,11 +598,13 @@ fn the_reader_the_player_and_classic_do_not_slide() {
 }
 
 #[test]
-fn phone_tabs_share_an_enter_curve_and_keep_content_and_scroll_ready() {
+fn phone_tabs_share_an_enter_curve_and_slide_from_the_starting_tabs_side() {
     let (db, mut st) = library_seen(Look::Modern);
     let mut reference = None;
+    let idx = |t: MainTab| MainTab::ALL.iter().position(|x| *x == t).unwrap();
     for from in MainTab::ALL {
         for to in MainTab::ALL.into_iter().filter(|t| *t != from) {
+            let from_right = idx(from) > idx(to);
             st.switch_main_tab(from, &db);
             st.page_change_seen();
             run_to_rest(&mut st);
@@ -609,14 +613,26 @@ fn phone_tabs_share_an_enter_curve_and_keep_content_and_scroll_ready() {
             st.page_change_seen();
             let first = st.page_slide_now(W).expect("tab enter starts on the first frame");
             assert!(first.new_a > 0.0, "content is visible immediately");
-            assert_eq!((first.old_dx, first.new_dx), (0.0, 0.0));
+            let want_start = if from_right { W } else { -W };
+            assert!((first.new_dx - want_start).abs() < 0.01, "{from:?} -> {to:?}: start dx {} != {want_start}", first.new_dx);
+            assert_eq!(first.old_dx, 0.0);
             assert_eq!(st.back_form(), 1.0);
             let mut curve = Vec::new();
+            let mut saw_mid = false;
             while let Some(frame) = st.page_slide_now(W) {
-                curve.push((frame.new_a, frame.old_a));
+                if curve.len() >= 2 && frame.new_dx.abs() > 1.0 && frame.new_dx.abs() < W - 1.0 {
+                    saw_mid = true;
+                    if from_right {
+                        assert!(frame.new_dx > 0.0 && frame.new_dx < W && frame.old_dx < 0.0 && frame.old_dx > -W, "{from:?} -> {to:?}: {frame:?}");
+                    } else {
+                        assert!(frame.new_dx < 0.0 && frame.new_dx > -W && frame.old_dx > 0.0 && frame.old_dx < W, "{from:?} -> {to:?}: {frame:?}");
+                    }
+                }
+                curve.push((frame.new_dx.abs(), frame.old_dx.abs(), frame.new_a, frame.old_a));
                 st.advance_motion_ms(16.0);
                 assert!(curve.len() < 600);
             }
+            assert!(saw_mid, "{from:?} -> {to:?}: never saw intermediate slide");
             assert_eq!(reference.get_or_insert_with(|| curve.clone()), &curve);
             run_to_rest(&mut st);
             assert!(!st.needs_scroll_frame());
@@ -660,7 +676,7 @@ fn phone_tab_enter_uses_elapsed_time_at_both_refresh_rates() {
             for frame in 1..=hz {
                 st.advance_motion_ms(1000.0 / hz as f32);
                 if frame % (hz / 20) == 0 {
-                    samples.push(st.page_slide_now(W).map(|s| s.new_a));
+                    samples.push(st.page_slide_now(W).map(|s| (s.new_dx, s.new_a)));
                 }
             }
             assert!(!st.needs_scroll_frame());
@@ -669,7 +685,10 @@ fn phone_tab_enter_uses_elapsed_time_at_both_refresh_rates() {
         let (a, b) = (sample(60), sample(120));
         for (a, b) in a.into_iter().zip(b) {
             match (a, b) {
-                (Some(a), Some(b)) => assert!((a - b).abs() < 0.00001),
+                (Some((dx_a, a_a)), Some((dx_b, a_b))) => {
+                    assert!((dx_a - dx_b).abs() < 0.01, "dx mismatch: {dx_a} vs {dx_b}");
+                    assert!((a_a - a_b).abs() < 0.00001, "alpha mismatch: {a_a} vs {a_b}");
+                }
                 (None, None) => {},
                 other => panic!("{to:?} has a different duration: {other:?}"),
             }
@@ -707,11 +726,16 @@ fn a_kept_phone_tab_enters_with_its_loaded_page_and_no_navigation_slide() {
 fn phone_tab_motion_restarts_on_another_tab_and_stops_for_reduce_motion() {
     let (db, mut st) = library_seen(Look::Modern);
     st.switch_main_tab(MainTab::Browse, &db);
-    let first = st.page_slide_now(W).unwrap().new_a;
+    let first = st.page_slide_now(W).unwrap();
+    assert_eq!(first.new_dx, -W);
     st.advance_motion_ms(80.0);
-    assert!(st.page_slide_now(W).unwrap().new_a > first);
+    let mid = st.page_slide_now(W).unwrap();
+    assert!(mid.new_a > first.new_a && mid.new_dx > -W && mid.new_dx < 0.0);
     st.switch_main_tab(MainTab::More, &db);
-    assert_eq!(st.page_slide_now(W).unwrap().new_a, first);
+    let second = st.page_slide_now(W).unwrap();
+    assert_eq!((second.new_dx, second.new_a), (-W, first.new_a));
+    st.switch_main_tab(MainTab::Browse, &db);
+    assert_eq!(st.page_slide_now(W).unwrap().new_dx, W);
     st.set_system_reduced(true);
     assert!(st.page_slide_now(W).is_none());
     st.advance_motion_ms(0.0);
@@ -749,7 +773,7 @@ fn the_slide_comes_to_rest_and_idle_costs_nothing() {
 }
 
 #[test]
-fn back_button_forms_in_place_while_a_page_opens_and_the_wide_pages_slide_too() {
+fn back_button_forms_in_place_while_a_page_opens_and_desktop_stays_instant() {
     let (db, mut st) = library_seen(Look::Modern);
     assert_eq!(st.back_form(), 1.0);
     let m = st.library[0].clone();
@@ -758,7 +782,7 @@ fn back_button_forms_in_place_while_a_page_opens_and_the_wide_pages_slide_too() 
     assert_eq!(st.back_form(), 0.0, "nothing of it yet");
     run_to_rest(&mut st);
     assert_eq!(st.back_form(), 1.0);
-    // A wide window's Settings (one page) slides in from More like any other page.
+    // Desktop (Modern or Classic) does not animate page transitions.
     let (_db, mut st) = library_seen(Look::Modern);
     st.desktop = true;
     st.width = 1280.0 * st.density;
@@ -766,7 +790,9 @@ fn back_button_forms_in_place_while_a_page_opens_and_the_wide_pages_slide_too() 
     st.screen = Screen::Main(MainTab::More);
     st.page_change_seen();
     st.screen = Screen::Settings;
-    assert!(st.page_change_seen().is_some());
+    assert!(st.page_change_seen().is_none(), "desktop never slides pages");
+    assert!(st.page_slide_now(st.width).is_none());
+    assert_eq!(st.back_form(), 1.0);
 }
 
 #[test]
@@ -803,14 +829,24 @@ fn the_mouse_light_on_a_menu_line_is_never_outside_the_glass_opening_or_closing(
             }
         }
         assert!(lit_at_rest, "the light does show once the line is inside");
-        // At 30 and 60 ms of the opening none of it shows yet (the first line's place is not under the glass).
         let (_db, mut st2) = title(Look::Modern);
+        if wide {
+            st2.desktop = true;
+            st2.width = 1280.0 * st2.density;
+            st2.height = 800.0 * st2.density;
+            st2.set_window_width(st2.width);
+        }
         st2.open_title_menu(TitleMenu::More);
         st2.advance_motion_ms(0.0);
         let first = st2.title_menu_rows()[0].0;
-        for ms in [30.0, 30.0] {
-            st2.advance_motion_ms(ms);
-            assert_eq!(st2.menu_light(first).1, 0.0);
+        if wide {
+            assert_eq!(st2.menu_light(first), (first, 1.0), "desktop opens its menu at once");
+        } else {
+            // On mobile Modern at 30 and 60 ms of the opening none of it shows yet.
+            for ms in [30.0, 30.0] {
+                st2.advance_motion_ms(ms);
+                assert_eq!(st2.menu_light(first).1, 0.0);
+            }
         }
     }
 }
@@ -839,17 +875,17 @@ fn on_a_wide_window_the_light_under_the_mouse_is_the_menu_line_moved_by_the_side
     st.on_pointer_hover(row.x + shift + row.w * 0.5, row.y + row.h * 0.5, 0);
     let lit = st.hover.expect("the line is a spot").0.rect;
     let (page_rect, gate) = st.menu_light(Rect::new(lit.x - shift, lit.y, lit.w, lit.h));
-    assert_eq!(gate, 0.0, "nothing grown under it yet: no light");
-    assert!(page_rect.w <= row.w);
+    assert_eq!(gate, 1.0, "desktop menu is already open with full light immediately");
+    assert_eq!(page_rect, row);
 }
 
 #[test]
 fn no_light_on_a_page_that_is_still_sliding_but_the_controls_that_stay_are_lit_throughout() {
+    // Mobile / unfolded touch rail still animates and gates hover light until settled.
     let (db, mut st) = library_seen(Look::Modern);
-    st.desktop = true;
-    st.width = 1280.0 * st.density;
-    st.height = 800.0 * st.density;
-    st.set_window_width(st.width);
+    st.unfolded_rail = true;
+    st.set_window_width(900.0 * st.density);
+    st.fit_frame();
     st.page_change_seen();
     let m = st.library[0].clone();
     st.open_manga_detail(m, &db);
@@ -866,6 +902,21 @@ fn no_light_on_a_page_that_is_still_sliding_but_the_controls_that_stay_are_lit_t
     assert!(st.hover_light_allowed(Rect::new(10.0, 300.0, 100.0, 40.0)) || st.side_frame() == 0.0, "the side panel is lit");
     run_to_rest(&mut st);
     assert!(st.hover_light_allowed(on_row), "once it has settled the row can be lit");
+
+    // Desktop does not slide pages and allows hover light immediately.
+    let (db, mut desk) = library_seen(Look::Modern);
+    desk.desktop = true;
+    desk.width = 1280.0 * desk.density;
+    desk.set_window_width(desk.width);
+    desk.fit_frame();
+    desk.page_change_seen();
+    let m2 = desk.library[0].clone();
+    desk.open_manga_detail(m2, &db);
+    assert!(desk.page_change_seen().is_none());
+    desk.detail_loading = false;
+    assert!(desk.page_slide_now(desk.width).is_none());
+    let drow = desk.detail_row_rect(0).expect("a chapter row");
+    assert!(desk.hover_light_allowed(Rect::new(drow.x + desk.frame_shift(), drow.y, drow.w, drow.h)));
 }
 
 #[test]

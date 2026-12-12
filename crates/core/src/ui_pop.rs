@@ -498,7 +498,7 @@ impl AppState {
     /// spring (a little past it on the way, as the menu is). Reduce motion has it in place.
     pub fn pop_cover_now(&self, v: &PopView) -> Option<Rect> {
         let c = v.cover.as_ref()?;
-        if self.motion.reduced {
+        if !self.animate_ui() || self.motion.reduced {
             return Some(c.to);
         }
         let p = self.motion.pop.x.max(0.0);
@@ -522,12 +522,13 @@ impl AppState {
         let d = self.density;
         let (a, mut t) = (v.source, v.rect);
         // Its inside just changed to another list: the glass follows the new rows by the spring.
-        if let (Some(prev), false) = (self.pop_swap_prev.as_ref(), self.motion.reduced) {
+        if let (Some(prev), true) = (self.pop_swap_prev.as_ref(), self.animate_ui() && !self.motion.reduced) {
             let k = self.motion.swap.x.clamp(0.0, 1.0);
             let l = |a: f32, b: f32| a + (b - a) * k;
             t = Rect::new(l(prev.rect.x, t.x), l(prev.rect.y, t.y), l(prev.rect.w, t.w), l(prev.rect.h, t.h));
         }
-        menu_shape(self.motion.pop.x, self.motion.reduced, [a.x, a.y, a.w, a.h], a.h * 0.5, [t.x, t.y, t.w, t.h], gp::MENU_GROWN_R_DP * d)
+        let m = if self.animate_ui() { self.motion.pop.x } else { self.pop_goal() };
+        menu_shape(m, self.motion.reduced, [a.x, a.y, a.w, a.h], a.h * 0.5, [t.x, t.y, t.w, t.h], gp::MENU_GROWN_R_DP * d)
     }
 
     /// Keeps a picture of the open list, so it can shrink back when it closes.
@@ -550,6 +551,15 @@ impl AppState {
     pub(crate) fn note_panel_list(&mut self) {
         let view = if self.pop_open() { self.pop_live() } else { None };
         let now = view.as_ref().map(|v| (v.key, v.sub));
+        if !self.animate_ui() {
+            self.motion.swap.x = 1.0;
+            self.motion.swap.v = 0.0;
+            self.motion.swap.to = 1.0;
+            self.pop_swap_prev = None;
+            self.pop_sub_seen = now;
+            self.pop_view_seen = view;
+            return;
+        }
         if let (Some(a), Some(b)) = (self.pop_sub_seen, now) {
             if a.0 == b.0 && a.1 != b.1 {
                 self.motion.swap.x = 0.0;
@@ -587,7 +597,7 @@ impl AppState {
         if !v.lines.iter().any(|l| l.rect == rect) {
             return None;
         }
-        if self.motion.reduced {
+        if !self.animate_ui() || self.motion.reduced {
             return Some((rect, 1.0));
         }
         let sh = self.pop_shape(&v);

@@ -387,6 +387,8 @@ pub fn foreground() {
     with_app(|app| {
         log::info!("FOREGROUND frames={}", app.frames);
         crate::probe::background_time(false);
+        holo_securedns::shared().clear();
+        crate::web::reset_lookup_proxy();
         app.log_next_draw = true;
         app.dirty = true;
     });
@@ -523,7 +525,11 @@ impl App {
                 // The person pressed Done: what the view holds for that site goes to the extension's requests.
                 if let Some(c) = crate::web::read_closed(&json) {
                     match crate::web::handover(c, &self.host.site_cookies(), &mut self.state) {
-                        Ok(true) => { self.dirty = true; return; }
+                        Ok(true) => {
+                            self.host.reset_extensions();
+                            self.dirty = true;
+                            return;
+                        }
                         Ok(false) => log::info!("web view closed: {} site(s) with cookies kept", self.host.site_cookies().sites()),
                         Err(why) => { self.state.toast(why); self.dirty = true; return; }
                     }

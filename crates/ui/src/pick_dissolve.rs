@@ -39,7 +39,7 @@ fn faded(mut i: Instance, a: f32) -> Instance {
 
 /// Called once per frame after the page and its controls are drawn.
 pub(crate) fn finish(batch: &mut Batch, st: &AppState) {
-    if !crate::draw_ui::glass_on(st) {
+    if !crate::draw_ui::glass_on(st) || st.desktop {
         return;
     }
     let (p, picking) = (st.tray_morph(), st.tray_on());

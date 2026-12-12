@@ -85,21 +85,22 @@ pub fn draw_app(
     // `st.motion`; the renderer finds which glass the pointer is on).
     // (Classic in a computer's window has no glass to press: nothing grows or lights.)
     let modern = palette(st).round && !palette(st).square;
-    let down = modern && st.touch.active && !st.touch.moved;
+    let press_anim = modern && !st.desktop;
+    let down = press_anim && st.touch.active && !st.touch.moved;
     r.press = manga_platform::render::GlassPress {
         down,
         // The touch is in the page's own positions; what is drawn beside the side panel is shifted.
         at: (st.touch.start_x + st.frame_shift(), st.touch.start_y),
-        value: if modern { st.motion.press[0].x.clamp(0.0, 1.0) } else { 0.0 },
-        scale: if modern { st.motion.scale[0].x } else { 1.0 },
+        value: if press_anim { st.motion.press[0].x.clamp(0.0, 1.0) } else { 0.0 },
+        scale: if press_anim { st.motion.scale[0].x } else { 1.0 },
         max_h: 90.0 * st.density,
     };
     // Switches and the marks of segmented controls find their own springs by where they sit.
-    manga_core::motion::set_frame(st.motion.reduced || !st.modern_look(), manga_core::ui::page_key(&st.screen), st.scroll_y);
+    manga_core::motion::set_frame(st.motion.reduced || !st.animate_ui(), manga_core::ui::page_key(&st.screen), st.scroll_y);
     // Where the pointer is held (the page's own positions) and whether switches and segmented
-    // controls may take on glass: Modern with Frosted glass on only.
-    manga_core::motion::set_touch(if st.touch.active && !st.touch.moved { Some((st.touch.start_x, st.touch.start_y)) } else { None });
-    manga_core::motion::set_lens(glass_on(st));
+    // controls may take on glass: Modern with Frosted glass on (on mobile/touch devices).
+    manga_core::motion::set_touch(if st.animate_ui() && st.touch.active && !st.touch.moved { Some((st.touch.start_x, st.touch.start_y)) } else { None });
+    manga_core::motion::set_lens(glass_on(st) && !st.desktop);
     // Modern draws its small icons rounded; Classic keeps its own.
     glass::set_round_icons(modern);
     manga_draw::batch::set_square(palette(st).square);
@@ -118,7 +119,7 @@ pub fn draw_app(
     crate::grow::idle(st);
     // The tab mark slides only if the bar was already on screen (not after the reader, say).
     st.bar_seen = !matches!(st.screen, Screen::Reader | Screen::Player) && (st.floating_bar() || st.rail_on());
-    st.press_over = if modern { r.pressed_glass() } else { None };
+    st.press_over = if press_anim { r.pressed_glass() } else { None };
 }
 
 /// A site that asks for a browser check: the page's place holds one card with one action, drawn
@@ -553,9 +554,9 @@ fn fill_gutters(batch: &mut Batch, st: &AppState, side: f32, inset: f32) {
 fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let pal = palette(st);
     let d = st.density;
-    if pal.round && !pal.square {
-        // Modern: the light eases in on the control the mouse is on and out on the one it left,
-        // quickly and without a bounce (a mouse is calmer than a finger).
+    if pal.round && !pal.square && st.animate_ui() {
+        // Modern (mobile/touch): the light eases in on the control the pointer is on and out on
+        // the one it left, quickly and without a bounce.
         let cur = st.hover.filter(|(s, _)| st.hover_light_allowed(s.rect)).map(|(s, _)| {
             let (t, b) = st.hover_wash_corners(s.rect);
             (s.rect, t, b)
@@ -594,13 +595,17 @@ fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
         if !st.motion.hover_out.is_moving() {
             st.hover_left = None;
         }
-    } else if let Some((spot, _)) = st.hover {
-        if st.hover_light_allowed(spot.rect) {
-            let (top, bottom) = st.hover_wash_corners(spot.rect);
-            let rr = wash_r(pal, d, spot.rect);
-            let in_list = st.is_more_list_spot(spot.rect) || st.is_side_row_spot(spot.rect);
-            let strength = if in_list { 0.05 } else { 0.08 };
-            batch.rect_tb(spot.rect, Rgba::hex(pal.text).with_alpha(strength), if top { rr } else { 0.0 }, if bottom { rr } else { 0.0 });
+    } else {
+        st.hover_left = None;
+        st.hover_shown = None;
+        if let Some((spot, _)) = st.hover {
+            if st.hover_light_allowed(spot.rect) {
+                let (top, bottom) = st.hover_wash_corners(spot.rect);
+                let in_list = st.is_more_list_spot(spot.rect) || st.is_side_row_spot(spot.rect);
+                let rr = if pal.round && !pal.square && in_list { spot.rect.h * 0.5 } else { wash_r(pal, d, spot.rect) };
+                let strength = if in_list { 0.05 } else { 0.08 };
+                batch.rect_tb(spot.rect, Rgba::hex(pal.text).with_alpha(strength), if top { rr } else { 0.0 }, if bottom { rr } else { 0.0 });
+            }
         }
     }
     if st.hover.is_none() {
@@ -4437,7 +4442,7 @@ fn draw_extensions_body(
                 let lead = g.lead.unwrap_or_default();
                 let tile = Rect::new(lead.x, y + (rh - 44.0 * d) * 0.5, 44.0 * d, 44.0 * d);
                 batch.rect(tile, Rgba::hex(pal.accent).with_alpha(0.18), gp::INNER_R_DP * d);
-                glass::draw_lead_icon(batch, LineIcon::Puzzle, tile.x + tile.w * 0.5 - 11.0 * d, tile.y + tile.h * 0.5, 22.0 * d, Rgba::hex(pal.accent));
+                glass::draw_lead_icon(batch, LineIcon::Puzzle, tile.x + tile.w * 0.5, tile.y + tile.h * 0.5, 22.0 * d, Rgba::hex(pal.accent));
                 let b = st.ext_banner_button(y);
                 let tx = g.text_x;
                 let tw = if label.is_empty() { g.text_w } else { b.x - tx - 10.0 * d };

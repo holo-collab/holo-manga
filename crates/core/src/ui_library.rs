@@ -898,7 +898,7 @@ impl AppState {
     /// How far the picking tray has taken over from the tab bar, 0..1 (1 and 0 at once in Classic
     /// and with Frosted glass off).
     pub fn tray_morph(&self) -> f32 {
-        if self.modern_look() && self.settings.frosted_glass { self.motion.pick.x.clamp(0.0, 1.0) } else if self.tray_on() { 1.0 } else { 0.0 }
+        if self.animate_ui() && self.settings.frosted_glass { self.motion.pick.x.clamp(0.0, 1.0) } else if self.tray_on() { 1.0 } else { 0.0 }
     }
 
     /// How far the picking header has taken over from the ordinary one, 0..1.

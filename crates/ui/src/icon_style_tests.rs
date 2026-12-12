@@ -310,3 +310,38 @@ fn the_chapter_list_icon_has_round_bullets_in_modern_and_square_ones_in_classic(
         assert!(x0 >= 2.0 && x1 <= 22.0 && y0 >= 3.0 && y1 <= 21.0, "inside the 24 grid: {:?}", (x0, y0, x1, y1));
     }
 }
+
+#[test]
+fn more_lead_icons_share_one_vertical_centreline() {
+    let more_icons = [
+        LineIcon::PhoneDown,
+        LineIcon::EyeOff,
+        LineIcon::Lock,
+        LineIcon::Tag,
+        LineIcon::Globe,
+        LineIcon::Down,
+        LineIcon::Puzzle,
+        LineIcon::Translate,
+        LineIcon::Gear,
+        LineIcon::Info,
+    ];
+    let d = 3.0_f32;
+    let cx = 28.0 * d;
+    let cy = 100.0 * d;
+    for round in [false, true] {
+        set_round_icons(round);
+        for icon in more_icons {
+            let mut b = Batch::new();
+            crate::glass::draw_lead_icon(&mut b, icon, cx, cy, 22.0 * d, Rgba::hex(0x101214));
+            let (mut min_x, mut max_x) = (f32::MAX, f32::MIN);
+            for inst in b.instances() {
+                min_x = min_x.min(inst.rect[0]);
+                max_x = max_x.max(inst.rect[0] + inst.rect[2]);
+            }
+            let mid_x = (min_x + max_x) * 0.5;
+            assert!((mid_x - cx).abs() < 0.01, "{icon:?} (round={round}): mid_x={mid_x} != cx={cx}");
+            assert!(min_x >= cx - 12.0 * d - 0.01 && max_x <= cx + 12.0 * d + 0.01, "{icon:?} (round={round}): overflows 24dp lead slot [{min_x}, {max_x}] around {cx}");
+        }
+    }
+    set_round_icons(true);
+}

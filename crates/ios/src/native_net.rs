@@ -131,6 +131,111 @@ pub fn split_set_cookie(joined: &str) -> Vec<String> {
 const TIMEOUT_S: i32 = 30;
 const MAX_BODY: usize = 48 << 20;
 
+/// Whether `url` should ever be routed through our HTTPS CONNECT lookup proxy.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub(crate) fn should_proxy_url(url: &str) -> bool {
+    if !url.starts_with("https://") {
+        return false;
+    }
+    let Some(host) = holo_ext_wasm::jar::host_of(url) else {
+        return false;
+    };
+    !matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]")
+}
+
+/// Whether an error string looks like a stale/dead local CONNECT proxy or interrupted connection.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub(crate) fn looks_like_proxy_failure(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    const PATS: &[&str] = &[
+        "proxy",
+        "310",
+        "307",
+        "308",
+        "-1004",
+        "-1005",
+        "-1001",
+        "cannot connect",
+        "could not connect",
+        "connection refused",
+        "connection lost",
+        "timed out",
+        "no answer",
+    ];
+    PATS.iter().any(|p| low.contains(p))
+}
+
+/// Runs a native iOS HTTP request according to the `holo_securedns` mode:
+/// - `Mode::Off`: always direct (`proxy = 0`).
+/// - `Mode::Fallback`: try direct first so healthy connections never touch the loopback proxy; on
+///   failure for an external HTTPS host, distrust the system DNS answer for that host and retry via
+///   the loopback proxy (recreating the proxy once if the proxy port itself appears stale).
+/// - `Mode::Always`: route external HTTPS through the proxy immediately (and recreate once if stale).
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub(crate) fn send_with_mode<T, F, P, R, D>(
+    url: &str,
+    mode: holo_securedns::Mode,
+    proxy_port: P,
+    reset_proxy: R,
+    distrust: D,
+    mut attempt: F,
+) -> Result<T, String>
+where
+    F: FnMut(i32) -> Result<T, String>,
+    P: Fn() -> i32,
+    R: Fn(),
+    D: Fn(&str),
+{
+    if mode == holo_securedns::Mode::Off || !should_proxy_url(url) {
+        return attempt(0);
+    }
+    if mode == holo_securedns::Mode::Fallback {
+        match attempt(0) {
+            Ok(v) => return Ok(v),
+            Err(first_err) => {
+                if let Some(host) = holo_ext_wasm::jar::host_of(url) {
+                    distrust(&host);
+                }
+                let port = proxy_port();
+                if port <= 0 {
+                    return Err(first_err);
+                }
+                return match attempt(port) {
+                    Ok(v) => Ok(v),
+                    Err(e) if looks_like_proxy_failure(&e) => {
+                        reset_proxy();
+                        let fresh = proxy_port();
+                        if fresh > 0 && fresh != port {
+                            attempt(fresh)
+                        } else {
+                            Err(e)
+                        }
+                    }
+                    Err(e) => Err(e),
+                };
+            }
+        }
+    }
+    // Mode::Always
+    let port = proxy_port();
+    if port <= 0 {
+        return attempt(0);
+    }
+    match attempt(port) {
+        Ok(v) => Ok(v),
+        Err(e) if looks_like_proxy_failure(&e) => {
+            reset_proxy();
+            let fresh = proxy_port();
+            if fresh > 0 && fresh != port {
+                attempt(fresh)
+            } else {
+                Err(e)
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
 pub struct Native {
     /// The loopback lookup proxy's port when the secure lookup is on; 0 for the system's lookup.
     pub proxy_port: fn() -> i32,
@@ -158,7 +263,19 @@ impl Net for Native {
         let sent_ms = holo_ext_wasm::net::now_ms();
         #[cfg(target_os = "ios")]
         {
-            let (status, headers, body) = ffi::send(&req.method, &req.url, &hdrs, &req.body, TIMEOUT_S, MAX_BODY, (self.proxy_port)()).map_err(|e| format!("couldn't reach {host}: {e}"))?;
+            let (status, headers, body) = send_with_mode(
+                &req.url,
+                holo_securedns::mode(),
+                self.proxy_port,
+                crate::web::reset_lookup_proxy,
+                |h| {
+                    holo_securedns::shared().distrust(h);
+                },
+                |port| {
+                    ffi::send(&req.method, &req.url, &hdrs, &req.body, TIMEOUT_S, MAX_BODY, port)
+                        .map_err(|e| format!("couldn't reach {host}: {e}"))
+                },
+            )?;
             Ok(Response { status, reason: String::new(), headers, body, sent_ms, received_ms: holo_ext_wasm::net::now_ms() })
         }
         #[cfg(not(target_os = "ios"))]
@@ -172,6 +289,8 @@ impl Net for Native {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     #[test]
     fn the_native_sides_header_lines_are_read_in_pairs() {
@@ -188,6 +307,120 @@ mod tests {
         assert_eq!(split_set_cookie("only=1"), vec!["only=1"]);
         assert_eq!(split_set_cookie("x=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT"), vec!["x=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT"]);
     }
+
+    #[test]
+    fn fallback_mode_uses_direct_first_without_touching_proxy() {
+        let proxy_calls = Rc::new(RefCell::new(0));
+        let distrusted = Rc::new(RefCell::new(Vec::new()));
+        let seen_ports = Rc::new(RefCell::new(Vec::new()));
+        let pc = proxy_calls.clone();
+        let dc = distrusted.clone();
+        let sp = seen_ports.clone();
+        let r = send_with_mode(
+            "https://example.org/manga",
+            holo_securedns::Mode::Fallback,
+            || {
+                *pc.borrow_mut() += 1;
+                9001
+            },
+            || {},
+            |h| dc.borrow_mut().push(h.to_string()),
+            |port| {
+                sp.borrow_mut().push(port);
+                Ok("ok")
+            },
+        );
+        assert_eq!(r, Ok("ok"));
+        assert_eq!(*seen_ports.borrow(), vec![0]);
+        assert_eq!(*proxy_calls.borrow(), 0);
+        assert!(distrusted.borrow().is_empty());
+    }
+
+    #[test]
+    fn fallback_mode_distrusts_host_and_retries_proxy_reset_on_stale_port() {
+        let cur_port = Rc::new(RefCell::new(9001));
+        let resets = Rc::new(RefCell::new(0));
+        let distrusted = Rc::new(RefCell::new(Vec::new()));
+        let attempts = Rc::new(RefCell::new(Vec::new()));
+        let cp = cur_port.clone();
+        let cp2 = cur_port.clone();
+        let rs = resets.clone();
+        let dc = distrusted.clone();
+        let at = attempts.clone();
+        let r = send_with_mode(
+            "https://blocked.example/list",
+            holo_securedns::Mode::Fallback,
+            || *cp.borrow(),
+            || {
+                *rs.borrow_mut() += 1;
+                *cp2.borrow_mut() = 9002;
+            },
+            |h| dc.borrow_mut().push(h.to_string()),
+            |port| {
+                at.borrow_mut().push(port);
+                match port {
+                    0 => Err("couldn't reach blocked.example: NSURLErrorDomain -1004: Could not connect to the server.".into()),
+                    9001 => Err("couldn't reach blocked.example: kCFErrorDomainCFNetwork 310: There was a problem communicating with the secure web proxy server (HTTPS).".into()),
+                    9002 => Ok("recovered"),
+                    _ => Err("unexpected".into()),
+                }
+            },
+        );
+        assert_eq!(r, Ok("recovered"));
+        assert_eq!(*attempts.borrow(), vec![0, 9001, 9002]);
+        assert_eq!(distrusted.borrow().as_slice(), ["blocked.example"]);
+        assert_eq!(*resets.borrow(), 1);
+    }
+
+    #[test]
+    fn always_mode_resets_dead_proxy_and_skips_http_or_loopback() {
+        let cur_port = Rc::new(RefCell::new(9010));
+        let resets = Rc::new(RefCell::new(0));
+        let attempts = Rc::new(RefCell::new(Vec::new()));
+        let cp = cur_port.clone();
+        let cp2 = cur_port.clone();
+        let rs = resets.clone();
+        let at = attempts.clone();
+        let r = send_with_mode(
+            "https://site.example/page",
+            holo_securedns::Mode::Always,
+            || *cp.borrow(),
+            || {
+                *rs.borrow_mut() += 1;
+                *cp2.borrow_mut() = 9011;
+            },
+            |_| {},
+            |port| {
+                at.borrow_mut().push(port);
+                if port == 9010 {
+                    Err("NSURLErrorDomain -1004: Could not connect to the server.".into())
+                } else {
+                    Ok("ok")
+                }
+            },
+        );
+        assert_eq!(r, Ok("ok"));
+        assert_eq!(*attempts.borrow(), vec![9010, 9011]);
+        assert_eq!(*resets.borrow(), 1);
+
+        // Plain HTTP and loopback URLs never route through proxy even in Always mode.
+        for direct_url in ["http://site.example/ch1", "https://127.0.0.1:8765/index.json", "https://localhost:8080/a"] {
+            let mut ports = Vec::new();
+            let res = send_with_mode(
+                direct_url,
+                holo_securedns::Mode::Always,
+                || 9999,
+                || panic!("reset should not run for {direct_url}"),
+                |_| panic!("distrust should not run for {direct_url}"),
+                |p| {
+                    ports.push(p);
+                    Ok(())
+                },
+            );
+            assert_eq!(res, Ok(()));
+            assert_eq!(ports, vec![0], "unexpected proxy port for {direct_url}");
+        }
+    }
 }
 
 impl crate::download_net::Client for Native {
@@ -199,7 +432,18 @@ impl crate::download_net::Client for Native {
         }
         headers.push_str("Accept-Encoding\nidentity\n");
         #[cfg(target_os = "ios")]
-        { ffi::open(&req.url, &headers, limit, (self.proxy_port)()) }
+        {
+            send_with_mode(
+                &req.url,
+                holo_securedns::mode(),
+                self.proxy_port,
+                crate::web::reset_lookup_proxy,
+                |h| {
+                    holo_securedns::shared().distrust(h);
+                },
+                |port| ffi::open(&req.url, &headers, limit, port),
+            )
+        }
         #[cfg(not(target_os = "ios"))]
         { let _ = (headers, limit); Err("the phone's own network stack is only on the phone".into()) }
     }

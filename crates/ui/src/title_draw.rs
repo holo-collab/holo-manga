@@ -612,7 +612,7 @@ fn draw_dl_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         }
         if let Some(l) = g.lead {
             let icon = if pick { LineIcon::Select } else { LineIcon::Down };
-            glass::draw_lead_icon(batch, icon, l.x, l.y + l.h * 0.5, 22.0 * d, ink.with_alpha(alpha));
+            glass::draw_lead_icon(batch, icon, l.x + l.w * 0.5, l.y + l.h * 0.5, 22.0 * d, ink.with_alpha(alpha));
         }
         if let Some(e) = g.end {
             if sh.bar.is_some() {

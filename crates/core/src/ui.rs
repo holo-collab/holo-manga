@@ -3300,7 +3300,7 @@ impl AppState {
             ),
         };
         let cmd = AppCmd::ShowInlineSearch { show: true, focus, initial, hint: hint.to_string(), top_px, height_px, left_px, right_px };
-        if growing && !self.motion.reduced {
+        if growing && self.animate_ui() && !self.motion.reduced {
             self.search_wait = Some(cmd);
         } else {
             self.search_wait = None;
@@ -3415,6 +3415,11 @@ impl AppState {
     /// opens the box); any other way in (a page that arrives with its search applied) has the
     /// field whole at once.
     fn begin_search_motion(&mut self, tapped: bool) -> bool {
+        if !self.animate_ui() {
+            let m = &mut self.motion.search;
+            (m.x, m.v, m.to) = (1.0, 0.0, 1.0);
+            return false;
+        }
         if self.search_active || self.inline_field_rect().is_none() {
             return false;
         }
@@ -5119,6 +5124,7 @@ impl AppState {
             Screen::Main(t) => Some((*t, self.scroll_y)),
             _ => self.back_stack.iter().find_map(|(s, y)| if let Screen::Main(t) = s { Some((*t, *y)) } else { None }),
         };
+        let from_tab = self.tab_owner().or_else(|| leaving.map(|(t, _)| t));
         let same_tab = self.tab_owner() == Some(tab) && kind.is_none_or(|k| k == self.settings.media_kind);
         if let Some((t, y)) = leaving {
             let key = self.tab_scroll_key(t);
@@ -5196,7 +5202,7 @@ impl AppState {
         self.refresh_secure_screen();
         self.sync_inline_search();
         if !same_tab {
-            self.enter_tab_motion(tab);
+            self.enter_tab_motion(from_tab, tab);
         }
     }
 
@@ -7527,12 +7533,21 @@ impl AppState {
     /// Where the press light should be heading: lit while the pointer is held on a small piece of
     /// glass (Modern only).
     fn glass_press_goal(&self) -> f32 {
-        if self.modern_look() && self.touch.active && !self.touch.moved && self.press_over.is_some() { 1.0 } else { 0.0 }
+        if self.animate_ui() && self.touch.active && !self.touch.moved && self.press_over.is_some() { 1.0 } else { 0.0 }
     }
 
     /// Aims the press springs: the glass lights at once and grows 2.7% (a button) or 1% (a bar);
     /// reduced motion and the reader or player keep the light but not the growth.
     fn aim_press(&mut self) {
+        if !self.animate_ui() {
+            self.motion.press[0].x = 0.0;
+            self.motion.press[0].to = 0.0;
+            self.motion.press[0].v = 0.0;
+            self.motion.scale[0].x = 1.0;
+            self.motion.scale[0].to = 1.0;
+            self.motion.scale[0].v = 0.0;
+            return;
+        }
         let on = self.glass_press_goal();
         let grow = match self.press_over {
             Some(true) => 0.01,

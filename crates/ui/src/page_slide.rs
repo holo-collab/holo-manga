@@ -117,7 +117,7 @@ fn bar_change(batch: &mut Batch, old: &(Option<Rect>, Vec<Instance>), now: Optio
 pub(crate) fn finish(batch: &mut Batch, st: &AppState) {
     batch.mark_controls();
     let pal = palette(st);
-    if !pal.round || pal.square {
+    if !pal.round || pal.square || st.desktop {
         return;
     }
     OLD_PAGE.with(|old| match st.page_slide_now(st.width) {
@@ -197,13 +197,17 @@ mod tests {
             b.rect(control, Rgba::hex(0xffffff), 0.0);
             b
         };
+        let idx = |t: MainTab| MainTab::ALL.iter().position(|x| *x == t).unwrap();
+        let mut cur = MainTab::More;
         finish(&mut draw(), &st);
-        for to in MainTab::ALL {
+        for to in [MainTab::Browse, MainTab::More, MainTab::Library, MainTab::Updates, MainTab::History] {
+            let expected_dx = if idx(cur) > idx(to) { st.width } else { -st.width };
             st.switch_main_tab(to, &db);
+            cur = to;
             st.page_change_seen();
             let mut b = draw();
             finish(&mut b, &st);
-            let incoming = b.instances().iter().rev().find(|i| i.rect == [content.x, content.y, content.w, content.h]).unwrap();
+            let incoming = b.instances().iter().rev().find(|i| i.rect == [content.x + expected_dx, content.y, content.w, content.h]).unwrap();
             assert!(incoming.color[3] > 0.0 && incoming.color[3] < 1.0, "{to:?}: incoming content is already drawn");
             let fixed = b.instances().iter().find(|i| i.rect == [control.x, control.y, control.w, control.h]).unwrap();
             assert_eq!(fixed.color[3], 1.0, "the header and bar stay still");
@@ -212,6 +216,15 @@ mod tests {
             finish(&mut rest, &st);
             assert_eq!(rest.len(), 2, "no outgoing page or animation drawing remains");
         }
+        // Desktop produces no slide at all in Modern or Classic.
+        st.desktop = true;
+        st.switch_main_tab(MainTab::Browse, &db);
+        st.page_change_seen();
+        let mut b = draw();
+        finish(&mut b, &st);
+        assert_eq!(b.len(), 2);
+        assert_eq!(b.instances()[0].rect, [content.x, content.y, content.w, content.h]);
+        assert_eq!(b.instances()[0].color[3], 1.0);
     }
 
     #[test]

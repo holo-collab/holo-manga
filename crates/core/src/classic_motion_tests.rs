@@ -66,10 +66,33 @@ fn classic_changes_are_instant_at_every_size() {
 }
 
 #[test]
+fn desktop_changes_are_instant_in_modern_and_classic() {
+    for look in [Look::Modern, Look::Classic] {
+        for w in [691.0_f32, 880.0, 1280.0] {
+            for (name, act) in actions() {
+                let (db, mut st) = room(w.max(800.0), look, Screen::Main(MainTab::Library));
+                fit(&mut st, w);
+                st.desktop = true;
+                st.settings.reduce_motion = false;
+                st.settings.reduce_chosen = true;
+                assert!(rests(&mut st), "{look:?} {w}: at rest before {name}");
+                act(&mut st, &db);
+                assert!(!st.needs_scroll_frame(), "{look:?} {w}: {name}: desktop asks for no animation frame");
+                assert!(rests(&mut st), "{look:?} {w}: {name}: desktop is still moving after the one redraw");
+            }
+        }
+    }
+}
+
+#[test]
 fn modern_does_move_so_the_check_can_tell() {
     let mut moved = 0;
     for (name, act) in actions() {
-        let (db, mut st) = room(1280.0, Look::Modern, Screen::Main(MainTab::Library));
+        let (db, mut st) = room(412.0, Look::Modern, Screen::Main(MainTab::Library));
+        st.desktop = false;
+        st.width = 412.0 * st.density;
+        st.height = 915.0 * st.density;
+        st.set_window_width(st.width);
         st.settings.reduce_motion = false;
         st.settings.reduce_chosen = true;
         st.advance_motion_ms(1000.0);
@@ -80,7 +103,7 @@ fn modern_does_move_so_the_check_can_tell() {
             eprintln!("(Modern asks no frame for {name})");
         }
     }
-    assert!(moved >= 4, "Modern runs its springs for most of these changes ({moved})");
+    assert!(moved >= 4, "Modern runs its springs on mobile for most of these changes ({moved})");
 }
 
 #[test]

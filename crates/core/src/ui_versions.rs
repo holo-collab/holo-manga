@@ -472,7 +472,7 @@ impl AppState {
         // A list shorter than the box it opens in: the box eases down to it (at once in Classic
         // and under Reduce motion).
         if let (Some(full), Some(to)) = (full, self.jump_layout().map(|l| l.panel.h)) {
-            if to < full - 0.5 && self.shown_look() != Look::Classic && !self.reduced_motion() {
+            if to < full - 0.5 && self.animate_ui() && !self.reduced_motion() {
                 self.pick_h = Some(full);
                 self.pick_to = to;
             }
@@ -489,7 +489,7 @@ impl AppState {
     pub(crate) fn step_pick_height(&mut self, dt: f32) {
         let Some(h) = self.pick_h else { return };
         let next = self.pick_to + (h - self.pick_to) * (-14.0 * dt).exp();
-        if self.reduced_motion() || (next - self.pick_to).abs() < 0.5 {
+        if !self.animate_ui() || self.reduced_motion() || (next - self.pick_to).abs() < 0.5 {
             self.pick_h = None;
         } else {
             self.pick_h = Some(next);

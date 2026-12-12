@@ -5,8 +5,53 @@
 
 pub use holo_glass::motion::{
     bar_parts, bar_rect, lerp, menu_shape, page_slide, preset, sstep, tab_stretch, BarParts,
-    MenuShape, PageSlide, Spring, TabEnter, K, MENU_DRAWN_FROM,
+    MenuShape, PageSlide, Spring, K, MENU_DRAWN_FROM,
 };
+
+/// A mobile tab's content slides horizontally from the side of the tab left behind:
+/// `from_right == true` (e.g. More -> Browse) slides incoming content in from the right (+w -> 0)
+/// while outgoing content exits left (0 -> -w); `from_right == false` (e.g. Browse -> More)
+/// slides incoming content in from the left (-w -> 0) while outgoing exits right (0 -> +w).
+/// Driven by elapsed time so 60 Hz and 120 Hz follow the exact same curve.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TabEnter {
+    elapsed: f32,
+    /// `+1.0`: slide in from right (+dx -> 0); `-1.0`: slide in from left (-dx -> 0).
+    dir: f32,
+}
+
+impl TabEnter {
+    pub const DURATION: f32 = 0.25;
+
+    pub fn start(&mut self, from_right: bool) {
+        self.elapsed = 0.0;
+        self.dir = if from_right { 1.0 } else { -1.0 };
+    }
+    pub fn finish(&mut self) { self.elapsed = Self::DURATION; }
+    pub fn is_moving(&self) -> bool { self.elapsed < Self::DURATION }
+
+    pub fn step(&mut self, dt: f32) {
+        self.elapsed = (self.elapsed + dt.max(0.0)).min(Self::DURATION);
+        if Self::DURATION - self.elapsed < 1e-6 {
+            self.finish();
+        }
+    }
+
+    pub fn frame(&self, w: f32) -> PageSlide {
+        let t = (self.elapsed / Self::DURATION).clamp(0.0, 1.0);
+        let q = 1.0 - (1.0 - t).powi(3);
+        PageSlide {
+            old_dx: -self.dir * q * w,
+            old_a: lerp(1.0, 0.35, t),
+            new_dx: self.dir * (1.0 - q) * w,
+            new_a: lerp(0.5, 1.0, sstep(0.0, 0.6, t)),
+        }
+    }
+}
+
+impl Default for TabEnter {
+    fn default() -> Self { Self { elapsed: Self::DURATION, dir: 1.0 } }
+}
 
 /// `Motion::advance` steps real-time test spans in 60 Hz frames.
 const ADVANCE_STEP: f32 = 1.0 / 60.0;

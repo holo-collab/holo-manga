@@ -190,7 +190,7 @@ void hn_free(hn_result *r) {
 }
 - (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t didCompleteWithError:(NSError *)e {
     [self.condition lock];
-    if (e && !self.failure && !self.closed) self.failure = e.localizedDescription;
+    if (e && !self.failure && !self.closed) self.failure = [NSString stringWithFormat:@"%@ %ld: %@", e.domain, (long)e.code, e.localizedDescription];
     self.complete = YES;
     [self.condition broadcast];
     [self.condition unlock];

@@ -6,24 +6,85 @@
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::Fallback;
 
+/// A running loopback CONNECT proxy whose liveness can be checked and stopped on demand.
+pub struct ProxyHandle {
+    port: u16,
+    alive: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+}
+
+impl ProxyHandle {
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+    }
+
+    pub fn shutdown(&self) {
+        self.stop.store(true, Ordering::Release);
+        let addr = SocketAddr::from(([127, 0, 0, 1], self.port));
+        let _ = TcpStream::connect_timeout(&addr, Duration::from_millis(100));
+    }
+}
+
+/// Starts the proxy for the app's shared lookup; returns a handle to its loopback listener.
+pub fn start_managed() -> io::Result<ProxyHandle> {
+    serve_managed(TcpListener::bind("127.0.0.1:0")?, crate::shared())
+}
+
 /// Starts the proxy for the app's shared lookup; returns the loopback port.
 pub fn start() -> io::Result<u16> {
-    serve(TcpListener::bind("127.0.0.1:0")?, crate::shared())
+    start_managed().map(|h| h.port())
+}
+
+/// Serves on `listener` with `lookup`; returns a handle that reports liveness and supports clean shutdown.
+pub fn serve_managed(listener: TcpListener, lookup: &'static Fallback) -> io::Result<ProxyHandle> {
+    let port = listener.local_addr()?.port();
+    let alive = Arc::new(AtomicBool::new(true));
+    let stop = Arc::new(AtomicBool::new(false));
+    let alive_bg = alive.clone();
+    let stop_bg = stop.clone();
+    std::thread::Builder::new().name("web-proxy".into()).spawn(move || {
+        let mut consec_err = 0u32;
+        loop {
+            if stop_bg.load(Ordering::Acquire) {
+                break;
+            }
+            match listener.accept() {
+                Ok((c, _)) => {
+                    consec_err = 0;
+                    if stop_bg.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let _ = std::thread::Builder::new().name("web-proxy-conn".into()).spawn(move || handle(c, lookup));
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    consec_err += 1;
+                    if stop_bg.load(Ordering::Acquire) || consec_err >= 5 {
+                        log::warn!("web proxy accept failed ({e}); stopping listener on port {port}");
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
+        alive_bg.store(false, Ordering::Release);
+    })?;
+    Ok(ProxyHandle { port, alive, stop })
 }
 
 /// Serves on `listener` with `lookup`; returns the port. (The tests use their own lookup.)
 pub fn serve(listener: TcpListener, lookup: &'static Fallback) -> io::Result<u16> {
-    let port = listener.local_addr()?.port();
-    std::thread::Builder::new().name("web-proxy".into()).spawn(move || {
-        for c in listener.incoming().flatten() {
-            let _ = std::thread::Builder::new().name("web-proxy-conn".into()).spawn(move || handle(c, lookup));
-        }
-    })?;
-    Ok(port)
+    serve_managed(listener, lookup).map(|h| h.port())
 }
 
 fn handle(mut client: TcpStream, lookup: &Fallback) {
@@ -73,12 +134,14 @@ fn handle(mut client: TcpStream, lookup: &Fallback) {
 /// Resolves `host` and connects; when every address is refused, the lookup is told to distrust its answer and asks again once.
 fn connect(host: &str, port: u16, lookup: &Fallback) -> Option<TcpStream> {
     for attempt in 0..2 {
-        let addrs: Vec<IpAddr> = match host.parse::<IpAddr>() {
+        let mut addrs: Vec<IpAddr> = match host.parse::<IpAddr>() {
             Ok(ip) => vec![ip],
             Err(_) => lookup.lookup(host).ok()?,
         };
-        for ip in addrs {
-            if let Ok(s) = TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_secs(10)) {
+        // Prefer IPv4 first and bound total connect attempts so unreachable IPv6 addresses do not exhaust the 30s caller budget.
+        addrs.sort_by_key(|ip| ip.is_ipv6());
+        for ip in addrs.into_iter().take(4) {
+            if let Ok(s) = TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_secs(5)) {
                 return Some(s);
             }
         }
@@ -189,5 +252,28 @@ mod tests {
         assert!(ask("CONNECT nowhere.test:443 HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 502"));
         assert!(ask("GET http://site.test/ HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 405"));
         assert!(ask("CONNECT nonsense HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 400"));
+    }
+
+    #[test]
+    fn managed_proxy_serves_and_shuts_down() {
+        let s = site();
+        let handle = serve_managed(TcpListener::bind("127.0.0.1:0").unwrap(), lookup()).unwrap();
+        assert!(handle.is_alive());
+        let mut c = TcpStream::connect(("127.0.0.1", handle.port())).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        c.write_all(format!("CONNECT site.test:{s} HTTP/1.1\r\nHost: site.test:{s}\r\n\r\n").as_bytes()).unwrap();
+        let mut head = [0u8; 39];
+        c.read_exact(&mut head).unwrap();
+        assert!(String::from_utf8_lossy(&head).starts_with("HTTP/1.1 200"));
+        drop(c);
+
+        handle.shutdown();
+        for _ in 0..50 {
+            if !handle.is_alive() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!handle.is_alive(), "proxy listener did not mark itself stopped within 500ms");
     }
 }

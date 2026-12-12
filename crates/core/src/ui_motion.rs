@@ -30,6 +30,12 @@ pub struct PageGo {
 }
 
 impl AppState {
+    /// Whether UI springs and transitions animate: Modern on mobile/touch devices only.
+    /// Classic and all Desktop platforms (both Modern and Classic) settle UI changes instantly.
+    pub fn animate_ui(&self) -> bool {
+        self.modern_look() && !self.desktop
+    }
+
     fn finish_page_motion(&mut self) {
         self.motion.page.x = self.motion.page.to;
         self.motion.page.v = 0.0;
@@ -38,27 +44,29 @@ impl AppState {
 
     /// A phone tab press has already restored its content. Record that page now so a kept
     /// subpage does not also start the ordinary navigation slide on the next draw.
-    pub(crate) fn enter_tab_motion(&mut self, tab: MainTab) {
-        if self.desktop || self.is_unfolded_wide() || self.big_on() {
+    pub(crate) fn enter_tab_motion(&mut self, from: Option<MainTab>, tab: MainTab) {
+        if !self.animate_ui() || self.is_unfolded_wide() || self.big_on() {
             return;
         }
         let seen = self.page_seen.is_some();
         let main = matches!(self.screen, Screen::Main(_));
         self.page_seen = Some((page_key(&self.screen), main, false));
         self.finish_page_motion();
-        if seen && self.modern_look() && !self.reduced_motion() {
-            self.motion.tab_enter.start();
-            log::debug!("tab enter motion started: {} dissolve", tab.label());
+        if seen && self.animate_ui() && !self.reduced_motion() {
+            let idx = |t: MainTab| MainTab::ALL.iter().position(|x| *x == t).unwrap_or(0);
+            let from_right = from.is_some_and(|f| idx(f) > idx(tab));
+            self.motion.tab_enter.start(from_right);
+            log::debug!("tab enter motion started: {} slide from {}", tab.label(), if from_right { "right" } else { "left" });
         }
     }
 
     /// Told by the drawing at the start of every frame: has the page changed since the last
     /// one? If a slide is due, starts it and says which way. Tab presses start their own
-    /// dissolve after restoring content (`enter_tab_motion`). Not for the reader, the player
-    /// or the first-start pages, and never in Classic or with Reduce motion.
+    /// slide after restoring content (`enter_tab_motion`). Not for the reader, the player
+    /// or the first-start pages, and never on Desktop, in Classic, or with Reduce motion.
     pub fn page_change_seen(&mut self) -> Option<PageGo> {
-        let reduced = self.reduced_motion();
-        if reduced {
+        let no_anim = !self.animate_ui() || self.reduced_motion();
+        if no_anim {
             self.finish_page_motion();
         }
         let key = page_key(&self.screen);
@@ -69,7 +77,7 @@ impl AppState {
         if prev.0 != key {
             self.motion.tab_enter.finish();
         }
-        if prev.0 == key || !self.modern_look() || reduced || prev.2 || plain || (prev.1 && main) {
+        if prev.0 == key || no_anim || prev.2 || plain || (prev.1 && main) {
             return None;
         }
         let back = if main { true } else if prev.1 { false } else { hint };
@@ -85,11 +93,11 @@ impl AppState {
     /// Where the two pages are while one replaces the other, for a page `w` wide; None when no
     /// slide is under way.
     pub fn page_slide_now(&self, w: f32) -> Option<motion::PageSlide> {
-        if !self.modern_look() || self.reduced_motion() {
+        if !self.animate_ui() || self.reduced_motion() {
             return None;
         }
         if self.motion.tab_enter.is_moving() {
-            return Some(self.motion.tab_enter.frame());
+            return Some(self.motion.tab_enter.frame(w));
         }
         if !self.motion.page.is_moving() {
             return None;
@@ -100,7 +108,7 @@ impl AppState {
     /// How far the page change has come (0 just begun, 1 done), for what moves with it; 1 when
     /// no change is under way or Reduce motion asks for a plain swap.
     pub fn page_change_progress(&self) -> f32 {
-        if !self.modern_look() || !self.motion.page.is_moving() || self.reduced_motion() {
+        if !self.animate_ui() || !self.motion.page.is_moving() || self.reduced_motion() {
             return 1.0;
         }
         self.motion.page.x.clamp(0.0, 1.0)
@@ -109,7 +117,7 @@ impl AppState {
     /// How formed the header's Back button is: it forms in place as a page opens from a main
     /// page and dissolves as it goes back to one (the page keeps its own button otherwise).
     pub fn back_form(&self) -> f32 {
-        if !self.modern_look() || self.reduced_motion() || !self.motion.page.is_moving() {
+        if !self.animate_ui() || self.reduced_motion() || !self.motion.page.is_moving() {
             return 1.0;
         }
         let q = self.motion.page.x.clamp(0.0, 1.0);
@@ -170,25 +178,25 @@ impl AppState {
     /// How far the sheet or dialog has come (0 gone, 1 whole). Reduced motion's spring has no
     /// bounce, and the drawing only fades.
     pub fn overlay_form(&self) -> f32 {
-        if !self.modern_look() { return if self.overlay_open() { 1.0 } else { 0.0 } }
+        if !self.animate_ui() { return self.overlay_goal() }
         self.motion.sheet.x.clamp(0.0, 1.0)
     }
 
     /// How far the message pill has formed (0 gone, 1 whole).
     pub fn toast_form(&self) -> f32 {
-        if !self.modern_look() { return if self.active_toast().is_some() { 1.0 } else { 0.0 } }
+        if !self.animate_ui() { return self.toast_goal() }
         self.motion.toast.x.clamp(0.0, 1.0)
     }
 
-    /// How far the reader's or the player's bars have formed (0 gone, 1 whole). Classic cuts.
+    /// How far the reader's or the player's bars have formed (0 gone, 1 whole). Classic and Desktop cut.
     pub fn bars_form(&self) -> f32 {
-        if !self.modern_look() { return self.bars_goal() }
+        if !self.animate_ui() { return self.bars_goal() }
         self.motion.bars.x.clamp(0.0, 1.0)
     }
 
-    /// How far the "Checking N of M" pill has formed (0 gone, 1 whole). Classic cuts.
+    /// How far the "Checking N of M" pill has formed (0 gone, 1 whole). Classic and Desktop cut.
     pub fn library_pill_form(&self) -> f32 {
-        if !self.modern_look() { return self.lib_pill_goal() }
+        if !self.animate_ui() { return self.lib_pill_goal() }
         self.motion.lib_pill.x.clamp(0.0, 1.0)
     }
 
@@ -240,11 +248,11 @@ impl AppState {
     /// are stepped; cheap and idempotent. In Classic every spring is put on its target at once.
     pub(crate) fn aim_motion(&mut self) {
         self.motion.reduced = self.reduced_motion();
-        let live = self.modern_look();
+        let live = self.animate_ui();
         if self.motion.reduced {
             self.finish_page_motion();
         }
-        if !live || self.motion.reduced || self.desktop || self.is_unfolded_wide() || self.big_on() {
+        if !live || self.motion.reduced || self.is_unfolded_wide() || self.big_on() {
             self.motion.tab_enter.finish();
         }
         if live {
@@ -309,29 +317,44 @@ impl AppState {
         } else if mg != self.motion.mini.to {
             self.motion.mini.go(mg);
         }
-        // Classic: every change is instant. Each spring is on its target at once, so nothing is
-        // left moving and no further frame is asked for.
+        // Classic and Desktop: every change is instant. Each spring is on its target at once,
+        // so nothing is left moving and no further frame is asked for.
         if !live {
             let m = &mut self.motion;
+            m.swap.to = 1.0;
             for sp in [&mut m.menu, &mut m.pop, &mut m.swap, &mut m.tab_x, &mut m.mini, &mut m.sheet, &mut m.toast, &mut m.bars, &mut m.lib_pill, &mut m.search, &mut m.pick, &mut m.page] {
                 sp.x = sp.to;
                 sp.v = 0.0;
             }
+            for sp in [&mut m.hover_in, &mut m.hover_out].into_iter().chain(m.press.iter_mut()) {
+                sp.x = 0.0;
+                sp.to = 0.0;
+                sp.v = 0.0;
+            }
+            for sp in m.scale.iter_mut() {
+                sp.x = 1.0;
+                sp.to = 1.0;
+                sp.v = 0.0;
+            }
             self.menu_ghost = None;
             self.pop_ghost = None;
+            self.pop_swap_prev = None;
+            self.pick_h = None;
+            self.hover_left = None;
+            self.hover_shown = None;
         }
-        if self.search_wait.is_some() && (self.motion.search.x >= 0.55 || self.motion.reduced || !self.search_active) {
+        if self.search_wait.is_some() && (!live || self.motion.search.x >= 0.55 || self.motion.reduced || !self.search_active) {
             if let Some(c) = self.search_wait.take().filter(|_| self.search_active) {
                 self.cmds.push(c);
             }
         }
     }
 
-    /// Called by the drawing before each frame: in Classic nothing moves between two states, so
-    /// every spring is put on its target now (one pass, no further frame asked for). Modern's
-    /// springs are stepped by the host's frames as before.
+    /// Called by the drawing before each frame: in Classic and on Desktop nothing moves between
+    /// two states, so every spring is put on its target now (one pass, no further frame asked for).
+    /// Mobile Modern's springs are stepped by the host's frames as before.
     pub fn settle_instantly(&mut self) {
-        if !self.modern_look() {
+        if !self.animate_ui() {
             self.aim_motion();
         }
     }
@@ -345,7 +368,7 @@ impl AppState {
 
     /// Some spring is not yet aimed at where it should go, so a frame is due to start it.
     pub(crate) fn motion_goals_pending(&self) -> bool {
-        if !self.modern_look() {
+        if !self.animate_ui() {
             return false;
         }
         self.menu_goal() != self.motion.menu.to
@@ -404,7 +427,8 @@ impl AppState {
         let d = self.density;
         let a = [v.anchor.x, v.anchor.y, v.anchor.w, v.anchor.h];
         let t = [v.rect.x, v.rect.y, v.rect.w, v.rect.h];
-        menu_shape(self.motion.menu.x, self.motion.reduced, a, v.anchor.h * 0.5, t, glass_parts::MENU_GROWN_R_DP * d)
+        let m = if self.animate_ui() { self.motion.menu.x } else { self.menu_goal() };
+        menu_shape(m, self.motion.reduced, a, v.anchor.h * 0.5, t, glass_parts::MENU_GROWN_R_DP * d)
     }
 
     /// The mouse light on a line of the glass menu: where it is drawn and how strongly. It
@@ -417,7 +441,7 @@ impl AppState {
             return lit;
         }
         let Some(v) = self.title_menu_view() else { return (rect, 1.0) };
-        if !self.modern_look() || self.motion.reduced || !v.rows.iter().any(|(r, _)| *r == rect) {
+        if !self.animate_ui() || self.motion.reduced || !v.rows.iter().any(|(r, _)| *r == rect) {
             return (rect, 1.0);
         }
         let sh = self.title_menu_shape(&v);
@@ -437,7 +461,7 @@ impl AppState {
     /// nothing on it is lit; the controls that stay still (the side panel, the header, the tab
     /// bar) are lit throughout. Once everything has settled the light eases in as usual.
     pub fn hover_light_allowed(&self, rect: Rect) -> bool {
-        if !self.modern_look() {
+        if !self.animate_ui() {
             return true;
         }
         let sliding = self.page_slide_now(self.width).is_some();
@@ -474,12 +498,13 @@ impl AppState {
         if !self.modern_look() || !from_more {
             return 1.0;
         }
-        1.0 - motion::sstep(0.0, 0.35, self.motion.menu.x)
+        let m = if self.animate_ui() { self.motion.menu.x } else { self.menu_goal() };
+        1.0 - motion::sstep(0.0, 0.35, m)
     }
 
     /// Closes the open list, keeping its picture so it can shrink back into its button.
     pub(crate) fn close_title_menu_animated(&mut self) {
-        if self.modern_look() && self.menu_goal() > 0.5 {
+        if self.animate_ui() && self.menu_goal() > 0.5 {
             self.menu_ghost = self.title_menu_view();
         }
         self.title_menu = None;
@@ -492,13 +517,13 @@ impl AppState {
     /// How far the bar has shrunk (0 whole, 1 to the current tab). Reduced motion has none in
     /// between.
     pub fn bar_morph(&self) -> f32 {
-        if self.motion.reduced { self.mini_goal() } else { self.motion.mini.x.clamp(-0.05, 1.05) }
+        if !self.animate_ui() || self.motion.reduced { self.mini_goal() } else { self.motion.mini.x.clamp(-0.05, 1.05) }
     }
 
     /// The bar as drawn this frame, between the whole bar and the shrunk one.
     pub fn nav_bar_drawn_rect(&self) -> Rect {
         let (f, m) = (self.full_bar_rect(), self.mini_bar_rect());
-        let r = bar_rect(self.bar_morph(), [f.x, f.y, f.w, f.h], [m.x, m.y, m.w, m.h], self.motion.reduced);
+        let r = bar_rect(self.bar_morph(), [f.x, f.y, f.w, f.h], [m.x, m.y, m.w, m.h], !self.animate_ui() || self.motion.reduced);
         Rect::new(r[0], r[1], r[2], r[3])
     }
 
@@ -506,7 +531,7 @@ impl AppState {
     /// third). Reduced motion has it on its tab.
     pub fn tab_mark_place(&self) -> f32 {
         match self.tab_goal() {
-            Some(_) if !self.motion.reduced => self.motion.tab_x.x,
+            Some(_) if self.animate_ui() && !self.motion.reduced => self.motion.tab_x.x,
             Some(g) => g,
             None => 0.0,
         }
@@ -514,13 +539,13 @@ impl AppState {
 
     /// The mark is on its way to another tab.
     pub fn tab_mark_travelling(&self) -> bool {
-        !self.motion.reduced && self.motion.tab_x.is_moving()
+        self.animate_ui() && !self.motion.reduced && self.motion.tab_x.is_moving()
     }
 
     /// How far the mark is stretched while it travels, in dp (`item_w` is a tab's width in
     /// dp).
     pub fn tab_mark_stretch_dp(&self, item_w_dp: f32) -> f32 {
-        motion::tab_stretch(self.motion.tab_x.v * item_w_dp, self.motion.reduced)
+        if !self.animate_ui() { 0.0 } else { motion::tab_stretch(self.motion.tab_x.v * item_w_dp, self.motion.reduced) }
     }
 
     // ---- a mouse ----

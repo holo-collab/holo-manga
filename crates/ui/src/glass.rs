@@ -531,9 +531,23 @@ pub(crate) fn round_icons() -> bool {
     ROUND_ICONS.with(|c| c.get())
 }
 
-/// A row's lead icon: its ink starts at `left` (the row's inset), whatever the icon's width.
-pub(crate) fn draw_lead_icon(batch: &mut Batch, icon: LineIcon, left: f32, cy: f32, size: f32, col: Rgba) {
-    holo_glass::icons::draw_lead_icon(batch, icon, left, cy, size, col, round_icons());
+fn snap_ink_centre_x(batch: &mut Batch, from: usize, cx: f32) {
+    let mut span: Option<(f32, f32)> = None;
+    for i in &batch.instances()[from.min(batch.len())..] {
+        let (l, r) = (i.rect[0], i.rect[0] + i.rect[2]);
+        span = Some(span.map_or((l, r), |(a, b)| (a.min(l), b.max(r))));
+    }
+    if let Some((l, r)) = span {
+        batch.shift_x(from, cx - (l + r) * 0.5);
+    }
+}
+
+/// A row's lead icon: scaled to the shared lead ink height and centred on `(cx, cy)` so
+/// narrow icons (such as `PhoneDown`) line up straight with wider icons in the same column.
+pub(crate) fn draw_lead_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32, size: f32, col: Rgba) {
+    let from = batch.len();
+    holo_glass::icons::draw_lead_icon(batch, icon, cx - size * 0.5, cy, size, col, round_icons());
+    snap_ink_centre_x(batch, from, cx);
 }
 
 /// A row's end icon: its ink ends at `right` (the card's inset), whatever the icon's width.

@@ -59,7 +59,7 @@ fn run(layer: &'static std::thread::LocalKey<RefCell<Layer>>, batch: &mut Batch,
 /// leaves the same way.
 pub(crate) fn finish_library_pill(batch: &mut Batch, st: &AppState, from: usize, to: usize) {
     let pal = palette(st);
-    if !pal.round || pal.square {
+    if !pal.round || pal.square || st.desktop {
         return;
     }
     run(&LIBRARY_PILL, batch, st, from, to, st.library_pill_form(), true);
@@ -70,7 +70,7 @@ pub(crate) fn finish_library_pill(batch: &mut Batch, st: &AppState, from: usize,
 /// goes first so the places stay true.
 pub(crate) fn finish(batch: &mut Batch, st: &AppState, over: (usize, usize), pill: (usize, usize)) {
     let pal = palette(st);
-    if !pal.round || pal.square {
+    if !pal.round || pal.square || st.desktop {
         return;
     }
     run(&PILL, batch, st, pill.0, pill.1, st.toast_form(), true);

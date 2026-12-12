@@ -134,7 +134,7 @@ impl AppState {
     /// How far the inline search's field has grown out of the search button, 0..1 (1 when it
     /// is simply there: Classic, Frosted glass off, the Search page's own field).
     pub fn search_morph(&self) -> f32 {
-        if self.inline_field_rect().is_none() {
+        if !self.animate_ui() || self.inline_field_rect().is_none() {
             return if self.search_active { 1.0 } else { 0.0 };
         }
         self.motion.search.x.clamp(0.0, 1.05)

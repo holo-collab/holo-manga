@@ -575,7 +575,7 @@ pub(crate) fn draw_more_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
                 }
                 let g = AppState::more_list_grid(rc, gp::RowEnd::None, d);
                 if let Some(l) = g.lead {
-                    glass::draw_lead_icon(batch, section_line_icon(sec), l.x, l.y + l.h * 0.5, 24.0 * d, accent);
+                    glass::draw_lead_icon(batch, section_line_icon(sec), l.x + l.w * 0.5, l.y + l.h * 0.5, 24.0 * d, accent);
                 }
                 let em = pal.px(Role::RowTitle, d);
                 r.text(gl, batch, sec.title(), g.text_x, label_baseline(rc.y, rc.h, em), em, g.text_w, ink, pal.weight(Role::RowTitle));

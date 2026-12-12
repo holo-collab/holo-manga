@@ -66,7 +66,11 @@ fn the_library_sheet_grows_out_of_the_filter_button_and_shrinks_back() {
         let v = st.pop_view().expect("the sheet is a glass panel in Modern with Frosted glass on");
         assert_eq!(v.panel, Some(PanelKind::Library));
         assert_eq!(v.source, button, "it grows out of the filter button");
-        assert_eq!(shape_box(&st.pop_shape(&v)), box_of(button), "first frame: the button");
+        if phone {
+            assert_eq!(shape_box(&st.pop_shape(&v)), box_of(button), "first frame: the button");
+        } else {
+            assert_eq!(shape_box(&st.pop_shape(&v)), box_of(v.rect), "desktop opens at full size immediately");
+        }
         assert!(!v.dim, "a list that hangs from a button does not dim the page");
         run_to_rest(&mut st);
         assert_eq!(shape_box(&st.pop_shape(&v)), box_of(v.rect), "last frame: the panel");
@@ -82,16 +86,21 @@ fn the_library_sheet_grows_out_of_the_filter_button_and_shrinks_back() {
             assert!(v.rect.y >= button.y + button.h - 0.5 && v.rect.y - (button.y + button.h) < 16.0 * st.density, "just under the button: {:?} against {button:?}", v.rect);
         }
         assert!(v.rect.y >= st.top_ins, "below the top: {:?}", v.rect);
-        // Back shrinks it into the button again.
         st.handle_back(&db);
         assert!(!st.lib_sheet_open);
-        let g = st.pop_view().expect("still drawn while it shrinks");
-        assert_eq!(g.rect, v.rect);
-        st.advance_motion_ms(60.0);
-        let mid = st.pop_shape(&g);
-        assert!(mid.w < v.rect.w && mid.h < v.rect.h, "shrinking");
-        run_to_rest(&mut st);
-        assert!(st.pop_view().is_none(), "gone when it has come home");
+        if phone {
+            // Back shrinks it into the button on mobile.
+            let g = st.pop_view().expect("still drawn while it shrinks");
+            assert_eq!(g.rect, v.rect);
+            st.advance_motion_ms(60.0);
+            let mid = st.pop_shape(&g);
+            assert!(mid.w < v.rect.w && mid.h < v.rect.h, "shrinking");
+            run_to_rest(&mut st);
+            assert!(st.pop_view().is_none(), "gone when it has come home");
+        } else {
+            assert!(st.pop_view().is_none(), "desktop closes instantly with no shrink ghost");
+            assert!(!st.needs_scroll_frame());
+        }
     }
 }
 

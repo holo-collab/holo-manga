@@ -9,7 +9,10 @@ mod fallback;
 mod proxy;
 mod wire;
 
-pub use proxy::{serve as serve_proxy, start as start_proxy};
+pub use proxy::{
+    ProxyHandle, serve as serve_proxy, serve_managed as serve_managed_proxy, start as start_proxy,
+    start_managed as start_managed_proxy,
+};
 
 pub use fallback::{Fallback, Mode, Provider};
 
