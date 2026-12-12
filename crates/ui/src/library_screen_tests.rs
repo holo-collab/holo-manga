@@ -385,3 +385,31 @@ fn the_checking_pill_does_not_ask_for_a_frame_every_refresh() {
         }
     }
 }
+
+#[test]
+fn covers_draw_before_first_backdrop_capture_even_with_frosted_chips_visible() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    let (_db, mut st) = state(21, true, Look::Modern);
+    st.categories = vec![manga_core::model::Category { id: 100, name: "Reading".into(), sort_order: 0 }];
+    st.settings.frosted_glass = true;
+    paint_covers(&gl, &mut r, &st);
+    let mut batch = Batch::new();
+    draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+    let ordered = batch.in_draw_order();
+    let items = ordered.as_deref().unwrap_or(batch.instances());
+    let first_backdrop = items
+        .iter()
+        .position(manga_platform::render::needs_backdrop)
+        .expect("floating bar needs backdrop");
+    let last_cover = items
+        .iter()
+        .rposition(|i| i.params[3] == manga_draw::batch::KIND_IMAGE)
+        .expect("library covers drawn");
+    assert!(
+        last_cover < first_backdrop,
+        "covers must draw before first glass/frost capture ({last_cover} vs {first_backdrop})"
+    );
+}

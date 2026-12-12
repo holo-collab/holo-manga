@@ -145,12 +145,6 @@ pub(crate) fn draw_flow(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let view_h = (st.bottom_bar_top() - top).max(1.0);
     // Pinned, the switch and the chips are drawn with the header (see `draw_pinned`).
     let pinned = st.top_pinned();
-    if !pinned && f.switch.is_some_and(|s| s.y + s.h > 0.0) {
-        draw_media_switch(gl, r, batch, st);
-    }
-    if !pinned && f.chips.is_some_and(|c| c.y + c.h + 6.0 * d > 0.0) {
-        draw_category_strip(gl, r, batch, st);
-    }
     for (note, rect) in f.notes.iter().flatten() {
         if rect.y + rect.h > 0.0 {
             draw_note_line(gl, r, batch, st, pal, *note, *rect);
@@ -173,6 +167,14 @@ pub(crate) fn draw_flow(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     } else {
         let comfortable = st.library_comfortable();
         draw_manga_grid(gl, r, batch, st, &items, top, view_h, false, comfortable);
+    }
+    // Drawn after covers/list so any frosted category chip does not trigger backdrop capture
+    // before the grid renders (otherwise the floating bottom bar captures plain background).
+    if !pinned && f.switch.is_some_and(|s| s.y + s.h > 0.0) {
+        draw_media_switch(gl, r, batch, st);
+    }
+    if !pinned && f.chips.is_some_and(|c| c.y + c.h + 6.0 * d > 0.0) {
+        draw_category_strip(gl, r, batch, st);
     }
 }
 
