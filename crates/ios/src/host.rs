@@ -203,7 +203,7 @@ impl Host {
         let sharp_say = say.clone();
         let translator = crate::translator::Translator::new(&paths.data, &paths.downloads(), say);
         let sharpen = holo_sharpen::Worker::start(move |d| sharp_say(Msg::Sharpened(d)));
-        Host { shared, lists: Pool::new(3, "lists"), images: Pool::new(4, "images"), downloads: Pool::new(2, "downloads"), got, translator, sharpen, db_worker: None }
+        Host { shared, lists: Pool::new(4, "lists"), images: Pool::new(4, "images"), downloads: Pool::new(2, "downloads"), got, translator, sharpen, db_worker: None }
     }
 
     /// Starts the dedicated SQLite worker thread when the library is on disk.
