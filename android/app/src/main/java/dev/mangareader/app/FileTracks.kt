@@ -103,13 +103,13 @@ object FileTracks {
             .filter { it.isNotEmpty() && !isAssDrawingLine(it) }
             .distinct()
             .toList()
-        // ASS karaoke templates emit one Cue per syllable/letter (`hi`, `se`, `ru`, ...).
-        // When a single CueGroup has 3+ short no-space fragments, drop them so the full lines stay readable.
+        // ASS karaoke templates emit one Cue per syllable/letter (`hi`, `se`, `ru`, `K`, `a`, ...).
+        // Drop short no-space fragments when 3+ appear, or 1-2 letter fragments alongside a full sentence.
         val shortFragments = lines.count { it.length <= 4 && it.none(Char::isWhitespace) }
-        val kept = if (shortFragments >= 3) {
-            lines.filterNot { it.length <= 4 && it.none(Char::isWhitespace) }
-        } else {
-            lines
+        val hasSentence = lines.any { it.any(Char::isWhitespace) }
+        val kept = lines.filterNot { line ->
+            (shortFragments >= 3 && line.length <= 4 && line.none(Char::isWhitespace)) ||
+                (hasSentence && line.length <= 2 && line.all(Char::isLetter))
         }
         return kept.joinToString("\n")
     }

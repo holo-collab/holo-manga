@@ -114,6 +114,10 @@ class FileTracksTest {
             "hiseru garou no jiyuu wo",
             FileTracks.cueText(listOf("hiseru garou no jiyuu wo", "hi", "se", "ru", "rou", "S")),
         )
+        assertEquals(
+            "Peace of the cattle,\nachiku no annei",
+            FileTracks.cueText(listOf("Peace of the cattle,", "achiku no annei", "a", "K")),
+        )
     }
 
     @Test
