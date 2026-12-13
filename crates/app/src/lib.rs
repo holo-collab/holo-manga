@@ -70,6 +70,8 @@ enum Msg {
     FileTracks(String),
     /// The text of the subtitle cue on screen ("" for none), from the player.
     CueText(String),
+    /// A picture subtitle cue (PGS/VobSub/DVB) in premultiplied RGBA, or `w == 0` to clear.
+    CueBitmap { w: u32, h: u32, rgba: Vec<u8> },
     PipMode(bool),
     #[cfg(feature = "av1")]
     Av1Mode(bool),
@@ -311,6 +313,7 @@ fn msg_kind(m: &Msg) -> &'static str {
         Msg::SubtitleLoaded { .. } => "SubtitleLoaded",
         Msg::FileTracks { .. } => "FileTracks",
         Msg::CueText { .. } => "CueText",
+        Msg::CueBitmap { .. } => "CueBitmap",
         Msg::PipMode { .. } => "PipMode",
         #[cfg(feature = "av1")]
         Msg::Av1Mode { .. } => "Av1Mode",
@@ -585,6 +588,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     // The document was just replaced: the compositor lets go of what it kept for the old one.
     let mut new_sub_doc = false;
     let mut sub_anchor: (i64, std::time::Instant) = (0, std::time::Instant::now());
+    let mut cue_bitmap: Option<(u32, u32, Vec<u8>, bool)> = None;
     let mut st_matrix = [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
     // Anime4K upscaler: built on first use; runs once per new frame.
     #[cfg(feature = "video-upscale")]
@@ -907,7 +911,22 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     dirty = true;
                 }
                 Msg::CueText(text) => {
+                    if !text.is_empty() {
+                        cue_bitmap = None;
+                    }
                     state.on_cue_text(Some(text));
+                    dirty = true;
+                }
+                Msg::CueBitmap { w, h, rgba } => {
+                    if w == 0 || h == 0 || rgba.is_empty() {
+                        cue_bitmap = None;
+                        if let Some(vp) = video_pass.as_mut() {
+                            vp.clear_subtitle();
+                        }
+                    } else {
+                        state.on_cue_text(None);
+                        cue_bitmap = Some((w, h, rgba, true));
+                    }
                     dirty = true;
                 }
                 Msg::HosterLoaded { token, json, error } => {
@@ -1629,7 +1648,13 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                                 None => holo_media::ass::SubtitleDoc::default(),
                             }));
                         }
-                        if p.sub_text.is_some()
+                        if let Some((bw, bh, ref rgba, ref mut upload)) = cue_bitmap {
+                            if *upload {
+                                vp.upload_subtitle(g.gl(), bw, bh, rgba);
+                                *upload = false;
+                            }
+                            vp.draw_subtitle(g.gl(), rect, screen);
+                        } else if p.sub_text.is_some()
                             && let Some((_, doc)) = sub_doc.as_ref()
                         {
                             if sub_anchor.0 != p.position_ms {
@@ -3600,6 +3625,21 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeFileTracks(mu
 pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeCueText(mut env: EnvUnowned<'_>, _cls: JClass<'_>, text: JString<'_>) {
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         send(Msg::CueText(jstr(env, &text)));
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeCueBitmap(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    w: jint,
+    h: jint,
+    rgba: JByteArray<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let bytes = if rgba.is_null() { Vec::new() } else { env.convert_byte_array(&rgba)? };
+        send(Msg::CueBitmap { w: w.max(0) as u32, h: h.max(0) as u32, rgba: bytes });
         Ok(())
     });
 }

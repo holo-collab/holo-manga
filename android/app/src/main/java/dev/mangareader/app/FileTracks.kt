@@ -32,13 +32,8 @@ object FileTracks {
      */
     fun listable(t: Raw): Boolean = t.kind == SUB || t.supported
 
-    /** The app draws text only: a picture subtitle (PGS, VobSub, DVB) or a track the phone cannot read is not shown. */
-    fun canShow(t: Raw): Boolean = when (t.kind) {
-        SUB -> t.supported && t.mime !in PICTURE_SUBTITLES && t.codecs !in PICTURE_SUBTITLES
-        else -> t.supported
-    }
-
-    private val PICTURE_SUBTITLES = setOf("application/pgs", "application/dvbsubs", "application/vobsub")
+    /** Picture subtitles (PGS, VobSub, DVB) and text subtitles are all rendered by the app. */
+    fun canShow(t: Raw): Boolean = t.supported
 
     /** A track's number: its group, and its place in it (a group holds fewer than 100). */
     fun id(group: Int, track: Int): Long = group * 100L + track

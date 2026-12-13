@@ -1,6 +1,9 @@
 package dev.mangareader.app
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.RectF
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.graphics.SurfaceTexture
@@ -11,20 +14,27 @@ import android.util.Log
 import android.view.Surface
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.util.Consumer
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.text.CuesWithTiming
+import androidx.media3.extractor.text.DefaultSubtitleParserFactory
+import androidx.media3.extractor.text.SubtitleParser
+import androidx.media3.extractor.text.ssa.SsaParser
 
 /**
  * The anime player's engine: Media3 ExoPlayer decoding in hardware into a
@@ -46,6 +56,8 @@ class PlayerHost(
     private val onFileTracks: (String) -> Unit = {},
     /** The text of the subtitle cue on screen, "" when there is none. The app draws it itself. */
     private val onCue: (String) -> Unit = {},
+    /** Picture subtitle cue (PGS/VobSub/DVB) in premultiplied RGBA, or `(0, 0, empty)` to clear. */
+    private val onCueBitmap: (Int, Int, ByteArray) -> Unit = { _, _, _ -> },
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val frameThread = HandlerThread("holo-video-frames").apply { start() }
@@ -63,6 +75,10 @@ class PlayerHost(
     /** The software AV1 player, once this video needed it. */
     private var av1: Av1FallbackPlayer? = null
     private var av1Tried = false
+    @Volatile private var rawAssHeader: String = DEFAULT_ASS_HEADER
+    @Volatile private var rawAssFieldCount: Int = 9
+    private val rawCueStartMs = HashMap<String, Long>()
+    private var hadBitmapCue = false
     private val probeThread = HandlerThread("holo-av1-probe").apply { start() }
     private val probeHandler = Handler(probeThread.looper)
 
@@ -129,7 +145,7 @@ class PlayerHost(
         // The Torrentio add-on's own address (this phone): a part of the video that has not arrived yet is
         // waited for, so the read limit is long (the default few seconds would call a slow swarm a failure).
         // Also keep a larger ExoPlayer buffer ahead so brief peer stalls do not interrupt playback.
-        if (TorrentioRoute.of(context).ownsUrl(url)) {
+        val dataSourceFactory = if (TorrentioRoute.of(context).ownsUrl(url)) {
             val http = DefaultHttpDataSource.Factory()
                 .setConnectTimeoutMs(10_000)
                 .setReadTimeoutMs(TorrentioRoute.READ_LIMIT_MS)
@@ -137,10 +153,18 @@ class PlayerHost(
                 .setBufferDurationsMs(30_000, 120_000, 2_500, 8_000)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
-            builder
-                .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http)))
-                .setLoadControl(loadControl)
+            builder.setLoadControl(loadControl)
+            DefaultDataSource.Factory(context, http)
+        } else {
+            DefaultDataSource.Factory(context)
         }
+        builder.setMediaSourceFactory(
+            DefaultMediaSourceFactory(dataSourceFactory)
+                .setSubtitleParserFactory(RawSsaSubtitleParserFactory()),
+        )
+        rawAssHeader = DEFAULT_ASS_HEADER
+        rawCueStartMs.clear()
+        hadBitmapCue = false
         val p = builder.build()
         player = p
         // The player does not manage the sound focus itself: [CallFocusRule] decides, so a video call
@@ -185,11 +209,34 @@ class PlayerHost(
             }
 
             override fun onCues(cueGroup: CueGroup) {
-                if (player === p) {
-                    val text = FileTracks.cueText(cueGroup.cues.map { if (it.bitmap == null) it.text else null })
-                    Log.d(TAG, "cue at ${p.currentPosition} ms: ${text.length} characters")
-                    onCue(text)
+                if (player !== p) return
+                val bitmaps = cueGroup.cues.filter { it.bitmap != null }
+                if (bitmaps.isNotEmpty()) {
+                    rawCueStartMs.clear()
+                    val (bw, bh, rgba) = renderBitmapCues(bitmaps)
+                    hadBitmapCue = true
+                    onCueBitmap(bw, bh, rgba)
+                    return
                 }
+                if (hadBitmapCue) {
+                    hadBitmapCue = false
+                    onCueBitmap(0, 0, ByteArray(0))
+                }
+                val rawLines = cueGroup.cues.mapNotNull {
+                    val s = it.text?.toString()
+                    if (s != null && s.startsWith(RAW_ASS_TAG)) s.removePrefix(RAW_ASS_TAG) else null
+                }
+                if (rawLines.isNotEmpty()) {
+                    report(p)
+                    val nowMs = p.currentPosition.coerceAtLeast(0L)
+                    rawCueStartMs.keys.retainAll(rawLines.toSet())
+                    val doc = buildAssDoc(rawAssHeader, rawAssFieldCount, rawLines, nowMs, rawCueStartMs)
+                    onCue(doc)
+                    return
+                }
+                rawCueStartMs.clear()
+                val text = FileTracks.cueText(cueGroup.cues.map { if (it.bitmap == null) it.text else null })
+                onCue(text)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -460,8 +507,161 @@ class PlayerHost(
         p?.release()
     }
 
+    private inner class RawSsaSubtitleParserFactory : SubtitleParser.Factory {
+        private val delegate = DefaultSubtitleParserFactory()
+
+        override fun supportsFormat(format: Format): Boolean = delegate.supportsFormat(format)
+
+        override fun getCueReplacementBehavior(format: Format): Int = delegate.getCueReplacementBehavior(format)
+
+        override fun create(format: Format): SubtitleParser {
+            if (format.sampleMimeType == MimeTypes.TEXT_SSA) {
+                rawAssHeader = buildAssHeader(format.initializationData)
+                rawAssFieldCount = parseAssFieldCount(format.initializationData)
+                return RawSsaParser(SsaParser(format.initializationData))
+            }
+            return delegate.create(format)
+        }
+    }
+
+    private class RawSsaParser(private val delegate: SsaParser) : SubtitleParser {
+        override fun getCueReplacementBehavior(): Int = delegate.cueReplacementBehavior
+
+        override fun parse(
+            data: ByteArray,
+            offset: Int,
+            length: Int,
+            outputOptions: SubtitleParser.OutputOptions,
+            output: Consumer<CuesWithTiming>,
+        ) {
+            val raw = String(data, offset, length, Charsets.UTF_8).trimEnd('\r', '\n')
+            delegate.parse(data, offset, length, outputOptions) { cwt ->
+                if (cwt.cues.isEmpty() || raw.isEmpty()) {
+                    output.accept(cwt)
+                } else {
+                    val cue = Cue.Builder().setText("$RAW_ASS_TAG$raw").build()
+                    output.accept(CuesWithTiming(listOf(cue), cwt.startTimeUs, cwt.durationUs))
+                }
+            }
+        }
+    }
+
+    private fun renderBitmapCues(cues: List<Cue>): Triple<Int, Int, ByteArray> {
+        val w = videoW.takeIf { it > 0 }?.coerceAtMost(1920) ?: 1280
+        val h = videoH.takeIf { it > 0 }?.coerceAtMost(1080) ?: 720
+        val canvasBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(canvasBmp)
+        for (c in cues) {
+            val bmp = c.bitmap ?: continue
+            val cw = if (c.size != Cue.DIMEN_UNSET) c.size * w else bmp.width.toFloat()
+            val ch = if (c.bitmapHeight != Cue.DIMEN_UNSET) c.bitmapHeight * h else cw * bmp.height / bmp.width.coerceAtLeast(1)
+            val px = if (c.position != Cue.DIMEN_UNSET) c.position * w else (w - cw) * 0.5f
+            val py = if (c.line != Cue.DIMEN_UNSET) c.line * h else h - ch - h * 0.05f
+            val left = when (c.positionAnchor) {
+                Cue.ANCHOR_TYPE_MIDDLE -> px - cw * 0.5f
+                Cue.ANCHOR_TYPE_END -> px - cw
+                else -> px
+            }
+            val top = when (c.lineAnchor) {
+                Cue.ANCHOR_TYPE_MIDDLE -> py - ch * 0.5f
+                Cue.ANCHOR_TYPE_END -> py - ch
+                else -> py
+            }
+            canvas.drawBitmap(bmp, null, RectF(left, top, left + cw, top + ch), null)
+        }
+        val argb = IntArray(w * h)
+        canvasBmp.getPixels(argb, 0, w, 0, 0, w, h)
+        canvasBmp.recycle()
+        val rgba = ByteArray(w * h * 4)
+        var j = 0
+        for (px in argb) {
+            rgba[j++] = ((px ushr 16) and 0xFF).toByte()
+            rgba[j++] = ((px ushr 8) and 0xFF).toByte()
+            rgba[j++] = (px and 0xFF).toByte()
+            rgba[j++] = ((px ushr 24) and 0xFF).toByte()
+        }
+        return Triple(w, h, rgba)
+    }
+
     companion object {
         private const val TAG = "HoloPlayer"
+        private const val RAW_ASS_TAG = "\u0001RAW_ASS\u0001"
+        private const val DEFAULT_ASS_HEADER =
+            "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\n\n" +
+                "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n" +
+                "Style: Default,Roboto,56,&H00FFFFFF,&H000088EF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2.2,1.2,2,20,20,24,1\n"
+
+        private fun buildAssHeader(initData: List<ByteArray>): String {
+            val rawHeader = initData.getOrNull(1)
+                ?.let { String(it, Charsets.UTF_8).trimStart('\uFEFF', ' ', '\t', '\r', '\n') }
+                ?: return DEFAULT_ASS_HEADER
+            // Strip any trailing [Events] section from CodecPrivate so buildAssDoc emits one clean [Events] block.
+            val beforeEvents = rawHeader.substringBefore("[Events]").trimEnd()
+            val sb = StringBuilder()
+            if (!beforeEvents.startsWith("[Script Info]")) {
+                sb.append("[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\n\n")
+            }
+            sb.append(beforeEvents).append('\n')
+            return sb.toString()
+        }
+
+        private fun formatAssTime(ms: Long): String {
+            val clamped = ms.coerceAtLeast(0L)
+            val cs = (clamped / 10) % 100
+            val s = (clamped / 1000) % 60
+            val m = (clamped / 60_000) % 60
+            val h = clamped / 3_600_000
+            return String.format(java.util.Locale.US, "%d:%02d:%02d.%02d", h, m, s, cs)
+        }
+
+        private fun parseAssFieldCount(initData: List<ByteArray>): Int {
+            val fmt = initData.getOrNull(0)?.let { String(it, Charsets.UTF_8) } ?: return 9
+            return fmt.substringAfter(':').split(',').size.coerceIn(9, 12)
+        }
+
+        private fun buildAssDoc(
+            header: String,
+            fieldCount: Int,
+            rawLines: List<String>,
+            nowMs: Long,
+            starts: HashMap<String, Long>,
+        ): String {
+            val sb = StringBuilder(header.length + rawLines.size * 128)
+            sb.append(header)
+            if (!header.contains("[Events]")) sb.append("\n[Events]\n")
+            sb.append("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+            for (raw in rawLines) {
+                val startMs = starts.getOrPut(raw) { (nowMs - 50L).coerceAtLeast(0L) }
+                val startStr = formatAssTime(startMs)
+                val endStr = formatAssTime(startMs + 60_000L)
+                if (raw.startsWith("Dialogue:", ignoreCase = true)) {
+                    val body = raw.substringAfter(':').trimStart()
+                    val parts = body.split(',', limit = 10)
+                    if (parts.size == 10) {
+                        sb.append("Dialogue: ").append(parts[0]).append(',')
+                            .append(startStr).append(',').append(endStr).append(',')
+                            .append(parts[3]).append(',').append(parts[4]).append(',')
+                            .append(parts[5]).append(',').append(parts[6]).append(',')
+                            .append(parts[7]).append(',').append(parts[8]).append(',')
+                            .append(parts[9]).append('\n')
+                    } else {
+                        sb.append(raw).append('\n')
+                    }
+                } else {
+                    // Matroska S_TEXT/ASS packet: ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,[...,]Text
+                    val parts = raw.split(',', limit = fieldCount)
+                    if (parts.size >= 9) {
+                        sb.append("Dialogue: ").append(parts[1]).append(',')
+                            .append(startStr).append(',').append(endStr).append(',')
+                            .append(parts[2]).append(',').append(parts[3]).append(',')
+                            .append(parts[4]).append(',').append(parts[5]).append(',')
+                            .append(parts[6]).append(',').append(parts[7]).append(',')
+                            .append(parts.last().removePrefix(",")).append('\n')
+                    }
+                }
+            }
+            return sb.toString()
+        }
 
         private val DECODER_ERRORS = setOf(
             PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,

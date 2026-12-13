@@ -45,19 +45,16 @@ class FileTracksTest {
     }
 
     @Test
-    fun aPictureSubtitleIsListedButNotShown() {
-        // The player turns every subtitle it can read into its own "cues" format and keeps the file's
-        // kind in the codecs: the old check looked at the mime alone and never saw a picture.
+    fun aPictureSubtitleIsListedAndShown() {
         val cues = "application/x-media3-cues"
         for (kind in listOf("application/pgs", "application/dvbsubs", "application/vobsub")) {
             val pic = t(FileTracks.SUB, 1, "en", mime = cues, codecs = kind)
             assertTrue("$kind is listed", FileTracks.listable(pic))
-            assertFalse("$kind cannot be drawn as text", FileTracks.canShow(pic))
-            // Also when the file's kind is all the player says.
-            assertFalse(FileTracks.canShow(t(FileTracks.SUB, 1, "en", mime = kind)))
+            assertTrue("$kind can be shown", FileTracks.canShow(pic))
+            assertTrue(FileTracks.canShow(t(FileTracks.SUB, 1, "en", mime = kind)))
         }
         val json = FileTracks.json(listOf(t(FileTracks.SUB, 1, "en", selected = true, mime = cues, codecs = "application/pgs")))
-        assertEquals("""{"sub":null,"audio":null,"tracks":[{"id":1,"kind":"sub","lang":"en","label":"","show":false}]}""", json)
+        assertEquals("""{"sub":1,"audio":null,"tracks":[{"id":1,"kind":"sub","lang":"en","label":"","show":true}]}""", json)
     }
 
     @Test

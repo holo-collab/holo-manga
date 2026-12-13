@@ -163,6 +163,7 @@ class MainActivity : Activity() {
             onFrameRate = { nativeVideoFrameRate(it) },
             onFileTracks = { nativeFileTracks(it) },
             onCue = { nativeCueText(it) },
+            onCueBitmap = { w, h, rgba -> nativeCueBitmap(w, h, rgba) },
         )
         ExtensionHost.current = extHost
         TrackerGate.ext = extHost
@@ -1289,6 +1290,7 @@ class MainActivity : Activity() {
     private external fun nativeSubtitleLoaded(url: String, text: String, error: String)
     private external fun nativeFileTracks(json: String)
     private external fun nativeCueText(text: String)
+    private external fun nativeCueBitmap(w: Int, h: Int, rgba: ByteArray)
     private external fun nativePipMode(on: Boolean)
     private external fun nativePipAction(action: Int)
     private external fun nativeClosePlayer()
