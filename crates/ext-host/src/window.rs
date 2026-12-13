@@ -17,7 +17,7 @@ use tao::window::{Window, WindowBuilder};
 use wry::{WebView, WebViewBuilder};
 
 /// Page titles that mean a bot check is still showing.
-const CHECKING: [&str; 6] = ["just a moment", "checking your browser", "ddos-guard", "attention required", "please wait", "performing security verification"];
+const CHECKING: [&str; 8] = ["just a moment", "checking your browser", "ddos-guard", "attention required", "please wait", "performing security verification", "browser verification", "checking that you're not a bot"];
 
 /// Words on a page that means the site has refused this computer outright: there is no
 /// box to tick, so waiting on it only leaves a window in the way.
@@ -416,6 +416,7 @@ mod tests {
         assert!(past_the_check(&seen("application/json", "", "{\"ok\":1}")));
         assert!(past_the_check(&seen("text/html", "AnimePahe", "Latest releases")));
         assert!(!past_the_check(&seen("text/html", "Just a moment...", "")));
+        assert!(!past_the_check(&seen("text/html", "MangaDex - Browser verification...", "Checking that you're not a bot...")));
         assert!(!past_the_check(&seen("text/html", "DDoS-Guard", "Checking your browser")));
         assert!(!past_the_check(&seen("text/html", "", "")));
     }

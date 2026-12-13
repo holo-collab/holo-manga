@@ -81,13 +81,27 @@ class CloudflareInterceptor(
     }
 
     private fun isChallenge(r: Response): Boolean {
-        val server = r.header("Server").orEmpty()
-        return (r.code == 403 || r.code == 503) &&
-            (server.contains("cloudflare", ignoreCase = true) || r.header("cf-mitigated") != null)
+        val server = r.header("Server")
+        val cfMitigated = r.header("cf-mitigated")
+        val contentType = r.header("Content-Type")
+        val shouldPeek = r.code in listOf(200, 403, 503) &&
+            (contentType.isNullOrBlank() || contentType.contains("html", ignoreCase = true))
+        val bodyPrefix = if (shouldPeek) runCatching { r.peekBody(16_384).string() }.getOrNull() else null
+        return CheckRules.isChallenge(
+            code = r.code,
+            server = server,
+            cfMitigated = cfMitigated,
+            path = r.request.url.encodedPath,
+            contentType = contentType,
+            bodyPrefix = bodyPrefix,
+        )
     }
 
     private fun clearance(request: Request): Cookie? =
-        cookieJar.get(request.url).firstOrNull { it.name == "cf_clearance" }
+        cookieJar.get(request.url).firstOrNull {
+            it.name.equals("cf_clearance", ignoreCase = true) ||
+                it.name.equals("MD-Edge-ID", ignoreCase = true)
+        }
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun solveInWebView(request: Request, old: Cookie?): Boolean {

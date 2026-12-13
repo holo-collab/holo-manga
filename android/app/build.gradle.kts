@@ -1,7 +1,60 @@
+import com.android.build.api.instrumentation.AsmClassVisitorFactory
+import com.android.build.api.instrumentation.ClassContext
+import com.android.build.api.instrumentation.ClassData
+import com.android.build.api.instrumentation.InstrumentationParameters
+import com.android.build.api.instrumentation.InstrumentationScope
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.MethodVisitor
+import org.objectweb.asm.Opcodes
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.serialization")
+}
+
+abstract class GeneratedSerializerGuardFactory : AsmClassVisitorFactory<InstrumentationParameters.None> {
+    override fun createClassVisitor(classContext: ClassContext, nextClassVisitor: ClassVisitor): ClassVisitor =
+        object : ClassVisitor(Opcodes.ASM9, nextClassVisitor) {
+            override fun visitMethod(
+                access: Int,
+                name: String?,
+                descriptor: String?,
+                signature: String?,
+                exceptions: Array<out String>?,
+            ): MethodVisitor {
+                val mv = super.visitMethod(access, name, descriptor, signature, exceptions)
+                return object : MethodVisitor(Opcodes.ASM9, mv) {
+                    override fun visitMethodInsn(
+                        opcode: Int,
+                        owner: String?,
+                        methodName: String?,
+                        methodDescriptor: String?,
+                        isInterface: Boolean,
+                    ) {
+                        if (
+                            opcode == Opcodes.INVOKEINTERFACE &&
+                            owner == "kotlinx/serialization/internal/GeneratedSerializer" &&
+                            methodName == "typeParametersSerializers" &&
+                            methodDescriptor == "()[Lkotlinx/serialization/KSerializer;"
+                        ) {
+                            super.visitMethodInsn(
+                                Opcodes.INVOKESTATIC,
+                                "dev/mangareader/app/ExtensionCompat",
+                                "typeParametersSerializers",
+                                "(Lkotlinx/serialization/internal/GeneratedSerializer;)[Lkotlinx/serialization/KSerializer;",
+                                false,
+                            )
+                        } else {
+                            super.visitMethodInsn(opcode, owner, methodName, methodDescriptor, isInterface)
+                        }
+                    }
+                }
+            }
+        }
+
+    override fun isInstrumentable(classData: ClassData): Boolean =
+        classData.className.startsWith("kotlinx.serialization.")
 }
 
 android {
@@ -140,3 +193,18 @@ val checkTorrentioRelease = tasks.register("checkTorrentioRelease") {
 tasks.matching {
     it.name.startsWith("pre") && it.name.endsWith("ReleaseBuild")
 }.configureEach { dependsOn(checkTorrentioRelease) }
+
+androidComponents {
+    onVariants { variant ->
+        if (variant.minSdk.apiLevel < 24) {
+            variant.instrumentation.transformClassesWith(
+                GeneratedSerializerGuardFactory::class.java,
+                InstrumentationScope.ALL,
+            ) { }
+            variant.unitTest?.instrumentation?.transformClassesWith(
+                GeneratedSerializerGuardFactory::class.java,
+                InstrumentationScope.ALL,
+            ) { }
+        }
+    }
+}
