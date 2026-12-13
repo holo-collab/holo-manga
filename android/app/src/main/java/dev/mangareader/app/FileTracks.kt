@@ -79,7 +79,38 @@ object FileTracks {
         return sb.append('"').toString()
     }
 
+    private val assDrawingToken = Regex("""^(?:[mnlbspc]|-?\d+(?:\.\d+)?)$""")
+
+    private fun isAssDrawingLine(line: String): Boolean {
+        val tokens = line.trim().split(Regex("""\s+"""))
+        if (tokens.size < 3) return false
+        var hasCmd = false
+        var nums = 0
+        for (tok in tokens) {
+            if (!assDrawingToken.matches(tok)) return false
+            if (tok.length == 1 && tok[0] in "mnlbspc") hasCmd = true else nums++
+        }
+        return hasCmd && nums >= 2
+    }
+
     /** The words of the cue on screen: its texts one under the other, empty when there is none. */
-    fun cueText(texts: List<CharSequence?>): String =
-        texts.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }.joinToString("\n")
+    fun cueText(texts: List<CharSequence?>): String {
+        val lines = texts
+            .asSequence()
+            .filterNotNull()
+            .flatMap { it.toString().lineSequence() }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !isAssDrawingLine(it) }
+            .distinct()
+            .toList()
+        // ASS karaoke templates emit one Cue per syllable/letter (`hi`, `se`, `ru`, ...).
+        // When a single CueGroup has 3+ short no-space fragments, drop them so the full lines stay readable.
+        val shortFragments = lines.count { it.length <= 4 && it.none(Char::isWhitespace) }
+        val kept = if (shortFragments >= 3) {
+            lines.filterNot { it.length <= 4 && it.none(Char::isWhitespace) }
+        } else {
+            lines
+        }
+        return kept.joinToString("\n")
+    }
 }

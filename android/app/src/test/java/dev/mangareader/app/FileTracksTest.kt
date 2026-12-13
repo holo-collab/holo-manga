@@ -97,6 +97,23 @@ class FileTracksTest {
         assertEquals("", FileTracks.cueText(emptyList()))
         assertEquals("", FileTracks.cueText(listOf(null, "  ")))
         assertEquals("Kept", FileTracks.cueText(listOf(null, "Kept")))
+        assertEquals(
+            "we're hunters that slaughter our prey.\nmono wo hofuru Jäger",
+            FileTracks.cueText(
+                listOf(
+                    "we're hunters that slaughter our prey.",
+                    "45 0 60 b 22.5 76.5 43.5 97.5 60 120 b 81 105",
+                    "mono wo hofuru Jäger",
+                    "we're hunters that slaughter our prey.",
+                    "mono wo hofuru Jäger",
+                ),
+            ),
+        )
+        assertEquals("m 12", FileTracks.cueText(listOf("m 12")))
+        assertEquals(
+            "hiseru garou no jiyuu wo",
+            FileTracks.cueText(listOf("hiseru garou no jiyuu wo", "hi", "se", "ru", "rou", "S")),
+        )
     }
 
     @Test

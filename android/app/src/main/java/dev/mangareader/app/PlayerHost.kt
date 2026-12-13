@@ -128,11 +128,18 @@ class PlayerHost(
         val builder = ExoPlayer.Builder(context, renderers)
         // The Torrentio add-on's own address (this phone): a part of the video that has not arrived yet is
         // waited for, so the read limit is long (the default few seconds would call a slow swarm a failure).
+        // Also keep a larger ExoPlayer buffer ahead so brief peer stalls do not interrupt playback.
         if (TorrentioRoute.of(context).ownsUrl(url)) {
             val http = DefaultHttpDataSource.Factory()
                 .setConnectTimeoutMs(10_000)
                 .setReadTimeoutMs(TorrentioRoute.READ_LIMIT_MS)
-            builder.setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http)))
+            val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                .setBufferDurationsMs(30_000, 120_000, 2_500, 8_000)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+            builder
+                .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http)))
+                .setLoadControl(loadControl)
         }
         val p = builder.build()
         player = p
