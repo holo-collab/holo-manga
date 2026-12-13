@@ -510,7 +510,7 @@ class MainActivity : Activity() {
             // The picture-in-picture window was dismissed: leave the player (saves the spot, stops audio).
             pipClosedByUser = false
             nativeClosePlayer()
-        } else if (!isChangingConfigurations && playerHost.isPlaying && !isInPictureInPictureMode) {
+        } else if (!isChangingConfigurations && playerHost.isPlaying && (Build.VERSION.SDK_INT < 24 || !isInPictureInPictureMode)) {
             playerHost.pause()
         }
         if (!biometricPromptActive && !pickingDocument && !isChangingConfigurations) {
@@ -610,6 +610,7 @@ class MainActivity : Activity() {
         }
     }
 
+    @androidx.annotation.RequiresApi(26)
     private fun pipAction(icon: Int, title: String, a: Int): android.app.RemoteAction {
         val pi = android.app.PendingIntent.getBroadcast(
             this, 100 + a + 1, Intent(PIP_ACTION).setPackage(packageName).putExtra("a", a),
@@ -618,6 +619,7 @@ class MainActivity : Activity() {
         return android.app.RemoteAction(android.graphics.drawable.Icon.createWithResource(this, icon), title, title, pi)
     }
 
+    @androidx.annotation.RequiresApi(26)
     private fun pipParams(): android.app.PictureInPictureParams {
         val ratio = (pipVideoW.toFloat() / pipVideoH.coerceAtLeast(1)).coerceIn(0.42f, 2.39f)
         val b = android.app.PictureInPictureParams.Builder()
@@ -634,6 +636,7 @@ class MainActivity : Activity() {
 
     /** Main thread: keeps the PiP window's play / pause button and shape in step with playback. */
     private fun onPlayerStateForPip(playing: Boolean, w: Int, h: Int) {
+        if (Build.VERSION.SDK_INT < 26) return
         var changed = false
         if (playing != pipPlaying) { pipPlaying = playing; changed = true }
         if (w > 0 && h > 0 && (w != pipVideoW || h != pipVideoH)) { pipVideoW = w; pipVideoH = h; changed = true }
@@ -644,7 +647,7 @@ class MainActivity : Activity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (playerScreenOn && Build.VERSION.SDK_INT < 31 && !isInPictureInPictureMode) {
+        if (playerScreenOn && Build.VERSION.SDK_INT in 26..30 && !isInPictureInPictureMode) {
             try { enterPictureInPictureMode(pipParams()) } catch (_: Exception) {}
         }
     }

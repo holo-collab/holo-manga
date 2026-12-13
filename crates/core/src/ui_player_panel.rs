@@ -110,7 +110,9 @@ impl AppState {
             }
             PlayerPanel::Look => {
                 out.push(("Picture".to_string(), false, None));
-                out.push(("Upscaler".to_string(), false, Some(PanelAct::Open(PlayerPanel::Upscaler))));
+                if !self.platform_lacks.contains(&crate::ui::Lacks::VideoUpscaling) {
+                    out.push(("Upscaler".to_string(), false, Some(PanelAct::Open(PlayerPanel::Upscaler))));
+                }
                 if !self.platform_lacks.contains(&crate::ui::Lacks::SmoothMotion) {
                     out.push(("Smooth motion".to_string(), false, Some(PanelAct::Open(PlayerPanel::Smooth))));
                 }

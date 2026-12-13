@@ -96,6 +96,14 @@ class ExtensionHost(private val context: Context) {
         val isNsfw: Boolean,
     )
 
+    private class CachedPackage(
+        val apkPath: String,
+        val version: Long,
+        val manga: List<LoadedSource>,
+        val anime: List<LoadedAnime>,
+        val error: String?,
+    )
+
     private val sources = ConcurrentHashMap<Long, LoadedSource>()
     private val sourceAliases = ConcurrentHashMap<Long, LoadedSource>()
     private val installedVersions = ConcurrentHashMap<String, Long>()
@@ -104,6 +112,10 @@ class ExtensionHost(private val context: Context) {
     /** Why an extension file gave no sources at the last load. */
     private val loadErrors = ConcurrentHashMap<String, String>()
     private val sourcesPerPackage = ConcurrentHashMap<String, Int>()
+    private val packageCache = HashMap<String, CachedPackage>()
+    // Pin loaded ClassLoaders for the process lifetime so Android 8.x ART ProfileSaver /
+    // JitCodeCache never dereferences a collected DexFile/DexCache after reloadExtensions().
+    private val retainedLoaders = ArrayList<ClassLoader>()
     private val network: NetworkHelper get() = Injekt.get()
 
     /** The shared client (cookies, Cloudflare solving, default User-Agent). */
@@ -118,10 +130,7 @@ class ExtensionHost(private val context: Context) {
      * Discovers and instantiates all installed Tachiyomi / Mihon extensions (system APKs + private `.ext`).
      * Returns a JSON array describing all loaded sources for Rust.
      */
-    @Synchronized
-    private fun addSource(s: Source, pkg: String, isNsfw: Boolean) {
-        sources[s.id] = LoadedSource(s, pkg, isNsfw)
-        sourcesPerPackage.merge(pkg, 1, Int::plus)
+    private fun applyLangDefaults(s: Source) {
         if (s is ConfigurableSource) {
             runCatching { LanguageDefaults.apply(context.getSharedPreferences("source_${s.id}", Context.MODE_PRIVATE), s.lang) }
         }
@@ -156,6 +165,7 @@ class ExtensionHost(private val context: Context) {
 
         // 2. Private `.ext` extensions downloaded directly from repos into filesDir/exts/
         val extDir = privateExtDir()
+        val oldFilesByPkg = mutableMapOf<String, MutableList<Pair<Long, File>>>()
         extDir.listFiles()?.filter { it.isFile && it.name.endsWith(PRIVATE_EXT_SUFFIX) }?.forEach { f ->
             try {
                 // Android 14+ requires dynamically loaded DEX files to be read-only
@@ -169,6 +179,7 @@ class ExtensionHost(private val context: Context) {
                 if (pi != null && isExtension(pi)) {
                     val existing = candidates[pi.packageName]
                     val newVer = versionCodeOf(pi)
+                    oldFilesByPkg.getOrPut(pi.packageName) { mutableListOf() }.add(newVer to f)
                     if (existing == null || newVer > versionCodeOf(existing.first)) {
                         candidates[pi.packageName] = pi to f.absolutePath
                     }
@@ -177,53 +188,88 @@ class ExtensionHost(private val context: Context) {
                 Log.w(TAG, "Skipping private ext ${f.name}: ${t.message}")
             }
         }
+        // Only prune superseded private extension files on cold start before any DexClassLoader maps them.
+        if (!loadedOnce) {
+            for ((pkg, files) in oldFilesByPkg) {
+                val activePath = candidates[pkg]?.second
+                for ((_, f) in files) {
+                    if (f.absolutePath != activePath) {
+                        f.setWritable(true, false)
+                        f.delete()
+                    }
+                }
+            }
+        }
 
         return candidates
     }
 
+    @Synchronized
     fun reloadExtensions(): String {
-        sources.clear()
-        animeSources.clear()
-        sourceAliases.clear()
-        installedVersions.clear()
-        fileVersions.clear()
-        loadErrors.clear()
-        sourcesPerPackage.clear()
         loadedOnce = true
 
         val candidates = collectCandidates()
+        val nextSources = HashMap<Long, LoadedSource>()
+        val nextAnime = HashMap<Long, LoadedAnime>()
+        val nextFileVersions = HashMap<String, Long>()
+        val nextLoadErrors = HashMap<String, String>()
+        val nextSourcesPerPackage = HashMap<String, Int>()
+
+        // Drop cache entries for uninstalled extensions (retainedLoaders still pins their DexFiles).
+        packageCache.keys.retainAll(candidates.keys)
 
         for ((pkg, pair) in candidates) {
             val (pi, apkPath) = pair
-            fileVersions[pkg] = versionCodeOf(pi)
-            loadExtensionPackage(pi, apkPath)
+            val ver = versionCodeOf(pi)
+            nextFileVersions[pkg] = ver
+            val cached = packageCache[pkg]?.takeIf { it.apkPath == apkPath && it.version == ver }
+                ?: loadExtensionPackage(pi, apkPath, ver).also { packageCache[pkg] = it }
+            for (ls in cached.manga) {
+                nextSources[ls.source.id] = ls
+                applyLangDefaults(ls.source)
+            }
+            for (la in cached.anime) {
+                nextAnime[la.source.id] = la
+            }
+            val count = cached.manga.size + cached.anime.size
+            if (count > 0) nextSourcesPerPackage[pkg] = count
+            if (cached.error != null) nextLoadErrors[pkg] = cached.error
         }
-        // Installed means loaded: a file whose classes would not load is not offered as installed.
-        for ((pkg, v) in ExtLoad.loadedVersions(fileVersions.toMap(), sourcesPerPackage.toMap())) installedVersions[pkg] = v
-        for (pkg in fileVersions.keys - installedVersions.keys) {
-            Log.w(TAG, "Extension $pkg is on disk but gave no sources: ${loadErrors[pkg] ?: "no reason"}")
+        val nextInstalledVersions = ExtLoad.loadedVersions(nextFileVersions, nextSourcesPerPackage)
+        for (pkg in nextFileVersions.keys - nextInstalledVersions.keys) {
+            Log.w(TAG, "Extension $pkg is on disk but gave no sources: ${nextLoadErrors[pkg] ?: "no reason"}")
         }
 
         // Alias TachiyomiSY built-in E-Hentai (6901) and ExHentai (6902) to the installed
         // Mihon E-Hentai extension so TachiyomiSY backups open, refresh, and read directly.
-        val ehSource = sources.values.firstOrNull {
+        val nextAliases = HashMap<Long, LoadedSource>()
+        val ehSource = nextSources.values.firstOrNull {
             it.source.name.equals("E-Hentai", ignoreCase = true) && it.source.lang.equals("all", ignoreCase = true)
-        } ?: sources.values.firstOrNull {
+        } ?: nextSources.values.firstOrNull {
             it.source.name.equals("E-Hentai", ignoreCase = true)
-        } ?: sources.values.firstOrNull {
+        } ?: nextSources.values.firstOrNull {
             it.pkgName.contains("ehentai", ignoreCase = true)
         }
-        val exhSource = sources.values.firstOrNull {
+        val exhSource = nextSources.values.firstOrNull {
             it.source.name.equals("ExHentai", ignoreCase = true) && it.source.lang.equals("all", ignoreCase = true)
-        } ?: sources.values.firstOrNull {
+        } ?: nextSources.values.firstOrNull {
             it.source.name.equals("ExHentai", ignoreCase = true)
         } ?: ehSource
-        if (ehSource != null && !sources.containsKey(6901L)) {
-            sourceAliases[6901L] = ehSource
+        if (ehSource != null && !nextSources.containsKey(6901L)) {
+            nextAliases[6901L] = ehSource
         }
-        if (exhSource != null && !sources.containsKey(6902L)) {
-            sourceAliases[6902L] = exhSource
+        if (exhSource != null && !nextSources.containsKey(6902L)) {
+            nextAliases[6902L] = exhSource
         }
+
+        // Publish into live maps after everything is loaded so concurrent readers never observe empty clears.
+        sources.clear(); sources.putAll(nextSources)
+        animeSources.clear(); animeSources.putAll(nextAnime)
+        sourceAliases.clear(); sourceAliases.putAll(nextAliases)
+        fileVersions.clear(); fileVersions.putAll(nextFileVersions)
+        loadErrors.clear(); loadErrors.putAll(nextLoadErrors)
+        sourcesPerPackage.clear(); sourcesPerPackage.putAll(nextSourcesPerPackage)
+        installedVersions.clear(); installedVersions.putAll(nextInstalledVersions)
 
         val arr = JSONArray()
         val sorted = sources.values.sortedWith(
@@ -279,50 +325,52 @@ class ExtensionHost(private val context: Context) {
         return if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
     }
 
-    private fun loadExtensionPackage(pi: PackageInfo, apkPath: String) {
-        val meta = pi.applicationInfo?.metaData ?: run {
-            loadErrors[pi.packageName] = "the file has no extension details"
-            return
-        }
+    private fun loadExtensionPackage(pi: PackageInfo, apkPath: String, ver: Long): CachedPackage {
+        val meta = pi.applicationInfo?.metaData ?: return CachedPackage(
+            apkPath, ver, emptyList(), emptyList(), "the file has no extension details"
+        )
         val anime = isAnimeExtension(pi)
         val classNames = meta.getString(if (anime) ANIME_META_CLASS else META_CLASS)
-            ?.split(";")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: run {
-                loadErrors[pi.packageName] = "the file names no source classes"
-                return
-            }
+            ?.split(";")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: return CachedPackage(
+                apkPath, ver, emptyList(), emptyList(), "the file names no source classes"
+            )
         val isNsfw = meta.getInt(if (anime) ANIME_META_NSFW else META_NSFW, 0) == 1
         val libDir = pi.applicationInfo?.nativeLibraryDir
+        val mangaOut = ArrayList<LoadedSource>()
+        val animeOut = ArrayList<LoadedAnime>()
+        var lastErr: String? = null
         try {
             val loader = PathClassLoader(apkPath, libDir, context.classLoader)
+            retainedLoaders.add(loader)
             for (rawClass in classNames) {
                 val fqcn = if (rawClass.startsWith(".")) pi.packageName + rawClass else rawClass
                 try {
                     val obj = Class.forName(fqcn, false, loader).getDeclaredConstructor().newInstance()
                     when (obj) {
-                        is Source -> addSource(obj, pi.packageName, isNsfw)
+                        is Source -> mangaOut.add(LoadedSource(obj, pi.packageName, isNsfw))
                         is SourceFactory -> {
                             for (s in obj.createSources()) {
-                                addSource(s, pi.packageName, isNsfw)
+                                mangaOut.add(LoadedSource(s, pi.packageName, isNsfw))
                             }
                         }
-                        is AnimeSource -> { animeSources[obj.id] = LoadedAnime(obj, pi.packageName, isNsfw); sourcesPerPackage.merge(pi.packageName, 1, Int::plus) }
+                        is AnimeSource -> animeOut.add(LoadedAnime(obj, pi.packageName, isNsfw))
                         is AnimeSourceFactory -> {
                             for (s in obj.createSources()) {
-                                animeSources[s.id] = LoadedAnime(s, pi.packageName, isNsfw)
-                                sourcesPerPackage.merge(pi.packageName, 1, Int::plus)
+                                animeOut.add(LoadedAnime(s, pi.packageName, isNsfw))
                             }
                         }
                         else -> Log.w(TAG, "Unknown extension class type: $fqcn")
                     }
                 } catch (t: Throwable) {
                     Log.e(TAG, "Failed instantiating $fqcn (${pi.packageName}): ${t.javaClass.simpleName}: ${t.message}")
-                    loadErrors[pi.packageName] = "${t.javaClass.simpleName}: ${t.message}".take(300)
+                    lastErr = "${t.javaClass.simpleName}: ${t.message}".take(300)
                 }
             }
         } catch (t: Throwable) {
             Log.e(TAG, "Failed creating ClassLoader for ${pi.packageName}: ${t.message}")
-            loadErrors[pi.packageName] = "${t.javaClass.simpleName}: ${t.message}".take(300)
+            lastErr = "${t.javaClass.simpleName}: ${t.message}".take(300)
         }
+        return CachedPackage(apkPath, ver, mangaOut, animeOut, lastErr)
     }
 
     /** The source's filters as a list for the app ("[]" when it has none). */
@@ -1204,7 +1252,6 @@ class ExtensionHost(private val context: Context) {
      */
     fun installPrivateExtension(apkUrl: String, pkgName: String): Pair<Boolean, String> {
         val safePkg = pkgName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val target = File(privateExtDir(), "$safePkg$PRIVATE_EXT_SUFFIX")
         val part = File(privateExtDir(), "$safePkg.part")
         return try {
             val host = apkUrl.toHttpUrlOrNull()?.host ?: "the repo"
@@ -1228,15 +1275,34 @@ class ExtensionHost(private val context: Context) {
                 part.delete()
                 return Pair(false, "the download is ${pi.packageName}, not $pkgName")
             }
+            // Write to a versioned path so an already-loaded DexClassLoader never loses its mmap'd DEX.
+            val ver = versionCodeOf(pi)
+            val baseTarget = File(privateExtDir(), "$safePkg-$ver$PRIVATE_EXT_SUFFIX")
+            val activePath = synchronized(this) { packageCache[pkgName]?.apkPath }
+            if (baseTarget.exists() && baseTarget.absolutePath == activePath) {
+                // Already loaded at this exact version path; avoid mutating the mmap'd file.
+                if (baseTarget.length() == part.length()) {
+                    part.delete()
+                    return Pair(true, ver.toString())
+                }
+            }
+            val target = if (baseTarget.exists() && baseTarget.absolutePath == activePath) {
+                File(privateExtDir(), "$safePkg-$ver-${System.nanoTime()}$PRIVATE_EXT_SUFFIX")
+            } else {
+                baseTarget
+            }
             // Android 14+ requires dynamically loaded DEX files to be read-only
             part.setWritable(false, false)
-            if (target.exists()) target.setWritable(true, false)
+            if (target.exists()) {
+                target.setWritable(true, false)
+                target.delete()
+            }
             if (!part.renameTo(target)) {
                 part.delete()
-                return Pair(false, "could not replace the old copy")
+                return Pair(false, "could not write the extension file")
             }
             // On success the message is the version code of the file now in place.
-            Pair(true, versionCodeOf(pi).toString())
+            Pair(true, ver.toString())
         } catch (t: Throwable) {
             Log.e(TAG, "installPrivateExtension($pkgName) failed", t)
             part.delete()
@@ -1252,12 +1318,15 @@ class ExtensionHost(private val context: Context) {
     }
 
     /** The loaded extensions' versions as {"package": code}. */
+    @Synchronized
     fun installedVersionsJson(): String = JSONObject(installedVersions.toMap()).toString()
 
     /** The version code of the loaded copy of [pkg], or null when it is not loaded. */
+    @Synchronized
     fun installedVersionOf(pkg: String): Long? = installedVersions[pkg]
 
     /** Why [pkg] is on disk but not loaded, for the words after an install. */
+    @Synchronized
     fun notLoadedWhy(pkg: String): String = ExtLoad.notLoadedWhy(loadErrors[pkg])
 
     /**
@@ -1266,16 +1335,22 @@ class ExtensionHost(private val context: Context) {
      */
     fun removePrivateExtension(pkgName: String): Pair<Boolean, String> {
         val safePkg = pkgName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val target = File(privateExtDir(), "$safePkg$PRIVATE_EXT_SUFFIX")
+        val extDir = privateExtDir()
+        val matches = extDir.listFiles()?.filter {
+            it.isFile && (it.name == "$safePkg$PRIVATE_EXT_SUFFIX" ||
+                (it.name.startsWith("$safePkg-") && it.name.endsWith(PRIVATE_EXT_SUFFIX)))
+        }.orEmpty()
         return try {
-            if (!target.exists()) {
+            if (matches.isEmpty()) {
                 val system = runCatching { context.packageManager.getPackageInfo(pkgName, 0) }.isSuccess
                 return if (system) Pair(false, "it was installed through Android, so remove it in Android's app settings")
                 else Pair(false, "its file was not found")
             }
-            target.setWritable(true, false)
-            if (!target.delete()) return Pair(false, "the file is in use and could not be deleted")
-            File(privateExtDir(), "$safePkg.part").delete()
+            for (f in matches) {
+                f.setWritable(true, false)
+                if (!f.delete()) return Pair(false, "the file is in use and could not be deleted")
+            }
+            File(extDir, "$safePkg.part").delete()
             Pair(true, "")
         } catch (t: Throwable) {
             Log.e(TAG, "removePrivateExtension($pkgName) failed", t)

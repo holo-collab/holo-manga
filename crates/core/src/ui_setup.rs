@@ -1173,8 +1173,10 @@ impl AppState {
         };
         match page {
             SetupPage::Welcome => {
-                put(l.looks[0], SetupHit::Look(Look::Classic));
-                put(l.looks[1], SetupHit::Look(Look::Modern));
+                if !self.platform_lacks.contains(&Lacks::ModernLook) {
+                    put(l.looks[0], SetupHit::Look(Look::Classic));
+                    put(l.looks[1], SetupHit::Look(Look::Modern));
+                }
             }
             SetupPage::Done | SetupPage::Restored => {}
             SetupPage::Storage => {

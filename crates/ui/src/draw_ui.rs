@@ -1015,8 +1015,8 @@ const INSET_SHIFT: f32 = manga_core::ui::ui_parts::OLD_ROW_SHIFT_DP;
 /// and its second line after a 16 dp gap, the Latest pill (computer) and the pin 16 dp from the
 /// other side. The card and the divider are drawn by the caller.
 #[allow(clippy::too_many_arguments)]
-fn draw_modern_site_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, pal: &Palette, d: f32, i: usize, ids: &[i64], main_id: i64, src: &manga_core::model::SourceInfo, y: f32) {
-    let Some(p) = st.source_row_parts(i) else { return };
+fn draw_modern_site_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, pal: &Palette, d: f32, (cx, cw): (f32, f32), ids: &[i64], main_id: i64, src: &manga_core::model::SourceInfo, y: f32) {
+    let p = st.site_row_parts(ids, y, cx, cw);
     let dy = y - p.card.y;
     let off = |b: Rect| Rect::new(b.x, b.y + dy, b.w, b.h);
     let av = off(p.tile);
@@ -2785,14 +2785,26 @@ fn draw_main_content(
                         r.text(gl, batch, &glbl, cx + 16.0 * d, gy + 30.0 * d, pal.px(Role::SectionLabel, d), cw - 32.0 * d, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
                         y_off += gh;
                     }
-                    let visible = st.filtered_sources();
-                    if visible.is_empty() {
+                    let rows = st.source_cells_cached();
+                    let mut site_count = 0usize;
+                    let mut single_site_id = None;
+                    for c in rows.iter() {
+                        if let SourceRow::Site(ids) = &c.row {
+                            site_count += 1;
+                            if site_count == 1 && ids.len() == 1 {
+                                single_site_id = Some(ids[0]);
+                            } else {
+                                single_site_id = None;
+                            }
+                        }
+                    }
+                    let only_local = site_count == 1 && single_site_id.is_some_and(|id| st.source_by_id(id).is_some_and(|s| s.is_local));
+                    if site_count == 0 {
                         st.max_scroll = 0.0;
                         if let Some(p) = st.browse_empty_page() {
                             crate::library_draw::draw_empty_view(gl, r, batch, st, pal, &p);
                         }
                     } else {
-                        let rows = st.source_cells();
                         let wide = st.source_columns().0 > 1;
                         let list_h = rows.iter().map(|c| c.y + c.h).fold(0.0, f32::max);
                         st.max_scroll = (y_off + list_h + st.scroll_bottom_gap() - sub_view_h).max(0.0);
@@ -2803,20 +2815,20 @@ fn draw_main_content(
                             crate::parts::draw_card_runs_at(batch, pal, d, cx, cw, (cull, st.content_bottom()), it, CARD_INSET);
                         }
                         let mut prev_site = false;
-                        for (i, cell) in rows.into_iter().enumerate() {
-                            let (ry, rh, row) = (cell.y, cell.h, cell.row.clone());
+                        for cell in rows.iter() {
+                            let (ry, rh) = (cell.y, cell.h);
                             // A tile's own frame: the sums below place a row in its column as
                             // they place it in the page.
                             let (cx, cw) = (cell.fx, cell.fw);
                             let y = top + ry;
                             let after_site = prev_site;
-                            prev_site = matches!(row, SourceRow::Site(_));
+                            prev_site = matches!(cell.row, SourceRow::Site(_));
                             if y + rh < cull || y > st.content_bottom() {
                                 continue;
                             }
-                            match row {
+                            match &cell.row {
                                 SourceRow::Header(title) => {
-                                    crate::parts::draw_section_label_box(gl, r, batch, pal, d, cx, y, cw - 2.0 * gp::LABEL_X_DP * d, &title);
+                                    crate::parts::draw_section_label_box(gl, r, batch, pal, d, cx, y, cw - 2.0 * gp::LABEL_X_DP * d, title);
                                 }
                                 SourceRow::AddMore => {
                                     let m = if modern { PAGE_INSET } else { 14.0 } * d;
@@ -2825,8 +2837,8 @@ fn draw_main_content(
                                     crate::parts::draw_button(gl, r, batch, pal, d, b, lbl, ButtonKind::Tinted, false);
                                 }
                                 SourceRow::Site(ids) => {
-                                    let main_id = st.site_main(&ids);
-                                    let Some(src) = st.sources.iter().find(|s| s.id == main_id).cloned() else { continue };
+                                    let main_id = st.site_main(ids);
+                                    let Some(src) = st.source_by_id(main_id).cloned() else { continue };
                                     if modern {
                                         if wide {
                                             // A tile in a column is its own card.
@@ -2838,7 +2850,7 @@ fn draw_main_content(
                                         crate::parts::draw_card(batch, pal, d, Rect::new(cx, y, cw, rh - d));
                                     }
                                     if modern {
-                                        draw_modern_site_row(gl, r, batch, st, pal, d, i, &ids, main_id, &src, y);
+                                        draw_modern_site_row(gl, r, batch, st, pal, d, (cx, cw), ids, main_id, &src, y);
                                         continue;
                                     }
                                     // First letter of the site in a square (Modern: a rounded one).
@@ -2851,12 +2863,12 @@ fn draw_main_content(
                                     let lw = r.measure(&letter, pal.px(Role::Heading, d), av.w, pal.weight(Role::Heading));
                                     r.text(gl, batch, &letter, av.x + (av.w - lw) * 0.5, av.y + av.h * 0.5 + 7.0 * d, pal.px(Role::Heading, d), av.w, Rgba::hex(pill_col), pal.weight(Role::Heading));
 
-                                    let buttons = st.source_buttons(i);
+                                    let buttons = st.site_buttons(ids, y, cx, cw);
                                     let right = buttons.iter().map(|(b, _)| b.x).fold(cx + cw - 10.0 * d - sh, f32::min);
                                     let text_w = right - (cx + 70.0 * d + sh) - 6.0 * d;
                                     r.text(gl, batch, &src.name, cx + 70.0 * d + sh, y + 28.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
                                     let mut mx = cx + 70.0 * d + sh;
-                                    let chips = st.source_chips(i);
+                                    let chips = st.site_chips(ids, y, cx, cw);
                                     let folded = chips.iter().any(|(_, _, id)| id.is_none());
                                     for (c, lang, id) in chips {
                                         let on = ids.len() > 1 && id == Some(main_id);
@@ -2867,7 +2879,7 @@ fn draw_main_content(
                                     }
                                     let meta = if modern {
                                         // Modern: the languages first, in words, then the address.
-                                        st.site_second_line(&ids)
+                                        st.site_second_line(ids)
                                     } else if !src.base_url.is_empty() {
                                         src.base_url.trim_start_matches("https://").trim_start_matches("http://").to_string()
                                     } else if src.is_local {
@@ -2887,7 +2899,7 @@ fn draw_main_content(
                                             }
                                             SourceButton::Settings => draw_cog(batch, bx, by, d, Rgba::hex(pal.sub)),
                                             SourceButton::Pin => {
-                                                let pinned = st.site_pinned(&ids);
+                                                let pinned = st.site_pinned(ids);
                                                 if modern {
                                                     // Filled while pinned; the outline is quiet grey.
                                                     let (icon, col) = if pinned { (LineIcon::PinFilled, glass::glass_ink(pal, false)) } else { (LineIcon::Pin, Rgba::hex(pal.sub)) };
@@ -2902,7 +2914,7 @@ fn draw_main_content(
                                 }
                             }
                         }
-                        if visible.len() == 1 && visible[0].is_local {
+                        if only_local {
                             if let Some(p) = st.browse_empty_page() {
                                 crate::library_draw::draw_empty_view(gl, r, batch, st, pal, &p);
                             }
@@ -4391,10 +4403,11 @@ fn draw_extensions_body(
     // Rows may go up under the scrolled header.
     let cull = if st.rows_under_header() { 0.0 } else { top };
 
-    let missing = st.missing_extensions();
-    let updates = st.extension_updates();
+    let snap = st.ext_meta_cached();
+    let missing = &snap.missing;
+    let updates = &snap.updates;
     let mut hdr_y = y0;
-    for (ry, rh, row) in st.ext_top_rows() {
+    for &(ry, rh, row) in &snap.top_rows {
         let y = y0 + ry;
         match row {
             ExtRow::KindTabs => draw_media_switch_in(gl, r, batch, st, Rect::new(cx + 16.0 * d, y, cw - 32.0 * d, rh), 1.0),
@@ -4419,7 +4432,7 @@ fn draw_extensions_body(
                 let n_up = updates.len();
                 let n_need = missing.len();
                 let (title, sub, label) = if row == ExtRow::Summary {
-                    let n = st.repo_extensions.iter().filter(|e| e.kind == st.kind() && e.installed_code > 0).count();
+                    let n = snap.installed_count;
                     if n == 0 { ("None installed".to_string(), String::new(), "") } else { ("Up to date".to_string(), format!("{n} installed"), "") }
                 } else if n_up > 0 {
                     let t = format!("{n_up} update{} ready", if n_up == 1 { "" } else { "s" });
@@ -4532,13 +4545,13 @@ fn draw_extensions_body(
     let mut y = hdr_y;
 
     // Built once and reused while scrolling; only the rows on screen are drawn.
-    let filtered = st.extensions_view();
+    let filtered = &snap.filtered;
     let glass = st.glass_page();
     // The glass page's section labels stand in for the "Extensions (x of y)" line.
     let quiet_header = glass && st.ext_query.is_empty();
     if !quiet_header {
         let hdr = if st.ext_query.is_empty() {
-            format!("Extensions ({} of {})", filtered.len(), st.repo_extensions.iter().filter(|e| e.kind == st.kind()).count())
+            format!("Extensions ({} of {})", filtered.len(), snap.kind_count)
         } else {
             format!("Search \"{}\" in all ({})", st.ext_query, filtered.len())
         };
@@ -4548,19 +4561,19 @@ fn draw_extensions_body(
         r.text(gl, batch, "Clear", st.width - 66.0 * d, y + 21.0 * d, pal.px(Role::Chip, d), 56.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Chip));
     }
     // The header row's own height (it grows under a card, to leave the shared label gap).
-    y += st.ext_top_rows().last().map_or(if quiet_header { 4.0 * d } else { 32.0 * d }, |r| r.1);
+    y += snap.top_rows.last().map_or(if quiet_header { 4.0 * d } else { 32.0 * d }, |r| r.1);
 
     let row_h = st.ext_row_dp() * d;
-    let manage_y = y0 + st.ext_manage_row_y(filtered.len());
+    let manage_y = y0 + snap.manage_y;
     let total_h = (manage_y - y0) + manga_core::ui::EXT_MANAGE_H * d + st.scroll_bottom_gap();
     st.max_scroll = (total_h - view_h).max(0.0);
     // Never a silently empty list: say why, and where the rest are.
-    if let Some(why) = st.ext_empty_reason() {
-        draw_wrapped_text(gl, r, batch, &why, cx + 16.0 * d, y + 24.0 * d, pal.px(Role::RowDesc, d), 18.0 * d, cw - 32.0 * d, 3, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+    if let Some(why) = &snap.empty_reason {
+        draw_wrapped_text(gl, r, batch, why, cx + 16.0 * d, y + 24.0 * d, pal.px(Role::RowDesc, d), 18.0 * d, cw - 32.0 * d, 3, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
     }
 
     if glass {
-        draw_ext_groups(gl, r, batch, st, &filtered, y, (top, cull), view_h);
+        draw_ext_groups(gl, r, batch, st, filtered, snap.group_counts, y, (top, cull), view_h);
     }
     // Jump straight to the first row on screen instead of walking every row.
     let cols = st.ext_columns().0;
@@ -4700,11 +4713,10 @@ fn draw_ext_row_body(
 /// The glass page's grouped list: a label per group, then one card holding its rows, each
 /// row a letter tile, the name, a quiet second line and a grey button. No tint anywhere.
 #[allow(clippy::too_many_arguments)]
-fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, list: &[(manga_core::model::RepoExtension, usize)], y0: f32, (top, cull): (f32, f32), view_h: f32) {
+fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, list: &[(manga_core::model::RepoExtension, usize)], counts: (usize, usize), y0: f32, (top, cull): (f32, f32), view_h: f32) {
     let pal = palette(st);
     let d = st.density;
     let (cx, cw) = (st.content_left(), st.content_width());
-    let counts = AppState::ext_group_counts(list);
     let wide = st.ext_columns().0 > 1;
     let row_h = st.ext_row_dp() * d;
     let bounds = [(0, counts.0), (counts.0, counts.0 + counts.1), (counts.0 + counts.1, list.len())];
@@ -6636,7 +6648,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
         setup_box(batch, pal, d, logo, glass::on_fill(pal), 24.0);
         glass::draw_line_icon(batch, LineIcon::Book, logo.x + logo.w * 0.5, logo.y + logo.h * 0.5, logo.w * 0.5, accent);
     }
-    if page == SetupPage::Welcome {
+    if page == SetupPage::Welcome && !st.platform_lacks.contains(&manga_core::ui::Lacks::ModernLook) {
         use crate::palette::{MODERN_DARK, MODERN_LIGHT};
         let modern_pal = if st.dark() { &MODERN_DARK } else { &MODERN_LIGHT };
         for (c, (name, p, look)) in l.looks.iter().zip([("Classic", &CLASSIC, Look::Classic), ("Modern", modern_pal, Look::Modern)]) {

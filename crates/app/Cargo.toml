@@ -8,6 +8,12 @@ holo-logsafe = { path = "../logsafe" }
 libc = "0.2"
 
 [features]
+default = ["translate", "upscale", "video-upscale", "av1"]
+translate = ["dep:holo-translate"]
+upscale = []
+video-upscale = []
+av1 = ["dep:holo-av1"]
+lite = []
 debug-props = ["manga-platform/debug-props"]
 
 [lib]
@@ -16,7 +22,7 @@ crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 manga-core = { path = "../core" }
-holo-translate = { path = "../translate" }
+holo-translate = { path = "../translate", optional = true }
 holo-track = { path = "../track" }
 manga-draw = { path = "../draw" }
 manga-platform = { path = "../platform" }
@@ -26,7 +32,7 @@ ndk-sys = "0.6"
 glow = "0.18"
 holo-video-gl = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.0" }
 holo-media = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.0" }
-holo-av1 = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.0" }
+holo-av1 = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.0", optional = true }
 jni = "0.22"
 log = "0.4"
 android_logger = "0.15"

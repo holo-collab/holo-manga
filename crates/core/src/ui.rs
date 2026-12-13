@@ -280,6 +280,10 @@ pub enum Lacks {
     SmoothMotion,
     /// In-app self-update download/install (e.g. iOS opens the release page instead).
     AppSelfInstall,
+    /// Modern rounded/frosted glass look: locked to Classic flat UI in Lite builds.
+    ModernLook,
+    /// Video upscaler row and shader options (hidden in Lite builds).
+    VideoUpscaling,
 }
 
 #[derive(Clone, Debug)]
@@ -791,7 +795,7 @@ mod ui_scale;
 pub use ui_scale::{ui_scale_label, UI_SCALES, UI_SCALE_MAX, UI_SCALE_MIN};
 #[path = "ui_extensions.rs"]
 mod ui_extensions;
-pub use ui_extensions::{repo_meta_url, ExtRow, EXT_BANNER_H, EXT_CHIPS, EXT_MANAGE_H, EXT_ROW_H, EXT_GROUPS, EXT_MORE_GAP_DP, EXT_MORE_W_DP, EXT_ROW_MORE_GAP_DP};
+pub use ui_extensions::{repo_meta_url, ExtMetaSnap, ExtRow, EXT_BANNER_H, EXT_CHIPS, EXT_MANAGE_H, EXT_ROW_H, EXT_GROUPS, EXT_MORE_GAP_DP, EXT_MORE_W_DP, EXT_ROW_MORE_GAP_DP};
 #[path = "ui_hover.rs"]
 mod ui_hover;
 #[path = "ui_tip.rs"]
@@ -1395,6 +1399,10 @@ pub struct AppState {
     pub(crate) reader_text_key: [usize; 7],
     /// The extensions list as last built, with the key of what it was built from.
     pub ext_view_cache: Option<(u64, std::sync::Arc<Vec<(RepoExtension, usize)>>)>,
+    /// Cached summary + header layout for the Extensions body (avoids rescanning all titles on every frame).
+    pub ext_meta_cache: Option<(u64, std::sync::Arc<ExtMetaSnap>)>,
+    /// Cached Browse -> Sources row cells (avoids sorting/grouping all sources 20x per scroll frame).
+    pub source_cells_cache: Option<(u64, std::sync::Arc<Vec<ui_sources::SrcCell>>)>,
     /// Active chapter downloads: `chapter_id -> (done_pages, total_pages)`
     pub downloading_chapters: HashMap<i64, (i32, i32)>,
     /// Downloaded chapters whose pages are being sharpened; they read online meanwhile.
@@ -1767,6 +1775,8 @@ pub struct AppState {
     /// Desktop: where pages were last sharpened, a graphics card's name or "" for the
     /// processor; None before the first page.
     pub sharpen_device: Option<String>,
+    /// Lite build flag: locks Classic UI and strips translation/upscaler settings even after restore.
+    pub lite_mode: bool,
 }
 
 /// A quick, allocation-free fingerprint (not for security): mixes numbers in.
@@ -1963,6 +1973,8 @@ impl AppState {
             reader_texts: (String::new(), String::new()),
             reader_text_key: [usize::MAX; 7],
             ext_view_cache: None,
+            ext_meta_cache: None,
+            source_cells_cache: None,
             downloading_chapters: HashMap::new(),
             sharpening_chapters: HashSet::new(),
             download_cancel_armed: None,
@@ -2156,14 +2168,53 @@ impl AppState {
             apple_ai_pages: false,
             big_leave_key: "",
             sharpen_device: None,
+            lite_mode: false,
         }
     }
 
-    /// The look the screens are drawn in: Classic while big-screen mode is on (the saved
-    /// choice is not touched), else the person's choice. Everything that draws or sizes by
+    /// Enables Holo Manga Lite restrictions: locks Classic flat UI and hides translation,
+    /// page/video upscaler, NPU, and Modern glass controls.
+    pub fn enable_lite_mode(&mut self) {
+        self.lite_mode = true;
+        for l in [
+            Lacks::PageSharpening,
+            Lacks::Translation,
+            Lacks::QualcommChip,
+            Lacks::PhoneVideoShaders,
+            Lacks::SmoothMotion,
+            Lacks::VideoUpscaling,
+            Lacks::ModernLook,
+        ] {
+            if !self.platform_lacks.contains(&l) {
+                self.platform_lacks.push(l);
+            }
+        }
+        for a in [crate::addons::Addon::TranslationPack, crate::addons::Addon::QualcommAi] {
+            if !self.addons_unavailable.contains(&a) {
+                self.addons_unavailable.push(a);
+            }
+        }
+        self.clamp_lite_settings();
+    }
+
+    fn clamp_lite_settings(&mut self) {
+        if !self.lite_mode {
+            return;
+        }
+        self.settings.look = Look::Classic;
+        self.settings.frosted_glass = false;
+        self.settings.new_look_note_seen = true;
+        self.settings.npu_upscale = false;
+        self.settings.download_sharpen = false;
+        self.settings.player_upscaler = "none".into();
+        self.settings.player_smooth = 0;
+    }
+
+    /// The look the screens are drawn in: Classic while big-screen mode or `Lacks::ModernLook` is on
+    /// (the saved choice is not touched), else the person's choice. Everything that draws or sizes by
     /// look reads this; only the Appearance choice and saving read `settings.look`.
     pub fn shown_look(&self) -> Look {
-        if self.big_on() { Look::Classic } else { self.settings.look }
+        if self.big_on() || self.platform_lacks.contains(&Lacks::ModernLook) { Look::Classic } else { self.settings.look }
     }
 
     /// Whether the interface is dark: Classic always is; Modern follows its theme choice.
@@ -2251,6 +2302,7 @@ impl AppState {
         } else {
             self.private_library.clear();
         }
+        self.clamp_lite_settings();
     }
 
     pub fn resolve_source_info(&self, source_id: i64) -> Option<&SourceInfo> {
@@ -3165,9 +3217,7 @@ impl AppState {
         self.filtered_repo_extensions_counted().into_iter().map(|(e, _)| e).collect()
     }
 
-    /// The extensions list as shown, with each one's "needed for N manga" count,
-    /// kept between frames and rebuilt only when what it depends on changes.
-    pub fn extensions_view(&mut self) -> std::sync::Arc<Vec<(RepoExtension, usize)>> {
+    fn ext_view_key(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (&self.ext_query, &self.ext_lang_filter, &self.settings.source_langs, self.settings.show_nsfw_sources, self.kind(), self.glass_page(), self.big_on()).hash(&mut h);
@@ -3180,7 +3230,23 @@ impl AppState {
         for m in &self.library {
             m.source_id.hash(&mut h);
         }
-        let key = h.finish();
+        h.finish()
+    }
+
+    pub(crate) fn extensions_view_cached(&self) -> std::sync::Arc<Vec<(RepoExtension, usize)>> {
+        let key = self.ext_view_key();
+        if let Some((k, list)) = &self.ext_view_cache {
+            if *k == key {
+                return list.clone();
+            }
+        }
+        std::sync::Arc::new(self.filtered_repo_extensions_counted())
+    }
+
+    /// The extensions list as shown, with each one's "needed for N manga" count,
+    /// kept between frames and rebuilt only when what it depends on changes.
+    pub fn extensions_view(&mut self) -> std::sync::Arc<Vec<(RepoExtension, usize)>> {
+        let key = self.ext_view_key();
         if let Some((k, list)) = &self.ext_view_cache {
             if *k == key {
                 return list.clone();
@@ -3189,6 +3255,52 @@ impl AppState {
         let list = std::sync::Arc::new(self.filtered_repo_extensions_counted());
         self.ext_view_cache = Some((key, list.clone()));
         list
+    }
+
+    fn ext_meta_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.ext_view_key().hash(&mut h);
+        (self.width.to_bits(), self.density.to_bits(), self.desktop, self.side_frame().to_bits(), self.repos.len()).hash(&mut h);
+        for r in &self.repos {
+            r.url.hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// Cached Extensions-screen summary, banners, group counts, and filtered list so scrolling is O(visible rows).
+    pub fn ext_meta_cached(&mut self) -> std::sync::Arc<ExtMetaSnap> {
+        let key = self.ext_meta_key();
+        if let Some((k, snap)) = &self.ext_meta_cache {
+            if *k == key {
+                return snap.clone();
+            }
+        }
+        let filtered = self.extensions_view();
+        let updates = self.extension_updates();
+        let missing = self.missing_extensions();
+        let top_rows = self.ext_top_rows();
+        let group_counts = Self::ext_group_counts(&filtered);
+        let manage_y = self.ext_manage_row_y(filtered.len());
+        let list_start = top_rows.last().map_or(0.0, |(y, h, _)| y + h);
+        let empty_reason = if filtered.is_empty() { self.ext_empty_reason() } else { None };
+        let kind = self.kind();
+        let kind_count = self.repo_extensions.iter().filter(|e| e.kind == kind).count();
+        let installed_count = self.repo_extensions.iter().filter(|e| e.kind == kind && e.installed_code > 0).count();
+        let snap = std::sync::Arc::new(ExtMetaSnap {
+            filtered,
+            updates,
+            missing,
+            top_rows,
+            group_counts,
+            empty_reason,
+            manage_y,
+            list_start,
+            kind_count,
+            installed_count,
+        });
+        self.ext_meta_cache = Some((key, snap.clone()));
+        snap
     }
 
     pub fn filtered_repo_extensions_counted(&self) -> Vec<(RepoExtension, usize)> {
@@ -5694,6 +5806,7 @@ impl AppState {
         self.private_count = db.count_private_library(self.kind());
         self.scroll_y = 0.0;
         self.ext_view_cache = None;
+        self.ext_meta_cache = None;
         // A search typed on one side's extensions means nothing on the other's, unless the side is
         // switched on the Extensions page itself (its tabs): there the typed text stays.
         if !self.ext_query.is_empty() && !self.ext_page_open() {
@@ -9229,8 +9342,8 @@ impl AppState {
         if rel_y < list_start {
             return;
         }
-        let filtered = self.filtered_repo_extensions();
-        let manage_y = self.ext_manage_row_y(filtered.len());
+        let view = self.extensions_view();
+        let manage_y = self.ext_manage_row_y(view.len());
         if rel_y >= manage_y {
             let (mx, mw) = self.ext_manage_frame();
             if rel_y <= manage_y + EXT_MANAGE_H * d && x >= mx && x < mx + mw {
@@ -9238,9 +9351,9 @@ impl AppState {
             }
             return;
         }
-        let counts = if self.glass_page() { Self::ext_group_counts(&self.filtered_repo_extensions_counted()) } else { (0, 0) };
-        let Some(idx) = self.ext_item_at_xy(x, rel_y - list_start, filtered.len(), counts) else { return };
-        if let Some(ext) = filtered.get(idx).cloned() {
+        let counts = if self.glass_page() { Self::ext_group_counts(&view) } else { (0, 0) };
+        let Some(idx) = self.ext_item_at_xy(x, rel_y - list_start, view.len(), counts) else { return };
+        if let Some((ext, _)) = view.get(idx).cloned() {
             if ext.installed_code > 0 {
                 let (fx, fw) = self.ext_item_frame(idx, counts);
                 let row_top = list_start + self.ext_item_y(idx, counts);

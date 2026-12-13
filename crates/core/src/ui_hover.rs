@@ -736,7 +736,7 @@ impl AppState {
                     MainTab::Updates => self.updates_spots(out),
                     MainTab::History => self.history_spots(out),
                     MainTab::Browse => match self.browse_subtab {
-                        BrowseSubTab::Sources => self.sources_spots(out),
+                        BrowseSubTab::Sources => self.sources_spots(out, probe),
                         BrowseSubTab::Extensions => self.extensions_spots(out, probe),
                         BrowseSubTab::Migrate => {}
                     },
@@ -1042,22 +1042,28 @@ impl AppState {
         }
     }
 
-    fn sources_spots(&self, out: &mut Vec<HoverSpot>) {
+    fn sources_spots(&self, out: &mut Vec<HoverSpot>, probe: Option<(f32, f32)>) {
         let d = self.density;
         let top = self.sources_list_top();
-        for (i, cell) in self.source_cells().into_iter().enumerate() {
+        for cell in self.source_cells() {
             let (ry, rh, row) = (cell.y, cell.h, cell.row);
-            let frame = Rect::new(cell.fx, top + ry, cell.fw, rh);
+            let row_y = top + ry;
+            if let Some((_, py)) = probe {
+                if py < row_y - 8.0 || py > row_y + rh + 8.0 {
+                    continue;
+                }
+            }
+            let frame = Rect::new(cell.fx, row_y, cell.fw, rh);
             let rect = if self.modern() { self.card_row_rect(frame) } else { frame };
             match row {
                 SourceRow::Header(_) => {}
                 SourceRow::AddMore => {
                     // The outlined button, 14 in from the sides (16 in Modern) and 8 off the row's top and bottom.
                     let m = if self.modern() { ui_parts::MARGIN_DP } else { 14.0 } * d;
-                    self.push_clipped(out, Rect::new(self.content_left() + m, top + ry + 8.0 * d, self.content_width() - 2.0 * m, rh - 16.0 * d), "");
+                    self.push_clipped(out, Rect::new(self.content_left() + m, row_y + 8.0 * d, self.content_width() - 2.0 * m, rh - 16.0 * d), "");
                 }
                 SourceRow::Site(ids) => {
-                    for (r, b) in self.source_buttons(i) {
+                    for (r, b) in self.site_buttons(&ids, row_y, cell.fx, cell.fw) {
                         let tip = match b {
                             SourceButton::Pin if self.site_pinned(&ids) => "Unpin",
                             SourceButton::Pin => "Pin to the top",
@@ -1066,7 +1072,7 @@ impl AppState {
                         };
                         self.push_clipped(out, r, tip);
                     }
-                    for (r, _, _) in self.source_chips(i) {
+                    for (r, _, _) in self.site_chip_layout(&ids, row_y, cell.fx, cell.fw).0 {
                         self.push_clipped(out, Rect::new(r.x, r.y, r.w, r.h), "");
                     }
                     self.push_clipped(out, rect, "");
@@ -1109,11 +1115,11 @@ impl AppState {
                 ExtRow::Summary | ExtRow::Header => {}
             }
         }
-        let filtered = self.filtered_repo_extensions();
-        let n = filtered.len();
+        let view = self.extensions_view_cached();
+        let n = view.len();
         let list_start = self.ext_list_start();
         let glass = self.glass_page();
-        let counts = if glass { Self::ext_group_counts(&self.filtered_repo_extensions_counted()) } else { (0, 0) };
+        let counts = if glass { Self::ext_group_counts(&view) } else { (0, 0) };
         let row_y = |i: usize| top + list_start - self.scroll_y + self.ext_item_y(i, counts);
         let pitch = self.ext_row_dp() * d;
         let wide = self.ext_columns().0 > 1;
@@ -1132,7 +1138,7 @@ impl AppState {
         for i in range {
             // On a controller the explicit Install target replaces the enclosing
             // row. Two overlapping targets on the same row trap directional focus.
-            if self.big_on() && filtered[i].installed_code == 0 {
+            if self.big_on() && view[i].0.installed_code == 0 {
                 continue;
             }
             let (fx, fw) = self.ext_item_frame(i, counts);

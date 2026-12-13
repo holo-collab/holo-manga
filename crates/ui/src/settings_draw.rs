@@ -65,14 +65,15 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
     let top = hb - st.scroll_y;
     let (left, width) = (0.0, st.width);
     let label_w = width - 2.0 * gp::LABEL_X_DP * d;
-    // Big-screen mode fixes the look: no Look label and no cards then.
-    if !st.big_on() {
+    let hide_look = st.big_on() || st.platform_lacks.contains(&manga_core::ui::Lacks::ModernLook);
+    // Big-screen or Lite mode fixes the look: no Look label and no cards then.
+    if !hide_look {
         crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, top + g.look_label_y, label_w, "Look");
     }
     // The two look cards: a preview of the page in that look, the name and what it is.
     let modern_pal = if st.dark() { &MODERN_DARK } else { &MODERN_LIGHT };
     let cards = st.look_card_rects();
-    let shown_cards = if st.big_on() { 0 } else { cards.len() };
+    let shown_cards = if hide_look { 0 } else { cards.len() };
     let looks = [("Classic", Look::Classic), ("Modern", Look::Modern)];
     let _ = modern_pal;
     for (c, (name, look)) in cards.iter().take(shown_cards).zip(looks) {

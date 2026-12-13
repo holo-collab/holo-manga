@@ -200,8 +200,8 @@ impl AppState {
 
     /// Where Appearance's Library label sits (dp from the top of the page).
     fn appearance_library_label_y(&self) -> f32 {
-        if self.big_on() {
-            // The look is fixed in big-screen mode: no cards, the page starts with Library.
+        if self.big_on() || self.platform_lacks.contains(&Lacks::ModernLook) {
+            // The look is fixed in big-screen or Lite mode: no cards, the page starts with Library.
             return LOOK_LABEL_Y;
         }
         if !self.look_rows_shown() {
@@ -299,7 +299,7 @@ impl AppState {
 
     /// The Classic and Modern cards, in that order.
     pub fn look_card_rects(&self) -> [Rect; 2] {
-        if self.big_on() {
+        if self.big_on() || self.platform_lacks.contains(&Lacks::ModernLook) {
             return [Rect::new(0.0, 0.0, 0.0, 0.0); 2];
         }
         let d = self.density;
@@ -355,6 +355,7 @@ impl AppState {
     }
 
     pub fn set_look(&mut self, look: Look, db: &MangaDb) {
+        let look = if self.platform_lacks.contains(&Lacks::ModernLook) { Look::Classic } else { look };
         if self.settings.look != look {
             self.settings.look = look;
             let _ = db.save_settings(&self.settings);

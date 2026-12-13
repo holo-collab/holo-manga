@@ -7,8 +7,22 @@ mod sub_draw;
 mod torrentio;
 mod tracking;
 mod tracking_gate;
+#[cfg(feature = "translate")]
 mod translate;
+#[cfg(not(feature = "translate"))]
+mod translate {
+    use manga_core::ui::{AppCmd, AppState};
+    use std::path::Path;
+    pub fn start(_data_dir: &Path, _state: &AppState) {}
+    pub fn handle(_cmd: &AppCmd, _state: &AppState) -> bool { false }
+    pub fn pack_changed() {}
+}
+#[cfg(feature = "upscale")]
 mod upscale;
+#[cfg(not(feature = "upscale"))]
+mod upscale {
+    pub fn init_paths(_native_lib_dir: String, _npu_lib_dir: String, _cache_dir: String) -> bool { false }
+}
 mod perf;
 mod check_writer;
 
@@ -57,7 +71,9 @@ enum Msg {
     /// The text of the subtitle cue on screen ("" for none), from the player.
     CueText(String),
     PipMode(bool),
+    #[cfg(feature = "av1")]
     Av1Mode(bool),
+    #[cfg(feature = "av1")]
     Av1FrameReady,
     PipAction(i32),
     ClosePlayer,
@@ -266,6 +282,7 @@ enum Msg {
         ok: bool,
         message: String,
     },
+    #[cfg(feature = "translate")]
     TranslatePack {
         installed: Vec<holo_translate::lines::Script>,
         key_set: bool,
@@ -295,7 +312,9 @@ fn msg_kind(m: &Msg) -> &'static str {
         Msg::FileTracks { .. } => "FileTracks",
         Msg::CueText { .. } => "CueText",
         Msg::PipMode { .. } => "PipMode",
+        #[cfg(feature = "av1")]
         Msg::Av1Mode { .. } => "Av1Mode",
+        #[cfg(feature = "av1")]
         Msg::Av1FrameReady { .. } => "Av1FrameReady",
         Msg::PipAction { .. } => "PipAction",
         Msg::ClosePlayer { .. } => "ClosePlayer",
@@ -360,6 +379,7 @@ fn msg_kind(m: &Msg) -> &'static str {
         Msg::ChapterTranslateLog { .. } => "ChapterTranslateLog",
         Msg::TranslateModels { .. } => "TranslateModels",
         Msg::TranslateChecked { .. } => "TranslateChecked",
+        #[cfg(feature = "translate")]
         Msg::TranslatePack { .. } => "TranslatePack",
         Msg::Toast { .. } => "Toast",
         Msg::CheckSaved { .. } => "CheckSaved",
@@ -375,6 +395,7 @@ struct Engine {
 /// Kotlin's Av1FallbackPlayer feeds packets on its decode thread, picks frames off the
 /// FIFO on its present thread at the right time, and the GL thread uploads the one
 /// handed over in `pending_gl`.
+#[cfg(feature = "av1")]
 struct Av1Bridge {
     dec: Mutex<Option<holo_av1::Av1Decoder>>,
     /// Decoded frames waiting their turn (at most 3, to keep memory small).
@@ -383,8 +404,10 @@ struct Av1Bridge {
     abort: std::sync::atomic::AtomicBool,
 }
 
+#[cfg(feature = "av1")]
 static AV1: OnceLock<Av1Bridge> = OnceLock::new();
 
+#[cfg(feature = "av1")]
 fn av1_bridge() -> &'static Av1Bridge {
     AV1.get_or_init(|| Av1Bridge {
         dec: Mutex::new(None),
@@ -431,6 +454,7 @@ fn jstr(_env: &mut jni::Env<'_>, s: &JString<'_>) -> String {
     s.to_string()
 }
 
+#[cfg_attr(not(feature = "upscale"), allow(dead_code))]
 enum UpscaleJob {
     Page {
         page_key: String,
@@ -449,8 +473,10 @@ enum UpscaleJob {
     },
 }
 
+#[cfg(feature = "upscale")]
 static UPSCALE_QUEUE: OnceLock<Arc<(Mutex<VecDeque<UpscaleJob>>, Condvar)>> = OnceLock::new();
 
+#[cfg(feature = "upscale")]
 fn enqueue_upscale(job: UpscaleJob, priority: bool) {
     if let Some(q) = UPSCALE_QUEUE.get() {
         let (lock, cvar) = &**q;
@@ -474,53 +500,59 @@ fn enqueue_upscale(job: UpscaleJob, priority: bool) {
     }
 }
 
+#[cfg(not(feature = "upscale"))]
+fn enqueue_upscale(_job: UpscaleJob, _priority: bool) {}
+
 fn spawn_worker() {
     let queue = Arc::new((Mutex::new(VecDeque::<Msg>::new()), Condvar::new()));
     let q_clone = Arc::clone(&queue);
     let _ = ENGINE.set(Engine { queue });
 
-    let up_queue = Arc::new((Mutex::new(VecDeque::<UpscaleJob>::new()), Condvar::new()));
-    let up_clone = Arc::clone(&up_queue);
-    let _ = UPSCALE_QUEUE.set(up_queue);
+    #[cfg(feature = "upscale")]
+    {
+        let up_queue = Arc::new((Mutex::new(VecDeque::<UpscaleJob>::new()), Condvar::new()));
+        let up_clone = Arc::clone(&up_queue);
+        let _ = UPSCALE_QUEUE.set(up_queue);
 
-    thread::Builder::new()
-        .name("holo-manga-upscale".into())
-        .spawn(move || {
-            let (lock, cvar) = &*up_clone;
-            loop {
-                let job = {
-                    let mut q = lock.lock().unwrap();
-                    while q.is_empty() {
-                        q = cvar.wait(q).unwrap();
-                    }
-                    q.pop_front()
-                };
-                match job {
-                    Some(UpscaleJob::Reload) => {
-                        let backend = upscale::reload_backend();
-                        log::info!("XLSR 4x backend reloaded: {:?}", backend);
-                    }
-                    Some(UpscaleJob::Page { page_key, page_index, w, h, rgba, use_realesrgan }) => {
-                        if let Some((ow, oh, up)) = upscale::upscale_page_rgba(w, h, &rgba, use_realesrgan) {
-                            send(Msg::PageUpscaled { page_key, page_index, w: ow, h: oh, rgba: up });
+        thread::Builder::new()
+            .name("holo-manga-upscale".into())
+            .spawn(move || {
+                let (lock, cvar) = &*up_clone;
+                loop {
+                    let job = {
+                        let mut q = lock.lock().unwrap();
+                        while q.is_empty() {
+                            q = cvar.wait(q).unwrap();
                         }
-                    }
-                    Some(UpscaleJob::Chapter { chapter_id, dir, realesrgan }) => {
-                        let t0 = std::time::Instant::now();
-                        let result = manga_core::sharpen::sharpen_folder(Path::new(&dir), &mut |w, h, rgba: &[u8]| {
-                            upscale::upscale_page_rgba(w, h, rgba, realesrgan)
-                        });
-                        log::info!("sharpened chapter {chapter_id}: {result:?} in {:.1}s", t0.elapsed().as_secs_f32());
-                        match result {
-                            Ok(pages) => send(Msg::ChapterSharpened { chapter_id, pages, error: None }),
-                            Err(e) => send(Msg::ChapterSharpened { chapter_id, pages: 0, error: Some(e) }),
+                        q.pop_front()
+                    };
+                    match job {
+                        Some(UpscaleJob::Reload) => {
+                            let backend = upscale::reload_backend();
+                            log::info!("XLSR 4x backend reloaded: {:?}", backend);
                         }
+                        Some(UpscaleJob::Page { page_key, page_index, w, h, rgba, use_realesrgan }) => {
+                            if let Some((ow, oh, up)) = upscale::upscale_page_rgba(w, h, &rgba, use_realesrgan) {
+                                send(Msg::PageUpscaled { page_key, page_index, w: ow, h: oh, rgba: up });
+                            }
+                        }
+                        Some(UpscaleJob::Chapter { chapter_id, dir, realesrgan }) => {
+                            let t0 = std::time::Instant::now();
+                            let result = manga_core::sharpen::sharpen_folder(Path::new(&dir), &mut |w, h, rgba: &[u8]| {
+                                upscale::upscale_page_rgba(w, h, rgba, realesrgan)
+                            });
+                            log::info!("sharpened chapter {chapter_id}: {result:?} in {:.1}s", t0.elapsed().as_secs_f32());
+                            match result {
+                                Ok(pages) => send(Msg::ChapterSharpened { chapter_id, pages, error: None }),
+                                Err(e) => send(Msg::ChapterSharpened { chapter_id, pages: 0, error: Some(e) }),
+                            }
+                        }
+                        None => {}
                     }
-                    None => {}
                 }
-            }
-        })
-        .expect("spawn holo-manga-upscale");
+            })
+            .expect("spawn holo-manga-upscale");
+    }
 
     thread::Builder::new()
         .name("holo-manga-gl".into())
@@ -544,7 +576,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     // Subtitles: the parsed document for the player's current text (by generation),
     // the rasteriser (made on first use, it loads system fonts), and the last playback
     // report with when it came, so cues move smoothly between the 500 ms reports.
+    #[allow(unused_mut)]
     let mut av1_mode = false;
+    #[allow(unused_mut)]
     let mut av1_frame_pending = false;
     let mut sub_doc: Option<(u64, holo_media::ass::SubtitleDoc)> = None;
     let mut ass_comp: Option<holo_media::ass_render::AssCompositor> = None;
@@ -553,24 +587,33 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut sub_anchor: (i64, std::time::Instant) = (0, std::time::Instant::now());
     let mut st_matrix = [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
     // Anime4K upscaler: built on first use; runs once per new frame.
+    #[cfg(feature = "video-upscale")]
     let mut anime4k: Option<holo_video_gl::anime4k::Anime4k> = None;
+    #[cfg(feature = "video-upscale")]
     let mut anime4k_failed = false;
     // A new video frame arrived since the upscaler last ran.
+    #[cfg(feature = "video-upscale")]
     let mut upscale_frame = false;
+    #[cfg(feature = "video-upscale")]
     let mut spatial: Option<holo_video_gl::spatial::Spatial> = None;
+    #[cfg(feature = "video-upscale")]
     let mut spatial_failed: Vec<holo_video_gl::spatial::SpatialKind> = Vec::new();
     let mut st_array: Option<Global<JFloatArray<'static>>> = None;
     let mut video_frame_pending = false;
     // Smooth motion: built on first use; fed every new frame, drawn every refresh while moving.
+    #[cfg(feature = "video-upscale")]
     let mut smooth: Option<holo_video_gl::smooth::Smooth> = None;
+    #[cfg(feature = "video-upscale")]
     let mut smooth_failed = false;
     // The refresh rate last asked of the screen for smooth motion (-1: not yet).
     let mut asked_hz = -1f32;
     // What lists and pages ask the screen for: its fastest rate (0 until the activity says).
     let mut ui_hz = 0f32;
+    #[cfg(feature = "video-upscale")]
     let mut smooth_frame = false;
     let clock = std::time::Instant::now();
     // Smooth motion summary for the log: new, repeat, cut, total ms, pictures drawn, since.
+    #[cfg(feature = "video-upscale")]
     let mut smooth_stats = (0u32, 0u32, 0u32, 0f32, 0u32, 0f64);
 
     // The display's latest frame time not yet used, whether one was asked for, and whether the
@@ -668,6 +711,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     let on_file = real.is_ok();
                     let opened = real.unwrap_or_else(|_| MangaDb::open_in_memory().expect("in-memory db"));
                     state.load_from_db(&opened);
+                    if cfg!(feature = "lite")
+                        || !cfg!(all(feature = "translate", feature = "upscale", feature = "video-upscale"))
+                    {
+                        state.enable_lite_mode();
+                    }
                     // A library check's answers are saved, and the library read, on a thread of
                     // their own, so lists keep gliding while a check runs. Not when this side
                     // fell back to a database in memory: the thread would write the file instead.
@@ -804,6 +852,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                     dirty = true;
                 }
+                #[cfg(feature = "av1")]
                 Msg::Av1Mode(on) => {
                     av1_mode = on;
                     if !on {
@@ -814,6 +863,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                     dirty = true;
                 }
+                #[cfg(feature = "av1")]
                 Msg::Av1FrameReady => {
                     av1_frame_pending = true;
                     dirty = true;
@@ -1228,6 +1278,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::InitNpu { native_lib_dir, npu_lib_dir, cache_dir, status, ready, chip } => {
                     state.addons.qualcomm_chip = chip;
                     // Translation shares the sharpener's copy of Qualcomm's runtime.
+                    #[cfg(feature = "translate")]
                     holo_translate::model::tflite::use_neural_unit(
                         std::path::PathBuf::from(&npu_lib_dir),
                         std::path::Path::new(&cache_dir).join("translate"),
@@ -1279,6 +1330,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                     dirty = true;
                 }
+                #[cfg(feature = "translate")]
                 Msg::TranslatePack { installed, key_set } => {
                     state.on_translate_pack(installed, key_set);
                     dirty = true;
@@ -1399,8 +1451,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     if video_frame_pending {
                         video_frame_pending = false;
                         update_video_texture(activity.as_ref(), &mut st_array, &mut st_matrix);
-                        upscale_frame = true;
-                        smooth_frame = true;
+                        #[cfg(feature = "video-upscale")]
+                        {
+                            upscale_frame = true;
+                            smooth_frame = true;
+                        }
                     }
                     use glow::HasContext;
                     unsafe {
@@ -1415,6 +1470,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     {
                         let rect = draw_ui::video_rect(state.width, state.height, p.video_w, p.video_h);
                         let screen = (w.max(1) as u32, h.max(1) as u32);
+                        #[cfg(feature = "av1")]
                         if av1_frame_pending {
                             av1_frame_pending = false;
                             if let Some(frame) = av1_bridge().pending_gl.lock().unwrap().take()
@@ -1437,121 +1493,125 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                                 );
                             }
                         }
-                        let worth = !(av1_mode && vp.has_yuv()) && AppState::anime4k_worth_it(p.video_h, rect.3);
-                        let use_smooth = state.settings.player_smooth > 0 && !smooth_failed && !(av1_mode && vp.has_yuv());
-                        let use_a4k = state.settings.player_upscaler == "anime4k" && !anime4k_failed && worth && !use_smooth;
-                        use holo_video_gl::spatial::{Spatial, SpatialKind};
-                        let want_spatial = match state.settings.player_upscaler.as_str() {
-                            "gsr" => Some(SpatialKind::Gsr),
-                            "fsr" => Some(SpatialKind::Fsr),
-                            "nis" => Some(SpatialKind::Nis),
-                            _ => None,
-                        }
-                        .filter(|k| worth && !use_smooth && !spatial_failed.contains(k));
-                        if spatial.as_ref().map(|s| s.kind()) != want_spatial {
-                            if let Some(old) = spatial.take() {
+                        #[allow(unused_mut)]
+                        let mut drawn = false;
+                        #[cfg(feature = "video-upscale")]
+                        {
+                            let worth = !(av1_mode && vp.has_yuv()) && AppState::anime4k_worth_it(p.video_h, rect.3);
+                            let use_smooth = state.settings.player_smooth > 0 && !smooth_failed && !(av1_mode && vp.has_yuv());
+                            let use_a4k = state.settings.player_upscaler == "anime4k" && !anime4k_failed && worth && !use_smooth;
+                            use holo_video_gl::spatial::{Spatial, SpatialKind};
+                            let want_spatial = match state.settings.player_upscaler.as_str() {
+                                "gsr" => Some(SpatialKind::Gsr),
+                                "fsr" => Some(SpatialKind::Fsr),
+                                "nis" => Some(SpatialKind::Nis),
+                                _ => None,
+                            }
+                            .filter(|k| worth && !use_smooth && !spatial_failed.contains(k));
+                            if spatial.as_ref().map(|s| s.kind()) != want_spatial {
+                                if let Some(old) = spatial.take() {
+                                    old.delete(g.gl());
+                                }
+                                if let Some(kind) = want_spatial {
+                                    match Spatial::new(g.gl(), kind) {
+                                        Ok(s) => spatial = Some(s),
+                                        Err(e) => {
+                                            log::warn!("{} unavailable: {e}", kind.name());
+                                            spatial_failed.push(kind);
+                                            send(Msg::Toast(format!("{} does not work on this phone; playing without it", kind.name())));
+                                        }
+                                    }
+                                }
+                            }
+                            if use_a4k && anime4k.is_none() {
+                                match holo_video_gl::anime4k::Anime4k::new(g.gl()) {
+                                    Ok(a) => anime4k = Some(a),
+                                    Err(e) => {
+                                        log::warn!("Anime4K unavailable: {e}");
+                                        anime4k_failed = true;
+                                        send(Msg::Toast("Anime4K does not work on this phone; playing without it".into()));
+                                    }
+                                }
+                            }
+                            if use_smooth && smooth.is_none() {
+                                match holo_video_gl::smooth::Smooth::new(g.gl()) {
+                                    Ok(s) => smooth = Some(s),
+                                    Err(e) => {
+                                        log::warn!("smooth motion unavailable: {e}");
+                                        smooth_failed = true;
+                                        send(Msg::Toast("Smooth motion does not work on this phone; playing without it".into()));
+                                    }
+                                }
+                            }
+                            if !use_smooth && let Some(old) = smooth.take() {
                                 old.delete(g.gl());
                             }
-                            if let Some(kind) = want_spatial {
-                                match Spatial::new(g.gl(), kind) {
-                                    Ok(s) => spatial = Some(s),
-                                    Err(e) => {
-                                        log::warn!("{} unavailable: {e}", kind.name());
-                                        spatial_failed.push(kind);
-                                        send(Msg::Toast(format!("{} does not work on this phone; playing without it", kind.name())));
+                            if let Some(sm) = smooth.as_mut() {
+                                sm.rate = state.settings.player_smooth;
+                                let fps = f32::from_bits(VIDEO_FPS.load(std::sync::atomic::Ordering::Relaxed));
+                                sm.given_fps = (fps > 1.0).then_some(fps as f64);
+                                let now = clock.elapsed().as_secs_f64() * 1000.0;
+                                // Leftover work from the last frame first, then the new frame.
+                                sm.advance(g.gl(), now);
+                                if smooth_frame {
+                                    smooth_frame = false;
+                                    let src = holo_video_gl::anime4k::Source::Oes(vp.oes_texture(), &st_matrix);
+                                    match sm.push(g.gl(), src, p.video_w as u32, p.video_h as u32, now) {
+                                        Ok(()) => smooth_stats.3 += sm.last_cost_ms,
+                                        Err(e) => log::warn!("smooth motion frame skipped: {e}"),
                                     }
                                 }
-                            }
-                        }
-                        if use_a4k && anime4k.is_none() {
-                            match holo_video_gl::anime4k::Anime4k::new(g.gl()) {
-                                Ok(a) => anime4k = Some(a),
-                                Err(e) => {
-                                    log::warn!("Anime4K unavailable: {e}");
-                                    anime4k_failed = true;
-                                    send(Msg::Toast("Anime4K does not work on this phone; playing without it".into()));
+                                if sm.has_output() {
+                                    sm.draw(g.gl(), rect, screen, now);
+                                    drawn = true;
+                                    smooth_stats.4 += 1;
+                                    if now - smooth_stats.5 >= 5000.0 {
+                                        let [n, r, c] = sm.take_counts();
+                                        let (_, _, _, ms, d, since) = smooth_stats;
+                                        let frames = (n + r + c).max(1);
+                                        log::info!(
+                                            "smooth: {n} new, {r} repeats, {c} cuts, {:.1} ms a frame, {:.0} pictures a second",
+                                            ms / frames as f32,
+                                            d as f64 * 1000.0 / (now - since)
+                                        );
+                                        smooth_stats = (0, 0, 0, 0.0, 0, now);
+                                    }
                                 }
+                                smooth_moving = sm.moving(now);
                             }
-                        }
-                        let mut drawn = false;
-                        if use_smooth && smooth.is_none() {
-                            match holo_video_gl::smooth::Smooth::new(g.gl()) {
-                                Ok(s) => smooth = Some(s),
-                                Err(e) => {
-                                    log::warn!("smooth motion unavailable: {e}");
-                                    smooth_failed = true;
-                                    send(Msg::Toast("Smooth motion does not work on this phone; playing without it".into()));
-                                }
+                            let want_hz = smooth.as_ref().map_or(0.0, |sm| sm.wanted_refresh());
+                            if want_hz != asked_hz {
+                                asked_hz = want_hz;
+                                let ok = g.set_frame_rate(want_hz);
+                                log::info!("smooth: asked the screen for {want_hz} Hz ({})", if ok { "accepted" } else { "not supported" });
                             }
-                        }
-                        if !use_smooth && let Some(old) = smooth.take() {
-                            old.delete(g.gl());
-                        }
-                        if let Some(sm) = smooth.as_mut() {
-                            sm.rate = state.settings.player_smooth;
-                            let fps = f32::from_bits(VIDEO_FPS.load(std::sync::atomic::Ordering::Relaxed));
-                            sm.given_fps = (fps > 1.0).then_some(fps as f64);
-                            let now = clock.elapsed().as_secs_f64() * 1000.0;
-                            // Leftover work from the last frame first, then the new frame.
-                            sm.advance(g.gl(), now);
-                            if smooth_frame {
-                                smooth_frame = false;
-                                let src = holo_video_gl::anime4k::Source::Oes(vp.oes_texture(), &st_matrix);
-                                match sm.push(g.gl(), src, p.video_w as u32, p.video_h as u32, now) {
-                                    Ok(()) => smooth_stats.3 += sm.last_cost_ms,
-                                    Err(e) => log::warn!("smooth motion frame skipped: {e}"),
-                                }
-                            }
-                            if sm.has_output() {
-                                sm.draw(g.gl(), rect, screen, now);
-                                drawn = true;
-                                smooth_stats.4 += 1;
-                                if now - smooth_stats.5 >= 5000.0 {
-                                    let [n, r, c] = sm.take_counts();
-                                    let (_, _, _, ms, d, since) = smooth_stats;
-                                    let frames = (n + r + c).max(1);
-                                    log::info!(
-                                        "smooth: {n} new, {r} repeats, {c} cuts, {:.1} ms a frame, {:.0} pictures a second",
-                                        ms / frames as f32,
-                                        d as f64 * 1000.0 / (now - since)
-                                    );
-                                    smooth_stats = (0, 0, 0, 0.0, 0, now);
-                                }
-                            }
-                            smooth_moving = sm.moving(now);
-                        }
-                        let want_hz = smooth.as_ref().map_or(0.0, |sm| sm.wanted_refresh());
-                        if want_hz != asked_hz {
-                            asked_hz = want_hz;
-                            let ok = g.set_frame_rate(want_hz);
-                            log::info!("smooth: asked the screen for {want_hz} Hz ({})", if ok { "accepted" } else { "not supported" });
-                        }
-                        if let Some(sp) = spatial.as_mut() {
-                            if upscale_frame || !sp.has_output() || !sp.made_for(rect) {
-                                upscale_frame = false;
-                                if let Err(e) = sp.process_oes(g.gl(), vp.oes_texture(), &st_matrix, p.video_w as u32, p.video_h as u32, rect) {
-                                    log::warn!("{} frame skipped: {e}", sp.kind().name());
-                                }
-                            }
-                            if sp.has_output() {
-                                sp.draw(g.gl(), rect, screen);
-                                drawn = true;
-                            }
-                        }
-                        if let Some(a) = anime4k.as_mut() {
-                            if use_a4k {
-                                if upscale_frame || !a.has_output() {
+                            if let Some(sp) = spatial.as_mut() {
+                                if upscale_frame || !sp.has_output() || !sp.made_for(rect) {
                                     upscale_frame = false;
-                                    if let Err(e) = a.process_oes(g.gl(), vp.oes_texture(), &st_matrix, p.video_w as u32, p.video_h as u32) {
-                                        log::warn!("Anime4K frame skipped: {e}");
+                                    if let Err(e) = sp.process_oes(g.gl(), vp.oes_texture(), &st_matrix, p.video_w as u32, p.video_h as u32, rect) {
+                                        log::warn!("{} frame skipped: {e}", sp.kind().name());
                                     }
                                 }
-                                if a.has_output() {
-                                    a.draw(g.gl(), rect, screen);
+                                if sp.has_output() {
+                                    sp.draw(g.gl(), rect, screen);
                                     drawn = true;
                                 }
-                            } else if a.has_output() {
-                                a.clear(g.gl());
+                            }
+                            if let Some(a) = anime4k.as_mut() {
+                                if use_a4k {
+                                    if upscale_frame || !a.has_output() {
+                                        upscale_frame = false;
+                                        if let Err(e) = a.process_oes(g.gl(), vp.oes_texture(), &st_matrix, p.video_w as u32, p.video_h as u32) {
+                                            log::warn!("Anime4K frame skipped: {e}");
+                                        }
+                                    }
+                                    if a.has_output() {
+                                        a.draw(g.gl(), rect, screen);
+                                        drawn = true;
+                                    }
+                                } else if a.has_output() {
+                                    a.clear(g.gl());
+                                }
                             }
                         }
                         if drawn {
@@ -1755,7 +1815,14 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
             let sid = *source_id;
             let url = chapter_url.clone();
             let dl = if *translated {
-                holo_translate::chapter::translated_dir(Path::new(downloaded_path)).to_string_lossy().into_owned()
+                #[cfg(feature = "translate")]
+                {
+                    holo_translate::chapter::translated_dir(Path::new(downloaded_path)).to_string_lossy().into_owned()
+                }
+                #[cfg(not(feature = "translate"))]
+                {
+                    downloaded_path.clone()
+                }
             } else {
                 downloaded_path.clone()
             };
@@ -3558,6 +3625,51 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePlayerLevels(
 
 // ---- Software AV1 (Kotlin object dev.mangareader.app.Av1Native) ----
 
+#[cfg(not(feature = "av1"))]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_Av1Native_open(_env: EnvUnowned<'_>, _this: JObject<'_>, _width: jint, _height: jint) -> jboolean {
+    false
+}
+
+#[cfg(not(feature = "av1"))]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_Av1Native_feed(
+    _env: EnvUnowned<'_>,
+    _this: JObject<'_>,
+    _buf: JByteBuffer<'_>,
+    _len: jint,
+    _pts_us: jlong,
+) -> jint {
+    0
+}
+
+#[cfg(not(feature = "av1"))]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_Av1Native_drain(_env: EnvUnowned<'_>, _this: JObject<'_>) -> jint {
+    0
+}
+
+#[cfg(not(feature = "av1"))]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_Av1Native_peekPts(_env: EnvUnowned<'_>, _this: JObject<'_>, _timeout_ms: jint) -> jlong {
+    -1
+}
+
+#[cfg(not(feature = "av1"))]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_Av1Native_present(_env: EnvUnowned<'_>, _this: JObject<'_>) -> jboolean {
+    false
+}
+
+#[cfg(not(feature = "av1"))]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_Av1Native_flush(_env: EnvUnowned<'_>, _this: JObject<'_>) {}
+
+#[cfg(not(feature = "av1"))]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_Av1Native_close(_env: EnvUnowned<'_>, _this: JObject<'_>) {}
+
+#[cfg(feature = "av1")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_Av1Native_open(_env: EnvUnowned<'_>, _this: JObject<'_>, width: jint, height: jint) -> jboolean {
     let b = av1_bridge();
@@ -3584,6 +3696,7 @@ pub extern "system" fn Java_dev_mangareader_app_Av1Native_open(_env: EnvUnowned<
 
 /// One compressed packet from Kotlin's direct ByteBuffer (no copy). Waits while 3
 /// decoded frames are queued so memory stays small and no packet is dropped.
+#[cfg(feature = "av1")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_Av1Native_feed(
     mut env: EnvUnowned<'_>,
@@ -3631,6 +3744,7 @@ pub extern "system" fn Java_dev_mangareader_app_Av1Native_feed(
     outcome.resolve::<jni::errors::LogErrorAndDefault>()
 }
 
+#[cfg(feature = "av1")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_Av1Native_drain(_env: EnvUnowned<'_>, _this: JObject<'_>) -> jint {
     let b = av1_bridge();
@@ -3648,6 +3762,7 @@ pub extern "system" fn Java_dev_mangareader_app_Av1Native_drain(_env: EnvUnowned
 }
 
 /// The next frame's time in microseconds, waiting up to `timeout_ms`; -1 when none.
+#[cfg(feature = "av1")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_Av1Native_peekPts(_env: EnvUnowned<'_>, _this: JObject<'_>, timeout_ms: jint) -> jlong {
     let b = av1_bridge();
@@ -3661,6 +3776,7 @@ pub extern "system" fn Java_dev_mangareader_app_Av1Native_peekPts(_env: EnvUnown
 }
 
 /// Hands the next frame to the GL thread to show.
+#[cfg(feature = "av1")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_Av1Native_present(_env: EnvUnowned<'_>, _this: JObject<'_>) -> jboolean {
     let b = av1_bridge();
@@ -3681,6 +3797,7 @@ pub extern "system" fn Java_dev_mangareader_app_Av1Native_present(_env: EnvUnown
     }
 }
 
+#[cfg(feature = "av1")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_Av1Native_flush(_env: EnvUnowned<'_>, _this: JObject<'_>) {
     let b = av1_bridge();
@@ -3695,6 +3812,7 @@ pub extern "system" fn Java_dev_mangareader_app_Av1Native_flush(_env: EnvUnowned
     *b.pending_gl.lock().unwrap() = None;
 }
 
+#[cfg(feature = "av1")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_Av1Native_close(_env: EnvUnowned<'_>, _this: JObject<'_>) {
     let b = av1_bridge();

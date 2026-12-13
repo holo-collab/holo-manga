@@ -525,7 +525,11 @@ impl AppState {
     /// Old libraries stay on Classic; they get one note on More about the new look. It goes
     /// once it has been closed or tapped, or once they are on Modern.
     pub fn new_look_note_shown(&self) -> bool {
-        self.settings.look == Look::Classic && !self.settings.new_look_note_seen && self.screen == Screen::Main(MainTab::More) && self.more_columns().0 == 1
+        self.settings.look == Look::Classic
+            && !self.settings.new_look_note_seen
+            && !self.platform_lacks.contains(&super::Lacks::ModernLook)
+            && self.screen == Screen::Main(MainTab::More)
+            && self.more_columns().0 == 1
     }
 
     /// The note's card on screen.

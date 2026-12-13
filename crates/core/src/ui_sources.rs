@@ -76,7 +76,7 @@ impl AppState {
         sites.into_iter().map(|(_, ids)| ids).collect()
     }
 
-    fn source_by_id(&self, id: i64) -> Option<&SourceInfo> {
+    pub fn source_by_id(&self, id: i64) -> Option<&SourceInfo> {
         self.sources.iter().find(|s| s.id == id)
     }
 
@@ -199,6 +199,47 @@ impl AppState {
         out
     }
 
+    fn source_cells_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (
+            self.kind(),
+            &self.settings.source_langs,
+            &self.settings.pinned_sources,
+            &self.settings.recent_sources,
+            self.settings.show_nsfw_sources,
+            &self.source_query,
+            self.source_langs_open,
+        )
+            .hash(&mut h);
+        (
+            self.width.to_bits(),
+            self.density.to_bits(),
+            self.modern(),
+            self.desktop,
+            self.side_frame().to_bits(),
+            self.sources.len(),
+        )
+            .hash(&mut h);
+        for s in &self.sources {
+            (s.id, s.is_local, s.kind, &s.lang, &s.name).hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// Cached Browse -> Sources cells so glide frames never resort/regroup all sources.
+    pub fn source_cells_cached(&mut self) -> std::sync::Arc<Vec<SrcCell>> {
+        let key = self.source_cells_key();
+        if let Some((k, cells)) = &self.source_cells_cache {
+            if *k == key {
+                return cells.clone();
+            }
+        }
+        let cells = std::sync::Arc::new(self.source_cells());
+        self.source_cells_cache = Some((key, cells.clone()));
+        cells
+    }
+
     /// The language of a site's row, in words, for its group label.
     fn site_lang_label(&self, ids: &[i64]) -> String {
         match self.source_by_id(self.site_main(ids)) {
@@ -262,7 +303,7 @@ impl AppState {
     }
 
     /// The buttons of a site whose row starts at `y` in the frame `fx`, `fw` wide.
-    fn site_buttons(&self, ids: &[i64], y: f32, fx: f32, fw: f32) -> Vec<(Rect, SourceButton)> {
+    pub fn site_buttons(&self, ids: &[i64], y: f32, fx: f32, fw: f32) -> Vec<(Rect, SourceButton)> {
         let Some(main) = self.source_by_id(self.site_main(ids)) else { return Vec::new() };
         let d = self.density;
         if self.modern() {
@@ -336,6 +377,11 @@ impl AppState {
         Some(self.site_parts(&ids, y, self.source_row_h(&ids, fx, fw), fx, fw))
     }
 
+    /// The parts of a Modern site row at `(y, fx, fw)` without rebuilding `source_cells()`.
+    pub fn site_row_parts(&self, ids: &[i64], y: f32, fx: f32, fw: f32) -> SiteParts {
+        self.site_parts(ids, y, self.source_row_h(ids, fx, fw), fx, fw)
+    }
+
     /// Row `i`'s languages as chips on its second line: `(rect, label, source id)`. When
     /// they don't fit, the last chip says "+5" and shows them all (a "Less" chip folds them
     /// back); those two chips have no source id.
@@ -344,8 +390,13 @@ impl AppState {
         self.site_chip_layout(&ids, y, fx, fw).0
     }
 
+    /// The chips of a site whose row starts at `y` in the frame `fx`, `fw` wide.
+    pub fn site_chips(&self, ids: &[i64], y: f32, fx: f32, fw: f32) -> Vec<(Rect, String, Option<i64>)> {
+        self.site_chip_layout(ids, y, fx, fw).0
+    }
+
     /// The chips of a site whose row starts at `y`, and how many lines past the first they take.
-    fn site_chip_layout(&self, ids: &[i64], y: f32, fx: f32, fw: f32) -> (Vec<(Rect, String, Option<i64>)>, usize) {
+    pub(crate) fn site_chip_layout(&self, ids: &[i64], y: f32, fx: f32, fw: f32) -> (Vec<(Rect, String, Option<i64>)>, usize) {
         let d = self.density;
         // Modern says a one-language site's language in words on the second line instead.
         if self.modern() {
@@ -399,13 +450,14 @@ impl AppState {
         let top = self.sources_list_top();
         // Side by side, tiles' frames overlap by their margins: the card is what a click lands on.
         let inset = if self.source_columns().0 > 1 { ui_parts::card_inset_dp(self.modern()) * self.density } else { 0.0 };
-        let hit = self.source_cells().into_iter().enumerate().find(|(_, c)| y >= top + c.y && y < top + c.y + c.h && (!matches!(c.row, SourceRow::Site(_)) || (x >= c.fx + inset && x < c.fx + c.fw - inset)));
-        let Some((i, SrcCell { row, .. })) = hit else { return };
+        let hit = self.source_cells().into_iter().find(|c| y >= top + c.y && y < top + c.y + c.h && (!matches!(c.row, SourceRow::Site(_)) || (x >= c.fx + inset && x < c.fx + c.fw - inset)));
+        let Some(SrcCell { y: cy, row, fx, fw, .. }) = hit else { return };
+        let ry = top + cy;
         match row {
             SourceRow::Header(_) => {}
             SourceRow::AddMore => self.open_extensions_tab(),
             SourceRow::Site(ids) => {
-                if let Some((_, b)) = self.source_buttons(i).into_iter().find(|(r, _)| r.contains(x, y)) {
+                if let Some((_, b)) = self.site_buttons(&ids, ry, fx, fw).into_iter().find(|(r, _)| r.contains(x, y)) {
                     let main = self.site_main(&ids);
                     match b {
                         SourceButton::Latest => self.open_source_id(main, BrowseFeed::Latest, db),
@@ -416,7 +468,7 @@ impl AppState {
                 }
                 // The chip line is taller than the chips so a finger finds them.
                 let d = self.density;
-                let chip = self.source_chips(i).into_iter().find(|(r, _, _)| x >= r.x - 3.0 * d && x < r.x + r.w + 3.0 * d && y >= r.y - 6.0 * d && y < r.y + r.h + 6.0 * d);
+                let chip = self.site_chips(&ids, ry, fx, fw).into_iter().find(|(r, _, _)| x >= r.x - 3.0 * d && x < r.x + r.w + 3.0 * d && y >= r.y - 6.0 * d && y < r.y + r.h + 6.0 * d);
                 match chip {
                     Some((_, _, None)) => {
                         let first = ids.first().copied();

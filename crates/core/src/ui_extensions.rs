@@ -37,6 +37,21 @@ pub enum ExtRow {
     Header,
 }
 
+/// Cached layout + banner/summary snapshot for the Extensions body so glide frames do O(visible).
+#[derive(Clone, Debug)]
+pub struct ExtMetaSnap {
+    pub filtered: std::sync::Arc<Vec<(RepoExtension, usize)>>,
+    pub updates: Vec<RepoExtension>,
+    pub missing: Vec<(RepoExtension, usize)>,
+    pub top_rows: Vec<(f32, f32, ExtRow)>,
+    pub group_counts: (usize, usize),
+    pub empty_reason: Option<String>,
+    pub manage_y: f32,
+    pub list_start: f32,
+    pub kind_count: usize,
+    pub installed_count: usize,
+}
+
 impl AppState {
     pub fn repo_now() -> i64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64
@@ -260,7 +275,7 @@ impl AppState {
         // An empty list shows a sentence saying why: leave it room above this row.
         let reason = if n == 0 && !self.repo_extensions.is_empty() { 56.0 } else { 0.0 };
         // Only the glass page's groups need the counts (they take a pass over the list).
-        let counts = if self.glass_page() { Self::ext_group_counts(&self.filtered_repo_extensions_counted()) } else { (0, 0) };
+        let counts = if self.glass_page() { Self::ext_group_counts(&self.extensions_view_cached()) } else { (0, 0) };
         // With nothing above it (no card, no list: just the header's 4 dp) this row is the page's first
         // card and stands PAGE_TOP_DP under the header row like every sub-page's, not 12 under the 4.
         let first = self.glass_page() && n == 0 && self.ext_list_start() <= 4.0 * self.density + 0.01;
@@ -273,7 +288,7 @@ impl AppState {
     /// Why the extension list is empty, so it never just looks broken. None when it has rows
     /// or no list has been added yet.
     pub fn ext_empty_reason(&self) -> Option<String> {
-        if self.repo_extensions.is_empty() || !self.filtered_repo_extensions().is_empty() {
+        if self.repo_extensions.is_empty() || !self.extensions_view_cached().is_empty() {
             return None;
         }
         let q = self.ext_query.trim().to_ascii_lowercase();

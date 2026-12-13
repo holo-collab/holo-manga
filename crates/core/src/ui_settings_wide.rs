@@ -329,7 +329,16 @@ impl AppState {
                 }
                 gone
             }
-            SettingsSection::Player if self.platform_lacks.contains(&Lacks::SmoothMotion) => vec![5],
+            SettingsSection::Player => {
+                let mut gone = Vec::new();
+                if self.platform_lacks.contains(&Lacks::VideoUpscaling) {
+                    gone.push(4);
+                }
+                if self.platform_lacks.contains(&Lacks::SmoothMotion) {
+                    gone.push(5);
+                }
+                gone
+            }
             _ => Vec::new(),
         }
     }
@@ -673,7 +682,7 @@ impl AppState {
         let toggles_h = toggles.last().map_or(0.0, |&(t, h, _)| t + h);
         // The head of Appearance: the look cards and, in Modern, Theme and Frosted glass.
         let head_h = |sec: SettingsSection| -> f32 {
-            if sec != SettingsSection::Appearance || self.big_on() {
+            if sec != SettingsSection::Appearance || self.big_on() || self.platform_lacks.contains(&Lacks::ModernLook) {
                 0.0
             } else if modern && !self.look_rows_shown() {
                 (16.0 + gp::LOOK_CARD_H_DP + 16.0) * d

@@ -11,11 +11,31 @@ android {
 
     defaultConfig {
         applicationId = "dev.mangareader.app"
-        minSdk = 26
         targetSdk = 36
         versionCode = 12
         versionName = "0.0.2-beta"
-        ndk { abiFilters += "arm64-v8a" }
+    }
+
+    flavorDimensions += "tier"
+    productFlavors {
+        create("full") {
+            dimension = "tier"
+            minSdk = 26
+            ndk { abiFilters += "arm64-v8a" }
+        }
+        create("lite") {
+            dimension = "tier"
+            applicationIdSuffix = ".lite"
+            versionNameSuffix = "-lite"
+            minSdk = 23
+            ndk {
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            }
+        }
+    }
+
+    sourceSets {
+        getByName("lite").jniLibs.setSrcDirs(listOf("src/lite/jniLibs"))
     }
 
     // Unit tests may call Log and SystemClock: they answer with defaults instead of failing.
@@ -50,8 +70,8 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20231013")
     // Qualcomm XLSR 4x Super-Resolution (LiteRT C API + QNN NPU Delegate loaded in pure Rust)
-    implementation("com.google.ai.edge.litert:litert:1.4.2")
-    implementation("com.google.ai.edge.litert:litert-gpu:1.4.2")
+    "fullImplementation"("com.google.ai.edge.litert:litert:1.4.2")
+    "fullImplementation"("com.google.ai.edge.litert:litert-gpu:1.4.2")
     // Qualcomm's QNN delegate is not open source: NpuRuntime downloads it with the QNN runtime.
 
     // Mihon / Tachiyomi extension binary-compatible host dependencies
@@ -72,7 +92,7 @@ dependencies {
     // Built by tools/build-ffmpeg-decoder.sh; the AAR is a build product and is not in git.
     // A missing file stops only the tasks that build the app (see checkFfmpegDecoder below), not
     // Gradle's own set-up, so clean, tasks and the like work without it.
-    implementation(files(file("libs/media3-decoder-ffmpeg-lgpl.aar")))
+    "fullImplementation"(files(file("libs/media3-decoder-ffmpeg-lgpl.aar")))
     implementation("io.reactivex:rxjava:1.3.8")
     implementation("uy.kohesive.injekt:injekt-core:1.16.1")
     implementation("androidx.preference:preference-ktx:1.2.1")
@@ -87,7 +107,9 @@ val checkFfmpegDecoder = tasks.register("checkFfmpegDecoder") {
         }
     }
 }
-tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(checkFfmpegDecoder) }
+tasks.matching { it.name == "preFullDebugBuild" || it.name == "preFullReleaseBuild" }.configureEach {
+    dependsOn(checkFfmpegDecoder)
+}
 
 // A release build must not be made while the Torrentio add-on's size and sum are still the placeholder
 // (the app would have nothing it could check a download against).
@@ -104,4 +126,6 @@ val checkTorrentioRelease = tasks.register("checkTorrentioRelease") {
         }
     }
 }
-tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(checkTorrentioRelease) }
+tasks.matching {
+    it.name == "preReleaseBuild" || it.name == "preFullReleaseBuild" || it.name == "preLiteReleaseBuild"
+}.configureEach { dependsOn(checkTorrentioRelease) }
