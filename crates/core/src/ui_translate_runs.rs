@@ -267,11 +267,11 @@ impl AppState {
     pub fn retry_translate_run(&mut self, db: &MangaDb) {
         let Some(run) = self.translate_log_run.clone() else { return };
         let Ok(Some(ch)) = db.get_chapter(run.chapter_id) else {
-            self.toast("Not in the library");
+            self.toast(self.tr("Not in the library"));
             return;
         };
         let Ok(Some(manga)) = db.get_manga_by_id(ch.manga_id) else {
-            self.toast("That manga is no longer in the library");
+            self.toast(self.tr("That manga is no longer in the library"));
             return;
         };
         self.press_translate(&ch, &manga, db, 0, true);

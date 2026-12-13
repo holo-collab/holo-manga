@@ -41,10 +41,10 @@ void hbio_clear(void) {
 
 // Keeps the 32-byte key behind the face or finger (after one check). The answer comes through `cb`:
 // kind 1 done, kind 0 with the reason.
-void hbio_enroll(const uint8_t *key, int len, hp_bio_cb cb) {
+void hbio_enroll(const uint8_t *key, int len, const char *reason, hp_bio_cb cb) {
     NSData *data = [NSData dataWithBytes:key length:len];
     LAContext *c = [LAContext new];
-    [c evaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics localizedReason:@"Turn on unlock for your private library" reply:^(BOOL ok, NSError *e) {
+    [c evaluatePolicy:LAPolicyDeviceOwnerAuthenticationWithBiometrics localizedReason:[NSString stringWithUTF8String:reason] reply:^(BOOL ok, NSError *e) {
         if (!ok) {
             cb(0, NULL, 0, (e.localizedDescription ?: @"Not turned on").UTF8String);
             return;
@@ -73,11 +73,12 @@ void hbio_enroll(const uint8_t *key, int len, hp_bio_cb cb) {
 
 // Asks for the face or finger and gives the key back: kind 2 with the key; kind 3 with words when it did not work
 // (the person is then asked for the password).
-void hbio_unlock(hp_bio_cb cb) {
+void hbio_unlock(const char *reason, hp_bio_cb cb) {
+    NSString *prompt = [NSString stringWithUTF8String:reason];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSMutableDictionary *q = [base_query() mutableCopy];
         q[(__bridge id)kSecReturnData] = @YES;
-        q[(__bridge id)kSecUseOperationPrompt] = @"Unlock your private library";
+        q[(__bridge id)kSecUseOperationPrompt] = prompt;
         CFTypeRef out = NULL;
         OSStatus s = SecItemCopyMatching((__bridge CFDictionaryRef)q, &out);
         if (s == errSecSuccess && out) {

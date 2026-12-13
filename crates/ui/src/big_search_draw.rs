@@ -71,7 +71,7 @@ pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let top = top_bar_geom(w, h).bar;
     let px = BsText::ListHead.px(s);
     let base = parts::centred(top.h / 2.0, px);
-    parts::text(gl, r, batch, st, BsText::ListHead, "Search", margin, base, w / 2.0 - margin, TEXT);
+    parts::text(gl, r, batch, st, BsText::ListHead, st.tr("Search"), margin, base, w / 2.0 - margin, TEXT);
     let scope = st.big_search_scope_label();
     let sp = BsText::RowSub.px(s);
     let sw = r.measure(&scope, sp, w / 2.0, manga_platform::fonts::Weight::Regular).min(w / 2.0 - margin);
@@ -92,7 +92,7 @@ fn stand_in_text(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, s
     let px = BsText::Field.px(st.bs_scale());
     let base = parts::centred(line.y + line.h / 2.0, px);
     if st.global_query.is_empty() {
-        parts::text(gl, r, batch, st, BsText::Field, "Search all sources...", line.x, base, line.w, GREY);
+        parts::text(gl, r, batch, st, BsText::Field, st.tr("Search all sources..."), line.x, base, line.w, GREY);
     } else {
         parts::text(gl, r, batch, st, BsText::Field, &st.global_query, line.x, base, line.w, TEXT);
     }

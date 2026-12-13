@@ -31,7 +31,7 @@ impl AppState {
                 // The upright bar has no words, so a hover names the tab it is over.
                 let tab = self.rail_tab_at(x, y)?;
                 let i = MainTab::ALL.iter().position(|t| *t == tab)?;
-                return Some(HoverSpot { rect: self.rail_tab_rect(i), tip: tab.label() });
+                return Some(HoverSpot { rect: self.rail_tab_rect(i), tip: self.tr(tab.label()) });
             }
             let (start, item) = self.sidebar_layout();
             let i = ((y - start) / item).floor();
@@ -127,7 +127,7 @@ impl AppState {
             self.player_spots(&mut out);
             return out;
         }
-        if matches!(self.screen, Screen::Setup(_)) {
+        if matches!(self.screen, Screen::Setup(_)) && self.choice_menu.is_none() {
             return self.setup_hits().into_iter().map(|(rect, _)| HoverSpot { rect, tip: "" }).collect();
         }
         if self.screen == Screen::Reader {

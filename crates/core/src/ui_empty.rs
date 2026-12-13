@@ -331,7 +331,7 @@ impl AppState {
                 } else if self.update_errors_has_reasons() {
                     self.push_screen(Screen::UpdateErrors);
                 } else if self.queue_library_sync() == 0 && self.lib_sync.is_none() {
-                    self.toast("Nothing to check yet");
+                    self.toast(self.tr("Nothing to check yet"));
                 }
                 true
             }

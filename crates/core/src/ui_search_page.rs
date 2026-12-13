@@ -175,7 +175,7 @@ impl AppState {
         let est = |label: &str| (label.chars().count() as f32 * per + 2.0 * super::glass_parts::CHIP_PAD_DP) * d;
         let y = self.header_bottom() - self.scroll_y + (CHIPS_H - super::glass_parts::SEG_H_DP) * 0.5 * d;
         let mut x = self.content_left() + ROW_PAD * d;
-        let labels = ["All sources".to_string(), "Pinned".to_string(), self.lang_chip_text()];
+        let labels = [self.tr("All sources").to_string(), self.tr("Pinned").to_string(), self.lang_chip_text()];
         std::array::from_fn(|i| {
             let w = est(&labels[i]);
             let r = Rect::new(x, y, w, super::glass_parts::SEG_H_DP * d);

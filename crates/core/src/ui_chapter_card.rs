@@ -89,7 +89,7 @@ impl AppState {
                     let id = r.manga.id;
                     self.reload_library(db);
                     self.tracking_after_library_add(id, db);
-                    self.toast("Added to your library");
+                    self.toast(self.tr("Added to your library"));
                 }
             }
         }

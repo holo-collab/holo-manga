@@ -117,7 +117,7 @@ fn welcome_follows_the_board_an_88_tile_the_title_the_line_and_two_buttons() {
     assert!(l.counter.y + l.counter.h <= l.dots.y + 0.01, "the step line is above the dots");
     assert!(l.dots.y > l.body.y + l.body.h, "the dots come after the words");
     let kinds: Vec<SetupHit> = st.setup_hits().into_iter().map(|(_, h)| h).collect();
-    assert_eq!(kinds, [SetupHit::Next, SetupHit::Restore, SetupHit::Look(Look::Classic), SetupHit::Look(Look::Modern)]);
+    assert_eq!(kinds, [SetupHit::Next, SetupHit::Restore, SetupHit::AppLanguage, SetupHit::Look(Look::Classic), SetupHit::Look(Look::Modern)]);
 }
 
 // ---- the counter and Back ----
@@ -587,4 +587,23 @@ fn a_saved_list_that_cannot_load_is_said_so_after_the_app_was_opened_again() {
     st.on_setup_repo_loaded("https://m.example/index.min.json", None);
     st.on_setup_repo_loaded("https://a.example/index.min.json", Some("timeout".into()));
     assert_eq!(st.setup_done_rows()[1].desc, "1 added · 1 couldn't load");
+}
+
+#[test]
+fn welcome_changes_app_language_without_changing_source_languages() {
+    for look in [Look::Classic, Look::Modern] {
+        let (mut st, db) = guide(look);
+        let sources = st.settings.source_langs.clone();
+        let l = st.setup_layout();
+        assert!(l.app_language.y >= l.title.y + l.title.h);
+        assert!(l.app_language.y + l.app_language.h <= l.looks[0].y);
+        tap_hit(&mut st, &db, SetupHit::AppLanguage);
+        let rows = st.choice_rows();
+        let r = rows.iter().find(|(_, name, _)| name == "Bahasa Indonesia").unwrap().0;
+        st.choice_tap(r.x + r.w / 2.0, r.y + r.h / 2.0, &db);
+        assert_eq!(st.setup_primary_label(SetupPage::Welcome), "Mulai");
+        assert_eq!(db.load_settings().app_language, "id");
+        assert_eq!(st.settings.source_langs, sources);
+        assert_eq!(st.screen, Screen::Setup(SetupPage::Welcome));
+    }
 }

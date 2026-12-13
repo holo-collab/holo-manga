@@ -222,7 +222,7 @@ impl AppState {
                 self.toast(&format!("Subtitles: {}", if lang.is_empty() { "track" } else { lang.as_str() }));
                 self.cmds.push(AppCmd::FetchSubtitle { url, headers });
             }
-            None => self.toast("Subtitles off"),
+            None => self.toast(self.tr("Subtitles off")),
         }
     }
 

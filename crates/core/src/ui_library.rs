@@ -321,8 +321,8 @@ impl AppState {
 
     pub fn library_note_text(&self, n: LibNote) -> String {
         match n {
-            LibNote::Filters => format!("Showing {} of {} · filters on", self.visible_library_count(), self.lib_titles().len()),
-            LibNote::DownloadedOnly => "Downloaded only is on".into(),
+            LibNote::Filters => self.tr("Showing {shown} of {total} · filters on").replace("{shown}", &self.visible_library_count().to_string()).replace("{total}", &self.lib_titles().len().to_string()),
+            LibNote::DownloadedOnly => self.tr("Downloaded only is on").into(),
         }
     }
 
@@ -344,8 +344,8 @@ impl AppState {
         self.track_bar_scroll();
         let _ = db.save_settings(&self.settings);
         self.toast(match n {
-            LibNote::Filters => "Filters cleared",
-            LibNote::DownloadedOnly => "Showing all titles",
+            LibNote::Filters => self.tr("Filters cleared"),
+            LibNote::DownloadedOnly => self.tr("Showing all titles"),
         });
     }
 
@@ -855,7 +855,7 @@ impl AppState {
     }
 
     pub fn selected_title_label(&self) -> String {
-        format!("{} selected", self.selected_titles_count())
+        self.tr("{n} selected").replace("{n}", &self.selected_titles_count().to_string())
     }
 
     pub fn clear_title_selection(&mut self) {
@@ -945,10 +945,10 @@ impl AppState {
     fn ask_remove_titles(&mut self, titles: &[MangaItem], picked: bool) {
         let ids: Vec<i64> = titles.iter().map(|m| m.id).collect();
         let (title, text) = match titles {
-            [one] if !picked => ("Remove from library?".to_string(), one.title.clone()),
+            [one] if !picked => (self.tr("Remove from library?").to_string(), one.title.clone()),
             _ => (format!("Remove {}?", titles_label(titles.len())), String::new()),
         };
-        self.ask_wipe(title, text, "Remove", ui_history::Confirm::RemoveTitles { ids, picked });
+        self.ask_wipe(title, text, self.tr("Remove"), ui_history::Confirm::RemoveTitles { ids, picked });
     }
 
     fn picked_titles(&self) -> Vec<MangaItem> {
@@ -1455,7 +1455,7 @@ impl AppState {
             self.library_query.clear();
             self.close_inline_search();
             self.clear_library_filters(db);
-            self.toast("Showing all library manga");
+            self.toast(self.tr("Showing all library manga"));
         }
     }
 

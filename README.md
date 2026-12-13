@@ -4,17 +4,15 @@ Pure Rust OpenGL ES 3.0 manga reader and anime player for Android with a Mihon/T
 
 ## Interface languages
 
-Desktop, Android and iOS share a language picker at **More → Settings → Appearance → App language**.
+Desktop, Android and iOS offer language selection during setup and at **More → Settings → Appearance → App language**.
 The app follows the device by default. English and an initial Indonesian translation are bundled.
 Some screens and native dialogs still use English. This setting leaves manga translation and source filters unchanged.
 
-See [the contributor guide](translations/README.md) to translate the app. Maintainers can use a separate
-repository for pull requests. Run these commands from the app checkout, replacing the example path
-with the path of the translation checkout.
+Contribute through [holo-translations](https://github.com/holo-collab/holo-translations).
+Maintainers can sync reviewed catalogs from the app checkout.
 
 ```sh
-# Once, prepare an empty checkout with catalogs, contributor instructions and a CI check.
-python3 tools/translations.py seed ../holo-translations
+git clone https://github.com/holo-collab/holo-translations.git ../holo-translations
 
 # After adding UI messages, update both English templates.
 python3 tools/translations.py export

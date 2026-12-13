@@ -16,7 +16,7 @@ impl AppState {
         lookup(self.ui_language(), english).unwrap_or(english)
     }
 
-    pub(crate) fn language_label(&self) -> &str {
+    pub fn language_label(&self) -> &str {
         LANGUAGES
             .iter()
             .find(|(code, _)| *code == self.settings.app_language)

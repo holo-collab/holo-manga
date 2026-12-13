@@ -15,16 +15,16 @@ static void wlog(NSString *line) {
 }
 
 // The people-facing words for a page that could not load (the raw code goes to the log).
-static NSString *plain_reason(NSError *e) {
-    if (![e.domain isEqualToString:NSURLErrorDomain]) return @"The page could not be opened.";
+static NSString *plain_reason(NSError *e, NSDictionary *messages) {
+    if (![e.domain isEqualToString:NSURLErrorDomain]) return messages[@"The page could not be opened."] ?: @"The page could not be opened.";
     switch (e.code) {
-        case NSURLErrorCannotFindHost: case NSURLErrorDNSLookupFailed: return @"The address of this site could not be found.";
-        case NSURLErrorCannotConnectToHost: return @"The site refused the connection.";
-        case NSURLErrorTimedOut: return @"The site did not answer in time.";
-        case NSURLErrorNotConnectedToInternet: case NSURLErrorNetworkConnectionLost: return @"There is no connection to the internet.";
+        case NSURLErrorCannotFindHost: case NSURLErrorDNSLookupFailed: return messages[@"The address of this site could not be found."] ?: @"The address of this site could not be found.";
+        case NSURLErrorCannotConnectToHost: return messages[@"The site refused the connection."] ?: @"The site refused the connection.";
+        case NSURLErrorTimedOut: return messages[@"The site did not answer in time."] ?: @"The site did not answer in time.";
+        case NSURLErrorNotConnectedToInternet: case NSURLErrorNetworkConnectionLost: return messages[@"There is no connection to the internet."] ?: @"There is no connection to the internet.";
         case NSURLErrorSecureConnectionFailed: case NSURLErrorServerCertificateUntrusted: case NSURLErrorServerCertificateHasBadDate:
-        case NSURLErrorServerCertificateHasUnknownRoot: case NSURLErrorServerCertificateNotYetValid: return @"A secure connection to the site could not be made.";
-        default: return @"The page could not be opened.";
+        case NSURLErrorServerCertificateHasUnknownRoot: case NSURLErrorServerCertificateNotYetValid: return messages[@"A secure connection to the site could not be made."] ?: @"A secure connection to the site could not be made.";
+        default: return messages[@"The page could not be opened."] ?: @"The page could not be opened.";
     }
 }
 
@@ -33,6 +33,7 @@ static NSString *plain_reason(NSError *e) {
 @property(strong) UILabel *titleLabel;
 @property(copy) NSString *startUrl;
 @property(copy) NSString *shownTitle;
+@property(copy) NSDictionary *messages;
 @property(assign) hw_done_cb done;
 @property(assign) int proxyPort;
 @property(strong) UIView *failView;
@@ -49,7 +50,7 @@ static HoloWeb *current = nil;
     bar.backgroundColor = [UIColor colorWithWhite:0.08 alpha:1];
     bar.translatesAutoresizingMaskIntoConstraints = NO;
     UILabel *t = [UILabel new];
-    t.text = self.shownTitle.length ? self.shownTitle : @"Web page";
+    t.text = self.shownTitle.length ? self.shownTitle : (self.messages[@"Web page"] ?: @"Web page");
     t.textColor = [UIColor colorWithWhite:0.96 alpha:1];
     t.font = [UIFont boldSystemFontOfSize:16];
     t.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -57,7 +58,7 @@ static HoloWeb *current = nil;
     t.accessibilityIdentifier = @"web-title";
     self.titleLabel = t;
     UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
-    [b setTitle:@"Done" forState:UIControlStateNormal];
+    [b setTitle:(self.messages[@"Done"] ?: @"Done") forState:UIControlStateNormal];
     b.titleLabel.font = [UIFont boldSystemFontOfSize:16];
     b.translatesAutoresizingMaskIntoConstraints = NO;
     b.accessibilityIdentifier = @"web-done";
@@ -118,7 +119,7 @@ static HoloWeb *current = nil;
     fl.translatesAutoresizingMaskIntoConstraints = NO;
     fl.accessibilityIdentifier = @"web-failed";
     UIButton *fb = [UIButton buttonWithType:UIButtonTypeSystem];
-    [fb setTitle:@"Try again" forState:UIControlStateNormal];
+    [fb setTitle:(self.messages[@"Try again"] ?: @"Try again") forState:UIControlStateNormal];
     fb.titleLabel.font = [UIFont boldSystemFontOfSize:17];
     fb.translatesAutoresizingMaskIntoConstraints = NO;
     fb.accessibilityIdentifier = @"web-retry";
@@ -160,7 +161,7 @@ static HoloWeb *current = nil;
 - (void)failed:(NSError *)e {
     if ([e.domain isEqualToString:NSURLErrorDomain] && e.code == NSURLErrorCancelled) return;
     wlog([NSString stringWithFormat:@"web view: load failed, %@ %ld: %@", e.domain, (long)e.code, e.localizedDescription]);
-    self.failLabel.text = [NSString stringWithFormat:@"This page could not be loaded.\n%@", plain_reason(e)];
+    self.failLabel.text = [NSString stringWithFormat:@"%@\n%@", self.messages[@"This page could not be loaded."] ?: @"This page could not be loaded.", plain_reason(e, self.messages)];
     self.failView.hidden = NO;
 }
 
@@ -216,13 +217,15 @@ static UIViewController *top_controller(void) {
 // cookies and identity as JSON when the person presses Done. Returns 0 when it cannot be shown.
 void hw_set_log(hw_log_cb cb) { log_cb = cb; }
 
-int hw_open(const char *url, const char *title, int proxy_port, hw_done_cb done) {
+int hw_open(const char *url, const char *title, const char *messages, int proxy_port, hw_done_cb done) {
     if (current) return 0;
     UIViewController *top = top_controller();
     if (!top) return 0;
     HoloWeb *w = [HoloWeb new];
     w.startUrl = [NSString stringWithUTF8String:url];
     w.shownTitle = [NSString stringWithUTF8String:title];
+    NSData *data = [[NSString stringWithUTF8String:messages] dataUsingEncoding:NSUTF8StringEncoding];
+    w.messages = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     w.done = done;
     w.proxyPort = proxy_port;
     w.modalPresentationStyle = UIModalPresentationFullScreen;

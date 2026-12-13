@@ -234,7 +234,7 @@ fn draw_note_line(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
     glass::draw_line_icon(batch, icon, rect.x + 7.0 * d, rect.y + rect.h * 0.5, 14.0 * d, col);
     // The word that undoes it is the line's own size and weight, in the link colour.
     let (em, aem) = (pal.px(Role::Meta, d), pal.px(Role::Meta, d));
-    let action = note.action();
+    let action = st.tr(note.action());
     let aw = st.cached_text_w(action, aem, || r.measure(action, aem, 200.0 * d, pal.weight(Role::Meta)));
     let room = (rect.w - 20.0 * d - aw - 12.0 * d).max(8.0);
     let base = label_baseline(rect.y, rect.h, em);
@@ -501,7 +501,7 @@ pub(crate) fn draw_tray(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     glass::draw_bar(batch, pal, d, st.full_bar_rect(), bar_glass(st), bg(st));
     let (rects, anime) = (st.tray_item_rects(), st.kind() == 1);
     for (rect, act) in rects.into_iter().zip(st.tray_actions()) {
-        glass::draw_bar_item(gl, r, batch, pal, d, rect, act.label(anime), false, act == TrayAct::Remove, |b, cx, cy, col| {
+        glass::draw_bar_item(gl, r, batch, pal, d, rect, st.tr(act.label(anime)), false, act == TrayAct::Remove, |b, cx, cy, col| {
             glass::draw_line_icon(b, tray_icon(act), cx, cy, 22.0 * d, col);
         });
     }

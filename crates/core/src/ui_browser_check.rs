@@ -73,7 +73,7 @@ impl AppState {
     pub fn open_browser_check(&mut self) {
         let Some(check) = self.browser_check.as_mut().filter(|c| c.screen == self.screen && !c.opened) else { return };
         check.opened = true;
-        self.cmds.push(AppCmd::OpenWebView { url: check.url.clone(), title: "Site browser check".into() });
+        self.cmds.push(AppCmd::OpenWebView { url: check.url.clone(), title: self.tr("Site browser check").into() });
     }
 
     pub fn browser_check_open_failed(&mut self) {

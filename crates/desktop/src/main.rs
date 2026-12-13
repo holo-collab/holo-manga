@@ -1637,10 +1637,10 @@ impl App {
                 }
                 AppCmd::CopyToClipboard { text, .. } => self.copy(&text),
                 AppCmd::ShowSelectableText { body, .. } => self.copy(&body),
-                AppCmd::PickBackupToCreate { is_private } => pickers::save_backup(self.send.clone(), is_private, pickers::backup_name(is_private, local_time())),
-                AppCmd::PickBackupToRestore { preset_private } => pickers::open_backup(self.send.clone(), preset_private),
-                AppCmd::PickLocalFolder => pickers::choose_folder(self.send.clone()),
-                AppCmd::PickAutoBackupFolder => pickers::choose_backup_folder(self.send.clone()),
+                AppCmd::PickBackupToCreate { is_private } => pickers::save_backup(self.state.tr("Save a backup"), self.state.tr("Backup"), self.send.clone(), is_private, pickers::backup_name(is_private, local_time())),
+                AppCmd::PickBackupToRestore { preset_private } => pickers::open_backup(self.state.tr("Restore a backup"), self.state.tr("Backup"), self.send.clone(), preset_private),
+                AppCmd::PickLocalFolder => pickers::choose_folder(self.state.tr("Your local manga folder"), self.send.clone()),
+                AppCmd::PickAutoBackupFolder => pickers::choose_backup_folder(self.state.tr("Folder for automatic backups"), self.send.clone()),
                 #[cfg(video)]
                 AppCmd::StopPlayer => {
                     self.stop_video();
@@ -1674,10 +1674,10 @@ impl App {
                     big_start::refit(&mut self.state);
                 }
                 AppCmd::Haptic => {}
-                AppCmd::PromptPrivateSetup { error } => self.prompt = Some(Prompt::password(1, &error)),
-                AppCmd::PromptPrivateUnlock { error, .. } => self.prompt = Some(Prompt::password(2, &error)),
-                AppCmd::PromptPrivateChangePwd { error } => self.prompt = Some(Prompt::password(3, &error)),
-                AppCmd::PromptTrackerSignIn { tracker, name, user_hint, error } => self.prompt = Some(Prompt::sign_in(manga_core::ui::PROMPT_TRACK_SIGN_IN, tracker, &name, &user_hint, &error)),
+                AppCmd::PromptPrivateSetup { error } => self.prompt = Some(Prompt::password_for(&self.state, 1, &error)),
+                AppCmd::PromptPrivateUnlock { error, .. } => self.prompt = Some(Prompt::password_for(&self.state, 2, &error)),
+                AppCmd::PromptPrivateChangePwd { error } => self.prompt = Some(Prompt::password_for(&self.state, 3, &error)),
+                AppCmd::PromptTrackerSignIn { tracker, name, user_hint, error } => self.prompt = Some(Prompt::sign_in(manga_core::ui::PROMPT_TRACK_SIGN_IN, tracker, &name, &user_hint, &error).with_password_hint(self.state.tr("Password"))),
                 _ => {}
             }
             self.dirty = true;
@@ -1726,8 +1726,8 @@ impl App {
     /// there while the program that put it there is running.
     fn copy(&mut self, text: &str) {
         match self.clipboard().map(|c| c.set_text(text)) {
-            Some(true) => self.state.toast("Copied"),
-            _ => self.state.toast("Couldn't copy"),
+            Some(true) => self.state.toast(self.state.tr("Copied")),
+            _ => self.state.toast(self.state.tr("Couldn't copy")),
         }
     }
 

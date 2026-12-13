@@ -6680,6 +6680,19 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     let body = up(l.body);
     let (body_em, body_lh) = (pal.px(Role::Body, d), 22.0 * d);
     if page == SetupPage::Welcome {
+        let language = up(l.app_language);
+        crate::parts::draw_card(batch, pal, d, language);
+        let cy = language.y + language.h * 0.5;
+        glass::draw_line_icon(batch, LineIcon::Globe, language.x + 24.0 * d, cy, 20.0 * d, accent);
+        let room = language.w - 76.0 * d;
+        let value = st.language_label();
+        let em = pal.px(Role::RowDesc, d);
+        let vw = r.measure(value, em, room * 0.48, pal.weight(Role::RowDesc)).min(room * 0.48);
+        setup_line(gl, r, batch, st.tr("App language"), language.x + 44.0 * d, language.y, language.h, pal.px(Role::RowTitle, d), room - vw - 8.0 * d, text_c, pal.weight(Role::RowTitle));
+        setup_line(gl, r, batch, value, language.x + language.w - 32.0 * d - vw, language.y, language.h, em, vw + d, sub_c, pal.weight(Role::RowDesc));
+        let cx = language.x + language.w - 17.0 * d;
+        batch.stroke(cx - 4.0 * d, cy - 2.0 * d, cx, cy + 2.0 * d, 1.6 * d, sub_c);
+        batch.stroke(cx, cy + 2.0 * d, cx + 4.0 * d, cy - 2.0 * d, 1.6 * d, sub_c);
         let logo = up(l.logo);
         setup_box(batch, pal, d, logo, glass::on_fill(pal), 24.0);
         glass::draw_line_icon(batch, LineIcon::Book, logo.x + logo.w * 0.5, logo.y + logo.h * 0.5, logo.w * 0.5, accent);
@@ -6793,7 +6806,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
             let current = if on { st.settings.auto_backup_hours } else { 24 };
             for (c, hours) in l.chips.iter().zip(SETUP_EVERY) {
                 let c = up(*c);
-                crate::parts::draw_card_chip(gl, r, batch, pal, d, c, manga_core::ui::auto_backup_label(hours), hours == current, on);
+                crate::parts::draw_card_chip(gl, r, batch, pal, d, c, st.tr(manga_core::ui::auto_backup_label(hours)), hours == current, on);
             }
             let r3 = up(l.row_keep);
             crate::parts::draw_divider(batch, pal, d, card2.x, card2.x + card2.w, r2.y + r2.h);

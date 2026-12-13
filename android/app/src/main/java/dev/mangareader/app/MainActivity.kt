@@ -69,6 +69,15 @@ import javax.crypto.spec.GCMParameterSpec
  * - Built-in Cloudflare WebView solver sharing CookieManager with OkHttp
  */
 class MainActivity : Activity() {
+    // Replaced atomically by the Rust worker when the effective language changes.
+    @Volatile private var uiMessages = org.json.JSONObject()
+
+    fun onUiMessages(json: String) {
+        uiMessages = org.json.JSONObject(json)
+    }
+
+    private fun uiText(english: String) = uiMessages.optString(english, english)
+
     companion object {
         const val PIP_ACTION = "dev.mangareader.app.PIP_ACTION"
 
@@ -441,7 +450,7 @@ class MainActivity : Activity() {
             if (pendingApk.isFile) {
                 when (val res = AppUpdater.installApk(this, pendingApk)) {
                     AppUpdater.InstallResult.Launched ->
-                        nativeAppUpdateNews(3, false, 0L, 0L, "Opened Android installer — confirm to finish updating")
+                        nativeAppUpdateNews(3, false, 0L, 0L, uiText("Opened Android installer — confirm to finish updating"))
                     AppUpdater.InstallResult.NeedsPermission ->
                         pendingInstallApk = pendingApk
                     is AppUpdater.InstallResult.Error ->
@@ -717,7 +726,7 @@ class MainActivity : Activity() {
                 val kept = runCatching {
                     contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 }.isSuccess
-                if (kept) nativeAutoBackupFolderPicked(uri.toString()) else nativeToast("Android didn't allow saving to that folder")
+                if (kept) nativeAutoBackupFolderPicked(uri.toString()) else nativeToast(uiText("Android didn't allow saving to that folder"))
             }
             REQ_RESTORE_BACKUP -> {
                 val toPrivate = presetRestorePrivate
@@ -728,7 +737,7 @@ class MainActivity : Activity() {
                             tmp.outputStream().use { out -> inp.copyTo(out) }
                         }
                         if (toPrivate) {
-                            nativeToast("Restoring into Private Library...")
+                            nativeToast(uiText("Restoring into Private Library..."))
                             nativeRestoreBackup(tmp.absolutePath, true)
                         } else {
                             main.post { showRestoreDestinationDialog(tmp.absolutePath) }
@@ -743,7 +752,7 @@ class MainActivity : Activity() {
                 val isPrivate = pendingBackupPrivate
                 val tmp = File(cacheDir, if (isPrivate) "export_private_backup.tachibk" else "export_backup.tachibk")
                 ioPool.execute {
-                    nativeToast(if (isPrivate) "Creating private .tachibk backup..." else "Creating .tachibk backup...")
+                    nativeToast(if (isPrivate) uiText("Creating private .tachibk backup...") else uiText("Creating .tachibk backup..."))
                     nativeCreateBackup(tmp.absolutePath, isPrivate)
                 }
             }
@@ -836,11 +845,11 @@ class MainActivity : Activity() {
                     val (json, err) = extHost.fetchPageList(sourceId, chapterUrl)
                     nativePageListLoaded(sourceId, chapterUrl, json, err)
                 } catch (_: Throwable) {
-                    nativePageListLoaded(sourceId, chapterUrl, "[]", "Couldn't load this chapter")
+                    nativePageListLoaded(sourceId, chapterUrl, "[]", uiText("Couldn't load this chapter"))
                 }
             }
         } catch (_: java.util.concurrent.RejectedExecutionException) {
-            nativePageListLoaded(sourceId, chapterUrl, "[]", "Couldn't load this chapter")
+            nativePageListLoaded(sourceId, chapterUrl, "[]", uiText("Couldn't load this chapter"))
         }
     }
 
@@ -861,14 +870,14 @@ class MainActivity : Activity() {
                     if (img != null) {
                         nativePageImageLoaded(pageKey, pageIndex, img.first, img.second, img.third)
                     } else {
-                        nativePageFailed(pageKey, pageIndex, error.ifEmpty { "Couldn't load this page" })
+                        nativePageFailed(pageKey, pageIndex, error.ifEmpty { uiText("Couldn't load this page") })
                     }
                 } catch (_: Throwable) {
-                    nativePageFailed(pageKey, pageIndex, "Couldn't load this page")
+                    nativePageFailed(pageKey, pageIndex, uiText("Couldn't load this page"))
                 }
             }
         } catch (_: java.util.concurrent.RejectedExecutionException) {
-            nativePageFailed(pageKey, pageIndex, "Couldn't load this page")
+            nativePageFailed(pageKey, pageIndex, uiText("Couldn't load this page"))
         }
     }
 
@@ -920,7 +929,7 @@ class MainActivity : Activity() {
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
             } catch (_: Throwable) {
-                nativeToast("Could not open the browser")
+                nativeToast(uiText("Could not open the browser"))
             }
         }
     }
@@ -948,7 +957,7 @@ class MainActivity : Activity() {
                 startActivityForResult(intent, REQ_AUTO_BACKUP_FOLDER)
             } catch (_: Throwable) {
                 pickingDocument = false
-                nativeToast("Cannot open folder picker")
+                nativeToast(uiText("Cannot open folder picker"))
             }
         }
     }
@@ -1342,7 +1351,7 @@ class MainActivity : Activity() {
                 typeface = Typeface.DEFAULT_BOLD
             }
             val done = TextView(this).apply {
-                text = "DONE"
+                text = uiText("Done").uppercase(Locale.ROOT)
                 setTextColor(Color.parseColor("#F5F5F5"))
                 textSize = 14f
                 typeface = Typeface.DEFAULT_BOLD
@@ -1482,7 +1491,7 @@ class MainActivity : Activity() {
                 typeface = Typeface.DEFAULT_BOLD
                 setOnClickListener {
                     onCopyToClipboard("manga info", body)
-                    nativeToast("Copied all text")
+                    nativeToast(uiText("Copied all text"))
                     dlg.dismiss()
                 }
             }
@@ -1642,7 +1651,7 @@ class MainActivity : Activity() {
                 startActivityForResult(intent, REQ_PICK_FOLDER)
             } catch (_: Throwable) {
                 pickingDocument = false
-                nativeToast("Cannot open folder picker")
+                nativeToast(uiText("Cannot open folder picker"))
             }
         }
     }
@@ -1660,7 +1669,7 @@ class MainActivity : Activity() {
                 startActivityForResult(intent, REQ_RESTORE_BACKUP)
             } catch (_: Throwable) {
                 pickingDocument = false
-                nativeToast("Cannot open file picker")
+                nativeToast(uiText("Cannot open file picker"))
             }
         }
     }
@@ -1681,7 +1690,7 @@ class MainActivity : Activity() {
                 startActivityForResult(intent, REQ_CREATE_BACKUP)
             } catch (_: Throwable) {
                 pickingDocument = false
-                nativeToast("Cannot open backup save picker")
+                nativeToast(uiText("Cannot open backup save picker"))
             }
         }
     }
@@ -1924,10 +1933,10 @@ class MainActivity : Activity() {
                     main.post {
                         when (val installRes = AppUpdater.installApk(this, res.file)) {
                             AppUpdater.InstallResult.Launched ->
-                                nativeAppUpdateNews(3, false, 0L, 0L, "Opened Android installer — confirm to finish updating")
+                                nativeAppUpdateNews(3, false, 0L, 0L, uiText("Opened Android installer — confirm to finish updating"))
                             AppUpdater.InstallResult.NeedsPermission -> {
                                 pendingInstallApk = res.file
-                                nativeAppUpdateNews(3, false, 0L, 0L, "Allow installs from Holo Manga to finish updating")
+                                nativeAppUpdateNews(3, false, 0L, 0L, uiText("Allow installs from Holo Manga to finish updating"))
                             }
                             is AppUpdater.InstallResult.Error ->
                                 nativeAppUpdateNews(5, false, 0L, 0L, installRes.message)
@@ -2035,8 +2044,8 @@ class MainActivity : Activity() {
                 cipher.init(Cipher.ENCRYPT_MODE, sk)
 
                 val prompt = BiometricPrompt.Builder(this)
-                    .setTitle("Enable Fingerprint Unlock")
-                    .setNegativeButton("Skip", mainExecutor) { _, _ ->
+                    .setTitle(uiText("Enable Fingerprint Unlock"))
+                    .setNegativeButton(uiText("Skip"), mainExecutor) { _, _ ->
                         Arrays.fill(keyCopy, 0.toByte())
                         biometricPromptActive = false
                         nativePrivateBioResult(0, null, "")
@@ -2064,7 +2073,7 @@ class MainActivity : Activity() {
                                 tmp.renameTo(dst)
                                 nativePrivateBioResult(1, null, "")
                             } catch (_: Exception) {
-                                nativePrivateBioResult(0, null, "Fingerprint setup failed")
+                                nativePrivateBioResult(0, null, uiText("Fingerprint setup failed"))
                             } finally {
                                 Arrays.fill(keyCopy, 0.toByte())
                             }
@@ -2115,8 +2124,8 @@ class MainActivity : Activity() {
                 cipher.init(Cipher.DECRYPT_MODE, sk, GCMParameterSpec(128, iv))
 
                 val prompt = BiometricPrompt.Builder(this)
-                    .setTitle("Unlock Private Library")
-                    .setNegativeButton("Use Password", mainExecutor) { _, _ ->
+                    .setTitle(uiText("Unlock Private Library"))
+                    .setNegativeButton(uiText("Use Password"), mainExecutor) { _, _ ->
                         biometricPromptActive = false
                         nativePrivateBioResult(3, null, "")
                     }
@@ -2135,7 +2144,7 @@ class MainActivity : Activity() {
                                 raw = c.doFinal(ct)
                                 nativePrivateBioResult(2, raw, "")
                             } catch (_: Exception) {
-                                nativePrivateBioResult(3, null, "Unlock with password")
+                                nativePrivateBioResult(3, null, uiText("Unlock with password"))
                             } finally {
                                 if (raw != null) Arrays.fill(raw, 0.toByte())
                             }
@@ -2156,7 +2165,7 @@ class MainActivity : Activity() {
             } catch (_: KeyPermanentlyInvalidatedException) {
                 biometricPromptActive = false
                 onClearPrivateBiometric()
-                nativePrivateBioResult(3, null, "Biometrics changed — enter password")
+                nativePrivateBioResult(3, null, uiText("Biometrics changed — enter password"))
             } catch (_: Exception) {
                 biometricPromptActive = false
                 nativePrivateBioResult(3, null, "")
@@ -2254,7 +2263,7 @@ class MainActivity : Activity() {
                 Triple("My library", Color.parseColor("#33B5E5")) {
                     ref[0]?.dismiss()
                     ioPool.execute {
-                        nativeToast("Restoring into your library...")
+                        nativeToast(uiText("Restoring into your library..."))
                         nativeRestoreBackup(tmpPath, false)
                     }
                 },

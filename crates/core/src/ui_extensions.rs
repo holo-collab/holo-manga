@@ -113,7 +113,7 @@ impl AppState {
     pub fn update_all_extensions(&mut self) {
         let ups = self.extension_updates();
         if ups.is_empty() {
-            self.toast("Every extension is up to date");
+            self.toast(self.tr("Every extension is up to date"));
             return;
         }
         let mut n = 0;

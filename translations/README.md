@@ -1,12 +1,11 @@
 # Translate Holo Manga
 
-The desktop, Android and iOS apps share these interface messages. In the app,
-choose **More → Settings → Appearance → App language** to try a language.
+The desktop, Android and iOS apps share these interface messages. Choose a language during setup or go to **More → Settings → Appearance → App language** to try a language.
 **System default** follows the device. You can pick English at any time.
 
 ## Contribute a translation
 
-Edit the JSON file for your language and open a pull request. For a new language,
+Edit your language’s JSON file in the [translations folder](https://github.com/holo-collab/holo-translations/tree/main/translations) and open a pull request. Leave the English template unchanged. For a new language,
 create a file named with its lowercase two-letter language code. For example,
 `es.json` can start with just these messages.
 

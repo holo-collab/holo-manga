@@ -956,16 +956,27 @@ const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Au
 /// Heading for the day `ts_ms` falls on, seen from `now_ms`, both shifted by
 /// the phone's UTC offset: Today, Yesterday, "3 days ago" within a week, else a date.
 pub fn day_label(ts_ms: i64, now_ms: i64, tz_offset_ms: i64) -> String {
+    day_words(ts_ms, now_ms, tz_offset_ms, |s| s)
+}
+
+impl AppState {
+    fn day_heading(&self, ms: i64, now: i64) -> String {
+        day_words(ms, now, self.tz_offset_ms, |s| self.tr(s))
+    }
+}
+
+fn day_words(ts_ms: i64, now_ms: i64, offset: i64, tr: impl Fn(&'static str) -> &'static str) -> String {
     let day = 86_400_000i64;
-    let d = (ts_ms + tz_offset_ms).div_euclid(day);
-    let today = (now_ms + tz_offset_ms).div_euclid(day);
+    let d = (ts_ms + offset).div_euclid(day);
+    let today = (now_ms + offset).div_euclid(day);
     match today - d {
-        i64::MIN..=0 => "Today".into(),
-        1 => "Yesterday".into(),
-        n @ 2..=6 => format!("{n} days ago"),
+        i64::MIN..=0 => tr("Today").into(),
+        1 => tr("Yesterday").into(),
+        n @ 2..=6 => tr("{n} days ago").replace("{n}", &n.to_string()),
         _ => {
             let (y, m, dd) = civil_from_days(d);
-            format!("{} {dd}, {y}", MONTHS[(m - 1) as usize])
+            tr("{month} {day}, {year}").replace("{year}", &y.to_string())
+                .replace("{day}", &dd.to_string()).replace("{month}", tr(MONTHS[(m - 1) as usize]))
         }
     }
 }
@@ -2611,7 +2622,7 @@ impl AppState {
                         self.private_master_key = Some(mk);
                         self.reload_private_library(db);
                         self.private_count = self.private_library.len();
-                        self.toast("Private Library password created");
+                        self.toast(self.tr("Private Library password created"));
                         if let Some(bytes) = enroll_bytes {
                             self.cmds.push(AppCmd::EnrollPrivateBiometric { master_key: bytes });
                         }
@@ -2650,7 +2661,7 @@ impl AppState {
                             None
                         };
                         self.private_master_key = Some(mk);
-                        self.toast("Private Library password updated");
+                        self.toast(self.tr("Private Library password updated"));
                         if let Some(bytes) = enroll_bytes {
                             self.cmds.push(AppCmd::EnrollPrivateBiometric { master_key: bytes });
                         }
@@ -2668,7 +2679,7 @@ impl AppState {
         match kind {
             1 => {
                 self.private_has_bio = true;
-                self.toast("Fingerprint unlock enabled for Private Library");
+                self.toast(self.tr("Fingerprint unlock enabled for Private Library"));
             }
             2 => {
                 if let Some(raw) = key32.filter(|v| v.len() == 32) {
@@ -2799,16 +2810,16 @@ impl AppState {
         let kind = self.kind();
         let n = db.count_history((!everything).then_some(kind)).unwrap_or(0);
         if n == 0 {
-            self.toast(if everything { "History is already empty" } else { "This history is already empty" });
+            self.toast(if everything { self.tr("History is already empty") } else { self.tr("This history is already empty") });
             return;
         }
-        let title = if everything { "Clear all history?".to_string() } else if kind == 1 { "Clear anime history?".to_string() } else { "Clear manga history?".to_string() };
-        let text = if n == 1 { "This removes 1 entry.".to_string() } else { format!("This removes {n} entries.") };
-        self.ask_wipe(title, text, "Clear", ui_history::Confirm::ClearHistory { everything });
+        let title = if everything { self.tr("Clear all history?").to_string() } else if kind == 1 { self.tr("Clear anime history?").to_string() } else { self.tr("Clear manga history?").to_string() };
+        let text = if n == 1 { self.tr("This removes 1 entry.").to_string() } else { self.tr("This removes {n} entries.").replace("{n}", &n.to_string()) };
+        self.ask_wipe(title, text, self.tr("Clear"), ui_history::Confirm::ClearHistory { everything });
     }
 
     pub fn clear_downloads_asked(&mut self, _db: &MangaDb) {
-        self.ask_wipe("Delete every download?".into(), String::new(), "Delete", ui_history::Confirm::ClearDownloads);
+        self.ask_wipe(self.tr("Delete every download?").into(), String::new(), self.tr("Delete"), ui_history::Confirm::ClearDownloads);
     }
 
     /// The red button of a wipe's question.
@@ -2820,7 +2831,7 @@ impl AppState {
                 let n = db.count_history((!everything).then_some(kind)).unwrap_or(0);
                 let _ = if everything { db.clear_history() } else { db.clear_history_of_kind(kind) };
                 self.reload_history(db, kind);
-                self.toast(format!("Deleted {n} history entries"));
+                self.toast(self.tr("Deleted {n} history entries").replace("{n}", &n.to_string()));
             }
             Confirm::ClearDownloads => {
                 let _ = db.clear_all_downloaded_paths();
@@ -2829,7 +2840,7 @@ impl AppState {
                     dc.downloaded_path.clear();
                 }
                 self.cmds.push(AppCmd::ClearAllDownloads);
-                self.toast("Downloaded chapters cleared");
+                self.toast(self.tr("Downloaded chapters cleared"));
             }
             Confirm::DeleteDownload(id) => {
                 if let Some(ch) = self.detail_chapters.iter().find(|c| c.id == id).cloned() {
@@ -2982,7 +2993,7 @@ impl AppState {
         self.detail_error = None;
         self.cmds.push(AppCmd::FetchMangaDetails { source_id: sid, manga_url: url.clone(), manga_title: title.clone() });
         self.cmds.push(AppCmd::FetchChapters { source_id: sid, manga_url: url, manga_title: title, background: false });
-        self.toast("Refreshing details & chapters...");
+        self.toast(self.tr("Refreshing details & chapters..."));
     }
 
     /// With 18+ off, an adult source still shows when the library reads from it.
@@ -3221,7 +3232,7 @@ impl AppState {
     pub fn install_all_missing_extensions(&mut self) {
         let missing = self.missing_extensions();
         if missing.is_empty() {
-            self.toast("All installed");
+            self.toast(self.tr("All installed"));
             return;
         }
         let n = missing.len();
@@ -3452,20 +3463,20 @@ impl AppState {
     /// there; None where the screen has no search box.
     fn screen_search(&self) -> Option<(String, &'static str)> {
         match self.screen {
-            Screen::Main(MainTab::Library) if self.private_chip => Some((self.library_query.clone(), "Search private library...")),
-            Screen::Main(MainTab::Library) => Some((self.library_query.clone(), "Search library...")),
+            Screen::Main(MainTab::Library) if self.private_chip => Some((self.library_query.clone(), self.tr("Search private library..."))),
+            Screen::Main(MainTab::Library) => Some((self.library_query.clone(), self.tr("Search library..."))),
             Screen::PrivateLibrary => None,
-            Screen::Main(MainTab::Updates) if self.glass_page() => Some((self.updates_query.clone(), "Search updates...")),
-            Screen::Main(MainTab::History) if self.glass_page() => Some((self.history_query.clone(), "Search history...")),
+            Screen::Main(MainTab::Updates) if self.glass_page() => Some((self.updates_query.clone(), self.tr("Search updates..."))),
+            Screen::Main(MainTab::History) if self.glass_page() => Some((self.history_query.clone(), self.tr("Search history..."))),
             Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Extensions => {
-                Some((self.ext_query.clone(), "Search extensions..."))
+                Some((self.ext_query.clone(), self.tr("Search extensions...")))
             }
             Screen::SourceBrowse => {
                 let q = if self.browse_feed == BrowseFeed::Search { self.browse_query.clone() } else { String::new() };
-                Some((q, "Search source..."))
+                Some((q, self.tr("Search source...")))
             }
-            Screen::GlobalSearch => Some((self.global_query.clone(), "Search all sources...")),
-            Screen::MigrateSearch => Some((self.migrate_query.clone(), "Search migration target...")),
+            Screen::GlobalSearch => Some((self.global_query.clone(), self.tr("Search all sources..."))),
+            Screen::MigrateSearch => Some((self.migrate_query.clone(), self.tr("Search migration target..."))),
             Screen::Languages => Some((self.lang_query.clone(), "Find a language...")),
             Screen::TranslateModels => Some((self.translate_model_query.clone(), "Find a model...")),
             _ => None,
@@ -3769,7 +3780,7 @@ impl AppState {
             body.push_str(m.description.trim());
         }
         self.cmds.push(AppCmd::ShowSelectableText {
-            title: "Select & Copy Text".into(),
+            title: self.tr("Select & Copy Text").into(),
             body,
         });
     }
@@ -4174,7 +4185,7 @@ impl AppState {
     pub fn message_words_key_now(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (&self.toast_msg, self.toast_action().map(|a| a.label()), self.density.to_bits()).hash(&mut h);
+        (&self.toast_msg, self.toast_action().map(|a| self.tr(a.label())), self.density.to_bits()).hash(&mut h);
         h.finish()
     }
 
@@ -4190,7 +4201,7 @@ impl AppState {
             return (t, a);
         }
         let d = self.density;
-        let label = self.toast_action().map_or("", |a| a.label());
+        let label = self.toast_action().map_or("", |a| self.tr(a.label()));
         (self.toast_msg.chars().count() as f32 * 0.55 * 13.0 * d, label.chars().count() as f32 * 0.6 * 13.0 * d)
     }
 
@@ -5593,7 +5604,7 @@ impl AppState {
             self.toast_with(Addon::Torrentio.title_needs_line(), ToastAction::Addons);
         } else if is_priv {
             if self.detail_chapters.is_empty() {
-                self.toast("Private manga");
+                self.toast(self.tr("Private manga"));
             }
         } else {
             self.cmds.push(AppCmd::FetchMangaDetails { source_id, manga_url: manga_url.clone(), manga_title: manga_title.clone() });
@@ -5652,12 +5663,12 @@ impl AppState {
             }
             if chapters.is_empty() {
                 self.migrate_confirm = None;
-                self.toast("The new source returned no chapters or episodes. Your library is unchanged.");
+                self.toast(self.tr("The new source returned no chapters or episodes. Your library is unchanged."));
                 return;
             }
             let Ok(old) = db.list_chapters(mc.old_manga.id) else {
                 self.migrate_confirm = None;
-                self.toast("Could not check your saved progress. Your library is unchanged.");
+                self.toast(self.tr("Could not check your saved progress. Your library is unchanged."));
                 return;
             };
             let mut preview = MigrationPreview { chapters, matched: 0, uncertain: 0, missing: 0 };
@@ -6687,7 +6698,7 @@ impl AppState {
         }
         let Some(m) = self.detail_manga.as_ref() else { return };
         if m.source_id == LOCAL_SOURCE_ID {
-            self.toast("Local chapters are already on device");
+            self.toast(self.tr("Local chapters are already on device"));
             return;
         }
         // The add-on streams and keeps no files: nothing of it ever reaches the queue.
@@ -6695,7 +6706,7 @@ impl AppState {
             return;
         }
         if !self.has_installed_source(m.source_id) {
-            self.toast("Extension not installed");
+            self.toast(self.tr("Extension not installed"));
             return;
         }
         self.downloading_chapters.insert(ch.id, (0, 0));
@@ -6721,14 +6732,14 @@ impl AppState {
         let Some(m) = self.detail_manga.as_ref() else { return };
         let anime = m.kind == 1;
         if m.source_id == LOCAL_SOURCE_ID {
-            self.toast("Local chapters are already on device");
+            self.toast(self.tr("Local chapters are already on device"));
             return;
         }
         if !Self::source_keeps_files(m.source_id) {
             return;
         }
         if !self.has_installed_source(m.source_id) {
-            self.toast("Extension not installed");
+            self.toast(self.tr("Extension not installed"));
             return;
         }
         let source_id = m.source_id;
@@ -6831,8 +6842,8 @@ impl AppState {
     /// for a running download show its progress, and cancel it on a second tap within 4 s.
     pub fn on_download_button(&mut self, ch: &ChapterItem, db: &MangaDb, now_ms: u64) {
         if !ch.downloaded_path.is_empty() {
-            let unit = if self.detail_unit_plural() == "episodes" { "episode" } else { "chapter" };
-            self.ask_wipe(format!("Delete this downloaded {unit}?"), ch.name.clone(), "Delete", ui_history::Confirm::DeleteDownload(ch.id));
+            let question = if self.detail_unit_plural() == "episodes" { self.tr("Delete this downloaded episode?") } else { self.tr("Delete this downloaded chapter?") };
+            self.ask_wipe(question.into(), ch.name.clone(), self.tr("Delete"), ui_history::Confirm::DeleteDownload(ch.id));
             return;
         }
         let Some(&(done, total)) = self.downloading_chapters.get(&ch.id) else {
@@ -6864,7 +6875,7 @@ impl AppState {
         self.download_ended(chapter_id, None);
         if self.downloading_chapters.remove(&chapter_id).is_some() {
             self.cmds.push(AppCmd::CancelDownload { chapter_id });
-            self.toast("Download cancelled");
+            self.toast(self.tr("Download cancelled"));
         }
     }
 
@@ -6921,7 +6932,7 @@ impl AppState {
                 job.sharpen_after = !anime && self.settings.download_sharpen;
             }
             self.start_translate(chapter_id);
-            self.toast("Chapter downloaded. Translating it...");
+            self.toast(self.tr("Chapter downloaded. Translating it..."));
             return;
         }
         if !anime && self.settings.download_sharpen {
@@ -6931,7 +6942,7 @@ impl AppState {
                 downloaded_path: local_dir,
                 realesrgan: self.settings.npu_model_realesrgan,
             });
-            self.toast("Sharpening pages");
+            self.toast(self.tr("Sharpening pages"));
             return;
         }
         self.toast(if anime { "Episode downloaded for offline viewing" } else { "Chapter downloaded for offline reading" });
@@ -7116,7 +7127,7 @@ impl AppState {
             r.strip_anchor = (r.current_page > 0).then_some(r.current_page);
             let id = r.manga.id;
             let _ = db.set_manga_reader_mode(id, Some(ReaderMode::Webtoon));
-            self.toast("Webtoon mode");
+            self.toast(self.tr("Webtoon mode"));
         } else if r.page_sizes.len() >= 6 {
             r.auto_webtoon = false;
         }
@@ -8545,7 +8556,7 @@ impl AppState {
                     self.dismiss_inline_search(db);
                 } else if x > clear_from {
                     self.on_inline_search_changed(String::new());
-                    let hint = self.screen_search().map_or("Search...", |s| s.1);
+                    let hint = self.screen_search().map_or(self.tr("Search..."), |s| s.1);
                     self.open_inline_search(String::new(), hint);
                 }
                 return;
@@ -8588,7 +8599,7 @@ impl AppState {
                     } else if self.header_box_hit(0, x, y, x > self.width - search_from * d) {
                         // Live inline Library search!
                         let cur = self.library_query.clone();
-                        self.open_inline_search(cur, "Search library...");
+                        self.open_inline_search(cur, self.tr("Search library..."));
                     }
                 }
                 Screen::Main(MainTab::Updates) if self.glass_page() => {
@@ -8601,7 +8612,7 @@ impl AppState {
                         self.mark_updates_read(db);
                     } else if self.header_box_hit(0, x, y, false) {
                         let cur = self.updates_query.clone();
-                        self.open_inline_search(cur, "Search updates...");
+                        self.open_inline_search(cur, self.tr("Search updates..."));
                     }
                 }
                 Screen::Main(MainTab::Updates) => {
@@ -8617,7 +8628,7 @@ impl AppState {
                         self.request_clear_history(db);
                     } else if self.header_box_hit(0, x, y, false) {
                         let cur = self.history_query.clone();
-                        self.open_inline_search(cur, "Search history...");
+                        self.open_inline_search(cur, self.tr("Search history..."));
                     }
                 }
                 Screen::Main(MainTab::History) => {
@@ -8639,7 +8650,7 @@ impl AppState {
                             self.global_results.clear();
                             self.search_pinned_only = false;
                             self.push_screen(Screen::GlobalSearch);
-                            self.open_inline_search(String::new(), "Search all sources...");
+                            self.open_inline_search(String::new(), self.tr("Search all sources..."));
                         }
                     }
                     BrowseSubTab::Extensions => {
@@ -8647,7 +8658,7 @@ impl AppState {
                             self.open_language_picker();
                         } else if self.header_box_hit(0, x, y, x > self.width - 140.0 * d) {
                             let cur = self.ext_query.clone();
-                            self.open_inline_search(cur, "Search 1,700+ extensions...");
+                            self.open_inline_search(cur, self.tr("Search 1,700+ extensions..."));
                         }
                     }
                     BrowseSubTab::Migrate => {}
@@ -8656,7 +8667,7 @@ impl AppState {
                     let h = self.header_rects();
                     if h.boxes[0].contains(x, y) {
                         let cur = self.browse_query.clone();
-                        self.open_inline_search(cur, "Search source...");
+                        self.open_inline_search(cur, self.tr("Search source..."));
                     } else if h.boxes[1].contains(x, y) {
                         if let Some(src) = self.active_source.as_ref() {
                             if !src.base_url.is_empty() {
@@ -8670,7 +8681,7 @@ impl AppState {
                 Screen::SourceBrowse => {
                     if self.header_box_hit(1, x, y, x > self.width - 60.0 * d) {
                         let cur = self.browse_query.clone();
-                        self.open_inline_search(cur, "Search source...");
+                        self.open_inline_search(cur, self.tr("Search source..."));
                     } else if self.header_box_hit(0, x, y, x > self.width - 128.0 * d) {
                         if self.active_source_has_saved_titles() {
                             self.open_site_error_menu(Rect::new(self.width - 128.0 * d, self.top_ins, 112.0 * d, 48.0 * d));
@@ -8713,7 +8724,7 @@ impl AppState {
                 Screen::MigrateSearch => {
                     if self.header_box_hit(1, x, y, x > self.width - 60.0 * d) {
                         let cur = self.migrate_query.clone();
-                        self.open_inline_search(cur, "Search migration target...");
+                        self.open_inline_search(cur, self.tr("Search migration target..."));
                     } else if self.header_box_hit(0, x, y, x > self.width - LANG_CHIP_RIGHT * d - self.lang_chip_dp(LANG_CHIP_EM) * d) {
                         self.open_language_picker();
                     }
@@ -8739,7 +8750,7 @@ impl AppState {
                     if self.header_box_hit(0, x, y, x > self.width - 78.0 * d) {
                         self.cmds.push(AppCmd::ShowTextPrompt {
                             kind: PROMPT_ADD_REPO,
-                            title: "Add Extension Repo".into(),
+                            title: self.tr("Add Extension Repo").into(),
                             hint: "https://.../index.pb or index.min.json".into(),
                             initial: String::new(),
                         });
@@ -8754,8 +8765,8 @@ impl AppState {
                     if self.header_box_hit(0, x, y, x > self.width - 80.0 * d) {
                         self.cmds.push(AppCmd::ShowTextPrompt {
                             kind: PROMPT_ADD_CATEGORY,
-                            title: "Add category".into(),
-                            hint: "Category name (e.g. Reading)...".into(),
+                            title: self.tr("Add category").into(),
+                            hint: self.tr("Category name (e.g. Reading)...").into(),
                             initial: String::new(),
                         });
                     }
@@ -8836,7 +8847,7 @@ impl AppState {
                     let bh = 32.0 * d;
                     if y < content_top + bh {
                         self.clear_library_filters(db);
-                        self.toast("Filters cleared");
+                        self.toast(self.tr("Filters cleared"));
                         return;
                     }
                 }
@@ -8859,7 +8870,7 @@ impl AppState {
                         self.library_query.clear();
                         self.close_inline_search();
                         self.clear_library_filters(db);
-                        self.toast("Showing all library manga");
+                        self.toast(self.tr("Showing all library manga"));
                     }
                     return;
                 }
@@ -9426,7 +9437,7 @@ impl AppState {
                 }
                 ExtRow::RepoCard => self.cmds.push(AppCmd::ShowTextPrompt {
                     kind: PROMPT_ADD_REPO,
-                    title: "Add Extension Repo".into(),
+                    title: self.tr("Add Extension Repo").into(),
                     hint: "https://.../index.pb or index.min.json".into(),
                     initial: String::new(),
                 }),
@@ -9700,7 +9711,7 @@ impl AppState {
             }
             3 => {
                 self.cmds.push(AppCmd::ReloadExtensions);
-                self.toast("Reloading Mihon extensions...");
+                self.toast(self.tr("Reloading Mihon extensions..."));
             }
             _ => {}
         },
@@ -9720,14 +9731,14 @@ impl AppState {
             Some(DataRow::ClearCovers) => {
                 self.requested_covers.clear();
                 self.cmds.push(AppCmd::ClearCoverCache);
-                self.toast("Cover cache cleared");
+                self.toast(self.tr("Cover cache cleared"));
             }
             Some(DataRow::ClearHistory) => self.clear_history_asked(db, true),
             Some(DataRow::ClearDownloads) => self.clear_downloads_asked(db),
             Some(DataRow::ClearPrivate) => {
                 if self.private_count == 0 {
                     self.clear_private_armed = false;
-                    self.toast("Private Library is already empty");
+                    self.toast(self.tr("Private Library is already empty"));
                 } else if !self.clear_private_armed {
                     self.clear_private_armed = true;
                     self.toast(format!(
@@ -9751,7 +9762,7 @@ impl AppState {
             3 => {
                 self.cmds.push(AppCmd::OpenWebView {
                     url: "file:///android_asset/licenses.html".into(),
-                    title: "Open-source licenses".into(),
+                    title: self.tr("Open-source licenses").into(),
                 });
             }
             4 => self.rerun_setup(db),
@@ -9823,7 +9834,7 @@ impl AppState {
             AppUpdateState::Downloading { .. } => {
                 self.app_update = AppUpdateState::Idle;
                 self.cmds.push(AppCmd::CancelAppUpdate);
-                self.toast("Update cancelled");
+                self.toast(self.tr("Update cancelled"));
                 self.needs_redraw = true;
             }
             AppUpdateState::Checking { .. } | AppUpdateState::Installing(_) => {}
@@ -9895,7 +9906,7 @@ impl AppState {
             sha256: asset.sha256,
             checksums_url: info.checksums_url,
         });
-        self.toast("Downloading update...");
+        self.toast(self.tr("Downloading update..."));
         self.needs_redraw = true;
     }
 
@@ -9920,7 +9931,7 @@ impl AppState {
                 let _ = db.save_settings(&self.settings);
                 self.app_update = AppUpdateState::UpToDate;
                 if !quiet {
-                    self.toast("Holo Manga is up to date");
+                    self.toast(self.tr("Holo Manga is up to date"));
                 }
             }
             Err(err) => {
@@ -10099,10 +10110,10 @@ impl AppState {
         match act {
             CoverAct::RenameCategory => {
                 self.renaming_category = Some(id);
-                self.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_RENAME_CATEGORY, title: "Rename category".into(), hint: "Category name".into(), initial: cat.name });
+                self.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_RENAME_CATEGORY, title: self.tr("Rename category").into(), hint: self.tr("Category name").into(), initial: cat.name });
             }
             CoverAct::DeleteCategory => {
-                self.history_dialog = Some(ui_history::HistoryDialog { count: 0, title: format!("Delete \"{}\"?", cat.name), text: String::new(), go: "Delete".into(), ext_pkg: None, library_id: None, category_id: Some(id), confirm: None });
+                self.history_dialog = Some(ui_history::HistoryDialog { count: 0, title: format!("Delete \"{}\"?", cat.name), text: String::new(), go: self.tr("Delete").into(), ext_pkg: None, library_id: None, category_id: Some(id), confirm: None });
             }
             _ => {}
         }
@@ -10122,9 +10133,9 @@ impl AppState {
     pub fn ask_remove_extension(&mut self, ext: &RepoExtension) {
         self.history_dialog = Some(ui_history::HistoryDialog {
             count: 0,
-            title: format!("Remove {}?", ext.name),
+            title: self.tr("Remove {name}?").replace("{name}", &ext.name),
             text: String::new(),
-            go: "Remove".into(),
+            go: self.tr("Remove").into(),
             ext_pkg: Some(ext.pkg.clone()),
             library_id: None,
             category_id: None,
@@ -10320,7 +10331,7 @@ impl AppState {
         if self.repo_paste_rect().is_some_and(|p| p.contains(x, y)) {
             self.cmds.push(AppCmd::ShowTextPrompt {
                 kind: PROMPT_ADD_REPO,
-                title: "Add Extension Repo".into(),
+                title: self.tr("Add Extension Repo").into(),
                 hint: "https://.../index.pb or index.min.json".into(),
                 initial: String::new(),
             });
@@ -10366,9 +10377,9 @@ impl AppState {
             self.queue_reader_preloads();
         }
         if self.settings.npu_upscale {
-            self.toast("Sharpening pages while you read");
+            self.toast(self.tr("Sharpening pages while you read"));
         } else {
-            self.toast("Sharpening off");
+            self.toast(self.tr("Sharpening off"));
         }
     }
 
@@ -10687,7 +10698,7 @@ impl AppState {
                 let _ = db.add_repo(&trimmed, &name);
                 self.repos = db.list_repos().unwrap_or_default();
                 self.request_repo_list(trimmed);
-                self.toast("Repo added — fetching index...");
+                self.toast(self.tr("Repo added — fetching index..."));
             }
             PROMPT_SETUP_MANGA_LIST => self.setup_add_list(MediaKind::Manga, trimmed, db),
             PROMPT_SETUP_ANIME_LIST => self.setup_add_list(MediaKind::Anime, trimmed, db),
@@ -10720,7 +10731,7 @@ impl AppState {
     pub fn set_local_dir(&mut self, path: String, db: &MangaDb) {
         self.settings.local_dir = path;
         let _ = db.save_settings(&self.settings);
-        self.toast("Local manga folder updated");
+        self.toast(self.tr("Local manga folder updated"));
         self.add_local_source();
     }
 

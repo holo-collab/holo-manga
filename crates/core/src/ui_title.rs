@@ -1489,7 +1489,7 @@ impl AppState {
         }
         let targets = self.dl_targets(choice);
         if targets.is_empty() {
-            self.toast("Nothing to download");
+            self.toast(self.tr("Nothing to download"));
             return;
         }
         self.download_chapters(&targets);
@@ -1501,14 +1501,14 @@ impl AppState {
         let Some(m) = self.detail_manga.as_ref() else { return 0 };
         let anime = m.kind == 1;
         if m.source_id == LOCAL_SOURCE_ID {
-            self.toast("Local chapters are already on device");
+            self.toast(self.tr("Local chapters are already on device"));
             return 0;
         }
         if !Self::source_keeps_files(m.source_id) {
             return 0;
         }
         if !self.has_installed_source(m.source_id) {
-            self.toast("Extension not installed");
+            self.toast(self.tr("Extension not installed"));
             return 0;
         }
         let before = self.downloading_chapters.len();
@@ -1518,7 +1518,7 @@ impl AppState {
         let n = self.downloading_chapters.len().saturating_sub(before);
         let unit = if anime { "episode" } else { "chapter" };
         if n == 0 {
-            self.toast("Already downloaded");
+            self.toast(self.tr("Already downloaded"));
         } else if n > 1 {
             self.toast(format!("Downloading {n} {unit}s..."));
         }

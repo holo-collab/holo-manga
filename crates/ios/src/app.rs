@@ -696,7 +696,7 @@ impl App {
                 AppCmd::OpenWebView { url, title } => {
                     let res = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_default();
                     match crate::web::page_for(&url, &res) {
-                        Some(page) if crate::web::open(&page, &title) => {}
+                        Some(page) if crate::web::open(&page, &title, self.state.ui_language()) => {}
                         _ => {
                             self.state.browser_check_open_failed();
                             self.state.toast("Can't open this page".to_string());
@@ -710,8 +710,8 @@ impl App {
                 AppCmd::LibraryUpdateProgress { .. } | AppCmd::LibraryUpdateDone { .. } | AppCmd::AutoUpdateFinished { .. } | AppCmd::ScheduleAutoUpdate { .. } | AppCmd::ScheduleAutoBackup { .. } | AppCmd::SetSecureDns { .. } => self.bg_cmd(cmd),
                 AppCmd::Haptic => ui.haptic(),
                 // The private library's lock: Face ID, and the cover in the task switcher (privacy.rs).
-                AppCmd::EnrollPrivateBiometric { master_key } => crate::privacy::enroll(&master_key),
-                AppCmd::UnlockPrivateBiometric => crate::privacy::unlock(),
+                AppCmd::EnrollPrivateBiometric { master_key } => crate::privacy::enroll(&master_key, self.state.tr("Turn on unlock for your private library")),
+                AppCmd::UnlockPrivateBiometric => crate::privacy::unlock(self.state.tr("Unlock your private library")),
                 AppCmd::ClearPrivateBiometric => crate::privacy::clear(),
                 AppCmd::SetSecureScreen(on) => crate::privacy::secure(on),
                 AppCmd::PlayVideo { url, headers, resume_ms, .. } => self.start_video(ui, &url, None, &headers, resume_ms),
@@ -999,7 +999,7 @@ impl App {
                 match (self.bio_test, kind) {
                     (1, 1) => {
                         self.bio_test = 2;
-                        crate::privacy::unlock();
+                        crate::privacy::unlock(self.state.tr("Unlock your private library"));
                     }
                     (2, 2) => {
                         log::info!("face id self-test: the key came back {}", if key.as_deref() == Some(&[7u8; 32][..]) { "unchanged" } else { "DIFFERENT" });
@@ -2007,7 +2007,7 @@ pub fn start() {
         _ => {}
     }
     if app.bio_test == 1 {
-        crate::privacy::enroll(&[7u8; 32]);
+        crate::privacy::enroll(&[7u8; 32], app.state.tr("Turn on unlock for your private library"));
     }
     if args.iter().any(|a| a == "--notify-test") {
         log::info!("notifications: status {}", crate::bg::status());

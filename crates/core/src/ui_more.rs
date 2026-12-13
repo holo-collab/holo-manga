@@ -429,8 +429,8 @@ impl AppState {
                 self.tr("Categories"),
                 match self.categories.len() {
                     0 => self.tr("No categories yet").into(),
-                    1 => "1 category".into(),
-                    n => format!("{n} categories").into(),
+                    1 => self.tr("1 category").into(),
+                    n => self.tr("{n} categories").replace("{n}", &n.to_string()).into(),
                 },
             ),
             SwitchSources => {
@@ -439,15 +439,15 @@ impl AppState {
                 let missing = sources.iter().filter(|s| !s.is_installed).count();
                 let base = match (sources.len(), titles) {
                     (0, _) => self.tr("No saved titles").to_owned(),
-                    (1, 1) => "1 title from 1 source".to_owned(),
-                    (n, 1) => format!("1 title from {n} sources"),
-                    (1, n) => format!("{n} titles from 1 source"),
-                    (s, n) => format!("{n} titles from {s} sources"),
+                    (1, 1) => self.tr("1 title from 1 source").to_owned(),
+                    (n, 1) => self.tr("1 title from {n} sources").replace("{n}", &n.to_string()),
+                    (1, n) => self.tr("{n} titles from 1 source").replace("{n}", &n.to_string()),
+                    (s, n) => self.tr("{n} titles from {s} sources").replace("{n}", &n.to_string()).replace("{s}", &s.to_string()),
                 };
                 let desc = match missing {
                     0 => base,
-                    1 => "1 missing source".to_owned(),
-                    n => format!("{n} missing sources"),
+                    1 => self.tr("1 missing source").to_owned(),
+                    n => self.tr("{n} missing sources").replace("{n}", &n.to_string()),
                 };
                 (self.tr("Switch sources"), desc.into())
             }
@@ -455,7 +455,7 @@ impl AppState {
             Addons => (self.tr("Add-ons"), self.addons_summary().into()),
             Translations => {
                 let running = self.translating.len();
-                (self.tr(TRANSLATIONS_TITLE), if running > 0 { format!("{running} running").into() } else { self.tr("Nothing waiting").into() })
+                (self.tr(TRANSLATIONS_TITLE), if running > 0 { self.tr("{n} running").replace("{n}", &running.to_string()).into() } else { self.tr("Nothing waiting").into() })
             }
             Settings => (self.tr("Settings"), "".into()),
             About => (

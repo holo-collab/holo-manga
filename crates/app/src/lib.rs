@@ -583,6 +583,7 @@ fn spawn_worker() {
 fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut state = AppState::new(3.0);
     let mut db: Option<MangaDb> = None;
+    let mut sent_language = String::new();
     let mut activity: Option<Global<JObject<'static>>> = None;
     let mut gfx: Option<GlSurface> = None;
     let mut renderer: Option<Renderer> = None;
@@ -729,6 +730,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     state.base_density = density.max(1.0);
                     state.set_system_text_scale(text_scale);
                     activity = Some(act);
+                    sent_language.clear();
                     // The new window has not been told the bar icon colour yet.
                     state.forget_bars();
                     let db_path = data_dir.join("manga.db");
@@ -1486,6 +1488,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         }
 
         perf.phase(perf::Phase::Msgs);
+        if let Some(act) = activity.as_ref().filter(|_| sent_language != state.ui_language()) {
+            if send_ui_messages(act, state.ui_language()) {
+                sent_language = state.ui_language().to_owned();
+            }
+        }
         // Dispatch outbound commands (handle LOCAL_SOURCE_ID directly in Rust; Mihon sources via JNI!)
         flush_cmds(&mut state, activity.as_ref());
         perf.phase(perf::Phase::Cmds);
@@ -2013,6 +2020,15 @@ fn request_vsync(activity: &Global<JObject<'static>>) -> bool {
         Ok(())
     })
     .is_ok()
+}
+
+fn send_ui_messages(activity: &Global<JObject<'static>>, lang: &str) -> bool {
+    let Some(vm) = JVM.get() else { return false };
+    vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        let json = env.new_string(manga_core::i18n::native_messages(lang))?;
+        env.call_method(activity.as_obj(), jni_str!("onUiMessages"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&json)])?;
+        Ok(())
+    }).is_ok()
 }
 
 fn page_command_failure(cmd: &AppCmd) -> Option<Msg> {

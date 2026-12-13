@@ -33,6 +33,7 @@ pub enum SetupHit {
     InstallRestored,
     /// Welcome's look cards.
     Look(Look),
+    AppLanguage,
     /// "Read my own files": pick a folder of manga on this device.
     OwnFiles,
     PickFolder,
@@ -178,6 +179,7 @@ pub struct SetupLayout {
     pub tertiary: Option<Rect>,
     /// Welcome's two look cards.
     pub looks: [Rect; 2],
+    pub app_language: Rect,
     pub logo: Rect,
     pub title: Rect,
     pub body: Rect,
@@ -617,7 +619,7 @@ impl AppState {
             parts.push(format!("{} categor{}", r.categories, if r.categories == 1 { "y" } else { "ies" }));
         }
         if parts.is_empty() {
-            return "Nothing came back from that backup.".into();
+            return self.tr("Nothing came back from that backup.").into();
         }
         let mut line = format!("{} restored", parts.join(", "));
         if r.sites > 0 {
@@ -668,16 +670,16 @@ impl AppState {
         let c = self.setup_list_counts();
         let mut parts: Vec<String> = Vec::new();
         if c.added > 0 {
-            parts.push(format!("{} added", c.added));
+            parts.push(self.tr("{n} added").replace("{n}", &c.added.to_string()));
         }
         if c.loading > 0 {
-            parts.push(format!("{} still loading", c.loading));
+            parts.push(self.tr("{n} still loading").replace("{n}", &c.loading.to_string()));
         }
         if parts.is_empty() {
             parts.push(self.tr("None yet").into());
         }
         if c.failed > 0 {
-            parts.push(format!("{} couldn't load", c.failed));
+            parts.push(self.tr("{n} couldn't load").replace("{n}", &c.failed.to_string()));
         }
         let folder = &self.settings.auto_backup_folder;
         let place = if !folder.is_empty() {
@@ -688,7 +690,7 @@ impl AppState {
             self.tr("On this phone").to_string()
         };
         let storage = match self.setup_free_bytes {
-            Some(b) => format!("{place} · {} free", free_text(b)),
+            Some(b) => format!("{place} · {}", self.tr("{size} free").replace("{size}", &free_text(b))),
             None => place,
         };
         [
@@ -708,7 +710,7 @@ impl AppState {
         match c.loading {
             0 if c.added == 0 => Some(self.tr("No sources yet").into()),
             0 => None,
-            1 => Some("A list is still loading".into()),
+            1 => Some(self.tr("A list is still loading").into()),
             _ => Some(self.tr("Lists are still loading").into()),
         }
     }
@@ -717,13 +719,13 @@ impl AppState {
     pub fn setup_list_note(&self, kind: MediaKind) -> Option<(String, bool)> {
         match self.setup_list_status(kind) {
             ListStatus::Empty => None,
-            ListStatus::Loading => Some(("Checking the list...".into(), true)),
+            ListStatus::Loading => Some((self.tr("Checking the list...").into(), true)),
             ListStatus::Loaded => {
                 let n = self.repo_extension_count_for_url(self.setup_list_url(kind));
                 let msg = if n > 0 {
                     format!("List added · {n} extension{}", if n == 1 { "" } else { "s" })
                 } else {
-                    "List added".into()
+                    self.tr("List added").into()
                 };
                 Some((msg, true))
             }
@@ -954,7 +956,7 @@ impl AppState {
         match page {
             SetupPage::Welcome => {
                 let lg = if head { 40.0 } else { 88.0 };
-                let fixed_h = lg * d + title_h + body_h + LOOK_CARD_DP * d + if head { 0.0 } else { 28.0 * d };
+                let fixed_h = (lg + 60.0) * d + title_h + body_h + LOOK_CARD_DP * d + if head { 0.0 } else { 28.0 * d };
                 let gaps_dp = if head {
                     24.0 + 28.0 + body_gap(12.0) + 20.0
                 } else {
@@ -970,6 +972,8 @@ impl AppState {
                     y += title_h + body_gap(12.0) * s * d;
                     l.body = Rect::new(x, y, w, body_h);
                     y += body_h + 20.0 * s * d;
+                    l.app_language = Rect::new(x, y, w, 48.0 * d);
+                    y += 60.0 * d;
                     let cw = (w - 12.0 * d) * 0.5;
                     l.looks = [Rect::new(x, y, cw, LOOK_CARD_DP * d), Rect::new(x + cw + 12.0 * d, y, cw, LOOK_CARD_DP * d)];
                     y += LOOK_CARD_DP * d;
@@ -997,6 +1001,8 @@ impl AppState {
                     y += title_h + body_gap(12.0) * s * d;
                     l.body = Rect::new(x, y, w, body_h);
                     y += body_h + 20.0 * s * d;
+                    l.app_language = Rect::new(x, y, w, 48.0 * d);
+                    y += 60.0 * d;
                     let cw = (w - 12.0 * d) * 0.5;
                     l.looks = [Rect::new(x, y, cw, LOOK_CARD_DP * d), Rect::new(x + cw + 12.0 * d, y, cw, LOOK_CARD_DP * d)];
                     y += LOOK_CARD_DP * d + 20.0 * s * d;
@@ -1087,7 +1093,7 @@ impl AppState {
                 let mut cy = y + 42.0 * d;
                 let max_cx = x + w - 16.0 * d;
                 for (i, hours) in SETUP_EVERY.iter().enumerate() {
-                    let cw = auto_backup_label(*hours).chars().count() as f32 * 6.7 * d + 28.0 * d;
+                    let cw = self.tr(auto_backup_label(*hours)).chars().count() as f32 * 6.7 * d + 28.0 * d;
                     if i > 0 && cx + cw > max_cx {
                         cx = x + 16.0 * d;
                         cy += 40.0 * d;
@@ -1177,6 +1183,7 @@ impl AppState {
         };
         match page {
             SetupPage::Welcome => {
+                put(l.app_language, SetupHit::AppLanguage);
                 if !self.platform_lacks.contains(&Lacks::ModernLook) {
                     put(l.looks[0], SetupHit::Look(Look::Classic));
                     put(l.looks[1], SetupHit::Look(Look::Modern));
@@ -1228,6 +1235,10 @@ impl AppState {
                 }
             }
             SetupHit::Restore => self.setup_restore(),
+            SetupHit::AppLanguage => {
+                let row = self.setup_layout().app_language;
+                self.choice_menu = Some((Choice::Language, Rect::new(row.x, row.y - self.scroll_y, row.w, row.h)));
+            }
             SetupHit::Look(look) => self.set_look(look, db),
             SetupHit::OwnFiles => self.cmds.push(AppCmd::PickLocalFolder),
             SetupHit::GoLibrary => self.setup_finish_in(MainTab::Library, db),
@@ -1253,16 +1264,16 @@ impl AppState {
             }
             SetupHit::ListBox(kind) => {
                 let (code, title, hint) = match kind {
-                    MediaKind::Manga => (PROMPT_SETUP_MANGA_LIST, "Manga list", "Paste a manga list address"),
-                    MediaKind::Anime => (PROMPT_SETUP_ANIME_LIST, "Anime list", "Paste an anime list address"),
+                    MediaKind::Manga => (PROMPT_SETUP_MANGA_LIST, self.tr("Manga list"), self.tr("Paste a manga list address")),
+                    MediaKind::Anime => (PROMPT_SETUP_ANIME_LIST, self.tr("Anime list"), self.tr("Paste an anime list address")),
                 };
                 let initial = self.setup_list_url(kind).to_string();
                 self.cmds.push(AppCmd::ShowTextPrompt { kind: code, title: title.into(), hint: hint.into(), initial });
             }
             SetupHit::SearchLang => self.cmds.push(AppCmd::ShowTextPrompt {
                 kind: PROMPT_SETUP_LANG_SEARCH,
-                title: "Find a language".into(),
-                hint: "Find a language".into(),
+                title: self.tr("Find a language").into(),
+                hint: self.tr("Find a language").into(),
                 initial: self.setup_lang_query.clone(),
             }),
             SetupHit::Language(i) => {
@@ -1280,7 +1291,7 @@ impl AppState {
         self.settings.auto_backup_hours = hours;
         let _ = db.save_settings(&self.settings);
         if hours > 0 && self.settings.auto_backup_folder.is_empty() {
-            self.toast("No backup folder chosen");
+            self.toast(self.tr("No backup folder chosen"));
             self.cmds.push(AppCmd::PickAutoBackupFolder);
         }
         self.announce_auto_backup();

@@ -125,6 +125,7 @@ impl AppState {
     pub fn updates_view(&mut self) -> std::sync::Arc<UpdatesView> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.ui_language().hash(&mut h);
         (self.clock_ms as i64).div_euclid(60_000).hash(&mut h);
         (self.tz_offset_ms, self.density.to_bits(), self.width.to_bits(), self.glass_page(), self.shows_update_errors_strip()).hash(&mut h);
         self.updates_columns().0.hash(&mut h);
@@ -153,14 +154,16 @@ impl AppState {
     /// (indexes into `updates`, newest chapter first).
     pub fn updates_groups(&self) -> Vec<(String, Vec<Vec<usize>>)> {
         let now = self.clock_ms as i64;
+        let mut last_day = None;
         let mut days: Vec<(String, Vec<Vec<usize>>)> = Vec::new();
         for (i, u) in self.updates.iter().enumerate() {
             if !self.update_matches(u) {
                 continue;
             }
-            let label = day_label(u.date_fetch_ms, now, self.tz_offset_ms);
-            if days.last().map_or(true, |(l, _)| *l != label) {
-                days.push((label, Vec::new()));
+            let day = (u.date_fetch_ms + self.tz_offset_ms).div_euclid(86_400_000);
+            if last_day != Some(day) {
+                last_day = Some(day);
+                days.push((self.day_heading(u.date_fetch_ms, now), Vec::new()));
             }
             let groups = &mut days.last_mut().unwrap().1;
             match groups.iter_mut().find(|g| self.updates[g[0]].manga_id == u.manga_id) {
@@ -426,7 +429,7 @@ impl AppState {
     pub(crate) fn mark_updates_read(&mut self, db: &MangaDb) {
         let ids: Vec<i64> = self.updates.iter().filter(|u| !u.read && self.update_matches(u)).map(|u| u.chapter_id).collect();
         if ids.is_empty() {
-            self.toast("Everything here is already read");
+            self.toast(self.tr("Everything here is already read"));
             return;
         }
         if db.set_chapters_read(&ids, true).is_err() {

@@ -222,7 +222,7 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
         match &at.row {
             DlRow::Note => glass::draw_note(gl, r, batch, pal, d, left, y, cw, &view.note, None),
             DlRow::Header(label) => {
-                crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, y, cw - 2.0 * gp::LABEL_X_DP * d, label);
+                crate::parts::draw_section_label_box(gl, r, batch, pal, d, left, y, cw - 2.0 * gp::LABEL_X_DP * d, st.tr(label));
                 if *label == "Didn't finish" {
                     // Clear unfinished and Retry all, right-aligned on the label's line.
                     // The links are the small meta size, so a clear gap stands between them and the label.

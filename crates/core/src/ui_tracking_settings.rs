@@ -56,6 +56,7 @@ impl AppState {
             self.tracking_extension_source(*id).hash(&mut h);
         }
         (&t.usable, t.waiting, self.settings.tracking_after_reading, self.settings.tracking_after_mark_read, self.settings.tracking_backup_sign_ins).hash(&mut h);
+        self.ui_language().hash(&mut h);
         let key = h.finish();
         if let Some((k, rows)) = t.rows_cache.borrow().as_ref() {
             if *k == key {
@@ -81,43 +82,43 @@ impl AppState {
                 continue;
             }
             match t.accounts.iter().find(|a| a.tracker == id) {
-                Some(a) if a.expired => rows.push((TrackRowAct::Tracker(id), name.to_string(), "Sign in again".to_string(), SetRowKind::Action("Sign in"))),
+                Some(a) if a.expired => rows.push((TrackRowAct::Tracker(id), name.to_string(), self.tr("Sign in again").to_string(), SetRowKind::Action(self.tr("Sign in")))),
                 Some(a) => {
                     // One short name and the account as its value: the row never wraps.
-                    let who = if a.name.is_empty() { "Signed in".to_string() } else { a.name.clone() };
+                    let who = if a.name.is_empty() { self.tr("Signed in").to_string() } else { a.name.clone() };
                     rows.push((TrackRowAct::Tracker(id), name.to_string(), String::new(), SetRowKind::Value(who)));
                 }
-                None if t.usable.contains(&id) => rows.push((TrackRowAct::Tracker(id), name.to_string(), String::new(), SetRowKind::Action("Sign in"))),
+                None if t.usable.contains(&id) => rows.push((TrackRowAct::Tracker(id), name.to_string(), String::new(), SetRowKind::Action(self.tr("Sign in")))),
                 None => {}
             }
         }
         if self.tracking_on() {
             rows.push((
                 TrackRowAct::AfterReading,
-                "Update after reading".to_string(),
+                self.tr("Update after reading").to_string(),
                 String::new(),
                 SetRowKind::Toggle(self.settings.tracking_after_reading),
             ));
             rows.push((
                 TrackRowAct::AfterMarkRead,
-                "After Mark read".to_string(),
+                self.tr("After Mark read").to_string(),
                 String::new(),
-                SetRowKind::Value(if self.settings.tracking_after_mark_read { "Always" } else { "Never" }.to_string()),
+                SetRowKind::Value(if self.settings.tracking_after_mark_read { self.tr("Always") } else { self.tr("Never") }.to_string()),
             ));
             rows.push((
                 TrackRowAct::BackupSignIns,
-                "Include sign-ins in backups".to_string(),
+                self.tr("Include sign-ins in backups").to_string(),
                 String::new(),
                 SetRowKind::Toggle(self.settings.tracking_backup_sign_ins),
             ));
             if !self.library_trackers().is_empty() {
-                rows.push((TrackRowAct::LinkLibrary, "Link library".to_string(), String::new(), SetRowKind::Action("")));
+                rows.push((TrackRowAct::LinkLibrary, self.tr("Link library").to_string(), String::new(), SetRowKind::Action("")));
             }
             rows.push((
                 TrackRowAct::SyncLog,
-                "Sync log".to_string(),
+                self.tr("Sync log").to_string(),
                 String::new(),
-                if t.waiting > 0 { SetRowKind::Value(format!("{} waiting", t.waiting)) } else { SetRowKind::Action("") },
+                if t.waiting > 0 { SetRowKind::Value(self.tr("{n} waiting").replace("{n}", &t.waiting.to_string())) } else { SetRowKind::Action("") },
             ));
         }
         rows
@@ -183,26 +184,26 @@ impl AppState {
                 title: format!("Sign out of {}?", name_of(*tracker)),
                 text: match *dropped {
                     0 => String::new(),
-                    1 => "1 waiting update dropped".into(),
-                    n => format!("{n} waiting updates dropped"),
+                    1 => self.tr("1 waiting update dropped").into(),
+                    n => self.tr("{n} waiting updates dropped").replace("{n}", &n.to_string()),
                 },
-                go: "Sign out",
+                go: self.tr("Sign out"),
             },
             TrackingQuestion::TurnOff { tracker, dropped } => TrackAlert {
                 title: format!("Turn off {}?", name_of(*tracker)),
                 text: match *dropped {
                     0 => String::new(),
-                    1 => "1 waiting update dropped".into(),
-                    n => format!("{n} waiting updates dropped"),
+                    1 => self.tr("1 waiting update dropped").into(),
+                    n => self.tr("{n} waiting updates dropped").replace("{n}", &n.to_string()),
                 },
-                go: "Turn off",
+                go: self.tr("Turn off"),
             },
-            TrackingQuestion::Drop { .. } => TrackAlert { title: "Drop this update?".into(), text: String::new(), go: "Drop" },
+            TrackingQuestion::Drop { .. } => TrackAlert { title: self.tr("Drop this update?").into(), text: String::new(), go: self.tr("Drop") },
             TrackingQuestion::Remove { tracker } => TrackAlert {
                 title: format!("Remove the {} link?", name_of(*tracker)),
                 // A server has no entry of ours to leave behind: only the link goes.
                 text: if trackers::self_hosted(*tracker) { String::new() } else { format!("The entry stays on {}.", name_of(*tracker)) },
-                go: "Remove",
+                go: self.tr("Remove"),
             },
         })
     }

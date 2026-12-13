@@ -115,11 +115,13 @@ impl AppState {
             all.extend(db.list_updates(120, kind).unwrap_or_default().into_iter().map(|u| (kind, u)));
         }
         all.sort_by(|a, b| b.1.date_fetch_ms.cmp(&a.1.date_fetch_ms));
+        let mut last_day = None;
         let mut days: Vec<(String, Vec<Vec<(i32, UpdateEntry)>>)> = Vec::new();
         for (kind, u) in all {
-            let label = day_label(u.date_fetch_ms, now, self.tz_offset_ms);
-            if days.last().map_or(true, |(l, _)| *l != label) {
-                days.push((label, Vec::new()));
+            let day = (u.date_fetch_ms + self.tz_offset_ms).div_euclid(86_400_000);
+            if last_day != Some(day) {
+                last_day = Some(day);
+                days.push((self.day_heading(u.date_fetch_ms, now), Vec::new()));
             }
             let groups = &mut days.last_mut().unwrap().1;
             match groups.iter_mut().find(|g| g[0].1.manga_id == u.manga_id) {

@@ -429,14 +429,14 @@ impl AppState {
                 (
                     "Check for updates automatically",
                     String::new(),
-                    SetRowKind::Value(auto_update_label(self.settings.auto_update_hours).into()),
+                    SetRowKind::Value(self.tr(auto_update_label(self.settings.auto_update_hours)).into()),
                 ),
                 ("Automatic updates: Wi-Fi only", String::new(), SetRowKind::Toggle(self.settings.auto_update_wifi_only)),
                 ("Automatic updates: charging only", String::new(), SetRowKind::Toggle(self.settings.auto_update_charging)),
                 (
                     "Secure address lookup",
                     String::new(),
-                    SetRowKind::Value(secure_dns_mode_label(self.settings.secure_dns_mode).into()),
+                    SetRowKind::Value(self.tr(secure_dns_mode_label(self.settings.secure_dns_mode)).into()),
                 ),
                 ("Secure lookup service", String::new(), SetRowKind::Value(secure_dns_provider_label(self.settings.secure_dns_provider).into())),
                 ];
@@ -543,7 +543,7 @@ impl AppState {
                     DataRow::CreateBackup => ("Create backup", String::new(), SetRowKind::Action("Save")),
                     DataRow::PrivateBackup => ("Create private backup", String::new(), SetRowKind::Action("Save")),
                     DataRow::RestoreBackup => ("Restore backup", String::new(), SetRowKind::Action("Restore")),
-                    DataRow::AutoBackup => ("Automatic backups", String::new(), SetRowKind::Value(auto_backup_label(self.settings.auto_backup_hours).into())),
+                    DataRow::AutoBackup => ("Automatic backups", String::new(), SetRowKind::Value(self.tr(auto_backup_label(self.settings.auto_backup_hours)).into())),
                     DataRow::BackupFolder => ("Backup folder", backup_folder_label(&self.settings.auto_backup_folder), SetRowKind::Action("Choose")),
                     DataRow::BackupKeep => ("Backups to keep", String::new(), SetRowKind::Value(self.settings.auto_backup_keep.to_string())),
                     DataRow::LocalFolder => (

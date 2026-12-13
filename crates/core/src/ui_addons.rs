@@ -149,18 +149,18 @@ impl AppState {
     pub fn addons_summary(&self) -> String {
         let listed = self.addons_listed();
         if listed.is_empty() {
-            return "None".to_string();
+            return self.tr("None").to_string();
         }
         let going = listed.iter().filter(|a| matches!(self.addon_state(**a), AddonState::Downloading { .. })).count();
         if going > 0 {
-            return format!("{going} downloading");
+            return self.tr("{n} downloading").replace("{n}", &going.to_string());
         }
         // A pack with some of its languages is what Settings > Translation calls Ready, so it counts here too.
         let ready = listed
             .iter()
             .filter(|a| matches!(self.addon_state(**a), AddonState::Ready { .. }) || (**a == Addon::TranslationPack && !self.translate_pack.is_empty()))
             .count();
-        format!("{ready} of {} downloaded", listed.len())
+        self.tr("{ready} of {total} downloaded").replace("{ready}", &ready.to_string()).replace("{total}", &listed.len().to_string())
     }
 
     /// The page has nothing to list on this platform.
@@ -169,7 +169,7 @@ impl AppState {
     }
 
     pub fn addons_empty_words(&self) -> &'static str {
-        "No add-ons"
+        self.tr("No add-ons")
     }
 
     pub fn open_addons(&mut self) {
@@ -213,7 +213,7 @@ impl AppState {
             return;
         }
         if self.player.as_ref().is_some_and(|p| p.torrent_hash.is_some()) {
-            self.toast("Close the video first: Torrentio can't update while it is playing one.");
+            self.toast(self.tr("Close the video first: Torrentio can't update while it is playing one."));
             return;
         }
         self.addons.tio_update.updating = true;
@@ -227,9 +227,9 @@ impl AppState {
         self.addons.tio_update = crate::addons::TorrentioUpdate { asked: true, offer: None, updating: false };
         self.addons.clear_run(Addon::Torrentio);
         if note == "restart" {
-            self.toast("Torrentio updated. Close the app and open it again to run the new version.");
+            self.toast(self.tr("Torrentio updated. Close the app and open it again to run the new version."));
         } else {
-            self.toast("Torrentio updated");
+            self.toast(self.tr("Torrentio updated"));
         }
     }
 
@@ -329,7 +329,7 @@ impl AppState {
         if a == Addon::Torrentio && self.addons.tio_update.updating {
             self.addons.tio_update.updating = false;
             self.addons.clear_run(a);
-            self.toast("Stopped. Torrentio was not changed");
+            self.toast(self.tr("Stopped. Torrentio was not changed"));
             return;
         }
         match a {

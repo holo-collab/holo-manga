@@ -150,53 +150,53 @@ impl AppState {
         match menu {
             TitleMenu::Download => {
                 let (one, many, all) = if anime {
-                    ("Next episode", "episodes", "All unwatched episodes")
+                    (self.tr("Next episode"), self.tr("Next {n} episodes"), self.tr("All unwatched episodes"))
                 } else {
-                    ("Next chapter", "chapters", "All unread chapters")
+                    (self.tr("Next chapter"), self.tr("Next {n} chapters"), self.tr("All unread chapters"))
                 };
                 vec![
                     item(one, None, TitleAct::Download(1)),
-                    item(&format!("Next 5 {many}"), None, TitleAct::Download(5)),
-                    item(&format!("Next 10 {many}"), None, TitleAct::Download(10)),
+                    item(&many.replace("{n}", "5"), None, TitleAct::Download(5)),
+                    item(&many.replace("{n}", "10"), None, TitleAct::Download(10)),
                     item(all, None, TitleAct::Download(usize::MAX)),
                 ]
             }
             TitleMenu::More => {
-                let private = if m.in_library && m.is_private { "Move back to the library" } else { "Move to the private library" };
+                let private = if m.in_library && m.is_private { self.tr("Move back to the library") } else { self.tr("Move to the private library") };
                 let mut v = Vec::new();
                 // The category list is the glass phone's (the Library's own menu).
                 if m.in_library && self.glass_page() {
-                    v.push(item("Add to category", None, TitleAct::AddToCategory));
+                    v.push(item(self.tr("Add to category"), None, TitleAct::AddToCategory));
                 }
-                v.push(item(if anime { "Mark all as watched" } else { "Mark all as read" }, None, TitleAct::MarkAllRead));
-                v.push(item("Open in browser", None, TitleAct::OpenWebsite));
-                v.push(item("Find on other sites", None, TitleAct::FindElsewhere));
-                v.push(item("Move to another source", None, TitleAct::Migrate));
+                v.push(item(if anime { self.tr("Mark all as watched") } else { self.tr("Mark all as read") }, None, TitleAct::MarkAllRead));
+                v.push(item(self.tr("Open in browser"), None, TitleAct::OpenWebsite));
+                v.push(item(self.tr("Find on other sites"), None, TitleAct::FindElsewhere));
+                v.push(item(self.tr("Move to another source"), None, TitleAct::Migrate));
                 v.push(item(private, None, TitleAct::TogglePrivate));
-                v.push(item("Copy title", None, TitleAct::CopyTitle));
-                v.push(item("Select text to copy", None, TitleAct::SelectText));
+                v.push(item(self.tr("Copy title"), None, TitleAct::CopyTitle));
+                v.push(item(self.tr("Select text to copy"), None, TitleAct::SelectText));
                 if !anime {
-                    v.push(item("Translate from", None, TitleAct::TranslateFrom));
+                    v.push(item(self.tr("Translate from"), None, TitleAct::TranslateFrom));
                 }
                 if m.in_library {
-                    v.push(TitleMenuItem { danger: true, rule_before: true, ..item("Remove from library", None, TitleAct::RemoveFromLibrary) });
+                    v.push(TitleMenuItem { danger: true, rule_before: true, ..item(self.tr("Remove from library"), None, TitleAct::RemoveFromLibrary) });
                 }
                 v
             }
             TitleMenu::Search => Vec::new(),
             TitleMenu::TranslateFrom => {
                 let cur = self.settings.translate_from.get(&m.id).map(String::as_str);
-                let mut v = vec![item("Automatic", Some(cur.is_none()), TitleAct::PickTranslateFrom(None))];
+                let mut v = vec![item(self.tr("Automatic"), Some(cur.is_none()), TitleAct::PickTranslateFrom(None))];
                 for (code, script, name) in super::ui_translate::FROM_CHOICES {
                     v.push(item(name, Some(cur == Some(code)), TitleAct::PickTranslateFrom(Some(script))));
                 }
                 v
             }
             TitleMenu::Filter => vec![
-                item("Hide repeats", Some(self.settings.dedup_chapters), TitleAct::HideRepeats),
-                item(if anime { "Unwatched only" } else { "Unread only" }, Some(self.detail_unread_only), TitleAct::UnreadOnly),
-                item("Newest first", Some(!self.detail_chapters_asc), TitleAct::NewestFirst),
-                item("Oldest first", Some(self.detail_chapters_asc), TitleAct::OldestFirst),
+                item(self.tr("Hide repeats"), Some(self.settings.dedup_chapters), TitleAct::HideRepeats),
+                item(if anime { self.tr("Unwatched only") } else { self.tr("Unread only") }, Some(self.detail_unread_only), TitleAct::UnreadOnly),
+                item(self.tr("Newest first"), Some(!self.detail_chapters_asc), TitleAct::NewestFirst),
+                item(self.tr("Oldest first"), Some(self.detail_chapters_asc), TitleAct::OldestFirst),
             ],
         }
     }
@@ -366,7 +366,7 @@ impl AppState {
             if hidden > 0 {
                 self.toast(format!("Hiding {hidden} repeated {}", if hidden == 1 { "chapter" } else { "chapters" }));
             } else {
-                self.toast("No repeated chapters");
+                self.toast(self.tr("No repeated chapters"));
             }
         } else {
             self.toast(format!("Showing all {} chapters", self.detail_chapters.len()));

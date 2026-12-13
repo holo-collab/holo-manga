@@ -368,7 +368,7 @@ impl AppState {
     /// Checks just this group's titles again (nothing else is touched). Returns how many were queued.
     pub fn retry_update_error_group(&mut self, key: &str, db: &MangaDb) -> usize {
         if self.lib_sync.is_some() {
-            self.toast("Already checking for new chapters");
+            self.toast(self.tr("Already checking for new chapters"));
             return 0;
         }
         let Some(group) = self.update_error_groups().into_iter().find(|g| g.key == key) else { return 0 };
@@ -429,7 +429,7 @@ impl AppState {
                     } else if copy.is_some_and(|c| c.contains(x, rel)) {
                         let text = format!("{}\n{}\n{}", grp.cause.title(), grp.source, grp.raw);
                         self.cmds.push(AppCmd::CopyToClipboard { label: "Update error".into(), text });
-                        self.toast("Copied");
+                        self.toast(self.tr("Copied"));
                     }
                 }
                 UeKind::ShowAll => {

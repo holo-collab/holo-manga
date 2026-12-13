@@ -12,13 +12,17 @@ BUNDLED = ROOT / "translations"
 def template():
     core = ROOT / "crates/core/src"
     keys = set()
-    for src in (core, ROOT / "crates/ui/src"):
+    for src in (core, ROOT / "crates/ui/src", ROOT / "crates/desktop/src", ROOT / "crates/ios/src"):
         for path in src.glob("*.rs"):
             if "tests" not in path.name:
                 source = path.read_text(encoding="utf8")
                 if path.name == "i18n.rs":
                     source = source.split("#[cfg(test)]", 1)[0]
                 keys.update(re.findall(r'\.tr\("([^"\n]+)"\)', source))
+    android = ROOT / "android/app/src/main/java/dev/mangareader/app/MainActivity.kt"
+    keys.update(re.findall(r'uiText\("([^"]+)"\)', android.read_text(encoding="utf8")))
+    web = ROOT / "crates/ios/csrc/web.m"
+    keys.update(re.findall(r'messages\[@"([^"]+)"\]', web.read_text(encoding="utf8")))
     # These labels are selected by an enum or constant before lookup.
     for name in ("ui", "ui_setup", "model", "ui_library", "ui_more", "ui_choices"):
         source = (core / f"{name}.rs").read_text(encoding="utf8")
@@ -28,6 +32,19 @@ def template():
     rows = source.split("pub fn settings_rows(", 1)[1].split("let hidden =", 1)[0]
     keys.update(re.findall(r'\(\s*"([A-Z][^"\n]*)"\s*[,)]', rows))
     keys.difference_update({"Holo Manga", "CARGO_PKG_VERSION", "Version "})
+    for name in ("ui_select", "ui_library", "ui_auto_update", "ui_auto_backup", "big_menu", "ui_translate"):
+        source = (core / f"{name}.rs").read_text(encoding="utf8")
+        keys.update(re.findall(r'(?:SelAction|TrayAct|LibNote)::[^\n]+? => "([^"]+)"', source))
+        keys.update(re.findall(r'MenuEntry::\w+, "([^"]+)"', source))
+        if name.startswith("ui_auto_"):
+            keys.update(re.findall(r'=> "([A-Z][^"]+)"', source.split("impl AppState")[0]))
+    calendar = (core / "ui.rs").read_text(encoding="utf8")
+    keys.update(re.findall(r'"([A-Z][a-z]{2})"', calendar.split("const MONTHS:", 1)[1].split(";", 2)[1]))
+    keys.update(re.findall(r'\btr\("([^"]+)"\)', calendar.split("fn day_words(", 1)[1].split("fn civil_from_days", 1)[0]))
+    keys.update(["Now", "Didn't finish", "Undo", "On failure",
+                 "Translation pack", "Read Japanese", "Read Korean", "Read Chinese",
+                 "Read English, Indonesian and more", "Pages sent at once", "Send text pictures to the AI service",
+                 "Show translated pages", "1. Service", "2. Address", "3. Key", "4. Model", "5. Reasoning", "6. Check connection"])
     keys.update(["Small", "Normal", "Large", "Larger", "Unread", "Unwatched",
                  "Last watched", "Unwatched count", "Total episodes", "Latest episode",
                  "Show unread count badge", "Show unwatched count badge"])
