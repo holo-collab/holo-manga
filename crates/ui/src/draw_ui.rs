@@ -60,6 +60,7 @@ pub(crate) fn glass_over(pal: &Palette, under: u32) -> u32 {
 
 /// The page pass's name for the desktop's current video picture.
 pub const VIDEO_FRAME: &str = "video";
+pub const SUBTITLE_FRAME: &str = "subtitle";
 
 /// Everything drawn from here on opens over the page: it is painted over the page's glass
 /// thumbs and knobs, which are painted after the page at the place its controls begin. The one
@@ -229,7 +230,12 @@ fn draw_app_frame(
         // The desktop's video comes as pictures in the page pass; the phone's controls go on top.
         manga_platform::gpu::clear(gl, screen);
         if let Some((vw, vh)) = page_pass.size(VIDEO_FRAME) {
-            page_pass.draw(gl, screen_u, VIDEO_FRAME, fit_picture(vw, vh, st.width, st.height), 1.0);
+            let vrect = fit_picture(vw, vh, st.width, st.height);
+            page_pass.draw(gl, screen_u, VIDEO_FRAME, vrect, 1.0);
+            if page_pass.size(SUBTITLE_FRAME).is_some() {
+                let lift = st.player_subtitle_lift(vrect.y + vrect.h);
+                page_pass.draw(gl, screen_u, SUBTITLE_FRAME, manga_draw::Rect::new(vrect.x, vrect.y - lift, vrect.w, vrect.h), 1.0);
+            }
         }
         draw_player_overlay(gl, r, batch, st);
         draw_hover(gl, r, batch, st);

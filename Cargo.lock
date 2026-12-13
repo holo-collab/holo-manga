@@ -1990,6 +1990,7 @@ dependencies = [
  "holo-ext-wasm",
  "holo-infer",
  "holo-logsafe",
+ "holo-media",
  "holo-packfile",
  "holo-securedns",
  "holo-sharpen",

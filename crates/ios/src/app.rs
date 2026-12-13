@@ -189,8 +189,12 @@ struct VideoSaid {
     first_picture: bool,
     /// The track list last handed to the shared player (JSON).
     tracks: Option<String>,
-    /// The subtitle document the cues below were read from, and the line last handed to the screen.
+    /// The subtitle document the cues below were read from, and the ASS compositor state.
     sub_doc: Option<String>,
+    sub_gen: u64,
+    ass_doc: Option<holo_media::ass::SubtitleDoc>,
+    ass_comp: Option<holo_media::ass_render::AssCompositor>,
+    ass_has_font: bool,
     cues: Vec<crate::subs::Cue>,
     caption: String,
 }
@@ -827,6 +831,7 @@ impl App {
             crate::video::caption("", 0.0, 0.0);
             if let Some(g) = self.gfx.as_mut() {
                 g.pages.remove(&g.gl, draw_ui::VIDEO_FRAME);
+                g.pages.remove(&g.gl, draw_ui::SUBTITLE_FRAME);
             }
         }
         self.dirty = true;
@@ -894,25 +899,65 @@ impl App {
                 self.dirty = true;
             }
         }
-        // The subtitle for the playing position, drawn by the phone just above the picture's bottom edge.
-        let sub_doc = self.state.player.as_ref().and_then(|p| p.sub_text.clone());
-        if sub_doc != self.video_said.sub_doc {
+        // Render ASS/SRT/WebVTT subtitles via AssCompositor into SUBTITLE_FRAME when bundled fonts exist;
+        // otherwise fall back to the native UILabel caption.
+        let (sub_doc, sub_gen) = self
+            .state
+            .player
+            .as_ref()
+            .map(|p| (p.sub_text.clone(), p.sub_gen))
+            .unwrap_or((None, 0));
+        if sub_doc != self.video_said.sub_doc || sub_gen != self.video_said.sub_gen {
+            self.video_said.ass_doc = sub_doc.as_deref().map(holo_media::ass::SubtitleDoc::parse_auto);
             self.video_said.cues = sub_doc.as_deref().map(crate::subs::parse).unwrap_or_default();
-            self.video_said.sub_doc = sub_doc;
+            self.video_said.sub_doc = sub_doc.clone();
+            self.video_said.sub_gen = sub_gen;
             self.video_said.caption = String::from("\u{0}");
+            if let Some(c) = self.video_said.ass_comp.as_mut() {
+                c.clear_embedded_fonts();
+                self.video_said.ass_has_font = load_ios_ass_fonts(c);
+            }
+            if let Some(g) = self.gfx.as_mut() {
+                g.pages.remove(&g.gl, draw_ui::SUBTITLE_FRAME);
+            }
         }
-        let line = crate::subs::at(&self.video_said.cues, st.pos_ms);
-        if let Some(g) = crate::uikit::with_ui(|ui| ui.geometry()) {
-            let (w, h) = (g.w as f64, g.h as f64);
-            // The picture is fitted inside the screen and centred: the line sits just above its bottom edge.
-            let shown_h = if st.w > 0 && st.h > 0 { (st.h as f64 * (w / st.w as f64).min(h / st.h as f64)).min(h) } else { h };
-            let bottom = (h + shown_h) / 2.0 - 12.0;
-            let bar_top = self.state.player_seekbar_rect().y as f64 / g.scale as f64;
-            let bottom = crate::subs::caption_bottom(bottom, self.state.player_osd_visible(), bar_top);
-            let key = format!("{line}|{bottom:.0}|{w:.0}");
-            if key != self.video_said.caption {
-                crate::video::caption(&line, bottom, w);
-                self.video_said.caption = key;
+        let comp = self.video_said.ass_comp.get_or_insert_with(|| {
+            let mut c = holo_media::ass_render::AssCompositor::new();
+            self.video_said.ass_has_font = load_ios_ass_fonts(&mut c);
+            c
+        });
+        if self.video_said.ass_has_font
+            && let (Some(doc), Some(g)) = (self.video_said.ass_doc.as_ref(), self.gfx.as_mut())
+        {
+            if !self.video_said.caption.is_empty() {
+                crate::video::caption("", 0.0, 0.0);
+                self.video_said.caption.clear();
+            }
+            let rw = if st.w > 0 { (st.w as u32).min(1920) } else { 1280 };
+            let rh = if st.h > 0 { (st.h as u32).min(1080) } else { 720 };
+            if let Some((sw, sh, rgba, changed)) = comp.render(doc, st.pos_ms, 0, rw, rh, 100)
+                && changed
+            {
+                if sw == 0 {
+                    g.pages.remove(&g.gl, draw_ui::SUBTITLE_FRAME);
+                } else {
+                    g.pages.video_frame(&g.gl, draw_ui::SUBTITLE_FRAME, sw, sh, rgba);
+                }
+                self.dirty = true;
+            }
+        } else {
+            let line = crate::subs::at(&self.video_said.cues, st.pos_ms);
+            if let Some(g) = crate::uikit::with_ui(|ui| ui.geometry()) {
+                let (w, h) = (g.w as f64, g.h as f64);
+                let shown_h = if st.w > 0 && st.h > 0 { (st.h as f64 * (w / st.w as f64).min(h / st.h as f64)).min(h) } else { h };
+                let bottom = (h + shown_h) / 2.0 - 12.0;
+                let bar_top = self.state.player_seekbar_rect().y as f64 / g.scale as f64;
+                let bottom = crate::subs::caption_bottom(bottom, self.state.player_osd_visible(), bar_top);
+                let key = format!("{line}|{bottom:.0}|{w:.0}");
+                if key != self.video_said.caption {
+                    crate::video::caption(&line, bottom, w);
+                    self.video_said.caption = key;
+                }
             }
         }
         if let Some(line) = v.cue() {
@@ -2131,4 +2176,31 @@ impl crate::playback::Screen for Ui {
         crate::probe::brightness(-1.0);
         log::info!("video: brightness restored");
     }
+}
+
+fn load_ios_ass_fonts(comp: &mut holo_media::ass_render::AssCompositor) -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let Some(dir) = exe.parent() else { return false };
+    let fonts_dir = dir.join("fonts");
+    let Ok(rd) = std::fs::read_dir(&fonts_dir) else { return false };
+    let mut loaded = false;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        let is_font = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"));
+        if !is_font {
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(&p) {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("Roboto.ttf");
+            comp.add_embedded_font(name, bytes.clone());
+            if !loaded {
+                comp.add_embedded_font("Roboto.ttf", bytes);
+            }
+            loaded = true;
+        }
+    }
+    loaded
 }

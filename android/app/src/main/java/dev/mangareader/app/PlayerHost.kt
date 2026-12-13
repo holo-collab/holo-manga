@@ -76,7 +76,7 @@ class PlayerHost(
     private var av1: Av1FallbackPlayer? = null
     private var av1Tried = false
     @Volatile private var rawAssHeader: String = DEFAULT_ASS_HEADER
-    @Volatile private var rawAssFieldCount: Int = 9
+    @Volatile private var rawAssColumns: List<String> = DEFAULT_ASS_COLUMNS
     private val rawCueStartMs = HashMap<String, Long>()
     private var hadBitmapCue = false
     private val probeThread = HandlerThread("holo-av1-probe").apply { start() }
@@ -230,7 +230,7 @@ class PlayerHost(
                     report(p)
                     val nowMs = p.currentPosition.coerceAtLeast(0L)
                     rawCueStartMs.keys.retainAll(rawLines.toSet())
-                    val doc = buildAssDoc(rawAssHeader, rawAssFieldCount, rawLines, nowMs, rawCueStartMs)
+                    val doc = buildAssDoc(rawAssHeader, rawAssColumns, rawLines, nowMs, rawCueStartMs)
                     onCue(doc)
                     return
                 }
@@ -517,7 +517,7 @@ class PlayerHost(
         override fun create(format: Format): SubtitleParser {
             if (format.sampleMimeType == MimeTypes.TEXT_SSA) {
                 rawAssHeader = buildAssHeader(format.initializationData)
-                rawAssFieldCount = parseAssFieldCount(format.initializationData)
+                rawAssColumns = parseAssColumns(format.initializationData)
                 return RawSsaParser(SsaParser(format.initializationData))
             }
             return delegate.create(format)
@@ -614,14 +614,19 @@ class PlayerHost(
             return String.format(java.util.Locale.US, "%d:%02d:%02d.%02d", h, m, s, cs)
         }
 
-        private fun parseAssFieldCount(initData: List<ByteArray>): Int {
-            val fmt = initData.getOrNull(0)?.let { String(it, Charsets.UTF_8) } ?: return 9
-            return fmt.substringAfter(':').split(',').size.coerceIn(9, 12)
+        private val DEFAULT_ASS_COLUMNS = listOf(
+            "start", "end", "readorder", "layer", "style", "name", "marginl", "marginr", "marginv", "effect", "text",
+        )
+
+        private fun parseAssColumns(initData: List<ByteArray>): List<String> {
+            val fmt = initData.getOrNull(0)?.let { String(it, Charsets.UTF_8) } ?: return DEFAULT_ASS_COLUMNS
+            val cols = fmt.substringAfter(':').split(',').map { it.trim().lowercase(java.util.Locale.US) }
+            return if (cols.size >= 8 && "text" in cols) cols else DEFAULT_ASS_COLUMNS
         }
 
         private fun buildAssDoc(
             header: String,
-            fieldCount: Int,
+            columns: List<String>,
             rawLines: List<String>,
             nowMs: Long,
             starts: HashMap<String, Long>,
@@ -630,34 +635,36 @@ class PlayerHost(
             sb.append(header)
             if (!header.contains("[Events]")) sb.append("\n[Events]\n")
             sb.append("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+            val idxLayer = columns.indexOf("layer")
+            val idxStyle = columns.indexOf("style")
+            val idxName = columns.indexOf("name")
+            val idxMarginL = columns.indexOf("marginl")
+            val idxMarginR = columns.indexOf("marginr")
+            val idxMarginV = columns.indexOf("marginv")
+            val idxEffect = columns.indexOf("effect")
+            val idxText = columns.indexOf("text")
             for (raw in rawLines) {
                 val startMs = starts.getOrPut(raw) { (nowMs - 50L).coerceAtLeast(0L) }
                 val startStr = formatAssTime(startMs)
                 val endStr = formatAssTime(startMs + 60_000L)
-                if (raw.startsWith("Dialogue:", ignoreCase = true)) {
-                    val body = raw.substringAfter(':').trimStart()
-                    val parts = body.split(',', limit = 10)
-                    if (parts.size == 10) {
-                        sb.append("Dialogue: ").append(parts[0]).append(',')
-                            .append(startStr).append(',').append(endStr).append(',')
-                            .append(parts[3]).append(',').append(parts[4]).append(',')
-                            .append(parts[5]).append(',').append(parts[6]).append(',')
-                            .append(parts[7]).append(',').append(parts[8]).append(',')
-                            .append(parts[9]).append('\n')
-                    } else {
-                        sb.append(raw).append('\n')
-                    }
+                val body = if (raw.startsWith("Dialogue:", ignoreCase = true)) {
+                    raw.substringAfter(':').trimStart()
                 } else {
-                    // Matroska S_TEXT/ASS packet: ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,[...,]Text
-                    val parts = raw.split(',', limit = fieldCount)
-                    if (parts.size >= 9) {
-                        sb.append("Dialogue: ").append(parts[1]).append(',')
-                            .append(startStr).append(',').append(endStr).append(',')
-                            .append(parts[2]).append(',').append(parts[3]).append(',')
-                            .append(parts[4]).append(',').append(parts[5]).append(',')
-                            .append(parts[6]).append(',').append(parts[7]).append(',')
-                            .append(parts.last().removePrefix(",")).append('\n')
-                    }
+                    raw
+                }
+                val parts = body.split(',', limit = columns.size)
+                if (parts.size == columns.size) {
+                    fun col(i: Int, fallback: String = "") = if (i in parts.indices) parts[i] else fallback
+                    sb.append("Dialogue: ")
+                        .append(col(idxLayer, "0")).append(',')
+                        .append(startStr).append(',').append(endStr).append(',')
+                        .append(col(idxStyle, "Default")).append(',')
+                        .append(col(idxName)).append(',')
+                        .append(col(idxMarginL, "0")).append(',')
+                        .append(col(idxMarginR, "0")).append(',')
+                        .append(col(idxMarginV, "0")).append(',')
+                        .append(col(idxEffect)).append(',')
+                        .append(col(idxText)).append('\n')
                 }
             }
             return sb.toString()

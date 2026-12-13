@@ -30,6 +30,8 @@ holo-packfile = { path = "../packfile" }
 holo-sharpen = { path = "../sharpen" }
 # Told when the app leaves the front, so no work is sent to the graphics chip meanwhile.
 holo-infer = { path = "../infer" }
+# The fallback player (libmpv) and ASS/SRT/WebVTT subtitle compositor.
+holo-media = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.0" }
 log = "0.4"
 serde_json = "1"
 # Web requests: rustls with the Mozilla root list built in (ureq's default), no system store.
