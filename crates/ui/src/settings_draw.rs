@@ -19,23 +19,6 @@ const TILES: [u32; 6] = [0x2F5F6F, 0x7A5A4A, 0x4A5A8A, 0x6A3A3A, 0x3F6A4A, 0x6B5
 
 // Card and row divider helpers live in `crate::parts` (`draw_card`, `draw_card_divider`, `draw_card_divider_from`).
 
-// ---- More ----
-
-/// The app row at the top of More: the icon tile, the name and how much is in the library.
-pub(crate) fn draw_more_app_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, pal: &Palette) {
-    let Some(row) = st.more_app_rect() else { return };
-    let d = st.density;
-    crate::parts::draw_card(batch, pal, d, row);
-    let g = gp::row_grid(row, gp::RowLead::Slot, gp::RowEnd::None, d);
-    let tile = g.lead.unwrap_or_default();
-    batch.rect(tile, Rgba::hex(pal.on_tint).with_alpha(pal.on_alpha), 8.0 * d);
-    glass::draw_line_icon(batch, LineIcon::Book, tile.x + tile.w * 0.5, tile.y + tile.h * 0.5, 24.0 * d, Rgba::hex(pal.accent));
-    let words = st.library_summary_words();
-    let (tb, db) = crate::parts::row_base(pal, row.h / d, 1);
-    r.text(gl, batch, "Holo Manga", g.text_x, row.y + tb * d, pal.px(Role::RowTitle, d), g.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-    r.text(gl, batch, &words, g.text_x, row.y + db * d, pal.px(Role::RowDesc, d), g.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-}
-
 // ---- Appearance ----
 
 /// The picture in a look card: a frame with six covers' worth of tiles, 3 by 2, square or rounded as

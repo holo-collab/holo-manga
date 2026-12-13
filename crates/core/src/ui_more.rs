@@ -501,26 +501,16 @@ impl AppState {
     /// new-look note while it shows.
     pub fn more_top(&self) -> f32 {
         let wide = self.more_columns().0 > 1;
-        if self.modern() {
-            // The app row (a tile row: its icon tile 16 dp from the top, the foot and the side), then 12 to the first card; a wide window has no app row (the
-            // side panel carries the app's name).
-            let note = if self.new_look_note_shown() { NOTE_SPACE } else { 0.0 };
-            return (super::glass_parts::PAGE_TOP_DP + note + if wide { 0.0 } else { super::glass_parts::TILE_ROW_DP + GAP }) * self.density;
-        }
         let note = if self.new_look_note_shown() { NOTE_SPACE } else { 0.0 };
+        if self.modern() {
+            return (super::glass_parts::PAGE_TOP_DP + note) * self.density;
+        }
         (if wide { 12.0 } else { HEADER_H } + note) * self.density
     }
 
-    /// Modern: the app row at the top of More (the icon tile, the name, the library count),
-    /// on screen. Classic has its centred name instead.
+    /// Removed: More starts directly with its settings/action cards.
     pub fn more_app_rect(&self) -> Option<Rect> {
-        if !self.modern() || self.more_columns().0 > 1 {
-            return None;
-        }
-        let d = self.density;
-        let m = ui_parts::MARGIN_DP * d;
-        let note = if self.new_look_note_shown() { NOTE_SPACE } else { 0.0 };
-        Some(Rect::new(self.content_left() + m, self.header_bottom() + (super::glass_parts::PAGE_TOP_DP + note) * d - self.scroll_y, (self.content_width() - 2.0 * m).max(1.0), super::glass_parts::TILE_ROW_DP * d))
+        None
     }
 
     /// Old libraries stay on Classic; they get one note on More about the new look. It goes

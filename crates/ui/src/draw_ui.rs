@@ -2986,35 +2986,17 @@ fn draw_main_content(
             }
         }
         MainTab::More => {
-            // 1:1 Mihon More tab in clean Dark Holo style!
-            let header_h = 92.0 * d;
             if !st.more_measured() {
                 for info in st.more_infos().iter() {
                     crate::parts::measure_desc(r, st, pal, &info.desc, st.more_desc_width_in(info.row, info.fx, info.fw));
                 }
             }
             let more = st.more_infos();
-            let total_h = more.iter().map(|i| i.y + i.h).fold(0.0, f32::max).max(if more.is_empty() { header_h } else { 0.0 }) + if pal.round { st.scroll_bottom_gap() } else { 60.0 * d };
+            let total_h = more.iter().map(|i| i.y + i.h).fold(0.0, f32::max) + if pal.round { st.scroll_bottom_gap() } else { 60.0 * d };
             st.max_scroll = (total_h - view_h).max(0.0);
 
             let y = hb - st.scroll_y;
             let modern = pal.round;
-            let wide_more = st.more_columns().0 > 1;
-            if modern {
-                // The glass look: the app row, a card with an icon tile, the name and the count.
-                crate::settings_draw::draw_more_app_row(gl, r, batch, st, pal);
-            } else if !wide_more {
-                // Clean centered emblem header
-                let title = "Holo Manga";
-                let tw = r.measure(title, pal.px(Role::Heading, d), cw, pal.weight(Role::Heading));
-                r.text(gl, batch, title, cx + (cw - tw) * 0.5, y + 44.0 * d, pal.px(Role::Heading, d), cw, Rgba::hex(pal.accent), pal.weight(Role::Heading));
-                let sub = st.library_summary_words();
-                let sw = r.measure(&sub, pal.px(Role::RowDesc, d), cw - 32.0 * d, pal.weight(Role::RowDesc));
-                r.text(gl, batch, &sub, cx + (cw - sw) * 0.5, y + 68.0 * d, pal.px(Role::RowDesc, d), cw - 32.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-            }
-            if !modern && !wide_more {
-                batch.rect(Rect::new(cx, y + header_h - d, cw, d), Rgba::hex(pal.div), 0.0);
-            }
             let top = st.more_top();
             if st.new_look_note_shown() {
                 let note = st.new_look_note_rect();
