@@ -1139,3 +1139,39 @@ fn scrubbing_the_glass_nav_bar_lifts_follows_the_finger_without_scrolling_and_se
     run_to_rest(&mut st);
     assert_eq!(st.tab_mark_place(), 2.0);
 }
+
+#[test]
+fn scrubbing_the_glass_rail_lifts_follows_the_finger_vertically_and_selects_on_release() {
+    let (db, mut st) = library(Look::Modern);
+    st.unfolded_rail = true;
+    st.set_window_width(900.0 * st.density);
+    st.fit_frame();
+    assert!(st.rail_glass(), "wide touch layout shows the glass rail");
+    let d = st.density;
+    let r0 = st.rail_tab_rect(0);
+    let r3 = st.rail_tab_rect(3);
+    let x = r0.x + r0.w * 0.5;
+    let y0 = r0.y + r0.h * 0.5;
+    let y3 = r3.y + r3.h * 0.5;
+
+    st.on_touch(0, x, y0, 0, &db);
+    assert!(st.nav_drag_active, "touching the glass rail lifts the lens");
+    assert!(st.tab_mark_travelling());
+
+    let mut t = 16u64;
+    for step in 1..=10 {
+        let f = step as f32 / 10.0;
+        let y = y0 + (y3 - y0) * f;
+        st.on_touch(1, x + 4.0 * d, y, t, &db);
+        st.advance_motion_ms(16.0);
+        t += 16;
+    }
+    assert!(st.nav_drag_scrubbed);
+    assert!(st.tab_mark_place() > 1.8 && st.tab_mark_place() < 3.2, "mark follows finger down rail: {}", st.tab_mark_place());
+
+    st.on_touch(2, x, y3, t, &db);
+    assert!(!st.nav_drag_active);
+    assert_eq!(st.screen, Screen::Main(MainTab::ALL[3]), "release switches to tab 3 on rail");
+    run_to_rest(&mut st);
+    assert_eq!(st.tab_mark_place(), 3.0);
+}

@@ -7919,18 +7919,52 @@ impl AppState {
         if side > 0.0 {
             if kind == 0 {
                 self.side_press = x < side;
+                self.nav_drag_active = self.side_press && self.can_scrub_glass_rail(x, y);
+                self.nav_drag_scrubbed = false;
+                self.nav_drag_place = None;
+                if self.nav_drag_active {
+                    self.last_frame = Instant::now();
+                    self.touch.start_x = x;
+                    self.touch.start_y = y;
+                    self.touch.moved = false;
+                }
             }
             if self.side_press && self.pick_open() {
                 // The pick over the page owns every press: one on the sidebar only closes it.
                 if kind == 2 {
                     self.side_press = false;
+                    self.nav_drag_active = false;
+                    self.nav_drag_scrubbed = false;
+                    self.nav_drag_place = None;
                     self.dismiss_jump_list(db);
                 }
                 return;
             }
             if self.side_press {
-                if kind == 2 {
+                if kind == 1 && self.nav_drag_active {
+                    let slop = 10.0 * self.density;
+                    if self.nav_drag_scrubbed || (y - self.touch.start_y).abs() > slop * 0.6 {
+                        self.nav_drag_scrubbed = true;
+                        self.touch.moved = true;
+                        let r0 = self.rail_tab_rect(0);
+                        self.nav_drag_place = Some(Self::scrub_place_along(y, r0.y + r0.h * 0.5, r0.h));
+                        self.last_frame = Instant::now();
+                    }
+                } else if kind == 2 {
                     self.side_press = false;
+                    let was_scrub = std::mem::take(&mut self.nav_drag_scrubbed);
+                    self.nav_drag_active = false;
+                    self.nav_drag_place = None;
+                    if was_scrub {
+                        let r0 = self.rail_tab_rect(0);
+                        let idx = (((y - r0.y) / r0.h.max(1.0)).floor().max(0.0) as usize).min(MainTab::ALL.len() - 1);
+                        let tab = MainTab::ALL[idx];
+                        if self.tab_owner() != Some(tab) {
+                            self.switch_main_tab(tab, db);
+                            self.fit_frame();
+                        }
+                        return;
+                    }
                     let (start, item) = self.sidebar_layout();
                     // The opened phone's rail has its own tab places.
                     let rail_tab = self.rail_on().then(|| self.rail_tab_at(x, y)).flatten();
@@ -8100,16 +8134,7 @@ impl AppState {
                         self.nav_drag_scrubbed = true;
                         let bar = self.nav_bar_rect();
                         let it0 = self.tab_item_rect(bar, 0);
-                        let col = (x - (it0.x + it0.w * 0.5)) / it0.w.max(1.0);
-                        let max_c = (MainTab::ALL.len() - 1) as f32;
-                        let clamped = if col < 0.0 {
-                            (col * 0.35).max(-0.12)
-                        } else if col > max_c {
-                            max_c + ((col - max_c) * 0.35).min(0.12)
-                        } else {
-                            col
-                        };
-                        self.nav_drag_place = Some(clamped);
+                        self.nav_drag_place = Some(Self::scrub_place_along(x, it0.x + it0.w * 0.5, it0.w));
                     }
                 } else if self.screen == Screen::Reader && !self.reader_sheet_open {
                     let dual = self.is_dual_page_active();
@@ -8310,6 +8335,22 @@ impl AppState {
                 self.touch.active = false;
             }
         }
+    }
+
+    fn scrub_place_along(pos: f32, first_center: f32, step: f32) -> f32 {
+        let col = (pos - first_center) / step.max(1.0);
+        let max_c = (MainTab::ALL.len() - 1) as f32;
+        if col < 0.0 {
+            (col * 0.35).max(-0.12)
+        } else if col > max_c {
+            max_c + ((col - max_c) * 0.35).min(0.12)
+        } else {
+            col
+        }
+    }
+
+    fn can_scrub_glass_rail(&self, x: f32, y: f32) -> bool {
+        self.animate_ui() && self.rail_glass() && self.settings.frosted_glass && !self.modal_open() && !self.jump_open && self.rail_panel_rect().contains(x, y)
     }
 
     fn can_scrub_glass_nav(&self, x: f32, y: f32) -> bool {

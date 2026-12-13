@@ -545,6 +545,14 @@ impl AppState {
         self.animate_ui() && !self.motion.reduced && (self.nav_drag_active || self.motion.tab_x.is_moving())
     }
 
+    /// True while the glass bar/rail droplet should stay lifted (finger down/dragging, or still
+    /// >8% of a tab away from its landing destination so it melts down smoothly upon arrival).
+    pub fn tab_mark_lifting(&self) -> bool {
+        self.animate_ui()
+            && !self.motion.reduced
+            && (self.nav_drag_active || (self.motion.tab_x.x - self.motion.tab_x.to).abs() > 0.08)
+    }
+
     /// How far the mark is stretched while it travels, in dp (`item_w` is a tab's width in
     /// dp).
     pub fn tab_mark_stretch_dp(&self, item_w_dp: f32) -> f32 {

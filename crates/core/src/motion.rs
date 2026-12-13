@@ -292,7 +292,27 @@ pub fn lift_mark(r: (f32, f32, f32, f32), moving: bool) -> f32 {
     lift_mark_follow(r, None, moving)
 }
 
+/// Lift state for persistent chrome (bottom floating bar / upright glass rail) that stays fixed
+/// across tab switches and page scrolling: keyed globally rather than per `(page, scroll)`.
+pub fn lift_nav(r: (f32, f32, f32, f32), moving: bool) -> f32 {
+    if !lens_on() {
+        return 0.0;
+    }
+    lift_spring_key(0x6e61_766c_6966_7401u64, r, None, moving, preset::MARK_LIFT)
+}
+
 fn lift_spring(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bool, spring: (f32, f32)) -> f32 {
+    let f = FRAME.with(|f| f.get());
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (f.page, 0x6c69_6674u32, r.0.round() as i32, (r.1 + f.scroll).round() as i32).hash(&mut h);
+        h.finish()
+    };
+    lift_spring_key(key, r, follow, moving, spring)
+}
+
+fn lift_spring_key(key: u64, r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bool, spring: (f32, f32)) -> f32 {
     let f = FRAME.with(|f| f.get());
     if f.reduced {
         return 0.0;
@@ -301,12 +321,6 @@ fn lift_spring(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bool
     let follow = follow.map(|(x, y)| knob_key(f.page, x, y, f.scroll));
     let target = if held || follow.is_some_and(knob_moving_now) { 1.0 } else { 0.0 };
     let wanted = if spring == preset::MARK_LIFT && target > 0.5 { preset::MARK_LIFT_RISE } else { spring };
-    let key = {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        (f.page, 0x6c69_6674u32, r.0.round() as i32, (r.1 + f.scroll).round() as i32).hash(&mut h);
-        h.finish()
-    };
     LIFTS.with(|k| {
         let mut k = k.borrow_mut();
         let i = match k.iter().position(|n| n.key == key) {

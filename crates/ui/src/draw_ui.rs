@@ -2087,7 +2087,20 @@ fn draw_glass_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let stretch = st.tab_mark_stretch_dp(item_h / d) * d;
     mark.y -= stretch * 0.5;
     mark.h += stretch;
-    glass::draw_rail_mark(batch, pal, d, mark, panel, st.tab_mark_travelling());
+    let mut lens_draw: Option<(Rect, f32)> = None;
+    if glass_on(st) && manga_core::motion::lens_on() {
+        let lift = manga_core::motion::lift_nav((panel.x, panel.y, panel.w, panel.h), st.tab_mark_lifting());
+        let rest_a = 1.0 - manga_core::motion::sstep(0.0, 0.25, lift);
+        if rest_a > 0.003 {
+            let shade = glass::rail_mark_shade(pal) * rest_a;
+            batch.rect(mark, Rgba::hex(0x000000).with_alpha(shade), mark.w.min(mark.h) * 0.5);
+        }
+        if lift > glass::MARK_LIFT_MIN {
+            lens_draw = Some((mark, lift));
+        }
+    } else {
+        glass::draw_rail_mark(batch, pal, d, mark, panel, st.tab_mark_travelling());
+    }
     for (i, t) in MainTab::ALL.iter().enumerate() {
         let tab = st.rail_tab_rect(i);
         let near = (1.0 - (place - i as f32).abs()).clamp(0.0, 1.0);
@@ -2095,6 +2108,9 @@ fn draw_glass_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         let mix = |a: f32, b: f32| a + (b - a) * near;
         let col = if *t == active && near > 0.999 { chosen } else { Rgba([mix(ink.0[0], chosen.0[0]), mix(ink.0[1], chosen.0[1]), mix(ink.0[2], chosen.0[2]), 1.0]) };
         draw_tab_icon_filled(batch, *t, tab.x + tab.w * 0.5, tab.y + tab.h * 0.5, d, RAIL_ICON_DP, col);
+    }
+    if let Some((mark, lift)) = lens_draw {
+        glass::draw_tab_lens_overlay(batch, pal, d, mark, lift, 1.0);
     }
 }
 
@@ -2209,7 +2225,7 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
                 // Once lifted by touch/drag/slide, it melts into the clear refractive overlay
                 // droplet drawn AFTER the icons and labels so the droplet magnifies and
                 // RGB-disperses them like iOS Liquid Glass.
-                let lift = manga_core::motion::lift_mark((bar.x, bar.y, bar.w, bar.h), st.tab_mark_travelling());
+                let lift = manga_core::motion::lift_nav((bar.x, bar.y, bar.w, bar.h), st.tab_mark_lifting());
                 let rest_a = a * (1.0 - manga_core::motion::sstep(0.0, 0.25, lift));
                 if rest_a > 0.003 {
                     batch.rect(mark, glass::chosen_capsule(pal).with_alpha(rest_a), mark.h * 0.5);

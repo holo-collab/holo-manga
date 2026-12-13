@@ -486,3 +486,33 @@ fn with_reduce_motion_the_mark_is_the_capsule_on_the_new_tab_at_once() {
         assert!((before.probe.size - rest.probe.size).abs() <= 1.0 && (before.probe.body - rest.probe.body).abs() <= 1.0, "the same capsule, moved");
     }
 }
+
+#[test]
+fn wgpu_overlay_lens_renders_for_bar_and_rail_in_dark_and_light() {
+    let out_dir = std::env::var("WGPU_SHOT_OUT").ok();
+    for (bar, name) in [(Bar::Tab, "bar"), (Bar::Rail, "rail")] {
+        for dark in [true, false] {
+            let Some((_, frames, rest)) = tab_change(bar, dark, true, false, MainTab::Library, MainTab::Browse, 8) else {
+                return eprintln!("no graphics card: skipped");
+            };
+            let (w, h, _) = bar.screen();
+            let mid = &frames[3];
+            assert!(mid.travelling, "{name} dark={dark}: should still be travelling at 67 ms");
+            assert!(most_different(&mid.img, &rest.img) > 10, "{name} dark={dark}: wgpu overlay frame should differ cleanly from rest");
+            if let Some(ref dir) = out_dir {
+                std::fs::create_dir_all(dir).unwrap();
+                let img = image::RgbaImage::from_raw(w as u32, h as u32, mid.img.clone()).unwrap();
+                let crop_img = if bar == Bar::Tab {
+                    let y = (mid.bar.y - 60.0).max(0.0) as u32;
+                    let ch = (h as u32).saturating_sub(y).min(340);
+                    image::imageops::crop_imm(&img, 0, y, w as u32, ch).to_image()
+                } else {
+                    let ch = (mid.bar.h as u32 + 120).min(h as u32);
+                    let y = (mid.bar.y - 60.0).max(0.0) as u32;
+                    image::imageops::crop_imm(&img, 0, y, 360.min(w as u32), ch).to_image()
+                };
+                crop_img.save(format!("{dir}/wgpu_{name}_{}.png", if dark { "dark" } else { "light" })).unwrap();
+            }
+        }
+    }
+}
