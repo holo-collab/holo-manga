@@ -539,3 +539,49 @@ fn package_names_that_would_share_a_file_are_refused() {
     assert!(store.download(&first).is_ok(), "the same package again is an update");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn memory_cap_evicts_oldest_idle_modules() {
+    use holo_ext_wasm::net::{Net, Request, Response};
+    struct MultiNet {
+        inner: FakeSite,
+        next_id: std::sync::atomic::AtomicI64,
+    }
+    impl Net for MultiNet {
+        fn send(&self, req: &Request) -> Result<Response, String> {
+            let mut r = self.inner.send(req)?;
+            if req.url == "fake://sources" {
+                let id = self.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                r.body = format!("OK\n{id}\ten\tFake\ttrue\thttps://fake.example\n").into_bytes();
+            }
+            Ok(r)
+        }
+    }
+    let d = dir("cap");
+    let module = fake_module(2);
+    let list = format!(
+        r#"{{"format":"holo-wasm-extensions","version":1,"extensions":[{{"name":"F1","pkg":"test.cap1","version":"1.0","code":1,"lang":"all","module":"m1.wasm","sha256":"{}","size":{},"runtime":2}},{{"name":"F2","pkg":"test.cap2","version":"1.0","code":1,"lang":"all","module":"m2.wasm","sha256":"{}","size":{},"runtime":2}},{{"name":"F3","pkg":"test.cap3","version":"1.0","code":1,"lang":"all","module":"m3.wasm","sha256":"{}","size":{},"runtime":2}}]}}"#,
+        sha(&module), module.len(), sha(&module), module.len(), sha(&module), module.len(),
+    );
+    let base = serve(HashMap::from([
+        ("/index.json".to_string(), list.into_bytes()),
+        ("/m1.wasm".to_string(), module.clone()),
+        ("/m2.wasm".to_string(), module.clone()),
+        ("/m3.wasm".to_string(), module.clone()),
+    ]));
+    let opts = Options { max_running: Some(2), ..Options::default() };
+    let net = Arc::new(MultiNet { inner: FakeSite::default(), next_id: std::sync::atomic::AtomicI64::new(101) });
+    let e = Engine::new(&d, net, opts);
+    let entries = holo_ext_wasm::index::fetch(&format!("{base}/index.json")).unwrap().unwrap();
+    e.remember(&format!("{base}/index.json"), &entries);
+    for entry in &entries {
+        e.install(&entry.module, &entry.pkg).unwrap();
+    }
+    assert_eq!(e.running_count(), 0);
+    // Asking 3 different modules keeps at most 2 resident, and every module still answers afterwards.
+    for id in [101i64, 102, 103, 101] {
+        e.feed(id, Feed::Popular, 1).unwrap();
+        assert!(e.running_count() <= 2, "running_count={}", e.running_count());
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}

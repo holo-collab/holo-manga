@@ -106,6 +106,9 @@ pub struct Options {
     pub ask_limit: Duration,
     /// How long an instance may stay unused before [Engine::stop_idle] ends it.
     pub idle_limit: Duration,
+    /// Optional cap on live module instances kept in memory (oldest idle instances are stopped
+    /// once exceeded). `None` leaves only `idle_limit` in charge.
+    pub max_running: Option<usize>,
     pub max_sleep: Duration,
     /// The script engine for modules that ask for one; None: their scripts fail with a clear text.
     pub js: Option<Arc<dyn crate::js::JsEngine>>,
@@ -119,6 +122,7 @@ impl Default for Options {
             thread_stack: 16 << 20,
             ask_limit: Duration::from_secs(120),
             idle_limit: Duration::from_secs(5 * 60),
+            max_running: None,
             max_sleep: Duration::from_secs(10),
             js: None,
             js_limits: crate::js::JsLimits::default(),
@@ -129,6 +133,15 @@ impl Default for Options {
 struct Running {
     inst: Instance,
     last_used: Mutex<Instant>,
+    in_use: std::sync::atomic::AtomicUsize,
+}
+
+struct InUse<'a>(&'a Running);
+
+impl Drop for InUse<'_> {
+    fn drop(&mut self) {
+        self.0.in_use.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
 }
 
 pub struct Engine {
@@ -405,15 +418,55 @@ impl Engine {
             .ok_or_else(|| "this source's extension isn't installed".to_string())
     }
 
-    fn running(&self, pkg: &str) -> Result<Arc<Running>, String> {
-        let mut map = self.running.lock().unwrap();
-        if let Some(r) = map.get(pkg).filter(|r| r.inst.alive()) {
-            *r.last_used.lock().unwrap() = Instant::now();
-            return Ok(r.clone());
+    fn evict_excess(cap: usize, map: &mut HashMap<String, Arc<Running>>, keep: Option<&str>) -> Vec<Arc<Running>> {
+        let mut evicted = Vec::new();
+        while map.len() > cap {
+            let victim = map
+                .iter()
+                .filter(|(k, r)| keep != Some(k.as_str()) && r.in_use.load(std::sync::atomic::Ordering::Acquire) == 0)
+                .min_by_key(|(_, r)| *r.last_used.lock().unwrap())
+                .map(|(k, _)| k.clone());
+            let Some(k) = victim else { break };
+            if let Some(r) = map.remove(&k) {
+                log::info!("extension {k} stopped (memory cap)");
+                evicted.push(r);
+            }
         }
-        let code = Code::map(&self.store.module(pkg))?;
-        let r = Arc::new(Running { inst: Instance::start(self.setup(pkg, code))?, last_used: Mutex::new(Instant::now()) });
-        map.insert(pkg.to_string(), r.clone());
+        evicted
+    }
+
+    fn running(&self, pkg: &str) -> Result<Arc<Running>, String> {
+        let mut evicted = Vec::new();
+        let r = {
+            let mut map = self.running.lock().unwrap();
+            if let Some(r) = map.get(pkg).filter(|r| r.inst.alive()) {
+                *r.last_used.lock().unwrap() = Instant::now();
+                return Ok(r.clone());
+            }
+            // Drop any dead instance before spawning a replacement so its memory is released first.
+            if let Some(dead) = map.remove(pkg) {
+                evicted.push(dead);
+            }
+            if let Some(cap) = self.opts.max_running {
+                evicted.extend(Self::evict_excess(cap.saturating_sub(1), &mut map, None));
+            }
+            drop(map);
+            drop(evicted);
+            evicted = Vec::new();
+            let code = Code::map(&self.store.module(pkg))?;
+            let r = Arc::new(Running {
+                inst: Instance::start(self.setup(pkg, code))?,
+                last_used: Mutex::new(Instant::now()),
+                in_use: std::sync::atomic::AtomicUsize::new(0),
+            });
+            let mut map = self.running.lock().unwrap();
+            map.insert(pkg.to_string(), r.clone());
+            if let Some(cap) = self.opts.max_running {
+                evicted = Self::evict_excess(cap, &mut map, Some(pkg));
+            }
+            r
+        };
+        drop(evicted);
         Ok(r)
     }
 
@@ -422,15 +475,27 @@ impl Engine {
     fn ask_bytes(&self, source: i64, word: &str, rest: &str) -> Result<Vec<u8>, String> {
         let (pkg, lang) = self.find(source)?;
         let r = self.running(&pkg)?;
+        r.in_use.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let guard = InUse(&r);
         let got = r.inst.ask_bytes(&format!("{word} {lang} {}", arg(rest)), self.opts.ask_limit);
         *r.last_used.lock().unwrap() = Instant::now();
-        if got.is_err() && !r.inst.alive() {
-            // It stopped: the next request starts a fresh one.
+        drop(guard);
+        let mut evicted = Vec::new();
+        {
             let mut map = self.running.lock().unwrap();
-            if map.get(&pkg).is_some_and(|x| Arc::ptr_eq(x, &r)) {
-                map.remove(&pkg);
+            if got.is_err() && !r.inst.alive() {
+                // It stopped: the next request starts a fresh one.
+                if map.get(&pkg).is_some_and(|x| Arc::ptr_eq(x, &r))
+                    && let Some(dead) = map.remove(&pkg)
+                {
+                    evicted.push(dead);
+                }
+            }
+            if let Some(cap) = self.opts.max_running {
+                evicted.extend(Self::evict_excess(cap, &mut map, None));
             }
         }
+        drop(evicted);
         got
     }
 

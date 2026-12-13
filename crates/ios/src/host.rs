@@ -163,7 +163,7 @@ impl Host {
         // The phone client is the default; the launch flag selects the bundled client.
         let native: Option<Arc<dyn holo_ext_wasm::net::Net>> = (cfg!(target_os = "ios") && !std::env::args().any(|a| a == "--rust-client")).then(|| Arc::new(crate::native_net::Native { proxy_port: crate::web::lookup_proxy_port }) as Arc<dyn holo_ext_wasm::net::Net>);
         let net = Arc::new(holo_ext_wasm::jar::RoutedNet { web: Arc::new(holo_ext_wasm::net::Web::default()), native, jar: jar.clone(), prefer_native: !std::env::args().any(|a| a == "--rust-client") });
-        let engine = Engine::new(paths.data.join("extensions"), net.clone(), holo_ext_wasm::engine::Options::default()).with_js(Arc::new(crate::js::Jsc));
+        let engine = Engine::new(paths.data.join("extensions"), net.clone(), holo_ext_wasm::engine::Options { max_running: Some(4), ..holo_ext_wasm::engine::Options::default() }).with_js(Arc::new(crate::js::Jsc));
         Host::with_jar(paths, wake, engine, jar, Some(net))
     }
 
