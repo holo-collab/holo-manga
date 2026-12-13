@@ -1668,6 +1668,10 @@ pub struct AppState {
     pub nav_drag_active: bool,
     pub nav_drag_scrubbed: bool,
     pub nav_drag_place: Option<f32>,
+    /// Touch began on the top Manga | Anime glass segmented control: lifts and scrubs cleanly.
+    pub seg_drag_active: bool,
+    pub seg_drag_scrubbed: bool,
+    pub seg_drag_place: Option<f32>,
     /// A touch began where a sideways swipe switches Manga | Anime, and who owns it once it has
     /// moved (true: the swipe; false: the page's scroll). See `ui_media_swipe.rs`.
     pub media_swipe_start: bool,
@@ -2124,6 +2128,9 @@ impl AppState {
             nav_drag_active: false,
             nav_drag_scrubbed: false,
             nav_drag_place: None,
+            seg_drag_active: false,
+            seg_drag_scrubbed: false,
+            seg_drag_place: None,
             media_swipe_start: false,
             media_swipe: None,
             cat_tab_hits: Vec::new(),
@@ -7947,7 +7954,7 @@ impl AppState {
                         self.nav_drag_scrubbed = true;
                         self.touch.moved = true;
                         let r0 = self.rail_tab_rect(0);
-                        self.nav_drag_place = Some(Self::scrub_place_along(y, r0.y + r0.h * 0.5, r0.h));
+                        self.nav_drag_place = Some(Self::scrub_place_along(y, r0.y + r0.h * 0.5, r0.h, (MainTab::ALL.len() - 1) as f32, 0.12));
                         self.last_frame = Instant::now();
                     }
                 } else if kind == 2 {
@@ -8028,7 +8035,10 @@ impl AppState {
                 self.nav_drag_active = self.can_scrub_glass_nav(x, y);
                 self.nav_drag_scrubbed = false;
                 self.nav_drag_place = None;
-                if self.nav_drag_active {
+                self.seg_drag_active = !self.nav_drag_active && self.can_scrub_media_switch(x, y);
+                self.seg_drag_scrubbed = false;
+                self.seg_drag_place = None;
+                if self.nav_drag_active || self.seg_drag_active {
                     self.cat_drag_start = None;
                     self.media_swipe_start = false;
                     self.search_row_drag = None;
@@ -8134,7 +8144,14 @@ impl AppState {
                         self.nav_drag_scrubbed = true;
                         let bar = self.nav_bar_rect();
                         let it0 = self.tab_item_rect(bar, 0);
-                        self.nav_drag_place = Some(Self::scrub_place_along(x, it0.x + it0.w * 0.5, it0.w));
+                        self.nav_drag_place = Some(Self::scrub_place_along(x, it0.x + it0.w * 0.5, it0.w, (MainTab::ALL.len() - 1) as f32, 0.12));
+                    }
+                } else if self.seg_drag_active {
+                    if self.touch.moved || (x - self.touch.start_x).abs() > slop * 0.5 {
+                        self.seg_drag_scrubbed = true;
+                        let p = self.media_switch_rect();
+                        let half = p.w * 0.5;
+                        self.seg_drag_place = Some(Self::scrub_place_along(x, p.x + half * 0.5, half, 1.0, 0.08));
                     }
                 } else if self.screen == Screen::Reader && !self.reader_sheet_open {
                     let dual = self.is_dual_page_active();
@@ -8207,6 +8224,9 @@ impl AppState {
                 let nav_was_active = std::mem::take(&mut self.nav_drag_active);
                 let nav_scrubbed = std::mem::take(&mut self.nav_drag_scrubbed);
                 self.nav_drag_place = None;
+                let seg_was_active = std::mem::take(&mut self.seg_drag_active);
+                let seg_scrubbed = std::mem::take(&mut self.seg_drag_scrubbed);
+                self.seg_drag_place = None;
                 // A finger that rested before lifting has no speed left: an old reading must
                 // not start a glide.
                 if now_ms.saturating_sub(self.touch.last_ms) > 100 {
@@ -8262,6 +8282,14 @@ impl AppState {
                     let target_tab = MainTab::ALL[idx];
                     if self.tab_owner() != Some(target_tab) {
                         self.switch_main_tab(target_tab, db);
+                    }
+                    return;
+                }
+                if seg_was_active && seg_scrubbed {
+                    let p = self.media_switch_rect();
+                    let kind = if x < p.x + p.w * 0.5 { MediaKind::Manga } else { MediaKind::Anime };
+                    if kind != self.media_kind() {
+                        self.set_media_kind(kind, db);
                     }
                     return;
                 }
@@ -8337,16 +8365,27 @@ impl AppState {
         }
     }
 
-    fn scrub_place_along(pos: f32, first_center: f32, step: f32) -> f32 {
+    fn scrub_place_along(pos: f32, first_center: f32, step: f32, max_c: f32, edge: f32) -> f32 {
         let col = (pos - first_center) / step.max(1.0);
-        let max_c = (MainTab::ALL.len() - 1) as f32;
         if col < 0.0 {
-            (col * 0.35).max(-0.12)
+            (col * 0.35).max(-edge)
         } else if col > max_c {
-            max_c + ((col - max_c) * 0.35).min(0.12)
+            max_c + ((col - max_c) * 0.35).min(edge)
         } else {
             col
         }
+    }
+
+    fn can_scrub_media_switch(&self, x: f32, y: f32) -> bool {
+        self.animate_ui()
+            && self.modern()
+            && self.settings.frosted_glass
+            && self.shows_media_switch()
+            && self.media_switch_tappable()
+            && !self.modal_open()
+            && !self.jump_open
+            && !(self.library_flow() && self.selecting_titles())
+            && self.media_switch_rect().contains(x, y)
     }
 
     fn can_scrub_glass_rail(&self, x: f32, y: f32) -> bool {

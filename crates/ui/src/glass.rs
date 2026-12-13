@@ -123,66 +123,78 @@ pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, ba
 /// The shared track with an optional feed selection; actions never receive the thumb.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_segmented_optional(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, seg: &gp::Segmented, labels: &[&str], active: Option<usize>, fade: f32) {
-    if fade <= 0.0 {
+    draw_segmented_live(gl, r, batch, pal, d, seg, labels, active.map(|a| a as f32), fade, false, false, None);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_segmented_interactive(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, seg: &gp::Segmented, labels: &[&str], target: Option<f32>, fade: f32, held: bool, bar_fill: Option<(Fill, u32)>) {
+    draw_segmented_live(gl, r, batch, pal, d, seg, labels, target, fade, held, true, bar_fill);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_segmented_live(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, seg: &gp::Segmented, labels: &[&str], target: Option<f32>, fade: f32, held: bool, overlay: bool, bar_fill: Option<(Fill, u32)>) {
+    if fade <= 0.0 || (bar_fill.is_some() && fade < 0.02) {
         return;
     }
     let tone = |c: Rgba| Rgba([c.0[0], c.0[1], c.0[2], c.0[3] * fade]);
-    batch.rect(seg.track, tone(ctl_fill(pal)), seg.track.h * 0.5);
+    if let Some((fill, under)) = bar_fill {
+        let live_track = manga_draw::glass::Live { materialise: fade, ..Default::default() };
+        glass_surface_live(batch, pal, d, seg.track, seg.track.h * 0.5, fill, under, true, live_track);
+    } else {
+        batch.rect(seg.track, tone(ctl_fill(pal)), seg.track.h * 0.5);
+    }
     let em = pal.px(Role::TabLabel, d);
-    // The raised thumb is one piece that slides to the chosen part with the tab mark's spring
-    // (Modern only; it is already there the first time the control is seen).
-    let place = active.map(|active| {
-        if pal.round && !pal.square { manga_core::motion::knob_at(seg.track.x, seg.track.y, active as f32) } else { active as f32 }
-    }).unwrap_or(0.0);
     let t0 = seg.thumbs[0];
-    let thumb = Rect::new(t0.x + place * t0.w, t0.y, t0.w, t0.h);
-    let mut lens_lift = -1.0f32;
-    // The kit's chosen segment: a lighter round capsule on the dark track. Flat at rest, with its
-    // small shadow; while the pointer is on the control and while it travels it turns to the glass
-    // lens (the same piece as the tab bar's mark), the flat capsule giving way as the lens lifts.
-    let lift = if active.is_some() && pal.round && !pal.square && manga_core::motion::lens_on() {
-        manga_core::motion::lift_mark_follow((seg.track.x, seg.track.y, seg.track.w, seg.track.h), Some((seg.track.x, seg.track.y)), false)
+    let (place, vel) = target.map(|goal| {
+        if pal.round && !pal.square {
+            let (p, v, _) = manga_core::motion::knob_motion(seg.track.x, seg.track.y, goal);
+            (p, v)
+        } else {
+            (goal, 0.0)
+        }
+    }).unwrap_or((0.0, 0.0));
+    let stretch = if overlay && pal.round && !pal.square && target.is_some() {
+        manga_core::motion::tab_stretch(vel * (t0.w / d), false) * d
     } else {
         0.0
     };
-    if active.is_some() && fade > 0.003 {
-        // The thumb has a small shadow of its own (the mockup's lift2). White glass on the light
-        // page; on the dark page a lighter veil, so the words stay readable. It is one shape:
-        // the same capsule swelling into the lens and settling back (see `draw_mark`).
-        let shadow = (if pal.shadow_small > 0.2 { 0.30 } else { 0.14 }, 3.5, 8.0);
-        // Classic on a computer is square and flat: no shadow under the thumb.
-        let shadow = if pal.square { None } else { Some(shadow) };
-        let rest = MarkRest { colour: Rgba::hex(pal.thumb).with_alpha(pal.thumb_alpha * fade), dark: 0.0, alpha: pal.thumb_alpha, blur: manga_draw::batch::LENS_BLUR, shadow };
-        draw_mark(batch, pal, d, thumb, lift, fade, lens_body(pal), &rest);
-    }
-    if lift > MARK_LIFT_MIN {
-        lens_lift = lift;
+    let thumb = Rect::new(t0.x + place * t0.w - stretch * 0.5, t0.y, t0.w + stretch, t0.h);
+    let moving = target.is_some_and(|goal| held || (place - goal).abs() > 0.08);
+    let lift = if target.is_some() && pal.round && !pal.square && manga_core::motion::lens_on() {
+        manga_core::motion::lift_mark((seg.track.x, seg.track.y, seg.track.w, seg.track.h), moving)
+    } else {
+        0.0
+    };
+    let use_overlay = overlay && target.is_some() && fade > 0.003 && lift > MARK_LIFT_MIN;
+    if target.is_some() && fade > 0.003 {
+        if !overlay {
+            let shadow = if pal.square { None } else { Some((if pal.shadow_small > 0.2 { 0.30 } else { 0.14 }, 3.5, 8.0)) };
+            let rest = MarkRest { colour: tone(Rgba::hex(pal.thumb).with_alpha(pal.thumb_alpha)), dark: 0.0, alpha: pal.thumb_alpha, blur: manga_draw::batch::LENS_BLUR, shadow };
+            draw_mark(batch, pal, d, thumb, lift, fade, lens_body(pal), &rest);
+        } else {
+            let rest_fade = if use_overlay { fade * (1.0 - manga_core::motion::sstep(0.0, 0.25, lift)) } else { fade };
+            if rest_fade > 0.003 {
+                batch.rect(thumb, chosen_capsule(pal).with_alpha(rest_fade), thumb.h * 0.5);
+            }
+        }
     }
     for (i, label) in labels.iter().enumerate().take(seg.n) {
         let t = seg.thumbs[i];
-        // The words take the chosen colour as the thumb arrives under them.
-        let near = if active.is_some() { (1.0 - (place - i as f32).abs()).clamp(0.0, 1.0) } else { 0.0 };
-        // The kit: every label is in the normal text colour; the thumb alone marks the chosen one.
-        let (on_c, off_c) = (Rgba::hex(pal.text), Rgba::hex(if pal.round { pal.text } else { pal.sub }));
+        let near = if target.is_some() { (1.0 - (place - i as f32).abs()).clamp(0.0, 1.0) } else { 0.0 };
+        let (on_c, off_c) = if overlay && pal.round && !pal.square {
+            (tab_ink(pal, true), tab_ink(pal, false))
+        } else {
+            (Rgba::hex(pal.text), Rgba::hex(if pal.round { pal.text } else { pal.sub }))
+        };
         let mix = |k: usize| off_c.0[k] + (on_c.0[k] - off_c.0[k]) * near;
         let room = (t.w - 8.0 * d).max(8.0);
         let tw = r.measure(label, em, room, pal.weight(Role::TabLabel));
         let col = tone(Rgba([mix(0), mix(1), mix(2), mix(3)]));
         let at = (t.x + (t.w - tw) * 0.5, label_baseline(t.y, t.h, em));
-        if lens_lift < 0.0 {
-            r.text(gl, batch, label, at.0, at.1, em, room, col, pal.weight(Role::TabLabel));
-            continue;
-        }
-        // Under the glass lens the chosen word is the page's own (the glass bends it while the
-        // thumb is lifted); at rest the same word is laid crisp over the glass, so the two trade
-        // places with the lift and the word is never drawn twice at full strength.
-        let crisp = near * (1.0 - lens_lift.clamp(0.0, 1.0));
-        r.text(gl, batch, label, at.0, at.1, em, room, Rgba([col.0[0], col.0[1], col.0[2], col.0[3] * (1.0 - crisp)]), pal.weight(Role::TabLabel));
-        if crisp > 0.004 {
-            let from = batch.len();
-            r.text(gl, batch, label, at.0, at.1, em, room, Rgba([col.0[0], col.0[1], col.0[2], col.0[3] * crisp]), pal.weight(Role::TabLabel));
-            batch.defer(from);
-        }
+        r.text(gl, batch, label, at.0, at.1, em, room, col, pal.weight(Role::TabLabel));
+    }
+    if use_overlay {
+        draw_tab_lens_overlay(batch, pal, d, thumb, lift, fade);
     }
 }
 

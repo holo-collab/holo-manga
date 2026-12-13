@@ -1454,7 +1454,12 @@ pub(crate) fn draw_media_switch_in(gl: &manga_platform::Gl, r: &mut Renderer, ba
         let seg = gp::segmented(p.x, p.y, p.w, 2, d);
         // Going up under the header it fades away as a whole (track, thumb, its shadow and the
         // words), so nothing is left on the page.
-        glass::draw_segmented_faded(gl, r, batch, pal, d, &seg, &["Manga", "Anime"], anime as usize, fade);
+        let (target, held) = if st.media_switch_rect() == p {
+            (st.seg_drag_place.unwrap_or(anime as usize as f32), st.seg_drag_active)
+        } else {
+            (anime as usize as f32, false)
+        };
+        glass::draw_segmented_interactive(gl, r, batch, pal, d, &seg, &["Manga", "Anime"], Some(target), fade, held, Some((bar_glass(st), bg(st))));
         return;
     }
     let half = p.w * 0.5;

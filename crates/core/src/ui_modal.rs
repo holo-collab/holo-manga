@@ -210,6 +210,9 @@ impl AppState {
         self.nav_drag_active = false;
         self.nav_drag_scrubbed = false;
         self.nav_drag_place = None;
+        self.seg_drag_active = false;
+        self.seg_drag_scrubbed = false;
+        self.seg_drag_place = None;
         self.media_swipe = None;
         self.media_swipe_start = false;
         self.search_row_drag = None;

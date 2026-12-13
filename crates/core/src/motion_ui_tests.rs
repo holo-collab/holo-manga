@@ -1175,3 +1175,34 @@ fn scrubbing_the_glass_rail_lifts_follows_the_finger_vertically_and_selects_on_r
     run_to_rest(&mut st);
     assert_eq!(st.tab_mark_place(), 3.0);
 }
+
+#[test]
+fn scrubbing_the_top_media_switch_lifts_tracks_finger_without_page_swipe_and_selects_on_release() {
+    let (db, mut st) = library(Look::Modern);
+    assert_eq!(st.media_kind(), crate::model::MediaKind::Manga);
+    let p = st.media_switch_rect();
+    let y = p.y + p.h * 0.5;
+    let x0 = p.x + p.w * 0.25;
+    let x1 = p.x + p.w * 0.75;
+
+    st.on_touch(0, x0, y, 0, &db);
+    assert!(st.seg_drag_active, "touching top Manga/Anime switch starts seg drag");
+    assert_eq!(st.pressed, None, "frosted glass media switch lifts its own lens without flat press wash");
+
+    let mut t = 16u64;
+    for step in 1..=8 {
+        let f = step as f32 / 8.0;
+        let x = x0 + (x1 - x0) * f;
+        st.on_touch(1, x, y, t, &db);
+        st.advance_motion_ms(16.0);
+        t += 16;
+    }
+    assert!(st.seg_drag_scrubbed);
+    assert!(st.media_swipe.is_none(), "dragging the switch must not trigger page media swipe");
+    let place = st.seg_drag_place.expect("seg_drag_place follows horizontal drag");
+    assert!(place > 0.7, "dragged over Anime side: {place}");
+
+    st.on_touch(2, x1, y, t, &db);
+    assert!(!st.seg_drag_active);
+    assert_eq!(st.media_kind(), crate::model::MediaKind::Anime, "releasing on right side selects Anime");
+}

@@ -112,6 +112,14 @@ fn bar_change(batch: &mut Batch, old: &(Option<Rect>, Vec<Instance>), now: Optio
     }
 }
 
+fn flatten_glass(i: &mut Instance) {
+    if i.params[3] == KIND_GLASS && i.extra[2] < 0.5 {
+        i.extra[2] = 1.0;
+    } else if i.params[3] == KIND_FROST {
+        i.params[3] = KIND_SHAPE;
+    }
+}
+
 /// Called once per frame when the page and its controls are drawn: puts the slide in, or, when
 /// no slide is on, keeps this frame's page as the one a later slide will start from.
 pub(crate) fn finish(batch: &mut Batch, st: &AppState) {
@@ -125,7 +133,9 @@ pub(crate) fn finish(batch: &mut Batch, st: &AppState) {
             let old = old.borrow();
             batch.slide_page(&old, s.old_dx, s.old_a, s.new_dx, s.new_a);
             if !st.motion.tab_enter.is_moving() {
-                trailing_change(batch, st, st.header_rects().trailing.filter(|_| header_on(st)), st.page_change_progress());
+                if st.search_field_rect().is_none() {
+                    trailing_change(batch, st, st.header_rects().trailing.filter(|_| header_on(st)), st.page_change_progress());
+                }
                 let old_bar = OLD_BAR.with(|o| o.borrow().clone());
                 bar_change(batch, &old_bar, bar_zone(st), st.motion.page.x.clamp(0.0, 1.0));
             }
@@ -141,11 +151,7 @@ pub(crate) fn finish(batch: &mut Batch, st: &AppState) {
             // in `old` so it keeps its capsule/tint look without triggering backdrop capture
             // before the incoming page is rendered.
             for inst in &mut *old {
-                if inst.params[3] == KIND_GLASS && inst.extra[2] < 0.5 {
-                    inst.extra[2] = 1.0;
-                } else if inst.params[3] == KIND_FROST {
-                    inst.params[3] = KIND_SHAPE;
-                }
+                flatten_glass(inst);
             }
             OLD_BAR.with(|o| {
                 let mut o = o.borrow_mut();
@@ -155,6 +161,9 @@ pub(crate) fn finish(batch: &mut Batch, st: &AppState) {
                     let cf = batch.controls_from();
                     let n = batch.len();
                     o.1.extend(batch.range(cf, n).iter().filter(|i| centre_in(i, z)).copied());
+                    for inst in &mut o.1 {
+                        flatten_glass(inst);
+                    }
                 }
             });
             OLD_TRAIL.with(|o| {
@@ -165,6 +174,9 @@ pub(crate) fn finish(batch: &mut Batch, st: &AppState) {
                     let cf = batch.controls_from();
                     let n = batch.len();
                     o.1.extend(batch.range(cf, n).iter().filter(|i| centre_in(i, t)).copied());
+                    for inst in &mut o.1 {
+                        flatten_glass(inst);
+                    }
                 }
             });
         }
@@ -370,5 +382,38 @@ mod tests {
             incoming_cover < first_backdrop,
             "incoming cover ({incoming_cover}) must draw before first backdrop capture ({first_backdrop})"
         );
+    }
+
+    #[test]
+    fn opening_global_search_never_draws_old_trailing_capsule_over_search_field() {
+        use manga_core::model::Look;
+        use manga_core::ui::{MainTab, Screen};
+        let mut st = AppState::new(3.0);
+        st.settings.look = Look::Modern;
+        st.settings.frosted_glass = true;
+        st.width = 1179.0;
+        st.height = 2556.0;
+        st.top_ins = 160.0;
+        st.screen = Screen::Main(MainTab::Browse);
+        st.page_change_seen();
+        let trail = st.header_rects().trailing.expect("Browse trailing capsule");
+        let mut prev = Batch::new();
+        prev.mark_controls();
+        prev.glass_frosted(trail, 22.0, [0.1, 0.1, 0.1, 0.5], true, 3.0, Default::default(), 0.0);
+        finish(&mut prev, &st);
+
+        st.push_screen(Screen::GlobalSearch);
+        st.page_change_seen();
+        let field = st.search_field_rect().expect("GlobalSearch wide field");
+        let mut next = Batch::new();
+        next.rect(Rect::new(0.0, 200.0, 300.0, 40.0), Rgba::hex(0x222222), 10.0);
+        next.mark_controls();
+        next.rect(field, Rgba::hex(0x2c2c2e), field.h * 0.5);
+        finish(&mut next, &st);
+
+        let right_glass_over_field = next.instances().iter().any(|i| {
+            i.params[3] == KIND_GLASS && (i.rect[0] - trail.x).abs() < 2.0 && (i.rect[2] - trail.w).abs() < 2.0
+        });
+        assert!(!right_glass_over_field, "old Browse trailing glass must not stamp over GlobalSearch field");
     }
 }

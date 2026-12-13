@@ -350,9 +350,15 @@ fn lift_spring_key(key: u64, r: (f32, f32, f32, f32), follow: Option<(f32, f32)>
 
 /// `knob_at`, and whether the knob is still on its way.
 pub fn knob_state(x: f32, y: f32, target: f32) -> (f32, bool) {
+    let (pos, _, moving) = knob_motion(x, y, target);
+    (pos, moving)
+}
+
+/// `knob_state` plus velocity (tabs/slots per second), for horizontal stretch.
+pub fn knob_motion(x: f32, y: f32, target: f32) -> (f32, f32, bool) {
     let f = FRAME.with(|f| f.get());
     if f.reduced {
-        return (target, false);
+        return (target, 0.0, false);
     }
     let key = knob_key(f.page, x, y, f.scroll);
     KNOBS.with(|k| {
@@ -372,7 +378,7 @@ pub fn knob_state(x: f32, y: f32, target: f32) -> (f32, bool) {
         if n.spring.to != target {
             n.spring.go(target);
         }
-        (n.spring.x, n.spring.is_moving())
+        (n.spring.x, n.spring.v, n.spring.is_moving())
     })
 }
 
