@@ -961,9 +961,11 @@ impl App {
             }
         }
         if let Some(line) = v.cue() {
-            log::info!("video: subtitle line {} characters", line.chars().count());
-            self.state.on_cue_text((!line.is_empty()).then_some(line));
-            self.dirty = true;
+            if !v.is_fallback() {
+                log::info!("video: subtitle line {} characters", line.chars().count());
+                self.state.on_cue_text((!line.is_empty()).then_some(line));
+                self.dirty = true;
+            }
         }
         if let Some(g) = self.gfx.as_mut() {
             g.pages.set_video_upscaler(match self.state.settings.player_upscaler.as_str() {
