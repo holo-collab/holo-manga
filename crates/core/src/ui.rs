@@ -2247,8 +2247,12 @@ impl AppState {
     /// `lang` may be a full locale such as "id_ID.UTF-8"; only the two-letter code is kept.
     pub fn on_system_look(&mut self, dark: bool, lang: &str) {
         self.system_dark = dark;
-        let code: String = lang.chars().take_while(|c| c.is_ascii_alphabetic()).take(2).collect::<String>().to_lowercase();
-        self.system_lang = if code.len() == 2 { code } else { "en".into() };
+        let code: String = lang.chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_lowercase();
+        self.system_lang = match code.as_str() {
+            "in" => "id".into(), // Legacy Android locale for Indonesian.
+            _ if code.len() == 2 => code,
+            _ => "en".into(),
+        };
         self.needs_redraw = true;
     }
 
@@ -4257,7 +4261,7 @@ impl AppState {
         let d = self.density;
         let Screen::Main(tab) = self.screen else { return false };
         let right = self.header_rects().trailing.map_or(self.content_left() + self.content_width() - glass_parts::SIDE_DP * d, |t| t.x);
-        let title_w = ((tab.label().chars().count() as f32 * 15.0).max(DESK_TITLE_SLOT_DP) * d).max(self.main_title_widest.1);
+        let title_w = ((self.tr(tab.label()).chars().count() as f32 * 15.0).max(DESK_TITLE_SLOT_DP) * d).max(self.main_title_widest.1);
         let need = glass_parts::SIDE_DP * d + title_w + glass_parts::HEADER_GAP_DP * d + DESK_SWITCH_W_DP * d + glass_parts::HEADER_GAP_DP * d;
         self.content_left() + need > right
     }
@@ -5911,7 +5915,7 @@ impl AppState {
             let hr = self.header_rects();
             let title_w = match self.header_title_width.1 {
                 m if m > 0.0 => m,
-                _ => match self.screen { Screen::Main(t) => t.label().chars().count() as f32 * 15.0 * d, _ => 0.0 },
+                _ => match self.screen { Screen::Main(t) => self.tr(t.label()).chars().count() as f32 * 15.0 * d, _ => 0.0 },
             };
             // On the main tabs the title has one slot for every tab, so the switch never moves.
             let title_w = if matches!(self.screen, Screen::Main(_)) { title_w.max(DESK_TITLE_SLOT_DP * d).max(self.main_title_widest.1) } else { title_w };
@@ -5976,10 +5980,10 @@ impl AppState {
         let started = self.detail_chapters.iter().any(|c| c.last_page_read > 0 || c.read || c.position_ms > 0);
         let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
         let verb = match (started, anime) {
-            (true, false) => "Continue reading",
-            (true, true) => "Continue watching",
-            (false, false) => "Start reading",
-            (false, true) => "Start watching",
+            (true, false) => self.tr("Continue reading"),
+            (true, true) => self.tr("Continue watching"),
+            (false, false) => self.tr("Start reading"),
+            (false, true) => self.tr("Start watching"),
         };
         let Some((chs, i)) = self.detail_fab_target() else { return (verb.to_string(), String::new()) };
         let ch = &chs[i];
@@ -9548,6 +9552,7 @@ impl AppState {
     match sec {
         // A computer sizes its cards to the window, so the phone's column count isn't offered.
         SettingsSection::Appearance => match self.appearance_rows().get(idx) {
+            Some(AppearanceRow::Language) => unreachable!("handled by settings_row_choice"),
             Some(AppearanceRow::Display) => {
                 self.settings.library_display = match self.settings.library_display {
                     LibraryDisplay::CompactGrid => LibraryDisplay::ComfortableGrid,

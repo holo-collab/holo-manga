@@ -95,7 +95,7 @@ pub(crate) fn measure_words(r: &mut Renderer, st: &AppState) {
     let pal = palette(st);
     let d = st.density;
     if st.bar_is_mini() && st.mini_text.get().0 != st.mini_words_key_now() {
-        let label = st.home_tab().label();
+        let label = st.tr(st.home_tab().label());
         let w = r.measure(label, pal.px(MINI_ROLE, d), 200.0 * d, pal.weight(MINI_ROLE));
         st.set_mini_words_w(w);
     }
@@ -280,13 +280,13 @@ pub(crate) fn draw_empty(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
     if st.private_view() {
         // Today's words of the private page, and its one button.
         let kind = if pal.round { ButtonKind::Primary } else { ButtonKind::Quiet };
-        draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Lock, PRIVATE_EMPTY_TITLE, "", [Some(("Restore backup", kind)), None]);
+        draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Lock, st.tr(PRIVATE_EMPTY_TITLE), "", [Some((st.tr("Restore backup"), kind)), None]);
         return;
     }
-    let second = if st.other_side_count > 0 { st.empty_second_label() } else { "Restore a backup".to_string() };
-    draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Book, EMPTY_TITLE, "", [Some(("Open Browse", ButtonKind::Primary)), Some((&second, ButtonKind::Quiet))]);
+    let second = if st.other_side_count > 0 { st.empty_second_label() } else { st.tr("Restore a backup").to_string() };
+    draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Book, st.tr(EMPTY_TITLE), "", [Some((st.tr("Open Browse"), ButtonKind::Primary)), Some((&second, ButtonKind::Quiet))]);
     if let Some(b) = st.library_import_button(&e) {
-        let label = if cfg!(target_os = "ios") { "Import CBZ or ZIP" } else { "Choose comics folder" };
+        let label = if cfg!(target_os = "ios") { st.tr("Import CBZ or ZIP") } else { st.tr("Choose comics folder") };
         crate::parts::draw_button(gl, r, batch, pal, st.density, b, label, ButtonKind::Quiet, false);
     }
 }

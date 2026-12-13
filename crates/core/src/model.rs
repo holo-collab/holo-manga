@@ -620,6 +620,9 @@ impl ThemeMode {
 pub struct AppSettings {
     pub look: Look,
     pub theme_mode: ThemeMode,
+    /// Empty follows the device, independently of source and content languages.
+    #[serde(default)]
+    pub app_language: String,
     pub frosted_glass: bool,
     /// The glass switch was set by the user. Until it was, glass is on (it is part of
     /// Modern's look); after it, their choice stands.
@@ -818,6 +821,7 @@ impl Default for AppSettings {
         Self {
             look: Look::Classic,
             theme_mode: ThemeMode::System,
+            app_language: String::new(),
             frosted_glass: true,
             glass_chosen: false,
             reduce_motion: false,

@@ -29,10 +29,10 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     let em = pal.px(Role::RowTitle, d);
     let weight = pal.weight(Role::RowTitle);
     if let Some(bar) = &p.bar {
-        crate::sheet_bar::draw_sheet_bar(gl, r, batch, st, pal, bar, "Library", crate::draw_ui::control_glass(st), crate::draw_ui::bg(st));
+        crate::sheet_bar::draw_sheet_bar(gl, r, batch, st, pal, bar, st.tr("Library"), crate::draw_ui::control_glass(st), crate::draw_ui::bg(st));
     }
     let active = LibSheetTab::ALL.iter().position(|t| *t == st.lib_sheet_tab).unwrap_or(0);
-    let labels: Vec<&str> = LibSheetTab::ALL.iter().map(|t| t.label()).collect();
+    let labels: Vec<&str> = LibSheetTab::ALL.iter().map(|t| st.tr(t.label())).collect();
     crate::parts::draw_segmented(gl, r, batch, pal, d, &p.tabs.taps[..p.tabs.n], &labels, active);
 
     let pad = gp::SHEET_CONTENT_DP * d;
@@ -51,7 +51,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     match st.lib_sheet_tab {
         LibSheetTab::Filter => {
             let f = &st.library_filter;
-            let items = [(words.unread, Some(f.unread_only)), ("Started", Some(f.started_only)), ("Completed", Some(f.completed_only)), ("Reset filters", None)];
+            let items = [(st.tr(words.unread), Some(f.unread_only)), (st.tr("Started"), Some(f.started_only)), (st.tr("Completed"), Some(f.completed_only)), (st.tr("Reset filters"), None)];
             for (i, (text, on)) in items.iter().enumerate() {
                 let row = p.rows[i];
                 if i > 0 {
@@ -73,7 +73,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
                     rule(batch, row);
                 }
                 let on = st.settings.library_sort == *s;
-                label(r, batch, row, words.sort[i], if on { accent } else { ink }, room);
+                label(r, batch, row, st.tr(words.sort[i]), if on { accent } else { ink }, room);
                 if on {
                     // Which way: the line's end says it.
                     arrow(batch, row.x + row.w - pad - 9.0 * d, row.y + row.h * 0.5, 9.0 * d, st.settings.library_sort_asc, 2.0 * d, accent);
@@ -83,14 +83,14 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         LibSheetTab::Display => {
             if let Some(seg) = p.modes {
                 let active = LibraryDisplay::ALL.iter().position(|m| *m == st.settings.library_display).unwrap_or(0);
-                crate::parts::draw_segmented(gl, r, batch, pal, d, &seg.taps[..seg.n], &["Compact", "Comfort", "List"], active);
+                crate::parts::draw_segmented(gl, r, batch, pal, d, &seg.taps[..seg.n], &[st.tr("Compact"), st.tr("Comfort"), st.tr("List")], active);
             }
             let cols = format!("{} per row", st.settings.library_columns);
             rule(batch, p.rows[1]);
-            label(r, batch, p.rows[1], "Grid columns", ink, room - 90.0 * d);
+            label(r, batch, p.rows[1], st.tr("Grid columns"), ink, room - 90.0 * d);
             let vw = r.measure(&cols, pal.px(Role::RowValue, d), 120.0 * d, pal.weight(Role::RowValue));
             r.text(gl, batch, &cols, p.rows[1].x + p.rows[1].w - pad - vw, label_baseline_of(p.rows[1].y, p.rows[1].h, pal.px(Role::RowValue, d)), pal.px(Role::RowValue, d), vw + 2.0, accent, pal.weight(Role::RowValue));
-            for (i, (text, on)) in [(2, (words.badge, st.settings.show_unread_badges)), (3, ("Show category tabs", st.settings.show_category_tabs))] {
+            for (i, (text, on)) in [(2, (st.tr(words.badge), st.settings.show_unread_badges)), (3, (st.tr("Show category tabs"), st.settings.show_category_tabs))] {
                 let row = p.rows[i];
                 rule(batch, row);
                 label(r, batch, row, text, ink, room - gp::SWITCH_W_DP * d);

@@ -12,6 +12,7 @@ pub mod db_worker;
 pub mod disk_cache;
 pub mod local;
 pub mod motion;
+pub mod i18n;
 pub mod model;
 pub mod npu_paths;
 pub mod player;

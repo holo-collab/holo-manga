@@ -372,7 +372,7 @@ mod appearance_row {
             let (_db, st) = page(false, look);
             assert!(!names(&st).iter().any(|n| n == BIG_ROW_NAME), "the phone has no such row");
             assert!(!(0..6).any(|i| st.appearance_row_words(i).0 == BIG_ROW_NAME));
-            assert_eq!(st.appearance_geom().n_rows, 4);
+            assert_eq!(st.appearance_geom().n_rows, 5);
         }
     }
 
@@ -403,7 +403,7 @@ mod appearance_row {
         st.set_big_screen(true, true, &db);
         st.screen = Screen::SettingsSub(Appearance);
         st.fit_frame();
-        assert_eq!(names(&st), ["Library display mode", "Show unread count badges", BIG_ROW_NAME]);
+        assert_eq!(names(&st), ["Library display mode", "Show unread count badges", "App language", BIG_ROW_NAME]);
         assert_eq!(st.settings_rows(Appearance).last().unwrap().2, SetRowKind::Toggle(true));
         assert_eq!(st.look_cards_h(), 0.0);
         assert_eq!(st.appearance_head_h(), st.appearance_geom().library_card_y);
@@ -428,7 +428,7 @@ mod appearance_row {
         assert_eq!(st.look_card_rects(), look_rect);
         assert_eq!(st.settings.look, Look::Modern);
         assert_eq!(st.settings.theme_mode, ThemeMode::Light);
-        assert_eq!(names(&st), ["Library display mode", "Show unread count badges", "Interface size", BIG_ROW_NAME]);
+        assert_eq!(names(&st), ["Library display mode", "Show unread count badges", "Interface size", "App language", BIG_ROW_NAME]);
     }
 
     #[test]
@@ -448,12 +448,12 @@ mod appearance_row {
     fn the_normal_appearance_only_gains_the_row() {
         for look in [Look::Modern, Look::Classic] {
             let (_db, st) = page(true, look);
-            assert_eq!(names(&st), ["Library display mode", "Show unread count badges", "Interface size", BIG_ROW_NAME]);
+            assert_eq!(names(&st), ["Library display mode", "Show unread count badges", "Interface size", "App language", BIG_ROW_NAME]);
             assert_eq!(st.appearance_row_words(0).0, "Display");
             assert_eq!(st.appearance_row_words(1).0, "Unread badges");
             assert_eq!(st.appearance_row_words(2).0, "Interface size");
             let (_db, st) = page(false, look);
-            assert_eq!(names(&st), ["Library display mode", "Grid columns", "Show unread count badges", "Interface size"]);
+            assert_eq!(names(&st), ["Library display mode", "Grid columns", "Show unread count badges", "Interface size", "App language"]);
             assert_eq!(st.appearance_row_words(3).0, "Interface size");
         }
         // The glass page's old places are exactly where they were.
@@ -464,7 +464,7 @@ mod appearance_row {
         assert_eq!(g.rows[2], (653.0, 60.0), "Interface size keeps its card");
         let (_db, st) = page(false, Look::Modern);
         let g = st.appearance_geom();
-        assert_eq!((&g.rows[..4], g.rows[4], g.n_rows, g.total_h), (&[(477.0, 60.0), (537.0, 60.0), (597.0, 56.0), (713.0, 60.0)][..], (0.0, 0.0), 4, 773.0));
+        assert_eq!((&g.rows[..4], g.rows[4], g.n_rows, g.total_h), (&[(477.0, 60.0), (537.0, 60.0), (597.0, 56.0), (713.0, 60.0)][..], (833.0, 60.0), 5, 893.0));
         // Classic's head is unchanged.
         let (_db, st) = page(true, Look::Classic);
         assert_eq!(st.appearance_head_h(), st.appearance_geom().library_card_y);

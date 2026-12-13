@@ -85,39 +85,39 @@ impl AppState {
         match p.panel {
             PlayerPanel::Quality => {}
             PlayerPanel::Menu => {
-                out.push(("Player".to_string(), false, None));
-                out.push(("Quality".to_string(), false, Some(PanelAct::Open(PlayerPanel::Quality))));
-                out.push(("Speed".to_string(), false, Some(PanelAct::Open(PlayerPanel::Speed))));
-                out.push(("Picture".to_string(), false, Some(PanelAct::Open(PlayerPanel::Look))));
+                out.push((self.tr("Player").to_string(), false, None));
+                out.push((self.tr("Quality").to_string(), false, Some(PanelAct::Open(PlayerPanel::Quality))));
+                out.push((self.tr("Speed").to_string(), false, Some(PanelAct::Open(PlayerPanel::Speed))));
+                out.push((self.tr("Picture").to_string(), false, Some(PanelAct::Open(PlayerPanel::Look))));
                 if self.modern() && !self.player_shows_subs_button() {
-                    out.push(("Subtitles".to_string(), false, Some(PanelAct::OpenSubtitles)));
+                    out.push((self.tr("Subtitles").to_string(), false, Some(PanelAct::OpenSubtitles)));
                 }
                 if p.file_tracks.iter().filter(|t| t.kind == crate::player::TrackKind::Audio).count() >= 2 {
-                    out.push(("Audio".to_string(), false, Some(PanelAct::OpenAudio)));
+                    out.push((self.tr("Audio").to_string(), false, Some(PanelAct::OpenAudio)));
                 }
                 if p.episodes.len() > 1 {
-                    out.push(("Episodes".to_string(), false, Some(PanelAct::OpenEpisodes)));
+                    out.push((self.tr("Episodes").to_string(), false, Some(PanelAct::OpenEpisodes)));
                 }
                 if p.has_prev_episode() {
-                    out.push(("Previous episode".to_string(), false, Some(PanelAct::PrevEpisode)));
+                    out.push((self.tr("Previous episode").to_string(), false, Some(PanelAct::PrevEpisode)));
                 }
                 if p.has_next_episode() {
-                    out.push(("Next episode".to_string(), false, Some(PanelAct::NextEpisode)));
+                    out.push((self.tr("Next episode").to_string(), false, Some(PanelAct::NextEpisode)));
                 }
                 if self.player_shows_lock() {
-                    out.push(("Lock the screen".to_string(), false, Some(PanelAct::Lock)));
+                    out.push((self.tr("Lock the screen").to_string(), false, Some(PanelAct::Lock)));
                 }
             }
             PlayerPanel::Look => {
-                out.push(("Picture".to_string(), false, None));
+                out.push((self.tr("Picture").to_string(), false, None));
                 if !self.platform_lacks.contains(&crate::ui::Lacks::VideoUpscaling) {
-                    out.push(("Upscaler".to_string(), false, Some(PanelAct::Open(PlayerPanel::Upscaler))));
+                    out.push((self.tr("Upscaler").to_string(), false, Some(PanelAct::Open(PlayerPanel::Upscaler))));
                 }
                 if !self.platform_lacks.contains(&crate::ui::Lacks::SmoothMotion) {
-                    out.push(("Smooth motion".to_string(), false, Some(PanelAct::Open(PlayerPanel::Smooth))));
+                    out.push((self.tr("Smooth motion").to_string(), false, Some(PanelAct::Open(PlayerPanel::Smooth))));
                 }
                 if self.player_method_row().is_some() {
-                    out.push(("Motion method".to_string(), false, Some(PanelAct::Open(PlayerPanel::SmoothMethod))));
+                    out.push((self.tr("Motion method").to_string(), false, Some(PanelAct::Open(PlayerPanel::SmoothMethod))));
                 }
                 if self.desktop && self.rtx_hdr {
                     out.push(("NVIDIA RTX HDR".to_string(), false, Some(PanelAct::RtxHdr)));
@@ -128,9 +128,9 @@ impl AppState {
             }
             PlayerPanel::Upscaler | PlayerPanel::Smooth | PlayerPanel::SmoothMethod => {
                 let (title, c) = match p.panel {
-                    PlayerPanel::Upscaler => ("Upscaler", Choice::PlayerUpscaler),
-                    PlayerPanel::Smooth => ("Smooth motion", Choice::PlayerSmooth),
-                    _ => ("Motion method", Choice::PlayerSmoothMethod),
+                    PlayerPanel::Upscaler => (self.tr("Upscaler"), Choice::PlayerUpscaler),
+                    PlayerPanel::Smooth => (self.tr("Smooth motion"), Choice::PlayerSmooth),
+                    _ => (self.tr("Motion method"), Choice::PlayerSmoothMethod),
                 };
                 out.push((title.to_string(), false, None));
                 let (names, cur) = self.choice_options(c);
@@ -143,9 +143,9 @@ impl AppState {
                 }
             }
             PlayerPanel::Speed => {
-                out.push(("Speed".to_string(), false, None));
+                out.push((self.tr("Speed").to_string(), false, None));
                 for s in SPEEDS {
-                    let label = if s == 1.0 { "Normal".to_string() } else { speed_label(s) };
+                    let label = if s == 1.0 { self.tr("Normal").to_string() } else { speed_label(s) };
                     out.push((label, (p.speed - s).abs() < 0.01, Some(PanelAct::Speed(s))));
                 }
             }
@@ -163,7 +163,7 @@ impl AppState {
             PanelAct::Open(PlayerPanel::SmoothMethod) => {
                 Some(self.choice_options(Choice::PlayerSmoothMethod)).map(|(n, i)| n.get(i).cloned().unwrap_or_default())
             }
-            PanelAct::RtxHdr => Some(if self.settings.player_rtx_hdr { "On" } else { "Off" }.to_string()),
+            PanelAct::RtxHdr => Some(if self.settings.player_rtx_hdr { self.tr("On") } else { self.tr("Off") }.to_string()),
             _ => None,
         }
     }

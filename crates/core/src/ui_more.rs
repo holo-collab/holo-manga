@@ -265,6 +265,7 @@ impl AppState {
     fn more_key(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.ui_language().hash(&mut h);
         let (now, waiting, failed) = self.downloads_counts();
         (self.width.to_bits(), self.density.to_bits(), self.modern(), self.desktop, self.new_look_note_shown(), self.measure_gen.get(), self.more_columns().0).hash(&mut h);
         (self.private_vault_exists, self.private_unlocked, self.private_has_bio, self.private_library.len()).hash(&mut h);
@@ -411,23 +412,23 @@ impl AppState {
         use MoreRow::*;
         let modern = self.modern();
         match row {
-            DownloadedOnly => ("Downloaded only", "".into()),
-            Incognito => ("Incognito mode", "".into()),
+            DownloadedOnly => (self.tr("Downloaded only"), "".into()),
+            Incognito => (self.tr("Incognito mode"), "".into()),
             PrivateLibrary => (
-                "Private library",
+                self.tr("Private library"),
                 if !self.private_vault_exists {
-                    "Not set up"
+                    self.tr("Not set up")
                 } else if self.private_unlocked {
-                    "Unlocked"
+                    self.tr("Unlocked")
                 } else {
-                    "Locked"
+                    self.tr("Locked")
                 }
                 .into(),
             ),
             Categories => (
-                "Categories",
+                self.tr("Categories"),
                 match self.categories.len() {
-                    0 => "No categories yet".into(),
+                    0 => self.tr("No categories yet").into(),
                     1 => "1 category".into(),
                     n => format!("{n} categories").into(),
                 },
@@ -437,7 +438,7 @@ impl AppState {
                 let titles: usize = sources.iter().map(|s| s.manga_count).sum();
                 let missing = sources.iter().filter(|s| !s.is_installed).count();
                 let base = match (sources.len(), titles) {
-                    (0, _) => "No saved titles".to_owned(),
+                    (0, _) => self.tr("No saved titles").to_owned(),
                     (1, 1) => "1 title from 1 source".to_owned(),
                     (n, 1) => format!("1 title from {n} sources"),
                     (1, n) => format!("{n} titles from 1 source"),
@@ -448,20 +449,20 @@ impl AppState {
                     1 => "1 missing source".to_owned(),
                     n => format!("{n} missing sources"),
                 };
-                ("Switch sources", desc.into())
+                (self.tr("Switch sources"), desc.into())
             }
-            Downloads => ("Downloads", self.downloads_summary().into()),
-            Addons => ("Add-ons", self.addons_summary().into()),
+            Downloads => (self.tr("Downloads"), self.downloads_summary().into()),
+            Addons => (self.tr("Add-ons"), self.addons_summary().into()),
             Translations => {
                 let running = self.translating.len();
-                (TRANSLATIONS_TITLE, if running > 0 { format!("{running} running").into() } else { "Nothing waiting".into() })
+                (self.tr(TRANSLATIONS_TITLE), if running > 0 { format!("{running} running").into() } else { self.tr("Nothing waiting").into() })
             }
-            Settings => ("Settings", "".into()),
+            Settings => (self.tr("Settings"), "".into()),
             About => (
-                "About",
+                self.tr("About"),
                 match &self.app_update {
                     crate::app_update::AppUpdateState::Available(info) => format!("Version {} available", info.version).into(),
-                    crate::app_update::AppUpdateState::ReadyToRestart(_) => "Restart to finish update".into(),
+                    crate::app_update::AppUpdateState::ReadyToRestart(_) => self.tr("Restart to finish update").into(),
                     _ if modern => "".into(),
                     _ => concat!("Version ", env!("CARGO_PKG_VERSION")).into(),
                 },

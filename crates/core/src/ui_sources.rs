@@ -713,6 +713,6 @@ impl AppState {
         } else {
             0
         };
-        if n > 0 { format!("{} {n}", tab.label()) } else { tab.label().to_string() }
+        if n > 0 { format!("{} {n}", self.tr(tab.label())) } else { self.tr(tab.label()).to_string() }
     }
 }

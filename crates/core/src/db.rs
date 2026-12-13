@@ -1350,6 +1350,7 @@ impl MangaDb {
                 for row in rows.flatten() {
                     match row.0.as_str() {
                         "look" => s.look = Look::from_str(&row.1),
+                        "app_language" if crate::i18n::LANGUAGES.iter().any(|(code, _)| *code == row.1) => s.app_language = row.1,
                         "theme_mode" => s.theme_mode = ThemeMode::from_str(&row.1),
                         "frosted_glass" => s.frosted_glass = row.1 == "1",
                         "glass_chosen" => s.glass_chosen = row.1 == "1",
@@ -1489,6 +1490,7 @@ impl MangaDb {
         let tx = if self.conn.is_autocommit() { Some(self.conn.unchecked_transaction()?) } else { None };
         for (k, v) in [
             ("look", s.look.as_str().to_string()),
+            ("app_language", s.app_language.clone()),
             ("theme_mode", s.theme_mode.as_str().to_string()),
             ("frosted_glass", if s.frosted_glass { "1" } else { "0" }.to_string()),
             ("glass_chosen", if s.glass_chosen { "1" } else { "0" }.to_string()),

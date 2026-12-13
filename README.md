@@ -2,6 +2,39 @@
 
 Pure Rust OpenGL ES 3.0 manga reader and anime player for Android with a Mihon/Tachiyomi and Aniyomi extension compatibility host, offline CBZ/downloaded chapter and episode support, manga translation into 14 languages, and on-device Qualcomm Snapdragon NPU 4x AI super-resolution.
 
+## Interface languages
+
+Desktop, Android and iOS share a language picker at **More → Settings → Appearance → App language**.
+The app follows the device by default. English and an initial Indonesian translation are bundled.
+Some screens and native dialogs still use English. This setting leaves manga translation and source filters unchanged.
+
+See [the contributor guide](translations/README.md) to translate the app. Maintainers can use a separate
+repository for pull requests. Run these commands from the app checkout, replacing the example path
+with the path of the translation checkout.
+
+```sh
+# Once, prepare an empty checkout with catalogs, contributor instructions and a CI check.
+python3 tools/translations.py seed ../holo-translations
+
+# After adding UI messages, update both English templates.
+python3 tools/translations.py export
+python3 tools/translations.py export ../holo-translations/translations
+
+# After reviewing a translation revision, validate and copy its catalogs into the app.
+python3 tools/translations.py import ../holo-translations/translations
+python3 tools/translations.py check
+cargo test -p manga-core --lib i18n::
+```
+
+Commit the JSON changes with the reviewed translation revision in the commit message.
+Import keeps existing languages omitted from the checkout. Remove retired catalogs explicitly.
+Cargo discovers language files at build time. Builds need neither Python nor a network connection
+to read the bundled translations.
+
+For new UI messages use `st.tr("English text")` before measuring or drawing the label.
+The exporter recognizes literal calls and selected groups of enum labels. Check the generated diff
+when adding indirect labels. Keep action identifiers, user content and extension data out of the catalog.
+
 ## Features
 - **Pure Rust Dark Holo UI & GPU Renderer**: Single-call instanced OpenGL ES 3.0 batch renderer (`manga-draw` + `manga-platform`) with 120Hz ViewPager-style page drags, spline fling physics, and dual-page auto-spread on foldable / tablet displays (`>= 580dp`).
 - **Dual-Page & Paged Reader**: RTL, LTR, Vertical Webtoon, and Dual-Page modes with focal-point pinch zoom, double-tap zoom, seamless previous/next chapter transitions, and quick HUD toggles.

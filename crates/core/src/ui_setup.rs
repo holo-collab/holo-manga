@@ -563,23 +563,27 @@ impl AppState {
         }
     }
 
+    pub fn setup_step_text(&self, step: u8, total: u8) -> String {
+        self.tr("Step {step} of {total}").replace("{step}", &step.to_string()).replace("{total}", &total.to_string())
+    }
+
     /// "Step 2 of 5" over the dots; none on the restore result.
     pub fn setup_step_label(&self) -> Option<String> {
         let page = self.setup_page()?;
-        self.setup_step_of(page).map(|(n, of)| format!("Step {n} of {of}"))
+        self.setup_step_of(page).map(|(n, of)| self.setup_step_text(n, of))
     }
 
     /// The words on the main button.
     pub fn setup_primary_label(&self, page: SetupPage) -> String {
         match page {
-            SetupPage::Welcome => "Get started".into(),
-            SetupPage::Storage | SetupPage::Lists | SetupPage::Languages => "Next".into(),
-            SetupPage::Done => if self.setup_no_source() { "Add a list" } else { "Open Browse" }.into(),
+            SetupPage::Welcome => self.tr("Get started").into(),
+            SetupPage::Storage | SetupPage::Lists | SetupPage::Languages => self.tr("Next").into(),
+            SetupPage::Done => if self.setup_no_source() { self.tr("Add a list") } else { self.tr("Open Browse") }.into(),
             SetupPage::Restored => match self.setup_restored.as_ref().map_or(0, |r| r.sites) {
-                0 => "Continue".into(),
-                1 => "Install it".into(),
-                2 => "Install both".into(),
-                _ => "Install all".into(),
+                0 => self.tr("Continue").into(),
+                1 => self.tr("Install it").into(),
+                2 => self.tr("Install both").into(),
+                _ => self.tr("Install all").into(),
             },
         }
     }
@@ -587,16 +591,16 @@ impl AppState {
     /// The words on the second button; None when the page has only the main one.
     pub fn setup_secondary_label(&self, page: SetupPage) -> Option<String> {
         match page {
-            SetupPage::Welcome => Some("I have a backup".into()),
-            SetupPage::Storage | SetupPage::Lists | SetupPage::Languages => Some("Back".into()),
-            SetupPage::Done => Some("Go to Library".into()),
-            SetupPage::Restored => (self.setup_restored.as_ref().map_or(0, |r| r.sites) > 0).then(|| "Continue".into()),
+            SetupPage::Welcome => Some(self.tr("I have a backup").into()),
+            SetupPage::Storage | SetupPage::Lists | SetupPage::Languages => Some(self.tr("Back").into()),
+            SetupPage::Done => Some(self.tr("Go to Library").into()),
+            SetupPage::Restored => (self.setup_restored.as_ref().map_or(0, |r| r.sites) > 0).then(|| self.tr("Continue").into()),
         }
     }
 
     /// The third button: only the last page with no list added.
     pub fn setup_tertiary_label(&self, page: SetupPage) -> Option<String> {
-        (page == SetupPage::Done && self.setup_no_source()).then(|| "Read my own files".to_string())
+        (page == SetupPage::Done && self.setup_no_source()).then(|| self.tr("Read my own files").to_string())
     }
 
     /// What the restore result says: the counts it had, then how many sites need installing.
@@ -657,7 +661,7 @@ impl AppState {
     pub fn setup_done_rows(&self) -> [SetupDoneRow; 3] {
         let names: Vec<String> = self.settings.source_langs.iter().filter(|l| *l != "all").map(|l| language_name(l)).collect();
         let langs = match names.len() {
-            0 => "None chosen".to_string(),
+            0 => self.tr("None chosen").to_string(),
             1..=3 => names.join(", "),
             n => format!("{}, {} and {} more", names[0], names[1], n - 2),
         };
@@ -670,7 +674,7 @@ impl AppState {
             parts.push(format!("{} still loading", c.loading));
         }
         if parts.is_empty() {
-            parts.push("None yet".into());
+            parts.push(self.tr("None yet").into());
         }
         if c.failed > 0 {
             parts.push(format!("{} couldn't load", c.failed));
@@ -679,22 +683,22 @@ impl AppState {
         let place = if !folder.is_empty() {
             backup_folder_label(folder)
         } else if self.desktop {
-            "On this computer".to_string()
+            self.tr("On this computer").to_string()
         } else {
-            "On this phone".to_string()
+            self.tr("On this phone").to_string()
         };
         let storage = match self.setup_free_bytes {
             Some(b) => format!("{place} · {} free", free_text(b)),
             None => place,
         };
         [
-            SetupDoneRow { title: "Languages", desc: langs, mark: if names.is_empty() { DoneMark::Empty } else { DoneMark::Check } },
+            SetupDoneRow { title: self.tr("Languages"), desc: langs, mark: if names.is_empty() { DoneMark::Empty } else { DoneMark::Check } },
             SetupDoneRow {
-                title: "Extension lists",
+                title: self.tr("Extension lists"),
                 desc: parts.join(" · "),
                 mark: if c.loading > 0 { DoneMark::Spinner } else if c.added > 0 { DoneMark::Check } else { DoneMark::Empty },
             },
-            SetupDoneRow { title: "Storage", desc: storage, mark: DoneMark::Check },
+            SetupDoneRow { title: self.tr("Storage"), desc: storage, mark: DoneMark::Check },
         ]
     }
 
@@ -702,10 +706,10 @@ impl AppState {
     pub fn setup_done_note(&self) -> Option<String> {
         let c = self.setup_list_counts();
         match c.loading {
-            0 if c.added == 0 => Some("No sources yet".into()),
+            0 if c.added == 0 => Some(self.tr("No sources yet").into()),
             0 => None,
             1 => Some("A list is still loading".into()),
-            _ => Some("Lists are still loading".into()),
+            _ => Some(self.tr("Lists are still loading").into()),
         }
     }
 

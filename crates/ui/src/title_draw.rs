@@ -282,7 +282,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
                 glass::draw_line_icon(batch, LineIcon::PlayOutline, x0 + 9.0 * d, main.y + main.h * 0.5, 18.0 * d, on);
                 r.text(gl, batch, &words[0], x0 + 26.0 * d, label_baseline(main.y, main.h, em), em, room, on, weight);
             } else if let Some(n) = f.note {
-                let msg = "You're up to date";
+                let msg = st.tr("You're up to date");
                 let em = pal.px(Role::Body, d);
                 let w = st.cached_text_w(msg, em, || r.measure(msg, em, n.w, pal.weight(Role::Body)));
                 r.text(gl, batch, msg, n.x + (n.w - w) * 0.5, label_baseline(n.y, n.h, em), em, n.w, sub, pal.weight(Role::Body));
@@ -293,12 +293,12 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
             // the page's main action, so it is not filled either; its tick is the only difference.
             let on = st.title_library_on();
             if on {
-                draw_icon_button(gl, r, batch, st, pal, f.library, "In library", ink, |b, cx, cy| glass::draw_check(b, cx, cy, 20.0 * d, 2.0 * d, ink));
+                draw_icon_button(gl, r, batch, st, pal, f.library, st.tr("In library"), ink, |b, cx, cy| glass::draw_check(b, cx, cy, 20.0 * d, 2.0 * d, ink));
             } else {
-                draw_icon_button(gl, r, batch, st, pal, f.library, "Add to library", ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Plus, cx, cy, 20.0 * d, ink));
+                draw_icon_button(gl, r, batch, st, pal, f.library, st.tr("Add to library"), ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Plus, cx, cy, 20.0 * d, ink));
             }
             if f.download.w > 0.0 {
-                draw_icon_button(gl, r, batch, st, pal, f.download, "Download", ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Down, cx, cy, 20.0 * d, ink));
+                draw_icon_button(gl, r, batch, st, pal, f.download, st.tr("Download"), ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Down, cx, cy, 20.0 * d, ink));
             }
 
             // Tracking: the third button while a tracker is signed in (the count alone when narrow).
@@ -437,10 +437,10 @@ pub(crate) fn draw_failed(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
         let lw = r.measure(line, bem, e.text.w, pal.weight(Role::Body));
         r.text(gl, batch, line, cx - lw * 0.5, label_baseline(e.text.y + i as f32 * 21.0 * d, 21.0 * d, bem), bem, e.text.w, Rgba::hex(pal.sub), pal.weight(Role::Body));
     }
-    crate::parts::draw_button(gl, r, batch, pal, d, e.open, "Try again", ButtonKind::Primary, false);
-    crate::parts::draw_button(gl, r, batch, pal, d, e.second, "Open in browser", ButtonKind::Quiet, false);
+    crate::parts::draw_button(gl, r, batch, pal, d, e.open, st.tr("Try again"), ButtonKind::Primary, false);
+    crate::parts::draw_button(gl, r, batch, pal, d, e.second, st.tr("Open in browser"), ButtonKind::Quiet, false);
     if let Some(b) = st.title_switch_button(&e) {
-        crate::parts::draw_button(gl, r, batch, pal, d, b, "Switch source", ButtonKind::Quiet, false);
+        crate::parts::draw_button(gl, r, batch, pal, d, b, st.tr("Switch source"), ButtonKind::Quiet, false);
     }
 }
 
@@ -472,13 +472,13 @@ fn draw_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st:
     let under = bg(st);
     let ink = glass::glass_ink(pal, false);
     if st.selecting_chapters() {
-        let w = glass::text_capsule_words(r, pal, d, "Select all");
+        let w = glass::text_capsule_words(r, pal, d, st.tr("Select all"));
         st.set_header_words_w(w);
         let h = st.header_rects();
         let close = h.lead.unwrap_or_default();
         glass::draw_capsule(batch, pal, d, close, fill, under);
         glass::draw_cross(batch, close.x + close.w * 0.5, close.y + close.h * 0.5, d, ink);
-        glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], "Select all", fill, under, ink);
+        glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], st.tr("Select all"), fill, under, ink);
         let words = st.selected_words();
         glass::draw_header_title(gl, r, batch, pal, d, &h, &words, Role::SubTitle, pal.px(Role::SubTitle, d), Rgba::hex(pal.text));
         return;
@@ -609,9 +609,9 @@ fn draw_dl_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let sub_ink = if pal.round { Rgba::hex(pal.sub) } else { gink };
     let em = pal.px(Role::SubTitle, d);
     if let Some(bar) = &sh.bar {
-        crate::sheet_bar::draw_sheet_bar(gl, r, batch, st, pal, bar, "Download", control_glass(st), bg(st));
+        crate::sheet_bar::draw_sheet_bar(gl, r, batch, st, pal, bar, st.tr("Download"), control_glass(st), bg(st));
     } else {
-        r.text(gl, batch, "Download", sh.sheet.x + 20.0 * d, label_baseline(sh.sheet.y + (8.0 + gp::GRAB_H_DP + 8.0 + 4.0) * d, 21.0 * d, em), em, sh.sheet.w - 40.0 * d, ink, pal.weight(Role::SubTitle));
+        r.text(gl, batch, st.tr("Download"), sh.sheet.x + 20.0 * d, label_baseline(sh.sheet.y + (8.0 + gp::GRAB_H_DP + 8.0 + 4.0) * d, 21.0 * d, em), em, sh.sheet.w - 40.0 * d, ink, pal.weight(Role::SubTitle));
     }
     let rows = st.dl_rows();
     let (tem, dem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
@@ -648,7 +648,7 @@ fn draw_dl_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         }
     }
     if sh.bar.is_none() {
-        crate::parts::draw_button(gl, r, batch, pal, d, sh.cancel, "Cancel", ButtonKind::Quiet, false);
+        crate::parts::draw_button(gl, r, batch, pal, d, sh.cancel, st.tr("Cancel"), ButtonKind::Quiet, false);
     }
 }
 

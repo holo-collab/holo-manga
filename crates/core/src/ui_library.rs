@@ -732,7 +732,7 @@ impl AppState {
     }
 
     pub fn drawn_tab_label(&self, tab: MainTab) -> Option<&'static str> {
-        (!self.icon_only_tabs()).then(|| tab.label())
+        (!self.icon_only_tabs()).then(|| self.tr(tab.label()))
     }
 
     pub fn tab_item_rect(&self, bar: Rect, i: usize) -> Rect {
@@ -770,7 +770,7 @@ impl AppState {
     pub fn mini_words_key_now(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (self.home_tab().label(), self.density.to_bits()).hash(&mut h);
+        (self.tr(self.home_tab().label()), self.density.to_bits()).hash(&mut h);
         h.finish()
     }
 
@@ -783,7 +783,7 @@ impl AppState {
         if key == self.mini_words_key_now() && w > 0.0 {
             return w;
         }
-        mini_words_estimate(self.home_tab().label(), self.density)
+        mini_words_estimate(self.tr(self.home_tab().label()), self.density)
     }
 
     /// Called after the page scrolled: moving down once past the header shrinks the bar, a

@@ -122,14 +122,14 @@ impl AppState {
             return None;
         }
         let d = self.density;
-        let area = if self.private_view() { "Private Library" } else { "Library" };
+        let area = if self.private_view() { self.tr("Private Library") } else { self.tr("Library") };
         let (title, text) = (format!("No matching manga in {area}"), format!("{total} manga hidden by active search or filters"));
         let (left, width) = self.empty_column();
         let lines = empty_text_lines(&text, width - 4.0 * gp::SIDE_DP * d, d);
         let top = self.library_flow_layout().map_or_else(|| self.library_grid_top(), |f| f.grid_top);
         let btn_h = button_h_dp(ButtonSize::Main, self.modern());
         let layout = self.empty_build(left, width, top + 96.0 * d, lines, btn_h, 0.0);
-        Some(EmptyPage { icon: EmptyIcon::Filter, title, text, button: Some("Show all".into()), second_button: None, layout })
+        Some(EmptyPage { icon: EmptyIcon::Filter, title, text, button: Some(self.tr("Show all").into()), second_button: None, layout })
     }
 
     /// A third shortcut when it fits above the navigation controls.
@@ -176,33 +176,33 @@ impl AppState {
         }
         let anime = self.kind() == 1;
         if self.library.is_empty() {
-            let title = if anime { "Add anime to see updates" } else { "Add manga to see updates" };
-            return Some(self.one_button_page(EmptyIcon::Compass, title, "", Some("Open Browse")));
+            let title = if anime { self.tr("Add anime to see updates") } else { self.tr("Add manga to see updates") };
+            return Some(self.one_button_page(EmptyIcon::Compass, title, "", Some(self.tr("Open Browse"))));
         }
         if self.update_errors_has_reasons() {
-            return Some(self.one_button_page(EmptyIcon::Retry, "Some updates failed", "", Some("Review failures")));
+            return Some(self.one_button_page(EmptyIcon::Retry, self.tr("Some updates failed"), "", Some(self.tr("Review failures"))));
         }
         let title = if self.update_stopped.is_some() {
-            "Update stopped"
+            self.tr("Update stopped")
         } else if self.updates_checked_ms <= 0 {
-            if anime { "Check for new episodes" } else { "Check for new chapters" }
+            if anime { self.tr("Check for new episodes") } else { self.tr("Check for new chapters") }
         } else if anime {
-            "No new episodes"
+            self.tr("No new episodes")
         } else {
-            "No new chapters"
+            self.tr("No new chapters")
         };
-        Some(self.one_button_page(EmptyIcon::Retry, title, "", Some("Check now")))
+        Some(self.one_button_page(EmptyIcon::Retry, title, "", Some(self.tr("Check now"))))
     }
 
     /// History with nothing in it: "Nothing read yet". A search that finds no row is "Nothing matches".
     pub fn history_empty_page(&self) -> Option<EmptyPage> {
         let anime = self.kind() == 1;
         if self.history.is_empty() {
-            let title = if anime { "Nothing watched yet" } else { "Nothing read yet" };
-            return Some(self.one_button_page(EmptyIcon::Clock, title, "", Some("Open Library")));
+            let title = if anime { self.tr("Nothing watched yet") } else { self.tr("Nothing read yet") };
+            return Some(self.one_button_page(EmptyIcon::Clock, title, "", Some(self.tr("Open Library"))));
         }
         let none_match = !self.history_query.trim().is_empty() && !self.history_layout().iter().any(|(_, _, r)| matches!(r, HistoryRow::Item(_)));
-        none_match.then(|| self.one_button_page(EmptyIcon::Clock, "Nothing matches", "", None))
+        none_match.then(|| self.one_button_page(EmptyIcon::Clock, self.tr("Nothing matches"), "", None))
     }
 
     /// Browse with no sources to show: "No sources yet", with the Extensions button.
@@ -213,14 +213,14 @@ impl AppState {
         let visible = self.filtered_sources();
         if !self.source_query.trim().is_empty() {
             if !visible.is_empty() { return None; }
-            return Some(self.one_button_page(EmptyIcon::Compass, "Nothing matches", "", None));
+            return Some(self.one_button_page(EmptyIcon::Compass, self.tr("Nothing matches"), "", None));
         }
         if visible.len() == 1 && visible[0].is_local {
-            let import = if cfg!(target_os = "ios") { "Import files" } else { "Choose folder" };
-            return Some(self.empty_page(EmptyIcon::Book, "Import your comics", "Copy CBZ or ZIP comics into your local manga folder, then rescan.", Some(import), Some("Add source")));
+            let import = if cfg!(target_os = "ios") { self.tr("Import files") } else { self.tr("Choose folder") };
+            return Some(self.empty_page(EmptyIcon::Book, self.tr("Import your comics"), self.tr("Copy CBZ or ZIP comics into your local manga folder, then rescan."), Some(import), Some(self.tr("Add source"))));
         }
         if !visible.is_empty() { return None; }
-        Some(self.empty_page(EmptyIcon::Compass, "No sources yet", "", Some("Extensions"), Some("Read my own files")))
+        Some(self.empty_page(EmptyIcon::Compass, self.tr("No sources yet"), "", Some(self.tr("Extensions")), Some(self.tr("Read my own files"))))
     }
 
     /// Local source with no comics: offer import and a refresh after files were copied manually.
@@ -231,8 +231,8 @@ impl AppState {
         {
             return None;
         }
-        let import = if cfg!(target_os = "ios") { "Import files" } else { "Choose folder" };
-        Some(self.empty_page(EmptyIcon::Book, "No comics here yet", "Import CBZ or ZIP files, or copy them into your local manga folder and rescan.", Some(import), Some("Rescan")))
+        let import = if cfg!(target_os = "ios") { self.tr("Import files") } else { self.tr("Choose folder") };
+        Some(self.empty_page(EmptyIcon::Book, self.tr("No comics here yet"), self.tr("Import CBZ or ZIP files, or copy them into your local manga folder and rescan."), Some(import), Some(self.tr("Rescan"))))
     }
 
     /// A non-local source feed (e.g. search or filtered browse) that returned no titles cleanly.
@@ -251,21 +251,21 @@ impl AppState {
         let (icon, title, text, button, second): (EmptyIcon, &str, String, Option<&str>, Option<&str>) = if !query.is_empty() {
             (
                 EmptyIcon::Compass,
-                "No results",
+                self.tr("No results"),
                 format!("Nothing matched \"{query}\"."),
-                Some("Clear search"),
-                filters_on.then_some("Reset filters"),
+                Some(self.tr("Clear search")),
+                filters_on.then_some(self.tr("Reset filters")),
             )
         } else if filters_on {
             (
                 EmptyIcon::Filter,
-                "No results",
-                "No titles matched these filters.".into(),
-                Some("Reset filters"),
+                self.tr("No results"),
+                self.tr("No titles matched these filters.").into(),
+                Some(self.tr("Reset filters")),
                 None,
             )
         } else {
-            (EmptyIcon::Retry, "No results", String::new(), Some("Try again"), None)
+            (EmptyIcon::Retry, self.tr("No results"), String::new(), Some(self.tr("Try again")), None)
         };
         let (left, width) = self.empty_column();
         let lines = empty_text_lines(&text, width - 4.0 * gp::SIDE_DP * d, d);
@@ -291,9 +291,9 @@ impl AppState {
             return None;
         }
         if self.repos.is_empty() {
-            return Some(self.one_button_page(EmptyIcon::Compass, "No extension lists yet", "", Some("Add a list")));
+            return Some(self.one_button_page(EmptyIcon::Compass, self.tr("No extension lists yet"), "", Some(self.tr("Add a list"))));
         }
-        Some(self.empty_page(EmptyIcon::Compass, "No extensions found", "", Some("Refresh"), Some("Extension repositories")))
+        Some(self.empty_page(EmptyIcon::Compass, self.tr("No extensions found"), "", Some(self.tr("Refresh")), Some(self.tr("Extension repositories"))))
     }
 
     /// A tap on the Extensions page's empty state: true when it was on the button (which opens the repositories page).
