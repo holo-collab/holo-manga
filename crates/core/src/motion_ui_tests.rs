@@ -1104,3 +1104,38 @@ fn crossing_the_limit_between_the_bar_and_the_rail_keeps_the_page_and_its_search
         assert_eq!(st.history_query, "frieren", "{w}: its search is kept");
     }
 }
+
+#[test]
+fn scrubbing_the_glass_nav_bar_lifts_follows_the_finger_without_scrolling_and_selects_on_release() {
+    let (db, mut st) = library(Look::Modern);
+    st.max_scroll = 800.0;
+    let bar = st.nav_bar_rect();
+    let d = st.density;
+    let tab0 = gp::bar_item(bar, 0, MainTab::ALL.len(), d);
+    let tab2 = gp::bar_item(bar, 2, MainTab::ALL.len(), d);
+    let y = bar.y + bar.h * 0.5;
+    let x0 = tab0.x + tab0.w * 0.5;
+    let x2 = tab2.x + tab2.w * 0.5;
+
+    st.on_touch(0, x0, y, 0, &db);
+    assert!(st.nav_drag_active, "touching the glass nav bar starts nav drag");
+    assert!(st.tab_mark_travelling(), "finger down on bar immediately lifts the lens");
+
+    let mut t = 16u64;
+    for step in 1..=10 {
+        let f = step as f32 / 10.0;
+        let x = x0 + (x2 - x0) * f;
+        st.on_touch(1, x, y - 12.0 * d, t, &db);
+        st.advance_motion_ms(16.0);
+        t += 16;
+    }
+    assert!(st.nav_drag_scrubbed);
+    assert_eq!(st.scroll_y, 0.0, "dragging vertically slightly on the bar must not scroll the page");
+    assert!(st.tab_mark_place() > 1.2 && st.tab_mark_place() < 2.2, "mark follows finger partway to tab 2: {}", st.tab_mark_place());
+
+    st.on_touch(2, x2, y, t, &db);
+    assert!(!st.nav_drag_active);
+    assert_eq!(st.screen, Screen::Main(MainTab::ALL[2]), "release activates the column under the finger");
+    run_to_rest(&mut st);
+    assert_eq!(st.tab_mark_place(), 2.0);
+}

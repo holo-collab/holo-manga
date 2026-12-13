@@ -207,6 +207,9 @@ impl AppState {
         self.left_gesture = false;
         self.cat_drag_start = None;
         self.cat_gesture = None;
+        self.nav_drag_active = false;
+        self.nav_drag_scrubbed = false;
+        self.nav_drag_place = None;
         self.media_swipe = None;
         self.media_swipe_start = false;
         self.search_row_drag = None;

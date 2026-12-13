@@ -1663,6 +1663,11 @@ pub struct AppState {
     pub cat_drag_start: Option<f32>,
     /// Who owns the gesture that began on the strip (true: the strip), once it has moved.
     pub cat_gesture: Option<bool>,
+    /// Touch began on Modern's glass navigation bar: lifts the pill on touch-down and
+    /// scrubs horizontally across tabs if dragged without scrolling the page behind it.
+    pub nav_drag_active: bool,
+    pub nav_drag_scrubbed: bool,
+    pub nav_drag_place: Option<f32>,
     /// A touch began where a sideways swipe switches Manga | Anime, and who owns it once it has
     /// moved (true: the swipe; false: the page's scroll). See `ui_media_swipe.rs`.
     pub media_swipe_start: bool,
@@ -2116,6 +2121,9 @@ impl AppState {
             cat_revealed: None,
             cat_drag_start: None,
             cat_gesture: None,
+            nav_drag_active: false,
+            nav_drag_scrubbed: false,
+            nav_drag_place: None,
             media_swipe_start: false,
             media_swipe: None,
             cat_tab_hits: Vec::new(),
@@ -7983,10 +7991,20 @@ impl AppState {
                 self.edge_down = self.in_gesture_strip(x + self.frame_shift());
                 self.cat_drag_start = self.cat_strip_hit(x, y).then_some(self.cat_scroll);
                 self.cat_gesture = None;
+                self.nav_drag_active = self.can_scrub_glass_nav(x, y);
+                self.nav_drag_scrubbed = false;
+                self.nav_drag_place = None;
+                if self.nav_drag_active {
+                    self.cat_drag_start = None;
+                    self.media_swipe_start = false;
+                    self.search_row_drag = None;
+                    self.lib_pull_armed = false;
+                } else {
+                    self.media_swipe_start = self.media_swipe_allowed(x, y);
+                    self.search_row_drag = self.search_row_at(y).map(|id| (id, self.search_row_offset(id)));
+                }
                 self.media_swipe = None;
-                self.media_swipe_start = self.media_swipe_allowed(x, y);
                 self.search_row_sideways = None;
-                self.search_row_drag = self.search_row_at(y).map(|id| (id, self.search_row_offset(id)));
                 self.touch.vel_x = 0.0;
                 self.touch.vel_y = 0.0;
                 // Preserve running momentum for rapid consecutive flicks in the same direction (like Android RecyclerView/Mihon!)
@@ -8077,7 +8095,23 @@ impl AppState {
                 self.last_frame = Instant::now();
 
                 // While the settings list is open the page stays put under the finger.
-                if self.screen == Screen::Reader && !self.reader_sheet_open {
+                if self.nav_drag_active {
+                    if self.touch.moved || (x - self.touch.start_x).abs() > slop * 0.6 {
+                        self.nav_drag_scrubbed = true;
+                        let bar = self.nav_bar_rect();
+                        let it0 = self.tab_item_rect(bar, 0);
+                        let col = (x - (it0.x + it0.w * 0.5)) / it0.w.max(1.0);
+                        let max_c = (MainTab::ALL.len() - 1) as f32;
+                        let clamped = if col < 0.0 {
+                            (col * 0.35).max(-0.12)
+                        } else if col > max_c {
+                            max_c + ((col - max_c) * 0.35).min(0.12)
+                        } else {
+                            col
+                        };
+                        self.nav_drag_place = Some(clamped);
+                    }
+                } else if self.screen == Screen::Reader && !self.reader_sheet_open {
                     let dual = self.is_dual_page_active();
                     let mut zoomed_pan = false;
                     if let Some(r) = self.reader.as_mut() {
@@ -8145,6 +8179,9 @@ impl AppState {
                 let strip_slid = self.cat_gesture == Some(true);
                 self.cat_drag_start = None;
                 self.cat_gesture = None;
+                let nav_was_active = std::mem::take(&mut self.nav_drag_active);
+                let nav_scrubbed = std::mem::take(&mut self.nav_drag_scrubbed);
+                self.nav_drag_place = None;
                 // A finger that rested before lifting has no speed left: an old reading must
                 // not start a glide.
                 if now_ms.saturating_sub(self.touch.last_ms) > 100 {
@@ -8192,6 +8229,15 @@ impl AppState {
                 if self.lib_pull > 0.0 {
                     // Let go of a pull: the check starts if it was deliberate; the page springs back.
                     self.library_pull_release(now_ms);
+                    return;
+                }
+                if nav_was_active && nav_scrubbed {
+                    let bar = self.nav_bar_rect();
+                    let idx = glass_parts::bar_column_at(bar, x, MainTab::ALL.len(), self.density);
+                    let target_tab = MainTab::ALL[idx];
+                    if self.tab_owner() != Some(target_tab) {
+                        self.switch_main_tab(target_tab, db);
+                    }
                     return;
                 }
                 if self.touch.moved && !self.lib_sheet_open && self.migrate_confirm.is_none() {
@@ -8264,6 +8310,10 @@ impl AppState {
                 self.touch.active = false;
             }
         }
+    }
+
+    fn can_scrub_glass_nav(&self, x: f32, y: f32) -> bool {
+        self.animate_ui() && self.on_glass_tab_bar(x, y) && !self.modal_open() && !self.bar_is_mini() && !self.jump_open
     }
 
     fn handle_tap(&mut self, x: f32, y: f32, now_ms: u64, db: &MangaDb) {

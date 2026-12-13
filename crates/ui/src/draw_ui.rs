@@ -2194,6 +2194,7 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let parts = manga_core::motion::bar_parts(mn);
     let sel = st.tab_mark_place();
     let it0 = st.tab_item_rect(bar, 0);
+    let mut lens_draw: Option<(Rect, f32, f32)> = None;
     if parts.others > 0.0 || mn < 0.999 {
         let stretch = st.tab_mark_stretch_dp(it0.w / d) * d;
         let (mx, mw) = (it0.x + sel * it0.w - stretch * 0.5, it0.w + stretch);
@@ -2203,7 +2204,22 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let mark = Rect::new(lerp(mx, bar.x + pad, m), lerp(it0.y, bar.y + pad, m), lerp(mw, bar.w - 2.0 * pad, m), lerp(it0.h, bar.h - 2.0 * pad, m));
         let a = 1.0 - manga_core::motion::sstep(0.5, 1.0, mn);
         if a > 0.003 {
-            glass::draw_tab_mark(batch, pal, d, mark, bar, a, st.tab_mark_travelling());
+            if pal.round && !pal.square && manga_core::motion::lens_on() {
+                // While at rest, the flat resting capsule sits behind the icons/labels.
+                // Once lifted by touch/drag/slide, it melts into the clear refractive overlay
+                // droplet drawn AFTER the icons and labels so the droplet magnifies and
+                // RGB-disperses them like iOS Liquid Glass.
+                let lift = manga_core::motion::lift_mark((bar.x, bar.y, bar.w, bar.h), st.tab_mark_travelling());
+                let rest_a = a * (1.0 - manga_core::motion::sstep(0.0, 0.25, lift));
+                if rest_a > 0.003 {
+                    batch.rect(mark, glass::chosen_capsule(pal).with_alpha(rest_a), mark.h * 0.5);
+                }
+                if lift > glass::MARK_LIFT_MIN {
+                    lens_draw = Some((mark, lift, a));
+                }
+            } else {
+                glass::draw_tab_mark(batch, pal, d, mark, bar, a, st.tab_mark_travelling());
+            }
         }
     }
     let em = pal.px(Role::NavLabel, d);
@@ -2238,6 +2254,9 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let em = pal.px(crate::library_draw::MINI_ROLE, d);
         let col = glass::glass_ink(pal, true).with_alpha(parts.word);
         r.text(gl, batch, label, bar.x + manga_core::ui::mini_word_x(d), label_baseline(bar.y, bar.h, em), em, bar.w, col, pal.weight(crate::library_draw::MINI_ROLE));
+    }
+    if let Some((mark, lift, fade)) = lens_draw {
+        glass::draw_tab_lens_overlay(batch, pal, d, mark, lift, fade);
     }
 }
 

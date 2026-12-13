@@ -300,6 +300,7 @@ fn lift_spring(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bool
     let held = moving || DOWN.with(|d| d.get()).is_some_and(|(px, py)| px >= r.0 && px <= r.0 + r.2 && py >= r.1 && py <= r.1 + r.3);
     let follow = follow.map(|(x, y)| knob_key(f.page, x, y, f.scroll));
     let target = if held || follow.is_some_and(knob_moving_now) { 1.0 } else { 0.0 };
+    let wanted = if spring == preset::MARK_LIFT && target > 0.5 { preset::MARK_LIFT_RISE } else { spring };
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -316,7 +317,7 @@ fn lift_spring(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bool
                     let at = k.iter().position(|n| !n.spring.is_moving()).unwrap_or(0);
                     k.remove(at);
                 }
-                k.push(Lift { key, spring: Spring::new(0.0, spring), held, follow });
+                k.push(Lift { key, spring: Spring::new(0.0, wanted), held, follow });
                 k.len() - 1
             }
         };
@@ -324,7 +325,10 @@ fn lift_spring(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bool
         n.held = held;
         n.follow = follow;
         if n.spring.to != target {
-            n.spring.go(target);
+            let mut s = Spring::new(n.spring.x, wanted);
+            s.v = n.spring.v;
+            s.go(target);
+            n.spring = s;
         }
         n.spring.x.clamp(0.0, 1.0)
     })
