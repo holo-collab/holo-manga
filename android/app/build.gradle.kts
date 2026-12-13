@@ -23,19 +23,25 @@ android {
             minSdk = 26
             ndk { abiFilters += "arm64-v8a" }
         }
-        create("lite") {
+        create("liteArm64") {
             dimension = "tier"
             applicationIdSuffix = ".lite"
             versionNameSuffix = "-lite"
             minSdk = 23
-            ndk {
-                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
-            }
+            ndk { abiFilters += "arm64-v8a" }
+        }
+        create("liteArmv7") {
+            dimension = "tier"
+            applicationIdSuffix = ".lite"
+            versionNameSuffix = "-lite"
+            minSdk = 23
+            ndk { abiFilters += "armeabi-v7a" }
         }
     }
 
     sourceSets {
-        getByName("lite").jniLibs.setSrcDirs(listOf("src/lite/jniLibs"))
+        getByName("liteArm64").jniLibs.setSrcDirs(listOf("src/lite/jniLibs"))
+        getByName("liteArmv7").jniLibs.setSrcDirs(listOf("src/lite/jniLibs"))
     }
 
     // Unit tests may call Log and SystemClock: they answer with defaults instead of failing.
@@ -43,9 +49,13 @@ android {
 
     buildTypes {
         release {
-            // Keep extension-host ABI intact for dynamically loaded Mihon/Tachiyomi APKs!
-            isMinifyEnabled = false
-            isShrinkResources = false
+            // Keep extension-host ABI intact via proguard-rules.pro while shrinking unused DEX/res.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = signingConfigs.getByName("debug")
         }
     }
@@ -127,5 +137,5 @@ val checkTorrentioRelease = tasks.register("checkTorrentioRelease") {
     }
 }
 tasks.matching {
-    it.name == "preReleaseBuild" || it.name == "preFullReleaseBuild" || it.name == "preLiteReleaseBuild"
+    it.name.startsWith("pre") && it.name.endsWith("ReleaseBuild")
 }.configureEach { dependsOn(checkTorrentioRelease) }

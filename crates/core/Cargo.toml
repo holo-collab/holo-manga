@@ -4,13 +4,15 @@ edition.workspace = true
 version.workspace = true
 
 [features]
+default = ["translate"]
+translate = ["dep:holo-translate"]
 # A state with each sheet, panel and menu open, for the measuring picture test.
 samples = []
 
 [dependencies]
 holo-glass = { git = "https://github.com/holo-collab/holo-glass", rev = "b8d294ef7b110062341f14e49484d39240a0146b" }
 manga-draw = { path = "../draw" }
-holo-translate = { path = "../translate" }
+holo-translate = { path = "../translate", optional = true }
 holo-track = { path = "../track" }
 log = "0.4"
 serde = { version = "1", features = ["derive"] }

@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use manga_draw::Rect;
 
+use crate::holo_translate;
+
 use crate::addons::{Addon, AddonsState, Feature, is_torrentio_source, torrentio_sources};
 use crate::db::MangaDb;
 use crate::model::{

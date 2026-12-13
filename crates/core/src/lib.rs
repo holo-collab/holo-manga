@@ -18,3 +18,35 @@ pub mod player;
 pub mod security;
 pub mod sharpen;
 pub mod ui;
+
+#[cfg(feature = "translate")]
+pub(crate) use ::holo_translate;
+#[cfg(not(feature = "translate"))]
+pub(crate) mod holo_translate {
+    pub mod lines {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Script {
+            Japanese,
+            Chinese,
+            Korean,
+            Latin,
+        }
+        impl Script {
+            pub fn from_lang(_lang: &str) -> Option<Script> {
+                None
+            }
+        }
+    }
+    pub mod chapter {
+        use std::path::{Path, PathBuf};
+        pub fn translated_dir(dir: &Path) -> PathBuf {
+            dir.join(".tl")
+        }
+        pub fn is_translated(_dir: &Path) -> bool {
+            false
+        }
+    }
+    pub mod font {
+        pub const LANGUAGES: &[(&str, &str)] = &[("English", "")];
+    }
+}
