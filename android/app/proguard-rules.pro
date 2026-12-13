@@ -19,6 +19,7 @@
 -keep class okhttp3.** { *; }
 -keep class okio.** { *; }
 -keep class com.squareup.zstd.** { *; }
+-keep class org.conscrypt.** { *; }
 -keep class org.jsoup.** { *; }
 -keep class rx.** { *; }
 -keep class uy.kohesive.injekt.** { *; }
@@ -35,7 +36,6 @@
 # Optional platform / JVM classes referenced conditionally by OkHttp, Okio, and AndroidX.
 -dontwarn okhttp3.**
 -dontwarn okio.**
--dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
 -dontwarn javax.annotation.**
