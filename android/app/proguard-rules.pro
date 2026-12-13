@@ -18,6 +18,7 @@
 # Extension-exposed libraries called dynamically by loaded `.ext` APKs at runtime.
 -keep class okhttp3.** { *; }
 -keep class okio.** { *; }
+-keep class com.squareup.zstd.** { *; }
 -keep class org.jsoup.** { *; }
 -keep class rx.** { *; }
 -keep class uy.kohesive.injekt.** { *; }
