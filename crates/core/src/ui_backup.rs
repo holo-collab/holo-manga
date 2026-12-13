@@ -69,22 +69,28 @@ impl AppState {
                 for repo in self.repos.clone() {
                     self.request_repo_list(repo.url);
                 }
+                let titles = match (stats.manga_count, stats.anime_count) {
+                    (m, 0) => crate::i18n::interpolate(self.tr("{m} manga"), &[("m", &m.to_string())]),
+                    (0, a) => crate::i18n::interpolate(self.tr("{a} anime"), &[("a", &a.to_string())]),
+                    (m, a) => crate::i18n::interpolate(self.tr("{m} manga and {a} anime"), &[("m", &m.to_string()), ("a", &a.to_string())]),
+                };
                 if to_private {
                     // The titles show under the Library's Private chip (or on its empty page).
                     if self.screen == Screen::Main(MainTab::Library) {
                         self.scroll_y = 0.0;
                     }
-                    self.toast(format!("Restored {} into the private library", stats.titles_label()));
+                    self.toast(crate::i18n::interpolate(self.tr("Restored {titles} into the private library"), &[("titles", &titles)]));
                 } else {
-                    self.toast(if stats.sign_ins > 0 {
-                        format!("Restored {} and your list sign-ins", stats.titles_label())
+                    let msg = if stats.sign_ins > 0 {
+                        crate::i18n::interpolate(self.tr("Restored {titles} and your list sign-ins"), &[("titles", &titles)])
                     } else {
-                        format!("Restored {}. Install their sites in Browse > Extensions", stats.titles_label())
-                    });
+                        crate::i18n::interpolate(self.tr("Restored {titles}. Install their sites in Browse > Extensions"), &[("titles", &titles)])
+                    };
+                    self.toast(msg);
                 }
             }
             Err(e) => {
-                self.toast(format!("Restore failed: {e}"));
+                self.toast(crate::i18n::interpolate(self.tr("Restore failed: {error}"), &[("error", &e.to_string())]));
             }
         }
     }
@@ -94,17 +100,23 @@ impl AppState {
         let sign_ins = self.sign_ins_for_backup(is_private);
         match backup::create_tachibk_file_with(db, path, is_private, &sign_ins) {
             Ok(stats) => {
-                self.toast(if is_private {
-                    format!("Private backup created ({})", stats.titles_label())
+                let titles = match (stats.manga_count, stats.anime_count) {
+                    (m, 0) => crate::i18n::interpolate(self.tr("{m} manga"), &[("m", &m.to_string())]),
+                    (0, a) => crate::i18n::interpolate(self.tr("{a} anime"), &[("a", &a.to_string())]),
+                    (m, a) => crate::i18n::interpolate(self.tr("{m} manga and {a} anime"), &[("m", &m.to_string()), ("a", &a.to_string())]),
+                };
+                let msg = if is_private {
+                    crate::i18n::interpolate(self.tr("Private backup created ({titles})"), &[("titles", &titles)])
                 } else if stats.sign_ins > 0 {
-                    format!("Backup created ({}) with your list sign-ins", stats.titles_label())
+                    crate::i18n::interpolate(self.tr("Backup created ({titles}) with your list sign-ins"), &[("titles", &titles)])
                 } else {
-                    format!("Backup created ({})", stats.titles_label())
-                });
+                    crate::i18n::interpolate(self.tr("Backup created ({titles})"), &[("titles", &titles)])
+                };
+                self.toast(msg);
                 true
             }
             Err(e) => {
-                self.toast(format!("Backup failed: {e}"));
+                self.toast(crate::i18n::interpolate(self.tr("Backup failed: {error}"), &[("error", &e.to_string())]));
                 false
             }
         }

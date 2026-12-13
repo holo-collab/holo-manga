@@ -364,12 +364,13 @@ impl AppState {
             let raw = self.detail_chapters.len();
             let hidden = raw.saturating_sub(self.deduped_detail_chapters().len());
             if hidden > 0 {
-                self.toast(format!("Hiding {hidden} repeated {}", if hidden == 1 { "chapter" } else { "chapters" }));
+                let tpl = if hidden == 1 { self.tr("Hiding 1 repeated chapter") } else { self.tr("Hiding {hidden} repeated chapters") };
+                self.toast(crate::i18n::interpolate(tpl, &[("hidden", &hidden.to_string())]));
             } else {
                 self.toast(self.tr("No repeated chapters"));
             }
         } else {
-            self.toast(format!("Showing all {} chapters", self.detail_chapters.len()));
+            self.toast(crate::i18n::interpolate(self.tr("Showing all {n} chapters"), &[("n", &self.detail_chapters.len().to_string())]));
         }
     }
 }

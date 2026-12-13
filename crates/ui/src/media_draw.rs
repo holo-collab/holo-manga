@@ -461,7 +461,7 @@ pub(crate) fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batc
                 }
                 PanelAct::OpenSubtitles | PanelAct::OpenAudio => line(row, &label, false, Some("".into()), None, false, true, false),
                 PanelAct::OpenEpisodes => {
-                    let v: Cow<'static, str> = format!("{} of {}", p.episode_idx + 1, p.episodes.len()).into();
+                    let v: Cow<'static, str> = manga_core::i18n::interpolate(st.tr("{n} of {total}"), &[("n", &(p.episode_idx + 1).to_string()), ("total", &p.episodes.len().to_string())]).into();
                     line(row, &label, false, Some(v), None, false, true, false);
                 }
                 PanelAct::RtxHdr => line(row, &label, false, st.player_panel_value(act).map(Cow::Owned), None, false, false, false),
@@ -484,7 +484,12 @@ pub(crate) fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batc
             None => {
                 let name = if server.name.is_empty() { st.tr("Videos") } else { server.name.as_str() };
                 if server.lazy {
-                    line(row, &st.neutral_words(&format!("{name}   (tap to load)")), false, None, None, false, false, true);
+                    let lbl = if st.big_on() {
+                        manga_core::i18n::interpolate(st.tr("{name}   (press A to load)"), &[("name", name)])
+                    } else {
+                        manga_core::i18n::interpolate(st.tr("{name}   (tap to load)"), &[("name", name)])
+                    };
+                    line(row, &lbl, false, None, None, false, false, true);
                 } else {
                     line(row, name, false, None, None, false, false, true);
                 }

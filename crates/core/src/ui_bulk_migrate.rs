@@ -307,8 +307,8 @@ impl AppState {
         if n == 0 {
             self.toast(self.tr("Nothing ticked and matched to move"));
         } else {
-            let verb = if delete_old { "Migrating" } else { "Copying" };
-            self.toast(format!("{verb} {n} manga..."));
+            let tpl = if delete_old { self.tr("Migrating {n} manga...") } else { self.tr("Copying {n} manga...") };
+            self.toast(crate::i18n::interpolate(tpl, &[("n", &n.to_string())]));
         }
     }
 

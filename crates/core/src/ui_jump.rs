@@ -107,8 +107,8 @@ impl AppState {
         }
         let mut words = String::new();
         match self.chapter_status(c) {
-            RowStatus::Read if anime => RowStatus::Watched.write_words(&mut words),
-            other => other.write_words(&mut words),
+            RowStatus::Read if anime => RowStatus::Watched.write_words_tr(self, &mut words),
+            other => other.write_words_tr(self, &mut words),
         }
         if !words.is_empty() {
             if !s.is_empty() {
@@ -120,7 +120,7 @@ impl AppState {
             if !s.is_empty() {
                 s.push_str(" · ");
             }
-            s.push_str(&format!("Stopped at {} of {}", fmt_clock(c.position_ms), fmt_clock(c.duration_ms)));
+            s.push_str(&crate::i18n::interpolate(self.tr("Stopped at {pos} of {total}"), &[("pos", &fmt_clock(c.position_ms)), ("total", &fmt_clock(c.duration_ms))]));
         }
         s
     }

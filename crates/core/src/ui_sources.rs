@@ -99,7 +99,7 @@ impl AppState {
         let addon_group = ("Torrentio".to_string(), addon_sites);
         if self.modern() {
             let (pinned, rest): (Vec<_>, Vec<_>) = sites.into_iter().partition(|ids| self.site_pinned(ids));
-            out.push(("Pinned".into(), pinned));
+            out.push((self.tr("Pinned").into(), pinned));
             let mut groups: Vec<(String, Vec<Vec<i64>>)> = Vec::new();
             for ids in rest {
                 let lang = self.site_lang_label(&ids);
@@ -126,10 +126,10 @@ impl AppState {
             }
         }
         let n = rest.len();
-        out.push(("Last used".into(), last));
-        out.push(("Pinned".into(), pinned));
+        out.push((self.tr("Last used").into(), last));
+        out.push((self.tr("Pinned").into(), pinned));
         out.push(addon_group);
-        out.push((format!("{} ({n})", self.sources_heading()), rest));
+        out.push((crate::i18n::interpolate(self.tr("{language} sources ({count})"), &[("language", &self.sources_heading()), ("count", &n.to_string())]), rest));
         out.retain(|(_, v)| !v.is_empty());
         (out, true)
     }
@@ -243,13 +243,13 @@ impl AppState {
     /// The language of a site's row, in words, for its group label.
     fn site_lang_label(&self, ids: &[i64]) -> String {
         match self.source_by_id(self.site_main(ids)) {
-            Some(s) => Self::lang_words(&s.lang),
+            Some(s) => self.lang_words(&s.lang),
             None => String::new(),
         }
     }
 
-    fn lang_words(code: &str) -> String {
-        if code.eq_ignore_ascii_case("all") { "All languages".to_string() } else { language_name(code) }
+    fn lang_words(&self, code: &str) -> String {
+        if code.eq_ignore_ascii_case("all") { self.tr("All languages").to_string() } else { language_name(code) }
     }
 
     /// A Modern row's second line: the first language the site has and how many more, then its address.
@@ -257,7 +257,7 @@ impl AppState {
         let mut langs: Vec<String> = Vec::new();
         for id in ids {
             if let Some(s) = self.source_by_id(*id).filter(|s| !s.is_local) {
-                let w = Self::lang_words(&s.lang);
+                let w = self.lang_words(&s.lang);
                 if !langs.contains(&w) {
                     langs.push(w);
                 }
@@ -276,9 +276,9 @@ impl AppState {
     fn sources_heading(&self) -> String {
         let langs: Vec<&String> = self.settings.source_langs.iter().filter(|l| *l != "all").collect();
         match langs.as_slice() {
-            [] => "All sources".into(),
+            [] => self.tr("All sources").into(),
             [one] => language_name(one),
-            _ => format!("{} sources", self.lang_label()),
+            _ => crate::i18n::interpolate(self.tr("{language} sources"), &[("language", &self.lang_label())]),
         }
     }
 
@@ -497,10 +497,10 @@ impl AppState {
         let name = self.source_by_id(ids[0]).map(|s| s.name.clone()).unwrap_or_default();
         if self.site_pinned(ids) {
             self.settings.pinned_sources.retain(|id| !ids.contains(id));
-            self.toast(format!("Unpinned {name}"));
+            self.toast(crate::i18n::interpolate(self.tr("Unpinned {name}"), &[("name", &name)]));
         } else {
             self.settings.pinned_sources.push(self.site_main(ids));
-            self.toast(format!("Pinned {name} to the top"));
+            self.toast(crate::i18n::interpolate(self.tr("Pinned {name} to the top"), &[("name", &name)]));
         }
         let _ = db.save_settings(&self.settings);
     }

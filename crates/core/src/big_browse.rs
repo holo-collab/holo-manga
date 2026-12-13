@@ -97,7 +97,7 @@ impl AppState {
     }
 
     pub(crate) fn bs_browse_hints(&self) -> Vec<(PadButton, &'static str)> {
-        vec![(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, "Search"), (PadButton::Y, "Extensions"), (PadButton::Menu, "Menu")]
+        vec![(PadButton::A, self.tr("Open")), (PadButton::B, self.tr("Back")), (PadButton::X, self.tr("Search")), (PadButton::Y, self.tr("Extensions")), (PadButton::Menu, self.tr("Menu"))]
     }
 
     pub(crate) fn bs_browse_scroll_room(&self) -> ScrollRoom {
@@ -123,7 +123,7 @@ impl AppState {
     /// A failed page's words, the normal page's: the headline, the one reason line and the button.
     pub fn bs_site_state_words(&self) -> Option<(String, String, &'static str)> {
         let (head, why) = self.browse_error_words()?;
-        Some((head, why, "Try again"))
+        Some((head, why, self.tr("Try again")))
     }
 
     /// The words searched on this site, when the page shows a search's results. They get a
@@ -256,13 +256,13 @@ impl AppState {
     }
 
     pub(crate) fn bs_site_hints(&self) -> Vec<(PadButton, &'static str)> {
-        let x = if self.bs_site_query().is_some() { "Edit search" } else { "Search" };
+        let x = if self.bs_site_query().is_some() { self.tr("Edit search") } else { self.tr("Search") };
         let a = match self.bs_site_phase() {
-            SitePhase::Failed => "Try again",
-            SitePhase::Empty => "Search",
-            _ => "Open",
+            SitePhase::Failed => self.tr("Try again"),
+            SitePhase::Empty => self.tr("Search"),
+            _ => self.tr("Open"),
         };
-        vec![(PadButton::A, a), (PadButton::B, "Back"), (PadButton::X, x), (PadButton::Y, "Options"), (PadButton::Menu, "Menu")]
+        vec![(PadButton::A, a), (PadButton::B, self.tr("Back")), (PadButton::X, x), (PadButton::Y, self.tr("Options")), (PadButton::Menu, self.tr("Menu"))]
     }
 
     /// The heading over a search's or filter's results: the words, and the site they were asked of.
@@ -274,12 +274,12 @@ impl AppState {
         }
         let site = self.active_source.as_ref().map(|s| s.name.as_str()).filter(|n| !n.is_empty());
         Some(match (q, filtered, site) {
-            (Some(q), true, Some(n)) => format!("Results for \u{201c}{q}\u{201d} on {n} · Filtered"),
-            (Some(q), true, None) => format!("Results for \u{201c}{q}\u{201d} · Filtered"),
-            (Some(q), false, Some(n)) => format!("Results for \u{201c}{q}\u{201d} on {n}"),
-            (Some(q), false, None) => format!("Results for \u{201c}{q}\u{201d}"),
-            (None, true, Some(n)) => format!("Filtered results on {n}"),
-            (None, true, None) => "Filtered results".to_string(),
+            (Some(q), true, Some(n)) => crate::i18n::interpolate(self.tr("Results for {query} on {site} · Filtered"), &[("query", q), ("site", n)]),
+            (Some(q), true, None) => crate::i18n::interpolate(self.tr("Results for {query} · Filtered"), &[("query", q)]),
+            (Some(q), false, Some(n)) => crate::i18n::interpolate(self.tr("Results for {query} on {site}"), &[("query", q), ("site", n)]),
+            (Some(q), false, None) => crate::i18n::interpolate(self.tr("Results for {query}"), &[("query", q)]),
+            (None, true, Some(n)) => crate::i18n::interpolate(self.tr("Filtered results on {site}"), &[("site", n)]),
+            (None, true, None) => self.tr("Filtered results").to_string(),
             (None, false, _) => unreachable!(),
         })
     }

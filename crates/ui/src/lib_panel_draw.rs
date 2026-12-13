@@ -85,7 +85,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
                 let active = LibraryDisplay::ALL.iter().position(|m| *m == st.settings.library_display).unwrap_or(0);
                 crate::parts::draw_segmented(gl, r, batch, pal, d, &seg.taps[..seg.n], &[st.tr("Compact"), st.tr("Comfort"), st.tr("List")], active);
             }
-            let cols = format!("{} per row", st.settings.library_columns);
+            let cols = manga_core::i18n::interpolate(st.tr("{n} per row"), &[("n", &st.settings.library_columns.to_string())]);
             rule(batch, p.rows[1]);
             label(r, batch, p.rows[1], st.tr("Grid columns"), ink, room - 90.0 * d);
             let vw = r.measure(&cols, pal.px(Role::RowValue, d), 120.0 * d, pal.weight(Role::RowValue));

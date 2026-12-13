@@ -9,18 +9,32 @@ ROOT = Path(__file__).resolve().parents[1]
 BUNDLED = ROOT / "translations"
 
 
+def rust_literal(literal):
+    # Rust writes Unicode escapes with braces, JSON uses literal characters.
+    return json.loads(re.sub(r'\\u\{([0-9a-fA-F]{1,6})\}',
+                             lambda m: json.dumps(chr(int(m[1], 16)))[1:-1], literal))
+
+
 def template():
     core = ROOT / "crates/core/src"
     keys = set()
-    for src in (core, ROOT / "crates/ui/src", ROOT / "crates/desktop/src", ROOT / "crates/ios/src"):
-        for path in src.glob("*.rs"):
-            if "tests" not in path.name:
-                source = path.read_text(encoding="utf8")
-                if path.name == "i18n.rs":
-                    source = source.split("#[cfg(test)]", 1)[0]
-                keys.update(re.findall(r'\.tr\("([^"\n]+)"\)', source))
-    android = ROOT / "android/app/src/main/java/dev/mangareader/app/MainActivity.kt"
-    keys.update(re.findall(r'uiText\("([^"]+)"\)', android.read_text(encoding="utf8")))
+    # Literal call sites can span lines or contain escaped quotes. Only collect
+    # explicitly marked strings, never extension content or arbitrary diagnostics.
+    for src in (core, ROOT / "crates/ui/src", ROOT / "crates/desktop/src", ROOT / "crates/ios/src", ROOT / "crates/app/src"):
+        for path in src.rglob("*.rs"):
+            if "tests" in path.name:
+                continue
+            source = path.read_text(encoding="utf8")
+            if path.name == "i18n.rs":
+                source = source.split("#[cfg(test)]", 1)[0]
+            keys.update(rust_literal(literal) for literal in re.findall(
+                r'(?:\.tr\s*\(|i18n::translate\(\s*[^,]+,)\s*("(?:[^"\\\n]|\\.)*")\s*,?\s*\)', source))
+    android = ROOT / "android/app/src/main/java"
+    for path in android.rglob("*.kt"):
+        keys.update(json.loads(literal) for literal in re.findall(
+            r'\buiText\(\s*("(?:[^"\\\n]|\\.)*")\s*\)', path.read_text(encoding="utf8")))
+    ios = (ROOT / "tools/bundle-ios.sh").read_text(encoding="utf8")
+    keys.update(re.findall(r'<key>NSFaceIDUsageDescription</key><string>([^<]+)</string>', ios))
     web = ROOT / "crates/ios/csrc/web.m"
     keys.update(re.findall(r'messages\[@"([^"]+)"\]', web.read_text(encoding="utf8")))
     # These labels are selected by an enum or constant before lookup.

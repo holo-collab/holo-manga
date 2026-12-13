@@ -1471,11 +1471,13 @@ impl App {
         let data = data_dir();
         if !rtx_files::ready(&data) {
             // Nothing is downloaded behind the person's back: the video plays without RTX.
-            self.state.toast(if self.rtx_getting {
-                "NVIDIA's RTX video files are still downloading, so this plays without RTX".to_string()
+            let message = if self.rtx_getting {
+                self.state.tr("NVIDIA's RTX video files are still downloading, so this plays without RTX").to_string()
             } else {
-                format!("{} This plays without RTX", manga_core::addons::Addon::NvidiaRtx.needs_line())
-            });
+                let addon = manga_core::addons::Addon::NvidiaRtx.needs_line();
+                self.state.tr("{addon} This plays without RTX").replace("{addon}", &addon)
+            };
+            self.state.toast(message);
             return None;
         }
         Some(rtx_files::libs(&data))
@@ -1819,7 +1821,8 @@ impl App {
             }
             Msg::Repo(url, Err(e)) => {
                 st.on_setup_repo_loaded(&url, Some(e.to_string()));
-                st.toast(format!("Repo error: {e}"));
+                let message = st.tr("Repo error: {error}").replace("{error}", &e.to_string());
+                st.toast(message);
             }
             Msg::RepoMeta(url, text) => st.on_repo_meta(&url, &text, db),
             Msg::Installed { pkg, ok, msg } => st.on_extension_installed(&pkg, ok, &msg),
@@ -1831,7 +1834,18 @@ impl App {
             Msg::Removed { pkg, ok, msg } => st.on_extension_removed(&pkg, ok, &msg),
             Msg::Filters { source_id, json } => st.on_source_filters_loaded(source_id, &json),
             Msg::Videos { json, err } => st.on_videos_loaded(&json, &err),
-            Msg::Toast(t) => st.toast(t),
+            Msg::Toast(t) => {
+                let t = match t.as_str() {
+                    "NVIDIA's RTX files are in use by the video player. Close Holo Manga, open it again, then delete them from Add-ons." =>
+                        st.tr("NVIDIA's RTX files are in use by the video player. Close Holo Manga, open it again, then delete them from Add-ons.").to_string(),
+                    _ => if let Some(e) = t.strip_prefix("Couldn't change the setting: ") {
+                        manga_core::i18n::interpolate(st.tr("Couldn't change the setting: {error}"), &[("error", e)])
+                    } else {
+                        t
+                    },
+                };
+                st.toast(t)
+            },
             Msg::ReduceMotion(on) => st.set_system_reduced(on),
             // Controller events are taken in `user_event` before this.
             Msg::Pad(_) => {}

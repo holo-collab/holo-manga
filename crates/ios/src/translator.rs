@@ -65,7 +65,7 @@ impl Translator {
             AppCmd::SetTranslateKey { key } => {
                 if let Err(e) = worker::save_key(&self.data, &key.0) {
                     log::error!("couldn't save the service key: {e}");
-                    (self.send)(Msg::Toast("Couldn't save the key".into()));
+                    (self.send)(Msg::Toast(state.tr("Couldn't save the key").into()));
                 }
                 if !state.settings.translate_kind.is_empty() {
                     self.worker.send(Job::Remember(service(state)));

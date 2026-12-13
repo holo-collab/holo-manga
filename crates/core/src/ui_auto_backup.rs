@@ -113,7 +113,7 @@ impl AppState {
         }
         self.settings.auto_backup_folder = folder;
         let _ = db.save_settings(&self.settings);
-        self.toast(format!("Backups go to {}", backup_folder_label(&self.settings.auto_backup_folder)));
+        self.toast(crate::i18n::interpolate(self.tr("Backups go to {folder}"), &[("folder", &backup_folder_label(&self.settings.auto_backup_folder))]));
         self.announce_auto_backup();
     }
 
@@ -142,7 +142,7 @@ impl AppState {
                     let _ = std::fs::remove_file(dir.join(old));
                 }
             }
-            Err(e) => self.toast(format!("Automatic backup failed: {e}")),
+            Err(e) => self.toast(crate::i18n::interpolate(self.tr("Automatic backup failed: {error}"), &[("error", &e.to_string())])),
         }
     }
 }

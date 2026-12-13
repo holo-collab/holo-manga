@@ -1020,16 +1020,19 @@ impl AppState {
         if holo_track::self_hosted(tracker) {
             // No search to stay open: a person who asked from the sheet is told; a library check is quiet.
             if self.tracking.sheet.as_ref().is_some_and(|s| s.manga_id == manga_id) {
-                self.toast(format!("Could not link: {why}"));
+                self.toast(crate::i18n::interpolate(self.tr("Could not link: {why}"), &[("why", &why)]));
             }
             return;
         }
-        let Some(s) = self.tracking.search.as_mut() else { return };
+        let Some(s) = self.tracking.search.as_ref() else { return };
         if s.manga_id != manga_id || s.tracker != tracker {
             return;
         }
-        s.looking = false;
-        s.failed = Some(format!("Could not link: {why}"));
+        let failed = crate::i18n::interpolate(self.tr("Could not link: {why}"), &[("why", &why)]);
+        if let Some(s) = self.tracking.search.as_mut() {
+            s.looking = false;
+            s.failed = Some(failed);
+        }
         self.rebuild_tracking_search();
     }
 
@@ -1171,7 +1174,7 @@ impl AppState {
                     let mut r = TrackingRow::sentence(format!("Could not search: {why}"));
                     r.error = true;
                     rows.push(r);
-                    rows.push(TrackingRow::button("Try again", TrackingAct::Retry));
+                    rows.push(TrackingRow::button(self.tr("Try again"), TrackingAct::Retry));
                 }
                 Some(Ok(list)) if list.is_empty() => rows.push(TrackingRow::sentence("Nothing found")),
                 Some(Ok(list)) => {

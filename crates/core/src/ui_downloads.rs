@@ -281,7 +281,7 @@ impl AppState {
         let Some(j) = self.download_jobs.get(i) else { return String::new() };
         match &j.state {
             DlState::Running => match self.downloading_chapters.get(&j.chapter.id) {
-                Some(&(done, total)) if j.manga.kind == 1 && (done, total) != (0, 0) => Self::episode_download_text(done, total).1,
+                Some(&(done, total)) if j.manga.kind == 1 && (done, total) != (0, 0) => self.episode_download_text_tr(done, total).1,
                 Some(&(done, total)) if total > 0 => self.tr("{done} of {total} pages").replace("{done}", &done.to_string()).replace("{total}", &total.to_string()),
                 _ => self.tr("Waiting").into(),
             },
@@ -307,14 +307,14 @@ impl AppState {
         let _ = write!(out, "{} · ", j.chapter.name);
         match &j.state {
             DlState::Running => match self.downloading_chapters.get(&j.chapter.id) {
-                Some(&(done, total)) if j.manga.kind == 1 && (done, total) != (0, 0) => out.push_str(&Self::episode_download_text(done, total).1),
+                Some(&(done, total)) if j.manga.kind == 1 && (done, total) != (0, 0) => out.push_str(&self.episode_download_text_tr(done, total).1),
                 Some(&(done, total)) if total > 0 => {
                     out.push_str(&self.tr("{done} of {total} pages").replace("{done}", &done.to_string()).replace("{total}", &total.to_string()));
                 }
-                _ => out.push_str("Waiting"),
+                _ => out.push_str(self.tr("Waiting")),
             },
             DlState::Failed(e) => out.push_str(e.trim_end_matches('.')),
-            DlState::Finished => out.push_str("Downloaded"),
+            DlState::Finished => out.push_str(self.tr("Downloaded")),
         }
     }
 

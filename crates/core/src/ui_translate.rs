@@ -353,7 +353,7 @@ impl AppState {
         if ok {
             self.toast(self.tr("The translation service works"));
         } else {
-            self.toast(format!("Connection failed: {message}"));
+            self.toast(crate::i18n::interpolate(self.tr("Connection failed: {message}"), &[("message", &message)]));
         }
     }
 
@@ -368,7 +368,7 @@ impl AppState {
     pub fn toggle_show_translated(&mut self, db: &MangaDb) {
         self.settings.show_translated = !self.settings.show_translated;
         let _ = db.save_settings(&self.settings);
-        self.toast(if self.settings.show_translated { "Showing translated pages" } else { "Showing the original pages" });
+        self.toast(if self.settings.show_translated { self.tr("Showing translated pages") } else { self.tr("Showing the original pages") });
         self.reload_open_download();
     }
 
@@ -427,7 +427,7 @@ impl AppState {
         let armed = force || self.translate_armed.is_some_and(|(id, t)| id == ch.id && now_ms.saturating_sub(t) <= 4_000);
         if self.translate_jobs.contains_key(&ch.id) {
             if force {
-                self.toast(format!("{} is already being translated", ch.name));
+                self.toast(crate::i18n::interpolate(self.tr("{name} is already being translated"), &[("name", &ch.name)]));
                 return;
             }
             if armed {
@@ -436,12 +436,17 @@ impl AppState {
             }
             self.translate_armed = Some((ch.id, now_ms));
             let what = match self.translating.get(&ch.id) {
-                Some(&(done, total)) if total > 0 => format!("Translating {} ({done}/{total})", ch.name),
-                Some(_) => format!("Translating {}", ch.name),
-                None if self.downloading_chapters.contains_key(&ch.id) => format!("{} translates after its download", ch.name),
-                None => format!("{} translates after sharpening", ch.name),
+                Some(&(done, total)) if total > 0 => crate::i18n::interpolate(
+                    self.tr("Translating {name} ({done}/{total})"),
+                    &[("name", &ch.name), ("done", &done.to_string()), ("total", &total.to_string())],
+                ),
+                Some(_) => crate::i18n::interpolate(self.tr("Translating {name}"), &[("name", &ch.name)]),
+                None if self.downloading_chapters.contains_key(&ch.id) => {
+                    crate::i18n::interpolate(self.tr("{name} translates after its download"), &[("name", &ch.name)])
+                }
+                None => crate::i18n::interpolate(self.tr("{name} translates after sharpening"), &[("name", &ch.name)]),
             };
-            self.toast(format!("{what} · tap again to cancel"));
+            self.toast(crate::i18n::interpolate(self.tr("{what} · tap again to cancel"), &[("what", &what)]));
             return;
         }
         if let Err(why) = self.translate_ready() {
@@ -485,13 +490,13 @@ impl AppState {
                 return;
             }
             self.translate_after.insert(ch.id);
-            self.toast(format!("Downloading {}, then translating it", ch.name));
+            self.toast(crate::i18n::interpolate(self.tr("Downloading {name}, then translating it"), &[("name", &ch.name)]));
         } else if self.sharpening_chapters.contains(&ch.id) {
             self.translate_after.insert(ch.id);
-            self.toast(format!("{} translates after sharpening", ch.name));
+            self.toast(crate::i18n::interpolate(self.tr("{name} translates after sharpening"), &[("name", &ch.name)]));
         } else {
             self.start_translate(ch.id);
-            self.toast(format!("Translating {}...", ch.name));
+            self.toast(crate::i18n::interpolate(self.tr("Translating {name}..."), &[("name", &ch.name)]));
         }
     }
 
@@ -540,8 +545,8 @@ impl AppState {
             job.started = true;
         }
         if total > 0 {
-            let title = format!("Translating {}", self.notice_title(chapter_id));
-            self.translate_notice(chapter_id, title, format!("Page {done} of {total}"), true);
+            let title = crate::i18n::interpolate(self.tr("Translating {title}"), &[("title", &self.notice_title(chapter_id))]);
+            self.translate_notice(chapter_id, title, crate::i18n::interpolate(self.tr("Page {done} of {total}"), &[("done", &done.to_string()), ("total", &total.to_string())]), true);
         }
     }
 
@@ -558,14 +563,14 @@ impl AppState {
         match error {
             Some(_) if !was_running => {}
             Some(e) => {
-                self.toast(format!("Translation stopped: {e}"));
-                let title = format!("Translation failed: {}", job.title);
-                self.translate_notice(chapter_id, title, format!("{e} · tap to see what happened"), false);
+                self.toast(crate::i18n::interpolate(self.tr("Translation stopped: {error}"), &[("error", &e)]));
+                let title = crate::i18n::interpolate(self.tr("Translation failed: {title}"), &[("title", &job.title)]);
+                self.translate_notice(chapter_id, title, crate::i18n::interpolate(self.tr("{error} · tap to see what happened"), &[("error", &e)]), false);
             }
             None => {
-                self.toast(format!("Chapter translated · {translated} speech boxes"));
-                let title = format!("Translated: {}", job.title);
-                self.translate_notice(chapter_id, title, format!("{translated} speech boxes lettered"), false);
+                self.toast(crate::i18n::interpolate(self.tr("Chapter translated · {n} speech boxes"), &[("n", &translated.to_string())]));
+                let title = crate::i18n::interpolate(self.tr("Translated: {title}"), &[("title", &job.title)]);
+                self.translate_notice(chapter_id, title, crate::i18n::interpolate(self.tr("{n} speech boxes lettered"), &[("n", &translated.to_string())]), false);
             }
         }
         if job.sharpen_after {

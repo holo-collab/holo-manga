@@ -240,14 +240,14 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
                 if !buf.is_empty() {
                     buf.push_str(" · ");
                 }
-                status.write_words(&mut buf);
+                status.write_words_tr(st, &mut buf);
             }
             if let Some(frac) = AppState::episode_progress(ch) {
                 let _ = frac;
                 if !buf.is_empty() {
                     buf.push_str(" · ");
                 }
-                let _ = write!(buf, "Stopped at {} of {}", crate::draw_ui::fmt_ms(ch.position_ms), crate::draw_ui::fmt_ms(ch.duration_ms));
+                buf.push_str(&manga_core::i18n::interpolate(st.tr("Stopped at {pos} of {total}"), &[("pos", &crate::draw_ui::fmt_ms(ch.position_ms)), ("total", &crate::draw_ui::fmt_ms(ch.duration_ms))]));
             }
             let name_ink = if ch.read { sub } else { ink };
             // Alone, the name sits in the middle of the row (the end mark is centred on the same line).

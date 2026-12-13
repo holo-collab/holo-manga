@@ -23,20 +23,25 @@ class TranslateNotifier(private val activity: Activity) {
     private var asked = false
 
     init {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            nm.createNotificationChannel(
-                NotificationChannel(CH_RUNNING, "Translation progress", NotificationManager.IMPORTANCE_LOW).apply {
-                    setShowBadge(false)
-                },
-            )
-            nm.createNotificationChannel(
-                NotificationChannel(CH_RESULT, "Translation results", NotificationManager.IMPORTANCE_DEFAULT),
-            )
-        }
+        UiMessages.restore(activity)
+        refreshChannels()
         // A new process has nothing running: drop progress bars left behind
         // when the app was closed in the middle of a translation.
         runCatching {
             nm.activeNotifications.filter { it.notification.channelId == CH_RUNNING }.forEach { nm.cancel(it.id) }
+        }
+    }
+
+    fun refreshChannels() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            nm.createNotificationChannel(
+                NotificationChannel(CH_RUNNING, uiText("Translation progress"), NotificationManager.IMPORTANCE_LOW).apply {
+                    setShowBadge(false)
+                },
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(CH_RESULT, uiText("Translation results"), NotificationManager.IMPORTANCE_DEFAULT),
+            )
         }
     }
 

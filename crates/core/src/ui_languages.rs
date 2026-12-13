@@ -186,8 +186,8 @@ impl AppState {
     pub fn lang_label(&self) -> String {
         let langs: Vec<&String> = self.settings.source_langs.iter().filter(|l| *l != "all").collect();
         match langs.as_slice() {
-            [] if self.settings.source_langs.is_empty() => "All".into(),
-            [] => "Multi".into(),
+            [] if self.settings.source_langs.is_empty() => self.tr("All").into(),
+            [] => self.tr("Multi").into(),
             [one] => one.to_ascii_uppercase(),
             [first, rest @ ..] => format!("{} +{}", first.to_ascii_uppercase(), rest.len()),
         }
@@ -195,7 +195,7 @@ impl AppState {
 
     /// "Language: …" as the chips show it.
     pub fn lang_chip_text(&self) -> String {
-        format!("Language: {}", self.lang_label())
+        crate::i18n::interpolate(self.tr("Language: {languages}"), &[("languages", &self.lang_label())])
     }
 
     /// About how wide (dp) the language chip is with text `em` dp tall: the chips are

@@ -69,14 +69,13 @@ import javax.crypto.spec.GCMParameterSpec
  * - Built-in Cloudflare WebView solver sharing CookieManager with OkHttp
  */
 class MainActivity : Activity() {
-    // Replaced atomically by the Rust worker when the effective language changes.
-    @Volatile private var uiMessages = org.json.JSONObject()
-
     fun onUiMessages(json: String) {
-        uiMessages = org.json.JSONObject(json)
+        UiMessages.update(this, json)
+        main.post {
+            libraryNotifier.refreshChannels()
+            translateNotifier.refreshChannels()
+        }
     }
-
-    private fun uiText(english: String) = uiMessages.optString(english, english)
 
     companion object {
         const val PIP_ACTION = "dev.mangareader.app.PIP_ACTION"
@@ -88,7 +87,6 @@ class MainActivity : Activity() {
         }
         private const val GLOBAL_SEARCH_LIMIT_S = 20L
         private const val EPISODE_STEP_S = 10L
-        private const val NO_ANSWER = "The site did not answer. Try again."
         private const val REQ_PICK_FOLDER = 301
         private const val REQ_RESTORE_BACKUP = 302
         private const val REQ_CREATE_BACKUP = 303
@@ -743,7 +741,7 @@ class MainActivity : Activity() {
                             main.post { showRestoreDestinationDialog(tmp.absolutePath) }
                         }
                     } catch (t: Throwable) {
-                        nativeToast("Restore failed: ${t.message}")
+                        nativeToast(uiText("Restore failed: {error}").replace("{error}", t.message.orEmpty()))
                     }
                 }
             }
@@ -1059,7 +1057,7 @@ class MainActivity : Activity() {
 
     fun onFetchVideos(sourceId: Long, episodeUrl: String) {
         openPool.execute {
-            val (json, err) = withPatience("Loading the episode's servers", Pair("[]", NO_ANSWER), TorrentioRoute.videosWaitS(sourceId, EPISODE_STEP_S)) {
+            val (json, err) = withPatience("Loading the episode's servers", Pair("[]", uiText("The site did not answer. Try again.")), TorrentioRoute.videosWaitS(sourceId, EPISODE_STEP_S)) {
                 extHost.fetchVideos(sourceId, episodeUrl)
             }
             nativeVideosLoaded(json, err)
@@ -1068,7 +1066,7 @@ class MainActivity : Activity() {
 
     fun onResolveVideo(token: String) {
         openPool.execute {
-            val (json, err) = withPatience("Getting the video address", Pair("{}", NO_ANSWER), TorrentioRoute.resolveWaitS(token, EPISODE_STEP_S)) {
+            val (json, err) = withPatience("Getting the video address", Pair("{}", uiText("The site did not answer. Try again.")), TorrentioRoute.resolveWaitS(token, EPISODE_STEP_S)) {
                 extHost.resolveVideo(token)
             }
             nativeVideoResolved(token, json, err)
@@ -1170,7 +1168,7 @@ class MainActivity : Activity() {
 
     fun onLoadHoster(token: String) {
         openPool.execute {
-            val (json, err) = withPatience("Loading a server", Pair("[]", NO_ANSWER)) { extHost.loadHoster(token) }
+            val (json, err) = withPatience("Loading a server", Pair("[]", uiText("The site did not answer. Try again."))) { extHost.loadHoster(token) }
             nativeHosterLoaded(token, json, err)
         }
     }
@@ -1415,9 +1413,9 @@ class MainActivity : Activity() {
                 j to e
             } catch (_: java.util.concurrent.TimeoutException) {
                 job.cancel(true)
-                "[]" to "Timed out after $GLOBAL_SEARCH_LIMIT_S s"
+                "[]" to uiText("Timed out after {seconds} s").replace("{seconds}", GLOBAL_SEARCH_LIMIT_S.toString())
             } catch (t: Throwable) {
-                "[]" to (t.cause?.message ?: t.message ?: "Search failed")
+                "[]" to (t.cause?.message ?: t.message ?: uiText("Search failed"))
             }
             nativeGlobalSearchLoaded(sourceId, query, json, err)
         }
@@ -1484,7 +1482,7 @@ class MainActivity : Activity() {
             )
             val btns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             val bCopy = TextView(this).apply {
-                text = "COPY ALL"
+                text = uiText("COPY ALL")
                 gravity = Gravity.CENTER
                 setTextColor(Color.parseColor("#33B5E5"))
                 textSize = 13.5f
@@ -1496,7 +1494,7 @@ class MainActivity : Activity() {
                 }
             }
             val bClose = TextView(this).apply {
-                text = "CLOSE"
+                text = uiText("CLOSE")
                 gravity = Gravity.CENTER
                 setTextColor(Color.parseColor("#CCCCCC"))
                 textSize = 13.5f
@@ -1706,7 +1704,7 @@ class MainActivity : Activity() {
                 }
                 src.delete()
             } catch (t: Throwable) {
-                nativeToast("Failed saving backup: ${t.message}")
+                nativeToast(uiText("Failed saving backup: {error}").replace("{error}", t.message.orEmpty()))
             }
         }
     }
@@ -2250,24 +2248,24 @@ class MainActivity : Activity() {
 
     private fun showRestoreDestinationDialog(tmpPath: String) {
         val msg = TextView(this).apply {
-            text = "Where should the titles in this backup go?"
+            text = uiText("Where should the titles in this backup go?")
             setTextColor(Color.parseColor("#D8D8D8"))
             textSize = 14f
         }
         val ref = arrayOfNulls<Dialog>(1)
         ref[0] = showHoloDialog(
-            "Restore backup",
+            uiText("Restore backup"),
             listOf(msg),
             listOf(
-                Triple("Cancel", Color.parseColor("#AAAAAA")) { ref[0]?.dismiss() },
-                Triple("My library", Color.parseColor("#33B5E5")) {
+                Triple(uiText("Cancel"), Color.parseColor("#AAAAAA")) { ref[0]?.dismiss() },
+                Triple(uiText("My library"), Color.parseColor("#33B5E5")) {
                     ref[0]?.dismiss()
                     ioPool.execute {
                         nativeToast(uiText("Restoring into your library..."))
                         nativeRestoreBackup(tmpPath, false)
                     }
                 },
-                Triple("Private", Color.parseColor("#99CC00")) {
+                Triple(uiText("Private"), Color.parseColor("#99CC00")) {
                     ref[0]?.dismiss()
                     ioPool.execute {
                         nativeRestoreBackup(tmpPath, true)

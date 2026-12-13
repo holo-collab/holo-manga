@@ -170,7 +170,7 @@ impl AppState {
                 let Some(m) = self.reader.as_ref().map(|r| r.mode) else { return };
                 self.settings.default_reader_mode = m;
                 let _ = db.save_settings(&self.settings);
-                self.toast(format!("New series now open in {}", m.label()));
+                self.toast(crate::i18n::interpolate(self.tr("New series now open in {mode}"), &[("mode", self.tr(m.label()))]));
             }
             SheetRow::Sharpen => self.toggle_npu_upscale(db),
             SheetRow::KeepAwake => {

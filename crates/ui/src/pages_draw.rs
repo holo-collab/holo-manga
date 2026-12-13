@@ -159,8 +159,9 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                         glass::draw_note(gl, r, batch, pal, d, left, y, cw, &note, Some(draw_clock));
                     } else {
                         line.clear();
-                        let head = note.strip_suffix(" · pull down to check now").unwrap_or(&note);
-                        let _ = write!(line, "{head} · pull to check");
+                        let suffix = format!(" · {}", st.tr("pull down to check now"));
+                        let head = note.strip_suffix(&suffix).unwrap_or(&note);
+                        let _ = write!(line, "{head} · {}", st.tr("pull to check"));
                         if r.measure(&line, em, 4000.0 * d, pal.weight(Role::Footer)) > room {
                             line.clear();
                             line.push_str(head);

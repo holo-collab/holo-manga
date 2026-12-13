@@ -93,6 +93,16 @@ pub fn titles_label(n: usize) -> String {
     if n == 1 { "1 title".into() } else { format!("{n} titles") }
 }
 
+impl AppState {
+    pub fn titles_label_tr(&self, n: usize) -> String {
+        if n == 1 {
+            self.tr("1 title").into()
+        } else {
+            crate::i18n::interpolate(self.tr("{n} titles"), &[("n", &n.to_string())])
+        }
+    }
+}
+
 /// What the button on a message does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ToastAction {
@@ -2875,7 +2885,8 @@ impl AppState {
         self.private_library.clear();
         self.private_count = db.count_private_library(self.kind());
         self.scroll_y = 0.0;
-        self.toast(format!("Removed {} from the private library", titles_label(removed)));
+        let titles = self.titles_label_tr(removed);
+        self.toast(crate::i18n::interpolate(self.tr("Removed {titles} from the private library"), &[("titles", &titles)]));
     }
 
     pub fn lock_private_library(&mut self, db: &MangaDb) {
@@ -3242,7 +3253,7 @@ impl AppState {
                 self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
             }
         }
-        self.toast(format!("Installing {n} missing extensions..."));
+        self.toast(self.tr("Installing {n} missing extensions...").replace("{n}", &n.to_string()));
     }
 
     pub fn filtered_repo_extensions(&self) -> Vec<RepoExtension> {
@@ -3753,7 +3764,7 @@ impl AppState {
             label: label.to_string(),
             text: clean.to_string(),
         });
-        self.toast(format!("Copied {label}"));
+        self.toast(self.tr("Copied {label}").replace("{label}", &label));
     }
 
     pub fn open_detail_select_text(&mut self) {
@@ -5658,7 +5669,7 @@ impl AppState {
         }) {
             if let Some(err) = error {
                 self.migrate_confirm = None;
-                self.toast(format!("Could not check the new source. {}", plain_module_error(&err)));
+                self.toast(self.tr("Could not check the new source. {error}").replace("{error}", &plain_module_error(&err)));
                 return;
             }
             if chapters.is_empty() {
@@ -5807,7 +5818,7 @@ impl AppState {
             }
             self.private_count = db.count_private_library(self.kind());
             self.refresh_secure_screen();
-            self.toast(if next { "Added to Library" } else { "Removed from Library" });
+            self.toast(if next { self.tr("Added to Library") } else { self.tr("Removed from Library") });
             if next {
                 self.tracking_after_library_add(id, db);
             }
@@ -6714,7 +6725,7 @@ impl AppState {
         self.track_download(&m, ch);
         if m.kind == 1 {
             self.cmds.push(self.episode_download_cmd(m.source_id, m.id, ch));
-            self.toast(format!("Downloading {}...", ch.name));
+            self.toast(self.tr("Downloading {name}...").replace("{name}", &ch.name));
             return;
         }
         self.cmds.push(AppCmd::DownloadChapter {
@@ -6724,7 +6735,7 @@ impl AppState {
             chapter_url: ch.url.clone(),
             chapter_name: ch.name.clone(),
         });
-        self.toast(format!("Downloading {}...", ch.name));
+        self.toast(self.tr("Downloading {name}...").replace("{name}", &ch.name));
     }
 
     /// Downloads the next `limit` unread chapters (oldest first) that aren't downloaded yet.
@@ -6752,7 +6763,7 @@ impl AppState {
             .take(limit)
             .collect();
         if targets.is_empty() {
-            self.toast(if anime { "No unwatched episodes left to download" } else { "No unread chapters left to download" });
+            self.toast(if anime { self.tr("No unwatched episodes left to download") } else { self.tr("No unread chapters left to download") });
             return;
         }
         let n = targets.len();
@@ -6763,7 +6774,7 @@ impl AppState {
                 self.track_download(&m, ch);
                 self.cmds.push(self.episode_download_cmd(source_id, manga_id, ch));
             }
-            self.toast(if n == 1 { "Downloading 1 unwatched episode...".to_string() } else { format!("Downloading {n} unwatched episodes...") });
+            self.toast(if n == 1 { self.tr("Downloading 1 unwatched episode...").to_string() } else { self.tr("Downloading {n} unwatched episodes...").replace("{n}", &n.to_string()) });
             return;
         }
         let m = self.detail_manga.clone().unwrap_or_default();
@@ -6778,7 +6789,7 @@ impl AppState {
                 chapter_name: ch.name,
             });
         }
-        self.toast(if n == 1 { "Downloading 1 unread chapter...".to_string() } else { format!("Downloading {n} unread chapters...") });
+        self.toast(if n == 1 { self.tr("Downloading 1 unread chapter...").to_string() } else { self.tr("Downloading {n} unread chapters...").replace("{n}", &n.to_string()) });
     }
 
     pub fn delete_chapter_download(&mut self, ch: &ChapterItem, db: &MangaDb) {
@@ -6806,7 +6817,7 @@ impl AppState {
             }
         }
         self.downloaded_manga_ids = db.list_downloaded_manga_ids();
-        self.toast(format!("Deleted download: {}", ch.name));
+        self.toast(self.tr("Deleted download: {name}").replace("{name}", &ch.name));
     }
 
     fn episode_download_cmd(&self, source_id: i64, manga_id: i64, ch: &ChapterItem) -> AppCmd {
@@ -6838,6 +6849,25 @@ impl AppState {
         }
     }
 
+    pub fn episode_download_text_tr(&self, done_kb: i32, total_kb: i32) -> (String, String) {
+        let mb = |kb: i32| (kb.max(0) as f64 / 1024.0).round() as i64;
+        let done_mb = mb(done_kb).to_string();
+        if total_kb < 0 {
+            let pct = (done_kb.max(0) as f64 * 100.0 / -(total_kb as f64)).floor().min(100.0) as i64;
+            (format!("{pct}%"), crate::i18n::interpolate(self.tr("Downloading · {mb} MB"), &[("mb", &done_mb)]))
+        } else if total_kb > 0 {
+            let pct = (done_kb.max(0) as f64 * 100.0 / total_kb as f64).floor().min(100.0) as i64;
+            (
+                format!("{pct}%"),
+                crate::i18n::interpolate(self.tr("Downloading · {done} of {total} MB"), &[("done", &done_mb), ("total", &mb(total_kb).to_string())]),
+            )
+        } else if done_kb > 0 {
+            ("...".into(), crate::i18n::interpolate(self.tr("Downloading · {mb} MB"), &[("mb", &done_mb)]))
+        } else {
+            ("...".into(), self.tr("Downloading").into())
+        }
+    }
+
     /// The download button at the end of a chapter / episode row: download, delete, or
     /// for a running download show its progress, and cancel it on a second tap within 4 s.
     pub fn on_download_button(&mut self, ch: &ChapterItem, db: &MangaDb, now_ms: u64) {
@@ -6860,13 +6890,13 @@ impl AppState {
         }
         self.download_cancel_armed = Some((ch.id, now_ms));
         let progress = if self.detail_manga.as_ref().is_some_and(|m| m.kind == 1) {
-            format!("{}: {}", ch.name, Self::episode_download_text(done, total).1)
+            format!("{}: {}", ch.name, self.episode_download_text_tr(done, total).1)
         } else if total > 0 {
-            format!("Downloading {} ({done}/{total})", ch.name)
+            crate::i18n::interpolate(self.tr("Downloading {name} ({done}/{total})"), &[("name", &ch.name), ("done", &done.to_string()), ("total", &total.to_string())])
         } else {
-            format!("Downloading {}", ch.name)
+            crate::i18n::interpolate(self.tr("Downloading {name}"), &[("name", &ch.name)])
         };
-        self.toast(format!("{progress} · tap again to cancel"));
+        self.toast(self.tr("{progress} · tap again to cancel").replace("{progress}", &progress));
     }
 
     pub fn cancel_download(&mut self, chapter_id: i64, db: &MangaDb) {
@@ -6898,7 +6928,7 @@ impl AppState {
                 return; // cancelled: the user already saw "Download cancelled"
             }
             self.download_ended(chapter_id, Some(Err(err.clone())));
-            self.toast(format!("Download failed: {err}. See More > Downloads"));
+            self.toast(self.tr("Download failed: {error}. See More > Downloads").replace("{error}", &err));
             return;
         }
         self.download_ended(chapter_id, Some(Ok(())));
@@ -6945,15 +6975,15 @@ impl AppState {
             self.toast(self.tr("Sharpening pages"));
             return;
         }
-        self.toast(if anime { "Episode downloaded for offline viewing" } else { "Chapter downloaded for offline reading" });
+        self.toast(if anime { self.tr("Episode downloaded for offline viewing") } else { self.tr("Chapter downloaded for offline reading") });
     }
 
     /// A downloaded chapter finished sharpening (`pages` changed), or stopped with `error`.
     pub fn on_chapter_sharpened(&mut self, chapter_id: i64, pages: usize, error: Option<String>) {
         self.sharpening_chapters.remove(&chapter_id);
         match error {
-            None => self.toast(format!("Sharpened {pages} pages")),
-            Some(e) => self.toast(format!("Sharpening stopped: {e}")),
+            None => self.toast(self.tr("Sharpened {pages} pages").replace("{pages}", &pages.to_string())),
+            Some(e) => self.toast(self.tr("Sharpening stopped: {error}").replace("{error}", &e)),
         }
         if self.translate_after.contains(&chapter_id) {
             self.start_translate(chapter_id);
@@ -9405,7 +9435,7 @@ impl AppState {
                             self.reload_private_library(db);
                         }
                         self.private_count = db.count_private_library(self.kind());
-                        self.toast(format!("Migrated \"{}\" ({} chapters)", migrated.title, chapters.len()));
+                        self.toast(crate::i18n::interpolate(self.tr("Migrated \"{title}\" ({n} chapters)"), &[("title", &migrated.title), ("n", &chapters.len().to_string())]));
                         self.handle_back(db);
                         // The page behind the search was the old title's: it shows the one that is there now.
                         if self.screen == Screen::MangaDetail && self.detail_manga.as_ref().is_some_and(|d| d.id == mc.old_manga.id) {
@@ -9414,7 +9444,7 @@ impl AppState {
                             self.chapter_selection = None;
                         }
                     }
-                    Err(e) => self.toast(format!("Migration error: {e}")),
+                    Err(e) => self.toast(crate::i18n::interpolate(self.tr("Migration error: {error}"), &[("error", &e.to_string())])),
                 }
             }
         }
@@ -9544,7 +9574,10 @@ impl AppState {
                 if hit.contains(x, rel_y) {
                     self.tap_repo_extension(ext);
                 } else {
-                    self.toast(format!("{} · v{} · {}. Tap Install to add it.", ext.name, ext.version, language_name(&ext.lang)));
+                    self.toast(crate::i18n::interpolate(
+                        self.tr("{name} · v{version} · {lang}. Tap Install to add it."),
+                        &[("name", &ext.name), ("version", &ext.version), ("lang", &language_name(&ext.lang))],
+                    ));
                 }
                 return;
             }
@@ -9653,9 +9686,9 @@ impl AppState {
                 self.settings.auto_dual_page = !self.settings.auto_dual_page;
                 let _ = db.save_settings(&self.settings);
                 self.toast(if self.settings.auto_dual_page {
-                    "Two pages side by side on a wide screen"
+                    self.tr("Two pages side by side on a wide screen")
                 } else {
-                    "One page at a time"
+                    self.tr("One page at a time")
                 });
             }
             2 => {
@@ -9668,12 +9701,12 @@ impl AppState {
             4 => self.cycle_page_upscaler(db),
             5 if self.desktop => {
                 let t = self.sharpen_where().1;
-                self.toast(if t.is_empty() { "Not checked yet".to_string() } else { t })
+                self.toast(if t.is_empty() { self.tr("Not checked yet").to_string() } else { t })
             }
             5 => {
                 // The files are managed on the Add-ons page: downloading, cancelling, deleting.
                 if self.npu_ready {
-                    self.toast(format!("AI chip ready: {}", self.npu_status_text));
+                    self.toast(self.tr("AI chip ready: {status}").replace("{status}", &self.npu_status_text));
                 } else if self.addon_usable(Addon::QualcommAi) {
                     self.open_addons();
                 } else {
@@ -9782,16 +9815,16 @@ impl AppState {
 
     pub(crate) fn app_update_about_row(&self) -> (&'static str, String, SetRowKind) {
         use crate::app_update::{AppUpdateState, progress_words};
-        let install_btn = if self.platform_lacks.contains(&Lacks::AppSelfInstall) { "View" } else { "Update" };
+        let install_btn = if self.platform_lacks.contains(&Lacks::AppSelfInstall) { self.tr("View") } else { self.tr("Update") };
         match &self.app_update {
-            AppUpdateState::Idle => ("Check for updates", String::new(), SetRowKind::Action("Check")),
-            AppUpdateState::Checking { .. } => ("Check for updates", "Checking...".into(), SetRowKind::Info),
-            AppUpdateState::UpToDate => ("Check for updates", "You're up to date".into(), SetRowKind::Action("Check")),
-            AppUpdateState::Available(info) => ("Check for updates", format!("Version {} available", info.version), SetRowKind::Action(install_btn)),
-            AppUpdateState::Downloading { done, total, .. } => ("Check for updates", progress_words(*done, *total), SetRowKind::Action("Cancel")),
-            AppUpdateState::Installing(_) => ("Check for updates", "Installing update...".into(), SetRowKind::Info),
-            AppUpdateState::ReadyToRestart(info) => ("Check for updates", format!("Version {} ready", info.version), SetRowKind::Action("Restart")),
-            AppUpdateState::Failed(err) => ("Check for updates", err.clone(), SetRowKind::Action("Retry")),
+            AppUpdateState::Idle => (self.tr("Check for updates"), String::new(), SetRowKind::Action(self.tr("Check"))),
+            AppUpdateState::Checking { .. } => (self.tr("Check for updates"), self.tr("Checking...").into(), SetRowKind::Info),
+            AppUpdateState::UpToDate => (self.tr("Check for updates"), self.tr("You're up to date").into(), SetRowKind::Action(self.tr("Check"))),
+            AppUpdateState::Available(info) => (self.tr("Check for updates"), self.tr("Version {version} available").replace("{version}", &info.version), SetRowKind::Action(install_btn)),
+            AppUpdateState::Downloading { done, total, .. } => (self.tr("Check for updates"), progress_words(*done, *total), SetRowKind::Action(self.tr("Cancel"))),
+            AppUpdateState::Installing(_) => (self.tr("Check for updates"), self.tr("Installing update...").into(), SetRowKind::Info),
+            AppUpdateState::ReadyToRestart(info) => (self.tr("Check for updates"), self.tr("Version {version} ready").replace("{version}", &info.version), SetRowKind::Action(self.tr("Restart"))),
+            AppUpdateState::Failed(err) => (self.tr("Check for updates"), err.clone(), SetRowKind::Action(self.tr("Retry"))),
         }
     }
 
@@ -9854,7 +9887,7 @@ impl AppState {
                 let (title, go, confirm) = if direct {
                     (format!("Update to {}?", info.version), "Update", ui_history::Confirm::InstallAppUpdate)
                 } else {
-                    (format!("Version {} available", info.version), "Open", ui_history::Confirm::OpenAppRelease)
+                    (self.tr("Version {version} available").replace("{version}", &info.version), "Open", ui_history::Confirm::OpenAppRelease)
                 };
                 self.history_dialog = Some(ui_history::HistoryDialog {
                     count: 0,
@@ -10014,11 +10047,11 @@ impl AppState {
             return;
         }
         if !self.begin_install(&ext) {
-            self.toast(format!("{} is still installing", ext.name));
+            self.toast(self.tr("{name} is still installing").replace("{name}", &ext.name));
             return;
         }
-        let verb = if ext.installed_code > 0 { "Updating" } else { "Installing" };
-        self.toast(format!("{verb} {}...", ext.name));
+        let text = if ext.installed_code > 0 { self.tr("Updating {name}...") } else { self.tr("Installing {name}...") };
+        self.toast(text.replace("{name}", &ext.name));
         let apk_url = Self::extension_apk_url(&ext);
         self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
     }
@@ -10127,7 +10160,7 @@ impl AppState {
         if self.active_category == Some(id) {
             self.active_category = None;
         }
-        self.toast(format!("Deleted category \"{name}\""));
+        self.toast(self.tr("Deleted category \"{name}\"").replace("{name}", &name));
     }
 
     pub fn ask_remove_extension(&mut self, ext: &RepoExtension) {
@@ -10147,11 +10180,11 @@ impl AppState {
     pub fn confirm_remove_extension(&mut self, pkg: &str) {
         let name = self.repo_extensions.iter().find(|e| e.pkg == pkg).map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |e| e.name.clone());
         if self.ext_removing.contains(pkg) || self.ext_installing.contains(pkg) {
-            self.toast(format!("{name} is busy, try again in a moment"));
+            self.toast(self.tr("{name} is busy, try again in a moment").replace("{name}", &name));
             return;
         }
         self.ext_removing.insert(pkg.to_string());
-        self.toast(format!("Removing {name}..."));
+        self.toast(self.tr("Removing {name}...").replace("{name}", &name));
         self.cmds.push(AppCmd::RemoveExtension { pkg_name: pkg.to_string() });
     }
 
@@ -10182,7 +10215,7 @@ impl AppState {
         let mine: Vec<SourceInfo> = self.sources.iter().filter(|s| s.pkg_name == ext.pkg).cloned().collect();
         match self.pick_language_source(&mine) {
             Some(src) => self.open_source(src.clone()),
-            None => self.toast(format!("{} has no site to open", ext.name)),
+            None => self.toast(self.tr("{name} has no site to open").replace("{name}", &ext.name)),
         }
     }
 
@@ -10204,7 +10237,7 @@ impl AppState {
         }
         self.installed_checksums.remove(pkg);
         self.sources.retain(|s| s.pkg_name != pkg);
-        self.toast(format!("{name} removed"));
+        self.toast(self.tr("{name} removed").replace("{name}", &name));
     }
 
     /// What the list's card says when its fetch failed and nothing of it is known: the words, else `None`
@@ -10349,17 +10382,17 @@ impl AppState {
                     for r in self.repos.clone() {
                         self.request_repo_list(r.url);
                     }
-                    self.toast(format!("Removed {name}"));
+                    self.toast(self.tr("Removed {name}").replace("{name}", &name));
                 } else {
                     self.repo_remove_armed = Some((repo.id, self.clock_ms + 4_000));
-                    self.toast(format!("{} again to remove {name}", self.click_word()));
+                    self.toast(crate::i18n::interpolate(self.tr("{action} again to remove {name}"), &[("action", self.click_word()), ("name", &name)]));
                 }
                 return;
             }
             if self.repo_refresh_rect(i).contains(x, y) {
                 self.repo_failed.remove(&ui_setup::norm_repo_url(&repo.url));
                 self.request_repo_list(repo.url.clone());
-                self.toast(format!("Refreshing {}...", repo_label(&repo.url)));
+                self.toast(self.tr("Refreshing {name}...").replace("{name}", &repo_label(&repo.url)));
                 return;
             }
         }
@@ -10708,7 +10741,7 @@ impl AppState {
             PROMPT_ADD_CATEGORY => {
                 if db.add_category(&trimmed).is_ok() {
                     self.categories = db.list_categories().unwrap_or_default();
-                    self.toast(format!("Added category \"{trimmed}\""));
+                    self.toast(self.tr("Added category \"{trimmed}\"").replace("{trimmed}", &trimmed));
                 }
             }
             PROMPT_RENAME_CATEGORY => {
@@ -10719,9 +10752,9 @@ impl AppState {
                 match db.rename_category(id, &trimmed) {
                     Ok(true) => {
                         self.categories = db.list_categories().unwrap_or_default();
-                        self.toast(format!("Renamed to \"{trimmed}\""));
+                        self.toast(self.tr("Renamed to \"{trimmed}\"").replace("{trimmed}", &trimmed));
                     }
-                    _ => self.toast(format!("\"{trimmed}\" is taken")),
+                    _ => self.toast(self.tr("\"{trimmed}\" is taken").replace("{trimmed}", &trimmed)),
                 }
             }
             _ => {}

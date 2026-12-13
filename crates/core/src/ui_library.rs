@@ -722,7 +722,7 @@ impl AppState {
             let retry = std::mem::take(&mut self.auto_update_retry);
             self.cmds.push(AppCmd::AutoUpdateFinished { retry });
         }
-        self.toast(format!("Stopped after {n} of {total}"));
+        self.toast(crate::i18n::interpolate(self.tr("Stopped after {n} of {total}"), &[("n", &n.to_string()), ("total", &total.to_string())]));
     }
 
     // ---- the tab bar ----
@@ -985,7 +985,9 @@ impl AppState {
         self.tracking_marked(&marks, 0, db);
         self.reload_library(db);
         let anime = self.kind() == 1;
-        self.toast(format!("Marked {} as {}", titles_label(titles.len()), if anime { "watched" } else { "read" }));
+        let titles = self.titles_label_tr(titles.len());
+        let tpl = if anime { self.tr("Marked {titles} as watched") } else { self.tr("Marked {titles} as read") };
+        self.toast(crate::i18n::interpolate(tpl, &[("titles", &titles)]));
     }
 
     /// Asks the host for the unread chapters of one title. Returns how many.
@@ -1015,11 +1017,14 @@ impl AppState {
 
     pub(crate) fn download_titles_unread(&mut self, titles: &[MangaItem], db: &MangaDb) {
         let n: usize = titles.iter().map(|m| self.queue_unread_downloads_of(m, db)).sum();
-        let unit = if self.kind() == 1 { "episode" } else { "chapter" };
-        self.toast(match n {
-            0 => format!("No unread {unit}s to download"),
-            1 => format!("Downloading 1 unread {unit}"),
-            n => format!("Downloading {n} unread {unit}s"),
+        let anime = self.kind() == 1;
+        self.toast(match (anime, n) {
+            (true, 0) => self.tr("No unread episodes to download").into(),
+            (false, 0) => self.tr("No unread chapters to download").into(),
+            (true, 1) => self.tr("Downloading 1 unread episode").into(),
+            (false, 1) => self.tr("Downloading 1 unread chapter").into(),
+            (true, n) => crate::i18n::interpolate(self.tr("Downloading {n} unread episodes"), &[("n", &n.to_string())]),
+            (false, n) => crate::i18n::interpolate(self.tr("Downloading {n} unread chapters"), &[("n", &n.to_string())]),
         });
     }
 
@@ -1029,7 +1034,8 @@ impl AppState {
         }
         self.reload_library(db);
         self.private_count = db.count_private_library(self.kind());
-        self.toast(format!("Took {} out of your library", titles_label(titles.len())));
+        let titles = self.titles_label_tr(titles.len());
+        self.toast(crate::i18n::interpolate(self.tr("Took {titles} out of your library"), &[("titles", &titles)]));
     }
 
     fn move_titles_to(&mut self, titles: &[MangaItem], category: i64, db: &MangaDb) {
@@ -1037,8 +1043,9 @@ impl AppState {
             let _ = db.set_manga_category(m.id, category);
         }
         self.reload_library(db);
-        let name = if category == 0 { "Default".to_string() } else { self.categories.iter().find(|c| c.id == category).map(|c| c.name.clone()).unwrap_or_default() };
-        self.toast(format!("Moved {} to {name}", titles_label(titles.len())));
+        let name = if category == 0 { self.tr("Default").to_string() } else { self.categories.iter().find(|c| c.id == category).map(|c| c.name.clone()).unwrap_or_default() };
+        let titles = self.titles_label_tr(titles.len());
+        self.toast(crate::i18n::interpolate(self.tr("Moved {titles} to {name}"), &[("titles", &titles), ("name", &name)]));
     }
 
     // ---- press and hold ----

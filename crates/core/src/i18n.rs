@@ -3,6 +3,28 @@
 use crate::ui::AppState;
 include!(concat!(env!("OUT_DIR"), "/languages.rs"));
 
+/// Resolve an app-owned message outside a view, for example in a background task.
+pub fn translate<'a>(lang: &str, english: &'a str) -> &'a str {
+    lookup(lang, english).unwrap_or(english)
+}
+
+/// Substitute named slots once. A title or query can itself contain braces.
+pub fn interpolate(mut template: &str, values: &[(&str, &str)]) -> String {
+    let mut text = String::with_capacity(template.len());
+    while let Some((prefix, rest)) = template.split_once('{') {
+        let Some((key, tail)) = rest.split_once('}') else { break };
+        text.push_str(prefix);
+        if let Some((_, value)) = values.iter().find(|(name, _)| *name == key) {
+            text.push_str(value);
+        } else {
+            text.push_str(&template[prefix.len()..template.len() - tail.len()]);
+        }
+        template = tail;
+    }
+    text.push_str(template);
+    text
+}
+
 impl AppState {
     pub fn ui_language(&self) -> &str {
         if self.settings.app_language.is_empty() {
@@ -13,7 +35,7 @@ impl AppState {
     }
 
     pub fn tr<'a>(&self, english: &'a str) -> &'a str {
-        lookup(self.ui_language(), english).unwrap_or(english)
+        translate(self.ui_language(), english)
     }
 
     pub fn language_label(&self) -> &str {
@@ -40,6 +62,14 @@ mod tests {
         assert!(messages.get("@name").is_none());
         assert_eq!(native_messages("en"), "{}");
         assert_eq!(native_messages("zz"), "{}");
+    }
+
+    #[test]
+    fn formatting_does_not_rewrite_user_text() {
+        assert_eq!(
+            interpolate("{query} · {site} {other}", &[("query", "{site}"), ("site", "Manga")]),
+            "{site} · Manga {other}"
+        );
     }
 
     #[test]

@@ -101,10 +101,9 @@ pub(crate) fn measure_words(r: &mut Renderer, st: &AppState) {
     }
     if let Some(s) = st.lib_sync.as_ref().filter(|_| st.library_pill_active()) {
         if st.pill_text.get().0 != st.pill_words_key_now() {
-            let mut widest = String::new();
-            let _ = write!(widest, "Checking {} of {}", s.total, s.total);
+            let widest = manga_core::i18n::interpolate(st.tr("Checking {n} of {total}"), &[("n", &s.total.to_string()), ("total", &s.total.to_string())]);
             let em = pal.px(Role::Chip, d);
-            let (t, a) = (r.measure(&widest, em, 400.0 * d, pal.weight(Role::Chip)), r.measure(LIBRARY_PILL_ACTION, em, 200.0 * d, pal.weight(Role::Button)));
+            let (t, a) = (r.measure(&widest, em, 400.0 * d, pal.weight(Role::Chip)), r.measure(st.tr("Stop"), em, 200.0 * d, pal.weight(Role::Button)));
             st.set_pill_words_w(st.pill_words_key_now(), t, a);
         }
     }
@@ -205,7 +204,8 @@ fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &
         let ty = l.row.y + l.row.h * 0.5;
         r.text(gl, batch, &item.title, l.text_x, ty - 4.0 * d, nem, l.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         st.note_buf.clear();
-        let _ = write!(st.note_buf, "{} · {} ch", st.source_display_name(item.source_id), item.total_chapters);
+        let chs = manga_core::i18n::interpolate(st.tr("{n} ch"), &[("n", &item.total_chapters.to_string())]);
+        let _ = write!(st.note_buf, "{} · {chs}", st.source_display_name(item.source_id));
         r.text(gl, batch, &st.note_buf, l.text_x, ty + 17.0 * d, sem, l.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         if l.badge.w > 0.0 {
             let mut buf = [0u8; 4];
@@ -242,11 +242,11 @@ fn draw_note_line(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
         LibNote::Filters => {
             let (shown, all) = (st.visible_library_count(), st.lib_titles().len());
             st.note_buf.clear();
-            let _ = write!(st.note_buf, "Showing {shown} of {all} · filters on");
+            st.note_buf = st.tr("Showing {shown} of {all} · filters on").replace("{shown}", &shown.to_string()).replace("{all}", &all.to_string());
             r.text(gl, batch, &st.note_buf, rect.x + 20.0 * d, base, em, room, col, pal.weight(Role::Meta));
         }
         LibNote::DownloadedOnly => {
-            r.text(gl, batch, "Downloaded only is on", rect.x + 20.0 * d, base, em, room, col, pal.weight(Role::Meta));
+            r.text(gl, batch, st.tr("Downloaded only is on"), rect.x + 20.0 * d, base, em, room, col, pal.weight(Role::Meta));
         }
     }
     r.text(gl, batch, action, rect.x + rect.w - aw, label_baseline(rect.y, rect.h, aem), aem, aw + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Meta));
@@ -465,13 +465,13 @@ pub(crate) fn draw_selection_bar_header(gl: &manga_platform::Gl, r: &mut Rendere
             fill = Fill::Frost;
         }
     }
-    let w = glass::text_capsule_words(r, pal, d, "Select all");
+    let w = glass::text_capsule_words(r, pal, d, st.tr("Select all"));
     st.set_header_words_w(w);
     let h = st.header_rects();
     let close = h.lead.unwrap_or_default();
     glass::draw_capsule(batch, pal, d, close, fill, under);
     glass::draw_cross(batch, close.x + close.w * 0.5, close.y + close.h * 0.5, d, glass::glass_ink(pal, false));
-    glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], "Select all", fill, under, glass::glass_ink(pal, false));
+    glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], st.tr("Select all"), fill, under, glass::glass_ink(pal, false));
     glass::draw_header_title(gl, r, batch, pal, d, &h, title, Role::SubTitle, pal.px(Role::SubTitle, d), Rgba::hex(pal.text));
 }
 
@@ -550,10 +550,10 @@ pub(crate) fn draw_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let d = st.density;
     st.note_buf.clear();
     if let Some(s) = st.lib_sync.as_ref() {
-        let _ = write!(st.note_buf, "Checking {} of {}", s.done.min(s.total), s.total);
+        st.note_buf.push_str(&manga_core::i18n::interpolate(st.tr("Checking {n} of {total}"), &[("n", &s.done.min(s.total).to_string()), ("total", &s.total.to_string())]));
     }
     let fill = control_glass(st);
-    glass::draw_message_pill(gl, r, batch, pal, d, pill, Some(stop), &st.note_buf, LIBRARY_PILL_ACTION, 24.0 * d, pal.round, fill, bg(st));
+    glass::draw_message_pill(gl, r, batch, pal, d, pill, Some(stop), &st.note_buf, st.tr("Stop"), 24.0 * d, pal.round, fill, bg(st));
     // The kit's small indicator turns where the arc icon stood.
     let ph = st.spin_phase();
     crate::draw_ui::draw_spinner(batch, pal, &mut st.indicator_drawn, ph, pill.x + 24.0 * d, pill.y + pill.h * 0.5, crate::loading::SMALL_DP * d);

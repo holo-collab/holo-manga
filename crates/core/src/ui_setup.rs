@@ -828,7 +828,7 @@ impl AppState {
             self.set_local_dir(local, db);
         }
         let _ = db.save_settings(&self.settings);
-        self.toast(format!("Backups go to {}", backup_folder_label(folder)));
+        self.toast(crate::i18n::interpolate(self.tr("Backups go to {folder}"), &[("folder", &backup_folder_label(folder))]));
         self.announce_auto_backup();
     }
 

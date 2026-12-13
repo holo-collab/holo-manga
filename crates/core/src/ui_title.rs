@@ -109,6 +109,25 @@ impl RowStatus {
         }
     }
 
+    pub fn write_words_tr(self, st: &AppState, out: &mut String) {
+        match self {
+            RowStatus::DidntFinish => out.push_str(st.tr("Didn't finish")),
+            RowStatus::Downloading(p) => out.push_str(&crate::i18n::interpolate(st.tr("Downloading {p}%"), &[("p", &p.to_string())])),
+            RowStatus::Waiting => out.push_str(st.tr("Waiting")),
+            RowStatus::Sharpening => out.push_str(st.tr("Sharpening…")),
+            RowStatus::Page(p) => out.push_str(&crate::i18n::interpolate(st.tr("Page {n}"), &[("n", &p.to_string())])),
+            RowStatus::Read => out.push_str(st.tr("Read")),
+            RowStatus::Watched => out.push_str(st.tr("Watched")),
+            RowStatus::None => {}
+        }
+    }
+
+    pub fn write_words_if_download_tr(self, st: &AppState, out: &mut String) {
+        if matches!(self, RowStatus::DidntFinish | RowStatus::Downloading(_) | RowStatus::Waiting) {
+            self.write_words_tr(st, out);
+        }
+    }
+
     pub fn words(self) -> String {
         let mut s = String::new();
         self.write_words(&mut s);
@@ -1379,22 +1398,24 @@ impl AppState {
     /// The five lines of the sheet, with their words and whether they can be used.
     pub fn dl_choices(&self) -> Vec<DlChoiceRow> {
         let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
-        let (one, many) = if anime { ("episode", "episodes") } else { ("chapter", "chapters") };
         let list = self.deduped_detail_chapters();
         let next = self.dl_targets(DlChoice::Next);
         let five = self.dl_targets(DlChoice::NextFive);
         let unread = self.dl_targets(DlChoice::AllUnread).len();
         let nothing_after = || match list.iter().find(|c| c.read) {
-            Some(c) => format!("Nothing after {}", c.name),
-            None => format!("No {many} yet"),
+            Some(c) => crate::i18n::interpolate(self.tr("Nothing after {name}"), &[("name", &c.name)]),
+            None => (if anime { self.tr("No episodes yet") } else { self.tr("No chapters yet") }).to_string(),
         };
-        let count = |n: usize| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
+        let count = |n: usize| {
+            let unit = if anime { self.tr("episodes") } else { self.tr("chapters") };
+            crate::i18n::interpolate(self.tr("{count} {unit}"), &[("count", &n.to_string()), ("unit", unit)])
+        };
         let row = |choice, title: String, sub: String, enabled| DlChoiceRow { choice, title, sub, enabled };
         vec![
-            row(DlChoice::Next, format!("Next {one}"), next.first().map_or_else(nothing_after, |c| c.name.clone()), !next.is_empty()),
+            row(DlChoice::Next, (if anime { self.tr("Next episode") } else { self.tr("Next chapter") }).to_string(), next.first().map_or_else(nothing_after, |c| c.name.clone()), !next.is_empty()),
             row(
                 DlChoice::NextFive,
-                format!("Next 5 {many}"),
+                (if anime { self.tr("Next 5 episodes") } else { self.tr("Next 5 chapters") }).to_string(),
                 match (five.first(), five.last()) {
                     (Some(a), Some(b)) if five.len() > 1 => range_words(&a.name, &b.name),
                     (Some(a), _) => a.name.clone(),
@@ -1402,9 +1423,9 @@ impl AppState {
                 },
                 !five.is_empty(),
             ),
-            row(DlChoice::AllUnread, if anime { "All unwatched".into() } else { "All unread".into() }, if unread == 0 { "Nothing unread".into() } else { count(unread) }, unread > 0),
-            row(DlChoice::All, format!("All {many}"), if list.is_empty() { format!("No {many} yet") } else { count(list.len()) }, !list.is_empty()),
-            row(DlChoice::Pick, format!("Pick {many}…"), String::new(), true),
+            row(DlChoice::AllUnread, (if anime { self.tr("All unwatched") } else { self.tr("All unread") }).into(), if unread == 0 { self.tr("Nothing unread").into() } else { count(unread) }, unread > 0),
+            row(DlChoice::All, (if anime { self.tr("All episodes") } else { self.tr("All chapters") }).into(), if list.is_empty() { (if anime { self.tr("No episodes yet") } else { self.tr("No chapters yet") }).into() } else { count(list.len()) }, !list.is_empty()),
+            row(DlChoice::Pick, (if anime { self.tr("Pick episodes…") } else { self.tr("Pick chapters…") }).into(), String::new(), true),
         ]
     }
 
@@ -1516,11 +1537,11 @@ impl AppState {
             self.queue_chapter_download(c);
         }
         let n = self.downloading_chapters.len().saturating_sub(before);
-        let unit = if anime { "episode" } else { "chapter" };
         if n == 0 {
             self.toast(self.tr("Already downloaded"));
         } else if n > 1 {
-            self.toast(format!("Downloading {n} {unit}s..."));
+            let tpl = if anime { self.tr("Downloading {n} episodes...") } else { self.tr("Downloading {n} chapters...") };
+            self.toast(crate::i18n::interpolate(tpl, &[("n", &n.to_string())]));
         }
         n
     }
@@ -1554,7 +1575,7 @@ impl AppState {
         let n = self.selected_count();
         let mut c = self.sel_words.borrow_mut();
         if c.0 != n || c.1.is_empty() {
-            *c = (n, Arc::from(format!("{n} selected")));
+            *c = (n, Arc::from(crate::i18n::interpolate(self.tr("{n} selected"), &[("n", &n.to_string())])));
         }
         c.1.clone()
     }
@@ -1615,7 +1636,7 @@ impl AppState {
         let ids: Vec<i64> = self.detail_chapters.iter().filter(|c| !c.read).map(|c| c.id).collect();
         let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
         if ids.is_empty() {
-            self.toast(if anime { "Everything is already watched" } else { "Everything is already read" });
+            self.toast(if anime { self.tr("Everything is already watched") } else { self.tr("Everything is already read") });
             return;
         }
         let _ = db.set_chapters_read(&ids, true);
@@ -1624,8 +1645,13 @@ impl AppState {
         }
         self.reload_library_after_marks(db);
         let n = ids.len();
-        let unit = if anime { "episode" } else { "chapter" };
-        self.toast(format!("Marked {n} {unit}{} {}", if n == 1 { "" } else { "s" }, if anime { "watched" } else { "read" }));
+        let msg = match (anime, n) {
+            (true, 1) => self.tr("Marked 1 episode watched").into(),
+            (false, 1) => self.tr("Marked 1 chapter read").into(),
+            (true, n) => crate::i18n::interpolate(self.tr("Marked {n} episodes watched"), &[("n", &n.to_string())]),
+            (false, n) => crate::i18n::interpolate(self.tr("Marked {n} chapters read"), &[("n", &n.to_string())]),
+        };
+        self.toast(msg);
     }
 
     /// Search every source for this title's name.

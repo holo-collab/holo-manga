@@ -260,14 +260,14 @@ impl AppState {
 
     pub(crate) fn bs_updates_hints(&self) -> Vec<(PadButton, &'static str)> {
         if self.big.updates.rows.is_empty() {
-            return vec![(PadButton::A, "Check"), (PadButton::B, "Back"), (PadButton::X, "Check for updates"), (PadButton::Menu, "Menu")];
+            return vec![(PadButton::A, self.tr("Check")), (PadButton::B, self.tr("Back")), (PadButton::X, self.tr("Check for updates")), (PadButton::Menu, self.tr("Menu"))];
         }
         vec![
-            (PadButton::A, "Open"),
-            (PadButton::B, "Back"),
-            (PadButton::X, "Check for updates"),
-            (PadButton::Y, "Options"),
-            (PadButton::Menu, "Menu"),
+            (PadButton::A, self.tr("Open")),
+            (PadButton::B, self.tr("Back")),
+            (PadButton::X, self.tr("Check for updates")),
+            (PadButton::Y, self.tr("Options")),
+            (PadButton::Menu, self.tr("Menu")),
         ]
     }
 

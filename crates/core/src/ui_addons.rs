@@ -312,7 +312,7 @@ impl AppState {
             // The old program is still there and still works.
             self.addons.tio_update.updating = false;
             self.addons.clear_run(a);
-            self.toast(format!("Couldn't update {}: {why}", a.short()));
+            self.toast(crate::i18n::interpolate(self.tr("Couldn't update {name}: {why}"), &[("name", a.short()), ("why", &why)]));
             return;
         }
         match a {
@@ -321,7 +321,7 @@ impl AppState {
             Addon::NvidiaRtx | Addon::Torrentio => {}
         }
         self.addons.set_run(a, AddonRun::Failed(why.clone()));
-        self.toast(format!("Couldn't download {}: {why}", a.short()));
+        self.toast(crate::i18n::interpolate(self.tr("Couldn't download {name}: {why}"), &[("name", a.short()), ("why", &why)]));
     }
 
     /// Cancel went through: the partial file is gone.
@@ -338,8 +338,9 @@ impl AppState {
             Addon::NvidiaRtx | Addon::Torrentio => {}
         }
         self.addons.clear_run(a);
-        let verb = if a == Addon::TranslationPack { "wasn't" } else { "weren't" };
-        self.toast(format!("Stopped. {} {verb} kept", capital(a.short())));
+        let name = capital(a.short());
+        let tpl = if a == Addon::TranslationPack { self.tr("Stopped. {name} wasn't kept") } else { self.tr("Stopped. {name} weren't kept") };
+        self.toast(crate::i18n::interpolate(tpl, &[("name", &name)]));
     }
 
     /// The files are all here. The features that waited can be chosen now; none is switched on.
@@ -354,7 +355,7 @@ impl AppState {
             Addon::TranslationPack => self.translate_pack_busy = false,
             Addon::Torrentio => self.on_torrentio_present(true),
         }
-        self.toast(format!("{} ready", capital(a.short())));
+        self.toast(crate::i18n::interpolate(self.tr("{name} ready"), &[("name", &capital(a.short()))]));
     }
 
     /// The files were deleted: what needed them is greyed again.
@@ -375,7 +376,7 @@ impl AppState {
                 self.on_torrentio_present(false);
             }
         }
-        self.toast(format!("Deleted {}", a.short()));
+        self.toast(crate::i18n::interpolate(self.tr("Deleted {name}"), &[("name", a.short())]));
     }
 
     /// An engine that starts with no window (a library update on a phone) reads the add-on's
