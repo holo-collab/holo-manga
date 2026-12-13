@@ -32,6 +32,17 @@ mod tests {
     use crate::ui::{AppearanceRow, Choice, MainTab, MoreRow, SettingsSection};
 
     #[test]
+    fn native_dialogs_receive_the_active_catalog_without_metadata() {
+        let messages: serde_json::Value = serde_json::from_str(native_messages("id")).unwrap();
+        for key in ["Couldn't load this chapter", "The site did not answer in time."] {
+            assert_eq!(messages[key], lookup("id", key).unwrap());
+        }
+        assert!(messages.get("@name").is_none());
+        assert_eq!(native_messages("en"), "{}");
+        assert_eq!(native_messages("zz"), "{}");
+    }
+
+    #[test]
     fn follows_device_and_falls_back_per_message() {
         let mut st = AppState::new(1.0);
         for locale in ["id_ID.UTF-8", "ID-id", "in"] {

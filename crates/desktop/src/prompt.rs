@@ -242,13 +242,13 @@ impl Prompt {
         p
     }
 
-    /// A password site's sign-in: the site's name as the title, the name first (shown), then the
-    /// password (dots). `error` is the red line of a wrong try, or empty.
     pub fn with_password_hint(mut self, hint: &'static str) -> Self {
         self.password_hint = hint;
         self
     }
 
+    /// A password site's sign-in: the site's name as the title, the name first (shown), then the
+    /// password (dots). `error` is the red line of a wrong try, or empty.
     pub fn sign_in(kind: i32, tracker: i32, name: &str, user_hint: &str, error: &str) -> Prompt {
         let mut p = Prompt::dialog(kind, name.to_string(), user_hint.to_string(), String::new());
         p.error = error.to_string();
