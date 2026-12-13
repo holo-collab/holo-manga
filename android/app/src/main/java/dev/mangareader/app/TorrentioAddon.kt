@@ -137,13 +137,26 @@ object TorrentioAddon {
                 resp.code == 404 -> Small(1, ByteArray(0))
                 !resp.isSuccessful -> Small(2, "The page answered ${resp.code}".toByteArray())
                 else -> {
-                    val body = resp.body.byteStream().readNBytes(limit.toInt() + 1)
+                    val body = readUpTo(resp.body.byteStream(), limit.toInt() + 1)
                     if (body.size > limit) Small(2, "The file on that page is too big.".toByteArray()) else Small(0, body)
                 }
             }
         }
     } catch (e: Exception) {
         Small(2, "Couldn't reach the page: ${e.message ?: e.javaClass.simpleName}".toByteArray())
+    }
+
+    private fun readUpTo(stream: java.io.InputStream, maxBytes: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (total < maxBytes) {
+            val n = stream.read(buf, 0, minOf(buf.size, maxBytes - total))
+            if (n <= 0) break
+            out.write(buf, 0, n)
+            total += n
+        }
+        return out.toByteArray()
     }
 
     /** The shared decision (core's addon_source::plan_json): what to download from the page, or why not. */
