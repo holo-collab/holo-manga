@@ -17,13 +17,13 @@ pub fn take() -> Vec<Answer> {
 #[cfg(target_os = "ios")]
 mod sys {
     use super::ANSWERS;
-    use std::ffi::{CStr, c_char, c_int};
+    use std::ffi::{CStr, CString, c_char, c_int};
     unsafe extern "C" {
         fn hbio_can(why: *mut c_char, cap: usize) -> c_int;
         fn hbio_has() -> c_int;
         fn hbio_clear();
-        fn hbio_enroll(key: *const u8, len: c_int, cb: extern "C" fn(c_int, *const u8, c_int, *const c_char));
-        fn hbio_unlock(cb: extern "C" fn(c_int, *const u8, c_int, *const c_char));
+        fn hbio_enroll(key: *const u8, len: c_int, reason: *const c_char, cb: extern "C" fn(c_int, *const u8, c_int, *const c_char));
+        fn hbio_unlock(reason: *const c_char, cb: extern "C" fn(c_int, *const u8, c_int, *const c_char));
         fn hs_secure(on: c_int);
         fn hs_test_cover(on: c_int) -> c_int;
     }
@@ -44,11 +44,13 @@ mod sys {
     pub fn clear() {
         unsafe { hbio_clear() }
     }
-    pub fn enroll(key: &[u8]) {
-        unsafe { hbio_enroll(key.as_ptr(), key.len() as c_int, answer) }
+    pub fn enroll(key: &[u8], reason: &str) {
+        let reason = CString::new(reason).unwrap_or_default();
+        unsafe { hbio_enroll(key.as_ptr(), key.len() as c_int, reason.as_ptr(), answer) }
     }
-    pub fn unlock() {
-        unsafe { hbio_unlock(answer) }
+    pub fn unlock(reason: &str) {
+        let reason = CString::new(reason).unwrap_or_default();
+        unsafe { hbio_unlock(reason.as_ptr(), answer) }
     }
     pub fn secure(on: bool) {
         unsafe { hs_secure(on as c_int) }
@@ -67,8 +69,8 @@ mod sys {
         false
     }
     pub fn clear() {}
-    pub fn enroll(_: &[u8]) {}
-    pub fn unlock() {}
+    pub fn enroll(_: &[u8], _: &str) {}
+    pub fn unlock(_: &str) {}
     pub fn secure(_: bool) {}
     pub fn test_cover(_: bool) -> bool {
         false

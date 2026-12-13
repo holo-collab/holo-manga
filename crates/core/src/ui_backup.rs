@@ -10,7 +10,7 @@ impl AppState {
     /// library to save.
     pub fn ask_to_create_private_backup(&mut self, db: &MangaDb) {
         if db.count_private_library(0) + db.count_private_library(1) == 0 {
-            self.toast("Private library is empty");
+            self.toast(self.tr("Private library is empty"));
         } else if self.private_unlocked {
             self.cmds.push(AppCmd::PickBackupToCreate { is_private: true });
         } else {
@@ -27,7 +27,7 @@ impl AppState {
         let shown = path.display().to_string();
         if private && !self.private_unlocked {
             if marked {
-                self.toast("Private backup");
+                self.toast(self.tr("Private backup"));
             }
             let action = if create { PendingPrivateAction::CreateBackup(shown) } else { PendingPrivateAction::RestoreBackup(shown) };
             self.request_private_unlock(action);
@@ -69,22 +69,28 @@ impl AppState {
                 for repo in self.repos.clone() {
                     self.request_repo_list(repo.url);
                 }
+                let titles = match (stats.manga_count, stats.anime_count) {
+                    (m, 0) => crate::i18n::interpolate(self.tr("{m} manga"), &[("m", &m.to_string())]),
+                    (0, a) => crate::i18n::interpolate(self.tr("{a} anime"), &[("a", &a.to_string())]),
+                    (m, a) => crate::i18n::interpolate(self.tr("{m} manga and {a} anime"), &[("m", &m.to_string()), ("a", &a.to_string())]),
+                };
                 if to_private {
                     // The titles show under the Library's Private chip (or on its empty page).
                     if self.screen == Screen::Main(MainTab::Library) {
                         self.scroll_y = 0.0;
                     }
-                    self.toast(format!("Restored {} into the private library", stats.titles_label()));
+                    self.toast(crate::i18n::interpolate(self.tr("Restored {titles} into the private library"), &[("titles", &titles)]));
                 } else {
-                    self.toast(if stats.sign_ins > 0 {
-                        format!("Restored {} and your list sign-ins", stats.titles_label())
+                    let msg = if stats.sign_ins > 0 {
+                        crate::i18n::interpolate(self.tr("Restored {titles} and your list sign-ins"), &[("titles", &titles)])
                     } else {
-                        format!("Restored {}. Install their sites in Browse > Extensions", stats.titles_label())
-                    });
+                        crate::i18n::interpolate(self.tr("Restored {titles}. Install their sites in Browse > Extensions"), &[("titles", &titles)])
+                    };
+                    self.toast(msg);
                 }
             }
             Err(e) => {
-                self.toast(format!("Restore failed: {e}"));
+                self.toast(crate::i18n::interpolate(self.tr("Restore failed: {error}"), &[("error", &e.to_string())]));
             }
         }
     }
@@ -94,17 +100,23 @@ impl AppState {
         let sign_ins = self.sign_ins_for_backup(is_private);
         match backup::create_tachibk_file_with(db, path, is_private, &sign_ins) {
             Ok(stats) => {
-                self.toast(if is_private {
-                    format!("Private backup created ({})", stats.titles_label())
+                let titles = match (stats.manga_count, stats.anime_count) {
+                    (m, 0) => crate::i18n::interpolate(self.tr("{m} manga"), &[("m", &m.to_string())]),
+                    (0, a) => crate::i18n::interpolate(self.tr("{a} anime"), &[("a", &a.to_string())]),
+                    (m, a) => crate::i18n::interpolate(self.tr("{m} manga and {a} anime"), &[("m", &m.to_string()), ("a", &a.to_string())]),
+                };
+                let msg = if is_private {
+                    crate::i18n::interpolate(self.tr("Private backup created ({titles})"), &[("titles", &titles)])
                 } else if stats.sign_ins > 0 {
-                    format!("Backup created ({}) with your list sign-ins", stats.titles_label())
+                    crate::i18n::interpolate(self.tr("Backup created ({titles}) with your list sign-ins"), &[("titles", &titles)])
                 } else {
-                    format!("Backup created ({})", stats.titles_label())
-                });
+                    crate::i18n::interpolate(self.tr("Backup created ({titles})"), &[("titles", &titles)])
+                };
+                self.toast(msg);
                 true
             }
             Err(e) => {
-                self.toast(format!("Backup failed: {e}"));
+                self.toast(crate::i18n::interpolate(self.tr("Backup failed: {error}"), &[("error", &e.to_string())]));
                 false
             }
         }

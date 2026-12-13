@@ -1471,11 +1471,13 @@ impl App {
         let data = data_dir();
         if !rtx_files::ready(&data) {
             // Nothing is downloaded behind the person's back: the video plays without RTX.
-            self.state.toast(if self.rtx_getting {
-                "NVIDIA's RTX video files are still downloading, so this plays without RTX".to_string()
+            let message = if self.rtx_getting {
+                self.state.tr("NVIDIA's RTX video files are still downloading, so this plays without RTX").to_string()
             } else {
-                format!("{} This plays without RTX", manga_core::addons::Addon::NvidiaRtx.needs_line())
-            });
+                let addon = manga_core::addons::Addon::NvidiaRtx.needs_line();
+                self.state.tr("{addon} This plays without RTX").replace("{addon}", &addon)
+            };
+            self.state.toast(message);
             return None;
         }
         Some(rtx_files::libs(&data))
@@ -1637,10 +1639,10 @@ impl App {
                 }
                 AppCmd::CopyToClipboard { text, .. } => self.copy(&text),
                 AppCmd::ShowSelectableText { body, .. } => self.copy(&body),
-                AppCmd::PickBackupToCreate { is_private } => pickers::save_backup(self.send.clone(), is_private, pickers::backup_name(is_private, local_time())),
-                AppCmd::PickBackupToRestore { preset_private } => pickers::open_backup(self.send.clone(), preset_private),
-                AppCmd::PickLocalFolder => pickers::choose_folder(self.send.clone()),
-                AppCmd::PickAutoBackupFolder => pickers::choose_backup_folder(self.send.clone()),
+                AppCmd::PickBackupToCreate { is_private } => pickers::save_backup(self.state.tr("Save a backup"), self.state.tr("Backup"), self.send.clone(), is_private, pickers::backup_name(is_private, local_time())),
+                AppCmd::PickBackupToRestore { preset_private } => pickers::open_backup(self.state.tr("Restore a backup"), self.state.tr("Backup"), self.send.clone(), preset_private),
+                AppCmd::PickLocalFolder => pickers::choose_folder(self.state.tr("Your local manga folder"), self.send.clone()),
+                AppCmd::PickAutoBackupFolder => pickers::choose_backup_folder(self.state.tr("Folder for automatic backups"), self.send.clone()),
                 #[cfg(video)]
                 AppCmd::StopPlayer => {
                     self.stop_video();
@@ -1674,10 +1676,10 @@ impl App {
                     big_start::refit(&mut self.state);
                 }
                 AppCmd::Haptic => {}
-                AppCmd::PromptPrivateSetup { error } => self.prompt = Some(Prompt::password(1, &error)),
-                AppCmd::PromptPrivateUnlock { error, .. } => self.prompt = Some(Prompt::password(2, &error)),
-                AppCmd::PromptPrivateChangePwd { error } => self.prompt = Some(Prompt::password(3, &error)),
-                AppCmd::PromptTrackerSignIn { tracker, name, user_hint, error } => self.prompt = Some(Prompt::sign_in(manga_core::ui::PROMPT_TRACK_SIGN_IN, tracker, &name, &user_hint, &error)),
+                AppCmd::PromptPrivateSetup { error } => self.prompt = Some(Prompt::password_for(&self.state, 1, &error)),
+                AppCmd::PromptPrivateUnlock { error, .. } => self.prompt = Some(Prompt::password_for(&self.state, 2, &error)),
+                AppCmd::PromptPrivateChangePwd { error } => self.prompt = Some(Prompt::password_for(&self.state, 3, &error)),
+                AppCmd::PromptTrackerSignIn { tracker, name, user_hint, error } => self.prompt = Some(Prompt::sign_in(manga_core::ui::PROMPT_TRACK_SIGN_IN, tracker, &name, &user_hint, &error).with_password_hint(self.state.tr("Password"))),
                 _ => {}
             }
             self.dirty = true;
@@ -1726,8 +1728,8 @@ impl App {
     /// there while the program that put it there is running.
     fn copy(&mut self, text: &str) {
         match self.clipboard().map(|c| c.set_text(text)) {
-            Some(true) => self.state.toast("Copied"),
-            _ => self.state.toast("Couldn't copy"),
+            Some(true) => self.state.toast(self.state.tr("Copied")),
+            _ => self.state.toast(self.state.tr("Couldn't copy")),
         }
     }
 
@@ -1819,7 +1821,8 @@ impl App {
             }
             Msg::Repo(url, Err(e)) => {
                 st.on_setup_repo_loaded(&url, Some(e.to_string()));
-                st.toast(format!("Repo error: {e}"));
+                let message = st.tr("Repo error: {error}").replace("{error}", &e.to_string());
+                st.toast(message);
             }
             Msg::RepoMeta(url, text) => st.on_repo_meta(&url, &text, db),
             Msg::Installed { pkg, ok, msg } => st.on_extension_installed(&pkg, ok, &msg),
@@ -1831,7 +1834,18 @@ impl App {
             Msg::Removed { pkg, ok, msg } => st.on_extension_removed(&pkg, ok, &msg),
             Msg::Filters { source_id, json } => st.on_source_filters_loaded(source_id, &json),
             Msg::Videos { json, err } => st.on_videos_loaded(&json, &err),
-            Msg::Toast(t) => st.toast(t),
+            Msg::Toast(t) => {
+                let t = match t.as_str() {
+                    "NVIDIA's RTX files are in use by the video player. Close Holo Manga, open it again, then delete them from Add-ons." =>
+                        st.tr("NVIDIA's RTX files are in use by the video player. Close Holo Manga, open it again, then delete them from Add-ons.").to_string(),
+                    _ => if let Some(e) = t.strip_prefix("Couldn't change the setting: ") {
+                        manga_core::i18n::interpolate(st.tr("Couldn't change the setting: {error}"), &[("error", e)])
+                    } else {
+                        t
+                    },
+                };
+                st.toast(t)
+            },
             Msg::ReduceMotion(on) => st.set_system_reduced(on),
             // Controller events are taken in `user_event` before this.
             Msg::Pad(_) => {}

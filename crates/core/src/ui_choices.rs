@@ -3,6 +3,7 @@
 
 use super::glass_parts as gp;
 use super::*;
+use crate::i18n::LANGUAGES;
 use super::glass_parts;
 use crate::addons::Feature;
 use crate::model::SmoothMethod;
@@ -57,6 +58,7 @@ impl DataRow {
 /// A settings row that opens a list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Choice {
+    Language,
     LibraryDisplay,
     GridColumns,
     LibrarySort,
@@ -119,6 +121,7 @@ pub struct AppearanceGeom {
     pub theme_label_y: f32,
     pub library_label_y: f32,
     pub library_card_y: f32,
+    pub language_label_y: f32,
     pub size_label_y: f32,
     pub size_card_y: f32,
     /// The Big-screen mode card under Size (a computer only; 0 on a phone).
@@ -145,6 +148,7 @@ pub enum AppearanceRow {
     Badges,
     Size,
     BigScreen,
+    Language,
 }
 
 impl AppState {
@@ -161,7 +165,7 @@ impl AppState {
     /// has the Big-screen mode switch last; big-screen mode itself hides the size.
     pub fn appearance_rows(&self) -> Vec<AppearanceRow> {
         use AppearanceRow::*;
-        let mut rows = vec![Display, Columns, Badges, Size, BigScreen];
+        let mut rows = vec![Display, Columns, Badges, Size, Language, BigScreen];
         if self.desktop {
             rows.retain(|r| *r != Columns);
         } else {
@@ -227,26 +231,29 @@ impl AppState {
 
     /// The glass Appearance page's layout: a label and the look cards, a label and the
     /// Theme track, the Frosted glass card, then Library (Display, Columns, Unread badges) and
-    /// Size (Interface size) in cards of their own. A computer has no Columns row.
+    /// Size and Language in cards of their own. A computer has no Columns row.
     pub fn appearance_geom(&self) -> AppearanceGeom {
         let d = self.density;
         let library_label = self.appearance_library_label_y();
         let library_card = library_label + glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP;
-        // Display and Columns have a second line (the value); Unread badges has none. Size and
+        // Display and Columns have a second line (the value); Unread badges has none. Size, Language and
         // Big-screen mode each have a label and a card of their own.
         let (mut rows, mut y) = ([(0.0, 0.0); 5], library_card);
         let (mut size_label, mut size_card, mut big_label, mut big_card) = (0.0, 0.0, 0.0, 0.0);
+        let mut language_label = 0.0;
         let list = self.appearance_rows();
         for (i, row) in list.iter().enumerate() {
             let (h, own_card) = match row {
                 AppearanceRow::Display | AppearanceRow::Columns => (glass_parts::row_min_dp(1), false),
                 AppearanceRow::Badges => (glass_parts::row_min_dp(0), false),
-                AppearanceRow::Size | AppearanceRow::BigScreen => (glass_parts::row_min_dp(1), true),
+                AppearanceRow::Language | AppearanceRow::Size | AppearanceRow::BigScreen => (glass_parts::row_min_dp(1), true),
             };
             if own_card {
                 let label = y + glass_parts::LABEL_TOP_DP;
                 let card = label + glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP;
-                if *row == AppearanceRow::Size {
+                if *row == AppearanceRow::Language {
+                    language_label = label;
+                } else if *row == AppearanceRow::Size {
                     (size_label, size_card) = (label, card);
                 } else {
                     (big_label, big_card) = (label, card);
@@ -261,6 +268,7 @@ impl AppState {
             theme_label_y: THEME_LABEL_Y * d,
             library_label_y: library_label * d,
             library_card_y: library_card * d,
+            language_label_y: language_label * d,
             size_label_y: size_label * d,
             size_card_y: size_card * d,
             big_label_y: big_label * d,
@@ -275,11 +283,12 @@ impl AppState {
     /// line is empty for a row with none).
     pub fn appearance_row_words(&self, idx: usize) -> (&'static str, String) {
         match self.appearance_rows().get(idx) {
-            Some(AppearanceRow::Display) => ("Display", self.settings.library_display.label().to_string()),
-            Some(AppearanceRow::Columns) => ("Columns", self.settings.library_columns.to_string()),
-            Some(AppearanceRow::Badges) => (if self.settings.media_kind == MediaKind::Anime { "Unwatched badges" } else { "Unread badges" }, String::new()),
-            Some(AppearanceRow::BigScreen) => (BIG_ROW_NAME, BIG_ROW_NOTE.to_string()),
-            _ => ("Interface size", ui_scale_label(self.settings.ui_scale).to_string()),
+            Some(AppearanceRow::Language) => (self.tr("App language"), self.language_label().into()),
+            Some(AppearanceRow::Display) => (self.tr("Display"), self.tr(self.settings.library_display.label()).to_string()),
+            Some(AppearanceRow::Columns) => (self.tr("Columns"), self.settings.library_columns.to_string()),
+            Some(AppearanceRow::Badges) => (if self.settings.media_kind == MediaKind::Anime { self.tr("Unwatched badges") } else { self.tr("Unread badges") }, String::new()),
+            Some(AppearanceRow::BigScreen) => (self.tr(BIG_ROW_NAME), BIG_ROW_NOTE.to_string()),
+            _ => (self.tr("Interface size"), self.tr(ui_scale_label(self.settings.ui_scale)).to_string()),
         }
     }
 
@@ -412,6 +421,7 @@ impl AppState {
         match sec {
             // A computer has no grid-columns row, so its rows after the first move up one.
             SettingsSection::Appearance => match self.appearance_rows().get(idx) {
+                Some(AppearanceRow::Language) => Some(Choice::Language),
                 Some(AppearanceRow::Display) => Some(Choice::LibraryDisplay),
                 Some(AppearanceRow::Columns) => Some(Choice::GridColumns),
                 _ => None,
@@ -490,24 +500,29 @@ impl AppState {
         let s = &self.settings;
         let pos = |found: Option<usize>| found.unwrap_or(0);
         match c {
+            Choice::Language => {
+                let mut names = vec![self.tr("System default").to_string()];
+                names.extend(LANGUAGES.iter().map(|(_, name)| name.to_string()));
+                (names, LANGUAGES.iter().position(|(code, _)| *code == s.app_language).map_or(0, |i| i + 1))
+            }
             Choice::LibraryDisplay => (
-                LibraryDisplay::ALL.iter().map(|v| v.label().to_string()).collect(),
+                LibraryDisplay::ALL.iter().map(|v| self.tr(v.label()).to_string()).collect(),
                 pos(LibraryDisplay::ALL.iter().position(|v| *v == s.library_display)),
             ),
-            Choice::GridColumns => (COLUMNS.iter().map(|n| format!("{n} columns")).collect(), pos(COLUMNS.iter().position(|n| *n == s.library_columns))),
+            Choice::GridColumns => (COLUMNS.iter().map(|n| self.tr("{n} columns").replace("{n}", &n.to_string())).collect(), pos(COLUMNS.iter().position(|n| *n == s.library_columns))),
             Choice::LibrarySort => (
                 // The words of the half that shows: an anime never says read or chapter.
-                if self.settings.media_kind == MediaKind::Anime { self.lib_words().sort.iter().map(|w| w.to_string()).collect() } else { LibrarySort::ALL.iter().map(|v| v.label().to_string()).collect() },
+                if self.settings.media_kind == MediaKind::Anime { self.lib_words().sort.iter().map(|w| self.tr(w).to_string()).collect() } else { LibrarySort::ALL.iter().map(|v| self.tr(v.label()).to_string()).collect() },
                 pos(LibrarySort::ALL.iter().position(|v| *v == s.library_sort)),
             ),
-            Choice::ReaderMode => (MODES.iter().map(|m| m.label().to_string()).collect(), pos(MODES.iter().position(|m| *m == s.default_reader_mode))),
+            Choice::ReaderMode => (MODES.iter().map(|m| self.tr(m.label()).to_string()).collect(), pos(MODES.iter().position(|m| *m == s.default_reader_mode))),
             Choice::PageUpscaler => {
                 let all = self.page_upscalers();
                 let cur = all.iter().position(|n| *n == self.page_upscaler_name());
                 (all.iter().map(|n| n.to_string()).collect(), pos(cur))
             }
             Choice::PlayerQuality => (
-                QUALITIES.iter().map(|q| if q.is_empty() { "Best".to_string() } else { q.to_string() }).collect(),
+                QUALITIES.iter().map(|q| if q.is_empty() { self.tr("Best").to_string() } else { q.to_string() }).collect(),
                 pos(QUALITIES.iter().position(|q| *q == s.player_quality)),
             ),
             Choice::PlayerSkip => (SKIPS.iter().map(|n| format!("{n} s")).collect(), pos(SKIPS.iter().position(|n| *n == s.player_skip_s))),
@@ -518,26 +533,26 @@ impl AppState {
                 (all.iter().map(|(_, n)| n.to_string()).collect(), pos(cur))
             }
             Choice::PlayerSmooth => (
-                SMOOTH.iter().map(|n| if *n == 0 { "Off".to_string() } else { format!("{n}x") }).collect(),
+                SMOOTH.iter().map(|n| if *n == 0 { self.tr("Off").to_string() } else { format!("{n}x") }).collect(),
                 pos(SMOOTH.iter().position(|n| *n == s.player_smooth)),
             ),
             Choice::PlayerSmoothMethod => {
                 let all = self.smooth_methods();
                 let name = |m: &SmoothMethod| match m {
-                    SmoothMethod::Automatic => "Automatic",
+                    SmoothMethod::Automatic => self.tr("Automatic"),
                     SmoothMethod::Rtx => "NVIDIA RTX frames",
-                    SmoothMethod::Blend => "Frame blending",
+                    SmoothMethod::Blend => self.tr("Frame blending"),
                 };
                 (all.iter().map(|m| name(m).to_string()).collect(), pos(all.iter().position(|m| *m == s.player_smooth_method)))
             }
             Choice::TorrentioStore | Choice::TorrentioUpload => self.torrentio_choice_options(c),
             Choice::ExtList(row) => self.ext_choice_options(row),
             // Nothing in it is the value now: no tick.
-            Choice::TrackingBlock(t) if holo_track::self_hosted(t) => (vec!["Remove".to_string()], usize::MAX),
-            Choice::TrackingBlock(_) => (vec!["Open on the site".to_string(), "Remove".to_string()], usize::MAX),
+            Choice::TrackingBlock(t) if holo_track::self_hosted(t) => (vec![self.tr("Remove").to_string()], usize::MAX),
+            Choice::TrackingBlock(_) => (vec![self.tr("Open on the site").to_string(), self.tr("Remove").to_string()], usize::MAX),
             Choice::TrackingStatus(_) | Choice::TrackingScore(_) | Choice::TrackingDate { .. } => self.tracking_choice_options(c),
             Choice::PlayerGivesWay => (
-                vec!["Keep sharpness".to_string(), "Keep smooth motion".to_string()],
+                vec![self.tr("Keep sharpness").to_string(), self.tr("Keep smooth motion").to_string()],
                 pos(Some(usize::from(s.player_gives_way == crate::model::GiveWay::SmoothMotion))),
             ),
         }
@@ -753,6 +768,14 @@ impl AppState {
             return;
         }
         match c {
+            Choice::Language => {
+                self.settings.app_language = match i {
+                    0 => String::new(),
+                    n if n <= LANGUAGES.len() => LANGUAGES[n - 1].0.into(),
+                    _ => return,
+                };
+                self.needs_redraw = true;
+            }
             Choice::LibraryDisplay => self.settings.library_display = LibraryDisplay::ALL[i.min(2)],
             Choice::GridColumns => self.settings.library_columns = COLUMNS[i.min(2)],
             Choice::LibrarySort => {

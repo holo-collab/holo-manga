@@ -113,7 +113,7 @@ impl AppState {
     pub fn update_all_extensions(&mut self) {
         let ups = self.extension_updates();
         if ups.is_empty() {
-            self.toast("Every extension is up to date");
+            self.toast(self.tr("Every extension is up to date"));
             return;
         }
         let mut n = 0;
@@ -125,17 +125,22 @@ impl AppState {
             }
         }
         if n > 0 {
-            self.toast(format!("Updating {n} extension{}...", if n == 1 { "" } else { "s" }));
+            let msg = if n == 1 {
+                self.tr("Updating 1 extension...").into()
+            } else {
+                crate::i18n::interpolate(self.tr("Updating {n} extensions..."), &[("n", &n.to_string())])
+            };
+            self.toast(msg);
         }
     }
 
     pub fn ext_chip_label(&self, chip: &str) -> String {
         match chip {
-            "LANG" => "My languages".into(),
-            "ALL" => "All".into(),
+            "LANG" => self.tr("My languages").into(),
+            "ALL" => self.tr("All").into(),
             "INST" => {
                 let n = self.repo_extensions.iter().filter(|e| e.kind == self.kind() && e.installed_code > 0).count();
-                format!("Installed ({n})")
+                crate::i18n::interpolate(self.tr("Installed ({n})"), &[("n", &n.to_string())])
             }
             other => other.into(),
         }

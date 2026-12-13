@@ -217,7 +217,7 @@ impl AppState {
                     p.osd_until = now + 3_500;
                 }
                 self.file_sub_choice(Some(id));
-                self.toast(&format!("Subtitles: {}", row.name));
+                self.toast(&crate::i18n::interpolate(self.tr("Subtitles: {name}"), &[("name", &row.name)]));
             }
             SubAct::FileSound(ix) => {
                 let Some(p) = self.player.as_mut() else { return };
@@ -226,7 +226,7 @@ impl AppState {
                 p.file_audio_decided = true;
                 p.osd_until = now + 3_500;
                 self.cmds.push(AppCmd::SetFileTrack { kind: TrackKind::Audio, id: Some(id) });
-                self.toast(&format!("Language: {}", row.name));
+                self.toast(&crate::i18n::interpolate(self.tr("Language: {name}"), &[("name", &row.name)]));
             }
         }
         self.needs_redraw = true;

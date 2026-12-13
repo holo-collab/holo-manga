@@ -148,7 +148,7 @@ impl AppState {
             }
             "Torrentio link" => self.cmds.push(AppCmd::ShowTextPrompt {
                 kind: PROMPT_TORRENTIO_LINK,
-                title: "Torrentio link".into(),
+                title: self.tr("Torrentio link").into(),
                 hint: "stremio://torrentio.strem.fun/...".into(),
                 initial: self.settings.torrentio_link.clone(),
             }),
@@ -160,7 +160,7 @@ impl AppState {
     pub(crate) fn on_torrentio_link(&mut self, text: &str, db: &MangaDb) {
         let t = text.trim();
         if !t.is_empty() && !is_torrentio_link(t) {
-            self.toast("That is not a link from Torrentio's configure page");
+            self.toast(self.tr("That is not a link from Torrentio's configure page"));
             return;
         }
         self.settings.torrentio_link = t.to_string();

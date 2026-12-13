@@ -111,15 +111,15 @@ impl AppState {
         let anime = self.migrate_confirm.as_ref().is_some_and(|m| m.old_manga.kind == 1);
         let glass = self.pop_glass();
         MigrateWords {
-            title: if anime { "Migrate anime?" } else { "Migrate manga?" },
+            title: if anime { self.tr("Migrate anime?") } else { self.tr("Migrate manga?") },
             progress: match (anime, glass) {
-                (true, true) => "Keep my watching progress",
-                (true, false) => "Transfer watched episode progress",
-                (false, true) => "Keep my reading progress",
-                (false, false) => "Transfer read chapter progress",
+                (true, true) => self.tr("Keep my watching progress"),
+                (true, false) => self.tr("Transfer watched episode progress"),
+                (false, true) => self.tr("Keep my reading progress"),
+                (false, false) => self.tr("Transfer read chapter progress"),
             },
-            categories: "Keep categories",
-            remove: if glass { "Remove the old entry" } else { "Remove old entry from Library" },
+            categories: self.tr("Keep categories"),
+            remove: if glass { self.tr("Remove the old entry") } else { self.tr("Remove old entry from Library") },
         }
     }
 
@@ -188,14 +188,14 @@ impl AppState {
         let from = format!("From {source} · {}", mc.old_manga.title);
         let to = format!("To {} · {}", mc.new_source_name, mc.new_manga.title);
         let Some(p) = &mc.preview else {
-            return [from, to, "Checking saved progress…".into(), "Your library is unchanged.".into()];
+            return [from, to, self.tr("Checking saved progress…").into(), self.tr("Your library is unchanged.").into()];
         };
         let items = if mc.old_manga.kind == 1 { "episodes" } else { "chapters" };
         let summary = format!("{} matched · {} uncertain · {} missing", p.matched, p.uncertain, p.missing);
         let note = if !mc.migrate_chapters {
-            "Progress transfer is off.".into()
+            self.tr("Progress transfer is off.").into()
         } else if p.uncertain + p.missing > 0 {
-            "Only matched progress will transfer.".into()
+            self.tr("Only matched progress will transfer.").into()
         } else {
             format!("{} {items} on the new source", p.chapters.len())
         };

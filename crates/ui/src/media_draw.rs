@@ -360,8 +360,8 @@ pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, ba
     if let Some(b) = st.player_skip_intro_rect() {
         batch.rect(b, Rgba::hex(if st.classic_flat() { pal.main } else { READER_MAIN }), b.h * 0.5);
         let em = pal.px(Role::Button, d);
-        let w = r.measure("Skip intro", em, b.w, pal.weight(Role::Button));
-        r.text(gl, batch, "Skip intro", b.x + (b.w - w) * 0.5, label_baseline(b.y, b.h, em), em, b.w, Rgba::hex(if st.classic_flat() { pal.on_main } else { 0xFFFFFF }), pal.weight(Role::Button));
+        let w = r.measure(st.tr("Skip intro"), em, b.w, pal.weight(Role::Button));
+        r.text(gl, batch, st.tr("Skip intro"), b.x + (b.w - w) * 0.5, label_baseline(b.y, b.h, em), em, b.w, Rgba::hex(if st.classic_flat() { pal.on_main } else { 0xFFFFFF }), pal.weight(Role::Button));
     }
 }
 
@@ -461,7 +461,7 @@ pub(crate) fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batc
                 }
                 PanelAct::OpenSubtitles | PanelAct::OpenAudio => line(row, &label, false, Some("".into()), None, false, true, false),
                 PanelAct::OpenEpisodes => {
-                    let v: Cow<'static, str> = format!("{} of {}", p.episode_idx + 1, p.episodes.len()).into();
+                    let v: Cow<'static, str> = manga_core::i18n::interpolate(st.tr("{n} of {total}"), &[("n", &(p.episode_idx + 1).to_string()), ("total", &p.episodes.len().to_string())]).into();
                     line(row, &label, false, Some(v), None, false, true, false);
                 }
                 PanelAct::RtxHdr => line(row, &label, false, st.player_panel_value(act).map(Cow::Owned), None, false, false, false),
@@ -482,9 +482,14 @@ pub(crate) fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batc
         let server = &p.servers[si];
         match vi {
             None => {
-                let name = if server.name.is_empty() { "Videos" } else { server.name.as_str() };
+                let name = if server.name.is_empty() { st.tr("Videos") } else { server.name.as_str() };
                 if server.lazy {
-                    line(row, &st.neutral_words(&format!("{name}   (tap to load)")), false, None, None, false, false, true);
+                    let lbl = if st.big_on() {
+                        manga_core::i18n::interpolate(st.tr("{name}   (press A to load)"), &[("name", name)])
+                    } else {
+                        manga_core::i18n::interpolate(st.tr("{name}   (tap to load)"), &[("name", name)])
+                    };
+                    line(row, &lbl, false, None, None, false, false, true);
                 } else {
                     line(row, name, false, None, None, false, false, true);
                 }
@@ -514,8 +519,8 @@ pub(crate) fn draw_torrent_status(gl: &manga_platform::Gl, r: &mut Renderer, bat
         let (em, w) = (pal.px(Role::RowTitle, d), pal.weight(Role::RowTitle));
         let pad = gp::CORNER_G_DP * d;
         let words = Rect::new(card.x + pad, card.y + pad, card.w - 2.0 * pad, gp::ROW_NAME_LINE_DP * d);
-        r.text(gl, batch, "Nothing has arrived in 30 seconds.", words.x, label_baseline(words.y, words.h, em), em, words.w, ink, w);
-        crate::parts::draw_button(gl, r, batch, pal, d, st.player_torrent_button(), "Pick another version", manga_core::ui::ui_parts::ButtonKind::Primary, false);
+        r.text(gl, batch, st.tr("Nothing has arrived in 30 seconds."), words.x, label_baseline(words.y, words.h, em), em, words.w, ink, w);
+        crate::parts::draw_button(gl, r, batch, pal, d, st.player_torrent_button(), st.tr("Pick another version"), manga_core::ui::ui_parts::ButtonKind::Primary, false);
     } else if let Some(line) = st.player_torrent_line() {
         let b = st.player_torrent_line_rect();
         let (em, w) = (pal.px(Role::RowDesc, d), pal.weight(Role::RowDesc));

@@ -130,18 +130,18 @@ impl PhonePrompt {
 
     /// The private library's password questions: 1 choose one, 2 unlock, 3 change it. The
     /// steps and the words for a mismatch are the computer's.
-    fn password_question(kind: i32, error: &str, turn: u32) -> PhonePrompt {
+    fn password_question(st: &AppState, kind: i32, error: &str, turn: u32) -> PhonePrompt {
         let steps: Vec<(&'static str, &'static str)> = match kind {
-            1 => vec![("Choose a password", "For your private library"), ("Type it again", "The same password once more")],
-            3 => vec![("Current password", "For your private library"), ("New password", "At least 4 characters"), ("Type it again", "The new password once more")],
-            _ => vec![("Private library", "Type your password")],
+            1 => vec![(st.tr("Choose a password"), st.tr("For your private library")), (st.tr("Type it again"), st.tr("The same password once more"))],
+            3 => vec![(st.tr("Current password"), st.tr("For your private library")), (st.tr("New password"), st.tr("At least 4 characters")), (st.tr("Type it again"), st.tr("The new password once more"))],
+            _ => vec![(st.tr("Private library"), st.tr("Type your password"))],
         };
         PhonePrompt {
             kind,
             private: true,
             title: steps[0].0.to_string(),
             subtitle: steps[0].1.to_string(),
-            hint: "Password".into(),
+            hint: st.tr("Password").into(),
             class: InputClass::Password,
             text: String::new(),
             error: error.to_string(),
@@ -174,7 +174,7 @@ impl PhonePrompt {
 
     /// Enter / OK: the answer if this was the last step, else the next question (or the same
     /// again with an error when the two new passwords differ).
-    fn submit(&mut self) -> Step {
+    fn submit(&mut self, password: &str, mismatch: &str) -> Step {
         let text = std::mem::take(&mut self.text);
         if let Some(tracker) = self.sign_in {
             // An empty field asks again; nothing is sent.
@@ -183,7 +183,7 @@ impl PhonePrompt {
             }
             if self.answers.is_empty() {
                 self.answers.push(text);
-                self.hint = "Password".into();
+                self.hint = password.into();
                 self.class = InputClass::Password;
                 self.error.clear();
                 self.turn += 1;
@@ -213,7 +213,7 @@ impl PhonePrompt {
             }
             self.title = self.steps[0].0.into();
             self.subtitle = self.steps[0].1.into();
-            self.error = "The two passwords didn't match. Try again.".into();
+            self.error = mismatch.into();
             self.turn += 1;
             return Step::More;
         }
@@ -249,9 +249,9 @@ impl AppState {
             let turn = self.prompt_gen + 1;
             let opened = match cmd {
                 AppCmd::ShowTextPrompt { kind, title, hint, initial } => Some(PhonePrompt::text_question(kind, title, hint, initial, turn)),
-                AppCmd::PromptPrivateSetup { error } => Some(PhonePrompt::password_question(1, &error, turn)),
-                AppCmd::PromptPrivateUnlock { error, .. } => Some(PhonePrompt::password_question(2, &error, turn)),
-                AppCmd::PromptPrivateChangePwd { error } => Some(PhonePrompt::password_question(3, &error, turn)),
+                AppCmd::PromptPrivateSetup { error } => Some(PhonePrompt::password_question(self, 1, &error, turn)),
+                AppCmd::PromptPrivateUnlock { error, .. } => Some(PhonePrompt::password_question(self, 2, &error, turn)),
+                AppCmd::PromptPrivateChangePwd { error } => Some(PhonePrompt::password_question(self, 3, &error, turn)),
                 AppCmd::PromptTrackerSignIn { tracker, name, user_hint, error } => Some(PhonePrompt::sign_in_question(PROMPT_TRACK_SIGN_IN, tracker, &name, &user_hint, &error, turn)),
                 other => {
                     self.cmds.push(other);
@@ -377,8 +377,10 @@ impl AppState {
 
     /// OK, or the keyboard's Done.
     pub fn prompt_confirm(&mut self, db: &MangaDb) {
+        let password = self.tr("Password");
+        let mismatch = self.tr("The two passwords didn't match. Try again.");
         let Some(p) = self.phone_prompt.as_mut() else { return };
-        match p.submit() {
+        match p.submit(password, mismatch) {
             Step::More => {}
             Step::Text { kind, text } => {
                 self.phone_prompt = None;

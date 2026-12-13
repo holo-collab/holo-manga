@@ -110,11 +110,11 @@ impl AppState {
     pub(crate) fn bs_grid_hints(&self) -> Vec<(PadButton, &'static str)> {
         if self.visible_library_shared().is_empty() {
             if self.lib_titles().is_empty() {
-                return vec![(PadButton::A, GRID_EMPTY.2), (PadButton::Menu, "Menu")];
+                return vec![(PadButton::A, self.tr(GRID_EMPTY.2)), (PadButton::Menu, self.tr("Menu"))];
             }
-            return vec![(PadButton::A, GRID_FILTERED_BUTTON), (PadButton::Menu, "Menu")];
+            return vec![(PadButton::A, self.tr(GRID_FILTERED_BUTTON)), (PadButton::Menu, self.tr("Menu"))];
         }
-        vec![(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, "Search"), (PadButton::Y, "Options"), (PadButton::Menu, "Menu")]
+        vec![(PadButton::A, self.tr("Open")), (PadButton::B, self.tr("Back")), (PadButton::X, self.tr("Search")), (PadButton::Y, self.tr("Options")), (PadButton::Menu, self.tr("Menu"))]
     }
 
     pub(crate) fn bs_grid_scroll_room(&self) -> ScrollRoom {

@@ -93,6 +93,8 @@ cat > "$app/Info.plist" <<PLIST
 </dict>
 </dict></plist>
 PLIST
+# iOS reads permission prompts in the device language, independently of the app picker.
+python3 "$root/tools/ios-permissions.py" "$app" "$root/translations"
 # What an LGPL relink needs, kept beside the build output (never in git): the static libraries this build linked,
 # their checksums, the certificate list, and how to build the app again with a changed copy of any of them.
 if [ -n "${HOLO_MPV_DIR:-}" ] && [ -d "$HOLO_MPV_DIR" ]; then

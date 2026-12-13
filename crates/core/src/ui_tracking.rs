@@ -137,7 +137,7 @@ impl AppState {
         if let Some(dir) = self.tracking.data_dir.clone() {
             let a = holo_track::accounts::Account { tracker, token: Token::new(String::new()), renew: None, expires_ms: 0, expired: false, user: String::new(), client: None };
             if holo_track::accounts::save_account(&dir, &a).is_err() {
-                self.toast(format!("Could not turn on {}", tracker_name(tracker)));
+                self.toast(crate::i18n::interpolate(self.tr("Could not turn on {name}"), &[("name", tracker_name(tracker))]));
                 return;
             }
         }
@@ -229,7 +229,7 @@ impl AppState {
                 self.tracking.accounts.push(TrackerAccount { tracker, name: name.clone(), expired: false });
                 self.tracking.signing_in = None;
                 self.tracking.sign_in_failed = None;
-                self.toast(format!("Signed in to {} as {name}", tracker_name(tracker)));
+                self.toast(crate::i18n::interpolate(self.tr("Signed in to {tracker} as {name}"), &[("tracker", tracker_name(tracker)), ("name", &name)]));
             }
             Event::SignInFailed { tracker, why } => {
                 // The panel says why, in its own words, until the person closes it.
@@ -240,8 +240,12 @@ impl AppState {
                 // The panel closes and the box comes back with one red line.
                 self.tracking.signing_in = None;
                 self.tracking.sign_in_failed = None;
-                let word = if sign_in_name_word(tracker) == "Email" { "email" } else { "username" };
-                self.ask_tracker_sign_in(tracker, format!("Wrong {word} or password"));
+                let msg = if sign_in_name_word(tracker) == "Email" {
+                    self.tr("Wrong email or password")
+                } else {
+                    self.tr("Wrong username or password")
+                };
+                self.ask_tracker_sign_in(tracker, msg.into());
             }
             Event::NeedsSignIn { tracker } => {
                 if let Some(a) = self.tracking.accounts.iter_mut().find(|a| a.tracker == tracker) {

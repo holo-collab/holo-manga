@@ -33,6 +33,7 @@ pub enum SetupHit {
     InstallRestored,
     /// Welcome's look cards.
     Look(Look),
+    AppLanguage,
     /// "Read my own files": pick a folder of manga on this device.
     OwnFiles,
     PickFolder,
@@ -178,6 +179,7 @@ pub struct SetupLayout {
     pub tertiary: Option<Rect>,
     /// Welcome's two look cards.
     pub looks: [Rect; 2],
+    pub app_language: Rect,
     pub logo: Rect,
     pub title: Rect,
     pub body: Rect,
@@ -563,23 +565,27 @@ impl AppState {
         }
     }
 
+    pub fn setup_step_text(&self, step: u8, total: u8) -> String {
+        self.tr("Step {step} of {total}").replace("{step}", &step.to_string()).replace("{total}", &total.to_string())
+    }
+
     /// "Step 2 of 5" over the dots; none on the restore result.
     pub fn setup_step_label(&self) -> Option<String> {
         let page = self.setup_page()?;
-        self.setup_step_of(page).map(|(n, of)| format!("Step {n} of {of}"))
+        self.setup_step_of(page).map(|(n, of)| self.setup_step_text(n, of))
     }
 
     /// The words on the main button.
     pub fn setup_primary_label(&self, page: SetupPage) -> String {
         match page {
-            SetupPage::Welcome => "Get started".into(),
-            SetupPage::Storage | SetupPage::Lists | SetupPage::Languages => "Next".into(),
-            SetupPage::Done => if self.setup_no_source() { "Add a list" } else { "Open Browse" }.into(),
+            SetupPage::Welcome => self.tr("Get started").into(),
+            SetupPage::Storage | SetupPage::Lists | SetupPage::Languages => self.tr("Next").into(),
+            SetupPage::Done => if self.setup_no_source() { self.tr("Add a list") } else { self.tr("Open Browse") }.into(),
             SetupPage::Restored => match self.setup_restored.as_ref().map_or(0, |r| r.sites) {
-                0 => "Continue".into(),
-                1 => "Install it".into(),
-                2 => "Install both".into(),
-                _ => "Install all".into(),
+                0 => self.tr("Continue").into(),
+                1 => self.tr("Install it").into(),
+                2 => self.tr("Install both").into(),
+                _ => self.tr("Install all").into(),
             },
         }
     }
@@ -587,16 +593,16 @@ impl AppState {
     /// The words on the second button; None when the page has only the main one.
     pub fn setup_secondary_label(&self, page: SetupPage) -> Option<String> {
         match page {
-            SetupPage::Welcome => Some("I have a backup".into()),
-            SetupPage::Storage | SetupPage::Lists | SetupPage::Languages => Some("Back".into()),
-            SetupPage::Done => Some("Go to Library".into()),
-            SetupPage::Restored => (self.setup_restored.as_ref().map_or(0, |r| r.sites) > 0).then(|| "Continue".into()),
+            SetupPage::Welcome => Some(self.tr("I have a backup").into()),
+            SetupPage::Storage | SetupPage::Lists | SetupPage::Languages => Some(self.tr("Back").into()),
+            SetupPage::Done => Some(self.tr("Go to Library").into()),
+            SetupPage::Restored => (self.setup_restored.as_ref().map_or(0, |r| r.sites) > 0).then(|| self.tr("Continue").into()),
         }
     }
 
     /// The third button: only the last page with no list added.
     pub fn setup_tertiary_label(&self, page: SetupPage) -> Option<String> {
-        (page == SetupPage::Done && self.setup_no_source()).then(|| "Read my own files".to_string())
+        (page == SetupPage::Done && self.setup_no_source()).then(|| self.tr("Read my own files").to_string())
     }
 
     /// What the restore result says: the counts it had, then how many sites need installing.
@@ -613,7 +619,7 @@ impl AppState {
             parts.push(format!("{} categor{}", r.categories, if r.categories == 1 { "y" } else { "ies" }));
         }
         if parts.is_empty() {
-            return "Nothing came back from that backup.".into();
+            return self.tr("Nothing came back from that backup.").into();
         }
         let mut line = format!("{} restored", parts.join(", "));
         if r.sites > 0 {
@@ -657,44 +663,44 @@ impl AppState {
     pub fn setup_done_rows(&self) -> [SetupDoneRow; 3] {
         let names: Vec<String> = self.settings.source_langs.iter().filter(|l| *l != "all").map(|l| language_name(l)).collect();
         let langs = match names.len() {
-            0 => "None chosen".to_string(),
+            0 => self.tr("None chosen").to_string(),
             1..=3 => names.join(", "),
             n => format!("{}, {} and {} more", names[0], names[1], n - 2),
         };
         let c = self.setup_list_counts();
         let mut parts: Vec<String> = Vec::new();
         if c.added > 0 {
-            parts.push(format!("{} added", c.added));
+            parts.push(self.tr("{n} added").replace("{n}", &c.added.to_string()));
         }
         if c.loading > 0 {
-            parts.push(format!("{} still loading", c.loading));
+            parts.push(self.tr("{n} still loading").replace("{n}", &c.loading.to_string()));
         }
         if parts.is_empty() {
-            parts.push("None yet".into());
+            parts.push(self.tr("None yet").into());
         }
         if c.failed > 0 {
-            parts.push(format!("{} couldn't load", c.failed));
+            parts.push(self.tr("{n} couldn't load").replace("{n}", &c.failed.to_string()));
         }
         let folder = &self.settings.auto_backup_folder;
         let place = if !folder.is_empty() {
             backup_folder_label(folder)
         } else if self.desktop {
-            "On this computer".to_string()
+            self.tr("On this computer").to_string()
         } else {
-            "On this phone".to_string()
+            self.tr("On this phone").to_string()
         };
         let storage = match self.setup_free_bytes {
-            Some(b) => format!("{place} · {} free", free_text(b)),
+            Some(b) => format!("{place} · {}", self.tr("{size} free").replace("{size}", &free_text(b))),
             None => place,
         };
         [
-            SetupDoneRow { title: "Languages", desc: langs, mark: if names.is_empty() { DoneMark::Empty } else { DoneMark::Check } },
+            SetupDoneRow { title: self.tr("Languages"), desc: langs, mark: if names.is_empty() { DoneMark::Empty } else { DoneMark::Check } },
             SetupDoneRow {
-                title: "Extension lists",
+                title: self.tr("Extension lists"),
                 desc: parts.join(" · "),
                 mark: if c.loading > 0 { DoneMark::Spinner } else if c.added > 0 { DoneMark::Check } else { DoneMark::Empty },
             },
-            SetupDoneRow { title: "Storage", desc: storage, mark: DoneMark::Check },
+            SetupDoneRow { title: self.tr("Storage"), desc: storage, mark: DoneMark::Check },
         ]
     }
 
@@ -702,10 +708,10 @@ impl AppState {
     pub fn setup_done_note(&self) -> Option<String> {
         let c = self.setup_list_counts();
         match c.loading {
-            0 if c.added == 0 => Some("No sources yet".into()),
+            0 if c.added == 0 => Some(self.tr("No sources yet").into()),
             0 => None,
-            1 => Some("A list is still loading".into()),
-            _ => Some("Lists are still loading".into()),
+            1 => Some(self.tr("A list is still loading").into()),
+            _ => Some(self.tr("Lists are still loading").into()),
         }
     }
 
@@ -713,13 +719,13 @@ impl AppState {
     pub fn setup_list_note(&self, kind: MediaKind) -> Option<(String, bool)> {
         match self.setup_list_status(kind) {
             ListStatus::Empty => None,
-            ListStatus::Loading => Some(("Checking the list...".into(), true)),
+            ListStatus::Loading => Some((self.tr("Checking the list...").into(), true)),
             ListStatus::Loaded => {
                 let n = self.repo_extension_count_for_url(self.setup_list_url(kind));
                 let msg = if n > 0 {
                     format!("List added · {n} extension{}", if n == 1 { "" } else { "s" })
                 } else {
-                    "List added".into()
+                    self.tr("List added").into()
                 };
                 Some((msg, true))
             }
@@ -822,7 +828,7 @@ impl AppState {
             self.set_local_dir(local, db);
         }
         let _ = db.save_settings(&self.settings);
-        self.toast(format!("Backups go to {}", backup_folder_label(folder)));
+        self.toast(crate::i18n::interpolate(self.tr("Backups go to {folder}"), &[("folder", &backup_folder_label(folder))]));
         self.announce_auto_backup();
     }
 
@@ -950,7 +956,7 @@ impl AppState {
         match page {
             SetupPage::Welcome => {
                 let lg = if head { 40.0 } else { 88.0 };
-                let fixed_h = lg * d + title_h + body_h + LOOK_CARD_DP * d + if head { 0.0 } else { 28.0 * d };
+                let fixed_h = (lg + 60.0) * d + title_h + body_h + LOOK_CARD_DP * d + if head { 0.0 } else { 28.0 * d };
                 let gaps_dp = if head {
                     24.0 + 28.0 + body_gap(12.0) + 20.0
                 } else {
@@ -966,6 +972,8 @@ impl AppState {
                     y += title_h + body_gap(12.0) * s * d;
                     l.body = Rect::new(x, y, w, body_h);
                     y += body_h + 20.0 * s * d;
+                    l.app_language = Rect::new(x, y, w, 48.0 * d);
+                    y += 60.0 * d;
                     let cw = (w - 12.0 * d) * 0.5;
                     l.looks = [Rect::new(x, y, cw, LOOK_CARD_DP * d), Rect::new(x + cw + 12.0 * d, y, cw, LOOK_CARD_DP * d)];
                     y += LOOK_CARD_DP * d;
@@ -993,6 +1001,8 @@ impl AppState {
                     y += title_h + body_gap(12.0) * s * d;
                     l.body = Rect::new(x, y, w, body_h);
                     y += body_h + 20.0 * s * d;
+                    l.app_language = Rect::new(x, y, w, 48.0 * d);
+                    y += 60.0 * d;
                     let cw = (w - 12.0 * d) * 0.5;
                     l.looks = [Rect::new(x, y, cw, LOOK_CARD_DP * d), Rect::new(x + cw + 12.0 * d, y, cw, LOOK_CARD_DP * d)];
                     y += LOOK_CARD_DP * d + 20.0 * s * d;
@@ -1083,7 +1093,7 @@ impl AppState {
                 let mut cy = y + 42.0 * d;
                 let max_cx = x + w - 16.0 * d;
                 for (i, hours) in SETUP_EVERY.iter().enumerate() {
-                    let cw = auto_backup_label(*hours).chars().count() as f32 * 6.7 * d + 28.0 * d;
+                    let cw = self.tr(auto_backup_label(*hours)).chars().count() as f32 * 6.7 * d + 28.0 * d;
                     if i > 0 && cx + cw > max_cx {
                         cx = x + 16.0 * d;
                         cy += 40.0 * d;
@@ -1173,6 +1183,7 @@ impl AppState {
         };
         match page {
             SetupPage::Welcome => {
+                put(l.app_language, SetupHit::AppLanguage);
                 if !self.platform_lacks.contains(&Lacks::ModernLook) {
                     put(l.looks[0], SetupHit::Look(Look::Classic));
                     put(l.looks[1], SetupHit::Look(Look::Modern));
@@ -1224,6 +1235,10 @@ impl AppState {
                 }
             }
             SetupHit::Restore => self.setup_restore(),
+            SetupHit::AppLanguage => {
+                let row = self.setup_layout().app_language;
+                self.choice_menu = Some((Choice::Language, Rect::new(row.x, row.y - self.scroll_y, row.w, row.h)));
+            }
             SetupHit::Look(look) => self.set_look(look, db),
             SetupHit::OwnFiles => self.cmds.push(AppCmd::PickLocalFolder),
             SetupHit::GoLibrary => self.setup_finish_in(MainTab::Library, db),
@@ -1249,16 +1264,16 @@ impl AppState {
             }
             SetupHit::ListBox(kind) => {
                 let (code, title, hint) = match kind {
-                    MediaKind::Manga => (PROMPT_SETUP_MANGA_LIST, "Manga list", "Paste a manga list address"),
-                    MediaKind::Anime => (PROMPT_SETUP_ANIME_LIST, "Anime list", "Paste an anime list address"),
+                    MediaKind::Manga => (PROMPT_SETUP_MANGA_LIST, self.tr("Manga list"), self.tr("Paste a manga list address")),
+                    MediaKind::Anime => (PROMPT_SETUP_ANIME_LIST, self.tr("Anime list"), self.tr("Paste an anime list address")),
                 };
                 let initial = self.setup_list_url(kind).to_string();
                 self.cmds.push(AppCmd::ShowTextPrompt { kind: code, title: title.into(), hint: hint.into(), initial });
             }
             SetupHit::SearchLang => self.cmds.push(AppCmd::ShowTextPrompt {
                 kind: PROMPT_SETUP_LANG_SEARCH,
-                title: "Find a language".into(),
-                hint: "Find a language".into(),
+                title: self.tr("Find a language").into(),
+                hint: self.tr("Find a language").into(),
                 initial: self.setup_lang_query.clone(),
             }),
             SetupHit::Language(i) => {
@@ -1276,7 +1291,7 @@ impl AppState {
         self.settings.auto_backup_hours = hours;
         let _ = db.save_settings(&self.settings);
         if hours > 0 && self.settings.auto_backup_folder.is_empty() {
-            self.toast("No backup folder chosen");
+            self.toast(self.tr("No backup folder chosen"));
             self.cmds.push(AppCmd::PickAutoBackupFolder);
         }
         self.announce_auto_backup();

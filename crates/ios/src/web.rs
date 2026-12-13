@@ -98,7 +98,7 @@ mod show {
     use std::ffi::{CStr, CString, c_char, c_int};
 
     unsafe extern "C" {
-        fn hw_open(url: *const c_char, title: *const c_char, proxy_port: c_int, done: extern "C" fn(*const c_char)) -> c_int;
+        fn hw_open(url: *const c_char, title: *const c_char, messages: *const c_char, proxy_port: c_int, done: extern "C" fn(*const c_char)) -> c_int;
         fn hw_set_log(cb: extern "C" fn(*const c_char));
     }
 
@@ -119,12 +119,13 @@ mod show {
     }
 
     /// Shows the page; false when it cannot (another view is open).
-    pub fn open(url: &str, title: &str) -> bool {
+    pub fn open(url: &str, title: &str, language: &str) -> bool {
+        let messages = CString::new(manga_core::i18n::native_messages(language)).expect("JSON escapes NUL");
         let (Ok(u), Ok(t)) = (CString::new(url.replace('\0', "")), CString::new(title.replace('\0', ""))) else { return false };
         // Safety: called on the main thread with valid strings; the callback is a plain function.
         unsafe {
             hw_set_log(said);
-            hw_open(u.as_ptr(), t.as_ptr(), proxy_port(), done) != 0
+            hw_open(u.as_ptr(), t.as_ptr(), messages.as_ptr(), proxy_port(), done) != 0
         }
     }
 }

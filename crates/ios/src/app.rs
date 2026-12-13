@@ -519,7 +519,8 @@ impl App {
                     }
                     crate::picker::Purpose::Local => {
                         let n = crate::local_files::import(&files, &self.local);
-                        self.state.toast(if n == 0 { "No .cbz or .zip files".to_string() } else { format!("Added {n}") });
+                        let message = if n == 0 { self.state.tr("No .cbz or .zip files").to_string() } else { self.state.tr("Added {count} files").replace("{count}", &n.to_string()) };
+                        self.state.toast(message);
                     }
                 }
                 self.dirty = true;
@@ -542,7 +543,7 @@ impl App {
                             return;
                         }
                         Ok(false) => log::info!("web view closed: {} site(s) with cookies kept", self.host.site_cookies().sites()),
-                        Err(why) => { self.state.toast(why); self.dirty = true; return; }
+                        Err(why) => { let message = self.state.tr(why).to_string(); self.state.toast(message); self.dirty = true; return; }
                     }
                 }
                 self.state.on_webview_closed();
@@ -689,17 +690,17 @@ impl App {
                 AppCmd::SetKeepScreenOn(on) => self.housekeeping.on_reader_awake(on),
                 AppCmd::CopyToClipboard { text, .. } => {
                     ui.copy(&text);
-                    self.state.toast("Copied".to_string());
+                    self.state.toast(self.state.tr("Copied").to_string());
                 }
                 AppCmd::OpenInBrowser { url } => ui.open_url(&url.0),
                 // The app's own web view: a sign-in or a browser check is done there, by the person.
                 AppCmd::OpenWebView { url, title } => {
                     let res = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_default();
                     match crate::web::page_for(&url, &res) {
-                        Some(page) if crate::web::open(&page, &title) => {}
+                        Some(page) if crate::web::open(&page, &title, self.state.ui_language()) => {}
                         _ => {
                             self.state.browser_check_open_failed();
-                            self.state.toast("Can't open this page".to_string());
+                            self.state.toast(self.state.tr("Can't open this page").to_string());
                         }
                     }
                 }
@@ -710,8 +711,8 @@ impl App {
                 AppCmd::LibraryUpdateProgress { .. } | AppCmd::LibraryUpdateDone { .. } | AppCmd::AutoUpdateFinished { .. } | AppCmd::ScheduleAutoUpdate { .. } | AppCmd::ScheduleAutoBackup { .. } | AppCmd::SetSecureDns { .. } => self.bg_cmd(cmd),
                 AppCmd::Haptic => ui.haptic(),
                 // The private library's lock: Face ID, and the cover in the task switcher (privacy.rs).
-                AppCmd::EnrollPrivateBiometric { master_key } => crate::privacy::enroll(&master_key),
-                AppCmd::UnlockPrivateBiometric => crate::privacy::unlock(),
+                AppCmd::EnrollPrivateBiometric { master_key } => crate::privacy::enroll(&master_key, self.state.tr("Turn on unlock for your private library")),
+                AppCmd::UnlockPrivateBiometric => crate::privacy::unlock(self.state.tr("Unlock your private library")),
                 AppCmd::ClearPrivateBiometric => crate::privacy::clear(),
                 AppCmd::SetSecureScreen(on) => crate::privacy::secure(on),
                 AppCmd::PlayVideo { url, headers, resume_ms, .. } => self.start_video(ui, &url, None, &headers, resume_ms),
@@ -999,7 +1000,7 @@ impl App {
                 match (self.bio_test, kind) {
                     (1, 1) => {
                         self.bio_test = 2;
-                        crate::privacy::unlock();
+                        crate::privacy::unlock(self.state.tr("Unlock your private library"));
                     }
                     (2, 2) => {
                         log::info!("face id self-test: the key came back {}", if key.as_deref() == Some(&[7u8; 32][..]) { "unchanged" } else { "DIFFERENT" });
@@ -1031,7 +1032,7 @@ impl App {
                 Msg::Repo(url, Err(e)) => {
                     log::info!("repo {url}: {e}");
                     self.state.on_setup_repo_loaded(&url, Some(e.clone()));
-                    self.state.toast(format!("Repo error: {e}"));
+                    let message = self.state.tr("Repo error: {error}").replace("{error}", &e.to_string()); self.state.toast(message);
                 }
                 Msg::RepoMeta(url, text) => self.state.on_repo_meta(&url, &text, &self.db),
                 Msg::Sources(list) => {
@@ -1146,7 +1147,11 @@ impl App {
                 }
                 Msg::DownloadDone { chapter_id, dir, err } => {
                     if err.is_none() {
-                        crate::bg::post(&format!("download-{chapter_id}"), "Download finished", "It is saved for offline reading or watching.");
+                        crate::bg::post(
+                            &format!("download-{chapter_id}"),
+                            self.state.tr("Download finished"),
+                            self.state.tr("It is saved for offline reading or watching."),
+                        );
                     }
                     let _ = self.state.on_chapter_download_done(chapter_id, dir, err, &self.db);
                 }
@@ -1615,14 +1620,14 @@ impl App {
                 if due {
                     self.last_progress_note = Some(Instant::now());
                     let id = if anime { "library-update-progress-anime" } else { "library-update-progress-manga" };
-                    let (head, body) = crate::bg::update_progress_text(done, total, &title, anime);
+                    let (head, body) = crate::bg::update_progress_text(&self.state, done, total, &title, anime);
                     crate::bg::post_quiet(id, &head, &body);
                 }
             }
             AppCmd::LibraryUpdateDone { new_chapters, updated_manga, failed, titles, anime, no_connection, unreached, total, stopped, checked } => {
                 self.last_progress_note = None;
                 crate::bg::remove(if anime { "library-update-progress-anime" } else { "library-update-progress-manga" });
-                if let Some((head, body)) = crate::bg::update_text(new_chapters, updated_manga, failed, &titles, anime, no_connection, unreached, total, stopped, checked) {
+                if let Some((head, body)) = crate::bg::update_text(&self.state, new_chapters, updated_manga, failed, &titles, anime, no_connection, unreached, total, stopped, checked) {
                     crate::bg::post(if anime { "library-update-anime" } else { "library-update-manga" }, &head, &body);
                 }
             }
@@ -1916,7 +1921,8 @@ pub fn start() {
         let on_file = open_failed.is_none();
         if let Some(why) = open_failed {
             log::warn!("library not opened: {why}");
-            st.toast("Your library couldn't be opened, so nothing will be kept this time");
+            let message = st.tr("Your library couldn't be opened, so nothing will be kept this time").to_string();
+            st.toast(message);
         }
         // Test aid: `--skip-setup=modern|classic` answers the first-run guide.
         if let Some(look) = arg("--skip-setup=") {
@@ -2007,7 +2013,7 @@ pub fn start() {
         _ => {}
     }
     if app.bio_test == 1 {
-        crate::privacy::enroll(&[7u8; 32]);
+        crate::privacy::enroll(&[7u8; 32], app.state.tr("Turn on unlock for your private library"));
     }
     if args.iter().any(|a| a == "--notify-test") {
         log::info!("notifications: status {}", crate::bg::status());

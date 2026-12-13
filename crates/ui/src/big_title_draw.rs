@@ -129,10 +129,10 @@ pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let focus = st.big.focus;
     let room = st.bs_state_area();
     match st.title_body() {
-        TitleBody::Loading => return parts::state_block(gl, r, batch, st, room, "Loading…", "", None),
+        TitleBody::Loading => return parts::state_block(gl, r, batch, st, room, st.tr("Loading…"), "", None),
         TitleBody::Failed => {
             let (line, sub) = st.title_error_words().unwrap_or_default();
-            return parts::state_block(gl, r, batch, st, room, &line, &sub, Some(("Retry", focus == Some(RETRY_ID))));
+            return parts::state_block(gl, r, batch, st, room, &line, &sub, Some((st.tr("Retry"), focus == Some(RETRY_ID))));
         }
         TitleBody::Content => {}
     }

@@ -182,7 +182,7 @@ impl AppState {
 
     fn start_bulk(&mut self, olds: Vec<MangaItem>) {
         if olds.is_empty() {
-            self.toast("Tick what to migrate first");
+            self.toast(self.tr("Tick what to migrate first"));
             return;
         }
         let items: Vec<BulkItem> = olds
@@ -305,10 +305,10 @@ impl AppState {
             }
         }
         if n == 0 {
-            self.toast("Nothing ticked and matched to move");
+            self.toast(self.tr("Nothing ticked and matched to move"));
         } else {
-            let verb = if delete_old { "Migrating" } else { "Copying" };
-            self.toast(format!("{verb} {n} manga..."));
+            let tpl = if delete_old { self.tr("Migrating {n} manga...") } else { self.tr("Copying {n} manga...") };
+            self.toast(crate::i18n::interpolate(tpl, &[("n", &n.to_string())]));
         }
     }
 
@@ -363,7 +363,7 @@ impl AppState {
         match self.screen {
             Screen::BulkMigrate => {
                 if self.bulk.as_ref().is_some_and(|b| b.migrating()) {
-                    self.toast("Wait until the manga have moved");
+                    self.toast(self.tr("Wait until the manga have moved"));
                     return true;
                 }
                 self.bulk = None;

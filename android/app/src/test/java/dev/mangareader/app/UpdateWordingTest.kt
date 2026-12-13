@@ -5,6 +5,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UpdateWordingTest {
+    @Test fun indonesianSummaryPreservesTitlesAndFallsBackForMissingMessages() {
+        val n = LibraryUpdateNotifier
+        try {
+            UiMessages.load("""{
+                "{n} new chapters in {titles} manga":"{n} bab baru dalam {titles} manga",
+                "{n} new · {title}":"{n} baru · {title}"
+            }""")
+            val items = listOf(LibraryUpdateNotifier.Companion.Updated("Chapter {n}", 3))
+            val text = n.doneText(3, 2, 0, items, false, false)!!
+            assertEquals("3 bab baru dalam 2 manga", text.title)
+            assertEquals("3 baru · Chapter {n}", text.collapsed)
+            assertEquals("1 new episode", n.summaryTitle(1, 1, true))
+        } finally {
+            UiMessages.load("{}")
+        }
+    }
+
     @Test
     fun animeSummarySaysEpisodes() {
         assertEquals("No new episodes", LibraryUpdateNotifier.summaryTitle(0, 0, true))

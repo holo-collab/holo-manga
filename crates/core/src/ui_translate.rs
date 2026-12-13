@@ -77,14 +77,14 @@ impl AppState {
         let pack = if self.translate_pack_busy {
             let how_far = match self.addons.run(Addon::TranslationPack) {
                 Some(crate::addons::AddonRun::Downloading { done, total }) if *total > 0 => format!("Downloading... {}", crate::addons::progress_words(*done, *total)),
-                _ => "Downloading...".to_string(),
+                _ => self.tr("Downloading...").to_string(),
             };
             (how_far, RowEnd::Value("...".into()))
         } else if self.translate_pack.is_empty() {
-            ("Not downloaded".to_string(), RowEnd::Action("Download"))
+            (self.tr("Not downloaded").to_string(), RowEnd::Action("Download"))
         } else {
             let names: Vec<&str> = self.translate_pack.iter().map(|x| script_name(*x)).collect();
-            (format!("Reads {}", names.join(", ")), RowEnd::Value("Ready".into()))
+            (format!("Reads {}", names.join(", ")), RowEnd::Value(self.tr("Ready").into()))
         };
         let tick = |code: &str, name: &str| {
             (format!("Read {name}"), String::new(), RowEnd::Toggle(self.source_ticked(code)))
@@ -112,11 +112,11 @@ impl AppState {
     /// "Not set up", "Not checked" or "Ready": whether the AI service as a whole works.
     fn ai_service_state(&self) -> &'static str {
         if self.service_filled_in().is_err() {
-            "Not set up"
+            self.tr("Not set up")
         } else if !self.settings.translate_checked {
-            "Not checked"
+            self.tr("Not checked")
         } else {
-            "Ready"
+            self.tr("Ready")
         }
     }
 
@@ -136,19 +136,19 @@ impl AppState {
             ("1. Service".into(), String::new(), RowEnd::Value(service_name(&s.translate_kind).into())),
             (
                 "2. Address".into(),
-                if openai { if s.translate_address.is_empty() { "Not set".into() } else { s.translate_address.clone() } } else { String::new() },
+                if openai { if s.translate_address.is_empty() { self.tr("Not set").into() } else { s.translate_address.clone() } } else { String::new() },
                 RowEnd::Action(""),
             ),
-            ("3. Key".into(), String::new(), RowEnd::Value(if self.translate_key_set { "Set" } else { "Not set" }.into())),
-            ("4. Model".into(), if s.translate_model.is_empty() { "Not set".into() } else { s.translate_model.clone() }, RowEnd::Action("")),
+            ("3. Key".into(), String::new(), RowEnd::Value(if self.translate_key_set { self.tr("Set") } else { self.tr("Not set") }.into())),
+            ("4. Model".into(), if s.translate_model.is_empty() { self.tr("Not set").into() } else { s.translate_model.clone() }, RowEnd::Action("")),
             (
                 "5. Reasoning".into(),
                 String::new(),
-                RowEnd::Value(EFFORT_CHOICES.iter().find(|e| e.0 == s.translate_effort).map_or("Default", |e| e.1).into()),
+                RowEnd::Value(EFFORT_CHOICES.iter().find(|e| e.0 == s.translate_effort).map_or(self.tr("Default"), |e| e.1).into()),
             ),
             (
                 "6. Check connection".into(),
-                if self.translate_checking { "Checking...".into() } else if s.translate_checked { "Works".into() } else { String::new() },
+                if self.translate_checking { self.tr("Checking...").into() } else if s.translate_checked { self.tr("Works").into() } else { String::new() },
                 RowEnd::Action(""),
             ),
         ];
@@ -204,20 +204,20 @@ impl AppState {
             }
             AI_ADDRESS => {
                 if self.settings.translate_kind != "openai" {
-                    self.toast("No address needed");
+                    self.toast(self.tr("No address needed"));
                     return;
                 }
                 self.cmds.push(AppCmd::ShowTextPrompt {
                     kind: PROMPT_TRANSLATE_ADDRESS,
-                    title: "Service address".into(),
+                    title: self.tr("Service address").into(),
                     hint: "https://openrouter.ai/api".into(),
                     initial: self.settings.translate_address.clone(),
                 });
             }
             AI_KEY => self.cmds.push(AppCmd::ShowTextPrompt {
                 kind: PROMPT_TRANSLATE_KEY,
-                title: "Service key".into(),
-                hint: "Paste the key from your service".into(),
+                title: self.tr("Service key").into(),
+                hint: self.tr("Paste the key from your service").into(),
                 initial: String::new(),
             }),
             AI_MODEL => self.open_model_picker(),
@@ -229,7 +229,7 @@ impl AppState {
                 if !self.translate_checking {
                     self.translate_checking = true;
                     self.cmds.push(AppCmd::CheckTranslateProvider);
-                    self.toast("Checking the connection...");
+                    self.toast(self.tr("Checking the connection..."));
                 }
             }
             AI_EFFORT => {
@@ -243,12 +243,12 @@ impl AppState {
 
     fn on_pack_row(&mut self) {
         if self.translate_pack_busy {
-            self.toast("The translation pack is downloading...");
+            self.toast(self.tr("The translation pack is downloading..."));
             return;
         }
         let wanted: Vec<Script> = SOURCES.iter().filter(|x| self.source_ticked(x.0)).map(|x| x.1).collect();
         if wanted.is_empty() {
-            self.toast("Tick at least one language to read first");
+            self.toast(self.tr("Tick at least one language to read first"));
             return;
         }
         let complete = wanted.iter().all(|s| self.translate_pack.contains(s));
@@ -257,15 +257,15 @@ impl AppState {
                 self.translate_delete_armed = None;
                 self.translate_pack_busy = true;
                 self.cmds.push(AppCmd::DeleteTranslatePack);
-                self.toast("Deleting the translation pack...");
+                self.toast(self.tr("Deleting the translation pack..."));
             } else {
                 self.translate_delete_armed = Some(self.clock_ms);
-                self.toast("The pack is ready");
+                self.toast(self.tr("The pack is ready"));
             }
             return;
         }
         self.addon_get(Addon::TranslationPack);
-        self.toast("Downloading the translation pack...");
+        self.toast(self.tr("Downloading the translation pack..."));
     }
 
     pub(super) fn on_translate_prompt(&mut self, kind: i32, text: String, db: &MangaDb) {
@@ -351,9 +351,9 @@ impl AppState {
         self.settings.translate_checked = ok;
         let _ = db.save_settings(&self.settings);
         if ok {
-            self.toast("The translation service works");
+            self.toast(self.tr("The translation service works"));
         } else {
-            self.toast(format!("Connection failed: {message}"));
+            self.toast(crate::i18n::interpolate(self.tr("Connection failed: {message}"), &[("message", &message)]));
         }
     }
 
@@ -368,7 +368,7 @@ impl AppState {
     pub fn toggle_show_translated(&mut self, db: &MangaDb) {
         self.settings.show_translated = !self.settings.show_translated;
         let _ = db.save_settings(&self.settings);
-        self.toast(if self.settings.show_translated { "Showing translated pages" } else { "Showing the original pages" });
+        self.toast(if self.settings.show_translated { self.tr("Showing translated pages") } else { self.tr("Showing the original pages") });
         self.reload_open_download();
     }
 
@@ -427,7 +427,7 @@ impl AppState {
         let armed = force || self.translate_armed.is_some_and(|(id, t)| id == ch.id && now_ms.saturating_sub(t) <= 4_000);
         if self.translate_jobs.contains_key(&ch.id) {
             if force {
-                self.toast(format!("{} is already being translated", ch.name));
+                self.toast(crate::i18n::interpolate(self.tr("{name} is already being translated"), &[("name", &ch.name)]));
                 return;
             }
             if armed {
@@ -436,12 +436,17 @@ impl AppState {
             }
             self.translate_armed = Some((ch.id, now_ms));
             let what = match self.translating.get(&ch.id) {
-                Some(&(done, total)) if total > 0 => format!("Translating {} ({done}/{total})", ch.name),
-                Some(_) => format!("Translating {}", ch.name),
-                None if self.downloading_chapters.contains_key(&ch.id) => format!("{} translates after its download", ch.name),
-                None => format!("{} translates after sharpening", ch.name),
+                Some(&(done, total)) if total > 0 => crate::i18n::interpolate(
+                    self.tr("Translating {name} ({done}/{total})"),
+                    &[("name", &ch.name), ("done", &done.to_string()), ("total", &total.to_string())],
+                ),
+                Some(_) => crate::i18n::interpolate(self.tr("Translating {name}"), &[("name", &ch.name)]),
+                None if self.downloading_chapters.contains_key(&ch.id) => {
+                    crate::i18n::interpolate(self.tr("{name} translates after its download"), &[("name", &ch.name)])
+                }
+                None => crate::i18n::interpolate(self.tr("{name} translates after sharpening"), &[("name", &ch.name)]),
             };
-            self.toast(format!("{what} · tap again to cancel"));
+            self.toast(crate::i18n::interpolate(self.tr("{what} · tap again to cancel"), &[("what", &what)]));
             return;
         }
         if let Err(why) = self.translate_ready() {
@@ -451,7 +456,7 @@ impl AppState {
         }
         let dl = ch.downloaded_path.as_str();
         if !dl.is_empty() && (dl.ends_with(".cbz") || std::path::Path::new(dl).is_file()) {
-            self.toast("Not downloaded");
+            self.toast(self.tr("Not downloaded"));
             return;
         }
         let script = match self.script_for_manga(manga) {
@@ -467,7 +472,7 @@ impl AppState {
         };
         if self.chapter_is_translated(ch) && !armed {
             self.translate_armed = Some((ch.id, now_ms));
-            self.toast("Already translated");
+            self.toast(self.tr("Already translated"));
             return;
         }
         self.translate_armed = None;
@@ -485,13 +490,13 @@ impl AppState {
                 return;
             }
             self.translate_after.insert(ch.id);
-            self.toast(format!("Downloading {}, then translating it", ch.name));
+            self.toast(crate::i18n::interpolate(self.tr("Downloading {name}, then translating it"), &[("name", &ch.name)]));
         } else if self.sharpening_chapters.contains(&ch.id) {
             self.translate_after.insert(ch.id);
-            self.toast(format!("{} translates after sharpening", ch.name));
+            self.toast(crate::i18n::interpolate(self.tr("{name} translates after sharpening"), &[("name", &ch.name)]));
         } else {
             self.start_translate(ch.id);
-            self.toast(format!("Translating {}...", ch.name));
+            self.toast(crate::i18n::interpolate(self.tr("Translating {name}..."), &[("name", &ch.name)]));
         }
     }
 
@@ -529,7 +534,7 @@ impl AppState {
             self.cmds.push(AppCmd::CancelTranslate { chapter_id });
         }
         self.cmds.push(AppCmd::TranslateNoticeGone { chapter_id });
-        self.toast("Translation cancelled");
+        self.toast(self.tr("Translation cancelled"));
     }
 
     pub fn on_chapter_translate_progress(&mut self, chapter_id: i64, done: usize, total: usize) {
@@ -540,8 +545,8 @@ impl AppState {
             job.started = true;
         }
         if total > 0 {
-            let title = format!("Translating {}", self.notice_title(chapter_id));
-            self.translate_notice(chapter_id, title, format!("Page {done} of {total}"), true);
+            let title = crate::i18n::interpolate(self.tr("Translating {title}"), &[("title", &self.notice_title(chapter_id))]);
+            self.translate_notice(chapter_id, title, crate::i18n::interpolate(self.tr("Page {done} of {total}"), &[("done", &done.to_string()), ("total", &total.to_string())]), true);
         }
     }
 
@@ -558,14 +563,14 @@ impl AppState {
         match error {
             Some(_) if !was_running => {}
             Some(e) => {
-                self.toast(format!("Translation stopped: {e}"));
-                let title = format!("Translation failed: {}", job.title);
-                self.translate_notice(chapter_id, title, format!("{e} · tap to see what happened"), false);
+                self.toast(crate::i18n::interpolate(self.tr("Translation stopped: {error}"), &[("error", &e)]));
+                let title = crate::i18n::interpolate(self.tr("Translation failed: {title}"), &[("title", &job.title)]);
+                self.translate_notice(chapter_id, title, crate::i18n::interpolate(self.tr("{error} · tap to see what happened"), &[("error", &e)]), false);
             }
             None => {
-                self.toast(format!("Chapter translated · {translated} speech boxes"));
-                let title = format!("Translated: {}", job.title);
-                self.translate_notice(chapter_id, title, format!("{translated} speech boxes lettered"), false);
+                self.toast(crate::i18n::interpolate(self.tr("Chapter translated · {n} speech boxes"), &[("n", &translated.to_string())]));
+                let title = crate::i18n::interpolate(self.tr("Translated: {title}"), &[("title", &job.title)]);
+                self.translate_notice(chapter_id, title, crate::i18n::interpolate(self.tr("{n} speech boxes lettered"), &[("n", &translated.to_string())]), false);
             }
         }
         if job.sharpen_after {

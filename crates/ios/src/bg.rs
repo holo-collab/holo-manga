@@ -188,39 +188,44 @@ pub fn local_time(unix_s: i64) -> (i32, u32, u32, u32, u32) {
 }
 
 /// In-progress library update notification (title, body).
-pub fn update_progress_text(done: usize, total: usize, title: &str, anime: bool) -> (String, String) {
-    let head = if anime { "Updating anime" } else { "Updating library" }.to_string();
+pub fn update_progress_text(st: &manga_core::ui::AppState, done: usize, total: usize, title: &str, anime: bool) -> (String, String) {
+    let head = (if anime { st.tr("Updating anime") } else { st.tr("Updating library") }).to_string();
     let body = if total > 0 && !title.is_empty() {
-        format!("{done} of {total} · {title}")
+        manga_core::i18n::interpolate(st.tr("{done} of {total} · {title}"), &[("done", &done.to_string()), ("total", &total.to_string()), ("title", title)])
     } else if total > 0 {
-        format!("{done} of {total}")
+        manga_core::i18n::interpolate(st.tr("{done} of {total}"), &[("done", &done.to_string()), ("total", &total.to_string())])
     } else {
-        "Checking...".into()
+        st.tr("Checking...").into()
     };
     (head, body)
 }
 
 /// The finished library check as a notification (title, text), or None when there is nothing to say.
 /// Same words as the Android notification.
-pub fn update_text(new_items: usize, updated_titles: usize, failed: usize, titles: &[(String, usize)], anime: bool, no_connection: bool, unreached: usize, total: usize, stopped: bool, checked: usize) -> Option<(String, String)> {
-    let (one, what) = if anime { ("episode", "anime") } else { ("chapter", "manga") };
+pub fn update_text(st: &manga_core::ui::AppState, new_items: usize, updated_titles: usize, failed: usize, titles: &[(String, usize)], anime: bool, no_connection: bool, unreached: usize, total: usize, stopped: bool, checked: usize) -> Option<(String, String)> {
     let summary = match new_items {
-        0 => format!("No new {one}s"),
-        1 => format!("1 new {one}"),
-        n if updated_titles > 1 => format!("{n} new {one}s in {updated_titles} {what}"),
-        n => format!("{n} new {one}s"),
+        0 => (if anime { st.tr("No new episodes") } else { st.tr("No new chapters") }).to_string(),
+        1 => (if anime { st.tr("1 new episode") } else { st.tr("1 new chapter") }).to_string(),
+        n if updated_titles > 1 => {
+            let tpl = if anime { st.tr("{n} new episodes in {titles} anime") } else { st.tr("{n} new chapters in {titles} manga") };
+            manga_core::i18n::interpolate(tpl, &[("n", &n.to_string()), ("titles", &updated_titles.to_string())])
+        }
+        n => {
+            let tpl = if anime { st.tr("{n} new episodes") } else { st.tr("{n} new chapters") };
+            manga_core::i18n::interpolate(tpl, &[("n", &n.to_string())])
+        }
     };
-    let line = |(t, n): &(String, usize)| if *n > 0 { format!("{n} new · {t}") } else { t.clone() };
+    let line = |(t, n): &(String, usize)| if *n > 0 { st.tr("{n} new · {title}").replace("{n}", &n.to_string()).replace("{title}", t) } else { t.clone() };
     if no_connection {
-        return Some(("Couldn't check for updates".into(), "No connection".into()));
+        return Some((st.tr("Couldn't check for updates").into(), st.tr("No connection").into()));
     }
     if !stopped && new_items == 0 && failed == 0 && unreached == 0 {
         return None;
     }
     let head = if stopped {
-        format!("Stopped · checked {checked} of {total}")
+        st.tr("Stopped · checked {checked} of {total}").replace("{checked}", &checked.to_string()).replace("{total}", &total.to_string())
     } else if unreached > 0 {
-        format!("Checked {} of {total} · connection lost", total.saturating_sub(unreached))
+        st.tr("Checked {checked} of {total} · connection lost").replace("{checked}", &total.saturating_sub(unreached).to_string()).replace("{total}", &total.to_string())
     } else {
         summary.clone()
     };
@@ -233,13 +238,13 @@ pub fn update_text(new_items: usize, updated_titles: usize, failed: usize, title
         lines.extend(titles.iter().map(line));
     } else {
         lines.extend(titles.iter().take(room).map(line));
-        lines.push(format!("+{} more", titles.len() - room));
+        lines.push(st.tr("+{n} more").replace("{n}", &(titles.len() - room).to_string()));
     }
     if failed > 0 {
-        lines.push(format!("{failed} couldn't be checked"));
+        lines.push(st.tr("{n} couldn't be checked").replace("{n}", &failed.to_string()));
     }
     if unreached > 0 {
-        lines.push("The rest were not checked".into());
+        lines.push(st.tr("The rest were not checked").into());
     }
     if lines.is_empty() {
         lines.push(head.clone());
@@ -253,19 +258,20 @@ mod tests {
 
     #[test]
     fn the_update_summary_reads_like_androids() {
+        let st = manga_core::ui::AppState::new(1.0);
         let t = vec![("One Piece".to_string(), 2), ("Bleach".to_string(), 1)];
-        let (head, body) = update_text(3, 2, 0, &t, false, false, 0, 10, false, 10).unwrap();
+        let (head, body) = update_text(&st, 3, 2, 0, &t, false, false, 0, 10, false, 10).unwrap();
         assert_eq!(head, "3 new chapters in 2 manga");
         assert_eq!(body, "2 new · One Piece\n1 new · Bleach");
-        assert!(update_text(0, 0, 0, &[], true, false, 0, 4, false, 4).is_none(), "nothing new, nothing to say");
-        assert_eq!(update_text(0, 0, 2, &[], true, false, 0, 4, false, 4).unwrap().1, "2 couldn't be checked");
-        assert_eq!(update_text(0, 0, 0, &[], false, true, 0, 0, false, 0).unwrap().1, "No connection");
-        assert_eq!(update_text(1, 1, 0, &t[..1], true, false, 0, 4, false, 4).unwrap().0, "1 new episode");
+        assert!(update_text(&st, 0, 0, 0, &[], true, false, 0, 4, false, 4).is_none(), "nothing new, nothing to say");
+        assert_eq!(update_text(&st, 0, 0, 2, &[], true, false, 0, 4, false, 4).unwrap().1, "2 couldn't be checked");
+        assert_eq!(update_text(&st, 0, 0, 0, &[], false, true, 0, 0, false, 0).unwrap().1, "No connection");
+        assert_eq!(update_text(&st, 1, 1, 0, &t[..1], true, false, 0, 4, false, 4).unwrap().0, "1 new episode");
         let many: Vec<(String, usize)> = (0..9).map(|i| (format!("T{i}"), 1)).collect();
-        assert!(update_text(9, 9, 0, &many, false, false, 0, 9, false, 9).unwrap().1.ends_with("+3 more"));
-        assert_eq!(update_progress_text(69, 382, "Overgeared", true), ("Updating anime".into(), "69 of 382 · Overgeared".into()));
-        assert_eq!(update_progress_text(0, 10, "", false), ("Updating library".into(), "0 of 10".into()));
-        assert_eq!(update_progress_text(0, 0, "", false), ("Updating library".into(), "Checking...".into()));
+        assert!(update_text(&st, 9, 9, 0, &many, false, false, 0, 9, false, 9).unwrap().1.ends_with("+3 more"));
+        assert_eq!(update_progress_text(&st, 69, 382, "Overgeared", true), ("Updating anime".into(), "69 of 382 · Overgeared".into()));
+        assert_eq!(update_progress_text(&st, 0, 10, "", false), ("Updating library".into(), "0 of 10".into()));
+        assert_eq!(update_progress_text(&st, 0, 0, "", false), ("Updating library".into(), "Checking...".into()));
     }
 
     #[test]

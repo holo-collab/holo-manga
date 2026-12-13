@@ -27,14 +27,19 @@ class LibraryUpdateNotifier(private val activity: Context) {
         // if the app was closed in the middle of one.
         // (Not while the update service holds it: then the update is alive and this is its notification.)
         if (!UpdateService.holdsNotification()) nm.cancel(ID_PROGRESS)
+        UiMessages.restore(activity)
+        refreshChannels()
+    }
+
+    fun refreshChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             nm.createNotificationChannel(
-                NotificationChannel(CH_PROGRESS, "Library update progress", NotificationManager.IMPORTANCE_LOW).apply {
+                NotificationChannel(CH_PROGRESS, uiText("Library update progress"), NotificationManager.IMPORTANCE_LOW).apply {
                     setShowBadge(false)
                 },
             )
             nm.createNotificationChannel(
-                NotificationChannel(CH_DONE, "New chapters", NotificationManager.IMPORTANCE_DEFAULT),
+                NotificationChannel(CH_DONE, uiText("New chapters"), NotificationManager.IMPORTANCE_DEFAULT),
             )
         }
     }
@@ -84,7 +89,7 @@ class LibraryUpdateNotifier(private val activity: Context) {
 
     private fun progressNotification(done: Int, total: Int, title: String, anime: Boolean): Notification {
         val b = builder(CH_PROGRESS)
-            .setContentTitle(if (total > 0) progressTitle(done, total, anime) else "Checking for updates")
+            .setContentTitle(if (total > 0) progressTitle(done, total, anime) else uiText("Checking for updates"))
             .setContentText(title)
             .setProgress(total.coerceAtLeast(1), done, total <= 0)
             .setOngoing(true)
@@ -97,9 +102,9 @@ class LibraryUpdateNotifier(private val activity: Context) {
         )
         @Suppress("DEPRECATION")
         val action = if (Build.VERSION.SDK_INT >= 23) {
-            Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(activity, R.drawable.ic_stat_sync), "Stop", stop).build()
+            Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(activity, R.drawable.ic_stat_sync), uiText("Stop"), stop).build()
         } else {
-            Notification.Action.Builder(R.drawable.ic_stat_sync, "Stop", stop).build()
+            Notification.Action.Builder(R.drawable.ic_stat_sync, uiText("Stop"), stop).build()
         }
         b.addAction(action)
         if (Build.VERSION.SDK_INT >= 31) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
@@ -135,20 +140,26 @@ class LibraryUpdateNotifier(private val activity: Context) {
     companion object {
         @Volatile private var last: Last? = null
 
-        fun progressTitle(done: Int, total: Int, anime: Boolean): String =
-            "Checking for new ${if (anime) "episodes" else "chapters"} ($done of $total)"
-
-        fun summaryTitle(newItems: Int, updatedTitles: Int, anime: Boolean): String {
-            val one = if (anime) "episode" else "chapter"
-            val what = if (anime) "anime" else "manga"
-            return when {
-                newItems == 0 -> "No new ${one}s"
-                newItems == 1 -> "1 new $one"
-                else -> "$newItems new ${one}s" + if (updatedTitles > 1) " in $updatedTitles $what" else ""
-            }
+        fun progressTitle(done: Int, total: Int, anime: Boolean): String {
+            val text = if (anime) uiText("Checking for new episodes ({done} of {total})")
+                else uiText("Checking for new chapters ({done} of {total})")
+            return text.replace("{done}", done.toString()).replace("{total}", total.toString())
         }
 
-        fun failedLine(failed: Int): String = "$failed couldn't be checked"
+        fun summaryTitle(newItems: Int, updatedTitles: Int, anime: Boolean): String {
+            val text = when {
+                newItems == 0 -> if (anime) uiText("No new episodes") else uiText("No new chapters")
+                newItems == 1 -> if (anime) uiText("1 new episode") else uiText("1 new chapter")
+                updatedTitles > 1 -> if (anime) uiText("{n} new episodes in {titles} anime")
+                    else uiText("{n} new chapters in {titles} manga")
+                else -> if (anime) uiText("{n} new episodes") else uiText("{n} new chapters")
+            }
+            return text.replace("{n}", newItems.toString()).replace("{titles}", updatedTitles.toString())
+        }
+
+        fun failedLine(failed: Int): String = uiText("{n} couldn't be checked").replace("{n}", failed.toString())
+
+        private fun more(n: Int) = uiText("+{n} more").replace("{n}", n.toString())
 
         /** One title that got new items, and how many. */
         data class Updated(val title: String, val items: Int)
@@ -161,10 +172,10 @@ class LibraryUpdateNotifier(private val activity: Context) {
         }
 
         /** "2 new · Title": the count comes first so it survives when the system cuts a long title. */
-        fun titleLine(u: Updated): String = if (u.items > 0) "${u.items} new · ${u.title}" else u.title
+        fun titleLine(u: Updated): String = if (u.items > 0) uiText("{n} new · {title}").replace("{n}", u.items.toString()).replace("{title}", u.title) else u.title
 
         const val MAX_LINES = 6
-        const val CONTINUE_LINE = "The rest were not checked"
+        val CONTINUE_LINE get() = uiText("The rest were not checked")
 
         data class DoneText(val title: String, val collapsed: String, val lines: List<String>)
 
@@ -182,13 +193,14 @@ class LibraryUpdateNotifier(private val activity: Context) {
             checked: Int = 0,
         ): DoneText? {
             if (noConnection) {
-                val line = "No connection"
-                return DoneText("Couldn't check for updates", line, listOf(line))
+                val line = uiText("No connection")
+                return DoneText(uiText("Couldn't check for updates"), line, listOf(line))
             }
             if (stopped) return stoppedText(newItems, updatedTitles, failed, titles, anime, total, checked)
             if (newItems == 0 && failed == 0 && unreached == 0) return null
             val head = if (unreached > 0) {
-                "Checked ${(total - unreached).coerceAtLeast(0)} of $total · connection lost"
+                uiText("Checked {done} of {total} · connection lost")
+                    .replace("{done}", (total - unreached).coerceAtLeast(0).toString()).replace("{total}", total.toString())
             } else {
                 summaryTitle(newItems, updatedTitles, anime)
             }
@@ -200,7 +212,7 @@ class LibraryUpdateNotifier(private val activity: Context) {
                 titles.forEach { lines.add(titleLine(it)) }
             } else {
                 titles.take(room).forEach { lines.add(titleLine(it)) }
-                lines.add("+${titles.size - room} more")
+                lines.add(more(titles.size - room))
             }
             if (failed > 0) lines.add(failedLine(failed))
             if (unreached > 0) lines.add(CONTINUE_LINE)
@@ -208,14 +220,15 @@ class LibraryUpdateNotifier(private val activity: Context) {
                 unreached > 0 -> CONTINUE_LINE
                 titles.isEmpty() -> failedLine(failed)
                 titles.size == 1 -> titleLine(titles[0])
-                else -> "${titleLine(titles[0])} +${titles.size - 1} more"
+                else -> titleLine(titles[0]) + " " + more(titles.size - 1)
             }
             return DoneText(head, collapsed, lines)
         }
 
         /** The person pressed Stop: how far it got comes first, then what it found. Always worth a notification. */
         private fun stoppedText(newItems: Int, updatedTitles: Int, failed: Int, titles: List<Updated>, anime: Boolean, total: Int, checked: Int): DoneText {
-            val head = "Stopped · checked $checked of $total"
+            val head = uiText("Stopped · checked {done} of {total}")
+                .replace("{done}", checked.toString()).replace("{total}", total.toString())
             val lines = ArrayList<String>()
             if (newItems > 0) lines.add(summaryTitle(newItems, updatedTitles, anime))
             val room = MAX_LINES - (if (failed > 0) 1 else 0) - (if (newItems > 0) 1 else 0)
@@ -223,12 +236,12 @@ class LibraryUpdateNotifier(private val activity: Context) {
                 titles.forEach { lines.add(titleLine(it)) }
             } else {
                 titles.take(room).forEach { lines.add(titleLine(it)) }
-                lines.add("+${titles.size - room} more")
+                lines.add(more(titles.size - room))
             }
             if (failed > 0) lines.add(failedLine(failed))
             val collapsed = when {
                 titles.size == 1 -> titleLine(titles[0])
-                titles.size > 1 -> "${titleLine(titles[0])} +${titles.size - 1} more"
+                titles.size > 1 -> titleLine(titles[0]) + " " + more(titles.size - 1)
                 failed > 0 -> failedLine(failed)
                 else -> summaryTitle(0, 0, anime)
             }

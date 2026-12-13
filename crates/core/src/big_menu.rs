@@ -90,16 +90,16 @@ impl AppState {
         }
         self.big.menu?;
         let rows = MENU_ROWS.iter().enumerate().map(|(i, r)| (Rect::new(g.pad_x, g.first_row + i as f32 * (g.row_h + g.row_gap), g.panel.w - g.border - 2.0 * g.pad_x, g.row_h), self.menu_row_label(r.0, r.1))).collect();
-        Some(PanelLayout { panel: g.panel, right: false, head: "Menu".into(), rows, text: None })
+        Some(PanelLayout { panel: g.panel, right: false, head: self.tr("Menu").into(), rows, text: None })
     }
 
     /// A menu row's words; the Leave row also names the key that does the same on a keyboard
     /// (a little shorter then, so both fit the row).
     fn menu_row_label(&self, e: MenuEntry, name: &str) -> String {
         if e == MenuEntry::Leave && !self.big_leave_key.is_empty() {
-            format!("Leave big-screen ({})", self.big_leave_key)
+            self.tr("Leave big-screen ({key})").replace("{key}", &self.big_leave_key)
         } else {
-            name.to_string()
+            self.tr(name).to_string()
         }
     }
 
@@ -182,17 +182,17 @@ impl AppState {
                 let anime = m.kind == 1;
                 let page = self.big_page();
                 let mut rows = vec![
-                    ("Open".to_string(), OptAct::Open),
-                    ((if anime { "Mark all watched" } else { "Mark all read" }).to_string(), OptAct::MarkAllRead),
-                    ((if anime { "Download unwatched" } else { "Download unread" }).to_string(), OptAct::DownloadUnread),
-                    ((if m.in_library { "Remove from library" } else { "Add to library" }).to_string(), OptAct::ToggleLibrary),
+                    (self.tr("Open").to_string(), OptAct::Open),
+                    ((if anime { self.tr("Mark all watched") } else { self.tr("Mark all read") }).to_string(), OptAct::MarkAllRead),
+                    ((if anime { self.tr("Download unwatched") } else { self.tr("Download unread") }).to_string(), OptAct::DownloadUnread),
+                    ((if m.in_library { self.tr("Remove from library") } else { self.tr("Add to library") }).to_string(), OptAct::ToggleLibrary),
                 ];
                 // A title the library has no row for yet (a site's cover) has nothing to mark or download.
                 if m.id == 0 {
                     rows.retain(|r| !matches!(r.1, OptAct::MarkAllRead | OptAct::DownloadUnread));
                 }
                 match page {
-                    Some(BigPage::Grid) => rows.push(("Sort and filter".to_string(), OptAct::SortFilter)),
+                    Some(BigPage::Grid) => rows.push((self.tr("Sort and filter").to_string(), OptAct::SortFilter)),
                     // On the title's own page "Open" would open the page it is on; the
                     // description and the site's list are one row away instead.
                     Some(BigPage::Title) => {
@@ -201,11 +201,11 @@ impl AppState {
                         if self.tracking_button_shown() {
                             rows.push((self.tracking_more_label(), OptAct::Tracking));
                         }
-                        rows.push(("Description".to_string(), OptAct::ShowDescription));
+                        rows.push((self.tr("Description").to_string(), OptAct::ShowDescription));
                     }
                     Some(BigPage::Site) if self.active_source.is_some() => {
-                        rows.push(((if self.filters_changed() { "Filters (active)" } else { "Filters" }).to_string(), OptAct::Filters));
-                        rows.push(("This site".to_string(), OptAct::SiteOptions));
+                        rows.push(((if self.filters_changed() { self.tr("Filters (active)") } else { self.tr("Filters") }).to_string(), OptAct::Filters));
+                        rows.push((self.tr("This site").to_string(), OptAct::SiteOptions));
                     }
                     _ => {}
                 }
@@ -214,55 +214,55 @@ impl AppState {
             OptionsFor::Chapter(i) => {
                 let Some(c) = self.visible_detail_chapters().get(*i).cloned() else { return };
                 let anime = self.detail_manga.as_ref().map_or(kind_anime, |m| m.kind == 1);
-                let row = |a: SelAction| (a.label_for(true, anime).to_string(), OptAct::ChapterAct(a));
+                let row = |a: SelAction| (self.tr(a.label_for(true, anime)).to_string(), OptAct::ChapterAct(a));
                 let first = if c.read { SelAction::MarkUnread } else { SelAction::MarkRead };
                 let last = if c.downloaded_path.is_empty() { SelAction::Download } else { SelAction::DeleteDownloads };
                 BigOptions { title: c.name.clone(), rows: vec![row(first), row(SelAction::EarlierRead), row(last)], text: None, of: Some(of.clone()) }
             }
             OptionsFor::Site => {
                 let Some(src) = self.active_source.clone() else { return };
-                let mut rows = vec![("Popular".to_string(), OptAct::Popular)];
+                let mut rows = vec![(self.tr("Popular").to_string(), OptAct::Popular)];
                 if src.supports_latest {
-                    rows.push(("Latest".to_string(), OptAct::Latest));
+                    rows.push((self.tr("Latest").to_string(), OptAct::Latest));
                 }
-                rows.push(("Search this site".to_string(), OptAct::SearchSite));
-                rows.push(("Filters".to_string(), OptAct::Filters));
+                rows.push((self.tr("Search this site").to_string(), OptAct::SearchSite));
+                rows.push((self.tr("Filters").to_string(), OptAct::Filters));
                 if src.configurable {
-                    rows.push(("Site settings".to_string(), OptAct::SiteSettings));
+                    rows.push((self.tr("Site settings").to_string(), OptAct::SiteSettings));
                 }
                 BigOptions { title: src.name, rows, text: None, of: Some(of.clone()) }
             }
             OptionsFor::SiteError => {
                 let mut rows = Vec::new();
                 if self.active_source.as_ref().is_some_and(|s| !s.base_url.is_empty()) {
-                    rows.push(("Open in browser".to_string(), OptAct::OpenBrowser));
+                    rows.push((self.tr("Open in browser").to_string(), OptAct::OpenBrowser));
                 }
-                rows.push(("Technical details".to_string(), OptAct::TechDetails));
+                rows.push((self.tr("Technical details").to_string(), OptAct::TechDetails));
                 BigOptions { title: self.active_source.as_ref().map_or(String::new(), |s| s.name.clone()), rows, text: None, of: Some(of.clone()) }
             }
             OptionsFor::SiteErrorDetails => {
                 let Some(raw) = self.browse_error.clone() else { return };
                 let title = self.browse_error_words().map_or(String::new(), |(h, _)| h);
-                BigOptions { title, rows: vec![("Close".to_string(), OptAct::Close)], text: Some(raw), of: Some(of.clone()) }
+                BigOptions { title, rows: vec![(self.tr("Close").to_string(), OptAct::Close)], text: Some(raw), of: Some(of.clone()) }
             }
             OptionsFor::Description => {
                 let Some(m) = self.detail_manga.as_ref() else { return };
                 let plain = crate::model::plain_description(&m.description);
-                let text = if plain.is_empty() { "There is no description.".to_string() } else { plain };
-                BigOptions { title: m.title.clone(), rows: vec![("Close".to_string(), OptAct::Close)], text: Some(text), of: Some(of.clone()) }
+                let text = if plain.is_empty() { self.tr("There is no description.").to_string() } else { plain };
+                BigOptions { title: m.title.clone(), rows: vec![(self.tr("Close").to_string(), OptAct::Close)], text: Some(text), of: Some(of.clone()) }
             }
             OptionsFor::SearchFilter => {
                 use super::big_search::BigSearchKind;
                 let mark = |on: bool, s: &str| if on { format!("{s} · active") } else { s.to_string() };
                 let k = self.big.search.kind;
                 let rows = vec![
-                    (mark(k == BigSearchKind::All, "All (Manga & Anime)"), OptAct::SearchKind(BigSearchKind::All)),
-                    (mark(k == BigSearchKind::Manga, "Manga only"), OptAct::SearchKind(BigSearchKind::Manga)),
-                    (mark(k == BigSearchKind::Anime, "Anime only"), OptAct::SearchKind(BigSearchKind::Anime)),
-                    (mark(self.search_pinned_only, "Pinned sources only"), OptAct::SearchTogglePinned),
-                    ("Languages".to_string(), OptAct::SearchLanguages),
+                    (mark(k == BigSearchKind::All, self.tr("All (Manga & Anime)")), OptAct::SearchKind(BigSearchKind::All)),
+                    (mark(k == BigSearchKind::Manga, self.tr("Manga only")), OptAct::SearchKind(BigSearchKind::Manga)),
+                    (mark(k == BigSearchKind::Anime, self.tr("Anime only")), OptAct::SearchKind(BigSearchKind::Anime)),
+                    (mark(self.search_pinned_only, self.tr("Pinned sources only")), OptAct::SearchTogglePinned),
+                    (self.tr("Languages").to_string(), OptAct::SearchLanguages),
                 ];
-                BigOptions { title: "Filter search".into(), rows, text: None, of: Some(of.clone()) }
+                BigOptions { title: self.tr("Filter search").into(), rows, text: None, of: Some(of.clone()) }
             }
         };
         if self.big.focus_page == self.big_focus_key_for(Some(BigLayer::Options)) {
@@ -324,7 +324,7 @@ impl AppState {
                     let cat = self.active_category.unwrap_or(0);
                     let _ = db.set_in_library(saved.id, true, cat);
                     self.reload_library(db);
-                    self.toast("Added to Library");
+                    self.toast(self.tr("Added to Library"));
                 }
             }
             (OptAct::ChapterAct(a), Some(OptionsFor::Chapter(i))) => {

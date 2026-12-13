@@ -70,11 +70,11 @@ pub fn draw_text_dialog_at(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     // The field: Modern's filled capsule; Classic's a flat dark well with the accent line under it.
     crate::parts::draw_text_field(batch, pal, d, t.field, t.field.h * 0.5, 1.0);
     // The buttons are the alert's own in every look (Classic's square flat ones included).
-    crate::parts::draw_secondary_button(gl, r, batch, pal, d, t.cancel, "Cancel");
+    crate::parts::draw_secondary_button(gl, r, batch, pal, d, t.cancel, st.tr("Cancel"));
     // In big-screen mode a button is plain until the highlight is on it (the window draws that).
     if st.big_on() {
-        crate::parts::draw_secondary_button(gl, r, batch, pal, d, t.ok, "OK");
+        crate::parts::draw_secondary_button(gl, r, batch, pal, d, t.ok, st.tr("OK"));
     } else {
-        crate::grow::flat_lenses(|| crate::parts::draw_button(gl, r, batch, pal, d, t.ok, "OK", manga_core::ui::ui_parts::ButtonKind::Primary, false));
+        crate::grow::flat_lenses(|| crate::parts::draw_button(gl, r, batch, pal, d, t.ok, st.tr("OK"), manga_core::ui::ui_parts::ButtonKind::Primary, false));
     }
 }

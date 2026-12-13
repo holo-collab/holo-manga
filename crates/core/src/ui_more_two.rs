@@ -333,7 +333,7 @@ impl AppState {
             MoreRow::Incognito => {
                 self.settings.incognito_mode = !self.settings.incognito_mode;
                 let _ = db.save_settings(&self.settings);
-                self.toast(if self.settings.incognito_mode { "Incognito mode enabled (history paused)" } else { "Incognito mode disabled" });
+                self.toast(if self.settings.incognito_mode { self.tr("Incognito mode enabled (history paused)") } else { self.tr("Incognito mode disabled") });
             }
             MoreRow::PrivateLibrary => {
                 if self.private_unlocked {

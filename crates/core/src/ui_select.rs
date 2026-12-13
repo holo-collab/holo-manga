@@ -345,8 +345,13 @@ impl AppState {
     }
 
     fn units(&self, n: usize) -> String {
-        let plural = self.detail_unit_plural();
-        if n == 1 { format!("1 {}", plural.trim_end_matches('s')) } else { format!("{n} {plural}") }
+        let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
+        match (anime, n) {
+            (true, 1) => self.tr("1 episode").into(),
+            (false, 1) => self.tr("1 chapter").into(),
+            (true, n) => crate::i18n::interpolate(self.tr("{n} episodes"), &[("n", &n.to_string())]),
+            (false, n) => crate::i18n::interpolate(self.tr("{n} chapters"), &[("n", &n.to_string())]),
+        }
     }
 
     /// The red button of the question about deleting the picked chapters' downloads.
@@ -356,7 +361,7 @@ impl AppState {
         for c in &done {
             self.delete_chapter_download(c, db);
         }
-        self.toast(format!("Deleted {} downloaded", self.units(n)));
+        self.toast(crate::i18n::interpolate(self.tr("Deleted {units} downloaded"), &[("units", &self.units(n))]));
         if let Some(m) = self.detail_manga.as_ref() {
             self.detail_chapters = db.list_chapters(m.id).unwrap_or_else(|_| self.detail_chapters.clone());
         }
@@ -378,19 +383,19 @@ impl AppState {
                     let numbers: Vec<f32> = picked.iter().map(Self::tracking_number).collect();
                     self.tracking_marked_here(numbers, db);
                 }
-                let what = if read { "read" } else { "unread" };
-                self.toast(format!("Marked {} {what}", self.units(ids.len())));
+                let tpl = if read { self.tr("Marked {units} read") } else { self.tr("Marked {units} unread") };
+                self.toast(crate::i18n::interpolate(tpl, &[("units", &self.units(ids.len()))]));
             }
             SelAction::EarlierRead => {
                 let Some(pos) = self.detail_chapters.iter().position(|c| c.id == picked[0].id) else { return };
                 let ids: Vec<i64> = self.detail_chapters[pos + 1..].iter().map(|c| c.id).collect();
                 if ids.is_empty() {
-                    self.toast(format!("Nothing comes before {}", picked[0].name));
+                    self.toast(crate::i18n::interpolate(self.tr("Nothing comes before {name}"), &[("name", &picked[0].name)]));
                 } else {
                     let _ = db.set_chapters_read(&ids, true);
                     let numbers: Vec<f32> = self.detail_chapters[pos + 1..].iter().map(Self::tracking_number).collect();
                     self.tracking_marked_here(numbers, db);
-                    self.toast(format!("Marked {} before {} read", self.units(ids.len()), picked[0].name));
+                    self.toast(crate::i18n::interpolate(self.tr("Marked {units} before {name} read"), &[("units", &self.units(ids.len())), ("name", &picked[0].name)]));
                 }
             }
             SelAction::Download => {
@@ -400,7 +405,8 @@ impl AppState {
             SelAction::DeleteDownloads => {
                 let done: Vec<&ChapterItem> = picked.iter().filter(|c| !c.downloaded_path.is_empty()).collect();
                 let ids: Vec<i64> = done.iter().map(|c| c.id).collect();
-                let title = format!("Delete {} from this {}?", self.units(ids.len()), self.device_word());
+                let tpl = if self.desktop { self.tr("Delete {units} from this computer?") } else { self.tr("Delete {units} from this phone?") };
+                let title = crate::i18n::interpolate(tpl, &[("units", &self.units(ids.len()))]);
                 self.ask_wipe(title, String::new(), "Delete", ui_history::Confirm::DeleteSelectedDownloads(ids));
                 return;
             }

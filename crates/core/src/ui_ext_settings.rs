@@ -114,7 +114,7 @@ impl AppState {
             return;
         }
         if rows.is_empty() {
-            self.toast("No settings");
+            self.toast(self.tr("No settings"));
             return;
         }
         self.ext_settings = Some(ExtSettings { source_id, title: title.to_string(), rows, ..Default::default() });

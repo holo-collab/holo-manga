@@ -583,6 +583,7 @@ fn spawn_worker() {
 fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut state = AppState::new(3.0);
     let mut db: Option<MangaDb> = None;
+    let mut sent_language = String::new();
     let mut activity: Option<Global<JObject<'static>>> = None;
     let mut gfx: Option<GlSurface> = None;
     let mut renderer: Option<Renderer> = None;
@@ -729,6 +730,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     state.base_density = density.max(1.0);
                     state.set_system_text_scale(text_scale);
                     activity = Some(act);
+                    sent_language.clear();
                     // The new window has not been told the bar icon colour yet.
                     state.forget_bars();
                     let db_path = data_dir.join("manga.db");
@@ -1125,7 +1127,13 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::PageListLoaded { source_id, chapter_url, pages_json, error } => {
                     if let Some(d) = db.as_ref() {
                         let pages: Vec<PageInfo> = serde_json::from_str(&pages_json).unwrap_or_default();
-                        let err = (!error.is_empty()).then_some(error);
+                        let err = (!error.is_empty()).then(|| {
+                            if error == "Couldn't start loading this chapter" {
+                                state.tr("Couldn't start loading this chapter").into()
+                            } else {
+                                error
+                            }
+                        });
                         state.on_page_list_loaded(source_id, &chapter_url, pages, err, now_ms(), d);
                         dirty = true;
                     }
@@ -1135,6 +1143,16 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     dirty = true;
                 }
                 Msg::PageFailed { page_key, page_index, error } => {
+                    let error = match error.as_str() {
+                        "Couldn't start loading this page" => state.tr("Couldn't start loading this page").into(),
+                        "Couldn't receive this page" => state.tr("Couldn't receive this page").into(),
+                        "The image couldn't be decoded" => state.tr("The image couldn't be decoded").into(),
+                        _ => if let Some(e) = error.strip_prefix("Couldn't open this page: ") {
+                            manga_core::i18n::interpolate(state.tr("Couldn't open this page: {error}"), &[("error", e)])
+                        } else {
+                            error
+                        },
+                    };
                     state.on_page_failed(&page_key, page_index, error);
                     dirty = true;
                 }
@@ -1181,13 +1199,13 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::RepoIndexLoaded { repo_url, json, error } => {
                     if !error.is_empty() {
                         state.on_setup_repo_loaded(&repo_url, Some(error.clone()));
-                        state.toast(format!("Repo error: {error}"));
+                        state.toast(manga_core::i18n::interpolate(state.tr("Repo error: {error}"), &[("error", &error)]));
                     } else {
                         let list: Vec<RepoExtension> = match serde_json::from_str(&json) {
                             Ok(list) => list,
                             Err(e) => {
                                 state.on_setup_repo_loaded(&repo_url, Some(e.to_string()));
-                                state.toast(format!("Repo error: {e}"));
+                                state.toast(manga_core::i18n::interpolate(state.tr("Repo error: {error}"), &[("error", &e.to_string())]));
                                 dirty = true;
                                 continue;
                             }
@@ -1451,6 +1469,15 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                 }
                 Msg::Toast(msg) => {
+                    let msg = if msg == "Anime4K does not work on this phone; playing without it" {
+                        state.tr("Anime4K does not work on this phone; playing without it").into()
+                    } else if msg == "Smooth motion does not work on this phone; playing without it" {
+                        state.tr("Smooth motion does not work on this phone; playing without it").into()
+                    } else if let Some(kind) = msg.strip_suffix(" does not work on this phone; playing without it") {
+                        manga_core::i18n::interpolate(state.tr("{name} does not work on this phone; playing without it"), &[("name", kind)])
+                    } else {
+                        msg
+                    };
                     state.toast(msg);
                     dirty = true;
                 }
@@ -1486,6 +1513,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         }
 
         perf.phase(perf::Phase::Msgs);
+        if let Some(act) = activity.as_ref().filter(|_| sent_language != state.ui_language()) {
+            if send_ui_messages(act, state.ui_language()) {
+                sent_language = state.ui_language().to_owned();
+            }
+        }
         // Dispatch outbound commands (handle LOCAL_SOURCE_ID directly in Rust; Mihon sources via JNI!)
         flush_cmds(&mut state, activity.as_ref());
         perf.phase(perf::Phase::Cmds);
@@ -2013,6 +2045,15 @@ fn request_vsync(activity: &Global<JObject<'static>>) -> bool {
         Ok(())
     })
     .is_ok()
+}
+
+fn send_ui_messages(activity: &Global<JObject<'static>>, lang: &str) -> bool {
+    let Some(vm) = JVM.get() else { return false };
+    vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        let json = env.new_string(manga_core::i18n::native_messages(lang))?;
+        env.call_method(activity.as_obj(), jni_str!("onUiMessages"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&json)])?;
+        Ok(())
+    }).is_ok()
 }
 
 fn page_command_failure(cmd: &AppCmd) -> Option<Msg> {

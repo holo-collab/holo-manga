@@ -393,7 +393,7 @@ impl AppState {
                 .collect(),
             SettingsSection::Appearance => {
                 let mut rows = vec![
-                    ("Library display mode", String::new(), SetRowKind::Value(self.settings.library_display.label().into())),
+                    ("Library display mode", String::new(), SetRowKind::Value(self.tr(self.settings.library_display.label()).into())),
                     ("Grid columns", String::new(), SetRowKind::Value(format!("{}x", self.settings.library_columns))),
                     if self.settings.media_kind == MediaKind::Anime {
                         ("Show unwatched count badges", String::new(), SetRowKind::Toggle(self.settings.show_unread_badges))
@@ -403,8 +403,9 @@ impl AppState {
                     (
                         "Interface size",
                         String::new(),
-                        SetRowKind::Value(ui_scale_label(self.settings.ui_scale).into()),
+                        SetRowKind::Value(self.tr(ui_scale_label(self.settings.ui_scale)).into()),
                     ),
+                    ("App language", String::new(), SetRowKind::Value(self.language_label().into())),
                 ];
                 if self.desktop {
                     rows.remove(1);
@@ -419,8 +420,8 @@ impl AppState {
             SettingsSection::Library => {
                 let mut rows = vec![
                 ("Categories", format!("{} custom categories", self.categories.len()), SetRowKind::Action("")),
-                ("Default sort", String::new(), SetRowKind::Value(self.settings.library_sort.label().into())),
-                ("Sort direction", String::new(), SetRowKind::Value(if self.settings.library_sort_asc { "Ascending" } else { "Descending" }.into())),
+                ("Default sort", String::new(), SetRowKind::Value(self.tr(self.settings.library_sort.label()).into())),
+                ("Sort direction", String::new(), SetRowKind::Value(if self.settings.library_sort_asc { self.tr("Ascending") } else { self.tr("Descending") }.into())),
                 ("Show category tabs", String::new(), SetRowKind::Toggle(self.settings.show_category_tabs)),
                 ("Update: skip completed manga", String::new(), SetRowKind::Toggle(self.settings.update_skip_completed)),
                 ("Update: skip manga not started", String::new(), SetRowKind::Toggle(self.settings.update_skip_not_started)),
@@ -428,14 +429,14 @@ impl AppState {
                 (
                     "Check for updates automatically",
                     String::new(),
-                    SetRowKind::Value(auto_update_label(self.settings.auto_update_hours).into()),
+                    SetRowKind::Value(self.tr(auto_update_label(self.settings.auto_update_hours)).into()),
                 ),
                 ("Automatic updates: Wi-Fi only", String::new(), SetRowKind::Toggle(self.settings.auto_update_wifi_only)),
                 ("Automatic updates: charging only", String::new(), SetRowKind::Toggle(self.settings.auto_update_charging)),
                 (
                     "Secure address lookup",
                     String::new(),
-                    SetRowKind::Value(secure_dns_mode_label(self.settings.secure_dns_mode).into()),
+                    SetRowKind::Value(self.tr(secure_dns_mode_label(self.settings.secure_dns_mode)).into()),
                 ),
                 ("Secure lookup service", String::new(), SetRowKind::Value(secure_dns_provider_label(self.settings.secure_dns_provider).into())),
                 ];
@@ -445,7 +446,7 @@ impl AppState {
                 rows
             }
             SettingsSection::Reader => vec![
-                ("Default reading mode", String::new(), SetRowKind::Value(self.settings.default_reader_mode.label().into())),
+                ("Default reading mode", String::new(), SetRowKind::Value(self.tr(self.settings.default_reader_mode.label()).into())),
                 if self.desktop {
                     ("Two pages side by side", String::new(), SetRowKind::Toggle(self.settings.auto_dual_page))
                 } else {
@@ -485,7 +486,7 @@ impl AppState {
                 (
                     "Preferred quality",
                     String::new(),
-                    SetRowKind::Value(if self.settings.player_quality.is_empty() { "Best".into() } else { self.settings.player_quality.clone() }),
+                    SetRowKind::Value(if self.settings.player_quality.is_empty() { self.tr("Best").into() } else { self.settings.player_quality.clone() }),
                 ),
                 if self.desktop {
                     ("Arrow-key skip", String::new(), SetRowKind::Value(format!("{} s", self.settings.player_skip_s)))
@@ -503,7 +504,7 @@ impl AppState {
                     "Smooth motion",
                     String::new(),
                     SetRowKind::Value(match self.settings.player_smooth {
-                        0 => "Off".into(),
+                        0 => self.tr("Off").into(),
                         n => format!("{n}x"),
                     }),
                 ),
@@ -542,7 +543,7 @@ impl AppState {
                     DataRow::CreateBackup => ("Create backup", String::new(), SetRowKind::Action("Save")),
                     DataRow::PrivateBackup => ("Create private backup", String::new(), SetRowKind::Action("Save")),
                     DataRow::RestoreBackup => ("Restore backup", String::new(), SetRowKind::Action("Restore")),
-                    DataRow::AutoBackup => ("Automatic backups", String::new(), SetRowKind::Value(auto_backup_label(self.settings.auto_backup_hours).into())),
+                    DataRow::AutoBackup => ("Automatic backups", String::new(), SetRowKind::Value(self.tr(auto_backup_label(self.settings.auto_backup_hours)).into())),
                     DataRow::BackupFolder => ("Backup folder", backup_folder_label(&self.settings.auto_backup_folder), SetRowKind::Action("Choose")),
                     DataRow::BackupKeep => ("Backups to keep", String::new(), SetRowKind::Value(self.settings.auto_backup_keep.to_string())),
                     DataRow::LocalFolder => (
@@ -575,7 +576,13 @@ impl AppState {
         };
 
         let hidden = self.hidden_settings_rows(sec);
-        rows.into_iter().enumerate().filter(|(i, _)| !hidden.contains(i)).map(|(_, (t, s, k))| (t.to_string(), s, k)).collect()
+        rows.into_iter().enumerate().filter(|(i, _)| !hidden.contains(i)).map(|(_, (t, s, k))| {
+            let end = match k {
+                SetRowKind::Action(a) => SetRowKind::Action(self.tr(a)),
+                other => other,
+            };
+            (self.tr(t).to_string(), s, end)
+        }).collect()
     }
 
     /// True when Settings is one page of every section: a computer's window wide enough for the
@@ -636,9 +643,9 @@ impl AppState {
             return rows;
         }
         if self.frosted_row_shown() {
-            rows.push(("Frosted glass".to_string(), String::new(), SetRowKind::Toggle(self.settings.frosted_glass)));
+            rows.push((self.tr("Frosted glass").to_string(), String::new(), SetRowKind::Toggle(self.settings.frosted_glass)));
         }
-        rows.push(("Reduce motion".to_string(), String::new(), SetRowKind::Toggle(self.reduced_motion())));
+        rows.push((self.tr("Reduce motion").to_string(), String::new(), SetRowKind::Toggle(self.reduced_motion())));
         rows
     }
 
@@ -650,6 +657,7 @@ impl AppState {
         for sec in WIDE_SECTIONS {
             self.settings_row_total(sec).hash(&mut h);
         }
+        self.ui_language().hash(&mut h);
         // A new measurement of a note can change a row's height.
         self.measure_gen.get().hash(&mut h);
         let key = h.finish();

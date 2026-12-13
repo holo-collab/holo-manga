@@ -137,7 +137,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     st.updates_note();
     let note = std::mem::take(&mut st.updates_note_cache.2);
     let (mut key, mut line) = (std::mem::take(&mut st.key_buf), std::mem::take(&mut st.note_buf));
-    let (see_why, aem) = ("See why", pal.px(Role::Meta, d));
+    let (see_why, aem) = (st.tr("See why"), pal.px(Role::Meta, d));
     let see_why_w = st.cached_text_w(see_why, aem, || r.measure(see_why, aem, 200.0 * d, pal.weight(Role::Meta)));
     let mut next_group = groups.iter().flat_map(|(_, g)| g.iter());
     let mut first_in_day = true;
@@ -159,8 +159,9 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                         glass::draw_note(gl, r, batch, pal, d, left, y, cw, &note, Some(draw_clock));
                     } else {
                         line.clear();
-                        let head = note.strip_suffix(" · pull down to check now").unwrap_or(&note);
-                        let _ = write!(line, "{head} · pull to check");
+                        let suffix = format!(" · {}", st.tr("pull down to check now"));
+                        let head = note.strip_suffix(&suffix).unwrap_or(&note);
+                        let _ = write!(line, "{head} · {}", st.tr("pull to check"));
                         if r.measure(&line, em, 4000.0 * d, pal.weight(Role::Footer)) > room {
                             line.clear();
                             line.push_str(head);
@@ -332,7 +333,7 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
 pub(crate) fn draw_pickups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, d: f32, cull: f32, bottom: f32) {
     let Some(layout) = st.history_pickup_layout() else { return };
     if layout.label.y + layout.label.h >= cull && layout.label.y <= bottom {
-        crate::parts::draw_section_label_box(gl, r, batch, pal, d, layout.label.x - gp::SIDE_DP * d, layout.label.y, layout.label.w, "Pick up where you left off");
+        crate::parts::draw_section_label_box(gl, r, batch, pal, d, layout.label.x - gp::SIDE_DP * d, layout.label.y, layout.label.w, st.tr("Pick up where you left off"));
     }
     let mut key = std::mem::take(&mut st.key_buf);
     for c in &layout.cards {
@@ -347,7 +348,7 @@ pub(crate) fn draw_pickups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
         let (tem, dem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
         r.text(gl, batch, &item.title, c.text_x, label_baseline(c.card.y + 12.0 * d, 22.0 * d, tem), tem, c.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         r.text(gl, batch, &item.label, c.text_x, label_baseline(c.card.y + 34.0 * d, 18.0 * d, dem), dem, c.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-        crate::parts::draw_button(gl, r, batch, pal, d, c.button, "Continue", manga_core::ui::ui_parts::ButtonKind::Primary, false);
+        crate::parts::draw_button(gl, r, batch, pal, d, c.button, st.tr("Continue"), manga_core::ui::ui_parts::ButtonKind::Primary, false);
         if missing {
             let (sid, url) = (item.manga.source_id, item.manga.thumbnail_url.clone());
             st.request_cover_if_needed(sid, &key, &url);
@@ -408,12 +409,12 @@ pub(crate) fn draw_alert_with(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
         // here, both actions remove something). Drawn flat: a lens inside the alert would show
         // the page behind it.
         if let Some(cancel) = cancel {
-            crate::parts::draw_secondary_button(gl, r, batch, pal, d, cancel, "Cancel");
+            crate::parts::draw_secondary_button(gl, r, batch, pal, d, cancel, st.tr("Cancel"));
         }
         crate::grow::flat_lenses(|| crate::parts::draw_button(gl, r, batch, pal, d, go, go_label, ButtonKind::Primary, danger));
     } else {
         if let Some(cancel) = cancel {
-            crate::parts::draw_button(gl, r, batch, pal, d, cancel, "Cancel", ButtonKind::Quiet, false);
+            crate::parts::draw_button(gl, r, batch, pal, d, cancel, st.tr("Cancel"), ButtonKind::Quiet, false);
         }
         crate::parts::draw_button(gl, r, batch, pal, d, go, go_label, ButtonKind::Quiet, danger);
     }
@@ -468,7 +469,7 @@ pub(crate) fn draw_message_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch
     // The words are measured once for this message; the pill's size comes from them.
     let key = st.message_words_key_now();
     if st.message_text.get().0 != key {
-        let label = act.map_or("", |a| a.label());
+        let label = act.map_or("", |a| st.tr(a.label()));
         let t = r.measure(msg, em, 600.0 * d, pal.weight(Role::Chip));
         let a = if label.is_empty() { 0.0 } else { r.measure(label, em, 200.0 * d, pal.weight(Role::Button)) };
         st.set_message_words_w(key, t, a);
@@ -479,7 +480,7 @@ pub(crate) fn draw_message_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch
         st.set_message_lines(key, lines.len());
     }
     let Some((pill, action)) = st.toast_pill_rects() else { return false };
-    glass::draw_message_pill_lines(gl, r, batch, pal, d, pill, action, &lines, act.map_or("", |a| a.label()), 0.0, pal.round, fill, under);
+    glass::draw_message_pill_lines(gl, r, batch, pal, d, pill, action, &lines, act.map_or("", |a| st.tr(a.label())), 0.0, pal.round, fill, under);
     true
 }
 

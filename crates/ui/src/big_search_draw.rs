@@ -28,20 +28,20 @@ pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     match view {
         SearchView::Idle => {
             let line = match &site {
-                Some(src) => format!("Search {}", src.name),
-                None => SEARCH_EMPTY.0.to_string(),
+                Some(src) => st.tr("Search {source}").replace("{source}", &src.name),
+                None => st.tr(SEARCH_EMPTY.0).to_string(),
             };
-            let sub = SEARCH_EMPTY.1;
+            let sub = st.tr(SEARCH_EMPTY.1);
             parts::state_block(gl, r, batch, st, area, &line, sub, None);
         }
         SearchView::Searching(n) => {
-            let line = format!("Searching {}...", site_count_words(n));
+            let line = st.tr("Searching {sites}...").replace("{sites}", &site_count_words(n));
             parts::state_block(gl, r, batch, st, area, &line, "", None);
         }
         SearchView::Nothing(q) => {
-            let line = format!("Nothing found for \u{201c}{q}\u{201d}");
+            let line = st.tr("Nothing found for “{query}”").replace("{query}", &q);
             let hit = st.big_focus_target().is_some_and(|t| t.rect == state_geom(area, h, true).button);
-            parts::state_block(gl, r, batch, st, area, &line, "", Some((SEARCH_EDIT, hit)));
+            parts::state_block(gl, r, batch, st, area, &line, "", Some((st.tr(SEARCH_EDIT), hit)));
         }
         SearchView::Results => {
             let lay = st.big_search_layout(st.big.scroll);
@@ -71,7 +71,7 @@ pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let top = top_bar_geom(w, h).bar;
     let px = BsText::ListHead.px(s);
     let base = parts::centred(top.h / 2.0, px);
-    parts::text(gl, r, batch, st, BsText::ListHead, "Search", margin, base, w / 2.0 - margin, TEXT);
+    parts::text(gl, r, batch, st, BsText::ListHead, st.tr("Search"), margin, base, w / 2.0 - margin, TEXT);
     let scope = st.big_search_scope_label();
     let sp = BsText::RowSub.px(s);
     let sw = r.measure(&scope, sp, w / 2.0, manga_platform::fonts::Weight::Regular).min(w / 2.0 - margin);
@@ -92,7 +92,7 @@ fn stand_in_text(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, s
     let px = BsText::Field.px(st.bs_scale());
     let base = parts::centred(line.y + line.h / 2.0, px);
     if st.global_query.is_empty() {
-        parts::text(gl, r, batch, st, BsText::Field, "Search all sources...", line.x, base, line.w, GREY);
+        parts::text(gl, r, batch, st, BsText::Field, st.tr("Search all sources..."), line.x, base, line.w, GREY);
     } else {
         parts::text(gl, r, batch, st, BsText::Field, &st.global_query, line.x, base, line.w, TEXT);
     }

@@ -173,7 +173,8 @@ impl AppState {
             return;
         }
         if !err.is_empty() || text.trim().is_empty() {
-            self.toast(&format!("Subtitles didn't load: {}", if err.is_empty() { "empty file" } else { err }));
+            let reason = if err.is_empty() { self.tr("empty file") } else { err };
+            self.toast(&crate::i18n::interpolate(self.tr("Subtitles didn't load: {reason}"), &[("reason", reason)]));
             return;
         }
         p.sub_text = Some(text.to_string());
@@ -219,10 +220,11 @@ impl AppState {
         p.osd_until = now + 3_500;
         match fetch {
             Some((url, lang, headers)) => {
-                self.toast(&format!("Subtitles: {}", if lang.is_empty() { "track" } else { lang.as_str() }));
+                let what = if lang.is_empty() { self.tr("track") } else { lang.as_str() };
+                self.toast(&crate::i18n::interpolate(self.tr("Subtitles: {what}"), &[("what", what)]));
                 self.cmds.push(AppCmd::FetchSubtitle { url, headers });
             }
-            None => self.toast("Subtitles off"),
+            None => self.toast(self.tr("Subtitles off")),
         }
     }
 

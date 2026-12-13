@@ -24,7 +24,7 @@ fn draw_sites(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     let room = st.bs_state_area();
     let lay = st.bs_browse_layout();
     if lay.tiles.is_empty() {
-        parts::state_block(gl, r, batch, st, room, "No sites installed yet", "", Some(("Find extensions", focus == Some(BUTTON_ID))));
+        parts::state_block(gl, r, batch, st, room, st.tr("No sites installed yet"), "", Some((st.tr("Find extensions"), focus == Some(BUTTON_ID))));
         return;
     }
     let (win_h, top) = (st.height, area.y);
@@ -48,12 +48,12 @@ fn draw_site(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &
     let name = st.active_source.as_ref().map_or(String::new(), |s| s.name.clone());
     let button = |label: &'static str| Some((label, focus == Some(BUTTON_ID)));
     match st.bs_site_phase() {
-        SitePhase::Loading => parts::state_block(gl, r, batch, st, area, "Loading", &name, None),
+        SitePhase::Loading => parts::state_block(gl, r, batch, st, area, st.tr("Loading"), &name, None),
         SitePhase::Failed => {
             let (head, why, label) = st.bs_site_state_words().unwrap_or_default();
             parts::state_block(gl, r, batch, st, area, &head, &why, button(label));
         }
-        SitePhase::Empty => parts::state_block(gl, r, batch, st, area, "Nothing here", &name, button("Search this site")),
+        SitePhase::Empty => parts::state_block(gl, r, batch, st, area, st.tr("Nothing here"), &name, button(st.tr("Search this site"))),
         SitePhase::Tiles => {
             if let Some(words) = st.bs_site_query_words() {
                 let rect = st.bs_site_query_rect();

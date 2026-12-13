@@ -95,16 +95,15 @@ pub(crate) fn measure_words(r: &mut Renderer, st: &AppState) {
     let pal = palette(st);
     let d = st.density;
     if st.bar_is_mini() && st.mini_text.get().0 != st.mini_words_key_now() {
-        let label = st.home_tab().label();
+        let label = st.tr(st.home_tab().label());
         let w = r.measure(label, pal.px(MINI_ROLE, d), 200.0 * d, pal.weight(MINI_ROLE));
         st.set_mini_words_w(w);
     }
     if let Some(s) = st.lib_sync.as_ref().filter(|_| st.library_pill_active()) {
         if st.pill_text.get().0 != st.pill_words_key_now() {
-            let mut widest = String::new();
-            let _ = write!(widest, "Checking {} of {}", s.total, s.total);
+            let widest = manga_core::i18n::interpolate(st.tr("Checking {n} of {total}"), &[("n", &s.total.to_string()), ("total", &s.total.to_string())]);
             let em = pal.px(Role::Chip, d);
-            let (t, a) = (r.measure(&widest, em, 400.0 * d, pal.weight(Role::Chip)), r.measure(LIBRARY_PILL_ACTION, em, 200.0 * d, pal.weight(Role::Button)));
+            let (t, a) = (r.measure(&widest, em, 400.0 * d, pal.weight(Role::Chip)), r.measure(st.tr("Stop"), em, 200.0 * d, pal.weight(Role::Button)));
             st.set_pill_words_w(st.pill_words_key_now(), t, a);
         }
     }
@@ -205,7 +204,8 @@ fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &
         let ty = l.row.y + l.row.h * 0.5;
         r.text(gl, batch, &item.title, l.text_x, ty - 4.0 * d, nem, l.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         st.note_buf.clear();
-        let _ = write!(st.note_buf, "{} · {} ch", st.source_display_name(item.source_id), item.total_chapters);
+        let chs = manga_core::i18n::interpolate(st.tr("{n} ch"), &[("n", &item.total_chapters.to_string())]);
+        let _ = write!(st.note_buf, "{} · {chs}", st.source_display_name(item.source_id));
         r.text(gl, batch, &st.note_buf, l.text_x, ty + 17.0 * d, sem, l.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         if l.badge.w > 0.0 {
             let mut buf = [0u8; 4];
@@ -234,7 +234,7 @@ fn draw_note_line(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
     glass::draw_line_icon(batch, icon, rect.x + 7.0 * d, rect.y + rect.h * 0.5, 14.0 * d, col);
     // The word that undoes it is the line's own size and weight, in the link colour.
     let (em, aem) = (pal.px(Role::Meta, d), pal.px(Role::Meta, d));
-    let action = note.action();
+    let action = st.tr(note.action());
     let aw = st.cached_text_w(action, aem, || r.measure(action, aem, 200.0 * d, pal.weight(Role::Meta)));
     let room = (rect.w - 20.0 * d - aw - 12.0 * d).max(8.0);
     let base = label_baseline(rect.y, rect.h, em);
@@ -242,11 +242,11 @@ fn draw_note_line(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
         LibNote::Filters => {
             let (shown, all) = (st.visible_library_count(), st.lib_titles().len());
             st.note_buf.clear();
-            let _ = write!(st.note_buf, "Showing {shown} of {all} · filters on");
+            st.note_buf = st.tr("Showing {shown} of {all} · filters on").replace("{shown}", &shown.to_string()).replace("{all}", &all.to_string());
             r.text(gl, batch, &st.note_buf, rect.x + 20.0 * d, base, em, room, col, pal.weight(Role::Meta));
         }
         LibNote::DownloadedOnly => {
-            r.text(gl, batch, "Downloaded only is on", rect.x + 20.0 * d, base, em, room, col, pal.weight(Role::Meta));
+            r.text(gl, batch, st.tr("Downloaded only is on"), rect.x + 20.0 * d, base, em, room, col, pal.weight(Role::Meta));
         }
     }
     r.text(gl, batch, action, rect.x + rect.w - aw, label_baseline(rect.y, rect.h, aem), aem, aw + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Meta));
@@ -280,13 +280,13 @@ pub(crate) fn draw_empty(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
     if st.private_view() {
         // Today's words of the private page, and its one button.
         let kind = if pal.round { ButtonKind::Primary } else { ButtonKind::Quiet };
-        draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Lock, PRIVATE_EMPTY_TITLE, "", [Some(("Restore backup", kind)), None]);
+        draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Lock, st.tr(PRIVATE_EMPTY_TITLE), "", [Some((st.tr("Restore backup"), kind)), None]);
         return;
     }
-    let second = if st.other_side_count > 0 { st.empty_second_label() } else { "Restore a backup".to_string() };
-    draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Book, EMPTY_TITLE, "", [Some(("Open Browse", ButtonKind::Primary)), Some((&second, ButtonKind::Quiet))]);
+    let second = if st.other_side_count > 0 { st.empty_second_label() } else { st.tr("Restore a backup").to_string() };
+    draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Book, st.tr(EMPTY_TITLE), "", [Some((st.tr("Open Browse"), ButtonKind::Primary)), Some((&second, ButtonKind::Quiet))]);
     if let Some(b) = st.library_import_button(&e) {
-        let label = if cfg!(target_os = "ios") { "Import CBZ or ZIP" } else { "Choose comics folder" };
+        let label = if cfg!(target_os = "ios") { st.tr("Import CBZ or ZIP") } else { st.tr("Choose comics folder") };
         crate::parts::draw_button(gl, r, batch, pal, st.density, b, label, ButtonKind::Quiet, false);
     }
 }
@@ -465,13 +465,13 @@ pub(crate) fn draw_selection_bar_header(gl: &manga_platform::Gl, r: &mut Rendere
             fill = Fill::Frost;
         }
     }
-    let w = glass::text_capsule_words(r, pal, d, "Select all");
+    let w = glass::text_capsule_words(r, pal, d, st.tr("Select all"));
     st.set_header_words_w(w);
     let h = st.header_rects();
     let close = h.lead.unwrap_or_default();
     glass::draw_capsule(batch, pal, d, close, fill, under);
     glass::draw_cross(batch, close.x + close.w * 0.5, close.y + close.h * 0.5, d, glass::glass_ink(pal, false));
-    glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], "Select all", fill, under, glass::glass_ink(pal, false));
+    glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], st.tr("Select all"), fill, under, glass::glass_ink(pal, false));
     glass::draw_header_title(gl, r, batch, pal, d, &h, title, Role::SubTitle, pal.px(Role::SubTitle, d), Rgba::hex(pal.text));
 }
 
@@ -501,7 +501,7 @@ pub(crate) fn draw_tray(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     glass::draw_bar(batch, pal, d, st.full_bar_rect(), bar_glass(st), bg(st));
     let (rects, anime) = (st.tray_item_rects(), st.kind() == 1);
     for (rect, act) in rects.into_iter().zip(st.tray_actions()) {
-        glass::draw_bar_item(gl, r, batch, pal, d, rect, act.label(anime), false, act == TrayAct::Remove, |b, cx, cy, col| {
+        glass::draw_bar_item(gl, r, batch, pal, d, rect, st.tr(act.label(anime)), false, act == TrayAct::Remove, |b, cx, cy, col| {
             glass::draw_line_icon(b, tray_icon(act), cx, cy, 22.0 * d, col);
         });
     }
@@ -550,10 +550,10 @@ pub(crate) fn draw_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let d = st.density;
     st.note_buf.clear();
     if let Some(s) = st.lib_sync.as_ref() {
-        let _ = write!(st.note_buf, "Checking {} of {}", s.done.min(s.total), s.total);
+        st.note_buf.push_str(&manga_core::i18n::interpolate(st.tr("Checking {n} of {total}"), &[("n", &s.done.min(s.total).to_string()), ("total", &s.total.to_string())]));
     }
     let fill = control_glass(st);
-    glass::draw_message_pill(gl, r, batch, pal, d, pill, Some(stop), &st.note_buf, LIBRARY_PILL_ACTION, 24.0 * d, pal.round, fill, bg(st));
+    glass::draw_message_pill(gl, r, batch, pal, d, pill, Some(stop), &st.note_buf, st.tr("Stop"), 24.0 * d, pal.round, fill, bg(st));
     // The kit's small indicator turns where the arc icon stood.
     let ph = st.spin_phase();
     crate::draw_ui::draw_spinner(batch, pal, &mut st.indicator_drawn, ph, pill.x + 24.0 * d, pill.y + pill.h * 0.5, crate::loading::SMALL_DP * d);

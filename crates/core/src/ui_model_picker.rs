@@ -38,8 +38,8 @@ impl AppState {
     fn type_model_name(&mut self) {
         self.cmds.push(AppCmd::ShowTextPrompt {
             kind: PROMPT_TRANSLATE_MODEL,
-            title: "Model".into(),
-            hint: "The model name your service uses".into(),
+            title: self.tr("Model").into(),
+            hint: self.tr("The model name your service uses").into(),
             initial: self.settings.translate_model.clone(),
         });
     }

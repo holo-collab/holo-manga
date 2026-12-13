@@ -71,7 +71,7 @@ pub fn handle(cmd: &AppCmd, state: &AppState) -> bool {
         AppCmd::SetTranslateKey { key } => {
             if let Err(e) = worker::save_key(&t.data_dir, &key.0) {
                 log::error!("could not save the service key: {e}");
-                send(Msg::Toast("Could not save the key".into()));
+                send(Msg::Toast(state.tr("Could not save the key").into()));
             }
             if !state.settings.translate_kind.is_empty() {
                 t.worker.send(Job::Remember(service(state)));
