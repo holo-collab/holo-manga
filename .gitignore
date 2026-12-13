@@ -13,5 +13,6 @@
 /survey-*/
 /dist/
 /android/app/libs/
+/third_party/libass-android/
 __pycache__/
 *.pyc

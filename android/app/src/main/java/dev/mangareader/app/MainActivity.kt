@@ -164,6 +164,11 @@ class MainActivity : Activity() {
             onFileTracks = { nativeFileTracks(it) },
             onCue = { nativeCueText(it) },
             onCueBitmap = { w, h, rgba -> nativeCueBitmap(w, h, rgba) },
+            onAssReset = { nativeAssReset() },
+            onAssFont = { name, data -> nativeAssAddFont(name, data) },
+            onAssHeader = { nativeAssHeader(it) },
+            onAssChunk = { startMs, durMs, chunk -> nativeAssChunk(startMs, durMs, chunk) },
+            onAssFlush = { nativeAssFlush() },
         )
         ExtensionHost.current = extHost
         TrackerGate.ext = extHost
@@ -1291,6 +1296,11 @@ class MainActivity : Activity() {
     private external fun nativeFileTracks(json: String)
     private external fun nativeCueText(text: String)
     private external fun nativeCueBitmap(w: Int, h: Int, rgba: ByteArray)
+    private external fun nativeAssReset()
+    private external fun nativeAssAddFont(name: String, data: ByteArray)
+    private external fun nativeAssHeader(header: ByteArray)
+    private external fun nativeAssChunk(startMs: Long, durationMs: Long, chunk: ByteArray)
+    private external fun nativeAssFlush()
     private external fun nativePipMode(on: Boolean)
     private external fun nativePipAction(action: Int)
     private external fun nativeClosePlayer()

@@ -2096,7 +2096,11 @@ pub fn start() {
         {
             headers.insert(k.trim().to_string(), v.trim().into());
         }
-        let json = serde_json::json!([{"name": "Test", "lazy": false, "token": "", "videos": [{"token": format!("{}0|0", manga_core::player::LOCAL_TOKEN), "title": "Test", "url": url, "preferred": true, "headers": headers, "subtitles": [], "audio": []}]}]);
+        let subs = match arg("--play-sub=") {
+            Some(sub_url) => serde_json::json!([{"url": sub_url, "lang": "English"}]),
+            None => serde_json::json!([]),
+        };
+        let json = serde_json::json!([{"name": "Test", "lazy": false, "token": "", "videos": [{"token": format!("{}0|0", manga_core::player::LOCAL_TOKEN), "title": "Test", "url": url, "preferred": true, "headers": headers, "subtitles": subs, "audio": []}]}]);
         app.state.on_videos_loaded(&json.to_string(), "");
     }
     // Test aid: `--native-probe=URL` sends one GET through the phone's own client and logs what came back (never contents);

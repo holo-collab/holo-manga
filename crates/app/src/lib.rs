@@ -4,6 +4,8 @@
 
 use manga_ui::draw_ui;
 mod sub_draw;
+#[cfg(has_libass)]
+mod libass_render;
 mod torrentio;
 mod tracking;
 mod tracking_gate;
@@ -72,6 +74,16 @@ enum Msg {
     CueText(String),
     /// A picture subtitle cue (PGS/VobSub/DVB) in premultiplied RGBA, or `w == 0` to clear.
     CueBitmap { w: u32, h: u32, rgba: Vec<u8> },
+    /// Clears any active `libass` track and resets fonts for a new video.
+    AssReset,
+    /// Loads an embedded `.ttf`/`.otf`/`.ttc` font into `libass`.
+    AssFont { name: String, data: Vec<u8> },
+    /// Starts a new embedded `libass` track from Matroska `CodecPrivate`.
+    AssHeader(Vec<u8>),
+    /// Appends one Matroska ASS `ReadOrder,...` chunk to the active `libass` track.
+    AssChunk { start_ms: i64, duration_ms: i64, data: Vec<u8> },
+    /// Flushes queued `libass` events (on seek or track change).
+    AssFlush,
     PipMode(bool),
     #[cfg(feature = "av1")]
     Av1Mode(bool),
@@ -314,6 +326,11 @@ fn msg_kind(m: &Msg) -> &'static str {
         Msg::FileTracks { .. } => "FileTracks",
         Msg::CueText { .. } => "CueText",
         Msg::CueBitmap { .. } => "CueBitmap",
+        Msg::AssReset => "AssReset",
+        Msg::AssFont { .. } => "AssFont",
+        Msg::AssHeader(_) => "AssHeader",
+        Msg::AssChunk { .. } => "AssChunk",
+        Msg::AssFlush => "AssFlush",
         Msg::PipMode { .. } => "PipMode",
         #[cfg(feature = "av1")]
         Msg::Av1Mode { .. } => "Av1Mode",
@@ -589,6 +606,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut new_sub_doc = false;
     let mut sub_anchor: (i64, std::time::Instant) = (0, std::time::Instant::now());
     let mut cue_bitmap: Option<(u32, u32, Vec<u8>, bool)> = None;
+    #[cfg(has_libass)]
+    let mut libass: Option<libass_render::LibassRenderer> = libass_render::LibassRenderer::new();
+    #[cfg(has_libass)]
+    let mut ass_is_external = false;
     let mut st_matrix = [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
     // Anime4K upscaler: built on first use; runs once per new frame.
     #[cfg(feature = "video-upscale")]
@@ -913,6 +934,12 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::CueText(text) => {
                     if !text.is_empty() {
                         cue_bitmap = None;
+                        #[cfg(has_libass)]
+                        if !ass_is_external {
+                            if let Some(la) = libass.as_mut() {
+                                la.clear_track();
+                            }
+                        }
                     }
                     state.on_cue_text(Some(text));
                     dirty = true;
@@ -926,6 +953,58 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     } else {
                         state.on_cue_text(None);
                         cue_bitmap = Some((w, h, rgba, true));
+                    }
+                    dirty = true;
+                }
+                Msg::AssReset => {
+                    #[cfg(has_libass)]
+                    if let Some(la) = libass.as_mut() {
+                        la.clear_track();
+                        la.reset_fonts();
+                    }
+                    #[cfg(has_libass)]
+                    {
+                        ass_is_external = false;
+                    }
+                    if let Some(vp) = video_pass.as_mut() {
+                        vp.clear_subtitle();
+                    }
+                    dirty = true;
+                }
+                Msg::AssFont { name, data } => {
+                    #[cfg(has_libass)]
+                    if let Some(la) = libass.as_mut() {
+                        la.add_font(&name, &data);
+                    }
+                    let _ = (name, data);
+                    dirty = true;
+                }
+                Msg::AssHeader(header) => {
+                    cue_bitmap = None;
+                    state.on_cue_text(None);
+                    #[cfg(has_libass)]
+                    if let Some(la) = libass.as_mut() {
+                        ass_is_external = false;
+                        la.set_codec_private(&header);
+                    }
+                    let _ = header;
+                    dirty = true;
+                }
+                Msg::AssChunk { start_ms, duration_ms, data } => {
+                    #[cfg(has_libass)]
+                    if let Some(la) = libass.as_mut() {
+                        la.process_chunk(&data, start_ms, duration_ms);
+                    }
+                    let _ = (start_ms, duration_ms, data);
+                    dirty = true;
+                }
+                Msg::AssFlush => {
+                    #[cfg(has_libass)]
+                    if let Some(la) = libass.as_mut() {
+                        la.flush_events();
+                    }
+                    if let Some(vp) = video_pass.as_mut() {
+                        vp.clear_subtitle();
                     }
                     dirty = true;
                 }
@@ -1643,28 +1722,68 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         if sub_doc.as_ref().map(|(g, _)| *g) != Some(p.sub_gen) {
                             vp.clear_subtitle();
                             new_sub_doc = true;
+                            #[cfg(has_libass)]
+                            {
+                                let is_ext_ass = p.sub_track.is_some()
+                                    && p.sub_text.as_deref().is_some_and(|t| {
+                                        t.contains("[Script Info]") || t.contains("[V4+ Styles]")
+                                    });
+                                if is_ext_ass {
+                                    if let (Some(la), Some(t)) = (libass.as_mut(), p.sub_text.as_deref()) {
+                                        la.set_memory_script(t.as_bytes());
+                                        ass_is_external = true;
+                                    }
+                                } else if ass_is_external {
+                                    if let Some(la) = libass.as_mut() {
+                                        la.clear_track();
+                                    }
+                                    ass_is_external = false;
+                                }
+                            }
                             sub_doc = Some((p.sub_gen, match p.sub_text.as_deref() {
                                 Some(t) => holo_media::ass::SubtitleDoc::parse_auto(t),
                                 None => holo_media::ass::SubtitleDoc::default(),
                             }));
                         }
+                        if sub_anchor.0 != p.position_ms {
+                            sub_anchor = (p.position_ms, std::time::Instant::now());
+                        }
+                        let live = if p.playing && !p.buffering {
+                            p.position_ms + (sub_anchor.1.elapsed().as_millis() as f32 * p.speed) as i64
+                        } else {
+                            p.position_ms
+                        };
+                        #[cfg(has_libass)]
+                        let use_libass = libass.as_ref().is_some_and(|la| la.has_track())
+                            && ((p.file_sub.is_some() && !ass_is_external && p.sub_track.is_none())
+                                || (p.sub_track.is_some() && ass_is_external));
+                        #[cfg(not(has_libass))]
+                        let use_libass = false;
+
                         if let Some((bw, bh, ref rgba, ref mut upload)) = cue_bitmap {
                             if *upload {
                                 vp.upload_subtitle(g.gl(), bw, bh, rgba);
                                 *upload = false;
                             }
                             vp.draw_subtitle(g.gl(), rect, screen);
+                        } else if use_libass {
+                            #[cfg(has_libass)]
+                            if let Some(la) = libass.as_mut() {
+                                if let Some((sw, sh, rgba, changed)) =
+                                    la.render(live, rect.2.max(1.0) as u32, rect.3.max(1.0) as u32)
+                                    && changed
+                                {
+                                    if sw == 0 {
+                                        vp.clear_subtitle();
+                                    } else {
+                                        vp.upload_subtitle(g.gl(), sw, sh, rgba);
+                                    }
+                                }
+                                vp.draw_subtitle(g.gl(), rect, screen);
+                            }
                         } else if p.sub_text.is_some()
                             && let Some((_, doc)) = sub_doc.as_ref()
                         {
-                            if sub_anchor.0 != p.position_ms {
-                                sub_anchor = (p.position_ms, std::time::Instant::now());
-                            }
-                            let live = if p.playing && !p.buffering {
-                                p.position_ms + (sub_anchor.1.elapsed().as_millis() as f32 * p.speed) as i64
-                            } else {
-                                p.position_ms
-                            };
                             let comp = ass_comp.get_or_insert_with(holo_media::ass_render::AssCompositor::new);
                             if let Some((sw, sh, rgba, changed)) =
                                 sub_draw::render(comp, doc, new_sub_doc, live, rect.2.max(1.0) as u32, rect.3.max(1.0) as u32)
@@ -3642,6 +3761,62 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeCueBitmap(
         send(Msg::CueBitmap { w: w.max(0) as u32, h: h.max(0) as u32, rgba: bytes });
         Ok(())
     });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeAssReset(_env: EnvUnowned<'_>, _cls: JClass<'_>) {
+    send(Msg::AssReset);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeAssAddFont(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    name: JString<'_>,
+    data: JByteArray<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let bytes = if data.is_null() { Vec::new() } else { env.convert_byte_array(&data)? };
+        send(Msg::AssFont { name: jstr(env, &name), data: bytes });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeAssHeader(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    header: JByteArray<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let bytes = if header.is_null() { Vec::new() } else { env.convert_byte_array(&header)? };
+        send(Msg::AssHeader(bytes));
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeAssChunk(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    start_ms: jlong,
+    duration_ms: jlong,
+    chunk: JByteArray<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let bytes = if chunk.is_null() { Vec::new() } else { env.convert_byte_array(&chunk)? };
+        send(Msg::AssChunk {
+            start_ms: start_ms as i64,
+            duration_ms: duration_ms as i64,
+            data: bytes,
+        });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeAssFlush(_env: EnvUnowned<'_>, _cls: JClass<'_>) {
+    send(Msg::AssFlush);
 }
 
 /// The playing video's own frame rate (f32 bits; 0 when not known).

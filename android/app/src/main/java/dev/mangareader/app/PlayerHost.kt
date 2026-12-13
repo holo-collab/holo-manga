@@ -35,6 +35,9 @@ import androidx.media3.extractor.text.CuesWithTiming
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.extractor.text.SubtitleParser
 import androidx.media3.extractor.text.ssa.SsaParser
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The anime player's engine: Media3 ExoPlayer decoding in hardware into a
@@ -58,6 +61,16 @@ class PlayerHost(
     private val onCue: (String) -> Unit = {},
     /** Picture subtitle cue (PGS/VobSub/DVB) in premultiplied RGBA, or `(0, 0, empty)` to clear. */
     private val onCueBitmap: (Int, Int, ByteArray) -> Unit = { _, _, _ -> },
+    /** Resets `libass` track & fonts when opening/closing a video. */
+    private val onAssReset: () -> Unit = {},
+    /** Loads an embedded MKV font into `libass`. */
+    private val onAssFont: (String, ByteArray) -> Unit = { _, _ -> },
+    /** Passes raw MKV `CodecPrivate` ASS header bytes to `libass`. */
+    private val onAssHeader: (ByteArray) -> Unit = {},
+    /** Passes one Matroska ASS `ReadOrder,...` chunk to `libass`. */
+    private val onAssChunk: (Long, Long, ByteArray) -> Unit = { _, _, _ -> },
+    /** Flushes active `libass` events on seek or track off. */
+    private val onAssFlush: () -> Unit = {},
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val frameThread = HandlerThread("holo-video-frames").apply { start() }
@@ -75,10 +88,13 @@ class PlayerHost(
     /** The software AV1 player, once this video needed it. */
     private var av1: Av1FallbackPlayer? = null
     private var av1Tried = false
-    @Volatile private var rawAssHeader: String = DEFAULT_ASS_HEADER
-    @Volatile private var rawAssColumns: List<String> = DEFAULT_ASS_COLUMNS
-    private val rawCueStartMs = HashMap<String, Long>()
+    private data class AssTrackMeta(val codecPrivate: ByteArray, val columns: List<String>)
+    private val assTrackMetas = ConcurrentHashMap<Int, AssTrackMeta>()
+    private val nextAssParserId = AtomicInteger(1)
+    private val sentAssChunks = HashSet<Int>()
+    private var activeAssParserId = -1
     private var hadBitmapCue = false
+    private var fontCancel: AtomicBoolean? = null
     private val probeThread = HandlerThread("holo-av1-probe").apply { start() }
     private val probeHandler = Handler(probeThread.looper)
 
@@ -162,9 +178,14 @@ class PlayerHost(
             DefaultMediaSourceFactory(dataSourceFactory)
                 .setSubtitleParserFactory(RawSsaSubtitleParserFactory()),
         )
-        rawAssHeader = DEFAULT_ASS_HEADER
-        rawCueStartMs.clear()
+        assTrackMetas.clear()
+        sentAssChunks.clear()
+        activeAssParserId = -1
         hadBitmapCue = false
+        val fc = AtomicBoolean(false).also { fontCancel = it }
+        MkvFontExtractor.extractAsync(url, fc) { name, data ->
+            if (!fc.get()) onAssFont(name, data)
+        }
         val p = builder.build()
         player = p
         // The player does not manage the sound focus itself: [CallFocusRule] decides, so a video call
@@ -208,11 +229,26 @@ class PlayerHost(
                 }
             }
 
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                if (player === p && reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    sentAssChunks.clear()
+                    onAssFlush()
+                }
+            }
+
             override fun onCues(cueGroup: CueGroup) {
                 if (player !== p) return
                 val bitmaps = cueGroup.cues.filter { it.bitmap != null }
                 if (bitmaps.isNotEmpty()) {
-                    rawCueStartMs.clear()
+                    sentAssChunks.clear()
+                    if (activeAssParserId != -1) {
+                        activeAssParserId = -1
+                        onAssFlush()
+                    }
                     val (bw, bh, rgba) = renderBitmapCues(bitmaps)
                     hadBitmapCue = true
                     onCueBitmap(bw, bh, rgba)
@@ -222,19 +258,51 @@ class PlayerHost(
                     hadBitmapCue = false
                     onCueBitmap(0, 0, ByteArray(0))
                 }
-                val rawLines = cueGroup.cues.mapNotNull {
+                val rawCues = cueGroup.cues.mapNotNull {
                     val s = it.text?.toString()
                     if (s != null && s.startsWith(RAW_ASS_TAG)) s.removePrefix(RAW_ASS_TAG) else null
                 }
-                if (rawLines.isNotEmpty()) {
+                if (rawCues.isNotEmpty()) {
                     report(p)
-                    val nowMs = p.currentPosition.coerceAtLeast(0L)
-                    rawCueStartMs.keys.retainAll(rawLines.toSet())
-                    val doc = buildAssDoc(rawAssHeader, rawAssColumns, rawLines, nowMs, rawCueStartMs)
-                    onCue(doc)
+                    val posMs = p.currentPosition
+                    val startMs = (posMs - 20L).coerceAtLeast(0L)
+                    val shiftMs = posMs - startMs
+                    for (entry in rawCues) {
+                        val p1 = entry.indexOf('|')
+                        val p2 = if (p1 >= 0) entry.indexOf('|', p1 + 1) else -1
+                        val p3 = if (p2 >= 0) entry.indexOf('|', p2 + 1) else -1
+                        if (p1 <= 0 || p2 <= p1 || p3 <= p2) continue
+                        val pid = entry.substring(0, p1).toIntOrNull() ?: continue
+                        val eventId = entry.substring(p1 + 1, p2).toIntOrNull() ?: continue
+                        val durMs = entry.substring(p2 + 1, p3).toLongOrNull() ?: 0L
+                        val chunk = entry.substring(p3 + 1)
+                        if (pid != activeAssParserId) {
+                            activeAssParserId = pid
+                            sentAssChunks.clear()
+                            val meta = assTrackMetas[pid]
+                            onAssHeader(meta?.codecPrivate ?: DEFAULT_ASS_HEADER.toByteArray())
+                        }
+                        if (sentAssChunks.add(eventId)) {
+                            val effectiveDurMs = if (durMs > 0L) durMs + shiftMs else 5_000L
+                            onAssChunk(startMs, effectiveDurMs, chunk.toByteArray(Charsets.UTF_8))
+                        }
+                    }
                     return
                 }
-                rawCueStartMs.clear()
+                if (cueGroup.cues.isEmpty()) {
+                    if (activeAssParserId != -1) {
+                        // Brief gaps between ASS lines deliver empty cue groups; keep libass active
+                        // so ongoing karaoke/overlapping events expire at their own end timestamps.
+                        return
+                    }
+                    onCue("")
+                    return
+                }
+                if (activeAssParserId != -1) {
+                    activeAssParserId = -1
+                    sentAssChunks.clear()
+                    onAssFlush()
+                }
                 val text = FileTracks.cueText(cueGroup.cues.map { if (it.bitmap == null) it.text else null })
                 onCue(text)
             }
@@ -350,6 +418,9 @@ class PlayerHost(
             if (want == null || group == null) {
                 if (type == C.TRACK_TYPE_TEXT) {
                     params.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    sentAssChunks.clear()
+                    activeAssParserId = -1
+                    onAssFlush()
                     onCue("")
                 }
             } else {
@@ -491,6 +562,13 @@ class PlayerHost(
 
     private fun release() {
         main.removeCallbacks(ticker)
+        fontCancel?.set(true)
+        fontCancel = null
+        assTrackMetas.clear()
+        sentAssChunks.clear()
+        activeAssParserId = -1
+        hadBitmapCue = false
+        onAssReset()
         pending = null
         playingNow = false
         currentUrl = ""
@@ -516,15 +594,21 @@ class PlayerHost(
 
         override fun create(format: Format): SubtitleParser {
             if (format.sampleMimeType == MimeTypes.TEXT_SSA) {
-                rawAssHeader = buildAssHeader(format.initializationData)
-                rawAssColumns = parseAssColumns(format.initializationData)
-                return RawSsaParser(SsaParser(format.initializationData))
+                val id = nextAssParserId.getAndIncrement()
+                val header = buildAssHeaderBytes(format.initializationData)
+                val cols = parseAssColumns(format.initializationData)
+                assTrackMetas[id] = AssTrackMeta(header, cols)
+                return RawSsaParser(id, cols, SsaParser(format.initializationData))
             }
             return delegate.create(format)
         }
     }
 
-    private class RawSsaParser(private val delegate: SsaParser) : SubtitleParser {
+    private inner class RawSsaParser(
+        private val parserId: Int,
+        private val columns: List<String>,
+        private val delegate: SsaParser,
+    ) : SubtitleParser {
         override fun getCueReplacementBehavior(): Int = delegate.cueReplacementBehavior
 
         override fun parse(
@@ -534,15 +618,25 @@ class PlayerHost(
             outputOptions: SubtitleParser.OutputOptions,
             output: Consumer<CuesWithTiming>,
         ) {
-            val raw = String(data, offset, length, Charsets.UTF_8).trimEnd('\r', '\n')
-            delegate.parse(data, offset, length, outputOptions) { cwt ->
-                if (cwt.cues.isEmpty() || raw.isEmpty()) {
-                    output.accept(cwt)
+            val raw = String(data, offset, length, Charsets.UTF_8)
+            val parsed = parseAssDialogueLines(raw, columns)
+            if (parsed.isNotEmpty()) {
+                val filterStart = if (outputOptions.startTimeUs != C.TIME_UNSET && !outputOptions.outputAllCues) {
+                    outputOptions.startTimeUs
                 } else {
-                    val cue = Cue.Builder().setText("$RAW_ASS_TAG$raw").build()
-                    output.accept(CuesWithTiming(listOf(cue), cwt.startTimeUs, cwt.durationUs))
+                    C.TIME_UNSET
                 }
+                for (item in parsed) {
+                    if (filterStart != C.TIME_UNSET && item.endUs != C.TIME_UNSET && item.endUs <= filterStart) {
+                        continue
+                    }
+                    val startUs = if (item.startUs != C.TIME_UNSET) item.startUs else 0L
+                    val cue = Cue.Builder().setText("$RAW_ASS_TAG$parserId|${item.eventId}|${item.durMs}|${item.chunk}").build()
+                    output.accept(CuesWithTiming(listOf(cue), startUs, item.durUs))
+                }
+                return
             }
+            delegate.parse(data, offset, length, outputOptions, output)
         }
     }
 
@@ -591,84 +685,131 @@ class PlayerHost(
                 "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n" +
                 "Style: Default,Roboto,56,&H00FFFFFF,&H000088EF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2.2,1.2,2,20,20,24,1\n"
 
-        private fun buildAssHeader(initData: List<ByteArray>): String {
+        private fun buildAssHeaderBytes(initData: List<ByteArray>): ByteArray {
             val rawHeader = initData.getOrNull(1)
                 ?.let { String(it, Charsets.UTF_8).trimStart('\uFEFF', ' ', '\t', '\r', '\n') }
-                ?: return DEFAULT_ASS_HEADER
-            // Strip any trailing [Events] section from CodecPrivate so buildAssDoc emits one clean [Events] block.
-            val beforeEvents = rawHeader.substringBefore("[Events]").trimEnd()
-            val sb = StringBuilder()
-            if (!beforeEvents.startsWith("[Script Info]")) {
+                ?: return DEFAULT_ASS_HEADER.toByteArray()
+            val sb = StringBuilder(rawHeader.length + 64)
+            if (!rawHeader.startsWith("[Script Info]")) {
                 sb.append("[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\n\n")
             }
-            sb.append(beforeEvents).append('\n')
-            return sb.toString()
+            sb.append(rawHeader.trimEnd()).append('\n')
+            return sb.toString().toByteArray(Charsets.UTF_8)
         }
 
-        private fun formatAssTime(ms: Long): String {
-            val clamped = ms.coerceAtLeast(0L)
-            val cs = (clamped / 10) % 100
-            val s = (clamped / 1000) % 60
-            val m = (clamped / 60_000) % 60
-            val h = clamped / 3_600_000
-            return String.format(java.util.Locale.US, "%d:%02d:%02d.%02d", h, m, s, cs)
-        }
-
-        private val DEFAULT_ASS_COLUMNS = listOf(
+        internal val DEFAULT_ASS_COLUMNS = listOf(
             "start", "end", "readorder", "layer", "style", "name", "marginl", "marginr", "marginv", "effect", "text",
         )
 
-        private fun parseAssColumns(initData: List<ByteArray>): List<String> {
+        internal data class ParsedAssDialogue(
+            val eventId: Int,
+            val startUs: Long,
+            val endUs: Long,
+            val durUs: Long,
+            val durMs: Long,
+            val chunk: String,
+        )
+
+        private val ASS_TIMECODE_RE = Regex("""^(\d+):(\d{1,2}):(\d{1,2})(?:[:.](\d+))?$""")
+
+        internal fun parseAssTimeUs(raw: String): Long {
+            val m = ASS_TIMECODE_RE.matchEntire(raw.trim()) ?: return C.TIME_UNSET
+            val h = m.groupValues[1].toLongOrNull() ?: return C.TIME_UNSET
+            val min = m.groupValues[2].toLongOrNull() ?: return C.TIME_UNSET
+            val sec = m.groupValues[3].toLongOrNull() ?: return C.TIME_UNSET
+            val frac = m.groupValues[4]
+            val subSecUs = when (frac.length) {
+                0 -> 0L
+                1 -> (frac.toLongOrNull() ?: 0L) * 100_000L
+                2 -> (frac.toLongOrNull() ?: 0L) * 10_000L
+                else -> (frac.substring(0, 3).toLongOrNull() ?: 0L) * 1_000L
+            }
+            return ((h * 3600L + min * 60L + sec) * 1_000_000L) + subSecUs
+        }
+
+        internal fun parseAssColumns(initData: List<ByteArray>): List<String> {
             val fmt = initData.getOrNull(0)?.let { String(it, Charsets.UTF_8) } ?: return DEFAULT_ASS_COLUMNS
             val cols = fmt.substringAfter(':').split(',').map { it.trim().lowercase(java.util.Locale.US) }
             return if (cols.size >= 8 && "text" in cols) cols else DEFAULT_ASS_COLUMNS
         }
 
-        private fun buildAssDoc(
-            header: String,
+        internal fun parseAssDialogueLines(
+            raw: String,
             columns: List<String>,
-            rawLines: List<String>,
-            nowMs: Long,
-            starts: HashMap<String, Long>,
-        ): String {
-            val sb = StringBuilder(header.length + rawLines.size * 128)
-            sb.append(header)
-            if (!header.contains("[Events]")) sb.append("\n[Events]\n")
-            sb.append("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
-            val idxLayer = columns.indexOf("layer")
-            val idxStyle = columns.indexOf("style")
-            val idxName = columns.indexOf("name")
-            val idxMarginL = columns.indexOf("marginl")
-            val idxMarginR = columns.indexOf("marginr")
-            val idxMarginV = columns.indexOf("marginv")
-            val idxEffect = columns.indexOf("effect")
-            val idxText = columns.indexOf("text")
-            for (raw in rawLines) {
-                val startMs = starts.getOrPut(raw) { (nowMs - 50L).coerceAtLeast(0L) }
-                val startStr = formatAssTime(startMs)
-                val endStr = formatAssTime(startMs + 60_000L)
-                val body = if (raw.startsWith("Dialogue:", ignoreCase = true)) {
-                    raw.substringAfter(':').trimStart()
+            idAllocator: () -> Int = { fallbackReadOrder.getAndIncrement() },
+        ): List<ParsedAssDialogue> {
+            val lines = raw.split('\n').map { it.trimEnd('\r').trimStart('\uFEFF') }.filter { it.isNotBlank() }
+            if (lines.isEmpty()) return emptyList()
+            val dialogueLines = lines.filter { it.startsWith("Dialogue:", ignoreCase = true) }
+            val targets = when {
+                dialogueLines.isNotEmpty() -> dialogueLines
+                lines.size == 1 -> lines
+                else -> return emptyList()
+            }
+            val startIdx = columns.indexOf("start")
+            val endIdx = columns.indexOf("end")
+            val out = ArrayList<ParsedAssDialogue>(targets.size)
+            for (line in targets) {
+                val body = if (line.startsWith("Dialogue:", ignoreCase = true)) {
+                    line.substringAfter(':').trimStart()
                 } else {
-                    raw
+                    line
                 }
                 val parts = body.split(',', limit = columns.size)
-                if (parts.size == columns.size) {
-                    fun col(i: Int, fallback: String = "") = if (i in parts.indices) parts[i] else fallback
-                    sb.append("Dialogue: ")
-                        .append(col(idxLayer, "0")).append(',')
-                        .append(startStr).append(',').append(endStr).append(',')
-                        .append(col(idxStyle, "Default")).append(',')
-                        .append(col(idxName)).append(',')
-                        .append(col(idxMarginL, "0")).append(',')
-                        .append(col(idxMarginR, "0")).append(',')
-                        .append(col(idxMarginV, "0")).append(',')
-                        .append(col(idxEffect)).append(',')
-                        .append(col(idxText)).append('\n')
+                if (parts.size != columns.size) continue
+                val startUs = if (startIdx in parts.indices) parseAssTimeUs(parts[startIdx]) else C.TIME_UNSET
+                val endUs = if (endIdx in parts.indices) parseAssTimeUs(parts[endIdx]) else C.TIME_UNSET
+                val durUs = if (startUs != C.TIME_UNSET && endUs != C.TIME_UNSET && endUs > startUs) {
+                    endUs - startUs
+                } else {
+                    C.TIME_UNSET
+                }
+                val durMs = if (durUs != C.TIME_UNSET) durUs / 1000L else 0L
+                val eventId = idAllocator()
+                val chunk = toAssChunkParts(parts, columns, eventId)
+                if (chunk.isNotEmpty()) {
+                    out.add(ParsedAssDialogue(eventId, startUs, endUs, durUs, durMs, chunk))
                 }
             }
-            return sb.toString()
+            return out
         }
+
+        internal fun toAssChunk(raw: String, columns: List<String>, eventId: Int = nextReadOrderValInt()): String {
+            if (raw.isEmpty()) return ""
+            val body = if (raw.startsWith("Dialogue:", ignoreCase = true)) {
+                raw.substringAfter(':').trimStart()
+            } else {
+                raw
+            }
+            val parts = body.split(',', limit = columns.size)
+            if (parts.size != columns.size) return ""
+            return toAssChunkParts(parts, columns, eventId)
+        }
+
+        private fun toAssChunkParts(parts: List<String>, columns: List<String>, eventId: Int): String {
+            fun col(name: String, fallback: String = ""): String {
+                val idx = columns.indexOf(name)
+                return if (idx in parts.indices) parts[idx].trim() else fallback
+            }
+            fun rawCol(name: String): String {
+                val idx = columns.indexOf(name)
+                return if (idx in parts.indices) parts[idx] else ""
+            }
+            return buildString {
+                append(eventId).append(',')
+                    .append(col("layer", "0").ifEmpty { "0" }).append(',')
+                    .append(col("style", "Default").ifEmpty { "Default" }).append(',')
+                    .append(col("name")).append(',')
+                    .append(col("marginl", "0").ifEmpty { "0" }).append(',')
+                    .append(col("marginr", "0").ifEmpty { "0" }).append(',')
+                    .append(col("marginv", "0").ifEmpty { "0" }).append(',')
+                    .append(col("effect")).append(',')
+                    .append(rawCol("text"))
+            }
+        }
+
+        private val fallbackReadOrder = AtomicInteger(1)
+        private fun nextReadOrderValInt(): Int = fallbackReadOrder.getAndIncrement()
 
         private val DECODER_ERRORS = setOf(
             PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
