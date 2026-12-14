@@ -360,7 +360,20 @@ impl AppState {
                 }
                 self.sync_seed_tried = false;
 
-                let snap_ref = snapshot.as_ref().map(|(_, s)| s);
+                // If this device already had pre-existing local data on its very first sync
+                // (`sync_head_seq == 0`) while pulling another device's snapshot, push back the
+                // merged union snapshot once so both devices converge to the combined state.
+                let push_merged_after = !uploaded_snapshot
+                    && !is_restore
+                    && snapshot.is_some()
+                    && db.sync_head_seq() == 0
+                    && db.has_sync_data();
+
+                let snap_ref = if uploaded_snapshot {
+                    None
+                } else {
+                    snapshot.as_ref().map(|(_, s)| s)
+                };
                 let apply = db.apply_sync_result(
                     snap_ref,
                     &deltas,
@@ -382,6 +395,11 @@ impl AppState {
                             || is_restore
                         {
                             self.refresh_after_sync(db);
+                        }
+                        if push_merged_after && !self.sync_seed_tried {
+                            self.sync_seed_tried = true;
+                            self.trigger_sync(db, manual, true);
+                            return;
                         }
                         if is_restore {
                             self.toast(format!(

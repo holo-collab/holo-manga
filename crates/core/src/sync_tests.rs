@@ -467,3 +467,69 @@ fn attacker_tampered_ciphertext_and_short_passphrase_cannot_corrupt_client_db() 
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn two_devices_with_completely_different_libraries_and_histories_converge_to_union() {
+    let srv = FakeSyncServer::new(None);
+    let dir_a = temp_dir_for("div_a");
+    let dir_b = temp_dir_for("div_b");
+    let mut w_a = WorkerStateRef::default();
+    let mut w_b = WorkerStateRef::default();
+
+    // Device A has Library X + History X + Category A + Repo A BEFORE enabling sync
+    let db_a = MangaDb::open_in_memory().unwrap();
+    let mut st_a = AppState::new(1.0);
+    st_a.load_from_db(&db_a);
+    let cat_a = db_a.add_category("Shonen").unwrap();
+    db_a.add_repo("https://repo-a.example/index.min.json", "Repo A").unwrap();
+    let mx = db_a.upsert_manga(&sample_manga(100, "/m/x", "Manga X", 0)).unwrap();
+    db_a.set_in_library(mx.id, true, cat_a).unwrap();
+    db_a.sync_chapters(mx.id, &[sample_chapter("/x/1", "X Ch 1", 1.0)], 1000).unwrap();
+    let cx = &db_a.list_chapters(mx.id).unwrap()[0];
+    db_a.update_chapter_progress(cx.id, mx.id, 19, 19, true, 1_700_000_010_000, true).unwrap();
+
+    // Device B has completely different Library Y + History Y + Category B + Repo B + overlapping Manga Shared BEFORE enabling sync
+    let db_b = MangaDb::open_in_memory().unwrap();
+    let mut st_b = AppState::new(1.0);
+    st_b.load_from_db(&db_b);
+    let cat_b = db_b.add_category("Seinen").unwrap();
+    db_b.add_repo("https://repo-b.example/index.min.json", "Repo B").unwrap();
+    let my = db_b.upsert_manga(&sample_manga(200, "/m/y", "Manga Y", 0)).unwrap();
+    db_b.set_in_library(my.id, true, cat_b).unwrap();
+    db_b.sync_chapters(my.id, &[sample_chapter("/y/5", "Y Ch 5", 5.0)], 2000).unwrap();
+    let cy = &db_b.list_chapters(my.id).unwrap()[0];
+    db_b.update_chapter_progress(cy.id, my.id, 11, 30, false, 1_700_000_020_000, true).unwrap();
+
+    // Both devices configure same server + passphrase and run Sync (A first, then B, then A)
+    st_a.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_a);
+    st_a.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "shared-strong-pass-123".into(), &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+    st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+
+    // B syncs: pulls A's snapshot, merges X into Y, and auto-pushes merged union X+Y
+    st_b.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_b);
+    st_b.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "shared-strong-pass-123".into(), &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    st_b.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+
+    // A syncs again: automatically receives B's Library Y, History Y, Category B, Repo B!
+    st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+
+    let lib_a: Vec<String> = db_a.list_library(None, "", 0).unwrap().into_iter().map(|m| m.title).collect();
+    let lib_b: Vec<String> = db_b.list_library(None, "", 0).unwrap().into_iter().map(|m| m.title).collect();
+    assert_eq!(lib_a, vec!["Manga X", "Manga Y"]);
+    assert_eq!(lib_b, vec!["Manga X", "Manga Y"]);
+
+    assert_eq!(db_a.list_categories().unwrap().len(), 2);
+    assert_eq!(db_b.list_categories().unwrap().len(), 2);
+    assert_eq!(db_a.list_repos().unwrap().len(), 2);
+    assert_eq!(db_b.list_repos().unwrap().len(), 2);
+    assert_eq!(db_a.count_history(None).unwrap(), 2);
+    assert_eq!(db_b.count_history(None).unwrap(), 2);
+
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+}
