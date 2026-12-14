@@ -1,6 +1,6 @@
 //! Settings and event handling for optional DIY E2EE sync (`holo-sync`).
 
-use holo_sync_client::{Event, Job, SyncConfig, SyncSecret};
+use holo_sync_client::{Event, Job, SyncConfig, SyncSecret, crypto::MIN_PASSPHRASE_LEN};
 
 use crate::db::MangaDb;
 use crate::ui::{
@@ -144,7 +144,7 @@ impl AppState {
             SYNC_PASSPHRASE_ROW => self.cmds.push(AppCmd::ShowTextPrompt {
                 kind: PROMPT_SYNC_PASSPHRASE,
                 title: self.tr("Sync passphrase").into(),
-                hint: self.tr("Used only on your devices to encrypt data").into(),
+                hint: self.tr("At least 12 characters, kept only on your devices").into(),
                 initial: String::new(),
             }),
             SYNC_ACCESS_KEY_ROW => self.cmds.push(AppCmd::ShowTextPrompt {
@@ -203,6 +203,10 @@ impl AppState {
                 }
             }
             PROMPT_SYNC_PASSPHRASE => {
+                if !trimmed.is_empty() && trimmed.chars().count() < MIN_PASSPHRASE_LEN {
+                    self.toast(self.tr("Passphrase must be at least 12 characters"));
+                    return;
+                }
                 self.sync_passphrase_set = !trimmed.is_empty();
                 self.settings.sync_last_err.clear();
                 let _ = db.save_settings(&self.settings);

@@ -46,11 +46,16 @@ impl std::fmt::Debug for VaultKeys {
     }
 }
 
+pub const MIN_PASSPHRASE_LEN: usize = 12;
+
 /// Derives `(vault_id, auth_token, enc_key)` deterministically from `passphrase` via `Argon2id`.
 pub fn derive_vault_keys(passphrase: &str) -> Result<VaultKeys, String> {
     let trimmed = passphrase.trim();
     if trimmed.is_empty() {
         return Err("Sync passphrase is required".into());
+    }
+    if trimmed.chars().count() < MIN_PASSPHRASE_LEN {
+        return Err("Passphrase must be at least 12 characters".into());
     }
     let mut salt_hash = Sha256::new();
     salt_hash.update(SALT_DOMAIN);

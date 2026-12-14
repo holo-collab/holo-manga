@@ -311,7 +311,7 @@ fn two_device_e2ee_sync_restore_and_delta_merge_work_and_respect_private_vault()
     let mut st_b = AppState::new(1.0);
     st_b.load_from_db(&db_b);
     st_b.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_b);
-    st_b.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "wrong-pass".into(), &db_b);
+    st_b.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "wrong-strong-pass-123".into(), &db_b);
     st_b.on_sync_prompt(PROMPT_SYNC_ACCESS_KEY, "topsecret-key".into(), &db_b);
     pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
     st_b.on_sync_row(ui_sync::SYNC_RESTORE_ROW, &db_b);
@@ -384,7 +384,7 @@ fn offline_server_never_blocks_and_recovers_cleanly() {
     let mut st = AppState::new(1.0);
     st.load_from_db(&db);
     st.on_sync_prompt(PROMPT_SYNC_URL, "https://offline.local".into(), &db);
-    st.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "pass123".into(), &db);
+    st.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "offline-strong-pass-123".into(), &db);
     pump_cmds(&mut st, &db, &dir, &mut worker, &srv);
 
     let m = db.upsert_manga(&sample_manga(1, "/m/off", "Offline", 0)).unwrap();
@@ -415,4 +415,55 @@ fn settings_navigation_opens_diy_sync_subpage() {
     st.settings_row_tap(SettingsSection::DataStorage, DataRow::DiySync.index(), &db);
     assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::DiySync));
     assert_eq!(st.settings_rows(SettingsSection::DiySync).len(), ui_sync::SYNC_ROW_COUNT);
+}
+
+#[test]
+fn attacker_tampered_ciphertext_and_short_passphrase_cannot_corrupt_client_db() {
+    assert!(holo_sync_client::derive_vault_keys("short").is_err());
+
+    let srv = FakeSyncServer::new(Some("api-key-known-by-attacker"));
+    let dir = temp_dir_for("tamper");
+    let mut worker = WorkerStateRef::default();
+
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.load_from_db(&db);
+
+    // Weak short passphrase must be rejected by prompt handler
+    st.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "123456".into(), &db);
+    assert!(!st.sync_passphrase_set);
+    assert!(!st.take_cmds().iter().any(|c| matches!(c, AppCmd::Sync(_))));
+
+    // Victim sets valid passphrase + local title
+    let m = db.upsert_manga(&sample_manga(11, "/m/safe", "Safe Title", 0)).unwrap();
+    db.set_in_library(m.id, true, 0).unwrap();
+    st.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db);
+    st.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "victim-very-strong-pass".into(), &db);
+    st.on_sync_prompt(PROMPT_SYNC_ACCESS_KEY, "api-key-known-by-attacker".into(), &db);
+    pump_cmds(&mut st, &db, &dir, &mut worker, &srv);
+    st.on_sync_row(ui_sync::SYNC_NOW_ROW, &db);
+    pump_cmds(&mut st, &db, &dir, &mut worker, &srv);
+    assert!(st.settings.sync_last_err.is_empty());
+
+    // Simulate compromised server DB replacing snapshot with forged/corrupted ciphertext
+    {
+        let mut vaults = srv.vaults.lock().unwrap();
+        let v = vaults.values_mut().next().unwrap();
+        v.head_seq += 1;
+        v.snapshot = Some(RemoteSnapshotWire {
+            seq: v.head_seq,
+            created_ms: 9_999_999_999,
+            cipher_b64: "SFNZMS4uLmZvcmdlZGNpcGhlcnRleHR0aGF0ZmFpbHNhZWFk".into(),
+        });
+    }
+
+    // Victim syncs/restores -> AEAD fails cleanly, local DB stays untouched
+    st.on_sync_row(ui_sync::SYNC_RESTORE_ROW, &db);
+    pump_cmds(&mut st, &db, &dir, &mut worker, &srv);
+    assert!(!st.settings.sync_last_err.is_empty(), "forged ciphertext must fail AEAD check");
+    let lib = db.list_library(None, "", 0).unwrap();
+    assert_eq!(lib.len(), 1);
+    assert_eq!(lib[0].title, "Safe Title");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
