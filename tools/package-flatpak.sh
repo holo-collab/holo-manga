@@ -70,9 +70,8 @@ cat > "$work/$appid.json" <<EOF
     "--socket=fallback-x11",
     "--socket=wayland",
     "--socket=pulseaudio",
-    "--device=all",
-    "--filesystem=xdg-data/holo-manga:create",
-    "--talk-name=org.freedesktop.ScreenSaver"
+    "--device=dri",
+    "--device=input"
   ],
   "cleanup": [
     "/include",

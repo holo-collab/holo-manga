@@ -310,6 +310,7 @@ fn draw_app_frame(
                 .map(|s| s.name.clone())
                 .unwrap_or_else(|| st.tr("Source").into());
             draw_sub_header_with_search(gl, r, batch, st, &title, true, true);
+            draw_source_browse_bar(gl, r, batch, st);
             draw_subpage_bar(gl, r, batch, st, screen);
         }
         Screen::GlobalSearch => {
@@ -408,7 +409,14 @@ fn draw_app_frame(
             let hb = st.header_bottom();
             let view_h = (st.page_bottom() - hb).max(1.0);
             draw_repos_glass(gl, r, batch, st, hb, view_h);
-            draw_sub_header(gl, r, batch, st, st.tr("Extension repositories"), &[st.tr("Add repo")]);
+            draw_sub_header(gl, r, batch, st, st.tr("Extension repositories"), &[""]);
+            let d = st.density;
+            if pal.round {
+                let b = st.header_rects().boxes[0];
+                glass::draw_line_icon(batch, LineIcon::Plus, b.x + b.w * 0.5, b.y + b.h * 0.5, 20.0 * d, glass::glass_ink(pal, false));
+            } else {
+                glass::draw_line_icon(batch, LineIcon::Plus, st.width - 28.0 * d, st.top_ins + 27.0 * d, 20.0 * d, Rgba::hex(pal.accent));
+            }
             draw_subpage_bar(gl, r, batch, st, screen);
         }
         Screen::Categories => {
@@ -3488,18 +3496,49 @@ fn draw_source_browse(
         let comfortable = st.browse_comfortable();
         draw_manga_grid(gl, r, batch, st, &items, grid_top, view_h, true, comfortable);
     }
+}
 
-    let (popular, latest, filters) = st.browse_bar_parts();
-    if popular.y + popular.h <= hb {
+fn draw_source_browse_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    if st.local_empty_page().is_some() {
         return;
     }
+    let pal = palette(st);
+    let d = st.density;
+    let hb = st.header_bottom();
+    let bar_h = st.browse_bar_h();
+    let (popular, latest, filters) = st.browse_bar_parts();
     let supported = latest.w > 0.0;
-    let opts = if supported { vec![popular, latest, filters] } else { vec![popular, filters] };
-    let labels: &[&str] = if supported { &[st.tr("Popular"), st.tr("Latest"), ""] } else { &[st.tr("Popular"), ""] };
-    let active = if st.browse_feed_selected(BrowseFeed::Popular) { Some(0) }
-        else if supported && st.browse_feed_selected(BrowseFeed::Latest) { Some(1) }
-        else { None };
-    crate::parts::draw_segmented_optional(gl, r, batch, pal, d, &opts, labels, active);
+    let active = if st.browse_feed_selected(BrowseFeed::Popular) {
+        Some(0)
+    } else if supported && st.browse_feed_selected(BrowseFeed::Latest) {
+        Some(1)
+    } else {
+        None
+    };
+    if pal.round {
+        let track_w = (filters.x + filters.w - popular.x).max(1.0);
+        let n = if supported { 3 } else { 2 };
+        let seg = gp::segmented(popular.x, popular.y, track_w, n, d);
+        let labels: &[&str] = if supported { &[st.tr("Popular"), st.tr("Latest"), ""] } else { &[st.tr("Popular"), ""] };
+        glass::draw_segmented_interactive(
+            gl,
+            r,
+            batch,
+            pal,
+            d,
+            &seg,
+            labels,
+            active.map(|a| a as f32),
+            1.0,
+            false,
+            Some((bar_glass(st), bg(st))),
+        );
+    } else {
+        batch.rect(Rect::new(st.content_left(), hb, st.content_width(), bar_h), Rgba::hex(bg(st)), 0.0);
+        let opts = if supported { vec![popular, latest, filters] } else { vec![popular, filters] };
+        let labels: &[&str] = if supported { &[st.tr("Popular"), st.tr("Latest"), ""] } else { &[st.tr("Popular"), ""] };
+        crate::parts::draw_segmented_optional(gl, r, batch, pal, d, &opts, labels, active);
+    }
     let em = pal.px(Role::TabLabel, d);
     let weight = pal.weight(Role::TabLabel);
     let tw = r.measure(st.tr("Filter"), em, f32::MAX, weight);
@@ -4375,15 +4414,12 @@ fn draw_manga_detail(
     }
 }
 
-/// Modern's repositories page: a field row to paste an address into, then one card with a row
-/// per list (its name, its address, what it holds) and grey Refresh and Remove buttons.
+/// Modern's repositories page: one card with a row per list (its name, its address, what it
+/// holds) and grey Edit, Refresh and Remove buttons.
 fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, top: f32, view_h: f32) {
     let pal = palette(st);
     let d = st.density;
     let (cx, cw) = (st.content_left(), st.content_width());
-    if let Some(p) = st.repo_paste_rect() {
-        crate::parts::draw_paste_field(gl, r, batch, pal, d, p, &[st.paste_field_words(false).as_str(), st.tr("Paste a list address"), st.tr("Paste address")]);
-    }
     let list = st.repo_list_rect();
     let label_y = st.repo_label_y();
     if st.repos.is_empty() {
@@ -4426,9 +4462,10 @@ fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
             ix += draw_wait_mark(batch, pal, &mut st.indicator_drawn, ph, d, ix, c.y + manga_core::ui::REPO_TEXT_DROP_DP * d + (gp::TEXT_CARD_BASELINE_DP + 2.0 * gp::TEXT_CARD_LINE_DP - 5.0) * d);
         }
         r.text(gl, batch, &info, ix, c.y + manga_core::ui::REPO_TEXT_DROP_DP * d + (gp::TEXT_CARD_BASELINE_DP + 2.0 * gp::TEXT_CARD_LINE_DP) * d, pal.px(Role::Meta, d), (tw - (ix - c.x - 16.0 * d)).max(20.0 * d), Rgba::hex(pal.sub), pal.weight(Role::Meta));
-        let (rf, rm) = (st.repo_refresh_rect(i), st.repo_remove_rect(i));
+        let (ed, rf, rm) = (st.repo_edit_rect(i), st.repo_refresh_rect(i), st.repo_remove_rect(i));
         let pending = st.repo_remove_pending(repo.id);
         let again = says(st, st.tr("Tap again"));
+        crate::parts::draw_nested_button(gl, r, batch, pal, d, ed, st.tr("Edit"), ButtonKind::Quiet, false);
         crate::parts::draw_nested_button(gl, r, batch, pal, d, rf, st.tr("Refresh"), ButtonKind::Quiet, false);
         crate::parts::draw_nested_button(gl, r, batch, pal, d, rm, if pending { again.as_str() } else { st.tr("Remove") }, ButtonKind::Quiet, true);
         if pending {

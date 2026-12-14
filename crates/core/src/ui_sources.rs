@@ -608,7 +608,7 @@ impl AppState {
         self.settings.library_display == LibraryDisplay::ComfortableGrid
     }
 
-    /// The feed controls scroll with the source's results.
+    /// The feed controls stay pinned just below the header bar.
     pub fn browse_bar_h(&self) -> f32 {
         (2.0 * super::glass_parts::PAGE_TOP_DP + super::glass_parts::SEG_H_DP) * self.density
     }
@@ -620,7 +620,7 @@ impl AppState {
         let count = if latest { 3 } else { 2 };
         let width = (self.content_width() - 2.0 * super::glass_parts::SIDE_DP * d).max(1.0);
         let x = self.content_left() + super::glass_parts::SIDE_DP * d;
-        let y = self.header_bottom() + super::glass_parts::PAGE_TOP_DP * d - self.scroll_y.max(0.0);
+        let y = self.header_bottom() + super::glass_parts::PAGE_TOP_DP * d;
         let seg = super::glass_parts::segmented(x, y, width, count, d);
         (seg.taps[0], if latest { seg.taps[1] } else { Rect::default() }, seg.taps[count - 1])
     }
@@ -668,7 +668,6 @@ impl AppState {
             if self.browse_row_focus.is_none() {
                 return false;
             }
-            self.scroll_y = 0.0;
             let Some(rect) = self.source_feed_focus_rect() else { return false };
             let focus = self.browse_row_focus;
             self.handle_tap(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5, 0, db);
@@ -685,9 +684,6 @@ impl AppState {
             (FeedRowKey::Previous, None) => order.last().copied(),
             _ => None,
         };
-        if self.browse_row_focus.is_some() {
-            self.scroll_y = 0.0;
-        }
         true
     }
 

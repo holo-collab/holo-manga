@@ -275,6 +275,8 @@ fn source_browse_filter_row_draws_below_search_in_both_looks() {
                             assert!(switched.instances().iter().any(|i| same_rect(&i.rect, thumb_rect(1)) && i.params[1] == 0.0), "reduced motion and Classic snap to the feed");
                         }
                         st.advance_motion_ms(1500.0);
+                        let _ = frame(&gl, &mut r, &mut pages, &mut st);
+                        st.advance_motion_ms(1500.0);
                         let settled = frame(&gl, &mut r, &mut pages, &mut st);
                         assert!(settled.instances().iter().any(|i| same_rect(&i.rect, thumb_rect(1)) && i.params[1] == 0.0));
                     }

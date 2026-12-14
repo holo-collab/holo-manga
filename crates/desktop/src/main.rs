@@ -189,9 +189,8 @@ fn data_dir() -> PathBuf {
     data_dir_from(&|k| std::env::var_os(k))
 }
 
-/// The data folder, from these environment settings. In a Flatpak, XDG_DATA_HOME is the
-/// app's own folder; the library stays in the computer's usual one (the Flatpak may write
-/// there), so it is the same library as the loose file's and the packages'.
+/// The data folder, from these environment settings. On Linux (including inside a Flatpak
+/// sandbox), follows `XDG_DATA_HOME`, falling back to `~/.local/share`.
 fn data_dir_from(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
     if let Some(d) = env("HOLO_DATA") {
         return d.into();
@@ -202,8 +201,7 @@ fn data_dir_from(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
     } else if cfg!(target_os = "macos") {
         home().join("Library/Application Support/Holo Manga")
     } else {
-        let data = if env("FLATPAK_ID").is_some() { env("HOST_XDG_DATA_HOME") } else { env("XDG_DATA_HOME") };
-        data.map(PathBuf::from).unwrap_or_else(|| home().join(".local/share")).join("holo-manga")
+        env("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share")).join("holo-manga")
     }
 }
 
@@ -3259,14 +3257,12 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn the_flatpak_keeps_the_same_library_as_the_other_linux_versions() {
+    fn the_flatpak_uses_its_own_sandbox_data_dir() {
         let plain = [("HOME", "/home/a"), ("XDG_DATA_HOME", "/home/a/.local/share")];
         assert_eq!(super::data_dir_from(&env(&plain)), PathBuf::from("/home/a/.local/share/holo-manga"));
-        // Flatpak points XDG_DATA_HOME at the app's own folder; the library stays where it was.
+        // Inside Flatpak, XDG_DATA_HOME points to the app's own sandbox folder (no host filesystem access needed).
         let flatpak = [("HOME", "/home/a"), ("FLATPAK_ID", "io.github.holo_collab.HoloManga"), ("XDG_DATA_HOME", "/home/a/.var/app/io.github.holo_collab.HoloManga/data")];
-        assert_eq!(super::data_dir_from(&env(&flatpak)), PathBuf::from("/home/a/.local/share/holo-manga"));
-        let moved = [("HOME", "/home/a"), ("FLATPAK_ID", "x"), ("XDG_DATA_HOME", "/home/a/.var/app/x/data"), ("HOST_XDG_DATA_HOME", "/data/a")];
-        assert_eq!(super::data_dir_from(&env(&moved)), PathBuf::from("/data/a/holo-manga"));
+        assert_eq!(super::data_dir_from(&env(&flatpak)), PathBuf::from("/home/a/.var/app/io.github.holo_collab.HoloManga/data/holo-manga"));
         assert_eq!(super::data_dir_from(&env(&[("HOLO_DATA", "/t"), ("FLATPAK_ID", "x")])), PathBuf::from("/t"));
     }
 

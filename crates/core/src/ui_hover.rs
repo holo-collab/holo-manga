@@ -589,8 +589,8 @@ impl AppState {
             Screen::MangaDetail if self.desk_title() => vec![check_new, "More"],
             Screen::MangaDetail if self.title_flow_on() => vec!["More"],
             Screen::MangaDetail => vec![check_new],
-            Screen::Extensions if self.repos_glass() => vec![],
-            Screen::Extensions | Screen::Categories => vec![""],
+            Screen::Extensions => vec!["Add repo"],
+            Screen::Categories => vec![""],
             _ => vec![],
         }
     }
@@ -647,7 +647,7 @@ impl AppState {
             Screen::Languages => out.push(icon(30.0, find_tip!("Find a language"))),
             Screen::TranslateModels => out.push(icon(32.0, find_tip!("Find a model"))),
             Screen::MangaDetail if !self.selecting_chapters() => out.push(icon(28.0, check_new)),
-            Screen::Extensions => out.push(text(78.0, 0.0, "")),
+            Screen::Extensions => out.push(icon(28.0, "Add repo")),
             Screen::Categories => out.push(text(80.0, 0.0, "")),
             _ => {}
         }
@@ -805,6 +805,16 @@ impl AppState {
                     }
                 }
             }
+            Screen::Extensions => {
+                if let Some(p) = self.official_repo_rect() {
+                    self.push_clipped(out, p, "");
+                }
+                for i in 0..self.repos.len() {
+                    self.push_clipped(out, self.repo_edit_rect(i), "");
+                    self.push_clipped(out, self.repo_refresh_rect(i), "");
+                    self.push_clipped(out, self.repo_remove_rect(i), "");
+                }
+            }
             _ => {}
         }
     }
@@ -843,7 +853,7 @@ impl AppState {
         if count == 0 {
             return;
         }
-        let cull_top = if self.screen == Screen::SourceBrowse { self.header_bottom() } else { grid_top };
+        let cull_top = grid_top;
         let g = self.grid_metrics(comfortable);
         let cols = self.grid_cols().max(1);
         let first = self.grid_card_rect(0, grid_top, comfortable);

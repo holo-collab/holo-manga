@@ -1267,6 +1267,37 @@ impl MangaDb {
         Ok(())
     }
 
+    pub fn update_repo(&self, id: i64, url: &str, name: &str) -> rusqlite::Result<bool> {
+        let clean = url.trim().trim_end_matches('/');
+        if clean.is_empty() {
+            return Ok(false);
+        }
+        let old_url: Option<String> = self
+            .conn
+            .query_row("SELECT url FROM repos WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()?;
+        let Some(old_url) = old_url else {
+            return Ok(false);
+        };
+        let dup: Option<i64> = self
+            .conn
+            .query_row("SELECT 1 FROM repos WHERE url = ?1 AND id != ?2", params![clean, id], |r| r.get(0))
+            .optional()?;
+        if dup.is_some() {
+            return Ok(false);
+        }
+        if old_url != clean {
+            self.conn.execute("DELETE FROM repo_lists WHERE url = ?1", params![old_url])?;
+            self.conn.execute(
+                "UPDATE repos SET url = ?1, name = ?2, sides = 0 WHERE id = ?3",
+                params![clean, name.trim(), id],
+            )?;
+        } else {
+            self.conn.execute("UPDATE repos SET name = ?1 WHERE id = ?2", params![name.trim(), id])?;
+        }
+        Ok(true)
+    }
+
     /// Keeps what a list's `repo.json` says, by the list's folder.
     pub fn set_repo_meta(&self, url: &str, m: &crate::model::RepoMeta) -> rusqlite::Result<()> {
         self.conn.execute(

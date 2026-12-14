@@ -57,9 +57,8 @@ impl AppState {
             // A computer's Modern title page: Refresh and More (a phone pulls the page down).
             Screen::MangaDetail if self.desk_title() => (HeaderKind::Opened, Trailing::Icons(2)),
             Screen::MangaDetail => (HeaderKind::Opened, Trailing::Icons(1)),
-            // Modern's repositories page adds a list from its field row, not from the header.
-            Screen::Extensions if self.repos_glass() => (HeaderKind::Opened, Trailing::None),
-            Screen::Extensions | Screen::Categories => (HeaderKind::Opened, Trailing::Text(text())),
+            Screen::Extensions => (HeaderKind::Opened, Trailing::Icons(1)),
+            Screen::Categories => (HeaderKind::Opened, Trailing::Text(text())),
             Screen::TrackingLinkLibrary if !self.library_header_word().is_empty() => (HeaderKind::Opened, Trailing::Text(text())),
             Screen::Reader | Screen::Player | Screen::Setup(_) => return None,
             // The two-pane Settings: the section's name over its page. Back is above the list.
@@ -78,7 +77,6 @@ impl AppState {
             Screen::Main(MainTab::History) if !self.glass_page() => "Clear",
             Screen::SourceBrowse if !self.glass_page() => "Website",
             Screen::MangaDetail => "Select all",
-            Screen::Extensions if !self.repos_glass() => "Add repo",
             Screen::Categories => "Add",
             Screen::TrackingLinkLibrary => self.library_header_word(),
             _ => "",

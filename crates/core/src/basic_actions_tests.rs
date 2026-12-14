@@ -168,16 +168,25 @@ fn a_person_can_add_an_extension_repository_and_remove_it_again() {
         let b = w.st.extensions_empty_page().expect("no list: the empty page").layout.open;
         w.tap(b, "Add a list");
         assert_eq!(w.st.screen, Screen::Extensions, "{tag}: the button opens the lists page");
+        w.st.fit_frame();
         w.st.cmds.clear();
-        // Modern has a field at the top of the page; Classic an Add repo button in the header.
-        let add = w.st.repo_paste_rect().unwrap_or_else(|| {
+        // Both Modern and Classic place the Add repo (+) button in the header.
+        let add = if w.st.modern() {
+            w.st.header_rects().boxes[0]
+        } else {
             let d = w.st.density;
             Rect::new(w.st.width - 60.0 * d, w.st.header_bottom() - 30.0 * d, 40.0 * d, 20.0 * d)
-        });
+        };
         w.tap(add, "the add-a-list control");
         assert_eq!(w.cmds(|c| matches!(c, AppCmd::ShowTextPrompt { kind: PROMPT_ADD_REPO, .. })), 1, "{tag}: it asks for the list's address");
         w.st.on_prompt_result(PROMPT_ADD_REPO, "https://lists.example/index.min.json".into(), &w.db);
         assert_eq!(w.st.repos.len(), 1, "{tag}: the list is added");
+        // Edit: asks for the new address initialized to the current one and saves it.
+        w.st.cmds.clear();
+        w.tap(w.st.repo_edit_rect(0), "the list's Edit button");
+        assert_eq!(w.cmds(|c| matches!(c, AppCmd::ShowTextPrompt { kind: PROMPT_EDIT_REPO, initial, .. } if initial == "https://lists.example/index.min.json")), 1, "{tag}: it asks for the edited address");
+        w.st.on_prompt_result(PROMPT_EDIT_REPO, "https://edited.example/index.min.json".into(), &w.db);
+        assert_eq!(w.st.repos[0].url, "https://edited.example/index.min.json", "{tag}: the list is updated");
         // Remove: the first tap asks, the second removes.
         w.tap(w.st.repo_remove_rect(0), "the list's Remove button");
         assert_eq!(w.st.repos.len(), 1, "{tag}: the first tap only asks");

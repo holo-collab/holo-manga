@@ -551,7 +551,7 @@ fn every_page_the_more_list_opens_keeps_the_bar_with_more_lit_in_both_looks() {
     assert_eq!(m.bar_tab(), None);
 }
 
-// ---- Popular | Latest goes up with the page (nothing pinned is plain paint over covers) ----
+// ---- Popular | Latest stays pinned just below the header bar ----
 
 fn dex_with_covers(look: Look) -> (MangaDb, AppState) {
     let (db, mut st) = browse(look);
@@ -563,39 +563,41 @@ fn dex_with_covers(look: Look) -> (MangaDb, AppState) {
 }
 
 #[test]
-fn the_popular_latest_control_goes_up_with_the_page_and_is_back_at_the_top() {
+fn the_popular_latest_control_sticks_below_the_header_when_scrolling() {
     for look in [Look::Classic, Look::Modern] {
         let (db, mut st) = dex_with_covers(look);
         let d = st.density;
-        let (p0, l0, _) = st.browse_bar_parts();
-        st.scroll_y = 20.0 * d;
-        let (p1, _, _) = st.browse_bar_parts();
-        assert_eq!(p1.y, p0.y - 20.0 * d, "it moves with the page");
-        // Wholly above the header: nothing there, so a tap on its old place is not a tap on it.
-        st.scroll_y = 120.0 * d;
-        let (p2, l2, _) = st.browse_bar_parts();
-        assert!(p2.y + p2.h < st.header_bottom() && l2.y + l2.h < st.header_bottom());
-        st.scroll_y = 120.0 * d;
+        let (p0, l0, f0) = st.browse_bar_parts();
+        assert!(p0.y >= st.header_bottom() && p0.y + p0.h <= st.header_bottom() + st.browse_bar_h());
+        for scroll in [20.0 * d, 120.0 * d] {
+            st.scroll_y = scroll;
+            let (p, l, f) = st.browse_bar_parts();
+            assert_eq!((p, l, f), (p0, l0, f0), "sticky bar stays fixed when scrolled by {scroll}");
+        }
         tap(&mut st, &db, Rect::new(l0.x, l0.y, l0.w, l0.h));
-        assert_eq!(st.browse_feed, BrowseFeed::Popular, "the old place is a cover now, not Latest");
-        st.scroll_y = 0.0;
-        assert_eq!(st.browse_bar_parts().0, p0);
+        assert_eq!(st.browse_feed, BrowseFeed::Latest, "tapping Latest while scrolled switches feed instead of opening a cover behind it");
     }
 }
 
 #[test]
-fn a_cover_under_where_the_control_was_takes_the_tap_once_it_has_gone_up() {
+fn a_cover_below_the_sticky_control_opens_while_taps_on_the_bar_do_not_pass_through() {
     let (db, mut st) = dex_with_covers(Look::Modern);
     let d = st.density;
     st.scroll_y = 120.0 * d;
     let grid_top = st.header_bottom() + st.browse_bar_h();
-    let r = st.grid_card_rect(0, grid_top, false);
-    // Row 0 is up under the header band by now; pick the first cover whose middle is below it.
-    let i = (0..60).find(|&i| { let c = st.grid_card_rect(i, grid_top, false); c.y + c.h * 0.5 > st.header_bottom() + 4.0 * d && c.y + c.h * 0.5 < grid_top }).expect("a cover sits in the old control band");
+    // Pick a cover whose visible center is cleanly below the sticky bar.
+    let i = (0..60).find(|&i| { let c = st.grid_card_rect(i, grid_top, false); c.y + c.h * 0.5 > grid_top + 4.0 * d }).expect("a cover sits below the sticky control");
     let c = st.grid_card_rect(i, grid_top, false);
-    let _ = r;
     tap(&mut st, &db, c);
     assert_eq!(st.screen, Screen::MangaDetail, "that cover opened");
+
+    // In a scrolled browse view where a cover sits behind the sticky bar, tapping the bar switches feed instead of opening that cover.
+    let (db2, mut st2) = dex_with_covers(Look::Modern);
+    st2.scroll_y = 120.0 * st2.density;
+    let bar_latest = st2.browse_bar_parts().1;
+    tap(&mut st2, &db2, bar_latest);
+    assert_eq!(st2.screen, Screen::SourceBrowse, "tapping the sticky bar never falls through to a cover");
+    assert_eq!(st2.browse_feed, BrowseFeed::Latest);
 }
 
 

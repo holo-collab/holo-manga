@@ -743,6 +743,8 @@ pub const PROMPT_TRACK_SIGN_IN: i32 = 17;
 pub const PROMPT_RENAME_CATEGORY: i32 = 18;
 /// The value of one of an extension's own text settings (which: `ext_settings.typing`).
 pub const PROMPT_EXT_SETTING: i32 = 19;
+/// The new address of an extension repo being edited (which one: `editing_repo`).
+pub const PROMPT_EDIT_REPO: i32 = 20;
 
 /// A list gliding faster than this (dp a second) is only stopped by a tap.
 const STOP_NOT_TAP: f32 = 150.0;
@@ -1377,6 +1379,8 @@ pub struct AppState {
     pub history_dialog: Option<ui_history::HistoryDialog>,
     /// The category whose new name the open question asks for.
     pub renaming_category: Option<i64>,
+    /// The extension repository whose address the open question edits.
+    pub editing_repo: Option<i64>,
     /// The widest the message pill's words and its button's word are, with the key they were
     /// measured for.
     pub message_text: std::cell::Cell<(u64, f32, f32)>,
@@ -1983,6 +1987,7 @@ impl AppState {
             key_buf: String::new(),
             history_dialog: None,
             renaming_category: None,
+            editing_repo: None,
             message_text: Default::default(),
             message_lines: Default::default(),
             updates_checked_ms: 0,
@@ -9068,10 +9073,10 @@ impl AppState {
                     return;
                 }
                 let bar_h = self.browse_bar_h();
-                // The bar goes up with the page: only what is left of it
-                // takes taps, and the covers that come up under it take theirs.
-                let bar_bottom = hb + (bar_h - self.scroll_y.max(0.0)).max(0.0);
-                if y < bar_bottom.max(hb) {
+                // The bar is sticky below the header: taps in its band belong to the bar, and
+                // covers scrolled under it never intercept them.
+                let bar_bottom = hb + bar_h;
+                if y < bar_bottom {
                     let (popular, latest, filter) = self.browse_bar_parts();
                     if popular.contains(x, y) {
                         self.set_browse_feed(BrowseFeed::Popular, String::new());
@@ -9091,7 +9096,7 @@ impl AppState {
                     return;
                 }
                 let grid_top = hb + bar_h;
-                if let Some(idx) = self.hit_manga_grid_from(x, y, grid_top, bar_bottom.max(hb), self.browse_items.len(), self.browse_comfortable()) {
+                if let Some(idx) = self.hit_manga_grid_from(x, y, grid_top, bar_bottom, self.browse_items.len(), self.browse_comfortable()) {
                     let m = self.browse_items[idx].clone();
                     self.open_manga_detail(m, db);
                     return;
@@ -10272,13 +10277,9 @@ impl AppState {
         self.header_bottom() - self.scroll_y
     }
 
-    /// The field row at the top of the glass page: tap it and paste a list's address.
+    /// Adding a list is handled by the `+` button in the header; no inline field row on the page.
     pub fn repo_paste_rect(&self) -> Option<Rect> {
-        if !self.repos_glass() {
-            return None;
-        }
-        let d = self.density;
-        Some(Rect::new(self.content_left() + 16.0 * d, self.repos_top() + glass_parts::PAGE_TOP_DP * d, self.content_width() - 32.0 * d, REPO_PASTE_H * d))
+        None
     }
 
     /// A one-tap list suggestion on platforms using converted extensions.
@@ -10292,14 +10293,17 @@ impl AppState {
 
     /// Top of the label above the glass page's card of lists.
     pub fn repo_label_y(&self) -> f32 {
-        let d = self.density;
-        self.repo_paste_rect().map_or(0.0, |p| p.y + p.h + glass_parts::LABEL_TOP_DP * d)
+        self.repos_top() + glass_parts::PAGE_TOP_DP * self.density
     }
 
     /// The glass page's card holding the rows (with no list, the one sentence's height).
     pub fn repo_list_rect(&self) -> Rect {
         let d = self.density;
-        let top = self.repo_label_y() + REPO_LABEL_H * d;
+        let top = if self.repos.is_empty() {
+            self.repos_top() + glass_parts::PAGE_TOP_DP * d
+        } else {
+            self.repo_label_y() + REPO_LABEL_H * d
+        };
         let h = if self.repos.is_empty() { 56.0 * d } else { self.repo_rows_total_h() * self.density };
         Rect::new(self.content_left() + 16.0 * d, top, self.content_width() - 32.0 * d, h)
     }
@@ -10351,6 +10355,12 @@ impl AppState {
         Rect::new(r.x - 96.0 * d, r.y, 92.0 * d, r.h)
     }
 
+    pub fn repo_edit_rect(&self, i: usize) -> Rect {
+        let d = self.density;
+        let r = self.repo_refresh_rect(i);
+        Rect::new(r.x - (76.0 + 8.0) * d, r.y, 76.0 * d, r.h)
+    }
+
     /// True while a repo's Remove button is waiting for its second tap.
     pub fn repo_remove_pending(&self, repo_id: i64) -> bool {
         self.repo_remove_armed.is_some_and(|(id, until)| id == repo_id && self.clock_ms <= until)
@@ -10361,17 +10371,19 @@ impl AppState {
             self.on_prompt_result(PROMPT_ADD_REPO, ui_setup::OFFICIAL_LIST.into(), db);
             return;
         }
-        if self.repo_paste_rect().is_some_and(|p| p.contains(x, y)) {
-            self.cmds.push(AppCmd::ShowTextPrompt {
-                kind: PROMPT_ADD_REPO,
-                title: self.tr("Add Extension Repo").into(),
-                hint: "https://.../index.pb or index.min.json".into(),
-                initial: String::new(),
-            });
-            return;
-        }
         for i in 0..self.repos.len() {
             let repo = self.repos[i].clone();
+            if self.repo_edit_rect(i).contains(x, y) {
+                self.repo_remove_armed = None;
+                self.editing_repo = Some(repo.id);
+                self.cmds.push(AppCmd::ShowTextPrompt {
+                    kind: PROMPT_EDIT_REPO,
+                    title: self.tr("Edit Extension Repo").into(),
+                    hint: "https://.../index.pb or index.min.json".into(),
+                    initial: repo.url.clone(),
+                });
+                return;
+            }
             if self.repo_remove_rect(i).contains(x, y) {
                 let name = repo_label(&repo.url);
                 if self.repo_remove_pending(repo.id) {
@@ -10732,6 +10744,33 @@ impl AppState {
                 self.repos = db.list_repos().unwrap_or_default();
                 self.request_repo_list(trimmed);
                 self.toast(self.tr("Repo added — fetching index..."));
+            }
+            PROMPT_EDIT_REPO => {
+                let Some(id) = self.editing_repo.take() else { return };
+                let clean = trimmed.trim_end_matches('/').to_string();
+                let old_url = self
+                    .repos
+                    .iter()
+                    .find(|r| r.id == id)
+                    .map(|r| r.url.trim().trim_end_matches('/').to_string())
+                    .unwrap_or_default();
+                if old_url == clean {
+                    return;
+                }
+                let name = repo_label(&clean);
+                match db.update_repo(id, &clean, &name) {
+                    Ok(true) => {
+                        self.repo_failed.remove(&ui_setup::norm_repo_url(&old_url));
+                        self.repo_failed.remove(&ui_setup::norm_repo_url(&clean));
+                        self.repo_refresh.remove(&old_url);
+                        let old_base = repo_base(&old_url);
+                        self.repo_extensions.retain(|e| repo_base(&e.repo_base_url) != old_base);
+                        self.repos = db.list_repos().unwrap_or_default();
+                        self.request_repo_list(clean);
+                        self.toast(self.tr("Repo updated — fetching index..."));
+                    }
+                    _ => self.toast(self.tr("That list is already added")),
+                }
             }
             PROMPT_SETUP_MANGA_LIST => self.setup_add_list(MediaKind::Manga, trimmed, db),
             PROMPT_SETUP_ANIME_LIST => self.setup_add_list(MediaKind::Anime, trimmed, db),

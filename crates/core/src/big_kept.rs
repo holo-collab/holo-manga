@@ -273,10 +273,11 @@ impl AppState {
                 }
             }
             Screen::Extensions => {
-                if let Some(p) = self.repo_paste_rect() {
+                if let Some(p) = self.official_repo_rect() {
                     add(p, &mut out);
                 }
                 for i in 0..self.repos.len() {
+                    add(self.repo_edit_rect(i), &mut out);
                     add(self.repo_refresh_rect(i), &mut out);
                     add(self.repo_remove_rect(i), &mut out);
                 }
