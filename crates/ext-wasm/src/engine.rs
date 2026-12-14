@@ -113,6 +113,8 @@ pub struct Options {
     /// The script engine for modules that ask for one; None: their scripts fail with a clear text.
     pub js: Option<Arc<dyn crate::js::JsEngine>>,
     pub js_limits: crate::js::JsLimits,
+    /// Optional runner for JavaScript-compiled modules (`build: "jsc"`).
+    pub js_module: Option<Arc<dyn crate::vm::JsModuleRunner>>,
 }
 
 impl Default for Options {
@@ -126,6 +128,7 @@ impl Default for Options {
             max_sleep: Duration::from_secs(10),
             js: None,
             js_limits: crate::js::JsLimits::default(),
+            js_module: None,
         }
     }
 }
@@ -319,6 +322,17 @@ impl Engine {
         self
     }
 
+    /// The same engine with a runner for JavaScript-compiled modules (`build: "jsc"`).
+    pub fn with_js_module(mut self, js_module: Arc<dyn crate::vm::JsModuleRunner>) -> Engine {
+        self.opts.js_module = Some(js_module);
+        self
+    }
+
+    /// Whether [build] is supported by this engine.
+    pub fn supports_build(&self, build: &str) -> bool {
+        build == index::BUILD || (build == index::BUILD_JSC && self.opts.js_module.is_some())
+    }
+
     pub fn store(&self) -> &Store {
         &self.store
     }
@@ -361,6 +375,7 @@ impl Engine {
             max_sleep: self.opts.max_sleep,
             js: self.opts.js.clone(),
             js_limits: self.opts.js_limits,
+            js_module: self.opts.js_module.clone(),
         }
     }
 
@@ -371,7 +386,7 @@ impl Engine {
         if e.runtime > index::MAX_RUNTIME {
             return Err("it needs a newer version of the app".into());
         }
-        if e.build != index::BUILD {
+        if !self.supports_build(&e.build) {
             return Err(format!("it was built for another interpreter ({})", e.build));
         }
         let part = self.store.download(&e)?;

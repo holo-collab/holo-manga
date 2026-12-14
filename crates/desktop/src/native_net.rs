@@ -289,6 +289,7 @@ mod tests {
             max_sleep: std::time::Duration::from_secs(5),
             js: Some(std::sync::Arc::new(holo_ext_wasm::js::quickjs::QuickJsEngine)),
             js_limits: holo_ext_wasm::js::JsLimits::default(),
+            js_module: None,
         };
         let inst = holo_ext_wasm::instance::Instance::start(setup).unwrap();
         for attempt in 1..=2 {

@@ -26,6 +26,7 @@ fn instance(js: Option<Arc<dyn JsEngine>>) -> Instance {
         max_sleep: Duration::from_secs(1),
         js,
         js_limits: Default::default(),
+        js_module: None,
     })
     .unwrap()
 }

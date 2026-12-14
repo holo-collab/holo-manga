@@ -3172,23 +3172,26 @@ impl AppState {
     }
 
     /// Merges extensions from multiple repos (e.g. Keiyoushi + Yuzono) by package name.
-    /// When a platform runs converted modules (`.wasm`), a converted entry always beats an `.apk`
+    /// When a platform runs converted modules (`.wasm`/`.js`), a converted entry always beats an `.apk`
     /// entry so adding a Mihon/Aniyomi repo alongside the converted list never hides installable
-    /// extensions; otherwise `.apk` beats `.wasm`.
+    /// extensions; otherwise `.apk` beats converted modules.
     pub fn merge_repo_extensions(&mut self, incoming: Vec<RepoExtension>) {
         let had_updates = !self.extension_updates().is_empty();
-        let wants_wasm = self.converted_extensions;
-        let is_wasm = |e: &RepoExtension| e.apk.to_ascii_lowercase().contains(".wasm");
+        let wants_converted = self.converted_extensions;
+        let is_converted = |e: &RepoExtension| {
+            let path = e.apk.split(['?', '#']).next().unwrap_or(&e.apk).to_ascii_lowercase();
+            path.ends_with(".wasm") || path.ends_with(".wasm.gz") || path.ends_with(".js") || path.ends_with(".js.gz")
+        };
         let mut by_pkg: HashMap<String, RepoExtension> = self
             .repo_extensions
             .drain(..)
             .map(|e| (e.pkg.clone(), e))
             .collect();
         for ext in incoming {
-            let ext_ok = is_wasm(&ext) == wants_wasm;
+            let ext_ok = is_converted(&ext) == wants_converted;
             let keep_old = match by_pkg.get(&ext.pkg) {
                 Some(old) => {
-                    let old_ok = is_wasm(old) == wants_wasm;
+                    let old_ok = is_converted(old) == wants_converted;
                     (old_ok && !ext_ok) || (old_ok == ext_ok && old.code > ext.code)
                 }
                 None => false,

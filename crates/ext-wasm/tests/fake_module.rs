@@ -237,6 +237,7 @@ fn commands_waiting_behind_a_trap_fail_with_its_reason() {
         max_sleep: Duration::from_secs(1),
         js: None,
         js_limits: Default::default(),
+        js_module: None,
     };
     let inst = Instance::start(setup).unwrap();
     assert_eq!(inst.ask("version", Duration::from_secs(20)).unwrap(), "2\n");
@@ -257,6 +258,7 @@ fn instance_with(limits: Limits) -> holo_ext_wasm::instance::Instance {
         max_sleep: Duration::from_secs(1),
         js: None,
         js_limits: Default::default(),
+        js_module: None,
     })
     .unwrap()
 }
@@ -583,5 +585,88 @@ fn memory_cap_evicts_oldest_idle_modules() {
         e.feed(id, Feed::Popular, 1).unwrap();
         assert!(e.running_count() <= 2, "running_count={}", e.running_count());
     }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn jsc_modules_require_a_runner_and_run_across_gzip_and_upgrades() {
+    use flate2::{Compression, write::GzEncoder};
+    use holo_ext_wasm::vm::{Ended, Imports, JsModuleRunner};
+    use std::io::Write;
+
+    struct FakeJsRunner;
+    impl JsModuleRunner for FakeJsRunner {
+        fn run(&self, script: &str, _name: &str, _limits: Limits, imports: &mut dyn Imports) -> Result<Ended, String> {
+            assert!(script.contains("// fake-jsc-module"));
+            loop {
+                let len = imports.next_cmd();
+                if len < 0 {
+                    break;
+                }
+                let mut cmd = vec![0u8; len as usize];
+                assert!(imports.take(&mut cmd));
+                let cmd = String::from_utf8_lossy(&cmd);
+                let out = match cmd.as_ref() {
+                    "version" => "OK\n3\n".to_string(),
+                    "sources" => "OK\n777\ten\tJsMock\tfalse\thttps://fake.example\n".to_string(),
+                    "popular en 1" => "OK\nhasNextPage\tfalse\n/m/1\tFrom JS\thttps://fake.example/c.jpg\n".to_string(),
+                    _ => format!("ERROR unknown {cmd}\n"),
+                };
+                imports.result(out.as_bytes());
+            }
+            Ok(Ended { error: None, memory: 0, gas_peak: 0 })
+        }
+    }
+
+    let js = b"// fake-jsc-module\n".to_vec();
+    let mut gz = GzEncoder::new(Vec::new(), Compression::best());
+    gz.write_all(&js).unwrap();
+    let js_gz = gz.finish().unwrap();
+    let wasm = fake_module(2);
+    let list = format!(
+        r#"{{"format":"holo-wasm-extensions","version":1,"extensions":[{{"name":"JsMock","pkg":"test.jsmock","version":"1.0","code":1,"lang":"en","module":"m.js.gz","sha256":"{}","size":{},"encoding":"gzip","unpacked_sha256":"{}","unpacked_size":{},"runtime":3,"build":"jsc"}},{{"name":"JsMock","pkg":"test.jsmock","version":"2.0","code":2,"lang":"en","module":"m.wasm","sha256":"{}","size":{},"runtime":2,"build":"exnref"}}]}}"#,
+        sha(&js_gz),
+        js_gz.len(),
+        sha(&js),
+        js.len(),
+        sha(&wasm),
+        wasm.len(),
+    );
+    let base = serve(HashMap::from([
+        ("/index.json".to_string(), list.into_bytes()),
+        ("/m.js.gz".to_string(), js_gz),
+        ("/m.wasm".to_string(), wasm),
+    ]));
+    let entries = holo_ext_wasm::index::fetch(&format!("{base}/index.json")).unwrap().unwrap();
+
+    // Without a JS runner, a `jsc` entry is refused at install time.
+    let d_no_js = dir("jsc-none");
+    let no_js = Engine::new(&d_no_js, Arc::new(FakeSite::default()), Options::default());
+    no_js.remember(&format!("{base}/index.json"), &entries);
+    let err = no_js.install(&format!("{base}/m.js.gz"), "test.jsmock").unwrap_err();
+    assert!(err.contains("jsc"), "{err}");
+    let _ = std::fs::remove_dir_all(&d_no_js);
+
+    // With a JS runner, `jsc` installs `.js`, runs commands, upgrades to `.wasm` cleaning `.js`, and removes cleanly.
+    let d = dir("jsc-ok");
+    let e = Engine::new(&d, Arc::new(FakeSite::default()), Options::default()).with_js_module(Arc::new(FakeJsRunner));
+    e.remember(&format!("{base}/index.json"), &entries);
+    let installed = e.install(&format!("{base}/m.js.gz"), "test.jsmock").unwrap();
+    assert_eq!(installed.build, "jsc");
+    assert!(d.join("test.jsmock.js").exists());
+    assert!(!d.join("test.jsmock.wasm").exists());
+    assert_eq!(e.installed_with_checksums()[0].module_sha256, Some(sha(&js)));
+
+    let (items, _) = e.feed(777, Feed::Popular, 1).unwrap();
+    assert_eq!(items[0].title, "From JS");
+
+    // Upgrading to `.wasm` replaces the `.js` file and deletes it cleanly.
+    let upgraded = e.install(&format!("{base}/m.wasm"), "test.jsmock").unwrap();
+    assert_eq!(upgraded.build, "exnref");
+    assert!(d.join("test.jsmock.wasm").exists());
+    assert!(!d.join("test.jsmock.js").exists());
+
+    e.remove("test.jsmock").unwrap();
+    assert!(e.installed().is_empty());
     let _ = std::fs::remove_dir_all(&d);
 }

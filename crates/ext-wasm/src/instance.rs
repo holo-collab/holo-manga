@@ -101,6 +101,8 @@ pub struct Setup {
     /// Runs the scripts a module sends through `holo.js_eval`; None: every script is an error.
     pub js: Option<Arc<dyn crate::js::JsEngine>>,
     pub js_limits: crate::js::JsLimits,
+    /// Runs JavaScript-compiled modules (`build: "jsc"`). None: only WebAssembly modules run.
+    pub js_module: Option<Arc<dyn crate::vm::JsModuleRunner>>,
 }
 
 type Reply = Sender<Result<Vec<u8>, String>>;
@@ -347,7 +349,18 @@ impl Instance {
             .spawn(move || {
                 let mut ctx = Ctx { setup: &setup, status: st.clone(), jobs: rx, current: None, pending: Vec::new(), challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: Some(Instant::now()) };
                 let t0 = Instant::now();
-                let why = match vm::run(setup.code.bytes(), setup.limits, &mut ctx) {
+                let bytes = setup.code.bytes();
+                let run_res = if bytes.starts_with(b"\0asm") {
+                    vm::run(bytes, setup.limits, &mut ctx)
+                } else if let Some(runner) = setup.js_module.clone() {
+                    match std::str::from_utf8(bytes) {
+                        Ok(script) => runner.run(script, &setup.name, setup.limits, &mut ctx),
+                        Err(e) => Err(format!("the extension is not valid UTF-8: {e}")),
+                    }
+                } else {
+                    vm::run(bytes, setup.limits, &mut ctx)
+                };
+                let why = match run_res {
                     Ok(vm::Ended { error: None, gas_peak, .. }) => {
                         log::debug!("{}: busiest command used {gas_peak} gas units", setup.name);
                         None
@@ -439,7 +452,7 @@ mod tests {
             }
         }
         let net = Arc::new(Fake(AtomicUsize::new(0)));
-        let setup = Setup { name: "test".into(), code: Arc::new(Code::Owned(vec![])), limits: Limits::default(), net: net.clone(), prefs: Prefs::default(), thread_stack: 16 << 20, max_sleep: Duration::ZERO, js: None, js_limits: Default::default() };
+        let setup = Setup { name: "test".into(), code: Arc::new(Code::Owned(vec![])), limits: Limits::default(), net: net.clone(), prefs: Prefs::default(), thread_stack: 16 << 20, max_sleep: Duration::ZERO, js: None, js_limits: Default::default(), js_module: None };
         let (_, jobs) = channel();
         let (reply, got) = channel();
         let mut ctx = Ctx { setup: &setup, status: Arc::new(Status::default()), jobs, current: Some(reply), pending: vec![], challenge: None, img: crate::img::ImgPool::default(), timing: None, loading: None };

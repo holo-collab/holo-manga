@@ -169,7 +169,9 @@ impl Host {
         // The phone client is the default; the launch flag selects the bundled client.
         let native: Option<Arc<dyn holo_ext_wasm::net::Net>> = (cfg!(target_os = "ios") && !std::env::args().any(|a| a == "--rust-client")).then(|| Arc::new(crate::native_net::Native { proxy_port: crate::web::lookup_proxy_port }) as Arc<dyn holo_ext_wasm::net::Net>);
         let net = Arc::new(holo_ext_wasm::jar::RoutedNet { web: Arc::new(holo_ext_wasm::net::Web::default()), native, jar: jar.clone(), prefer_native: !std::env::args().any(|a| a == "--rust-client") });
-        let engine = Engine::new(paths.data.join("extensions"), net.clone(), holo_ext_wasm::engine::Options { max_running: Some(6), ..holo_ext_wasm::engine::Options::default() }).with_js(Arc::new(crate::js::Jsc));
+        let engine = Engine::new(paths.data.join("extensions"), net.clone(), holo_ext_wasm::engine::Options { max_running: Some(6), ..holo_ext_wasm::engine::Options::default() })
+            .with_js(Arc::new(crate::js::Jsc))
+            .with_js_module(Arc::new(crate::js::Jsc));
         Host::with_jar(paths, wake, engine, jar, Some(net))
     }
 
@@ -719,7 +721,13 @@ impl Shared {
 
     fn install(&self, module_url: &str, pkg: &str) {
         let t = Instant::now();
-        let r = if self.engine.entry_for(module_url).is_none() && !module_url.ends_with(".wasm") {
+        let url_path = module_url.split(['?', '#']).next().unwrap_or(module_url);
+        let r = if self.engine.entry_for(module_url).is_none()
+            && !url_path.ends_with(".wasm")
+            && !url_path.ends_with(".wasm.gz")
+            && !url_path.ends_with(".js")
+            && !url_path.ends_with(".js.gz")
+        {
             Err("this extension has no iPhone version".to_string())
         } else {
             self.engine.install(module_url, pkg)

@@ -49,6 +49,8 @@ pub const RUNTIME: u32 = 2;
 pub const MAX_RUNTIME: u32 = 5;
 /// The exception encoding this app's interpreter runs.
 pub const BUILD: &str = "exnref";
+/// JavaScript bundle target run through the platform script runtime (iOS/macOS JavaScriptCore).
+pub const BUILD_JSC: &str = "jsc";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexSource {
@@ -102,7 +104,7 @@ fn runtime_one() -> u32 {
     1
 }
 
-fn build_default() -> String {
+pub(crate) fn build_default() -> String {
     BUILD.into()
 }
 

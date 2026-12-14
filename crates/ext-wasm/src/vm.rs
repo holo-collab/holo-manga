@@ -23,6 +23,10 @@ pub trait Imports {
     fn img(&mut self, _req: &[u8]) -> i32 {
         -1
     }
+    /// Fills [dst] with cryptographically random bytes; 0 on success, -1 if unavailable.
+    fn random(&mut self, dst: &mut [u8]) -> i32 {
+        if getrandom::getrandom(dst).is_ok() { 0 } else { -1 }
+    }
     fn log(&mut self, msg: &[u8]);
     fn now_ms(&mut self) -> i64;
     fn sleep_ms(&mut self, ms: i32);
@@ -75,6 +79,12 @@ pub struct Ended {
     pub memory: u64,
     /// The most gas any one command used, in the interpreter's units (0 when no limit is set).
     pub gas_peak: u64,
+}
+
+/// Runs a JavaScript-compiled extension module (for example Apple JavaScriptCore on iOS/macOS)
+/// using the same [Imports] command loop as WebAssembly modules.
+pub trait JsModuleRunner: Send + Sync {
+    fn run(&self, script: &str, name: &str, limits: Limits, imports: &mut dyn Imports) -> Result<Ended, String>;
 }
 
 fn text(buf: &[c_char]) -> String {
