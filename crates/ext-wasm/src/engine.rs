@@ -619,12 +619,14 @@ impl Engine {
 
     /// The request for a page's picture and whether the source runs OkHttp image interceptors.
     pub fn image_request_info(&self, source: i64, page: &PageRef) -> Result<(Request, bool), String> {
-        parse_request_info(&self.ask(source, "image", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)))?)
+        let limit = Duration::from_secs(30).min(self.opts.ask_limit);
+        parse_request_info(&self.ask_with_limit(source, "image", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)), limit)?)
     }
 
     /// Fetches (and runs interceptors on) a page's picture inside the extension module.
     pub fn image_bytes(&self, source: i64, page: &PageRef) -> Result<Vec<u8>, String> {
-        self.ask_bytes(source, "image_bytes", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)))
+        let limit = Duration::from_secs(45).min(self.opts.ask_limit);
+        self.ask_bytes_with_limit(source, "image_bytes", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)), limit)
     }
 
     /// The request for a cover, with the source's headers.

@@ -145,6 +145,8 @@ struct Shared {
     pnet: Option<Arc<dyn holo_ext_wasm::net::Net>>,
     /// Incremented whenever a new global/migrate search starts so older queued jobs skip immediately.
     search_epoch: std::sync::atomic::AtomicU64,
+    /// Incremented when closing the reader or changing chapters so stale queued page jobs skip.
+    page_epoch: std::sync::atomic::AtomicU64,
 }
 
 pub struct Host {
@@ -187,7 +189,7 @@ impl Host {
         let native = route.native.as_ref().map(|_| Arc::new(crate::native_net::Native { proxy_port: crate::web::lookup_proxy_port }) as Arc<dyn crate::download_net::Client>);
         let video = crate::download_net::Downloads { route, web: Arc::new(crate::download_net::RustClient(video)), native };
         let pnet = pnet.map(|n| n as Arc<dyn holo_ext_wasm::net::Net>);
-        let shared = Arc::new(Shared { engine, covers: paths.covers(), persistent_covers: paths.persistent_covers(), pages: paths.pages(), send, wake, cover_headers: Mutex::default(), pictures, video, hls_watching: Default::default(), downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local(), jar, pnet, search_epoch: std::sync::atomic::AtomicU64::new(0) });
+        let shared = Arc::new(Shared { engine, covers: paths.covers(), persistent_covers: paths.persistent_covers(), pages: paths.pages(), send, wake, cover_headers: Mutex::default(), pictures, video, hls_watching: Default::default(), downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local(), jar, pnet, search_epoch: std::sync::atomic::AtomicU64::new(0), page_epoch: std::sync::atomic::AtomicU64::new(0) });
         // Stream downloads that went on while the app was closed are picked up (and finished).
         shared.watch_hls();
         // Extensions left unused give their memory back.
@@ -463,15 +465,28 @@ impl Host {
                 let err = pages.is_empty().then(|| "The downloaded pages are missing".to_string());
                 s.say(Msg::PageList { source_id, url: chapter_url, pages, err });
             }),
-            AppCmd::FetchPageImage { page_key, page_index, image_url, .. } if image_url.starts_with("file://") || image_url.starts_with("cbz://") => self.images.run(move || {
-                let m = match manga_core::local::decode_local_image(&image_url, 4096) {
-                    Ok((w, h, rgba)) => Msg::Page { key: page_key, index: page_index, w, h, rgba },
-                    Err(err) => Msg::PageFailed { key: page_key, index: page_index, err },
-                };
-                s.say(m);
-            }),
+            AppCmd::CancelReaderPages => {
+                s.page_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            AppCmd::FetchPageImage { page_key, page_index, image_url, .. } if image_url.starts_with("file://") || image_url.starts_with("cbz://") => {
+                let epoch = s.page_epoch.load(std::sync::atomic::Ordering::Acquire);
+                self.images.run(move || {
+                    if s.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let m = match manga_core::local::decode_local_image(&image_url, 4096) {
+                        Ok((w, h, rgba)) => Msg::Page { key: page_key, index: page_index, w, h, rgba },
+                        Err(err) => Msg::PageFailed { key: page_key, index: page_index, err },
+                    };
+                    if s.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    s.say(m);
+                });
+            }
             AppCmd::FetchPageImage { source_id, page_key, page_index, page_url, image_url } => {
-                self.images.run(move || s.page(source_id, page_key, page_index, page_url, image_url))
+                let epoch = s.page_epoch.load(std::sync::atomic::Ordering::Acquire);
+                self.images.run(move || s.page(source_id, page_key, page_index, page_url, image_url, epoch))
             }
             AppCmd::FetchCoverImage { source_id, cover_key, url } => self.images.run(move || {
                 let m = s.cover(source_id, cover_key, &url);
@@ -761,9 +776,15 @@ impl Shared {
         Ok(response.body)
     }
 
-    fn page(&self, source: i64, key: String, index: i32, url: String, image_url: String) {
+    fn page(&self, source: i64, key: String, index: i32, url: String, image_url: String, epoch: u64) {
+        if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+            return;
+        }
         let p = PageRef { index, url, image_url };
         let req_info = self.engine.image_request_info(source, &p);
+        if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+            return;
+        }
         let cache_addr = req_info.as_ref().map(|(r, _)| r.url.as_str()).unwrap_or(p.image_url.as_str());
         let cache_file = cache_addr
             .starts_with("http")
@@ -772,16 +793,24 @@ impl Shared {
             && let Some(cached) = manga_core::disk_cache::read_hit(cf)
             && let Ok((w, h, rgba)) = decode(&cached)
         {
-            self.say(Msg::Page { key, index, w, h, rgba });
+            if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) == epoch {
+                self.say(Msg::Page { key, index, w, h, rgba });
+            }
             return;
         }
         let fetched = req_info.and_then(|(req, intercept)| {
+            if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                return Err(String::new());
+            }
             if intercept {
                 self.engine.image_bytes(source, &p)
             } else {
                 self.fetch(&req)
             }
         });
+        if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+            return;
+        }
         let got = fetched.and_then(|b| {
             let decoded = decode(&b)?;
             if let Some(cf) = cache_file.as_ref() {
@@ -796,6 +825,9 @@ impl Shared {
             }
             Ok(decoded)
         });
+        if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+            return;
+        }
         match got {
             Ok((w, h, rgba)) => self.say(Msg::Page { key, index, w, h, rgba }),
             Err(err) => self.say(Msg::PageFailed { key, index, err }),
@@ -1726,6 +1758,32 @@ mod tests {
             })
             .collect();
         assert_eq!(queries, vec!["fresh".to_string()]);
+        let _ = std::fs::remove_dir_all(&r.d);
+    }
+
+    #[test]
+    fn stale_reader_page_jobs_are_skipped_after_cancel() {
+        let r = rig("cancel_pages");
+        let hold = Arc::new(std::sync::Barrier::new(5));
+        for _ in 0..4 {
+            let h = hold.clone();
+            r.host.images.run(move || {
+                h.wait();
+            });
+        }
+        assert!(r.host.handle(AppCmd::FetchPageImage { source_id: 77, page_key: "stale".into(), page_index: 0, page_url: String::new(), image_url: "/p0.png".into() }).is_none());
+        assert!(r.host.handle(AppCmd::CancelReaderPages).is_none());
+        assert!(r.host.handle(AppCmd::FetchPageImage { source_id: 77, page_key: "fresh".into(), page_index: 1, page_url: String::new(), image_url: "/p0.png".into() }).is_none());
+        hold.wait();
+        let got = r.answers();
+        let keys: Vec<String> = got
+            .into_iter()
+            .filter_map(|m| match m {
+                Msg::Page { key, .. } | Msg::PageFailed { key, .. } => Some(key),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(keys, vec!["fresh".to_string()]);
         let _ = std::fs::remove_dir_all(&r.d);
     }
 }

@@ -24,6 +24,7 @@ manga-ext-host = { path = "../ext-host", default-features = false }
 # Converted extensions, run inside the app.
 holo-ext-wasm = { path = "../ext-wasm" }
 holo-track = { path = "../track" }
+holo-sync-client = { path = "../sync" }
 # Translating chapters: the shared worker, the models run on the graphics chip (as on the desktop).
 holo-translate = { path = "../translate", features = ["card"] }
 holo-packfile = { path = "../packfile" }

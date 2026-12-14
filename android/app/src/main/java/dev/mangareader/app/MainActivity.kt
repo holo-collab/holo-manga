@@ -130,6 +130,7 @@ class MainActivity : Activity() {
     private val globalSearchWorkers = Executors.newCachedThreadPool()
     @Volatile private var latestGlobalSearch = ""
     @Volatile private var globalSearchEpoch = 0L
+    @Volatile private var readerPageEpoch = 0L
     @Volatile private var latestMigrateMatch = ""
     private val downloadPool = Executors.newFixedThreadPool(3)
     private lateinit var extHost: ExtensionHost
@@ -854,8 +855,10 @@ class MainActivity : Activity() {
 
     fun onFetchPageImage(sourceId: Long, pageKey: String, pageIndex: Int, pageUrl: String, imageUrl: String) {
         val queuedAt = android.os.SystemClock.elapsedRealtime()
+        val epoch = readerPageEpoch
         try {
             pagePool.execute {
+                if (epoch != readerPageEpoch) return@execute
                 try {
                     if (android.os.SystemClock.elapsedRealtime() - queuedAt >= 30_000L) {
                         throw java.util.concurrent.TimeoutException("The page queue took too long")
@@ -866,13 +869,16 @@ class MainActivity : Activity() {
                         onProgress = { pct -> nativePageProgress(pageKey, pageIndex, pct) },
                         onError = { msg -> error = msg },
                     )
+                    if (epoch != readerPageEpoch) return@execute
                     if (img != null) {
                         nativePageImageLoaded(pageKey, pageIndex, img.first, img.second, img.third)
                     } else {
                         nativePageFailed(pageKey, pageIndex, error.ifEmpty { uiText("Couldn't load this page") })
                     }
                 } catch (_: Throwable) {
-                    nativePageFailed(pageKey, pageIndex, uiText("Couldn't load this page"))
+                    if (epoch == readerPageEpoch) {
+                        nativePageFailed(pageKey, pageIndex, uiText("Couldn't load this page"))
+                    }
                 }
             }
         } catch (_: java.util.concurrent.RejectedExecutionException) {
@@ -1388,6 +1394,10 @@ class MainActivity : Activity() {
 
     fun onCancelGlobalSearch() {
         globalSearchEpoch += 1
+    }
+
+    fun onCancelReaderPages() {
+        readerPageEpoch += 1
     }
 
     fun onFetchGlobalSearch(sourceId: Long, query: String) {

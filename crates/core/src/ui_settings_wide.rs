@@ -377,10 +377,11 @@ impl AppState {
     pub fn settings_rows(&self, sec: SettingsSection) -> Vec<(String, String, SetRowKind)> {
         let translation = match sec {
             SettingsSection::AiService => self.ai_service_rows(),
+            SettingsSection::DiySync => self.sync_rows(),
             _ => self.translation_rows(),
         };
         let rows: Vec<(&str, String, SetRowKind)> = match sec {
-            SettingsSection::Translation | SettingsSection::AiService => translation
+            SettingsSection::Translation | SettingsSection::AiService | SettingsSection::DiySync => translation
                 .iter()
                 .map(|(t, s, end)| {
                     let k = match end {
@@ -559,6 +560,7 @@ impl AppState {
                         titles_label(self.private_count),
                         SetRowKind::Action("Clear"),
                     ),
+                    DataRow::DiySync => ("DIY cloud sync", self.diy_sync_summary(), SetRowKind::Action("")),
                 })
                 .collect(),
             SettingsSection::Torrentio => self.torrentio_rows(),
@@ -628,6 +630,7 @@ impl AppState {
             SettingsSection::DataStorage => DataRow::ALL.len() - self.hidden_settings_rows(sec).len(),
             SettingsSection::Translation => TR_COUNT,
             SettingsSection::AiService => self.ai_service_rows().len(),
+            SettingsSection::DiySync => self.sync_rows().len(),
             SettingsSection::Torrentio => self.torrentio_rows().len(),
             SettingsSection::Extension => self.ext_settings_rows().len(),
             SettingsSection::Tracking => self.tracking_rows().len(),

@@ -24,6 +24,7 @@ crate-type = ["cdylib"]
 manga-core = { path = "../core", default-features = false }
 holo-translate = { path = "../translate", optional = true }
 holo-track = { path = "../track" }
+holo-sync-client = { path = "../sync" }
 manga-draw = { path = "../draw" }
 manga-platform = { path = "../platform" }
 manga-ui = { path = "../ui", default-features = false }

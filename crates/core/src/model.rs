@@ -817,6 +817,16 @@ pub struct AppSettings {
     pub app_update_prerelease: bool,
     /// Unix epoch seconds when the app last completed an update check.
     pub app_update_last_check: i64,
+    /// Optional DIY E2EE sync server URL (empty = sync disabled / zero overhead).
+    pub sync_url: String,
+    /// Automatically sync when configured (startup pull & after reading).
+    pub sync_auto: bool,
+    /// Include Private Vault items in encrypted remote sync snapshots/deltas.
+    pub sync_include_private: bool,
+    /// Unix epoch ms when the last sync completed successfully.
+    pub sync_last_ok_ms: i64,
+    /// Last sync error shown on the DIY Sync settings page (cleared on success).
+    pub sync_last_err: String,
 }
 
 /// The player's upscalers, in the order the settings row cycles through them.
@@ -932,6 +942,11 @@ impl Default for AppSettings {
             pinned_sources: Vec::new(),
             app_update_prerelease: false,
             app_update_last_check: 0,
+            sync_url: String::new(),
+            sync_auto: true,
+            sync_include_private: false,
+            sync_last_ok_ms: 0,
+            sync_last_err: String::new(),
         }
     }
 }

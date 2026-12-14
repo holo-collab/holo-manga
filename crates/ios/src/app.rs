@@ -637,7 +637,7 @@ impl App {
         let cmds = self.state.take_cmds();
         for cmd in cmds {
             self.note_cmd(&cmd);
-            if crate::tracking::handle(&cmd) {
+            if crate::tracking::handle(&cmd) || crate::sync::handle(&cmd) {
                 continue;
             }
             if self.host.translate(&cmd, &self.state) {
@@ -991,6 +991,10 @@ impl App {
     fn deliver(&mut self) {
         for ev in crate::tracking::reports() {
             self.state.on_tracking_event(ev, &self.db);
+            self.dirty = true;
+        }
+        for ev in crate::sync::reports() {
+            self.state.on_sync_event(ev, &self.db);
             self.dirty = true;
         }
         for (kind, key, err) in crate::privacy::take() {
@@ -1563,6 +1567,7 @@ fn ensure_app(why: i32) {
         let mut st = crate::start::new_state(&db, &paths.data, &paths.downloads(), &paths.local());
         st.cmds.clear();
         crate::tracking::init(&paths.data, Arc::new(uikit::wake));
+        crate::sync::init(&paths.data, Arc::new(uikit::wake));
         let mut app = App::new(st, db, &paths, &[]);
         if open_failed.is_none() {
             app.state.check_writes_elsewhere = app.host.start_db(&paths.db());
@@ -1712,7 +1717,7 @@ impl App {
         }
         for cmd in self.state.take_cmds() {
             self.note_cmd(&cmd);
-            if crate::tracking::handle(&cmd) || self.host.translate(&cmd, &self.state) {
+            if crate::tracking::handle(&cmd) || crate::sync::handle(&cmd) || self.host.translate(&cmd, &self.state) {
                 continue;
             }
             if let Some(cmd) = self.host.handle(cmd) {
@@ -1946,7 +1951,9 @@ pub fn start() {
     state.cmds.clear();
 
     crate::tracking::init(&paths.data, Arc::new(uikit::wake));
+    crate::sync::init(&paths.data, Arc::new(uikit::wake));
     let mut app = App::new(state, db, &paths, &args);
+    app.state.sync_startup_probe(&app.db);
     if on_file {
         app.state.check_writes_elsewhere = app.host.start_db(&paths.db());
     }

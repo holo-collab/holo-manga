@@ -18,6 +18,7 @@ members = [
     "crates/sharpen",
     "crates/logsafe",
     "crates/securedns",
+    "crates/sync",
 ]
 resolver = "2"
 

@@ -89,7 +89,19 @@ impl AppState {
         match self.screen {
             Screen::SourceBrowse => { self.browse_error = None; self.browse_loading = true; }
             Screen::MangaDetail => { self.detail_error = None; self.detail_loading = true; }
-            Screen::Reader => if let Some(r) = self.reader.as_mut() { r.error = None; r.loading_pages = true; r.page_list_since = Some(self.clock_ms); },
+            Screen::Reader => if let Some(r) = self.reader.as_mut() {
+                r.error = None;
+                let has_list = check.requests.iter().any(|c| matches!(c, AppCmd::FetchPageList { .. }));
+                r.loading_pages = has_list;
+                r.page_list_since = has_list.then_some(self.clock_ms);
+                for req in &check.requests {
+                    if let AppCmd::FetchPageImage { page_index, .. } = req
+                        && let Ok(idx) = usize::try_from(*page_index)
+                    {
+                        r.page_pending.insert(idx, self.clock_ms);
+                    }
+                }
+            },
             Screen::Player => if let Some(p) = self.player.as_mut() { p.error = None; p.loading = true; },
             _ => {}
         }
@@ -235,6 +247,45 @@ mod reader_and_player_tests {
         let db = crate::db::MangaDb::open_in_memory().unwrap();
         st.on_page_list_loaded(5, "/c", vec![], Some(holo_card_text()), 0, &db);
         assert!(st.browser_check_layout().is_some(), "the card is laid out on the reader page");
+    }
+
+    #[test]
+    fn a_page_image_check_does_not_stick_chapter_loading_on_done() {
+        let mut st = AppState::new(1.0);
+        st.converted_extensions = true;
+        let db = crate::db::MangaDb::open_in_memory().unwrap();
+        let m = MangaItem { title: "T".into(), source_id: 5, url: "/m".into(), ..Default::default() };
+        st.open_reader(m, vec![ChapterItem { name: "C1".into(), url: "/c".into(), ..Default::default() }], 0);
+        assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::CancelReaderPages)));
+        st.on_page_list_loaded(5, "/c", vec![crate::model::PageInfo { index: 0, url: "/p0".into(), image_url: String::new() }], None, 0, &db);
+        let key = st.reader.as_ref().unwrap().page_key(0);
+        st.take_cmds();
+        st.clock_ms = 5_000;
+        st.on_page_failed(&key, 0, holo_card_text());
+        assert!(st.browser_check_layout().is_some());
+        st.open_browser_check();
+        st.take_cmds();
+        assert!(st.on_browser_check_done("https://site.example/read"));
+        let r = st.reader.as_ref().unwrap();
+        assert!(!r.loading_pages, "page retry must not mark page list as loading");
+        assert!(matches!(st.take_cmds().as_slice(), [AppCmd::FetchPageImage { page_index: 0, .. }]));
+    }
+
+    #[test]
+    fn reader_lifecycle_cancels_stale_page_fetches() {
+        let mut st = AppState::new(1.0);
+        let db = crate::db::MangaDb::open_in_memory().unwrap();
+        let m = MangaItem { title: "T".into(), source_id: 5, url: "/m".into(), ..Default::default() };
+        let chs = vec![
+            ChapterItem { name: "C2".into(), url: "/c2".into(), ..Default::default() },
+            ChapterItem { name: "C1".into(), url: "/c1".into(), ..Default::default() },
+        ];
+        st.open_reader(m, chs, 1);
+        assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::CancelReaderPages)));
+        st.reader_switch_chapter(-1, 0, &db);
+        assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::CancelReaderPages)));
+        st.handle_back(&db);
+        assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::CancelReaderPages)));
     }
 
     fn holo_card_text() -> String {

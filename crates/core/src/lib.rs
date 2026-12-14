@@ -8,6 +8,7 @@ pub mod frame_clock;
 mod ios_scroll;
 pub mod hls_audio;
 pub mod db;
+pub mod db_sync;
 pub mod db_worker;
 pub mod disk_cache;
 pub mod local;

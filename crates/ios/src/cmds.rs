@@ -17,6 +17,7 @@ pub fn handled(cmd: &AppCmd) -> bool {
             | FetchMigrateMatch { .. }
             | FetchGlobalSearch { .. }
             | CancelGlobalSearch
+            | CancelReaderPages
             | FetchMangaDetails { .. }
             | FetchChapters { .. }
             | FetchPageList { .. }
@@ -95,6 +96,7 @@ pub fn handled(cmd: &AppCmd) -> bool {
             // Tracking (tracking.rs) and translation (translator.rs).
             | Tracking(_)
             | ScheduleTrackingJob { .. }
+            | Sync(_)
             | SetTranslateKey { .. }
             | CheckTranslateProvider
             | ListTranslateModels

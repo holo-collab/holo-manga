@@ -1,0 +1,281 @@
+//! Optional DIY E2EE sync integration on [`MangaDb`].
+//! Everything here is a zero-cost no-op unless `sync_active` is enabled (i.e. `sync_url` is set).
+
+use std::sync::atomic::Ordering;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use holo_sync_client::{
+    ApplyReport, OutboxRow, SnapshotPayload, SnapshotTrack, SyncConfig, SyncOp, apply_remote,
+    enqueue_op, ensure_device_id, export_snapshot, get_dirty_ops, get_head_seq, load_outbox,
+    pending_outbox_count,
+};
+use rusqlite::{OptionalExtension, params};
+
+use crate::db::MangaDb;
+
+pub(crate) fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+impl MangaDb {
+    pub fn sync_active(&self) -> bool {
+        self.sync_active.load(Ordering::Relaxed)
+    }
+
+    pub fn set_sync_active(&self, active: bool) {
+        self.sync_active.store(active, Ordering::Relaxed);
+    }
+
+    pub fn sync_device_id(&self) -> String {
+        ensure_device_id(self.conn())
+    }
+
+    pub fn sync_head_seq(&self) -> i64 {
+        get_head_seq(self.conn())
+    }
+
+    pub fn sync_pending_count(&self) -> usize {
+        pending_outbox_count(self.conn())
+    }
+
+    pub fn reset_sync_cursor(&self) {
+        let _ = holo_sync_client::reset_sync_cursor(self.conn());
+    }
+
+    pub fn has_sync_data(&self) -> bool {
+        let count: i64 = self
+            .conn()
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM categories)
+                      + (SELECT COUNT(*) FROM repos)
+                      + (SELECT COUNT(*) FROM manga WHERE in_library != 0)
+                      + (SELECT COUNT(*) FROM history)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        count > 0
+    }
+
+    pub(crate) fn queue_sync_op(&self, op: SyncOp) {
+        if !self.sync_active() {
+            return;
+        }
+        let _ = enqueue_op(self.conn(), &op, now_ms());
+    }
+
+    pub(crate) fn queue_manga_sync(&self, manga_id: i64) {
+        if !self.sync_active() {
+            return;
+        }
+        let ts = now_ms();
+        let row: Option<SyncOp> = self
+            .conn()
+            .query_row(
+                "SELECT m.source_id, m.url, m.title, m.author, m.artist, m.description, m.genre,
+                        m.status, m.thumbnail_url, m.in_library != 0, m.is_private != 0, m.kind,
+                        (SELECT name FROM categories WHERE id = m.category_id),
+                        m.reader_mode, m.date_added
+                 FROM manga m WHERE m.id = ?1",
+                params![manga_id],
+                |r| {
+                    Ok(SyncOp::MangaLibrary {
+                        source_id: r.get(0)?,
+                        url: r.get(1)?,
+                        title: r.get(2)?,
+                        author: r.get(3)?,
+                        artist: r.get(4)?,
+                        description: r.get(5)?,
+                        genre: r.get(6)?,
+                        status: r.get(7)?,
+                        thumbnail_url: r.get(8)?,
+                        in_library: r.get(9)?,
+                        is_private: r.get(10)?,
+                        kind: r.get(11)?,
+                        category_name: r.get(12)?,
+                        reader_mode: r.get(13)?,
+                        date_added: r.get(14)?,
+                        updated_ms: ts,
+                    })
+                },
+            )
+            .optional()
+            .ok()
+            .flatten();
+        if let Some(op) = row {
+            self.queue_sync_op(op);
+        }
+    }
+
+    pub(crate) fn queue_chapter_sync(&self, chapter_id: i64, read_at_ms: i64) {
+        if !self.sync_active() {
+            return;
+        }
+        let ts = now_ms();
+        let row: Option<SyncOp> = self
+            .conn()
+            .query_row(
+                "SELECT m.source_id, m.url, m.title, m.kind, c.url, c.name, c.scanlator,
+                        c.chapter_number, c.source_order, c.read != 0, c.last_page_read,
+                        c.total_pages, c.position_ms, c.duration_ms, COALESCE(h.last_read_ms, 0)
+                 FROM chapters c
+                 JOIN manga m ON m.id = c.manga_id
+                 LEFT JOIN history h ON h.chapter_id = c.id
+                 WHERE c.id = ?1",
+                params![chapter_id],
+                |r| {
+                    let h_ms: i64 = r.get(14)?;
+                    Ok(SyncOp::ChapterProgress {
+                        source_id: r.get(0)?,
+                        manga_url: r.get(1)?,
+                        manga_title: r.get(2)?,
+                        kind: r.get(3)?,
+                        chapter_url: r.get(4)?,
+                        chapter_name: r.get(5)?,
+                        scanlator: r.get(6)?,
+                        chapter_number: r.get::<_, f64>(7)? as f32,
+                        source_order: r.get(8)?,
+                        read: r.get(9)?,
+                        last_page_read: r.get(10)?,
+                        total_pages: r.get(11)?,
+                        position_ms: r.get(12)?,
+                        duration_ms: r.get(13)?,
+                        last_read_ms: if read_at_ms > 0 { read_at_ms } else { h_ms },
+                        updated_ms: ts,
+                    })
+                },
+            )
+            .optional()
+            .ok()
+            .flatten();
+        if let Some(op) = row {
+            self.queue_sync_op(op);
+        }
+    }
+
+    pub(crate) fn queue_mark_chapters_sync(&self, ids: &[i64], read: bool) {
+        if !self.sync_active() || ids.is_empty() {
+            return;
+        }
+        let mut by_manga: std::collections::HashMap<(i64, String), Vec<String>> = std::collections::HashMap::new();
+        for &cid in ids {
+            if let Ok(Some((sid, murl, curl))) = self
+                .conn()
+                .query_row(
+                    "SELECT m.source_id, m.url, c.url FROM chapters c JOIN manga m ON m.id = c.manga_id WHERE c.id = ?1",
+                    params![cid],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+                )
+                .optional()
+            {
+                by_manga.entry((sid, murl)).or_default().push(curl);
+            }
+        }
+        let ts = now_ms();
+        for ((source_id, manga_url), chapter_urls) in by_manga {
+            self.queue_sync_op(SyncOp::MarkChapters {
+                source_id,
+                manga_url,
+                chapter_urls,
+                read,
+                updated_ms: ts,
+            });
+        }
+    }
+
+    pub fn queue_tracks_sync(&self, manga_id: i64) {
+        if !self.sync_active() {
+            return;
+        }
+        let Ok(Some((source_id, manga_url))) = self
+            .conn()
+            .query_row("SELECT source_id, url FROM manga WHERE id = ?1", params![manga_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })
+            .optional()
+        else {
+            return;
+        };
+        let links = self.list_tracks(manga_id).unwrap_or_default();
+        let tracks = links
+            .into_iter()
+            .map(|t| SnapshotTrack {
+                tracker_id: t.tracker_id,
+                remote_id: t.remote_id,
+                library_id: t.library_id,
+                title: t.title,
+                last_chapter_read: t.last_chapter_read,
+                total_chapters: t.total_chapters,
+                score: t.score,
+                status: t.status,
+                start_date: t.start_date,
+                finish_date: t.finish_date,
+                tracking_url: t.tracking_url,
+                private: t.private,
+                episode_offset: t.episode_offset,
+                synced_at: t.synced_at,
+            })
+            .collect();
+        self.queue_sync_op(SyncOp::TracksReplace {
+            source_id,
+            manga_url,
+            tracks,
+            updated_ms: now_ms(),
+        });
+    }
+
+    pub fn prepare_sync_push(
+        &self,
+        include_private: bool,
+        installed_pkgs: Vec<String>,
+        force_snapshot: bool,
+    ) -> (SyncConfig, i64, Vec<OutboxRow>, Option<SnapshotPayload>) {
+        let s = self.load_settings();
+        let cfg = SyncConfig {
+            url: s.sync_url,
+            device_id: self.sync_device_id(),
+            include_private,
+        };
+        let since = get_head_seq(self.conn());
+        let outbox = load_outbox(self.conn(), 256).unwrap_or_default();
+        let dirty = get_dirty_ops(self.conn());
+        let want_snapshot = force_snapshot || dirty >= 25;
+        let snapshot = if want_snapshot {
+            export_snapshot(self.conn(), include_private, installed_pkgs, now_ms()).ok()
+        } else {
+            None
+        };
+        (cfg, since, outbox, snapshot)
+    }
+
+    pub fn export_sync_snapshot(
+        &self,
+        include_private: bool,
+        installed_pkgs: Vec<String>,
+    ) -> rusqlite::Result<SnapshotPayload> {
+        export_snapshot(self.conn(), include_private, installed_pkgs, now_ms())
+    }
+
+    pub fn apply_sync_result(
+        &self,
+        snapshot: Option<&SnapshotPayload>,
+        deltas: &[SyncOp],
+        include_private: bool,
+        acked_outbox_ids: &[i64],
+        new_head_seq: i64,
+        uploaded_snapshot: bool,
+    ) -> rusqlite::Result<ApplyReport> {
+        apply_remote(
+            self.conn(),
+            snapshot,
+            deltas,
+            include_private,
+            acked_outbox_ids,
+            new_head_seq,
+            uploaded_snapshot,
+        )
+    }
+}

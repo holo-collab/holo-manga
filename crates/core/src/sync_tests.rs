@@ -1,0 +1,535 @@
+//! End-to-end tests for optional zero-knowledge DIY sync (`holo-sync`).
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use holo_sync_client::{
+    HealthResponseWire, PushSyncRequest, RemoteDeltaWire, RemoteSnapshotWire,
+    SyncResponseWire, Transport, VaultKeys, WorkerStateRef, handle_job,
+};
+
+use super::*;
+use crate::model::{ChapterItem, MangaItem, TrackLink};
+
+#[derive(Default)]
+struct InMemVault {
+    auth_hash: String,
+    head_seq: i64,
+    snapshot: Option<RemoteSnapshotWire>,
+    deltas: Vec<(RemoteDeltaWire, String)>,
+}
+
+struct FakeSyncServer {
+    access_key: Option<String>,
+    fail_network: bool,
+    vaults: Mutex<HashMap<String, InMemVault>>,
+}
+
+impl FakeSyncServer {
+    fn new(access_key: Option<&str>) -> Self {
+        Self {
+            access_key: access_key.map(str::to_string),
+            fail_network: false,
+            vaults: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn auth_sha(token: &str) -> String {
+        token.to_string()
+    }
+
+    fn check_access(&self, access_key: Option<&str>) -> Result<(), String> {
+        if let Some(expected) = &self.access_key
+            && access_key != Some(expected.as_str())
+        {
+            return Err("Invalid server access key".into());
+        }
+        Ok(())
+    }
+}
+
+impl Transport for FakeSyncServer {
+    fn health(&self, _url: &str) -> Result<HealthResponseWire, String> {
+        if self.fail_network {
+            return Err("Could not reach sync server".into());
+        }
+        Ok(HealthResponseWire {
+            ok: true,
+            server: "holo-sync".into(),
+            backend: "fake".into(),
+            version: 1,
+        })
+    }
+
+    fn pull(
+        &self,
+        _url: &str,
+        keys: &VaultKeys,
+        access_key: Option<&str>,
+        since: i64,
+        device_id: &str,
+    ) -> Result<SyncResponseWire, String> {
+        if self.fail_network {
+            return Err("Could not reach sync server".into());
+        }
+        self.check_access(access_key)?;
+        let vaults = self.vaults.lock().unwrap();
+        let Some(v) = vaults.get(&keys.vault_id) else {
+            return Ok(SyncResponseWire::default());
+        };
+        if v.auth_hash != Self::auth_sha(&keys.auth_token) {
+            return Err("Wrong passphrase or unauthorized".into());
+        }
+        let snap = v.snapshot.as_ref().filter(|s| s.seq > since).cloned();
+        let deltas = v
+            .deltas
+            .iter()
+            .filter(|(d, _)| d.seq > since && (since == 0 || d.device_id != device_id))
+            .map(|(d, _)| d.clone())
+            .collect();
+        Ok(SyncResponseWire {
+            head_seq: v.head_seq,
+            acked: 0,
+            snapshot: snap,
+            deltas,
+        })
+    }
+
+    fn push(
+        &self,
+        _url: &str,
+        keys: &VaultKeys,
+        access_key: Option<&str>,
+        req: &PushSyncRequest,
+    ) -> Result<SyncResponseWire, String> {
+        if self.fail_network {
+            return Err("Could not reach sync server".into());
+        }
+        self.check_access(access_key)?;
+        let mut vaults = self.vaults.lock().unwrap();
+        let auth_sha = Self::auth_sha(&keys.auth_token);
+        let v = vaults.entry(keys.vault_id.clone()).or_insert_with(|| InMemVault {
+            auth_hash: auth_sha.clone(),
+            ..Default::default()
+        });
+        if v.auth_hash != auth_sha {
+            return Err("Wrong passphrase or unauthorized".into());
+        }
+        let mut acked = 0usize;
+        for d in &req.deltas {
+            if v.deltas.iter().any(|(_, cid)| cid == &d.client_id) {
+                continue;
+            }
+            v.head_seq += 1;
+            v.deltas.push((
+                RemoteDeltaWire {
+                    seq: v.head_seq,
+                    device_id: req.device_id.clone(),
+                    created_ms: d.created_ms,
+                    cipher_b64: d.cipher_b64.clone(),
+                },
+                d.client_id.clone(),
+            ));
+            acked += 1;
+        }
+        if let Some(s) = &req.snapshot {
+            v.head_seq += 1;
+            v.snapshot = Some(RemoteSnapshotWire {
+                seq: v.head_seq,
+                created_ms: s.created_ms,
+                cipher_b64: s.cipher_b64.clone(),
+            });
+            let snap_seq = v.head_seq;
+            v.deltas.retain(|(d, _)| d.seq > snap_seq);
+        }
+        let snap = v.snapshot.as_ref().filter(|s| s.seq > req.since).cloned();
+        let deltas = v
+            .deltas
+            .iter()
+            .filter(|(d, _)| d.seq > req.since && d.device_id != req.device_id)
+            .map(|(d, _)| d.clone())
+            .collect();
+        Ok(SyncResponseWire {
+            head_seq: v.head_seq,
+            acked,
+            snapshot: snap,
+            deltas,
+        })
+    }
+}
+
+fn temp_dir_for(name: &str) -> PathBuf {
+    let mut rnd = [0u8; 4];
+    let _ = getrandom::getrandom(&mut rnd);
+    let p = std::env::temp_dir().join(format!("holo_sync_test_{name}_{:08x}", u32::from_le_bytes(rnd)));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn pump_cmds(
+    st: &mut AppState,
+    db: &MangaDb,
+    data_dir: &PathBuf,
+    worker: &mut WorkerStateRef,
+    srv: &FakeSyncServer,
+) {
+    let mut safety = 0;
+    loop {
+        let cmds: Vec<AppCmd> = st.take_cmds().into_iter().filter(|c| matches!(c, AppCmd::Sync(_))).collect();
+        if cmds.is_empty() || safety > 8 {
+            break;
+        }
+        safety += 1;
+        let emitted = std::cell::RefCell::new(Vec::new());
+        for cmd in cmds {
+            if let AppCmd::Sync(job) = cmd {
+                handle_job(data_dir, worker, job, srv, &|ev| emitted.borrow_mut().push(ev));
+            }
+        }
+        for ev in emitted.into_inner() {
+            st.on_sync_event(ev, db);
+        }
+    }
+}
+
+fn sample_manga(source_id: i64, url: &str, title: &str, kind: i32) -> MangaItem {
+    MangaItem {
+        source_id,
+        url: url.into(),
+        title: title.into(),
+        author: "Author A".into(),
+        description: "Desc".into(),
+        genre: "Action".into(),
+        status: 1,
+        thumbnail_url: "https://example.com/c.jpg".into(),
+        kind,
+        ..Default::default()
+    }
+}
+
+fn sample_chapter(url: &str, name: &str, num: f32) -> ChapterItem {
+    ChapterItem {
+        id: 0,
+        manga_id: 0,
+        url: url.into(),
+        name: name.into(),
+        scanlator: String::new(),
+        chapter_number: num,
+        date_upload: 1000,
+        read: false,
+        last_page_read: 0,
+        total_pages: 24,
+        downloaded_path: String::new(),
+        position_ms: 0,
+        duration_ms: 0,
+    }
+}
+
+#[test]
+fn unconfigured_sync_emits_zero_commands_and_zero_outbox_rows() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.load_from_db(&db);
+    st.take_cmds();
+
+    st.sync_startup_probe(&db);
+    st.maybe_auto_sync(&db);
+    assert!(
+        !st.take_cmds().iter().any(|c| matches!(c, AppCmd::Sync(_))),
+        "unconfigured DIY sync must emit zero Sync commands"
+    );
+
+    let m = db.upsert_manga(&sample_manga(10, "/m/1", "Solo", 0)).unwrap();
+    let cid = db.add_category("Favs").unwrap();
+    db.set_in_library(m.id, true, cid).unwrap();
+    db.sync_chapters(m.id, &[sample_chapter("/c/1", "Ch 1", 1.0)], 500).unwrap();
+    let ch = &db.list_chapters(m.id).unwrap()[0];
+    db.update_chapter_progress(ch.id, m.id, 12, 24, true, 1_700_000_000_000, true).unwrap();
+    assert_eq!(db.sync_pending_count(), 0, "disabled sync must write zero outbox rows");
+}
+
+#[test]
+fn two_device_e2ee_sync_restore_and_delta_merge_work_and_respect_private_vault() {
+    let srv = FakeSyncServer::new(Some("topsecret-key"));
+    let dir_a = temp_dir_for("dev_a");
+    let dir_b = temp_dir_for("dev_b");
+    let mut w_a = WorkerStateRef::default();
+    let mut w_b = WorkerStateRef::default();
+
+    // Device A: populate data BEFORE configuring sync (like an existing user adopting DIY sync)
+    let db_a = MangaDb::open_in_memory().unwrap();
+    let mut st_a = AppState::new(1.0);
+    st_a.load_from_db(&db_a);
+
+    let fav_id = db_a.add_category("Favorites").unwrap();
+    db_a.add_repo("https://example.com/repo/index.min.json", "Example Repo").unwrap();
+
+    let open_manga = db_a.upsert_manga(&sample_manga(77, "/m/open", "Open Title", 0)).unwrap();
+    db_a.set_in_library(open_manga.id, true, fav_id).unwrap();
+    db_a.sync_chapters(open_manga.id, &[sample_chapter("/c/1", "Ch 1", 1.0), sample_chapter("/c/2", "Ch 2", 2.0)], 1000).unwrap();
+    let chs = db_a.list_chapters(open_manga.id).unwrap();
+    db_a.update_chapter_progress(chs[0].id, open_manga.id, 24, 24, true, 1_700_000_010_000, true).unwrap();
+    db_a.update_chapter_progress(chs[1].id, open_manga.id, 8, 24, false, 1_700_000_020_000, true).unwrap();
+    db_a.set_tracks(open_manga.id, &[TrackLink {
+        tracker_id: 1,
+        remote_id: 4242,
+        library_id: 0,
+        title: "Open Title".into(),
+        last_chapter_read: 1.0,
+        total_chapters: 10,
+        score: 8.5,
+        status: 1,
+        start_date: 0,
+        finish_date: 0,
+        tracking_url: "https://anilist.co/manga/4242".into(),
+        private: false,
+        episode_offset: 0,
+        synced_at: 1_700_000_025_000,
+    }]).unwrap();
+
+    // Private manga must NOT leak when sync_include_private == false
+    let priv_manga = db_a.upsert_manga(&sample_manga(77, "/m/secret", "Secret Title", 0)).unwrap();
+    db_a.set_manga_private(priv_manga.id, true, true).unwrap();
+
+    // Configure sync on Device A via prompts/rows
+    st_a.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_a);
+    st_a.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "my-strong-sync-pass".into(), &db_a);
+    st_a.on_sync_prompt(PROMPT_SYNC_ACCESS_KEY, "topsecret-key".into(), &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+
+    // Sync from Device A (auto-seeds snapshot to empty server vault)
+    st_a.on_sync_row(ui_sync::SYNC_CHECK_ROW, &db_a);
+    st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+    assert!(st_a.settings.sync_last_err.is_empty(), "A err: {}", st_a.settings.sync_last_err);
+    assert!(st_a.settings.sync_last_ok_ms > 0);
+
+    // Device B (empty brand-new install) tries wrong passphrase first -> rejected without corrupting DB
+    let db_b = MangaDb::open_in_memory().unwrap();
+    let mut st_b = AppState::new(1.0);
+    st_b.load_from_db(&db_b);
+    st_b.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_b);
+    st_b.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "wrong-strong-pass-123".into(), &db_b);
+    st_b.on_sync_prompt(PROMPT_SYNC_ACCESS_KEY, "topsecret-key".into(), &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    st_b.on_sync_row(ui_sync::SYNC_RESTORE_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    assert!(st_b.settings.sync_last_err.contains("Remote vault has no backup yet") || !st_b.settings.sync_last_err.is_empty());
+    assert!(db_b.list_library(None, "", 0).unwrap().is_empty());
+
+    // Device B enters matching passphrase -> restores open library, chapters, history, categories, repos, tracks (NO private item!)
+    st_b.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "my-strong-sync-pass".into(), &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    st_b.on_sync_row(ui_sync::SYNC_RESTORE_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    assert!(st_b.settings.sync_last_err.is_empty(), "B restore err: {}", st_b.settings.sync_last_err);
+
+    let lib_b = db_b.list_library(None, "", 0).unwrap();
+    assert_eq!(lib_b.len(), 1);
+    assert_eq!(lib_b[0].title, "Open Title");
+    assert_eq!(db_b.count_private_library(0), 0, "private item stayed excluded");
+    assert_eq!(db_b.list_categories().unwrap().len(), 1);
+    assert_eq!(db_b.list_repos().unwrap().len(), 1);
+    let chs_b = db_b.list_chapters(lib_b[0].id).unwrap();
+    assert_eq!(chs_b.len(), 2);
+    assert!(chs_b[0].read);
+    assert_eq!(chs_b[1].last_page_read, 8);
+    assert_eq!(db_b.history_of_manga(lib_b[0].id).unwrap().len(), 2);
+    assert_eq!(db_b.list_tracks(lib_b[0].id).unwrap()[0].remote_id, 4242);
+
+    // Incremental delta sync: Device B adds an anime + watches halfway -> syncs -> Device A pulls it!
+    let anime_b = db_b.upsert_manga(&sample_manga(88, "/a/ep", "Anime One", 1)).unwrap();
+    db_b.set_in_library(anime_b.id, true, 0).unwrap();
+    db_b.sync_chapters(anime_b.id, &[sample_chapter("/ep/1", "Ep 1", 1.0)], 2000).unwrap();
+    let ep1 = &db_b.list_chapters(anime_b.id).unwrap()[0];
+    db_b.set_episode_position(ep1.id, 95_000, 1_400_000).unwrap();
+    db_b.update_chapter_progress(ep1.id, anime_b.id, 0, 0, false, 1_700_000_050_000, true).unwrap();
+
+    st_b.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    assert_eq!(db_b.sync_pending_count(), 0, "acked deltas drained");
+
+    st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+    let anime_a = db_a.list_library(None, "", 1).unwrap();
+    assert_eq!(anime_a.len(), 1);
+    assert_eq!(anime_a[0].title, "Anime One");
+    let ch_a = db_a.list_chapters(anime_a[0].id).unwrap();
+    assert_eq!(ch_a[0].position_ms, 95_000);
+    assert_eq!(ch_a[0].duration_ms, 1_400_000);
+
+    // Enabling Include Private Vault syncs private manga too!
+    st_a.on_sync_row(ui_sync::SYNC_PRIVATE_ROW, &db_a);
+    st_b.on_sync_row(ui_sync::SYNC_PRIVATE_ROW, &db_b);
+    st_a.trigger_sync(&db_a, true, true);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+    st_b.on_sync_row(ui_sync::SYNC_RESTORE_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    assert_eq!(db_b.count_private_library(0), 1, "private vault synced when explicitly enabled");
+
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+}
+
+#[test]
+fn offline_server_never_blocks_and_recovers_cleanly() {
+    let mut srv = FakeSyncServer::new(None);
+    srv.fail_network = true;
+    let dir = temp_dir_for("offline");
+    let mut worker = WorkerStateRef::default();
+
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.load_from_db(&db);
+    st.on_sync_prompt(PROMPT_SYNC_URL, "https://offline.local".into(), &db);
+    st.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "offline-strong-pass-123".into(), &db);
+    pump_cmds(&mut st, &db, &dir, &mut worker, &srv);
+
+    let m = db.upsert_manga(&sample_manga(1, "/m/off", "Offline", 0)).unwrap();
+    db.set_in_library(m.id, true, 0).unwrap();
+    assert_eq!(db.sync_pending_count(), 1);
+
+    st.on_sync_row(ui_sync::SYNC_NOW_ROW, &db);
+    pump_cmds(&mut st, &db, &dir, &mut worker, &srv);
+    assert!(!st.sync_busy, "busy flag resets even when server unreachable");
+    assert_eq!(st.settings.sync_last_err, "Could not reach sync server");
+    assert_eq!(db.sync_pending_count(), 1, "unsent delta stays queued locally until online");
+
+    // Comes back online -> succeeds and drains queued outbox!
+    srv.fail_network = false;
+    st.on_sync_row(ui_sync::SYNC_NOW_ROW, &db);
+    pump_cmds(&mut st, &db, &dir, &mut worker, &srv);
+    assert!(st.settings.sync_last_err.is_empty());
+    assert_eq!(db.sync_pending_count(), 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_navigation_opens_diy_sync_subpage() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.load_from_db(&db);
+    st.settings_row_tap(SettingsSection::DataStorage, DataRow::DiySync.index(), &db);
+    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::DiySync));
+    assert_eq!(st.settings_rows(SettingsSection::DiySync).len(), ui_sync::SYNC_ROW_COUNT);
+}
+
+#[test]
+fn attacker_tampered_ciphertext_and_short_passphrase_cannot_corrupt_client_db() {
+    assert!(holo_sync_client::derive_vault_keys("short").is_err());
+
+    let srv = FakeSyncServer::new(Some("api-key-known-by-attacker"));
+    let dir = temp_dir_for("tamper");
+    let mut worker = WorkerStateRef::default();
+
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.load_from_db(&db);
+
+    // Weak short passphrase must be rejected by prompt handler
+    st.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "123456".into(), &db);
+    assert!(!st.sync_passphrase_set);
+    assert!(!st.take_cmds().iter().any(|c| matches!(c, AppCmd::Sync(_))));
+
+    // Victim sets valid passphrase + local title
+    let m = db.upsert_manga(&sample_manga(11, "/m/safe", "Safe Title", 0)).unwrap();
+    db.set_in_library(m.id, true, 0).unwrap();
+    st.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db);
+    st.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "victim-very-strong-pass".into(), &db);
+    st.on_sync_prompt(PROMPT_SYNC_ACCESS_KEY, "api-key-known-by-attacker".into(), &db);
+    pump_cmds(&mut st, &db, &dir, &mut worker, &srv);
+    st.on_sync_row(ui_sync::SYNC_NOW_ROW, &db);
+    pump_cmds(&mut st, &db, &dir, &mut worker, &srv);
+    assert!(st.settings.sync_last_err.is_empty());
+
+    // Simulate compromised server DB replacing snapshot with forged/corrupted ciphertext
+    {
+        let mut vaults = srv.vaults.lock().unwrap();
+        let v = vaults.values_mut().next().unwrap();
+        v.head_seq += 1;
+        v.snapshot = Some(RemoteSnapshotWire {
+            seq: v.head_seq,
+            created_ms: 9_999_999_999,
+            cipher_b64: "SFNZMS4uLmZvcmdlZGNpcGhlcnRleHR0aGF0ZmFpbHNhZWFk".into(),
+        });
+    }
+
+    // Victim syncs/restores -> AEAD fails cleanly, local DB stays untouched
+    st.on_sync_row(ui_sync::SYNC_RESTORE_ROW, &db);
+    pump_cmds(&mut st, &db, &dir, &mut worker, &srv);
+    assert!(!st.settings.sync_last_err.is_empty(), "forged ciphertext must fail AEAD check");
+    let lib = db.list_library(None, "", 0).unwrap();
+    assert_eq!(lib.len(), 1);
+    assert_eq!(lib[0].title, "Safe Title");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn two_devices_with_completely_different_libraries_and_histories_converge_to_union() {
+    let srv = FakeSyncServer::new(None);
+    let dir_a = temp_dir_for("div_a");
+    let dir_b = temp_dir_for("div_b");
+    let mut w_a = WorkerStateRef::default();
+    let mut w_b = WorkerStateRef::default();
+
+    // Device A has Library X + History X + Category A + Repo A BEFORE enabling sync
+    let db_a = MangaDb::open_in_memory().unwrap();
+    let mut st_a = AppState::new(1.0);
+    st_a.load_from_db(&db_a);
+    let cat_a = db_a.add_category("Shonen").unwrap();
+    db_a.add_repo("https://repo-a.example/index.min.json", "Repo A").unwrap();
+    let mx = db_a.upsert_manga(&sample_manga(100, "/m/x", "Manga X", 0)).unwrap();
+    db_a.set_in_library(mx.id, true, cat_a).unwrap();
+    db_a.sync_chapters(mx.id, &[sample_chapter("/x/1", "X Ch 1", 1.0)], 1000).unwrap();
+    let cx = &db_a.list_chapters(mx.id).unwrap()[0];
+    db_a.update_chapter_progress(cx.id, mx.id, 19, 19, true, 1_700_000_010_000, true).unwrap();
+
+    // Device B has completely different Library Y + History Y + Category B + Repo B + overlapping Manga Shared BEFORE enabling sync
+    let db_b = MangaDb::open_in_memory().unwrap();
+    let mut st_b = AppState::new(1.0);
+    st_b.load_from_db(&db_b);
+    let cat_b = db_b.add_category("Seinen").unwrap();
+    db_b.add_repo("https://repo-b.example/index.min.json", "Repo B").unwrap();
+    let my = db_b.upsert_manga(&sample_manga(200, "/m/y", "Manga Y", 0)).unwrap();
+    db_b.set_in_library(my.id, true, cat_b).unwrap();
+    db_b.sync_chapters(my.id, &[sample_chapter("/y/5", "Y Ch 5", 5.0)], 2000).unwrap();
+    let cy = &db_b.list_chapters(my.id).unwrap()[0];
+    db_b.update_chapter_progress(cy.id, my.id, 11, 30, false, 1_700_000_020_000, true).unwrap();
+
+    // Both devices configure same server + passphrase and run Sync (A first, then B, then A)
+    st_a.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_a);
+    st_a.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "shared-strong-pass-123".into(), &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+    st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+
+    // B syncs: pulls A's snapshot, merges X into Y, and auto-pushes merged union X+Y
+    st_b.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_b);
+    st_b.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "shared-strong-pass-123".into(), &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    st_b.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+
+    // A syncs again: automatically receives B's Library Y, History Y, Category B, Repo B!
+    st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+
+    let lib_a: Vec<String> = db_a.list_library(None, "", 0).unwrap().into_iter().map(|m| m.title).collect();
+    let lib_b: Vec<String> = db_b.list_library(None, "", 0).unwrap().into_iter().map(|m| m.title).collect();
+    assert_eq!(lib_a, vec!["Manga X", "Manga Y"]);
+    assert_eq!(lib_b, vec!["Manga X", "Manga Y"]);
+
+    assert_eq!(db_a.list_categories().unwrap().len(), 2);
+    assert_eq!(db_b.list_categories().unwrap().len(), 2);
+    assert_eq!(db_a.list_repos().unwrap().len(), 2);
+    assert_eq!(db_b.list_repos().unwrap().len(), 2);
+    assert_eq!(db_a.count_history(None).unwrap(), 2);
+    assert_eq!(db_b.count_history(None).unwrap(), 2);
+
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+}

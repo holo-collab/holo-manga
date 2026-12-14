@@ -147,14 +147,16 @@ pub enum SettingsSection {
     Torrentio,
     /// One extension's own settings (named by `ext_settings`); never in `HUB`.
     Extension,
+    /// Optional zero-knowledge DIY sync setup and controls; opened from Data and storage.
+    DiySync,
     About,
 }
 
 impl SettingsSection {
     /// A page that is its own screen on every layout (never a section of the one wide Settings
-    /// page): the AI service form, and the Torrentio add-on's page.
+    /// page): the AI service form, the Torrentio add-on's page, and DIY cloud sync.
     pub fn own_page(self) -> bool {
-        matches!(self, SettingsSection::AiService | SettingsSection::Torrentio | SettingsSection::Extension)
+        matches!(self, SettingsSection::AiService | SettingsSection::Torrentio | SettingsSection::Extension | SettingsSection::DiySync)
     }
 
     pub const HUB: [SettingsSection; 8] = [
@@ -187,6 +189,7 @@ impl SettingsSection {
             SettingsSection::AiService => "AI service",
             SettingsSection::Torrentio => "Torrentio",
             SettingsSection::Extension => "Extension settings",
+            SettingsSection::DiySync => "DIY cloud sync",
             SettingsSection::About => "About",
         }
     }
@@ -367,6 +370,8 @@ pub enum AppCmd {
     },
     /// Drops any still-queued older global search jobs on the host before starting a new search.
     CancelGlobalSearch,
+    /// Drops any still-queued reader page fetches when closing the reader or changing chapters.
+    CancelReaderPages,
     FetchMangaDetails {
         source_id: i64,
         manga_url: String,
@@ -686,6 +691,8 @@ pub enum AppCmd {
     CancelAppUpdate,
     /// Relaunch the app to switch to an already staged update.
     RestartForAppUpdate,
+    /// Optional non-blocking DIY cloud sync job.
+    Sync(holo_sync_client::Job),
     ExitApp,
 }
 
@@ -747,6 +754,12 @@ pub const PROMPT_RENAME_CATEGORY: i32 = 18;
 pub const PROMPT_EXT_SETTING: i32 = 19;
 /// The new address of an extension repo being edited (which one: `editing_repo`).
 pub const PROMPT_EDIT_REPO: i32 = 20;
+/// Optional DIY sync server address.
+pub const PROMPT_SYNC_URL: i32 = 21;
+/// Optional DIY sync encryption passphrase (never sent to server).
+pub const PROMPT_SYNC_PASSPHRASE: i32 = 22;
+/// Optional DIY sync server access key (`SYNC_ACCESS_KEY`).
+pub const PROMPT_SYNC_ACCESS_KEY: i32 = 23;
 
 /// A list gliding faster than this (dp a second) is only stopped by a tap.
 const STOP_NOT_TAP: f32 = 150.0;
@@ -833,6 +846,8 @@ mod ui_model_picker;
 pub use ui_model_picker::{ModelRow, TL_MODEL_ROW_H};
 #[path = "ui_translate_runs.rs"]
 mod ui_translate_runs;
+#[path = "ui_sync.rs"]
+mod ui_sync;
 pub use ui_translate_runs::{clock_hms, run_status_line, TlLogButton, TL_RUN_ROW_H};
 
 /// Widths in points of the chapter list's header buttons (see [AppState::detail_chip]).
@@ -1541,6 +1556,14 @@ pub struct AppState {
     /// Whether each chapter has a finished translation on disk, as last read;
     /// forgotten when a chapter is downloaded, translated or deleted.
     pub translated_marks: std::cell::RefCell<HashMap<i64, bool>>,
+    /// DIY sync secret presence + transient worker flags.
+    pub sync_passphrase_set: bool,
+    pub sync_access_key_set: bool,
+    pub sync_busy: bool,
+    pub sync_checking: bool,
+    pub sync_health_note: String,
+    pub sync_startup_done: bool,
+    pub sync_seed_tried: bool,
     /// The last visible Library list and the fingerprint of what it was made from.
     list_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<MangaItem>>)>>,
     private_list_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<MangaItem>>)>>,
@@ -2101,6 +2124,13 @@ impl AppState {
             translate_models: None,
             translate_model_query: String::new(),
             translated_marks: Default::default(),
+            sync_passphrase_set: false,
+            sync_access_key_set: false,
+            sync_busy: false,
+            sync_checking: false,
+            sync_health_note: String::new(),
+            sync_startup_done: false,
+            sync_seed_tried: false,
             list_cache: Default::default(),
             private_list_cache: Default::default(),
             list_rebuilds: Default::default(),
@@ -2999,6 +3029,7 @@ impl AppState {
         let reading_private = self.reader.as_ref().is_some_and(|r| r.manga.is_private);
         if reading_private {
             self.reader = None;
+            self.cmds.push(AppCmd::CancelReaderPages);
             self.cmds.push(AppCmd::SetKeepScreenOn(false));
         }
         let detail_private = self.detail_manga.as_ref().is_some_and(|m| m.is_private);
@@ -6738,6 +6769,7 @@ impl AppState {
         self.cmds.push(AppCmd::StopPlayer);
         self.cmds.push(AppCmd::PlayerScreen { on: false });
         self.refresh_after_watching(db);
+        self.maybe_auto_sync(db);
     }
 
     pub fn open_reader(&mut self, manga: MangaItem, chapters: Vec<ChapterItem>, chapter_idx: usize) {
@@ -6805,6 +6837,7 @@ impl AppState {
         if self.settings.keep_screen_on {
             self.cmds.push(AppCmd::SetKeepScreenOn(true));
         }
+        self.cmds.push(AppCmd::CancelReaderPages);
         if from_download {
             let cmd = self.downloaded_pages_cmd(source_id, ch_url, dl_path);
             self.cmds.push(cmd);
@@ -7863,6 +7896,7 @@ impl AppState {
         };
         self.toast(next_name);
         self.save_reader_progress(now_ms, db);
+        self.cmds.push(AppCmd::CancelReaderPages);
         if self.read_from_download(next_id, &dl_path) {
             let cmd = self.downloaded_pages_cmd(source_id, next_url, dl_path);
             self.cmds.push(cmd);
@@ -7998,6 +8032,7 @@ impl AppState {
             self.tracking_library_left();
         }
         if self.screen == Screen::Reader {
+            self.cmds.push(AppCmd::CancelReaderPages);
             self.cmds.push(AppCmd::SetKeepScreenOn(false));
             // A scrolled strip moves the page shown without saving; keep the place now.
             if self.reader.as_ref().is_some_and(|r| !r.pages.is_empty()) {
@@ -8017,6 +8052,7 @@ impl AppState {
                 self.private_count = db.count_private_library(self.kind());
             }
             self.reload_history(db, self.kind());
+            self.maybe_auto_sync(db);
         }
         // The two-column page, with only the tab under it: Back leaves the tab.
         if self.more_page_is_root() {
@@ -10223,6 +10259,7 @@ impl AppState {
         SettingsSection::AiService => self.on_ai_service_row(idx, db),
         SettingsSection::Torrentio => self.on_torrentio_row(idx, db),
         SettingsSection::Extension => self.on_ext_setting_row(idx),
+        SettingsSection::DiySync => self.on_sync_row(idx, db),
         SettingsSection::DataStorage => match DataRow::from_index(idx) {
             Some(DataRow::CreateBackup) => self.cmds.push(AppCmd::PickBackupToCreate { is_private: false }),
             Some(DataRow::PrivateBackup) => self.ask_to_create_private_backup(db),
@@ -10238,6 +10275,7 @@ impl AppState {
             }
             Some(DataRow::ClearHistory) => self.clear_history_asked(db, true),
             Some(DataRow::ClearDownloads) => self.clear_downloads_asked(db),
+            Some(DataRow::DiySync) => self.push_screen(Screen::SettingsSub(SettingsSection::DiySync)),
             Some(DataRow::ClearPrivate) => {
                 if self.private_count == 0 {
                     self.clear_private_armed = false;
@@ -11239,6 +11277,9 @@ impl AppState {
             PROMPT_SETUP_ANIME_LIST => self.setup_add_list(MediaKind::Anime, trimmed, db),
             PROMPT_TRANSLATE_ADDRESS | PROMPT_TRANSLATE_KEY | PROMPT_TRANSLATE_MODEL => {
                 self.on_translate_prompt(kind, trimmed, db);
+            }
+            PROMPT_SYNC_URL | PROMPT_SYNC_PASSPHRASE | PROMPT_SYNC_ACCESS_KEY => {
+                self.on_sync_prompt(kind, trimmed, db);
             }
             PROMPT_ADD_CATEGORY => {
                 if db.add_category(&trimmed).is_ok() {
@@ -12340,6 +12381,9 @@ mod tracking_search_tests;
 #[cfg(test)]
 #[path = "tracking_pages_tests.rs"]
 mod tracking_pages_tests;
+#[cfg(test)]
+#[path = "sync_tests.rs"]
+mod sync_tests;
 
 /// The speed a list glides at after a finger lifts. `vel` is the finger's speed at the lift and
 /// `prev` the glide it put its finger down on. Below Android's usual minimum fling speed (50 dp/s)

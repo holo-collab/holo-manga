@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 pub enum Msg {
     /// A report from the list-site worker (tracking).
     Tracking(holo_track::Event),
+    /// A report from the optional DIY sync worker.
+    Sync(holo_sync_client::Event),
     /// A report from the translation worker.
     Translate(holo_translate::worker::Event),
     /// The translation pack was downloaded: look at it again.
@@ -204,6 +206,8 @@ struct Shared {
     app_update_stop: crate::addons::Stop,
     /// Incremented whenever a new global/migrate search starts so older queued jobs skip immediately.
     search_epoch: std::sync::atomic::AtomicU64,
+    /// Incremented when closing the reader or changing chapters so stale queued page jobs skip.
+    page_epoch: std::sync::atomic::AtomicU64,
 }
 
 pub struct Host {
@@ -463,9 +467,15 @@ impl Shared {
         }
     }
 
-    fn page(&self, source: i64, key: String, index: i32, page_url: String, image_url: String) {
+    fn page(&self, source: i64, key: String, index: i32, page_url: String, image_url: String, epoch: u64) {
+        if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+            return;
+        }
         let p = PageRef { index, url: page_url, image_url };
         let req_info = self.engine.image_request_info(source, &p);
+        if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+            return;
+        }
         let cache_addr = req_info.as_ref().map(|(r, _)| r.url.as_str()).unwrap_or(p.image_url.as_str());
         let pages_dir = self.data.join("pages");
         let cache_file = cache_addr
@@ -475,16 +485,24 @@ impl Shared {
             && let Some(cached) = manga_core::disk_cache::read_hit(cf)
             && let Ok((w, h, rgba)) = decode(&cached)
         {
-            self.send(Msg::Page { key, index, w, h, rgba });
+            if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) == epoch {
+                self.send(Msg::Page { key, index, w, h, rgba });
+            }
             return;
         }
         let fetched = req_info.and_then(|(req, intercept)| {
+            if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                return Err(String::new());
+            }
             if intercept {
                 self.engine.image_bytes(source, &p)
             } else {
                 self.fetch(&req)
             }
         });
+        if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+            return;
+        }
         let got = fetched.and_then(|b| {
             let decoded = decode(&b)?;
             if let Some(cf) = cache_file.as_ref() {
@@ -499,6 +517,9 @@ impl Shared {
             }
             Ok(decoded)
         });
+        if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+            return;
+        }
         match got {
             Ok((w, h, rgba)) => self.send(Msg::Page { key, index, w, h, rgba }),
             Err(err) => self.send(Msg::PageFailed { key, index, err }),
@@ -764,6 +785,7 @@ impl Host {
             tio_settings: Mutex::new(None),
             app_update_stop: crate::addons::Stop::default(),
             search_epoch: std::sync::atomic::AtomicU64::new(0),
+            page_epoch: std::sync::atomic::AtomicU64::new(0),
         });
         let weak = Arc::downgrade(&shared);
         let _ = std::thread::Builder::new().name("ext-idle".into()).spawn(move || {
@@ -1090,10 +1112,19 @@ impl Host {
                 let err = some_err(&got);
                 s.send(Msg::PageList { source_id, url: chapter_url, pages: got.unwrap_or_default(), err });
             }),
+            AppCmd::CancelReaderPages => {
+                s.page_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
             AppCmd::FetchPageImage { source_id, page_key, page_index, image_url, .. }
                 if source_id == manga_core::model::LOCAL_SOURCE_ID || image_url.starts_with("file://") || image_url.starts_with("cbz://") =>
             {
-                self.images.run(move || s.local_page(page_key, page_index, &image_url))
+                let epoch = s.page_epoch.load(std::sync::atomic::Ordering::Acquire);
+                self.images.run(move || {
+                    if s.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    s.local_page(page_key, page_index, &image_url);
+                })
             }
             AppCmd::LoadDownloadedPages { source_id, chapter_url, downloaded_path, translated } => self.lists.run(move || {
                 let dir = if translated { holo_translate::chapter::translated_dir(Path::new(&downloaded_path)) } else { PathBuf::from(&downloaded_path) };
@@ -1150,7 +1181,8 @@ impl Host {
                 let _ = std::fs::remove_dir_all(s.downloads());
             }),
             AppCmd::FetchPageImage { source_id, page_key, page_index, page_url, image_url } => {
-                self.images.run(move || s.page(source_id, page_key, page_index, page_url, image_url))
+                let epoch = s.page_epoch.load(std::sync::atomic::Ordering::Acquire);
+                self.images.run(move || s.page(source_id, page_key, page_index, page_url, image_url, epoch))
             }
             AppCmd::FetchCoverImage { source_id, cover_key, url } if source_id == manga_core::model::LOCAL_SOURCE_ID => self.images.run(move || {
                 let msg = match manga_core::local::decode_local_image(&url, COVER_PX * 3) {

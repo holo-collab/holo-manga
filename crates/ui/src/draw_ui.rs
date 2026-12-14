@@ -5628,7 +5628,7 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             SettingsSection::Reader => LineIcon::Reader,
             SettingsSection::Player => LineIcon::Player,
             SettingsSection::Browse => LineIcon::Compass,
-            SettingsSection::DataStorage => LineIcon::Data,
+            SettingsSection::DataStorage | SettingsSection::DiySync => LineIcon::Data,
             SettingsSection::Translation | SettingsSection::AiService => LineIcon::Translate,
             SettingsSection::Tracking => LineIcon::Retry,
             // Never in the list of sections (its page opens from the add-on's row).
