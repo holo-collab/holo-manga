@@ -1070,15 +1070,15 @@ impl App {
                     }
                 }
                 Msg::Sharpened(holo_sharpen::Done::Page { key, index, w, h, rgba }) => {
-                    let wanted = self.state.settings.npu_upscale && self.state.reader.as_ref().is_some_and(|r| r.requested_pages.contains(&key));
+                    let wanted = self.state.settings.npu_upscale && self.state.reader.as_ref().is_some_and(|r| r.wants_page_key(&key));
                     log::info!("sharpened page {index}: {w}x{h}{}", if wanted { "" } else { " (not used: the page is no longer wanted)" });
                     if wanted {
                         if let Some(g) = self.gfx.as_mut() {
                             g.pages.set_reader_page(self.state.reader.as_ref().map(|r| r.page_key(r.current_page)));
-                            g.pages.upload_rgba(&g.gl, key, w, h, &rgba);
+                            g.pages.upload_rgba(&g.gl, key.clone(), w, h, &rgba);
                         }
                         if let Some(r) = self.state.reader.as_mut() {
-                            r.page_sizes.insert(index as usize, (w, h));
+                            r.record_page_size(&key, index as usize, w, h);
                         }
                     }
                 }
@@ -1468,13 +1468,16 @@ impl App {
             self.state.frame_clock.set_period(period);
             if self.state.needs_scroll_frame() && !self.stepped {
                 self.state.step_frame(target_ns);
+                self.state.flush_reader_progress(now as i64, &self.db);
                 self.stepped = true;
                 self.dirty = true;
             } else if !self.state.needs_scroll_frame() {
                 self.state.frame_clock.note_idle();
+                self.state.flush_reader_progress(now as i64, &self.db);
             }
         } else if !self.state.needs_scroll_frame() {
             self.state.frame_clock.note_idle();
+            self.state.flush_reader_progress(now as i64, &self.db);
         }
         if self.state.tick_indicator(now) {
             self.dirty = true;

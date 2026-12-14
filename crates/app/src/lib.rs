@@ -1460,14 +1460,14 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         && state
                             .reader
                             .as_ref()
-                            .is_some_and(|r| r.requested_pages.contains(&page_key));
+                            .is_some_and(|r| r.wants_page_key(&page_key));
                     if still_wanted {
                         if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
                             pp.set_reader_page(state.reader.as_ref().map(|r| r.page_key(r.current_page)));
-                            pp.upload_rgba(g.gl(), page_key, w, h, &rgba);
+                            pp.upload_rgba(g.gl(), page_key.clone(), w, h, &rgba);
                         }
                         if let Some(r) = state.reader.as_mut() {
-                            r.page_sizes.insert(page_index as usize, (w, h));
+                            r.record_page_size(&page_key, page_index as usize, w, h);
                         }
                         dirty = true;
                     }
@@ -1854,6 +1854,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 perf.phase(perf::Phase::Swap);
                 drew = true;
                 want_more = rend.wants_redraw() || smooth_moving || (moving_now && !vsync_ok);
+            }
+            if let Some(d) = db.as_ref() {
+                state.flush_reader_progress(now_ms(), d);
             }
             // Dispatch any cover / reader page fetches queued during draw_app immediately!
             flush_cmds(&mut state, activity.as_ref());

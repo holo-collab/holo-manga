@@ -233,6 +233,7 @@ impl AppState {
         self.scrub_from = None;
         if let Some(r) = self.reader.as_mut() {
             r.strip_vel = 0.0;
+            r.strip_pull_top = 0.0;
         }
     }
 }

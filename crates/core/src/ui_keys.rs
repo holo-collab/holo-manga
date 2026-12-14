@@ -193,7 +193,9 @@ impl AppState {
         if r.mode == ReaderMode::Webtoon {
             let step = self.height * 0.85;
             let max = r.strip_max_scroll.max(0.0);
+            let old_scroll = r.strip_scroll;
             r.strip_anchor = None;
+            r.strip_pull_top = 0.0;
             r.strip_scroll = match key {
                 Down | PageDown | Space | Right => r.strip_scroll + step,
                 Up | PageUp | Left => r.strip_scroll - step,
@@ -201,6 +203,17 @@ impl AppState {
                 End => max,
             }
             .clamp(0.0, max);
+            if matches!(key, Down | PageDown | Space | Right) {
+                let stalled_err = old_scroll >= max - 1.0
+                    && r.next_chapter.as_ref().is_some_and(|n| !n.loading && (n.error.is_some() || n.pages.is_empty()));
+                if stalled_err {
+                    self.retry_webtoon_next_chapter();
+                } else if self.maybe_promote_webtoon_next_chapter() {
+                    self.flush_reader_progress(now_ms, db);
+                } else {
+                    self.queue_reader_preloads();
+                }
+            }
             return true;
         }
         let last = r.pages.len() - 1;

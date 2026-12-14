@@ -197,8 +197,17 @@ impl AppState {
         r.pan_y = 0.0;
         // The strip is scrolled, not paged: have it open at the page that was showing.
         r.strip_scroll = 0.0;
+        r.strip_max_scroll = 0.0;
+        r.strip_vel = 0.0;
+        r.next_chapter = None;
+        r.strip_chapter_end_y = 0.0;
+        r.next_strip_start_y = None;
+        r.strip_pull_top = 0.0;
         r.strip_anchor = (mode == ReaderMode::Webtoon && r.current_page > 0).then_some(r.current_page);
         let manga_id = r.manga.id;
         let _ = db.set_manga_reader_mode(manga_id, Some(mode));
+        if mode == ReaderMode::Webtoon {
+            self.queue_reader_preloads();
+        }
     }
 }

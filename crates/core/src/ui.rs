@@ -1007,6 +1007,39 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (y, m, d)
 }
 
+pub(crate) fn format_page_key(source_id: i64, ch_url: &str, page_idx: usize, tl: bool) -> String {
+    format!("pg:{source_id}:{ch_url}:{page_idx}{}", if tl { ":tl" } else { "" })
+}
+
+/// Preloaded next chapter in `ReaderMode::Webtoon`, drawn directly under the current
+/// chapter's transition banner so scrolling continues seamlessly across chapters.
+#[derive(Clone, Debug, Default)]
+pub struct NextStripChapter {
+    pub chapter_idx: usize,
+    pub chapter_url: String,
+    pub loading: bool,
+    page_list_since: Option<u64>,
+    pub error: Option<String>,
+    pub raw_error: Option<String>,
+    pub pages: Vec<PageInfo>,
+    pub visible_page: usize,
+    pub page_sizes: HashMap<usize, (u32, u32)>,
+    pub requested_pages: HashSet<String>,
+    pub page_pending: HashMap<usize, u64>,
+    pub page_retry_at: HashMap<usize, u64>,
+    pub page_attempts: HashMap<usize, u8>,
+    pub page_reload_after: HashMap<usize, u64>,
+    pub page_progress: HashMap<usize, u8>,
+    pub page_errors: HashMap<usize, String>,
+}
+
+impl NextStripChapter {
+    pub fn page_key(&self, source_id: i64, page_idx: usize) -> String {
+        let tl = self.pages.get(page_idx).is_some_and(|p| p.url.contains("/.tl/"));
+        format_page_key(source_id, &self.chapter_url, page_idx, tl)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ReaderState {
     pub manga: MangaItem,
@@ -1051,6 +1084,18 @@ pub struct ReaderState {
     pub strip_anchor: Option<usize>,
     /// Paged past the last page: the card between chapters is showing.
     pub end_card: bool,
+    /// Webtoon mode: preloaded next chapter stitched directly below the transition footer.
+    pub next_chapter: Option<NextStripChapter>,
+    /// Webtoon mode: content Y where the current chapter's pages end (before the footer).
+    pub strip_chapter_end_y: f32,
+    /// Webtoon mode: content Y where the next chapter's pages begin (None if not stitched).
+    pub next_strip_start_y: Option<f32>,
+    /// Webtoon mode: top pull distance at `strip_scroll == 0` to open the previous chapter.
+    pub strip_pull_top: f32,
+    /// Chapters finished during continuous Webtoon scroll awaiting DB/tracker persistence.
+    pub pending_finished_chapters: Vec<usize>,
+    /// Current chapter progress needs DB/history persistence after seamless promotion.
+    pub pending_progress_save: bool,
 }
 
 impl ReaderState {
@@ -1062,7 +1107,29 @@ impl ReaderState {
         let ch_url = self.chapter().map(|c| c.url.as_str()).unwrap_or("");
         // A translated page must not reuse the original's remembered picture.
         let tl = self.pages.get(page_idx).is_some_and(|p| p.url.contains("/.tl/"));
-        format!("pg:{}:{}:{}{}", self.manga.source_id, ch_url, page_idx, if tl { ":tl" } else { "" })
+        format_page_key(self.manga.source_id, ch_url, page_idx, tl)
+    }
+
+    pub fn wants_page_key(&self, key: &str) -> bool {
+        self.requested_pages.contains(key)
+            || self.next_chapter.as_ref().is_some_and(|n| n.requested_pages.contains(key))
+    }
+
+    pub fn record_page_size(&mut self, key: &str, idx: usize, w: u32, h: u32) {
+        if self.pages.get(idx).is_some() && self.page_key(idx) == key {
+            self.page_sizes.insert(idx, (w, h));
+        } else if let Some(next) = self.next_chapter.as_mut() {
+            let sid = self.manga.source_id;
+            if next.pages.get(idx).is_some() && next.page_key(sid, idx) == key {
+                next.page_sizes.insert(idx, (w, h));
+            }
+        }
+    }
+
+    pub fn should_promote_webtoon_next(&self) -> bool {
+        let Some(start_y) = self.next_strip_start_y else { return false };
+        let ready = self.next_chapter.as_ref().is_some_and(|n| !n.loading && n.error.is_none() && !n.pages.is_empty());
+        self.mode == ReaderMode::Webtoon && ready && self.strip_scroll + 0.5 >= start_y
     }
 }
 
@@ -6700,6 +6767,12 @@ impl AppState {
             auto_webtoon: auto && mode != ReaderMode::Webtoon,
             strip_anchor: None,
             end_card: false,
+            next_chapter: None,
+            strip_chapter_end_y: 0.0,
+            next_strip_start_y: None,
+            strip_pull_top: 0.0,
+            pending_finished_chapters: Vec::new(),
+            pending_progress_save: false,
         });
         self.push_screen(Screen::Reader);
         if self.settings.keep_screen_on {
@@ -7027,7 +7100,33 @@ impl AppState {
                 && (r.mode == ReaderMode::DualPage || (self.settings.auto_dual_page && self.is_unfolded_wide()))
         });
         let Some(r) = self.reader.as_mut() else { return };
-        if r.manga.source_id != source_id || r.chapter().map(|c| c.url.as_str()) != Some(chapter_url) {
+        if r.manga.source_id != source_id {
+            return;
+        }
+        let is_current = r.chapter().map(|c| c.url.as_str()) == Some(chapter_url);
+        let is_next = !is_current && r.next_chapter.as_ref().is_some_and(|n| n.chapter_url == chapter_url);
+        if !is_current && !is_next {
+            return;
+        }
+        if is_next {
+            let site_err = error.as_ref().map(|e| self.site_error(source_id, e.clone()));
+            let Some(r) = self.reader.as_mut() else { return };
+            let Some(next) = r.next_chapter.as_mut().filter(|n| n.chapter_url == chapter_url) else { return };
+            next.loading = false;
+            next.page_list_since = None;
+            next.pages = pages;
+            next.raw_error = error;
+            next.error = site_err;
+            next.requested_pages.clear();
+            next.page_pending.clear();
+            next.page_retry_at.clear();
+            next.page_attempts.clear();
+            next.page_reload_after.clear();
+            next.page_sizes.clear();
+            next.page_progress.clear();
+            next.page_errors.clear();
+            next.visible_page = 0;
+            self.queue_next_chapter_preloads();
             return;
         }
         if let Some(raw) = error.as_deref() {
@@ -7059,9 +7158,163 @@ impl AppState {
         r.page_sizes.clear();
         r.page_progress.clear();
         r.page_errors.clear();
+        r.next_chapter = None;
+        r.strip_chapter_end_y = 0.0;
+        r.next_strip_start_y = None;
+        r.strip_pull_top = 0.0;
         r.strip_anchor = (r.mode == ReaderMode::Webtoon && r.current_page > 0).then_some(r.current_page);
         self.save_reader_progress(now_ms, db);
         self.queue_reader_preloads();
+    }
+
+    pub(crate) fn ensure_webtoon_next_chapter(&mut self) {
+        let cmd = {
+            let Some(r) = self.reader.as_mut() else { return };
+            if r.mode != ReaderMode::Webtoon || r.pages.is_empty() {
+                return;
+            }
+            let Some(next_idx) = r.chapter_idx.checked_sub(1) else {
+                r.next_chapter = None;
+                return;
+            };
+            if r.next_chapter.as_ref().is_some_and(|n| n.chapter_idx == next_idx) {
+                return;
+            }
+            let near_end = r.current_page + 6 >= r.pages.len()
+                || (r.strip_chapter_end_y > 0.0 && r.strip_scroll + self.height * 2.5 >= r.strip_chapter_end_y);
+            if !near_end {
+                return;
+            }
+            let ch = &r.chapters[next_idx];
+            let next_url = ch.url.clone();
+            let dl_path = ch.downloaded_path.clone();
+            let next_id = ch.id;
+            let source_id = r.manga.source_id;
+            r.next_chapter = Some(NextStripChapter {
+                chapter_idx: next_idx,
+                chapter_url: next_url.clone(),
+                loading: true,
+                page_list_since: Some(self.clock_ms),
+                ..Default::default()
+            });
+            if self.read_from_download(next_id, &dl_path) {
+                self.downloaded_pages_cmd(source_id, next_url, dl_path)
+            } else {
+                AppCmd::FetchPageList { source_id, chapter_url: next_url }
+            }
+        };
+        self.cmds.push(cmd);
+    }
+
+    pub(crate) fn retry_webtoon_next_chapter(&mut self) {
+        let cmd = {
+            let Some(r) = self.reader.as_mut() else { return };
+            let Some(next_idx) = r.chapter_idx.checked_sub(1) else { return };
+            let ch = &r.chapters[next_idx];
+            let next_url = ch.url.clone();
+            let dl_path = ch.downloaded_path.clone();
+            let next_id = ch.id;
+            let source_id = r.manga.source_id;
+            if let Some(raw) = r.next_chapter.as_ref().and_then(|n| n.raw_error.clone()) {
+                let cmd = AppCmd::FetchPageList { source_id, chapter_url: next_url.clone() };
+                if self.capture_browser_check(&raw, cmd) {
+                    return;
+                }
+            }
+            let Some(r) = self.reader.as_mut() else { return };
+            r.next_chapter = Some(NextStripChapter {
+                chapter_idx: next_idx,
+                chapter_url: next_url.clone(),
+                loading: true,
+                page_list_since: Some(self.clock_ms),
+                ..Default::default()
+            });
+            if self.read_from_download(next_id, &dl_path) {
+                self.downloaded_pages_cmd(source_id, next_url, dl_path)
+            } else {
+                AppCmd::FetchPageList { source_id, chapter_url: next_url }
+            }
+        };
+        self.cmds.push(cmd);
+    }
+
+    pub fn queue_next_chapter_preloads(&mut self) {
+        let Some(r) = self.reader.as_mut() else { return };
+        if r.mode != ReaderMode::Webtoon {
+            return;
+        }
+        let source_id = r.manga.source_id;
+        let near_boundary = r.current_page + 4 >= r.pages.len()
+            || (r.strip_chapter_end_y > 0.0 && r.strip_scroll + self.height * 2.0 >= r.strip_chapter_end_y);
+        let Some(next) = r.next_chapter.as_mut() else { return };
+        if next.loading || next.error.is_some() || next.pages.is_empty() {
+            return;
+        }
+        let cur = next.visible_page.min(next.pages.len() - 1);
+        let lo = if near_boundary { cur.saturating_sub(2) } else { 0 };
+        let hi = if near_boundary { (cur + 5).min(next.pages.len() - 1) } else { 2.min(next.pages.len() - 1) };
+        let mut to_fetch = Vec::new();
+        for idx in std::iter::once(cur).chain(lo..=hi).filter(|idx| *idx < next.pages.len()) {
+            let key = next.page_key(source_id, idx);
+            if !next.page_errors.contains_key(&idx) && !next.page_retry_at.contains_key(&idx) && next.requested_pages.insert(key.clone()) {
+                next.page_pending.insert(idx, self.clock_ms);
+                *next.page_attempts.entry(idx).or_default() += 1;
+                let p = &next.pages[idx];
+                to_fetch.push(AppCmd::FetchPageImage {
+                    source_id,
+                    page_key: key,
+                    page_index: idx as i32,
+                    page_url: p.url.clone(),
+                    image_url: p.image_url.clone(),
+                });
+            }
+        }
+        self.cmds.extend(to_fetch);
+    }
+
+    pub(crate) fn maybe_promote_webtoon_next_chapter(&mut self) -> bool {
+        let Some(r) = self.reader.as_mut() else { return false };
+        if !r.should_promote_webtoon_next() {
+            return false;
+        }
+        let start_y = r.next_strip_start_y.unwrap_or(0.0);
+        let Some(next) = r.next_chapter.take() else { return false };
+        let finished_idx = r.chapter_idx;
+        let finished_len = r.pages.len();
+        if let Some(ch) = r.chapters.get_mut(finished_idx) {
+            ch.last_page_read = (finished_len as i32 - 1).max(0);
+            if finished_len > 0 {
+                ch.total_pages = finished_len as i32;
+            }
+        }
+        r.pending_finished_chapters.push(finished_idx);
+        r.pending_progress_save = true;
+
+        r.chapter_idx = next.chapter_idx;
+        r.current_page = next.visible_page.min(next.pages.len().saturating_sub(1));
+        r.end_card = false;
+        r.open_at_end = false;
+        r.pages = next.pages;
+        r.page_sizes = next.page_sizes;
+        r.requested_pages = next.requested_pages;
+        r.page_pending = next.page_pending;
+        r.page_retry_at = next.page_retry_at;
+        r.page_attempts = next.page_attempts;
+        r.page_reload_after = next.page_reload_after;
+        r.page_progress = next.page_progress;
+        r.page_errors = next.page_errors;
+        r.strip_scroll = (r.strip_scroll - start_y).max(0.0);
+        r.strip_max_scroll = (r.strip_max_scroll - start_y).max(0.0);
+        r.strip_chapter_end_y = 0.0;
+        r.next_strip_start_y = None;
+        r.strip_anchor = None;
+        r.loading_pages = false;
+        r.page_list_since = None;
+        r.error = None;
+        let next_name = r.chapters.get(r.chapter_idx).map(|c| c.name.clone()).unwrap_or_default();
+        self.toast(next_name);
+        self.queue_reader_preloads();
+        true
     }
 
     pub fn queue_reader_preloads(&mut self) {
@@ -7090,6 +7343,8 @@ impl AppState {
             }
         }
         self.cmds.extend(to_fetch);
+        self.ensure_webtoon_next_chapter();
+        self.queue_next_chapter_preloads();
     }
 
     /// Reconcile remembered successes with the renderer's bounded picture cache.
@@ -7107,6 +7362,21 @@ impl AppState {
                 r.page_reload_after.insert(idx, self.clock_ms.saturating_add(PAGE_PICTURE_RELOAD_INTERVAL_MS));
             }
         }
+        if r.mode == ReaderMode::Webtoon {
+            let sid = r.manga.source_id;
+            if let Some(next) = r.next_chapter.as_mut().filter(|n| !n.pages.is_empty()) {
+                let n_idx = next.visible_page.min(next.pages.len() - 1);
+                if !next.page_pending.contains_key(&n_idx)
+                    && next.page_reload_after.get(&n_idx).is_none_or(|at| self.clock_ms >= *at)
+                {
+                    let key = next.page_key(sid, n_idx);
+                    if next.requested_pages.contains(&key) && !has(&key) {
+                        next.requested_pages.remove(&key);
+                        next.page_reload_after.insert(n_idx, self.clock_ms.saturating_add(PAGE_PICTURE_RELOAD_INTERVAL_MS));
+                    }
+                }
+            }
+        }
         self.queue_reader_preloads();
     }
 
@@ -7118,13 +7388,36 @@ impl AppState {
             r.error = Some("The chapter took too long to load".into());
             return true;
         }
-        let expired: Vec<_> = r.page_pending.iter()
+        let mut changed = false;
+        if let Some(next) = r.next_chapter.as_mut()
+            && next.loading
+            && next.page_list_since.is_some_and(|at| now.saturating_sub(at) >= PAGE_REQUEST_TIMEOUT_MS)
+        {
+            next.loading = false;
+            next.page_list_since = None;
+            next.error = Some("The chapter took too long to load".into());
+            changed = true;
+        }
+        let mut expired: Vec<_> = r.page_pending.iter()
             .filter(|(_, since)| now.saturating_sub(**since) >= PAGE_REQUEST_TIMEOUT_MS)
             .map(|(idx, _)| (*idx, r.page_key(*idx))).collect();
-        let mut changed = !expired.is_empty();
+        if let Some(next) = r.next_chapter.as_ref() {
+            let sid = r.manga.source_id;
+            expired.extend(
+                next.page_pending.iter()
+                    .filter(|(_, since)| now.saturating_sub(**since) >= PAGE_REQUEST_TIMEOUT_MS)
+                    .map(|(idx, _)| (*idx, next.page_key(sid, *idx))),
+            );
+        }
+        changed |= !expired.is_empty();
         let reloads = r.page_reload_after.len();
         r.page_reload_after.retain(|_, at| now < *at);
         changed |= reloads != r.page_reload_after.len();
+        if let Some(next) = r.next_chapter.as_mut() {
+            let n_reloads = next.page_reload_after.len();
+            next.page_reload_after.retain(|_, at| now < *at);
+            changed |= n_reloads != next.page_reload_after.len();
+        }
         for (idx, key) in expired {
             self.page_failed_outcome(&key, idx as i32, "The page took too long to load".into(), "timeout", now);
         }
@@ -7136,23 +7429,52 @@ impl AppState {
             r.page_errors.remove(&idx);
             changed = true;
         }
+        if let Some(next) = r.next_chapter.as_mut() {
+            let n_ready: Vec<_> = next.page_retry_at.iter().filter(|(_, at)| now >= **at).map(|(idx, _)| *idx).collect();
+            for idx in n_ready {
+                next.page_retry_at.remove(&idx);
+                next.page_errors.remove(&idx);
+                changed = true;
+            }
+        }
         if changed { self.queue_reader_preloads(); }
         changed
     }
 
-    /// The open reader's page for `page_key`, if the key is for the chapter shown now.
-    fn reader_page_for(&mut self, page_key: &str, page_index: i32) -> Option<(&mut ReaderState, usize)> {
-        let r = self.reader.as_mut()?;
+    /// Which chapter inside the open reader owns `(page_key, page_index)`:
+    /// `Ok(idx)` for current chapter, `Err(idx)` for preloaded `next_chapter`.
+    fn reader_target_for(&self, page_key: &str, page_index: i32) -> Option<Result<usize, usize>> {
+        let r = self.reader.as_ref()?;
         let idx = usize::try_from(page_index).ok()?;
-        (idx < r.pages.len() && r.page_key(idx) == page_key).then_some((r, idx))
+        if idx < r.pages.len() && r.page_key(idx) == page_key {
+            return Some(Ok(idx));
+        }
+        let next = r.next_chapter.as_ref()?;
+        if idx < next.pages.len() && next.page_key(r.manga.source_id, idx) == page_key {
+            return Some(Err(idx));
+        }
+        None
     }
 
     /// A page's size is known. Records it, and while watching for a webtoon,
     /// switches to webtoon mode (and remembers it for the manga) when the
     /// pages turn out to be long strips. Gives up after six pages.
     pub fn on_page_size(&mut self, page_key: &str, page_index: i32, w: u32, h: u32, db: &MangaDb) {
-        let Some((r, idx)) = self.reader_page_for(page_key, page_index) else { return };
-        r.page_sizes.insert(idx, (w, h));
+        let Some(target) = self.reader_target_for(page_key, page_index) else { return };
+        let Some(r) = self.reader.as_mut() else { return };
+        let idx = match target {
+            Ok(idx) => {
+                r.page_sizes.insert(idx, (w, h));
+                idx
+            }
+            Err(idx) => {
+                if let Some(next) = r.next_chapter.as_mut() {
+                    next.page_sizes.insert(idx, (w, h));
+                }
+                return;
+            }
+        };
+        let _ = idx;
         if !r.auto_webtoon || r.mode == ReaderMode::Webtoon {
             return;
         }
@@ -7168,26 +7490,42 @@ impl AppState {
             let id = r.manga.id;
             let _ = db.set_manga_reader_mode(id, Some(ReaderMode::Webtoon));
             self.toast(self.tr("Webtoon mode"));
+            self.queue_reader_preloads();
         } else if r.page_sizes.len() >= 6 {
             r.auto_webtoon = false;
         }
     }
 
     pub fn on_page_progress(&mut self, page_key: &str, page_index: i32, percent: i32) {
-        if let Some((r, idx)) = self.reader_page_for(page_key, page_index) {
-            r.page_progress.insert(idx, percent.clamp(0, 100) as u8);
+        let Some(target) = self.reader_target_for(page_key, page_index) else { return };
+        let Some(r) = self.reader.as_mut() else { return };
+        let pct = percent.clamp(0, 100) as u8;
+        match target {
+            Ok(idx) => { r.page_progress.insert(idx, pct); }
+            Err(idx) => if let Some(next) = r.next_chapter.as_mut() { next.page_progress.insert(idx, pct); }
         }
     }
 
     /// The page arrived (or was handed to the screen): no more progress to show.
     pub fn on_page_arrived(&mut self, page_key: &str, page_index: i32) {
         log::info!("page {page_index} success");
-        if let Some((r, idx)) = self.reader_page_for(page_key, page_index) {
-            r.page_progress.remove(&idx);
-            r.page_errors.remove(&idx);
-            r.page_pending.remove(&idx);
-            r.page_retry_at.remove(&idx);
-            r.page_attempts.remove(&idx);
+        let Some(target) = self.reader_target_for(page_key, page_index) else { return };
+        let Some(r) = self.reader.as_mut() else { return };
+        match target {
+            Ok(idx) => {
+                r.page_progress.remove(&idx);
+                r.page_errors.remove(&idx);
+                r.page_pending.remove(&idx);
+                r.page_retry_at.remove(&idx);
+                r.page_attempts.remove(&idx);
+            }
+            Err(idx) => if let Some(next) = r.next_chapter.as_mut() {
+                next.page_progress.remove(&idx);
+                next.page_errors.remove(&idx);
+                next.page_pending.remove(&idx);
+                next.page_retry_at.remove(&idx);
+                next.page_attempts.remove(&idx);
+            }
         }
     }
 
@@ -7197,25 +7535,42 @@ impl AppState {
 
     fn page_failed_outcome(&mut self, page_key: &str, page_index: i32, error: String, kind: &str, now: u64) {
         log::info!("page {page_index} {kind}");
-        if let Some((r, idx)) = self.reader_page_for(page_key, page_index) {
-            // A delayed failure must not replace a picture that has already arrived.
-            if !r.page_pending.contains_key(&idx) && r.requested_pages.contains(page_key) { return; }
-        }
-        if let Some((r, idx)) = self.reader_page_for(page_key, page_index) {
-            if let Some(page) = r.pages.get(idx) {
-                let retry = AppCmd::FetchPageImage { source_id: r.manga.source_id, page_key: page_key.into(), page_index, page_url: page.url.clone(), image_url: page.image_url.clone() };
-                if self.capture_browser_check(&error, retry) { return; }
+        let Some(target) = self.reader_target_for(page_key, page_index) else { return };
+        match target {
+            Ok(idx) => {
+                if let Some(r) = self.reader.as_mut() {
+                    // A delayed failure must not replace a picture that has already arrived.
+                    if !r.page_pending.contains_key(&idx) && r.requested_pages.contains(page_key) { return; }
+                    if let Some(page) = r.pages.get(idx) {
+                        let retry = AppCmd::FetchPageImage { source_id: r.manga.source_id, page_key: page_key.into(), page_index, page_url: page.url.clone(), image_url: page.image_url.clone() };
+                        if self.capture_browser_check(&error, retry) { return; }
+                    }
+                }
+                if let Some(r) = self.reader.as_mut() {
+                    r.page_progress.remove(&idx);
+                    r.requested_pages.remove(page_key);
+                    r.page_pending.remove(&idx);
+                    let attempts = r.page_attempts.get(&idx).copied().unwrap_or(1);
+                    if attempts < PAGE_MAX_ATTEMPTS {
+                        r.page_retry_at.insert(idx, now.saturating_add(1_000 << attempts));
+                    } else {
+                        r.page_errors.insert(idx, if error.is_empty() { "Couldn't load this page".into() } else { error });
+                    }
+                }
             }
-        }
-        if let Some((r, idx)) = self.reader_page_for(page_key, page_index) {
-            r.page_progress.remove(&idx);
-            r.requested_pages.remove(page_key);
-            r.page_pending.remove(&idx);
-            let attempts = r.page_attempts.get(&idx).copied().unwrap_or(1);
-            if attempts < PAGE_MAX_ATTEMPTS {
-                r.page_retry_at.insert(idx, now.saturating_add(1_000 << attempts));
-            } else {
-                r.page_errors.insert(idx, if error.is_empty() { "Couldn't load this page".into() } else { error });
+            Err(idx) => {
+                if let Some(next) = self.reader.as_mut().and_then(|r| r.next_chapter.as_mut()) {
+                    if !next.page_pending.contains_key(&idx) && next.requested_pages.contains(page_key) { return; }
+                    next.page_progress.remove(&idx);
+                    next.requested_pages.remove(page_key);
+                    next.page_pending.remove(&idx);
+                    let attempts = next.page_attempts.get(&idx).copied().unwrap_or(1);
+                    if attempts < PAGE_MAX_ATTEMPTS {
+                        next.page_retry_at.insert(idx, now.saturating_add(1_000 << attempts));
+                    } else {
+                        next.page_errors.insert(idx, if error.is_empty() { "Couldn't load this page".into() } else { error });
+                    }
+                }
             }
         }
     }
@@ -7288,36 +7643,77 @@ impl AppState {
     }
 
     pub fn save_reader_progress(&mut self, now_ms: i64, db: &MangaDb) {
+        self.flush_reader_progress_internal(true, now_ms, db);
+    }
+
+    pub fn needs_reader_progress_flush(&self) -> bool {
+        self.reader.as_ref().is_some_and(|r| r.pending_progress_save || !r.pending_finished_chapters.is_empty())
+    }
+
+    pub fn flush_reader_progress(&mut self, now_ms: i64, db: &MangaDb) {
+        if self.needs_reader_progress_flush() {
+            self.flush_reader_progress_internal(false, now_ms, db);
+        }
+    }
+
+    fn flush_reader_progress_internal(&mut self, save_current_always: bool, now_ms: i64, db: &MangaDb) {
         let tracking = self.tracking_on();
-        let Some(r) = self.reader.as_mut() else { return };
-        if self.settings.incognito_mode && !r.manga.is_private {
-            return;
-        }
-        let record_history = !r.manga.is_private && !self.settings.incognito_mode;
-        let total = r.pages.len() as i32;
-        let cur = r.current_page as i32;
-        let mark_read = total > 0 && cur >= total - 1;
-        let mut finished: Option<(MangaItem, f32)> = None;
-        let mut read_id: Option<i64> = None;
-        if let Some(ch) = r.chapters.get_mut(r.chapter_idx) {
-            ch.last_page_read = cur;
-            if total > 0 {
-                ch.total_pages = total;
+        let (finished_list, save_cur) = {
+            let Some(r) = self.reader.as_mut() else { return };
+            if self.settings.incognito_mode && !r.manga.is_private {
+                r.pending_finished_chapters.clear();
+                r.pending_progress_save = false;
+                return;
             }
-            if mark_read {
-                // Tracking hears of a chapter only when it turns from unread to read.
-                if !ch.read && tracking {
-                    finished = Some((r.manga.clone(), Self::tracking_number(ch)));
+            let fin = std::mem::take(&mut r.pending_finished_chapters);
+            let cur = std::mem::take(&mut r.pending_progress_save) || save_current_always;
+            (fin, cur)
+        };
+        let record_history = {
+            let Some(r) = self.reader.as_ref() else { return };
+            !r.manga.is_private && !self.settings.incognito_mode
+        };
+        let mut tracked: Vec<(MangaItem, f32)> = Vec::new();
+        let mut read_ids: Vec<i64> = Vec::new();
+        if let Some(r) = self.reader.as_mut() {
+            for idx in finished_list {
+                if let Some(ch) = r.chapters.get_mut(idx) {
+                    let total = ch.total_pages.max(1);
+                    let cur = (total - 1).max(0);
+                    ch.last_page_read = cur;
+                    if !ch.read && tracking {
+                        tracked.push((r.manga.clone(), Self::tracking_number(ch)));
+                    }
+                    ch.read = true;
+                    read_ids.push(ch.id);
+                    let _ = db.update_chapter_progress(ch.id, r.manga.id, cur, total, true, now_ms, record_history);
                 }
-                ch.read = true;
-                read_id = Some(ch.id);
             }
-            let _ = db.update_chapter_progress(ch.id, r.manga.id, cur, total, mark_read, now_ms, record_history);
+            if save_cur {
+                let total = r.pages.len() as i32;
+                let cur = r.current_page as i32;
+                let mark_read = total > 0 && cur >= total - 1;
+                if let Some(ch) = r.chapters.get_mut(r.chapter_idx) {
+                    ch.last_page_read = cur;
+                    if total > 0 {
+                        ch.total_pages = total;
+                    }
+                    if mark_read {
+                        // Tracking hears of a chapter only when it turns from unread to read.
+                        if !ch.read && tracking {
+                            tracked.push((r.manga.clone(), Self::tracking_number(ch)));
+                        }
+                        ch.read = true;
+                        read_ids.push(ch.id);
+                    }
+                    let _ = db.update_chapter_progress(ch.id, r.manga.id, cur, total, mark_read, now_ms, record_history);
+                }
+            }
         }
-        if let Some((m, number)) = finished {
+        for (m, number) in tracked {
             self.tracking_read(&m, number, db);
         }
-        if let Some(id) = read_id {
+        for id in read_ids {
             self.mark_update_rows_read(id);
         }
     }
@@ -7426,6 +7822,12 @@ impl AppState {
             r.pan_y = 0.0;
             r.page_drag_x = 0.0;
             r.strip_scroll = 0.0;
+            r.strip_max_scroll = 0.0;
+            r.strip_vel = 0.0;
+            r.next_chapter = None;
+            r.strip_chapter_end_y = 0.0;
+            r.next_strip_start_y = None;
+            r.strip_pull_top = 0.0;
             r.loading_pages = true;
             r.page_list_since = Some(self.clock_ms);
             r.error = None;
@@ -7721,7 +8123,7 @@ impl AppState {
             return true;
         }
         if let Some(r) = self.reader.as_ref() {
-            if r.mode == ReaderMode::Webtoon && r.strip_vel.abs() > 12.0 {
+            if r.mode == ReaderMode::Webtoon && (r.strip_vel.abs() > 12.0 || r.should_promote_webtoon_next()) {
                 return true;
             }
             if !self.touch.active && r.page_drag_x.abs() > 0.8 {
@@ -7810,6 +8212,10 @@ impl AppState {
             } else if !self.touch.active {
                 r.strip_vel = 0.0;
             }
+            if !self.touch.active {
+                r.strip_pull_top = 0.0;
+            }
+            let _ = self.maybe_promote_webtoon_next_chapter();
             return;
         }
         if self.title_left_fling.abs() > 14.0 && !self.touch.active {
@@ -8073,6 +8479,7 @@ impl AppState {
                 self.lib_pull_armed = self.scroll_y <= 0.0;
                 if let Some(r) = self.reader.as_mut() {
                     r.strip_anchor = None;
+                    r.strip_pull_top = 0.0;
                 }
                 self.touch.start_x = x;
                 self.touch.start_y = y;
@@ -8221,7 +8628,19 @@ impl AppState {
                                 r.pan_y += dy;
                             }
                         } else if r.mode == ReaderMode::Webtoon {
-                            r.strip_scroll = (r.strip_scroll - dy).clamp(0.0, r.strip_max_scroll.max(0.0));
+                            if r.strip_scroll <= 0.5 && dy > 0.0 && r.chapter_idx + 1 < r.chapters.len() && self.touch.moved {
+                                r.strip_scroll = 0.0;
+                                r.strip_pull_top = (r.strip_pull_top + dy * 0.5).clamp(0.0, 140.0 * self.density);
+                            } else if r.strip_pull_top > 0.0 && dy < 0.0 {
+                                let eat = (-dy).min(r.strip_pull_top);
+                                r.strip_pull_top -= eat;
+                                let rem = dy + eat;
+                                if rem < 0.0 {
+                                    r.strip_scroll = (r.strip_scroll - rem).clamp(0.0, r.strip_max_scroll.max(0.0));
+                                }
+                            } else {
+                                r.strip_scroll = (r.strip_scroll - dy).clamp(0.0, r.strip_max_scroll.max(0.0));
+                            }
                         } else if self.touch.moved && !self.edge_down {
                             // 1:1 live horizontal page drag under the finger, with gentle rubber-band resistance at edges!
                             let mut raw = (x - self.touch.start_x).clamp(-self.width, self.width);
@@ -8241,6 +8660,9 @@ impl AppState {
                     }
                     if zoomed_pan {
                         self.clamp_reader_pan();
+                    }
+                    if self.maybe_promote_webtoon_next_chapter() {
+                        self.flush_reader_progress(now_ms as i64, db);
                     }
                 } else if self.touch.moved && self.media_swipe_move(x, y) {
                     // A sideways swipe on the Library: the page stays put under the finger.
@@ -8369,6 +8791,7 @@ impl AppState {
                                 None
                             }
                         });
+                        let pull_thresh = self.pull_threshold();
                         if let Some((delta, prev_drag)) = flip {
                             let step_w = self.width + 16.0 * self.density;
                             if self.reader_step_page(delta, now_ms as i64, db) {
@@ -8383,7 +8806,17 @@ impl AppState {
                             }
                         } else if let Some(r) = self.reader.as_mut() {
                             if r.mode == ReaderMode::Webtoon && r.zoom <= 1.01 {
+                                let pull_top = std::mem::take(&mut r.strip_pull_top);
+                                if pull_top >= pull_thresh {
+                                    r.strip_vel = 0.0;
+                                    self.reader_switch_chapter_at(1, true, now_ms as i64, db);
+                                    return;
+                                }
                                 r.strip_vel = fling_after(self.touch.vel_y, self.touch.prev_fling_vel, self.density);
+                                let _ = self.maybe_promote_webtoon_next_chapter();
+                                self.flush_reader_progress(now_ms as i64, db);
+                            } else {
+                                r.strip_pull_top = 0.0;
                             }
                         }
                     } else if self.search_row_sideways == Some(true) || strip_slid || self.touch_on_settings_list(self.touch.start_x) {
@@ -10489,6 +10922,9 @@ impl AppState {
         if self.chapter_card_tap(x, y, now_ms as i64, db) {
             return;
         }
+        if self.webtoon_footer_tap(x, y, db) {
+            return;
+        }
 
         // A chapter that would not load: Retry asks for it again.
         if self.reader_chapter_failure().is_some_and(|f| f.retry) && self.reader_retry_rect().contains(x, y) {
@@ -11619,7 +12055,7 @@ mod ui_updates;
 pub use ui_updates::{ago_words, UpdButton, UpdCell, UpdGlyph, UpdRowParts};
 #[path = "ui_chapter_card.rs"]
 mod ui_chapter_card;
-pub use ui_chapter_card::{CardButton, ChapterCard};
+pub use ui_chapter_card::{CardButton, ChapterCard, WebtoonFooter, WebtoonFooterButton, WebtoonNextState};
 #[path = "ui_pressed.rs"]
 mod ui_pressed;
 #[path = "big.rs"]

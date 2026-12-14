@@ -1783,14 +1783,14 @@ impl App {
                 }
             }
             Msg::Sharpened(sharpen::Done::Page { key, index, w, h, rgba }) => {
-                let wanted = st.settings.npu_upscale && st.reader.as_ref().is_some_and(|r| r.requested_pages.contains(&key));
+                let wanted = st.settings.npu_upscale && st.reader.as_ref().is_some_and(|r| r.wants_page_key(&key));
                 if wanted {
                     if let Some(g) = self.gfx.as_mut() {
                         g.pages.set_reader_page(st.reader.as_ref().map(|r| r.page_key(r.current_page)));
-                        g.pages.upload_rgba(&g.gl, key, w, h, &rgba);
+                        g.pages.upload_rgba(&g.gl, key.clone(), w, h, &rgba);
                     }
                     if let Some(r) = st.reader.as_mut() {
-                        r.page_sizes.insert(index as usize, (w, h));
+                        r.record_page_size(&key, index as usize, w, h);
                     }
                 }
             }
@@ -2827,10 +2827,12 @@ impl ApplicationHandler<Msg> for App {
                 }
             }
             self.state.step_scroll_locked(self.clock0.elapsed().as_nanos() as i64);
+            self.state.flush_reader_progress(now as i64, &self.db);
             self.stepped = true;
             self.dirty = true;
         } else if !self.state.needs_scroll_frame() {
             self.state.frame_clock.note_idle();
+            self.state.flush_reader_progress(now as i64, &self.db);
         }
         // A shown indicator turns a step at a time when nothing else moves.
         if self.state.tick_indicator(now) {

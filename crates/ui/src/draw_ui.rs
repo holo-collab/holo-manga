@@ -1561,6 +1561,225 @@ fn draw_chapter_card(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     }
 }
 
+/// Shared chapter-summary text block used by both `draw_chapter_card` and `draw_webtoon_footer`.
+fn draw_webtoon_footer(
+    gl: &manga_platform::Gl,
+    r: &mut Renderer,
+    batch: &mut Batch,
+    st: &mut AppState,
+    footer: &manga_core::ui::WebtoonFooter,
+    top_y: f32,
+    phase: f32,
+) {
+    let pal = crate::palette::reader_content_palette(st);
+    let d = st.density;
+    let w = st.width;
+    let footer_h = st.webtoon_footer_height(footer);
+    batch.rect(Rect::new(0.0, top_y, w, footer_h), Rgba::hex(0x000000), 0.0);
+    let col_w = (w - 64.0 * d).min(420.0 * d);
+    let center = |r: &mut Renderer, text: &str, size: f32, weight: Weight| -> f32 {
+        let tw = r.measure(text, size, col_w, weight);
+        (w - tw) * 0.5
+    };
+    let mut y = top_y + 34.0 * d;
+    let lbl = st.tr("Finished");
+    let x = center(r, lbl, pal.px(Role::SectionLabel, d), pal.weight(Role::SectionLabel));
+    r.text(gl, batch, lbl, x, y, pal.px(Role::SectionLabel, d), col_w, Rgba::hex(pal.sub), pal.weight(Role::SectionLabel));
+    y += 26.0 * d;
+    let x = center(r, &footer.finished, pal.px(Role::Heading, d), pal.weight(Role::Heading));
+    r.text(gl, batch, &footer.finished, x.max((w - col_w) * 0.5), y, pal.px(Role::Heading, d), col_w, Rgba::hex(pal.text), pal.weight(Role::Heading));
+    y += 38.0 * d;
+    let (next_lbl, next_name) = match footer.next.as_deref() {
+        Some(n) => (st.tr("Next"), n.to_string()),
+        None => (st.tr("That was the last chapter"), st.tr("You're all caught up").to_string()),
+    };
+    let x = center(r, next_lbl, pal.px(Role::SectionLabel, d), pal.weight(Role::SectionLabel));
+    r.text(gl, batch, next_lbl, x, y, pal.px(Role::SectionLabel, d), col_w, Rgba::hex(pal.sub), pal.weight(Role::SectionLabel));
+    y += 24.0 * d;
+    let x = center(r, &next_name, pal.px(Role::Heading, d), pal.weight(Role::Heading));
+    r.text(gl, batch, &next_name, x.max((w - col_w) * 0.5), y, pal.px(Role::Heading, d), col_w, Rgba::hex(pal.accent), pal.weight(Role::Heading));
+    if let Some(gap) = footer.gap.as_deref() {
+        y += 26.0 * d;
+        let x = center(r, gap, pal.px(Role::RowDesc, d), pal.weight(Role::RowDesc));
+        r.text(gl, batch, gap, x.max((w - col_w) * 0.5), y, pal.px(Role::RowDesc, d), col_w, Rgba::hex(pal.warn_text), pal.weight(Role::RowDesc));
+    }
+    match &footer.state {
+        manga_core::ui::WebtoonNextState::Loading => {
+            y += 34.0 * d;
+            let loading_lbl = st.tr("Loading chapter...").to_string();
+            draw_wait_label(gl, r, batch, &pal, &mut st.indicator_drawn, phase, d, w * 0.5, y, &loading_lbl, col_w);
+        }
+        manga_core::ui::WebtoonNextState::Error(msg) => {
+            y += 28.0 * d;
+            let ink = if pal.round { Rgba::hex(pal.error_text) } else { Rgba::hex(0xFF4444) };
+            let lines = wrap_lines(r, msg, pal.px(Role::RowDesc, d), col_w, 2, Weight::Regular);
+            for (i, line) in lines.iter().enumerate() {
+                let lw = r.measure(line, pal.px(Role::RowDesc, d), col_w, Weight::Regular);
+                r.text(gl, batch, line, (w - lw) * 0.5, y + i as f32 * 18.0 * d, pal.px(Role::RowDesc, d), col_w, ink, Weight::Regular);
+            }
+        }
+        _ => {}
+    }
+    for (b, kind) in st.webtoon_footer_buttons(footer, top_y) {
+        let (lbl, k) = match kind {
+            manga_core::ui::WebtoonFooterButton::RetryNext => (st.tr("Retry"), ButtonKind::Tinted),
+            manga_core::ui::WebtoonFooterButton::AddToLibrary => (st.tr("Add this series to my library"), ButtonKind::Tinted),
+        };
+        crate::parts::draw_button(gl, r, batch, &pal, d, b, lbl, k, false);
+    }
+}
+
+fn draw_webtoon_strip(
+    gl: &manga_platform::Gl,
+    r: &mut Renderer,
+    page_pass: &mut PagePass,
+    batch: &mut Batch,
+    st: &mut AppState,
+    wait_pal: &Palette,
+    screen_u: (u32, u32),
+    retry_rect: Rect,
+    phase: f32,
+    retry_label: &str,
+    page_error_template: &str,
+    page_label_template: &str,
+) {
+    let d = st.density;
+    let w = st.width;
+    let h = st.height;
+    let footer = st.webtoon_footer();
+    let footer_h = footer.as_ref().map_or(0.0, |f| st.webtoon_footer_height(f));
+
+    let (chapter_end_y, pull_top, changed_page, prev_name) = {
+        let animating = &mut st.indicator_drawn;
+        let Some(reader) = st.reader.as_mut() else { return };
+        if let Some(anchor) = reader.strip_anchor {
+            let mut y = 0.0f32;
+            for idx in 0..anchor.min(reader.pages.len()) {
+                let (pw, ph) = page_pass
+                    .size(&reader.page_key(idx))
+                    .or_else(|| reader.page_sizes.get(&idx).copied())
+                    .unwrap_or((1080, 1600));
+                y += w * reader.zoom * (ph as f32 / pw.max(1) as f32);
+            }
+            reader.strip_scroll = y;
+        }
+        let pull_top = reader.strip_pull_top;
+        let disp_w = w * reader.zoom;
+        let mid_y = reader.strip_scroll + h * 0.5;
+        let mut cur_y = 0.0f32;
+        let mut visible_center_page = reader.current_page;
+
+        for idx in 0..reader.pages.len() {
+            let key = reader.page_key(idx);
+            let (pw, ph) = page_pass
+                .size(&key)
+                .or_else(|| reader.page_sizes.get(&idx).copied())
+                .unwrap_or((1080, 1600));
+            let disp_h = disp_w * (ph as f32 / pw.max(1) as f32);
+            let top = cur_y - reader.strip_scroll + pull_top;
+            if mid_y >= cur_y && mid_y < cur_y + disp_h {
+                visible_center_page = idx;
+            }
+            if top + disp_h >= -200.0 && top <= h + 200.0 {
+                let dst = Rect::new((w - disp_w) * 0.5 + reader.pan_x, top, disp_w, disp_h);
+                if !page_pass.draw(gl, screen_u, &key, dst, 1.0) {
+                    batch.rect(dst, Rgba::hex(0x141414), 0.0);
+                    let retry = (idx == reader.current_page).then_some(retry_rect);
+                    draw_page_wait(
+                        gl, r, batch, wait_pal, animating, phase, d, w * 0.5, top + disp_h * 0.5, idx + 1,
+                        reader.page_progress.get(&idx).copied(), reader.page_errors.get(&idx), retry, retry_label, page_error_template, page_label_template,
+                    );
+                }
+            }
+            cur_y += disp_h;
+        }
+
+        let chapter_end_y = cur_y;
+        reader.strip_chapter_end_y = chapter_end_y;
+        if reader.strip_anchor.is_none() && chapter_end_y > h && reader.strip_scroll + h >= chapter_end_y - 2.0 * d && !reader.pages.is_empty() {
+            visible_center_page = reader.pages.len() - 1;
+        }
+
+        let mut next_changed = false;
+        let next_ready = reader.next_chapter.as_ref().is_some_and(|n| !n.loading && n.error.is_none() && !n.pages.is_empty());
+        if next_ready {
+            let next_start_y = chapter_end_y + footer_h;
+            reader.next_strip_start_y = Some(next_start_y);
+            cur_y = next_start_y;
+            let sid = reader.manga.source_id;
+            let pan_x = reader.pan_x;
+            let scroll = reader.strip_scroll;
+            if let Some(next) = reader.next_chapter.as_mut() {
+                let mut vis_next = next.visible_page;
+                for idx in 0..next.pages.len() {
+                    let key = next.page_key(sid, idx);
+                    let (pw, ph) = page_pass
+                        .size(&key)
+                        .or_else(|| next.page_sizes.get(&idx).copied())
+                        .unwrap_or((1080, 1600));
+                    let disp_h = disp_w * (ph as f32 / pw.max(1) as f32);
+                    let top = cur_y - scroll + pull_top;
+                    if mid_y >= cur_y && mid_y < cur_y + disp_h {
+                        vis_next = idx;
+                    }
+                    if top + disp_h >= -200.0 && top <= h + 200.0 {
+                        let dst = Rect::new((w - disp_w) * 0.5 + pan_x, top, disp_w, disp_h);
+                        if !page_pass.draw(gl, screen_u, &key, dst, 1.0) {
+                            batch.rect(dst, Rgba::hex(0x141414), 0.0);
+                            draw_page_wait(
+                                gl, r, batch, wait_pal, animating, phase, d, w * 0.5, top + disp_h * 0.5, idx + 1,
+                                next.page_progress.get(&idx).copied(), next.page_errors.get(&idx), None, retry_label, page_error_template, page_label_template,
+                            );
+                        }
+                    }
+                    cur_y += disp_h;
+                }
+                if vis_next != next.visible_page {
+                    next.visible_page = vis_next;
+                    next_changed = true;
+                }
+            }
+            reader.strip_max_scroll = (cur_y - h).max(next_start_y).max(0.0);
+        } else {
+            reader.next_strip_start_y = None;
+            reader.strip_max_scroll = (chapter_end_y + footer_h - h).max(0.0);
+        }
+        if reader.strip_anchor.is_some() {
+            reader.strip_scroll = reader.strip_scroll.min(reader.strip_max_scroll);
+        }
+        let cur_changed = reader.strip_anchor.is_none() && visible_center_page != reader.current_page;
+        if cur_changed {
+            reader.current_page = visible_center_page;
+        }
+        let prev_name = reader.chapters.get(reader.chapter_idx + 1).map(|c| c.name.clone());
+        (chapter_end_y, pull_top, cur_changed || next_changed || (reader.next_chapter.is_none() && reader.chapter_idx > 0), prev_name)
+    };
+
+    if let Some(footer) = footer.as_ref() {
+        let scroll = st.reader.as_ref().map_or(0.0, |rd| rd.strip_scroll);
+        let footer_screen_y = chapter_end_y - scroll + pull_top;
+        if footer_screen_y + footer_h >= -100.0 && footer_screen_y <= h + 100.0 {
+            draw_webtoon_footer(gl, r, batch, st, footer, footer_screen_y, phase);
+        }
+    }
+
+    if pull_top > 8.0 * d {
+        if let Some(prev) = prev_name {
+            let ready = pull_top >= st.pull_threshold();
+            let tpl = if ready { st.tr("Release for previous: {name}") } else { st.tr("Pull for previous: {name}") };
+            let msg = interpolate(tpl, &[("name", &prev)]);
+            let em = wait_pal.px(Role::Meta, d);
+            let tw = r.measure(&msg, em, w - 32.0 * d, wait_pal.weight(Role::Meta));
+            let ink = if ready { Rgba::hex(wait_pal.accent) } else { Rgba::hex(wait_pal.sub) };
+            r.text(gl, batch, &msg, (w - tw) * 0.5, (pull_top * 0.5).max(st.top_ins + 20.0 * d), em, w - 32.0 * d, ink, wait_pal.weight(Role::Meta));
+        }
+    }
+
+    if changed_page {
+        st.queue_reader_preloads();
+    }
+}
+
 // Choice lists are drawn through `crate::title_draw::draw_pop_menu`.
 
 /// The title page's pop-up list (Download, More, or Filter & sort), hanging from its button.
@@ -5715,58 +5934,16 @@ fn draw_reader_screen(
     let page_label_template = st.tr("Page {n}");
     let loading_chapter = st.tr("Loading chapter...");
     let animating = &mut st.indicator_drawn;
-    let Some(reader) = st.reader.as_mut() else { return };
-    if !reader.pages.is_empty() {
+    let mode = st.reader.as_ref().map(|r| r.mode);
+    let has_pages = st.reader.as_ref().is_some_and(|r| !r.pages.is_empty());
+    if has_pages && mode == Some(ReaderMode::Webtoon) {
+        draw_webtoon_strip(
+            gl, r, page_pass, batch, st, wait_pal, screen_u, retry_rect, phase,
+            retry_label, page_error_template, page_label_template,
+        );
+    } else if has_pages {
+        let Some(reader) = st.reader.as_mut() else { return };
         match reader.mode {
-            ReaderMode::Webtoon => {
-                // Resuming, or just switched here: hold the saved page at the top
-                // while the pages above it are still being measured.
-                if let Some(anchor) = reader.strip_anchor {
-                    let mut y = 0.0f32;
-                    for idx in 0..anchor.min(reader.pages.len()) {
-                        let (pw, ph) = page_pass
-                            .size(&reader.page_key(idx))
-                            .or_else(|| reader.page_sizes.get(&idx).copied())
-                            .unwrap_or((1080, 1600));
-                        y += w * reader.zoom * (ph as f32 / pw.max(1) as f32);
-                    }
-                    reader.strip_scroll = y;
-                }
-                let mut cur_y = 0.0f32;
-                let mut visible_center_page = reader.current_page;
-                let mid_y = reader.strip_scroll + h * 0.5;
-                for idx in 0..reader.pages.len() {
-                    let key = reader.page_key(idx);
-                    let (pw, ph) = page_pass
-                        .size(&key)
-                        .or_else(|| reader.page_sizes.get(&idx).copied())
-                        .unwrap_or((1080, 1600));
-                    let disp_w = w * reader.zoom;
-                    let disp_h = disp_w * (ph as f32 / pw.max(1) as f32);
-                    let top = cur_y - reader.strip_scroll;
-                    if mid_y >= cur_y && mid_y < cur_y + disp_h {
-                        visible_center_page = idx;
-                    }
-                    if top + disp_h >= -200.0 && top <= h + 200.0 {
-                        let dst = Rect::new((w - disp_w) * 0.5 + reader.pan_x, top, disp_w, disp_h);
-                        let drawn = page_pass.draw(gl, screen_u, &key, dst, 1.0);
-                        if !drawn {
-                            batch.rect(dst, Rgba::hex(0x141414), 0.0);
-                            let retry = (idx == reader.current_page).then_some(retry_rect);
-                            draw_page_wait(
-                                gl, r, batch, wait_pal, animating, phase, d, w * 0.5, top + disp_h * 0.5, idx + 1,
-                                reader.page_progress.get(&idx).copied(), reader.page_errors.get(&idx), retry, retry_label, page_error_template, page_label_template,
-                            );
-                        }
-                    }
-                    cur_y += disp_h;
-                }
-                reader.strip_max_scroll = (cur_y - h).max(0.0);
-                if reader.strip_anchor.is_none() && visible_center_page != reader.current_page {
-                    reader.current_page = visible_center_page;
-                    st.queue_reader_preloads();
-                }
-            }
             _ if dual_active => {
                 // Auto Dual-Page on unfolded Fold / tablet (RTL: current on right, next on left; LTR: current on left, next on right)
                 let half_w = w * 0.5;
@@ -5882,29 +6059,31 @@ fn draw_reader_screen(
                 }
             }
         }
-    } else if reader.loading_pages {
-        draw_wait_label(gl, r, batch, wait_pal, animating, phase, d, w * 0.5, h * 0.5, loading_chapter, w - 32.0 * d);
-    } else if let Some(fail) = st.reader_chapter_failure() {
-        // A chapter that would not load: a title, the fault in plain words (wrapped, never
-        // cut; Classic keeps its red, Modern uses its own error colour), and Retry where
-        // asking again can help. All of it centred on the screen.
-        let ink = if wait_pal.round { Rgba::hex(wait_pal.error_text) } else { Rgba::hex(0xFF4444) };
-        let (cx, cy) = (w * 0.5, h * 0.5);
-        let wide = (w - 40.0 * d).min(360.0 * d);
-        let (em, line_h) = (14.0 * d, 20.0 * d);
-        let lines = wrap_lines(r, &fail.detail, em, wide, 4, Weight::Regular);
-        // The block ends just above the Retry button, however many lines it takes.
-        let first = cy + 26.0 * d - (lines.len().max(1) - 1) as f32 * line_h;
-        let head = wait_pal.px(Role::Heading, d);
-        let tw = r.measure(fail.title, head, w, wait_pal.weight(Role::Heading));
-        let title_ink = if wait_pal.round { Rgba::hex(wait_pal.text) } else { Rgba::hex(0xE0E0E0) };
-        r.text(gl, batch, fail.title, cx - tw * 0.5, first - 28.0 * d, head, w, title_ink, wait_pal.weight(Role::Heading));
-        for (i, line) in lines.iter().enumerate() {
-            let lw = r.measure(line, em, w, Weight::Regular);
-            r.text(gl, batch, line, cx - lw * 0.5, first + i as f32 * line_h, em, w, ink, Weight::Regular);
-        }
-        if fail.retry {
-            draw_button(gl, r, batch, wait_pal, d, st.reader_retry_rect(), st.tr("Retry"), ButtonKind::Tinted, false);
+    } else if let Some(reader) = st.reader.as_ref() {
+        if reader.loading_pages {
+            draw_wait_label(gl, r, batch, wait_pal, animating, phase, d, w * 0.5, h * 0.5, loading_chapter, w - 32.0 * d);
+        } else if let Some(fail) = st.reader_chapter_failure() {
+            // A chapter that would not load: a title, the fault in plain words (wrapped, never
+            // cut; Classic keeps its red, Modern uses its own error colour), and Retry where
+            // asking again can help. All of it centred on the screen.
+            let ink = if wait_pal.round { Rgba::hex(wait_pal.error_text) } else { Rgba::hex(0xFF4444) };
+            let (cx, cy) = (w * 0.5, h * 0.5);
+            let wide = (w - 40.0 * d).min(360.0 * d);
+            let (em, line_h) = (14.0 * d, 20.0 * d);
+            let lines = wrap_lines(r, &fail.detail, em, wide, 4, Weight::Regular);
+            // The block ends just above the Retry button, however many lines it takes.
+            let first = cy + 26.0 * d - (lines.len().max(1) - 1) as f32 * line_h;
+            let head = wait_pal.px(Role::Heading, d);
+            let tw = r.measure(fail.title, head, w, wait_pal.weight(Role::Heading));
+            let title_ink = if wait_pal.round { Rgba::hex(wait_pal.text) } else { Rgba::hex(0xE0E0E0) };
+            r.text(gl, batch, fail.title, cx - tw * 0.5, first - 28.0 * d, head, w, title_ink, wait_pal.weight(Role::Heading));
+            for (i, line) in lines.iter().enumerate() {
+                let lw = r.measure(line, em, w, Weight::Regular);
+                r.text(gl, batch, line, cx - lw * 0.5, first + i as f32 * line_h, em, w, ink, Weight::Regular);
+            }
+            if fail.retry {
+                draw_button(gl, r, batch, wait_pal, d, st.reader_retry_rect(), st.tr("Retry"), ButtonKind::Tinted, false);
+            }
         }
     }
 
