@@ -338,6 +338,7 @@ impl Shared {
                         version: e.version.clone(),
                         nsfw: e.nsfw,
                         repo_base_url: base.clone(),
+                        repo_url: url.trim().trim_end_matches('/').to_string(),
                         installed_code: installed.get(&e.pkg).copied().unwrap_or(0),
                         installed_version: String::new(),
                         unpacked_sha256: (!e.unpacked_sha256.is_empty()).then(|| e.unpacked_sha256.clone()),

@@ -1201,7 +1201,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         state.on_setup_repo_loaded(&repo_url, Some(error.clone()));
                         state.toast(manga_core::i18n::interpolate(state.tr("Repo error: {error}"), &[("error", &error)]));
                     } else {
-                        let list: Vec<RepoExtension> = match serde_json::from_str(&json) {
+                        let mut list: Vec<RepoExtension> = match serde_json::from_str(&json) {
                             Ok(list) => list,
                             Err(e) => {
                                 state.on_setup_repo_loaded(&repo_url, Some(e.to_string()));
@@ -1213,6 +1213,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         if let Some(d) = db.as_ref() {
                             state.on_repo_list_loaded(&repo_url, list, d, AppState::repo_now());
                         } else {
+                            let key = repo_url.trim().trim_end_matches('/').to_string();
+                            for e in &mut list {
+                                e.repo_url = key.clone();
+                            }
                             state.merge_repo_extensions(list);
                         }
                         if let Some(d) = db.as_ref() {

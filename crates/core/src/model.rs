@@ -396,6 +396,10 @@ pub struct RepoExtension {
     pub version: String,
     pub nsfw: i32,
     pub repo_base_url: String,
+    /// The list address this entry came from (e.g. `.../index.json` vs `.../index-adult.json`).
+    /// Empty for legacy cached rows or synthetic test entries that only set `repo_base_url`.
+    #[serde(default)]
+    pub repo_url: String,
     pub installed_code: i64,
     /// The installed file's own version name, when the app could read it (the computer does).
     #[serde(default)]
@@ -417,6 +421,22 @@ pub struct RepoExtension {
 }
 
 impl RepoExtension {
+    /// Whether this entry belongs to the extension repo list at `url`.
+    /// Matches the exact list URL when recorded so sibling indexes in the same directory
+    /// (such as `index.json` and `index-adult.json`) never overwrite or miscount each other,
+    /// falling back to `repo_base` only for legacy entries without `repo_url`.
+    pub fn belongs_to_repo(&self, url: &str) -> bool {
+        let target = url.trim().trim_end_matches('/');
+        if target.is_empty() {
+            return false;
+        }
+        if !self.repo_url.is_empty() {
+            return self.repo_url.trim().trim_end_matches('/') == target;
+        }
+        let b = repo_base(target);
+        !b.is_empty() && repo_base(&self.repo_base_url) == b
+    }
+
     pub fn has_update(&self) -> bool {
         self.installed_code > 0
             && (self.code > self.installed_code

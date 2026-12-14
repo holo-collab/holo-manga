@@ -91,11 +91,14 @@ impl AppState {
         self.cmds.push(AppCmd::FetchRepoIndex { repo_url: url });
     }
 
-    pub fn on_repo_list_loaded(&mut self, url: &str, rows: Vec<RepoExtension>, db: &MangaDb, now: i64) {
+    pub fn on_repo_list_loaded(&mut self, url: &str, mut rows: Vec<RepoExtension>, db: &MangaDb, now: i64) {
+        let key = ui_setup::norm_repo_url(url);
+        for e in &mut rows {
+            e.repo_url = key.clone();
+        }
         let _ = db.save_repo_list(url, &rows, now);
         self.repo_fetched_at.insert(url.to_string(), now);
-        let base = crate::model::repo_base(url);
-        self.repo_extensions.retain(|e| crate::model::repo_base(&e.repo_base_url) != base);
+        self.repo_extensions.retain(|e| !e.belongs_to_repo(url));
         self.merge_repo_extensions(rows);
         self.needs_redraw = true;
     }
@@ -588,6 +591,7 @@ mod tests {
             version: String::new(),
             nsfw: 0,
             repo_base_url: String::new(),
+            repo_url: String::new(),
             installed_code: 1,
             installed_version: String::new(),
             unpacked_sha256: None,

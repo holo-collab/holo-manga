@@ -2330,7 +2330,13 @@ impl AppState {
         self.reload_history(db, self.kind());
         self.repos = db.list_repos().unwrap_or_default();
         for repo in self.repos.clone() {
-            if let Some((at, rows)) = db.load_repo_list(&repo.url) {
+            if let Some((at, mut rows)) = db.load_repo_list(&repo.url) {
+                let key = ui_setup::norm_repo_url(&repo.url);
+                for e in &mut rows {
+                    if e.repo_url.is_empty() {
+                        e.repo_url = key.clone();
+                    }
+                }
                 self.repo_fetched_at.insert(repo.url, at);
                 self.merge_repo_extensions(rows);
             }
@@ -6064,9 +6070,8 @@ impl AppState {
     /// MANGA, ANIME or MANGA + ANIME for a repo, from the extensions it lists;
     /// empty while its list has not loaded.
     pub fn repo_kind_label(&self, repo: &ExtensionRepo) -> &'static str {
-        let base = repo_base(&repo.url);
         let (mut manga, mut anime) = (false, false);
-        for e in self.repo_extensions.iter().filter(|e| repo_base(&e.repo_base_url) == base) {
+        for e in self.repo_extensions.iter().filter(|e| e.belongs_to_repo(&repo.url)) {
             if e.kind == 1 { anime = true } else { manga = true }
         }
         match (manga, anime) {
@@ -10255,11 +10260,7 @@ impl AppState {
     }
 
     pub fn repo_extension_count_for_url(&self, url: &str) -> usize {
-        let base = repo_base(url);
-        if base.is_empty() {
-            return 0;
-        }
-        self.repo_extensions.iter().filter(|e| repo_base(&e.repo_base_url) == base).count()
+        self.repo_extensions.iter().filter(|e| e.belongs_to_repo(url)).count()
     }
 
     pub fn repo_extension_count(&self, repo: &ExtensionRepo) -> usize {
@@ -10763,8 +10764,7 @@ impl AppState {
                         self.repo_failed.remove(&ui_setup::norm_repo_url(&old_url));
                         self.repo_failed.remove(&ui_setup::norm_repo_url(&clean));
                         self.repo_refresh.remove(&old_url);
-                        let old_base = repo_base(&old_url);
-                        self.repo_extensions.retain(|e| repo_base(&e.repo_base_url) != old_base);
+                        self.repo_extensions.retain(|e| !e.belongs_to_repo(&old_url));
                         self.repos = db.list_repos().unwrap_or_default();
                         self.request_repo_list(clean);
                         self.toast(self.tr("Repo updated — fetching index..."));
@@ -11226,7 +11226,7 @@ pub fn repo_label(url: &str) -> String {
     if host.is_empty() { url.to_string() } else { host }
 }
 
-/// The folder a repo's index lives in, so ".../repo" and ".../repo/index.pb" match.
+#[cfg(test)]
 use crate::model::repo_base;
 
 pub(crate) fn chapter_dedup_key(ch: &ChapterItem) -> Option<i64> {
