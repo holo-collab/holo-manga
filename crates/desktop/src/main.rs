@@ -20,6 +20,7 @@ mod tl_pack;
 mod torrentio;
 mod tracking;
 mod tracking_gate;
+mod sync;
 mod translator;
 #[cfg(target_os = "linux")]
 mod menu_entry;
@@ -770,6 +771,7 @@ struct App {
     translator: translator::Translator,
     /// The list-site worker; made on the first tracking command, never before.
     tracking: tracking::Tracking,
+    sync: sync::SyncWorker,
     sharpen: sharpen::Worker,
     awake: awake::Awake,
     /// The player's volume, kept from one episode to the next.
@@ -1579,7 +1581,7 @@ impl App {
                 self.dirty = true;
                 continue;
             }
-            if self.tracking.handle(&cmd) {
+            if self.tracking.handle(&cmd) || self.sync.handle(&cmd) {
                 continue;
             }
             match cmd {
@@ -1756,6 +1758,7 @@ impl App {
                 }
             }
             Msg::Tracking(ev) => st.on_tracking_event(ev, db),
+            Msg::Sync(ev) => st.on_sync_event(ev, db),
             Msg::Sources(list) => {
                 st.on_sources_loaded(list);
                 st.save_settings_if_changed(db);
@@ -3048,6 +3051,7 @@ fn main() {
         big_start::refit(&mut state);
     }
     tracking::start_up(&mut state, &data, &db);
+    sync::start_up(&mut state, &db);
     state.show_setup_if_needed();
     // Test aid, only when asked for: the update errors page with sample causes (nothing saved).
     if std::env::var_os("HOLO_DEBUG_ERRORS").is_some() {
@@ -3088,6 +3092,7 @@ fn main() {
         browser,
         translator,
         tracking: tracking::Tracking::new(&data, window_send.clone(), Some(Arc::new(app_gate))),
+        sync: sync::SyncWorker::new(&data, window_send.clone()),
         sharpen,
         awake: awake::Awake::new(),
         video_volume: 1.0,

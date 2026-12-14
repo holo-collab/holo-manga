@@ -9,6 +9,7 @@ mod libass_render;
 mod torrentio;
 mod tracking;
 mod tracking_gate;
+mod sync;
 #[cfg(feature = "translate")]
 mod translate;
 #[cfg(not(feature = "translate"))]
@@ -306,12 +307,15 @@ enum Msg {
     CheckSaved(manga_core::ui::CheckSaved),
     /// The library lists the writing thread read.
     LibraryRead(manga_core::ui::LibraryRead),
+    /// A report from the optional DIY sync worker.
+    Sync(holo_sync_client::Event),
 }
 
 /// The message's name, for the frame timing log.
 fn msg_kind(m: &Msg) -> &'static str {
     match m {
         Msg::Tracking { .. } => "Tracking",
+        Msg::Sync { .. } => "Sync",
         Msg::TrackerReturn { .. } => "TrackerReturn",
         Msg::TrackingNow { .. } => "TrackingNow",
         Msg::VideosLoaded { .. } => "VideosLoaded",
@@ -750,6 +754,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     // Who is signed in is read from the account files; no thread, no network.
                     state.on_tracking_start(&data_dir, holo_track::clients::usable(holo_track::Platform::Phone), &opened);
                     tracking::init(&data_dir);
+                    sync::init(&data_dir);
+                    state.sync_startup_probe(&opened);
                     // A run with no window has no one to report the add-on: it reads the disk itself.
                     if background {
                         state.on_headless_start(&data_dir);
@@ -784,6 +790,12 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                     if idle && let Some(act) = activity.as_ref() {
                         tracking::report_idle(act, state.tracking.waiting > 0);
+                    }
+                    dirty = true;
+                }
+                Msg::Sync(ev) => {
+                    if let Some(d) = db.as_ref() {
+                        state.on_sync_event(ev, d);
                     }
                     dirty = true;
                 }
@@ -1904,7 +1916,7 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
     if translate::handle(cmd, state) {
         return true;
     }
-    if tracking::handle(cmd) {
+    if tracking::handle(cmd) || sync::handle(cmd) {
         return true;
     }
     match cmd {
@@ -2523,8 +2535,8 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::PickAutoBackupFolder => {
                 env.call_method(obj, jni_str!("onPickAutoBackupFolder"), jni_sig!("()V"), &[])?;
             }
-            // The tracking worker takes its own commands (`tracking::handle`).
-            AppCmd::Tracking(_) => {}
+            // The tracking and sync workers take their own commands.
+            AppCmd::Tracking(_) | AppCmd::Sync(_) => {}
             AppCmd::OpenInBrowser { url } => {
                 let ju = env.new_string(&url.0)?;
                 env.call_method(obj, jni_str!("onOpenInBrowser"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&ju)])?;

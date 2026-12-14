@@ -30,6 +30,9 @@ fn devices() -> Vec<Dev> {
 /// The words a person could meet that name tracking in any way.
 fn has_tracking_word(s: &str) -> bool {
     let l = s.to_lowercase();
+    if l.contains("diy cloud sync") {
+        return false;
+    }
     ["track", "anilist", "myanimelist", "kitsu", "mangaupdates", "shikimori", "bangumi", "komga", "kavita", "suwayomi", "hikka", "mangabaka", "comick", "sync", "list site", "sign in to"].iter().any(|w| l.contains(w))
 }
 

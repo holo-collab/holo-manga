@@ -94,6 +94,7 @@ pub fn handled(cmd: &AppCmd) -> bool {
             // Tracking (tracking.rs) and translation (translator.rs).
             | Tracking(_)
             | ScheduleTrackingJob { .. }
+            | Sync(_)
             | SetTranslateKey { .. }
             | CheckTranslateProvider
             | ListTranslateModels

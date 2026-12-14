@@ -1885,6 +1885,7 @@ dependencies = [
  "holo-rtx-player",
  "holo-securedns",
  "holo-sharpen",
+ "holo-sync-client",
  "holo-track",
  "holo-translate",
  "image",
@@ -1994,6 +1995,7 @@ dependencies = [
  "holo-packfile",
  "holo-securedns",
  "holo-sharpen",
+ "holo-sync-client",
  "holo-track",
  "holo-translate",
  "image",
@@ -2072,6 +2074,24 @@ dependencies = [
  "image",
  "log",
  "manga-core",
+]
+
+[[package]]
+name = "holo-sync-client"
+version = "0.0.2-beta"
+dependencies = [
+ "argon2",
+ "base64 0.22.1",
+ "chacha20poly1305",
+ "flate2",
+ "getrandom 0.2.17",
+ "log",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "ureq",
+ "zeroize",
 ]
 
 [[package]]
@@ -2599,6 +2619,7 @@ dependencies = [
  "holo-av1",
  "holo-logsafe",
  "holo-media",
+ "holo-sync-client",
  "holo-track",
  "holo-translate",
  "holo-video-gl",
@@ -2624,6 +2645,7 @@ dependencies = [
  "flate2",
  "getrandom 0.2.17",
  "holo-glass",
+ "holo-sync-client",
  "holo-track",
  "holo-translate",
  "image",

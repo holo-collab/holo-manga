@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 pub enum Msg {
     /// A report from the list-site worker (tracking).
     Tracking(holo_track::Event),
+    /// A report from the optional DIY sync worker.
+    Sync(holo_sync_client::Event),
     /// A report from the translation worker.
     Translate(holo_translate::worker::Event),
     /// The translation pack was downloaded: look at it again.

@@ -36,6 +36,7 @@ mod runner;
 mod script;
 mod subs;
 mod start;
+mod sync;
 mod tracking;
 mod translator;
 mod web;
