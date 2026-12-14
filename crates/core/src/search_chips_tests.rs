@@ -69,32 +69,52 @@ fn the_chips_are_all_sources_pinned_and_the_language_in_one_row_of_16_dp_margins
 }
 
 #[test]
-fn pinned_searches_only_the_pinned_sites_and_all_sources_goes_back() {
+fn pinned_filters_cached_results_without_redoing_search_and_keeps_missing_incremental() {
     let (db, mut st) = page();
     st.settings.pinned_sources = vec![2];
     assert!(!st.search_pinned_only, "all sources at first");
     let chips = st.search_scope_chips();
     let hb = st.header_bottom();
+
+    // Searching in All sources -> tapping Pinned reuses cached results with ZERO new fetches!
     tap(&mut st, &db, Rect::new(chips[1].x, hb, chips[1].w, 44.0 * 3.0));
     assert!(st.search_pinned_only);
-    assert_eq!(fetched(&st), vec![2], "only Comick, which is pinned");
-    assert_eq!(st.global_results.len(), 1);
+    assert!(fetched(&st).is_empty(), "must not redo search when moving All sources -> Pinned");
+    assert_eq!(st.shown_search_groups(false).len(), 1);
+    assert_eq!(st.shown_search_groups(false)[0].source_id, 2);
+    assert_eq!(st.global_results.len(), 3, "All sources results stay cached");
     assert_eq!(st.global_query, "frieren", "the words stay");
+
+    // Moving back Pinned -> All sources also sends ZERO new fetches!
     st.cmds.clear();
     let chips = st.search_scope_chips();
     tap(&mut st, &db, Rect::new(chips[0].x, hb, chips[0].w, 44.0 * 3.0));
     assert!(!st.search_pinned_only);
-    assert_eq!(fetched(&st), vec![1, 2, 3]);
+    assert!(fetched(&st).is_empty(), "must not redo search when moving Pinned -> All sources");
+    assert_eq!(st.shown_search_groups(false).len(), 3);
+
+    // Searching while already Pinned fetches ONLY pinned [2], then switching to All fetches only [1, 3]!
+    st.set_search_pinned_only(true);
+    st.cmds.clear();
+    st.start_global_search("frieren".into());
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::CancelGlobalSearch)));
+    assert_eq!(fetched(&st), vec![2], "only Comick, which is pinned");
+    st.cmds.clear();
+    st.set_search_pinned_only(false);
+    let mut added = fetched(&st);
+    added.sort();
+    assert_eq!(added, vec![1, 3], "keeps cached pinned [2] and fetches only missing unpinned sources");
 }
 
 #[test]
 fn a_pinned_site_brings_its_other_languages() {
-    let (db, mut st) = page();
+    let (_db, mut st) = page();
     st.sources.push(SourceInfo { id: 4, name: "MangaDex".into(), lang: "fr".into(), ..Default::default() });
     st.settings.pinned_sources = vec![1];
     st.settings.source_langs = vec!["en".into(), "fr".into()];
     st.set_search_pinned_only(true);
-    let _ = db;
+    st.cmds.clear();
+    st.start_global_search("frieren".into());
     assert_eq!(fetched(&st), vec![1, 4]);
 }
 
@@ -103,6 +123,8 @@ fn nothing_pinned_means_no_sources_are_asked() {
     let (_db, mut st) = page();
     st.settings.pinned_sources.clear();
     st.set_search_pinned_only(true);
+    st.cmds.clear();
+    st.start_global_search("frieren".into());
     assert!(fetched(&st).is_empty());
     assert!(st.global_results.is_empty());
 }

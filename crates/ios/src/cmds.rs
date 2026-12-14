@@ -16,6 +16,7 @@ pub fn handled(cmd: &AppCmd) -> bool {
             | FetchSourceFilters { .. }
             | FetchMigrateMatch { .. }
             | FetchGlobalSearch { .. }
+            | CancelGlobalSearch
             | FetchMangaDetails { .. }
             | FetchChapters { .. }
             | FetchPageList { .. }

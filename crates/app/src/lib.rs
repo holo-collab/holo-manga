@@ -2201,6 +2201,9 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                     &[JValue::Long(source_id), JValue::Object(&jq)],
                 )?;
             }
+            AppCmd::CancelGlobalSearch => {
+                env.call_method(obj, jni_str!("onCancelGlobalSearch"), jni_sig!("()V"), &[])?;
+            }
             AppCmd::FetchMigrateMatch { source_id, query } => {
                 let jq = env.new_string(&query)?;
                 env.call_method(

@@ -4087,7 +4087,7 @@ fn draw_grouped_search(
     let d = st.density;
     let hb = st.header_bottom();
     let view_h = (st.page_bottom() - hb).max(1.0);
-    let groups = if is_migrate { st.migrate_results.clone() } else { st.global_results.clone() };
+    let groups = st.shown_search_groups(is_migrate);
     let query = if is_migrate { st.migrate_query.clone() } else { st.global_query.clone() };
     let top = hb - st.scroll_y;
 

@@ -365,6 +365,8 @@ pub enum AppCmd {
         source_id: i64,
         query: String,
     },
+    /// Drops any still-queued older global search jobs on the host before starting a new search.
+    CancelGlobalSearch,
     FetchMangaDetails {
         source_id: i64,
         manga_url: String,
@@ -4120,11 +4122,9 @@ impl AppState {
         if self.screen == Screen::GlobalSearch {
             self.scroll_y = 0.0;
         }
-        let targets: Vec<SourceInfo> = self.global_search_sources();
-        for src in &targets {
-            self.global_results.push(SearchGroup::waiting(src.id, format!("{} ({})", src.name, src.lang.to_ascii_uppercase())));
-            self.cmds.push(AppCmd::FetchGlobalSearch { source_id: src.id, query: query.clone() });
-        }
+        self.cmds.retain(|c| !matches!(c, AppCmd::FetchGlobalSearch { .. }));
+        self.cmds.push(AppCmd::CancelGlobalSearch);
+        self.search_missing_global_sources(&query);
         if self.screen != Screen::GlobalSearch {
             self.push_screen(Screen::GlobalSearch);
         } else {
@@ -4132,33 +4132,58 @@ impl AppState {
         }
     }
 
+    fn search_missing_global_sources(&mut self, query: &str) {
+        let existing: HashSet<i64> = self.global_results.iter().map(|g| g.source_id).collect();
+        let mut added = false;
+        for src in self.global_search_sources() {
+            if existing.contains(&src.id) {
+                continue;
+            }
+            self.global_results.push(SearchGroup::waiting(src.id, format!("{} ({})", src.name, src.lang.to_ascii_uppercase())));
+            self.cmds.push(AppCmd::FetchGlobalSearch { source_id: src.id, query: query.to_string() });
+            added = true;
+        }
+        if added {
+            ui_search_page::sort_groups(&mut self.global_results);
+        }
+    }
+
+    /// Names (lowercase) of pinned sources so a pinned site shows all of its active languages.
+    pub fn pinned_source_names(&self) -> Vec<String> {
+        self.settings
+            .pinned_sources
+            .iter()
+            .filter_map(|id| self.sources.iter().find(|s| s.id == *id))
+            .map(|s| s.name.to_lowercase())
+            .collect()
+    }
+
     /// The sources the Search page asks: every searchable one, or with the Pinned chip on only
     /// the pinned sites (a pinned site brings its other languages that are shown).
     pub fn global_search_sources(&self) -> Vec<SourceInfo> {
         let mut out = self.all_searchable_sources();
         if self.search_pinned_only {
-            let pinned: Vec<String> = self
-                .settings
-                .pinned_sources
-                .iter()
-                .filter_map(|id| self.sources.iter().find(|s| s.id == *id))
-                .map(|s| s.name.to_lowercase())
-                .collect();
+            let pinned = self.pinned_source_names();
             out.retain(|s| pinned.contains(&s.name.to_lowercase()));
         }
         out
     }
 
-    /// The Pinned (or All sources) chip: asks again for the same words. With no words yet (or
-    /// the same choice tapped again) it only keeps the choice and asks nothing.
+    /// The Pinned (or All sources) chip: keeps any results already fetched/queued for the same
+    /// words, and only asks sources that have not been queried yet (never re-searching on toggle).
     pub fn set_search_pinned_only(&mut self, pinned_only: bool) {
         let changed = self.search_pinned_only != pinned_only;
         self.search_pinned_only = pinned_only;
-        let q = self.global_query.clone();
-        if !changed || q.trim().is_empty() {
+        if !changed {
             return;
         }
-        self.start_global_search(q);
+        self.scroll_y = 0.0;
+        self.fling_vel = 0.0;
+        let q = self.global_query.clone();
+        if q.trim().is_empty() {
+            return;
+        }
+        self.search_missing_global_sources(&q);
     }
 
     pub fn start_migrate_for_manga(&mut self, manga: MangaItem) {
@@ -4185,6 +4210,8 @@ impl AppState {
         if targets.is_empty() {
             return;
         }
+        self.cmds.retain(|c| !matches!(c, AppCmd::FetchGlobalSearch { .. }));
+        self.cmds.push(AppCmd::CancelGlobalSearch);
         for src in &targets {
             self.migrate_results.push(SearchGroup::waiting(src.id, format!("{} ({})", src.name, src.lang.to_ascii_uppercase())));
             self.cmds.push(AppCmd::FetchGlobalSearch { source_id: src.id, query: query.clone() });

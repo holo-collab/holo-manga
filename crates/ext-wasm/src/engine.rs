@@ -473,11 +473,15 @@ impl Engine {
     /// Asks the extension of [source] one command (its language is put in after the command word),
     /// returning raw payload bytes after the `OK\n` marker.
     fn ask_bytes(&self, source: i64, word: &str, rest: &str) -> Result<Vec<u8>, String> {
+        self.ask_bytes_with_limit(source, word, rest, self.opts.ask_limit)
+    }
+
+    fn ask_bytes_with_limit(&self, source: i64, word: &str, rest: &str, limit: Duration) -> Result<Vec<u8>, String> {
         let (pkg, lang) = self.find(source)?;
         let r = self.running(&pkg)?;
         r.in_use.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         let guard = InUse(&r);
-        let got = r.inst.ask_bytes(&format!("{word} {lang} {}", arg(rest)), self.opts.ask_limit);
+        let got = r.inst.ask_bytes(&format!("{word} {lang} {}", arg(rest)), limit);
         *r.last_used.lock().unwrap() = Instant::now();
         drop(guard);
         let mut evicted = Vec::new();
@@ -504,14 +508,22 @@ impl Engine {
         self.ask_bytes(source, word, rest).map(|b| String::from_utf8_lossy(&b).into_owned())
     }
 
+    fn ask_with_limit(&self, source: i64, word: &str, rest: &str, limit: Duration) -> Result<String, String> {
+        self.ask_bytes_with_limit(source, word, rest, limit).map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+
     pub fn feed(&self, source: i64, feed: Feed, page: u32) -> Result<(Vec<Title>, bool), String> {
+        self.feed_with_limit(source, feed, page, self.opts.ask_limit)
+    }
+
+    pub fn feed_with_limit(&self, source: i64, feed: Feed, page: u32, limit: Duration) -> Result<(Vec<Title>, bool), String> {
         let page = page.max(1);
         let text = match feed {
-            Feed::Popular => self.ask(source, "popular", &page.to_string())?,
-            Feed::Latest => self.ask(source, "latest", &page.to_string())?,
-            Feed::Search(q) => self.ask(source, "search", &format!("{page}\t{}", field(q)))?,
-            Feed::Filtered(q, f) if f.trim().is_empty() => self.ask(source, "search", &format!("{page}\t{}", field(q)))?,
-            Feed::Filtered(q, f) => self.ask(source, "search", &format!("{page}\t{}\t{}", field(q), field(f)))?,
+            Feed::Popular => self.ask_with_limit(source, "popular", &page.to_string(), limit)?,
+            Feed::Latest => self.ask_with_limit(source, "latest", &page.to_string(), limit)?,
+            Feed::Search(q) => self.ask_with_limit(source, "search", &format!("{page}\t{}", field(q)), limit)?,
+            Feed::Filtered(q, f) if f.trim().is_empty() => self.ask_with_limit(source, "search", &format!("{page}\t{}", field(q)), limit)?,
+            Feed::Filtered(q, f) => self.ask_with_limit(source, "search", &format!("{page}\t{}\t{}", field(q), field(f)), limit)?,
         };
         Ok(parse_feed(&text))
     }

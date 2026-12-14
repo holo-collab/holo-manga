@@ -202,11 +202,14 @@ struct Shared {
     /// The add-on's settings as the app last said them: posted when it starts and on change.
     tio_settings: Mutex<Option<Value>>,
     app_update_stop: crate::addons::Stop,
+    /// Incremented whenever a new global/migrate search starts so older queued jobs skip immediately.
+    search_epoch: std::sync::atomic::AtomicU64,
 }
 
 pub struct Host {
     shared: Arc<Shared>,
     lists: Pool,
+    search: Pool,
     images: Pool,
     /// Two chapters at a time, so a big queue doesn't crowd out browsing.
     downloads: Pool,
@@ -760,6 +763,7 @@ impl Host {
             tio_stop: crate::addons::Stop::default(),
             tio_settings: Mutex::new(None),
             app_update_stop: crate::addons::Stop::default(),
+            search_epoch: std::sync::atomic::AtomicU64::new(0),
         });
         let weak = Arc::downgrade(&shared);
         let _ = std::thread::Builder::new().name("ext-idle".into()).spawn(move || {
@@ -772,6 +776,7 @@ impl Host {
         Host {
             shared,
             lists: Pool::new(4, "lists"),
+            search: Pool::new(8, "search"),
             images: Pool::new(6, "images"),
             downloads: Pool::new(2, "downloads"),
             tio_calls: Pool::new(1, "tio-calls"),
@@ -963,7 +968,11 @@ impl Host {
             }
             AppCmd::FetchGlobalSearch { source_id: LOCAL_SOURCE_ID, query } | AppCmd::FetchMigrateMatch { source_id: LOCAL_SOURCE_ID, query } => {
                 let (root, q) = (PathBuf::from(root), query.trim().to_lowercase());
-                self.lists.run(move || {
+                let epoch = s.search_epoch.load(std::sync::atomic::Ordering::Acquire);
+                self.search.run(move || {
+                    if s.search_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
                     let mut items = local::scan_local_manga(&root);
                     items.retain(|m| q.is_empty() || m.title.to_lowercase().contains(&q));
                     s.send(Msg::GlobalSearch { source_id: LOCAL_SOURCE_ID, query, items, err: None });
@@ -1014,18 +1023,30 @@ impl Host {
                 let (items, more) = got.unwrap_or_default();
                 s.send(Msg::Feed { source_id, page, items, more, err });
             }),
-            AppCmd::FetchGlobalSearch { source_id, query } | AppCmd::FetchMigrateMatch { source_id, query } => self.lists.run(move || {
-                let got = if is_torrentio_source(source_id) {
-                    s.tio_feed(source_id, BrowseFeed::Search, &query, 1).map(|(i, _)| i)
-                } else {
-                    let anime = s.engine.is_anime(source_id);
-                    s.engine.feed(source_id, Feed::Search(&query), 1).map(|(items, _)| {
-                        items.iter().map(|t| convert::manga_item(source_id, anime, t)).collect()
-                    })
-                };
-                let err = some_err(&got);
-                s.send(Msg::GlobalSearch { source_id, query, items: got.unwrap_or_default(), err });
-            }),
+            AppCmd::CancelGlobalSearch => {
+                s.search_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            AppCmd::FetchGlobalSearch { source_id, query } | AppCmd::FetchMigrateMatch { source_id, query } => {
+                let epoch = s.search_epoch.load(std::sync::atomic::Ordering::Acquire);
+                self.search.run(move || {
+                    if s.search_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let got = if is_torrentio_source(source_id) {
+                        s.tio_feed(source_id, BrowseFeed::Search, &query, 1).map(|(i, _)| i)
+                    } else {
+                        let anime = s.engine.is_anime(source_id);
+                        s.engine.feed_with_limit(source_id, Feed::Search(&query), 1, Duration::from_secs(20)).map(|(items, _)| {
+                            items.iter().map(|t| convert::manga_item(source_id, anime, t)).collect()
+                        })
+                    };
+                    if s.search_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let err = some_err(&got);
+                    s.send(Msg::GlobalSearch { source_id, query, items: got.unwrap_or_default(), err });
+                });
+            }
             AppCmd::FetchSourceFilters { source_id } => self.lists.run(move || {
                 let json = if is_torrentio_source(source_id) {
                     "[]".into()

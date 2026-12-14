@@ -210,9 +210,9 @@ impl AppState {
                 out.push((SEARCH_LIBRARY.to_string(), true, mine));
             }
         }
-        for g in &self.global_results {
+        for g in self.shown_search_groups(false) {
             if !g.items.is_empty() {
-                out.push((g.name.clone(), false, g.items.clone()));
+                out.push((g.name, false, g.items));
             }
         }
         out
@@ -238,7 +238,7 @@ impl AppState {
     /// How many sites this search asks: the ones answering once it is asked, else the ones it
     /// would ask. The header and the page's own line read this one number.
     pub fn big_search_site_count(&self) -> usize {
-        if self.big.search.asked.is_some() { self.global_results.len() } else { self.global_search_sources().len() }
+        if self.big.search.asked.is_some() { self.shown_search_groups(false).len() } else { self.global_search_sources().len() }
     }
 
     /// Scope subtitle shown in the big-screen Search header.
@@ -270,7 +270,7 @@ impl AppState {
         };
         let mut lay = SearchLayout::default();
         let mut y = g.gap_x;
-        let loading = self.global_results.iter().filter(|r| r.loading).count();
+        let loading = self.shown_search_groups(false).iter().filter(|r| r.loading).count();
         let sections = self.bs_search_sections();
         let label = |lay: &mut SearchLayout, y: &mut f32, text: String| {
             lay.labels.push((Rect::new(left, top + *y - scroll, used, lg.section_h), text));
@@ -301,10 +301,11 @@ impl AppState {
     /// What the page shows under the box now.
     pub fn big_search_view(&self) -> SearchView {
         let Some(q) = self.big.search.asked.clone() else { return SearchView::Idle };
+        let shown = self.shown_search_groups(false);
         if !self.bs_search_sections().is_empty() {
             SearchView::Results
-        } else if self.global_results.iter().any(|g| g.loading) {
-            SearchView::Searching(self.global_results.len())
+        } else if shown.iter().any(|g| g.loading) {
+            SearchView::Searching(shown.len())
         } else {
             SearchView::Nothing(q)
         }

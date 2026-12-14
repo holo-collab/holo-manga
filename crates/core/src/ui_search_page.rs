@@ -43,7 +43,7 @@ impl SearchGroup {
 }
 
 /// Results first, then sources still searching, then failures, then empty; by name within each.
-fn sort_groups(groups: &mut [SearchGroup]) {
+pub(super) fn sort_groups(groups: &mut [SearchGroup]) {
     groups.sort_by_key(|g| {
         let bucket = if !g.items.is_empty() {
             0u8
@@ -75,8 +75,29 @@ pub fn search_failure_words(error: &str) -> String {
 }
 
 impl AppState {
-    fn search_groups(&self, migrate: bool) -> &[SearchGroup] {
-        if migrate { &self.migrate_results } else { &self.global_results }
+    fn source_is_pinned_match(&self, source_id: i64, pinned_names: &[String]) -> bool {
+        self.settings.pinned_sources.contains(&source_id)
+            || self
+                .sources
+                .iter()
+                .any(|s| s.id == source_id && pinned_names.contains(&s.name.to_lowercase()))
+    }
+
+    /// Visible search groups for drawing and hit-testing: respects `Pinned` without discarding
+    /// cached `All sources` results when toggling scope chips.
+    pub fn shown_search_groups(&self, migrate: bool) -> Vec<SearchGroup> {
+        if migrate {
+            return self.migrate_results.clone();
+        }
+        if !self.search_pinned_only {
+            return self.global_results.clone();
+        }
+        let pinned = self.pinned_source_names();
+        self.global_results
+            .iter()
+            .filter(|g| self.source_is_pinned_match(g.source_id, &pinned))
+            .cloned()
+            .collect()
     }
 
     /// A cover card's width in a source's row (pixels). The glass phone shows three across,
@@ -189,7 +210,7 @@ impl AppState {
         let d = self.density;
         let mut out = vec![(0.0, CHIPS_H * d, SearchRow::Chips)];
         let mut y = CHIPS_H * d;
-        for (i, g) in self.search_groups(migrate).iter().enumerate() {
+        for (i, g) in self.shown_search_groups(migrate).iter().enumerate() {
             if g.items.is_empty() {
                 out.push((y, LINE_H * d, SearchRow::Line(i)));
                 y += LINE_H * d;
@@ -252,7 +273,7 @@ impl AppState {
         };
         let rel = y - self.header_bottom() + self.scroll_y;
         self.search_page_layout(migrate).into_iter().find_map(|(ry, rh, row)| match row {
-            SearchRow::Carousel(i) if rel >= ry && rel < ry + rh => self.search_groups(migrate).get(i).map(|g| g.source_id),
+            SearchRow::Carousel(i) if rel >= ry && rel < ry + rh => self.shown_search_groups(migrate).get(i).map(|g| g.source_id),
             _ => None,
         })
     }
@@ -269,7 +290,7 @@ impl AppState {
             return false;
         }
         let migrate = self.screen == Screen::MigrateSearch;
-        let cards = self.search_groups(migrate).iter().find(|g| g.source_id == source_id).map_or(0, |g| g.items.len());
+        let cards = self.shown_search_groups(migrate).iter().find(|g| g.source_id == source_id).map_or(0, |g| g.items.len());
         let max = self.search_row_max(cards);
         self.search_row_offsets.insert(source_id, (start - dx).clamp(0.0, max));
         true
@@ -298,7 +319,7 @@ impl AppState {
         let Some((_, _, row)) = self.search_page_layout(migrate).into_iter().find(|(ry, rh, _)| rel >= *ry && rel < ry + rh) else {
             return;
         };
-        let groups = self.search_groups(migrate).to_vec();
+        let groups = self.shown_search_groups(migrate);
         match row {
             SearchRow::Chips if !migrate && self.glass_page() => {
                 let chips = self.search_scope_chips();
@@ -367,7 +388,7 @@ impl AppState {
 
     /// "4 of 26 sources found something · 3 still searching".
     pub fn search_summary(&self, migrate: bool) -> String {
-        let groups = self.search_groups(migrate);
+        let groups = self.shown_search_groups(migrate);
         let found = groups.iter().filter(|g| !g.items.is_empty()).count();
         let waiting = groups.iter().filter(|g| g.loading).count();
         if waiting > 0 {

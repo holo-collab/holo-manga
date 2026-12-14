@@ -143,11 +143,15 @@ struct Shared {
     jar: Arc<holo_ext_wasm::jar::Jar>,
     /// The extensions' own client (phone stack by default): pictures go through it too. None in tests (the pictures agent serves).
     pnet: Option<Arc<dyn holo_ext_wasm::net::Net>>,
+    /// Incremented whenever a new global/migrate search starts so older queued jobs skip immediately.
+    search_epoch: std::sync::atomic::AtomicU64,
 }
 
 pub struct Host {
     shared: Arc<Shared>,
     lists: Pool,
+    /// Separate pool for global search so slow sources don't block details/chapters and stale searches drain immediately.
+    search: Pool,
     images: Pool,
     downloads: Pool,
     got: Receiver<Msg>,
@@ -163,7 +167,7 @@ impl Host {
         // The phone client is the default; the launch flag selects the bundled client.
         let native: Option<Arc<dyn holo_ext_wasm::net::Net>> = (cfg!(target_os = "ios") && !std::env::args().any(|a| a == "--rust-client")).then(|| Arc::new(crate::native_net::Native { proxy_port: crate::web::lookup_proxy_port }) as Arc<dyn holo_ext_wasm::net::Net>);
         let net = Arc::new(holo_ext_wasm::jar::RoutedNet { web: Arc::new(holo_ext_wasm::net::Web::default()), native, jar: jar.clone(), prefer_native: !std::env::args().any(|a| a == "--rust-client") });
-        let engine = Engine::new(paths.data.join("extensions"), net.clone(), holo_ext_wasm::engine::Options { max_running: Some(4), ..holo_ext_wasm::engine::Options::default() }).with_js(Arc::new(crate::js::Jsc));
+        let engine = Engine::new(paths.data.join("extensions"), net.clone(), holo_ext_wasm::engine::Options { max_running: Some(6), ..holo_ext_wasm::engine::Options::default() }).with_js(Arc::new(crate::js::Jsc));
         Host::with_jar(paths, wake, engine, jar, Some(net))
     }
 
@@ -183,7 +187,7 @@ impl Host {
         let native = route.native.as_ref().map(|_| Arc::new(crate::native_net::Native { proxy_port: crate::web::lookup_proxy_port }) as Arc<dyn crate::download_net::Client>);
         let video = crate::download_net::Downloads { route, web: Arc::new(crate::download_net::RustClient(video)), native };
         let pnet = pnet.map(|n| n as Arc<dyn holo_ext_wasm::net::Net>);
-        let shared = Arc::new(Shared { engine, covers: paths.covers(), persistent_covers: paths.persistent_covers(), pages: paths.pages(), send, wake, cover_headers: Mutex::default(), pictures, video, hls_watching: Default::default(), downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local(), jar, pnet });
+        let shared = Arc::new(Shared { engine, covers: paths.covers(), persistent_covers: paths.persistent_covers(), pages: paths.pages(), send, wake, cover_headers: Mutex::default(), pictures, video, hls_watching: Default::default(), downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local(), jar, pnet, search_epoch: std::sync::atomic::AtomicU64::new(0) });
         // Stream downloads that went on while the app was closed are picked up (and finished).
         shared.watch_hls();
         // Extensions left unused give their memory back.
@@ -203,7 +207,7 @@ impl Host {
         let sharp_say = say.clone();
         let translator = crate::translator::Translator::new(&paths.data, &paths.downloads(), say);
         let sharpen = holo_sharpen::Worker::start(move |d| sharp_say(Msg::Sharpened(d)));
-        Host { shared, lists: Pool::new(4, "lists"), images: Pool::new(4, "images"), downloads: Pool::new(2, "downloads"), got, translator, sharpen, db_worker: None }
+        Host { shared, lists: Pool::new(4, "lists"), search: Pool::new(6, "search"), images: Pool::new(4, "images"), downloads: Pool::new(2, "downloads"), got, translator, sharpen, db_worker: None }
     }
 
     /// Starts the dedicated SQLite worker thread when the library is on disk.
@@ -326,20 +330,38 @@ impl Host {
                 let items = items.iter().map(|t| manga_item(source_id, anime, t)).collect();
                 s.say(Msg::Feed { source_id, page, items, more, err });
             }),
+            AppCmd::CancelGlobalSearch => {
+                s.search_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
             // The person's own files are searched by folder name, with no extension.
-            AppCmd::FetchGlobalSearch { source_id: LOCAL_SOURCE_ID, query } | AppCmd::FetchMigrateMatch { source_id: LOCAL_SOURCE_ID, query } => self.lists.run(move || {
-                let q = query.trim().to_lowercase();
-                let mut items = manga_core::local::scan_local_manga(&s.local);
-                items.retain(|m| q.is_empty() || m.title.to_lowercase().contains(&q));
-                s.say(Msg::GlobalSearch { source_id: LOCAL_SOURCE_ID, query, items, err: None });
-            }),
-            AppCmd::FetchGlobalSearch { source_id, query } | AppCmd::FetchMigrateMatch { source_id, query } => self.lists.run(move || {
-                let anime = s.engine.is_anime(source_id);
-                let got = s.engine.feed(source_id, Feed::Search(&query), 1);
-                let err = got.as_ref().err().cloned();
-                let items = got.map(|(i, _)| i.iter().map(|t| manga_item(source_id, anime, t)).collect()).unwrap_or_default();
-                s.say(Msg::GlobalSearch { source_id, query, items, err });
-            }),
+            AppCmd::FetchGlobalSearch { source_id: LOCAL_SOURCE_ID, query } | AppCmd::FetchMigrateMatch { source_id: LOCAL_SOURCE_ID, query } => {
+                let epoch = s.search_epoch.load(std::sync::atomic::Ordering::Acquire);
+                self.search.run(move || {
+                    if s.search_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let q = query.trim().to_lowercase();
+                    let mut items = manga_core::local::scan_local_manga(&s.local);
+                    items.retain(|m| q.is_empty() || m.title.to_lowercase().contains(&q));
+                    s.say(Msg::GlobalSearch { source_id: LOCAL_SOURCE_ID, query, items, err: None });
+                });
+            }
+            AppCmd::FetchGlobalSearch { source_id, query } | AppCmd::FetchMigrateMatch { source_id, query } => {
+                let epoch = s.search_epoch.load(std::sync::atomic::Ordering::Acquire);
+                self.search.run(move || {
+                    if s.search_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let anime = s.engine.is_anime(source_id);
+                    let got = s.engine.feed_with_limit(source_id, Feed::Search(&query), 1, Duration::from_secs(20));
+                    if s.search_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let err = got.as_ref().err().cloned();
+                    let items = got.map(|(i, _)| i.iter().map(|t| manga_item(source_id, anime, t)).collect()).unwrap_or_default();
+                    s.say(Msg::GlobalSearch { source_id, query, items, err });
+                });
+            }
             // A module that has no filters, or does not know the command yet, gives none.
             AppCmd::FetchSourceFilters { source_id } => self.lists.run(move || {
                 let json = s.engine.filters(source_id).unwrap_or_else(|e| {
@@ -1678,6 +1700,32 @@ mod tests {
         };
         assert_eq!(r.heads.lock().unwrap().len(), before, "intercepted download skips direct HTTP fetch");
         assert!(PathBuf::from(&dir).join("0000.png").exists());
+        let _ = std::fs::remove_dir_all(&r.d);
+    }
+
+    #[test]
+    fn stale_global_search_jobs_are_skipped_after_cancel() {
+        let r = rig("cancel_search");
+        let hold = Arc::new(std::sync::Barrier::new(7));
+        for _ in 0..6 {
+            let h = hold.clone();
+            r.host.search.run(move || {
+                h.wait();
+            });
+        }
+        assert!(r.host.handle(AppCmd::FetchGlobalSearch { source_id: LOCAL_SOURCE_ID, query: "stale".into() }).is_none());
+        assert!(r.host.handle(AppCmd::CancelGlobalSearch).is_none());
+        assert!(r.host.handle(AppCmd::FetchGlobalSearch { source_id: LOCAL_SOURCE_ID, query: "fresh".into() }).is_none());
+        hold.wait();
+        let got = r.answers();
+        let queries: Vec<String> = got
+            .into_iter()
+            .filter_map(|m| match m {
+                Msg::GlobalSearch { query, .. } => Some(query),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(queries, vec!["fresh".to_string()]);
         let _ = std::fs::remove_dir_all(&r.d);
     }
 }

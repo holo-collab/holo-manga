@@ -129,6 +129,7 @@ class MainActivity : Activity() {
     private val globalSearchPool = Executors.newFixedThreadPool(6)
     private val globalSearchWorkers = Executors.newCachedThreadPool()
     @Volatile private var latestGlobalSearch = ""
+    @Volatile private var globalSearchEpoch = 0L
     @Volatile private var latestMigrateMatch = ""
     private val downloadPool = Executors.newFixedThreadPool(3)
     private lateinit var extHost: ExtensionHost
@@ -1385,10 +1386,15 @@ class MainActivity : Activity() {
         }
     }
 
+    fun onCancelGlobalSearch() {
+        globalSearchEpoch += 1
+    }
+
     fun onFetchGlobalSearch(sourceId: Long, query: String) {
         latestGlobalSearch = query
+        val epoch = globalSearchEpoch
         globalSearchPool.execute {
-            if (query != latestGlobalSearch) return@execute
+            if (epoch != globalSearchEpoch || query != latestGlobalSearch) return@execute
             searchOneSource(sourceId, query)
         }
     }
