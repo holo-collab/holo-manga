@@ -16,6 +16,7 @@ mod hdr_window;
 mod icon;
 mod mac_icon;
 mod native_net;
+mod relay;
 mod tl_pack;
 mod torrentio;
 mod tracking;
@@ -835,6 +836,8 @@ struct App {
     video_src: Option<(String, String)>,
     /// The HTTP headers (and cookies) of the video playing (given again when the player restarts).
     video_headers: Vec<(String, String)>,
+    /// Hands web video to the player over the system's HTTP/2 stack (started with the first video).
+    video_relay: Option<std::sync::Arc<relay::Relay>>,
     /// The separate sound tracks of the video playing (given again when the player restarts).
     video_audio: Vec<(String, String)>,
     video_look: Option<manga_core::model::VideoLook>,
@@ -1123,11 +1126,51 @@ impl App {
         }
     }
 
+    /// The address, headers and sound tracks to give the player: web video through the relay (which asks
+    /// the server with the headers), anything else as it is, and also when no HTTP/2 stack is there.
+    #[cfg(video)]
+    fn through_relay(
+        &mut self,
+        url: &str,
+        headers: Vec<(String, String)>,
+        audio: &[(String, String)],
+    ) -> (String, Vec<(String, String)>, Vec<(String, String)>) {
+        let as_is = |headers| (url.to_string(), headers, audio.to_vec());
+        if !relay::is_relayable(url) {
+            return as_is(headers);
+        }
+        if self.video_relay.is_none() {
+            let Some(net) = native_net::Native::available() else { return as_is(headers) };
+            match relay::Relay::start(net) {
+                Ok(r) => {
+                    log::info!("video: web video goes to the player through the system's HTTP/2 stack");
+                    self.video_relay = Some(std::sync::Arc::new(r));
+                }
+                Err(e) => {
+                    log::warn!("video: the relay couldn't start ({e}); the player asks the server itself");
+                    return as_is(headers);
+                }
+            }
+        }
+        let Some(r) = self.video_relay.as_ref() else { return as_is(headers) };
+        let sound = audio.iter().map(|(a, label)| (if relay::is_relayable(a) { r.wrap(a, &headers) } else { a.clone() }, label.clone())).collect();
+        (r.wrap(url, &headers), Vec::new(), sound)
+    }
+
     /// Plays a video in the window, replacing any playing.
     #[cfg(video)]
     fn play(&mut self, url: String, title: String, resume_ms: i64, headers: Vec<(String, String)>, audio: Vec<(String, String)>) {
         use holo_rtx_player::engine::{Engine, GlHost, Options};
         self.stop_video();
+        let headers_for_restart = headers.clone();
+        // What the player is asked to open, for when a site turns it away (cookies and signed query strings stay out).
+        log::info!(
+            "video: opening {} with headers {:?}",
+            url.split('?').next().unwrap_or(""),
+            headers.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("cookie")).collect::<Vec<_>>()
+        );
+        // Some video servers turn the player library's HTTP/1.1 away: web video goes through the relay.
+        let (play_url, headers, play_audio) = self.through_relay(&url, headers, &audio);
         let Some(g) = self.gfx.as_ref() else { return };
         let (w, h) = g.size();
         let refresh = g.window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map(|mhz| mhz as f64 / 1000.0);
@@ -1163,7 +1206,6 @@ impl App {
         }
         let look = player::look_args(mpv_up, s.player_smooth, &dir, frames > 0, refresh, s.player_subs_on);
         let (mut set, mut lists) = holo_rtx_player::engine::mpv_options(&look);
-        let headers_for_restart = headers.clone();
         for (k, v) in headers {
             if k.eq_ignore_ascii_case("user-agent") {
                 set.push(("user-agent".into(), v));
@@ -1175,7 +1217,7 @@ impl App {
         }
         // Separate sound the source lists: mpv plays it next to the picture and lists each as an audio track.
         let audio_for_restart = audio.clone();
-        lists.extend(audio.into_iter().map(|(a, _)| ("audio-files".to_string(), "append".to_string(), a)));
+        lists.extend(play_audio.into_iter().map(|(a, _)| ("audio-files".to_string(), "append".to_string(), a)));
         let send = self.send.clone();
         let app_scales = app_up.is_some();
         log::info!("video: upscaler {:?} in the app, {mpv_up:?} in mpv, HDR {hdr:?}", app_up);
@@ -1185,7 +1227,7 @@ impl App {
         self.video_audio = audio_for_restart;
         self.video_look = Some(self.current_look());
         self.video_rtx = rtx.is_some();
-        let opts = Options { url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, vsr, hdr, frames, mpv_lib: self.mpv_lib.clone(), size: (w, h), host, app_scales, give_way: engine_give_way(s.player_gives_way) };
+        let opts = Options { url: play_url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, vsr, hdr, frames, mpv_lib: self.mpv_lib.clone(), size: (w, h), host, app_scales, give_way: engine_give_way(s.player_gives_way) };
         if let Some(g) = self.gfx.as_mut() {
             g.pages.set_video_upscaler(app_up);
         }
@@ -3137,6 +3179,7 @@ fn main() {
         video_subs: 0,
         video_src: None,
         video_headers: Vec::new(),
+        video_relay: None,
         video_audio: Vec::new(),
         video_look: None,
         video_rtx: false,

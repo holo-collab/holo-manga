@@ -1,0 +1,660 @@
+//! A small relay for video on the desktop.
+//!
+//! The player library (ffmpeg) can only speak HTTP/1.1, and some video servers (AnimePahe's owocdn.top,
+//! for one) turn that away with "403 Forbidden" however right the headers are. The app's own network
+//! layer uses the system's HTTP/2 stack, which they accept. So the player is pointed at this relay on the
+//! loopback address instead: it asks the real server with the headers the extension gave, and hands the
+//! answer back. Playlists (HLS) have their addresses rewritten so every piece comes back through here too.
+
+use holo_ext_wasm::net::{Net, Request};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// How much is asked of the server at a time. A long video is fetched piece by piece, in order.
+const CHUNK: u64 = 8 << 20;
+const MAX_SESSIONS: usize = 6;
+const MAX_REDIRECTS: usize = 6;
+const MAX_PLAYLIST: usize = 4 << 20;
+const DEFAULT_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36";
+
+#[derive(Default)]
+struct Sessions {
+    order: Vec<String>,
+    headers: HashMap<String, Vec<(String, String)>>,
+}
+
+struct Inner {
+    net: Arc<dyn Net>,
+    chunk: u64,
+    port: u16,
+    sessions: Mutex<Sessions>,
+}
+
+pub struct Relay {
+    inner: Arc<Inner>,
+}
+
+impl Relay {
+    pub fn start(net: Arc<dyn Net>) -> std::io::Result<Relay> {
+        Relay::start_with_chunk(net, CHUNK)
+    }
+
+    fn start_with_chunk(net: Arc<dyn Net>, chunk: u64) -> std::io::Result<Relay> {
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let port = listener.local_addr()?.port();
+        let inner = Arc::new(Inner { net, chunk, port, sessions: Mutex::new(Sessions::default()) });
+        let accept = inner.clone();
+        std::thread::Builder::new().name("video-relay".into()).spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let inner = accept.clone();
+                std::thread::spawn(move || {
+                    let _ = serve(&inner, stream);
+                });
+            }
+        })?;
+        Ok(Relay { inner })
+    }
+
+    /// The address to give the player in place of `url`; the relay asks the server with `headers`.
+    pub fn wrap(&self, url: &str, headers: &[(String, String)]) -> String {
+        let id = token();
+        let mut s = self.inner.sessions.lock().unwrap();
+        s.order.push(id.clone());
+        s.headers.insert(id.clone(), headers.to_vec());
+        while s.order.len() > MAX_SESSIONS {
+            let old = s.order.remove(0);
+            s.headers.remove(&old);
+        }
+        local_url(self.inner.port, &id, url)
+    }
+}
+
+/// Only web addresses go through: files, torrent streams and the relay's own addresses stay as they are.
+pub fn is_relayable(url: &str) -> bool {
+    let u = url.to_ascii_lowercase();
+    (u.starts_with("http://") || u.starts_with("https://")) && !u.starts_with("http://127.0.0.1") && !u.starts_with("http://localhost")
+}
+
+fn token() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(N.fetch_add(1, Ordering::Relaxed));
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+    format!("{:016x}", h.finish())
+}
+
+fn hex(s: &str) -> String {
+    s.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<String> {
+    if s.len() % 2 != 0 || !s.is_ascii() {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> = (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect();
+    String::from_utf8(bytes?).ok()
+}
+
+/// The last part of the address's path ("seg1.ts"), kept at the end of the local address so the player
+/// still sees the file type it would have seen.
+fn tail(url: &str) -> &str {
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    let name = path.rsplit('/').next().unwrap_or("");
+    if name.is_empty() || name.contains("//") { "stream" } else { name }
+}
+
+fn local_url(port: u16, id: &str, url: &str) -> String {
+    format!("http://127.0.0.1:{port}/{id}/{}/{}", hex(url), tail(url))
+}
+
+/// `base` followed by `reference`, as a browser would read a link in a page at `base`.
+fn resolve(base: &str, reference: &str) -> String {
+    let r = reference.trim();
+    if r.starts_with("http://") || r.starts_with("https://") {
+        return r.to_string();
+    }
+    let (scheme, rest) = base.split_once("://").unwrap_or(("https", base));
+    if let Some(r) = r.strip_prefix("//") {
+        return format!("{scheme}://{r}");
+    }
+    let (host, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let path = path.split(['?', '#']).next().unwrap_or("/");
+    let joined = if r.starts_with('/') {
+        r.to_string()
+    } else if r.starts_with('?') {
+        format!("{path}{r}")
+    } else {
+        let dir = &path[..path.rfind('/').map_or(0, |i| i + 1)];
+        format!("{dir}{r}")
+    };
+    let (joined_path, query) = match joined.find(['?', '#']) {
+        Some(i) => (&joined[..i], &joined[i..]),
+        None => (joined.as_str(), ""),
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in joined_path.split('/') {
+        match seg {
+            "." => {}
+            ".." => {
+                if parts.len() > 1 {
+                    parts.pop();
+                }
+            }
+            s => parts.push(s),
+        }
+    }
+    let mut out = parts.join("/");
+    if !out.starts_with('/') {
+        out.insert(0, '/');
+    }
+    format!("{scheme}://{host}{out}{query}")
+}
+
+/// A playlist with every address in it pointing back through the relay.
+fn rewrite_playlist(text: &str, base: &str, to_local: &dyn Fn(&str) -> String) -> String {
+    let mut out = String::with_capacity(text.len() + 256);
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        if line.starts_with('#') {
+            let mut rest = line;
+            while let Some(i) = rest.find("URI=\"") {
+                let (head, tail) = rest.split_at(i + 5);
+                out.push_str(head);
+                match tail.find('"') {
+                    Some(end) => {
+                        out.push_str(&to_local(&resolve(base, &tail[..end])));
+                        rest = &tail[end..];
+                    }
+                    None => {
+                        rest = tail;
+                        break;
+                    }
+                }
+            }
+            out.push_str(rest);
+        } else if line.trim().is_empty() {
+            out.push_str(line);
+        } else {
+            out.push_str(&to_local(&resolve(base, line)));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn is_playlist(body: &[u8]) -> bool {
+    let b = body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body);
+    b.starts_with(b"#EXTM3U")
+}
+
+/// What the player asked for with `Range: bytes=a-b`: where to start and, when it said, the last byte.
+fn parse_range(v: &str) -> Option<(u64, Option<u64>)> {
+    let spec = v.trim().strip_prefix("bytes=")?;
+    let (a, b) = spec.split_once('-')?;
+    if a.is_empty() || spec.contains(',') {
+        return None; // "the last N bytes": not asked for by players; answered as the whole thing
+    }
+    Some((a.trim().parse().ok()?, if b.trim().is_empty() { None } else { Some(b.trim().parse().ok()?) }))
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+}
+
+struct Answer {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    url: String,
+}
+
+/// One request to the real server, following redirects, with the session's headers.
+fn fetch(inner: &Inner, url: &str, session: &[(String, String)], range: Option<(u64, Option<u64>)>) -> Result<Answer, String> {
+    let mut url = url.to_string();
+    for _ in 0..=MAX_REDIRECTS {
+        let mut headers: Vec<(String, String)> = session
+            .iter()
+            .filter(|(k, _)| !["host", "accept-encoding", "connection", "content-length", "range"].iter().any(|n| k.eq_ignore_ascii_case(n)))
+            .cloned()
+            .collect();
+        // The system's own name for itself is what some servers turn away; a browser's name is not.
+        if header(&headers, "user-agent").is_none() {
+            headers.push(("User-Agent".into(), DEFAULT_AGENT.into()));
+        }
+        if let Some((a, b)) = range {
+            headers.push(("Range".into(), format!("bytes={a}-{}", b.map(|b| b.to_string()).unwrap_or_default())));
+        }
+        let r = inner.net.send(&Request { method: "GET".into(), url: url.clone(), headers, body: Vec::new() })?;
+        if matches!(r.status, 301 | 302 | 303 | 307 | 308)
+            && let Some(loc) = header(&r.headers, "location")
+        {
+            url = resolve(&url, loc);
+            continue;
+        }
+        return Ok(Answer { status: r.status, headers: r.headers, body: r.body, url });
+    }
+    Err("too many redirects".into())
+}
+
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        206 => "Partial Content",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        416 => "Range Not Satisfiable",
+        502 => "Bad Gateway",
+        _ => "Answer",
+    }
+}
+
+fn respond(s: &mut TcpStream, status: u16, headers: &[(String, String)], body: &[u8], send_body: bool) -> std::io::Result<()> {
+    let mut head = format!("HTTP/1.1 {status} {}\r\nConnection: close\r\n", reason(status));
+    for (k, v) in headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    s.write_all(head.as_bytes())?;
+    if send_body {
+        s.write_all(body)?;
+    }
+    s.flush()
+}
+
+fn serve(inner: &Inner, mut s: TcpStream) -> std::io::Result<()> {
+    s.set_read_timeout(Some(Duration::from_secs(30)))?;
+    let mut r = BufReader::new(s.try_clone()?);
+    let mut line = String::new();
+    r.read_line(&mut line)?;
+    let mut parts = line.split_whitespace();
+    let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let (mut host, mut range) = (String::new(), None);
+    loop {
+        let mut h = String::new();
+        if r.read_line(&mut h)? == 0 || h.trim().is_empty() {
+            break;
+        }
+        if let Some((k, v)) = h.split_once(':') {
+            if k.eq_ignore_ascii_case("host") {
+                host = v.trim().to_string();
+            } else if k.eq_ignore_ascii_case("range") {
+                range = parse_range(v);
+            }
+        }
+    }
+    let text = |s: &mut TcpStream, status: u16, msg: &str| respond(s, status, &[("Content-Type".into(), "text/plain".into())], msg.as_bytes(), true);
+    // A web page can't use this to reach the relay under another name.
+    if host != format!("127.0.0.1:{}", inner.port) && host != format!("localhost:{}", inner.port) {
+        return text(&mut s, 400, "wrong host");
+    }
+    if method != "GET" && method != "HEAD" {
+        return text(&mut s, 400, "GET only");
+    }
+    let mut seg = target.trim_start_matches('/').split('/');
+    let (id, enc) = (seg.next().unwrap_or(""), seg.next().unwrap_or(""));
+    let session = inner.sessions.lock().unwrap().headers.get(id).cloned();
+    let (Some(session), Some(url)) = (session, unhex(enc)) else {
+        return text(&mut s, 404, "unknown video");
+    };
+    let send_body = method == "GET";
+    let to_local = |u: &str| local_url(inner.port, id, u);
+
+    let (start, wanted_end) = range.unwrap_or((0, None));
+    let first_end = wanted_end.map_or(start + inner.chunk - 1, |e| e.min(start + inner.chunk - 1));
+    let first = match fetch(inner, &url, &session, Some((start, Some(first_end)))) {
+        Ok(a) => a,
+        Err(e) => return text(&mut s, 502, &e),
+    };
+    let ctype = header(&first.headers, "content-type").unwrap_or("application/octet-stream").to_string();
+
+    if !(200..300).contains(&first.status) {
+        let h = vec![("Content-Type".to_string(), ctype)];
+        return respond(&mut s, first.status, &h, &first.body, send_body);
+    }
+
+    // Playlists are small and whole: rewritten and answered in one piece.
+    if start == 0 && is_playlist(&first.body) && first.body.len() <= MAX_PLAYLIST {
+        let text_body = rewrite_playlist(&String::from_utf8_lossy(&first.body), &first.url, &to_local);
+        let h = vec![
+            ("Content-Type".to_string(), "application/vnd.apple.mpegurl".to_string()),
+            ("Content-Length".to_string(), text_body.len().to_string()),
+        ];
+        return respond(&mut s, 200, &h, text_body.as_bytes(), send_body);
+    }
+
+    // A server that ignores ranges sent everything: answer from it.
+    if first.status == 200 {
+        let all = first.body;
+        let total = all.len() as u64;
+        let (from, to) = (start.min(total), wanted_end.map_or(total, |e| (e + 1).min(total)));
+        let slice = &all[from as usize..to.max(from) as usize];
+        let mut h = vec![("Content-Type".to_string(), ctype), ("Accept-Ranges".to_string(), "bytes".to_string()), ("Content-Length".to_string(), slice.len().to_string())];
+        let status = if range.is_some() {
+            h.push(("Content-Range".into(), format!("bytes {from}-{}/{total}", to.max(from + 1) - 1)));
+            206
+        } else {
+            200
+        };
+        return respond(&mut s, status, &h, slice, send_body);
+    }
+
+    // Partial answers: the whole length from the first one, then the rest fetched piece by piece.
+    let total = header(&first.headers, "content-range").and_then(|v| v.rsplit('/').next()).and_then(|t| t.trim().parse::<u64>().ok());
+    let last = match (wanted_end, total) {
+        (Some(e), Some(t)) => Some(e.min(t - 1)),
+        (Some(e), None) => Some(e),
+        (None, Some(t)) => Some(t - 1),
+        (None, None) => None,
+    };
+    let mut h = vec![("Content-Type".to_string(), ctype), ("Accept-Ranges".to_string(), "bytes".to_string())];
+    if let Some(last) = last {
+        h.push(("Content-Length".into(), (last + 1 - start).to_string()));
+    }
+    let status = if range.is_some() {
+        if let (Some(last), Some(t)) = (last, total) {
+            h.push(("Content-Range".into(), format!("bytes {start}-{last}/{t}")));
+        } else if let Some(last) = last {
+            h.push(("Content-Range".into(), format!("bytes {start}-{last}/*")));
+        }
+        206
+    } else {
+        200
+    };
+    let mut head = format!("HTTP/1.1 {status} {}\r\nConnection: close\r\n", reason(status));
+    for (k, v) in &h {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    s.write_all(head.as_bytes())?;
+    if !send_body {
+        return Ok(());
+    }
+    let (mut pos, mut piece, mut asked) = (start, first.body, first_end + 1 - start);
+    loop {
+        // Cut to the end the player asked for.
+        let keep = last.map_or(piece.len() as u64, |l| (l + 1 - pos).min(piece.len() as u64));
+        if s.write_all(&piece[..keep as usize]).is_err() {
+            return Ok(()); // the player went away
+        }
+        pos += keep;
+        let short = (piece.len() as u64) < asked;
+        if short || last.is_none_or(|l| pos > l) || keep == 0 {
+            return s.flush();
+        }
+        let end = last.map_or(pos + inner.chunk - 1, |l| l.min(pos + inner.chunk - 1));
+        asked = end + 1 - pos;
+        match fetch(inner, &url, &session, Some((pos, Some(end)))) {
+            Ok(a) if a.status == 206 && !a.body.is_empty() => piece = a.body,
+            _ => return s.flush(), // the connection ends short; the player will ask again from where it got to
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use holo_ext_wasm::net::Response;
+
+    enum Route {
+        /// A server that answers ranges.
+        Bytes(Vec<u8>, &'static str),
+        /// A server that ignores ranges and always sends everything.
+        Whole(Vec<u8>),
+        Redirect(&'static str),
+        Refuse,
+    }
+
+    #[derive(Default)]
+    struct Fake {
+        routes: Mutex<HashMap<String, Route>>,
+        seen: Mutex<Vec<Request>>,
+    }
+
+    impl Fake {
+        fn route(&self, url: &str, r: Route) {
+            self.routes.lock().unwrap().insert(url.to_string(), r);
+        }
+        fn requests(&self) -> Vec<Request> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    impl Net for Fake {
+        fn send(&self, req: &Request) -> Result<Response, String> {
+            self.seen.lock().unwrap().push(req.clone());
+            let routes = self.routes.lock().unwrap();
+            let h = |k: &str, v: String| (k.to_string(), v);
+            Ok(match routes.get(&req.url) {
+                Some(Route::Bytes(data, ctype)) => {
+                    let total = data.len() as u64;
+                    match header(&req.headers, "range").and_then(parse_range) {
+                        Some((a, b)) => {
+                            let e = b.map_or(total - 1, |b| b.min(total - 1));
+                            Response {
+                                status: 206,
+                                headers: vec![h("Content-Type", ctype.to_string()), h("Content-Range", format!("bytes {a}-{e}/{total}"))],
+                                body: data[a as usize..=e as usize].to_vec(),
+                                ..Default::default()
+                            }
+                        }
+                        None => Response { status: 200, headers: vec![h("Content-Type", ctype.to_string())], body: data.clone(), ..Default::default() },
+                    }
+                }
+                Some(Route::Whole(data)) => Response { status: 200, body: data.clone(), ..Default::default() },
+                Some(Route::Redirect(to)) => Response { status: 302, headers: vec![h("Location", to.to_string())], ..Default::default() },
+                Some(Route::Refuse) | None => Response { status: 403, body: b"nope".to_vec(), ..Default::default() },
+            })
+        }
+    }
+
+    fn relay(chunk: u64) -> (Relay, Arc<Fake>) {
+        let fake = Arc::new(Fake::default());
+        (Relay::start_with_chunk(fake.clone(), chunk).unwrap(), fake)
+    }
+
+    fn session() -> Vec<(String, String)> {
+        vec![("Referer".into(), "https://kwik.cx/e/abc".into()), ("User-Agent".into(), "Test/1".into())]
+    }
+
+    /// What the player does: asks the relay's address over plain HTTP/1.1 and reads to the end.
+    fn get(local: &str, extra: &str) -> (u16, Vec<(String, String)>, Vec<u8>) {
+        let rest = local.strip_prefix("http://").unwrap();
+        let (host, path) = rest.split_once('/').unwrap();
+        let mut c = TcpStream::connect(host).unwrap();
+        c.write_all(format!("GET /{path} HTTP/1.1\r\nHost: {host}\r\n{extra}\r\n").as_bytes()).unwrap();
+        let mut raw = Vec::new();
+        c.read_to_end(&mut raw).unwrap();
+        let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&raw[..split]).to_string();
+        let mut lines = head.lines();
+        let status = lines.next().unwrap().split_whitespace().nth(1).unwrap().parse().unwrap();
+        let headers = lines.filter_map(|l| l.split_once(": ").map(|(k, v)| (k.to_string(), v.to_string()))).collect();
+        (status, headers, raw[split + 4..].to_vec())
+    }
+
+    fn data(n: usize) -> Vec<u8> {
+        (0..n).map(|i| (i % 251) as u8).collect()
+    }
+
+    #[test]
+    fn the_player_gets_the_video_and_the_server_gets_the_headers_the_extension_gave() {
+        let (r, fake) = relay(1024);
+        fake.route("https://cdn.example/v/1/uwu.m3u8", Route::Refuse);
+        fake.route("https://cdn.example/v/clip.mp4", Route::Bytes(data(500), "video/mp4"));
+        let local = r.wrap("https://cdn.example/v/clip.mp4", &session());
+        assert!(local.starts_with("http://127.0.0.1:") && local.ends_with("/clip.mp4"), "{local}");
+        let (status, h, body) = get(&local, "");
+        assert_eq!((status, body), (200, data(500)));
+        assert_eq!(header(&h, "content-type"), Some("video/mp4"));
+        let sent = &fake.requests()[0];
+        assert_eq!(header(&sent.headers, "referer"), Some("https://kwik.cx/e/abc"));
+        assert_eq!(header(&sent.headers, "user-agent"), Some("Test/1"));
+    }
+
+    #[test]
+    fn a_browser_name_is_sent_when_the_extension_gave_none_and_the_extensions_own_is_kept() {
+        let (r, fake) = relay(1000);
+        fake.route("https://cdn.example/x.mp4", Route::Bytes(data(10), "video/mp4"));
+        get(&r.wrap("https://cdn.example/x.mp4", &[("Referer".into(), "https://a/".into())]), "");
+        get(&r.wrap("https://cdn.example/x.mp4", &session()), "");
+        let sent = fake.requests();
+        assert!(header(&sent[0].headers, "user-agent").is_some_and(|u| u.starts_with("Mozilla/5.0")));
+        assert_eq!(header(&sent[1].headers, "user-agent"), Some("Test/1"));
+    }
+
+    #[test]
+    fn a_long_video_is_fetched_piece_by_piece_and_comes_back_whole() {
+        let (r, fake) = relay(1000);
+        let video = data(3500);
+        fake.route("https://cdn.example/big.mp4", Route::Bytes(video.clone(), "video/mp4"));
+        let local = r.wrap("https://cdn.example/big.mp4", &session());
+        let (status, h, body) = get(&local, "");
+        assert_eq!(status, 200);
+        assert_eq!(header(&h, "content-length"), Some("3500"));
+        assert_eq!(body, video);
+        assert_eq!(fake.requests().len(), 4, "3500 bytes in pieces of 1000");
+    }
+
+    #[test]
+    fn a_player_that_seeks_gets_exactly_the_bytes_it_asked_for() {
+        let (r, fake) = relay(1000);
+        let video = data(3500);
+        fake.route("https://cdn.example/big.mp4", Route::Bytes(video.clone(), "video/mp4"));
+        let local = r.wrap("https://cdn.example/big.mp4", &session());
+        let (status, h, body) = get(&local, "Range: bytes=2200-\r\n");
+        assert_eq!((status, header(&h, "content-range")), (206, Some("bytes 2200-3499/3500")));
+        assert_eq!(body, video[2200..]);
+        let (status, h, body) = get(&local, "Range: bytes=100-1499\r\n");
+        assert_eq!((status, header(&h, "content-range")), (206, Some("bytes 100-1499/3500")));
+        assert_eq!(body, video[100..1500]);
+    }
+
+    #[test]
+    fn a_server_that_ignores_ranges_still_answers_a_seek() {
+        let (r, fake) = relay(1000);
+        let video = data(300);
+        fake.route("https://cdn.example/a.mp4", Route::Whole(video.clone()));
+        let local = r.wrap("https://cdn.example/a.mp4", &session());
+        let (status, h, body) = get(&local, "Range: bytes=50-99\r\n");
+        assert_eq!((status, header(&h, "content-range")), (206, Some("bytes 50-99/300")));
+        assert_eq!(body, video[50..100]);
+        let (status, _, body) = get(&local, "");
+        assert_eq!((status, body), (200, video));
+    }
+
+    #[test]
+    fn a_playlist_comes_back_with_every_address_pointing_through_the_relay() {
+        let (r, fake) = relay(1 << 20);
+        let playlist = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://cdn.example/v/1/mon.key\",IV=0x01\n#EXTINF:2.0,\nseg-1.ts\n#EXTINF:2.0,\n/v/2/seg-2.ts?x=1\n#EXTINF:2.0,\nhttps://other.example/seg-3.ts\n#EXT-X-ENDLIST\n";
+        fake.route("https://cdn.example/v/1/uwu.m3u8", Route::Bytes(playlist.as_bytes().to_vec(), "application/vnd.apple.mpegurl"));
+        fake.route("https://cdn.example/v/1/seg-1.ts", Route::Bytes(data(40), "video/mp2t"));
+        let local = r.wrap("https://cdn.example/v/1/uwu.m3u8", &session());
+        let (status, h, body) = get(&local, "");
+        assert_eq!(status, 200);
+        assert_eq!(header(&h, "content-type"), Some("application/vnd.apple.mpegurl"));
+        let text = String::from_utf8(body).unwrap();
+        assert!(!text.contains("cdn.example/v/1/mon.key"), "{text}");
+        assert!(text.contains("IV=0x01") && text.contains("#EXT-X-ENDLIST"), "{text}");
+        let local_lines: Vec<&str> = text.lines().filter(|l| l.starts_with("http://127.0.0.1")).collect();
+        assert_eq!(local_lines.len(), 3, "{text}");
+        assert!(local_lines[0].ends_with("/seg-1.ts") && local_lines[1].ends_with("/seg-2.ts"), "{local_lines:?}");
+        // A piece asked for through its rewritten address is fetched with the same headers.
+        let (status, _, body) = get(local_lines[0], "");
+        assert_eq!((status, body), (200, data(40)));
+        let sent = fake.requests().into_iter().find(|q| q.url.ends_with("seg-1.ts")).unwrap();
+        assert_eq!(header(&sent.headers, "referer"), Some("https://kwik.cx/e/abc"));
+    }
+
+    #[test]
+    fn addresses_in_a_playlist_are_read_the_way_a_browser_reads_links() {
+        let base = "https://cdn.example/stream/17/uwu.m3u8?t=1";
+        assert_eq!(resolve(base, "seg.ts"), "https://cdn.example/stream/17/seg.ts");
+        assert_eq!(resolve(base, "../x/seg.ts?a=b"), "https://cdn.example/stream/x/seg.ts?a=b");
+        assert_eq!(resolve(base, "./seg.ts"), "https://cdn.example/stream/17/seg.ts");
+        assert_eq!(resolve(base, "/root.ts"), "https://cdn.example/root.ts");
+        assert_eq!(resolve(base, "//other.example/a.ts"), "https://other.example/a.ts");
+        assert_eq!(resolve(base, "http://plain.example/a.ts"), "http://plain.example/a.ts");
+        assert_eq!(resolve("https://cdn.example", "a.ts"), "https://cdn.example/a.ts");
+    }
+
+    #[test]
+    fn a_redirect_is_followed_and_a_playlist_after_it_resolves_against_where_it_ended() {
+        let (r, fake) = relay(1 << 20);
+        fake.route("https://short.example/go", Route::Redirect("https://cdn.example/deep/p.m3u8"));
+        fake.route("https://cdn.example/deep/p.m3u8", Route::Bytes(b"#EXTM3U\n#EXTINF:1,\nseg.ts\n".to_vec(), "application/x-mpegURL"));
+        let local = r.wrap("https://short.example/go", &session());
+        let (status, _, body) = get(&local, "");
+        assert_eq!(status, 200);
+        let line = String::from_utf8(body).unwrap().lines().last().unwrap().to_string();
+        let enc = line.split('/').nth(4).unwrap();
+        assert_eq!(unhex(enc).as_deref(), Some("https://cdn.example/deep/seg.ts"));
+    }
+
+    #[test]
+    fn a_server_refusing_is_passed_on_as_it_is() {
+        let (r, fake) = relay(1000);
+        fake.route("https://cdn.example/x.mp4", Route::Refuse);
+        let local = r.wrap("https://cdn.example/x.mp4", &session());
+        let (status, _, body) = get(&local, "");
+        assert_eq!((status, body), (403, b"nope".to_vec()));
+    }
+
+    #[test]
+    fn the_relay_answers_nothing_for_a_video_it_was_not_given_or_under_another_name() {
+        let (r, fake) = relay(1000);
+        fake.route("https://cdn.example/x.mp4", Route::Bytes(data(10), "video/mp4"));
+        let local = r.wrap("https://cdn.example/x.mp4", &session());
+        let guess = local.replacen(local.split('/').nth(3).unwrap(), "0000000000000000", 1);
+        assert_eq!(get(&guess, "").0, 404);
+        let before = fake.requests().len();
+        let rest = local.strip_prefix("http://").unwrap();
+        let (host, path) = rest.split_once('/').unwrap();
+        let mut c = TcpStream::connect(host).unwrap();
+        c.write_all(format!("GET /{path} HTTP/1.1\r\nHost: evil.example\r\n\r\n").as_bytes()).unwrap();
+        let mut raw = String::new();
+        c.read_to_string(&mut raw).unwrap();
+        assert!(raw.starts_with("HTTP/1.1 400"), "{raw}");
+        assert_eq!(fake.requests().len(), before, "the server was never asked");
+    }
+
+    /// Against the real server, with the real system network layer and a real ffmpeg:
+    /// `HOLO_RELAY_URL=... HOLO_RELAY_REFERER=... cargo test -p holo-desktop live_relay -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_relay_plays_a_video_from_a_server_that_only_answers_http2() {
+        let (Ok(url), Ok(referer)) = (std::env::var("HOLO_RELAY_URL"), std::env::var("HOLO_RELAY_REFERER")) else { return };
+        let net = crate::native_net::Native::available().expect("no system HTTP/2 stack");
+        let r = Relay::start(net).unwrap();
+        let local = r.wrap(&url, &[("Referer".into(), referer), ("User-Agent".into(), "Mozilla/5.0 (X11; Linux x86_64) Chrome/140.0".into())]);
+        let out = std::process::Command::new("mpv")
+            .args(["--no-config", "--vo=null", "--ao=null", "--start=20", "--frames=30", "--msg-level=all=warn", &local])
+            .output()
+            .expect("mpv");
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        println!("mpv exit {:?}\n{text}", out.status.code());
+        assert!(out.status.success(), "{text}");
+    }
+
+    #[test]
+    fn only_web_addresses_go_through_and_the_oldest_videos_are_forgotten() {
+        assert!(is_relayable("https://cdn.example/a.m3u8") && is_relayable("HTTP://cdn.example/a.mp4"));
+        for no in ["/home/me/ep1.mkv", "file:///x.mkv", "magnet:?xt=urn:btih:1", "http://127.0.0.1:9000/s/1", "http://localhost:8000/x"] {
+            assert!(!is_relayable(no), "{no}");
+        }
+        let (r, fake) = relay(1000);
+        fake.route("https://cdn.example/x.mp4", Route::Bytes(data(10), "video/mp4"));
+        let first = r.wrap("https://cdn.example/x.mp4", &session());
+        for _ in 0..MAX_SESSIONS {
+            r.wrap("https://cdn.example/x.mp4", &session());
+        }
+        assert_eq!(get(&first, "").0, 404);
+    }
+}
