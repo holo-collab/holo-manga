@@ -1877,6 +1877,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "cc",
+ "flate2",
  "gilrs",
  "holo-ext-wasm",
  "holo-infer",

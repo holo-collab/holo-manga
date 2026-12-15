@@ -22,7 +22,7 @@ manga-ui = { path = "../ui", features = ["wgpu"] }
 # Only the repo lists are read here; the JavaScript engine has no iOS build.
 manga-ext-host = { path = "../ext-host", default-features = false }
 # Converted extensions, run inside the app.
-holo-ext-wasm = { path = "../ext-wasm" }
+holo-ext-wasm = { path = "../ext-wasm", features = ["jsc"] }
 holo-track = { path = "../track" }
 holo-sync-client = { path = "../sync" }
 # Translating chapters: the shared worker, the models run on the graphics chip (as on the desktop).

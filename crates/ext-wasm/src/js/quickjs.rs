@@ -1,12 +1,16 @@
 //! A script engine made of QuickJS (the engine Mihon gives extensions), through `rquickjs`.
-//! One runtime and context per call: a memory cap, a stack cap, and an interrupt handler that
-//! stops the script when its time is up. For Linux and desktop and for the tests; the iPhone
-//! uses the system's JavaScriptCore instead (no code generation, nothing to build).
+//! Supports both one-shot `JsEngine::eval` (for `holo.js_eval`) and full TeaVM-compiled
+//! JavaScript extension modules via `JsModuleRunner`, with memory and stack limits enforced by
+//! QuickJS for Linux, Windows, macOS (when selected), and the converter's CI `holo-check` runner.
 
-use super::{JsEngine, JsLimits};
+use super::{HOLO_COMPAT_SHIM, JsEngine, JsLimits};
+use crate::vm::{Ended, Imports, JsModuleRunner, Limits};
 use rquickjs::context::EvalOptions;
-use rquickjs::{Context, Runtime, Value};
+use rquickjs::function::Rest;
+use rquickjs::{ArrayBuffer, Coerced, Context, Ctx, FromJs, Function, Object, Runtime, TypedArray, U8Clamped, Value};
 use std::cell::Cell;
+use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -46,6 +50,271 @@ impl JsEngine for QuickJsEngine {
                 Err(e) => Err(e.to_string()),
             }
         })
+    }
+}
+
+struct StateGuard(Rc<Cell<*mut c_void>>);
+impl Drop for StateGuard {
+    fn drop(&mut self) {
+        self.0.set(std::ptr::null_mut());
+    }
+}
+
+fn with_imports<R>(state: &Cell<*mut c_void>, default: R, f: impl FnOnce(&mut dyn Imports) -> R) -> R {
+    let p = state.get();
+    if p.is_null() {
+        default
+    } else {
+        // Safety: `p` stays valid for the `context.with(...)` scope guarded by `StateGuard`,
+        // and QuickJS calls host functions synchronously on the same worker thread.
+        unsafe { f(&mut **(p as *mut &mut dyn Imports)) }
+    }
+}
+
+fn val_f64<'js>(v: &Value<'js>) -> Option<f64> {
+    if let Some(i) = v.as_int() {
+        Some(i as f64)
+    } else {
+        v.as_float()
+    }
+}
+
+fn arg_len<'js>(args: &[Value<'js>], idx: usize) -> Option<usize> {
+    let n = val_f64(args.get(idx)?)?;
+    (n.is_finite() && n >= 0.0).then_some(n as usize)
+}
+
+fn arg_i32<'js>(args: &[Value<'js>], idx: usize) -> Option<i32> {
+    let n = val_f64(args.get(idx)?)?;
+    n.is_finite().then_some(n as i32)
+}
+
+fn raw_typed_or_buffer<'js>(val: Value<'js>) -> Option<NonNull<[u8]>> {
+    if let Ok(t) = TypedArray::<i8>::from_value(val.clone()) {
+        return t.as_raw();
+    }
+    if let Ok(t) = TypedArray::<u8>::from_value(val.clone()) {
+        return t.as_raw();
+    }
+    if let Ok(t) = TypedArray::<U8Clamped>::from_value(val.clone()) {
+        return t.as_raw();
+    }
+    ArrayBuffer::from_value(val).and_then(|b| b.as_raw())
+}
+
+fn read_bytes<'js>(ctx: &Ctx<'js>, val: Value<'js>, max_len: Option<usize>) -> Option<Vec<u8>> {
+    if val.is_null() || val.is_undefined() {
+        return None;
+    }
+    if let Some(raw) = raw_typed_or_buffer(val.clone()) {
+        // Safety: QuickJS is paused inside the synchronous host callback; slice doesn't escape.
+        let slice = unsafe { raw.as_ref() };
+        let take = max_len.map_or(slice.len(), |m| m.min(slice.len()));
+        return Some(slice[..take].to_vec());
+    }
+    let Coerced(s) = Coerced::<String>::from_js(ctx, val).ok()?;
+    let mut bytes = s.into_bytes();
+    if let Some(m) = max_len {
+        bytes.truncate(m.min(bytes.len()));
+    }
+    Some(bytes)
+}
+
+fn with_typed_slice_mut<'js, R>(val: Value<'js>, max_len: Option<usize>, f: impl FnOnce(&mut [u8]) -> R) -> Option<R> {
+    let mut raw = raw_typed_or_buffer(val)?;
+    // Safety: QuickJS executes host functions synchronously; mutable slice is dropped before returning to JS.
+    let slice = unsafe { raw.as_mut() };
+    let take = max_len.map_or(slice.len(), |m| m.min(slice.len()));
+    Some(f(&mut slice[..take]))
+}
+
+fn register<'js, F, R>(ctx: &Ctx<'js>, host: &Object<'js>, name: &str, f: F) -> rquickjs::Result<()>
+where
+    F: Fn(Ctx<'js>, Rest<Value<'js>>) -> R + 'js,
+    R: rquickjs::IntoJs<'js> + 'js,
+{
+    let func = Function::new(ctx.clone(), f)?;
+    host.set(name, func)
+}
+
+fn bind_host<'js>(ctx: &Ctx<'js>, state: &Rc<Cell<*mut c_void>>) -> rquickjs::Result<()> {
+    let host = Object::new(ctx.clone())?;
+
+    macro_rules! reg {
+        ($name:expr, |$c:ident, $args:ident, $st:ident| -> $ret:ty $body:block) => {{
+            let $st = state.clone();
+            register(ctx, &host, $name, move |$c, args| -> $ret {
+                let $args = args.0;
+                $body
+            })?;
+        }};
+        ($name:expr, |$c:ident, $args:ident, $st:ident| $body:block) => {{
+            let $st = state.clone();
+            register(ctx, &host, $name, move |$c, args| {
+                let $args = args.0;
+                $body
+            })?;
+        }};
+    }
+
+    reg!("nextCmd", |_ctx, _args, st| -> i32 {
+        with_imports(&st, -1, |imp| imp.next_cmd())
+    });
+
+    reg!("take", |_ctx, args, st| -> bool {
+        args.first()
+            .cloned()
+            .and_then(|v| with_typed_slice_mut(v, arg_len(&args, 1), |dst| with_imports(&st, false, |imp| imp.take(dst))))
+            .unwrap_or(false)
+    });
+
+    reg!("takeText", |ctx, args, st| -> Value<'_> {
+        let Some(len) = arg_len(&args, 0) else {
+            return Value::new_undefined(ctx);
+        };
+        let mut buf = vec![0u8; len];
+        if !with_imports(&st, false, |imp| imp.take(&mut buf)) {
+            return Value::new_undefined(ctx);
+        }
+        let s = String::from_utf8_lossy(&buf);
+        rquickjs::String::from_str(ctx.clone(), &s).map(|js| js.into_value()).unwrap_or_else(|_| Value::new_undefined(ctx))
+    });
+
+    reg!("result", |ctx, args, st| {
+        if let Some(bytes) = args.first().cloned().and_then(|v| read_bytes(&ctx, v, arg_len(&args, 1))) {
+            with_imports(&st, (), |imp| imp.result(&bytes));
+        }
+    });
+
+    reg!("http", |ctx, args, st| -> i32 {
+        args.first()
+            .cloned()
+            .and_then(|v| read_bytes(&ctx, v, arg_len(&args, 1)))
+            .map_or(-1, |req| with_imports(&st, -1, |imp| imp.http(&req)))
+    });
+
+    reg!("jsEval", |ctx, args, st| -> i32 {
+        args.first()
+            .cloned()
+            .and_then(|v| read_bytes(&ctx, v, arg_len(&args, 1)))
+            .map_or(-1, |req| with_imports(&st, -1, |imp| imp.js_eval(&req)))
+    });
+
+    reg!("img", |ctx, args, st| -> i32 {
+        args.first()
+            .cloned()
+            .and_then(|v| read_bytes(&ctx, v, arg_len(&args, 1)))
+            .map_or(-1, |req| with_imports(&st, -1, |imp| imp.img(&req)))
+    });
+
+    reg!("prefGet", |ctx, args, st| -> i32 {
+        args.first()
+            .cloned()
+            .and_then(|v| read_bytes(&ctx, v, arg_len(&args, 1)))
+            .map_or(-1, |key| with_imports(&st, -1, |imp| imp.pref_get(&key)))
+    });
+
+    reg!("prefSet", |ctx, args, st| {
+        let key_len = if args.len() >= 3 && args.get(1).is_some_and(|v| v.is_number()) {
+            arg_len(&args, 1)
+        } else {
+            None
+        };
+        let (val_idx, val_len_idx) = if key_len.is_some() { (2, Some(3)) } else { (1, None) };
+        let val_len = val_len_idx.and_then(|i| arg_i32(&args, i));
+        if let Some(key) = args.first().cloned().and_then(|v| read_bytes(&ctx, v, key_len)) {
+            let value = match val_len {
+                Some(n) if n < 0 => None,
+                Some(n) => args.get(val_idx).cloned().and_then(|v| read_bytes(&ctx, v, Some(n as usize))),
+                None => args.get(val_idx).cloned().and_then(|v| read_bytes(&ctx, v, None)),
+            };
+            with_imports(&st, (), |imp| imp.pref_set(&key, value.as_deref()));
+        }
+    });
+
+    reg!("log", |ctx, args, st| {
+        if let Some(msg) = args.first().cloned().and_then(|v| read_bytes(&ctx, v, arg_len(&args, 1))) {
+            with_imports(&st, (), |imp| imp.log(&msg));
+        }
+    });
+
+    reg!("nowMs", |_ctx, _args, st| -> f64 {
+        with_imports(&st, 0, |imp| imp.now_ms()) as f64
+    });
+
+    reg!("sleepMs", |_ctx, args, st| {
+        if let Some(ms) = arg_len(&args, 0) {
+            with_imports(&st, (), |imp| imp.sleep_ms(ms.min(i32::MAX as usize) as i32));
+        }
+    });
+
+    reg!("random", |_ctx, args, st| -> i32 {
+        args.first()
+            .cloned()
+            .and_then(|v| with_typed_slice_mut(v, arg_len(&args, 1), |dst| with_imports(&st, -1, |imp| imp.random(dst))))
+            .unwrap_or(-1)
+    });
+
+    ctx.globals().set("holoHost", host)
+}
+
+fn eval_module_js<'js>(ctx: &Ctx<'js>, script: &str, file_name: &str) -> Result<(), String> {
+    let mut options = EvalOptions::default();
+    options.global = true;
+    options.strict = false;
+    options.filename = Some(file_name.to_string());
+    match ctx.eval_with_options::<Value, _>(script, options) {
+        Ok(_) => Ok(()),
+        Err(rquickjs::Error::Exception) => Err(format_exception(ctx)),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+impl JsModuleRunner for QuickJsEngine {
+    fn run(&self, script: &str, name: &str, limits: Limits, imports: &mut dyn Imports) -> Result<Ended, String> {
+        let runtime = Runtime::new().map_err(|e| e.to_string())?;
+        if limits.memory > 0 {
+            runtime.set_memory_limit(limits.memory as usize);
+        }
+        runtime.set_max_stack_size((limits.stack as usize).max(4 << 20));
+        let context = Context::full(&runtime).map_err(|e| e.to_string())?;
+        let mut user: &mut dyn Imports = imports;
+        let state = Rc::new(Cell::new(&mut user as *mut &mut dyn Imports as *mut c_void));
+        let _guard = StateGuard(state.clone());
+
+        let err = context.with(|ctx| -> Result<Option<String>, String> {
+            bind_host(&ctx, &state).map_err(|e| format!("couldn't bind the JS extension host: {e}"))?;
+            eval_module_js(&ctx, HOLO_COMPAT_SHIM, "holo-compat.js")?;
+            if let Err(err) = eval_module_js(&ctx, script, name) {
+                return Ok(Some(err));
+            }
+            Ok(eval_module_js(&ctx, "if (typeof holoMain === 'function') { holoMain([], function(){}); }", name).err())
+        })?;
+        drop(_guard);
+
+        let used = runtime.memory_usage().malloc_size.max(0) as u64;
+        let memory = if err.as_ref().is_some_and(|e| e.contains("out of memory") || e.contains("used more memory")) {
+            used.max(limits.memory)
+        } else {
+            used
+        };
+        Ok(Ended { error: err, memory, gas_peak: 0 })
+    }
+}
+
+fn format_exception(ctx: &Ctx<'_>) -> String {
+    let thrown = ctx.catch();
+    if let Some(e) = thrown.as_exception() {
+        let msg = e.message().unwrap_or_default();
+        let name = e.get::<_, String>("name").unwrap_or_else(|_| "Error".into());
+        if msg.contains("out of memory") {
+            return "out of memory".into();
+        }
+        return format!("{name}: {msg}");
+    }
+    match thrown.as_string().and_then(|s| s.to_string().ok()) {
+        Some(s) => s,
+        None => "the JS extension failed".into(),
     }
 }
 
@@ -137,5 +406,204 @@ mod tests {
         let s = format!("var s = '{}'; s.length", "a".repeat(300_000));
         assert_eq!(run(&s).unwrap(), "300000");
         assert_eq!(run("'ab'.repeat(200000)").unwrap().len(), 400_002);
+    }
+
+    #[test]
+    fn js_module_host_binary_typed_arrays_and_subarrays() {
+        use crate::instance::{Code, Instance, Prefs, Setup};
+        use crate::net::{Net, Request, Response};
+        use std::sync::Arc;
+
+        struct BinNet;
+        impl Net for BinNet {
+            fn send(&self, req: &Request) -> Result<Response, String> {
+                assert_eq!(req.url, "https://bin.example/img");
+                assert_eq!(req.body, vec![0xff, 0x00, 0xab]);
+                Ok(Response {
+                    status: 200,
+                    headers: vec![("content-type".into(), "image/png".into())],
+                    body: vec![0x89, 0x50, 0x4e, 0x47, 0x00, 0xff],
+                    ..Default::default()
+                })
+            }
+        }
+
+        let script = r#"
+            function holoMain() {
+                var rng = new Int8Array(16);
+                if (holoHost.random(rng) !== 0) throw new Error("random failed");
+                holoHost.prefSet("k1", "v1");
+                holoHost.prefSet("drop", "bye");
+                holoHost.prefSet("drop", null);
+                while (true) {
+                    var n = holoHost.nextCmd();
+                    if (n < 0) break;
+                    var cmdBuf = new Uint8Array(n);
+                    if (!holoHost.take(cmdBuf, n)) throw new Error("take failed");
+                    var cmd = "";
+                    for (var i = 0; i < cmdBuf.length; i++) cmd += String.fromCharCode(cmdBuf[i]);
+                    if (cmd === "version") {
+                        holoHost.result("OK\n5\n");
+                    } else if (cmd === "sources") {
+                        holoHost.result("OK\n42\ten\tBinSrc\tfalse\thttps://bin.example\n");
+                    } else if (cmd === "bin") {
+                        var full = new Uint8Array([1, 2, 0xff, 0x00, 0xab, 9]);
+                        var sub = full.subarray(2, 5);
+                        var req = "POST\nhttps://bin.example/img\n0\n" + sub.byteLength + "\n";
+                        var pre = new Uint8Array(req.length + sub.byteLength);
+                        for (var j = 0; j < req.length; j++) pre[j] = req.charCodeAt(j);
+                        pre.set(sub, req.length);
+                        var rlen = holoHost.http(pre, pre.byteLength);
+                        if (rlen <= 0) throw new Error("http failed: " + rlen);
+                        var respCarrier = new Uint8Array(rlen + 4);
+                        respCarrier.fill(0x5a);
+                        var resp = respCarrier.subarray(2, 2 + rlen);
+                        holoHost.take(resp, rlen);
+                        if (respCarrier[0] !== 0x5a || respCarrier[1] !== 0x5a || respCarrier[rlen + 2] !== 0x5a) {
+                            throw new Error("take subarray corrupted adjacent bytes");
+                        }
+                        var subKeyBuf = new Uint8Array([0, 0, 115, 117, 98, 9]);
+                        holoHost.prefSet(subKeyBuf.subarray(2, 5), "oksub");
+                        var skLen = holoHost.prefGet("sub");
+                        var skVal = skLen >= 0 ? holoHost.takeText(skLen) : "";
+                        if (skVal !== "oksub") throw new Error("subarray pref failed: " + skVal);
+                        var pf = holoHost.prefGet;
+                        var plen = pf("k1");
+                        var pv = plen >= 0 ? holoHost.takeText(plen) : "";
+                        var missing = pf("drop");
+                        var jreq = "t.js\n1+2";
+                        var jlen = holoHost.jsEval(jreq);
+                        var jans = jlen > 0 ? holoHost.takeText(jlen) : "";
+                        if (pv !== "v1" || missing !== -1 || jans.indexOf("3") === -1) {
+                            throw new Error("host check failed: " + pv + "/" + missing + "/" + jans);
+                        }
+                        holoHost.log("quickjs bin ok");
+                        var okPrefix = [79, 75, 10];
+                        var out = new Int8Array(okPrefix.length + resp.length);
+                        for (var k = 0; k < okPrefix.length; k++) out[k] = okPrefix[k];
+                        for (var k = 0; k < resp.length; k++) out[okPrefix.length + k] = resp[k];
+                        holoHost.result(out, out.byteLength);
+                    } else {
+                        holoHost.result("ERROR unknown\n");
+                    }
+                }
+            }
+        "#;
+
+        let inst = Instance::start(Setup {
+            name: "binqjs".into(),
+            code: Arc::new(Code::Owned(script.as_bytes().to_vec())),
+            limits: Default::default(),
+            net: Arc::new(BinNet),
+            prefs: Prefs::default(),
+            thread_stack: 16 << 20,
+            max_sleep: Duration::from_secs(1),
+            js: Some(Arc::new(QuickJsEngine)),
+            js_limits: JsLimits::default(),
+            js_module: Some(Arc::new(QuickJsEngine)),
+        })
+        .unwrap();
+
+        assert_eq!(inst.ask("version", Duration::from_secs(10)).unwrap().trim(), "5");
+        assert!(inst.ask("sources", Duration::from_secs(10)).unwrap().contains("BinSrc"));
+        let raw = inst.ask_bytes("bin", Duration::from_secs(10)).unwrap();
+        assert!(raw.ends_with(&[0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]), "binary bytes corrupted: {raw:?}");
+    }
+
+    #[test]
+    fn js_module_compat_shim_runs_holomain() {
+        use crate::instance::{Code, Instance, Prefs, Setup};
+        use crate::net::{Net, Request, Response};
+        use std::sync::Arc;
+
+        struct TextNet;
+        impl Net for TextNet {
+            fn send(&self, req: &Request) -> Result<Response, String> {
+                assert_eq!(req.url, "https://site.example/hi");
+                Ok(Response { status: 200, headers: vec![], body: b"hello".to_vec(), ..Default::default() })
+            }
+        }
+
+        let script = r#"
+            function holoMain(args, cb) {
+                holo.prefs["token"] = "abc";
+                while (holo.commands.length) {
+                    var cmd = holo.commands.shift();
+                    if (cmd === "version") {
+                        holo.results.push("OK\n3\n");
+                    } else if (cmd === "ping") {
+                        var resp = holo.replay("GET\nhttps://site.example/hi\n0\n0\n");
+                        var has = ("token" in holo.prefs) + ":" + holo.prefs["token"];
+                        holo.results.push("OK\n" + has + "|" + (resp && resp.indexOf("hello") !== -1) + "\n");
+                    } else {
+                        holo.results.push("ERROR nope\n");
+                    }
+                }
+                if (cb) cb();
+            }
+        "#;
+
+        let inst = Instance::start(Setup {
+            name: "compatqjs".into(),
+            code: Arc::new(Code::Owned(script.as_bytes().to_vec())),
+            limits: Default::default(),
+            net: Arc::new(TextNet),
+            prefs: Prefs::default(),
+            thread_stack: 16 << 20,
+            max_sleep: Duration::from_secs(1),
+            js: None,
+            js_limits: JsLimits::default(),
+            js_module: Some(Arc::new(QuickJsEngine)),
+        })
+        .unwrap();
+
+        assert_eq!(inst.ask("version", Duration::from_secs(10)).unwrap().trim(), "3");
+        assert_eq!(inst.ask("ping", Duration::from_secs(10)).unwrap().trim(), "true:abc|true");
+    }
+
+    #[test]
+    fn js_module_exception_and_memory_limit_report_failure() {
+        use crate::instance::{Code, Instance, Prefs, Setup};
+        use crate::net::{Net, Request, Response};
+        use std::sync::Arc;
+
+        struct NoNet;
+        impl Net for NoNet {
+            fn send(&self, _: &Request) -> Result<Response, String> {
+                Err("offline".into())
+            }
+        }
+
+        let inst = Instance::start(Setup {
+            name: "badqjs".into(),
+            code: Arc::new(Code::Owned(b"function holoMain() { boom(); }".to_vec())),
+            limits: Default::default(),
+            net: Arc::new(NoNet),
+            prefs: Prefs::default(),
+            thread_stack: 16 << 20,
+            max_sleep: Duration::from_secs(1),
+            js: None,
+            js_limits: JsLimits::default(),
+            js_module: Some(Arc::new(QuickJsEngine)),
+        })
+        .unwrap();
+        let err = inst.ask("version", Duration::from_secs(10)).unwrap_err();
+        assert!(err.contains("boom"), "{err}");
+
+        let oom = Instance::start(Setup {
+            name: "oomqjs".into(),
+            code: Arc::new(Code::Owned(b"function holoMain() { var a=[]; while(true) a.push('x'.repeat(1<<20)); }".to_vec())),
+            limits: Limits { memory: 8 << 20, ..Limits::default() },
+            net: Arc::new(NoNet),
+            prefs: Prefs::default(),
+            thread_stack: 16 << 20,
+            max_sleep: Duration::from_secs(1),
+            js: None,
+            js_limits: JsLimits::default(),
+            js_module: Some(Arc::new(QuickJsEngine)),
+        })
+        .unwrap();
+        let oom_err = oom.ask("version", Duration::from_secs(10)).unwrap_err();
+        assert!(oom_err.contains("memory"), "{oom_err}");
     }
 }

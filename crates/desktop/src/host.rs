@@ -1,6 +1,6 @@
 //! Answers the app's requests for extensions, titles, chapters, pages, covers, videos,
 //! downloads, Torrentio and app updates on worker threads; answers come back as [`Msg`]s.
-//! Extensions run in-process via WebAssembly (`holo-ext-wasm` with QuickJS).
+//! Extensions run in-process via `holo-ext-wasm` (WASM + QuickJS / Apple JavaScriptCore).
 
 use crate::anime;
 use crate::convert;
@@ -371,9 +371,12 @@ impl Shared {
 
     fn install(&self, module_url: &str, pkg: &str) {
         let t = Instant::now();
-        let lower = module_url.to_ascii_lowercase();
-        let is_wasm = lower.ends_with(".wasm") || lower.ends_with(".wasm.gz");
-        let r = if self.engine.entry_for(module_url).is_none() && !is_wasm {
+        let lower = module_url.split(['?', '#']).next().unwrap_or(module_url).to_ascii_lowercase();
+        let is_converted = lower.ends_with(".wasm")
+            || lower.ends_with(".wasm.gz")
+            || lower.ends_with(".js")
+            || lower.ends_with(".js.gz");
+        let r = if self.engine.entry_for(module_url).is_none() && !is_converted {
             Err("this extension has no converted version".to_string())
         } else {
             self.engine.install(module_url, pkg)
@@ -723,8 +726,21 @@ impl Shared {
     }
 }
 
+fn desktop_js_engines() -> (Arc<dyn holo_ext_wasm::js::JsEngine>, Arc<dyn holo_ext_wasm::vm::JsModuleRunner>) {
+    #[cfg(target_os = "macos")]
+    {
+        let jsc = Arc::new(holo_ext_wasm::js::jsc::Jsc);
+        (jsc.clone(), jsc)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let qjs = Arc::new(holo_ext_wasm::js::quickjs::QuickJsEngine);
+        (qjs.clone(), qjs)
+    }
+}
+
 impl Host {
-    /// Ready to take requests. Converted extensions run in-process via `holo-ext-wasm` (QuickJS)
+    /// Ready to take requests. Converted extensions run in-process via `holo-ext-wasm`
     /// and stop idle instances after `idle_limit`.
     pub fn start(data: &Path, idle_limit: Duration, send: Sender) -> Host {
         let jar = Arc::new(Jar::new(Some(data.join("site-cookies.json"))));
@@ -738,8 +754,10 @@ impl Host {
         });
         let net: Arc<dyn Net> = route.clone();
         let opts = Options { idle_limit, ..Options::default() };
+        let (js, js_module) = desktop_js_engines();
         let engine = Engine::new(data.join("extensions"), net.clone(), opts)
-            .with_js(Arc::new(holo_ext_wasm::js::quickjs::QuickJsEngine));
+            .with_js(js)
+            .with_js_module(js_module);
         Host::with_parts(data, engine, jar, net, Some(route), send)
     }
 
@@ -1449,8 +1467,10 @@ mod tests {
         let base = serve(files, heads.clone());
         let jar = Arc::new(Jar::new(None));
         let net: Arc<dyn Net> = Arc::new(Site { pictures: base.clone(), anime });
+        let (js, js_module) = desktop_js_engines();
         let engine = Engine::new(dir.join("extensions"), net.clone(), Options::default())
-            .with_js(Arc::new(holo_ext_wasm::js::quickjs::QuickJsEngine));
+            .with_js(js)
+            .with_js_module(js_module);
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
         let host = Host::with_engine(&dir, engine, jar, net, Arc::new(move |m| { let _ = tx.lock().unwrap().send(m); }));
@@ -1589,6 +1609,138 @@ mod tests {
         let Msg::Feed { items, err: None, .. } = r.next() else { panic!("expected local feed") };
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "Berserk");
+        let _ = std::fs::remove_dir_all(&r.dir);
+    }
+
+    #[test]
+    fn js_extension_installs_browses_reads_intercepts_and_removes() {
+        let dir = temp_dir("js");
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let png_bytes = png();
+        let png_js_array: String = png_bytes.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",");
+        let mut files = HashMap::from([
+            ("/c.png".to_string(), png_bytes.clone()),
+            ("/p0.png".to_string(), png_bytes.clone()),
+        ]);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let actual_base = format!("http://{}", listener.local_addr().unwrap());
+        let script = format!(
+            r#"function holoMain() {{
+                var png = [{png_js_array}];
+                while (true) {{
+                    var n = holoHost.nextCmd();
+                    if (n < 0) break;
+                    var buf = new Uint8Array(n);
+                    holoHost.take(buf, n);
+                    var cmd = "";
+                    for (var i = 0; i < buf.length; i++) cmd += String.fromCharCode(buf[i]);
+                    var op = cmd.split(" ")[0];
+                    if (op === "version") {{
+                        holoHost.result("OK\n2\n");
+                    }} else if (op === "sources") {{
+                        holoHost.result("OK\n77\ten\tFakeJS\ttrue\thttps://fake.example\ttrue\n");
+                    }} else if (op === "popular") {{
+                        holoHost.result("OK\nhasNextPage\tfalse\n/t/1\tFirst JS\t{actual_base}/c.png\n");
+                    }} else if (op === "cover") {{
+                        holoHost.result("OK\nurl\t{actual_base}/c.png\n");
+                    }} else if (op === "image") {{
+                        var u = cmd.split("\t").pop();
+                        if (u === "/scrambled.png") {{
+                            holoHost.result("OK\nurl\t{actual_base}/scrambled.png\nintercept\ttrue\n");
+                        }} else {{
+                            holoHost.result("OK\nurl\t{actual_base}" + u + "\n");
+                        }}
+                    }} else if (op === "image_bytes") {{
+                        var out = new Uint8Array(3 + png.length);
+                        out[0] = 79; out[1] = 75; out[2] = 10;
+                        out.set(png, 3);
+                        holoHost.result(out, out.byteLength);
+                    }} else {{
+                        holoHost.result("ERROR unknown op: " + op + "\n");
+                    }}
+                }}
+            }}"#
+        );
+        let js_bytes = script.into_bytes();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(&js_bytes).unwrap();
+        let js_gz = gz.finish().unwrap();
+        let sha_hex = |data: &[u8]| -> String {
+            use sha2::Digest;
+            sha2::Sha256::digest(data).iter().map(|x| format!("{x:02x}")).collect()
+        };
+        let list = format!(
+            r#"{{"format":"holo-wasm-extensions","version":1,"extensions":[{{"name":"FakeJS","pkg":"test.jsfake","version":"1.0.3","code":3,"lang":"en","module":"fake.js.gz","encoding":"gzip","sha256":"{}","unpacked_sha256":"{}","size":{},"unpacked_size":{},"runtime":2,"build":"jsc","sources":[{{"id":"77","lang":"en"}}]}}]}}"#,
+            sha_hex(&js_gz),
+            sha_hex(&js_bytes),
+            js_gz.len(),
+            js_bytes.len(),
+        );
+        files.insert("/index.json".into(), list.into_bytes());
+        files.insert("/fake.js.gz".into(), js_gz);
+        let heads_srv = heads.clone();
+        std::thread::spawn(move || {
+            for s in listener.incoming() {
+                let Ok(mut s) = s else { break };
+                let mut buf = vec![0u8; 8192];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = head.split(' ').nth(1).unwrap_or("/").to_string();
+                heads_srv.lock().unwrap().push(head);
+                match files.get(&path) {
+                    Some(body) => {
+                        let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                        let _ = s.write_all(body);
+                    }
+                    None => {
+                        let _ = write!(s, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    }
+                }
+            }
+        });
+        let jar = Arc::new(Jar::new(None));
+        let net: Arc<dyn Net> = Arc::new(Site { pictures: actual_base.clone(), anime: false });
+        let (js, js_module) = desktop_js_engines();
+        let engine = Engine::new(dir.join("extensions"), net.clone(), Options::default())
+            .with_js(js)
+            .with_js_module(js_module);
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let host = Host::with_engine(&dir, engine, jar, net, Arc::new(move |m| { let _ = tx.lock().unwrap().send(m); }));
+        let r = Rig { host, rx, heads, base: actual_base, dir };
+
+        let url = format!("{}/index.json", r.base);
+        assert!(r.host.handle(AppCmd::FetchRepoIndex { repo_url: url }).is_none());
+        let Msg::Repo(_, Ok(list)) = r.next() else { panic!("expected repo list") };
+        assert_eq!(list.len(), 1);
+        assert!(r.host.handle(AppCmd::InstallExtension { apk_url: list[0].apk.clone(), pkg_name: "test.jsfake".into() }).is_none());
+        let Msg::Installed { ok: true, .. } = r.next() else { panic!("expected installed") };
+        let Msg::Sources(srcs) = r.next() else { panic!("expected sources") };
+        assert_eq!(srcs.len(), 1);
+        let Msg::Versions(_, _, checksums) = r.next() else { panic!("expected versions") };
+        assert!(checksums.contains_key("test.jsfake"));
+        assert!(r.dir.join("extensions/test.jsfake.js").is_file());
+
+        assert!(r.host.handle(AppCmd::FetchSourceFeed { source_id: 77, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() }).is_none());
+        let Msg::Feed { items, err: None, .. } = r.next() else { panic!("expected feed") };
+        assert_eq!(items[0].title, "First JS");
+
+        assert!(r.host.handle(AppCmd::FetchCoverImage { source_id: 77, cover_key: "k".into(), url: items[0].thumbnail_url.clone() }).is_none());
+        let Msg::Cover { w, .. } = r.next() else { panic!("expected cover") };
+        assert_eq!(w, COVER_PX);
+
+        assert!(r.host.handle(AppCmd::FetchPageImage { source_id: 77, page_key: "p0".into(), page_index: 0, page_url: String::new(), image_url: "/p0.png".into() }).is_none());
+        let Msg::Page { w: 40, h: 60, .. } = r.next() else { panic!("expected page") };
+
+        let before = r.heads.lock().unwrap().len();
+        assert!(r.host.handle(AppCmd::FetchPageImage { source_id: 77, page_key: "sc".into(), page_index: 0, page_url: String::new(), image_url: "/scrambled.png".into() }).is_none());
+        let Msg::Page { w: 40, h: 60, .. } = r.next() else { panic!("expected intercepted page") };
+        assert_eq!(r.heads.lock().unwrap().len(), before);
+
+        assert!(r.host.handle(AppCmd::RemoveExtension { pkg_name: "test.jsfake".into() }).is_none());
+        let Msg::Removed { ok: true, .. } = r.next() else { panic!("expected removed") };
+        let Msg::Sources(s) = r.next() else { panic!("expected empty sources") };
+        assert!(s.is_empty());
         let _ = std::fs::remove_dir_all(&r.dir);
     }
 }
