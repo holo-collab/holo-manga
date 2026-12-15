@@ -473,10 +473,10 @@ fn a_lit_row_is_square_in_the_middle_of_a_card_and_round_at_its_ends() {
     assert!(middle && first, "no middle row and no first row of a card were checked ({} rows)", rows.len());
 }
 
-/// On a wide Modern window the covers scroll under the floating capsule: its pixels change with
-/// what is behind it. With Frosted glass off the header is solid and they do not.
+/// On a wide Modern window the header block stays at the top (as on the phone) and the covers go
+/// under it: the capsule's pixels do not change with what passes behind it, with Frosted glass on or off.
 #[test]
-fn covers_scrolled_under_the_capsule_show_through_it_only_with_frosted_glass() {
+fn covers_scrolled_under_the_pinned_header_do_not_show_through_the_capsule() {
     let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
     let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
     r.load_fonts();
@@ -507,11 +507,7 @@ fn covers_scrolled_under_the_capsule_show_through_it_only_with_frosted_glass() {
         let under = region(&shot(&gl, &mut r, &mut pages, &mut st));
         let diff = rest.iter().zip(&under).filter(|(a, b)| a != b).count();
         let big = rest.iter().zip(&under).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
-        if frosted {
-            assert!(diff > 200 && big >= 8, "the capsule shows nothing of the covers behind it ({diff} of {}, largest step {big})", rest.len());
-        } else {
-            assert_eq!(diff, 0, "Frosted glass off: the capsule must not change ({diff} pixels)");
-        }
+        assert_eq!(diff, 0, "frosted={frosted}: the pinned header must hide the covers behind the capsule ({diff} of {}, largest step {big})", rest.len());
     }
 }
 
@@ -531,10 +527,10 @@ fn inside_capsule(px: &[u8], w: usize, fx: f32, cap: manga_draw::Rect) -> [f32; 
     sum.map(|v| v / n)
 }
 
-/// The mockup's fade leaves the covers behind the capsule showing, blurred: a red cover and a
-/// blue one give clearly different pixels inside it (the old 97% wash made them the same).
+/// The pinned header's wash is the page's own colour: a red cover and a blue one passing under the
+/// capsule give the same pixels inside it, so the buttons stay clear of what scrolls behind them.
 #[test]
-fn a_red_cover_and_a_blue_cover_behind_the_capsule_look_different_inside_it() {
+fn a_red_cover_and_a_blue_cover_under_the_pinned_header_look_the_same_inside_the_capsule() {
     let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
     let mut means = Vec::new();
     for (red, green, blue) in [(230u8, 20u8, 20u8), (20, 20, 230)] {
@@ -555,8 +551,9 @@ fn a_red_cover_and_a_blue_cover_behind_the_capsule_look_different_inside_it() {
         means.push(inside_capsule(&px, st.window_w() as usize, st.frame_shift(), cap));
     }
     let (a, b) = (means[0], means[1]);
-    assert!(a[0] - b[0] > 25.0, "red channel: {a:?} against {b:?}");
-    assert!(b[2] - a[2] > 25.0, "blue channel: {a:?} against {b:?}");
+    for c in 0..3 {
+        assert!((a[c] - b[c]).abs() < 3.0, "channel {c}: the cover shows through the pinned header: {a:?} against {b:?}");
+    }
 }
 
 /// Picking covers in a wide window: the glass tray is drawn in the middle of the page, clear of

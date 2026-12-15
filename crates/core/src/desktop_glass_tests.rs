@@ -436,22 +436,26 @@ fn with_frosted_glass_off_the_wide_library_still_scrolls_under_the_header() {
 }
 
 #[test]
-fn on_a_wide_window_the_five_tabs_titles_and_switch_go_up_with_the_page() {
+fn on_a_wide_window_the_tab_pages_keep_their_title_switch_and_buttons_at_the_top_while_the_list_scrolls() {
     // (More is the two-column page here: it keeps the section's name where it is, below.)
     let tabs = [MainTab::Library, MainTab::Updates, MainTab::History, MainTab::Browse];
     for tab in tabs {
         let mut st = desk(1700.0, 800.0, Screen::Main(tab));
         st.max_scroll = 100_000.0;
-        assert!(st.title_scrolls(), "{tab:?}");
+        assert!(st.title_scrolls() && st.top_pinned(), "{tab:?}");
         st.scroll_y = 0.0;
-        assert_eq!(st.big_title_dy(), 0.0);
         let sw0 = st.media_switch_rect();
-        st.scroll_y = 30.0;
-        assert_eq!(st.big_title_dy(), -30.0, "{tab:?}");
-        if st.shows_media_switch() {
-            assert_eq!(st.media_switch_rect().y, sw0.y - 30.0, "{tab:?}: the control goes up with the title");
+        let bottom0 = st.pinned_bottom();
+        for dp in [30.0, 300.0, 2000.0] {
+            st.scroll_y = dp;
+            assert_eq!(st.big_title_dy(), 0.0, "{tab:?}: the title stays at {dp}");
+            assert_eq!(st.pin_scroll(), 0.0, "{tab:?}");
+            if st.shows_media_switch() {
+                assert_eq!(st.media_switch_rect(), sw0, "{tab:?}: the control stays with the title");
+            }
+            assert_eq!(st.pinned_bottom(), bottom0, "{tab:?}: what scrolls under the block is washed at its bottom");
+            assert!(st.header_edge_on(), "{tab:?}: the list passes under the block");
         }
-        assert!(st.header_edge_on());
     }
     // An opened page keeps its name where it is, and so does the two-column More page.
     let mut st = desk(1700.0, 800.0, Screen::Settings);

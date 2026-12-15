@@ -148,12 +148,12 @@ impl AppState {
         if !self.title_scrolls() || self.top_pinned() { 0.0 } else { -self.scroll_y.max(0.0) }
     }
 
-    /// The phone's tab pages in Modern keep their header block (the title row, the Manga | Anime
-    /// control and, on the Library, the chips) at the top while the page scrolls under it. Not
-    /// while picking covers: the picking header takes the title row's place and the rest goes
-    /// up with the page, as before. A computer's side-panel window and the big-screen mode are not here.
+    /// The tab pages keep their header block (the title row, the Manga | Anime control and, on the
+    /// Library, the chips) at the top while the page scrolls under it: on the phone and on a computer
+    /// alike. Not while picking covers: the picking header takes the title row's place and the rest
+    /// goes up with the page, as before. The big-screen mode is not here.
     pub fn top_pinned(&self) -> bool {
-        !self.big_on() && self.title_scrolls() && !self.desk_under_glass() && !(self.library_flow() && self.selecting_titles())
+        !self.big_on() && self.title_scrolls() && !(self.library_flow() && self.selecting_titles())
     }
 
     /// The scroll the pinned parts take off their places: none while pinned, else the page's.

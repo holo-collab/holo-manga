@@ -293,7 +293,7 @@ fn tapping_a_chip_or_a_note_at_a_scrolled_top_brings_the_tab_bar_back() {
     }
 }
 
-// ---- a computer's window: what cannot be seen cannot be clicked ----
+// ---- a computer's window: the header block stays and works while the list scrolls ----
 
 fn wide_on(tab: MainTab) -> (MangaDb, AppState) {
     let (db, mut st) = super::desk_room_tests::room(1400.0, Look::Modern, Screen::Main(tab));
@@ -302,31 +302,25 @@ fn wide_on(tab: MainTab) -> (MangaDb, AppState) {
 }
 
 #[test]
-fn on_a_wide_window_the_faded_manga_anime_control_takes_no_clicks_and_no_light() {
+fn on_a_wide_window_the_manga_anime_control_stays_and_takes_clicks_however_far_the_list_has_scrolled() {
     for tab in [MainTab::Library, MainTab::Updates, MainTab::History, MainTab::Browse] {
         let (db, mut st) = wide_on(tab);
         if !st.shows_media_switch() {
             continue;
         }
         let before = st.media_kind();
-        {
-            // Sanity: at rest a click on the right half does change it.
-            let (sw, sh) = (st.media_switch_rect(), st.frame_shift());
+        let at_rest = st.media_switch_rect();
+        for dp in [40.0, 400.0, 3000.0] {
+            st.scroll_y = dp * st.density;
+            assert_eq!(st.top_fade().switch, 1.0, "{tab:?}: the control does not fade at {dp} dp");
+            let sw = st.media_switch_rect();
+            assert_eq!(sw, at_rest, "{tab:?}: it stays where it was");
+            let sh = st.frame_shift();
             tap(&mut st, &db, sh + sw.x + sw.w * 0.9, sw.y + sw.h * 0.5);
-            assert_ne!(st.media_kind(), before, "{tab:?}: at rest the control works");
+            assert_ne!(st.media_kind(), before, "{tab:?}: a click on the control at {dp} dp changes Manga/Anime");
             tap(&mut st, &db, sh + sw.x + sw.w * 0.1, sw.y + sw.h * 0.5);
-            assert_eq!(st.media_kind(), before);
+            assert_eq!(st.media_kind(), before, "{tab:?}: and back");
         }
-        st.scroll_y = 40.0 * st.density;
-        assert_eq!(st.top_fade().switch, 0.0, "{tab:?}: the control has faded away");
-        // Where the control is now (it has gone up with the page): its right half, on the strip.
-        let sw = st.media_switch_rect();
-        let (x, y) = (sw.x + sw.w * 0.9, (sw.y + sw.h * 0.5).max(4.0));
-        assert!(sw.contains(x, y), "{tab:?}: the point is on the control's box ({sw:?})");
-        assert!(st.hover_spots().iter().all(|h| !h.rect.contains(x, y) || h.rect.w > sw.w), "{tab:?}: the faded control is lit by the mouse");
-        let sh = st.frame_shift();
-        tap(&mut st, &db, sh + x, y);
-        assert_eq!(st.media_kind(), before, "{tab:?}: a click on the faded control changed Manga/Anime");
     }
 }
 

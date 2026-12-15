@@ -148,6 +148,8 @@ mod chip_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod desk2_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
+mod desk_pinned_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
 mod kitb_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod classic_layout_screen_tests;
