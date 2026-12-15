@@ -6,8 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use holo_sync_client::{
     ApplyReport, OutboxRow, SnapshotPayload, SnapshotTrack, SyncConfig, SyncOp, apply_remote,
-    enqueue_op, ensure_device_id, export_snapshot, get_dirty_ops, get_head_seq, load_outbox,
-    pending_outbox_count,
+    enqueue_op, ensure_device_id, export_snapshot, get_dirty_ops, get_head_seq,
+    get_needs_snapshot, get_private_synced, get_snapshot_uploaded, load_outbox,
+    pending_outbox_count, set_needs_snapshot, set_snapshot_uploaded,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -43,6 +44,34 @@ impl MangaDb {
 
     pub fn reset_sync_cursor(&self) {
         let _ = holo_sync_client::reset_sync_cursor(self.conn());
+    }
+
+    pub fn sync_needs_snapshot(&self) -> bool {
+        get_needs_snapshot(self.conn())
+    }
+
+    pub fn set_sync_needs_snapshot(&self, needed: bool) {
+        let _ = set_needs_snapshot(self.conn(), needed);
+    }
+
+    pub fn sync_private_synced(&self) -> bool {
+        get_private_synced(self.conn())
+    }
+
+    pub fn sync_snapshot_uploaded(&self) -> bool {
+        get_snapshot_uploaded(self.conn())
+    }
+
+    pub fn set_sync_snapshot_uploaded(&self, uploaded: bool) {
+        let _ = set_snapshot_uploaded(self.conn(), uploaded);
+    }
+
+    pub fn has_private_sync_data(&self) -> bool {
+        let has: i64 = self
+            .conn()
+            .query_row("SELECT EXISTS(SELECT 1 FROM manga WHERE is_private != 0)", [], |r| r.get(0))
+            .unwrap_or(0);
+        has != 0
     }
 
     pub fn has_sync_data(&self) -> bool {
@@ -240,7 +269,7 @@ impl MangaDb {
             include_private,
         };
         let since = get_head_seq(self.conn());
-        let outbox = load_outbox(self.conn(), 256).unwrap_or_default();
+        let outbox = load_outbox(self.conn(), 200).unwrap_or_default();
         let dirty = get_dirty_ops(self.conn());
         let want_snapshot = force_snapshot || dirty >= 25;
         let snapshot = if want_snapshot {

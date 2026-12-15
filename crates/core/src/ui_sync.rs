@@ -156,6 +156,9 @@ impl AppState {
             SYNC_PRIVATE_ROW => {
                 self.settings.sync_include_private = !self.settings.sync_include_private;
                 let _ = db.save_settings(&self.settings);
+                if self.settings.sync_include_private && db.has_private_sync_data() {
+                    db.set_sync_needs_snapshot(true);
+                }
             }
             SYNC_AUTO_ROW => {
                 self.settings.sync_auto = !self.settings.sync_auto;
@@ -176,7 +179,10 @@ impl AppState {
                     }));
                 }
             }
-            SYNC_NOW_ROW => self.trigger_sync(db, true, false),
+            SYNC_NOW_ROW => {
+                self.sync_seed_tried = false;
+                self.trigger_sync(db, true, false);
+            }
             SYNC_RESTORE_ROW => self.trigger_restore(db),
             _ => {}
         }
@@ -358,16 +364,31 @@ impl AppState {
                     self.trigger_sync(db, manual, true);
                     return;
                 }
-                self.sync_seed_tried = false;
 
                 // If this device already had pre-existing local data on its very first sync
                 // (`sync_head_seq == 0`) while pulling another device's snapshot, push back the
                 // merged union snapshot once so both devices converge to the combined state.
+                let had_local_before = db.has_sync_data();
                 let push_merged_after = !uploaded_snapshot
                     && !is_restore
                     && snapshot.is_some()
                     && db.sync_head_seq() == 0
-                    && db.has_sync_data();
+                    && had_local_before;
+                if push_merged_after {
+                    // Persist before apply_sync_result advances head_seq so a failed upload
+                    // (e.g. 413/timeout/offline) retries automatically on the next sync.
+                    db.set_sync_needs_snapshot(true);
+                } else if !uploaded_snapshot && (is_restore || (snapshot.is_some() && !had_local_before)) {
+                    db.set_sync_snapshot_uploaded(true);
+                }
+                let follow_up_snapshot = !uploaded_snapshot
+                    && !is_restore
+                    && (push_merged_after
+                        || db.sync_needs_snapshot()
+                        || (self.settings.sync_include_private
+                            && db.has_private_sync_data()
+                            && !db.sync_private_synced())
+                        || (head_seq > 0 && had_local_before && !db.sync_snapshot_uploaded()));
 
                 let snap_ref = if uploaded_snapshot {
                     None
@@ -396,11 +417,12 @@ impl AppState {
                         {
                             self.refresh_after_sync(db);
                         }
-                        if push_merged_after && !self.sync_seed_tried {
+                        if follow_up_snapshot && !self.sync_seed_tried {
                             self.sync_seed_tried = true;
                             self.trigger_sync(db, manual, true);
                             return;
                         }
+                        self.sync_seed_tried = false;
                         if is_restore {
                             self.toast(format!(
                                 "Restored {} titles and {} reading entries",

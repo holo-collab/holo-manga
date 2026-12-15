@@ -38,7 +38,7 @@ impl UreqTransport {
     pub fn new() -> Self {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(15)))
+            .timeout_global(Some(Duration::from_secs(90)))
             .build()
             .into();
         Self { agent }

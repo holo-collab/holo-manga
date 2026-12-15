@@ -23,6 +23,7 @@ struct InMemVault {
 struct FakeSyncServer {
     access_key: Option<String>,
     fail_network: bool,
+    fail_snapshot_413: bool,
     vaults: Mutex<HashMap<String, InMemVault>>,
 }
 
@@ -31,6 +32,7 @@ impl FakeSyncServer {
         Self {
             access_key: access_key.map(str::to_string),
             fail_network: false,
+            fail_snapshot_413: false,
             vaults: Mutex::new(HashMap::new()),
         }
     }
@@ -106,7 +108,13 @@ impl Transport for FakeSyncServer {
         if self.fail_network {
             return Err("Could not reach sync server".into());
         }
+        if self.fail_snapshot_413 && req.snapshot.is_some() {
+            return Err("Server error (413): Request body exceeds limit".into());
+        }
         self.check_access(access_key)?;
+        if self.fail_snapshot_413 && req.snapshot.is_some() {
+            return Err("Server error (413): Request body exceeds limit".into());
+        }
         let mut vaults = self.vaults.lock().unwrap();
         let auth_sha = Self::auth_sha(&keys.auth_token);
         let v = vaults.entry(keys.vault_id.clone()).or_insert_with(|| InMemVault {
@@ -529,6 +537,114 @@ fn two_devices_with_completely_different_libraries_and_histories_converge_to_uni
     assert_eq!(db_b.list_repos().unwrap().len(), 2);
     assert_eq!(db_a.count_history(None).unwrap(), 2);
     assert_eq!(db_b.count_history(None).unwrap(), 2);
+
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+}
+
+#[test]
+fn failed_merge_snapshot_upload_retries_automatically_on_next_sync() {
+    let mut srv = FakeSyncServer::new(None);
+    let dir_a = temp_dir_for("retry_a");
+    let dir_b = temp_dir_for("retry_b");
+    let mut w_a = WorkerStateRef::default();
+    let mut w_b = WorkerStateRef::default();
+
+    // Device A (Desktop) seeds server first.
+    let db_a = MangaDb::open_in_memory().unwrap();
+    let mut st_a = AppState::new(1.0);
+    st_a.load_from_db(&db_a);
+    let ma = db_a.upsert_manga(&sample_manga(10, "/m/desk", "Desktop Title", 0)).unwrap();
+    db_a.set_in_library(ma.id, true, 0).unwrap();
+
+    st_a.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_a);
+    st_a.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "shared-strong-pass-123".into(), &db_a);
+    st_a.on_sync_row(ui_sync::SYNC_PRIVATE_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+    st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+    assert!(st_a.settings.sync_last_err.is_empty());
+
+    // Device B (Fold) has pre-existing public + private data before configuring sync.
+    let db_b = MangaDb::open_in_memory().unwrap();
+    let mut st_b = AppState::new(1.0);
+    st_b.load_from_db(&db_b);
+    let mb = db_b.upsert_manga(&sample_manga(20, "/m/fold", "Fold Title", 0)).unwrap();
+    db_b.set_in_library(mb.id, true, 0).unwrap();
+    let pb = db_b.upsert_manga(&sample_manga(21, "/m/fold_priv", "Fold Secret", 0)).unwrap();
+    db_b.set_manga_private(pb.id, true, true).unwrap();
+
+    // Server temporarily rejects B's merged snapshot with 413 after B already pulled A's snapshot.
+    srv.fail_snapshot_413 = true;
+    st_b.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_b);
+    st_b.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "shared-strong-pass-123".into(), &db_b);
+    st_b.on_sync_row(ui_sync::SYNC_PRIVATE_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    st_b.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    assert!(st_b.settings.sync_last_err.contains("413"));
+    assert!(db_b.sync_head_seq() > 0, "pull updated head_seq before merge push failed");
+    assert!(db_b.sync_needs_snapshot(), "pending merged snapshot flag must survive failure");
+
+    // Once router/server limit is raised, tapping normal Sync now on B automatically uploads the union snapshot!
+    srv.fail_snapshot_413 = false;
+    st_b.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    assert!(st_b.settings.sync_last_err.is_empty(), "B retry err: {}", st_b.settings.sync_last_err);
+    assert!(!db_b.sync_needs_snapshot());
+
+    // Device A pulls B's merged union + Private Vault!
+    st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+    let lib_a: Vec<String> = db_a.list_library(None, "", 0).unwrap().into_iter().map(|m| m.title).collect();
+    assert_eq!(lib_a, vec!["Desktop Title", "Fold Title"]);
+    assert_eq!(db_a.count_private_library(0), 1);
+
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+}
+
+#[test]
+fn enabling_private_vault_after_sync_uploads_private_library_on_next_sync() {
+    let srv = FakeSyncServer::new(None);
+    let dir_a = temp_dir_for("priv_a");
+    let dir_b = temp_dir_for("priv_b");
+    let mut w_a = WorkerStateRef::default();
+    let mut w_b = WorkerStateRef::default();
+
+    let db_a = MangaDb::open_in_memory().unwrap();
+    let mut st_a = AppState::new(1.0);
+    st_a.load_from_db(&db_a);
+    let ma = db_a.upsert_manga(&sample_manga(1, "/m/a", "Shared A", 0)).unwrap();
+    db_a.set_in_library(ma.id, true, 0).unwrap();
+    st_a.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_a);
+    st_a.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "shared-strong-pass-123".into(), &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+    st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+
+    // Device B has a pre-existing private entry, syncs initially with Private Vault OFF.
+    let db_b = MangaDb::open_in_memory().unwrap();
+    let mut st_b = AppState::new(1.0);
+    st_b.load_from_db(&db_b);
+    let pb = db_b.upsert_manga(&sample_manga(2, "/m/b_priv", "Hidden B", 0)).unwrap();
+    db_b.set_manga_private(pb.id, true, true).unwrap();
+    st_b.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_b);
+    st_b.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "shared-strong-pass-123".into(), &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    st_b.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    assert_eq!(db_a.count_private_library(0), 0);
+
+    // User later toggles Include Private Vault ON on both devices and taps normal Sync now (0 outbox deltas!).
+    st_b.on_sync_row(ui_sync::SYNC_PRIVATE_ROW, &db_b);
+    st_b.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+
+    st_a.on_sync_row(ui_sync::SYNC_PRIVATE_ROW, &db_a);
+    st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+    assert_eq!(db_a.count_private_library(0), 1);
 
     let _ = std::fs::remove_dir_all(&dir_a);
     let _ = std::fs::remove_dir_all(&dir_b);

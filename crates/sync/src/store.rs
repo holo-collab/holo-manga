@@ -66,9 +66,36 @@ pub fn set_dirty_ops(conn: &Connection, count: i64) -> rusqlite::Result<()> {
     set_meta(conn, "sync_dirty_ops", &count.max(0).to_string())
 }
 
+pub fn get_needs_snapshot(conn: &Connection) -> bool {
+    get_meta(conn, "sync_needs_snapshot").as_deref() == Some("1")
+}
+
+pub fn set_needs_snapshot(conn: &Connection, needed: bool) -> rusqlite::Result<()> {
+    set_meta(conn, "sync_needs_snapshot", if needed { "1" } else { "0" })
+}
+
+pub fn get_private_synced(conn: &Connection) -> bool {
+    get_meta(conn, "sync_private_synced").as_deref() == Some("1")
+}
+
+pub fn set_private_synced(conn: &Connection, synced: bool) -> rusqlite::Result<()> {
+    set_meta(conn, "sync_private_synced", if synced { "1" } else { "0" })
+}
+
+pub fn get_snapshot_uploaded(conn: &Connection) -> bool {
+    get_meta(conn, "sync_snapshot_uploaded").as_deref() == Some("1")
+}
+
+pub fn set_snapshot_uploaded(conn: &Connection, uploaded: bool) -> rusqlite::Result<()> {
+    set_meta(conn, "sync_snapshot_uploaded", if uploaded { "1" } else { "0" })
+}
+
 pub fn reset_sync_cursor(conn: &Connection) -> rusqlite::Result<()> {
     set_meta(conn, "sync_head_seq", "0")?;
     set_meta(conn, "sync_dirty_ops", "0")?;
+    set_meta(conn, "sync_needs_snapshot", "0")?;
+    set_meta(conn, "sync_private_synced", "0")?;
+    set_meta(conn, "sync_snapshot_uploaded", "0")?;
     Ok(())
 }
 
@@ -432,6 +459,11 @@ pub fn apply_remote(
     }
     if uploaded_snapshot {
         let _ = set_dirty_ops(&tx, 0);
+        let _ = set_needs_snapshot(&tx, false);
+        let _ = set_snapshot_uploaded(&tx, true);
+        if include_private {
+            let _ = set_private_synced(&tx, true);
+        }
     }
 
     if let Some(snap) = snapshot {
