@@ -49,15 +49,18 @@ object ExtensionCalls {
         fetchChapters: Boolean = true,
         limitMs: Long = FOREGROUND_UPDATE_TIMEOUT_MS,
     ): SMangaUpdate {
+        val (plain, carried) = MemoUrl.decode(url)
         val req = SManga.create().apply {
-            this.url = url
+            this.url = plain
             this.title = title
-            if (memo != null) this.memo = memo
+            this.memo = memo ?: carried
         }
         val upd = kotlinx.coroutines.withTimeout(limitMs) {
             source.getMangaUpdate(req, emptyList(), fetchDetails = fetchDetails, fetchChapters = fetchChapters)
         }
-        if (upd.manga.urlOrEmpty().isEmpty()) upd.manga.url = url
+        if (upd.manga.urlOrEmpty().isEmpty()) upd.manga.url = plain
+        // Details answered without the title's memo keep the one it came with, so the stored address keeps it too.
+        if (upd.manga.memo.isEmpty()) upd.manga.memo = req.memo
         return upd
     }
 
@@ -70,9 +73,9 @@ object ExtensionCalls {
         val page = try {
             when (source) {
                 is eu.kanade.tachiyomi.source.online.HttpSource ->
-                    source.getMangaUrl(SManga.create().apply { this.url = url; this.title = title })
+                    source.getMangaUrl(SManga.create().apply { MemoUrl.decode(url).let { (u, m) -> this.url = u; this.memo = m }; this.title = title })
                 is eu.kanade.tachiyomi.animesource.online.AnimeHttpSource ->
-                    source.getAnimeUrl(SAnime.create().apply { this.url = url; this.title = title })
+                    source.getAnimeUrl(SAnime.create().apply { MemoUrl.decode(url).let { (u, m) -> this.url = u; this.memo = m }; this.title = title })
                 else -> null
             }
         } catch (_: Throwable) {
@@ -146,13 +149,15 @@ object ExtensionCalls {
     }
 
     suspend fun animeDetails(source: AnimeSource, url: String, memo: JsonObject? = null, title: String = ""): SAnime {
+        val (plain, carried) = MemoUrl.decode(url)
         val req = SAnime.create().apply {
-            this.url = url
+            this.url = plain
             this.title = title
-            if (memo != null) this.memo = memo
+            this.memo = memo ?: carried
         }
         val details = source.getAnimeDetails(req)
-        if (details.urlOrEmpty().isEmpty()) details.url = url
+        if (details.urlOrEmpty().isEmpty()) details.url = plain
+        if (details.memo.isEmpty()) details.memo = req.memo
         return details
     }
 }

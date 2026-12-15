@@ -936,11 +936,14 @@ impl MangaDb {
     }
 
     fn sync_chapters_with_fetch(&self, manga_id: i64, chapters: &[ChapterItem], now_ms: i64, new_date_fetch: i64) -> rusqlite::Result<usize> {
-        let mut existing: HashSet<String> = {
+        // Saved chapters by their plain address: an extension's carried details (see plain_chapter_url) may change
+        // between refreshes, and the chapter, with its read marks, stays the same one.
+        let mut existing: HashMap<String, String> = {
             let mut stmt = self.conn.prepare_cached("SELECT url FROM chapters WHERE manga_id = ?1")?;
             let rows = stmt.query_map(params![manga_id], |r| r.get::<_, String>(0))?;
-            rows.collect::<rusqlite::Result<HashSet<String>>>()?
+            rows.map(|u| u.map(|u| (plain_chapter_url(&u).to_string(), u))).collect::<rusqlite::Result<HashMap<String, String>>>()?
         };
+        let mut readdress_stmt = self.conn.prepare_cached("UPDATE chapters SET url = ?1 WHERE manga_id = ?2 AND url = ?3")?;
         let mut update_stmt = self.conn.prepare_cached(
             "UPDATE chapters SET name = ?1, scanlator = ?2, chapter_number = ?3, date_upload = ?4, source_order = ?5
              WHERE manga_id = ?6 AND url = ?7
@@ -952,7 +955,12 @@ impl MangaDb {
         )?;
         let mut inserted = 0usize;
         for (idx, ch) in chapters.iter().enumerate() {
-            if existing.contains(&ch.url) {
+            let plain = plain_chapter_url(&ch.url).to_string();
+            if let Some(saved) = existing.get(&plain).cloned() {
+                if saved != ch.url {
+                    readdress_stmt.execute(params![ch.url, manga_id, saved])?;
+                    existing.insert(plain, ch.url.clone());
+                }
                 update_stmt.execute(params![ch.name, ch.scanlator, ch.chapter_number, ch.date_upload, idx as i64, manga_id, ch.url])?;
             } else {
                 insert_stmt.execute(params![
@@ -966,7 +974,7 @@ impl MangaDb {
                     idx as i64,
                     ch.downloaded_path,
                 ])?;
-                existing.insert(ch.url.clone());
+                existing.insert(plain, ch.url.clone());
                 inserted += 1;
             }
         }
@@ -1744,8 +1752,44 @@ fn row_to_manga(r: &rusqlite::Row<'_>) -> rusqlite::Result<MangaItem> {
     })
 }
 
+/// A chapter address without the details an extension carries at its end ("#holo_memo=…", added by converted
+/// extensions and by the Android host): the part that names the chapter.
+pub fn plain_chapter_url(url: &str) -> &str {
+    url.rfind("#holo_memo=").map_or(url, |i| &url[..i])
+}
+
 #[cfg(test)]
 mod tests {
+    fn memo_title(db: &MangaDb) -> i64 {
+        db.upsert_manga(&MangaItem { source_id: 9, url: "/title/a/".into(), title: "A".into(), in_library: true, ..Default::default() }).unwrap().id
+    }
+
+    fn chapter(url: &str, n: f32) -> ChapterItem {
+        ChapterItem { url: url.into(), name: format!("Chapter {n}"), chapter_number: n, ..Default::default() }
+    }
+
+    /// An extension that starts keeping details on its chapters (or changes them) gives the same chapters new
+    /// addresses: they are the saved chapters, with their read marks, not new ones.
+    #[test]
+    fn a_chapter_whose_carried_details_change_is_the_same_chapter() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let id = memo_title(&db);
+        assert_eq!(db.sync_chapters(id, &[chapter("chapter-2", 2.0), chapter("chapter-1", 1.0)], 1).unwrap(), 2);
+        let first = db.list_chapters(id).unwrap().into_iter().find(|c| c.url == "chapter-1").unwrap();
+        db.set_chapter_read(first.id, true).unwrap();
+
+        let with_memo = [chapter("chapter-2#holo_memo=eyJhIjoxfQ", 2.0), chapter("chapter-1#holo_memo=eyJhIjoxfQ", 1.0)];
+        assert_eq!(db.sync_chapters(id, &with_memo, 2).unwrap(), 0, "no new chapters");
+        let again = [chapter("chapter-2#holo_memo=eyJhIjoyfQ", 2.0), chapter("chapter-1#holo_memo=eyJhIjoyfQ", 1.0), chapter("chapter-3", 3.0)];
+        assert_eq!(db.sync_chapters(id, &again, 3).unwrap(), 1, "only the really new chapter");
+
+        let list = db.list_chapters(id).unwrap();
+        assert_eq!(list.len(), 3);
+        let one = list.iter().find(|c| c.id == first.id).unwrap();
+        assert_eq!(one.url, "chapter-1#holo_memo=eyJhIjoyfQ", "the newest address is kept, for the extension");
+        assert!(one.read, "the read mark stays");
+    }
+
     /// Every "seen once" or "chosen" flag must survive a restart, or its note comes back every launch.
     #[test]
     fn every_seen_once_flag_is_saved_and_loaded() {

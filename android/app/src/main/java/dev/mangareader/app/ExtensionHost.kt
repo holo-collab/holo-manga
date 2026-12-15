@@ -490,7 +490,7 @@ class ExtensionHost(private val context: Context) {
     private fun fetchEpisodes(sourceId: Long, la: LoadedAnime, url: String, title: String = "", ticket: Long, background: Boolean): Pair<String, String> =
         guarded(sourceId, ticket, background, "fetchEpisodes", "[]") {
             synchronized(mangaLock(sourceId, url)) {
-                val req = SAnime.create().apply { this.url = url; this.title = title }
+                val req = SAnime.create().apply { MemoUrl.decode(url).let { (u, m) -> this.url = u; this.memo = m }; this.title = title }
                 val list = kotlinx.coroutines.runBlocking { la.source.getEpisodeList(req) }
                 val arr = JSONArray()
                 for (e in list) arr.put(episodeToJson(e))
@@ -539,7 +539,7 @@ class ExtensionHost(private val context: Context) {
         if (tio.owns(sourceId)) return tio.videos(sourceId, episodeUrl)
         val la = animeSources[sourceId] ?: return Pair("[]", "Source not found")
         return try {
-            val ep = SEpisode.create().apply { url = episodeUrl; name = "" }
+            val ep = SEpisode.create().apply { MemoUrl.decode(episodeUrl).let { (u, m) -> url = u; memo = m }; name = "" }
             val src = la.source
             val hosters: List<Hoster> = kotlinx.coroutines.runBlocking {
                 try {
@@ -715,7 +715,7 @@ class ExtensionHost(private val context: Context) {
         return guarded(sourceId, ticket, background, "fetchChapters", "[]") {
             synchronized(mangaLock(sourceId, mangaUrl)) {
                 val req = SManga.create().apply {
-                    url = mangaUrl
+                    MemoUrl.decode(mangaUrl).let { (u, m) -> url = u; memo = m }
                     title = mangaTitle
                 }
                 val list = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
@@ -737,7 +737,7 @@ class ExtensionHost(private val context: Context) {
         val loaded = resolveSource(sourceId) ?: return Pair("[]", "Source not found")
         return try {
             val req = SChapter.create().apply {
-                url = chapterUrl
+                MemoUrl.decode(chapterUrl).let { (u, m) -> url = u; memo = m }
                 name = ""
             }
             val pages = ExtensionCalls.pageOperation { loaded.source.getPageList(req) }
@@ -875,7 +875,7 @@ class ExtensionHost(private val context: Context) {
             partDir.mkdirs()
 
             val req = SChapter.create().apply {
-                url = chapterUrl
+                MemoUrl.decode(chapterUrl).let { (u, m) -> url = u; memo = m }
                 name = ""
             }
             val pages = ExtensionCalls.pageOperation { loaded.source.getPageList(req) }
@@ -1520,9 +1520,10 @@ class ExtensionHost(private val context: Context) {
         }
     }
 
+    // Addresses carry the item's memo (MemoUrl): the extension gets it back when the item is opened again.
     private fun mangaToJson(sourceId: Long, m: SManga): JSONObject = JSONObject().apply {
         put("source_id", sourceId)
-        put("url", m.urlOrEmpty())
+        put("url", MemoUrl.encode(m.urlOrEmpty(), m.memo))
         put("title", m.titleOrEmpty())
         put("author", m.author ?: "")
         put("artist", m.artist ?: "")
@@ -1534,7 +1535,7 @@ class ExtensionHost(private val context: Context) {
 
     private fun animeToJson(sourceId: Long, a: SAnime): JSONObject = JSONObject().apply {
         put("source_id", sourceId)
-        put("url", a.urlOrEmpty())
+        put("url", MemoUrl.encode(a.urlOrEmpty(), a.memo))
         put("title", a.titleOrEmpty())
         put("author", a.author ?: "")
         put("artist", a.artist ?: "")
@@ -1546,7 +1547,7 @@ class ExtensionHost(private val context: Context) {
     }
 
     private fun episodeToJson(e: SEpisode): JSONObject = JSONObject().apply {
-        put("url", e.url)
+        put("url", MemoUrl.encode(e.url, e.memo))
         put("name", e.name)
         put("scanlator", e.scanlator ?: "")
         put("chapter_number", e.episode_number.toDouble())
@@ -1554,7 +1555,7 @@ class ExtensionHost(private val context: Context) {
     }
 
     private fun chapterToJson(c: SChapter): JSONObject = JSONObject().apply {
-        put("url", c.url)
+        put("url", MemoUrl.encode(c.url, c.memo))
         put("name", c.name)
         put("scanlator", c.scanlator ?: "")
         put("chapter_number", c.chapter_number.toDouble())
