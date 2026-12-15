@@ -702,6 +702,8 @@ pub enum AppCmd {
     RestartForAppUpdate,
     /// Optional non-blocking DIY cloud sync job.
     Sync(holo_sync_client::Job),
+    /// Mobile: launch camera QR scanner (`on_qr_scanned` / `open_lan_code_prompt`). Desktop: opens code prompt.
+    ScanQrCode,
     ExitApp,
 }
 
@@ -769,6 +771,8 @@ pub const PROMPT_SYNC_URL: i32 = 21;
 pub const PROMPT_SYNC_PASSPHRASE: i32 = 22;
 /// Optional DIY sync server access key (`SYNC_ACCESS_KEY`).
 pub const PROMPT_SYNC_ACCESS_KEY: i32 = 23;
+/// Manual pairing code (`IP:PORT-PIN`) or QR URI fallback for LAN library transfer.
+pub const PROMPT_LAN_CODE: i32 = 24;
 
 /// A list gliding faster than this (dp a second) is only stopped by a tap.
 const STOP_NOT_TAP: f32 = 150.0;
@@ -857,6 +861,7 @@ pub use ui_model_picker::{ModelRow, TL_MODEL_ROW_H};
 mod ui_translate_runs;
 #[path = "ui_sync.rs"]
 mod ui_sync;
+pub use ui_sync::{LanQrPhase, LanQrUiState};
 pub use ui_translate_runs::{clock_hms, run_status_line, TlLogButton, TL_RUN_ROW_H};
 
 /// Widths in points of the chapter list's header buttons (see [AppState::detail_chip]).
@@ -1575,6 +1580,16 @@ pub struct AppState {
     pub sync_health_note: String,
     pub sync_startup_done: bool,
     pub sync_seed_tried: bool,
+    /// Local Wi-Fi QR pairing overlay state (when receiving library from phone/another device).
+    pub lan_qr: Option<LanQrUiState>,
+    /// Include Private Vault entries in LAN QR transfer.
+    pub lan_include_private: bool,
+    /// Include DIY sync URL, passphrase and access key in LAN QR transfer.
+    pub lan_include_sync: bool,
+    /// Active outgoing LAN transfer in progress.
+    pub lan_sending: bool,
+    /// Source IDs imported over LAN waiting for repo index fetches so matching extensions auto-install.
+    pub lan_pending_sources: Vec<i64>,
     /// The last visible Library list and the fingerprint of what it was made from.
     list_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<MangaItem>>)>>,
     private_list_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<MangaItem>>)>>,
@@ -2143,6 +2158,11 @@ impl AppState {
             sync_health_note: String::new(),
             sync_startup_done: false,
             sync_seed_tried: false,
+            lan_qr: None,
+            lan_include_private: false,
+            lan_include_sync: true,
+            lan_sending: false,
+            lan_pending_sources: Vec::new(),
             list_cache: Default::default(),
             private_list_cache: Default::default(),
             list_rebuilds: Default::default(),
@@ -7972,6 +7992,10 @@ impl AppState {
             self.prompt_cancel();
             return;
         }
+        if self.lan_qr.is_some() {
+            self.close_lan_qr_receive(db);
+            return;
+        }
         self.page_back_hint = true;
         if self.history_dialog.take().is_some() {
             return;
@@ -8958,6 +8982,10 @@ impl AppState {
 
         if self.screen == Screen::Reader {
             self.handle_reader_tap(x, y, now_ms, db);
+            return;
+        }
+        if self.lan_qr.is_some() {
+            self.lan_qr_tap(x, y, db);
             return;
         }
         if self.history_dialog.is_some() {
@@ -11299,6 +11327,9 @@ impl AppState {
             }
             PROMPT_SYNC_URL | PROMPT_SYNC_PASSPHRASE | PROMPT_SYNC_ACCESS_KEY => {
                 self.on_sync_prompt(kind, trimmed, db);
+            }
+            PROMPT_LAN_CODE => {
+                self.on_qr_scanned(trimmed, db);
             }
             PROMPT_ADD_CATEGORY => {
                 if db.add_category(&trimmed).is_ok() {

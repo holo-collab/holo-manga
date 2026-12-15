@@ -172,6 +172,7 @@ impl AppState {
             || self.addons.asking_delete.is_some()
             || self.addons.asking_source.is_some()
             || self.torrentio_notice
+            || (self.lan_qr.is_some() && !self.big_on())
             || (self.dl_sheet().is_some() && !self.pop_glass())
     }
 

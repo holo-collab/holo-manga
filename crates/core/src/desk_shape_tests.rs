@@ -505,7 +505,7 @@ fn setup_pages_and_modals_fit_every_shape() {
                 st.fit_frame();
                 let tag = format!("{tag_base} Modal::{kind:?}");
                 if let Some((k, mr)) = st.modal_shape() {
-                    let is_alert = matches!(k, ModalKind::History | ModalKind::AddonQuestion | ModalKind::AddonSource | ModalKind::Notice | ModalKind::TrackQuestion | ModalKind::ExtRemove);
+                    let is_alert = matches!(k, ModalKind::History | ModalKind::AddonQuestion | ModalKind::AddonSource | ModalKind::Notice | ModalKind::TrackQuestion | ModalKind::ExtRemove | ModalKind::LanQr);
                     let top_safe = if s.desktop { st.host_top_ins } else { st.top_ins };
                     let is_dl = k == ModalKind::DownloadSheet && !st.desk_title() && st.bot_ins <= 32.0 * st.density;
                     let bot_safe = if is_dl { 8.0 * st.density } else { st.bot_ins };

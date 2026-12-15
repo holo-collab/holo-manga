@@ -19,6 +19,7 @@ impl AppState {
         if let Some(l) = self.big_layer() {
             return match l {
                 BigLayer::Keyboard => self.bs_keyboard_targets(),
+                BigLayer::LanQr => self.bs_lan_qr_targets(),
                 BigLayer::Options => self.bs_options_targets(),
                 BigLayer::Menu => self.bs_menu_targets(),
                 BigLayer::Versions => self.bs_versions_targets(),
@@ -57,6 +58,7 @@ impl AppState {
         if let Some(l) = self.big_layer() {
             match l {
                 BigLayer::Keyboard => self.bs_keyboard_press(b, now_ms, db),
+                BigLayer::LanQr => self.bs_lan_qr_press(b, now_ms, db),
                 BigLayer::Options => self.bs_options_press(b, now_ms, db),
                 BigLayer::Menu => self.bs_menu_press(b, now_ms, db),
                 BigLayer::Versions => self.bs_versions_press(b, now_ms, db),
@@ -108,6 +110,7 @@ impl AppState {
         if let Some(l) = self.big_layer() {
             return match l {
                 BigLayer::Keyboard => self.bs_keyboard_hints(),
+                BigLayer::LanQr => self.bs_lan_qr_hints(),
                 BigLayer::Options => self.bs_options_hints(),
                 BigLayer::Menu => self.bs_menu_hints(),
                 BigLayer::Versions => self.bs_versions_hints(),
@@ -150,7 +153,7 @@ impl AppState {
         }
         // The keyboard, the options list and the side menu sit over the page and have no scroll
         // of their own: a press that finds nothing further in them must not move the page behind.
-        if matches!(self.big_layer(), Some(BigLayer::Keyboard | BigLayer::Options | BigLayer::Menu)) {
+        if matches!(self.big_layer(), Some(BigLayer::Keyboard | BigLayer::LanQr | BigLayer::Options | BigLayer::Menu)) {
             return ScrollRoom { max: 0.0, area: self.big_content_rect() };
         }
         if self.big_kept_panel_over_page() {

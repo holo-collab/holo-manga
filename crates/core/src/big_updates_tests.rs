@@ -131,12 +131,48 @@ fn browse_lists_manga_sites_then_anime_sites() {
     assert_eq!(t.first().map(|t| t.id as i64), Some(lay.tiles[0].source.id));
 }
 
-/// Scrolls the page down so the anime tiles show, then taps the one for `id`.
+/// Scrolls the page down just enough so the tile for `id` sits in the visible content area,
+/// then taps it.
 fn tap_site(st: &mut AppState, db: &MangaDb, id: i64) {
-    st.big.scroll = 400.0;
-    st.big.scroll_to = 400.0;
+    let max = st.bs_browse_scroll_room().max;
+    st.big.scroll = max;
+    st.big.scroll_to = max;
     let r = st.bs_browse_layout().tiles.into_iter().find(|t| t.source.id == id).unwrap().rect;
     assert!(st.big_tap(r.x + r.w / 2.0, r.y + r.h / 2.0, 0, db), "the tile was not under the point");
+}
+
+#[test]
+fn browse_renders_compact_two_column_rows_with_dpad_navigation() {
+    let (db, mut st) = sample(BigKind::Browse);
+    let lay = st.bs_browse_layout();
+    assert!(lay.tiles.len() >= 10);
+    // Compact row geometry: wider than tall (no tall portrait empty boxes).
+    for tile in &lay.tiles {
+        assert!(tile.rect.h < tile.rect.w, "expected compact horizontal row, got {:?}", tile.rect);
+    }
+    // Two columns in the first manga row share the same y coordinate without overlapping.
+    let a = &lay.tiles[0].rect;
+    let b = &lay.tiles[1].rect;
+    assert!((a.y - b.y).abs() < 0.01, "col 0 and col 1 must align vertically");
+    assert!(a.x + a.w < b.x, "col 0 and col 1 must not overlap");
+
+    // Focus starts on tile 0; Right moves to col 1 (tile 1), Left moves back to col 0 (tile 0).
+    let first = st.big_focus_target().unwrap().id;
+    assert_eq!(first, lay.tiles[0].source.id as u64);
+    press(&mut st, &db, PadButton::Pad(Dir::Right));
+    assert_eq!(st.big_focus_target().unwrap().id, lay.tiles[1].source.id as u64);
+    press(&mut st, &db, PadButton::Pad(Dir::Left));
+    assert_eq!(st.big_focus_target().unwrap().id, lay.tiles[0].source.id as u64);
+
+    // Move down through manga rows into the ANIME SITES section and open with A.
+    for _ in 0..4 {
+        press(&mut st, &db, PadButton::Pad(Dir::Down));
+    }
+    let anime_focus = st.big_focus_target().unwrap().id;
+    let anime_ids: Vec<u64> = lay.tiles.iter().filter(|t| t.source.kind == 1).map(|t| t.source.id as u64).collect();
+    assert!(anime_ids.contains(&anime_focus), "expected D-pad Down to reach anime sites, got {anime_focus}");
+    press(&mut st, &db, PadButton::A);
+    assert_eq!(st.screen, Screen::SourceBrowse);
 }
 
 #[test]

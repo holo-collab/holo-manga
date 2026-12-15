@@ -30,6 +30,7 @@ mod js;
 mod native_net;
 mod local_files;
 mod paths;
+mod qr;
 #[cfg(any(target_os = "ios", test))]
 mod pacing;
 mod runner;

@@ -387,6 +387,19 @@ pub enum Job {
     Restore {
         config: SyncConfig,
     },
+    LanReceiveStart,
+    LanReceiveStop,
+    LanSend {
+        code: String,
+        include_private: bool,
+        include_sync_config: bool,
+        sync_url: String,
+        sync_auto: bool,
+        sync_include_private: bool,
+        device_name: String,
+        snapshot: SnapshotPayload,
+        needed_source_ids: Vec<i64>,
+    },
 }
 
 /// Events emitted back to the UI thread after background network/crypto finishes.
@@ -412,5 +425,15 @@ pub enum Event {
         deltas: Vec<SyncOp>,
         synced_at_ms: i64,
         error: Option<String>,
+    },
+    LanReceiveReady(crate::lan::LanSessionInfo),
+    LanReceiveStopped,
+    LanReceiveError(String),
+    LanReceived {
+        payload: crate::lan::LanTransferPayload,
+    },
+    LanSent {
+        ok: bool,
+        message: String,
     },
 }

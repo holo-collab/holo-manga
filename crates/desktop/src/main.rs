@@ -1628,6 +1628,14 @@ impl App {
             }
             match cmd {
                 AppCmd::ShowTextPrompt { kind, title, hint, initial } => self.prompt = Some(Prompt::dialog(kind, title, hint, initial)),
+                AppCmd::ScanQrCode => {
+                    self.prompt = Some(Prompt::dialog(
+                        manga_core::ui::PROMPT_LAN_CODE,
+                        self.state.tr("Enter pairing code").into(),
+                        "192.168.1.50:48213-ABCD1234".into(),
+                        String::new(),
+                    ));
+                }
                 AppCmd::KeyboardEdit(e) => self.keyboard_edit(e),
                 AppCmd::ShowInlineSearch { show, focus, initial, hint, top_px, height_px, left_px, right_px } => {
                     self.prompt = show.then(|| Prompt::inline(initial, hint, focus, (left_px, top_px, right_px, height_px)));

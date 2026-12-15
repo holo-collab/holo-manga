@@ -277,19 +277,68 @@ fn cover_badge(gl: &Gl, r: &mut Renderer, batch: &mut Batch, s: f32, cover: Rect
     put(gl, r, batch, s, Line::new(BsText::Badge, label, b.x + (bw - tw) / 2.0, centred(b.y + bh / 2.0, px), bw, ACCENT).in_part(b));
 }
 
-/// A site in Browse: a tile with no picture, the site's name in the bar and its language as
-/// the badge. Drawn as a cover tile so the grid keeps one look.
-pub(crate) fn site_tile(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, rect: Rect, name: &str, lang: &str, focused: bool, slide: f32, two_lines: bool) {
-    let item = MangaItem { title: name.to_string(), url: name.to_string(), ..Default::default() };
-    cover_tile(gl, r, batch, st, rect, &item, focused, slide, two_lines);
-    if !lang.is_empty() {
-        let s = st.bs_scale();
-        let g = grid_geom(st.window_w(), st.height);
-        let hl = hairline(s);
-        let rect = snap(rect);
-        let bar_h = if two_lines { g.bar_h_two } else { g.bar_h };
-        let cover = Rect::new(rect.x + hl, rect.y + hl, rect.w - 2.0 * hl, rect.h - 2.0 * hl - bar_h);
-        cover_badge(gl, r, batch, s, cover, &lang.to_uppercase());
+/// Extract the clean hostname from a base URL for compact row subtitles.
+fn site_host(base_url: &str) -> &str {
+    let trimmed = base_url.trim();
+    let without_scheme = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
+    without_scheme.split(['/', '?', '#']).next().unwrap_or("")
+}
+
+/// A compact extension row in big-screen Browse: horizontal card with the extension's name,
+/// optional host subtitle (or local device note), optional 18+ badge, and language badge.
+pub(crate) fn site_row(
+    gl: &Gl,
+    r: &mut Renderer,
+    batch: &mut Batch,
+    st: &mut AppState,
+    rect: Rect,
+    source: &manga_core::model::SourceInfo,
+    focused: bool,
+) {
+    let s = st.bs_scale();
+    let hl = hairline(s);
+    let g = browse_list_geom(st.window_w(), st.height);
+    log_part("site_row", rect);
+    let rect = snap(rect);
+    let cy = rect.y + rect.h / 2.0;
+    batch.rect(rect, col(if focused { ACCENT } else { BG }), 0.0);
+    batch.outline(rect, col(if focused { ACCENT } else { TILE_LINE }), 0.0, hl);
+
+    let (title_ink, sub_ink) = if focused { (BG, BG) } else { (TEXT, GREY) };
+    let text_x = rect.x + hl + g.pad_x;
+    let mut edge = rect.x + rect.w - hl - g.pad_x;
+
+    let lang_label = if source.is_local {
+        st.tr("LOCAL").to_string()
+    } else {
+        source.lang.trim().to_uppercase()
+    };
+    if !lang_label.is_empty() {
+        let badge_col = if focused { BG } else { ACCENT };
+        edge = small_box(gl, r, batch, s, edge, cy, &lang_label, None, Some(badge_col), badge_col) - g.inner_gap;
+    }
+    if source.is_nsfw {
+        let nsfw_edge = if focused { BG } else { KIND_LINE };
+        let nsfw_ink = if focused { BG } else { TEXT_SOFT };
+        edge = small_box(gl, r, batch, s, edge, cy, "18+", None, Some(nsfw_edge), nsfw_ink) - g.inner_gap;
+    }
+
+    let room = (edge - text_x).max(0.0);
+    if room <= 0.0 {
+        return;
+    }
+    let sub = if source.is_local {
+        st.tr("On this device")
+    } else {
+        site_host(&source.base_url)
+    };
+    let cell = Rect::new(text_x, rect.y + hl, room, rect.h - 2.0 * hl);
+    if sub.is_empty() {
+        let px = BsText::RowTitle.px(s);
+        put(gl, r, batch, s, Line::new(BsText::RowTitle, &source.name, text_x, centred(cy, px), room, title_ink).in_part(cell));
+    } else {
+        put(gl, r, batch, s, Line::new(BsText::RowTitle, &source.name, text_x, cy - 5.0 * s, room, title_ink).in_part(cell));
+        put(gl, r, batch, s, Line::new(BsText::RowSub, sub, text_x, cy + 20.0 * s, room, sub_ink).in_part(cell));
     }
 }
 
@@ -802,4 +851,137 @@ pub(crate) fn hints_list(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &AppS
             None => break,
         }
     }
+}
+
+/// Renders a boolean square QR code matrix inside `area` with a crisp white quiet zone and
+/// horizontal run-merged black modules (no hairline gaps between neighboring dark cells).
+pub(crate) fn draw_qr_matrix(batch: &mut Batch, area: Rect, size: usize, dark: &[bool]) {
+    let outer = snap(area);
+    batch.rect(outer, Rgba::hex(0xFFFFFF), 0.0);
+    if size == 0 || dark.len() < size * size {
+        return;
+    }
+    let quiet = 4usize;
+    let total = size + 2 * quiet;
+    let cell = (outer.w.min(outer.h) / total as f32).floor().max(1.0);
+    let qr_px = size as f32 * cell;
+    let ox = (outer.x + (outer.w - qr_px) * 0.5).floor();
+    let oy = (outer.y + (outer.h - qr_px) * 0.5).floor();
+    let black = Rgba::hex(0x000000);
+    for row in 0..size {
+        let base = row * size;
+        let y = oy + row as f32 * cell;
+        let mut col_idx = 0;
+        while col_idx < size {
+            if !dark[base + col_idx] {
+                col_idx += 1;
+                continue;
+            }
+            let start = col_idx;
+            while col_idx < size && dark[base + col_idx] {
+                col_idx += 1;
+            }
+            let run = (col_idx - start) as f32;
+            batch.rect(Rect::new(ox + start as f32 * cell, y, run * cell, cell), black, 0.0);
+        }
+    }
+}
+
+/// Big-screen LAN QR pairing overlay: displays the Wi-Fi pairing QR code, manual code fallback,
+/// live transfer state, and Cancel / Open Library button.
+pub(crate) fn draw_lan_qr_layer(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    use manga_core::ui::LanQrPhase;
+    let Some(q) = st.lan_qr.clone() else { return };
+    let _ = st.big_focus_target();
+    let g = lan_qr_geom(st.window_w(), st.height);
+    let s = st.bs_scale();
+    let hl = hairline(s);
+    let panel = snap(g.panel);
+    batch.rect(panel, col(BG), 0.0);
+    batch.outline(panel, col(ACCENT), 0.0, g.border);
+
+    if q.qr_size > 0 && q.qr_modules.len() >= q.qr_size * q.qr_size {
+        draw_qr_matrix(batch, g.qr_box, q.qr_size, &q.qr_modules);
+    } else {
+        let box_r = snap(g.qr_box);
+        batch.rect(box_r, col(BAR_BACK), 0.0);
+        batch.outline(box_r, col(TILE_LINE), 0.0, hl);
+    }
+
+    let head_rect = Rect::new(g.info_x, g.head_y, g.info_w, g.head_line_y - g.head_y);
+    let head_px = BsText::MenuHead.px(s);
+    put(
+        gl,
+        r,
+        batch,
+        s,
+        Line::new(BsText::MenuHead, st.tr("Sync from phone"), g.info_x, g.head_y + head_px * 0.93, g.info_w, TEXT).in_part(head_rect),
+    );
+    batch.rect(Rect::new(g.info_x, g.head_line_y, g.info_w, hl), col(TILE_LINE), 0.0);
+
+    let steps_area = Rect::new(g.info_x, g.body_y, g.info_w, (g.code_y - 34.0 * s - g.body_y).max(40.0 * s));
+    let steps_text = format!(
+        "{}\n{}\n{}",
+        st.tr("1. Connect both devices to the same Wi-Fi."),
+        st.tr("2. Open Settings -> Data and storage -> DIY cloud sync on your phone."),
+        st.tr("3. Tap Send to handheld and scan this QR code.")
+    );
+    wrapped_words(gl, r, batch, st, steps_area, &steps_text);
+
+    if !q.manual_code.is_empty() {
+        let lbl_rect = Rect::new(g.info_x, g.code_y - 24.0 * s, g.info_w, 22.0 * s);
+        let lpx = BsText::RowSub.px(s);
+        put(
+            gl,
+            r,
+            batch,
+            s,
+            Line::new(BsText::RowSub, st.tr("Code"), g.info_x, centred(lbl_rect.y + lbl_rect.h / 2.0, lpx), g.info_w, GREY).in_part(lbl_rect),
+        );
+        let code_rect = Rect::new(g.info_x, g.code_y, g.info_w, 34.0 * s);
+        let cpx = BsText::RowEnd.px(s);
+        put(
+            gl,
+            r,
+            batch,
+            s,
+            Line::new(BsText::RowEnd, &q.manual_code, g.info_x, centred(code_rect.y + code_rect.h / 2.0, cpx), g.info_w, ACCENT).in_part(code_rect),
+        );
+    }
+
+    let status_txt: String = match &q.phase {
+        LanQrPhase::Starting => st.tr("Starting local pairing server...").into(),
+        LanQrPhase::Waiting => st.tr("Waiting for phone to connect on Wi-Fi...").into(),
+        LanQrPhase::Done { titles, history, installing, .. } => {
+            if *installing > 0 {
+                format!("Imported {titles} titles · {history} history · installing {installing} extensions")
+            } else {
+                format!("Imported {titles} titles and {history} history entries")
+            }
+        }
+        LanQrPhase::Error(e) => e.clone(),
+    };
+    let status_color = match &q.phase {
+        LanQrPhase::Error(_) => 0xFF6B6B,
+        LanQrPhase::Done { .. } => ACCENT,
+        _ => GREY,
+    };
+    let st_rect = Rect::new(g.info_x, g.status_y, g.info_w, 28.0 * s);
+    let spx = BsText::RowSub.px(s);
+    put(
+        gl,
+        r,
+        batch,
+        s,
+        Line::new(BsText::RowSub, &status_txt, g.info_x, centred(st_rect.y + st_rect.h / 2.0, spx), g.info_w, status_color).in_part(st_rect),
+    );
+
+    let btn_label = match &q.phase {
+        LanQrPhase::Done { .. } => st.tr("Open Library"),
+        _ => st.tr("Cancel"),
+    };
+    let focused = st
+        .big_focus_rect()
+        .is_some_and(|f| (f.x - g.button.x).abs() < 1.0 && (f.y - g.button.y).abs() < 1.0);
+    big_button(gl, r, batch, st, g.button, btn_label, focused);
 }

@@ -3,14 +3,14 @@
 //! one side at a time and is not touched.
 #![allow(dead_code)]
 
-use super::big_parts::{grid_geom, list_geom};
+use super::big_parts::{browse_list_geom, grid_geom, list_geom};
 use super::big_updates::BUTTON_ID;
 use super::*;
 
 #[derive(Clone, Debug, Default)]
 pub struct BrowseState {}
 
-/// One site's tile and where it is now (scrolled).
+/// One site's row and where it is now (scrolled).
 pub struct BrowseTile {
     pub source: SourceInfo,
     pub rect: Rect,
@@ -20,34 +20,38 @@ pub struct BrowseLayout {
     pub tiles: Vec<BrowseTile>,
     /// "MANGA SITES" and "ANIME SITES" with where their headings sit now.
     pub labels: Vec<(&'static str, Rect)>,
-    /// Where the last tile's room ends, before scrolling.
+    /// Where the last row's room ends, before scrolling.
     pub end: f32,
 }
 
 impl AppState {
-    /// The tiles and headings of the Browse tab: manga sites, then anime sites. Torrentio's
-    /// sources are in `sources` only while the add-on is downloaded, so they are here only then.
+    /// The compact two-column extension list of the Browse tab: manga sites, then anime sites.
+    /// Torrentio's sources are in `sources` only while the add-on is downloaded, so they are here
+    /// only then.
     pub fn bs_browse_layout(&self) -> BrowseLayout {
-        let g = grid_geom(self.window_w(), self.height);
-        let l = list_geom(self.window_w(), self.height);
-        let used = g.cols as f32 * g.tile_w + (g.cols as f32 - 1.0) * g.gap_x;
-        let mut y = l.top;
+        let g = browse_list_geom(self.window_w(), self.height);
+        let mut y = g.top;
         let (mut tiles, mut labels) = (Vec::new(), Vec::new());
         for (kind, name) in [(0, "MANGA SITES"), (1, "ANIME SITES")] {
             let sites = self.filtered_sources_of(kind);
             if sites.is_empty() {
                 continue;
             }
-            labels.push((name, Rect::new(g.left, y - self.big.scroll, used, l.section_h)));
-            y += l.section_h + g.gap_y;
+            labels.push((name, Rect::new(g.left, y - self.big.scroll, g.total_w, g.section_h)));
+            y += g.section_h + g.section_gap;
             let n = sites.len();
             for (i, source) in sites.into_iter().enumerate() {
                 let (col, row) = (i % g.cols, i / g.cols);
-                let rect = Rect::new(g.left + col as f32 * (g.tile_w + g.gap_x), y + row as f32 * (g.tile_h + g.gap_y) - self.big.scroll, g.tile_w, g.tile_h);
+                let rect = Rect::new(
+                    g.left + col as f32 * (g.row_w + g.gap_x),
+                    y + row as f32 * (g.row_h + g.gap_y) - self.big.scroll,
+                    g.row_w,
+                    g.row_h,
+                );
                 tiles.push(BrowseTile { source, rect });
             }
             let rows = n.div_ceil(g.cols) as f32;
-            y += rows * g.tile_h + (rows - 1.0) * g.gap_y + g.gap_x;
+            y += rows * g.row_h + (rows - 1.0) * g.gap_y + g.group_gap;
         }
         BrowseLayout { tiles, labels, end: y }
     }

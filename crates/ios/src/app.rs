@@ -549,6 +549,14 @@ impl App {
                 self.state.on_webview_closed();
                 self.dirty = true;
             }
+            Ev::QrScanned(code) => {
+                self.state.on_qr_scanned(code, &self.db);
+                self.dirty = true;
+            }
+            Ev::QrManual => {
+                self.state.open_lan_code_prompt();
+                self.dirty = true;
+            }
             Ev::Wake => {}
         }
     }
@@ -770,6 +778,18 @@ impl App {
                 AppCmd::PickBackupToRestore { preset_private } => {
                     self.restore_private = preset_private;
                     crate::picker::pick(crate::picker::Purpose::Restore);
+                }
+                AppCmd::ScanQrCode => {
+                    let opened = crate::qr::open(
+                        self.state.tr("Scan handheld QR code"),
+                        self.state.tr("Cancel"),
+                        self.state.tr("Enter code manually"),
+                        self.state.tr("No camera found. Use manual code below."),
+                        self.state.tr("Camera permission denied. Use manual code below."),
+                    );
+                    if !opened {
+                        self.state.open_lan_code_prompt();
+                    }
                 }
                 other => {
                     debug_assert!(!crate::cmds::handled(&other), "cmds::handled lists a request that run_cmds drops: {other:?}");

@@ -104,6 +104,10 @@ impl AppState {
         self.repo_fetched_at.insert(url.to_string(), now);
         self.repo_extensions.retain(|e| !e.belongs_to_repo(url));
         self.merge_repo_extensions(rows);
+        let started = self.try_install_lan_pending_sources();
+        if started > 0 {
+            self.toast(format!("Installing {started} needed extensions..."));
+        }
         self.needs_redraw = true;
     }
 

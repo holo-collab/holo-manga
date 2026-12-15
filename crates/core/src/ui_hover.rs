@@ -291,6 +291,10 @@ impl AppState {
             out.push(HoverSpot { rect: delete, tip: "" });
             return true;
         }
+        if let Some((_, _, button)) = self.lan_qr_rects() {
+            out.push(HoverSpot { rect: button, tip: "" });
+            return true;
+        }
         // Big-screen mode lights the notice's one button (the normal interface never did).
         if self.big_on() {
             if let Some((_, ok)) = self.torrentio_notice_rects() {

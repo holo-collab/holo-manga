@@ -161,6 +161,9 @@ pub(crate) fn draw_overlay_pass(gl: &manga_platform::Gl, r: &mut Renderer, batch
     if st.torrentio_notice {
         crate::addons_draw::draw_torrentio_notice(gl, r, batch, st);
     }
+    if !st.big_on() && st.lan_qr.is_some() {
+        crate::pages_draw::draw_lan_qr_modal(gl, r, batch, st);
+    }
     // The Download list is a sheet like the others; the title's glass menus move on their own.
     let mut over_to = batch.len();
     if st.screen == Screen::MangaDetail {

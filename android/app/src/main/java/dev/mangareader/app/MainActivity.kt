@@ -91,6 +91,7 @@ class MainActivity : Activity() {
         private const val REQ_RESTORE_BACKUP = 302
         private const val REQ_CREATE_BACKUP = 303
         private const val REQ_AUTO_BACKUP_FOLDER = 304
+        private const val REQ_SCAN_QR = 305
         private const val VAULT_BIO_ALIAS = "holo_manga_private_bio_key_v1"
         private const val VAULT_BIO_FILE = "private_bio.bin"
     }
@@ -711,6 +712,16 @@ class MainActivity : Activity() {
     @Deprecated("Handled for SAF pickers")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_SCAN_QR) {
+            when (resultCode) {
+                RESULT_OK -> {
+                    val code = data?.getStringExtra(QrScannerActivity.EXTRA_QR_CODE).orEmpty().trim()
+                    if (code.isNotEmpty()) nativeQrScanned(code)
+                }
+                RESULT_FIRST_USER -> nativeOpenLanCodePrompt()
+            }
+            return
+        }
         pickingDocument = false
         if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
@@ -1678,6 +1689,18 @@ class MainActivity : Activity() {
         }
     }
 
+    @Suppress("unused")
+    fun onScanQrCode() {
+        main.post {
+            try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(Intent(this, QrScannerActivity::class.java), REQ_SCAN_QR)
+            } catch (_: Throwable) {
+                nativeOpenLanCodePrompt()
+            }
+        }
+    }
+
     fun onPickBackupToRestore(presetPrivate: Boolean) {
         presetRestorePrivate = presetPrivate
         main.post {
@@ -2357,6 +2380,8 @@ class MainActivity : Activity() {
     private external fun nativeCreateBackup(path: String, isPrivate: Boolean)
     private external fun nativeLocalDirPicked(path: String)
     private external fun nativeAutoBackupFolderPicked(folder: String)
+    private external fun nativeQrScanned(code: String)
+    private external fun nativeOpenLanCodePrompt()
     private external fun nativeChapterDownloadProgress(chapterId: Long, done: Int, total: Int)
     private external fun nativeChapterDownloadDone(chapterId: Long, localDir: String, error: String)
     private external fun nativeToast(msg: String)

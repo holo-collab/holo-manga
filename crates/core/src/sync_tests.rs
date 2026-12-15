@@ -649,3 +649,163 @@ fn enabling_private_vault_after_sync_uploads_private_library_on_next_sync() {
     let _ = std::fs::remove_dir_all(&dir_a);
     let _ = std::fs::remove_dir_all(&dir_b);
 }
+
+#[test]
+fn lan_qr_rows_emit_commands_and_toggle_transfer_flags() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.load_from_db(&db);
+    assert_eq!(ui_sync::SYNC_ROW_COUNT, 13);
+    assert_eq!(st.sync_rows().len(), 13);
+    st.take_cmds();
+
+    st.on_sync_row(ui_sync::SYNC_LAN_RECEIVE_ROW, &db);
+    assert!(st.lan_qr.is_some());
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Sync(holo_sync_client::Job::LanReceiveStart))));
+
+    st.close_lan_qr_receive(&db);
+    assert!(st.lan_qr.is_none());
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Sync(holo_sync_client::Job::LanReceiveStop))));
+
+    st.on_sync_row(ui_sync::SYNC_LAN_SCAN_ROW, &db);
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::ScanQrCode)));
+
+    st.on_sync_row(ui_sync::SYNC_LAN_CODE_ROW, &db);
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::ShowTextPrompt { kind: PROMPT_LAN_CODE, .. })));
+
+    assert!(!st.lan_include_private);
+    st.on_sync_row(ui_sync::SYNC_LAN_PRIVATE_ROW, &db);
+    assert!(st.lan_include_private);
+
+    assert!(st.lan_include_sync);
+    st.on_sync_row(ui_sync::SYNC_LAN_CONFIG_ROW, &db);
+    assert!(!st.lan_include_sync);
+}
+
+#[test]
+fn lan_received_merges_library_saves_sync_config_and_auto_installs_extensions() {
+    use holo_sync_client::{Event, Job, LanSyncSettings, LanTransferPayload};
+
+    // Sender phone (Android) builds full snapshot with manga + anime + private + DIY sync config.
+    let db_phone = MangaDb::open_in_memory().unwrap();
+    let cat_id = db_phone.add_category("Action").unwrap();
+    db_phone.add_repo("https://keiyoushi.example/index.min.json", "Keiyoushi").unwrap();
+    let m1 = db_phone.upsert_manga(&sample_manga(101, "/m/1", "Alpha Manga", 0)).unwrap();
+    db_phone.set_in_library(m1.id, true, cat_id).unwrap();
+    db_phone.sync_chapters(m1.id, &[sample_chapter("/c/1", "Ch 1", 1.0)], 1000).unwrap();
+    let c1 = &db_phone.list_chapters(m1.id).unwrap()[0];
+    db_phone.update_chapter_progress(c1.id, m1.id, 10, 20, true, 1_700_000_050_000, true).unwrap();
+    let a1 = db_phone.upsert_manga(&sample_manga(202, "/a/1", "Beta Anime", 1)).unwrap();
+    db_phone.set_in_library(a1.id, true, 0).unwrap();
+    let p1 = db_phone.upsert_manga(&sample_manga(101, "/m/priv", "Hidden Title", 0)).unwrap();
+    db_phone.set_manga_private(p1.id, true, true).unwrap();
+
+    let snapshot = db_phone.export_sync_snapshot(true, Vec::new()).unwrap();
+
+    // Receiver handheld (Linux/iOS) starts fresh in Setup on converted extensions mode.
+    let db_rx = MangaDb::open_in_memory().unwrap();
+    let mut st_rx = AppState::new(1.0);
+    st_rx.converted_extensions = true;
+    st_rx.load_from_db(&db_rx);
+    st_rx.screen = Screen::Setup(SetupPage::Welcome);
+    st_rx.open_lan_qr_receive();
+    st_rx.take_cmds();
+
+    st_rx.on_sync_event(
+        Event::LanReceived {
+            payload: LanTransferPayload {
+                version: 1,
+                created_ms: 1_700_000_099_000,
+                device_name: "Pixel Fold".into(),
+                include_private: true,
+                snapshot,
+                needed_source_ids: vec![101, 202],
+                sync_settings: Some(LanSyncSettings {
+                    sync_url: "http://192.168.1.1:8787".into(),
+                    passphrase: Some("strong-lan-passphrase".into()),
+                    access_key: Some("router-key".into()),
+                    include_private: true,
+                    auto_sync: true,
+                }),
+            },
+        },
+        &db_rx,
+    );
+
+    assert_eq!(db_rx.list_library(None, "", 0).unwrap().len(), 1);
+    assert_eq!(db_rx.list_library(None, "", 1).unwrap().len(), 1);
+    assert_eq!(db_rx.count_private_library(0), 1);
+    assert_eq!(db_rx.count_history(None).unwrap(), 1);
+    assert_eq!(st_rx.settings.sync_url, "http://192.168.1.1:8787");
+    assert!(st_rx.sync_passphrase_set);
+    assert!(st_rx.sync_access_key_set);
+    assert!(st_rx.settings.setup_done);
+    assert!(st_rx.repos.iter().any(|r| r.url == OFFICIAL_LIST), "must auto-add OFFICIAL_LIST on converted_extensions devices");
+
+    let cmds = st_rx.take_cmds();
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::Sync(Job::SetPassphrase(_)))));
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::Sync(Job::SetAccessKey(_)))));
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::FetchRepoIndex { repo_url } if repo_url == OFFICIAL_LIST)));
+    assert_eq!(st_rx.lan_pending_sources, vec![101, 202]);
+
+    // When OFFICIAL_LIST index arrives, missing Manga AND Anime extensions install automatically!
+    st_rx.on_repo_list_loaded(
+        OFFICIAL_LIST,
+        vec![
+            RepoExtension {
+                name: "Manga Ext".into(),
+                pkg: "org.holo.manga.ext1".into(),
+                apk: "ext1.js".into(),
+                lang: "en".into(),
+                code: 1,
+                version: "1.0.1".into(),
+                nsfw: 0,
+                repo_base_url: "https://raw.githubusercontent.com/holo-collab/holo-ext-convert-js/repo".into(),
+                repo_url: OFFICIAL_LIST.into(),
+                installed_code: 0,
+                installed_version: String::new(),
+                unpacked_sha256: None,
+                installed_sha256: None,
+                source_ids: vec![101],
+                kind: 0,
+                stand_in: false,
+            },
+            RepoExtension {
+                name: "Anime Ext".into(),
+                pkg: "org.holo.anime.ext2".into(),
+                apk: "ext2.js".into(),
+                lang: "en".into(),
+                code: 1,
+                version: "1.0.1".into(),
+                nsfw: 0,
+                repo_base_url: "https://raw.githubusercontent.com/holo-collab/holo-ext-convert-js/repo".into(),
+                repo_url: OFFICIAL_LIST.into(),
+                installed_code: 0,
+                installed_version: String::new(),
+                unpacked_sha256: None,
+                installed_sha256: None,
+                source_ids: vec![202],
+                kind: 1,
+                stand_in: false,
+            },
+        ],
+        &db_rx,
+        2_000,
+    );
+
+    let install_pkgs: Vec<String> = st_rx
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::InstallExtension { pkg_name, .. } => Some(pkg_name),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(install_pkgs, vec!["org.holo.manga.ext1", "org.holo.anime.ext2"]);
+    assert!(st_rx.lan_pending_sources.is_empty());
+
+    // Closing Done dialog transitions Setup -> Main(Library).
+    st_rx.close_lan_qr_receive(&db_rx);
+    assert!(st_rx.lan_qr.is_none());
+    assert_eq!(st_rx.screen, Screen::Main(MainTab::Library));
+}

@@ -55,6 +55,7 @@ pub fn handled(cmd: &AppCmd) -> bool {
             | CopyToClipboard { .. }
             | OpenInBrowser { .. }
             | OpenWebView { .. }
+            | ScanQrCode
             | PickLocalFolder
             | PickBackupToCreate { .. }
             | PickBackupToRestore { .. }

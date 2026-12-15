@@ -28,6 +28,7 @@ fn draw_layer(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     match layer {
         BigLayer::Menu | BigLayer::Options => crate::big_menu_draw::draw(gl, r, batch, st),
         BigLayer::Keyboard => crate::big_keyboard_draw::draw(gl, r, batch, st),
+        BigLayer::LanQr => crate::big_parts_draw::draw_lan_qr_layer(gl, r, batch, st),
         BigLayer::Versions => crate::big_title_draw::draw_versions(gl, r, batch, st),
     }
 }

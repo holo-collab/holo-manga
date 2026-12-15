@@ -56,10 +56,12 @@ pub enum ModalKind {
     TrackDetail,
     /// Searching a list site to link a title.
     TrackSearch,
+    /// Local Wi-Fi QR pairing modal.
+    LanQr,
 }
 
 impl ModalKind {
-    pub const ALL: [ModalKind; 26] = [
+    pub const ALL: [ModalKind; 27] = [
         ModalKind::History,
         ModalKind::AddonQuestion,
         ModalKind::AddonSource,
@@ -86,6 +88,7 @@ impl ModalKind {
         ModalKind::TrackSheet,
         ModalKind::TrackDetail,
         ModalKind::TrackSearch,
+        ModalKind::LanQr,
     ];
 }
 
@@ -106,6 +109,9 @@ impl AppState {
         }
         if let Some((b, _)) = self.torrentio_notice_rects() {
             return Some((ModalKind::Notice, b));
+        }
+        if let Some((b, _, _)) = self.lan_qr_rects() {
+            return Some((ModalKind::LanQr, b));
         }
         if let Some((b, _)) = self.tracking_alert_rects() {
             return Some((ModalKind::TrackQuestion, b));

@@ -36,7 +36,7 @@ fn draw_sites(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     }
     for t in &lay.tiles {
         if seen(t.rect.y, t.rect.h) {
-            parts::site_tile(gl, r, batch, st, t.rect, &t.source.name, &t.source.lang, focus == Some(t.source.id as u64), 0.0, false);
+            parts::site_row(gl, r, batch, st, t.rect, &t.source, focus == Some(t.source.id as u64));
         }
     }
 }

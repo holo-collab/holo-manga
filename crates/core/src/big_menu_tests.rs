@@ -34,11 +34,11 @@ fn the_leave_row_names_the_key_the_computer_set_and_nothing_else_changes() {
     let (_db, mut st) = big_sample(BigKind::Menu, big_setup(1920.0, 1080.0)).unwrap();
     let rows = |st: &AppState| st.big_panel_layout().unwrap().rows.into_iter().map(|r| r.1).collect::<Vec<_>>();
     let plain = rows(&st);
-    assert_eq!(plain[5], "Leave big-screen mode", "no key set, no key shown");
+    assert_eq!(plain[6], "Leave big-screen mode", "no key set, no key shown");
     st.big_leave_key = "Cmd+Esc";
     let keyed = rows(&st);
-    assert_eq!(keyed[5], "Leave big-screen (Cmd+Esc)");
-    for i in [0, 1, 2, 3, 4, 6] {
+    assert_eq!(keyed[6], "Leave big-screen (Cmd+Esc)");
+    for i in [0, 1, 2, 3, 4, 5, 7] {
         assert_eq!(keyed[i], plain[i], "only the Leave row takes the key");
     }
 }
@@ -48,13 +48,13 @@ fn the_menu_lists_its_entries_in_order_and_keeps_the_highlight_inside() {
     for (w, h) in SIZES {
         let (db, mut st) = big_sample(BigKind::Menu, big_setup(w, h)).unwrap();
         assert_eq!(st.big_layer(), Some(BigLayer::Menu));
-        let want = ["Search", "History", "Downloads", "Settings", "Add-ons", "Leave big-screen mode", "Close Holo Manga"];
+        let want = ["Search", "History", "Downloads", "Settings", "Add-ons", "Sync from phone (QR)", "Leave big-screen mode", "Close Holo Manga"];
         let layout = st.big_panel_layout().expect("an open menu has a layout");
         assert_eq!(layout.rows.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), want, "{w}x{h}");
         assert_eq!(layout.head, "Menu");
         let panel = big_parts::menu_geom(w, h).panel;
         let ts = st.big_targets();
-        assert_eq!(ts.len(), 7);
+        assert_eq!(ts.len(), 8);
         for (t, (rect, _)) in ts.iter().zip(&layout.rows) {
             assert_eq!(t.rect, *rect, "{w}x{h}: a target lies on its row");
             assert!(t.rect.x >= panel.x && t.rect.x + t.rect.w <= panel.x + panel.w && t.rect.y + t.rect.h <= panel.y + panel.h, "{w}x{h}: {:?} outside the panel {panel:?}", t.rect);
@@ -63,7 +63,7 @@ fn the_menu_lists_its_entries_in_order_and_keeps_the_highlight_inside() {
         assert!(ys.windows(2).all(|p| p[1] > p[0]), "rows run down the panel in order");
         // It opens on the entry the state names; going down walks every entry to the end.
         assert_eq!(st.big_focus_target().unwrap().rect, layout.rows[0].0);
-        for i in 1..7 {
+        for i in 1..8 {
             press(&mut st, &db, PadButton::Pad(Dir::Down));
             assert_eq!(st.big_focus_rect(), Some(layout.rows[i].0), "{w}x{h}: down {i}");
         }
@@ -166,13 +166,13 @@ fn leave_turns_the_mode_off_and_close_quits() {
     let (db, mut st) = sample(BigKind::Menu);
     st.settings.big_screen = true;
     st.take_cmds();
-    choose(&mut st, &db, 5);
+    choose(&mut st, &db, 6);
     assert!(!st.big_on(), "Leave turns the mode off");
     assert!(!st.settings.big_screen);
     assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::BigScreen { on: false })));
     let (db, mut st) = sample(BigKind::Menu);
     st.take_cmds();
-    choose(&mut st, &db, 6);
+    choose(&mut st, &db, 7);
     let cmds = st.take_cmds();
     assert!(cmds.iter().any(|c| matches!(c, AppCmd::ExitApp)), "Close asks the host to close the app");
     assert!(st.big_on(), "Close leaves the mode as it is");
@@ -511,4 +511,19 @@ fn site_cover_options_expose_filters_and_view_opens_source_filters() {
     assert_eq!(st.big_page(), Some(BigPage::Site));
     press(&mut st, &db, PadButton::View);
     assert_eq!(st.screen, Screen::SourceFilters);
+}
+
+#[test]
+fn sync_from_phone_in_menu_opens_lan_qr_layer_and_b_cancels() {
+    let (db, mut st) = sample(BigKind::Menu);
+    st.take_cmds();
+    choose(&mut st, &db, 5);
+    assert_eq!(st.big_layer(), Some(BigLayer::LanQr));
+    assert!(st.lan_qr.is_some());
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Sync(holo_sync_client::Job::LanReceiveStart))));
+    assert_eq!(st.big_targets().len(), 1);
+    press(&mut st, &db, PadButton::B);
+    assert_eq!(st.big_layer(), None);
+    assert!(st.lan_qr.is_none());
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Sync(holo_sync_client::Job::LanReceiveStop))));
 }

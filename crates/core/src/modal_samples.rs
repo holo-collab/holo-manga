@@ -408,6 +408,25 @@ pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
             st.migrate_confirm = Some(MigrateConfirmState { from: Rect::new(s.width * 0.5, s.height * 0.6, 300.0, 440.0), ..Default::default() });
             (db, st)
         }
+        ModalKind::LanQr => {
+            let (db, mut st) = base(s);
+            st.screen = Screen::SettingsSub(SettingsSection::DiySync);
+            let uri = "hololan1://192.168.1.50:48213#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+            let (qr_size, qr_modules) = match holo_sync_client::QrMatrix::encode(uri) {
+                Ok(m) => (m.size, m.dark),
+                Err(_) => (0, Vec::new()),
+            };
+            st.lan_qr = Some(LanQrUiState {
+                phase: LanQrPhase::Waiting,
+                qr_uri: uri.into(),
+                manual_code: "192.168.1.50:48213-ABCD1234".into(),
+                ips: vec!["192.168.1.50".into()],
+                port: 48213,
+                qr_size,
+                qr_modules,
+            });
+            (db, st)
+        }
     };
     st.cmds.clear();
     (db, st)
@@ -554,6 +573,7 @@ impl AppState {
     pub fn close_modals_for_sample(&mut self) {
         self.close_jump_list();
         self.history_dialog = None;
+        self.lan_qr = None;
         self.addons.asking_delete = None;
         self.addons.asking_source = None;
         self.torrentio_notice = false;

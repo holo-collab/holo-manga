@@ -604,3 +604,26 @@ fn classic_scrolled_title_modals_setup_and_source_filters_have_no_glass_frost_or
         assert!(!shapes.iter().any(manga_platform::render::needs_backdrop), "source filters at {wname} asked for backdrop");
     }
 }
+
+#[test]
+fn classic_lan_qr_modal_has_no_glass_frost_or_rounding() {
+    use manga_core::ui::modal_samples::{modal_sample, SampleSetup};
+    use manga_core::ui::ModalKind;
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for (wname, w, h, d, desktop) in [("phone", 360.0, 720.0, 3.0, false), ("desktop", 1280.0, 800.0, 2.0, true)] {
+        let s = SampleSetup { look: Look::Classic, frosted: true, width: w * d, height: h * d, density: d, desktop };
+        let (_db, mut st) = modal_sample(ModalKind::LanQr, s);
+        if !desktop {
+            st.screen = Screen::Setup(manga_core::ui::SetupPage::Welcome);
+            st.settings.setup_done = false;
+        }
+        st.settings.frosted_glass = true;
+        let shapes = frame_shapes(&gl, &mut r, &mut pages, &mut st);
+        let bad = bad_shapes(&shapes, st.density);
+        assert!(bad.is_empty(), "LanQr modal at {wname}: {bad:?}");
+        assert!(!shapes.iter().any(manga_platform::render::needs_backdrop), "LanQr modal at {wname} asked for backdrop");
+    }
+}

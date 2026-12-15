@@ -3,6 +3,7 @@
 
 pub mod crypto;
 pub mod http;
+pub mod lan;
 pub mod proto;
 pub mod store;
 pub mod worker;
@@ -12,6 +13,10 @@ pub use crypto::{
     passphrase_path, read_secret, save_secret, seal_delta_json, seal_snapshot_json, secret_exists,
 };
 pub use http::{Transport, UreqTransport, config_ready};
+pub use lan::{
+    LanMode, LanReceiver, LanSessionInfo, LanSyncSettings, LanTarget, LanTransferPayload,
+    QrMatrix, local_lan_ipv4s, open_lan_payload, seal_lan_payload, send_lan_transfer,
+};
 pub use proto::{
     Event, HealthResponseWire, Job, OutboxRow, PushDeltaWire, PushSnapshotWire, PushSyncRequest,
     RemoteDeltaWire, RemoteSnapshotWire, SnapshotCategory, SnapshotChapter, SnapshotManga,

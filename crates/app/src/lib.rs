@@ -93,6 +93,10 @@ enum Msg {
     PipAction(i32),
     ClosePlayer,
     WebViewClosed,
+    /// Built-in QR scanner decoded a payload.
+    QrScanned(String),
+    /// User chose "Enter code manually" inside the QR scanner.
+    OpenLanCodePrompt,
     /// A translation notification was tapped.
     OpenTranslations,
     PlayerLevels { volume: f32, brightness: f32 },
@@ -343,6 +347,8 @@ fn msg_kind(m: &Msg) -> &'static str {
         Msg::PipAction { .. } => "PipAction",
         Msg::ClosePlayer { .. } => "ClosePlayer",
         Msg::WebViewClosed { .. } => "WebViewClosed",
+        Msg::QrScanned { .. } => "QrScanned",
+        Msg::OpenLanCodePrompt => "OpenLanCodePrompt",
         Msg::OpenTranslations { .. } => "OpenTranslations",
         Msg::PlayerLevels { .. } => "PlayerLevels",
         Msg::Init { .. } => "Init",
@@ -917,6 +923,16 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 Msg::WebViewClosed => {
                     state.on_webview_done();
+                    dirty = true;
+                }
+                Msg::QrScanned(code) => {
+                    if let Some(d) = db.as_ref() {
+                        state.on_qr_scanned(code, d);
+                        dirty = true;
+                    }
+                }
+                Msg::OpenLanCodePrompt => {
+                    state.open_lan_code_prompt();
                     dirty = true;
                 }
                 Msg::OpenTranslations => {
@@ -2655,6 +2671,9 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::Haptic => {
                 env.call_method(obj, jni_str!("onHaptic"), jni_sig!("()V"), &[])?;
             }
+            AppCmd::ScanQrCode => {
+                env.call_method(obj, jni_str!("onScanQrCode"), jni_sig!("()V"), &[])?;
+            }
         }
         Ok(())
     });
@@ -4143,6 +4162,76 @@ pub extern "system" fn Java_dev_mangareader_app_AvifPages_nativeDecode(
                 out = env.byte_array_from_slice(&buf)?.into_raw();
             }
             Err(e) => log::warn!("AVIF page: {e}"),
+        }
+        Ok(())
+    });
+    out
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeQrScanned(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    code: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let raw = jstr(env, &code);
+        send(Msg::QrScanned(raw));
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeOpenLanCodePrompt(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+) {
+    send(Msg::OpenLanCodePrompt);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_QrScannerActivity_nativeDecodeQr(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    y_plane: JByteArray<'_>,
+    width: jint,
+    height: jint,
+    row_stride: jint,
+) -> jni::sys::jstring {
+    let mut out: jni::sys::jstring = std::ptr::null_mut();
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        if width <= 0 || height <= 0 || row_stride < width {
+            return Ok(());
+        }
+        let w = width as usize;
+        let h = height as usize;
+        let stride = row_stride as usize;
+        let bytes = env.convert_byte_array(&y_plane)?;
+        let Some(need) = (h - 1).checked_mul(stride).and_then(|v| v.checked_add(w)) else {
+            return Ok(());
+        };
+        if bytes.len() < need {
+            return Ok(());
+        }
+        let mut img = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| {
+            bytes[y * stride + x]
+        });
+        let grids = img.detect_grids();
+        let mut fallback = None;
+        for grid in grids {
+            if let Ok((_meta, content)) = grid.decode() {
+                let s = content.trim();
+                if s.starts_with("hololan1://") {
+                    out = env.new_string(s)?.into_raw();
+                    return Ok(());
+                }
+                if fallback.is_none() && !s.is_empty() {
+                    fallback = Some(s.to_string());
+                }
+            }
+        }
+        if let Some(s) = fallback {
+            out = env.new_string(s)?.into_raw();
         }
         Ok(())
     });

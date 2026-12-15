@@ -60,12 +60,13 @@ pub struct PanelLayout {
     pub text: Option<(String, Rect)>,
 }
 
-const MENU_ROWS: [(MenuEntry, &str); 7] = [
+const MENU_ROWS: [(MenuEntry, &str); 8] = [
     (MenuEntry::Search, "Search"),
     (MenuEntry::History, "History"),
     (MenuEntry::Downloads, "Downloads"),
     (MenuEntry::Settings, "Settings"),
     (MenuEntry::Addons, "Add-ons"),
+    (MenuEntry::SyncFromPhone, "Sync from phone (QR)"),
     (MenuEntry::Leave, "Leave big-screen mode"),
     (MenuEntry::Close, "Close Holo Manga"),
 ];
@@ -73,6 +74,7 @@ const MENU_ROWS: [(MenuEntry, &str); 7] = [
 /// Row ids: the menu's and the options list's never meet, they are never open together.
 const MENU_ID: u64 = 0x6D00;
 const OPTIONS_ID: u64 = 0x6F00;
+const LAN_QR_ID: u64 = 0x7100;
 
 impl AppState {
     /// The open layer's panel and rows: the options list when one is open, else the side menu.
@@ -134,6 +136,32 @@ impl AppState {
         vec![(PadButton::A, "Select"), (PadButton::B, "Close menu")]
     }
 
+    pub(crate) fn bs_lan_qr_targets(&self) -> Vec<Target> {
+        if self.lan_qr.is_none() {
+            return Vec::new();
+        }
+        let g = super::big_parts::lan_qr_geom(self.window_w(), self.height);
+        vec![Target { id: LAN_QR_ID, rect: g.button }]
+    }
+
+    pub(crate) fn bs_lan_qr_press(&mut self, b: PadButton, _now_ms: u64, db: &MangaDb) -> bool {
+        match b {
+            PadButton::A | PadButton::B => {
+                self.close_lan_qr_receive(db);
+                true
+            }
+            _ => true,
+        }
+    }
+
+    pub(crate) fn bs_lan_qr_hints(&self) -> Vec<(PadButton, &'static str)> {
+        let a_label = match self.lan_qr.as_ref().map(|q| &q.phase) {
+            Some(LanQrPhase::Done { .. }) => self.tr("Open Library"),
+            _ => self.tr("Cancel"),
+        };
+        vec![(PadButton::A, a_label), (PadButton::B, self.tr("Back"))]
+    }
+
     /// Remembers where B must bring the person back to the menu. A page the menu opened from a
     /// page it had already opened keeps the first place, so B walks back page by page and the
     /// menu reopens over the home, not over the middle page.
@@ -154,6 +182,9 @@ impl AppState {
                 // B from Search comes back to the menu, as from the other pages it opens.
                 self.note_menu_origin(e);
                 return self.big_open_search(None, db);
+            }
+            MenuEntry::SyncFromPhone => {
+                return self.open_lan_qr_receive();
             }
             MenuEntry::Leave => return self.set_big_screen(false, true, db),
             MenuEntry::Close => return self.cmds.push(AppCmd::ExitApp),

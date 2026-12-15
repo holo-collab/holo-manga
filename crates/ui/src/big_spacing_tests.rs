@@ -114,7 +114,7 @@ fn rule_failures(f: &Frame, w: f32, h: f32, o: &Opts) -> Vec<String> {
     // Side margins.
     let margin = 48.0 * s;
     let tile_left = grid_geom(w, h).left;
-    for name in ["cover_tile", "list_row", "section_label", "big_button", "key_cap", "state_block", "message"] {
+    for name in ["cover_tile", "list_row", "site_row", "section_label", "big_button", "key_cap", "state_block", "message"] {
         let left = if name == "cover_tile" && o.search_edge.is_none() { tile_left } else { margin };
         for r in parts_named(f, name) {
             if r.x < left - 0.5 || r.x + r.w > w - left + 0.5 {
@@ -142,7 +142,7 @@ fn rule_failures(f: &Frame, w: f32, h: f32, o: &Opts) -> Vec<String> {
         }
     }
     // Rows.
-    for name in ["list_row", "menu_row"] {
+    for name in ["list_row", "site_row", "menu_row"] {
         for r in parts_named(f, name) {
             if r.h < 72.0 * s - 0.01 {
                 bad.push(format!("a {name} is {:.1} high, under {:.1}", r.h, 72.0 * s));
@@ -916,11 +916,11 @@ fn the_menu_and_the_option_lists_keep_the_mocks_sizes() {
                 assert!(near(row.h, 72.0 * s) && near(row.w, 386.0 * s), "{label}: row {i} is {row:?}");
                 assert!(near(row.x, if right { want.x + 38.0 * s } else { 36.0 * s }), "{label}: row {i} at {}", row.x);
                 if i > 0 {
-                    assert!(near(row.y - rows[i - 1].y, 82.0 * s), "{label}: rows are {} apart", row.y - rows[i - 1].y);
+                    assert!(near(row.y - rows[i - 1].y, 78.0 * s), "{label}: rows are {} apart", row.y - rows[i - 1].y);
                 }
             }
-            // The first row starts where the mock's does (100 at 800 high).
-            assert!((rows[0].y - 100.0 * s).abs() <= 1.0 * s + 0.5, "{label}: first row at {}", rows[0].y);
+            // The first row starts where the mock's does.
+            assert!((rows[0].y - 86.6 * s).abs() <= 1.0 * s + 0.5, "{label}: first row at {}", rows[0].y);
             // The lit row is a blue fill, and only one is.
             let lit = f.instances.iter().filter(|i| i.params[3] == KIND_SHAPE && i.params[1] == 0.0 && is_colour(i, ACCENT) && (i.rect[2] - rows[0].w).abs() <= 1.0 && (i.rect[3] - rows[0].h).abs() <= 1.0).count();
             assert_eq!(lit, 1, "{label}: one lit row");

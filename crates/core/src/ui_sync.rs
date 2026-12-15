@@ -1,12 +1,14 @@
 //! Settings and event handling for optional DIY E2EE sync (`holo-sync`).
 
-use holo_sync_client::{Event, Job, SyncConfig, SyncSecret, crypto::MIN_PASSPHRASE_LEN};
+use holo_sync_client::{Event, Job, LanTarget, SyncConfig, SyncSecret, crypto::MIN_PASSPHRASE_LEN};
 
 use crate::db::MangaDb;
 use crate::ui::{
-    AppCmd, AppState, PROMPT_SYNC_ACCESS_KEY, PROMPT_SYNC_PASSPHRASE, PROMPT_SYNC_URL, RowEnd,
-    Screen, SettingsSection,
+    glass_parts as gp, AppCmd, AppState, MainTab, PROMPT_LAN_CODE, PROMPT_SYNC_ACCESS_KEY,
+    PROMPT_SYNC_PASSPHRASE, PROMPT_SYNC_URL, RowEnd, Screen, SettingsSection, OFFICIAL_LIST,
 };
+use crate::ui::ui_setup;
+use manga_draw::Rect;
 
 pub const SYNC_URL_ROW: usize = 0;
 pub const SYNC_PASSPHRASE_ROW: usize = 1;
@@ -16,7 +18,36 @@ pub const SYNC_AUTO_ROW: usize = 4;
 pub const SYNC_CHECK_ROW: usize = 5;
 pub const SYNC_NOW_ROW: usize = 6;
 pub const SYNC_RESTORE_ROW: usize = 7;
-pub const SYNC_ROW_COUNT: usize = 8;
+pub const SYNC_LAN_RECEIVE_ROW: usize = 8;
+pub const SYNC_LAN_SCAN_ROW: usize = 9;
+pub const SYNC_LAN_CODE_ROW: usize = 10;
+pub const SYNC_LAN_PRIVATE_ROW: usize = 11;
+pub const SYNC_LAN_CONFIG_ROW: usize = 12;
+pub const SYNC_ROW_COUNT: usize = 13;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LanQrPhase {
+    Starting,
+    Waiting,
+    Done {
+        titles: usize,
+        history: usize,
+        repos: usize,
+        installing: usize,
+    },
+    Error(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct LanQrUiState {
+    pub phase: LanQrPhase,
+    pub qr_uri: String,
+    pub manual_code: String,
+    pub ips: Vec<String>,
+    pub port: u16,
+    pub qr_size: usize,
+    pub qr_modules: Vec<bool>,
+}
 
 impl AppState {
     pub fn sync_configured(&self) -> bool {
@@ -87,6 +118,11 @@ impl AppState {
             self.tr("Ready").into()
         };
 
+        let send_note = if self.lan_sending {
+            self.tr("Sending...").into()
+        } else {
+            self.tr("Scan QR code on another device on the same Wi-Fi").into()
+        };
         let rows = vec![
             (
                 self.tr("Server address").into(),
@@ -127,6 +163,31 @@ impl AppState {
                 self.tr("Restore from server").into(),
                 self.tr("Merge remote library and history into this device").into(),
                 RowEnd::Action("Restore"),
+            ),
+            (
+                self.tr("Receive from phone (QR)").into(),
+                self.tr("Show QR code to import library over Wi-Fi").into(),
+                RowEnd::Action("Show QR"),
+            ),
+            (
+                self.tr("Send to handheld (Scan QR)").into(),
+                send_note,
+                RowEnd::Action("Scan"),
+            ),
+            (
+                self.tr("Send with pairing code").into(),
+                self.tr("Type the code shown below the QR if camera is unavailable").into(),
+                RowEnd::Action("Send"),
+            ),
+            (
+                self.tr("Transfer: Include Private Vault").into(),
+                String::new(),
+                RowEnd::Toggle(self.lan_include_private),
+            ),
+            (
+                self.tr("Transfer: Include Sync settings").into(),
+                self.tr("Copy DIY sync URL, passphrase and access key").into(),
+                RowEnd::Toggle(self.lan_include_sync),
             ),
         ];
         debug_assert_eq!(rows.len(), SYNC_ROW_COUNT);
@@ -184,6 +245,21 @@ impl AppState {
                 self.trigger_sync(db, true, false);
             }
             SYNC_RESTORE_ROW => self.trigger_restore(db),
+            SYNC_LAN_RECEIVE_ROW => self.open_lan_qr_receive(),
+            SYNC_LAN_SCAN_ROW => {
+                if self.lan_sending {
+                    self.toast(self.tr("Transfer already in progress"));
+                } else {
+                    self.cmds.push(AppCmd::ScanQrCode);
+                }
+            }
+            SYNC_LAN_CODE_ROW => self.open_lan_code_prompt(),
+            SYNC_LAN_PRIVATE_ROW => {
+                self.lan_include_private = !self.lan_include_private;
+            }
+            SYNC_LAN_CONFIG_ROW => {
+                self.lan_include_sync = !self.lan_include_sync;
+            }
             _ => {}
         }
     }
@@ -449,7 +525,338 @@ impl AppState {
                     }
                 }
             }
+            Event::LanReceiveReady(info) => {
+                if let Some(q) = self.lan_qr.as_mut() {
+                    q.phase = LanQrPhase::Waiting;
+                    q.qr_uri = info.qr_text;
+                    q.manual_code = info.manual_code;
+                    q.ips = info.ips;
+                    q.port = info.port;
+                    q.qr_size = info.qr.size;
+                    q.qr_modules = info.qr.dark;
+                    self.needs_redraw = true;
+                }
+            }
+            Event::LanReceiveStopped => {
+                if self.lan_qr.as_ref().is_some_and(|q| matches!(q.phase, LanQrPhase::Starting | LanQrPhase::Waiting)) {
+                    self.lan_qr = None;
+                    self.needs_redraw = true;
+                }
+            }
+            Event::LanReceiveError(msg) => {
+                if let Some(q) = self.lan_qr.as_mut() {
+                    q.phase = LanQrPhase::Error(msg);
+                    self.needs_redraw = true;
+                } else {
+                    self.toast(msg);
+                }
+            }
+            Event::LanReceived { payload } => {
+                let apply = db.apply_sync_result(
+                    Some(&payload.snapshot),
+                    &[],
+                    payload.include_private,
+                    &[],
+                    0,
+                    false,
+                );
+                match apply {
+                    Ok(report) => {
+                        let mut applied_sync = false;
+                        if let Some(sc) = payload.sync_settings
+                            && !sc.sync_url.trim().is_empty()
+                        {
+                            self.settings.sync_url = sc.sync_url.trim().trim_end_matches('/').to_string();
+                            self.settings.sync_auto = sc.auto_sync;
+                            self.settings.sync_include_private = sc.include_private;
+                            self.settings.sync_last_err.clear();
+                            self.settings.sync_last_ok_ms = 0;
+                            db.reset_sync_cursor();
+                            let _ = db.save_settings(&self.settings);
+                            applied_sync = true;
+                            if let Some(pass) = sc.passphrase.as_ref().filter(|s| !s.is_empty()) {
+                                self.sync_passphrase_set = true;
+                                self.cmds.push(AppCmd::Sync(Job::SetPassphrase(SyncSecret(pass.clone()))));
+                            }
+                            if let Some(key) = sc.access_key.as_ref().filter(|s| !s.is_empty()) {
+                                self.sync_access_key_set = true;
+                                self.cmds.push(AppCmd::Sync(Job::SetAccessKey(SyncSecret(key.clone()))));
+                            }
+                        }
+
+                        self.refresh_after_sync(db);
+
+                        if self.converted_extensions {
+                            let official = ui_setup::norm_repo_url(OFFICIAL_LIST);
+                            if !self.repos.iter().any(|r| ui_setup::norm_repo_url(&r.url) == official) {
+                                let _ = db.add_repo(OFFICIAL_LIST, "Official Holo JS");
+                                self.repos = db.list_repos().unwrap_or_default();
+                            }
+                        }
+
+                        let installed_ids: std::collections::HashSet<i64> =
+                            self.sources.iter().map(|s| s.id).collect();
+                        self.lan_pending_sources.clear();
+                        let mut seen = std::collections::HashSet::new();
+                        for &sid in &payload.needed_source_ids {
+                            if sid != 0 && !installed_ids.contains(&sid) && seen.insert(sid) {
+                                self.lan_pending_sources.push(sid);
+                            }
+                        }
+                        for m in &payload.snapshot.manga {
+                            if m.is_private && !payload.include_private {
+                                continue;
+                            }
+                            if m.source_id != 0
+                                && !installed_ids.contains(&m.source_id)
+                                && seen.insert(m.source_id)
+                            {
+                                self.lan_pending_sources.push(m.source_id);
+                            }
+                        }
+
+                        let installing = self.try_install_lan_pending_sources();
+                        if !self.lan_pending_sources.is_empty() || report.repos_added > 0 || self.converted_extensions {
+                            self.refresh_repo_lists(Self::repo_now(), true);
+                        }
+                        if matches!(self.screen, Screen::Setup(_)) {
+                            self.settings.setup_done = true;
+                            let _ = db.save_settings(&self.settings);
+                        }
+                        if applied_sync {
+                            self.maybe_auto_sync(db);
+                        }
+                        if let Some(q) = self.lan_qr.as_mut() {
+                            q.phase = LanQrPhase::Done {
+                                titles: report.titles_touched,
+                                history: report.history_touched,
+                                repos: report.repos_added,
+                                installing,
+                            };
+                        }
+                        let msg = if installing > 0 {
+                            format!(
+                                "Received {} titles, installing {} extensions",
+                                report.titles_touched, installing
+                            )
+                        } else {
+                            format!(
+                                "Received {} titles and {} history entries",
+                                report.titles_touched, report.history_touched
+                            )
+                        };
+                        self.toast(msg);
+                    }
+                    Err(e) => {
+                        let msg = format!("Failed to import LAN transfer: {e}");
+                        if let Some(q) = self.lan_qr.as_mut() {
+                            q.phase = LanQrPhase::Error(msg.clone());
+                        }
+                        self.toast(msg);
+                    }
+                }
+                self.needs_redraw = true;
+            }
+            Event::LanSent { ok: _, message } => {
+                self.lan_sending = false;
+                self.toast(message);
+                self.needs_redraw = true;
+            }
         }
+    }
+
+    /// Starts the local Wi-Fi QR receiver modal and listener thread.
+    pub fn open_lan_qr_receive(&mut self) {
+        self.lan_qr = Some(LanQrUiState {
+            phase: LanQrPhase::Starting,
+            qr_uri: String::new(),
+            manual_code: String::new(),
+            ips: Vec::new(),
+            port: 0,
+            qr_size: 0,
+            qr_modules: Vec::new(),
+        });
+        self.needs_redraw = true;
+        self.cmds.push(AppCmd::Sync(Job::LanReceiveStart));
+    }
+
+    /// Closes the QR receiver modal, stopping the listener if still active, and finishes setup if completed there.
+    pub fn close_lan_qr_receive(&mut self, db: &MangaDb) {
+        let Some(prev) = self.lan_qr.take() else { return };
+        if matches!(prev.phase, LanQrPhase::Starting | LanQrPhase::Waiting) {
+            self.cmds.push(AppCmd::Sync(Job::LanReceiveStop));
+        }
+        if matches!(prev.phase, LanQrPhase::Done { .. }) {
+            if matches!(self.screen, Screen::Setup(_)) {
+                self.settings.setup_done = true;
+                let _ = db.save_settings(&self.settings);
+            }
+            self.screen = Screen::Main(MainTab::Library);
+            self.back_stack.clear();
+            self.big.menu_origin = None;
+            self.reload_library_after_marks(db);
+        }
+        self.needs_redraw = true;
+    }
+
+    /// Opens the text dialog fallback for typing a LAN pairing code (`IP:PORT-PIN` or QR URI).
+    pub fn open_lan_code_prompt(&mut self) {
+        self.cmds.push(AppCmd::ShowTextPrompt {
+            kind: PROMPT_LAN_CODE,
+            title: self.tr("Enter pairing code").into(),
+            hint: "192.168.1.50:48213-ABCD1234".into(),
+            initial: String::new(),
+        });
+    }
+
+    /// Handles a scanned QR string or typed pairing code from the platform scanner or dialog.
+    pub fn on_qr_scanned(&mut self, raw: String, db: &MangaDb) {
+        let trimmed = raw.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Err(msg) = LanTarget::parse(&trimmed) {
+            self.toast(msg);
+            return;
+        }
+        if self.lan_sending {
+            self.toast(self.tr("Transfer already in progress"));
+            return;
+        }
+        let pkgs: Vec<String> = self
+            .sources
+            .iter()
+            .filter(|s| !s.pkg_name.is_empty())
+            .map(|s| s.pkg_name.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let snapshot = match db.export_sync_snapshot(self.lan_include_private, pkgs) {
+            Ok(s) => s,
+            Err(e) => {
+                self.toast(format!("Failed to prepare transfer: {e}"));
+                return;
+            }
+        };
+        let mut needed_source_ids = Vec::new();
+        let mut seen_src = std::collections::HashSet::new();
+        for m in &snapshot.manga {
+            if m.source_id != 0 && seen_src.insert(m.source_id) {
+                needed_source_ids.push(m.source_id);
+            }
+        }
+        let device_name = std::env::var("HOSTNAME")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Holo Manga".into());
+        self.lan_sending = true;
+        self.toast(self.tr("Sending library over Wi-Fi..."));
+        self.cmds.push(AppCmd::Sync(Job::LanSend {
+            code: trimmed,
+            include_private: self.lan_include_private,
+            include_sync_config: self.lan_include_sync,
+            sync_url: self.settings.sync_url.trim().trim_end_matches('/').to_string(),
+            sync_auto: self.settings.sync_auto,
+            sync_include_private: self.settings.sync_include_private,
+            device_name,
+            snapshot,
+            needed_source_ids,
+        }));
+    }
+
+    /// Queues installation of any uninstalled Manga or Anime extensions matching `lan_pending_sources`.
+    pub fn try_install_lan_pending_sources(&mut self) -> usize {
+        if self.lan_pending_sources.is_empty() {
+            return 0;
+        }
+        let installed: std::collections::HashSet<i64> =
+            self.sources.iter().map(|s| s.id).collect();
+        self.lan_pending_sources.retain(|id| !installed.contains(id));
+        if self.lan_pending_sources.is_empty() {
+            return 0;
+        }
+        let pending_set: std::collections::HashSet<i64> =
+            self.lan_pending_sources.iter().copied().collect();
+        let mut to_install = Vec::new();
+        for ext in &self.repo_extensions {
+            if ext.installed_code == 0 && ext.source_ids.iter().any(|id| pending_set.contains(id)) {
+                to_install.push(ext.clone());
+            }
+        }
+        let mut started = 0usize;
+        let mut covered = std::collections::HashSet::new();
+        for ext in to_install {
+            if self.begin_install(&ext) {
+                let apk_url = Self::extension_apk_url(&ext);
+                self.cmds.push(AppCmd::InstallExtension {
+                    apk_url,
+                    pkg_name: ext.pkg.clone(),
+                });
+                started += 1;
+            }
+            for &id in &ext.source_ids {
+                covered.insert(id);
+            }
+        }
+        if !covered.is_empty() {
+            self.lan_pending_sources.retain(|id| !covered.contains(id));
+        }
+        started
+    }
+
+    /// Normal-mode LAN QR pairing dialog geometry: `(panel, qr_box, button)` in page coords.
+    pub fn lan_qr_rects(&self) -> Option<(Rect, Rect, Rect)> {
+        self.lan_qr.as_ref()?;
+        let d = self.density;
+        let (x0, ww) = self.question_window();
+        let (top_safe, area_h) = self.question_area();
+        let side = gp::DIALOG_SIDE_DP * d;
+        let pad = gp::DIALOG_PAD_DP * d;
+        let btn_pad = self.box_btn_pad_dp();
+        let w = (ww - 2.0 * side).min(420.0 * d).max(260.0 * d);
+        let qr_max = (w - 2.0 * pad).min(210.0 * d).max(120.0 * d);
+        let title_h = 26.0 * d;
+        let sub_h = 36.0 * d;
+        let code_h = 44.0 * d;
+        let btn_h = 40.0 * d;
+        let overhead = gp::DIALOG_TOP_DP * d
+            + title_h
+            + 8.0 * d
+            + sub_h
+            + 12.0 * d
+            + 12.0 * d
+            + code_h
+            + 14.0 * d
+            + btn_h
+            + btn_pad * d;
+        let qr_side = qr_max.min((area_h - 16.0 * d - overhead).max(110.0 * d));
+        let h = (overhead + qr_side).min(area_h - 8.0 * d);
+        let px = x0 + (ww - w) * 0.5;
+        let py = top_safe + ((area_h - h) * 0.5).max(0.0);
+        let panel = Rect::new(px, py, w, h);
+        let qr_y = py + gp::DIALOG_TOP_DP * d + title_h + 8.0 * d;
+        let qr_box = Rect::new(px + (w - qr_side) * 0.5, qr_y, qr_side, qr_side);
+        let button = Rect::new(
+            px + btn_pad * d,
+            py + h - btn_pad * d - btn_h,
+            w - 2.0 * btn_pad * d,
+            btn_h,
+        );
+        Some((panel, qr_box, button))
+    }
+
+    pub(crate) fn lan_qr_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        let (panel, button) = if self.big_on() {
+            let g = crate::ui::big_parts::lan_qr_geom(self.window_w(), self.height);
+            (g.panel, g.button)
+        } else {
+            let Some((panel, _, button)) = self.lan_qr_rects() else { return };
+            (panel, button)
+        };
+        if panel.contains(x, y) && !button.contains(x, y) {
+            return;
+        }
+        self.close_lan_qr_receive(db);
     }
 
     fn refresh_after_sync(&mut self, db: &MangaDb) {
