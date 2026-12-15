@@ -557,6 +557,28 @@ impl Shared {
         self.cover_request_info(source, url).0
     }
 
+    fn fetch_cover_bytes(&self, source: i64, url: &str) -> Result<Vec<u8>, String> {
+        if !url.starts_with("http") {
+            return Err("no address".into());
+        }
+        let (req, intercept) = self.cover_request_info(source, url);
+        if intercept {
+            // Serialize intercepted cover fetches so 6 image workers don't queue ahead of reader pages.
+            let _guard = self.cover_intercept_lock.lock().unwrap();
+            let p = holo_ext_wasm::engine::PageRef { index: 0, url: String::new(), image_url: req.url.clone() };
+            match self.engine.image_bytes(source, &p) {
+                Ok(b) => return Ok(b),
+                Err(err) => {
+                    log::debug!("cover intercept fallback for {source} {url}: {err}");
+                    if let Some(entry) = self.cover_headers.lock().unwrap().get_mut(&source) {
+                        entry.2 = false;
+                    }
+                }
+            }
+        }
+        self.fetch(&req)
+    }
+
     fn cover(&self, source: i64, key: String, url: &str) {
         let dir = self.data.join("covers");
         let _ = std::fs::create_dir_all(&dir);
@@ -568,20 +590,7 @@ impl Shared {
         let fresh = cached.is_none();
         let bytes = cached
             .ok_or_else(|| "cache miss".to_string())
-            .or_else(|_| {
-                if !url.starts_with("http") {
-                    return Err("no address".into());
-                }
-                let (req, intercept) = self.cover_request_info(source, url);
-                if intercept {
-                    // Serialize intercepted cover fetches so 6 image workers don't queue ahead of reader pages.
-                    let _guard = self.cover_intercept_lock.lock().unwrap();
-                    let p = holo_ext_wasm::engine::PageRef { index: 0, url: String::new(), image_url: req.url };
-                    self.engine.image_bytes(source, &p)
-                } else {
-                    self.fetch(&req)
-                }
-            })
+            .or_else(|_| self.fetch_cover_bytes(source, url))
             .or_else(|err| {
                 if let Some(kf) = key_file.as_ref()
                     && let Some(b) = manga_core::disk_cache::read_hit(kf)
@@ -1653,7 +1662,9 @@ mod tests {
                     }} else if (op === "popular") {{
                         holoHost.result("OK\nhasNextPage\tfalse\n/t/1\tFirst JS\t{actual_base}/c.png\n");
                     }} else if (op === "cover") {{
-                        holoHost.result("OK\nurl\t{actual_base}/c.png\n");
+                        // Regression: JS extensions with OkHttp interceptors (e.g. MangaDex) mark covers
+                        // `intercept: true`, even though their `imageRequest` rejects cover URLs.
+                        holoHost.result("OK\nurl\t{actual_base}/c.png\nintercept\ttrue\n");
                     }} else if (op === "image") {{
                         var u = cmd.split("\t").pop();
                         if (u === "/scrambled.png") {{
@@ -1662,10 +1673,14 @@ mod tests {
                             holoHost.result("OK\nurl\t{actual_base}" + u + "\n");
                         }}
                     }} else if (op === "image_bytes") {{
-                        var out = new Uint8Array(3 + png.length);
-                        out[0] = 79; out[1] = 75; out[2] = 10;
-                        out.set(png, 3);
-                        holoHost.result(out, out.byteLength);
+                        if (cmd.indexOf("/c.png") >= 0) {{
+                            holoHost.result("ERROR IndexOutOfBoundsException\n");
+                        }} else {{
+                            var out = new Uint8Array(3 + png.length);
+                            out[0] = 79; out[1] = 75; out[2] = 10;
+                            out.set(png, 3);
+                            holoHost.result(out, out.byteLength);
+                        }}
                     }} else {{
                         holoHost.result("ERROR unknown op: " + op + "\n");
                     }}

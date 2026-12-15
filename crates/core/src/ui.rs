@@ -824,7 +824,7 @@ mod ui_scale;
 pub use ui_scale::{ui_scale_label, UI_SCALES, UI_SCALE_MAX, UI_SCALE_MIN};
 #[path = "ui_extensions.rs"]
 mod ui_extensions;
-pub use ui_extensions::{repo_meta_url, ExtMetaSnap, ExtRow, EXT_BANNER_H, EXT_CHIPS, EXT_MANAGE_H, EXT_ROW_H, EXT_GROUPS, EXT_MORE_GAP_DP, EXT_MORE_W_DP, EXT_ROW_MORE_GAP_DP};
+pub use ui_extensions::{repo_meta_url, ExtMetaSnap, ExtRow, EXT_BANNER_H, EXT_CHIPS, EXT_MANAGE_H, EXT_ROW_H, EXT_GROUPS, EXT_MORE_GAP_DP, EXT_MORE_W_DP, EXT_ROW_MORE_GAP_DP, REPO_INCOMPATIBLE_MARKER};
 #[path = "ui_hover.rs"]
 mod ui_hover;
 #[path = "ui_tip.rs"]
@@ -1298,6 +1298,8 @@ pub struct AppState {
     /// Lists whose last fetch failed (their address as the guide normalises it), with the reason: the
     /// repositories page says so instead of showing "Loading" for ever. A refresh or an answer clears it.
     pub repo_failed: HashMap<String, String>,
+    /// Lists marked incompatible on this platform (e.g. desktop/iOS Wasm/JS repos on Android).
+    pub repo_incompatible: HashSet<String>,
     /// An extension's Open was pressed before the list of installed sites had it (right after an
     /// install): its package, the page it was pressed on and when. The list opens it when it comes, within a few seconds.
     pub open_when_listed: Option<(String, Screen, u64)>,
@@ -1990,6 +1992,7 @@ impl AppState {
             repo_refresh: HashMap::new(),
             repo_fetched_at: HashMap::new(),
             repo_failed: HashMap::new(),
+            repo_incompatible: HashSet::new(),
             open_when_listed: None,
             ext_query: String::new(),
             ext_lang_filter: "LANG".into(),
@@ -2436,8 +2439,12 @@ impl AppState {
                         e.repo_url = key.clone();
                     }
                 }
-                self.repo_fetched_at.insert(repo.url, at);
-                self.merge_repo_extensions(rows);
+                self.repo_fetched_at.insert(repo.url.clone(), at);
+                if at < 0 && rows.is_empty() {
+                    self.repo_incompatible.insert(key);
+                } else {
+                    self.merge_repo_extensions(rows);
+                }
             }
         }
         self.backup_source_names = db.list_source_names();
@@ -10754,10 +10761,29 @@ impl AppState {
     /// What the list's card says when its fetch failed and nothing of it is known: the words, else `None`
     /// (still loading, or loaded).
     pub fn repo_load_failure(&self, repo: &ExtensionRepo) -> Option<String> {
-        if self.repo_extension_count(repo) > 0 {
+        if self.repo_extension_count(repo) > 0 || self.repo_is_incompatible(repo) {
             return None;
         }
         self.repo_failed.get(&ui_setup::norm_repo_url(&repo.url)).map(|why| format!("Couldn't load this list ({why}). Tap Refresh to try again"))
+    }
+
+    /// Marks `url` as incompatible on this platform so the Extension repositories page shows it as
+    /// disabled/not compatible instead of popping an error toast or spinning forever.
+    pub fn on_repo_incompatible(&mut self, url: &str, db: Option<&MangaDb>) {
+        let norm = ui_setup::norm_repo_url(url);
+        if let Some(d) = db {
+            let _ = d.save_repo_list(url, &[], -1);
+        }
+        self.repo_fetched_at.insert(url.to_string(), -1);
+        self.repo_extensions.retain(|e| !e.belongs_to_repo(url));
+        self.on_setup_repo_loaded(url, None);
+        self.repo_incompatible.insert(norm);
+        self.needs_redraw = true;
+    }
+
+    pub fn repo_is_incompatible(&self, repo: &ExtensionRepo) -> bool {
+        self.repo_extension_count(repo) == 0
+            && self.repo_incompatible.contains(&ui_setup::norm_repo_url(&repo.url))
     }
 
     pub fn repo_extension_count_for_url(&self, url: &str) -> usize {
@@ -10904,6 +10930,9 @@ impl AppState {
                 return;
             }
             if self.repo_refresh_rect(i).contains(x, y) {
+                if self.repo_is_incompatible(&repo) {
+                    return;
+                }
                 self.repo_failed.remove(&ui_setup::norm_repo_url(&repo.url));
                 self.request_repo_list(repo.url.clone());
                 self.toast(self.tr("Refreshing {name}...").replace("{name}", &repo_label(&repo.url)));
@@ -11267,6 +11296,8 @@ impl AppState {
                     Ok(true) => {
                         self.repo_failed.remove(&ui_setup::norm_repo_url(&old_url));
                         self.repo_failed.remove(&ui_setup::norm_repo_url(&clean));
+                        self.repo_incompatible.remove(&ui_setup::norm_repo_url(&old_url));
+                        self.repo_incompatible.remove(&ui_setup::norm_repo_url(&clean));
                         self.repo_refresh.remove(&old_url);
                         self.repo_extensions.retain(|e| !e.belongs_to_repo(&old_url));
                         self.repos = db.list_repos().unwrap_or_default();

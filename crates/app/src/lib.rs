@@ -1209,7 +1209,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                 }
                 Msg::RepoIndexLoaded { repo_url, json, error } => {
-                    if !error.is_empty() {
+                    if error == manga_core::ui::REPO_INCOMPATIBLE_MARKER {
+                        state.on_repo_incompatible(&repo_url, db.as_ref());
+                    } else if !error.is_empty() {
                         state.on_setup_repo_loaded(&repo_url, Some(error.clone()));
                         state.toast(manga_core::i18n::interpolate(state.tr("Repo error: {error}"), &[("error", &error)]));
                     } else {

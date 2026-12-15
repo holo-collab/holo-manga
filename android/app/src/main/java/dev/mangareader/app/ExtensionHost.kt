@@ -1045,7 +1045,15 @@ class ExtensionHost(private val context: Context) {
                 download(initialUrl)
             } catch (e: Throwable) {
                 if (initialUrl.endsWith("/index.pb")) {
-                    download("$baseUrl/index.min.json")
+                    try {
+                        download("$baseUrl/index.min.json")
+                    } catch (minErr: Throwable) {
+                        val fallbackJson = runCatching { download("$baseUrl/index.json") }.getOrNull()
+                        if (fallbackJson != null && isConvertedRepoJson(String(fallbackJson, Charsets.UTF_8))) {
+                            return Pair("[]", REPO_INCOMPATIBLE_MARKER)
+                        }
+                        throw minErr
+                    }
                 } else {
                     throw e
                 }
@@ -1059,8 +1067,11 @@ class ExtensionHost(private val context: Context) {
                 return Pair(out.toString(), "")
             }
 
-            // Legacy JSON index — detect Keiyoushi's "Outdated App" stub and auto-upgrade to index.pb!
+            // Legacy JSON index — mark converted Wasm/JS repos incompatible cleanly and auto-upgrade Keiyoushi's stub.
             val raw = String(bytes, Charsets.UTF_8)
+            if (isConvertedRepoJson(raw)) {
+                return Pair("[]", REPO_INCOMPATIBLE_MARKER)
+            }
             val arr = JSONArray(raw)
             if (arr.length() <= 3 && raw.contains("Outdated App", ignoreCase = true)) {
                 val pbUrl = "$baseUrl/index.pb"
@@ -1071,33 +1082,9 @@ class ExtensionHost(private val context: Context) {
                 return Pair(out.toString(), "")
             }
 
-            val out = JSONArray()
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                val pkg = o.optString("pkg", "")
-                // Torrent-based anime extensions are left out (spec non-goal).
-                if (o.optInt("torrent", 0) == 1) continue
-                val sids = JSONArray()
-                val srcs = o.optJSONArray("sources")
-                if (srcs != null) {
-                    for (j in 0 until srcs.length()) {
-                        val idStr = srcs.optJSONObject(j)?.optString("id", "") ?: ""
-                        idStr.toLongOrNull()?.let { sids.put(it) }
-                    }
-                }
-                out.put(JSONObject().apply {
-                    put("name", o.optString("name", "").removePrefix("Tachiyomi: ").removePrefix("Aniyomi: "))
-                    put("kind", if (pkg.contains(".animeextension.")) 1 else 0)
-                    put("pkg", pkg)
-                    put("apk", o.optString("apk", ""))
-                    put("lang", o.optString("lang", ""))
-                    put("code", o.optLong("code", 0))
-                    put("version", o.optString("version", ""))
-                    put("nsfw", o.optInt("nsfw", 0))
-                    put("repo_base_url", baseUrl)
-                    put("installed_code", installedVersions[pkg] ?: 0L)
-                    put("source_ids", sids)
-                })
+            val out = parseRepoJsonArray(arr, baseUrl, installedVersions)
+            if (out.length() == 0 && arrayHasConvertedModuleEntries(arr)) {
+                return Pair("[]", REPO_INCOMPATIBLE_MARKER)
             }
             Pair(out.toString(), "")
         } catch (t: Throwable) {
@@ -1561,4 +1548,62 @@ class ExtensionHost(private val context: Context) {
             msg
         }
     }
+}
+
+internal const val REPO_INCOMPATIBLE_MARKER = "holo:incompatible-repo"
+
+/** Returns true when `raw` is a desktop/iOS converted module repo (Wasm or JS), which Android marks incompatible. */
+internal fun isConvertedRepoJson(raw: String): Boolean {
+    val trimmed = raw.trimStart()
+    if (!trimmed.startsWith("{")) return false
+    return try {
+        val obj = JSONObject(trimmed)
+        val format = obj.optString("format", "").lowercase()
+        format.startsWith("holo-") || obj.optJSONArray("extensions") != null
+    } catch (_: Throwable) {
+        false
+    }
+}
+
+internal fun arrayHasConvertedModuleEntries(arr: JSONArray): Boolean {
+    for (i in 0 until arr.length()) {
+        val o = arr.optJSONObject(i) ?: continue
+        if (o.optString("module", "").isNotEmpty() && o.optString("apk", "").isEmpty()) {
+            return true
+        }
+    }
+    return false
+}
+
+/** Parses a Mihon/Aniyomi `index.min.json` array while skipping torrent and converted Wasm/JS entries. */
+internal fun parseRepoJsonArray(arr: JSONArray, baseUrl: String, installedVersions: Map<String, Long>): JSONArray {
+    val out = JSONArray()
+    for (i in 0 until arr.length()) {
+        val o = arr.optJSONObject(i) ?: continue
+        if (o.optInt("torrent", 0) == 1) continue
+        if (o.optString("module", "").isNotEmpty() && o.optString("apk", "").isEmpty()) continue
+        val pkg = o.optString("pkg", "")
+        val sids = JSONArray()
+        val srcs = o.optJSONArray("sources")
+        if (srcs != null) {
+            for (j in 0 until srcs.length()) {
+                val idStr = srcs.optJSONObject(j)?.optString("id", "") ?: ""
+                idStr.toLongOrNull()?.let { sids.put(it) }
+            }
+        }
+        out.put(JSONObject().apply {
+            put("name", o.optString("name", "").removePrefix("Tachiyomi: ").removePrefix("Aniyomi: "))
+            put("kind", if (pkg.contains(".animeextension.")) 1 else 0)
+            put("pkg", pkg)
+            put("apk", o.optString("apk", ""))
+            put("lang", o.optString("lang", ""))
+            put("code", o.optLong("code", 0))
+            put("version", o.optString("version", ""))
+            put("nsfw", o.optInt("nsfw", 0))
+            put("repo_base_url", baseUrl)
+            put("installed_code", installedVersions[pkg] ?: 0L)
+            put("source_ids", sids)
+        })
+    }
+    return out
 }

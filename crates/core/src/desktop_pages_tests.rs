@@ -588,3 +588,43 @@ fn the_tip_for_back_on_the_search_page_does_not_cover_a_chip_with_the_field_in_u
         }
     }
 }
+
+#[test]
+fn incompatible_repo_shows_disabled_persists_offline_and_clears_on_valid_list() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let url = "https://raw.githubusercontent.com/holo-collab/holo-ext-convert/repo/index.json";
+    db.add_repo(url, "holo-ext-convert").unwrap();
+
+    let mut st = AppState::new(1.0);
+    st.load_from_db(&db);
+    assert_eq!(st.repos.len(), 1);
+    st.screen = Screen::Extensions;
+    st.fit_frame();
+
+    st.on_repo_incompatible(url, Some(&db));
+    let repo = st.repos[0].clone();
+    assert!(st.repo_is_incompatible(&repo));
+    assert_eq!(st.repo_load_failure(&repo), None);
+    assert_eq!(st.repo_refresh.get(url).map(|(_, busy)| *busy), None);
+
+    // Tapping Refresh on an incompatible repo does not queue another FetchRepoIndex command.
+    st.cmds.clear();
+    let r = st.repo_refresh_rect(0);
+    tap_page(&mut st, &db, r);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::FetchRepoIndex { .. })));
+
+    // State persists offline across restart via saved fetched_at = -1.
+    let mut restarted = AppState::new(1.0);
+    restarted.load_from_db(&db);
+    assert!(restarted.repo_is_incompatible(&restarted.repos[0]));
+
+    // Replacing the repo with a compatible APK list clears the incompatible mark.
+    restarted.on_repo_list_loaded(
+        url,
+        vec![RepoExtension { name: "Test".into(), pkg: "eu.test.apk".into(), apk: "https://example.org/test.apk".into(), ..Default::default() }],
+        &db,
+        12345,
+    );
+    assert!(!restarted.repo_is_incompatible(&restarted.repos[0]));
+    assert!(!REPO_INCOMPATIBLE_MARKER.is_empty());
+}

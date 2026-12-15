@@ -4660,14 +4660,17 @@ fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
             crate::parts::draw_row_divider_at(batch, pal, d, cx, cw, 16.0, c.y, CARD_INSET);
         }
         let tw = c.w - 32.0 * d;
+        let incompatible = st.repo_is_incompatible(&repo);
         // The name's first baseline is set from its own size, so its tallest letters stand 16 dp under the top in either look.
         let name_em = pal.px(Role::RowTitle, d);
-        r.text(gl, batch, &manga_core::ui::repo_label(&repo.url), c.x + 16.0 * d, c.y + manga_core::ui::REPO_TEXT_DROP_DP * d + (gp::TEXT_CARD_PAD_DP * d + gp::TALL_LETTER_EM * name_em), name_em, tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        r.text(gl, batch, &manga_core::ui::repo_label(&repo.url), c.x + 16.0 * d, c.y + manga_core::ui::REPO_TEXT_DROP_DP * d + (gp::TEXT_CARD_PAD_DP * d + gp::TALL_LETTER_EM * name_em), name_em, tw, Rgba::hex(if incompatible { pal.sub } else { pal.text }), pal.weight(Role::RowTitle));
         r.text(gl, batch, &repo.url, c.x + 16.0 * d, c.y + manga_core::ui::REPO_TEXT_DROP_DP * d + (gp::TEXT_CARD_BASELINE_DP + gp::TEXT_CARD_LINE_DP) * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
         let count = st.repo_extension_count(&repo);
         let kind = st.repo_kind_label(&repo);
         let failure = st.repo_load_failure(&repo);
-        let info = if let Some(f) = failure.clone() {
+        let info = if incompatible {
+            st.tr("Not available on this device").to_string()
+        } else if let Some(f) = failure.clone() {
             f
         } else if count == 0 {
             st.tr("Loading extensions...").to_string()
@@ -4676,7 +4679,7 @@ fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
             format!("{kind}{SEP}{ext}")
         };
         let mut ix = c.x + 16.0 * d;
-        if count == 0 && failure.is_none() {
+        if count == 0 && failure.is_none() && !incompatible {
             let ph = st.spin_phase();
             ix += draw_wait_mark(batch, pal, &mut st.indicator_drawn, ph, d, ix, c.y + manga_core::ui::REPO_TEXT_DROP_DP * d + (gp::TEXT_CARD_BASELINE_DP + 2.0 * gp::TEXT_CARD_LINE_DP - 5.0) * d);
         }
@@ -4685,7 +4688,9 @@ fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
         let pending = st.repo_remove_pending(repo.id);
         let again = says(st, st.tr("Tap again"));
         crate::parts::draw_nested_button(gl, r, batch, pal, d, ed, st.tr("Edit"), ButtonKind::Quiet, false);
-        crate::parts::draw_nested_button(gl, r, batch, pal, d, rf, st.tr("Refresh"), ButtonKind::Quiet, false);
+        if !incompatible {
+            crate::parts::draw_nested_button(gl, r, batch, pal, d, rf, st.tr("Refresh"), ButtonKind::Quiet, false);
+        }
         crate::parts::draw_nested_button(gl, r, batch, pal, d, rm, if pending { again.as_str() } else { st.tr("Remove") }, ButtonKind::Quiet, true);
         if pending {
             batch.outline(rm, Rgba::hex(pal.error_text), pill(pal, rm.h), 1.5 * d);

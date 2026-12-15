@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// Sentinel `RepoIndexLoaded` error returned by a host when a repo format belongs to another platform.
+pub const REPO_INCOMPATIBLE_MARKER: &str = "holo:incompatible-repo";
+
 /// The three filter chips, left to right. "NEED" still exists as a filter, reached
 /// from the "your library needs" banner.
 /// The glass page's groups, in order.
@@ -93,6 +96,7 @@ impl AppState {
 
     pub fn on_repo_list_loaded(&mut self, url: &str, mut rows: Vec<RepoExtension>, db: &MangaDb, now: i64) {
         let key = ui_setup::norm_repo_url(url);
+        self.repo_incompatible.remove(&key);
         for e in &mut rows {
             e.repo_url = key.clone();
         }

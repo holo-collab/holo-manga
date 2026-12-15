@@ -1084,6 +1084,28 @@ impl Shared {
         self.cover_request_info(source, url).0
     }
 
+    fn fetch_cover_bytes(&self, source: i64, url: &str) -> Result<Vec<u8>, String> {
+        if !url.starts_with("http") {
+            return Err("no address".to_string());
+        }
+        let (req, intercept) = self.cover_request_info(source, url);
+        if intercept {
+            // Serialize intercepted cover fetches so 6 image workers don't queue ahead of reader pages.
+            let _guard = self.cover_intercept_lock.lock().unwrap();
+            let p = holo_ext_wasm::engine::PageRef { index: 0, url: String::new(), image_url: req.url.clone() };
+            match self.engine.image_bytes(source, &p) {
+                Ok(b) => return Ok(b),
+                Err(err) => {
+                    log::debug!("cover intercept fallback for {source} {url}: {err}");
+                    if let Some(entry) = self.cover_headers.lock().unwrap().get_mut(&source) {
+                        entry.2 = false;
+                    }
+                }
+            }
+        }
+        self.fetch(&req)
+    }
+
     /// A cover from the persistent folder (falling back to Caches or stable cover_key), or from the web and kept there.
     fn cover(&self, source: i64, key: String, url: &str) -> Msg {
         let persistent = key.starts_with("cov:");
@@ -1111,20 +1133,7 @@ impl Shared {
         let fresh = cached.is_none();
         let got = cached
             .ok_or_else(|| "cache miss".to_string())
-            .or_else(|_| {
-                if !url.starts_with("http") {
-                    return Err("no address".to_string());
-                }
-                let (req, intercept) = self.cover_request_info(source, url);
-                if intercept {
-                    // Serialize intercepted cover fetches so 6 image workers don't queue ahead of reader pages.
-                    let _guard = self.cover_intercept_lock.lock().unwrap();
-                    let p = holo_ext_wasm::engine::PageRef { index: 0, url: String::new(), image_url: req.url };
-                    self.engine.image_bytes(source, &p)
-                } else {
-                    self.fetch(&req)
-                }
-            })
+            .or_else(|_| self.fetch_cover_bytes(source, url))
             .or_else(|err| {
                 if let Some(kf) = key_file.as_ref()
                     && let Some(b) = manga_core::disk_cache::read_hit(kf)
