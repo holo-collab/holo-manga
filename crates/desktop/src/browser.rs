@@ -60,6 +60,12 @@ impl Drop for Browser {
 fn launch_command(program: &Path, args: &[String]) -> Command {
     let mut cmd = Command::new(program);
     cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+    // The web view's default drawing path crashes the window on NVIDIA under Wayland the moment it
+    // shows; the plain path draws the same page, a little slower, on every card.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        cmd.env("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -335,6 +341,19 @@ mod tests {
         assert!(b.stop_if_idle(Duration::ZERO));
         assert!(!b.running());
         assert_eq!(two(&b).1["ua"], "Engine/1", "started again");
+    }
+
+    /// On Linux with NVIDIA graphics under Wayland, the web view's default drawing path crashed the
+    /// check window the moment it showed ("Error 71 (Protocol error) dispatching to Wayland display").
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_linux_the_window_program_draws_without_the_path_that_crashes_on_nvidia() {
+        let cmd = launch_command(Path::new("/x/holo-browser"), &[]);
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(
+            envs.contains(&(std::ffi::OsStr::new("WEBKIT_DISABLE_DMABUF_RENDERER"), Some(std::ffi::OsStr::new("1")))),
+            "{envs:?}"
+        );
     }
 
     #[test]
