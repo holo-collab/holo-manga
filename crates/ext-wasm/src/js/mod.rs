@@ -105,6 +105,14 @@ impl JsEngine for FakeJs {
 /// built before `holoHost` TypedArray bindings. New JS builds call `holoHost` directly.
 #[cfg(any(feature = "quickjs", feature = "jsc"))]
 pub(crate) const HOLO_COMPAT_SHIM: &str = r#"(function(){
+    if (typeof globalThis.performance === 'undefined') {
+        var t0 = holoHost.nowMs();
+        globalThis.performance = { now: function() { return holoHost.nowMs() - t0; } };
+    }
+    if (typeof globalThis.setTimeout === 'undefined') {
+        globalThis.setTimeout = function() { return 0; };
+        globalThis.clearTimeout = function() {};
+    }
     if (typeof globalThis.holo !== 'undefined') return;
     var pendingCmd = undefined;
     function pullCmd() {

@@ -127,7 +127,8 @@ struct Shared {
     /// Called from a worker thread when an answer is waiting.
     wake: Arc<dyn Fn() + Send + Sync>,
     /// The headers a source sends with a cover request, and when they were asked for.
-    cover_headers: Mutex<HashMap<i64, (Instant, Vec<(String, String)>)>>,
+    cover_headers: Mutex<HashMap<i64, (Instant, Vec<(String, String)>, bool)>>,
+    cover_intercept_lock: Mutex<()>,
     pictures: ureq::Agent,
     /// For whole video files: no overall time limit.
     video: crate::download_net::Downloads,
@@ -191,7 +192,7 @@ impl Host {
         let native = route.native.as_ref().map(|_| Arc::new(crate::native_net::Native { proxy_port: crate::web::lookup_proxy_port }) as Arc<dyn crate::download_net::Client>);
         let video = crate::download_net::Downloads { route, web: Arc::new(crate::download_net::RustClient(video)), native };
         let pnet = pnet.map(|n| n as Arc<dyn holo_ext_wasm::net::Net>);
-        let shared = Arc::new(Shared { engine, covers: paths.covers(), persistent_covers: paths.persistent_covers(), pages: paths.pages(), send, wake, cover_headers: Mutex::default(), pictures, video, hls_watching: Default::default(), downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local(), jar, pnet, search_epoch: std::sync::atomic::AtomicU64::new(0), page_epoch: std::sync::atomic::AtomicU64::new(0) });
+        let shared = Arc::new(Shared { engine, covers: paths.covers(), persistent_covers: paths.persistent_covers(), pages: paths.pages(), send, wake, cover_headers: Mutex::default(), cover_intercept_lock: Mutex::default(), pictures, video, hls_watching: Default::default(), downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local(), jar, pnet, search_epoch: std::sync::atomic::AtomicU64::new(0), page_epoch: std::sync::atomic::AtomicU64::new(0) });
         // Stream downloads that went on while the app was closed are picked up (and finished).
         shared.watch_hls();
         // Extensions left unused give their memory back.
@@ -1051,28 +1052,36 @@ impl Shared {
 
     /// The request for a cover: with its source's headers when an installed extension has it
     /// (asked once in a while, not per cover), else plain.
-    fn cover_request(&self, source: i64, url: &str) -> Request {
+    fn cover_request_info(&self, source: i64, url: &str) -> (Request, bool) {
         let plain = Request { method: "GET".into(), url: url.to_string(), ..Default::default() };
         if !self.engine.installed().iter().any(|d| d.sources.iter().any(|s| s.id == source)) {
-            return plain;
+            return (plain, false);
         }
-        if let Some((at, headers)) = self.cover_headers.lock().unwrap().get(&source) {
+        if holo_ext_wasm::engine::Engine::is_loopback_cover_url(url) {
+            return (plain, true);
+        }
+        if let Some((at, headers, intercept)) = self.cover_headers.lock().unwrap().get(&source) {
             if at.elapsed() < COVER_HEADERS_FOR {
-                return Request { headers: headers.clone(), ..plain };
+                return (Request { headers: headers.clone(), ..plain }, *intercept);
             }
         }
-        match self.engine.cover_request(source, url) {
-            Ok(r) => {
+        match self.engine.cover_request_info(source, url) {
+            Ok((r, intercept)) => {
                 // Cookies belong to one address; the rest is the source's own.
                 let headers: Vec<(String, String)> = r.headers.into_iter().filter(|(k, _)| !k.eq_ignore_ascii_case("cookie")).collect();
-                self.cover_headers.lock().unwrap().insert(source, (Instant::now(), headers.clone()));
-                Request { headers, ..plain }
+                self.cover_headers.lock().unwrap().insert(source, (Instant::now(), headers.clone(), intercept));
+                (Request { headers, ..plain }, intercept)
             }
             Err(e) => {
                 log::info!("cover headers for {source}: {e}");
-                plain
+                (plain, false)
             }
         }
+    }
+
+    #[allow(dead_code)]
+    fn cover_request(&self, source: i64, url: &str) -> Request {
+        self.cover_request_info(source, url).0
     }
 
     /// A cover from the persistent folder (falling back to Caches or stable cover_key), or from the web and kept there.
@@ -1106,7 +1115,15 @@ impl Shared {
                 if !url.starts_with("http") {
                     return Err("no address".to_string());
                 }
-                self.fetch(&self.cover_request(source, url))
+                let (req, intercept) = self.cover_request_info(source, url);
+                if intercept {
+                    // Serialize intercepted cover fetches so 6 image workers don't queue ahead of reader pages.
+                    let _guard = self.cover_intercept_lock.lock().unwrap();
+                    let p = holo_ext_wasm::engine::PageRef { index: 0, url: String::new(), image_url: req.url };
+                    self.engine.image_bytes(source, &p)
+                } else {
+                    self.fetch(&req)
+                }
             })
             .or_else(|err| {
                 if let Some(kf) = key_file.as_ref()
@@ -1189,18 +1206,11 @@ fn repo_extension(e: &repo::RepoEntry) -> RepoExtension {
 }
 
 fn image_ext(bytes: &[u8]) -> Result<&'static str, String> {
-    match image::guess_format(bytes) {
-        Ok(image::ImageFormat::Png) => Ok("png"),
-        Ok(image::ImageFormat::WebP) => Ok("webp"),
-        Ok(image::ImageFormat::Gif) => Ok("gif"),
-        Ok(image::ImageFormat::Jpeg) => Ok("jpg"),
-        _ => Err("isn't a picture this app reads".into()),
-    }
+    manga_core::avif::image_ext(bytes)
 }
 
 fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
-    let img = image::load_from_memory(bytes).map_err(|e| format!("Couldn't read the picture: {e}"))?.to_rgba8();
-    Ok((img.width(), img.height(), img.into_raw()))
+    manga_core::avif::decode_rgba(bytes)
 }
 
 #[cfg(test)]

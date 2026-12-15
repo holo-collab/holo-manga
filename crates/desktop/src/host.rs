@@ -188,7 +188,8 @@ struct Shared {
     pnet: Option<Arc<RoutedNet>>,
     pictures: ureq::Agent,
     video: episodes::JarClient,
-    cover_headers: Mutex<HashMap<i64, (Instant, Vec<(String, String)>)>>,
+    cover_headers: Mutex<HashMap<i64, (Instant, Vec<(String, String)>, bool)>>,
+    cover_intercept_lock: Mutex<()>,
     cancelled: Mutex<HashSet<i64>>,
     send: Sender,
     data: PathBuf,
@@ -225,18 +226,11 @@ pub struct Host {
 }
 
 fn image_ext(bytes: &[u8]) -> Result<&'static str, String> {
-    match image::guess_format(bytes) {
-        Ok(image::ImageFormat::Png) => Ok("png"),
-        Ok(image::ImageFormat::WebP) => Ok("webp"),
-        Ok(image::ImageFormat::Gif) => Ok("gif"),
-        Ok(image::ImageFormat::Jpeg) => Ok("jpg"),
-        _ => Err("isn't a picture this app reads".into()),
-    }
+    manga_core::avif::image_ext(bytes)
 }
 
 fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
-    let img = image::load_from_memory(bytes).map_err(|e| format!("Couldn't read the picture: {e}"))?.to_rgba8();
-    Ok((img.width(), img.height(), img.into_raw()))
+    manga_core::avif::decode_rgba(bytes)
 }
 
 fn some_err<T>(r: &Result<T, String>) -> Option<String> {
@@ -529,30 +523,38 @@ impl Shared {
         }
     }
 
-    fn cover_request(&self, source: i64, url: &str) -> Request {
+    fn cover_request_info(&self, source: i64, url: &str) -> (Request, bool) {
         let plain = Request { method: "GET".into(), url: url.to_string(), ..Default::default() };
         if is_torrentio_source(source) || source == manga_core::model::TRACKER_COVERS_SOURCE_ID {
-            return plain;
+            return (plain, false);
         }
         if !self.engine.installed().iter().any(|d| d.sources.iter().any(|s| s.id == source)) {
-            return plain;
+            return (plain, false);
         }
-        if let Some((at, headers)) = self.cover_headers.lock().unwrap().get(&source) {
+        if holo_ext_wasm::engine::Engine::is_loopback_cover_url(url) {
+            return (plain, true);
+        }
+        if let Some((at, headers, intercept)) = self.cover_headers.lock().unwrap().get(&source) {
             if at.elapsed() < COVER_HEADERS_FOR {
-                return Request { headers: headers.clone(), ..plain };
+                return (Request { headers: headers.clone(), ..plain }, *intercept);
             }
         }
-        match self.engine.cover_request(source, url) {
-            Ok(r) => {
+        match self.engine.cover_request_info(source, url) {
+            Ok((r, intercept)) => {
                 let headers: Vec<(String, String)> = r.headers.into_iter().filter(|(k, _)| !k.eq_ignore_ascii_case("cookie")).collect();
-                self.cover_headers.lock().unwrap().insert(source, (Instant::now(), headers.clone()));
-                Request { headers, ..plain }
+                self.cover_headers.lock().unwrap().insert(source, (Instant::now(), headers.clone(), intercept));
+                (Request { headers, ..plain }, intercept)
             }
             Err(e) => {
                 log::info!("cover headers for {source}: {e}");
-                plain
+                (plain, false)
             }
         }
+    }
+
+    #[allow(dead_code)]
+    fn cover_request(&self, source: i64, url: &str) -> Request {
+        self.cover_request_info(source, url).0
     }
 
     fn cover(&self, source: i64, key: String, url: &str) {
@@ -570,7 +572,15 @@ impl Shared {
                 if !url.starts_with("http") {
                     return Err("no address".into());
                 }
-                self.fetch(&self.cover_request(source, url))
+                let (req, intercept) = self.cover_request_info(source, url);
+                if intercept {
+                    // Serialize intercepted cover fetches so 6 image workers don't queue ahead of reader pages.
+                    let _guard = self.cover_intercept_lock.lock().unwrap();
+                    let p = holo_ext_wasm::engine::PageRef { index: 0, url: String::new(), image_url: req.url };
+                    self.engine.image_bytes(source, &p)
+                } else {
+                    self.fetch(&req)
+                }
             })
             .or_else(|err| {
                 if let Some(kf) = key_file.as_ref()
@@ -792,6 +802,7 @@ impl Host {
             pictures,
             video,
             cover_headers: Mutex::default(),
+            cover_intercept_lock: Mutex::default(),
             cancelled: Mutex::default(),
             send,
             data: data.to_path_buf(),

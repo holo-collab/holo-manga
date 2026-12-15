@@ -644,6 +644,22 @@ impl Engine {
         self.ask_bytes_with_limit(source, "image_bytes", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)), limit)
     }
 
+    pub fn is_loopback_cover_url(url: &str) -> bool {
+        let u = url.trim_start();
+        u.starts_with("http://127.0.0.1")
+            || u.starts_with("https://127.0.0.1")
+            || u.starts_with("http://localhost")
+            || u.starts_with("https://localhost")
+    }
+
+    /// The request for a cover, with the source's headers and whether interceptors must handle it.
+    pub fn cover_request_info(&self, source: i64, url: &str) -> Result<(Request, bool), String> {
+        if Self::is_loopback_cover_url(url) {
+            return Ok((Request { method: "GET".into(), url: url.to_string(), ..Default::default() }, true));
+        }
+        parse_request_info(&self.ask(source, "cover", url)?)
+    }
+
     /// The request for a cover, with the source's headers.
     pub fn cover_request(&self, source: i64, url: &str) -> Result<Request, String> {
         parse_request(&self.ask(source, "cover", url)?)

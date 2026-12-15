@@ -211,7 +211,7 @@ pub fn decode_local_image(uri: &str, max_dim: u32) -> Result<(u32, u32, Vec<u8>)
         let p = uri.strip_prefix("file://").unwrap_or(uri);
         std::fs::read(p).map_err(|e| e.to_string())?
     };
-    let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+    let img = crate::avif::decode_dynamic(&bytes)?;
     let (tw, th) = if max_dim == 0 {
         (img.width(), img.height())
     } else if max_dim < 2400 {

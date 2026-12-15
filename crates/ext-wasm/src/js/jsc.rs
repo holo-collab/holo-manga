@@ -788,7 +788,8 @@ mod apple {
                         } else if (cmd === "ping") {
                             var resp = holo.replay("GET\nhttps://site.example/hi\n0\n0\n");
                             var has = ("token" in holo.prefs) + ":" + holo.prefs["token"];
-                            holo.results.push("OK\n" + has + "|" + (resp && resp.indexOf("hello") !== -1) + "\n");
+                            var hasTimers = (typeof performance !== "undefined" && typeof performance.now === "function" && performance.now() >= 0 && typeof setTimeout === "function");
+                            holo.results.push("OK\n" + has + "|" + (resp && resp.indexOf("hello") !== -1) + "|" + hasTimers + "\n");
                         } else {
                             holo.results.push("ERROR nope\n");
                         }
@@ -812,7 +813,7 @@ mod apple {
             .unwrap();
 
             assert_eq!(inst.ask("version", Duration::from_secs(10)).unwrap().trim(), "3");
-            assert_eq!(inst.ask("ping", Duration::from_secs(10)).unwrap().trim(), "true:abc|true");
+            assert_eq!(inst.ask("ping", Duration::from_secs(10)).unwrap().trim(), "true:abc|true|true");
         }
 
         #[test]

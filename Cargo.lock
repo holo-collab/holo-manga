@@ -2653,6 +2653,7 @@ dependencies = [
  "libc",
  "log",
  "manga-draw",
+ "rav1d",
  "rusqlite",
  "serde",
  "serde_json",
