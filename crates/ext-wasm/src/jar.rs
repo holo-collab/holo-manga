@@ -164,6 +164,25 @@ impl Jar {
     }
 
     /// How many sites have something kept (for the log, never the values).
+    /// Every kept cookie that names a bare domain becomes one for the site and the addresses
+    /// under it. The desktop's web view always writes cookies with a Domain attribute, which
+    /// means the whole site, but builds before this one kept them for the one address. Returns
+    /// how many were widened.
+    pub fn widen_bare_domains(&self) -> usize {
+        let mut g = self.groups.lock().unwrap();
+        let mut n = 0;
+        for c in g.iter_mut().flat_map(|grp| grp.cookies.iter_mut()) {
+            if !c.domain.is_empty() && !c.domain.starts_with('.') {
+                c.domain = format!(".{}", c.domain);
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.save(&g);
+        }
+        n
+    }
+
     pub fn sites(&self) -> usize {
         self.groups.lock().unwrap().len()
     }
@@ -265,6 +284,22 @@ impl Net for RoutedNet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn passes_kept_for_one_address_are_widened_to_the_whole_site_once() {
+        let dir = std::env::temp_dir().join(format!("holo_jar_widen_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("site-cookies.json");
+        let j = Jar::new(Some(file.clone()));
+        j.replace_for_site("https://animepahe.pw/", "UA", vec![c("animepahe.pw", "cf_clearance", "1")]);
+        assert!(!j.apply("https://i.animepahe.pw/x.jpg", &mut Vec::new(), 1));
+        assert_eq!(j.widen_bare_domains(), 1);
+        assert_eq!(j.widen_bare_domains(), 0, "nothing left to widen");
+        let again = Jar::new(Some(file));
+        assert!(again.apply("https://i.animepahe.pw/x.jpg", &mut Vec::new(), 1), "saved, and the cover address now gets the pass");
+        assert!(again.apply("https://animepahe.pw/api", &mut Vec::new(), 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     struct Fixed(Response);
     impl Net for Fixed {

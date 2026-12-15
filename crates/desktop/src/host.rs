@@ -763,6 +763,11 @@ impl Host {
     /// and stop idle instances after `idle_limit`.
     pub fn start(data: &Path, idle_limit: Duration, send: Sender) -> Host {
         let jar = Arc::new(Jar::new(Some(data.join("site-cookies.json"))));
+        // Passes kept by older builds named the site without its dot (one address only).
+        let widened = jar.widen_bare_domains();
+        if widened > 0 {
+            log::info!("site cookies: {widened} kept for one address now cover their whole site");
+        }
         let rust_only = std::env::args().any(|a| a == "--rust-client");
         let native = (!rust_only).then(crate::native_net::Native::available).flatten();
         let route = Arc::new(RoutedNet {
