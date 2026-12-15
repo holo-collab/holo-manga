@@ -466,6 +466,14 @@ pub enum AppCmd {
         cover_key: String,
         url: String,
     },
+    /// Save the current reader page image to Photos/Pictures or a user-chosen file.
+    SavePageImage {
+        source_id: i64,
+        page_index: i32,
+        page_url: String,
+        image_url: String,
+        suggested_name: String,
+    },
     OpenWebView {
         url: String,
         title: String,

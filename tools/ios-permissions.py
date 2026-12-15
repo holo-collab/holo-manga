@@ -6,7 +6,7 @@ import re
 import sys
 
 app, catalogs = map(Path, sys.argv[1:])
-keys = ("NSFaceIDUsageDescription", "NSCameraUsageDescription", "NSLocalNetworkUsageDescription")
+keys = ("NSFaceIDUsageDescription", "NSCameraUsageDescription", "NSLocalNetworkUsageDescription", "NSPhotoLibraryAddUsageDescription")
 with (app / "Info.plist").open("rb") as source:
     plist = plistlib.load(source)
 english_map = {k: plist[k] for k in keys if k in plist}

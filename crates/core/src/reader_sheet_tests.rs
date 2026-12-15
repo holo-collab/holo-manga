@@ -244,3 +244,46 @@ fn a_platform_that_cannot_sharpen_has_no_sharpen_row_in_the_reading_list() {
     tap_row(&mut st, &db, SheetRow::KeepAwake, 2000);
     assert_ne!(st.settings.keep_screen_on, before);
 }
+
+#[test]
+fn save_page_image_row_emits_command_with_sanitized_name_and_handles_callbacks() {
+    let (db, mut st) = reader(ReaderMode::Ltr);
+    let r = st.reader.as_mut().unwrap();
+    r.manga.title = "Frieren: Beyond / Journey?".into();
+    r.chapters[0].name = "Ch. 12: *Test*".into();
+    r.current_page = 4;
+
+    open_sheet(&mut st, &db);
+    assert!(st.reader_sheet_rows().iter().any(|(_, row)| *row == SheetRow::SavePage));
+    tap_row(&mut st, &db, SheetRow::SavePage, 2000);
+    assert!(!st.reader_sheet_open, "tapping Save page image closes the sheet");
+
+    let saved = st.cmds.iter().find_map(|c| match c {
+        AppCmd::SavePageImage { source_id, page_index, page_url, image_url, suggested_name } => {
+            Some((*source_id, *page_index, page_url.clone(), image_url.clone(), suggested_name.clone()))
+        }
+        _ => None,
+    }).expect("SavePageImage command emitted");
+    assert_eq!(saved.0, 9);
+    assert_eq!(saved.1, 4);
+    assert_eq!(saved.2, "/p4");
+    assert_eq!(saved.3, "https://x/4.jpg");
+    assert_eq!(saved.4, "Frieren_Beyond_Journey_Ch._12_Test_p005");
+    assert!(!saved.4.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']));
+
+    st.on_page_saved(Some("Photos"), None);
+    assert_eq!(st.toast_msg, "Saved page to Photos");
+    st.on_page_saved(None, None);
+    assert_eq!(st.toast_msg, "Saved page image");
+    st.on_page_saved(None, Some("disk full"));
+    assert_eq!(st.toast_msg, "Couldn't save page: disk full");
+
+    // Empty pages list hides the row and toasts cleanly if invoked directly.
+    st.reader.as_mut().unwrap().pages.clear();
+    st.cmds.clear();
+    open_sheet(&mut st, &db);
+    assert!(!st.reader_sheet_rows().iter().any(|(_, row)| *row == SheetRow::SavePage));
+    st.save_current_reader_page();
+    assert!(st.cmds.is_empty());
+    assert_eq!(st.toast_msg, "No page to save");
+}

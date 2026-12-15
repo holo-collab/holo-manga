@@ -25,7 +25,16 @@ class NetworkHelper(private val context: Context) {
     val cookieJar = AndroidCookieJar()
     private val connectionPool = ConnectionPool()
 
-    fun defaultUserAgentProvider(): String = DEFAULT_USER_AGENT
+    private val systemUserAgent: String by lazy {
+        val ua = runCatching { android.webkit.WebSettings.getDefaultUserAgent(context) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_USER_AGENT
+        Log.i("HoloMangaExt", "NetworkHelper UA: $ua")
+        ua
+    }
+
+    fun defaultUserAgentProvider(): String = systemUserAgent
 
     val client: OkHttpClient by lazy {
         OkHttpClient.Builder()

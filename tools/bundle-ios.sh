@@ -78,6 +78,7 @@ cat > "$app/Info.plist" <<PLIST
 <key>NSFaceIDUsageDescription</key><string>Unlock your private library with Face ID.</string>
 <key>NSCameraUsageDescription</key><string>Scan a QR code to transfer your library to another device on your local network.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Transfer your library with another device on your local Wi-Fi network.</string>
+<key>NSPhotoLibraryAddUsageDescription</key><string>Save manga pages to your photo library.</string>
 <key>LSSupportsOpeningDocumentsInPlace</key><true/>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/><key>NSAllowsArbitraryLoadsForMedia</key><true/></dict>
 <key>CFBundleURLTypes</key><array>

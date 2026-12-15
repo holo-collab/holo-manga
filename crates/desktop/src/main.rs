@@ -1081,6 +1081,14 @@ impl App {
                     return;
                 }
             }
+            if self.state.screen == manga_core::ui::Screen::Reader
+                && self.ctrl()
+                && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("s"))
+            {
+                self.state.save_current_reader_page();
+                self.dirty = true;
+                return;
+            }
         }
         match key {
             Key::Named(NamedKey::Escape) if self.settings.is_none() && self.leave_fullscreen() => {}
@@ -1690,6 +1698,16 @@ impl App {
                 AppCmd::CopyToClipboard { text, .. } => self.copy(&text),
                 AppCmd::ShowSelectableText { body, .. } => self.copy(&body),
                 AppCmd::PickBackupToCreate { is_private } => pickers::save_backup(self.state.tr("Save a backup"), self.state.tr("Backup"), self.send.clone(), is_private, pickers::backup_name(is_private, local_time())),
+                AppCmd::SavePageImage { source_id, page_index, page_url, image_url, suggested_name } => self.host.save_page_image(
+                    source_id,
+                    page_index,
+                    page_url,
+                    image_url,
+                    suggested_name,
+                    self.state.big_on(),
+                    self.state.tr("Save page image").into(),
+                    self.state.tr("Image").into(),
+                ),
                 AppCmd::PickBackupToRestore { preset_private } => pickers::open_backup(self.state.tr("Restore a backup"), self.state.tr("Backup"), self.send.clone(), preset_private),
                 AppCmd::PickLocalFolder => pickers::choose_folder(self.state.tr("Your local manga folder"), self.send.clone()),
                 AppCmd::PickAutoBackupFolder => pickers::choose_backup_folder(self.state.tr("Folder for automatic backups"), self.send.clone()),
@@ -1853,6 +1871,7 @@ impl App {
                 Err(e) => st.on_chapter_sharpened(chapter_id, 0, Some(e)),
             },
             Msg::PageFailed { key, index, err } => st.on_page_failed(&key, index, err),
+            Msg::PageSaved { place, err } => st.on_page_saved(place.as_deref(), err.as_deref()),
             Msg::DownloadProgress { chapter_id, done, total } => {
                 st.on_chapter_download_progress(chapter_id, done, total);
             }

@@ -82,4 +82,16 @@ class CheckRulesTest {
         assertFalse(CheckRules.isChallenge(200, "AnyServer", null, "/title", "text/html", "<html><h1>Browser verification guide</h1></html>"))
         assertEquals(V["WAIT"], CheckRules.verdict("Site - Browser verification...", "Checking that you're not a bot...", 1_000))
     }
+
+    @Test
+    fun cloudflareInterceptorTracksAndClearsFailedChecksByUrl() {
+        val url = "https://mangadot.test/manga/175"
+        CloudflareInterceptor.clearFailedCheck(url)
+        assertFalse(CloudflareInterceptor.hasFailedCheck(url))
+        val f = FailedChecks(ttlMs = 60_000)
+        f.failed("mangadot.test", 1_000)
+        assertTrue(f.recent("mangadot.test", 30_000))
+        f.passed("mangadot.test")
+        assertFalse(f.recent("mangadot.test", 30_000))
+    }
 }

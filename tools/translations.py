@@ -34,7 +34,7 @@ def template():
         keys.update(json.loads(literal) for literal in re.findall(
             r'\buiText\(\s*("(?:[^"\\\n]|\\.)*")\s*\)', path.read_text(encoding="utf8")))
     ios = (ROOT / "tools/bundle-ios.sh").read_text(encoding="utf8")
-    keys.update(re.findall(r'<key>(?:NSFaceIDUsageDescription|NSCameraUsageDescription|NSLocalNetworkUsageDescription)</key><string>([^<]+)</string>', ios))
+    keys.update(re.findall(r'<key>(?:NSFaceIDUsageDescription|NSCameraUsageDescription|NSLocalNetworkUsageDescription|NSPhotoLibraryAddUsageDescription)</key><string>([^<]+)</string>', ios))
     web = ROOT / "crates/ios/csrc/web.m"
     keys.update(re.findall(r'messages\[@"([^"]+)"\]', web.read_text(encoding="utf8")))
     # These labels are selected by an enum or constant before lookup.

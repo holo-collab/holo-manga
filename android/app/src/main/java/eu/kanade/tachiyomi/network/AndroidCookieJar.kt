@@ -42,12 +42,25 @@ class AndroidCookieJar : CookieJar {
         val urlStr = url.toString()
         val existing = get(url)
         var removed = 0
+        val parts = url.host.split('.')
+        val domains = buildList {
+            add(null)
+            add(url.host)
+            if (parts.size >= 2) {
+                add(parts.takeLast(2).joinToString("."))
+            }
+        }
+        val expiry = if (maxAge <= 0) "Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0" else "Max-Age=$maxAge"
         for (c in existing) {
             if (cookieNames == null || c.name in cookieNames) {
-                m.setCookie(urlStr, "${c.name}=; Max-Age=$maxAge")
+                for (dom in domains) {
+                    val domAttr = if (dom != null) "; Domain=$dom" else ""
+                    m.setCookie(urlStr, "${c.name}=; Path=/; $expiry$domAttr")
+                }
                 removed++
             }
         }
+        if (removed > 0) m.flush()
         return removed
     }
 

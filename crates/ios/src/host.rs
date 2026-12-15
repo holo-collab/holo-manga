@@ -41,6 +41,7 @@ pub enum Msg {
     PageList { source_id: i64, url: String, pages: Vec<PageInfo>, err: Option<String> },
     Page { key: String, index: i32, w: u32, h: u32, rgba: Vec<u8> },
     PageFailed { key: String, index: i32, err: String },
+    PageSaved { place: Option<String>, err: Option<String> },
     Filters { source_id: i64, json: String },
     /// An extension's preference screen (rows as JSON), to show or to refresh; `err` says why not.
     Settings { source_id: i64, json: String, err: String },
@@ -138,6 +139,8 @@ struct Shared {
     hls_watching: std::sync::atomic::AtomicBool,
     /// Where downloaded chapters go (Documents, so they show in the Files app).
     downloads: PathBuf,
+    /// App Documents directory (used for Files fallback when Photos permission is declined).
+    documents: PathBuf,
     /// Chapters whose download was cancelled.
     cancelled: Mutex<HashSet<i64>>,
     /// The person's own manga files (Documents/Local), which the local source lists.
@@ -194,7 +197,7 @@ impl Host {
         let native = route.native.as_ref().map(|_| Arc::new(crate::native_net::Native { proxy_port: crate::web::lookup_proxy_port }) as Arc<dyn crate::download_net::Client>);
         let video = crate::download_net::Downloads { route, web: Arc::new(crate::download_net::RustClient(video)), native };
         let pnet = pnet.map(|n| n as Arc<dyn holo_ext_wasm::net::Net>);
-        let shared = Arc::new(Shared { engine, covers: paths.covers(), persistent_covers: paths.persistent_covers(), pages: paths.pages(), send, wake, cover_headers: Mutex::default(), cover_intercept_lock: Mutex::default(), pictures, video, hls_watching: Default::default(), downloads: paths.downloads(), cancelled: Mutex::default(), local: paths.local(), jar, pnet, search_epoch: std::sync::atomic::AtomicU64::new(0), page_epoch: std::sync::atomic::AtomicU64::new(0) });
+        let shared = Arc::new(Shared { engine, covers: paths.covers(), persistent_covers: paths.persistent_covers(), pages: paths.pages(), send, wake, cover_headers: Mutex::default(), cover_intercept_lock: Mutex::default(), pictures, video, hls_watching: Default::default(), downloads: paths.downloads(), documents: paths.documents.clone(), cancelled: Mutex::default(), local: paths.local(), jar, pnet, search_epoch: std::sync::atomic::AtomicU64::new(0), page_epoch: std::sync::atomic::AtomicU64::new(0) });
         // Stream downloads that went on while the app was closed are picked up (and finished).
         shared.watch_hls();
         // Extensions left unused give their memory back.
@@ -497,6 +500,9 @@ impl Host {
                 let epoch = s.page_epoch.load(std::sync::atomic::Ordering::Acquire);
                 self.images.run(move || s.page(source_id, page_key, page_index, page_url, image_url, epoch))
             }
+            AppCmd::SavePageImage { source_id, page_index, page_url, image_url, suggested_name } => {
+                self.images.run(move || s.save_page_image(source_id, page_index, page_url, image_url, suggested_name))
+            }
             AppCmd::FetchCoverImage { source_id, cover_key, url } => self.images.run(move || {
                 let m = s.cover(source_id, cover_key, &url);
                 s.say(m);
@@ -789,6 +795,60 @@ impl Shared {
         if let Some(failure) = holo_ext_wasm::challenge::detect(&req.url, &response) { return Err(failure.wire()); }
         if status >= 400 { return Err(format!("HTTP {status} from {host}")); }
         Ok(response.body)
+    }
+
+    fn save_page_image(&self, source: i64, index: i32, page_url: String, image_url: String, suggested_name: String) {
+        let bytes_res: Result<Vec<u8>, String> = if let Some(raw_path) = image_url.strip_prefix("file://") {
+            let rebased = crate::paths::rebase_download(raw_path, &self.downloads);
+            std::fs::read(&rebased).or_else(|_| std::fs::read(raw_path)).map_err(|e| e.to_string())
+        } else if source == manga_core::model::LOCAL_SOURCE_ID || image_url.starts_with("cbz://") {
+            manga_core::local::read_local_image_bytes(&image_url)
+        } else {
+            let p = PageRef { index, url: page_url, image_url };
+            self.engine.image_request_info(source, &p).and_then(|(req, intercept)| {
+                let cache_addr = if req.url.is_empty() { p.image_url.as_str() } else { req.url.as_str() };
+                if cache_addr.starts_with("http") {
+                    let cf = self.pages.join(manga_core::disk_cache::page_cache_name(source, cache_addr));
+                    if let Some(cached) = manga_core::disk_cache::read_hit(&cf) {
+                        return Ok(cached);
+                    }
+                }
+                if intercept { self.engine.image_bytes(source, &p) } else { self.fetch(&req) }
+            })
+        };
+        let bytes = match bytes_res {
+            Ok(b) => b,
+            Err(e) => {
+                self.say(Msg::PageSaved { place: None, err: Some(e) });
+                return;
+            }
+        };
+        let ext = manga_core::local::image_extension(&bytes);
+        let file_name = format!("{suggested_name}.{ext}");
+        let force_files = std::env::var_os("HOLO_SAVE_PAGE_TO_FILES").is_some();
+        if !force_files && crate::save_image::save_to_photos(&bytes, &file_name).is_ok() {
+            self.say(Msg::PageSaved { place: Some("Photos".to_string()), err: None });
+            return;
+        }
+        let dir = self.documents.join("Saved Pages");
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.say(Msg::PageSaved { place: None, err: Some(e.to_string()) });
+            return;
+        }
+        let mut dest = dir.join(&file_name);
+        if dest.exists() {
+            for n in 2..=9999 {
+                let cand = dir.join(format!("{suggested_name}_{n}.{ext}"));
+                if !cand.exists() {
+                    dest = cand;
+                    break;
+                }
+            }
+        }
+        match std::fs::write(&dest, &bytes) {
+            Ok(()) => self.say(Msg::PageSaved { place: Some("Files / Saved Pages".to_string()), err: None }),
+            Err(e) => self.say(Msg::PageSaved { place: None, err: Some(e.to_string()) }),
+        }
     }
 
     fn page(&self, source: i64, key: String, index: i32, url: String, image_url: String, epoch: u64) {

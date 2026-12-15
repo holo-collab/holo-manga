@@ -6332,6 +6332,7 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             SheetRow::MakeDefault => (st.tr("Use {mode} for every new series").replace("{mode}", st.tr(reader.mode.label())), None),
             SheetRow::Sharpen => (st.tr("Sharpen pages").to_string(), Some(st.settings.npu_upscale)),
             SheetRow::KeepAwake => (st.tr("Keep the screen on").to_string(), Some(st.settings.keep_screen_on)),
+            SheetRow::SavePage => (st.tr("Save page image").to_string(), None),
             SheetRow::AllSettings => (st.tr("All reader settings").to_string(), None),
         };
         let text_w = p.w - 2.0 * pad - 60.0 * d;
@@ -6340,7 +6341,7 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             batch.clip_y(from, list_top, list_foot);
             continue;
         }
-        if matches!(row, SheetRow::MakeDefault | SheetRow::AllSettings) {
+        if matches!(row, SheetRow::MakeDefault | SheetRow::SavePage | SheetRow::AllSettings) {
             let (em, weight) = (13.5 * d, palette(st).weight(Role::RowTitle));
             let lines = wrap_lines(r, &title, em, text_w, 2, weight);
             if lines.len() <= 1 {

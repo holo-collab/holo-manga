@@ -814,6 +814,54 @@ class ExtensionHost(private val context: Context) {
         }
     }
 
+    /** Returns raw page image bytes for saving (supports `file://`, `cbz://`, cache, and network). */
+    fun fetchPageImageBytes(
+        sourceId: Long,
+        pageIndex: Int,
+        pageUrl: String,
+        imageUrl: String,
+    ): Pair<ByteArray?, String> {
+        return try {
+            if (imageUrl.startsWith("file://")) {
+                val path = imageUrl.removePrefix("file://")
+                return Pair(File(path).readBytes(), "")
+            }
+            if (imageUrl.startsWith("cbz://")) {
+                val rest = imageUrl.removePrefix("cbz://")
+                val sep = rest.indexOf('#')
+                if (sep <= 0 || sep + 1 >= rest.length) {
+                    return Pair(null, "Invalid archive page path")
+                }
+                val zipPath = rest.substring(0, sep)
+                val entryName = rest.substring(sep + 1)
+                java.util.zip.ZipFile(zipPath).use { zf ->
+                    val entry = zf.getEntry(entryName)
+                        ?: return Pair(null, "Page not found in archive")
+                    return Pair(zf.getInputStream(entry).use { it.readBytes() }, "")
+                }
+            }
+            val loaded = resolveSource(sourceId)
+            val http = loaded?.source as? HttpSource
+            val bytes = withSourcePagePermit(sourceId) {
+                ExtensionCalls.pageOperation {
+                    val p = Page(pageIndex, pageUrl, imageUrl.ifEmpty { null })
+                    if (p.imageUrl.isNullOrEmpty() && http != null) p.imageUrl = http.getImageUrl(p)
+                    val address = p.imageUrl?.takeIf { it.isNotEmpty() }
+                        ?: throw IllegalStateException("The page has no image address")
+                    val cacheFile = if (address.startsWith("http")) {
+                        File(pageCacheDir(), DiskImageCache.pageCacheName(sourceId, address))
+                    } else {
+                        null
+                    }
+                    cacheFile?.let { DiskImageCache.readHit(it) } ?: downloadPageBytes(http, p, address, null)
+                }
+            }
+            Pair(bytes, "")
+        } catch (t: Throwable) {
+            Pair(null, friendlyError(t).ifEmpty { "Couldn't save page" })
+        }
+    }
+
     private suspend fun pageBytes(http: HttpSource?, page: Page, onProgress: ((Int) -> Unit)?): ByteArray {
         if (page.imageUrl.isNullOrEmpty() && http != null) page.imageUrl = http.getImageUrl(page)
         val address = page.imageUrl?.takeIf { it.isNotEmpty() }
@@ -1560,6 +1608,14 @@ class ExtensionHost(private val context: Context) {
         put("scanlator", c.scanlator ?: "")
         put("chapter_number", c.chapter_number.toDouble())
         put("date_upload", c.date_upload)
+    }
+
+    fun clearCloudflareClearance(url: String) {
+        val httpUrl = url.toHttpUrlOrNull() ?: return
+        runCatching {
+            network.cookieJar.remove(httpUrl, listOf("cf_clearance"))
+            android.webkit.CookieManager.getInstance().flush()
+        }
     }
 
     private fun friendlyError(t: Throwable): String {

@@ -197,20 +197,42 @@ pub fn fit_page(w: u32, h: u32) -> (u32, u32) {
     (((wf * scale).round() as u32).max(1), ((hf * scale).round() as u32).max(1))
 }
 
-/// Decodes a page; `max_dim > 0` sizes it with [`fit_page`], 0 keeps it as is.
-pub fn decode_local_image(uri: &str, max_dim: u32) -> Result<(u32, u32, Vec<u8>), String> {
-    let bytes = if let Some(rest) = uri.strip_prefix("cbz://") {
+/// Reads raw image bytes for a local `file://`, `cbz://path#entry`, or filesystem path.
+pub fn read_local_image_bytes(uri: &str) -> Result<Vec<u8>, String> {
+    if let Some(rest) = uri.strip_prefix("cbz://") {
         let (zip_path, inner) = rest.split_once('#').ok_or("invalid cbz uri")?;
         let file = File::open(zip_path).map_err(|e| e.to_string())?;
         let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
         let mut entry = zip.by_name(inner).map_err(|e| e.to_string())?;
         let mut buf = Vec::with_capacity(entry.size() as usize);
         entry.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-        buf
+        Ok(buf)
     } else {
         let p = uri.strip_prefix("file://").unwrap_or(uri);
-        std::fs::read(p).map_err(|e| e.to_string())?
-    };
+        std::fs::read(p).map_err(|e| e.to_string())
+    }
+}
+
+/// File extension for image bytes (`png`, `jpg`, `webp`, `gif`, `avif`, `bmp`), defaulting to `"png"`.
+pub fn image_extension(bytes: &[u8]) -> &'static str {
+    crate::avif::image_ext(bytes).unwrap_or("png")
+}
+
+/// MIME type for a saved image extension.
+pub fn image_mime(ext: &str) -> &'static str {
+    match ext.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        _ => "image/png",
+    }
+}
+
+/// Decodes a page; `max_dim > 0` sizes it with [`fit_page`], 0 keeps it as is.
+pub fn decode_local_image(uri: &str, max_dim: u32) -> Result<(u32, u32, Vec<u8>), String> {
+    let bytes = read_local_image_bytes(uri)?;
     let img = crate::avif::decode_dynamic(&bytes)?;
     let (tw, th) = if max_dim == 0 {
         (img.width(), img.height())
@@ -271,5 +293,29 @@ mod tests {
         let mut names = vec!["ch10.cbz", "ch2.cbz", "ch1.cbz", "ch20.cbz"];
         names.sort_by(|a, b| natural_key(a).cmp(&natural_key(b)));
         assert_eq!(names, vec!["ch1.cbz", "ch2.cbz", "ch10.cbz", "ch20.cbz"]);
+    }
+
+    #[test]
+    fn image_extension_and_mime_detect_formats_and_local_bytes() {
+        assert_eq!(image_extension(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), "png");
+        assert_eq!(image_extension(b"\xFF\xD8\xFF\xE0\x00\x10JFIF"), "jpg");
+        assert_eq!(image_extension(b"RIFF\x24\x00\x00\x00WEBPVP8 "), "webp");
+        assert_eq!(image_extension(b"GIF89a\x01\x00\x01\x00"), "gif");
+        assert_eq!(image_extension(b"\x00\x00\x00\x18ftypavif\x00\x00\x00\x00avif"), "avif");
+        assert_eq!(image_extension(b"BM\x1e\x00\x00\x00\x00\x00\x00\x00"), "bmp");
+        assert_eq!(image_extension(b"unknown"), "png");
+        assert_eq!(image_mime("jpg"), "image/jpeg");
+        assert_eq!(image_mime("webp"), "image/webp");
+        assert_eq!(image_mime("avif"), "image/avif");
+        assert_eq!(image_mime("other"), "image/png");
+
+        let root = std::env::temp_dir().join(format!("holo-local-bytes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("p1.png");
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\ntest").unwrap();
+        let uri = format!("file://{}", file.display());
+        assert_eq!(read_local_image_bytes(&uri).unwrap(), b"\x89PNG\r\n\x1a\ntest");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

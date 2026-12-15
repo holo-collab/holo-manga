@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -12,12 +13,15 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
@@ -43,13 +47,13 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import eu.kanade.tachiyomi.network.DEFAULT_USER_AGENT
 import java.io.File
 import java.security.KeyStore
 import java.text.SimpleDateFormat
@@ -909,6 +913,89 @@ class MainActivity : Activity() {
         }
     }
 
+    fun onSavePageImage(sourceId: Long, pageIndex: Int, pageUrl: String, imageUrl: String, suggestedName: String) {
+        ioPool.execute {
+            try {
+                val (bytes, err) = extHost.fetchPageImageBytes(sourceId, pageIndex, pageUrl, imageUrl)
+                if (bytes == null || bytes.isEmpty()) {
+                    nativePageSaved("", err.ifEmpty { uiText("Couldn't save page") })
+                    return@execute
+                }
+                val (ext, mime) = detectPageImageFormat(bytes)
+                val stem = suggestedName.ifBlank { "holo_manga_page" }
+                if (Build.VERSION.SDK_INT >= 29) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, "$stem.$ext")
+                        put(MediaStore.Images.Media.MIME_TYPE, mime)
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Holo Manga")
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                    val resolver = contentResolver
+                    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                        ?: run {
+                            nativePageSaved("", uiText("Couldn't save page"))
+                            return@execute
+                        }
+                    try {
+                        resolver.openOutputStream(uri)?.use { it.write(bytes) }
+                            ?: throw java.io.IOException("Failed to open image output stream")
+                        values.clear()
+                        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                        resolver.update(uri, values, null, null)
+                        nativePageSaved("Pictures/Holo Manga", "")
+                    } catch (e: Throwable) {
+                        runCatching { resolver.delete(uri, null, null) }
+                        nativePageSaved("", e.message ?: uiText("Couldn't save page"))
+                    }
+                } else {
+                    val hasStoragePerm = checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+                    val publicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Holo Manga")
+                    val usePublic = hasStoragePerm && (publicDir.exists() || publicDir.mkdirs()) && publicDir.canWrite()
+                    val dir = if (usePublic) publicDir else File(getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: filesDir, "Holo Manga")
+                    if (!dir.exists()) dir.mkdirs()
+                    var out = File(dir, "$stem.$ext")
+                    var suffix = 2
+                    while (out.exists() && suffix <= 9999) {
+                        out = File(dir, "${stem}_${suffix}.$ext")
+                        suffix++
+                    }
+                    out.writeBytes(bytes)
+                    if (usePublic) {
+                        MediaScannerConnection.scanFile(this, arrayOf(out.absolutePath), arrayOf(mime), null)
+                    }
+                    nativePageSaved("Pictures/Holo Manga", "")
+                }
+            } catch (e: Throwable) {
+                nativePageSaved("", e.message ?: uiText("Couldn't save page"))
+            }
+        }
+    }
+
+    private fun detectPageImageFormat(bytes: ByteArray): Pair<String, String> {
+        if (bytes.size >= 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()) {
+            return "png" to "image/png"
+        }
+        if (bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()) {
+            return "jpg" to "image/jpeg"
+        }
+        if (bytes.size >= 12 &&
+            bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() &&
+            bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte() && bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
+        ) {
+            return "webp" to "image/webp"
+        }
+        if (bytes.size >= 6 && bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte()) {
+            return "gif" to "image/gif"
+        }
+        if (bytes.size >= 12 && bytes[4] == 0x66.toByte() && bytes[5] == 0x74.toByte() && bytes[6] == 0x79.toByte() && bytes[7] == 0x70.toByte()) {
+            return "avif" to "image/avif"
+        }
+        if (bytes.size >= 2 && bytes[0] == 0x42.toByte() && bytes[1] == 0x4D.toByte()) {
+            return "bmp" to "image/bmp"
+        }
+        return "png" to "image/png"
+    }
+
     fun onLibraryUpdateProgress(done: Int, total: Int, title: String, anime: Boolean) {
         main.post {
             libraryNotifier.progress(done, total, title, anime)
@@ -1330,6 +1417,7 @@ class MainActivity : Activity() {
     private external fun nativePipAction(action: Int)
     private external fun nativeClosePlayer()
     private external fun nativeWebViewClosed()
+    private external fun nativePageSaved(place: String, error: String)
     private external fun nativeOpenTranslations()
     private external fun nativePlayerLevels(volume: Float, brightness: Float)
     private external fun nativeVideoFrameRate(fps: Float)
@@ -1383,11 +1471,21 @@ class MainActivity : Activity() {
             }
             bar.addView(tv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             bar.addView(done)
+            if (eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor.hasFailedCheck(url)) {
+                extHost.clearCloudflareClearance(url)
+            }
             val div = View(this).apply { setBackgroundColor(Color.parseColor("#33B5E5")) }
+            var destroyed = false
             val wv = WebView(this).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
-                settings.userAgentString = DEFAULT_USER_AGENT
+                settings.databaseEnabled = true
+                settings.useWideViewPort = true
+                settings.loadWithOverviewMode = true
+                settings.setSupportZoom(true)
+                settings.builtInZoomControls = true
+                settings.displayZoomControls = false
+                webChromeClient = WebChromeClient()
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                 webViewClient = WebViewClient()
@@ -1395,7 +1493,10 @@ class MainActivity : Activity() {
             }
             done.setOnClickListener {
                 CookieManager.getInstance().flush()
-                wv.destroy()
+                if (!destroyed) {
+                    destroyed = true
+                    wv.destroy()
+                }
                 dlg.dismiss()
             }
             box.addView(bar)
@@ -1404,6 +1505,11 @@ class MainActivity : Activity() {
             dlg.setContentView(box)
             dlg.setOnDismissListener {
                 CookieManager.getInstance().flush()
+                eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor.clearFailedCheck(url)
+                if (!destroyed) {
+                    destroyed = true
+                    wv.destroy()
+                }
                 // Whatever failed behind it (often a site check) gets loaded again.
                 nativeWebViewClosed()
             }

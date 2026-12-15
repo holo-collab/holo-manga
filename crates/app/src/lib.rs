@@ -171,6 +171,10 @@ enum Msg {
         page_index: i32,
         error: String,
     },
+    PageSaved {
+        place: String,
+        error: String,
+    },
     /// `w == 0` means the cover could not be fetched.
     CoverLoaded {
         cover_key: String,
@@ -375,6 +379,7 @@ fn msg_kind(m: &Msg) -> &'static str {
         Msg::PageImageLoaded { .. } => "PageImageLoaded",
         Msg::PageProgress { .. } => "PageProgress",
         Msg::PageFailed { .. } => "PageFailed",
+        Msg::PageSaved { .. } => "PageSaved",
         Msg::CoverLoaded { .. } => "CoverLoaded",
         Msg::RepoIndexLoaded { .. } => "RepoIndexLoaded",
         Msg::RepoMetaLoaded { .. } => "RepoMetaLoaded",
@@ -1182,6 +1187,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         },
                     };
                     state.on_page_failed(&page_key, page_index, error);
+                    dirty = true;
+                }
+                Msg::PageSaved { place, error } => {
+                    state.on_page_saved((!place.is_empty()).then_some(place.as_str()), (!error.is_empty()).then_some(error.as_str()));
                     dirty = true;
                 }
                 Msg::PageImageLoaded { page_key, page_index, w, h, rgba } => {
@@ -2103,6 +2112,10 @@ fn page_command_failure(cmd: &AppCmd) -> Option<Msg> {
             source_id: *source_id, chapter_url: chapter_url.clone(), pages_json: "[]".into(),
             error: "Couldn't start loading this chapter".into(),
         }),
+        AppCmd::SavePageImage { .. } => Some(Msg::PageSaved {
+            place: String::new(),
+            error: "Couldn't save page".into(),
+        }),
         _ => None,
     }
 }
@@ -2342,6 +2355,23 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                     jni_str!("onFetchCoverImage"),
                     jni_sig!("(JLjava/lang/String;Ljava/lang/String;)V"),
                     &[JValue::Long(source_id), JValue::Object(&jk), JValue::Object(&ju)],
+                )?;
+            }
+            AppCmd::SavePageImage { source_id, page_index, page_url, image_url, suggested_name } => {
+                let jp = env.new_string(&page_url)?;
+                let ji = env.new_string(&image_url)?;
+                let jn = env.new_string(&suggested_name)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onSavePageImage"),
+                    jni_sig!("(JILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+                    &[
+                        JValue::Long(source_id),
+                        JValue::Int(page_index),
+                        JValue::Object(&jp),
+                        JValue::Object(&ji),
+                        JValue::Object(&jn),
+                    ],
                 )?;
             }
             AppCmd::OpenWebView { url, title } => {
@@ -3444,6 +3474,21 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePageFailed(
         let key = jstr(env, &page_key);
         let err = jstr(env, &error);
         send(Msg::PageFailed { page_key: key, page_index, error: err });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePageSaved(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    place: JString<'_>,
+    error: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let place = jstr(env, &place);
+        let error = jstr(env, &error);
+        send(Msg::PageSaved { place, error });
         Ok(())
     });
 }

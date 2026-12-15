@@ -30,6 +30,7 @@ pub fn handled(cmd: &AppCmd) -> bool {
             | ClearAllDownloads
             | FetchPageImage { .. }
             | FetchCoverImage { .. }
+            | SavePageImage { .. }
             | ClearCoverCache
             | FetchRepoIndex { .. }
             | InstallExtension { .. }

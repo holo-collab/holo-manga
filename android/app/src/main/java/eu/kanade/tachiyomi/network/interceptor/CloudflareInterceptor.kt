@@ -5,12 +5,14 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import eu.kanade.tachiyomi.network.AndroidCookieJar
 import okhttp3.Cookie
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.Response
@@ -121,7 +123,12 @@ class CloudflareInterceptor(
                 webView = wv
                 wv.settings.javaScriptEnabled = true
                 wv.settings.domStorageEnabled = true
-                wv.settings.userAgentString = ua
+                wv.settings.databaseEnabled = true
+                CookieManager.getInstance().setAcceptCookie(true)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
+                if (wv.settings.userAgentString != ua) {
+                    wv.settings.userAgentString = ua
+                }
                 wv.webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView, finishedUrl: String) {
                         val now = clearance(request)
@@ -168,6 +175,9 @@ class CloudflareInterceptor(
                 if (verdict != CheckRules.Verdict.WAIT) break
             }
         }
+        if (solved) {
+            runCatching { CookieManager.getInstance().flush() }
+        }
         main.post {
             webView?.run {
                 stopLoading()
@@ -183,5 +193,15 @@ class CloudflareInterceptor(
         private const val TIMEOUT_MS = 30_000L
         private val hostLocks = HashMap<String, java.util.concurrent.locks.ReentrantLock>()
         private val failedChecks = FailedChecks()
+
+        fun hasFailedCheck(url: String): Boolean {
+            val host = url.toHttpUrlOrNull()?.host ?: return false
+            return failedChecks.recent(host, System.currentTimeMillis())
+        }
+
+        fun clearFailedCheck(url: String) {
+            val host = url.toHttpUrlOrNull()?.host ?: return
+            failedChecks.passed(host)
+        }
     }
 }

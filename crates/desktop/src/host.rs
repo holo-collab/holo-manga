@@ -76,6 +76,7 @@ pub enum Msg {
     DownloadDone { chapter_id: i64, dir: String, err: Option<String> },
     Page { key: String, index: i32, w: u32, h: u32, rgba: Vec<u8> },
     PageFailed { key: String, index: i32, err: String },
+    PageSaved { place: Option<String>, err: Option<String> },
     /// A cover's pixels; 0 x 0 when it couldn't be had.
     Cover { key: String, w: u32, h: u32, rgba: Vec<u8> },
     Repo(String, Result<Vec<RepoExtension>, String>),
@@ -463,6 +464,29 @@ impl Shared {
         match manga_core::local::decode_local_image(uri, 4096) {
             Ok((w, h, rgba)) => self.send(Msg::Page { key, index, w, h, rgba }),
             Err(err) => self.send(Msg::PageFailed { key, index, err }),
+        }
+    }
+
+    fn fetch_page_bytes(&self, source: i64, index: i32, page_url: String, image_url: String) -> Result<Vec<u8>, String> {
+        if source == manga_core::model::LOCAL_SOURCE_ID
+            || image_url.starts_with("file://")
+            || image_url.starts_with("cbz://")
+        {
+            return manga_core::local::read_local_image_bytes(&image_url);
+        }
+        let p = PageRef { index, url: page_url, image_url };
+        let (req, intercept) = self.engine.image_request_info(source, &p)?;
+        let cache_addr = if req.url.is_empty() { p.image_url.as_str() } else { req.url.as_str() };
+        if cache_addr.starts_with("http") {
+            let cf = self.data.join("pages").join(manga_core::disk_cache::page_cache_name(source, cache_addr));
+            if let Some(cached) = manga_core::disk_cache::read_hit(&cf) {
+                return Ok(cached);
+            }
+        }
+        if intercept {
+            self.engine.image_bytes(source, &p)
+        } else {
+            self.fetch(&req)
         }
     }
 
@@ -1000,6 +1024,60 @@ impl Host {
                 s.send(Msg::Toast(format!("Couldn't change the setting: {e}")));
             }
             s.send_settings(source);
+        });
+    }
+
+    /// Saves the reader's current page image to a chosen file or automatically to Pictures/Holo Manga.
+    pub fn save_page_image(
+        &self,
+        source_id: i64,
+        page_index: i32,
+        page_url: String,
+        image_url: String,
+        suggested_name: String,
+        auto_dir: bool,
+        dialog_title: String,
+        filter_label: String,
+    ) {
+        let s = self.shared.clone();
+        self.images.run(move || {
+            let bytes = match s.fetch_page_bytes(source_id, page_index, page_url, image_url) {
+                Ok(b) => b,
+                Err(e) => {
+                    s.send(Msg::PageSaved { place: None, err: Some(e) });
+                    return;
+                }
+            };
+            let ext = manga_core::local::image_extension(&bytes);
+            let direct_dir = std::env::var_os("HOLO_SAVE_PAGE_DIR")
+                .map(PathBuf::from)
+                .or_else(|| auto_dir.then(|| default_pictures_dir(&s.data)));
+            if let Some(dir) = direct_dir {
+                match write_unique_page(&dir, &suggested_name, ext, &bytes) {
+                    Ok(path) => s.send(Msg::PageSaved { place: Some(short_save_place(&path)), err: None }),
+                    Err(e) => s.send(Msg::PageSaved { place: None, err: Some(e) }),
+                }
+                return;
+            }
+            let send = s.send.clone();
+            let file_name = format!("{suggested_name}.{ext}");
+            let _ = std::thread::Builder::new().name("save-page".into()).spawn(move || {
+                let Some(path) = rfd::FileDialog::new()
+                    .set_title(&dialog_title)
+                    .set_file_name(&file_name)
+                    .add_filter(&filter_label, &[ext])
+                    .save_file()
+                else {
+                    return;
+                };
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                match std::fs::write(&path, &bytes) {
+                    Ok(()) => send(Msg::PageSaved { place: Some(short_save_place(&path)), err: None }),
+                    Err(e) => send(Msg::PageSaved { place: None, err: Some(e.to_string()) }),
+                }
+            });
         });
     }
 
@@ -1779,6 +1857,60 @@ mod tests {
         let Msg::Sources(s) = r.next() else { panic!("expected empty sources") };
         assert!(s.is_empty());
         let _ = std::fs::remove_dir_all(&r.dir);
+    }
+
+    #[test]
+    fn unique_page_path_avoids_overwrites_and_saves_bytes() {
+        let dir = std::env::temp_dir().join(format!("holo-save-page-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p1 = super::write_unique_page(&dir, "Frieren_p001", "png", b"img1").unwrap();
+        let p2 = super::write_unique_page(&dir, "Frieren_p001", "png", b"img2").unwrap();
+        assert_eq!(p1.file_name().unwrap(), "Frieren_p001.png");
+        assert_eq!(p2.file_name().unwrap(), "Frieren_p001_2.png");
+        assert_eq!(std::fs::read(&p1).unwrap(), b"img1");
+        assert_eq!(std::fs::read(&p2).unwrap(), b"img2");
+        assert_eq!(super::short_save_place(&p1), format!("{}/Frieren_p001.png", dir.file_name().unwrap().to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn default_pictures_dir(data: &Path) -> PathBuf {
+    if let Some(pic) = std::env::var_os("XDG_PICTURES_DIR").filter(|v| !v.is_empty()).map(PathBuf::from) {
+        return pic.join("Holo Manga");
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
+    if let Some(pic) = home.map(|h| h.join("Pictures")).filter(|p| p.parent().is_some_and(Path::is_dir)) {
+        return pic.join("Holo Manga");
+    }
+    data.join("saved_pages")
+}
+
+fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let first = dir.join(format!("{stem}.{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..=9999 {
+        let cand = dir.join(format!("{stem}_{n}.{ext}"));
+        if !cand.exists() {
+            return cand;
+        }
+    }
+    first
+}
+
+fn write_unique_page(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let path = unique_path(dir, stem, ext);
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+fn short_save_place(path: &Path) -> String {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("page");
+    match path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) {
+        Some(dir) if !dir.is_empty() => format!("{dir}/{name}"),
+        _ => name.to_string(),
     }
 }
 
