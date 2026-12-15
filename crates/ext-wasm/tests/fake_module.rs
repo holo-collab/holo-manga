@@ -52,6 +52,10 @@ impl Net for FakeSite {
             "version" => "OK\n2\n".to_string(),
             "sources" if *self.anime.lock().unwrap() => "OK\n77\ten\tFake\ttrue\thttps://fake.example\tfalse\tanime\n78\tja\tFake\tfalse\thttps://fake.example\tfalse\tanime\n".to_string(),
             "sources" => "OK\n77\ten\tFake\ttrue\thttps://fake.example\n78\tja\tFake\tfalse\thttps://fake.example\n".to_string(),
+            "weburl" if v2 => {
+                let url = cmd.splitn(3, ' ').nth(2).unwrap_or("").split('\t').next().unwrap_or("");
+                format!("OK\nurl\thttps://fake.example/manga/{url}\n")
+            }
             "details2" if v2 => {
                 let title = cmd.split('\t').nth(1).unwrap_or("");
                 format!("OK\ntitle\tEcho:{title}\nauthor\tSomeone\nstatus\t1\ndescription\ttwo\\nlines\n")
@@ -668,5 +672,18 @@ fn jsc_modules_require_a_runner_and_run_across_gzip_and_upgrades() {
 
     e.remove("test.jsmock").unwrap();
     assert!(e.installed().is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_titles_page_comes_from_the_module_and_older_modules_answer_none() {
+    let site = Arc::new(FakeSite::default());
+    let (e, d) = installed("weburl", site.clone(), 64 << 20, fake_module(2));
+    // A module from before the command: no address, so the app opens its own joined one.
+    assert_eq!(e.web_url(77, "175", "Omniscient Reader's Viewpoint"), None);
+    *site.v2_titles.lock().unwrap() = true;
+    assert_eq!(e.web_url(77, "175", "Omniscient Reader's Viewpoint").as_deref(), Some("https://fake.example/manga/175"));
+    let asked = site.asked.lock().unwrap().clone();
+    assert!(asked.contains(&"weburl en 175\tOmniscient Reader's Viewpoint".to_string()), "{asked:?}");
     let _ = std::fs::remove_dir_all(&d);
 }

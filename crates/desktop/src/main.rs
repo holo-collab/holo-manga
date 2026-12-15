@@ -1592,8 +1592,7 @@ impl App {
                 }
                 // A sign-in address or an entry on a list site: the real browser, never logged.
                 AppCmd::OpenInBrowser { url } => open_in_browser(&url.0),
-                // A title's page: converted extensions cannot say where it is yet, so the joined address.
-                AppCmd::OpenWebView { url, .. } | AppCmd::OpenTitleWebsite { fallback: url, .. } => {
+                AppCmd::OpenWebView { url, .. } => {
                     if url.starts_with("http://") || url.starts_with("https://") {
                         let browser = self.browser.clone();
                         let jar = self.host.site_cookies();
@@ -1944,6 +1943,7 @@ impl App {
             #[cfg(not(video))]
             Msg::PlayAt { .. } => st.on_playback_error("Videos don't play on this computer yet"),
             Msg::Subtitle { url, text, err } => st.on_subtitle_loaded(&url, &text, &err),
+            Msg::OpenPage { url, title } => st.cmds.push(AppCmd::OpenWebView { url, title }),
             Msg::WebClosed { url, err } => match err {
                 None => {
                     self.host.reset_extensions();

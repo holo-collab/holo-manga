@@ -35,6 +35,8 @@ pub enum Msg {
     Feed { source_id: i64, page: i32, items: Vec<MangaItem>, more: bool, err: Option<String> },
     GlobalSearch { source_id: i64, query: String, items: Vec<MangaItem>, err: Option<String> },
     Details { item: Box<MangaItem>, err: Option<String> },
+    /// A title's page, from its extension or the joined fallback: open it like any site page.
+    OpenPage { url: String, title: String },
     Chapters { source_id: i64, url: String, chapters: Vec<ChapterItem>, err: Option<String> },
     PageList { source_id: i64, url: String, pages: Vec<PageInfo>, err: Option<String> },
     Page { key: String, index: i32, w: u32, h: u32, rgba: Vec<u8> },
@@ -374,6 +376,10 @@ impl Host {
                     "[]".into()
                 });
                 s.say(Msg::Filters { source_id, json });
+            }),
+            AppCmd::OpenTitleWebsite { source_id, url, title, fallback } => self.lists.run(move || {
+                let page = s.engine.web_url(source_id, &url, &title);
+                s.say(Msg::OpenPage { url: page.unwrap_or(fallback), title });
             }),
             AppCmd::FetchMangaDetails { source_id, manga_url, manga_title } => self.lists.run(move || {
                 let t = Instant::now();

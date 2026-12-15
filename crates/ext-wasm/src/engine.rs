@@ -13,6 +13,7 @@
 //!   module answers `settings`)
 //! - `popular|latest <lang> <page>`, `search <lang> <page>\t<query>` -> `hasNextPage <bool>`, then `url title thumbnail`
 //! - `details <lang> <url>` / `details2 <lang> <url>\t<title>` -> `key value` lines (title, author, artist, status, genre, thumbnail, description)
+//! - `weburl <lang> <url>\t<title>` -> `url\t<the title's page>` (modules from before it answer "unknown command")
 //! - `chapters <lang> <url>` / `chapters2 <lang> <url>\t<title>` -> `url name number date scanlator`
 //! - `pages <lang> <url>` -> `index url image_url`
 //! - `image <lang> <index>\t<url>\t<image_url>`, `cover <lang> <url>` -> `url <address>`, `header <name> <value>`
@@ -580,6 +581,17 @@ impl Engine {
             }
         };
         Ok(parse_details(url, &text))
+    }
+
+    /// A title's page on its site, as the extension builds it (getMangaUrl / getAnimeUrl).
+    /// None when the module predates the command or cannot say; the app then joins the
+    /// site and the stored path itself.
+    pub fn web_url(&self, source: i64, url: &str, title: &str) -> Option<String> {
+        let text = self.ask(source, "weburl", &format!("{}\t{}", field(url), field(title))).ok()?;
+        text.lines()
+            .find_map(|l| l.strip_prefix("url\t"))
+            .map(|u| u.trim().to_string())
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
     }
 
     /// The chapters of a manga, or the episodes of an anime (asked for by its own word).

@@ -63,6 +63,8 @@ pub enum Msg {
     Subtitle { url: String, text: String, err: String },
     /// The bot-check browser window finished for `url` (cookies + UA already stored in the jar).
     WebClosed { url: String, err: Option<String> },
+    /// A title's page, from its extension or the joined fallback: open it like any site page.
+    OpenPage { url: String, title: String },
     /// A backup file the person chose: to write (`create`) or to restore.
     BackupPicked { path: String, create: bool, private: bool },
     /// Background DB save / library read reply.
@@ -1122,6 +1124,10 @@ impl Host {
                     })
                 };
                 s.send(Msg::Filters { source_id, json });
+            }),
+            AppCmd::OpenTitleWebsite { source_id, url, title, fallback } => self.lists.run(move || {
+                let page = if is_torrentio_source(source_id) { None } else { s.engine.web_url(source_id, &url, &title) };
+                s.send(Msg::OpenPage { url: page.unwrap_or(fallback), title });
             }),
             AppCmd::FetchMangaDetails { source_id, manga_url, manga_title } => self.lists.run(move || {
                 let got = if is_torrentio_source(source_id) {
