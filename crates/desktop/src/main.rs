@@ -1943,7 +1943,9 @@ impl App {
             #[cfg(not(video))]
             Msg::PlayAt { .. } => st.on_playback_error("Videos don't play on this computer yet"),
             Msg::Subtitle { url, text, err } => st.on_subtitle_loaded(&url, &text, &err),
-            Msg::OpenPage { url, title } => st.cmds.push(AppCmd::OpenWebView { url, title }),
+            // A title's page is for reading: the person's own browser, which stays open. The
+            // bot-check window would close it the moment it loads without a check.
+            Msg::OpenPage { url, .. } => open_in_browser(&url),
             Msg::WebClosed { url, err } => match err {
                 None => {
                     self.host.reset_extensions();
