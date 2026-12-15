@@ -40,7 +40,8 @@ impl AppState {
         let check = self.browser_check.as_ref()?;
         if check.screen != self.screen { return None; }
         let d = self.density;
-        Some(EmptyLayout::build(self.content_left(), self.content_width(), self.header_bottom() + 64.0 * d, d, 2, glass_parts::BTN_MAIN_DP, 0.0))
+        // Always a way out: the reader and the player hide their own bars under the card.
+        Some(EmptyLayout::build(self.content_left(), self.content_width(), self.header_bottom() + 64.0 * d, d, 2, glass_parts::BTN_MAIN_DP, glass_parts::BTN_MAIN_DP))
     }
 
     pub(super) fn capture_browser_check(&mut self, raw: &str, retry: AppCmd) -> bool {
@@ -71,7 +72,9 @@ impl AppState {
     }
 
     pub fn open_browser_check(&mut self) {
-        let Some(check) = self.browser_check.as_mut().filter(|c| c.screen == self.screen && !c.opened) else { return };
+        // Pressing again opens the site again: a window that went away without an answer
+        // must not leave the button dead.
+        let Some(check) = self.browser_check.as_mut().filter(|c| c.screen == self.screen) else { return };
         check.opened = true;
         self.cmds.push(AppCmd::OpenWebView { url: check.url.clone(), title: self.tr("Site browser check").into() });
     }
@@ -235,6 +238,39 @@ mod reader_and_player_tests {
         st.on_videos_loaded("[]", "java.lang.IllegalStateException: HOLO_BROWSER_CHALLENGE \"https://site.example/watch\"");
         assert!(st.browser_check_layout().is_some(), "the card is laid out on the player page");
         assert_eq!(st.player.as_ref().unwrap().error.as_deref(), Some("Site needs a browser check"));
+    }
+
+    #[test]
+    fn the_card_on_the_player_has_a_go_back_button_that_leaves() {
+        let db = crate::db::MangaDb::open_in_memory().unwrap();
+        let mut st = AppState::new(1.0);
+        st.width = 1280.0;
+        st.height = 800.0;
+        st.desktop = true;
+        st.converted_extensions = true;
+        let m = MangaItem { title: "T".into(), source_id: 5, url: "/m".into(), ..Default::default() };
+        st.open_player(m, vec![ChapterItem { name: "E1".into(), url: "/e".into(), ..Default::default() }], 0);
+        st.screen = Screen::Player;
+        st.on_videos_loaded("[]", "HOLO_BROWSER_CHALLENGE \"https://site.example/watch\"");
+        let e = st.browser_check_layout().expect("card");
+        assert!(e.second.h > 0.0, "the card has a second button to leave by");
+        st.on_touch(0, e.second.x + e.second.w * 0.5, e.second.y + e.second.h * 0.5, 1000, &db);
+        st.on_touch(2, e.second.x + e.second.w * 0.5, e.second.y + e.second.h * 0.5, 1030, &db);
+        assert!(st.browser_check.is_none(), "Go back drops the check");
+        assert_ne!(st.screen, Screen::Player, "Go back leaves the player");
+    }
+
+    #[test]
+    fn open_site_can_be_pressed_again_after_the_window_went_away_without_an_answer() {
+        let mut st = AppState::new(1.0);
+        st.converted_extensions = true;
+        st.screen = Screen::SourceBrowse;
+        let cmd = AppCmd::FetchSourceFeed { source_id: 9, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() };
+        assert!(st.capture_browser_check("HOLO_BROWSER_CHALLENGE \"https://site.example/list\"", cmd));
+        st.open_browser_check();
+        assert_eq!(st.take_cmds().len(), 1);
+        st.open_browser_check();
+        assert_eq!(st.take_cmds().len(), 1, "a second press opens the site again rather than doing nothing");
     }
 
     #[test]

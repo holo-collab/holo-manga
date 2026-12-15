@@ -139,6 +139,7 @@ fn draw_browser_check(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
         setup_centered(gl, r, batch, st.tr("Site needs a browser check"), e.title, pal.px(Role::RowTitle, d), Rgba::hex(text), pal.weight(Role::RowTitle));
         setup_centered(gl, r, batch, st.tr("Continue on the site's page"), e.text, pal.px(Role::Body, d), Rgba::hex(sub), pal.weight(Role::Body));
         draw_button(gl, r, batch, pal, d, e.open, st.tr("Open site"), ButtonKind::Primary, false);
+        draw_button(gl, r, batch, pal, d, e.second, st.tr("Go back"), ButtonKind::Quiet, false);
     }
 }
 

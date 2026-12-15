@@ -2867,7 +2867,8 @@ impl ApplicationHandler<Msg> for App {
             self.reopen_video();
         }
         // The pointer hides with the player's controls, as nothing on the picture needs it.
-        let hide = (self.state.screen == manga_core::ui::Screen::Player && !self.state.player_osd_visible()) || (self.pad_hides_pointer && self.state.big_on());
+        // Never while the browser-check card is up: its buttons need the pointer.
+        let hide = (self.state.screen == manga_core::ui::Screen::Player && !self.state.player_osd_visible() && self.state.browser_check_layout().is_none()) || (self.pad_hides_pointer && self.state.big_on());
         if hide != self.cursor_hidden
             && let Some(g) = self.gfx.as_ref()
         {

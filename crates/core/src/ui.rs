@@ -8538,6 +8538,13 @@ impl AppState {
             return;
         }
         if self.screen == Screen::Player {
+            // The browser-check card covers the video and its controls: its buttons get the taps.
+            if self.browser_check_layout().is_some() {
+                if kind == 2 {
+                    self.handle_tap(x, y, now_ms, db);
+                }
+                return;
+            }
             self.player_touch(kind, x, y, now_ms, db);
             return;
         }
@@ -8962,6 +8969,7 @@ impl AppState {
         if let Some(layout) = self.browser_check_layout() {
             if y < self.header_bottom() && x < self.back_zone_right() { self.handle_back(db); }
             else if layout.open.contains(x, y) { self.open_browser_check(); }
+            else if layout.second.contains(x, y) { self.handle_back(db); }
             return;
         }
         // The empty strips either side of a list page's column are not part of the page.
