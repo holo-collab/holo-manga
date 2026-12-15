@@ -4120,3 +4120,31 @@ pub extern "system" fn Java_dev_mangareader_app_Av1Native_close(_env: EnvUnowned
     *b.dec.lock().unwrap() = None;
     send(Msg::Av1Mode(false));
 }
+
+/// Reads an AVIF page with the app's own decoder, for when the phone's picture reader can't
+/// (Android before 12 has none; others refuse very tall pages, such as MangaDot's 720 by 15,000
+/// strips). Answers the width and height as two big-endian 32-bit numbers, then the RGBA
+/// pixels; null when it isn't an AVIF file or can't be read.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_AvifPages_nativeDecode(
+    mut env: EnvUnowned<'_>,
+    _this: JObject<'_>,
+    bytes: JByteArray<'_>,
+) -> jni::sys::jbyteArray {
+    let mut out: jni::sys::jbyteArray = std::ptr::null_mut();
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let data = env.convert_byte_array(&bytes)?;
+        match manga_core::avif::decode_avif(&data) {
+            Ok((w, h, rgba)) => {
+                let mut buf = Vec::with_capacity(8 + rgba.len());
+                buf.extend_from_slice(&w.to_be_bytes());
+                buf.extend_from_slice(&h.to_be_bytes());
+                buf.extend_from_slice(&rgba);
+                out = env.byte_array_from_slice(&buf)?.into_raw();
+            }
+            Err(e) => log::warn!("AVIF page: {e}"),
+        }
+        Ok(())
+    });
+    out
+}

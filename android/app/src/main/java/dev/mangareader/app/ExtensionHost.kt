@@ -1364,7 +1364,28 @@ class ExtensionHost(private val context: Context) {
      * under 16 million pixels). Fitting a strip's height into 2400 left it a few
      * hundred pixels wide and blurry on screen.
      */
-    private fun decodePageToRgba(bytes: ByteArray): Triple<Int, Int, ByteArray>? {
+    private fun decodePageToRgba(bytes: ByteArray): Triple<Int, Int, ByteArray>? =
+        decodeWithPhone(bytes) ?: decodeAvifWithApp(bytes)
+
+    /** The phone's reader refused an AVIF page: the app's own decoder, scaled the same way. */
+    private fun decodeAvifWithApp(bytes: ByteArray): Triple<Int, Int, ByteArray>? {
+        val (w, h, rgba) = AvifPages.decode(bytes) ?: return null
+        val (tw, th) = fitPage(w, h)
+        if (tw == w && th == h) return Triple(w, h, rgba)
+        val full = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        full.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
+        val scaled = Bitmap.createScaledBitmap(full, tw, th, true)
+        if (scaled !== full) full.recycle()
+        try {
+            val buf = ByteBuffer.allocate(scaled.width * scaled.height * 4)
+            scaled.copyPixelsToBuffer(buf)
+            return Triple(scaled.width, scaled.height, buf.array())
+        } finally {
+            scaled.recycle()
+        }
+    }
+
+    private fun decodeWithPhone(bytes: ByteArray): Triple<Int, Int, ByteArray>? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         val rawW = bounds.outWidth
