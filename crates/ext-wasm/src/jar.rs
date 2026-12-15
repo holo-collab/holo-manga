@@ -170,6 +170,20 @@ impl Jar {
 }
 
 /// The extension's web requests with the person's cookies added.
+/// With a pass for the site in hand (`cf_clearance` sent), a 403 or 503 that is not a browser
+/// check is the site refusing that address (a rule, a page gone). Some extensions treat any
+/// Cloudflare refusal as a check and ask for a web view, which the app shows as its card; after
+/// the person has passed, that only loops. Without the Cloudflare marks the extension sees a
+/// plain refusal and takes its own way round (AnimePahe looks the title up again).
+fn plain_refusal_after_pass(url: &str, sent: &[(String, String)], out: &mut Result<Response, String>) {
+    let Ok(resp) = out.as_mut() else { return };
+    if !matches!(resp.status, 403 | 503) { return; }
+    let has_pass = sent.iter().any(|(k, v)| k.eq_ignore_ascii_case("cookie") && v.split(';').any(|p| p.trim().starts_with("cf_clearance=")));
+    if !has_pass || crate::challenge::detect(url, resp).is_some() { return; }
+    resp.headers.retain(|(k, v)| !(k.eq_ignore_ascii_case("cf-ray") || (k.eq_ignore_ascii_case("server") && v.to_ascii_lowercase().starts_with("cloudflare"))));
+    log::info!("site request {}: refused even with the kept pass; passed on as a plain refusal", host_of(url).unwrap_or_default());
+}
+
 pub struct JarNet<N> {
     pub inner: N,
     pub jar: Arc<Jar>,
@@ -179,7 +193,8 @@ impl<N: Net> Net for JarNet<N> {
     fn send(&self, req: &Request) -> Result<Response, String> {
         let mut r = req.clone();
         let added = self.jar.apply(&req.url, &mut r.headers, crate::net::now_ms());
-        let out = self.inner.send(&r);
+        let mut out = self.inner.send(&r);
+        plain_refusal_after_pass(&req.url, &r.headers, &mut out);
         if added {
             // Names only, never values.
             let names: Vec<String> = r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("cookie")).map(|(_, v)| v.split(';').filter_map(|p| p.trim().split_once('=').map(|(n, _)| n.to_string())).collect()).unwrap_or_default();
@@ -222,10 +237,11 @@ impl Net for RoutedNet {
         let now = crate::net::now_ms();
         let native = self.uses_native(&req.url, now);
         self.jar.apply(&req.url, &mut r.headers, now);
-        let out = match (&self.native, native) {
+        let mut out = match (&self.native, native) {
             (Some(n), true) => n.send(&r),
             _ => self.web.send(&r),
         };
+        plain_refusal_after_pass(&req.url, &r.headers, &mut out);
         if !native {
             log::info!("site request {}: through the app's own client, answer {}", host_of(&req.url).unwrap_or_default(), out.as_ref().map_or_else(|e| format!("failed ({e})"), |x| {
                 if x.status == 403 || x.status == 503 {
@@ -249,6 +265,47 @@ impl Net for RoutedNet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Fixed(Response);
+    impl Net for Fixed {
+        fn send(&self, _req: &Request) -> Result<Response, String> { Ok(self.0.clone()) }
+    }
+
+    fn refusal() -> Response {
+        Response {
+            status: 403,
+            headers: vec![("Server".into(), "cloudflare".into()), ("CF-RAY".into(), "abc-SIN".into()), ("Content-Type".into(), "text/html".into())],
+            body: b"<html><body><h1>403 Forbidden</h1>Request forbidden by administrative rules.<script src='/cdn-cgi/challenge-platform/scripts/precursor/main.js'></script></body></html>".to_vec(),
+            ..Default::default()
+        }
+    }
+
+    fn cf_marks(r: &Response) -> bool {
+        r.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("cf-ray") || (k.eq_ignore_ascii_case("server") && v.to_ascii_lowercase().starts_with("cloudflare")))
+    }
+
+    #[test]
+    fn after_a_pass_a_plain_refusal_reaches_the_extension_without_cloudflare_marks() {
+        let jar = Arc::new(Jar::new(None));
+        let get = Request { method: "GET".into(), url: "https://site.example/a/1".into(), ..Default::default() };
+        // No pass yet: the extension sees the refusal as Cloudflare sent it (its own check may ask for the page).
+        let before = JarNet { inner: Fixed(refusal()), jar: jar.clone() }.send(&get).unwrap();
+        assert!(cf_marks(&before));
+        jar.replace_for_site("https://site.example/", "WebView/1", vec![c("site.example", "cf_clearance", "ok")]);
+        for net in [
+            Box::new(JarNet { inner: Fixed(refusal()), jar: jar.clone() }) as Box<dyn Net>,
+            Box::new(RoutedNet { web: Arc::new(Fixed(refusal())), native: None, jar: jar.clone(), prefer_native: false }),
+        ] {
+            let after = net.send(&get).unwrap();
+            assert_eq!(after.status, 403, "the refusal itself is kept");
+            assert!(!cf_marks(&after), "with a pass in hand, a refusal is not another check to ask the person for");
+        }
+        // A real check after the pass still looks like one.
+        let mut check = refusal();
+        check.headers.push(("cf-mitigated".into(), "challenge".into()));
+        let after = JarNet { inner: Fixed(check), jar: jar.clone() }.send(&get).unwrap();
+        assert!(cf_marks(&after), "a real check keeps its marks");
+    }
 
     fn c(domain: &str, name: &str, value: &str) -> Cookie {
         Cookie { domain: domain.into(), path: "/".into(), name: name.into(), value: value.into(), secure: false, expires_ms: 0 }
