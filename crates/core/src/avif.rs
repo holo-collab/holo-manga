@@ -53,7 +53,6 @@ pub fn decode_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     Ok((img.width(), img.height(), img.into_raw()))
 }
 
-#[cfg(not(target_arch = "arm"))]
 mod dec {
     use super::{is_avif, DynamicImage, RgbaImage};
     use rav1d::include::dav1d::data::Dav1dData;
@@ -706,17 +705,7 @@ pub(super) fn decode_avif_impl(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Stri
 
 /// Decodes a single-frame or grid AVIF image into `(width, height, rgba8)`.
 pub fn decode_avif(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
-    #[cfg(not(target_arch = "arm"))]
-    {
-        dec::decode_avif_impl(bytes)
-    }
-    #[cfg(target_arch = "arm")]
-    {
-        if !is_avif(bytes) {
-            return Err("not an AVIF file".into());
-        }
-        Err("AVIF decoding is not supported on 32-bit ARM".into())
-    }
+    dec::decode_avif_impl(bytes)
 }
 
 #[cfg(test)]
