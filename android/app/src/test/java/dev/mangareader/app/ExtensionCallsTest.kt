@@ -109,6 +109,27 @@ class ExtensionCallsTest {
         }
     }
 
+    @Test
+    fun aTitlesPageComesFromTheExtensionAndFallsBackWhenItCannotSay() {
+        val dot = object : eu.kanade.tachiyomi.source.online.HttpSource() {
+            override val name = "MangaDot"
+            override val lang = "en"
+            override val supportsLatest = false
+            override val baseUrl = "https://mangadot.to"
+            override fun getMangaUrl(manga: SManga) = "$baseUrl/manga/${manga.url}"
+        }
+        assertEquals("https://mangadot.to/manga/175", ExtensionCalls.titleWebUrl(dot, "175", "Omniscient Reader's Viewpoint", "https://mangadot.to/175"))
+        val broken = object : eu.kanade.tachiyomi.source.online.HttpSource() {
+            override val name = "Broken"
+            override val lang = "en"
+            override val supportsLatest = false
+            override val baseUrl = "https://b.example"
+            override fun getMangaUrl(manga: SManga): String = throw IllegalStateException("no")
+        }
+        assertEquals("https://b.example/7", ExtensionCalls.titleWebUrl(broken, "7", "", "https://b.example/7"))
+        assertEquals("https://x.example/1", ExtensionCalls.titleWebUrl(null, "1", "", "https://x.example/1"))
+    }
+
     private class FakeManga(val onTitle: (String) -> Unit = {}) : Source {
         override val id = 1L
         override val name = "Fake"

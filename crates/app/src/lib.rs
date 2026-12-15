@@ -2338,6 +2338,17 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                     &[JValue::Object(&ju), JValue::Object(&jt)],
                 )?;
             }
+            AppCmd::OpenTitleWebsite { source_id, url, title, fallback } => {
+                let ju = env.new_string(&url)?;
+                let jt = env.new_string(&title)?;
+                let jf = env.new_string(&fallback)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onOpenTitleWebsite"),
+                    jni_sig!("(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+                    &[JValue::Long(source_id), JValue::Object(&ju), JValue::Object(&jt), JValue::Object(&jf)],
+                )?;
+            }
             AppCmd::FetchRepoIndex { repo_url } => {
                 let ju = env.new_string(&repo_url)?;
                 env.call_method(

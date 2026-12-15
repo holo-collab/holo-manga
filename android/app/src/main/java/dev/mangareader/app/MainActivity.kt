@@ -1335,6 +1335,14 @@ class MainActivity : Activity() {
         }
     }
 
+    /** A title's page: the extension says where it is (getMangaUrl); [fallback] when it cannot. */
+    fun onOpenTitleWebsite(sourceId: Long, url: String, title: String, fallback: String) {
+        ioPool.execute {
+            val page = ExtensionCalls.titleWebUrl(extHost.sourceObject(sourceId), url, title, fallback)
+            onOpenWebView(page, title)
+        }
+    }
+
     fun onOpenWebView(url: String, title: String) {
         main.post {
             val d = resources.displayMetrics.density

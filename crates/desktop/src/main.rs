@@ -1592,7 +1592,8 @@ impl App {
                 }
                 // A sign-in address or an entry on a list site: the real browser, never logged.
                 AppCmd::OpenInBrowser { url } => open_in_browser(&url.0),
-                AppCmd::OpenWebView { url, .. } => {
+                // A title's page: converted extensions cannot say where it is yet, so the joined address.
+                AppCmd::OpenWebView { url, .. } | AppCmd::OpenTitleWebsite { fallback: url, .. } => {
                     if url.starts_with("http://") || url.starts_with("https://") {
                         let browser = self.browser.clone();
                         let jar = self.host.site_cookies();

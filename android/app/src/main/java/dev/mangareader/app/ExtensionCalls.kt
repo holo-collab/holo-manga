@@ -61,6 +61,26 @@ object ExtensionCalls {
         return upd
     }
 
+    /**
+     * A title's page on its site, as the extension builds it (Mihon's getMangaUrl / getAnimeUrl):
+     * some keep only an id, such as MangaDot's "175" for /manga/175. [fallback] when the
+     * extension cannot say.
+     */
+    fun titleWebUrl(source: Any?, url: String, title: String, fallback: String): String {
+        val page = try {
+            when (source) {
+                is eu.kanade.tachiyomi.source.online.HttpSource ->
+                    source.getMangaUrl(SManga.create().apply { this.url = url; this.title = title })
+                is eu.kanade.tachiyomi.animesource.online.AnimeHttpSource ->
+                    source.getAnimeUrl(SAnime.create().apply { this.url = url; this.title = title })
+                else -> null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+        return page?.takeIf { it.startsWith("http") } ?: fallback
+    }
+
     suspend fun mangaDetails(source: Source, url: String, memo: JsonObject? = null, title: String = ""): SManga {
         return mangaUpdate(source, url, memo = memo, title = title, fetchDetails = true, fetchChapters = false).manga
     }

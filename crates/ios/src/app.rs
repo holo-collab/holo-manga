@@ -694,7 +694,7 @@ impl App {
                 }
                 AppCmd::OpenInBrowser { url } => ui.open_url(&url.0),
                 // The app's own web view: a sign-in or a browser check is done there, by the person.
-                AppCmd::OpenWebView { url, title } => {
+                AppCmd::OpenWebView { url, title } | AppCmd::OpenTitleWebsite { fallback: url, title, .. } => {
                     let res = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_default();
                     match crate::web::page_for(&url, &res) {
                         Some(page) if crate::web::open(&page, &title, self.state.ui_language()) => {}

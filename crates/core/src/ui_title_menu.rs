@@ -351,9 +351,12 @@ impl AppState {
             self.toast(msg);
             return;
         };
-        let url = if m.url.starts_with("http") { m.url.clone() } else { format!("{}{}", src.base_url.trim_end_matches('/'), m.url) };
-        let title = m.title.clone();
-        self.cmds.push(AppCmd::OpenWebView { url, title });
+        let fallback = if m.url.starts_with("http") {
+            m.url.clone()
+        } else {
+            format!("{}/{}", src.base_url.trim_end_matches('/'), m.url.trim_start_matches('/'))
+        };
+        self.cmds.push(AppCmd::OpenTitleWebsite { source_id: m.source_id, url: m.url.clone(), title: m.title.clone(), fallback });
     }
 
     /// Hide repeats on or off, saying how many it hides.

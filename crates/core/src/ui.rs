@@ -470,6 +470,15 @@ pub enum AppCmd {
         url: String,
         title: String,
     },
+    /// Opens a title's page on its site. The host asks the extension for the address (Mihon's
+    /// getMangaUrl / getAnimeUrl: some keep only an id, such as MangaDot's "175" for
+    /// /manga/175) and opens `fallback` when it cannot.
+    OpenTitleWebsite {
+        source_id: i64,
+        url: String,
+        title: String,
+        fallback: String,
+    },
     /// Sharpen a downloaded chapter's pages in place (2x), then report `ChapterSharpened`.
     SharpenChapter {
         chapter_id: i64,
