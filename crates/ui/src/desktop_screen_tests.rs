@@ -637,6 +637,76 @@ fn with_frosted_glass_off_the_big_title_goes_up_with_the_page() {
     }
 }
 
+/// One opened source, scrolled, drawn for real: the number of rows above and below the feed bar's
+/// track in which something other than the page colour shows (a strip of a cover), with the first few
+/// described. `None` where the look is meant to show the page blurred behind the bar instead.
+#[allow(clippy::too_many_arguments)]
+fn feed_bar_leaks(
+    gl: &Gl,
+    r: &mut Renderer,
+    pages: &mut PagePass,
+    look: Look,
+    frosted: bool,
+    scale: f32,
+    (w_dp, h_dp): (f32, f32),
+    desktop: bool,
+    search: bool,
+) -> Option<Vec<String>> {
+    let (_db, mut st) = pg::browse_state(true, look, false);
+    st.settings.frosted_glass = frosted;
+    st.sources[0].supports_latest = true;
+    let s0 = st.sources[0].clone();
+    st.open_source_with_feed(s0, manga_core::ui::BrowseFeed::Popular);
+    st.browse_items = pg::items(0, 60);
+    st.browse_loading = false;
+    pg::paint_items(gl, r, &st.browse_items.clone(), 0);
+    st.desktop = desktop;
+    st.density = scale;
+    st.height = h_dp * scale;
+    st.top_ins = if desktop { 0.0 } else { 28.0 * scale };
+    st.bot_ins = 0.0;
+    st.set_window_width(w_dp * scale);
+    if search {
+        st.search_active = true;
+        st.browse_feed = manga_core::ui::BrowseFeed::Search;
+        st.browse_query = "tales".into();
+        for _ in 0..12 {
+            st.advance_motion_ms(100.0);
+        }
+    }
+    let _ = shot(gl, r, pages, &mut st);
+    st.scroll_y = 400.0 * scale;
+    let px = shot(gl, r, pages, &mut st);
+    assert!(!search || st.search_whole(), "{look:?}: the search header did not open");
+    if st.scroll_y <= 100.0 || st.browse_bar_backing().is_none() {
+        // Modern with Frosted glass: the bar is meant to show the page blurred behind it.
+        return if st.scroll_y > 100.0 { None } else { Some(vec!["the list did not scroll".into()]) };
+    }
+    let page = crate::draw_ui::bg(&st);
+    let want = [(page >> 16) as i32, (page >> 8 & 0xFF) as i32, (page & 0xFF) as i32];
+    let w = st.window_w() as usize;
+    let (_, _, filter) = st.browse_bar_parts();
+    let hb = st.header_bottom();
+    let (track_top, track_bottom) = (filter.y, filter.y + filter.h);
+    let grid_top = hb + st.browse_bar_h();
+    // The middle of the page, clear of the header's Back button and buttons.
+    let x0 = (st.frame_shift() + st.content_left() + st.content_width() * 0.42) as usize;
+    let x1 = (st.frame_shift() + st.content_left() + st.content_width() * 0.58) as usize;
+    let mut leaks = Vec::new();
+    for (y0, y1, where_) in [(hb.floor(), track_top - 1.0, "above the track"), (track_bottom + 1.0, grid_top - 1.0, "below the track")] {
+        for y in (y0.ceil() as usize)..(y1.floor() as usize) {
+            for x in x0..x1 {
+                let p = &px[(y * w + x) * 4..(y * w + x) * 4 + 3];
+                if (0..3).any(|c| (p[c] as i32 - want[c]).abs() > 3) {
+                    leaks.push(format!("{where_}: row {y} column {x} is {p:?}, page colour is {want:?}"));
+                    break;
+                }
+            }
+        }
+    }
+    Some(leaks)
+}
+
 /// An opened source on a computer's window, scrolled, at the screen scales real laptops use (the
 /// Alienware runs at one and a half): above and below the feed bar's track only the page colour
 /// shows, never a strip of a cover (Modern with Frosted glass shows the page blurred behind the bar instead).
@@ -649,52 +719,30 @@ fn no_cover_shows_around_the_feed_bar_of_an_opened_source_at_any_screen_scale() 
     for look in [Look::Classic, Look::Modern] {
         for frosted in [true, false] {
             for scale in [1.0f32, 1.25, 1.5, 2.0] {
-                let (_db, mut st) = pg::browse_state(true, look, false);
-                st.settings.frosted_glass = frosted;
-                st.sources[0].supports_latest = true;
-                let s0 = st.sources[0].clone();
-                st.open_source_with_feed(s0, manga_core::ui::BrowseFeed::Popular);
-                st.browse_items = pg::items(0, 60);
-                st.browse_loading = false;
-                pg::paint_items(&gl, &mut r, &st.browse_items.clone(), 0);
-                st.desktop = true;
-                st.density = scale;
-                st.height = 800.0 * scale;
-                st.top_ins = 0.0;
-                st.bot_ins = 0.0;
-                st.set_window_width(1280.0 * scale);
-                let _ = shot(&gl, &mut r, &mut pages, &mut st);
-                st.scroll_y = 400.0 * scale;
-                let px = shot(&gl, &mut r, &mut pages, &mut st);
-                let tag = format!("{look:?} frosted={frosted} scale={scale}");
-                assert!(st.scroll_y > 100.0, "{tag}: the list scrolled");
-                if st.browse_bar_backing().is_none() {
-                    // Modern with Frosted glass: the bar is meant to show the page blurred behind it.
-                    continue;
+                if let Some(leaks) = feed_bar_leaks(&gl, &mut r, &mut pages, look, frosted, scale, (1280.0, 800.0), true, false) {
+                    assert!(leaks.is_empty(), "{look:?} frosted={frosted} scale={scale}: {} rows show something: {:?}", leaks.len(), &leaks[..leaks.len().min(3)]);
                 }
-                let page = crate::draw_ui::bg(&st);
-                let want = [(page >> 16) as i32, (page >> 8 & 0xFF) as i32, (page & 0xFF) as i32];
-                let w = st.window_w() as usize;
-                let (_, _, filter) = st.browse_bar_parts();
-                let track_top = filter.y;
-                let track_bottom = filter.y + filter.h;
-                let grid_top = st.header_bottom() + st.browse_bar_h();
-                // The middle of the page, clear of the header's Back button and buttons.
-                let x0 = (st.frame_shift() + st.content_left() + st.content_width() * 0.42) as usize;
-                let x1 = (st.frame_shift() + st.content_left() + st.content_width() * 0.58) as usize;
-                let mut leaks = Vec::new();
-                for (y0, y1, where_) in [(0.0, track_top - 1.0, "above the track"), (track_bottom + 1.0, grid_top - 1.0, "below the track")] {
-                    for y in (y0.ceil() as usize)..(y1.floor() as usize) {
-                        for x in x0..x1 {
-                            let p = &px[(y * w + x) * 4..(y * w + x) * 4 + 3];
-                            if (0..3).any(|c| (p[c] as i32 - want[c]).abs() > 3) {
-                                leaks.push(format!("{where_}: row {y} column {x} is {p:?}, page colour is {want:?}"));
-                                break;
-                            }
-                        }
+            }
+        }
+    }
+}
+
+/// The same on a phone, at the screen scales phones use, with the search box closed and open (the
+/// search header is a different one, and has its own bottom edge).
+#[test]
+fn no_cover_shows_around_the_feed_bar_of_an_opened_source_on_a_phone() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for look in [Look::Classic, Look::Modern] {
+        for frosted in [true, false] {
+            for search in [false, true] {
+                for (scale, size) in [(2.0f32, (360.0f32, 780.0f32)), (2.625, (412.0, 915.0)), (2.75, (390.0, 844.0)), (3.0, (393.0, 852.0))] {
+                    if let Some(leaks) = feed_bar_leaks(&gl, &mut r, &mut pages, look, frosted, scale, size, false, search) {
+                        assert!(leaks.is_empty(), "{look:?} frosted={frosted} search={search} scale={scale}: {} rows show something: {:?}", leaks.len(), &leaks[..leaks.len().min(3)]);
                     }
                 }
-                assert!(leaks.is_empty(), "{tag}: {} rows show something: {:?}", leaks.len(), &leaks[..leaks.len().min(3)]);
             }
         }
     }
