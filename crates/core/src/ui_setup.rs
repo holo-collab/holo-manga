@@ -4,7 +4,7 @@
 use super::ui_auto_backup::percent_decode;
 use super::*;
 
-pub const OFFICIAL_LIST: &str = "https://raw.githubusercontent.com/holo-collab/holo-ext-convert/repo/index.json";
+pub const OFFICIAL_LIST: &str = "https://raw.githubusercontent.com/holo-collab/holo-ext-convert-js/repo/index.json";
 pub const OFFICIAL_LIST_LABEL: &str = "Add official list";
 
 /// How a pasted extension list is getting on.
