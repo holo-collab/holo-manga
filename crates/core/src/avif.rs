@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
 
-const EAGAIN_CODE: i32 = -(libc::EAGAIN as i32);
+const EAGAIN_CODE: i32 = -(rav1d::Rav1dError::TryAgain as u8 as i32);
 
 /// Returns `true` when `bytes` starts with an ISOBMFF `ftyp` box carrying an `avif`/`avis` brand.
 pub fn is_avif(bytes: &[u8]) -> bool {
