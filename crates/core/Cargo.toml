@@ -22,7 +22,6 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
-rav1d = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.0", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 argon2 = "0.5"
 base64 = "0.22"
 chacha20poly1305 = "0.10"
@@ -32,6 +31,9 @@ ed25519-dalek = { version = "2", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(not(target_arch = "arm"))'.dependencies]
+rav1d = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.0", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 
 [build-dependencies]
 serde_json = "1"

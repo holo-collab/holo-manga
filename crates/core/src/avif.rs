@@ -1,23 +1,6 @@
 //! Pure-Rust AVIF decoding (`rav1d`) and unified image format sniff/decode helpers.
 
 use image::{DynamicImage, ImageFormat, RgbaImage};
-use rav1d::include::dav1d::data::Dav1dData;
-use rav1d::include::dav1d::dav1d::{Dav1dContext, Dav1dSettings};
-use rav1d::include::dav1d::headers::{
-    DAV1D_COLOR_PRI_BT2020, DAV1D_MC_BT601, DAV1D_MC_BT709, DAV1D_MC_BT2020_NCL, DAV1D_MC_IDENTITY,
-    DAV1D_MC_SMPTE240, DAV1D_PIXEL_LAYOUT_I400, DAV1D_PIXEL_LAYOUT_I420, DAV1D_PIXEL_LAYOUT_I422,
-    DAV1D_PIXEL_LAYOUT_I444,
-};
-use rav1d::include::dav1d::picture::Dav1dPicture;
-use rav1d::src::lib::{
-    dav1d_close, dav1d_data_create, dav1d_data_unref, dav1d_default_settings, dav1d_get_picture,
-    dav1d_open, dav1d_picture_unref, dav1d_send_data,
-};
-use std::collections::HashMap;
-use std::mem::MaybeUninit;
-use std::ptr::NonNull;
-
-const EAGAIN_CODE: i32 = -(rav1d::Rav1dError::TryAgain as u8 as i32);
 
 /// Returns `true` when `bytes` starts with an ISOBMFF `ftyp` box carrying an `avif`/`avis` brand.
 pub fn is_avif(bytes: &[u8]) -> bool {
@@ -69,6 +52,27 @@ pub fn decode_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let img = image::load_from_memory(bytes).map_err(|e| format!("Couldn't read the picture: {e}"))?.to_rgba8();
     Ok((img.width(), img.height(), img.into_raw()))
 }
+
+#[cfg(not(target_arch = "arm"))]
+mod dec {
+    use super::{is_avif, DynamicImage, RgbaImage};
+    use rav1d::include::dav1d::data::Dav1dData;
+    use rav1d::include::dav1d::dav1d::{Dav1dContext, Dav1dSettings};
+    use rav1d::include::dav1d::headers::{
+        DAV1D_COLOR_PRI_BT2020, DAV1D_MC_BT601, DAV1D_MC_BT709, DAV1D_MC_BT2020_NCL,
+        DAV1D_MC_IDENTITY, DAV1D_MC_SMPTE240, DAV1D_PIXEL_LAYOUT_I400, DAV1D_PIXEL_LAYOUT_I420,
+        DAV1D_PIXEL_LAYOUT_I422, DAV1D_PIXEL_LAYOUT_I444,
+    };
+    use rav1d::include::dav1d::picture::Dav1dPicture;
+    use rav1d::src::lib::{
+        dav1d_close, dav1d_data_create, dav1d_data_unref, dav1d_default_settings,
+        dav1d_get_picture, dav1d_open, dav1d_picture_unref, dav1d_send_data,
+    };
+    use std::collections::HashMap;
+    use std::mem::MaybeUninit;
+    use std::ptr::NonNull;
+
+    const EAGAIN_CODE: i32 = -(rav1d::Rav1dError::TryAgain as u8 as i32);
 
 #[derive(Clone, Copy)]
 struct BoxSlice<'a> {
@@ -689,8 +693,7 @@ fn transform_rgba(w: u32, h: u32, rgba: Vec<u8>, irot: u8, imir: Option<u8>) -> 
     (out.width(), out.height(), out.into_raw())
 }
 
-/// Decodes a single-frame or grid AVIF image into `(width, height, rgba8)`.
-pub fn decode_avif(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+pub(super) fn decode_avif_impl(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     if !is_avif(bytes) {
         return Err("not an AVIF file".into());
     }
@@ -698,6 +701,22 @@ pub fn decode_avif(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let id = meta.primary_id;
     let (w, h, rgba) = decode_single(&meta, bytes, id)?;
     Ok(transform_rgba(w, h, rgba, meta.item_irot(id), meta.item_imir(id)))
+}
+}
+
+/// Decodes a single-frame or grid AVIF image into `(width, height, rgba8)`.
+pub fn decode_avif(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    #[cfg(not(target_arch = "arm"))]
+    {
+        dec::decode_avif_impl(bytes)
+    }
+    #[cfg(target_arch = "arm")]
+    {
+        if !is_avif(bytes) {
+            return Err("not an AVIF file".into());
+        }
+        Err("AVIF decoding is not supported on 32-bit ARM".into())
+    }
 }
 
 #[cfg(test)]
