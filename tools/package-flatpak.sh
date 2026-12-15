@@ -5,7 +5,7 @@
 #   tools/package-flatpak.sh -> dist/holo-manga-x86_64.flatpak
 #
 # Run tools/bundle-desktop.sh linux first. Requires flatpak, flatpak-builder, and
-# org.gnome.Platform//48 + org.gnome.Sdk//48 installed from Flathub (--user).
+# org.gnome.Platform//50 + org.gnome.Sdk//50 installed from Flathub (--user).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 bin=$root/dist/holo-manga-linux-x64
@@ -61,7 +61,7 @@ cat > "$work/$appid.json" <<EOF
 {
   "app-id": "$appid",
   "runtime": "org.gnome.Platform",
-  "runtime-version": "48",
+  "runtime-version": "50",
   "sdk": "org.gnome.Sdk",
   "command": "holo-manga",
   "finish-args": [
@@ -122,6 +122,13 @@ cat > "$work/$appid.json" <<EOF
           "url": "https://github.com/Dav1dde/glad/archive/refs/tags/v2.0.8.tar.gz",
           "sha256": "44f06f9195427c7017f5028d0894f57eb216b0a8f7c4eda7ce883732aeb2d0fc",
           "dest": "3rdparty/glad"
+        },
+        {
+          "type": "shell",
+          "commands": [
+            "sed -i 's/VkXML(ET.parse(xmlfile))/VkXML(ET.parse(xmlfile).getroot())/' src/vulkan/utils_gen.py",
+            "grep -q 'ET.parse(xmlfile).getroot()' src/vulkan/utils_gen.py"
+          ]
         }
       ]
     },
