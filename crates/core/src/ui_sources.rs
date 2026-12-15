@@ -613,6 +613,13 @@ impl AppState {
         (2.0 * super::glass_parts::PAGE_TOP_DP + super::glass_parts::SEG_H_DP) * self.density
     }
 
+    /// The page colour behind the pinned feed bar, from the header to the grid, when there is no frosted
+    /// glass: covers scrolled under the bar would otherwise show in the strips around its track.
+    pub fn browse_bar_backing(&self) -> Option<Rect> {
+        let frosted = self.settings.frosted_glass && self.shown_look() == Look::Modern;
+        (!frosted).then(|| Rect::new(self.content_left(), self.header_bottom(), self.content_width(), self.browse_bar_h()))
+    }
+
     /// One full-width segmented track for feeds and the Filter action.
     pub fn browse_bar_parts(&self) -> (Rect, Rect, Rect) {
         let d = self.density;

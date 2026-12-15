@@ -658,3 +658,23 @@ fn a_multi_language_extension_shows_whenever_a_language_is_ticked() {
     assert!(names.contains(&"MangaDex".to_string()));
     assert!(!names.contains(&"Other".to_string()), "a language that is not ticked stays out: {names:?}");
 }
+
+/// Without frosted glass (Classic, or the switch off) the pinned feed bar has nothing behind it but
+/// the page: covers scrolled under it must not show in the strips above and below its track. With
+/// glass the covers pass behind the frosted track on purpose.
+#[test]
+fn the_pinned_feed_bar_hides_the_covers_around_its_track_unless_glass_is_on() {
+    for (look, glass, backed) in [(Look::Classic, true, true), (Look::Modern, false, true), (Look::Modern, true, false)] {
+        let (_db, mut st) = browse(look);
+        st.settings.frosted_glass = glass;
+        open_dex(&mut st);
+        let band = st.browse_bar_backing();
+        assert_eq!(band.is_some(), backed, "{look:?}, glass {glass}");
+        if let Some(b) = band {
+            let (popular, _, filter) = st.browse_bar_parts();
+            let hb = st.header_bottom();
+            assert!(b.y <= hb + 0.5 && b.y + b.h >= popular.y + popular.h + (popular.y - hb) - 0.5, "from the header to the grid: {b:?}");
+            assert!(b.x <= popular.x && b.x + b.w >= filter.x + filter.w, "across the whole track: {b:?}");
+        }
+    }
+}

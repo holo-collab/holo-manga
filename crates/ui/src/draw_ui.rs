@@ -3736,6 +3736,9 @@ fn draw_source_browse_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
         None
     };
     if pal.round {
+        if let Some(band) = st.browse_bar_backing() {
+            batch.rect(band, Rgba::hex(bg(st)), 0.0);
+        }
         let track_w = (filters.x + filters.w - popular.x).max(1.0);
         let n = if supported { 3 } else { 2 };
         let seg = gp::segmented(popular.x, popular.y, track_w, n, d);
