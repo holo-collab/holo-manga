@@ -289,7 +289,7 @@ fn check_rendered_step2_shapes(shapes: &[Shape]) -> Vec<String> {
             // 1. Player failure card & slow-source card
             for (tag, err_text) in [
                 ("player-error", "This computer's video player can't show this video's format."),
-                ("player-slow", manga_core::player::STALL_TEXT),
+                ("player-slow", "The site stopped answering this video"),
             ] {
                 let (_db, mut st) = modal_sample(ModalKind::Versions, setup);
                 st.jump_open = false;

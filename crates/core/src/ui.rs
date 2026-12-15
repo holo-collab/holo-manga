@@ -8135,44 +8135,12 @@ impl AppState {
     /// true when it moved (draw the page again). Its own clock moves by exactly one step, so it
     /// turns at the same speed as when frames step it, and the whole page is drawn eight times a
     /// second (two under Reduce motion) instead of at every refresh.
-    /// A player that waits with nothing new (the list of videos, the stream's first bytes, a stall at
-    /// one place) for `STALL_MS` stops waiting and says so; Try again and Back are on that card.
-    /// Returns true when the screen changed.
-    pub fn player_watch(&mut self, now_ms: u64) -> bool {
-        let Some(p) = self.player.as_mut() else { return false };
-        let waiting = p.error.is_none() && (p.loading || (p.started && p.buffering));
-        if !waiting {
-            p.wait_since = None;
-            return false;
-        }
-        let (since, at) = *p.wait_since.get_or_insert((now_ms, p.position_ms));
-        if at != p.position_ms {
-            p.wait_since = Some((now_ms, p.position_ms));
-            return false;
-        }
-        if now_ms.saturating_sub(since) < crate::player::STALL_MS {
-            return false;
-        }
-        p.error = Some(crate::player::STALL_TEXT.to_string());
-        p.osd_visible = true;
-        p.loading = false;
-        p.buffering = false;
-        p.playing = false;
-        p.wait_since = None;
-        if self.converted_extensions {
-            log::info!("video: source wait expired; slow-source card shown");
-        }
-        self.needs_redraw = true;
-        true
-    }
-
     pub fn tick_indicator(&mut self, now_ms: u64) -> bool {
         if self.screen == Screen::Main(MainTab::Browse) && self.browse_subtab == BrowseSubTab::Extensions {
             self.refresh_repo_lists(Self::repo_now(), false);
         }
         let pages_changed = self.reader_page_watch(now_ms);
-        let stalled = self.player_watch(now_ms);
-        if stalled || pages_changed {
+        if pages_changed {
             return true;
         }
         if !self.indicator_drawn || self.needs_scroll_frame() {

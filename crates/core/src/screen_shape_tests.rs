@@ -319,7 +319,7 @@ fn check_step2_shapes<'a>(shapes: impl Iterator<Item = &'a Shape>) -> Vec<String
             // 1. Player failure card & slow-source card (with OSD controls visible)
             for (tag, err_text) in [
                 ("player-error", "This computer's video player can't show this video's format."),
-                ("player-slow", crate::player::STALL_TEXT),
+                ("player-slow", "The site stopped answering this video"),
             ] {
                 let (_db, mut st) = modal_sample(ModalKind::Versions, setup);
                 st.jump_open = false;

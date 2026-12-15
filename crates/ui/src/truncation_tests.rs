@@ -593,7 +593,7 @@ fn run_english_sweep(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, map: &mut 
                 record_truncations(map, r, "Player:ErrorCard", s, look, dark, &t);
 
                 if let Some(p) = st.player.as_mut() {
-                    p.error = Some(manga_core::player::STALL_TEXT.into());
+                    p.error = Some("The site stopped answering this video".into());
                 }
                 let t = collect_text(gl, r, pages, &mut st);
                 record_truncations(map, r, "Player:SlowCard", s, look, dark, &t);
