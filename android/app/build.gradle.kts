@@ -80,14 +80,18 @@ android {
             dimension = "tier"
             applicationIdSuffix = ".lite"
             versionNameSuffix = "-lite"
-            minSdk = 23
+            // Android 7 and newer: on 6 the build moves functions out of library interfaces (coroutines' Job.cancel),
+            // and the extensions, built for newer phones, call them where they were.
+            minSdk = 24
             ndk { abiFilters += "arm64-v8a" }
         }
         create("liteArmv7") {
             dimension = "tier"
             applicationIdSuffix = ".lite"
             versionNameSuffix = "-lite"
-            minSdk = 23
+            // Android 7 and newer: on 6 the build moves functions out of library interfaces (coroutines' Job.cancel),
+            // and the extensions, built for newer phones, call them where they were.
+            minSdk = 24
             ndk { abiFilters += "armeabi-v7a" }
         }
     }
