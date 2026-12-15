@@ -62,6 +62,9 @@ const ADD_H: f32 = 56.0;
 /// Each extra line of language chips when a site shows them all.
 const CHIP_LINE: f32 = 26.0;
 
+/// How far the feed bar's backing reaches up under the header, in pixels.
+const BAR_BACKING_OVERLAP_PX: f32 = 2.0;
+
 impl AppState {
     /// The shown sources grouped by site (same name), in list order.
     fn source_sites(&self) -> Vec<Vec<i64>> {
@@ -614,10 +617,16 @@ impl AppState {
     }
 
     /// The page colour behind the pinned feed bar, from the header to the grid, when there is no frosted
-    /// glass: covers scrolled under the bar would otherwise show in the strips around its track.
+    /// glass: covers scrolled under the bar would otherwise show in the strips around its track. It
+    /// starts a little above the header's end: where that end falls inside a pixel (a screen scale of
+    /// one and a quarter does), the header and this band would each cover part of that pixel and let the
+    /// cover behind it show as a thin line.
     pub fn browse_bar_backing(&self) -> Option<Rect> {
         let frosted = self.settings.frosted_glass && self.shown_look() == Look::Modern;
-        (!frosted).then(|| Rect::new(self.content_left(), self.header_bottom(), self.content_width(), self.browse_bar_h()))
+        (!frosted).then(|| {
+            let hb = self.header_bottom();
+            Rect::new(self.content_left(), hb - BAR_BACKING_OVERLAP_PX, self.content_width(), self.browse_bar_h() + BAR_BACKING_OVERLAP_PX)
+        })
     }
 
     /// One full-width segmented track for feeds and the Filter action.

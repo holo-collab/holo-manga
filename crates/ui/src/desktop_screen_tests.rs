@@ -636,3 +636,66 @@ fn with_frosted_glass_off_the_big_title_goes_up_with_the_page() {
         }
     }
 }
+
+/// An opened source on a computer's window, scrolled, at the screen scales real laptops use (the
+/// Alienware runs at one and a half): above and below the feed bar's track only the page colour
+/// shows, never a strip of a cover (Modern with Frosted glass shows the page blurred behind the bar instead).
+#[test]
+fn no_cover_shows_around_the_feed_bar_of_an_opened_source_at_any_screen_scale() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for look in [Look::Classic, Look::Modern] {
+        for frosted in [true, false] {
+            for scale in [1.0f32, 1.25, 1.5, 2.0] {
+                let (_db, mut st) = pg::browse_state(true, look, false);
+                st.settings.frosted_glass = frosted;
+                st.sources[0].supports_latest = true;
+                let s0 = st.sources[0].clone();
+                st.open_source_with_feed(s0, manga_core::ui::BrowseFeed::Popular);
+                st.browse_items = pg::items(0, 60);
+                st.browse_loading = false;
+                pg::paint_items(&gl, &mut r, &st.browse_items.clone(), 0);
+                st.desktop = true;
+                st.density = scale;
+                st.height = 800.0 * scale;
+                st.top_ins = 0.0;
+                st.bot_ins = 0.0;
+                st.set_window_width(1280.0 * scale);
+                let _ = shot(&gl, &mut r, &mut pages, &mut st);
+                st.scroll_y = 400.0 * scale;
+                let px = shot(&gl, &mut r, &mut pages, &mut st);
+                let tag = format!("{look:?} frosted={frosted} scale={scale}");
+                assert!(st.scroll_y > 100.0, "{tag}: the list scrolled");
+                if st.browse_bar_backing().is_none() {
+                    // Modern with Frosted glass: the bar is meant to show the page blurred behind it.
+                    continue;
+                }
+                let page = crate::draw_ui::bg(&st);
+                let want = [(page >> 16) as i32, (page >> 8 & 0xFF) as i32, (page & 0xFF) as i32];
+                let w = st.window_w() as usize;
+                let (_, _, filter) = st.browse_bar_parts();
+                let track_top = filter.y;
+                let track_bottom = filter.y + filter.h;
+                let grid_top = st.header_bottom() + st.browse_bar_h();
+                // The middle of the page, clear of the header's Back button and buttons.
+                let x0 = (st.frame_shift() + st.content_left() + st.content_width() * 0.42) as usize;
+                let x1 = (st.frame_shift() + st.content_left() + st.content_width() * 0.58) as usize;
+                let mut leaks = Vec::new();
+                for (y0, y1, where_) in [(0.0, track_top - 1.0, "above the track"), (track_bottom + 1.0, grid_top - 1.0, "below the track")] {
+                    for y in (y0.ceil() as usize)..(y1.floor() as usize) {
+                        for x in x0..x1 {
+                            let p = &px[(y * w + x) * 4..(y * w + x) * 4 + 3];
+                            if (0..3).any(|c| (p[c] as i32 - want[c]).abs() > 3) {
+                                leaks.push(format!("{where_}: row {y} column {x} is {p:?}, page colour is {want:?}"));
+                                break;
+                            }
+                        }
+                    }
+                }
+                assert!(leaks.is_empty(), "{tag}: {} rows show something: {:?}", leaks.len(), &leaks[..leaks.len().min(3)]);
+            }
+        }
+    }
+}

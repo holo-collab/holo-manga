@@ -673,7 +673,9 @@ fn the_pinned_feed_bar_hides_the_covers_around_its_track_unless_glass_is_on() {
         if let Some(b) = band {
             let (popular, _, filter) = st.browse_bar_parts();
             let hb = st.header_bottom();
-            assert!(b.y <= hb + 0.5 && b.y + b.h >= popular.y + popular.h + (popular.y - hb) - 0.5, "from the header to the grid: {b:?}");
+            assert!(b.y < hb, "it reaches up under the header's end, so a header ending inside a pixel leaves no seam: {b:?}");
+            assert!((b.y + b.h - (hb + st.browse_bar_h())).abs() < 0.01, "and ends where the grid begins: {b:?}");
+            assert!(b.y + b.h >= popular.y + popular.h + (popular.y - hb) - 0.5, "below the whole track: {b:?}");
             assert!(b.x <= popular.x && b.x + b.w >= filter.x + filter.w, "across the whole track: {b:?}");
         }
     }
