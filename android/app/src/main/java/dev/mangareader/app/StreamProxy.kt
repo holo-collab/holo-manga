@@ -40,6 +40,8 @@ class StreamProxy(
         var aheadUrl: String? = null
         var index: Map<String, Int> = emptyMap()
         var pieceType = "video/mp2t"
+        /** The read-ahead folder's name, so the other streams of the same playback keep their own. */
+        var aheadDir: String? = null
     }
 
     private val sessions = ConcurrentHashMap<String, Session>()
@@ -131,7 +133,7 @@ class StreamProxy(
 
     /**
      * Starts fetching a stream's pieces ahead of the player, into one folder per stream
-     * (the last stream's folder stays, so reopening it is instant; any older one goes).
+     * (the open streams' folders stay, so reopening is instant; any older one goes).
      */
     private fun startReadAhead(s: Session, upstream: String, text: String, base: String) {
         val root = readAheadRoot ?: return
@@ -147,12 +149,15 @@ class StreamProxy(
                 return
             }
             val name = Integer.toHexString(upstream.hashCode()) + "-" + list.size
-            root.listFiles()?.filter { it.name != name }?.forEach { it.deleteRecursively() }
+            // Folders of streams still open stay: the picture and its separate sound read ahead side by side.
+            val inUse = sessions.values.mapNotNull { it.aheadDir }.toSet() + name
+            root.listFiles()?.filter { it.name !in inUse }?.forEach { it.deleteRecursively() }
             s.ahead?.close()
             val t0 = android.os.SystemClock.elapsedRealtime()
             s.index = list.withIndex().associate { (i, p) -> p.first to i }
             s.pieceType = if (text.contains("#EXT-X-MAP")) "video/mp4" else "video/mp2t"
             s.aheadUrl = upstream
+            s.aheadDir = name
             s.ahead = ReadAhead(File(root, name), list.size, fetch = { i -> fetchPiece(list[i].first, list[i].second, s) },
                 onCaughtUp = { n -> Log.i(TAG, "read-ahead caught up: $n of ${list.size} pieces stored, ${android.os.SystemClock.elapsedRealtime() - t0} ms after start") })
         }
