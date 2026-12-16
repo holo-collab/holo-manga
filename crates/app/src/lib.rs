@@ -1339,6 +1339,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::LockPrivateLibrary => {
                     if let Some(d) = db.as_ref() {
                         state.lock_private_library(d);
+                        state.close_lan_qr_if_listening(d);
                         if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
                             if state.reader.is_none() {
                                 pp.clear_all(g.gl());

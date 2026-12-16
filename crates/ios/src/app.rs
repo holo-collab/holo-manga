@@ -383,9 +383,12 @@ pub fn background() {
         app.state.on_closing(&app.db);
         app.awake_set = false;
         log::info!("video: background progress saved and brightness restored");
-        // As on Android, leaving the app locks the private library again.
+        // As on Android, leaving the app locks the private library again and closes any open Wi-Fi import port.
         if app.state.private_unlocked {
             app.state.lock_private_library(&app.db);
+        }
+        if app.state.close_lan_qr_if_listening(&app.db) {
+            app.state.cmds.retain(|c| !crate::sync::handle(c));
         }
         // Downloads and a library check go on for the few seconds the system allows.
         if app.state.long_work_running() {

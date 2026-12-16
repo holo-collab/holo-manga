@@ -1124,3 +1124,32 @@ fn ios_to_android_sync_marks_js_repo_incompatible_prompts_add_repo_and_auto_inst
     assert_eq!(installs, vec!["eu.kanade.tachiyomi.extension.all.mangadex"]);
     assert!(st_rx.lan_pending_sources.is_empty());
 }
+
+#[test]
+fn close_lan_qr_if_listening_closes_waiting_modal_and_keeps_done_modal() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.load_from_db(&db);
+    st.take_cmds();
+
+    assert!(!st.close_lan_qr_if_listening(&db));
+
+    st.open_lan_qr_receive();
+    assert!(st.lan_qr.is_some());
+    assert!(st.close_lan_qr_if_listening(&db));
+    assert!(st.lan_qr.is_none());
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Sync(holo_sync_client::Job::LanReceiveStop))));
+
+    st.open_lan_qr_receive();
+    if let Some(q) = st.lan_qr.as_mut() {
+        q.phase = ui_sync::LanQrPhase::Done {
+            titles: 3,
+            history: 1,
+            repos: 0,
+            installing: 0,
+        };
+    }
+    st.take_cmds();
+    assert!(!st.close_lan_qr_if_listening(&db));
+    assert!(st.lan_qr.is_some());
+}

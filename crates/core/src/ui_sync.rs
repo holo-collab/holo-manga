@@ -720,6 +720,20 @@ impl AppState {
         self.cmds.push(AppCmd::Sync(Job::LanReceiveStart));
     }
 
+    /// Closes the QR receiver modal if currently listening, stopping the listener and keeping Done states visible.
+    pub fn close_lan_qr_if_listening(&mut self, db: &MangaDb) -> bool {
+        if self
+            .lan_qr
+            .as_ref()
+            .is_some_and(|q| matches!(q.phase, LanQrPhase::Starting | LanQrPhase::Waiting))
+        {
+            self.close_lan_qr_receive(db);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Closes the QR receiver modal, stopping the listener if still active, and finishes setup if completed there.
     pub fn close_lan_qr_receive(&mut self, db: &MangaDb) {
         let Some(prev) = self.lan_qr.take() else { return };
