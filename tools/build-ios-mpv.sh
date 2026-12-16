@@ -88,7 +88,7 @@ c = '$CC'
 cpp = '$CXX'
 ar = '$AR'
 strip = '$STRIP'
-pkgconfig = '$TOOLS/bin/pkg-config'
+pkg-config = '$TOOLS/bin/pkg-config'
 
 [built-in options]
 c_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=$IOS_MIN', '-Os', '-ffunction-sections', '-fdata-sections', '-fPIC']
@@ -97,7 +97,6 @@ c_link_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=$I
 cpp_link_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=$IOS_MIN']
 
 [properties]
-sys_root = '$SDK'
 pkg_config_libdir = '$PREFIX/lib/pkgconfig'
 
 [host_machine]
