@@ -11,10 +11,14 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-/// How much is asked of the server at a time. A long video is fetched piece by piece, in order.
+/// Maximum upstream range request size. Fast CDNs ramp up to this; slow/throttled MP4 CDNs
+/// stay near `FIRST_CHUNK`..`MIN_CHUNK` so FFmpeg's 15s read timeout never fires waiting for 8 MiB.
 const CHUNK: u64 = 8 << 20;
+const FIRST_CHUNK: u64 = 256 << 10;
+const MIN_CHUNK: u64 = 128 << 10;
+const TARGET_CHUNK_MS: u64 = 2_500;
 const MAX_SESSIONS: usize = 6;
 const MAX_REDIRECTS: usize = 6;
 const MAX_PLAYLIST: usize = 4 << 20;
@@ -112,6 +116,11 @@ fn local_url(port: u16, id: &str, url: &str) -> String {
     format!("http://127.0.0.1:{port}/{id}/{}/{}", hex(url), tail(url))
 }
 
+fn local_base_url(port: u16, id: &str, base_dir: &str) -> String {
+    let dir = if base_dir.ends_with('/') { base_dir.to_string() } else { format!("{base_dir}/") };
+    format!("http://127.0.0.1:{port}/b/{id}/{}/", hex(&dir))
+}
+
 /// `base` followed by `reference`, as a browser would read a link in a page at `base`.
 fn resolve(base: &str, reference: &str) -> String {
     let r = reference.trim();
@@ -192,6 +201,124 @@ fn rewrite_playlist(text: &str, base: &str, to_local: &dyn Fn(&str) -> String) -
 fn is_playlist(body: &[u8]) -> bool {
     let b = body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body);
     b.starts_with(b"#EXTM3U")
+}
+
+fn is_dash_mpd(body: &[u8]) -> bool {
+    let b = body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body);
+    let head_len = b.len().min(1024);
+    let head = String::from_utf8_lossy(&b[..head_len]);
+    let trimmed = head.trim_start();
+    trimmed.starts_with("<MPD") || (trimmed.starts_with("<?xml") && trimmed.contains("<MPD"))
+}
+
+fn xml_unescape_url(s: &str) -> String {
+    s.replace("&amp;", "&")
+}
+
+fn rewrite_abs_dash_url(raw_xml_url: &str, manifest_base: &str, to_base: &dyn Fn(&str) -> String, to_local: &dyn Fn(&str) -> String) -> Option<String> {
+    let trimmed = raw_xml_url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://") || trimmed.starts_with("//")) {
+        return None;
+    }
+    let resolved = resolve(manifest_base, &xml_unescape_url(trimmed));
+    // If the URL contains DASH template placeholders ($Number$, $Time$, etc.), split at the last `/`
+    // before any `$` or `?` so FFmpeg's DASH demuxer still expands templates cleanly against `/b/...`.
+    if resolved.contains('$') {
+        let stop = resolved.find(['$', '?']).unwrap_or(resolved.len());
+        let split = resolved[..stop].rfind('/').map_or(stop, |i| i + 1);
+        let prefix = &resolved[..split];
+        let suffix = &resolved[split..];
+        let escaped_suffix = suffix.replace('&', "&amp;");
+        return Some(format!("{}{}", to_base(prefix), escaped_suffix));
+    }
+    if resolved.ends_with('/') {
+        Some(to_base(&resolved))
+    } else {
+        Some(to_local(&resolved))
+    }
+}
+
+/// Rewrites an MPEG-DASH `.mpd` manifest so every segment request flows back through the relay
+/// with the session's headers and HTTP/2 transport (supporting relative templates, nested `<BaseURL>`,
+/// and absolute segment/base URLs).
+fn rewrite_mpd(text: &str, manifest_url: &str, to_base: &dyn Fn(&str) -> String, to_local: &dyn Fn(&str) -> String) -> String {
+    let manifest_base = resolve(manifest_url, "./");
+    let src = text.trim_start_matches('\u{feff}');
+
+    // 1. Rewrite any absolute `<BaseURL>...</BaseURL>` elements (relative ones resolve via root BaseURL).
+    let mut pass1 = String::with_capacity(src.len() + 256);
+    let mut rest = src;
+    while let Some(open) = rest.find("<BaseURL") {
+        pass1.push_str(&rest[..open]);
+        let after_open = &rest[open..];
+        let Some(gt) = after_open.find('>') else {
+            pass1.push_str(after_open);
+            rest = "";
+            break;
+        };
+        let tag_head = &after_open[..=gt];
+        let after_gt = &after_open[gt + 1..];
+        let Some(close) = after_gt.find("</BaseURL>") else {
+            pass1.push_str(after_open);
+            rest = "";
+            break;
+        };
+        let inner_val = &after_gt[..close];
+        pass1.push_str(tag_head);
+        if let Some(rewritten) = rewrite_abs_dash_url(inner_val, &manifest_base, to_base, to_local) {
+            pass1.push_str(&rewritten);
+        } else {
+            pass1.push_str(inner_val);
+        }
+        pass1.push_str("</BaseURL>");
+        rest = &after_gt[close + "</BaseURL>".len()..];
+    }
+    pass1.push_str(rest);
+
+    // 2. Rewrite any absolute `initialization="..."`, `media="..."`, `sourceURL="..."` attributes.
+    let mut pass2 = pass1;
+    for attr in ["initialization=\"", "media=\"", "sourceURL=\""] {
+        let mut next = String::with_capacity(pass2.len() + 128);
+        let mut cur = pass2.as_str();
+        while let Some(i) = cur.find(attr) {
+            let (head, tail) = cur.split_at(i + attr.len());
+            next.push_str(head);
+            match tail.find('"') {
+                Some(end) => {
+                    let val = &tail[..end];
+                    if let Some(rewritten) = rewrite_abs_dash_url(val, &manifest_base, to_base, to_local) {
+                        next.push_str(&rewritten);
+                    } else {
+                        next.push_str(val);
+                    }
+                    cur = &tail[end..];
+                }
+                None => {
+                    cur = tail;
+                    break;
+                }
+            }
+        }
+        next.push_str(cur);
+        pass2 = next;
+    }
+
+    // 3. Inject a root `<BaseURL>` pointing to the manifest's directory via `/b/...` if `<MPD>`
+    // does not already have a top-level absolute `<BaseURL>` before the first `<Period`.
+    if let Some(mpd_pos) = pass2.find("<MPD")
+        && let Some(gt_rel) = pass2[mpd_pos..].find('>')
+    {
+        let insert_at = mpd_pos + gt_rel + 1;
+        let before_period = pass2[insert_at..]
+            .find("<Period")
+            .map_or(&pass2[insert_at..], |p| &pass2[insert_at..insert_at + p]);
+        let has_top_local_base = before_period.contains("<BaseURL") && before_period.contains("http://127.0.0.1:");
+        if !has_top_local_base {
+            let root_base = format!("<BaseURL>{}</BaseURL>", to_base(&manifest_base));
+            pass2.insert_str(insert_at, &root_base);
+        }
+    }
+    pass2
 }
 
 /// What the player asked for with `Range: bytes=a-b`: where to start and, when it said, the last byte.
@@ -298,21 +425,43 @@ fn serve(inner: &Inner, mut s: TcpStream) -> std::io::Result<()> {
     if method != "GET" && method != "HEAD" {
         return text(&mut s, 400, "GET only");
     }
-    let mut seg = target.trim_start_matches('/').split('/');
-    let (id, enc) = (seg.next().unwrap_or(""), seg.next().unwrap_or(""));
+    let raw_path = target.trim_start_matches('/');
+    let (id, url) = if let Some(after_b) = raw_path.strip_prefix("b/") {
+        let mut parts = after_b.splitn(3, '/');
+        let id = parts.next().unwrap_or("");
+        let enc_base = parts.next().unwrap_or("");
+        let rel = parts.next().unwrap_or("");
+        let Some(base) = unhex(enc_base) else {
+            return text(&mut s, 404, "unknown video");
+        };
+        let resolved = if rel.is_empty() { base } else { resolve(&base, rel) };
+        (id, resolved)
+    } else {
+        let mut seg = raw_path.split('/');
+        let (id, enc) = (seg.next().unwrap_or(""), seg.next().unwrap_or(""));
+        let Some(u) = unhex(enc) else {
+            return text(&mut s, 404, "unknown video");
+        };
+        (id, u)
+    };
     let session = inner.sessions.lock().unwrap().headers.get(id).cloned();
-    let (Some(session), Some(url)) = (session, unhex(enc)) else {
+    let Some(session) = session else {
         return text(&mut s, 404, "unknown video");
     };
     let send_body = method == "GET";
     let to_local = |u: &str| local_url(inner.port, id, u);
+    let to_base = |u: &str| local_base_url(inner.port, id, u);
 
     let (start, wanted_end) = range.unwrap_or((0, None));
-    let first_end = wanted_end.map_or(start + inner.chunk - 1, |e| e.min(start + inner.chunk - 1));
-    let first = match fetch(inner, &url, &session, Some((start, Some(first_end)))) {
+    let first_cap = inner.chunk.min(FIRST_CHUNK).max(1);
+    let min_cap = inner.chunk.min(MIN_CHUNK).max(1);
+    let first_end = wanted_end.map_or(start + first_cap - 1, |e| e.min(start + first_cap - 1));
+    let t0 = Instant::now();
+    let mut first = match fetch(inner, &url, &session, Some((start, Some(first_end)))) {
         Ok(a) => a,
         Err(e) => return text(&mut s, 502, &e),
     };
+    let first_ms = t0.elapsed().as_millis().max(1) as u64;
     let ctype = header(&first.headers, "content-type").unwrap_or("application/octet-stream").to_string();
 
     if !(200..300).contains(&first.status) {
@@ -320,11 +469,37 @@ fn serve(inner: &Inner, mut s: TcpStream) -> std::io::Result<()> {
         return respond(&mut s, first.status, &h, &first.body, send_body);
     }
 
-    // Playlists are small and whole: rewritten and answered in one piece.
-    if start == 0 && is_playlist(&first.body) && first.body.len() <= MAX_PLAYLIST {
-        let text_body = rewrite_playlist(&String::from_utf8_lossy(&first.body), &first.url, &to_local);
+    // Playlists (HLS `#EXTM3U` and MPEG-DASH `.mpd`) are small and whole: if a large manifest exceeded
+    // `first_cap`, pull the remainder up to `MAX_PLAYLIST` before rewriting and answering in one piece.
+    let is_hls = start == 0 && is_playlist(&first.body);
+    let is_mpd = !is_hls && start == 0 && is_dash_mpd(&first.body);
+    if (is_hls || is_mpd) && first.body.len() <= MAX_PLAYLIST {
+        if first.status == 206 && (first.body.len() as u64) >= first_cap {
+            let total_manifest = header(&first.headers, "content-range")
+                .and_then(|v| v.rsplit('/').next())
+                .and_then(|t| t.trim().parse::<u64>().ok());
+            while (first.body.len() as u64) < total_manifest.unwrap_or(MAX_PLAYLIST as u64).min(MAX_PLAYLIST as u64) {
+                let pos = first.body.len() as u64;
+                let end = (pos + first_cap - 1).min(MAX_PLAYLIST as u64 - 1);
+                match fetch(inner, &first.url, &session, Some((pos, Some(end)))) {
+                    Ok(a) if a.status == 206 && !a.body.is_empty() => {
+                        let got = a.body.len() as u64;
+                        first.body.extend_from_slice(&a.body);
+                        if got < end + 1 - pos {
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+        }
+        let (text_body, mime) = if is_hls {
+            (rewrite_playlist(&String::from_utf8_lossy(&first.body), &first.url, &to_local), "application/vnd.apple.mpegurl")
+        } else {
+            (rewrite_mpd(&String::from_utf8_lossy(&first.body), &first.url, &to_base, &to_local), "application/dash+xml")
+        };
         let h = vec![
-            ("Content-Type".to_string(), "application/vnd.apple.mpegurl".to_string()),
+            ("Content-Type".to_string(), mime.to_string()),
             ("Content-Length".to_string(), text_body.len().to_string()),
         ];
         return respond(&mut s, 200, &h, text_body.as_bytes(), send_body);
@@ -378,6 +553,11 @@ fn serve(inner: &Inner, mut s: TcpStream) -> std::io::Result<()> {
         return Ok(());
     }
     let (mut pos, mut piece, mut asked) = (start, first.body, first_end + 1 - start);
+    let mut cur_chunk = if first_ms < 1500 {
+        (first_cap * 2).min(inner.chunk)
+    } else {
+        ((piece.len() as u64).saturating_mul(TARGET_CHUNK_MS) / first_ms).clamp(min_cap, inner.chunk)
+    };
     loop {
         // Cut to the end the player asked for.
         let keep = last.map_or(piece.len() as u64, |l| (l + 1 - pos).min(piece.len() as u64));
@@ -389,10 +569,20 @@ fn serve(inner: &Inner, mut s: TcpStream) -> std::io::Result<()> {
         if short || last.is_none_or(|l| pos > l) || keep == 0 {
             return s.flush();
         }
-        let end = last.map_or(pos + inner.chunk - 1, |l| l.min(pos + inner.chunk - 1));
+        let end = last.map_or(pos + cur_chunk - 1, |l| l.min(pos + cur_chunk - 1));
         asked = end + 1 - pos;
-        match fetch(inner, &url, &session, Some((pos, Some(end)))) {
-            Ok(a) if a.status == 206 && !a.body.is_empty() => piece = a.body,
+        let ct0 = Instant::now();
+        match fetch(inner, &first.url, &session, Some((pos, Some(end)))) {
+            Ok(a) if a.status == 206 && !a.body.is_empty() => {
+                let got = a.body.len() as u64;
+                let dt_ms = ct0.elapsed().as_millis().max(1) as u64;
+                cur_chunk = if dt_ms < 1500 {
+                    (cur_chunk * 2).min(inner.chunk)
+                } else {
+                    (got.saturating_mul(TARGET_CHUNK_MS) / dt_ms).clamp(min_cap, inner.chunk)
+                };
+                piece = a.body;
+            }
             _ => return s.flush(), // the connection ends short; the player will ask again from where it got to
         }
     }
@@ -656,5 +846,68 @@ mod tests {
             r.wrap("https://cdn.example/x.mp4", &session());
         }
         assert_eq!(get(&first, "").0, 404);
+    }
+
+    #[test]
+    fn dash_mpd_is_rewritten_and_relative_and_absolute_segments_keep_session_headers() {
+        let (r, fake) = relay(1 << 20);
+        let mpd = r#"<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static">
+  <Period>
+    <AdaptationSet mimeType="video/mp4">
+      <SegmentTemplate initialization="init-$RepresentationID$.mp4" media="chunk-$RepresentationID$-$Number$.m4s"/>
+      <Representation id="1080p" bandwidth="4000000"/>
+    </AdaptationSet>
+    <AdaptationSet mimeType="audio/mp4">
+      <SegmentTemplate initialization="https://audio.example/a/init.mp4" media="https://audio.example/a/seg-$Number$.m4s?k=1&amp;v=2"/>
+      <Representation id="jpn" bandwidth="128000"/>
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        fake.route("https://cdn.example/video/ep1/manifest.mpd", Route::Bytes(mpd.as_bytes().to_vec(), "application/dash+xml"));
+        fake.route("https://cdn.example/video/ep1/init-1080p.mp4", Route::Bytes(data(64), "video/mp4"));
+        fake.route("https://audio.example/a/seg-1.m4s?k=1&v=2", Route::Bytes(data(32), "audio/mp4"));
+
+        let local = r.wrap("https://cdn.example/video/ep1/manifest.mpd", &session());
+        let (status, h, body) = get(&local, "");
+        assert_eq!(status, 200);
+        assert_eq!(header(&h, "content-type"), Some("application/dash+xml"));
+        let xml = String::from_utf8(body).unwrap();
+        // Root <BaseURL> injected pointing through /b/<id>/<hex>/
+        let b_start = xml.find("<BaseURL>").unwrap() + "<BaseURL>".len();
+        let b_end = xml[b_start..].find("</BaseURL>").unwrap() + b_start;
+        let root_base = &xml[b_start..b_end];
+        assert!(root_base.starts_with("http://127.0.0.1:") && root_base.contains("/b/") && root_base.ends_with('/'), "{root_base}");
+
+        // Relative SegmentTemplate resolved by FFmpeg against root_base flows through /b/... with session headers.
+        let rel_init = format!("{root_base}init-1080p.mp4");
+        let (st2, _, body2) = get(&rel_init, "");
+        assert_eq!((st2, body2), (200, data(64)));
+        let sent_v = fake.requests().into_iter().find(|q| q.url.ends_with("init-1080p.mp4")).unwrap();
+        assert_eq!(header(&sent_v.headers, "referer"), Some("https://kwik.cx/e/abc"));
+
+        // Absolute media URL with $Number$ template rewritten to /b/.../seg-$Number$.m4s?k=1&amp;v=2
+        let m_pos = xml.find("media=\"http://127.0.0.1:").expect(&xml) + "media=\"".len();
+        let m_end = xml[m_pos..].find('"').unwrap() + m_pos;
+        let audio_tmpl = xml[m_pos..m_end].replace("&amp;", "&");
+        assert!(audio_tmpl.contains("/b/") && audio_tmpl.ends_with("seg-$Number$.m4s?k=1&v=2"), "{audio_tmpl}");
+        let audio_seg1 = audio_tmpl.replace("$Number$", "1");
+        let (st3, _, body3) = get(&audio_seg1, "");
+        assert_eq!((st3, body3), (200, data(32)));
+        let sent_a = fake.requests().into_iter().find(|q| q.url == "https://audio.example/a/seg-1.m4s?k=1&v=2").unwrap();
+        assert_eq!(header(&sent_a.headers, "referer"), Some("https://kwik.cx/e/abc"));
+    }
+
+    #[test]
+    fn large_default_chunk_starts_with_small_initial_probe_so_slow_mp4_cdns_do_not_timeout() {
+        let (r, fake) = relay(CHUNK);
+        let video = data((FIRST_CHUNK as usize) + 12345);
+        fake.route("https://slow.example/video.mp4", Route::Bytes(video.clone(), "video/mp4"));
+        let local = r.wrap("https://slow.example/video.mp4", &session());
+        let (status, _, body) = get(&local, "");
+        assert_eq!((status, body), (200, video));
+        let reqs = fake.requests();
+        assert!(reqs.len() >= 2, "expected small initial chunk followed by continuation");
+        assert_eq!(header(&reqs[0].headers, "range"), Some(format!("bytes=0-{}", FIRST_CHUNK - 1).as_str()));
     }
 }
