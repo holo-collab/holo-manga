@@ -8,7 +8,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object CheckRules {
     /** Page titles or words that mean a bot check is still showing (the desktop window uses the same list). */
-    private val CHECKING = listOf("just a moment", "checking your browser", "ddos-guard", "attention required", "please wait", "performing security verification", "verify you are human")
+    private val CHECKING = listOf("just a moment", "checking your browser", "ddos-guard", "attention required", "please wait", "performing security verification", "verify you are human", "browser verification", "checking that you're not a bot")
 
     /** Words that mean the site refused this device outright: no tick box, nothing to wait for. */
     private val BLOCKED = listOf("you have been blocked", "error 1020", "error 1006", "access denied")
@@ -59,6 +59,42 @@ object CheckRules {
             i++
         }
         return out.toString()
+    }
+
+    private fun hasAttrId(body: String, id: String): Boolean =
+        body.contains("id=$id>") ||
+            body.contains("id=$id ") ||
+            body.contains("id=\"$id\"") ||
+            body.contains("id='$id'")
+
+    /**
+     * Recognizes Cloudflare 403/503 responses and POWBlock challenge pages (generic across hosts).
+     */
+    fun isChallenge(
+        code: Int,
+        server: String?,
+        cfMitigated: String?,
+        path: String?,
+        contentType: String?,
+        bodyPrefix: String?,
+    ): Boolean {
+        val srv = server.orEmpty()
+        if ((code == 403 || code == 503) && (srv.contains("cloudflare", ignoreCase = true) || cfMitigated != null)) {
+            return true
+        }
+        if (code !in listOf(200, 403, 503)) return false
+        val body = bodyPrefix.orEmpty().lowercase()
+        val isHtml = contentType.isNullOrBlank() || contentType.contains("html", ignoreCase = true)
+        if (!isHtml) return false
+        if (path.orEmpty().contains("/edge/challenge", ignoreCase = true) && (body.contains("<html") || body.contains("<!doctype html"))) {
+            return true
+        }
+        val html = body.contains("<html") || body.contains("<!doctype html")
+        if (!html || !body.contains("<script")) return false
+        return body.contains("github.com/8protons/powblock") ||
+            (body.contains("challenge-assets/challenge.js") && body.contains("browser verification")) ||
+            (body.contains("powblock") && body.contains("browser verification")) ||
+            (body.contains("browser verification") && body.contains("not a bot") && hasAttrId(body, "c") && hasAttrId(body, "d"))
     }
 
     /** The words the app's Browse page turns into its "Site is blocking the app" card. */

@@ -62,6 +62,9 @@ const ADD_H: f32 = 56.0;
 /// Each extra line of language chips when a site shows them all.
 const CHIP_LINE: f32 = 26.0;
 
+/// How far the feed bar's backing reaches up under the header, in pixels.
+const BAR_BACKING_OVERLAP_PX: f32 = 2.0;
+
 impl AppState {
     /// The shown sources grouped by site (same name), in list order.
     fn source_sites(&self) -> Vec<Vec<i64>> {
@@ -76,7 +79,7 @@ impl AppState {
         sites.into_iter().map(|(_, ids)| ids).collect()
     }
 
-    fn source_by_id(&self, id: i64) -> Option<&SourceInfo> {
+    pub fn source_by_id(&self, id: i64) -> Option<&SourceInfo> {
         self.sources.iter().find(|s| s.id == id)
     }
 
@@ -99,7 +102,7 @@ impl AppState {
         let addon_group = ("Torrentio".to_string(), addon_sites);
         if self.modern() {
             let (pinned, rest): (Vec<_>, Vec<_>) = sites.into_iter().partition(|ids| self.site_pinned(ids));
-            out.push(("Pinned".into(), pinned));
+            out.push((self.tr("Pinned").into(), pinned));
             let mut groups: Vec<(String, Vec<Vec<i64>>)> = Vec::new();
             for ids in rest {
                 let lang = self.site_lang_label(&ids);
@@ -126,10 +129,10 @@ impl AppState {
             }
         }
         let n = rest.len();
-        out.push(("Last used".into(), last));
-        out.push(("Pinned".into(), pinned));
+        out.push((self.tr("Last used").into(), last));
+        out.push((self.tr("Pinned").into(), pinned));
         out.push(addon_group);
-        out.push((format!("{} ({n})", self.sources_heading()), rest));
+        out.push((crate::i18n::interpolate(self.tr("{language} sources ({count})"), &[("language", &self.sources_heading()), ("count", &n.to_string())]), rest));
         out.retain(|(_, v)| !v.is_empty());
         (out, true)
     }
@@ -199,16 +202,57 @@ impl AppState {
         out
     }
 
+    fn source_cells_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (
+            self.kind(),
+            &self.settings.source_langs,
+            &self.settings.pinned_sources,
+            &self.settings.recent_sources,
+            self.settings.show_nsfw_sources,
+            &self.source_query,
+            self.source_langs_open,
+        )
+            .hash(&mut h);
+        (
+            self.width.to_bits(),
+            self.density.to_bits(),
+            self.modern(),
+            self.desktop,
+            self.side_frame().to_bits(),
+            self.sources.len(),
+        )
+            .hash(&mut h);
+        for s in &self.sources {
+            (s.id, s.is_local, s.kind, &s.lang, &s.name).hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// Cached Browse -> Sources cells so glide frames never resort/regroup all sources.
+    pub fn source_cells_cached(&mut self) -> std::sync::Arc<Vec<SrcCell>> {
+        let key = self.source_cells_key();
+        if let Some((k, cells)) = &self.source_cells_cache {
+            if *k == key {
+                return cells.clone();
+            }
+        }
+        let cells = std::sync::Arc::new(self.source_cells());
+        self.source_cells_cache = Some((key, cells.clone()));
+        cells
+    }
+
     /// The language of a site's row, in words, for its group label.
     fn site_lang_label(&self, ids: &[i64]) -> String {
         match self.source_by_id(self.site_main(ids)) {
-            Some(s) => Self::lang_words(&s.lang),
+            Some(s) => self.lang_words(&s.lang),
             None => String::new(),
         }
     }
 
-    fn lang_words(code: &str) -> String {
-        if code.eq_ignore_ascii_case("all") { "All languages".to_string() } else { language_name(code) }
+    fn lang_words(&self, code: &str) -> String {
+        if code.eq_ignore_ascii_case("all") { self.tr("All languages").to_string() } else { language_name(code) }
     }
 
     /// A Modern row's second line: the first language the site has and how many more, then its address.
@@ -216,7 +260,7 @@ impl AppState {
         let mut langs: Vec<String> = Vec::new();
         for id in ids {
             if let Some(s) = self.source_by_id(*id).filter(|s| !s.is_local) {
-                let w = Self::lang_words(&s.lang);
+                let w = self.lang_words(&s.lang);
                 if !langs.contains(&w) {
                     langs.push(w);
                 }
@@ -235,9 +279,9 @@ impl AppState {
     fn sources_heading(&self) -> String {
         let langs: Vec<&String> = self.settings.source_langs.iter().filter(|l| *l != "all").collect();
         match langs.as_slice() {
-            [] => "All sources".into(),
+            [] => self.tr("All sources").into(),
             [one] => language_name(one),
-            _ => format!("{} sources", self.lang_label()),
+            _ => crate::i18n::interpolate(self.tr("{language} sources"), &[("language", &self.lang_label())]),
         }
     }
 
@@ -262,7 +306,7 @@ impl AppState {
     }
 
     /// The buttons of a site whose row starts at `y` in the frame `fx`, `fw` wide.
-    fn site_buttons(&self, ids: &[i64], y: f32, fx: f32, fw: f32) -> Vec<(Rect, SourceButton)> {
+    pub fn site_buttons(&self, ids: &[i64], y: f32, fx: f32, fw: f32) -> Vec<(Rect, SourceButton)> {
         let Some(main) = self.source_by_id(self.site_main(ids)) else { return Vec::new() };
         let d = self.density;
         if self.modern() {
@@ -336,6 +380,11 @@ impl AppState {
         Some(self.site_parts(&ids, y, self.source_row_h(&ids, fx, fw), fx, fw))
     }
 
+    /// The parts of a Modern site row at `(y, fx, fw)` without rebuilding `source_cells()`.
+    pub fn site_row_parts(&self, ids: &[i64], y: f32, fx: f32, fw: f32) -> SiteParts {
+        self.site_parts(ids, y, self.source_row_h(ids, fx, fw), fx, fw)
+    }
+
     /// Row `i`'s languages as chips on its second line: `(rect, label, source id)`. When
     /// they don't fit, the last chip says "+5" and shows them all (a "Less" chip folds them
     /// back); those two chips have no source id.
@@ -344,8 +393,13 @@ impl AppState {
         self.site_chip_layout(&ids, y, fx, fw).0
     }
 
+    /// The chips of a site whose row starts at `y` in the frame `fx`, `fw` wide.
+    pub fn site_chips(&self, ids: &[i64], y: f32, fx: f32, fw: f32) -> Vec<(Rect, String, Option<i64>)> {
+        self.site_chip_layout(ids, y, fx, fw).0
+    }
+
     /// The chips of a site whose row starts at `y`, and how many lines past the first they take.
-    fn site_chip_layout(&self, ids: &[i64], y: f32, fx: f32, fw: f32) -> (Vec<(Rect, String, Option<i64>)>, usize) {
+    pub(crate) fn site_chip_layout(&self, ids: &[i64], y: f32, fx: f32, fw: f32) -> (Vec<(Rect, String, Option<i64>)>, usize) {
         let d = self.density;
         // Modern says a one-language site's language in words on the second line instead.
         if self.modern() {
@@ -399,13 +453,14 @@ impl AppState {
         let top = self.sources_list_top();
         // Side by side, tiles' frames overlap by their margins: the card is what a click lands on.
         let inset = if self.source_columns().0 > 1 { ui_parts::card_inset_dp(self.modern()) * self.density } else { 0.0 };
-        let hit = self.source_cells().into_iter().enumerate().find(|(_, c)| y >= top + c.y && y < top + c.y + c.h && (!matches!(c.row, SourceRow::Site(_)) || (x >= c.fx + inset && x < c.fx + c.fw - inset)));
-        let Some((i, SrcCell { row, .. })) = hit else { return };
+        let hit = self.source_cells().into_iter().find(|c| y >= top + c.y && y < top + c.y + c.h && (!matches!(c.row, SourceRow::Site(_)) || (x >= c.fx + inset && x < c.fx + c.fw - inset)));
+        let Some(SrcCell { y: cy, row, fx, fw, .. }) = hit else { return };
+        let ry = top + cy;
         match row {
             SourceRow::Header(_) => {}
             SourceRow::AddMore => self.open_extensions_tab(),
             SourceRow::Site(ids) => {
-                if let Some((_, b)) = self.source_buttons(i).into_iter().find(|(r, _)| r.contains(x, y)) {
+                if let Some((_, b)) = self.site_buttons(&ids, ry, fx, fw).into_iter().find(|(r, _)| r.contains(x, y)) {
                     let main = self.site_main(&ids);
                     match b {
                         SourceButton::Latest => self.open_source_id(main, BrowseFeed::Latest, db),
@@ -416,7 +471,7 @@ impl AppState {
                 }
                 // The chip line is taller than the chips so a finger finds them.
                 let d = self.density;
-                let chip = self.source_chips(i).into_iter().find(|(r, _, _)| x >= r.x - 3.0 * d && x < r.x + r.w + 3.0 * d && y >= r.y - 6.0 * d && y < r.y + r.h + 6.0 * d);
+                let chip = self.site_chips(&ids, ry, fx, fw).into_iter().find(|(r, _, _)| x >= r.x - 3.0 * d && x < r.x + r.w + 3.0 * d && y >= r.y - 6.0 * d && y < r.y + r.h + 6.0 * d);
                 match chip {
                     Some((_, _, None)) => {
                         let first = ids.first().copied();
@@ -445,10 +500,10 @@ impl AppState {
         let name = self.source_by_id(ids[0]).map(|s| s.name.clone()).unwrap_or_default();
         if self.site_pinned(ids) {
             self.settings.pinned_sources.retain(|id| !ids.contains(id));
-            self.toast(format!("Unpinned {name}"));
+            self.toast(crate::i18n::interpolate(self.tr("Unpinned {name}"), &[("name", &name)]));
         } else {
             self.settings.pinned_sources.push(self.site_main(ids));
-            self.toast(format!("Pinned {name} to the top"));
+            self.toast(crate::i18n::interpolate(self.tr("Pinned {name} to the top"), &[("name", &name)]));
         }
         let _ = db.save_settings(&self.settings);
     }
@@ -556,9 +611,22 @@ impl AppState {
         self.settings.library_display == LibraryDisplay::ComfortableGrid
     }
 
-    /// The feed controls scroll with the source's results.
+    /// The feed controls stay pinned just below the header bar.
     pub fn browse_bar_h(&self) -> f32 {
         (2.0 * super::glass_parts::PAGE_TOP_DP + super::glass_parts::SEG_H_DP) * self.density
+    }
+
+    /// The page colour behind the pinned feed bar, from the header to the grid, when there is no frosted
+    /// glass: covers scrolled under the bar would otherwise show in the strips around its track. It
+    /// starts a little above the header's end: where that end falls inside a pixel (a screen scale of
+    /// one and a quarter does), the header and this band would each cover part of that pixel and let the
+    /// cover behind it show as a thin line.
+    pub fn browse_bar_backing(&self) -> Option<Rect> {
+        let frosted = self.settings.frosted_glass && self.shown_look() == Look::Modern;
+        (!frosted).then(|| {
+            let hb = self.header_bottom();
+            Rect::new(self.content_left(), hb - BAR_BACKING_OVERLAP_PX, self.content_width(), self.browse_bar_h() + BAR_BACKING_OVERLAP_PX)
+        })
     }
 
     /// One full-width segmented track for feeds and the Filter action.
@@ -568,7 +636,7 @@ impl AppState {
         let count = if latest { 3 } else { 2 };
         let width = (self.content_width() - 2.0 * super::glass_parts::SIDE_DP * d).max(1.0);
         let x = self.content_left() + super::glass_parts::SIDE_DP * d;
-        let y = self.header_bottom() + super::glass_parts::PAGE_TOP_DP * d - self.scroll_y.max(0.0);
+        let y = self.header_bottom() + super::glass_parts::PAGE_TOP_DP * d;
         let seg = super::glass_parts::segmented(x, y, width, count, d);
         (seg.taps[0], if latest { seg.taps[1] } else { Rect::default() }, seg.taps[count - 1])
     }
@@ -616,7 +684,6 @@ impl AppState {
             if self.browse_row_focus.is_none() {
                 return false;
             }
-            self.scroll_y = 0.0;
             let Some(rect) = self.source_feed_focus_rect() else { return false };
             let focus = self.browse_row_focus;
             self.handle_tap(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5, 0, db);
@@ -633,9 +700,6 @@ impl AppState {
             (FeedRowKey::Previous, None) => order.last().copied(),
             _ => None,
         };
-        if self.browse_row_focus.is_some() {
-            self.scroll_y = 0.0;
-        }
         true
     }
 
@@ -661,6 +725,6 @@ impl AppState {
         } else {
             0
         };
-        if n > 0 { format!("{} {n}", tab.label()) } else { tab.label().to_string() }
+        if n > 0 { format!("{} {n}", self.tr(tab.label())) } else { self.tr(tab.label()).to_string() }
     }
 }

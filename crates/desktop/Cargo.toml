@@ -2,7 +2,7 @@
 name = "holo-desktop"
 edition.workspace = true
 version.workspace = true
-description = "Holo Manga for Windows, Linux and macOS: the shared app in a desktop window, running WebAssembly extensions"
+description = "Holo Manga for Windows, Linux and macOS: the shared app in a desktop window, running converted JavaScript extensions"
 
 [[bin]]
 name = "holo-desktop"
@@ -22,6 +22,7 @@ holo-translate = { path = "../translate", features = ["card"] }
 holo-packfile = { path = "../packfile" }
 holo-sharpen = { path = "../sharpen" }
 holo-track = { path = "../track" }
+holo-sync-client = { path = "../sync" }
 holo-infer = { path = "../infer" }
 winit = "0.30"
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "vulkan", "dx12", "metal", "wgsl"] }
@@ -52,6 +53,7 @@ wgpu = { version = "30", default-features = false, features = ["gles"] }
 
 # The Mac's window, to keep private titles out of screenshots.
 [target.'cfg(target_os = "macos")'.dependencies]
+holo-ext-wasm = { path = "../ext-wasm", features = ["quickjs", "jsc"] }
 objc2 = "0.6"
 objc2-core-wlan = { version = "0.3", default-features = false, features = ["std", "CWWiFiClient", "CWInterface"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray"] }
@@ -66,5 +68,5 @@ holo-rtx-player = { path = "../rtx-player" }
 cc = "1"
 
 [dev-dependencies]
+flate2 = "1"
 manga-core = { path = "../core", features = ["samples"] }
-wat = "1"

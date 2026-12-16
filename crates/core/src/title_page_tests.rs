@@ -72,8 +72,8 @@ fn a_computer_keeps_the_three_chapter_buttons() {
 }
 
 #[test]
-fn a_group_name_that_is_really_code_is_not_shown() {
-    assert_eq!(shown_scanlator("group.setName(\"temp\")"), "");
+fn shown_scanlator_keeps_code_like_group_names() {
+    assert_eq!(shown_scanlator("group.setName(\"temp\")"), "group.setName(\"temp\")");
     assert_eq!(shown_scanlator("barakuda scans"), "barakuda scans");
     assert_eq!(shown_scanlator("Team (EN)"), "Team (EN)");
 }

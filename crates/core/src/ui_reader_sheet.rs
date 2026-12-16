@@ -13,6 +13,7 @@ pub enum SheetRow {
     GroupDisplay,
     Sharpen,
     KeepAwake,
+    SavePage,
     AllSettings,
 }
 
@@ -36,6 +37,9 @@ impl AppState {
             rows.push(SheetRow::Sharpen);
         }
         rows.push(SheetRow::KeepAwake);
+        if r.pages.get(r.current_page).is_some() {
+            rows.push(SheetRow::SavePage);
+        }
         rows.push(SheetRow::AllSettings);
         rows
     }
@@ -44,7 +48,7 @@ impl AppState {
         (match row {
             SheetRow::GroupLayout | SheetRow::GroupDisplay => 30.0,
             SheetRow::MakeDefault => 48.0,
-            SheetRow::AllSettings => 52.0,
+            SheetRow::SavePage | SheetRow::AllSettings => 52.0,
             _ => 56.0,
         }) * self.density
     }
@@ -123,9 +127,10 @@ impl AppState {
         (p.y + self.reader_sheet_head(), p.y + p.h - 8.0 * d)
     }
 
-    /// Group labels separate the controls. Only the settings link needs a divider.
+    /// Group labels separate the controls. Only the action footer needs a divider.
     pub fn reader_sheet_gap_before(&self, row: SheetRow) -> bool {
-        row == SheetRow::AllSettings
+        let has_save = self.reader.as_ref().is_some_and(|r| r.pages.get(r.current_page).is_some());
+        if has_save { row == SheetRow::SavePage } else { row == SheetRow::AllSettings }
     }
 
     pub fn reader_sheet_rows(&self) -> Vec<(Rect, SheetRow)> {
@@ -170,7 +175,7 @@ impl AppState {
                 let Some(m) = self.reader.as_ref().map(|r| r.mode) else { return };
                 self.settings.default_reader_mode = m;
                 let _ = db.save_settings(&self.settings);
-                self.toast(format!("New series now open in {}", m.label()));
+                self.toast(crate::i18n::interpolate(self.tr("New series now open in {mode}"), &[("mode", self.tr(m.label()))]));
             }
             SheetRow::Sharpen => self.toggle_npu_upscale(db),
             SheetRow::KeepAwake => {
@@ -178,10 +183,81 @@ impl AppState {
                 let _ = db.save_settings(&self.settings);
                 self.cmds.push(AppCmd::SetKeepScreenOn(self.settings.keep_screen_on));
             }
+            SheetRow::SavePage => {
+                self.reader_sheet_open = false;
+                self.save_current_reader_page();
+            }
             SheetRow::AllSettings => {
                 self.reader_sheet_open = false;
                 self.push_screen(Screen::SettingsSub(SettingsSection::Reader));
             }
+        }
+    }
+
+    /// Builds a filesystem-safe filename stem (`{prefix}_p{page:03}`) for a saved reader page.
+    pub fn page_save_name(title: &str, chapter: &str, page_num_1based: usize) -> String {
+        fn clean_part(s: &str) -> String {
+            let mut out = String::new();
+            let mut prev_sep = false;
+            for ch in s.chars() {
+                let illegal = ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|');
+                if illegal || ch.is_whitespace() {
+                    if !prev_sep && !out.is_empty() {
+                        out.push('_');
+                    }
+                    prev_sep = true;
+                } else {
+                    out.push(ch);
+                    prev_sep = false;
+                }
+            }
+            out.trim_matches(|c: char| c == '.' || c == '_' || c.is_whitespace()).to_string()
+        }
+        let t = clean_part(title);
+        let c = clean_part(chapter);
+        let combined = match (t.is_empty(), c.is_empty()) {
+            (false, false) => format!("{t}_{c}"),
+            (false, true) => t,
+            (true, false) => c,
+            (true, true) => String::new(),
+        };
+        let mut prefix: String = combined.chars().take(80).collect();
+        prefix = prefix.trim_matches(|ch: char| ch == '.' || ch == '_').to_string();
+        if prefix.is_empty() {
+            prefix = "holo_manga".to_string();
+        }
+        format!("{prefix}_p{:03}", page_num_1based.max(1))
+    }
+
+    /// Emits `AppCmd::SavePageImage` for the reader's current page (or toasts if none is open).
+    pub fn save_current_reader_page(&mut self) {
+        let Some(r) = self.reader.as_ref() else {
+            self.toast(self.tr("No page to save"));
+            return;
+        };
+        let Some(p) = r.pages.get(r.current_page) else {
+            self.toast(self.tr("No page to save"));
+            return;
+        };
+        let chapter = r.chapter().map(|c| c.name.as_str()).unwrap_or("");
+        let suggested_name = Self::page_save_name(&r.manga.title, chapter, r.current_page + 1);
+        self.cmds.push(AppCmd::SavePageImage {
+            source_id: r.manga.source_id,
+            page_index: r.current_page as i32,
+            page_url: p.url.clone(),
+            image_url: p.image_url.clone(),
+            suggested_name,
+        });
+    }
+
+    /// Shows the confirmation or failure toast after saving a page image finishes.
+    pub fn on_page_saved(&mut self, place: Option<&str>, error: Option<&str>) {
+        if let Some(e) = error.filter(|s| !s.is_empty()) {
+            self.toast(crate::i18n::interpolate(self.tr("Couldn't save page: {error}"), &[("error", e)]));
+        } else if let Some(p) = place.filter(|s| !s.is_empty()) {
+            self.toast(crate::i18n::interpolate(self.tr("Saved page to {place}"), &[("place", p)]));
+        } else {
+            self.toast(self.tr("Saved page image"));
         }
     }
 
@@ -197,8 +273,17 @@ impl AppState {
         r.pan_y = 0.0;
         // The strip is scrolled, not paged: have it open at the page that was showing.
         r.strip_scroll = 0.0;
+        r.strip_max_scroll = 0.0;
+        r.strip_vel = 0.0;
+        r.next_chapter = None;
+        r.strip_chapter_end_y = 0.0;
+        r.next_strip_start_y = None;
+        r.strip_pull_top = 0.0;
         r.strip_anchor = (mode == ReaderMode::Webtoon && r.current_page > 0).then_some(r.current_page);
         let manga_id = r.manga.id;
         let _ = db.set_manga_reader_mode(manga_id, Some(mode));
+        if mode == ReaderMode::Webtoon {
+            self.queue_reader_preloads();
+        }
     }
 }

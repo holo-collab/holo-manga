@@ -8,6 +8,12 @@ holo-logsafe = { path = "../logsafe" }
 libc = "0.2"
 
 [features]
+default = ["translate", "upscale", "video-upscale", "av1"]
+translate = ["dep:holo-translate", "manga-core/translate", "manga-ui/translate"]
+upscale = []
+video-upscale = []
+av1 = ["dep:holo-av1"]
+lite = []
 debug-props = ["manga-platform/debug-props"]
 
 [lib]
@@ -15,23 +21,25 @@ name = "mangareader"
 crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "android")'.dependencies]
-manga-core = { path = "../core" }
-holo-translate = { path = "../translate" }
+manga-core = { path = "../core", default-features = false }
+holo-translate = { path = "../translate", optional = true }
 holo-track = { path = "../track" }
+holo-sync-client = { path = "../sync" }
 manga-draw = { path = "../draw" }
 manga-platform = { path = "../platform" }
-manga-ui = { path = "../ui" }
+manga-ui = { path = "../ui", default-features = false }
 ab_glyph = "0.2.32"
 ndk-sys = "0.6"
 glow = "0.18"
-holo-video-gl = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.0" }
-holo-media = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.0" }
-holo-av1 = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.0" }
+holo-video-gl = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.1" }
+holo-media = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.1" }
+holo-av1 = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.1", optional = true }
 jni = "0.22"
 log = "0.4"
 android_logger = "0.15"
+rqrr = "0.11"
 serde_json = "1"
 
 [dev-dependencies]
-holo-media = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.0" }
+holo-media = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.1" }
 serde_json = "1"

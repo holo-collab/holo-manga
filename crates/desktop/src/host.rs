@@ -1,6 +1,6 @@
 //! Answers the app's requests for extensions, titles, chapters, pages, covers, videos,
 //! downloads, Torrentio and app updates on worker threads; answers come back as [`Msg`]s.
-//! Extensions run in-process via WebAssembly (`holo-ext-wasm` with QuickJS).
+//! Extensions run in-process via `holo-ext-wasm` (QuickJS / Apple JavaScriptCore).
 
 use crate::anime;
 use crate::convert;
@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 pub enum Msg {
     /// A report from the list-site worker (tracking).
     Tracking(holo_track::Event),
+    /// A report from the optional DIY sync worker.
+    Sync(holo_sync_client::Event),
     /// A report from the translation worker.
     Translate(holo_translate::worker::Event),
     /// The translation pack was downloaded: look at it again.
@@ -61,8 +63,12 @@ pub enum Msg {
     Subtitle { url: String, text: String, err: String },
     /// The bot-check browser window finished for `url` (cookies + UA already stored in the jar).
     WebClosed { url: String, err: Option<String> },
+    /// A title's page, from its extension or the joined fallback: open it like any site page.
+    OpenPage { url: String, title: String },
     /// A backup file the person chose: to write (`create`) or to restore.
     BackupPicked { path: String, create: bool, private: bool },
+    /// Background DB save / library read reply.
+    Db(manga_core::db_worker::DbReply),
     FolderPicked(String),
     /// Where automatic backups go.
     BackupFolderPicked(String),
@@ -70,6 +76,7 @@ pub enum Msg {
     DownloadDone { chapter_id: i64, dir: String, err: Option<String> },
     Page { key: String, index: i32, w: u32, h: u32, rgba: Vec<u8> },
     PageFailed { key: String, index: i32, err: String },
+    PageSaved { place: Option<String>, err: Option<String> },
     /// A cover's pixels; 0 x 0 when it couldn't be had.
     Cover { key: String, w: u32, h: u32, rgba: Vec<u8> },
     Repo(String, Result<Vec<RepoExtension>, String>),
@@ -184,7 +191,8 @@ struct Shared {
     pnet: Option<Arc<RoutedNet>>,
     pictures: ureq::Agent,
     video: episodes::JarClient,
-    cover_headers: Mutex<HashMap<i64, (Instant, Vec<(String, String)>)>>,
+    cover_headers: Mutex<HashMap<i64, (Instant, Vec<(String, String)>, bool)>>,
+    cover_intercept_lock: Mutex<()>,
     cancelled: Mutex<HashSet<i64>>,
     send: Sender,
     data: PathBuf,
@@ -200,11 +208,16 @@ struct Shared {
     /// The add-on's settings as the app last said them: posted when it starts and on change.
     tio_settings: Mutex<Option<Value>>,
     app_update_stop: crate::addons::Stop,
+    /// Incremented whenever a new global/migrate search starts so older queued jobs skip immediately.
+    search_epoch: std::sync::atomic::AtomicU64,
+    /// Incremented when closing the reader or changing chapters so stale queued page jobs skip.
+    page_epoch: std::sync::atomic::AtomicU64,
 }
 
 pub struct Host {
     shared: Arc<Shared>,
     lists: Pool,
+    search: Pool,
     images: Pool,
     /// Two chapters at a time, so a big queue doesn't crowd out browsing.
     downloads: Pool,
@@ -212,40 +225,15 @@ pub struct Host {
     tio_calls: Pool,
     /// The player's close has a place of its own, so a stats call that hangs never holds it back.
     tio_close: Pool,
-}
-
-/// A short, steady name for a cover's address (FNV-1a).
-fn file_name(url: &str) -> String {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in url.bytes() {
-        h = (h ^ b as u64).wrapping_mul(0x100000001b3);
-    }
-    format!("{h:016x}")
-}
-
-/// Keeps a square RGBA picture as a small JPEG (covers are opaque).
-fn save_jpeg(file: &Path, rgba: &[u8], size: u32) {
-    let rgb: Vec<u8> = rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-    let mut out = Vec::new();
-    let r = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode(&rgb, size, size, image::ExtendedColorType::Rgb8);
-    if let Err(e) = r.map_err(|e| e.to_string()).and_then(|_| std::fs::write(file, &out).map_err(|e| e.to_string())) {
-        log::debug!("couldn't keep cover {}: {e}", file.display());
-    }
+    db_worker: Option<manga_core::db_worker::DbWorker>,
 }
 
 fn image_ext(bytes: &[u8]) -> Result<&'static str, String> {
-    match image::guess_format(bytes) {
-        Ok(image::ImageFormat::Png) => Ok("png"),
-        Ok(image::ImageFormat::WebP) => Ok("webp"),
-        Ok(image::ImageFormat::Gif) => Ok("gif"),
-        Ok(image::ImageFormat::Jpeg) => Ok("jpg"),
-        _ => Err("isn't a picture this app reads".into()),
-    }
+    manga_core::avif::image_ext(bytes)
 }
 
 fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
-    let img = image::load_from_memory(bytes).map_err(|e| format!("Couldn't read the picture: {e}"))?.to_rgba8();
-    Ok((img.width(), img.height(), img.into_raw()))
+    manga_core::avif::decode_rgba(bytes)
 }
 
 fn some_err<T>(r: &Result<T, String>) -> Option<String> {
@@ -332,7 +320,7 @@ impl Shared {
         self.send(Msg::Versions(codes, names, checksums));
     }
 
-    /// A list of converted extensions, or else a Mihon/Aniyomi repo's list.
+    /// A list of converted extensions, or marks a Mihon/Aniyomi APK list incompatible.
     fn repo(&self, url: &str) {
         if url == manga_core::ui::OFFICIAL_LIST {
             log::info!("extensions: fetching published list");
@@ -340,10 +328,19 @@ impl Shared {
         let ours = if url.trim_end_matches('/').ends_with(".json") { index::fetch(url) } else { Ok(None) };
         match ours {
             Ok(Some(entries)) => {
-                self.engine.remember(url, &entries);
+                let had_entries = !entries.is_empty();
+                let supported: Vec<index::Entry> = entries
+                    .into_iter()
+                    .filter(|e| self.engine.supports_build(&e.build))
+                    .collect();
+                if had_entries && supported.is_empty() {
+                    self.send(Msg::Repo(url.to_string(), Err(manga_core::ui::REPO_INCOMPATIBLE_MARKER.to_string())));
+                    return;
+                }
+                self.engine.remember(url, &supported);
                 let installed: HashMap<String, i64> = self.engine.installed().into_iter().map(|d| (d.pkg, d.code)).collect();
                 let base = index::base_of(url);
-                let list = entries
+                let list = supported
                     .iter()
                     .map(|e| RepoExtension {
                         name: e.name.clone(),
@@ -354,6 +351,7 @@ impl Shared {
                         version: e.version.clone(),
                         nsfw: e.nsfw,
                         repo_base_url: base.clone(),
+                        repo_url: url.trim().trim_end_matches('/').to_string(),
                         installed_code: installed.get(&e.pkg).copied().unwrap_or(0),
                         installed_version: String::new(),
                         unpacked_sha256: (!e.unpacked_sha256.is_empty()).then(|| e.unpacked_sha256.clone()),
@@ -366,11 +364,14 @@ impl Shared {
                 self.send(Msg::Repo(url.to_string(), Ok(list)));
             }
             Ok(None) => {
-                let installed: HashMap<String, i64> = self.engine.installed().into_iter().map(|d| (d.pkg, d.code)).collect();
-                let list = repo::fetch(url).map(|entries| entries.iter().map(|e| convert::repo_extension(e, &installed)).collect());
-                self.send(Msg::Repo(url.to_string(), list));
-                if let Ok(text) = repo::fetch_meta(&manga_core::ui::repo_meta_url(url)) {
-                    self.send(Msg::RepoMeta(url.to_string(), text));
+                match repo::fetch(url) {
+                    Ok(_) => {
+                        if let Ok(text) = repo::fetch_meta(&manga_core::ui::repo_meta_url(url)) {
+                            self.send(Msg::RepoMeta(url.to_string(), text));
+                        }
+                        self.send(Msg::Repo(url.to_string(), Err(manga_core::ui::REPO_INCOMPATIBLE_MARKER.to_string())));
+                    }
+                    Err(e) => self.send(Msg::Repo(url.to_string(), Err(e))),
                 }
             }
             Err(e) => self.send(Msg::Repo(url.to_string(), Err(e))),
@@ -379,9 +380,9 @@ impl Shared {
 
     fn install(&self, module_url: &str, pkg: &str) {
         let t = Instant::now();
-        let lower = module_url.to_ascii_lowercase();
-        let is_wasm = lower.ends_with(".wasm") || lower.ends_with(".wasm.gz");
-        let r = if self.engine.entry_for(module_url).is_none() && !is_wasm {
+        let lower = module_url.split(['?', '#']).next().unwrap_or(module_url).to_ascii_lowercase();
+        let is_converted = lower.ends_with(".js") || lower.ends_with(".js.gz");
+        let r = if self.engine.entry_for(module_url).is_none() && !is_converted {
             Err("this extension has no converted version".to_string())
         } else {
             self.engine.install(module_url, pkg)
@@ -475,62 +476,174 @@ impl Shared {
         }
     }
 
-    fn page(&self, source: i64, key: String, index: i32, page_url: String, image_url: String) {
+    fn fetch_page_bytes(&self, source: i64, index: i32, page_url: String, image_url: String) -> Result<Vec<u8>, String> {
+        if source == manga_core::model::LOCAL_SOURCE_ID
+            || image_url.starts_with("file://")
+            || image_url.starts_with("cbz://")
+        {
+            return manga_core::local::read_local_image_bytes(&image_url);
+        }
         let p = PageRef { index, url: page_url, image_url };
-        let got = self
-            .engine
-            .image_request_info(source, &p)
-            .and_then(|(req, intercept)| if intercept { self.engine.image_bytes(source, &p) } else { self.fetch(&req) })
-            .and_then(|b| decode(&b));
+        let (req, intercept) = self.engine.image_request_info(source, &p)?;
+        let cache_addr = if req.url.is_empty() { p.image_url.as_str() } else { req.url.as_str() };
+        if cache_addr.starts_with("http") {
+            let cf = self.data.join("pages").join(manga_core::disk_cache::page_cache_name(source, cache_addr));
+            if let Some(cached) = manga_core::disk_cache::read_hit(&cf) {
+                return Ok(cached);
+            }
+        }
+        if intercept {
+            self.engine.image_bytes(source, &p)
+        } else {
+            self.fetch(&req)
+        }
+    }
+
+    fn page(&self, source: i64, key: String, index: i32, page_url: String, image_url: String, epoch: u64) {
+        if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+            return;
+        }
+        let p = PageRef { index, url: page_url, image_url };
+        let req_info = self.engine.image_request_info(source, &p);
+        if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+            return;
+        }
+        let cache_addr = req_info.as_ref().map(|(r, _)| r.url.as_str()).unwrap_or(p.image_url.as_str());
+        let pages_dir = self.data.join("pages");
+        let cache_file = cache_addr
+            .starts_with("http")
+            .then(|| pages_dir.join(manga_core::disk_cache::page_cache_name(source, cache_addr)));
+        if let Some(cf) = cache_file.as_ref()
+            && let Some(cached) = manga_core::disk_cache::read_hit(cf)
+            && let Ok((w, h, rgba)) = decode(&cached)
+        {
+            if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) == epoch {
+                self.send(Msg::Page { key, index, w, h, rgba });
+            }
+            return;
+        }
+        let fetched = req_info.and_then(|(req, intercept)| {
+            if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                return Err(String::new());
+            }
+            if intercept {
+                self.engine.image_bytes(source, &p)
+            } else {
+                self.fetch(&req)
+            }
+        });
+        if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+            return;
+        }
+        let got = fetched.and_then(|b| {
+            let decoded = decode(&b)?;
+            if let Some(cf) = cache_file.as_ref() {
+                let stored = manga_core::disk_cache::optimize_page_bytes(&b);
+                if manga_core::disk_cache::write_atomic(cf, &stored).is_ok() {
+                    manga_core::disk_cache::trim_lru(
+                        &pages_dir,
+                        manga_core::disk_cache::PAGE_CACHE_MAX_BYTES,
+                        manga_core::disk_cache::PAGE_CACHE_TRIM_BYTES,
+                    );
+                }
+            }
+            Ok(decoded)
+        });
+        if self.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+            return;
+        }
         match got {
             Ok((w, h, rgba)) => self.send(Msg::Page { key, index, w, h, rgba }),
             Err(err) => self.send(Msg::PageFailed { key, index, err }),
         }
     }
 
-    fn cover_request(&self, source: i64, url: &str) -> Request {
+    fn cover_request_info(&self, source: i64, url: &str) -> (Request, bool) {
         let plain = Request { method: "GET".into(), url: url.to_string(), ..Default::default() };
         if is_torrentio_source(source) || source == manga_core::model::TRACKER_COVERS_SOURCE_ID {
-            return plain;
+            return (plain, false);
         }
         if !self.engine.installed().iter().any(|d| d.sources.iter().any(|s| s.id == source)) {
-            return plain;
+            return (plain, false);
         }
-        if let Some((at, headers)) = self.cover_headers.lock().unwrap().get(&source) {
+        if holo_ext_wasm::engine::Engine::is_loopback_cover_url(url) {
+            return (plain, true);
+        }
+        if let Some((at, headers, intercept)) = self.cover_headers.lock().unwrap().get(&source) {
             if at.elapsed() < COVER_HEADERS_FOR {
-                return Request { headers: headers.clone(), ..plain };
+                return (Request { headers: headers.clone(), ..plain }, *intercept);
             }
         }
-        match self.engine.cover_request(source, url) {
-            Ok(r) => {
+        match self.engine.cover_request_info(source, url) {
+            Ok((r, intercept)) => {
                 let headers: Vec<(String, String)> = r.headers.into_iter().filter(|(k, _)| !k.eq_ignore_ascii_case("cookie")).collect();
-                self.cover_headers.lock().unwrap().insert(source, (Instant::now(), headers.clone()));
-                Request { headers, ..plain }
+                self.cover_headers.lock().unwrap().insert(source, (Instant::now(), headers.clone(), intercept));
+                (Request { headers, ..plain }, intercept)
             }
             Err(e) => {
                 log::info!("cover headers for {source}: {e}");
-                plain
+                (plain, false)
             }
         }
+    }
+
+    #[allow(dead_code)]
+    fn cover_request(&self, source: i64, url: &str) -> Request {
+        self.cover_request_info(source, url).0
+    }
+
+    fn fetch_cover_bytes(&self, source: i64, url: &str) -> Result<Vec<u8>, String> {
+        if !url.starts_with("http") {
+            return Err("no address".into());
+        }
+        let (req, intercept) = self.cover_request_info(source, url);
+        if intercept {
+            // Serialize intercepted cover fetches so 6 image workers don't queue ahead of reader pages.
+            let _guard = self.cover_intercept_lock.lock().unwrap();
+            let p = holo_ext_wasm::engine::PageRef { index: 0, url: String::new(), image_url: req.url.clone() };
+            match self.engine.image_bytes(source, &p) {
+                Ok(b) => return Ok(b),
+                Err(err) => {
+                    log::debug!("cover intercept fallback for {source} {url}: {err}");
+                    if let Some(entry) = self.cover_headers.lock().unwrap().get_mut(&source) {
+                        entry.2 = false;
+                    }
+                }
+            }
+        }
+        self.fetch(&req)
     }
 
     fn cover(&self, source: i64, key: String, url: &str) {
         let dir = self.data.join("covers");
         let _ = std::fs::create_dir_all(&dir);
-        let file = dir.join(file_name(url));
-        let cached = std::fs::read(&file);
-        let fresh = cached.is_err();
-        let bytes = cached.or_else(|_| {
-            if !url.starts_with("http") {
-                return Err("no address".into());
-            }
-            self.fetch(&self.cover_request(source, url))
-        });
+        let file = dir.join(manga_core::disk_cache::cover_url_name(url));
+        let key_file = key
+            .starts_with("cov:")
+            .then(|| dir.join(manga_core::disk_cache::cover_key_name(&key)));
+        let cached = manga_core::disk_cache::read_hit(&file);
+        let fresh = cached.is_none();
+        let bytes = cached
+            .ok_or_else(|| "cache miss".to_string())
+            .or_else(|_| self.fetch_cover_bytes(source, url))
+            .or_else(|err| {
+                if let Some(kf) = key_file.as_ref()
+                    && let Some(b) = manga_core::disk_cache::read_hit(kf)
+                {
+                    return Ok(b);
+                }
+                Err(err)
+            });
         match bytes.and_then(|b| decode(&b)) {
             Ok((w, h, rgba)) => {
                 if (w, h) != (COVER_PX, COVER_PX) || fresh {
                     let sq = manga_draw::shape::fit_cover_square(&rgba, w, h, COVER_PX);
-                    save_jpeg(&file, &sq, COVER_PX);
+                    if let Ok(encoded) = manga_core::disk_cache::encode_cover_jpeg(&sq, COVER_PX, 85) {
+                        let _ = manga_core::disk_cache::write_atomic(&file, &encoded);
+                        if let Some(kf) = key_file.as_ref() {
+                            let _ = manga_core::disk_cache::write_atomic(kf, &encoded);
+                        }
+                    }
                     self.send(Msg::Cover { key, w: COVER_PX, h: COVER_PX, rgba: sq });
                 } else {
                     self.send(Msg::Cover { key, w, h, rgba });
@@ -667,11 +780,29 @@ impl Shared {
     }
 }
 
+fn desktop_js_engines() -> (Arc<dyn holo_ext_wasm::js::JsEngine>, Arc<dyn holo_ext_wasm::vm::JsModuleRunner>) {
+    #[cfg(target_os = "macos")]
+    {
+        let jsc = Arc::new(holo_ext_wasm::js::jsc::Jsc);
+        (jsc.clone(), jsc)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let qjs = Arc::new(holo_ext_wasm::js::quickjs::QuickJsEngine);
+        (qjs.clone(), qjs)
+    }
+}
+
 impl Host {
-    /// Ready to take requests. Converted extensions run in-process via `holo-ext-wasm` (QuickJS)
+    /// Ready to take requests. Converted extensions run in-process via `holo-ext-wasm`
     /// and stop idle instances after `idle_limit`.
     pub fn start(data: &Path, idle_limit: Duration, send: Sender) -> Host {
         let jar = Arc::new(Jar::new(Some(data.join("site-cookies.json"))));
+        // Passes kept by older builds named the site without its dot (one address only).
+        let widened = jar.widen_bare_domains();
+        if widened > 0 {
+            log::info!("site cookies: {widened} kept for one address now cover their whole site");
+        }
         let rust_only = std::env::args().any(|a| a == "--rust-client");
         let native = (!rust_only).then(crate::native_net::Native::available).flatten();
         let route = Arc::new(RoutedNet {
@@ -682,8 +813,10 @@ impl Host {
         });
         let net: Arc<dyn Net> = route.clone();
         let opts = Options { idle_limit, ..Options::default() };
+        let (js, js_module) = desktop_js_engines();
         let engine = Engine::new(data.join("extensions"), net.clone(), opts)
-            .with_js(Arc::new(holo_ext_wasm::js::quickjs::QuickJsEngine));
+            .with_js(js)
+            .with_js_module(js_module);
         Host::with_parts(data, engine, jar, net, Some(route), send)
     }
 
@@ -718,6 +851,7 @@ impl Host {
             pictures,
             video,
             cover_headers: Mutex::default(),
+            cover_intercept_lock: Mutex::default(),
             cancelled: Mutex::default(),
             send,
             data: data.to_path_buf(),
@@ -728,6 +862,8 @@ impl Host {
             tio_stop: crate::addons::Stop::default(),
             tio_settings: Mutex::new(None),
             app_update_stop: crate::addons::Stop::default(),
+            search_epoch: std::sync::atomic::AtomicU64::new(0),
+            page_epoch: std::sync::atomic::AtomicU64::new(0),
         });
         let weak = Arc::downgrade(&shared);
         let _ = std::thread::Builder::new().name("ext-idle".into()).spawn(move || {
@@ -740,11 +876,23 @@ impl Host {
         Host {
             shared,
             lists: Pool::new(4, "lists"),
+            search: Pool::new(8, "search"),
             images: Pool::new(6, "images"),
             downloads: Pool::new(2, "downloads"),
             tio_calls: Pool::new(1, "tio-calls"),
             tio_close: Pool::new(1, "tio-close"),
+            db_worker: None,
         }
+    }
+
+    /// Starts the dedicated SQLite worker thread when the library is on disk.
+    pub fn start_db(&mut self, db_path: &Path) -> bool {
+        if self.db_worker.is_some() {
+            return true;
+        }
+        let send = self.shared.send.clone();
+        self.db_worker = manga_core::db_worker::DbWorker::start(db_path, move |r| send(Msg::Db(r)));
+        self.db_worker.is_some()
     }
 
     /// The site cookie jar shared by extension requests, downloads, covers, and playback.
@@ -752,7 +900,7 @@ impl Host {
         self.shared.jar.clone()
     }
 
-    /// Stops cached WASM instances so the next request starts fresh with newly earned cookies.
+    /// Stops cached extension instances so the next request starts fresh with newly earned cookies.
     pub fn reset_extensions(&self) {
         self.shared.engine.stop_all();
     }
@@ -888,6 +1036,60 @@ impl Host {
         });
     }
 
+    /// Saves the reader's current page image to a chosen file or automatically to Pictures/Holo Manga.
+    pub fn save_page_image(
+        &self,
+        source_id: i64,
+        page_index: i32,
+        page_url: String,
+        image_url: String,
+        suggested_name: String,
+        auto_dir: bool,
+        dialog_title: String,
+        filter_label: String,
+    ) {
+        let s = self.shared.clone();
+        self.images.run(move || {
+            let bytes = match s.fetch_page_bytes(source_id, page_index, page_url, image_url) {
+                Ok(b) => b,
+                Err(e) => {
+                    s.send(Msg::PageSaved { place: None, err: Some(e) });
+                    return;
+                }
+            };
+            let ext = manga_core::local::image_extension(&bytes);
+            let direct_dir = std::env::var_os("HOLO_SAVE_PAGE_DIR")
+                .map(PathBuf::from)
+                .or_else(|| auto_dir.then(|| default_pictures_dir(&s.data)));
+            if let Some(dir) = direct_dir {
+                match write_unique_page(&dir, &suggested_name, ext, &bytes) {
+                    Ok(path) => s.send(Msg::PageSaved { place: Some(short_save_place(&path)), err: None }),
+                    Err(e) => s.send(Msg::PageSaved { place: None, err: Some(e) }),
+                }
+                return;
+            }
+            let send = s.send.clone();
+            let file_name = format!("{suggested_name}.{ext}");
+            let _ = std::thread::Builder::new().name("save-page".into()).spawn(move || {
+                let Some(path) = rfd::FileDialog::new()
+                    .set_title(&dialog_title)
+                    .set_file_name(&file_name)
+                    .add_filter(&filter_label, &[ext])
+                    .save_file()
+                else {
+                    return;
+                };
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                match std::fs::write(&path, &bytes) {
+                    Ok(()) => send(Msg::PageSaved { place: Some(short_save_place(&path)), err: None }),
+                    Err(e) => send(Msg::PageSaved { place: None, err: Some(e.to_string()) }),
+                }
+            });
+        });
+    }
+
     /// The gate a self-hosted server's tracker updates go through.
     pub fn gate(&self) -> crate::tracking_gate::WasmGate {
         let s_has = self.shared.clone();
@@ -920,7 +1122,11 @@ impl Host {
             }
             AppCmd::FetchGlobalSearch { source_id: LOCAL_SOURCE_ID, query } | AppCmd::FetchMigrateMatch { source_id: LOCAL_SOURCE_ID, query } => {
                 let (root, q) = (PathBuf::from(root), query.trim().to_lowercase());
-                self.lists.run(move || {
+                let epoch = s.search_epoch.load(std::sync::atomic::Ordering::Acquire);
+                self.search.run(move || {
+                    if s.search_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
                     let mut items = local::scan_local_manga(&root);
                     items.retain(|m| q.is_empty() || m.title.to_lowercase().contains(&q));
                     s.send(Msg::GlobalSearch { source_id: LOCAL_SOURCE_ID, query, items, err: None });
@@ -945,6 +1151,10 @@ impl Host {
     pub fn handle(&self, cmd: AppCmd) -> Option<AppCmd> {
         let s = self.shared.clone();
         match cmd {
+            cmd @ (AppCmd::SaveCheckAnswer(_) | AppCmd::ReadLibrary(_)) => match self.db_worker.as_ref() {
+                Some(w) => return w.take(cmd),
+                None => return Some(cmd),
+            },
             AppCmd::ReloadExtensions | AppCmd::CheckExtensions => self.lists.run(move || s.send_installed()),
             AppCmd::FetchRepoIndex { repo_url } => self.lists.run(move || s.repo(&repo_url)),
             AppCmd::RemoveExtension { pkg_name } => self.lists.run(move || s.remove(&pkg_name)),
@@ -967,18 +1177,30 @@ impl Host {
                 let (items, more) = got.unwrap_or_default();
                 s.send(Msg::Feed { source_id, page, items, more, err });
             }),
-            AppCmd::FetchGlobalSearch { source_id, query } | AppCmd::FetchMigrateMatch { source_id, query } => self.lists.run(move || {
-                let got = if is_torrentio_source(source_id) {
-                    s.tio_feed(source_id, BrowseFeed::Search, &query, 1).map(|(i, _)| i)
-                } else {
-                    let anime = s.engine.is_anime(source_id);
-                    s.engine.feed(source_id, Feed::Search(&query), 1).map(|(items, _)| {
-                        items.iter().map(|t| convert::manga_item(source_id, anime, t)).collect()
-                    })
-                };
-                let err = some_err(&got);
-                s.send(Msg::GlobalSearch { source_id, query, items: got.unwrap_or_default(), err });
-            }),
+            AppCmd::CancelGlobalSearch => {
+                s.search_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            AppCmd::FetchGlobalSearch { source_id, query } | AppCmd::FetchMigrateMatch { source_id, query } => {
+                let epoch = s.search_epoch.load(std::sync::atomic::Ordering::Acquire);
+                self.search.run(move || {
+                    if s.search_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let got = if is_torrentio_source(source_id) {
+                        s.tio_feed(source_id, BrowseFeed::Search, &query, 1).map(|(i, _)| i)
+                    } else {
+                        let anime = s.engine.is_anime(source_id);
+                        s.engine.feed_with_limit(source_id, Feed::Search(&query), 1, Duration::from_secs(20)).map(|(items, _)| {
+                            items.iter().map(|t| convert::manga_item(source_id, anime, t)).collect()
+                        })
+                    };
+                    if s.search_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    let err = some_err(&got);
+                    s.send(Msg::GlobalSearch { source_id, query, items: got.unwrap_or_default(), err });
+                });
+            }
             AppCmd::FetchSourceFilters { source_id } => self.lists.run(move || {
                 let json = if is_torrentio_source(source_id) {
                     "[]".into()
@@ -989,6 +1211,10 @@ impl Host {
                     })
                 };
                 s.send(Msg::Filters { source_id, json });
+            }),
+            AppCmd::OpenTitleWebsite { source_id, url, title, fallback } => self.lists.run(move || {
+                let page = if is_torrentio_source(source_id) { None } else { s.engine.web_url(source_id, &url, &title) };
+                s.send(Msg::OpenPage { url: page.unwrap_or(fallback), title });
             }),
             AppCmd::FetchMangaDetails { source_id, manga_url, manga_title } => self.lists.run(move || {
                 let got = if is_torrentio_source(source_id) {
@@ -1022,10 +1248,19 @@ impl Host {
                 let err = some_err(&got);
                 s.send(Msg::PageList { source_id, url: chapter_url, pages: got.unwrap_or_default(), err });
             }),
+            AppCmd::CancelReaderPages => {
+                s.page_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
             AppCmd::FetchPageImage { source_id, page_key, page_index, image_url, .. }
                 if source_id == manga_core::model::LOCAL_SOURCE_ID || image_url.starts_with("file://") || image_url.starts_with("cbz://") =>
             {
-                self.images.run(move || s.local_page(page_key, page_index, &image_url))
+                let epoch = s.page_epoch.load(std::sync::atomic::Ordering::Acquire);
+                self.images.run(move || {
+                    if s.page_epoch.load(std::sync::atomic::Ordering::Acquire) != epoch {
+                        return;
+                    }
+                    s.local_page(page_key, page_index, &image_url);
+                })
             }
             AppCmd::LoadDownloadedPages { source_id, chapter_url, downloaded_path, translated } => self.lists.run(move || {
                 let dir = if translated { holo_translate::chapter::translated_dir(Path::new(&downloaded_path)) } else { PathBuf::from(&downloaded_path) };
@@ -1066,11 +1301,8 @@ impl Host {
                 s.send(Msg::Videos { json, err });
             }),
             AppCmd::ClearCoverCache => self.lists.run(move || {
-                if let Ok(files) = std::fs::read_dir(s.data.join("covers")) {
-                    for f in files.flatten() {
-                        let _ = std::fs::remove_file(f.path());
-                    }
-                }
+                let _ = std::fs::remove_dir_all(s.data.join("covers"));
+                let _ = std::fs::remove_dir_all(s.data.join("pages"));
             }),
             AppCmd::CancelDownload { chapter_id } => {
                 s.cancelled.lock().unwrap().insert(chapter_id);
@@ -1085,7 +1317,8 @@ impl Host {
                 let _ = std::fs::remove_dir_all(s.downloads());
             }),
             AppCmd::FetchPageImage { source_id, page_key, page_index, page_url, image_url } => {
-                self.images.run(move || s.page(source_id, page_key, page_index, page_url, image_url))
+                let epoch = s.page_epoch.load(std::sync::atomic::Ordering::Acquire);
+                self.images.run(move || s.page(source_id, page_key, page_index, page_url, image_url, epoch))
             }
             AppCmd::FetchCoverImage { source_id, cover_key, url } if source_id == manga_core::model::LOCAL_SOURCE_ID => self.images.run(move || {
                 let msg = match manga_core::local::decode_local_image(&url, COVER_PX * 3) {
@@ -1331,19 +1564,19 @@ mod tests {
 
     fn rig(name: &str, anime: bool) -> Rig {
         let dir = temp_dir(name);
-        let module = wat::parse_str(holo_ext_wasm::testing::fake_module_wat(2)).unwrap();
+        let module = holo_ext_wasm::testing::fake_module_js(0).into_bytes();
         let sha: String = {
             use sha2::Digest;
             sha2::Sha256::digest(&module).iter().map(|x| format!("{x:02x}")).collect()
         };
         let list = format!(
-            r#"{{"format":"holo-wasm-extensions","version":1,"extensions":[{{"name":"Fake","pkg":"test.fake","version":"1.0.3","code":3,"lang":"en","module":"fake.wasm","sha256":"{sha}","unpacked_sha256":"{sha}","size":{},"runtime":2,"sources":[{{"id":"77","lang":"en"}}]}}]}}"#,
+            r#"{{"format":"holo-wasm-extensions","version":1,"extensions":[{{"name":"Fake","pkg":"test.fake","version":"1.0.3","code":3,"lang":"en","module":"fake.js","sha256":"{sha}","unpacked_sha256":"{sha}","size":{},"runtime":2,"build":"jsc","sources":[{{"id":"77","lang":"en"}}]}}]}}"#,
             module.len()
         );
         let heads = Arc::new(Mutex::new(Vec::new()));
         let files = HashMap::from([
             ("/index.json".to_string(), list.into_bytes()),
-            ("/fake.wasm".to_string(), module),
+            ("/fake.js".to_string(), module),
             ("/c.png".to_string(), png()),
             ("/p0.png".to_string(), png()),
             ("/en.vtt".to_string(), b"WEBVTT\n\n00:00.000 --> 00:01.000\nHello\n".to_vec()),
@@ -1352,8 +1585,10 @@ mod tests {
         let base = serve(files, heads.clone());
         let jar = Arc::new(Jar::new(None));
         let net: Arc<dyn Net> = Arc::new(Site { pictures: base.clone(), anime });
+        let (js, js_module) = desktop_js_engines();
         let engine = Engine::new(dir.join("extensions"), net.clone(), Options::default())
-            .with_js(Arc::new(holo_ext_wasm::js::quickjs::QuickJsEngine));
+            .with_js(js)
+            .with_js_module(js_module);
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
         let host = Host::with_engine(&dir, engine, jar, net, Arc::new(move |m| { let _ = tx.lock().unwrap().send(m); }));
@@ -1378,7 +1613,7 @@ mod tests {
     }
 
     #[test]
-    fn wasm_extension_installs_browses_reads_intercepts_and_removes() {
+    fn manga_extension_installs_browses_reads_intercepts_and_removes() {
         let r = rig("manga", false);
         r.install_fake();
 
@@ -1412,7 +1647,7 @@ mod tests {
     }
 
     #[test]
-    fn anime_videos_headers_subtitles_and_episode_downloads_work_via_wasm() {
+    fn anime_videos_headers_subtitles_and_episode_downloads_work_via_js() {
         let r = rig("anime", true);
         r.install_fake();
 
@@ -1493,6 +1728,236 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "Berserk");
         let _ = std::fs::remove_dir_all(&r.dir);
+    }
+
+    #[test]
+    fn js_extension_installs_browses_reads_intercepts_and_removes() {
+        let dir = temp_dir("js");
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let png_bytes = png();
+        let png_js_array: String = png_bytes.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(",");
+        let mut files = HashMap::from([
+            ("/c.png".to_string(), png_bytes.clone()),
+            ("/p0.png".to_string(), png_bytes.clone()),
+        ]);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let actual_base = format!("http://{}", listener.local_addr().unwrap());
+        let script = format!(
+            r#"function holoMain() {{
+                var png = [{png_js_array}];
+                while (true) {{
+                    var n = holoHost.nextCmd();
+                    if (n < 0) break;
+                    var buf = new Uint8Array(n);
+                    holoHost.take(buf, n);
+                    var cmd = "";
+                    for (var i = 0; i < buf.length; i++) cmd += String.fromCharCode(buf[i]);
+                    var op = cmd.split(" ")[0];
+                    if (op === "version") {{
+                        holoHost.result("OK\n2\n");
+                    }} else if (op === "sources") {{
+                        holoHost.result("OK\n77\ten\tFakeJS\ttrue\thttps://fake.example\ttrue\n");
+                    }} else if (op === "popular") {{
+                        holoHost.result("OK\nhasNextPage\tfalse\n/t/1\tFirst JS\t{actual_base}/c.png\n");
+                    }} else if (op === "cover") {{
+                        // Regression: JS extensions with OkHttp interceptors (e.g. MangaDex) mark covers
+                        // `intercept: true`, even though their `imageRequest` rejects cover URLs.
+                        holoHost.result("OK\nurl\t{actual_base}/c.png\nintercept\ttrue\n");
+                    }} else if (op === "image") {{
+                        var u = cmd.split("\t").pop();
+                        if (u === "/scrambled.png") {{
+                            holoHost.result("OK\nurl\t{actual_base}/scrambled.png\nintercept\ttrue\n");
+                        }} else {{
+                            holoHost.result("OK\nurl\t{actual_base}" + u + "\n");
+                        }}
+                    }} else if (op === "image_bytes") {{
+                        if (cmd.indexOf("/c.png") >= 0) {{
+                            holoHost.result("ERROR IndexOutOfBoundsException\n");
+                        }} else {{
+                            var out = new Uint8Array(3 + png.length);
+                            out[0] = 79; out[1] = 75; out[2] = 10;
+                            out.set(png, 3);
+                            holoHost.result(out, out.byteLength);
+                        }}
+                    }} else {{
+                        holoHost.result("ERROR unknown op: " + op + "\n");
+                    }}
+                }}
+            }}"#
+        );
+        let js_bytes = script.into_bytes();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(&js_bytes).unwrap();
+        let js_gz = gz.finish().unwrap();
+        let sha_hex = |data: &[u8]| -> String {
+            use sha2::Digest;
+            sha2::Sha256::digest(data).iter().map(|x| format!("{x:02x}")).collect()
+        };
+        let list = format!(
+            r#"{{"format":"holo-wasm-extensions","version":1,"extensions":[{{"name":"FakeJS","pkg":"test.jsfake","version":"1.0.3","code":3,"lang":"en","module":"fake.js.gz","encoding":"gzip","sha256":"{}","unpacked_sha256":"{}","size":{},"unpacked_size":{},"runtime":2,"build":"jsc","sources":[{{"id":"77","lang":"en"}}]}}]}}"#,
+            sha_hex(&js_gz),
+            sha_hex(&js_bytes),
+            js_gz.len(),
+            js_bytes.len(),
+        );
+        files.insert("/index.json".into(), list.into_bytes());
+        files.insert("/fake.js.gz".into(), js_gz);
+        let heads_srv = heads.clone();
+        std::thread::spawn(move || {
+            for s in listener.incoming() {
+                let Ok(mut s) = s else { break };
+                let mut buf = vec![0u8; 8192];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = head.split(' ').nth(1).unwrap_or("/").to_string();
+                heads_srv.lock().unwrap().push(head);
+                match files.get(&path) {
+                    Some(body) => {
+                        let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                        let _ = s.write_all(body);
+                    }
+                    None => {
+                        let _ = write!(s, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    }
+                }
+            }
+        });
+        let jar = Arc::new(Jar::new(None));
+        let net: Arc<dyn Net> = Arc::new(Site { pictures: actual_base.clone(), anime: false });
+        let (js, js_module) = desktop_js_engines();
+        let engine = Engine::new(dir.join("extensions"), net.clone(), Options::default())
+            .with_js(js)
+            .with_js_module(js_module);
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let host = Host::with_engine(&dir, engine, jar, net, Arc::new(move |m| { let _ = tx.lock().unwrap().send(m); }));
+        let r = Rig { host, rx, heads, base: actual_base, dir };
+
+        let url = format!("{}/index.json", r.base);
+        assert!(r.host.handle(AppCmd::FetchRepoIndex { repo_url: url }).is_none());
+        let Msg::Repo(_, Ok(list)) = r.next() else { panic!("expected repo list") };
+        assert_eq!(list.len(), 1);
+        assert!(r.host.handle(AppCmd::InstallExtension { apk_url: list[0].apk.clone(), pkg_name: "test.jsfake".into() }).is_none());
+        let Msg::Installed { ok: true, .. } = r.next() else { panic!("expected installed") };
+        let Msg::Sources(srcs) = r.next() else { panic!("expected sources") };
+        assert_eq!(srcs.len(), 1);
+        let Msg::Versions(_, _, checksums) = r.next() else { panic!("expected versions") };
+        assert!(checksums.contains_key("test.jsfake"));
+        assert!(r.dir.join("extensions/test.jsfake.js").is_file());
+
+        assert!(r.host.handle(AppCmd::FetchSourceFeed { source_id: 77, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() }).is_none());
+        let Msg::Feed { items, err: None, .. } = r.next() else { panic!("expected feed") };
+        assert_eq!(items[0].title, "First JS");
+
+        assert!(r.host.handle(AppCmd::FetchCoverImage { source_id: 77, cover_key: "k".into(), url: items[0].thumbnail_url.clone() }).is_none());
+        let Msg::Cover { w, .. } = r.next() else { panic!("expected cover") };
+        assert_eq!(w, COVER_PX);
+
+        assert!(r.host.handle(AppCmd::FetchPageImage { source_id: 77, page_key: "p0".into(), page_index: 0, page_url: String::new(), image_url: "/p0.png".into() }).is_none());
+        let Msg::Page { w: 40, h: 60, .. } = r.next() else { panic!("expected page") };
+
+        let before = r.heads.lock().unwrap().len();
+        assert!(r.host.handle(AppCmd::FetchPageImage { source_id: 77, page_key: "sc".into(), page_index: 0, page_url: String::new(), image_url: "/scrambled.png".into() }).is_none());
+        let Msg::Page { w: 40, h: 60, .. } = r.next() else { panic!("expected intercepted page") };
+        assert_eq!(r.heads.lock().unwrap().len(), before);
+
+        assert!(r.host.handle(AppCmd::RemoveExtension { pkg_name: "test.jsfake".into() }).is_none());
+        let Msg::Removed { ok: true, .. } = r.next() else { panic!("expected removed") };
+        let Msg::Sources(s) = r.next() else { panic!("expected empty sources") };
+        assert!(s.is_empty());
+        let _ = std::fs::remove_dir_all(&r.dir);
+    }
+
+    #[test]
+    fn android_apk_repo_is_marked_incompatible_and_keeps_meta() {
+        let dir = temp_dir("apk_incompat");
+        let apk_list = br#"[{"name":"Tachiyomi: FakeAPK","pkg":"eu.fake.apk","apk":"fake.apk","lang":"en","code":1,"version":"1.0","nsfw":0,"sources":[{"id":"101","name":"Fake","lang":"en"}]}]"#.to_vec();
+        let meta = br#"{"meta":{"name":"Keiyoushi APK"}}"#.to_vec();
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let base = serve(
+            HashMap::from([
+                ("/index.min.json".to_string(), apk_list),
+                ("/repo.json".to_string(), meta),
+            ]),
+            heads,
+        );
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let host = Host::start(&dir, Duration::from_secs(30), Arc::new(move |m| { let _ = tx.lock().unwrap().send(m); }));
+        let url = format!("{base}/index.min.json");
+        assert!(host.handle(AppCmd::FetchRepoIndex { repo_url: url.clone() }).is_none());
+
+        let mut got_err = None;
+        let mut got_meta = None;
+        for _ in 0..4 {
+            if let Ok(m) = rx.recv_timeout(Duration::from_secs(5)) {
+                match m {
+                    Msg::Repo(u, Err(e)) if u == url => got_err = Some(e),
+                    Msg::RepoMeta(u, text) if u == url => got_meta = Some(text),
+                    _ => {}
+                }
+            }
+            if got_err.is_some() && got_meta.is_some() {
+                break;
+            }
+        }
+        assert_eq!(got_err.as_deref(), Some(manga_core::ui::REPO_INCOMPATIBLE_MARKER));
+        assert!(got_meta.as_deref().is_some_and(|s| s.contains("Keiyoushi APK")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unique_page_path_avoids_overwrites_and_saves_bytes() {
+        let dir = std::env::temp_dir().join(format!("holo-save-page-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p1 = super::write_unique_page(&dir, "Frieren_p001", "png", b"img1").unwrap();
+        let p2 = super::write_unique_page(&dir, "Frieren_p001", "png", b"img2").unwrap();
+        assert_eq!(p1.file_name().unwrap(), "Frieren_p001.png");
+        assert_eq!(p2.file_name().unwrap(), "Frieren_p001_2.png");
+        assert_eq!(std::fs::read(&p1).unwrap(), b"img1");
+        assert_eq!(std::fs::read(&p2).unwrap(), b"img2");
+        assert_eq!(super::short_save_place(&p1), format!("{}/Frieren_p001.png", dir.file_name().unwrap().to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn default_pictures_dir(data: &Path) -> PathBuf {
+    if let Some(pic) = std::env::var_os("XDG_PICTURES_DIR").filter(|v| !v.is_empty()).map(PathBuf::from) {
+        return pic.join("Holo Manga");
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
+    if let Some(pic) = home.map(|h| h.join("Pictures")).filter(|p| p.parent().is_some_and(Path::is_dir)) {
+        return pic.join("Holo Manga");
+    }
+    data.join("saved_pages")
+}
+
+fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let first = dir.join(format!("{stem}.{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..=9999 {
+        let cand = dir.join(format!("{stem}_{n}.{ext}"));
+        if !cand.exists() {
+            return cand;
+        }
+    }
+    first
+}
+
+fn write_unique_page(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let path = unique_path(dir, stem, ext);
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+fn short_save_place(path: &Path) -> String {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("page");
+    match path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) {
+        Some(dir) if !dir.is_empty() => format!("{dir}/{name}"),
+        _ => name.to_string(),
     }
 }
 

@@ -297,13 +297,13 @@ impl AppState {
     pub(crate) fn title_search_items(&self) -> Vec<TitleMenuItem> {
         let Some(s) = self.title_search.as_ref() else { return Vec::new() };
         let line = |label: String, act| TitleMenuItem { label, tick: None, act, danger: false, rule_before: false };
-        let mut v = vec![line(format!("{} \"{}\"", if s.author { "Author" } else { "Tag" }, s.words), TitleAct::Header)];
-        v.push(TitleMenuItem { rule_before: true, ..line("Search my library".into(), TitleAct::SearchLibrary) });
+        let mut v = vec![line(format!("{} \"{}\"", if s.author { self.tr("Author") } else { self.tr("Tag") }, s.words), TitleAct::Header)];
+        v.push(TitleMenuItem { rule_before: true, ..line(self.tr("Search my library").into(), TitleAct::SearchLibrary) });
         if let Some(src) = self.title_search_source() {
-            v.push(line(format!("Search {}", src.name), TitleAct::SearchSource));
+            v.push(line(self.tr("Search {source}").replace("{source}", &src.name), TitleAct::SearchSource));
         }
         if !self.all_searchable_sources().is_empty() {
-            v.push(line("Search all sources".into(), TitleAct::SearchAll));
+            v.push(line(self.tr("Search all sources").into(), TitleAct::SearchAll));
         }
         v
     }

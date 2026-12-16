@@ -224,3 +224,41 @@ fn constrained_picture_caches_keep_the_current_page_without_fetch_ping_pong() {
         assert!(pictures.has(&next), "navigation admits an oversized current page");
     }
 }
+
+#[test]
+fn webtoon_strip_draws_transition_footer_and_next_chapter_continuously() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut renderer = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    renderer.load_fonts();
+    let mut pictures = PagePass::new(&gl);
+    let (db, mut st) = crate::pages_screen_tests::base(true, Look::Modern);
+    st.width = 780.0;
+    st.height = 1688.0;
+    st.density = 2.0;
+    st.settings.reader_hint_seen = true;
+    let m = db.upsert_manga(&MangaItem { source_id: 5, url: "/m".into(), title: "W".into(), in_library: true, ..Default::default() }).unwrap();
+    db.sync_chapters(m.id, &[
+        ChapterItem { url: "/c2".into(), name: "Ch 2".into(), chapter_number: 2.0, ..Default::default() },
+        ChapterItem { url: "/c1".into(), name: "Ch 1".into(), chapter_number: 1.0, ..Default::default() },
+    ], 1).unwrap();
+    let chs = db.list_chapters(m.id).unwrap();
+    st.open_reader(m, chs, 1);
+    st.reader.as_mut().unwrap().mode = manga_core::model::ReaderMode::Webtoon;
+    let mk_pages = |p: &str| (0..2).map(|i| manga_core::model::PageInfo { index: i, url: format!("/{p}/{i}"), image_url: String::new() }).collect();
+    st.on_page_list_loaded(5, "/c1", mk_pages("c1"), None, 10, &db);
+    st.on_page_list_loaded(5, "/c2", mk_pages("c2"), None, 11, &db);
+
+    draw_app(&gl, &mut renderer, &mut pictures, &mut Batch::new(), &mut st);
+    let r = st.reader.as_ref().unwrap();
+    let end_y = r.strip_chapter_end_y;
+    let next_y = r.next_strip_start_y.expect("next chapter is stitched below the transition footer");
+    assert!(end_y > 0.0 && next_y > end_y);
+    assert!(r.strip_max_scroll >= next_y, "short chapters can still scroll across the chapter boundary");
+
+    // Scroll onto Ch 2 via touch drag and confirm seamless chapter promotion.
+    st.reader.as_mut().unwrap().strip_scroll = next_y - 20.0;
+    st.on_touch(0, 390.0, 900.0, 100, &db);
+    st.on_touch(1, 390.0, 820.0, 116, &db);
+    assert_eq!(st.reader.as_ref().unwrap().chapters[st.reader.as_ref().unwrap().chapter_idx].name, "Ch 2");
+    assert!((st.reader.as_ref().unwrap().strip_scroll - 60.0).abs() < 0.01);
+}

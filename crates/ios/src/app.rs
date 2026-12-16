@@ -22,7 +22,14 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const RENDERER: RendererConfig = RendererConfig { image_atlas: (3200, 1280), image_atlas_max_h: 8192, glyph_atlas: (2048, 1024) };
+fn renderer_config(gl: &Gl) -> RendererConfig {
+    let max_tex = manga_platform::gpu::max_texture_size(gl).max(2048);
+    RendererConfig {
+        image_atlas: (4096.min(max_tex), 6144.min(max_tex)),
+        image_atlas_max_h: 8192.min(max_tex),
+        glyph_atlas: (2048, 1024),
+    }
+}
 
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -153,7 +160,7 @@ impl Gfx {
         surface.configure(&device, &config);
         log::info!("SURFACE present_mode={:?} frame_latency={} pacing=display_link", config.present_mode, config.desired_maximum_frame_latency);
         let gl = Gl::new(device, queue, config.format);
-        let renderer = Renderer::new(&gl, RENDERER);
+        let renderer = Renderer::new(&gl, renderer_config(&gl));
         let pages = PagePass::new(&gl);
         Ok(Gfx { renderer, pages, gl, surface, config })
     }
@@ -182,8 +189,12 @@ struct VideoSaid {
     first_picture: bool,
     /// The track list last handed to the shared player (JSON).
     tracks: Option<String>,
-    /// The subtitle document the cues below were read from, and the line last handed to the screen.
+    /// The subtitle document the cues below were read from, and the ASS compositor state.
     sub_doc: Option<String>,
+    sub_gen: u64,
+    ass_doc: Option<holo_media::ass::SubtitleDoc>,
+    ass_comp: Option<holo_media::ass_render::AssCompositor>,
+    ass_has_font: bool,
     cues: Vec<crate::subs::Cue>,
     caption: String,
 }
@@ -372,9 +383,12 @@ pub fn background() {
         app.state.on_closing(&app.db);
         app.awake_set = false;
         log::info!("video: background progress saved and brightness restored");
-        // As on Android, leaving the app locks the private library again.
+        // As on Android, leaving the app locks the private library again and closes any open Wi-Fi import port.
         if app.state.private_unlocked {
             app.state.lock_private_library(&app.db);
+        }
+        if app.state.close_lan_qr_if_listening(&app.db) {
+            app.state.cmds.retain(|c| !crate::sync::handle(c));
         }
         // Downloads and a library check go on for the few seconds the system allows.
         if app.state.long_work_running() {
@@ -508,7 +522,8 @@ impl App {
                     }
                     crate::picker::Purpose::Local => {
                         let n = crate::local_files::import(&files, &self.local);
-                        self.state.toast(if n == 0 { "No .cbz or .zip files".to_string() } else { format!("Added {n}") });
+                        let message = if n == 0 { self.state.tr("No .cbz or .zip files").to_string() } else { self.state.tr("Added {count} files").replace("{count}", &n.to_string()) };
+                        self.state.toast(message);
                     }
                 }
                 self.dirty = true;
@@ -531,10 +546,18 @@ impl App {
                             return;
                         }
                         Ok(false) => log::info!("web view closed: {} site(s) with cookies kept", self.host.site_cookies().sites()),
-                        Err(why) => { self.state.toast(why); self.dirty = true; return; }
+                        Err(why) => { let message = self.state.tr(why).to_string(); self.state.toast(message); self.dirty = true; return; }
                     }
                 }
                 self.state.on_webview_closed();
+                self.dirty = true;
+            }
+            Ev::QrScanned(code) => {
+                self.state.on_qr_scanned(code, &self.db);
+                self.dirty = true;
+            }
+            Ev::QrManual => {
+                self.state.open_lan_code_prompt();
                 self.dirty = true;
             }
             Ev::Wake => {}
@@ -625,7 +648,7 @@ impl App {
         let cmds = self.state.take_cmds();
         for cmd in cmds {
             self.note_cmd(&cmd);
-            if crate::tracking::handle(&cmd) {
+            if crate::tracking::handle(&cmd) || crate::sync::handle(&cmd) {
                 continue;
             }
             if self.host.translate(&cmd, &self.state) {
@@ -678,17 +701,17 @@ impl App {
                 AppCmd::SetKeepScreenOn(on) => self.housekeeping.on_reader_awake(on),
                 AppCmd::CopyToClipboard { text, .. } => {
                     ui.copy(&text);
-                    self.state.toast("Copied".to_string());
+                    self.state.toast(self.state.tr("Copied").to_string());
                 }
                 AppCmd::OpenInBrowser { url } => ui.open_url(&url.0),
                 // The app's own web view: a sign-in or a browser check is done there, by the person.
                 AppCmd::OpenWebView { url, title } => {
                     let res = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_default();
                     match crate::web::page_for(&url, &res) {
-                        Some(page) if crate::web::open(&page, &title) => {}
+                        Some(page) if crate::web::open(&page, &title, self.state.ui_language()) => {}
                         _ => {
                             self.state.browser_check_open_failed();
-                            self.state.toast("Can't open this page".to_string());
+                            self.state.toast(self.state.tr("Can't open this page").to_string());
                         }
                     }
                 }
@@ -699,8 +722,8 @@ impl App {
                 AppCmd::LibraryUpdateProgress { .. } | AppCmd::LibraryUpdateDone { .. } | AppCmd::AutoUpdateFinished { .. } | AppCmd::ScheduleAutoUpdate { .. } | AppCmd::ScheduleAutoBackup { .. } | AppCmd::SetSecureDns { .. } => self.bg_cmd(cmd),
                 AppCmd::Haptic => ui.haptic(),
                 // The private library's lock: Face ID, and the cover in the task switcher (privacy.rs).
-                AppCmd::EnrollPrivateBiometric { master_key } => crate::privacy::enroll(&master_key),
-                AppCmd::UnlockPrivateBiometric => crate::privacy::unlock(),
+                AppCmd::EnrollPrivateBiometric { master_key } => crate::privacy::enroll(&master_key, self.state.tr("Turn on unlock for your private library")),
+                AppCmd::UnlockPrivateBiometric => crate::privacy::unlock(self.state.tr("Unlock your private library")),
                 AppCmd::ClearPrivateBiometric => crate::privacy::clear(),
                 AppCmd::SetSecureScreen(on) => crate::privacy::secure(on),
                 AppCmd::PlayVideo { url, headers, resume_ms, .. } => self.start_video(ui, &url, None, &headers, resume_ms),
@@ -759,6 +782,18 @@ impl App {
                     self.restore_private = preset_private;
                     crate::picker::pick(crate::picker::Purpose::Restore);
                 }
+                AppCmd::ScanQrCode => {
+                    let opened = crate::qr::open(
+                        self.state.tr("Export with QR"),
+                        self.state.tr("Cancel"),
+                        self.state.tr("Enter code manually"),
+                        self.state.tr("No camera found. Use manual code below."),
+                        self.state.tr("Camera permission denied. Use manual code below."),
+                    );
+                    if !opened {
+                        self.state.open_lan_code_prompt();
+                    }
+                }
                 other => {
                     debug_assert!(!crate::cmds::handled(&other), "cmds::handled lists a request that run_cmds drops: {other:?}");
                     log::info!("not handled on iOS yet: {}", format!("{other:?}").chars().take(60).collect::<String>())
@@ -783,9 +818,17 @@ impl App {
     fn start_video(&mut self, ui: &Ui, url: &str, master: Option<&str>, headers: &[(String, String)], resume_ms: i64) {
         self.video = None;
         self.video_said = VideoSaid::default();
-        let first_fallback = !self.no_fallback && crate::video::Video::fallback_built() && (self.force_fallback || crate::fallback::needs_fallback_from_start(url));
+        let has_ext_ass = self
+            .state
+            .player
+            .as_ref()
+            .and_then(|p| p.sub_text.as_deref())
+            .is_some_and(crate::fallback::is_ass_subtitle);
+        let first_fallback = !self.no_fallback
+            && crate::video::Video::fallback_built()
+            && (self.force_fallback || has_ext_ass || crate::fallback::needs_fallback_from_start(url));
         let opened = if first_fallback {
-            log::info!("video: the fallback player starts it (a container Apple's player can't open)");
+            log::info!("video: the fallback player starts it ({})", if has_ext_ass { "external ASS subtitle" } else { "a container Apple's player can't open" });
             crate::video::Video::open_fallback(url, headers, resume_ms, &self.play_audio).map(|mut v| {
                 v.set_audio_names(self.play_audio_names.clone());
                 v
@@ -820,6 +863,7 @@ impl App {
             crate::video::caption("", 0.0, 0.0);
             if let Some(g) = self.gfx.as_mut() {
                 g.pages.remove(&g.gl, draw_ui::VIDEO_FRAME);
+                g.pages.remove(&g.gl, draw_ui::SUBTITLE_FRAME);
             }
         }
         self.dirty = true;
@@ -887,31 +931,135 @@ impl App {
                 self.dirty = true;
             }
         }
-        // The subtitle for the playing position, drawn by the phone just above the picture's bottom edge.
-        let sub_doc = self.state.player.as_ref().and_then(|p| p.sub_text.clone());
-        if sub_doc != self.video_said.sub_doc {
-            self.video_said.cues = sub_doc.as_deref().map(crate::subs::parse).unwrap_or_default();
-            self.video_said.sub_doc = sub_doc;
-            self.video_said.caption = String::from("\u{0}");
+        // External subtitles:
+        // - External ASS/SSA scripts hand off to the fallback player (libmpv + libass CoreText)
+        //   for full styling, animations, vector drawings, and CJK/Emoji glyph coverage.
+        // - When already on the fallback player, hand external subs directly to libmpv via sub-add
+        //   so libass renders them at native speed with zero duplicate overlay.
+        // - On AVPlayer (plain SRT/VTT or --no-fallback), use bundled AssCompositor fonts if present,
+        //   otherwise Apple's native CoreText UILabel caption.
+        let (sub_doc, sub_gen) = self
+            .state
+            .player
+            .as_ref()
+            .map(|p| (p.sub_text.clone(), p.sub_gen))
+            .unwrap_or((None, 0));
+        if !v.is_fallback()
+            && !self.no_fallback
+            && crate::video::Video::fallback_built()
+            && sub_doc.as_deref().is_some_and(crate::fallback::is_ass_subtitle)
+            && let Some((url, headers)) = self.play_open.clone()
+        {
+            log::info!("video: external ASS subtitle; the fallback player takes over at {} ms", self.play_pos);
+            crate::video::caption("", 0.0, 0.0);
+            if let Some(g) = self.gfx.as_mut() {
+                g.pages.remove(&g.gl, draw_ui::SUBTITLE_FRAME);
+            }
+            self.video = None;
+            if let Some(mut nv) = crate::video::Video::open_fallback(&url, &headers, self.play_pos, &self.play_audio) {
+                nv.set_audio_names(self.play_audio_names.clone());
+                self.video = Some(nv);
+                self.video_said = VideoSaid { opened_ms: now, ..VideoSaid::default() };
+                crate::uikit::with_ui(|ui| self.housekeeping.on_opened(ui));
+            } else {
+                crate::uikit::with_ui(|ui| self.housekeeping.on_exited(ui));
+                self.state.on_playback_error("The fallback player couldn't start this video");
+            }
+            self.dirty = true;
+            return;
         }
-        let line = crate::subs::at(&self.video_said.cues, st.pos_ms);
-        if let Some(g) = crate::uikit::with_ui(|ui| ui.geometry()) {
-            let (w, h) = (g.w as f64, g.h as f64);
-            // The picture is fitted inside the screen and centred: the line sits just above its bottom edge.
-            let shown_h = if st.w > 0 && st.h > 0 { (st.h as f64 * (w / st.w as f64).min(h / st.h as f64)).min(h) } else { h };
-            let bottom = (h + shown_h) / 2.0 - 12.0;
-            let bar_top = self.state.player_seekbar_rect().y as f64 / g.scale as f64;
-            let bottom = crate::subs::caption_bottom(bottom, self.state.player_osd_visible(), bar_top);
-            let key = format!("{line}|{bottom:.0}|{w:.0}");
-            if key != self.video_said.caption {
-                crate::video::caption(&line, bottom, w);
-                self.video_said.caption = key;
+        if v.is_fallback() {
+            if sub_doc != self.video_said.sub_doc || sub_gen != self.video_said.sub_gen {
+                self.video_said.sub_doc = sub_doc.clone();
+                self.video_said.sub_gen = sub_gen;
+                if let Some(text) = sub_doc.as_deref() {
+                    let ext = if crate::fallback::is_ass_subtitle(text) {
+                        "ass"
+                    } else if text.trim_start_matches('\u{feff}').starts_with("WEBVTT") {
+                        "vtt"
+                    } else {
+                        "srt"
+                    };
+                    let path = std::env::temp_dir().join(format!("holo-ext-sub-{sub_gen}.{ext}"));
+                    match std::fs::write(&path, text.as_bytes()) {
+                        Ok(()) => {
+                            log::info!("video: external subtitle handed to libmpv ({} bytes, .{ext})", text.len());
+                            v.set_ext_sub(path.to_str());
+                        }
+                        Err(e) => log::warn!("video: failed to write external subtitle: {e}"),
+                    }
+                } else {
+                    v.set_ext_sub(None);
+                }
+                if !self.video_said.caption.is_empty() {
+                    crate::video::caption("", 0.0, 0.0);
+                    self.video_said.caption.clear();
+                }
+                if let Some(g) = self.gfx.as_mut() {
+                    g.pages.remove(&g.gl, draw_ui::SUBTITLE_FRAME);
+                }
+            }
+        } else {
+            if sub_doc != self.video_said.sub_doc || sub_gen != self.video_said.sub_gen {
+                self.video_said.ass_doc = sub_doc.as_deref().map(holo_media::ass::SubtitleDoc::parse_auto);
+                self.video_said.cues = sub_doc.as_deref().map(crate::subs::parse).unwrap_or_default();
+                self.video_said.sub_doc = sub_doc.clone();
+                self.video_said.sub_gen = sub_gen;
+                self.video_said.caption = String::from("\u{0}");
+                if let Some(c) = self.video_said.ass_comp.as_mut() {
+                    c.clear_embedded_fonts();
+                    self.video_said.ass_has_font = load_ios_ass_fonts(c);
+                }
+                if let Some(g) = self.gfx.as_mut() {
+                    g.pages.remove(&g.gl, draw_ui::SUBTITLE_FRAME);
+                }
+            }
+            let comp = self.video_said.ass_comp.get_or_insert_with(|| {
+                let mut c = holo_media::ass_render::AssCompositor::new();
+                self.video_said.ass_has_font = load_ios_ass_fonts(&mut c);
+                c
+            });
+            if self.video_said.ass_has_font
+                && let (Some(doc), Some(g)) = (self.video_said.ass_doc.as_ref(), self.gfx.as_mut())
+            {
+                if !self.video_said.caption.is_empty() {
+                    crate::video::caption("", 0.0, 0.0);
+                    self.video_said.caption.clear();
+                }
+                let rw = if st.w > 0 { (st.w as u32).min(1920) } else { 1280 };
+                let rh = if st.h > 0 { (st.h as u32).min(1080) } else { 720 };
+                if let Some((sw, sh, rgba, changed)) = comp.render(doc, st.pos_ms, 0, rw, rh, 100)
+                    && changed
+                {
+                    if sw == 0 {
+                        g.pages.remove(&g.gl, draw_ui::SUBTITLE_FRAME);
+                    } else {
+                        g.pages.video_frame(&g.gl, draw_ui::SUBTITLE_FRAME, sw, sh, rgba);
+                    }
+                    self.dirty = true;
+                }
+            } else {
+                let line = crate::subs::at(&self.video_said.cues, st.pos_ms);
+                if let Some(g) = crate::uikit::with_ui(|ui| ui.geometry()) {
+                    let (w, h) = (g.w as f64, g.h as f64);
+                    let shown_h = if st.w > 0 && st.h > 0 { (st.h as f64 * (w / st.w as f64).min(h / st.h as f64)).min(h) } else { h };
+                    let bottom = (h + shown_h) / 2.0 - 12.0;
+                    let bar_top = self.state.player_seekbar_rect().y as f64 / g.scale as f64;
+                    let bottom = crate::subs::caption_bottom(bottom, self.state.player_osd_visible(), bar_top);
+                    let key = format!("{line}|{bottom:.0}|{w:.0}");
+                    if key != self.video_said.caption {
+                        crate::video::caption(&line, bottom, w);
+                        self.video_said.caption = key;
+                    }
+                }
             }
         }
         if let Some(line) = v.cue() {
-            log::info!("video: subtitle line {} characters", line.chars().count());
-            self.state.on_cue_text((!line.is_empty()).then_some(line));
-            self.dirty = true;
+            if !v.is_fallback() {
+                log::info!("video: subtitle line {} characters", line.chars().count());
+                self.state.on_cue_text((!line.is_empty()).then_some(line));
+                self.dirty = true;
+            }
         }
         if let Some(g) = self.gfx.as_mut() {
             g.pages.set_video_upscaler(match self.state.settings.player_upscaler.as_str() {
@@ -938,6 +1086,10 @@ impl App {
             self.state.on_tracking_event(ev, &self.db);
             self.dirty = true;
         }
+        for ev in crate::sync::reports() {
+            self.state.on_sync_event(ev, &self.db);
+            self.dirty = true;
+        }
         for (kind, key, err) in crate::privacy::take() {
             // Test aid (`--bio-selftest`): keep a test key behind the face, then ask for it back.
             if self.bio_test > 0 {
@@ -945,7 +1097,7 @@ impl App {
                 match (self.bio_test, kind) {
                     (1, 1) => {
                         self.bio_test = 2;
-                        crate::privacy::unlock();
+                        crate::privacy::unlock(self.state.tr("Unlock your private library"));
                     }
                     (2, 2) => {
                         log::info!("face id self-test: the key came back {}", if key.as_deref() == Some(&[7u8; 32][..]) { "unchanged" } else { "DIFFERENT" });
@@ -964,7 +1116,7 @@ impl App {
             match m {
                 Msg::Cover { key, w, h, .. } if key == "probe" => log::info!("COVER PROBE {w}x{h}"),
                 Msg::Cover { key, w, h, rgba } => match self.gfx.as_mut() {
-                    Some(g) => manga_ui::covers::deliver_cover(&g.gl, &mut g.renderer, &mut self.state, &key, w, h, &rgba, false),
+                    Some(g) => manga_ui::covers::deliver_cover(&g.gl, &mut g.renderer, &mut self.state, &key, w, h, &rgba, true),
                     None => self.state.on_cover_result(&key, false),
                 },
                 Msg::Repo(url, Ok(list)) => {
@@ -976,8 +1128,13 @@ impl App {
                 }
                 Msg::Repo(url, Err(e)) => {
                     log::info!("repo {url}: {e}");
-                    self.state.on_setup_repo_loaded(&url, Some(e.clone()));
-                    self.state.toast(format!("Repo error: {e}"));
+                    if e == manga_core::ui::REPO_INCOMPATIBLE_MARKER {
+                        self.state.on_repo_incompatible(&url, Some(&self.db));
+                    } else {
+                        self.state.on_setup_repo_loaded(&url, Some(e.clone()));
+                        let message = self.state.tr("Repo error: {error}").replace("{error}", &e.to_string());
+                        self.state.toast(message);
+                    }
                 }
                 Msg::RepoMeta(url, text) => self.state.on_repo_meta(&url, &text, &self.db),
                 Msg::Sources(list) => {
@@ -993,6 +1150,7 @@ impl App {
                 Msg::Removed { pkg, ok, msg } => self.state.on_extension_removed(&pkg, ok, &msg),
                 Msg::Feed { source_id, page, items, more, err } => self.state.on_source_feed_loaded(source_id, page, items, more, err, &self.db),
                 Msg::GlobalSearch { source_id, query, items, err } => self.state.on_global_search_loaded(source_id, &query, items, err),
+                Msg::OpenPage { url, title } => self.state.cmds.push(AppCmd::OpenWebView { url, title }),
                 Msg::Details { item, err } => self.state.on_manga_details_loaded(if err.is_some() { Default::default() } else { *item }, err, &self.db),
                 Msg::Chapters { source_id, url, chapters, err } => self.state.on_chapters_loaded(source_id, &url, chapters, err, now_ms() as i64, &self.db),
                 Msg::PageList { source_id, url, pages, err } => self.state.on_page_list_loaded(source_id, &url, pages, err, now_ms() as i64, &self.db),
@@ -1015,15 +1173,15 @@ impl App {
                     }
                 }
                 Msg::Sharpened(holo_sharpen::Done::Page { key, index, w, h, rgba }) => {
-                    let wanted = self.state.settings.npu_upscale && self.state.reader.as_ref().is_some_and(|r| r.requested_pages.contains(&key));
+                    let wanted = self.state.settings.npu_upscale && self.state.reader.as_ref().is_some_and(|r| r.wants_page_key(&key));
                     log::info!("sharpened page {index}: {w}x{h}{}", if wanted { "" } else { " (not used: the page is no longer wanted)" });
                     if wanted {
                         if let Some(g) = self.gfx.as_mut() {
                             g.pages.set_reader_page(self.state.reader.as_ref().map(|r| r.page_key(r.current_page)));
-                            g.pages.upload_rgba(&g.gl, key, w, h, &rgba);
+                            g.pages.upload_rgba(&g.gl, key.clone(), w, h, &rgba);
                         }
                         if let Some(r) = self.state.reader.as_mut() {
-                            r.page_sizes.insert(index as usize, (w, h));
+                            r.record_page_size(&key, index as usize, w, h);
                         }
                     }
                 }
@@ -1033,6 +1191,7 @@ impl App {
                     Err(e) => self.state.on_chapter_sharpened(chapter_id, 0, Some(e)),
                 },
                 Msg::PageFailed { key, index, err } => self.state.on_page_failed(&key, index, err),
+                Msg::PageSaved { place, err } => self.state.on_page_saved(place.as_deref(), err.as_deref()),
                 Msg::Filters { source_id, json } => self.state.on_source_filters_loaded(source_id, &json),
                 Msg::Settings { source_id, json, err } => {
                     if err.is_empty() {
@@ -1092,13 +1251,21 @@ impl App {
                 }
                 Msg::DownloadDone { chapter_id, dir, err } => {
                     if err.is_none() {
-                        crate::bg::post(&format!("download-{chapter_id}"), "Download finished", "It is saved for offline reading or watching.");
+                        crate::bg::post(
+                            &format!("download-{chapter_id}"),
+                            self.state.tr("Download finished"),
+                            self.state.tr("It is saved for offline reading or watching."),
+                        );
                     }
                     let _ = self.state.on_chapter_download_done(chapter_id, dir, err, &self.db);
                 }
                 Msg::AppUpdateChecked { quiet, result } => {
                     self.state.on_app_update_checked(quiet, manga_core::ui::AppState::repo_now(), result, &self.db);
                 }
+                Msg::Db(reply) => match reply {
+                    manga_core::db_worker::DbReply::CheckSaved(s) => self.state.on_check_saved(s, &self.db),
+                    manga_core::db_worker::DbReply::LibraryRead(r) => self.state.on_library_read(r),
+                },
             }
             self.dirty = true;
         }
@@ -1405,13 +1572,16 @@ impl App {
             self.state.frame_clock.set_period(period);
             if self.state.needs_scroll_frame() && !self.stepped {
                 self.state.step_frame(target_ns);
+                self.state.flush_reader_progress(now as i64, &self.db);
                 self.stepped = true;
                 self.dirty = true;
             } else if !self.state.needs_scroll_frame() {
                 self.state.frame_clock.note_idle();
+                self.state.flush_reader_progress(now as i64, &self.db);
             }
         } else if !self.state.needs_scroll_frame() {
             self.state.frame_clock.note_idle();
+            self.state.flush_reader_progress(now as i64, &self.db);
         }
         if self.state.tick_indicator(now) {
             self.dirty = true;
@@ -1493,11 +1663,15 @@ fn ensure_app(why: i32) {
         let paths = Paths::from_env(&|k| std::env::var_os(k));
         paths.create();
         let _ = log::set_logger(&SCRUBBED).map(|_| log::set_max_level(log::LevelFilter::Info));
-        let (db, _) = crate::start::open_library(&paths.db());
+        let (db, open_failed) = crate::start::open_library(&paths.db());
         let mut st = crate::start::new_state(&db, &paths.data, &paths.downloads(), &paths.local());
         st.cmds.clear();
         crate::tracking::init(&paths.data, Arc::new(uikit::wake));
-        let app = App::new(st, db, &paths, &[]);
+        crate::sync::init(&paths.data, Arc::new(uikit::wake));
+        let mut app = App::new(st, db, &paths, &[]);
+        if open_failed.is_none() {
+            app.state.check_writes_elsewhere = app.host.start_db(&paths.db());
+        }
         crate::video::register_interruptions(on_audio_interruption);
     APP.with(|a| *a.borrow_mut() = Some(app));
         log::info!("background task {why}: the app started with no screen");
@@ -1554,14 +1728,14 @@ impl App {
                 if due {
                     self.last_progress_note = Some(Instant::now());
                     let id = if anime { "library-update-progress-anime" } else { "library-update-progress-manga" };
-                    let (head, body) = crate::bg::update_progress_text(done, total, &title, anime);
+                    let (head, body) = crate::bg::update_progress_text(&self.state, done, total, &title, anime);
                     crate::bg::post_quiet(id, &head, &body);
                 }
             }
             AppCmd::LibraryUpdateDone { new_chapters, updated_manga, failed, titles, anime, no_connection, unreached, total, stopped, checked } => {
                 self.last_progress_note = None;
                 crate::bg::remove(if anime { "library-update-progress-anime" } else { "library-update-progress-manga" });
-                if let Some((head, body)) = crate::bg::update_text(new_chapters, updated_manga, failed, &titles, anime, no_connection, unreached, total, stopped, checked) {
+                if let Some((head, body)) = crate::bg::update_text(&self.state, new_chapters, updated_manga, failed, &titles, anime, no_connection, unreached, total, stopped, checked) {
                     crate::bg::post(if anime { "library-update-anime" } else { "library-update-manga" }, &head, &body);
                 }
             }
@@ -1643,7 +1817,7 @@ impl App {
         }
         for cmd in self.state.take_cmds() {
             self.note_cmd(&cmd);
-            if crate::tracking::handle(&cmd) || self.host.translate(&cmd, &self.state) {
+            if crate::tracking::handle(&cmd) || crate::sync::handle(&cmd) || self.host.translate(&cmd, &self.state) {
                 continue;
             }
             if let Some(cmd) = self.host.handle(cmd) {
@@ -1830,9 +2004,10 @@ pub fn start() {
         crate::bench::start(paths.documents.clone(), paths.data.clone(), crate::probe::age_s());
     }
     log::info!("data {} | caches {} | files {}", paths.data.display(), paths.caches.display(), paths.documents.display());
+    setup_ios_system_fonts(&paths.caches);
 
     #[cfg(feature = "samples")]
-    let (db, mut state) = {
+    let (db, mut state, on_file) = {
         use manga_core::model::Look;
         use manga_core::ui::modal_samples::{SampleSetup, library};
         // The size is set again from the real screen before the first frame.
@@ -1846,15 +2021,17 @@ pub fn start() {
         st.settings.theme_mode = manga_core::model::ThemeMode::System;
         // The same platform switches as a real start.
         crate::start::apply_platform(&mut st);
-        (db, st)
+        (db, st, false)
     };
     #[cfg(not(feature = "samples"))]
-    let (db, mut state) = {
+    let (db, mut state, on_file) = {
         let (db, open_failed) = crate::start::open_library(&paths.db());
         let mut st = crate::start::new_state(&db, &paths.data, &paths.downloads(), &paths.local());
+        let on_file = open_failed.is_none();
         if let Some(why) = open_failed {
             log::warn!("library not opened: {why}");
-            st.toast("Your library couldn't be opened, so nothing will be kept this time");
+            let message = st.tr("Your library couldn't be opened, so nothing will be kept this time").to_string();
+            st.toast(message);
         }
         // Test aid: `--skip-setup=modern|classic` answers the first-run guide.
         if let Some(look) = arg("--skip-setup=") {
@@ -1865,7 +2042,7 @@ pub fn start() {
             st.save_settings_if_changed(&db);
         }
         st.show_setup_if_needed();
-        (db, st)
+        (db, st, on_file)
     };
     // The sample Library skips the first-run guide; a real start goes through it.
     #[cfg(feature = "samples")]
@@ -1875,8 +2052,13 @@ pub fn start() {
     state.cmds.clear();
 
     crate::tracking::init(&paths.data, Arc::new(uikit::wake));
-    let app = App::new(state, db, &paths, &args);
-    let mut app = app;
+    crate::sync::init(&paths.data, Arc::new(uikit::wake));
+    let mut app = App::new(state, db, &paths, &args);
+    let _ = app.db.set_local_device_name(&crate::probe::device_name());
+    app.state.sync_startup_probe(&app.db);
+    if on_file {
+        app.state.check_writes_elsewhere = app.host.start_db(&paths.db());
+    }
     // Test aids: `--auto-update-hours=N` and `--auto-backup-hours=N` set the schedules for this and later runs.
     if let Some(h) = arg("--auto-update-hours=").and_then(|v| v.parse().ok()) {
         app.state.settings.auto_update_hours = h;
@@ -1943,7 +2125,7 @@ pub fn start() {
         _ => {}
     }
     if app.bio_test == 1 {
-        crate::privacy::enroll(&[7u8; 32]);
+        crate::privacy::enroll(&[7u8; 32], app.state.tr("Turn on unlock for your private library"));
     }
     if args.iter().any(|a| a == "--notify-test") {
         log::info!("notifications: status {}", crate::bg::status());
@@ -2034,7 +2216,11 @@ pub fn start() {
         {
             headers.insert(k.trim().to_string(), v.trim().into());
         }
-        let json = serde_json::json!([{"name": "Test", "lazy": false, "token": "", "videos": [{"token": format!("{}0|0", manga_core::player::LOCAL_TOKEN), "title": "Test", "url": url, "preferred": true, "headers": headers, "subtitles": [], "audio": []}]}]);
+        let subs = match arg("--play-sub=") {
+            Some(sub_url) => serde_json::json!([{"url": sub_url, "lang": "English"}]),
+            None => serde_json::json!([]),
+        };
+        let json = serde_json::json!([{"name": "Test", "lazy": false, "token": "", "videos": [{"token": format!("{}0|0", manga_core::player::LOCAL_TOKEN), "title": "Test", "url": url, "preferred": true, "headers": headers, "subtitles": subs, "audio": []}]}]);
         app.state.on_videos_loaded(&json.to_string(), "");
     }
     // Test aid: `--native-probe=URL` sends one GET through the phone's own client and logs what came back (never contents);
@@ -2114,4 +2300,77 @@ impl crate::playback::Screen for Ui {
         crate::probe::brightness(-1.0);
         log::info!("video: brightness restored");
     }
+}
+
+/// Links Apple's built-in system fonts (resolved via CoreText) into `<caches>/sysfonts` and
+/// points `HOLO_FONT_DIR` at it so `holo-glass-platform` memory-maps iOS's native San Francisco
+/// and CJK fonts directly without bundling multi-megabyte `.ttf` files inside `HoloManga.app`.
+fn setup_ios_system_fonts(caches: &std::path::Path) {
+    if std::env::var_os("HOLO_FONT_DIR").is_some() {
+        return;
+    }
+    let dir = caches.join("sysfonts");
+    let _ = std::fs::remove_dir_all(&dir);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let queries: &[(&str, &str)] = &[
+        ("__system__", "SFNS.ttf"),
+        ("HiraginoSans-W3", "ヒラギノ角ゴシック W3.ttc"),
+        ("AppleSDGothicNeo-Regular", "AppleSDGothicNeo.ttc"),
+        ("PingFangSC-Regular", "Hiragino Sans GB.ttc"),
+        ("ArialUnicodeMS", "Arial Unicode.ttf"),
+    ];
+    let mut linked_primary = false;
+    for &(query, target_name) in queries {
+        let Some(src) = crate::probe::sys_font_path(query) else {
+            continue;
+        };
+        let Ok(meta) = std::fs::metadata(&src) else {
+            log::warn!("sysfonts: {query} -> {} not readable", src.display());
+            continue;
+        };
+        if meta.len() == 0 || std::fs::File::open(&src).is_err() {
+            log::warn!("sysfonts: {query} -> {} failed open", src.display());
+            continue;
+        }
+        let dst = dir.join(target_name);
+        if std::os::unix::fs::symlink(&src, &dst).is_ok() {
+            log::info!("sysfonts: {} -> {} ({} KB)", target_name, src.display(), meta.len() / 1024);
+            if target_name == "SFNS.ttf" {
+                linked_primary = true;
+            }
+        }
+    }
+    if linked_primary {
+        // Safety: called single-threaded during startup before any worker thread reads env vars.
+        unsafe { std::env::set_var("HOLO_FONT_DIR", &dir) };
+    }
+}
+
+fn load_ios_ass_fonts(comp: &mut holo_media::ass_render::AssCompositor) -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let Some(dir) = exe.parent() else { return false };
+    let fonts_dir = dir.join("fonts");
+    let Ok(rd) = std::fs::read_dir(&fonts_dir) else { return false };
+    let mut loaded = false;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        let is_font = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"));
+        if !is_font {
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(&p) {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("Roboto.ttf");
+            comp.add_embedded_font(name, bytes.clone());
+            if !loaded {
+                comp.add_embedded_font("Roboto.ttf", bytes);
+            }
+            loaded = true;
+        }
+    }
+    loaded
 }

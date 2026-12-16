@@ -145,10 +145,24 @@ pub fn language_name(code: &str) -> String {
         "zh-hk" => "Chinese (Hong Kong)",
         "zh-cn" => "Chinese (China)",
         "other" => "Other",
+        "none" => "None",
         "local" => "Local",
         _ => return code.to_ascii_uppercase(),
     };
     name.to_string()
+}
+
+/// Generic/language-neutral codes (`all`, `none`, `other`, `multi`, `und`, empty)
+/// that stay included alongside any chosen languages; only explicit differing
+/// languages (e.g. `es`, `fr`) are excluded.
+pub fn is_generic_lang(lang: &str) -> bool {
+    let l = lang.trim();
+    l.is_empty()
+        || l.eq_ignore_ascii_case("all")
+        || l.eq_ignore_ascii_case("none")
+        || l.eq_ignore_ascii_case("other")
+        || l.eq_ignore_ascii_case("multi")
+        || l.eq_ignore_ascii_case("und")
 }
 
 /// Text size (dp) of the language chip in the search header, and how far (dp) its right
@@ -163,15 +177,17 @@ impl AppState {
     /// Whether something in language `lang` is shown.
     pub fn lang_ok(&self, lang: &str) -> bool {
         let langs = &self.settings.source_langs;
-        langs.is_empty() || langs.iter().any(|l| l.eq_ignore_ascii_case(lang))
+        langs.is_empty()
+            || is_generic_lang(lang)
+            || langs.iter().any(|l| l.eq_ignore_ascii_case(lang))
     }
 
     /// "All", "EN", or "EN +2" for the button that opens the page.
     pub fn lang_label(&self) -> String {
         let langs: Vec<&String> = self.settings.source_langs.iter().filter(|l| *l != "all").collect();
         match langs.as_slice() {
-            [] if self.settings.source_langs.is_empty() => "All".into(),
-            [] => "Multi".into(),
+            [] if self.settings.source_langs.is_empty() => self.tr("All").into(),
+            [] => self.tr("Multi").into(),
             [one] => one.to_ascii_uppercase(),
             [first, rest @ ..] => format!("{} +{}", first.to_ascii_uppercase(), rest.len()),
         }
@@ -179,7 +195,7 @@ impl AppState {
 
     /// "Language: …" as the chips show it.
     pub fn lang_chip_text(&self) -> String {
-        format!("Language: {}", self.lang_label())
+        crate::i18n::interpolate(self.tr("Language: {languages}"), &[("languages", &self.lang_label())])
     }
 
     /// About how wide (dp) the language chip is with text `em` dp tall: the chips are

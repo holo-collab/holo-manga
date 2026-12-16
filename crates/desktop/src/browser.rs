@@ -60,6 +60,12 @@ impl Drop for Browser {
 fn launch_command(program: &Path, args: &[String]) -> Command {
     let mut cmd = Command::new(program);
     cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+    // The web view's default drawing path crashes the window on NVIDIA under Wayland the moment it
+    // shows; the plain path draws the same page, a little slower, on every card.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        cmd.env("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -242,7 +248,9 @@ fn parse_set_cookie(line: &str, default_host: &str, now_ms: i64) -> Option<holo_
         let k = k.trim();
         let v = v.trim();
         if k.eq_ignore_ascii_case("domain") && !v.is_empty() {
-            domain = v.to_ascii_lowercase();
+            // A Domain attribute, with or without its leading dot, means the site and every
+            // address under it; the jar marks that with the dot.
+            domain = format!(".{}", v.trim_start_matches('.').to_ascii_lowercase());
         } else if k.eq_ignore_ascii_case("path") && !v.is_empty() {
             path = v.to_string();
         } else if k.eq_ignore_ascii_case("max-age") {
@@ -335,6 +343,19 @@ mod tests {
         assert_eq!(two(&b).1["ua"], "Engine/1", "started again");
     }
 
+    /// On Linux with NVIDIA graphics under Wayland, the web view's default drawing path crashed the
+    /// check window the moment it showed ("Error 71 (Protocol error) dispatching to Wayland display").
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_linux_the_window_program_draws_without_the_path_that_crashes_on_nvidia() {
+        let cmd = launch_command(Path::new("/x/holo-browser"), &[]);
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(
+            envs.contains(&(std::ffi::OsStr::new("WEBKIT_DISABLE_DMABUF_RENDERER"), Some(std::ffi::OsStr::new("1")))),
+            "{envs:?}"
+        );
+    }
+
     #[test]
     fn the_window_program_is_started_as_itself_never_through_open_a_shell_or_a_terminal() {
         let program = Path::new("/data/runtime/x/holo-browser");
@@ -422,5 +443,19 @@ mod tests {
         assert_eq!(closed.cookies[1].domain, "site.example");
         assert!(closed.cookies[1].expires_ms > 4_000_000_000_000);
         assert_eq!(parse_answer(&json!({"url": "https://a/", "err": "the window was closed"}), 0).unwrap_err(), "the window was closed");
+    }
+
+    #[test]
+    fn a_domain_named_without_its_dot_still_covers_the_sites_other_addresses() {
+        // WebKitGTK's cookies come back written with "Domain=animepahe.pw" (no dot); a Domain
+        // attribute means the whole site, so the pass must also go to i.animepahe.pw (the covers).
+        let ans = json!({"url": "https://animepahe.pw/api", "ua": "UA", "cookies": [
+            {"url": "https://animepahe.pw/", "set": "cf_clearance=x; HttpOnly; SameSite=None; Secure; Path=/; Domain=animepahe.pw"}
+        ]});
+        let closed = parse_answer(&ans, 1).unwrap();
+        let jar = holo_ext_wasm::jar::Jar::new(None);
+        jar.replace_for_site(&closed.url, &closed.ua, closed.cookies);
+        let mut h = Vec::new();
+        assert!(jar.apply("https://i.animepahe.pw/uploads/snapshots/a.jpg", &mut h, 1), "the cover address gets the pass");
     }
 }

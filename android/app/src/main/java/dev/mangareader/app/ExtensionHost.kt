@@ -5,6 +5,9 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import android.os.Build
 import android.util.Log
 import dalvik.system.PathClassLoader
@@ -28,6 +31,7 @@ import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import eu.kanade.tachiyomi.source.online.HttpSource
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
@@ -35,6 +39,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
@@ -91,6 +96,14 @@ class ExtensionHost(private val context: Context) {
         val isNsfw: Boolean,
     )
 
+    private class CachedPackage(
+        val apkPath: String,
+        val version: Long,
+        val manga: List<LoadedSource>,
+        val anime: List<LoadedAnime>,
+        val error: String?,
+    )
+
     private val sources = ConcurrentHashMap<Long, LoadedSource>()
     private val sourceAliases = ConcurrentHashMap<Long, LoadedSource>()
     private val installedVersions = ConcurrentHashMap<String, Long>()
@@ -99,6 +112,10 @@ class ExtensionHost(private val context: Context) {
     /** Why an extension file gave no sources at the last load. */
     private val loadErrors = ConcurrentHashMap<String, String>()
     private val sourcesPerPackage = ConcurrentHashMap<String, Int>()
+    private val packageCache = HashMap<String, CachedPackage>()
+    // Pin loaded ClassLoaders for the process lifetime so Android 8.x ART ProfileSaver /
+    // JitCodeCache never dereferences a collected DexFile/DexCache after reloadExtensions().
+    private val retainedLoaders = ArrayList<ClassLoader>()
     private val network: NetworkHelper get() = Injekt.get()
 
     /** The shared client (cookies, Cloudflare solving, default User-Agent). */
@@ -113,10 +130,7 @@ class ExtensionHost(private val context: Context) {
      * Discovers and instantiates all installed Tachiyomi / Mihon extensions (system APKs + private `.ext`).
      * Returns a JSON array describing all loaded sources for Rust.
      */
-    @Synchronized
-    private fun addSource(s: Source, pkg: String, isNsfw: Boolean) {
-        sources[s.id] = LoadedSource(s, pkg, isNsfw)
-        sourcesPerPackage.merge(pkg, 1, Int::plus)
+    private fun applyLangDefaults(s: Source) {
         if (s is ConfigurableSource) {
             runCatching { LanguageDefaults.apply(context.getSharedPreferences("source_${s.id}", Context.MODE_PRIVATE), s.lang) }
         }
@@ -151,6 +165,7 @@ class ExtensionHost(private val context: Context) {
 
         // 2. Private `.ext` extensions downloaded directly from repos into filesDir/exts/
         val extDir = privateExtDir()
+        val oldFilesByPkg = mutableMapOf<String, MutableList<Pair<Long, File>>>()
         extDir.listFiles()?.filter { it.isFile && it.name.endsWith(PRIVATE_EXT_SUFFIX) }?.forEach { f ->
             try {
                 // Android 14+ requires dynamically loaded DEX files to be read-only
@@ -164,6 +179,7 @@ class ExtensionHost(private val context: Context) {
                 if (pi != null && isExtension(pi)) {
                     val existing = candidates[pi.packageName]
                     val newVer = versionCodeOf(pi)
+                    oldFilesByPkg.getOrPut(pi.packageName) { mutableListOf() }.add(newVer to f)
                     if (existing == null || newVer > versionCodeOf(existing.first)) {
                         candidates[pi.packageName] = pi to f.absolutePath
                     }
@@ -172,53 +188,88 @@ class ExtensionHost(private val context: Context) {
                 Log.w(TAG, "Skipping private ext ${f.name}: ${t.message}")
             }
         }
+        // Only prune superseded private extension files on cold start before any DexClassLoader maps them.
+        if (!loadedOnce) {
+            for ((pkg, files) in oldFilesByPkg) {
+                val activePath = candidates[pkg]?.second
+                for ((_, f) in files) {
+                    if (f.absolutePath != activePath) {
+                        f.setWritable(true, false)
+                        f.delete()
+                    }
+                }
+            }
+        }
 
         return candidates
     }
 
+    @Synchronized
     fun reloadExtensions(): String {
-        sources.clear()
-        animeSources.clear()
-        sourceAliases.clear()
-        installedVersions.clear()
-        fileVersions.clear()
-        loadErrors.clear()
-        sourcesPerPackage.clear()
         loadedOnce = true
 
         val candidates = collectCandidates()
+        val nextSources = HashMap<Long, LoadedSource>()
+        val nextAnime = HashMap<Long, LoadedAnime>()
+        val nextFileVersions = HashMap<String, Long>()
+        val nextLoadErrors = HashMap<String, String>()
+        val nextSourcesPerPackage = HashMap<String, Int>()
+
+        // Drop cache entries for uninstalled extensions (retainedLoaders still pins their DexFiles).
+        packageCache.keys.retainAll(candidates.keys)
 
         for ((pkg, pair) in candidates) {
             val (pi, apkPath) = pair
-            fileVersions[pkg] = versionCodeOf(pi)
-            loadExtensionPackage(pi, apkPath)
+            val ver = versionCodeOf(pi)
+            nextFileVersions[pkg] = ver
+            val cached = packageCache[pkg]?.takeIf { it.apkPath == apkPath && it.version == ver }
+                ?: loadExtensionPackage(pi, apkPath, ver).also { packageCache[pkg] = it }
+            for (ls in cached.manga) {
+                nextSources[ls.source.id] = ls
+                applyLangDefaults(ls.source)
+            }
+            for (la in cached.anime) {
+                nextAnime[la.source.id] = la
+            }
+            val count = cached.manga.size + cached.anime.size
+            if (count > 0) nextSourcesPerPackage[pkg] = count
+            if (cached.error != null) nextLoadErrors[pkg] = cached.error
         }
-        // Installed means loaded: a file whose classes would not load is not offered as installed.
-        for ((pkg, v) in ExtLoad.loadedVersions(fileVersions.toMap(), sourcesPerPackage.toMap())) installedVersions[pkg] = v
-        for (pkg in fileVersions.keys - installedVersions.keys) {
-            Log.w(TAG, "Extension $pkg is on disk but gave no sources: ${loadErrors[pkg] ?: "no reason"}")
+        val nextInstalledVersions = ExtLoad.loadedVersions(nextFileVersions, nextSourcesPerPackage)
+        for (pkg in nextFileVersions.keys - nextInstalledVersions.keys) {
+            Log.w(TAG, "Extension $pkg is on disk but gave no sources: ${nextLoadErrors[pkg] ?: "no reason"}")
         }
 
         // Alias TachiyomiSY built-in E-Hentai (6901) and ExHentai (6902) to the installed
         // Mihon E-Hentai extension so TachiyomiSY backups open, refresh, and read directly.
-        val ehSource = sources.values.firstOrNull {
+        val nextAliases = HashMap<Long, LoadedSource>()
+        val ehSource = nextSources.values.firstOrNull {
             it.source.name.equals("E-Hentai", ignoreCase = true) && it.source.lang.equals("all", ignoreCase = true)
-        } ?: sources.values.firstOrNull {
+        } ?: nextSources.values.firstOrNull {
             it.source.name.equals("E-Hentai", ignoreCase = true)
-        } ?: sources.values.firstOrNull {
+        } ?: nextSources.values.firstOrNull {
             it.pkgName.contains("ehentai", ignoreCase = true)
         }
-        val exhSource = sources.values.firstOrNull {
+        val exhSource = nextSources.values.firstOrNull {
             it.source.name.equals("ExHentai", ignoreCase = true) && it.source.lang.equals("all", ignoreCase = true)
-        } ?: sources.values.firstOrNull {
+        } ?: nextSources.values.firstOrNull {
             it.source.name.equals("ExHentai", ignoreCase = true)
         } ?: ehSource
-        if (ehSource != null && !sources.containsKey(6901L)) {
-            sourceAliases[6901L] = ehSource
+        if (ehSource != null && !nextSources.containsKey(6901L)) {
+            nextAliases[6901L] = ehSource
         }
-        if (exhSource != null && !sources.containsKey(6902L)) {
-            sourceAliases[6902L] = exhSource
+        if (exhSource != null && !nextSources.containsKey(6902L)) {
+            nextAliases[6902L] = exhSource
         }
+
+        // Publish into live maps after everything is loaded so concurrent readers never observe empty clears.
+        sources.clear(); sources.putAll(nextSources)
+        animeSources.clear(); animeSources.putAll(nextAnime)
+        sourceAliases.clear(); sourceAliases.putAll(nextAliases)
+        fileVersions.clear(); fileVersions.putAll(nextFileVersions)
+        loadErrors.clear(); loadErrors.putAll(nextLoadErrors)
+        sourcesPerPackage.clear(); sourcesPerPackage.putAll(nextSourcesPerPackage)
+        installedVersions.clear(); installedVersions.putAll(nextInstalledVersions)
 
         val arr = JSONArray()
         val sorted = sources.values.sortedWith(
@@ -274,50 +325,52 @@ class ExtensionHost(private val context: Context) {
         return if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
     }
 
-    private fun loadExtensionPackage(pi: PackageInfo, apkPath: String) {
-        val meta = pi.applicationInfo?.metaData ?: run {
-            loadErrors[pi.packageName] = "the file has no extension details"
-            return
-        }
+    private fun loadExtensionPackage(pi: PackageInfo, apkPath: String, ver: Long): CachedPackage {
+        val meta = pi.applicationInfo?.metaData ?: return CachedPackage(
+            apkPath, ver, emptyList(), emptyList(), "the file has no extension details"
+        )
         val anime = isAnimeExtension(pi)
         val classNames = meta.getString(if (anime) ANIME_META_CLASS else META_CLASS)
-            ?.split(";")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: run {
-                loadErrors[pi.packageName] = "the file names no source classes"
-                return
-            }
+            ?.split(";")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: return CachedPackage(
+                apkPath, ver, emptyList(), emptyList(), "the file names no source classes"
+            )
         val isNsfw = meta.getInt(if (anime) ANIME_META_NSFW else META_NSFW, 0) == 1
         val libDir = pi.applicationInfo?.nativeLibraryDir
+        val mangaOut = ArrayList<LoadedSource>()
+        val animeOut = ArrayList<LoadedAnime>()
+        var lastErr: String? = null
         try {
             val loader = PathClassLoader(apkPath, libDir, context.classLoader)
+            retainedLoaders.add(loader)
             for (rawClass in classNames) {
                 val fqcn = if (rawClass.startsWith(".")) pi.packageName + rawClass else rawClass
                 try {
                     val obj = Class.forName(fqcn, false, loader).getDeclaredConstructor().newInstance()
                     when (obj) {
-                        is Source -> addSource(obj, pi.packageName, isNsfw)
+                        is Source -> mangaOut.add(LoadedSource(obj, pi.packageName, isNsfw))
                         is SourceFactory -> {
                             for (s in obj.createSources()) {
-                                addSource(s, pi.packageName, isNsfw)
+                                mangaOut.add(LoadedSource(s, pi.packageName, isNsfw))
                             }
                         }
-                        is AnimeSource -> { animeSources[obj.id] = LoadedAnime(obj, pi.packageName, isNsfw); sourcesPerPackage.merge(pi.packageName, 1, Int::plus) }
+                        is AnimeSource -> animeOut.add(LoadedAnime(obj, pi.packageName, isNsfw))
                         is AnimeSourceFactory -> {
                             for (s in obj.createSources()) {
-                                animeSources[s.id] = LoadedAnime(s, pi.packageName, isNsfw)
-                                sourcesPerPackage.merge(pi.packageName, 1, Int::plus)
+                                animeOut.add(LoadedAnime(s, pi.packageName, isNsfw))
                             }
                         }
                         else -> Log.w(TAG, "Unknown extension class type: $fqcn")
                     }
                 } catch (t: Throwable) {
                     Log.e(TAG, "Failed instantiating $fqcn (${pi.packageName}): ${t.javaClass.simpleName}: ${t.message}")
-                    loadErrors[pi.packageName] = "${t.javaClass.simpleName}: ${t.message}".take(300)
+                    lastErr = "${t.javaClass.simpleName}: ${t.message}".take(300)
                 }
             }
         } catch (t: Throwable) {
             Log.e(TAG, "Failed creating ClassLoader for ${pi.packageName}: ${t.message}")
-            loadErrors[pi.packageName] = "${t.javaClass.simpleName}: ${t.message}".take(300)
+            lastErr = "${t.javaClass.simpleName}: ${t.message}".take(300)
         }
+        return CachedPackage(apkPath, ver, mangaOut, animeOut, lastErr)
     }
 
     /** The source's filters as a list for the app ("[]" when it has none). */
@@ -359,6 +412,11 @@ class ExtensionHost(private val context: Context) {
     }
 
     private val mangaUpdateLocks = ConcurrentHashMap<String, Any>()
+    private val foregroundUpdates = ExtensionCalls.ForegroundUpdateCache()
+
+    fun markMangaDetailsRequested(sourceId: Long, mangaUrl: String) {
+        foregroundUpdates.markDetailsRequested(sourceId, mangaUrl)
+    }
     // Safe per-source rate-limit guards:
     // - Updates: max UPDATES_PER_SOURCE concurrent requests per source + 250ms polite spacing between starts
     // - Reader pages: max 3 concurrent image fetches per source (3x faster dual-page/preload without hitting 429s)
@@ -432,7 +490,7 @@ class ExtensionHost(private val context: Context) {
     private fun fetchEpisodes(sourceId: Long, la: LoadedAnime, url: String, title: String = "", ticket: Long, background: Boolean): Pair<String, String> =
         guarded(sourceId, ticket, background, "fetchEpisodes", "[]") {
             synchronized(mangaLock(sourceId, url)) {
-                val req = SAnime.create().apply { this.url = url; this.title = title }
+                val req = SAnime.create().apply { MemoUrl.decode(url).let { (u, m) -> this.url = u; this.memo = m }; this.title = title }
                 val list = kotlinx.coroutines.runBlocking { la.source.getEpisodeList(req) }
                 val arr = JSONArray()
                 for (e in list) arr.put(episodeToJson(e))
@@ -481,7 +539,7 @@ class ExtensionHost(private val context: Context) {
         if (tio.owns(sourceId)) return tio.videos(sourceId, episodeUrl)
         val la = animeSources[sourceId] ?: return Pair("[]", "Source not found")
         return try {
-            val ep = SEpisode.create().apply { url = episodeUrl; name = "" }
+            val ep = SEpisode.create().apply { MemoUrl.decode(episodeUrl).let { (u, m) -> url = u; memo = m }; name = "" }
             val src = la.source
             val hosters: List<Hoster> = kotlinx.coroutines.runBlocking {
                 try {
@@ -604,15 +662,23 @@ class ExtensionHost(private val context: Context) {
         if (tio.owns(sourceId)) return tio.details(sourceId, mangaUrl)
         animeSources[sourceId]?.let { return fetchAnimeDetails(sourceId, it, mangaUrl, mangaTitle) }
         val loaded = resolveSource(sourceId) ?: return Pair("{}", "Source not found")
-        return withSourceUpdatePermit(sourceId) {
-            synchronized(mangaLock(sourceId, mangaUrl)) {
-                try {
-                    val details = kotlinx.coroutines.runBlocking { ExtensionCalls.mangaDetails(loaded.source, mangaUrl, title = mangaTitle) }
-                    Pair(mangaToJson(sourceId, details).toString(), "")
-                } catch (t: Throwable) {
-                    Log.e(TAG, "fetchMangaDetails($sourceId) failed", t)
-                    Pair("{}", friendlyError(t))
+        return synchronized(mangaLock(sourceId, mangaUrl)) {
+            try {
+                val upd = foregroundUpdates.getOrFetch(sourceId, mangaUrl, forDetails = true) { both ->
+                    kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                        ExtensionCalls.mangaUpdate(
+                            loaded.source,
+                            mangaUrl,
+                            title = mangaTitle,
+                            fetchDetails = true,
+                            fetchChapters = both,
+                        )
+                    }
                 }
+                Pair(mangaToJson(sourceId, upd.manga).toString(), "")
+            } catch (t: Throwable) {
+                Log.e(TAG, "fetchMangaDetails($sourceId) failed", t)
+                Pair("{}", friendlyError(t))
             }
         }
     }
@@ -621,14 +687,41 @@ class ExtensionHost(private val context: Context) {
         if (tio.owns(sourceId)) return tio.chapters(sourceId, mangaUrl)
         animeSources[sourceId]?.let { return fetchEpisodes(sourceId, it, mangaUrl, mangaTitle, ticket, background) }
         val loaded = resolveSource(sourceId) ?: return Pair("[]", "Source not found")
+        if (!background) {
+            return synchronized(mangaLock(sourceId, mangaUrl)) {
+                try {
+                    val upd = foregroundUpdates.getOrFetch(sourceId, mangaUrl, forDetails = false) { both ->
+                        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                            ExtensionCalls.mangaUpdate(
+                                loaded.source,
+                                mangaUrl,
+                                title = mangaTitle,
+                                fetchDetails = both,
+                                fetchChapters = true,
+                            )
+                        }
+                    }
+                    val arr = JSONArray()
+                    for (ch in upd.chapters) {
+                        arr.put(chapterToJson(ch))
+                    }
+                    Pair(arr.toString(), "")
+                } catch (t: Throwable) {
+                    Log.e(TAG, "fetchChapters($sourceId) failed", t)
+                    Pair("[]", friendlyError(t))
+                }
+            }
+        }
         return guarded(sourceId, ticket, background, "fetchChapters", "[]") {
             synchronized(mangaLock(sourceId, mangaUrl)) {
                 val req = SManga.create().apply {
-                    url = mangaUrl
+                    MemoUrl.decode(mangaUrl).let { (u, m) -> url = u; memo = m }
                     title = mangaTitle
                 }
-                val list = kotlinx.coroutines.runBlocking {
-                    loaded.source.getMangaUpdate(req, emptyList(), fetchDetails = false, fetchChapters = true).chapters
+                val list = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    kotlinx.coroutines.withTimeout(ExtensionCalls.BACKGROUND_UPDATE_TIMEOUT_MS) {
+                        loaded.source.getMangaUpdate(req, emptyList(), fetchDetails = false, fetchChapters = true).chapters
+                    }
                 }
                 val arr = JSONArray()
                 for (ch in list) {
@@ -644,7 +737,7 @@ class ExtensionHost(private val context: Context) {
         val loaded = resolveSource(sourceId) ?: return Pair("[]", "Source not found")
         return try {
             val req = SChapter.create().apply {
-                url = chapterUrl
+                MemoUrl.decode(chapterUrl).let { (u, m) -> url = u; memo = m }
                 name = ""
             }
             val pages = ExtensionCalls.pageOperation { loaded.source.getPageList(req) }
@@ -681,10 +774,38 @@ class ExtensionHost(private val context: Context) {
             withSourcePagePermit(sourceId) {
                 ExtensionCalls.pageOperation {
                     val p = Page(pageIndex, pageUrl, imageUrl.ifEmpty { null })
-                    val bytes = pageBytes(http, p, onProgress)
-                    kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
+                    if (p.imageUrl.isNullOrEmpty() && http != null) p.imageUrl = http.getImageUrl(p)
+                    val address = p.imageUrl?.takeIf { it.isNotEmpty() }
+                        ?: throw IllegalStateException("The page has no image address")
+                    val cacheFile = if (address.startsWith("http")) {
+                        File(pageCacheDir(), DiskImageCache.pageCacheName(sourceId, address))
+                    } else {
+                        null
+                    }
+                    val cachedBytes = cacheFile?.let { DiskImageCache.readHit(it) }
+                    if (cachedBytes != null) {
+                        val decoded = kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
+                            decodePageToRgba(cachedBytes)
+                        }
+                        if (decoded != null) {
+                            onProgress?.invoke(100)
+                            return@pageOperation decoded
+                        }
+                        cacheFile.delete()
+                    }
+                    val bytes = downloadPageBytes(http, p, address, onProgress)
+                    val decoded = kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
                         decodePageToRgba(bytes)
                     } ?: throw IllegalStateException("The image couldn't be decoded")
+                    if (cacheFile != null) {
+                        kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO) {
+                            val toStore = optimizePageBytes(bytes)
+                            if (DiskImageCache.writeAtomic(cacheFile, toStore)) {
+                                DiskImageCache.trimLru(pageCacheDir())
+                            }
+                        }
+                    }
+                    decoded
                 }
             }
         } catch (t: Throwable) {
@@ -693,10 +814,67 @@ class ExtensionHost(private val context: Context) {
         }
     }
 
+    /** Returns raw page image bytes for saving (supports `file://`, `cbz://`, cache, and network). */
+    fun fetchPageImageBytes(
+        sourceId: Long,
+        pageIndex: Int,
+        pageUrl: String,
+        imageUrl: String,
+    ): Pair<ByteArray?, String> {
+        return try {
+            if (imageUrl.startsWith("file://")) {
+                val path = imageUrl.removePrefix("file://")
+                return Pair(File(path).readBytes(), "")
+            }
+            if (imageUrl.startsWith("cbz://")) {
+                val rest = imageUrl.removePrefix("cbz://")
+                val sep = rest.indexOf('#')
+                if (sep <= 0 || sep + 1 >= rest.length) {
+                    return Pair(null, "Invalid archive page path")
+                }
+                val zipPath = rest.substring(0, sep)
+                val entryName = rest.substring(sep + 1)
+                java.util.zip.ZipFile(zipPath).use { zf ->
+                    val entry = zf.getEntry(entryName)
+                        ?: return Pair(null, "Page not found in archive")
+                    return Pair(zf.getInputStream(entry).use { it.readBytes() }, "")
+                }
+            }
+            val loaded = resolveSource(sourceId)
+            val http = loaded?.source as? HttpSource
+            val bytes = withSourcePagePermit(sourceId) {
+                ExtensionCalls.pageOperation {
+                    val p = Page(pageIndex, pageUrl, imageUrl.ifEmpty { null })
+                    if (p.imageUrl.isNullOrEmpty() && http != null) p.imageUrl = http.getImageUrl(p)
+                    val address = p.imageUrl?.takeIf { it.isNotEmpty() }
+                        ?: throw IllegalStateException("The page has no image address")
+                    val cacheFile = if (address.startsWith("http")) {
+                        File(pageCacheDir(), DiskImageCache.pageCacheName(sourceId, address))
+                    } else {
+                        null
+                    }
+                    cacheFile?.let { DiskImageCache.readHit(it) } ?: downloadPageBytes(http, p, address, null)
+                }
+            }
+            Pair(bytes, "")
+        } catch (t: Throwable) {
+            Pair(null, friendlyError(t).ifEmpty { "Couldn't save page" })
+        }
+    }
+
     private suspend fun pageBytes(http: HttpSource?, page: Page, onProgress: ((Int) -> Unit)?): ByteArray {
         if (page.imageUrl.isNullOrEmpty() && http != null) page.imageUrl = http.getImageUrl(page)
         val address = page.imageUrl?.takeIf { it.isNotEmpty() }
             ?: throw IllegalStateException("The page has no image address")
+        return downloadPageBytes(http, page, address, onProgress)
+    }
+
+    private suspend fun downloadPageBytes(
+        http: HttpSource?,
+        page: Page,
+        address: String,
+        onProgress: ((Int) -> Unit)?,
+    ): ByteArray {
         val response = if (http != null) http.getImage(page) else {
             network.client.newCall(Request.Builder().url(address).build()).awaitSuccess()
         }
@@ -708,7 +886,11 @@ class ExtensionHost(private val context: Context) {
         }
     }
 
+    private fun coverPersistentDir(): File = File(context.filesDir, "covers").apply { mkdirs() }
+
     private fun coverCacheDir(): File = File(context.cacheDir, "covers").apply { mkdirs() }
+
+    private fun pageCacheDir(): File = File(context.cacheDir, "pages").apply { mkdirs() }
 
     private fun downloadsRootDir(): File = File(context.filesDir, "downloads").apply { mkdirs() }
 
@@ -741,7 +923,7 @@ class ExtensionHost(private val context: Context) {
             partDir.mkdirs()
 
             val req = SChapter.create().apply {
-                url = chapterUrl
+                MemoUrl.decode(chapterUrl).let { (u, m) -> url = u; memo = m }
                 name = ""
             }
             val pages = ExtensionCalls.pageOperation { loaded.source.getPageList(req) }
@@ -806,6 +988,8 @@ class ExtensionHost(private val context: Context) {
 
     fun clearCoverCache() {
         coverCacheDir().listFiles()?.forEach { it.delete() }
+        coverPersistentDir().listFiles()?.forEach { it.delete() }
+        pageCacheDir().listFiles()?.forEach { it.delete() }
     }
 
     /** Reads a response body, reporting whole-percent progress when the size is known. */
@@ -832,31 +1016,42 @@ class ExtensionHost(private val context: Context) {
         return out.toByteArray()
     }
 
-    fun fetchCoverRgba(sourceId: Long, coverUrl: String): Triple<Int, Int, ByteArray>? {
+    fun fetchCoverRgba(sourceId: Long, coverKey: String, coverUrl: String): Triple<Int, Int, ByteArray>? {
         if (coverUrl.isBlank()) return null
+        val persistent = coverKey.startsWith("cov:")
+        val primaryDir = if (persistent) coverPersistentDir() else coverCacheDir()
+        val urlName = DiskImageCache.coverUrlName(coverUrl)
+        val file = File(primaryDir, urlName)
+        val legacyDirFile = File(coverCacheDir(), urlName)
+        val oldHashFile = File(coverCacheDir(), DiskImageCache.legacyCoverName(coverUrl))
+        val keyFile = if (persistent) File(coverPersistentDir(), DiskImageCache.coverKeyName(coverKey)) else null
         val http = resolveSource(sourceId)?.source as? HttpSource
         val animeHttp = animeSources[sourceId]?.source as? AnimeHttpSource
         return try {
-            val hash = coverUrl.hashCode().toUInt().toString(16) + "_" + coverUrl.length
-            val cacheFile = File(coverCacheDir(), hash)
-            val bytes = if (cacheFile.isFile && cacheFile.length() > 64) {
-                cacheFile.readBytes()
-            } else {
-                val reqBuilder = Request.Builder().url(coverUrl)
-                if (http != null) {
-                    reqBuilder.headers(http.headers)
-                } else if (animeHttp != null) {
-                    reqBuilder.headers(animeHttp.headers)
+            val cached = DiskImageCache.readHit(file)
+                ?: (if (persistent) DiskImageCache.readHit(legacyDirFile) else null)
+                ?: DiskImageCache.readHit(oldHashFile)
+            val fresh = cached == null
+            val bytes = cached ?: run {
+                val downloaded = if (coverUrl.startsWith("http")) {
+                    val reqBuilder = Request.Builder().url(coverUrl)
+                    if (http != null) {
+                        reqBuilder.headers(http.headers)
+                    } else if (animeHttp != null) {
+                        reqBuilder.headers(animeHttp.headers)
+                    }
+                    val client = http?.client ?: animeHttp?.client ?: network.client
+                    runCatching {
+                        client.newCall(reqBuilder.build()).execute().use { resp ->
+                            if (resp.isSuccessful) resp.body.bytes() else null
+                        }
+                    }.getOrNull()
+                } else {
+                    null
                 }
-                val client = http?.client ?: animeHttp?.client ?: network.client
-                val downloaded = client.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (!resp.isSuccessful) return null
-                    resp.body.bytes()
-                }
-                runCatching { cacheFile.writeBytes(downloaded) }
-                downloaded
+                downloaded ?: keyFile?.let { DiskImageCache.readHit(it) } ?: return null
             }
-            decodeBytesToRgba(bytes, 360)
+            decodeAndCacheCover192(bytes, file, keyFile, fresh)
         } catch (t: Throwable) {
             Log.w(TAG, "fetchCoverRgba failed ($coverUrl): ${t.message}")
             null
@@ -898,7 +1093,15 @@ class ExtensionHost(private val context: Context) {
                 download(initialUrl)
             } catch (e: Throwable) {
                 if (initialUrl.endsWith("/index.pb")) {
-                    download("$baseUrl/index.min.json")
+                    try {
+                        download("$baseUrl/index.min.json")
+                    } catch (minErr: Throwable) {
+                        val fallbackJson = runCatching { download("$baseUrl/index.json") }.getOrNull()
+                        if (fallbackJson != null && isConvertedRepoJson(String(fallbackJson, Charsets.UTF_8))) {
+                            return Pair("[]", REPO_INCOMPATIBLE_MARKER)
+                        }
+                        throw minErr
+                    }
                 } else {
                     throw e
                 }
@@ -912,8 +1115,11 @@ class ExtensionHost(private val context: Context) {
                 return Pair(out.toString(), "")
             }
 
-            // Legacy JSON index — detect Keiyoushi's "Outdated App" stub and auto-upgrade to index.pb!
+            // Legacy JSON index — mark converted Wasm/JS repos incompatible cleanly and auto-upgrade Keiyoushi's stub.
             val raw = String(bytes, Charsets.UTF_8)
+            if (isConvertedRepoJson(raw)) {
+                return Pair("[]", REPO_INCOMPATIBLE_MARKER)
+            }
             val arr = JSONArray(raw)
             if (arr.length() <= 3 && raw.contains("Outdated App", ignoreCase = true)) {
                 val pbUrl = "$baseUrl/index.pb"
@@ -924,33 +1130,9 @@ class ExtensionHost(private val context: Context) {
                 return Pair(out.toString(), "")
             }
 
-            val out = JSONArray()
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                val pkg = o.optString("pkg", "")
-                // Torrent-based anime extensions are left out (spec non-goal).
-                if (o.optInt("torrent", 0) == 1) continue
-                val sids = JSONArray()
-                val srcs = o.optJSONArray("sources")
-                if (srcs != null) {
-                    for (j in 0 until srcs.length()) {
-                        val idStr = srcs.optJSONObject(j)?.optString("id", "") ?: ""
-                        idStr.toLongOrNull()?.let { sids.put(it) }
-                    }
-                }
-                out.put(JSONObject().apply {
-                    put("name", o.optString("name", "").removePrefix("Tachiyomi: ").removePrefix("Aniyomi: "))
-                    put("kind", if (pkg.contains(".animeextension.")) 1 else 0)
-                    put("pkg", pkg)
-                    put("apk", o.optString("apk", ""))
-                    put("lang", o.optString("lang", ""))
-                    put("code", o.optLong("code", 0))
-                    put("version", o.optString("version", ""))
-                    put("nsfw", o.optInt("nsfw", 0))
-                    put("repo_base_url", baseUrl)
-                    put("installed_code", installedVersions[pkg] ?: 0L)
-                    put("source_ids", sids)
-                })
+            val out = parseRepoJsonArray(arr, baseUrl, installedVersions)
+            if (out.length() == 0 && arrayHasConvertedModuleEntries(arr)) {
+                return Pair("[]", REPO_INCOMPATIBLE_MARKER)
             }
             Pair(out.toString(), "")
         } catch (t: Throwable) {
@@ -1105,7 +1287,6 @@ class ExtensionHost(private val context: Context) {
      */
     fun installPrivateExtension(apkUrl: String, pkgName: String): Pair<Boolean, String> {
         val safePkg = pkgName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val target = File(privateExtDir(), "$safePkg$PRIVATE_EXT_SUFFIX")
         val part = File(privateExtDir(), "$safePkg.part")
         return try {
             val host = apkUrl.toHttpUrlOrNull()?.host ?: "the repo"
@@ -1129,15 +1310,34 @@ class ExtensionHost(private val context: Context) {
                 part.delete()
                 return Pair(false, "the download is ${pi.packageName}, not $pkgName")
             }
+            // Write to a versioned path so an already-loaded DexClassLoader never loses its mmap'd DEX.
+            val ver = versionCodeOf(pi)
+            val baseTarget = File(privateExtDir(), "$safePkg-$ver$PRIVATE_EXT_SUFFIX")
+            val activePath = synchronized(this) { packageCache[pkgName]?.apkPath }
+            if (baseTarget.exists() && baseTarget.absolutePath == activePath) {
+                // Already loaded at this exact version path; avoid mutating the mmap'd file.
+                if (baseTarget.length() == part.length()) {
+                    part.delete()
+                    return Pair(true, ver.toString())
+                }
+            }
+            val target = if (baseTarget.exists() && baseTarget.absolutePath == activePath) {
+                File(privateExtDir(), "$safePkg-$ver-${System.nanoTime()}$PRIVATE_EXT_SUFFIX")
+            } else {
+                baseTarget
+            }
             // Android 14+ requires dynamically loaded DEX files to be read-only
             part.setWritable(false, false)
-            if (target.exists()) target.setWritable(true, false)
+            if (target.exists()) {
+                target.setWritable(true, false)
+                target.delete()
+            }
             if (!part.renameTo(target)) {
                 part.delete()
-                return Pair(false, "could not replace the old copy")
+                return Pair(false, "could not write the extension file")
             }
             // On success the message is the version code of the file now in place.
-            Pair(true, versionCodeOf(pi).toString())
+            Pair(true, ver.toString())
         } catch (t: Throwable) {
             Log.e(TAG, "installPrivateExtension($pkgName) failed", t)
             part.delete()
@@ -1153,12 +1353,15 @@ class ExtensionHost(private val context: Context) {
     }
 
     /** The loaded extensions' versions as {"package": code}. */
+    @Synchronized
     fun installedVersionsJson(): String = JSONObject(installedVersions.toMap()).toString()
 
     /** The version code of the loaded copy of [pkg], or null when it is not loaded. */
+    @Synchronized
     fun installedVersionOf(pkg: String): Long? = installedVersions[pkg]
 
     /** Why [pkg] is on disk but not loaded, for the words after an install. */
+    @Synchronized
     fun notLoadedWhy(pkg: String): String = ExtLoad.notLoadedWhy(loadErrors[pkg])
 
     /**
@@ -1167,16 +1370,22 @@ class ExtensionHost(private val context: Context) {
      */
     fun removePrivateExtension(pkgName: String): Pair<Boolean, String> {
         val safePkg = pkgName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val target = File(privateExtDir(), "$safePkg$PRIVATE_EXT_SUFFIX")
+        val extDir = privateExtDir()
+        val matches = extDir.listFiles()?.filter {
+            it.isFile && (it.name == "$safePkg$PRIVATE_EXT_SUFFIX" ||
+                (it.name.startsWith("$safePkg-") && it.name.endsWith(PRIVATE_EXT_SUFFIX)))
+        }.orEmpty()
         return try {
-            if (!target.exists()) {
+            if (matches.isEmpty()) {
                 val system = runCatching { context.packageManager.getPackageInfo(pkgName, 0) }.isSuccess
                 return if (system) Pair(false, "it was installed through Android, so remove it in Android's app settings")
                 else Pair(false, "its file was not found")
             }
-            target.setWritable(true, false)
-            if (!target.delete()) return Pair(false, "the file is in use and could not be deleted")
-            File(privateExtDir(), "$safePkg.part").delete()
+            for (f in matches) {
+                f.setWritable(true, false)
+                if (!f.delete()) return Pair(false, "the file is in use and could not be deleted")
+            }
+            File(extDir, "$safePkg.part").delete()
             Pair(true, "")
         } catch (t: Throwable) {
             Log.e(TAG, "removePrivateExtension($pkgName) failed", t)
@@ -1203,7 +1412,28 @@ class ExtensionHost(private val context: Context) {
      * under 16 million pixels). Fitting a strip's height into 2400 left it a few
      * hundred pixels wide and blurry on screen.
      */
-    private fun decodePageToRgba(bytes: ByteArray): Triple<Int, Int, ByteArray>? {
+    private fun decodePageToRgba(bytes: ByteArray): Triple<Int, Int, ByteArray>? =
+        decodeWithPhone(bytes) ?: decodeAvifWithApp(bytes)
+
+    /** The phone's reader refused an AVIF page: the app's own decoder, scaled the same way. */
+    private fun decodeAvifWithApp(bytes: ByteArray): Triple<Int, Int, ByteArray>? {
+        val (w, h, rgba) = AvifPages.decode(bytes) ?: return null
+        val (tw, th) = fitPage(w, h)
+        if (tw == w && th == h) return Triple(w, h, rgba)
+        val full = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        full.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
+        val scaled = Bitmap.createScaledBitmap(full, tw, th, true)
+        if (scaled !== full) full.recycle()
+        try {
+            val buf = ByteBuffer.allocate(scaled.width * scaled.height * 4)
+            scaled.copyPixelsToBuffer(buf)
+            return Triple(scaled.width, scaled.height, buf.array())
+        } finally {
+            scaled.recycle()
+        }
+    }
+
+    private fun decodeWithPhone(bytes: ByteArray): Triple<Int, Int, ByteArray>? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         val rawW = bounds.outWidth
@@ -1248,38 +1478,100 @@ class ExtensionHost(private val context: Context) {
         return Pair(Math.round(wf * scale).toInt().coerceAtLeast(1), Math.round(hf * scale).toInt().coerceAtLeast(1))
     }
 
-    private fun decodeBytesToRgba(bytes: ByteArray, maxDim: Int): Triple<Int, Int, ByteArray>? {
+    private fun webpLossyFormat(): Bitmap.CompressFormat =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            @Suppress("DEPRECATION")
+            Bitmap.CompressFormat.WEBP
+        }
+
+    /** Re-encodes oversized raw PNG pages (>1.5 MiB) to WebP; passes compact JPEG/WebP/AVIF through untouched. */
+    private fun optimizePageBytes(bytes: ByteArray): ByteArray {
+        if (bytes.size <= 1_500_000 || !DiskImageCache.isPng(bytes)) return bytes
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return bytes
+        return try {
+            val baos = ByteArrayOutputStream()
+            if (bmp.compress(webpLossyFormat(), 88, baos) && baos.size() in 65 until bytes.size) {
+                baos.toByteArray()
+            } else {
+                bytes
+            }
+        } catch (_: Throwable) {
+            bytes
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    /**
+     * Decodes a cover, center-crops it to 1:1.48 and scales to 192x192 (matching `fit_cover_square`),
+     * persists that compact WebP q85 to disk when fresh/unresized, and returns RGBA bytes.
+     */
+    private fun decodeAndCacheCover192(
+        bytes: ByteArray,
+        file: File,
+        keyFile: File?,
+        fresh: Boolean,
+    ): Triple<Int, Int, ByteArray>? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         val rawW = bounds.outWidth
         val rawH = bounds.outHeight
         if (rawW <= 0 || rawH <= 0) return null
-
+        val targetPx = DiskImageCache.COVER_PX
         var sample = 1
-        while (maxDim > 0 && (rawW / sample > maxDim || rawH / sample > maxDim)) {
-            sample *= 2
-        }
+        while (rawW / (sample * 2) >= targetPx && rawH / (sample * 2) >= targetPx) sample *= 2
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
-        val bmp = if (decoded.config != Bitmap.Config.ARGB_8888) {
-            decoded.copy(Bitmap.Config.ARGB_8888, false).also { decoded.recycle() }
+        val outBmp = if (decoded.width == targetPx && decoded.height == targetPx) {
+            if (decoded.config == Bitmap.Config.ARGB_8888) decoded else decoded.copy(Bitmap.Config.ARGB_8888, false).also { decoded.recycle() }
         } else {
-            decoded
+            val targetAspect = 1f / 1.48f
+            val srcAspect = decoded.width.toFloat() / decoded.height.toFloat()
+            val (cropW, cropH) = if (srcAspect > targetAspect) {
+                (decoded.height * targetAspect) to decoded.height.toFloat()
+            } else {
+                decoded.width.toFloat() to (decoded.width / targetAspect)
+            }
+            val ox = ((decoded.width - cropW) * 0.5f).toInt().coerceIn(0, decoded.width - 1)
+            val oy = ((decoded.height - cropH) * 0.5f).toInt().coerceIn(0, decoded.height - 1)
+            val cw = cropW.toInt().coerceIn(1, decoded.width - ox)
+            val ch = cropH.toInt().coerceIn(1, decoded.height - oy)
+            val fitted = Bitmap.createBitmap(targetPx, targetPx, Bitmap.Config.ARGB_8888)
+            Canvas(fitted).drawBitmap(
+                decoded,
+                Rect(ox, oy, ox + cw, oy + ch),
+                Rect(0, 0, targetPx, targetPx),
+                Paint(Paint.FILTER_BITMAP_FLAG),
+            )
+            decoded.recycle()
+            fitted
         }
-        val w = bmp.width
-        val h = bmp.height
-        val buf = ByteBuffer.allocate(w * h * 4)
-        bmp.copyPixelsToBuffer(buf)
-        bmp.recycle()
-        return Triple(w, h, buf.array())
+        return try {
+            if (fresh || rawW != targetPx || rawH != targetPx) {
+                val baos = ByteArrayOutputStream()
+                if (outBmp.compress(webpLossyFormat(), 85, baos) && baos.size() > 64) {
+                    val encoded = baos.toByteArray()
+                    DiskImageCache.writeAtomic(file, encoded)
+                    if (keyFile != null) DiskImageCache.writeAtomic(keyFile, encoded)
+                }
+            }
+            val buf = ByteBuffer.allocate(targetPx * targetPx * 4)
+            outBmp.copyPixelsToBuffer(buf)
+            Triple(targetPx, targetPx, buf.array())
+        } finally {
+            outBmp.recycle()
+        }
     }
 
+    // Addresses carry the item's memo (MemoUrl): the extension gets it back when the item is opened again.
     private fun mangaToJson(sourceId: Long, m: SManga): JSONObject = JSONObject().apply {
         put("source_id", sourceId)
-        put("url", m.urlOrEmpty())
+        put("url", MemoUrl.encode(m.urlOrEmpty(), m.memo))
         put("title", m.titleOrEmpty())
         put("author", m.author ?: "")
         put("artist", m.artist ?: "")
@@ -1291,7 +1583,7 @@ class ExtensionHost(private val context: Context) {
 
     private fun animeToJson(sourceId: Long, a: SAnime): JSONObject = JSONObject().apply {
         put("source_id", sourceId)
-        put("url", a.urlOrEmpty())
+        put("url", MemoUrl.encode(a.urlOrEmpty(), a.memo))
         put("title", a.titleOrEmpty())
         put("author", a.author ?: "")
         put("artist", a.artist ?: "")
@@ -1303,7 +1595,7 @@ class ExtensionHost(private val context: Context) {
     }
 
     private fun episodeToJson(e: SEpisode): JSONObject = JSONObject().apply {
-        put("url", e.url)
+        put("url", MemoUrl.encode(e.url, e.memo))
         put("name", e.name)
         put("scanlator", e.scanlator ?: "")
         put("chapter_number", e.episode_number.toDouble())
@@ -1311,11 +1603,19 @@ class ExtensionHost(private val context: Context) {
     }
 
     private fun chapterToJson(c: SChapter): JSONObject = JSONObject().apply {
-        put("url", c.url)
+        put("url", MemoUrl.encode(c.url, c.memo))
         put("name", c.name)
         put("scanlator", c.scanlator ?: "")
         put("chapter_number", c.chapter_number.toDouble())
         put("date_upload", c.date_upload)
+    }
+
+    fun clearCloudflareClearance(url: String) {
+        val httpUrl = url.toHttpUrlOrNull() ?: return
+        runCatching {
+            network.cookieJar.remove(httpUrl, listOf("cf_clearance"))
+            android.webkit.CookieManager.getInstance().flush()
+        }
     }
 
     private fun friendlyError(t: Throwable): String {
@@ -1326,4 +1626,62 @@ class ExtensionHost(private val context: Context) {
             msg
         }
     }
+}
+
+internal const val REPO_INCOMPATIBLE_MARKER = "holo:incompatible-repo"
+
+/** Returns true when `raw` is a desktop/iOS converted module repo (Wasm or JS), which Android marks incompatible. */
+internal fun isConvertedRepoJson(raw: String): Boolean {
+    val trimmed = raw.trimStart()
+    if (!trimmed.startsWith("{")) return false
+    return try {
+        val obj = JSONObject(trimmed)
+        val format = obj.optString("format", "").lowercase()
+        format.startsWith("holo-") || obj.optJSONArray("extensions") != null
+    } catch (_: Throwable) {
+        false
+    }
+}
+
+internal fun arrayHasConvertedModuleEntries(arr: JSONArray): Boolean {
+    for (i in 0 until arr.length()) {
+        val o = arr.optJSONObject(i) ?: continue
+        if (o.optString("module", "").isNotEmpty() && o.optString("apk", "").isEmpty()) {
+            return true
+        }
+    }
+    return false
+}
+
+/** Parses a Mihon/Aniyomi `index.min.json` array while skipping torrent and converted Wasm/JS entries. */
+internal fun parseRepoJsonArray(arr: JSONArray, baseUrl: String, installedVersions: Map<String, Long>): JSONArray {
+    val out = JSONArray()
+    for (i in 0 until arr.length()) {
+        val o = arr.optJSONObject(i) ?: continue
+        if (o.optInt("torrent", 0) == 1) continue
+        if (o.optString("module", "").isNotEmpty() && o.optString("apk", "").isEmpty()) continue
+        val pkg = o.optString("pkg", "")
+        val sids = JSONArray()
+        val srcs = o.optJSONArray("sources")
+        if (srcs != null) {
+            for (j in 0 until srcs.length()) {
+                val idStr = srcs.optJSONObject(j)?.optString("id", "") ?: ""
+                idStr.toLongOrNull()?.let { sids.put(it) }
+            }
+        }
+        out.put(JSONObject().apply {
+            put("name", o.optString("name", "").removePrefix("Tachiyomi: ").removePrefix("Aniyomi: "))
+            put("kind", if (pkg.contains(".animeextension.")) 1 else 0)
+            put("pkg", pkg)
+            put("apk", o.optString("apk", ""))
+            put("lang", o.optString("lang", ""))
+            put("code", o.optLong("code", 0))
+            put("version", o.optString("version", ""))
+            put("nsfw", o.optInt("nsfw", 0))
+            put("repo_base_url", baseUrl)
+            put("installed_code", installedVersions[pkg] ?: 0L)
+            put("source_ids", sids)
+        })
+    }
+    return out
 }

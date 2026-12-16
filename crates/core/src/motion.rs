@@ -292,7 +292,27 @@ pub fn lift_mark(r: (f32, f32, f32, f32), moving: bool) -> f32 {
     lift_mark_follow(r, None, moving)
 }
 
+/// Lift state for persistent chrome (bottom floating bar / upright glass rail) that stays fixed
+/// across tab switches and page scrolling: keyed globally rather than per `(page, scroll)`.
+pub fn lift_nav(r: (f32, f32, f32, f32), moving: bool) -> f32 {
+    if !lens_on() {
+        return 0.0;
+    }
+    lift_spring_key(0x6e61_766c_6966_7401u64, r, None, moving, preset::MARK_LIFT)
+}
+
 fn lift_spring(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bool, spring: (f32, f32)) -> f32 {
+    let f = FRAME.with(|f| f.get());
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (f.page, 0x6c69_6674u32, r.0.round() as i32, (r.1 + f.scroll).round() as i32).hash(&mut h);
+        h.finish()
+    };
+    lift_spring_key(key, r, follow, moving, spring)
+}
+
+fn lift_spring_key(key: u64, r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bool, spring: (f32, f32)) -> f32 {
     let f = FRAME.with(|f| f.get());
     if f.reduced {
         return 0.0;
@@ -300,12 +320,7 @@ fn lift_spring(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bool
     let held = moving || DOWN.with(|d| d.get()).is_some_and(|(px, py)| px >= r.0 && px <= r.0 + r.2 && py >= r.1 && py <= r.1 + r.3);
     let follow = follow.map(|(x, y)| knob_key(f.page, x, y, f.scroll));
     let target = if held || follow.is_some_and(knob_moving_now) { 1.0 } else { 0.0 };
-    let key = {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        (f.page, 0x6c69_6674u32, r.0.round() as i32, (r.1 + f.scroll).round() as i32).hash(&mut h);
-        h.finish()
-    };
+    let wanted = if spring == preset::MARK_LIFT && target > 0.5 { preset::MARK_LIFT_RISE } else { spring };
     LIFTS.with(|k| {
         let mut k = k.borrow_mut();
         let i = match k.iter().position(|n| n.key == key) {
@@ -316,7 +331,7 @@ fn lift_spring(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bool
                     let at = k.iter().position(|n| !n.spring.is_moving()).unwrap_or(0);
                     k.remove(at);
                 }
-                k.push(Lift { key, spring: Spring::new(0.0, spring), held, follow });
+                k.push(Lift { key, spring: Spring::new(0.0, wanted), held, follow });
                 k.len() - 1
             }
         };
@@ -324,7 +339,10 @@ fn lift_spring(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bool
         n.held = held;
         n.follow = follow;
         if n.spring.to != target {
-            n.spring.go(target);
+            let mut s = Spring::new(n.spring.x, wanted);
+            s.v = n.spring.v;
+            s.go(target);
+            n.spring = s;
         }
         n.spring.x.clamp(0.0, 1.0)
     })
@@ -332,9 +350,15 @@ fn lift_spring(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bool
 
 /// `knob_at`, and whether the knob is still on its way.
 pub fn knob_state(x: f32, y: f32, target: f32) -> (f32, bool) {
+    let (pos, _, moving) = knob_motion(x, y, target);
+    (pos, moving)
+}
+
+/// `knob_state` plus velocity (tabs/slots per second), for horizontal stretch.
+pub fn knob_motion(x: f32, y: f32, target: f32) -> (f32, f32, bool) {
     let f = FRAME.with(|f| f.get());
     if f.reduced {
-        return (target, false);
+        return (target, 0.0, false);
     }
     let key = knob_key(f.page, x, y, f.scroll);
     KNOBS.with(|k| {
@@ -354,7 +378,7 @@ pub fn knob_state(x: f32, y: f32, target: f32) -> (f32, bool) {
         if n.spring.to != target {
             n.spring.go(target);
         }
-        (n.spring.x, n.spring.is_moving())
+        (n.spring.x, n.spring.v, n.spring.is_moving())
     })
 }
 

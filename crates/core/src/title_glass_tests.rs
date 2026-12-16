@@ -658,7 +658,7 @@ fn every_menu_line_calls_its_path() {
         tap_rect(st, db, r);
     };
     pick(&mut st, &db, "Open in browser");
-    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::OpenWebView { url, .. } if url == "https://s.example/m")));
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::OpenTitleWebsite { url, fallback, .. } if url == "/m" && fallback == "https://s.example/m")));
     pick(&mut st, &db, "Copy title");
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::CopyToClipboard { text, .. } if text == "Frieren: Beyond Journey's End")));
     pick(&mut st, &db, "Mark all as read");
@@ -840,7 +840,7 @@ fn a_title_that_failed_with_nothing_to_show_gets_the_error_page() {
     st.detail_loading = false;
     st.detail_error = Some("x".into());
     tap_rect(&mut st, &db, e.second);
-    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::OpenWebView { url, .. } if url == "https://s.example/m")));
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::OpenTitleWebsite { url, fallback, .. } if url == "/m" && fallback == "https://s.example/m")));
 }
 
 #[test]
@@ -1059,4 +1059,21 @@ fn a_failed_saved_title_can_switch_without_refetching_the_broken_source() {
     tap_rect(&mut st, &db, b);
     assert_eq!(st.screen, Screen::MigrateSearch);
     assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::FetchChapters { .. })));
+}
+
+#[test]
+fn open_in_browser_asks_the_extension_for_the_page_and_keeps_a_joined_fallback() {
+    // MangaDot keeps only the title's number ("175"); its page is /manga/175, which only the
+    // extension knows. Gluing the number to the site gave "https://mangadot.to175".
+    let (_db, mut st) = phone(Look::Modern);
+    let sid = st.detail_manga.as_ref().unwrap().source_id;
+    st.detail_manga.as_mut().unwrap().url = "175".into();
+    st.cmds.clear();
+    st.open_detail_website();
+    assert!(
+        st.cmds.iter().any(|c| matches!(c, AppCmd::OpenTitleWebsite { source_id, url, fallback, .. }
+            if *source_id == sid && url == "175" && fallback == "https://s.example/175")),
+        "{:?}", st.cmds
+    );
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::OpenWebView { .. })), "the page address comes from the extension");
 }

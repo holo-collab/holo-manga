@@ -251,7 +251,7 @@ impl AppState {
             parts.push(if word.contains('\u{2605}') { word.clone() } else { format!("\u{2605} {word}") });
         }
         if waiting {
-            parts.push("Waiting".to_string());
+            parts.push(self.tr("Waiting").to_string());
         }
         parts.join(" \u{b7} ")
     }
@@ -267,16 +267,16 @@ impl AppState {
             let name = info.name.to_string();
             let expired = self.tracking.accounts.iter().any(|a| a.tracker == id && a.expired);
             let row = if expired {
-                TrackingRow { name, sub: "Sign in again".into(), act: Some(TrackingAct::SignIn(id)), end: TrackEnd::Chevron, tracker: id, ..Default::default() }
+                TrackingRow { name, sub: self.tr("Sign in again").into(), act: Some(TrackingAct::SignIn(id)), end: TrackEnd::Chevron, tracker: id, ..Default::default() }
             } else if let Some(l) = links.iter().find(|l| l.tracker_id == id) {
                 let waiting = queue.iter().any(|q| q.wish.manga_id == m.id && q.wish.tracker == id);
                 TrackingRow { name, sub: self.tracking_summary_line(db, id, l, media, waiting), act: Some(TrackingAct::Open(id)), end: TrackEnd::Chevron, tracker: id, ..Default::default() }
             } else {
-                TrackingRow { name, act: Some(TrackingAct::Edit(Edit::Link(id))), end: TrackEnd::Button("Link"), tracker: id, ..Default::default() }
+                TrackingRow { name, act: Some(TrackingAct::Edit(Edit::Link(id))), end: TrackEnd::Button(self.tr("Link")), tracker: id, ..Default::default() }
             };
             rows.push(row);
         }
-        TrackingPanel { kind: ModalKind::TrackSheet, title: "Tracking".into(), rows, back: false }
+        TrackingPanel { kind: ModalKind::TrackSheet, title: self.tr("Tracking").into(), rows, back: false }
     }
 
     /// Page two: one tracker's rows, under a quiet line with the linked entry's title.
@@ -289,29 +289,29 @@ impl AppState {
         if !l.title.is_empty() {
             rows.push(TrackingRow { name: l.title.clone(), heading: true, tracker: id, ..Default::default() });
         }
-        let status = holo_track::status_of(id, l.status).map_or("Not set", |s| holo_track::status_word_on(id, s, media));
-        let mut status_row = value("Status", status.into(), Edit::Status(id));
+        let status = holo_track::status_of(id, l.status).map_or(self.tr("Not set"), |s| holo_track::status_word_on(id, s, media));
+        let mut status_row = value(self.tr("Status"), status.into(), Edit::Status(id));
         if holo_track::self_hosted(id) {
             // The server decides it from the chapters read: shown, never changed here.
             status_row.act = None;
         }
         rows.push(status_row);
         let total = if l.total_chapters > 0 { l.total_chapters.to_string() } else { "?".to_string() };
-        rows.push(value(if media == Media::Anime { "Episodes" } else { "Chapters" }, format!("{} / {total}", l.last_chapter_read.floor() as i32), Edit::Progress(id)));
+        rows.push(value(if media == Media::Anime { self.tr("Episodes") } else { self.tr("Chapters") }, format!("{} / {total}", l.last_chapter_read.floor() as i32), Edit::Progress(id)));
         let f = self.tracking_score_format(db, id);
         // A site that keeps no scores shows no Score row.
         let choices = score_choices(f);
         if !choices.is_empty() {
-            let score = if l.score > 0.0 { choices[score_choice_of(f, l.score)].clone() } else { "Not set".to_string() };
-            rows.push(value("Score", score, Edit::Score(id)));
+            let score = if l.score > 0.0 { choices[score_choice_of(f, l.score)].clone() } else { self.tr("Not set").to_string() };
+            rows.push(value(self.tr("Score"), score, Edit::Score(id)));
         }
         if info.is_some_and(|i| i.dates) {
-            let date = |ms: i64| if ms > 0 { holo_track::date::shown(ms, tz) } else { "Not set".to_string() };
-            rows.push(value("Started", date(l.start_date), Edit::Start(id)));
-            rows.push(value("Finished", date(l.finish_date), Edit::Finish(id)));
+            let date = |ms: i64| if ms > 0 { holo_track::date::shown(ms, tz) } else { self.tr("Not set").to_string() };
+            rows.push(value(self.tr("Started"), date(l.start_date), Edit::Start(id)));
+            rows.push(value(self.tr("Finished"), date(l.finish_date), Edit::Finish(id)));
         }
         if info.is_some_and(|i| i.private) {
-            rows.push(value("Private", if l.private { "On" } else { "Off" }.into(), Edit::Private(id)));
+            rows.push(value(self.tr("Private"), if l.private { self.tr("On") } else { self.tr("Off") }.into(), Edit::Private(id)));
         }
         if let Some(&(_, n)) = list_ahead.iter().find(|(t, _)| *t == id) {
             let verb = if media == Media::Anime { "watched" } else { "read" };
@@ -469,22 +469,22 @@ impl AppState {
             row.error = true;
             let mut rows = vec![row];
             if *id != 0 {
-                rows.push(TrackingRow::button("Try again", TrackingAct::SignIn(*id)));
+                rows.push(TrackingRow::button(self.tr("Try again"), TrackingAct::SignIn(*id)));
             }
-            rows.push(TrackingRow::button("Cancel", TrackingAct::Cancel));
+            rows.push(TrackingRow::button(self.tr("Cancel"), TrackingAct::Cancel));
             return Some(std::rc::Rc::new(TrackingPanel { kind: ModalKind::TrackSignIn, title: tracker_title(*id), rows, back: false }));
         }
         let Some(id) = t.signing_in else {
             return self.tracking_sheet_open().map(|s| std::rc::Rc::clone(&s.panel));
         };
         let password = holo_track::trackers::tracker(id).is_some_and(|t| t.sign_in == holo_track::trackers::SignInKind::Password);
-        let mut wait = TrackingRow::sentence(if password { "Signing in" } else { "Finish signing in in your browser" });
+        let mut wait = TrackingRow::sentence(if password { self.tr("Signing in") } else { self.tr("Finish signing in in your browser") });
         wait.waiting = true;
         let mut rows = vec![wait];
         if self.desktop && !password {
             rows.push(TrackingRow::button(PASTE_ROW, TrackingAct::Paste));
         }
-        rows.push(TrackingRow::button("Cancel", TrackingAct::Cancel));
+        rows.push(TrackingRow::button(self.tr("Cancel"), TrackingAct::Cancel));
         Some(std::rc::Rc::new(TrackingPanel { kind: ModalKind::TrackSignIn, title: tracker_title(id), rows, back: false }))
     }
 
@@ -641,7 +641,7 @@ impl AppState {
             Some(TrackingAct::SignIn(t)) => self.tracking_sign_in(t),
             Some(TrackingAct::NewSearch) => {
                 let (name, q) = self.tracking.search.as_ref().map(|s| (tracker_name(s.tracker), s.query.clone())).unwrap_or_default();
-                self.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_TRACK_SEARCH, title: format!("Search {name}"), hint: "Name, or id:123".into(), initial: q });
+                self.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_TRACK_SEARCH, title: format!("Search {name}"), hint: self.tr("Name, or id:123").into(), initial: q });
             }
             Some(TrackingAct::Retry) => {
                 if let Some(q) = self.tracking.search.as_ref().map(|s| s.query.clone()) {
@@ -698,7 +698,7 @@ impl AppState {
         if let Err(e) = store::save_link(db.conn(), m.id, &l) {
             // The sheet is built from what is saved, so it keeps showing the old value.
             log::warn!("a tracking change typed in the sheet could not be saved: {e}");
-            self.toast("Change not saved. Try again.");
+            self.toast(self.tr("Change not saved. Try again."));
             self.rebuild_tracking_sheet(db);
             return;
         }
@@ -715,7 +715,7 @@ impl AppState {
             tz_offset_ms: self.tz_offset_ms,
         };
         if !self.tracking_wish(w, db) {
-            self.toast("Change saved here but not queued to send. Try again.");
+            self.toast(self.tr("Change saved here but not queued to send. Try again."));
         }
         self.rebuild_tracking_sheet(db);
     }
@@ -775,7 +775,7 @@ impl AppState {
                     l.episode_offset = low.floor() as i32 - 1;
                     if let Err(e) = store::save_link(db.conn(), m.id, &l) {
                         log::warn!("a tracking offset could not be saved: {e}");
-                        self.toast("Change not saved. Try again.");
+                        self.toast(self.tr("Change not saved. Try again."));
                     }
                     self.rebuild_tracking_sheet(db);
                 }
@@ -890,7 +890,7 @@ impl AppState {
             (PROMPT_TRACK_PROGRESS, Edit::Progress(tr)) => {
                 let Some(n) = t.parse::<i32>().ok().filter(|n| *n >= 0) else {
                     self.tracking.editing = Some(e);
-                    self.toast("Type a whole number");
+                    self.toast(self.tr("Type a whole number"));
                     return;
                 };
                 if let Some((m, l)) = self.tracking_link_of(tr, db) {
@@ -923,7 +923,7 @@ impl AppState {
             (PROMPT_TRACK_DATE, Edit::Start(tr) | Edit::Finish(tr)) => {
                 let Some(ms) = holo_track::date::parse_typed(t, self.tz_offset_ms) else {
                     self.tracking.editing = Some(e);
-                    self.toast("Date: year-month-day");
+                    self.toast(self.tr("Date: year-month-day"));
                     return;
                 };
                 if let Some((m, l)) = self.tracking_link_of(tr, db) {
@@ -1020,16 +1020,19 @@ impl AppState {
         if holo_track::self_hosted(tracker) {
             // No search to stay open: a person who asked from the sheet is told; a library check is quiet.
             if self.tracking.sheet.as_ref().is_some_and(|s| s.manga_id == manga_id) {
-                self.toast(format!("Could not link: {why}"));
+                self.toast(crate::i18n::interpolate(self.tr("Could not link: {why}"), &[("why", &why)]));
             }
             return;
         }
-        let Some(s) = self.tracking.search.as_mut() else { return };
+        let Some(s) = self.tracking.search.as_ref() else { return };
         if s.manga_id != manga_id || s.tracker != tracker {
             return;
         }
-        s.looking = false;
-        s.failed = Some(format!("Could not link: {why}"));
+        let failed = crate::i18n::interpolate(self.tr("Could not link: {why}"), &[("why", &why)]);
+        if let Some(s) = self.tracking.search.as_mut() {
+            s.looking = false;
+            s.failed = Some(failed);
+        }
         self.rebuild_tracking_search();
     }
 
@@ -1098,7 +1101,7 @@ impl AppState {
             // What the site answered is not kept, so nothing is sent on top of it.
             log::warn!("a tracking link could not be saved: {e}");
             if self.tracking.sheet.as_ref().is_some_and(|s| s.manga_id == m.id) {
-                self.toast("Change not saved. Try again.");
+                self.toast(self.tr("Change not saved. Try again."));
             }
             self.rebuild_tracking_sheet(db);
             return;
@@ -1171,7 +1174,7 @@ impl AppState {
                     let mut r = TrackingRow::sentence(format!("Could not search: {why}"));
                     r.error = true;
                     rows.push(r);
-                    rows.push(TrackingRow::button("Try again", TrackingAct::Retry));
+                    rows.push(TrackingRow::button(self.tr("Try again"), TrackingAct::Retry));
                 }
                 Some(Ok(list)) if list.is_empty() => rows.push(TrackingRow::sentence("Nothing found")),
                 Some(Ok(list)) => {

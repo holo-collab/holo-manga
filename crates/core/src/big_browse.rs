@@ -3,14 +3,14 @@
 //! one side at a time and is not touched.
 #![allow(dead_code)]
 
-use super::big_parts::{grid_geom, list_geom};
+use super::big_parts::{browse_list_geom, grid_geom, list_geom};
 use super::big_updates::BUTTON_ID;
 use super::*;
 
 #[derive(Clone, Debug, Default)]
 pub struct BrowseState {}
 
-/// One site's tile and where it is now (scrolled).
+/// One site's row and where it is now (scrolled).
 pub struct BrowseTile {
     pub source: SourceInfo,
     pub rect: Rect,
@@ -20,34 +20,38 @@ pub struct BrowseLayout {
     pub tiles: Vec<BrowseTile>,
     /// "MANGA SITES" and "ANIME SITES" with where their headings sit now.
     pub labels: Vec<(&'static str, Rect)>,
-    /// Where the last tile's room ends, before scrolling.
+    /// Where the last row's room ends, before scrolling.
     pub end: f32,
 }
 
 impl AppState {
-    /// The tiles and headings of the Browse tab: manga sites, then anime sites. Torrentio's
-    /// sources are in `sources` only while the add-on is downloaded, so they are here only then.
+    /// The compact two-column extension list of the Browse tab: manga sites, then anime sites.
+    /// Torrentio's sources are in `sources` only while the add-on is downloaded, so they are here
+    /// only then.
     pub fn bs_browse_layout(&self) -> BrowseLayout {
-        let g = grid_geom(self.window_w(), self.height);
-        let l = list_geom(self.window_w(), self.height);
-        let used = g.cols as f32 * g.tile_w + (g.cols as f32 - 1.0) * g.gap_x;
-        let mut y = l.top;
+        let g = browse_list_geom(self.window_w(), self.height);
+        let mut y = g.top;
         let (mut tiles, mut labels) = (Vec::new(), Vec::new());
         for (kind, name) in [(0, "MANGA SITES"), (1, "ANIME SITES")] {
             let sites = self.filtered_sources_of(kind);
             if sites.is_empty() {
                 continue;
             }
-            labels.push((name, Rect::new(g.left, y - self.big.scroll, used, l.section_h)));
-            y += l.section_h + g.gap_y;
+            labels.push((name, Rect::new(g.left, y - self.big.scroll, g.total_w, g.section_h)));
+            y += g.section_h + g.section_gap;
             let n = sites.len();
             for (i, source) in sites.into_iter().enumerate() {
                 let (col, row) = (i % g.cols, i / g.cols);
-                let rect = Rect::new(g.left + col as f32 * (g.tile_w + g.gap_x), y + row as f32 * (g.tile_h + g.gap_y) - self.big.scroll, g.tile_w, g.tile_h);
+                let rect = Rect::new(
+                    g.left + col as f32 * (g.row_w + g.gap_x),
+                    y + row as f32 * (g.row_h + g.gap_y) - self.big.scroll,
+                    g.row_w,
+                    g.row_h,
+                );
                 tiles.push(BrowseTile { source, rect });
             }
             let rows = n.div_ceil(g.cols) as f32;
-            y += rows * g.tile_h + (rows - 1.0) * g.gap_y + g.gap_x;
+            y += rows * g.row_h + (rows - 1.0) * g.gap_y + g.group_gap;
         }
         BrowseLayout { tiles, labels, end: y }
     }
@@ -97,7 +101,7 @@ impl AppState {
     }
 
     pub(crate) fn bs_browse_hints(&self) -> Vec<(PadButton, &'static str)> {
-        vec![(PadButton::A, "Open"), (PadButton::B, "Back"), (PadButton::X, "Search"), (PadButton::Y, "Extensions"), (PadButton::Menu, "Menu")]
+        vec![(PadButton::A, self.tr("Open")), (PadButton::B, self.tr("Back")), (PadButton::X, self.tr("Search")), (PadButton::Y, self.tr("Extensions")), (PadButton::Menu, self.tr("Menu"))]
     }
 
     pub(crate) fn bs_browse_scroll_room(&self) -> ScrollRoom {
@@ -123,7 +127,7 @@ impl AppState {
     /// A failed page's words, the normal page's: the headline, the one reason line and the button.
     pub fn bs_site_state_words(&self) -> Option<(String, String, &'static str)> {
         let (head, why) = self.browse_error_words()?;
-        Some((head, why, "Try again"))
+        Some((head, why, self.tr("Try again")))
     }
 
     /// The words searched on this site, when the page shows a search's results. They get a
@@ -256,13 +260,13 @@ impl AppState {
     }
 
     pub(crate) fn bs_site_hints(&self) -> Vec<(PadButton, &'static str)> {
-        let x = if self.bs_site_query().is_some() { "Edit search" } else { "Search" };
+        let x = if self.bs_site_query().is_some() { self.tr("Edit search") } else { self.tr("Search") };
         let a = match self.bs_site_phase() {
-            SitePhase::Failed => "Try again",
-            SitePhase::Empty => "Search",
-            _ => "Open",
+            SitePhase::Failed => self.tr("Try again"),
+            SitePhase::Empty => self.tr("Search"),
+            _ => self.tr("Open"),
         };
-        vec![(PadButton::A, a), (PadButton::B, "Back"), (PadButton::X, x), (PadButton::Y, "Options"), (PadButton::Menu, "Menu")]
+        vec![(PadButton::A, a), (PadButton::B, self.tr("Back")), (PadButton::X, x), (PadButton::Y, self.tr("Options")), (PadButton::Menu, self.tr("Menu"))]
     }
 
     /// The heading over a search's or filter's results: the words, and the site they were asked of.
@@ -274,12 +278,12 @@ impl AppState {
         }
         let site = self.active_source.as_ref().map(|s| s.name.as_str()).filter(|n| !n.is_empty());
         Some(match (q, filtered, site) {
-            (Some(q), true, Some(n)) => format!("Results for \u{201c}{q}\u{201d} on {n} · Filtered"),
-            (Some(q), true, None) => format!("Results for \u{201c}{q}\u{201d} · Filtered"),
-            (Some(q), false, Some(n)) => format!("Results for \u{201c}{q}\u{201d} on {n}"),
-            (Some(q), false, None) => format!("Results for \u{201c}{q}\u{201d}"),
-            (None, true, Some(n)) => format!("Filtered results on {n}"),
-            (None, true, None) => "Filtered results".to_string(),
+            (Some(q), true, Some(n)) => crate::i18n::interpolate(self.tr("Results for {query} on {site} · Filtered"), &[("query", q), ("site", n)]),
+            (Some(q), true, None) => crate::i18n::interpolate(self.tr("Results for {query} · Filtered"), &[("query", q)]),
+            (Some(q), false, Some(n)) => crate::i18n::interpolate(self.tr("Results for {query} on {site}"), &[("query", q), ("site", n)]),
+            (Some(q), false, None) => crate::i18n::interpolate(self.tr("Results for {query}"), &[("query", q)]),
+            (None, true, Some(n)) => crate::i18n::interpolate(self.tr("Filtered results on {site}"), &[("site", n)]),
+            (None, true, None) => self.tr("Filtered results").to_string(),
             (None, false, _) => unreachable!(),
         })
     }

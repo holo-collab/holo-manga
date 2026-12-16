@@ -3,6 +3,7 @@
 
 use holo_ext_wasm::engine::{Engine, Feed, Options, PageRef};
 use holo_ext_wasm::index;
+use holo_ext_wasm::js::quickjs::QuickJsEngine;
 use holo_ext_wasm::net::{Net, Request, Response};
 use holo_ext_wasm::vm::Limits;
 use sha2::{Digest, Sha256};
@@ -13,8 +14,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-fn fake_module(pages: u32) -> Vec<u8> {
-    wat::parse_str(holo_ext_wasm::testing::fake_module_wat(pages)).expect("the test module")
+fn fake_module(initial_mb: u32) -> Vec<u8> {
+    holo_ext_wasm::testing::fake_module_js(initial_mb).into_bytes()
 }
 
 /// One filter of every kind the app knows, as a module is asked to give them.
@@ -52,6 +53,10 @@ impl Net for FakeSite {
             "version" => "OK\n2\n".to_string(),
             "sources" if *self.anime.lock().unwrap() => "OK\n77\ten\tFake\ttrue\thttps://fake.example\tfalse\tanime\n78\tja\tFake\tfalse\thttps://fake.example\tfalse\tanime\n".to_string(),
             "sources" => "OK\n77\ten\tFake\ttrue\thttps://fake.example\n78\tja\tFake\tfalse\thttps://fake.example\n".to_string(),
+            "weburl" if v2 => {
+                let url = cmd.splitn(3, ' ').nth(2).unwrap_or("").split('\t').next().unwrap_or("");
+                format!("OK\nurl\thttps://fake.example/manga/{url}\n")
+            }
             "details2" if v2 => {
                 let title = cmd.split('\t').nth(1).unwrap_or("");
                 format!("OK\ntitle\tEcho:{title}\nauthor\tSomeone\nstatus\t1\ndescription\ttwo\\nlines\n")
@@ -124,7 +129,7 @@ fn list_json(entries: &[(&str, &str, &[u8])]) -> Vec<u8> {
         .iter()
         .map(|(pkg, file, bytes)| {
             format!(
-                r#"{{"name":"Fake","pkg":"{pkg}","version":"1.0.1","code":3,"lang":"all","module":"{file}","sha256":"{}","size":{},"runtime":2,"sources":[{{"id":"77","name":"Fake","lang":"en"}}]}}"#,
+                r#"{{"name":"Fake","pkg":"{pkg}","version":"1.0.1","code":3,"lang":"all","module":"{file}","sha256":"{}","size":{},"runtime":2,"build":"jsc","sources":[{{"id":"77","name":"Fake","lang":"en"}}]}}"#,
                 sha(bytes),
                 bytes.len()
             )
@@ -141,15 +146,15 @@ fn dir(name: &str) -> PathBuf {
 
 fn engine(d: &PathBuf, site: Arc<FakeSite>, memory: u64) -> Engine {
     let opts = Options { limits: Limits { memory, ..Limits::default() }, ask_limit: Duration::from_secs(20), ..Options::default() };
-    Engine::new(d.clone(), site, opts)
+    Engine::new(d.clone(), site, opts).with_js_module(Arc::new(QuickJsEngine))
 }
 
 /// Reads the list, installs the one extension in it; returns the engine.
 fn installed(name: &str, site: Arc<FakeSite>, memory: u64, module: Vec<u8>) -> (Engine, PathBuf) {
     let d = dir(name);
     let mut files = HashMap::new();
-    files.insert("/list/index.json".to_string(), list_json(&[("test.fake", "fake.wasm", &module)]));
-    files.insert("/list/fake.wasm".to_string(), module);
+    files.insert("/list/index.json".to_string(), list_json(&[("test.fake", "fake.js", &module)]));
+    files.insert("/list/fake.js".to_string(), module);
     let base = serve(files);
     let e = engine(&d, site, memory);
     let url = format!("{base}/list/index.json");
@@ -163,7 +168,7 @@ fn installed(name: &str, site: Arc<FakeSite>, memory: u64, module: Vec<u8>) -> (
 #[test]
 fn a_module_installs_from_a_list_and_answers_every_screen() {
     let site = Arc::new(FakeSite::default());
-    let (e, d) = installed("all", site.clone(), 64 << 20, fake_module(2));
+    let (e, d) = installed("all", site.clone(), 64 << 20, fake_module(0));
     assert_eq!(e.installed().len(), 1);
     assert_eq!(e.running_count(), 0, "installing checked it with a copy of its own");
 
@@ -204,10 +209,10 @@ fn a_module_installs_from_a_list_and_answers_every_screen() {
 #[test]
 fn a_trap_is_an_error_and_the_next_request_starts_a_fresh_module() {
     let site = Arc::new(FakeSite::default());
-    let (e, d) = installed("trap", site.clone(), 64 << 20, fake_module(2));
+    let (e, d) = installed("trap", site.clone(), 64 << 20, fake_module(0));
     assert!(e.feed(77, Feed::Popular, 1).is_ok());
     let err = e.details(77, "/t/boom!").unwrap_err();
-    assert_eq!(err, "the extension stopped (unreachable)");
+    assert!(err.contains("unreachable"), "{err}");
     assert_eq!(e.running_count(), 0, "the stopped one is let go");
     assert!(e.feed(77, Feed::Popular, 1).is_ok(), "a fresh module answers");
     assert_eq!(e.running_count(), 1);
@@ -217,7 +222,7 @@ fn a_trap_is_an_error_and_the_next_request_starts_a_fresh_module() {
 #[test]
 fn a_module_that_wants_more_memory_than_allowed_fails_cleanly() {
     let site = Arc::new(FakeSite::default());
-    let (e, d) = installed("grow", site, 8 << 20, fake_module(2));
+    let (e, d) = installed("grow", site, 8 << 20, fake_module(0));
     let err = e.details(77, "/t/more+").unwrap_err();
     assert_eq!(err, "the extension ran out of memory (8 MB allowed)");
     assert!(e.feed(77, Feed::Popular, 1).is_ok(), "and the next request works");
@@ -229,7 +234,7 @@ fn commands_waiting_behind_a_trap_fail_with_its_reason() {
     use holo_ext_wasm::instance::{Code, Instance, Prefs, Setup};
     let setup = Setup {
         name: "fake".into(),
-        code: Arc::new(Code::Owned(fake_module(2))),
+        code: Arc::new(Code::Owned(fake_module(0))),
         limits: Limits::default(),
         net: Arc::new(FakeSite::default()),
         prefs: Prefs::default(),
@@ -237,19 +242,21 @@ fn commands_waiting_behind_a_trap_fail_with_its_reason() {
         max_sleep: Duration::from_secs(1),
         js: None,
         js_limits: Default::default(),
+        js_module: Some(Arc::new(QuickJsEngine)),
     };
     let inst = Instance::start(setup).unwrap();
     assert_eq!(inst.ask("version", Duration::from_secs(20)).unwrap(), "2\n");
-    assert_eq!(inst.ask("boom!", Duration::from_secs(20)).unwrap_err(), "the extension stopped (unreachable)");
+    let err = inst.ask("boom!", Duration::from_secs(20)).unwrap_err();
+    assert!(err.contains("unreachable"), "{err}");
     assert!(!inst.alive());
-    assert_eq!(inst.ask("version", Duration::from_secs(5)).unwrap_err(), "the extension stopped (unreachable)");
+    assert!(inst.ask("version", Duration::from_secs(5)).unwrap_err().contains("unreachable"));
 }
 
 fn instance_with(limits: Limits) -> holo_ext_wasm::instance::Instance {
     use holo_ext_wasm::instance::{Code, Instance, Prefs, Setup};
     Instance::start(Setup {
         name: "fake".into(),
-        code: Arc::new(Code::Owned(fake_module(2))),
+        code: Arc::new(Code::Owned(fake_module(0))),
         limits,
         net: Arc::new(FakeSite::default()),
         prefs: Prefs::default(),
@@ -257,6 +264,7 @@ fn instance_with(limits: Limits) -> holo_ext_wasm::instance::Instance {
         max_sleep: Duration::from_secs(1),
         js: None,
         js_limits: Default::default(),
+        js_module: Some(Arc::new(QuickJsEngine)),
     })
     .unwrap()
 }
@@ -300,17 +308,17 @@ fn a_command_given_up_on_does_not_leave_its_module_running() {
 fn a_module_bigger_than_the_limit_from_the_start_does_not_start() {
     let site = Arc::new(FakeSite::default());
     let d = dir("big");
-    let module = fake_module(200); // 12.5 MB to begin with
+    let module = fake_module(16); // exceeds the 8 MB limit right away
     let mut files = HashMap::new();
-    files.insert("/index.json".to_string(), list_json(&[("test.big", "big.wasm", &module)]));
-    files.insert("/big.wasm".to_string(), module);
+    files.insert("/index.json".to_string(), list_json(&[("test.big", "big.js", &module)]));
+    files.insert("/big.js".to_string(), module);
     let base = serve(files);
     let e = engine(&d, site, 8 << 20);
     let url = format!("{base}/index.json");
     let entries = index::fetch(&url).unwrap().unwrap();
     e.remember(&url, &entries);
     let err = e.install(&entries[0].module, "test.big").unwrap_err();
-    assert!(err.contains("couldn't start") && err.contains("memory limit"), "{err}");
+    assert!(err.contains("out of memory") || err.contains("couldn't start"), "{err}");
     assert!(e.installed().is_empty(), "nothing was installed");
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -318,16 +326,16 @@ fn a_module_bigger_than_the_limit_from_the_start_does_not_start() {
 #[test]
 fn a_download_that_does_not_match_the_list_is_not_installed() {
     let d = dir("sha");
-    let module = fake_module(2);
+    let module = fake_module(0);
     let mut other = module.clone();
     other.push(0);
     let mut files = HashMap::new();
-    files.insert("/index.json".to_string(), list_json(&[("test.sha", "m.wasm", &module), ("test.size", "s.wasm", &module)]));
+    files.insert("/index.json".to_string(), list_json(&[("test.sha", "m.js", &module), ("test.size", "s.js", &module)]));
     let mut flipped = module.clone();
     let last = flipped.len() - 1;
     flipped[last] ^= 1;
-    files.insert("/m.wasm".to_string(), flipped);
-    files.insert("/s.wasm".to_string(), other);
+    files.insert("/m.js".to_string(), flipped);
+    files.insert("/s.js".to_string(), other);
     let base = serve(files);
     let e = engine(&d, Arc::new(FakeSite::default()), 64 << 20);
     let url = format!("{base}/index.json");
@@ -335,7 +343,7 @@ fn a_download_that_does_not_match_the_list_is_not_installed() {
     e.remember(&url, &entries);
     assert_eq!(e.install(&entries[0].module, "test.sha").unwrap_err(), "the download doesn't match the list's checksum");
     assert_eq!(e.install(&entries[1].module, "test.size").unwrap_err(), "the download is bigger than the list says");
-    assert!(e.install("http://elsewhere/x.wasm", "test.sha").is_err(), "only what a list named");
+    assert!(e.install("http://elsewhere/x.js", "test.sha").is_err(), "only what a list named");
     assert!(e.installed().is_empty());
     assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "only the kept lists: {:?}", std::fs::read_dir(&d).unwrap().flatten().map(|f| f.file_name()).collect::<Vec<_>>());
     // A list read before is still known after a restart.
@@ -356,7 +364,7 @@ fn a_mihon_repo_list_is_not_taken_for_one() {
 #[test]
 fn filters_and_settings_go_through_the_module_in_the_agreed_shape() {
     let site = Arc::new(FakeSite::default());
-    let (e, d) = installed("filters", site.clone(), 64 << 20, fake_module(2));
+    let (e, d) = installed("filters", site.clone(), 64 << 20, fake_module(0));
     let filters = e.filters(77).unwrap();
     let v: serde_json::Value = serde_json::from_str(&filters).unwrap();
     let kinds: Vec<&str> = v.as_array().unwrap().iter().map(|f| f["type"].as_str().unwrap()).collect();
@@ -394,10 +402,10 @@ fn an_anime_source_lists_episodes_servers_and_videos_through_its_module() {
     let site = Arc::new(FakeSite::default());
     *site.anime.lock().unwrap() = true;
     let d = dir("anime");
-    let module = fake_module(2);
+    let module = fake_module(0);
     let mut files = HashMap::new();
-    files.insert("/list/index.json".to_string(), list_json(&[("test.fake", "fake.wasm", &module)]));
-    files.insert("/list/fake.wasm".to_string(), module);
+    files.insert("/list/index.json".to_string(), list_json(&[("test.fake", "fake.js", &module)]));
+    files.insert("/list/fake.js".to_string(), module);
     let base = serve(files);
     let e = engine(&d, site.clone(), 64 << 20);
     let url = format!("{base}/list/index.json");
@@ -429,7 +437,7 @@ fn an_anime_source_lists_episodes_servers_and_videos_through_its_module() {
 #[test]
 fn a_manga_source_is_asked_for_chapters_and_an_older_module_has_no_videos() {
     let site = Arc::new(FakeSite::default());
-    let (e, d) = installed("notanime", site.clone(), 64 << 20, fake_module(2));
+    let (e, d) = installed("notanime", site.clone(), 64 << 20, fake_module(0));
     assert!(!e.is_anime(77));
     assert_eq!(e.chapters(77, "/t/1").unwrap().len(), 300);
     assert!(site.asked.lock().unwrap().iter().all(|a| !a.starts_with("episodes")));
@@ -444,7 +452,7 @@ fn a_manga_source_is_asked_for_chapters_and_an_older_module_has_no_videos() {
 #[test]
 fn details_and_chapters_pass_title_via_v2_and_fall_back_on_unknown_command() {
     let site = Arc::new(FakeSite::default());
-    let (e, d) = installed("titles-fallback", site.clone(), 64 << 20, fake_module(2));
+    let (e, d) = installed("titles-fallback", site.clone(), 64 << 20, fake_module(0));
     // Old module returns "unknown command" for details2/chapters2 -> seamlessly falls back to v4 commands.
     let t = e.details_with_title(77, "/t/1", "My Manga").unwrap();
     assert_eq!(t.title, "First");
@@ -468,7 +476,7 @@ fn details_and_chapters_pass_title_via_v2_and_fall_back_on_unknown_command() {
     let anime_site = Arc::new(FakeSite::default());
     *anime_site.anime.lock().unwrap() = true;
     *anime_site.v2_titles.lock().unwrap() = true;
-    let (ae, ad) = installed("titles-anime", anime_site.clone(), 64 << 20, fake_module(2));
+    let (ae, ad) = installed("titles-anime", anime_site.clone(), 64 << 20, fake_module(0));
     assert_eq!(ae.details_with_title(77, "/a/6863", "Aristocrat S3").unwrap().title, "Echo:Aristocrat S3");
     assert_eq!(ae.chapters_with_title(77, "/a/6863", "Aristocrat S3").unwrap()[0].name, "Aristocrat S3");
     let asked = anime_site.asked.lock().unwrap().clone();
@@ -479,7 +487,7 @@ fn details_and_chapters_pass_title_via_v2_and_fall_back_on_unknown_command() {
 
 fn entry_of(pkg: &str, module_url: &str, bytes: &[u8]) -> index::Entry {
     let json = format!(
-        r#"{{"name":"Fake","pkg":"{pkg}","version":"1","lang":"all","module":"{module_url}","sha256":"{}","size":{},"runtime":2}}"#,
+        r#"{{"name":"Fake","pkg":"{pkg}","version":"1","lang":"all","module":"{module_url}","sha256":"{}","size":{},"runtime":2,"build":"jsc"}}"#,
         sha(bytes),
         bytes.len()
     );
@@ -491,14 +499,14 @@ fn a_module_or_list_on_plain_http_is_refused_before_anything_is_sent() {
     use holo_ext_wasm::store::Store;
     let d = dir("http");
     let store = Store::new(&d);
-    let module = fake_module(2);
+    let module = fake_module(0);
     // Not a local address: no request is made at all, and the reason says why.
-    let err = store.download(&entry_of("test.http", "http://example.invalid/m.wasm", &module)).unwrap_err();
+    let err = store.download(&entry_of("test.http", "http://example.invalid/m.js", &module)).unwrap_err();
     assert!(err.contains("https"), "{err}");
     let err = index::fetch("http://example.invalid/index.json").unwrap_err();
     assert!(err.contains("https"), "{err}");
     // The address's own tricks do not pass for a local one.
-    let err = store.download(&entry_of("test.http", "http://127.0.0.1@example.invalid/m.wasm", &module)).unwrap_err();
+    let err = store.download(&entry_of("test.http", "http://127.0.0.1@example.invalid/m.js", &module)).unwrap_err();
     assert!(err.contains("https"), "{err}");
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -508,9 +516,9 @@ fn two_downloads_of_one_package_do_not_share_a_partial_file() {
     use holo_ext_wasm::store::Store;
     let d = dir("part");
     let store = Store::new(&d);
-    let module = fake_module(2);
-    let base = serve(HashMap::from([("/m.wasm".to_string(), module.clone())]));
-    let e = entry_of("test.part", &format!("{base}/m.wasm"), &module);
+    let module = fake_module(0);
+    let base = serve(HashMap::from([("/m.js".to_string(), module.clone())]));
+    let e = entry_of("test.part", &format!("{base}/m.js"), &module);
     let (a, b) = (store.download(&e).unwrap(), store.download(&e).unwrap());
     assert_ne!(a, b, "each install has its own file to write");
     assert_eq!(std::fs::read(&a).unwrap(), module);
@@ -523,9 +531,9 @@ fn package_names_that_would_share_a_file_are_refused() {
     use holo_ext_wasm::store::{Description, Store};
     let d = dir("names");
     let store = Store::new(&d);
-    let module = fake_module(2);
-    let base = serve(HashMap::from([("/m.wasm".to_string(), module.clone())]));
-    let url = format!("{base}/m.wasm");
+    let module = fake_module(0);
+    let base = serve(HashMap::from([("/m.js".to_string(), module.clone())]));
+    let url = format!("{base}/m.js");
     // A name with characters a file name cannot hold would be turned into others: "a/b" and "a_b" would meet.
     let err = store.download(&entry_of("a/b", &url, &module)).unwrap_err();
     assert!(err.contains("package name"), "{err}");
@@ -537,5 +545,162 @@ fn package_names_that_would_share_a_file_are_refused() {
     let err = store.download(&entry_of("test.names", &url, &module)).unwrap_err();
     assert!(err.contains("package name"), "{err}");
     assert!(store.download(&first).is_ok(), "the same package again is an update");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn memory_cap_evicts_oldest_idle_modules() {
+    use holo_ext_wasm::net::{Net, Request, Response};
+    struct MultiNet {
+        inner: FakeSite,
+        next_id: std::sync::atomic::AtomicI64,
+    }
+    impl Net for MultiNet {
+        fn send(&self, req: &Request) -> Result<Response, String> {
+            let mut r = self.inner.send(req)?;
+            if req.url == "fake://sources" {
+                let id = self.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                r.body = format!("OK\n{id}\ten\tFake\ttrue\thttps://fake.example\n").into_bytes();
+            }
+            Ok(r)
+        }
+    }
+    let d = dir("cap");
+    let module = fake_module(0);
+    let list = format!(
+        r#"{{"format":"holo-wasm-extensions","version":1,"extensions":[{{"name":"F1","pkg":"test.cap1","version":"1.0","code":1,"lang":"all","module":"m1.js","sha256":"{}","size":{},"runtime":2,"build":"jsc"}},{{"name":"F2","pkg":"test.cap2","version":"1.0","code":1,"lang":"all","module":"m2.js","sha256":"{}","size":{},"runtime":2,"build":"jsc"}},{{"name":"F3","pkg":"test.cap3","version":"1.0","code":1,"lang":"all","module":"m3.js","sha256":"{}","size":{},"runtime":2,"build":"jsc"}}]}}"#,
+        sha(&module), module.len(), sha(&module), module.len(), sha(&module), module.len(),
+    );
+    let base = serve(HashMap::from([
+        ("/index.json".to_string(), list.into_bytes()),
+        ("/m1.js".to_string(), module.clone()),
+        ("/m2.js".to_string(), module.clone()),
+        ("/m3.js".to_string(), module.clone()),
+    ]));
+    let opts = Options { max_running: Some(2), ..Options::default() };
+    let net = Arc::new(MultiNet { inner: FakeSite::default(), next_id: std::sync::atomic::AtomicI64::new(101) });
+    let e = Engine::new(&d, net, opts).with_js_module(Arc::new(QuickJsEngine));
+    let entries = holo_ext_wasm::index::fetch(&format!("{base}/index.json")).unwrap().unwrap();
+    e.remember(&format!("{base}/index.json"), &entries);
+    for entry in &entries {
+        e.install(&entry.module, &entry.pkg).unwrap();
+    }
+    assert_eq!(e.running_count(), 0);
+    // Asking 3 different modules keeps at most 2 resident, and every module still answers afterwards.
+    for id in [101i64, 102, 103, 101] {
+        e.feed(id, Feed::Popular, 1).unwrap();
+        assert!(e.running_count() <= 2, "running_count={}", e.running_count());
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn jsc_modules_require_a_runner_and_refuse_retired_wasm() {
+    use flate2::{Compression, write::GzEncoder};
+    use holo_ext_wasm::vm::{Ended, Imports, JsModuleRunner};
+    use std::io::Write;
+
+    struct FakeJsRunner(&'static str);
+    impl JsModuleRunner for FakeJsRunner {
+        fn run(&self, script: &str, _name: &str, _limits: Limits, imports: &mut dyn Imports) -> Result<Ended, String> {
+            assert!(script.contains("// fake-jsc-module"));
+            loop {
+                let len = imports.next_cmd();
+                if len < 0 {
+                    break;
+                }
+                let mut cmd = vec![0u8; len as usize];
+                assert!(imports.take(&mut cmd));
+                let cmd = String::from_utf8_lossy(&cmd);
+                let out = match cmd.as_ref() {
+                    "version" => "OK\n3\n".to_string(),
+                    "sources" => "OK\n777\ten\tJsMock\tfalse\thttps://fake.example\n".to_string(),
+                    "popular en 1" => format!("OK\nhasNextPage\tfalse\n/m/1\t{}\thttps://fake.example/c.jpg\n", self.0),
+                    _ => format!("ERROR unknown {cmd}\n"),
+                };
+                imports.result(out.as_bytes());
+            }
+            Ok(Ended { error: None, memory: 0, gas_peak: 0 })
+        }
+    }
+
+    let js1 = b"// fake-jsc-module v1\n".to_vec();
+    let mut gz1 = GzEncoder::new(Vec::new(), Compression::best());
+    gz1.write_all(&js1).unwrap();
+    let js1_gz = gz1.finish().unwrap();
+
+    let js2 = b"// fake-jsc-module v2\n".to_vec();
+    let mut gz2 = GzEncoder::new(Vec::new(), Compression::best());
+    gz2.write_all(&js2).unwrap();
+    let js2_gz = gz2.finish().unwrap();
+
+    let wasm = b"\0asm\x01\0\0\0".to_vec();
+    let list = format!(
+        r#"{{"format":"holo-wasm-extensions","version":1,"extensions":[{{"name":"JsMock","pkg":"test.jsmock","version":"1.0","code":1,"lang":"en","module":"m1.js.gz","sha256":"{}","size":{},"encoding":"gzip","unpacked_sha256":"{}","unpacked_size":{},"runtime":3,"build":"jsc"}},{{"name":"JsMock","pkg":"test.jsmock","version":"2.0","code":2,"lang":"en","module":"m2.js.gz","sha256":"{}","size":{},"encoding":"gzip","unpacked_sha256":"{}","unpacked_size":{},"runtime":3,"build":"jsc"}},{{"name":"JsMock","pkg":"test.jsmock","version":"3.0","code":3,"lang":"en","module":"m.wasm","sha256":"{}","size":{},"runtime":2,"build":"exnref"}}]}}"#,
+        sha(&js1_gz),
+        js1_gz.len(),
+        sha(&js1),
+        js1.len(),
+        sha(&js2_gz),
+        js2_gz.len(),
+        sha(&js2),
+        js2.len(),
+        sha(&wasm),
+        wasm.len(),
+    );
+    let base = serve(HashMap::from([
+        ("/index.json".to_string(), list.into_bytes()),
+        ("/m1.js.gz".to_string(), js1_gz),
+        ("/m2.js.gz".to_string(), js2_gz),
+        ("/m.wasm".to_string(), wasm),
+    ]));
+    let entries = holo_ext_wasm::index::fetch(&format!("{base}/index.json")).unwrap().unwrap();
+
+    // Without a JS runner, a `jsc` entry is refused at install time.
+    let d_no_js = dir("jsc-none");
+    let no_js = Engine::new(&d_no_js, Arc::new(FakeSite::default()), Options::default());
+    no_js.remember(&format!("{base}/index.json"), &entries);
+    let err = no_js.install(&format!("{base}/m1.js.gz"), "test.jsmock").unwrap_err();
+    assert!(err.contains("jsc"), "{err}");
+    let _ = std::fs::remove_dir_all(&d_no_js);
+
+    // Even with a JS runner, retired legacy `.wasm` (`exnref`) entries are refused.
+    let d = dir("jsc-ok");
+    let e = Engine::new(&d, Arc::new(FakeSite::default()), Options::default()).with_js_module(Arc::new(FakeJsRunner("From JS")));
+    e.remember(&format!("{base}/index.json"), &entries);
+    let wasm_err = e.install(&format!("{base}/m.wasm"), "test.jsmock").unwrap_err();
+    assert!(wasm_err.contains("no longer supported"), "{wasm_err}");
+
+    // Installing `.js.gz`, running commands, upgrading while cleaning stale `.wasm`, and removing cleanly.
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("test.jsmock.wasm"), b"stale").unwrap();
+    let installed = e.install(&format!("{base}/m1.js.gz"), "test.jsmock").unwrap();
+    assert_eq!(installed.build, "jsc");
+    assert!(d.join("test.jsmock.js").exists());
+    assert!(!d.join("test.jsmock.wasm").exists());
+    assert_eq!(e.installed_with_checksums()[0].module_sha256, Some(sha(&js1)));
+
+    let (items, _) = e.feed(777, Feed::Popular, 1).unwrap();
+    assert_eq!(items[0].title, "From JS");
+
+    let upgraded = e.install(&format!("{base}/m2.js.gz"), "test.jsmock").unwrap();
+    assert_eq!(upgraded.version, "2.0");
+    assert_eq!(e.installed_with_checksums()[0].module_sha256, Some(sha(&js2)));
+
+    e.remove("test.jsmock").unwrap();
+    assert!(e.installed().is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_titles_page_comes_from_the_module_and_older_modules_answer_none() {
+    let site = Arc::new(FakeSite::default());
+    let (e, d) = installed("weburl", site.clone(), 64 << 20, fake_module(0));
+    // A module from before the command: no address, so the app opens its own joined one.
+    assert_eq!(e.web_url(77, "175", "Omniscient Reader's Viewpoint"), None);
+    *site.v2_titles.lock().unwrap() = true;
+    assert_eq!(e.web_url(77, "175", "Omniscient Reader's Viewpoint").as_deref(), Some("https://fake.example/manga/175"));
+    let asked = site.asked.lock().unwrap().clone();
+    assert!(asked.contains(&"weburl en 175\tOmniscient Reader's Viewpoint".to_string()), "{asked:?}");
     let _ = std::fs::remove_dir_all(&d);
 }

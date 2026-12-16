@@ -5,12 +5,14 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import eu.kanade.tachiyomi.network.AndroidCookieJar
 import okhttp3.Cookie
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.Response
@@ -81,13 +83,27 @@ class CloudflareInterceptor(
     }
 
     private fun isChallenge(r: Response): Boolean {
-        val server = r.header("Server").orEmpty()
-        return (r.code == 403 || r.code == 503) &&
-            (server.contains("cloudflare", ignoreCase = true) || r.header("cf-mitigated") != null)
+        val server = r.header("Server")
+        val cfMitigated = r.header("cf-mitigated")
+        val contentType = r.header("Content-Type")
+        val shouldPeek = r.code in listOf(200, 403, 503) &&
+            (contentType.isNullOrBlank() || contentType.contains("html", ignoreCase = true))
+        val bodyPrefix = if (shouldPeek) runCatching { r.peekBody(16_384).string() }.getOrNull() else null
+        return CheckRules.isChallenge(
+            code = r.code,
+            server = server,
+            cfMitigated = cfMitigated,
+            path = r.request.url.encodedPath,
+            contentType = contentType,
+            bodyPrefix = bodyPrefix,
+        )
     }
 
     private fun clearance(request: Request): Cookie? =
-        cookieJar.get(request.url).firstOrNull { it.name == "cf_clearance" }
+        cookieJar.get(request.url).firstOrNull {
+            it.name.equals("cf_clearance", ignoreCase = true) ||
+                it.name.equals("MD-Edge-ID", ignoreCase = true)
+        }
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun solveInWebView(request: Request, old: Cookie?): Boolean {
@@ -107,7 +123,12 @@ class CloudflareInterceptor(
                 webView = wv
                 wv.settings.javaScriptEnabled = true
                 wv.settings.domStorageEnabled = true
-                wv.settings.userAgentString = ua
+                wv.settings.databaseEnabled = true
+                CookieManager.getInstance().setAcceptCookie(true)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
+                if (wv.settings.userAgentString != ua) {
+                    wv.settings.userAgentString = ua
+                }
                 wv.webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView, finishedUrl: String) {
                         val now = clearance(request)
@@ -154,6 +175,9 @@ class CloudflareInterceptor(
                 if (verdict != CheckRules.Verdict.WAIT) break
             }
         }
+        if (solved) {
+            runCatching { CookieManager.getInstance().flush() }
+        }
         main.post {
             webView?.run {
                 stopLoading()
@@ -169,5 +193,15 @@ class CloudflareInterceptor(
         private const val TIMEOUT_MS = 30_000L
         private val hostLocks = HashMap<String, java.util.concurrent.locks.ReentrantLock>()
         private val failedChecks = FailedChecks()
+
+        fun hasFailedCheck(url: String): Boolean {
+            val host = url.toHttpUrlOrNull()?.host ?: return false
+            return failedChecks.recent(host, System.currentTimeMillis())
+        }
+
+        fun clearFailedCheck(url: String) {
+            val host = url.toHttpUrlOrNull()?.host ?: return
+            failedChecks.passed(host)
+        }
     }
 }

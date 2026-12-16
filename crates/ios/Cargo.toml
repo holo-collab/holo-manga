@@ -22,14 +22,17 @@ manga-ui = { path = "../ui", features = ["wgpu"] }
 # Only the repo lists are read here; the JavaScript engine has no iOS build.
 manga-ext-host = { path = "../ext-host", default-features = false }
 # Converted extensions, run inside the app.
-holo-ext-wasm = { path = "../ext-wasm" }
+holo-ext-wasm = { path = "../ext-wasm", features = ["jsc"] }
 holo-track = { path = "../track" }
+holo-sync-client = { path = "../sync" }
 # Translating chapters: the shared worker, the models run on the graphics chip (as on the desktop).
 holo-translate = { path = "../translate", features = ["card"] }
 holo-packfile = { path = "../packfile" }
 holo-sharpen = { path = "../sharpen" }
 # Told when the app leaves the front, so no work is sent to the graphics chip meanwhile.
 holo-infer = { path = "../infer" }
+# The fallback player (libmpv) and ASS/SRT/WebVTT subtitle compositor.
+holo-media = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.1" }
 log = "0.4"
 serde_json = "1"
 # Web requests: rustls with the Mozilla root list built in (ureq's default), no system store.
@@ -40,8 +43,10 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 cc = "1"
 
 [dev-dependencies]
-wat = "1"
 sha2 = "0.11"
+
+[target.'cfg(not(target_os = "ios"))'.dev-dependencies]
+holo-ext-wasm = { path = "../ext-wasm", features = ["quickjs", "jsc"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "metal", "wgsl"] }

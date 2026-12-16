@@ -20,6 +20,11 @@ class MangaApp : Application() {
     @OptIn(ExperimentalSerializationApi::class)
     override fun onCreate() {
         super.onCreate()
+        if (android.os.Build.VERSION.SDK_INT < 29) {
+            runCatching {
+                java.security.Security.insertProviderAt(org.conscrypt.Conscrypt.newProvider(), 1)
+            }
+        }
         networkHelper = NetworkHelper(this)
         val app = this
         val jsEngine = JavaScriptEngine(this)

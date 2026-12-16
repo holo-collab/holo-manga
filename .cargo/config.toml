@@ -1,8 +1,11 @@
 [target.aarch64-linux-android]
-rustflags = ["-C", "link-arg=-Wl,-Bsymbolic"]
+rustflags = ["-C", "link-arg=-Wl,-Bsymbolic", "-C", "force-unwind-tables=no"]
+
+[target.armv7-linux-androideabi]
+rustflags = ["-C", "link-arg=-Wl,-Bsymbolic", "-C", "force-unwind-tables=no"]
 
 [target.x86_64-linux-android]
-rustflags = ["-C", "link-arg=-Wl,-Bsymbolic"]
+rustflags = ["-C", "link-arg=-Wl,-Bsymbolic", "-C", "force-unwind-tables=no"]
 
 # Windows: Microsoft's C runtime built in, so nothing extra has to be installed.
 [target.x86_64-pc-windows-msvc]

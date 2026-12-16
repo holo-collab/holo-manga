@@ -2,10 +2,15 @@
 name = "holo-ext-wasm"
 version.workspace = true
 edition.workspace = true
-description = "Runs Mihon extensions converted ahead of time to WebAssembly, inside the app, with the wasm3 interpreter"
-# The interpreter in wasm3/ is wasm3 (MIT licence, wasm3/LICENSE), copied unchanged from
-# https://github.com/wasm3/wasm3 at commit 28ecb9af6d2040e474a70f7cb7f43666740141fb, without its
-# WASI and libc import files (csrc/holo_vm.c answers the few WASI calls itself, with no files).
+description = "Runs converted JavaScript extensions (QuickJS / Apple JavaScriptCore) inside the app"
+
+[[test]]
+name = "fake_module"
+required-features = ["quickjs"]
+
+[[test]]
+name = "js_eval"
+required-features = ["quickjs"]
 
 [dependencies]
 holo-securedns = { path = "../securedns" }
@@ -23,15 +28,9 @@ log = "0.4"
 # The system's secure random bytes (SecRandomCopyBytes on iOS, getentropy on a Mac, the kernel's on Linux).
 getrandom = "0.2"
 
-# A script engine for Linux and desktop and for the tests (the iPhone uses the system's JavaScriptCore).
+# A script engine for Linux and desktop and for the tests (the iPhone and Mac use the system's JavaScriptCore).
 rquickjs = { version = "0.15.0", optional = true }
 
 [features]
 quickjs = ["dep:rquickjs"]
-
-[build-dependencies]
-cc = "1"
-
-[dev-dependencies]
-# Small hand-written test modules.
-wat = "1"
+jsc = []

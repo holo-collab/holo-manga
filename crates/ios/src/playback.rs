@@ -241,10 +241,10 @@ mod tests {
             let mut fake = Fake(State { playing: true, buffering: true, dur_ms: 120_000, ..Default::default() });
             let mut events = Events::default();
             events.report(&fake, 1000, &mut st, &db);
-            st.player_watch(1000);
-            assert!(st.player_watch(1000 + manga_core::player::STALL_MS), "{engine}");
-            assert_eq!(st.player.as_ref().unwrap().error.as_deref(), Some(manga_core::player::STALL_TEXT));
-            st.player.as_mut().unwrap().error = None;
+            st.tick_indicator(1000);
+            st.tick_indicator(600_000);
+            assert!(st.player.as_ref().unwrap().buffering, "a long stall keeps waiting, {engine}");
+            assert!(st.player.as_ref().unwrap().error.is_none(), "slow is not an error, {engine}");
             fake.0.buffering = false;
             fake.0.pos_ms = 1234;
             events.report(&fake, 2000, &mut st, &db);
@@ -286,16 +286,14 @@ mod tests {
     }
 
     #[test]
-    fn advancing_the_clock_resets_the_stall_watch_and_errors_are_delivered_once() {
+    fn an_engine_error_is_delivered_once() {
         let (db, mut st) = playing();
         let mut fake = Fake(State { playing: true, buffering: true, ..Default::default() });
         let mut events = Events::default();
         events.report(&fake, 1000, &mut st, &db);
-        st.player_watch(1000);
         fake.0.pos_ms = 100;
-        let later = 1000 + manga_core::player::STALL_MS;
+        let later = 31_000;
         events.report(&fake, later, &mut st, &db);
-        assert!(!st.player_watch(later));
         fake.0.failed = Some("Cannot decode".into());
         events.report(&fake, later + 1000, &mut st, &db);
         assert_eq!(st.player.as_ref().unwrap().error.as_deref(), Some("Cannot decode"));
@@ -311,8 +309,9 @@ mod tests {
             st.player.as_mut().unwrap().started = false;
             st.player.as_mut().unwrap().loading = true;
             Events::default().report(&Fake(State::default()), 1000, &mut st, &db);
-            assert!(!st.player_watch(1000));
-            assert!(st.player_watch(1000 + manga_core::player::STALL_MS));
+            st.tick_indicator(600_000);
+            assert!(st.player.as_ref().unwrap().loading, "a long first load keeps loading");
+            assert!(st.player.as_ref().unwrap().error.is_none());
             let (db, mut st) = playing();
             st.player.as_mut().unwrap().episode_idx = 0;
             let fake = Fake(State { ended: true, pos_ms: 120_000, dur_ms: 120_000, ..Default::default() });

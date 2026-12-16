@@ -1,5 +1,5 @@
 //! Installed converted extensions, in one folder of the app's data: per extension the module
-//! `<pkg>.wasm`, its description `<pkg>.json` (what the list said, and the sources the module
+//! `<pkg>.js`, its description `<pkg>.json` (what the list said, and the sources the module
 //! itself listed when it was installed) and the settings it saved, `<pkg>.prefs.json`. A new
 //! module is downloaded beside the old one, checked, and only then renamed over it.
 
@@ -51,6 +51,8 @@ pub struct Description {
     pub module_url: String,
     #[serde(default)]
     pub list: String,
+    #[serde(default = "crate::index::build_default")]
+    pub build: String,
     pub sources: Vec<SourceDesc>,
 }
 
@@ -69,6 +71,7 @@ impl Description {
             icon: e.icon.clone(),
             module_url: e.module.clone(),
             list: e.list.clone(),
+            build: if e.build.is_empty() { crate::index::build_default() } else { e.build.clone() },
             sources,
         }
     }
@@ -156,8 +159,20 @@ impl Store {
         &self.dir
     }
 
+    pub fn module_path(&self, pkg: &str, build: &str) -> PathBuf {
+        let ext = if build == crate::index::BUILD_JSC { "js" } else { "wasm" };
+        self.dir.join(format!("{}.{ext}", safe(pkg)))
+    }
+
     pub fn module(&self, pkg: &str) -> PathBuf {
-        self.dir.join(format!("{}.wasm", safe(pkg)))
+        let js = self.module_path(pkg, crate::index::BUILD_JSC);
+        let wasm = self.module_path(pkg, crate::index::BUILD);
+        if let Ok(bytes) = std::fs::read(self.description(pkg)) {
+            if let Ok(d) = serde_json::from_slice::<Description>(&bytes) {
+                return self.module_path(pkg, &d.build);
+            }
+        }
+        if js.exists() && !wasm.exists() { js } else { wasm }
     }
 
     fn description(&self, pkg: &str) -> PathBuf {
@@ -206,7 +221,7 @@ impl Store {
             .map(|e| e.path())
             .filter(|p| p.extension().is_some_and(|x| x == "json") && !p.to_string_lossy().ends_with(".prefs.json") && p.file_name().is_some_and(|n| n != "lists.json"))
             .filter_map(|p| serde_json::from_slice::<Description>(&std::fs::read(&p).ok()?).ok())
-            .filter(|d| self.module(&d.pkg).exists())
+            .filter(|d| self.module_path(&d.pkg, &d.build).exists())
             .collect();
         out.sort_by(|a, b| a.pkg.cmp(&b.pkg));
         out
@@ -297,7 +312,10 @@ impl Store {
         std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
         let mut cache = self.checksums.lock().unwrap();
         cache.remove(&d.pkg);
-        std::fs::rename(part, self.module(&d.pkg)).map_err(|e| format!("couldn't replace the old copy: {e}"))?;
+        let target = self.module_path(&d.pkg, &d.build);
+        let other = self.module_path(&d.pkg, if d.build == crate::index::BUILD_JSC { crate::index::BUILD } else { crate::index::BUILD_JSC });
+        std::fs::rename(part, &target).map_err(|e| format!("couldn't replace the old copy: {e}"))?;
+        let _ = std::fs::remove_file(&other);
         std::fs::rename(&tmp, self.description(&d.pkg)).map_err(|e| e.to_string())
     }
 
@@ -306,7 +324,12 @@ impl Store {
         let mut cache = self.checksums.lock().unwrap();
         cache.remove(pkg);
         // The description goes first: without it the extension no longer counts as installed.
-        for p in [self.description(pkg), self.module(pkg), self.prefs(pkg)] {
+        for p in [
+            self.description(pkg),
+            self.module_path(pkg, crate::index::BUILD),
+            self.module_path(pkg, crate::index::BUILD_JSC),
+            self.prefs(pkg),
+        ] {
             match std::fs::remove_file(&p) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -339,8 +362,8 @@ mod download_tests {
     use std::net::TcpListener;
 
     fn module() -> Vec<u8> {
-        let mut m = b"\0asm\x01\0\0\0".to_vec();
-        m.extend((0..5000u32).flat_map(|i| (i % 7).to_le_bytes()));
+        let mut m = b"// fake js module\n".to_vec();
+        m.extend(std::iter::repeat_n(b' ', 20_000));
         m
     }
 
@@ -366,7 +389,7 @@ mod download_tests {
                 let _ = c.write_all(&body);
             }
         });
-        format!("http://127.0.0.1:{port}/m.wasm")
+        format!("http://127.0.0.1:{port}/m.js")
     }
 
     fn store() -> (Store, PathBuf) {
@@ -376,7 +399,7 @@ mod download_tests {
     }
 
     fn entry(served: &[u8], url: String) -> Entry {
-        Entry { pkg: "x.y".into(), module: url, sha256: sha(served), size: served.len() as u64, ..Default::default() }
+        Entry { pkg: "x.y".into(), module: url, sha256: sha(served), size: served.len() as u64, build: crate::index::BUILD_JSC.into(), ..Default::default() }
     }
 
     #[test]

@@ -94,7 +94,7 @@ pub fn extra_setup(name: &str, o: &Opt) -> (MangaDb, AppState) {
         "player-slow" => {
             let (db, mut st) = setup(&o_with(o, "video-error"));
             if let Some(p) = st.player.as_mut() {
-                p.error = Some(manga_core::player::STALL_TEXT.into());
+                p.error = Some("The site stopped answering this video".into());
             }
             (db, st)
         }

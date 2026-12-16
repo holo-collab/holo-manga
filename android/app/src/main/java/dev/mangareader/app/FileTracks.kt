@@ -32,13 +32,8 @@ object FileTracks {
      */
     fun listable(t: Raw): Boolean = t.kind == SUB || t.supported
 
-    /** The app draws text only: a picture subtitle (PGS, VobSub, DVB) or a track the phone cannot read is not shown. */
-    fun canShow(t: Raw): Boolean = when (t.kind) {
-        SUB -> t.supported && t.mime !in PICTURE_SUBTITLES && t.codecs !in PICTURE_SUBTITLES
-        else -> t.supported
-    }
-
-    private val PICTURE_SUBTITLES = setOf("application/pgs", "application/dvbsubs", "application/vobsub")
+    /** Picture subtitles (PGS, VobSub, DVB) and text subtitles are all rendered by the app. */
+    fun canShow(t: Raw): Boolean = t.supported
 
     /** A track's number: its group, and its place in it (a group holds fewer than 100). */
     fun id(group: Int, track: Int): Long = group * 100L + track
@@ -79,7 +74,38 @@ object FileTracks {
         return sb.append('"').toString()
     }
 
+    private val assDrawingToken = Regex("""^(?:[mnlbspc]|-?\d+(?:\.\d+)?)$""")
+
+    private fun isAssDrawingLine(line: String): Boolean {
+        val tokens = line.trim().split(Regex("""\s+"""))
+        if (tokens.size < 3) return false
+        var hasCmd = false
+        var nums = 0
+        for (tok in tokens) {
+            if (!assDrawingToken.matches(tok)) return false
+            if (tok.length == 1 && tok[0] in "mnlbspc") hasCmd = true else nums++
+        }
+        return hasCmd && nums >= 2
+    }
+
     /** The words of the cue on screen: its texts one under the other, empty when there is none. */
-    fun cueText(texts: List<CharSequence?>): String =
-        texts.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }.joinToString("\n")
+    fun cueText(texts: List<CharSequence?>): String {
+        val lines = texts
+            .asSequence()
+            .filterNotNull()
+            .flatMap { it.toString().lineSequence() }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !isAssDrawingLine(it) }
+            .distinct()
+            .toList()
+        // ASS karaoke templates emit one Cue per syllable/letter (`hi`, `se`, `ru`, `K`, `a`, ...).
+        // Drop short no-space fragments when 3+ appear, or 1-2 letter fragments alongside a full sentence.
+        val shortFragments = lines.count { it.length <= 4 && it.none(Char::isWhitespace) }
+        val hasSentence = lines.any { it.any(Char::isWhitespace) }
+        val kept = lines.filterNot { line ->
+            (shortFragments >= 3 && line.length <= 4 && line.none(Char::isWhitespace)) ||
+                (hasSentence && line.length <= 2 && line.all(Char::isLetter))
+        }
+        return kept.joinToString("\n")
+    }
 }

@@ -137,7 +137,9 @@ fn each_tab_keeps_its_header_while_the_list_goes_up_under_it() {
             assert!(a > 200 && b > 200 && (a as i32 - b as i32).abs() < a as i32 / 4, "{name}: the title stays ({a} at rest, {b} scrolled)");
             let sw = st.media_switch_rect();
             let (sy0, sy1) = (sw.y as u32 + 2, (sw.y + sw.h) as u32 - 2);
-            let (a, b) = (ink_in(&rest, bgc, 40, sy0, 740, sy1), ink_in(&scrolled, bgc, 40, sy0, 740, sy1));
+            let ac = crate::palette::palette(&st).accent;
+            let acc = [(ac >> 16) as u8, (ac >> 8) as u8, ac as u8];
+            let (a, b) = (ink_in(&rest, bgc, 40, sy0, 740, sy1) + ink_in(&rest, acc, 40, sy0, 740, sy1), ink_in(&scrolled, bgc, 40, sy0, 740, sy1) + ink_in(&scrolled, acc, 40, sy0, 740, sy1));
             assert!(a > 500 && b > 500, "{name}: the control stays ({a} at rest, {b} scrolled)");
             // Under the block's bottom edge the page is the list (not washed flat).
             let rows = ink_in(&scrolled, bgc, 0, pb as u32 + 40, W, pb as u32 + 400);

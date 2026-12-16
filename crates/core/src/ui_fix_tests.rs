@@ -1075,6 +1075,57 @@ fn each_repo_shows_how_many_extensions_it_has() {
     assert_eq!(st.repo_extension_count(&st.repos[1]), 1, "a repo saved without index.pb still matches");
 }
 
+#[test]
+fn sibling_lists_in_same_folder_keep_distinct_counts_and_do_not_overwrite_each_other() {
+    let main_url = "https://raw.githubusercontent.com/holo-collab/holo-ext-convert/repo/index.json";
+    let adult_url = "https://raw.githubusercontent.com/holo-collab/holo-ext-convert/repo/index-adult.json";
+    let base = "https://raw.githubusercontent.com/holo-collab/holo-ext-convert/repo";
+
+    let db = MangaDb::open_in_memory().unwrap();
+    db.add_repo(main_url, "holo-collab/holo-ext-convert").unwrap();
+    db.add_repo(adult_url, "holo-collab/holo-ext-convert").unwrap();
+
+    let mut st = AppState::new(3.0);
+    st.load_from_db(&db);
+
+    let mk = |pkg: &str, kind: i32| RepoExtension {
+        pkg: pkg.into(),
+        name: pkg.into(),
+        repo_base_url: base.into(),
+        kind,
+        ..Default::default()
+    };
+
+    // Load main list (2 manga + 1 anime), then sibling adult list (2 manga) from the same base folder.
+    st.on_repo_list_loaded(main_url, vec![mk("m1", 0), mk("m2", 0), mk("a1", 1)], &db, 100);
+    st.on_repo_list_loaded(adult_url, vec![mk("n1", 0), mk("n2", 0)], &db, 101);
+
+    assert_eq!(st.repo_extensions.len(), 5, "loading index-adult.json must not wipe index.json");
+    assert_eq!(st.repo_extension_count(&st.repos[0]), 3);
+    assert_eq!(st.repo_extension_count(&st.repos[1]), 2);
+    assert_eq!(st.repo_kind_label(&st.repos[0]), "Manga + anime");
+    assert_eq!(st.repo_kind_label(&st.repos[1]), "Manga");
+
+    // Simulate relaunch with legacy cached rows that lack `repo_url`.
+    let legacy_main = vec![mk("m1", 0), mk("m2", 0), mk("a1", 1)];
+    let legacy_adult = vec![mk("n1", 0), mk("n2", 0)];
+    db.save_repo_list(main_url, &legacy_main, 100).unwrap();
+    db.save_repo_list(adult_url, &legacy_adult, 101).unwrap();
+    let mut relaunched = AppState::new(3.0);
+    relaunched.load_from_db(&db);
+    assert_eq!(relaunched.repo_extensions.len(), 5);
+    assert_eq!(relaunched.repo_extension_count(&relaunched.repos[0]), 3);
+    assert_eq!(relaunched.repo_extension_count(&relaunched.repos[1]), 2);
+    assert_eq!(relaunched.repo_kind_label(&relaunched.repos[0]), "Manga + anime");
+    assert_eq!(relaunched.repo_kind_label(&relaunched.repos[1]), "Manga");
+
+    // Editing the adult repo must only drop the adult repo's extensions, not the main repo's.
+    relaunched.editing_repo = Some(relaunched.repos[1].id);
+    relaunched.on_prompt_result(PROMPT_EDIT_REPO, "https://example.org/other/index.json".into(), &db);
+    assert_eq!(relaunched.repo_extension_count(&relaunched.repos[0]), 3);
+    assert_eq!(relaunched.repo_extensions.len(), 3);
+}
+
 fn tap_rect(st: &mut AppState, db: &MangaDb, r: Rect, t: u64) {
     let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
     st.clock_ms = t;

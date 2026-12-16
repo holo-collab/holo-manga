@@ -468,6 +468,19 @@ fn converted_extensions_keep_wasm_over_apk_and_surface_ios_reasons() {
     desk.merge_repo_extensions(vec![wasm.clone()]);
     assert_eq!(desk.repo_extensions[0].apk, apk.apk);
 
+    // On iOS, `.js` / `.js.gz` converted modules are treated identically to `.wasm`: they beat
+    // `.apk` and upgrade older `.wasm` entries with lower version codes.
+    let jsc = RepoExtension {
+        apk: "https://holo.example/asura.js.gz".into(),
+        code: 106073,
+        ..wasm.clone()
+    };
+    ios.merge_repo_extensions(vec![jsc.clone()]);
+    assert_eq!(ios.repo_extensions.len(), 1);
+    assert_eq!(ios.repo_extensions[0].apk, jsc.apk);
+    desk.merge_repo_extensions(vec![jsc]);
+    assert_eq!(desk.repo_extensions[0].apk, apk.apk);
+
     // Actionable iOS install failure reasons are surfaced in the toast.
     ios.on_extension_installed("x.apk", false, "this extension has no iPhone version");
     assert_eq!(ios.toast_msg, "Couldn't install apk: no iPhone version. Nothing changed.");

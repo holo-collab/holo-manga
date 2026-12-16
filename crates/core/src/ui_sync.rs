@@ -1,0 +1,1077 @@
+//! Settings and event handling for optional DIY E2EE sync (`holo-sync`).
+
+use holo_sync_client::{Event, Job, LanTarget, SyncConfig, SyncSecret, crypto::MIN_PASSPHRASE_LEN};
+
+use crate::addons::is_torrentio_source;
+use crate::db::MangaDb;
+use crate::model::LOCAL_SOURCE_ID;
+use crate::ui::{
+    glass_parts as gp, AppCmd, AppState, MainTab, PROMPT_LAN_CODE, PROMPT_SYNC_ACCESS_KEY,
+    PROMPT_SYNC_PASSPHRASE, PROMPT_SYNC_URL, RowEnd, Screen, SettingsSection, ToastAction,
+    OFFICIAL_ADULT_LIST, OFFICIAL_LIST,
+};
+use crate::ui::ui_setup;
+use manga_draw::Rect;
+
+pub const SYNC_URL_ROW: usize = 0;
+pub const SYNC_PASSPHRASE_ROW: usize = 1;
+pub const SYNC_ACCESS_KEY_ROW: usize = 2;
+pub const SYNC_PRIVATE_ROW: usize = 3;
+pub const SYNC_AUTO_ROW: usize = 4;
+pub const SYNC_CHECK_ROW: usize = 5;
+pub const SYNC_NOW_ROW: usize = 6;
+pub const SYNC_RESTORE_ROW: usize = 7;
+pub const SYNC_ROW_COUNT: usize = 8;
+
+pub const LAN_EXPORT_QR_ROW: usize = 0;
+pub const LAN_EXPORT_CODE_ROW: usize = 1;
+pub const LAN_IMPORT_ROW: usize = 2;
+pub const LAN_PRIVATE_ROW: usize = 3;
+pub const LAN_SYNC_SETTINGS_ROW: usize = 4;
+pub const LAN_TRANSFER_ROW_COUNT: usize = 5;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LanQrPhase {
+    Starting,
+    Waiting,
+    Done {
+        titles: usize,
+        history: usize,
+        repos: usize,
+        installing: usize,
+    },
+    Error(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct LanQrUiState {
+    pub phase: LanQrPhase,
+    pub qr_uri: String,
+    pub manual_code: String,
+    pub ips: Vec<String>,
+    pub port: u16,
+    pub qr_size: usize,
+    pub qr_modules: Vec<bool>,
+}
+
+impl AppState {
+    pub fn sync_configured(&self) -> bool {
+        !self.settings.sync_url.trim().is_empty() && self.sync_passphrase_set
+    }
+
+    pub fn sync_config(&self, db: &MangaDb) -> SyncConfig {
+        SyncConfig {
+            url: self.settings.sync_url.trim().trim_end_matches('/').to_string(),
+            device_id: db.sync_device_id(),
+            include_private: self.settings.sync_include_private,
+        }
+    }
+
+    pub fn diy_sync_summary(&self) -> String {
+        let url = self.settings.sync_url.trim();
+        if url.is_empty() {
+            return self.tr("Off (optional)").into();
+        }
+        if self.sync_busy {
+            return self.tr("Syncing...").into();
+        }
+        if !self.settings.sync_last_err.is_empty() {
+            return self.settings.sync_last_err.clone();
+        }
+        if !self.sync_passphrase_set {
+            return self.tr("Set passphrase").into();
+        }
+        if self.settings.sync_last_ok_ms > 0 {
+            return self.tr("Ready · synced").into();
+        }
+        url.to_string()
+    }
+
+    pub fn sync_rows(&self) -> Vec<(String, String, RowEnd)> {
+        let s = &self.settings;
+        let url_note = if s.sync_url.trim().is_empty() {
+            self.tr("Off (optional)").into()
+        } else {
+            s.sync_url.trim().to_string()
+        };
+        let pass_note = if self.sync_passphrase_set {
+            self.tr("Set (encrypted on device)").into()
+        } else {
+            self.tr("Not set").into()
+        };
+        let key_note = if self.sync_access_key_set {
+            self.tr("Set").into()
+        } else {
+            self.tr("None").into()
+        };
+        let check_note = if self.sync_checking {
+            self.tr("Checking...").into()
+        } else if !self.sync_health_note.is_empty() {
+            self.sync_health_note.clone()
+        } else {
+            String::new()
+        };
+        let now_note = if self.sync_busy {
+            self.tr("Syncing...").into()
+        } else if !s.sync_last_err.is_empty() {
+            s.sync_last_err.clone()
+        } else if !self.sync_configured() {
+            self.tr("Set server address and passphrase").into()
+        } else if s.sync_last_ok_ms > 0 {
+            self.tr("Synced").into()
+        } else {
+            self.tr("Ready").into()
+        };
+
+        let rows = vec![
+            (
+                self.tr("Server address").into(),
+                url_note,
+                RowEnd::Action(""),
+            ),
+            (
+                self.tr("Sync passphrase").into(),
+                pass_note,
+                RowEnd::Action(""),
+            ),
+            (
+                self.tr("Server access key (optional)").into(),
+                key_note,
+                RowEnd::Action(""),
+            ),
+            (
+                self.tr("Include Private Vault").into(),
+                String::new(),
+                RowEnd::Toggle(s.sync_include_private),
+            ),
+            (
+                self.tr("Sync automatically").into(),
+                String::new(),
+                RowEnd::Toggle(s.sync_auto),
+            ),
+            (
+                self.tr("Check connection").into(),
+                check_note,
+                RowEnd::Action(""),
+            ),
+            (
+                self.tr("Sync now").into(),
+                now_note,
+                RowEnd::Action("Sync"),
+            ),
+            (
+                self.tr("Restore from server").into(),
+                self.tr("Merge remote library and history into this device").into(),
+                RowEnd::Action("Restore"),
+            ),
+        ];
+        debug_assert_eq!(rows.len(), SYNC_ROW_COUNT);
+        rows
+    }
+
+    pub fn lan_transfer_summary(&self) -> String {
+        if self.lan_sending {
+            self.tr("Sending...").into()
+        } else {
+            self.tr("Export or import over Wi-Fi").into()
+        }
+    }
+
+    pub fn lan_transfer_rows(&self) -> Vec<(String, String, RowEnd)> {
+        let send_qr_note = if self.lan_sending {
+            self.tr("Sending...").into()
+        } else {
+            self.tr("Scan the QR code on another device").into()
+        };
+        let send_code_note = if self.lan_sending {
+            self.tr("Sending...").into()
+        } else {
+            self.tr("Enter the code shown on the other device").into()
+        };
+        let rows = vec![
+            (
+                self.tr("Export with QR").into(),
+                send_qr_note,
+                RowEnd::Action("Scan"),
+            ),
+            (
+                self.tr("Export with Code").into(),
+                send_code_note,
+                RowEnd::Action("Export"),
+            ),
+            (
+                self.tr("Import (show QR and code)").into(),
+                self.tr("Receive library over local Wi-Fi").into(),
+                RowEnd::Action("Import"),
+            ),
+            (
+                self.tr("Include Private Vault").into(),
+                String::new(),
+                RowEnd::Toggle(self.lan_include_private),
+            ),
+            (
+                self.tr("Include Sync settings").into(),
+                self.tr("Copy DIY sync URL, passphrase and access key").into(),
+                RowEnd::Toggle(self.lan_include_sync),
+            ),
+        ];
+        debug_assert_eq!(rows.len(), LAN_TRANSFER_ROW_COUNT);
+        rows
+    }
+
+    pub fn on_lan_transfer_row(&mut self, idx: usize, _db: &MangaDb) {
+        match idx {
+            LAN_EXPORT_QR_ROW => {
+                if self.lan_sending {
+                    self.toast(self.tr("Transfer already in progress"));
+                } else {
+                    self.cmds.push(AppCmd::ScanQrCode);
+                }
+            }
+            LAN_EXPORT_CODE_ROW => self.open_lan_code_prompt(),
+            LAN_IMPORT_ROW => self.open_lan_qr_receive(),
+            LAN_PRIVATE_ROW => {
+                self.lan_include_private = !self.lan_include_private;
+            }
+            LAN_SYNC_SETTINGS_ROW => {
+                self.lan_include_sync = !self.lan_include_sync;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn on_sync_row(&mut self, idx: usize, db: &MangaDb) {
+        match idx {
+            SYNC_URL_ROW => self.cmds.push(AppCmd::ShowTextPrompt {
+                kind: PROMPT_SYNC_URL,
+                title: self.tr("Server address").into(),
+                hint: "https://holo-sync.example.workers.dev".into(),
+                initial: self.settings.sync_url.clone(),
+            }),
+            SYNC_PASSPHRASE_ROW => self.cmds.push(AppCmd::ShowTextPrompt {
+                kind: PROMPT_SYNC_PASSPHRASE,
+                title: self.tr("Sync passphrase").into(),
+                hint: self.tr("At least 12 characters, kept only on your devices").into(),
+                initial: String::new(),
+            }),
+            SYNC_ACCESS_KEY_ROW => self.cmds.push(AppCmd::ShowTextPrompt {
+                kind: PROMPT_SYNC_ACCESS_KEY,
+                title: self.tr("Server access key (optional)").into(),
+                hint: self.tr("Leave empty unless server sets SYNC_ACCESS_KEY").into(),
+                initial: String::new(),
+            }),
+            SYNC_PRIVATE_ROW => {
+                self.settings.sync_include_private = !self.settings.sync_include_private;
+                let _ = db.save_settings(&self.settings);
+                if self.settings.sync_include_private && db.has_private_sync_data() {
+                    db.set_sync_needs_snapshot(true);
+                }
+            }
+            SYNC_AUTO_ROW => {
+                self.settings.sync_auto = !self.settings.sync_auto;
+                let _ = db.save_settings(&self.settings);
+            }
+            SYNC_CHECK_ROW => {
+                let url = self.settings.sync_url.trim();
+                if url.is_empty() {
+                    self.toast(self.tr("Enter a server address first"));
+                    return;
+                }
+                if !self.sync_checking {
+                    self.sync_checking = true;
+                    self.sync_health_note.clear();
+                    self.cmds.push(AppCmd::Sync(Job::CheckHealth {
+                        config: self.sync_config(db),
+                        manual: true,
+                    }));
+                }
+            }
+            SYNC_NOW_ROW => {
+                self.sync_seed_tried = false;
+                self.trigger_sync(db, true, false);
+            }
+            SYNC_RESTORE_ROW => self.trigger_restore(db),
+            _ => {}
+        }
+    }
+
+    pub fn on_sync_prompt(&mut self, kind: i32, raw_text: String, db: &MangaDb) {
+        let trimmed = raw_text.trim().to_string();
+        match kind {
+            PROMPT_SYNC_URL => {
+                let clean = trimmed.trim_end_matches('/').to_string();
+                let changed = self.settings.sync_url != clean;
+                self.settings.sync_url = clean.clone();
+                self.settings.sync_last_err.clear();
+                self.sync_health_note.clear();
+                if changed {
+                    db.reset_sync_cursor();
+                    self.settings.sync_last_ok_ms = 0;
+                }
+                let _ = db.save_settings(&self.settings);
+                if clean.is_empty() {
+                    self.toast(self.tr("DIY sync disabled"));
+                } else {
+                    self.toast(self.tr("Sync server saved"));
+                }
+            }
+            PROMPT_SYNC_PASSPHRASE => {
+                if !trimmed.is_empty() && trimmed.chars().count() < MIN_PASSPHRASE_LEN {
+                    self.toast(self.tr("Passphrase must be at least 12 characters"));
+                    return;
+                }
+                self.sync_passphrase_set = !trimmed.is_empty();
+                self.settings.sync_last_err.clear();
+                let _ = db.save_settings(&self.settings);
+                self.cmds
+                    .push(AppCmd::Sync(Job::SetPassphrase(SyncSecret(trimmed))));
+                if self.sync_passphrase_set {
+                    self.toast(self.tr("Sync passphrase saved"));
+                } else {
+                    self.toast(self.tr("Sync passphrase cleared"));
+                }
+            }
+            PROMPT_SYNC_ACCESS_KEY => {
+                self.sync_access_key_set = !trimmed.is_empty();
+                self.cmds
+                    .push(AppCmd::Sync(Job::SetAccessKey(SyncSecret(trimmed))));
+                if self.sync_access_key_set {
+                    self.toast(self.tr("Access key saved"));
+                } else {
+                    self.toast(self.tr("Access key cleared"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn trigger_sync(&mut self, db: &MangaDb, manual: bool, force_snapshot: bool) {
+        if self.settings.sync_url.trim().is_empty() {
+            if manual {
+                self.toast(self.tr("Enter a server address first"));
+            }
+            return;
+        }
+        if !self.sync_passphrase_set {
+            if manual {
+                self.toast(self.tr("Set a sync passphrase first"));
+            }
+            return;
+        }
+        if self.sync_busy {
+            return;
+        }
+        self.persist_installed_source_names(db);
+        let pkgs: Vec<String> = self
+            .sources
+            .iter()
+            .filter(|s| !s.pkg_name.is_empty())
+            .map(|s| s.pkg_name.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let (config, since, outbox, snapshot) =
+            db.prepare_sync_push(self.settings.sync_include_private, pkgs, force_snapshot);
+        self.sync_busy = true;
+        if manual {
+            self.settings.sync_last_err.clear();
+        }
+        self.cmds.push(AppCmd::Sync(Job::Sync {
+            config,
+            since,
+            outbox,
+            snapshot,
+            manual,
+        }));
+    }
+
+    pub fn trigger_restore(&mut self, db: &MangaDb) {
+        if self.settings.sync_url.trim().is_empty() {
+            self.toast(self.tr("Enter a server address first"));
+            return;
+        }
+        if !self.sync_passphrase_set {
+            self.toast(self.tr("Set a sync passphrase first"));
+            return;
+        }
+        if self.sync_busy {
+            return;
+        }
+        self.sync_busy = true;
+        self.settings.sync_last_err.clear();
+        self.cmds.push(AppCmd::Sync(Job::Restore {
+            config: self.sync_config(db),
+        }));
+    }
+
+    /// Fires one non-blocking background sync if configured and auto-sync is enabled.
+    pub fn maybe_auto_sync(&mut self, db: &MangaDb) {
+        if self.sync_configured() && self.settings.sync_auto && !self.sync_busy {
+            self.trigger_sync(db, false, false);
+        }
+    }
+
+    pub fn sync_startup_probe(&mut self, db: &MangaDb) {
+        if !self.settings.sync_url.trim().is_empty() {
+            self.cmds.push(AppCmd::Sync(Job::ProbeSecrets));
+            let _ = db;
+        }
+    }
+
+    pub fn on_sync_event(&mut self, ev: Event, db: &MangaDb) {
+        match ev {
+            Event::SecretsStatus { passphrase_set, access_key_set } => {
+                self.sync_passphrase_set = passphrase_set;
+                self.sync_access_key_set = access_key_set;
+                if !self.sync_startup_done {
+                    self.sync_startup_done = true;
+                    self.maybe_auto_sync(db);
+                }
+            }
+            Event::HealthChecked { ok, manual, message } => {
+                self.sync_checking = false;
+                self.sync_health_note = message.clone();
+                if manual {
+                    self.toast(if ok { message } else { format!("Sync check failed: {message}") });
+                }
+            }
+            Event::Synced {
+                ok,
+                manual,
+                is_restore,
+                head_seq,
+                acked_outbox_ids,
+                uploaded_snapshot,
+                snapshot,
+                deltas,
+                synced_at_ms,
+                error,
+            } => {
+                self.sync_busy = false;
+                if !ok {
+                    let msg = error.unwrap_or_else(|| "Sync failed".into());
+                    self.settings.sync_last_err = msg.clone();
+                    let _ = db.save_settings(&self.settings);
+                    if manual || is_restore {
+                        self.toast(msg);
+                    }
+                    return;
+                }
+
+                // If server vault is completely empty (head_seq == 0, no snapshot) and we haven't
+                // seeded it yet during a normal pull/sync, upload our local snapshot once only if
+                // this device actually has data to share (never seed an empty install).
+                if !is_restore
+                    && !uploaded_snapshot
+                    && head_seq == 0
+                    && snapshot.is_none()
+                    && !self.sync_seed_tried
+                    && db.has_sync_data()
+                {
+                    self.sync_seed_tried = true;
+                    self.trigger_sync(db, manual, true);
+                    return;
+                }
+
+                // If this device already had pre-existing local data on its very first sync
+                // (`sync_head_seq == 0`) while pulling another device's snapshot, push back the
+                // merged union snapshot once so both devices converge to the combined state.
+                let had_local_before = db.has_sync_data();
+                let push_merged_after = !uploaded_snapshot
+                    && !is_restore
+                    && snapshot.is_some()
+                    && db.sync_head_seq() == 0
+                    && had_local_before;
+                if push_merged_after {
+                    // Persist before apply_sync_result advances head_seq so a failed upload
+                    // (e.g. 413/timeout/offline) retries automatically on the next sync.
+                    db.set_sync_needs_snapshot(true);
+                } else if !uploaded_snapshot && (is_restore || (snapshot.is_some() && !had_local_before)) {
+                    db.set_sync_snapshot_uploaded(true);
+                }
+                let follow_up_snapshot = !uploaded_snapshot
+                    && !is_restore
+                    && (push_merged_after
+                        || db.sync_needs_snapshot()
+                        || (self.settings.sync_include_private
+                            && db.has_private_sync_data()
+                            && !db.sync_private_synced())
+                        || (head_seq > 0 && had_local_before && !db.sync_snapshot_uploaded()));
+
+                let snap_ref = if uploaded_snapshot {
+                    None
+                } else {
+                    snapshot.as_ref().map(|(_, s)| s)
+                };
+                let apply = db.apply_sync_result(
+                    snap_ref,
+                    &deltas,
+                    self.settings.sync_include_private,
+                    &acked_outbox_ids,
+                    head_seq,
+                    uploaded_snapshot,
+                );
+                match apply {
+                    Ok(report) => {
+                        self.settings.sync_last_err.clear();
+                        self.settings.sync_last_ok_ms = synced_at_ms;
+                        let _ = db.save_settings(&self.settings);
+
+                        let mut refreshed = false;
+                        if report.titles_touched > 0
+                            || report.deltas_applied > 0
+                            || report.repos_added > 0
+                            || report.history_touched > 0
+                            || is_restore
+                        {
+                            self.refresh_after_sync(db);
+                            refreshed = true;
+                        }
+                        let (installing_ext, guided_toast) =
+                            if report.titles_touched > 0 || report.repos_added > 0 || is_restore {
+                                if !refreshed {
+                                    self.refresh_after_sync(db);
+                                }
+                                self.reconcile_synced_sources(
+                                    db,
+                                    &[],
+                                    self.settings.sync_include_private,
+                                    is_restore,
+                                    report.repos_added > 0,
+                                )
+                            } else {
+                                (0, false)
+                            };
+                        if follow_up_snapshot && !self.sync_seed_tried {
+                            self.sync_seed_tried = true;
+                            self.trigger_sync(db, manual, true);
+                            return;
+                        }
+                        self.sync_seed_tried = false;
+                        if !guided_toast {
+                            if is_restore {
+                                let msg = if installing_ext > 0 {
+                                    format!(
+                                        "Restored {} titles and {} reading entries, installing {} extensions",
+                                        report.titles_touched, report.history_touched, installing_ext
+                                    )
+                                } else {
+                                    format!(
+                                        "Restored {} titles and {} reading entries",
+                                        report.titles_touched, report.history_touched
+                                    )
+                                };
+                                self.toast(msg);
+                            } else if manual {
+                                if installing_ext > 0 {
+                                    self.toast(format!(
+                                        "Synced ({} titles, installing {} extensions)",
+                                        report.titles_touched, installing_ext
+                                    ));
+                                } else if report.titles_touched > 0 || report.history_touched > 0 {
+                                    self.toast(format!(
+                                        "Synced ({} titles, {} updates)",
+                                        report.titles_touched, report.history_touched
+                                    ));
+                                } else {
+                                    self.toast(self.tr("Synced with server"));
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let msg = format!("Failed to apply remote sync: {e}");
+                        self.settings.sync_last_err = msg.clone();
+                        let _ = db.save_settings(&self.settings);
+                        if manual || is_restore {
+                            self.toast(msg);
+                        }
+                    }
+                }
+            }
+            Event::LanReceiveReady(info) => {
+                if let Some(q) = self.lan_qr.as_mut() {
+                    q.phase = LanQrPhase::Waiting;
+                    q.qr_uri = info.qr_text;
+                    q.manual_code = info.manual_code;
+                    q.ips = info.ips;
+                    q.port = info.port;
+                    q.qr_size = info.qr.size;
+                    q.qr_modules = info.qr.dark;
+                    self.needs_redraw = true;
+                }
+            }
+            Event::LanReceiveStopped => {
+                if self.lan_qr.as_ref().is_some_and(|q| matches!(q.phase, LanQrPhase::Starting | LanQrPhase::Waiting)) {
+                    self.lan_qr = None;
+                    self.needs_redraw = true;
+                }
+            }
+            Event::LanReceiveError(msg) => {
+                if let Some(q) = self.lan_qr.as_mut() {
+                    q.phase = LanQrPhase::Error(msg);
+                    self.needs_redraw = true;
+                } else {
+                    self.toast(msg);
+                }
+            }
+            Event::LanReceived { payload } => {
+                let apply = db.apply_sync_result(
+                    Some(&payload.snapshot),
+                    &[],
+                    payload.include_private,
+                    &[],
+                    0,
+                    false,
+                );
+                match apply {
+                    Ok(report) => {
+                        let mut applied_sync = false;
+                        if let Some(sc) = payload.sync_settings
+                            && !sc.sync_url.trim().is_empty()
+                        {
+                            self.settings.sync_url = sc.sync_url.trim().trim_end_matches('/').to_string();
+                            self.settings.sync_auto = sc.auto_sync;
+                            self.settings.sync_include_private = sc.include_private;
+                            self.settings.sync_last_err.clear();
+                            self.settings.sync_last_ok_ms = 0;
+                            db.reset_sync_cursor();
+                            let _ = db.save_settings(&self.settings);
+                            applied_sync = true;
+                            if let Some(pass) = sc.passphrase.as_ref().filter(|s| !s.is_empty()) {
+                                self.sync_passphrase_set = true;
+                                self.cmds.push(AppCmd::Sync(Job::SetPassphrase(SyncSecret(pass.clone()))));
+                            }
+                            if let Some(key) = sc.access_key.as_ref().filter(|s| !s.is_empty()) {
+                                self.sync_access_key_set = true;
+                                self.cmds.push(AppCmd::Sync(Job::SetAccessKey(SyncSecret(key.clone()))));
+                            }
+                        }
+
+                        self.refresh_after_sync(db);
+
+                        let (installing, guided_toast) = self.reconcile_synced_sources(
+                            db,
+                            &payload.needed_source_ids,
+                            payload.include_private,
+                            true,
+                            report.repos_added > 0 || self.converted_extensions,
+                        );
+                        if matches!(self.screen, Screen::Setup(_)) {
+                            self.settings.setup_done = true;
+                            let _ = db.save_settings(&self.settings);
+                        }
+                        if applied_sync {
+                            self.maybe_auto_sync(db);
+                        }
+                        if let Some(q) = self.lan_qr.as_mut() {
+                            q.phase = LanQrPhase::Done {
+                                titles: report.titles_touched,
+                                history: report.history_touched,
+                                repos: report.repos_added,
+                                installing,
+                            };
+                        }
+                        if !guided_toast {
+                            let msg = if installing > 0 {
+                                format!(
+                                    "Received {} titles, installing {} extensions",
+                                    report.titles_touched, installing
+                                )
+                            } else {
+                                format!(
+                                    "Received {} titles and {} history entries",
+                                    report.titles_touched, report.history_touched
+                                )
+                            };
+                            self.toast(msg);
+                        }
+                    }
+                    Err(e) => {
+                        let msg = format!("Failed to import LAN transfer: {e}");
+                        if let Some(q) = self.lan_qr.as_mut() {
+                            q.phase = LanQrPhase::Error(msg.clone());
+                        }
+                        self.toast(msg);
+                    }
+                }
+                self.needs_redraw = true;
+            }
+            Event::LanSent { ok: _, message } => {
+                self.lan_sending = false;
+                self.toast(message);
+                self.needs_redraw = true;
+            }
+        }
+    }
+
+    /// Starts the local Wi-Fi QR receiver modal and listener thread.
+    pub fn open_lan_qr_receive(&mut self) {
+        self.lan_qr = Some(LanQrUiState {
+            phase: LanQrPhase::Starting,
+            qr_uri: String::new(),
+            manual_code: String::new(),
+            ips: Vec::new(),
+            port: 0,
+            qr_size: 0,
+            qr_modules: Vec::new(),
+        });
+        self.needs_redraw = true;
+        self.cmds.push(AppCmd::Sync(Job::LanReceiveStart));
+    }
+
+    /// Closes the QR receiver modal if currently listening, stopping the listener and keeping Done states visible.
+    pub fn close_lan_qr_if_listening(&mut self, db: &MangaDb) -> bool {
+        if self
+            .lan_qr
+            .as_ref()
+            .is_some_and(|q| matches!(q.phase, LanQrPhase::Starting | LanQrPhase::Waiting))
+        {
+            self.close_lan_qr_receive(db);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Closes the QR receiver modal, stopping the listener if still active, and finishes setup if completed there.
+    pub fn close_lan_qr_receive(&mut self, db: &MangaDb) {
+        let Some(prev) = self.lan_qr.take() else { return };
+        if matches!(prev.phase, LanQrPhase::Starting | LanQrPhase::Waiting) {
+            self.cmds.push(AppCmd::Sync(Job::LanReceiveStop));
+        }
+        if matches!(prev.phase, LanQrPhase::Done { .. }) {
+            if matches!(self.screen, Screen::Setup(_)) {
+                self.settings.setup_done = true;
+                let _ = db.save_settings(&self.settings);
+            }
+            self.screen = Screen::Main(MainTab::Library);
+            self.back_stack.clear();
+            self.big.menu_origin = None;
+            self.reload_library_after_marks(db);
+        }
+        self.needs_redraw = true;
+    }
+
+    /// Opens the text dialog fallback for typing a LAN pairing code (`IP:PORT-PIN` or QR URI).
+    pub fn open_lan_code_prompt(&mut self) {
+        self.cmds.push(AppCmd::ShowTextPrompt {
+            kind: PROMPT_LAN_CODE,
+            title: self.tr("Export with Code").into(),
+            hint: "192.168.1.50:48213-ABCD1234".into(),
+            initial: String::new(),
+        });
+    }
+
+    /// Handles a scanned QR string or typed pairing code from the platform scanner or dialog.
+    pub fn on_qr_scanned(&mut self, raw: String, db: &MangaDb) {
+        let trimmed = raw.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Err(msg) = LanTarget::parse(&trimmed) {
+            self.toast(msg);
+            return;
+        }
+        if self.lan_sending {
+            self.toast(self.tr("Transfer already in progress"));
+            return;
+        }
+        self.persist_installed_source_names(db);
+        let pkgs: Vec<String> = self
+            .sources
+            .iter()
+            .filter(|s| !s.pkg_name.is_empty())
+            .map(|s| s.pkg_name.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let snapshot = match db.export_sync_snapshot(self.lan_include_private, pkgs) {
+            Ok(s) => s,
+            Err(e) => {
+                self.toast(format!("Failed to prepare transfer: {e}"));
+                return;
+            }
+        };
+        let mut needed_source_ids = Vec::new();
+        let mut seen_src = std::collections::HashSet::new();
+        for m in &snapshot.manga {
+            if m.source_id != 0 && seen_src.insert(m.source_id) {
+                needed_source_ids.push(m.source_id);
+            }
+        }
+        let device_name = {
+            let stored = db.local_device_name();
+            if !stored.is_empty() {
+                stored
+            } else {
+                std::env::var("HOSTNAME")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "Holo Manga".into())
+            }
+        };
+        self.lan_sending = true;
+        self.toast(self.tr("Sending library over Wi-Fi..."));
+        self.cmds.push(AppCmd::Sync(Job::LanSend {
+            code: trimmed,
+            include_private: self.lan_include_private,
+            include_sync_config: self.lan_include_sync,
+            sync_url: self.settings.sync_url.trim().trim_end_matches('/').to_string(),
+            sync_auto: self.settings.sync_auto,
+            sync_include_private: self.settings.sync_include_private,
+            device_name,
+            snapshot,
+            needed_source_ids,
+        }));
+    }
+
+    /// Queues installation of any uninstalled Manga or Anime extensions matching `lan_pending_sources`.
+    pub fn try_install_lan_pending_sources(&mut self) -> usize {
+        if self.lan_pending_sources.is_empty() {
+            return 0;
+        }
+        let installed: std::collections::HashSet<i64> =
+            self.sources.iter().map(|s| s.id).collect();
+        self.lan_pending_sources.retain(|id| !installed.contains(id));
+        if self.lan_pending_sources.is_empty() {
+            return 0;
+        }
+        let pending_set: std::collections::HashSet<i64> =
+            self.lan_pending_sources.iter().copied().collect();
+        let mut to_install = Vec::new();
+        for ext in &self.repo_extensions {
+            if ext.installed_code == 0
+                && self.is_compatible_ext(ext)
+                && ext.source_ids.iter().any(|id| pending_set.contains(id))
+            {
+                to_install.push(ext.clone());
+            }
+        }
+        let mut started = 0usize;
+        let mut covered = std::collections::HashSet::new();
+        for ext in to_install {
+            if self.begin_install(&ext) {
+                let apk_url = Self::extension_apk_url(&ext);
+                self.cmds.push(AppCmd::InstallExtension {
+                    apk_url,
+                    pkg_name: ext.pkg.clone(),
+                });
+                started += 1;
+            }
+            for &id in &ext.source_ids {
+                covered.insert(id);
+            }
+        }
+        if !covered.is_empty() {
+            self.lan_pending_sources.retain(|id| !covered.contains(id));
+        }
+        started
+    }
+
+    /// Normal-mode LAN QR pairing dialog geometry: `(panel, qr_box, button)` in page coords.
+    pub fn lan_qr_rects(&self) -> Option<(Rect, Rect, Rect)> {
+        self.lan_qr.as_ref()?;
+        let d = self.density;
+        let (x0, ww) = self.question_window();
+        let (top_safe, area_h) = self.question_area();
+        let side = gp::DIALOG_SIDE_DP * d;
+        let pad = gp::DIALOG_PAD_DP * d;
+        let btn_pad = self.box_btn_pad_dp();
+        let w = (ww - 2.0 * side).min(420.0 * d).max(260.0 * d);
+        let qr_max = (w - 2.0 * pad).min(210.0 * d).max(120.0 * d);
+        let title_h = 26.0 * d;
+        let sub_h = 36.0 * d;
+        let code_h = 44.0 * d;
+        let btn_h = 40.0 * d;
+        let overhead = gp::DIALOG_TOP_DP * d
+            + title_h
+            + 8.0 * d
+            + sub_h
+            + 12.0 * d
+            + 12.0 * d
+            + code_h
+            + 14.0 * d
+            + btn_h
+            + btn_pad * d;
+        let qr_side = qr_max.min((area_h - 16.0 * d - overhead).max(110.0 * d));
+        let h = (overhead + qr_side).min(area_h - 8.0 * d);
+        let px = x0 + (ww - w) * 0.5;
+        let py = top_safe + ((area_h - h) * 0.5).max(0.0);
+        let panel = Rect::new(px, py, w, h);
+        let qr_y = py + gp::DIALOG_TOP_DP * d + title_h + 8.0 * d;
+        let qr_box = Rect::new(px + (w - qr_side) * 0.5, qr_y, qr_side, qr_side);
+        let button = Rect::new(
+            px + btn_pad * d,
+            py + h - btn_pad * d - btn_h,
+            w - 2.0 * btn_pad * d,
+            btn_h,
+        );
+        Some((panel, qr_box, button))
+    }
+
+    pub(crate) fn lan_qr_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        let (panel, button) = if self.big_on() {
+            let g = crate::ui::big_parts::lan_qr_geom(self.window_w(), self.height);
+            (g.panel, g.button)
+        } else {
+            let Some((panel, _, button)) = self.lan_qr_rects() else { return };
+            (panel, button)
+        };
+        if panel.contains(x, y) && !button.contains(x, y) {
+            return;
+        }
+        self.close_lan_qr_receive(db);
+    }
+
+    fn persist_installed_source_names(&self, db: &MangaDb) {
+        for s in &self.sources {
+            if s.id != 0
+                && s.id != LOCAL_SOURCE_ID
+                && !is_torrentio_source(s.id)
+                && !s.name.trim().is_empty()
+            {
+                let _ = db.upsert_source_name(s.id, &s.name);
+            }
+        }
+    }
+
+    fn reconcile_synced_sources(
+        &mut self,
+        db: &MangaDb,
+        extra_needed: &[i64],
+        include_private: bool,
+        ensure_official: bool,
+        force_refresh_repos: bool,
+    ) -> (usize, bool) {
+        let installed_ids: std::collections::HashSet<i64> =
+            self.sources.iter().map(|s| s.id).collect();
+        let mut missing = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut push_missing = |sid: i64| {
+            if sid != 0
+                && sid != LOCAL_SOURCE_ID
+                && !is_torrentio_source(sid)
+                && !installed_ids.contains(&sid)
+                && seen.insert(sid)
+            {
+                missing.push(sid);
+            }
+        };
+        for &sid in extra_needed {
+            push_missing(sid);
+        }
+        for sid in db.list_library_source_ids(include_private) {
+            push_missing(sid);
+        }
+
+        let mut added_official = false;
+        if self.converted_extensions && (ensure_official || !missing.is_empty()) {
+            let official = ui_setup::norm_repo_url(OFFICIAL_LIST);
+            if !self
+                .repos
+                .iter()
+                .any(|r| ui_setup::norm_repo_url(&r.url) == official)
+            {
+                let _ = db.add_repo(OFFICIAL_LIST, "Official Holo JS");
+                added_official = true;
+            }
+            if (include_private || self.settings.show_nsfw_sources) && !missing.is_empty() {
+                let adult = ui_setup::norm_repo_url(OFFICIAL_ADULT_LIST);
+                if !self
+                    .repos
+                    .iter()
+                    .any(|r| ui_setup::norm_repo_url(&r.url) == adult)
+                {
+                    let _ = db.add_repo(OFFICIAL_ADULT_LIST, "Official Holo JS (18+)");
+                    added_official = true;
+                }
+            }
+            if added_official {
+                self.repos = db.list_repos().unwrap_or_default();
+            }
+        }
+
+        let mut merged = Vec::new();
+        let mut merged_seen = std::collections::HashSet::new();
+        for sid in self.lan_pending_sources.iter().copied().chain(missing) {
+            if !installed_ids.contains(&sid) && merged_seen.insert(sid) {
+                merged.push(sid);
+            }
+        }
+        self.lan_pending_sources = merged;
+
+        let installing = self.try_install_lan_pending_sources();
+        if !self.lan_pending_sources.is_empty() || force_refresh_repos || added_official {
+            self.refresh_repo_lists(Self::repo_now(), true);
+        }
+        let guided_toast = self.maybe_report_pending_sources_done();
+        (installing, guided_toast)
+    }
+
+    /// Prompts to add a compatible repo or lists unmatched sources once repo refreshes settle.
+    pub fn maybe_report_pending_sources_done(&mut self) -> bool {
+        if self.lan_pending_sources.is_empty() || self.any_repo_loading() {
+            return false;
+        }
+        let installed: std::collections::HashSet<i64> =
+            self.sources.iter().map(|s| s.id).collect();
+        self.lan_pending_sources
+            .retain(|id| !installed.contains(id));
+        if self.lan_pending_sources.is_empty() {
+            return false;
+        }
+        if !self.has_compatible_repo() {
+            let msg = if self.converted_extensions {
+                self.tr("Extensions needed — add a JS repo to install them")
+            } else {
+                self.tr("Extensions needed — add an APK repo to install them")
+            };
+            self.toast_with(msg, ToastAction::ExtensionRepos);
+            return true;
+        }
+        let mut names = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for &sid in &self.lan_pending_sources {
+            if let Some(name) = self.backup_source_names.get(&sid) {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                    names.push(trimmed.to_string());
+                }
+            }
+        }
+        let msg = if !names.is_empty() && names.len() <= 3 {
+            crate::i18n::interpolate(
+                self.tr("Not in your repos: {names}"),
+                &[("names", &names.join(", "))],
+            )
+        } else {
+            crate::i18n::interpolate(
+                self.tr("{n} sources not available in your repos"),
+                &[("n", &self.lan_pending_sources.len().to_string())],
+            )
+        };
+        self.toast_with(msg, ToastAction::ExtensionRepos);
+        self.lan_pending_sources.clear();
+        true
+    }
+
+    fn refresh_after_sync(&mut self, db: &MangaDb) {
+        self.categories = db.list_categories().unwrap_or_default();
+        self.repos = db.list_repos().unwrap_or_default();
+        self.backup_source_names = db.list_source_names();
+        self.reload_library_after_marks(db);
+        if self.private_unlocked {
+            self.reload_private_library(db);
+        }
+        self.private_count = db.count_private_library(self.kind());
+        self.reload_history(db, self.kind());
+        if let Some(m) = self.detail_manga.as_ref() {
+            self.detail_chapters = db.list_chapters(m.id).unwrap_or_default();
+            self.detail_manga = db.get_manga_by_id(m.id).unwrap_or_else(|_| self.detail_manga.clone());
+        }
+        if self.screen == Screen::SettingsSub(SettingsSection::DiySync) {
+            self.save_settings_if_changed(db);
+        }
+    }
+}

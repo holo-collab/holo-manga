@@ -141,16 +141,16 @@ impl AppState {
         let (now, waiting, failed) = self.downloads_counts();
         let mut parts: Vec<String> = Vec::with_capacity(3);
         if now > 0 {
-            parts.push(format!("{now} downloading"));
+            parts.push(self.tr("{n} downloading").replace("{n}", &now.to_string()));
         }
         if failed > 0 {
-            parts.push(format!("{failed} didn't finish"));
+            parts.push(self.tr("{n} didn't finish").replace("{n}", &failed.to_string()));
         }
         if waiting > 0 {
-            parts.push(format!("{waiting} waiting"));
+            parts.push(self.tr("{n} waiting").replace("{n}", &waiting.to_string()));
         }
         parts.truncate(2);
-        if parts.is_empty() { "Nothing downloading".into() } else { parts.join(" · ") }
+        if parts.is_empty() { self.tr("Nothing downloading").into() } else { parts.join(" · ") }
     }
 
     /// Nothing is downloading, waiting or unfinished: the page shows its empty words.
@@ -159,12 +159,13 @@ impl AppState {
     }
 
     pub fn downloads_empty_words(&self) -> (&'static str, &'static str) {
-        ("Nothing downloading", "")
+        (self.tr("Nothing downloading"), "")
     }
 
     fn downloads_key(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.ui_language().hash(&mut h);
         (self.width.to_bits(), self.density.to_bits(), self.modern(), self.desktop, self.download_jobs.len()).hash(&mut h);
         for j in &self.download_jobs {
             let code = match j.state {
@@ -205,10 +206,10 @@ impl AppState {
                 // The note line: 12 under the header's controls, 18 high; the first label 16 under it.
                 let (now, waiting, _) = view.counts;
                 view.note = match (now, waiting) {
-                    (0, 0) => "Nothing downloading".to_string(),
-                    (n, 0) => format!("{n} downloading"),
-                    (0, w) => format!("{w} waiting"),
-                    (n, w) => format!("{n} downloading · {w} waiting"),
+                    (0, 0) => self.tr("Nothing downloading").to_string(),
+                    (n, 0) => self.tr("{n} downloading").replace("{n}", &n.to_string()),
+                    (0, w) => self.tr("{n} waiting").replace("{n}", &w.to_string()),
+                    (n, w) => self.tr("{n} downloading · {w} waiting").replace("{n}", &n.to_string()).replace("{w}", &w.to_string()),
                 };
                 let top = (gp::PAGE_TOP_DP - 4.0) * d;
                 view.rows.push(DlRowAt { y: top, h: gp::NOTE_H_DP * d, row: DlRow::Note, cell: None });
@@ -280,12 +281,12 @@ impl AppState {
         let Some(j) = self.download_jobs.get(i) else { return String::new() };
         match &j.state {
             DlState::Running => match self.downloading_chapters.get(&j.chapter.id) {
-                Some(&(done, total)) if j.manga.kind == 1 && (done, total) != (0, 0) => Self::episode_download_text(done, total).1,
-                Some(&(done, total)) if total > 0 => format!("{done} of {total} pages"),
-                _ => "Waiting".into(),
+                Some(&(done, total)) if j.manga.kind == 1 && (done, total) != (0, 0) => self.episode_download_text_tr(done, total).1,
+                Some(&(done, total)) if total > 0 => self.tr("{done} of {total} pages").replace("{done}", &done.to_string()).replace("{total}", &total.to_string()),
+                _ => self.tr("Waiting").into(),
             },
             DlState::Failed(e) => e.clone(),
-            DlState::Finished => "Downloaded".into(),
+            DlState::Finished => self.tr("Downloaded").into(),
         }
     }
 
@@ -306,14 +307,14 @@ impl AppState {
         let _ = write!(out, "{} · ", j.chapter.name);
         match &j.state {
             DlState::Running => match self.downloading_chapters.get(&j.chapter.id) {
-                Some(&(done, total)) if j.manga.kind == 1 && (done, total) != (0, 0) => out.push_str(&Self::episode_download_text(done, total).1),
+                Some(&(done, total)) if j.manga.kind == 1 && (done, total) != (0, 0) => out.push_str(&self.episode_download_text_tr(done, total).1),
                 Some(&(done, total)) if total > 0 => {
-                    let _ = write!(out, "{done} of {total} pages");
+                    out.push_str(&self.tr("{done} of {total} pages").replace("{done}", &done.to_string()).replace("{total}", &total.to_string()));
                 }
-                _ => out.push_str("Waiting"),
+                _ => out.push_str(self.tr("Waiting")),
             },
             DlState::Failed(e) => out.push_str(e.trim_end_matches('.')),
-            DlState::Finished => out.push_str("Downloaded"),
+            DlState::Finished => out.push_str(self.tr("Downloaded")),
         }
     }
 

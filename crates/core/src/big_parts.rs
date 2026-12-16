@@ -334,6 +334,49 @@ pub fn list_geom(w: f32, h: f32) -> ListGeom {
     }
 }
 
+/// Geometry of the compact extension list on big-screen Browse: two columns of horizontal rows
+/// when the window is wide enough, falling back to one column when narrower.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BrowseListGeom {
+    pub left: f32,
+    pub total_w: f32,
+    pub top: f32,
+    pub section_h: f32,
+    pub cols: usize,
+    pub gap_x: f32,
+    pub gap_y: f32,
+    pub section_gap: f32,
+    pub group_gap: f32,
+    pub row_w: f32,
+    pub row_h: f32,
+    pub pad_x: f32,
+    pub inner_gap: f32,
+}
+
+pub fn browse_list_geom(w: f32, h: f32) -> BrowseListGeom {
+    let s = scale(h);
+    let left = 48.0 * s;
+    let total_w = w - 96.0 * s;
+    let cols = if total_w >= 540.0 * s { 2 } else { 1 };
+    let gap_x = 16.0 * s;
+    let row_w = (total_w - (cols as f32 - 1.0) * gap_x) / cols as f32;
+    BrowseListGeom {
+        left,
+        total_w,
+        top: 88.0 * s + 14.0 * s,
+        section_h: 36.0 * s,
+        cols,
+        gap_x,
+        gap_y: 12.0 * s,
+        section_gap: 14.0 * s,
+        group_gap: 26.0 * s,
+        row_w,
+        row_h: 74.0 * s,
+        pad_x: 18.0 * s,
+        inner_gap: 12.0 * s,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TitleGeom {
     pub left_col: Rect,
@@ -475,17 +518,80 @@ pub struct MenuGeom {
 pub fn menu_geom(w: f32, h: f32) -> MenuGeom {
     let _ = w;
     let s = scale(h);
-    let head_y = 32.0 * s;
+    let head_y = 26.0 * s;
     // The head's line box is a little taller than its letters (as in the mock): 1.165 times.
-    let head_line_y = head_y + BsText::MenuHead.px(s) * 1.165 + 14.0 * s;
+    let head_line_y = head_y + BsText::MenuHead.px(s) * 1.165 + 12.0 * s;
     MenuGeom {
         panel: Rect::new(0.0, 0.0, 460.0 * s, h - 64.0 * s),
         head_y,
         head_line_y,
-        first_row: head_line_y + 21.0 * s,
+        first_row: head_line_y + 16.0 * s,
         row_h: 72.0 * s,
-        row_gap: 10.0 * s,
+        row_gap: 6.0 * s,
         pad_x: 36.0 * s,
+        border: 2.0 * s,
+    }
+}
+
+/// Geometry of the Big-Screen LAN QR pairing overlay (centred between top bar and hints strip).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LanQrGeom {
+    pub panel: Rect,
+    pub pad: f32,
+    pub qr_box: Rect,
+    pub info_x: f32,
+    pub info_w: f32,
+    pub head_y: f32,
+    pub head_line_y: f32,
+    pub body_y: f32,
+    pub code_y: f32,
+    pub status_y: f32,
+    pub button: Rect,
+    pub border: f32,
+}
+
+pub fn lan_qr_geom(w: f32, h: f32) -> LanQrGeom {
+    let s = scale(h);
+    let pad = 32.0 * s;
+    let max_w = (w - 96.0 * s).max(240.0 * s);
+    let max_h = (h - 88.0 * s - 64.0 * s - 32.0 * s).max(240.0 * s);
+    let panel_w = (960.0 * s).min(max_w);
+    let panel_h = (540.0 * s).min(max_h);
+    let panel = Rect::new(
+        (w - panel_w) / 2.0,
+        88.0 * s + (h - 88.0 * s - 64.0 * s - panel_h) / 2.0,
+        panel_w,
+        panel_h,
+    );
+    let inner_h = (panel.h - 2.0 * pad).max(120.0 * s);
+    let qr_side = ((panel.w * 0.36).min(inner_h)).max(140.0 * s).min(340.0 * s);
+    let qr_box = Rect::new(
+        panel.x + pad,
+        panel.y + (panel.h - qr_side) / 2.0,
+        qr_side,
+        qr_side,
+    );
+    let info_x = qr_box.x + qr_box.w + 32.0 * s;
+    let info_w = (panel.x + panel.w - pad - info_x).max(160.0 * s);
+    let head_y = panel.y + pad;
+    let head_line_y = head_y + BsText::MenuHead.px(s) * 1.15 + 12.0 * s;
+    let body_y = head_line_y + 18.0 * s;
+    let btn_h = 60.0 * s;
+    let button = Rect::new(info_x, panel.y + panel.h - pad - btn_h, info_w, btn_h);
+    let status_y = button.y - 46.0 * s;
+    let code_y = status_y - 42.0 * s;
+    LanQrGeom {
+        panel,
+        pad,
+        qr_box,
+        info_x,
+        info_w,
+        head_y,
+        head_line_y,
+        body_y,
+        code_y,
+        status_y,
+        button,
         border: 2.0 * s,
     }
 }
@@ -642,8 +748,9 @@ mod tests {
         assert!(t.primary.y > t.desc_top && t.library.y > t.primary.y + t.primary.h && t.facts_top > t.name_top);
         assert!(t.list.x >= t.left_col.x + t.left_col.w + 40.0);
         let m = menu_geom(w, h);
-        assert_eq!((m.panel.w, m.panel.h, m.row_h, m.row_gap, m.pad_x), (460.0, 736.0, 72.0, 10.0, 36.0));
+        assert_eq!((m.panel.w, m.panel.h, m.row_h, m.row_gap, m.pad_x), (460.0, 736.0, 72.0, 6.0, 36.0));
         assert!(m.first_row > m.head_line_y && m.head_line_y > m.head_y);
+        assert!(m.first_row + 7.0 * (m.row_h + m.row_gap) + m.row_h + 6.0 <= m.panel.h);
         let k = keyboard_geom(w, h);
         assert_eq!((k.field.h, k.key_h, k.gap, k.rows), (64.0, 64.0, 8.0, 5));
         assert!(k.panel.y + k.panel.h <= hs.strip.y + 0.01 && k.field.y >= tb.bar.h);

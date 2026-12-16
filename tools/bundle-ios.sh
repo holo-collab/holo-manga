@@ -32,8 +32,8 @@ rm -rf "$app" && mkdir -p "$app"
 cp "$root/target/$triple/release/holo-ios" "$app/holo-ios"
 # The open-source licences page, shown in the app's web view.
 cp "$root/android/app/src/main/assets/licenses.html" "$app/licenses.html"
-# The fallback player (libmpv) has no system certificate list on iOS: it reads the Mozilla bundle kept beside it.
-if [ -n "${HOLO_MPV_DIR:-}" ] && [ -f "$HOLO_MPV_DIR/../cacert.pem" ]; then
+# Only pack cacert.pem when libmpv uses GnuTLS (stock MPVKit); slim builds use Apple SecureTransport.
+if [ -n "${HOLO_MPV_DIR:-}" ] && [ ! -f "$HOLO_MPV_DIR/SLIM_APPLE_TLS" ] && [ -f "$HOLO_MPV_DIR/../cacert.pem" ]; then
     cp "$HOLO_MPV_DIR/../cacert.pem" "$app/cacert.pem"
 fi
 if [ -n "${IOS_FONTS:-}" ]; then
@@ -76,6 +76,9 @@ cat > "$app/Info.plist" <<PLIST
 <key>UIBackgroundModes</key><array><string>processing</string></array>
 <key>BGTaskSchedulerPermittedIdentifiers</key><array><string>$id.update</string><string>$id.backup</string></array>
 <key>NSFaceIDUsageDescription</key><string>Unlock your private library with Face ID.</string>
+<key>NSCameraUsageDescription</key><string>Scan a QR code to transfer your library to another device on your local network.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Transfer your library with another device on your local Wi-Fi network.</string>
+<key>NSPhotoLibraryAddUsageDescription</key><string>Save manga pages to your photo library.</string>
 <key>LSSupportsOpeningDocumentsInPlace</key><true/>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/><key>NSAllowsArbitraryLoadsForMedia</key><true/></dict>
 <key>CFBundleURLTypes</key><array>
@@ -93,15 +96,33 @@ cat > "$app/Info.plist" <<PLIST
 </dict>
 </dict></plist>
 PLIST
+# iOS reads permission prompts in the device language, independently of the app picker.
+python3 "$root/tools/ios-permissions.py" "$app" "$root/translations"
 # What an LGPL relink needs, kept beside the build output (never in git): the static libraries this build linked,
 # their checksums, the certificate list, and how to build the app again with a changed copy of any of them.
 if [ -n "${HOLO_MPV_DIR:-}" ] && [ -d "$HOLO_MPV_DIR" ]; then
     kit="$(dirname "$app")/relink-kit"
     rm -rf "$kit" && mkdir -p "$kit"
     cp -R "$HOLO_MPV_DIR" "$kit/libraries"
-    [ -f "$HOLO_MPV_DIR/../cacert.pem" ] && cp "$HOLO_MPV_DIR/../cacert.pem" "$kit/cacert.pem"
+    [ ! -f "$HOLO_MPV_DIR/SLIM_APPLE_TLS" ] && [ -f "$HOLO_MPV_DIR/../cacert.pem" ] && cp "$HOLO_MPV_DIR/../cacert.pem" "$kit/cacert.pem"
     (cd "$kit" && find libraries -type f | sort | xargs shasum -a 256 > checksums.txt)
-    cat > "$kit/HOW-TO-RELINK.txt" <<'HOWTO'
+    if [ -f "$HOLO_MPV_DIR/SLIM_APPLE_TLS" ]; then
+        cat > "$kit/HOW-TO-RELINK.txt" <<'HOWTO'
+Relinking the fallback player's libraries (LGPL)
+================================================
+The iPhone app links these LGPL/open-source libraries statically (built via tools/build-ios-mpv.sh):
+mpv 0.40.0, FFmpeg 7.1.1 (with Apple SecureTransport and VideoToolbox), dav1d 1.5.1, libplacebo 7.349.0
+(OpenGL ES only), libass 0.17.3 (Apple CoreText), harfbuzz 10.1.0, freetype 2.13.3, and fribidi 1.0.16.
+
+To build the app with your own changed copy of any of them:
+ 1. Replace the static library inside ./libraries/ (Libmpv.xcframework or SlimLibs/ios-arm64/*.a) with
+    your own arm64 iOS archive, or rebuild from source with `bash tools/build-ios-mpv.sh`.
+ 2. Get the app's source (the same tree this build was made from) and, on a Mac with Xcode and the Rust iOS targets, run
+        HOLO_MPV_DIR=/full/path/to/this/relink-kit/libraries tools/bundle-ios.sh device
+ 3. checksums.txt lists the exact files this build used, so you can see which ones you changed.
+HOWTO
+    else
+        cat > "$kit/HOW-TO-RELINK.txt" <<'HOWTO'
 Relinking the fallback player's libraries (LGPL)
 ================================================
 The iPhone app links these libraries statically: mpv 0.41.0, FFmpeg n9.0.2, libplacebo, GnuTLS, Nettle, GMP and the
@@ -117,6 +138,7 @@ To build the app with your own changed copy of one of them:
  3. checksums.txt lists the files this build used, so you can see which ones you changed.
 cacert.pem is the certificate list the player trusts for https; replace it with your own and rebuild the same way.
 HOWTO
+    fi
     echo "relink kit: $kit"
 fi
 # No signing identity: an ad-hoc signature is all the Simulator needs.

@@ -39,33 +39,33 @@ impl AppState {
             .into_iter()
             .map(|row| match row {
                 PrivateRow::State => (
-                    "Status".to_string(),
+                    self.tr("Status").to_string(),
                     if !self.private_vault_exists {
-                        "Not set up".to_string()
+                        self.tr("Not set up").to_string()
                     } else if self.private_unlocked {
-                        "Unlocked".to_string()
+                        self.tr("Unlocked").to_string()
                     } else {
-                        "Locked".to_string()
+                        self.tr("Locked").to_string()
                     },
                     SetRowKind::Info,
                 ),
                 PrivateRow::Password => {
                     if self.private_vault_exists {
-                        ("Password".to_string(), String::new(), SetRowKind::Action("Change"))
+                        (self.tr("Password").to_string(), String::new(), SetRowKind::Action(self.tr("Change")))
                     } else {
-                        ("Password".to_string(), String::new(), SetRowKind::Action("Set up"))
+                        (self.tr("Password").to_string(), String::new(), SetRowKind::Action(self.tr("Set up")))
                     }
                 }
                 PrivateRow::Fingerprint => {
                     if self.private_has_bio || self.private_can_bio {
-                        ("Fingerprint".to_string(), String::new(), SetRowKind::Toggle(self.private_has_bio))
+                        (self.tr("Fingerprint").to_string(), String::new(), SetRowKind::Toggle(self.private_has_bio))
                     } else {
-                        ("Fingerprint".to_string(), "Not available on this device".to_string(), SetRowKind::Info)
+                        (self.tr("Fingerprint").to_string(), self.tr("Not available on this device").to_string(), SetRowKind::Info)
                     }
                 }
-                PrivateRow::Backup => ("Back up".to_string(), String::new(), SetRowKind::Action("Save")),
-                PrivateRow::Restore => ("Restore".to_string(), String::new(), SetRowKind::Action("Restore")),
-                PrivateRow::Lock => ("Lock now".to_string(), String::new(), SetRowKind::Action("Lock")),
+                PrivateRow::Backup => (self.tr("Back up").to_string(), String::new(), SetRowKind::Action(self.tr("Save"))),
+                PrivateRow::Restore => (self.tr("Restore").to_string(), String::new(), SetRowKind::Action(self.tr("Restore"))),
+                PrivateRow::Lock => (self.tr("Lock now").to_string(), String::new(), SetRowKind::Action(self.tr("Lock"))),
             })
             .collect()
     }
@@ -112,20 +112,20 @@ impl AppState {
                 if self.private_has_bio {
                     self.cmds.push(AppCmd::ClearPrivateBiometric);
                     self.private_has_bio = false;
-                    self.toast("Fingerprint unlock disabled");
+                    self.toast(self.tr("Fingerprint unlock disabled"));
                 } else if self.private_can_bio {
                     if let Some(mk) = self.private_master_key.as_ref() {
                         self.cmds.push(AppCmd::EnrollPrivateBiometric { master_key: mk.as_bytes().to_vec() });
                     }
                 } else {
-                    self.toast("Fingerprint hardware unavailable");
+                    self.toast(self.tr("Fingerprint hardware unavailable"));
                 }
             }
             PrivateRow::Backup => self.ask_to_create_private_backup(db),
             PrivateRow::Restore => self.cmds.push(AppCmd::PickBackupToRestore { preset_private: true }),
             PrivateRow::Lock => {
                 self.lock_private_library(db);
-                self.toast("Private Library locked");
+                self.toast(self.tr("Private Library locked"));
             }
         }
     }
@@ -138,6 +138,6 @@ impl AppState {
     /// A tap on the Library header's lock button.
     pub(crate) fn header_lock_tap(&mut self, db: &MangaDb) {
         self.lock_private_library(db);
-        self.toast("Private Library locked");
+        self.toast(self.tr("Private Library locked"));
     }
 }

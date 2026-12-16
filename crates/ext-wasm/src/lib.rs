@@ -1,10 +1,9 @@
-//! Mihon extensions converted ahead of time to WebAssembly, run inside the app by the wasm3
-//! interpreter (no executable memory is made, no separate process is started). Used where the
-//! Java helper or Android cannot run: the iPhone app. Its tests run on any system.
+//! Mihon/Aniyomi extensions compiled ahead of time to JavaScript (`build: "jsc"`), run in-process
+//! via QuickJS (Linux/Windows) or Apple JavaScriptCore (iOS/macOS) without spawning a separate JVM.
 //!
-//! - `vm`: the interpreter and the module's imports.
+//! - `vm`: the host import trait and limits implemented by JS runners.
 //! - `net`: the module's web requests, sent with the app's web code.
-//! - `js`: scripts for extensions (the `holo.js_eval` import), run by an engine the app supplies.
+//! - `js`: scripts for extensions (the `holo.js_eval` import and JS module runners).
 //! - `jar`: cookies earned in the app's web view, added to those requests.
 //! - `instance`: one module running on its own thread, one command at a time.
 //! - `index`: the list format extensions are installed from.

@@ -56,10 +56,12 @@ pub enum ModalKind {
     TrackDetail,
     /// Searching a list site to link a title.
     TrackSearch,
+    /// Local Wi-Fi QR pairing modal.
+    LanQr,
 }
 
 impl ModalKind {
-    pub const ALL: [ModalKind; 26] = [
+    pub const ALL: [ModalKind; 27] = [
         ModalKind::History,
         ModalKind::AddonQuestion,
         ModalKind::AddonSource,
@@ -86,6 +88,7 @@ impl ModalKind {
         ModalKind::TrackSheet,
         ModalKind::TrackDetail,
         ModalKind::TrackSearch,
+        ModalKind::LanQr,
     ];
 }
 
@@ -106,6 +109,9 @@ impl AppState {
         }
         if let Some((b, _)) = self.torrentio_notice_rects() {
             return Some((ModalKind::Notice, b));
+        }
+        if let Some((b, _, _)) = self.lan_qr_rects() {
+            return Some((ModalKind::LanQr, b));
         }
         if let Some((b, _)) = self.tracking_alert_rects() {
             return Some((ModalKind::TrackQuestion, b));
@@ -207,6 +213,12 @@ impl AppState {
         self.left_gesture = false;
         self.cat_drag_start = None;
         self.cat_gesture = None;
+        self.nav_drag_active = false;
+        self.nav_drag_scrubbed = false;
+        self.nav_drag_place = None;
+        self.seg_drag_active = false;
+        self.seg_drag_scrubbed = false;
+        self.seg_drag_place = None;
         self.media_swipe = None;
         self.media_swipe_start = false;
         self.search_row_drag = None;
@@ -227,6 +239,7 @@ impl AppState {
         self.scrub_from = None;
         if let Some(r) = self.reader.as_mut() {
             r.strip_vel = 0.0;
+            r.strip_pull_top = 0.0;
         }
     }
 }

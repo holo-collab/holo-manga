@@ -1,0 +1,1155 @@
+//! End-to-end tests for optional zero-knowledge DIY sync (`holo-sync`).
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use holo_sync_client::{
+    Event, HealthResponseWire, LanTransferPayload, PushSyncRequest, RemoteDeltaWire,
+    RemoteSnapshotWire, SyncResponseWire, Transport, VaultKeys, WorkerStateRef, handle_job,
+};
+
+use super::*;
+use crate::model::{ChapterItem, MangaItem, TrackLink};
+
+#[derive(Default)]
+struct InMemVault {
+    auth_hash: String,
+    head_seq: i64,
+    snapshot: Option<RemoteSnapshotWire>,
+    deltas: Vec<(RemoteDeltaWire, String)>,
+}
+
+struct FakeSyncServer {
+    access_key: Option<String>,
+    fail_network: bool,
+    fail_snapshot_413: bool,
+    vaults: Mutex<HashMap<String, InMemVault>>,
+}
+
+impl FakeSyncServer {
+    fn new(access_key: Option<&str>) -> Self {
+        Self {
+            access_key: access_key.map(str::to_string),
+            fail_network: false,
+            fail_snapshot_413: false,
+            vaults: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn auth_sha(token: &str) -> String {
+        token.to_string()
+    }
+
+    fn check_access(&self, access_key: Option<&str>) -> Result<(), String> {
+        if let Some(expected) = &self.access_key
+            && access_key != Some(expected.as_str())
+        {
+            return Err("Invalid server access key".into());
+        }
+        Ok(())
+    }
+}
+
+impl Transport for FakeSyncServer {
+    fn health(&self, _url: &str) -> Result<HealthResponseWire, String> {
+        if self.fail_network {
+            return Err("Could not reach sync server".into());
+        }
+        Ok(HealthResponseWire {
+            ok: true,
+            server: "holo-sync".into(),
+            backend: "fake".into(),
+            version: 1,
+        })
+    }
+
+    fn pull(
+        &self,
+        _url: &str,
+        keys: &VaultKeys,
+        access_key: Option<&str>,
+        since: i64,
+        device_id: &str,
+    ) -> Result<SyncResponseWire, String> {
+        if self.fail_network {
+            return Err("Could not reach sync server".into());
+        }
+        self.check_access(access_key)?;
+        let vaults = self.vaults.lock().unwrap();
+        let Some(v) = vaults.get(&keys.vault_id) else {
+            return Ok(SyncResponseWire::default());
+        };
+        if v.auth_hash != Self::auth_sha(&keys.auth_token) {
+            return Err("Wrong passphrase or unauthorized".into());
+        }
+        let snap = v.snapshot.as_ref().filter(|s| s.seq > since).cloned();
+        let deltas = v
+            .deltas
+            .iter()
+            .filter(|(d, _)| d.seq > since && (since == 0 || d.device_id != device_id))
+            .map(|(d, _)| d.clone())
+            .collect();
+        Ok(SyncResponseWire {
+            head_seq: v.head_seq,
+            acked: 0,
+            snapshot: snap,
+            deltas,
+        })
+    }
+
+    fn push(
+        &self,
+        _url: &str,
+        keys: &VaultKeys,
+        access_key: Option<&str>,
+        req: &PushSyncRequest,
+    ) -> Result<SyncResponseWire, String> {
+        if self.fail_network {
+            return Err("Could not reach sync server".into());
+        }
+        if self.fail_snapshot_413 && req.snapshot.is_some() {
+            return Err("Server error (413): Request body exceeds limit".into());
+        }
+        self.check_access(access_key)?;
+        if self.fail_snapshot_413 && req.snapshot.is_some() {
+            return Err("Server error (413): Request body exceeds limit".into());
+        }
+        let mut vaults = self.vaults.lock().unwrap();
+        let auth_sha = Self::auth_sha(&keys.auth_token);
+        let v = vaults.entry(keys.vault_id.clone()).or_insert_with(|| InMemVault {
+            auth_hash: auth_sha.clone(),
+            ..Default::default()
+        });
+        if v.auth_hash != auth_sha {
+            return Err("Wrong passphrase or unauthorized".into());
+        }
+        let mut acked = 0usize;
+        for d in &req.deltas {
+            if v.deltas.iter().any(|(_, cid)| cid == &d.client_id) {
+                continue;
+            }
+            v.head_seq += 1;
+            v.deltas.push((
+                RemoteDeltaWire {
+                    seq: v.head_seq,
+                    device_id: req.device_id.clone(),
+                    created_ms: d.created_ms,
+                    cipher_b64: d.cipher_b64.clone(),
+                },
+                d.client_id.clone(),
+            ));
+            acked += 1;
+        }
+        if let Some(s) = &req.snapshot {
+            v.head_seq += 1;
+            v.snapshot = Some(RemoteSnapshotWire {
+                seq: v.head_seq,
+                created_ms: s.created_ms,
+                cipher_b64: s.cipher_b64.clone(),
+            });
+            let snap_seq = v.head_seq;
+            v.deltas.retain(|(d, _)| d.seq > snap_seq);
+        }
+        let snap = v.snapshot.as_ref().filter(|s| s.seq > req.since).cloned();
+        let deltas = v
+            .deltas
+            .iter()
+            .filter(|(d, _)| d.seq > req.since && d.device_id != req.device_id)
+            .map(|(d, _)| d.clone())
+            .collect();
+        Ok(SyncResponseWire {
+            head_seq: v.head_seq,
+            acked,
+            snapshot: snap,
+            deltas,
+        })
+    }
+}
+
+fn temp_dir_for(name: &str) -> PathBuf {
+    let mut rnd = [0u8; 4];
+    let _ = getrandom::getrandom(&mut rnd);
+    let p = std::env::temp_dir().join(format!("holo_sync_test_{name}_{:08x}", u32::from_le_bytes(rnd)));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn pump_cmds(
+    st: &mut AppState,
+    db: &MangaDb,
+    data_dir: &PathBuf,
+    worker: &mut WorkerStateRef,
+    srv: &FakeSyncServer,
+) {
+    let mut safety = 0;
+    loop {
+        let cmds: Vec<AppCmd> = st.take_cmds().into_iter().filter(|c| matches!(c, AppCmd::Sync(_))).collect();
+        if cmds.is_empty() || safety > 8 {
+            break;
+        }
+        safety += 1;
+        let emitted = std::cell::RefCell::new(Vec::new());
+        for cmd in cmds {
+            if let AppCmd::Sync(job) = cmd {
+                handle_job(data_dir, worker, job, srv, &|ev| emitted.borrow_mut().push(ev));
+            }
+        }
+        for ev in emitted.into_inner() {
+            st.on_sync_event(ev, db);
+        }
+    }
+}
+
+fn sample_manga(source_id: i64, url: &str, title: &str, kind: i32) -> MangaItem {
+    MangaItem {
+        source_id,
+        url: url.into(),
+        title: title.into(),
+        author: "Author A".into(),
+        description: "Desc".into(),
+        genre: "Action".into(),
+        status: 1,
+        thumbnail_url: "https://example.com/c.jpg".into(),
+        kind,
+        ..Default::default()
+    }
+}
+
+fn sample_chapter(url: &str, name: &str, num: f32) -> ChapterItem {
+    ChapterItem {
+        id: 0,
+        manga_id: 0,
+        url: url.into(),
+        name: name.into(),
+        scanlator: String::new(),
+        chapter_number: num,
+        date_upload: 1000,
+        read: false,
+        last_page_read: 0,
+        total_pages: 24,
+        downloaded_path: String::new(),
+        position_ms: 0,
+        duration_ms: 0,
+    }
+}
+
+#[test]
+fn unconfigured_sync_emits_zero_commands_and_zero_outbox_rows() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.load_from_db(&db);
+    st.take_cmds();
+
+    st.sync_startup_probe(&db);
+    st.maybe_auto_sync(&db);
+    assert!(
+        !st.take_cmds().iter().any(|c| matches!(c, AppCmd::Sync(_))),
+        "unconfigured DIY sync must emit zero Sync commands"
+    );
+
+    let m = db.upsert_manga(&sample_manga(10, "/m/1", "Solo", 0)).unwrap();
+    let cid = db.add_category("Favs").unwrap();
+    db.set_in_library(m.id, true, cid).unwrap();
+    db.sync_chapters(m.id, &[sample_chapter("/c/1", "Ch 1", 1.0)], 500).unwrap();
+    let ch = &db.list_chapters(m.id).unwrap()[0];
+    db.update_chapter_progress(ch.id, m.id, 12, 24, true, 1_700_000_000_000, true).unwrap();
+    assert_eq!(db.sync_pending_count(), 0, "disabled sync must write zero outbox rows");
+}
+
+#[test]
+fn two_device_e2ee_sync_restore_and_delta_merge_work_and_respect_private_vault() {
+    let srv = FakeSyncServer::new(Some("topsecret-key"));
+    let dir_a = temp_dir_for("dev_a");
+    let dir_b = temp_dir_for("dev_b");
+    let mut w_a = WorkerStateRef::default();
+    let mut w_b = WorkerStateRef::default();
+
+    // Device A: populate data BEFORE configuring sync (like an existing user adopting DIY sync)
+    let db_a = MangaDb::open_in_memory().unwrap();
+    let mut st_a = AppState::new(1.0);
+    st_a.load_from_db(&db_a);
+
+    let fav_id = db_a.add_category("Favorites").unwrap();
+    db_a.add_repo("https://example.com/repo/index.min.json", "Example Repo").unwrap();
+
+    let open_manga = db_a.upsert_manga(&sample_manga(77, "/m/open", "Open Title", 0)).unwrap();
+    db_a.set_in_library(open_manga.id, true, fav_id).unwrap();
+    db_a.sync_chapters(open_manga.id, &[sample_chapter("/c/1", "Ch 1", 1.0), sample_chapter("/c/2", "Ch 2", 2.0)], 1000).unwrap();
+    let chs = db_a.list_chapters(open_manga.id).unwrap();
+    db_a.update_chapter_progress(chs[0].id, open_manga.id, 24, 24, true, 1_700_000_010_000, true).unwrap();
+    db_a.update_chapter_progress(chs[1].id, open_manga.id, 8, 24, false, 1_700_000_020_000, true).unwrap();
+    db_a.set_tracks(open_manga.id, &[TrackLink {
+        tracker_id: 1,
+        remote_id: 4242,
+        library_id: 0,
+        title: "Open Title".into(),
+        last_chapter_read: 1.0,
+        total_chapters: 10,
+        score: 8.5,
+        status: 1,
+        start_date: 0,
+        finish_date: 0,
+        tracking_url: "https://anilist.co/manga/4242".into(),
+        private: false,
+        episode_offset: 0,
+        synced_at: 1_700_000_025_000,
+    }]).unwrap();
+
+    // Private manga must NOT leak when sync_include_private == false
+    let priv_manga = db_a.upsert_manga(&sample_manga(77, "/m/secret", "Secret Title", 0)).unwrap();
+    db_a.set_manga_private(priv_manga.id, true, true).unwrap();
+
+    // Configure sync on Device A via prompts/rows
+    st_a.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_a);
+    st_a.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "my-strong-sync-pass".into(), &db_a);
+    st_a.on_sync_prompt(PROMPT_SYNC_ACCESS_KEY, "topsecret-key".into(), &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+
+    // Sync from Device A (auto-seeds snapshot to empty server vault)
+    st_a.on_sync_row(ui_sync::SYNC_CHECK_ROW, &db_a);
+    st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+    assert!(st_a.settings.sync_last_err.is_empty(), "A err: {}", st_a.settings.sync_last_err);
+    assert!(st_a.settings.sync_last_ok_ms > 0);
+
+    // Device B (empty brand-new install) tries wrong passphrase first -> rejected without corrupting DB
+    let db_b = MangaDb::open_in_memory().unwrap();
+    let mut st_b = AppState::new(1.0);
+    st_b.load_from_db(&db_b);
+    st_b.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_b);
+    st_b.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "wrong-strong-pass-123".into(), &db_b);
+    st_b.on_sync_prompt(PROMPT_SYNC_ACCESS_KEY, "topsecret-key".into(), &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    st_b.on_sync_row(ui_sync::SYNC_RESTORE_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    assert!(st_b.settings.sync_last_err.contains("Remote vault has no backup yet") || !st_b.settings.sync_last_err.is_empty());
+    assert!(db_b.list_library(None, "", 0).unwrap().is_empty());
+
+    // Device B enters matching passphrase -> restores open library, chapters, history, categories, repos, tracks (NO private item!)
+    st_b.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "my-strong-sync-pass".into(), &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    st_b.on_sync_row(ui_sync::SYNC_RESTORE_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    assert!(st_b.settings.sync_last_err.is_empty(), "B restore err: {}", st_b.settings.sync_last_err);
+
+    let lib_b = db_b.list_library(None, "", 0).unwrap();
+    assert_eq!(lib_b.len(), 1);
+    assert_eq!(lib_b[0].title, "Open Title");
+    assert_eq!(db_b.count_private_library(0), 0, "private item stayed excluded");
+    assert_eq!(db_b.list_categories().unwrap().len(), 1);
+    assert_eq!(db_b.list_repos().unwrap().len(), 1);
+    let chs_b = db_b.list_chapters(lib_b[0].id).unwrap();
+    assert_eq!(chs_b.len(), 2);
+    assert!(chs_b[0].read);
+    assert_eq!(chs_b[1].last_page_read, 8);
+    assert_eq!(db_b.history_of_manga(lib_b[0].id).unwrap().len(), 2);
+    assert_eq!(db_b.list_tracks(lib_b[0].id).unwrap()[0].remote_id, 4242);
+
+    // Incremental delta sync: Device B adds an anime + watches halfway -> syncs -> Device A pulls it!
+    let anime_b = db_b.upsert_manga(&sample_manga(88, "/a/ep", "Anime One", 1)).unwrap();
+    db_b.set_in_library(anime_b.id, true, 0).unwrap();
+    db_b.sync_chapters(anime_b.id, &[sample_chapter("/ep/1", "Ep 1", 1.0)], 2000).unwrap();
+    let ep1 = &db_b.list_chapters(anime_b.id).unwrap()[0];
+    db_b.set_episode_position(ep1.id, 95_000, 1_400_000).unwrap();
+    db_b.update_chapter_progress(ep1.id, anime_b.id, 0, 0, false, 1_700_000_050_000, true).unwrap();
+
+    st_b.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    assert_eq!(db_b.sync_pending_count(), 0, "acked deltas drained");
+
+    st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+    let anime_a = db_a.list_library(None, "", 1).unwrap();
+    assert_eq!(anime_a.len(), 1);
+    assert_eq!(anime_a[0].title, "Anime One");
+    let ch_a = db_a.list_chapters(anime_a[0].id).unwrap();
+    assert_eq!(ch_a[0].position_ms, 95_000);
+    assert_eq!(ch_a[0].duration_ms, 1_400_000);
+
+    // Enabling Include Private Vault syncs private manga too!
+    st_a.on_sync_row(ui_sync::SYNC_PRIVATE_ROW, &db_a);
+    st_b.on_sync_row(ui_sync::SYNC_PRIVATE_ROW, &db_b);
+    st_a.trigger_sync(&db_a, true, true);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+    st_b.on_sync_row(ui_sync::SYNC_RESTORE_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    assert_eq!(db_b.count_private_library(0), 1, "private vault synced when explicitly enabled");
+
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+}
+
+#[test]
+fn offline_server_never_blocks_and_recovers_cleanly() {
+    let mut srv = FakeSyncServer::new(None);
+    srv.fail_network = true;
+    let dir = temp_dir_for("offline");
+    let mut worker = WorkerStateRef::default();
+
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.load_from_db(&db);
+    st.on_sync_prompt(PROMPT_SYNC_URL, "https://offline.local".into(), &db);
+    st.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "offline-strong-pass-123".into(), &db);
+    pump_cmds(&mut st, &db, &dir, &mut worker, &srv);
+
+    let m = db.upsert_manga(&sample_manga(1, "/m/off", "Offline", 0)).unwrap();
+    db.set_in_library(m.id, true, 0).unwrap();
+    assert_eq!(db.sync_pending_count(), 1);
+
+    st.on_sync_row(ui_sync::SYNC_NOW_ROW, &db);
+    pump_cmds(&mut st, &db, &dir, &mut worker, &srv);
+    assert!(!st.sync_busy, "busy flag resets even when server unreachable");
+    assert_eq!(st.settings.sync_last_err, "Could not reach sync server");
+    assert_eq!(db.sync_pending_count(), 1, "unsent delta stays queued locally until online");
+
+    // Comes back online -> succeeds and drains queued outbox!
+    srv.fail_network = false;
+    st.on_sync_row(ui_sync::SYNC_NOW_ROW, &db);
+    pump_cmds(&mut st, &db, &dir, &mut worker, &srv);
+    assert!(st.settings.sync_last_err.is_empty());
+    assert_eq!(db.sync_pending_count(), 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_navigation_opens_diy_sync_and_lan_transfer_subpages() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.load_from_db(&db);
+    st.settings_row_tap(SettingsSection::DataStorage, DataRow::DiySync.index(), &db);
+    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::DiySync));
+    let sync_rows = st.settings_rows(SettingsSection::DiySync);
+    assert_eq!(sync_rows.len(), ui_sync::SYNC_ROW_COUNT);
+    assert!(sync_rows.iter().all(|(t, _, _)| !t.contains("QR") && !t.contains("Export") && !t.contains("Import")));
+
+    st.settings_row_tap(SettingsSection::DataStorage, DataRow::LanTransfer.index(), &db);
+    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::LanTransfer));
+    let lan_rows = st.settings_rows(SettingsSection::LanTransfer);
+    assert_eq!(lan_rows.len(), ui_sync::LAN_TRANSFER_ROW_COUNT);
+    assert_eq!(lan_rows[ui_sync::LAN_EXPORT_QR_ROW].0, "Export with QR");
+    assert_eq!(lan_rows[ui_sync::LAN_EXPORT_CODE_ROW].0, "Export with Code");
+    assert_eq!(lan_rows[ui_sync::LAN_IMPORT_ROW].0, "Import (show QR and code)");
+}
+
+#[test]
+fn attacker_tampered_ciphertext_and_short_passphrase_cannot_corrupt_client_db() {
+    assert!(holo_sync_client::derive_vault_keys("short").is_err());
+
+    let srv = FakeSyncServer::new(Some("api-key-known-by-attacker"));
+    let dir = temp_dir_for("tamper");
+    let mut worker = WorkerStateRef::default();
+
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.load_from_db(&db);
+
+    // Weak short passphrase must be rejected by prompt handler
+    st.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "123456".into(), &db);
+    assert!(!st.sync_passphrase_set);
+    assert!(!st.take_cmds().iter().any(|c| matches!(c, AppCmd::Sync(_))));
+
+    // Victim sets valid passphrase + local title
+    let m = db.upsert_manga(&sample_manga(11, "/m/safe", "Safe Title", 0)).unwrap();
+    db.set_in_library(m.id, true, 0).unwrap();
+    st.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db);
+    st.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "victim-very-strong-pass".into(), &db);
+    st.on_sync_prompt(PROMPT_SYNC_ACCESS_KEY, "api-key-known-by-attacker".into(), &db);
+    pump_cmds(&mut st, &db, &dir, &mut worker, &srv);
+    st.on_sync_row(ui_sync::SYNC_NOW_ROW, &db);
+    pump_cmds(&mut st, &db, &dir, &mut worker, &srv);
+    assert!(st.settings.sync_last_err.is_empty());
+
+    // Simulate compromised server DB replacing snapshot with forged/corrupted ciphertext
+    {
+        let mut vaults = srv.vaults.lock().unwrap();
+        let v = vaults.values_mut().next().unwrap();
+        v.head_seq += 1;
+        v.snapshot = Some(RemoteSnapshotWire {
+            seq: v.head_seq,
+            created_ms: 9_999_999_999,
+            cipher_b64: "SFNZMS4uLmZvcmdlZGNpcGhlcnRleHR0aGF0ZmFpbHNhZWFk".into(),
+        });
+    }
+
+    // Victim syncs/restores -> AEAD fails cleanly, local DB stays untouched
+    st.on_sync_row(ui_sync::SYNC_RESTORE_ROW, &db);
+    pump_cmds(&mut st, &db, &dir, &mut worker, &srv);
+    assert!(!st.settings.sync_last_err.is_empty(), "forged ciphertext must fail AEAD check");
+    let lib = db.list_library(None, "", 0).unwrap();
+    assert_eq!(lib.len(), 1);
+    assert_eq!(lib[0].title, "Safe Title");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn two_devices_with_completely_different_libraries_and_histories_converge_to_union() {
+    let srv = FakeSyncServer::new(None);
+    let dir_a = temp_dir_for("div_a");
+    let dir_b = temp_dir_for("div_b");
+    let mut w_a = WorkerStateRef::default();
+    let mut w_b = WorkerStateRef::default();
+
+    // Device A has Library X + History X + Category A + Repo A BEFORE enabling sync
+    let db_a = MangaDb::open_in_memory().unwrap();
+    let mut st_a = AppState::new(1.0);
+    st_a.load_from_db(&db_a);
+    let cat_a = db_a.add_category("Shonen").unwrap();
+    db_a.add_repo("https://repo-a.example/index.min.json", "Repo A").unwrap();
+    let mx = db_a.upsert_manga(&sample_manga(100, "/m/x", "Manga X", 0)).unwrap();
+    db_a.set_in_library(mx.id, true, cat_a).unwrap();
+    db_a.sync_chapters(mx.id, &[sample_chapter("/x/1", "X Ch 1", 1.0)], 1000).unwrap();
+    let cx = &db_a.list_chapters(mx.id).unwrap()[0];
+    db_a.update_chapter_progress(cx.id, mx.id, 19, 19, true, 1_700_000_010_000, true).unwrap();
+
+    // Device B has completely different Library Y + History Y + Category B + Repo B + overlapping Manga Shared BEFORE enabling sync
+    let db_b = MangaDb::open_in_memory().unwrap();
+    let mut st_b = AppState::new(1.0);
+    st_b.load_from_db(&db_b);
+    let cat_b = db_b.add_category("Seinen").unwrap();
+    db_b.add_repo("https://repo-b.example/index.min.json", "Repo B").unwrap();
+    let my = db_b.upsert_manga(&sample_manga(200, "/m/y", "Manga Y", 0)).unwrap();
+    db_b.set_in_library(my.id, true, cat_b).unwrap();
+    db_b.sync_chapters(my.id, &[sample_chapter("/y/5", "Y Ch 5", 5.0)], 2000).unwrap();
+    let cy = &db_b.list_chapters(my.id).unwrap()[0];
+    db_b.update_chapter_progress(cy.id, my.id, 11, 30, false, 1_700_000_020_000, true).unwrap();
+
+    // Both devices configure same server + passphrase and run Sync (A first, then B, then A)
+    st_a.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_a);
+    st_a.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "shared-strong-pass-123".into(), &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+    st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+
+    // B syncs: pulls A's snapshot, merges X into Y, and auto-pushes merged union X+Y
+    st_b.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_b);
+    st_b.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "shared-strong-pass-123".into(), &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    st_b.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+
+    // A syncs again: automatically receives B's Library Y, History Y, Category B, Repo B!
+    st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+
+    let lib_a: Vec<String> = db_a.list_library(None, "", 0).unwrap().into_iter().map(|m| m.title).collect();
+    let lib_b: Vec<String> = db_b.list_library(None, "", 0).unwrap().into_iter().map(|m| m.title).collect();
+    assert_eq!(lib_a, vec!["Manga X", "Manga Y"]);
+    assert_eq!(lib_b, vec!["Manga X", "Manga Y"]);
+
+    assert_eq!(db_a.list_categories().unwrap().len(), 2);
+    assert_eq!(db_b.list_categories().unwrap().len(), 2);
+    assert_eq!(db_a.list_repos().unwrap().len(), 2);
+    assert_eq!(db_b.list_repos().unwrap().len(), 2);
+    assert_eq!(db_a.count_history(None).unwrap(), 2);
+    assert_eq!(db_b.count_history(None).unwrap(), 2);
+
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+}
+
+#[test]
+fn failed_merge_snapshot_upload_retries_automatically_on_next_sync() {
+    let mut srv = FakeSyncServer::new(None);
+    let dir_a = temp_dir_for("retry_a");
+    let dir_b = temp_dir_for("retry_b");
+    let mut w_a = WorkerStateRef::default();
+    let mut w_b = WorkerStateRef::default();
+
+    // Device A (Desktop) seeds server first.
+    let db_a = MangaDb::open_in_memory().unwrap();
+    let mut st_a = AppState::new(1.0);
+    st_a.load_from_db(&db_a);
+    let ma = db_a.upsert_manga(&sample_manga(10, "/m/desk", "Desktop Title", 0)).unwrap();
+    db_a.set_in_library(ma.id, true, 0).unwrap();
+
+    st_a.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_a);
+    st_a.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "shared-strong-pass-123".into(), &db_a);
+    st_a.on_sync_row(ui_sync::SYNC_PRIVATE_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+    st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+    assert!(st_a.settings.sync_last_err.is_empty());
+
+    // Device B (Fold) has pre-existing public + private data before configuring sync.
+    let db_b = MangaDb::open_in_memory().unwrap();
+    let mut st_b = AppState::new(1.0);
+    st_b.load_from_db(&db_b);
+    let mb = db_b.upsert_manga(&sample_manga(20, "/m/fold", "Fold Title", 0)).unwrap();
+    db_b.set_in_library(mb.id, true, 0).unwrap();
+    let pb = db_b.upsert_manga(&sample_manga(21, "/m/fold_priv", "Fold Secret", 0)).unwrap();
+    db_b.set_manga_private(pb.id, true, true).unwrap();
+
+    // Server temporarily rejects B's merged snapshot with 413 after B already pulled A's snapshot.
+    srv.fail_snapshot_413 = true;
+    st_b.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_b);
+    st_b.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "shared-strong-pass-123".into(), &db_b);
+    st_b.on_sync_row(ui_sync::SYNC_PRIVATE_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    st_b.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    assert!(st_b.settings.sync_last_err.contains("413"));
+    assert!(db_b.sync_head_seq() > 0, "pull updated head_seq before merge push failed");
+    assert!(db_b.sync_needs_snapshot(), "pending merged snapshot flag must survive failure");
+
+    // Once router/server limit is raised, tapping normal Sync now on B automatically uploads the union snapshot!
+    srv.fail_snapshot_413 = false;
+    st_b.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    assert!(st_b.settings.sync_last_err.is_empty(), "B retry err: {}", st_b.settings.sync_last_err);
+    assert!(!db_b.sync_needs_snapshot());
+
+    // Device A pulls B's merged union + Private Vault!
+    st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+    let lib_a: Vec<String> = db_a.list_library(None, "", 0).unwrap().into_iter().map(|m| m.title).collect();
+    assert_eq!(lib_a, vec!["Desktop Title", "Fold Title"]);
+    assert_eq!(db_a.count_private_library(0), 1);
+
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+}
+
+#[test]
+fn enabling_private_vault_after_sync_uploads_private_library_on_next_sync() {
+    let srv = FakeSyncServer::new(None);
+    let dir_a = temp_dir_for("priv_a");
+    let dir_b = temp_dir_for("priv_b");
+    let mut w_a = WorkerStateRef::default();
+    let mut w_b = WorkerStateRef::default();
+
+    let db_a = MangaDb::open_in_memory().unwrap();
+    let mut st_a = AppState::new(1.0);
+    st_a.load_from_db(&db_a);
+    let ma = db_a.upsert_manga(&sample_manga(1, "/m/a", "Shared A", 0)).unwrap();
+    db_a.set_in_library(ma.id, true, 0).unwrap();
+    st_a.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_a);
+    st_a.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "shared-strong-pass-123".into(), &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+    st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+
+    // Device B has a pre-existing private entry, syncs initially with Private Vault OFF.
+    let db_b = MangaDb::open_in_memory().unwrap();
+    let mut st_b = AppState::new(1.0);
+    st_b.load_from_db(&db_b);
+    let pb = db_b.upsert_manga(&sample_manga(2, "/m/b_priv", "Hidden B", 0)).unwrap();
+    db_b.set_manga_private(pb.id, true, true).unwrap();
+    st_b.on_sync_prompt(PROMPT_SYNC_URL, "https://sync.local".into(), &db_b);
+    st_b.on_sync_prompt(PROMPT_SYNC_PASSPHRASE, "shared-strong-pass-123".into(), &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    st_b.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+    assert_eq!(db_a.count_private_library(0), 0);
+
+    // User later toggles Include Private Vault ON on both devices and taps normal Sync now (0 outbox deltas!).
+    st_b.on_sync_row(ui_sync::SYNC_PRIVATE_ROW, &db_b);
+    st_b.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_b);
+    pump_cmds(&mut st_b, &db_b, &dir_b, &mut w_b, &srv);
+
+    st_a.on_sync_row(ui_sync::SYNC_PRIVATE_ROW, &db_a);
+    st_a.on_sync_row(ui_sync::SYNC_NOW_ROW, &db_a);
+    pump_cmds(&mut st_a, &db_a, &dir_a, &mut w_a, &srv);
+    assert_eq!(db_a.count_private_library(0), 1);
+
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
+}
+
+#[test]
+fn lan_qr_rows_emit_commands_and_toggle_transfer_flags() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.load_from_db(&db);
+    assert_eq!(ui_sync::SYNC_ROW_COUNT, 8);
+    assert_eq!(st.sync_rows().len(), 8);
+    assert_eq!(ui_sync::LAN_TRANSFER_ROW_COUNT, 5);
+    assert_eq!(st.lan_transfer_rows().len(), 5);
+    st.take_cmds();
+
+    st.on_lan_transfer_row(ui_sync::LAN_IMPORT_ROW, &db);
+    assert!(st.lan_qr.is_some());
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Sync(holo_sync_client::Job::LanReceiveStart))));
+
+    st.close_lan_qr_receive(&db);
+    assert!(st.lan_qr.is_none());
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Sync(holo_sync_client::Job::LanReceiveStop))));
+
+    st.on_lan_transfer_row(ui_sync::LAN_EXPORT_QR_ROW, &db);
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::ScanQrCode)));
+
+    st.on_lan_transfer_row(ui_sync::LAN_EXPORT_CODE_ROW, &db);
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::ShowTextPrompt { kind: PROMPT_LAN_CODE, .. })));
+
+    assert!(!st.lan_include_private);
+    st.on_lan_transfer_row(ui_sync::LAN_PRIVATE_ROW, &db);
+    assert!(st.lan_include_private);
+
+    assert!(st.lan_include_sync);
+    st.on_lan_transfer_row(ui_sync::LAN_SYNC_SETTINGS_ROW, &db);
+    assert!(!st.lan_include_sync);
+}
+
+#[test]
+fn lan_received_merges_library_saves_sync_config_and_auto_installs_extensions() {
+    use holo_sync_client::{Job, LanSyncSettings};
+
+    // Sender phone (Android) builds full snapshot with manga + anime + private + DIY sync config.
+    let db_phone = MangaDb::open_in_memory().unwrap();
+    let cat_id = db_phone.add_category("Action").unwrap();
+    db_phone.add_repo("https://keiyoushi.example/index.min.json", "Keiyoushi").unwrap();
+    let m1 = db_phone.upsert_manga(&sample_manga(101, "/m/1", "Alpha Manga", 0)).unwrap();
+    db_phone.set_in_library(m1.id, true, cat_id).unwrap();
+    db_phone.sync_chapters(m1.id, &[sample_chapter("/c/1", "Ch 1", 1.0)], 1000).unwrap();
+    let c1 = &db_phone.list_chapters(m1.id).unwrap()[0];
+    db_phone.update_chapter_progress(c1.id, m1.id, 10, 20, true, 1_700_000_050_000, true).unwrap();
+    let a1 = db_phone.upsert_manga(&sample_manga(202, "/a/1", "Beta Anime", 1)).unwrap();
+    db_phone.set_in_library(a1.id, true, 0).unwrap();
+    let p1 = db_phone.upsert_manga(&sample_manga(101, "/m/priv", "Hidden Title", 0)).unwrap();
+    db_phone.set_manga_private(p1.id, true, true).unwrap();
+
+    let snapshot = db_phone.export_sync_snapshot(true, Vec::new()).unwrap();
+
+    // Receiver handheld (Linux/iOS) starts fresh in Setup on converted extensions mode.
+    let db_rx = MangaDb::open_in_memory().unwrap();
+    let mut st_rx = AppState::new(1.0);
+    st_rx.converted_extensions = true;
+    st_rx.load_from_db(&db_rx);
+    st_rx.screen = Screen::Setup(SetupPage::Welcome);
+    st_rx.open_lan_qr_receive();
+    st_rx.take_cmds();
+
+    st_rx.on_sync_event(
+        Event::LanReceived {
+            payload: LanTransferPayload {
+                version: 1,
+                created_ms: 1_700_000_099_000,
+                device_name: "Pixel Fold".into(),
+                include_private: true,
+                snapshot,
+                needed_source_ids: vec![101, 202],
+                sync_settings: Some(LanSyncSettings {
+                    sync_url: "http://192.168.1.1:8787".into(),
+                    passphrase: Some("strong-lan-passphrase".into()),
+                    access_key: Some("router-key".into()),
+                    include_private: true,
+                    auto_sync: true,
+                }),
+            },
+        },
+        &db_rx,
+    );
+
+    assert_eq!(db_rx.list_library(None, "", 0).unwrap().len(), 1);
+    assert_eq!(db_rx.list_library(None, "", 1).unwrap().len(), 1);
+    assert_eq!(db_rx.count_private_library(0), 1);
+    assert_eq!(db_rx.count_history(None).unwrap(), 1);
+    assert_eq!(st_rx.settings.sync_url, "http://192.168.1.1:8787");
+    assert!(st_rx.sync_passphrase_set);
+    assert!(st_rx.sync_access_key_set);
+    assert!(st_rx.settings.setup_done);
+    assert!(st_rx.repos.iter().any(|r| r.url == OFFICIAL_LIST), "must auto-add OFFICIAL_LIST on converted_extensions devices");
+
+    let cmds = st_rx.take_cmds();
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::Sync(Job::SetPassphrase(_)))));
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::Sync(Job::SetAccessKey(_)))));
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::FetchRepoIndex { repo_url } if repo_url == OFFICIAL_LIST)));
+    assert_eq!(st_rx.lan_pending_sources, vec![101, 202]);
+
+    // When OFFICIAL_LIST index arrives, missing Manga AND Anime extensions install automatically!
+    st_rx.on_repo_list_loaded(
+        OFFICIAL_LIST,
+        vec![
+            RepoExtension {
+                name: "Manga Ext".into(),
+                pkg: "org.holo.manga.ext1".into(),
+                apk: "ext1.js".into(),
+                lang: "en".into(),
+                code: 1,
+                version: "1.0.1".into(),
+                nsfw: 0,
+                repo_base_url: "https://raw.githubusercontent.com/holo-collab/holo-ext-convert-js/repo".into(),
+                repo_url: OFFICIAL_LIST.into(),
+                installed_code: 0,
+                installed_version: String::new(),
+                unpacked_sha256: None,
+                installed_sha256: None,
+                source_ids: vec![101],
+                kind: 0,
+                stand_in: false,
+            },
+            RepoExtension {
+                name: "Anime Ext".into(),
+                pkg: "org.holo.anime.ext2".into(),
+                apk: "ext2.js".into(),
+                lang: "en".into(),
+                code: 1,
+                version: "1.0.1".into(),
+                nsfw: 0,
+                repo_base_url: "https://raw.githubusercontent.com/holo-collab/holo-ext-convert-js/repo".into(),
+                repo_url: OFFICIAL_LIST.into(),
+                installed_code: 0,
+                installed_version: String::new(),
+                unpacked_sha256: None,
+                installed_sha256: None,
+                source_ids: vec![202],
+                kind: 1,
+                stand_in: false,
+            },
+        ],
+        &db_rx,
+        2_000,
+    );
+
+    let mut install_pkgs: Vec<String> = st_rx
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::InstallExtension { pkg_name, .. } => Some(pkg_name),
+            _ => None,
+        })
+        .collect();
+    install_pkgs.sort();
+    assert_eq!(install_pkgs, vec!["org.holo.anime.ext2", "org.holo.manga.ext1"]);
+    assert!(st_rx.lan_pending_sources.is_empty());
+
+    // Closing Done dialog transitions Setup -> Main(Library).
+    st_rx.close_lan_qr_receive(&db_rx);
+    assert!(st_rx.lan_qr.is_none());
+    assert_eq!(st_rx.screen, Screen::Main(MainTab::Library));
+}
+
+#[test]
+fn export_snapshot_persists_installed_source_names() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.load_from_db(&db);
+    st.on_sources_loaded(vec![
+        SourceInfo { id: 101, name: "MangaDex (EN)".into(), lang: "en".into(), pkg_name: "eu.md".into(), ..Default::default() },
+        SourceInfo { id: 202, name: "AniZone".into(), lang: "en".into(), pkg_name: "eu.az".into(), kind: 1, ..Default::default() },
+    ]);
+    st.settings.sync_url = "https://sync.example".into();
+    st.sync_passphrase_set = true;
+    st.trigger_sync(&db, true, true);
+    let snap = db.export_sync_snapshot(false, Vec::new()).unwrap();
+    assert!(snap.backup_sources.iter().any(|s| s.source_id == 101 && s.name == "MangaDex (EN)"));
+    assert!(snap.backup_sources.iter().any(|s| s.source_id == 202 && s.name == "AniZone"));
+
+    // Also persists when preparing a LAN QR snapshot.
+    let db2 = MangaDb::open_in_memory().unwrap();
+    let mut st2 = AppState::new(1.0);
+    st2.load_from_db(&db2);
+    st2.on_sources_loaded(vec![
+        SourceInfo { id: 303, name: "Bato (All)".into(), lang: "all".into(), pkg_name: "eu.bt".into(), ..Default::default() },
+    ]);
+    st2.on_qr_scanned("192.168.1.50:48213-ABCD1234".into(), &db2);
+    assert_eq!(db2.list_source_names().get(&303).map(String::as_str), Some("Bato (All)"));
+}
+
+#[test]
+fn holo_sync_restore_auto_adds_official_js_and_adult_repos_and_installs_missing() {
+    let db_android = MangaDb::open_in_memory().unwrap();
+    db_android.add_repo("https://keiyoushi.example/index.min.json", "Keiyoushi").unwrap();
+    db_android.upsert_source_name(101, "Alpha Scans").unwrap();
+    db_android.upsert_source_name(202, "Beta Anime").unwrap();
+    db_android.upsert_source_name(303, "NSFW Site").unwrap();
+    db_android.upsert_source_name(404, "Android Only Site").unwrap();
+    let m1 = db_android.upsert_manga(&sample_manga(101, "/m/1", "Alpha", 0)).unwrap();
+    db_android.set_in_library(m1.id, true, 0).unwrap();
+    let a1 = db_android.upsert_manga(&sample_manga(202, "/a/1", "Beta", 1)).unwrap();
+    db_android.set_in_library(a1.id, true, 0).unwrap();
+    let p1 = db_android.upsert_manga(&sample_manga(303, "/m/priv", "Secret", 0)).unwrap();
+    db_android.set_manga_private(p1.id, true, true).unwrap();
+    let u1 = db_android.upsert_manga(&sample_manga(404, "/m/only", "Unconverted", 0)).unwrap();
+    db_android.set_in_library(u1.id, true, 0).unwrap();
+
+    let snapshot = db_android.export_sync_snapshot(true, Vec::new()).unwrap();
+
+    // Fresh iOS/Desktop receiver restores via Holo Sync with private vault enabled.
+    let db_rx = MangaDb::open_in_memory().unwrap();
+    let mut st_rx = AppState::new(1.0);
+    st_rx.converted_extensions = true;
+    st_rx.load_from_db(&db_rx);
+    st_rx.settings.sync_url = "https://sync.example".into();
+    st_rx.settings.sync_include_private = true;
+    st_rx.sync_passphrase_set = true;
+
+    st_rx.on_sync_event(
+        Event::Synced {
+            ok: true,
+            manual: true,
+            is_restore: true,
+            head_seq: 1,
+            acked_outbox_ids: Vec::new(),
+            uploaded_snapshot: false,
+            snapshot: Some((1, snapshot)),
+            deltas: Vec::new(),
+            synced_at_ms: 1_700_000_100_000,
+            error: None,
+        },
+        &db_rx,
+    );
+
+    assert!(st_rx.repos.iter().any(|r| r.url == crate::ui::OFFICIAL_LIST));
+    assert!(st_rx.repos.iter().any(|r| r.url == crate::ui::OFFICIAL_ADULT_LIST));
+    assert_eq!(st_rx.backup_source_names.get(&404).map(String::as_str), Some("Android Only Site"));
+    assert_eq!(st_rx.lan_pending_sources, vec![101, 202, 303, 404]);
+
+    let cmds = st_rx.take_cmds();
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::FetchRepoIndex { repo_url } if repo_url == crate::ui::OFFICIAL_LIST)));
+    assert!(cmds.iter().any(|c| matches!(c, AppCmd::FetchRepoIndex { repo_url } if repo_url == crate::ui::OFFICIAL_ADULT_LIST)));
+
+    // 1. Android Keiyoushi repo comes back incompatible on iOS/Desktop.
+    st_rx.on_repo_incompatible("https://keiyoushi.example/index.min.json", Some(&db_rx));
+    // Other JS repos are still loading, so no premature missing toast yet.
+    assert!(st_rx.any_repo_loading());
+
+    // 2. Main JS list loads and installs manga (101) and anime (202).
+    st_rx.on_repo_list_loaded(
+        crate::ui::OFFICIAL_LIST,
+        vec![
+            RepoExtension {
+                name: "Alpha Scans".into(),
+                pkg: "org.holo.alpha".into(),
+                apk: "alpha.js.gz".into(),
+                lang: "en".into(),
+                code: 1,
+                version: "1.0.1".into(),
+                repo_base_url: "https://raw.githubusercontent.com/holo-collab/holo-ext-convert-js/repo".into(),
+                repo_url: crate::ui::OFFICIAL_LIST.into(),
+                source_ids: vec![101],
+                kind: 0,
+                ..Default::default()
+            },
+            RepoExtension {
+                name: "Beta Anime".into(),
+                pkg: "org.holo.beta".into(),
+                apk: "beta.js.gz".into(),
+                lang: "en".into(),
+                code: 1,
+                version: "1.0.1".into(),
+                repo_base_url: "https://raw.githubusercontent.com/holo-collab/holo-ext-convert-js/repo".into(),
+                repo_url: crate::ui::OFFICIAL_LIST.into(),
+                source_ids: vec![202],
+                kind: 1,
+                ..Default::default()
+            },
+        ],
+        &db_rx,
+        2_000,
+    );
+    let mut pkgs1: Vec<String> = st_rx
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::InstallExtension { pkg_name, .. } => Some(pkg_name),
+            _ => None,
+        })
+        .collect();
+    pkgs1.sort();
+    assert_eq!(pkgs1, vec!["org.holo.alpha", "org.holo.beta"]);
+    assert_eq!(st_rx.lan_pending_sources, vec![303, 404]);
+
+    // 3. Adult JS list loads and installs NSFW source (303).
+    st_rx.on_repo_list_loaded(
+        crate::ui::OFFICIAL_ADULT_LIST,
+        vec![RepoExtension {
+            name: "NSFW Site".into(),
+            pkg: "org.holo.nsfw".into(),
+            apk: "nsfw.js.gz".into(),
+            lang: "en".into(),
+            code: 1,
+            version: "1.0.1".into(),
+            nsfw: 1,
+            repo_base_url: "https://raw.githubusercontent.com/holo-collab/holo-ext-convert-js/repo".into(),
+            repo_url: crate::ui::OFFICIAL_ADULT_LIST.into(),
+            source_ids: vec![303],
+            kind: 0,
+            ..Default::default()
+        }],
+        &db_rx,
+        2_001,
+    );
+    let pkgs2: Vec<String> = st_rx
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::InstallExtension { pkg_name, .. } => Some(pkg_name),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pkgs2, vec!["org.holo.nsfw"]);
+    assert!(!st_rx.any_repo_loading());
+    assert!(st_rx.lan_pending_sources.is_empty());
+    assert_eq!(st_rx.toast_action(), Some(crate::ui::ToastAction::ExtensionRepos));
+    let toast = st_rx.active_toast().unwrap();
+    assert!(toast.contains("Installing 1") && toast.contains("Android Only Site"), "{toast}");
+}
+
+#[test]
+fn unmatched_source_reports_name_when_repos_settle_with_zero_installs() {
+    let db_android = MangaDb::open_in_memory().unwrap();
+    db_android.upsert_source_name(404, "Android Only Site").unwrap();
+    let u1 = db_android.upsert_manga(&sample_manga(404, "/m/only", "Unconverted", 0)).unwrap();
+    db_android.set_in_library(u1.id, true, 0).unwrap();
+    let snapshot = db_android.export_sync_snapshot(false, Vec::new()).unwrap();
+
+    let db_rx = MangaDb::open_in_memory().unwrap();
+    let mut st_rx = AppState::new(1.0);
+    st_rx.converted_extensions = true;
+    st_rx.load_from_db(&db_rx);
+    st_rx.on_sync_event(
+        Event::Synced {
+            ok: true,
+            manual: true,
+            is_restore: true,
+            head_seq: 1,
+            acked_outbox_ids: Vec::new(),
+            uploaded_snapshot: false,
+            snapshot: Some((1, snapshot)),
+            deltas: Vec::new(),
+            synced_at_ms: 1_700_000_100_000,
+            error: None,
+        },
+        &db_rx,
+    );
+    st_rx.take_cmds();
+
+    st_rx.on_repo_list_loaded(
+        crate::ui::OFFICIAL_LIST,
+        vec![RepoExtension {
+            name: "Other".into(),
+            pkg: "org.holo.other".into(),
+            apk: "other.js.gz".into(),
+            repo_base_url: "https://raw.githubusercontent.com/holo-collab/holo-ext-convert-js/repo".into(),
+            repo_url: crate::ui::OFFICIAL_LIST.into(),
+            source_ids: vec![999],
+            ..Default::default()
+        }],
+        &db_rx,
+        2_000,
+    );
+    assert_eq!(st_rx.toast_action(), Some(crate::ui::ToastAction::ExtensionRepos));
+    assert!(st_rx.active_toast().unwrap().contains("Android Only Site"));
+    assert!(st_rx.lan_pending_sources.is_empty());
+}
+
+#[test]
+fn ios_to_android_sync_marks_js_repo_incompatible_prompts_add_repo_and_auto_installs_when_apk_repo_added() {
+    let db_ios = MangaDb::open_in_memory().unwrap();
+    db_ios.add_repo(crate::ui::OFFICIAL_LIST, "Official Holo JS").unwrap();
+    db_ios.upsert_source_name(101, "MangaDex").unwrap();
+    let m1 = db_ios.upsert_manga(&sample_manga(101, "/m/1", "Alpha", 0)).unwrap();
+    db_ios.set_in_library(m1.id, true, 0).unwrap();
+    let snapshot = db_ios.export_sync_snapshot(false, Vec::new()).unwrap();
+
+    // Fresh Android receiver (converted_extensions = false) receives iOS snapshot.
+    let db_rx = MangaDb::open_in_memory().unwrap();
+    let mut st_rx = AppState::new(1.0);
+    st_rx.converted_extensions = false;
+    st_rx.load_from_db(&db_rx);
+
+    st_rx.on_sync_event(
+        Event::LanReceived {
+            payload: LanTransferPayload {
+                version: 1,
+                created_ms: 1_700_000_099_000,
+                device_name: "iPhone 13 Pro".into(),
+                include_private: false,
+                snapshot,
+                needed_source_ids: vec![101],
+                sync_settings: None,
+            },
+        },
+        &db_rx,
+    );
+
+    // JS repo was synced for round-trip compatibility and FetchRepoIndex queued; Android has no JS auto-add.
+    assert_eq!(st_rx.repos.len(), 1);
+    assert_eq!(st_rx.repos[0].url, crate::ui::OFFICIAL_LIST);
+    assert_eq!(st_rx.lan_pending_sources, vec![101]);
+    assert!(st_rx.any_repo_loading());
+    st_rx.take_cmds();
+
+    // Android host reports Official Holo JS as incompatible -> kept disabled, pending source preserved, actionable prompt shown.
+    st_rx.on_repo_incompatible(crate::ui::OFFICIAL_LIST, Some(&db_rx));
+    assert!(!st_rx.any_repo_loading());
+    assert!(!st_rx.has_compatible_repo());
+    assert!(!st_rx.side_has_repo());
+    assert_eq!(st_rx.lan_pending_sources, vec![101]);
+    assert_eq!(st_rx.toast_action(), Some(crate::ui::ToastAction::ExtensionRepos));
+    assert_eq!(
+        st_rx.active_toast(),
+        Some("Extensions needed — add an APK repo to install them")
+    );
+
+    // Unmatched source shows cleanly on Browse -> Extensions banner with "Add repo" intent.
+    assert_eq!(st_rx.unmatched_library_sources(), vec![(101, "MangaDex".to_string(), 1)]);
+    assert!(st_rx.ext_top_rows().iter().any(|(_, _, r)| *r == crate::ui::ExtRow::Missing));
+
+    // User adds an APK repo; once its index arrives, source 101 installs automatically!
+    let apk_repo = "https://keiyoushi.example/index.min.json";
+    st_rx.on_prompt_result(crate::ui::PROMPT_ADD_REPO, apk_repo.into(), &db_rx);
+    st_rx.take_cmds();
+    st_rx.on_repo_list_loaded(
+        apk_repo,
+        vec![RepoExtension {
+            name: "MangaDex".into(),
+            pkg: "eu.kanade.tachiyomi.extension.all.mangadex".into(),
+            apk: "mangadex.apk".into(),
+            lang: "all".into(),
+            code: 200,
+            version: "1.4.200".into(),
+            repo_base_url: "https://keiyoushi.example".into(),
+            repo_url: apk_repo.into(),
+            source_ids: vec![101],
+            kind: 0,
+            ..Default::default()
+        }],
+        &db_rx,
+        3_000,
+    );
+    let installs: Vec<String> = st_rx
+        .take_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            AppCmd::InstallExtension { pkg_name, .. } => Some(pkg_name),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(installs, vec!["eu.kanade.tachiyomi.extension.all.mangadex"]);
+    assert!(st_rx.lan_pending_sources.is_empty());
+}
+
+#[test]
+fn close_lan_qr_if_listening_closes_waiting_modal_and_keeps_done_modal() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.load_from_db(&db);
+    st.take_cmds();
+
+    assert!(!st.close_lan_qr_if_listening(&db));
+
+    st.open_lan_qr_receive();
+    assert!(st.lan_qr.is_some());
+    assert!(st.close_lan_qr_if_listening(&db));
+    assert!(st.lan_qr.is_none());
+    assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::Sync(holo_sync_client::Job::LanReceiveStop))));
+
+    st.open_lan_qr_receive();
+    if let Some(q) = st.lan_qr.as_mut() {
+        q.phase = ui_sync::LanQrPhase::Done {
+            titles: 3,
+            history: 1,
+            repos: 0,
+            installing: 0,
+        };
+    }
+    st.take_cmds();
+    assert!(!st.close_lan_qr_if_listening(&db));
+    assert!(st.lan_qr.is_some());
+}

@@ -197,11 +197,9 @@ fn asked(st: &AppState) -> Vec<i64> {
 }
 
 #[test]
-fn a_japanese_manga_is_searched_on_japanese_sources_only() {
-    let (_db, st) = one_manga(5, vec![lsrc(5, "ja"), lsrc(6, "ja"), lsrc(7, "en"), lsrc(8, "all")], &["en"]);
-    assert_eq!(asked(&st), vec![6], "same language, whatever is ticked");
-    let (_db, st) = one_manga(5, vec![lsrc(5, "ja"), lsrc(6, "ja"), lsrc(7, "en"), lsrc(8, "all")], &["en", "all"]);
-    assert_eq!(asked(&st), vec![6, 8], "multi-language sources when ticked");
+fn a_japanese_manga_is_searched_on_japanese_and_generic_sources() {
+    let (_db, st) = one_manga(5, vec![lsrc(5, "ja"), lsrc(6, "ja"), lsrc(7, "en"), lsrc(8, "all"), lsrc(9, "none"), lsrc(10, "es")], &["en"]);
+    assert_eq!(asked(&st), vec![6, 8, 9], "same language and generic sources included; en/es excluded");
 }
 
 #[test]

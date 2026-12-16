@@ -9,6 +9,8 @@ unsafe extern "C" {
     fn hp_thermal() -> c_int;
     fn hp_age_s() -> f64;
     fn hp_info(dst: *mut c_char, cap: usize);
+    fn hp_device_name(dst: *mut c_char, cap: usize);
+    fn hp_sys_font_path(query: *const c_char, dst: *mut c_char, cap: usize) -> c_int;
     fn hp_metalfx_supported() -> c_int;
     fn hp_bg_begin();
     fn hp_bg_end();
@@ -47,6 +49,25 @@ pub fn info() -> String {
     let mut b = vec![0 as c_char; 256];
     unsafe { hp_info(b.as_mut_ptr(), b.len()) };
     unsafe { CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned()
+}
+
+pub fn device_name() -> String {
+    let mut b = vec![0 as c_char; 128];
+    unsafe { hp_device_name(b.as_mut_ptr(), b.len()) };
+    let s = unsafe { CStr::from_ptr(b.as_ptr()) }.to_string_lossy().trim().to_string();
+    if s.is_empty() { "iPhone".into() } else { s }
+}
+
+/// Resolves an Apple system font path on disk via CoreText (`"__system__"` for SF Pro,
+/// or a PostScript name like `"HiraginoSans-W3"`).
+pub fn sys_font_path(query: &str) -> Option<std::path::PathBuf> {
+    let q = CString::new(query).ok()?;
+    let mut b = vec![0 as c_char; 512];
+    if unsafe { hp_sys_font_path(q.as_ptr(), b.as_mut_ptr(), b.len()) } == 0 {
+        return None;
+    }
+    let s = unsafe { CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned();
+    (!s.is_empty()).then(|| std::path::PathBuf::from(s))
 }
 
 /// Some(true/false) when MetalFX answers, None when the system has none.

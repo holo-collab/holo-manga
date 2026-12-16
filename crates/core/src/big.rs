@@ -53,6 +53,7 @@ pub enum BigPage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BigLayer {
     Keyboard,
+    LanQr,
     Options,
     Menu,
     Versions,
@@ -73,6 +74,8 @@ pub enum MenuEntry {
     Downloads,
     Settings,
     Addons,
+    Statistics,
+    SyncFromPhone,
     Leave,
     Close,
 }
@@ -238,6 +241,8 @@ impl AppState {
         }
         if self.big.keyboard.is_some() {
             Some(BigLayer::Keyboard)
+        } else if self.lan_qr.is_some() {
+            Some(BigLayer::LanQr)
         } else if self.big.options.is_some() {
             Some(BigLayer::Options)
         } else if self.big.menu.is_some() {

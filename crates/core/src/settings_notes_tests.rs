@@ -404,3 +404,54 @@ fn a_row_with_a_list_after_a_left_out_row_opens_that_list_at_its_own_place() {
     assert_eq!(c, Choice::PageUpscaler);
     assert_eq!(from, st.settings_row_rect(sec, listed), "it hangs from its own row, not another one");
 }
+
+#[test]
+fn lite_mode_locks_classic_and_hides_upscaler_translation_and_look_controls() {
+    use crate::player::PlayerPanel;
+    use super::Lacks;
+    let (_db, mut st) = phone(Look::Modern, SettingsSection::Appearance);
+    st.settings.frosted_glass = true;
+    st.settings.npu_upscale = true;
+    st.settings.player_upscaler = "anime4k".into();
+    st.settings.player_smooth = 60;
+    st.enable_lite_mode();
+
+    assert!(st.lite_mode);
+    assert_eq!(st.shown_look(), Look::Classic);
+    assert_eq!(st.settings.look, Look::Classic);
+    assert!(!st.settings.frosted_glass);
+    assert!(!st.settings.npu_upscale);
+    assert_eq!(st.settings.player_upscaler, "none");
+    assert_eq!(st.settings.player_smooth, 0);
+    for lack in [
+        Lacks::Translation,
+        Lacks::PageSharpening,
+        Lacks::QualcommChip,
+        Lacks::PhoneVideoShaders,
+        Lacks::SmoothMotion,
+        Lacks::ModernLook,
+        Lacks::VideoUpscaling,
+    ] {
+        assert!(st.platform_lacks.contains(&lack), "missing {lack:?}");
+    }
+
+    // Settings hub omits Translation.
+    assert!(!st.hub_sections().contains(&SettingsSection::Translation));
+    // More page omits Translation queue and the Modern look promo banner.
+    assert!(st.more_infos().iter().all(|i| i.title != "Translation queue"));
+    st.settings.new_look_note_seen = false;
+    st.screen = Screen::Main(MainTab::More);
+    assert!(!st.new_look_note_shown());
+    st.screen = Screen::SettingsSub(SettingsSection::Appearance);
+    // Appearance omits the Modern/Classic Look cards (`look_rows_shown()` is false).
+    assert!(!st.look_rows_shown());
+    // Player section omits "Video upscaling".
+    assert!(st.settings_rows(SettingsSection::Player).iter().all(|(name, ..)| name != "Video upscaling"));
+    // Reader section omits sharpening / NPU upscaler rows.
+    assert!(st.settings_rows(SettingsSection::Reader).iter().all(|(name, ..)| !name.contains("Sharpen")));
+    // Look sub-panel omits "Upscaler".
+    let (_pdb, mut pst) = super::player_tests::playing_state();
+    pst.enable_lite_mode();
+    pst.player.as_mut().unwrap().panel = PlayerPanel::Look;
+    assert!(pst.player_panel_items().iter().all(|(name, ..)| name != "Upscaler"));
+}

@@ -289,7 +289,7 @@ fn modals_stay_inside_safe_areas_on_every_shape() {
                 }
                 if let Some((_k, mut r)) = st.modal_shape() {
                     let ctx = format!("{} {:?} {:?}", s.name, look, kind);
-                    let window_centred = matches!(kind, ModalKind::History | ModalKind::AddonQuestion | ModalKind::AddonSource | ModalKind::Notice | ModalKind::ExtRemove | ModalKind::TrackQuestion);
+                    let window_centred = matches!(kind, ModalKind::History | ModalKind::AddonQuestion | ModalKind::AddonSource | ModalKind::Notice | ModalKind::ExtRemove | ModalKind::TrackQuestion | ModalKind::LanQr);
                     if window_centred {
                         r.x += st.frame_shift();
                         let eps = 0.5;
@@ -319,7 +319,7 @@ fn check_step2_shapes<'a>(shapes: impl Iterator<Item = &'a Shape>) -> Vec<String
             // 1. Player failure card & slow-source card (with OSD controls visible)
             for (tag, err_text) in [
                 ("player-error", "This computer's video player can't show this video's format."),
-                ("player-slow", crate::player::STALL_TEXT),
+                ("player-slow", "The site stopped answering this video"),
             ] {
                 let (_db, mut st) = modal_sample(ModalKind::Versions, setup);
                 st.jump_open = false;

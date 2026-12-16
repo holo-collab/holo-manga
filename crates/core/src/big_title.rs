@@ -269,9 +269,9 @@ impl AppState {
         let sub = self.title_row_subs().get(i).cloned().unwrap_or_default();
         let downloading = {
             let mut w = String::new();
-            self.chapter_status(c).write_words_if_download(&mut w);
+            self.chapter_status(c).write_words_if_download_tr(self, &mut w);
             if matches!(self.chapter_status(c), RowStatus::Sharpening) {
-                RowStatus::Sharpening.write_words(&mut w);
+                RowStatus::Sharpening.write_words_tr(self, &mut w);
             }
             w
         };
@@ -541,25 +541,25 @@ impl AppState {
     pub(crate) fn bs_title_hints(&self) -> Vec<(PadButton, &'static str)> {
         let anime = self.bs_title_anime();
         match self.title_body() {
-            TitleBody::Loading => return vec![(PadButton::B, "Back"), (PadButton::Menu, "Menu")],
-            TitleBody::Failed => return vec![(PadButton::A, "Retry"), (PadButton::B, "Back"), (PadButton::Menu, "Menu")],
+            TitleBody::Loading => return vec![(PadButton::B, self.tr("Back")), (PadButton::Menu, self.tr("Menu"))],
+            TitleBody::Failed => return vec![(PadButton::A, self.tr("Retry")), (PadButton::B, self.tr("Back")), (PadButton::Menu, self.tr("Menu"))],
             TitleBody::Content => {}
         }
         let on_row = self.big.focus.is_some_and(|id| id < PRIMARY_ID);
         let a = match self.big.focus {
-            Some(LIBRARY_ID) => if self.detail_manga.as_ref().is_some_and(|m| m.in_library) { "Remove" } else { "Add to library" },
-            Some(id) if id < PRIMARY_ID => "Open",
-            _ => if anime { "Play" } else { "Read" },
+            Some(LIBRARY_ID) => if self.detail_manga.as_ref().is_some_and(|m| m.in_library) { self.tr("Remove") } else { self.tr("Add to library") },
+            Some(id) if id < PRIMARY_ID => self.tr("Open"),
+            _ => if anime { self.tr("Play") } else { self.tr("Read") },
         };
-        let mut v = vec![(PadButton::A, a), (PadButton::B, "Back")];
+        let mut v = vec![(PadButton::A, a), (PadButton::B, self.tr("Back"))];
         if on_row {
-            v.push((PadButton::X, if anime { "Mark watched" } else { "Mark read" }));
+            v.push((PadButton::X, if anime { self.tr("Mark watched") } else { self.tr("Mark read") }));
         }
         if self.bs_title_empty_words().is_some() {
-            v.push((PadButton::X, "Check again"));
+            v.push((PadButton::X, self.tr("Check again")));
         }
-        v.push((PadButton::Y, "Options"));
-        v.push((PadButton::Menu, "Menu"));
+        v.push((PadButton::Y, self.tr("Options")));
+        v.push((PadButton::Menu, self.tr("Menu")));
         v
     }
 

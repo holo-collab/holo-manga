@@ -22,6 +22,8 @@ pub struct Prompt {
     /// Shown under the title in red: why the last try didn't work.
     pub error: String,
     /// A password question asked in steps: the step titles, and the answers so far.
+    mismatch: &'static str,
+    password_hint: &'static str,
     steps: Vec<&'static str>,
     answers: Vec<String>,
     /// Ctrl+A: the next paste, letter or Backspace replaces the whole text.
@@ -220,7 +222,7 @@ impl Prompt {
     }
 
     pub fn dialog(kind: i32, title: String, hint: String, initial: String) -> Prompt {
-        Prompt { kind, title, hint, text: initial, focused: true, inline: None, secret: false, error: String::new(), steps: Vec::new(), answers: Vec::new(), all_selected: false, from_end: 0, preedit: String::new(), sign_in: None }
+        Prompt { kind, title, hint, text: initial, focused: true, inline: None, secret: false, error: String::new(), mismatch: "The two passwords didn't match. Try again.", password_hint: "Password", steps: Vec::new(), answers: Vec::new(), all_selected: false, from_end: 0, preedit: String::new(), sign_in: None }
     }
 
     /// Wipes what was typed, in place. Runs when the dialog goes.
@@ -240,6 +242,11 @@ impl Prompt {
         p
     }
 
+    pub fn with_password_hint(mut self, hint: &'static str) -> Self {
+        self.password_hint = hint;
+        self
+    }
+
     /// A password site's sign-in: the site's name as the title, the name first (shown), then the
     /// password (dots). `error` is the red line of a wrong try, or empty.
     pub fn sign_in(kind: i32, tracker: i32, name: &str, user_hint: &str, error: &str) -> Prompt {
@@ -250,16 +257,22 @@ impl Prompt {
     }
 
     /// The private library's password questions: 1 choose one, 2 unlock, 3 change it.
+    #[cfg(test)]
     pub fn password(kind: i32, error: &str) -> Prompt {
+        Self::password_for(&AppState::new(1.0), kind, error)
+    }
+
+    pub fn password_for(st: &AppState, kind: i32, error: &str) -> Prompt {
         let steps = match kind {
-            1 => vec!["Choose a password for your private library", "Type the same password again"],
-            3 => vec!["Your current password", "Your new password", "Type the new password again"],
-            _ => vec!["Private library password"],
+            1 => vec![st.tr("Choose a password for your private library"), st.tr("Type the same password again")],
+            3 => vec![st.tr("Your current password"), st.tr("Your new password"), st.tr("Type the new password again")],
+            _ => vec![st.tr("Private library password")],
         };
-        let mut p = Prompt::dialog(kind, String::new(), "Password".into(), String::new());
+        let mut p = Prompt::dialog(kind, String::new(), st.tr("Password").into(), String::new());
         p.secret = true;
         p.error = error.to_string();
         p.title = steps[0].to_string();
+        p.mismatch = st.tr("The two passwords didn't match. Try again.");
         p.steps = steps;
         p
     }
@@ -275,7 +288,7 @@ impl Prompt {
             }
             if self.answers.is_empty() {
                 self.answers.push(text);
-                self.hint = "Password".into();
+                self.hint = self.password_hint.into();
                 self.secret = true;
                 self.error.clear();
                 return None;
@@ -297,7 +310,7 @@ impl Prompt {
         // The last two answers of "choose" and "change" are the new password, twice.
         if self.steps.len() > 1 && a[a.len() - 1] != a[a.len() - 2] {
             self.title = self.steps[0].to_string();
-            self.error = "The two passwords didn't match. Try again.".into();
+            self.error = self.mismatch.into();
             return None;
         }
         let (p1, p2) = match self.kind {
@@ -472,7 +485,7 @@ impl Prompt {
                 if let Some((ok, cancel)) = self.buttons(st) {
                     let note = "Enter · Esc";
                     r.text(gl, batch, note, b.x + pad, ok.y + ok.h / 2.0 + r.ascent(12.0 * d) * 0.4, 12.0 * d, cancel.x - b.x - pad, Rgba::hex(MUTED), Weight::Regular);
-                    for (rect, label, fill) in [(cancel, "Cancel", None), (ok, "OK", Some(ACCENT))] {
+                    for (rect, label, fill) in [(cancel, st.tr("Cancel"), None), (ok, st.tr("OK"), Some(ACCENT))] {
                         match fill {
                             Some(c) => batch.rect(rect, Rgba::hex(c), 4.0 * d),
                             None => batch.outline(rect, Rgba::hex(0x3A3A3A), 4.0 * d, 1.0 * d),

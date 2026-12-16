@@ -16,6 +16,8 @@ pub fn handled(cmd: &AppCmd) -> bool {
             | FetchSourceFilters { .. }
             | FetchMigrateMatch { .. }
             | FetchGlobalSearch { .. }
+            | CancelGlobalSearch
+            | CancelReaderPages
             | FetchMangaDetails { .. }
             | FetchChapters { .. }
             | FetchPageList { .. }
@@ -28,6 +30,7 @@ pub fn handled(cmd: &AppCmd) -> bool {
             | ClearAllDownloads
             | FetchPageImage { .. }
             | FetchCoverImage { .. }
+            | SavePageImage { .. }
             | ClearCoverCache
             | FetchRepoIndex { .. }
             | InstallExtension { .. }
@@ -53,6 +56,7 @@ pub fn handled(cmd: &AppCmd) -> bool {
             | CopyToClipboard { .. }
             | OpenInBrowser { .. }
             | OpenWebView { .. }
+            | ScanQrCode
             | PickLocalFolder
             | PickBackupToCreate { .. }
             | PickBackupToRestore { .. }
@@ -94,6 +98,7 @@ pub fn handled(cmd: &AppCmd) -> bool {
             // Tracking (tracking.rs) and translation (translator.rs).
             | Tracking(_)
             | ScheduleTrackingJob { .. }
+            | Sync(_)
             | SetTranslateKey { .. }
             | CheckTranslateProvider
             | ListTranslateModels

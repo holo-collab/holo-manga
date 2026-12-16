@@ -89,7 +89,7 @@ fn the_list_has_the_switches_the_pages_and_the_sections_in_order() {
         let items: Vec<MoreItem> = rows.iter().map(|r| r.item).collect();
         use MoreItem::*;
         use MoreRow::*;
-        let mut want = vec![Switch(DownloadedOnly), Switch(Incognito), Page(PrivateLibrary), Page(Categories), Page(SwitchSources), Page(Downloads), Page(Addons), Page(Translations)];
+        let mut want = vec![Switch(DownloadedOnly), Switch(Incognito), Page(PrivateLibrary), Page(Statistics), Page(Categories), Page(SwitchSources), Page(Downloads), Page(Addons), Page(Translations)];
         want.extend(WIDE_SECTIONS.iter().map(|s| Section(*s)));
         assert_eq!(items, want, "{w}x{h}: switches, pages including Switch sources, then settings sections");
         assert_eq!(WIDE_SECTIONS.len(), 9);
@@ -108,7 +108,7 @@ fn the_list_has_the_switches_the_pages_and_the_sections_in_order() {
             }
         }
         assert_eq!(rows.iter().filter(|r| r.group == 0).count(), 2);
-        assert_eq!(rows.iter().filter(|r| r.group == 1).count(), 6);
+        assert_eq!(rows.iter().filter(|r| r.group == 1).count(), 7);
         assert_eq!(rows.iter().filter(|r| r.group == 2).count(), 9);
         if h >= 1300.0 {
             let last = rows.last().unwrap().rect;

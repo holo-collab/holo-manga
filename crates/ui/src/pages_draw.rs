@@ -137,7 +137,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     st.updates_note();
     let note = std::mem::take(&mut st.updates_note_cache.2);
     let (mut key, mut line) = (std::mem::take(&mut st.key_buf), std::mem::take(&mut st.note_buf));
-    let (see_why, aem) = ("See why", pal.px(Role::Meta, d));
+    let (see_why, aem) = (st.tr("See why"), pal.px(Role::Meta, d));
     let see_why_w = st.cached_text_w(see_why, aem, || r.measure(see_why, aem, 200.0 * d, pal.weight(Role::Meta)));
     let mut next_group = groups.iter().flat_map(|(_, g)| g.iter());
     let mut first_in_day = true;
@@ -159,8 +159,9 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                         glass::draw_note(gl, r, batch, pal, d, left, y, cw, &note, Some(draw_clock));
                     } else {
                         line.clear();
-                        let head = note.strip_suffix(" · pull down to check now").unwrap_or(&note);
-                        let _ = write!(line, "{head} · pull to check");
+                        let suffix = format!(" · {}", st.tr("pull down to check now"));
+                        let head = note.strip_suffix(&suffix).unwrap_or(&note);
+                        let _ = write!(line, "{head} · {}", st.tr("pull to check"));
                         if r.measure(&line, em, 4000.0 * d, pal.weight(Role::Footer)) > room {
                             line.clear();
                             line.push_str(head);
@@ -332,7 +333,7 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
 pub(crate) fn draw_pickups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, d: f32, cull: f32, bottom: f32) {
     let Some(layout) = st.history_pickup_layout() else { return };
     if layout.label.y + layout.label.h >= cull && layout.label.y <= bottom {
-        crate::parts::draw_section_label_box(gl, r, batch, pal, d, layout.label.x - gp::SIDE_DP * d, layout.label.y, layout.label.w, "Pick up where you left off");
+        crate::parts::draw_section_label_box(gl, r, batch, pal, d, layout.label.x - gp::SIDE_DP * d, layout.label.y, layout.label.w, st.tr("Pick up where you left off"));
     }
     let mut key = std::mem::take(&mut st.key_buf);
     for c in &layout.cards {
@@ -347,7 +348,7 @@ pub(crate) fn draw_pickups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
         let (tem, dem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
         r.text(gl, batch, &item.title, c.text_x, label_baseline(c.card.y + 12.0 * d, 22.0 * d, tem), tem, c.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         r.text(gl, batch, &item.label, c.text_x, label_baseline(c.card.y + 34.0 * d, 18.0 * d, dem), dem, c.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-        crate::parts::draw_button(gl, r, batch, pal, d, c.button, "Continue", manga_core::ui::ui_parts::ButtonKind::Primary, false);
+        crate::parts::draw_button(gl, r, batch, pal, d, c.button, st.tr("Continue"), manga_core::ui::ui_parts::ButtonKind::Primary, false);
         if missing {
             let (sid, url) = (item.manga.source_id, item.manga.thumbnail_url.clone());
             st.request_cover_if_needed(sid, &key, &url);
@@ -408,12 +409,12 @@ pub(crate) fn draw_alert_with(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
         // here, both actions remove something). Drawn flat: a lens inside the alert would show
         // the page behind it.
         if let Some(cancel) = cancel {
-            crate::parts::draw_secondary_button(gl, r, batch, pal, d, cancel, "Cancel");
+            crate::parts::draw_secondary_button(gl, r, batch, pal, d, cancel, st.tr("Cancel"));
         }
         crate::grow::flat_lenses(|| crate::parts::draw_button(gl, r, batch, pal, d, go, go_label, ButtonKind::Primary, danger));
     } else {
         if let Some(cancel) = cancel {
-            crate::parts::draw_button(gl, r, batch, pal, d, cancel, "Cancel", ButtonKind::Quiet, false);
+            crate::parts::draw_button(gl, r, batch, pal, d, cancel, st.tr("Cancel"), ButtonKind::Quiet, false);
         }
         crate::parts::draw_button(gl, r, batch, pal, d, go, go_label, ButtonKind::Quiet, danger);
     }
@@ -443,6 +444,107 @@ pub(crate) fn draw_history_dialog(gl: &manga_platform::Gl, r: &mut Renderer, bat
     draw_alert_with(gl, r, batch, st, b, Some(buttons[0]), buttons[1], &dlg.title, &dlg.text, &dlg.go, 4, danger);
 }
 
+/// Normal-mode modal dialog displaying the Wi-Fi LAN QR pairing code, manual PIN fallback, and live status.
+pub(crate) fn draw_lan_qr_modal(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    use manga_core::ui::LanQrPhase;
+    use manga_core::ui::ui_parts::ButtonKind;
+    let Some((b, qr_box, btn)) = st.lan_qr_rects() else { return };
+    let Some(q) = st.lan_qr.as_ref() else { return };
+    let pal = palette(st);
+    let d = st.density;
+    let (x0, ww) = st.question_window();
+    glass::draw_scrim(batch, pal, Rect::new(x0, 0.0, ww, st.height));
+    if pal.round {
+        crate::parts::draw_dialog_frame(batch, pal, d, b, control_glass(st), bg(st));
+    } else {
+        batch.rect(b, Rgba::hex(pal.menu), 0.0);
+        batch.outline(b, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);
+    }
+
+    let pad = gp::DIALOG_PAD_DP * d;
+    let room = (b.w - 2.0 * pad).max(40.0);
+    let tem = pal.px(Role::Heading, d);
+    let title = st.tr("Import (show QR and code)");
+    let tw = r.measure(title, tem, room, pal.weight(Role::Heading)).min(room);
+    r.text(
+        gl,
+        batch,
+        title,
+        b.x + (b.w - tw) * 0.5,
+        label_baseline(b.y + gp::DIALOG_TOP_DP * d, 24.0 * d, tem),
+        tem,
+        room,
+        Rgba::hex(pal.text),
+        pal.weight(Role::Heading),
+    );
+
+    if q.qr_size > 0 && q.qr_modules.len() >= q.qr_size * q.qr_size {
+        crate::big_parts_draw::draw_qr_matrix(batch, qr_box, q.qr_size, &q.qr_modules);
+    } else {
+        batch.rect(qr_box, Rgba::hex(0x222222), 0.0);
+        batch.outline(qr_box, Rgba::hex(pal.accent).with_alpha(0.5), 0.0, d);
+    }
+
+    let info_top = qr_box.y + qr_box.h + 10.0 * d;
+    let sub_ink = if pal.round { Rgba::hex(pal.sub) } else { glass::glass_ink(pal, false) };
+    let status_txt: String = match &q.phase {
+        LanQrPhase::Starting => st.tr("Starting local pairing server...").into(),
+        LanQrPhase::Waiting => st.tr("Use Export with QR or Export with Code on the same Wi-Fi").into(),
+        LanQrPhase::Done { titles, history, .. } => format!("Imported {titles} titles · {history} history"),
+        LanQrPhase::Error(e) => e.clone(),
+    };
+    let bem = pal.px(Role::Body, d);
+    let lines = crate::draw_ui::wrap_lines(r, &status_txt, bem, room, 2, pal.weight(Role::Body));
+    for (i, line) in lines.iter().enumerate() {
+        let lw = r.measure(line, bem, room, pal.weight(Role::Body)).min(room);
+        let ly = info_top + i as f32 * 18.0 * d;
+        if ly + 16.0 * d <= btn.y - 24.0 * d {
+            r.text(
+                gl,
+                batch,
+                line,
+                b.x + (b.w - lw) * 0.5,
+                label_baseline(ly, 18.0 * d, bem),
+                bem,
+                room,
+                sub_ink,
+                pal.weight(Role::Body),
+            );
+        }
+    }
+
+    if !q.manual_code.is_empty() {
+        let mut cem = pal.px(Role::RowTitle, d);
+        let raw_w = r.measure(&q.manual_code, cem, f32::MAX, pal.weight(Role::RowTitle));
+        if raw_w > room && raw_w > 1.0 {
+            cem = (cem * (room / raw_w)).max(11.0 * d);
+        }
+        let cw = r.measure(&q.manual_code, cem, room, pal.weight(Role::RowTitle)).min(room);
+        let cy = (btn.y - 30.0 * d).max(info_top + 20.0 * d);
+        r.text(
+            gl,
+            batch,
+            &q.manual_code,
+            b.x + (b.w - cw) * 0.5,
+            label_baseline(cy, 22.0 * d, cem),
+            cem,
+            room,
+            Rgba::hex(pal.accent),
+            pal.weight(Role::RowTitle),
+        );
+    }
+
+    let btn_label = match &q.phase {
+        LanQrPhase::Done { .. } => st.tr("Open Library"),
+        _ => st.tr("Cancel"),
+    };
+    if pal.round {
+        crate::parts::draw_secondary_button(gl, r, batch, pal, d, btn, btn_label);
+    } else {
+        crate::parts::draw_button(gl, r, batch, pal, d, btn, btn_label, ButtonKind::Quiet, false);
+    }
+}
+
 // ---- the message pill ----
 
 /// Every message in Modern with Frosted glass on, and the Message board's Undo: one glass pill,
@@ -468,7 +570,7 @@ pub(crate) fn draw_message_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch
     // The words are measured once for this message; the pill's size comes from them.
     let key = st.message_words_key_now();
     if st.message_text.get().0 != key {
-        let label = act.map_or("", |a| a.label());
+        let label = act.map_or("", |a| st.tr(a.label()));
         let t = r.measure(msg, em, 600.0 * d, pal.weight(Role::Chip));
         let a = if label.is_empty() { 0.0 } else { r.measure(label, em, 200.0 * d, pal.weight(Role::Button)) };
         st.set_message_words_w(key, t, a);
@@ -479,7 +581,7 @@ pub(crate) fn draw_message_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch
         st.set_message_lines(key, lines.len());
     }
     let Some((pill, action)) = st.toast_pill_rects() else { return false };
-    glass::draw_message_pill_lines(gl, r, batch, pal, d, pill, action, &lines, act.map_or("", |a| a.label()), 0.0, pal.round, fill, under);
+    glass::draw_message_pill_lines(gl, r, batch, pal, d, pill, action, &lines, act.map_or("", |a| st.tr(a.label())), 0.0, pal.round, fill, under);
     true
 }
 

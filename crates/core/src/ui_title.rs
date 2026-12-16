@@ -109,6 +109,25 @@ impl RowStatus {
         }
     }
 
+    pub fn write_words_tr(self, st: &AppState, out: &mut String) {
+        match self {
+            RowStatus::DidntFinish => out.push_str(st.tr("Didn't finish")),
+            RowStatus::Downloading(p) => out.push_str(&crate::i18n::interpolate(st.tr("Downloading {p}%"), &[("p", &p.to_string())])),
+            RowStatus::Waiting => out.push_str(st.tr("Waiting")),
+            RowStatus::Sharpening => out.push_str(st.tr("Sharpening…")),
+            RowStatus::Page(p) => out.push_str(&crate::i18n::interpolate(st.tr("Page {n}"), &[("n", &p.to_string())])),
+            RowStatus::Read => out.push_str(st.tr("Read")),
+            RowStatus::Watched => out.push_str(st.tr("Watched")),
+            RowStatus::None => {}
+        }
+    }
+
+    pub fn write_words_if_download_tr(self, st: &AppState, out: &mut String) {
+        if matches!(self, RowStatus::DidntFinish | RowStatus::Downloading(_) | RowStatus::Waiting) {
+            self.write_words_tr(st, out);
+        }
+    }
+
     pub fn words(self) -> String {
         let mut s = String::new();
         self.write_words(&mut s);
@@ -310,7 +329,7 @@ impl AppState {
         if self.desk_title() {
             DESK_DESC_FOLDED_LINES
         } else if self.title_two_pane() {
-            self.wide_desc_folded_lines()
+            self.wide_desc_folded_lines(&self.title_rows_view())
         } else {
             TITLE_DESC_FOLDED_LINES
         }
@@ -630,25 +649,29 @@ impl AppState {
 
     /// The page, laid out for the current scroll.
     pub fn title_flow(&self) -> TitleFlow {
+        self.title_flow_with(&self.title_rows_view())
+    }
+
+    /// The page, laid out for the current scroll from a chapter view already computed this frame.
+    pub fn title_flow_with(&self, view: &TitleRows) -> TitleFlow {
         if self.desk_title() {
-            return self.desk_title_flow();
+            return self.desk_title_flow_with(view);
         }
         if self.title_two_pane() {
-            return self.wide_title_layout().0;
+            return self.wide_title_layout_at_with(self.title_left_scroll(), view).0;
         }
         let d = self.density;
         let x0 = gp::SIDE_DP * d;
         let w = (self.width - 2.0 * x0).max(1.0);
         let top = self.header_bottom() - HEADER_REST_DP * d - self.scroll_y;
         if self.selecting_chapters() {
-            return self.title_picking_flow(top);
+            return self.title_picking_flow_with(top, view.rows.len());
         }
         let cover = Rect::new(x0, top + TOP_GAP_DP * d, TITLE_COVER_W_DP * d, TITLE_COVER_H_DP * d);
         let nx = cover.x + cover.w + 16.0 * d;
         let name = Rect::new(nx, cover.y, (self.width - x0 - nx).max(1.0), TITLE_NAME_MAX_LINES as f32 * TITLE_NAME_LINE_DP * d);
         let mut y = cover.y + cover.h + 16.0 * d;
         let (mut main, mut note) = (None, None);
-        let view = self.title_rows_view();
         if view.up_to_date {
             note = Some(Rect::new(x0, y, w, gp::BTN_MAIN_DP * d));
             y += gp::BTN_MAIN_DP * d + 12.0 * d;
@@ -694,12 +717,11 @@ impl AppState {
 
     /// A computer's title page: the left column (cover, name, the buttons) stays put, the right
     /// (description, "142 chapters", the rows) scrolls. The board's DeskTitle.
-    fn desk_title_flow(&self) -> TitleFlow {
+    fn desk_title_flow_with(&self, view: &TitleRows) -> TitleFlow {
         let d = self.density;
         let x0 = gp::SIDE_DP * d;
         let ytop = self.header_bottom() + gp::PAGE_TOP_DP * d;
         let lw = DESK_LEFT_DP * d;
-        let view = self.title_rows_view();
         // The left column: the cover, the name, author and status, then Continue (or the note) and
         // the buttons. The cover gives way when the window is too short to show all of them.
         let left = |cover_h: f32| {
@@ -787,7 +809,8 @@ impl AppState {
     /// The most the left pane scrolls: what is below the screen's foot.
     pub fn title_left_max(&self) -> f32 {
         let view = (self.page_bottom() - self.header_bottom()).max(1.0);
-        (self.wide_title_layout_at(0.0).1 - view).max(0.0)
+        let rows = self.title_rows_view();
+        (self.wide_title_layout_at_with(0.0, &rows).1 - view).max(0.0)
     }
 
     /// Scrolls the left pane by `dy` (a finger moving down is positive), within its range.
@@ -806,16 +829,8 @@ impl AppState {
         x < gp::SIDE_DP * self.density + lw + gap * 0.5
     }
 
-    fn wide_title_layout(&self) -> (TitleFlow, f32) {
-        self.wide_title_layout_at(self.title_left_scroll())
-    }
-
-    /// The flow with the left pane scrolled by `left_scroll`, and the left pane's height (from
-    /// the header's bottom, with its end margin).
-    /// The left pane's head with the pane scrolled by `left_scroll`: cover, name, the main
-    /// button or the up-to-date note, the library and download buttons, and where they end.
     #[allow(clippy::type_complexity)]
-    fn wide_left_head(&self, left_scroll: f32) -> (Rect, Rect, Option<Rect>, Option<Rect>, Rect, Rect, (Rect, bool), f32) {
+    fn wide_left_head_with(&self, left_scroll: f32, view: &TitleRows) -> (Rect, Rect, Option<Rect>, Option<Rect>, Rect, Rect, (Rect, bool), f32) {
         let d = self.density;
         let x0 = gp::SIDE_DP * d;
         let (lw, _) = self.title_pane_split();
@@ -828,7 +843,6 @@ impl AppState {
         let meta_end = name.y + self.title_name_lines() as f32 * TITLE_NAME_LINE_DP * d + 7.0 * d + 2.0 * gp::ROW_DESC_LINE_DP * d;
         let mut y = meta_end + 16.0 * d;
         let (mut main, mut note) = (None, None);
-        let view = self.title_rows_view();
         if view.up_to_date {
             note = Some(Rect::new(x0, y, lw, gp::BTN_MAIN_DP * d));
             y += gp::BTN_MAIN_DP * d + 12.0 * d;
@@ -841,27 +855,23 @@ impl AppState {
         (cover, name, main, note, b.library, b.download, (b.tracking, b.short), b.bottom)
     }
 
-    /// The folded description in the two-pane page: as many lines as fit between the buttons
-    /// and the pane's foot with the tags under them (never fewer than a phone shows), so the
-    /// room under the buttons is used instead of left empty.
-    fn wide_desc_folded_lines(&self) -> usize {
+    fn wide_desc_folded_lines(&self, view: &TitleRows) -> usize {
         let d = self.density;
-        let end = self.wide_left_head(0.0).7;
+        let end = self.wide_left_head_with(0.0, view).7;
         let tags = if self.title_has_genre() { 12.0 * d + self.title_genre_layout().map_or(1, |l| l.shown(false).2) as f32 * GENRE_ROW_DP * d - 8.0 * d } else { 0.0 };
         let foot = self.page_bottom() - (HEADER_REST_DP + gp::SIDE_DP) * d;
         let fit = ((foot - end - 16.0 * d - tags) / (TITLE_DESC_LINE_DP * d)).floor().max(0.0) as usize;
         fit.clamp(TITLE_DESC_FOLDED_LINES, TITLE_DESC_MAX_LINES)
     }
 
-    fn wide_title_layout_at(&self, left_scroll: f32) -> (TitleFlow, f32) {
+    fn wide_title_layout_at_with(&self, left_scroll: f32, view: &TitleRows) -> (TitleFlow, f32) {
         let d = self.density;
         let x0 = gp::SIDE_DP * d;
         let (lw, gap) = self.title_pane_split();
         let hb = self.header_bottom();
         let ytop = hb - HEADER_REST_DP * d + TOP_GAP_DP * d;
-        let (cover, name, main, note, library, download, (tracking, tracking_short), mut y) = self.wide_left_head(left_scroll);
-        let view = self.title_rows_view();
-        let folded = self.wide_desc_folded_lines();
+        let (cover, name, main, note, library, download, (tracking, tracking_short), mut y) = self.wide_left_head_with(left_scroll, view);
+        let folded = self.wide_desc_folded_lines(view);
         let total = self.title_desc_total_lines();
         let folds = total > folded;
         let mut desc = None;
@@ -901,14 +911,14 @@ impl AppState {
 
     /// While chapters are picked the hero is gone: the name as a plain line, the count, the
     /// rows (the Selection board).
-    fn title_picking_flow(&self, top: f32) -> TitleFlow {
+    fn title_picking_flow_with(&self, top: f32, row_count: usize) -> TitleFlow {
         let d = self.density;
         let x0 = gp::SIDE_DP * d;
         let w = (self.width - 2.0 * x0).max(1.0);
         let name = Rect::new(x0, top + TOP_GAP_DP * d, w, TITLE_NAME_LINE_DP * d);
         let label = Rect::new(gp::LABEL_X_DP * d, name.y + name.h + gp::LABEL_TOP_DP * d, (w - 32.0 * d).max(1.0), gp::LABEL_H_DP * d);
         let row_h = gp::ROW_MIN_TWO_DP * d;
-        let n = self.title_rows().len().max(1) as f32;
+        let n = row_count.max(1) as f32;
         let (cols, col_w) = self.chapter_cols_for(w);
         let card = Rect::new(x0, label.y + label.h + gp::LABEL_BOTTOM_DP * d, w, (n as usize).div_ceil(cols) as f32 * row_h);
         let content_h = card.y + card.h + self.scroll_y - self.header_bottom() + gp::SIDE_DP * d;
@@ -929,13 +939,21 @@ impl AppState {
         self.scroll_y = (self.scroll_y + (after - before)).max(0.0);
     }
 
+    /// Max scroll computed directly from an already laid-out flow.
+    pub fn title_max_scroll_from(&self, flow: &TitleFlow) -> f32 {
+        if self.title_body() != TitleBody::Content {
+            return 0.0;
+        }
+        let view = (self.page_bottom() - self.header_bottom()).max(1.0);
+        (flow.content_h - view).max(0.0)
+    }
+
     /// The most the page scrolls: the last row ends above the tab bar.
     pub fn title_max_scroll(&self) -> f32 {
         if self.title_body() != TitleBody::Content {
             return 0.0;
         }
-        let view = (self.page_bottom() - self.header_bottom()).max(1.0);
-        (self.title_flow().content_h - view).max(0.0)
+        self.title_max_scroll_from(&self.title_flow())
     }
 
     pub fn title_row_rect(&self, i: usize) -> Option<Rect> {
@@ -1380,22 +1398,24 @@ impl AppState {
     /// The five lines of the sheet, with their words and whether they can be used.
     pub fn dl_choices(&self) -> Vec<DlChoiceRow> {
         let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
-        let (one, many) = if anime { ("episode", "episodes") } else { ("chapter", "chapters") };
         let list = self.deduped_detail_chapters();
         let next = self.dl_targets(DlChoice::Next);
         let five = self.dl_targets(DlChoice::NextFive);
         let unread = self.dl_targets(DlChoice::AllUnread).len();
         let nothing_after = || match list.iter().find(|c| c.read) {
-            Some(c) => format!("Nothing after {}", c.name),
-            None => format!("No {many} yet"),
+            Some(c) => crate::i18n::interpolate(self.tr("Nothing after {name}"), &[("name", &c.name)]),
+            None => (if anime { self.tr("No episodes yet") } else { self.tr("No chapters yet") }).to_string(),
         };
-        let count = |n: usize| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
+        let count = |n: usize| {
+            let unit = if anime { self.tr("episodes") } else { self.tr("chapters") };
+            crate::i18n::interpolate(self.tr("{count} {unit}"), &[("count", &n.to_string()), ("unit", unit)])
+        };
         let row = |choice, title: String, sub: String, enabled| DlChoiceRow { choice, title, sub, enabled };
         vec![
-            row(DlChoice::Next, format!("Next {one}"), next.first().map_or_else(nothing_after, |c| c.name.clone()), !next.is_empty()),
+            row(DlChoice::Next, (if anime { self.tr("Next episode") } else { self.tr("Next chapter") }).to_string(), next.first().map_or_else(nothing_after, |c| c.name.clone()), !next.is_empty()),
             row(
                 DlChoice::NextFive,
-                format!("Next 5 {many}"),
+                (if anime { self.tr("Next 5 episodes") } else { self.tr("Next 5 chapters") }).to_string(),
                 match (five.first(), five.last()) {
                     (Some(a), Some(b)) if five.len() > 1 => range_words(&a.name, &b.name),
                     (Some(a), _) => a.name.clone(),
@@ -1403,9 +1423,9 @@ impl AppState {
                 },
                 !five.is_empty(),
             ),
-            row(DlChoice::AllUnread, if anime { "All unwatched".into() } else { "All unread".into() }, if unread == 0 { "Nothing unread".into() } else { count(unread) }, unread > 0),
-            row(DlChoice::All, format!("All {many}"), if list.is_empty() { format!("No {many} yet") } else { count(list.len()) }, !list.is_empty()),
-            row(DlChoice::Pick, format!("Pick {many}…"), String::new(), true),
+            row(DlChoice::AllUnread, (if anime { self.tr("All unwatched") } else { self.tr("All unread") }).into(), if unread == 0 { self.tr("Nothing unread").into() } else { count(unread) }, unread > 0),
+            row(DlChoice::All, (if anime { self.tr("All episodes") } else { self.tr("All chapters") }).into(), if list.is_empty() { (if anime { self.tr("No episodes yet") } else { self.tr("No chapters yet") }).into() } else { count(list.len()) }, !list.is_empty()),
+            row(DlChoice::Pick, (if anime { self.tr("Pick episodes…") } else { self.tr("Pick chapters…") }).into(), String::new(), true),
         ]
     }
 
@@ -1490,7 +1510,7 @@ impl AppState {
         }
         let targets = self.dl_targets(choice);
         if targets.is_empty() {
-            self.toast("Nothing to download");
+            self.toast(self.tr("Nothing to download"));
             return;
         }
         self.download_chapters(&targets);
@@ -1502,14 +1522,14 @@ impl AppState {
         let Some(m) = self.detail_manga.as_ref() else { return 0 };
         let anime = m.kind == 1;
         if m.source_id == LOCAL_SOURCE_ID {
-            self.toast("Local chapters are already on device");
+            self.toast(self.tr("Local chapters are already on device"));
             return 0;
         }
         if !Self::source_keeps_files(m.source_id) {
             return 0;
         }
         if !self.has_installed_source(m.source_id) {
-            self.toast("Extension not installed");
+            self.toast(self.tr("Extension not installed"));
             return 0;
         }
         let before = self.downloading_chapters.len();
@@ -1517,11 +1537,11 @@ impl AppState {
             self.queue_chapter_download(c);
         }
         let n = self.downloading_chapters.len().saturating_sub(before);
-        let unit = if anime { "episode" } else { "chapter" };
         if n == 0 {
-            self.toast("Already downloaded");
+            self.toast(self.tr("Already downloaded"));
         } else if n > 1 {
-            self.toast(format!("Downloading {n} {unit}s..."));
+            let tpl = if anime { self.tr("Downloading {n} episodes...") } else { self.tr("Downloading {n} chapters...") };
+            self.toast(crate::i18n::interpolate(tpl, &[("n", &n.to_string())]));
         }
         n
     }
@@ -1555,7 +1575,7 @@ impl AppState {
         let n = self.selected_count();
         let mut c = self.sel_words.borrow_mut();
         if c.0 != n || c.1.is_empty() {
-            *c = (n, Arc::from(format!("{n} selected")));
+            *c = (n, Arc::from(crate::i18n::interpolate(self.tr("{n} selected"), &[("n", &n.to_string())])));
         }
         c.1.clone()
     }
@@ -1616,7 +1636,7 @@ impl AppState {
         let ids: Vec<i64> = self.detail_chapters.iter().filter(|c| !c.read).map(|c| c.id).collect();
         let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
         if ids.is_empty() {
-            self.toast(if anime { "Everything is already watched" } else { "Everything is already read" });
+            self.toast(if anime { self.tr("Everything is already watched") } else { self.tr("Everything is already read") });
             return;
         }
         let _ = db.set_chapters_read(&ids, true);
@@ -1625,8 +1645,13 @@ impl AppState {
         }
         self.reload_library_after_marks(db);
         let n = ids.len();
-        let unit = if anime { "episode" } else { "chapter" };
-        self.toast(format!("Marked {n} {unit}{} {}", if n == 1 { "" } else { "s" }, if anime { "watched" } else { "read" }));
+        let msg = match (anime, n) {
+            (true, 1) => self.tr("Marked 1 episode watched").into(),
+            (false, 1) => self.tr("Marked 1 chapter read").into(),
+            (true, n) => crate::i18n::interpolate(self.tr("Marked {n} episodes watched"), &[("n", &n.to_string())]),
+            (false, n) => crate::i18n::interpolate(self.tr("Marked {n} chapters read"), &[("n", &n.to_string())]),
+        };
+        self.toast(msg);
     }
 
     /// Search every source for this title's name.

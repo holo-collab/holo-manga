@@ -60,7 +60,7 @@ fn items() -> impl Iterator<Item = (MoreItem, u8)> {
     [DownloadedOnly, Incognito]
         .into_iter()
         .map(|r| (MoreItem::Switch(r), 0))
-        .chain([PrivateLibrary, Categories, SwitchSources, Downloads, Addons, Translations].into_iter().map(|r| (MoreItem::Page(r), 1)))
+        .chain([PrivateLibrary, Statistics, Categories, SwitchSources, Downloads, Addons, Translations].into_iter().map(|r| (MoreItem::Page(r), 1)))
         .chain(WIDE_SECTIONS.into_iter().map(|s| (MoreItem::Section(s), 2)))
 }
 
@@ -94,6 +94,7 @@ impl AppState {
             Screen::Downloads => Some(MoreRow::Downloads),
             Screen::Addons => Some(MoreRow::Addons),
             Screen::Translations => Some(MoreRow::Translations),
+            Screen::Statistics | Screen::StatisticsList(_) => Some(MoreRow::Statistics),
             _ => None,
         }
     }
@@ -124,7 +125,7 @@ impl AppState {
     /// the More tab stays under it, so the list stays and Back is a section's Back. Opened
     /// from anywhere else it is pushed as always.
     pub(crate) fn open_in_more_col(&mut self, open: impl FnOnce(&mut Self)) {
-        let in_col = self.more_screen_in_col() || (self.more_two_col() && self.screen == Screen::SettingsSub(SettingsSection::AiService));
+        let in_col = self.more_screen_in_col() || (self.more_two_col() && matches!(self.screen, Screen::SettingsSub(SettingsSection::AiService | SettingsSection::DiySync | SettingsSection::LanTransfer)));
         open(self);
         if in_col && Self::more_page_row(&self.screen).is_some() && matches!(self.back_stack.first(), Some((Screen::Main(MainTab::More), _))) {
             self.back_stack.truncate(1);
@@ -135,7 +136,7 @@ impl AppState {
     /// Puts `next` (a section or one of the pages) in the right column in place of what is
     /// there, with the list staying: no page is pushed, the AI service form's step is dropped.
     pub(crate) fn more_show_in_col(&mut self, next: Screen) {
-        if self.screen == Screen::SettingsSub(SettingsSection::AiService) && matches!(self.back_stack.last(), Some((Screen::SettingsSub(_), _))) {
+        if matches!(self.screen, Screen::SettingsSub(SettingsSection::AiService | SettingsSection::DiySync | SettingsSection::LanTransfer)) && matches!(self.back_stack.last(), Some((Screen::SettingsSub(_), _))) {
             self.back_stack.pop();
         }
         if self.screen == next {
@@ -333,7 +334,7 @@ impl AppState {
             MoreRow::Incognito => {
                 self.settings.incognito_mode = !self.settings.incognito_mode;
                 let _ = db.save_settings(&self.settings);
-                self.toast(if self.settings.incognito_mode { "Incognito mode enabled (history paused)" } else { "Incognito mode disabled" });
+                self.toast(if self.settings.incognito_mode { self.tr("Incognito mode enabled (history paused)") } else { self.tr("Incognito mode disabled") });
             }
             MoreRow::PrivateLibrary => {
                 if self.private_unlocked {
@@ -352,6 +353,7 @@ impl AppState {
             MoreRow::Downloads => self.open_in_more_col(|st| st.open_downloads()),
             MoreRow::Addons => self.open_in_more_col(|st| st.open_addons()),
             MoreRow::Translations => self.open_in_more_col(|st| st.open_translations(db)),
+            MoreRow::Statistics => self.open_statistics(db),
             MoreRow::Settings => self.push_screen(Screen::Settings),
             MoreRow::About => self.push_screen(Screen::SettingsSub(SettingsSection::About)),
         }

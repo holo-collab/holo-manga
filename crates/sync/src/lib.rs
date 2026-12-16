@@ -1,0 +1,32 @@
+//! Optional zero-knowledge E2EE sync client (`holo-sync-client`) for Holo Manga.
+//! Supports both the Cloudflare Worker + D1 backend and the self-hosted Rust/Docker backend.
+
+pub mod crypto;
+pub mod http;
+pub mod lan;
+pub mod proto;
+pub mod store;
+pub mod worker;
+
+pub use crypto::{
+    VaultKeys, access_key_path, derive_vault_keys, open_delta_json, open_snapshot_json,
+    passphrase_path, read_secret, save_secret, seal_delta_json, seal_snapshot_json, secret_exists,
+};
+pub use http::{Transport, UreqTransport, config_ready};
+pub use lan::{
+    LanMode, LanReceiver, LanSessionInfo, LanSyncSettings, LanTarget, LanTransferPayload,
+    QrMatrix, local_lan_ipv4s, open_lan_payload, seal_lan_payload, send_lan_transfer,
+};
+pub use proto::{
+    Event, HealthResponseWire, Job, OutboxRow, PushDeltaWire, PushSnapshotWire, PushSyncRequest,
+    RemoteDeltaWire, RemoteSnapshotWire, SnapshotCategory, SnapshotChapter, SnapshotManga,
+    SnapshotPayload, SnapshotRepo, SnapshotSource, SnapshotTrack, SyncConfig, SyncOp,
+    SyncResponseWire, SyncSecret, SyncTombstone,
+};
+pub use store::{
+    ApplyReport, apply_remote, create_tables, enqueue_op, ensure_device_id, export_snapshot,
+    get_dirty_ops, get_head_seq, get_needs_snapshot, get_private_synced, get_snapshot_uploaded,
+    load_outbox, pending_outbox_count, reset_sync_cursor, set_dirty_ops, set_head_seq,
+    set_needs_snapshot, set_private_synced, set_snapshot_uploaded,
+};
+pub use worker::{Lazy, WorkerStateRef, handle_job};

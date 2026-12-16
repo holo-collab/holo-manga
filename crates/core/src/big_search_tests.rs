@@ -624,7 +624,7 @@ fn search_from_browse_allows_filtering_by_manga_anime_and_pinned_sources() {
         .collect();
     assert_eq!(asked, vec![21]);
 
-    // Toggle Pinned sources only (row 3) back on All: skips unpinned source 12.
+    // Toggle Pinned sources only (row 3) back on All: keeps already-fetched 21, fetches missing pinned 11, skips unpinned 12.
     st.big.search.kind = BigSearchKind::All;
     press(&mut st, &db, PadButton::Y);
     for _ in 0..3 {
@@ -641,7 +641,9 @@ fn search_from_browse_allows_filtering_by_manga_anime_and_pinned_sources() {
             _ => None,
         })
         .collect();
-    assert!(asked.contains(&11) && asked.contains(&21) && !asked.contains(&12), "pinned only: {asked:?}");
+    assert!(asked.contains(&11) && !asked.contains(&21) && !asked.contains(&12), "only missing pinned fetched: {asked:?}");
+    let shown: Vec<i64> = st.shown_search_groups(false).into_iter().map(|g| g.source_id).collect();
+    assert!(shown.contains(&11) && shown.contains(&21) && !shown.contains(&12), "shown pinned groups: {shown:?}");
 }
 
 #[test]

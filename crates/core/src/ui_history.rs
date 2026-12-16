@@ -50,6 +50,8 @@ pub enum Confirm {
     OpenAppRelease,
     /// Restart the app to launch a staged self-update.
     RestartApp,
+    /// Clear all recorded reading/watching statistics (synced via reset watermark).
+    ResetStatistics,
 }
 
 /// "Pick up where you left off": how many titles, and a card's size (dp): 12 in, a 52 by 78
@@ -131,15 +133,15 @@ impl AppState {
         // The glass page's first label is 16 under the switch, which ends 6 above the header's bottom.
         let mut y = self.page_top() - self.scroll_y + if glass { 10.0 * d } else { 0.0 };
         let mut out = Vec::with_capacity(self.history.len() + 8);
-        let mut last = String::new();
+        let mut last = None;
         let mut in_card = false;
         let mut in_line = 0usize;
         for (i, h) in self.history.iter().enumerate() {
             if !self.history_matches(h) {
                 continue;
             }
-            let label = day_label(h.last_read_ms, now, self.tz_offset_ms);
-            if label != last {
+            let day = (h.last_read_ms + self.tz_offset_ms).div_euclid(86_400_000);
+            if last != Some(day) {
                 if cols > 1 && !out.is_empty() {
                     // The day above ends: its unfinished line ends here, or its last full line's gap goes.
                     if in_line > 0 {
@@ -152,12 +154,12 @@ impl AppState {
                 if glass && !out.is_empty() {
                     y += gp::LABEL_TOP_DP * d;
                 }
-                out.push(HistCell { y, h: hdr_h, row: HistoryRow::Header(label.clone()), x: x0, w: inner_w });
+                out.push(HistCell { y, h: hdr_h, row: HistoryRow::Header(self.day_heading(h.last_read_ms, now)), x: x0, w: inner_w });
                 y += hdr_h;
                 if glass {
                     y += gp::LABEL_BOTTOM_DP * d;
                 }
-                last = label;
+                last = Some(day);
                 in_card = false;
             }
             if cols > 1 {
@@ -184,6 +186,7 @@ impl AppState {
     pub fn history_view(&mut self) -> std::sync::Arc<HistoryView> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.ui_language().hash(&mut h);
         (self.clock_ms as i64).div_euclid(60_000).hash(&mut h);
         (self.tz_offset_ms, self.density.to_bits(), self.glass_page(), self.width.to_bits(), self.history_columns().0).hash(&mut h);
         self.history_query.hash(&mut h);
@@ -519,7 +522,7 @@ impl AppState {
         }
         self.reload_history(db, self.kind());
         // The glass page says it short, as the Message board does; Classic names the chapter.
-        let msg = if self.glass_page() { "Removed from history".to_string() } else { format!("Removed {} from history", h.chapter_name) };
+        let msg = if self.glass_page() { self.tr("Removed from history").to_string() } else { format!("Removed {} from history", h.chapter_name) };
         self.toast_with(msg, ToastAction::UndoHistory);
         self.history_undo = Some(h);
     }
@@ -540,16 +543,15 @@ impl AppState {
         let n = db.count_history(Some(kind)).unwrap_or(0);
         if n == 0 {
             self.history_dialog = None;
-            self.toast("This history is already empty");
+            self.toast(self.tr("This history is already empty"));
             return;
         }
-        let side = if kind == 1 { "anime" } else { "manga" };
-        let entries = if n == 1 { "1 entry".to_string() } else { format!("{n} entries") };
+        let title = if kind == 1 { self.tr("Clear anime history?") } else { self.tr("Clear manga history?") };
         self.history_dialog = Some(HistoryDialog {
             count: n,
-            title: format!("Clear {side} history?"),
-            text: format!("This removes {entries}."),
-            go: "Clear".into(),
+            title: title.into(),
+            text: if n == 1 { self.tr("This removes 1 entry.").into() } else { self.tr("This removes {n} entries.").replace("{n}", &n.to_string()) },
+            go: self.tr("Clear").into(),
             ext_pkg: None,
             library_id: None,
             category_id: None,
@@ -563,9 +565,9 @@ impl AppState {
         let Some(m) = self.detail_manga.as_ref().filter(|m| m.in_library) else { return };
         self.history_dialog = Some(HistoryDialog {
             count: 0,
-            title: "Remove from library?".into(),
+            title: self.tr("Remove from library?").into(),
             text: m.title.clone(),
-            go: "Remove".into(),
+            go: self.tr("Remove").into(),
             ext_pkg: None,
             library_id: Some(m.id),
             category_id: None,
@@ -728,7 +730,7 @@ impl AppState {
             let _ = db.clear_history_of_kind(kind);
             self.reload_history(db, kind);
             self.scroll_y = 0.0;
-            self.toast(format!("Deleted {n} history entries"));
+            self.toast(self.tr("Deleted {n} history entries").replace("{n}", &n.to_string()));
             return;
         }
         self.history_dialog = None;

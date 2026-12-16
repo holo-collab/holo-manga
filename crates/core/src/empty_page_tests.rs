@@ -294,3 +294,60 @@ fn import_shortcut_only_appears_in_the_public_manga_library() {
         assert!(st.library_import_button(&e).is_none());
     }
 }
+
+#[test]
+fn source_search_with_no_results_shows_empty_page_and_clear_search_reloads_popular() {
+    let (db, mut st) = phone(Look::Modern, MainTab::Browse);
+    let src = SourceInfo { id: 5, name: "HentaiFox".into(), lang: "en".into(), ..Default::default() };
+    st.sources = vec![src.clone()];
+    st.open_source_search(src, "nonexistent_xyz".into());
+    st.cmds.clear();
+    st.on_source_feed_loaded(5, 1, Vec::new(), false, None, &db);
+
+    assert!(st.browse_error.is_none(), "in-source search empty is not a site error");
+    let p = st.source_empty_page().expect("empty search shows an empty state instead of blank");
+    assert_eq!(p.title, "No results");
+    assert_eq!(p.button.as_deref(), Some("Clear search"));
+    assert!(p.layout.icon.y >= st.header_bottom() + st.browse_bar_h(), "below the feed bar");
+
+    tap_rect(&mut st, &db, p.layout.open);
+    assert_eq!(st.browse_feed, BrowseFeed::Popular);
+    assert!(st.browse_query.is_empty());
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchSourceFeed { source_id: 5, feed: BrowseFeed::Popular, .. })));
+}
+
+#[test]
+fn filtered_source_browse_with_no_results_offers_reset_filters() {
+    let (db, mut st) = phone(Look::Modern, MainTab::Browse);
+    let src = SourceInfo { id: 5, name: "HentaiFox".into(), lang: "en".into(), ..Default::default() };
+    st.sources = vec![src.clone()];
+    st.open_source(src);
+    let def = vec![SourceFilter::Checkbox { name: "Only".into(), state: false }];
+    st.browse_filters_default = def.clone();
+    st.browse_filters = vec![SourceFilter::Checkbox { name: "Only".into(), state: true }];
+    st.browse_filters_applied = true;
+    st.set_browse_feed(BrowseFeed::Search, String::new());
+    st.cmds.clear();
+    st.on_source_feed_loaded(5, 1, Vec::new(), false, None, &db);
+
+    let p = st.source_empty_page().expect("filtered empty shows reset");
+    assert_eq!(p.title, "No results");
+    assert_eq!(p.button.as_deref(), Some("Reset filters"));
+
+    tap_rect(&mut st, &db, p.layout.open);
+    assert_eq!(st.browse_filters, def);
+    assert!(!st.browse_filters_applied);
+    assert_eq!(st.browse_feed, BrowseFeed::Popular);
+}
+
+#[test]
+fn unfiltered_popular_empty_keeps_site_error_note() {
+    let (db, mut st) = phone(Look::Modern, MainTab::Browse);
+    let src = SourceInfo { id: 5, name: "Example".into(), lang: "en".into(), ..Default::default() };
+    st.sources = vec![src.clone()];
+    st.open_source(src);
+    st.on_source_feed_loaded(5, 1, Vec::new(), false, None, &db);
+
+    assert!(st.browse_error.as_deref().is_some_and(|e| e.starts_with(EMPTY_ANSWER)));
+    assert!(st.source_empty_page().is_none());
+}

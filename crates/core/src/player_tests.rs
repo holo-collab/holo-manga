@@ -1501,19 +1501,17 @@ fn the_first_subtitle_is_a_full_one_in_the_language_not_a_forced_or_signs_only_o
 }
 
 #[test]
-fn a_video_that_never_arrives_says_the_source_is_slow_and_offers_a_retry() {
+fn a_video_that_is_slow_to_arrive_keeps_loading_without_a_complaint() {
     let (db, mut st, m) = anime_state();
     open_episode(&mut st, &db, &m, 0);
-    // The list of videos is asked for and nothing comes: the screen shows it is loading ...
+    // The list of videos is asked for and nothing comes for a long time: slow is not an error.
     assert!(st.player.as_ref().unwrap().loading);
-    assert!(!st.player_watch(10_000));
-    assert!(st.player.as_ref().unwrap().error.is_none(), "a short wait is only loading");
-    // ... and after a long wait it says so plainly, instead of spinning for ever.
-    assert!(st.player_watch(10_000 + crate::player::STALL_MS));
+    for t in [10_000, 40_000, 120_000, 600_000] {
+        st.tick_indicator(t);
+    }
     let p = st.player.as_ref().unwrap();
-    assert_eq!(p.error.as_deref(), Some(crate::player::STALL_TEXT));
-    assert!(!p.loading);
-    assert!(p.osd_visible, "the way back is already on screen beside the card, not behind a tap");
+    assert!(p.error.is_none(), "a slow source only keeps loading: {:?}", p.error);
+    assert!(p.loading, "the loading indicator stays");
 }
 
 #[test]
@@ -1534,21 +1532,13 @@ fn a_failed_video_shows_the_way_back_at_once() {
 }
 
 #[test]
-fn a_stream_that_stays_buffering_with_no_progress_gives_up_with_words_but_one_that_moves_does_not() {
+fn a_stream_that_stays_buffering_keeps_buffering_without_a_complaint() {
     let (db, mut st) = playing_state();
     st.on_playback_state(false, true, 60_000, 1_440_000, 1920, 1080, &db);
-    assert!(!st.player_watch(1_000));
-    // Buffering, but the picture moves on now and then: no complaint.
-    st.on_playback_state(false, true, 61_000, 1_440_000, 1920, 1080, &db);
-    assert!(!st.player_watch(1_000 + crate::player::STALL_MS - 1_000));
-    assert!(st.player.as_ref().unwrap().error.is_none());
-    // Nothing moves for the whole wait.
-    st.on_playback_state(false, true, 61_000, 1_440_000, 1920, 1080, &db);
-    assert!(st.player_watch(1_000 + 2 * crate::player::STALL_MS));
-    assert_eq!(st.player.as_ref().unwrap().error.as_deref(), Some(crate::player::STALL_TEXT));
-    // A stream that plays is never complained about.
-    let (db, mut st) = playing_state();
-    st.on_playback_state(true, false, 62_000, 1_440_000, 1920, 1080, &db);
-    assert!(!st.player_watch(1_000_000));
-    assert!(st.player.as_ref().unwrap().error.is_none());
+    for t in [1_000, 31_000, 90_000, 600_000] {
+        st.tick_indicator(t);
+    }
+    let p = st.player.as_ref().unwrap();
+    assert!(p.error.is_none(), "buffering for a long time is not an error: {:?}", p.error);
+    assert!(p.buffering, "still waiting for the stream");
 }

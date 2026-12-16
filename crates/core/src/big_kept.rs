@@ -273,10 +273,11 @@ impl AppState {
                 }
             }
             Screen::Extensions => {
-                if let Some(p) = self.repo_paste_rect() {
+                if let Some(p) = self.official_repo_rect() {
                     add(p, &mut out);
                 }
                 for i in 0..self.repos.len() {
+                    add(self.repo_edit_rect(i), &mut out);
                     add(self.repo_refresh_rect(i), &mut out);
                     add(self.repo_remove_rect(i), &mut out);
                 }
@@ -284,6 +285,50 @@ impl AppState {
             Screen::Translations => {
                 for i in 0..self.translate_runs.len() {
                     add(self.card_row_rect(self.tl_run_rect(i)), &mut out);
+                }
+            }
+            Screen::Statistics => {
+                let lay = self.statistics_layout();
+                for (_, r) in lay.media_pills {
+                    add(r, &mut out);
+                }
+                for (_, r) in lay.range_pills {
+                    add(r, &mut out);
+                }
+                for (_, r) in lay.device_pills {
+                    add(r, &mut out);
+                }
+                for (_, r) in lay.daily_metric_pills {
+                    add(r, &mut out);
+                }
+                for (_, r) in lay.titles_sort_pills {
+                    add(r, &mut out);
+                }
+                if let Some(r) = lay.titles_see_all {
+                    add(r, &mut out);
+                }
+                for (_, r) in lay.title_rows {
+                    add(r, &mut out);
+                }
+                if let Some(r) = lay.genres_see_all {
+                    add(r, &mut out);
+                }
+                if let Some(r) = lay.sources_see_all {
+                    add(r, &mut out);
+                }
+                if self.stats_ui.snapshot.devices.len() > 1 {
+                    for (_, r) in lay.device_rows {
+                        add(r, &mut out);
+                    }
+                }
+            }
+            Screen::StatisticsList(kind) => {
+                let lay = self.statistics_list_layout(*kind);
+                for (_, r) in lay.sort_pills {
+                    add(r, &mut out);
+                }
+                for (_, r) in lay.rows {
+                    add(r, &mut out);
                 }
             }
             Screen::TranslationLog => {

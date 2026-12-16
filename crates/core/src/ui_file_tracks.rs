@@ -217,7 +217,7 @@ impl AppState {
                     p.osd_until = now + 3_500;
                 }
                 self.file_sub_choice(Some(id));
-                self.toast(&format!("Subtitles: {}", row.name));
+                self.toast(&crate::i18n::interpolate(self.tr("Subtitles: {name}"), &[("name", &row.name)]));
             }
             SubAct::FileSound(ix) => {
                 let Some(p) = self.player.as_mut() else { return };
@@ -226,7 +226,7 @@ impl AppState {
                 p.file_audio_decided = true;
                 p.osd_until = now + 3_500;
                 self.cmds.push(AppCmd::SetFileTrack { kind: TrackKind::Audio, id: Some(id) });
-                self.toast(&format!("Language: {}", row.name));
+                self.toast(&crate::i18n::interpolate(self.tr("Language: {name}"), &[("name", &row.name)]));
             }
         }
         self.needs_redraw = true;
@@ -368,9 +368,15 @@ impl AppState {
     pub fn on_cue_text(&mut self, text: Option<String>) {
         let Some(p) = self.player.as_mut() else { return };
         let wanted = text
-            .map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n"))
-            .filter(|t| !t.is_empty() && p.file_sub.is_some() && p.sub_track.is_none())
-            .map(|t| format!("{CUE_FOREVER}{t}\n"));
+            .filter(|_| p.file_sub.is_some() && p.sub_track.is_none())
+            .and_then(|t| {
+                if t.starts_with("[Script Info]") {
+                    Some(t)
+                } else {
+                    let cleaned = t.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
+                    (!cleaned.is_empty()).then(|| format!("{CUE_FOREVER}{cleaned}\n"))
+                }
+            });
         if p.sub_text != wanted {
             p.sub_text = wanted;
             p.sub_gen += 1;

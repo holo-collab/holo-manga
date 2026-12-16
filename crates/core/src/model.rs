@@ -396,6 +396,10 @@ pub struct RepoExtension {
     pub version: String,
     pub nsfw: i32,
     pub repo_base_url: String,
+    /// The list address this entry came from (e.g. `.../index.json` vs `.../index-adult.json`).
+    /// Empty for legacy cached rows or synthetic test entries that only set `repo_base_url`.
+    #[serde(default)]
+    pub repo_url: String,
     pub installed_code: i64,
     /// The installed file's own version name, when the app could read it (the computer does).
     #[serde(default)]
@@ -417,6 +421,22 @@ pub struct RepoExtension {
 }
 
 impl RepoExtension {
+    /// Whether this entry belongs to the extension repo list at `url`.
+    /// Matches the exact list URL when recorded so sibling indexes in the same directory
+    /// (such as `index.json` and `index-adult.json`) never overwrite or miscount each other,
+    /// falling back to `repo_base` only for legacy entries without `repo_url`.
+    pub fn belongs_to_repo(&self, url: &str) -> bool {
+        let target = url.trim().trim_end_matches('/');
+        if target.is_empty() {
+            return false;
+        }
+        if !self.repo_url.is_empty() {
+            return self.repo_url.trim().trim_end_matches('/') == target;
+        }
+        let b = repo_base(target);
+        !b.is_empty() && repo_base(&self.repo_base_url) == b
+    }
+
     pub fn has_update(&self) -> bool {
         self.installed_code > 0
             && (self.code > self.installed_code
@@ -620,6 +640,9 @@ impl ThemeMode {
 pub struct AppSettings {
     pub look: Look,
     pub theme_mode: ThemeMode,
+    /// Empty follows the device, independently of source and content languages.
+    #[serde(default)]
+    pub app_language: String,
     pub frosted_glass: bool,
     /// The glass switch was set by the user. Until it was, glass is on (it is part of
     /// Modern's look); after it, their choice stands.
@@ -794,6 +817,16 @@ pub struct AppSettings {
     pub app_update_prerelease: bool,
     /// Unix epoch seconds when the app last completed an update check.
     pub app_update_last_check: i64,
+    /// Optional DIY E2EE sync server URL (empty = sync disabled / zero overhead).
+    pub sync_url: String,
+    /// Automatically sync when configured (startup pull & after reading).
+    pub sync_auto: bool,
+    /// Include Private Vault items in encrypted remote sync snapshots/deltas.
+    pub sync_include_private: bool,
+    /// Unix epoch ms when the last sync completed successfully.
+    pub sync_last_ok_ms: i64,
+    /// Last sync error shown on the DIY Sync settings page (cleared on success).
+    pub sync_last_err: String,
 }
 
 /// The player's upscalers, in the order the settings row cycles through them.
@@ -818,6 +851,7 @@ impl Default for AppSettings {
         Self {
             look: Look::Classic,
             theme_mode: ThemeMode::System,
+            app_language: String::new(),
             frosted_glass: true,
             glass_chosen: false,
             reduce_motion: false,
@@ -908,6 +942,11 @@ impl Default for AppSettings {
             pinned_sources: Vec::new(),
             app_update_prerelease: false,
             app_update_last_check: 0,
+            sync_url: String::new(),
+            sync_auto: true,
+            sync_include_private: false,
+            sync_last_ok_ms: 0,
+            sync_last_err: String::new(),
         }
     }
 }

@@ -125,6 +125,7 @@ impl AppState {
     pub fn updates_view(&mut self) -> std::sync::Arc<UpdatesView> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.ui_language().hash(&mut h);
         (self.clock_ms as i64).div_euclid(60_000).hash(&mut h);
         (self.tz_offset_ms, self.density.to_bits(), self.width.to_bits(), self.glass_page(), self.shows_update_errors_strip()).hash(&mut h);
         self.updates_columns().0.hash(&mut h);
@@ -153,14 +154,16 @@ impl AppState {
     /// (indexes into `updates`, newest chapter first).
     pub fn updates_groups(&self) -> Vec<(String, Vec<Vec<usize>>)> {
         let now = self.clock_ms as i64;
+        let mut last_day = None;
         let mut days: Vec<(String, Vec<Vec<usize>>)> = Vec::new();
         for (i, u) in self.updates.iter().enumerate() {
             if !self.update_matches(u) {
                 continue;
             }
-            let label = day_label(u.date_fetch_ms, now, self.tz_offset_ms);
-            if days.last().map_or(true, |(l, _)| *l != label) {
-                days.push((label, Vec::new()));
+            let day = (u.date_fetch_ms + self.tz_offset_ms).div_euclid(86_400_000);
+            if last_day != Some(day) {
+                last_day = Some(day);
+                days.push((self.day_heading(u.date_fetch_ms, now), Vec::new()));
             }
             let groups = &mut days.last_mut().unwrap().1;
             match groups.iter_mut().find(|g| self.updates[g[0]].manga_id == u.manga_id) {
@@ -426,7 +429,7 @@ impl AppState {
     pub(crate) fn mark_updates_read(&mut self, db: &MangaDb) {
         let ids: Vec<i64> = self.updates.iter().filter(|u| !u.read && self.update_matches(u)).map(|u| u.chapter_id).collect();
         if ids.is_empty() {
-            self.toast("Everything here is already read");
+            self.toast(self.tr("Everything here is already read"));
             return;
         }
         if db.set_chapters_read(&ids, true).is_err() {
@@ -464,12 +467,57 @@ impl AppState {
         q.is_empty() || contains_ci(&u.manga_title, q) || contains_ci(&u.chapter_name, q)
     }
 
+    pub fn ago_words_tr(&self, ms: i64) -> String {
+        const MIN: i64 = 60_000;
+        if ms < MIN {
+            return self.tr("just now").into();
+        }
+        let mins = ms / MIN;
+        if mins < 60 {
+            return if mins == 1 {
+                self.tr("1 minute ago").into()
+            } else {
+                crate::i18n::interpolate(self.tr("{n} minutes ago"), &[("n", &mins.to_string())])
+            };
+        }
+        let hours = mins / 60;
+        if hours < 24 {
+            return if hours == 1 {
+                self.tr("1 hour ago").into()
+            } else {
+                crate::i18n::interpolate(self.tr("{n} hours ago"), &[("n", &hours.to_string())])
+            };
+        }
+        let days = hours / 24;
+        match days {
+            1 => self.tr("yesterday").into(),
+            2..=13 => crate::i18n::interpolate(self.tr("{n} days ago"), &[("n", &days.to_string())]),
+            14..=55 => {
+                let w = days / 7;
+                if w == 1 {
+                    self.tr("1 week ago").into()
+                } else {
+                    crate::i18n::interpolate(self.tr("{n} weeks ago"), &[("n", &w.to_string())])
+                }
+            }
+            _ if days < 365 => {
+                let m = (days / 30).max(2);
+                crate::i18n::interpolate(self.tr("{n} months ago"), &[("n", &m.to_string())])
+            }
+            _ => self.tr("over a year ago").into(),
+        }
+    }
+
     /// The Updates page's note line. Built again only when the minute changes (or the time
     /// of the check does), so a frame costs a comparison.
     pub fn updates_note(&mut self) -> &str {
         let minute = (self.clock_ms as i64).div_euclid(60_000);
         if self.updates_note_cache.0 != minute || self.updates_note_cache.1 != self.updates_checked_ms {
-            let when = if self.updates_checked_ms <= 0 { "Not checked yet".to_string() } else { format!("Checked {}", ago_words(self.clock_ms as i64 - self.updates_checked_ms)) };
+            let when = if self.updates_checked_ms <= 0 {
+                self.tr("Not checked yet").to_string()
+            } else {
+                crate::i18n::interpolate(self.tr("Checked {when}"), &[("when", &self.ago_words_tr(self.clock_ms as i64 - self.updates_checked_ms))])
+            };
             self.updates_note_cache = (minute, self.updates_checked_ms, when);
             self.updates_note_builds += 1;
         }
@@ -635,9 +683,9 @@ impl AppState {
             .filter(|c| c.downloaded_path.is_empty() && !self.downloading_chapters.contains_key(&c.id))
             .cloned()
             .collect();
-        let what = if m.kind == 1 { "episodes" } else { "chapters" };
+        let anime = m.kind == 1;
         if targets.is_empty() {
-            self.toast(format!("These {what} are already downloaded"));
+            self.toast(if anime { self.tr("These episodes are already downloaded") } else { self.tr("These chapters are already downloaded") });
             return;
         }
         for ch in &targets {
@@ -657,6 +705,11 @@ impl AppState {
             self.cmds.push(cmd);
         }
         let n = targets.len();
-        self.toast(if n == 1 { format!("Downloading {}...", targets[0].name) } else { format!("Downloading {n} {what} of {}", m.title) });
+        self.toast(if n == 1 {
+            crate::i18n::interpolate(self.tr("Downloading {name}..."), &[("name", &targets[0].name)])
+        } else {
+            let tpl = if anime { self.tr("Downloading {n} episodes of {title}") } else { self.tr("Downloading {n} chapters of {title}") };
+            crate::i18n::interpolate(tpl, &[("n", &n.to_string()), ("title", &m.title)])
+        });
     }
 }

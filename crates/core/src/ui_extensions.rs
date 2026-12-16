@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// Sentinel `RepoIndexLoaded` error returned by a host when a repo format belongs to another platform.
+pub const REPO_INCOMPATIBLE_MARKER: &str = "holo:incompatible-repo";
+
 /// The three filter chips, left to right. "NEED" still exists as a filter, reached
 /// from the "your library needs" banner.
 /// The glass page's groups, in order.
@@ -37,6 +40,21 @@ pub enum ExtRow {
     Header,
 }
 
+/// Cached layout + banner/summary snapshot for the Extensions body so glide frames do O(visible).
+#[derive(Clone, Debug)]
+pub struct ExtMetaSnap {
+    pub filtered: std::sync::Arc<Vec<(RepoExtension, usize)>>,
+    pub updates: Vec<RepoExtension>,
+    pub missing: Vec<(RepoExtension, usize)>,
+    pub top_rows: Vec<(f32, f32, ExtRow)>,
+    pub group_counts: (usize, usize),
+    pub empty_reason: Option<String>,
+    pub manage_y: f32,
+    pub list_start: f32,
+    pub kind_count: usize,
+    pub installed_count: usize,
+}
+
 impl AppState {
     pub fn repo_now() -> i64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64
@@ -49,6 +67,9 @@ impl AppState {
         }
         let interval = if self.settings.auto_update_hours == 0 { 24 } else { self.settings.auto_update_hours } as i64 * 3600;
         for repo in self.repos.clone() {
+            if self.repo_is_incompatible(&repo) {
+                continue;
+            }
             let previous = self.repo_refresh.get(&repo.url).copied();
             if previous.is_some_and(|(_, busy)| busy) {
                 continue;
@@ -76,13 +97,44 @@ impl AppState {
         self.cmds.push(AppCmd::FetchRepoIndex { repo_url: url });
     }
 
-    pub fn on_repo_list_loaded(&mut self, url: &str, rows: Vec<RepoExtension>, db: &MangaDb, now: i64) {
+    pub(crate) fn clear_repo_busy(&mut self, norm: &str) {
+        for (k, (_, busy)) in &mut self.repo_refresh {
+            if ui_setup::norm_repo_url(k) == norm {
+                *busy = false;
+            }
+        }
+    }
+
+    pub fn on_repo_list_loaded(&mut self, url: &str, mut rows: Vec<RepoExtension>, db: &MangaDb, now: i64) {
+        let key = ui_setup::norm_repo_url(url);
+        self.clear_repo_busy(&key);
+        self.repo_incompatible.remove(&key);
+        self.repo_failed.remove(&key);
+        for e in &mut rows {
+            e.repo_url = key.clone();
+        }
         let _ = db.save_repo_list(url, &rows, now);
         self.repo_fetched_at.insert(url.to_string(), now);
-        let base = crate::model::repo_base(url);
-        self.repo_extensions.retain(|e| crate::model::repo_base(&e.repo_base_url) != base);
+        self.repo_extensions.retain(|e| !e.belongs_to_repo(url));
         self.merge_repo_extensions(rows);
+        let started = self.try_install_lan_pending_sources();
+        let guided = self.maybe_report_pending_sources_done();
+        if started > 0 {
+            if guided {
+                self.toast_msg = format!("Installing {started} · {}", self.toast_msg);
+            } else {
+                self.toast(format!("Installing {started} needed extensions..."));
+            }
+        }
         self.needs_redraw = true;
+    }
+
+    pub fn any_repo_loading(&self) -> bool {
+        self.repo_refresh.values().any(|(_, busy)| *busy)
+    }
+
+    pub fn has_compatible_repo(&self) -> bool {
+        self.repos.iter().any(|r| !self.repo_is_incompatible(r))
     }
 
     /// Installed extensions of this side with a newer version or converted build in the repo.
@@ -98,7 +150,7 @@ impl AppState {
     pub fn update_all_extensions(&mut self) {
         let ups = self.extension_updates();
         if ups.is_empty() {
-            self.toast("Every extension is up to date");
+            self.toast(self.tr("Every extension is up to date"));
             return;
         }
         let mut n = 0;
@@ -110,17 +162,22 @@ impl AppState {
             }
         }
         if n > 0 {
-            self.toast(format!("Updating {n} extension{}...", if n == 1 { "" } else { "s" }));
+            let msg = if n == 1 {
+                self.tr("Updating 1 extension...").into()
+            } else {
+                crate::i18n::interpolate(self.tr("Updating {n} extensions..."), &[("n", &n.to_string())])
+            };
+            self.toast(msg);
         }
     }
 
     pub fn ext_chip_label(&self, chip: &str) -> String {
         match chip {
-            "LANG" => "My languages".into(),
-            "ALL" => "All".into(),
+            "LANG" => self.tr("My languages").into(),
+            "ALL" => self.tr("All").into(),
             "INST" => {
                 let n = self.repo_extensions.iter().filter(|e| e.kind == self.kind() && e.installed_code > 0).count();
-                format!("Installed ({n})")
+                crate::i18n::interpolate(self.tr("Installed ({n})"), &[("n", &n.to_string())])
             }
             other => other.into(),
         }
@@ -219,7 +276,9 @@ impl AppState {
         let has_updates = !self.extension_updates().is_empty();
         let slot = if has_updates {
             Some(ExtRow::Updates)
-        } else if !self.missing_extensions().is_empty() {
+        } else if !self.missing_extensions().is_empty()
+            || (!self.any_repo_loading() && !self.unmatched_library_sources().is_empty())
+        {
             Some(ExtRow::Missing)
         } else if !self.repos.is_empty() && self.repo_extensions.iter().any(|e| e.kind == self.kind()) {
             // With no list added there is nothing to be up to date with: no summary.
@@ -260,7 +319,7 @@ impl AppState {
         // An empty list shows a sentence saying why: leave it room above this row.
         let reason = if n == 0 && !self.repo_extensions.is_empty() { 56.0 } else { 0.0 };
         // Only the glass page's groups need the counts (they take a pass over the list).
-        let counts = if self.glass_page() { Self::ext_group_counts(&self.filtered_repo_extensions_counted()) } else { (0, 0) };
+        let counts = if self.glass_page() { Self::ext_group_counts(&self.extensions_view_cached()) } else { (0, 0) };
         // With nothing above it (no card, no list: just the header's 4 dp) this row is the page's first
         // card and stands PAGE_TOP_DP under the header row like every sub-page's, not 12 under the 4.
         let first = self.glass_page() && n == 0 && self.ext_list_start() <= 4.0 * self.density + 0.01;
@@ -273,7 +332,7 @@ impl AppState {
     /// Why the extension list is empty, so it never just looks broken. None when it has rows
     /// or no list has been added yet.
     pub fn ext_empty_reason(&self) -> Option<String> {
-        if self.repo_extensions.is_empty() || !self.filtered_repo_extensions().is_empty() {
+        if self.repo_extensions.is_empty() || !self.extensions_view_cached().is_empty() {
             return None;
         }
         let q = self.ext_query.trim().to_ascii_lowercase();
@@ -486,9 +545,10 @@ impl AppState {
     pub fn ext_banner_button(&self, y: f32) -> Rect {
         let d = self.density;
         if self.glass_page() {
-            // Centred in the 76 dp summary row, 16 dp inside the card.
-            let (w, h) = (104.0, 36.0);
-            return Rect::new(self.width - (32.0 + w) * d, y + (EXT_SUMMARY_H - h) * 0.5 * d, w * d, h * d);
+            // Centred in the 76 dp summary row; narrower pill on tight phones so the two text lines have room.
+            let (w, h) = if self.content_width() < 400.0 * d { (88.0, 36.0) } else { (104.0, 36.0) };
+            let right_pad = if self.content_width() < 400.0 * d { 28.0 } else { 32.0 };
+            return Rect::new(self.width - (right_pad + w) * d, y + (EXT_SUMMARY_H - h) * 0.5 * d, w * d, h * d);
         }
         Rect::new(self.width - 122.0 * d, y + 12.0 * d, 100.0 * d, 32.0 * d)
     }
@@ -567,6 +627,7 @@ mod tests {
             version: String::new(),
             nsfw: 0,
             repo_base_url: String::new(),
+            repo_url: String::new(),
             installed_code: 1,
             installed_version: String::new(),
             unpacked_sha256: None,

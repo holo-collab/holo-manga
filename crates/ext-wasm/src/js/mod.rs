@@ -101,8 +101,69 @@ impl JsEngine for FakeJs {
     }
 }
 
+/// Lightweight `globalThis.holo` compatibility shim for offline-PoC scripts (`poc/jsc`)
+/// built before `holoHost` TypedArray bindings. New JS builds call `holoHost` directly.
+#[cfg(any(feature = "quickjs", feature = "jsc"))]
+pub(crate) const HOLO_COMPAT_SHIM: &str = r#"(function(){
+    if (typeof globalThis.performance === 'undefined') {
+        var t0 = holoHost.nowMs();
+        globalThis.performance = { now: function() { return holoHost.nowMs() - t0; } };
+    }
+    if (typeof globalThis.setTimeout === 'undefined') {
+        globalThis.setTimeout = function() { return 0; };
+        globalThis.clearTimeout = function() {};
+    }
+    if (typeof globalThis.holo !== 'undefined') return;
+    var pendingCmd = undefined;
+    function pullCmd() {
+        if (pendingCmd !== undefined) return pendingCmd !== null;
+        var len = holoHost.nextCmd();
+        if (len < 0) { pendingCmd = null; return false; }
+        var text = holoHost.takeText(len);
+        if (text === undefined) { pendingCmd = null; return false; }
+        pendingCmd = text;
+        return true;
+    }
+    globalThis.holo = {
+        commands: {
+            get length() { return pullCmd() ? 1 : 0; },
+            shift: function() {
+                if (!pullCmd()) return null;
+                var s = pendingCmd;
+                pendingCmd = undefined;
+                return s;
+            }
+        },
+        results: {
+            push: function(s) { holoHost.result(String(s)); }
+        },
+        prefs: new Proxy({}, {
+            has: function(_, k) { return holoHost.prefGet(String(k)) >= 0; },
+            get: function(_, k) {
+                var n = holoHost.prefGet(String(k));
+                return n < 0 ? undefined : holoHost.takeText(n);
+            },
+            set: function(_, k, v) {
+                holoHost.prefSet(String(k), v === null || v === undefined ? null : String(v));
+                return true;
+            },
+            deleteProperty: function(_, k) {
+                holoHost.prefSet(String(k), null);
+                return true;
+            }
+        }),
+        replay: function(req) {
+            var n = holoHost.http(String(req));
+            if (n < 0) return null;
+            return holoHost.takeText(n);
+        }
+    };
+})();"#;
+
 #[cfg(feature = "quickjs")]
 pub mod quickjs;
+#[cfg(feature = "jsc")]
+pub mod jsc;
 
 #[cfg(test)]
 mod tests {

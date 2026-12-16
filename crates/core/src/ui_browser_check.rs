@@ -40,7 +40,8 @@ impl AppState {
         let check = self.browser_check.as_ref()?;
         if check.screen != self.screen { return None; }
         let d = self.density;
-        Some(EmptyLayout::build(self.content_left(), self.content_width(), self.header_bottom() + 64.0 * d, d, 2, glass_parts::BTN_MAIN_DP, 0.0))
+        // Always a way out: the reader and the player hide their own bars under the card.
+        Some(EmptyLayout::build(self.content_left(), self.content_width(), self.header_bottom() + 64.0 * d, d, 2, glass_parts::BTN_MAIN_DP, glass_parts::BTN_MAIN_DP))
     }
 
     pub(super) fn capture_browser_check(&mut self, raw: &str, retry: AppCmd) -> bool {
@@ -71,9 +72,11 @@ impl AppState {
     }
 
     pub fn open_browser_check(&mut self) {
-        let Some(check) = self.browser_check.as_mut().filter(|c| c.screen == self.screen && !c.opened) else { return };
+        // Pressing again opens the site again: a window that went away without an answer
+        // must not leave the button dead.
+        let Some(check) = self.browser_check.as_mut().filter(|c| c.screen == self.screen) else { return };
         check.opened = true;
-        self.cmds.push(AppCmd::OpenWebView { url: check.url.clone(), title: "Site browser check".into() });
+        self.cmds.push(AppCmd::OpenWebView { url: check.url.clone(), title: self.tr("Site browser check").into() });
     }
 
     pub fn browser_check_open_failed(&mut self) {
@@ -89,7 +92,19 @@ impl AppState {
         match self.screen {
             Screen::SourceBrowse => { self.browse_error = None; self.browse_loading = true; }
             Screen::MangaDetail => { self.detail_error = None; self.detail_loading = true; }
-            Screen::Reader => if let Some(r) = self.reader.as_mut() { r.error = None; r.loading_pages = true; r.page_list_since = Some(self.clock_ms); },
+            Screen::Reader => if let Some(r) = self.reader.as_mut() {
+                r.error = None;
+                let has_list = check.requests.iter().any(|c| matches!(c, AppCmd::FetchPageList { .. }));
+                r.loading_pages = has_list;
+                r.page_list_since = has_list.then_some(self.clock_ms);
+                for req in &check.requests {
+                    if let AppCmd::FetchPageImage { page_index, .. } = req
+                        && let Ok(idx) = usize::try_from(*page_index)
+                    {
+                        r.page_pending.insert(idx, self.clock_ms);
+                    }
+                }
+            },
             Screen::Player => if let Some(p) = self.player.as_mut() { p.error = None; p.loading = true; },
             _ => {}
         }
@@ -226,6 +241,39 @@ mod reader_and_player_tests {
     }
 
     #[test]
+    fn the_card_on_the_player_has_a_go_back_button_that_leaves() {
+        let db = crate::db::MangaDb::open_in_memory().unwrap();
+        let mut st = AppState::new(1.0);
+        st.width = 1280.0;
+        st.height = 800.0;
+        st.desktop = true;
+        st.converted_extensions = true;
+        let m = MangaItem { title: "T".into(), source_id: 5, url: "/m".into(), ..Default::default() };
+        st.open_player(m, vec![ChapterItem { name: "E1".into(), url: "/e".into(), ..Default::default() }], 0);
+        st.screen = Screen::Player;
+        st.on_videos_loaded("[]", "HOLO_BROWSER_CHALLENGE \"https://site.example/watch\"");
+        let e = st.browser_check_layout().expect("card");
+        assert!(e.second.h > 0.0, "the card has a second button to leave by");
+        st.on_touch(0, e.second.x + e.second.w * 0.5, e.second.y + e.second.h * 0.5, 1000, &db);
+        st.on_touch(2, e.second.x + e.second.w * 0.5, e.second.y + e.second.h * 0.5, 1030, &db);
+        assert!(st.browser_check.is_none(), "Go back drops the check");
+        assert_ne!(st.screen, Screen::Player, "Go back leaves the player");
+    }
+
+    #[test]
+    fn open_site_can_be_pressed_again_after_the_window_went_away_without_an_answer() {
+        let mut st = AppState::new(1.0);
+        st.converted_extensions = true;
+        st.screen = Screen::SourceBrowse;
+        let cmd = AppCmd::FetchSourceFeed { source_id: 9, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() };
+        assert!(st.capture_browser_check("HOLO_BROWSER_CHALLENGE \"https://site.example/list\"", cmd));
+        st.open_browser_check();
+        assert_eq!(st.take_cmds().len(), 1);
+        st.open_browser_check();
+        assert_eq!(st.take_cmds().len(), 1, "a second press opens the site again rather than doing nothing");
+    }
+
+    #[test]
     fn a_page_list_request_that_hits_a_check_shows_the_card_on_the_reader_page() {
         let mut st = AppState::new(1.0);
         st.converted_extensions = true;
@@ -235,6 +283,45 @@ mod reader_and_player_tests {
         let db = crate::db::MangaDb::open_in_memory().unwrap();
         st.on_page_list_loaded(5, "/c", vec![], Some(holo_card_text()), 0, &db);
         assert!(st.browser_check_layout().is_some(), "the card is laid out on the reader page");
+    }
+
+    #[test]
+    fn a_page_image_check_does_not_stick_chapter_loading_on_done() {
+        let mut st = AppState::new(1.0);
+        st.converted_extensions = true;
+        let db = crate::db::MangaDb::open_in_memory().unwrap();
+        let m = MangaItem { title: "T".into(), source_id: 5, url: "/m".into(), ..Default::default() };
+        st.open_reader(m, vec![ChapterItem { name: "C1".into(), url: "/c".into(), ..Default::default() }], 0);
+        assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::CancelReaderPages)));
+        st.on_page_list_loaded(5, "/c", vec![crate::model::PageInfo { index: 0, url: "/p0".into(), image_url: String::new() }], None, 0, &db);
+        let key = st.reader.as_ref().unwrap().page_key(0);
+        st.take_cmds();
+        st.clock_ms = 5_000;
+        st.on_page_failed(&key, 0, holo_card_text());
+        assert!(st.browser_check_layout().is_some());
+        st.open_browser_check();
+        st.take_cmds();
+        assert!(st.on_browser_check_done("https://site.example/read"));
+        let r = st.reader.as_ref().unwrap();
+        assert!(!r.loading_pages, "page retry must not mark page list as loading");
+        assert!(matches!(st.take_cmds().as_slice(), [AppCmd::FetchPageImage { page_index: 0, .. }]));
+    }
+
+    #[test]
+    fn reader_lifecycle_cancels_stale_page_fetches() {
+        let mut st = AppState::new(1.0);
+        let db = crate::db::MangaDb::open_in_memory().unwrap();
+        let m = MangaItem { title: "T".into(), source_id: 5, url: "/m".into(), ..Default::default() };
+        let chs = vec![
+            ChapterItem { name: "C2".into(), url: "/c2".into(), ..Default::default() },
+            ChapterItem { name: "C1".into(), url: "/c1".into(), ..Default::default() },
+        ];
+        st.open_reader(m, chs, 1);
+        assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::CancelReaderPages)));
+        st.reader_switch_chapter(-1, 0, &db);
+        assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::CancelReaderPages)));
+        st.handle_back(&db);
+        assert!(st.take_cmds().iter().any(|c| matches!(c, AppCmd::CancelReaderPages)));
     }
 
     fn holo_card_text() -> String {

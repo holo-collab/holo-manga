@@ -31,6 +31,7 @@ struct PbChapter {
 struct PbHistory {
     url: String,
     last_read: i64,
+    read_duration: i64,
 }
 
 #[derive(Default)]
@@ -75,6 +76,9 @@ const LINK_EPISODE_OFFSET: u32 = 1000;
 /// Episode fields inside an anime entry's chapter message.
 const EP_POSITION: u32 = 1000;
 const EP_DURATION: u32 = 1001;
+/// Compact Holo usage daily & habit records (Mihon skips fields >= 1000).
+const HOLO_USAGE_DAILY: u32 = 1020;
+const HOLO_USAGE_HABIT: u32 = 1021;
 
 struct PbCategory {
     name: String,
@@ -238,6 +242,7 @@ fn parse_history(buf: &[u8]) -> PbHistory {
     for_each_field(buf, |fn_num, wt, v, b| match (fn_num, wt) {
         (1, 2) => h.url = as_str(b),
         (2, 0) => h.last_read = v as i64,
+        (3, 0) => h.read_duration = v as i64,
         _ => {}
     });
     h
@@ -379,6 +384,8 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
     let mut categories = Vec::new();
     let mut sources = Vec::new();
     let mut repos = Vec::new();
+    let mut usage_daily: Vec<crate::stats::UsageDailyExport> = Vec::new();
+    let mut usage_habits: Vec<crate::stats::UsageHabitExport> = Vec::new();
     let mut marked_private = false;
 
     // Released Aniyomi's own test for its old layout; Holo's own files carry HOLO_REPOS and
@@ -399,6 +406,48 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
 
     for_each_field(&pb, |fn_num, wt, v, b| match (fn_num, wt) {
         (HOLO_PRIVATE, 0) => marked_private = v == 1,
+        (HOLO_USAGE_DAILY, 2) => {
+            let mut u = crate::stats::UsageDailyExport {
+                device_uuid: String::new(),
+                device_name: String::new(),
+                day_id: 0,
+                source_id: 0,
+                manga_url: String::new(),
+                dur_s: 0,
+                units: 0,
+                pages: 0,
+            };
+            for_each_field(b, |ufn, uwt, uv, ub| match (ufn, uwt) {
+                (1, 2) => u.device_uuid = as_str(ub),
+                (2, 0) => u.day_id = uv as i64,
+                (3, 0) => u.source_id = uv as i64,
+                (4, 2) => u.manga_url = as_str(ub),
+                (5, 0) => u.dur_s = uv as i64,
+                (6, 0) => u.units = uv as i64,
+                (7, 0) => u.pages = uv as i64,
+                (8, 2) => u.device_name = as_str(ub),
+                _ => {}
+            });
+            if !u.manga_url.is_empty() && (u.dur_s > 0 || u.units > 0 || u.pages > 0) {
+                usage_daily.push(u);
+            }
+        }
+        (HOLO_USAGE_HABIT, 2) => {
+            let mut h = crate::stats::UsageHabitExport {
+                device_uuid: String::new(),
+                slot: 0,
+                dur_s: 0,
+            };
+            for_each_field(b, |hfn, hwt, hv, hb| match (hfn, hwt) {
+                (1, 2) => h.device_uuid = as_str(hb),
+                (2, 0) => h.slot = hv as i64,
+                (3, 0) => h.dur_s = hv as i64,
+                _ => {}
+            });
+            if h.dur_s > 0 {
+                usage_habits.push(h);
+            }
+        }
         (n, 2) if n == 1 || n == HOLO_ANIME || ANIYOMI_ANIME.contains(&n) => {
             let mut m = parse_manga(b, ANIYOMI_ANIME.contains(&n));
             if fn_num == HOLO_ANIME {
@@ -570,10 +619,13 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
             .map_err(|e| e.to_string())?;
         let mut upsert_hist = tx
             .prepare_cached(
-                "INSERT INTO history (chapter_id, manga_id, last_read_ms) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(chapter_id) DO UPDATE SET last_read_ms = MAX(history.last_read_ms, excluded.last_read_ms)",
+                "INSERT INTO history (chapter_id, manga_id, last_read_ms, read_duration_ms) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(chapter_id) DO UPDATE SET
+                   last_read_ms = MAX(history.last_read_ms, excluded.last_read_ms),
+                   read_duration_ms = MAX(history.read_duration_ms, excluded.read_duration_ms)",
             )
             .map_err(|e| e.to_string())?;
+        let mut mihon_dur_by_day_manga: HashMap<(i64, i64), i64> = HashMap::new();
 
         for m in &mangas {
             // Backups (e.g. TachiyomiSY) include thousands of non-library viewed/history entries
@@ -660,10 +712,71 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
                     if h.url.is_empty() || h.last_read <= 0 {
                         continue;
                     }
+                    let dur_ms = h.read_duration.max(0);
                     if let Ok(ch_id) = get_ch_id.query_row(params![manga_id, h.url], |r| r.get::<_, i64>(0)) {
-                        let _ = upsert_hist.execute(params![ch_id, manga_id, h.last_read]);
+                        let _ = upsert_hist.execute(params![ch_id, manga_id, h.last_read, dur_ms]);
                         stats.history_count += 1;
                     }
+                    if dur_ms > 0 && usage_daily.is_empty() {
+                        let day_id = h.last_read.div_euclid(86_400_000);
+                        let dur_s = (dur_ms + 500) / 1000;
+                        if dur_s > 0 {
+                            *mihon_dur_by_day_manga.entry((day_id, manga_id)).or_insert(0) += dur_s;
+                        }
+                    }
+                }
+            }
+        }
+        if !to_private {
+            let ensure_dev = |tx: &rusqlite::Transaction, uuid: &str, name: &str| -> Option<i64> {
+                let clean = if uuid.trim().is_empty() { "local" } else { uuid.trim() };
+                let clean_name = name.trim();
+                let _ = tx.execute(
+                    "INSERT INTO usage_devices (uuid, name) VALUES (?1, ?2)
+                     ON CONFLICT(uuid) DO UPDATE SET
+                       name = CASE WHEN excluded.name != '' THEN excluded.name ELSE usage_devices.name END",
+                    params![clean, clean_name],
+                );
+                tx.query_row("SELECT id FROM usage_devices WHERE uuid = ?1", params![clean], |r| r.get(0)).ok()
+            };
+            if !usage_daily.is_empty() {
+                for u in &usage_daily {
+                    if let Ok(mid) = get_manga_id.query_row(params![u.source_id, u.manga_url], |r| r.get::<_, i64>(0)) {
+                        if let Some(dev_id) = ensure_dev(&tx, &u.device_uuid, &u.device_name) {
+                            let _ = tx.execute(
+                                "INSERT INTO usage_daily (day_id, manga_id, dev_id, dur_s, units, pages)
+                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                                 ON CONFLICT(day_id, manga_id, dev_id) DO UPDATE SET
+                                   dur_s = MAX(dur_s, excluded.dur_s),
+                                   units = MAX(units, excluded.units),
+                                   pages = MAX(pages, excluded.pages)",
+                                params![u.day_id, mid, dev_id, u.dur_s.max(0), u.units.max(0), u.pages.max(0)],
+                            );
+                        }
+                    }
+                }
+            } else if !mihon_dur_by_day_manga.is_empty() {
+                if let Some(dev_id) = ensure_dev(&tx, "mihon-import", "Mihon import") {
+                    for ((day_id, mid), dur_s) in mihon_dur_by_day_manga {
+                        let _ = tx.execute(
+                            "INSERT INTO usage_daily (day_id, manga_id, dev_id, dur_s, units, pages)
+                             VALUES (?1, ?2, ?3, ?4, 0, 0)
+                             ON CONFLICT(day_id, manga_id, dev_id) DO UPDATE SET
+                               dur_s = MAX(dur_s, excluded.dur_s)",
+                            params![day_id, mid, dev_id, dur_s],
+                        );
+                    }
+                }
+            }
+            for h in &usage_habits {
+                if let Some(dev_id) = ensure_dev(&tx, &h.device_uuid, "") {
+                    let _ = tx.execute(
+                        "INSERT INTO usage_habits (dev_id, slot, dur_s)
+                         VALUES (?1, ?2, ?3)
+                         ON CONFLICT(dev_id, slot) DO UPDATE SET
+                           dur_s = MAX(dur_s, excluded.dur_s)",
+                        params![dev_id, h.slot, h.dur_s.max(0)],
+                    );
                 }
             }
         }
@@ -1016,10 +1129,10 @@ pub fn create_tachibk_file_with(db: &MangaDb, path: &Path, is_private: bool, sig
     }
     // Each title's own history, all of it: a cap on the newest entries overall once let
     // browsing push a library title's reading history out of the backup.
-    let hist_by_manga: HashMap<i64, Vec<(String, i64)>> = if is_private {
+    let hist_by_manga: HashMap<i64, Vec<(String, i64, i64)>> = if is_private {
         HashMap::new()
     } else {
-        library.iter().map(|m| (m.id, db.history_of_manga(m.id).unwrap_or_default())).collect()
+        library.iter().map(|m| (m.id, db.history_with_duration_of_manga(m.id).unwrap_or_default())).collect()
     };
 
     for m in &library {
@@ -1084,10 +1197,13 @@ pub fn create_tachibk_file_with(db: &MangaDb, path: &Path, is_private: bool, sig
         }
 
         if let Some(hlist) = hist_by_manga.get(&m.id) {
-            for (url, ts) in hlist {
+            for (url, ts, dur_ms) in hlist {
                 let mut hb = Vec::new();
                 write_str(&mut hb, 1, url);
                 write_i64(&mut hb, 2, *ts);
+                if *dur_ms > 0 {
+                    write_i64(&mut hb, 3, *dur_ms);
+                }
                 write_bytes(&mut mb, 104, &hb);
                 stats.history_count += 1;
             }
@@ -1156,6 +1272,30 @@ pub fn create_tachibk_file_with(db: &MangaDb, path: &Path, is_private: bool, sig
             }
         }
         stats.repo_count += 1;
+    }
+
+    if !is_private {
+        for u in db.export_usage_daily().unwrap_or_default() {
+            let mut ub = Vec::new();
+            write_str(&mut ub, 1, &u.device_uuid);
+            write_i64(&mut ub, 2, u.day_id);
+            write_i64(&mut ub, 3, u.source_id);
+            write_str(&mut ub, 4, &u.manga_url);
+            write_i64(&mut ub, 5, u.dur_s);
+            write_i64(&mut ub, 6, u.units);
+            write_i64(&mut ub, 7, u.pages);
+            if !u.device_name.is_empty() {
+                write_str(&mut ub, 8, &u.device_name);
+            }
+            write_bytes(&mut pb, HOLO_USAGE_DAILY, &ub);
+        }
+        for h in db.export_usage_habits().unwrap_or_default() {
+            let mut hb = Vec::new();
+            write_str(&mut hb, 1, &h.device_uuid);
+            write_i64(&mut hb, 2, h.slot);
+            write_i64(&mut hb, 3, h.dur_s);
+            write_bytes(&mut pb, HOLO_USAGE_HABIT, &hb);
+        }
     }
 
     // Aniyomi's "old layout" mark, written out as false the way Aniyomi itself writes it. An

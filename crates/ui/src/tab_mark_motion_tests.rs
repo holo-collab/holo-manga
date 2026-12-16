@@ -5,7 +5,7 @@
 //! the numbers. `VK_DRIVER_FILES=... cargo test -p manga-ui --features wgpu tab_mark_motion`.
 
 use manga_core::db::MangaDb;
-use manga_core::model::{Look, ThemeMode};
+use manga_core::model::{Look, MediaKind, ThemeMode};
 use manga_core::ui::{AppState, MainTab, Screen};
 use manga_draw::batch::Batch;
 use manga_draw::Rect;
@@ -484,5 +484,121 @@ fn with_reduce_motion_the_mark_is_the_capsule_on_the_new_tab_at_once() {
             assert_eq!(most_different(&f.alone, &rest.alone), 0, "dark {dark}, frosted {frosted}: frame {k} is already the resting picture");
         }
         assert!((before.probe.size - rest.probe.size).abs() <= 1.0 && (before.probe.body - rest.probe.body).abs() <= 1.0, "the same capsule, moved");
+    }
+}
+
+#[test]
+fn wgpu_overlay_lens_renders_for_bar_and_rail_in_dark_and_light() {
+    let out_dir = std::env::var("WGPU_SHOT_OUT").ok();
+    for (bar, name) in [(Bar::Tab, "bar"), (Bar::Rail, "rail")] {
+        for dark in [true, false] {
+            let Some((_, frames, rest)) = tab_change(bar, dark, true, false, MainTab::Library, MainTab::Browse, 8) else {
+                return eprintln!("no graphics card: skipped");
+            };
+            let (w, h, _) = bar.screen();
+            let mid = &frames[3];
+            assert!(mid.travelling, "{name} dark={dark}: should still be travelling at 67 ms");
+            assert!(most_different(&mid.img, &rest.img) > 10, "{name} dark={dark}: wgpu overlay frame should differ cleanly from rest");
+            if let Some(ref dir) = out_dir {
+                std::fs::create_dir_all(dir).unwrap();
+                let img = image::RgbaImage::from_raw(w as u32, h as u32, mid.img.clone()).unwrap();
+                let crop_img = if bar == Bar::Tab {
+                    let y = (mid.bar.y - 60.0).max(0.0) as u32;
+                    let ch = (h as u32).saturating_sub(y).min(340);
+                    image::imageops::crop_imm(&img, 0, y, w as u32, ch).to_image()
+                } else {
+                    let ch = (mid.bar.h as u32 + 120).min(h as u32);
+                    let y = (mid.bar.y - 60.0).max(0.0) as u32;
+                    image::imageops::crop_imm(&img, 0, y, 360.min(w as u32), ch).to_image()
+                };
+                crop_img.save(format!("{dir}/wgpu_{name}_{}.png", if dark { "dark" } else { "light" })).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn wgpu_media_switch_overlay_lens_and_global_search_opening_render_cleanly() {
+    let out_dir = std::env::var("WGPU_SHOT_OUT").ok();
+    for dark in [true, false] {
+        let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+        let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+        r.load_fonts();
+        let mut pages = PagePass::new(&gl);
+        let (db, mut st) = state(Bar::Tab, dark, true, false);
+        let (w, h, _) = Bar::Tab.screen();
+        let size = (w as u32, h as u32);
+        let mut b = Batch::new();
+        manga_platform::render::settle_frames(40, |_| {
+            st.advance_motion_ms(100.0);
+            draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+            r.wants_redraw()
+        });
+        st.set_media_kind(MediaKind::Anime, &db);
+        let mut mid = Vec::new();
+        manga_platform::render::settle_frames(4, |_| {
+            st.advance_motion_ms(1000.0 / 60.0);
+            draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+            mid = gl.capture(size);
+            r.wants_redraw()
+        });
+        manga_platform::render::settle_frames(60, |_| {
+            st.advance_motion_ms(100.0);
+            draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+            r.wants_redraw()
+        });
+        let rest = gl.capture(size);
+        assert!(most_different(&mid, &rest) > 10, "media switch dark={dark}: mid-slide must differ cleanly from rest");
+        if let Some(ref dir) = out_dir {
+            std::fs::create_dir_all(dir).unwrap();
+            let sw = st.media_switch_rect();
+            let y = (sw.y - 40.0).max(0.0) as u32;
+            let ch = (sw.h as u32 + 90).min(size.1.saturating_sub(y));
+            for (tag, raw) in [("mid", mid), ("rest", rest)] {
+                let img = image::RgbaImage::from_raw(size.0, size.1, raw).unwrap();
+                image::imageops::crop_imm(&img, 0, y, size.0, ch).to_image()
+                    .save(format!("{dir}/wgpu_media_switch_{tag}_{}.png", if dark { "dark" } else { "light" })).unwrap();
+            }
+        }
+    }
+
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    let (db, mut st) = state(Bar::Tab, true, true, false);
+    st.switch_main_tab(MainTab::Browse, &db);
+    let (w, h, _) = Bar::Tab.screen();
+    let size = (w as u32, h as u32);
+    let mut b = Batch::new();
+    manga_platform::render::settle_frames(40, |_| {
+        st.advance_motion_ms(100.0);
+        draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+        r.wants_redraw()
+    });
+    st.push_screen(Screen::GlobalSearch);
+    let mut opening = Vec::new();
+    manga_platform::render::settle_frames(2, |_| {
+        st.advance_motion_ms(1000.0 / 60.0);
+        draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+        opening = gl.capture(size);
+        r.wants_redraw()
+    });
+    let field = st.search_field_rect().expect("GlobalSearch field");
+    manga_platform::render::settle_frames(50, |_| {
+        st.advance_motion_ms(100.0);
+        draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+        r.wants_redraw()
+    });
+    let settled = gl.capture(size);
+    let (px, py) = ((field.x + field.w * 0.72) as u32, (field.y + field.h * 0.5) as u32);
+    let open_lum = lum(&opening, size.0, px, py);
+    let settled_lum = lum(&settled, size.0, px, py);
+    assert!((open_lum - settled_lum).abs() < 12.0, "GlobalSearch opening field right side covered by ghost: open={open_lum:.1} settled={settled_lum:.1}");
+    if let Some(ref dir) = out_dir {
+        let img = image::RgbaImage::from_raw(size.0, size.1, opening).unwrap();
+        let ch = ((field.y + field.h + 80.0) as u32).min(size.1);
+        image::imageops::crop_imm(&img, 0, 0, size.0, ch).to_image()
+            .save(format!("{dir}/wgpu_global_search_opening.png")).unwrap();
     }
 }

@@ -172,6 +172,7 @@ impl AppState {
             || self.addons.asking_delete.is_some()
             || self.addons.asking_source.is_some()
             || self.torrentio_notice
+            || (self.lan_qr.is_some() && !self.big_on())
             || (self.dl_sheet().is_some() && !self.pop_glass())
     }
 
@@ -230,6 +231,9 @@ impl AppState {
 
     /// The tab the bar's mark is on, as a place (0 for the first tab).
     fn tab_goal(&self) -> Option<f32> {
+        if let Some(p) = self.nav_drag_place {
+            return Some(p);
+        }
         // The rail's mark is on the tab the page was opened from, on every page beside the rail.
         let t = self.bar_tab().or_else(|| self.rail_on().then(|| self.home_tab()))?;
         MainTab::ALL.iter().position(|x| *x == t).map(|i| i as f32)
@@ -537,9 +541,17 @@ impl AppState {
         }
     }
 
-    /// The mark is on its way to another tab.
+    /// The mark is on its way to another tab (or actively held/scrubbed on the glass bar).
     pub fn tab_mark_travelling(&self) -> bool {
-        self.animate_ui() && !self.motion.reduced && self.motion.tab_x.is_moving()
+        self.animate_ui() && !self.motion.reduced && (self.nav_drag_active || self.motion.tab_x.is_moving())
+    }
+
+    /// True while the glass bar/rail droplet should stay lifted (finger down/dragging, or still
+    /// >8% of a tab away from its landing destination so it melts down smoothly upon arrival).
+    pub fn tab_mark_lifting(&self) -> bool {
+        self.animate_ui()
+            && !self.motion.reduced
+            && (self.nav_drag_active || (self.motion.tab_x.x - self.motion.tab_x.to).abs() > 0.08)
     }
 
     /// How far the mark is stretched while it travels, in dp (`item_w` is a tab's width in

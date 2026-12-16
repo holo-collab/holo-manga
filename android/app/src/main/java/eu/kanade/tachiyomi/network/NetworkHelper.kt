@@ -1,11 +1,14 @@
 package eu.kanade.tachiyomi.network
 
 import android.content.Context
+import android.util.Log
 import eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor
+import eu.kanade.tachiyomi.network.interceptor.TimeoutRetryInterceptor
 import eu.kanade.tachiyomi.network.interceptor.TooManyRequestsInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UncaughtExceptionInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UserAgentInterceptor
 import okhttp3.Cache
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.brotli.BrotliInterceptor
 import java.io.File
@@ -20,13 +23,25 @@ class NetworkHelper(private val context: Context) {
     }
 
     val cookieJar = AndroidCookieJar()
+    private val connectionPool = ConnectionPool()
 
-    fun defaultUserAgentProvider(): String = DEFAULT_USER_AGENT
+    private val systemUserAgent: String by lazy {
+        val ua = runCatching { android.webkit.WebSettings.getDefaultUserAgent(context) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_USER_AGENT
+        Log.i("HoloMangaExt", "NetworkHelper UA: $ua")
+        ua
+    }
+
+    fun defaultUserAgentProvider(): String = systemUserAgent
 
     val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .cookieJar(cookieJar)
+            .connectionPool(connectionPool)
             .dns(dev.mangareader.app.SecureDns.dns)
+            .fastFallback(true)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(2, TimeUnit.MINUTES)
@@ -34,6 +49,19 @@ class NetworkHelper(private val context: Context) {
             .addInterceptor(UncaughtExceptionInterceptor())
             .addInterceptor(dev.mangareader.app.DnsDistrustInterceptor(dev.mangareader.app.SecureDns.dns))
             .addInterceptor(UserAgentInterceptor(::defaultUserAgentProvider))
+            .addInterceptor(
+                TimeoutRetryInterceptor(
+                    evictConnections = { connectionPool.evictAll() },
+                    demoteHost = { host -> dev.mangareader.app.SecureDns.dns.demoteFirst(host) },
+                    onRetry = { host, attempt, nextTimeoutMs, rotated ->
+                        val step = if (rotated) "rotated DNS & evicted pool" else "evicted pool"
+                        Log.i(
+                            "HoloMangaExt",
+                            "$host timed out; $step, retrying (attempt $attempt, ${nextTimeoutMs / 1000}s budget)",
+                        )
+                    },
+                ),
+            )
             .addInterceptor(CloudflareInterceptor(context, cookieJar, ::defaultUserAgentProvider))
             .addInterceptor(TooManyRequestsInterceptor())
             .build()

@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use manga_draw::Rect;
 
+use crate::holo_translate;
+
 use crate::addons::{Addon, AddonsState, Feature, is_torrentio_source, torrentio_sources};
 use crate::db::MangaDb;
 use crate::model::{
@@ -91,6 +93,16 @@ pub fn titles_label(n: usize) -> String {
     if n == 1 { "1 title".into() } else { format!("{n} titles") }
 }
 
+impl AppState {
+    pub fn titles_label_tr(&self, n: usize) -> String {
+        if n == 1 {
+            self.tr("1 title").into()
+        } else {
+            crate::i18n::interpolate(self.tr("{n} titles"), &[("n", &n.to_string())])
+        }
+    }
+}
+
 /// What the button on a message does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ToastAction {
@@ -104,6 +116,8 @@ pub enum ToastAction {
     UndoMarkRead,
     /// Opens an available app update confirmation or release dialog.
     AppUpdate,
+    /// Opens Extension Repositories so the person can add a compatible repo list.
+    ExtensionRepos,
 }
 
 impl ToastAction {
@@ -114,6 +128,7 @@ impl ToastAction {
             ToastAction::Addons => "Add-ons",
             ToastAction::UndoHistory | ToastAction::UndoMarkRead => "Undo",
             ToastAction::AppUpdate => "Update",
+            ToastAction::ExtensionRepos => "Repos",
         }
     }
 }
@@ -135,14 +150,18 @@ pub enum SettingsSection {
     Torrentio,
     /// One extension's own settings (named by `ext_settings`); never in `HUB`.
     Extension,
+    /// Optional zero-knowledge DIY sync setup and controls; opened from Data and storage.
+    DiySync,
+    /// Ephemeral local Wi-Fi QR/code transfer; opened from Data and storage.
+    LanTransfer,
     About,
 }
 
 impl SettingsSection {
     /// A page that is its own screen on every layout (never a section of the one wide Settings
-    /// page): the AI service form, and the Torrentio add-on's page.
+    /// page): the AI service form, the Torrentio add-on's page, DIY cloud sync, and Wi-Fi transfer.
     pub fn own_page(self) -> bool {
-        matches!(self, SettingsSection::AiService | SettingsSection::Torrentio | SettingsSection::Extension)
+        matches!(self, SettingsSection::AiService | SettingsSection::Torrentio | SettingsSection::Extension | SettingsSection::DiySync | SettingsSection::LanTransfer)
     }
 
     pub const HUB: [SettingsSection; 8] = [
@@ -175,6 +194,8 @@ impl SettingsSection {
             SettingsSection::AiService => "AI service",
             SettingsSection::Torrentio => "Torrentio",
             SettingsSection::Extension => "Extension settings",
+            SettingsSection::DiySync => "DIY cloud sync",
+            SettingsSection::LanTransfer => "Wi-Fi transfer",
             SettingsSection::About => "About",
         }
     }
@@ -222,6 +243,10 @@ pub enum Screen {
     /// Settings > Tracking > Link library: find library titles on a list site and link them.
     TrackingLinkLibrary,
     Translations,
+    /// More > Statistics: reading/watching time, daily charts, leaderboard, library & habits.
+    Statistics,
+    /// Drill-down "See all" list opened from Statistics (Titles, Genres, or Sources).
+    StatisticsList(crate::stats::StatsListKind),
     /// One translation's step-by-step log.
     TranslationLog,
     /// The translation service's models, to pick one.
@@ -280,6 +305,10 @@ pub enum Lacks {
     SmoothMotion,
     /// In-app self-update download/install (e.g. iOS opens the release page instead).
     AppSelfInstall,
+    /// Modern rounded/frosted glass look: locked to Classic flat UI in Lite builds.
+    ModernLook,
+    /// Video upscaler row and shader options (hidden in Lite builds).
+    VideoUpscaling,
 }
 
 #[derive(Clone, Debug)]
@@ -349,6 +378,10 @@ pub enum AppCmd {
         source_id: i64,
         query: String,
     },
+    /// Drops any still-queued older global search jobs on the host before starting a new search.
+    CancelGlobalSearch,
+    /// Drops any still-queued reader page fetches when closing the reader or changing chapters.
+    CancelReaderPages,
     FetchMangaDetails {
         source_id: i64,
         manga_url: String,
@@ -443,9 +476,26 @@ pub enum AppCmd {
         cover_key: String,
         url: String,
     },
+    /// Save the current reader page image to Photos/Pictures or a user-chosen file.
+    SavePageImage {
+        source_id: i64,
+        page_index: i32,
+        page_url: String,
+        image_url: String,
+        suggested_name: String,
+    },
     OpenWebView {
         url: String,
         title: String,
+    },
+    /// Opens a title's page on its site. The host asks the extension for the address (Mihon's
+    /// getMangaUrl / getAnimeUrl: some keep only an id, such as MangaDot's "175" for
+    /// /manga/175) and opens `fallback` when it cannot.
+    OpenTitleWebsite {
+        source_id: i64,
+        url: String,
+        title: String,
+        fallback: String,
     },
     /// Sharpen a downloaded chapter's pages in place (2x), then report `ChapterSharpened`.
     SharpenChapter {
@@ -668,6 +718,10 @@ pub enum AppCmd {
     CancelAppUpdate,
     /// Relaunch the app to switch to an already staged update.
     RestartForAppUpdate,
+    /// Optional non-blocking DIY cloud sync job.
+    Sync(holo_sync_client::Job),
+    /// Mobile: launch camera QR scanner (`on_qr_scanned` / `open_lan_code_prompt`). Desktop: opens code prompt.
+    ScanQrCode,
     ExitApp,
 }
 
@@ -727,6 +781,16 @@ pub const PROMPT_TRACK_SIGN_IN: i32 = 17;
 pub const PROMPT_RENAME_CATEGORY: i32 = 18;
 /// The value of one of an extension's own text settings (which: `ext_settings.typing`).
 pub const PROMPT_EXT_SETTING: i32 = 19;
+/// The new address of an extension repo being edited (which one: `editing_repo`).
+pub const PROMPT_EDIT_REPO: i32 = 20;
+/// Optional DIY sync server address.
+pub const PROMPT_SYNC_URL: i32 = 21;
+/// Optional DIY sync encryption passphrase (never sent to server).
+pub const PROMPT_SYNC_PASSPHRASE: i32 = 22;
+/// Optional DIY sync server access key (`SYNC_ACCESS_KEY`).
+pub const PROMPT_SYNC_ACCESS_KEY: i32 = 23;
+/// Manual pairing code (`IP:PORT-PIN`) or QR URI fallback for LAN library transfer.
+pub const PROMPT_LAN_CODE: i32 = 24;
 
 /// A list gliding faster than this (dp a second) is only stopped by a tap.
 const STOP_NOT_TAP: f32 = 150.0;
@@ -785,13 +849,13 @@ pub const SCROLL_BOTTOM_GAP_DP: f32 = glass_parts::SIDE_DP;
 
 #[path = "ui_setup.rs"]
 mod ui_setup;
-pub use ui_setup::{OFFICIAL_LIST, OFFICIAL_LIST_LABEL, disk_free_bytes, free_text, tree_uri_to_path, DoneMark, ListCounts, ListStatus, SetupDoneRow, SetupHit, SetupLang, SetupLayout, SetupPage, SetupRestored, SETUP_EVERY, SETUP_STEPS};
+pub use ui_setup::{OFFICIAL_LIST, OFFICIAL_ADULT_LIST, OFFICIAL_LIST_LABEL, disk_free_bytes, free_text, tree_uri_to_path, DoneMark, ListCounts, ListStatus, SetupDoneRow, SetupHit, SetupLang, SetupLayout, SetupPage, SetupRestored, SETUP_EVERY, SETUP_STEPS};
 #[path = "ui_scale.rs"]
 mod ui_scale;
 pub use ui_scale::{ui_scale_label, UI_SCALES, UI_SCALE_MAX, UI_SCALE_MIN};
 #[path = "ui_extensions.rs"]
 mod ui_extensions;
-pub use ui_extensions::{repo_meta_url, ExtRow, EXT_BANNER_H, EXT_CHIPS, EXT_MANAGE_H, EXT_ROW_H, EXT_GROUPS, EXT_MORE_GAP_DP, EXT_MORE_W_DP, EXT_ROW_MORE_GAP_DP};
+pub use ui_extensions::{repo_meta_url, ExtMetaSnap, ExtRow, EXT_BANNER_H, EXT_CHIPS, EXT_MANAGE_H, EXT_ROW_H, EXT_GROUPS, EXT_MORE_GAP_DP, EXT_MORE_W_DP, EXT_ROW_MORE_GAP_DP, REPO_INCOMPATIBLE_MARKER};
 #[path = "ui_hover.rs"]
 mod ui_hover;
 #[path = "ui_tip.rs"]
@@ -813,6 +877,15 @@ mod ui_model_picker;
 pub use ui_model_picker::{ModelRow, TL_MODEL_ROW_H};
 #[path = "ui_translate_runs.rs"]
 mod ui_translate_runs;
+#[path = "ui_sync.rs"]
+mod ui_sync;
+pub use ui_sync::{LanQrPhase, LanQrUiState};
+#[path = "ui_stats.rs"]
+mod ui_stats;
+pub use ui_stats::{
+    PLAYER_MAX_TICK_MS, READER_IDLE_CUTOFF_MS, StatsLayout, StatsListLayout, StatsUiState,
+    USAGE_LOCAL_FLUSH_MS, UsageTracker,
+};
 pub use ui_translate_runs::{clock_hms, run_status_line, TlLogButton, TL_RUN_ROW_H};
 
 /// Widths in points of the chapter list's header buttons (see [AppState::detail_chip]).
@@ -950,16 +1023,27 @@ const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Au
 /// Heading for the day `ts_ms` falls on, seen from `now_ms`, both shifted by
 /// the phone's UTC offset: Today, Yesterday, "3 days ago" within a week, else a date.
 pub fn day_label(ts_ms: i64, now_ms: i64, tz_offset_ms: i64) -> String {
+    day_words(ts_ms, now_ms, tz_offset_ms, |s| s)
+}
+
+impl AppState {
+    fn day_heading(&self, ms: i64, now: i64) -> String {
+        day_words(ms, now, self.tz_offset_ms, |s| self.tr(s))
+    }
+}
+
+fn day_words(ts_ms: i64, now_ms: i64, offset: i64, tr: impl Fn(&'static str) -> &'static str) -> String {
     let day = 86_400_000i64;
-    let d = (ts_ms + tz_offset_ms).div_euclid(day);
-    let today = (now_ms + tz_offset_ms).div_euclid(day);
+    let d = (ts_ms + offset).div_euclid(day);
+    let today = (now_ms + offset).div_euclid(day);
     match today - d {
-        i64::MIN..=0 => "Today".into(),
-        1 => "Yesterday".into(),
-        n @ 2..=6 => format!("{n} days ago"),
+        i64::MIN..=0 => tr("Today").into(),
+        1 => tr("Yesterday").into(),
+        n @ 2..=6 => tr("{n} days ago").replace("{n}", &n.to_string()),
         _ => {
             let (y, m, dd) = civil_from_days(d);
-            format!("{} {dd}, {y}", MONTHS[(m - 1) as usize])
+            tr("{month} {day}, {year}").replace("{year}", &y.to_string())
+                .replace("{day}", &dd.to_string()).replace("{month}", tr(MONTHS[(m - 1) as usize]))
         }
     }
 }
@@ -976,6 +1060,39 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     let y = yoe + era * 400 + i64::from(m <= 2);
     (y, m, d)
+}
+
+pub(crate) fn format_page_key(source_id: i64, ch_url: &str, page_idx: usize, tl: bool) -> String {
+    format!("pg:{source_id}:{ch_url}:{page_idx}{}", if tl { ":tl" } else { "" })
+}
+
+/// Preloaded next chapter in `ReaderMode::Webtoon`, drawn directly under the current
+/// chapter's transition banner so scrolling continues seamlessly across chapters.
+#[derive(Clone, Debug, Default)]
+pub struct NextStripChapter {
+    pub chapter_idx: usize,
+    pub chapter_url: String,
+    pub loading: bool,
+    page_list_since: Option<u64>,
+    pub error: Option<String>,
+    pub raw_error: Option<String>,
+    pub pages: Vec<PageInfo>,
+    pub visible_page: usize,
+    pub page_sizes: HashMap<usize, (u32, u32)>,
+    pub requested_pages: HashSet<String>,
+    pub page_pending: HashMap<usize, u64>,
+    pub page_retry_at: HashMap<usize, u64>,
+    pub page_attempts: HashMap<usize, u8>,
+    pub page_reload_after: HashMap<usize, u64>,
+    pub page_progress: HashMap<usize, u8>,
+    pub page_errors: HashMap<usize, String>,
+}
+
+impl NextStripChapter {
+    pub fn page_key(&self, source_id: i64, page_idx: usize) -> String {
+        let tl = self.pages.get(page_idx).is_some_and(|p| p.url.contains("/.tl/"));
+        format_page_key(source_id, &self.chapter_url, page_idx, tl)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1022,6 +1139,18 @@ pub struct ReaderState {
     pub strip_anchor: Option<usize>,
     /// Paged past the last page: the card between chapters is showing.
     pub end_card: bool,
+    /// Webtoon mode: preloaded next chapter stitched directly below the transition footer.
+    pub next_chapter: Option<NextStripChapter>,
+    /// Webtoon mode: content Y where the current chapter's pages end (before the footer).
+    pub strip_chapter_end_y: f32,
+    /// Webtoon mode: content Y where the next chapter's pages begin (None if not stitched).
+    pub next_strip_start_y: Option<f32>,
+    /// Webtoon mode: top pull distance at `strip_scroll == 0` to open the previous chapter.
+    pub strip_pull_top: f32,
+    /// Chapters finished during continuous Webtoon scroll awaiting DB/tracker persistence.
+    pub pending_finished_chapters: Vec<usize>,
+    /// Current chapter progress needs DB/history persistence after seamless promotion.
+    pub pending_progress_save: bool,
 }
 
 impl ReaderState {
@@ -1033,7 +1162,29 @@ impl ReaderState {
         let ch_url = self.chapter().map(|c| c.url.as_str()).unwrap_or("");
         // A translated page must not reuse the original's remembered picture.
         let tl = self.pages.get(page_idx).is_some_and(|p| p.url.contains("/.tl/"));
-        format!("pg:{}:{}:{}{}", self.manga.source_id, ch_url, page_idx, if tl { ":tl" } else { "" })
+        format_page_key(self.manga.source_id, ch_url, page_idx, tl)
+    }
+
+    pub fn wants_page_key(&self, key: &str) -> bool {
+        self.requested_pages.contains(key)
+            || self.next_chapter.as_ref().is_some_and(|n| n.requested_pages.contains(key))
+    }
+
+    pub fn record_page_size(&mut self, key: &str, idx: usize, w: u32, h: u32) {
+        if self.pages.get(idx).is_some() && self.page_key(idx) == key {
+            self.page_sizes.insert(idx, (w, h));
+        } else if let Some(next) = self.next_chapter.as_mut() {
+            let sid = self.manga.source_id;
+            if next.pages.get(idx).is_some() && next.page_key(sid, idx) == key {
+                next.page_sizes.insert(idx, (w, h));
+            }
+        }
+    }
+
+    pub fn should_promote_webtoon_next(&self) -> bool {
+        let Some(start_y) = self.next_strip_start_y else { return false };
+        let ready = self.next_chapter.as_ref().is_some_and(|n| !n.loading && n.error.is_none() && !n.pages.is_empty());
+        self.mode == ReaderMode::Webtoon && ready && self.strip_scroll + 0.5 >= start_y
     }
 }
 
@@ -1185,6 +1336,8 @@ pub struct AppState {
     /// Lists whose last fetch failed (their address as the guide normalises it), with the reason: the
     /// repositories page says so instead of showing "Loading" for ever. A refresh or an answer clears it.
     pub repo_failed: HashMap<String, String>,
+    /// Lists marked incompatible on this platform (e.g. desktop/iOS Wasm/JS repos on Android).
+    pub repo_incompatible: HashSet<String>,
     /// An extension's Open was pressed before the list of installed sites had it (right after an
     /// install): its package, the page it was pressed on and when. The list opens it when it comes, within a few seconds.
     pub open_when_listed: Option<(String, Screen, u64)>,
@@ -1350,6 +1503,8 @@ pub struct AppState {
     pub history_dialog: Option<ui_history::HistoryDialog>,
     /// The category whose new name the open question asks for.
     pub renaming_category: Option<i64>,
+    /// The extension repository whose address the open question edits.
+    pub editing_repo: Option<i64>,
     /// The widest the message pill's words and its button's word are, with the key they were
     /// measured for.
     pub message_text: std::cell::Cell<(u64, f32, f32)>,
@@ -1395,6 +1550,10 @@ pub struct AppState {
     pub(crate) reader_text_key: [usize; 7],
     /// The extensions list as last built, with the key of what it was built from.
     pub ext_view_cache: Option<(u64, std::sync::Arc<Vec<(RepoExtension, usize)>>)>,
+    /// Cached summary + header layout for the Extensions body (avoids rescanning all titles on every frame).
+    pub ext_meta_cache: Option<(u64, std::sync::Arc<ExtMetaSnap>)>,
+    /// Cached Browse -> Sources row cells (avoids sorting/grouping all sources 20x per scroll frame).
+    pub source_cells_cache: Option<(u64, std::sync::Arc<Vec<ui_sources::SrcCell>>)>,
     /// Active chapter downloads: `chapter_id -> (done_pages, total_pages)`
     pub downloading_chapters: HashMap<i64, (i32, i32)>,
     /// Downloaded chapters whose pages are being sharpened; they read online meanwhile.
@@ -1437,6 +1596,24 @@ pub struct AppState {
     /// Whether each chapter has a finished translation on disk, as last read;
     /// forgotten when a chapter is downloaded, translated or deleted.
     pub translated_marks: std::cell::RefCell<HashMap<i64, bool>>,
+    /// DIY sync secret presence + transient worker flags.
+    pub sync_passphrase_set: bool,
+    pub sync_access_key_set: bool,
+    pub sync_busy: bool,
+    pub sync_checking: bool,
+    pub sync_health_note: String,
+    pub sync_startup_done: bool,
+    pub sync_seed_tried: bool,
+    /// Local Wi-Fi QR pairing overlay state (when receiving library from phone/another device).
+    pub lan_qr: Option<LanQrUiState>,
+    /// Include Private Vault entries in LAN QR transfer.
+    pub lan_include_private: bool,
+    /// Include DIY sync URL, passphrase and access key in LAN QR transfer.
+    pub lan_include_sync: bool,
+    /// Active outgoing LAN transfer in progress.
+    pub lan_sending: bool,
+    /// Source IDs imported over LAN waiting for repo index fetches so matching extensions auto-install.
+    pub lan_pending_sources: Vec<i64>,
     /// The last visible Library list and the fingerprint of what it was made from.
     list_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<MangaItem>>)>>,
     private_list_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<MangaItem>>)>>,
@@ -1535,6 +1712,8 @@ pub struct AppState {
     /// the first chip, and it is only ever true while the private library is unlocked.
     pub private_chip: bool,
     pub private_master_key: Option<VaultKey>,
+    pub usage_tracker: UsageTracker,
+    pub stats_ui: StatsUiState,
     pub pending_private_action: Option<PendingPrivateAction>,
     pub clear_private_armed: bool,
     /// The player's volume before M muted it.
@@ -1653,6 +1832,15 @@ pub struct AppState {
     pub cat_drag_start: Option<f32>,
     /// Who owns the gesture that began on the strip (true: the strip), once it has moved.
     pub cat_gesture: Option<bool>,
+    /// Touch began on Modern's glass navigation bar: lifts the pill on touch-down and
+    /// scrubs horizontally across tabs if dragged without scrolling the page behind it.
+    pub nav_drag_active: bool,
+    pub nav_drag_scrubbed: bool,
+    pub nav_drag_place: Option<f32>,
+    /// Touch began on the top Manga | Anime glass segmented control: lifts and scrubs cleanly.
+    pub seg_drag_active: bool,
+    pub seg_drag_scrubbed: bool,
+    pub seg_drag_place: Option<f32>,
     /// A touch began where a sideways swipe switches Manga | Anime, and who owns it once it has
     /// moved (true: the swipe; false: the page's scroll). See `ui_media_swipe.rs`.
     pub media_swipe_start: bool,
@@ -1767,6 +1955,8 @@ pub struct AppState {
     /// Desktop: where pages were last sharpened, a graphics card's name or "" for the
     /// processor; None before the first page.
     pub sharpen_device: Option<String>,
+    /// Lite build flag: locks Classic UI and strips translation/upscaler settings even after restore.
+    pub lite_mode: bool,
 }
 
 /// A quick, allocation-free fingerprint (not for security): mixes numbers in.
@@ -1852,6 +2042,7 @@ impl AppState {
             repo_refresh: HashMap::new(),
             repo_fetched_at: HashMap::new(),
             repo_failed: HashMap::new(),
+            repo_incompatible: HashSet::new(),
             open_when_listed: None,
             ext_query: String::new(),
             ext_lang_filter: "LANG".into(),
@@ -1941,6 +2132,7 @@ impl AppState {
             key_buf: String::new(),
             history_dialog: None,
             renaming_category: None,
+            editing_repo: None,
             message_text: Default::default(),
             message_lines: Default::default(),
             updates_checked_ms: 0,
@@ -1963,6 +2155,8 @@ impl AppState {
             reader_texts: (String::new(), String::new()),
             reader_text_key: [usize::MAX; 7],
             ext_view_cache: None,
+            ext_meta_cache: None,
+            source_cells_cache: None,
             downloading_chapters: HashMap::new(),
             sharpening_chapters: HashSet::new(),
             download_cancel_armed: None,
@@ -1983,6 +2177,18 @@ impl AppState {
             translate_models: None,
             translate_model_query: String::new(),
             translated_marks: Default::default(),
+            sync_passphrase_set: false,
+            sync_access_key_set: false,
+            sync_busy: false,
+            sync_checking: false,
+            sync_health_note: String::new(),
+            sync_startup_done: false,
+            sync_seed_tried: false,
+            lan_qr: None,
+            lan_include_private: false,
+            lan_include_sync: true,
+            lan_sending: false,
+            lan_pending_sources: Vec::new(),
             list_cache: Default::default(),
             private_list_cache: Default::default(),
             list_rebuilds: Default::default(),
@@ -2039,6 +2245,8 @@ impl AppState {
             private_master_key: None,
             pending_private_action: None,
             clear_private_armed: false,
+            usage_tracker: UsageTracker::default(),
+            stats_ui: StatsUiState::default(),
             unmute_volume: 1.0,
             last_upscaler: String::new(),
             last_smooth: 0,
@@ -2102,6 +2310,12 @@ impl AppState {
             cat_revealed: None,
             cat_drag_start: None,
             cat_gesture: None,
+            nav_drag_active: false,
+            nav_drag_scrubbed: false,
+            nav_drag_place: None,
+            seg_drag_active: false,
+            seg_drag_scrubbed: false,
+            seg_drag_place: None,
             media_swipe_start: false,
             media_swipe: None,
             cat_tab_hits: Vec::new(),
@@ -2156,14 +2370,53 @@ impl AppState {
             apple_ai_pages: false,
             big_leave_key: "",
             sharpen_device: None,
+            lite_mode: false,
         }
     }
 
-    /// The look the screens are drawn in: Classic while big-screen mode is on (the saved
-    /// choice is not touched), else the person's choice. Everything that draws or sizes by
+    /// Enables Holo Manga Lite restrictions: locks Classic flat UI and hides translation,
+    /// page/video upscaler, NPU, and Modern glass controls.
+    pub fn enable_lite_mode(&mut self) {
+        self.lite_mode = true;
+        for l in [
+            Lacks::PageSharpening,
+            Lacks::Translation,
+            Lacks::QualcommChip,
+            Lacks::PhoneVideoShaders,
+            Lacks::SmoothMotion,
+            Lacks::VideoUpscaling,
+            Lacks::ModernLook,
+        ] {
+            if !self.platform_lacks.contains(&l) {
+                self.platform_lacks.push(l);
+            }
+        }
+        for a in [crate::addons::Addon::TranslationPack, crate::addons::Addon::QualcommAi] {
+            if !self.addons_unavailable.contains(&a) {
+                self.addons_unavailable.push(a);
+            }
+        }
+        self.clamp_lite_settings();
+    }
+
+    fn clamp_lite_settings(&mut self) {
+        if !self.lite_mode {
+            return;
+        }
+        self.settings.look = Look::Classic;
+        self.settings.frosted_glass = false;
+        self.settings.new_look_note_seen = true;
+        self.settings.npu_upscale = false;
+        self.settings.download_sharpen = false;
+        self.settings.player_upscaler = "none".into();
+        self.settings.player_smooth = 0;
+    }
+
+    /// The look the screens are drawn in: Classic while big-screen mode or `Lacks::ModernLook` is on
+    /// (the saved choice is not touched), else the person's choice. Everything that draws or sizes by
     /// look reads this; only the Appearance choice and saving read `settings.look`.
     pub fn shown_look(&self) -> Look {
-        if self.big_on() { Look::Classic } else { self.settings.look }
+        if self.big_on() || self.platform_lacks.contains(&Lacks::ModernLook) { Look::Classic } else { self.settings.look }
     }
 
     /// Whether the interface is dark: Classic always is; Modern follows its theme choice.
@@ -2179,8 +2432,12 @@ impl AppState {
     /// `lang` may be a full locale such as "id_ID.UTF-8"; only the two-letter code is kept.
     pub fn on_system_look(&mut self, dark: bool, lang: &str) {
         self.system_dark = dark;
-        let code: String = lang.chars().take_while(|c| c.is_ascii_alphabetic()).take(2).collect::<String>().to_lowercase();
-        self.system_lang = if code.len() == 2 { code } else { "en".into() };
+        let code: String = lang.chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_lowercase();
+        self.system_lang = match code.as_str() {
+            "in" => "id".into(), // Legacy Android locale for Indonesian.
+            _ if code.len() == 2 => code,
+            _ => "en".into(),
+        };
         self.needs_redraw = true;
     }
 
@@ -2232,9 +2489,19 @@ impl AppState {
         self.reload_history(db, self.kind());
         self.repos = db.list_repos().unwrap_or_default();
         for repo in self.repos.clone() {
-            if let Some((at, rows)) = db.load_repo_list(&repo.url) {
-                self.repo_fetched_at.insert(repo.url, at);
-                self.merge_repo_extensions(rows);
+            if let Some((at, mut rows)) = db.load_repo_list(&repo.url) {
+                let key = ui_setup::norm_repo_url(&repo.url);
+                for e in &mut rows {
+                    if e.repo_url.is_empty() {
+                        e.repo_url = key.clone();
+                    }
+                }
+                self.repo_fetched_at.insert(repo.url.clone(), at);
+                if at < 0 && rows.is_empty() {
+                    self.repo_incompatible.insert(key);
+                } else {
+                    self.merge_repo_extensions(rows);
+                }
             }
         }
         self.backup_source_names = db.list_source_names();
@@ -2251,6 +2518,7 @@ impl AppState {
         } else {
             self.private_library.clear();
         }
+        self.clamp_lite_settings();
     }
 
     pub fn resolve_source_info(&self, source_id: i64) -> Option<&SourceInfo> {
@@ -2538,7 +2806,7 @@ impl AppState {
                         self.private_master_key = Some(mk);
                         self.reload_private_library(db);
                         self.private_count = self.private_library.len();
-                        self.toast("Private Library password created");
+                        self.toast(self.tr("Private Library password created"));
                         if let Some(bytes) = enroll_bytes {
                             self.cmds.push(AppCmd::EnrollPrivateBiometric { master_key: bytes });
                         }
@@ -2577,7 +2845,7 @@ impl AppState {
                             None
                         };
                         self.private_master_key = Some(mk);
-                        self.toast("Private Library password updated");
+                        self.toast(self.tr("Private Library password updated"));
                         if let Some(bytes) = enroll_bytes {
                             self.cmds.push(AppCmd::EnrollPrivateBiometric { master_key: bytes });
                         }
@@ -2595,7 +2863,7 @@ impl AppState {
         match kind {
             1 => {
                 self.private_has_bio = true;
-                self.toast("Fingerprint unlock enabled for Private Library");
+                self.toast(self.tr("Fingerprint unlock enabled for Private Library"));
             }
             2 => {
                 if let Some(raw) = key32.filter(|v| v.len() == 32) {
@@ -2726,16 +2994,16 @@ impl AppState {
         let kind = self.kind();
         let n = db.count_history((!everything).then_some(kind)).unwrap_or(0);
         if n == 0 {
-            self.toast(if everything { "History is already empty" } else { "This history is already empty" });
+            self.toast(if everything { self.tr("History is already empty") } else { self.tr("This history is already empty") });
             return;
         }
-        let title = if everything { "Clear all history?".to_string() } else if kind == 1 { "Clear anime history?".to_string() } else { "Clear manga history?".to_string() };
-        let text = if n == 1 { "This removes 1 entry.".to_string() } else { format!("This removes {n} entries.") };
-        self.ask_wipe(title, text, "Clear", ui_history::Confirm::ClearHistory { everything });
+        let title = if everything { self.tr("Clear all history?").to_string() } else if kind == 1 { self.tr("Clear anime history?").to_string() } else { self.tr("Clear manga history?").to_string() };
+        let text = if n == 1 { self.tr("This removes 1 entry.").to_string() } else { self.tr("This removes {n} entries.").replace("{n}", &n.to_string()) };
+        self.ask_wipe(title, text, self.tr("Clear"), ui_history::Confirm::ClearHistory { everything });
     }
 
     pub fn clear_downloads_asked(&mut self, _db: &MangaDb) {
-        self.ask_wipe("Delete every download?".into(), String::new(), "Delete", ui_history::Confirm::ClearDownloads);
+        self.ask_wipe(self.tr("Delete every download?").into(), String::new(), self.tr("Delete"), ui_history::Confirm::ClearDownloads);
     }
 
     /// The red button of a wipe's question.
@@ -2747,7 +3015,7 @@ impl AppState {
                 let n = db.count_history((!everything).then_some(kind)).unwrap_or(0);
                 let _ = if everything { db.clear_history() } else { db.clear_history_of_kind(kind) };
                 self.reload_history(db, kind);
-                self.toast(format!("Deleted {n} history entries"));
+                self.toast(self.tr("Deleted {n} history entries").replace("{n}", &n.to_string()));
             }
             Confirm::ClearDownloads => {
                 let _ = db.clear_all_downloaded_paths();
@@ -2756,7 +3024,7 @@ impl AppState {
                     dc.downloaded_path.clear();
                 }
                 self.cmds.push(AppCmd::ClearAllDownloads);
-                self.toast("Downloaded chapters cleared");
+                self.toast(self.tr("Downloaded chapters cleared"));
             }
             Confirm::DeleteDownload(id) => {
                 if let Some(ch) = self.detail_chapters.iter().find(|c| c.id == id).cloned() {
@@ -2782,6 +3050,19 @@ impl AppState {
             Confirm::RestartApp => {
                 self.cmds.push(AppCmd::RestartForAppUpdate);
             }
+            Confirm::ResetStatistics => {
+                let now = ui_player::wall_ms();
+                self.usage_tracker.pause_reader(now, self.tz_offset_ms, db, true);
+                self.usage_tracker.pause_player(now, self.tz_offset_ms, db, true);
+                let _ = db.reset_statistics(now, true);
+                self.stats_ui.selected_bar = None;
+                self.stats_ui.selected_heatmap = None;
+                self.stats_ui.filter.dev_id = None;
+                self.stats_ui.user_picked_sort = false;
+                self.reload_statistics(db);
+                self.maybe_auto_sync(db);
+                self.toast(self.tr("Statistics reset"));
+            }
         }
     }
 
@@ -2791,7 +3072,8 @@ impl AppState {
         self.private_library.clear();
         self.private_count = db.count_private_library(self.kind());
         self.scroll_y = 0.0;
-        self.toast(format!("Removed {} from the private library", titles_label(removed)));
+        let titles = self.titles_label_tr(removed);
+        self.toast(crate::i18n::interpolate(self.tr("Removed {titles} from the private library"), &[("titles", &titles)]));
     }
 
     pub fn lock_private_library(&mut self, db: &MangaDb) {
@@ -2824,6 +3106,7 @@ impl AppState {
         let reading_private = self.reader.as_ref().is_some_and(|r| r.manga.is_private);
         if reading_private {
             self.reader = None;
+            self.cmds.push(AppCmd::CancelReaderPages);
             self.cmds.push(AppCmd::SetKeepScreenOn(false));
         }
         let detail_private = self.detail_manga.as_ref().is_some_and(|m| m.is_private);
@@ -2842,6 +3125,8 @@ impl AppState {
         {
             self.close_inline_search();
             self.lib_sheet_open = false;
+            self.back_stack.clear();
+            self.detail_return.clear();
             self.screen = Screen::Main(MainTab::Library);
             self.scroll_y = 0.0;
         }
@@ -2907,7 +3192,7 @@ impl AppState {
         self.detail_error = None;
         self.cmds.push(AppCmd::FetchMangaDetails { source_id: sid, manga_url: url.clone(), manga_title: title.clone() });
         self.cmds.push(AppCmd::FetchChapters { source_id: sid, manga_url: url, manga_title: title, background: false });
-        self.toast("Refreshing details & chapters...");
+        self.toast(self.tr("Refreshing details & chapters..."));
     }
 
     /// With 18+ off, an adult source still shows when the library reads from it.
@@ -2963,24 +3248,38 @@ impl AppState {
         out
     }
 
+    /// Whether `ext` is a converted desktop/iOS module package (`.wasm` or `.js`).
+    pub fn is_converted_ext(ext: &RepoExtension) -> bool {
+        let path = ext.apk.split(['?', '#']).next().unwrap_or(&ext.apk).to_ascii_lowercase();
+        path.ends_with(".wasm") || path.ends_with(".wasm.gz") || path.ends_with(".js") || path.ends_with(".js.gz")
+    }
+
+    /// Whether `ext` can be installed on this platform (or has an empty filename in unit fixtures).
+    pub fn is_compatible_ext(&self, ext: &RepoExtension) -> bool {
+        if ext.apk.trim().is_empty() {
+            return true;
+        }
+        Self::is_converted_ext(ext) == self.converted_extensions
+    }
+
     /// Merges extensions from multiple repos (e.g. Keiyoushi + Yuzono) by package name.
-    /// When a platform runs converted modules (`.wasm`), a converted entry always beats an `.apk`
+    /// When a platform runs converted modules (`.wasm`/`.js`), a converted entry always beats an `.apk`
     /// entry so adding a Mihon/Aniyomi repo alongside the converted list never hides installable
-    /// extensions; otherwise `.apk` beats `.wasm`.
+    /// extensions; otherwise `.apk` beats converted modules.
     pub fn merge_repo_extensions(&mut self, incoming: Vec<RepoExtension>) {
         let had_updates = !self.extension_updates().is_empty();
-        let wants_wasm = self.converted_extensions;
-        let is_wasm = |e: &RepoExtension| e.apk.to_ascii_lowercase().contains(".wasm");
+        let wants_converted = self.converted_extensions;
+        let is_converted = |e: &RepoExtension| Self::is_converted_ext(e);
         let mut by_pkg: HashMap<String, RepoExtension> = self
             .repo_extensions
             .drain(..)
             .map(|e| (e.pkg.clone(), e))
             .collect();
         for ext in incoming {
-            let ext_ok = is_wasm(&ext) == wants_wasm;
+            let ext_ok = is_converted(&ext) == wants_converted;
             let keep_old = match by_pkg.get(&ext.pkg) {
                 Some(old) => {
-                    let old_ok = is_wasm(old) == wants_wasm;
+                    let old_ok = is_converted(old) == wants_converted;
                     (old_ok && !ext_ok) || (old_ok == ext_ok && old.code > ext.code)
                 }
                 None => false,
@@ -3125,13 +3424,51 @@ impl AppState {
         let mut out: Vec<(RepoExtension, usize)> = self
             .repo_extensions
             .iter()
-            .filter(|e| e.kind == self.kind())
+            .filter(|e| e.kind == self.kind() && self.is_compatible_ext(e))
             .filter_map(|e| {
                 let cnt = idx.count(e);
                 (cnt > 0).then(|| (e.clone(), cnt))
             })
             .collect();
         out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.name.to_lowercase().cmp(&b.0.name.to_lowercase())));
+        out
+    }
+
+    /// Distinct library sources on the active side that are neither installed nor available in any
+    /// loaded compatible repo list: `(source_id, known_name, library_title_count)` sorted by count
+    /// descending, then name.
+    pub fn unmatched_library_sources(&self) -> Vec<(i64, String, usize)> {
+        let installed: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
+        let kind = self.kind();
+        let covered: HashSet<i64> = self
+            .repo_extensions
+            .iter()
+            .filter(|e| e.kind == kind && self.is_compatible_ext(e))
+            .flat_map(|e| e.source_ids.iter().copied())
+            .collect();
+        let mut counts: HashMap<i64, usize> = HashMap::new();
+        for m in &self.library {
+            if m.source_id != 0
+                && m.source_id != LOCAL_SOURCE_ID
+                && !is_torrentio_source(m.source_id)
+                && !installed.contains(&m.source_id)
+                && !covered.contains(&m.source_id)
+            {
+                *counts.entry(m.source_id).or_default() += 1;
+            }
+        }
+        let mut out: Vec<(i64, String, usize)> = counts
+            .into_iter()
+            .map(|(sid, cnt)| {
+                let name = self.backup_source_names.get(&sid).cloned().unwrap_or_default();
+                (sid, name, cnt)
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b.2.cmp(&a.2)
+                .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+                .then_with(|| a.0.cmp(&b.0))
+        });
         out
     }
 
@@ -3146,7 +3483,7 @@ impl AppState {
     pub fn install_all_missing_extensions(&mut self) {
         let missing = self.missing_extensions();
         if missing.is_empty() {
-            self.toast("All installed");
+            self.toast(self.tr("All installed"));
             return;
         }
         let n = missing.len();
@@ -3156,16 +3493,14 @@ impl AppState {
                 self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
             }
         }
-        self.toast(format!("Installing {n} missing extensions..."));
+        self.toast(self.tr("Installing {n} missing extensions...").replace("{n}", &n.to_string()));
     }
 
     pub fn filtered_repo_extensions(&self) -> Vec<RepoExtension> {
         self.filtered_repo_extensions_counted().into_iter().map(|(e, _)| e).collect()
     }
 
-    /// The extensions list as shown, with each one's "needed for N manga" count,
-    /// kept between frames and rebuilt only when what it depends on changes.
-    pub fn extensions_view(&mut self) -> std::sync::Arc<Vec<(RepoExtension, usize)>> {
+    fn ext_view_key(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (&self.ext_query, &self.ext_lang_filter, &self.settings.source_langs, self.settings.show_nsfw_sources, self.kind(), self.glass_page(), self.big_on()).hash(&mut h);
@@ -3178,7 +3513,23 @@ impl AppState {
         for m in &self.library {
             m.source_id.hash(&mut h);
         }
-        let key = h.finish();
+        h.finish()
+    }
+
+    pub(crate) fn extensions_view_cached(&self) -> std::sync::Arc<Vec<(RepoExtension, usize)>> {
+        let key = self.ext_view_key();
+        if let Some((k, list)) = &self.ext_view_cache {
+            if *k == key {
+                return list.clone();
+            }
+        }
+        std::sync::Arc::new(self.filtered_repo_extensions_counted())
+    }
+
+    /// The extensions list as shown, with each one's "needed for N manga" count,
+    /// kept between frames and rebuilt only when what it depends on changes.
+    pub fn extensions_view(&mut self) -> std::sync::Arc<Vec<(RepoExtension, usize)>> {
+        let key = self.ext_view_key();
         if let Some((k, list)) = &self.ext_view_cache {
             if *k == key {
                 return list.clone();
@@ -3187,6 +3538,52 @@ impl AppState {
         let list = std::sync::Arc::new(self.filtered_repo_extensions_counted());
         self.ext_view_cache = Some((key, list.clone()));
         list
+    }
+
+    fn ext_meta_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.ext_view_key().hash(&mut h);
+        (self.width.to_bits(), self.density.to_bits(), self.desktop, self.side_frame().to_bits(), self.repos.len()).hash(&mut h);
+        for r in &self.repos {
+            r.url.hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// Cached Extensions-screen summary, banners, group counts, and filtered list so scrolling is O(visible rows).
+    pub fn ext_meta_cached(&mut self) -> std::sync::Arc<ExtMetaSnap> {
+        let key = self.ext_meta_key();
+        if let Some((k, snap)) = &self.ext_meta_cache {
+            if *k == key {
+                return snap.clone();
+            }
+        }
+        let filtered = self.extensions_view();
+        let updates = self.extension_updates();
+        let missing = self.missing_extensions();
+        let top_rows = self.ext_top_rows();
+        let group_counts = Self::ext_group_counts(&filtered);
+        let manage_y = self.ext_manage_row_y(filtered.len());
+        let list_start = top_rows.last().map_or(0.0, |(y, h, _)| y + h);
+        let empty_reason = if filtered.is_empty() { self.ext_empty_reason() } else { None };
+        let kind = self.kind();
+        let kind_count = self.repo_extensions.iter().filter(|e| e.kind == kind).count();
+        let installed_count = self.repo_extensions.iter().filter(|e| e.kind == kind && e.installed_code > 0).count();
+        let snap = std::sync::Arc::new(ExtMetaSnap {
+            filtered,
+            updates,
+            missing,
+            top_rows,
+            group_counts,
+            empty_reason,
+            manage_y,
+            list_start,
+            kind_count,
+            installed_count,
+        });
+        self.ext_meta_cache = Some((key, snap.clone()));
+        snap
     }
 
     pub fn filtered_repo_extensions_counted(&self) -> Vec<(RepoExtension, usize)> {
@@ -3317,20 +3714,20 @@ impl AppState {
     /// there; None where the screen has no search box.
     fn screen_search(&self) -> Option<(String, &'static str)> {
         match self.screen {
-            Screen::Main(MainTab::Library) if self.private_chip => Some((self.library_query.clone(), "Search private library...")),
-            Screen::Main(MainTab::Library) => Some((self.library_query.clone(), "Search library...")),
+            Screen::Main(MainTab::Library) if self.private_chip => Some((self.library_query.clone(), self.tr("Search private library..."))),
+            Screen::Main(MainTab::Library) => Some((self.library_query.clone(), self.tr("Search library..."))),
             Screen::PrivateLibrary => None,
-            Screen::Main(MainTab::Updates) if self.glass_page() => Some((self.updates_query.clone(), "Search updates...")),
-            Screen::Main(MainTab::History) if self.glass_page() => Some((self.history_query.clone(), "Search history...")),
+            Screen::Main(MainTab::Updates) if self.glass_page() => Some((self.updates_query.clone(), self.tr("Search updates..."))),
+            Screen::Main(MainTab::History) if self.glass_page() => Some((self.history_query.clone(), self.tr("Search history..."))),
             Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Extensions => {
-                Some((self.ext_query.clone(), "Search extensions..."))
+                Some((self.ext_query.clone(), self.tr("Search extensions...")))
             }
             Screen::SourceBrowse => {
                 let q = if self.browse_feed == BrowseFeed::Search { self.browse_query.clone() } else { String::new() };
-                Some((q, "Search source..."))
+                Some((q, self.tr("Search source...")))
             }
-            Screen::GlobalSearch => Some((self.global_query.clone(), "Search all sources...")),
-            Screen::MigrateSearch => Some((self.migrate_query.clone(), "Search migration target...")),
+            Screen::GlobalSearch => Some((self.global_query.clone(), self.tr("Search all sources..."))),
+            Screen::MigrateSearch => Some((self.migrate_query.clone(), self.tr("Search migration target..."))),
             Screen::Languages => Some((self.lang_query.clone(), "Find a language...")),
             Screen::TranslateModels => Some((self.translate_model_query.clone(), "Find a model...")),
             _ => None,
@@ -3607,7 +4004,7 @@ impl AppState {
             label: label.to_string(),
             text: clean.to_string(),
         });
-        self.toast(format!("Copied {label}"));
+        self.toast(self.tr("Copied {label}").replace("{label}", &label));
     }
 
     pub fn open_detail_select_text(&mut self) {
@@ -3634,7 +4031,7 @@ impl AppState {
             body.push_str(m.description.trim());
         }
         self.cmds.push(AppCmd::ShowSelectableText {
-            title: "Select & Copy Text".into(),
+            title: self.tr("Select & Copy Text").into(),
             body,
         });
     }
@@ -3885,11 +4282,9 @@ impl AppState {
         if self.screen == Screen::GlobalSearch {
             self.scroll_y = 0.0;
         }
-        let targets: Vec<SourceInfo> = self.global_search_sources();
-        for src in &targets {
-            self.global_results.push(SearchGroup::waiting(src.id, format!("{} ({})", src.name, src.lang.to_ascii_uppercase())));
-            self.cmds.push(AppCmd::FetchGlobalSearch { source_id: src.id, query: query.clone() });
-        }
+        self.cmds.retain(|c| !matches!(c, AppCmd::FetchGlobalSearch { .. }));
+        self.cmds.push(AppCmd::CancelGlobalSearch);
+        self.search_missing_global_sources(&query);
         if self.screen != Screen::GlobalSearch {
             self.push_screen(Screen::GlobalSearch);
         } else {
@@ -3897,33 +4292,58 @@ impl AppState {
         }
     }
 
+    fn search_missing_global_sources(&mut self, query: &str) {
+        let existing: HashSet<i64> = self.global_results.iter().map(|g| g.source_id).collect();
+        let mut added = false;
+        for src in self.global_search_sources() {
+            if existing.contains(&src.id) {
+                continue;
+            }
+            self.global_results.push(SearchGroup::waiting(src.id, format!("{} ({})", src.name, src.lang.to_ascii_uppercase())));
+            self.cmds.push(AppCmd::FetchGlobalSearch { source_id: src.id, query: query.to_string() });
+            added = true;
+        }
+        if added {
+            ui_search_page::sort_groups(&mut self.global_results);
+        }
+    }
+
+    /// Names (lowercase) of pinned sources so a pinned site shows all of its active languages.
+    pub fn pinned_source_names(&self) -> Vec<String> {
+        self.settings
+            .pinned_sources
+            .iter()
+            .filter_map(|id| self.sources.iter().find(|s| s.id == *id))
+            .map(|s| s.name.to_lowercase())
+            .collect()
+    }
+
     /// The sources the Search page asks: every searchable one, or with the Pinned chip on only
     /// the pinned sites (a pinned site brings its other languages that are shown).
     pub fn global_search_sources(&self) -> Vec<SourceInfo> {
         let mut out = self.all_searchable_sources();
         if self.search_pinned_only {
-            let pinned: Vec<String> = self
-                .settings
-                .pinned_sources
-                .iter()
-                .filter_map(|id| self.sources.iter().find(|s| s.id == *id))
-                .map(|s| s.name.to_lowercase())
-                .collect();
+            let pinned = self.pinned_source_names();
             out.retain(|s| pinned.contains(&s.name.to_lowercase()));
         }
         out
     }
 
-    /// The Pinned (or All sources) chip: asks again for the same words. With no words yet (or
-    /// the same choice tapped again) it only keeps the choice and asks nothing.
+    /// The Pinned (or All sources) chip: keeps any results already fetched/queued for the same
+    /// words, and only asks sources that have not been queried yet (never re-searching on toggle).
     pub fn set_search_pinned_only(&mut self, pinned_only: bool) {
         let changed = self.search_pinned_only != pinned_only;
         self.search_pinned_only = pinned_only;
-        let q = self.global_query.clone();
-        if !changed || q.trim().is_empty() {
+        if !changed {
             return;
         }
-        self.start_global_search(q);
+        self.scroll_y = 0.0;
+        self.fling_vel = 0.0;
+        let q = self.global_query.clone();
+        if q.trim().is_empty() {
+            return;
+        }
+        self.search_missing_global_sources(&q);
     }
 
     pub fn start_migrate_for_manga(&mut self, manga: MangaItem) {
@@ -3950,6 +4370,8 @@ impl AppState {
         if targets.is_empty() {
             return;
         }
+        self.cmds.retain(|c| !matches!(c, AppCmd::FetchGlobalSearch { .. }));
+        self.cmds.push(AppCmd::CancelGlobalSearch);
         for src in &targets {
             self.migrate_results.push(SearchGroup::waiting(src.id, format!("{} ({})", src.name, src.lang.to_ascii_uppercase())));
             self.cmds.push(AppCmd::FetchGlobalSearch { source_id: src.id, query: query.clone() });
@@ -4039,7 +4461,7 @@ impl AppState {
     pub fn message_words_key_now(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (&self.toast_msg, self.toast_action().map(|a| a.label()), self.density.to_bits()).hash(&mut h);
+        (&self.toast_msg, self.toast_action().map(|a| self.tr(a.label())), self.density.to_bits()).hash(&mut h);
         h.finish()
     }
 
@@ -4055,7 +4477,7 @@ impl AppState {
             return (t, a);
         }
         let d = self.density;
-        let label = self.toast_action().map_or("", |a| a.label());
+        let label = self.toast_action().map_or("", |a| self.tr(a.label()));
         (self.toast_msg.chars().count() as f32 * 0.55 * 13.0 * d, label.chars().count() as f32 * 0.6 * 13.0 * d)
     }
 
@@ -4088,6 +4510,7 @@ impl AppState {
                 Some(ToastAction::UndoHistory) => self.undo_history_removal(db),
                 Some(ToastAction::UndoMarkRead) => self.undo_mark_read(db),
                 Some(ToastAction::AppUpdate) => self.open_app_update_dialog(),
+                Some(ToastAction::ExtensionRepos) => self.open_extension_repos(),
                 None => {}
             }
         }
@@ -4126,7 +4549,7 @@ impl AppState {
         let d = self.density;
         let Screen::Main(tab) = self.screen else { return false };
         let right = self.header_rects().trailing.map_or(self.content_left() + self.content_width() - glass_parts::SIDE_DP * d, |t| t.x);
-        let title_w = ((tab.label().chars().count() as f32 * 15.0).max(DESK_TITLE_SLOT_DP) * d).max(self.main_title_widest.1);
+        let title_w = ((self.tr(tab.label()).chars().count() as f32 * 15.0).max(DESK_TITLE_SLOT_DP) * d).max(self.main_title_widest.1);
         let need = glass_parts::SIDE_DP * d + title_w + glass_parts::HEADER_GAP_DP * d + DESK_SWITCH_W_DP * d + glass_parts::HEADER_GAP_DP * d;
         self.content_left() + need > right
     }
@@ -4544,6 +4967,8 @@ impl AppState {
                 | Screen::Downloads
                 | Screen::Addons
                 | Screen::Translations
+                | Screen::Statistics
+                | Screen::StatisticsList(_)
                 | Screen::TranslationLog
                 | Screen::TrackingLog
                 | Screen::TrackingLinkLibrary
@@ -4679,7 +5104,7 @@ impl AppState {
         if let Screen::Main(t) = self.screen {
             return t;
         }
-        self.back_stack.iter().find_map(|(s, _)| if let Screen::Main(t) = s { Some(*t) } else { None }).unwrap_or(MainTab::Library)
+        self.back_stack.iter().rev().find_map(|(s, _)| if let Screen::Main(t) = s { Some(*t) } else { None }).unwrap_or(MainTab::Library)
     }
 
     /// Where the labelled sidebar's tabs start and how tall each is.
@@ -4815,7 +5240,7 @@ impl AppState {
             Screen::SourceBrowse | Screen::GlobalSearch if self.glass_page() && self.phone_layout() => Some(MainTab::Browse),
             Screen::PrivateLibrary if self.glass_page() && self.phone_layout() => Some(MainTab::More),
             // Every page the More list opens (and every page in Settings): More stays lit.
-            Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads | Screen::Addons | Screen::Categories | Screen::Translations | Screen::TrackingLog | Screen::TrackingLinkLibrary if self.glass_page() && self.phone_layout() => Some(MainTab::More),
+            Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads | Screen::Addons | Screen::Categories | Screen::Translations | Screen::Statistics | Screen::StatisticsList(_) | Screen::TrackingLog | Screen::TrackingLinkLibrary if self.glass_page() && self.phone_layout() => Some(MainTab::More),
             // The pages a main tab opens (its lists, its languages, what went wrong): the tab they came from stays lit.
             Screen::Extensions | Screen::Languages | Screen::UpdateErrors if self.glass_page() && self.phone_layout() => Some(self.home_tab()),
             // The tab the title was opened from stays lit.
@@ -5122,7 +5547,7 @@ impl AppState {
         // tab you're already on goes to its top.
         let leaving = match &self.screen {
             Screen::Main(t) => Some((*t, self.scroll_y)),
-            _ => self.back_stack.iter().find_map(|(s, y)| if let Screen::Main(t) = s { Some((*t, *y)) } else { None }),
+            _ => self.back_stack.iter().rev().find_map(|(s, y)| if let Screen::Main(t) = s { Some((*t, *y)) } else { None }),
         };
         let from_tab = self.tab_owner().or_else(|| leaving.map(|(t, _)| t));
         let same_tab = self.tab_owner() == Some(tab) && kind.is_none_or(|k| k == self.settings.media_kind);
@@ -5177,12 +5602,20 @@ impl AppState {
         self.fling_vel = 0.0;
         match tab {
             MainTab::Library => {
-                self.categories = db.list_categories().unwrap_or_default();
-                self.reload_library(db);
+                if self.check_writes_elsewhere {
+                    self.ask_library_read(false);
+                } else {
+                    self.categories = db.list_categories().unwrap_or_default();
+                    self.reload_library(db);
+                }
             }
             MainTab::Updates => {
-                self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
-                self.updates_generation += 1;
+                if self.check_writes_elsewhere {
+                    self.ask_library_read(true);
+                } else {
+                    self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+                    self.updates_generation += 1;
+                }
             }
             MainTab::History => {
                 self.reload_history(db, self.kind());
@@ -5450,7 +5883,7 @@ impl AppState {
             self.toast_with(Addon::Torrentio.title_needs_line(), ToastAction::Addons);
         } else if is_priv {
             if self.detail_chapters.is_empty() {
-                self.toast("Private manga");
+                self.toast(self.tr("Private manga"));
             }
         } else {
             self.cmds.push(AppCmd::FetchMangaDetails { source_id, manga_url: manga_url.clone(), manga_title: manga_title.clone() });
@@ -5504,17 +5937,17 @@ impl AppState {
         }) {
             if let Some(err) = error {
                 self.migrate_confirm = None;
-                self.toast(format!("Could not check the new source. {}", plain_module_error(&err)));
+                self.toast(self.tr("Could not check the new source. {error}").replace("{error}", &plain_module_error(&err)));
                 return;
             }
             if chapters.is_empty() {
                 self.migrate_confirm = None;
-                self.toast("The new source returned no chapters or episodes. Your library is unchanged.");
+                self.toast(self.tr("The new source returned no chapters or episodes. Your library is unchanged."));
                 return;
             }
             let Ok(old) = db.list_chapters(mc.old_manga.id) else {
                 self.migrate_confirm = None;
-                self.toast("Could not check your saved progress. Your library is unchanged.");
+                self.toast(self.tr("Could not check your saved progress. Your library is unchanged."));
                 return;
             };
             let mut preview = MigrationPreview { chapters, matched: 0, uncertain: 0, missing: 0 };
@@ -5618,15 +6051,20 @@ impl AppState {
                 }
             }
             // A library update answers hundreds of times; rebuilding the whole list for
-            // each answer stalls the screen, so do it at most every 1.5 s (and at the end).
+            // each answer stalls the screen, so do it at most every 1.5 s (and on the writer
+            // thread when available so opening a title never freezes the UI thread).
             let throttled = self.lib_sync.is_some() && self.clock_ms.saturating_sub(self.lib_reload_ms) < 1500;
             if !throttled {
                 self.lib_reload_ms = self.clock_ms;
-                self.reload_library(db);
-                if self.private_unlocked {
-                    self.reload_private_library(db);
+                if self.check_writes_elsewhere {
+                    self.ask_library_read(false);
+                } else {
+                    self.reload_library(db);
+                    if self.private_unlocked {
+                        self.reload_private_library(db);
+                    }
+                    self.private_count = db.count_private_library(self.kind());
                 }
-                self.private_count = db.count_private_library(self.kind());
             }
         }
     }
@@ -5648,7 +6086,7 @@ impl AppState {
             }
             self.private_count = db.count_private_library(self.kind());
             self.refresh_secure_screen();
-            self.toast(if next { "Added to Library" } else { "Removed from Library" });
+            self.toast(if next { self.tr("Added to Library") } else { self.tr("Removed from Library") });
             if next {
                 self.tracking_after_library_add(id, db);
             }
@@ -5679,6 +6117,7 @@ impl AppState {
         self.private_count = db.count_private_library(self.kind());
         self.scroll_y = 0.0;
         self.ext_view_cache = None;
+        self.ext_meta_cache = None;
         // A search typed on one side's extensions means nothing on the other's, unless the side is
         // switched on the Extensions page itself (its tabs): there the typed text stays.
         if !self.ext_query.is_empty() && !self.ext_page_open() {
@@ -5766,7 +6205,7 @@ impl AppState {
             let hr = self.header_rects();
             let title_w = match self.header_title_width.1 {
                 m if m > 0.0 => m,
-                _ => match self.screen { Screen::Main(t) => t.label().chars().count() as f32 * 15.0 * d, _ => 0.0 },
+                _ => match self.screen { Screen::Main(t) => self.tr(t.label()).chars().count() as f32 * 15.0 * d, _ => 0.0 },
             };
             // On the main tabs the title has one slot for every tab, so the switch never moves.
             let title_w = if matches!(self.screen, Screen::Main(_)) { title_w.max(DESK_TITLE_SLOT_DP * d).max(self.main_title_widest.1) } else { title_w };
@@ -5831,10 +6270,10 @@ impl AppState {
         let started = self.detail_chapters.iter().any(|c| c.last_page_read > 0 || c.read || c.position_ms > 0);
         let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
         let verb = match (started, anime) {
-            (true, false) => "Continue reading",
-            (true, true) => "Continue watching",
-            (false, false) => "Start reading",
-            (false, true) => "Start watching",
+            (true, false) => self.tr("Continue reading"),
+            (true, true) => self.tr("Continue watching"),
+            (false, false) => self.tr("Start reading"),
+            (false, true) => self.tr("Start watching"),
         };
         let Some((chs, i)) = self.detail_fab_target() else { return (verb.to_string(), String::new()) };
         let ch = &chs[i];
@@ -5888,9 +6327,8 @@ impl AppState {
     /// MANGA, ANIME or MANGA + ANIME for a repo, from the extensions it lists;
     /// empty while its list has not loaded.
     pub fn repo_kind_label(&self, repo: &ExtensionRepo) -> &'static str {
-        let base = repo_base(&repo.url);
         let (mut manga, mut anime) = (false, false);
-        for e in self.repo_extensions.iter().filter(|e| repo_base(&e.repo_base_url) == base) {
+        for e in self.repo_extensions.iter().filter(|e| e.belongs_to_repo(&repo.url)) {
             if e.kind == 1 { anime = true } else { manga = true }
         }
         match (manga, anime) {
@@ -5905,7 +6343,7 @@ impl AppState {
     /// loaded yet counts, so the box doesn't flash up while lists come in.
     pub fn side_has_repo(&self) -> bool {
         let anime = self.media_kind() == MediaKind::Anime;
-        self.repos.iter().any(|r| match self.repo_kind_label(r) {
+        self.repos.iter().filter(|r| !self.repo_is_incompatible(r)).any(|r| match self.repo_kind_label(r) {
             "" | "Manga + anime" => true,
             "Anime" => anime,
             _ => !anime,
@@ -6360,6 +6798,22 @@ impl AppState {
             p.video_w = w;
             p.video_h = h;
         }
+        let idx = p.episode_idx.min(p.episodes.len().saturating_sub(1));
+        let manga_id = p.manga.id;
+        let ch_id = p.episodes.get(idx).map_or(0, |e| e.id);
+        let is_private = p.manga.is_private;
+        let incognito = self.settings.incognito_mode;
+        self.usage_tracker.note_player_state(
+            ui_player::wall_ms(),
+            self.tz_offset_ms,
+            playing,
+            buffering,
+            manga_id,
+            ch_id,
+            is_private,
+            incognito,
+            db,
+        );
         self.player_progress(db, false);
     }
 
@@ -6416,11 +6870,12 @@ impl AppState {
     /// Leaves the player, saving where it stopped, and stops playback.
     /// The window is closing: the page being read and the spot in the episode are kept.
     pub fn on_closing(&mut self, db: &MangaDb) {
+        let now = ui_player::wall_ms();
         self.player_progress(db, true);
         if self.screen == Screen::Reader && self.reader.as_ref().is_some_and(|r| !r.pages.is_empty()) {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
             self.save_reader_progress(now, db);
         }
+        self.on_usage_pause(now, db);
     }
 
     /// The chapter list's header buttons, left to right: hide repeats, unread only, sort.
@@ -6454,6 +6909,7 @@ impl AppState {
     pub fn close_player(&mut self, db: &MangaDb) {
         self.close_jump_list();
         self.torrent_close();
+        self.usage_tracker.pause_player(ui_player::wall_ms(), self.tz_offset_ms, db, true);
         self.player_progress(db, true);
         if self.converted_extensions { log::info!("video: progress saved before leaving player"); }
         if let Some(p) = self.player.take() {
@@ -6463,6 +6919,7 @@ impl AppState {
         self.cmds.push(AppCmd::StopPlayer);
         self.cmds.push(AppCmd::PlayerScreen { on: false });
         self.refresh_after_watching(db);
+        self.maybe_auto_sync(db);
     }
 
     pub fn open_reader(&mut self, manga: MangaItem, chapters: Vec<ChapterItem>, chapter_idx: usize) {
@@ -6486,6 +6943,14 @@ impl AppState {
         let ch_url = ch.url.clone();
         let dl_path = ch.downloaded_path.clone();
         let from_download = self.read_from_download(ch.id, &dl_path);
+        self.usage_tracker.start_reader_session(
+            ui_player::wall_ms(),
+            manga.id,
+            ch.id,
+            start_page,
+            manga.is_private,
+            self.settings.incognito_mode,
+        );
         self.reader = Some(ReaderState {
             manga,
             chapters,
@@ -6519,11 +6984,18 @@ impl AppState {
             auto_webtoon: auto && mode != ReaderMode::Webtoon,
             strip_anchor: None,
             end_card: false,
+            next_chapter: None,
+            strip_chapter_end_y: 0.0,
+            next_strip_start_y: None,
+            strip_pull_top: 0.0,
+            pending_finished_chapters: Vec::new(),
+            pending_progress_save: false,
         });
         self.push_screen(Screen::Reader);
         if self.settings.keep_screen_on {
             self.cmds.push(AppCmd::SetKeepScreenOn(true));
         }
+        self.cmds.push(AppCmd::CancelReaderPages);
         if from_download {
             let cmd = self.downloaded_pages_cmd(source_id, ch_url, dl_path);
             self.cmds.push(cmd);
@@ -6538,7 +7010,7 @@ impl AppState {
         }
         let Some(m) = self.detail_manga.as_ref() else { return };
         if m.source_id == LOCAL_SOURCE_ID {
-            self.toast("Local chapters are already on device");
+            self.toast(self.tr("Local chapters are already on device"));
             return;
         }
         // The add-on streams and keeps no files: nothing of it ever reaches the queue.
@@ -6546,7 +7018,7 @@ impl AppState {
             return;
         }
         if !self.has_installed_source(m.source_id) {
-            self.toast("Extension not installed");
+            self.toast(self.tr("Extension not installed"));
             return;
         }
         self.downloading_chapters.insert(ch.id, (0, 0));
@@ -6554,7 +7026,7 @@ impl AppState {
         self.track_download(&m, ch);
         if m.kind == 1 {
             self.cmds.push(self.episode_download_cmd(m.source_id, m.id, ch));
-            self.toast(format!("Downloading {}...", ch.name));
+            self.toast(self.tr("Downloading {name}...").replace("{name}", &ch.name));
             return;
         }
         self.cmds.push(AppCmd::DownloadChapter {
@@ -6564,7 +7036,7 @@ impl AppState {
             chapter_url: ch.url.clone(),
             chapter_name: ch.name.clone(),
         });
-        self.toast(format!("Downloading {}...", ch.name));
+        self.toast(self.tr("Downloading {name}...").replace("{name}", &ch.name));
     }
 
     /// Downloads the next `limit` unread chapters (oldest first) that aren't downloaded yet.
@@ -6572,14 +7044,14 @@ impl AppState {
         let Some(m) = self.detail_manga.as_ref() else { return };
         let anime = m.kind == 1;
         if m.source_id == LOCAL_SOURCE_ID {
-            self.toast("Local chapters are already on device");
+            self.toast(self.tr("Local chapters are already on device"));
             return;
         }
         if !Self::source_keeps_files(m.source_id) {
             return;
         }
         if !self.has_installed_source(m.source_id) {
-            self.toast("Extension not installed");
+            self.toast(self.tr("Extension not installed"));
             return;
         }
         let source_id = m.source_id;
@@ -6592,7 +7064,7 @@ impl AppState {
             .take(limit)
             .collect();
         if targets.is_empty() {
-            self.toast(if anime { "No unwatched episodes left to download" } else { "No unread chapters left to download" });
+            self.toast(if anime { self.tr("No unwatched episodes left to download") } else { self.tr("No unread chapters left to download") });
             return;
         }
         let n = targets.len();
@@ -6603,7 +7075,7 @@ impl AppState {
                 self.track_download(&m, ch);
                 self.cmds.push(self.episode_download_cmd(source_id, manga_id, ch));
             }
-            self.toast(if n == 1 { "Downloading 1 unwatched episode...".to_string() } else { format!("Downloading {n} unwatched episodes...") });
+            self.toast(if n == 1 { self.tr("Downloading 1 unwatched episode...").to_string() } else { self.tr("Downloading {n} unwatched episodes...").replace("{n}", &n.to_string()) });
             return;
         }
         let m = self.detail_manga.clone().unwrap_or_default();
@@ -6618,7 +7090,7 @@ impl AppState {
                 chapter_name: ch.name,
             });
         }
-        self.toast(if n == 1 { "Downloading 1 unread chapter...".to_string() } else { format!("Downloading {n} unread chapters...") });
+        self.toast(if n == 1 { self.tr("Downloading 1 unread chapter...").to_string() } else { self.tr("Downloading {n} unread chapters...").replace("{n}", &n.to_string()) });
     }
 
     pub fn delete_chapter_download(&mut self, ch: &ChapterItem, db: &MangaDb) {
@@ -6646,7 +7118,7 @@ impl AppState {
             }
         }
         self.downloaded_manga_ids = db.list_downloaded_manga_ids();
-        self.toast(format!("Deleted download: {}", ch.name));
+        self.toast(self.tr("Deleted download: {name}").replace("{name}", &ch.name));
     }
 
     fn episode_download_cmd(&self, source_id: i64, manga_id: i64, ch: &ChapterItem) -> AppCmd {
@@ -6678,12 +7150,31 @@ impl AppState {
         }
     }
 
+    pub fn episode_download_text_tr(&self, done_kb: i32, total_kb: i32) -> (String, String) {
+        let mb = |kb: i32| (kb.max(0) as f64 / 1024.0).round() as i64;
+        let done_mb = mb(done_kb).to_string();
+        if total_kb < 0 {
+            let pct = (done_kb.max(0) as f64 * 100.0 / -(total_kb as f64)).floor().min(100.0) as i64;
+            (format!("{pct}%"), crate::i18n::interpolate(self.tr("Downloading · {mb} MB"), &[("mb", &done_mb)]))
+        } else if total_kb > 0 {
+            let pct = (done_kb.max(0) as f64 * 100.0 / total_kb as f64).floor().min(100.0) as i64;
+            (
+                format!("{pct}%"),
+                crate::i18n::interpolate(self.tr("Downloading · {done} of {total} MB"), &[("done", &done_mb), ("total", &mb(total_kb).to_string())]),
+            )
+        } else if done_kb > 0 {
+            ("...".into(), crate::i18n::interpolate(self.tr("Downloading · {mb} MB"), &[("mb", &done_mb)]))
+        } else {
+            ("...".into(), self.tr("Downloading").into())
+        }
+    }
+
     /// The download button at the end of a chapter / episode row: download, delete, or
     /// for a running download show its progress, and cancel it on a second tap within 4 s.
     pub fn on_download_button(&mut self, ch: &ChapterItem, db: &MangaDb, now_ms: u64) {
         if !ch.downloaded_path.is_empty() {
-            let unit = if self.detail_unit_plural() == "episodes" { "episode" } else { "chapter" };
-            self.ask_wipe(format!("Delete this downloaded {unit}?"), ch.name.clone(), "Delete", ui_history::Confirm::DeleteDownload(ch.id));
+            let question = if self.detail_unit_plural() == "episodes" { self.tr("Delete this downloaded episode?") } else { self.tr("Delete this downloaded chapter?") };
+            self.ask_wipe(question.into(), ch.name.clone(), self.tr("Delete"), ui_history::Confirm::DeleteDownload(ch.id));
             return;
         }
         let Some(&(done, total)) = self.downloading_chapters.get(&ch.id) else {
@@ -6700,13 +7191,13 @@ impl AppState {
         }
         self.download_cancel_armed = Some((ch.id, now_ms));
         let progress = if self.detail_manga.as_ref().is_some_and(|m| m.kind == 1) {
-            format!("{}: {}", ch.name, Self::episode_download_text(done, total).1)
+            format!("{}: {}", ch.name, self.episode_download_text_tr(done, total).1)
         } else if total > 0 {
-            format!("Downloading {} ({done}/{total})", ch.name)
+            crate::i18n::interpolate(self.tr("Downloading {name} ({done}/{total})"), &[("name", &ch.name), ("done", &done.to_string()), ("total", &total.to_string())])
         } else {
-            format!("Downloading {}", ch.name)
+            crate::i18n::interpolate(self.tr("Downloading {name}"), &[("name", &ch.name)])
         };
-        self.toast(format!("{progress} · tap again to cancel"));
+        self.toast(self.tr("{progress} · tap again to cancel").replace("{progress}", &progress));
     }
 
     pub fn cancel_download(&mut self, chapter_id: i64, db: &MangaDb) {
@@ -6715,7 +7206,7 @@ impl AppState {
         self.download_ended(chapter_id, None);
         if self.downloading_chapters.remove(&chapter_id).is_some() {
             self.cmds.push(AppCmd::CancelDownload { chapter_id });
-            self.toast("Download cancelled");
+            self.toast(self.tr("Download cancelled"));
         }
     }
 
@@ -6738,7 +7229,7 @@ impl AppState {
                 return; // cancelled: the user already saw "Download cancelled"
             }
             self.download_ended(chapter_id, Some(Err(err.clone())));
-            self.toast(format!("Download failed: {err}. See More > Downloads"));
+            self.toast(self.tr("Download failed: {error}. See More > Downloads").replace("{error}", &err));
             return;
         }
         self.download_ended(chapter_id, Some(Ok(())));
@@ -6772,7 +7263,7 @@ impl AppState {
                 job.sharpen_after = !anime && self.settings.download_sharpen;
             }
             self.start_translate(chapter_id);
-            self.toast("Chapter downloaded. Translating it...");
+            self.toast(self.tr("Chapter downloaded. Translating it..."));
             return;
         }
         if !anime && self.settings.download_sharpen {
@@ -6782,18 +7273,18 @@ impl AppState {
                 downloaded_path: local_dir,
                 realesrgan: self.settings.npu_model_realesrgan,
             });
-            self.toast("Sharpening pages");
+            self.toast(self.tr("Sharpening pages"));
             return;
         }
-        self.toast(if anime { "Episode downloaded for offline viewing" } else { "Chapter downloaded for offline reading" });
+        self.toast(if anime { self.tr("Episode downloaded for offline viewing") } else { self.tr("Chapter downloaded for offline reading") });
     }
 
     /// A downloaded chapter finished sharpening (`pages` changed), or stopped with `error`.
     pub fn on_chapter_sharpened(&mut self, chapter_id: i64, pages: usize, error: Option<String>) {
         self.sharpening_chapters.remove(&chapter_id);
         match error {
-            None => self.toast(format!("Sharpened {pages} pages")),
-            Some(e) => self.toast(format!("Sharpening stopped: {e}")),
+            None => self.toast(self.tr("Sharpened {pages} pages").replace("{pages}", &pages.to_string())),
+            Some(e) => self.toast(self.tr("Sharpening stopped: {error}").replace("{error}", &e)),
         }
         if self.translate_after.contains(&chapter_id) {
             self.start_translate(chapter_id);
@@ -6827,7 +7318,33 @@ impl AppState {
                 && (r.mode == ReaderMode::DualPage || (self.settings.auto_dual_page && self.is_unfolded_wide()))
         });
         let Some(r) = self.reader.as_mut() else { return };
-        if r.manga.source_id != source_id || r.chapter().map(|c| c.url.as_str()) != Some(chapter_url) {
+        if r.manga.source_id != source_id {
+            return;
+        }
+        let is_current = r.chapter().map(|c| c.url.as_str()) == Some(chapter_url);
+        let is_next = !is_current && r.next_chapter.as_ref().is_some_and(|n| n.chapter_url == chapter_url);
+        if !is_current && !is_next {
+            return;
+        }
+        if is_next {
+            let site_err = error.as_ref().map(|e| self.site_error(source_id, e.clone()));
+            let Some(r) = self.reader.as_mut() else { return };
+            let Some(next) = r.next_chapter.as_mut().filter(|n| n.chapter_url == chapter_url) else { return };
+            next.loading = false;
+            next.page_list_since = None;
+            next.pages = pages;
+            next.raw_error = error;
+            next.error = site_err;
+            next.requested_pages.clear();
+            next.page_pending.clear();
+            next.page_retry_at.clear();
+            next.page_attempts.clear();
+            next.page_reload_after.clear();
+            next.page_sizes.clear();
+            next.page_progress.clear();
+            next.page_errors.clear();
+            next.visible_page = 0;
+            self.queue_next_chapter_preloads();
             return;
         }
         if let Some(raw) = error.as_deref() {
@@ -6859,9 +7376,163 @@ impl AppState {
         r.page_sizes.clear();
         r.page_progress.clear();
         r.page_errors.clear();
+        r.next_chapter = None;
+        r.strip_chapter_end_y = 0.0;
+        r.next_strip_start_y = None;
+        r.strip_pull_top = 0.0;
         r.strip_anchor = (r.mode == ReaderMode::Webtoon && r.current_page > 0).then_some(r.current_page);
         self.save_reader_progress(now_ms, db);
         self.queue_reader_preloads();
+    }
+
+    pub(crate) fn ensure_webtoon_next_chapter(&mut self) {
+        let cmd = {
+            let Some(r) = self.reader.as_mut() else { return };
+            if r.mode != ReaderMode::Webtoon || r.pages.is_empty() {
+                return;
+            }
+            let Some(next_idx) = r.chapter_idx.checked_sub(1) else {
+                r.next_chapter = None;
+                return;
+            };
+            if r.next_chapter.as_ref().is_some_and(|n| n.chapter_idx == next_idx) {
+                return;
+            }
+            let near_end = r.current_page + 6 >= r.pages.len()
+                || (r.strip_chapter_end_y > 0.0 && r.strip_scroll + self.height * 2.5 >= r.strip_chapter_end_y);
+            if !near_end {
+                return;
+            }
+            let ch = &r.chapters[next_idx];
+            let next_url = ch.url.clone();
+            let dl_path = ch.downloaded_path.clone();
+            let next_id = ch.id;
+            let source_id = r.manga.source_id;
+            r.next_chapter = Some(NextStripChapter {
+                chapter_idx: next_idx,
+                chapter_url: next_url.clone(),
+                loading: true,
+                page_list_since: Some(self.clock_ms),
+                ..Default::default()
+            });
+            if self.read_from_download(next_id, &dl_path) {
+                self.downloaded_pages_cmd(source_id, next_url, dl_path)
+            } else {
+                AppCmd::FetchPageList { source_id, chapter_url: next_url }
+            }
+        };
+        self.cmds.push(cmd);
+    }
+
+    pub(crate) fn retry_webtoon_next_chapter(&mut self) {
+        let cmd = {
+            let Some(r) = self.reader.as_mut() else { return };
+            let Some(next_idx) = r.chapter_idx.checked_sub(1) else { return };
+            let ch = &r.chapters[next_idx];
+            let next_url = ch.url.clone();
+            let dl_path = ch.downloaded_path.clone();
+            let next_id = ch.id;
+            let source_id = r.manga.source_id;
+            if let Some(raw) = r.next_chapter.as_ref().and_then(|n| n.raw_error.clone()) {
+                let cmd = AppCmd::FetchPageList { source_id, chapter_url: next_url.clone() };
+                if self.capture_browser_check(&raw, cmd) {
+                    return;
+                }
+            }
+            let Some(r) = self.reader.as_mut() else { return };
+            r.next_chapter = Some(NextStripChapter {
+                chapter_idx: next_idx,
+                chapter_url: next_url.clone(),
+                loading: true,
+                page_list_since: Some(self.clock_ms),
+                ..Default::default()
+            });
+            if self.read_from_download(next_id, &dl_path) {
+                self.downloaded_pages_cmd(source_id, next_url, dl_path)
+            } else {
+                AppCmd::FetchPageList { source_id, chapter_url: next_url }
+            }
+        };
+        self.cmds.push(cmd);
+    }
+
+    pub fn queue_next_chapter_preloads(&mut self) {
+        let Some(r) = self.reader.as_mut() else { return };
+        if r.mode != ReaderMode::Webtoon {
+            return;
+        }
+        let source_id = r.manga.source_id;
+        let near_boundary = r.current_page + 4 >= r.pages.len()
+            || (r.strip_chapter_end_y > 0.0 && r.strip_scroll + self.height * 2.0 >= r.strip_chapter_end_y);
+        let Some(next) = r.next_chapter.as_mut() else { return };
+        if next.loading || next.error.is_some() || next.pages.is_empty() {
+            return;
+        }
+        let cur = next.visible_page.min(next.pages.len() - 1);
+        let lo = if near_boundary { cur.saturating_sub(2) } else { 0 };
+        let hi = if near_boundary { (cur + 5).min(next.pages.len() - 1) } else { 2.min(next.pages.len() - 1) };
+        let mut to_fetch = Vec::new();
+        for idx in std::iter::once(cur).chain(lo..=hi).filter(|idx| *idx < next.pages.len()) {
+            let key = next.page_key(source_id, idx);
+            if !next.page_errors.contains_key(&idx) && !next.page_retry_at.contains_key(&idx) && next.requested_pages.insert(key.clone()) {
+                next.page_pending.insert(idx, self.clock_ms);
+                *next.page_attempts.entry(idx).or_default() += 1;
+                let p = &next.pages[idx];
+                to_fetch.push(AppCmd::FetchPageImage {
+                    source_id,
+                    page_key: key,
+                    page_index: idx as i32,
+                    page_url: p.url.clone(),
+                    image_url: p.image_url.clone(),
+                });
+            }
+        }
+        self.cmds.extend(to_fetch);
+    }
+
+    pub(crate) fn maybe_promote_webtoon_next_chapter(&mut self) -> bool {
+        let Some(r) = self.reader.as_mut() else { return false };
+        if !r.should_promote_webtoon_next() {
+            return false;
+        }
+        let start_y = r.next_strip_start_y.unwrap_or(0.0);
+        let Some(next) = r.next_chapter.take() else { return false };
+        let finished_idx = r.chapter_idx;
+        let finished_len = r.pages.len();
+        if let Some(ch) = r.chapters.get_mut(finished_idx) {
+            ch.last_page_read = (finished_len as i32 - 1).max(0);
+            if finished_len > 0 {
+                ch.total_pages = finished_len as i32;
+            }
+        }
+        r.pending_finished_chapters.push(finished_idx);
+        r.pending_progress_save = true;
+
+        r.chapter_idx = next.chapter_idx;
+        r.current_page = next.visible_page.min(next.pages.len().saturating_sub(1));
+        r.end_card = false;
+        r.open_at_end = false;
+        r.pages = next.pages;
+        r.page_sizes = next.page_sizes;
+        r.requested_pages = next.requested_pages;
+        r.page_pending = next.page_pending;
+        r.page_retry_at = next.page_retry_at;
+        r.page_attempts = next.page_attempts;
+        r.page_reload_after = next.page_reload_after;
+        r.page_progress = next.page_progress;
+        r.page_errors = next.page_errors;
+        r.strip_scroll = (r.strip_scroll - start_y).max(0.0);
+        r.strip_max_scroll = (r.strip_max_scroll - start_y).max(0.0);
+        r.strip_chapter_end_y = 0.0;
+        r.next_strip_start_y = None;
+        r.strip_anchor = None;
+        r.loading_pages = false;
+        r.page_list_since = None;
+        r.error = None;
+        let next_name = r.chapters.get(r.chapter_idx).map(|c| c.name.clone()).unwrap_or_default();
+        self.toast(next_name);
+        self.queue_reader_preloads();
+        true
     }
 
     pub fn queue_reader_preloads(&mut self) {
@@ -6890,6 +7561,8 @@ impl AppState {
             }
         }
         self.cmds.extend(to_fetch);
+        self.ensure_webtoon_next_chapter();
+        self.queue_next_chapter_preloads();
     }
 
     /// Reconcile remembered successes with the renderer's bounded picture cache.
@@ -6907,6 +7580,21 @@ impl AppState {
                 r.page_reload_after.insert(idx, self.clock_ms.saturating_add(PAGE_PICTURE_RELOAD_INTERVAL_MS));
             }
         }
+        if r.mode == ReaderMode::Webtoon {
+            let sid = r.manga.source_id;
+            if let Some(next) = r.next_chapter.as_mut().filter(|n| !n.pages.is_empty()) {
+                let n_idx = next.visible_page.min(next.pages.len() - 1);
+                if !next.page_pending.contains_key(&n_idx)
+                    && next.page_reload_after.get(&n_idx).is_none_or(|at| self.clock_ms >= *at)
+                {
+                    let key = next.page_key(sid, n_idx);
+                    if next.requested_pages.contains(&key) && !has(&key) {
+                        next.requested_pages.remove(&key);
+                        next.page_reload_after.insert(n_idx, self.clock_ms.saturating_add(PAGE_PICTURE_RELOAD_INTERVAL_MS));
+                    }
+                }
+            }
+        }
         self.queue_reader_preloads();
     }
 
@@ -6918,13 +7606,36 @@ impl AppState {
             r.error = Some("The chapter took too long to load".into());
             return true;
         }
-        let expired: Vec<_> = r.page_pending.iter()
+        let mut changed = false;
+        if let Some(next) = r.next_chapter.as_mut()
+            && next.loading
+            && next.page_list_since.is_some_and(|at| now.saturating_sub(at) >= PAGE_REQUEST_TIMEOUT_MS)
+        {
+            next.loading = false;
+            next.page_list_since = None;
+            next.error = Some("The chapter took too long to load".into());
+            changed = true;
+        }
+        let mut expired: Vec<_> = r.page_pending.iter()
             .filter(|(_, since)| now.saturating_sub(**since) >= PAGE_REQUEST_TIMEOUT_MS)
             .map(|(idx, _)| (*idx, r.page_key(*idx))).collect();
-        let mut changed = !expired.is_empty();
+        if let Some(next) = r.next_chapter.as_ref() {
+            let sid = r.manga.source_id;
+            expired.extend(
+                next.page_pending.iter()
+                    .filter(|(_, since)| now.saturating_sub(**since) >= PAGE_REQUEST_TIMEOUT_MS)
+                    .map(|(idx, _)| (*idx, next.page_key(sid, *idx))),
+            );
+        }
+        changed |= !expired.is_empty();
         let reloads = r.page_reload_after.len();
         r.page_reload_after.retain(|_, at| now < *at);
         changed |= reloads != r.page_reload_after.len();
+        if let Some(next) = r.next_chapter.as_mut() {
+            let n_reloads = next.page_reload_after.len();
+            next.page_reload_after.retain(|_, at| now < *at);
+            changed |= n_reloads != next.page_reload_after.len();
+        }
         for (idx, key) in expired {
             self.page_failed_outcome(&key, idx as i32, "The page took too long to load".into(), "timeout", now);
         }
@@ -6936,23 +7647,52 @@ impl AppState {
             r.page_errors.remove(&idx);
             changed = true;
         }
+        if let Some(next) = r.next_chapter.as_mut() {
+            let n_ready: Vec<_> = next.page_retry_at.iter().filter(|(_, at)| now >= **at).map(|(idx, _)| *idx).collect();
+            for idx in n_ready {
+                next.page_retry_at.remove(&idx);
+                next.page_errors.remove(&idx);
+                changed = true;
+            }
+        }
         if changed { self.queue_reader_preloads(); }
         changed
     }
 
-    /// The open reader's page for `page_key`, if the key is for the chapter shown now.
-    fn reader_page_for(&mut self, page_key: &str, page_index: i32) -> Option<(&mut ReaderState, usize)> {
-        let r = self.reader.as_mut()?;
+    /// Which chapter inside the open reader owns `(page_key, page_index)`:
+    /// `Ok(idx)` for current chapter, `Err(idx)` for preloaded `next_chapter`.
+    fn reader_target_for(&self, page_key: &str, page_index: i32) -> Option<Result<usize, usize>> {
+        let r = self.reader.as_ref()?;
         let idx = usize::try_from(page_index).ok()?;
-        (idx < r.pages.len() && r.page_key(idx) == page_key).then_some((r, idx))
+        if idx < r.pages.len() && r.page_key(idx) == page_key {
+            return Some(Ok(idx));
+        }
+        let next = r.next_chapter.as_ref()?;
+        if idx < next.pages.len() && next.page_key(r.manga.source_id, idx) == page_key {
+            return Some(Err(idx));
+        }
+        None
     }
 
     /// A page's size is known. Records it, and while watching for a webtoon,
     /// switches to webtoon mode (and remembers it for the manga) when the
     /// pages turn out to be long strips. Gives up after six pages.
     pub fn on_page_size(&mut self, page_key: &str, page_index: i32, w: u32, h: u32, db: &MangaDb) {
-        let Some((r, idx)) = self.reader_page_for(page_key, page_index) else { return };
-        r.page_sizes.insert(idx, (w, h));
+        let Some(target) = self.reader_target_for(page_key, page_index) else { return };
+        let Some(r) = self.reader.as_mut() else { return };
+        let idx = match target {
+            Ok(idx) => {
+                r.page_sizes.insert(idx, (w, h));
+                idx
+            }
+            Err(idx) => {
+                if let Some(next) = r.next_chapter.as_mut() {
+                    next.page_sizes.insert(idx, (w, h));
+                }
+                return;
+            }
+        };
+        let _ = idx;
         if !r.auto_webtoon || r.mode == ReaderMode::Webtoon {
             return;
         }
@@ -6967,27 +7707,43 @@ impl AppState {
             r.strip_anchor = (r.current_page > 0).then_some(r.current_page);
             let id = r.manga.id;
             let _ = db.set_manga_reader_mode(id, Some(ReaderMode::Webtoon));
-            self.toast("Webtoon mode");
+            self.toast(self.tr("Webtoon mode"));
+            self.queue_reader_preloads();
         } else if r.page_sizes.len() >= 6 {
             r.auto_webtoon = false;
         }
     }
 
     pub fn on_page_progress(&mut self, page_key: &str, page_index: i32, percent: i32) {
-        if let Some((r, idx)) = self.reader_page_for(page_key, page_index) {
-            r.page_progress.insert(idx, percent.clamp(0, 100) as u8);
+        let Some(target) = self.reader_target_for(page_key, page_index) else { return };
+        let Some(r) = self.reader.as_mut() else { return };
+        let pct = percent.clamp(0, 100) as u8;
+        match target {
+            Ok(idx) => { r.page_progress.insert(idx, pct); }
+            Err(idx) => if let Some(next) = r.next_chapter.as_mut() { next.page_progress.insert(idx, pct); }
         }
     }
 
     /// The page arrived (or was handed to the screen): no more progress to show.
     pub fn on_page_arrived(&mut self, page_key: &str, page_index: i32) {
         log::info!("page {page_index} success");
-        if let Some((r, idx)) = self.reader_page_for(page_key, page_index) {
-            r.page_progress.remove(&idx);
-            r.page_errors.remove(&idx);
-            r.page_pending.remove(&idx);
-            r.page_retry_at.remove(&idx);
-            r.page_attempts.remove(&idx);
+        let Some(target) = self.reader_target_for(page_key, page_index) else { return };
+        let Some(r) = self.reader.as_mut() else { return };
+        match target {
+            Ok(idx) => {
+                r.page_progress.remove(&idx);
+                r.page_errors.remove(&idx);
+                r.page_pending.remove(&idx);
+                r.page_retry_at.remove(&idx);
+                r.page_attempts.remove(&idx);
+            }
+            Err(idx) => if let Some(next) = r.next_chapter.as_mut() {
+                next.page_progress.remove(&idx);
+                next.page_errors.remove(&idx);
+                next.page_pending.remove(&idx);
+                next.page_retry_at.remove(&idx);
+                next.page_attempts.remove(&idx);
+            }
         }
     }
 
@@ -6997,25 +7753,42 @@ impl AppState {
 
     fn page_failed_outcome(&mut self, page_key: &str, page_index: i32, error: String, kind: &str, now: u64) {
         log::info!("page {page_index} {kind}");
-        if let Some((r, idx)) = self.reader_page_for(page_key, page_index) {
-            // A delayed failure must not replace a picture that has already arrived.
-            if !r.page_pending.contains_key(&idx) && r.requested_pages.contains(page_key) { return; }
-        }
-        if let Some((r, idx)) = self.reader_page_for(page_key, page_index) {
-            if let Some(page) = r.pages.get(idx) {
-                let retry = AppCmd::FetchPageImage { source_id: r.manga.source_id, page_key: page_key.into(), page_index, page_url: page.url.clone(), image_url: page.image_url.clone() };
-                if self.capture_browser_check(&error, retry) { return; }
+        let Some(target) = self.reader_target_for(page_key, page_index) else { return };
+        match target {
+            Ok(idx) => {
+                if let Some(r) = self.reader.as_mut() {
+                    // A delayed failure must not replace a picture that has already arrived.
+                    if !r.page_pending.contains_key(&idx) && r.requested_pages.contains(page_key) { return; }
+                    if let Some(page) = r.pages.get(idx) {
+                        let retry = AppCmd::FetchPageImage { source_id: r.manga.source_id, page_key: page_key.into(), page_index, page_url: page.url.clone(), image_url: page.image_url.clone() };
+                        if self.capture_browser_check(&error, retry) { return; }
+                    }
+                }
+                if let Some(r) = self.reader.as_mut() {
+                    r.page_progress.remove(&idx);
+                    r.requested_pages.remove(page_key);
+                    r.page_pending.remove(&idx);
+                    let attempts = r.page_attempts.get(&idx).copied().unwrap_or(1);
+                    if attempts < PAGE_MAX_ATTEMPTS {
+                        r.page_retry_at.insert(idx, now.saturating_add(1_000 << attempts));
+                    } else {
+                        r.page_errors.insert(idx, if error.is_empty() { "Couldn't load this page".into() } else { error });
+                    }
+                }
             }
-        }
-        if let Some((r, idx)) = self.reader_page_for(page_key, page_index) {
-            r.page_progress.remove(&idx);
-            r.requested_pages.remove(page_key);
-            r.page_pending.remove(&idx);
-            let attempts = r.page_attempts.get(&idx).copied().unwrap_or(1);
-            if attempts < PAGE_MAX_ATTEMPTS {
-                r.page_retry_at.insert(idx, now.saturating_add(1_000 << attempts));
-            } else {
-                r.page_errors.insert(idx, if error.is_empty() { "Couldn't load this page".into() } else { error });
+            Err(idx) => {
+                if let Some(next) = self.reader.as_mut().and_then(|r| r.next_chapter.as_mut()) {
+                    if !next.page_pending.contains_key(&idx) && next.requested_pages.contains(page_key) { return; }
+                    next.page_progress.remove(&idx);
+                    next.requested_pages.remove(page_key);
+                    next.page_pending.remove(&idx);
+                    let attempts = next.page_attempts.get(&idx).copied().unwrap_or(1);
+                    if attempts < PAGE_MAX_ATTEMPTS {
+                        next.page_retry_at.insert(idx, now.saturating_add(1_000 << attempts));
+                    } else {
+                        next.page_errors.insert(idx, if error.is_empty() { "Couldn't load this page".into() } else { error });
+                    }
+                }
             }
         }
     }
@@ -7088,36 +7861,90 @@ impl AppState {
     }
 
     pub fn save_reader_progress(&mut self, now_ms: i64, db: &MangaDb) {
+        self.flush_reader_progress_internal(true, now_ms, db);
+    }
+
+    pub fn needs_reader_progress_flush(&self) -> bool {
+        self.reader.as_ref().is_some_and(|r| r.pending_progress_save || !r.pending_finished_chapters.is_empty())
+    }
+
+    pub fn flush_reader_progress(&mut self, now_ms: i64, db: &MangaDb) {
+        if self.needs_reader_progress_flush() {
+            self.flush_reader_progress_internal(false, now_ms, db);
+        }
+    }
+
+    fn flush_reader_progress_internal(&mut self, save_current_always: bool, now_ms: i64, db: &MangaDb) {
         let tracking = self.tracking_on();
-        let Some(r) = self.reader.as_mut() else { return };
-        if self.settings.incognito_mode && !r.manga.is_private {
-            return;
-        }
-        let record_history = !r.manga.is_private && !self.settings.incognito_mode;
-        let total = r.pages.len() as i32;
-        let cur = r.current_page as i32;
-        let mark_read = total > 0 && cur >= total - 1;
-        let mut finished: Option<(MangaItem, f32)> = None;
-        let mut read_id: Option<i64> = None;
-        if let Some(ch) = r.chapters.get_mut(r.chapter_idx) {
-            ch.last_page_read = cur;
-            if total > 0 {
-                ch.total_pages = total;
+        let (finished_list, save_cur) = {
+            let Some(r) = self.reader.as_mut() else { return };
+            if self.settings.incognito_mode && !r.manga.is_private {
+                r.pending_finished_chapters.clear();
+                r.pending_progress_save = false;
+                return;
             }
-            if mark_read {
-                // Tracking hears of a chapter only when it turns from unread to read.
-                if !ch.read && tracking {
-                    finished = Some((r.manga.clone(), Self::tracking_number(ch)));
+            let fin = std::mem::take(&mut r.pending_finished_chapters);
+            let cur = std::mem::take(&mut r.pending_progress_save) || save_current_always;
+            (fin, cur)
+        };
+        let record_history = {
+            let Some(r) = self.reader.as_ref() else { return };
+            !r.manga.is_private && !self.settings.incognito_mode
+        };
+        let mut tracked: Vec<(MangaItem, f32)> = Vec::new();
+        let mut read_ids: Vec<i64> = Vec::new();
+        let mut newly_completed: Vec<(i64, i64)> = Vec::new();
+        let reader_is_private = self.reader.as_ref().is_some_and(|r| r.manga.is_private);
+        if let Some(r) = self.reader.as_mut() {
+            for idx in finished_list {
+                if let Some(ch) = r.chapters.get_mut(idx) {
+                    let total = ch.total_pages.max(1);
+                    let cur = (total - 1).max(0);
+                    ch.last_page_read = cur;
+                    if !ch.read {
+                        newly_completed.push((r.manga.id, ch.id));
+                        if tracking {
+                            tracked.push((r.manga.clone(), Self::tracking_number(ch)));
+                        }
+                    }
+                    ch.read = true;
+                    read_ids.push(ch.id);
+                    let _ = db.update_chapter_progress(ch.id, r.manga.id, cur, total, true, now_ms, record_history);
                 }
-                ch.read = true;
-                read_id = Some(ch.id);
             }
-            let _ = db.update_chapter_progress(ch.id, r.manga.id, cur, total, mark_read, now_ms, record_history);
+            if save_cur {
+                let total = r.pages.len() as i32;
+                let cur = r.current_page as i32;
+                let mark_read = total > 0 && cur >= total - 1;
+                if let Some(ch) = r.chapters.get_mut(r.chapter_idx) {
+                    ch.last_page_read = cur;
+                    if total > 0 {
+                        ch.total_pages = total;
+                    }
+                    if mark_read {
+                        // Tracking hears of a chapter only when it turns from unread to read.
+                        if !ch.read {
+                            newly_completed.push((r.manga.id, ch.id));
+                            if tracking {
+                                tracked.push((r.manga.clone(), Self::tracking_number(ch)));
+                            }
+                        }
+                        ch.read = true;
+                        read_ids.push(ch.id);
+                    }
+                    let _ = db.update_chapter_progress(ch.id, r.manga.id, cur, total, mark_read, now_ms, record_history);
+                }
+            }
         }
-        if let Some((m, number)) = finished {
+        self.note_reader_usage(now_ms, db);
+        let incognito = self.settings.incognito_mode;
+        for (mid, cid) in newly_completed {
+            self.usage_tracker.record_unit_completed(now_ms, self.tz_offset_ms, mid, 0, Some(cid), reader_is_private, incognito, db);
+        }
+        for (m, number) in tracked {
             self.tracking_read(&m, number, db);
         }
-        if let Some(id) = read_id {
+        for id in read_ids {
             self.mark_update_rows_read(id);
         }
     }
@@ -7226,6 +8053,12 @@ impl AppState {
             r.pan_y = 0.0;
             r.page_drag_x = 0.0;
             r.strip_scroll = 0.0;
+            r.strip_max_scroll = 0.0;
+            r.strip_vel = 0.0;
+            r.next_chapter = None;
+            r.strip_chapter_end_y = 0.0;
+            r.next_strip_start_y = None;
+            r.strip_pull_top = 0.0;
             r.loading_pages = true;
             r.page_list_since = Some(self.clock_ms);
             r.error = None;
@@ -7234,6 +8067,7 @@ impl AppState {
         };
         self.toast(next_name);
         self.save_reader_progress(now_ms, db);
+        self.cmds.push(AppCmd::CancelReaderPages);
         if self.read_from_download(next_id, &dl_path) {
             let cmd = self.downloaded_pages_cmd(source_id, next_url, dl_path);
             self.cmds.push(cmd);
@@ -7288,6 +8122,10 @@ impl AppState {
         // Back closes a question box first (the keyboard itself goes with the first Back).
         if self.phone_prompt.is_some() {
             self.prompt_cancel();
+            return;
+        }
+        if self.lan_qr.is_some() {
+            self.close_lan_qr_receive(db);
             return;
         }
         self.page_back_hint = true;
@@ -7369,24 +8207,28 @@ impl AppState {
             self.tracking_library_left();
         }
         if self.screen == Screen::Reader {
+            self.cmds.push(AppCmd::CancelReaderPages);
             self.cmds.push(AppCmd::SetKeepScreenOn(false));
             // A scrolled strip moves the page shown without saving; keep the place now.
+            let now = ui_player::wall_ms();
             if self.reader.as_ref().is_some_and(|r| !r.pages.is_empty()) {
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
                 self.save_reader_progress(now, db);
             }
+            self.close_reader_usage(now, db);
             self.reader = None;
             if let Some(m) = self.detail_manga.as_ref() {
                 self.detail_chapters = db.list_chapters(m.id).unwrap_or_default();
                 self.detail_manga = db.get_manga_by_id(m.id).unwrap_or_else(|_| self.detail_manga.clone());
             }
-            self.reload_library(db);
-            if self.private_unlocked {
-                self.reload_private_library(db);
+            self.reload_library_after_marks(db);
+            if !self.check_writes_elsewhere {
+                if self.private_unlocked {
+                    self.reload_private_library(db);
+                }
+                self.private_count = db.count_private_library(self.kind());
             }
-            self.private_count = db.count_private_library(self.kind());
-            self.reload_updates_marks(db);
             self.reload_history(db, self.kind());
+            self.maybe_auto_sync(db);
         }
         // The two-column page, with only the tab under it: Back leaves the tab.
         if self.more_page_is_root() {
@@ -7450,44 +8292,12 @@ impl AppState {
     /// true when it moved (draw the page again). Its own clock moves by exactly one step, so it
     /// turns at the same speed as when frames step it, and the whole page is drawn eight times a
     /// second (two under Reduce motion) instead of at every refresh.
-    /// A player that waits with nothing new (the list of videos, the stream's first bytes, a stall at
-    /// one place) for `STALL_MS` stops waiting and says so; Try again and Back are on that card.
-    /// Returns true when the screen changed.
-    pub fn player_watch(&mut self, now_ms: u64) -> bool {
-        let Some(p) = self.player.as_mut() else { return false };
-        let waiting = p.error.is_none() && (p.loading || (p.started && p.buffering));
-        if !waiting {
-            p.wait_since = None;
-            return false;
-        }
-        let (since, at) = *p.wait_since.get_or_insert((now_ms, p.position_ms));
-        if at != p.position_ms {
-            p.wait_since = Some((now_ms, p.position_ms));
-            return false;
-        }
-        if now_ms.saturating_sub(since) < crate::player::STALL_MS {
-            return false;
-        }
-        p.error = Some(crate::player::STALL_TEXT.to_string());
-        p.osd_visible = true;
-        p.loading = false;
-        p.buffering = false;
-        p.playing = false;
-        p.wait_since = None;
-        if self.converted_extensions {
-            log::info!("video: source wait expired; slow-source card shown");
-        }
-        self.needs_redraw = true;
-        true
-    }
-
     pub fn tick_indicator(&mut self, now_ms: u64) -> bool {
         if self.screen == Screen::Main(MainTab::Browse) && self.browse_subtab == BrowseSubTab::Extensions {
             self.refresh_repo_lists(Self::repo_now(), false);
         }
         let pages_changed = self.reader_page_watch(now_ms);
-        let stalled = self.player_watch(now_ms);
-        if stalled || pages_changed {
+        if pages_changed {
             return true;
         }
         if !self.indicator_drawn || self.needs_scroll_frame() {
@@ -7520,7 +8330,7 @@ impl AppState {
             return true;
         }
         if let Some(r) = self.reader.as_ref() {
-            if r.mode == ReaderMode::Webtoon && r.strip_vel.abs() > 12.0 {
+            if r.mode == ReaderMode::Webtoon && (r.strip_vel.abs() > 12.0 || r.should_promote_webtoon_next()) {
                 return true;
             }
             if !self.touch.active && r.page_drag_x.abs() > 0.8 {
@@ -7609,6 +8419,10 @@ impl AppState {
             } else if !self.touch.active {
                 r.strip_vel = 0.0;
             }
+            if !self.touch.active {
+                r.strip_pull_top = 0.0;
+            }
+            let _ = self.maybe_promote_webtoon_next_chapter();
             return;
         }
         if self.title_left_fling.abs() > 14.0 && !self.touch.active {
@@ -7780,18 +8594,52 @@ impl AppState {
         if side > 0.0 {
             if kind == 0 {
                 self.side_press = x < side;
+                self.nav_drag_active = self.side_press && self.can_scrub_glass_rail(x, y);
+                self.nav_drag_scrubbed = false;
+                self.nav_drag_place = None;
+                if self.nav_drag_active {
+                    self.last_frame = Instant::now();
+                    self.touch.start_x = x;
+                    self.touch.start_y = y;
+                    self.touch.moved = false;
+                }
             }
             if self.side_press && self.pick_open() {
                 // The pick over the page owns every press: one on the sidebar only closes it.
                 if kind == 2 {
                     self.side_press = false;
+                    self.nav_drag_active = false;
+                    self.nav_drag_scrubbed = false;
+                    self.nav_drag_place = None;
                     self.dismiss_jump_list(db);
                 }
                 return;
             }
             if self.side_press {
-                if kind == 2 {
+                if kind == 1 && self.nav_drag_active {
+                    let slop = 10.0 * self.density;
+                    if self.nav_drag_scrubbed || (y - self.touch.start_y).abs() > slop * 0.6 {
+                        self.nav_drag_scrubbed = true;
+                        self.touch.moved = true;
+                        let r0 = self.rail_tab_rect(0);
+                        self.nav_drag_place = Some(Self::scrub_place_along(y, r0.y + r0.h * 0.5, r0.h, (MainTab::ALL.len() - 1) as f32, 0.12));
+                        self.last_frame = Instant::now();
+                    }
+                } else if kind == 2 {
                     self.side_press = false;
+                    let was_scrub = std::mem::take(&mut self.nav_drag_scrubbed);
+                    self.nav_drag_active = false;
+                    self.nav_drag_place = None;
+                    if was_scrub {
+                        let r0 = self.rail_tab_rect(0);
+                        let idx = (((y - r0.y) / r0.h.max(1.0)).floor().max(0.0) as usize).min(MainTab::ALL.len() - 1);
+                        let tab = MainTab::ALL[idx];
+                        if self.tab_owner() != Some(tab) {
+                            self.switch_main_tab(tab, db);
+                            self.fit_frame();
+                        }
+                        return;
+                    }
                     let (start, item) = self.sidebar_layout();
                     // The opened phone's rail has its own tab places.
                     let rail_tab = self.rail_on().then(|| self.rail_tab_at(x, y)).flatten();
@@ -7824,6 +8672,13 @@ impl AppState {
             return;
         }
         if self.screen == Screen::Player {
+            // The browser-check card covers the video and its controls: its buttons get the taps.
+            if self.browser_check_layout().is_some() {
+                if kind == 2 {
+                    self.handle_tap(x, y, now_ms, db);
+                }
+                return;
+            }
             self.player_touch(kind, x, y, now_ms, db);
             return;
         }
@@ -7838,6 +8693,7 @@ impl AppState {
                 self.lib_pull_armed = self.scroll_y <= 0.0;
                 if let Some(r) = self.reader.as_mut() {
                     r.strip_anchor = None;
+                    r.strip_pull_top = 0.0;
                 }
                 self.touch.start_x = x;
                 self.touch.start_y = y;
@@ -7852,10 +8708,23 @@ impl AppState {
                 self.edge_down = self.in_gesture_strip(x + self.frame_shift());
                 self.cat_drag_start = self.cat_strip_hit(x, y).then_some(self.cat_scroll);
                 self.cat_gesture = None;
+                self.nav_drag_active = self.can_scrub_glass_nav(x, y);
+                self.nav_drag_scrubbed = false;
+                self.nav_drag_place = None;
+                self.seg_drag_active = !self.nav_drag_active && self.can_scrub_media_switch(x, y);
+                self.seg_drag_scrubbed = false;
+                self.seg_drag_place = None;
+                if self.nav_drag_active || self.seg_drag_active {
+                    self.cat_drag_start = None;
+                    self.media_swipe_start = false;
+                    self.search_row_drag = None;
+                    self.lib_pull_armed = false;
+                } else {
+                    self.media_swipe_start = self.media_swipe_allowed(x, y);
+                    self.search_row_drag = self.search_row_at(y).map(|id| (id, self.search_row_offset(id)));
+                }
                 self.media_swipe = None;
-                self.media_swipe_start = self.media_swipe_allowed(x, y);
                 self.search_row_sideways = None;
-                self.search_row_drag = self.search_row_at(y).map(|id| (id, self.search_row_offset(id)));
                 self.touch.vel_x = 0.0;
                 self.touch.vel_y = 0.0;
                 // Preserve running momentum for rapid consecutive flicks in the same direction (like Android RecyclerView/Mihon!)
@@ -7946,7 +8815,21 @@ impl AppState {
                 self.last_frame = Instant::now();
 
                 // While the settings list is open the page stays put under the finger.
-                if self.screen == Screen::Reader && !self.reader_sheet_open {
+                if self.nav_drag_active {
+                    if self.touch.moved || (x - self.touch.start_x).abs() > slop * 0.6 {
+                        self.nav_drag_scrubbed = true;
+                        let bar = self.nav_bar_rect();
+                        let it0 = self.tab_item_rect(bar, 0);
+                        self.nav_drag_place = Some(Self::scrub_place_along(x, it0.x + it0.w * 0.5, it0.w, (MainTab::ALL.len() - 1) as f32, 0.12));
+                    }
+                } else if self.seg_drag_active {
+                    if self.touch.moved || (x - self.touch.start_x).abs() > slop * 0.5 {
+                        self.seg_drag_scrubbed = true;
+                        let p = self.media_switch_rect();
+                        let half = p.w * 0.5;
+                        self.seg_drag_place = Some(Self::scrub_place_along(x, p.x + half * 0.5, half, 1.0, 0.08));
+                    }
+                } else if self.screen == Screen::Reader && !self.reader_sheet_open {
                     let dual = self.is_dual_page_active();
                     let mut zoomed_pan = false;
                     if let Some(r) = self.reader.as_mut() {
@@ -7959,7 +8842,19 @@ impl AppState {
                                 r.pan_y += dy;
                             }
                         } else if r.mode == ReaderMode::Webtoon {
-                            r.strip_scroll = (r.strip_scroll - dy).clamp(0.0, r.strip_max_scroll.max(0.0));
+                            if r.strip_scroll <= 0.5 && dy > 0.0 && r.chapter_idx + 1 < r.chapters.len() && self.touch.moved {
+                                r.strip_scroll = 0.0;
+                                r.strip_pull_top = (r.strip_pull_top + dy * 0.5).clamp(0.0, 140.0 * self.density);
+                            } else if r.strip_pull_top > 0.0 && dy < 0.0 {
+                                let eat = (-dy).min(r.strip_pull_top);
+                                r.strip_pull_top -= eat;
+                                let rem = dy + eat;
+                                if rem < 0.0 {
+                                    r.strip_scroll = (r.strip_scroll - rem).clamp(0.0, r.strip_max_scroll.max(0.0));
+                                }
+                            } else {
+                                r.strip_scroll = (r.strip_scroll - dy).clamp(0.0, r.strip_max_scroll.max(0.0));
+                            }
                         } else if self.touch.moved && !self.edge_down {
                             // 1:1 live horizontal page drag under the finger, with gentle rubber-band resistance at edges!
                             let mut raw = (x - self.touch.start_x).clamp(-self.width, self.width);
@@ -7979,6 +8874,9 @@ impl AppState {
                     }
                     if zoomed_pan {
                         self.clamp_reader_pan();
+                    }
+                    if self.maybe_promote_webtoon_next_chapter() {
+                        self.flush_reader_progress(now_ms as i64, db);
                     }
                 } else if self.touch.moved && self.media_swipe_move(x, y) {
                     // A sideways swipe on the Library: the page stays put under the finger.
@@ -8014,6 +8912,12 @@ impl AppState {
                 let strip_slid = self.cat_gesture == Some(true);
                 self.cat_drag_start = None;
                 self.cat_gesture = None;
+                let nav_was_active = std::mem::take(&mut self.nav_drag_active);
+                let nav_scrubbed = std::mem::take(&mut self.nav_drag_scrubbed);
+                self.nav_drag_place = None;
+                let seg_was_active = std::mem::take(&mut self.seg_drag_active);
+                let seg_scrubbed = std::mem::take(&mut self.seg_drag_scrubbed);
+                self.seg_drag_place = None;
                 // A finger that rested before lifting has no speed left: an old reading must
                 // not start a glide.
                 if now_ms.saturating_sub(self.touch.last_ms) > 100 {
@@ -8063,6 +8967,23 @@ impl AppState {
                     self.library_pull_release(now_ms);
                     return;
                 }
+                if nav_was_active && nav_scrubbed {
+                    let bar = self.nav_bar_rect();
+                    let idx = glass_parts::bar_column_at(bar, x, MainTab::ALL.len(), self.density);
+                    let target_tab = MainTab::ALL[idx];
+                    if self.tab_owner() != Some(target_tab) {
+                        self.switch_main_tab(target_tab, db);
+                    }
+                    return;
+                }
+                if seg_was_active && seg_scrubbed {
+                    let p = self.media_switch_rect();
+                    let kind = if x < p.x + p.w * 0.5 { MediaKind::Manga } else { MediaKind::Anime };
+                    if kind != self.media_kind() {
+                        self.set_media_kind(kind, db);
+                    }
+                    return;
+                }
                 if self.touch.moved && !self.lib_sheet_open && self.migrate_confirm.is_none() {
                     if self.screen == Screen::Reader {
                         let flip = self.reader.as_ref().and_then(|r| {
@@ -8084,6 +9005,7 @@ impl AppState {
                                 None
                             }
                         });
+                        let pull_thresh = self.pull_threshold();
                         if let Some((delta, prev_drag)) = flip {
                             let step_w = self.width + 16.0 * self.density;
                             if self.reader_step_page(delta, now_ms as i64, db) {
@@ -8098,7 +9020,17 @@ impl AppState {
                             }
                         } else if let Some(r) = self.reader.as_mut() {
                             if r.mode == ReaderMode::Webtoon && r.zoom <= 1.01 {
+                                let pull_top = std::mem::take(&mut r.strip_pull_top);
+                                if pull_top >= pull_thresh {
+                                    r.strip_vel = 0.0;
+                                    self.reader_switch_chapter_at(1, true, now_ms as i64, db);
+                                    return;
+                                }
                                 r.strip_vel = fling_after(self.touch.vel_y, self.touch.prev_fling_vel, self.density);
+                                let _ = self.maybe_promote_webtoon_next_chapter();
+                                self.flush_reader_progress(now_ms as i64, db);
+                            } else {
+                                r.strip_pull_top = 0.0;
                             }
                         }
                     } else if self.search_row_sideways == Some(true) || strip_slid || self.touch_on_settings_list(self.touch.start_x) {
@@ -8135,11 +9067,43 @@ impl AppState {
         }
     }
 
+    fn scrub_place_along(pos: f32, first_center: f32, step: f32, max_c: f32, edge: f32) -> f32 {
+        let col = (pos - first_center) / step.max(1.0);
+        if col < 0.0 {
+            (col * 0.35).max(-edge)
+        } else if col > max_c {
+            max_c + ((col - max_c) * 0.35).min(edge)
+        } else {
+            col
+        }
+    }
+
+    fn can_scrub_media_switch(&self, x: f32, y: f32) -> bool {
+        self.animate_ui()
+            && self.modern()
+            && self.settings.frosted_glass
+            && self.shows_media_switch()
+            && self.media_switch_tappable()
+            && !self.modal_open()
+            && !self.jump_open
+            && !(self.library_flow() && self.selecting_titles())
+            && self.media_switch_rect().contains(x, y)
+    }
+
+    fn can_scrub_glass_rail(&self, x: f32, y: f32) -> bool {
+        self.animate_ui() && self.rail_glass() && self.settings.frosted_glass && !self.modal_open() && !self.jump_open && self.rail_panel_rect().contains(x, y)
+    }
+
+    fn can_scrub_glass_nav(&self, x: f32, y: f32) -> bool {
+        self.animate_ui() && self.on_glass_tab_bar(x, y) && !self.modal_open() && !self.bar_is_mini() && !self.jump_open
+    }
+
     fn handle_tap(&mut self, x: f32, y: f32, now_ms: u64, db: &MangaDb) {
         self.browse_row_focus = None;
         if let Some(layout) = self.browser_check_layout() {
             if y < self.header_bottom() && x < self.back_zone_right() { self.handle_back(db); }
             else if layout.open.contains(x, y) { self.open_browser_check(); }
+            else if layout.second.contains(x, y) { self.handle_back(db); }
             return;
         }
         // The empty strips either side of a list page's column are not part of the page.
@@ -8151,6 +9115,10 @@ impl AppState {
 
         if self.screen == Screen::Reader {
             self.handle_reader_tap(x, y, now_ms, db);
+            return;
+        }
+        if self.lan_qr.is_some() {
+            self.lan_qr_tap(x, y, db);
             return;
         }
         if self.history_dialog.is_some() {
@@ -8280,7 +9248,7 @@ impl AppState {
                     self.dismiss_inline_search(db);
                 } else if x > clear_from {
                     self.on_inline_search_changed(String::new());
-                    let hint = self.screen_search().map_or("Search...", |s| s.1);
+                    let hint = self.screen_search().map_or(self.tr("Search..."), |s| s.1);
                     self.open_inline_search(String::new(), hint);
                 }
                 return;
@@ -8323,7 +9291,7 @@ impl AppState {
                     } else if self.header_box_hit(0, x, y, x > self.width - search_from * d) {
                         // Live inline Library search!
                         let cur = self.library_query.clone();
-                        self.open_inline_search(cur, "Search library...");
+                        self.open_inline_search(cur, self.tr("Search library..."));
                     }
                 }
                 Screen::Main(MainTab::Updates) if self.glass_page() => {
@@ -8336,7 +9304,7 @@ impl AppState {
                         self.mark_updates_read(db);
                     } else if self.header_box_hit(0, x, y, false) {
                         let cur = self.updates_query.clone();
-                        self.open_inline_search(cur, "Search updates...");
+                        self.open_inline_search(cur, self.tr("Search updates..."));
                     }
                 }
                 Screen::Main(MainTab::Updates) => {
@@ -8352,7 +9320,7 @@ impl AppState {
                         self.request_clear_history(db);
                     } else if self.header_box_hit(0, x, y, false) {
                         let cur = self.history_query.clone();
-                        self.open_inline_search(cur, "Search history...");
+                        self.open_inline_search(cur, self.tr("Search history..."));
                     }
                 }
                 Screen::Main(MainTab::History) => {
@@ -8374,7 +9342,7 @@ impl AppState {
                             self.global_results.clear();
                             self.search_pinned_only = false;
                             self.push_screen(Screen::GlobalSearch);
-                            self.open_inline_search(String::new(), "Search all sources...");
+                            self.open_inline_search(String::new(), self.tr("Search all sources..."));
                         }
                     }
                     BrowseSubTab::Extensions => {
@@ -8382,7 +9350,7 @@ impl AppState {
                             self.open_language_picker();
                         } else if self.header_box_hit(0, x, y, x > self.width - 140.0 * d) {
                             let cur = self.ext_query.clone();
-                            self.open_inline_search(cur, "Search 1,700+ extensions...");
+                            self.open_inline_search(cur, self.tr("Search 1,700+ extensions..."));
                         }
                     }
                     BrowseSubTab::Migrate => {}
@@ -8391,7 +9359,7 @@ impl AppState {
                     let h = self.header_rects();
                     if h.boxes[0].contains(x, y) {
                         let cur = self.browse_query.clone();
-                        self.open_inline_search(cur, "Search source...");
+                        self.open_inline_search(cur, self.tr("Search source..."));
                     } else if h.boxes[1].contains(x, y) {
                         if let Some(src) = self.active_source.as_ref() {
                             if !src.base_url.is_empty() {
@@ -8405,7 +9373,7 @@ impl AppState {
                 Screen::SourceBrowse => {
                     if self.header_box_hit(1, x, y, x > self.width - 60.0 * d) {
                         let cur = self.browse_query.clone();
-                        self.open_inline_search(cur, "Search source...");
+                        self.open_inline_search(cur, self.tr("Search source..."));
                     } else if self.header_box_hit(0, x, y, x > self.width - 128.0 * d) {
                         if self.active_source_has_saved_titles() {
                             self.open_site_error_menu(Rect::new(self.width - 128.0 * d, self.top_ins, 112.0 * d, 48.0 * d));
@@ -8428,6 +9396,11 @@ impl AppState {
                         self.open_inline_search(cur, "Find a model...");
                     }
                 }
+                Screen::Statistics => {
+                    if self.header_box_hit(0, x, y, x > self.classic_zone_left(86.0)) {
+                        self.ask_reset_statistics();
+                    }
+                }
                 Screen::GlobalSearch if self.glass_page() => {
                     if self.search_clear_rect().is_some_and(|c| c.contains(x, y)) {
                         // The cross: a new, empty search.
@@ -8448,7 +9421,7 @@ impl AppState {
                 Screen::MigrateSearch => {
                     if self.header_box_hit(1, x, y, x > self.width - 60.0 * d) {
                         let cur = self.migrate_query.clone();
-                        self.open_inline_search(cur, "Search migration target...");
+                        self.open_inline_search(cur, self.tr("Search migration target..."));
                     } else if self.header_box_hit(0, x, y, x > self.width - LANG_CHIP_RIGHT * d - self.lang_chip_dp(LANG_CHIP_EM) * d) {
                         self.open_language_picker();
                     }
@@ -8474,7 +9447,7 @@ impl AppState {
                     if self.header_box_hit(0, x, y, x > self.width - 78.0 * d) {
                         self.cmds.push(AppCmd::ShowTextPrompt {
                             kind: PROMPT_ADD_REPO,
-                            title: "Add Extension Repo".into(),
+                            title: self.tr("Add Extension Repo").into(),
                             hint: "https://.../index.pb or index.min.json".into(),
                             initial: String::new(),
                         });
@@ -8489,8 +9462,8 @@ impl AppState {
                     if self.header_box_hit(0, x, y, x > self.width - 80.0 * d) {
                         self.cmds.push(AppCmd::ShowTextPrompt {
                             kind: PROMPT_ADD_CATEGORY,
-                            title: "Add category".into(),
-                            hint: "Category name (e.g. Reading)...".into(),
+                            title: self.tr("Add category").into(),
+                            hint: self.tr("Category name (e.g. Reading)...").into(),
                             initial: String::new(),
                         });
                     }
@@ -8571,7 +9544,7 @@ impl AppState {
                     let bh = 32.0 * d;
                     if y < content_top + bh {
                         self.clear_library_filters(db);
-                        self.toast("Filters cleared");
+                        self.toast(self.tr("Filters cleared"));
                         return;
                     }
                 }
@@ -8594,7 +9567,7 @@ impl AppState {
                         self.library_query.clear();
                         self.close_inline_search();
                         self.clear_library_filters(db);
-                        self.toast("Showing all library manga");
+                        self.toast(self.tr("Showing all library manga"));
                     }
                     return;
                 }
@@ -8762,10 +9735,10 @@ impl AppState {
                     return;
                 }
                 let bar_h = self.browse_bar_h();
-                // The bar goes up with the page: only what is left of it
-                // takes taps, and the covers that come up under it take theirs.
-                let bar_bottom = hb + (bar_h - self.scroll_y.max(0.0)).max(0.0);
-                if y < bar_bottom.max(hb) {
+                // The bar is sticky below the header: taps in its band belong to the bar, and
+                // covers scrolled under it never intercept them.
+                let bar_bottom = hb + bar_h;
+                if y < bar_bottom {
                     let (popular, latest, filter) = self.browse_bar_parts();
                     if popular.contains(x, y) {
                         self.set_browse_feed(BrowseFeed::Popular, String::new());
@@ -8781,8 +9754,11 @@ impl AppState {
                 if self.browse_error_tap(x, y) {
                     return;
                 }
+                if self.source_empty_tap(x, y) {
+                    return;
+                }
                 let grid_top = hb + bar_h;
-                if let Some(idx) = self.hit_manga_grid_from(x, y, grid_top, bar_bottom.max(hb), self.browse_items.len(), self.browse_comfortable()) {
+                if let Some(idx) = self.hit_manga_grid_from(x, y, grid_top, bar_bottom, self.browse_items.len(), self.browse_comfortable()) {
                     let m = self.browse_items[idx].clone();
                     self.open_manga_detail(m, db);
                     return;
@@ -8947,6 +9923,8 @@ impl AppState {
             Screen::Languages => self.handle_languages_tap(x, y, db),
             Screen::BulkMigrate => self.handle_bulk_tap(x, y, db),
             Screen::Translations => self.handle_translations_tap(x, y, db),
+            Screen::Statistics => self.handle_statistics_tap(x, y, db),
+            Screen::StatisticsList(kind) => self.handle_statistics_list_tap(kind, x, y, db),
             Screen::Downloads => self.downloads_tap(x, y, db),
             Screen::Addons => self.addons_tap(x, y, db),
             Screen::TranslationLog => self.handle_translate_log_tap(x, y, db),
@@ -9120,11 +10098,13 @@ impl AppState {
                     Ok(migrated) => {
                         self.tracking_after_migration(migrated.id, db);
                         self.reload_library(db);
+                        self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+                        self.updates_generation += 1;
                         if self.private_unlocked {
                             self.reload_private_library(db);
                         }
                         self.private_count = db.count_private_library(self.kind());
-                        self.toast(format!("Migrated \"{}\" ({} chapters)", migrated.title, chapters.len()));
+                        self.toast(crate::i18n::interpolate(self.tr("Migrated \"{title}\" ({n} chapters)"), &[("title", &migrated.title), ("n", &chapters.len().to_string())]));
                         self.handle_back(db);
                         // The page behind the search was the old title's: it shows the one that is there now.
                         if self.screen == Screen::MangaDetail && self.detail_manga.as_ref().is_some_and(|d| d.id == mc.old_manga.id) {
@@ -9133,7 +10113,7 @@ impl AppState {
                             self.chapter_selection = None;
                         }
                     }
-                    Err(e) => self.toast(format!("Migration error: {e}")),
+                    Err(e) => self.toast(crate::i18n::interpolate(self.tr("Migration error: {error}"), &[("error", &e.to_string())])),
                 }
             }
         }
@@ -9156,7 +10136,7 @@ impl AppState {
                 }
                 ExtRow::RepoCard => self.cmds.push(AppCmd::ShowTextPrompt {
                     kind: PROMPT_ADD_REPO,
-                    title: "Add Extension Repo".into(),
+                    title: self.tr("Add Extension Repo").into(),
                     hint: "https://.../index.pb or index.min.json".into(),
                     initial: String::new(),
                 }),
@@ -9187,11 +10167,15 @@ impl AppState {
                     }
                 }
                 ExtRow::Missing => {
-                    if x > self.width - 134.0 * d {
-                        self.install_all_missing_extensions();
+                    if !self.missing_extensions().is_empty() {
+                        if x > self.width - 134.0 * d {
+                            self.install_all_missing_extensions();
+                        } else {
+                            self.ext_lang_filter = "NEED".into();
+                            self.scroll_y = 0.0;
+                        }
                     } else {
-                        self.ext_lang_filter = "NEED".into();
-                        self.scroll_y = 0.0;
+                        self.open_extension_repos();
                     }
                 }
                 ExtRow::Summary => {}
@@ -9208,8 +10192,8 @@ impl AppState {
         if rel_y < list_start {
             return;
         }
-        let filtered = self.filtered_repo_extensions();
-        let manage_y = self.ext_manage_row_y(filtered.len());
+        let view = self.extensions_view();
+        let manage_y = self.ext_manage_row_y(view.len());
         if rel_y >= manage_y {
             let (mx, mw) = self.ext_manage_frame();
             if rel_y <= manage_y + EXT_MANAGE_H * d && x >= mx && x < mx + mw {
@@ -9217,9 +10201,9 @@ impl AppState {
             }
             return;
         }
-        let counts = if self.glass_page() { Self::ext_group_counts(&self.filtered_repo_extensions_counted()) } else { (0, 0) };
-        let Some(idx) = self.ext_item_at_xy(x, rel_y - list_start, filtered.len(), counts) else { return };
-        if let Some(ext) = filtered.get(idx).cloned() {
+        let counts = if self.glass_page() { Self::ext_group_counts(&view) } else { (0, 0) };
+        let Some(idx) = self.ext_item_at_xy(x, rel_y - list_start, view.len(), counts) else { return };
+        if let Some((ext, _)) = view.get(idx).cloned() {
             if ext.installed_code > 0 {
                 let (fx, fw) = self.ext_item_frame(idx, counts);
                 let row_top = list_start + self.ext_item_y(idx, counts);
@@ -9263,7 +10247,10 @@ impl AppState {
                 if hit.contains(x, rel_y) {
                     self.tap_repo_extension(ext);
                 } else {
-                    self.toast(format!("{} · v{} · {}. Tap Install to add it.", ext.name, ext.version, language_name(&ext.lang)));
+                    self.toast(crate::i18n::interpolate(
+                        self.tr("{name} · v{version} · {lang}. Tap Install to add it."),
+                        &[("name", &ext.name), ("version", &ext.version), ("lang", &language_name(&ext.lang))],
+                    ));
                 }
                 return;
             }
@@ -9282,6 +10269,7 @@ impl AppState {
     match sec {
         // A computer sizes its cards to the window, so the phone's column count isn't offered.
         SettingsSection::Appearance => match self.appearance_rows().get(idx) {
+            Some(AppearanceRow::Language) => unreachable!("handled by settings_row_choice"),
             Some(AppearanceRow::Display) => {
                 self.settings.library_display = match self.settings.library_display {
                     LibraryDisplay::CompactGrid => LibraryDisplay::ComfortableGrid,
@@ -9371,9 +10359,9 @@ impl AppState {
                 self.settings.auto_dual_page = !self.settings.auto_dual_page;
                 let _ = db.save_settings(&self.settings);
                 self.toast(if self.settings.auto_dual_page {
-                    "Two pages side by side on a wide screen"
+                    self.tr("Two pages side by side on a wide screen")
                 } else {
-                    "One page at a time"
+                    self.tr("One page at a time")
                 });
             }
             2 => {
@@ -9386,12 +10374,12 @@ impl AppState {
             4 => self.cycle_page_upscaler(db),
             5 if self.desktop => {
                 let t = self.sharpen_where().1;
-                self.toast(if t.is_empty() { "Not checked yet".to_string() } else { t })
+                self.toast(if t.is_empty() { self.tr("Not checked yet").to_string() } else { t })
             }
             5 => {
                 // The files are managed on the Add-ons page: downloading, cancelling, deleting.
                 if self.npu_ready {
-                    self.toast(format!("AI chip ready: {}", self.npu_status_text));
+                    self.toast(self.tr("AI chip ready: {status}").replace("{status}", &self.npu_status_text));
                 } else if self.addon_usable(Addon::QualcommAi) {
                     self.open_addons();
                 } else {
@@ -9429,7 +10417,7 @@ impl AppState {
             }
             3 => {
                 self.cmds.push(AppCmd::ReloadExtensions);
-                self.toast("Reloading Mihon extensions...");
+                self.toast(self.tr("Reloading Mihon extensions..."));
             }
             _ => {}
         },
@@ -9438,6 +10426,8 @@ impl AppState {
         SettingsSection::AiService => self.on_ai_service_row(idx, db),
         SettingsSection::Torrentio => self.on_torrentio_row(idx, db),
         SettingsSection::Extension => self.on_ext_setting_row(idx),
+        SettingsSection::DiySync => self.on_sync_row(idx, db),
+        SettingsSection::LanTransfer => self.on_lan_transfer_row(idx, db),
         SettingsSection::DataStorage => match DataRow::from_index(idx) {
             Some(DataRow::CreateBackup) => self.cmds.push(AppCmd::PickBackupToCreate { is_private: false }),
             Some(DataRow::PrivateBackup) => self.ask_to_create_private_backup(db),
@@ -9449,14 +10439,16 @@ impl AppState {
             Some(DataRow::ClearCovers) => {
                 self.requested_covers.clear();
                 self.cmds.push(AppCmd::ClearCoverCache);
-                self.toast("Cover cache cleared");
+                self.toast(self.tr("Cover cache cleared"));
             }
             Some(DataRow::ClearHistory) => self.clear_history_asked(db, true),
             Some(DataRow::ClearDownloads) => self.clear_downloads_asked(db),
+            Some(DataRow::DiySync) => self.push_screen(Screen::SettingsSub(SettingsSection::DiySync)),
+            Some(DataRow::LanTransfer) => self.push_screen(Screen::SettingsSub(SettingsSection::LanTransfer)),
             Some(DataRow::ClearPrivate) => {
                 if self.private_count == 0 {
                     self.clear_private_armed = false;
-                    self.toast("Private Library is already empty");
+                    self.toast(self.tr("Private Library is already empty"));
                 } else if !self.clear_private_armed {
                     self.clear_private_armed = true;
                     self.toast(format!(
@@ -9480,7 +10472,7 @@ impl AppState {
             3 => {
                 self.cmds.push(AppCmd::OpenWebView {
                     url: "file:///android_asset/licenses.html".into(),
-                    title: "Open-source licenses".into(),
+                    title: self.tr("Open-source licenses").into(),
                 });
             }
             4 => self.rerun_setup(db),
@@ -9500,16 +10492,16 @@ impl AppState {
 
     pub(crate) fn app_update_about_row(&self) -> (&'static str, String, SetRowKind) {
         use crate::app_update::{AppUpdateState, progress_words};
-        let install_btn = if self.platform_lacks.contains(&Lacks::AppSelfInstall) { "View" } else { "Update" };
+        let install_btn = if self.platform_lacks.contains(&Lacks::AppSelfInstall) { self.tr("View") } else { self.tr("Update") };
         match &self.app_update {
-            AppUpdateState::Idle => ("Check for updates", String::new(), SetRowKind::Action("Check")),
-            AppUpdateState::Checking { .. } => ("Check for updates", "Checking...".into(), SetRowKind::Info),
-            AppUpdateState::UpToDate => ("Check for updates", "You're up to date".into(), SetRowKind::Action("Check")),
-            AppUpdateState::Available(info) => ("Check for updates", format!("Version {} available", info.version), SetRowKind::Action(install_btn)),
-            AppUpdateState::Downloading { done, total, .. } => ("Check for updates", progress_words(*done, *total), SetRowKind::Action("Cancel")),
-            AppUpdateState::Installing(_) => ("Check for updates", "Installing update...".into(), SetRowKind::Info),
-            AppUpdateState::ReadyToRestart(info) => ("Check for updates", format!("Version {} ready", info.version), SetRowKind::Action("Restart")),
-            AppUpdateState::Failed(err) => ("Check for updates", err.clone(), SetRowKind::Action("Retry")),
+            AppUpdateState::Idle => (self.tr("Check for updates"), String::new(), SetRowKind::Action(self.tr("Check"))),
+            AppUpdateState::Checking { .. } => (self.tr("Check for updates"), self.tr("Checking...").into(), SetRowKind::Info),
+            AppUpdateState::UpToDate => (self.tr("Check for updates"), self.tr("You're up to date").into(), SetRowKind::Action(self.tr("Check"))),
+            AppUpdateState::Available(info) => (self.tr("Check for updates"), self.tr("Version {version} available").replace("{version}", &info.version), SetRowKind::Action(install_btn)),
+            AppUpdateState::Downloading { done, total, .. } => (self.tr("Check for updates"), progress_words(*done, *total), SetRowKind::Action(self.tr("Cancel"))),
+            AppUpdateState::Installing(_) => (self.tr("Check for updates"), self.tr("Installing update...").into(), SetRowKind::Info),
+            AppUpdateState::ReadyToRestart(info) => (self.tr("Check for updates"), self.tr("Version {version} ready").replace("{version}", &info.version), SetRowKind::Action(self.tr("Restart"))),
+            AppUpdateState::Failed(err) => (self.tr("Check for updates"), err.clone(), SetRowKind::Action(self.tr("Retry"))),
         }
     }
 
@@ -9552,7 +10544,7 @@ impl AppState {
             AppUpdateState::Downloading { .. } => {
                 self.app_update = AppUpdateState::Idle;
                 self.cmds.push(AppCmd::CancelAppUpdate);
-                self.toast("Update cancelled");
+                self.toast(self.tr("Update cancelled"));
                 self.needs_redraw = true;
             }
             AppUpdateState::Checking { .. } | AppUpdateState::Installing(_) => {}
@@ -9572,7 +10564,7 @@ impl AppState {
                 let (title, go, confirm) = if direct {
                     (format!("Update to {}?", info.version), "Update", ui_history::Confirm::InstallAppUpdate)
                 } else {
-                    (format!("Version {} available", info.version), "Open", ui_history::Confirm::OpenAppRelease)
+                    (self.tr("Version {version} available").replace("{version}", &info.version), "Open", ui_history::Confirm::OpenAppRelease)
                 };
                 self.history_dialog = Some(ui_history::HistoryDialog {
                     count: 0,
@@ -9624,7 +10616,7 @@ impl AppState {
             sha256: asset.sha256,
             checksums_url: info.checksums_url,
         });
-        self.toast("Downloading update...");
+        self.toast(self.tr("Downloading update..."));
         self.needs_redraw = true;
     }
 
@@ -9649,7 +10641,7 @@ impl AppState {
                 let _ = db.save_settings(&self.settings);
                 self.app_update = AppUpdateState::UpToDate;
                 if !quiet {
-                    self.toast("Holo Manga is up to date");
+                    self.toast(self.tr("Holo Manga is up to date"));
                 }
             }
             Err(err) => {
@@ -9732,11 +10724,11 @@ impl AppState {
             return;
         }
         if !self.begin_install(&ext) {
-            self.toast(format!("{} is still installing", ext.name));
+            self.toast(self.tr("{name} is still installing").replace("{name}", &ext.name));
             return;
         }
-        let verb = if ext.installed_code > 0 { "Updating" } else { "Installing" };
-        self.toast(format!("{verb} {}...", ext.name));
+        let text = if ext.installed_code > 0 { self.tr("Updating {name}...") } else { self.tr("Installing {name}...") };
+        self.toast(text.replace("{name}", &ext.name));
         let apk_url = Self::extension_apk_url(&ext);
         self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
     }
@@ -9828,10 +10820,10 @@ impl AppState {
         match act {
             CoverAct::RenameCategory => {
                 self.renaming_category = Some(id);
-                self.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_RENAME_CATEGORY, title: "Rename category".into(), hint: "Category name".into(), initial: cat.name });
+                self.cmds.push(AppCmd::ShowTextPrompt { kind: PROMPT_RENAME_CATEGORY, title: self.tr("Rename category").into(), hint: self.tr("Category name").into(), initial: cat.name });
             }
             CoverAct::DeleteCategory => {
-                self.history_dialog = Some(ui_history::HistoryDialog { count: 0, title: format!("Delete \"{}\"?", cat.name), text: String::new(), go: "Delete".into(), ext_pkg: None, library_id: None, category_id: Some(id), confirm: None });
+                self.history_dialog = Some(ui_history::HistoryDialog { count: 0, title: format!("Delete \"{}\"?", cat.name), text: String::new(), go: self.tr("Delete").into(), ext_pkg: None, library_id: None, category_id: Some(id), confirm: None });
             }
             _ => {}
         }
@@ -9845,15 +10837,15 @@ impl AppState {
         if self.active_category == Some(id) {
             self.active_category = None;
         }
-        self.toast(format!("Deleted category \"{name}\""));
+        self.toast(self.tr("Deleted category \"{name}\"").replace("{name}", &name));
     }
 
     pub fn ask_remove_extension(&mut self, ext: &RepoExtension) {
         self.history_dialog = Some(ui_history::HistoryDialog {
             count: 0,
-            title: format!("Remove {}?", ext.name),
+            title: self.tr("Remove {name}?").replace("{name}", &ext.name),
             text: String::new(),
-            go: "Remove".into(),
+            go: self.tr("Remove").into(),
             ext_pkg: Some(ext.pkg.clone()),
             library_id: None,
             category_id: None,
@@ -9865,11 +10857,11 @@ impl AppState {
     pub fn confirm_remove_extension(&mut self, pkg: &str) {
         let name = self.repo_extensions.iter().find(|e| e.pkg == pkg).map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |e| e.name.clone());
         if self.ext_removing.contains(pkg) || self.ext_installing.contains(pkg) {
-            self.toast(format!("{name} is busy, try again in a moment"));
+            self.toast(self.tr("{name} is busy, try again in a moment").replace("{name}", &name));
             return;
         }
         self.ext_removing.insert(pkg.to_string());
-        self.toast(format!("Removing {name}..."));
+        self.toast(self.tr("Removing {name}...").replace("{name}", &name));
         self.cmds.push(AppCmd::RemoveExtension { pkg_name: pkg.to_string() });
     }
 
@@ -9900,7 +10892,7 @@ impl AppState {
         let mine: Vec<SourceInfo> = self.sources.iter().filter(|s| s.pkg_name == ext.pkg).cloned().collect();
         match self.pick_language_source(&mine) {
             Some(src) => self.open_source(src.clone()),
-            None => self.toast(format!("{} has no site to open", ext.name)),
+            None => self.toast(self.tr("{name} has no site to open").replace("{name}", &ext.name)),
         }
     }
 
@@ -9922,24 +10914,48 @@ impl AppState {
         }
         self.installed_checksums.remove(pkg);
         self.sources.retain(|s| s.pkg_name != pkg);
-        self.toast(format!("{name} removed"));
+        self.toast(self.tr("{name} removed").replace("{name}", &name));
     }
 
     /// What the list's card says when its fetch failed and nothing of it is known: the words, else `None`
     /// (still loading, or loaded).
     pub fn repo_load_failure(&self, repo: &ExtensionRepo) -> Option<String> {
-        if self.repo_extension_count(repo) > 0 {
+        if self.repo_extension_count(repo) > 0 || self.repo_is_incompatible(repo) {
             return None;
         }
         self.repo_failed.get(&ui_setup::norm_repo_url(&repo.url)).map(|why| format!("Couldn't load this list ({why}). Tap Refresh to try again"))
     }
 
-    pub fn repo_extension_count_for_url(&self, url: &str) -> usize {
-        let base = repo_base(url);
-        if base.is_empty() {
-            return 0;
+    /// Marks `url` as incompatible on this platform so the Extension repositories page shows it as
+    /// disabled/not compatible instead of popping an error toast or spinning forever.
+    pub fn on_repo_incompatible(&mut self, url: &str, db: Option<&MangaDb>) {
+        let norm = ui_setup::norm_repo_url(url);
+        if let Some(d) = db {
+            let _ = d.save_repo_list(url, &[], -1);
         }
-        self.repo_extensions.iter().filter(|e| repo_base(&e.repo_base_url) == base).count()
+        self.clear_repo_busy(&norm);
+        self.repo_fetched_at.insert(url.to_string(), -1);
+        self.repo_failed.remove(&norm);
+        self.repo_extensions.retain(|e| !e.belongs_to_repo(url));
+        let incompatible_status = ListStatus::Failed(self.tr("Not available on this device").into());
+        if let Some(entry) = self.setup_resumed.iter_mut().find(|(u, s)| *s == ListStatus::Loading && ui_setup::norm_repo_url(u) == norm) {
+            entry.1 = incompatible_status.clone();
+        }
+        if let Some(entry) = self.setup_lists.iter_mut().find(|(_, u, s)| *s == ListStatus::Loading && ui_setup::norm_repo_url(u) == norm) {
+            entry.2 = incompatible_status;
+        }
+        self.repo_incompatible.insert(norm);
+        self.maybe_report_pending_sources_done();
+        self.needs_redraw = true;
+    }
+
+    pub fn repo_is_incompatible(&self, repo: &ExtensionRepo) -> bool {
+        self.repo_extension_count(repo) == 0
+            && self.repo_incompatible.contains(&ui_setup::norm_repo_url(&repo.url))
+    }
+
+    pub fn repo_extension_count_for_url(&self, url: &str) -> usize {
+        self.repo_extensions.iter().filter(|e| e.belongs_to_repo(url)).count()
     }
 
     pub fn repo_extension_count(&self, repo: &ExtensionRepo) -> usize {
@@ -9957,13 +10973,9 @@ impl AppState {
         self.header_bottom() - self.scroll_y
     }
 
-    /// The field row at the top of the glass page: tap it and paste a list's address.
+    /// Adding a list is handled by the `+` button in the header; no inline field row on the page.
     pub fn repo_paste_rect(&self) -> Option<Rect> {
-        if !self.repos_glass() {
-            return None;
-        }
-        let d = self.density;
-        Some(Rect::new(self.content_left() + 16.0 * d, self.repos_top() + glass_parts::PAGE_TOP_DP * d, self.content_width() - 32.0 * d, REPO_PASTE_H * d))
+        None
     }
 
     /// A one-tap list suggestion on platforms using converted extensions.
@@ -9977,14 +10989,17 @@ impl AppState {
 
     /// Top of the label above the glass page's card of lists.
     pub fn repo_label_y(&self) -> f32 {
-        let d = self.density;
-        self.repo_paste_rect().map_or(0.0, |p| p.y + p.h + glass_parts::LABEL_TOP_DP * d)
+        self.repos_top() + glass_parts::PAGE_TOP_DP * self.density
     }
 
     /// The glass page's card holding the rows (with no list, the one sentence's height).
     pub fn repo_list_rect(&self) -> Rect {
         let d = self.density;
-        let top = self.repo_label_y() + REPO_LABEL_H * d;
+        let top = if self.repos.is_empty() {
+            self.repos_top() + glass_parts::PAGE_TOP_DP * d
+        } else {
+            self.repo_label_y() + REPO_LABEL_H * d
+        };
         let h = if self.repos.is_empty() { 56.0 * d } else { self.repo_rows_total_h() * self.density };
         Rect::new(self.content_left() + 16.0 * d, top, self.content_width() - 32.0 * d, h)
     }
@@ -10036,6 +11051,12 @@ impl AppState {
         Rect::new(r.x - 96.0 * d, r.y, 92.0 * d, r.h)
     }
 
+    pub fn repo_edit_rect(&self, i: usize) -> Rect {
+        let d = self.density;
+        let r = self.repo_refresh_rect(i);
+        Rect::new(r.x - (76.0 + 8.0) * d, r.y, 76.0 * d, r.h)
+    }
+
     /// True while a repo's Remove button is waiting for its second tap.
     pub fn repo_remove_pending(&self, repo_id: i64) -> bool {
         self.repo_remove_armed.is_some_and(|(id, until)| id == repo_id && self.clock_ms <= until)
@@ -10046,17 +11067,19 @@ impl AppState {
             self.on_prompt_result(PROMPT_ADD_REPO, ui_setup::OFFICIAL_LIST.into(), db);
             return;
         }
-        if self.repo_paste_rect().is_some_and(|p| p.contains(x, y)) {
-            self.cmds.push(AppCmd::ShowTextPrompt {
-                kind: PROMPT_ADD_REPO,
-                title: "Add Extension Repo".into(),
-                hint: "https://.../index.pb or index.min.json".into(),
-                initial: String::new(),
-            });
-            return;
-        }
         for i in 0..self.repos.len() {
             let repo = self.repos[i].clone();
+            if self.repo_edit_rect(i).contains(x, y) {
+                self.repo_remove_armed = None;
+                self.editing_repo = Some(repo.id);
+                self.cmds.push(AppCmd::ShowTextPrompt {
+                    kind: PROMPT_EDIT_REPO,
+                    title: self.tr("Edit Extension Repo").into(),
+                    hint: "https://.../index.pb or index.min.json".into(),
+                    initial: repo.url.clone(),
+                });
+                return;
+            }
             if self.repo_remove_rect(i).contains(x, y) {
                 let name = repo_label(&repo.url);
                 if self.repo_remove_pending(repo.id) {
@@ -10067,17 +11090,20 @@ impl AppState {
                     for r in self.repos.clone() {
                         self.request_repo_list(r.url);
                     }
-                    self.toast(format!("Removed {name}"));
+                    self.toast(self.tr("Removed {name}").replace("{name}", &name));
                 } else {
                     self.repo_remove_armed = Some((repo.id, self.clock_ms + 4_000));
-                    self.toast(format!("{} again to remove {name}", self.click_word()));
+                    self.toast(crate::i18n::interpolate(self.tr("{action} again to remove {name}"), &[("action", self.click_word()), ("name", &name)]));
                 }
                 return;
             }
             if self.repo_refresh_rect(i).contains(x, y) {
+                if self.repo_is_incompatible(&repo) {
+                    return;
+                }
                 self.repo_failed.remove(&ui_setup::norm_repo_url(&repo.url));
                 self.request_repo_list(repo.url.clone());
-                self.toast(format!("Refreshing {}...", repo_label(&repo.url)));
+                self.toast(self.tr("Refreshing {name}...").replace("{name}", &repo_label(&repo.url)));
                 return;
             }
         }
@@ -10095,9 +11121,9 @@ impl AppState {
             self.queue_reader_preloads();
         }
         if self.settings.npu_upscale {
-            self.toast("Sharpening pages while you read");
+            self.toast(self.tr("Sharpening pages while you read"));
         } else {
-            self.toast("Sharpening off");
+            self.toast(self.tr("Sharpening off"));
         }
     }
 
@@ -10159,6 +11185,9 @@ impl AppState {
         }
 
         if self.chapter_card_tap(x, y, now_ms as i64, db) {
+            return;
+        }
+        if self.webtoon_footer_tap(x, y, db) {
             return;
         }
 
@@ -10416,17 +11445,51 @@ impl AppState {
                 let _ = db.add_repo(&trimmed, &name);
                 self.repos = db.list_repos().unwrap_or_default();
                 self.request_repo_list(trimmed);
-                self.toast("Repo added — fetching index...");
+                self.toast(self.tr("Repo added — fetching index..."));
+            }
+            PROMPT_EDIT_REPO => {
+                let Some(id) = self.editing_repo.take() else { return };
+                let clean = trimmed.trim_end_matches('/').to_string();
+                let old_url = self
+                    .repos
+                    .iter()
+                    .find(|r| r.id == id)
+                    .map(|r| r.url.trim().trim_end_matches('/').to_string())
+                    .unwrap_or_default();
+                if old_url == clean {
+                    return;
+                }
+                let name = repo_label(&clean);
+                match db.update_repo(id, &clean, &name) {
+                    Ok(true) => {
+                        self.repo_failed.remove(&ui_setup::norm_repo_url(&old_url));
+                        self.repo_failed.remove(&ui_setup::norm_repo_url(&clean));
+                        self.repo_incompatible.remove(&ui_setup::norm_repo_url(&old_url));
+                        self.repo_incompatible.remove(&ui_setup::norm_repo_url(&clean));
+                        self.repo_refresh.remove(&old_url);
+                        self.repo_extensions.retain(|e| !e.belongs_to_repo(&old_url));
+                        self.repos = db.list_repos().unwrap_or_default();
+                        self.request_repo_list(clean);
+                        self.toast(self.tr("Repo updated — fetching index..."));
+                    }
+                    _ => self.toast(self.tr("That list is already added")),
+                }
             }
             PROMPT_SETUP_MANGA_LIST => self.setup_add_list(MediaKind::Manga, trimmed, db),
             PROMPT_SETUP_ANIME_LIST => self.setup_add_list(MediaKind::Anime, trimmed, db),
             PROMPT_TRANSLATE_ADDRESS | PROMPT_TRANSLATE_KEY | PROMPT_TRANSLATE_MODEL => {
                 self.on_translate_prompt(kind, trimmed, db);
             }
+            PROMPT_SYNC_URL | PROMPT_SYNC_PASSPHRASE | PROMPT_SYNC_ACCESS_KEY => {
+                self.on_sync_prompt(kind, trimmed, db);
+            }
+            PROMPT_LAN_CODE => {
+                self.on_qr_scanned(trimmed, db);
+            }
             PROMPT_ADD_CATEGORY => {
                 if db.add_category(&trimmed).is_ok() {
                     self.categories = db.list_categories().unwrap_or_default();
-                    self.toast(format!("Added category \"{trimmed}\""));
+                    self.toast(self.tr("Added category \"{trimmed}\"").replace("{trimmed}", &trimmed));
                 }
             }
             PROMPT_RENAME_CATEGORY => {
@@ -10437,9 +11500,9 @@ impl AppState {
                 match db.rename_category(id, &trimmed) {
                     Ok(true) => {
                         self.categories = db.list_categories().unwrap_or_default();
-                        self.toast(format!("Renamed to \"{trimmed}\""));
+                        self.toast(self.tr("Renamed to \"{trimmed}\"").replace("{trimmed}", &trimmed));
                     }
-                    _ => self.toast(format!("\"{trimmed}\" is taken")),
+                    _ => self.toast(self.tr("\"{trimmed}\" is taken").replace("{trimmed}", &trimmed)),
                 }
             }
             _ => {}
@@ -10449,7 +11512,7 @@ impl AppState {
     pub fn set_local_dir(&mut self, path: String, db: &MangaDb) {
         self.settings.local_dir = path;
         let _ = db.save_settings(&self.settings);
-        self.toast("Local manga folder updated");
+        self.toast(self.tr("Local manga folder updated"));
         self.add_local_source();
     }
 
@@ -10872,7 +11935,7 @@ pub fn repo_label(url: &str) -> String {
     if host.is_empty() { url.to_string() } else { host }
 }
 
-/// The folder a repo's index lives in, so ".../repo" and ".../repo/index.pb" match.
+#[cfg(test)]
 use crate::model::repo_base;
 
 pub(crate) fn chapter_dedup_key(ch: &ChapterItem) -> Option<i64> {
@@ -11265,7 +12328,7 @@ mod ui_updates;
 pub use ui_updates::{ago_words, UpdButton, UpdCell, UpdGlyph, UpdRowParts};
 #[path = "ui_chapter_card.rs"]
 mod ui_chapter_card;
-pub use ui_chapter_card::{CardButton, ChapterCard};
+pub use ui_chapter_card::{CardButton, ChapterCard, WebtoonFooter, WebtoonFooterButton, WebtoonNextState};
 #[path = "ui_pressed.rs"]
 mod ui_pressed;
 #[path = "big.rs"]
@@ -11523,6 +12586,9 @@ mod tracking_search_tests;
 #[cfg(test)]
 #[path = "tracking_pages_tests.rs"]
 mod tracking_pages_tests;
+#[cfg(test)]
+#[path = "sync_tests.rs"]
+mod sync_tests;
 
 /// The speed a list glides at after a finger lifts. `vel` is the finger's speed at the lift and
 /// `prev` the glide it put its finger down on. Below Android's usual minimum fling speed (50 dp/s)

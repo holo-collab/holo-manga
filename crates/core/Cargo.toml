@@ -4,21 +4,25 @@ edition.workspace = true
 version.workspace = true
 
 [features]
+default = ["translate"]
+translate = ["dep:holo-translate"]
 # A state with each sheet, panel and menu open, for the measuring picture test.
 samples = []
 
 [dependencies]
-holo-glass = { git = "https://github.com/holo-collab/holo-glass", rev = "b8d294ef7b110062341f14e49484d39240a0146b" }
+rav1d = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
+holo-glass = { git = "https://github.com/holo-collab/holo-glass", rev = "880cc9e12dbdb7bc5fd0e7d03e774cfd09f63812" }
 manga-draw = { path = "../draw" }
-holo-translate = { path = "../translate" }
+holo-translate = { path = "../translate", optional = true }
 holo-track = { path = "../track" }
+holo-sync-client = { path = "../sync" }
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = "1"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 argon2 = "0.5"
 base64 = "0.22"
 chacha20poly1305 = "0.10"
@@ -28,3 +32,6 @@ ed25519-dalek = { version = "2", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[build-dependencies]
+serde_json = "1"

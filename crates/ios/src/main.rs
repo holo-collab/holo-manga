@@ -30,12 +30,15 @@ mod js;
 mod native_net;
 mod local_files;
 mod paths;
+mod qr;
+mod save_image;
 #[cfg(any(target_os = "ios", test))]
 mod pacing;
 mod runner;
 mod script;
 mod subs;
 mod start;
+mod sync;
 mod tracking;
 mod translator;
 mod web;

@@ -55,7 +55,8 @@ pub fn page_info(p: &PageRef) -> PageInfo {
     PageInfo { index: p.index, url: p.url.clone(), image_url: p.image_url.clone() }
 }
 
-/// A Mihon/Aniyomi repo's extension entry (shown in lists; installed versions come from WASM modules).
+/// A Mihon/Aniyomi repo's extension entry (kept for repo parsing tests).
+#[allow(dead_code)]
 pub fn repo_extension(e: &RepoEntry, installed: &HashMap<String, i64>) -> RepoExtension {
     RepoExtension {
         name: e.name.clone(),
@@ -66,6 +67,7 @@ pub fn repo_extension(e: &RepoEntry, installed: &HashMap<String, i64>) -> RepoEx
         version: e.version.clone(),
         nsfw: e.nsfw,
         repo_base_url: e.repo_base_url.clone(),
+        repo_url: String::new(),
         installed_code: installed.get(&e.pkg).copied().unwrap_or(0),
         installed_version: String::new(),
         unpacked_sha256: None,

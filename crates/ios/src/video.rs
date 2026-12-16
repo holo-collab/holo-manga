@@ -32,6 +32,7 @@ unsafe extern "C" {
     fn hm_open(url: *const c_char, headers: *const c_char, resume_ms: i64, audio: *const c_char) -> *mut c_void;
     fn hm_tracks_raw(h: *mut c_void, dst: *mut c_char, cap: usize) -> c_int;
     fn hm_set_track(h: *mut c_void, kind: c_int, mpv_id: c_int);
+    fn hm_set_ext_sub(h: *mut c_void, path: *const c_char);
     fn hm_stats(h: *mut c_void, dst: *mut c_char, cap: usize) -> c_int;
     fn hv_tracks(h: *mut c_void, dst: *mut c_char, cap: usize) -> c_int;
     fn hv_select(h: *mut c_void, kind: c_int, id: c_int);
@@ -179,6 +180,17 @@ impl Video {
             return;
         }
         unsafe { hv_select(self.h, subtitles as c_int, id.map_or(-1, |i| i as c_int)) }
+    }
+
+    /// Loads or removes an external subtitle file in the fallback player (libmpv + libass CoreText).
+    pub fn set_ext_sub(&self, path: Option<&str>) {
+        if !self.mpv {
+            return;
+        }
+        match path.and_then(|p| CString::new(p.replace('\0', "")).ok()) {
+            Some(c) => unsafe { hm_set_ext_sub(self.h, c.as_ptr()) },
+            None => unsafe { hm_set_ext_sub(self.h, std::ptr::null()) },
+        }
     }
 
     /// The subtitle line on screen when it changed since the last call (`Some("")`: none now).

@@ -440,25 +440,40 @@ fn repos_page(w: Option<f32>, look: Look) -> (MangaDb, AppState) {
 }
 
 #[test]
-fn the_repositories_page_in_modern_is_rows_in_one_card_with_a_paste_field_and_grey_buttons() {
+fn the_repositories_page_uses_header_plus_and_edit_refresh_remove_buttons() {
     for w in [None, Some(1280.0f32), Some(800.0)] {
         let (db, mut st) = repos_page(w, Look::Modern);
         let fx = st.frame_shift();
-        let paste = st.repo_paste_rect().expect("a field row to paste into");
-        assert!(paste.h >= 48.0 && paste.x >= st.content_left() + 16.0 - 0.01 && paste.x + paste.w <= st.content_left() + st.content_width() - 16.0 + 0.01, "{w:?}: field {paste:?}");
-        assert_eq!(st.header_rects().n_boxes, 0, "{w:?}: adding is the field's job, the header has no button");
-        // Rows are stacked under the field and its label, inside the column, and do not overlap.
-        let (r0, r1) = (st.repo_card_rect(0), st.repo_card_rect(1));
-        assert!(r0.y > paste.y + paste.h && r1.y >= r0.y + r0.h - 0.01, "{w:?}");
-        for (i, r) in [r0, r1].into_iter().enumerate() {
-            let (rf, rm) = (st.repo_refresh_rect(i), st.repo_remove_rect(i));
-            assert!(rf.h >= 36.0 && rm.h >= 36.0, "{w:?}: touch height");
-            assert!(rf.x + rf.w <= rm.x && rm.x + rm.w <= r.x + r.w && rf.y >= r.y && rm.y + rm.h <= r.y + r.h, "{w:?}: buttons inside row {i}: {rf:?} {rm:?} {r:?}");
-        }
-        // A tap on the field asks for the address.
-        st.on_touch(0, fx + paste.x + 20.0, paste.y + paste.h * 0.5, 1000, &db);
-        st.on_touch(2, fx + paste.x + 20.0, paste.y + paste.h * 0.5, 1030, &db);
+        assert!(st.repo_paste_rect().is_none(), "{w:?}: inline paste field removed");
+        assert_eq!(st.header_rects().n_boxes, 1, "{w:?}: header has the + button");
+        let plus = st.header_rects().boxes[0];
+        // Tapping header + asks for a new list address.
+        st.on_touch(0, fx + plus.x + plus.w * 0.5, plus.y + plus.h * 0.5, 1000, &db);
+        st.on_touch(2, fx + plus.x + plus.w * 0.5, plus.y + plus.h * 0.5, 1030, &db);
         assert!(matches!(st.cmds.last(), Some(AppCmd::ShowTextPrompt { kind: PROMPT_ADD_REPO, .. })), "{w:?}: {:?}", st.cmds);
+        st.cmds.clear();
+        // Rows are stacked under the label, inside the column, and Edit/Refresh/Remove do not overlap.
+        let (r0, r1) = (st.repo_card_rect(0), st.repo_card_rect(1));
+        assert!(r0.y > st.header_bottom() && r1.y >= r0.y + r0.h - 0.01, "{w:?}");
+        for (i, r) in [r0, r1].into_iter().enumerate() {
+            let (ed, rf, rm) = (st.repo_edit_rect(i), st.repo_refresh_rect(i), st.repo_remove_rect(i));
+            assert!(ed.h >= 36.0 && rf.h >= 36.0 && rm.h >= 36.0, "{w:?}: touch height");
+            assert!(ed.x >= r.x && ed.x + ed.w <= rf.x && rf.x + rf.w <= rm.x && rm.x + rm.w <= r.x + r.w && ed.y >= r.y && rm.y + rm.h <= r.y + r.h, "{w:?}: buttons inside row {i}: {ed:?} {rf:?} {rm:?} {r:?}");
+        }
+        // Tapping Edit asks for the new URL initialized with the existing one.
+        let ed = st.repo_edit_rect(0);
+        st.on_touch(0, fx + ed.x + ed.w * 0.5, ed.y + ed.h * 0.5, 1500, &db);
+        st.on_touch(2, fx + ed.x + ed.w * 0.5, ed.y + ed.h * 0.5, 1530, &db);
+        assert!(matches!(st.cmds.last(), Some(AppCmd::ShowTextPrompt { kind: PROMPT_EDIT_REPO, initial, .. }) if initial == "https://one.example/index.min.json"), "{w:?}: {:?}", st.cmds);
+        // Rejects duplicate URL gracefully, then updates when distinct.
+        st.on_prompt_result(PROMPT_EDIT_REPO, "https://two.example/index.min.json".into(), &db);
+        assert_eq!(st.repos[0].url, "https://one.example/index.min.json", "{w:?}: duplicate rejected");
+        st.on_touch(0, fx + ed.x + ed.w * 0.5, ed.y + ed.h * 0.5, 1600, &db);
+        st.on_touch(2, fx + ed.x + ed.w * 0.5, ed.y + ed.h * 0.5, 1630, &db);
+        st.cmds.clear();
+        st.on_prompt_result(PROMPT_EDIT_REPO, "https://edited.example/index.min.json/".into(), &db);
+        assert_eq!(st.repos[0].url, "https://edited.example/index.min.json", "{w:?}: updated without trailing slash");
+        assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchRepoIndex { repo_url } if repo_url == "https://edited.example/index.min.json")), "{w:?}: re-fetches edited repo");
         st.cmds.clear();
         // Refresh asks the list again.
         let rf = st.repo_refresh_rect(1);
@@ -478,14 +493,15 @@ fn the_repositories_page_in_modern_is_rows_in_one_card_with_a_paste_field_and_gr
 }
 
 #[test]
-fn the_repositories_page_with_no_lists_still_has_the_field() {
+fn the_repositories_page_with_no_lists_uses_header_plus_and_has_no_rows() {
     let (db, mut st) = repos_page(None, Look::Modern);
     for r in st.repos.clone() {
         db.remove_repo(r.id).unwrap();
     }
     st.repos.clear();
-    assert!(st.repo_paste_rect().is_some());
-    assert_eq!(st.repo_rows_total_h(), 0.0, "no rows, just the field and a sentence");
+    assert!(st.repo_paste_rect().is_none());
+    assert_eq!(st.header_rects().n_boxes, 1);
+    assert_eq!(st.repo_rows_total_h(), 0.0, "no rows, just the empty card");
 }
 
 // ---- the search page lights what is clickable, with the field in use or not ----
@@ -570,5 +586,102 @@ fn the_tip_for_back_on_the_search_page_does_not_cover_a_chip_with_the_field_in_u
             let overlap = tip.x < c.x + c.w && tip.x + tip.w > c.x && tip.y < c.y + c.h && tip.y + tip.h > c.y;
             assert!(!overlap, "in_use={in_use}: the tip {tip:?} covers chip {i} {c:?}");
         }
+    }
+}
+
+#[test]
+fn incompatible_repo_shows_disabled_persists_offline_and_clears_on_valid_list() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let url = "https://raw.githubusercontent.com/holo-collab/holo-ext-convert/repo/index.json";
+    db.add_repo(url, "holo-ext-convert").unwrap();
+
+    let mut st = AppState::new(1.0);
+    st.load_from_db(&db);
+    assert_eq!(st.repos.len(), 1);
+    st.screen = Screen::Extensions;
+    st.fit_frame();
+
+    st.on_repo_incompatible(url, Some(&db));
+    let repo = st.repos[0].clone();
+    assert!(st.repo_is_incompatible(&repo));
+    assert_eq!(st.repo_load_failure(&repo), None);
+    assert_eq!(st.repo_refresh.get(url).map(|(_, busy)| *busy), None);
+
+    // Tapping Refresh on an incompatible repo does not queue another FetchRepoIndex command.
+    st.cmds.clear();
+    let r = st.repo_refresh_rect(0);
+    tap_page(&mut st, &db, r);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::FetchRepoIndex { .. })));
+
+    // State persists offline across restart via saved fetched_at = -1.
+    let mut restarted = AppState::new(1.0);
+    restarted.load_from_db(&db);
+    assert!(restarted.repo_is_incompatible(&restarted.repos[0]));
+
+    // Replacing the repo with a compatible APK list clears the incompatible mark.
+    restarted.on_repo_list_loaded(
+        url,
+        vec![RepoExtension { name: "Test".into(), pkg: "eu.test.apk".into(), apk: "https://example.org/test.apk".into(), ..Default::default() }],
+        &db,
+        12345,
+    );
+    assert!(!restarted.repo_is_incompatible(&restarted.repos[0]));
+    assert!(!REPO_INCOMPATIBLE_MARKER.is_empty());
+}
+
+#[test]
+fn incompatible_repo_hides_side_has_repo_and_surfaces_unmatched_sources() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let url = "https://keiyoushi.example/index.min.json";
+    db.add_repo(url, "Keiyoushi").unwrap();
+    db.upsert_source_name(555, "MangaKatana").unwrap();
+    let m = MangaItem {
+        id: 0,
+        source_id: 555,
+        url: "/mk/1".into(),
+        title: "Sample".into(),
+        ..Default::default()
+    };
+    let saved = db.upsert_manga(&m).unwrap();
+    db.set_in_library(saved.id, true, 0).unwrap();
+
+    let mut st = AppState::new(1.0);
+    st.converted_extensions = true;
+    st.load_from_db(&db);
+    st.on_repo_incompatible(url, Some(&db));
+
+    assert!(!st.side_has_repo(), "incompatible repo should not suppress RepoCard or pretend side has extensions");
+    assert_eq!(st.unmatched_library_sources(), vec![(555, "MangaKatana".into(), 1)]);
+    assert!(st.ext_top_rows().iter().any(|(_, _, r)| *r == ExtRow::Missing));
+}
+
+#[test]
+fn extensions_empty_state_with_incompatible_only_repo_guides_user_to_add_compatible_repo() {
+    for (converted, needle) in [(true, "add a JS repo"), (false, "add an APK repo")] {
+        let db = MangaDb::open_in_memory().unwrap();
+        let foreign = "https://foreign.example/index.min.json";
+        db.add_repo(foreign, "Foreign").unwrap();
+        let m = MangaItem { id: 0, source_id: 555, url: "/mk/1".into(), title: "Sample".into(), ..Default::default() };
+        let saved = db.upsert_manga(&m).unwrap();
+        db.set_in_library(saved.id, true, 0).unwrap();
+
+        let mut st = AppState::new(1.0);
+        st.converted_extensions = converted;
+        st.load_from_db(&db);
+        st.on_repo_incompatible(foreign, Some(&db));
+        st.width = 1080.0;
+        st.height = 2400.0;
+        st.screen = Screen::Main(MainTab::Browse);
+        st.browse_subtab = BrowseSubTab::Extensions;
+        st.fit_frame();
+
+        let empty = st.extensions_empty_page().expect("incompatible-only repo renders empty guide");
+        assert_eq!(empty.title, "No extension lists yet");
+        assert_eq!(empty.button.as_deref(), Some("Add a list"));
+        assert!(empty.second_button.is_none());
+        assert!(empty.text.contains(needle), "unexpected text: {}", empty.text);
+
+        tap_page(&mut st, &db, empty.layout.open);
+        assert_eq!(st.screen, Screen::Extensions);
     }
 }

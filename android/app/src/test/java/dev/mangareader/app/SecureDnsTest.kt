@@ -187,4 +187,16 @@ class SecureDnsTest {
         assertFalse(DnsDistrustInterceptor.shouldDistrust(java.net.UnknownHostException("x")))
         assertFalse(DnsDistrustInterceptor.shouldDistrust(java.io.IOException("reset")))
     }
+
+    @Test fun demoteFirst_rotatesCachedAddressesToAvoidStalledEdgeIp() {
+        val ip1 = InetAddress.getByAddress("edge.example", byteArrayOf(1, 1, 1, 1))
+        val ip2 = InetAddress.getByAddress("edge.example", byteArrayOf(2, 2, 2, 2))
+        val ip3 = InetAddress.getByAddress("edge.example", byteArrayOf(3, 3, 3, 3))
+        val d = dns(SecureDnsMode.FALLBACK, Fake(listOf(ip1, ip2, ip3)), Fake(emptyList()))
+        eq(listOf(ip1, ip2, ip3), d.lookup("edge.example"))
+        assertTrue(d.demoteFirst("edge.example"))
+        eq(listOf(ip2, ip3, ip1), d.lookup("edge.example"))
+        assertTrue(d.demoteFirst("edge.example"))
+        eq(listOf(ip3, ip1, ip2), d.lookup("edge.example"))
+    }
 }

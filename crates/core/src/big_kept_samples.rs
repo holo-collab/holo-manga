@@ -26,6 +26,8 @@ pub enum KeptPage {
     Downloads,
     Addons,
     Translations,
+    Statistics,
+    StatisticsList(crate::stats::StatsListKind),
     TranslationLog,
     TranslateModels,
     TranslateLanguages,
@@ -35,7 +37,7 @@ pub enum KeptPage {
 }
 
 impl KeptPage {
-    pub const ALL: [KeptPage; 38] = [
+    pub const ALL: [KeptPage; 40] = [
         KeptPage::History,
         KeptPage::More,
         KeptPage::PrivateLibrary,
@@ -63,6 +65,8 @@ impl KeptPage {
         KeptPage::Downloads,
         KeptPage::Addons,
         KeptPage::Translations,
+        KeptPage::Statistics,
+        KeptPage::StatisticsList(crate::stats::StatsListKind::Titles),
         KeptPage::TranslationLog,
         KeptPage::TranslateModels,
         KeptPage::TranslateLanguages,
@@ -95,6 +99,8 @@ impl KeptPage {
             KeptPage::Downloads => Screen::Downloads,
             KeptPage::Addons => Screen::Addons,
             KeptPage::Translations => Screen::Translations,
+            KeptPage::Statistics => Screen::Statistics,
+            KeptPage::StatisticsList(k) => Screen::StatisticsList(k),
             KeptPage::TranslationLog => Screen::TranslationLog,
             KeptPage::TranslateModels => Screen::TranslateModels,
             KeptPage::TranslateLanguages => Screen::TranslateLanguages,
@@ -127,6 +133,8 @@ impl KeptPage {
             Screen::Downloads => KeptPage::Downloads,
             Screen::Addons => KeptPage::Addons,
             Screen::Translations => KeptPage::Translations,
+            Screen::Statistics => KeptPage::Statistics,
+            Screen::StatisticsList(k) => KeptPage::StatisticsList(*k),
             Screen::TranslationLog => KeptPage::TranslationLog,
             Screen::TranslateModels => KeptPage::TranslateModels,
             Screen::TranslateLanguages => KeptPage::TranslateLanguages,

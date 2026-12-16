@@ -78,4 +78,25 @@ class StreamProxyGroupTest {
         for (old in listOf(g.picture) + g.sound) assertEquals(404, get(old.target).first)
         assertEquals(200, get(next.picture.target).first)
     }
+
+    @Test
+    fun the_sound_read_ahead_does_not_wipe_the_pictures_pieces() {
+        // VOE: the picture and its sound are separate playlists, each read ahead into its own folder.
+        val dir = java.nio.file.Files.createTempDirectory("relay-ahead").toFile()
+        val relay = StreamProxy(OkHttpClient(), dir)
+        try {
+            val g = relay.prepareGroup("$base/pic.m3u8", listOf("$base/ja.m3u8"), emptyMap())
+            val pic = get(g.picture.target).second
+            Thread.sleep(500) // the picture's first piece is stored
+            get(g.sound.single().target) // the sound starts its own read-ahead
+            Thread.sleep(500)
+            val piece = pic.lines().first { it.startsWith("http") }
+            val (code, body) = get(piece)
+            assertEquals("the picture's piece still answers after the sound started", 200, code)
+            assertEquals(16, body.length)
+        } finally {
+            relay.clear()
+            dir.deleteRecursively()
+        }
+    }
 }

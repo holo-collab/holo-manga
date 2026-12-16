@@ -13,6 +13,7 @@
 //!   module answers `settings`)
 //! - `popular|latest <lang> <page>`, `search <lang> <page>\t<query>` -> `hasNextPage <bool>`, then `url title thumbnail`
 //! - `details <lang> <url>` / `details2 <lang> <url>\t<title>` -> `key value` lines (title, author, artist, status, genre, thumbnail, description)
+//! - `weburl <lang> <url>\t<title>` -> `url\t<the title's page>` (modules from before it answer "unknown command")
 //! - `chapters <lang> <url>` / `chapters2 <lang> <url>\t<title>` -> `url name number date scanlator`
 //! - `pages <lang> <url>` -> `index url image_url`
 //! - `image <lang> <index>\t<url>\t<image_url>`, `cover <lang> <url>` -> `url <address>`, `header <name> <value>`
@@ -106,10 +107,15 @@ pub struct Options {
     pub ask_limit: Duration,
     /// How long an instance may stay unused before [Engine::stop_idle] ends it.
     pub idle_limit: Duration,
+    /// Optional cap on live module instances kept in memory (oldest idle instances are stopped
+    /// once exceeded). `None` leaves only `idle_limit` in charge.
+    pub max_running: Option<usize>,
     pub max_sleep: Duration,
     /// The script engine for modules that ask for one; None: their scripts fail with a clear text.
     pub js: Option<Arc<dyn crate::js::JsEngine>>,
     pub js_limits: crate::js::JsLimits,
+    /// Optional runner for JavaScript-compiled modules (`build: "jsc"`).
+    pub js_module: Option<Arc<dyn crate::vm::JsModuleRunner>>,
 }
 
 impl Default for Options {
@@ -119,9 +125,11 @@ impl Default for Options {
             thread_stack: 16 << 20,
             ask_limit: Duration::from_secs(120),
             idle_limit: Duration::from_secs(5 * 60),
+            max_running: None,
             max_sleep: Duration::from_secs(10),
             js: None,
             js_limits: crate::js::JsLimits::default(),
+            js_module: None,
         }
     }
 }
@@ -129,6 +137,15 @@ impl Default for Options {
 struct Running {
     inst: Instance,
     last_used: Mutex<Instant>,
+    in_use: std::sync::atomic::AtomicUsize,
+}
+
+struct InUse<'a>(&'a Running);
+
+impl Drop for InUse<'_> {
+    fn drop(&mut self) {
+        self.0.in_use.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
 }
 
 pub struct Engine {
@@ -306,6 +323,17 @@ impl Engine {
         self
     }
 
+    /// The same engine with a runner for JavaScript-compiled modules (`build: "jsc"`).
+    pub fn with_js_module(mut self, js_module: Arc<dyn crate::vm::JsModuleRunner>) -> Engine {
+        self.opts.js_module = Some(js_module);
+        self
+    }
+
+    /// Whether [build] is supported by this engine.
+    pub fn supports_build(&self, build: &str) -> bool {
+        build == index::BUILD_JSC && self.opts.js_module.is_some()
+    }
+
     pub fn store(&self) -> &Store {
         &self.store
     }
@@ -348,6 +376,7 @@ impl Engine {
             max_sleep: self.opts.max_sleep,
             js: self.opts.js.clone(),
             js_limits: self.opts.js_limits,
+            js_module: self.opts.js_module.clone(),
         }
     }
 
@@ -358,7 +387,10 @@ impl Engine {
         if e.runtime > index::MAX_RUNTIME {
             return Err("it needs a newer version of the app".into());
         }
-        if e.build != index::BUILD {
+        if !self.supports_build(&e.build) {
+            if e.build == index::BUILD {
+                return Err("WebAssembly extensions are no longer supported; install from a JavaScript extension repository".into());
+            }
             return Err(format!("it was built for another interpreter ({})", e.build));
         }
         let part = self.store.download(&e)?;
@@ -405,32 +437,88 @@ impl Engine {
             .ok_or_else(|| "this source's extension isn't installed".to_string())
     }
 
-    fn running(&self, pkg: &str) -> Result<Arc<Running>, String> {
-        let mut map = self.running.lock().unwrap();
-        if let Some(r) = map.get(pkg).filter(|r| r.inst.alive()) {
-            *r.last_used.lock().unwrap() = Instant::now();
-            return Ok(r.clone());
+    fn evict_excess(cap: usize, map: &mut HashMap<String, Arc<Running>>, keep: Option<&str>) -> Vec<Arc<Running>> {
+        let mut evicted = Vec::new();
+        while map.len() > cap {
+            let victim = map
+                .iter()
+                .filter(|(k, r)| keep != Some(k.as_str()) && r.in_use.load(std::sync::atomic::Ordering::Acquire) == 0)
+                .min_by_key(|(_, r)| *r.last_used.lock().unwrap())
+                .map(|(k, _)| k.clone());
+            let Some(k) = victim else { break };
+            if let Some(r) = map.remove(&k) {
+                log::info!("extension {k} stopped (memory cap)");
+                evicted.push(r);
+            }
         }
-        let code = Code::map(&self.store.module(pkg))?;
-        let r = Arc::new(Running { inst: Instance::start(self.setup(pkg, code))?, last_used: Mutex::new(Instant::now()) });
-        map.insert(pkg.to_string(), r.clone());
+        evicted
+    }
+
+    fn running(&self, pkg: &str) -> Result<Arc<Running>, String> {
+        let mut evicted = Vec::new();
+        let r = {
+            let mut map = self.running.lock().unwrap();
+            if let Some(r) = map.get(pkg).filter(|r| r.inst.alive()) {
+                *r.last_used.lock().unwrap() = Instant::now();
+                return Ok(r.clone());
+            }
+            // Drop any dead instance before spawning a replacement so its memory is released first.
+            if let Some(dead) = map.remove(pkg) {
+                evicted.push(dead);
+            }
+            if let Some(cap) = self.opts.max_running {
+                evicted.extend(Self::evict_excess(cap.saturating_sub(1), &mut map, None));
+            }
+            drop(map);
+            drop(evicted);
+            evicted = Vec::new();
+            let code = Code::map(&self.store.module(pkg))?;
+            let r = Arc::new(Running {
+                inst: Instance::start(self.setup(pkg, code))?,
+                last_used: Mutex::new(Instant::now()),
+                in_use: std::sync::atomic::AtomicUsize::new(0),
+            });
+            let mut map = self.running.lock().unwrap();
+            map.insert(pkg.to_string(), r.clone());
+            if let Some(cap) = self.opts.max_running {
+                evicted = Self::evict_excess(cap, &mut map, Some(pkg));
+            }
+            r
+        };
+        drop(evicted);
         Ok(r)
     }
 
     /// Asks the extension of [source] one command (its language is put in after the command word),
     /// returning raw payload bytes after the `OK\n` marker.
     fn ask_bytes(&self, source: i64, word: &str, rest: &str) -> Result<Vec<u8>, String> {
+        self.ask_bytes_with_limit(source, word, rest, self.opts.ask_limit)
+    }
+
+    fn ask_bytes_with_limit(&self, source: i64, word: &str, rest: &str, limit: Duration) -> Result<Vec<u8>, String> {
         let (pkg, lang) = self.find(source)?;
         let r = self.running(&pkg)?;
-        let got = r.inst.ask_bytes(&format!("{word} {lang} {}", arg(rest)), self.opts.ask_limit);
+        r.in_use.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let guard = InUse(&r);
+        let got = r.inst.ask_bytes(&format!("{word} {lang} {}", arg(rest)), limit);
         *r.last_used.lock().unwrap() = Instant::now();
-        if got.is_err() && !r.inst.alive() {
-            // It stopped: the next request starts a fresh one.
+        drop(guard);
+        let mut evicted = Vec::new();
+        {
             let mut map = self.running.lock().unwrap();
-            if map.get(&pkg).is_some_and(|x| Arc::ptr_eq(x, &r)) {
-                map.remove(&pkg);
+            if got.is_err() && !r.inst.alive() {
+                // It stopped: the next request starts a fresh one.
+                if map.get(&pkg).is_some_and(|x| Arc::ptr_eq(x, &r))
+                    && let Some(dead) = map.remove(&pkg)
+                {
+                    evicted.push(dead);
+                }
+            }
+            if let Some(cap) = self.opts.max_running {
+                evicted.extend(Self::evict_excess(cap, &mut map, None));
             }
         }
+        drop(evicted);
         got
     }
 
@@ -439,14 +527,22 @@ impl Engine {
         self.ask_bytes(source, word, rest).map(|b| String::from_utf8_lossy(&b).into_owned())
     }
 
+    fn ask_with_limit(&self, source: i64, word: &str, rest: &str, limit: Duration) -> Result<String, String> {
+        self.ask_bytes_with_limit(source, word, rest, limit).map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+
     pub fn feed(&self, source: i64, feed: Feed, page: u32) -> Result<(Vec<Title>, bool), String> {
+        self.feed_with_limit(source, feed, page, self.opts.ask_limit)
+    }
+
+    pub fn feed_with_limit(&self, source: i64, feed: Feed, page: u32, limit: Duration) -> Result<(Vec<Title>, bool), String> {
         let page = page.max(1);
         let text = match feed {
-            Feed::Popular => self.ask(source, "popular", &page.to_string())?,
-            Feed::Latest => self.ask(source, "latest", &page.to_string())?,
-            Feed::Search(q) => self.ask(source, "search", &format!("{page}\t{}", field(q)))?,
-            Feed::Filtered(q, f) if f.trim().is_empty() => self.ask(source, "search", &format!("{page}\t{}", field(q)))?,
-            Feed::Filtered(q, f) => self.ask(source, "search", &format!("{page}\t{}\t{}", field(q), field(f)))?,
+            Feed::Popular => self.ask_with_limit(source, "popular", &page.to_string(), limit)?,
+            Feed::Latest => self.ask_with_limit(source, "latest", &page.to_string(), limit)?,
+            Feed::Search(q) => self.ask_with_limit(source, "search", &format!("{page}\t{}", field(q)), limit)?,
+            Feed::Filtered(q, f) if f.trim().is_empty() => self.ask_with_limit(source, "search", &format!("{page}\t{}", field(q)), limit)?,
+            Feed::Filtered(q, f) => self.ask_with_limit(source, "search", &format!("{page}\t{}\t{}", field(q), field(f)), limit)?,
         };
         Ok(parse_feed(&text))
     }
@@ -488,6 +584,17 @@ impl Engine {
             }
         };
         Ok(parse_details(url, &text))
+    }
+
+    /// A title's page on its site, as the extension builds it (getMangaUrl / getAnimeUrl).
+    /// None when the module predates the command or cannot say; the app then joins the
+    /// site and the stored path itself.
+    pub fn web_url(&self, source: i64, url: &str, title: &str) -> Option<String> {
+        let text = self.ask(source, "weburl", &format!("{}\t{}", field(url), field(title))).ok()?;
+        text.lines()
+            .find_map(|l| l.strip_prefix("url\t"))
+            .map(|u| u.trim().to_string())
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
     }
 
     /// The chapters of a manga, or the episodes of an anime (asked for by its own word).
@@ -542,12 +649,30 @@ impl Engine {
 
     /// The request for a page's picture and whether the source runs OkHttp image interceptors.
     pub fn image_request_info(&self, source: i64, page: &PageRef) -> Result<(Request, bool), String> {
-        parse_request_info(&self.ask(source, "image", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)))?)
+        let limit = Duration::from_secs(30).min(self.opts.ask_limit);
+        parse_request_info(&self.ask_with_limit(source, "image", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)), limit)?)
     }
 
     /// Fetches (and runs interceptors on) a page's picture inside the extension module.
     pub fn image_bytes(&self, source: i64, page: &PageRef) -> Result<Vec<u8>, String> {
-        self.ask_bytes(source, "image_bytes", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)))
+        let limit = Duration::from_secs(45).min(self.opts.ask_limit);
+        self.ask_bytes_with_limit(source, "image_bytes", &format!("{}\t{}\t{}", page.index, arg(&page.url), arg(&page.image_url)), limit)
+    }
+
+    pub fn is_loopback_cover_url(url: &str) -> bool {
+        let u = url.trim_start();
+        u.starts_with("http://127.0.0.1")
+            || u.starts_with("https://127.0.0.1")
+            || u.starts_with("http://localhost")
+            || u.starts_with("https://localhost")
+    }
+
+    /// The request for a cover, with the source's headers and whether interceptors must handle it.
+    pub fn cover_request_info(&self, source: i64, url: &str) -> Result<(Request, bool), String> {
+        if Self::is_loopback_cover_url(url) {
+            return Ok((Request { method: "GET".into(), url: url.to_string(), ..Default::default() }, true));
+        }
+        parse_request_info(&self.ask(source, "cover", url)?)
     }
 
     /// The request for a cover, with the source's headers.

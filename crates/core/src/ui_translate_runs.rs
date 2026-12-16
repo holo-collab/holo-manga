@@ -33,36 +33,36 @@ pub fn clock_hms(ts_ms: i64, tz_offset_ms: i64) -> String {
 }
 
 /// What a run's row says under its title.
-pub fn run_status_line(run: &TranslateRun, progress: Option<(usize, usize)>) -> String {
+pub fn run_status_line(st: &AppState, run: &TranslateRun, progress: Option<(usize, usize)>) -> String {
     match run.status.as_str() {
-        "waiting" => "Waiting to translate".into(),
+        "waiting" => st.tr("Waiting to translate").into(),
         "running" => match progress {
-            Some((d, t)) if t > 0 => format!("Translating · page {d} of {t}"),
-            _ => "Translating · starting".into(),
+            Some((d, t)) if t > 0 => st.tr("Translating · page {done} of {total}").replace("{done}", &d.to_string()).replace("{total}", &t.to_string()),
+            _ => st.tr("Translating · starting").into(),
         },
-        "done" => format!("Done · {} speech boxes", run.lettered),
-        "cancelled" => "Cancelled".into(),
-        _ => match run_failure_words(&run.error) {
-            why if why.is_empty() => "Failed".into(),
-            why => format!("Failed · {why}"),
+        "done" => st.tr("Done · {n} speech boxes").replace("{n}", &run.lettered.to_string()),
+        "cancelled" => st.tr("Cancelled").into(),
+        _ => match run_failure_words(st, &run.error) {
+            why if why.is_empty() => st.tr("Failed").into(),
+            why => st.tr("Failed · {reason}").replace("{reason}", &why),
         },
     }
 }
 
 /// Why a translation failed, in plain words for its row: never the service's raw answer (the
 /// log page keeps that, for whoever wants to read it).
-pub fn run_failure_words(error: &str) -> String {
+fn run_failure_words(st: &AppState, error: &str) -> String {
     let e = error.trim();
     let low = e.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
     if has(&["refused the key", "401", "403", "unauthor", "oauth", "invalid key", "api key"]) {
-        return "the service refused the key".into();
+        return st.tr("the service refused the key").into();
     }
     if has(&["429", "rate limit", "too many requests", "overloaded"]) {
-        return "the service is busy".into();
+        return st.tr("the service is busy").into();
     }
     if has(&["timed out", "timeout", "connect", "resolve", "unreachable", "network", "dns"]) && !low.starts_with("the service did not answer") {
-        return "couldn't reach the service".into();
+        return st.tr("couldn't reach the service").into();
     }
     // Our own sentence, without whatever the service sent after it.
     let cut = e.find('{').unwrap_or(e.len());
@@ -72,7 +72,7 @@ pub fn run_failure_words(error: &str) -> String {
         None => own,
     };
     if own.is_empty() && !e.is_empty() {
-        return "the service answered with an error".into();
+        return st.tr("the service answered with an error").into();
     }
     own.to_string()
 }
@@ -104,10 +104,10 @@ impl AppState {
             return;
         }
         let line = match status {
-            "done" => Some("Finished".to_string()),
-            "cancelled" => Some("Cancelled".to_string()),
+            "done" => Some(self.tr("Finished").to_string()),
+            "cancelled" => Some(self.tr("Cancelled").to_string()),
             _ if explained => None,
-            _ => Some(format!("Failed: {error}")),
+            _ => Some(self.tr("Failed: {error}").replace("{error}", error)),
         };
         if let Some(line) = line {
             let _ = db.log_translate_run(run_id, &self.stamped(&line));
@@ -152,7 +152,7 @@ impl AppState {
         self.log_run(chapter_id, &line, db);
         if first {
             let title = format!("Translating {}", self.notice_title(chapter_id));
-            self.translate_notice(chapter_id, title, "Starting".into(), true);
+            self.translate_notice(chapter_id, title, self.tr("Starting").into(), true);
         }
     }
 
@@ -223,10 +223,10 @@ impl AppState {
         let d = self.density;
         let y = self.header_bottom() + 12.0 * d - self.scroll_y;
         let (w, h, gap) = (120.0 * d, 40.0 * d, 12.0 * d);
-        let mut out = vec![(Rect::new(16.0 * d, y, w, h), TlLogButton::Copy, "Copy log")];
+        let mut out = vec![(Rect::new(16.0 * d, y, w, h), TlLogButton::Copy, self.tr("Copy log"))];
         let second = match run.status.as_str() {
-            "waiting" | "running" => (TlLogButton::Cancel, "Cancel"),
-            _ => (TlLogButton::Retry, "Try again"),
+            "waiting" | "running" => (TlLogButton::Cancel, self.tr("Cancel")),
+            _ => (TlLogButton::Retry, self.tr("Try again")),
         };
         out.push((Rect::new(16.0 * d + w + gap, y, w, h), second.0, second.1));
         out
@@ -267,11 +267,11 @@ impl AppState {
     pub fn retry_translate_run(&mut self, db: &MangaDb) {
         let Some(run) = self.translate_log_run.clone() else { return };
         let Ok(Some(ch)) = db.get_chapter(run.chapter_id) else {
-            self.toast("Not in the library");
+            self.toast(self.tr("Not in the library"));
             return;
         };
         let Ok(Some(manga)) = db.get_manga_by_id(ch.manga_id) else {
-            self.toast("That manga is no longer in the library");
+            self.toast(self.tr("That manga is no longer in the library"));
             return;
         };
         self.press_translate(&ch, &manga, db, 0, true);

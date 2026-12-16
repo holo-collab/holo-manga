@@ -844,6 +844,7 @@ dependencies = [
  "curve25519-dalek-derive",
  "digest 0.10.7",
  "fiat-crypto",
+ "rand_core",
  "rustc_version",
  "subtle",
 ]
@@ -1350,6 +1351,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "g2gen"
+version = "1.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c5a7e0eb46f83a20260b850117d204366674e85d3a908d90865c78df9a6b1dfc"
+dependencies = [
+ "g2poly",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "g2p"
+version = "1.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "539e2644c030d3bf4cd208cb842d2ce2f80e82e6e8472390bcef83ceba0d80ad"
+dependencies = [
+ "g2gen",
+ "g2poly",
+]
+
+[[package]]
+name = "g2poly"
+version = "1.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "312d2295c7302019c395cfb90dacd00a82a2eabd700429bba9c7a3f38dbbe11b"
+
+[[package]]
 name = "gdk"
 version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1835,6 +1864,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
+name = "hkdf"
+version = "0.12.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b5f8eb2ad728638ea2c7d47a21db23b7b58a72ed6a38256b8a1849f15fbbdf7"
+dependencies = [
+ "hmac",
+]
+
+[[package]]
+name = "hmac"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
+dependencies = [
+ "digest 0.10.7",
+]
+
+[[package]]
 name = "hmac-sha256"
 version = "1.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1846,7 +1893,17 @@ version = "0.4.0"
 dependencies = [
  "libc",
  "log",
- "rav1d",
+ "rav1d 1.1.1",
+]
+
+[[package]]
+name = "holo-av1"
+version = "0.4.1"
+source = "git+https://github.com/holo-collab/holo-player?tag=v0.4.1#0c8771a227638216b6370bab5ec999667ee0db97"
+dependencies = [
+ "libc",
+ "log",
+ "rav1d 1.1.1 (git+https://github.com/holo-collab/holo-player?tag=v0.4.1)",
 ]
 
 [[package]]
@@ -1864,6 +1921,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "cc",
+ "flate2",
  "gilrs",
  "holo-ext-wasm",
  "holo-infer",
@@ -1872,6 +1930,7 @@ dependencies = [
  "holo-rtx-player",
  "holo-securedns",
  "holo-sharpen",
+ "holo-sync-client",
  "holo-track",
  "holo-translate",
  "image",
@@ -1894,7 +1953,6 @@ dependencies = [
  "smithay-clipboard",
  "sys-locale",
  "ureq",
- "wat",
  "wgpu",
  "winit",
  "zeroize",
@@ -1905,7 +1963,6 @@ dependencies = [
 name = "holo-ext-wasm"
 version = "0.0.2-beta"
 dependencies = [
- "cc",
  "flate2",
  "getrandom 0.2.17",
  "holo-securedns",
@@ -1917,13 +1974,12 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "ureq",
- "wat",
 ]
 
 [[package]]
 name = "holo-glass"
 version = "0.1.0"
-source = "git+https://github.com/holo-collab/holo-glass?rev=b8d294ef7b110062341f14e49484d39240a0146b#b8d294ef7b110062341f14e49484d39240a0146b"
+source = "git+https://github.com/holo-collab/holo-glass?rev=880cc9e12dbdb7bc5fd0e7d03e774cfd09f63812#880cc9e12dbdb7bc5fd0e7d03e774cfd09f63812"
 dependencies = [
  "glow 0.18.0",
  "holo-glass-draw",
@@ -1933,7 +1989,7 @@ dependencies = [
 [[package]]
 name = "holo-glass-draw"
 version = "0.1.0"
-source = "git+https://github.com/holo-collab/holo-glass?rev=b8d294ef7b110062341f14e49484d39240a0146b#b8d294ef7b110062341f14e49484d39240a0146b"
+source = "git+https://github.com/holo-collab/holo-glass?rev=880cc9e12dbdb7bc5fd0e7d03e774cfd09f63812#880cc9e12dbdb7bc5fd0e7d03e774cfd09f63812"
 dependencies = [
  "ab_glyph",
  "bytemuck",
@@ -1942,7 +1998,7 @@ dependencies = [
 [[package]]
 name = "holo-glass-platform"
 version = "0.1.0"
-source = "git+https://github.com/holo-collab/holo-glass?rev=b8d294ef7b110062341f14e49484d39240a0146b#b8d294ef7b110062341f14e49484d39240a0146b"
+source = "git+https://github.com/holo-collab/holo-glass?rev=880cc9e12dbdb7bc5fd0e7d03e774cfd09f63812#880cc9e12dbdb7bc5fd0e7d03e774cfd09f63812"
 dependencies = [
  "ab_glyph",
  "bytemuck",
@@ -1977,9 +2033,11 @@ dependencies = [
  "holo-ext-wasm",
  "holo-infer",
  "holo-logsafe",
+ "holo-media 0.4.1",
  "holo-packfile",
  "holo-securedns",
  "holo-sharpen",
+ "holo-sync-client",
  "holo-track",
  "holo-translate",
  "image",
@@ -1998,7 +2056,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "ureq",
- "wat",
  "wgpu",
 ]
 
@@ -2018,6 +2075,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "holo-media"
+version = "0.4.1"
+source = "git+https://github.com/holo-collab/holo-player?tag=v0.4.1#0c8771a227638216b6370bab5ec999667ee0db97"
+dependencies = [
+ "ab_glyph",
+ "ureq",
+]
+
+[[package]]
 name = "holo-packfile"
 version = "0.0.2-beta"
 dependencies = [
@@ -2030,9 +2096,9 @@ version = "0.0.2-beta"
 dependencies = [
  "glow 0.18.0",
  "glutin",
- "holo-av1",
- "holo-media",
- "holo-video-gl",
+ "holo-av1 0.4.0",
+ "holo-media 0.4.0",
+ "holo-video-gl 0.4.0",
  "image",
  "libloading 0.8.9",
  "log",
@@ -2064,6 +2130,29 @@ dependencies = [
  "image",
  "log",
  "manga-core",
+]
+
+[[package]]
+name = "holo-sync-client"
+version = "0.0.2-beta"
+dependencies = [
+ "argon2",
+ "base64 0.22.1",
+ "chacha20poly1305",
+ "flate2",
+ "getrandom 0.2.17",
+ "hmac",
+ "libc",
+ "log",
+ "qrcode",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "spake2",
+ "subtle",
+ "ureq",
+ "zeroize",
 ]
 
 [[package]]
@@ -2102,6 +2191,15 @@ dependencies = [
 [[package]]
 name = "holo-video-gl"
 version = "0.4.0"
+dependencies = [
+ "glow 0.18.0",
+ "log",
+]
+
+[[package]]
+name = "holo-video-gl"
+version = "0.4.1"
+source = "git+https://github.com/holo-collab/holo-player?tag=v0.4.1#0c8771a227638216b6370bab5ec999667ee0db97"
 dependencies = [
  "glow 0.18.0",
  "log",
@@ -2456,12 +2554,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
-name = "leb128fmt"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
-
-[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2575,6 +2667,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "lru"
+version = "0.18.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef9ac18847474e638e3702b76c65d4eb93428471a74778ef0f1be711717f89b5"
+dependencies = [
+ "hashbrown 0.17.2",
+]
+
+[[package]]
 name = "lzma-rust2"
 version = "0.15.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2587,12 +2688,13 @@ dependencies = [
  "ab_glyph",
  "android_logger",
  "glow 0.18.0",
- "holo-av1",
+ "holo-av1 0.4.1",
  "holo-logsafe",
- "holo-media",
+ "holo-media 0.4.1",
+ "holo-sync-client",
  "holo-track",
  "holo-translate",
- "holo-video-gl",
+ "holo-video-gl 0.4.1",
  "jni 0.22.4",
  "libc",
  "log",
@@ -2601,6 +2703,7 @@ dependencies = [
  "manga-platform",
  "manga-ui",
  "ndk-sys",
+ "rqrr",
  "serde_json",
 ]
 
@@ -2615,12 +2718,14 @@ dependencies = [
  "flate2",
  "getrandom 0.2.17",
  "holo-glass",
+ "holo-sync-client",
  "holo-track",
  "holo-translate",
  "image",
  "libc",
  "log",
  "manga-draw",
+ "rav1d 1.1.1 (git+https://github.com/holo-collab/holo-player?tag=v0.4.1)",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3564,7 +3669,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.45.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3885,6 +3990,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
+
+[[package]]
 name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3932,6 +4043,28 @@ checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
 [[package]]
 name = "rav1d"
 version = "1.1.1"
+dependencies = [
+ "assert_matches",
+ "atomig",
+ "av-data",
+ "bitflags 2.13.2",
+ "cc",
+ "cfg-if",
+ "libc",
+ "nasm-rs",
+ "parking_lot",
+ "paste",
+ "raw-cpuid",
+ "static_assertions",
+ "strum",
+ "to_method",
+ "zerocopy 0.7.35",
+]
+
+[[package]]
+name = "rav1d"
+version = "1.1.1"
+source = "git+https://github.com/holo-collab/holo-player?tag=v0.4.1#0c8771a227638216b6370bab5ec999667ee0db97"
 dependencies = [
  "assert_matches",
  "atomig",
@@ -4101,6 +4234,17 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "rqrr"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d084c50c5cfa397a081850da329566c8667b0b6c4e81da16abff1fef27de93b"
+dependencies = [
+ "g2p",
+ "image",
+ "lru",
 ]
 
 [[package]]
@@ -4563,6 +4707,18 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps 7.0.8",
+]
+
+[[package]]
+name = "spake2"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c5482afe85a0b6ce956c945401598dbc527593c77ba51d0a87a586938b1b893a"
+dependencies = [
+ "curve25519-dalek",
+ "hkdf",
+ "rand_core",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -5210,49 +5366,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "wasm-encoder"
-version = "0.264.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "574848c680febb315739f766586b322da8ef271572c495ff5504c780d5de40ad"
-dependencies = [
- "leb128fmt",
- "wasmparser",
-]
-
-[[package]]
-name = "wasmparser"
-version = "0.264.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fef67d509e777f18cd3854c71b8ed194dec928860e306f620077d9b7c9b32224"
-dependencies = [
- "bitflags 2.13.2",
- "indexmap",
- "semver",
-]
-
-[[package]]
-name = "wast"
-version = "264.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "398d8ec24feb170a7225c6111ed41b3a25ed592c1fdd12671669036570352ef5"
-dependencies = [
- "bumpalo",
- "leb128fmt",
- "memchr",
- "unicode-width",
- "wasm-encoder",
-]
-
-[[package]]
-name = "wat"
-version = "1.264.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "503b6b35edf5f4dd672a2a3104a377744f340d65d10d4214546fe6892f956f93"
-dependencies = [
- "wast",
 ]
 
 [[package]]

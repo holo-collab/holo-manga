@@ -321,8 +321,8 @@ impl AppState {
 
     pub fn library_note_text(&self, n: LibNote) -> String {
         match n {
-            LibNote::Filters => format!("Showing {} of {} · filters on", self.visible_library_count(), self.lib_titles().len()),
-            LibNote::DownloadedOnly => "Downloaded only is on".into(),
+            LibNote::Filters => self.tr("Showing {shown} of {total} · filters on").replace("{shown}", &self.visible_library_count().to_string()).replace("{total}", &self.lib_titles().len().to_string()),
+            LibNote::DownloadedOnly => self.tr("Downloaded only is on").into(),
         }
     }
 
@@ -344,8 +344,8 @@ impl AppState {
         self.track_bar_scroll();
         let _ = db.save_settings(&self.settings);
         self.toast(match n {
-            LibNote::Filters => "Filters cleared",
-            LibNote::DownloadedOnly => "Showing all titles",
+            LibNote::Filters => self.tr("Filters cleared"),
+            LibNote::DownloadedOnly => self.tr("Showing all titles"),
         });
     }
 
@@ -722,7 +722,7 @@ impl AppState {
             let retry = std::mem::take(&mut self.auto_update_retry);
             self.cmds.push(AppCmd::AutoUpdateFinished { retry });
         }
-        self.toast(format!("Stopped after {n} of {total}"));
+        self.toast(crate::i18n::interpolate(self.tr("Stopped after {n} of {total}"), &[("n", &n.to_string()), ("total", &total.to_string())]));
     }
 
     // ---- the tab bar ----
@@ -732,7 +732,7 @@ impl AppState {
     }
 
     pub fn drawn_tab_label(&self, tab: MainTab) -> Option<&'static str> {
-        (!self.icon_only_tabs()).then(|| tab.label())
+        (!self.icon_only_tabs()).then(|| self.tr(tab.label()))
     }
 
     pub fn tab_item_rect(&self, bar: Rect, i: usize) -> Rect {
@@ -770,7 +770,7 @@ impl AppState {
     pub fn mini_words_key_now(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (self.home_tab().label(), self.density.to_bits()).hash(&mut h);
+        (self.tr(self.home_tab().label()), self.density.to_bits()).hash(&mut h);
         h.finish()
     }
 
@@ -783,7 +783,7 @@ impl AppState {
         if key == self.mini_words_key_now() && w > 0.0 {
             return w;
         }
-        mini_words_estimate(self.home_tab().label(), self.density)
+        mini_words_estimate(self.tr(self.home_tab().label()), self.density)
     }
 
     /// Called after the page scrolled: moving down once past the header shrinks the bar, a
@@ -855,7 +855,7 @@ impl AppState {
     }
 
     pub fn selected_title_label(&self) -> String {
-        format!("{} selected", self.selected_titles_count())
+        self.tr("{n} selected").replace("{n}", &self.selected_titles_count().to_string())
     }
 
     pub fn clear_title_selection(&mut self) {
@@ -945,10 +945,10 @@ impl AppState {
     fn ask_remove_titles(&mut self, titles: &[MangaItem], picked: bool) {
         let ids: Vec<i64> = titles.iter().map(|m| m.id).collect();
         let (title, text) = match titles {
-            [one] if !picked => ("Remove from library?".to_string(), one.title.clone()),
+            [one] if !picked => (self.tr("Remove from library?").to_string(), one.title.clone()),
             _ => (format!("Remove {}?", titles_label(titles.len())), String::new()),
         };
-        self.ask_wipe(title, text, "Remove", ui_history::Confirm::RemoveTitles { ids, picked });
+        self.ask_wipe(title, text, self.tr("Remove"), ui_history::Confirm::RemoveTitles { ids, picked });
     }
 
     fn picked_titles(&self) -> Vec<MangaItem> {
@@ -985,7 +985,9 @@ impl AppState {
         self.tracking_marked(&marks, 0, db);
         self.reload_library(db);
         let anime = self.kind() == 1;
-        self.toast(format!("Marked {} as {}", titles_label(titles.len()), if anime { "watched" } else { "read" }));
+        let titles = self.titles_label_tr(titles.len());
+        let tpl = if anime { self.tr("Marked {titles} as watched") } else { self.tr("Marked {titles} as read") };
+        self.toast(crate::i18n::interpolate(tpl, &[("titles", &titles)]));
     }
 
     /// Asks the host for the unread chapters of one title. Returns how many.
@@ -1015,11 +1017,14 @@ impl AppState {
 
     pub(crate) fn download_titles_unread(&mut self, titles: &[MangaItem], db: &MangaDb) {
         let n: usize = titles.iter().map(|m| self.queue_unread_downloads_of(m, db)).sum();
-        let unit = if self.kind() == 1 { "episode" } else { "chapter" };
-        self.toast(match n {
-            0 => format!("No unread {unit}s to download"),
-            1 => format!("Downloading 1 unread {unit}"),
-            n => format!("Downloading {n} unread {unit}s"),
+        let anime = self.kind() == 1;
+        self.toast(match (anime, n) {
+            (true, 0) => self.tr("No unread episodes to download").into(),
+            (false, 0) => self.tr("No unread chapters to download").into(),
+            (true, 1) => self.tr("Downloading 1 unread episode").into(),
+            (false, 1) => self.tr("Downloading 1 unread chapter").into(),
+            (true, n) => crate::i18n::interpolate(self.tr("Downloading {n} unread episodes"), &[("n", &n.to_string())]),
+            (false, n) => crate::i18n::interpolate(self.tr("Downloading {n} unread chapters"), &[("n", &n.to_string())]),
         });
     }
 
@@ -1029,7 +1034,8 @@ impl AppState {
         }
         self.reload_library(db);
         self.private_count = db.count_private_library(self.kind());
-        self.toast(format!("Took {} out of your library", titles_label(titles.len())));
+        let titles = self.titles_label_tr(titles.len());
+        self.toast(crate::i18n::interpolate(self.tr("Took {titles} out of your library"), &[("titles", &titles)]));
     }
 
     fn move_titles_to(&mut self, titles: &[MangaItem], category: i64, db: &MangaDb) {
@@ -1037,8 +1043,9 @@ impl AppState {
             let _ = db.set_manga_category(m.id, category);
         }
         self.reload_library(db);
-        let name = if category == 0 { "Default".to_string() } else { self.categories.iter().find(|c| c.id == category).map(|c| c.name.clone()).unwrap_or_default() };
-        self.toast(format!("Moved {} to {name}", titles_label(titles.len())));
+        let name = if category == 0 { self.tr("Default").to_string() } else { self.categories.iter().find(|c| c.id == category).map(|c| c.name.clone()).unwrap_or_default() };
+        let titles = self.titles_label_tr(titles.len());
+        self.toast(crate::i18n::interpolate(self.tr("Moved {titles} to {name}"), &[("titles", &titles), ("name", &name)]));
     }
 
     // ---- press and hold ----
@@ -1455,7 +1462,7 @@ impl AppState {
             self.library_query.clear();
             self.close_inline_search();
             self.clear_library_filters(db);
-            self.toast("Showing all library manga");
+            self.toast(self.tr("Showing all library manga"));
         }
     }
 

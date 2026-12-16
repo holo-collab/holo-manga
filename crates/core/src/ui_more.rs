@@ -18,12 +18,13 @@ pub enum MoreRow {
     Downloads,
     Addons,
     Translations,
+    Statistics,
     Settings,
     About,
 }
 
 impl MoreRow {
-    pub const ALL: [MoreRow; 10] = [
+    pub const ALL: [MoreRow; 11] = [
         MoreRow::DownloadedOnly,
         MoreRow::Incognito,
         MoreRow::PrivateLibrary,
@@ -32,6 +33,7 @@ impl MoreRow {
         MoreRow::Downloads,
         MoreRow::Addons,
         MoreRow::Translations,
+        MoreRow::Statistics,
         MoreRow::Settings,
         MoreRow::About,
     ];
@@ -265,6 +267,7 @@ impl AppState {
     fn more_key(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.ui_language().hash(&mut h);
         let (now, waiting, failed) = self.downloads_counts();
         (self.width.to_bits(), self.density.to_bits(), self.modern(), self.desktop, self.new_look_note_shown(), self.measure_gen.get(), self.more_columns().0).hash(&mut h);
         (self.private_vault_exists, self.private_unlocked, self.private_has_bio, self.private_library.len()).hash(&mut h);
@@ -296,8 +299,8 @@ impl AppState {
         // The board's three cards. Classic keeps the old thin groups: Private library alone.
         let modern = self.modern();
         let lacks_translation = self.platform_lacks.contains(&Lacks::Translation);
-        let all_groups: [&[MoreRow]; 4] = [&[DownloadedOnly, Incognito], &[PrivateLibrary], &[Categories, SwitchSources, Downloads, Addons, Translations], &[Settings, About]];
-        let modern_groups: [&[MoreRow]; 3] = [&[DownloadedOnly, Incognito], &[PrivateLibrary, Categories, SwitchSources, Downloads, Addons, Translations], &[Settings, About]];
+        let all_groups: [&[MoreRow]; 4] = [&[DownloadedOnly, Incognito], &[PrivateLibrary], &[Statistics, Categories, SwitchSources, Downloads, Addons, Translations], &[Settings, About]];
+        let modern_groups: [&[MoreRow]; 3] = [&[DownloadedOnly, Incognito], &[PrivateLibrary, Statistics, Categories, SwitchSources, Downloads, Addons, Translations], &[Settings, About]];
         let (cols, col_w) = self.more_columns();
         let wide = cols > 1;
         // Wide, Classic has the same three groups as Modern, side by side; on a phone it keeps
@@ -411,25 +414,29 @@ impl AppState {
         use MoreRow::*;
         let modern = self.modern();
         match row {
-            DownloadedOnly => ("Downloaded only", "".into()),
-            Incognito => ("Incognito mode", "".into()),
+            DownloadedOnly => (self.tr("Downloaded only"), "".into()),
+            Incognito => (self.tr("Incognito mode"), "".into()),
             PrivateLibrary => (
-                "Private library",
+                self.tr("Private library"),
                 if !self.private_vault_exists {
-                    "Not set up"
+                    self.tr("Not set up")
                 } else if self.private_unlocked {
-                    "Unlocked"
+                    self.tr("Unlocked")
                 } else {
-                    "Locked"
+                    self.tr("Locked")
                 }
                 .into(),
             ),
+            Statistics => (
+                self.tr("Statistics"),
+                self.tr("Reading and watching activity").into(),
+            ),
             Categories => (
-                "Categories",
+                self.tr("Categories"),
                 match self.categories.len() {
-                    0 => "No categories yet".into(),
-                    1 => "1 category".into(),
-                    n => format!("{n} categories").into(),
+                    0 => self.tr("No categories yet").into(),
+                    1 => self.tr("1 category").into(),
+                    n => self.tr("{n} categories").replace("{n}", &n.to_string()).into(),
                 },
             ),
             SwitchSources => {
@@ -437,31 +444,31 @@ impl AppState {
                 let titles: usize = sources.iter().map(|s| s.manga_count).sum();
                 let missing = sources.iter().filter(|s| !s.is_installed).count();
                 let base = match (sources.len(), titles) {
-                    (0, _) => "No saved titles".to_owned(),
-                    (1, 1) => "1 title from 1 source".to_owned(),
-                    (n, 1) => format!("1 title from {n} sources"),
-                    (1, n) => format!("{n} titles from 1 source"),
-                    (s, n) => format!("{n} titles from {s} sources"),
+                    (0, _) => self.tr("No saved titles").to_owned(),
+                    (1, 1) => self.tr("1 title from 1 source").to_owned(),
+                    (n, 1) => self.tr("1 title from {n} sources").replace("{n}", &n.to_string()),
+                    (1, n) => self.tr("{n} titles from 1 source").replace("{n}", &n.to_string()),
+                    (s, n) => self.tr("{n} titles from {s} sources").replace("{n}", &n.to_string()).replace("{s}", &s.to_string()),
                 };
                 let desc = match missing {
                     0 => base,
-                    1 => "1 missing source".to_owned(),
-                    n => format!("{n} missing sources"),
+                    1 => self.tr("1 missing source").to_owned(),
+                    n => self.tr("{n} missing sources").replace("{n}", &n.to_string()),
                 };
-                ("Switch sources", desc.into())
+                (self.tr("Switch sources"), desc.into())
             }
-            Downloads => ("Downloads", self.downloads_summary().into()),
-            Addons => ("Add-ons", self.addons_summary().into()),
+            Downloads => (self.tr("Downloads"), self.downloads_summary().into()),
+            Addons => (self.tr("Add-ons"), self.addons_summary().into()),
             Translations => {
                 let running = self.translating.len();
-                (TRANSLATIONS_TITLE, if running > 0 { format!("{running} running").into() } else { "Nothing waiting".into() })
+                (self.tr(TRANSLATIONS_TITLE), if running > 0 { self.tr("{n} running").replace("{n}", &running.to_string()).into() } else { self.tr("Nothing waiting").into() })
             }
-            Settings => ("Settings", "".into()),
+            Settings => (self.tr("Settings"), "".into()),
             About => (
-                "About",
+                self.tr("About"),
                 match &self.app_update {
                     crate::app_update::AppUpdateState::Available(info) => format!("Version {} available", info.version).into(),
-                    crate::app_update::AppUpdateState::ReadyToRestart(_) => "Restart to finish update".into(),
+                    crate::app_update::AppUpdateState::ReadyToRestart(_) => self.tr("Restart to finish update").into(),
                     _ if modern => "".into(),
                     _ => concat!("Version ", env!("CARGO_PKG_VERSION")).into(),
                 },
@@ -500,32 +507,26 @@ impl AppState {
     /// new-look note while it shows.
     pub fn more_top(&self) -> f32 {
         let wide = self.more_columns().0 > 1;
-        if self.modern() {
-            // The app row (a tile row: its icon tile 16 dp from the top, the foot and the side), then 12 to the first card; a wide window has no app row (the
-            // side panel carries the app's name).
-            let note = if self.new_look_note_shown() { NOTE_SPACE } else { 0.0 };
-            return (super::glass_parts::PAGE_TOP_DP + note + if wide { 0.0 } else { super::glass_parts::TILE_ROW_DP + GAP }) * self.density;
-        }
         let note = if self.new_look_note_shown() { NOTE_SPACE } else { 0.0 };
+        if self.modern() {
+            return (super::glass_parts::PAGE_TOP_DP + note) * self.density;
+        }
         (if wide { 12.0 } else { HEADER_H } + note) * self.density
     }
 
-    /// Modern: the app row at the top of More (the icon tile, the name, the library count),
-    /// on screen. Classic has its centred name instead.
+    /// Removed: More starts directly with its settings/action cards.
     pub fn more_app_rect(&self) -> Option<Rect> {
-        if !self.modern() || self.more_columns().0 > 1 {
-            return None;
-        }
-        let d = self.density;
-        let m = ui_parts::MARGIN_DP * d;
-        let note = if self.new_look_note_shown() { NOTE_SPACE } else { 0.0 };
-        Some(Rect::new(self.content_left() + m, self.header_bottom() + (super::glass_parts::PAGE_TOP_DP + note) * d - self.scroll_y, (self.content_width() - 2.0 * m).max(1.0), super::glass_parts::TILE_ROW_DP * d))
+        None
     }
 
     /// Old libraries stay on Classic; they get one note on More about the new look. It goes
     /// once it has been closed or tapped, or once they are on Modern.
     pub fn new_look_note_shown(&self) -> bool {
-        self.settings.look == Look::Classic && !self.settings.new_look_note_seen && self.screen == Screen::Main(MainTab::More) && self.more_columns().0 == 1
+        self.settings.look == Look::Classic
+            && !self.settings.new_look_note_seen
+            && !self.platform_lacks.contains(&super::Lacks::ModernLook)
+            && self.screen == Screen::Main(MainTab::More)
+            && self.more_columns().0 == 1
     }
 
     /// The note's card on screen.

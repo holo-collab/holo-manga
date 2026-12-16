@@ -403,7 +403,8 @@ fn a_tap_on_a_translation_card_opens_that_one_in_either_column_and_the_gap_opens
 
 #[test]
 fn a_failed_translation_says_why_in_plain_words_without_the_services_raw_answer() {
-    let fail = |e: &str| run_status_line(&crate::model::TranslateRun { status: "failed".into(), error: e.into(), ..Default::default() }, None);
+    let st = AppState::new(1.0);
+    let fail = |e: &str| run_status_line(&st, &crate::model::TranslateRun { status: "failed".into(), error: e.into(), ..Default::default() }, None);
     let raw = r#"the service refused the key: codex HTTP 401: {  "error": {    "message": "Encountered invalidated oauth token for user, failing request"  } }"#;
     assert_eq!(fail(raw), "Failed · the service refused the key");
     assert_eq!(fail("the service did not answer in time"), "Failed · the service did not answer in time");

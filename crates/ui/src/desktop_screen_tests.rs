@@ -473,10 +473,10 @@ fn a_lit_row_is_square_in_the_middle_of_a_card_and_round_at_its_ends() {
     assert!(middle && first, "no middle row and no first row of a card were checked ({} rows)", rows.len());
 }
 
-/// On a wide Modern window the covers scroll under the floating capsule: its pixels change with
-/// what is behind it. With Frosted glass off the header is solid and they do not.
+/// On a wide Modern window the header block stays at the top (as on the phone) and the covers go
+/// under it: the capsule's pixels do not change with what passes behind it, with Frosted glass on or off.
 #[test]
-fn covers_scrolled_under_the_capsule_show_through_it_only_with_frosted_glass() {
+fn covers_scrolled_under_the_pinned_header_do_not_show_through_the_capsule() {
     let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
     let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
     r.load_fonts();
@@ -507,11 +507,7 @@ fn covers_scrolled_under_the_capsule_show_through_it_only_with_frosted_glass() {
         let under = region(&shot(&gl, &mut r, &mut pages, &mut st));
         let diff = rest.iter().zip(&under).filter(|(a, b)| a != b).count();
         let big = rest.iter().zip(&under).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
-        if frosted {
-            assert!(diff > 200 && big >= 8, "the capsule shows nothing of the covers behind it ({diff} of {}, largest step {big})", rest.len());
-        } else {
-            assert_eq!(diff, 0, "Frosted glass off: the capsule must not change ({diff} pixels)");
-        }
+        assert_eq!(diff, 0, "frosted={frosted}: the pinned header must hide the covers behind the capsule ({diff} of {}, largest step {big})", rest.len());
     }
 }
 
@@ -531,10 +527,10 @@ fn inside_capsule(px: &[u8], w: usize, fx: f32, cap: manga_draw::Rect) -> [f32; 
     sum.map(|v| v / n)
 }
 
-/// The mockup's fade leaves the covers behind the capsule showing, blurred: a red cover and a
-/// blue one give clearly different pixels inside it (the old 97% wash made them the same).
+/// The pinned header's wash is the page's own colour: a red cover and a blue one passing under the
+/// capsule give the same pixels inside it, so the buttons stay clear of what scrolls behind them.
 #[test]
-fn a_red_cover_and_a_blue_cover_behind_the_capsule_look_different_inside_it() {
+fn a_red_cover_and_a_blue_cover_under_the_pinned_header_look_the_same_inside_the_capsule() {
     let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
     let mut means = Vec::new();
     for (red, green, blue) in [(230u8, 20u8, 20u8), (20, 20, 230)] {
@@ -555,8 +551,9 @@ fn a_red_cover_and_a_blue_cover_behind_the_capsule_look_different_inside_it() {
         means.push(inside_capsule(&px, st.window_w() as usize, st.frame_shift(), cap));
     }
     let (a, b) = (means[0], means[1]);
-    assert!(a[0] - b[0] > 25.0, "red channel: {a:?} against {b:?}");
-    assert!(b[2] - a[2] > 25.0, "blue channel: {a:?} against {b:?}");
+    for c in 0..3 {
+        assert!((a[c] - b[c]).abs() < 3.0, "channel {c}: the cover shows through the pinned header: {a:?} against {b:?}");
+    }
 }
 
 /// Picking covers in a wide window: the glass tray is drawn in the middle of the page, clear of
@@ -636,6 +633,117 @@ fn with_frosted_glass_off_the_big_title_goes_up_with_the_page() {
             st.scroll_y = 12.0 * D;
             let moved = ink(&shot(&gl, &mut r, &mut pages, &mut st), -12.0 * D);
             assert!(moved > 50, "dark={dark} frosted={frosted}: the title is still there 12 dp up ({moved} of {rest})");
+        }
+    }
+}
+
+/// One opened source, scrolled, drawn for real: the number of rows above and below the feed bar's
+/// track in which something other than the page colour shows (a strip of a cover), with the first few
+/// described. `None` where the look is meant to show the page blurred behind the bar instead.
+#[allow(clippy::too_many_arguments)]
+fn feed_bar_leaks(
+    gl: &Gl,
+    r: &mut Renderer,
+    pages: &mut PagePass,
+    look: Look,
+    frosted: bool,
+    scale: f32,
+    (w_dp, h_dp): (f32, f32),
+    desktop: bool,
+    search: bool,
+) -> Option<Vec<String>> {
+    let (_db, mut st) = pg::browse_state(true, look, false);
+    st.settings.frosted_glass = frosted;
+    st.sources[0].supports_latest = true;
+    let s0 = st.sources[0].clone();
+    st.open_source_with_feed(s0, manga_core::ui::BrowseFeed::Popular);
+    st.browse_items = pg::items(0, 60);
+    st.browse_loading = false;
+    pg::paint_items(gl, r, &st.browse_items.clone(), 0);
+    st.desktop = desktop;
+    st.density = scale;
+    st.height = h_dp * scale;
+    st.top_ins = if desktop { 0.0 } else { 28.0 * scale };
+    st.bot_ins = 0.0;
+    st.set_window_width(w_dp * scale);
+    if search {
+        st.search_active = true;
+        st.browse_feed = manga_core::ui::BrowseFeed::Search;
+        st.browse_query = "tales".into();
+        for _ in 0..12 {
+            st.advance_motion_ms(100.0);
+        }
+    }
+    let _ = shot(gl, r, pages, &mut st);
+    st.scroll_y = 400.0 * scale;
+    let px = shot(gl, r, pages, &mut st);
+    assert!(!search || st.search_whole(), "{look:?}: the search header did not open");
+    if st.scroll_y <= 100.0 || st.browse_bar_backing().is_none() {
+        // Modern with Frosted glass: the bar is meant to show the page blurred behind it.
+        return if st.scroll_y > 100.0 { None } else { Some(vec!["the list did not scroll".into()]) };
+    }
+    let page = crate::draw_ui::bg(&st);
+    let want = [(page >> 16) as i32, (page >> 8 & 0xFF) as i32, (page & 0xFF) as i32];
+    let w = st.window_w() as usize;
+    let (_, _, filter) = st.browse_bar_parts();
+    let hb = st.header_bottom();
+    let (track_top, track_bottom) = (filter.y, filter.y + filter.h);
+    let grid_top = hb + st.browse_bar_h();
+    // The middle of the page, clear of the header's Back button and buttons.
+    let x0 = (st.frame_shift() + st.content_left() + st.content_width() * 0.42) as usize;
+    let x1 = (st.frame_shift() + st.content_left() + st.content_width() * 0.58) as usize;
+    let mut leaks = Vec::new();
+    for (y0, y1, where_) in [(hb.floor(), track_top - 1.0, "above the track"), (track_bottom + 1.0, grid_top - 1.0, "below the track")] {
+        for y in (y0.ceil() as usize)..(y1.floor() as usize) {
+            for x in x0..x1 {
+                let p = &px[(y * w + x) * 4..(y * w + x) * 4 + 3];
+                if (0..3).any(|c| (p[c] as i32 - want[c]).abs() > 3) {
+                    leaks.push(format!("{where_}: row {y} column {x} is {p:?}, page colour is {want:?}"));
+                    break;
+                }
+            }
+        }
+    }
+    Some(leaks)
+}
+
+/// An opened source on a computer's window, scrolled, at the screen scales real laptops use (the
+/// Alienware runs at one and a half): above and below the feed bar's track only the page colour
+/// shows, never a strip of a cover (Modern with Frosted glass shows the page blurred behind the bar instead).
+#[test]
+fn no_cover_shows_around_the_feed_bar_of_an_opened_source_at_any_screen_scale() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for look in [Look::Classic, Look::Modern] {
+        for frosted in [true, false] {
+            for scale in [1.0f32, 1.25, 1.5, 2.0] {
+                if let Some(leaks) = feed_bar_leaks(&gl, &mut r, &mut pages, look, frosted, scale, (1280.0, 800.0), true, false) {
+                    assert!(leaks.is_empty(), "{look:?} frosted={frosted} scale={scale}: {} rows show something: {:?}", leaks.len(), &leaks[..leaks.len().min(3)]);
+                }
+            }
+        }
+    }
+}
+
+/// The same on a phone, at the screen scales phones use, with the search box closed and open (the
+/// search header is a different one, and has its own bottom edge).
+#[test]
+fn no_cover_shows_around_the_feed_bar_of_an_opened_source_on_a_phone() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for look in [Look::Classic, Look::Modern] {
+        for frosted in [true, false] {
+            for search in [false, true] {
+                for (scale, size) in [(2.0f32, (360.0f32, 780.0f32)), (2.625, (412.0, 915.0)), (2.75, (390.0, 844.0)), (3.0, (393.0, 852.0))] {
+                    if let Some(leaks) = feed_bar_leaks(&gl, &mut r, &mut pages, look, frosted, scale, size, false, search) {
+                        assert!(leaks.is_empty(), "{look:?} frosted={frosted} search={search} scale={scale}: {} rows show something: {:?}", leaks.len(), &leaks[..leaks.len().min(3)]);
+                    }
+                }
+            }
         }
     }
 }

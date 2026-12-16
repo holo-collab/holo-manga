@@ -88,7 +88,7 @@ impl AppState {
         self.settings.auto_backup_hours = AUTO_BACKUP_HOURS[(cur + 1) % AUTO_BACKUP_HOURS.len()];
         let _ = db.save_settings(&self.settings);
         if self.settings.auto_backup_hours > 0 && self.settings.auto_backup_folder.is_empty() {
-            self.toast("No backup folder chosen");
+            self.toast(self.tr("No backup folder chosen"));
             self.cmds.push(AppCmd::PickAutoBackupFolder);
         }
         self.announce_auto_backup();
@@ -113,7 +113,7 @@ impl AppState {
         }
         self.settings.auto_backup_folder = folder;
         let _ = db.save_settings(&self.settings);
-        self.toast(format!("Backups go to {}", backup_folder_label(&self.settings.auto_backup_folder)));
+        self.toast(crate::i18n::interpolate(self.tr("Backups go to {folder}"), &[("folder", &backup_folder_label(&self.settings.auto_backup_folder))]));
         self.announce_auto_backup();
     }
 
@@ -142,7 +142,7 @@ impl AppState {
                     let _ = std::fs::remove_file(dir.join(old));
                 }
             }
-            Err(e) => self.toast(format!("Automatic backup failed: {e}")),
+            Err(e) => self.toast(crate::i18n::interpolate(self.tr("Automatic backup failed: {error}"), &[("error", &e.to_string())])),
         }
     }
 }

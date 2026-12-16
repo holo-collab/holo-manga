@@ -91,6 +91,7 @@ fn metainfo() -> String {
   <name>Holo Manga</name>
   <summary>Read manga and watch anime from Mihon and Aniyomi extensions</summary>
   <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
   <developer id="io.github.holo_collab">
     <name>holo-collab</name>
   </developer>
@@ -100,6 +101,10 @@ fn metainfo() -> String {
   </description>
   <launchable type="desktop-id">holo-manga.desktop</launchable>
   <icon type="stock">holo-manga</icon>
+  <categories>
+    <category>Graphics</category>
+    <category>Viewer</category>
+  </categories>
   <url type="homepage">https://github.com/holo-collab/holo-manga</url>
   <content_rating type="oars-1.1"/>
   <releases>
@@ -177,6 +182,7 @@ mod tests {
         // Software centres (GNOME Software, Discover) show the name, summary and icon from this.
         let info = std::fs::read_to_string(root.join("usr/share/metainfo/io.github.holo_collab.HoloManga.metainfo.xml")).unwrap();
         assert!(info.contains("<name>Holo Manga</name>"), "{info}");
+        assert!(info.contains("<project_license>Apache-2.0</project_license>"), "{info}");
         assert!(info.contains("<launchable type=\"desktop-id\">holo-manga.desktop</launchable>"), "{info}");
         assert!(info.contains("<icon type=\"stock\">holo-manga</icon>"), "{info}");
         assert!(info.contains(&format!("<release version=\"{}\"", env!("CARGO_PKG_VERSION"))), "{info}");

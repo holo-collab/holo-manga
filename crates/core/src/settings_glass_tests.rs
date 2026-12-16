@@ -59,7 +59,7 @@ fn more_has_the_boards_rows_in_the_boards_order_in_both_looks() {
     use MoreRow::*;
     for look in [Look::Modern, Look::Classic] {
         let (_db, st) = phone(look);
-        assert_eq!(rows(&st), [DownloadedOnly, Incognito, PrivateLibrary, Categories, SwitchSources, Downloads, Addons, Translations, Settings, About], "{look:?}");
+        assert_eq!(rows(&st), [DownloadedOnly, Incognito, PrivateLibrary, Statistics, Categories, SwitchSources, Downloads, Addons, Translations, Settings, About], "{look:?}");
         assert_eq!(st.more_row_text(Downloads).0, "Downloads");
         assert_eq!(st.more_row_text(Translations).0, "Translation queue");
         assert_eq!(st.more_row_text(PrivateLibrary).0, "Private library");
@@ -112,15 +112,13 @@ fn switch_sources_summary_tracks_saved_titles_even_after_the_more_rows_were_cach
 }
 
 #[test]
-fn modern_more_stands_as_the_board_the_app_row_then_cards_twelve_apart() {
+fn modern_more_stands_as_the_board_with_cards_twelve_apart() {
     use MoreRow::*;
     let (_db, st) = phone(Look::Modern);
     let (d, hb) = (st.density, st.header_bottom());
-    let app = st.more_app_rect().expect("the app row");
-    assert_eq!((app.y, app.h), (hb + 11.0 * d, gp::TILE_ROW_DP * d), "16 under the header's controls, one tile row");
-    assert_eq!((app.x, app.w), (16.0 * d, W - 32.0 * d));
+    assert!(st.more_app_rect().is_none(), "no app summary row");
     let top = |r: MoreRow| st.more_row_y(r).0;
-    assert_eq!(top(DownloadedOnly), app.y + app.h + 12.0 * d);
+    assert_eq!(top(DownloadedOnly), hb + gp::PAGE_TOP_DP * d);
     // Rows are 60 high and a card's rows touch; 12 between cards.
     let h = |r: MoreRow| st.more_row_y(r).1;
     assert_eq!(h(DownloadedOnly), 56.0 * d);
@@ -131,18 +129,8 @@ fn modern_more_stands_as_the_board_the_app_row_then_cards_twelve_apart() {
     assert_eq!(h(Settings), 56.0 * d);
     assert_eq!(h(About), 56.0 * d);
     let (_db, classic) = phone(Look::Classic);
-    assert_eq!(classic.more_app_rect(), Some(app), "Classic has the same app row");
-}
-
-#[test]
-fn the_app_row_has_the_library_count_and_does_nothing_when_tapped() {
-    let (db, mut st) = phone(Look::Modern);
-    st.library = vec![MangaItem::default(); 386];
-    st.other_side_count = 2;
-    assert_eq!(st.library_summary(), "386 manga · 2 anime");
-    let app = st.more_app_rect().unwrap();
-    tap_rect(&mut st, &db, app);
-    assert_eq!(st.screen, Screen::Main(MainTab::More));
+    assert!(classic.more_app_rect().is_none(), "Classic has no app row either");
+    assert_eq!(classic.more_layout(), st.more_layout());
 }
 
 #[test]

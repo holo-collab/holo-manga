@@ -16,10 +16,12 @@ mod hdr_window;
 mod icon;
 mod mac_icon;
 mod native_net;
+mod relay;
 mod tl_pack;
 mod torrentio;
 mod tracking;
 mod tracking_gate;
+mod sync;
 mod translator;
 #[cfg(target_os = "linux")]
 mod menu_entry;
@@ -81,9 +83,16 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
-/// The picture store: 40 cover slots to start (10 a row), growing to 100 when a big window
-/// shows more; older covers make way after that. Kept small to keep memory low.
-const RENDERER: RendererConfig = RendererConfig { image_atlas: (3200, 1280), image_atlas_max_h: 8192, glyph_atlas: (2048, 1024) };
+/// The picture store: 80 cover slots to start (10 a row), growing up to 510 slots when a big
+/// library or window needs more; older covers make way after that.
+fn renderer_config(gl: &Gl) -> RendererConfig {
+    let max_tex = manga_platform::gpu::max_texture_size(gl).max(2048);
+    RendererConfig {
+        image_atlas: (3200.min(max_tex), 2560.min(max_tex)),
+        image_atlas_max_h: 16384.min(max_tex),
+        glyph_atlas: (2048, 1024),
+    }
+}
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -182,9 +191,8 @@ fn data_dir() -> PathBuf {
     data_dir_from(&|k| std::env::var_os(k))
 }
 
-/// The data folder, from these environment settings. In a Flatpak, XDG_DATA_HOME is the
-/// app's own folder; the library stays in the computer's usual one (the Flatpak may write
-/// there), so it is the same library as the loose file's and the packages'.
+/// The data folder, from these environment settings. On Linux (including inside a Flatpak
+/// sandbox), follows `XDG_DATA_HOME`, falling back to `~/.local/share`.
 fn data_dir_from(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
     if let Some(d) = env("HOLO_DATA") {
         return d.into();
@@ -195,8 +203,7 @@ fn data_dir_from(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
     } else if cfg!(target_os = "macos") {
         home().join("Library/Application Support/Holo Manga")
     } else {
-        let data = if env("FLATPAK_ID").is_some() { env("HOST_XDG_DATA_HOME") } else { env("XDG_DATA_HOME") };
-        data.map(PathBuf::from).unwrap_or_else(|| home().join(".local/share")).join("holo-manga")
+        env("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share")).join("holo-manga")
     }
 }
 
@@ -761,7 +768,7 @@ impl Gfx {
         config.desired_maximum_frame_latency = 2;
         surface.configure(&device, &config);
         let gl = Gl::new(device, queue, config.format);
-        let renderer = Renderer::new(&gl, RENDERER);
+        let renderer = Renderer::new(&gl, renderer_config(&gl));
         let pages = PagePass::new(&gl);
         let sdr_format = config.format;
         Ok(Gfx { renderer, pages, hdr: None, gl, surface, config, adapter, sdr_format, hdr_format, window })
@@ -809,6 +816,7 @@ struct App {
     translator: translator::Translator,
     /// The list-site worker; made on the first tracking command, never before.
     tracking: tracking::Tracking,
+    sync: sync::SyncWorker,
     sharpen: sharpen::Worker,
     awake: awake::Awake,
     /// The player's volume, kept from one episode to the next.
@@ -872,6 +880,8 @@ struct App {
     video_src: Option<(String, String)>,
     /// The HTTP headers (and cookies) of the video playing (given again when the player restarts).
     video_headers: Vec<(String, String)>,
+    /// Hands web video to the player over the system's HTTP/2 stack (started with the first video).
+    video_relay: Option<std::sync::Arc<relay::Relay>>,
     /// The separate sound tracks of the video playing (given again when the player restarts).
     video_audio: Vec<(String, String)>,
     video_look: Option<manga_core::model::VideoLook>,
@@ -1116,6 +1126,14 @@ impl App {
                     return;
                 }
             }
+            if self.state.screen == manga_core::ui::Screen::Reader
+                && self.ctrl()
+                && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("s"))
+            {
+                self.state.save_current_reader_page();
+                self.dirty = true;
+                return;
+            }
         }
         match key {
             Key::Named(NamedKey::Escape) if self.settings.is_none() && self.leave_fullscreen() => {}
@@ -1161,11 +1179,51 @@ impl App {
         }
     }
 
+    /// The address, headers and sound tracks to give the player: web video through the relay (which asks
+    /// the server with the headers), anything else as it is, and also when no HTTP/2 stack is there.
+    #[cfg(video)]
+    fn through_relay(
+        &mut self,
+        url: &str,
+        headers: Vec<(String, String)>,
+        audio: &[(String, String)],
+    ) -> (String, Vec<(String, String)>, Vec<(String, String)>) {
+        let as_is = |headers| (url.to_string(), headers, audio.to_vec());
+        if !relay::is_relayable(url) {
+            return as_is(headers);
+        }
+        if self.video_relay.is_none() {
+            let Some(net) = native_net::Native::available() else { return as_is(headers) };
+            match relay::Relay::start(net) {
+                Ok(r) => {
+                    log::info!("video: web video goes to the player through the system's HTTP/2 stack");
+                    self.video_relay = Some(std::sync::Arc::new(r));
+                }
+                Err(e) => {
+                    log::warn!("video: the relay couldn't start ({e}); the player asks the server itself");
+                    return as_is(headers);
+                }
+            }
+        }
+        let Some(r) = self.video_relay.as_ref() else { return as_is(headers) };
+        let sound = audio.iter().map(|(a, label)| (if relay::is_relayable(a) { r.wrap(a, &headers) } else { a.clone() }, label.clone())).collect();
+        (r.wrap(url, &headers), Vec::new(), sound)
+    }
+
     /// Plays a video in the window, replacing any playing.
     #[cfg(video)]
     fn play(&mut self, url: String, title: String, resume_ms: i64, headers: Vec<(String, String)>, audio: Vec<(String, String)>) {
         use holo_rtx_player::engine::{Engine, GlHost, Options};
         self.stop_video();
+        let headers_for_restart = headers.clone();
+        // What the player is asked to open, for when a site turns it away (cookies and signed query strings stay out).
+        log::info!(
+            "video: opening {} with headers {:?}",
+            url.split('?').next().unwrap_or(""),
+            headers.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("cookie")).collect::<Vec<_>>()
+        );
+        // Some video servers turn the player library's HTTP/1.1 away: web video goes through the relay.
+        let (play_url, headers, play_audio) = self.through_relay(&url, headers, &audio);
         let Some(g) = self.gfx.as_ref() else { return };
         let (w, h) = g.size();
         let wgpu_host = Some(holo_rtx_player::engine::WgpuHost {
@@ -1206,7 +1264,6 @@ impl App {
         }
         let look = player::look_args(mpv_up, s.player_smooth, &dir, frames > 0, refresh, s.player_subs_on);
         let (mut set, mut lists) = holo_rtx_player::engine::mpv_options(&look);
-        let headers_for_restart = headers.clone();
         for (k, v) in headers {
             if k.eq_ignore_ascii_case("user-agent") {
                 set.push(("user-agent".into(), v));
@@ -1218,7 +1275,7 @@ impl App {
         }
         // Separate sound the source lists: mpv plays it next to the picture and lists each as an audio track.
         let audio_for_restart = audio.clone();
-        lists.extend(audio.into_iter().map(|(a, _)| ("audio-files".to_string(), "append".to_string(), a)));
+        lists.extend(play_audio.into_iter().map(|(a, _)| ("audio-files".to_string(), "append".to_string(), a)));
         let send = self.send.clone();
         let app_scales = app_up.is_some();
         log::info!("video: upscaler {:?} in the app, {mpv_up:?} in mpv, HDR {hdr:?}", app_up);
@@ -1228,7 +1285,7 @@ impl App {
         self.video_audio = audio_for_restart;
         self.video_look = Some(self.current_look());
         self.video_rtx = rtx.is_some();
-        let opts = Options { url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, vsr, hdr, frames, mpv_lib: self.mpv_lib.clone(), holo_ffmpeg_lib: self.holo_ffmpeg_lib.clone(), size: (w, h), app_scales, give_way: engine_give_way(s.player_gives_way), host, wgpu: wgpu_host };
+        let opts = Options { url: play_url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, vsr, hdr, frames, mpv_lib: self.mpv_lib.clone(), holo_ffmpeg_lib: self.holo_ffmpeg_lib.clone(), size: (w, h), app_scales, give_way: engine_give_way(s.player_gives_way), host, wgpu: wgpu_host };
         if let Some(g) = self.gfx.as_mut() {
             g.pages.set_video_upscaler(app_up);
         }
@@ -1461,6 +1518,9 @@ impl App {
     /// The window gained or lost the keyboard: losing it lets every held button go.
     fn focus_changed(&mut self, focused: bool) {
         self.focused = focused;
+        if !focused {
+            self.state.on_usage_pause_now(&self.db);
+        }
         self.sync_pad_reader();
         if let Some(ev) = big_start::on_focus(focused) {
             self.dirty |= self.state.big_input(ev, now_ms(), &self.db);
@@ -1520,11 +1580,13 @@ impl App {
         let data = data_dir();
         if !rtx_files::ready(&data) {
             // Nothing is downloaded behind the person's back: the video plays without RTX.
-            self.state.toast(if self.rtx_getting {
-                "NVIDIA's RTX video files are still downloading, so this plays without RTX".to_string()
+            let message = if self.rtx_getting {
+                self.state.tr("NVIDIA's RTX video files are still downloading, so this plays without RTX").to_string()
             } else {
-                format!("{} This plays without RTX", manga_core::addons::Addon::NvidiaRtx.needs_line())
-            });
+                let addon = manga_core::addons::Addon::NvidiaRtx.needs_line();
+                self.state.tr("{addon} This plays without RTX").replace("{addon}", &addon)
+            };
+            self.state.toast(message);
             return None;
         }
         Some(rtx_files::libs(&data))
@@ -1628,11 +1690,19 @@ impl App {
                 self.dirty = true;
                 continue;
             }
-            if self.tracking.handle(&cmd) {
+            if self.tracking.handle(&cmd) || self.sync.handle(&cmd) {
                 continue;
             }
             match cmd {
                 AppCmd::ShowTextPrompt { kind, title, hint, initial } => self.prompt = Some(Prompt::dialog(kind, title, hint, initial)),
+                AppCmd::ScanQrCode => {
+                    self.prompt = Some(Prompt::dialog(
+                        manga_core::ui::PROMPT_LAN_CODE,
+                        self.state.tr("Export with Code").into(),
+                        "192.168.1.50:48213-ABCD1234".into(),
+                        String::new(),
+                    ));
+                }
                 AppCmd::KeyboardEdit(e) => self.keyboard_edit(e),
                 AppCmd::ShowInlineSearch { show, focus, initial, hint, top_px, height_px, left_px, right_px } => {
                     self.prompt = show.then(|| Prompt::inline(initial, hint, focus, (left_px, top_px, right_px, height_px)));
@@ -1686,10 +1756,20 @@ impl App {
                 }
                 AppCmd::CopyToClipboard { text, .. } => self.copy(&text),
                 AppCmd::ShowSelectableText { body, .. } => self.copy(&body),
-                AppCmd::PickBackupToCreate { is_private } => pickers::save_backup(self.send.clone(), is_private, pickers::backup_name(is_private, local_time())),
-                AppCmd::PickBackupToRestore { preset_private } => pickers::open_backup(self.send.clone(), preset_private),
-                AppCmd::PickLocalFolder => pickers::choose_folder(self.send.clone()),
-                AppCmd::PickAutoBackupFolder => pickers::choose_backup_folder(self.send.clone()),
+                AppCmd::PickBackupToCreate { is_private } => pickers::save_backup(self.state.tr("Save a backup"), self.state.tr("Backup"), self.send.clone(), is_private, pickers::backup_name(is_private, local_time())),
+                AppCmd::SavePageImage { source_id, page_index, page_url, image_url, suggested_name } => self.host.save_page_image(
+                    source_id,
+                    page_index,
+                    page_url,
+                    image_url,
+                    suggested_name,
+                    self.state.big_on(),
+                    self.state.tr("Save page image").into(),
+                    self.state.tr("Image").into(),
+                ),
+                AppCmd::PickBackupToRestore { preset_private } => pickers::open_backup(self.state.tr("Restore a backup"), self.state.tr("Backup"), self.send.clone(), preset_private),
+                AppCmd::PickLocalFolder => pickers::choose_folder(self.state.tr("Your local manga folder"), self.send.clone()),
+                AppCmd::PickAutoBackupFolder => pickers::choose_backup_folder(self.state.tr("Folder for automatic backups"), self.send.clone()),
                 #[cfg(video)]
                 AppCmd::StopPlayer => {
                     self.stop_video();
@@ -1723,10 +1803,10 @@ impl App {
                     big_start::refit(&mut self.state);
                 }
                 AppCmd::Haptic => {}
-                AppCmd::PromptPrivateSetup { error } => self.prompt = Some(Prompt::password(1, &error)),
-                AppCmd::PromptPrivateUnlock { error, .. } => self.prompt = Some(Prompt::password(2, &error)),
-                AppCmd::PromptPrivateChangePwd { error } => self.prompt = Some(Prompt::password(3, &error)),
-                AppCmd::PromptTrackerSignIn { tracker, name, user_hint, error } => self.prompt = Some(Prompt::sign_in(manga_core::ui::PROMPT_TRACK_SIGN_IN, tracker, &name, &user_hint, &error)),
+                AppCmd::PromptPrivateSetup { error } => self.prompt = Some(Prompt::password_for(&self.state, 1, &error)),
+                AppCmd::PromptPrivateUnlock { error, .. } => self.prompt = Some(Prompt::password_for(&self.state, 2, &error)),
+                AppCmd::PromptPrivateChangePwd { error } => self.prompt = Some(Prompt::password_for(&self.state, 3, &error)),
+                AppCmd::PromptTrackerSignIn { tracker, name, user_hint, error } => self.prompt = Some(Prompt::sign_in(manga_core::ui::PROMPT_TRACK_SIGN_IN, tracker, &name, &user_hint, &error).with_password_hint(self.state.tr("Password"))),
                 _ => {}
             }
             self.dirty = true;
@@ -1775,8 +1855,8 @@ impl App {
     /// there while the program that put it there is running.
     fn copy(&mut self, text: &str) {
         match self.clipboard().map(|c| c.set_text(text)) {
-            Some(true) => self.state.toast("Copied"),
-            _ => self.state.toast("Couldn't copy"),
+            Some(true) => self.state.toast(self.state.tr("Copied")),
+            _ => self.state.toast(self.state.tr("Couldn't copy")),
         }
     }
 
@@ -1805,6 +1885,7 @@ impl App {
                 }
             }
             Msg::Tracking(ev) => st.on_tracking_event(ev, db),
+            Msg::Sync(ev) => st.on_sync_event(ev, db),
             Msg::Sources(list) => {
                 st.on_sources_loaded(list);
                 st.save_settings_if_changed(db);
@@ -1832,14 +1913,14 @@ impl App {
                 }
             }
             Msg::Sharpened(sharpen::Done::Page { key, index, w, h, rgba }) => {
-                let wanted = st.settings.npu_upscale && st.reader.as_ref().is_some_and(|r| r.requested_pages.contains(&key));
+                let wanted = st.settings.npu_upscale && st.reader.as_ref().is_some_and(|r| r.wants_page_key(&key));
                 if wanted {
                     if let Some(g) = self.gfx.as_mut() {
                         g.pages.set_reader_page(st.reader.as_ref().map(|r| r.page_key(r.current_page)));
-                        g.pages.upload_rgba(&g.gl, key, w, h, &rgba);
+                        g.pages.upload_rgba(&g.gl, key.clone(), w, h, &rgba);
                     }
                     if let Some(r) = st.reader.as_mut() {
-                        r.page_sizes.insert(index as usize, (w, h));
+                        r.record_page_size(&key, index as usize, w, h);
                     }
                 }
             }
@@ -1849,6 +1930,7 @@ impl App {
                 Err(e) => st.on_chapter_sharpened(chapter_id, 0, Some(e)),
             },
             Msg::PageFailed { key, index, err } => st.on_page_failed(&key, index, err),
+            Msg::PageSaved { place, err } => st.on_page_saved(place.as_deref(), err.as_deref()),
             Msg::DownloadProgress { chapter_id, done, total } => {
                 st.on_chapter_download_progress(chapter_id, done, total);
             }
@@ -1867,8 +1949,14 @@ impl App {
                 st.on_setup_repo_loaded(&url, None);
             }
             Msg::Repo(url, Err(e)) => {
-                st.on_setup_repo_loaded(&url, Some(e.to_string()));
-                st.toast(format!("Repo error: {e}"));
+                let err = e.to_string();
+                if err == manga_core::ui::REPO_INCOMPATIBLE_MARKER {
+                    st.on_repo_incompatible(&url, Some(db));
+                } else {
+                    st.on_setup_repo_loaded(&url, Some(err.clone()));
+                    let message = st.tr("Repo error: {error}").replace("{error}", &err);
+                    st.toast(message);
+                }
             }
             Msg::RepoMeta(url, text) => st.on_repo_meta(&url, &text, db),
             Msg::Installed { pkg, ok, msg } => st.on_extension_installed(&pkg, ok, &msg),
@@ -1880,7 +1968,18 @@ impl App {
             Msg::Removed { pkg, ok, msg } => st.on_extension_removed(&pkg, ok, &msg),
             Msg::Filters { source_id, json } => st.on_source_filters_loaded(source_id, &json),
             Msg::Videos { json, err } => st.on_videos_loaded(&json, &err),
-            Msg::Toast(t) => st.toast(t),
+            Msg::Toast(t) => {
+                let t = match t.as_str() {
+                    "NVIDIA's RTX files are in use by the video player. Close Holo Manga, open it again, then delete them from Add-ons." =>
+                        st.tr("NVIDIA's RTX files are in use by the video player. Close Holo Manga, open it again, then delete them from Add-ons.").to_string(),
+                    _ => if let Some(e) = t.strip_prefix("Couldn't change the setting: ") {
+                        manga_core::i18n::interpolate(st.tr("Couldn't change the setting: {error}"), &[("error", e)])
+                    } else {
+                        t
+                    },
+                };
+                st.toast(t)
+            },
             Msg::ReduceMotion(on) => st.set_system_reduced(on),
             // Controller events are taken in `user_event` before this.
             Msg::Pad(_) => {}
@@ -1953,6 +2052,10 @@ impl App {
                 }
                 self.dirty = true;
             }
+            Msg::Db(reply) => match reply {
+                manga_core::db_worker::DbReply::CheckSaved(s) => st.on_check_saved(s, db),
+                manga_core::db_worker::DbReply::LibraryRead(r) => st.on_library_read(r),
+            }
             Msg::BackupPicked { path, create, private } => st.on_backup_picked(&mut self.db, Path::new(&path), create, private),
             Msg::FolderPicked(path) => st.set_local_dir(path, db),
             Msg::BackupFolderPicked(path) => st.on_auto_backup_folder(path, db),
@@ -1973,6 +2076,9 @@ impl App {
             #[cfg(not(video))]
             Msg::PlayAt { .. } => st.on_playback_error("Videos don't play on this computer yet"),
             Msg::Subtitle { url, text, err } => st.on_subtitle_loaded(&url, &text, &err),
+            // A title's page is for reading: the person's own browser, which stays open. The
+            // bot-check window would close it the moment it loads without a check.
+            Msg::OpenPage { url, .. } => open_in_browser(&url),
             Msg::WebClosed { url, err } => match err {
                 None => {
                     self.host.reset_extensions();
@@ -2860,10 +2966,12 @@ impl ApplicationHandler<Msg> for App {
                 }
             }
             self.state.step_scroll_locked(self.clock0.elapsed().as_nanos() as i64);
+            self.state.flush_reader_progress(now as i64, &self.db);
             self.stepped = true;
             self.dirty = true;
         } else if !self.state.needs_scroll_frame() {
             self.state.frame_clock.note_idle();
+            self.state.flush_reader_progress(now as i64, &self.db);
         }
         // A shown indicator turns a step at a time when nothing else moves.
         if self.state.tick_indicator(now) {
@@ -2895,7 +3003,8 @@ impl ApplicationHandler<Msg> for App {
             self.reopen_video();
         }
         // The pointer hides with the player's controls, as nothing on the picture needs it.
-        let hide = (self.state.screen == manga_core::ui::Screen::Player && !self.state.player_osd_visible()) || (self.pad_hides_pointer && self.state.big_on());
+        // Never while the browser-check card is up: its buttons need the pointer.
+        let hide = (self.state.screen == manga_core::ui::Screen::Player && !self.state.player_osd_visible() && self.state.browser_check_layout().is_none()) || (self.pad_hides_pointer && self.state.big_on());
         if hide != self.cursor_hidden
             && let Some(g) = self.gfx.as_ref()
         {
@@ -2972,6 +3081,61 @@ impl log::Log for Logger {
     fn flush(&self) {}
 }
 
+/// Returns a friendly human-readable device name for Statistics & Holo Sync.
+fn detect_device_name() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("scutil").args(["--get", "ComputerName"]).output() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                return s;
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(v) = std::env::var("COMPUTERNAME") {
+            let s = v.trim();
+            if !s.is_empty() {
+                return s.to_string();
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(raw) = std::fs::read_to_string("/etc/hostname") {
+            let s = raw.trim();
+            if !s.is_empty() {
+                return s.to_string();
+            }
+        }
+    }
+    if let Ok(v) = std::env::var("HOSTNAME") {
+        let s = v.trim();
+        if !s.is_empty() {
+            return s.to_string();
+        }
+    }
+    if let Some(prod) = big_start::product_name() {
+        let s = prod.trim();
+        if !s.is_empty() {
+            return s.to_string();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "macOS".into()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "Windows".into()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "Linux".into()
+    }
+}
+
 fn main() {
     // tools/package-linux.sh: the menu entry and icons for a .deb or .rpm, then stop.
     #[cfg(target_os = "linux")]
@@ -3044,15 +3208,20 @@ fn main() {
     let idle_env = std::env::var("HOLO_IDLE").ok().and_then(|v| v.parse().ok()).map(Duration::from_secs);
     let idle = idle_env.unwrap_or(host::IDLE_LIMIT);
     browser.watch(idle_env.unwrap_or(browser::LINGER));
-    let host = Host::start(&data, idle, send);
+    let mut host = Host::start(&data, idle, send);
     let app_gate = host.gate();
 
-    let db = MangaDb::open(&data.join("manga.db")).unwrap_or_else(|e| {
-        eprintln!("Holo Manga couldn't open its library ({e}); nothing will be saved this time");
-        MangaDb::open_in_memory().expect("a library in memory")
-    });
+    let db_path = data.join("manga.db");
+    let (db, on_file) = match MangaDb::open(&db_path) {
+        Ok(db) => (db, true),
+        Err(e) => {
+            eprintln!("Holo Manga couldn't open its library ({e}); nothing will be saved this time");
+            (MangaDb::open_in_memory().expect("a library in memory"), false)
+        }
+    };
     let scale = std::env::var("HOLO_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0f32);
     let mut state = AppState::new(scale);
+    state.check_writes_elsewhere = on_file && host.start_db(&db_path);
     state.big.input.trace = log::log_enabled!(log::Level::Debug);
     state.desktop = true;
     state.converted_extensions = true;
@@ -3067,6 +3236,7 @@ fn main() {
     // A first start is told before anything is saved.
     let fresh = db.is_fresh();
     state.load_from_db(&db);
+    let _ = db.set_local_device_name(&detect_device_name());
     {
         let args: Vec<String> = std::env::args().collect();
         let game = big_start::deck_game_mode(&|k| std::env::var(k).ok(), big_start::product_name().as_deref());
@@ -3074,6 +3244,7 @@ fn main() {
         big_start::refit(&mut state);
     }
     tracking::start_up(&mut state, &data, &db);
+    sync::start_up(&mut state, &db);
     state.show_setup_if_needed();
     // Test aid, only when asked for: the update errors page with sample causes (nothing saved).
     if std::env::var_os("HOLO_DEBUG_ERRORS").is_some() {
@@ -3114,6 +3285,7 @@ fn main() {
         browser,
         translator,
         tracking: tracking::Tracking::new(&data, window_send.clone(), Some(Arc::new(app_gate))),
+        sync: sync::SyncWorker::new(&data, window_send.clone()),
         sharpen,
         awake: awake::Awake::new(),
         video_volume: 1.0,
@@ -3154,6 +3326,7 @@ fn main() {
         video_subs: 0,
         video_src: None,
         video_headers: Vec::new(),
+        video_relay: None,
         video_audio: Vec::new(),
         video_look: None,
         video_rtx: false,
@@ -3286,14 +3459,12 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn the_flatpak_keeps_the_same_library_as_the_other_linux_versions() {
+    fn the_flatpak_uses_its_own_sandbox_data_dir() {
         let plain = [("HOME", "/home/a"), ("XDG_DATA_HOME", "/home/a/.local/share")];
         assert_eq!(super::data_dir_from(&env(&plain)), PathBuf::from("/home/a/.local/share/holo-manga"));
-        // Flatpak points XDG_DATA_HOME at the app's own folder; the library stays where it was.
+        // Inside Flatpak, XDG_DATA_HOME points to the app's own sandbox folder (no host filesystem access needed).
         let flatpak = [("HOME", "/home/a"), ("FLATPAK_ID", "io.github.holo_collab.HoloManga"), ("XDG_DATA_HOME", "/home/a/.var/app/io.github.holo_collab.HoloManga/data")];
-        assert_eq!(super::data_dir_from(&env(&flatpak)), PathBuf::from("/home/a/.local/share/holo-manga"));
-        let moved = [("HOME", "/home/a"), ("FLATPAK_ID", "x"), ("XDG_DATA_HOME", "/home/a/.var/app/x/data"), ("HOST_XDG_DATA_HOME", "/data/a")];
-        assert_eq!(super::data_dir_from(&env(&moved)), PathBuf::from("/data/a/holo-manga"));
+        assert_eq!(super::data_dir_from(&env(&flatpak)), PathBuf::from("/home/a/.var/app/io.github.holo_collab.HoloManga/data/holo-manga"));
         assert_eq!(super::data_dir_from(&env(&[("HOLO_DATA", "/t"), ("FLATPAK_ID", "x")])), PathBuf::from("/t"));
     }
 

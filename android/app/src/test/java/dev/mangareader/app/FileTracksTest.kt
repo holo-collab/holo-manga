@@ -45,19 +45,16 @@ class FileTracksTest {
     }
 
     @Test
-    fun aPictureSubtitleIsListedButNotShown() {
-        // The player turns every subtitle it can read into its own "cues" format and keeps the file's
-        // kind in the codecs: the old check looked at the mime alone and never saw a picture.
+    fun aPictureSubtitleIsListedAndShown() {
         val cues = "application/x-media3-cues"
         for (kind in listOf("application/pgs", "application/dvbsubs", "application/vobsub")) {
             val pic = t(FileTracks.SUB, 1, "en", mime = cues, codecs = kind)
             assertTrue("$kind is listed", FileTracks.listable(pic))
-            assertFalse("$kind cannot be drawn as text", FileTracks.canShow(pic))
-            // Also when the file's kind is all the player says.
-            assertFalse(FileTracks.canShow(t(FileTracks.SUB, 1, "en", mime = kind)))
+            assertTrue("$kind can be shown", FileTracks.canShow(pic))
+            assertTrue(FileTracks.canShow(t(FileTracks.SUB, 1, "en", mime = kind)))
         }
         val json = FileTracks.json(listOf(t(FileTracks.SUB, 1, "en", selected = true, mime = cues, codecs = "application/pgs")))
-        assertEquals("""{"sub":null,"audio":null,"tracks":[{"id":1,"kind":"sub","lang":"en","label":"","show":false}]}""", json)
+        assertEquals("""{"sub":1,"audio":null,"tracks":[{"id":1,"kind":"sub","lang":"en","label":"","show":true}]}""", json)
     }
 
     @Test
@@ -97,6 +94,27 @@ class FileTracksTest {
         assertEquals("", FileTracks.cueText(emptyList()))
         assertEquals("", FileTracks.cueText(listOf(null, "  ")))
         assertEquals("Kept", FileTracks.cueText(listOf(null, "Kept")))
+        assertEquals(
+            "we're hunters that slaughter our prey.\nmono wo hofuru Jäger",
+            FileTracks.cueText(
+                listOf(
+                    "we're hunters that slaughter our prey.",
+                    "45 0 60 b 22.5 76.5 43.5 97.5 60 120 b 81 105",
+                    "mono wo hofuru Jäger",
+                    "we're hunters that slaughter our prey.",
+                    "mono wo hofuru Jäger",
+                ),
+            ),
+        )
+        assertEquals("m 12", FileTracks.cueText(listOf("m 12")))
+        assertEquals(
+            "hiseru garou no jiyuu wo",
+            FileTracks.cueText(listOf("hiseru garou no jiyuu wo", "hi", "se", "ru", "rou", "S")),
+        )
+        assertEquals(
+            "Peace of the cattle,\nachiku no annei",
+            FileTracks.cueText(listOf("Peace of the cattle,", "achiku no annei", "a", "K")),
+        )
     }
 
     @Test

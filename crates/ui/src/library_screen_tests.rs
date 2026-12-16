@@ -385,3 +385,70 @@ fn the_checking_pill_does_not_ask_for_a_frame_every_refresh() {
         }
     }
 }
+
+#[test]
+fn covers_draw_before_first_backdrop_capture_even_with_frosted_chips_visible() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    let (_db, mut st) = state(21, true, Look::Modern);
+    st.categories = vec![manga_core::model::Category { id: 100, name: "Reading".into(), sort_order: 0 }];
+    st.settings.frosted_glass = true;
+    paint_covers(&gl, &mut r, &st);
+    let mut batch = Batch::new();
+    draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+    let ordered = batch.in_draw_order();
+    let items = ordered.as_deref().unwrap_or(batch.instances());
+    let first_backdrop = items
+        .iter()
+        .position(manga_platform::render::needs_backdrop)
+        .expect("floating bar needs backdrop");
+    let last_cover = items
+        .iter()
+        .rposition(|i| i.params[3] == manga_draw::batch::KIND_IMAGE)
+        .expect("library covers drawn");
+    assert!(
+        last_cover < first_backdrop,
+        "covers must draw before first glass/frost capture ({last_cover} vs {first_backdrop})"
+    );
+}
+
+#[test]
+fn library_navbar_and_pill_blur_covers_under_them() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    let (db, mut st) = state(21, true, Look::Modern);
+    paint_covers(&gl, &mut r, &st);
+    let m = db.get_manga_by_source_url(5, "/m/4").unwrap().unwrap();
+    let c = db.list_chapters(m.id).unwrap().into_iter().find(|c| c.name == "Chapter 106").unwrap();
+    db.update_chapter_progress(c.id, m.id, 2, 20, false, 10, true).unwrap();
+    reload(&mut st, &db, true);
+    assert!(st.shows_continue_row(), "Continue card must be active");
+    st.max_scroll = 9000.0;
+    st.lib_sync = Some(LibrarySync { total: 385, done: 299, ..Default::default() });
+    for &(scroll_dp, mini) in &[(0.0f32, false), (20.0, false), (20.0, true), (120.0, true)] {
+        st.scroll_y = scroll_dp * D;
+        st.bar_mini = mini;
+        let mut batch = Batch::new();
+        for _ in 0..40 {
+            draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+            if !r.wants_redraw() {
+                break;
+            }
+        }
+        let ordered = batch.in_draw_order();
+        let items = ordered.as_deref().unwrap_or(batch.instances());
+        let first_backdrop = items.iter().position(manga_platform::render::needs_backdrop).expect("floating bar needs backdrop");
+        let last_cover = items.iter().rposition(|i| i.params[3] == manga_draw::batch::KIND_IMAGE).expect("library covers drawn");
+        assert!(last_cover < first_backdrop, "scroll={scroll_dp} mini={mini}: last cover ({last_cover}) must draw before first backdrop ({first_backdrop})");
+        let px = gl.capture((W, H));
+        let bar = st.nav_bar_drawn_rect();
+        let sx = (bar.x + if mini { 28.0 } else { bar.w / D - 28.0 } * D) as u32;
+        let sy = (bar.y + 8.0 * D) as u32;
+        let c = px_at(&px, sx, sy);
+        assert!(c[0] > 25 || c[1] > 25 || c[2] > 25, "scroll={scroll_dp} mini={mini}: navbar blurred pixel {c:?} at ({sx},{sy}) should reflect cover behind it, not black void");
+    }
+}

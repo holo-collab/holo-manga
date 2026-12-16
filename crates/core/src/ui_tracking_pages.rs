@@ -379,9 +379,9 @@ impl AppState {
     fn stamp(&self, ms: i64) -> String {
         let now = self.tracking_now();
         let clock = clock_hms(ms, self.tz_offset_ms);
-        let day = day_label(ms, now, self.tz_offset_ms);
+        let today = (ms + self.tz_offset_ms).div_euclid(86_400_000) >= (now + self.tz_offset_ms).div_euclid(86_400_000);
         // Today's lines say only the time.
-        if day == "Today" { clock[..5].to_string() } else { format!("{day} {}", &clock[..5]) }
+        if today { clock[..5].to_string() } else { format!("{} {}", self.day_heading(ms, now), &clock[..5]) }
     }
 
     /// Reads the waiting list and the log again, and the page shows them.

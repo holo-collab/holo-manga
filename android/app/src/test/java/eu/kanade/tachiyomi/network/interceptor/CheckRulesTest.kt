@@ -70,4 +70,28 @@ class CheckRulesTest {
         assertTrue(CheckRules.error(403).contains("Cloudflare protection (403)"))
         assertTrue(CheckRules.error(503).contains("(503)"))
     }
+
+    @Test
+    fun powBlockPagesAreRecognizedGenericallyOnAnyHost() {
+        val stockPow = "<!doctype html><html><script src=\"challenge-assets/challenge.js\"></script><h1>Browser verification</h1><p>Checking that you're not a bot...</p></html>"
+        val strippedPow = "<!doctype html><html><script src=\"/a.js\"></script><h1>Browser verification</h1><p>Checking that you're not a bot...</p><pre id=c>1</pre><pre id=d>20</pre></html>"
+        assertTrue(CheckRules.isChallenge(200, "AnyServer", null, "/manga", "text/html; charset=utf-8", stockPow))
+        assertTrue(CheckRules.isChallenge(200, "AnyServer", null, "/feed", "text/html", strippedPow))
+        assertTrue(CheckRules.isChallenge(403, "cloudflare", null, "/", "text/html", "<html>denied</html>"))
+        assertFalse(CheckRules.isChallenge(200, "AnyServer", null, "/manga", "application/json", "{\"ok\":true}"))
+        assertFalse(CheckRules.isChallenge(200, "AnyServer", null, "/title", "text/html", "<html><h1>Browser verification guide</h1></html>"))
+        assertEquals(V["WAIT"], CheckRules.verdict("Site - Browser verification...", "Checking that you're not a bot...", 1_000))
+    }
+
+    @Test
+    fun cloudflareInterceptorTracksAndClearsFailedChecksByUrl() {
+        val url = "https://mangadot.test/manga/175"
+        CloudflareInterceptor.clearFailedCheck(url)
+        assertFalse(CloudflareInterceptor.hasFailedCheck(url))
+        val f = FailedChecks(ttlMs = 60_000)
+        f.failed("mangadot.test", 1_000)
+        assertTrue(f.recent("mangadot.test", 30_000))
+        f.passed("mangadot.test")
+        assertFalse(f.recent("mangadot.test", 30_000))
+    }
 }

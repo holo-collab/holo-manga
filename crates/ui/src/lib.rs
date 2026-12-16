@@ -69,6 +69,7 @@ pub(crate) mod pages_draw;
 pub(crate) mod title_draw;
 pub(crate) mod settings_draw;
 pub(crate) mod addons_draw;
+pub(crate) mod stats_draw;
 pub mod covers;
 #[cfg(all(test, feature = "wgpu"))]
 mod cover_store_tests;
@@ -147,6 +148,8 @@ mod more_two_screen_tests;
 mod chip_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod desk2_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod desk_pinned_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod kitb_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]

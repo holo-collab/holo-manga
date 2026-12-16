@@ -1104,3 +1104,105 @@ fn crossing_the_limit_between_the_bar_and_the_rail_keeps_the_page_and_its_search
         assert_eq!(st.history_query, "frieren", "{w}: its search is kept");
     }
 }
+
+#[test]
+fn scrubbing_the_glass_nav_bar_lifts_follows_the_finger_without_scrolling_and_selects_on_release() {
+    let (db, mut st) = library(Look::Modern);
+    st.max_scroll = 800.0;
+    let bar = st.nav_bar_rect();
+    let d = st.density;
+    let tab0 = gp::bar_item(bar, 0, MainTab::ALL.len(), d);
+    let tab2 = gp::bar_item(bar, 2, MainTab::ALL.len(), d);
+    let y = bar.y + bar.h * 0.5;
+    let x0 = tab0.x + tab0.w * 0.5;
+    let x2 = tab2.x + tab2.w * 0.5;
+
+    st.on_touch(0, x0, y, 0, &db);
+    assert!(st.nav_drag_active, "touching the glass nav bar starts nav drag");
+    assert!(st.tab_mark_travelling(), "finger down on bar immediately lifts the lens");
+
+    let mut t = 16u64;
+    for step in 1..=10 {
+        let f = step as f32 / 10.0;
+        let x = x0 + (x2 - x0) * f;
+        st.on_touch(1, x, y - 12.0 * d, t, &db);
+        st.advance_motion_ms(16.0);
+        t += 16;
+    }
+    assert!(st.nav_drag_scrubbed);
+    assert_eq!(st.scroll_y, 0.0, "dragging vertically slightly on the bar must not scroll the page");
+    assert!(st.tab_mark_place() > 1.2 && st.tab_mark_place() < 2.2, "mark follows finger partway to tab 2: {}", st.tab_mark_place());
+
+    st.on_touch(2, x2, y, t, &db);
+    assert!(!st.nav_drag_active);
+    assert_eq!(st.screen, Screen::Main(MainTab::ALL[2]), "release activates the column under the finger");
+    run_to_rest(&mut st);
+    assert_eq!(st.tab_mark_place(), 2.0);
+}
+
+#[test]
+fn scrubbing_the_glass_rail_lifts_follows_the_finger_vertically_and_selects_on_release() {
+    let (db, mut st) = library(Look::Modern);
+    st.unfolded_rail = true;
+    st.set_window_width(900.0 * st.density);
+    st.fit_frame();
+    assert!(st.rail_glass(), "wide touch layout shows the glass rail");
+    let d = st.density;
+    let r0 = st.rail_tab_rect(0);
+    let r3 = st.rail_tab_rect(3);
+    let x = r0.x + r0.w * 0.5;
+    let y0 = r0.y + r0.h * 0.5;
+    let y3 = r3.y + r3.h * 0.5;
+
+    st.on_touch(0, x, y0, 0, &db);
+    assert!(st.nav_drag_active, "touching the glass rail lifts the lens");
+    assert!(st.tab_mark_travelling());
+
+    let mut t = 16u64;
+    for step in 1..=10 {
+        let f = step as f32 / 10.0;
+        let y = y0 + (y3 - y0) * f;
+        st.on_touch(1, x + 4.0 * d, y, t, &db);
+        st.advance_motion_ms(16.0);
+        t += 16;
+    }
+    assert!(st.nav_drag_scrubbed);
+    assert!(st.tab_mark_place() > 1.8 && st.tab_mark_place() < 3.2, "mark follows finger down rail: {}", st.tab_mark_place());
+
+    st.on_touch(2, x, y3, t, &db);
+    assert!(!st.nav_drag_active);
+    assert_eq!(st.screen, Screen::Main(MainTab::ALL[3]), "release switches to tab 3 on rail");
+    run_to_rest(&mut st);
+    assert_eq!(st.tab_mark_place(), 3.0);
+}
+
+#[test]
+fn scrubbing_the_top_media_switch_lifts_tracks_finger_without_page_swipe_and_selects_on_release() {
+    let (db, mut st) = library(Look::Modern);
+    assert_eq!(st.media_kind(), crate::model::MediaKind::Manga);
+    let p = st.media_switch_rect();
+    let y = p.y + p.h * 0.5;
+    let x0 = p.x + p.w * 0.25;
+    let x1 = p.x + p.w * 0.75;
+
+    st.on_touch(0, x0, y, 0, &db);
+    assert!(st.seg_drag_active, "touching top Manga/Anime switch starts seg drag");
+    assert_eq!(st.pressed, None, "frosted glass media switch lifts its own lens without flat press wash");
+
+    let mut t = 16u64;
+    for step in 1..=8 {
+        let f = step as f32 / 8.0;
+        let x = x0 + (x1 - x0) * f;
+        st.on_touch(1, x, y, t, &db);
+        st.advance_motion_ms(16.0);
+        t += 16;
+    }
+    assert!(st.seg_drag_scrubbed);
+    assert!(st.media_swipe.is_none(), "dragging the switch must not trigger page media swipe");
+    let place = st.seg_drag_place.expect("seg_drag_place follows horizontal drag");
+    assert!(place > 0.7, "dragged over Anime side: {place}");
+
+    st.on_touch(2, x1, y, t, &db);
+    assert!(!st.seg_drag_active);
+    assert_eq!(st.media_kind(), crate::model::MediaKind::Anime, "releasing on right side selects Anime");
+}

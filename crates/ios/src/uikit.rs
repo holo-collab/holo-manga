@@ -51,6 +51,10 @@ pub enum Ev {
     Url(String),
     /// The web view was closed with Done: the cookies and identity it holds (JSON, see `web::read_closed`).
     WebClosed(String),
+    /// Camera QR scanner decoded a code.
+    QrScanned(String),
+    /// User chose manual pairing code entry inside the QR scanner.
+    QrManual,
     /// Something that asks for a frame (a look change, an answer from the web).
     Wake,
 }

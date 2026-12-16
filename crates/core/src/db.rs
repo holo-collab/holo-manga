@@ -20,10 +20,17 @@ pub(crate) enum ProgressMatch {
 }
 
 pub(crate) fn progress_plan<'a>(old: &'a [ChapterItem], new: &[ChapterItem]) -> Vec<(&'a ChapterItem, ProgressMatch)> {
+    chapter_match_plan(old.iter().filter(|c| c.read || c.last_page_read > 0 || c.position_ms > 0), new)
+}
+
+fn chapter_match_plan<'a>(
+    old: impl Iterator<Item = &'a ChapterItem>,
+    new: &[ChapterItem],
+) -> Vec<(&'a ChapterItem, ProgressMatch)> {
     use ProgressMatch::*;
     let mut plan = Vec::new();
     let mut used = HashMap::new();
-    for ch in old.iter().filter(|c| c.read || c.last_page_read > 0 || c.position_ms > 0) {
+    for ch in old {
         let mut numbers = new.iter().enumerate().filter(|(_, n)| {
             ch.chapter_number >= 0.0 && n.chapter_number >= 0.0 && (ch.chapter_number - n.chapter_number).abs() < 0.005
         });
@@ -55,6 +62,7 @@ pub(crate) fn progress_plan<'a>(old: &'a [ChapterItem], new: &[ChapterItem]) -> 
 
 pub struct MangaDb {
     conn: Connection,
+    pub(crate) sync_active: std::sync::atomic::AtomicBool,
 }
 
 /// The busy handler of every connection: tries again in a millisecond, for up to 5 s.
@@ -72,14 +80,16 @@ impl MangaDb {
             let _ = std::fs::create_dir_all(parent);
         }
         let conn = Self::configure(Connection::open(path)?);
-        let db = Self { conn };
+        let db = Self { conn, sync_active: std::sync::atomic::AtomicBool::new(false) };
         db.init_schema()?;
+        let url = db.get_setting("sync_url").unwrap_or_default();
+        db.set_sync_active(!url.trim().is_empty());
         Ok(db)
     }
 
     pub fn open_in_memory() -> rusqlite::Result<Self> {
         let conn = Self::configure(Connection::open_in_memory()?);
-        let db = Self { conn };
+        let db = Self { conn, sync_active: std::sync::atomic::AtomicBool::new(false) };
         db.init_schema()?;
         Ok(db)
     }
@@ -110,6 +120,9 @@ impl MangaDb {
         self.conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA cache_size = -16000;
+            PRAGMA temp_store = MEMORY;
             PRAGMA foreign_keys = ON;
 
             CREATE TABLE IF NOT EXISTS categories (
@@ -208,7 +221,12 @@ impl MangaDb {
         // Where an episode was left off, and its length (milliseconds).
         let _ = self.conn.execute("ALTER TABLE chapters ADD COLUMN position_ms INTEGER NOT NULL DEFAULT 0", []);
         let _ = self.conn.execute("ALTER TABLE chapters ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0", []);
-        self.conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_manga_kind ON manga(kind, in_library, is_private);")?;
+        self.conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_manga_kind ON manga(kind, in_library, is_private);
+             CREATE INDEX IF NOT EXISTS idx_chapters_agg ON chapters(manga_id, read, last_page_read, date_upload);
+             CREATE INDEX IF NOT EXISTS idx_chapters_dedup ON chapters(manga_id, chapter_number, read);
+             CREATE INDEX IF NOT EXISTS idx_chapters_updates ON chapters(date_fetch DESC, source_order ASC) WHERE date_fetch > 0;",
+        )?;
         // Tracking links a Mihon backup carried: kept and written back out, shown nowhere.
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS manga_tracks (
@@ -231,6 +249,8 @@ impl MangaDb {
         )?;
         // The two added link columns, the updates waiting to go to a list site, and the sync log.
         holo_track::store::create_tables(&self.conn)?;
+        holo_sync_client::create_tables(&self.conn)?;
+        crate::stats::init_stats_schema(&self.conn)?;
         // Every translation pressed: its state, why it failed, and its log.
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS translate_runs (
@@ -407,6 +427,7 @@ impl MangaDb {
              WHERE id = ?3",
             params![if in_library { 1 } else { 0 }, category_id, manga_id],
         )?;
+        self.queue_manga_sync(manga_id);
         Ok(())
     }
 
@@ -420,6 +441,7 @@ impl MangaDb {
         if is_private {
             let _ = self.conn.execute("DELETE FROM history WHERE manga_id = ?1", params![manga_id]);
         }
+        self.queue_manga_sync(manga_id);
         Ok(())
     }
 
@@ -446,11 +468,30 @@ impl MangaDb {
             .max(0) as usize
     }
 
+    /// Distinct non-zero `source_id`s referenced by library titles (open, or all when `include_private`).
+    pub fn list_library_source_ids(&self, include_private: bool) -> Vec<i64> {
+        let mut out = Vec::new();
+        let sql = if include_private {
+            "SELECT DISTINCT source_id FROM manga WHERE in_library != 0 AND source_id != 0 ORDER BY source_id"
+        } else {
+            "SELECT DISTINCT source_id FROM manga WHERE in_library != 0 AND is_private = 0 AND source_id != 0 ORDER BY source_id"
+        };
+        if let Ok(mut stmt) = self.conn.prepare(sql) {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, i64>(0)) {
+                for row in rows.flatten() {
+                    out.push(row);
+                }
+            }
+        }
+        out
+    }
+
     pub fn set_manga_category(&self, manga_id: i64, category_id: i64) -> rusqlite::Result<()> {
         self.conn.execute(
             "UPDATE manga SET category_id = ?1 WHERE id = ?2",
             params![category_id, manga_id],
         )?;
+        self.queue_manga_sync(manga_id);
         Ok(())
     }
 
@@ -459,6 +500,7 @@ impl MangaDb {
             "UPDATE manga SET reader_mode = ?1 WHERE id = ?2",
             params![mode.map(ReaderMode::as_str), manga_id],
         )?;
+        self.queue_manga_sync(manga_id);
         Ok(())
     }
 
@@ -467,7 +509,7 @@ impl MangaDb {
     pub fn dedup_chapter_counts(&self) -> rusqlite::Result<HashMap<i64, (i32, i32)>> {
         let mut out: HashMap<i64, (i32, i32)> = HashMap::new();
         // Numbered chapters: fold in SQL so only one row per manga comes back.
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT manga_id, COUNT(*), SUM(1 - r) FROM (
                  SELECT c.manga_id, CAST(ROUND(c.chapter_number * 100) AS INTEGER) AS k,
                         MAX(CASE WHEN c.read != 0 THEN 1 ELSE 0 END) AS r
@@ -482,7 +524,7 @@ impl MangaDb {
             out.insert(id, (unread, total));
         }
         // Unnumbered chapters are rare: read the number out of the name, as the chapter list does.
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT c.manga_id, c.name, c.read FROM chapters c JOIN manga m ON m.id = c.manga_id
              WHERE m.in_library = 1 AND (c.chapter_number IS NULL OR c.chapter_number < 0)",
         )?;
@@ -556,18 +598,24 @@ impl MangaDb {
         let priv_i = if is_private { 1i32 } else { 0i32 };
         let q = format!("%{}%", query.trim().to_lowercase());
         let sql_with_cat = "
-            WITH ch_agg AS (
+            WITH lib_ids AS (
+                SELECT id FROM manga
+                WHERE in_library = 1 AND is_private = ?1 AND category_id = ?2 AND LOWER(title) LIKE ?3 AND kind = ?4
+            ),
+            ch_agg AS (
                 SELECT manga_id,
                        SUM(CASE WHEN read = 0 THEN 1 ELSE 0 END) AS unread_cnt,
                        COUNT(*) AS total_cnt,
                        MAX(date_upload) AS max_upload,
                        MAX(CASE WHEN read != 0 OR last_page_read > 0 THEN 1 ELSE 0 END) AS started
                 FROM chapters
+                WHERE manga_id IN (SELECT id FROM lib_ids)
                 GROUP BY manga_id
             ),
             h_agg AS (
                 SELECT manga_id, MAX(last_read_ms) AS max_read
                 FROM history
+                WHERE manga_id IN (SELECT id FROM lib_ids)
                 GROUP BY manga_id
             )
             SELECT m.id, m.source_id, m.url, m.title, m.author, m.artist, m.description,
@@ -585,18 +633,24 @@ impl MangaDb {
             WHERE m.in_library = 1 AND m.is_private = ?1 AND m.category_id = ?2 AND LOWER(m.title) LIKE ?3 AND m.kind = ?4
             ORDER BY LOWER(m.title) ASC";
         let sql_all = "
-            WITH ch_agg AS (
+            WITH lib_ids AS (
+                SELECT id FROM manga
+                WHERE in_library = 1 AND is_private = ?1 AND LOWER(title) LIKE ?2 AND kind = ?3
+            ),
+            ch_agg AS (
                 SELECT manga_id,
                        SUM(CASE WHEN read = 0 THEN 1 ELSE 0 END) AS unread_cnt,
                        COUNT(*) AS total_cnt,
                        MAX(date_upload) AS max_upload,
                        MAX(CASE WHEN read != 0 OR last_page_read > 0 THEN 1 ELSE 0 END) AS started
                 FROM chapters
+                WHERE manga_id IN (SELECT id FROM lib_ids)
                 GROUP BY manga_id
             ),
             h_agg AS (
                 SELECT manga_id, MAX(last_read_ms) AS max_read
                 FROM history
+                WHERE manga_id IN (SELECT id FROM lib_ids)
                 GROUP BY manga_id
             )
             SELECT m.id, m.source_id, m.url, m.title, m.author, m.artist, m.description,
@@ -614,9 +668,9 @@ impl MangaDb {
             WHERE m.in_library = 1 AND m.is_private = ?1 AND LOWER(m.title) LIKE ?2 AND m.kind = ?3
             ORDER BY LOWER(m.title) ASC";
         let mut stmt = if category_id.is_some() {
-            self.conn.prepare(sql_with_cat)?
+            self.conn.prepare_cached(sql_with_cat)?
         } else {
-            self.conn.prepare(sql_all)?
+            self.conn.prepare_cached(sql_all)?
         };
         let rows = if let Some(cid) = category_id {
             stmt.query_map(params![priv_i, cid, q, kind], row_to_manga)?
@@ -632,16 +686,40 @@ impl MangaDb {
 
     /// Gives a category a new name. False when another category already has it.
     pub fn rename_category(&self, id: i64, name: &str) -> rusqlite::Result<bool> {
+        let old_name: Option<String> = self
+            .conn
+            .query_row("SELECT name FROM categories WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()?;
         match self.conn.execute("UPDATE categories SET name = ?2 WHERE id = ?1", params![id, name.trim()]) {
-            Ok(n) => Ok(n > 0),
+            Ok(n) => {
+                if n > 0 {
+                    self.queue_sync_op(holo_sync_client::SyncOp::CategoryUpsert {
+                        name: name.trim().to_string(),
+                        old_name,
+                        sort_order: 0,
+                        updated_ms: crate::db_sync::now_ms(),
+                    });
+                }
+                Ok(n > 0)
+            }
             Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::ConstraintViolation => Ok(false),
             Err(e) => Err(e),
         }
     }
 
     pub fn delete_category(&self, id: i64) -> rusqlite::Result<()> {
+        let old_name: Option<String> = self
+            .conn
+            .query_row("SELECT name FROM categories WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()?;
         self.conn.execute("UPDATE manga SET category_id = 0 WHERE category_id = ?1", params![id])?;
         self.conn.execute("DELETE FROM categories WHERE id = ?1", params![id])?;
+        if let Some(name) = old_name {
+            self.queue_sync_op(holo_sync_client::SyncOp::CategoryDelete {
+                name,
+                updated_ms: crate::db_sync::now_ms(),
+            });
+        }
         Ok(())
     }
 
@@ -705,10 +783,27 @@ impl MangaDb {
                 self.conn.execute("UPDATE manga SET date_added = ?1 WHERE id = ?2", params![om.date_added, saved.id])?;
             }
         }
-        self.sync_chapters(saved.id, new_chapters, now_ms)?;
+        let mut old_fetch_dates: HashMap<i64, i64> = HashMap::new();
+        {
+            let mut stmt = self.conn.prepare("SELECT id, date_fetch FROM chapters WHERE manga_id = ?1 AND date_fetch > 0")?;
+            let rows = stmt.query_map(params![old_manga_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+            for r in rows {
+                let (cid, df) = r?;
+                old_fetch_dates.insert(cid, df);
+            }
+        }
+        // Historical chapters of a newly migrated title must not all look newly fetched at `now_ms`,
+        // or they will flood the bounded Updates feed and push real updates out.
+        self.sync_chapters_with_fetch(saved.id, new_chapters, now_ms, 0)?;
+
+        let needs_chapter_map = (migrate_chapters && !old_chapters.is_empty()) || !old_fetch_dates.is_empty();
+        let synced: HashMap<_, _> = if needs_chapter_map {
+            self.list_chapters(saved.id)?.into_iter().map(|c| (c.url.clone(), c)).collect()
+        } else {
+            HashMap::new()
+        };
 
         if migrate_chapters && !old_chapters.is_empty() {
-            let synced: HashMap<_, _> = self.list_chapters(saved.id)?.into_iter().map(|c| (c.url.clone(), c)).collect();
             for (old, result) in progress_plan(&old_chapters, new_chapters) {
                 let ProgressMatch::Matched(i) = result else { continue };
                 let Some(next) = synced.get(&new_chapters[i].url).filter(|c| !c.read) else { continue };
@@ -719,6 +814,19 @@ impl MangaDb {
                 }
                 if old.position_ms > next.position_ms {
                     self.set_episode_position(next.id, old.position_ms, old.duration_ms)?;
+                }
+            }
+        }
+
+        if !old_fetch_dates.is_empty() {
+            for (old, result) in chapter_match_plan(old_chapters.iter().filter(|c| old_fetch_dates.contains_key(&c.id)), new_chapters) {
+                let ProgressMatch::Matched(i) = result else { continue };
+                let Some(next) = synced.get(&new_chapters[i].url) else { continue };
+                if let Some(&df) = old_fetch_dates.get(&old.id) {
+                    self.conn.execute(
+                        "UPDATE chapters SET date_fetch = MAX(date_fetch, ?1) WHERE id = ?2",
+                        params![df, next.id],
+                    )?;
                 }
             }
         }
@@ -843,40 +951,49 @@ impl MangaDb {
     }
 
     fn sync_chapters_inner(&self, manga_id: i64, chapters: &[ChapterItem], now_ms: i64) -> rusqlite::Result<usize> {
+        self.sync_chapters_with_fetch(manga_id, chapters, now_ms, now_ms)
+    }
+
+    fn sync_chapters_with_fetch(&self, manga_id: i64, chapters: &[ChapterItem], now_ms: i64, new_date_fetch: i64) -> rusqlite::Result<usize> {
+        // Saved chapters by their plain address: an extension's carried details (see plain_chapter_url) may change
+        // between refreshes, and the chapter, with its read marks, stays the same one.
+        let mut existing: HashMap<String, String> = {
+            let mut stmt = self.conn.prepare_cached("SELECT url FROM chapters WHERE manga_id = ?1")?;
+            let rows = stmt.query_map(params![manga_id], |r| r.get::<_, String>(0))?;
+            rows.map(|u| u.map(|u| (plain_chapter_url(&u).to_string(), u))).collect::<rusqlite::Result<HashMap<String, String>>>()?
+        };
+        let mut readdress_stmt = self.conn.prepare_cached("UPDATE chapters SET url = ?1 WHERE manga_id = ?2 AND url = ?3")?;
+        let mut update_stmt = self.conn.prepare_cached(
+            "UPDATE chapters SET name = ?1, scanlator = ?2, chapter_number = ?3, date_upload = ?4, source_order = ?5
+             WHERE manga_id = ?6 AND url = ?7
+               AND (name IS NOT ?1 OR scanlator IS NOT ?2 OR chapter_number IS NOT ?3 OR date_upload IS NOT ?4 OR source_order IS NOT ?5)",
+        )?;
+        let mut insert_stmt = self.conn.prepare_cached(
+            "INSERT INTO chapters (manga_id, url, name, scanlator, chapter_number, date_upload, date_fetch, source_order, downloaded_path)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        )?;
         let mut inserted = 0usize;
         for (idx, ch) in chapters.iter().enumerate() {
-            let exists: Option<i64> = self
-                .conn
-                .query_row(
-                    "SELECT id FROM chapters WHERE manga_id = ?1 AND url = ?2",
-                    params![manga_id, ch.url],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if exists.is_some() {
-                self.conn.execute(
-                    // Only a row that differs is written: a check finds nearly all of them as they were.
-                    "UPDATE chapters SET name = ?1, scanlator = ?2, chapter_number = ?3, date_upload = ?4, source_order = ?5
-                     WHERE manga_id = ?6 AND url = ?7
-                       AND (name IS NOT ?1 OR scanlator IS NOT ?2 OR chapter_number IS NOT ?3 OR date_upload IS NOT ?4 OR source_order IS NOT ?5)",
-                    params![ch.name, ch.scanlator, ch.chapter_number, ch.date_upload, idx as i64, manga_id, ch.url],
-                )?;
+            let plain = plain_chapter_url(&ch.url).to_string();
+            if let Some(saved) = existing.get(&plain).cloned() {
+                if saved != ch.url {
+                    readdress_stmt.execute(params![ch.url, manga_id, saved])?;
+                    existing.insert(plain, ch.url.clone());
+                }
+                update_stmt.execute(params![ch.name, ch.scanlator, ch.chapter_number, ch.date_upload, idx as i64, manga_id, ch.url])?;
             } else {
-                self.conn.execute(
-                    "INSERT INTO chapters (manga_id, url, name, scanlator, chapter_number, date_upload, date_fetch, source_order, downloaded_path)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                    params![
-                        manga_id,
-                        ch.url,
-                        ch.name,
-                        ch.scanlator,
-                        ch.chapter_number,
-                        ch.date_upload,
-                        now_ms,
-                        idx as i64,
-                        ch.downloaded_path,
-                    ],
-                )?;
+                insert_stmt.execute(params![
+                    manga_id,
+                    ch.url,
+                    ch.name,
+                    ch.scanlator,
+                    ch.chapter_number,
+                    ch.date_upload,
+                    new_date_fetch,
+                    idx as i64,
+                    ch.downloaded_path,
+                ])?;
+                existing.insert(plain, ch.url.clone());
                 inserted += 1;
             }
         }
@@ -893,11 +1010,12 @@ impl MangaDb {
             "UPDATE chapters SET position_ms = ?2, duration_ms = CASE WHEN ?3 > 0 THEN ?3 ELSE duration_ms END WHERE id = ?1",
             params![chapter_id, position_ms.max(0), duration_ms],
         )?;
+        self.queue_chapter_sync(chapter_id, 0);
         Ok(())
     }
 
     pub fn list_chapters(&self, manga_id: i64) -> rusqlite::Result<Vec<ChapterItem>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT id, manga_id, url, name, scanlator, chapter_number, date_upload, read, last_page_read, total_pages, downloaded_path,
                     position_ms, duration_ms
              FROM chapters WHERE manga_id = ?1 ORDER BY source_order ASC",
@@ -949,6 +1067,7 @@ impl MangaDb {
                 params![chapter_id, manga_id, now_ms],
             )?;
         }
+        self.queue_chapter_sync(chapter_id, if record_history { now_ms } else { 0 });
         Ok(())
     }
 
@@ -957,6 +1076,7 @@ impl MangaDb {
             "UPDATE chapters SET read = ?1 WHERE id = ?2",
             params![if read { 1 } else { 0 }, chapter_id],
         )?;
+        self.queue_mark_chapters_sync(&[chapter_id], read);
         Ok(())
     }
 
@@ -974,9 +1094,11 @@ impl MangaDb {
             }
         }
         match tx {
-            Some(tx) => tx.commit(),
-            None => Ok(()),
+            Some(tx) => tx.commit()?,
+            None => {}
         }
+        self.queue_mark_chapters_sync(ids, read);
+        Ok(())
     }
 
     pub fn set_chapter_downloaded(&self, chapter_id: i64, path: &str) -> rusqlite::Result<()> {
@@ -1008,7 +1130,7 @@ impl MangaDb {
     }
 
     pub fn list_history(&self, limit: usize, kind: i32) -> rusqlite::Result<Vec<HistoryEntry>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT m.id, m.source_id, m.url, m.title, m.thumbnail_url,
                     c.id, c.url, c.name, c.last_page_read, h.last_read_ms
              FROM history h
@@ -1056,12 +1178,18 @@ impl MangaDb {
 
     pub fn clear_history(&self) -> rusqlite::Result<()> {
         self.conn.execute("DELETE FROM history", [])?;
+        self.queue_sync_op(holo_sync_client::SyncOp::ClearHistory {
+            kind: None,
+            updated_ms: crate::db_sync::now_ms(),
+        });
         Ok(())
     }
 
     /// Replaces a title's tracking links with these.
     pub fn set_tracks(&self, manga_id: i64, links: &[crate::model::TrackLink]) -> rusqlite::Result<()> {
-        set_tracks_on(&self.conn, manga_id, links)
+        set_tracks_on(&self.conn, manga_id, links)?;
+        self.queue_tracks_sync(manga_id);
+        Ok(())
     }
 
     /// A title's tracking links, in the order they were saved.
@@ -1076,6 +1204,16 @@ impl MangaDb {
              WHERE h.manga_id = ?1 ORDER BY h.last_read_ms DESC",
         )?;
         let rows = stmt.query_map(params![manga_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
+    /// One title's history including `read_duration_ms` for `.tachibk` export.
+    pub fn history_with_duration_of_manga(&self, manga_id: i64) -> rusqlite::Result<Vec<(String, i64, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT c.url, h.last_read_ms, h.read_duration_ms FROM history h JOIN chapters c ON c.id = h.chapter_id
+             WHERE h.manga_id = ?1 ORDER BY h.last_read_ms DESC",
+        )?;
+        let rows = stmt.query_map(params![manga_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         rows.collect()
     }
 
@@ -1099,6 +1237,10 @@ impl MangaDb {
             "DELETE FROM history WHERE manga_id IN (SELECT id FROM manga WHERE kind = ?1 AND is_private = 0)",
             params![kind],
         )?;
+        self.queue_sync_op(holo_sync_client::SyncOp::ClearHistory {
+            kind: Some(kind),
+            updated_ms: crate::db_sync::now_ms(),
+        });
         Ok(())
     }
 
@@ -1108,11 +1250,14 @@ impl MangaDb {
             [],
         )?;
         let n = self.conn.execute("DELETE FROM manga WHERE is_private = 1", [])?;
+        self.queue_sync_op(holo_sync_client::SyncOp::ClearPrivate {
+            updated_ms: crate::db_sync::now_ms(),
+        });
         Ok(n)
     }
 
     pub fn list_updates(&self, limit: usize, kind: i32) -> rusqlite::Result<Vec<UpdateEntry>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT m.id, m.source_id, m.url, m.title, m.thumbnail_url,
                     c.id, c.url, c.name, c.date_fetch, c.read, c.downloaded_path <> ''
              FROM chapters c
@@ -1145,7 +1290,7 @@ impl MangaDb {
     pub fn list_categories(&self) -> rusqlite::Result<Vec<Category>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, name, sort_order FROM categories ORDER BY sort_order ASC, id ASC")?;
+            .prepare_cached("SELECT id, name, sort_order FROM categories ORDER BY sort_order ASC, id ASC")?;
         let rows = stmt.query_map([], |r| {
             Ok(Category { id: r.get(0)?, name: r.get(1)?, sort_order: r.get(2)? })
         })?;
@@ -1158,16 +1303,25 @@ impl MangaDb {
 
     pub fn add_category(&self, name: &str) -> rusqlite::Result<i64> {
         let trimmed = name.trim();
-        self.conn.execute(
+        let inserted = self.conn.execute(
             "INSERT OR IGNORE INTO categories (name, sort_order)
              VALUES (?1, COALESCE((SELECT MAX(sort_order) + 1 FROM categories), 0))",
             params![trimmed],
         )?;
-        self.conn.query_row(
+        let id: i64 = self.conn.query_row(
             "SELECT id FROM categories WHERE name = ?1",
             params![trimmed],
             |r| r.get(0),
-        )
+        )?;
+        if inserted > 0 {
+            self.queue_sync_op(holo_sync_client::SyncOp::CategoryUpsert {
+                name: trimmed.to_string(),
+                old_name: None,
+                sort_order: 0,
+                updated_ms: crate::db_sync::now_ms(),
+            });
+        }
+        Ok(id)
     }
 
     /// Published rows only; installed state is supplied by the host after launch.
@@ -1206,7 +1360,50 @@ impl MangaDb {
             "INSERT OR REPLACE INTO repos (url, name) VALUES (?1, ?2)",
             params![clean, name.trim()],
         )?;
+        self.queue_sync_op(holo_sync_client::SyncOp::RepoUpsert {
+            url: clean.to_string(),
+            name: name.trim().to_string(),
+            old_url: None,
+            updated_ms: crate::db_sync::now_ms(),
+        });
         Ok(())
+    }
+
+    pub fn update_repo(&self, id: i64, url: &str, name: &str) -> rusqlite::Result<bool> {
+        let clean = url.trim().trim_end_matches('/');
+        if clean.is_empty() {
+            return Ok(false);
+        }
+        let old_url: Option<String> = self
+            .conn
+            .query_row("SELECT url FROM repos WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()?;
+        let Some(old_url) = old_url else {
+            return Ok(false);
+        };
+        let dup: Option<i64> = self
+            .conn
+            .query_row("SELECT 1 FROM repos WHERE url = ?1 AND id != ?2", params![clean, id], |r| r.get(0))
+            .optional()?;
+        if dup.is_some() {
+            return Ok(false);
+        }
+        if old_url != clean {
+            self.conn.execute("DELETE FROM repo_lists WHERE url = ?1", params![old_url])?;
+            self.conn.execute(
+                "UPDATE repos SET url = ?1, name = ?2, sides = 0 WHERE id = ?3",
+                params![clean, name.trim(), id],
+            )?;
+        } else {
+            self.conn.execute("UPDATE repos SET name = ?1 WHERE id = ?2", params![name.trim(), id])?;
+        }
+        self.queue_sync_op(holo_sync_client::SyncOp::RepoUpsert {
+            url: clean.to_string(),
+            name: name.trim().to_string(),
+            old_url: if old_url != clean { Some(old_url) } else { None },
+            updated_ms: crate::db_sync::now_ms(),
+        });
+        Ok(true)
     }
 
     /// Keeps what a list's `repo.json` says, by the list's folder.
@@ -1251,8 +1448,18 @@ impl MangaDb {
     }
 
     pub fn remove_repo(&self, id: i64) -> rusqlite::Result<()> {
+        let url: Option<String> = self
+            .conn
+            .query_row("SELECT url FROM repos WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()?;
         self.conn.execute("DELETE FROM repo_lists WHERE url IN (SELECT url FROM repos WHERE id = ?1)", params![id])?;
         self.conn.execute("DELETE FROM repos WHERE id = ?1", params![id])?;
+        if let Some(url) = url {
+            self.queue_sync_op(holo_sync_client::SyncOp::RepoDelete {
+                url,
+                updated_ms: crate::db_sync::now_ms(),
+            });
+        }
         Ok(())
     }
 
@@ -1292,6 +1499,7 @@ impl MangaDb {
                 for row in rows.flatten() {
                     match row.0.as_str() {
                         "look" => s.look = Look::from_str(&row.1),
+                        "app_language" if crate::i18n::LANGUAGES.iter().any(|(code, _)| *code == row.1) => s.app_language = row.1,
                         "theme_mode" => s.theme_mode = ThemeMode::from_str(&row.1),
                         "frosted_glass" => s.frosted_glass = row.1 == "1",
                         "glass_chosen" => s.glass_chosen = row.1 == "1",
@@ -1410,11 +1618,17 @@ impl MangaDb {
                         "pinned_sources" => s.pinned_sources = row.1.split(',').filter_map(|v| v.trim().parse().ok()).collect(),
                         "app_update_prerelease" => s.app_update_prerelease = row.1 == "1",
                         "app_update_last_check" => s.app_update_last_check = row.1.parse().unwrap_or(0),
+                        "sync_url" => s.sync_url = row.1.clone(),
+                        "sync_auto" => s.sync_auto = row.1 != "0",
+                        "sync_include_private" => s.sync_include_private = row.1 == "1",
+                        "sync_last_ok_ms" => s.sync_last_ok_ms = row.1.parse().unwrap_or(0),
+                        "sync_last_err" => s.sync_last_err = row.1.clone(),
                         _ => {}
                     }
                 }
             }
         }
+        self.set_sync_active(!s.sync_url.trim().is_empty());
         if old_anime4k && !saw_upscaler {
             s.player_upscaler = "anime4k".into();
         }
@@ -1431,6 +1645,7 @@ impl MangaDb {
         let tx = if self.conn.is_autocommit() { Some(self.conn.unchecked_transaction()?) } else { None };
         for (k, v) in [
             ("look", s.look.as_str().to_string()),
+            ("app_language", s.app_language.clone()),
             ("theme_mode", s.theme_mode.as_str().to_string()),
             ("frosted_glass", if s.frosted_glass { "1" } else { "0" }.to_string()),
             ("glass_chosen", if s.glass_chosen { "1" } else { "0" }.to_string()),
@@ -1521,12 +1736,18 @@ impl MangaDb {
             ("pinned_sources", s.pinned_sources.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")),
             ("app_update_prerelease", if s.app_update_prerelease { "1" } else { "0" }.to_string()),
             ("app_update_last_check", s.app_update_last_check.to_string()),
+            ("sync_url", s.sync_url.clone()),
+            ("sync_auto", if s.sync_auto { "1" } else { "0" }.to_string()),
+            ("sync_include_private", if s.sync_include_private { "1" } else { "0" }.to_string()),
+            ("sync_last_ok_ms", s.sync_last_ok_ms.to_string()),
+            ("sync_last_err", s.sync_last_err.clone()),
         ] {
             self.conn.execute(
                 "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
                 params![k, v],
             )?;
         }
+        self.set_sync_active(!s.sync_url.trim().is_empty());
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -1560,8 +1781,44 @@ fn row_to_manga(r: &rusqlite::Row<'_>) -> rusqlite::Result<MangaItem> {
     })
 }
 
+/// A chapter address without the details an extension carries at its end ("#holo_memo=…", added by converted
+/// extensions and by the Android host): the part that names the chapter.
+pub fn plain_chapter_url(url: &str) -> &str {
+    url.rfind("#holo_memo=").map_or(url, |i| &url[..i])
+}
+
 #[cfg(test)]
 mod tests {
+    fn memo_title(db: &MangaDb) -> i64 {
+        db.upsert_manga(&MangaItem { source_id: 9, url: "/title/a/".into(), title: "A".into(), in_library: true, ..Default::default() }).unwrap().id
+    }
+
+    fn chapter(url: &str, n: f32) -> ChapterItem {
+        ChapterItem { url: url.into(), name: format!("Chapter {n}"), chapter_number: n, ..Default::default() }
+    }
+
+    /// An extension that starts keeping details on its chapters (or changes them) gives the same chapters new
+    /// addresses: they are the saved chapters, with their read marks, not new ones.
+    #[test]
+    fn a_chapter_whose_carried_details_change_is_the_same_chapter() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let id = memo_title(&db);
+        assert_eq!(db.sync_chapters(id, &[chapter("chapter-2", 2.0), chapter("chapter-1", 1.0)], 1).unwrap(), 2);
+        let first = db.list_chapters(id).unwrap().into_iter().find(|c| c.url == "chapter-1").unwrap();
+        db.set_chapter_read(first.id, true).unwrap();
+
+        let with_memo = [chapter("chapter-2#holo_memo=eyJhIjoxfQ", 2.0), chapter("chapter-1#holo_memo=eyJhIjoxfQ", 1.0)];
+        assert_eq!(db.sync_chapters(id, &with_memo, 2).unwrap(), 0, "no new chapters");
+        let again = [chapter("chapter-2#holo_memo=eyJhIjoyfQ", 2.0), chapter("chapter-1#holo_memo=eyJhIjoyfQ", 1.0), chapter("chapter-3", 3.0)];
+        assert_eq!(db.sync_chapters(id, &again, 3).unwrap(), 1, "only the really new chapter");
+
+        let list = db.list_chapters(id).unwrap();
+        assert_eq!(list.len(), 3);
+        let one = list.iter().find(|c| c.id == first.id).unwrap();
+        assert_eq!(one.url, "chapter-1#holo_memo=eyJhIjoyfQ", "the newest address is kept, for the extension");
+        assert!(one.read, "the read mark stays");
+    }
+
     /// Every "seen once" or "chosen" flag must survive a restart, or its note comes back every launch.
     #[test]
     fn every_seen_once_flag_is_saved_and_loaded() {
@@ -1828,6 +2085,38 @@ mod tests {
         assert_eq!(new.id, existing.id);
         let ani = db.list_tracks(new.id).unwrap().into_iter().find(|l| l.tracker_id == 2).unwrap();
         assert_eq!(ani.last_chapter_read, 30.0, "progress never goes down by a move");
+    }
+
+    #[test]
+    fn migration_preserves_existing_updates_and_does_not_flood_with_old_chapters() {
+        let db = MangaDb::open_in_memory().unwrap();
+        // Other library manga with recent real updates.
+        let other = db.upsert_manga(&MangaItem { source_id: 5, url: "/other".into(), title: "Other".into(), in_library: true, ..Default::default() }).unwrap();
+        db.set_in_library(other.id, true, 0).unwrap();
+        db.sync_chapters(other.id, &[ChapterItem { url: "/other/10".into(), name: "Ch. 10".into(), chapter_number: 10.0, ..Default::default() }], 5_000).unwrap();
+
+        // Migrated manga: chapters 1..=199 fetched earlier (date_fetch = 0), chapter 200 fetched at 6_000.
+        let old = db.upsert_manga(&MangaItem { source_id: 5, url: "/old-big".into(), title: "Big Manga".into(), in_library: true, ..Default::default() }).unwrap();
+        db.set_in_library(old.id, true, 0).unwrap();
+        let old_chs: Vec<ChapterItem> = (1..=200)
+            .map(|n| ChapterItem { url: format!("/old/{n}"), name: format!("Ch. {n}"), chapter_number: n as f32, ..Default::default() })
+            .collect();
+        db.sync_chapters_with_fetch(old.id, &old_chs[..199], 1_000, 0).unwrap();
+        db.sync_chapters(old.id, &old_chs, 6_000).unwrap();
+
+        let dest = MangaItem { source_id: 6, url: "/new-big".into(), title: "Big Manga".into(), ..Default::default() };
+        let new_chs: Vec<ChapterItem> = (1..=200)
+            .map(|n| ChapterItem { url: format!("/new/{n}"), name: format!("Chapter {n}"), chapter_number: n as f32, ..Default::default() })
+            .collect();
+        let migrated = db.migrate_manga(old.id, &dest, &new_chs, true, true, true, 9_999).unwrap();
+
+        let updates = db.list_updates(120, 0).unwrap();
+        assert!(updates.iter().any(|u| u.manga_id == other.id && u.chapter_url == "/other/10"), "existing updates stay visible: {updates:?}");
+        assert!(
+            updates.iter().any(|u| u.manga_id == migrated.id && u.chapter_url == "/new/200" && u.date_fetch_ms == 6_000),
+            "genuine recent update on migrated manga keeps its original date_fetch: {updates:?}"
+        );
+        assert_eq!(updates.len(), 2, "old 199 chapters must not flood list_updates: {}", updates.len());
     }
 }
 
