@@ -818,9 +818,17 @@ impl App {
     fn start_video(&mut self, ui: &Ui, url: &str, master: Option<&str>, headers: &[(String, String)], resume_ms: i64) {
         self.video = None;
         self.video_said = VideoSaid::default();
-        let first_fallback = !self.no_fallback && crate::video::Video::fallback_built() && (self.force_fallback || crate::fallback::needs_fallback_from_start(url));
+        let has_ext_ass = self
+            .state
+            .player
+            .as_ref()
+            .and_then(|p| p.sub_text.as_deref())
+            .is_some_and(crate::fallback::is_ass_subtitle);
+        let first_fallback = !self.no_fallback
+            && crate::video::Video::fallback_built()
+            && (self.force_fallback || has_ext_ass || crate::fallback::needs_fallback_from_start(url));
         let opened = if first_fallback {
-            log::info!("video: the fallback player starts it (a container Apple's player can't open)");
+            log::info!("video: the fallback player starts it ({})", if has_ext_ass { "external ASS subtitle" } else { "a container Apple's player can't open" });
             crate::video::Video::open_fallback(url, headers, resume_ms, &self.play_audio).map(|mut v| {
                 v.set_audio_names(self.play_audio_names.clone());
                 v
@@ -923,64 +931,126 @@ impl App {
                 self.dirty = true;
             }
         }
-        // Render ASS/SRT/WebVTT subtitles via AssCompositor into SUBTITLE_FRAME when bundled fonts exist;
-        // otherwise fall back to the native UILabel caption.
+        // External subtitles:
+        // - External ASS/SSA scripts hand off to the fallback player (libmpv + libass CoreText)
+        //   for full styling, animations, vector drawings, and CJK/Emoji glyph coverage.
+        // - When already on the fallback player, hand external subs directly to libmpv via sub-add
+        //   so libass renders them at native speed with zero duplicate overlay.
+        // - On AVPlayer (plain SRT/VTT or --no-fallback), use bundled AssCompositor fonts if present,
+        //   otherwise Apple's native CoreText UILabel caption.
         let (sub_doc, sub_gen) = self
             .state
             .player
             .as_ref()
             .map(|p| (p.sub_text.clone(), p.sub_gen))
             .unwrap_or((None, 0));
-        if sub_doc != self.video_said.sub_doc || sub_gen != self.video_said.sub_gen {
-            self.video_said.ass_doc = sub_doc.as_deref().map(holo_media::ass::SubtitleDoc::parse_auto);
-            self.video_said.cues = sub_doc.as_deref().map(crate::subs::parse).unwrap_or_default();
-            self.video_said.sub_doc = sub_doc.clone();
-            self.video_said.sub_gen = sub_gen;
-            self.video_said.caption = String::from("\u{0}");
-            if let Some(c) = self.video_said.ass_comp.as_mut() {
-                c.clear_embedded_fonts();
-                self.video_said.ass_has_font = load_ios_ass_fonts(c);
-            }
+        if !v.is_fallback()
+            && !self.no_fallback
+            && crate::video::Video::fallback_built()
+            && sub_doc.as_deref().is_some_and(crate::fallback::is_ass_subtitle)
+            && let Some((url, headers)) = self.play_open.clone()
+        {
+            log::info!("video: external ASS subtitle; the fallback player takes over at {} ms", self.play_pos);
+            crate::video::caption("", 0.0, 0.0);
             if let Some(g) = self.gfx.as_mut() {
                 g.pages.remove(&g.gl, draw_ui::SUBTITLE_FRAME);
             }
-        }
-        let comp = self.video_said.ass_comp.get_or_insert_with(|| {
-            let mut c = holo_media::ass_render::AssCompositor::new();
-            self.video_said.ass_has_font = load_ios_ass_fonts(&mut c);
-            c
-        });
-        if self.video_said.ass_has_font
-            && let (Some(doc), Some(g)) = (self.video_said.ass_doc.as_ref(), self.gfx.as_mut())
-        {
-            if !self.video_said.caption.is_empty() {
-                crate::video::caption("", 0.0, 0.0);
-                self.video_said.caption.clear();
+            self.video = None;
+            if let Some(mut nv) = crate::video::Video::open_fallback(&url, &headers, self.play_pos, &self.play_audio) {
+                nv.set_audio_names(self.play_audio_names.clone());
+                self.video = Some(nv);
+                self.video_said = VideoSaid { opened_ms: now, ..VideoSaid::default() };
+                crate::uikit::with_ui(|ui| self.housekeeping.on_opened(ui));
+            } else {
+                crate::uikit::with_ui(|ui| self.housekeeping.on_exited(ui));
+                self.state.on_playback_error("The fallback player couldn't start this video");
             }
-            let rw = if st.w > 0 { (st.w as u32).min(1920) } else { 1280 };
-            let rh = if st.h > 0 { (st.h as u32).min(1080) } else { 720 };
-            if let Some((sw, sh, rgba, changed)) = comp.render(doc, st.pos_ms, 0, rw, rh, 100)
-                && changed
-            {
-                if sw == 0 {
-                    g.pages.remove(&g.gl, draw_ui::SUBTITLE_FRAME);
+            self.dirty = true;
+            return;
+        }
+        if v.is_fallback() {
+            if sub_doc != self.video_said.sub_doc || sub_gen != self.video_said.sub_gen {
+                self.video_said.sub_doc = sub_doc.clone();
+                self.video_said.sub_gen = sub_gen;
+                if let Some(text) = sub_doc.as_deref() {
+                    let ext = if crate::fallback::is_ass_subtitle(text) {
+                        "ass"
+                    } else if text.trim_start_matches('\u{feff}').starts_with("WEBVTT") {
+                        "vtt"
+                    } else {
+                        "srt"
+                    };
+                    let path = std::env::temp_dir().join(format!("holo-ext-sub-{sub_gen}.{ext}"));
+                    match std::fs::write(&path, text.as_bytes()) {
+                        Ok(()) => {
+                            log::info!("video: external subtitle handed to libmpv ({} bytes, .{ext})", text.len());
+                            v.set_ext_sub(path.to_str());
+                        }
+                        Err(e) => log::warn!("video: failed to write external subtitle: {e}"),
+                    }
                 } else {
-                    g.pages.video_frame(&g.gl, draw_ui::SUBTITLE_FRAME, sw, sh, rgba);
+                    v.set_ext_sub(None);
                 }
-                self.dirty = true;
+                if !self.video_said.caption.is_empty() {
+                    crate::video::caption("", 0.0, 0.0);
+                    self.video_said.caption.clear();
+                }
+                if let Some(g) = self.gfx.as_mut() {
+                    g.pages.remove(&g.gl, draw_ui::SUBTITLE_FRAME);
+                }
             }
         } else {
-            let line = crate::subs::at(&self.video_said.cues, st.pos_ms);
-            if let Some(g) = crate::uikit::with_ui(|ui| ui.geometry()) {
-                let (w, h) = (g.w as f64, g.h as f64);
-                let shown_h = if st.w > 0 && st.h > 0 { (st.h as f64 * (w / st.w as f64).min(h / st.h as f64)).min(h) } else { h };
-                let bottom = (h + shown_h) / 2.0 - 12.0;
-                let bar_top = self.state.player_seekbar_rect().y as f64 / g.scale as f64;
-                let bottom = crate::subs::caption_bottom(bottom, self.state.player_osd_visible(), bar_top);
-                let key = format!("{line}|{bottom:.0}|{w:.0}");
-                if key != self.video_said.caption {
-                    crate::video::caption(&line, bottom, w);
-                    self.video_said.caption = key;
+            if sub_doc != self.video_said.sub_doc || sub_gen != self.video_said.sub_gen {
+                self.video_said.ass_doc = sub_doc.as_deref().map(holo_media::ass::SubtitleDoc::parse_auto);
+                self.video_said.cues = sub_doc.as_deref().map(crate::subs::parse).unwrap_or_default();
+                self.video_said.sub_doc = sub_doc.clone();
+                self.video_said.sub_gen = sub_gen;
+                self.video_said.caption = String::from("\u{0}");
+                if let Some(c) = self.video_said.ass_comp.as_mut() {
+                    c.clear_embedded_fonts();
+                    self.video_said.ass_has_font = load_ios_ass_fonts(c);
+                }
+                if let Some(g) = self.gfx.as_mut() {
+                    g.pages.remove(&g.gl, draw_ui::SUBTITLE_FRAME);
+                }
+            }
+            let comp = self.video_said.ass_comp.get_or_insert_with(|| {
+                let mut c = holo_media::ass_render::AssCompositor::new();
+                self.video_said.ass_has_font = load_ios_ass_fonts(&mut c);
+                c
+            });
+            if self.video_said.ass_has_font
+                && let (Some(doc), Some(g)) = (self.video_said.ass_doc.as_ref(), self.gfx.as_mut())
+            {
+                if !self.video_said.caption.is_empty() {
+                    crate::video::caption("", 0.0, 0.0);
+                    self.video_said.caption.clear();
+                }
+                let rw = if st.w > 0 { (st.w as u32).min(1920) } else { 1280 };
+                let rh = if st.h > 0 { (st.h as u32).min(1080) } else { 720 };
+                if let Some((sw, sh, rgba, changed)) = comp.render(doc, st.pos_ms, 0, rw, rh, 100)
+                    && changed
+                {
+                    if sw == 0 {
+                        g.pages.remove(&g.gl, draw_ui::SUBTITLE_FRAME);
+                    } else {
+                        g.pages.video_frame(&g.gl, draw_ui::SUBTITLE_FRAME, sw, sh, rgba);
+                    }
+                    self.dirty = true;
+                }
+            } else {
+                let line = crate::subs::at(&self.video_said.cues, st.pos_ms);
+                if let Some(g) = crate::uikit::with_ui(|ui| ui.geometry()) {
+                    let (w, h) = (g.w as f64, g.h as f64);
+                    let shown_h = if st.w > 0 && st.h > 0 { (st.h as f64 * (w / st.w as f64).min(h / st.h as f64)).min(h) } else { h };
+                    let bottom = (h + shown_h) / 2.0 - 12.0;
+                    let bar_top = self.state.player_seekbar_rect().y as f64 / g.scale as f64;
+                    let bottom = crate::subs::caption_bottom(bottom, self.state.player_osd_visible(), bar_top);
+                    let key = format!("{line}|{bottom:.0}|{w:.0}");
+                    if key != self.video_said.caption {
+                        crate::video::caption(&line, bottom, w);
+                        self.video_said.caption = key;
+                    }
                 }
             }
         }
@@ -2279,38 +2349,27 @@ fn setup_ios_system_fonts(caches: &std::path::Path) {
 }
 
 fn load_ios_ass_fonts(comp: &mut holo_media::ass_render::AssCompositor) -> bool {
-    let mut search_dirs = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            search_dirs.push(dir.join("fonts"));
-        }
-    }
-    if let Some(sys) = std::env::var_os("HOLO_FONT_DIR") {
-        search_dirs.push(std::path::PathBuf::from(sys));
-    }
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let Some(dir) = exe.parent() else { return false };
+    let fonts_dir = dir.join("fonts");
+    let Ok(rd) = std::fs::read_dir(&fonts_dir) else { return false };
     let mut loaded = false;
-    for fonts_dir in search_dirs {
-        let Ok(rd) = std::fs::read_dir(&fonts_dir) else { continue };
-        for entry in rd.flatten() {
-            let p = entry.path();
-            let is_font = p
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"));
-            if !is_font {
-                continue;
-            }
-            if let Ok(bytes) = std::fs::read(&p) {
-                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("Roboto.ttf");
-                comp.add_embedded_font(name, bytes.clone());
-                if !loaded {
-                    comp.add_embedded_font("Roboto.ttf", bytes);
-                }
-                loaded = true;
-            }
+    for entry in rd.flatten() {
+        let p = entry.path();
+        let is_font = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"));
+        if !is_font {
+            continue;
         }
-        if loaded {
-            break;
+        if let Ok(bytes) = std::fs::read(&p) {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("Roboto.ttf");
+            comp.add_embedded_font(name, bytes.clone());
+            if !loaded {
+                comp.add_embedded_font("Roboto.ttf", bytes);
+            }
+            loaded = true;
         }
     }
     loaded

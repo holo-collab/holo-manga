@@ -20,6 +20,7 @@ void hm_state(void *h, HvState *o) { memset(o, 0, sizeof(*o)); }
 int hm_frame(void *h, uint8_t *dst, size_t cap, int *w, int *hh) { return 0; }
 int hm_tracks_raw(void *h, char *dst, size_t cap) { return 0; }
 void hm_set_track(void *h, int kind, int mpv_id) {}
+void hm_set_ext_sub(void *h, const char *path) {}
 int hm_cue(void *h, char *dst, size_t cap) { return 0; }
 int hm_stats(void *h, char *dst, size_t cap) { return 0; }
 #else
@@ -55,10 +56,13 @@ int hm_stats(void *h, char *dst, size_t cap) { return 0; }
     uint8_t *pub;      // the newest picture (RGBA), guarded by `lock`
     size_t pub_cap;
     int pub_w, pub_h, pub_new;
-    int failed, ended_flag, paused, closing, backgrounded;
+    int failed, ended_flag, paused, closing, backgrounded, file_loaded;
     char err[320], note[320];
     NSString *cue;
     int cue_changed;
+    NSLock *sub_lock;
+    int64_t ext_sub_id;
+    NSString *pending_ext_sub;
     NSThread *events;
     int64_t frames_drawn;
     int64_t render_count;
@@ -217,13 +221,44 @@ static void set_list(HoloMpv *s, const char *name, NSArray<NSString *> *items) {
     free(vals);
 }
 
+static void apply_ext_sub(HoloMpv *s, NSString *path) {
+    if (!s || !s->m || s->closing) return;
+    [s->sub_lock lock];
+    if (s->ext_sub_id > 0) {
+        char idbuf[24];
+        snprintf(idbuf, sizeof idbuf, "%lld", (long long)s->ext_sub_id);
+        const char *rm[] = {"sub-remove", idbuf, NULL};
+        mpv_command(s->m, rm);
+        s->ext_sub_id = 0;
+    }
+    if (path && path.length > 0) {
+        const char *add[] = {"sub-add", path.UTF8String, "select", NULL};
+        if (mpv_command(s->m, add) >= 0) {
+            int64_t sid = 0;
+            if (mpv_get_property(s->m, "sid", MPV_FORMAT_INT64, &sid) >= 0 && sid > 0) {
+                s->ext_sub_id = sid;
+            }
+        }
+    }
+    [s->sub_lock unlock];
+}
+
 static void event_loop(HoloMpv *s) {
     @autoreleasepool {
         while (!s->closing) {
             mpv_event *e = mpv_wait_event(s->m, 0.3);
             if (!e || e->event_id == MPV_EVENT_NONE) continue;
             if (e->event_id == MPV_EVENT_SHUTDOWN) break;
-            if (e->event_id == MPV_EVENT_END_FILE) {
+            if (e->event_id == MPV_EVENT_FILE_LOADED) {
+                [s->lock lock];
+                s->file_loaded = 1;
+                NSString *pend = s->pending_ext_sub;
+                s->pending_ext_sub = nil;
+                [s->lock unlock];
+                if (pend) {
+                    apply_ext_sub(s, pend);
+                }
+            } else if (e->event_id == MPV_EVENT_END_FILE) {
                 mpv_event_end_file *ef = e->data;
                 if (ef->reason == MPV_END_FILE_REASON_ERROR) {
                     s->failed = 1;
@@ -256,6 +291,7 @@ void *hm_open(const char *url, const char *headers, int64_t resume_ms, const cha
     @autoreleasepool {
         HoloMpv *s = [HoloMpv new];
         s->lock = [NSLock new];
+        s->sub_lock = [NSLock new];
         s->cue = @"";
         s->q = dispatch_queue_create("holo.mpv.render", DISPATCH_QUEUE_SERIAL);
         s->m = mpv_create();
@@ -272,7 +308,6 @@ void *hm_open(const char *url, const char *headers, int64_t resume_ms, const cha
         set_str(s, "keep-open", "yes");
         set_str(s, "idle", "yes");
         set_str(s, "sub-visibility", "yes");
-        set_str(s, "sub-scale", "0.01");
         set_str(s, "save-position-on-quit", "no");
         set_str(s, "demuxer-max-bytes", "32MiB");
         set_str(s, "demuxer-max-back-bytes", "4MiB");
@@ -495,6 +530,22 @@ void hm_set_track(void *h, int kind, int mpv_id) {
         s->cue = @"";
         s->cue_changed = 1;
         [s->lock unlock];
+    }
+}
+
+void hm_set_ext_sub(void *h, const char *path) {
+    if (!h || !hm_is(h)) return;
+    HoloMpv *s = (__bridge HoloMpv *)h;
+    NSString *p = (path && *path) ? [NSString stringWithUTF8String:path] : @"";
+    int loaded = 0;
+    [s->lock lock];
+    loaded = s->file_loaded;
+    if (!loaded) {
+        s->pending_ext_sub = p;
+    }
+    [s->lock unlock];
+    if (loaded) {
+        apply_ext_sub(s, p);
     }
 }
 

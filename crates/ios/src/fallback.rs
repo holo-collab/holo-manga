@@ -19,6 +19,19 @@ pub fn needs_fallback_from_start(url: &str) -> bool {
     FALLBACK_EXTENSIONS.contains(&extension(url).as_str())
 }
 
+/// True when external subtitle text is an ASS/SSA script that needs libass for full styling, animation, and CJK.
+pub fn is_ass_subtitle(text: &str) -> bool {
+    let head = text.trim_start_matches('\u{feff}');
+    let end = head.floor_char_boundary(head.len().min(4096));
+    let sample = &head[..end];
+    sample.contains("[Script Info]")
+        || sample.contains("[V4+ Styles]")
+        || sample.contains("[V4 Styles]")
+        || sample.contains("[Events]")
+        || sample.starts_with("Dialogue:")
+        || sample.contains("\nDialogue:")
+}
+
 /// True when Apple's player failed with something the fallback might get past: any refusal of the codec or container
 /// (what it says varies: "Cannot Open", "Operation Stopped", the AV1 message of this app), but not a plain network
 /// error (offline, timed out, host not found), which the fallback would meet too.
@@ -49,7 +62,7 @@ pub fn tracks_json(raw: &str, external_names: &[String]) -> Option<String> {
                 (1000 + ai - 1, "audio")
             }
             "sub" => {
-                if t["forced"].as_bool().unwrap_or(false) {
+                if t["forced"].as_bool().unwrap_or(false) || t["external"].as_bool().unwrap_or(false) {
                     continue;
                 }
                 si += 1;
@@ -96,7 +109,10 @@ pub fn mpv_track_id(raw: &str, id: i64) -> Option<i64> {
     let pos = (if id >= 2000 { id - 2000 } else { id - 1000 }) as usize;
     v.as_array()?
         .iter()
-        .filter(|t| t["type"].as_str() == Some(want) && !(want == "sub" && t["forced"].as_bool().unwrap_or(false)))
+        .filter(|t| {
+            t["type"].as_str() == Some(want)
+                && !(want == "sub" && (t["forced"].as_bool().unwrap_or(false) || t["external"].as_bool().unwrap_or(false)))
+        })
         .nth(pos)
         .and_then(|t| t["id"].as_i64())
 }
@@ -182,5 +198,23 @@ mod tests {
         assert_eq!(mpv_track_id(RAW, 2000), Some(1));
         assert_eq!(mpv_track_id(RAW, 2001), Some(3), "the forced one is not counted");
         assert_eq!(mpv_track_id(RAW, 2002), None);
+    }
+
+    #[test]
+    fn external_ass_is_detected_and_omitted_from_embedded_tracks() {
+        assert!(is_ass_subtitle("\u{feff}[Script Info]\nTitle: Test\n"));
+        assert!(is_ass_subtitle("[Events]\nDialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,Hi"));
+        assert!(!is_ass_subtitle("WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nHello"));
+        assert!(!is_ass_subtitle("1\n00:00:01,000 --> 00:00:04,000\nHello"));
+        let raw = r#"[
+            {"id":1,"type":"sub","lang":"eng","selected":false},
+            {"id":2,"type":"sub","external":true,"title":"holo-ext-sub-1.ass","selected":true},
+            {"id":3,"type":"sub","lang":"jpn","selected":false}]"#;
+        let j: Value = serde_json::from_str(&tracks_json(raw, &[]).unwrap()).unwrap();
+        let t = j["tracks"].as_array().unwrap();
+        assert_eq!(t.len(), 2, "external sub-add track is omitted");
+        assert_eq!(mpv_track_id(raw, 2000), Some(1));
+        assert_eq!(mpv_track_id(raw, 2001), Some(3));
+        assert_eq!(mpv_track_id(raw, 2002), None);
     }
 }
