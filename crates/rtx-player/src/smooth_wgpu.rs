@@ -1258,6 +1258,15 @@ impl SmoothWgpu {
     }
 
     fn forget(&mut self) {
+        // Ensure any in-flight map_async on `readback_buf` is settled and unmapped before reuse.
+        if self.readback_state.load(Ordering::Acquire) == 1 {
+            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        }
+        if self.readback_state.load(Ordering::Acquire) == 2
+            && let Some((rb, _, _)) = self.readback_buf.as_ref()
+        {
+            rb.unmap();
+        }
         self.drawings = 0;
         self.prev = 0;
         self.cur = 0;

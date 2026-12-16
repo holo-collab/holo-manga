@@ -3,6 +3,7 @@
 
 use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::mem::ManuallyDrop;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -13,12 +14,21 @@ pub const HOLO_FF_EVENT_AUDIO_PCM: i32 = 3;
 pub const HOLO_FF_EVENT_SUB_PKT: i32 = 4;
 pub const HOLO_FF_EVENT_EOF: i32 = 5;
 pub const HOLO_FF_EVENT_VIDEO_D3D11: i32 = 6;
+pub const HOLO_FF_EVENT_SUB_BITMAP: i32 = 7;
 
 pub const HOLO_FF_TRACK_AUDIO: i32 = 0;
 pub const HOLO_FF_TRACK_SUB: i32 = 1;
 
 pub const HOLO_FF_PIX_PLANAR: i32 = 0;
 pub const HOLO_FF_PIX_SEMIPLANAR: i32 = 1;
+
+pub const HOLO_FF_CS_BT709: u8 = 0;
+pub const HOLO_FF_CS_BT601: u8 = 1;
+pub const HOLO_FF_CS_BT2020: u8 = 2;
+
+pub const HOLO_FF_TRC_SDR: u8 = 0;
+pub const HOLO_FF_TRC_PQ: u8 = 1;
+pub const HOLO_FF_TRC_HLG: u8 = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -34,7 +44,9 @@ pub struct RawInfo {
     pub selected_audio_id: i32,
     pub selected_sub_id: i32,
     pub hwaccel: i32,
-    pub pad0: i32,
+    pub rotation_deg: i32,
+    pub sar_num: i32,
+    pub sar_den: i32,
     pub video_codec: [u8; 32],
 }
 
@@ -44,6 +56,7 @@ pub struct RawTrack {
     pub id: i32,
     pub is_default: i32,
     pub is_ass: i32,
+    pub is_bitmap: i32,
     pub extradata_len: i32,
     pub extradata: *const u8,
     pub lang: [u8; 16],
@@ -65,6 +78,8 @@ pub struct RawEvent {
     pub bpc: i32,
     pub bt2020: i32,
     pub full_range: i32,
+    pub color_space: i32,
+    pub color_trc: i32,
     pub y_stride_px: i32,
     pub uv_stride_px: i32,
     pub pixel_fmt: i32,
@@ -75,6 +90,10 @@ pub struct RawEvent {
     pub data_len: i32,
     pub audio_frames: i32,
     pub is_ass: i32,
+    pub sub_x: i32,
+    pub sub_y: i32,
+    pub sub_canvas_w: i32,
+    pub sub_canvas_h: i32,
     pub pad1: i32,
     pub hw_frame: *mut c_void,
 }
@@ -99,11 +118,13 @@ struct Calls {
     d3d11_blitter_destroy: unsafe extern "C" fn(*mut c_void),
     d3d11_blitter_blit: unsafe extern "C" fn(*mut c_void, *mut c_void, c_int, c_int, *mut *mut c_void, *mut *mut c_void, *mut c_int, *mut c_int) -> c_int,
     d3d11_blitter_shared_handle: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+    d3d11_blitter_shared_handle_gen: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
 }
 
 #[derive(Clone)]
 pub struct FfLibrary {
-    _lib: Arc<Library>,
+    // Keep DLL resident (matching mpv.rs) so Windows threadpool/D3D11/WinHTTP callbacks never race FreeLibrary.
+    _lib: Arc<ManuallyDrop<Library>>,
     calls: Calls,
 }
 
@@ -133,8 +154,9 @@ impl FfLibrary {
             d3d11_blitter_destroy: sym(&lib, "holo_ff_d3d11_blitter_destroy")?,
             d3d11_blitter_blit: sym(&lib, "holo_ff_d3d11_blitter_blit")?,
             d3d11_blitter_shared_handle: sym(&lib, "holo_ff_d3d11_blitter_shared_handle").ok(),
+            d3d11_blitter_shared_handle_gen: sym(&lib, "holo_ff_d3d11_blitter_shared_handle_gen").ok(),
         };
-        Ok(Self { _lib: Arc::new(lib), calls })
+        Ok(Self { _lib: Arc::new(ManuallyDrop::new(lib)), calls })
     }
 
     pub fn version(&self) -> String {
@@ -185,6 +207,9 @@ pub struct FfInfo {
     pub selected_audio_id: i32,
     pub selected_sub_id: i32,
     pub hwaccel: bool,
+    pub rotation_deg: u16,
+    pub sar_num: u32,
+    pub sar_den: u32,
     pub video_codec: String,
 }
 
@@ -193,6 +218,7 @@ pub struct FfTrack {
     pub id: i32,
     pub is_default: bool,
     pub is_ass: bool,
+    pub is_bitmap: bool,
     pub extradata: Vec<u8>,
     pub lang: String,
     pub title: String,
@@ -309,10 +335,14 @@ impl FfD3D11Blitter {
         Ok((dev, tex, w as u32, h as u32))
     }
 
-    pub fn shared_handle(&self) -> Option<*mut c_void> {
+    pub fn shared_handle(&self) -> Option<(*mut c_void, u64)> {
         let f = self.lib.calls.d3d11_blitter_shared_handle?;
         let h = unsafe { f(self.ptr) };
-        if h.is_null() { None } else { Some(h) }
+        if h.is_null() {
+            return None;
+        }
+        let hgen = self.lib.calls.d3d11_blitter_shared_handle_gen.map_or(0, |gf| unsafe { gf(self.ptr) });
+        Some((h, hgen))
     }
 }
 
@@ -354,6 +384,8 @@ fn yuv_event_from_raw(raw: &RawEvent, pool: &BufferPool) -> Result<FfEvent, Stri
         bpc: raw.bpc as u8,
         bt2020: raw.bt2020 != 0,
         full_range: raw.full_range != 0,
+        color_space: raw.color_space.clamp(0, 2) as u8,
+        color_trc: raw.color_trc.clamp(0, 2) as u8,
         semiplanar,
         y_stride_px: raw.y_stride_px,
         uv_stride_px: raw.uv_stride_px,
@@ -373,6 +405,8 @@ pub enum FfEvent {
         bpc: u8,
         bt2020: bool,
         full_range: bool,
+        color_space: u8,
+        color_trc: u8,
         semiplanar: bool,
         y_stride_px: i32,
         uv_stride_px: i32,
@@ -404,13 +438,25 @@ pub enum FfEvent {
         is_ass: bool,
         data: Vec<u8>,
     },
+    SubBitmap {
+        track_id: i32,
+        pts_ms: i64,
+        dur_ms: i64,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        canvas_w: u32,
+        canvas_h: u32,
+        rgba: Vec<u8>,
+    },
     Eof,
 }
 
 /// Safe non-owning abort handle that clears cleanly before `HoloFf` is closed.
 #[derive(Clone)]
 pub struct FfAbortHandle {
-    _lib: Arc<Library>,
+    _lib: Arc<ManuallyDrop<Library>>,
     ptr: Arc<Mutex<usize>>,
     abort_fn: unsafe extern "C" fn(*mut c_void),
 }
@@ -434,6 +480,55 @@ pub struct FfStream {
 // cross-thread cancellation goes solely through `abort_ptr` and `holo_ff_abort`.
 unsafe impl Send for FfStream {}
 
+/// Returns `true` if `s` starts with a Windows drive prefix (`C:/` or `C:\`).
+fn is_win_drive_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\')
+}
+
+/// Decodes `%XX` percent-escapes as UTF-8.
+fn percent_decode_utf8(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16)?;
+            let lo = (bytes[i + 2] as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Normalizes `file://` URIs (including Windows `file://C:/...` and `file:///C:/...`)
+/// into native filesystem paths for FFmpeg `avformat_open_input`.
+pub fn normalize_open_url(url: &str) -> String {
+    let Some(rest) = url.strip_prefix("file://") else {
+        return url.to_string();
+    };
+    let path = if let Some(after) = rest.strip_prefix("localhost/") {
+        if is_win_drive_path(after) { after.to_string() } else { format!("/{after}") }
+    } else if let Some(after) = rest.strip_prefix('/') {
+        if is_win_drive_path(after) { after.to_string() } else { rest.to_string() }
+    } else if is_win_drive_path(rest) {
+        rest.to_string()
+    } else {
+        format!("//{rest}")
+    };
+    if path.contains('%') && !Path::new(&path).exists()
+        && let Some(decoded) = percent_decode_utf8(&path)
+        && Path::new(&decoded).exists()
+    {
+        return decoded;
+    }
+    path
+}
+
 impl FfStream {
     pub fn open(
         lib: &FfLibrary,
@@ -444,7 +539,8 @@ impl FfStream {
         start_ms: i64,
         audio_only: bool,
     ) -> Result<Self, String> {
-        let c_url = to_cstring_or_empty(url);
+        let open_url = normalize_open_url(url);
+        let c_url = to_cstring_or_empty(&open_url);
         let c_hdr = if headers_crlf.is_empty() { None } else { Some(to_cstring_or_empty(headers_crlf)) };
         let c_ua = if user_agent.is_empty() { None } else { Some(to_cstring_or_empty(user_agent)) };
         let c_ref = if referer.is_empty() { None } else { Some(to_cstring_or_empty(referer)) };
@@ -497,6 +593,9 @@ impl FfStream {
             selected_audio_id: raw.selected_audio_id,
             selected_sub_id: raw.selected_sub_id,
             hwaccel: raw.hwaccel != 0,
+            rotation_deg: (raw.rotation_deg.rem_euclid(360)) as u16,
+            sar_num: raw.sar_num.max(1) as u32,
+            sar_den: raw.sar_den.max(1) as u32,
             video_codec: c_str_bytes(&raw.video_codec),
         })
     }
@@ -515,6 +614,7 @@ impl FfStream {
                     id: raw.id,
                     is_default: raw.is_default != 0,
                     is_ass: raw.is_ass != 0,
+                    is_bitmap: raw.is_bitmap != 0,
                     extradata,
                     lang: c_str_bytes(&raw.lang),
                     title: c_str_bytes(&raw.title),
@@ -634,6 +734,25 @@ impl FfStream {
                     data,
                 })
             }
+            HOLO_FF_EVENT_SUB_BITMAP => {
+                let rgba = if !raw.data.is_null() && raw.data_len > 0 {
+                    unsafe { std::slice::from_raw_parts(raw.data, raw.data_len as usize) }.to_vec()
+                } else {
+                    Vec::new()
+                };
+                Ok(FfEvent::SubBitmap {
+                    track_id: raw.track_id,
+                    pts_ms: raw.pts_ms,
+                    dur_ms: raw.dur_ms,
+                    x: raw.sub_x,
+                    y: raw.sub_y,
+                    w: raw.w.max(0) as u32,
+                    h: raw.h.max(0) as u32,
+                    canvas_w: raw.sub_canvas_w.max(0) as u32,
+                    canvas_h: raw.sub_canvas_h.max(0) as u32,
+                    rgba,
+                })
+            }
             HOLO_FF_EVENT_EOF => Ok(FfEvent::Eof),
             other => Err(format!("unexpected event {other}")),
         }
@@ -660,9 +779,9 @@ mod tests {
 
     #[test]
     fn ffi_structs_have_expected_natural_alignment_and_sizes() {
-        assert_eq!(std::mem::size_of::<RawInfo>(), 88);
-        assert_eq!(std::mem::size_of::<RawTrack>(), 200);
-        assert_eq!(std::mem::size_of::<RawEvent>(), 120);
+        assert_eq!(std::mem::size_of::<RawInfo>(), 96);
+        assert_eq!(std::mem::size_of::<RawTrack>(), 208);
+        assert_eq!(std::mem::size_of::<RawEvent>(), 144);
     }
 
     #[test]
@@ -675,5 +794,27 @@ mod tests {
         let b = pool.take(1920 * 1080);
         assert_eq!(b.as_ptr(), ptr_a, "expected pooled Vec pointer reuse");
         assert_eq!(b.capacity(), cap_a);
+    }
+
+    #[test]
+    fn normalize_open_url_handles_windows_unix_unc_and_percent_encoding() {
+        assert_eq!(normalize_open_url("file://C:/Temp/ep1/video.mkv"), "C:/Temp/ep1/video.mkv");
+        assert_eq!(normalize_open_url(r"file://C:\Temp\ep1\video.mkv"), r"C:\Temp\ep1\video.mkv");
+        assert_eq!(normalize_open_url("file:///C:/Temp/ep1/video.mkv"), "C:/Temp/ep1/video.mkv");
+        assert_eq!(normalize_open_url("file://localhost/C:/Temp/ep1/video.mkv"), "C:/Temp/ep1/video.mkv");
+        assert_eq!(normalize_open_url("file:///home/user/video.mkv"), "/home/user/video.mkv");
+        assert_eq!(normalize_open_url("file://nas/share/ep1.mkv"), "//nas/share/ep1.mkv");
+        assert_eq!(normalize_open_url("https://example.com/v.m3u8"), "https://example.com/v.m3u8");
+        assert_eq!(normalize_open_url(r"C:\Temp\a.mkv"), r"C:\Temp\a.mkv");
+
+        let dir = std::env::temp_dir().join(format!("holo_ff_url_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let real_file = dir.join("my video clip.mkv");
+        std::fs::write(&real_file, b"ok").unwrap();
+        let encoded_name = "my%20video%20clip.mkv";
+        let uri = format!("file://{}/{}", dir.display().to_string().trim_end_matches(['/', '\\']), encoded_name);
+        let normalized = normalize_open_url(&uri);
+        assert_eq!(Path::new(&normalized), real_file.as_path());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

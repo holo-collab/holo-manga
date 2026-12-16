@@ -32,10 +32,25 @@ windows)
     triple=x86_64-pc-windows-msvc
     (cd "$root" && cargo xwin build -q --release --target $triple -p holo-browser)
     cp "$root/target/$triple/release/holo-browser.exe" "$stage/"
+    # Real libass 0.17.3 (DirectWrite + FreeType + HarfBuzz + FriBidi + x86_64 SIMD) for Windows.
+    if [ ! -f "$cache/libass-win64/lib/ass.lib" ]; then
+        bash "$root/tools/build-libass-windows.sh" "$cache/libass-win64"
+    fi
     # Slim LGPL FFmpeg library for Holo Manga's native holo-player backend on Windows
     # (no GPL, no bundled Java/libmpv). Built from FFmpeg 7.1.1 + static zlib + Schannel TLS.
     ff_dll=$cache/holo-ffmpeg.dll
-    if [ ! -f "$ff_dll" ] || [ "$root/tools/windows-ffmpeg/holo_ff.c" -nt "$ff_dll" ] || [ "$root/tools/windows-ffmpeg/holo_ff.h" -nt "$ff_dll" ] || [ "$root/tools/build-windows-ffmpeg.sh" -nt "$ff_dll" ]; then
+    ff_stale=0
+    if [ ! -f "$ff_dll" ] || [ "$root/tools/build-windows-ffmpeg.sh" -nt "$ff_dll" ]; then
+        ff_stale=1
+    else
+        for f in "$root"/tools/windows-ffmpeg/*; do
+            if [ -f "$f" ] && [ "$f" -nt "$ff_dll" ]; then
+                ff_stale=1
+                break
+            fi
+        done
+    fi
+    if [ "$ff_stale" -eq 1 ]; then
         bash "$root/tools/build-windows-ffmpeg.sh" "$ff_dll"
     fi
     grep -a -q -- "-Dgpl=false" "$ff_dll" || { echo "FFmpeg library isn't the LGPL build" >&2; exit 1; }

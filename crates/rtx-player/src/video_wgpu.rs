@@ -36,10 +36,19 @@ struct Params {
     max_val: f32,
     bd_shift: u32,
     sample_shift: u32,
-    pad0: u32,
-    pad1: u32,
-    pad2: u32,
+    color_space: u32,
+    color_trc: u32,
+    rotation_quad: u32,
 };
+
+fn rotate_uv(uv: vec2<f32>, rot: u32) -> vec2<f32> {
+    switch rot {
+        case 1u: { return vec2<f32>(uv.y, 1.0 - uv.x); }
+        case 2u: { return vec2<f32>(1.0 - uv.x, 1.0 - uv.y); }
+        case 3u: { return vec2<f32>(1.0 - uv.y, uv.x); }
+        default: { return uv; }
+    }
+}
 
 fn off_k0(d: i32) -> vec2<i32> {
     switch d {
@@ -87,7 +96,47 @@ fn gpu_grain(p: vec2<i32>, y: f32, seed: u32, amp: f32) -> f32 {
     return n * amp * env;
 }
 
-fn yuv_to_rgb(y_in: f32, u_in: f32, v_in: f32, full_range: u32, bt2020: u32) -> vec3<f32> {
+fn pq_to_linear(v: vec3<f32>) -> vec3<f32> {
+    let m1 = 0.1593017578125;
+    let m2 = 78.84375;
+    let c1 = 0.8359375;
+    let c2 = 18.8515625;
+    let c3 = 18.6875;
+    let vp = pow(max(v, vec3<f32>(0.0)), vec3<f32>(1.0 / m2));
+    let num = max(vp - vec3<f32>(c1), vec3<f32>(0.0));
+    let den = max(vec3<f32>(c2) - vec3<f32>(c3) * vp, vec3<f32>(1e-6));
+    return pow(num / den, vec3<f32>(1.0 / m1));
+}
+
+fn hlg_to_linear_ch(e: f32) -> f32 {
+    let a = 0.17883277;
+    let b = 0.28466892;
+    let c = 0.55991073;
+    if (e <= 0.5) {
+        return (e * e) / 3.0;
+    }
+    return (exp((e - c) / a) + b) / 12.0;
+}
+
+fn hlg_to_linear(v: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(hlg_to_linear_ch(v.x), hlg_to_linear_ch(v.y), hlg_to_linear_ch(v.z));
+}
+
+fn bt2020_to_bt709(c: vec3<f32>) -> vec3<f32> {
+    let r =  1.6604910 * c.x - 0.5876411 * c.y - 0.0728499 * c.z;
+    let g = -0.1245505 * c.x + 1.1328999 * c.y - 0.0083494 * c.z;
+    let b = -0.0181508 * c.x - 0.1005789 * c.y + 1.1187297 * c.z;
+    return max(vec3<f32>(r, g, b), vec3<f32>(0.0));
+}
+
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let cl = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    let lo = cl * 12.92;
+    let hi = 1.055 * pow(cl, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(hi, lo, cl <= vec3<f32>(0.0031308));
+}
+
+fn yuv_to_rgb(y_in: f32, u_in: f32, v_in: f32, full_range: u32, color_space: u32, color_trc: u32) -> vec3<f32> {
     var y = y_in;
     var u = u_in;
     var v = v_in;
@@ -97,20 +146,49 @@ fn yuv_to_rgb(y_in: f32, u_in: f32, v_in: f32, full_range: u32, bt2020: u32) -> 
         v = v * (255.0 / 224.0);
     }
     var rgb: vec3<f32>;
-    if (bt2020 != 0u) {
+    if (color_space == 2u) {
+        // BT.2020 NCL
         rgb = vec3<f32>(
             y + 1.4746 * v,
-            y - 0.16455 * u - 0.57135 * v,
+            y - 0.164553 * u - 0.571353 * v,
             y + 1.8814 * u
         );
+    } else if (color_space == 1u) {
+        // BT.601 (SD 480p/576p)
+        rgb = vec3<f32>(
+            y + 1.402 * v,
+            y - 0.344136 * u - 0.714136 * v,
+            y + 1.772 * u
+        );
     } else {
+        // BT.709 (HD)
         rgb = vec3<f32>(
             y + 1.5748 * v,
-            y - 0.18732 * u - 0.46812 * v,
+            y - 0.187324 * u - 0.468124 * v,
             y + 1.8556 * u
         );
     }
-    return clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    rgb = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    if (color_trc == 1u) {
+        var lin = pq_to_linear(rgb) * (10000.0 / 203.0);
+        if (color_space == 2u) {
+            lin = bt2020_to_bt709(lin);
+        }
+        let lum = max(dot(lin, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-6);
+        let mapped_lum = lum * (1.0 + lum / 25.0) / (1.0 + lum);
+        let tm = lin * (mapped_lum / lum);
+        return linear_to_srgb(tm);
+    } else if (color_trc == 2u) {
+        var lin = hlg_to_linear(rgb) * 3.0;
+        if (color_space == 2u) {
+            lin = bt2020_to_bt709(lin);
+        }
+        let lum = max(dot(lin, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-6);
+        let mapped_lum = lum * (1.0 + lum / 16.0) / (1.0 + lum);
+        let tm = lin * (mapped_lum / lum);
+        return linear_to_srgb(tm);
+    }
+    return rgb;
 }
 "#;
 
@@ -191,9 +269,10 @@ fn cdef_plane8(tex: texture_2d<f32>, pos: vec2<i32>, sz: vec2<i32>, cdef_m: vec4
 
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
-    let uv_y = in.uv * u.uv_scale_y;
-    let uv_c = in.uv * u.uv_scale_uv;
-    let yp = clamp(vec2<i32>(in.uv * vec2<f32>(u.y_size)), vec2<i32>(0, 0), u.y_size - vec2<i32>(1, 1));
+    let ruv = rotate_uv(in.uv, u.rotation_quad);
+    let uv_y = ruv * u.uv_scale_y;
+    let uv_c = ruv * u.uv_scale_uv;
+    let yp = clamp(vec2<i32>(ruv * vec2<f32>(u.y_size)), vec2<i32>(0, 0), u.y_size - vec2<i32>(1, 1));
     var y: f32;
     var cb: f32;
     var cr: f32;
@@ -224,7 +303,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     if (u.grain_amp > 0.0) {
         y = clamp(y + gpu_grain(yp, y, u.grain_seed, u.grain_amp), 0.0, 1.0);
     }
-    return vec4<f32>(yuv_to_rgb(y, cb, cr, u.full_range, u.bt2020), 1.0);
+    return vec4<f32>(yuv_to_rgb(y, cb, cr, u.full_range, u.color_space, u.color_trc), 1.0);
 }
 "#;
 
@@ -329,7 +408,8 @@ fn sample_bilinear_uv16(tex: texture_2d<u32>, uv: vec2<f32>, sz: vec2<i32>, sh: 
 
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
-    let yp = clamp(vec2<i32>(in.uv * vec2<f32>(u.y_size)), vec2<i32>(0, 0), u.y_size - vec2<i32>(1, 1));
+    let ruv = rotate_uv(in.uv, u.rotation_quad);
+    let yp = clamp(vec2<i32>(ruv * vec2<f32>(u.y_size)), vec2<i32>(0, 0), u.y_size - vec2<i32>(1, 1));
     let sh = u.sample_shift;
     var y: f32;
     var cb: f32;
@@ -340,28 +420,28 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         let muv = textureLoad(t_cdef_uv, blk, 0);
         y = select(f32(textureLoad(t_y, yp, 0).r) / u.max_val, cdef_plane16(t_y, yp, u.y_size, my), my.g != 0u || my.b != 0u);
         if (muv.g != 0u || muv.b != 0u) {
-            let uvp = clamp(vec2<i32>(in.uv * vec2<f32>(u.uv_size)), vec2<i32>(0, 0), u.uv_size - vec2<i32>(1, 1));
+            let uvp = clamp(vec2<i32>(ruv * vec2<f32>(u.uv_size)), vec2<i32>(0, 0), u.uv_size - vec2<i32>(1, 1));
             cb = cdef_plane16(t_u, uvp, u.uv_size, muv) - 0.5;
             cr = cdef_plane16(t_v, uvp, u.uv_size, muv) - 0.5;
         } else {
-            cb = sample_bilinear_u16(t_u, in.uv, u.uv_size, sh) - 0.5;
-            cr = sample_bilinear_u16(t_v, in.uv, u.uv_size, sh) - 0.5;
+            cb = sample_bilinear_u16(t_u, ruv, u.uv_size, sh) - 0.5;
+            cr = sample_bilinear_u16(t_v, ruv, u.uv_size, sh) - 0.5;
         }
     } else {
         y = f32(textureLoad(t_y, yp, 0).r >> sh) / u.max_val;
         if (u.semiplanar != 0u) {
-            let ch = sample_bilinear_uv16(t_u, in.uv, u.uv_size, sh);
+            let ch = sample_bilinear_uv16(t_u, ruv, u.uv_size, sh);
             cb = ch.x - 0.5;
             cr = ch.y - 0.5;
         } else {
-            cb = sample_bilinear_u16(t_u, in.uv, u.uv_size, sh) - 0.5;
-            cr = sample_bilinear_u16(t_v, in.uv, u.uv_size, sh) - 0.5;
+            cb = sample_bilinear_u16(t_u, ruv, u.uv_size, sh) - 0.5;
+            cr = sample_bilinear_u16(t_v, ruv, u.uv_size, sh) - 0.5;
         }
     }
     if (u.grain_amp > 0.0) {
         y = clamp(y + gpu_grain(yp, y, u.grain_seed, u.grain_amp), 0.0, 1.0);
     }
-    return vec4<f32>(yuv_to_rgb(y, cb, cr, u.full_range, u.bt2020), 1.0);
+    return vec4<f32>(yuv_to_rgb(y, cb, cr, u.full_range, u.color_space, u.color_trc), 1.0);
 }
 "#;
 
@@ -380,6 +460,33 @@ fn vs(@builtin(vertex_index) vi: u32) -> VsOut {
     var out: VsOut;
     out.pos = vec4<f32>(c.x * 2.0 - 1.0, 1.0 - c.y * 2.0, 0.0, 1.0);
     out.uv = c;
+    return out;
+}
+
+@vertex
+fn vs_rot90(@builtin(vertex_index) vi: u32) -> VsOut {
+    let c = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
+    var out: VsOut;
+    out.pos = vec4<f32>(c.x * 2.0 - 1.0, 1.0 - c.y * 2.0, 0.0, 1.0);
+    out.uv = vec2<f32>(c.y, 1.0 - c.x);
+    return out;
+}
+
+@vertex
+fn vs_rot180(@builtin(vertex_index) vi: u32) -> VsOut {
+    let c = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
+    var out: VsOut;
+    out.pos = vec4<f32>(c.x * 2.0 - 1.0, 1.0 - c.y * 2.0, 0.0, 1.0);
+    out.uv = vec2<f32>(1.0 - c.x, 1.0 - c.y);
+    return out;
+}
+
+@vertex
+fn vs_rot270(@builtin(vertex_index) vi: u32) -> VsOut {
+    let c = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
+    var out: VsOut;
+    out.pos = vec4<f32>(c.x * 2.0 - 1.0, 1.0 - c.y * 2.0, 0.0, 1.0);
+    out.uv = vec2<f32>(1.0 - c.y, c.x);
     return out;
 }
 
@@ -430,9 +537,9 @@ struct UniformData {
     max_val: f32,
     bd_shift: u32,
     sample_shift: u32,
-    pad0: u32,
-    pad1: u32,
-    pad2: u32,
+    color_space: u32,
+    color_trc: u32,
+    rotation_quad: u32,
 }
 
 impl UniformData {
@@ -455,9 +562,9 @@ impl UniformData {
             self.max_val.to_le_bytes(),
             self.bd_shift.to_le_bytes(),
             self.sample_shift.to_le_bytes(),
-            self.pad0.to_le_bytes(),
-            self.pad1.to_le_bytes(),
-            self.pad2.to_le_bytes(),
+            self.color_space.to_le_bytes(),
+            self.color_trc.to_le_bytes(),
+            self.rotation_quad.to_le_bytes(),
         ];
         let mut out = [0u8; 80];
         for (i, w) in words.into_iter().enumerate() {
@@ -535,7 +642,7 @@ impl OutputRing {
         let h = h.max(1);
         if self.textures.is_empty() || (self.w, self.h) != (w, h) {
             self.textures.clear();
-            for _ in 0..3 {
+            for _ in 0..4 {
                 let tex = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("video-out-ring"),
                     size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -575,7 +682,7 @@ pub struct VideoWgpu {
     tex_bgl: wgpu::BindGroupLayout,
     yuv8_pipe: wgpu::RenderPipeline,
     yuv10_pipe: wgpu::RenderPipeline,
-    rgba_opaque_pipe: wgpu::RenderPipeline,
+    rgba_opaque_pipes: [wgpu::RenderPipeline; 4],
     sub_pipe: wgpu::RenderPipeline,
 
     // Persistent plane textures (reallocated only when dimensions/format change).
@@ -588,6 +695,8 @@ pub struct VideoWgpu {
     cdef_y: Option<TexSlot>,
     cdef_uv: Option<TexSlot>,
     sub_tex: Option<TexSlot>,
+    sub_visible: bool,
+    rotation_quad: u32,
 
     // Fallback 1x1 dummy views so semi-planar paths always bind valid unused slots.
     dummy_f8: TexSlot,
@@ -602,11 +711,12 @@ pub struct VideoWgpu {
     uniform_state: UniformData,
 }
 
-fn pipeline_for(
+fn pipeline_for_vs(
     device: &wgpu::Device,
     label: &str,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
+    vs_entry: &str,
     blend: Option<wgpu::BlendState>,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -614,7 +724,7 @@ fn pipeline_for(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some("vs"),
+            entry_point: Some(vs_entry),
             buffers: &[],
             compilation_options: Default::default(),
         },
@@ -757,10 +867,15 @@ impl VideoWgpu {
             immediate_size: 0,
         });
 
-        let yuv8_pipe = pipeline_for(&device, "yuv8-pipe", &yuv8_pl, &yuv8_mod, None);
-        let yuv10_pipe = pipeline_for(&device, "yuv10-pipe", &yuv10_pl, &yuv10_mod, None);
-        let rgba_opaque_pipe = pipeline_for(&device, "rgba-opaque-pipe", &tex_pl, &rgba_mod, None);
-        let sub_pipe = pipeline_for(&device, "sub-pipe", &tex_pl, &sub_mod, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING));
+        let yuv8_pipe = pipeline_for_vs(&device, "yuv8-pipe", &yuv8_pl, &yuv8_mod, "vs", None);
+        let yuv10_pipe = pipeline_for_vs(&device, "yuv10-pipe", &yuv10_pl, &yuv10_mod, "vs", None);
+        let rgba_opaque_pipes = [
+            pipeline_for_vs(&device, "rgba-opaque-0", &tex_pl, &rgba_mod, "vs", None),
+            pipeline_for_vs(&device, "rgba-opaque-90", &tex_pl, &rgba_mod, "vs_rot90", None),
+            pipeline_for_vs(&device, "rgba-opaque-180", &tex_pl, &rgba_mod, "vs_rot180", None),
+            pipeline_for_vs(&device, "rgba-opaque-270", &tex_pl, &rgba_mod, "vs_rot270", None),
+        ];
+        let sub_pipe = pipeline_for_vs(&device, "sub-pipe", &tex_pl, &sub_mod, "vs", Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING));
 
         let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
         let dummy_f8 = TexSlot::new(&device, "dummy-f8", 1, 1, wgpu::TextureFormat::R8Unorm, usage);
@@ -776,7 +891,7 @@ impl VideoWgpu {
             tex_bgl,
             yuv8_pipe,
             yuv10_pipe,
-            rgba_opaque_pipe,
+            rgba_opaque_pipes,
             sub_pipe,
             y8: None,
             u8: None,
@@ -787,6 +902,8 @@ impl VideoWgpu {
             cdef_y: None,
             cdef_uv: None,
             sub_tex: None,
+            sub_visible: false,
+            rotation_quad: 0,
             dummy_f8,
             dummy_u16,
             dummy_cdef,
@@ -806,11 +923,21 @@ impl VideoWgpu {
                 max_val: 1023.0,
                 bd_shift: 2,
                 sample_shift: 0,
-                pad0: 0,
-                pad1: 0,
-                pad2: 0,
+                color_space: 0,
+                color_trc: 0,
+                rotation_quad: 0,
             },
         }
+    }
+
+    pub fn set_rotation_deg(&mut self, deg: u16) {
+        self.rotation_quad = match (deg % 360) / 90 {
+            1 => 1,
+            2 => 2,
+            3 => 3,
+            _ => 0,
+        };
+        self.uniform_state.rotation_quad = self.rotation_quad;
     }
 
     pub fn upload_av1(&mut self, f: &Av1Frame) {
@@ -835,13 +962,15 @@ impl VideoWgpu {
             0u32
         };
 
+        let cs = if f.is_bt2020() { 2 } else { 0 };
         self.upload_planes(
             w,
             h,
             uv_w,
             uv_h,
             bpc,
-            f.is_bt2020(),
+            cs,
+            0,
             f.is_full_range(),
             false,
             y_stride_px,
@@ -864,7 +993,8 @@ impl VideoWgpu {
         uv_w: u32,
         uv_h: u32,
         bpc: u8,
-        bt2020: bool,
+        color_space: u8,
+        color_trc: u8,
         full_range: bool,
         y_stride_px: i32,
         uv_stride_px: i32,
@@ -873,7 +1003,7 @@ impl VideoWgpu {
         v: &[u8],
     ) {
         self.upload_planes(
-            w, h, uv_w, uv_h, bpc, bt2020, full_range, false, y_stride_px, uv_stride_px, y, u, v, 0, 0, 0, 0.0,
+            w, h, uv_w, uv_h, bpc, color_space, color_trc, full_range, false, y_stride_px, uv_stride_px, y, u, v, 0, 0, 0, 0.0,
         );
     }
 
@@ -885,7 +1015,8 @@ impl VideoWgpu {
         uv_w: u32,
         uv_h: u32,
         bpc: u8,
-        bt2020: bool,
+        color_space: u8,
+        color_trc: u8,
         full_range: bool,
         y_stride_px: i32,
         uv_stride_px: i32,
@@ -894,7 +1025,7 @@ impl VideoWgpu {
     ) {
         let sample_shift = if bpc > 8 { 6 } else { 0 };
         self.upload_planes(
-            w, h, uv_w, uv_h, bpc, bt2020, full_range, true, y_stride_px, uv_stride_px, y, uv, &[], sample_shift, 0, 0, 0.0,
+            w, h, uv_w, uv_h, bpc, color_space, color_trc, full_range, true, y_stride_px, uv_stride_px, y, uv, &[], sample_shift, 0, 0, 0.0,
         );
     }
 
@@ -906,7 +1037,8 @@ impl VideoWgpu {
         uv_w: u32,
         uv_h: u32,
         bpc: u8,
-        bt2020: bool,
+        color_space: u8,
+        color_trc: u8,
         full_range: bool,
         semiplanar: bool,
         y_stride_px: i32,
@@ -954,15 +1086,15 @@ impl VideoWgpu {
                 apply_cdef,
                 grain_seed,
                 grain_amp,
-                bt2020: u32::from(bt2020),
+                bt2020: u32::from(color_space == 2),
                 full_range: u32::from(full_range),
                 semiplanar: u32::from(semiplanar),
                 max_val,
                 bd_shift,
                 sample_shift,
-                pad0: 0,
-                pad1: 0,
-                pad2: 0,
+                color_space: u32::from(color_space),
+                color_trc: u32::from(color_trc),
+                rotation_quad: self.rotation_quad,
             };
         } else {
             let y_bpr = ys_px;
@@ -990,15 +1122,15 @@ impl VideoWgpu {
                 apply_cdef,
                 grain_seed,
                 grain_amp,
-                bt2020: u32::from(bt2020),
+                bt2020: u32::from(color_space == 2),
                 full_range: u32::from(full_range),
                 semiplanar: u32::from(semiplanar),
                 max_val: 255.0,
                 bd_shift: 0,
                 sample_shift: 0,
-                pad0: 0,
-                pad1: 0,
-                pad2: 0,
+                color_space: u32::from(color_space),
+                color_trc: u32::from(color_trc),
+                rotation_quad: self.rotation_quad,
             };
         }
     }
@@ -1082,6 +1214,16 @@ impl VideoWgpu {
     }
 
     pub fn draw_rgba_tex(&self, encoder: &mut wgpu::CommandEncoder, src_view: &wgpu::TextureView, dst_view: &wgpu::TextureView) {
+        self.draw_rgba_tex_rotated(encoder, src_view, dst_view, 0);
+    }
+
+    pub fn draw_rgba_tex_rotated(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        src_view: &wgpu::TextureView,
+        dst_view: &wgpu::TextureView,
+        rotation_quad: u32,
+    ) {
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rgba-opaque-bg"),
             layout: &self.tex_bgl,
@@ -1106,28 +1248,30 @@ impl VideoWgpu {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        rp.set_pipeline(&self.rgba_opaque_pipe);
+        rp.set_pipeline(&self.rgba_opaque_pipes[(rotation_quad & 3) as usize]);
         rp.set_bind_group(0, &bg, &[]);
         rp.draw(0..3, 0..1);
     }
 
     pub fn upload_subtitle(&mut self, w: u32, h: u32, rgba: &[u8]) {
         if w == 0 || h == 0 {
+            self.sub_visible = false;
             return;
         }
         let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
         let tex = TexSlot::ensure(&mut self.sub_tex, &self.device, "video-sub", w, h, wgpu::TextureFormat::Rgba8Unorm, usage);
         Self::write_2d(&self.queue, tex, rgba, w, h, w * 4, w * 4);
+        self.sub_visible = true;
     }
 
     pub fn clear_subtitle(&mut self) {
-        if let Some(s) = &self.sub_tex {
-            let zeros = vec![0u8; (s.w * s.h * 4) as usize];
-            Self::write_2d(&self.queue, &s.tex, &zeros, s.w, s.h, s.w * 4, s.w * 4);
-        }
+        self.sub_visible = false;
     }
 
     pub fn draw_subtitle(&self, encoder: &mut wgpu::CommandEncoder, dst_view: &wgpu::TextureView) {
+        if !self.sub_visible {
+            return;
+        }
         let Some(sub) = self.sub_tex.as_ref() else { return };
         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sub-bg"),

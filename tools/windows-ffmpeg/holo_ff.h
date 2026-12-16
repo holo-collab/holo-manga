@@ -20,12 +20,21 @@ extern "C" {
 #define HOLO_FF_EVENT_SUB_PKT    4
 #define HOLO_FF_EVENT_EOF        5
 #define HOLO_FF_EVENT_VIDEO_D3D11 6
+#define HOLO_FF_EVENT_SUB_BITMAP  7
 
 #define HOLO_FF_TRACK_AUDIO 0
 #define HOLO_FF_TRACK_SUB   1
 
 #define HOLO_FF_PIX_PLANAR     0
 #define HOLO_FF_PIX_SEMIPLANAR 1
+
+#define HOLO_FF_CS_BT709  0
+#define HOLO_FF_CS_BT601  1
+#define HOLO_FF_CS_BT2020 2
+
+#define HOLO_FF_TRC_SDR 0
+#define HOLO_FF_TRC_PQ  1
+#define HOLO_FF_TRC_HLG 2
 
 typedef struct HoloFf HoloFf;
 typedef struct HoloD3D11Blitter HoloD3D11Blitter;
@@ -42,7 +51,9 @@ typedef struct {
     int32_t selected_audio_id;
     int32_t selected_sub_id;
     int32_t hwaccel;
-    int32_t pad0;
+    int32_t rotation_deg;
+    int32_t sar_num;
+    int32_t sar_den;
     char video_codec[32];
 } HoloFfInfo;
 
@@ -50,6 +61,7 @@ typedef struct {
     int32_t id;
     int32_t is_default;
     int32_t is_ass;
+    int32_t is_bitmap;
     int32_t extradata_len;
     const uint8_t* extradata;
     char lang[16];
@@ -69,6 +81,8 @@ typedef struct {
     int32_t bpc;
     int32_t bt2020;
     int32_t full_range;
+    int32_t color_space;
+    int32_t color_trc;
     int32_t y_stride_px;
     int32_t uv_stride_px;
     int32_t pixel_fmt;
@@ -79,6 +93,10 @@ typedef struct {
     int32_t data_len;
     int32_t audio_frames;
     int32_t is_ass;
+    int32_t sub_x;
+    int32_t sub_y;
+    int32_t sub_canvas_w;
+    int32_t sub_canvas_h;
     int32_t pad1;
     void* hw_frame;
 } HoloFfEvent;
@@ -107,6 +125,7 @@ HOLO_FF_API int holo_ff_d3d11_blitter_blit(HoloD3D11Blitter* b, void* hw_frame,
                                            void** out_device, void** out_tex,
                                            int* out_w, int* out_h);
 HOLO_FF_API void* holo_ff_d3d11_blitter_shared_handle(HoloD3D11Blitter* b);
+HOLO_FF_API uint64_t holo_ff_d3d11_blitter_shared_handle_gen(HoloD3D11Blitter* b);
 
 #ifdef __cplusplus
 }

@@ -49,4 +49,3 @@ opt-level = 2
 [patch."https://github.com/holo-collab/holo-player"]
 holo-media = { path = "/home/debian/hp-wt-desktop/crates/holo-media" }
 holo-video-gl = { path = "/home/debian/hp-wt-desktop/crates/holo-video-gl" }
-holo-av1 = { path = "/home/debian/hp-wt-desktop/crates/holo-av1" }

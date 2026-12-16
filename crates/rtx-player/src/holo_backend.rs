@@ -11,6 +11,7 @@ use crate::ff::{
     BufferPool, FfAbortHandle, FfAttachment, FfD3D11Blitter, FfEvent, FfHwFrame, FfInfo, FfLibrary, FfStream, FfTrack, HOLO_FF_TRACK_AUDIO,
     HOLO_FF_TRACK_SUB,
 };
+use crate::libass_win::BitmapSubCue;
 use crate::wasapi::{AudioClock, AudioOutput};
 use crate::wgl_dx::{WglDxInterop, WglDxProcs};
 use glow::HasContext;
@@ -21,7 +22,7 @@ use holo_video_gl::anime4k::{Anime4k, Source};
 use holo_video_gl::smooth::Smooth;
 use holo_video_gl::video_pass::VideoPass;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -36,21 +37,42 @@ pub(crate) struct ParsedOpts {
     pub headers_crlf: String,
     pub audio_files: Vec<String>,
     pub subs_on: bool,
+    pub sub_scale_pct: u32,
+    pub sub_delay_ms: i64,
     pub anime4k: bool,
     pub smooth: bool,
+    pub display_fps: Option<f64>,
 }
 
 pub(crate) fn parse_opts(set: &[(String, String)], lists: &[(String, String, String)], rtx_frames: u32) -> ParsedOpts {
     let mut user_agent = String::new();
     let mut referer = String::new();
     let mut subs_on = true;
+    let mut sub_scale_pct = 100u32;
+    let mut sub_delay_ms = 0i64;
     let mut smooth = false;
+    let mut display_fps = None;
     for (k, v) in set {
         match k.as_str() {
             "user-agent" => user_agent = v.clone(),
             "referrer" => referer = v.clone(),
             "sid" if v == "no" => subs_on = false,
+            "sub-scale" => {
+                if let Ok(f) = v.parse::<f64>() {
+                    sub_scale_pct = (f * 100.0).round().clamp(25.0, 400.0) as u32;
+                }
+            }
+            "sub-delay" => {
+                if let Ok(s) = v.parse::<f64>() {
+                    sub_delay_ms = (s * 1000.0).round() as i64;
+                }
+            }
             "interpolation" => smooth = v == "yes",
+            "display-fps-override" => {
+                if let Ok(f) = v.parse::<f64>() && f > 1.0 && f <= 480.0 {
+                    display_fps = Some(f);
+                }
+            }
             _ => {}
         }
     }
@@ -94,8 +116,11 @@ pub(crate) fn parse_opts(set: &[(String, String)], lists: &[(String, String, Str
         headers_crlf,
         audio_files,
         subs_on,
+        sub_scale_pct,
+        sub_delay_ms,
         anime4k,
         smooth: smooth && rtx_frames == 0,
+        display_fps,
     }
 }
 
@@ -130,6 +155,8 @@ pub enum DecodedVideo {
         bpc: u8,
         bt2020: bool,
         full_range: bool,
+        color_space: u8,
+        color_trc: u8,
         semiplanar: bool,
         y_stride_px: i32,
         uv_stride_px: i32,
@@ -265,6 +292,7 @@ pub(crate) struct DemuxPipe {
     pub(crate) queue: Mutex<SharedQueue>,
     pub(crate) cv: Condvar,
     pub(crate) stop: AtomicBool,
+    pub(crate) video_gen: AtomicU64,
     pub(crate) aborts: Mutex<(Option<FfAbortHandle>, Option<FfAbortHandle>)>,
 }
 
@@ -278,6 +306,7 @@ impl DemuxPipe {
             }),
             cv: Condvar::new(),
             stop: AtomicBool::new(false),
+            video_gen: AtomicU64::new(1),
             aborts: Mutex::new((None, None)),
         })
     }
@@ -307,8 +336,8 @@ impl DemuxPipe {
 }
 
 pub(crate) enum DemuxCmd {
-    Seek(i64),
-    SelectAudio(Option<i32>, i64),
+    Seek(i64, u64),
+    SelectAudio(Option<i32>, i64, u64),
 }
 
 pub(crate) enum DemuxMeta {
@@ -327,6 +356,14 @@ pub(crate) struct SubStore {
     pub(crate) docs: HashMap<i32, SubtitleDoc>,
     pub(crate) seen: HashSet<(i32, i64, u64)>,
     pub(crate) ext: Option<SubtitleDoc>,
+    pub(crate) ext_raw: Option<(u64, String)>,
+    pub(crate) ext_gen: u64,
+    pub(crate) raw_headers: HashMap<i32, Vec<u8>>,
+    pub(crate) raw_chunks: HashMap<i32, Vec<(i64, i64, bool, Vec<u8>)>>,
+    pub(crate) bitmaps: HashMap<i32, Vec<BitmapSubCue>>,
+    pub(crate) is_bitmap_track: HashSet<i32>,
+    pub(crate) raw_gen: u64,
+    pub(crate) read_order_seq: u64,
 }
 
 impl SubStore {
@@ -335,24 +372,62 @@ impl SubStore {
             docs: HashMap::new(),
             seen: HashSet::new(),
             ext: None,
+            ext_raw: None,
+            ext_gen: 0,
+            raw_headers: HashMap::new(),
+            raw_chunks: HashMap::new(),
+            bitmaps: HashMap::new(),
+            is_bitmap_track: HashSet::new(),
+            raw_gen: 0,
+            read_order_seq: 0,
         }))
+    }
+
+    pub(crate) fn set_ext(&mut self, txt: Option<String>) {
+        self.ext_gen = self.ext_gen.wrapping_add(1).max(1);
+        match txt {
+            Some(s) => {
+                self.ext = Some(SubtitleDoc::parse_auto(&s));
+                self.ext_raw = Some((self.ext_gen, s));
+            }
+            None => {
+                self.ext = None;
+                self.ext_raw = None;
+            }
+        }
+        self.raw_gen = self.raw_gen.wrapping_add(1);
     }
 
     fn init_tracks(&mut self, tracks: &[FfTrack]) {
         self.docs.clear();
         self.seen.clear();
+        self.raw_headers.clear();
+        self.raw_chunks.clear();
+        self.bitmaps.clear();
+        self.is_bitmap_track.clear();
         for t in tracks {
-            let doc = if t.is_ass && !t.extradata.is_empty() {
-                let hdr = String::from_utf8_lossy(&t.extradata);
-                SubtitleDoc::parse_ass(&hdr)
+            if t.is_bitmap {
+                self.is_bitmap_track.insert(t.id);
+                self.bitmaps.insert(t.id, Vec::new());
             } else {
-                SubtitleDoc::default()
-            };
-            self.docs.insert(t.id, doc);
+                let doc = if t.is_ass && !t.extradata.is_empty() {
+                    let hdr = String::from_utf8_lossy(&t.extradata);
+                    SubtitleDoc::parse_ass(&hdr)
+                } else {
+                    SubtitleDoc::default()
+                };
+                self.docs.insert(t.id, doc);
+                self.raw_headers.insert(t.id, t.extradata.clone());
+                self.raw_chunks.insert(t.id, Vec::new());
+            }
         }
+        self.raw_gen = self.raw_gen.wrapping_add(1);
     }
 
     fn push_pkt(&mut self, track_id: i32, pts_ms: i64, dur_ms: i64, is_ass: bool, data: &[u8]) {
+        if self.is_bitmap_track.contains(&track_id) {
+            return;
+        }
         let mut h = 0xcbf29ce484222325u64;
         for &b in data {
             h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
@@ -360,26 +435,54 @@ impl SubStore {
         if !self.seen.insert((track_id, pts_ms, h)) {
             return;
         }
-        let doc = self.docs.entry(track_id).or_default();
-        let text = String::from_utf8_lossy(data);
-        let end_ms = pts_ms + dur_ms.max(400);
-        if is_ass {
-            let trimmed = text.trim_start();
+        // Keep exact duration for frame-tracked ASS signs (no 400ms ghosting clamp!).
+        let chunk_dur = if dur_ms > 0 { dur_ms } else if is_ass { 42 } else { 3000 };
+        let chunk_bytes = if is_ass {
+            let s = String::from_utf8_lossy(data);
+            let trimmed = s.trim_start();
             if let Some(rest) = trimmed.strip_prefix("Dialogue:") {
-                // Convert Dialogue line payload (`Layer,Start,End,Style,...`) to MKV ASS packet format.
                 let mut fields = rest.splitn(4, ',');
                 let layer = fields.next().unwrap_or("0").trim();
                 let _s = fields.next();
                 let _e = fields.next();
                 let tail = fields.next().unwrap_or("");
-                let mkv_payload = format!("0,{layer},{tail}");
-                doc.push_mkv_ass_packet(pts_ms, end_ms, &mkv_payload);
+                self.read_order_seq = self.read_order_seq.wrapping_add(1);
+                format!("{},{layer},{tail}", self.read_order_seq).into_bytes()
             } else {
-                doc.push_mkv_ass_packet(pts_ms, end_ms, trimmed);
+                data.to_vec()
             }
+        } else {
+            data.to_vec()
+        };
+        self.raw_chunks
+            .entry(track_id)
+            .or_default()
+            .push((pts_ms, chunk_dur, is_ass, chunk_bytes.clone()));
+        self.raw_gen = self.raw_gen.wrapping_add(1);
+
+        let doc = self.docs.entry(track_id).or_default();
+        let text = String::from_utf8_lossy(&chunk_bytes);
+        let end_ms = pts_ms + chunk_dur;
+        if is_ass {
+            doc.push_mkv_ass_packet(pts_ms, end_ms, &text);
         } else {
             doc.push_plain_cue(pts_ms, end_ms, &text);
         }
+    }
+
+    fn push_bitmap(&mut self, track_id: i32, cue: BitmapSubCue) {
+        let list = self.bitmaps.entry(track_id).or_default();
+        // PGS clear display sets cap the previous cue's end_ms at `cue.start_ms`.
+        if let Some(prev) = list.last_mut() && prev.end_ms > cue.start_ms {
+            prev.end_ms = cue.start_ms;
+        }
+        if !cue.rgba.is_empty() {
+            if list.len() > 256 {
+                list.drain(0..64);
+            }
+            list.push(cue);
+        }
+        self.raw_gen = self.raw_gen.wrapping_add(1);
     }
 }
 
@@ -610,19 +713,20 @@ pub(crate) fn run(
                     }
                     Ctl::Seek(ms) => {
                         let target = ms.max(0);
+                        let sgen = clock.clear(target);
                         {
                             let mut q = pipe.queue.lock().unwrap();
+                            pipe.video_gen.store(sgen, Ordering::Release);
                             drain_to_pool(&mut q, &pool);
                             q.eof = false;
                         }
                         pipe.cv.notify_all();
-                        clock.clear(target);
                         if let Some(sm) = smooth.as_mut() {
                             sm.reset();
                         }
                         buffering = true;
                         clock.set_buffering(true);
-                        let _ = cmd_tx.send(DemuxCmd::Seek(target));
+                        let _ = cmd_tx.send(DemuxCmd::Seek(target, sgen));
                     }
                     Ctl::Speed(s) => {
                         speed = s.clamp(0.25, 4.0);
@@ -635,15 +739,17 @@ pub(crate) fn run(
                         match wish {
                             Some(path) => match std::fs::read_to_string(&path) {
                                 Ok(txt) => {
-                                    subs_store.lock().unwrap().ext = Some(SubtitleDoc::parse_auto(&txt));
+                                    subs_store.lock().unwrap().set_ext(Some(txt));
                                     has_ext_sub = true;
                                     parsed.subs_on = true;
                                 }
                                 Err(e) => note(Note::Said(format!("couldn't read subtitle {}: {e}", path.display()))),
                             },
                             None => {
-                                subs_store.lock().unwrap().ext = None;
+                                subs_store.lock().unwrap().set_ext(None);
                                 has_ext_sub = false;
+                                parsed.subs_on = false;
+                                selected_sub_id = 0;
                             }
                         }
                         needs_redraw = true;
@@ -672,8 +778,8 @@ pub(crate) fn run(
                         selected_audio_id = aid.unwrap_or(0);
                         has_audio_stream = aid.is_some();
                         clock.set_has_audio(has_audio_stream);
-                        clock.clear(pos);
-                        let _ = cmd_tx.send(DemuxCmd::SelectAudio(aid, pos));
+                        let sgen = clock.clear(pos);
+                        let _ = cmd_tx.send(DemuxCmd::SelectAudio(aid, pos, sgen));
                         let list = build_track_list(
                             &internal_audio_tracks,
                             &parsed.audio_files,
@@ -1221,13 +1327,13 @@ pub(crate) fn run(
                                 q.eof = false;
                             }
                             pipe.cv.notify_all();
-                            clock.clear(target);
+                            let sgen = clock.clear(target);
                             if let Some(sm) = smooth.as_mut() {
                                 sm.reset();
                             }
                             buffering = true;
                             clock.set_buffering(true);
-                            let _ = cmd_tx.send(DemuxCmd::Seek(target));
+                            let _ = cmd_tx.send(DemuxCmd::Seek(target, sgen));
                         }
                         other => {
                             // Uncommon Ctl while waking: handle via self-loop by forwarding through a tiny helper next or handling inline
@@ -1387,17 +1493,18 @@ pub(crate) fn demux_main(
     });
 
     enum ExtAudioCmd {
-        Attach(FfStream, i64),
-        Seek(i64),
-        Switch(String, i64, i32, Sender<DemuxMeta>),
+        Attach(FfStream, i64, u64),
+        Seek(i64, u64),
+        Switch(String, i64, i32, u64, Sender<DemuxMeta>),
         Detach,
         Stop,
     }
 
+    let initial_gen = clock.generation();
     let ext_eof_flag = Arc::new(AtomicBool::new(false));
     let (ext_tx, ext_rx) = channel::<ExtAudioCmd>();
     if let Some(es) = initial_ext_audio.take() {
-        let _ = ext_tx.send(ExtAudioCmd::Attach(es, start_ms));
+        let _ = ext_tx.send(ExtAudioCmd::Attach(es, start_ms, initial_gen));
     }
     let ext_audio_thread = if !audio_files.is_empty() {
         let e_lib = lib.clone();
@@ -1412,16 +1519,24 @@ pub(crate) fn demux_main(
             .spawn(move || {
                 let mut stream: Option<FfStream> = None;
                 let mut eof = false;
+                let mut active_gen: u64 = initial_gen;
                 let mut discard_until: Option<i64> = if start_ms > 50 { Some(start_ms) } else { None };
-                let handle_cmd = |cmd: ExtAudioCmd, stream: &mut Option<FfStream>, eof: &mut bool, discard_until: &mut Option<i64>| -> bool {
+                let handle_cmd = |cmd: ExtAudioCmd,
+                                  stream: &mut Option<FfStream>,
+                                  eof: &mut bool,
+                                  active_gen: &mut u64,
+                                  discard_until: &mut Option<i64>|
+                 -> bool {
                     match cmd {
-                        ExtAudioCmd::Attach(es, ms) => {
+                        ExtAudioCmd::Attach(es, ms, sgen) => {
                             *stream = Some(es);
                             *eof = false;
+                            *active_gen = sgen;
                             e_eof.store(false, Ordering::Release);
                             *discard_until = if ms > 50 { Some(ms) } else { None };
                         }
-                        ExtAudioCmd::Seek(target_ms) => {
+                        ExtAudioCmd::Seek(target_ms, sgen) => {
+                            *active_gen = sgen;
                             *discard_until = Some(target_ms);
                             if let Some(es) = stream.as_ref() {
                                 let _ = es.seek(target_ms);
@@ -1429,9 +1544,10 @@ pub(crate) fn demux_main(
                                 e_eof.store(false, Ordering::Release);
                             }
                         }
-                        ExtAudioCmd::Switch(ext_url, cur_pos_ms, ext_id, m_tx) => {
+                        ExtAudioCmd::Switch(ext_url, cur_pos_ms, ext_id, sgen, m_tx) => {
                             *stream = None;
                             *eof = false;
+                            *active_gen = sgen;
                             e_eof.store(false, Ordering::Release);
                             e_pipe.set_external_abort(None);
                             *discard_until = Some(cur_pos_ms);
@@ -1463,7 +1579,7 @@ pub(crate) fn demux_main(
                     }
                     let mut stop = false;
                     while let Ok(cmd) = ext_rx.try_recv() {
-                        if handle_cmd(cmd, &mut stream, &mut eof, &mut discard_until) {
+                        if handle_cmd(cmd, &mut stream, &mut eof, &mut active_gen, &mut discard_until) {
                             stop = true;
                             break;
                         }
@@ -1473,7 +1589,7 @@ pub(crate) fn demux_main(
                     }
                     if stream.is_none() || eof || e_clock.queued_ms() >= MAX_AUDIO_QUEUE_MS {
                         if let Ok(cmd) = ext_rx.recv_timeout(Duration::from_millis(16)) {
-                            if handle_cmd(cmd, &mut stream, &mut eof, &mut discard_until) {
+                            if handle_cmd(cmd, &mut stream, &mut eof, &mut active_gen, &mut discard_until) {
                                 break;
                             }
                         }
@@ -1483,7 +1599,7 @@ pub(crate) fn demux_main(
                         match es.read_event() {
                             Ok(crate::ff::FfEvent::AudioPcm { pts_ms, samples }) => {
                                 if discard_until.is_none_or(|t| pts_ms + 40 >= t) {
-                                    e_clock.push(pts_ms, samples);
+                                    let _ = e_clock.push_gen(active_gen, pts_ms, samples);
                                     e_pipe.cv.notify_all();
                                 }
                             }
@@ -1518,6 +1634,7 @@ pub(crate) fn demux_main(
     let mut seek_discard_until: Option<i64> = if start_ms > 50 { Some(start_ms) } else { None };
     let mut pre_seek_frame: Option<DecodedVideo> = None;
     let mut last_video_pts = start_ms;
+    let mut active_gen = initial_gen;
 
     #[allow(clippy::too_many_arguments)]
     let apply_demux_cmd = |cmd: DemuxCmd,
@@ -1534,12 +1651,15 @@ pub(crate) fn demux_main(
                            selected_audio: &mut i32,
                            seek_discard_until: &mut Option<i64>,
                            pre_seek_frame: &mut Option<DecodedVideo>,
-                           last_video_pts: &mut i64| {
+                           last_video_pts: &mut i64,
+                           active_gen: &mut u64| {
         match cmd {
-            DemuxCmd::Seek(target_ms) => {
+            DemuxCmd::Seek(target_ms, sgen) => {
+                *active_gen = sgen;
+                pipe.queue.lock().unwrap().eof = false;
                 if *has_ext_audio {
                     ext_eof_flag.store(false, Ordering::Release);
-                    let _ = ext_tx.send(ExtAudioCmd::Seek(target_ms));
+                    let _ = ext_tx.send(ExtAudioCmd::Seek(target_ms, sgen));
                 }
                 if let Err(e) = ff.seek(target_ms) {
                     log::warn!("seek error: {e}");
@@ -1553,7 +1673,9 @@ pub(crate) fn demux_main(
                 }
                 *last_video_pts = target_ms;
             }
-            DemuxCmd::SelectAudio(opt_id, cur_pos_ms) => {
+            DemuxCmd::SelectAudio(opt_id, cur_pos_ms, sgen) => {
+                *active_gen = sgen;
+                pipe.queue.lock().unwrap().eof = false;
                 *has_ext_audio = false;
                 ext_eof_flag.store(false, Ordering::Release);
                 match opt_id {
@@ -1585,7 +1707,7 @@ pub(crate) fn demux_main(
                         if let Some(ext_url) = audio_files.get(idx) {
                             *has_ext_audio = true;
                             *selected_audio = ext_id;
-                            let _ = ext_tx.send(ExtAudioCmd::Switch(ext_url.clone(), cur_pos_ms, ext_id, meta_tx.clone()));
+                            let _ = ext_tx.send(ExtAudioCmd::Switch(ext_url.clone(), cur_pos_ms, ext_id, sgen, meta_tx.clone()));
                         } else {
                             let _ = ext_tx.send(ExtAudioCmd::Detach);
                             *selected_audio = 0;
@@ -1615,6 +1737,7 @@ pub(crate) fn demux_main(
                 &mut seek_discard_until,
                 &mut pre_seek_frame,
                 &mut last_video_pts,
+                &mut active_gen,
             );
         }
 
@@ -1655,6 +1778,7 @@ pub(crate) fn demux_main(
                         &mut seek_discard_until,
                         &mut pre_seek_frame,
                         &mut last_video_pts,
+                        &mut active_gen,
                     );
                     break;
                 }
@@ -1685,6 +1809,8 @@ pub(crate) fn demux_main(
                 bpc,
                 bt2020,
                 full_range,
+                color_space,
+                color_trc,
                 semiplanar,
                 y_stride_px,
                 uv_stride_px,
@@ -1702,6 +1828,8 @@ pub(crate) fn demux_main(
                     bpc,
                     bt2020,
                     full_range,
+                    color_space,
+                    color_trc,
                     semiplanar,
                     y_stride_px,
                     uv_stride_px,
@@ -1709,7 +1837,7 @@ pub(crate) fn demux_main(
                     u,
                     v,
                 };
-                push_decoded_frame(&pipe, &pool, frame, &mut seek_discard_until, &mut pre_seek_frame);
+                push_decoded_frame(&pipe, &pool, frame, active_gen, &mut seek_discard_until, &mut pre_seek_frame);
             }
             Ok(crate::ff::FfEvent::VideoD3D11 {
                 pts_ms,
@@ -1729,7 +1857,7 @@ pub(crate) fn demux_main(
                     full_range,
                     frame,
                 };
-                push_decoded_frame(&pipe, &pool, d3d_frame, &mut seek_discard_until, &mut pre_seek_frame);
+                push_decoded_frame(&pipe, &pool, d3d_frame, active_gen, &mut seek_discard_until, &mut pre_seek_frame);
             }
             Ok(crate::ff::FfEvent::VideoAv1 { pts_ms, data }) => {
                 last_video_pts = pts_ms;
@@ -1749,13 +1877,13 @@ pub(crate) fn demux_main(
                     dec.decode_packet(&data, pts_ms * 1000, &mut av1_out);
                     for f in av1_out.drain(..) {
                         let f_pts = f.pts_us() / 1000;
-                        push_decoded_frame(&pipe, &pool, DecodedVideo::Av1 { pts_ms: f_pts, frame: f }, &mut seek_discard_until, &mut pre_seek_frame);
+                        push_decoded_frame(&pipe, &pool, DecodedVideo::Av1 { pts_ms: f_pts, frame: f }, active_gen, &mut seek_discard_until, &mut pre_seek_frame);
                     }
                 }
             }
             Ok(crate::ff::FfEvent::AudioPcm { pts_ms, samples }) => {
                 if seek_discard_until.is_none_or(|t| pts_ms + 40 >= t) {
-                    clock.push(pts_ms, samples);
+                    let _ = clock.push_gen(active_gen, pts_ms, samples);
                 }
             }
             Ok(crate::ff::FfEvent::SubPkt {
@@ -1767,22 +1895,89 @@ pub(crate) fn demux_main(
             }) => {
                 subs_store.lock().unwrap().push_pkt(track_id, pts_ms, dur_ms, is_ass, &data);
             }
+            Ok(crate::ff::FfEvent::SubBitmap {
+                track_id,
+                pts_ms,
+                dur_ms,
+                x,
+                y,
+                w,
+                h,
+                canvas_w,
+                canvas_h,
+                rgba,
+            }) => {
+                subs_store.lock().unwrap().push_bitmap(
+                    track_id,
+                    BitmapSubCue {
+                        start_ms: pts_ms,
+                        end_ms: pts_ms + dur_ms.max(1),
+                        x,
+                        y,
+                        w,
+                        h,
+                        canvas_w,
+                        canvas_h,
+                        rgba,
+                    },
+                );
+            }
             Ok(crate::ff::FfEvent::Eof) => {
                 if let Some(dec) = av1_dec.as_mut() {
                     av1_out.clear();
                     dec.drain_eof(&mut av1_out);
                     for f in av1_out.drain(..) {
                         let f_pts = f.pts_us() / 1000;
-                        push_decoded_frame(&pipe, &pool, DecodedVideo::Av1 { pts_ms: f_pts, frame: f }, &mut seek_discard_until, &mut pre_seek_frame);
+                        push_decoded_frame(&pipe, &pool, DecodedVideo::Av1 { pts_ms: f_pts, frame: f }, active_gen, &mut seek_discard_until, &mut pre_seek_frame);
                     }
                 }
-                if let Some(prev) = pre_seek_frame.take() {
-                    pipe.queue.lock().unwrap().frames.push_back(prev);
+                {
+                    let mut q = pipe.queue.lock().unwrap();
+                    if pipe.video_gen.load(Ordering::Acquire) == active_gen {
+                        if let Some(prev) = pre_seek_frame.take() {
+                            q.frames.push_back(prev);
+                        }
+                        q.eof = true;
+                    } else if let Some(prev) = pre_seek_frame.take() {
+                        drop(q);
+                        prev.recycle(&pool);
+                    }
                 }
-                pipe.queue.lock().unwrap().eof = true;
                 pipe.cv.notify_all();
-                // Wait for either Seek or Stop so user can still seek after EOF if stopped early or exiting.
-                break;
+                // Stay alive until Stop or a Seek/SelectAudio command arrives so user can seek back
+                // during the final seconds and external audio finishes draining cleanly!
+                let mut resumed = false;
+                while !pipe.stop.load(Ordering::Acquire) {
+                    match cmd_rx.recv_timeout(Duration::from_millis(20)) {
+                        Ok(cmd) => {
+                            apply_demux_cmd(
+                                cmd,
+                                &ff,
+                                &info,
+                                &audio_files,
+                                &pipe,
+                                &pool,
+                                &meta_tx,
+                                &mut av1_dec,
+                                &ext_tx,
+                                &ext_eof_flag,
+                                &mut has_ext_audio,
+                                &mut selected_audio,
+                                &mut seek_discard_until,
+                                &mut pre_seek_frame,
+                                &mut last_video_pts,
+                                &mut active_gen,
+                            );
+                            resumed = true;
+                            break;
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+                if !resumed {
+                    break;
+                }
             }
             Err(e) => {
                 if !pipe.stop.load(Ordering::Acquire) {
@@ -1828,9 +2023,14 @@ fn push_decoded_frame(
     pipe: &Arc<DemuxPipe>,
     pool: &BufferPool,
     frame: DecodedVideo,
+    active_gen: u64,
     seek_discard_until: &mut Option<i64>,
     pre_seek_frame: &mut Option<DecodedVideo>,
 ) {
+    if pipe.video_gen.load(Ordering::Acquire) != active_gen {
+        frame.recycle(pool);
+        return;
+    }
     if let Some(target) = *seek_discard_until {
         if frame.pts_ms() + 40 < target {
             if let Some(old) = pre_seek_frame.replace(frame) {
@@ -1843,7 +2043,14 @@ fn push_decoded_frame(
             prev.recycle(pool);
         }
     }
-    pipe.queue.lock().unwrap().frames.push_back(frame);
+    let mut q = pipe.queue.lock().unwrap();
+    if pipe.video_gen.load(Ordering::Acquire) != active_gen {
+        drop(q);
+        frame.recycle(pool);
+        return;
+    }
+    q.frames.push_back(frame);
+    drop(q);
     pipe.cv.notify_all();
 }
 
@@ -1916,6 +2123,7 @@ mod tests {
                 id: 1,
                 is_default: true,
                 is_ass: true,
+                is_bitmap: false,
                 extradata: b"[Script Info]\nPlayResX: 1280\nPlayResY: 720\n".to_vec(),
                 lang: "eng".into(),
                 title: "Main".into(),

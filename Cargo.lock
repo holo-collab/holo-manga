@@ -1889,21 +1889,12 @@ checksum = "1ad320b3b96fb2a455a0726d16efe0a5afdbd34b71dea5bc53b05ea057714d4e"
 
 [[package]]
 name = "holo-av1"
-version = "0.4.0"
-dependencies = [
- "libc",
- "log",
- "rav1d 1.1.1",
-]
-
-[[package]]
-name = "holo-av1"
 version = "0.4.1"
 source = "git+https://github.com/holo-collab/holo-player?tag=v0.4.1#0c8771a227638216b6370bab5ec999667ee0db97"
 dependencies = [
  "libc",
  "log",
- "rav1d 1.1.1 (git+https://github.com/holo-collab/holo-player?tag=v0.4.1)",
+ "rav1d",
 ]
 
 [[package]]
@@ -2033,7 +2024,7 @@ dependencies = [
  "holo-ext-wasm",
  "holo-infer",
  "holo-logsafe",
- "holo-media 0.4.1",
+ "holo-media",
  "holo-packfile",
  "holo-securedns",
  "holo-sharpen",
@@ -2068,16 +2059,7 @@ dependencies = [
 
 [[package]]
 name = "holo-media"
-version = "0.4.0"
-dependencies = [
- "ab_glyph",
- "ureq",
-]
-
-[[package]]
-name = "holo-media"
 version = "0.4.1"
-source = "git+https://github.com/holo-collab/holo-player?tag=v0.4.1#0c8771a227638216b6370bab5ec999667ee0db97"
 dependencies = [
  "ab_glyph",
  "ureq",
@@ -2096,9 +2078,9 @@ version = "0.0.2-beta"
 dependencies = [
  "glow 0.18.0",
  "glutin",
- "holo-av1 0.4.0",
- "holo-media 0.4.0",
- "holo-video-gl 0.4.0",
+ "holo-av1",
+ "holo-media",
+ "holo-video-gl",
  "image",
  "libloading 0.8.9",
  "log",
@@ -2190,16 +2172,7 @@ dependencies = [
 
 [[package]]
 name = "holo-video-gl"
-version = "0.4.0"
-dependencies = [
- "glow 0.18.0",
- "log",
-]
-
-[[package]]
-name = "holo-video-gl"
 version = "0.4.1"
-source = "git+https://github.com/holo-collab/holo-player?tag=v0.4.1#0c8771a227638216b6370bab5ec999667ee0db97"
 dependencies = [
  "glow 0.18.0",
  "log",
@@ -2688,13 +2661,13 @@ dependencies = [
  "ab_glyph",
  "android_logger",
  "glow 0.18.0",
- "holo-av1 0.4.1",
+ "holo-av1",
  "holo-logsafe",
- "holo-media 0.4.1",
+ "holo-media",
  "holo-sync-client",
  "holo-track",
  "holo-translate",
- "holo-video-gl 0.4.1",
+ "holo-video-gl",
  "jni 0.22.4",
  "libc",
  "log",
@@ -2725,7 +2698,7 @@ dependencies = [
  "libc",
  "log",
  "manga-draw",
- "rav1d 1.1.1 (git+https://github.com/holo-collab/holo-player?tag=v0.4.1)",
+ "rav1d",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3669,7 +3642,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.45.0",
 ]
 
 [[package]]
@@ -4039,27 +4012,6 @@ name = "range-alloc"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
-
-[[package]]
-name = "rav1d"
-version = "1.1.1"
-dependencies = [
- "assert_matches",
- "atomig",
- "av-data",
- "bitflags 2.13.2",
- "cc",
- "cfg-if",
- "libc",
- "nasm-rs",
- "parking_lot",
- "paste",
- "raw-cpuid",
- "static_assertions",
- "strum",
- "to_method",
- "zerocopy 0.7.35",
-]
 
 [[package]]
 name = "rav1d"

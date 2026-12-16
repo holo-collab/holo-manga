@@ -12,6 +12,8 @@ pub mod holo_backend;
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub mod holo_wgpu_backend;
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+pub mod libass_win;
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub mod mpv;
 pub mod page;
 pub mod smooth_wgpu;

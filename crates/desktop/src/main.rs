@@ -1235,8 +1235,14 @@ impl App {
         #[cfg(windows)]
         let host = {
             use winit::raw_window_handle::HasWindowHandle;
-            let Some(window) = self.gl_host.as_ref().and_then(|w| w.window_handle().ok()).map(|h| h.as_raw()) else {
-                self.state.on_playback_error("The video can't start: no window to set OpenGL up with");
+            let Some(window) = self
+                .gl_host
+                .as_ref()
+                .or(Some(&g.window))
+                .and_then(|w| w.window_handle().ok())
+                .map(|h| h.as_raw())
+            else {
+                self.state.on_playback_error("The video can't start: no window handle available");
                 return;
             };
             GlHost { window }

@@ -14,16 +14,34 @@ use crate::holo_backend::{
     DecodedVideo, DemuxCmd, DemuxMeta, DemuxPipe, SubStore, ToldState, apply_look_opts, build_track_list, demux_main,
     drain_to_pool, fnv1a_bytes, parse_opts,
 };
+use crate::libass_win::{LibassWin, composite_bitmap_cues};
 use crate::smooth_wgpu::SmoothWgpu;
 use crate::video_wgpu::{OutputRing, VideoWgpu};
 use crate::vk_d3d11::VkD3D11Importer;
 use crate::wasapi::AudioOutput;
-use holo_media::ass::SubtitleDoc;
 use holo_media::ass_render::AssCompositor;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
+
+fn compute_display_size(w: u32, h: u32, sar_num: u32, sar_den: u32, rot_deg: u16) -> (u32, u32) {
+    let mut dw = w.max(1);
+    let mut dh = h.max(1);
+    if sar_num > 0 && sar_den > 0 && sar_num != sar_den {
+        let ratio = f64::from(sar_num) / f64::from(sar_den);
+        if ratio > 1.01 {
+            dw = ((f64::from(dw) * ratio).round() as u32).max(2);
+        } else if ratio < 0.99 {
+            dh = ((f64::from(dh) / ratio).round() as u32).max(2);
+        }
+    }
+    if rot_deg == 90 || rot_deg == 270 {
+        std::mem::swap(&mut dw, &mut dh);
+    }
+    // Keep even dimensions for clean GPU sampling & RTX compatibility.
+    (dw.max(2) & !1, dh.max(2) & !1)
+}
 
 struct ScratchTarget {
     _tex: wgpu::Texture,
@@ -73,7 +91,15 @@ pub(crate) fn run(
 
     let mut video = VideoWgpu::new(device.clone(), queue.clone());
     let mut ring = OutputRing::new();
+    let mut libass = LibassWin::new();
+    let libass_active = libass.is_some();
+    if let Some(la) = libass.as_mut() {
+        la.set_scale_pct(parsed.sub_scale_pct);
+    }
     let mut compositor = AssCompositor::new();
+    let mut bitmap_sub_buf: Vec<u8> = Vec::new();
+    let mut libass_track_key: Option<(bool, i32, u64)> = None;
+    let mut libass_chunks_fed: usize = 0;
     let mut anime4k: Option<Anime4kWgpu> = None;
     let mut anime4k_failed = false;
     let mut smooth: Option<SmoothWgpu> = None;
@@ -82,7 +108,7 @@ pub(crate) fn run(
     let mut smooth_tex: Option<ScratchTarget> = None;
     let mut rtx_readback_buf: Vec<u8> = Vec::new();
 
-    let d3d_vk_supported = VkD3D11Importer::is_supported(&device);
+    let d3d_vk_supported = std::env::var_os("HOLO_NO_ZC").is_none() && VkD3D11Importer::is_supported(&device);
     let mut vk_importer = d3d_vk_supported.then(VkD3D11Importer::new);
     let mut d3d11_blitter: Option<FfD3D11Blitter> = None;
     let zero_copy_flag = Arc::new(AtomicBool::new(d3d_vk_supported));
@@ -91,7 +117,7 @@ pub(crate) fn run(
     let pool = BufferPool::default();
 
     note(Note::Said(format!(
-        "holo-player wgpu engine started ({}, backend={:?}, d3d11_vk_zerocopy={d3d_vk_supported})",
+        "holo-player wgpu engine started ({}, backend={:?}, d3d11_vk_zerocopy={d3d_vk_supported}, libass={libass_active})",
         ff_lib.version(),
         wgpu_host.backend
     )));
@@ -139,12 +165,17 @@ pub(crate) fn run(
         })
         .map_err(|e| format!("demux thread: {e}"))?;
 
+    let mut raw_video_size = (0u32, 0u32);
     let mut video_size = (0u32, 0u32);
+    let mut sar_num = 1u32;
+    let mut sar_den = 1u32;
+    let mut rotation_deg = 0u16;
     let mut dur_ms = 0i64;
     let mut fps = 0.0f64;
     let mut speed = 1.0f32;
     let mut paused = false;
     let mut has_first_frame = false;
+    let mut want_seek_preview = false;
     let mut have_uploaded_frame = false;
     let mut frame_seq = 0u64;
     let mut drawn_frame_seq = u64::MAX;
@@ -158,137 +189,188 @@ pub(crate) fn run(
     let mut last_sub_key: (u32, u32, u64) = (0, 0, 0);
     let mut has_ext_sub = false;
     let mut told_hwaccel_mode: Option<&'static str> = None;
+    let mut told_hdr_tonemap = false;
 
     let mut told = ToldState::default();
     let mut told_at = Instant::now();
-    let start_wall = Instant::now();
+    let mut empty_since: Option<Instant> = None;
+    let mut smooth_clock_ms: f64 = 0.0;
+    let mut last_loop_wall = Instant::now();
+    let mut last_sub_render = Instant::now() - Duration::from_secs(1);
+    let mut pending_ctl: Option<Ctl> = None;
+    let _ = tx;
 
     let res = loop {
-        // 1. Drain control commands.
+        // 1. Drain control commands in strict FIFO order.
         let mut should_stop = false;
-        while let Ok(msg) = rx.try_recv() {
-            if let In::Ctl(c) = msg {
-                match c {
-                    Ctl::Stop => {
-                        should_stop = true;
-                        break;
+        let mut handle_ctl = |c: Ctl| -> bool {
+            match c {
+                Ctl::Stop => return true,
+                Ctl::Pause(p) => {
+                    paused = p;
+                    clock.set_paused(p);
+                    if p {
+                        empty_since = None;
                     }
-                    Ctl::Pause(p) => {
-                        paused = p;
-                        clock.set_paused(p);
+                }
+                Ctl::Seek(ms) => {
+                    let target = ms.max(0);
+                    let sgen = clock.clear(target);
+                    {
+                        let mut q = pipe.queue.lock().unwrap();
+                        pipe.video_gen.store(sgen, Ordering::Release);
+                        drain_to_pool(&mut q, &pool);
+                        q.eof = false;
                     }
-                    Ctl::Seek(ms) => {
-                        let target = ms.max(0);
-                        {
-                            let mut q = pipe.queue.lock().unwrap();
-                            drain_to_pool(&mut q, &pool);
-                            q.eof = false;
-                        }
-                        pipe.cv.notify_all();
-                        clock.clear(target);
-                        if let Some(sm) = smooth.as_mut() {
-                            sm.reset();
-                        }
-                        clock.set_buffering(true);
-                        let _ = cmd_tx.send(DemuxCmd::Seek(target));
+                    pipe.cv.notify_all();
+                    if let Some(sm) = smooth.as_mut() {
+                        sm.reset();
                     }
-                    Ctl::Speed(s) => {
-                        speed = s.clamp(0.25, 4.0);
-                        clock.set_speed(speed);
+                    if let Some(fg) = stage.frames.as_mut() {
+                        fg.have_prev = false;
                     }
-                    Ctl::Volume(v) => clock.set_volume(v),
-                    Ctl::Subtitle(wish) => {
-                        match wish {
-                            Some(path) => match std::fs::read_to_string(&path) {
-                                Ok(txt) => {
-                                    subs_store.lock().unwrap().ext = Some(SubtitleDoc::parse_auto(&txt));
-                                    has_ext_sub = true;
-                                    parsed.subs_on = true;
-                                }
-                                Err(e) => note(Note::Said(format!("couldn't read subtitle {}: {e}", path.display()))),
-                            },
-                            None => {
-                                subs_store.lock().unwrap().ext = None;
-                                has_ext_sub = false;
+                    want_seek_preview = true;
+                    empty_since = None;
+                    clock.set_buffering(!paused);
+                    let _ = cmd_tx.send(DemuxCmd::Seek(target, sgen));
+                }
+                Ctl::Speed(s) => {
+                    speed = s.clamp(0.25, 4.0);
+                    clock.set_speed(speed);
+                }
+                Ctl::Volume(v) => clock.set_volume(v),
+                Ctl::Subtitle(wish) => {
+                    match wish {
+                        Some(path) => match std::fs::read_to_string(&path) {
+                            Ok(txt) => {
+                                subs_store.lock().unwrap().set_ext(Some(txt));
+                                has_ext_sub = true;
+                                parsed.subs_on = true;
                             }
-                        }
-                        needs_redraw = true;
-                    }
-                    Ctl::Track(TrackKind::Sub, id) => {
-                        let sid = id.unwrap_or(0) as i32;
-                        selected_sub_id = sid;
-                        parsed.subs_on = sid > 0;
-                        if sid > 0 {
-                            subs_store.lock().unwrap().ext = None;
+                            Err(e) => note(Note::Said(format!("couldn't read subtitle {}: {e}", path.display()))),
+                        },
+                        None => {
+                            subs_store.lock().unwrap().set_ext(None);
                             has_ext_sub = false;
-                        }
-                        note(Note::Tracks(build_track_list(
-                            &internal_audio_tracks,
-                            &parsed.audio_files,
-                            &internal_sub_tracks,
-                            selected_audio_id,
-                            selected_sub_id,
-                        )));
-                        needs_redraw = true;
-                    }
-                    Ctl::Track(TrackKind::Audio, id) => {
-                        let pos = clock.clock_ms();
-                        let aid = id.map(|x| x as i32);
-                        selected_audio_id = aid.unwrap_or(0);
-                        has_audio_stream = aid.is_some();
-                        clock.set_has_audio(has_audio_stream);
-                        clock.clear(pos);
-                        let _ = cmd_tx.send(DemuxCmd::SelectAudio(aid, pos));
-                        note(Note::Tracks(build_track_list(
-                            &internal_audio_tracks,
-                            &parsed.audio_files,
-                            &internal_sub_tracks,
-                            selected_audio_id,
-                            selected_sub_id,
-                        )));
-                    }
-                    Ctl::Size(w, h) => {
-                        let nw = (w.max(2), h.max(2));
-                        if opts.size != nw {
-                            stage.reset_adaptive(opts.frames);
-                        }
-                        opts.size = nw;
-                        stage.fit_rtx_stages(&mut opts, video_size, note);
-                        needs_redraw = true;
-                    }
-                    Ctl::GiveWay(w) => {
-                        if opts.give_way != w {
-                            opts.give_way = w;
-                            stage.told_lowered = None;
-                            stage.reset_adaptive(opts.frames);
-                            stage.fit_rtx_stages(&mut opts, video_size, note);
-                            needs_redraw = true;
+                            parsed.subs_on = false;
+                            selected_sub_id = 0;
                         }
                     }
-                    Ctl::Look(look) => {
-                        apply_look_opts(&look, &mut parsed.anime4k, &mut parsed.smooth);
-                        let has_rtx = stage.rtx.is_some();
-                        opts.vsr = look.vsr && has_rtx;
-                        opts.frames = if has_rtx { look.frames } else { 0 };
-                        opts.hdr = look.hdr.filter(|_| has_rtx);
-                        opts.app_scales = look.app_scales;
-                        if opts.frames > 0 {
-                            parsed.smooth = false;
-                        }
-                        stage.reset_look_adaptive(opts.frames);
-                        for (k, v) in &look.set {
-                            match opts.set.iter_mut().find(|(n, _)| n == k) {
-                                Some(slot) => slot.1 = v.clone(),
-                                None => opts.set.push((k.clone(), v.clone())),
-                            }
-                        }
-                        pace = screen_pace(&opts.set);
+                    needs_redraw = true;
+                }
+                Ctl::Track(TrackKind::Sub, id) => {
+                    let sid = id.unwrap_or(0) as i32;
+                    selected_sub_id = sid;
+                    parsed.subs_on = sid > 0;
+                    if sid > 0 {
+                        subs_store.lock().unwrap().set_ext(None);
+                        has_ext_sub = false;
+                    }
+                    note(Note::Tracks(build_track_list(
+                        &internal_audio_tracks,
+                        &parsed.audio_files,
+                        &internal_sub_tracks,
+                        selected_audio_id,
+                        selected_sub_id,
+                    )));
+                    needs_redraw = true;
+                }
+                Ctl::Track(TrackKind::Audio, id) => {
+                    let pos = clock.clock_ms();
+                    let aid = id.map(|x| x as i32);
+                    selected_audio_id = aid.unwrap_or(0);
+                    has_audio_stream = aid.is_some();
+                    clock.set_has_audio(has_audio_stream);
+                    let sgen = clock.clear(pos);
+                    // Embedded audio switch seeks the container; drain video queue cleanly to avoid frame jumpback.
+                    if aid.is_some_and(|x| x <= internal_audio_tracks.len() as i32) {
+                        let mut q = pipe.queue.lock().unwrap();
+                        pipe.video_gen.store(sgen, Ordering::Release);
+                        drain_to_pool(&mut q, &pool);
+                        q.eof = false;
+                        drop(q);
+                        pipe.cv.notify_all();
+                        want_seek_preview = true;
+                        clock.set_buffering(!paused);
+                    }
+                    let _ = cmd_tx.send(DemuxCmd::SelectAudio(aid, pos, sgen));
+                    note(Note::Tracks(build_track_list(
+                        &internal_audio_tracks,
+                        &parsed.audio_files,
+                        &internal_sub_tracks,
+                        selected_audio_id,
+                        selected_sub_id,
+                    )));
+                }
+                Ctl::Size(w, h) => {
+                    let nw = (w.max(2), h.max(2));
+                    if opts.size != nw {
+                        stage.reset_adaptive(opts.frames);
+                    }
+                    opts.size = nw;
+                    stage.fit_rtx_stages(&mut opts, video_size, note);
+                    needs_redraw = true;
+                }
+                Ctl::GiveWay(w) => {
+                    if opts.give_way != w {
+                        opts.give_way = w;
+                        stage.told_lowered = None;
+                        stage.reset_adaptive(opts.frames);
                         stage.fit_rtx_stages(&mut opts, video_size, note);
                         needs_redraw = true;
                     }
                 }
+                Ctl::Look(look) => {
+                    apply_look_opts(&look, &mut parsed.anime4k, &mut parsed.smooth);
+                    let has_rtx = stage.rtx.is_some();
+                    opts.vsr = look.vsr && has_rtx;
+                    opts.frames = if has_rtx { look.frames } else { 0 };
+                    opts.hdr = look.hdr.filter(|_| has_rtx);
+                    opts.app_scales = look.app_scales;
+                    if opts.frames > 0 {
+                        parsed.smooth = false;
+                    }
+                    stage.reset_look_adaptive(opts.frames);
+                    for (k, v) in &look.set {
+                        if k == "sub-scale"
+                            && let Ok(f) = v.parse::<f64>()
+                        {
+                            parsed.sub_scale_pct = (f * 100.0).round().clamp(25.0, 400.0) as u32;
+                            if let Some(la) = libass.as_mut() {
+                                la.set_scale_pct(parsed.sub_scale_pct);
+                            }
+                        } else if k == "sub-delay"
+                            && let Ok(s) = v.parse::<f64>()
+                        {
+                            parsed.sub_delay_ms = (s * 1000.0).round() as i64;
+                        } else if k == "display-fps-override"
+                            && let Ok(f) = v.parse::<f64>()
+                            && f > 1.0 && f <= 480.0
+                        {
+                            parsed.display_fps = Some(f);
+                        }
+                        match opts.set.iter_mut().find(|(n, _)| n == k) {
+                            Some(slot) => slot.1 = v.clone(),
+                            None => opts.set.push((k.clone(), v.clone())),
+                        }
+                    }
+                    pace = screen_pace(&opts.set);
+                    stage.fit_rtx_stages(&mut opts, video_size, note);
+                    needs_redraw = true;
+                }
+            }
+            false
+        };
+        if let Some(c) = pending_ctl.take() {
+            should_stop = handle_ctl(c);
+        }
+        while !should_stop {
+            let Ok(msg) = rx.try_recv() else { break };
+            if let In::Ctl(c) = msg {
+                should_stop = handle_ctl(c);
             }
         }
+        drop(handle_ctl);
         if should_stop {
             break Ok(());
         }
@@ -306,6 +388,10 @@ pub(crate) fn run(
                 } => {
                     dur_ms = info.dur_ms;
                     fps = info.fps;
+                    sar_num = info.sar_num.max(1);
+                    sar_den = info.sar_den.max(1);
+                    rotation_deg = info.rotation_deg % 360;
+                    video.set_rotation_deg(rotation_deg);
                     let hw_mode = if info.video_is_av1 {
                         "rav1d-av1"
                     } else if info.hwaccel && zero_copy_flag.load(Ordering::Acquire) {
@@ -316,13 +402,23 @@ pub(crate) fn run(
                         "sw-yuv"
                     };
                     note(Note::Said(format!(
-                        "wgpu video ready: {}x{} codec={} path={hw_mode} backend={:?}",
-                        info.w, info.h, info.video_codec, wgpu_host.backend
+                        "wgpu video ready: {}x{} (sar={}:{}, rot={}) codec={} path={hw_mode} backend={:?}",
+                        info.w, info.h, sar_num, sar_den, rotation_deg, info.video_codec, wgpu_host.backend
                     )));
                     told_hwaccel_mode = Some(hw_mode);
                     if info.w > 0 && info.h > 0 {
-                        video_size = (info.w, info.h);
+                        raw_video_size = (info.w, info.h);
+                        video_size = compute_display_size(info.w, info.h, sar_num, sar_den, rotation_deg);
                         stage.fit_rtx_stages(&mut opts, video_size, note);
+                    }
+                    if let Some(la) = libass.as_mut() {
+                        la.reset_fonts();
+                        for att in &attachments {
+                            la.add_font(&att.name, &att.data);
+                        }
+                        if !attachments.is_empty() {
+                            la.finish_fonts();
+                        }
                     }
                     for att in attachments {
                         compositor.add_embedded_font(&att.name, att.data);
@@ -330,7 +426,13 @@ pub(crate) fn run(
                     internal_audio_tracks = audio;
                     internal_sub_tracks = subs;
                     selected_audio_id = selected_audio;
-                    selected_sub_id = if parsed.subs_on { selected_sub } else { 0 };
+                    selected_sub_id = if has_ext_sub {
+                        0
+                    } else if parsed.subs_on {
+                        selected_sub
+                    } else {
+                        0
+                    };
                     has_audio_stream = selected_audio_id > 0;
                     clock.set_has_audio(has_audio_stream);
                     note(Note::Tracks(build_track_list(
@@ -363,19 +465,46 @@ pub(crate) fn run(
             break Err(err);
         }
 
-        let buffering = !has_first_frame || (q_empty && !demux_eof);
+        let buffering = if paused && has_first_frame && !want_seek_preview {
+            empty_since = None;
+            false
+        } else if !has_first_frame {
+            true
+        } else if q_empty && !demux_eof {
+            // 80ms grace hysteresis prevents audio stutter / spinner flicker on momentary 1-frame dips.
+            let started = *empty_since.get_or_insert_with(Instant::now);
+            want_seek_preview || started.elapsed() >= Duration::from_millis(80)
+        } else {
+            empty_since = None;
+            false
+        };
         clock.set_buffering(buffering);
 
-        // 4. Consume next video frame whose PTS has arrived.
+        // 4. Consume next video frame whose PTS has arrived (with seek-while-paused preview & late-frame catch-up).
         let now_ms = clock.clock_ms();
         let should_pop = match next_pts_ms {
-            Some(pts) => !has_first_frame || pts <= now_ms + 4,
+            Some(pts) => !has_first_frame || want_seek_preview || (!paused && pts <= now_ms + 4),
             None => false,
         };
         let popped = if should_pop {
-            let f = pipe.queue.lock().unwrap().frames.pop_front();
+            let mut q = pipe.queue.lock().unwrap();
+            let mut chosen = q.frames.pop_front();
+            // Late-frame dropping: when playing and >45ms behind clock, skip intermediate stale frames.
+            if !paused && has_first_frame && !want_seek_preview {
+                while let Some(next_f) = q.frames.front() {
+                    if next_f.pts_ms() <= now_ms - 45 {
+                        if let Some(old) = chosen.take() {
+                            old.recycle(&pool);
+                        }
+                        chosen = q.frames.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            drop(q);
             pipe.cv.notify_all();
-            f
+            chosen
         } else {
             None
         };
@@ -385,10 +514,13 @@ pub(crate) fn run(
             let (fw, fh) = frame.dims();
             let frame_pts_ms = frame.pts_ms();
             if fw > 0 && fh > 0 {
-                if video_size != (fw, fh) {
-                    video_size = (fw, fh);
+                if raw_video_size != (fw, fh) {
+                    raw_video_size = (fw, fh);
+                    video_size = compute_display_size(fw, fh, sar_num, sar_den, rotation_deg);
                     stage.fit_rtx_stages(&mut opts, video_size, note);
                 }
+                let (dw, dh) = video_size;
+                let rot_quad = ((rotation_deg % 360) / 90) as u32;
                 let uploaded = match frame {
                     DecodedVideo::D3D11 {
                         w,
@@ -406,15 +538,15 @@ pub(crate) fn run(
                             if let Some(blitter) = d3d11_blitter.as_mut() {
                                 match blitter.blit(&hw_frame, bt2020, full_range) {
                                     Ok((_dev, _tex, bw, bh)) => {
-                                        if let Some(handle) = blitter.shared_handle() {
-                                            match imp.import(&device, handle, bw.max(w), bh.max(h)) {
+                                        if let Some((handle, hgen)) = blitter.shared_handle() {
+                                            match imp.import(&device, handle, hgen, bw.max(w), bh.max(h)) {
                                                 Ok(imported_tex) => {
-                                                    let dst = ScratchTarget::ensure(&mut work_tex, &device, "wgpu-work", bw.max(w), bh.max(h));
+                                                    let dst = ScratchTarget::ensure(&mut work_tex, &device, "wgpu-work", dw, dh);
                                                     let iv = imported_tex.create_view(&wgpu::TextureViewDescriptor::default());
                                                     let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                                                         label: Some("vk-d3d11-blit"),
                                                     });
-                                                    video.draw_rgba_tex(&mut enc, &iv, &dst.view);
+                                                    video.draw_rgba_tex_rotated(&mut enc, &iv, &dst.view, rot_quad);
                                                     queue.submit([enc.finish()]);
                                                     zero_copy_active = true;
                                                     have_yuv_uploaded = false;
@@ -454,7 +586,8 @@ pub(crate) fn run(
                                     uv_w,
                                     uv_h,
                                     bpc,
-                                    bt2020,
+                                    color_space,
+                                    color_trc,
                                     full_range,
                                     semiplanar,
                                     y_stride_px,
@@ -465,9 +598,9 @@ pub(crate) fn run(
                                     ..
                                 }) => {
                                     if semiplanar {
-                                        video.upload_nv12_p010(w, h, uv_w, uv_h, bpc, bt2020, full_range, y_stride_px, uv_stride_px, &y, &u);
+                                        video.upload_nv12_p010(w, h, uv_w, uv_h, bpc, color_space, color_trc, full_range, y_stride_px, uv_stride_px, &y, &u);
                                     } else {
-                                        video.upload_yuv_planar(w, h, uv_w, uv_h, bpc, bt2020, full_range, y_stride_px, uv_stride_px, &y, &u, &v);
+                                        video.upload_yuv_planar(w, h, uv_w, uv_h, bpc, color_space, color_trc, full_range, y_stride_px, uv_stride_px, &y, &u, &v);
                                     }
                                     pool.put(y);
                                     pool.put(u);
@@ -489,7 +622,8 @@ pub(crate) fn run(
                         uv_w,
                         uv_h,
                         bpc,
-                        bt2020,
+                        color_space,
+                        color_trc,
                         full_range,
                         semiplanar,
                         y_stride_px,
@@ -500,10 +634,17 @@ pub(crate) fn run(
                         ..
                     } => {
                         zero_copy_active = false;
+                        if color_trc > 0 && !told_hdr_tonemap {
+                            told_hdr_tonemap = true;
+                            let trc_name = if color_trc == 1 { "HDR10-PQ" } else { "HDR-HLG" };
+                            note(Note::Said(format!(
+                                "wgpu HDR tone-mapping active ({trc_name}, {bpc}-bit, semiplanar={semiplanar})"
+                            )));
+                        }
                         if semiplanar {
-                            video.upload_nv12_p010(w, h, uv_w, uv_h, bpc, bt2020, full_range, y_stride_px, uv_stride_px, &y, &u);
+                            video.upload_nv12_p010(w, h, uv_w, uv_h, bpc, color_space, color_trc, full_range, y_stride_px, uv_stride_px, &y, &u);
                         } else {
-                            video.upload_yuv_planar(w, h, uv_w, uv_h, bpc, bt2020, full_range, y_stride_px, uv_stride_px, &y, &u, &v);
+                            video.upload_yuv_planar(w, h, uv_w, uv_h, bpc, color_space, color_trc, full_range, y_stride_px, uv_stride_px, &y, &u, &v);
                         }
                         pool.put(y);
                         pool.put(u);
@@ -519,8 +660,9 @@ pub(crate) fn run(
                     }
                 };
                 if uploaded {
-                    if !has_first_frame {
+                    if !has_first_frame || want_seek_preview {
                         has_first_frame = true;
+                        want_seek_preview = false;
                         clock.set_buffering(false);
                         clock.snap_ms(frame_pts_ms);
                     }
@@ -533,60 +675,195 @@ pub(crate) fn run(
             }
         }
 
-        // 5. Subtitle raster check & render into output texture.
-        let use_smooth = parsed.smooth && !smooth_failed && stage.frames.is_none();
-        let wall_ms = start_wall.elapsed().as_secs_f64() * 1000.0;
-        let smooth_tick = use_smooth && smooth.as_ref().is_some_and(|s| s.moving(wall_ms));
+        // 5. Subtitle raster check (native Windows libass DirectWrite + PGS/VobSub bitmaps) & render.
+        let now_loop = Instant::now();
+        let dt_ms = now_loop.duration_since(last_loop_wall).as_secs_f64() * 1000.0;
+        last_loop_wall = now_loop;
+        if !paused && !buffering {
+            smooth_clock_ms += dt_ms.min(100.0);
+        }
+        let wall_ms = smooth_clock_ms;
 
-        let sub_time_ms = clock.clock_ms();
-        let sub_changed = {
+        let use_smooth = parsed.smooth && !smooth_failed && stage.frames.is_none();
+        let smooth_tick = !paused && use_smooth && smooth.as_ref().is_some_and(|s| s.moving(wall_ms));
+
+        let sub_time_ms = clock.clock_ms() - parsed.sub_delay_ms;
+        let eval_subs = have_uploaded_frame
+            && !want_seek_preview
+            && (fresh_frame || needs_redraw || smooth_tick || last_sub_render.elapsed() >= Duration::from_millis(16));
+        let sub_changed = if !eval_subs {
+            false
+        } else {
+            last_sub_render = Instant::now();
             let store = subs_store.lock().unwrap();
-            let doc_opt = if has_ext_sub {
-                store.ext.as_ref()
-            } else if parsed.subs_on && selected_sub_id > 0 {
-                store.docs.get(&selected_sub_id)
-            } else {
-                None
-            };
-            if let (Some(doc), true) = (doc_opt, have_uploaded_frame) {
-                match compositor.render(doc, sub_time_ms, 0, video_size.0, video_size.1, 100) {
-                    Some((sw, sh, rgba, changed)) => {
-                        if sw == 0 || sh == 0 {
-                            video.clear_subtitle();
-                            let c = last_sub_key != (0, 0, 0);
-                            last_sub_key = (0, 0, 0);
-                            c
-                        } else {
-                            let key = (sw, sh, fnv1a_bytes(rgba));
-                            if changed || key != last_sub_key {
+            if !have_uploaded_frame {
+                false
+            } else if !has_ext_sub && parsed.subs_on && selected_sub_id > 0 && store.is_bitmap_track.contains(&selected_sub_id) {
+                // Blu-ray PGS / DVD VobSub / DVB bitmap subtitles.
+                let (rw, rh) = (video_size.0.clamp(320, 1920), video_size.1.clamp(180, 1080));
+                if let Some(cues) = store.bitmaps.get(&selected_sub_id)
+                    && composite_bitmap_cues(cues, sub_time_ms, rw, rh, &mut bitmap_sub_buf)
+                {
+                    let key = (rw, rh, fnv1a_bytes(&bitmap_sub_buf));
+                    if key != last_sub_key {
+                        video.upload_subtitle(rw, rh, &bitmap_sub_buf);
+                        last_sub_key = key;
+                        true
+                    } else {
+                        false
+                    }
+                } else if last_sub_key != (0, 0, 0) {
+                    video.clear_subtitle();
+                    last_sub_key = (0, 0, 0);
+                    true
+                } else {
+                    false
+                }
+            } else if let Some(la) = libass.as_mut() {
+                // Real native libass 0.17.3 with Windows DirectWrite font fallback!
+                let active_key: Option<(bool, i32, u64)> = if has_ext_sub {
+                    store.ext_raw.as_ref().map(|(g, _)| (true, 0, *g))
+                } else if parsed.subs_on && selected_sub_id > 0 {
+                    Some((false, selected_sub_id, 0))
+                } else {
+                    None
+                };
+
+                if active_key != libass_track_key {
+                    libass_track_key = active_key;
+                    libass_chunks_fed = 0;
+                    match active_key {
+                        Some((true, _, _)) => {
+                            if let Some((_, ref txt)) = store.ext_raw {
+                                la.set_memory_script(txt);
+                            } else {
+                                la.clear_track();
+                            }
+                        }
+                        Some((false, sid, _)) => {
+                            let hdr = store.raw_headers.get(&sid).map(|v| v.as_slice()).unwrap_or(&[]);
+                            la.set_codec_private(hdr);
+                        }
+                        None => la.clear_track(),
+                    }
+                }
+                if let Some((false, sid, _)) = active_key
+                    && let Some(chunks) = store.raw_chunks.get(&sid)
+                {
+                    if libass_chunks_fed > chunks.len() {
+                        la.flush_events();
+                        libass_chunks_fed = 0;
+                    }
+                    for &(pts, dur, is_ass, ref data) in &chunks[libass_chunks_fed..] {
+                        la.process_chunk(data, pts, dur, is_ass);
+                    }
+                    libass_chunks_fed = chunks.len();
+                }
+
+                if active_key.is_some() {
+                    // Render subtitles crisp at full display/output resolution (up to 4K, not blurry 960x720!).
+                    let (fw, fh) = (video_size.0.max(opts.size.0.min(1920)), video_size.1.max(opts.size.1.min(1080)));
+                    let (fw, fh) = if video_size.0 > 0 && video_size.1 > 0 {
+                        let scale = (f64::from(fw) / f64::from(video_size.0))
+                            .min(f64::from(fh) / f64::from(video_size.1))
+                            .clamp(1.0, 2.0);
+                        (
+                            ((f64::from(video_size.0) * scale).round() as u32).clamp(320, 3840),
+                            ((f64::from(video_size.1) * scale).round() as u32).clamp(180, 2160),
+                        )
+                    } else {
+                        (1280, 720)
+                    };
+                    match la.render(sub_time_ms, fw, fh, video_size.0, video_size.1) {
+                        Some((sw, sh, rgba, changed)) => {
+                            if sw == 0 || sh == 0 {
+                                if last_sub_key != (0, 0, 0) {
+                                    video.clear_subtitle();
+                                    last_sub_key = (0, 0, 0);
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else if changed || last_sub_key == (0, 0, 0) {
                                 video.upload_subtitle(sw, sh, rgba);
-                                last_sub_key = key;
+                                last_sub_key = (sw, sh, last_sub_key.2.wrapping_add(1).max(1));
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        None => {
+                            if last_sub_key != (0, 0, 0) {
+                                video.clear_subtitle();
+                                last_sub_key = (0, 0, 0);
                                 true
                             } else {
                                 false
                             }
                         }
                     }
-                    None => {
-                        video.clear_subtitle();
-                        let c = last_sub_key != (0, 0, 0);
-                        last_sub_key = (0, 0, 0);
-                        c
-                    }
+                } else if last_sub_key != (0, 0, 0) {
+                    video.clear_subtitle();
+                    last_sub_key = (0, 0, 0);
+                    true
+                } else {
+                    false
                 }
             } else {
-                video.clear_subtitle();
-                let c = last_sub_key != (0, 0, 0);
-                last_sub_key = (0, 0, 0);
-                c
+                // Fallback AssCompositor path (when built without libass static libs).
+                let doc_opt = if has_ext_sub {
+                    store.ext.as_ref()
+                } else if parsed.subs_on && selected_sub_id > 0 {
+                    store.docs.get(&selected_sub_id)
+                } else {
+                    None
+                };
+                if let Some(doc) = doc_opt {
+                    match compositor.render(doc, sub_time_ms, 0, video_size.0, video_size.1, parsed.sub_scale_pct) {
+                        Some((sw, sh, rgba, changed)) => {
+                            if sw == 0 || sh == 0 {
+                                if last_sub_key != (0, 0, 0) {
+                                    video.clear_subtitle();
+                                    last_sub_key = (0, 0, 0);
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else if changed || last_sub_key == (0, 0, 0) {
+                                video.upload_subtitle(sw, sh, rgba);
+                                last_sub_key = (sw, sh, fnv1a_bytes(rgba));
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        None => {
+                            if last_sub_key != (0, 0, 0) {
+                                video.clear_subtitle();
+                                last_sub_key = (0, 0, 0);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    }
+                } else if last_sub_key != (0, 0, 0) {
+                    video.clear_subtitle();
+                    last_sub_key = (0, 0, 0);
+                    true
+                } else {
+                    false
+                }
             }
         };
 
+        let mut did_pace_sleep = false;
         if have_uploaded_frame && (fresh_frame || needs_redraw || sub_changed || smooth_tick || drawn_frame_seq != frame_seq) {
             let begin = Instant::now();
             stage.check_chain(note);
             let (vw, vh) = video_size;
-            let use_anime4k = parsed.anime4k && !anime4k_failed && !opts.app_scales && stage.rtx.is_none();
+            // Allow Anime4K even when RTX libs are loaded (e.g. RTX FrameGen/HDR or live switch from VSR -> Anime4K).
+            let use_anime4k = parsed.anime4k && !anime4k_failed && !opts.app_scales && !opts.vsr;
 
             if use_anime4k && anime4k.is_none() {
                 match Anime4kWgpu::new(device.clone(), queue.clone()) {
@@ -599,8 +876,12 @@ pub(crate) fn run(
             }
             if use_smooth && smooth.is_none() {
                 let mut sm = SmoothWgpu::new(device.clone(), queue.clone());
-                sm.set_fps(fps);
-                sm.set_rate(2);
+                let eff_fps = (fps * f64::from(speed)).max(1.0);
+                let rate = parsed
+                    .display_fps
+                    .map_or(2u32, |disp| (disp / eff_fps).round().clamp(2.0, 5.0) as u32);
+                sm.set_fps(eff_fps);
+                sm.set_rate(rate);
                 smooth = Some(sm);
             }
 
@@ -613,13 +894,20 @@ pub(crate) fn run(
             }
 
             if use_smooth && let Some(sm) = smooth.as_mut() {
-                sm.set_fps(fps);
+                let eff_fps = (fps * f64::from(speed)).max(1.0);
+                let rate = parsed
+                    .display_fps
+                    .map_or(2u32, |disp| (disp / eff_fps).round().clamp(2.0, 5.0) as u32);
+                sm.set_fps(eff_fps);
+                sm.set_rate(rate);
                 if fresh_frame && let Some(wk) = work_tex.as_ref() {
                     if let Err(e) = sm.push(&wk.view, vw, vh, wall_ms) {
                         log::warn!("smooth_wgpu push: {e}");
                     }
                 }
-                sm.advance(wall_ms);
+                if !paused {
+                    sm.advance(wall_ms);
+                }
             }
 
             let target_out_size = if stage.has_active_rtx() {
@@ -707,6 +995,7 @@ pub(crate) fn run(
                 wait_until(next);
                 stage.stats.borrow_mut().swap += t.elapsed();
                 stage.last_swap = Some(next);
+                did_pace_sleep = true;
             }
             {
                 let mut st = stage.stats.borrow_mut();
@@ -748,20 +1037,29 @@ pub(crate) fn run(
             break Ok(());
         }
 
-        // 8. Sleep until next frame/smooth tick/ctl.
-        let wait_ms = if smooth_tick {
-            pace.map_or(8, |p| p.as_millis().clamp(2, 16) as u64)
-        } else if let Some(pts) = next_pts_ms && !paused && !buffering {
-            let delta = pts - clock.clock_ms();
-            delta.clamp(2, 16) as u64
-        } else {
-            16
-        };
-        if let Ok(In::Ctl(c)) = rx.recv_timeout(Duration::from_millis(wait_ms)) {
-            if matches!(c, Ctl::Stop) {
-                break Ok(());
+        // 8. Sleep until next frame/smooth tick/ctl (avoid double-sleep when pace already slept!).
+        if did_pace_sleep && smooth_tick {
+            if let Ok(In::Ctl(c)) = rx.try_recv() {
+                if matches!(c, Ctl::Stop) {
+                    break Ok(());
+                }
+                pending_ctl = Some(c);
             }
-            let _ = tx.send(In::Ctl(c));
+        } else {
+            let wait_ms = if smooth_tick {
+                pace.map_or(8, |p| p.as_millis().clamp(2, 16) as u64)
+            } else if let Some(pts) = next_pts_ms && !paused && !buffering {
+                let delta = pts - clock.clock_ms();
+                delta.clamp(2, 16) as u64
+            } else {
+                16
+            };
+            if let Ok(In::Ctl(c)) = rx.recv_timeout(Duration::from_millis(wait_ms)) {
+                if matches!(c, Ctl::Stop) {
+                    break Ok(());
+                }
+                pending_ctl = Some(c);
+            }
         }
     };
 
@@ -852,7 +1150,7 @@ mod vulkan_tests {
             u[row * uvw as usize..(row + 1) * uvw as usize].fill(uv_v);
             v[row * uvw as usize..(row + 1) * uvw as usize].fill(vv);
         }
-        video.upload_yuv_planar(vw, vh, uvw, uvh, 8, false, false, vw as i32, uvw as i32, &y, &u, &v);
+        video.upload_yuv_planar(vw, vh, uvw, uvh, 8, 0, 0, false, vw as i32, uvw as i32, &y, &u, &v);
         let mut enc = device.create_command_encoder(&Default::default());
         let (tex, view) = ring.next_target(&device, vw, vh);
         video.draw_yuv(&mut enc, view);
@@ -886,7 +1184,7 @@ mod vulkan_tests {
                 v10[i..i + 2].copy_from_slice(&vv.to_le_bytes());
             }
         }
-        video.upload_yuv_planar(vw, vh, uvw, uvh, 10, false, false, vw as i32, uvw as i32, &y10, &u10, &v10);
+        video.upload_yuv_planar(vw, vh, uvw, uvh, 10, 0, 0, false, vw as i32, uvw as i32, &y10, &u10, &v10);
         let mut enc = device.create_command_encoder(&Default::default());
         let (tex, view) = ring.next_target(&device, vw, vh);
         video.draw_yuv(&mut enc, view);
@@ -925,7 +1223,7 @@ mod vulkan_tests {
                 nv12_uv[i + 1] = v;
             }
         }
-        video.upload_nv12_p010(vw, vh, uvw, uvh, 8, false, false, vw as i32, uvw as i32, &nv12_y, &nv12_uv);
+        video.upload_nv12_p010(vw, vh, uvw, uvh, 8, 0, 0, false, vw as i32, uvw as i32, &nv12_y, &nv12_uv);
         let mut enc = device.create_command_encoder(&Default::default());
         let (tex, view) = ring.next_target(&device, vw, vh);
         video.draw_yuv(&mut enc, view);
@@ -959,7 +1257,7 @@ mod vulkan_tests {
                 p010_uv[i + 2..i + 4].copy_from_slice(&vb);
             }
         }
-        video.upload_nv12_p010(vw, vh, uvw, uvh, 10, false, false, vw as i32, uvw as i32, &p010_y, &p010_uv);
+        video.upload_nv12_p010(vw, vh, uvw, uvh, 10, 0, 0, false, vw as i32, uvw as i32, &p010_y, &p010_uv);
         let mut enc = device.create_command_encoder(&Default::default());
         let (tex, view) = ring.next_target(&device, vw, vh);
         video.draw_yuv(&mut enc, view);
@@ -1010,7 +1308,7 @@ mod vulkan_tests {
         let src_view = src_tex.create_view(&Default::default());
 
         let mut comp = AssCompositor::new();
-        let doc = SubtitleDoc::parse_ass(
+        let doc = holo_media::ass::SubtitleDoc::parse_ass(
             "[Script Info]\nPlayResX: 256\nPlayResY: 128\n\n[V4+ Styles]\n\
              Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
              Style: Default,Sans,40,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,1,0,2,8,8,8,1\n\n\

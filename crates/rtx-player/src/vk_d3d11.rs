@@ -1,17 +1,21 @@
 //! Windows D3D11VA -> Vulkan zero-copy texture importer via `VK_KHR_external_memory_win32`
 //! (`wgpu_hal::vulkan::Device::texture_from_d3d11_shared_handle`).
+//!
+//! Caches 2 double-buffered slots keyed by `(handle, generation, w, h)` matching
+//! `HoloD3D11Blitter`'s ping-pong textures so Windows HANDLE reuse after reset can never
+//! falsely cache-hit and D3D11 never overwrites a texture Vulkan is still reading.
 
 use std::ffi::c_void;
 
 #[cfg(windows)]
 pub struct VkD3D11Importer {
-    cached: Option<(usize, u32, u32, wgpu::Texture)>,
+    slots: Vec<(usize, u64, u32, u32, wgpu::Texture)>,
 }
 
 #[cfg(windows)]
 impl VkD3D11Importer {
     pub fn new() -> Self {
-        Self { cached: None }
+        Self { slots: Vec::with_capacity(2) }
     }
 
     pub fn is_supported(device: &wgpu::Device) -> bool {
@@ -21,19 +25,20 @@ impl VkD3D11Importer {
         unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }.is_some()
     }
 
-    pub fn import(&mut self, device: &wgpu::Device, handle: *mut c_void, w: u32, h: u32) -> Result<&wgpu::Texture, String> {
+    pub fn import(&mut self, device: &wgpu::Device, handle: *mut c_void, hgen: u64, w: u32, h: u32) -> Result<&wgpu::Texture, String> {
         if handle.is_null() || w == 0 || h == 0 {
             return Err("invalid D3D11 shared handle".into());
         }
         let key = handle as usize;
-        if let Some((ck, cw, ch, _)) = self.cached.as_ref()
-            && (*ck, *cw, *ch) == (key, w, h)
-        {
-            return Ok(&self.cached.as_ref().unwrap().3);
+        if let Some(pos) = self.slots.iter().position(|(ck, cg, cw, ch, _)| (*ck, *cg, *cw, *ch) == (key, hgen, w, h)) {
+            return Ok(&self.slots[pos].4);
         }
 
-        // Release old imported texture before importing the resized/recreated handle.
-        self.cached = None;
+        // Evict stale slots on dimension change or if cache exceeds 2 ping-pong textures.
+        self.slots.retain(|(_, _, cw, ch, _)| *cw == w && *ch == h);
+        while self.slots.len() >= 2 {
+            self.slots.remove(0);
+        }
 
         let hal_desc = wgpu::hal::TextureDescriptor {
             label: Some("d3d11-vk-video"),
@@ -74,12 +79,12 @@ impl VkD3D11Importer {
                 wgpu::TextureUses::RESOURCE,
             )
         };
-        self.cached = Some((key, w, h, tex));
-        Ok(&self.cached.as_ref().unwrap().3)
+        self.slots.push((key, hgen, w, h, tex));
+        Ok(&self.slots.last().unwrap().4)
     }
 
     pub fn clear(&mut self) {
-        self.cached = None;
+        self.slots.clear();
     }
 }
 
@@ -96,7 +101,7 @@ impl VkD3D11Importer {
         false
     }
 
-    pub fn import(&mut self, _device: &wgpu::Device, _handle: *mut c_void, _w: u32, _h: u32) -> Result<&wgpu::Texture, String> {
+    pub fn import(&mut self, _device: &wgpu::Device, _handle: *mut c_void, _gen: u64, _w: u32, _h: u32) -> Result<&wgpu::Texture, String> {
         Err("D3D11->Vulkan interop is Windows-only".into())
     }
 

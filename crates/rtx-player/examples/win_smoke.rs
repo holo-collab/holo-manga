@@ -102,6 +102,9 @@ fn check_clip(lib: &FfLibrary, pool: &BufferPool, path: &str) -> Result<(), Stri
                     }
                 }
             }
+            FfEvent::SubBitmap { .. } => {
+                sub_pkts += 1;
+            }
             FfEvent::Eof => {
                 if let Some(dec) = av1.as_mut() {
                     let mut out = Vec::new();
@@ -418,7 +421,7 @@ fn check_url(
             FfEvent::AudioPcm { samples, .. } => {
                 audio_samples += samples.len();
             }
-            FfEvent::SubPkt { .. } => {}
+            FfEvent::SubPkt { .. } | FfEvent::SubBitmap { .. } => {}
             FfEvent::Eof => break,
         }
         let cur_ext = ext_samples.load(Ordering::Relaxed);
