@@ -28,8 +28,43 @@ Six pages each from one Japanese, one Korean and one Chinese chapter translated 
 
 ## On-Device AI Upscaling & Smooth Motion
 
-- **Manga Super-Resolution**: Quantized `Real-ESRGAN-General-x4v3` and `XLSR` via LiteRT GPU/XNNPACK (plus optional Snapdragon QNN NPU runtime download on Android via `NpuRuntime.kt`), pre-sharpening options for downloaded chapters, and NVIDIA RTX VSR / Apple MetalFX support where available.
-- **Desktop Video Upscalers & Smooth Motion**: Enlarge manga pages with `XLSR` or `Real-ESRGAN`, sharpen video with `Anime4K`, `AMD FSR`, `NVIDIA NIS`, `NVIDIA RTX VSR` (on NVIDIA cards that support it), or `Apple MetalFX` (on a Mac), and build in-between frames with NVIDIA RTX frame generation where available.
+- **Manga Super-Resolution**: 4× upscaling with quantized `Real-ESRGAN-General-x4v3` and `XLSR` (via LiteRT GPU/XNNPACK and optional Snapdragon QNN NPU runtime download on Android via `NpuRuntime.kt`, and ONNX/wgpu on desktop), plus `NVIDIA RTX`, `Apple AI` (`VideoToolbox` 4× super-resolution on macOS/iOS 26+), and pre-sharpening options for downloaded chapters.
+- **Video Upscalers & Smooth Motion**: Enlarge video live with `Anime4K`, `Snapdragon GSR` (Android), `AMD FSR`, `NVIDIA NIS`, `NVIDIA RTX` VSR (on NVIDIA cards that support it), `Apple MetalFX`, or `Apple AI` (on Apple silicon / macOS & iOS), and build in-between frames with NVIDIA RTX frame generation where available.
+
+### Side-by-Side Upscaling Comparisons
+
+Every comparison below was captured directly from real Holo Manga apps running on real hardware (`holo-desktop` on Linux + NVIDIA GeForce RTX 3080, `Holo Manga.app` on macOS + Apple M2, and `dev.mangareader.app` on Android + Snapdragon / Adreno 530), fed intentionally low-resolution inputs and zoomed 2× (nearest-neighbor) so filtering differences stay clear at standard width.
+
+#### Manga Page Upscaling (4×)
+
+Input: a `334×480` JPEG (Q82) page enlarged 4× to `1336×1920` inside the Webtoon viewer.
+
+![Manga face and screentone upscaling comparison](../.github/readme/upscale-manga-face.png)
+![Manga speech bubble and ink lineart upscaling comparison](../.github/readme/upscale-manga-text.png)
+
+- **`Off`**: 4× scaling from `334×480` leaves eyelashes, hair tips, and dialogue glyphs soft and blurred.
+- **`XLSR (4×)`**: Fast restoration that sharpens ink outlines and small dialogue lettering while keeping faint halftone texture, though smooth grey tones show mild diagonal texture/halftone grain.
+- **`Real-ESRGAN (4×)`**: Produces the cleanest white paper background and crispest heavy ink lines while merging dense screentones into smooth, denoised grey fills.
+- **`NVIDIA RTX`**: Delivers balanced sharpening and clean dialogue restoration between `XLSR` and `Real-ESRGAN`, keeping natural paper contrast and cohesive ink edges.
+- **`Apple AI (4×)`**: Captured on Apple M2; removes bilinear haze cleanly and restores legible small lettering with slightly softer, thicker ink stroke edges.
+
+#### Video / Anime Upscaling (3×)
+
+Input: a `640×360` H.264 clip (`CRF 28`) enlarged 3× to `1920×1080` in the built-in video player.
+
+![Anime character face upscaling comparison](../.github/readme/upscale-video-character.png)
+![Anime armor, beard, and ground detail upscaling comparison](../.github/readme/upscale-video-scenery.png)
+
+- **`Off`**: 3× upscale from `640×360` leaves lineart soft and blurs fine details such as eyes, hair strands, and beard texture.
+- **`Anime4K`**: Aggressively thins and darkens cel outlines while boosting local edge contrast, making cape seams and armor contours punchy alongside light bright-side halos.
+- **`Snapdragon GSR`**: Captured on Android (`SH_04H`); tightens geometric edges on helmet rims, pauldrons, and cape folds with firmer directional contrast than `Off` and `AMD FSR`.
+- **`AMD FSR`**: Uses EASU/RCAS edge reconstruction to tighten contours subtly while keeping flat surfaces clean and smooth without heavy grain.
+- **`NVIDIA NIS`**: Applies stronger pixel-level directional sharpening to hair and armor lines, adding crispness with minor diagonal stair-stepping along curved edges.
+- **`NVIDIA RTX`**: Reconstructs clean, continuous ink lines while suppressing 360p H.264 compression blocks on hair, sand, and clothing—closest overall to the `1080p` reference.
+- **`Apple MetalFX`**: Captured on Apple M2; tightens cel edges cleanly while introducing a faint fine-grid sharpening texture on smooth shaded regions.
+- **`Apple AI`**: Captured on Apple M2; smooths 360p compression blockiness cleanly without sharpening grain, keeping lineart softer than `NVIDIA RTX`.
+
+<sub>Manga comparison source: *Yaeno Haruka wa 8-nin Iru!!* Chapter 4 p. 6 (via MangaDex). Anime comparison source: *Frieren: Beyond Journey's End* TOHO animation 1080p PV (`4jC3owE69iM`), shown solely to illustrate upscaling filters; all rights belong to their respective owners.</sub>
 
 ## Related Guides
 
