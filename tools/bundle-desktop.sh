@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds Holo Manga for the desktop as one file: the app (running converted JavaScript
-# extensions in-process via QuickJS / Apple JavaScriptCore) with the bot-check window (and LGPL
-# libmpv on Windows/macOS) packed inside. No bundled Java runtime or ext-helper needed.
+# extensions in-process via QuickJS / Apple JavaScriptCore) with the bot-check window and
+# slim LGPL holo-ffmpeg packed inside (Linux/Windows/macOS). No bundled Java or libmpv needed.
 #
 #   tools/bundle-desktop.sh linux      -> dist/holo-manga-linux-x64
 #   tools/bundle-desktop.sh windows    -> dist/holo-manga-windows-x64.exe  (needs cargo-xwin)
@@ -23,6 +23,23 @@ case $os in
 linux)
     (cd "$root" && cargo build -q --release -p holo-browser)
     cp "$root/target/release/holo-browser" "$stage/"
+    ff_so=$cache/libholo_ffmpeg.so
+    ff_stale=0
+    if [ ! -f "$ff_so" ] || [ "$root/tools/build-linux-ffmpeg.sh" -nt "$ff_so" ]; then
+        ff_stale=1
+    else
+        for f in "$root"/tools/windows-ffmpeg/*; do
+            if [ -f "$f" ] && [ "$f" -nt "$ff_so" ]; then
+                ff_stale=1
+                break
+            fi
+        done
+    fi
+    if [ "$ff_stale" -eq 1 ]; then
+        bash "$root/tools/build-linux-ffmpeg.sh" "$ff_so"
+    fi
+    grep -a -q -- "-Dgpl=false" "$ff_so" || { echo "FFmpeg library isn't the LGPL build" >&2; exit 1; }
+    cp "$ff_so" "$stage/"
     target_dir=$root/target/release
     build=(cargo build -q --release -p holo-desktop)
     out=$root/dist/holo-manga-linux-x64
@@ -63,21 +80,27 @@ windows)
 macos)
     (cd "$root" && cargo build -q --release -p holo-browser)
     cp "$root/target/release/holo-browser" "$stage/"
-    # mpv's engine for the video player: the LGPL build (never a GPL one), with its
-    # libraries, from github.com/media-kit/libmpv-darwin-build (mpv 0.36, FFmpeg 6.0).
-    # They go in the app's Frameworks folder, where the program looks for them.
-    mpv_tgz=libmpv-libs_v0.7.3_macos-arm64-video-full.tar.gz
-    mpv_sha=9bb168ec908b4801f4231f411e3278a0aea644a2b03ce375c880d2813ab7f949
-    if [ ! -f "$cache/$mpv_tgz" ]; then
-        curl -fsSL --max-time 900 -o "$cache/$mpv_tgz.tmp" \
-            "https://github.com/media-kit/libmpv-darwin-build/releases/download/v0.7.3/$mpv_tgz" \
-            || { echo "couldn't download mpv's engine" >&2; exit 1; }
-        mv -f "$cache/$mpv_tgz.tmp" "$cache/$mpv_tgz"
+    # Static libass (CoreText + FreeType + HarfBuzz + FriBidi + libunibreak) for macOS.
+    if [ ! -f "$cache/libass-macos/lib/libass.a" ]; then
+        bash "$root/tools/build-libass-macos.sh" "$cache/libass-macos"
     fi
-    echo "$mpv_sha  $cache/$mpv_tgz" | shasum -a 256 -c --quiet || { echo "mpv's engine isn't the tested file" >&2; exit 1; }
-    mpv_dir=$root/target/bundle/mpv-macos
-    rm -rf "$mpv_dir" && mkdir -p "$mpv_dir" && tar -xzf "$cache/$mpv_tgz" -C "$mpv_dir" --strip-components=1
-    grep -a -q -- "-Dgpl=false" "$mpv_dir/libmpv.dylib" || { echo "mpv's engine isn't the LGPL build" >&2; exit 1; }
+    # Slim LGPL FFmpeg dylib for Holo Manga's native Metal/VideoToolbox holo-player backend.
+    ff_dylib=$cache/libholo_ffmpeg.dylib
+    ff_stale=0
+    if [ ! -f "$ff_dylib" ] || [ "$root/tools/build-macos-ffmpeg.sh" -nt "$ff_dylib" ]; then
+        ff_stale=1
+    else
+        for f in "$root"/tools/windows-ffmpeg/*; do
+            if [ -f "$f" ] && [ "$f" -nt "$ff_dylib" ]; then
+                ff_stale=1
+                break
+            fi
+        done
+    fi
+    if [ "$ff_stale" -eq 1 ]; then
+        bash "$root/tools/build-macos-ffmpeg.sh" "$ff_dylib"
+    fi
+    grep -a -q -- "-Dgpl=false" "$ff_dylib" || { echo "FFmpeg library isn't the LGPL build" >&2; exit 1; }
     target_dir=$root/target/release
     build=(cargo build -q --release -p holo-desktop)
     out=$root/dist/holo-manga-macos-arm64
@@ -112,7 +135,7 @@ if [ "$os" = macos ]; then
     app="$root/dist/Holo Manga.app"
     rm -rf "$app" && mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
     cp "$out" "$app/Contents/MacOS/holo-desktop"
-    cp "$mpv_dir"/*.dylib "$app/Contents/Frameworks/"
+    cp "$ff_dylib" "$app/Contents/Frameworks/libholo_ffmpeg.dylib"
     if xcrun --find actool >/dev/null 2>&1 && [ -d "$root/desktop/macos/Assets.xcassets" ]; then
         xcrun actool "$root/desktop/macos/Assets.xcassets" \
             --compile "$app/Contents/Resources" \

@@ -10,7 +10,7 @@ extern "C" {
 #ifdef _WIN32
 #define HOLO_FF_API __declspec(dllexport)
 #else
-#define HOLO_FF_API
+#define HOLO_FF_API __attribute__((visibility("default")))
 #endif
 
 #define HOLO_FF_EVENT_ERROR     -1

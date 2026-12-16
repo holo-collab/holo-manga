@@ -231,27 +231,18 @@ impl Engine {
             .name("video".into())
             .spawn(move || {
                 let backend_env = std::env::var("HOLO_PLAYER_BACKEND").ok();
-                #[cfg(windows)]
-                {
-                    let force_mpv = backend_env.as_deref() == Some("mpv");
-                    let force_gl = backend_env.as_deref() == Some("gl");
-                    if !force_mpv && crate::ff::available(opts.holo_ffmpeg_lib.as_deref()) {
-                        let res = if !force_gl && opts.wgpu.is_some() {
-                            crate::holo_wgpu_backend::run(opts, tx2, rx, shared2, &note)
-                        } else {
-                            crate::holo_backend::run(opts, tx2, rx, shared2, &note)
-                        };
-                        if let Err(e) = res {
+                let force_mpv = backend_env.as_deref() == Some("mpv");
+                let force_gl = backend_env.as_deref() == Some("gl");
+                if !force_mpv && crate::ff::available(opts.holo_ffmpeg_lib.as_deref()) {
+                    if !force_gl && opts.wgpu.is_some() {
+                        if let Err(e) = crate::holo_wgpu_backend::run(opts, tx2, rx, shared2, &note) {
                             note(Note::Failed(e));
                         }
                         return;
                     }
-                }
-                #[cfg(not(windows))]
-                {
-                    let want_wgpu = matches!(backend_env.as_deref(), Some("wgpu" | "vulkan"));
-                    if want_wgpu && opts.wgpu.is_some() && crate::ff::available(opts.holo_ffmpeg_lib.as_deref()) {
-                        if let Err(e) = crate::holo_wgpu_backend::run(opts, tx2, rx, shared2, &note) {
+                    #[cfg(windows)]
+                    {
+                        if let Err(e) = crate::holo_backend::run(opts, tx2, rx, shared2, &note) {
                             note(Note::Failed(e));
                         }
                         return;

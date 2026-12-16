@@ -30,10 +30,15 @@ fn gl_host() -> holo_rtx_player::engine::GlHost {
     holo_rtx_player::engine::GlHost {}
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 fn make_wgpu_host() -> holo_rtx_player::engine::WgpuHost {
+    let backends = if cfg!(target_os = "macos") {
+        wgpu::Backends::METAL
+    } else {
+        wgpu::Backends::VULKAN
+    };
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
+        backends,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -42,7 +47,7 @@ fn make_wgpu_host() -> holo_rtx_player::engine::WgpuHost {
         compatible_surface: None,
         apply_limit_buckets: false,
     }))
-    .expect("no Vulkan adapter found");
+    .expect("no Vulkan/Metal adapter found");
     let info = adapter.get_info();
     let mut required_features = wgpu::Features::empty();
     if cfg!(windows) && adapter.features().contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_WIN32) {
@@ -70,7 +75,7 @@ fn make_wgpu_host() -> holo_rtx_player::engine::WgpuHost {
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 fn readback_wgpu_tex(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -120,7 +125,7 @@ fn readback_wgpu_tex(
     out
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 fn main() {
     use holo_rtx_player::engine::{Ctl, Engine, Note, Options};
     use std::time::{Duration, Instant};
@@ -257,7 +262,7 @@ fn main() {
     std::process::exit(0)
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 fn main() {
-    eprintln!("this check runs on Linux and Windows");
+    eprintln!("this check runs on Linux, Windows, and macOS");
 }

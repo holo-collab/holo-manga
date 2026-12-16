@@ -473,7 +473,7 @@ impl AudioClock {
         self.state.lock().unwrap().fill_pcm(out, hw_padding_frames);
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     fn flush_counter(&self) -> u64 {
         self.flush_gen.load(Ordering::Acquire)
     }
@@ -498,7 +498,25 @@ impl AudioOutput {
                 .spawn(move || win::run_wasapi(clock_c, stop_c))
                 .ok()
         };
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        let thread = {
+            let clock_c = clock.clone();
+            let stop_c = stop.clone();
+            std::thread::Builder::new()
+                .name("holo-pulse".into())
+                .spawn(move || linux_audio::run_pulse(clock_c, stop_c))
+                .ok()
+        };
+        #[cfg(target_os = "macos")]
+        let thread = {
+            let clock_c = clock.clone();
+            let stop_c = stop.clone();
+            std::thread::Builder::new()
+                .name("holo-coreaudio".into())
+                .spawn(move || macos_audio::run_coreaudio(clock_c, stop_c))
+                .ok()
+        };
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         let thread = None;
         Self { clock, stop, thread }
     }
@@ -838,6 +856,379 @@ mod win {
 
         let _ = unsafe { stop_fn(client.0) };
         LoopExit::Stopped
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux_audio {
+    use super::{AudioClock, CHANNELS, SAMPLE_RATE};
+    use libloading::Library;
+    use std::ffi::{c_char, c_int, c_void};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    const PA_STREAM_PLAYBACK: c_int = 1;
+    const PA_SAMPLE_FLOAT32LE: c_int = 5;
+
+    #[repr(C)]
+    struct PaSampleSpec {
+        format: c_int,
+        rate: u32,
+        channels: u8,
+    }
+
+    #[repr(C)]
+    struct PaBufferAttr {
+        maxlength: u32,
+        tlength: u32,
+        prebuf: u32,
+        minreq: u32,
+        fragsize: u32,
+    }
+
+    type PaSimpleNew = unsafe extern "C" fn(
+        server: *const c_char,
+        name: *const c_char,
+        dir: c_int,
+        dev: *const c_char,
+        stream_name: *const c_char,
+        ss: *const PaSampleSpec,
+        map: *const c_void,
+        attr: *const PaBufferAttr,
+        error: *mut c_int,
+    ) -> *mut c_void;
+    type PaSimpleWrite = unsafe extern "C" fn(*mut c_void, *const c_void, usize, *mut c_int) -> c_int;
+    type PaSimpleFlush = unsafe extern "C" fn(*mut c_void, *mut c_int) -> c_int;
+    type PaSimpleGetLatency = unsafe extern "C" fn(*mut c_void, *mut c_int) -> u64;
+    type PaSimpleFree = unsafe extern "C" fn(*mut c_void);
+
+    pub(super) fn run_pulse(clock: AudioClock, stop: Arc<AtomicBool>) {
+        if std::env::var_os("HOLO_AUDIO_NULL").is_some() {
+            return;
+        }
+        let lib = match unsafe { Library::new("libpulse-simple.so.0") }
+            .or_else(|_| unsafe { Library::new("libpulse-simple.so") })
+        {
+            Ok(l) => l,
+            Err(e) => {
+                log::warn!("libpulse-simple unavailable ({e}); using silent wall clock");
+                return;
+            }
+        };
+        let (pa_new, pa_write, pa_flush, pa_latency, pa_free) = unsafe {
+            let Ok(pa_new) = lib.get::<PaSimpleNew>(b"pa_simple_new\0").map(|s| *s) else { return };
+            let Ok(pa_write) = lib.get::<PaSimpleWrite>(b"pa_simple_write\0").map(|s| *s) else { return };
+            let Ok(pa_flush) = lib.get::<PaSimpleFlush>(b"pa_simple_flush\0").map(|s| *s) else { return };
+            let Ok(pa_latency) = lib.get::<PaSimpleGetLatency>(b"pa_simple_get_latency\0").map(|s| *s) else { return };
+            let Ok(pa_free) = lib.get::<PaSimpleFree>(b"pa_simple_free\0").map(|s| *s) else { return };
+            (pa_new, pa_write, pa_flush, pa_latency, pa_free)
+        };
+
+        let chunk_frames = (SAMPLE_RATE as usize) / 100; // 10 ms = 480 frames
+        let frame_bytes = (CHANNELS * std::mem::size_of::<f32>()) as u32;
+        let ss = PaSampleSpec {
+            format: PA_SAMPLE_FLOAT32LE,
+            rate: SAMPLE_RATE,
+            channels: CHANNELS as u8,
+        };
+        let attr = PaBufferAttr {
+            maxlength: u32::MAX,
+            tlength: (SAMPLE_RATE / 20) * frame_bytes, // ~50 ms target buffer
+            prebuf: u32::MAX,
+            minreq: (chunk_frames as u32) * frame_bytes,
+            fragsize: u32::MAX,
+        };
+        let app_name = b"Holo Manga\0";
+        let stream_name = b"Video Playback\0";
+        let mut buf = vec![0.0f32; chunk_frames * CHANNELS];
+        let mut attempts = 0u32;
+
+        while !stop.load(Ordering::Acquire) {
+            let mut err: c_int = 0;
+            let pa = unsafe {
+                pa_new(
+                    std::ptr::null(),
+                    app_name.as_ptr() as *const c_char,
+                    PA_STREAM_PLAYBACK,
+                    std::ptr::null(),
+                    stream_name.as_ptr() as *const c_char,
+                    &ss,
+                    std::ptr::null(),
+                    &attr,
+                    &mut err,
+                )
+            };
+            if pa.is_null() {
+                attempts += 1;
+                if attempts == 1 {
+                    log::warn!("PulseAudio/PipeWire stream unavailable (err={err}); using silent wall clock");
+                }
+                clock.set_wasapi_live(false);
+                // Retry occasionally in case PipeWire/PulseAudio starts up, otherwise stay silent.
+                for _ in 0..20 {
+                    if stop.load(Ordering::Acquire) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                if attempts >= 3 {
+                    return;
+                }
+                continue;
+            }
+            attempts = 0;
+            clock.set_wasapi_live(true);
+            let mut seen_flush = clock.flush_counter();
+
+            while !stop.load(Ordering::Acquire) {
+                let cur_flush = clock.flush_counter();
+                if cur_flush != seen_flush {
+                    seen_flush = cur_flush;
+                    let mut ferr: c_int = 0;
+                    unsafe {
+                        let _ = pa_flush(pa, &mut ferr);
+                    }
+                }
+                let mut lerr: c_int = 0;
+                let lat_us = unsafe { pa_latency(pa, &mut lerr) };
+                let hw_pad_frames = if lerr == 0 && lat_us < 500_000 {
+                    ((lat_us * u64::from(SAMPLE_RATE)) / 1_000_000) as u32
+                } else {
+                    (SAMPLE_RATE / 25) as u32
+                };
+                clock.fill_pcm(&mut buf, hw_pad_frames);
+                let mut werr: c_int = 0;
+                let wr = unsafe {
+                    pa_write(
+                        pa,
+                        buf.as_ptr() as *const c_void,
+                        buf.len() * std::mem::size_of::<f32>(),
+                        &mut werr,
+                    )
+                };
+                if wr < 0 {
+                    log::warn!("PulseAudio/PipeWire write failed (err={werr}); reconnecting");
+                    break;
+                }
+            }
+
+            clock.set_wasapi_live(false);
+            let mut ferr: c_int = 0;
+            unsafe {
+                let _ = pa_flush(pa, &mut ferr);
+                pa_free(pa);
+            }
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos_audio {
+    use super::{AudioClock, CHANNELS, SAMPLE_RATE};
+    use std::ffi::c_void;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    const K_AUDIO_FORMAT_LINEAR_PCM: u32 = u32::from_be_bytes(*b"lpcm");
+    const K_AUDIO_FORMAT_FLAG_IS_FLOAT: u32 = 1 << 0;
+    const K_AUDIO_FORMAT_FLAG_IS_PACKED: u32 = 1 << 3;
+    const NUM_BUFFERS: usize = 3;
+    const BUF_FRAMES: usize = 960; // 20 ms at 48 kHz
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct AudioStreamBasicDescription {
+        m_sample_rate: f64,
+        m_format_id: u32,
+        m_format_flags: u32,
+        m_bytes_per_packet: u32,
+        m_frames_per_packet: u32,
+        m_bytes_per_frame: u32,
+        m_channels_per_frame: u32,
+        m_bits_per_channel: u32,
+        m_reserved: u32,
+    }
+
+    #[repr(C)]
+    struct AudioQueueBuffer {
+        m_audio_data_bytes_capacity: u32,
+        m_audio_data: *mut c_void,
+        m_audio_data_byte_size: u32,
+        m_user_data: *mut c_void,
+        m_packet_description_capacity: u32,
+        m_packet_descriptions: *mut c_void,
+        m_packet_description_count: u32,
+    }
+
+    type AudioQueueRef = *mut c_void;
+    type AudioQueueBufferRef = *mut AudioQueueBuffer;
+    type AudioQueueOutputCallback = unsafe extern "C" fn(*mut c_void, AudioQueueRef, AudioQueueBufferRef);
+
+    #[link(name = "AudioToolbox", kind = "framework")]
+    unsafe extern "C" {
+        fn AudioQueueNewOutput(
+            in_format: *const AudioStreamBasicDescription,
+            in_callback_proc: AudioQueueOutputCallback,
+            in_user_data: *mut c_void,
+            in_callback_run_loop: *mut c_void,
+            in_callback_run_loop_mode: *mut c_void,
+            in_flags: u32,
+            out_aq: *mut AudioQueueRef,
+        ) -> i32;
+        fn AudioQueueAllocateBuffer(
+            in_aq: AudioQueueRef,
+            in_buffer_byte_size: u32,
+            out_buffer: *mut AudioQueueBufferRef,
+        ) -> i32;
+        fn AudioQueueEnqueueBuffer(
+            in_aq: AudioQueueRef,
+            in_buffer: AudioQueueBufferRef,
+            in_num_packet_descs: u32,
+            in_packet_descs: *const c_void,
+        ) -> i32;
+        fn AudioQueueStart(in_aq: AudioQueueRef, in_start_time: *const c_void) -> i32;
+        fn AudioQueueStop(in_aq: AudioQueueRef, in_immediate: u8) -> i32;
+        fn AudioQueueDispose(in_aq: AudioQueueRef, in_immediate: u8) -> i32;
+    }
+
+    struct AqContext {
+        clock: AudioClock,
+        suppress_reenqueue: AtomicBool,
+    }
+
+    fn fill_and_enqueue(ctx: &AqContext, queue: AudioQueueRef, buf: AudioQueueBufferRef) {
+        if buf.is_null() {
+            return;
+        }
+        unsafe {
+            let byte_size = (BUF_FRAMES * CHANNELS * std::mem::size_of::<f32>()) as u32;
+            let cap = (*buf).m_audio_data_bytes_capacity.min(byte_size);
+            let samples = (cap as usize) / std::mem::size_of::<f32>();
+            if !(*buf).m_audio_data.is_null() && samples > 0 {
+                let slice = std::slice::from_raw_parts_mut((*buf).m_audio_data as *mut f32, samples);
+                // 2 sibling buffers are already queued ahead of this one (~40 ms hardware padding).
+                ctx.clock.fill_pcm(slice, (BUF_FRAMES * (NUM_BUFFERS - 1)) as u32);
+            }
+            (*buf).m_audio_data_byte_size = cap;
+            let _ = AudioQueueEnqueueBuffer(queue, buf, 0, std::ptr::null());
+        }
+    }
+
+    unsafe extern "C" fn aq_callback(user_data: *mut c_void, queue: AudioQueueRef, buf: AudioQueueBufferRef) {
+        if user_data.is_null() || queue.is_null() || buf.is_null() {
+            return;
+        }
+        let ctx = unsafe { &*(user_data as *const AqContext) };
+        if ctx.suppress_reenqueue.load(Ordering::Acquire) {
+            return;
+        }
+        fill_and_enqueue(ctx, queue, buf);
+    }
+
+    pub(super) fn run_coreaudio(clock: AudioClock, stop: Arc<AtomicBool>) {
+        if std::env::var_os("HOLO_AUDIO_NULL").is_some() {
+            return;
+        }
+        let asbd = AudioStreamBasicDescription {
+            m_sample_rate: f64::from(SAMPLE_RATE),
+            m_format_id: K_AUDIO_FORMAT_LINEAR_PCM,
+            m_format_flags: K_AUDIO_FORMAT_FLAG_IS_FLOAT | K_AUDIO_FORMAT_FLAG_IS_PACKED,
+            m_bytes_per_packet: (CHANNELS * std::mem::size_of::<f32>()) as u32,
+            m_frames_per_packet: 1,
+            m_bytes_per_frame: (CHANNELS * std::mem::size_of::<f32>()) as u32,
+            m_channels_per_frame: CHANNELS as u32,
+            m_bits_per_channel: 32,
+            m_reserved: 0,
+        };
+
+        let ctx = Box::new(AqContext {
+            clock: clock.clone(),
+            suppress_reenqueue: AtomicBool::new(false),
+        });
+        let ctx_ptr = Box::into_raw(ctx);
+        let mut queue: AudioQueueRef = std::ptr::null_mut();
+        let status = unsafe {
+            AudioQueueNewOutput(
+                &asbd,
+                aq_callback,
+                ctx_ptr as *mut c_void,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+                &mut queue,
+            )
+        };
+        if status != 0 || queue.is_null() {
+            log::warn!("CoreAudio AudioQueueNewOutput failed (OSStatus={status}); using silent wall clock");
+            unsafe { drop(Box::from_raw(ctx_ptr)) };
+            return;
+        }
+
+        let buf_bytes = (BUF_FRAMES * CHANNELS * std::mem::size_of::<f32>()) as u32;
+        let mut bufs = [std::ptr::null_mut(); NUM_BUFFERS];
+        for slot in &mut bufs {
+            let st = unsafe { AudioQueueAllocateBuffer(queue, buf_bytes, slot) };
+            if st != 0 || slot.is_null() {
+                log::warn!("CoreAudio AudioQueueAllocateBuffer failed (OSStatus={st})");
+                unsafe {
+                    (*ctx_ptr).suppress_reenqueue.store(true, Ordering::Release);
+                    let _ = AudioQueueDispose(queue, 1);
+                    drop(Box::from_raw(ctx_ptr));
+                }
+                return;
+            }
+        }
+
+        unsafe {
+            let ctx_ref = &*ctx_ptr;
+            for &b in &bufs {
+                fill_and_enqueue(ctx_ref, queue, b);
+            }
+        }
+        let st = unsafe { AudioQueueStart(queue, std::ptr::null()) };
+        if st != 0 {
+            log::warn!("CoreAudio AudioQueueStart failed (OSStatus={st}); using silent wall clock");
+            unsafe {
+                (*ctx_ptr).suppress_reenqueue.store(true, Ordering::Release);
+                let _ = AudioQueueDispose(queue, 1);
+                drop(Box::from_raw(ctx_ptr));
+            }
+            return;
+        }
+
+        clock.set_wasapi_live(true);
+        let mut seen_flush = clock.flush_counter();
+
+        while !stop.load(Ordering::Acquire) {
+            let cur_flush = clock.flush_counter();
+            if cur_flush != seen_flush {
+                seen_flush = cur_flush;
+                unsafe {
+                    let ctx_ref = &*ctx_ptr;
+                    ctx_ref.suppress_reenqueue.store(true, Ordering::Release);
+                    let _ = AudioQueueStop(queue, 1);
+                    ctx_ref.suppress_reenqueue.store(false, Ordering::Release);
+                    for &b in &bufs {
+                        fill_and_enqueue(ctx_ref, queue, b);
+                    }
+                    let _ = AudioQueueStart(queue, std::ptr::null());
+                }
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+
+        clock.set_wasapi_live(false);
+        unsafe {
+            (*ctx_ptr).suppress_reenqueue.store(true, Ordering::Release);
+            let _ = AudioQueueDispose(queue, 1);
+            drop(Box::from_raw(ctx_ptr));
+        }
     }
 }
 

@@ -165,7 +165,10 @@ impl FfLibrary {
 }
 
 fn open_library(at: Option<&Path>) -> Option<Library> {
-    if let Some(p) = at.filter(|p| p.is_file()) {
+    let try_path = |p: &Path| -> Option<Library> {
+        if !p.is_file() {
+            return None;
+        }
         #[cfg(windows)]
         let lib = unsafe {
             use libloading::os::windows::{LOAD_WITH_ALTERED_SEARCH_PATH, Library as WinLib};
@@ -173,11 +176,42 @@ fn open_library(at: Option<&Path>) -> Option<Library> {
         };
         #[cfg(not(windows))]
         let lib = unsafe { Library::new(p) };
-        if let Ok(l) = lib {
-            return Some(l);
+        lib.ok()
+    };
+
+    if let Some(p) = at
+        && let Some(l) = try_path(p)
+    {
+        return Some(l);
+    }
+    if let Some(env_p) = std::env::var_os("HOLO_FFMPEG_LIB")
+        && let Some(l) = try_path(Path::new(&env_p))
+    {
+        return Some(l);
+    }
+
+    let names: &[&str] = if cfg!(windows) {
+        &["holo-ffmpeg.dll"]
+    } else if cfg!(target_os = "macos") {
+        &["libholo_ffmpeg.dylib"]
+    } else {
+        &["libholo_ffmpeg.so", "libholo_ff.so"]
+    };
+
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        for n in names {
+            if let Some(l) = try_path(&dir.join(n)) {
+                return Some(l);
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(l) = try_path(&dir.join("../Frameworks").join(n)) {
+                return Some(l);
+            }
         }
     }
-    let names = if cfg!(windows) { &["holo-ffmpeg.dll"][..] } else { &["libholo_ff.so"][..] };
+
     names.iter().find_map(|n| unsafe { Library::new(n).ok() })
 }
 

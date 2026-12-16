@@ -346,17 +346,45 @@ fn mpv_library(parts: Option<&Path>) -> Option<PathBuf> {
     parts.map(|p| p.join("libmpv-2.dll")).into_iter().chain(beside).find(|p| p.is_file())
 }
 
-/// Slim LGPL FFmpeg helper (`holo-ffmpeg.dll`) on Windows, unpacked beside the parts or next to the program.
+/// Slim LGPL FFmpeg helper (`holo-ffmpeg.dll` / `libholo_ffmpeg.so` / `libholo_ffmpeg.dylib`),
+/// unpacked beside the parts, in macOS `Contents/Frameworks`, next to the program, or in the
+/// local dev bundle cache.
 fn holo_ffmpeg_library(parts: Option<&Path>) -> Option<PathBuf> {
-    if !cfg!(windows) {
-        return None;
-    }
     if let Some(p) = std::env::var_os("HOLO_FFMPEG_LIB") {
         return Some(p.into());
     }
+    let name = if cfg!(windows) {
+        "holo-ffmpeg.dll"
+    } else if cfg!(target_os = "macos") {
+        "libholo_ffmpeg.dylib"
+    } else {
+        "libholo_ffmpeg.so"
+    };
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
-    let beside = exe_dir.map(|d| d.join("holo-ffmpeg.dll"));
-    parts.map(|p| p.join("holo-ffmpeg.dll")).into_iter().chain(beside).find(|p| p.is_file())
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if cfg!(target_os = "macos")
+        && let Some(d) = exe_dir.as_ref()
+    {
+        candidates.push(d.join("../Frameworks").join(name));
+    }
+    if let Some(p) = parts {
+        candidates.push(p.join(name));
+    }
+    if let Some(d) = exe_dir.as_ref() {
+        candidates.push(d.join(name));
+    }
+    if cfg!(target_os = "linux") {
+        candidates.push(PathBuf::from("/usr/lib/holo-manga").join(name));
+    }
+    if !cfg!(windows) {
+        let cache = std::env::var_os("HOLO_BUNDLE_CACHE")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache/holo-bundle")));
+        if let Some(c) = cache {
+            candidates.push(c.join(name));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
 }
 
 /// Saves this frame's picture for a test script.

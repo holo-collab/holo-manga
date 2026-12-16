@@ -394,10 +394,14 @@ pub(crate) fn run(
                     video.set_rotation_deg(rotation_deg);
                     let hw_mode = if info.video_is_av1 {
                         "rav1d-av1"
-                    } else if info.hwaccel && zero_copy_flag.load(Ordering::Acquire) {
+                    } else if info.hwaccel && cfg!(windows) && zero_copy_flag.load(Ordering::Acquire) {
                         "d3d11va-vk-zerocopy"
-                    } else if info.hwaccel {
+                    } else if info.hwaccel && cfg!(windows) {
                         "d3d11va-copy"
+                    } else if info.hwaccel && cfg!(target_os = "macos") {
+                        "videotoolbox-yuv"
+                    } else if info.hwaccel {
+                        "hw-yuv"
                     } else {
                         "sw-yuv"
                     };

@@ -74,6 +74,7 @@ struct HoloFf {
     int video_is_av1;
     AVCodecContext* vdec;
     AVBufferRef* hw_device_ctx;
+    enum AVPixelFormat hw_pix_fmt;
     int hwaccel_active;
     volatile LONG d3d11_zero_copy;
     int hw_frames_decoded;
@@ -333,6 +334,10 @@ static int interrupt_cb(void* opaque) {
 const char* holo_ff_version(void) {
 #ifdef _WIN32
     return "HOLO-FFMPEG-LGPL -Dgpl=false ffmpeg-7.1.1 d3d11va";
+#elif defined(__APPLE__)
+    return "HOLO-FFMPEG-LGPL -Dgpl=false ffmpeg-7.1.1 videotoolbox";
+#elif defined(__linux__)
+    return "HOLO-FFMPEG-LGPL -Dgpl=false ffmpeg-7.1.1 nvdec+vaapi";
 #else
     return "HOLO-FFMPEG-LGPL -Dgpl=false ffmpeg-7.1.1";
 #endif
@@ -347,17 +352,6 @@ static void free_swr(HoloFf* ctx) {
         ctx->swr_init = 0;
     }
 }
-
-#ifdef _WIN32
-static const GUID HOLO_DXVA2_ModeMPEG2_VLD  = {0xee27417f, 0x5e28, 0x4e65, {0xbe, 0xea, 0x1d, 0x26, 0xb5, 0x08, 0xad, 0xc9}};
-static const GUID HOLO_DXVA2_ModeH264_E     = {0x1b81be68, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}};
-static const GUID HOLO_DXVA2_ModeVC1_D      = {0x1b81bea3, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}};
-static const GUID HOLO_DXVA2_ModeVC1_D2010  = {0x1b81bea4, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}};
-static const GUID HOLO_DXVA2_ModeHEVC_Main  = {0x5b11d51b, 0x2f4c, 0x4452, {0xbc, 0xc3, 0x09, 0xf2, 0xa1, 0x16, 0x0c, 0xc0}};
-static const GUID HOLO_DXVA2_ModeHEVC_Main10= {0x107af0e0, 0xef1a, 0x4d19, {0xab, 0xa8, 0x67, 0xa1, 0x63, 0x07, 0x3d, 0x13}};
-static const GUID HOLO_DXVA2_ModeVP9_Prof0  = {0x463707f8, 0xa1d0, 0x4585, {0x87, 0x6d, 0x83, 0xaa, 0x6d, 0x60, 0xb8, 0x9e}};
-static const GUID HOLO_DXVA2_ModeVP9_Prof2  = {0xa4c749ef, 0x6ecf, 0x48aa, {0x84, 0x48, 0x50, 0xa7, 0xa1, 0x16, 0x5f, 0xf7}};
-static const GUID HOLO_DXVA2_ModeAV1_Prof0  = {0xb8be4ccb, 0xcf53, 0x46ba, {0x8d, 0x59, 0xd6, 0xb8, 0xa6, 0xda, 0x5d, 0x2a}};
 
 static int hwdec_disabled(void) {
     const char* v = getenv("HOLO_HWDEC");
@@ -377,6 +371,17 @@ static int codecpar_bpc(const AVCodecParameters* par) {
     }
     return 8;
 }
+
+#ifdef _WIN32
+static const GUID HOLO_DXVA2_ModeMPEG2_VLD  = {0xee27417f, 0x5e28, 0x4e65, {0xbe, 0xea, 0x1d, 0x26, 0xb5, 0x08, 0xad, 0xc9}};
+static const GUID HOLO_DXVA2_ModeH264_E     = {0x1b81be68, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}};
+static const GUID HOLO_DXVA2_ModeVC1_D      = {0x1b81bea3, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}};
+static const GUID HOLO_DXVA2_ModeVC1_D2010  = {0x1b81bea4, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}};
+static const GUID HOLO_DXVA2_ModeHEVC_Main  = {0x5b11d51b, 0x2f4c, 0x4452, {0xbc, 0xc3, 0x09, 0xf2, 0xa1, 0x16, 0x0c, 0xc0}};
+static const GUID HOLO_DXVA2_ModeHEVC_Main10= {0x107af0e0, 0xef1a, 0x4d19, {0xab, 0xa8, 0x67, 0xa1, 0x63, 0x07, 0x3d, 0x13}};
+static const GUID HOLO_DXVA2_ModeVP9_Prof0  = {0x463707f8, 0xa1d0, 0x4585, {0x87, 0x6d, 0x83, 0xaa, 0x6d, 0x60, 0xb8, 0x9e}};
+static const GUID HOLO_DXVA2_ModeVP9_Prof2  = {0xa4c749ef, 0x6ecf, 0x48aa, {0x84, 0x48, 0x50, 0xa7, 0xa1, 0x16, 0x5f, 0xf7}};
+static const GUID HOLO_DXVA2_ModeAV1_Prof0  = {0xb8be4ccb, 0xcf53, 0x46ba, {0x8d, 0x59, 0xd6, 0xb8, 0xa6, 0xda, 0x5d, 0x2a}};
 
 static int d3d11_can_decode(AVBufferRef* hw_dev_ref, const AVCodecParameters* par) {
     if (!hw_dev_ref || !par || par->width <= 0 || par->height <= 0) return 0;
@@ -488,6 +493,61 @@ static enum AVPixelFormat select_d3d11_format(AVCodecContext* avctx, const enum 
     }
     return AV_PIX_FMT_NONE;
 }
+#else
+static int unix_codec_hw_candidate(const AVCodecParameters* par) {
+    if (!par || par->width <= 0 || par->height <= 0) return 0;
+    int bpc = codecpar_bpc(par);
+    int prof = par->profile;
+    switch (par->codec_id) {
+        case AV_CODEC_ID_H264:
+            if (bpc > 8 || prof == AV_PROFILE_H264_HIGH_10 || prof == AV_PROFILE_H264_HIGH_10_INTRA ||
+                prof == AV_PROFILE_H264_HIGH_422 || prof == AV_PROFILE_H264_HIGH_422_INTRA ||
+                prof == AV_PROFILE_H264_HIGH_444 || prof == AV_PROFILE_H264_HIGH_444_PREDICTIVE ||
+                prof == AV_PROFILE_H264_HIGH_444_INTRA || prof == AV_PROFILE_H264_CAVLC_444) {
+                return 0;
+            }
+            return 1;
+        case AV_CODEC_ID_HEVC:
+            if (bpc > 10) return 0;
+            return (prof == AV_PROFILE_HEVC_MAIN || prof == AV_PROFILE_HEVC_MAIN_10 ||
+                    prof == AV_PROFILE_HEVC_MAIN_STILL_PICTURE || prof == AV_PROFILE_UNKNOWN);
+        case AV_CODEC_ID_VP9:
+            if (bpc > 10) return 0;
+            return (prof == AV_PROFILE_VP9_0 || prof == AV_PROFILE_VP9_2 || prof == AV_PROFILE_UNKNOWN);
+        case AV_CODEC_ID_AV1:
+            if (bpc > 10) return 0;
+            return (prof == AV_PROFILE_AV1_MAIN || prof == AV_PROFILE_UNKNOWN);
+        case AV_CODEC_ID_MPEG2VIDEO:
+#if defined(__linux__)
+        case AV_CODEC_ID_VC1:
+        case AV_CODEC_ID_WMV3:
+#endif
+            return bpc <= 8;
+        default:
+            return 0;
+    }
+}
+
+static enum AVPixelFormat select_unix_hw_format(AVCodecContext* avctx, const enum AVPixelFormat* pix_fmts) {
+    HoloFf* ctx = (HoloFf*)avctx->opaque;
+    enum AVPixelFormat want = ctx ? ctx->hw_pix_fmt : AV_PIX_FMT_NONE;
+    const enum AVPixelFormat* p;
+    if (want != AV_PIX_FMT_NONE) {
+        for (p = pix_fmts; *p != AV_PIX_FMT_NONE; p++) {
+            if (*p == want) return *p;
+        }
+    }
+    // FFmpeg's built-in `av1` decoder has no software fallback (rav1d handles SW AV1 in Rust),
+    // so fail get_format to trigger `try_fallback_sw_video()` cleanly.
+    if (avctx->codec_id == AV_CODEC_ID_AV1) {
+        return AV_PIX_FMT_NONE;
+    }
+    for (p = pix_fmts; *p != AV_PIX_FMT_NONE; p++) {
+        const AVPixFmtDescriptor* d = av_pix_fmt_desc_get(*p);
+        if (!d || !(d->flags & AV_PIX_FMT_FLAG_HWACCEL)) return *p;
+    }
+    return AV_PIX_FMT_NONE;
+}
 #endif
 
 static int open_video_decoder(HoloFf* ctx, int idx, int use_hw, char* err, int err_len) {
@@ -513,6 +573,7 @@ static int open_video_decoder(HoloFf* ctx, int idx, int use_hw, char* err, int e
         return -1;
     }
     c->pkt_timebase = st->time_base;
+    c->opaque = ctx;
 #ifdef _WIN32
     if (use_hw && ctx->hw_device_ctx) {
         c->hw_device_ctx = av_buffer_ref(ctx->hw_device_ctx);
@@ -521,7 +582,12 @@ static int open_video_decoder(HoloFf* ctx, int idx, int use_hw, char* err, int e
         c->thread_count = 1;
     } else
 #else
-    (void)use_hw;
+    if (use_hw && ctx->hw_device_ctx && ctx->hw_pix_fmt != AV_PIX_FMT_NONE) {
+        c->hw_device_ctx = av_buffer_ref(ctx->hw_device_ctx);
+        c->get_format = select_unix_hw_format;
+        c->extra_hw_frames = 4;
+        c->thread_count = 1;
+    } else
 #endif
     {
         c->thread_count = 0;
@@ -984,11 +1050,44 @@ HoloFf* holo_ff_open(const char* url, const char* headers_crlf, const char* user
                 copy_str(ctx->video_codec, sizeof(ctx->video_codec), cname);
 
                 int want_hw = 0;
+                ctx->hw_pix_fmt = AV_PIX_FMT_NONE;
 #ifdef _WIN32
                 if (!hwdec_disabled()) {
                     if (av_hwdevice_ctx_create(&ctx->hw_device_ctx, AV_HWDEVICE_TYPE_D3D11VA, NULL, NULL, 0) >= 0 &&
                         ctx->hw_device_ctx && d3d11_can_decode(ctx->hw_device_ctx, vst->codecpar)) {
+                        ctx->hw_pix_fmt = AV_PIX_FMT_D3D11;
                         want_hw = 1;
+                    }
+                }
+#elif defined(__APPLE__)
+                if (!hwdec_disabled() && unix_codec_hw_candidate(vst->codecpar)) {
+                    if (av_hwdevice_ctx_create(&ctx->hw_device_ctx, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, NULL, NULL, 0) >= 0 &&
+                        ctx->hw_device_ctx) {
+                        ctx->hw_pix_fmt = AV_PIX_FMT_VIDEOTOOLBOX;
+                        want_hw = 1;
+                    }
+                }
+#elif defined(__linux__)
+                if (!hwdec_disabled() && unix_codec_hw_candidate(vst->codecpar)) {
+                    const char* pref = getenv("HOLO_LINUX_HWDEC");
+                    int try_cuda = !pref || !*pref || strcmp(pref, "cuda") == 0 || strcmp(pref, "nvdec") == 0;
+                    int try_vaapi = !pref || !*pref || strcmp(pref, "vaapi") == 0;
+                    if (try_cuda &&
+                        av_hwdevice_ctx_create(&ctx->hw_device_ctx, AV_HWDEVICE_TYPE_CUDA, NULL, NULL, 0) >= 0 &&
+                        ctx->hw_device_ctx) {
+                        ctx->hw_pix_fmt = AV_PIX_FMT_CUDA;
+                        want_hw = 1;
+                    }
+                    if (!want_hw && try_vaapi) {
+                        const char* nodes[] = { "/dev/dri/renderD128", "/dev/dri/renderD129", NULL };
+                        for (int ni = 0; ni < 3; ni++) {
+                            if (av_hwdevice_ctx_create(&ctx->hw_device_ctx, AV_HWDEVICE_TYPE_VAAPI, nodes[ni], NULL, 0) >= 0 &&
+                                ctx->hw_device_ctx) {
+                                ctx->hw_pix_fmt = AV_PIX_FMT_VAAPI;
+                                want_hw = 1;
+                                break;
+                            }
+                        }
                     }
                 }
 #endif
@@ -1355,8 +1454,15 @@ int holo_ff_seek(HoloFf* ctx, int64_t target_ms) {
 }
 
 static int ensure_sw_frame(HoloFf* ctx, AVFrame* src, AVFrame** out_frame) {
+    int is_hw_fmt = 0;
 #ifdef _WIN32
-    if (src->format == AV_PIX_FMT_D3D11) {
+    if (src->format == AV_PIX_FMT_D3D11) is_hw_fmt = 1;
+#elif defined(__APPLE__)
+    if (src->format == AV_PIX_FMT_VIDEOTOOLBOX) is_hw_fmt = 1;
+#elif defined(__linux__)
+    if (src->format == AV_PIX_FMT_CUDA || src->format == AV_PIX_FMT_VAAPI) is_hw_fmt = 1;
+#endif
+    if (is_hw_fmt) {
         av_frame_unref(ctx->hw_sw_frame);
         if (av_hwframe_transfer_data(ctx->hw_sw_frame, src, 0) < 0) return -1;
         ctx->hw_sw_frame->pts = src->pts;
@@ -1366,7 +1472,6 @@ static int ensure_sw_frame(HoloFf* ctx, AVFrame* src, AVFrame** out_frame) {
         ctx->hw_sw_frame->color_trc = src->color_trc;
         src = ctx->hw_sw_frame;
     }
-#endif
     int src_fmt = src->format;
     if ((src_fmt == AV_PIX_FMT_YUV420P || src_fmt == AV_PIX_FMT_YUVJ420P || src_fmt == AV_PIX_FMT_YUV420P10LE) &&
         src->linesize[0] > 0 && src->linesize[1] > 0 && src->linesize[2] > 0) {
@@ -2048,6 +2153,10 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
                 if (sr == AVERROR(EAGAIN)) {
                     av_packet_move_ref(ctx->pending_pkt, ctx->pkt);
                     ctx->has_buffered_av_pkt = 1;
+                } else if (sr < 0 && sr != AVERROR_EOF) {
+                    av_packet_unref(ctx->pkt);
+                    int fb = try_fallback_sw_video(ctx, err, err_len);
+                    if (fb > 0) continue;
                 } else {
                     av_packet_unref(ctx->pkt);
                     if (sr < 0 && try_fallback_sw_video(ctx, err, err_len) > 0) {

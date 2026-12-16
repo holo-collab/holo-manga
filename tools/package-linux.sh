@@ -29,7 +29,8 @@ Package: holo-manga
 Version: $version
 Architecture: amd64
 Maintainer: Holo Manga <noreply@github.com>
-Depends: libc6 (>= 2.39), libmpv2, libvulkan1
+Depends: libc6 (>= 2.39), libvulkan1, libva2, libva-drm2, libass9
+Recommends: libpulse0
 Section: graphics
 Priority: optional
 Homepage: https://github.com/holo-collab/holo-manga
@@ -70,8 +71,9 @@ auto-req = "no"
 
 [package.metadata.generate-rpm.requires]
 glibc = ">= 2.39"
-mpv-libs = "*"
 vulkan-loader = "*"
+libva = "*"
+libass = "*"
 EOF
 } > "$work/rpm/Cargo.toml"
 mkdir -p "$work/rpm/src" && echo 'fn main() {}' > "$work/rpm/src/main.rs"
@@ -88,7 +90,7 @@ pkgdesc="$summary"
 arch=(x86_64)
 url="https://github.com/holo-collab/holo-manga"
 license=(LicenseRef-not-specified)
-depends=(glibc mpv vulkan-icd-loader)
+depends=(glibc vulkan-icd-loader libva libass)
 options=(!strip !debug)
 package() {
   cp -a /w/root/usr "\$pkgdir/"

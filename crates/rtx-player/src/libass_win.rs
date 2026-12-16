@@ -1,9 +1,9 @@
-//! Native `libass` 0.17.3 FFI renderer for Windows with DirectWrite font fallback,
-//! embedded MKV font support, SRT/WebVTT->ASS conversion, and PGS/VobSub bitmap subtitle compositing.
+//! Native `libass` FFI renderer for Windows (DirectWrite), Linux (Fontconfig), and macOS (CoreText),
+//! with embedded MKV font support, SRT/WebVTT->ASS conversion, and PGS/VobSub bitmap subtitle compositing.
 
-#[cfg(all(target_os = "windows", has_libass))]
+#[cfg(any(has_libass, target_os = "linux", target_os = "macos"))]
 use std::ffi::{CString, c_char, c_int, c_void};
-#[cfg(all(target_os = "windows", has_libass))]
+#[cfg(any(has_libass, target_os = "linux", target_os = "macos"))]
 use std::ptr;
 
 /// Decoded bitmap subtitle cue (Blu-ray PGS, DVD VobSub, DVB).
@@ -22,7 +22,7 @@ pub(crate) struct BitmapSubCue {
 }
 
 /// True when subtitle text is an ASS/SSA script.
-#[cfg_attr(not(all(target_os = "windows", has_libass)), allow(dead_code))]
+#[cfg_attr(not(any(has_libass, target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub(crate) fn is_ass_script(text: &str) -> bool {
     let head = text.trim_start_matches('\u{feff}');
     let end = head.floor_char_boundary(head.len().min(4096));
@@ -265,7 +265,7 @@ pub(crate) fn composite_bitmap_cues(
     true
 }
 
-#[cfg(all(target_os = "windows", has_libass))]
+#[cfg(any(has_libass, target_os = "linux", target_os = "macos"))]
 mod ffi {
     use super::*;
 
@@ -299,41 +299,163 @@ mod ffi {
 
     type MsgCallback = Option<unsafe extern "C" fn(level: c_int, fmt: *const c_char, args: *mut c_void, data: *mut c_void)>;
 
-    const ASS_FONTPROVIDER_DIRECTWRITE: c_int = 4;
+    #[cfg(target_os = "windows")]
+    const DEFAULT_FONT_PROVIDER: c_int = 4; // ASS_FONTPROVIDER_DIRECTWRITE
+    #[cfg(not(target_os = "windows"))]
+    const DEFAULT_FONT_PROVIDER: c_int = 1; // ASS_FONTPROVIDER_AUTODETECT (Fontconfig on Linux, CoreText on macOS)
 
-    unsafe extern "C" {
-        fn ass_library_init() -> *mut ASS_Library;
-        fn ass_library_done(priv_: *mut ASS_Library);
-        fn ass_set_message_cb(priv_: *mut ASS_Library, msg_cb: MsgCallback, msg_cb_data: *mut c_void);
-        fn ass_add_font(library: *mut ASS_Library, name: *const c_char, data: *const c_char, data_size: c_int);
-        fn ass_clear_fonts(library: *mut ASS_Library);
+    #[cfg(target_os = "windows")]
+    const DEFAULT_FONT_FAMILY: &str = "Segoe UI";
+    #[cfg(target_os = "macos")]
+    const DEFAULT_FONT_FAMILY: &str = "Helvetica Neue";
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    const DEFAULT_FONT_FAMILY: &str = "sans-serif";
 
-        fn ass_renderer_init(library: *mut ASS_Library) -> *mut ASS_Renderer;
-        fn ass_renderer_done(priv_: *mut ASS_Renderer);
-        fn ass_set_frame_size(priv_: *mut ASS_Renderer, w: c_int, h: c_int);
-        fn ass_set_storage_size(priv_: *mut ASS_Renderer, w: c_int, h: c_int);
-        fn ass_set_font_scale(priv_: *mut ASS_Renderer, font_scale: f64);
-        fn ass_set_fonts(
-            priv_: *mut ASS_Renderer,
-            default_font: *const c_char,
-            default_family: *const c_char,
-            dfp: c_int,
-            config: *const c_char,
-            update: c_int,
-        );
+    #[derive(Clone, Copy)]
+    struct AssApi {
+        library_init: unsafe extern "C" fn() -> *mut ASS_Library,
+        library_done: unsafe extern "C" fn(*mut ASS_Library),
+        set_message_cb: unsafe extern "C" fn(*mut ASS_Library, MsgCallback, *mut c_void),
+        add_font: unsafe extern "C" fn(*mut ASS_Library, *const c_char, *const c_char, c_int),
+        clear_fonts: unsafe extern "C" fn(*mut ASS_Library),
+        renderer_init: unsafe extern "C" fn(*mut ASS_Library) -> *mut ASS_Renderer,
+        renderer_done: unsafe extern "C" fn(*mut ASS_Renderer),
+        set_frame_size: unsafe extern "C" fn(*mut ASS_Renderer, c_int, c_int),
+        set_storage_size: unsafe extern "C" fn(*mut ASS_Renderer, c_int, c_int),
+        set_font_scale: unsafe extern "C" fn(*mut ASS_Renderer, f64),
+        set_fonts: unsafe extern "C" fn(*mut ASS_Renderer, *const c_char, *const c_char, c_int, *const c_char, c_int),
+        new_track: unsafe extern "C" fn(*mut ASS_Library) -> *mut ASS_Track,
+        free_track: unsafe extern "C" fn(*mut ASS_Track),
+        process_codec_private: unsafe extern "C" fn(*mut ASS_Track, *const c_char, c_int),
+        process_chunk: unsafe extern "C" fn(*mut ASS_Track, *const c_char, c_int, i64, i64),
+        flush_events: unsafe extern "C" fn(*mut ASS_Track),
+        read_memory: unsafe extern "C" fn(*mut ASS_Library, *const c_char, usize, *const c_char) -> *mut ASS_Track,
+        render_frame: unsafe extern "C" fn(*mut ASS_Renderer, *mut ASS_Track, i64, *mut c_int) -> *mut ASS_Image,
+    }
 
-        fn ass_new_track(library: *mut ASS_Library) -> *mut ASS_Track;
-        fn ass_free_track(track: *mut ASS_Track);
-        fn ass_process_codec_private(track: *mut ASS_Track, data: *const c_char, size: c_int);
-        fn ass_process_chunk(track: *mut ASS_Track, data: *const c_char, size: c_int, timecode: i64, duration: i64);
-        fn ass_flush_events(track: *mut ASS_Track);
-        fn ass_read_memory(library: *mut ASS_Library, buf: *const c_char, bufsize: usize, codepage: *const c_char) -> *mut ASS_Track;
-        fn ass_render_frame(priv_: *mut ASS_Renderer, track: *mut ASS_Track, now: i64, detect_change: *mut c_int) -> *mut ASS_Image;
+    #[cfg(has_libass)]
+    fn load_api() -> Option<AssApi> {
+        unsafe extern "C" {
+            fn ass_library_init() -> *mut ASS_Library;
+            fn ass_library_done(priv_: *mut ASS_Library);
+            fn ass_set_message_cb(priv_: *mut ASS_Library, msg_cb: MsgCallback, msg_cb_data: *mut c_void);
+            fn ass_add_font(library: *mut ASS_Library, name: *const c_char, data: *const c_char, data_size: c_int);
+            fn ass_clear_fonts(library: *mut ASS_Library);
+            fn ass_renderer_init(library: *mut ASS_Library) -> *mut ASS_Renderer;
+            fn ass_renderer_done(priv_: *mut ASS_Renderer);
+            fn ass_set_frame_size(priv_: *mut ASS_Renderer, w: c_int, h: c_int);
+            fn ass_set_storage_size(priv_: *mut ASS_Renderer, w: c_int, h: c_int);
+            fn ass_set_font_scale(priv_: *mut ASS_Renderer, font_scale: f64);
+            fn ass_set_fonts(
+                priv_: *mut ASS_Renderer,
+                default_font: *const c_char,
+                default_family: *const c_char,
+                dfp: c_int,
+                config: *const c_char,
+                update: c_int,
+            );
+            fn ass_new_track(library: *mut ASS_Library) -> *mut ASS_Track;
+            fn ass_free_track(track: *mut ASS_Track);
+            fn ass_process_codec_private(track: *mut ASS_Track, data: *const c_char, size: c_int);
+            fn ass_process_chunk(track: *mut ASS_Track, data: *const c_char, size: c_int, timecode: i64, duration: i64);
+            fn ass_flush_events(track: *mut ASS_Track);
+            fn ass_read_memory(library: *mut ASS_Library, buf: *const c_char, bufsize: usize, codepage: *const c_char) -> *mut ASS_Track;
+            fn ass_render_frame(priv_: *mut ASS_Renderer, track: *mut ASS_Track, now: i64, detect_change: *mut c_int) -> *mut ASS_Image;
+        }
+        Some(AssApi {
+            library_init: ass_library_init,
+            library_done: ass_library_done,
+            set_message_cb: ass_set_message_cb,
+            add_font: ass_add_font,
+            clear_fonts: ass_clear_fonts,
+            renderer_init: ass_renderer_init,
+            renderer_done: ass_renderer_done,
+            set_frame_size: ass_set_frame_size,
+            set_storage_size: ass_set_storage_size,
+            set_font_scale: ass_set_font_scale,
+            set_fonts: ass_set_fonts,
+            new_track: ass_new_track,
+            free_track: ass_free_track,
+            process_codec_private: ass_process_codec_private,
+            process_chunk: ass_process_chunk,
+            flush_events: ass_flush_events,
+            read_memory: ass_read_memory,
+            render_frame: ass_render_frame,
+        })
+    }
+
+    #[cfg(not(has_libass))]
+    fn load_api() -> Option<AssApi> {
+        use libloading::Library;
+        use std::sync::OnceLock;
+        static API: OnceLock<Option<AssApi>> = OnceLock::new();
+        *API.get_or_init(|| {
+            let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+            if let Some(p) = std::env::var_os("HOLO_LIBASS_LIB") {
+                candidates.push(p.into());
+            }
+            if let Ok(exe) = std::env::current_exe()
+                && let Some(dir) = exe.parent()
+            {
+                #[cfg(target_os = "macos")]
+                {
+                    candidates.push(dir.join("../Frameworks/libass.dylib"));
+                    candidates.push(dir.join("../Frameworks/libass.9.dylib"));
+                    candidates.push(dir.join("libass.dylib"));
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    candidates.push(dir.join("libass.so.9"));
+                    candidates.push(dir.join("libass.so"));
+                }
+            }
+            let lib = candidates
+                .into_iter()
+                .filter(|p| p.is_file())
+                .find_map(|p| unsafe { Library::new(&p).ok() })
+                .or_else(|| {
+                    #[cfg(target_os = "macos")]
+                    let names: &[&str] = &["libass.9.dylib", "libass.dylib", "/opt/homebrew/lib/libass.dylib", "/usr/local/lib/libass.dylib"];
+                    #[cfg(not(target_os = "macos"))]
+                    let names: &[&str] = &["libass.so.9", "libass.so"];
+                    names.iter().find_map(|n| unsafe { Library::new(n).ok() })
+                })?;
+
+            unsafe fn sym<T: Copy>(lib: &Library, name: &[u8]) -> Option<T> {
+                unsafe { lib.get::<T>(name).ok().map(|s| *s) }
+            }
+            let api = unsafe {
+                AssApi {
+                    library_init: sym(&lib, b"ass_library_init\0")?,
+                    library_done: sym(&lib, b"ass_library_done\0")?,
+                    set_message_cb: sym(&lib, b"ass_set_message_cb\0")?,
+                    add_font: sym(&lib, b"ass_add_font\0")?,
+                    clear_fonts: sym(&lib, b"ass_clear_fonts\0")?,
+                    renderer_init: sym(&lib, b"ass_renderer_init\0")?,
+                    renderer_done: sym(&lib, b"ass_renderer_done\0")?,
+                    set_frame_size: sym(&lib, b"ass_set_frame_size\0")?,
+                    set_storage_size: sym(&lib, b"ass_set_storage_size\0")?,
+                    set_font_scale: sym(&lib, b"ass_set_font_scale\0")?,
+                    set_fonts: sym(&lib, b"ass_set_fonts\0")?,
+                    new_track: sym(&lib, b"ass_new_track\0")?,
+                    free_track: sym(&lib, b"ass_free_track\0")?,
+                    process_codec_private: sym(&lib, b"ass_process_codec_private\0")?,
+                    process_chunk: sym(&lib, b"ass_process_chunk\0")?,
+                    flush_events: sym(&lib, b"ass_flush_events\0")?,
+                    read_memory: sym(&lib, b"ass_read_memory\0")?,
+                    render_frame: sym(&lib, b"ass_render_frame\0")?,
+                }
+            };
+            // Keep libass resident for the process lifetime so fontconfig/CoreText caches never race dlclose.
+            std::mem::forget(lib);
+            Some(api)
+        })
     }
 
     unsafe extern "C" fn silent_msg_cb(_level: c_int, _fmt: *const c_char, _args: *mut c_void, _data: *mut c_void) {}
 
     pub(crate) struct LibassWin {
+        api: AssApi,
         lib: *mut ASS_Library,
         renderer: *mut ASS_Renderer,
         track: *mut ASS_Track,
@@ -351,28 +473,30 @@ mod ffi {
 
     impl LibassWin {
         pub(crate) fn new() -> Option<Self> {
+            let api = load_api()?;
             unsafe {
-                let lib = ass_library_init();
+                let lib = (api.library_init)();
                 if lib.is_null() {
                     return None;
                 }
-                ass_set_message_cb(lib, Some(silent_msg_cb), ptr::null_mut());
-                let renderer = ass_renderer_init(lib);
+                (api.set_message_cb)(lib, Some(silent_msg_cb), ptr::null_mut());
+                let renderer = (api.renderer_init)(lib);
                 if renderer.is_null() {
-                    ass_library_done(lib);
+                    (api.library_done)(lib);
                     return None;
                 }
-                let default_family = CString::new("Segoe UI").unwrap();
-                ass_set_fonts(
+                let default_family = CString::new(DEFAULT_FONT_FAMILY).unwrap();
+                (api.set_fonts)(
                     renderer,
                     ptr::null(),
                     default_family.as_ptr(),
-                    ASS_FONTPROVIDER_DIRECTWRITE,
+                    DEFAULT_FONT_PROVIDER,
                     ptr::null(),
                     0,
                 );
-                ass_set_font_scale(renderer, 1.0);
+                (api.set_font_scale)(renderer, 1.0);
                 Some(Self {
+                    api,
                     lib,
                     renderer,
                     track: ptr::null_mut(),
@@ -394,19 +518,19 @@ mod ffi {
             let pct = pct.clamp(25, 400);
             if self.scale_pct != pct {
                 self.scale_pct = pct;
-                unsafe { ass_set_font_scale(self.renderer, f64::from(pct) / 100.0) };
+                unsafe { (self.api.set_font_scale)(self.renderer, f64::from(pct) / 100.0) };
                 self.force_redraw = true;
             }
         }
 
         pub(crate) fn reset_fonts(&mut self) {
             unsafe {
-                ass_clear_fonts(self.lib);
-                ass_set_fonts(
+                (self.api.clear_fonts)(self.lib);
+                (self.api.set_fonts)(
                     self.renderer,
                     ptr::null(),
                     self.default_family.as_ptr(),
-                    ASS_FONTPROVIDER_DIRECTWRITE,
+                    DEFAULT_FONT_PROVIDER,
                     ptr::null(),
                     1,
                 );
@@ -420,18 +544,18 @@ mod ffi {
             }
             let Ok(cname) = CString::new(name.replace('\0', "")) else { return };
             unsafe {
-                ass_add_font(self.lib, cname.as_ptr(), data.as_ptr().cast(), data.len() as c_int);
+                (self.api.add_font)(self.lib, cname.as_ptr(), data.as_ptr().cast(), data.len() as c_int);
             }
             self.force_redraw = true;
         }
 
         pub(crate) fn finish_fonts(&mut self) {
             unsafe {
-                ass_set_fonts(
+                (self.api.set_fonts)(
                     self.renderer,
                     ptr::null(),
                     self.default_family.as_ptr(),
-                    ASS_FONTPROVIDER_DIRECTWRITE,
+                    DEFAULT_FONT_PROVIDER,
                     ptr::null(),
                     1,
                 );
@@ -441,7 +565,7 @@ mod ffi {
 
         pub(crate) fn clear_track(&mut self) {
             if !self.track.is_null() {
-                unsafe { ass_free_track(self.track) };
+                unsafe { (self.api.free_track)(self.track) };
                 self.track = ptr::null_mut();
             }
             self.has_content = false;
@@ -452,15 +576,15 @@ mod ffi {
         pub(crate) fn set_codec_private(&mut self, header: &[u8]) {
             self.clear_track();
             unsafe {
-                let track = ass_new_track(self.lib);
+                let track = (self.api.new_track)(self.lib);
                 if track.is_null() {
                     return;
                 }
                 if !header.is_empty() {
-                    ass_process_codec_private(track, header.as_ptr().cast(), header.len() as c_int);
+                    (self.api.process_codec_private)(track, header.as_ptr().cast(), header.len() as c_int);
                 } else {
                     let default_hdr = plain_to_ass_script("");
-                    ass_process_codec_private(track, default_hdr.as_ptr().cast(), default_hdr.len() as c_int);
+                    (self.api.process_codec_private)(track, default_hdr.as_ptr().cast(), default_hdr.len() as c_int);
                 }
                 self.track = track;
             }
@@ -480,7 +604,7 @@ mod ffi {
                 converted.as_bytes()
             };
             unsafe {
-                let track = ass_read_memory(self.lib, bytes.as_ptr().cast(), bytes.len(), ptr::null());
+                let track = (self.api.read_memory)(self.lib, bytes.as_ptr().cast(), bytes.len(), ptr::null());
                 if !track.is_null() {
                     self.track = track;
                 }
@@ -494,7 +618,7 @@ mod ffi {
             }
             if is_ass {
                 unsafe {
-                    ass_process_chunk(
+                    (self.api.process_chunk)(
                         self.track,
                         chunk.as_ptr().cast(),
                         chunk.len() as c_int,
@@ -511,7 +635,7 @@ mod ffi {
                 self.plain_chunk_seq += 1;
                 let line = format!("{},0,Default,,0,0,0,,{}", self.plain_chunk_seq, clean);
                 unsafe {
-                    ass_process_chunk(
+                    (self.api.process_chunk)(
                         self.track,
                         line.as_ptr().cast(),
                         line.len() as c_int,
@@ -525,7 +649,7 @@ mod ffi {
 
         pub(crate) fn flush_events(&mut self) {
             if !self.track.is_null() {
-                unsafe { ass_flush_events(self.track) };
+                unsafe { (self.api.flush_events)(self.track) };
                 self.force_redraw = true;
             }
         }
@@ -551,17 +675,17 @@ mod ffi {
                 self.buf_w = fw;
                 self.buf_h = fh;
                 self.buf.resize((fw as usize) * (fh as usize) * 4, 0);
-                unsafe { ass_set_frame_size(self.renderer, fw as c_int, fh as c_int) };
+                unsafe { (self.api.set_frame_size)(self.renderer, fw as c_int, fh as c_int) };
                 self.force_redraw = true;
             }
             if self.storage_w != sw || self.storage_h != sh {
                 self.storage_w = sw;
                 self.storage_h = sh;
-                unsafe { ass_set_storage_size(self.renderer, sw as c_int, sh as c_int) };
+                unsafe { (self.api.set_storage_size)(self.renderer, sw as c_int, sh as c_int) };
                 self.force_redraw = true;
             }
             let mut changed: c_int = 0;
-            let first_img = unsafe { ass_render_frame(self.renderer, self.track, time_ms.max(0), &mut changed) };
+            let first_img = unsafe { (self.api.render_frame)(self.renderer, self.track, time_ms.max(0), &mut changed) };
             if changed == 0 && !self.force_redraw {
                 return Some((if self.has_content { fw } else { 0 }, fh, &self.buf, false));
             }
@@ -587,10 +711,10 @@ mod ffi {
             self.clear_track();
             unsafe {
                 if !self.renderer.is_null() {
-                    ass_renderer_done(self.renderer);
+                    (self.api.renderer_done)(self.renderer);
                 }
                 if !self.lib.is_null() {
-                    ass_library_done(self.lib);
+                    (self.api.library_done)(self.lib);
                 }
             }
         }
@@ -641,13 +765,13 @@ mod ffi {
     }
 }
 
-#[cfg(all(target_os = "windows", has_libass))]
+#[cfg(any(has_libass, target_os = "linux", target_os = "macos"))]
 pub(crate) use ffi::LibassWin;
 
-#[cfg(not(all(target_os = "windows", has_libass)))]
+#[cfg(not(any(has_libass, target_os = "linux", target_os = "macos")))]
 pub(crate) struct LibassWin;
 
-#[cfg(not(all(target_os = "windows", has_libass)))]
+#[cfg(not(any(has_libass, target_os = "linux", target_os = "macos")))]
 impl LibassWin {
     pub(crate) fn new() -> Option<Self> {
         None
