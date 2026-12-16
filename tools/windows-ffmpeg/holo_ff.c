@@ -560,9 +560,13 @@ static int open_decoder_for_stream(AVFormatContext* fmt, int idx, AVCodecContext
         return -1;
     }
     c->pkt_timebase = st->time_base;
-    c->thread_count = 0;
     if (st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
+        c->thread_count = 0;
         c->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+    } else {
+        // Audio/subtitle decoders (notably FLAC, which supports FF_THREAD_FRAME) must run
+        // single-threaded so frame-threading does not delay audio ~1s behind video.
+        c->thread_count = 1;
     }
     r = avcodec_open2(c, dec, NULL);
     if (r < 0) {
