@@ -1,9 +1,10 @@
 //! The script call as a module uses it: a module sends a script, the app's engine answers.
 
 use holo_ext_wasm::instance::{Code, Instance, Prefs, Setup};
+use holo_ext_wasm::js::quickjs::QuickJsEngine;
 use holo_ext_wasm::js::{FakeJs, JsEngine};
 use holo_ext_wasm::net::{Net, Request, Response};
-use holo_ext_wasm::testing::js_module_wat;
+use holo_ext_wasm::testing::js_module_js;
 use holo_ext_wasm::vm::Limits;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +19,7 @@ impl Net for NoNet {
 fn instance(js: Option<Arc<dyn JsEngine>>) -> Instance {
     Instance::start(Setup {
         name: "jsmod".into(),
-        code: Arc::new(Code::Owned(wat::parse_str(js_module_wat()).unwrap())),
+        code: Arc::new(Code::Owned(js_module_js().as_bytes().to_vec())),
         limits: Limits::default(),
         net: Arc::new(NoNet),
         prefs: Prefs::default(),
@@ -26,7 +27,7 @@ fn instance(js: Option<Arc<dyn JsEngine>>) -> Instance {
         max_sleep: Duration::from_secs(1),
         js,
         js_limits: Default::default(),
-        js_module: None,
+        js_module: Some(Arc::new(QuickJsEngine)),
     })
     .unwrap()
 }

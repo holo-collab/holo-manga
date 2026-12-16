@@ -736,8 +736,6 @@ impl Shared {
         let t = Instant::now();
         let url_path = module_url.split(['?', '#']).next().unwrap_or(module_url);
         let r = if self.engine.entry_for(module_url).is_none()
-            && !url_path.ends_with(".wasm")
-            && !url_path.ends_with(".wasm.gz")
             && !url_path.ends_with(".js")
             && !url_path.ends_with(".js.gz")
         {
@@ -1303,9 +1301,9 @@ mod tests {
         out
     }
 
-    /// Serves [files] by path; every request's head is kept in [heads].
-    fn serve(files: HashMap<String, Vec<u8>>, heads: Arc<Mutex<Vec<String>>>) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    /// Serves [files] by path on [bind]; every request's head is kept in [heads].
+    fn serve_on(bind: &str, files: HashMap<String, Vec<u8>>, heads: Arc<Mutex<Vec<String>>>) -> String {
+        let listener = TcpListener::bind(bind).unwrap();
         let addr = listener.local_addr().unwrap();
         std::thread::spawn(move || {
             for s in listener.incoming() {
@@ -1329,6 +1327,11 @@ mod tests {
         format!("http://{addr}")
     }
 
+    /// Serves [files] by path on IPv4 loopback; every request's head is kept in [heads].
+    fn serve(files: HashMap<String, Vec<u8>>, heads: Arc<Mutex<Vec<String>>>) -> String {
+        serve_on("127.0.0.1:0", files, heads)
+    }
+
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("holo-ios-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -1338,6 +1341,7 @@ mod tests {
     /// Plays the extension behind the test module (see holo_ext_wasm::testing).
     struct Site {
         pictures: String,
+        covers: String,
         anime: bool,
     }
 
@@ -1353,7 +1357,7 @@ mod tests {
                 "videos" => format!("OK\n[{{\"name\":\"Direct\",\"token\":\"h|0\",\"lazy\":false,\"videos\":[{{\"token\":\"v|0\",\"title\":\"1080p\",\"url\":\"{p}/a.mp4\",\"headers\":{{}},\"subtitles\":[{{\"url\":\"{p}/en.vtt\",\"lang\":\"en\"}}]}}]}},{{\"name\":\"Later\",\"token\":\"h|1\",\"lazy\":true,\"videos\":[]}}]\n"),
                 "hoster" => "OK\n[{\"token\":\"v|1\",\"title\":\"720p\",\"url\":\"\"}]\n".to_string(),
                 "resolve" => format!("OK\n{{\"token\":\"v|1\",\"title\":\"720p\",\"url\":\"{p}/b.mp4\",\"headers\":{{\"Referer\":\"https://fake.example/\"}},\"subtitles\":[{{\"url\":\"{p}/en.vtt\",\"lang\":\"en\"}}]}}\n"),
-                "popular" => format!("OK\nhasNextPage\tfalse\n/t/1\tFirst\t{p}/c.png\n"),
+                "popular" => format!("OK\nhasNextPage\tfalse\n/t/1\tFirst\t{}/c.png\n", self.covers),
                 "details" => "OK\ntitle\tFirst\nauthor\tSomeone\nstatus\t1\n".to_string(),
                 "chapters" => "OK\n/c/2\tChapter 2\t2.0\t1700000000000\t\n/c/1\tChapter 1\t1.0\t1690000000000\t\n".to_string(),
                 "pages" if cmd.contains("/c/4") => "OK\n0\t\t/scrambled.png\n".to_string(),
@@ -1375,7 +1379,7 @@ mod tests {
                 "filters" => "OK\n[{\"type\":\"checkbox\",\"name\":\"Safe\",\"state\":true}]\n".to_string(),
                 "settings" => "OK\n[{\"kind\":\"switch\",\"key\":\"saver\",\"title\":\"Data saver\",\"enabled\":true,\"value\":false}]\n".to_string(),
                 "setsetting" => "OK\nok\n".to_string(),
-                "cover" => format!("OK\nurl\t{p}/c.png\nheader\tReferer\thttps://fake.example/\nheader\tCookie\tk=v\n"),
+                "cover" => format!("OK\nurl\t{}/c.png\nheader\tReferer\thttps://fake.example/\nheader\tCookie\tk=v\n", self.covers),
                 _ => "ERROR java.lang.IllegalStateException: unknown command\n".to_string(),
             };
             Ok(Response { status: 200, reason: "OK".into(), body: body.into_bytes(), ..Default::default() })
@@ -1397,19 +1401,19 @@ mod tests {
 
     fn rig_with(name: &str, anime: bool) -> Rig {
         let d = dir(name);
-        let module = wat::parse_str(holo_ext_wasm::testing::fake_module_wat(2)).unwrap();
+        let module = holo_ext_wasm::testing::fake_module_js(0).into_bytes();
         let sha: String = {
             use sha2::Digest;
             sha2::Sha256::digest(&module).iter().map(|x| format!("{x:02x}")).collect()
         };
         let list = format!(
-            r#"{{"format":"holo-wasm-extensions","version":1,"extensions":[{{"name":"Fake","pkg":"test.fake","version":"1.0.3","code":3,"lang":"en","module":"fake.wasm","sha256":"{sha}","unpacked_sha256":"{sha}","size":{},"runtime":2,"sources":[{{"id":"77","lang":"en"}}]}}]}}"#,
+            r#"{{"format":"holo-wasm-extensions","version":1,"extensions":[{{"name":"Fake","pkg":"test.fake","version":"1.0.3","code":3,"lang":"en","module":"fake.js","sha256":"{sha}","unpacked_sha256":"{sha}","size":{},"runtime":2,"build":"jsc","sources":[{{"id":"77","lang":"en"}}]}}]}}"#,
             module.len()
         );
         let heads = Arc::new(Mutex::new(Vec::new()));
         let files = HashMap::from([
             ("/index.json".to_string(), list.into_bytes()),
-            ("/fake.wasm".to_string(), module),
+            ("/fake.js".to_string(), module),
             ("/c.png".to_string(), png()),
             ("/p0.png".to_string(), png()),
             ("/v.m3u8".to_string(), b"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nseg0.ts\n#EXT-X-ENDLIST\n".to_vec()),
@@ -1417,8 +1421,14 @@ mod tests {
             ("/b.mp4".to_string(), (0..3000u32).flat_map(|i| i.to_le_bytes()).collect()),
         ]);
         let base = serve(files, heads.clone());
+        let covers = serve_on("[::1]:0", HashMap::from([("/c.png".to_string(), png())]), heads.clone());
         let paths = Paths { data: d.join("d"), caches: d.join("c"), documents: d.join("f") };
-        let engine = Engine::new(paths.data.join("extensions"), Arc::new(Site { pictures: base.clone(), anime }), Options::default());
+        #[cfg(target_os = "macos")]
+        let js_runner: Arc<dyn holo_ext_wasm::vm::JsModuleRunner> = Arc::new(crate::js::Jsc);
+        #[cfg(not(target_os = "macos"))]
+        let js_runner: Arc<dyn holo_ext_wasm::vm::JsModuleRunner> = Arc::new(holo_ext_wasm::js::quickjs::QuickJsEngine);
+        let engine = Engine::new(paths.data.join("extensions"), Arc::new(Site { pictures: base.clone(), covers, anime }), Options::default())
+            .with_js_module(js_runner);
         let (tx, woke) = channel();
         let host = Host::with_engine(&paths, Arc::new(move || {
             let _ = tx.send(());
@@ -1478,7 +1488,7 @@ mod tests {
         let got = r.ask(AppCmd::FetchRepoIndex { repo_url: url.clone() });
         let [Msg::Repo(u, Ok(list))] = got.as_slice() else { panic!("a list") };
         assert_eq!(u, &url);
-        assert_eq!((list[0].pkg.as_str(), list[0].apk.as_str(), list[0].installed_code), ("test.fake", format!("{}/fake.wasm", r.base).as_str(), 0));
+        assert_eq!((list[0].pkg.as_str(), list[0].apk.as_str(), list[0].installed_code), ("test.fake", format!("{}/fake.js", r.base).as_str(), 0));
         assert!(list[0].unpacked_sha256.is_some());
         assert!(list[0].installed_sha256.is_none());
         assert_eq!(list[0].repo_base_url, r.base);

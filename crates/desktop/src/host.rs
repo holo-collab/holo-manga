@@ -1,6 +1,6 @@
 //! Answers the app's requests for extensions, titles, chapters, pages, covers, videos,
 //! downloads, Torrentio and app updates on worker threads; answers come back as [`Msg`]s.
-//! Extensions run in-process via `holo-ext-wasm` (WASM + QuickJS / Apple JavaScriptCore).
+//! Extensions run in-process via `holo-ext-wasm` (QuickJS / Apple JavaScriptCore).
 
 use crate::anime;
 use crate::convert;
@@ -369,10 +369,7 @@ impl Shared {
     fn install(&self, module_url: &str, pkg: &str) {
         let t = Instant::now();
         let lower = module_url.split(['?', '#']).next().unwrap_or(module_url).to_ascii_lowercase();
-        let is_converted = lower.ends_with(".wasm")
-            || lower.ends_with(".wasm.gz")
-            || lower.ends_with(".js")
-            || lower.ends_with(".js.gz");
+        let is_converted = lower.ends_with(".js") || lower.ends_with(".js.gz");
         let r = if self.engine.entry_for(module_url).is_none() && !is_converted {
             Err("this extension has no converted version".to_string())
         } else {
@@ -891,7 +888,7 @@ impl Host {
         self.shared.jar.clone()
     }
 
-    /// Stops cached WASM instances so the next request starts fresh with newly earned cookies.
+    /// Stops cached extension instances so the next request starts fresh with newly earned cookies.
     pub fn reset_extensions(&self) {
         self.shared.engine.stop_all();
     }
@@ -1555,19 +1552,19 @@ mod tests {
 
     fn rig(name: &str, anime: bool) -> Rig {
         let dir = temp_dir(name);
-        let module = wat::parse_str(holo_ext_wasm::testing::fake_module_wat(2)).unwrap();
+        let module = holo_ext_wasm::testing::fake_module_js(0).into_bytes();
         let sha: String = {
             use sha2::Digest;
             sha2::Sha256::digest(&module).iter().map(|x| format!("{x:02x}")).collect()
         };
         let list = format!(
-            r#"{{"format":"holo-wasm-extensions","version":1,"extensions":[{{"name":"Fake","pkg":"test.fake","version":"1.0.3","code":3,"lang":"en","module":"fake.wasm","sha256":"{sha}","unpacked_sha256":"{sha}","size":{},"runtime":2,"sources":[{{"id":"77","lang":"en"}}]}}]}}"#,
+            r#"{{"format":"holo-wasm-extensions","version":1,"extensions":[{{"name":"Fake","pkg":"test.fake","version":"1.0.3","code":3,"lang":"en","module":"fake.js","sha256":"{sha}","unpacked_sha256":"{sha}","size":{},"runtime":2,"build":"jsc","sources":[{{"id":"77","lang":"en"}}]}}]}}"#,
             module.len()
         );
         let heads = Arc::new(Mutex::new(Vec::new()));
         let files = HashMap::from([
             ("/index.json".to_string(), list.into_bytes()),
-            ("/fake.wasm".to_string(), module),
+            ("/fake.js".to_string(), module),
             ("/c.png".to_string(), png()),
             ("/p0.png".to_string(), png()),
             ("/en.vtt".to_string(), b"WEBVTT\n\n00:00.000 --> 00:01.000\nHello\n".to_vec()),
@@ -1604,7 +1601,7 @@ mod tests {
     }
 
     #[test]
-    fn wasm_extension_installs_browses_reads_intercepts_and_removes() {
+    fn manga_extension_installs_browses_reads_intercepts_and_removes() {
         let r = rig("manga", false);
         r.install_fake();
 
@@ -1638,7 +1635,7 @@ mod tests {
     }
 
     #[test]
-    fn anime_videos_headers_subtitles_and_episode_downloads_work_via_wasm() {
+    fn anime_videos_headers_subtitles_and_episode_downloads_work_via_js() {
         let r = rig("anime", true);
         r.install_fake();
 

@@ -1,4 +1,4 @@
-//! Native OS HTTP/2 network stack for desktop WASM extensions:
+//! Native OS HTTP/2 network stack for desktop JS extensions:
 //! - macOS: `NSURLSession` (`csrc/nativenet_macos.m`), matching `WKWebView` in `holo-browser`
 //! - Linux: `libsoup-3.0` (`csrc/nativenet_linux.c`, loaded via `dlopen`), matching `WebKitGTK` in `holo-browser`
 //! - Windows: `WinHTTP` with HTTP/2 (`csrc/nativenet_windows.c`)
@@ -269,8 +269,8 @@ mod tests {
 
     #[test]
     #[ignore]
-    fn live_animepahe_wasm_returns_browser_challenge_via_native_http2_without_webview_error() {
-        let wasm = std::env::var("HOLO_TEST_WASM").expect("set HOLO_TEST_WASM");
+    fn live_animepahe_js_returns_browser_challenge_via_native_http2_without_webview_error() {
+        let js_path = std::env::var("HOLO_TEST_JS").expect("set HOLO_TEST_JS");
         let native = Native::available().expect("native HTTP/2 client");
         let jar = std::sync::Arc::new(holo_ext_wasm::jar::Jar::new(None));
         let net: std::sync::Arc<dyn Net> = std::sync::Arc::new(holo_ext_wasm::jar::RoutedNet {
@@ -279,17 +279,18 @@ mod tests {
             jar,
             prefer_native: true,
         });
+        let qjs = std::sync::Arc::new(holo_ext_wasm::js::quickjs::QuickJsEngine);
         let setup = holo_ext_wasm::instance::Setup {
             name: "animepahe".into(),
-            code: std::sync::Arc::new(holo_ext_wasm::instance::Code::map(std::path::Path::new(&wasm)).unwrap()),
+            code: std::sync::Arc::new(holo_ext_wasm::instance::Code::map(std::path::Path::new(&js_path)).unwrap()),
             limits: holo_ext_wasm::vm::Limits::default(),
             net,
             prefs: holo_ext_wasm::instance::Prefs::default(),
             thread_stack: 16 << 20,
             max_sleep: std::time::Duration::from_secs(5),
-            js: Some(std::sync::Arc::new(holo_ext_wasm::js::quickjs::QuickJsEngine)),
+            js: Some(qjs.clone()),
             js_limits: holo_ext_wasm::js::JsLimits::default(),
-            js_module: None,
+            js_module: Some(qjs),
         };
         let inst = holo_ext_wasm::instance::Instance::start(setup).unwrap();
         for attempt in 1..=2 {

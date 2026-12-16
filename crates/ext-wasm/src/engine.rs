@@ -331,7 +331,7 @@ impl Engine {
 
     /// Whether [build] is supported by this engine.
     pub fn supports_build(&self, build: &str) -> bool {
-        build == index::BUILD || (build == index::BUILD_JSC && self.opts.js_module.is_some())
+        build == index::BUILD_JSC && self.opts.js_module.is_some()
     }
 
     pub fn store(&self) -> &Store {
@@ -388,6 +388,9 @@ impl Engine {
             return Err("it needs a newer version of the app".into());
         }
         if !self.supports_build(&e.build) {
+            if e.build == index::BUILD {
+                return Err("WebAssembly extensions are no longer supported; install from a JavaScript extension repository".into());
+            }
             return Err(format!("it was built for another interpreter ({})", e.build));
         }
         let part = self.store.download(&e)?;

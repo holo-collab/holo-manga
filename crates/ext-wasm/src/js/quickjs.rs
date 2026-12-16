@@ -137,7 +137,12 @@ where
     host.set(name, func)
 }
 
-fn bind_host<'js>(ctx: &Ctx<'js>, state: &Rc<Cell<*mut c_void>>) -> rquickjs::Result<()> {
+fn bind_host<'js>(
+    ctx: &Ctx<'js>,
+    state: &Rc<Cell<*mut c_void>>,
+    budget: &Rc<Cell<u64>>,
+    peak: &Rc<Cell<u64>>,
+) -> rquickjs::Result<()> {
     let host = Object::new(ctx.clone())?;
 
     macro_rules! reg {
@@ -157,9 +162,17 @@ fn bind_host<'js>(ctx: &Ctx<'js>, state: &Rc<Cell<*mut c_void>>) -> rquickjs::Re
         }};
     }
 
-    reg!("nextCmd", |_ctx, _args, st| -> i32 {
-        with_imports(&st, -1, |imp| imp.next_cmd())
-    });
+    {
+        let st = state.clone();
+        let b = budget.clone();
+        let pk = peak.clone();
+        register(ctx, &host, "nextCmd", move |_ctx, _args| -> i32 {
+            let n = with_imports(&st, -1, |imp| imp.next_cmd());
+            pk.set(pk.get().max(b.get()));
+            b.set(0);
+            n
+        })?;
+    }
 
     reg!("take", |_ctx, args, st| -> bool {
         args.first()
@@ -266,7 +279,14 @@ fn eval_module_js<'js>(ctx: &Ctx<'js>, script: &str, file_name: &str) -> Result<
     match ctx.eval_with_options::<Value, _>(script, options) {
         Ok(_) => Ok(()),
         Err(rquickjs::Error::Exception) => Err(format_exception(ctx)),
-        Err(e) => Err(e.to_string()),
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains("out of memory") {
+                Err("out of memory".into())
+            } else {
+                Err(msg)
+            }
+        }
     }
 }
 
@@ -277,13 +297,31 @@ impl JsModuleRunner for QuickJsEngine {
             runtime.set_memory_limit(limits.memory as usize);
         }
         runtime.set_max_stack_size((limits.stack as usize).max(4 << 20));
+        let budget = Rc::new(Cell::new(0u64));
+        let peak = Rc::new(Cell::new(0u64));
+        let timed_out = Rc::new(Cell::new(false));
+        if limits.gas > 0 {
+            let max_ticks = (limits.gas / 1_000_000).max(1);
+            let b = budget.clone();
+            let to = timed_out.clone();
+            runtime.set_interrupt_handler(Some(Box::new(move || {
+                let next = b.get().saturating_add(1);
+                b.set(next);
+                if next > max_ticks {
+                    to.set(true);
+                    true
+                } else {
+                    false
+                }
+            })));
+        }
         let context = Context::full(&runtime).map_err(|e| e.to_string())?;
         let mut user: &mut dyn Imports = imports;
         let state = Rc::new(Cell::new(&mut user as *mut &mut dyn Imports as *mut c_void));
         let _guard = StateGuard(state.clone());
 
-        let err = context.with(|ctx| -> Result<Option<String>, String> {
-            bind_host(&ctx, &state).map_err(|e| format!("couldn't bind the JS extension host: {e}"))?;
+        let mut err = context.with(|ctx| -> Result<Option<String>, String> {
+            bind_host(&ctx, &state, &budget, &peak).map_err(|e| format!("couldn't bind the JS extension host: {e}"))?;
             eval_module_js(&ctx, HOLO_COMPAT_SHIM, "holo-compat.js")?;
             if let Err(err) = eval_module_js(&ctx, script, name) {
                 return Ok(Some(err));
@@ -292,13 +330,17 @@ impl JsModuleRunner for QuickJsEngine {
         })?;
         drop(_guard);
 
+        let gas_peak = peak.get().max(budget.get());
+        if timed_out.get() {
+            err = Some("out of gas".to_string());
+        }
         let used = runtime.memory_usage().malloc_size.max(0) as u64;
         let memory = if err.as_ref().is_some_and(|e| e.contains("out of memory") || e.contains("used more memory")) {
             used.max(limits.memory)
         } else {
             used
         };
-        Ok(Ended { error: err, memory, gas_peak: 0 })
+        Ok(Ended { error: err, memory, gas_peak })
     }
 }
 
@@ -313,6 +355,7 @@ fn format_exception(ctx: &Ctx<'_>) -> String {
         return format!("{name}: {msg}");
     }
     match thrown.as_string().and_then(|s| s.to_string().ok()) {
+        Some(s) if s.contains("out of memory") => "out of memory".into(),
         Some(s) => s,
         None => "the JS extension failed".into(),
     }

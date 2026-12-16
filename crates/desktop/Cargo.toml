@@ -2,7 +2,7 @@
 name = "holo-desktop"
 edition.workspace = true
 version.workspace = true
-description = "Holo Manga for Windows, Linux and macOS: the shared app in a desktop window, running WebAssembly extensions"
+description = "Holo Manga for Windows, Linux and macOS: the shared app in a desktop window, running converted JavaScript extensions"
 
 [[bin]]
 name = "holo-desktop"
@@ -70,4 +70,3 @@ cc = "1"
 [dev-dependencies]
 flate2 = "1"
 manga-core = { path = "../core", features = ["samples"] }
-wat = "1"

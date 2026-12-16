@@ -39,7 +39,7 @@ def sources():
         if path.name in PACKAGING:
             yield path
         elif (path.suffix in EXTENSIONS and path.parts[0] in ('android', 'crates', 'ios', 'desktop')
-              and not {'tests', 'test', 'examples', 'androidTest', 'wasm3', 'benches'}.intersection(path.parts)
+              and not {'tests', 'test', 'examples', 'androidTest', 'benches'}.intersection(path.parts)
               and not re.search(r'(?:^|_)tests?$', path.stem) and path.name not in {'build.rs', 'testing.rs', 'testserve.rs'}):
             yield path
 

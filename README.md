@@ -14,7 +14,7 @@ Cross-platform manga reader and anime player for **Android**, **iOS**, **Linux**
   - **Private Vault**: Biometric/password lock (`Face ID`, Android BiometricPrompt, OS screenshot blocking) for hiding selected titles and private backups.
 - **Extensions & Offline Library**:
   - **Android (`Mihon` / `Aniyomi` APKs)**: Loads installed and private extension APKs (`ExtensionHost.kt`) with shared WebView cookie storage and device System WebView User-Agent.
-  - **Desktop & iOS (`JS` / `WASM`)**: Runs converted extension modules in-process via `holo-ext-wasm` (JavaScriptCore on iOS/macOS, QuickJS across desktop).
+  - **Desktop & iOS (`JS`)**: Runs converted extension modules in-process via `holo-ext-wasm` (JavaScriptCore on iOS/macOS, QuickJS across desktop).
   - **Offline Reading & Backups**: Reads local CBZ/ZIP archives and image folders, deduplicates scanlation uploads (`DEDUP`), downloads chapters offline, and exports/imports `.tachibk` backups.
 - **Sync, LAN Transfer & Trackers**:
   - **Local Wi-Fi QR Pairing**: One-step encrypted library transfer (`XChaCha20-Poly1305` + gzip) over local Wi-Fi from phone to handheld, desktop, or another phone via camera QR scan or manual `IP:PORT-PIN` pairing code — migrating library entries, progress, history, categories, trackers, extension repos, and optional Private Vault / DIY Sync settings.

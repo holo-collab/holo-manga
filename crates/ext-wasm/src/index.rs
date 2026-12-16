@@ -47,9 +47,9 @@ pub const RUNTIME: u32 = 2;
 /// module send scripts to the app (`holo.js_eval`, see `js`); 5 adds host-side `Bitmap` / `Canvas`
 /// image codec (`holo.img`, see `img`).
 pub const MAX_RUNTIME: u32 = 5;
-/// The exception encoding this app's interpreter runs.
+/// Retired legacy WebAssembly exception build tag (retained so older repos without `"build": "jsc"` are rejected cleanly).
 pub const BUILD: &str = "exnref";
-/// JavaScript bundle target run through the platform script runtime (iOS/macOS JavaScriptCore).
+/// JavaScript bundle target run through QuickJS / Apple JavaScriptCore.
 pub const BUILD_JSC: &str = "jsc";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

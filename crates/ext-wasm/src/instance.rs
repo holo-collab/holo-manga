@@ -3,7 +3,7 @@
 //! was asked, and the next command starts a fresh one (see `engine`).
 
 use crate::net::{self, Net};
-use crate::vm::{self, Imports, Limits};
+use crate::vm::{Imports, Limits};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -93,15 +93,14 @@ pub struct Setup {
     pub limits: Limits,
     pub net: Arc<dyn Net>,
     pub prefs: Prefs,
-    /// The thread's own stack. The interpreter keeps its native calls under a fixed depth
-    /// (wasm3's d_m3MaxNativeStack, just under 8 MB), so this must be larger than that.
+    /// The thread's own stack size (larger than deep JS recursion frames).
     pub thread_stack: usize,
     /// The longest a single wait inside the extension (its rate limiter) may last.
     pub max_sleep: Duration,
     /// Runs the scripts a module sends through `holo.js_eval`; None: every script is an error.
     pub js: Option<Arc<dyn crate::js::JsEngine>>,
     pub js_limits: crate::js::JsLimits,
-    /// Runs JavaScript-compiled modules (`build: "jsc"`). None: only WebAssembly modules run.
+    /// Runs JavaScript-compiled modules (`build: "jsc"`).
     pub js_module: Option<Arc<dyn crate::vm::JsModuleRunner>>,
 }
 
@@ -134,11 +133,7 @@ fn ending(error: &str, memory: u64, limits: Limits) -> String {
     if error.contains("out of gas") {
         return "the extension worked for too long".to_string();
     }
-    // A refused memory.grow is not reported by the interpreter: the module just fails after it,
-    // often with some other trap. Its memory only grows, by large steps, so a module that stops
-    // holding more than half of what it may have ran into the limit. (Converted extensions use
-    // well under half of the default limit.)
-    if limits.memory > 0 && memory.saturating_mul(2) >= limits.memory {
+    if error.contains("out of memory") || (limits.memory > 0 && memory.saturating_mul(2) >= limits.memory) {
         return format!("the extension ran out of memory ({} MB allowed)", limits.memory >> 20);
     }
     format!("the extension stopped ({})", error.trim_start_matches("[trap] "))
@@ -351,21 +346,21 @@ impl Instance {
                 let t0 = Instant::now();
                 let bytes = setup.code.bytes();
                 let run_res = if bytes.starts_with(b"\0asm") {
-                    vm::run(bytes, setup.limits, &mut ctx)
+                    Err("this extension uses the retired WebAssembly format; reinstall it from a JavaScript extension repository".to_string())
                 } else if let Some(runner) = setup.js_module.clone() {
                     match std::str::from_utf8(bytes) {
                         Ok(script) => runner.run(script, &setup.name, setup.limits, &mut ctx),
                         Err(e) => Err(format!("the extension is not valid UTF-8: {e}")),
                     }
                 } else {
-                    vm::run(bytes, setup.limits, &mut ctx)
+                    Err("no JavaScript extension runner is configured".to_string())
                 };
                 let why = match run_res {
-                    Ok(vm::Ended { error: None, gas_peak, .. }) => {
-                        log::debug!("{}: busiest command used {gas_peak} gas units", setup.name);
+                    Ok(crate::vm::Ended { error: None, gas_peak, .. }) => {
+                        log::debug!("{}: busiest command used {gas_peak} ticks", setup.name);
                         None
                     }
-                    Ok(vm::Ended { error: Some(e), memory, .. }) => {
+                    Ok(crate::vm::Ended { error: Some(e), memory, .. }) => {
                         log::warn!("{}: module stopped after {:?}: {e} ({} MB in use)", setup.name, t0.elapsed(), memory >> 20);
                         Some(ending(&e, memory, setup.limits))
                     }

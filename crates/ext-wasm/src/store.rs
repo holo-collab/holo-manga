@@ -1,5 +1,5 @@
 //! Installed converted extensions, in one folder of the app's data: per extension the module
-//! `<pkg>.wasm`, its description `<pkg>.json` (what the list said, and the sources the module
+//! `<pkg>.js`, its description `<pkg>.json` (what the list said, and the sources the module
 //! itself listed when it was installed) and the settings it saved, `<pkg>.prefs.json`. A new
 //! module is downloaded beside the old one, checked, and only then renamed over it.
 
@@ -362,8 +362,8 @@ mod download_tests {
     use std::net::TcpListener;
 
     fn module() -> Vec<u8> {
-        let mut m = b"\0asm\x01\0\0\0".to_vec();
-        m.extend((0..5000u32).flat_map(|i| (i % 7).to_le_bytes()));
+        let mut m = b"// fake js module\n".to_vec();
+        m.extend(std::iter::repeat_n(b' ', 20_000));
         m
     }
 
@@ -389,7 +389,7 @@ mod download_tests {
                 let _ = c.write_all(&body);
             }
         });
-        format!("http://127.0.0.1:{port}/m.wasm")
+        format!("http://127.0.0.1:{port}/m.js")
     }
 
     fn store() -> (Store, PathBuf) {
@@ -399,7 +399,7 @@ mod download_tests {
     }
 
     fn entry(served: &[u8], url: String) -> Entry {
-        Entry { pkg: "x.y".into(), module: url, sha256: sha(served), size: served.len() as u64, ..Default::default() }
+        Entry { pkg: "x.y".into(), module: url, sha256: sha(served), size: served.len() as u64, build: crate::index::BUILD_JSC.into(), ..Default::default() }
     }
 
     #[test]

@@ -55,7 +55,7 @@ pub fn page_info(p: &PageRef) -> PageInfo {
     PageInfo { index: p.index, url: p.url.clone(), image_url: p.image_url.clone() }
 }
 
-/// A Mihon/Aniyomi repo's extension entry (shown in lists; installed versions come from WASM modules).
+/// A Mihon/Aniyomi repo's extension entry (shown in lists; installed versions come from converted JS modules).
 pub fn repo_extension(e: &RepoEntry, installed: &HashMap<String, i64>) -> RepoExtension {
     RepoExtension {
         name: e.name.clone(),

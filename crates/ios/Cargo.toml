@@ -43,8 +43,10 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 cc = "1"
 
 [dev-dependencies]
-wat = "1"
 sha2 = "0.11"
+
+[target.'cfg(not(target_os = "ios"))'.dev-dependencies]
+holo-ext-wasm = { path = "../ext-wasm", features = ["quickjs", "jsc"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "metal", "wgsl"] }

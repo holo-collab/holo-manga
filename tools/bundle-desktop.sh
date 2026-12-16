@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds Holo Manga for the desktop as one file: the app (running converted WebAssembly
-# extensions in-process via holo-ext-wasm + QuickJS) with the bot-check window (and LGPL
+# Builds Holo Manga for the desktop as one file: the app (running converted JavaScript
+# extensions in-process via QuickJS / Apple JavaScriptCore) with the bot-check window (and LGPL
 # libmpv on Windows/macOS) packed inside. No bundled Java runtime or ext-helper needed.
 #
 #   tools/bundle-desktop.sh linux      -> dist/holo-manga-linux-x64
