@@ -1034,7 +1034,7 @@ impl VideoWgpu {
         self.uniform_state.rotation_quad = self.rotation_quad;
     }
 
-    pub fn upload_av1(&mut self, f: &Av1Frame) {
+    pub fn upload_av1(&mut self, f: &Av1Frame, color_trc: u8) {
         let Some((y, u, v, y_stride_px, uv_stride_px)) = f.planes() else {
             return;
         };
@@ -1056,7 +1056,7 @@ impl VideoWgpu {
             0u32
         };
 
-        let cs = if f.is_bt2020() { 2 } else { 0 };
+        let cs = if f.is_bt2020() || color_trc > 0 { 2 } else { 0 };
         self.upload_planes(
             w,
             h,
@@ -1064,7 +1064,7 @@ impl VideoWgpu {
             uv_h,
             bpc,
             cs,
-            0,
+            color_trc,
             f.is_full_range(),
             false,
             y_stride_px,

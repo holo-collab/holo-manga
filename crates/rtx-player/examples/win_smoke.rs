@@ -74,7 +74,7 @@ fn check_clip(lib: &FfLibrary, pool: &BufferPool, path: &str) -> Result<(), Stri
             FfEvent::VideoD3D11 { .. } | FfEvent::VideoCuda { .. } | FfEvent::VideoDmaBuf { .. } | FfEvent::VideoIoSurface { .. } => {
                 yuv_frames += 1;
             }
-            FfEvent::VideoAv1 { pts_ms, data } => {
+            FfEvent::VideoAv1 { pts_ms, data, .. } => {
                 if let Some(dec) = av1.as_mut() {
                     let mut out = Vec::new();
                     dec.decode_packet(&data, pts_ms * 1000, &mut out);
@@ -155,7 +155,7 @@ fn check_clip(lib: &FfLibrary, pool: &BufferPool, path: &str) -> Result<(), Stri
                 post_seek_frames += 1;
                 break;
             }
-            FfEvent::VideoAv1 { pts_ms, data } => {
+            FfEvent::VideoAv1 { pts_ms, data, .. } => {
                 if let Some(dec) = av1.as_mut() {
                     let mut out = Vec::new();
                     dec.decode_packet(&data, pts_ms * 1000, &mut out);

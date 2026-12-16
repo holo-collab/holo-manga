@@ -776,6 +776,16 @@ static int classify_color_trc(enum AVColorTransferCharacteristic trc) {
     return HOLO_FF_TRC_SDR;
 }
 
+static int effective_color_trc(const AVFrame* f, const AVStream* st) {
+    if (f && f->color_trc != AVCOL_TRC_UNSPECIFIED) {
+        return classify_color_trc(f->color_trc);
+    }
+    if (st && st->codecpar && st->codecpar->color_trc != AVCOL_TRC_UNSPECIFIED) {
+        return classify_color_trc(st->codecpar->color_trc);
+    }
+    return HOLO_FF_TRC_SDR;
+}
+
 static int is_bitmap_sub_codec(enum AVCodecID id) {
     return id == AV_CODEC_ID_HDMV_PGS_SUBTITLE ||
            id == AV_CODEC_ID_DVD_SUBTITLE ||
@@ -1617,6 +1627,9 @@ static void emit_video_frame(HoloFf* ctx, AVFrame* f, HoloFfEvent* out) {
     int64_t ms = ts_to_ms_norm(ctx, pts, st->time_base, ctx->last_vpts_ms + ctx->frame_dur_ms);
     ctx->last_vpts_ms = ms;
     populate_yuv_event(f, ms, out);
+    if (out->color_trc == HOLO_FF_TRC_SDR) {
+        out->color_trc = effective_color_trc(f, st);
+    }
 }
 
 void holo_ff_set_d3d11_zero_copy(HoloFf* ctx, int enable) {
@@ -2132,6 +2145,7 @@ struct HoloCudaBridge {
     PfnCuMemcpy2DAsync memcpy2d_async;
     PfnCuStreamSynchronize stream_sync;
 
+    AVBufferRef* hw_device_ref;
     CUcontext cuda_ctx;
     CUexternalMemory ext_mem;
     CUdeviceptr dev_ptr;
@@ -2154,6 +2168,7 @@ static void cuda_bridge_release_mapping(HoloCudaBridge* b) {
         b->pop_ctx(&old_ctx);
     }
     b->cuda_ctx = NULL;
+    av_buffer_unref(&b->hw_device_ref);
     b->vk_gen = 0;
     b->mapped_size = 0;
 }
@@ -2243,6 +2258,7 @@ int holo_ff_cuda_bridge_copy(HoloCudaBridge* b, void* hw_frame,
             return -1;
         }
         b->pop_ctx(&old_ctx);
+        b->hw_device_ref = fc->device_ref ? av_buffer_ref(fc->device_ref) : NULL;
         b->cuda_ctx = cctx->cuda_ctx;
         b->ext_mem = em;
         b->dev_ptr = dptr;
@@ -2408,12 +2424,12 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
             int r = avcodec_receive_frame(ctx->vdec, ctx->vframe);
             if (r == 0) {
 #ifdef _WIN32
-                int trc = classify_color_trc(ctx->vframe->color_trc);
                 if (ctx->vframe->format == AV_PIX_FMT_D3D11 &&
                     InterlockedCompareExchange(&ctx->d3d11_zero_copy, 0, 0) != 0) {
                     AVFrame* cloned = av_frame_clone(ctx->vframe);
                     if (cloned) {
                         AVStream* st = ctx->fmt->streams[ctx->video_idx];
+                        int trc = effective_color_trc(cloned, st);
                         int64_t pts = (cloned->best_effort_timestamp != AV_NOPTS_VALUE) ? cloned->best_effort_timestamp : cloned->pts;
                         int64_t ms = ts_to_ms_norm(ctx, pts, st->time_base, ctx->last_vpts_ms + ctx->frame_dur_ms);
                         ctx->last_vpts_ms = ms;
@@ -2462,7 +2478,7 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
                         out->h = cloned->height;
                         out->bpc = bpc;
                         out->color_space = classify_color_space(cloned->colorspace, cloned->width, cloned->height);
-                        out->color_trc = classify_color_trc(cloned->color_trc);
+                        out->color_trc = effective_color_trc(cloned, st);
                         out->bt2020 = (out->color_space == HOLO_FF_CS_BT2020) ? 1 : 0;
                         out->full_range = (cloned->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
                         out->hw_frame = (void*)cloned;
@@ -2492,7 +2508,7 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
                         out->h = cloned->height;
                         out->bpc = bpc;
                         out->color_space = classify_color_space(cloned->colorspace, cloned->width, cloned->height);
-                        out->color_trc = classify_color_trc(cloned->color_trc);
+                        out->color_trc = effective_color_trc(cloned, st);
                         out->bt2020 = (out->color_space == HOLO_FF_CS_BT2020) ? 1 : 0;
                         out->full_range = (cloned->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
                         out->hw_frame = (void*)cloned;
@@ -2607,6 +2623,7 @@ int holo_ff_read(HoloFf* ctx, HoloFfEvent* out, char* err, int err_len) {
                 int64_t ms = ts_to_ms_norm(ctx, pts, st->time_base, ctx->last_vpts_ms + ctx->frame_dur_ms);
                 ctx->last_vpts_ms = ms;
                 out->pts_ms = ms;
+                out->color_trc = effective_color_trc(NULL, st);
                 out->data = ctx->pkt_buf;
                 out->data_len = ctx->pkt->size;
                 av_packet_unref(ctx->pkt);

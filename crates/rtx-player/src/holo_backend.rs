@@ -175,6 +175,7 @@ pub enum DecodedVideo {
     },
     Av1 {
         pts_ms: i64,
+        color_trc: u8,
         frame: Av1Frame,
     },
     D3D11 {
@@ -1809,6 +1810,7 @@ pub(crate) fn demux_main(
         }
     };
 
+    let mut av1_color_trc = 0u8;
     while !pipe.stop.load(Ordering::Acquire) {
         while let Ok(cmd) = cmd_rx.try_recv() {
             apply_demux_cmd(
@@ -2022,8 +2024,11 @@ pub(crate) fn demux_main(
                 };
                 push_decoded_frame(&pipe, &pool, iosurf_frame, active_gen, &mut seek_discard_until, &mut pre_seek_frame);
             }
-            Ok(crate::ff::FfEvent::VideoAv1 { pts_ms, data }) => {
+            Ok(crate::ff::FfEvent::VideoAv1 { pts_ms, color_trc, data }) => {
                 last_video_pts = pts_ms;
+                if color_trc > 0 {
+                    av1_color_trc = color_trc;
+                }
                 if av1_dec.is_none() {
                     let w = info.w.max(1280);
                     let h = info.h.max(720);
@@ -2040,7 +2045,7 @@ pub(crate) fn demux_main(
                     dec.decode_packet(&data, pts_ms * 1000, &mut av1_out);
                     for f in av1_out.drain(..) {
                         let f_pts = f.pts_us() / 1000;
-                        push_decoded_frame(&pipe, &pool, DecodedVideo::Av1 { pts_ms: f_pts, frame: f }, active_gen, &mut seek_discard_until, &mut pre_seek_frame);
+                        push_decoded_frame(&pipe, &pool, DecodedVideo::Av1 { pts_ms: f_pts, color_trc: av1_color_trc, frame: f }, active_gen, &mut seek_discard_until, &mut pre_seek_frame);
                     }
                 }
             }
@@ -2091,7 +2096,7 @@ pub(crate) fn demux_main(
                     dec.drain_eof(&mut av1_out);
                     for f in av1_out.drain(..) {
                         let f_pts = f.pts_us() / 1000;
-                        push_decoded_frame(&pipe, &pool, DecodedVideo::Av1 { pts_ms: f_pts, frame: f }, active_gen, &mut seek_discard_until, &mut pre_seek_frame);
+                        push_decoded_frame(&pipe, &pool, DecodedVideo::Av1 { pts_ms: f_pts, color_trc: av1_color_trc, frame: f }, active_gen, &mut seek_discard_until, &mut pre_seek_frame);
                     }
                 }
                 {

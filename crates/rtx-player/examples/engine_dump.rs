@@ -279,6 +279,7 @@ fn main() {
         "SUMMARY: frames={frames} post_seek_frames={post_seek_frames} startup_ms={startup_ms} secs={secs:.2} steady_fps={steady_fps:.1} avg_fps={:.1} size={last:?}",
         frames as f64 / secs
     );
+    drop(engine);
     std::process::exit(0)
 }
 

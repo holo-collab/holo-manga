@@ -924,6 +924,10 @@ pub(crate) fn run(
                         ..
                     } => {
                         zero_copy_active = false;
+                        if told_hwaccel_mode == Some("videotoolbox-metal-zerocopy") {
+                            told_hwaccel_mode = Some("sw-yuv");
+                            note(Note::Said("wgpu video path active: sw-yuv (decoder output software frames)".into()));
+                        }
                         if color_trc > 0 && !told_hdr_tonemap {
                             told_hdr_tonemap = true;
                             let trc_name = if color_trc == 1 { "HDR10-PQ" } else { "HDR-HLG" };
@@ -942,9 +946,17 @@ pub(crate) fn run(
                         have_yuv_uploaded = true;
                         true
                     }
-                    DecodedVideo::Av1 { frame: av1, .. } => {
+                    DecodedVideo::Av1 { color_trc, frame: av1, .. } => {
                         zero_copy_active = false;
-                        video.upload_av1(&av1);
+                        if color_trc > 0 && !told_hdr_tonemap {
+                            told_hdr_tonemap = true;
+                            let trc_name = if color_trc == 1 { "HDR10-PQ" } else { "HDR-HLG" };
+                            note(Note::Said(format!(
+                                "wgpu HDR tone-mapping active ({trc_name}, {}-bit, rav1d-av1)",
+                                av1.bpc()
+                            )));
+                        }
+                        video.upload_av1(&av1, color_trc);
                         have_yuv_uploaded = true;
                         true
                     }
@@ -1356,10 +1368,8 @@ pub(crate) fn run(
     };
 
     pipe.abort_all();
-    drop(demux_thread.join());
-    drain_to_pool(&mut pipe.queue.lock().unwrap(), &pool);
-    drop(audio_out);
-
+    // Release GPU/CUDA/VAAPI/D3D11 interop objects BEFORE joining `demux_thread`,
+    // which destroys FFmpeg's HW device contexts (notably NVIDIA CUDA `CUcontext`).
     hw_in_flight.clear();
     drop(cuda_bridge.take());
     drop(cuda_vk_buf.take());
@@ -1367,6 +1377,9 @@ pub(crate) fn run(
         imp.clear();
     }
     drop(d3d11_blitter.take());
+    drop(demux_thread.join());
+    drain_to_pool(&mut pipe.queue.lock().unwrap(), &pool);
+    drop(audio_out);
     if let Some(r) = stage.rtx.as_ref() {
         for p in stage.frames.take().into_iter().flat_map(|f| [f.prev, f.cur, f.mid]) {
             r.cuda.free(p);

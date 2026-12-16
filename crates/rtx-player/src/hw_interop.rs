@@ -291,7 +291,6 @@ pub fn import_dmabuf(_device: &wgpu::Device, hw_frame: FfHwFrame) -> Result<Impo
 pub struct VkCudaStagingBuffer {
     device: wgpu::Device,
     wgpu_buf: Option<wgpu::Buffer>,
-    vk_buf: ash::vk::Buffer,
     vk_mem: ash::vk::DeviceMemory,
     opaque_fd: std::os::unix::io::OwnedFd,
     pub w: u32,
@@ -344,7 +343,7 @@ impl VkCudaStagingBuffer {
         let uv_offset = y_bytes.div_ceil(512) * 512;
         let buf_size = uv_offset + u64::from(uv_pitch) * u64::from(uv_h);
 
-        let (vk_buf, vk_mem, mem_size, opaque_fd, hal_buf) = {
+        let (vk_mem, mem_size, opaque_fd, hal_buf) = {
             let vk_dev = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }
                 .ok_or_else(|| "not a Vulkan wgpu device".to_string())?;
             if !vk_dev
@@ -428,7 +427,7 @@ impl VkCudaStagingBuffer {
             };
             let opaque_fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
             let hal_buf = unsafe { wgpu::hal::vulkan::Buffer::from_raw(vk_buf) };
-            (vk_buf, vk_mem, req.size, opaque_fd, hal_buf)
+            (vk_mem, req.size, opaque_fd, hal_buf)
         };
 
         let wgpu_buf = unsafe {
@@ -446,7 +445,6 @@ impl VkCudaStagingBuffer {
         Ok(Self {
             device: device.clone(),
             wgpu_buf: Some(wgpu_buf),
-            vk_buf,
             vk_mem,
             opaque_fd,
             w,
@@ -473,12 +471,14 @@ impl VkCudaStagingBuffer {
 #[cfg(target_os = "linux")]
 impl Drop for VkCudaStagingBuffer {
     fn drop(&mut self) {
+        // `wgpu_buf` wraps `vk_buf` via `hal::vulkan::Buffer::from_raw` (with no internal
+        // allocator block), so dropping `wgpu_buf` + waiting for GPU completion destroys
+        // `vk_buf` automatically; we only free our externally-allocated `vk_mem`.
         self.wgpu_buf.take();
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         if let Some(vk_dev) = unsafe { self.device.as_hal::<wgpu::hal::api::Vulkan>() } {
             let raw_dev = vk_dev.raw_device();
             unsafe {
-                raw_dev.destroy_buffer(self.vk_buf, None);
                 raw_dev.free_memory(self.vk_mem, None);
             }
         }

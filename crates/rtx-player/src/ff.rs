@@ -769,6 +769,7 @@ pub enum FfEvent {
     },
     VideoAv1 {
         pts_ms: i64,
+        color_trc: u8,
         data: Vec<u8>,
     },
     AudioPcm {
@@ -1109,7 +1110,11 @@ impl FfStream {
                 } else {
                     Vec::new()
                 };
-                Ok(FfEvent::VideoAv1 { pts_ms: raw.pts_ms, data })
+                Ok(FfEvent::VideoAv1 {
+                    pts_ms: raw.pts_ms,
+                    color_trc: raw.color_trc.clamp(0, 2) as u8,
+                    data,
+                })
             }
             HOLO_FF_EVENT_AUDIO_PCM => {
                 let count = (raw.audio_frames.max(0) as usize) * 2;
