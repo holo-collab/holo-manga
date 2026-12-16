@@ -26,12 +26,14 @@ holo-translate = { path = "../translate", optional = true }
 holo-track = { path = "../track" }
 holo-sync-client = { path = "../sync" }
 manga-draw = { path = "../draw" }
-manga-platform = { path = "../platform" }
-manga-ui = { path = "../ui", default-features = false }
+manga-platform = { path = "../platform", features = ["wgpu"] }
+manga-ui = { path = "../ui", default-features = false, features = ["wgpu"] }
+holo-rtx-player = { path = "../rtx-player" }
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "vulkan", "gles", "wgsl"] }
+pollster = "0.4"
+raw-window-handle = "0.6"
 ab_glyph = "0.2.32"
 ndk-sys = "0.6"
-glow = "0.18"
-holo-video-gl = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.1" }
 holo-media = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.1" }
 holo-av1 = { git = "https://github.com/holo-collab/holo-player", tag = "v0.4.1", optional = true }
 jni = "0.22"

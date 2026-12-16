@@ -134,6 +134,18 @@ void hv_play(void *h, int play) {
     }
 }
 
+void hv_audio_session(int active) {
+    @autoreleasepool {
+        NSError *err = nil;
+        if (active) {
+            [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback error:&err];
+            [[AVAudioSession sharedInstance] setActive:YES error:&err];
+        } else {
+            [[AVAudioSession sharedInstance] setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:&err];
+        }
+    }
+}
+
 void hv_set_background(void *h, int bg) {
     if (!h) return;
     if (hm_is(h)) return hm_set_background(h, bg);
@@ -141,6 +153,7 @@ void hv_set_background(void *h, int bg) {
 
 void hv_register_interruptions(void (*cb)(int began, int should_resume)) {
     static id interObs = nil;
+    static id routeObs = nil;
     if (interObs || !cb) return;
     interObs = [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionInterruptionNotification
         object:[AVAudioSession sharedInstance]
@@ -156,6 +169,16 @@ void hv_register_interruptions(void (*cb)(int began, int should_resume)) {
                 NSUInteger opts = [info[AVAudioSessionInterruptionOptionKey] unsignedIntegerValue];
                 int resume = (opts & AVAudioSessionInterruptionOptionShouldResume) != 0;
                 dispatch_async(dispatch_get_main_queue(), ^{ cb(0, resume); });
+            }
+        }];
+    routeObs = [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionRouteChangeNotification
+        object:[AVAudioSession sharedInstance]
+        queue:nil
+        usingBlock:^(NSNotification *note) {
+            NSNumber *reason = note.userInfo[AVAudioSessionRouteChangeReasonKey];
+            if (reason && reason.unsignedIntegerValue == AVAudioSessionRouteChangeReasonOldDeviceUnavailable) {
+                // Headphones / AirPods disconnected: pause cleanly so audio doesn't blast through speaker.
+                dispatch_async(dispatch_get_main_queue(), ^{ cb(1, 0); });
             }
         }];
 }

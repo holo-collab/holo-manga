@@ -346,6 +346,47 @@ fn mpv_library(parts: Option<&Path>) -> Option<PathBuf> {
     parts.map(|p| p.join("libmpv-2.dll")).into_iter().chain(beside).find(|p| p.is_file())
 }
 
+/// Slim LGPL FFmpeg helper (`holo-ffmpeg.dll` / `libholo_ffmpeg.so` / `libholo_ffmpeg.dylib`),
+/// unpacked beside the parts, in macOS `Contents/Frameworks`, next to the program, or in the
+/// local dev bundle cache.
+fn holo_ffmpeg_library(parts: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("HOLO_FFMPEG_LIB") {
+        return Some(p.into());
+    }
+    let name = if cfg!(windows) {
+        "holo-ffmpeg.dll"
+    } else if cfg!(target_os = "macos") {
+        "libholo_ffmpeg.dylib"
+    } else {
+        "libholo_ffmpeg.so"
+    };
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if cfg!(target_os = "macos")
+        && let Some(d) = exe_dir.as_ref()
+    {
+        candidates.push(d.join("../Frameworks").join(name));
+    }
+    if let Some(p) = parts {
+        candidates.push(p.join(name));
+    }
+    if let Some(d) = exe_dir.as_ref() {
+        candidates.push(d.join(name));
+    }
+    if cfg!(target_os = "linux") {
+        candidates.push(PathBuf::from("/usr/lib/holo-manga").join(name));
+    }
+    if !cfg!(windows) {
+        let cache = std::env::var_os("HOLO_BUNDLE_CACHE")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache/holo-bundle")));
+        if let Some(c) = cache {
+            candidates.push(c.join(name));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
 /// Saves this frame's picture for a test script.
 fn save_shot(gl: &Gl, (w, h): (u32, u32), file: &Path) {
     let px = gl.capture((w, h));
@@ -650,6 +691,41 @@ mod window_tests {
     }
 }
 
+/// Picks the desktop graphics adapter cleanly (matching `manga_platform::gpu::adapter`) while
+/// requesting `VULKAN_EXTERNAL_MEMORY_WIN32` on Windows when supported for zero-copy D3D11VA -> Vulkan video.
+async fn request_desktop_adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), String> {
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            force_fallback_adapter: false,
+            compatible_surface: surface,
+            apply_limit_buckets: false,
+        })
+        .await
+        .map_err(|e| format!("no graphics chip found: {e}"))?;
+    let mut required_features = wgpu::Features::empty();
+    if cfg!(windows) && adapter.features().contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_WIN32) {
+        required_features |= wgpu::Features::VULKAN_EXTERNAL_MEMORY_WIN32;
+        log::info!("enabled Vulkan Win32 external memory sharing for zero-copy hardware video");
+    }
+    if cfg!(target_os = "linux") && adapter.features().contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF) {
+        required_features |= wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF;
+        log::info!("enabled Vulkan DMA-BUF external memory sharing for zero-copy VAAPI video");
+    }
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: None,
+            required_features,
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            experimental_features: Default::default(),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            trace: Default::default(),
+        })
+        .await
+        .map_err(|e| format!("the graphics chip wouldn't start: {e}"))?;
+    Ok((adapter, device, queue))
+}
+
 impl Gfx {
     fn new(el: &ActiveEventLoop) -> Result<Gfx, String> {
         let icon = winit::window::Icon::from_rgba(icon::rgba(64), 64, 64).ok();
@@ -696,7 +772,7 @@ impl Gfx {
             }
             let instance = wgpu::Instance::new(desc.with_env());
             let surface = instance.create_surface(window.clone()).map_err(|e| format!("can't draw into the window: {e}"))?;
-            let (a, d, q) = pollster::block_on(manga_platform::gpu::adapter(&instance, Some(&surface)))?;
+            let (a, d, q) = pollster::block_on(request_desktop_adapter(&instance, Some(&surface)))?;
             let size = window.inner_size();
             if surface.get_default_config(&a, size.width.max(1), size.height.max(1)).is_none() {
                 return Err("this graphics chip can't draw into the window".to_string());
@@ -870,6 +946,7 @@ struct App {
     sdr_white: f32,
     /// mpv's engine that came with the app (Windows), for the video.
     mpv_lib: Option<PathBuf>,
+    holo_ffmpeg_lib: Option<PathBuf>,
     /// NVIDIA's RTX video files are being downloaded.
     rtx_getting: bool,
     /// A source's settings, open over the app; and the setting being typed, if any.
@@ -1181,12 +1258,23 @@ impl App {
         let (play_url, headers, play_audio) = self.through_relay(&url, headers, &audio);
         let Some(g) = self.gfx.as_ref() else { return };
         let (w, h) = g.size();
+        let wgpu_host = Some(holo_rtx_player::engine::WgpuHost {
+            device: g.gl.device.clone(),
+            queue: g.gl.queue.clone(),
+            backend: g.adapter.get_info().backend,
+        });
         let refresh = g.window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map(|mhz| mhz as f64 / 1000.0);
         #[cfg(windows)]
         let host = {
             use winit::raw_window_handle::HasWindowHandle;
-            let Some(window) = self.gl_host.as_ref().and_then(|w| w.window_handle().ok()).map(|h| h.as_raw()) else {
-                self.state.on_playback_error("The video can't start: no window to set OpenGL up with");
+            let Some(window) = self
+                .gl_host
+                .as_ref()
+                .or(Some(&g.window))
+                .and_then(|w| w.window_handle().ok())
+                .map(|h| h.as_raw())
+            else {
+                self.state.on_playback_error("The video can't start: no window handle available");
                 return;
             };
             GlHost { window }
@@ -1235,7 +1323,7 @@ impl App {
         self.video_audio = audio_for_restart;
         self.video_look = Some(self.current_look());
         self.video_rtx = rtx.is_some();
-        let opts = Options { url: play_url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, vsr, hdr, frames, mpv_lib: self.mpv_lib.clone(), size: (w, h), host, app_scales, give_way: engine_give_way(s.player_gives_way) };
+        let opts = Options { url: play_url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, vsr, hdr, frames, mpv_lib: self.mpv_lib.clone(), holo_ffmpeg_lib: self.holo_ffmpeg_lib.clone(), size: (w, h), app_scales, give_way: engine_give_way(s.player_gives_way), host, wgpu: wgpu_host };
         if let Some(g) = self.gfx.as_mut() {
             g.pages.set_video_upscaler(app_up);
         }
@@ -1401,13 +1489,19 @@ impl App {
     fn show_frame(&mut self) {
         let (Some(v), Some(g)) = (self.video.as_ref(), self.gfx.as_mut()) else { return };
         if let Some(f) = v.take_frame() {
-            if f.hdr {
+            if let Some(tex) = f.texture {
+                g.pages.video_texture(&g.gl, draw_ui::VIDEO_FRAME, f.w, f.h, tex);
+                self.hdr_video = false;
+            } else if f.hdr {
                 g.pages.hdr_frame(&g.gl, draw_ui::VIDEO_FRAME, f.w, f.h, &f.rgba);
+                self.hdr_video = true;
             } else {
                 g.pages.video_frame(&g.gl, draw_ui::VIDEO_FRAME, f.w, f.h, &f.rgba);
+                self.hdr_video = false;
             }
-            self.hdr_video = f.hdr;
-            v.give_back(f.rgba);
+            if !f.rgba.is_empty() {
+                v.give_back(f.rgba);
+            }
             self.dirty = true;
         }
     }
@@ -3289,6 +3383,7 @@ fn main() {
         hdr_video: false,
         sdr_white: 203.0,
         mpv_lib: mpv_library(parts.as_deref()),
+        holo_ffmpeg_lib: holo_ffmpeg_library(parts.as_deref()),
         rtx_getting: false,
         settings: None,
         editing_setting: None,

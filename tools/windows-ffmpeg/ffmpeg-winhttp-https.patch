@@ -1,0 +1,56 @@
+--- libavformat/Makefile.orig
++++ libavformat/Makefile
+@@ -680,7 +680,7 @@
+ OBJS-$(CONFIG_HLS_PROTOCOL)              += hlsproto.o
+ OBJS-$(CONFIG_HTTP_PROTOCOL)             += http.o httpauth.o urldecode.o
+ OBJS-$(CONFIG_HTTPPROXY_PROTOCOL)        += http.o httpauth.o urldecode.o
+-OBJS-$(CONFIG_HTTPS_PROTOCOL)            += http.o httpauth.o urldecode.o
++OBJS-$(CONFIG_HTTPS_PROTOCOL)            += http.o httpauth.o urldecode.o winhttp_https.o
+ OBJS-$(CONFIG_ICECAST_PROTOCOL)          += icecast.o
+ OBJS-$(CONFIG_MD5_PROTOCOL)              += md5proto.o
+ OBJS-$(CONFIG_MMSH_PROTOCOL)             += mmsh.o mms.o asf_tags.o
+--- libavformat/http.h.orig
++++ libavformat/http.h
+@@ -60,6 +60,10 @@
+  */
+ int ff_http_do_new_request2(URLContext *h, const char *uri, AVDictionary **options);
+ 
++#ifdef _WIN32
++int ff_winhttp_do_new_request2(URLContext *h, const char *uri, AVDictionary **options);
++#endif
++
+ int ff_http_averror(int status_code, int default_averror);
+ 
+ #endif /* AVFORMAT_HTTP_H */
+--- libavformat/http.c.orig
++++ libavformat/http.c
+@@ -485,6 +485,11 @@
+     char hostname1[1024], hostname2[1024], proto1[10], proto2[10];
+     int port1, port2;
+ 
++#ifdef _WIN32
++    if (h->prot && !strcmp(h->prot->name, "https"))
++        return ff_winhttp_do_new_request2(h, uri, opts);
++#endif
++
+     if (!h->prot ||
+         !(!strcmp(h->prot->name, "http") ||
+           !strcmp(h->prot->name, "https")))
+@@ -2074,7 +2079,7 @@
+ };
+ #endif /* CONFIG_HTTP_PROTOCOL */
+ 
+-#if CONFIG_HTTPS_PROTOCOL
++#if CONFIG_HTTPS_PROTOCOL && !defined(_WIN32)
+ HTTP_CLASS(https);
+ 
+ const URLProtocol ff_https_protocol = {
+@@ -2092,7 +2097,7 @@
+     .flags               = URL_PROTOCOL_FLAG_NETWORK,
+     .default_whitelist   = "http,https,tls,rtp,tcp,udp,crypto,httpproxy"
+ };
+-#endif /* CONFIG_HTTPS_PROTOCOL */
++#endif /* CONFIG_HTTPS_PROTOCOL && !_WIN32 */
+ 
+ #if CONFIG_HTTPPROXY_PROTOCOL
+ static int http_proxy_close(URLContext *h)

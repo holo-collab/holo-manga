@@ -1405,7 +1405,19 @@ impl Host {
                 }
             }),
             AppCmd::FetchSubtitle { url, .. } if url.starts_with("file://") => self.images.run(move || {
-                let path = url.trim_start_matches("file://");
+                let rest = url.strip_prefix("file://").unwrap_or(&url);
+                let after = rest.strip_prefix("localhost/").or_else(|| rest.strip_prefix('/'));
+                let path = match after {
+                    Some(p)
+                        if p.as_bytes().len() >= 3
+                            && p.as_bytes()[0].is_ascii_alphabetic()
+                            && p.as_bytes()[1] == b':'
+                            && (p.as_bytes()[2] == b'/' || p.as_bytes()[2] == b'\\') =>
+                    {
+                        p
+                    }
+                    _ => rest,
+                };
                 let (text, err) = match std::fs::read_to_string(path) {
                     Ok(t) => (t, String::new()),
                     Err(e) => (String::new(), e.to_string()),

@@ -49,6 +49,7 @@ sha2 = "0.11"
 holo-ext-wasm = { path = "../ext-wasm", features = ["quickjs", "jsc"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
+holo-rtx-player = { path = "../rtx-player" }
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "metal", "wgsl"] }
 pollster = "0.4"
 objc2 = "0.6"

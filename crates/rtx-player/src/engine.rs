@@ -5,9 +5,12 @@
 //! frame on the card, and RTX Video Frame Generation can add frames between.
 
 use crate::cuda::{Cuda, DevPtr, Resource};
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 use crate::mpv::{Event, Kind, Mpv, Value};
 use crate::vfx::{Effect, NVCV_CHUNKY, NVCV_RGBA, NVCV_U8, NvCVImage, Vfx};
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 use glow::HasContext;
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 use std::ffi::{CStr, c_char, c_void};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -36,6 +39,8 @@ pub struct Options {
     pub frames: u32,
     /// mpv's library to use instead of the system's.
     pub mpv_lib: Option<PathBuf>,
+    /// Slim LGPL FFmpeg DLL on Windows (`holo-ffmpeg.dll`), used with `holo-player`.
+    pub holo_ffmpeg_lib: Option<PathBuf>,
     /// The size of the picture wanted, in pixels: the app's video area.
     pub size: (u32, u32),
     /// The app enlarges the frames itself (FSR and NIS): mpv hands them over at
@@ -44,6 +49,16 @@ pub struct Options {
     /// What gives way when the card is out of time.
     pub give_way: GiveWay,
     pub host: GlHost,
+    /// Shared `wgpu` graphics device from the app window, allowing zero-copy video rendering.
+    pub wgpu: Option<WgpuHost>,
+}
+
+/// Shared `wgpu` graphics device from the app window, allowing zero-copy video rendering.
+#[derive(Clone)]
+pub struct WgpuHost {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub backend: wgpu::Backend,
 }
 
 /// What OpenGL needs to start off screen. Linux picks a graphics chip itself; Windows
@@ -159,6 +174,8 @@ pub enum Ctl {
     Look(LookCtl),
     /// The person changed what gives way when the card is out of time.
     GiveWay(GiveWay),
+    /// Mobile lifecycle: suspend all GPU submissions while the app is in the background.
+    Background(bool),
     Stop,
 }
 
@@ -186,18 +203,20 @@ pub struct Frame {
     /// brightness), then 2 bits of alpha.
     pub rgba: Vec<u8>,
     pub hdr: bool,
+    /// Zero-copy rendered GPU texture when produced by the native `wgpu` backend.
+    pub texture: Option<wgpu::Texture>,
 }
 
-enum In {
+pub(crate) enum In {
     Ctl(Ctl),
     Mpv,
     Draw,
 }
 
 #[derive(Default)]
-struct Shared {
-    frame: Mutex<Option<Frame>>,
-    spare: Mutex<Vec<Vec<u8>>>,
+pub(crate) struct Shared {
+    pub(crate) frame: Mutex<Option<Frame>>,
+    pub(crate) spare: Mutex<Vec<Vec<u8>>>,
 }
 
 /// A video playing. Dropping it stops the video.
@@ -216,8 +235,34 @@ impl Engine {
         let thread = std::thread::Builder::new()
             .name("video".into())
             .spawn(move || {
-                if let Err(e) = run(opts, tx2, rx, shared2, &note) {
-                    note(Note::Failed(e));
+                let backend_env = std::env::var("HOLO_PLAYER_BACKEND").ok();
+                let force_mpv = backend_env.as_deref() == Some("mpv");
+                let force_gl = backend_env.as_deref() == Some("gl");
+                if !force_mpv && crate::ff::available(opts.holo_ffmpeg_lib.as_deref()) {
+                    if !force_gl && opts.wgpu.is_some() {
+                        if let Err(e) = crate::holo_wgpu_backend::run(opts, tx2, rx, shared2, &note) {
+                            note(Note::Failed(e));
+                        }
+                        return;
+                    }
+                    #[cfg(windows)]
+                    {
+                        if let Err(e) = crate::holo_backend::run(opts, tx2, rx, shared2, &note) {
+                            note(Note::Failed(e));
+                        }
+                        return;
+                    }
+                }
+                #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+                {
+                    if let Err(e) = run(opts, tx2, rx, shared2, &note) {
+                        note(Note::Failed(e));
+                    }
+                }
+                #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+                {
+                    let _ = (tx2, rx, shared2, opts);
+                    note(Note::Failed("holo-player wgpu backend could not start (FFmpeg or wgpu host unavailable)".into()));
                 }
             })
             .ok();
@@ -235,6 +280,9 @@ impl Engine {
     }
 
     pub fn give_back(&self, rgba: Vec<u8>) {
+        if rgba.is_empty() {
+            return;
+        }
         let mut spare = self.shared.spare.lock().unwrap();
         if spare.len() < 3 {
             spare.push(rgba);
@@ -480,23 +528,23 @@ pub fn mpv_options(args: &[String]) -> (Vec<(String, String)>, Vec<(String, Stri
 // ---- OpenGL off screen ----
 
 #[cfg(target_os = "linux")]
-type VideoDisplay = glutin::api::egl::display::Display;
+pub(crate) type VideoDisplay = glutin::api::egl::display::Display;
 #[cfg(windows)]
-type VideoDisplay = glutin::api::wgl::display::Display;
+pub(crate) type VideoDisplay = glutin::api::wgl::display::Display;
 #[cfg(target_os = "linux")]
-type GlContext = glutin::api::egl::context::PossiblyCurrentContext;
+pub(crate) type GlContext = glutin::api::egl::context::PossiblyCurrentContext;
 /// Windows: the context with the hidden window's surface it is current on (dropped after it).
 #[cfg(windows)]
-type GlContext = (glutin::api::wgl::context::PossiblyCurrentContext, glutin::api::wgl::surface::Surface<glutin::surface::WindowSurface>);
+pub(crate) type GlContext = (glutin::api::wgl::context::PossiblyCurrentContext, glutin::api::wgl::surface::Surface<glutin::surface::WindowSurface>);
 #[cfg(target_os = "macos")]
-type VideoDisplay = glutin::api::cgl::display::Display;
+pub(crate) type VideoDisplay = glutin::api::cgl::display::Display;
 #[cfg(target_os = "macos")]
-type GlContext = glutin::api::cgl::context::PossiblyCurrentContext;
+pub(crate) type GlContext = glutin::api::cgl::context::PossiblyCurrentContext;
 
 /// The Mac: OpenGL (Apple's, which mpv draws with) current with no window, drawing only
 /// into its own textures.
 #[cfg(target_os = "macos")]
-fn open_gl(_host: &GlHost, _nvidia: bool) -> Result<(Box<VideoDisplay>, GlContext), String> {
+pub(crate) fn open_gl(_host: &GlHost, _nvidia: bool) -> Result<(Box<VideoDisplay>, GlContext), String> {
     use glutin::config::ConfigTemplateBuilder;
     use glutin::context::{ContextApi, ContextAttributesBuilder, Version};
     use glutin::prelude::*;
@@ -514,7 +562,7 @@ fn open_gl(_host: &GlHost, _nvidia: bool) -> Result<(Box<VideoDisplay>, GlContex
 /// An OpenGL context current on this thread, drawing nowhere but into its own textures.
 /// Linux: on the NVIDIA card when `nvidia`, else the first real (not software) chip.
 #[cfg(target_os = "linux")]
-fn open_gl(_host: &GlHost, nvidia: bool) -> Result<(Box<VideoDisplay>, GlContext), String> {
+pub(crate) fn open_gl(_host: &GlHost, nvidia: bool) -> Result<(Box<VideoDisplay>, GlContext), String> {
     use glutin::api::egl::device::Device;
     use glutin::config::{ConfigSurfaceTypes, ConfigTemplateBuilder};
     use glutin::context::ContextAttributesBuilder;
@@ -533,7 +581,7 @@ fn open_gl(_host: &GlHost, nvidia: bool) -> Result<(Box<VideoDisplay>, GlContext
 }
 
 #[cfg(windows)]
-fn open_gl(host: &GlHost, _nvidia: bool) -> Result<(Box<VideoDisplay>, GlContext), String> {
+pub(crate) fn open_gl(host: &GlHost, _nvidia: bool) -> Result<(Box<VideoDisplay>, GlContext), String> {
     use glutin::config::ConfigTemplateBuilder;
     use glutin::context::ContextAttributesBuilder;
     use glutin::prelude::*;
@@ -554,6 +602,7 @@ fn open_gl(host: &GlHost, _nvidia: bool) -> Result<(Box<VideoDisplay>, GlContext
     Ok((display, (ctx, surface)))
 }
 
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 unsafe extern "C" fn get_proc(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
     use glutin::prelude::GlDisplay as _;
     let d = unsafe { &*(ctx as *const VideoDisplay) };
@@ -561,16 +610,18 @@ unsafe extern "C" fn get_proc(ctx: *mut c_void, name: *const c_char) -> *mut c_v
 }
 
 /// A texture with a framebuffer around it.
-struct Target {
-    tex: glow::Texture,
-    fbo: glow::Framebuffer,
-    w: u32,
-    h: u32,
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+pub(crate) struct Target {
+    pub(crate) tex: glow::Texture,
+    pub(crate) fbo: glow::Framebuffer,
+    pub(crate) w: u32,
+    pub(crate) h: u32,
     /// Shared with CUDA, for RTX.
-    shared: Option<Resource>,
+    pub(crate) shared: Option<Resource>,
 }
 
-fn target(gl: &glow::Context, cuda: Option<&Cuda>, w: u32, h: u32) -> Result<Target, String> {
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+pub(crate) fn target(gl: &glow::Context, cuda: Option<&Cuda>, w: u32, h: u32) -> Result<Target, String> {
     unsafe {
         let tex = gl.create_texture()?;
         gl.bind_texture(glow::TEXTURE_2D, Some(tex));
@@ -593,7 +644,8 @@ fn target(gl: &glow::Context, cuda: Option<&Cuda>, w: u32, h: u32) -> Result<Tar
     }
 }
 
-fn drop_target(gl: &glow::Context, cuda: Option<&Cuda>, t: Target) {
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+pub(crate) fn drop_target(gl: &glow::Context, cuda: Option<&Cuda>, t: Target) {
     if let (Some(c), Some(r)) = (cuda, t.shared) {
         c.unregister(r);
     }
@@ -606,41 +658,75 @@ fn drop_target(gl: &glow::Context, cuda: Option<&Cuda>, t: Target) {
 // ---- RTX ----
 
 /// The NVIDIA side: the card's CUDA and the video effects.
-struct Rtx {
-    cuda: Cuda,
-    vfx: Arc<Vfx>,
+pub(crate) struct Rtx {
+    pub(crate) cuda: Cuda,
+    pub(crate) vfx: Arc<Vfx>,
 }
 
-struct Upscaler {
-    effect: Effect,
-    input: DevPtr,
-    output: DevPtr,
+pub(crate) fn init_rtx_only(libs: Option<&std::path::Path>, note: &dyn Fn(Note)) -> Option<Rtx> {
+    libs.and_then(|libs| match Vfx::open(libs).and_then(|v| Ok(Rtx { cuda: Cuda::new()?, vfx: Arc::new(v) })) {
+        Ok(r) => Some(r),
+        Err(e) => {
+            note(Note::Said(format!("{e}, so this plays without RTX")));
+            None
+        }
+    })
+}
+
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+pub(crate) fn init_rtx_and_gl(host: &GlHost, libs: Option<&std::path::Path>, note: &dyn Fn(Note)) -> Result<(Box<VideoDisplay>, GlContext, glow::Context, Option<Rtx>), String> {
+    let rtx = libs.and_then(|libs| match Vfx::open(libs).and_then(|v| Ok(Rtx { cuda: Cuda::new()?, vfx: Arc::new(v) })) {
+        Ok(r) => Some(r),
+        Err(e) => {
+            note(Note::Said(format!("{e}, so this plays without RTX")));
+            None
+        }
+    });
+    let (display, ctx) = open_gl(host, rtx.is_some())?;
+    use glutin::prelude::GlDisplay as _;
+    let gl = unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) };
+    let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) };
+    note(Note::Said(format!("video drawn by {renderer}")));
+    let rtx = match rtx {
+        Some(_) if !renderer.contains("NVIDIA") => {
+            note(Note::Said(format!("video is drawn by {renderer}, not the NVIDIA card, so this plays without RTX")));
+            None
+        }
+        r => r,
+    };
+    Ok((display, ctx, gl, rtx))
+}
+
+pub(crate) struct Upscaler {
+    pub(crate) effect: Effect,
+    pub(crate) input: DevPtr,
+    pub(crate) output: DevPtr,
     _images: Box<[NvCVImage; 2]>,
-    w: u32,
-    h: u32,
+    pub(crate) w: u32,
+    pub(crate) h: u32,
 }
 
 /// RTX Video Frame Generation at the video's own size: the frame before, the frame now,
 /// and the one made between them.
-struct FrameGen {
-    effect: Effect,
-    prev: DevPtr,
-    cur: DevPtr,
-    mid: DevPtr,
+pub(crate) struct FrameGen {
+    pub(crate) effect: Effect,
+    pub(crate) prev: DevPtr,
+    pub(crate) cur: DevPtr,
+    pub(crate) mid: DevPtr,
     _images: Box<[NvCVImage; 3]>,
-    w: u32,
-    h: u32,
-    have_prev: bool,
+    pub(crate) w: u32,
+    pub(crate) h: u32,
+    pub(crate) have_prev: bool,
 }
 
 /// RTX Video HDR: an ordinary picture in, packed HDR10 words out, both `w` x `h`.
-struct TrueHdr {
-    effect: Effect,
-    input: DevPtr,
-    output: DevPtr,
+pub(crate) struct TrueHdr {
+    pub(crate) effect: Effect,
+    pub(crate) input: DevPtr,
+    pub(crate) output: DevPtr,
     _images: Box<[NvCVImage; 2]>,
-    w: u32,
-    h: u32,
+    pub(crate) w: u32,
+    pub(crate) h: u32,
 }
 
 /// NvCVImage's packed 10:10:10:2 layout and its 32-bit word type.
@@ -800,10 +886,10 @@ pub fn format_advice(codec: &str, missing: &[&str]) -> Option<String> {
 
 /// What the picture path cost over the last few seconds, written to the log.
 #[derive(Default)]
-struct Stats {
+pub(crate) struct Stats {
     since: Option<Instant>,
-    draws: u32,
-    fresh: u32,
+    pub(crate) draws: u32,
+    pub(crate) fresh: u32,
     shown: u32,
     late: u32,
     copy: Duration,
@@ -811,9 +897,9 @@ struct Stats {
     up: Duration,
     hdr: Duration,
     dl: Duration,
-    swap: Duration,
-    total: Duration,
-    worst: Duration,
+    pub(crate) swap: Duration,
+    pub(crate) total: Duration,
+    pub(crate) worst: Duration,
 }
 
 impl Stats {
@@ -824,35 +910,592 @@ impl Stats {
     }
 }
 
+pub(crate) struct OutputStage {
+    pub(crate) rtx: Option<Rtx>,
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+    pub(crate) target: Option<Target>,
+    pub(crate) up: Option<Upscaler>,
+    pub(crate) frames: Option<FrameGen>,
+    pub(crate) hdr: Option<TrueHdr>,
+    pub(crate) live_frames: u32,
+    pub(crate) late_streak: u32,
+    pub(crate) up_size: UpSize,
+    pub(crate) chain: Option<((u32, UpSize), Instant)>,
+    pub(crate) told_lowered: Option<(u32, UpSize)>,
+    pub(crate) stats: std::cell::RefCell<Stats>,
+    pub(crate) log_stats: bool,
+    pub(crate) told_stages: Option<(Option<(u32, u32)>, u32, bool)>,
+    pub(crate) last_swap: Option<Instant>,
+}
+
+impl OutputStage {
+    pub(crate) fn new(rtx: Option<Rtx>, live_frames: u32) -> Self {
+        Self {
+            rtx,
+            #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+            target: None,
+            up: None,
+            frames: None,
+            hdr: None,
+            live_frames,
+            late_streak: 0,
+            up_size: UpSize::Screen,
+            chain: None,
+            told_lowered: None,
+            stats: Default::default(),
+            log_stats: std::env::var_os("HOLO_FRAME_LOG").is_some(),
+            told_stages: None,
+            last_swap: None,
+        }
+    }
+
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+    pub(crate) fn target_info(&self) -> Option<(glow::Framebuffer, u32, u32)> {
+        self.target.as_ref().map(|t| (t.fbo, t.w, t.h))
+    }
+
+    pub(crate) fn reset_adaptive(&mut self, frames: u32) {
+        self.live_frames = frames;
+        self.late_streak = 0;
+        self.up_size = UpSize::Screen;
+    }
+
+    pub(crate) fn reset_look_adaptive(&mut self, frames: u32) {
+        self.live_frames = frames;
+        self.late_streak = 0;
+        self.up_size = UpSize::Screen;
+        self.told_lowered = None;
+        self.last_swap = None;
+    }
+
+    pub(crate) fn fit_rtx_stages(&mut self, opts: &mut Options, video: (u32, u32), note: &dyn Fn(Note)) {
+        let (vw, vh) = video;
+        let (aw, ah) = opts.size;
+        let Some(r) = &self.rtx else { return };
+        let want_frames = opts.frames >= 2 && r.vfx.can_generate_frames() && vw > 0;
+        if self.frames.as_ref().is_some_and(|f| !want_frames || (f.w, f.h) != (vw, vh)) {
+            let f = self.frames.take().unwrap();
+            for p in [f.prev, f.cur, f.mid] {
+                r.cuda.free(p);
+            }
+        }
+        if want_frames && self.frames.is_none() {
+            match make_frames(r, vw, vh) {
+                Ok(f) => self.frames = Some(f),
+                Err(e) => {
+                    note(Note::Said(format!(
+                        "NVIDIA's frame generation won't run on this card ({e}), so this plays without the extra frames"
+                    )));
+                    opts.frames = 0;
+                }
+            }
+        }
+        let want_up = match self.up_size {
+            UpSize::Screen => rtx_upscale_size(opts.vsr, (vw, vh), (aw, ah)),
+            UpSize::P1440 => rtx_upscale_size(opts.vsr, (vw, vh), area_of_height((aw, ah), 1440)),
+            UpSize::Video => None,
+        };
+        if self.up.as_ref().map(|u| (u.w, u.h)) != want_up {
+            if let Some(u) = self.up.take() {
+                r.cuda.free(u.input);
+                r.cuda.free(u.output);
+            }
+            if let Some(out) = want_up {
+                match make_upscaler(r, opts.quality, (vw, vh), out) {
+                    Ok(u) => self.up = Some(u),
+                    Err(e) => note(Note::Said(format!("RTX Video Super Resolution won't run ({e})"))),
+                }
+            }
+        }
+        let out = self.up.as_ref().map(|u| (u.w, u.h)).unwrap_or((vw, vh));
+        let want_hdr = opts.hdr.filter(|_| vw > 0 && vh > 0);
+        if self.hdr.as_ref().is_some_and(|t| want_hdr.is_none() || (t.w, t.h) != out) {
+            let t = self.hdr.take().unwrap();
+            r.cuda.free(t.input);
+            r.cuda.free(t.output);
+        }
+        if let (Some(nits), None) = (want_hdr, &self.hdr) {
+            match make_hdr(r, nits, out.0, out.1) {
+                Ok(t) => self.hdr = Some(t),
+                Err(e) => {
+                    note(Note::Said(format!("RTX Video HDR won't run ({e}), so this plays without HDR")));
+                    opts.hdr = None;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn has_active_rtx(&self) -> bool {
+        self.rtx.is_some() && (self.frames.is_some() || self.up.is_some() || self.hdr.is_some())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn process_rgba(
+        &mut self,
+        rgba: &[u8],
+        w: u32,
+        h: u32,
+        shared: &Shared,
+        begin: Instant,
+        fresh: bool,
+        opts: &mut Options,
+        video: (u32, u32),
+        fps: f64,
+        speed: f64,
+        paused: bool,
+        note: &dyn Fn(Note),
+    ) -> Result<bool, String> {
+        let Some(r) = &self.rtx else {
+            return Ok(false);
+        };
+        let now = match &self.frames {
+            Some(f) => f.cur,
+            None => match (&self.up, &self.hdr) {
+                (Some(u), _) => u.input,
+                (None, Some(th)) => th.input,
+                (None, None) => return Ok(false),
+            },
+        };
+        {
+            let mut st = self.stats.borrow_mut();
+            st.draws += 1;
+            st.fresh += u32::from(fresh);
+        }
+        let start = Instant::now();
+        let t_copy = Instant::now();
+        r.cuda.upload(now, rgba)?;
+        self.stats.borrow_mut().copy += t_copy.elapsed();
+
+        let mut late_plan = None;
+        if let Some(f) = &self.frames {
+            let period = if fps > 0.0 { 1.0 / (fps * speed.max(0.01)) } else { 0.0 };
+            let mut made = 0;
+            let mut waited = Duration::ZERO;
+            if fresh && f.have_prev && !paused && period > 0.0 {
+                let n = frames_for(self.live_frames, fps * speed, None);
+                let step = Duration::from_secs_f64(period / n as f64);
+                made = n;
+                for k in 1..n {
+                    let t_gen = Instant::now();
+                    f.effect.set_f32("Timestep", k as f32 / n as f32)?;
+                    f.effect.run()?;
+                    self.stats.borrow_mut().gen_t += t_gen.elapsed();
+                    self.publish_mem(shared, f.mid, w, h, note)?;
+                    let t_wait = Instant::now();
+                    if !wait_until(start + step * k) {
+                        self.stats.borrow_mut().late += 1;
+                    }
+                    waited += t_wait.elapsed();
+                }
+            }
+            self.publish_mem(shared, f.cur, w, h, note)?;
+            if made > 0 {
+                let work = (begin.elapsed().saturating_sub(waited)).as_secs_f64() * 1000.0;
+                let slot = period * 1000.0;
+                self.late_streak = if work > slot * 0.95 { self.late_streak + 1 } else { 0 };
+                if self.late_streak >= 3 {
+                    let sizes = Self::up_sizes(video, opts.size);
+                    if let Some(plan) = plan_when_late(opts.give_way, self.live_frames, self.up_size, sizes, work, slot) {
+                        late_plan = Some((plan, (self.live_frames, self.up_size)));
+                    }
+                }
+            }
+            if fresh {
+                r.cuda.copy(f.prev, f.cur, (w * h * 4) as usize)?;
+                self.frames.as_mut().unwrap().have_prev = true;
+            }
+        } else {
+            self.publish_mem(shared, now, w, h, note)?;
+        }
+        if let Some((plan, was)) = late_plan {
+            self.live_frames = plan.pictures;
+            self.late_streak = 0;
+            if plan.size != was.1 {
+                self.up_size = plan.size;
+                self.fit_rtx_stages(opts, video, note);
+            }
+            note(Note::Said(format!(
+                "the card can't keep up: {} pictures for each video frame, enlarging {:?}",
+                plan.pictures, plan.size
+            )));
+            let first = self.chain.map_or(was, |(c, _)| c);
+            self.chain = Some((first, Instant::now()));
+        }
+        Ok(true)
+    }
+
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+    pub(crate) fn fit(
+        &mut self,
+        gl: &glow::Context,
+        opts: &mut Options,
+        video: (u32, u32),
+        note: &dyn Fn(Note),
+    ) -> Result<bool, String> {
+        let mut target_changed = false;
+        let (vw, vh) = video;
+        let (aw, ah) = opts.size;
+        let cuda = self.rtx.as_ref().map(|r| &r.cuda);
+        let want = draw_size(self.rtx.is_some(), opts.app_scales, (vw, vh), (aw, ah));
+        if self.target.as_ref().map(|t| (t.w, t.h)) != want {
+            if let Some(t) = self.target.take() {
+                drop_target(gl, cuda, t);
+            }
+            if let Some((w, h)) = want {
+                self.target = Some(target(gl, cuda, w, h)?);
+                target_changed = true;
+            }
+        }
+        let Some(r) = &self.rtx else { return Ok(target_changed) };
+        let want_frames = opts.frames >= 2 && r.vfx.can_generate_frames() && vw > 0;
+        if self.frames.as_ref().is_some_and(|f| !want_frames || (f.w, f.h) != (vw, vh)) {
+            let f = self.frames.take().unwrap();
+            for p in [f.prev, f.cur, f.mid] {
+                r.cuda.free(p);
+            }
+        }
+        if want_frames && self.frames.is_none() {
+            match make_frames(r, vw, vh) {
+                Ok(f) => self.frames = Some(f),
+                Err(e) => {
+                    note(Note::Said(format!(
+                        "NVIDIA's frame generation won't run on this card ({e}), so this plays without the extra frames"
+                    )));
+                    opts.frames = 0;
+                }
+            }
+        }
+        let want_up = match self.up_size {
+            UpSize::Screen => rtx_upscale_size(opts.vsr, (vw, vh), (aw, ah)),
+            UpSize::P1440 => rtx_upscale_size(opts.vsr, (vw, vh), area_of_height((aw, ah), 1440)),
+            UpSize::Video => None,
+        };
+        if self.up.as_ref().map(|u| (u.w, u.h)) != want_up {
+            if let Some(u) = self.up.take() {
+                r.cuda.free(u.input);
+                r.cuda.free(u.output);
+            }
+            if let Some(out) = want_up {
+                match make_upscaler(r, opts.quality, (vw, vh), out) {
+                    Ok(u) => self.up = Some(u),
+                    Err(e) => note(Note::Said(format!("RTX Video Super Resolution won't run ({e})"))),
+                }
+            }
+        }
+        let out = self.up.as_ref().map(|u| (u.w, u.h)).unwrap_or((vw, vh));
+        let want_hdr = opts.hdr.filter(|_| vw > 0 && vh > 0);
+        if self.hdr.as_ref().is_some_and(|t| want_hdr.is_none() || (t.w, t.h) != out) {
+            let t = self.hdr.take().unwrap();
+            r.cuda.free(t.input);
+            r.cuda.free(t.output);
+        }
+        if let (Some(nits), None) = (want_hdr, &self.hdr) {
+            match make_hdr(r, nits, out.0, out.1) {
+                Ok(t) => self.hdr = Some(t),
+                Err(e) => {
+                    note(Note::Said(format!("RTX Video HDR won't run ({e}), so this plays without HDR")));
+                    opts.hdr = None;
+                }
+            }
+        }
+        let now = (
+            self.up.as_ref().map(|u| (u.w, u.h)),
+            if self.frames.is_some() { self.live_frames } else { 0 },
+            self.hdr.is_some(),
+        );
+        if self.told_stages != Some(now) && vw > 0 {
+            self.told_stages = Some(now);
+            let up = now.0.map_or("off".to_string(), |(w, h)| format!("on, {vw}x{vh} to {w}x{h}"));
+            let fr = if now.1 > 0 { format!("on, {}x", now.1) } else { "off".into() };
+            note(Note::Said(format!(
+                "stages: RTX upscale {up}; RTX frames {fr}; RTX HDR {}; player draws {}x{}{}",
+                if now.2 { "on" } else { "off" },
+                self.target.as_ref().map_or(0, |t| t.w),
+                self.target.as_ref().map_or(0, |t| t.h),
+                if self.rtx.is_some() { " (NVIDIA libraries loaded)" } else { " (no NVIDIA libraries)" }
+            )));
+        }
+        Ok(target_changed)
+    }
+
+    pub(crate) fn report_stats(&mut self, note: &dyn Fn(Note)) {
+        let mut st = self.stats.borrow_mut();
+        if !self.log_stats {
+            *st = Stats::default();
+            return;
+        }
+        let since = *st.since.get_or_insert_with(Instant::now);
+        if !st.line_due(true, Instant::now()) {
+            return;
+        }
+        let secs = since.elapsed().as_secs_f64();
+        let per = |d: Duration| if st.draws > 0 { d.as_secs_f64() * 1000.0 / st.draws as f64 } else { 0.0 };
+        if st.draws > 0 {
+            #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+            let out = self.up.as_ref().map(|u| (u.w, u.h)).or(self.target.as_ref().map(|t| (t.w, t.h))).unwrap_or((0, 0));
+            #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+            let out = self.up.as_ref().map(|u| (u.w, u.h)).unwrap_or((0, 0));
+            note(Note::Said(format!(
+                "stats {secs:.1}s: draws {:.1}/s ({:.1}/s new), pictures shown {:.1}/s; ms per draw: copy {:.2} frames {:.2} upscale {:.2} hdr {:.2} download {:.2} pace-wait {:.2} total {:.2} (worst {:.1}); late slots {}; {}x per frame; output {}x{}{}",
+                st.draws as f64 / secs,
+                st.fresh as f64 / secs,
+                st.shown as f64 / secs,
+                per(st.copy),
+                per(st.gen_t),
+                per(st.up),
+                per(st.hdr),
+                per(st.dl),
+                per(st.swap),
+                per(st.total),
+                st.worst.as_secs_f64() * 1000.0,
+                st.late,
+                self.live_frames.max(1),
+                out.0,
+                out.1,
+                if self.hdr.is_some() { " HDR" } else { "" }
+            )));
+        }
+        *st = Stats { since: Some(Instant::now()), ..Default::default() };
+    }
+
+    pub(crate) fn check_chain(&mut self, note: &dyn Fn(Note)) {
+        if let Some((from, at)) = self.chain
+            && at.elapsed() > Duration::from_millis(1500)
+        {
+            self.chain = None;
+            let now = (self.live_frames, self.up_size);
+            if now != from && note_due(self.told_lowered, now) {
+                self.told_lowered = Some(self.told_lowered.map_or(now, |t| {
+                    (t.0.min(now.0), if now.1 == UpSize::Screen { t.1 } else { now.1 })
+                }));
+                note(Note::Lowered(lowered_note(from, Plan { pictures: now.0, size: now.1 })));
+            }
+        }
+    }
+
+    pub(crate) fn up_sizes(video: (u32, u32), area: (u32, u32)) -> UpSizes {
+        let (vw, vh) = video;
+        let px = |a: (u32, u32)| rtx_upscale_size(true, (vw, vh), a).map_or((vw * vh) as f64, |(w, h)| w as f64 * h as f64);
+        UpSizes { screen: px(area), p1440: px(area_of_height(area, 1440)), video: (vw * vh) as f64 }
+    }
+
+    /// Consumes the frame already drawn into `self.target`, applying RTX FrameGen / VSR / HDR
+    /// (or direct `glReadPixels`) and publishing `Note::Frame`.
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn process_target(
+        &mut self,
+        gl: &glow::Context,
+        shared: &Shared,
+        begin: Instant,
+        fresh: bool,
+        opts: &mut Options,
+        video: (u32, u32),
+        fps: f64,
+        speed: f64,
+        paused: bool,
+        note: &dyn Fn(Note),
+    ) -> Result<(), String> {
+        let Some(t) = &self.target else {
+            return Ok(());
+        };
+        {
+            let mut st = self.stats.borrow_mut();
+            st.draws += 1;
+            st.fresh += u32::from(fresh);
+        }
+        if self.rtx.is_none() {
+            self.publish_fbo(gl, shared, t.fbo, t.w, t.h, note);
+            return Ok(());
+        }
+        let r = self.rtx.as_ref().unwrap();
+        let start = Instant::now();
+        let shared_res = t.shared.ok_or("no RTX texture")?;
+        let (w, h) = (t.w, t.h);
+        let now = match &self.frames {
+            Some(f) => f.cur,
+            None => match (&self.up, &self.hdr) {
+                (Some(u), _) => u.input,
+                (None, Some(th)) => th.input,
+                (None, None) => {
+                    self.publish_fbo(gl, shared, t.fbo, t.w, t.h, note);
+                    return Ok(());
+                }
+            },
+        };
+        let t_copy = Instant::now();
+        let mut res = [shared_res];
+        r.cuda.map(&mut res)?;
+        let copied = r.cuda.array(shared_res).and_then(|a| r.cuda.texture_to_memory(a, now, (w * 4) as usize, (w * 4) as usize, h as usize));
+        r.cuda.unmap(&mut res)?;
+        copied?;
+        self.stats.borrow_mut().copy += t_copy.elapsed();
+
+        let mut late_plan = None;
+        if let Some(f) = &self.frames {
+            let period = if fps > 0.0 { 1.0 / (fps * speed.max(0.01)) } else { 0.0 };
+            let mut made = 0;
+            let mut waited = Duration::ZERO;
+            if fresh && f.have_prev && !paused && period > 0.0 {
+                let n = frames_for(self.live_frames, fps * speed, None);
+                let step = Duration::from_secs_f64(period / n as f64);
+                made = n;
+                for k in 1..n {
+                    let t_gen = Instant::now();
+                    f.effect.set_f32("Timestep", k as f32 / n as f32)?;
+                    f.effect.run()?;
+                    self.stats.borrow_mut().gen_t += t_gen.elapsed();
+                    self.publish_mem(shared, f.mid, w, h, note)?;
+                    let t_wait = Instant::now();
+                    if !wait_until(start + step * k) {
+                        self.stats.borrow_mut().late += 1;
+                    }
+                    waited += t_wait.elapsed();
+                }
+            }
+            self.publish_mem(shared, f.cur, w, h, note)?;
+            if made > 0 {
+                let work = (begin.elapsed().saturating_sub(waited)).as_secs_f64() * 1000.0;
+                let slot = period * 1000.0;
+                self.late_streak = if work > slot * 0.95 { self.late_streak + 1 } else { 0 };
+                if self.late_streak >= 3 {
+                    let sizes = Self::up_sizes(video, opts.size);
+                    if let Some(plan) = plan_when_late(opts.give_way, self.live_frames, self.up_size, sizes, work, slot) {
+                        late_plan = Some((plan, (self.live_frames, self.up_size)));
+                    }
+                }
+            }
+            if fresh {
+                r.cuda.copy(f.prev, f.cur, (w * h * 4) as usize)?;
+                self.frames.as_mut().unwrap().have_prev = true;
+            }
+        } else {
+            self.publish_mem(shared, now, w, h, note)?;
+        }
+        if let Some((plan, was)) = late_plan {
+            self.live_frames = plan.pictures;
+            self.late_streak = 0;
+            if plan.size != was.1 {
+                self.up_size = plan.size;
+                self.fit(gl, opts, video, note)?;
+            }
+            note(Note::Said(format!(
+                "the card can't keep up: {} pictures for each video frame, enlarging {:?}",
+                plan.pictures, plan.size
+            )));
+            let first = self.chain.map_or(was, |(c, _)| c);
+            self.chain = Some((first, Instant::now()));
+        }
+        Ok(())
+    }
+
+    fn publish_mem(&self, shared: &Shared, from: DevPtr, w: u32, h: u32, note: &dyn Fn(Note)) -> Result<(), String> {
+        let r = self.rtx.as_ref().ok_or("no RTX")?;
+        let (src, ow, oh) = match &self.up {
+            Some(u) => {
+                let t_up = Instant::now();
+                if from != u.input {
+                    r.cuda.copy(u.input, from, (w * h * 4) as usize)?;
+                }
+                u.effect.run()?;
+                self.stats.borrow_mut().up += t_up.elapsed();
+                (u.output, u.w, u.h)
+            }
+            None => (from, w, h),
+        };
+        let (src, hdr) = match &self.hdr {
+            Some(t) if (t.w, t.h) == (ow, oh) => {
+                let t_hdr = Instant::now();
+                if src != t.input {
+                    r.cuda.copy(t.input, src, (ow * oh * 4) as usize)?;
+                }
+                t.effect.run()?;
+                self.stats.borrow_mut().hdr += t_hdr.elapsed();
+                (t.output, true)
+            }
+            _ => (src, false),
+        };
+        let mut buf = Self::buffer(shared, ow, oh);
+        let t_dl = Instant::now();
+        r.cuda.download(&mut buf, src)?;
+        self.stats.borrow_mut().dl += t_dl.elapsed();
+        self.publish(shared, Frame { w: ow, h: oh, rgba: buf, hdr, texture: None }, note);
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+    fn publish_fbo(&self, gl: &glow::Context, shared: &Shared, fbo: glow::Framebuffer, w: u32, h: u32, note: &dyn Fn(Note)) {
+        let mut buf = Self::buffer(shared, w, h);
+        unsafe {
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fbo));
+            gl.pixel_store_i32(glow::PACK_ALIGNMENT, 4);
+            gl.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut buf)));
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
+        }
+        self.publish(shared, Frame { w, h, rgba: buf, hdr: false, texture: None }, note);
+    }
+
+    fn buffer(shared: &Shared, w: u32, h: u32) -> Vec<u8> {
+        let n = (w * h * 4) as usize;
+        let mut b = shared.spare.lock().unwrap().pop().unwrap_or_default();
+        b.resize(n, 0);
+        b
+    }
+
+    pub(crate) fn publish(&self, shared: &Shared, f: Frame, note: &dyn Fn(Note)) {
+        self.stats.borrow_mut().shown += 1;
+        let old = shared.frame.lock().unwrap().replace(f);
+        if let Some(o) = old && !o.rgba.is_empty() {
+            let mut spare = shared.spare.lock().unwrap();
+            if spare.len() < 3 {
+                spare.push(o.rgba);
+            }
+        }
+        note(Note::Frame);
+    }
+
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+    pub(crate) fn release(&mut self, gl: &glow::Context) {
+        let cuda = self.rtx.as_ref().map(|r| &r.cuda);
+        if let Some(t) = self.target.take() {
+            drop_target(gl, cuda, t);
+        }
+        if let Some(r) = &self.rtx {
+            if let Some(f) = self.frames.take() {
+                for p in [f.prev, f.cur, f.mid] {
+                    r.cuda.free(p);
+                }
+            }
+            if let Some(u) = self.up.take() {
+                r.cuda.free(u.input);
+                r.cuda.free(u.output);
+            }
+            if let Some(t) = self.hdr.take() {
+                r.cuda.free(t.input);
+                r.cuda.free(t.output);
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 struct Player<'a> {
     /// The picture's size or stages changed: draw the current frame again (a paused video would stay black).
     redraw: bool,
-    /// Cost of the picture path since the last log line.
-    stats: std::cell::RefCell<Stats>,
-    /// `HOLO_FRAME_LOG` was set when the player started: the stats line is written.
-    log_stats: bool,
-    /// The stages last written to the log: upscaler size, frames each, HDR.
-    told_stages: Option<(Option<(u32, u32)>, u32, bool)>,
     /// The file's tracks as last told to the app.
     tracks: Vec<TrackInfo>,
     /// The subtitle the app wants, held until mpv has the file open (see `subqueue`).
     subs: crate::subqueue::SubQueue,
     /// Formats the player library can't decode (see unplayable_formats).
     missing: Vec<&'static str>,
-    /// Smooth motion: how often the screen refreshes, and when the last picture went out.
+    /// Smooth motion: how often the screen refreshes.
     pace: Option<Duration>,
-    last_swap: Option<Instant>,
     gl: glow::Context,
     mpv: Mpv,
-    rtx: Option<Rtx>,
+    stage: OutputStage,
     opts: Options,
     shared: Arc<Shared>,
     note: &'a dyn Fn(Note),
-    /// Where mpv draws: the area's size without RTX, the video's own size with it.
-    target: Option<Target>,
-    up: Option<Upscaler>,
-    frames: Option<FrameGen>,
-    hdr: Option<TrueHdr>,
     video: (u32, u32),
     fps: f64,
     speed: f64,
@@ -865,43 +1508,15 @@ struct Player<'a> {
     /// mpv's `core-idle`: nothing is being shown or played yet (at the start, after a seek, or
     /// while it waits). True before the first property arrives.
     core_idle: bool,
-    live_frames: u32,
-    late_streak: u32,
-    /// How far the upscaler enlarges now (lowered when the card is out of time, and the
-    /// person keeps the smooth motion).
-    up_size: UpSize,
-    /// The state before the current run of step-downs, and when the last step came: the
-    /// person is told once the card has settled, not at every step.
-    chain: Option<((u32, UpSize), Instant)>,
-    /// The lowest state the person was told about.
-    told_lowered: Option<(u32, UpSize)>,
     state: State,
     told: State,
     told_at: Instant,
     ended: bool,
 }
 
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, note: &dyn Fn(Note)) -> Result<(), String> {
-    // The effects first: a missing folder shouldn't wake the card.
-    let rtx = opts.rtx.as_deref().and_then(|libs| match Vfx::open(libs).and_then(|v| Ok(Rtx { cuda: Cuda::new()?, vfx: Arc::new(v) })) {
-        Ok(r) => Some(r),
-        Err(e) => {
-            note(Note::Said(format!("{e}, so this plays without RTX")));
-            None
-        }
-    });
-    let (display, _ctx) = open_gl(&opts.host, rtx.is_some())?;
-    use glutin::prelude::GlDisplay as _;
-    let gl = unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) };
-    let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) };
-    note(Note::Said(format!("video drawn by {renderer}")));
-    let rtx = match rtx {
-        Some(_) if !renderer.contains("NVIDIA") => {
-            note(Note::Said(format!("video is drawn by {renderer}, not the NVIDIA card, so this plays without RTX")));
-            None
-        }
-        r => r,
-    };
+    let (display, _ctx, gl, rtx) = init_rtx_and_gl(&opts.host, opts.rtx.as_deref(), note)?;
     let mut mpv = Mpv::new(opts.mpv_lib.as_deref())?;
     let has = |n: &str| opts.set.iter().any(|(k, _)| k == n);
     // The app draws the controls and takes the keys; mpv only plays.
@@ -992,14 +1607,10 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
         missing,
         gl,
         mpv,
-        rtx,
+        stage: OutputStage::new(rtx, live_frames),
         opts,
         shared,
         note,
-        target: None,
-        up: None,
-        frames: None,
-        hdr: None,
         video: (0, 0),
         fps: 0.0,
         speed: 1.0,
@@ -1008,20 +1619,11 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
         video_checked: false,
         cache_wait: false,
         core_idle: true,
-        live_frames,
-        late_streak: 0,
-        up_size: UpSize::Screen,
-        chain: None,
-        told_lowered: None,
         state: State::default(),
         told: State::default(),
         told_at: Instant::now(),
         ended: false,
         pace: None,
-        last_swap: None,
-        stats: Default::default(),
-        log_stats: std::env::var_os("HOLO_FRAME_LOG").is_some(),
-        told_stages: None,
         tracks: Vec::new(),
         subs: Default::default(),
         redraw: false,
@@ -1032,6 +1634,7 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
     result
 }
 
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 impl Player<'_> {
     fn serve(&mut self, rx: &Receiver<In>) -> Result<(), String> {
         while let Ok(msg) = rx.recv() {
@@ -1076,22 +1679,19 @@ impl Player<'_> {
             Ctl::Size(w, h) => {
                 // A different size is a real change: the card gets another try at the full set.
                 if self.opts.size != (w.max(2), h.max(2)) {
-                    self.live_frames = self.opts.frames;
-                    self.late_streak = 0;
-                    self.up_size = UpSize::Screen;
+                    self.stage.reset_adaptive(self.opts.frames);
                 }
                 self.opts.size = (w.max(2), h.max(2));
                 self.fit()?;
                 // Redraw at the new size even while paused.
                 self.render()
             }
+            Ctl::Background(_) => Ok(()),
             Ctl::GiveWay(w) => {
                 if self.opts.give_way != w {
                     self.opts.give_way = w;
-                    self.told_lowered = None;
-                    self.live_frames = self.opts.frames;
-                    self.late_streak = 0;
-                    self.up_size = UpSize::Screen;
+                    self.stage.told_lowered = None;
+                    self.stage.reset_adaptive(self.opts.frames);
                     self.fit()?;
                 }
                 Ok(())
@@ -1141,17 +1741,13 @@ impl Player<'_> {
             let now = self.mpv.get_string(name).unwrap_or_default();
             (self.note)(Note::Said(format!("mpv now has {name} = {now:?}")));
         }
-        let has_rtx = self.rtx.is_some();
+        let has_rtx = self.stage.rtx.is_some();
         self.opts.vsr = l.vsr && has_rtx;
         self.opts.frames = if has_rtx { l.frames } else { 0 };
         self.opts.hdr = l.hdr.filter(|_| has_rtx);
         self.opts.app_scales = l.app_scales;
-        self.live_frames = self.opts.frames;
-        self.late_streak = 0;
-        self.up_size = UpSize::Screen;
-        self.told_lowered = None;
+        self.stage.reset_look_adaptive(self.opts.frames);
         self.pace = screen_pace(&self.opts.set);
-        self.last_swap = None;
         self.fit()?;
         self.render()
     }
@@ -1209,7 +1805,7 @@ impl Player<'_> {
                     }
                 }
                 Event::Seek | Event::Restart => {
-                    if let Some(f) = &mut self.frames {
+                    if let Some(f) = &mut self.stage.frames {
                         f.have_prev = false;
                     }
                     if matches!(e, Event::Restart) {
@@ -1261,124 +1857,10 @@ impl Player<'_> {
 
     /// Makes the textures and effects match the video and the area.
     fn fit(&mut self) -> Result<(), String> {
-        let (vw, vh) = self.video;
-        let (aw, ah) = self.opts.size;
-        let cuda = self.rtx.as_ref().map(|r| &r.cuda);
-        let want = draw_size(self.rtx.is_some(), self.opts.app_scales, (vw, vh), (aw, ah));
-        if self.target.as_ref().map(|t| (t.w, t.h)) != want {
-            if let Some(t) = self.target.take() {
-                drop_target(&self.gl, cuda, t);
-            }
-            if let Some((w, h)) = want {
-                self.target = Some(target(&self.gl, cuda, w, h)?);
-                self.redraw = true;
-            }
-        }
-        let Some(r) = &self.rtx else { return Ok(()) };
-        let want_frames = self.opts.frames >= 2 && r.vfx.can_generate_frames() && vw > 0;
-        if self.frames.as_ref().is_some_and(|f| !want_frames || (f.w, f.h) != (vw, vh)) {
-            let f = self.frames.take().unwrap();
-            for p in [f.prev, f.cur, f.mid] {
-                r.cuda.free(p);
-            }
-        }
-        if want_frames && self.frames.is_none() {
-            match make_frames(r, vw, vh) {
-                Ok(f) => self.frames = Some(f),
-                Err(e) => {
-                    // NVIDIA's library refuses some RTX cards; the video plays on, enlarged.
-                    (self.note)(Note::Said(format!("NVIDIA's frame generation won't run on this card ({e}), so this plays without the extra frames")));
-                    self.opts.frames = 0;
-                }
-            }
-        }
-        let want_up = match self.up_size {
-            UpSize::Screen => rtx_upscale_size(self.opts.vsr, (vw, vh), (aw, ah)),
-            UpSize::P1440 => rtx_upscale_size(self.opts.vsr, (vw, vh), area_of_height((aw, ah), 1440)),
-            UpSize::Video => None,
-        };
-        if self.up.as_ref().map(|u| (u.w, u.h)) != want_up {
-            if let Some(u) = self.up.take() {
-                r.cuda.free(u.input);
-                r.cuda.free(u.output);
-            }
-            if let Some(out) = want_up {
-                match make_upscaler(r, self.opts.quality, (vw, vh), out) {
-                    Ok(u) => self.up = Some(u),
-                    Err(e) => (self.note)(Note::Said(format!("RTX Video Super Resolution won't run ({e})"))),
-                }
-            }
-        }
-        // HDR last, at the size the picture leaves the upscaler.
-        let out = self.up.as_ref().map(|u| (u.w, u.h)).unwrap_or((vw, vh));
-        let want_hdr = self.opts.hdr.filter(|_| vw > 0 && vh > 0);
-        if self.hdr.as_ref().is_some_and(|t| want_hdr.is_none() || (t.w, t.h) != out) {
-            let t = self.hdr.take().unwrap();
-            r.cuda.free(t.input);
-            r.cuda.free(t.output);
-        }
-        if let (Some(nits), None) = (want_hdr, &self.hdr) {
-            match make_hdr(r, nits, out.0, out.1) {
-                Ok(t) => self.hdr = Some(t),
-                Err(e) => {
-                    (self.note)(Note::Said(format!("RTX Video HDR won't run ({e}), so this plays without HDR")));
-                    self.opts.hdr = None;
-                }
-            }
-        }
-        let now = (self.up.as_ref().map(|u| (u.w, u.h)), if self.frames.is_some() { self.live_frames } else { 0 }, self.hdr.is_some());
-        if self.told_stages != Some(now) && vw > 0 {
-            self.told_stages = Some(now);
-            let up = now.0.map_or("off".to_string(), |(w, h)| format!("on, {vw}x{vh} to {w}x{h}"));
-            let fr = if now.1 > 0 { format!("on, {}x", now.1) } else { "off".into() };
-            (self.note)(Note::Said(format!(
-                "stages: RTX upscale {up}; RTX frames {fr}; RTX HDR {}; mpv draws {}x{}{}",
-                if now.2 { "on" } else { "off" },
-                self.target.as_ref().map_or(0, |t| t.w),
-                self.target.as_ref().map_or(0, |t| t.h),
-                if self.rtx.is_some() { " (NVIDIA libraries loaded)" } else { " (no NVIDIA libraries)" }
-            )));
+        if self.stage.fit(&self.gl, &mut self.opts, self.video, self.note)? {
+            self.redraw = true;
         }
         Ok(())
-    }
-
-    /// One line in the log every five seconds of playing: what the picture path costs.
-    fn report_stats(&mut self) {
-        let mut st = self.stats.borrow_mut();
-        if !self.log_stats {
-            // Nothing is written, so nothing is kept.
-            *st = Stats::default();
-            return;
-        }
-        let since = *st.since.get_or_insert_with(Instant::now);
-        if !st.line_due(true, Instant::now()) {
-            return;
-        }
-        let secs = since.elapsed().as_secs_f64();
-        let per = |d: Duration| if st.draws > 0 { d.as_secs_f64() * 1000.0 / st.draws as f64 } else { 0.0 };
-        if st.draws > 0 {
-            let out = self.up.as_ref().map(|u| (u.w, u.h)).or(self.target.as_ref().map(|t| (t.w, t.h))).unwrap_or((0, 0));
-            (self.note)(Note::Said(format!(
-                "stats {secs:.1}s: mpv draws {:.1}/s ({:.1}/s new), pictures shown {:.1}/s; ms per draw: copy {:.2} frames {:.2} upscale {:.2} hdr {:.2} download {:.2} pace-wait {:.2} total {:.2} (worst {:.1}); late slots {}; {}x per frame; output {}x{}{}",
-                st.draws as f64 / secs,
-                st.fresh as f64 / secs,
-                st.shown as f64 / secs,
-                per(st.copy),
-                per(st.gen_t),
-                per(st.up),
-                per(st.hdr),
-                per(st.dl),
-                per(st.swap),
-                per(st.total),
-                st.worst.as_secs_f64() * 1000.0,
-                st.late,
-                self.live_frames.max(1),
-                out.0,
-                out.1,
-                if self.hdr.is_some() { " HDR" } else { "" }
-            )));
-        }
-        *st = Stats { since: Some(Instant::now()), ..Default::default() };
     }
 
     /// Tells mpv the picture is on screen. With smooth motion mpv keeps time by these, one
@@ -1387,24 +1869,16 @@ impl Player<'_> {
     fn swap(&mut self) {
         if let Some(pace) = self.pace {
             let now = Instant::now();
-            let next = match self.last_swap {
+            let next = match self.stage.last_swap {
                 Some(last) if now < last + pace * 2 => last + pace,
                 _ => now,
             };
             let t = Instant::now();
             wait_until(next);
-            self.stats.borrow_mut().swap += t.elapsed();
-            self.last_swap = Some(next);
+            self.stage.stats.borrow_mut().swap += t.elapsed();
+            self.stage.last_swap = Some(next);
         }
         self.mpv.swapped();
-    }
-
-    /// What the upscaler could output for this video and screen, in pixels.
-    fn up_sizes(&self) -> UpSizes {
-        let (vw, vh) = self.video;
-        let area = self.opts.size;
-        let px = |a: (u32, u32)| rtx_upscale_size(true, (vw, vh), a).map_or((vw * vh) as f64, |(w, h)| w as f64 * h as f64);
-        UpSizes { screen: px(area), p1440: px(area_of_height(area, 1440)), video: (vw * vh) as f64 }
     }
 
     /// Draws mpv's frame and hands it (enlarged, and with the frames between) to the app.
@@ -1412,221 +1886,43 @@ impl Player<'_> {
         let start = Instant::now();
         let r = self.render_inner();
         {
-            let mut st = self.stats.borrow_mut();
+            let mut st = self.stage.stats.borrow_mut();
             let took = start.elapsed();
             st.total += took;
             st.worst = st.worst.max(took);
         }
-        self.report_stats();
+        self.stage.report_stats(self.note);
         r
     }
 
     fn render_inner(&mut self) -> Result<(), String> {
         let begin = Instant::now();
-        // Once the card has stayed put for a moment, the person hears about the step-downs, once.
-        if let Some((from, at)) = self.chain
-            && at.elapsed() > Duration::from_millis(1500)
-        {
-            self.chain = None;
-            let now = (self.live_frames, self.up_size);
-            if now != from && note_due(self.told_lowered, now) {
-                self.told_lowered = Some(self.told_lowered.map_or(now, |t| (t.0.min(now.0), if now.1 == UpSize::Screen { t.1 } else { now.1 })));
-                (self.note)(Note::Lowered(lowered_note(from, Plan { pictures: now.0, size: now.1 })));
-            }
-        }
-        let Some(t) = &self.target else {
-            // No picture yet: let mpv count the frame as drawn.
+        self.stage.check_chain(self.note);
+        let Some((fbo, w, h)) = self.stage.target_info() else {
             return Ok(());
         };
         let fresh = self.mpv.next_is_new();
-        self.mpv.draw(t.fbo.0.get(), t.w as i32, t.h as i32, false)?;
-        {
-            let mut st = self.stats.borrow_mut();
-            st.draws += 1;
-            st.fresh += u32::from(fresh);
-        }
-        if self.rtx.is_none() {
-            let (fbo, w, h) = (t.fbo, t.w, t.h);
-            self.publish_fbo(fbo, w, h);
-            self.swap();
-            return Ok(());
-        }
-        let r = self.rtx.as_ref().unwrap();
-        let start = Instant::now();
-        // mpv's picture into plain card memory: the frame now.
-        let shared = t.shared.ok_or("no RTX texture")?;
-        let (w, h) = (t.w, t.h);
-        let now = match &self.frames {
-            Some(f) => f.cur,
-            None => match (&self.up, &self.hdr) {
-                (Some(u), _) => u.input,
-                (None, Some(t)) => t.input,
-                (None, None) => {
-                    let (fbo, w, h) = (t.fbo, t.w, t.h);
-                    self.publish_fbo(fbo, w, h);
-                    self.swap();
-                    return Ok(());
-                }
-            },
-        };
-        let t_copy = Instant::now();
-        let mut res = [shared];
-        r.cuda.map(&mut res)?;
-        let copied = r.cuda.array(shared).and_then(|a| r.cuda.texture_to_memory(a, now, (w * 4) as usize, (w * 4) as usize, h as usize));
-        r.cuda.unmap(&mut res)?;
-        copied?;
-        self.stats.borrow_mut().copy += t_copy.elapsed();
-        let mut late_plan = None;
-        if let Some(f) = &self.frames {
-            let period = if self.fps > 0.0 { 1.0 / (self.fps * self.speed.max(0.01)) } else { 0.0 };
-            let mut made = 0;
-            let mut waited = Duration::ZERO;
-            if fresh && f.have_prev && !self.paused && period > 0.0 {
-                // The frames between are shown first and this one after them, so the
-                // picture runs a fraction of a frame behind the sound.
-                let n = frames_for(self.live_frames, self.fps * self.speed, None);
-                let step = Duration::from_secs_f64(period / n as f64);
-                made = n;
-                for k in 1..n {
-                    let t_gen = Instant::now();
-                    f.effect.set_f32("Timestep", k as f32 / n as f32)?;
-                    f.effect.run()?;
-                    self.stats.borrow_mut().gen_t += t_gen.elapsed();
-                    self.publish_mem(f.mid, w, h)?;
-                    let t_wait = Instant::now();
-                    if !wait_until(start + step * k) {
-                        self.stats.borrow_mut().late += 1;
-                    }
-                    waited += t_wait.elapsed();
-                }
-            }
-            self.publish_mem(f.cur, w, h)?;
-            if made > 0 {
-                // Judged on the whole frame: mpv's own drawing and this last picture too (its
-                // upscale, HDR and copy are the biggest part at 4K), and not on the time
-                // spent waiting for slots.
-                let work = (begin.elapsed().saturating_sub(waited)).as_secs_f64() * 1000.0;
-                let slot = period * 1000.0;
-                self.late_streak = if work > slot * 0.95 { self.late_streak + 1 } else { 0 };
-                if self.late_streak >= 3 {
-                    let sizes = self.up_sizes();
-                    if let Some(plan) = plan_when_late(self.opts.give_way, self.live_frames, self.up_size, sizes, work, slot) {
-                        late_plan = Some((plan, (self.live_frames, self.up_size)));
-                    }
-                }
-            }
-            if fresh {
-                r.cuda.copy(f.prev, f.cur, (w * h * 4) as usize)?;
-            }
-            if fresh {
-                self.frames.as_mut().unwrap().have_prev = true;
-            }
-        } else {
-            self.publish_mem(now, w, h)?;
-        }
-        if let Some((plan, was)) = late_plan {
-            self.live_frames = plan.pictures;
-            self.late_streak = 0;
-            if plan.size != was.1 {
-                self.up_size = plan.size;
-                self.fit()?;
-            }
-            (self.note)(Note::Said(format!("the card can't keep up: {} pictures for each video frame, enlarging {:?}", plan.pictures, plan.size)));
-            let first = self.chain.map_or(was, |(c, _)| c);
-            self.chain = Some((first, Instant::now()));
-        }
+        self.mpv.draw(fbo.0.get(), w as i32, h as i32, false)?;
+        self.stage.process_target(
+            &self.gl,
+            &self.shared,
+            begin,
+            fresh,
+            &mut self.opts,
+            self.video,
+            self.fps,
+            self.speed,
+            self.paused,
+            self.note,
+        )?;
         self.swap();
         Ok(())
-    }
-
-    /// Hands a video-sized frame in card memory to the app, enlarged if an upscaler is set.
-    fn publish_mem(&self, from: DevPtr, w: u32, h: u32) -> Result<(), String> {
-        let r = self.rtx.as_ref().ok_or("no RTX")?;
-        let (src, ow, oh) = match &self.up {
-            Some(u) => {
-                let t_up = Instant::now();
-                if from != u.input {
-                    r.cuda.copy(u.input, from, (w * h * 4) as usize)?;
-                }
-                u.effect.run()?;
-                self.stats.borrow_mut().up += t_up.elapsed();
-                (u.output, u.w, u.h)
-            }
-            None => (from, w, h),
-        };
-        let (src, hdr) = match &self.hdr {
-            Some(t) if (t.w, t.h) == (ow, oh) => {
-                let t_hdr = Instant::now();
-                if src != t.input {
-                    r.cuda.copy(t.input, src, (ow * oh * 4) as usize)?;
-                }
-                t.effect.run()?;
-                self.stats.borrow_mut().hdr += t_hdr.elapsed();
-                (t.output, true)
-            }
-            _ => (src, false),
-        };
-        let mut buf = self.buffer(ow, oh);
-        let t_dl = Instant::now();
-        r.cuda.download(&mut buf, src)?;
-        self.stats.borrow_mut().dl += t_dl.elapsed();
-        self.publish(Frame { w: ow, h: oh, rgba: buf, hdr });
-        Ok(())
-    }
-
-    /// Hands what mpv drew into a framebuffer to the app.
-    fn publish_fbo(&self, fbo: glow::Framebuffer, w: u32, h: u32) {
-        let mut buf = self.buffer(w, h);
-        unsafe {
-            self.gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fbo));
-            self.gl.pixel_store_i32(glow::PACK_ALIGNMENT, 4);
-            self.gl.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut buf)));
-            self.gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
-        }
-        self.publish(Frame { w, h, rgba: buf, hdr: false });
-    }
-
-    fn buffer(&self, w: u32, h: u32) -> Vec<u8> {
-        let n = (w * h * 4) as usize;
-        let mut b = self.shared.spare.lock().unwrap().pop().unwrap_or_default();
-        b.resize(n, 0);
-        b
-    }
-
-    fn publish(&self, f: Frame) {
-        self.stats.borrow_mut().shown += 1;
-        let old = self.shared.frame.lock().unwrap().replace(f);
-        if let Some(o) = old {
-            let mut spare = self.shared.spare.lock().unwrap();
-            if spare.len() < 3 {
-                spare.push(o.rgba);
-            }
-        }
-        (self.note)(Note::Frame);
     }
 
     /// Lets go of everything on the card, with OpenGL still current.
     fn release(&mut self) {
         self.mpv.stop_drawing();
-        let cuda = self.rtx.as_ref().map(|r| &r.cuda);
-        if let Some(t) = self.target.take() {
-            drop_target(&self.gl, cuda, t);
-        }
-        if let Some(r) = &self.rtx {
-            if let Some(f) = self.frames.take() {
-                for p in [f.prev, f.cur, f.mid] {
-                    r.cuda.free(p);
-                }
-            }
-            if let Some(u) = self.up.take() {
-                r.cuda.free(u.input);
-                r.cuda.free(u.output);
-            }
-            if let Some(t) = self.hdr.take() {
-                r.cuda.free(t.input);
-                r.cuda.free(t.output);
-            }
-        }
+        self.stage.release(&self.gl);
         let _ = self.ended;
     }
 }
@@ -1635,7 +1931,7 @@ impl Player<'_> {
 /// `video-sync=display-...`): the screen's rate from `display-fps-override`, else 60.
 /// The size mpv draws at: the video's own when RTX or the app enlarges it afterwards
 /// (none until the video's size is known), else the area's, with the video fitted in.
-fn draw_size(rtx: bool, app_scales: bool, video: (u32, u32), area: (u32, u32)) -> Option<(u32, u32)> {
+pub(crate) fn draw_size(rtx: bool, app_scales: bool, video: (u32, u32), area: (u32, u32)) -> Option<(u32, u32)> {
     if rtx || app_scales {
         (video.0 > 0 && video.1 > 0).then_some(video)
     } else {
@@ -1653,7 +1949,7 @@ pub fn screen_pace(set: &[(String, String)]) -> Option<Duration> {
 }
 
 /// Waits for `t`; false when it had already passed (the picture was late).
-fn wait_until(t: Instant) -> bool {
+pub(crate) fn wait_until(t: Instant) -> bool {
     let now = Instant::now();
     if t > now {
         std::thread::sleep(t - now);

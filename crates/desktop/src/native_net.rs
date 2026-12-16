@@ -151,18 +151,50 @@ impl Native {
     }
 }
 
+/// Serializes request headers into `"name\nvalue\n"` pairs for the native shim.
+/// Skips transport-managed headers (`Content-Length`, `Host`, `Connection`, `Accept-Encoding`),
+/// coalesces multiple `Cookie` headers with `"; "`, and lets the last value win for any other
+/// repeated header (such as a request overriding a client's default `Referer`, which otherwise
+/// triggers WinHTTP error 183 / HTTP/2 header errors).
+pub fn serialize_headers(headers: &[(String, String)]) -> String {
+    let mut deduped: Vec<(String, String)> = Vec::with_capacity(headers.len() + 1);
+    for (k, v) in headers {
+        let kl = k.to_ascii_lowercase();
+        if kl == "content-length" || kl == "host" || kl == "connection" || kl == "accept-encoding" {
+            continue;
+        }
+        let clean_k = k.replace(['\r', '\n', '\0'], " ");
+        let clean_v = v.replace(['\r', '\n', '\0'], " ");
+        if let Some(pos) = deduped.iter().position(|(ek, _)| ek.eq_ignore_ascii_case(&clean_k)) {
+            if kl == "cookie" {
+                if !clean_v.is_empty() {
+                    if !deduped[pos].1.is_empty() {
+                        deduped[pos].1.push_str("; ");
+                    }
+                    deduped[pos].1.push_str(&clean_v);
+                }
+            } else {
+                deduped[pos] = (clean_k, clean_v);
+            }
+        } else {
+            deduped.push((clean_k, clean_v));
+        }
+    }
+    let mut hdrs = String::new();
+    for (k, v) in deduped {
+        hdrs.push_str(&k);
+        hdrs.push('\n');
+        hdrs.push_str(&v);
+        hdrs.push('\n');
+    }
+    hdrs.push_str("Accept-Encoding\nidentity\n");
+    hdrs
+}
+
 impl Net for Native {
     fn send(&self, req: &Request) -> Result<Response, String> {
         let host = holo_ext_wasm::jar::host_of(&req.url).unwrap_or_else(|| "the site".into());
-        let mut hdrs = String::new();
-        for (k, v) in &req.headers {
-            let kl = k.to_ascii_lowercase();
-            if kl == "content-length" || kl == "host" || kl == "connection" || kl == "accept-encoding" {
-                continue;
-            }
-            hdrs.push_str(&format!("{}\n{}\n", k.replace(['\r', '\n'], " "), v.replace(['\r', '\n'], " ")));
-        }
-        hdrs.push_str("Accept-Encoding\nidentity\n");
+        let hdrs = serialize_headers(&req.headers);
 
         let (Ok(m), Ok(u), Ok(h)) = (
             CString::new(req.method.replace('\0', "")),
@@ -190,6 +222,21 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn serialize_headers_dedups_referer_and_coalesces_cookies() {
+        let raw = serialize_headers(&[
+            ("Referer".into(), "https://anikototv.bz/".into()),
+            ("Cookie".into(), "a=1".into()),
+            ("Host".into(), "ignored".into()),
+            ("referer".into(), "https://anikototv.bz/watch/solo".into()),
+            ("Cookie".into(), "b=2".into()),
+        ]);
+        assert_eq!(
+            raw,
+            "referer\nhttps://anikototv.bz/watch/solo\nCookie\na=1; b=2\nAccept-Encoding\nidentity\n"
+        );
+    }
 
     #[test]
     fn split_set_cookie_keeps_expires_commas_intact() {

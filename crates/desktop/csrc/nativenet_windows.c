@@ -215,11 +215,7 @@ void hdn_send(const char *method, const char *url, const char *hdrs, const uint8
                     line[line_len] = '\0';
                     wchar_t *wline = utf8_to_wide(line);
                     if (wline) {
-                        DWORD flags = WINHTTP_ADDREQ_FLAG_ADD;
-                        if (_strnicmp(p, "user-agent", klen) == 0 && klen == 10) flags |= WINHTTP_ADDREQ_FLAG_REPLACE;
-                        else if (_strnicmp(p, "cookie", klen) == 0 && klen == 6) flags |= WINHTTP_ADDREQ_FLAG_REPLACE;
-                        else if (_strnicmp(p, "accept-encoding", klen) == 0 && klen == 15) flags |= WINHTTP_ADDREQ_FLAG_REPLACE;
-                        else if (_strnicmp(p, "content-type", klen) == 0 && klen == 12) flags |= WINHTTP_ADDREQ_FLAG_REPLACE;
+                        DWORD flags = WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE;
                         WinHttpAddRequestHeaders(hRequest, wline, (DWORD)-1L, flags);
                         free(wline);
                     }

@@ -175,8 +175,19 @@ val checkFfmpegDecoder = tasks.register("checkFfmpegDecoder") {
         }
     }
 }
+val checkHoloFfmpeg = tasks.register("checkHoloFfmpeg") {
+    val so = file("src/main/jniLibs/arm64-v8a/libholo_ffmpeg.so")
+    doLast {
+        if (!so.exists()) {
+            throw GradleException(
+                "Missing android/app/src/main/jniLibs/arm64-v8a/libholo_ffmpeg.so: run `bash tools/build-android-ffmpeg.sh`",
+            )
+        }
+    }
+}
 tasks.matching { it.name == "preFullDebugBuild" || it.name == "preFullReleaseBuild" }.configureEach {
     dependsOn(checkFfmpegDecoder)
+    dependsOn(checkHoloFfmpeg)
 }
 
 // A release build must not be made while the Torrentio add-on's size and sum are still the placeholder

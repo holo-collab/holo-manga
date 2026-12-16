@@ -1651,18 +1651,6 @@ dependencies = [
 
 [[package]]
 name = "glow"
-version = "0.16.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c5e5ea60d70410161c8bf5da3fdfeaa1c72ed2c15f8bbb9d19fe3a4fad085f08"
-dependencies = [
- "js-sys",
- "slotmap",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
-name = "glow"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29038e1c483364cc6bb3cf78feee1816002e127c331a1eec55a4d202b9e1adb5"
@@ -2038,6 +2026,7 @@ dependencies = [
  "holo-logsafe",
  "holo-media",
  "holo-packfile",
+ "holo-rtx-player",
  "holo-securedns",
  "holo-sharpen",
  "holo-sync-client",
@@ -2072,7 +2061,6 @@ dependencies = [
 [[package]]
 name = "holo-media"
 version = "0.4.1"
-source = "git+https://github.com/holo-collab/holo-player?tag=v0.4.1#0c8771a227638216b6370bab5ec999667ee0db97"
 dependencies = [
  "ab_glyph",
  "ureq",
@@ -2089,12 +2077,22 @@ dependencies = [
 name = "holo-rtx-player"
 version = "0.0.2-beta"
 dependencies = [
- "glow 0.16.0",
+ "ash",
+ "glow 0.18.0",
  "glutin",
+ "holo-av1",
+ "holo-media",
+ "holo-video-gl",
  "image",
  "libloading 0.8.9",
+ "log",
+ "objc2 0.6.5",
+ "objc2-metal 0.3.2",
+ "pollster 0.4.0",
  "raw-window-handle",
  "serde_json",
+ "wgpu",
+ "windows",
 ]
 
 [[package]]
@@ -2179,7 +2177,6 @@ dependencies = [
 [[package]]
 name = "holo-video-gl"
 version = "0.4.1"
-source = "git+https://github.com/holo-collab/holo-player?tag=v0.4.1#0c8771a227638216b6370bab5ec999667ee0db97"
 dependencies = [
  "glow 0.18.0",
  "log",
@@ -2667,14 +2664,13 @@ version = "0.0.2-beta"
 dependencies = [
  "ab_glyph",
  "android_logger",
- "glow 0.18.0",
  "holo-av1",
  "holo-logsafe",
  "holo-media",
+ "holo-rtx-player",
  "holo-sync-client",
  "holo-track",
  "holo-translate",
- "holo-video-gl",
  "jni 0.22.4",
  "libc",
  "log",
@@ -2683,8 +2679,11 @@ dependencies = [
  "manga-platform",
  "manga-ui",
  "ndk-sys",
+ "pollster 0.4.0",
+ "raw-window-handle",
  "rqrr",
  "serde_json",
+ "wgpu",
 ]
 
 [[package]]
@@ -3380,7 +3379,9 @@ checksum = "a0125f776a10d00af4152d74616409f0d4a2053a6f57fa5b7d6aa2854ac04794"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "dispatch2",
  "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
 ]
 
@@ -3649,7 +3650,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.45.0",
 ]
 
 [[package]]

@@ -31,6 +31,7 @@ object DebugHooks {
             "notify" -> host.debugSampleNotification()
             "errors" -> host.debugSampleErrors()
             "tiovideos" -> tioVideos(parts.getOrNull(1) ?: "frieren", host)
+            "play" -> host.debugPlayUrl(cmd.removePrefix("play:"))
             else -> Log.w(TAG, "unknown command $cmd")
         }
     }

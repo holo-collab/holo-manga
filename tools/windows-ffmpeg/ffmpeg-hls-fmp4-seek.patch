@@ -1,0 +1,120 @@
+--- libavformat/isom.h.orig
++++ libavformat/isom.h
+@@ -358,6 +358,7 @@
+     HEIFItem **heif_item;
+     int nb_heif_item;
+     HEIFGrid *heif_grid;
++    int hls_seek_reset;
+     int nb_heif_grid;
+     int thmb_item_id;
+     int64_t idat_offset;
+@@ -433,6 +434,7 @@
+ 
+ int ff_mov_read_stsd_entries(MOVContext *c, AVIOContext *pb, int entries);
+ void ff_mov_write_chan(AVIOContext *pb, int64_t channel_layout);
++void ff_mov_hls_seek_reset(AVFormatContext *s);
+ 
+ #define FF_MOV_FLAG_MFRA_AUTO -1
+ #define FF_MOV_FLAG_MFRA_DTS 1
+--- libavformat/mov.c.orig
++++ libavformat/mov.c
+@@ -9734,6 +9734,51 @@
+     return 0;
+ }
+ 
++void ff_mov_hls_seek_reset(AVFormatContext *s)
++{
++    MOVContext *mov;
++    int i, j;
++
++    if (!s || !s->priv_data)
++        return;
++    mov = s->priv_data;
++
++    for (i = 0; i < mov->frag_index.nb_items; i++) {
++        MOVFragmentStreamInfo *frag = mov->frag_index.item[i].stream_info;
++        for (j = 0; j < mov->frag_index.item[i].nb_stream_info; j++) {
++            mov_free_encryption_index(&frag[j].encryption_index);
++        }
++        av_freep(&mov->frag_index.item[i].stream_info);
++    }
++    av_freep(&mov->frag_index.item);
++    mov->frag_index.nb_items = 0;
++    mov->frag_index.allocated_size = 0;
++    mov->frag_index.complete = 0;
++    mov->frag_index.current = -1;
++
++    for (i = 0; i < s->nb_streams; i++) {
++        AVStream *st = s->streams[i];
++        FFStream *const sti = ffstream(st);
++        MOVStreamContext *sc = st->priv_data;
++        sti->nb_index_entries = 0;
++        if (sc) {
++            sc->current_sample = 0;
++            sc->current_index = 0;
++            sc->ctts_count = 0;
++            sc->ctts_index = 0;
++            sc->ctts_sample = 0;
++            sc->stsc_index = 0;
++            sc->stsc_sample = 0;
++            av_freep(&sc->index_ranges);
++            sc->current_index_range = NULL;
++        }
++    }
++
++    mov->next_root_atom = 0;
++    mov->found_mdat = 0;
++    mov->hls_seek_reset = 1;
++}
++
+ static int tmcd_is_referenced(AVFormatContext *s, int tmcd_id)
+ {
+     int i;
+@@ -10665,8 +10710,15 @@
+  retry:
+     sample = mov_find_next_sample(s, &st);
+     if (!sample || (mov->next_root_atom && sample->pos > mov->next_root_atom)) {
+-        if (!mov->next_root_atom)
++        if (!mov->next_root_atom) {
++            if (mov->hls_seek_reset) {
++                mov->hls_seek_reset = 0;
++                if ((ret = mov_switch_root(s, 0, -1)) < 0)
++                    return ret;
++                goto retry;
++            }
+             return AVERROR_EOF;
++        }
+         if ((ret = mov_switch_root(s, mov->next_root_atom, -1)) < 0)
+             return ret;
+         goto retry;
+--- libavformat/hls.c.orig
++++ libavformat/hls.c
+@@ -43,6 +43,10 @@
+ #include "demux.h"
+ #include "internal.h"
+ #include "avio_internal.h"
++
++#if CONFIG_MOV_DEMUXER
++void ff_mov_hls_seek_reset(AVFormatContext *s);
++#endif
+ #include "id3v2.h"
+ #include "url.h"
+ 
+@@ -2561,8 +2565,15 @@
+         /* Flush the packet queue of the subdemuxer. */
+         ff_read_frame_flush(pls->ctx);
+ 
+-        /* Reset the init segment so it's re-fetched and served appropiately */
+-        pls->cur_init_section = NULL;
++#if CONFIG_MOV_DEMUXER
++        if (pls->ctx && pls->ctx->iformat && strstr(pls->ctx->iformat->name, "mov")) {
++            ff_mov_hls_seek_reset(pls->ctx);
++        } else
++#endif
++        {
++            /* Reset the init segment so it's re-fetched and served appropiately */
++            pls->cur_init_section = NULL;
++        }
+ 
+         pls->seek_timestamp = seek_timestamp;
+         pls->seek_flags = flags;
