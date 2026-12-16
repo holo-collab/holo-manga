@@ -86,6 +86,7 @@ cat > "$CROSS_FILE" <<EOF
 [binaries]
 c = '$CC'
 cpp = '$CXX'
+objc = '$CC'
 ar = '$AR'
 strip = '$STRIP'
 pkg-config = '$TOOLS/bin/pkg-config'
@@ -93,8 +94,10 @@ pkg-config = '$TOOLS/bin/pkg-config'
 [built-in options]
 c_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=$IOS_MIN', '-Os', '-ffunction-sections', '-fdata-sections', '-fPIC']
 cpp_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=$IOS_MIN', '-Os', '-ffunction-sections', '-fdata-sections', '-fPIC']
+objc_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=$IOS_MIN', '-Os', '-ffunction-sections', '-fdata-sections', '-fPIC']
 c_link_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=$IOS_MIN']
 cpp_link_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=$IOS_MIN']
+objc_link_args = ['-arch', 'arm64', '-isysroot', '$SDK', '-miphoneos-version-min=$IOS_MIN']
 
 [properties]
 pkg_config_libdir = '$PREFIX/lib/pkgconfig'
@@ -247,6 +250,7 @@ if [ ! -f "$PREFIX/lib/libmpv.a" ]; then
         --cross-file "$CROSS_FILE" --prefix="$PREFIX" \
         --default-library=static --buildtype=minsize \
         -Dlibmpv=true -Dcplayer=false \
+        -Dcocoa=disabled -Dmacos-cocoa-cb=disabled -Dmacos-media-player=disabled -Dmacos-touchbar=disabled \
         -Dgl=enabled -Dios-gl=enabled -Dplain-gl=enabled -Degl=disabled \
         -Daudiounit=enabled -Dcoreaudio=disabled \
         -Dvideotoolbox-gl=enabled -Dvideotoolbox-pl=disabled \
