@@ -14,6 +14,7 @@ pub const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
 pub enum UpdateTarget {
     AndroidArm64,
     WindowsX64,
+    WindowsSetup,
     MacosArm64,
     LinuxBin,
     LinuxDeb,
@@ -268,7 +269,10 @@ fn score_asset(lower: &str, target: UpdateTarget) -> Option<i32> {
     }
     match target {
         UpdateTarget::AndroidArm64 => lower.ends_with(".apk").then(|| if lower.contains("arm64") { 20 } else { 10 }),
-        UpdateTarget::WindowsX64 => lower.ends_with(".exe").then(|| if lower.contains("windows") || lower.contains("x64") { 20 } else { 10 }),
+        UpdateTarget::WindowsX64 => (lower.ends_with(".exe") && !lower.contains("setup") && !lower.contains("installer"))
+            .then(|| if lower.contains("windows") || lower.contains("x64") { 20 } else { 10 }),
+        UpdateTarget::WindowsSetup => (lower.ends_with(".exe") && (lower.contains("setup") || lower.contains("installer")))
+            .then(|| if lower.contains("windows") || lower.contains("x64") { 30 } else { 20 }),
         UpdateTarget::MacosArm64 => lower.ends_with(".dmg").then(|| if lower.contains("macos") || lower.contains("arm64") { 20 } else { 10 }),
         UpdateTarget::LinuxDeb => lower.ends_with(".deb").then(|| if lower.contains("amd64") || lower.contains("x86_64") { 20 } else { 10 }),
         UpdateTarget::LinuxRpm => lower.ends_with(".rpm").then(|| if lower.contains("x86_64") || lower.contains("amd64") { 20 } else { 10 }),
@@ -403,12 +407,19 @@ mod tests {
           ]},
           {"tag_name": "v0.6.5", "name": "0.6.5", "prerelease": false, "draft": false, "html_url": "https://github.com/holo-collab/holo-manga/releases/tag/v0.6.5", "body": "Stable fix", "assets": [
             {"name": "holo-manga-linux-x64", "browser_download_url": "https://github.com/holo-collab/holo-manga/releases/download/v0.6.5/holo-manga-linux-x64", "size": 50000000},
-            {"name": "holo-manga-windows-x64.exe", "browser_download_url": "https://github.com/holo-collab/holo-manga/releases/download/v0.6.5/holo-manga-windows-x64.exe", "size": 60000000}
+            {"name": "holo-manga-windows-x64.exe", "browser_download_url": "https://github.com/holo-collab/holo-manga/releases/download/v0.6.5/holo-manga-windows-x64.exe", "size": 60000000},
+            {"name": "holo-manga-windows-x64-setup.exe", "browser_download_url": "https://github.com/holo-collab/holo-manga/releases/download/v0.6.5/holo-manga-windows-x64-setup.exe", "size": 55000000}
           ]}
         ]"###;
         let stable = parse_release_json_for(json, false, UpdateTarget::LinuxBin, "0.6.1", false).unwrap().unwrap();
         assert_eq!(stable.version, "0.6.5");
         assert_eq!(stable.asset.unwrap().name, "holo-manga-linux-x64");
+
+        let win_portable = parse_release_json_for(json, false, UpdateTarget::WindowsX64, "0.6.1", false).unwrap().unwrap();
+        assert_eq!(win_portable.asset.unwrap().name, "holo-manga-windows-x64.exe");
+
+        let win_setup = parse_release_json_for(json, false, UpdateTarget::WindowsSetup, "0.6.1", false).unwrap().unwrap();
+        assert_eq!(win_setup.asset.unwrap().name, "holo-manga-windows-x64-setup.exe");
 
         let pre = parse_release_json_for(json, true, UpdateTarget::AndroidArm64, "0.6.1", false).unwrap().unwrap();
         assert_eq!(pre.version, "0.7.0-preview.2");

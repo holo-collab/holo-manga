@@ -32,10 +32,20 @@ pub fn detect_linux_target(exe: &Path, in_flatpak: bool, has_dpkg: bool, has_rpm
     UpdateTarget::LinuxBin
 }
 
+pub fn detect_windows_target(exe: &Path) -> UpdateTarget {
+    let installed = exe.parent().is_some_and(|dir| dir.join("Uninstall.exe").is_file() || dir.join("uninstall.exe").is_file());
+    if installed {
+        UpdateTarget::WindowsSetup
+    } else {
+        UpdateTarget::WindowsX64
+    }
+}
+
 pub fn detect_target() -> UpdateTarget {
     #[cfg(target_os = "windows")]
     {
-        UpdateTarget::WindowsX64
+        let exe = std::env::current_exe().unwrap_or_default();
+        detect_windows_target(&exe)
     }
     #[cfg(target_os = "macos")]
     {
@@ -433,6 +443,20 @@ pub fn apply_update(downloaded: &Path, target: UpdateTarget) -> Result<(bool, St
             open_path(downloaded.parent().unwrap_or(downloaded))?;
             Ok((false, "Update downloaded — run the new executable to finish".into()))
         }
+        UpdateTarget::WindowsSetup => {
+            #[cfg(windows)]
+            {
+                if Command::new(downloaded).spawn().is_ok() {
+                    return Ok((false, "Opened installer — finish installing the update there".into()));
+                }
+            }
+            if open_path(downloaded).is_err()
+                && let Some(parent) = downloaded.parent()
+            {
+                open_path(parent)?;
+            }
+            Ok((false, "Opened installer — finish installing the update there".into()))
+        }
         UpdateTarget::MacosArm64 => {
             #[cfg(target_os = "macos")]
             {
@@ -651,5 +675,15 @@ mod tests {
             let mode = std::fs::metadata(&exe).unwrap().permissions().mode();
             assert_ne!(mode & 0o111, 0);
         }
+    }
+
+    #[test]
+    fn windows_target_distinguishes_installed_and_portable() {
+        let tmp = TempDir::new("wintarget");
+        let exe = tmp.0.join("Holo Manga.exe");
+        std::fs::write(&exe, b"exe").unwrap();
+        assert_eq!(detect_windows_target(&exe), UpdateTarget::WindowsX64);
+        std::fs::write(tmp.0.join("Uninstall.exe"), b"uninst").unwrap();
+        assert_eq!(detect_windows_target(&exe), UpdateTarget::WindowsSetup);
     }
 }
